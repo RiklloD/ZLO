@@ -73,6 +73,10 @@ impl CompletionStreamSink for AuthRetryStreamSink {
         self.inner.reasoning_delta(delta).await;
     }
 
+    async fn progress(&self) {
+        self.inner.progress().await;
+    }
+
     /// Forwarded and not counted as emitted text: a streamed tool call is
     /// speculative (see [`CompletionStreamSink::tool_call_ready`]), so the
     /// auth retry stays safe and the consumer reconciles against the final
@@ -421,6 +425,7 @@ mod tests {
         ) -> Result<CompletionResponse, LlmError> {
             self.first_attempt(&self.text_calls, &sink).await?;
             Ok(CompletionResponse {
+                served_by_model: None,
                 content: "replacement".to_string(),
                 input_tokens: 1,
                 output_tokens: 1,
@@ -446,6 +451,7 @@ mod tests {
         ) -> Result<ToolCompletionResponse, LlmError> {
             self.first_attempt(&self.tool_calls, &sink).await?;
             Ok(ToolCompletionResponse {
+                served_by_model: None,
                 content: Some("replacement".to_string()),
                 tool_calls: Vec::new(),
                 input_tokens: 1,

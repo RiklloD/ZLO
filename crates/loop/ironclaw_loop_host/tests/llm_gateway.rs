@@ -1062,6 +1062,7 @@ async fn gateway_cleans_legacy_tool_marker_from_tool_capable_stop_reply() {
 #[tokio::test]
 async fn gateway_preserves_reasoning_only_tool_capable_stop_response() {
     let provider = Arc::new(ToolAwareProvider::tool_response(ToolCompletionResponse {
+        served_by_model: None,
         content: None,
         tool_calls: Vec::new(),
         input_tokens: 1,
@@ -1215,6 +1216,7 @@ async fn gateway_with_tool_surface_calls_complete_with_tools_and_returns_capabil
 async fn gateway_caps_oversized_tool_call_reasoning_so_the_result_row_stores() {
     let oversized = "think ".repeat(ironclaw_safety::PROVIDER_METADATA_TEXT_MAX_BYTES / 4);
     let provider = Arc::new(ToolAwareProvider::tool_response(ToolCompletionResponse {
+        served_by_model: None,
         content: None,
         tool_calls: vec![ToolCall {
             id: "call_-7017365920393718258".to_string(),
@@ -1673,6 +1675,7 @@ async fn gateway_does_not_treat_plain_dotted_domain_as_unavailable_capability() 
 #[tokio::test]
 async fn gateway_rejects_empty_tool_capable_stop_response_without_text_only_retry() {
     let provider = Arc::new(ToolAwareProvider::tool_response(ToolCompletionResponse {
+        served_by_model: None,
         content: None,
         tool_calls: Vec::new(),
         input_tokens: 1,
@@ -1743,6 +1746,7 @@ async fn gateway_recovers_capability_calls_from_textual_tool_syntax() {
 #[tokio::test]
 async fn gateway_does_not_recover_truncated_textual_tool_syntax_as_a_capability_call() {
     let provider = Arc::new(ToolAwareProvider::tool_response(ToolCompletionResponse {
+        served_by_model: None,
         content: Some(
             "Searching now.\nto=demo__echo weirdjson\n{\"message\":\"hello\"}".to_string(),
         ),
@@ -1812,6 +1816,7 @@ async fn gateway_rejects_unrecovered_textual_tool_syntax() {
 #[tokio::test]
 async fn gateway_preserves_structured_tool_calls_when_content_has_legacy_marker() {
     let provider = Arc::new(ToolAwareProvider::tool_response(ToolCompletionResponse {
+        served_by_model: None,
         content: Some(
             "Calling tool.\n[Called tool `demo__echo` with arguments: {\"message\":\"hi\"}]"
                 .to_string(),
@@ -1856,6 +1861,7 @@ async fn gateway_preserves_structured_tool_calls_when_content_has_legacy_marker(
 async fn gateway_repairs_unknown_provider_tool_call_before_registration() {
     let provider = Arc::new(ToolAwareProvider::tool_response_sequence(vec![
         ToolCompletionResponse {
+            served_by_model: None,
             content: None,
             tool_calls: vec![
                 ToolCall {
@@ -1884,6 +1890,7 @@ async fn gateway_repairs_unknown_provider_tool_call_before_registration() {
             reasoning_details: None,
         },
         ToolCompletionResponse {
+            served_by_model: None,
             content: None,
             tool_calls: vec![ToolCall {
                 id: "call_retry".to_string(),
@@ -2134,6 +2141,7 @@ fn tool_stop_reply_with_cache_read(
     cache_read_input_tokens: u32,
 ) -> ToolCompletionResponse {
     ToolCompletionResponse {
+        served_by_model: None,
         content: Some(content.to_string()),
         tool_calls: Vec::new(),
         input_tokens: 1,
@@ -2152,6 +2160,7 @@ fn malformed_args_repair_provider(
 ) -> Arc<ToolAwareProvider> {
     Arc::new(ToolAwareProvider::tool_response_sequence(vec![
         ToolCompletionResponse {
+            served_by_model: None,
             content: None,
             tool_calls: vec![ToolCall {
                 id: "call_bad_args".to_string(),
@@ -2170,6 +2179,7 @@ fn malformed_args_repair_provider(
             reasoning_details: None,
         },
         ToolCompletionResponse {
+            served_by_model: None,
             content: Some(final_content.to_string()),
             tool_calls: Vec::new(),
             input_tokens: 2,
@@ -2192,6 +2202,7 @@ async fn gateway_repairs_oversized_provider_tool_arguments_before_registration()
     let oversized_message = "x".repeat(ironclaw_safety::PROVIDER_ARGUMENTS_MAX_BYTES + 1024);
     let provider = Arc::new(ToolAwareProvider::tool_response_sequence(vec![
         ToolCompletionResponse {
+            served_by_model: None,
             content: None,
             tool_calls: vec![
                 ToolCall {
@@ -2222,6 +2233,7 @@ async fn gateway_repairs_oversized_provider_tool_arguments_before_registration()
             reasoning_details: None,
         },
         ToolCompletionResponse {
+            served_by_model: None,
             content: Some("Finished after repair.".to_string()),
             tool_calls: Vec::new(),
             input_tokens: 2,
@@ -2667,6 +2679,7 @@ async fn gateway_replays_model_observation_from_tool_result_reference_before_saf
 async fn gateway_records_and_replays_pre_tool_commentary_across_tool_rounds() {
     let commentary = "I'll launch two subagents with fresh puzzles you can watch.";
     let provider = Arc::new(ToolAwareProvider::tool_response(ToolCompletionResponse {
+        served_by_model: None,
         content: Some(format!("  {commentary}\n")),
         tool_calls: vec![ToolCall {
             id: "call_1".to_string(),
@@ -5554,6 +5567,7 @@ impl LlmProvider for IgnoresModelOverrideProvider {
     async fn complete(&self, request: CompletionRequest) -> Result<CompletionResponse, LlmError> {
         self.requests.lock().unwrap().push(request);
         Ok(CompletionResponse {
+            served_by_model: None,
             content: self.content.clone(),
             input_tokens: 1,
             output_tokens: 1,
@@ -5721,6 +5735,7 @@ impl LlmProvider for StreamingRecordingLlmProvider {
             });
         }
         Ok(CompletionResponse {
+            served_by_model: None,
             content: self.response_content.clone(),
             input_tokens: 1,
             output_tokens: 1,
@@ -5759,6 +5774,7 @@ impl LlmProvider for StreamingRecordingLlmProvider {
             });
         }
         Ok(ToolCompletionResponse {
+            served_by_model: None,
             content: Some(self.response_content.clone()),
             tool_calls: Vec::new(),
             input_tokens: 1,
@@ -5804,6 +5820,7 @@ impl LlmProvider for CacheUsageSequenceProvider {
             .pop_front()
             .expect("scripted cache usage for every call");
         Ok(CompletionResponse {
+            served_by_model: None,
             content: "ok".to_string(),
             input_tokens: 120_000,
             output_tokens: 10,
@@ -5868,6 +5885,7 @@ impl RecordingLlmProvider {
             model_name: model_name.to_string(),
             requests: Mutex::new(Vec::new()),
             response: Mutex::new(Some(Ok(CompletionResponse {
+                served_by_model: None,
                 content: content.to_string(),
                 input_tokens: 1,
                 output_tokens: 1,
@@ -5929,6 +5947,7 @@ impl LlmProvider for BarrierRecordingLlmProvider {
         self.requests.lock().unwrap().push(request);
         self.barrier.wait().await;
         Ok(CompletionResponse {
+            served_by_model: None,
             content: self.content.clone(),
             input_tokens: 1,
             output_tokens: 1,
@@ -5966,6 +5985,7 @@ impl ToolAwareProvider {
             tool_requests: Mutex::new(Vec::new()),
             streaming_tool_requests: Mutex::new(Vec::new()),
             plain_response: Mutex::new(Some(CompletionResponse {
+                served_by_model: None,
                 content: content.to_string(),
                 input_tokens: 1,
                 output_tokens: 1,
@@ -5981,6 +6001,7 @@ impl ToolAwareProvider {
 
     fn tool_calls(tool_calls: Vec<ToolCall>) -> Self {
         Self::tool_response(ToolCompletionResponse {
+            served_by_model: None,
             content: None,
             tool_calls,
             input_tokens: 1,
@@ -5998,6 +6019,7 @@ impl ToolAwareProvider {
         finish_reason: FinishReason,
     ) -> Self {
         Self::tool_response(ToolCompletionResponse {
+            served_by_model: None,
             content: None,
             tool_calls,
             input_tokens: 1,
@@ -6012,6 +6034,7 @@ impl ToolAwareProvider {
 
     fn tool_stop_reply(content: &str) -> Self {
         Self::tool_response(ToolCompletionResponse {
+            served_by_model: None,
             content: Some(content.to_string()),
             tool_calls: Vec::new(),
             input_tokens: 1,
@@ -6503,6 +6526,7 @@ impl LlmProvider for RepeatingLlmProvider {
     async fn complete(&self, request: CompletionRequest) -> Result<CompletionResponse, LlmError> {
         self.requests.lock().unwrap().push(request);
         Ok(CompletionResponse {
+            served_by_model: None,
             content: "cached answer".to_string(),
             input_tokens: 1,
             output_tokens: 1,

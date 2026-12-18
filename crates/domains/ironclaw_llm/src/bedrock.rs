@@ -167,6 +167,7 @@ impl LlmProvider for BedrockProvider {
             extract_cache_usage(response.usage());
 
         Ok(CompletionResponse {
+            served_by_model: None,
             content: text,
             input_tokens,
             output_tokens,
@@ -254,6 +255,7 @@ impl LlmProvider for BedrockProvider {
             extract_cache_usage(response.usage());
 
         Ok(ToolCompletionResponse {
+            served_by_model: None,
             content: if text.is_empty() { None } else { Some(text) },
             tool_calls,
             input_tokens,

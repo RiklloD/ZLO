@@ -1515,6 +1515,7 @@ mod tests {
             _request: ToolCompletionRequest,
         ) -> Result<ToolCompletionResponse, LlmError> {
             Ok(ToolCompletionResponse {
+                served_by_model: None,
                 content: None,
                 tool_calls: vec![crate::provider::ToolCall {
                     id: "call_read".to_string(),
@@ -1566,6 +1567,7 @@ mod tests {
             sink.text_delta("streamed ".to_string()).await;
             sink.text_delta("answer".to_string()).await;
             Ok(CompletionResponse {
+                served_by_model: None,
                 content: "streamed answer".to_string(),
                 input_tokens: 3,
                 output_tokens: 2,
@@ -1595,6 +1597,7 @@ mod tests {
             sink.text_delta("tool ".to_string()).await;
             sink.text_delta("answer".to_string()).await;
             Ok(ToolCompletionResponse {
+                served_by_model: None,
                 content: Some("tool answer".to_string()),
                 tool_calls: Vec::new(),
                 input_tokens: 4,

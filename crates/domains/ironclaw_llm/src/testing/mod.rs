@@ -259,6 +259,7 @@ impl LlmProvider for StubLlm {
             return Err(err);
         }
         Ok(CompletionResponse {
+            served_by_model: None,
             content: self.response.clone(),
             input_tokens: 10,
             output_tokens: 5,
@@ -279,6 +280,7 @@ impl LlmProvider for StubLlm {
             return Err(err);
         }
         Ok(ToolCompletionResponse {
+            served_by_model: None,
             content: Some(self.response.clone()),
             tool_calls: Vec::new(),
             input_tokens: 10,

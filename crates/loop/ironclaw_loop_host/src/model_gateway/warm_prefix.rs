@@ -652,6 +652,7 @@ fn tool_free_reply(
         ));
     }
     response_to_host_reply(CompletionResponse {
+        served_by_model: response.served_by_model,
         content,
         input_tokens: response.input_tokens,
         output_tokens: response.output_tokens,

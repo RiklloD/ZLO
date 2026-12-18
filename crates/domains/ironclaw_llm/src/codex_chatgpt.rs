@@ -772,6 +772,10 @@ impl CodexChatGptProvider {
                         return Ok(result);
                     }
                     if let Some(sink) = sink.as_ref() {
+                        // Any model output fragment, tool arguments included.
+                        if event_type.ends_with(".delta") {
+                            sink.progress().await;
+                        }
                         if let Some(delta) = reasoning_delta {
                             sink.reasoning_delta(delta).await;
                         }
@@ -1223,6 +1227,7 @@ impl CodexChatGptProvider {
         let result = self.send_request_with_sink(body, sink).await?;
 
         Ok(CompletionResponse {
+            served_by_model: None,
             content: result.text,
             input_tokens: result.input_tokens,
             output_tokens: result.output_tokens,
@@ -1287,6 +1292,7 @@ impl CodexChatGptProvider {
             crate::provider::resolve_finish_reason(result.finish_reason, !tool_calls.is_empty());
 
         Ok(ToolCompletionResponse {
+            served_by_model: None,
             content: (!result.text.is_empty()).then_some(result.text),
             tool_calls,
             input_tokens: result.input_tokens,

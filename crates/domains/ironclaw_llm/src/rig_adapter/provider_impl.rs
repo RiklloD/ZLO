@@ -85,11 +85,7 @@ where
         self.apply_reasoning_effort(&mut rig_req, &request.metadata, model_override.as_deref());
         inject_model_override(&mut rig_req, model_override.as_deref());
 
-        let response = self
-            .model
-            .completion(rig_req)
-            .await
-            .map_err(|e| map_rig_error_for(&self.provider_id, &self.model_name, e))?;
+        let response = self.bounded_completion(rig_req).await?;
 
         let raw_response = serialize_raw_response(&response.raw_response);
         let provider_finish = extract_finish_reason(raw_response.as_ref());
@@ -97,6 +93,7 @@ where
             extract_response(&response.choice, &response.usage, provider_finish);
 
         let resp = CompletionResponse {
+            served_by_model: None,
             content: text.unwrap_or_default(),
             input_tokens: saturate_u32(response.usage.input_tokens),
             output_tokens: saturate_u32(response.usage.output_tokens),
@@ -127,7 +124,7 @@ where
     ) -> Result<CompletionResponse, LlmError> {
         self.ensure_structured_output_supported(request.response_format.as_ref())?;
         if !self.native_streaming {
-            return self.complete(request).await;
+            return with_buffered_progress(sink.as_ref(), self.complete(request)).await;
         }
 
         let model_override = request.take_model_override();
@@ -175,6 +172,7 @@ where
         let drained = self.drain_streaming_response(stream, sink).await?;
 
         let resp = CompletionResponse {
+            served_by_model: None,
             content: drained.text.unwrap_or_default(),
             input_tokens: saturate_u32(drained.usage.input_tokens),
             output_tokens: saturate_u32(drained.usage.output_tokens),
@@ -245,11 +243,7 @@ where
         self.apply_reasoning_effort(&mut rig_req, &request.metadata, model_override.as_deref());
         inject_model_override(&mut rig_req, model_override.as_deref());
 
-        let response = self
-            .model
-            .completion(rig_req)
-            .await
-            .map_err(|e| map_rig_error_for(&self.provider_id, &self.model_name, e))?;
+        let response = self.bounded_completion(rig_req).await?;
 
         let raw_response = serialize_raw_response(&response.raw_response);
         let provider_finish = extract_finish_reason(raw_response.as_ref());
@@ -280,6 +274,7 @@ where
         );
 
         let resp = ToolCompletionResponse {
+            served_by_model: None,
             content: text,
             tool_calls,
             input_tokens: saturate_u32(response.usage.input_tokens),
@@ -311,7 +306,7 @@ where
     ) -> Result<ToolCompletionResponse, LlmError> {
         self.ensure_structured_output_supported(request.response_format.as_ref())?;
         if !self.native_streaming {
-            return self.complete_with_tools(request).await;
+            return with_buffered_progress(sink.as_ref(), self.complete_with_tools(request)).await;
         }
 
         let model_override = request.take_model_override();
@@ -383,6 +378,7 @@ where
         );
 
         let resp = ToolCompletionResponse {
+            served_by_model: None,
             content: drained.text,
             tool_calls: drained.tool_calls,
             input_tokens: saturate_u32(drained.usage.input_tokens),

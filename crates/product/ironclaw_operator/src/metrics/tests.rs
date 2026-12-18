@@ -660,7 +660,6 @@ async fn llm_labels_follow_the_routed_provider_and_the_failover_serving_model() 
     );
     let provider = MetricsLlmProvider::new(Arc::new(router), Arc::clone(&metrics));
 
-    // Spawned, so the failover's task-bound serving evidence applies.
     let provider = Arc::new(provider);
     let task_provider = Arc::clone(&provider);
     tokio::spawn(async move {

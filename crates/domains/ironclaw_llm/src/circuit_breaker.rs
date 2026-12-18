@@ -925,6 +925,7 @@ mod tests {
                 1 => {
                     self.release_success.notified().await;
                     Ok(CompletionResponse {
+                        served_by_model: None,
                         content: "controlled success".to_string(),
                         input_tokens: 0,
                         output_tokens: 0,
@@ -938,6 +939,7 @@ mod tests {
                 2 => {
                     self.release_probe.notified().await;
                     Ok(CompletionResponse {
+                        served_by_model: None,
                         content: "recovery probe success".to_string(),
                         input_tokens: 0,
                         output_tokens: 0,

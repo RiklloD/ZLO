@@ -650,6 +650,9 @@ impl AnthropicProvider {
                 .await?
             {
                 deadline = self.progress_deadline()?;
+                // Tool-argument and signature fragments carry no text; tell
+                // the host the call is alive all the same.
+                sink.progress().await;
             }
             if streamed.terminal {
                 break;
@@ -790,6 +793,7 @@ impl LlmProvider for AnthropicProvider {
         let response: AnthropicResponse = self.send_request(&request).await?;
         let extracted = extract_response_content(&response);
         Ok(CompletionResponse {
+            served_by_model: None,
             content: extracted.content.unwrap_or_default(),
             finish_reason: stream::map_anthropic_finish_reason(
                 response.stop_reason.as_deref(),
@@ -812,6 +816,7 @@ impl LlmProvider for AnthropicProvider {
         let request = self.build_request(self.completion_input(req), true)?;
         let response = self.send_streaming_request(&request, sink).await?;
         Ok(CompletionResponse {
+            served_by_model: None,
             finish_reason: response.finish_reason(),
             content: response.content,
             input_tokens: response.usage.input_tokens,
@@ -831,6 +836,7 @@ impl LlmProvider for AnthropicProvider {
         let response: AnthropicResponse = self.send_request(&request).await?;
         let extracted = extract_response_content(&response);
         Ok(ToolCompletionResponse {
+            served_by_model: None,
             finish_reason: stream::map_anthropic_finish_reason(
                 response.stop_reason.as_deref(),
                 !extracted.tool_calls.is_empty(),
@@ -854,6 +860,7 @@ impl LlmProvider for AnthropicProvider {
         let request = self.build_request(self.tool_input(req), true)?;
         let response = self.send_streaming_request(&request, sink).await?;
         Ok(ToolCompletionResponse {
+            served_by_model: None,
             finish_reason: response.finish_reason(),
             content: (!response.content.is_empty()).then_some(response.content),
             tool_calls: response.tool_calls,
