@@ -19,7 +19,7 @@ use crate::telemetry::{ThreadTelemetryRecord, TurnTelemetry};
 
 pub(crate) type Result<T> = std::result::Result<T, OrchestratorError>;
 
-const SCHEMA: &str = r#"
+pub(crate) const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS orch_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS orch_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS orch_threads (
@@ -420,51 +420,7 @@ impl Store {
         Ok(())
     }
 
-    // ── schema ──────────────────────────────────────────────────────────
-
-    /// Create the tables (idempotent) and import legacy threads once
-    /// (`crate::migrate`).
-    pub async fn migrate(&self, legacy_runtime: &RuntimeId) -> Result<usize> {
-        {
-            let conn = self.db.write().await?;
-            // In order: later schemas may reference earlier tables.
-            for schema in [
-                SCHEMA,
-                crate::profiles::PROFILES_SCHEMA,
-                crate::schedules::SCHEDULES_SCHEMA,
-                crate::inbox::INBOX_SCHEMA,
-                crate::goals::GOALS_SCHEMA,
-                crate::segments::SEGMENTS_SCHEMA,
-                crate::cli_approvals::CLI_APPROVALS_SCHEMA,
-                crate::session_imports::SESSION_IMPORTS_SCHEMA,
-                crate::context_report::CONTEXT_SCHEMA,
-                crate::worktree::WORKTREES_SCHEMA,
-                crate::history_sources::RUN_ORIGINS_SCHEMA,
-                crate::peer::PEER_SCHEMA,
-                crate::agent_requests::AGENT_REQUESTS_SCHEMA,
-                crate::steers::STEERS_SCHEMA,
-                crate::thread_plugins::THREAD_PLUGINS_SCHEMA,
-                crate::child_settle::CHILD_SETTLES_SCHEMA,
-                crate::thread_moves::THREAD_MOVES_SCHEMA,
-            ] {
-                conn.execute_batch(schema).await?;
-            }
-        }
-        crate::schedules::upgrade_schema(self).await?;
-        self.upgrade_inbox_schema().await?;
-        self.upgrade_goals_schema().await?;
-        self.upgrade_worktree_schema().await?;
-        self.upgrade_queue_schema().await?;
-        self.upgrade_transfers_schema().await?;
-        self.upgrade_peer_schema().await?;
-        self.upgrade_unattended_schema().await?;
-        self.upgrade_tasks_schema().await?;
-        self.upgrade_child_settles_schema().await?;
-        self.upgrade_session_imports_schema().await?;
-        self.close_interrupted_cli_approvals(crate::model::now_ms())
-            .await?;
-        self.import_legacy_threads(legacy_runtime).await
-    }
+    // ── schema (`crate::store_schema`) ───────────────────────────────────
 
     pub async fn meta(&self, key: &str) -> Result<Option<String>> {
         self.row(
@@ -666,16 +622,26 @@ impl Store {
         run_id: Option<&str>,
         at: Millis,
     ) -> Result<bool> {
-        let n = self
-            .exec(
-                "UPDATE orch_threads SET turn_state = 'running', active_run_id = COALESCE(?2, active_run_id), \
-                 turn_started_at = ?3, updated_at = ?3 WHERE thread_id = ?1 \
-                 AND (?2 IS NULL OR NOT EXISTS \
-                      (SELECT 1 FROM orch_turns WHERE thread_id = ?1 AND run_id = ?2))",
-                vec![s(id.as_str()), opt(run_id), at.into()],
-            )
-            .await?;
-        Ok(n > 0)
+        let (sql, params) = turn_running_sql(id, run_id, at);
+        Ok(self.exec(&sql, params).await? > 0)
+    }
+
+    /// [`Self::set_turn_running`] and the turn's live-work marker in one
+    /// transaction: a thread never reads as running without the marker boot
+    /// recovery finds it by. `false` when refused (nothing is written).
+    pub async fn start_turn(
+        &self,
+        id: &ThreadId,
+        run_id: Option<&str>,
+        at: Millis,
+        instance: &str,
+        detail: &serde_json::Value,
+    ) -> Result<bool> {
+        self.tx_when(
+            turn_running_sql(id, run_id, at),
+            vec![live_work_sql(id, instance, detail)?],
+        )
+        .await
     }
 
     /// Mark the turn ended unless a newer turn already started (a late
@@ -688,21 +654,42 @@ impl Store {
         error: Option<&str>,
         at: Millis,
     ) -> Result<bool> {
-        let n = self
-            .exec(
-                "UPDATE orch_threads SET turn_state = ?2, turn_ended_at = ?4, last_error = ?3, \
-                 active_run_id = NULL, updated_at = ?4 WHERE thread_id = ?1 \
-                 AND (?5 IS NULL OR active_run_id IS NULL OR active_run_id = ?5)",
-                vec![
-                    s(id.as_str()),
-                    s(state.as_str()),
-                    opt(error),
-                    at.into(),
-                    opt(run_id),
-                ],
-            )
-            .await?;
-        Ok(n > 0)
+        let (sql, params) = turn_ended_sql(id, run_id, state, error, at);
+        Ok(self.exec(&sql, params).await? > 0)
+    }
+
+    /// A turn's end, all or nothing: its log row, the thread's ended state
+    /// ([`Self::set_turn_ended`]'s guard) and the run's live-work marker in
+    /// one IMMEDIATE transaction. A failed statement leaves the turn exactly
+    /// as it was (still running, marker kept, nothing logged).
+    ///
+    /// The marker goes only when it is this run's: a late end for run N
+    /// while run N+1 is running keeps N+1's marker. A marker that names no
+    /// run, or one on a thread that no longer runs, belongs to nothing else.
+    pub async fn end_turn(&self, record: &TurnLogRecord, state: TurnState) -> Result<()> {
+        self.tx(vec![
+            // Log first: `set_turn_running` refuses runs already logged, so a
+            // late admission bookkeeping write cannot resurrect this turn.
+            turn_log_sql(record)?,
+            turn_ended_sql(
+                &record.thread_id,
+                record.run_id.as_deref(),
+                state,
+                record.error.as_deref(),
+                record.ended_at,
+            ),
+            (
+                "DELETE FROM orch_live_work WHERE thread_id = ?1 AND ( \
+                   ?2 IS NULL \
+                   OR COALESCE(CASE WHEN json_valid(detail) \
+                                    THEN json_extract(detail, '$.run_id') END, ?2) = ?2 \
+                   OR NOT EXISTS (SELECT 1 FROM orch_threads \
+                                  WHERE thread_id = ?1 AND turn_state = 'running'))"
+                    .to_string(),
+                vec![s(record.thread_id.as_str()), opt(record.run_id.clone())],
+            ),
+        ])
+        .await
     }
 
     pub async fn set_last_user(&self, id: &ThreadId, at: Millis) -> Result<()> {
@@ -717,21 +704,8 @@ impl Store {
     // ── turns log ───────────────────────────────────────────────────────
 
     pub async fn insert_turn_log(&self, record: &TurnLogRecord) -> Result<()> {
-        self.exec(
-            "INSERT INTO orch_turns (id, thread_id, run_id, status, started_at, ended_at, usage, error) \
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
-            vec![
-                s(record.id.as_str()),
-                s(record.thread_id.as_str()),
-                opt(record.run_id.clone()),
-                s(record.status.as_str()),
-                opt(record.started_at),
-                record.ended_at.into(),
-                json_opt(record.usage.as_ref())?,
-                opt(record.error.clone()),
-            ],
-        )
-        .await?;
+        let (sql, params) = turn_log_sql(record)?;
+        self.exec(&sql, params).await?;
         Ok(())
     }
 
@@ -1240,25 +1214,8 @@ impl Store {
         instance: &str,
         detail: &serde_json::Value,
     ) -> Result<()> {
-        self.exec(
-            "INSERT OR REPLACE INTO orch_live_work (thread_id, instance_id, detail, updated_at) VALUES (?1,?2,?3,?4)",
-            vec![
-                s(thread.as_str()),
-                s(instance),
-                s(serde_json::to_string(detail)?),
-                now_ms().into(),
-            ],
-        )
-        .await?;
-        Ok(())
-    }
-
-    pub async fn delete_live_work(&self, thread: &ThreadId) -> Result<()> {
-        self.exec(
-            "DELETE FROM orch_live_work WHERE thread_id = ?1",
-            vec![s(thread.as_str())],
-        )
-        .await?;
+        let (sql, params) = live_work_sql(thread, instance, detail)?;
+        self.exec(&sql, params).await?;
         Ok(())
     }
 
@@ -1319,6 +1276,74 @@ impl Store {
         )
         .await
     }
+}
+
+fn turn_running_sql(id: &ThreadId, run_id: Option<&str>, at: Millis) -> (String, Vec<Value>) {
+    (
+        "UPDATE orch_threads SET turn_state = 'running', active_run_id = COALESCE(?2, active_run_id), \
+         turn_started_at = ?3, updated_at = ?3 WHERE thread_id = ?1 \
+         AND (?2 IS NULL OR NOT EXISTS \
+              (SELECT 1 FROM orch_turns WHERE thread_id = ?1 AND run_id = ?2))"
+            .to_string(),
+        vec![s(id.as_str()), opt(run_id), at.into()],
+    )
+}
+
+fn turn_ended_sql(
+    id: &ThreadId,
+    run_id: Option<&str>,
+    state: TurnState,
+    error: Option<&str>,
+    at: Millis,
+) -> (String, Vec<Value>) {
+    (
+        "UPDATE orch_threads SET turn_state = ?2, turn_ended_at = ?4, last_error = ?3, \
+         active_run_id = NULL, updated_at = ?4 WHERE thread_id = ?1 \
+         AND (?5 IS NULL OR active_run_id IS NULL OR active_run_id = ?5)"
+            .to_string(),
+        vec![
+            s(id.as_str()),
+            s(state.as_str()),
+            opt(error),
+            at.into(),
+            opt(run_id),
+        ],
+    )
+}
+
+fn turn_log_sql(record: &TurnLogRecord) -> Result<(String, Vec<Value>)> {
+    Ok((
+        "INSERT INTO orch_turns (id, thread_id, run_id, status, started_at, ended_at, usage, error) \
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8)"
+            .to_string(),
+        vec![
+            s(record.id.as_str()),
+            s(record.thread_id.as_str()),
+            opt(record.run_id.clone()),
+            s(record.status.as_str()),
+            opt(record.started_at),
+            record.ended_at.into(),
+            json_opt(record.usage.as_ref())?,
+            opt(record.error.clone()),
+        ],
+    ))
+}
+
+fn live_work_sql(
+    thread: &ThreadId,
+    instance: &str,
+    detail: &serde_json::Value,
+) -> Result<(String, Vec<Value>)> {
+    Ok((
+        "INSERT OR REPLACE INTO orch_live_work (thread_id, instance_id, detail, updated_at) VALUES (?1,?2,?3,?4)"
+            .to_string(),
+        vec![
+            s(thread.as_str()),
+            s(instance),
+            s(serde_json::to_string(detail)?),
+            now_ms().into(),
+        ],
+    ))
 }
 
 /// The conditional status move of [`Store::move_task`], for a transaction.
