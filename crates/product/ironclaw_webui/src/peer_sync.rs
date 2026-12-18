@@ -1,36 +1,36 @@
 //! Backend-to-backend automatic config sync over `Full` peer links.
 //!
-//! The same pass the desktop app carries (`ironclaw_rune` client
-//! `config_sync::sync_once`), run here between this backend (in process,
-//! through `ProductSurface`) and each environment it holds a `Full` link
-//! to (over `/api/peer/v1/config-sync/*`). Both manifests are read at once;
-//! only domains whose hashes differ move, in two legs (here to there, then
-//! back with `merge_back`). Each backend stamps when every item last
-//! changed and settles a difference by the later change, so a pass is
-//! idempotent and two backends syncing each other at once do not fight.
-//!
-//! Snapshots pass through as JSON this module does not interpret, and
-//! replies are read leniently, so a newer peer still syncs the domains both
-//! know. Plugins never travel: [`ConfigSyncDomain`] has no plugin domain
-//! and `keys` refuses plugin and channel secrets.
+//! The same pass the desktop app carries
+//! (`ironclaw_product_contracts::config_sync_engine`), run here between
+//! this backend (in process, through `ProductSurface`) and each environment
+//! it holds a `Full` link to (over `/api/peer/v1/config-sync/*`). This
+//! module is the two ends and the schedule. Plugins never travel:
+//! `ConfigSyncDomain` has no plugin domain and `keys` refuses plugin and
+//! channel secrets.
 //!
 //! [`tick`] decides when: on first sight of a link, when this machine's
 //! manifest changed and held still for one tick, and every
 //! [`REMOTE_CHECK_EVERY`] (edits made on the other computer). A peer that
 //! cannot be reached backs off; one that predates the routes (404) is left
-//! alone for [`UNSUPPORTED_PAUSE`].
+//! alone for [`UNSUPPORTED_PAUSE`]. The due peers' manifests are read a few
+//! at a time, so one that cannot be reached holds up no other; the passes
+//! themselves run one after another, so two never write this backend at
+//! once.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::ops::Bound;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use chrono::Utc;
+use futures::StreamExt;
 use ironclaw_host_api::ids::ActivityId;
 use ironclaw_product_contracts::config_sync::{
     CONFIG_SYNC_APPLY_COMMAND, CONFIG_SYNC_EXPORT_VIEW_ID, CONFIG_SYNC_MANIFEST_VIEW_ID,
     ConfigSyncDomain,
+};
+use ironclaw_product_contracts::config_sync_engine::{
+    PassError, PassOptions, Side, SyncEnd, SyncMemo, carry, manifest_of,
 };
 use ironclaw_product_contracts::environment_access::PeerLinkAccess;
 use ironclaw_product_contracts::peer::{
@@ -41,7 +41,6 @@ use ironclaw_product_contracts::surface::{
     ProductSurface, ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceInvokeRequest,
     ProductSurfaceQueryRequest,
 };
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::peer_client::{HttpPeerLinkService, PeerSendError};
@@ -52,14 +51,8 @@ const REMOTE_CHECK_EVERY: Duration = Duration::from_secs(5 * 60);
 const UNSUPPORTED_PAUSE: Duration = Duration::from_secs(6 * 60 * 60);
 /// Back-off after consecutive failed passes to one peer, in seconds.
 const BACKOFF_SECS: [u64; 5] = [30, 60, 120, 300, 600];
-/// Item keys and hashes named in one page request, in bytes: well under the
-/// export route's 1 MiB body limit however long the keys are.
-const HAVE_WINDOW_BYTES: usize = 384 * 1024;
-
-/// Domains that differ and stay that way by design (a side keeps items of
-/// its own, such as an unready `[llm.default]`): the pair of hashes a pass
-/// ended on without writing anything. The same pair is not carried again.
-pub(crate) type SyncMemo = BTreeMap<ConfigSyncDomain, (String, String)>;
+/// Due peers whose manifests are read at the same time.
+const PEER_CHECKS: usize = 4;
 
 type Hashes = BTreeMap<ConfigSyncDomain, String>;
 
@@ -80,13 +73,14 @@ impl std::fmt::Display for SyncError {
     }
 }
 
-/// One backend taking part in a pass.
-#[async_trait]
-pub(crate) trait SyncEnd: Send + Sync {
-    async fn manifest(&self, fresh: bool) -> Result<Value, SyncError>;
-    async fn export(&self, request: &Value) -> Result<Value, SyncError>;
-    async fn apply(&self, request: &Value) -> Result<Value, SyncError>;
+impl SyncError {
+    fn of(error: PassError<Self>) -> Self {
+        error.into_end(Self::Failed)
+    }
 }
+
+/// One end of a pass run from here.
+type End<'a> = dyn SyncEnd<Error = SyncError> + 'a;
 
 /// This backend, through its own `ProductSurface`. Also what the peer
 /// routes forward to on the receiving side.
@@ -152,6 +146,8 @@ fn local_failed(error: ProductSurfaceError) -> SyncError {
 
 #[async_trait]
 impl SyncEnd for LocalEnd {
+    type Error = SyncError;
+
     async fn manifest(&self, fresh: bool) -> Result<Value, SyncError> {
         self.read_manifest(fresh).await.map_err(local_failed)
     }
@@ -180,6 +176,8 @@ fn peer_failed(error: PeerSendError) -> SyncError {
 
 #[async_trait]
 impl SyncEnd for PeerEnd<'_> {
+    type Error = SyncError;
+
     async fn manifest(&self, fresh: bool) -> Result<Value, SyncError> {
         let path = if fresh {
             format!("{PEER_CONFIG_SYNC_MANIFEST_PATH}?fresh=true")
@@ -211,384 +209,6 @@ impl SyncEnd for PeerEnd<'_> {
             .await
             .map_err(peer_failed)
     }
-}
-
-// ---------------------------------------------------------------------------
-// One pass (ported from the desktop client's `sync_once`).
-// ---------------------------------------------------------------------------
-
-/// How one pass ended.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum SyncOutcome {
-    UpToDate,
-    /// Domains in which something was written, on either side, and the
-    /// warnings the applies reported.
-    Applied {
-        domains: Vec<ConfigSyncDomain>,
-        warnings: usize,
-    },
-}
-
-#[derive(Debug)]
-struct Manifest {
-    environment_id: String,
-    hashes: Hashes,
-}
-
-#[derive(Debug, Deserialize)]
-struct Digest {
-    hash: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct RawManifest {
-    environment_id: String,
-    #[serde(default)]
-    domains: BTreeMap<String, Digest>,
-}
-
-fn parse_manifest(value: Value) -> Result<Manifest, SyncError> {
-    let raw: RawManifest = serde_json::from_value(value)
-        .map_err(|e| SyncError::Failed(format!("unreadable config-sync manifest: {e}")))?;
-    Ok(Manifest {
-        environment_id: raw.environment_id,
-        // Domains this build does not know are dropped, not an error.
-        hashes: raw
-            .domains
-            .into_iter()
-            .filter_map(|(name, digest)| Some((ConfigSyncDomain::from_wire(&name)?, digest.hash)))
-            .collect(),
-    })
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct RawOutcome {
-    #[serde(default)]
-    status: String,
-    #[serde(default)]
-    applied_count: u64,
-    #[serde(default)]
-    warnings: Vec<String>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct RawReport {
-    #[serde(default)]
-    domains: BTreeMap<String, RawOutcome>,
-}
-
-/// The domains both backends list that need carrying: those whose content
-/// differs (minus those `memo` says are settled as they are), and a domain
-/// that keeps a per-peer base not yet gone over for this pair of hashes.
-fn differing(ours: &Manifest, theirs: &Manifest, memo: &SyncMemo) -> Vec<ConfigSyncDomain> {
-    ours.hashes
-        .iter()
-        .filter_map(|(domain, a)| {
-            let b = theirs.hashes.get(domain)?;
-            let seen = memo.get(domain).is_some_and(|(x, y)| x == a && y == b);
-            ((a != b && !seen) || (domain.keeps_peer_base() && !seen)).then_some(*domain)
-        })
-        .collect()
-}
-
-/// A reply that is either the result or `{"outcome":"rejected",…}`.
-fn accepted(what: &str, reply: Value) -> Result<Value, SyncError> {
-    if reply.get("outcome").and_then(Value::as_str) == Some("rejected") {
-        let field = reply.get("field").and_then(Value::as_str).unwrap_or("");
-        let reason = reply.get("reason").and_then(Value::as_str).unwrap_or("");
-        return Err(SyncError::Failed(format!(
-            "config {what} refused ({field}): {reason}"
-        )));
-    }
-    Ok(reply)
-}
-
-async fn export_from(end: &dyn SyncEnd, request: &Value) -> Result<Value, SyncError> {
-    accepted("export", end.export(request).await?)
-}
-
-async fn apply_to(
-    end: &dyn SyncEnd,
-    snapshot: &Value,
-    domains: &[ConfigSyncDomain],
-    merge_back: bool,
-) -> Result<RawReport, SyncError> {
-    // The export's own tag is not part of a snapshot.
-    let mut snapshot = snapshot.clone();
-    if let Some(fields) = snapshot.as_object_mut() {
-        fields.remove("outcome");
-    }
-    let mut body = json!({ "snapshot": snapshot, "domains": domains });
-    if merge_back {
-        body["merge_back"] = Value::Bool(true);
-    }
-    let reply = accepted("apply", end.apply(&body).await?)?;
-    serde_json::from_value(reply)
-        .map_err(|e| SyncError::Failed(format!("unreadable config apply reply: {e}")))
-}
-
-/// What the applies of one pass did, per domain.
-#[derive(Default)]
-struct Tally {
-    wrote: BTreeSet<ConfigSyncDomain>,
-    /// Domains an apply could not finish: never settled, carried again.
-    unfinished: BTreeSet<ConfigSyncDomain>,
-    warnings: usize,
-}
-
-impl Tally {
-    fn add(&mut self, raw: RawReport) {
-        for (name, outcome) in raw.domains {
-            let Some(domain) = ConfigSyncDomain::from_wire(&name) else {
-                continue;
-            };
-            if outcome.applied_count > 0 || outcome.status == "applied" {
-                self.wrote.insert(domain);
-            }
-            if outcome.status == "skipped_with_reason" || !outcome.warnings.is_empty() {
-                self.unfinished.insert(domain);
-            }
-            self.warnings += outcome.warnings.len();
-        }
-    }
-}
-
-fn page(snapshot: &Value, domain: ConfigSyncDomain) -> Option<&Value> {
-    snapshot.get("domains")?.get(domain.as_str())
-}
-
-/// The item keys and hashes in one page of an itemized domain.
-fn listed(snapshot: &Value, domain: ConfigSyncDomain) -> Vec<(String, String)> {
-    page(snapshot, domain)
-        .and_then(|p| p.get("items"))
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| {
-                    Some((
-                        item.get("key")?.as_str()?.to_string(),
-                        item.get("hash")?.as_str()?.to_string(),
-                    ))
-                })
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// The page's cursor: `None` at the end; a cursor that is not text, or
-/// that does not move forward, fails the pass instead of looping.
-fn next_after(
-    snapshot: &Value,
-    domain: ConfigSyncDomain,
-    after: &Option<String>,
-) -> Result<Option<String>, SyncError> {
-    let next = match page(snapshot, domain).and_then(|p| p.get("next")) {
-        None | Some(Value::Null) => return Ok(None),
-        Some(Value::String(next)) => next.clone(),
-        Some(_) => return Err(SyncError::Failed("a page cursor was not text".into())),
-    };
-    if after.as_ref().is_some_and(|after| next <= *after) {
-        return Err(SyncError::Failed("a page cursor did not advance".into()));
-    }
-    Ok(Some(next))
-}
-
-/// The part of `have` after `after` that fits one request, and the key it
-/// is complete up to when it had to be cut.
-fn have_window(
-    have: &BTreeMap<String, String>,
-    after: Option<&String>,
-) -> (BTreeMap<String, String>, Option<String>) {
-    let from = after.map_or(Bound::Unbounded, Bound::Excluded);
-    let mut window = BTreeMap::new();
-    let mut bytes = 0usize;
-    for (key, hash) in have.range::<String, _>((from, Bound::Unbounded)) {
-        bytes += serde_json::to_string(key).map_or(6 * key.len(), |s| s.len())
-            + serde_json::to_string(hash).map_or(6 * hash.len(), |s| s.len())
-            + 2;
-        if bytes > HAVE_WINDOW_BYTES && !window.is_empty() {
-            let until = window.keys().next_back().cloned();
-            return (window, until);
-        }
-        window.insert(key.clone(), hash.clone());
-    }
-    (window, None)
-}
-
-/// One end of a pass: the backend and its installation id.
-#[derive(Clone, Copy)]
-struct End<'a> {
-    end: &'a dyn SyncEnd,
-    id: &'a str,
-}
-
-/// What an itemized leg carries.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Leg {
-    /// Content for what the receiver lacks.
-    Content,
-    /// Keys and hashes only, so each side records what both hold.
-    Confirm,
-}
-
-/// The receiver's whole index of one itemized domain, in pages.
-async fn index_of(
-    to: &dyn SyncEnd,
-    domain: ConfigSyncDomain,
-) -> Result<BTreeMap<String, String>, SyncError> {
-    let mut have = BTreeMap::new();
-    let mut after: Option<String> = None;
-    loop {
-        let mut request = json!({ "domains": [domain], "index_only": true });
-        if let Some(after) = &after {
-            request["after"] = Value::String(after.clone());
-        }
-        let index = export_from(to, &request).await?;
-        have.extend(listed(&index, domain));
-        match next_after(&index, domain, &after)? {
-            Some(next) => after = Some(next),
-            None => return Ok(have),
-        }
-    }
-}
-
-/// One itemized domain from `from` to `to`, page by page. Returns what the
-/// sender's pages listed (the sender's index, for the next leg).
-async fn carry_items(
-    (from, to): (End<'_>, End<'_>),
-    domain: ConfigSyncDomain,
-    (merge_back, leg): (bool, Leg),
-    have: Option<BTreeMap<String, String>>,
-    tally: &mut Tally,
-) -> Result<BTreeMap<String, String>, SyncError> {
-    let have = match have {
-        Some(have) => have,
-        None => index_of(to.end, domain).await?,
-    };
-    let mut sender = BTreeMap::new();
-    let mut after: Option<String> = None;
-    loop {
-        let (window, until) = have_window(&have, after.as_ref());
-        let mut request = json!({ "domains": [domain], "have": window, "peer": to.id });
-        if leg == Leg::Confirm {
-            request["index_only"] = Value::Bool(true);
-        }
-        if let Some(after) = &after {
-            request["after"] = Value::String(after.clone());
-        }
-        if let Some(until) = &until {
-            request["until"] = Value::String(until.clone());
-        }
-        let snapshot = export_from(from.end, &request).await?;
-        let next = next_after(&snapshot, domain, &after)?;
-        sender.extend(listed(&snapshot, domain));
-        tally.add(apply_to(to.end, &snapshot, &[domain], merge_back).await?);
-        match next {
-            Some(next) => after = Some(next),
-            None => return Ok(sender),
-        }
-    }
-}
-
-/// One itemized domain both ways, and (for a domain that keeps a base,
-/// when something moved) the confirming round.
-async fn carry_domain(
-    (here, other): (End<'_>, End<'_>),
-    domain: ConfigSyncDomain,
-    tally: &mut Tally,
-) -> Result<(), SyncError> {
-    let ours = carry_items((here, other), domain, (false, Leg::Content), None, tally).await?;
-    let theirs = carry_items(
-        (other, here),
-        domain,
-        (true, Leg::Content),
-        Some(ours),
-        tally,
-    )
-    .await?;
-    if domain.keeps_peer_base() && tally.wrote.contains(&domain) {
-        let ours = carry_items(
-            (here, other),
-            domain,
-            (false, Leg::Confirm),
-            Some(theirs),
-            tally,
-        )
-        .await?;
-        carry_items(
-            (other, here),
-            domain,
-            (true, Leg::Confirm),
-            Some(ours),
-            tally,
-        )
-        .await?;
-    }
-    Ok(())
-}
-
-/// One pass between `here` (this backend) and `other`, both ways. Returns
-/// the memo to pass next time.
-pub(crate) async fn sync_pair(
-    here: &dyn SyncEnd,
-    other: &dyn SyncEnd,
-    mut memo: SyncMemo,
-    fresh: bool,
-) -> Result<(SyncOutcome, SyncMemo), SyncError> {
-    let (ours, theirs) = tokio::join!(here.manifest(fresh), other.manifest(fresh));
-    let (ours, theirs) = (parse_manifest(ours?)?, parse_manifest(theirs?)?);
-    // The same installation on both ends: nothing to carry.
-    if ours.environment_id == theirs.environment_id {
-        return Ok((SyncOutcome::UpToDate, memo));
-    }
-    let domains = differing(&ours, &theirs, &memo);
-    if domains.is_empty() {
-        return Ok((SyncOutcome::UpToDate, memo));
-    }
-    let (paged, plain): (Vec<_>, Vec<_>) = domains.iter().copied().partition(|d| d.itemized());
-    let mut tally = Tally::default();
-    if !plain.is_empty() {
-        let request = json!({ "domains": plain });
-        let snapshot = export_from(here, &request).await?;
-        tally.add(apply_to(other, &snapshot, &plain, false).await?);
-        // The second leg, after the first was applied: what the other side
-        // changed later comes back.
-        let back = export_from(other, &request).await?;
-        tally.add(apply_to(here, &back, &plain, true).await?);
-    }
-    let (here_end, other_end) = (
-        End {
-            end: here,
-            id: &ours.environment_id,
-        },
-        End {
-            end: other,
-            id: &theirs.environment_id,
-        },
-    );
-    for domain in paged {
-        carry_domain((here_end, other_end), domain, &mut tally).await?;
-    }
-    for domain in &domains {
-        // Settled only when a pass ran clean and still wrote nothing: the
-        // difference is then one a side keeps on purpose.
-        if tally.wrote.contains(domain) || tally.unfinished.contains(domain) {
-            memo.remove(domain);
-        } else if let (Some(a), Some(b)) = (ours.hashes.get(domain), theirs.hashes.get(domain)) {
-            memo.insert(*domain, (a.clone(), b.clone()));
-        }
-    }
-    if tally.wrote.is_empty() && tally.unfinished.is_empty() && tally.warnings == 0 {
-        return Ok((SyncOutcome::UpToDate, memo));
-    }
-    Ok((
-        SyncOutcome::Applied {
-            domains: tally.wrote.into_iter().collect(),
-            warnings: tally.warnings,
-        },
-        memo,
-    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -649,36 +269,61 @@ impl PeerSyncState {
     /// One pass to every peer that is due. Returns whether any wrote.
     async fn run_due(
         &mut self,
-        local: &dyn SyncEnd,
-        peers: &[(String, &dyn SyncEnd)],
+        local: &End<'_>,
+        peers: &[(String, &End<'_>)],
         local_changed: bool,
         now: Instant,
     ) -> bool {
+        let due: Vec<_> = peers
+            .iter()
+            .filter(|(id, _)| {
+                let peer = self.peers.entry(id.clone()).or_default();
+                let remote_due = peer
+                    .last_remote_check
+                    .is_none_or(|at| now.saturating_duration_since(at) >= REMOTE_CHECK_EVERY);
+                peer.next_allowed_at.is_none_or(|at| now >= at) && (local_changed || remote_due)
+            })
+            .collect();
+        // Reads only, a few at once, taken as they answer: a peer that
+        // cannot be reached delays no pass but its own.
+        let mut answers = futures::stream::iter(due)
+            .map(
+                |(id, end)| async move { (id, *end, manifest_of(*end, Side::Target, false).await) },
+            )
+            .buffer_unordered(PEER_CHECKS);
         let mut wrote = false;
-        for (id, end) in peers {
+        // One pass at a time: each may write this backend.
+        while let Some((id, end, theirs)) = answers.next().await {
             let peer = self.peers.entry(id.clone()).or_default();
-            if peer.next_allowed_at.is_some_and(|at| now < at) {
-                continue;
-            }
-            let remote_due = peer
-                .last_remote_check
-                .is_none_or(|at| now.saturating_duration_since(at) >= REMOTE_CHECK_EVERY);
-            if !local_changed && !remote_due {
-                continue;
-            }
-            match sync_pair(local, *end, peer.memo.clone(), false).await {
-                Ok((outcome, memo)) => {
+            let pass = async {
+                let theirs = theirs?;
+                // Read again for each pass: the one before may have written.
+                let ours = manifest_of(local, Side::Source, false).await?;
+                let ends = (local, end);
+                carry(
+                    ends,
+                    (&ours, &theirs),
+                    peer.memo.clone(),
+                    PassOptions::default(),
+                )
+                .await
+            };
+            match pass.await.map_err(SyncError::of) {
+                Ok((report, memo)) => {
                     peer.memo = memo;
                     peer.failures = 0;
                     peer.next_allowed_at = None;
                     peer.last_remote_check = Some(now);
-                    match outcome {
-                        SyncOutcome::UpToDate => {
-                            tracing::debug!(peer = %id, "peer config sync: up to date");
-                        }
-                        SyncOutcome::Applied { domains, warnings } => {
-                            wrote |= !domains.is_empty();
-                            tracing::debug!(peer = %id, ?domains, warnings, "peer config sync applied");
+                    match report {
+                        None => tracing::debug!(peer = %id, "peer config sync: up to date"),
+                        Some(report) => {
+                            wrote |= !report.applied.is_empty();
+                            tracing::debug!(
+                                peer = %id,
+                                domains = ?report.applied,
+                                warnings = report.warnings.len(),
+                                "peer config sync applied"
+                            );
                         }
                     }
                 }
@@ -701,9 +346,9 @@ impl PeerSyncState {
 }
 
 async fn local_hashes(local: &LocalEnd) -> Option<Hashes> {
-    match SyncEnd::manifest(local, false)
+    match manifest_of(local, Side::Source, false)
         .await
-        .and_then(parse_manifest)
+        .map_err(SyncError::of)
     {
         Ok(manifest) => Some(manifest.hashes),
         Err(error) => {
@@ -747,9 +392,9 @@ pub(crate) async fn tick(links: &HttpPeerLinkService, state: &mut PeerSyncState)
             environment_id,
         })
         .collect();
-    let peers: Vec<(String, &dyn SyncEnd)> = ends
+    let peers: Vec<(String, &End<'_>)> = ends
         .iter()
-        .map(|end| (end.environment_id.clone(), end as &dyn SyncEnd))
+        .map(|end| (end.environment_id.clone(), end as &End<'_>))
         .collect();
     if state
         .run_due(&local, &peers, local_changed, Instant::now())
@@ -838,8 +483,27 @@ mod tests {
         serde_json::from_value(request["domains"].clone()).unwrap()
     }
 
+    /// A pass with no options, its error as the ends'.
+    async fn sync_pair(
+        here: &End<'_>,
+        other: &End<'_>,
+        memo: SyncMemo,
+    ) -> Result<(Vec<ConfigSyncDomain>, SyncMemo), SyncError> {
+        let (report, memo) = ironclaw_product_contracts::config_sync_engine::sync_pair(
+            here,
+            other,
+            memo,
+            PassOptions::default(),
+        )
+        .await
+        .map_err(SyncError::of)?;
+        Ok((report.map(|r| r.applied).unwrap_or_default(), memo))
+    }
+
     #[async_trait]
     impl SyncEnd for Fake {
+        type Error = SyncError;
+
         async fn manifest(&self, _fresh: bool) -> Result<Value, SyncError> {
             *self.manifests.lock().unwrap() += 1;
             if self.missing.load(std::sync::atomic::Ordering::Relaxed) {
@@ -950,14 +614,8 @@ mod tests {
             .set(Prompts, "prompts-b", 30)
             .item("beta", "skill-b", 7);
 
-        let (outcome, memo) = sync_pair(&a, &b, SyncMemo::new(), false).await.unwrap();
-        assert_eq!(
-            outcome,
-            SyncOutcome::Applied {
-                domains: vec![Config, Prompts, ConfigSyncDomain::Skills],
-                warnings: 0
-            }
-        );
+        let (outcome, memo) = sync_pair(&a, &b, SyncMemo::new()).await.unwrap();
+        assert_eq!(outcome, vec![Config, Prompts, ConfigSyncDomain::Skills]);
         assert_eq!(a.hashes(), b.hashes());
         assert_eq!(a.hashes()[&Config], "config-a");
         assert_eq!(a.hashes()[&Prompts], "prompts-b");
@@ -965,8 +623,8 @@ mod tests {
         assert!(memo.is_empty(), "{memo:?}");
 
         let before = (a.transfers(), b.transfers());
-        let (outcome, _) = sync_pair(&a, &b, memo, false).await.unwrap();
-        assert_eq!(outcome, SyncOutcome::UpToDate);
+        let (outcome, _) = sync_pair(&a, &b, memo).await.unwrap();
+        assert!(outcome.is_empty(), "{outcome:?}");
         assert_eq!(
             (a.transfers(), b.transfers()),
             before,
@@ -981,14 +639,14 @@ mod tests {
         let mut b = Fake::new("env_b").set(Config, "llm-unready", 1);
         b.sticky.insert(Config);
 
-        let (outcome, memo) = sync_pair(&a, &b, SyncMemo::new(), false).await.unwrap();
-        assert_eq!(outcome, SyncOutcome::UpToDate);
+        let (outcome, memo) = sync_pair(&a, &b, SyncMemo::new()).await.unwrap();
+        assert!(outcome.is_empty(), "{outcome:?}");
         assert_eq!(
             memo.get(&Config),
             Some(&("llm-ready".to_string(), "llm-unready".to_string()))
         );
         let before = (a.transfers(), b.transfers());
-        let (_, memo) = sync_pair(&a, &b, memo, false).await.unwrap();
+        let (_, memo) = sync_pair(&a, &b, memo).await.unwrap();
         assert_eq!((a.transfers(), b.transfers()), before);
 
         // A real edit on either side is a new pair: carried again.
@@ -996,7 +654,7 @@ mod tests {
             .lock()
             .unwrap()
             .insert(Config, ("llm-ready-2".into(), 10));
-        sync_pair(&a, &b, memo, false).await.unwrap();
+        sync_pair(&a, &b, memo).await.unwrap();
         assert!(a.transfers() > before.0);
     }
 
@@ -1011,9 +669,9 @@ mod tests {
         state.peers.entry("env_old".into()).or_default().memo =
             SyncMemo::from([(Prompts, ("x".to_string(), "y".to_string()))]);
         let now = Instant::now();
-        let peers: Vec<(String, &dyn SyncEnd)> = vec![
-            ("env_old".into(), &old as &dyn SyncEnd),
-            ("env_new".into(), &current as &dyn SyncEnd),
+        let peers: Vec<(String, &End<'_>)> = vec![
+            ("env_old".into(), &old as &End<'_>),
+            ("env_new".into(), &current as &End<'_>),
         ];
 
         let wrote = state.run_due(&local, &peers, false, now).await;
@@ -1041,10 +699,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_peer_that_does_not_answer_holds_up_no_other() {
+        /// Answers its manifest only once `after` has been written to.
+        struct Late<'a> {
+            after: &'a Fake,
+            answered: tokio::sync::Notify,
+        }
+        #[async_trait]
+        impl SyncEnd for Late<'_> {
+            type Error = SyncError;
+
+            async fn manifest(&self, _: bool) -> Result<Value, SyncError> {
+                while *self.after.applies.lock().unwrap() == 0 {
+                    tokio::task::yield_now().await;
+                }
+                self.answered.notify_one();
+                Err(SyncError::Failed("unreachable".into()))
+            }
+            async fn export(&self, _: &Value) -> Result<Value, SyncError> {
+                unreachable!()
+            }
+            async fn apply(&self, _: &Value) -> Result<Value, SyncError> {
+                unreachable!()
+            }
+        }
+        let local = Fake::new("env_local").set(Config, "here", 5);
+        let current = Fake::new("env_new").set(Config, "there", 1);
+        let late = Late {
+            after: &current,
+            answered: tokio::sync::Notify::new(),
+        };
+        let mut state = PeerSyncState::default();
+        // The late peer is first in line: taken in turn, the pass to the
+        // other would wait for it for ever.
+        let peers: Vec<(String, &End<'_>)> = vec![
+            ("env_late".into(), &late as &End<'_>),
+            ("env_new".into(), &current as &End<'_>),
+        ];
+        let now = Instant::now();
+        let wrote = tokio::time::timeout(
+            Duration::from_secs(10),
+            state.run_due(&local, &peers, false, now),
+        )
+        .await
+        .expect("the reachable peer was not held up");
+        assert!(wrote);
+        assert_eq!(current.hashes()[&Config], "here");
+        late.answered.notified().await;
+        assert_eq!(state.peers["env_late"].failures, 1);
+        assert_eq!(state.peers["env_new"].failures, 0);
+    }
+
+    #[tokio::test]
     async fn an_unreachable_peer_backs_off_and_a_local_edit_waits_one_tick() {
         struct Down;
         #[async_trait]
         impl SyncEnd for Down {
+            type Error = SyncError;
+
             async fn manifest(&self, _: bool) -> Result<Value, SyncError> {
                 Err(SyncError::Failed("unreachable".into()))
             }
@@ -1057,7 +769,7 @@ mod tests {
         }
         let local = Fake::new("env_local");
         let mut state = PeerSyncState::default();
-        let peers: Vec<(String, &dyn SyncEnd)> = vec![("down".into(), &Down as &dyn SyncEnd)];
+        let peers: Vec<(String, &End<'_>)> = vec![("down".into(), &Down as &End<'_>)];
         let mut now = Instant::now();
         let mut waits = Vec::new();
         for _ in 0..6 {

@@ -44,6 +44,7 @@ pub mod cli_updates;
 pub mod command;
 pub mod computer_use;
 pub mod config_sync;
+pub mod config_sync_engine;
 pub mod delivery;
 pub mod descriptors;
 pub mod environment_access;
