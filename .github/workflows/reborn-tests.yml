@@ -385,7 +385,7 @@ jobs:
           pnpm install --frozen-lockfile
 
       - name: Restore Rust cache
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           # ONE shared cache for all ~60 crate-test jobs instead of a per-crate
           # key. Per-crate keys produced ~60 caches (registry + target each,
@@ -642,7 +642,7 @@ jobs:
           mold: true
 
       - name: Restore Rust cache
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           # All 4 root partitions compile the *same* root-package build (they
           # only run different test partitions), and that build is the same
@@ -700,7 +700,7 @@ jobs:
           mold: true
 
       - name: Restore Rust cache
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           # `reborn-direct` is the plain lineage for lanes that run cargo
           # directly (no hermetic wrapper, so the host Cargo home): this job
@@ -838,7 +838,7 @@ jobs:
           pnpm install --frozen-lockfile
 
       - name: Restore Rust cache
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           # ONE shared key across all 5 instrumented lanes: they all
           # instrument the same workspace build, so a per-lane key would just
@@ -1078,7 +1078,7 @@ jobs:
       # set a 40-minute merge-queue wall clock when the gate ran everything).
       - name: Restore Rust cache
         if: github.event_name == 'merge_group' && steps.scope.outputs.should_run == 'true'
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           shared-key: reborn-direct
           save-if: false
@@ -1172,7 +1172,7 @@ jobs:
           pnpm install --frozen-lockfile
 
       - name: Restore Rust cache
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           # Same hermetic stable+mold build as the root partitions: one
           # shared lineage (see crate-tests), saved by this push-run job.
