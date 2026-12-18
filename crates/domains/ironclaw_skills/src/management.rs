@@ -22,6 +22,7 @@ use ironclaw_host_api::{
 };
 
 mod install_bundle;
+mod install_intent;
 #[cfg(test)]
 mod tests;
 
@@ -35,9 +36,11 @@ pub(crate) use install_bundle::{
 };
 
 use install_bundle::{
-    existing_skill_install_matches, install_metadata_source, installed_skill_source,
-    publish_skill_install, read_install_metadata_bytes, validate_install_bundle_files,
+    claim_destination_for_first_write, existing_skill_install_matches, install_metadata_source,
+    installed_skill_source, publish_skill_install, read_install_metadata_bytes,
+    validate_install_bundle_files,
 };
+use install_intent::{clear_install_intent, install_intent_exists};
 
 pub(super) const USER_SKILLS_ROOT: &str = "/skills";
 const SYSTEM_SKILLS_ROOT: &str = "/system/skills";
@@ -408,8 +411,8 @@ pub async fn install_skill(
     let skill_path = skill_scoped_path(USER_SKILLS_ROOT, &skill_name, SKILL_FILE_NAME)?;
 
     log_skill_filesystem_phase("stat_existing_dir", &skill_name, &skill_dir);
-    if stat_optional(context, &skill_dir).await?.is_some() {
-        if existing_skill_install_matches(
+    if stat_optional(context, &skill_dir).await?.is_some()
+        && existing_skill_install_matches(
             context,
             &skill_name,
             &prepared.content,
@@ -418,27 +421,27 @@ pub async fn install_skill(
             request.source_url,
         )
         .await?
-        {
-            tracing::debug!(
-                skill_name = %skill_name,
-                scoped_path = %skill_dir,
-                "skill install matched existing skill directory"
-            );
-            return Ok(SkillInstallResult {
-                name: skill_name.clone(),
-                scoped_path: format!("{USER_SKILLS_ROOT}/{skill_name}/{SKILL_FILE_NAME}"),
-                source: installed_skill_source(request.source),
-            });
-        }
+    {
         tracing::debug!(
             skill_name = %skill_name,
             scoped_path = %skill_dir,
-            "skill install rejected existing skill directory"
+            "skill install matched existing skill directory"
         );
-        return Err(SkillManagementError::new(
-            SkillManagementErrorKind::Conflict,
-        ));
+        // An install that died after its last file and before taking its
+        // intent away is whole; all that is left of it to do is that.
+        if install_intent_exists(context, &skill_name).await? {
+            clear_install_intent(context, &skill_name).await?;
+        }
+        return Ok(SkillInstallResult {
+            name: skill_name.clone(),
+            scoped_path: format!("{USER_SKILLS_ROOT}/{skill_name}/{SKILL_FILE_NAME}"),
+            source: installed_skill_source(request.source),
+        });
     }
+    // A folder there that is not this bundle is refused, unless it is an
+    // earlier install of ours that never reached its `SKILL.md`.
+    let unfinished_first_write =
+        claim_destination_for_first_write(context, &skill_name, &skill_dir).await?;
 
     log_skill_filesystem_phase("stat_existing", &skill_name, &skill_path);
     if stat_optional(context, &skill_path).await?.is_some() {
@@ -459,6 +462,7 @@ pub async fn install_skill(
         request.files,
         request.source,
         request.source_url,
+        unfinished_first_write,
     )
     .await?;
     tracing::debug!(
@@ -693,6 +697,9 @@ pub async fn remove_skill(
             SkillManagementErrorKind::NotFound,
         ));
     }
+    // The intent of an unfinished replacement goes first: left behind, it
+    // would claim whatever folder is next made under this name.
+    clear_install_intent(context, request.name).await?;
     log_skill_filesystem_phase("delete_dir", request.name, &skill_dir);
     context
         .filesystem
