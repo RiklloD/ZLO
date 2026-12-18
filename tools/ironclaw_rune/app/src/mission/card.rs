@@ -2,6 +2,8 @@
 //! what it found or asks.
 
 use rune::{Color, El, TextStyle, col, el, text};
+
+use super::labels::{Rect, overlap};
 use zlo_client::mission::MapTaskState;
 
 use super::camera::HALF;
@@ -11,10 +13,69 @@ use super::near::{project_state_label, small_font, task_state_label};
 use crate::state::State;
 
 const CARD_W: f32 = 300.;
+/// How far the card stands off its node, and off the stage's edges.
+const OFF: f32 = 16.;
+const EDGE: f32 = 10.;
+
+/// How many lines `words` wrap to at `per_char` points a character.
+fn wrapped(words: &str, per_char: f32) -> f32 {
+    words
+        .lines()
+        .map(|line| {
+            (line.chars().count() as f32 * per_char / (CARD_W - 24.))
+                .ceil()
+                .max(1.)
+        })
+        .sum::<f32>()
+        .max(1.)
+}
+
+/// Where the card goes, as its top-left corner's offset from its node in
+/// screen points: the corner of the node where it covers the fewest names
+/// and nodes (`taken`, in scaled points), kept whole inside the stage.
+fn offset(s: &State, pos: [f32; 2], height: f32, taken: &[Rect]) -> [f32; 2] {
+    let camera = &s.mission.camera;
+    let k = camera.k();
+    let c = [pos[0] * k, pos[1] * k];
+    // The stage, in the same scaled points as `taken`.
+    let zero = camera.screen_of([0., 0.]);
+    let [left, right] = super::stage_edges(s);
+    let bottom = camera.viewport[1] - super::bar::room(s, 0.);
+    let stage = [
+        left + EDGE - zero[0],
+        EDGE - zero[1],
+        right - EDGE - zero[0],
+        bottom - zero[1],
+    ];
+    let fit = |from: f32, size: f32, lo: f32, hi: f32| from.min(hi - size).max(lo);
+    let best = [(true, true), (false, true), (true, false), (false, false)]
+        .into_iter()
+        .enumerate()
+        .map(|(rank, (right, below))| {
+            let x = if right {
+                c[0] + OFF
+            } else {
+                c[0] - OFF - CARD_W
+            };
+            let y = if below {
+                c[1] + OFF
+            } else {
+                c[1] - OFF - height
+            };
+            // Slid back inside the stage if this corner runs out of it.
+            let x = fit(x, CARD_W, stage[0], stage[2]);
+            let y = fit(y, height, stage[1], stage[3]);
+            let rect = [x, y, x + CARD_W, y + height];
+            let covered: f32 = taken.iter().map(|b| overlap(rect, *b)).sum();
+            ([x - c[0], y - c[1]], covered + rank as f32)
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1));
+    best.map_or([OFF, OFF], |(at, _)| at)
+}
 
 /// The card under a hovered or selected node: its name, state and what it
 /// found or asks. Long titles are whole here.
-pub(super) fn card(s: &State, id: &NodeId, pos: [f32; 2]) -> Option<El> {
+pub(super) fn card(s: &State, id: &NodeId, pos: [f32; 2], taken: &[Rect]) -> Option<El> {
     let p = &s.palette;
     let store = &s.mission.store;
     let (title, state, state_ink, body, hint): (String, String, Color, Option<String>, &str) =
@@ -107,13 +168,30 @@ pub(super) fn card(s: &State, id: &NodeId, pos: [f32; 2]) -> Option<El> {
             }
             NodeId::Profile(_) => return None,
         };
+    // Its height, near enough to place it: the name, its state, what it
+    // found or asks, and the hint.
+    let mut height = 24. + 18. * wrapped(&title, 7.4) + 4. + 15.;
+    if let Some(body) = &body {
+        height += 4. + 17. * wrapped(body, 6.6);
+    }
+    if !hint.is_empty() {
+        height += 4. + 15.;
+    }
+    let [dx, dy] = offset(s, pos, height, taken);
     let mut body_col = col()
+        .key("mc-card-body")
+        .pin(Some(dx), Some(dy), None, None)
         .w(CARD_W)
         .padding(12.)
         .gap(4.)
         .radius(10.)
         .fill(p.surface_overlay)
         .border(1., p.border_strong)
+        .shadow(
+            8.,
+            24.,
+            Color::BLACK.alpha(if p.light { 0.1 } else { 0.45 }),
+        )
         .child(
             text(title)
                 .font(TextStyle::new(13., 600.))
@@ -135,9 +213,8 @@ pub(super) fn card(s: &State, id: &NodeId, pos: [f32; 2]) -> Option<El> {
     Some(
         el().key("mc-card")
             .pin(Some(HALF + pos[0]), Some(HALF + pos[1]), None, None)
+            .size(1., 1.)
             .origin(0., 0.)
-            .pt(18.)
-            .pl(18.)
             .screen_box(true)
             .inert()
             .transition(crate::design::motion::pop(4.))

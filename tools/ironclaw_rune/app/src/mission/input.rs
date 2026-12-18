@@ -244,3 +244,22 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         _ => false,
     }
 }
+
+/// Keys taken before the focused field sees them. A text field swallows
+/// Backspace even when it is empty, so the field's own key handler never
+/// hears it: this is where Backspace in the bar's empty field lets a picked
+/// `@profile` go, back to the open sheet's task or the camera's profile.
+pub fn on_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let bar = &mut s.mission.bar;
+    if s.page != Page::Mission
+        || ev.key != Key::Backspace
+        || !bar.input.focused
+        || !bar.input.text.is_empty()
+        || bar.picked.is_none()
+    {
+        return false;
+    }
+    tx.animated();
+    bar.picked = None;
+    true
+}

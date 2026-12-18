@@ -711,14 +711,19 @@ pub fn overview_plain(s: &mut State) {
 
 /// `mission-profile`: ZLO fills the stage, its nodes real elements.
 pub fn focused(s: &mut State) {
+    focused_on(s, "zlo");
+}
+
+/// The working day with `profile_id` filling the stage.
+pub fn focused_on(s: &mut State, profile_id: &str) {
     scene(s, day());
     let mut tx = rune::Tx::default();
-    super::focus_profile(s, "zlo", &mut tx);
+    super::focus_profile(s, profile_id, &mut tx);
     // Rest where the fly lands: a scene has no frames to spring through.
     super::refit(s, true);
 }
 
-fn said(key: &str, text: &str) -> Row {
+pub(super) fn said(key: &str, text: &str) -> Row {
     Row::User {
         key: key.into(),
         text: text.into(),
@@ -737,7 +742,7 @@ fn answered(key: &str, text: &str) -> Row {
 }
 
 /// Open `id`'s sheet with `rows` as its thread's transcript.
-fn sheet_on(s: &mut State, id: super::NodeId, rows: Vec<Row>) {
+pub(super) fn sheet_on(s: &mut State, id: super::NodeId, rows: Vec<Row>) {
     let mut tx = rune::Tx::default();
     super::open_node(s, &id, &mut tx);
     if let Some(chat) = s.chat.as_mut() {
@@ -845,11 +850,6 @@ pub fn ledger(s: &mut State) {
     let mut tx = rune::Tx::default();
     super::focus_profile(s, "zlo", &mut tx);
     super::ledger::open(s, "zlo", &mut tx);
-    if let Some(ledger) = s.mission.ledger.as_mut() {
-        ledger.rows = ledger_rows("zlo");
-        ledger.total = 9;
-        ledger.loading = false;
-    }
     s.mission.toast = Some(super::Toast {
         text: "Settled 'Fix the reconnect band flicker'".into(),
         undo: true,

@@ -197,10 +197,17 @@ fn prims(pp: &PlacedProfile, profile: &MapProfile, p: &Palette, look: Look) -> V
     let core = [MID, MID];
     let mut out = Vec::new();
     let tree = look.level != Level::L0 && !look.near;
+    // A neighbour that stepped back is a ring, a core and its projects:
+    // its tasks would be faint specks, most of them off the stage, and
+    // they are most of what a profile paints.
+    let tasks = tree && !look.dim;
     if tree {
         for pj in &pp.projects {
             let at = local(pj.pos);
             out.push(Prim::Line(core, at, ink(0.2)));
+            if !tasks {
+                continue;
+            }
             for pt in &pj.tasks {
                 out.push(Prim::Line(at, local(pt.pos), ink(0.15)));
             }
@@ -218,13 +225,15 @@ fn prims(pp: &PlacedProfile, profile: &MapProfile, p: &Palette, look: Look) -> V
             let Some(project) = profile.projects.get(pj.index) else {
                 continue;
             };
-            for pt in &pj.tasks {
-                if let Some(task) = project.tasks.get(pt.index) {
-                    task_dot(&mut out, local(pt.pos), task, p, g);
+            if tasks {
+                for pt in &pj.tasks {
+                    if let Some(task) = project.tasks.get(pt.index) {
+                        task_dot(&mut out, local(pt.pos), task, p, g);
+                    }
                 }
-            }
-            if let Some(fold) = &pj.folded {
-                out.push(Prim::Disc(local(fold.pos), TASK_DOT * 0.7, ink(0.26)));
+                if let Some(fold) = &pj.folded {
+                    out.push(Prim::Disc(local(fold.pos), TASK_DOT * 0.7, ink(0.26)));
+                }
             }
             project_dot(&mut out, local(pj.pos), project, p, g);
         }
@@ -315,9 +324,16 @@ pub fn profile(s: &State, pp: &PlacedProfile, profile: &MapProfile, look: Look) 
         .hover_border(p.border_strong)
         .role("button")
         .label(format!("Profile {}", profile.display_name))
-        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
-            super::focus_profile(s, &to, tx);
-        });
+        // A drag that starts on a profile moves the map all the same; a
+        // press flies to it.
+        .on_drag(
+            move |s: &mut State, d: &mut rune::Drag, tx: &mut rune::Tx| {
+                if super::stage::pan(s, d, tx) {
+                    tx.animated();
+                    super::focus_profile(s, &to, tx);
+                }
+            },
+        );
 
     // The painted content.
     let drawn = Rc::new(prims(pp, profile, p, look));

@@ -311,6 +311,7 @@ pub const SCENES: &[Scene] = &[
     // Mission control: the map at its distances, empty and crowded.
     ("mission-empty", crate::mission::fixtures::first_run),
     ("mission-ledger", crate::mission::fixtures::ledger),
+    ("mission-hover", crate::mission::demo::hover),
     ("mission-light", |s| {
         crate::mission::fixtures::overview(s);
         light_theme(s);
@@ -319,12 +320,20 @@ pub const SCENES: &[Scene] = &[
     ("mission-nova", crate::mission::fixtures::nova),
     ("mission-overview", crate::mission::fixtures::overview),
     ("mission-profile", crate::mission::fixtures::focused),
+    ("mission-research", crate::mission::demo::research),
+    (
+        "mission-research-sheet",
+        crate::mission::demo::research_sheet,
+    ),
     // The sheet over the map; rendered at 780 pt wide it covers the map.
     (
         "mission-sheet-decision",
         crate::mission::fixtures::sheet_decision,
     ),
-    ("mission-sheet-result", crate::mission::fixtures::sheet_result),
+    (
+        "mission-sheet-result",
+        crate::mission::fixtures::sheet_result,
+    ),
     ("model-picker", |s| {
         crate::chat::model_picker::scene(s, false)
     }),

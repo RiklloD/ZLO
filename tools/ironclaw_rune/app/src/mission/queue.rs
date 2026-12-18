@@ -28,9 +28,13 @@ use crate::state::State;
 
 /// Decision cards drawn at once.
 pub const MAX_CARDS: usize = 3;
-pub const CARD_W: f32 = 580.;
+pub const CARD_W: f32 = 640.;
 /// A compact card's height with the gap under it.
 const CARD_ROOM: f32 = 50.;
+/// The folded count's height with the gap under it.
+const PILL_ROOM: f32 = 34.;
+/// A two-line compact card's extra height.
+const SECOND_LINE: f32 = 33.;
 
 /// A project Nova wants to start, waiting for the person's word.
 #[derive(Clone, Debug, PartialEq)]
@@ -279,7 +283,7 @@ pub fn button(s: &State, key: String, label: &str, weight: Weight) -> El {
     row()
         .key(key)
         .h(28.)
-        .px(11.)
+        .px(10.)
         .center()
         .radius(8.)
         .fill(fill)
@@ -349,16 +353,7 @@ pub fn card(s: &State, stack: &[AttentionItem], full: bool, width: f32) -> El {
     }
     head = head.child(caption(s, elapsed(first.raised_at, now), p.text_faint));
 
-    let title = if many {
-        let tool = first.tool_name.clone().unwrap_or_else(|| "tool".into());
-        format!(
-            "{} {tool} approvals in {}",
-            stack.len(),
-            first.project_title
-        )
-    } else {
-        first.question.clone()
-    };
+    let title = headline(s, stack);
     let question = |words: String| text(words).font(TextStyle::new(13.5, 600.)).color(p.text);
     let mut body = col().w_full().gap(6.).child(head);
     if full {
@@ -454,25 +449,43 @@ pub fn card(s: &State, stack: &[AttentionItem], full: bool, width: f32) -> El {
         body.child(buttons)
     } else {
         // Compact: where it is from, the question and its buttons on one
-        // line. The sheet has the rest.
-        col().w_full().child(
-            row()
+        // line; in a narrow stage the question takes a line of its own, so
+        // it reads whole instead of ending mid-word. The sheet has the rest.
+        let dot = el()
+            .size(7., 7.)
+            .radius(3.5)
+            .fill(if first.seen_at.is_some() {
+                p.warning.alpha(0.5)
+            } else {
+                p.warning
+            });
+        let from = caption(s, profile.clone(), p.text_muted);
+        if two_lines(s, stack, width) {
+            col()
                 .w_full()
-                .gap(10.)
-                .center_y()
+                .gap(5.)
                 .child(
-                    el().size(7., 7.)
-                        .radius(3.5)
-                        .fill(if first.seen_at.is_some() {
-                            p.warning.alpha(0.5)
-                        } else {
-                            p.warning
-                        }),
+                    row()
+                        .w_full()
+                        .gap(8.)
+                        .center_y()
+                        .child(dot)
+                        .child(from)
+                        .child(el().grow(1.).min_w(0.).child(question(title).truncate())),
                 )
-                .child(caption(s, profile.clone(), p.text_muted))
-                .child(el().grow(1.).min_w(0.).child(question(title).truncate()))
-                .child(buttons),
-        )
+                .child(row().w_full().justify_end().child(buttons))
+        } else {
+            col().w_full().child(
+                row()
+                    .w_full()
+                    .gap(9.)
+                    .center_y()
+                    .child(dot)
+                    .child(from)
+                    .child(el().grow(1.).min_w(0.).child(question(title).truncate()))
+                    .child(buttons),
+            )
+        }
     };
 
     let border = if nudged {
@@ -597,12 +610,20 @@ pub fn view(s: &State, typing: bool, width: f32) -> Vec<El> {
     if stacks.is_empty() {
         return out;
     }
-    let waiting = s.mission.store.map.attention.len();
-    if typing {
-        let label = if waiting == 1 {
-            "1 needs you".to_string()
+    // While the person types, or reads a sheet or the ledger, what else
+    // waits is a count: one quiet pill, and `Space` still walks them.
+    let reading = folded(s);
+    if typing || reading {
+        let waiting = if reading {
+            stacks.len()
         } else {
-            format!("{waiting} need you")
+            s.mission.store.map.attention.len()
+        };
+        let label = match (reading && s.mission.sheet.is_some(), waiting) {
+            (true, 1) => "1 more needs you".to_string(),
+            (true, n) => format!("{n} more need you"),
+            (false, 1) => "1 needs you".to_string(),
+            (false, n) => format!("{n} need you"),
         };
         out.push(
             row()
@@ -614,7 +635,14 @@ pub fn view(s: &State, typing: bool, width: f32) -> Vec<El> {
                 .radius(13.)
                 .fill(p.surface_overlay)
                 .border(1., p.border_strong)
+                .hover_fill(p.hover)
                 .transition(crate::design::motion::pop(4.))
+                .role("button")
+                .label(format!("{label}. Go to the next one"))
+                .help("Next  Space")
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    super::next_attention(s, tx);
+                })
                 .child(el().size(7., 7.).radius(3.5).fill(p.warning))
                 .child(text(label).font(TextStyle::new(12., 500.)).color(p.warning)),
         );
@@ -633,6 +661,62 @@ pub fn view(s: &State, typing: bool, width: f32) -> Vec<El> {
         out.push(card(s, stack, false, width));
     }
     out
+}
+
+/// A sheet or the ledger is open: the person is reading one thing, and what
+/// else waits folds to a count so the panel and the map keep their room.
+fn folded(s: &State) -> bool {
+    s.mission.sheet.is_some() || s.mission.ledger.is_some()
+}
+
+/// What a stack's card asks, in one line.
+fn headline(s: &State, stack: &[AttentionItem]) -> String {
+    let Some(first) = stack.first() else {
+        return String::new();
+    };
+    let stepping = s.mission.queue.stepping.as_deref() == Some(first.source_ref.as_str());
+    if stack.len() > 1 && !stepping {
+        let tool = first.tool_name.clone().unwrap_or_else(|| "tool".into());
+        format!(
+            "{} {tool} approvals in {}",
+            stack.len(),
+            first.project_title
+        )
+    } else {
+        first.question.clone()
+    }
+}
+
+/// Whether a compact card `width` wide gives its question a line of its
+/// own: when the question and its buttons would not both fit on one, the
+/// question reads whole above them instead of ending in an ellipsis.
+fn two_lines(s: &State, stack: &[AttentionItem], width: f32) -> bool {
+    let Some(first) = stack.first() else {
+        return false;
+    };
+    let chars = |words: &str| words.chars().count() as f32;
+    let many = stack.len() > 1;
+    let mut buttons: f32 = first
+        .choices
+        .iter()
+        .map(|c| (chars(&c.label) + if many { 4. } else { 0. }) * 7.2 + 26.)
+        .sum();
+    if many {
+        buttons += 96.;
+    }
+    if let Some(choice) = suggestion(s, first) {
+        buttons += (chars(&choice.label) + 14.) * 6.2 + 6.;
+    }
+    let profile = s
+        .mission
+        .store
+        .map
+        .profiles
+        .iter()
+        .find(|x| x.profile_id == first.profile_id)
+        .map_or(0., |x| chars(&x.display_name));
+    let question = chars(&headline(s, stack)) * 7.9;
+    24. + 7. + profile * 6.4 + question + buttons + 30. > width
 }
 
 /// Cards drawn now: three from the overview; one while a profile fills the
@@ -671,22 +755,36 @@ fn confirm_room(confirm: &Confirm, width: f32) -> f32 {
 /// map is framed in what they leave.
 pub fn room(s: &State, width: f32) -> f32 {
     let open = s.mission.sheet.as_ref().and_then(|x| x.thread.clone());
-    let waiting = stacks(s)
-        .iter()
+    let waiting: Vec<_> = stacks(s)
+        .into_iter()
         .filter(|stack| {
             !stack.iter().any(|a| {
                 open.as_deref()
                     .is_some_and(|t| a.thread_id == t || a.root_thread_id == t)
             })
         })
-        .count();
-    let cards = waiting.min(shown_cards(s));
-    let more = if waiting > cards { 22. } else { 0. };
+        .collect();
     let confirm = s
         .mission
         .queue
         .confirm
         .as_ref()
         .map_or(0., |c| confirm_room(c, width));
-    cards as f32 * CARD_ROOM + more + confirm
+    if folded(s) {
+        return confirm + if waiting.is_empty() { 0. } else { PILL_ROOM };
+    }
+    let shown = shown_cards(s);
+    let more = if waiting.len() > shown { 22. } else { 0. };
+    let cards: f32 = waiting
+        .iter()
+        .take(shown)
+        .map(|stack| {
+            if two_lines(s, stack, width) {
+                CARD_ROOM + SECOND_LINE
+            } else {
+                CARD_ROOM
+            }
+        })
+        .sum();
+    cards + more + confirm
 }

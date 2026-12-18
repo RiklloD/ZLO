@@ -7,12 +7,16 @@
 //! | `layout.rs` | pure placement: seats, slots, fans, ceilings |
 //! | `camera.rs` | live offset and scale, fly-to, the four levels |
 //! | `far.rs` | a profile as one painted shape |
+//! | `labels.rs` | where the focused profile's names go so none lies on another |
 //! | `near.rs`, `card.rs` | the focused profile as real elements with connectors; a node's card |
 //! | `motion.rs` | springs and the two capped loops |
 //! | `titlebar.rs`, `index.rs` | the titlebar's pills, the accessible tree |
 //! | `bar.rs` | the one composer (Nova's bar) and everything stacked above it |
 //! | `queue.rs` | what needs the person: the decision cards and their rules |
+//! | `stage.rs` | the world layer, the amber dots, drag / wheel / pinch |
 //! | `sheet.rs` | the overlay that hosts a thread's chat as a brief |
+//! | `settling.rs` | a project leaving the map: the flight, the toast, undo |
+//! | `command.rs` | what the command menu lists and finds on the map |
 //! | `ledger.rs` | settled history, and the Parked / more drawers |
 //! | `live.rs` | the gateway: reads, the hint stream, every change, peers |
 //! | `input.rs` | the one-shot deadlines (`poll`) and the keys |
@@ -25,10 +29,15 @@
 pub mod bar;
 pub mod camera;
 mod card;
+mod command;
+pub mod demo;
 pub mod far;
 pub mod fixtures;
 mod index;
 mod input;
+#[cfg(test)]
+mod interaction_tests;
+mod labels;
 pub mod layout;
 #[cfg(test)]
 mod layout_tests;
@@ -40,27 +49,33 @@ mod near;
 pub mod queue;
 #[cfg(test)]
 mod runtime_tests;
+mod settling;
 pub mod sheet;
+mod stage;
 mod titlebar;
 
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
-use rune::{Cx, El, Phase, TextStyle, Tx, col, el, row, text};
-use rune_kit::Kit;
-use zlo_client::mission::{AttentionItem, MissionHintEvent, MissionMap};
+use rune::Tx;
+use zlo_client::mission::{MissionHintEvent, MissionMap};
 
 use crate::state::{Page, State};
-use camera::{Camera, FOCUS_MAX_K, HALF, Insets, Level, OVERVIEW_MAX_K, WORLD, level_for};
+use camera::{Camera, FOCUS_MAX_K, Insets, Level, OVERVIEW_MAX_K, level_for};
 use layout::{LayoutPrefs, Placed, RING_R};
 use model::{NodeId, Store};
 
-pub use input::{on_key, poll};
+pub use command::{command_entries, command_search, open_from_command};
+pub use input::{on_key, on_key_capture, poll};
+use settling::{finish_settle, settle_due};
+pub use settling::{settle, settle_all_read, undo_settle};
+use stage::go_to_attention;
+pub use stage::{next_attention, view};
 pub use titlebar::{crumbs, titlebar_actions};
 
 /// Below this width the index hides and the map takes the whole page.
 pub const INDEX_MIN_W: f32 = 860.;
-const INDEX_W: f32 = 216.;
+const INDEX_W: f32 = 232.;
 /// The amber dot's screen size.
 const ATTENTION_D: f32 = 12.;
 /// A drag shorter than this is a click.
@@ -122,7 +137,7 @@ pub struct MissionState {
     /// A map has been taken (the first one lands without entrances).
     loaded: bool,
     /// A project on its way into its core, and when it leaves the map.
-    settling: Option<(String, Instant)>,
+    pub(super) settling: Option<(String, Instant)>,
     /// The wake already asked for, so a poll does not ask again.
     wake: Option<Instant>,
     /// The minute the working times were last drawn for.
@@ -134,7 +149,7 @@ pub struct MissionState {
 pub struct Found {
     pub query: String,
     pub rows: Vec<zlo_client::mission::MissionLedgerRow>,
-    asked: u64,
+    pub(super) asked: u64,
 }
 
 impl MissionState {
@@ -220,7 +235,7 @@ fn focus_fit(s: &State, pp: &layout::PlacedProfile, insets: Insets) -> (f32, [f3
     };
     let [free_w, _] = camera.free(insets);
     let wide = |k: f32| {
-        let e = near::extent(s, pp, profile, k);
+        let e = labels::extent(s, pp, profile, k);
         (e[0], e[2])
     };
     let fits = |k: f32| {
@@ -766,626 +781,10 @@ pub fn toggle_keep(s: &mut State, project_id: &str) {
     }
 }
 
-/// Settle a read project: it springs into its core, then leaves the map.
-pub fn settle(s: &mut State, project_id: &str, tx: &mut Tx) {
-    if !s.mission.store.can_settle(project_id) {
-        return;
-    }
-    // One at a time: a settle already on its way lands first.
-    finish_settle(s);
-    if crate::design::look::motion_reduced() {
-        s.mission.settling = Some((project_id.to_string(), Instant::now()));
-        finish_settle(s);
-        return;
-    }
-    let delta = s.mission.placed.profiles.iter().find_map(|pp| {
-        pp.projects
-            .iter()
-            .find(|pj| pj.project_id == project_id)
-            .map(|pj| [pp.center[0] - pj.pos[0], pp.center[1] - pj.pos[1]])
-    });
-    if let Some(delta) = delta {
-        let id = NodeId::Project(project_id.to_string());
-        s.mission.motion.settle(&id, delta);
-    }
-    s.mission.settling = Some((project_id.to_string(), Instant::now() + motion::SETTLE_TIME));
-    tx.wake_after(motion::SETTLE_TIME);
-    s.mission.drawer = None;
-}
-
-/// Take the settling project off the map, tell its gateway, and say so
-/// above the bar with the way back.
-pub(super) fn finish_settle(s: &mut State) -> bool {
-    let Some((project_id, _)) = s.mission.settling.take() else {
-        return false;
-    };
-    settle_now(s, &project_id).is_some()
-}
-
-/// Settle without the flight (the timer, "Settle all read"). Returns the
-/// settled project's title.
-fn settle_now(s: &mut State, project_id: &str) -> Option<String> {
-    let title = s.mission.store.project(project_id)?.title.clone();
-    let thread = s
-        .mission
-        .store
-        .project(project_id)
-        .map(|p| p.lead_thread_id.clone());
-    let now = s.mission.now_ms();
-    let request = s.mission.store.settle(project_id, now)?;
-    let undo = s.mission.store.last_settled() == Some(title.as_str());
-    live::send(s, live::Request::Settle(request));
-    // Its sheet goes with it.
-    if s.mission.selected == Some(NodeId::Project(project_id.to_string()))
-        || s.mission.sheet.as_ref().is_some_and(|x| x.thread == thread)
-    {
-        sheet::close(s);
-        if s.mission.focus.is_some() {
-            refit(s, false);
-        }
-    }
-    s.mission.drawer = None;
-    s.prefs.mission_slots.remove(project_id);
-    relayout(s);
-    let m = &mut s.mission;
-    m.motion.ensure(all_nodes(&m.placed));
-    m.toast = Some(Toast {
-        text: format!("Settled '{title}'"),
-        undo,
-        until: (!s.fixture).then(|| Instant::now() + TOAST_TIME),
-    });
-    Some(title)
-}
-
-/// "Settle all read": every finished, read project of a profile at once.
-pub fn settle_all_read(s: &mut State, profile_id: &str, tx: &mut Tx) {
-    tx.animated();
-    finish_settle(s);
-    let ids = s.mission.store.settleable(profile_id);
-    let count = ids.iter().filter(|id| settle_now(s, id).is_some()).count();
-    if count > 1
-        && let Some(toast) = s.mission.toast.as_mut()
-    {
-        toast.text = format!("Settled {count} read projects");
-    }
-    tx.wake_after(TOAST_TIME);
-}
-
-/// The timer's settle: a read, finished project whose hours are up.
-pub(super) fn settle_due(s: &mut State, project_id: &str) -> bool {
-    finish_settle(s);
-    settle_now(s, project_id).is_some()
-}
-
-/// Put the last settled project back (`mod+z`, the toast's Undo).
-pub fn undo_settle(s: &mut State, tx: &mut Tx) -> bool {
-    let Some(request) = s.mission.store.undo_settle() else {
-        return false;
-    };
-    tx.animated();
-    live::send(s, live::Request::Settle(request));
-    s.mission.toast = None;
-    restructure(s, tx, |_| {});
-    true
-}
-
 /// The quick composer's send while the map shows: the same bar, the same
 /// address (the focused profile, else Nova).
 pub fn quick_send(s: &mut State, text: String) {
     let mut tx = Tx::default();
     s.mission.bar.input.replace_text(text);
     bar::submit(s, &mut tx);
-}
-
-/// What the command menu lists from the map: every project on it, then the
-/// settled work its search found. `(thread id, title, hint)`.
-pub fn command_entries(s: &State) -> Vec<(String, String, String)> {
-    let map = &s.mission.store.map;
-    let mut out: Vec<(String, String, String)> = map
-        .profiles
-        .iter()
-        .flat_map(|profile| {
-            profile
-                .projects
-                .iter()
-                .chain(&profile.parked_projects)
-                .filter(|p| !p.project_id.starts_with("starting:"))
-                .map(|project| {
-                    (
-                        project.lead_thread_id.clone(),
-                        project.title.clone(),
-                        format!("Project · {}", profile.display_name),
-                    )
-                })
-        })
-        .collect();
-    let name = |id: &str| {
-        map.profiles
-            .iter()
-            .find(|p| p.profile_id == id)
-            .map_or_else(|| id.to_string(), |p| p.display_name.clone())
-    };
-    out.extend(s.mission.found.rows.iter().map(|row| {
-        (
-            row.thread_id.clone(),
-            row.title.clone(),
-            format!("Settled · {}", name(&row.profile_id)),
-        )
-    }));
-    out
-}
-
-/// The command menu's search changed: look the words up in every profile's
-/// ledger (one gateway job, a few rows per profile).
-pub fn command_search(s: &mut State, query: &str) {
-    let query = query.trim().to_string();
-    let found = &mut s.mission.found;
-    if found.query == query {
-        return;
-    }
-    found.query = query.clone();
-    found.asked += 1;
-    if query.chars().count() < 2 {
-        found.rows.clear();
-        return;
-    }
-    let asked = found.asked;
-    let profiles: Vec<String> = s
-        .mission
-        .store
-        .map
-        .profiles
-        .iter()
-        .take(24)
-        .map(|p| p.profile_id.clone())
-        .collect();
-    crate::jobs::run(
-        s,
-        "mission",
-        move |c| async move {
-            let mut rows = Vec::new();
-            for profile_id in profiles {
-                let request = zlo_client::mission::MissionLedgerRequest {
-                    profile_id,
-                    query: Some(query.clone()),
-                    cursor: None,
-                    limit: Some(4),
-                };
-                match c.mission_ledger(&request).await {
-                    Ok(page) => rows.extend(page.rows),
-                    Err(e) => tracing::debug!(error = %e, "ledger search failed"),
-                }
-            }
-            Ok(rows)
-        },
-        move |s, result, _| {
-            let found = &mut s.mission.found;
-            if found.asked == asked
-                && let Ok(rows) = result
-            {
-                found.rows = rows;
-            }
-        },
-    );
-}
-
-/// Open a project or settled thread picked in the command menu: on the map
-/// when it is there, else its sheet alone.
-pub fn open_from_command(s: &mut State, thread_id: &str, tx: &mut Tx) {
-    if s.page != Page::Mission {
-        open(s);
-    }
-    if let Some(project_id) = s
-        .mission
-        .store
-        .locate(thread_id)
-        .map(|(_, project)| project.project_id.clone())
-    {
-        open_project(s, &project_id, tx);
-        return;
-    }
-    let title = s
-        .mission
-        .found
-        .rows
-        .iter()
-        .find(|r| r.thread_id == thread_id)
-        .map(|r| r.title.clone())
-        .unwrap_or_default();
-    close_panels(s);
-    sheet::open(s, thread_id, title, false, tx);
-    refit(s, false);
-}
-
-/// `Space`: go to the next thing that needs the person, oldest first, round
-/// and round. Its profile fills the stage and its node opens.
-pub fn next_attention(s: &mut State, tx: &mut Tx) -> bool {
-    // One stop per stack: three approvals of the same tool in one project
-    // are one thing to look at.
-    let items = &s.mission.store.map.attention;
-    let stacks = model::stacks(items);
-    if stacks.is_empty() {
-        return false;
-    }
-    let after = s
-        .mission
-        .walked
-        .as_ref()
-        .and_then(|last| {
-            stacks
-                .iter()
-                .position(|stack| stack.items.iter().any(|i| &items[*i].source_ref == last))
-        })
-        .map_or(0, |i| (i + 1) % stacks.len());
-    let Some(item) = stacks[after].items.first().map(|i| items[*i].clone()) else {
-        return false;
-    };
-    go_to_attention(s, &item, tx);
-    true
-}
-
-/// Open the node an attention item sits on. It becomes the decision `Enter`
-/// answers (where the rules allow a default at all).
-pub(super) fn go_to_attention(s: &mut State, item: &AttentionItem, tx: &mut Tx) {
-    tx.animated();
-    let id = if s.mission.store.task(&item.thread_id).is_some() {
-        NodeId::Task(item.thread_id.clone())
-    } else {
-        NodeId::Project(item.root_thread_id.clone())
-    };
-    if thread_of(s, &id).is_some() && s.mission.store.locate(&item.root_thread_id).is_some() {
-        open_node(s, &id, tx);
-    } else {
-        focus_profile(s, &item.profile_id, tx);
-    }
-    s.mission.walked = Some(item.source_ref.clone());
-    let now = s.mission.now_ms();
-    see(s, &item.source_ref, now);
-}
-
-/// Where an attention item's dot sits: on its task, else on its project,
-/// its profile's "+ n more" or the core.
-fn attention_pos(placed: &Placed, item: &AttentionItem) -> Option<[f32; 2]> {
-    let pp = placed
-        .profiles
-        .iter()
-        .find(|p| p.profile_id == item.profile_id)?;
-    let project = pp
-        .projects
-        .iter()
-        .find(|pj| pj.project_id == item.root_thread_id);
-    let task = project.and_then(|pj| {
-        pj.tasks
-            .iter()
-            .find(|t| t.thread_id == item.thread_id)
-            .map(|t| t.pos)
-    });
-    task.or(project.map(|pj| pj.pos)).or(Some(pp.center))
-}
-
-/// The amber dots: real elements at every level, one per node that needs
-/// the person, pinging while any of its items is unseen.
-fn attention_dots(s: &State) -> Vec<El> {
-    let p = &s.palette;
-    let live = lively(s);
-    let mut placed: Vec<[f32; 2]> = Vec::new();
-    let mut dots = Vec::new();
-    for item in &s.mission.store.map.attention {
-        let Some(pos) = attention_pos(&s.mission.placed, item) else {
-            continue;
-        };
-        if placed.contains(&pos) {
-            continue;
-        }
-        placed.push(pos);
-        let unseen = s
-            .mission
-            .store
-            .unseen()
-            .any(|a| attention_pos(&s.mission.placed, a) == Some(pos));
-        let key = format!("mc-attn-{}", item.source_ref);
-        let source = item.source_ref.clone();
-        let d = ATTENTION_D;
-        let mut dot = el()
-            .key(key.clone())
-            .pin(
-                Some(HALF + pos[0] - d / 2.),
-                Some(HALF + pos[1] - d / 2.),
-                None,
-                None,
-            )
-            .size(d, d)
-            .screen_box(true);
-        if let Some(ping) = motion::ping(&key, d, p.warning, unseen && live) {
-            dot = dot.child(ping.pin(Some(0.), Some(0.), None, None));
-        }
-        dots.push(
-            dot.child(
-                el().key(format!("{key}-dot"))
-                    .pin(Some(0.), Some(0.), None, None)
-                    .size(d, d)
-                    .radius(d / 2.)
-                    .fill(p.warning)
-                    .press_scale(crate::design::motion::press())
-                    .role("button")
-                    .label(format!("Needs you: {}", item.question))
-                    .on_press(move |s: &mut State, tx: &mut Tx| {
-                        let item = s
-                            .mission
-                            .store
-                            .map
-                            .attention
-                            .iter()
-                            .find(|a| a.source_ref == source)
-                            .cloned();
-                        if let Some(item) = item {
-                            go_to_attention(s, &item, tx);
-                        }
-                    }),
-            ),
-        );
-    }
-    dots
-}
-
-/// The wheel: a pinch-like zoom with `mod` held, else a pan. Lands on the
-/// camera's live values; only a level change commits.
-fn zoomed(s: &mut State, x: f32, y: f32, factor: f32, tx: &mut Tx) {
-    let level = s.mission.camera.zoom_about(x, y, factor);
-    let level = match level {
-        // A node stays open while the scale stays in the profile range.
-        Level::L2 if s.mission.sheet.as_ref().is_some_and(|x| !x.nova) => Level::L3,
-        level => level,
-    };
-    if level == s.mission.camera.level {
-        tx.live_only();
-        return;
-    }
-    s.mission.camera.level = level;
-    if level >= Level::L2 {
-        // Zoomed in by hand: the profile under the pointer is the near one.
-        let at = s.mission.camera.world_at(x, y);
-        let nearest = s
-            .mission
-            .placed
-            .profiles
-            .iter()
-            .min_by(|a, b| {
-                let d = |c: [f32; 2]| (c[0] - at[0]).powi(2) + (c[1] - at[1]).powi(2);
-                d(a.center).total_cmp(&d(b.center))
-            })
-            .map(|p| p.profile_id.clone());
-        s.mission.focus = nearest;
-    } else {
-        s.mission.focus = None;
-        s.mission.selected = None;
-        s.mission.sheet = None;
-        s.mission.drawer = None;
-    }
-}
-
-pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El {
-    let p = &s.palette;
-    let m = &s.mission;
-    let level = m.camera.level;
-    let near_level = level >= Level::L2;
-    let mut children: Vec<El> = Vec::new();
-    if m.placed.sections.len() > 1 {
-        for section in &m.placed.sections {
-            let Some(name) = &section.name else { continue };
-            children.push(
-                col()
-                    .key(format!("mc-section-{name}"))
-                    .pin(
-                        Some(HALF + section.center[0] - 150.),
-                        Some(HALF + section.top - 60.),
-                        None,
-                        None,
-                    )
-                    .w(300.)
-                    .h(40.)
-                    .origin(0.5, 1.)
-                    .justify_end()
-                    .items_center()
-                    .screen_box(true)
-                    .inert()
-                    .child(
-                        text(name.to_uppercase())
-                            .font(TextStyle::new(11., 600.))
-                            .color(p.text_faint),
-                    ),
-            );
-        }
-    }
-    let mut near: Vec<El> = Vec::new();
-    for pp in &m.placed.profiles {
-        let Some(profile) = m.store.map.profiles.get(pp.index) else {
-            continue;
-        };
-        if !in_section(s, pp.index) {
-            continue;
-        }
-        let focused = m.focus.as_deref() == Some(pp.profile_id.as_str());
-        let dim = near_level && m.focus.is_some() && !focused;
-        let look = far::Look {
-            level,
-            dim,
-            near: near_level && focused,
-            // A stepped-back neighbour whose name the index or a sheet
-            // would cut in half goes without it.
-            unnamed: dim && !m.camera.touched && {
-                let x = m.camera.screen_of(pp.center)[0];
-                let [left, right] = stage_edges(s);
-                x - NEIGHBOUR_NAME_HALF < left || x + NEIGHBOUR_NAME_HALF > right
-            },
-        };
-        children.extend(far::profile(s, pp, profile, look));
-        if look.near {
-            near = near::profile(s, pp, profile);
-        }
-    }
-    // The focused profile's elements over every painted profile, the amber
-    // dots over everything.
-    children.extend(near);
-    children.extend(attention_dots(s));
-    children.extend(ledger::drawer(s));
-
-    let world = m.camera.bind(
-        el().key("mc-world")
-            .pin(Some(0.), Some(0.), None, None)
-            .size(WORLD, WORLD)
-            .origin(0., 0.)
-            .children(children),
-    );
-    // The map draws only where nothing lies over it: right of the index,
-    // left of an open sheet or ledger. The camera's points stay the page's.
-    let [vw, vh] = m.camera.viewport;
-    let panel = panel_room(s);
-    let [clip_l, stage_r] = stage_edges(s);
-    let clip_r = vw - stage_r;
-    let stage = el()
-        .key("mc-stage")
-        .pin(Some(clip_l), Some(0.), Some(clip_r), Some(0.))
-        .clip_rounded(0.)
-        .child(
-            el().key("mc-stage-page")
-                .pin(Some(-clip_l), Some(0.), None, None)
-                .size(vw.max(1.), vh.max(1.))
-                .child(world),
-        );
-    let viewport = el()
-        .key("mc-viewport")
-        .pin(Some(0.), Some(0.), Some(0.), Some(0.))
-        .clip_rounded(0.)
-        .on_wheel(|s: &mut State, e: rune::WheelEvent, tx: &mut Tx| {
-            if e.mods.cmd || e.mods.ctrl {
-                zoomed(s, e.x, e.y, (e.dy * 0.004).exp(), tx);
-            } else {
-                s.mission.camera.pan_by(e.dx, e.dy);
-                tx.live_only();
-            }
-            true
-        })
-        .on_magnify(|s: &mut State, e: rune::MagnifyEvent, tx: &mut Tx| {
-            zoomed(s, e.x, e.y, 1. + e.delta, tx);
-            true
-        })
-        .on_drag(
-            |s: &mut State, d: &mut rune::Drag, tx: &mut Tx| match d.phase {
-                Phase::Down => {
-                    s.mission.camera.drag(true, 0., 0.);
-                    tx.live_only();
-                }
-                Phase::Move => {
-                    if d.dx.abs().max(d.dy.abs()) > CLICK_SLOP {
-                        s.mission.camera.drag(false, d.dx, d.dy);
-                    }
-                    tx.live_only();
-                }
-                Phase::Up => {
-                    s.mission.camera.end_drag();
-                    // A press on empty map backs out one level.
-                    if d.dx.abs().max(d.dy.abs()) <= CLICK_SLOP {
-                        back(s);
-                    } else {
-                        tx.live_only();
-                    }
-                }
-            },
-        )
-        .child(stage);
-    let mut page = el()
-        .key("mission")
-        .w_full()
-        .h_full()
-        .fill(p.bg)
-        .on_layout(|s: &mut State, rect: [f32; 4]| resized(s, [rect[2], rect[3]]))
-        .child(viewport);
-    if index_shown(s) {
-        page = page.child(index::view(s, INDEX_W));
-    }
-    if strip_shown(s) {
-        page = page.child(section_strip(s));
-    }
-    // A side panel over the map: the sheet, else the ledger.
-    if let Some(side) = sheet::view(s, k).or_else(|| ledger::view(s)) {
-        page = page.child(side);
-    }
-    // The bar stays, whatever is open, centred in what the panel leaves.
-    page.child(bar::dock(s, panel))
-}
-
-/// `All · Home · Study · Work`: narrows a crowded map to one section.
-fn section_strip(s: &State) -> El {
-    let p = &s.palette;
-    let m = &s.mission;
-    let mut names: Vec<Option<String>> = vec![None];
-    names.extend(
-        m.placed
-            .sections
-            .iter()
-            .filter_map(|x| x.name.clone())
-            .map(Some),
-    );
-    let chips = names.into_iter().map(|name| {
-        let on = m.section == name;
-        let label = name.clone().unwrap_or_else(|| "All".into());
-        let count = match &name {
-            None => m.store.map.profiles.len(),
-            Some(n) => m
-                .store
-                .map
-                .profiles
-                .iter()
-                .filter(|x| x.section.as_ref() == Some(n))
-                .count(),
-        };
-        row()
-            .key(format!("mc-section-chip-{label}"))
-            .h(26.)
-            .px(11.)
-            .gap(6.)
-            .center_y()
-            .radius(13.)
-            .fill(if on {
-                p.surface_raised
-            } else {
-                rune::Color::TRANSPARENT
-            })
-            .hover_fill(p.hover)
-            .press_scale(crate::design::motion::press())
-            .role("button")
-            .label(format!("Show {label}: {count} profiles"))
-            .on_press(move |s: &mut State, tx: &mut Tx| {
-                tx.animated();
-                show_section(s, name.clone());
-            })
-            .child(
-                text(label)
-                    .font(TextStyle::new(12.5, if on { 600. } else { 500. }))
-                    .color(if on { p.text } else { p.text_muted }),
-            )
-            .child(
-                text(count.to_string())
-                    .font(TextStyle::new(11.5, 400.))
-                    .color(p.text_faint),
-            )
-    });
-    let left = if index_shown(s) { INDEX_W } else { 0. };
-    row()
-        .key("mc-sections")
-        .pin(Some(left), Some(10.), Some(0.), None)
-        .h(30.)
-        .center()
-        .child(
-            row()
-                .gap(2.)
-                .padding(2.)
-                .radius(15.)
-                .fill(p.surface_overlay)
-                .border(1., p.border)
-                .role("group")
-                .label("Sections")
-                .children(chips),
-        )
 }

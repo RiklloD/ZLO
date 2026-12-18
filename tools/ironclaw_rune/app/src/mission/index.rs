@@ -5,18 +5,35 @@
 //! and layout as the map, so the two cannot disagree. Hidden below 860 pt.
 
 use rune::{Color, El, TextStyle, Tx, col, el, row, text};
-use zlo_client::mission::MapTaskState;
+use zlo_client::mission::{MapProjectState, MapTaskState};
 
 use super::model::NodeId;
 use crate::state::State;
+
+/// A nested row's state mark.
+const MARK_D: f32 = 6.;
+
+/// What a project or task row says at its end, without words: the names
+/// keep the column.
+#[derive(Clone, Copy, PartialEq)]
+enum Mark {
+    /// Amber: it needs the person.
+    NeedsYou,
+    /// A dim dot: an agent is on it.
+    Working,
+    /// A hollow ring: a result nobody has read yet.
+    New,
+}
 
 /// One row of the tree.
 struct Entry {
     id: NodeId,
     depth: u8,
     name: String,
-    /// The few words at the row's end, and their colour.
+    /// The few words at a profile row's end, and their colour.
     meta: Option<(String, Color)>,
+    /// A nested row's state, as a small mark at its end.
+    mark: Option<Mark>,
     /// What a screen reader says.
     spoken: String,
     /// The number key that flies to it (profiles 1 to 9).
@@ -53,6 +70,7 @@ fn entries(s: &State) -> Vec<Entry> {
             depth: 0,
             name: profile.display_name.clone(),
             meta,
+            mark: None,
             spoken: format!("Profile {}, {spoken}", profile.display_name),
             number: (n < 9).then_some(n + 1),
         });
@@ -68,11 +86,19 @@ fn entries(s: &State) -> Vec<Entry> {
                 id: NodeId::Project(pj.project_id.clone()),
                 depth: 1,
                 name: project.title.clone(),
-                meta: pj.needs_you.then(|| ("needs you".to_string(), p.warning)),
+                meta: None,
+                mark: if pj.needs_you {
+                    Some(Mark::NeedsYou)
+                } else if project.state == MapProjectState::CompleteUnread {
+                    Some(Mark::New)
+                } else {
+                    None
+                },
                 spoken: format!(
-                    "Project {}, {state}, {} tasks",
+                    "Project {}, {state}, {} tasks{}",
                     project.title,
-                    project.tasks.len()
+                    project.tasks.len(),
+                    if pj.needs_you { ", needs you" } else { "" }
                 ),
                 number: None,
             });
@@ -81,17 +107,18 @@ fn entries(s: &State) -> Vec<Entry> {
                     continue;
                 };
                 let state = super::near::task_state_label(task.state);
-                let meta = match task.state {
-                    MapTaskState::NeedsYou => Some(("needs you".to_string(), p.warning)),
-                    MapTaskState::NewResult => Some(("new".to_string(), p.text)),
-                    MapTaskState::Working => Some(("working".to_string(), p.text_faint)),
+                let mark = match task.state {
+                    MapTaskState::NeedsYou => Some(Mark::NeedsYou),
+                    MapTaskState::NewResult => Some(Mark::New),
+                    MapTaskState::Working => Some(Mark::Working),
                     _ => None,
                 };
                 out.push(Entry {
                     id: NodeId::Task(pt.thread_id.clone()),
                     depth: 2,
                     name: task.title.clone(),
-                    meta,
+                    meta: None,
+                    mark,
                     spoken: format!("Task {}, {state}", task.title),
                     number: None,
                 });
@@ -170,8 +197,8 @@ pub fn view(s: &State, width: f32) -> El {
             .w_full()
             .h(if e.depth == 0 { 30. } else { 26. })
             .pl(8. + 14. * f32::from(e.depth))
-            .pr(8.)
-            .gap(9.)
+            .pr(10.)
+            .gap(8.)
             .center_y()
             .radius(7.)
             .hover_fill(p.hover)
@@ -195,6 +222,14 @@ pub fn view(s: &State, width: f32) -> El {
         }
         if let Some((meta, meta_ink)) = e.meta {
             line = line.child(text(meta).font(TextStyle::new(11.5, 500.)).color(meta_ink));
+        }
+        if let Some(mark) = e.mark {
+            let dot = el().size(MARK_D, MARK_D).radius(MARK_D / 2.);
+            line = line.child(match mark {
+                Mark::NeedsYou => dot.fill(p.warning),
+                Mark::Working => dot.fill(p.text.alpha(0.42)),
+                Mark::New => dot.border(1.25, p.text),
+            });
         }
         line
     });

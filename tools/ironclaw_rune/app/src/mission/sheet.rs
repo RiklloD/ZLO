@@ -19,7 +19,6 @@ use zlo_client::mission::{MapEnvironment, MapProjectState, MapTaskState};
 use zlo_client::orchestration::TaskStatus;
 use zlo_client::transcript::Row;
 
-use super::model::NodeId;
 use super::near::{elapsed, project_state_label, task_state_label};
 use super::queue::{self, Weight};
 use crate::state::{Page, State};
@@ -35,8 +34,6 @@ pub struct Sheet {
     pub nova: bool,
     /// "Show the work": the whole transcript instead of the brief.
     pub work: bool,
-    /// Where on screen it grew from (its node), as a part of the page.
-    pub from: [f32; 2],
 }
 
 /// The sheet's width: beside the map, or all of it in a narrow window.
@@ -72,19 +69,11 @@ fn host(s: &mut State, thread_id: &str) {
     }
 }
 
-fn origin(s: &State, id: Option<&NodeId>) -> [f32; 2] {
-    let [w, h] = s.mission.camera.viewport;
-    id.and_then(|id| super::bar::screen_of(s, id))
-        .map(|[x, y]| [(x / w.max(1.)).clamp(0., 1.), (y / h.max(1.)).clamp(0., 1.)])
-        .unwrap_or([0.5, 1.])
-}
-
 /// Open a thread's sheet. `remote`: it runs on a linked computer, whose
 /// transcript this gateway does not hold, so the brief shows what the map
 /// knows.
 pub fn open(s: &mut State, thread_id: &str, title: String, remote: bool, tx: &mut Tx) {
     tx.animated();
-    let from = origin(s, s.mission.selected.as_ref());
     s.mission.ledger = None;
     s.mission.drawer = None;
     s.mission.sheet = Some(Sheet {
@@ -92,7 +81,6 @@ pub fn open(s: &mut State, thread_id: &str, title: String, remote: bool, tx: &mu
         title,
         nova: false,
         work: false,
-        from,
     });
     if !remote {
         host(s, thread_id);
@@ -112,7 +100,6 @@ pub fn open_nova(s: &mut State, tx: &mut Tx) {
         title: "Nova".into(),
         nova: true,
         work: true,
-        from: [0.5, 1.],
     });
     match thread {
         Some(thread_id) => host(s, &thread_id),
@@ -499,9 +486,11 @@ fn brief(s: &State, sheet: &Sheet, f: &Facts, k: &Kit, inner: f32) -> El {
 
 /// The frame both side panels (the sheet, the ledger) sit in: on the right
 /// of the map, or over all of it in a narrow window (the bar stays).
-pub fn panel(s: &State, key: &str, from: [f32; 2], content: El) -> El {
+pub fn panel(s: &State, key: &str, content: El) -> El {
     let p = &s.palette;
     let cover = covers(s);
+    // All of its width and its margin: it starts fully off the window.
+    let slide = width(s) + 24.;
     let frame = col()
         .key(key.to_string())
         .radius(if cover { 0. } else { 14. })
@@ -509,16 +498,14 @@ pub fn panel(s: &State, key: &str, from: [f32; 2], content: El) -> El {
         .fill(p.surface_overlay)
         .border(if cover { 0. } else { 1. }, p.border_strong)
         .clip_rounded(if cover { 0. } else { 14. })
-        // It grows out of its node and folds back into it.
-        .origin(from[0], from[1])
+        // It slides in from the window's right edge and back out, opaque
+        // all the way: a panel that fades in lets the map's names show
+        // through its own text while the stage is still making room.
         .transition(
-            Transition::opacity()
-                .combined(Transition::scale(0.9))
-                .combined(Transition::offset(24., 0.))
-                .springs(rune::SpringPair::with_exit_ratio(
-                    crate::design::motion::pop_spring(),
-                    0.7,
-                )),
+            Transition::offset(slide, 0.).springs(rune::SpringPair::with_exit_ratio(
+                crate::design::motion::pop_spring(),
+                0.7,
+            )),
         )
         .role("group")
         .child(content);
@@ -601,5 +588,5 @@ pub fn view(s: &State, k: &Kit) -> Option<El> {
         .label(format!("Sheet: {}", sheet.title))
         .child(header(s, sheet, &f))
         .child(body);
-    Some(panel(s, &key, sheet.from, content))
+    Some(panel(s, &key, content))
 }

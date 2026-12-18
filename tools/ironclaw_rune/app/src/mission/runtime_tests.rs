@@ -21,7 +21,7 @@ fn no_init() -> State {
     unreachable!("tests build the state themselves")
 }
 
-fn runtime(fill: fn(&mut State)) -> Runtime<State> {
+pub(super) fn runtime(fill: fn(&mut State)) -> Runtime<State> {
     let app = App::new(AppSpec::new(
         "ZLO test",
         (1280., 820.),
@@ -39,13 +39,13 @@ fn runtime(fill: fn(&mut State)) -> Runtime<State> {
 }
 
 /// Run frames until every spring has landed.
-fn settle(rt: &mut Runtime<State>) {
+pub(super) fn settle(rt: &mut Runtime<State>) {
     for _ in 0..240 {
         rt.frame(1. / 60.);
     }
 }
 
-fn key(rt: &mut Runtime<State>, key: Key) {
+pub(super) fn key(rt: &mut Runtime<State>, key: Key) {
     rt.key(KeyEvent {
         key,
         mods: Mods::default(),
@@ -64,17 +64,17 @@ fn command(rt: &mut Runtime<State>, c: char) {
     rt.frame(1. / 60.);
 }
 
-fn typed(rt: &mut Runtime<State>, text: &str) {
+pub(super) fn typed(rt: &mut Runtime<State>, text: &str) {
     key(rt, Key::Text(text.into()));
 }
 
-fn shown(rt: &Runtime<State>, key: &str) -> bool {
+pub(super) fn shown(rt: &Runtime<State>, key: &str) -> bool {
     rt.elements()
         .iter()
         .any(|e| e.key.as_deref() == Some(key) && !e.exiting)
 }
 
-fn sent(rt: &Runtime<State>) -> &[Request] {
+pub(super) fn sent(rt: &Runtime<State>) -> &[Request] {
     &rt.state.mission.live.sent
 }
 
@@ -805,6 +805,15 @@ fn a_press_on_a_profile_core_opens_its_ledger() {
     assert_eq!(request.profile_id, "zlo");
     assert!(request.cursor.is_none() && request.query.is_none());
 
+    // The fixture's own page is there at once: never a blank panel.
+    assert!(
+        rt.state
+            .mission
+            .ledger
+            .as_ref()
+            .is_some_and(|l| !l.loading && l.rows.len() == 6)
+    );
+
     // A page lands; an older query's page is dropped.
     let page = |rows| zlo_client::mission::MissionLedgerPage {
         rows,
@@ -814,7 +823,11 @@ fn a_press_on_a_profile_core_opens_its_ledger() {
     rt.update(|s, _| {
         super::ledger::landed(s, "zlo", asked - 1, false, Ok(page(Vec::new())));
     });
-    assert!(rt.state.mission.ledger.as_ref().is_some_and(|l| l.loading));
+    assert_eq!(
+        rt.state.mission.ledger.as_ref().map(|l| l.rows.len()),
+        Some(6),
+        "an older query's empty page changed nothing"
+    );
     rt.update(|s, _| {
         super::ledger::landed(
             s,

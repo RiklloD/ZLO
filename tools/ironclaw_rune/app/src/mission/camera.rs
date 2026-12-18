@@ -31,8 +31,14 @@ const L0_LEAVE: f32 = 0.47;
 const L2_ENTER: f32 = 1.55;
 const L2_LEAVE: f32 = 1.35;
 
-/// The fly-to spring: quick, no bounce.
-const FLY: Spring = Spring::new(0.42, 0.0);
+/// The fly-to spring: quick, no bounce. Critically damped, it covers 95%
+/// of the way in about 0.23 s and reads as landed by 0.3 s.
+const FLY: Spring = Spring::new(0.3, 0.0);
+/// Where the spring counts as landed: half a point of offset, and a scale
+/// step that moves the far edge of the stage by less than that. Without
+/// these the last sub-pixel of a fly keeps drawing frames nobody can see.
+const REST_OFFSET: f32 = 0.5;
+const REST_SCALE: f32 = 0.0002;
 
 /// How far away the map is seen from (the four distances).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -97,6 +103,8 @@ pub struct Camera {
     pub touched: bool,
     /// The offset a drag started from.
     drag_from: Option<[f32; 2]>,
+    /// A drag is moving the view (the hand is closed).
+    pub panning: bool,
 }
 
 impl Default for Camera {
@@ -110,6 +118,7 @@ impl Default for Camera {
             level: Level::L1,
             touched: false,
             drag_from: None,
+            panning: false,
         }
     }
 }
@@ -120,12 +129,21 @@ impl Camera {
     /// text stay in screen units at every zoom.
     pub fn bind(&self, world: El) -> El {
         world
-            .live_offset(self.offset.smooth(FLY))
-            .live_scale_screen(self.scale.smooth(FLY), ScreenScale::ALL)
+            .live_offset(self.offset.smooth(FLY).rest_within(REST_OFFSET))
+            .live_scale_screen(
+                self.scale.smooth(FLY).rest_within(REST_SCALE),
+                ScreenScale::ALL,
+            )
     }
 
     pub fn k(&self) -> f32 {
         self.k
+    }
+
+    /// Where the world layer's corner is heading, in viewport points.
+    #[cfg(test)]
+    pub fn at(&self) -> [f32; 2] {
+        self.at
     }
 
     /// The world point at viewport point `(x, y)`.
@@ -189,8 +207,10 @@ impl Camera {
     }
 
     /// Scale by `factor` keeping the world point under viewport point
-    /// `(x, y)` where it is. Lands at once. Returns the level it leads to.
-    pub fn zoom_about(&mut self, x: f32, y: f32, factor: f32) -> Level {
+    /// `(x, y)` where it is. Lands at once, or glides there when `eased` (a
+    /// wheel's notch): offset and scale ride the same spring, so the point
+    /// under the pointer stays put on the way. Returns the level it leads to.
+    pub fn zoom_about(&mut self, x: f32, y: f32, factor: f32, eased: bool) -> Level {
         if !factor.is_finite() || factor <= 0. {
             return self.level;
         }
@@ -199,8 +219,13 @@ impl Camera {
         self.at = [x - world[0] * k, y - world[1] * k];
         self.k = k;
         self.touched = true;
-        self.offset.snap(self.at);
-        self.scale.snap(self.k);
+        if eased {
+            self.offset.set(self.at);
+            self.scale.set(self.k);
+        } else {
+            self.offset.snap(self.at);
+            self.scale.snap(self.k);
+        }
         level_for(self.level, k)
     }
 
@@ -211,19 +236,29 @@ impl Camera {
         self.offset.snap(self.at);
     }
 
-    /// A drag: `start` on the press, then `(dx, dy)` is the travel since it.
-    pub fn drag(&mut self, start: bool, dx: f32, dy: f32) {
-        if start {
-            self.drag_from = Some(self.at);
-        }
-        if let Some(from) = self.drag_from {
-            self.at = [from[0] + dx, from[1] + dy];
-            self.touched = true;
-            self.offset.snap(self.at);
-        }
+    /// A press that may become a drag: remember where the view was.
+    pub fn begin_drag(&mut self) {
+        self.drag_from = Some(self.at);
+        self.panning = false;
     }
 
-    pub fn end_drag(&mut self) {
+    /// The pointer has travelled `(dx, dy)` since the press: the view goes
+    /// with it, at once. Returns whether this move began the pan.
+    pub fn drag_to(&mut self, dx: f32, dy: f32) -> bool {
+        let Some(from) = self.drag_from else {
+            return false;
+        };
+        let began = !self.panning;
+        self.at = [from[0] + dx, from[1] + dy];
+        self.touched = true;
+        self.panning = true;
+        self.offset.snap(self.at);
+        began
+    }
+
+    /// The press ended. Returns whether it had moved the view.
+    pub fn end_drag(&mut self) -> bool {
         self.drag_from = None;
+        std::mem::take(&mut self.panning)
     }
 }

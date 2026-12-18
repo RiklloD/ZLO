@@ -19,9 +19,7 @@ use std::time::Duration;
 use rune::{Color, El, Key, KeyEvent, Live, Spring, TextEdit, TextStyle, Tx, col, el, row, text};
 use zlo_client::mission::{MapTaskState, MissionOrigin, MissionStartRequest};
 
-use super::camera::HALF;
 use super::live::{self, Request};
-use super::model::NodeId;
 use super::queue::{self, Weight};
 use crate::state::State;
 
@@ -101,6 +99,16 @@ fn profile_name(s: &State, id: &str) -> Option<String> {
 /// Who the bar is addressed to right now.
 pub fn address(s: &State) -> Address {
     let m = &s.mission;
+    // A profile picked with `@` is said outright: it wins over the open
+    // sheet. Backspace in the empty field lets it go, back to the sheet.
+    if let Some((id, name)) = m
+        .bar
+        .picked
+        .as_ref()
+        .and_then(|id| Some((id.clone(), profile_name(s, id)?)))
+    {
+        return Address::Profile { id, name };
+    }
     if let Some(sheet) = &m.sheet {
         if sheet.nova {
             return Address::Nova;
@@ -112,7 +120,7 @@ pub fn address(s: &State) -> Address {
             };
         }
     }
-    let profile = m.bar.picked.as_ref().or(m.focus.as_ref());
+    let profile = m.focus.as_ref();
     match profile.and_then(|id| Some((id.clone(), profile_name(s, id)?))) {
         Some((id, name)) => Address::Profile { id, name },
         None => Address::Nova,
@@ -187,10 +195,6 @@ fn on_input_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
                 bar.picked = None;
             }
             true
-        }
-        // Backspace in an empty field lets the picked profile go.
-        Key::Backspace if s.mission.bar.input.text.is_empty() => {
-            s.mission.bar.picked.take().is_some()
         }
         _ => false,
     }
@@ -563,15 +567,4 @@ pub fn dock(s: &State, right: f32) -> El {
         .justify_end()
         .child(dot)
         .child(stack)
-}
-
-/// A node's place on screen once the camera rests (for the sheet's origin).
-pub fn screen_of(s: &State, id: &NodeId) -> Option<[f32; 2]> {
-    let m = &s.mission;
-    let pos = m.placed.profiles.iter().find_map(|pp| match id {
-        NodeId::Profile(profile_id) => (&pp.profile_id == profile_id).then_some(pp.center),
-        other => super::card::position(pp, other),
-    })?;
-    let _ = HALF;
-    Some(m.camera.screen_of(pos))
 }

@@ -227,6 +227,9 @@ fn main() {
     // Content runs under a transparent titlebar; the sidebar keeps its top
     // strip free (`.window_drag()`) so the window still drags from it.
     let mut app = App::new(spec)
+        // Keys a focused field would swallow before any handler sees them
+        // (Backspace in the map bar's empty field).
+        .on_key_capture(mission::on_key_capture)
         .chrome(Chrome {
             full_size_content: true,
             traffic_lights: Some((16.0, 17.0)),

@@ -17,18 +17,19 @@ use zlo_client::mission::{MapProfile, MapProject, MapProjectState, MapTask, MapT
 use super::camera::HALF;
 use super::card;
 use super::far::BOX;
+use super::labels::{self, LABEL_STEP, LABEL_STEPS, Place, Rise, Seat};
 use super::layout::{PlacedProfile, PlacedProject, PlacedTask, Side};
 use super::model::NodeId;
 use crate::design::Palette;
 use crate::state::State;
 
 /// Screen sizes of the nodes.
-const PROJECT_D: f32 = 22.;
-const TASK_D: f32 = 14.;
-const GROUP_D: f32 = 16.;
+pub(super) const PROJECT_D: f32 = 22.;
+pub(super) const TASK_D: f32 = 14.;
+pub(super) const GROUP_D: f32 = 16.;
 const CORE_D: f32 = 14.;
 /// A label block's width and a task label's height.
-const LABEL_W: f32 = 230.;
+pub(super) const LABEL_W: f32 = 230.;
 const TASK_LABEL_H: f32 = 36.;
 
 fn label_font(weight: f32) -> TextStyle {
@@ -270,7 +271,7 @@ fn task_node(s: &State, pt: &PlacedTask, task: &MapTask) -> El {
 }
 
 /// The second line under a task's name: what it is doing, asking or found.
-fn task_line(s: &State, task: &MapTask, p: &Palette) -> Option<(String, Color)> {
+pub(super) fn task_line(s: &State, task: &MapTask, p: &Palette) -> Option<(String, Color)> {
     match task.state {
         MapTaskState::Working => {
             let verb = task.live_verb.clone().unwrap_or_else(|| "Working".into());
@@ -309,7 +310,7 @@ fn task_line(s: &State, task: &MapTask, p: &Palette) -> Option<(String, Color)> 
 }
 
 /// A task's name, its line, and its live subagents, beside its node.
-fn task_label(s: &State, pt: &PlacedTask, task: &MapTask) -> El {
+fn task_label(s: &State, pt: &PlacedTask, task: &MapTask, shift: f32) -> El {
     let p = &s.palette;
     let (weight, ink) = match task.state {
         MapTaskState::NeedsYou => (600., p.warning),
@@ -351,7 +352,12 @@ fn task_label(s: &State, pt: &PlacedTask, task: &MapTask) -> El {
         .justify_center()
         .screen_box(true)
         .inert();
-    let gap = TASK_D / 2. + 7.;
+    let selected = s.mission.selected.as_ref() == Some(&NodeId::Task(pt.thread_id.clone()));
+    let gap = labels::task_gap(selected);
+    // `shift` moves the words up or down from their node's line, in screen
+    // points, to clear a neighbour's: the block grows both ways and pads
+    // one, so it still hangs on the node at any zoom.
+    let (up, down) = ((-shift).max(0.), shift.max(0.));
     let (x, y) = (HALF + pt.pos[0], HALF + pt.pos[1]);
     let w = match pt.side {
         Side::Right => side_room(s, pt.pos[0], true),
@@ -359,29 +365,38 @@ fn task_label(s: &State, pt: &PlacedTask, task: &MapTask) -> El {
         Side::Above | Side::Below => LABEL_W,
     };
     let h = TASK_LABEL_H;
+    let tall = h + 2. * shift.abs();
     block = block.w(w);
     block = match pt.side {
         Side::Right => block
-            .pin(Some(x), Some(y - h / 2.), None, None)
+            .pin(Some(x), Some(y - tall / 2.), None, None)
             .origin(0., 0.5)
+            .h(tall)
+            .pt(2. * down)
+            .pb(2. * up)
             .pl(gap)
             .items_start(),
         Side::Left => block
-            .pin(Some(x - w), Some(y - h / 2.), None, None)
+            .pin(Some(x - w), Some(y - tall / 2.), None, None)
             .origin(1., 0.5)
+            .h(tall)
+            .pt(2. * down)
+            .pb(2. * up)
             .pr(gap)
             .items_end(),
         Side::Below => block
             .pin(Some(x - w / 2.), Some(y), None, None)
             .origin(0.5, 0.)
-            .h(h + gap)
-            .pt(gap)
+            .h(h + gap + down)
+            .pt(gap + down)
+            .justify_start()
             .items_center(),
         Side::Above => block
-            .pin(Some(x - w / 2.), Some(y - h - gap), None, None)
+            .pin(Some(x - w / 2.), Some(y - h - gap - up), None, None)
             .origin(0.5, 1.)
-            .h(h + gap)
-            .pb(gap)
+            .h(h + gap + up)
+            .pb(gap + up)
+            .justify_end()
             .items_center(),
     };
     block = block.child(name);
@@ -396,19 +411,6 @@ fn task_label(s: &State, pt: &PlacedTask, task: &MapTask) -> El {
     }
     block
 }
-
-/// A rectangle in screen points round a project's node: `[x0, y0, x1, y1]`.
-type Rect = [f32; 4];
-
-fn overlap(a: Rect, b: Rect) -> f32 {
-    let w = (a[2].min(b[2]) - a[0].max(b[0])).max(0.);
-    let h = (a[3].min(b[3]) - a[1].max(b[1])).max(0.);
-    w * h
-}
-
-/// Points a character of a name and of its second line take, a little wide.
-const NAME_CH: f32 = 6.8;
-const LINE_CH: f32 = 5.6;
 
 /// The width a name running sideways from world point `x` may take: its
 /// block's own, or what the stage leaves on that side while the camera is
@@ -425,244 +427,12 @@ fn side_room(s: &State, x: f32, right: bool) -> f32 {
     (room - 6.).clamp(48., LABEL_W)
 }
 
-/// A label's drawn width, near enough to keep names apart.
-fn text_w(words: &str, per_char: f32) -> f32 {
-    (words.chars().count() as f32 * per_char).min(LABEL_W)
-}
-
-/// Something a project's name must stay clear of, and how much it matters:
-/// a name over a node hides the node, a name over a name is only crowded.
-#[derive(Clone, Copy)]
-struct Block {
-    rect: Rect,
-    weight: f32,
-}
-
-const NODE_WEIGHT: f32 = 8.;
-const NAME_WEIGHT: f32 = 1.;
-/// A project's own tasks and their names weigh more for its name than
-/// anybody else's: the name reads with its node, not inside its fan.
-const OWN_WEIGHT: f32 = 2.5;
-
-/// Everything a project's name must stay clear of, in screen points at
-/// scale `k`: the core and its notches, every project node, the Parked and
-/// "+ n more" nodes with their captions, and every task with its name.
-/// Each comes with the index of the project it belongs to, if any.
-fn obstacles(
-    s: &State,
-    pp: &PlacedProfile,
-    profile: &MapProfile,
-    k: f32,
-) -> Vec<(Block, Option<usize>)> {
-    let at = |q: [f32; 2]| [q[0] * k, q[1] * k];
-    let round = |c: [f32; 2], r: f32| [c[0] - r, c[1] - r, c[0] + r, c[1] + r];
-    let node = |rect| Block {
-        rect,
-        weight: NODE_WEIGHT,
-    };
-    let name = |rect| Block {
-        rect,
-        weight: NAME_WEIGHT,
-    };
-    let mut out = vec![(node(round(at(pp.center), 14. * k + 8.)), None)];
-    if let Some(group) = &pp.parked {
-        let c = at(group.pos);
-        out.push((node(round(c, GROUP_D / 2. + 2.)), None));
-        out.push((name([c[0] - 100., c[1] - 12., c[0] - 8., c[1] + 12.]), None));
-    }
-    if let Some(group) = &pp.more {
-        let c = at(group.pos);
-        out.push((node(round(c, GROUP_D / 2. + 2.)), None));
-        out.push((name([c[0] - 45., c[1] + 8., c[0] + 45., c[1] + 30.]), None));
-    }
-    for (n, pj) in pp.projects.iter().enumerate() {
-        out.push((node(round(at(pj.pos), PROJECT_D / 2. + 3.)), None));
-        let Some(project) = profile.projects.get(pj.index) else {
-            continue;
-        };
-        for pt in &pj.tasks {
-            let Some(task) = project.tasks.get(pt.index) else {
-                continue;
-            };
-            let c = at(pt.pos);
-            out.push((node(round(c, TASK_D / 2. + 3.)), Some(n)));
-            let line = task_line(s, task, &s.palette);
-            let two = line.is_some();
-            let line = line.map_or(0., |(l, _)| text_w(&l, LINE_CH));
-            let w = text_w(&task.title, NAME_CH).max(line) + 6.;
-            let gap = TASK_D / 2. + 7.;
-            let half = if two { 18. } else { 10. };
-            out.push((
-                name(match pt.side {
-                    Side::Right => [c[0] + gap, c[1] - half, c[0] + gap + w, c[1] + half],
-                    Side::Left => [c[0] - gap - w, c[1] - half, c[0] - gap, c[1] + half],
-                    Side::Below => [c[0] - w / 2., c[1] + gap, c[0] + w / 2., c[1] + gap + 36.],
-                    Side::Above => [c[0] - w / 2., c[1] - gap - 36., c[0] + w / 2., c[1] - gap],
-                }),
-                Some(n),
-            ));
-        }
-    }
-    out
-}
-
-/// Where a project's name sits against its node.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Rise {
-    Above,
-    Below,
-    /// Beside the node, on its own line.
-    Level,
-}
-
-/// A project's name's place: which way it runs from the node, where it
-/// sits, and how far it steps out from the place nearest the node.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Place {
-    right: bool,
-    rise: Rise,
-    out: f32,
-}
-
-/// How far a project's name steps out when the place beside its node is taken.
-const LABEL_STEP: f32 = 18.;
-/// The most steps out a name takes.
-const LABEL_STEPS: usize = 2;
-
-impl Place {
-    /// The room a name of `size` takes here, round the node at scaled
-    /// point `c`.
-    fn rect(self, c: [f32; 2], size: [f32; 2]) -> Rect {
-        let [w, h] = size;
-        let gap = PROJECT_D / 2. + 4. + self.out;
-        let x = match (self.rise, self.right) {
-            (Rise::Level, true) => [c[0] + gap + 2., c[0] + gap + 2. + w],
-            (Rise::Level, false) => [c[0] - gap - 2. - w, c[0] - gap - 2.],
-            (_, true) => [c[0], c[0] + w],
-            (_, false) => [c[0] - w, c[0]],
-        };
-        let y = match self.rise {
-            Rise::Below => [c[1] + gap, c[1] + gap + h],
-            Rise::Above => [c[1] - gap - h, c[1] - gap],
-            Rise::Level => [c[1] - h / 2., c[1] + h / 2.],
-        };
-        [x[0], y[0], x[1], y[1]]
-    }
-}
-
-/// The places a project's name may take, best first: above or below its
-/// node, facing the core vertically and running away from it (where a fan
-/// of tasks leaves most room), then the other corners, then level with the
-/// node; each again one and two lines further out.
-fn places(pp: &PlacedProfile, pj: &PlacedProject) -> Vec<Place> {
-    let toward = if pj.pos[1] < pp.center[1] {
-        Rise::Below
-    } else {
-        Rise::Above
-    };
-    let off = if toward == Rise::Below {
-        Rise::Above
-    } else {
-        Rise::Below
-    };
-    let away = pj.pos[0] >= pp.center[0];
-    let mut all = Vec::new();
-    for step in 0..=LABEL_STEPS {
-        let out = step as f32 * LABEL_STEP;
-        for (right, rise) in [(away, toward), (away, off), (!away, off), (!away, toward)] {
-            all.push(Place { right, rise, out });
-        }
-        // Level with the node there is one line only, and no stepping out.
-        if step == 0 {
-            all.push(Place {
-                right: !away,
-                rise: Rise::Level,
-                out,
-            });
-            all.push(Place {
-                right: away,
-                rise: Rise::Level,
-                out,
-            });
-        }
-    }
-    all
-}
-
-/// Where every project's name goes, in `pp.projects` order, with the room
-/// each takes at scale `k`. A name takes the place that covers least:
-/// never a node if any place avoids it, then as little of other names as
-/// it can, and on a tie the place nearest its node. Names are placed in
-/// turn and then each once more against where the others ended up, so an
-/// early name gives way when a later one had nowhere else to go.
-fn label_places(
-    s: &State,
-    pp: &PlacedProfile,
-    profile: &MapProfile,
-    k: f32,
-) -> (Vec<Option<(Place, Rect)>>, Vec<Rect>) {
-    let fixed = obstacles(s, pp, profile, k);
-    let sizes: Vec<Option<[f32; 2]>> = pp
-        .projects
-        .iter()
-        .map(|pj| {
-            profile
-                .projects
-                .get(pj.index)
-                .map(|project| project_words(s, project).1)
-        })
-        .collect();
-    let mut chosen: Vec<Option<(Place, Rect)>> = vec![None; pp.projects.len()];
-    for _pass in 0..3 {
-        let before = chosen.clone();
-        for (n, pj) in pp.projects.iter().enumerate() {
-            let Some(size) = sizes[n] else { continue };
-            let c = [pj.pos[0] * k, pj.pos[1] * k];
-            let cost = |rect: Rect| {
-                let on_fixed: f32 = fixed
-                    .iter()
-                    .map(|(b, owner)| {
-                        let own = if *owner == Some(n) { OWN_WEIGHT } else { 1. };
-                        overlap(rect, b.rect) * b.weight * own
-                    })
-                    .sum();
-                let on_names: f32 = chosen
-                    .iter()
-                    .enumerate()
-                    .filter(|(m, _)| *m != n)
-                    .filter_map(|(_, other)| other.as_ref())
-                    .map(|(_, other)| overlap(rect, *other) * NAME_WEIGHT * 2.)
-                    .sum();
-                on_fixed + on_names
-            };
-            let best = places(pp, pj)
-                .into_iter()
-                .enumerate()
-                .map(|(rank, place)| {
-                    let rect = place.rect(c, size);
-                    // A touch for every place passed over: on a tie, and
-                    // on a near tie, the name stays by its node.
-                    (place, rect, cost(rect) + rank as f32 * 2.)
-                })
-                // The first of the least: `min_by` keeps the earliest.
-                .min_by(|a, b| a.2.total_cmp(&b.2));
-            chosen[n] = best.map(|(place, rect, _)| (place, rect));
-        }
-        if chosen == before {
-            break;
-        }
-    }
-    let mut rects: Vec<Rect> = fixed.iter().map(|(b, _)| b.rect).collect();
-    rects.extend(chosen.iter().flatten().map(|(_, rect)| *rect));
-    (chosen, rects)
-}
-
 /// A project's name, beside its node where it touches nothing: not the
 /// core or its notches, not a neighbouring project, not a task or its name
 /// ([`label_places`]). It starts at the node and runs away from it.
 fn project_label(s: &State, pj: &PlacedProject, project: &MapProject, place: Place) -> El {
     let p = &s.palette;
-    let (line, _) = project_words(s, project);
+    let (line, _) = labels::project_words(s, project);
     let ink = match project.state {
         MapProjectState::CompleteRead | MapProjectState::Parked => p.text_faint,
         _ => p.text,
@@ -727,55 +497,8 @@ fn project_label(s: &State, pj: &PlacedProject, project: &MapProject, place: Pla
     block
 }
 
-/// A project's second line (what its lead is doing, where it runs) and the
-/// room its name and that line take, in screen points.
-fn project_words(s: &State, project: &MapProject) -> (Option<String>, [f32; 2]) {
-    // A project with no tasks says what its lead is doing; work on a linked
-    // computer says where.
-    let on = project
-        .runs_on
-        .as_ref()
-        .map(|env| format!("on {}", env.label));
-    let doing = match (&project.live_verb, project.tasks.is_empty()) {
-        (Some(verb), true) => {
-            let time = project
-                .working_since
-                .map(|since| format!(" · {}", elapsed(since, s.mission.now_ms())));
-            Some(format!("{verb}{}", time.unwrap_or_default()))
-        }
-        _ => None,
-    };
-    let line = match (doing, on) {
-        (Some(doing), Some(on)) => Some(format!("{doing} · {on}")),
-        (doing, on) => doing.or(on),
-    };
-    let size = [
-        text_w(&project.title, NAME_CH + 0.2)
-            .max(line.as_deref().map_or(0., |l| text_w(l, LINE_CH)))
-            + 6.,
-        if line.is_some() { 34. } else { 18. },
-    ];
-    (line, size)
-}
-
-/// Everything the focused profile draws at scale `k`, names included, as
-/// one rectangle in scaled points (world points times `k`). The camera
-/// frames this beside a sheet, where a name must not run under a panel.
-pub(super) fn extent(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32) -> Rect {
-    let (_, rects) = label_places(s, pp, profile, k);
-    let (cx, cy, r) = (pp.center[0] * k, pp.center[1] * k, pp.radius * k);
-    rects.iter().fold([cx - r, cy - r, cx + r, cy + r], |e, b| {
-        [
-            e[0].min(b[0]),
-            e[1].min(b[1]),
-            e[2].max(b[2]),
-            e[3].max(b[3]),
-        ]
-    })
-}
-
 /// A small dim node standing for several things, with its caption.
-fn group_node(s: &State, id: NodeId, pos: [f32; 2], caption: String, beside: bool) -> [El; 2] {
+fn group_node(s: &State, id: NodeId, pos: [f32; 2], caption: String, seat: Seat) -> [El; 2] {
     let p = &s.palette;
     let node = centred(pos, GROUP_D, GROUP_D)
         .key(id.key())
@@ -804,32 +527,33 @@ fn group_node(s: &State, id: NodeId, pos: [f32; 2], caption: String, beside: boo
             }
         },
     );
-    // Beside the node when `beside` (the Parked node, which sits between
-    // projects), else under it.
+    // Where its caption is clear of every link and name (`labels`).
     let label = col()
         .key(format!("{}-label", id.key()))
         .w(120.)
         .screen_box(true)
         .inert();
-    let label = if beside {
-        label
-            .pin(
-                Some(HALF + pos[0] - 120.),
-                Some(HALF + pos[1] - 10.),
-                None,
-                None,
-            )
+    let (x, y) = (HALF + pos[0], HALF + pos[1]);
+    let label = match seat {
+        Seat::Left => label
+            .pin(Some(x - 120.), Some(y - 10.), None, None)
             .h(20.)
             .origin(1., 0.5)
             .pr(GROUP_D / 2. + 6.)
             .justify_center()
-            .items_end()
-    } else {
-        label
-            .pin(Some(HALF + pos[0] - 60.), Some(HALF + pos[1]), None, None)
+            .items_end(),
+        Seat::Right => label
+            .pin(Some(x), Some(y - 10.), None, None)
+            .h(20.)
+            .origin(0., 0.5)
+            .pl(GROUP_D / 2. + 6.)
+            .justify_center()
+            .items_start(),
+        Seat::Below => label
+            .pin(Some(x - 60.), Some(y), None, None)
             .origin(0.5, 0.)
             .pt(GROUP_D / 2. + 4.)
-            .items_center()
+            .items_center(),
     }
     .child(text(caption).font(small_font()).color(p.text_faint));
     [node, label]
@@ -844,7 +568,7 @@ pub fn profile(s: &State, pp: &PlacedProfile, profile: &MapProfile) -> Vec<El> {
     let mut links = Vec::new();
     let mut nodes = Vec::new();
     let mut labels = Vec::new();
-    let (placed, _) = label_places(s, pp, profile, s.mission.camera.k());
+    let placed = labels::layout(s, pp, profile, s.mission.camera.k());
 
     for (n, pj) in pp.projects.iter().enumerate() {
         let Some(project) = profile.projects.get(pj.index) else {
@@ -879,7 +603,8 @@ pub fn profile(s: &State, pp: &PlacedProfile, profile: &MapProfile) -> Vec<El> {
                 links.push(live.bind_pulse(dot));
             }
             nodes.push(task_node(s, pt, task));
-            labels.push(task_label(s, pt, task));
+            let shift = placed.shifts.get(&pt.thread_id).copied().unwrap_or(0.);
+            labels.push(task_label(s, pt, task, shift));
         }
         if let Some(fold) = &pj.folded {
             let caption = if fold.all_done {
@@ -931,7 +656,7 @@ pub fn profile(s: &State, pp: &PlacedProfile, profile: &MapProfile) -> Vec<El> {
             );
         }
         nodes.push(project_node(s, pj, project));
-        if let Some((place, _)) = placed[n] {
+        if let Some((place, _)) = placed.projects[n] {
             labels.push(project_label(s, pj, project, place));
         }
     }
@@ -948,7 +673,7 @@ pub fn profile(s: &State, pp: &PlacedProfile, profile: &MapProfile) -> Vec<El> {
             id,
             group.pos,
             format!("+ {} more", group.ids.len()),
-            false,
+            placed.more,
         );
         nodes.push(node);
         labels.push(label);
@@ -966,7 +691,7 @@ pub fn profile(s: &State, pp: &PlacedProfile, profile: &MapProfile) -> Vec<El> {
             id,
             group.pos,
             format!("Parked · {}", group.ids.len()),
-            true,
+            placed.parked,
         );
         nodes.push(node);
         labels.push(label);
@@ -1020,7 +745,7 @@ pub fn profile(s: &State, pp: &PlacedProfile, profile: &MapProfile) -> Vec<El> {
         .hover
         .as_ref()
         .filter(|id| s.mission.drawer.as_ref() != Some(id));
-    let card = shown.and_then(|id| card::card(s, id, card::position(pp, id)?));
+    let card = shown.and_then(|id| card::card(s, id, card::position(pp, id)?, &placed.rects));
     links
         .into_iter()
         .chain(nodes)

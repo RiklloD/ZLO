@@ -1,0 +1,463 @@
+//! The stage: the world layer with every profile on it, the amber dots,
+//! and the pointer's ways of moving the camera (drag, wheel, pinch).
+
+use rune::{Cursor, Cx, El, Phase, TextStyle, Tx, col, el, row, text};
+use rune_kit::Kit;
+use zlo_client::mission::AttentionItem;
+
+use super::camera::{HALF, Level, WORLD};
+use super::layout::Placed;
+use super::model::{self, NodeId};
+use super::{
+    ATTENTION_D, CLICK_SLOP, INDEX_W, NEIGHBOUR_NAME_HALF, back, bar, far, focus_profile,
+    in_section, index, index_shown, ledger, lively, motion, near, panel_room, resized, sheet,
+    show_section, stage_edges, strip_shown,
+};
+use super::{open_node, see, thread_of};
+use crate::state::State;
+
+/// How much a wheel delta of one point zooms (as an exponent): a 40 pt
+/// notch is a sixth closer.
+const WHEEL_ZOOM: f32 = 0.004;
+/// How strongly a stepped-back neighbour's amber dot shows.
+const NEIGHBOUR_DOT_ALPHA: f32 = 0.18;
+
+/// Where an attention item's dot sits: on its task, else on its project,
+/// its profile's "+ n more" or the core.
+fn attention_pos(placed: &Placed, item: &AttentionItem) -> Option<[f32; 2]> {
+    let pp = placed
+        .profiles
+        .iter()
+        .find(|p| p.profile_id == item.profile_id)?;
+    let project = pp
+        .projects
+        .iter()
+        .find(|pj| pj.project_id == item.root_thread_id);
+    let task = project.and_then(|pj| {
+        pj.tasks
+            .iter()
+            .find(|t| t.thread_id == item.thread_id)
+            .map(|t| t.pos)
+    });
+    task.or(project.map(|pj| pj.pos)).or(Some(pp.center))
+}
+
+/// The amber dots: real elements at every level, one per node that needs
+/// the person, pinging while any of its items is unseen.
+fn attention_dots(s: &State) -> Vec<El> {
+    let p = &s.palette;
+    let live = lively(s);
+    // Up close only the focused profile's dots glow: a neighbour's step
+    // back with it, and do not ping.
+    let m = &s.mission;
+    let stepped_back = |profile_id: &str| {
+        m.camera.level >= Level::L2 && m.focus.as_deref().is_some_and(|f| f != profile_id)
+    };
+    let mut placed: Vec<[f32; 2]> = Vec::new();
+    let mut dots = Vec::new();
+    for item in &s.mission.store.map.attention {
+        let Some(pos) = attention_pos(&s.mission.placed, item) else {
+            continue;
+        };
+        if placed.contains(&pos) {
+            continue;
+        }
+        placed.push(pos);
+        let unseen = s
+            .mission
+            .store
+            .unseen()
+            .any(|a| attention_pos(&s.mission.placed, a) == Some(pos));
+        let key = format!("mc-attn-{}", item.source_ref);
+        let source = item.source_ref.clone();
+        let d = ATTENTION_D;
+        let mut dot = el()
+            .key(key.clone())
+            .pin(
+                Some(HALF + pos[0] - d / 2.),
+                Some(HALF + pos[1] - d / 2.),
+                None,
+                None,
+            )
+            .size(d, d)
+            .screen_box(true);
+        let back = stepped_back(&item.profile_id);
+        let ink = if back {
+            p.warning.alpha(NEIGHBOUR_DOT_ALPHA)
+        } else {
+            p.warning
+        };
+        if let Some(ping) = motion::ping(&key, d, p.warning, unseen && live && !back) {
+            dot = dot.child(ping.pin(Some(0.), Some(0.), None, None));
+        }
+        dots.push(
+            dot.child(
+                el().key(format!("{key}-dot"))
+                    .pin(Some(0.), Some(0.), None, None)
+                    .size(d, d)
+                    .radius(d / 2.)
+                    .fill(ink)
+                    .press_scale(crate::design::motion::press())
+                    .role("button")
+                    .label(format!("Needs you: {}", item.question))
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        let item = s
+                            .mission
+                            .store
+                            .map
+                            .attention
+                            .iter()
+                            .find(|a| a.source_ref == source)
+                            .cloned();
+                        if let Some(item) = item {
+                            go_to_attention(s, &item, tx);
+                        }
+                    }),
+            ),
+        );
+    }
+    dots
+}
+
+/// A drag that moves the map, wherever it starts: on empty map or on a
+/// profile's ring. Lands on the camera's live values; only the first move
+/// (the hand closes, the camera is now the person's) and the release
+/// commit. Returns whether the gesture ended as a press instead.
+pub(super) fn pan(s: &mut State, d: &rune::Drag, tx: &mut Tx) -> bool {
+    let far = d.dx.abs().max(d.dy.abs()) > CLICK_SLOP;
+    let camera = &mut s.mission.camera;
+    match d.phase {
+        Phase::Down => {
+            camera.begin_drag();
+            tx.live_only();
+            false
+        }
+        Phase::Move => {
+            // Once past the slop the map follows the pointer 1:1, back
+            // inside it too.
+            let began = (far || camera.panning) && camera.drag_to(d.dx, d.dy);
+            if !began {
+                tx.live_only();
+            }
+            false
+        }
+        Phase::Up => {
+            let panned = camera.end_drag();
+            if !panned && d.cancelled() {
+                tx.live_only();
+            }
+            !panned && !d.cancelled()
+        }
+    }
+}
+
+/// A zoom about the pointer: the pinch, the wheel with `mod` held, and a
+/// mouse wheel's notches (`eased`: each notch glides instead of jumping).
+/// Lands on the camera's live values; only a level change commits.
+fn zoomed(s: &mut State, x: f32, y: f32, factor: f32, eased: bool, tx: &mut Tx) {
+    let was_touched = s.mission.camera.touched;
+    let level = s.mission.camera.zoom_about(x, y, factor, eased);
+    let level = match level {
+        // A node stays open while the scale stays in the profile range.
+        Level::L2 if s.mission.sheet.as_ref().is_some_and(|x| !x.nova) => Level::L3,
+        level => level,
+    };
+    if level == s.mission.camera.level {
+        // The first move by hand redraws once: names are no longer fitted
+        // to where the camera was sent.
+        if was_touched {
+            tx.live_only();
+        }
+        return;
+    }
+    s.mission.camera.level = level;
+    if level >= Level::L2 {
+        // Zoomed in by hand: the profile under the pointer is the near one.
+        let at = s.mission.camera.world_at(x, y);
+        let nearest = s
+            .mission
+            .placed
+            .profiles
+            .iter()
+            .min_by(|a, b| {
+                let d = |c: [f32; 2]| (c[0] - at[0]).powi(2) + (c[1] - at[1]).powi(2);
+                d(a.center).total_cmp(&d(b.center))
+            })
+            .map(|p| p.profile_id.clone());
+        s.mission.focus = nearest;
+    } else {
+        s.mission.focus = None;
+        s.mission.selected = None;
+        s.mission.sheet = None;
+        s.mission.drawer = None;
+    }
+}
+
+pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El {
+    let p = &s.palette;
+    let m = &s.mission;
+    let level = m.camera.level;
+    let near_level = level >= Level::L2;
+    let mut children: Vec<El> = Vec::new();
+    if m.placed.sections.len() > 1 {
+        for section in &m.placed.sections {
+            let Some(name) = &section.name else { continue };
+            children.push(
+                col()
+                    .key(format!("mc-section-{name}"))
+                    .pin(
+                        Some(HALF + section.center[0] - 150.),
+                        Some(HALF + section.top - 60.),
+                        None,
+                        None,
+                    )
+                    .w(300.)
+                    .h(40.)
+                    .origin(0.5, 1.)
+                    .justify_end()
+                    .items_center()
+                    .screen_box(true)
+                    .inert()
+                    .child(
+                        text(name.to_uppercase())
+                            .font(TextStyle::new(11., 600.))
+                            .color(p.text_faint),
+                    ),
+            );
+        }
+    }
+    let mut near: Vec<El> = Vec::new();
+    for pp in &m.placed.profiles {
+        let Some(profile) = m.store.map.profiles.get(pp.index) else {
+            continue;
+        };
+        if !in_section(s, pp.index) {
+            continue;
+        }
+        let focused = m.focus.as_deref() == Some(pp.profile_id.as_str());
+        let dim = near_level && m.focus.is_some() && !focused;
+        let look = far::Look {
+            level,
+            dim,
+            near: near_level && focused,
+            // A stepped-back neighbour whose name the index or a sheet
+            // would cut in half goes without it.
+            unnamed: dim && !m.camera.touched && {
+                let x = m.camera.screen_of(pp.center)[0];
+                let [left, right] = stage_edges(s);
+                x - NEIGHBOUR_NAME_HALF < left || x + NEIGHBOUR_NAME_HALF > right
+            },
+        };
+        children.extend(far::profile(s, pp, profile, look));
+        if look.near {
+            near = near::profile(s, pp, profile);
+        }
+    }
+    // The focused profile's elements over every painted profile, the amber
+    // dots over everything.
+    children.extend(near);
+    children.extend(attention_dots(s));
+    children.extend(ledger::drawer(s));
+
+    let world = m.camera.bind(
+        el().key("mc-world")
+            .pin(Some(0.), Some(0.), None, None)
+            .size(WORLD, WORLD)
+            .origin(0., 0.)
+            .children(children),
+    );
+    // The map draws only where nothing lies over it: right of the index,
+    // left of an open sheet or ledger. The camera's points stay the page's.
+    let [vw, vh] = m.camera.viewport;
+    let panel = panel_room(s);
+    let [clip_l, stage_r] = stage_edges(s);
+    let clip_r = vw - stage_r;
+    let stage = el()
+        .key("mc-stage")
+        .pin(Some(clip_l), Some(0.), Some(clip_r), Some(0.))
+        .clip_rounded(0.)
+        .child(
+            el().key("mc-stage-page")
+                .pin(Some(-clip_l), Some(0.), None, None)
+                .size(vw.max(1.), vh.max(1.))
+                .child(world),
+        );
+    let viewport = el()
+        .key("mc-viewport")
+        .pin(Some(0.), Some(0.), Some(0.), Some(0.))
+        .clip_rounded(0.)
+        // The open hand over the map, closed while it is held.
+        .cursor(if m.camera.panning {
+            Cursor::Grabbing
+        } else {
+            Cursor::Grab
+        })
+        .on_wheel(|s: &mut State, e: rune::WheelEvent, tx: &mut Tx| {
+            // A mouse wheel turns in notches and has one axis: it zooms
+            // about the pointer, as `mod` + scroll always does. Two fingers
+            // on a trackpad (point-precise) pan; a pinch magnifies.
+            let wheel = !e.precise || e.notch;
+            if e.mods.cmd || e.mods.ctrl || wheel {
+                let by = if e.dy != 0. { e.dy } else { e.dx };
+                zoomed(s, e.x, e.y, (by * WHEEL_ZOOM).exp(), wheel, tx);
+            } else {
+                let was_touched = s.mission.camera.touched;
+                s.mission.camera.pan_by(e.dx, e.dy);
+                if was_touched {
+                    tx.live_only();
+                }
+            }
+            true
+        })
+        .on_magnify(|s: &mut State, e: rune::MagnifyEvent, tx: &mut Tx| {
+            zoomed(s, e.x, e.y, 1. + e.delta, false, tx);
+            true
+        })
+        .on_drag(|s: &mut State, d: &mut rune::Drag, tx: &mut Tx| {
+            // A press on empty map backs out one level.
+            if pan(s, d, tx) {
+                back(s);
+            }
+        })
+        .child(stage);
+    let mut page = el()
+        .key("mission")
+        .w_full()
+        .h_full()
+        .fill(p.bg)
+        .on_layout(|s: &mut State, rect: [f32; 4]| resized(s, [rect[2], rect[3]]))
+        .child(viewport);
+    if index_shown(s) {
+        page = page.child(index::view(s, INDEX_W));
+    }
+    if strip_shown(s) {
+        page = page.child(section_strip(s));
+    }
+    // A side panel over the map: the sheet, else the ledger.
+    if let Some(side) = sheet::view(s, k).or_else(|| ledger::view(s)) {
+        page = page.child(side);
+    }
+    // The bar stays, whatever is open, centred in what the panel leaves.
+    page.child(bar::dock(s, panel))
+}
+
+/// `All · Home · Study · Work`: narrows a crowded map to one section.
+fn section_strip(s: &State) -> El {
+    let p = &s.palette;
+    let m = &s.mission;
+    let mut names: Vec<Option<String>> = vec![None];
+    names.extend(
+        m.placed
+            .sections
+            .iter()
+            .filter_map(|x| x.name.clone())
+            .map(Some),
+    );
+    let chips = names.into_iter().map(|name| {
+        let on = m.section == name;
+        let label = name.clone().unwrap_or_else(|| "All".into());
+        let count = match &name {
+            None => m.store.map.profiles.len(),
+            Some(n) => m
+                .store
+                .map
+                .profiles
+                .iter()
+                .filter(|x| x.section.as_ref() == Some(n))
+                .count(),
+        };
+        row()
+            .key(format!("mc-section-chip-{label}"))
+            .h(26.)
+            .px(11.)
+            .gap(6.)
+            .center_y()
+            .radius(13.)
+            .fill(if on {
+                p.surface_raised
+            } else {
+                rune::Color::TRANSPARENT
+            })
+            .hover_fill(p.hover)
+            .press_scale(crate::design::motion::press())
+            .role("button")
+            .label(format!("Show {label}: {count} profiles"))
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                tx.animated();
+                show_section(s, name.clone());
+            })
+            .child(
+                text(label)
+                    .font(TextStyle::new(12.5, if on { 600. } else { 500. }))
+                    .color(if on { p.text } else { p.text_muted }),
+            )
+            .child(
+                text(count.to_string())
+                    .font(TextStyle::new(11.5, 400.))
+                    .color(p.text_faint),
+            )
+    });
+    let left = if index_shown(s) { INDEX_W } else { 0. };
+    row()
+        .key("mc-sections")
+        .pin(Some(left), Some(10.), Some(0.), None)
+        .h(30.)
+        .center()
+        .child(
+            row()
+                .gap(2.)
+                .padding(2.)
+                .radius(15.)
+                .fill(p.surface_overlay)
+                .border(1., p.border)
+                .role("group")
+                .label("Sections")
+                .children(chips),
+        )
+}
+
+/// `Space`: go to the next thing that needs the person, oldest first, round
+/// and round. Its profile fills the stage and its node opens.
+pub fn next_attention(s: &mut State, tx: &mut Tx) -> bool {
+    // One stop per stack: three approvals of the same tool in one project
+    // are one thing to look at.
+    let items = &s.mission.store.map.attention;
+    let stacks = model::stacks(items);
+    if stacks.is_empty() {
+        return false;
+    }
+    let after = s
+        .mission
+        .walked
+        .as_ref()
+        .and_then(|last| {
+            stacks
+                .iter()
+                .position(|stack| stack.items.iter().any(|i| &items[*i].source_ref == last))
+        })
+        .map_or(0, |i| (i + 1) % stacks.len());
+    let Some(item) = stacks[after].items.first().map(|i| items[*i].clone()) else {
+        return false;
+    };
+    go_to_attention(s, &item, tx);
+    true
+}
+
+/// Open the node an attention item sits on. It becomes the decision `Enter`
+/// answers (where the rules allow a default at all).
+pub(super) fn go_to_attention(s: &mut State, item: &AttentionItem, tx: &mut Tx) {
+    tx.animated();
+    let id = if s.mission.store.task(&item.thread_id).is_some() {
+        NodeId::Task(item.thread_id.clone())
+    } else {
+        NodeId::Project(item.root_thread_id.clone())
+    };
+    if thread_of(s, &id).is_some() && s.mission.store.locate(&item.root_thread_id).is_some() {
+        open_node(s, &id, tx);
+    } else {
+        focus_profile(s, &item.profile_id, tx);
+    }
+    s.mission.walked = Some(item.source_ref.clone());
+    let now = s.mission.now_ms();
+    see(s, &item.source_ref, now);
+}

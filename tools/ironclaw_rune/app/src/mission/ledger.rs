@@ -121,6 +121,24 @@ fn ask(s: &mut State, more: bool) {
     ledger.asked += 1;
     ledger.loading = true;
     let query = ledger.query.text.trim().to_string();
+    // A fixture has no gateway: its ledger is read from the fixture, so a
+    // walkthrough opens on real rows that search and scroll.
+    if s.fixture {
+        let (profile_id, asked) = (ledger.profile_id.clone(), ledger.asked);
+        let page = super::demo::ledger_page(&profile_id, &query);
+        #[cfg(test)]
+        s.mission.live.sent.push(Request::Ledger {
+            request: MissionLedgerRequest {
+                profile_id: profile_id.clone(),
+                query: (!query.is_empty()).then_some(query),
+                cursor: None,
+                limit: Some(PAGE),
+            },
+            asked,
+        });
+        landed(s, &profile_id, asked, false, Ok(page));
+        return;
+    }
     let request = MissionLedgerRequest {
         profile_id: ledger.profile_id.clone(),
         query: (!query.is_empty()).then_some(query),
@@ -403,12 +421,7 @@ pub fn view(s: &State) -> Option<El> {
         .h_full()
         .child(head)
         .child(body);
-    Some(super::sheet::panel(
-        s,
-        "mc-ledger-panel",
-        [0.5, 0.5],
-        content,
-    ))
+    Some(super::sheet::panel(s, "mc-ledger-panel", content))
 }
 
 /// Line `i` of the open ledger.
