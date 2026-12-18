@@ -404,7 +404,7 @@ fn brief(s: &State, sheet: &Sheet, f: &Facts, k: &Kit, inner: f32) -> El {
         })
         .collect();
     for stack in &waiting {
-        body = body.child(queue::card(s, stack, true, inner));
+        body = body.child(queue::card(s, stack, inner));
     }
     if let Some(asked) = asked {
         body = body.child(
@@ -509,7 +509,8 @@ pub fn panel(s: &State, key: &str, content: El) -> El {
         .role("group")
         .child(content);
     if cover {
-        frame.pin(Some(0.), Some(0.), Some(0.), Some(super::bar::BAR_ROOM))
+        // Nova's slim deck stays above it.
+        frame.pin(Some(0.), Some(super::nova::slim_room()), Some(0.), Some(0.))
     } else {
         frame
             .pin(None, Some(10.), Some(10.), Some(10.))

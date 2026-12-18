@@ -1,7 +1,9 @@
 //! The stage: the world layer with every profile on it, the amber dots,
 //! and the pointer's ways of moving the camera (drag, wheel, pinch).
 
-use rune::{Cursor, Cx, El, Phase, TextStyle, Tx, col, el, row, text};
+use std::sync::LazyLock;
+
+use rune::{Cursor, Cx, El, ElementShader, Phase, ShaderSpec, TextStyle, Tx, col, el, row, text};
 use rune_kit::Kit;
 use zlo_client::mission::AttentionItem;
 
@@ -9,9 +11,9 @@ use super::camera::{HALF, Level, WORLD};
 use super::layout::Placed;
 use super::model::{self, NodeId};
 use super::{
-    ATTENTION_D, CLICK_SLOP, INDEX_W, NEIGHBOUR_NAME_HALF, back, bar, far, focus_profile,
-    in_section, index, index_shown, ledger, lively, motion, near, panel_room, resized, sheet,
-    show_section, stage_edges, strip_shown,
+    ATTENTION_D, CLICK_SLOP, INDEX_W, NEIGHBOUR_NAME_HALF, ambient, back, bar, far, focus_profile,
+    in_section, index, index_shown, ledger, lively, motion, near, nova, optics, panel_room,
+    resized, sheet, show_section, stage_edges, strip_shown,
 };
 use super::{open_node, see, thread_of};
 use crate::state::State;
@@ -22,9 +24,61 @@ const WHEEL_ZOOM: f32 = 0.004;
 /// How strongly a stepped-back neighbour's amber dot shows.
 const NEIGHBOUR_DOT_ALPHA: f32 = 0.18;
 
+/// Seconds for a working link's light to run from a task to its project.
+const LINK_PERIOD: f64 = 2.2;
+
+static ATMOSPHERE: LazyLock<ShaderSpec> =
+    LazyLock::new(|| ShaderSpec::new(include_str!("shaders/atmosphere.wgsl")));
+
+/// The map's ground: one WGSL pass (`shaders/atmosphere.wgsl`) that lights
+/// the field from the middle of the stage, lays the coordinate lattice and
+/// dithers it all, so no gradient bands. It leans a little towards amber
+/// while something waits. Static: it has no clock. Without a GPU shader
+/// the same light is a plain radial gradient.
+fn atmosphere(s: &State) -> El {
+    let p = &s.palette;
+    let [vw, vh] = s.mission.camera.viewport;
+    let [left, right] = stage_edges(s);
+    let centre = [((left + right) / 2. / vw.max(1.)).clamp(0., 1.), 0.47];
+    let ice = optics::ice(p);
+    let light = match bar::mood(s) {
+        bar::Mood::Waiting | bar::Mood::Urgent => ice.mix(p.warning, 0.22),
+        _ => ice,
+    };
+    let strength = if p.light { 0.13 } else { 0.15 };
+    let ink = if p.light {
+        rune::Color::srgb(0x355270)
+    } else {
+        rune::Color::srgb(0xb6ceef)
+    };
+    el().key(if p.light {
+        "mc-air-light"
+    } else {
+        "mc-air-dark"
+    })
+    .pin(Some(0.), Some(0.), Some(0.), Some(0.))
+    .inert()
+    .a11y_hidden()
+    .fill(p.bg)
+    .radial_gradient(
+        centre,
+        [vw * 0.62, vh * 0.8],
+        [(0., light.alpha(strength * 0.8)), (1., p.bg.alpha(0.))],
+    )
+    .shader(
+        ElementShader::new(&*ATMOSPHERE)
+            .uniform_color(p.bg)
+            .uniform_color(light.alpha(1.))
+            .uniform_color(ink)
+            .uniform_f32(strength)
+            .uniform_vec2(centre)
+            .uniform_f32(if p.light { 1. } else { 0. }),
+    )
+}
+
 /// Where an attention item's dot sits: on its task, else on its project,
 /// its profile's "+ n more" or the core.
-fn attention_pos(placed: &Placed, item: &AttentionItem) -> Option<[f32; 2]> {
+pub(super) fn attention_pos(placed: &Placed, item: &AttentionItem) -> Option<[f32; 2]> {
     let pp = placed
         .profiles
         .iter()
@@ -273,7 +327,15 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El
         }
     }
     // The focused profile's elements over every painted profile, the amber
-    // dots over everything.
+    // dots over everything. The carrier of the light its working links run
+    // with is their sibling.
+    if !near.is_empty() {
+        children.push(
+            motion::flow(LINK_PERIOD, ambient(s))
+                .pin(Some(HALF), Some(HALF), None, None)
+                .a11y_hidden(),
+        );
+    }
     children.extend(near);
     children.extend(attention_dots(s));
     children.extend(ledger::drawer(s));
@@ -344,18 +406,7 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El
         .w_full()
         .h_full()
         .fill(p.bg)
-        .radial_gradient(
-            [0.56, 0.4],
-            [vw * 0.65, vh * 0.78],
-            [
-                (
-                    0.,
-                    super::optics::ice(p).alpha(if p.light { 0.095 } else { 0.115 }),
-                ),
-                (1., p.bg.alpha(0.)),
-            ],
-        )
-        .child(super::optics::field(p.light))
+        .child(atmosphere(s))
         .on_layout(|s: &mut State, rect: [f32; 4]| resized(s, [rect[2], rect[3]]))
         .child(viewport);
     if index_shown(s) {
@@ -368,8 +419,9 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El
     if let Some(side) = sheet::view(s, k).or_else(|| ledger::view(s)) {
         page = page.child(side);
     }
-    // The bar stays, whatever is open, centred in what the panel leaves.
-    page.child(bar::dock(s, panel))
+    // Nova's deck stays, whatever is open, centred in what the panel
+    // leaves: its sightline, the deck, the pulse of a send.
+    page.children(nova::view(s, k, panel))
 }
 
 /// `All · Home · Study · Work`: narrows a crowded map to one section.
@@ -431,7 +483,12 @@ fn section_strip(s: &State) -> El {
     let left = if index_shown(s) { INDEX_W } else { 0. };
     row()
         .key("mc-sections")
-        .pin(Some(left), Some(10.), Some(0.), None)
+        .pin(
+            Some(left),
+            Some(nova::room(s, panel_room(s)) - 6.),
+            Some(0.),
+            None,
+        )
         .h(30.)
         .center()
         .child(
@@ -489,6 +546,8 @@ pub(super) fn go_to_attention(s: &mut State, item: &AttentionItem, tx: &mut Tx) 
         focus_profile(s, &item.profile_id, tx);
     }
     s.mission.walked = Some(item.source_ref.clone());
+    // Nova looks where the person went.
+    super::queue::spot_on(s, &item.source_ref);
     let now = s.mission.now_ms();
     see(s, &item.source_ref, now);
 }

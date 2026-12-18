@@ -703,6 +703,21 @@ pub fn overview(s: &mut State) {
     scene(s, day_busy());
 }
 
+/// `mission-live`: the working day, breathing. A fixture is a still, so
+/// nothing in it moves by itself; this one asks to, so a walkthrough can
+/// record the optic turning, the sheens and the light on the sightline.
+pub fn live(s: &mut State) {
+    overview(s);
+    s.mission.demo_motion = true;
+}
+
+/// `mission-live-profile`: ZLO up close, breathing: light runs down the
+/// links of its working tasks.
+pub fn live_profile(s: &mut State) {
+    focused(s);
+    s.mission.demo_motion = true;
+}
+
 /// The working day with its two questions and nothing stacked (tests).
 #[cfg(test)]
 pub fn overview_plain(s: &mut State) {
@@ -862,6 +877,8 @@ pub fn ledger(s: &mut State) {
 pub fn first_run(s: &mut State) {
     scene(s, empty());
     s.mission.bar.input.focused = true;
+    // The open command line has its room in the frame.
+    super::refit(s, true);
 }
 
 /// `mission-many`: twenty profiles in three sections, as a week leaves them.

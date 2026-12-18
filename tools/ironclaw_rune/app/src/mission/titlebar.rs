@@ -1,12 +1,13 @@
-//! Mission control's part of the titlebar: where the camera is (the crumbs
-//! and the level), the presence pill, the count of what needs the person,
-//! and the way back to the classic view.
+//! Mission control's part of the titlebar: where the camera is (the
+//! crumbs), and at its right end a few quiet words: the way back to the
+//! framed view once the camera has been moved, the person's presence, and
+//! the classic view. No pills and no colour: what needs the person is
+//! Nova's to say.
 
-use rune::{El, TextStyle, Tx, el, row, text};
+use rune::{El, TextStyle, Tx, row, text};
 use rune_kit::Kit;
 use zlo_client::mission::MissionPresenceMode;
 
-use super::camera::Level;
 use crate::state::State;
 
 /// The breadcrumb: "Mission control / All profiles", or the focused profile
@@ -54,85 +55,57 @@ fn next_presence(mode: MissionPresenceMode) -> MissionPresenceMode {
     }
 }
 
-/// A titlebar pill: a dot and a few words on the chip fill.
-fn pill(s: &State, key: &str, dot: rune::Color, label: String, ink: rune::Color) -> El {
+/// One quiet word of the titlebar: type, no chip. It takes the full ink
+/// under the pointer.
+fn word(s: &State, key: &str, caption: Option<&str>, label: &str) -> El {
     let p = &s.palette;
-    row()
+    let mut line = row()
         .key(key.to_string())
-        .h(26.)
-        .px(10.)
-        .gap(7.)
+        .h(24.)
+        .px(6.)
+        .gap(6.)
         .center_y()
-        .radius(13.)
-        .border(1., dot.alpha(0.19))
-        .fill(dot.alpha(0.085))
-        .hover_fill(p.active)
+        .radius(6.)
+        .hover_fill(p.hover)
         .press_scale(crate::design::motion::press())
-        .child(
-            el().size(7., 7.)
-                .radius(3.5)
-                .fill(dot)
-                .shadow(0., 6., dot.alpha(0.4)),
-        )
-        .child(text(label).font(TextStyle::new(12.5, 500.)).color(ink))
-}
-
-/// The pills at the titlebar's right end.
-pub fn titlebar_actions(s: &State, k: &Kit) -> Option<El> {
-    let p = &s.palette;
-    let m = &s.mission;
-    let mut bar = row().key("mc-bar").gap(8.).center_y().pr(12.);
-
-    // The level, quiet: it changes as the camera moves between distances.
-    if m.focus.is_none() {
-        bar = bar.child(
-            text(m.camera.level.label())
-                .key(format!("mc-level-{:?}", m.camera.level))
-                .font(TextStyle::new(12., 400.))
-                .color(p.text_faint)
-                .transition(rune::Transition::opacity()),
-        );
-    } else if m.camera.level == Level::L3 && m.camera.viewport[0] >= super::INDEX_MIN_W {
-        bar = bar.child(
-            text("Esc closes the sheet")
-                .key("mc-level-hint")
+        .role("button");
+    if let Some(caption) = caption {
+        line = line.child(
+            text(caption.to_string())
                 .font(TextStyle::new(12., 400.))
                 .color(p.text_faint),
         );
     }
+    line.child(
+        text(label.to_string())
+            .font(TextStyle::new(12., 500.))
+            .color(p.text_muted),
+    )
+}
 
-    let needs = m.store.map.attention.len();
-    if needs > 0 {
-        let nudged = m.store.map.attention.iter().any(|a| a.nudged_at.is_some());
-        let label = if needs == 1 {
-            "1 needs you".to_string()
-        } else {
-            format!("{needs} need you")
-        };
-        let mut attention = pill(s, "mc-attention", p.warning, label.clone(), p.warning)
-            .role("button")
-            .label(format!("{label}. Go to the next one"))
-            .help("Next thing that needs you  Space")
-            .on_press(|s: &mut State, tx: &mut Tx| {
-                super::next_attention(s, tx);
-            });
-        if nudged {
-            // Left unseen past its wait: the pill stands out until it is seen.
-            attention = attention.border(1., p.warning.alpha(0.7));
-        }
-        bar = bar.child(attention);
+/// The titlebar's right end: a few quiet words. What needs the person is
+/// Nova's to say (its deck counts it), so nothing here is coloured.
+pub fn titlebar_actions(s: &State, _k: &Kit) -> Option<El> {
+    let m = &s.mission;
+    let mut bar = row().key("mc-titlebar").gap(8.).center_y().pr(10.);
+
+    // Only once the person has moved the camera themselves.
+    if m.camera.touched {
+        bar = bar.child(
+            word(s, "mc-reset", None, "Reset view")
+                .label("Reset the view")
+                .help("Back to where the map was framed  0")
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    tx.animated();
+                    super::refit(s, false);
+                }),
+        );
     }
 
     let mode = s.prefs.mission_presence;
     let (name, help) = presence_label(mode);
-    let dot = match mode {
-        MissionPresenceMode::Here => p.success,
-        MissionPresenceMode::Away => p.text_muted,
-        MissionPresenceMode::Quiet => p.text_faint,
-    };
     bar = bar.child(
-        pill(s, "mc-presence", dot, name.to_string(), p.text)
-            .role("button")
+        word(s, "mc-presence", Some("You are"), &name.to_lowercase())
             .label(format!("Presence: {name}"))
             .help(help)
             .on_press(|s: &mut State| {
@@ -142,16 +115,13 @@ pub fn titlebar_actions(s: &State, k: &Kit) -> Option<El> {
     );
 
     bar = bar.child(
-        rune_kit::Button::new("Classic")
-            .variant(rune_kit::ButtonVariant::Ghost)
-            .control_size(rune_kit::ControlSize::Small)
+        word(s, "mc-classic", None, "Classic")
+            .label("Classic view")
             .help(zlo_client::mac_or!(
                 "Back to the sidebar and chat  ⇧⌘U",
                 "Back to the sidebar and chat  Ctrl+Shift+U"
             ))
-            .on_press(super::classic)
-            .build(k)
-            .key("mc-classic"),
+            .on_press(|s: &mut State| super::classic(s)),
     );
     Some(bar)
 }

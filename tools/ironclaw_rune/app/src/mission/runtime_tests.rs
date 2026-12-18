@@ -132,8 +132,12 @@ fn a_press_on_a_profile_flies_to_it_and_its_nodes_become_real() {
     assert!(shown(&rt, "mc-far-zlo"), "the overview paints each profile");
     assert!(!shown(&rt, "mc-p-zlo-start"), "no real nodes from far away");
     assert!(shown(&rt, "mc-index"), "the index shows at 1280 pt");
-    assert!(shown(&rt, "mc-bar"), "the bar is always there");
-    assert!(shown(&rt, "mc-nova"), "with Nova's glyph at its left end");
+    assert!(shown(&rt, "mc-deck"), "Nova's deck is always there");
+    assert!(shown(&rt, "mc-nova"), "with Nova's optic at its left end");
+    assert!(
+        !shown(&rt, "mc-bar-input"),
+        "and no composer until the person asks for one"
+    );
 
     let far_scale = rt.state.mission.camera.k();
     rt.click("mc-ring-zlo");
@@ -325,9 +329,19 @@ fn space_walks_what_needs_you_and_marks_it_seen() {
     assert!(shown(&rt, "mc-attn-ask-event"), "amber dots are real at L1");
     assert!(
         shown(&rt, "mc-q-ask-event"),
-        "and each has a card above the bar"
+        "and Nova holds the first one up in its deck"
     );
-    assert!(shown(&rt, "mc-q-ask-build"));
+    assert!(
+        !shown(&rt, "mc-q-ask-build"),
+        "one at a time: the other waits its turn"
+    );
+    assert!(shown(&rt, "mc-sight"), "Nova's sightline runs to its node");
+    // `Right` turns the spotlight to the next; nothing is seen or opened.
+    key(&mut rt, Key::Right);
+    assert!(shown(&rt, "mc-q-ask-build") && !shown(&rt, "mc-q-ask-event"));
+    key(&mut rt, Key::Left);
+    assert!(shown(&rt, "mc-q-ask-event"));
+    assert_eq!(rt.state.mission.focus, None, "Nova only looked");
     assert_eq!(rt.state.mission.store.unseen().count(), 2);
 
     typed(&mut rt, " ");
@@ -467,24 +481,24 @@ fn keep_pins_the_project_on_its_gateway_and_unpins_it_again() {
 }
 
 #[test]
-fn the_map_is_framed_above_everything_stacked_on_the_bar() {
+fn the_map_is_framed_under_everything_novas_deck_shows() {
     let mut rt = runtime(fixtures::overview_plain);
-    let lowest = |rt: &Runtime<State>| {
+    let highest = |rt: &Runtime<State>| {
         let m = &rt.state.mission;
         m.placed
             .profiles
             .iter()
-            .map(|pp| m.camera.screen_of([pp.center[0], pp.center[1] + pp.radius])[1])
-            .fold(f32::MIN, f32::max)
+            .map(|pp| m.camera.screen_of([pp.center[0], pp.center[1] - pp.radius])[1])
+            .fold(f32::MAX, f32::min)
     };
-    let room =
-        |rt: &Runtime<State>| rt.state.mission.camera.viewport[1] - super::bar::room(&rt.state, 0.);
+    let room = |rt: &Runtime<State>| super::nova::room(&rt.state, 0.);
     assert!(
-        lowest(&rt) + 30. <= room(&rt),
-        "the lowest ring and its name clear the cards"
+        highest(&rt) >= room(&rt) - 1.,
+        "the highest ring clears the deck and its spotlight"
     );
-    let plain = super::bar::room(&rt.state, 0.);
-    // Nova proposes a start: its card is tall, and the map moves up for it.
+    let plain = room(&rt);
+    assert!(plain > 150., "the spotlight has its room: {plain}");
+    // Nova proposes a start: the deck holds it up, and the map stays under.
     rt.update(|s, _| {
         s.mission.queue.confirm = Some(super::queue::Confirm {
             start: zlo_client::mission::MissionPendingStart {
@@ -496,10 +510,12 @@ fn the_map_is_framed_above_everything_stacked_on_the_bar() {
         });
         super::reframe(s);
     });
-    assert!(super::bar::room(&rt.state, 0.) >= plain + 110.);
-    assert!(lowest(&rt) + 18. <= room(&rt), "names stay above the card");
+    rt.frame(1. / 60.);
+    assert!(shown(&rt, "mc-confirm"));
+    assert!(room(&rt) >= plain);
+    assert!(highest(&rt) >= room(&rt) - 1., "rings stay under the deck");
     // A toast takes its line too.
-    let with_card = super::bar::room(&rt.state, 0.);
+    let with_card = room(&rt);
     rt.update(|s, _| {
         s.mission.toast = Some(super::Toast {
             text: "Settled".into(),
@@ -507,7 +523,15 @@ fn the_map_is_framed_above_everything_stacked_on_the_bar() {
             until: None,
         });
     });
-    assert!(super::bar::room(&rt.state, 0.) > with_card);
+    assert!(room(&rt) > with_card);
+    // With nothing waiting the deck is one line, and the map has the room.
+    rt.update(|s, _| {
+        s.mission.toast = None;
+        s.mission.queue.confirm = None;
+        s.mission.store.map.attention.clear();
+        super::reframe(s);
+    });
+    assert!(room(&rt) < 100., "a quiet deck is its head alone");
 }
 
 #[test]
@@ -663,7 +687,7 @@ fn a_start_nova_proposes_waits_for_the_person() {
     };
     rt.update(|s, tx| super::live::present(s, &directive, tx));
     rt.frame(1. / 60.);
-    assert!(shown(&rt, "mc-confirm"), "the card is above the bar");
+    assert!(shown(&rt, "mc-confirm"), "Nova holds its proposal up");
     key(&mut rt, Key::Enter);
     assert!(
         !sent(&rt).iter().any(|r| matches!(r, Request::Start(_))),
@@ -679,25 +703,47 @@ fn a_start_nova_proposes_waits_for_the_person() {
 }
 
 #[test]
-fn the_cards_fold_to_a_count_while_the_person_types() {
+fn the_spotlight_folds_to_a_count_while_the_person_types() {
     let mut rt = runtime(fixtures::overview_plain);
-    assert!(shown(&rt, "mc-q-ask-build"));
+    assert!(shown(&rt, "mc-q-ask-event"));
+    assert!(
+        !shown(&rt, "mc-deck-command"),
+        "no field while Nova watches"
+    );
     typed(&mut rt, "S");
     rt.frame(1. / 60.);
-    assert!(rt.state.mission.bar.typing());
-    assert!(shown(&rt, "mc-queue-pill"));
-    assert!(!shown(&rt, "mc-q-ask-build"));
-    // Esc hands the keys back and the cards return.
+    assert!(rt.state.mission.bar.commanding());
+    assert!(shown(&rt, "mc-deck-command") && shown(&rt, "mc-bar-input"));
+    assert!(shown(&rt, "mc-deck-waiting"), "the count stays in the deck");
+    assert!(!shown(&rt, "mc-q-ask-event"));
+    assert!(!shown(&rt, "mc-sight"), "and the sightline lets go");
+    // Esc hands the keys back and the spotlight returns.
     key(&mut rt, Key::Escape);
     rt.update(|s, _| s.mission.bar.input.replace_text(""));
     rt.frame(1. / 60.);
-    assert!(shown(&rt, "mc-q-ask-build"));
+    assert!(shown(&rt, "mc-q-ask-event"));
+    assert!(!shown(&rt, "mc-deck-command"));
+    // `/` opens the command line with nothing in it.
+    typed(&mut rt, "/");
+    assert!(rt.state.mission.bar.input.focused);
+    assert!(rt.state.mission.bar.input.text.is_empty());
+    assert!(shown(&rt, "mc-bar-input"));
 }
 
 #[test]
 fn identical_approvals_in_one_project_are_one_card() {
     let mut rt = runtime(fixtures::overview);
-    assert!(shown(&rt, "mc-q-gate-bash-0"), "three approvals, one card");
+    // Nova holds one thing up at a time: step to the approvals.
+    for _ in 0..3 {
+        if !shown(&rt, "mc-q-gate-bash-0") {
+            rt.click("mc-deck-next");
+            rt.frame(1. / 60.);
+        }
+    }
+    assert!(
+        shown(&rt, "mc-q-gate-bash-0"),
+        "three approvals, one signal"
+    );
     assert!(!shown(&rt, "mc-q-gate-bash-1"));
     rt.click("mc-q-gate-bash-0-allow");
     let allowed: Vec<_> = sent(&rt)
@@ -1200,7 +1246,7 @@ fn zooming_moves_live_values_and_commits_only_at_a_level_change() {
     );
     assert!(!shown(&rt, "mc-p-zlo-start"));
     // Far enough in, the level changes and the nearest profile is real.
-    for _ in 0..12 {
+    for _ in 0..18 {
         wheel(&mut rt, 20.);
     }
     assert_eq!(rt.state.mission.camera.level, Level::L2);

@@ -19,7 +19,7 @@ use super::far::BOX;
 use super::labels::{self, LABEL_STEP, LABEL_STEPS, Place, Rise, Seat};
 use super::layout::{PlacedProfile, PlacedProject, PlacedTask, Side};
 use super::model::NodeId;
-use super::{card, optics};
+use super::{card, motion, optics};
 use crate::design::Palette;
 use crate::state::State;
 
@@ -86,21 +86,47 @@ pub fn project_state_label(state: MapProjectState) -> &'static str {
 
 /// A link between two keyed sibling nodes, drawn on a canvas over the
 /// profile's box. Until both nodes are laid out it runs between where the
-/// layout puts them.
-fn link(key: String, pp: &PlacedProfile, ends: [(String, [f32; 2]); 2], ink: Color) -> El {
+/// layout puts them. A `working` link carries light from its far end back
+/// to its near one (a task reporting to its project, a project to its
+/// core) while the stage's flow carrier slides: read each frame from the
+/// carrier's place, with no commit.
+fn link(
+    key: String,
+    pp: &PlacedProfile,
+    ends: [(String, [f32; 2]); 2],
+    ink: Color,
+    working: bool,
+) -> El {
     let corner = [pp.center[0] - BOX / 2., pp.center[1] - BOX / 2.];
     let [(a_key, a), (b_key, b)] = ends;
     let rest = [a, b].map(|p| [p[0] - corner[0], p[1] - corner[1]]);
-    el().key(key)
+    let middle = |[x, y, w, h]: [f32; 4]| [x + w / 2., y + h / 2.];
+    let canvas = el()
+        .key(key)
         .pin(Some(HALF + corner[0]), Some(HALF + corner[1]), None, None)
         .size(BOX, BOX)
-        .inert()
-        .shape_between([a_key, b_key], move |frames, shape| {
-            let [from, to] = frames
-                .map(|f| f.map(|[x, y, w, h]| [x + w / 2., y + h / 2.]))
-                .unwrap_or(rest);
-            optics::filament(shape, from, to, ink)
-        })
+        .inert();
+    if !working {
+        return canvas.shape_between([a_key, b_key], move |frames, shape| {
+            let [from, to] = frames.map(|f| f.map(middle)).unwrap_or(rest);
+            optics::filament_lit(shape, from, to, ink, None)
+        });
+    }
+    // The carrier rests at the world's middle: that far from this canvas.
+    let home = -corner[0];
+    canvas.shape_between(
+        [a_key, b_key, motion::FLOW_KEY.to_string()],
+        move |frames, shape| match frames {
+            Some([from, to, flow]) => optics::filament_lit(
+                shape,
+                middle(from),
+                middle(to),
+                ink,
+                motion::flow_phase(flow, home),
+            ),
+            None => optics::filament_lit(shape, rest[0], rest[1], ink, None),
+        },
+    )
 }
 
 /// Hover, press and the context menu shared by every node.
@@ -239,8 +265,21 @@ fn task_node(s: &State, pt: &PlacedTask, task: &MapTask) -> El {
             node.fill(p.bg)
                 .border(1.5, optics::ice(p))
                 .shadow(0., 12., optics::ice(p).alpha(0.52))
-                .outline(1., 2.5, optics::ice(p).alpha(0.45))
+                .outline(1., 2.5, optics::ice(p).alpha(0.3))
                 .child(el().size(d, d).radius(d / 2.).fill(p.text))
+                // The sheen of work: one arc of light round the node.
+                .child(
+                    motion::sheen(
+                        format!("mc-sheen-{}", pt.thread_id),
+                        TASK_D + 12.,
+                        1.5,
+                        optics::ice(p),
+                        pt.pos[0] * 0.05 + pt.pos[1] * 0.03,
+                        3.4,
+                        super::ambient(s),
+                    )
+                    .pin(Some(-6.), Some(-6.), None, None),
+                )
         }
         MapTaskState::NeedsYou => node.fill(p.warning).border(1.5, p.warning),
         MapTaskState::NewResult => {
@@ -601,6 +640,10 @@ pub fn profile(s: &State, pp: &PlacedProfile, profile: &MapProfile) -> Vec<El> {
             pp,
             [(core_key.clone(), pp.center), (project_key.clone(), pj.pos)],
             optics::ice(p).alpha(0.48),
+            project
+                .tasks
+                .iter()
+                .any(|t| t.state == MapTaskState::Working),
         ));
         for pt in &pj.tasks {
             let Some(task) = project.tasks.get(pt.index) else {
@@ -613,6 +656,7 @@ pub fn profile(s: &State, pp: &PlacedProfile, profile: &MapProfile) -> Vec<El> {
                 pp,
                 [(project_key.clone(), pj.pos), (task_id.key(), pt.pos)],
                 optics::thread(p, task.state),
+                task.state == MapTaskState::Working,
             ));
             // The report dot that travels this link when the task acts.
             if let Some(live) = s.mission.motion.node(&task_id) {
@@ -691,6 +735,7 @@ pub fn profile(s: &State, pp: &PlacedProfile, profile: &MapProfile) -> Vec<El> {
             pp,
             [(core_key.clone(), pp.center), (id.key(), group.pos)],
             p.text.alpha(0.12),
+            false,
         ));
         let [node, label] = group_node(
             s,
@@ -709,6 +754,7 @@ pub fn profile(s: &State, pp: &PlacedProfile, profile: &MapProfile) -> Vec<El> {
             pp,
             [(core_key.clone(), pp.center), (id.key(), group.pos)],
             p.text.alpha(0.12),
+            false,
         ));
         let [node, label] = group_node(
             s,

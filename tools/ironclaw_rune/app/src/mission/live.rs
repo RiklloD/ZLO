@@ -398,6 +398,7 @@ pub fn present(s: &mut State, directive: &MissionPresentDirective, tx: &mut Tx) 
                     }
                 }
                 s.mission.walked = Some(item.source_ref.clone());
+                s.mission.queue.spot = None;
                 s.mission.queue.surfaced = Some(item.source_ref);
             }
         }
@@ -407,6 +408,7 @@ pub fn present(s: &mut State, directive: &MissionPresentDirective, tx: &mut Tx) 
                     start: start.clone(),
                     message: directive.message.clone(),
                 });
+                super::queue::spot_on_start(s);
                 super::reframe(s);
             }
         }
@@ -653,6 +655,7 @@ pub fn send(s: &mut State, request: Request) {
                             },
                             message: reply.confirmation_reason,
                         });
+                        super::queue::spot_on_start(s);
                         super::reframe(s);
                     }
                 },

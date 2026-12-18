@@ -1,45 +1,35 @@
-//! The one composer: a floating card at the bottom centre of the map. Nova
-//! is addressed here and speaks from here; there is no side column.
+//! What the person says to the map, and to whom: the words Nova's deck takes
+//! (`nova.rs` draws it; there is no composer bar and no side column).
 //!
-//! - **Nova's glyph** at the left end says how things stand (idle, working,
-//!   waiting on the person, urgent) without moving; a press, or `mod+n`,
-//!   opens Nova's thread in a sheet.
-//! - **The address chip** says where a send goes: Nova at the overview, a
+//! - **The address** says where a send goes: Nova at the overview, a
 //!   profile after `@`, a number key or a fly to it, the open task while its
 //!   sheet shows.
 //! - **A send always returns to the overview.** The sheet closes, the camera
-//!   flies back out, and a dot travels from the bar to the profile, where a
-//!   planning node appears.
-//!
-//! Everything addressed to the person stacks above the bar ([`dock`]): the
-//! settle toast, Nova's proposed start, the decision cards.
+//!   flies back out, and a pulse of light travels from the deck to the
+//!   profile, where a planning node appears.
 
 use std::time::Duration;
 
-use rune::{Color, El, Key, KeyEvent, Live, Spring, TextEdit, TextStyle, Tx, col, el, row, text};
+use rune::{Key, KeyEvent, Live, Spring, TextEdit, Tx};
 use zlo_client::mission::{MapTaskState, MissionOrigin, MissionStartRequest};
 
 use super::live::{self, Request};
-use super::queue::{self, Weight};
 use crate::state::State;
 
-/// The bar's width, and the room it and its margin take at the bottom.
-pub const BAR_W: f32 = 620.;
-/// The least the bar leaves free on each side of the stage.
-const BAR_MARGIN: f32 = 16.;
-/// The bar's resting height, how far it floats above the page's bottom, and
-/// the clear map kept above the topmost thing stacked on it.
-const BAR_H: f32 = 48.;
-const BAR_LIFT: f32 = 18.;
-const STACK_CLEAR: f32 = 12.;
-/// The toast's height with the gap under it.
-const TOAST_ROOM: f32 = 40.;
-pub const BAR_ROOM: f32 = 84.;
-const GLYPH_D: f32 = 30.;
-/// The send's travelling dot.
-const TRAVEL: Spring = Spring::new(0.75, 0.0);
+/// The send's pulse: three lights, each a little behind the last. Sideways
+/// they move on one spring and downwards on a slower one, so the path bows.
+const TRAVEL_X: [Spring; 3] = [
+    Spring::new(0.50, 0.0),
+    Spring::new(0.58, 0.0),
+    Spring::new(0.66, 0.0),
+];
+const TRAVEL_Y: [Spring; 3] = [
+    Spring::new(0.78, 0.0),
+    Spring::new(0.86, 0.0),
+    Spring::new(0.94, 0.0),
+];
 const TRAVEL_FADE: Spring = Spring::new(0.5, 0.0);
-const TRAVEL_HOLD: Duration = Duration::from_millis(520);
+const TRAVEL_HOLD: Duration = Duration::from_millis(560);
 
 /// Where a send goes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,8 +53,10 @@ pub struct BarState {
     pub input: TextEdit,
     /// A profile picked with `@` or a number key; `None` follows the camera.
     pub picked: Option<String>,
-    /// The travelling dot's offset from the bar and its opacity.
-    travel: Live<[f32; 2]>,
+    /// The travelling pulse's offset from the deck, sideways and downwards
+    /// apart, and its opacity.
+    travel_x: Live<[f32; 2]>,
+    travel_y: Live<[f32; 2]>,
     travel_alpha: Live<f32>,
 }
 
@@ -73,16 +65,38 @@ impl Default for BarState {
         Self {
             input: TextEdit::new(""),
             picked: None,
-            travel: Live::new([0., 0.]),
+            travel_x: Live::new([0., 0.]),
+            travel_y: Live::new([0., 0.]),
             travel_alpha: Live::new(0.),
         }
     }
 }
 
 impl BarState {
-    /// The person is writing: the decision cards fold to a count.
-    pub fn typing(&self) -> bool {
-        self.input.focused && !self.input.text.trim().is_empty()
+    /// The deck shows its command line: the field has the keys, or words.
+    pub fn commanding(&self) -> bool {
+        self.input.focused || !self.input.text.is_empty()
+    }
+
+    /// The three lights of the send's pulse, head first: `dot` is drawn
+    /// where the pulse leaves the deck.
+    pub fn bind_travel(&self, n: usize, dot: rune::El) -> rune::El {
+        let n = n.min(2);
+        rune::el()
+            .inert()
+            .live_offset(
+                self.travel_x
+                    .smooth(TRAVEL_X[n])
+                    .rest_with(rune::Anim::INSTANT),
+            )
+            .child(
+                dot.live_offset(
+                    self.travel_y
+                        .smooth(TRAVEL_Y[n])
+                        .rest_with(rune::Anim::INSTANT),
+                )
+                .live_opacity(self.travel_alpha.smooth(TRAVEL_FADE)),
+            )
     }
 }
 
@@ -128,7 +142,7 @@ pub fn address(s: &State) -> Address {
 }
 
 /// The profiles an `@name` being typed could mean, best first.
-fn at_matches(s: &State) -> Vec<(String, String)> {
+pub(super) fn at_matches(s: &State) -> Vec<(String, String)> {
     let Some(typed) = s.mission.bar.input.text.strip_prefix('@') else {
         return Vec::new();
     };
@@ -166,7 +180,7 @@ pub fn pick(s: &mut State, profile_id: &str) {
 }
 
 /// The field changed: `@name ` followed by a space picks that profile.
-fn input_changed(s: &mut State) {
+pub(super) fn input_changed(s: &mut State) {
     let text = s.mission.bar.input.text.clone();
     if !text.starts_with('@') || !text.contains(char::is_whitespace) {
         return;
@@ -186,7 +200,7 @@ pub fn focus(s: &mut State, typed: &str) {
 }
 
 /// Keys while the bar has them: `Esc` hands them back to the map.
-fn on_input_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
+pub(super) fn on_input_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
     match ev.key {
         Key::Escape => {
             let bar = &mut s.mission.bar;
@@ -272,9 +286,10 @@ pub fn submit(s: &mut State, tx: &mut Tx) {
     travel(s, target.as_deref());
 }
 
-/// The sent words travel: one dot from the bar to the profile they went to.
+/// The sent words travel: a pulse of light from the deck to the profile
+/// they went to.
 fn travel(s: &mut State, profile_id: Option<&str>) {
-    if !super::lively(s) || s.fixture {
+    if !super::ambient(s) {
         return;
     }
     let m = &s.mission;
@@ -289,22 +304,35 @@ fn travel(s: &mut State, profile_id: Option<&str>) {
     };
     // Where the profile lands once the camera is back at the overview.
     let [x, y] = m.camera.screen_of(center);
-    let [_, h] = m.camera.viewport;
-    let (left, width) = stage(s, 0.);
-    let from = [left + width / 2., h - BAR_ROOM + 10.];
+    let from = super::nova::mouth(s);
     m.bar
-        .travel
-        .pulse([x - from[0], y - from[1]], [0., 0.], TRAVEL_HOLD);
-    m.bar.travel_alpha.pulse(0.95, 0., TRAVEL_HOLD);
+        .travel_x
+        .pulse([x - from[0], 0.], [0., 0.], TRAVEL_HOLD);
+    m.bar
+        .travel_y
+        .pulse([0., y - from[1]], [0., 0.], TRAVEL_HOLD);
+    m.bar.travel_alpha.pulse(1., 0., TRAVEL_HOLD);
 }
 
-/// How Nova stands, drawn as its glyph.
+/// How Nova stands: what its optic burns with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mood {
     Idle,
     Working,
     Waiting,
     Urgent,
+}
+
+impl Mood {
+    /// How hard the optic burns, 0 to 1.
+    pub fn energy(self) -> f32 {
+        match self {
+            Self::Idle => 0.,
+            Self::Working => 0.55,
+            Self::Waiting => 0.8,
+            Self::Urgent => 1.,
+        }
+    }
 }
 
 pub fn mood(s: &State) -> Mood {
@@ -326,251 +354,4 @@ pub fn mood(s: &State) -> Mood {
     } else {
         Mood::Idle
     }
-}
-
-/// Nova's glyph: a ring whose inside says how things stand. It does not
-/// move; an idle map draws nothing.
-fn glyph(s: &State) -> El {
-    let p = &s.palette;
-    let mood = mood(s);
-    let (ring, core, core_d, words): (Color, Color, f32, &str) = match mood {
-        Mood::Idle => (
-            p.text.alpha(0.35),
-            p.text.alpha(0.5),
-            6.,
-            "Nova: nothing needs you",
-        ),
-        Mood::Working => (p.text.alpha(0.8), p.text, 10., "Nova: agents are working"),
-        Mood::Waiting => (
-            p.warning.alpha(0.8),
-            p.warning,
-            10.,
-            "Nova: something needs you",
-        ),
-        Mood::Urgent => (p.warning, p.warning, 16., "Nova: this has waited a while"),
-    };
-    let mut inner =
-        super::optics::pearl(el().size(core_d, core_d).radius(core_d / 2.), core_d, core);
-    if mood == Mood::Working {
-        // A ring inside the ring: coordinating.
-        inner = el()
-            .size(14., 14.)
-            .radius(7.)
-            .border(1.5, p.text.alpha(0.7))
-            .center()
-            .child(el().size(4., 4.).radius(2.).fill(core));
-    }
-    el().key("mc-nova")
-        .size(GLYPH_D, GLYPH_D)
-        .radius(GLYPH_D / 2.)
-        .fill(core.alpha(0.08))
-        .border_gradient(1.5, ring, ring.alpha(0.32))
-        .outline(1., 2., core.alpha(0.15))
-        .shadow(0., 12., core.alpha(0.16))
-        .hover_border(p.text)
-        .press_scale(crate::design::motion::press())
-        .center()
-        .role("button")
-        .label(format!("{words}. Open Nova"))
-        .help(zlo_client::mac_or!("Open Nova  ⌘N", "Open Nova  Ctrl+N"))
-        .on_press(|s: &mut State, tx: &mut Tx| super::sheet::open_nova(s, tx))
-        .child(inner)
-}
-
-/// The settle toast: what just left the map, and the way to put it back.
-fn toast(s: &State, toast: &super::Toast) -> El {
-    let p = &s.palette;
-    let mut line = row()
-        .key("mc-toast")
-        .h(32.)
-        .pl(12.)
-        .pr(6.)
-        .gap(10.)
-        .center_y()
-        .radius(10.)
-        .fill(p.surface_overlay)
-        .border(1., p.border_strong)
-        .transition(crate::design::motion::pop(6.))
-        .child(
-            text(toast.text.clone())
-                .font(TextStyle::new(12.5, 500.))
-                .color(p.text)
-                .truncate(),
-        );
-    if toast.undo {
-        line = line.child(
-            queue::button(
-                s,
-                "mc-toast-undo".into(),
-                zlo_client::mac_or!("Undo  ⌘Z", "Undo  Ctrl+Z"),
-                Weight::Quiet,
-            )
-            .on_press(|s: &mut State, tx: &mut Tx| {
-                super::undo_settle(s, tx);
-            }),
-        );
-    } else {
-        line = line.pr(12.);
-    }
-    line
-}
-
-/// The bar itself.
-fn bar(s: &State, width: f32) -> El {
-    let p = &s.palette;
-    let m = &s.mission;
-    let to = address(s);
-    let hint = match &to {
-        Address::Nova => "Ask Nova, or @ a profile to start a project…".to_string(),
-        Address::Profile { name, .. } => format!("Give {name} a goal…"),
-        Address::Task { .. } => "Message this task…".to_string(),
-    };
-    let chip = row()
-        .key("mc-bar-to")
-        .h(24.)
-        .px(9.)
-        .center_y()
-        .radius(7.)
-        .fill(p.surface_raised)
-        .max_w(180.)
-        .child(
-            text(to.label())
-                .font(TextStyle::new(12., 600.))
-                .color(match to {
-                    Address::Nova => p.text_muted,
-                    _ => p.text,
-                })
-                .truncate(),
-        );
-    let field = crate::workspace::ui::grow_box(
-        crate::workspace::ui::plain_area(&m.bar.input, 14., &hint, p)
-            .key("mc-bar-input")
-            .label("Message")
-            .on_edit(|s: &mut State| &mut s.mission.bar.input)
-            .on_input_change(|s: &mut State, _: &mut Tx| input_changed(s))
-            .on_key(on_input_key)
-            .on_submit(submit),
-        crate::workspace::ui::plain_area_line(14.),
-        1,
-        4,
-    );
-    row()
-        .key("mc-bar")
-        .w(width)
-        .min_h(BAR_H)
-        .py(8.)
-        .pl(9.)
-        .pr(12.)
-        .gap(10.)
-        .center_y()
-        .radius(25.)
-        .continuous_corners()
-        .fill(p.surface_overlay)
-        .gradient(super::optics::ice(p).alpha(0.09), p.surface_overlay)
-        .border_gradient(
-            1.,
-            if m.bar.input.focused {
-                p.text.alpha(0.4)
-            } else {
-                p.text.alpha(0.26)
-            },
-            p.border,
-        )
-        .shadow(
-            12.,
-            32.,
-            Color::BLACK.alpha(if p.light { 0.1 } else { 0.4 }),
-        )
-        .role("group")
-        .label(format!("Message {}", to.label()))
-        .on_press(|s: &mut State| s.mission.bar.input.focused = true)
-        .child(glyph(s))
-        .child(chip)
-        .child(el().grow(1.).min_w(0.).child(field))
-}
-
-/// The stage the bar is centred in: what the index and a side panel taking
-/// `right` leave of the page. `(its left edge, its width)`.
-fn stage(s: &State, right: f32) -> (f32, f32) {
-    let left = super::index_room(s);
-    (
-        left,
-        (s.mission.camera.viewport[0] - left - right).max(320.),
-    )
-}
-
-/// The bar's width in a stage `free` points wide: as wide as it likes on a
-/// wide window, the stage less a margin on a narrow one or beside a sheet.
-fn stack_width(free: f32) -> f32 {
-    BAR_W.min(free - 2. * BAR_MARGIN)
-}
-
-/// A decision card's width under a bar `width` wide.
-fn card_width(width: f32) -> f32 {
-    queue::CARD_W.min(width)
-}
-
-/// The room the bar and everything stacked above it take at the bottom of
-/// the stage, for the camera: the bar, the decision cards, Nova's proposed
-/// start and the toast. `right` is the room a side panel takes.
-pub fn room(s: &State, right: f32) -> f32 {
-    let width = card_width(stack_width(stage(s, right).1));
-    let toast = if s.mission.toast.is_some() {
-        TOAST_ROOM
-    } else {
-        0.
-    };
-    BAR_H + BAR_LIFT + STACK_CLEAR + queue::room(s, width) + toast
-}
-
-/// Everything at the bottom centre, top to bottom: the `@` picker, the
-/// toast, what needs the person, the bar. `right` is the room a sheet takes.
-pub fn dock(s: &State, right: f32) -> El {
-    let p = &s.palette;
-    let m = &s.mission;
-    let (left, free) = stage(s, right);
-    let width = stack_width(free);
-    let mut stack = col().w(width).items_center().gap(8.);
-    for card in queue::view(s, m.bar.typing(), card_width(width)) {
-        stack = stack.child(card);
-    }
-    if let Some(t) = &m.toast {
-        stack = stack.child(toast(s, t));
-    }
-    let hits = at_matches(s);
-    if m.bar.input.focused && !hits.is_empty() {
-        stack = stack.child(
-            row()
-                .key("mc-bar-pick")
-                .gap(6.)
-                .children(hits.into_iter().map(|(id, name)| {
-                    queue::button(
-                        s,
-                        format!("mc-pick-{id}"),
-                        &format!("@{name}"),
-                        Weight::Plain,
-                    )
-                    .on_press(move |s: &mut State| pick(s, &id))
-                })),
-        );
-    }
-    stack = stack.child(bar(s, width));
-    // The travelling dot rides over the map from the bar's top edge.
-    let dot = el()
-        .key("mc-travel")
-        .pin(None, None, None, Some(BAR_ROOM - 14.))
-        .size(6., 6.)
-        .radius(3.)
-        .fill(p.text)
-        .inert()
-        .live_offset(m.bar.travel.smooth(TRAVEL).rest_with(rune::Anim::INSTANT))
-        .live_opacity(m.bar.travel_alpha.smooth(TRAVEL_FADE));
-    col()
-        .key("mc-dock")
-        .pin(Some(left), None, Some(right), Some(0.))
-        .pb(BAR_LIFT)
-        .items_center()
-        .justify_end()
-        .child(dot)
-        .child(stack)
 }

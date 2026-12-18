@@ -61,32 +61,44 @@ pub fn pearl(e: El, d: f32, ink: Color) -> El {
         .shadow(0., d, ink.alpha(0.54))
 }
 
-pub fn field(light: bool) -> El {
-    let ink = if light {
-        Color::srgb(0x355270)
-    } else {
-        Color::srgb(0xb6ceef)
+/// [`filament`] along which light runs from `b` back to `a`: `phase` is
+/// how far it has come (0 at `b`, 1 at `a`); `None` draws the plain
+/// filament, a little finer than the far tier's.
+pub fn filament_lit(
+    mut shape: Shape,
+    a: [f32; 2],
+    b: [f32; 2],
+    ink: Color,
+    phase: Option<f32>,
+) -> Shape {
+    const STEPS: usize = 12;
+    let [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+    let at = |t: f32| {
+        let bow = 0.34 * t * (1. - t);
+        [a[0] + t * dx - bow * dy, a[1] + t * dy + bow * dx]
     };
-    rune::el()
-        .key(if light {
-            "mc-field-light"
-        } else {
-            "mc-field-dark"
-        })
-        .pin(Some(0.), Some(0.), Some(0.), Some(0.))
-        .inert()
-        .shape_with(move |[w, h], _| {
-            let mut shape = Shape::new();
-            for i in 0..(w / 64.).ceil() as usize {
-                for j in 0..(h / 64.).ceil() as usize {
-                    let x = 32. + i as f32 * 64.;
-                    let y = 32. + j as f32 * 64.;
-                    shape =
-                        shape.segment([x, y], [x + 0.2, y], 1.45, LineCap::Round, ink.alpha(0.16));
-                }
+    let mut last = a;
+    for i in 1..=STEPS {
+        let t = i as f32 / STEPS as f32;
+        let next = at(t);
+        let mut c = ink;
+        let mut width = 1.15;
+        if let Some(head) = phase {
+            // The light's head is at `1 - head` along a..b, its tail behind.
+            let behind = (t - 0.5 / STEPS as f32) - (1. - head);
+            if (0. ..0.3).contains(&behind) {
+                let glow = 1. - behind / 0.3;
+                c = ink.mix(Color::WHITE, 0.5 * glow).alpha(ink.a.max(glow));
+                width += 1.1 * glow;
             }
-            shape
-        })
+        }
+        if c.a > 0.5 {
+            shape = shape.segment(last, next, width + 2.6, LineCap::Butt, c.alpha(0.09));
+        }
+        shape = shape.segment(last, next, width, LineCap::Butt, c);
+        last = next;
+    }
+    shape
 }
 
 /// A short crown above the bead keeps the satellites clear of side labels.

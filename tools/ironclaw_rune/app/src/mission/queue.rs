@@ -1,6 +1,6 @@
-//! What needs the person, above the bar: at most three compact decision
-//! cards, shown only while something waits and folded to a count while the
-//! person types. The same card is the sheet's "needs you" block.
+//! What needs the person: the decisions Nova holds up one at a time in its
+//! deck's spotlight ([`spotlight`]), and the same decision as the sheet's
+//! "needs you" block ([`card`]).
 //!
 //! **The safety rule (design section 9.3).** `Enter` takes the recommended
 //! choice only on a question, a failed check or a broken turn, and only when
@@ -8,7 +8,8 @@
 //! sign-in, a secret or a link request nothing is preselected, every button
 //! has the same weight, and `Enter` does nothing: the person clicks. Nova's
 //! suggestion is words beside a question's buttons, never a default, and is
-//! dropped for every other kind ([`suggestion`]).
+//! dropped for every other kind ([`suggestion`]). A start Nova proposes is
+//! the person's click too.
 //!
 //! Answering calls the gate's own command (`live::Request`); no surface has
 //! an answer path of its own, so the first answer wins everywhere.
@@ -26,16 +27,6 @@ use super::model;
 use super::near::elapsed;
 use crate::state::State;
 
-/// Decision cards drawn at once.
-pub const MAX_CARDS: usize = 3;
-pub const CARD_W: f32 = 640.;
-/// A compact card's height with the gap under it.
-const CARD_ROOM: f32 = 50.;
-/// The folded count's height with the gap under it.
-const PILL_ROOM: f32 = 34.;
-/// A two-line compact card's extra height.
-const SECOND_LINE: f32 = 33.;
-
 /// A project Nova wants to start, waiting for the person's word.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Confirm {
@@ -52,6 +43,8 @@ pub struct QueueState {
     pub confirm: Option<Confirm>,
     /// The stack being answered one by one (its first item's source ref).
     pub stepping: Option<String>,
+    /// The signal in the spotlight ([`Signal::id`]); `None` is the first.
+    pub spot: Option<String>,
 }
 
 /// What a press on a choice does.
@@ -179,6 +172,7 @@ pub fn answer(s: &mut State, source_ref: &str, choice_id: &str, tx: &mut Tx) {
                 s.mission.queue.surfaced = None;
             }
             live::send(s, request);
+            super::reframe(s);
         }
         Act::Open => super::go_to_attention(s, &item, tx),
     }
@@ -285,7 +279,8 @@ pub fn button(s: &State, key: String, label: &str, weight: Weight) -> El {
         .h(28.)
         .px(10.)
         .center()
-        .radius(14.)
+        .radius(9.)
+        .continuous_corners()
         .fill(fill)
         .shadow(
             2.,
@@ -308,89 +303,155 @@ fn caption(s: &State, words: String, ink: Color) -> El {
     text(words).font(TextStyle::new(11.5, 500.)).color(ink)
 }
 
-/// One decision card for a stack of one or several items. `full` (the
-/// sheet, and the first card of the queue) shows the context line.
-pub fn card(s: &State, stack: &[AttentionItem], full: bool, width: f32) -> El {
-    let p = &s.palette;
-    let Some(first) = stack.first() else {
-        return el();
-    };
-    let key = format!("mc-q-{}", first.source_ref);
-    let stepping = s.mission.queue.stepping.as_deref() == Some(first.source_ref.as_str());
-    let many = stack.len() > 1 && !stepping;
-    let walked = stack
-        .iter()
-        .any(|a| s.mission.walked.as_deref() == Some(a.source_ref.as_str()));
-    let nudged = stack.iter().any(nudging);
-    let now = s.mission.now_ms();
+/// One thing Nova holds up for the person: a start it proposes, or a stack
+/// of decisions (several identical approvals in one project are one).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Signal {
+    Start(Confirm),
+    Decision(Vec<AttentionItem>),
+}
 
-    let profile = s
-        .mission
+/// What names Nova's proposed start in [`QueueState::spot`].
+const START_ID: &str = "nova:start";
+
+impl Signal {
+    /// What names it in [`QueueState::spot`].
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Start(_) => START_ID,
+            Self::Decision(stack) => stack.first().map_or("", |a| a.source_ref.as_str()),
+        }
+    }
+
+    /// The profile it is about.
+    pub fn profile_id(&self) -> &str {
+        match self {
+            Self::Start(confirm) => &confirm.start.profile_id,
+            Self::Decision(stack) => stack.first().map_or("", |a| a.profile_id.as_str()),
+        }
+    }
+}
+
+/// A sheet or the ledger is open: the person is reading one thing, and what
+/// else waits folds to Nova's count so the panel and the map keep their room.
+pub fn folded(s: &State) -> bool {
+    s.mission.sheet.is_some() || s.mission.ledger.is_some()
+}
+
+/// Everything Nova could hold up, first to last: its own proposed start,
+/// then the decisions. What the open sheet already asks is not asked twice.
+pub fn signals(s: &State) -> Vec<Signal> {
+    let mut out = Vec::new();
+    if let Some(confirm) = &s.mission.queue.confirm {
+        out.push(Signal::Start(confirm.clone()));
+    }
+    let open = s.mission.sheet.as_ref().and_then(|x| x.thread.clone());
+    // Up close, what the focused profile asks comes first.
+    let mut waiting = stacks(s);
+    if let Some(focus) = &s.mission.focus {
+        waiting.sort_by_key(|stack| stack.first().is_none_or(|a| &a.profile_id != focus));
+    }
+    out.extend(
+        waiting
+            .into_iter()
+            .filter(|stack| {
+                !stack.iter().any(|a| {
+                    open.as_deref()
+                        .is_some_and(|t| a.thread_id == t || a.root_thread_id == t)
+                })
+            })
+            .map(Signal::Decision),
+    );
+    out
+}
+
+/// Which of `signals` is in the spotlight.
+pub fn spot(s: &State, signals: &[Signal]) -> usize {
+    s.mission
+        .queue
+        .spot
+        .as_deref()
+        .and_then(|id| signals.iter().position(|x| x.id() == id))
+        .unwrap_or(0)
+}
+
+/// Turn the spotlight to the next signal (or the one before), round and
+/// round. Nothing is answered and nothing is marked seen: Nova only looks.
+pub fn step(s: &mut State, forward: bool, tx: &mut Tx) -> bool {
+    let all = signals(s);
+    if all.len() < 2 {
+        return false;
+    }
+    let at = spot(s, &all);
+    let next = if forward {
+        (at + 1) % all.len()
+    } else {
+        (at + all.len() - 1) % all.len()
+    };
+    tx.animated();
+    s.mission.queue.spot = Some(all[next].id().to_string());
+    super::reframe(s);
+    true
+}
+
+/// Put the spotlight on the stack that holds `source_ref`.
+pub fn spot_on(s: &mut State, source_ref: &str) {
+    let id = stacks(s)
+        .into_iter()
+        .find(|stack| stack.iter().any(|a| a.source_ref == source_ref))
+        .and_then(|stack| stack.first().map(|a| a.source_ref.clone()));
+    if id.is_some() {
+        s.mission.queue.spot = id;
+    }
+}
+
+/// Nova's proposed start came (or came again): it is what the spotlight
+/// shows.
+pub fn spot_on_start(s: &mut State) {
+    s.mission.queue.spot = Some(START_ID.to_string());
+}
+
+fn profile_name(s: &State, profile_id: &str) -> String {
+    s.mission
         .store
         .map
         .profiles
         .iter()
-        .find(|x| x.profile_id == first.profile_id)
-        .map(|x| x.display_name.clone())
-        .unwrap_or_default();
+        .find(|x| x.profile_id == profile_id)
+        .map_or_else(|| profile_id.to_string(), |x| x.display_name.clone())
+}
+
+/// Where a stack is from, in small capitals: "APPROVAL · ZLO › COLD START".
+fn place(s: &State, first: &AttentionItem) -> String {
     let mut place = format!(
-        "{} · {profile} › {}",
+        "{} · {} › {}",
         kind_label(first.kind),
+        profile_name(s, &first.profile_id),
         first.project_title
     );
     if let Some(sub) = &first.subagent_title {
         place.push_str(&format!(" › {sub}"));
     }
-    let mut head = row().w_full().gap(8.).center_y().child(
-        el().grow(1.).min_w(0.).child(
-            text(place.to_uppercase())
-                .font(TextStyle::new(10.5, 600.))
-                .color(if nudged { p.warning } else { p.text_faint })
-                .truncate(),
-        ),
-    );
-    if first.blocks > 0 {
-        head = head.child(caption(
-            s,
-            format!("{} waiting on this", first.blocks),
-            p.text_muted,
-        ));
-    }
-    head = head.child(caption(s, elapsed(first.raised_at, now), p.text_faint));
+    place.to_uppercase()
+}
 
-    let title = headline(s, stack);
-    let question = |words: String| text(words).font(TextStyle::new(13.5, 600.)).color(p.text);
-    let mut body = col().w_full().gap(6.).child(head);
-    if full {
-        body = body.child(question(title.clone()).wrap());
-    }
-    if nudged {
-        body = body.child(caption(
-            s,
-            format!("Nova: this has waited {}.", elapsed(first.raised_at, now)),
-            p.warning,
-        ));
-    }
-    if full
-        && !many
-        && let Some(why) = &first.why
-    {
-        body = body.child(
-            text(why.clone())
-                .font(TextStyle::new(12.5, 400.))
-                .color(p.text_muted)
-                .wrap(),
-        );
-    }
-
-    // The buttons: one per choice. Only a kind that allows a default shows
-    // one, and only the agent's own recommendation is it.
+/// A stack's buttons: one per choice. Only a kind that allows a default
+/// shows one, only the agent's own recommendation is it, and its `↵` shows
+/// only once the person has walked to it (`Space`), which is when `Enter`
+/// takes it.
+fn choices(s: &State, stack: &[AttentionItem], key: &str) -> El {
+    let p = &s.palette;
+    let mut buttons = row().gap(6.).center_y();
+    let Some(first) = stack.first() else {
+        return buttons;
+    };
+    let stepping = s.mission.queue.stepping.as_deref() == Some(first.source_ref.as_str());
+    let many = stack.len() > 1 && !stepping;
+    let walked = stack
+        .iter()
+        .any(|a| s.mission.walked.as_deref() == Some(a.source_ref.as_str()));
     let default = (!many).then(|| enter_choice(first)).flatten();
     let refs: Vec<String> = stack.iter().map(|a| a.source_ref.clone()).collect();
-    let mut buttons = row().gap(6.).center_y();
-    if full {
-        buttons = buttons.w_full();
-    }
     for choice in &first.choices {
         let is_default = default.is_some_and(|d| d.id == choice.id);
         let weight = if is_default {
@@ -450,49 +511,63 @@ pub fn card(s: &State, stack: &[AttentionItem], full: bool, width: f32) -> El {
                 .key(format!("{key}-nova")),
         );
     }
-    body = if full {
-        body.child(buttons)
-    } else {
-        // Compact: where it is from, the question and its buttons on one
-        // line; in a narrow stage the question takes a line of its own, so
-        // it reads whole instead of ending mid-word. The sheet has the rest.
-        let dot = el()
-            .size(7., 7.)
-            .radius(3.5)
-            .shadow(0., 8., p.warning.alpha(0.5))
-            .fill(if first.seen_at.is_some() {
-                p.warning.alpha(0.5)
-            } else {
-                p.warning
-            });
-        let from = caption(s, profile.clone(), p.text_muted);
-        if two_lines(s, stack, width) {
-            col()
-                .w_full()
-                .gap(5.)
-                .child(
-                    row()
-                        .w_full()
-                        .gap(8.)
-                        .center_y()
-                        .child(dot)
-                        .child(from)
-                        .child(el().grow(1.).min_w(0.).child(question(title).truncate())),
-                )
-                .child(row().w_full().justify_end().child(buttons))
-        } else {
-            col().w_full().child(
-                row()
-                    .w_full()
-                    .gap(9.)
-                    .center_y()
-                    .child(dot)
-                    .child(from)
-                    .child(el().grow(1.).min_w(0.).child(question(title).truncate()))
-                    .child(buttons),
-            )
-        }
+    buttons
+}
+
+/// The sheet's "needs you" block: one stack with its context and buttons.
+pub fn card(s: &State, stack: &[AttentionItem], width: f32) -> El {
+    let p = &s.palette;
+    let Some(first) = stack.first() else {
+        return el();
     };
+    let key = format!("mc-q-{}", first.source_ref);
+    let many =
+        stack.len() > 1 && s.mission.queue.stepping.as_deref() != Some(first.source_ref.as_str());
+    let walked = stack
+        .iter()
+        .any(|a| s.mission.walked.as_deref() == Some(a.source_ref.as_str()));
+    let nudged = stack.iter().any(nudging);
+    let now = s.mission.now_ms();
+
+    let mut head = row().w_full().gap(8.).center_y().child(
+        el().grow(1.).min_w(0.).child(
+            text(place(s, first))
+                .font(TextStyle::new(10.5, 600.))
+                .color(if nudged { p.warning } else { p.text_faint })
+                .truncate(),
+        ),
+    );
+    if first.blocks > 0 {
+        head = head.child(caption(
+            s,
+            format!("{} waiting on this", first.blocks),
+            p.text_muted,
+        ));
+    }
+    head = head.child(caption(s, elapsed(first.raised_at, now), p.text_faint));
+
+    let mut body = col().w_full().gap(6.).child(head).child(
+        text(headline(s, stack))
+            .font(TextStyle::new(13.5, 600.))
+            .color(p.text)
+            .wrap(),
+    );
+    if nudged {
+        body = body.child(caption(
+            s,
+            format!("Nova: this has waited {}.", elapsed(first.raised_at, now)),
+            p.warning,
+        ));
+    }
+    if !many && let Some(why) = &first.why {
+        body = body.child(
+            text(why.clone())
+                .font(TextStyle::new(12.5, 400.))
+                .color(p.text_muted)
+                .wrap(),
+        );
+    }
+    body = body.child(choices(s, stack, &key).w_full());
 
     let border = if nudged {
         p.warning.alpha(0.7)
@@ -506,7 +581,7 @@ pub fn card(s: &State, stack: &[AttentionItem], full: bool, width: f32) -> El {
         .key(key)
         .w(width)
         .px(12.)
-        .py(if full { 12. } else { 7. })
+        .py(12.)
         .radius(16.)
         .shadow(
             4.,
@@ -525,161 +600,7 @@ pub fn card(s: &State, stack: &[AttentionItem], full: bool, width: f32) -> El {
         .child(body)
 }
 
-/// Nova's proposed start, above everything else that waits.
-fn confirm_card(s: &State, confirm: &Confirm) -> El {
-    let p = &s.palette;
-    let profile = s
-        .mission
-        .store
-        .map
-        .profiles
-        .iter()
-        .find(|x| x.profile_id == confirm.start.profile_id)
-        .map_or_else(
-            || confirm.start.profile_id.clone(),
-            |x| x.display_name.clone(),
-        );
-    let mut body = col()
-        .w_full()
-        .gap(6.)
-        .child(
-            text("NOVA · START A PROJECT")
-                .font(TextStyle::new(10.5, 600.))
-                .color(p.text_faint),
-        )
-        .child(
-            text(format!(
-                "Nova wants to start a project in {profile} — approvals stay on"
-            ))
-            .font(TextStyle::new(13.5, 600.))
-            .color(p.text)
-            .wrap(),
-        )
-        .child(
-            text(confirm.start.prompt.clone())
-                .font(TextStyle::new(12.5, 400.))
-                .color(p.text_muted)
-                .wrap(),
-        );
-    if let Some(message) = &confirm.message {
-        body = body.child(caption(s, message.clone(), p.text_faint));
-    }
-    // No default here either: starting work is the person's click.
-    body = body.child(
-        row()
-            .gap(6.)
-            .child(
-                button(
-                    s,
-                    "mc-confirm-start".into(),
-                    "Start (approvals on)",
-                    Weight::Plain,
-                )
-                .on_press(confirm_start),
-            )
-            .child(
-                button(s, "mc-confirm-cancel".into(), "Cancel", Weight::Quiet).on_press(
-                    |s: &mut State, tx: &mut Tx| {
-                        tx.animated();
-                        s.mission.queue.confirm = None;
-                        super::reframe(s);
-                    },
-                ),
-            ),
-    );
-    col()
-        .key("mc-confirm")
-        .w(CARD_W)
-        .padding(12.)
-        .radius(12.)
-        .fill(p.surface_overlay)
-        .border(1., p.border_strong)
-        .transition(crate::design::motion::pop(6.))
-        .child(body)
-}
-
-/// The rows above the bar, top to bottom: Nova's proposed start, then the
-/// decision cards (or their count while the person types).
-pub fn view(s: &State, typing: bool, width: f32) -> Vec<El> {
-    let p = &s.palette;
-    let mut out = Vec::new();
-    if let Some(confirm) = &s.mission.queue.confirm {
-        out.push(confirm_card(s, confirm).w(width));
-    }
-    // What the open sheet already asks is not asked twice.
-    let open = s.mission.sheet.as_ref().and_then(|x| x.thread.clone());
-    let stacks: Vec<_> = stacks(s)
-        .into_iter()
-        .filter(|stack| {
-            !stack.iter().any(|a| {
-                open.as_deref()
-                    .is_some_and(|t| a.thread_id == t || a.root_thread_id == t)
-            })
-        })
-        .collect();
-    if stacks.is_empty() {
-        return out;
-    }
-    // While the person types, or reads a sheet or the ledger, what else
-    // waits is a count: one quiet pill, and `Space` still walks them.
-    let reading = folded(s);
-    if typing || reading {
-        let waiting = if reading {
-            stacks.len()
-        } else {
-            s.mission.store.map.attention.len()
-        };
-        let label = match (reading && s.mission.sheet.is_some(), waiting) {
-            (true, 1) => "1 more needs you".to_string(),
-            (true, n) => format!("{n} more need you"),
-            (false, 1) => "1 needs you".to_string(),
-            (false, n) => format!("{n} need you"),
-        };
-        out.push(
-            row()
-                .key("mc-queue-pill")
-                .h(26.)
-                .px(10.)
-                .gap(7.)
-                .center_y()
-                .radius(13.)
-                .fill(p.surface_overlay)
-                .border(1., p.border_strong)
-                .hover_fill(p.hover)
-                .transition(crate::design::motion::pop(4.))
-                .role("button")
-                .label(format!("{label}. Go to the next one"))
-                .help("Next  Space")
-                .on_press(|s: &mut State, tx: &mut Tx| {
-                    super::next_attention(s, tx);
-                })
-                .child(el().size(7., 7.).radius(3.5).fill(p.warning))
-                .child(text(label).font(TextStyle::new(12., 500.)).color(p.warning)),
-        );
-        return out;
-    }
-    let limit = shown_cards(s);
-    let more = stacks.len().saturating_sub(limit);
-    if more > 0 {
-        out.push(
-            caption(s, format!("+ {more} more · Space walks them"), p.text_faint)
-                .key("mc-queue-more"),
-        );
-    }
-    // The first to answer sits nearest the bar.
-    for stack in stacks.iter().take(limit).rev() {
-        out.push(card(s, stack, false, width));
-    }
-    out
-}
-
-/// A sheet or the ledger is open: the person is reading one thing, and what
-/// else waits folds to a count so the panel and the map keep their room.
-fn folded(s: &State) -> bool {
-    s.mission.sheet.is_some() || s.mission.ledger.is_some()
-}
-
-/// What a stack's card asks, in one line.
+/// What a stack asks, in one line.
 fn headline(s: &State, stack: &[AttentionItem]) -> String {
     let Some(first) = stack.first() else {
         return String::new();
@@ -697,104 +618,246 @@ fn headline(s: &State, stack: &[AttentionItem]) -> String {
     }
 }
 
-/// Whether a compact card `width` wide gives its question a line of its
-/// own: when the question and its buttons would not both fit on one, the
-/// question reads whole above them instead of ending in an ellipsis.
-fn two_lines(s: &State, stack: &[AttentionItem], width: f32) -> bool {
-    let Some(first) = stack.first() else {
-        return false;
-    };
-    let chars = |words: &str| words.chars().count() as f32;
-    let many = stack.len() > 1;
-    let mut buttons: f32 = first
-        .choices
-        .iter()
-        .map(|c| (chars(&c.label) + if many { 4. } else { 0. }) * 7.2 + 26.)
-        .sum();
-    if many {
-        buttons += 96.;
-    }
-    if let Some(choice) = suggestion(s, first) {
-        buttons += (chars(&choice.label) + 14.) * 6.2 + 6.;
-    }
-    let profile = s
-        .mission
-        .store
-        .map
-        .profiles
-        .iter()
-        .find(|x| x.profile_id == first.profile_id)
-        .map_or(0., |x| chars(&x.display_name));
-    let question = chars(&headline(s, stack)) * 7.9;
-    24. + 7. + profile * 6.4 + question + buttons + 30. > width
-}
-
-/// Cards drawn now: three from the overview; one while a profile fills the
-/// stage, where the map needs the room (the rest are a count, and `Space`).
-fn shown_cards(s: &State) -> usize {
-    if s.mission.focus.is_some() {
-        1
-    } else {
-        MAX_CARDS
-    }
-}
+/// The spotlight's type and measures. Its height is worked out from the
+/// words ([`spot_height`]) and the block is exactly that tall, so the camera
+/// frames the map under the deck without waiting for a layout.
+const SPOT_PAD_X: f32 = 18.;
+const SPOT_PAD_TOP: f32 = 12.;
+const SPOT_PAD_BOTTOM: f32 = 14.;
+const KICKER_H: f32 = 18.;
+const QUESTION_LINE: f32 = 21.;
+const WHY_LINE: f32 = 17.;
+const SPOT_GAP: f32 = 6.;
+const BUTTONS_H: f32 = 28.;
 
 /// How many lines `words` wrap to in `width` points, at `per_char` points
 /// a character (a little wide, so the estimate never comes up short).
-fn lines(words: &str, per_char: f32, width: f32) -> f32 {
+fn lines(words: &str, per_char: f32, width: f32, most: f32) -> f32 {
     (words.chars().count() as f32 * per_char / width.max(1.))
         .ceil()
-        .max(1.)
+        .clamp(1., most)
 }
 
-/// The height Nova's proposed start takes at `width`, with the gap under it.
-fn confirm_room(confirm: &Confirm, width: f32) -> f32 {
-    let inner = width - 24.;
-    // The title names the profile; its fixed words are 43 characters.
-    let title = 43 + confirm.start.profile_id.chars().count();
-    let mut h = 24. + 14. + 6. + 19. * (title as f32 * 7.2 / inner).ceil().max(1.);
-    h += 6. + 17. * lines(&confirm.start.prompt, 6.3, inner);
-    if confirm.message.is_some() {
-        h += 6. + 15.;
-    }
-    h + 6. + 28. + 8.
+/// The words a signal shows: where it is from, what it asks, and the one
+/// quieter line under it.
+struct Words {
+    kicker: String,
+    ask: String,
+    more: Option<(String, bool)>,
 }
 
-/// The room everything stacked above the bar takes at `width`, for the
-/// camera: Nova's proposed start, the decision cards and their count. The
-/// map is framed in what they leave.
-pub fn room(s: &State, width: f32) -> f32 {
-    let open = s.mission.sheet.as_ref().and_then(|x| x.thread.clone());
-    let waiting: Vec<_> = stacks(s)
-        .into_iter()
-        .filter(|stack| {
-            !stack.iter().any(|a| {
-                open.as_deref()
-                    .is_some_and(|t| a.thread_id == t || a.root_thread_id == t)
-            })
-        })
-        .collect();
-    let confirm = s
-        .mission
-        .queue
-        .confirm
-        .as_ref()
-        .map_or(0., |c| confirm_room(c, width));
-    if folded(s) {
-        return confirm + if waiting.is_empty() { 0. } else { PILL_ROOM };
-    }
-    let shown = shown_cards(s);
-    let more = if waiting.len() > shown { 22. } else { 0. };
-    let cards: f32 = waiting
-        .iter()
-        .take(shown)
-        .map(|stack| {
-            if two_lines(s, stack, width) {
-                CARD_ROOM + SECOND_LINE
-            } else {
-                CARD_ROOM
+fn words(s: &State, signal: &Signal) -> Words {
+    match signal {
+        Signal::Start(confirm) => Words {
+            kicker: format!(
+                "NOVA PROPOSES · {}",
+                profile_name(s, &confirm.start.profile_id).to_uppercase()
+            ),
+            ask: confirm.start.prompt.clone(),
+            more: Some((
+                match &confirm.message {
+                    Some(message) => format!("{message} Approvals stay on."),
+                    None => "A new project. Approvals stay on.".to_string(),
+                },
+                false,
+            )),
+        },
+        Signal::Decision(stack) => {
+            let first = stack.first();
+            let stepping = first.is_some_and(|a| {
+                s.mission.queue.stepping.as_deref() == Some(a.source_ref.as_str())
+            });
+            let many = stack.len() > 1 && !stepping;
+            let nudged = stack.iter().any(nudging);
+            let now = s.mission.now_ms();
+            let more = match first {
+                Some(first) if nudged => Some((
+                    format!("This has waited {}.", elapsed(first.raised_at, now)),
+                    true,
+                )),
+                Some(first) if !many => first.why.clone().map(|why| (why, false)),
+                _ => None,
+            };
+            Words {
+                kicker: first.map(|a| place(s, a)).unwrap_or_default(),
+                ask: headline(s, stack),
+                more,
             }
+        }
+    }
+}
+
+/// The height the spotlight takes for `signal` at `width`.
+pub fn spot_height(s: &State, signal: &Signal, width: f32) -> f32 {
+    let inner = width - 2. * SPOT_PAD_X;
+    let w = words(s, signal);
+    let mut h = SPOT_PAD_TOP + KICKER_H + SPOT_GAP + QUESTION_LINE * lines(&w.ask, 8.4, inner, 2.);
+    if let Some((more, _)) = &w.more {
+        h += 3. + WHY_LINE * lines(more, 6.2, inner, 2.);
+    }
+    h + 11. + BUTTONS_H + SPOT_PAD_BOTTOM
+}
+
+/// A small round glyph button of the stepper.
+fn step_button(s: &State, key: &str, glyph: &str, label: &str, forward: bool) -> El {
+    let p = &s.palette;
+    el().key(key.to_string())
+        .size(22., 22.)
+        .radius(11.)
+        .center()
+        .hover_fill(p.hover)
+        .press_scale(crate::design::motion::press())
+        .role("button")
+        .label(label.to_string())
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            step(s, forward, tx);
         })
-        .sum();
-    cards + more + confirm
+        .child(
+            text(glyph.to_string())
+                .font(TextStyle::new(14., 500.))
+                .color(p.text_muted),
+        )
+}
+
+/// The spotlight: the one signal Nova holds up, `at` of `signals`, with
+/// its buttons and the stepper to the others. `width` wide and exactly
+/// [`spot_height`] tall.
+pub fn spotlight(s: &State, signals: &[Signal], at: usize, width: f32) -> Option<El> {
+    let p = &s.palette;
+    let signal = signals.get(at)?;
+    let w = words(s, signal);
+    let inner = width - 2. * SPOT_PAD_X;
+    let height = spot_height(s, signal, width);
+    let nudged = matches!(signal, Signal::Decision(stack) if stack.iter().any(nudging));
+    let now = s.mission.now_ms();
+
+    let mut kicker = row().w_full().h(KICKER_H).gap(8.).center_y().child(
+        el().grow(1.).min_w(0.).child(
+            text(w.kicker)
+                .font(TextStyle::new(10.5, 600.))
+                .color(if nudged { p.warning } else { p.text_faint })
+                .truncate(),
+        ),
+    );
+    if let Signal::Decision(stack) = signal
+        && let Some(first) = stack.first()
+    {
+        if first.blocks > 0 {
+            kicker = kicker.child(caption(
+                s,
+                format!("{} waiting on this", first.blocks),
+                p.text_muted,
+            ));
+        }
+        kicker = kicker.child(caption(s, elapsed(first.raised_at, now), p.text_faint));
+    }
+    if signals.len() > 1 {
+        kicker = kicker.child(
+            row()
+                .key("mc-deck-steps")
+                .center_y()
+                .child(step_button(s, "mc-deck-prev", "‹", "The one before", false))
+                .child(
+                    text(format!("{} / {}", at + 1, signals.len()))
+                        .font(TextStyle::new(11.5, 500.).features("'tnum' 1"))
+                        .color(p.text_muted),
+                )
+                .child(step_button(s, "mc-deck-next", "›", "The next one", true)),
+        );
+    }
+
+    let ask_lines = lines(&w.ask, 8.4, inner, 2.);
+    let mut body = col().w_full().child(kicker).child(
+        el().w_full()
+            .mt(SPOT_GAP)
+            .h(QUESTION_LINE * ask_lines)
+            .clip_rounded(0.)
+            .child(
+                text(w.ask)
+                    .font(TextStyle::new(15., 600.).lh(QUESTION_LINE))
+                    .color(p.text)
+                    .wrap(),
+            ),
+    );
+    if let Some((more, warn)) = w.more {
+        let more_lines = lines(&more, 6.2, inner, 2.);
+        body = body.child(
+            el().w_full()
+                .mt(3.)
+                .h(WHY_LINE * more_lines)
+                .clip_rounded(0.)
+                .child(
+                    text(more)
+                        .font(TextStyle::new(12.5, 400.).lh(WHY_LINE))
+                        .color(if warn { p.warning } else { p.text_muted })
+                        .wrap(),
+                ),
+        );
+    }
+    let (key, buttons, press): (String, El, Option<AttentionItem>) = match signal {
+        // No default here either: starting work is the person's click.
+        Signal::Start(_) => (
+            "mc-confirm".into(),
+            row()
+                .gap(6.)
+                .center_y()
+                .child(
+                    button(
+                        s,
+                        "mc-confirm-start".into(),
+                        "Start (approvals on)",
+                        Weight::Plain,
+                    )
+                    .on_press(confirm_start),
+                )
+                .child(
+                    button(s, "mc-confirm-cancel".into(), "Cancel", Weight::Quiet).on_press(
+                        |s: &mut State, tx: &mut Tx| {
+                            tx.animated();
+                            s.mission.queue.confirm = None;
+                            super::reframe(s);
+                        },
+                    ),
+                ),
+            None,
+        ),
+        Signal::Decision(stack) => {
+            let key = format!("mc-q-{}", signal.id());
+            let buttons = choices(s, stack, &key);
+            (key, buttons, stack.first().cloned())
+        }
+    };
+    body = body.child(
+        row()
+            .w_full()
+            .mt(11.)
+            .h(BUTTONS_H)
+            .center_y()
+            .child(buttons),
+    );
+    let mut block = col()
+        .key(key)
+        .w(width)
+        .h(height)
+        .px(SPOT_PAD_X)
+        .pt(SPOT_PAD_TOP)
+        .pb(SPOT_PAD_BOTTOM)
+        .transition(rune::Transition::opacity())
+        .role("group")
+        .label(match signal {
+            Signal::Start(_) => "Nova proposes a project".to_string(),
+            Signal::Decision(stack) => format!(
+                "Needs you: {}",
+                stack.first().map_or("", |a| a.question.as_str())
+            ),
+        })
+        .child(body);
+    if let Some(item) = press {
+        block = block.on_press(move |s: &mut State, tx: &mut Tx| {
+            // A press on the spotlight (not a button) goes to its node.
+            tx.animated();
+            super::go_to_attention(s, &item, tx);
+        });
+    }
+    Some(block)
 }

@@ -316,6 +316,11 @@ pub const SCENES: &[Scene] = &[
         crate::mission::fixtures::overview(s);
         light_theme(s);
     }),
+    ("mission-live", crate::mission::fixtures::live),
+    (
+        "mission-live-profile",
+        crate::mission::fixtures::live_profile,
+    ),
     ("mission-many", crate::mission::fixtures::crowded),
     ("mission-nova", crate::mission::fixtures::nova),
     ("mission-overview", crate::mission::fixtures::overview),

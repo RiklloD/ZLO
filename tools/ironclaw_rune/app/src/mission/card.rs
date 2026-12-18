@@ -40,10 +40,11 @@ fn offset(s: &State, pos: [f32; 2], height: f32, taken: &[Rect]) -> [f32; 2] {
     // The stage, in the same scaled points as `taken`.
     let zero = camera.screen_of([0., 0.]);
     let [left, right] = super::stage_edges(s);
-    let bottom = camera.viewport[1] - super::bar::room(s, 0.);
+    // Under Nova's deck, above the page's lower edge.
+    let bottom = camera.viewport[1] - EDGE;
     let stage = [
         left + EDGE - zero[0],
-        EDGE - zero[1],
+        super::nova::room(s, super::panel_room(s)) - 8. - zero[1],
         right - EDGE - zero[0],
         bottom - zero[1],
     ];

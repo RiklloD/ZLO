@@ -22,6 +22,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     if s.page != Page::Mission {
         s.mission.wake = None;
         s.mission.motion.rest_dash();
+        s.mission.motion.rest_clock();
         return changed;
     }
     let now = Instant::now();
@@ -107,6 +108,14 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     } else {
         s.mission.motion.rest_dash();
     }
+    // The map breathes while anything works or waits: Nova's optic turns
+    // on a clock stepped here, thirty times a second, with no commit.
+    if super::ambient(s) && bar::mood(s) != bar::Mood::Idle {
+        let wait = s.mission.motion.step_clock(now);
+        soonest(now + wait);
+    } else {
+        s.mission.motion.rest_clock();
+    }
     if live && near_level && working {
         let minute = now_ms.div_euclid(60_000);
         if minute != s.mission.minute {
@@ -145,7 +154,8 @@ fn settle_target(s: &State) -> Option<String> {
 
 /// The map's keys.
 ///
-/// - Typing goes to the bar; `@` starts picking who it is for.
+/// - Typing goes to Nova's command line; `/` opens it empty and `@` starts
+///   picking who it is for. `Left` and `Right` turn Nova's spotlight.
 /// - `1`–`9` fly to a profile, `0` and `Esc` back out one level.
 /// - `Space` goes to the next thing that needs the person. `Enter` then
 ///   takes its recommended choice, where the rules allow one
@@ -195,6 +205,10 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Enter => queue::enter(s, tx) || index::activate(s, tx),
         Key::Tab | Key::Down => index::walk(s, !ev.mods.shift || ev.key == Key::Down),
         Key::Up => index::walk(s, false),
+        // Nova turns its spotlight to the next thing that waits. It only
+        // looks: nothing is answered and nothing opens.
+        Key::Left => queue::step(s, false, tx),
+        Key::Right => queue::step(s, true, tx),
         Key::Text(t) => match t.as_str() {
             " " => next_attention(s, tx),
             "0" => {
@@ -203,6 +217,12 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
             "@" => {
                 bar::focus(s, "@");
+                true
+            }
+            // `/` opens Nova's command line with nothing in it.
+            "/" => {
+                tx.animated();
+                bar::focus(s, "");
                 true
             }
             "e" if settle_target(s).is_some() => {

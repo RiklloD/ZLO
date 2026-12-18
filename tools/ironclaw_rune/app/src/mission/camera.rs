@@ -136,6 +136,13 @@ impl Camera {
             )
     }
 
+    /// Bind an element that must move exactly as the world does without
+    /// being in it (Nova's eye): the same offset and scale, the same spring.
+    pub fn bind_twin(&self, twin: El) -> El {
+        twin.live_offset(self.offset.smooth(FLY).rest_within(REST_OFFSET))
+            .live_scale(self.scale.smooth(FLY).rest_within(REST_SCALE))
+    }
+
     pub fn k(&self) -> f32 {
         self.k
     }

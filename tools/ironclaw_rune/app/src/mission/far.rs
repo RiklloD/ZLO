@@ -499,10 +499,32 @@ pub fn profile(s: &State, pp: &PlacedProfile, profile: &MapProfile, look: Look) 
             ),
         );
     }
-    if look.unnamed {
-        return vec![ring, canvas];
+    let mut out = vec![ring, canvas];
+    // The sheen of work: one arc of light on the dial of a profile whose
+    // agents are working, sweeping it slowly while the map breathes.
+    if pp.working > 0 && !look.dim && !look.near && look.level != Level::L0 {
+        out.push(
+            super::motion::sheen(
+                format!("mc-dial-sheen-{id}"),
+                2. * r,
+                1.6,
+                optics::ice(p).alpha(0.9 * g),
+                0.9 + pp.index as f32 * 1.7,
+                9. + f64::from(pp.index as u8 % 3) * 1.5,
+                super::ambient(s),
+            )
+            .pin(
+                Some(HALF + pp.center[0] - r),
+                Some(HALF + pp.center[1] - r),
+                None,
+                None,
+            ),
+        );
     }
-    vec![ring, canvas, block]
+    if !look.unnamed {
+        out.push(block);
+    }
+    out
 }
 
 #[test]

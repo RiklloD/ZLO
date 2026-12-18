@@ -177,7 +177,35 @@ fn press(s: &mut State, id: &NodeId, tx: &mut Tx) {
 pub fn view(s: &State, width: f32) -> El {
     let p = &s.palette;
     let m = &s.mission;
-    let rows = entries(s).into_iter().map(|e| {
+    let all = entries(s);
+    // The row the person is on: the open node, else the cursor, else the
+    // focused profile. One wash glides to it on a spring.
+    let is = |id: &NodeId, want: Option<&NodeId>| want == Some(id);
+    let focus = m.focus.clone().map(NodeId::Profile);
+    let lead = [m.selected.as_ref(), m.cursor.as_ref(), focus.as_ref()]
+        .into_iter()
+        .flatten()
+        .find_map(|want| all.iter().position(|e| is(&e.id, Some(want))));
+    let row_h = |e: &Entry| if e.depth == 0 { 30. } else { 26. };
+    let wash = lead.map(|at| {
+        let top: f32 = all.iter().take(at).map(|e| row_h(e) + 1.).sum();
+        el().key("mc-ix-wash")
+            .pin(Some(0.), Some(top), Some(0.), None)
+            .h(row_h(&all[at]))
+            .radius(8.)
+            .continuous_corners()
+            .fill(super::optics::ice(p).alpha(0.11))
+            .border_gradient(
+                1.,
+                super::optics::ice(p).alpha(0.26),
+                super::optics::ice(p).alpha(0.08),
+            )
+            .a11y_hidden()
+            .inert()
+            .motion(crate::design::motion::pill())
+            .transition(rune::Transition::opacity())
+    });
+    let rows = all.into_iter().map(|e| {
         let on = m.cursor.as_ref() == Some(&e.id)
             || m.selected.as_ref() == Some(&e.id)
             || matches!(&e.id, NodeId::Profile(id) if m.focus.as_deref() == Some(id.as_str()));
@@ -224,11 +252,6 @@ pub fn view(s: &State, width: f32) -> El {
                         .truncate(),
                 ),
             );
-        if on {
-            line = line
-                .fill(super::optics::ice(p).alpha(0.12))
-                .border(1., super::optics::ice(p).alpha(0.18));
-        }
         if let Some((meta, meta_ink)) = e.meta {
             line = line.child(text(meta).font(TextStyle::new(11.5, 500.)).color(meta_ink));
         }
@@ -242,17 +265,19 @@ pub fn view(s: &State, width: f32) -> El {
         }
         line
     });
-    col()
+    super::optics::glass(col(), p)
         .key("mc-index")
         .pin(Some(10.), Some(10.), None, None)
         .padding(5.)
-        .radius(15.)
-        .continuous_corners()
-        .fill(p.surface_overlay.alpha(0.72))
-        .border(1., p.text.alpha(0.09))
+        .radius(16.)
+        .border_gradient(1., p.text.alpha(0.2), p.border)
+        .shadow(
+            10.,
+            28.,
+            Color::BLACK.alpha(if p.light { 0.07 } else { 0.34 }),
+        )
         .w(width - 10.)
-        .gap(1.)
         .role("group")
         .label("Profiles, projects and tasks")
-        .children(rows)
+        .child(col().w_full().gap(1.).children(wash).children(rows))
 }

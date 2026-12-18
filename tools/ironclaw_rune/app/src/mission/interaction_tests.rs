@@ -12,15 +12,17 @@ use super::model::NodeId;
 use super::runtime_tests::{key, runtime, sent, settle, shown, typed};
 use crate::state::State;
 
-/// A point of the stage with nothing on it: the gap between two rings.
+/// A point of the stage with nothing on it: the gap between two rings,
+/// under Nova's deck.
 fn empty_point(rt: &Runtime<State>) -> (f32, f32) {
     let m = &rt.state.mission;
     let [left, right] = super::stage_edges(&rt.state);
-    let mut best = ((left + right) / 2., 60., 0.);
+    let top = super::nova::room(&rt.state, 0.) + 50.;
+    let mut best = ((left + right) / 2., top, 0.);
     for xi in 0..40 {
         for yi in 0..24 {
             let x = left + 20. + (right - left - 40.) * xi as f32 / 39.;
-            let y = 20. + 520. * yi as f32 / 23.;
+            let y = top + (m.camera.viewport[1] - top - 20.) * yi as f32 / 23.;
             let clear = m
                 .placed
                 .profiles
@@ -225,14 +227,14 @@ fn what_else_waits_folds_to_a_count_while_a_sheet_or_the_ledger_is_open() {
     // Tech Club's question: nothing to do with Research's sheet.
     let cards = |rt: &Runtime<State>| usize::from(shown(rt, "mc-q-ask-event"));
     assert!(cards(&rt) > 0, "the overview shows the cards");
-    let room_before = super::bar::room(&rt.state, 0.);
+    let room_before = super::nova::room(&rt.state, 0.);
 
     rt.update(|s, tx| super::open_node(s, &NodeId::Task("res-backtest".into()), tx));
     settle(&mut rt);
-    assert!(shown(&rt, "mc-queue-pill"), "one quiet count");
+    assert!(shown(&rt, "mc-deck-waiting"), "one quiet count");
     assert_eq!(cards(&rt), 0, "no card over the sheet's map");
     assert!(
-        super::bar::room(&rt.state, 0.) < room_before,
+        super::nova::room(&rt.state, 0.) < room_before,
         "the camera gets the room back"
     );
 
@@ -240,7 +242,7 @@ fn what_else_waits_folds_to_a_count_while_a_sheet_or_the_ledger_is_open() {
     rt.click("mc-core-research");
     settle(&mut rt);
     assert!(rt.state.mission.ledger.is_some());
-    assert!(shown(&rt, "mc-queue-pill") && cards(&rt) == 0);
+    assert!(shown(&rt, "mc-deck-waiting") && cards(&rt) == 0);
     // A fixture's ledger opens on its rows, never on a blank panel.
     let ledger = rt.state.mission.ledger.as_ref().expect("the ledger");
     assert!(!ledger.loading && ledger.rows.len() == 3);
@@ -259,7 +261,13 @@ fn what_else_waits_folds_to_a_count_while_a_sheet_or_the_ledger_is_open() {
     key(&mut rt, Key::Escape);
     key(&mut rt, Key::Escape);
     settle(&mut rt);
-    assert!(cards(&rt) > 0, "the cards are back");
+    // Back at Research with nothing open: Nova holds a decision up again,
+    // and up close it is the focused profile's own that comes first.
+    assert_eq!(rt.state.mission.focus.as_deref(), Some("research"));
+    assert!(
+        shown(&rt, "mc-q-gate-bash-0"),
+        "the spotlight is back, on Research's approvals"
+    );
 }
 
 #[test]

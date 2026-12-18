@@ -10,9 +10,10 @@
 //! | `labels.rs` | where the focused profile's names go so none lies on another |
 //! | `near.rs`, `card.rs` | the focused profile as real elements with connectors; a node's card |
 //! | `motion.rs` | springs and the two capped loops |
-//! | `titlebar.rs`, `index.rs` | the titlebar's pills, the accessible tree |
-//! | `bar.rs` | the one composer (Nova's bar) and everything stacked above it |
-//! | `queue.rs` | what needs the person: the decision cards and their rules |
+//! | `titlebar.rs`, `index.rs` | the titlebar's few quiet words, the accessible tree |
+//! | `nova.rs` | Nova's deck: the optic, the readouts, the spotlight, the sightline |
+//! | `bar.rs` | what the person says to the map and to whom (the deck's command line) |
+//! | `queue.rs` | what needs the person: the spotlight, the sheet's card, their rules |
 //! | `stage.rs` | the world layer, the amber dots, drag / wheel / pinch |
 //! | `sheet.rs` | the overlay that hosts a thread's chat as a brief |
 //! | `settling.rs` | a project leaving the map: the flight, the toast, undo |
@@ -46,6 +47,7 @@ pub mod live;
 pub mod model;
 pub mod motion;
 mod near;
+pub mod nova;
 mod optics;
 pub mod queue;
 #[cfg(test)]
@@ -91,7 +93,7 @@ const STAGE_GUTTER: f32 = 4.;
 /// How long a toast stays.
 const TOAST_TIME: Duration = Duration::from_secs(8);
 
-/// A line above the bar: what just settled (with the way back), or what a
+/// A line in Nova's deck: what just settled (with the way back), or what a
 /// gateway refused.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Toast {
@@ -135,6 +137,9 @@ pub struct MissionState {
     pub found: Found,
     /// A fixed clock for fixture scenes, so renders never change.
     pub clock_ms: Option<i64>,
+    /// A fixture that breathes all the same (`mission-live`): the scene a
+    /// walkthrough records the map's motion from.
+    pub demo_motion: bool,
     /// A map has been taken (the first one lands without entrances).
     loaded: bool,
     /// A project on its way into its core, and when it leaves the map.
@@ -168,6 +173,12 @@ pub(super) fn lively(s: &State) -> bool {
         && !crate::design::look::motion_reduced()
 }
 
+/// Whether the map may breathe: [`lively`], and the map is the real one (a
+/// fixture scene is a still, unless it asks to move).
+pub(super) fn ambient(s: &State) -> bool {
+    lively(s) && (!s.fixture || s.mission.demo_motion)
+}
+
 fn index_shown(s: &State) -> bool {
     s.mission.camera.viewport[0] >= INDEX_MIN_W
 }
@@ -192,11 +203,8 @@ fn insets(s: &State) -> Insets {
             (true, false) => INDEX_W + 16.,
             (false, _) => 28.,
         },
-        top: if strip_shown(s) {
-            28. + STRIP_ROOM
-        } else {
-            28.
-        },
+        // Nova's deck, as tall as it is now, and the strip under it.
+        top: nova::room(s, panel) + if strip_shown(s) { STRIP_ROOM } else { 0. },
         // The focused profile is centred in what a sheet leaves free; the
         // stage is narrow beside one, so the margin is too.
         right: if panel > 0. {
@@ -204,8 +212,7 @@ fn insets(s: &State) -> Insets {
         } else {
             28.
         },
-        // Everything stacked at the bottom, as tall as it is now.
-        bottom: bar::room(s, panel),
+        bottom: 22.,
     }
 }
 
@@ -288,6 +295,16 @@ fn in_section(s: &State, index: usize) -> bool {
             .get(index)
             .is_some_and(|p| p.section.as_ref() == Some(section)),
     }
+}
+
+/// Whether a profile is on the map as it is narrowed now.
+pub(super) fn in_view(s: &State, profile_id: &str) -> bool {
+    s.mission
+        .placed
+        .profiles
+        .iter()
+        .find(|pp| pp.profile_id == profile_id)
+        .is_some_and(|pp| in_section(s, pp.index))
 }
 
 /// Narrow the map to one section, or show them all.
@@ -451,7 +468,7 @@ pub fn began(s: &mut State, profile_id: &str, words: &str, tx: &mut Tx) {
     });
 }
 
-/// Say one line above the bar (a gateway's refusal).
+/// Say one line in Nova's deck (a gateway's refusal).
 pub fn notice(s: &mut State, text: String, tx: &mut Tx) {
     tx.animated();
     s.mission.toast = Some(Toast {
@@ -548,9 +565,8 @@ pub(super) fn refit(s: &mut State, instant: bool) {
                 m.placed.bounds
             };
             // The lowest row's names hang under its rings at screen size.
-            // The top row's rings need less air than a focused profile.
             let insets = Insets {
-                top: insets.top - 10.,
+                top: insets.top,
                 bottom: insets.bottom + NAME_ROOM,
                 ..insets
             };
@@ -562,7 +578,7 @@ pub(super) fn refit(s: &mut State, instant: bool) {
     m.camera.touched = false;
 }
 
-/// What is stacked above the bar changed height: frame the map again in
+/// Nova's deck changed height: frame the map again in
 /// what is left, unless the person has moved the camera themselves.
 pub(super) fn reframe(s: &mut State) {
     if !s.mission.camera.touched {
