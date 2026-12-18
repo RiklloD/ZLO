@@ -74,18 +74,26 @@ impl IdleCompactor {
     /// once the compaction process has exited. Called before every turn of
     /// the thread starts, on Stop and on thread deletion.
     pub(super) async fn preempt(&self, thread: &ThreadId) {
+        // Keep the slot in the map until the compaction task's own `finish`
+        // runs after child exit, so concurrent callers (e.g. Stop + new turn)
+        // all wait for the compaction process to finish before touching the
+        // session.
         // silent-ok: a poisoned map only follows a panic elsewhere; nothing to cancel then
-        let slot = self.slots.lock().ok().and_then(|mut s| s.remove(thread));
-        let Some(mut slot) = slot else {
+        let pair = self
+            .slots
+            .lock()
+            .ok()
+            .and_then(|s| s.get(thread).map(|slot| (slot.cancel.clone(), slot.done.clone())));
+        let Some((cancel, mut done)) = pair else {
             return;
         };
         #[expect(clippy::let_underscore_must_use, reason = "the task already ended")]
-        let _ = slot.cancel.send(true);
+        let _ = cancel.send(true);
         #[expect(
             clippy::let_underscore_must_use,
             reason = "sender dropped means the task ended"
         )]
-        let _ = slot.done.wait_for(|d| *d).await;
+        let _ = done.wait_for(|d| *d).await;
         tracing::debug!(thread = %thread, "idle compaction: preempted");
     }
 

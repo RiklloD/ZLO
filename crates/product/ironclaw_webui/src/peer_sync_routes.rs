@@ -29,7 +29,7 @@ use tower_http::compression::CompressionLayer;
 use crate::device_scopes::CallerGrant;
 use crate::environment_access::{descriptor, operator_policy};
 use crate::peer_routes::PeerRouteConfig;
-use crate::peer_sync::LocalEnd;
+use crate::peer_sync::HereEnd;
 use crate::webui_v2::WebUiV2HttpError;
 
 /// An export page request names what the other side holds (key to hash):
@@ -100,7 +100,7 @@ fn full_link_end(
     state: &PeerRouteConfig,
     grant: Option<Extension<CallerGrant>>,
     caller: Option<Extension<ProductSurfaceCaller>>,
-) -> Result<LocalEnd, Response> {
+) -> Result<HereEnd, Response> {
     let access = grant.and_then(|Extension(CallerGrant(g))| g.and_then(|g| g.peer_link));
     match access {
         None => {
@@ -123,7 +123,7 @@ fn full_link_end(
     let Some(Extension(caller)) = caller else {
         return Err(WebUiV2HttpError::from(ProductSurfaceError::internal()).into_response());
     };
-    Ok(LocalEnd::new(Arc::clone(surface), caller))
+    Ok(HereEnd::new(Arc::clone(surface), caller))
 }
 
 fn answer(result: Result<Value, ProductSurfaceError>) -> Response {

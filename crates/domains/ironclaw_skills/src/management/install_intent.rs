@@ -163,9 +163,9 @@ pub(super) async fn install_intent_exists(
             tracing::debug!(
                 skill_name,
                 %error,
-                "skill install intent was cut short while being written; taken as ours"
+                "skill install intent is malformed; failing closed"
             );
-            Ok(true)
+            Ok(false)
         }
     }
 }

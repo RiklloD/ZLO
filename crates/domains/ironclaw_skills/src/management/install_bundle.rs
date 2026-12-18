@@ -441,12 +441,26 @@ pub(crate) async fn restore_skill_bundle(
             cleanup_partial_install(context, skill_name, &skill_dir).await?;
         }
         create_dir_all(context, skill_name, "restore_create_dir_all", &skill_dir).await?;
+        let mut manifest_file = None;
         for file in &snapshot.files {
             let relative_path = normalize_snapshot_relative_path(&file.relative_path)?;
+            if relative_path == SKILL_FILE_NAME {
+                manifest_file = Some((relative_path, file));
+                continue;
+            }
             let file_path = skill_bundle_file_scoped_path(skill_name, &relative_path)?;
             if let Some(parent) = scoped_parent(&file_path)? {
                 create_dir_all(context, skill_name, "restore_create_parent", &parent).await?;
             }
+            log_skill_filesystem_phase("restore_write_file", skill_name, &file_path);
+            context
+                .filesystem
+                .write_file(&context.scope, &file_path, &file.contents)
+                .await
+                .map_err(filesystem_error)?;
+        }
+        if let Some((relative_path, file)) = manifest_file {
+            let file_path = skill_bundle_file_scoped_path(skill_name, &relative_path)?;
             log_skill_filesystem_phase("restore_write_file", skill_name, &file_path);
             context
                 .filesystem

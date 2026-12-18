@@ -397,15 +397,16 @@ async fn replace_finishes_an_upgrade_that_was_cut_short_while_removing_stale_fil
 }
 
 #[tokio::test]
-async fn restore_finishes_a_write_whose_intent_was_itself_cut_short() {
+async fn restore_fails_closed_on_malformed_intent_and_preserves_folder() {
     let filesystem = Arc::new(InMemoryBackend::default());
     write_file(
         filesystem.as_ref(),
         "/projects/skills/torn/scripts/run.py",
-        "print('ha".to_string(),
+        "print('keep me')".to_string(),
     )
     .await;
-    // The process died while rewriting the record: it is there, and empty.
+    // A malformed/empty intent record must fail closed rather than authorizing
+    // recursive deletion of a potentially foreign folder.
     write_file(filesystem.as_ref(), &intent_path("torn"), String::new()).await;
     let context = skill_management_context(filesystem.clone(), skill_mounts());
     let manifest = skill_md("torn", "description", "PROMPT");
@@ -414,15 +415,46 @@ async fn restore_finishes_a_write_whose_intent_was_itself_cut_short() {
         ("scripts/run.py", "print('whole')\n"),
     ];
 
-    restore_skill_bundle(&context, "torn", bundle(&files))
+    let error = restore_skill_bundle(&context, "torn", bundle(&files))
         .await
-        .expect("the restore finishes the interrupted write");
-
+        .expect_err("malformed intent must fail closed with Conflict");
+    assert_eq!(error.kind(), SkillManagementErrorKind::Conflict);
     assert_eq!(
         skill_files(filesystem.as_ref(), "torn").await,
+        expected(&[("scripts/run.py", "print('keep me')")])
+    );
+}
+
+#[tokio::test]
+async fn restore_writes_manifest_last_so_interrupted_restore_retries_cleanly() {
+    let backend = Arc::new(
+        FaultInjecting::new(InMemoryBackend::default()).with_fault(
+            Fault::on(FilesystemOperation::WriteFile)
+                .path("restored/scripts/run.py")
+                .nth(1)
+                .backend("injected supporting file write failure"),
+        ),
+    );
+    let context = skill_management_context_with_root(backend.clone(), skill_mounts());
+    let manifest = skill_md("restored", "description", "PROMPT");
+    // Put SKILL.md first in the snapshot to prove restore reorders it last.
+    let files = [
+        ("SKILL.md", manifest.as_str()),
+        ("scripts/run.py", "print('ok')\n"),
+    ];
+
+    let err = restore_skill_bundle(&context, "restored", bundle(&files)).await;
+    assert!(err.is_err(), "first restore should fail on injected fault");
+    assert_missing(backend.as_ref(), "/projects/skills/restored/SKILL.md").await;
+
+    restore_skill_bundle(&context, "restored", bundle(&files))
+        .await
+        .expect("retry after interrupted restore must succeed");
+    assert_eq!(
+        skill_files(backend.as_ref(), "restored").await,
         expected(&files)
     );
-    assert_missing(filesystem.as_ref(), &intent_path("torn")).await;
+    assert_missing(backend.as_ref(), &intent_path("restored")).await;
 }
 
 #[tokio::test]
