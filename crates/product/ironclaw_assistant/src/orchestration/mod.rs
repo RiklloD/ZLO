@@ -19,6 +19,7 @@ mod history_ingest;
 #[cfg(test)]
 mod history_tests;
 mod inbox;
+mod inbox_cache;
 mod mentions;
 #[cfg(test)]
 mod mentions_surface_tests;

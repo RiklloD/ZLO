@@ -89,6 +89,8 @@ pub struct OrchestratedProductSurface {
     /// Caller-scoped inbox invalidation hints emitted on marks, goals,
     /// profile threads, and session imports.
     inbox_hints: Arc<crate::inbox_hints::InboxHintBus>,
+    /// The computed inbox per caller, until a hint or a command stales it.
+    inbox_cache: inbox::InboxReadModel,
 }
 
 impl OrchestratedProductSurface {
@@ -106,6 +108,7 @@ impl OrchestratedProductSurface {
             workspace: Arc::new(NoWorkspaceFolders),
             triage_sessions: None,
             inbox_hints: Arc::new(crate::inbox_hints::InboxHintBus::new()),
+            inbox_cache: Default::default(),
         }
     }
 
@@ -948,7 +951,9 @@ impl OrchestratedProductSurface {
         }
         Ok(Some(match view {
             v if v == INBOX_VIEW.id => {
-                to_json(inbox::list(engine, self.home.as_ref(), &self.inner, caller).await?)
+                let (home, cache) = (self.home.as_ref(), &self.inbox_cache);
+                let hints = &self.inbox_hints;
+                to_json(inbox::list(engine, home, &self.inner, caller, cache, hints).await?)
                     .map_err(ProductSurfaceError::internal_from)?
             }
             v if v == THREAD_GOAL_VIEW.id => {
@@ -988,8 +993,9 @@ impl OrchestratedProductSurface {
                 let req: InboxMutationRequest = decode(input)?;
                 let thread_id = req.thread_id.clone();
                 let home = self.home.as_ref();
+                let (cache, hints) = (&self.inbox_cache, &self.inbox_hints);
                 let value = answer(
-                    inbox::mutate(engine, home, &self.inner, caller, req)
+                    inbox::mutate(engine, home, &self.inner, caller, cache, hints, req)
                         .await?
                         .and_then(to_json),
                 )?;
@@ -1016,6 +1022,8 @@ impl ProductSurface for OrchestratedProductSurface {
         mut request: ProductSurfaceInvokeRequest,
     ) -> Result<ProductSurfaceInvokeResponse, ProductSurfaceError> {
         let scope = scope_of(&caller);
+        // Any command may change what the caller's inbox shows.
+        let _stale_inbox = self.inbox_cache.invalidate_when_done(&caller);
         let operation = request.operation_id.as_str().to_string();
         if let Some(output) = self
             .inbox_command(&caller, &operation, request.input.clone())

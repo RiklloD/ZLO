@@ -18,7 +18,7 @@ use ironclaw_orchestrator::engine::{Engine, TurnCompletedListener};
 use ironclaw_orchestrator::error::OrchestratorError;
 use ironclaw_orchestrator::inbox::{InboxFacts, InboxRecord, SavedTitle, classify};
 use ironclaw_orchestrator::model::{Millis, ThreadRecord, now_ms};
-use ironclaw_orchestrator::profiles::ProfileOwner;
+use ironclaw_orchestrator::profiles::{ProfileOwner, ProfileRecord};
 use ironclaw_product_contracts::inbound_requests::{
     ProductListAutomationsRequest, ProductListThreadsRequest,
 };
@@ -34,6 +34,7 @@ use ironclaw_product_contracts::surface::{
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::inbox_cache::{Built, InboxCache};
 use super::profiles::{self, ProfileHome};
 use super::surface::scope_of;
 use ironclaw_product_contracts::task_models::{
@@ -41,6 +42,7 @@ use ironclaw_product_contracts::task_models::{
     TaskCompletionResult,
 };
 
+use crate::inbox_hints::InboxHintBus;
 use crate::reborn_services::{
     AUTOMATIONS_VIEW, RebornListThreadsResponse, THREADS_VIEW, TIMELINE_VIEW,
 };
@@ -239,30 +241,95 @@ fn hide_parent_only_threads(drafts: &mut HashMap<String, Draft>) {
     }
 }
 
+/// What the stores say of a caller's inbox, as the read model keeps it.
+pub(super) struct Joined {
+    /// Classified and sorted; `title_pending` is set when read.
+    rows: Vec<InboxRow>,
+    /// Picker order. Their folders' branch and logo are read when read.
+    profiles: Vec<ProfileRecord>,
+}
+
+pub(super) type InboxReadModel = InboxCache<Joined>;
+
+/// The caller's inbox: the stores' join from the read model when it is
+/// current (rebuilt otherwise), with what only this process and the disk
+/// know laid over it now.
 pub(super) async fn list(
     engine: &Engine,
     home: Option<&ProfileHome>,
     inner: &Arc<dyn ProductSurface>,
     caller: &ProductSurfaceCaller,
+    cache: &InboxReadModel,
+    hints: &InboxHintBus,
 ) -> Result<InboxListResponse, ProductSurfaceError> {
+    let joined = cache
+        .get_or_build(caller, hints, || join(engine, inner, caller))
+        .await?;
+    let mut rows = joined.rows.clone();
+    for row in &mut rows {
+        row.title_pending =
+            ThreadId::new(row.thread_id.as_str()).is_ok_and(|id| engine.after_turn_busy(&id));
+    }
+    let last_used_profile_id = joined
+        .profiles
+        .first()
+        .filter(|r| r.last_used_at.is_some())
+        .map(|r| r.profile_id.to_string());
+    let profiles = joined
+        .profiles
+        .iter()
+        .cloned()
+        .map(|record| inbox_profile(home, record))
+        .collect();
+    Ok(InboxListResponse {
+        rows,
+        profiles,
+        last_used_profile_id,
+    })
+}
+
+/// Join the stores into the caller's inbox. The reads do not depend on each
+/// other, so they run together rather than one after the other.
+async fn join(
+    engine: &Engine,
+    inner: &Arc<dyn ProductSurface>,
+    caller: &ProductSurfaceCaller,
+) -> Result<Built<Joined>, ProductSurfaceError> {
     let store = engine.store();
     let owner = ProfileOwner::from(&scope_of(caller));
     let internal = ProductSurfaceError::internal_from;
-    let threads = store.inbox_threads(&owner).await.map_err(internal)?;
-    let records = store.inbox_records(&owner).await.map_err(internal)?;
-    let epoch = store.inbox_epoch().await.map_err(internal)?;
-    let profile_records = store.profiles(&owner).await.map_err(internal)?;
-    let imported = store
-        .imported_thread_sources(&owner)
-        .await
-        .map_err(internal)?;
-
     let request = ProductListThreadsRequest::default().set_limit(SESSION_THREADS);
     let input = serde_json::to_value(request).map_err(ProductSurfaceError::internal_from)?;
+    let (
+        threads,
+        records,
+        epoch,
+        profile_records,
+        imported,
+        worktree_branches,
+        moves,
+        sessions,
+        runs,
+    ) = tokio::join!(
+        store.inbox_threads(&owner),
+        store.inbox_records(&owner),
+        store.inbox_epoch(),
+        store.profiles(&owner),
+        store.imported_thread_sources(&owner),
+        store.live_worktree_branches(),
+        store.thread_moves(&owner),
+        query_view(inner, caller, THREADS_VIEW.id, input),
+        automation_runs(inner, caller),
+    );
+    let threads = threads.map_err(internal)?;
+    let records = records.map_err(internal)?;
+    let epoch = epoch.map_err(internal)?;
+    let profile_records = profile_records.map_err(internal)?;
+    let imported = imported.map_err(internal)?;
+    let worktree_branches = worktree_branches.map_err(internal)?;
+    let moves = moves.map_err(internal)?;
     let sessions: RebornListThreadsResponse =
-        serde_json::from_value(query_view(inner, caller, THREADS_VIEW.id, input).await?)
-            .map_err(ProductSurfaceError::internal_from)?;
-    let runs = automation_runs(inner, caller).await;
+        serde_json::from_value(sessions?).map_err(ProductSurfaceError::internal_from)?;
 
     let mut drafts: HashMap<String, Draft> = HashMap::new();
     for t in threads {
@@ -332,9 +399,13 @@ pub(super) async fn list(
     }
 
     hide_parent_only_threads(&mut drafts);
-    let worktree_branches = store.live_worktree_branches().await.map_err(internal)?;
-    let moves = store.thread_moves(&owner).await.map_err(internal)?;
     let now = now_ms();
+    // The one thing the clock alone changes: a snooze coming due.
+    let wakes_at = records
+        .values()
+        .filter_map(|r| r.snooze_until)
+        .filter(|until| *until > now)
+        .min();
     let mut rows: Vec<InboxRow> = drafts
         .into_iter()
         .map(|(thread_id, d)| {
@@ -358,8 +429,8 @@ pub(super) async fn list(
                 working_since: d.facts.working_since.filter(|_| d.facts.running),
                 parent_thread_id: d.parent_thread_id,
                 automation: d.automation,
-                title_pending: ThreadId::new(thread_id.as_str())
-                    .is_ok_and(|id| engine.after_turn_busy(&id)),
+                // Set on every read ([`list`]): the titler says, not a store.
+                title_pending: false,
                 imported: imported.get(&thread_id).map(|i| i.source.clone()),
                 imported_app: imported.get(&thread_id).and_then(|i| i.app),
                 worktree_branch: worktree_branches.get(&thread_id).cloned(),
@@ -372,52 +443,49 @@ pub(super) async fn list(
     surface_waiting_subagents(&mut rows);
     sort_rows(&mut rows, &records);
 
-    let last_used_profile_id = profile_records
-        .first()
-        .filter(|r| r.last_used_at.is_some())
-        .map(|r| r.profile_id.to_string());
-    let profiles = profile_records
-        .into_iter()
-        .map(|record| {
-            let last_used_at = record.last_used_at;
-            let section = record.settings.section.clone();
-            let (git_branch, display_name, profile_id, folder, icon_revision) = match home {
-                Some(home) => {
-                    let info = profiles::info(home, record);
-                    let icon_revision =
-                        super::profile_icon::revision(Path::new(&info.effective_folder));
-                    (
-                        info.git_branch,
-                        info.settings.display_name,
-                        info.profile_id,
-                        Some(info.effective_folder),
-                        icon_revision,
-                    )
-                }
-                None => (
-                    None,
-                    record.settings.display_name,
-                    record.profile_id.to_string(),
-                    None,
-                    None,
-                ),
-            };
-            InboxProfile {
-                profile_id,
-                display_name,
-                git_branch,
-                last_used_at,
-                folder,
-                icon_revision,
-                section,
-            }
-        })
-        .collect();
-    Ok(InboxListResponse {
-        rows,
-        profiles,
-        last_used_profile_id,
+    Ok(Built {
+        joined: Joined {
+            rows,
+            profiles: profile_records,
+        },
+        wakes_at,
     })
+}
+
+/// A profile as the inbox shows it; its folder's branch and logo are read
+/// from disk here.
+fn inbox_profile(home: Option<&ProfileHome>, record: ProfileRecord) -> InboxProfile {
+    let last_used_at = record.last_used_at;
+    let section = record.settings.section.clone();
+    let (git_branch, display_name, profile_id, folder, icon_revision) = match home {
+        Some(home) => {
+            let info = profiles::info(home, record);
+            let icon_revision = super::profile_icon::revision(Path::new(&info.effective_folder));
+            (
+                info.git_branch,
+                info.settings.display_name,
+                info.profile_id,
+                Some(info.effective_folder),
+                icon_revision,
+            )
+        }
+        None => (
+            None,
+            record.settings.display_name,
+            record.profile_id.to_string(),
+            None,
+            None,
+        ),
+    };
+    InboxProfile {
+        profile_id,
+        display_name,
+        git_branch,
+        last_used_at,
+        folder,
+        icon_revision,
+        section,
+    }
 }
 
 /// Write one mark on a thread of the caller's inbox, then re-read it.
@@ -426,6 +494,8 @@ pub(super) async fn mutate(
     home: Option<&ProfileHome>,
     inner: &Arc<dyn ProductSurface>,
     caller: &ProductSurfaceCaller,
+    cache: &InboxReadModel,
+    hints: &InboxHintBus,
     request: InboxMutationRequest,
 ) -> Result<Result<InboxListResponse, OrchestratorError>, ProductSurfaceError> {
     let thread = match ThreadId::new(request.thread_id.as_str()) {
@@ -433,7 +503,7 @@ pub(super) async fn mutate(
         Err(error) => return Ok(Err(error.into())),
     };
     // Only a thread the caller can see gets a record.
-    let before = list(engine, home, inner, caller).await?;
+    let before = list(engine, home, inner, caller, cache, hints).await?;
     if !before.rows.iter().any(|r| r.thread_id == request.thread_id) {
         return Ok(Err(OrchestratorError::not_found(
             "thread_not_found",
@@ -487,10 +557,14 @@ pub(super) async fn mutate(
                 .await
         }
     };
+    // Whatever the write did, the answer is read back from the stores.
+    cache.invalidate(&owner);
     if let Err(error) = written {
         return Ok(Err(error));
     }
-    list(engine, home, inner, caller).await.map(Ok)
+    list(engine, home, inner, caller, cache, hints)
+        .await
+        .map(Ok)
 }
 
 const TITLE_SYSTEM_PROMPT: &str = include_str!("../../prompts/thread_title.md");
