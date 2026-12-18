@@ -14,10 +14,15 @@
 //! record here. Forgetting a link first asks the other side to revoke its
 //! grant (best effort, bounded by `REVOKE_TIMEOUT`), so no stale grant
 //! lingers there. `link` and `forget` run one at a time per environment.
+//!
+//! The other side is untrusted for memory too: every answer is read through
+//! [`read_json_bounded`] under a per-endpoint byte budget, and the two
+//! in-process registries (verified addresses, per-environment locks) are
+//! bounded and drop what a forgotten or relinked environment left behind.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -36,6 +41,7 @@ use ironclaw_product_contracts::peer::{
 };
 use ironclaw_product_contracts::surface::{ProductSurface, ProductSurfaceCaller};
 use secrecy::{ExposeSecret, SecretString};
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 /// How long a verified address stays trusted without a fresh descriptor read.
@@ -47,6 +53,100 @@ const REVOKE_TIMEOUT: Duration = Duration::from_secs(5);
 /// A live link this close to its expiry is pinged so the other side
 /// slides its grant ([`HttpPeerLinkService::renew_expiring`]).
 const PEER_LINK_RENEW_WITHIN_DAYS: i64 = 7;
+/// Most `(address, environment)` pairs remembered as verified at once; the
+/// oldest is dropped to make room.
+const VERIFIED_CAPACITY: usize = 256;
+/// Byte budget for a descriptor or pairing answer (real ones are a few KB).
+const HANDSHAKE_RESPONSE_MAX_BYTES: usize = 256 * 1024;
+/// Byte budget for an error body, read only for its `message`.
+const ERROR_RESPONSE_MAX_BYTES: usize = 64 * 1024;
+/// Byte budget for a peer call's answer (tools, sync, thread moves): above
+/// the 12–14 MiB transfer ceiling plus its base64/JSON overhead.
+const CALL_RESPONSE_MAX_BYTES: usize = 16 * 1024 * 1024;
+
+/// Why a peer's answer was not decoded.
+#[derive(Debug, thiserror::Error)]
+enum BoundedReadError {
+    #[error("response exceeds the {0}-byte limit")]
+    TooLarge(usize),
+    #[error("response body not read: {0}")]
+    Transport(#[from] reqwest::Error),
+    /// Only the category: a serde message can quote the body (a token).
+    #[error("response is not the expected JSON ({0:?})")]
+    Decode(serde_json::error::Category),
+}
+
+/// Decode a peer's JSON answer, reading at most `max_bytes` of body.
+///
+/// An advertised `Content-Length` over the budget fails before any body is
+/// read; a chunked or length-less body is read chunk by chunk under a running
+/// total. `reqwest` has no body cap of its own and a timeout bounds time, not
+/// memory, so this is what keeps a broken peer from growing this process.
+async fn read_json_bounded<T: DeserializeOwned>(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<T, BoundedReadError> {
+    if response
+        .content_length()
+        .is_some_and(|len| usize::try_from(len).map_or(true, |len| len > max_bytes))
+    {
+        return Err(BoundedReadError::TooLarge(max_bytes));
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if body.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(BoundedReadError::TooLarge(max_bytes));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&body).map_err(|error| BoundedReadError::Decode(error.classify()))
+}
+
+/// `(address, environment) -> when it last answered as that environment`,
+/// bounded: expired entries are swept on every lookup and insert, and at
+/// most [`VERIFIED_CAPACITY`] are kept.
+#[derive(Default)]
+struct VerifiedPeers(HashMap<(String, String), Instant>);
+
+impl VerifiedPeers {
+    fn sweep(&mut self, now: Instant) {
+        self.0
+            .retain(|_, at| now.saturating_duration_since(*at) < VERIFIED_FOR);
+    }
+
+    fn is_fresh(&mut self, base: &str, environment_id: &str, now: Instant) -> bool {
+        self.sweep(now);
+        self.0
+            .contains_key(&(base.to_string(), environment_id.to_string()))
+    }
+
+    fn insert(&mut self, base: &str, environment_id: &str, now: Instant) {
+        self.sweep(now);
+        let key = (base.to_string(), environment_id.to_string());
+        while !self.0.contains_key(&key) && self.0.len() >= VERIFIED_CAPACITY {
+            let Some(oldest) = self
+                .0
+                .iter()
+                .min_by_key(|(_, at)| **at)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            self.0.remove(&oldest);
+        }
+        self.0.insert(key, now);
+    }
+
+    fn remove(&mut self, base: &str, environment_id: &str) {
+        self.0
+            .remove(&(base.to_string(), environment_id.to_string()));
+    }
+
+    /// Drop every address remembered for `environment_id`.
+    fn forget_environment(&mut self, environment_id: &str) {
+        self.0.retain(|(_, id), _| id != environment_id);
+    }
+}
 
 /// [`PeerLinkService`] over HTTP.
 pub struct HttpPeerLinkService {
@@ -55,11 +155,12 @@ pub struct HttpPeerLinkService {
     access: Arc<dyn EnvironmentAccessService>,
     client: reqwest::Client,
     app_version: String,
-    /// `(url, environment_id) -> when it last answered as that environment`.
-    verified: Mutex<HashMap<(String, String), Instant>>,
+    /// Which addresses recently answered as which environment.
+    verified: Mutex<VerifiedPeers>,
     /// One `link`/`forget` at a time per linked environment, so two links to
-    /// one computer never interleave their token and record writes.
-    link_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// one computer never interleave their token and record writes. Held
+    /// weakly: a lock lives only while some call holds it.
+    link_locks: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
     /// Local product surface + owner caller, installed once at startup for
     /// backend-carried config sync and thread moves.
     local: OnceLock<(Arc<dyn ProductSurface>, ProductSurfaceCaller)>,
@@ -104,7 +205,7 @@ impl HttpPeerLinkService {
             access,
             client,
             app_version: app_version.into(),
-            verified: Mutex::new(HashMap::new()),
+            verified: Mutex::new(VerifiedPeers::default()),
             link_locks: Mutex::new(HashMap::new()),
             local: OnceLock::new(),
         })
@@ -155,27 +256,27 @@ impl HttpPeerLinkService {
         if !response.status().is_success() {
             return Err(PeerLinkError::Unreachable(base.to_string()));
         }
-        response
-            .json::<EnvironmentDescriptor>()
+        read_json_bounded::<EnvironmentDescriptor>(response, HANDSHAKE_RESPONSE_MAX_BYTES)
             .await
-            .map_err(|_| PeerLinkError::Invalid(format!("{base} is not a ZLO backend")))
+            .map_err(|error| {
+                tracing::debug!(%error, "peer descriptor unreadable");
+                PeerLinkError::Invalid(format!("{base} is not a ZLO backend"))
+            })
     }
 
     /// Whether `base` answers as `environment_id` (cached briefly).
     async fn answers_as(&self, base: &str, environment_id: &str) -> bool {
-        let key = (base.to_string(), environment_id.to_string());
-        if let Ok(map) = self.verified.lock()
-            && let Some(at) = map.get(&key)
-            && at.elapsed() < VERIFIED_FOR
+        if let Ok(mut verified) = self.verified.lock()
+            && verified.is_fresh(base, environment_id, Instant::now())
         {
             return true;
         }
         let descriptor = self.descriptor(base).await.ok();
         let ok = descriptor.as_ref().is_some_and(|d| {
-            d.environment_id == environment_id
-                && d.protocol_version == ENVIRONMENT_PROTOCOL_VERSION
+            d.environment_id == environment_id && d.protocol_version == ENVIRONMENT_PROTOCOL_VERSION
         });
-        if ok && let Some(d) = descriptor.as_ref()
+        if ok
+            && let Some(d) = descriptor.as_ref()
             && d.device.os.is_some()
         {
             // Backfill `os`/`arch`/`hostname` on existing links paired before
@@ -191,23 +292,47 @@ impl HttpPeerLinkService {
                 }
             }
         }
-        if let Ok(mut map) = self.verified.lock() {
+        if let Ok(mut verified) = self.verified.lock() {
             if ok {
-                map.insert(key, Instant::now());
+                verified.insert(base, environment_id, Instant::now());
             } else {
-                map.remove(&key);
+                verified.remove(base, environment_id);
             }
         }
         ok
     }
 
-    /// The lock that serializes `link`/`forget` for `environment_id`.
-    fn link_lock(&self, environment_id: &str) -> Arc<tokio::sync::Mutex<()>> {
-        match self.link_locks.lock() {
-            Ok(mut map) => Arc::clone(map.entry(environment_id.to_string()).or_default()),
-            // A poisoned map only loses serialization, never a link.
-            Err(_) => Arc::new(tokio::sync::Mutex::new(())),
+    /// A forgotten or relinked environment's addresses are verified afresh.
+    fn forget_verified(&self, environment_id: &str) {
+        if let Ok(mut verified) = self.verified.lock() {
+            verified.forget_environment(environment_id);
         }
+    }
+
+    /// The lock that serializes `link`/`forget` for `environment_id`. Locks
+    /// nobody holds any more are dropped from the map on each call, so it
+    /// holds the locks in use plus at most the one just released.
+    fn link_lock(&self, environment_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let Ok(mut map) = self.link_locks.lock() else {
+            // A poisoned map only loses serialization, never a link.
+            return Arc::new(tokio::sync::Mutex::new(()));
+        };
+        map.retain(|_, lock| lock.strong_count() > 0);
+        if let Some(live) = map.get(environment_id).and_then(Weak::upgrade) {
+            return live;
+        }
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        map.insert(environment_id.to_string(), Arc::downgrade(&lock));
+        lock
+    }
+
+    /// `(verified addresses, per-environment locks)` currently held.
+    #[cfg(test)]
+    pub(crate) fn registry_sizes(&self) -> (usize, usize) {
+        (
+            self.verified.lock().map_or(0, |verified| verified.0.len()),
+            self.link_locks.lock().map_or(0, |locks| locks.len()),
+        )
     }
 
     async fn mark_revoked(&self, link: &PeerLinkSummary) {
@@ -425,19 +550,25 @@ impl HttpPeerLinkService {
             let status = response.status();
             if status.is_success() {
                 self.renewed(&link, response.headers()).await;
-                return response.json::<Value>().await.map_err(|_| {
-                    PeerSendError::Other(PeerLinkError::Refused(format!(
-                        "{} sent an unreadable answer",
-                        link.label
-                    )))
-                });
+                return read_json_bounded::<Value>(response, CALL_RESPONSE_MAX_BYTES)
+                    .await
+                    .map_err(|error| {
+                        tracing::debug!(%error, "peer answer unreadable");
+                        PeerSendError::Other(PeerLinkError::Refused(format!(
+                            "{} sent an unreadable answer",
+                            link.label
+                        )))
+                    });
             }
-            let detail = response
-                .json::<Value>()
-                .await
-                .ok()
-                .and_then(|v| v["message"].as_str().map(str::to_string))
-                .unwrap_or_else(|| format!("{} answered {status}", link.label));
+            let detail = match read_json_bounded::<Value>(response, ERROR_RESPONSE_MAX_BYTES).await
+            {
+                Ok(body) => body["message"].as_str().map(str::to_string),
+                Err(error) => {
+                    tracing::debug!(%error, "peer error body unreadable");
+                    None
+                }
+            }
+            .unwrap_or_else(|| format!("{} answered {status}", link.label));
             match status.as_u16() {
                 401 => {
                     self.mark_revoked(&link).await;
@@ -563,6 +694,8 @@ impl PeerLinkService for HttpPeerLinkService {
         // Pair, store and prove one attempt at a time per computer.
         let lock = self.link_lock(&descriptor.environment_id);
         let _serialized = lock.lock().await;
+        // A relink proves its addresses again; nothing cached carries over.
+        self.forget_verified(&descriptor.environment_id);
         let response = self
             .client
             .post(format!("{base}{PAIR_PATH}"))
@@ -587,10 +720,12 @@ impl PeerLinkService for HttpPeerLinkService {
                     .into(),
             ));
         }
-        let paired: PairedDevice = response
-            .json()
+        let paired: PairedDevice = read_json_bounded(response, HANDSHAKE_RESPONSE_MAX_BYTES)
             .await
-            .map_err(|_| PeerLinkError::Invalid("unreadable pairing answer".into()))?;
+            .map_err(|error| {
+                tracing::debug!(%error, "peer pairing answer unreadable");
+                PeerLinkError::Invalid("unreadable pairing answer".into())
+            })?;
         if paired.environment_id != descriptor.environment_id {
             return Err(PeerLinkError::Invalid(
                 "The machine answered as a different environment than its address reported.".into(),
@@ -669,6 +804,7 @@ impl PeerLinkService for HttpPeerLinkService {
                 tracing::debug!("peer link revoke timed out; the grant there lapses on its own");
             }
         }
+        self.forget_verified(environment_id);
         let removed = self.records.remove(environment_id).await?;
         if let Ok(handle) = Self::handle(environment_id) {
             self.tokens
@@ -728,5 +864,145 @@ mod tests {
         assert!(!transport_allowed("http://192.168.1.20:3000"));
         assert!(!transport_allowed("ftp://vps"));
         assert!(!transport_allowed("not a url"));
+    }
+
+    #[test]
+    fn verified_addresses_expire_and_are_swept() {
+        let start = Instant::now();
+        let mut verified = VerifiedPeers::default();
+        verified.insert("https://a", "env-a", start);
+        verified.insert("https://b", "env-b", start + VERIFIED_FOR / 2);
+        assert!(verified.is_fresh("https://a", "env-a", start + VERIFIED_FOR / 2));
+
+        // A lookup of anything past `a`'s lifetime drops `a` from the map.
+        let later = start + VERIFIED_FOR + Duration::from_secs(1);
+        assert!(verified.is_fresh("https://b", "env-b", later));
+        assert_eq!(verified.0.len(), 1);
+        assert!(!verified.is_fresh("https://a", "env-a", later));
+
+        // An insert sweeps too.
+        verified.insert("https://c", "env-c", start + VERIFIED_FOR * 2);
+        assert_eq!(verified.0.len(), 1);
+    }
+
+    #[test]
+    fn verified_addresses_are_capped_and_the_oldest_goes_first() {
+        let start = Instant::now();
+        let mut verified = VerifiedPeers::default();
+        for n in 0..(VERIFIED_CAPACITY as u32 + 50) {
+            // All within one lifetime, so only the cap can evict.
+            let at = start + Duration::from_millis(u64::from(n));
+            verified.insert(&format!("https://peer-{n}"), "env", at);
+            assert!(verified.0.len() <= VERIFIED_CAPACITY);
+        }
+        let now = start + Duration::from_secs(1);
+        assert_eq!(verified.0.len(), VERIFIED_CAPACITY);
+        assert!(!verified.is_fresh("https://peer-0", "env", now));
+        assert!(!verified.is_fresh("https://peer-49", "env", now));
+        assert!(verified.is_fresh("https://peer-50", "env", now));
+
+        // Refreshing a kept entry at capacity evicts nothing.
+        verified.insert("https://peer-50", "env", now);
+        assert_eq!(verified.0.len(), VERIFIED_CAPACITY);
+        assert!(verified.is_fresh("https://peer-51", "env", now));
+    }
+
+    #[test]
+    fn forgetting_an_environment_drops_all_of_its_addresses_only() {
+        let now = Instant::now();
+        let mut verified = VerifiedPeers::default();
+        verified.insert("https://a", "env-a", now);
+        verified.insert("https://a-lan", "env-a", now);
+        verified.insert("https://b", "env-b", now);
+        verified.forget_environment("env-a");
+        assert!(!verified.is_fresh("https://a", "env-a", now));
+        assert!(!verified.is_fresh("https://a-lan", "env-a", now));
+        assert!(verified.is_fresh("https://b", "env-b", now));
+    }
+
+    /// One loopback connection answered with `response`, byte for byte.
+    async fn answered_with(response: Vec<u8>) -> reqwest::Response {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let mut request = [0u8; 1024];
+            if socket.read(&mut request).await.is_err() {
+                return;
+            }
+            // The client may hang up as soon as it is over budget.
+            if socket.write_all(&response).await.is_ok() {
+                socket.flush().await.ok();
+            }
+        });
+        reqwest::Client::new()
+            .get(format!("http://{addr}/"))
+            .send()
+            .await
+            .expect("send")
+    }
+
+    fn with_length(body: &str) -> Vec<u8> {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    }
+
+    /// The body as 16-byte chunks with no `Content-Length`.
+    fn chunked(body: &str) -> Vec<u8> {
+        let mut response =
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n"
+                .to_vec();
+        for chunk in body.as_bytes().chunks(16) {
+            response.extend_from_slice(format!("{:x}\r\n", chunk.len()).as_bytes());
+            response.extend_from_slice(chunk);
+            response.extend_from_slice(b"\r\n");
+        }
+        response.extend_from_slice(b"0\r\n\r\n");
+        response
+    }
+
+    #[tokio::test]
+    async fn a_peer_answer_within_budget_is_decoded() {
+        let body = r#"{"message":"hello"}"#;
+        for response in [with_length(body), chunked(body)] {
+            let value: Value = read_json_bounded(answered_with(response).await, body.len())
+                .await
+                .expect("an answer exactly at the budget is read");
+            assert_eq!(value["message"], "hello");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_peer_answer_over_budget_is_refused_whether_or_not_it_says_its_length() {
+        let body = format!(r#"{{"message":"{}"}}"#, "a".repeat(4096));
+        for response in [with_length(&body), chunked(&body)] {
+            let result =
+                read_json_bounded::<Value>(answered_with(response).await, body.len() - 1).await;
+            assert!(
+                matches!(result, Err(BoundedReadError::TooLarge(limit)) if limit == body.len() - 1),
+                "over budget must be refused, got {result:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_peer_answer_that_is_not_the_expected_json_is_refused_without_quoting_it() {
+        let result = read_json_bounded::<EnvironmentDescriptor>(
+            answered_with(with_length(r#"{"token":"icd_secret"}"#)).await,
+            1024,
+        )
+        .await;
+        let error = result.expect_err("not a descriptor");
+        assert!(matches!(error, BoundedReadError::Decode(_)));
+        assert!(!error.to_string().contains("icd_secret"));
     }
 }
