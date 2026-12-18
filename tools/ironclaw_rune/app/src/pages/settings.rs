@@ -16,6 +16,7 @@ pub mod session_import;
 mod snapshots;
 mod tools;
 mod traces;
+mod mission;
 mod worktrees;
 
 use std::collections::HashSet;
@@ -390,6 +391,7 @@ pub fn view(s: &State, page: Page, _cx: &mut Cx<State>, k: &Kit, layer: &mut Vec
                 Some("What a message sent mid-run does, and how you pick a model."),
             ))
             .child(render_composer(s, k))
+            .child(mission::view(s, k))
             .child(worktrees::view(s, k))
             .child(group_header(
                 p,

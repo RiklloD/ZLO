@@ -433,7 +433,7 @@ pub fn back_to_threads(s: &mut State) {
 }
 
 pub fn in_settings(s: &State) -> bool {
-    !matches!(s.page, Page::Chat | Page::Draft)
+    !matches!(s.page, Page::Chat | Page::Draft | Page::Mission)
 }
 
 /// Esc closes what the user last opened: a model picker, else

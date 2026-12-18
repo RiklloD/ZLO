@@ -109,6 +109,17 @@ fn up_to_panel_top(over: El) -> El {
     .child(over)
 }
 
+/// A chat's transcript alone, with no composer: for a host that brings its
+/// own (mission control's sheet, whose composer is the bar).
+pub(crate) fn transcript_only(s: &State, chat: &ChatState, k: &Kit) -> El {
+    col()
+        .key(format!("chat-transcript:{}", chat.thread_id))
+        .w_full()
+        .h_full()
+        .min_h(0.)
+        .child(transcript::transcript(s, chat, k))
+}
+
 /// One chat's column: what a side chat draws inside its pane too.
 pub(crate) fn column(
     s: &State,

@@ -65,6 +65,7 @@ mod memory_bridge;
 pub mod memory_page;
 pub mod memory_scheduled_ops;
 mod memory_wiki;
+pub mod mission_hints;
 mod model_channel_delivery;
 pub mod native_questions;
 mod notification_channel_resolution;

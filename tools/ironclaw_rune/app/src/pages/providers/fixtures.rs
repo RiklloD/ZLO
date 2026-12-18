@@ -5,7 +5,7 @@ use zlo_client::operator_llm::{
     LlmActiveSelection, LlmConfigSnapshot, LlmProviderView, UserModelCatalog,
 };
 use zlo_client::orchestration::{PickerPrefs, RouteProvider};
-use zlo_client::task_models::{TaskModelChoice, TaskModels};
+use zlo_client::task_models::{BackgroundTask, TaskModelChoice, TaskModels};
 
 use super::{Models, Tab};
 use crate::state::{Conn, Page, State};
@@ -126,6 +126,10 @@ fn base(s: &mut State) {
             provider_id: "anthropic".into(),
             model: "claude-haiku-5-5".into(),
         }),
+        outcomes: Some(TaskModelChoice {
+            provider_id: "anthropic".into(),
+            model: "claude-haiku-5-5".into(),
+        }),
     });
     p.catalog_thread = Some("t1".into());
     p.picker = Some(PickerPrefs::default());
@@ -173,7 +177,7 @@ pub fn providers(s: &mut State) {
         "zai".into(),
         Some((true, "Reached the provider and listed 12 models.".into())),
     );
-    p.titles_open = true;
+    p.task_open = Some(BackgroundTask::ThreadTitles);
     // The active provider's models, one hidden from the picker.
     p.picker_open.insert("ironclaw".into());
     if let Some(picker) = p.picker.as_mut() {

@@ -1,0 +1,256 @@
+//! Concise two-sentence outcomes per finished turn (`orch_outcomes`).
+//!
+//! Written once per `(thread_id, run_id)` (including failed turns with
+//! `OutcomeSource::Error`) so the Mission Control map and Nova show what was
+//! produced without reading full transcripts. Rows are never deleted.
+
+use std::collections::HashMap;
+
+use ironclaw_host_api::ids::ThreadId;
+use ironclaw_product_contracts::mission::{MAX_OUTCOME_CHARS, OutcomeSource};
+use libsql::Value;
+
+use crate::error::OrchestratorError;
+use crate::model::Millis;
+use crate::store::{Cols, Store, s};
+
+type Result<T> = std::result::Result<T, OrchestratorError>;
+
+/// System prompt for the cheap task-model outcome summarizer.
+pub const OUTCOME_SYSTEM_PROMPT: &str = include_str!("../prompts/outcome.md");
+
+/// Excerpt fallback length before sentence-end trimming.
+pub const EXCERPT_FALLBACK_CHARS: usize = 240;
+
+pub(crate) const OUTCOMES_SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS orch_outcomes (
+  thread_id TEXT NOT NULL,
+  run_id TEXT NOT NULL,
+  text TEXT NOT NULL,
+  source TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (thread_id, run_id)
+);
+CREATE INDEX IF NOT EXISTS orch_outcomes_thread ON orch_outcomes(thread_id, created_at DESC);
+"#;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutcomeRecord {
+    pub thread_id: ThreadId,
+    pub run_id: String,
+    pub text: String,
+    pub source: OutcomeSource,
+    pub created_at: Millis,
+}
+
+fn source_str(source: OutcomeSource) -> &'static str {
+    match source {
+        OutcomeSource::TaskModel => "task_model",
+        OutcomeSource::ChildResult => "child_result",
+        OutcomeSource::Excerpt => "excerpt",
+        OutcomeSource::Error => "error",
+    }
+}
+
+fn parse_source(raw: &str) -> Result<OutcomeSource> {
+    match raw {
+        "task_model" => Ok(OutcomeSource::TaskModel),
+        "child_result" => Ok(OutcomeSource::ChildResult),
+        "excerpt" => Ok(OutcomeSource::Excerpt),
+        "error" => Ok(OutcomeSource::Error),
+        other => Err(OrchestratorError::Corrupt(format!(
+            "unknown outcome source {other:?}"
+        ))),
+    }
+}
+
+/// Normalize whitespace and bound plain text cleanly to at most `max_chars`
+/// Unicode scalar values, preferring a sentence boundary when truncating.
+pub fn bound_outcome_text(raw: &str, max_chars: usize) -> Option<String> {
+    let collapsed = raw
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim()
+        .to_string();
+    if collapsed.is_empty() || max_chars == 0 {
+        return None;
+    }
+    let char_count = collapsed.chars().count();
+    if char_count <= max_chars {
+        return Some(collapsed);
+    }
+    let prefix: String = collapsed.chars().take(max_chars).collect();
+    // Prefer ending on a sentence boundary within the second half of the budget.
+    let min_sentence_pos = max_chars / 2;
+    if let Some((byte_idx, ch)) = prefix.char_indices().rev().find(|(idx, c)| {
+        matches!(c, '.' | '!' | '?')
+            && prefix
+                .get(..*idx)
+                .is_some_and(|head| head.chars().count() >= min_sentence_pos)
+    }) {
+        let end = byte_idx + ch.len_utf8();
+        if let Some(sentence) = prefix.get(..end) {
+            return Some(sentence.trim_end().to_string());
+        }
+    }
+    // Otherwise trim back to the last word boundary and append an ellipsis.
+    let budget = max_chars.saturating_sub(1);
+    let shortened: String = collapsed.chars().take(budget).collect();
+    let trimmed = shortened
+        .rfind(char::is_whitespace)
+        .and_then(|pos| {
+            shortened
+                .get(..pos)
+                .filter(|head| head.chars().count() >= budget / 2)
+        })
+        .unwrap_or(shortened.as_str())
+        .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | ':'));
+    Some(format!("{trimmed}…"))
+}
+
+fn read_outcome(r: &libsql::Row) -> Result<OutcomeRecord> {
+    let mut c = Cols::new(r);
+    Ok(OutcomeRecord {
+        thread_id: ThreadId::new(c.text()?)?,
+        run_id: c.text()?,
+        text: c.text()?,
+        source: parse_source(&c.text()?)?,
+        created_at: c.int()?,
+    })
+}
+
+impl Store {
+    /// Persist one outcome for `(thread_id, run_id)`. Idempotent: if a row
+    /// already exists for that run, keeps the first and returns `false`.
+    pub async fn record_outcome(&self, record: &OutcomeRecord) -> Result<bool> {
+        let Some(bounded) = bound_outcome_text(&record.text, MAX_OUTCOME_CHARS) else {
+            return Ok(false);
+        };
+        let written = self
+            .exec(
+                "INSERT OR IGNORE INTO orch_outcomes \
+                 (thread_id, run_id, text, source, created_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                vec![
+                    s(record.thread_id.as_str()),
+                    s(&record.run_id),
+                    s(&bounded),
+                    s(source_str(record.source)),
+                    Value::Integer(record.created_at),
+                ],
+            )
+            .await?;
+        Ok(written > 0)
+    }
+
+    /// Latest recorded outcome for one thread.
+    pub async fn latest_outcome(&self, thread: &ThreadId) -> Result<Option<OutcomeRecord>> {
+        self.row(
+            "SELECT thread_id, run_id, text, source, created_at \
+             FROM orch_outcomes WHERE thread_id = ?1 \
+             ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            vec![s(thread.as_str())],
+            read_outcome,
+        )
+        .await
+    }
+
+    /// Whether an outcome already exists for `(thread_id, run_id)`.
+    pub async fn has_outcome(&self, thread: &ThreadId, run_id: &str) -> Result<bool> {
+        let count: Option<i64> = self
+            .row(
+                "SELECT 1 FROM orch_outcomes WHERE thread_id = ?1 AND run_id = ?2 LIMIT 1",
+                vec![s(thread.as_str()), s(run_id)],
+                |r| Cols::new(r).int(),
+            )
+            .await?;
+        Ok(count.is_some())
+    }
+
+    /// Batch read of the latest outcome for every thread owned by `owner`.
+    pub async fn latest_outcomes_for_owner(
+        &self,
+        owner: &crate::profiles::ProfileOwner,
+    ) -> Result<HashMap<String, OutcomeRecord>> {
+        let rows = self
+            .rows(
+                "SELECT o.thread_id, o.run_id, o.text, o.source, o.created_at \
+                 FROM orch_outcomes o \
+                 JOIN orch_threads t ON t.thread_id = o.thread_id \
+                 WHERE t.tenant_id = ?1 AND t.user_id = ?2 \
+                 ORDER BY o.created_at DESC, o.rowid DESC",
+                vec![s(owner.tenant_id.as_str()), s(owner.user_id.as_str())],
+                read_outcome,
+            )
+            .await?;
+        let mut latest = HashMap::new();
+        for row in rows {
+            latest
+                .entry(row.thread_id.as_str().to_string())
+                .or_insert(row);
+        }
+        Ok(latest)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::{harness, tid};
+
+    #[test]
+    fn bound_outcome_text_respects_utf8_and_sentence_breaks() {
+        assert_eq!(bound_outcome_text("   \n\t  ", 280), None);
+        let short = "Trimmed boot latency by 640 ms. Ready to merge.";
+        assert_eq!(bound_outcome_text(short, 280).as_deref(), Some(short));
+
+        let two_sentences = "First sentence finishes cleanly right here. Second sentence keeps going well past the limit with extra words.";
+        let cut = bound_outcome_text(two_sentences, 60).unwrap();
+        assert_eq!(cut, "First sentence finishes cleanly right here.");
+
+        // Emoji/CJK multi-byte safety: never panics or splits code points.
+        let emoji = "🚀 ".repeat(120);
+        let bounded = bound_outcome_text(&emoji, 20).unwrap();
+        assert!(bounded.chars().count() <= 20);
+    }
+
+    #[tokio::test]
+    async fn outcomes_are_written_once_per_run_and_latest_wins() {
+        let h = harness().await;
+        let store = h.engine.store();
+        let thread = tid("out-1");
+
+        let first = OutcomeRecord {
+            thread_id: thread.clone(),
+            run_id: "run-1".into(),
+            text: "First answer summarized.".into(),
+            source: OutcomeSource::TaskModel,
+            created_at: 1_000,
+        };
+        assert!(store.record_outcome(&first).await.unwrap());
+        // Duplicate write for the same (thread_id, run_id) is ignored.
+        let dup = OutcomeRecord {
+            text: "Should not overwrite.".into(),
+            ..first.clone()
+        };
+        assert!(!store.record_outcome(&dup).await.unwrap());
+        assert_eq!(
+            store.latest_outcome(&thread).await.unwrap().unwrap().text,
+            "First answer summarized."
+        );
+
+        // A failed second run writes an error outcome and becomes latest.
+        let failed = OutcomeRecord {
+            thread_id: thread.clone(),
+            run_id: "run-2".into(),
+            text: "Turn failed: provider rate limit exceeded.".into(),
+            source: OutcomeSource::Error,
+            created_at: 2_000,
+        };
+        assert!(store.record_outcome(&failed).await.unwrap());
+        let latest = store.latest_outcome(&thread).await.unwrap().unwrap();
+        assert_eq!(latest.run_id, "run-2");
+        assert_eq!(latest.source, OutcomeSource::Error);
+    }
+}

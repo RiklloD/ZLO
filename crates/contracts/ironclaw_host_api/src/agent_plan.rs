@@ -271,6 +271,10 @@ pub struct QuestionOption {
     /// MCP enum value under its display name).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
+    /// True when the asking agent recommends this choice (Mission Control
+    /// question cards; never honoured on approval/auth/secret gates).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recommended: bool,
 }
 
 impl QuestionOption {
@@ -279,6 +283,7 @@ impl QuestionOption {
             label: label.into(),
             description: None,
             value: None,
+            recommended: false,
         }
     }
 
@@ -809,6 +814,7 @@ mod tests {
                         label: format!("{o}{}", "o".repeat(QUESTION_TEXT_MAX_CHARS - 3)),
                         description: None,
                         value: None,
+                        recommended: false,
                     })
                     .collect(),
                 multi: true,

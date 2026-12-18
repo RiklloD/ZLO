@@ -94,6 +94,7 @@ pub struct RebornProjectionServices {
     live_epoch: Arc<str>,
     turn_event_wake_source: Arc<TurnEventWakeSource>,
     inbox_hints: Arc<crate::inbox_hints::InboxHintBus>,
+    mission_hints: Arc<crate::mission_hints::MissionHintBus>,
     turn_events: TurnEventBridge,
     // arch-exempt: optional_arc, approval prompt enrichment is absent in minimal projection graphs, plan #4539
     approval_requests: Option<Arc<dyn ApprovalRequestStorePort>>,
@@ -220,6 +221,7 @@ impl RebornProjectionServices {
         Arc::new(TurnEventWakeSink {
             source: Arc::clone(&self.turn_event_wake_source),
             inbox_hints: Arc::clone(&self.inbox_hints),
+            mission_hints: Arc::clone(&self.mission_hints),
         })
     }
 
@@ -229,6 +231,18 @@ impl RebornProjectionServices {
 
     pub fn with_inbox_hints(mut self, inbox_hints: Arc<crate::inbox_hints::InboxHintBus>) -> Self {
         self.inbox_hints = inbox_hints;
+        self
+    }
+
+    pub fn mission_hints(&self) -> Arc<crate::mission_hints::MissionHintBus> {
+        Arc::clone(&self.mission_hints)
+    }
+
+    pub fn with_mission_hints(
+        mut self,
+        mission_hints: Arc<crate::mission_hints::MissionHintBus>,
+    ) -> Self {
+        self.mission_hints = mission_hints;
         self
     }
 }
@@ -259,6 +273,7 @@ pub fn build_reborn_projection_services(
         live_epoch,
         turn_event_wake_source: Arc::new(TurnEventWakeSource::new()),
         inbox_hints: Arc::new(crate::inbox_hints::InboxHintBus::new()),
+        mission_hints: Arc::new(crate::mission_hints::MissionHintBus::new()),
         turn_events: TurnEventBridge::default(),
         approval_requests: None,
         display_previews: Arc::new(NoopCapabilityDisplayPreviewSource),
@@ -304,6 +319,7 @@ impl TurnEventWakeSource {
 struct TurnEventWakeSink {
     source: Arc<TurnEventWakeSource>,
     inbox_hints: Arc<crate::inbox_hints::InboxHintBus>,
+    mission_hints: Arc<crate::mission_hints::MissionHintBus>,
 }
 
 #[async_trait]
@@ -311,6 +327,7 @@ impl TurnEventSink for TurnEventWakeSink {
     async fn publish(&self, event: TurnLifecycleEvent) -> Result<(), TurnError> {
         self.source.publish(&event);
         self.inbox_hints.notify_turn_event(&event);
+        self.mission_hints.notify_turn_event(&event);
         Ok(())
     }
 }

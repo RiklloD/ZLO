@@ -1,0 +1,661 @@
+//! Unit & surface tests for Mission Control read model, attention join,
+//! per-project read/settle/ledger lifecycle, Nova security invariants, and
+//! outcome generation.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use async_trait::async_trait;
+use ironclaw_host_api::ids::{ActivityId, CapabilityId, TenantId, ThreadId, UserId};
+use ironclaw_host_api::turn::TurnRunId;
+use ironclaw_orchestrator::cli_approvals::CliApprovalRecord;
+use ironclaw_orchestrator::engine::Engine;
+use ironclaw_orchestrator::inbox::AwaitingKind;
+use ironclaw_orchestrator::model::{ProfileId, ThreadScope, now_ms};
+use ironclaw_orchestrator::outcomes::OutcomeRecord;
+use ironclaw_orchestrator::profiles::ProfileOwner;
+use ironclaw_product_contracts::inbox::InboxAction;
+use ironclaw_product_contracts::mission::*;
+use ironclaw_product_contracts::profiles::{ApprovalMode, NOVA_PROFILE_ID, ProfileSettings};
+use ironclaw_product_contracts::surface::{
+    ProductSurface, ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceInvokeRequest,
+    ProductSurfaceInvokeResponse, ProductSurfaceQueryPage, ProductSurfaceQueryRequest,
+    ProductSurfaceStreamRequest, ProductSurfaceStreamResponse,
+};
+use ironclaw_turns::{ExternalToolCatalog, InMemoryExternalToolCatalog};
+use serde_json::json;
+
+use crate::mission_hints::MissionHintBus;
+use crate::orchestration::{MissionGateSources, OrchestratedProductSurface};
+use crate::reborn_services::{CREATE_THREAD_COMMAND_ID, SUBMIT_TURN_COMMAND_ID, TIMELINE_VIEW};
+
+struct FakeInner {
+    next_id: AtomicU64,
+}
+
+impl Default for FakeInner {
+    fn default() -> Self {
+        Self {
+            next_id: AtomicU64::new(1),
+        }
+    }
+}
+
+#[async_trait]
+impl ProductSurface for FakeInner {
+    async fn invoke(
+        &self,
+        _caller: ProductSurfaceCaller,
+        request: ProductSurfaceInvokeRequest,
+    ) -> Result<ProductSurfaceInvokeResponse, ProductSurfaceError> {
+        match request.operation_id.as_str() {
+            CREATE_THREAD_COMMAND_ID => {
+                let n = self.next_id.fetch_add(1, Ordering::SeqCst);
+                let id = format!("created-{n}");
+                Ok(ProductSurfaceInvokeResponse {
+                    output: json!({ "thread": { "thread_id": id } }),
+                })
+            }
+            SUBMIT_TURN_COMMAND_ID => Ok(ProductSurfaceInvokeResponse {
+                output: json!({ "accepted": true }),
+            }),
+            _ => Err(ProductSurfaceError::not_found()),
+        }
+    }
+
+    async fn query(
+        &self,
+        _caller: ProductSurfaceCaller,
+        request: ProductSurfaceQueryRequest,
+    ) -> Result<ProductSurfaceQueryPage, ProductSurfaceError> {
+        if request.view_id == TIMELINE_VIEW.id {
+            return Ok(ProductSurfaceQueryPage {
+                items: vec![json!({
+                    "messages": [
+                        { "kind": "user", "content": "Cut boot latency" },
+                        { "kind": "assistant", "content": "Trimmed startup by 640 ms by deferring unused index scans." }
+                    ]
+                })],
+                next_cursor: None,
+            });
+        }
+        Ok(ProductSurfaceQueryPage {
+            items: vec![json!({})],
+            next_cursor: None,
+        })
+    }
+
+    async fn stream_events(
+        &self,
+        _caller: ProductSurfaceCaller,
+        _request: ProductSurfaceStreamRequest,
+    ) -> Result<ProductSurfaceStreamResponse, ProductSurfaceError> {
+        Err(ProductSurfaceError::not_found())
+    }
+}
+
+fn caller() -> ProductSurfaceCaller {
+    ProductSurfaceCaller::new(
+        TenantId::new("t1").unwrap(),
+        UserId::new("u1").unwrap(),
+        None,
+        None,
+    )
+}
+
+fn scope() -> ThreadScope {
+    ThreadScope {
+        tenant_id: TenantId::new("t1").unwrap(),
+        user_id: UserId::new("u1").unwrap(),
+        agent_id: None,
+        project_id: None,
+    }
+}
+
+async fn setup() -> (
+    tempfile::TempDir,
+    Arc<libsql::Database>,
+    Arc<Engine>,
+    Arc<InMemoryExternalToolCatalog>,
+    Arc<MissionHintBus>,
+    OrchestratedProductSurface,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Arc::new(
+        libsql::Builder::new_local(dir.path().join("mission.db"))
+            .build()
+            .await
+            .unwrap(),
+    );
+    let rt = Arc::new(ironclaw_libsql_runtime::LibSqlRuntime::new(Arc::clone(&db)).unwrap());
+    let engine = Engine::open_libsql(rt, "ironclaw").await.unwrap();
+    let catalog = Arc::new(InMemoryExternalToolCatalog::new());
+    let hints = Arc::new(MissionHintBus::new());
+    let surface =
+        OrchestratedProductSurface::new(Arc::new(FakeInner::default()), Arc::clone(&engine), None)
+            .with_mission_hints(Arc::clone(&hints))
+            .with_mission_gate_sources(MissionGateSources {
+                approvals: None,
+                auth: None,
+                external_tools: Some(Arc::clone(&catalog) as Arc<dyn ExternalToolCatalog>),
+            });
+    (dir, db, engine, catalog, hints, surface)
+}
+
+async fn query_map(surface: &OrchestratedProductSurface) -> MissionMap {
+    let page = surface
+        // safety: test read via ProductSurface::query
+        .query(
+            caller(),
+            ProductSurfaceQueryRequest {
+                view_id: MISSION_MAP_VIEW_ID.to_string(),
+                input: json!({}),
+                cursor: None,
+                limit: None,
+            },
+        )
+        .await
+        .unwrap();
+    serde_json::from_value(page.items.into_iter().next().unwrap()).unwrap()
+}
+
+async fn invoke_cmd<Req: serde::Serialize, Resp: serde::de::DeserializeOwned>(
+    surface: &OrchestratedProductSurface,
+    op: &str,
+    req: Req,
+) -> Resp {
+    let resp = surface
+        .invoke(
+            caller(),
+            ProductSurfaceInvokeRequest {
+                operation_id: CapabilityId::new(op).unwrap(),
+                input: serde_json::to_value(req).unwrap(),
+                activity_id: ActivityId::new(),
+            },
+        )
+        .await
+        .unwrap();
+    serde_json::from_value(resp.output).unwrap()
+}
+
+#[tokio::test]
+async fn mission_attention_joins_native_questions_and_cli_approvals_with_safety_rules() {
+    let (_dir, _db, engine, catalog, _hints, surface) = setup().await;
+    let store = engine.store();
+    let owner = ProfileOwner::from(&scope());
+    let now = now_ms();
+
+    let pid = ProfileId::new("zlo").unwrap();
+    store
+        .create_profile(
+            &owner,
+            &pid,
+            &ProfileSettings {
+                display_name: "ZLO".into(),
+                ..ProfileSettings::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    // Register a root project thread and attach a parked native `ask_user` with why + recommended.
+    let root = ThreadId::new("proj-1").unwrap();
+    engine.ensure_thread(&root, &scope(), None).await.unwrap();
+    store.set_thread_profile(&root, &pid).await.unwrap();
+
+    let run_id = TurnRunId::new();
+    let spec = crate::native_questions::ask_user_spec().unwrap();
+    catalog.register(run_id, vec![spec]).await.unwrap();
+    catalog
+        .record_pending_call(
+            run_id,
+            ironclaw_turns::PendingExternalCall::new(
+                "call-q1",
+                "ask_user",
+                json!({
+                    "questions": [{
+                        "question": "Keep WAL synchronous=NORMAL?",
+                        "why": "Cuts boot write stall by 120 ms.",
+                        "recommended": "Keep NORMAL",
+                        "options": [
+                            { "label": "Keep NORMAL" },
+                            { "label": "Use FULL" }
+                        ]
+                    }]
+                }),
+            ),
+        )
+        .await
+        .unwrap();
+    store
+        .set_awaiting(
+            &root,
+            Some(&run_id.to_string()),
+            AwaitingKind::Question,
+            now,
+        )
+        .await
+        .unwrap();
+
+    // Also add an open CLI approval on the same project.
+    store
+        .cli_approval_opened(&CliApprovalRecord {
+            gate_ref: "cli-ap-1".into(),
+            thread_id: root.clone(),
+            run_id: "r-cli".into(),
+            tool_name: "Bash".into(),
+            body: Some("git push origin main".into()),
+            requested_at: now + 10,
+            decision: None,
+            reason: None,
+            decided_at: None,
+        })
+        .await
+        .unwrap();
+
+    let map = query_map(&surface).await;
+    assert_eq!(map.attention.len(), 2);
+
+    let q = map
+        .attention
+        .iter()
+        .find(|a| a.kind == AttentionKind::Question)
+        .unwrap();
+    assert_eq!(q.question, "Keep WAL synchronous=NORMAL?");
+    assert_eq!(q.why.as_deref(), Some("Cuts boot write stall by 120 ms."));
+    assert!(
+        q.choices
+            .iter()
+            .any(|c| c.label == "Keep NORMAL" && c.recommended)
+    );
+    assert!(
+        q.choices
+            .iter()
+            .any(|c| c.label == "Use FULL" && !c.recommended)
+    );
+
+    let ap = map
+        .attention
+        .iter()
+        .find(|a| a.kind == AttentionKind::CliApproval)
+        .unwrap();
+    // Approvals NEVER preselect any choice.
+    assert!(ap.choices.iter().all(|c| !c.recommended));
+    assert_eq!(ap.tool_name.as_deref(), Some("Bash"));
+
+    // Marking attention seen persists `seen_at`.
+    let _: MissionAck = invoke_cmd(
+        &surface,
+        MISSION_MARK_ATTENTION_COMMAND_ID,
+        MissionAttentionMarkRequest {
+            kind: AttentionKind::Question,
+            source_ref: "call-q1".into(),
+            action: AttentionMarkAction::Seen,
+        },
+    )
+    .await;
+    let map2 = query_map(&surface).await;
+    let q2 = map2
+        .attention
+        .iter()
+        .find(|a| a.source_ref == "call-q1")
+        .unwrap();
+    assert!(q2.seen_at.is_some());
+
+    // `mission.present` strips `nova_suggestion` on approvals, keeps it on questions.
+    let sub = surface
+        .stream_events(
+            caller(),
+            ProductSurfaceStreamRequest {
+                stream_id: Some(MISSION_EVENTS_STREAM_ID.into()),
+                after_cursor: None,
+            },
+        )
+        .await
+        .unwrap()
+        .subscription
+        .unwrap();
+
+    let _: MissionAck = invoke_cmd(
+        &surface,
+        MISSION_PRESENT_COMMAND_ID,
+        MissionPresentDirective {
+            action: MissionPresentAction::SurfaceDecision,
+            profile_id: Some("zlo".into()),
+            thread_id: Some("proj-1".into()),
+            attention_ref: Some("cli-ap-1".into()),
+            nova_suggestion: Some("allow".into()),
+            pending_start: None,
+            message: None,
+        },
+    )
+    .await;
+
+    let frame = tokio::time::timeout(std::time::Duration::from_secs(2), sub.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let event: MissionHintEvent = serde_json::from_value(frame.events[0].clone()).unwrap();
+    assert_eq!(event.kind, MissionHintKind::Present);
+    assert_eq!(event.present.unwrap().nova_suggestion, None);
+}
+
+#[tokio::test]
+async fn nova_start_requires_confirmation_and_forces_approvals_on() {
+    let (_dir, _db, engine, _catalog, _hints, surface) = setup().await;
+    let store = engine.store();
+    let owner = ProfileOwner::from(&scope());
+
+    let pid = ProfileId::new("prod").unwrap();
+    store
+        .create_profile(
+            &owner,
+            &pid,
+            &ProfileSettings {
+                display_name: "Prod".into(),
+                approval_mode: Some(ApprovalMode::FullAccess),
+                ..ProfileSettings::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    // Unconfirmed Nova start must NOT launch and must request confirmation.
+    let unconfirmed: MissionStartResponse = invoke_cmd(
+        &surface,
+        MISSION_START_COMMAND_ID,
+        MissionStartRequest {
+            profile_id: "prod".into(),
+            prompt: "Deploy hotfix".into(),
+            goal: Some("Deploy hotfix".into()),
+            origin: MissionOrigin::Nova,
+            confirmed: false,
+        },
+    )
+    .await;
+    assert!(unconfirmed.needs_confirmation);
+    assert!(unconfirmed.thread_id.is_none());
+
+    // Confirmed Nova start launches, but approvals stay forced ON despite FullAccess profile.
+    let confirmed: MissionStartResponse = invoke_cmd(
+        &surface,
+        MISSION_START_COMMAND_ID,
+        MissionStartRequest {
+            profile_id: "prod".into(),
+            prompt: "Deploy hotfix".into(),
+            goal: Some("Deploy hotfix".into()),
+            origin: MissionOrigin::Nova,
+            confirmed: true,
+        },
+    )
+    .await;
+    assert!(!confirmed.needs_confirmation);
+    let tid = ThreadId::new(confirmed.thread_id.unwrap()).unwrap();
+    assert!(
+        !store.thread_full_access(&tid).await,
+        "Nova-started project must never run with approvals off"
+    );
+
+    // Ensure Nova profile & persistent thread stay hidden from map profile seats.
+    let nova: MissionNovaThreadResponse =
+        invoke_cmd(&surface, MISSION_NOVA_THREAD_COMMAND_ID, json!({})).await;
+    assert_eq!(nova.profile_id, NOVA_PROFILE_ID);
+    let map = query_map(&surface).await;
+    assert_eq!(map.nova_thread_id.as_deref(), Some(nova.thread_id.as_str()));
+    assert!(!map.profiles.iter().any(|p| p.profile_id == NOVA_PROFILE_ID));
+}
+
+#[tokio::test]
+async fn per_project_read_settle_undo_and_ledger_search() {
+    let (_dir, _db, engine, _catalog, _hints, surface) = setup().await;
+    let store = engine.store();
+    let owner = ProfileOwner::from(&scope());
+    let now = now_ms();
+
+    let pid = ProfileId::new("zlo").unwrap();
+    store
+        .create_profile(
+            &owner,
+            &pid,
+            &ProfileSettings {
+                display_name: "ZLO".into(),
+                ..ProfileSettings::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    for (id, text) in [
+        ("p-a", "Cut startup latency by 640 ms."),
+        ("p-b", "Fixed tailnet reconnection race."),
+    ] {
+        let tid = ThreadId::new(id).unwrap();
+        engine.ensure_thread(&tid, &scope(), None).await.unwrap();
+        store.set_thread_profile(&tid, &pid).await.unwrap();
+        store
+            .record_outcome(&OutcomeRecord {
+                thread_id: tid.clone(),
+                run_id: "r1".into(),
+                text: text.into(),
+                source: OutcomeSource::TaskModel,
+                created_at: now,
+            })
+            .await
+            .unwrap();
+        // Settle p-a directly for ledger check.
+        if id == "p-a" {
+            store
+                .inbox_mark(&owner, &tid, InboxAction::Settle, None, now + 5_000)
+                .await
+                .unwrap();
+        }
+    }
+
+    // Mark p-b read: only p-b is visited.
+    let _: MissionAck = invoke_cmd(
+        &surface,
+        MISSION_MARK_READ_COMMAND_ID,
+        MissionMarkReadRequest {
+            thread_id: "p-b".into(),
+        },
+    )
+    .await;
+
+    let map = query_map(&surface).await;
+    let zlo = map.profiles.iter().find(|p| p.profile_id == "zlo").unwrap();
+    assert_eq!(zlo.settled_count, 1);
+    assert_eq!(zlo.recent_settled_notches.len(), 1);
+    assert_eq!(zlo.projects.len(), 1);
+    assert_eq!(zlo.projects[0].project_id, "p-b");
+    assert_eq!(zlo.projects[0].state, MapProjectState::CompleteRead);
+
+    // Search settled ledger for "latency".
+    let page = surface
+        // safety: test read via ProductSurface::query
+        .query(
+            caller(),
+            ProductSurfaceQueryRequest {
+                view_id: MISSION_LEDGER_VIEW_ID.to_string(),
+                input: serde_json::to_value(MissionLedgerRequest {
+                    profile_id: "zlo".into(),
+                    query: Some("latency".into()),
+                    cursor: None,
+                    limit: Some(10),
+                })
+                .unwrap(),
+                cursor: None,
+                limit: None,
+            },
+        )
+        .await
+        .unwrap();
+    let ledger: MissionLedgerPage = serde_json::from_value(page.items[0].clone()).unwrap();
+    assert_eq!(ledger.total_count, 1);
+    assert_eq!(ledger.rows[0].thread_id, "p-a");
+
+    // Undo settle brings p-a back onto the map!
+    let _: MissionAck = invoke_cmd(
+        &surface,
+        MISSION_SETTLE_COMMAND_ID,
+        MissionSettleRequest {
+            thread_ids: vec!["p-a".into()],
+            settle: false,
+        },
+    )
+    .await;
+    let map_after = query_map(&surface).await;
+    let zlo_after = map_after
+        .profiles
+        .iter()
+        .find(|p| p.profile_id == "zlo")
+        .unwrap();
+    assert_eq!(zlo_after.settled_count, 0);
+    assert_eq!(zlo_after.projects.len(), 2);
+}
+
+#[tokio::test]
+async fn subagent_three_levels_down_bubbles_to_root_and_names_lineage() {
+    let (_dir, db, engine, _catalog, _hints, surface) = setup().await;
+    let store = engine.store();
+    let owner = ProfileOwner::from(&scope());
+    let now = now_ms();
+
+    let pid = ProfileId::new("zlo").unwrap();
+    store
+        .create_profile(
+            &owner,
+            &pid,
+            &ProfileSettings {
+                display_name: "ZLO".into(),
+                ..ProfileSettings::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    let root = ThreadId::new("proj-deep").unwrap();
+    let task_tid = ThreadId::new("task-1").unwrap();
+    let sub_tid = ThreadId::new("sub-2").unwrap();
+    for tid in [&root, &task_tid, &sub_tid] {
+        engine.ensure_thread(tid, &scope(), None).await.unwrap();
+        store.set_thread_profile(tid, &pid).await.unwrap();
+    }
+    store
+        .inbox_set_title(
+            &owner,
+            &root,
+            &ironclaw_orchestrator::inbox::SavedTitle {
+                title: "Perf overhaul".into(),
+                replies: Some(1),
+            },
+            None,
+            now,
+        )
+        .await
+        .unwrap();
+
+    // Insert depth-1 task and depth-2 subagent rows directly into `orch_tasks`.
+    db.connect()
+        .unwrap()
+        // safety: single test-fixture INSERT statement
+        .execute(
+            "INSERT INTO orch_tasks (id, parent_thread, child_thread, root_thread, depth, title, role, runtime_id, prompt, status, created_at) \
+             VALUES ('k1', 'proj-deep', 'task-1', 'proj-deep', 1, 'Profile SQLite', 'worker', 'ironclaw', 'p', 'running', ?1), \
+                    ('k2', 'task-1', 'sub-2', 'proj-deep', 2, 'Inspect WAL lock', 'worker', 'ironclaw', 'p', 'running', ?1), \
+                    ('k3', 'proj-deep', NULL, 'proj-deep', 1, 'Write summary', 'worker', 'ironclaw', 'p', 'waiting', ?1)",
+            [libsql::Value::Integer(now)],
+        )
+        .await
+        .unwrap();
+
+    // Subagent at depth 2 opens a CLI approval gate.
+    store
+        .cli_approval_opened(&CliApprovalRecord {
+            gate_ref: "sub-gate-1".into(),
+            thread_id: sub_tid.clone(),
+            run_id: "r-sub".into(),
+            tool_name: "Bash".into(),
+            body: Some("sqlite3 --version".into()),
+            requested_at: now,
+            decision: None,
+            reason: None,
+            decided_at: None,
+        })
+        .await
+        .unwrap();
+
+    let map = query_map(&surface).await;
+    let item = map
+        .attention
+        .iter()
+        .find(|a| a.source_ref == "sub-gate-1")
+        .expect("subagent gate surfaced on overview");
+    assert_eq!(item.root_thread_id, "proj-deep");
+    assert_eq!(item.project_title, "Perf overhaul");
+    assert_eq!(item.task_title.as_deref(), Some("Profile SQLite"));
+    assert_eq!(item.subagent_title.as_deref(), Some("Inspect WAL lock"));
+    assert!(item.blocks >= 1, "waiting sibling task counted in blocks");
+
+    let zlo = map.profiles.iter().find(|p| p.profile_id == "zlo").unwrap();
+    let proj = zlo
+        .projects
+        .iter()
+        .find(|p| p.project_id == "proj-deep")
+        .unwrap();
+    assert_eq!(proj.live_subagents, 1);
+    assert_eq!(proj.total_subagents, 1);
+    let task = proj.tasks.iter().find(|t| t.thread_id == "task-1").unwrap();
+    assert_eq!(task.live_subagents, 1);
+}
+
+#[tokio::test]
+async fn private_to_nova_profile_blocks_read_answer_for_nova() {
+    let (_dir, _db, engine, _catalog, _hints, surface) = setup().await;
+    let store = engine.store();
+    let owner = ProfileOwner::from(&scope());
+
+    let pid = ProfileId::new("finance").unwrap();
+    store
+        .create_profile(
+            &owner,
+            &pid,
+            &ProfileSettings {
+                display_name: "Finance".into(),
+                private_to_nova: true,
+                ..ProfileSettings::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    let tid = ThreadId::new("fin-1").unwrap();
+    engine.ensure_thread(&tid, &scope(), None).await.unwrap();
+    store.set_thread_profile(&tid, &pid).await.unwrap();
+
+    // Direct user read succeeds.
+    let direct: MissionReadAnswerResponse = invoke_cmd(
+        &surface,
+        MISSION_READ_ANSWER_COMMAND_ID,
+        json!({ "thread_id": "fin-1", "for_nova": false }),
+    )
+    .await;
+    assert_eq!(direct.profile_id, "finance");
+    assert!(direct.answer.is_some());
+
+    // Nova read on a private profile is rejected.
+    let nova_err = surface
+        .invoke(
+            caller(),
+            ProductSurfaceInvokeRequest {
+                operation_id: CapabilityId::new(MISSION_READ_ANSWER_COMMAND_ID).unwrap(),
+                input: json!({ "thread_id": "fin-1", "for_nova": true }),
+                activity_id: ActivityId::new(),
+            },
+        )
+        .await;
+    assert!(
+        nova_err.is_err(),
+        "private_to_nova must block Nova read_answer"
+    );
+}

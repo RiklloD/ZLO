@@ -318,6 +318,18 @@ pub fn dock(s: &mut State) {
     s.prefs.side_open = false;
 }
 
+/// (9) Mission control from the overview: twenty profiles past every
+/// ceiling (about 1,300 painted dots). The script pans, zooms and flies to
+/// a profile; nothing here feeds it.
+pub fn mission(s: &mut State) {
+    crate::mission::fixtures::ceilings(s);
+    s.bench = Some(Box::new(Bench {
+        feed: Feed::None,
+        start: None,
+        step: 0,
+    }));
+}
+
 /// (6) Typing into the composer of a 40-turn chat.
 pub fn typing(s: &mut State) {
     shell(s, Feed::None, "t1", conversation("h", 40), false);

@@ -15,9 +15,10 @@ use crate::error::OrchestratorError;
 use crate::model::{RuntimeId, now_ms};
 use crate::store::{Result, SCHEMA, Store, s};
 
-/// The schema this binary reads and writes. 1: the first versioned schema
-/// (adds the `orch_queue_seq` and `orch_queue_position` indexes).
-pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 1;
+/// The schema this binary reads and writes.
+/// 1: the first versioned schema (adds the `orch_queue_seq` and `orch_queue_position` indexes).
+/// 2: Mission Control tables (`orch_outcomes`, `orch_attention_marks`, `orch_mission_origins`).
+pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 2;
 
 const SCHEMA_VERSION_KEY: &str = "schema_version";
 
@@ -87,6 +88,9 @@ impl Store {
                 crate::thread_plugins::THREAD_PLUGINS_SCHEMA,
                 crate::child_settle::CHILD_SETTLES_SCHEMA,
                 crate::thread_moves::THREAD_MOVES_SCHEMA,
+                crate::outcomes::OUTCOMES_SCHEMA,
+                crate::attention_marks::ATTENTION_MARKS_SCHEMA,
+                crate::mission_reads::MISSION_ORIGINS_SCHEMA,
             ] {
                 conn.execute_batch(schema).await?;
             }
@@ -120,8 +124,8 @@ mod tests {
     /// SHA-256 over every `orch_*` object of a new database. A change here is
     /// a schema change: bump [`CURRENT_SCHEMA_VERSION`], then update this.
     const SCHEMA_FINGERPRINT: (i64, &str) = (
-        1,
-        "f68713095c68f49145c78d4648ae969a445c4a25cd1cc8176d2ac369b0058a0c",
+        2,
+        "a1414fdb0903bb9863aebb3dd969f614d6ad9e6558209c497b74e6163039bb92",
     );
 
     const QUEUE_INDEXES: [&str; 3] = ["orch_queue_position", "orch_queue_seq", "orch_queue_thread"];

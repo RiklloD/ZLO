@@ -28,7 +28,7 @@ use rune::{Cx, El, TextEdit, Tx};
 use rune_kit::Kit;
 use zlo_client::operator_llm::{LlmConfigSnapshot, LlmProviderView, UserModelCatalog};
 use zlo_client::orchestration::{PickerPrefs, RouteProvider};
-use zlo_client::task_models::{TaskModelChoice, TaskModels};
+use zlo_client::task_models::{BackgroundTask, TaskModelChoice, TaskModels};
 
 use crate::jobs;
 use crate::state::State;
@@ -94,7 +94,8 @@ pub struct ProvidersState {
     /// Background-task models; `None` until read (or an older gateway).
     pub task_models: Option<TaskModels>,
     /// The thread-titles model list is open.
-    pub titles_open: bool,
+    /// The background task whose model list is open.
+    pub task_open: Option<BackgroundTask>,
     pub error: Option<String>,
     pub notice: Option<String>,
     /// The CLI row whose command the person copied last, and when: its
@@ -133,7 +134,7 @@ impl Default for ProvidersState {
             search: TextEdit::new(""),
             adding: None,
             task_models: None,
-            titles_open: false,
+            task_open: None,
             error: None,
             notice: None,
             copied: None,
@@ -311,11 +312,15 @@ fn fail(s: &mut State, e: impl ToString) {
     st(s).error = Some(e.to_string());
 }
 
-fn set_title_model(s: &mut State, choice: Option<TaskModelChoice>) {
-    let models = TaskModels {
-        thread_titles: choice,
-    };
-    st(s).titles_open = false;
+/// Pick (or turn off) one background task's model. The other task's choice
+/// is sent back as it is: the route replaces the whole record.
+fn set_task_model(s: &mut State, task: BackgroundTask, choice: Option<TaskModelChoice>) {
+    let mut models = st(s).task_models.clone().unwrap_or_default();
+    match task {
+        BackgroundTask::ThreadTitles => models.thread_titles = choice,
+        BackgroundTask::Outcomes => models.outcomes = choice,
+    }
+    st(s).task_open = None;
     jobs::run(
         s,
         "providers",

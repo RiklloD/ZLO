@@ -357,6 +357,7 @@ pub(super) async fn assemble_surfaces(
         diagnostic_store: kernel.diagnostic_store,
         trigger_repository,
         orchestrator: services.orchestrator.clone(),
+        nova_surface: Arc::clone(&services.nova_surface),
         cli_bridge: services.cli_bridge.clone(),
         workspace_host_root: services.workspace_host_root.clone(),
         computer_use,

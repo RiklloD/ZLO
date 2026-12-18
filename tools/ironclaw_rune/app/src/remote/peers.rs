@@ -461,7 +461,7 @@ pub(crate) fn carry_sent(s: &mut State, key: &str, sent: BTreeMap<String, Sent>)
 
 /// Every ready peer's connection, for the inbox push stream: its key, the
 /// connection's generation, and a handle to subscribe on.
-pub(super) fn stream_targets(s: &State) -> Vec<(String, Generation, Backend)> {
+pub(crate) fn stream_targets(s: &State) -> Vec<(String, Generation, Backend)> {
     s.remote
         .peers
         .entries

@@ -23,7 +23,12 @@ mod inbox_cache;
 mod mentions;
 #[cfg(test)]
 mod mentions_surface_tests;
+pub(crate) mod mission;
+#[cfg(test)]
+mod mission_tests;
+mod nova_tools;
 mod observer;
+mod outcomes;
 mod plugins;
 mod profile_context;
 mod profile_icon;
@@ -57,6 +62,8 @@ pub use history::{
     history_search_capability, history_search_input_schema, register_history_bridge_tool,
     wrap_surface as wrap_history_search,
 };
+pub use mission::MissionGateSources;
+pub use nova_tools::{NovaSurfaceHandle, nova_capabilities, orchestrator_or_nova_capabilities};
 pub use observer::OrchestratorProcessObserver;
 pub use plugins::{
     PLUGIN_CALL_TOOL_NAME, PLUGINS_CAPABILITY_ID, PLUGINS_TOOL_NAME, PluginCall, PluginCallOutcome,
@@ -104,6 +111,8 @@ pub fn orchestrate(
     workspace: Arc<dyn WorkspaceFolders>,
     triage_sessions: Option<std::path::PathBuf>,
     inbox_hints: Arc<crate::inbox_hints::InboxHintBus>,
+    mission_hints: Arc<crate::mission_hints::MissionHintBus>,
+    mission_gates: MissionGateSources,
 ) -> Arc<dyn ProductSurface> {
     match AgentLoopRuntime::new(Arc::clone(&inner), session_extension_id, routes) {
         Ok(agent_loop) => engine.register_runtime(Arc::new(agent_loop)),
@@ -116,13 +125,19 @@ pub fn orchestrate(
     engine.add_turn_listener(Arc::new(
         crate::inbox_hints::InboxHintTurnCompletedListener::new(Arc::clone(&inbox_hints)),
     ));
+    engine.add_turn_listener(Arc::new(
+        crate::mission_hints::MissionHintTurnCompletedListener::new(Arc::clone(&mission_hints)),
+    ));
     engine.start(std::time::Duration::from_secs(2));
     let surface: Arc<dyn ProductSurface> = Arc::new(
         OrchestratedProductSurface::new(inner, Arc::clone(engine), cli_bridge)
             .with_workspace_folders(workspace)
             .with_triage_sessions(triage_sessions)
-            .with_inbox_hints(Arc::clone(&inbox_hints)),
+            .with_inbox_hints(Arc::clone(&inbox_hints))
+            .with_mission_hints(Arc::clone(&mission_hints))
+            .with_mission_gate_sources(mission_gates),
     );
     inbox::title_on_completion(engine, &surface, Some(inbox_hints));
+    outcomes::outcomes_on_completion(engine, &surface, Some(mission_hints));
     surface
 }

@@ -99,6 +99,16 @@ impl Backend {
         let _guard = self.runtime.enter();
         self.client.subscribe_inbox()
     }
+
+    pub fn subscribe_mission(
+        &self,
+    ) -> (
+        crate::mission_stream::MissionEventStream,
+        mpsc::Receiver<crate::mission_stream::MissionStreamMessage>,
+    ) {
+        let _guard = self.runtime.enter();
+        self.client.subscribe_mission()
+    }
 }
 
 #[cfg(test)]

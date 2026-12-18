@@ -8,7 +8,22 @@
 //! profile archives it: it leaves the list, its threads keep resolving it.
 
 use ironclaw_host_api::ids::{CapabilityId, TenantId, ThreadId, UserId};
-use ironclaw_product_contracts::profiles::{ApprovalMode, DEFAULT_PROFILE_ID, ProfileSettings};
+use ironclaw_product_contracts::profiles::{
+    ApprovalMode, DEFAULT_PROFILE_ID, NOVA_PROFILE_ID, ProfileSettings,
+};
+
+/// System instructions for the built-in Nova overseeing profile.
+pub const NOVA_SYSTEM_PROMPT: &str = include_str!("../prompts/nova.md");
+
+/// Capability allowlist for Nova: strictly read-only mission inspection,
+/// navigation presentation, and guarded project start. Never approvals, shell,
+/// files, or connectors.
+pub const NOVA_ALLOWED_CAPABILITIES: [&str; 4] = [
+    "builtin.mission_read",
+    "builtin.mission_read_answer",
+    "builtin.mission_start",
+    "builtin.mission_present",
+];
 
 use crate::error::OrchestratorError;
 use crate::model::{Millis, ProfileId, ThreadScope, now_ms};
@@ -228,10 +243,12 @@ impl Store {
     /// default profile on first read.
     pub async fn profiles(&self, owner: &ProfileOwner) -> Result<Vec<ProfileRecord>> {
         self.ensure_default_profile(owner).await?;
+        let mut params = owner_params(owner);
+        params.push(s(NOVA_PROFILE_ID));
         let mut list = self
             .rows(
-                &format!("{PROFILE_SELECT} AND p.archived_at IS NULL"),
-                owner_params(owner),
+                &format!("{PROFILE_SELECT} AND p.archived_at IS NULL AND p.profile_id != ?3"),
+                params,
                 profile_row,
             )
             .await?;
@@ -283,6 +300,41 @@ impl Store {
         )
         .await?;
         Ok(())
+    }
+
+    /// Ensure the hidden built-in `nova` profile exists for `owner` with its
+    /// locked-down capability allowlist and AskFirst approval mode.
+    pub async fn ensure_nova_profile(&self, owner: &ProfileOwner) -> Result<ProfileRecord> {
+        let settings = ProfileSettings {
+            display_name: "Nova".to_string(),
+            soul: NOVA_SYSTEM_PROMPT.to_string(),
+            allowed_capabilities: Some(
+                NOVA_ALLOWED_CAPABILITIES
+                    .iter()
+                    .map(|c| (*c).to_string())
+                    .collect(),
+            ),
+            enabled_mcp_servers: Some(Vec::new()),
+            approval_mode: Some(ApprovalMode::AskFirst),
+            ..ProfileSettings::default()
+        };
+        let now = now_ms();
+        let mut params = owner_params(owner);
+        params.extend([
+            s(NOVA_PROFILE_ID),
+            s(serde_json::to_string(&settings)?),
+            now.into(),
+            now.into(),
+        ]);
+        self.exec(
+            "INSERT OR IGNORE INTO orch_profiles \
+             (tenant_id, user_id, profile_id, settings, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params,
+        )
+        .await?;
+        let id = ProfileId::new(NOVA_PROFILE_ID)?;
+        self.require_profile(owner, &id).await
     }
 
     /// Create a profile. An archived profile with the same id comes back
@@ -372,12 +424,12 @@ impl Store {
         self.require_profile(owner, id).await
     }
 
-    /// Archive a profile. The default profile stays.
+    /// Archive a profile. The default and built-in Nova profiles stay.
     pub async fn archive_profile(&self, owner: &ProfileOwner, id: &ProfileId) -> Result<()> {
-        if id.as_str() == DEFAULT_PROFILE_ID {
+        if id.as_str() == DEFAULT_PROFILE_ID || id.as_str() == NOVA_PROFILE_ID {
             return Err(OrchestratorError::request(
                 "profile_protected",
-                "The default profile cannot be deleted.",
+                "This built-in profile cannot be deleted.",
             ));
         }
         let mut params = owner_params(owner);
@@ -432,6 +484,11 @@ impl Store {
             && origin.access
                 < ironclaw_product_contracts::environment_access::PeerLinkAccess::Operate
         {
+            return Ok(false);
+        }
+        // Nova-originated projects NEVER run with approvals off, whatever the
+        // target profile's mode (ARCHITECTURE.md §9.3 prompt-injection defense).
+        if self.is_nova_origin(thread).await? {
             return Ok(false);
         }
         let mode = self

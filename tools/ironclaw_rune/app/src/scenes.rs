@@ -18,6 +18,7 @@ const LARGE_TYPE: f32 = 20.;
 pub const SCENES: &[Scene] = &[
     // Frame-time bench scenes (`bench.rs`, `bench/run.py`).
     ("bench-dock", crate::bench::dock),
+    ("bench-mission", crate::bench::mission),
     ("bench-scroll", crate::bench::scroll),
     ("bench-shelf", crate::bench::shelf),
     ("bench-sidebar", crate::bench::sidebar),
@@ -307,6 +308,23 @@ pub const SCENES: &[Scene] = &[
     ("memory", memory),
     ("memory-draft", memory_draft),
     ("memory-supermemory", memory_supermemory),
+    // Mission control: the map at its distances, empty and crowded.
+    ("mission-empty", crate::mission::fixtures::first_run),
+    ("mission-ledger", crate::mission::fixtures::ledger),
+    ("mission-light", |s| {
+        crate::mission::fixtures::overview(s);
+        light_theme(s);
+    }),
+    ("mission-many", crate::mission::fixtures::crowded),
+    ("mission-nova", crate::mission::fixtures::nova),
+    ("mission-overview", crate::mission::fixtures::overview),
+    ("mission-profile", crate::mission::fixtures::focused),
+    // The sheet over the map; rendered at 780 pt wide it covers the map.
+    (
+        "mission-sheet-decision",
+        crate::mission::fixtures::sheet_decision,
+    ),
+    ("mission-sheet-result", crate::mission::fixtures::sheet_result),
     ("model-picker", |s| {
         crate::chat::model_picker::scene(s, false)
     }),

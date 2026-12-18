@@ -1,0 +1,209 @@
+//! The index: the map's accessible mirror. A canvas of dots says nothing to
+//! a screen reader, so the left column is a real tree (profiles, the
+//! focused profile's projects, their tasks) with states and counts in its
+//! labels, walked with Tab and the arrows. It renders from the same store
+//! and layout as the map, so the two cannot disagree. Hidden below 860 pt.
+
+use rune::{Color, El, TextStyle, Tx, col, el, row, text};
+use zlo_client::mission::MapTaskState;
+
+use super::model::NodeId;
+use crate::state::State;
+
+/// One row of the tree.
+struct Entry {
+    id: NodeId,
+    depth: u8,
+    name: String,
+    /// The few words at the row's end, and their colour.
+    meta: Option<(String, Color)>,
+    /// What a screen reader says.
+    spoken: String,
+    /// The number key that flies to it (profiles 1 to 9).
+    number: Option<usize>,
+}
+
+/// The tree's rows, top to bottom: every profile, and under the focused one
+/// its projects and their tasks.
+fn entries(s: &State) -> Vec<Entry> {
+    let p = &s.palette;
+    let m = &s.mission;
+    let mut out = Vec::new();
+    for (n, pp) in m.placed.profiles.iter().enumerate() {
+        let Some(profile) = m.store.map.profiles.get(pp.index) else {
+            continue;
+        };
+        let parts = super::far::status(pp, profile, p);
+        let spoken = parts
+            .iter()
+            .map(|(line, _)| line.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let meta = if pp.needs > 0 {
+            Some((pp.needs.to_string(), p.warning))
+        } else if pp.working > 0 {
+            Some((format!("{} working", pp.working), p.text_muted))
+        } else if pp.fresh > 0 {
+            Some((format!("{} new", pp.fresh), p.text_muted))
+        } else {
+            None
+        };
+        out.push(Entry {
+            id: NodeId::Profile(pp.profile_id.clone()),
+            depth: 0,
+            name: profile.display_name.clone(),
+            meta,
+            spoken: format!("Profile {}, {spoken}", profile.display_name),
+            number: (n < 9).then_some(n + 1),
+        });
+        if m.focus.as_deref() != Some(pp.profile_id.as_str()) {
+            continue;
+        }
+        for pj in &pp.projects {
+            let Some(project) = profile.projects.get(pj.index) else {
+                continue;
+            };
+            let state = super::near::project_state_label(project.state);
+            out.push(Entry {
+                id: NodeId::Project(pj.project_id.clone()),
+                depth: 1,
+                name: project.title.clone(),
+                meta: pj.needs_you.then(|| ("needs you".to_string(), p.warning)),
+                spoken: format!(
+                    "Project {}, {state}, {} tasks",
+                    project.title,
+                    project.tasks.len()
+                ),
+                number: None,
+            });
+            for pt in &pj.tasks {
+                let Some(task) = project.tasks.get(pt.index) else {
+                    continue;
+                };
+                let state = super::near::task_state_label(task.state);
+                let meta = match task.state {
+                    MapTaskState::NeedsYou => Some(("needs you".to_string(), p.warning)),
+                    MapTaskState::NewResult => Some(("new".to_string(), p.text)),
+                    MapTaskState::Working => Some(("working".to_string(), p.text_faint)),
+                    _ => None,
+                };
+                out.push(Entry {
+                    id: NodeId::Task(pt.thread_id.clone()),
+                    depth: 2,
+                    name: task.title.clone(),
+                    meta,
+                    spoken: format!("Task {}, {state}", task.title),
+                    number: None,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Move the cursor one row down (`forward`) or up, wrapping.
+pub fn walk(s: &mut State, forward: bool) -> bool {
+    let rows = entries(s);
+    if rows.is_empty() {
+        return false;
+    }
+    let at = s
+        .mission
+        .cursor
+        .as_ref()
+        .and_then(|c| rows.iter().position(|e| &e.id == c));
+    let next = match (at, forward) {
+        (None, true) => 0,
+        (None, false) => rows.len() - 1,
+        (Some(i), true) => (i + 1) % rows.len(),
+        (Some(i), false) => (i + rows.len() - 1) % rows.len(),
+    };
+    s.mission.cursor = Some(rows[next].id.clone());
+    true
+}
+
+/// `Enter`: go to what the cursor is on.
+pub fn activate(s: &mut State, tx: &mut Tx) -> bool {
+    let Some(id) = s.mission.cursor.clone() else {
+        return false;
+    };
+    press(s, &id, tx);
+    true
+}
+
+fn press(s: &mut State, id: &NodeId, tx: &mut Tx) {
+    s.mission.cursor = Some(id.clone());
+    match id {
+        NodeId::Profile(profile_id) => {
+            if s.mission.focus.as_deref() == Some(profile_id.as_str())
+                && s.mission.selected.is_none()
+            {
+                super::overview(s);
+            } else {
+                super::focus_profile(s, profile_id, tx);
+            }
+        }
+        other => super::open_node(s, other, tx),
+    }
+}
+
+pub fn view(s: &State, width: f32) -> El {
+    let p = &s.palette;
+    let m = &s.mission;
+    let rows = entries(s).into_iter().map(|e| {
+        let on = m.cursor.as_ref() == Some(&e.id)
+            || m.selected.as_ref() == Some(&e.id)
+            || matches!(&e.id, NodeId::Profile(id) if m.focus.as_deref() == Some(id.as_str()));
+        let ink = if on { p.text } else { p.text_muted };
+        let key = format!("mc-ix-{}", e.id.key());
+        let id = e.id.clone();
+        let lead = match (e.number, e.depth) {
+            (Some(n), _) => text(n.to_string())
+                .font(TextStyle::new(11., 400.))
+                .color(p.text_faint)
+                .w(12.),
+            (None, 0) => el().w(12.),
+            (None, _) => el().size(5., 5.).radius(2.5).fill(p.text_faint.alpha(0.6)),
+        };
+        let mut line = row()
+            .key(key)
+            .w_full()
+            .h(if e.depth == 0 { 30. } else { 26. })
+            .pl(8. + 14. * f32::from(e.depth))
+            .pr(8.)
+            .gap(9.)
+            .center_y()
+            .radius(7.)
+            .hover_fill(p.hover)
+            .role("button")
+            .label(e.spoken)
+            .on_press(move |s: &mut State, tx: &mut Tx| press(s, &id, tx))
+            .child(lead)
+            .child(
+                el().grow(1.).min_w(0.).child(
+                    text(e.name)
+                        .font(TextStyle::new(
+                            if e.depth == 0 { 13. } else { 12.5 },
+                            if e.depth == 0 { 500. } else { 400. },
+                        ))
+                        .color(ink)
+                        .truncate(),
+                ),
+            );
+        if on {
+            line = line.fill(p.hover);
+        }
+        if let Some((meta, meta_ink)) = e.meta {
+            line = line.child(text(meta).font(TextStyle::new(11.5, 500.)).color(meta_ink));
+        }
+        line
+    });
+    col()
+        .key("mc-index")
+        .pin(Some(10.), Some(10.), None, Some(10.))
+        .w(width - 10.)
+        .gap(1.)
+        .role("group")
+        .label("Profiles, projects and tasks")
+        .children(rows)
+}

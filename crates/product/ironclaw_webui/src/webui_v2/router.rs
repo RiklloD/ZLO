@@ -100,7 +100,12 @@ use crate::webui_v2::descriptors::{
 };
 use crate::webui_v2::descriptors::{
     WEBUI_V2_PATTERN_HISTORY_SEARCH, WEBUI_V2_PATTERN_INBOX, WEBUI_V2_PATTERN_INBOX_EVENTS,
-    WEBUI_V2_PATTERN_INBOX_THREAD, WEBUI_V2_PATTERN_TASK_MODELS, WEBUI_V2_PATTERN_THREAD_GOAL,
+    WEBUI_V2_PATTERN_INBOX_THREAD, WEBUI_V2_PATTERN_MISSION_ATTENTION,
+    WEBUI_V2_PATTERN_MISSION_ATTENTION_MARK, WEBUI_V2_PATTERN_MISSION_EVENTS,
+    WEBUI_V2_PATTERN_MISSION_LEDGER, WEBUI_V2_PATTERN_MISSION_MAP,
+    WEBUI_V2_PATTERN_MISSION_NOVA_THREAD, WEBUI_V2_PATTERN_MISSION_PRESENT,
+    WEBUI_V2_PATTERN_MISSION_PROJECT_READ, WEBUI_V2_PATTERN_MISSION_PROJECT_SETTLE,
+    WEBUI_V2_PATTERN_MISSION_START, WEBUI_V2_PATTERN_TASK_MODELS, WEBUI_V2_PATTERN_THREAD_GOAL,
 };
 use crate::webui_v2::descriptors::{
     WEBUI_V2_PATTERN_HOOKS, WEBUI_V2_PATTERN_MEMORY_ARCHIVE, WEBUI_V2_PATTERN_MEMORY_DOCUMENT,
@@ -539,6 +544,43 @@ pub fn webui_v2_router_with_options(state: WebUiV2State, options: WebUiV2RouteOp
         )
         .route(WEBUI_V2_PATTERN_INBOX, get(handlers::inbox_list))
         .route(WEBUI_V2_PATTERN_INBOX_EVENTS, get(handlers::inbox_events))
+        .route(WEBUI_V2_PATTERN_MISSION_MAP, get(handlers::mission_map))
+        .route(
+            WEBUI_V2_PATTERN_MISSION_ATTENTION,
+            get(handlers::mission_attention),
+        )
+        .route(
+            WEBUI_V2_PATTERN_MISSION_LEDGER,
+            get(handlers::mission_ledger),
+        )
+        .route(
+            WEBUI_V2_PATTERN_MISSION_EVENTS,
+            get(handlers::mission_events),
+        )
+        .route(
+            WEBUI_V2_PATTERN_MISSION_ATTENTION_MARK,
+            post(handlers::mission_attention_mark),
+        )
+        .route(
+            WEBUI_V2_PATTERN_MISSION_PROJECT_READ,
+            post(handlers::mission_project_read),
+        )
+        .route(
+            WEBUI_V2_PATTERN_MISSION_PROJECT_SETTLE,
+            post(handlers::mission_project_settle),
+        )
+        .route(
+            WEBUI_V2_PATTERN_MISSION_START,
+            post(handlers::mission_start),
+        )
+        .route(
+            WEBUI_V2_PATTERN_MISSION_NOVA_THREAD,
+            post(handlers::mission_nova_thread),
+        )
+        .route(
+            WEBUI_V2_PATTERN_MISSION_PRESENT,
+            post(handlers::mission_present),
+        )
         .route(
             WEBUI_V2_PATTERN_HISTORY_SEARCH,
             get(handlers::history_search),

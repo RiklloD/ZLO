@@ -31,6 +31,7 @@ mod jobs;
 mod login_item;
 mod login_path;
 mod logs;
+mod mission;
 mod native_view;
 mod onboarding;
 mod pages;
@@ -114,6 +115,8 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     changed |= design::tune::poll(s);
     // A formula finished typesetting: rows that drew its source build again.
     changed |= s.math.changed();
+    // Mission control's one-shot deadlines (springs, settle, escalation).
+    changed |= mission::poll(s, tx);
     // Bench scenes' feeds (`bench.rs`); nothing outside them.
     changed |= bench::poll(s, clock, tx);
     changed
@@ -275,6 +278,11 @@ fn main() {
         workspace::profile_icons::start(&mut s);
         chat::thumbs::start(&s);
         workspace::start(&mut s);
+        // Mission control is the home screen unless the person turned that
+        // off; a headless scene sets its own page.
+        if s.prefs.mission_home && !rune::is_headless() {
+            mission::open(&mut s);
+        }
         if !rune::is_headless() && !s.fixture {
             relaunch::watch(s.rt.handle.clone());
         }
