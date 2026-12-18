@@ -84,12 +84,12 @@ type End<'a> = dyn SyncEnd<Error = SyncError> + 'a;
 
 /// This backend, through its own `ProductSurface`. Also what the peer
 /// routes forward to on the receiving side.
-pub(crate) struct LocalEnd {
+pub(crate) struct HereEnd {
     surface: Arc<dyn ProductSurface>,
     caller: ProductSurfaceCaller,
 }
 
-impl LocalEnd {
+impl HereEnd {
     pub(crate) fn new(surface: Arc<dyn ProductSurface>, caller: ProductSurfaceCaller) -> Self {
         Self { surface, caller }
     }
@@ -145,7 +145,7 @@ fn local_failed(error: ProductSurfaceError) -> SyncError {
 }
 
 #[async_trait]
-impl SyncEnd for LocalEnd {
+impl SyncEnd for HereEnd {
     type Error = SyncError;
 
     async fn manifest(&self, fresh: bool) -> Result<Value, SyncError> {
@@ -360,7 +360,7 @@ async fn check_peer<'a>(
     (id, end, manifest)
 }
 
-async fn local_hashes(local: &LocalEnd) -> Option<Hashes> {
+async fn local_hashes(local: &HereEnd) -> Option<Hashes> {
     match manifest_of(local, Side::Source, false)
         .await
         .map_err(SyncError::of)
@@ -378,7 +378,7 @@ pub(crate) async fn tick(links: &HttpPeerLinkService, state: &mut PeerSyncState)
     let Some((surface, owner)) = links.local() else {
         return;
     };
-    let local = LocalEnd::new(Arc::clone(surface), owner.clone());
+    let local = HereEnd::new(Arc::clone(surface), owner.clone());
     let all = match links.links().await {
         Ok(all) => all,
         Err(error) => {

@@ -322,6 +322,7 @@ async fn carry_parts(
                     ThreadMoveExportRequest {
                         thread_id: thread.to_string(),
                         part,
+                        to_environment_id: None,
                     },
                     ActivityId::new(),
                 )
@@ -422,6 +423,7 @@ async fn a_thread_continues_on_another_computer_with_its_conversation() -> Harne
                 ThreadMoveExportRequest {
                     thread_id: arrived.thread_id.clone(),
                     part: 0,
+                    to_environment_id: None,
                 },
                 ActivityId::new(),
             )
@@ -646,6 +648,7 @@ async fn a_send_cut_short_and_sent_again_ends_as_a_clean_send() -> HarnessResult
             ThreadMoveExportRequest {
                 thread_id: source.clone(),
                 part: THREAD_MOVE_ABORT_PART,
+                to_environment_id: None,
             },
             ActivityId::new(),
         )
@@ -726,6 +729,7 @@ impl Computer {
                 ThreadMoveExportRequest {
                     thread_id: thread.to_string(),
                     part: 0,
+                    to_environment_id: None,
                 },
                 ActivityId::new(),
             )
