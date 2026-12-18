@@ -533,8 +533,8 @@ impl<E: Send> Pass<'_, E> {
 }
 
 /// One end's manifest, read and parsed. A failure names `side`.
-pub async fn manifest_of<E: Send>(
-    end: &dyn SyncEnd<Error = E>,
+pub async fn manifest_of<'a, E: Send>(
+    end: &'a (dyn SyncEnd<Error = E> + 'a),
     side: Side,
     fresh: bool,
 ) -> Result<SyncManifest, PassError<E>> {
@@ -549,11 +549,11 @@ pub async fn manifest_of<E: Send>(
 /// One pass between `here` (the carrier's own backend) and `other`, both
 /// ways. Returns what it did (`None`: nothing had to move) and the memo to
 /// pass next time.
-pub async fn sync_pair<E: Send>(
-    here: &dyn SyncEnd<Error = E>,
-    other: &dyn SyncEnd<Error = E>,
+pub async fn sync_pair<'a, E: Send>(
+    here: &'a (dyn SyncEnd<Error = E> + 'a),
+    other: &'a (dyn SyncEnd<Error = E> + 'a),
     memo: SyncMemo,
-    options: PassOptions<'_>,
+    options: PassOptions<'a>,
 ) -> Result<(Option<SyncReport>, SyncMemo), PassError<E>> {
     live(options.stop)?;
     let (ours, theirs) = future::join(
@@ -565,11 +565,14 @@ pub async fn sync_pair<E: Send>(
 }
 
 /// [`sync_pair`] from manifests already read: `ours` is `here`'s.
-pub async fn carry<E: Send>(
-    (here, other): (&dyn SyncEnd<Error = E>, &dyn SyncEnd<Error = E>),
+pub async fn carry<'a, E: Send>(
+    (here, other): (
+        &'a (dyn SyncEnd<Error = E> + 'a),
+        &'a (dyn SyncEnd<Error = E> + 'a),
+    ),
     (ours, theirs): (&SyncManifest, &SyncManifest),
     mut memo: SyncMemo,
-    options: PassOptions<'_>,
+    options: PassOptions<'a>,
 ) -> Result<(Option<SyncReport>, SyncMemo), PassError<E>> {
     // The same installation on both ends (a tunnel back to this computer):
     // there is nothing to carry.

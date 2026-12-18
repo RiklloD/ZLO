@@ -267,14 +267,14 @@ impl PeerSyncState {
     }
 
     /// One pass to every peer that is due. Returns whether any wrote.
-    async fn run_due(
+    async fn run_due<'a>(
         &mut self,
-        local: &End<'_>,
-        peers: &[(String, &End<'_>)],
+        local: &'a End<'a>,
+        peers: &[(String, &'a End<'a>)],
         local_changed: bool,
         now: Instant,
     ) -> bool {
-        let due: Vec<_> = peers
+        let due: Vec<(String, &'a End<'a>)> = peers
             .iter()
             .filter(|(id, _)| {
                 let peer = self.peers.entry(id.clone()).or_default();
@@ -283,32 +283,35 @@ impl PeerSyncState {
                     .is_none_or(|at| now.saturating_duration_since(at) >= REMOTE_CHECK_EVERY);
                 peer.next_allowed_at.is_none_or(|at| now >= at) && (local_changed || remote_due)
             })
+            .map(|(id, end)| (id.clone(), *end))
             .collect();
         // Reads only, a few at once, taken as they answer: a peer that
         // cannot be reached delays no pass but its own.
-        let mut answers = futures::stream::iter(due)
-            .map(
-                |(id, end)| async move { (id, *end, manifest_of(*end, Side::Target, false).await) },
-            )
-            .buffer_unordered(PEER_CHECKS);
+        let checks: Vec<_> = due
+            .into_iter()
+            .map(|(id, end)| Box::pin(check_peer(id, end)))
+            .collect();
+        let mut answers = futures::stream::iter(checks).buffer_unordered(PEER_CHECKS);
         let mut wrote = false;
         // One pass at a time: each may write this backend.
         while let Some((id, end, theirs)) = answers.next().await {
             let peer = self.peers.entry(id.clone()).or_default();
-            let pass = async {
-                let theirs = theirs?;
-                // Read again for each pass: the one before may have written.
-                let ours = manifest_of(local, Side::Source, false).await?;
-                let ends = (local, end);
-                carry(
-                    ends,
-                    (&ours, &theirs),
-                    peer.memo.clone(),
-                    PassOptions::default(),
-                )
-                .await
+            let pass_result = match theirs {
+                Ok(theirs) => match manifest_of(local, Side::Source, false).await {
+                    Ok(ours) => {
+                        carry(
+                            (local, end),
+                            (&ours, &theirs),
+                            peer.memo.clone(),
+                            PassOptions::default(),
+                        )
+                        .await
+                    }
+                    Err(e) => Err(e),
+                },
+                Err(e) => Err(e),
             };
-            match pass.await.map_err(SyncError::of) {
+            match pass_result.map_err(SyncError::of) {
                 Ok((report, memo)) => {
                     peer.memo = memo;
                     peer.failures = 0;
@@ -345,6 +348,18 @@ impl PeerSyncState {
     }
 }
 
+async fn check_peer<'a>(
+    id: String,
+    end: &'a End<'a>,
+) -> (
+    String,
+    &'a End<'a>,
+    Result<ironclaw_product_contracts::config_sync_engine::SyncManifest, PassError<SyncError>>,
+) {
+    let manifest = manifest_of(end, Side::Target, false).await;
+    (id, end, manifest)
+}
+
 async fn local_hashes(local: &LocalEnd) -> Option<Hashes> {
     match manifest_of(local, Side::Source, false)
         .await
@@ -363,6 +378,7 @@ pub(crate) async fn tick(links: &HttpPeerLinkService, state: &mut PeerSyncState)
     let Some((surface, owner)) = links.local() else {
         return;
     };
+    let local = LocalEnd::new(Arc::clone(surface), owner.clone());
     let all = match links.links().await {
         Ok(all) => all,
         Err(error) => {
@@ -380,7 +396,6 @@ pub(crate) async fn tick(links: &HttpPeerLinkService, state: &mut PeerSyncState)
     if eligible.is_empty() {
         return;
     }
-    let local = LocalEnd::new(Arc::clone(surface), owner.clone());
     let Some(hashes) = local_hashes(&local).await else {
         return;
     };
