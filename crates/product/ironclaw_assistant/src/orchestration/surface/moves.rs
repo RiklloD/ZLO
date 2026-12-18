@@ -7,9 +7,10 @@
 //!   loop kept, which the rows then name by reference. The rows are the
 //!   timeline this backend serves, so a thread that arrived from elsewhere
 //!   travels on with its own carried rows. Part 0 freezes the plan (rows,
-//!   files, their parts) in a [`MoveSession`] and holds the thread
-//!   (`Engine::hold_move`); later parts are served from it, files by
-//!   offset, each with its SHA-256. [`THREAD_MOVE_ABORT_PART`] drops it.
+//!   files, their parts) in a [`MoveSession`] and holds the thread in the
+//!   durable move journal (`thread_moves`: the fence outlives a restart);
+//!   later parts are served from it, files by offset, each with its
+//!   SHA-256. [`THREAD_MOVE_ABORT_PART`] drops it.
 //!   A repository folder's git state rides in the header and its binary
 //!   patch as one more carried file.
 //! - **import** (target): every part lands on the one thread the engine
@@ -18,7 +19,8 @@
 //!   rows' parsed text once the landed file matches its SHA-256; the notes
 //!   ("Continued here from …", where its git work is) go after the rows
 //!   when the last part lands.
-//! - **done** (source): the thread is marked moved and settled; its rows stay.
+//! - **done** (source): the thread is marked moved (journal first, so a
+//!   crash mid-way still closes it) and settled; its rows stay.
 
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -874,7 +876,8 @@ impl OrchestratedProductSurface {
         let key = thread.thread_id.as_str().to_string();
         if req.part == THREAD_MOVE_ABORT_PART {
             sessions().remove(&key);
-            self.engine.hold_move(&thread.thread_id, false);
+            let store = self.engine.store();
+            store.abort_move(&thread.thread_id, true, now_ms()).await?;
             return Ok(ThreadMoveExportPage {
                 header: None,
                 first_row: 0,
@@ -884,11 +887,12 @@ impl OrchestratedProductSurface {
             });
         }
         let header = if req.part == 0 {
-            self.engine.hold_move(&thread.thread_id, true);
+            let store = self.engine.store();
+            store.begin_move(&thread.thread_id, now_ms()).await?;
             let mut header = match self.engine.move_header(&thread).await {
                 Ok(h) => h,
                 Err(error) => {
-                    self.engine.hold_move(&thread.thread_id, false);
+                    self.release_move(&thread.thread_id).await;
                     return Err(error);
                 }
             };
@@ -896,12 +900,12 @@ impl OrchestratedProductSurface {
                 Ok(session) => {
                     for old in insert_session(&key, session, MOVE_HOLD_TTL, SESSIONS_MAX) {
                         if let Ok(tid) = ThreadId::new(old) {
-                            self.engine.hold_move(&tid, false);
+                            self.release_move(&tid).await;
                         }
                     }
                 }
                 Err(error) => {
-                    self.engine.hold_move(&thread.thread_id, false);
+                    self.release_move(&thread.thread_id).await;
                     return Err(error);
                 }
             }
@@ -911,6 +915,17 @@ impl OrchestratedProductSurface {
         };
         self.export_part(caller, &thread, &key, req.part, header)
             .await
+    }
+
+    /// A send's plan is gone (not the abort part): its hold goes unless its
+    /// last part left. A failed write only leaves the lease to run out.
+    async fn release_move(&self, thread: &ThreadId) {
+        let released = self
+            .engine
+            .store()
+            .abort_move(thread, false, now_ms())
+            .await;
+        super::soft("move release", released);
     }
 
     /// What part 0 freezes: every row, the files they name (and the
@@ -989,19 +1004,23 @@ impl OrchestratedProductSurface {
             )
         };
         if evict_if_stale(key, thread.updated_at, MOVE_HOLD_TTL) {
-            self.engine.hold_move(&thread.thread_id, false);
+            self.release_move(&thread.thread_id).await;
             return Err(expired());
         }
         let index = part as usize;
-        let (rows, file, chunk, hash, cached, total) = {
+        let total = sessions().get(key).map(|s| s.ranges.len() + s.chunks.len());
+        let total = total.ok_or_else(expired)?;
+        let next_part = (index + 1 < total).then(|| part + 1);
+        // In the journal before the part leaves: once the last one is out,
+        // the target may hold the whole thread and no lease ends the hold.
+        let store = self.engine.store();
+        store
+            .renew_move(&thread.thread_id, index + 1 == total, now_ms())
+            .await?;
+        let (rows, file, chunk, hash, cached) = {
             let mut map = sessions();
             let session = map.get_mut(key).ok_or_else(expired)?;
-            if part > 0 {
-                self.engine.hold_move(&thread.thread_id, true);
-            }
             session.touched = Instant::now();
-            let total = session.ranges.len() + session.chunks.len();
-            let next_part = (index + 1 < total).then(|| part + 1);
             if let Some(range) = session.ranges.get(index) {
                 return Ok(ThreadMoveExportPage {
                     header,
@@ -1028,10 +1047,8 @@ impl OrchestratedProductSurface {
                 chunk.clone(),
                 session.hashes[chunk.file_index].clone(),
                 cached,
-                total,
             )
         };
-        let next_part = (index + 1 < total).then(|| part + 1);
         // Whole bytes for an upload (read once, kept for its later chunks)
         // or the patch; a file on disk is read at its offset.
         let whole = match (&file.origin, cached) {
@@ -1225,8 +1242,8 @@ impl OrchestratedProductSurface {
         if let Some(file) = req.file {
             let (staged, landed) =
                 land_file_chunk(home.user_home(), &home.attachments(), &thread, &file).await?;
-            let kept = file.more
-                || landed_or_left(store, &thread, &staged, &landed, &file, label).await?;
+            let kept =
+                file.more || landed_or_left(store, &thread, &staged, &landed, &file, label).await?;
             if kept && !file.more && !file.path.starts_with(WORKSPACE_PATCH_REF) {
                 let landed_str = landed.display().to_string();
                 store
@@ -1293,7 +1310,7 @@ impl OrchestratedProductSurface {
             return Err(invalid("Name the computer the thread went to."));
         }
         if evict_if_stale(thread.thread_id.as_str(), thread.updated_at, MOVE_HOLD_TTL) {
-            self.engine.hold_move(&thread.thread_id, false);
+            self.release_move(&thread.thread_id).await;
             return Err(OrchestratorError::request(
                 "move_expired",
                 "This thread changed on this computer while it was being sent. Send it again.",
@@ -1306,9 +1323,10 @@ impl OrchestratedProductSurface {
             moved_at: now_ms(),
         };
         let store = self.engine.store();
+        // Journal first (`target_committed`), then the close: a crash
+        // between them leaves the thread fenced, and the next read closes it.
         store.mark_moved(&thread.thread_id, &moved).await?;
         sessions().remove(thread.thread_id.as_str());
-        self.engine.hold_move(&thread.thread_id, false);
         // Its background work here (a CLI thread's idle compaction) ends.
         if let Some(external) = self.external(&thread.thread_id, scope).await {
             super::soft("move cleanup", self.engine.forget_external(&external).await);

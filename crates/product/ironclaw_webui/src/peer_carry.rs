@@ -7,6 +7,14 @@
 //! and once the target holds the whole thread the source is marked moved.
 //! A send that stops after part 0 was served tells the source
 //! ([`THREAD_MOVE_ABORT_PART`]) so the thread takes turns here again at once.
+//!
+//! The source keeps each send in its durable move journal
+//! (`ironclaw_orchestrator::thread_moves`), so this carrier dying mid-way
+//! never frees a thread the target may hold: once the last part was
+//! exported the thread stays closed to new turns until `done` lands (here,
+//! or on a later move, which the target answers "already here") or the
+//! abort part says the send stopped. So no abort is sent once the target
+//! answered that it holds the thread, whatever `done` does.
 
 use std::sync::Arc;
 
@@ -185,7 +193,8 @@ pub(crate) async fn carry_thread(
         })),
         // The target holds the thread; only the mark here is missing. Say
         // so rather than claim a finished move (sending again finishes it:
-        // the target answers `already_here`).
+        // the target answers `already_here`). No abort: the journal keeps
+        // the thread fenced here, as the target's copy is the live one.
         Err(error) => Ok(json!({
             "status": "moved_unconfirmed",
             "remote_thread_id": arrived.thread_id,
@@ -193,7 +202,7 @@ pub(crate) async fn carry_thread(
             "to_environment_label": target.label,
             "warning": format!(
                 "The thread landed on {}, but marking it moved here failed ({error}). \
-                 Move it again to finish.",
+                 It takes no new messages here meanwhile; move it again to finish.",
                 target.label
             ),
         })),
@@ -290,7 +299,8 @@ async fn send_parts(
     first.ok_or_else(|| (PeerLinkError::Refused("Nothing was carried.".into()), true))
 }
 
-/// Let the source take turns again (best effort: the hold also lapses).
+/// Let the source take turns again (best effort: a send whose last part
+/// never left also lapses; one whose last part left waits for a new move).
 async fn abort(surface: &Arc<dyn ProductSurface>, owner: &ProductSurfaceCaller, thread_id: &str) {
     let request = ThreadMoveExportRequest {
         thread_id: thread_id.to_string(),

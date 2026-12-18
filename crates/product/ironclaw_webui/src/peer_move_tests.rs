@@ -76,6 +76,8 @@ fn peer_grant(access: Option<PeerLinkAccess>, scopes: Vec<DeviceScope>) -> Devic
 struct Surface {
     pages: Vec<Value>,
     fail_import: Option<usize>,
+    /// `done` fails (not retryable).
+    fail_done: bool,
     calls: Mutex<Vec<(String, Value)>>,
 }
 
@@ -125,6 +127,9 @@ impl ProductSurface for Surface {
                     return Err(ProductSurfaceError::unavailable(false));
                 }
                 json!({"thread_id": "remote-1", "already_here": false, "notes": ["landed"]})
+            }
+            THREAD_MOVE_DONE_COMMAND_ID if self.fail_done => {
+                return Err(ProductSurfaceError::not_found());
             }
             THREAD_MOVE_DONE_COMMAND_ID => json!({"ok": true}),
             other => panic!("unexpected command {other}"),
@@ -523,6 +528,32 @@ async fn a_send_that_stops_releases_the_source() {
         .collect();
     assert_eq!(parts, vec![0, u64::from(THREAD_MOVE_ABORT_PART)]);
     assert!(source.calls(THREAD_MOVE_DONE_COMMAND_ID).is_empty());
+}
+
+/// The target holds the thread but `done` fails here: the answer says so
+/// (never "moved"), and the source is NOT told the send stopped: its
+/// journal keeps the thread fenced, as the target's copy is the live one.
+#[tokio::test]
+async fn a_landed_thread_whose_done_fails_is_never_released_on_the_source() {
+    let source = Arc::new(Surface {
+        pages: two_parts(),
+        fail_done: true,
+        ..Surface::default()
+    });
+    let target = Surface::exporting(Vec::new());
+    let links = linked_source(Arc::clone(&source), Some(target)).await;
+    let answer = links.carry_thread("t1", "fedora").await.unwrap();
+    assert_eq!(answer["status"], "moved_unconfirmed", "{answer}");
+    assert_eq!(answer["remote_thread_id"], "remote-1");
+    let warning = answer["warning"].as_str().unwrap_or_default();
+    assert!(warning.contains("move it again"), "{warning}");
+    let parts: Vec<u64> = source
+        .calls(THREAD_MOVE_EXPORT_COMMAND_ID)
+        .iter()
+        .map(|e| e["part"].as_u64().unwrap())
+        .collect();
+    assert_eq!(parts, vec![0, 1], "no abort once the target holds it");
+    assert_eq!(source.calls(THREAD_MOVE_DONE_COMMAND_ID).len(), 1);
 }
 
 // ── link records and tokens on the source ───────────────────────────────
