@@ -1,29 +1,29 @@
-//! Nova: the origin of the map. Not a box at the top of the stage but an
-//! instrument set into it, fixed to the screen at the top centre, from
-//! which every line of attention leaves.
+//! Nova: the origin of the map, fixed to the screen at the top centre,
+//! from which every line of attention leaves. Friendly and abstract, not
+//! an eye: it watches nothing, it holds things up.
 //!
-//! - **The optic** (a WGSL lens, `shaders/optic.wgsl`), 96 points across,
-//!   burns with how things stand: dim when all is quiet, pearl-blue while
-//!   agents work, amber when something waits. Its seven-bladed aperture
-//!   turns toward the node Nova looks at. A press opens the command line;
+//! - **The body** (`shaders/optic.wgsl`, still called the optic in code),
+//!   96 points across: a soft round light with a small companion moon. Its
+//!   colours say how things stand: calm when all is quiet, cool while
+//!   agents work, warm when something needs the person. The moon sits on
+//!   the side of what Nova holds up. A press opens the command line;
 //!   `mod+n` opens Nova's thread.
-//! - **The readouts** sit round the optic like a bezel's figures: what
-//!   runs and what is new on its left, what waits on its right, and under
-//!   that, quietly, one line of what Nova hears.
-//! - **The decision** is typeset under the optic at the largest size on the
-//!   screen, with its buttons, and the sightline leaves the lens itself for
-//!   the node it is about (`El::shape_between`, so it follows the camera
-//!   with no commit).
+//! - **The readouts** sit either side: what runs and what is new on the
+//!   left, what waits on the right, and under that, quietly, one line of
+//!   what Nova hears.
+//! - **The decision** is typeset under Nova at the largest size on the
+//!   screen, with its buttons, and a line runs from Nova to the node it is
+//!   about (`El::shape_between`, so it follows the camera with no commit).
 //! - **The switch.** Stepping to another decision is one movement of about
-//!   380 ms ([`retarget`]): the old line retracts into the lens, the
-//!   aperture closes and turns, a bright edge runs down the new line and a
-//!   reticle opens on its node while the map dims a breath. The camera
-//!   stays still. At rest the line is still too.
-//! - **The command line** is not there until it is wanted: a press on the
-//!   optic, `/`, `@` or any typing opens it under the lens, a ruled line of
-//!   the instrument and not a chat box.
+//!   380 ms ([`retarget`]): the old line draws back, the moon slips in and
+//!   swings round, a light runs down the new line and a soft ring settles
+//!   round its node while the map dims a breath. The camera stays still.
+//!   At rest nothing moves.
+//! - **The command line** is not there until it is wanted: a press on
+//!   Nova, `/`, `@` or any typing opens it underneath, a ruled line and not
+//!   a chat box.
 //!
-//! While a sheet or the ledger is read Nova is small: the optic and the
+//! While a sheet or the ledger is read Nova is small: the body and the
 //! counts, nothing else.
 
 use std::sync::LazyLock;
@@ -46,8 +46,8 @@ use crate::state::State;
 /// The optic's size at the overview, and small beside a sheet.
 pub const OPTIC_D: f32 = 96.;
 const OPTIC_SLIM: f32 = 36.;
-/// The bezel round the optic: its ring of ticks, and where the readouts sit.
-const BEZEL_D: f32 = 132.;
+/// Where the readouts sit either side of Nova.
+const BEZEL_D: f32 = 120.;
 const READOUT_GAP: f32 = 14.;
 /// The keep-clear zone Nova owns at the overview, and how far its optic
 /// sits under the page's top.
@@ -240,9 +240,13 @@ pub fn mouth(s: &State) -> [f32; 2] {
 fn lights(s: &State, mood: Mood) -> (Color, Color) {
     let p = &s.palette;
     match mood {
-        Mood::Idle => (p.text.alpha(0.55), p.text.alpha(0.4)),
+        // Quiet is still alive: the working lights, softened toward the text.
+        Mood::Idle => (
+            optics::ice(p).mix(p.text, 0.45),
+            optics::mint(p).mix(p.text, 0.55),
+        ),
         Mood::Working => (optics::ice(p), optics::mint(p)),
-        Mood::Waiting | Mood::Urgent => (p.warning, optics::ice(p)),
+        Mood::Waiting | Mood::Urgent => (p.warning, p.warning.mix(Color::BLACK, 0.3)),
     }
 }
 
@@ -268,11 +272,10 @@ fn lens(s: &State, key: &str, d: f32) -> El {
         .radius(d / 2.)
         .inert()
         .a11y_hidden()
-        .fill(ground)
         .radial_gradient(
             [0.5, 0.5],
             d / 2.,
-            [(0., iris), (0.3, iris.alpha(0.3)), (1., iris.alpha(0.05))],
+            [(0., iris), (0.45, iris.alpha(0.6)), (0.72, iris.alpha(0.))],
         )
         .shader(
             ElementShader::new(&*OPTIC)
@@ -290,29 +293,16 @@ fn lens(s: &State, key: &str, d: f32) -> El {
 /// Nova's optic, `d` across: the lens that says how things stand. A press
 /// opens the command line.
 fn optic(s: &State, d: f32) -> El {
-    let p = &s.palette;
     let mood = bar::mood(s);
-    let (iris, _) = lights(s, mood);
     let words = match mood {
         Mood::Idle => "Nova: nothing needs you",
         Mood::Working => "Nova: agents are working",
         Mood::Waiting => "Nova: something needs you",
         Mood::Urgent => "Nova: this has waited a while",
     };
-    let e = mood.energy();
     el().key("mc-nova")
         .size(d, d)
         .radius(d / 2.)
-        .fill(optic_ground(s, iris))
-        .shadow(
-            if p.light { 2. } else { 0. },
-            if p.light { 10. } else { 14. } + 6. * e,
-            if p.light {
-                Color::BLACK.alpha(0.12)
-            } else {
-                iris.alpha(0.05 + 0.09 * e)
-            },
-        )
         .press_scale(crate::design::motion::press())
         .role("button")
         .label(format!("{words}. Ask Nova"))
@@ -335,62 +325,6 @@ pub(super) fn optic_mark(s: &State, d: f32) -> El {
         .inert()
         .a11y_hidden()
         .child(lens(s, "mc-nova-mark-lens", d))
-}
-
-/// The bezel round the optic: a fine ring of ticks, longer at the
-/// quarters, that sets the lens into the stage like an instrument's face.
-fn bezel(s: &State, centre: [f32; 2]) -> El {
-    let p = &s.palette;
-    let ink = if p.light {
-        p.text.alpha(0.32)
-    } else {
-        p.text.alpha(0.2)
-    };
-    let d = BEZEL_D;
-    el().key("mc-nova-bezel")
-        .pin(
-            Some(centre[0] - d / 2.),
-            Some(centre[1] - d / 2.),
-            None,
-            None,
-        )
-        .size(d, d)
-        .inert()
-        .a11y_hidden()
-        .shape_with(move |[w, h], _| {
-            let c = [w / 2., h / 2.];
-            let r = w.min(h) / 2. - 1.;
-            let mut shape = Shape::new();
-            for i in 0..72 {
-                let a = i as f32 / 72. * std::f32::consts::TAU;
-                let quarter = i % 18 == 0;
-                let five = i % 6 == 0;
-                let len = if quarter {
-                    7.
-                } else if five {
-                    4.
-                } else {
-                    2.
-                };
-                let (sin, cos) = a.sin_cos();
-                let from = [c[0] + cos * r, c[1] + sin * r];
-                let to = [c[0] + cos * (r - len), c[1] + sin * (r - len)];
-                let alpha = if quarter {
-                    1.
-                } else if five {
-                    0.7
-                } else {
-                    0.4
-                };
-                shape = shape.segment(from, to, 1., LineCap::Butt, ink.alpha(ink.a * alpha));
-            }
-            shape.stroke_path(
-                &Path::arc(c, r - 10., 0., std::f32::consts::TAU),
-                0.75,
-                LineCap::Butt,
-                ink.alpha(ink.a * 0.45),
-            )
-        })
 }
 
 /// What runs, what waits and what is new, across every profile.
@@ -972,42 +906,23 @@ fn curve(lens: [f32; 4], words: [f32; 4], eye: [f32; 2]) -> Option<Route> {
     ))
 }
 
-/// The four arcs and four ticks of the reticle round `eye`: `open` 0 is
-/// wide and turned, 1 is set.
+/// The soft ring that settles round the node the line ends on: `open` 0
+/// is wide and faint, 1 is set. A halo, not a target.
 fn reticle(mut shape: Shape, eye: [f32; 2], open: f32, ink: Color) -> Shape {
     let e = ease_out(open);
-    let r = RETICLE_R * (1.9 - 0.9 * e);
-    let turn = (1. - e) * 0.7;
-    let alpha = 0.3 + 0.62 * e;
-    for quarter in 0..4 {
-        let mid = quarter as f32 * std::f32::consts::FRAC_PI_2 + std::f32::consts::FRAC_PI_4 + turn;
-        shape = shape.stroke_path(
-            &Path::arc(eye, r, mid - 0.42, mid + 0.42),
-            1.4,
-            LineCap::Round,
-            ink.alpha(alpha),
-        );
-        let a = quarter as f32 * std::f32::consts::FRAC_PI_2 + turn;
-        let (sin, cos) = a.sin_cos();
-        shape = shape.segment(
-            [eye[0] + cos * (r - 3.), eye[1] + sin * (r - 3.)],
-            [eye[0] + cos * (r + 4.), eye[1] + sin * (r + 4.)],
-            1.,
-            LineCap::Round,
-            ink.alpha(alpha * 0.8),
-        );
-    }
-    if open < 1. {
-        // The flare as it sets.
-        let flare = (1. - e) * ease(open / 0.3);
-        shape = shape.stroke_path(
-            &Path::arc(eye, RETICLE_R * (1. + 0.7 * e), 0., std::f32::consts::TAU),
-            1.,
-            LineCap::Butt,
-            Color::WHITE.mix(ink, 0.3).alpha(0.5 * flare),
-        );
-    }
-    shape
+    let r = RETICLE_R * (1.6 - 0.6 * e);
+    shape = shape.stroke_path(
+        &Path::arc(eye, r + 3., 0., std::f32::consts::TAU),
+        5.,
+        LineCap::Butt,
+        ink.alpha(0.08 * e),
+    );
+    shape.stroke_path(
+        &Path::arc(eye, r, 0., std::f32::consts::TAU),
+        1.4,
+        LineCap::Butt,
+        ink.alpha(0.25 + 0.5 * e),
+    )
 }
 
 /// Paint the curve from `from_u` to `to_u` of its length: quiet in the
@@ -1315,7 +1230,6 @@ pub fn view(s: &State, k: &Kit, right: f32) -> Vec<El> {
         }
     }
     if !f.slim {
-        out.push(bezel(s, centre));
         out.extend(readouts(s, k, centre));
     }
     out.push(optic(s, d).pin(

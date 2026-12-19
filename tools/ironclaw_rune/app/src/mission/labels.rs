@@ -707,7 +707,7 @@ fn place_all(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32, settle
     }
 
     // 1. Task names clear of each other, of every node and of the dial.
-    let dial = shapes::outline(pp.dial, core, pp.radius * k);
+    let dial = shapes::outline(pp.dial, core, super::far::CORE_SHAPE_R * k);
     spread(&mut names, &nodes);
     if settle {
         settle_names(&mut names, &nodes, &dial, core);
@@ -900,7 +900,7 @@ fn place_all(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32, settle
         .get(pp.index)
         .map_or(0., |p| text_w(&p.display_name, PROFILE_CH))
         + 16.;
-    let name_top = (pp.center[1] + pp.dial.below(pp.radius) + 6.) * k;
+    let name_top = (pp.center[1] + super::far::reach_below(pp) + 10.) * k;
     let span = [core[0] - name_w / 2., core[0] + name_w / 2.];
     let name_drop = rects[node_count..]
         .iter()

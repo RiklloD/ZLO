@@ -29,7 +29,7 @@ use crate::state::State;
 pub(super) const PROJECT_D: f32 = 22.;
 pub(super) const TASK_D: f32 = 14.;
 pub(super) const GROUP_D: f32 = 16.;
-const CORE_D: f32 = 14.;
+const CORE_D: f32 = 9.;
 /// The painted tier's radii of a project's and a task's dot, in world
 /// points (`far.rs`): what a node matches at the moment it becomes an
 /// element, and when it goes back to paint.

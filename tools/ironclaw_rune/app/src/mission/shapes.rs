@@ -3,11 +3,9 @@
 //! two profiles rarely share one), and the person changes it from the
 //! command menu ("Dial shape"). Dials never change by themselves.
 //!
-//! A dial is drawn around the polar positions of a profile's projects and
-//! tasks; it never moves them. Every outline but the diamond's keeps its
-//! inner edge at or outside the radius it is given, so nothing the layout
-//! puts inside the ring falls outside the dial. [`paint`] is the one entry point, for the
-//! far tier and for anyone else who draws a profile's dial.
+//! The shape is the mark at the middle of a profile's graph (and its mark
+//! in the rail and a sheet's header); the graph itself stands free, with
+//! nothing drawn round it. [`paint`] is the one entry point.
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
@@ -78,21 +76,6 @@ impl Dial {
 
     pub fn from_index(i: usize) -> Option<Self> {
         ALL.get(i).copied()
-    }
-
-    /// How far below its middle a dial of radius `r` reaches: where its
-    /// name can start.
-    pub fn below(self, r: f32) -> f32 {
-        let t = (r * 0.07).clamp(3., 9.);
-        match self {
-            Self::Halo => r + 2. + t * 1.1,
-            Self::Tile => r * 1.02,
-            Self::Twin => r + 5.,
-            Self::Brackets => r * 1.04,
-            Self::Orbit => r * 1.065,
-            Self::Diamond => r * 0.86 * std::f32::consts::SQRT_2,
-            _ => r,
-        }
     }
 
     /// The dial after this one, for the menu's "next dial".

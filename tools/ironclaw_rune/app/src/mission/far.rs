@@ -49,10 +49,14 @@ const DOT_CLEAR: f32 = 12.;
 
 /// World-point radii of what is painted.
 pub const CORE_R: f32 = 4.5;
+/// The profile's shape: the mark at the middle of its graph, which is what
+/// tells one profile from another. Nothing is drawn round the graph.
+pub const CORE_SHAPE_R: f32 = 18.;
 const PROJECT_DOT: f32 = 6.;
 const TASK_DOT: f32 = 4.;
 
-const NOTCH_AT: f32 = 13.;
+/// Recent settled work: a short ring of notches just outside the shape.
+const NOTCH_AT: f32 = CORE_SHAPE_R * 1.3 + 4.;
 
 /// How a profile is drawn this frame.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -264,8 +268,27 @@ fn health(pp: &PlacedProfile, p: &Palette) -> Color {
     } else if pp.fresh > 0 {
         optics::mint(p)
     } else {
-        optics::line(p).alpha(0.55)
+        optics::line(p).alpha(0.8)
     }
+}
+
+/// How far below its middle a profile's graph reaches (world points):
+/// its name goes under what is drawn, not under an outline that is not.
+pub fn reach_below(pp: &PlacedProfile) -> f32 {
+    let mut y = CORE_SHAPE_R * 1.25;
+    for pj in &pp.projects {
+        y = y.max(pj.pos[1] - pp.center[1] + PROJECT_DOT);
+        for pt in &pj.tasks {
+            y = y.max(pt.pos[1] - pp.center[1] + TASK_DOT);
+        }
+        if let Some(f) = &pj.folded {
+            y = y.max(f.pos[1] - pp.center[1] + TASK_DOT);
+        }
+    }
+    for group in pp.more.iter().chain(&pp.parked) {
+        y = y.max(group.pos[1] - pp.center[1] + PROJECT_DOT);
+    }
+    y.min(pp.radius)
 }
 
 /// Everything the profile's shape draws.
@@ -286,25 +309,14 @@ fn prims(
     let mut out = Vec::new();
     let tint = health(pp, p);
     let detail = !(look.dim && !look.flying) && look.level != Level::L0;
-    // The dial: the profile's silhouette at every distance. Busier rings
-    // are drawn a little firmer; hover and focus firm it up again.
+    // The graph stands free: no outline round it. Its middle wears the
+    // profile's shape (painted last, over the links' inner ends). Busier
+    // profiles draw it a little firmer; hover and focus firm it up again.
     let firm: f32 = match pp.size {
-        super::layout::Size::Major => 0.78,
-        super::layout::Size::Standard => 0.64,
-        super::layout::Size::Minor => 0.5,
-    } + if lit { 0.2 } else { 0. };
-    let strength = if p.light { firm.min(1.) } else { firm * 0.92 };
-    out.push(Prim::Dial(
-        pp.dial,
-        core,
-        pp.radius,
-        optics::line(p).alpha(strength * g),
-        detail,
-    ));
-    // The core wears the same dial, small, in the colour of its state.
-    if detail || look.level == Level::L0 {
-        out.push(Prim::Dial(pp.dial, core, 9., tint.alpha(0.8 * g), false));
-    }
+        super::layout::Size::Major => 0.95,
+        super::layout::Size::Standard => 0.85,
+        super::layout::Size::Minor => 0.72,
+    } + if lit { 0.1 } else { 0. };
     let tree = look.level != Level::L0 && !look.near;
     // A neighbour that stepped back is a ring, a core and its projects:
     // its tasks would be faint specks, most of them off the stage, and
@@ -363,12 +375,18 @@ fn prims(
             }
         }
     }
-    // The core, and one notch for each project settled lately.
-    let core_r = if look.level == Level::L0 {
-        CORE_R * 1.8
-    } else {
-        CORE_R
-    };
+    // The core: the profile's shape in the colour of how it stands, with
+    // a point at its heart, and one notch for each project settled lately.
+    let far_away = look.level == Level::L0;
+    let shape_r = if far_away { CORE_SHAPE_R * 1.6 } else { CORE_SHAPE_R };
+    let core_r = if far_away { CORE_R * 1.8 } else { CORE_R };
+    out.push(Prim::Dial(
+        pp.dial,
+        core,
+        shape_r,
+        tint.alpha(firm.min(1.) * g),
+        false,
+    ));
     if detail {
         for i in 0..pp.notches {
             let a = i as f32 / 18. * TAU - TAU / 4.;
@@ -499,7 +517,7 @@ pub fn profile(
     let name_ink = if look.dim { p.text_muted } else { p.text };
     let size = if focused { 17. } else { 15. };
     // Under the dial, and under an amber dot that sits low on it.
-    let base = pp.center[1] + pp.dial.below(r) + 6.;
+    let base = pp.center[1] + reach_below(pp) + 10.;
     let dot = (!look.near)
         .then(|| {
             s.mission
