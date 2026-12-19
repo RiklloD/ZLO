@@ -15,7 +15,7 @@ use http_body_util::BodyExt;
 use ironclaw_host_api::ids::{AgentId, ProjectId, TenantId, UserId};
 use ironclaw_product_contracts::environment_access::{DeviceGrant, DeviceId, DeviceScope};
 use ironclaw_product_contracts::inbox::{
-    INBOX_CHANGED_EVENT_KIND, INBOX_EVENTS_STREAM_ID, InboxChangedEvent,
+    INBOX_CHANGED_EVENT_KIND, INBOX_EVENTS_STREAM_ID, INBOX_VIEW, InboxChangedEvent,
 };
 use ironclaw_product_contracts::surface::{
     ProductSurface, ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceEventSubscription,
@@ -88,9 +88,25 @@ impl ProductSurface for WiredSurface {
     async fn query(
         &self,
         _caller: ProductSurfaceCaller,
-        _request: ProductSurfaceQueryRequest,
+        request: ProductSurfaceQueryRequest,
     ) -> Result<ProductSurfaceQueryPage, ProductSurfaceError> {
-        Err(ProductSurfaceError::not_found())
+        if request.view_id != INBOX_VIEW.descriptor().id {
+            return Err(ProductSurfaceError::not_found());
+        }
+        let rows: Vec<serde_json::Value> = (0..400)
+            .map(|i| {
+                serde_json::json!({
+                    "thread_id": format!("thread-{i:04}"),
+                    "state": "settled",
+                    "profile_id": "default",
+                    "last_activity_at": 1_797_517_927_796_i64 + i,
+                })
+            })
+            .collect();
+        Ok(ProductSurfaceQueryPage {
+            items: vec![serde_json::json!({ "rows": rows, "profiles": [] })],
+            next_cursor: None,
+        })
     }
 
     async fn stream_events(
@@ -236,4 +252,80 @@ async fn query_token_shim_authenticates_inbox_events_stream() {
     let uri = format!("/api/webchat/v2/inbox/events?token={OPERATOR_TOKEN}");
     let response = router.oneshot(req(&uri, None)).await.expect("response");
     assert_eq!(response.status(), StatusCode::OK);
+}
+
+/// Phones re-read the whole inbox on every hint: it must travel gzipped and
+/// an unchanged list must cost a bodyless 304.
+#[tokio::test]
+async fn inbox_list_is_gzipped_and_answers_unchanged_reads_with_304() {
+    let (router, _tx) = app_with_stream();
+    let mut first = req("/api/webchat/v2/inbox", Some(READ_DEVICE_TOKEN));
+    first
+        .headers_mut()
+        .insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
+    let response = router.clone().oneshot(first).await.expect("response");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers().get(header::CONTENT_ENCODING),
+        Some(&HeaderValue::from_static("gzip"))
+    );
+    let etag = response
+        .headers()
+        .get(header::ETAG)
+        .cloned()
+        .expect("inbox carries an etag");
+    assert!(etag.to_str().expect("ascii").starts_with("\"sha256-"));
+    let compressed = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
+    let mut decoder = flate2::read::GzDecoder::new(&compressed[..]);
+    let mut plain = Vec::new();
+    std::io::Read::read_to_end(&mut decoder, &mut plain).expect("gunzip");
+    let json: serde_json::Value = serde_json::from_slice(&plain).expect("json");
+    assert_eq!(json["rows"].as_array().map(Vec::len), Some(400));
+    assert!(
+        compressed.len() * 4 < plain.len(),
+        "gzip should shrink the list: {} -> {}",
+        plain.len(),
+        compressed.len()
+    );
+
+    let mut again = req("/api/webchat/v2/inbox", Some(READ_DEVICE_TOKEN));
+    again
+        .headers_mut()
+        .insert(header::IF_NONE_MATCH, etag.clone());
+    let response = router.clone().oneshot(again).await.expect("response");
+    assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(response.headers().get(header::ETAG), Some(&etag));
+    let body = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
+    assert!(body.is_empty());
+
+    let mut stale = req("/api/webchat/v2/inbox", Some(READ_DEVICE_TOKEN));
+    stale.headers_mut().insert(
+        header::IF_NONE_MATCH,
+        HeaderValue::from_static("\"sha256-outdated\""),
+    );
+    let response = router.oneshot(stale).await.expect("response");
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+/// The router-wide gzip layer must never buffer a live SSE stream.
+#[tokio::test]
+async fn inbox_events_stream_is_never_compressed() {
+    let (router, _tx) = app_with_stream();
+    let mut request = req("/api/webchat/v2/inbox/events", Some(READ_DEVICE_TOKEN));
+    request
+        .headers_mut()
+        .insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
+    let response = router.oneshot(request).await.expect("response");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(response.headers().get(header::CONTENT_ENCODING).is_none());
 }

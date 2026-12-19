@@ -969,5 +969,10 @@ pub fn webui_v2_router_with_options(state: WebUiV2State, options: WebUiV2RouteOp
                 put(handlers::replace_extension_admin_configuration),
             );
     }
-    router.with_state(state)
+    // JSON answers (the inbox alone is hundreds of KB) are gzipped for any
+    // client that asks; tower-http's default predicate leaves SSE streams,
+    // tiny bodies, and already-encoded responses untouched.
+    router
+        .with_state(state)
+        .layer(CompressionLayer::new().gzip(true))
 }
