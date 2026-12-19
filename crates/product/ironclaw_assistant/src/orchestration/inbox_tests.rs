@@ -35,12 +35,19 @@ impl ProductSurface for Inner {
         if request.operation_id.as_str() != TASK_COMPLETE_COMMAND.id {
             return Err(ProductSurfaceError::not_found());
         }
+        let asked: TaskCompletionRequest = serde_json::from_value(request.input).unwrap();
+        assert_eq!(asked.task, BackgroundTask::ThreadTitles);
+        // The "unset" thread's backend has no title model: no text, as
+        // the operator answers then. Not counted: the other test counts.
+        if asked.prompt.contains("Harden my fedora box") {
+            return Ok(ProductSurfaceInvokeResponse {
+                output: json!({"text": null}),
+            });
+        }
         TASK_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if SLOW_MODEL.load(std::sync::atomic::Ordering::SeqCst) {
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         }
-        let asked: TaskCompletionRequest = serde_json::from_value(request.input).unwrap();
-        assert_eq!(asked.task, BackgroundTask::ThreadTitles);
         let text = if asked.prompt.starts_with("Current title:") {
             // Only the latest messages: the first exchange is out of range.
             assert!(!asked.prompt.contains("Plan the inbox for stage 5"));
@@ -100,6 +107,14 @@ impl ProductSurface for Inner {
                     }
                     json!({"messages": messages, "next_cursor": "older"})
                 }
+            }
+            // A CLI thread: the session list has no row (so no title) for it.
+            v if v == TIMELINE_VIEW.id && request.input["thread_id"] == "unset" => {
+                json!({"messages": [
+                    json!({"kind": "user", "sequence": 1,
+                        "content": "\n Harden my fedora box.\nLike NixOS"}),
+                    json!({"kind": "assistant", "sequence": 2, "content": "Steps 2-4"}),
+                ]})
             }
             v if v == THREADS_VIEW.id => json!({"threads": [{
                 "scope": scope, "thread_id": "chat", "created_by_actor_id": "u1",
@@ -1008,6 +1023,65 @@ async fn completed_turns_title_a_thread_and_retitle_it_every_three_replies() {
     assert_eq!(saved.replies, Some(10));
     let done = list_of(&orchestrated, "u1").await;
     assert!(done.rows.iter().all(|r| !r.title_pending));
+}
+
+/// Regression: with no "Thread titles" model set (a fresh computer has no
+/// `task_models.json`), a CLI thread stayed "New conversation" for good.
+/// It is named from the first message instead, with no reply count, so the
+/// next reply still asks the model.
+#[tokio::test]
+async fn a_thread_is_named_from_its_first_message_when_no_title_model_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Arc::new(
+        libsql::Builder::new_local(dir.path().join("o.db"))
+            .build()
+            .await
+            .unwrap(),
+    );
+    let runtime = Arc::new(ironclaw_libsql_runtime::LibSqlRuntime::new(Arc::clone(&db)).unwrap());
+    let engine = Engine::open_libsql(runtime, "ironclaw").await.unwrap();
+    let scope = ThreadScope {
+        tenant_id: TenantId::new("t1").unwrap(),
+        user_id: UserId::new("u1").unwrap(),
+        agent_id: None,
+        project_id: None,
+    };
+    let thread = ThreadId::new("unset").unwrap();
+    engine.ensure_thread(&thread, &scope, None).await.unwrap();
+    let orchestrated = Arc::new(OrchestratedProductSurface::new(
+        Arc::new(Inner),
+        Arc::clone(&engine),
+        None,
+    ));
+    let surface: Arc<dyn ProductSurface> = orchestrated.clone();
+    let titler = title_on_completion(&engine, &surface, None);
+    engine
+        .turn_finished(
+            &thread,
+            Some("r1".into()),
+            TurnOutcome::completed(None),
+            now_ms(),
+        )
+        .await;
+    let owner = ProfileOwner::from(&scope);
+    let mut saved = None;
+    for _ in 0..300 {
+        saved = engine.store().inbox_title(&owner, &thread).await.unwrap();
+        if saved.is_some() && titler.running().is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let saved = saved.expect("a title from the first message");
+    assert_eq!(saved.title, "Harden my fedora box");
+    assert_eq!(saved.replies, None, "still due for the model");
+    let row = list_of(&orchestrated, "u1")
+        .await
+        .rows
+        .into_iter()
+        .find(|r| r.thread_id == "unset")
+        .unwrap();
+    assert_eq!(row.title.as_deref(), Some("Harden my fedora box"));
 }
 
 #[test]
