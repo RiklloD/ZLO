@@ -66,21 +66,24 @@ pub async fn complete(
         CliTaskRuntime::Codex => crate::codex::find_binary(home),
     }
     .ok_or(CliTaskError::NotInstalled)?;
-    complete_with(runtime, &binary, request, timeout).await
+    // An empty folder of its own (no project instructions or repo around),
+    // in the person's home: on Linux the temp folder is shared with every
+    // user, who could plant the answer file.
+    let dir = home.join(".cache").join("zlo-cli-tasks");
+    complete_with(runtime, &binary, &dir, request, timeout).await
 }
 
 async fn complete_with(
     runtime: CliTaskRuntime,
     binary: &Path,
+    dir: &Path,
     request: CliTaskRequest<'_>,
     timeout: Duration,
 ) -> Result<String, CliTaskError> {
     if !is_name(request.model) || request.effort.is_some_and(|e| !is_name(e)) {
         return Err(CliTaskError::InvalidName);
     }
-    // An empty folder of its own: no project instructions or repo around.
-    let dir = std::env::temp_dir().join("zlo-cli-tasks");
-    tokio::fs::create_dir_all(&dir).await?;
+    tokio::fs::create_dir_all(dir).await?;
     match runtime {
         CliTaskRuntime::Claude => {
             let mut command = tokio::process::Command::new(binary);
@@ -99,7 +102,7 @@ async fn complete_with(
                 "--system-prompt",
                 request.system,
             ]);
-            let stdout = run(command, &dir, request.prompt, timeout).await?;
+            let stdout = run(command, dir, request.prompt, timeout).await?;
             Ok(stdout.trim().to_string())
         }
         CliTaskRuntime::Codex => {
@@ -113,7 +116,7 @@ async fn complete_with(
             }
             command.arg("--output-last-message").arg(&answer).arg("-");
             let prompt = format!("{}\n\n{}", request.system, request.prompt);
-            let ran = run(command, &dir, &prompt, timeout).await;
+            let ran = run(command, dir, &prompt, timeout).await;
             let read = tokio::fs::read_to_string(&answer).await;
             if let Err(error) = tokio::fs::remove_file(&answer).await {
                 // A leftover answer file in the temp folder is harmless.
@@ -179,149 +182,7 @@ async fn run(
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-#[cfg(test)]
-mod tests {
-    // The fake CLIs are shell scripts.
-    #![cfg(unix)]
-
-    use super::*;
-
-    /// A stand-in CLI: logs its arguments and stdin, then answers like the
-    /// real one (Codex into its `--output-last-message` file).
-    fn fake_cli(dir: &Path, name: &str) -> std::path::PathBuf {
-        use std::os::unix::fs::PermissionsExt;
-        let log = dir.join("log");
-        let script = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{log}.args'\ncat > '{log}.stdin'\n\
-             prev=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = --output-last-message ]; then printf '  Codex title\\n' > \"$a\"; fi\n  prev=\"$a\"\ndone\n\
-             printf '  Claude title\\n'\n",
-            log = log.display()
-        );
-        let path = dir.join(name);
-        std::fs::write(&path, script).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        path
-    }
-
-    fn logged(dir: &Path) -> (Vec<String>, String) {
-        let args = std::fs::read_to_string(dir.join("log.args")).unwrap();
-        let stdin = std::fs::read_to_string(dir.join("log.stdin")).unwrap();
-        (args.lines().map(str::to_string).collect(), stdin)
-    }
-
-    const ASK: CliTaskRequest<'static> = CliTaskRequest {
-        model: "claude-sonnet-5-5",
-        effort: Some("low"),
-        system: "Name the thread.",
-        prompt: "User:\nHarden fedora",
-    };
-
-    #[tokio::test]
-    async fn claude_runs_print_mode_without_tools_or_a_saved_session() {
-        let dir = tempfile::tempdir().unwrap();
-        let cli = fake_cli(dir.path(), "claude");
-        let title = complete_with(CliTaskRuntime::Claude, &cli, ASK, Duration::from_secs(20))
-            .await
-            .unwrap();
-        assert_eq!(title, "Claude title");
-        let (args, stdin) = logged(dir.path());
-        let expected = [
-            "-p",
-            "--model",
-            "claude-sonnet-5-5",
-            "--effort",
-            "low",
-            "--no-session-persistence",
-            "--tools",
-            "",
-            "--setting-sources",
-            "",
-            "--output-format",
-            "text",
-            "--system-prompt",
-            "Name the thread.",
-        ];
-        assert_eq!(args, expected);
-        assert_eq!(stdin, "User:\nHarden fedora");
-    }
-
-    #[tokio::test]
-    async fn codex_runs_ephemeral_read_only_and_answers_from_its_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let cli = fake_cli(dir.path(), "codex");
-        let ask = CliTaskRequest {
-            model: "gpt-6.1-sol",
-            ..ASK
-        };
-        let title = complete_with(CliTaskRuntime::Codex, &cli, ask, Duration::from_secs(20))
-            .await
-            .unwrap();
-        assert_eq!(title, "Codex title");
-        let (args, stdin) = logged(dir.path());
-        assert_eq!(
-            args.iter().take(9).map(String::as_str).collect::<Vec<_>>(),
-            [
-                "exec",
-                "--ephemeral",
-                "--skip-git-repo-check",
-                "--sandbox",
-                "read-only",
-                "-m",
-                "gpt-6.1-sol",
-                "-c",
-                "model_reasoning_effort=\"low\"",
-            ]
-        );
-        assert_eq!(args[9], "--output-last-message");
-        assert_eq!(args[11], "-");
-        assert!(!Path::new(&args[10]).exists(), "the answer file is removed");
-        assert_eq!(stdin, "Name the thread.\n\nUser:\nHarden fedora");
-    }
-
-    #[tokio::test]
-    async fn a_failing_or_flag_shaped_call_is_an_error() {
-        let dir = tempfile::tempdir().unwrap();
-        let cli = fake_cli(dir.path(), "claude");
-        let flag = CliTaskRequest {
-            effort: Some("--dangerously-skip-permissions"),
-            ..ASK
-        };
-        let refused =
-            complete_with(CliTaskRuntime::Claude, &cli, flag, Duration::from_secs(20)).await;
-        assert!(matches!(refused, Err(CliTaskError::InvalidName)));
-        assert!(!dir.path().join("log.args").exists(), "never started");
-        let failing = dir.path().join("failing");
-        std::fs::write(&failing, "#!/bin/sh\necho 'not signed in' >&2\nexit 1\n").unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&failing, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let failed = complete_with(
-            CliTaskRuntime::Claude,
-            &failing,
-            ASK,
-            Duration::from_secs(20),
-        )
-        .await;
-        assert!(
-            matches!(&failed, Err(CliTaskError::Failed { detail, .. }) if detail == "not signed in"),
-            "{failed:?}"
-        );
-    }
-
-    #[test]
-    fn runtime_ids_and_names_are_checked() {
-        assert_eq!(
-            CliTaskRuntime::from_runtime_id("claude-cli"),
-            Some(CliTaskRuntime::Claude)
-        );
-        assert_eq!(
-            CliTaskRuntime::from_runtime_id("codex"),
-            Some(CliTaskRuntime::Codex)
-        );
-        assert_eq!(CliTaskRuntime::from_runtime_id("inception"), None);
-        assert!(is_name("claude-sonnet-5-5"));
-        assert!(is_name("gpt-6.1-sol"));
-        assert!(!is_name("--dangerously-skip-permissions"));
-        assert!(!is_name("low\" ; x=\"1"));
-        assert!(!is_name(""));
-    }
-}
+// The fake CLIs are shell scripts.
+#[cfg(all(test, unix))]
+#[path = "task_completion_tests.rs"]
+mod tests;
