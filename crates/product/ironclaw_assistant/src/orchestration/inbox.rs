@@ -653,6 +653,44 @@ fn clean_title(raw: &str) -> Option<String> {
     (!line.is_empty()).then(|| clip_chars(line, TITLE_MAX_CHARS).trim().to_string())
 }
 
+/// The earliest user message read, as a title.
+fn first_message_title(recent: &[TitleMessage]) -> Option<String> {
+    recent
+        .iter()
+        .filter(|m| m.kind == TitleMessageKind::User)
+        .find_map(|m| exchange_text(m).and_then(clean_title))
+}
+
+/// Ask the "Thread titles" task model. `Ok(None)`: no model is set or it
+/// gave no usable line.
+async fn generate_title(
+    surface: &dyn ProductSurface,
+    caller: ProductSurfaceCaller,
+    recent: &[TitleMessage],
+    current: Option<&str>,
+) -> Result<Option<String>, ProductSurfaceError> {
+    let completion = TaskCompletionRequest {
+        task: BackgroundTask::ThreadTitles,
+        system: TITLE_SYSTEM_PROMPT.to_string(),
+        prompt: title_prompt(recent, current),
+        max_tokens: TITLE_MAX_TOKENS,
+    };
+    let response = surface
+        .invoke(
+            caller,
+            ProductSurfaceInvokeRequest {
+                operation_id: TASK_COMPLETE_COMMAND.capability_id()?,
+                input: serde_json::to_value(completion)
+                    .map_err(ProductSurfaceError::internal_from)?,
+                activity_id: ActivityId::new(),
+            },
+        )
+        .await?;
+    let result: TaskCompletionResult =
+        serde_json::from_value(response.output).map_err(ProductSurfaceError::internal_from)?;
+    Ok(result.text.as_deref().and_then(clean_title))
+}
+
 /// The last [`TITLE_MESSAGES`] user messages and replies, oldest first,
 /// paging back through the timeline past tool rows. The read is scoped to
 /// the thread's owner.
@@ -795,8 +833,9 @@ impl ThreadTitler {
         Ok(())
     }
 
-    /// Title the thread now if it is due. `Ok(None)`: nothing was due, no
-    /// model is set, or another writer saved first.
+    /// Title the thread now if it is due: by the task model, or from the
+    /// first message while none answers. `Ok(None)`: nothing was due, there
+    /// was nothing to name it from, or another writer saved first.
     async fn title_if_due(
         &self,
         thread: &ThreadRecord,
@@ -846,32 +885,32 @@ impl ThreadTitler {
         if !has(TitleMessageKind::Assistant) || (saved.is_none() && !has(TitleMessageKind::User)) {
             return Ok(None);
         }
-        let completion = TaskCompletionRequest {
-            task: BackgroundTask::ThreadTitles,
-            system: TITLE_SYSTEM_PROMPT.to_string(),
-            prompt: title_prompt(&recent, saved.as_ref().map(|s| s.title.as_str())),
-            max_tokens: TITLE_MAX_TOKENS,
+        let current = saved.as_ref().map(|s| s.title.as_str());
+        let generated = match generate_title(surface.as_ref(), caller, &recent, current).await {
+            Ok(title) => title,
+            Err(error) if saved.is_none() => {
+                tracing::debug!(?error, "title model failed; naming from the first message");
+                None
+            }
+            Err(error) => return Err(error),
         };
-        let response = surface
-            .invoke(
-                caller,
-                ProductSurfaceInvokeRequest {
-                    operation_id: TASK_COMPLETE_COMMAND.capability_id()?,
-                    input: serde_json::to_value(completion)
-                        .map_err(ProductSurfaceError::internal_from)?,
-                    activity_id: ActivityId::new(),
+        let next = match (generated, &saved) {
+            (Some(title), _) => SavedTitle {
+                title,
+                replies: Some(replies),
+            },
+            // No title model is set (CLI threads have no other title), or
+            // it gave nothing: name the thread from the person's words. No
+            // count, so the next reply asks the model again.
+            (None, None) => match first_message_title(&recent) {
+                Some(title) => SavedTitle {
+                    title,
+                    replies: None,
                 },
-            )
-            .await?;
-        let result: TaskCompletionResult =
-            serde_json::from_value(response.output).map_err(ProductSurfaceError::internal_from)?;
-        // No answer: keep what is saved; the next reply tries again.
-        let Some(title) = result.text.as_deref().and_then(clean_title) else {
-            return Ok(None);
-        };
-        let next = SavedTitle {
-            title,
-            replies: Some(replies),
+                None => return Ok(None),
+            },
+            // Keep what is saved; the next reply tries again.
+            (None, Some(_)) => return Ok(None),
         };
         let read = saved.and_then(|s| s.replies);
         let written = store

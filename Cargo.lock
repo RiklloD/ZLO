@@ -4765,6 +4765,7 @@ dependencies = [
  "axum",
  "chrono",
  "ironclaw_approvals",
+ "ironclaw_cli_providers",
  "ironclaw_common",
  "ironclaw_config",
  "ironclaw_event_log",

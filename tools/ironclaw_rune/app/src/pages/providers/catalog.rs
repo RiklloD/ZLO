@@ -63,6 +63,9 @@ pub fn display_name(id: &str) -> String {
         "meta" => "Meta Llama API",
         "lmstudio" => "LM Studio",
         "bedrock" => "AWS Bedrock",
+        // Coding-agent CLIs, as a background task's model.
+        "claude-cli" => "Claude CLI",
+        "codex" => "Codex CLI",
         _ => "",
     };
     if !known.is_empty() {

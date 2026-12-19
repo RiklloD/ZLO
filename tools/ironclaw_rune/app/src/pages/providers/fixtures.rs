@@ -125,6 +125,7 @@ fn base(s: &mut State) {
         thread_titles: Some(TaskModelChoice {
             provider_id: "anthropic".into(),
             model: "claude-haiku-5-5".into(),
+            effort: None,
         }),
     });
     p.catalog_thread = Some("t1".into());
