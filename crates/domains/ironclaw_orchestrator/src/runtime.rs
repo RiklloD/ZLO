@@ -226,6 +226,10 @@ pub struct TurnInput {
     /// the profile folder and the runtime's default (see
     /// [`TurnRuntime::supports_work_dir`]).
     pub work_dir: Option<std::path::PathBuf>,
+    /// The linked-computers note ([`crate::engine::Engine::linked_machines_note`]),
+    /// read per turn so linking or unlinking shows on the next one; `None`
+    /// while no other computer is linked.
+    pub linked_machines: Option<String>,
 }
 
 /// What a turn's long-term memory hands the agent. The two halves travel

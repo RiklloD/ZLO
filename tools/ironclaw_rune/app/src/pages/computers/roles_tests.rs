@@ -213,6 +213,7 @@ fn a_revoked_direction_offers_relink_on_the_card() {
         expires_at: Utc::now(),
         preference: Default::default(),
         revoked: true,
+        device: Default::default(),
     }]));
     s.remote.page.devices = Some(Ok(vec![device(
         "d2",
@@ -407,6 +408,7 @@ fn link(env: &str, label: &str, url: &str) -> PeerLinkSummary {
         expires_at: Utc::now(),
         preference: Default::default(),
         revoked: false,
+        device: Default::default(),
     }
 }
 

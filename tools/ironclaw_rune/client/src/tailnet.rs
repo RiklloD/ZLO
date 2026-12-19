@@ -398,17 +398,25 @@ pub async fn probe(peers: Vec<Peer>) -> Discovery {
     Discovery { peers, found }
 }
 
-/// The first of `origins` (in order) that answers as an IronClaw
-/// environment. All are asked at once, so a peer costs one
-/// [`PROBE_TIMEOUT`] at most.
+/// The first of `origins` to answer as an IronClaw environment. All are
+/// asked at once and the rest are dropped on the first answer, so a dead or
+/// filtered port never holds a peer for the full [`PROBE_TIMEOUT`].
 async fn first_answering(origins: Vec<String>) -> Option<(String, EnvironmentDescriptor)> {
-    let answers = futures::future::join_all(origins.into_iter().map(|origin| async move {
-        // silent-ok: a port without IronClaw (or another program) is simply skipped
-        let descriptor = fetch_descriptor(&origin, PROBE_TIMEOUT).await.ok()?;
-        Some((origin, descriptor))
-    }))
-    .await;
-    answers.into_iter().flatten().next()
+    use futures::StreamExt;
+    let mut probes: futures::stream::FuturesUnordered<_> = origins
+        .into_iter()
+        .map(|origin| async move {
+            // silent-ok: a port without IronClaw (or another program) is simply skipped
+            let descriptor = fetch_descriptor(&origin, PROBE_TIMEOUT).await.ok()?;
+            Some((origin, descriptor))
+        })
+        .collect();
+    while let Some(answer) = probes.next().await {
+        if answer.is_some() {
+            return answer;
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -551,6 +559,36 @@ mod tests {
         let (origin, d) = first_answering(vec![other, zlo.clone()]).await.unwrap();
         assert_eq!(origin, zlo);
         assert_eq!(d.label, "Mac");
+    }
+
+    /// A filtered port (accepts, never answers) listed first must not hold
+    /// the probe for the full [`PROBE_TIMEOUT`] once another port answers.
+    #[tokio::test]
+    async fn a_silent_port_does_not_delay_the_one_that_answers() {
+        use crate::test_http::serve;
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let silent_origin = format!("http://{}", silent.local_addr().unwrap());
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((sock, _)) = silent.accept().await {
+                held.push(sock);
+            }
+        });
+        let (zlo, _) = serve(
+            200,
+            r#"{"environment_id":"e","label":"Mac","server_version":"1.2.0","protocol_version":1,"pairing":["tailnet_identity"],"tailnet_url":null}"#,
+        )
+        .await;
+        let started = std::time::Instant::now();
+        let (origin, _) = first_answering(vec![silent_origin, zlo.clone()])
+            .await
+            .unwrap();
+        assert_eq!(origin, zlo);
+        assert!(
+            started.elapsed() < PROBE_TIMEOUT / 2,
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[tokio::test]

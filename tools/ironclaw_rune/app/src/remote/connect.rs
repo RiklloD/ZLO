@@ -412,19 +412,31 @@ async fn environment(
     let mut last = Problem::Blocked(format!(
         "{label} has no address ZLO can use. Pair it again in Settings → Computers."
     ));
-    // Tailnet and direct routes first; an SSH tunnel only when they do
-    // not answer. Learned routes go only to confirmed tailnet peers.
+    let routes = preferred_routes(&env.routes);
+    let resolved = |origin: String, d: EnvironmentDescriptor, tunnel, rank| {
+        check_descriptor(&d, Some((&id, &label))).map_err(|e| Problem::Blocked(e.to_string()))?;
+        Ok(Resolved {
+            conn: Connection {
+                base_url: origin,
+                token: token.clone(),
+                token_source: zlo_client::mac_or!("Keychain", "token file").into(),
+            },
+            computer: Computer::remote(id.clone(), d.label.clone()),
+            descriptor: Some(d),
+            migrated: None,
+            tunnel,
+            route_rank: rank,
+        })
+    };
+    // Tailnet and direct routes are all asked at once; an SSH tunnel only
+    // when none answers. Learned routes go only to confirmed tailnet peers.
     let mut peers: Option<Vec<std::net::IpAddr>> = None;
-    for (rank, route) in preferred_routes(&env.routes).into_iter().enumerate() {
-        let (origin, tunnel) = if route.kind == RouteKind::Ssh {
-            match open_tunnel(route, &label).await {
-                Ok((key, origin)) => (origin, Some(key)),
-                Err(p) => {
-                    last = p;
-                    continue;
-                }
-            }
-        } else if route.learned {
+    let mut candidates: Vec<(usize, String)> = Vec::new();
+    for (rank, route) in routes.iter().enumerate() {
+        if route.kind == RouteKind::Ssh {
+            continue;
+        }
+        if route.learned {
             if peers.is_none() {
                 peers = Some(
                     tokio::task::spawn_blocking(zlo_client::tailnet::peer_addresses)
@@ -432,75 +444,100 @@ async fn environment(
                         .unwrap_or_default(),
                 );
             }
-            match check_learned_transport(&route.url, peers.as_deref().unwrap_or_default()) {
-                Ok(o) => (o, None),
-                // Not a tailnet peer right now: skip it quietly.
-                Err(_) => continue,
+            // Not a tailnet peer right now: skip it quietly.
+            if let Ok(o) = check_learned_transport(&route.url, peers.as_deref().unwrap_or_default())
+            {
+                candidates.push((rank, o));
             }
         } else {
             match check_transport(&route.url) {
-                Ok(o) => (o, None),
-                Err(e) => {
-                    last = Problem::Blocked(format!("{label} ({}): {e}", route.url));
-                    continue;
-                }
+                Ok(o) => candidates.push((rank, o)),
+                Err(e) => last = Problem::Blocked(format!("{label} ({}): {e}", route.url)),
+            }
+        }
+    }
+    match race_descriptors(candidates, Some((&id, &label))).await {
+        Ok((rank, origin, d)) => return resolved(origin, d, None, rank),
+        // The highest-ranked failure speaks, as when they were tried in order.
+        Err(failures) => {
+            if let Some((origin, e)) = failures
+                .into_iter()
+                .max_by_key(|(rank, ..)| *rank)
+                .map(|(_, o, e)| (o, e))
+            {
+                last = descriptor_problem(&label, &origin, e);
+            }
+        }
+    }
+    for (rank, route) in routes.into_iter().enumerate() {
+        if route.kind != RouteKind::Ssh {
+            continue;
+        }
+        let (key, origin) = match open_tunnel(route, &label).await {
+            Ok(t) => t,
+            Err(p) => {
+                last = p;
+                continue;
             }
         };
         match fetch_descriptor(&origin, super::DESCRIPTOR_TIMEOUT).await {
-            Ok(d) => {
-                check_descriptor(&d, Some((&id, &label)))
-                    .map_err(|e| Problem::Blocked(e.to_string()))?;
-                return Ok(Resolved {
-                    conn: Connection {
-                        base_url: origin,
-                        token,
-                        token_source: zlo_client::mac_or!("Keychain", "token file").into(),
-                    },
-                    computer: Computer::remote(id, d.label.clone()),
-                    descriptor: Some(d),
-                    migrated: None,
-                    tunnel,
-                    route_rank: rank,
-                });
-            }
-            Err(ClientError::Network(_)) if tunnel.is_some() => {
+            Ok(d) => return resolved(origin, d, Some(key), rank),
+            Err(ClientError::Network(_)) => {
                 // Nothing answers through the tunnel: start `zlo serve`
                 // there (ZLO owns that server), then look again.
                 if let Some(d) = start_over_ssh(route, &origin).await {
-                    check_descriptor(&d, Some((&id, &label)))
-                        .map_err(|e| Problem::Blocked(e.to_string()))?;
-                    return Ok(Resolved {
-                        conn: Connection {
-                            base_url: origin,
-                            token,
-                            token_source: zlo_client::mac_or!("Keychain", "token file").into(),
-                        },
-                        computer: Computer::remote(id, d.label.clone()),
-                        descriptor: Some(d),
-                        migrated: None,
-                        tunnel,
-                        route_rank: rank,
-                    });
+                    return resolved(origin, d, Some(key), rank);
                 }
                 last = Problem::Unreachable(format!(
                     "The SSH tunnel to {label} is open, but IronClaw isn't answering there. Check that `zlo serve` runs on {label}."
                 ));
             }
-            Err(ClientError::Network(_)) => {
-                last = Problem::Unreachable(format!(
-                    "Could not reach {label} at {}. Check that it is awake, that IronClaw runs there, and that Tailscale is on.",
-                    host_of(&origin)
-                ));
-            }
-            Err(ClientError::Api { status: 404, .. } | ClientError::Decode(_)) => {
-                last = Problem::Blocked(format!(
-                    "IronClaw on {label} is older than this ZLO. Update IronClaw on {label}."
-                ));
-            }
-            Err(e) => last = Problem::Unreachable(format!("{label}: {e}")),
+            Err(e) => last = descriptor_problem(&label, &origin, e),
         }
     }
     Err(last)
+}
+
+/// Ask every `(rank, origin)` at once: the first descriptor wins and the
+/// rest are dropped. All failing, every failure comes back.
+async fn race_descriptors(
+    candidates: Vec<(usize, String)>,
+    expected: Option<(&str, &str)>,
+) -> Result<(usize, String, EnvironmentDescriptor), Vec<(usize, String, ClientError)>> {
+    use futures::StreamExt;
+    let mut asks: futures::stream::FuturesUnordered<_> = candidates
+        .into_iter()
+        .map(|(rank, origin)| async move {
+            let answer = fetch_descriptor(&origin, super::DESCRIPTOR_TIMEOUT).await;
+            (rank, origin, answer)
+        })
+        .collect();
+    let mut failures = Vec::new();
+    while let Some((rank, origin, answer)) = asks.next().await {
+        match answer {
+            Ok(d) => match check_descriptor(&d, expected) {
+                Ok(()) => return Ok((rank, origin, d)),
+                Err(e) => failures.push((rank, origin, ClientError::Config(e.to_string()))),
+            },
+            Err(e) => failures.push((rank, origin, e)),
+        }
+    }
+    Err(failures)
+}
+
+/// Why a descriptor read at `origin` failed, in the user's words.
+fn descriptor_problem(label: &str, origin: &str, e: ClientError) -> Problem {
+    match e {
+        ClientError::Network(_) => Problem::Unreachable(format!(
+            "Could not reach {label} at {}. Check that it is awake, that IronClaw runs there, and that Tailscale is on.",
+            host_of(origin)
+        )),
+        ClientError::Api { status: 404, .. } | ClientError::Decode(_) => Problem::Blocked(format!(
+            "IronClaw on {label} is older than this ZLO. Update IronClaw on {label}."
+        )),
+        ClientError::Config(msg) => Problem::Blocked(msg),
+        e => Problem::Unreachable(format!("{label}: {e}")),
+    }
 }
 
 /// The descriptor checked out: build the backend handle and read the
@@ -955,4 +992,73 @@ pub fn migrate_in_background(s: &mut State) {
             Err(e) => tracing::debug!(error = %e, "paired computer not moved yet; next launch tries again"),
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::test_gateway::{Answer, Gateway};
+
+    fn descriptor() -> String {
+        serde_json::json!({
+            "environment_id": "e", "label": "Mac", "server_version": "0.41.0",
+            "protocol_version": zlo_client::environment_access::ENVIRONMENT_PROTOCOL_VERSION,
+            "pairing": ["one_time_code"], "tailnet_url": null,
+        })
+        .to_string()
+    }
+
+    /// A stale preferred route no longer stalls the one that answers.
+    #[tokio::test]
+    async fn the_first_route_to_answer_wins_without_waiting_for_a_slow_one() {
+        let slow = Gateway::start(vec![Answer::ok(descriptor()).after(Duration::from_secs(5))]);
+        let fast = Gateway::start(vec![Answer::ok(descriptor())]);
+        let started = Instant::now();
+        let (rank, origin, d) =
+            race_descriptors(
+                vec![(0, slow.base_url.clone()), (1, fast.base_url.clone())],
+                None,
+            )
+                .await
+                .unwrap();
+        assert_eq!(
+            (rank, origin.as_str(), d.label.as_str()),
+            (1, fast.base_url.as_str(), "Mac")
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    async fn every_failure_comes_back_when_no_route_answers() {
+        let down = Gateway::start(vec![Answer::drop_connection()]);
+        let old = Gateway::start(vec![Answer {
+            status: 404,
+            ..Answer::fail()
+        }]);
+        let mut failures =
+            race_descriptors(
+                vec![(0, down.base_url.clone()), (1, old.base_url.clone())],
+                None,
+            )
+                .await
+                .unwrap_err();
+        failures.sort_by_key(|(rank, ..)| *rank);
+        assert_eq!(failures.len(), 2);
+        let (_, origin, e) = failures.pop().unwrap();
+        assert!(matches!(
+            descriptor_problem("Mini", &origin, e),
+            Problem::Blocked(m) if m.contains("older than this ZLO")
+        ));
+        let (_, origin, e) = failures.pop().unwrap();
+        assert!(matches!(
+            descriptor_problem("Mini", &origin, e),
+            Problem::Unreachable(_)
+        ));
+    }
 }

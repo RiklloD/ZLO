@@ -6,11 +6,12 @@ use std::time::Duration;
 use ironclaw_filesystem::PostgresRootFilesystem;
 use ironclaw_filesystem::RootFilesystem;
 use ironclaw_filesystem::{
-    AtomicSubtreeEntry, Capability, CasExpectation, Entry, FileType, FilesystemError,
-    FilesystemOperation, Filter, InMemoryBackend, IndexKey, IndexKind, IndexName, IndexSpec,
-    IndexValue, LibSqlRootFilesystem, OrderedPage, Page, RecordKind, SeqNo, SortDirection,
+    AtomicSubtreeEntry, Capability, CasExpectation, DiskFilesystem, Entry, FileType,
+    FilesystemError, FilesystemOperation, Filter, InMemoryBackend, IndexKey, IndexKind, IndexName,
+    IndexSpec, IndexValue, LibSqlRootFilesystem, OrderedPage, Page, RecordKind, SeqNo,
+    SortDirection,
 };
-use ironclaw_host_api::path::VirtualPath;
+use ironclaw_host_api::path::{HostPath, VirtualPath};
 
 #[tokio::test]
 async fn libsql_create_subtree_atomic_publishes_the_complete_batch() {
@@ -2600,6 +2601,165 @@ async fn libsql_put_concurrent_distinct_children_waits_for_writer() {
         vec![31]
     );
 }
+/// Shared `list_dir_page` keyset contract: byte-ordered names, an exclusive
+/// `after` cursor, full pages until the directory is exhausted, and an empty
+/// page past the end. Every backend runs the same body.
+async fn list_dir_page_contract<F: RootFilesystem>(filesystem: &F, base: &str) {
+    async fn make_dir<F: RootFilesystem>(filesystem: &F, path: &str) -> VirtualPath {
+        let path = VirtualPath::new(path).unwrap();
+        // The in-memory backend has no directory rows; every other backend
+        // needs the directory to exist before it can be listed or written.
+        match filesystem.create_dir_all(&path).await {
+            Ok(()) | Err(FilesystemError::Unsupported { .. }) => {}
+            Err(error) => panic!("create_dir_all({path:?}) failed: {error:?}"),
+        }
+        path
+    }
+    async fn page<F: RootFilesystem>(
+        filesystem: &F,
+        dir: &VirtualPath,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Vec<String> {
+        filesystem
+            .list_dir_page(dir, after, limit)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect()
+    }
+
+    let empty = make_dir(filesystem, &format!("{base}/empty")).await;
+    assert!(page(filesystem, &empty, None, 10).await.is_empty());
+    assert!(page(filesystem, &empty, Some("a"), 10).await.is_empty());
+
+    // Byte order, not locale order: digits, then upper case, `_`, lower case;
+    // `-` before `.` before letters. Written out of order on purpose.
+    let ordered = [
+        "10", "9", "Zeta", "_under", "a-b", "a.b", "ab", "alpha", "nested",
+    ];
+    let mixed = make_dir(filesystem, &format!("{base}/mixed")).await;
+    make_dir(filesystem, &format!("{base}/mixed/nested")).await;
+    for leaf in [
+        "alpha",
+        "nested/child",
+        "9",
+        "a.b",
+        "Zeta",
+        "ab",
+        "10",
+        "_under",
+        "a-b",
+    ] {
+        filesystem
+            .write_file(
+                &VirtualPath::new(format!("{base}/mixed/{leaf}")).unwrap(),
+                b"x",
+            )
+            .await
+            .unwrap();
+    }
+    let total = ordered.len();
+
+    assert!(page(filesystem, &mixed, None, 0).await.is_empty());
+    // limit == total, limit == total + 1: one full listing, nothing after it.
+    assert_eq!(page(filesystem, &mixed, None, total).await, ordered);
+    assert_eq!(page(filesystem, &mixed, None, total + 1).await, ordered);
+    assert!(
+        page(filesystem, &mixed, Some("nested"), total)
+            .await
+            .is_empty()
+    );
+    // total == limit + 1: a full page, then exactly the one remaining entry.
+    let first = page(filesystem, &mixed, None, total - 1).await;
+    assert_eq!(first, ordered[..total - 1]);
+    assert_eq!(
+        page(
+            filesystem,
+            &mixed,
+            first.last().map(String::as_str),
+            total - 1
+        )
+        .await,
+        ordered[total - 1..]
+    );
+    // The cursor is exclusive and need not name an existing entry.
+    assert_eq!(
+        page(filesystem, &mixed, Some("a-b"), 2).await,
+        ["a.b", "ab"]
+    );
+    assert_eq!(page(filesystem, &mixed, Some("a"), 2).await, ["a-b", "a.b"]);
+    assert_eq!(page(filesystem, &mixed, Some("Z"), 1).await, ["Zeta"]);
+    assert!(page(filesystem, &mixed, Some("zzzz"), 10).await.is_empty());
+
+    let typed = filesystem
+        .list_dir_page(&mixed, Some("alpha"), 10)
+        .await
+        .unwrap();
+    assert_eq!(typed.len(), 1);
+    assert_eq!(typed[0].file_type, FileType::Directory);
+    assert_eq!(typed[0].path.as_str(), format!("{base}/mixed/nested"));
+    let file = filesystem.list_dir_page(&mixed, None, 1).await.unwrap();
+    assert_eq!(file[0].file_type, FileType::File);
+
+    // A large directory paged by 10: every entry once, in order.
+    let large = make_dir(filesystem, &format!("{base}/large")).await;
+    let count = 205usize;
+    let expected: Vec<String> = (0..count)
+        .map(|index| format!("entry-{index:04}"))
+        .collect();
+    for step in 0..count {
+        let name = &expected[(step * 37) % count];
+        filesystem
+            .write_file(
+                &VirtualPath::new(format!("{base}/large/{name}")).unwrap(),
+                b"x",
+            )
+            .await
+            .unwrap();
+    }
+    let mut listed = Vec::new();
+    let mut page_sizes = Vec::new();
+    loop {
+        let next = page(filesystem, &large, listed.last().map(String::as_str), 10).await;
+        if next.is_empty() {
+            break;
+        }
+        page_sizes.push(next.len());
+        listed.extend(next);
+    }
+    assert_eq!(listed, expected);
+    let mut expected_sizes = vec![10; count / 10];
+    expected_sizes.push(count % 10);
+    assert_eq!(page_sizes, expected_sizes);
+}
+
+#[tokio::test]
+async fn libsql_list_dir_page_follows_keyset_contract() {
+    let filesystem = libsql_root().await;
+    list_dir_page_contract(&*filesystem, "/engine/tenants/t1/users/u1/paging").await;
+}
+
+#[tokio::test]
+async fn in_memory_list_dir_page_follows_keyset_contract() {
+    let filesystem = InMemoryBackend::new();
+    list_dir_page_contract(&filesystem, "/secrets/leases/paging").await;
+}
+
+#[tokio::test]
+async fn local_list_dir_page_follows_keyset_contract() {
+    let storage = tempfile::tempdir().unwrap();
+    let mut filesystem = DiskFilesystem::new();
+    filesystem
+        .mount_local(
+            VirtualPath::new("/projects").unwrap(),
+            HostPath::from_path_buf(storage.path().to_path_buf()),
+        )
+        .unwrap();
+    list_dir_page_contract(&filesystem, "/projects/paging").await;
+}
+
 async fn libsql_root() -> TestLibSqlRootFilesystem {
     let db_dir = tempfile::tempdir().unwrap();
     let db_path = db_dir.path().join("root-filesystem.db");
@@ -2932,6 +3092,14 @@ mod postgres_tests {
             return;
         };
         super::versions_never_repeat_across_delete_and_recreate_contract(&fs, &prefix).await;
+    }
+
+    #[tokio::test]
+    async fn postgres_list_dir_page_follows_keyset_contract() {
+        let Some((fs, prefix)) = postgres_root().await else {
+            return;
+        };
+        super::list_dir_page_contract(&fs, &prefix).await;
     }
 
     #[tokio::test]

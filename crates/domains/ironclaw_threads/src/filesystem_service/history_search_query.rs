@@ -10,8 +10,16 @@
 //! is retried once wider. The query is index-driven and bounded; it never
 //! enumerates the collection and never writes: indexing is
 //! `advance_message_search_index`, run off the request path.
+//!
+//! Candidates only name their thread; the thread's record is hydrated per
+//! distinct thread, a bounded number at a time, and remembered for the whole
+//! request (`ThreadHydration`), so the widened fetch and the own-thread scan
+//! never read again a thread an earlier fetch resolved, found or not.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, PoisonError};
+
+use futures::{StreamExt, TryStreamExt};
 
 use ironclaw_filesystem::{
     FilesystemError, Filter, IndexKind, IndexSpec, Page, RecordKind, RootFilesystem, VersionedEntry,
@@ -26,8 +34,8 @@ use crate::history_search::{
 };
 use crate::{
     ExternalThreadSummary, FilesystemSessionThreadService, SearchThreadMessagesRequest,
-    SearchThreadMessagesResponse, SessionThreadError, SessionThreadService, ThreadHistoryRequest,
-    ThreadMessageRecord, history_query_terms, term_coverage,
+    SearchThreadMessagesResponse, SessionThreadError, SessionThreadRecord, SessionThreadService,
+    ThreadHistoryRequest, ThreadMessageRecord, history_query_terms, term_coverage,
 };
 
 use super::{
@@ -85,8 +93,15 @@ where
         }
         let index_complete = self.search_index_complete(&request.scope).await?;
         let wanted = clamp_max_threads(request.max_threads);
+        let hydration = ThreadHydration::default();
         let Some(mut pool) = self
-            .collect(&request, &terms, HISTORY_SEARCH_CANDIDATES, None)
+            .collect(
+                &request,
+                &terms,
+                HISTORY_SEARCH_CANDIDATES,
+                None,
+                &hydration,
+            )
             .await?
         else {
             // An undeclared index answers nothing yet: not complete.
@@ -98,7 +113,13 @@ where
         let mut groups = pool.group(&terms, &request);
         if pool.saturated && tier_zero_groups(&groups, &request) < wanted {
             if let Some(wide) = self
-                .collect(&request, &terms, HISTORY_SEARCH_WIDE_CANDIDATES, None)
+                .collect(
+                    &request,
+                    &terms,
+                    HISTORY_SEARCH_WIDE_CANDIDATES,
+                    None,
+                    &hydration,
+                )
                 .await?
             {
                 pool = wide;
@@ -112,7 +133,7 @@ where
                 && request.thread_id.is_none()
                 && tier_zero_groups(&groups, &request) < wanted
             {
-                self.scan_own_threads(&request, &terms, &mut pool, &groups, wanted)
+                self.scan_own_threads(&request, &terms, &mut pool, &groups, &hydration)
                     .await?;
                 groups = pool.group(&terms, &request);
             }
@@ -125,12 +146,15 @@ where
 
     /// Candidates under the request's prefixes (or one thread's, when
     /// `thread` is given); `None` when the FTS index is not declared yet.
+    /// Thread records come from `hydration`, which reads only the threads no
+    /// earlier fetch of this request resolved.
     async fn collect(
         &self,
         request: &SearchThreadMessagesRequest,
         terms: &[String],
         limit: u32,
         thread: Option<&ThreadId>,
+        hydration: &ThreadHydration,
     ) -> Result<Option<CandidatePool>, SessionThreadError> {
         let scope = &request.scope;
         let narrowed = thread.or(request.thread_id.as_ref());
@@ -168,7 +192,7 @@ where
             pool.candidates
                 .extend(RankedCandidate::from_record(&record, backend_rank));
         }
-        let mut external_threads = Vec::new();
+        let mut external_threads: HashSet<ThreadId> = HashSet::new();
         for (backend_rank, row) in external.into_iter().enumerate() {
             if row.entry.kind.as_ref().map(RecordKind::as_str) != Some(EXTERNAL_PROJECTION_KIND) {
                 continue;
@@ -181,67 +205,117 @@ where
             if !row.path.as_str().contains(&expected) {
                 continue;
             }
-            if !external_threads.contains(&stored.thread_id) {
-                external_threads.push(stored.thread_id.clone());
-            }
+            external_threads.insert(stored.thread_id.clone());
             pool.candidates.extend(RankedCandidate::from_external(
                 stored.thread_id,
                 &stored.message,
                 backend_rank,
             ));
         }
-        let mut seen: Vec<ThreadId> = Vec::new();
+        // Distinct candidate threads in candidate order, each with whether
+        // an external projection named it (only those may fall back to the
+        // projection summary).
+        let mut seen: HashSet<&ThreadId> = HashSet::new();
+        let mut wanted: Vec<WantedThread> = Vec::new();
         for candidate in &pool.candidates {
-            if !seen.contains(&candidate.thread_id) {
-                seen.push(candidate.thread_id.clone());
+            if seen.insert(&candidate.thread_id) {
+                wanted.push(WantedThread {
+                    external: external_threads.contains(&candidate.thread_id),
+                    thread_id: candidate.thread_id.clone(),
+                });
             }
         }
-        for thread_id in seen {
+        pool.threads = self.hydrate_threads(scope, &wanted, hydration).await?;
+        Ok(Some(pool))
+    }
+
+    /// The records of `wanted` threads that are results. Threads `hydration`
+    /// has not resolved yet are read `HYDRATION_CONCURRENCY` at a time, in
+    /// `wanted` order (so the first failing thread in that order is the error
+    /// returned), and remembered whether they resolved or not.
+    async fn hydrate_threads(
+        &self,
+        scope: &crate::ThreadScope,
+        wanted: &[WantedThread],
+        hydration: &ThreadHydration,
+    ) -> Result<HashMap<ThreadId, SessionThreadRecord>, SessionThreadError> {
+        let reads = hydration.pending(wanted);
+        if !reads.is_empty() {
+            let resolved: Vec<ResolvedThread> = futures::stream::iter(reads)
+                .map(|read| self.hydrate_thread(scope, read))
+                .buffered(HYDRATION_CONCURRENCY)
+                .try_collect()
+                .await?;
+            hydration.remember(resolved);
+        }
+        Ok(hydration.records(wanted))
+    }
+
+    /// One thread's missing reads: its session record (exact-scope ownership
+    /// and the index overlay are `read_thread`'s) and, when it has none and
+    /// an external projection named it, its projection summary.
+    async fn hydrate_thread(
+        &self,
+        scope: &crate::ThreadScope,
+        read: PendingRead,
+    ) -> Result<ResolvedThread, SessionThreadError> {
+        let mut resolved = ResolvedThread {
+            thread_id: read.thread_id,
+            session: None,
+            external: None,
+        };
+        let mut has_session = false;
+        if read.session {
             match self
                 .read_thread(ThreadHistoryRequest {
                     scope: scope.clone(),
-                    thread_id: thread_id.clone(),
+                    thread_id: resolved.thread_id.clone(),
                 })
                 .await
             {
                 Ok(record) => {
-                    pool.threads.insert(thread_id, record);
+                    has_session = true;
+                    resolved.session = Some(Some(record));
                 }
-                // A CLI-only thread (a fork or delegated child the
-                // orchestrator made) has no session record: its projection
-                // summary names it instead.
-                Err(SessionThreadError::UnknownThread { .. })
-                    if external_threads.contains(&thread_id) =>
-                {
-                    if let Some(summary) = self.projection_summary(scope, &thread_id).await? {
-                        pool.threads
-                            .insert(thread_id, external_thread_record(scope, &summary));
-                    }
-                }
-                // A message whose thread record is gone is not a result.
-                Err(SessionThreadError::UnknownThread { .. }) => {}
+                // A message whose thread record is gone (or is another
+                // scope's) is not a result.
+                Err(SessionThreadError::UnknownThread { .. }) => resolved.session = Some(None),
                 Err(error) => return Err(error),
             }
         }
-        Ok(Some(pool))
+        // A CLI-only thread (a fork or delegated child the orchestrator
+        // made) has no session record: its projection summary names it
+        // instead.
+        if read.summary && !has_session {
+            resolved.external = Some(
+                self.projection_summary(scope, &resolved.thread_id)
+                    .await?
+                    .map(|summary| external_thread_record(scope, &summary)),
+            );
+        }
+        Ok(resolved)
     }
 
-    /// Search tier-0 threads one at a time, newest activity first, adding
-    /// their candidates to `pool` until `wanted` tier-0 threads match or
-    /// `OWN_SCAN_MAX_THREADS` were searched.
+    /// Search tier-0 threads, newest activity first, adding their candidates
+    /// to `pool` until enough tier-0 threads match to fill the answer or
+    /// `OWN_SCAN_MAX_THREADS` were searched. Threads are searched
+    /// `OWN_SCAN_CONCURRENCY` at a time but absorbed strictly in listing
+    /// order, and the scan stops at the same thread a one-by-one scan would:
+    /// searches started past that point are dropped unobserved.
     async fn scan_own_threads(
         &self,
         request: &SearchThreadMessagesRequest,
         terms: &[String],
         pool: &mut CandidatePool,
         groups: &[crate::ThreadSearchResult],
-        wanted: usize,
+        hydration: &ThreadHydration,
     ) -> Result<(), SessionThreadError> {
+        let wanted = clamp_max_threads(request.max_threads);
         let mut found = tier_zero_groups(groups, request);
         let mut searched = 0usize;
         let mut cursor = None;
-        let in_groups: Vec<ThreadId> = groups.iter().map(|g| g.thread.thread_id.clone()).collect();
-        loop {
+        let in_groups: HashSet<&ThreadId> = groups.iter().map(|g| &g.thread.thread_id).collect();
+        while found < wanted && searched < OWN_SCAN_MAX_THREADS {
             let page = self
                 .list_threads_for_scope(crate::ListThreadsForScopeRequest {
                     scope: request.scope.clone(),
@@ -249,20 +323,26 @@ where
                     cursor: cursor.take(),
                 })
                 .await?;
-            for thread in page.threads {
-                if found >= wanted || searched >= OWN_SCAN_MAX_THREADS {
-                    return Ok(());
-                }
-                if request.tier_of(&thread) != 0 || in_groups.contains(&thread.thread_id) {
-                    continue;
-                }
-                searched += 1;
-                let Some(own) = self
-                    .collect(request, terms, OWN_SCAN_HITS, Some(&thread.thread_id))
-                    .await?
-                else {
+            let own: Vec<ThreadId> = page
+                .threads
+                .into_iter()
+                .filter(|thread| {
+                    request.tier_of(thread) == 0 && !in_groups.contains(&thread.thread_id)
+                })
+                .map(|thread| thread.thread_id)
+                .take(OWN_SCAN_MAX_THREADS - searched)
+                .collect();
+            let mut scans = futures::stream::iter(own)
+                .map(|thread_id| async move {
+                    self.collect(request, terms, OWN_SCAN_HITS, Some(&thread_id), hydration)
+                        .await
+                })
+                .buffered(OWN_SCAN_CONCURRENCY);
+            while let Some(scanned) = scans.next().await {
+                let Some(own) = scanned? else {
                     return Ok(());
                 };
+                searched += 1;
                 if own
                     .candidates
                     .iter()
@@ -271,13 +351,18 @@ where
                     found += 1;
                 }
                 pool.absorb(own);
+                if found >= wanted {
+                    return Ok(());
+                }
             }
             match page.next_cursor {
                 Some(next) => cursor = Some(next),
                 None => return Ok(()),
             }
         }
+        Ok(())
     }
+
     /// Ranked rows under `prefix`; `None` when the index is not declared.
     async fn fts_rows(
         &self,
@@ -331,12 +416,120 @@ const OWN_SCAN_PAGE: u32 = 100;
 const OWN_SCAN_MAX_THREADS: usize = 300;
 /// Candidates fetched per own thread.
 const OWN_SCAN_HITS: u32 = 20;
+/// Own threads searched at once during the scan.
+const OWN_SCAN_CONCURRENCY: usize = 8;
+/// Threads hydrated at once for one candidate batch.
+const HYDRATION_CONCURRENCY: usize = 16;
+
+/// A candidate thread to hydrate, and whether an external projection in the
+/// same fetch named it.
+struct WantedThread {
+    thread_id: ThreadId,
+    external: bool,
+}
+
+/// The reads a thread still needs in this request.
+struct PendingRead {
+    thread_id: ThreadId,
+    session: bool,
+    summary: bool,
+}
+
+/// What `PendingRead` found; a `None` field was not read.
+struct ResolvedThread {
+    thread_id: ThreadId,
+    session: Option<Option<SessionThreadRecord>>,
+    external: Option<Option<SessionThreadRecord>>,
+}
+
+/// Request-local memory of hydrated threads, shared by the narrow fetch, the
+/// widened fetch and the own-thread scan of one search. It lives for one
+/// request only, so it is never stale across requests; the lock is never
+/// held across I/O.
+#[derive(Default)]
+struct ThreadHydration {
+    state: Mutex<HydrationState>,
+}
+
+#[derive(Default)]
+struct HydrationState {
+    /// Session record per thread read so far; `None` is a confirmed miss
+    /// (no record, or not this scope's).
+    session: HashMap<ThreadId, Option<SessionThreadRecord>>,
+    /// For threads without a session record whose summary was looked up:
+    /// the record built from it; `None` when there is no summary either.
+    external: HashMap<ThreadId, Option<SessionThreadRecord>>,
+}
+
+impl ThreadHydration {
+    fn state(&self) -> std::sync::MutexGuard<'_, HydrationState> {
+        // The guarded maps are only ever inserted into, so a panic while the
+        // lock was held leaves them usable.
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The reads `wanted` threads still need, in `wanted` order.
+    fn pending(&self, wanted: &[WantedThread]) -> Vec<PendingRead> {
+        let state = self.state();
+        wanted
+            .iter()
+            .filter_map(|want| {
+                let summary = want.external && !state.external.contains_key(&want.thread_id);
+                let read = match state.session.get(&want.thread_id) {
+                    Some(Some(_)) => return None,
+                    Some(None) if !summary => return None,
+                    Some(None) => PendingRead {
+                        thread_id: want.thread_id.clone(),
+                        session: false,
+                        summary: true,
+                    },
+                    None => PendingRead {
+                        thread_id: want.thread_id.clone(),
+                        session: true,
+                        summary,
+                    },
+                };
+                Some(read)
+            })
+            .collect()
+    }
+
+    fn remember(&self, resolved: Vec<ResolvedThread>) {
+        let mut state = self.state();
+        for thread in resolved {
+            if let Some(external) = thread.external {
+                state.external.insert(thread.thread_id.clone(), external);
+            }
+            if let Some(session) = thread.session {
+                state.session.insert(thread.thread_id, session);
+            }
+        }
+    }
+
+    /// Records of the `wanted` threads that are results: the session record,
+    /// or the summary's when there is none and an external projection in
+    /// this fetch named the thread.
+    fn records(&self, wanted: &[WantedThread]) -> HashMap<ThreadId, SessionThreadRecord> {
+        let state = self.state();
+        wanted
+            .iter()
+            .filter_map(|want| {
+                let record = match state.session.get(&want.thread_id)? {
+                    Some(session) => session,
+                    None if want.external => state.external.get(&want.thread_id)?.as_ref()?,
+                    None => return None,
+                };
+                Some((want.thread_id.clone(), record.clone()))
+            })
+            .collect()
+    }
+}
 
 /// Candidates and the records of the threads they belong to.
 #[derive(Default)]
 struct CandidatePool {
     candidates: Vec<RankedCandidate>,
-    threads: HashMap<ThreadId, crate::SessionThreadRecord>,
+    threads: HashMap<ThreadId, SessionThreadRecord>,
     saturated: bool,
 }
 
@@ -360,3 +553,6 @@ impl CandidatePool {
         self.threads.extend(other.threads);
     }
 }
+
+#[cfg(test)]
+mod tests;

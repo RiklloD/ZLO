@@ -104,6 +104,8 @@ ironclaw_trace_commons = { path = "../../domains/ironclaw_trace_commons", featur
 axum = { workspace = true, features = ["macros"] }
 http = { workspace = true }
 http-body-util = { workspace = true }
+# Decodes the gzipped inbox list in `tests/inbox_events_routes.rs`.
+flate2 = "1"
 # End-to-end session test (`tests/session_round_trip.rs`) drives the
 # composed `webui_v2_app` with a minimal `ProductSurface` stub so
 # the assertion covers SessionAuthenticator + the v2 route surface

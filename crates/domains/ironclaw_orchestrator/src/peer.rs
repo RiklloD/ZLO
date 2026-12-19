@@ -487,7 +487,7 @@ fn remote_request_key(caller: &str, key: &str) -> String {
     format!("peer_{}", hex::encode(&digest[..16]))
 }
 
-fn peer_error(error: PeerLinkError) -> OrchestratorError {
+pub(crate) fn peer_error(error: PeerLinkError) -> OrchestratorError {
     OrchestratorError::request(error.code(), error.to_string())
 }
 
@@ -559,20 +559,6 @@ impl Engine {
         }
     }
 
-    async fn peer_request(&self, ctx: &CallContext, input: Value) -> Result<PeerToolRequest> {
-        let origin_label = match self.peers()?.local_environment().await {
-            Ok((_, label)) => label,
-            Err(_) => "another machine".to_string(),
-        };
-        Ok(PeerToolRequest {
-            input,
-            mode_limit: self.caller_mode(&ctx.thread_id).await,
-            caller_key: caller_key(&ctx.thread_id),
-            origin_label,
-            unattended: Some(self.caller_unattended(ctx)),
-        })
-    }
-
     /// Run a tool whose input names another environment there. `None` when
     /// the input names this machine (the caller runs it here).
     pub(crate) async fn forward_tool(
@@ -620,9 +606,17 @@ impl Engine {
             }
             _ => {}
         }
+        if name == "t3_thread" && input["action"] == "search" && raw.eq_ignore_ascii_case("all") {
+            return self.search_everywhere(ctx, input).await;
+        }
         let link = self.resolve_link(raw).await?;
         if name == "t3_delegate" {
             return self.remote_delegate(ctx, &link, input).await;
+        }
+        match (name, input["action"].as_str()) {
+            ("t3_files", Some("fetch")) => return self.fetch_file(ctx, &link, input).await,
+            ("t3_files", Some("send")) => return self.send_file(ctx, &link, input).await,
+            _ => {}
         }
         if name == "t3_task"
             && let Some(local) = self.remote_task_for_local_view(input).await?
@@ -630,12 +624,9 @@ impl Engine {
             // A task id from here that follows a remote child: answer locally.
             return Ok(local);
         }
-        let request = self.peer_request(ctx, without_environment(input)).await?;
         let mut value = self
-            .peers()?
-            .call_tool(&link.environment_id, name, request)
-            .await
-            .map_err(peer_error)?;
+            .call_peer(ctx, &link.environment_id, name, without_environment(input))
+            .await?;
         if name == "t3_thread" && input["action"] == "send" && value["ok"] != Value::Bool(false) {
             // A message to a child there whose task already ended here: its
             // reply is followed back instead of being lost. Log any local
@@ -907,7 +898,9 @@ impl Engine {
             };
             let answer = peers
                 .call_tool(&record.environment_id, "t3_delegate", request)
-                .await?;
+                .await;
+            self.peer_liveness.record(&record.environment_id, &answer);
+            let answer = answer?;
             // The other computer has no checkout to put this folder in: the
             // task goes without it, and says so in its result (never dropped
             // silently).
@@ -1227,6 +1220,7 @@ impl Engine {
                 .await,
             )
             .await;
+        self.peer_liveness.record(&record.environment_id, &answer);
         let view = match answer {
             Ok(view) => view,
             Err(error @ (PeerLinkError::NotLinked(_) | PeerLinkError::Revoked(_))) => {
@@ -1314,7 +1308,10 @@ impl Engine {
 
     /// `environment: "auto"`: the machine with the most headroom, weighted
     /// by each link's preference. `None` picks this machine.
-    async fn pick_environment(&self, ctx: &CallContext) -> Result<Option<PeerLinkSummary>> {
+    pub(crate) async fn pick_environment(
+        &self,
+        ctx: &CallContext,
+    ) -> Result<Option<PeerLinkSummary>> {
         let peers = self.peers()?;
         let mut best: Option<(f64, Option<PeerLinkSummary>)> = None;
         let local = self.local_resources().await;
@@ -1329,10 +1326,16 @@ impl Engine {
             {
                 continue;
             }
-            let Some(weight) = link.preference.weight() else {
+            // Known silent lately: never waited on again for `auto`.
+            let (Some(weight), false) = (
+                link.preference.weight(),
+                self.peer_liveness.known(&link.environment_id) == Some(false),
+            ) else {
                 continue;
             };
-            let Ok(resources) = peers.resources(&link.environment_id).await else {
+            let answer = peers.resources(&link.environment_id).await;
+            self.peer_liveness.record(&link.environment_id, &answer);
+            let Ok(resources) = answer else {
                 continue;
             };
             if resources.is_full() {
@@ -1364,10 +1367,14 @@ impl Engine {
         let Some(peers) = self.peer_links.get() else {
             return Value::Null;
         };
-        let local = match peers.local_environment().await {
+        let device = peers.local_device();
+        let mut local = match peers.local_environment().await {
             Ok((id, label)) => json!({"environmentId": id.as_str(), "label": label, "local": true}),
             Err(_) => json!({"local": true}),
         };
+        local["os"] = json!(device.os);
+        local["arch"] = json!(device.arch);
+        local["hostname"] = json!(device.hostname);
         let links: Vec<Value> = match peers.links().await {
             Ok(links) => links
                 .into_iter()
@@ -1376,6 +1383,7 @@ impl Engine {
                         "environmentId": l.environment_id, "label": l.label,
                         "access": l.access.as_str(), "preference": l.preference,
                         "expiresAt": l.expires_at, "revoked": l.revoked,
+                        "os": l.device.os, "arch": l.device.arch, "hostname": l.device.hostname,
                     })
                 })
                 .collect(),

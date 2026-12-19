@@ -55,6 +55,31 @@ pub(crate) use self::models_endpoint::*;
 pub(crate) use self::request::effective_cache_retention;
 use self::request::*;
 
+/// How often a buffered call reports that it is still waiting.
+const BUFFERED_PROGRESS_INTERVAL: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Await a buffered call for a streaming caller, telling the sink at a steady
+/// interval that the call is alive. `call` must carry its own deadline (see
+/// `RigAdapter::bounded_completion`): the reports stop when it does, so a
+/// hung provider is still cut off, only later than a silent stream would be.
+async fn with_buffered_progress<T>(
+    sink: &dyn CompletionStreamSink,
+    call: impl Future<Output = T>,
+) -> T {
+    tokio::pin!(call);
+    let mut ticks = tokio::time::interval_at(
+        tokio::time::Instant::now() + BUFFERED_PROGRESS_INTERVAL,
+        BUFFERED_PROGRESS_INTERVAL,
+    );
+    loop {
+        tokio::select! {
+            biased;
+            out = &mut call => return out,
+            _ = ticks.tick() => sink.progress().await,
+        }
+    }
+}
+
 /// Adapter that wraps a rig-core `CompletionModel` and implements `LlmProvider`.
 pub struct RigAdapter<M: CompletionModel> {
     model: M,
@@ -82,6 +107,9 @@ pub struct RigAdapter<M: CompletionModel> {
     /// Whether this provider has been live-validated for rig-core streaming.
     /// Untested rig-backed providers retain the buffered trait fallback.
     native_streaming: bool,
+    /// Wall-clock bound on one buffered completion. The HTTP client carries
+    /// no total timeout, so this is the only bound on a buffered call.
+    buffered_timeout: std::time::Duration,
     /// Whether this rig-core provider serializes `CompletionRequest::output_schema`.
     ///
     /// rig-core 0.36's dedicated DeepSeek and OpenRouter request paths accept
@@ -140,6 +168,9 @@ impl<M: CompletionModel> RigAdapter<M> {
             default_additional_params: None,
             default_max_tokens: None,
             native_streaming: false,
+            buffered_timeout: std::time::Duration::from_secs(
+                crate::config::BUFFERED_COMPLETION_TIMEOUT_SECS,
+            ),
             structured_output_supported: false,
             json_object_supported: false,
             prompt_cache_key_supported: false,
@@ -147,6 +178,32 @@ impl<M: CompletionModel> RigAdapter<M> {
             effort_style: None,
             tool_schema_policy: ToolSchemaPolicy::StrictOpenAi,
             automatic_cache_retention: CacheRetention::None,
+        }
+    }
+
+    /// Bound buffered completions from the configured request timeout (see
+    /// [`crate::config::buffered_completion_timeout`]).
+    pub(crate) fn with_request_timeout(mut self, request_timeout_secs: u64) -> Self {
+        self.buffered_timeout = crate::config::buffered_completion_timeout(request_timeout_secs);
+        self
+    }
+
+    /// One buffered rig call under the adapter's deadline.
+    async fn bounded_completion(
+        &self,
+        rig_req: RigRequest,
+    ) -> Result<rig::completion::CompletionResponse<M::Response>, LlmError> {
+        match tokio::time::timeout(self.buffered_timeout, self.model.completion(rig_req)).await {
+            Ok(result) => {
+                result.map_err(|e| map_rig_error_for(&self.provider_id, &self.model_name, e))
+            }
+            Err(_elapsed) => Err(LlmError::RequestFailed {
+                provider: self.provider_id.clone(),
+                reason: format!(
+                    "request timed out after {} seconds",
+                    self.buffered_timeout.as_secs()
+                ),
+            }),
         }
     }
 
@@ -384,6 +441,7 @@ impl<M: CompletionModel> RigAdapter<M> {
                     sink.reasoning_delta(reasoning.clone()).await;
                     streamed_reasoning.push_delta(id, reasoning);
                 }
+                StreamedAssistantContent::ToolCallDelta { .. } => sink.progress().await,
                 _ => {}
             }
         }

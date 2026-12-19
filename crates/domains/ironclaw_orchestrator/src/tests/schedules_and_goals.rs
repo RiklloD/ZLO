@@ -957,3 +957,76 @@ async fn a_schedule_whose_thread_is_elsewhere_is_not_switched_on_or_run_by_an_ag
     assert!(!record.enabled);
     assert_eq!(record.run_count, 0);
 }
+
+/// A profile synced from a computer where its provider is signed in, on one
+/// where it is not: its threads, delegations and scheduled runs take this
+/// computer's own default instead of failing, and carry no model of the
+/// signed-out provider.
+#[tokio::test]
+async fn a_profile_on_a_signed_out_provider_falls_back_to_this_computers_default() {
+    use crate::profiles::{ProfileOwner, parse_profile_slug};
+    use ironclaw_product_contracts::profiles::ProfileSettings;
+
+    let h = harness().await;
+    let cli = Arc::new(FakeRuntime {
+        name: Some("cli"),
+        signed_out: true,
+        ..FakeRuntime::default()
+    });
+    h.engine.register_runtime(cli.clone());
+    let store = h.engine.store();
+    let coder = parse_profile_slug("coder").unwrap();
+    let settings = ProfileSettings {
+        display_name: "Coder".into(),
+        default_provider: Some("cli".into()),
+        default_model: Some("m2".into()),
+        ..ProfileSettings::default()
+    };
+    store
+        .create_profile(&ProfileOwner::from(&scope()), &coder, &settings)
+        .await
+        .unwrap();
+    assert_eq!(
+        h.engine.signed_out_provider(&settings, &scope()).await,
+        Some("cli".to_string())
+    );
+
+    let t = tid("t");
+    h.engine.ensure_thread(&t, &scope(), None).await.unwrap();
+    store.set_thread_profile(&t, &coder).await.unwrap();
+    let profile = store.thread_profile(&t).await.unwrap().unwrap();
+    assert!(!h.engine.bind_profile_runtime(&t, &profile).await.unwrap());
+    let kept = store.thread(&t).await.unwrap().unwrap();
+    assert_eq!(kept.runtime_id.as_str(), "fake");
+    assert_eq!(kept.provider, None);
+    assert_eq!(kept.model, None);
+    // The person sees why: the route says so.
+    let route = h.engine.route_view(&kept).await.unwrap();
+    assert_eq!(
+        route["note"], "Using this computer's default; cli is not signed in on this computer.",
+        "{route}"
+    );
+
+    let p = tid("p");
+    h.engine.ensure_thread(&p, &scope(), None).await.unwrap();
+    let task = h
+        .engine
+        .delegate(
+            &ctx("p"),
+            serde_json::from_value(json!({"task": "x", "target": {"profile": "coder"}})).unwrap(),
+        )
+        .await
+        .unwrap();
+    let child = store
+        .thread(&tid(task["childThreadId"].as_str().unwrap()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(child.runtime_id.as_str(), "fake");
+    assert_ne!(
+        child.model.as_deref(),
+        Some("m2"),
+        "no model of a signed-out provider"
+    );
+    assert!(cli.starts_on(&child.thread_id).is_empty());
+}

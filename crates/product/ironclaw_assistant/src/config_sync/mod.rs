@@ -103,6 +103,9 @@ pub struct ConfigSyncContext {
     pub home_dir: String,
     /// Export: how an itemized domain's page is cut.
     pub page: items::PageRequest,
+    /// Manifest: read every domain afresh instead of a recent cached index
+    /// (an explicit "Sync now" must never see a stale "Up to date").
+    pub fresh: bool,
     /// Apply: the return leg of a two-way domain (see
     /// `ConfigSyncApplyRequest::merge_back`).
     pub merge_back: bool,
@@ -247,6 +250,7 @@ impl ConfigSyncService {
             data_folder: self.data_folder.clone(),
             home_dir: self.home_dir.clone(),
             page: items::PageRequest::default(),
+            fresh: false,
             merge_back: false,
             peer_environment_id: None,
             here: "this computer".to_string(),
@@ -274,14 +278,22 @@ impl ConfigSyncService {
     pub async fn manifest(
         &self,
         caller: ProductSurfaceCaller,
+        fresh: bool,
     ) -> Result<ConfigSyncManifest, ConfigSyncError> {
         let environment_id = self.environment_id().await?;
-        let ctx = self.context(caller);
+        let mut ctx = self.context(caller);
+        ctx.fresh = fresh;
         let mut domains = BTreeMap::new();
-        for (domain, handler) in &self.handlers {
+        // Every domain at once: each reads its own store.
+        let digests = futures::future::join_all(self.handlers.iter().map(|(domain, handler)| {
+            let ctx = &ctx;
+            async move { (domain, handler.manifest(ctx).await) }
+        }))
+        .await;
+        for (domain, digest) in digests {
             // A domain that cannot be read here is left out, so the others
             // still sync; the carrier only moves domains both sides list.
-            let digest = match handler.manifest(&ctx).await {
+            let digest = match digest {
                 Ok(digest) => digest,
                 Err(error) => {
                     tracing::debug!(domain = domain.as_str(), %error, "config sync: domain left out of the manifest");
@@ -546,9 +558,14 @@ impl ProductSurface for ConfigSyncSurface {
         request: ProductSurfaceQueryRequest,
     ) -> Result<ProductSurfaceQueryPage, ProductSurfaceError> {
         if request.view_id == CONFIG_SYNC_MANIFEST_VIEW_ID {
+            let fresh = request
+                .input
+                .get("fresh")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let manifest = self
                 .service
-                .manifest(caller)
+                .manifest(caller, fresh)
                 .await
                 .map_err(map_sync_error)?;
             let item =

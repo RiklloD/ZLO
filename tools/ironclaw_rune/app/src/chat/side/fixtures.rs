@@ -630,6 +630,7 @@ pub fn machines(s: &mut State) {
         self_update: false,
         addresses: Vec::new(),
         peer_links: true,
+        device: Default::default(),
     });
     machine_peers(s, now);
     s.remote.linked.links = Some(Ok(vec![zlo_client::peer::PeerLinkSummary {
@@ -641,6 +642,7 @@ pub fn machines(s: &mut State) {
         expires_at: chrono::Utc::now() + chrono::Duration::days(30),
         preference: zlo_client::peer::BalancePreference::Normal,
         revoked: false,
+        device: Default::default(),
     }]));
 }
 

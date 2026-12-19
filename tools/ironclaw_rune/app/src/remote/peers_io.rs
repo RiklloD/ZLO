@@ -112,8 +112,9 @@ fn open_peer(s: &mut State, key: &str, generation: Generation, r: Resolved, tx: 
     let route_rank = r.route_rank;
     let job = backend.spawn(|c| async move {
         let session = c.session().await?;
-        let inbox = c.inbox().await?;
-        let (notifications, unread_count) = match c.list_notifications(ALERT_PAGE).await {
+        let (inbox, notifications) = tokio::join!(c.inbox(), c.list_notifications(ALERT_PAGE));
+        let inbox = inbox?;
+        let (notifications, unread_count) = match notifications {
             Ok(page) => (page.notifications, page.unread_count),
             Err(e) => {
                 tracing::debug!(error = %e, "peer notifications read failed");

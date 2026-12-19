@@ -142,6 +142,8 @@ pub struct Engine {
     pub(crate) consoles: crate::console::Consoles,
     /// Linked environments (`crate::peer`), plugged in by the host.
     pub(crate) peer_links: OnceLock<Arc<dyn ironclaw_product_contracts::peer::PeerLinkService>>,
+    /// Which linked environments answered lately (`crate::linked_machines`).
+    pub(crate) peer_liveness: crate::linked_machines::Liveness,
     /// Where answered secrets go (`crate::agent_requests`), plugged in by the host.
     pub(crate) secret_vault: OnceLock<Arc<dyn crate::agent_requests::SecretVault>>,
     /// Tool calls waiting on an agent request, woken when it is answered.
@@ -243,6 +245,7 @@ impl Engine {
             git_checkpoints: StdMutex::new(HashMap::new()),
             consoles: Default::default(),
             peer_links: OnceLock::new(),
+            peer_liveness: Default::default(),
             secret_vault: OnceLock::new(),
             runtime_discovery: OnceLock::new(),
             cli_maintenance: OnceLock::new(),
@@ -796,6 +799,7 @@ impl Engine {
                     profile,
                     files,
                     work_dir,
+                    linked_machines: self.linked_machines_note().await,
                 },
             )
             .await;
@@ -870,23 +874,18 @@ impl Engine {
         at: Millis,
         maintenance: bool,
     ) -> Result<()> {
+        let detail = json!({"run_id": run_id, "runtime": thread.runtime_id.as_str(), "turn_started_at": at,
+                            "maintenance": maintenance});
         if !self
             .store
-            .set_turn_running(&thread.thread_id, run_id, at)
+            .start_turn(&thread.thread_id, run_id, at, &self.instance_id, &detail)
             .await?
         {
             tracing::debug!("run already ended before its admission returned");
             return Ok(());
         }
         self.wake_backoff.clear(&thread.thread_id);
-        self.store
-            .put_live_work(
-                &thread.thread_id,
-                &self.instance_id,
-                &json!({"run_id": run_id, "runtime": thread.runtime_id.as_str(), "turn_started_at": at,
-                        "maintenance": maintenance}),
-            )
-            .await
+        Ok(())
     }
 
     /// Whether `thread`'s running turn is a context compaction (its prompt
@@ -914,33 +913,7 @@ impl Engine {
         self.store.reconcile_claims().await?;
         self.store.requeue_running_goal_checks().await?;
         self.skip_link_parent_results().await?;
-        // Live work another engine instance left behind was cut by its exit.
-        for work in self.store.live_work().await? {
-            if work.instance_id == self.instance_id {
-                continue;
-            }
-            let self_reporting = work.detail["runtime"]
-                .as_str()
-                .and_then(|id| RuntimeId::new(id).ok())
-                .and_then(|id| self.runtime(&id).ok())
-                .is_some_and(|rt| rt.capabilities().reports_restart_cuts);
-            self.store.delete_live_work(&work.thread_id).await?;
-            if self_reporting {
-                // Its own terminal event (`cut_by_restart`) arms the continuation.
-                continue;
-            }
-            let mut detail = work.detail.clone();
-            if detail.get("cause").is_none() {
-                detail["cause"] = json!("crash");
-            }
-            self.record_restart_intent(&work.thread_id, detail, work.updated_at)
-                .await?;
-            // The thread is not running any more, whatever its row says.
-            self.store
-                .set_turn_ended(&work.thread_id, None, TurnState::Idle, None, now_ms())
-                .await?;
-        }
-        Ok(())
+        self.recover_cut_work().await
     }
 
     // ── task finalization ───────────────────────────────────────────────
@@ -1317,29 +1290,23 @@ impl TurnEventSink for Engine {
             let Some(thread) = self.store.thread(thread_id).await? else {
                 return Ok(None);
             };
-            // Log first: `set_turn_running` refuses runs already logged, so a
-            // late admission bookkeeping write cannot resurrect this turn.
-            self.store
-                .insert_turn_log(&TurnLogRecord {
-                    id: log_id.clone(),
-                    thread_id: thread_id.clone(),
-                    run_id: run_id.clone(),
-                    status: outcome.status,
-                    started_at: thread.turn_started_at,
-                    ended_at: at,
-                    usage: outcome.usage,
-                    error: outcome.error.clone(),
-                })
-                .await?;
             let state = if outcome.status == TurnEndStatus::Failed {
                 TurnState::Error
             } else {
                 TurnState::Idle
             };
-            self.store
-                .set_turn_ended(thread_id, run_id.as_deref(), state, outcome.error.as_deref(), at)
-                .await?;
-            self.store.delete_live_work(thread_id).await?;
+            // One transaction: a failure leaves the turn running, not half ended.
+            let log = TurnLogRecord {
+                id: log_id.clone(),
+                thread_id: thread_id.clone(),
+                run_id: run_id.clone(),
+                status: outcome.status,
+                started_at: thread.turn_started_at,
+                ended_at: at,
+                usage: outcome.usage,
+                error: outcome.error.clone(),
+            };
+            self.store.end_turn(&log, state).await?;
             self.turn_ends_in_flight.paused_for_test().await;
             // Unread steers go back to the queue once the end is recorded:
             // a failed recovery stays retryable (the tick, the next send)

@@ -34,6 +34,7 @@ fn descriptor(id: &str, label: &str, one_click: bool) -> EnvironmentDescriptor {
         self_update: false,
         addresses: Vec::new(),
         peer_links: true,
+        device: Default::default(),
     }
 }
 

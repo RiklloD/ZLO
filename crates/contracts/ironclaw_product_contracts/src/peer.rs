@@ -298,6 +298,31 @@ impl BalancePreference {
     }
 }
 
+/// What kind of computer an environment runs on, so agents know a Mac
+/// from a Linux box. Every field may be missing (older builds send none).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceFacts {
+    /// `std::env::consts::OS`: `macos`, `linux`, ...
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os: Option<String>,
+    /// `std::env::consts::ARCH`: `aarch64`, `x86_64`, ...
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hostname: Option<String>,
+}
+
+impl DeviceFacts {
+    /// This build's OS and architecture, with `hostname`.
+    pub fn this_build(hostname: Option<String>) -> Self {
+        Self {
+            os: Some(std::env::consts::OS.to_string()),
+            arch: Some(std::env::consts::ARCH.to_string()),
+            hostname,
+        }
+    }
+}
+
 /// One environment this one links to.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PeerLinkSummary {
@@ -313,6 +338,9 @@ pub struct PeerLinkSummary {
     /// The last call failed with a revoked or expired link.
     #[serde(default)]
     pub revoked: bool,
+    /// What it runs on, as its descriptor said when it was linked.
+    #[serde(default, flatten)]
+    pub device: DeviceFacts,
 }
 
 /// One thing running on (or kept by) a linked environment for this one: a
@@ -362,6 +390,17 @@ pub struct PeerLinkTaskList {
     #[serde(default, rename = "spentUSD", alias = "spentUsd")]
     pub spent_usd: Option<f64>,
 }
+
+/// `GET /api/peer/v1/config-sync/manifest` (peer-to-peer config sync, Full link).
+pub const PEER_CONFIG_SYNC_MANIFEST_PATH: &str = "/api/peer/v1/config-sync/manifest";
+/// `POST /api/peer/v1/config-sync/export` (peer-to-peer config sync, Full link).
+pub const PEER_CONFIG_SYNC_EXPORT_PATH: &str = "/api/peer/v1/config-sync/export";
+/// `POST /api/peer/v1/config-sync/apply` (peer-to-peer config sync, Full link).
+pub const PEER_CONFIG_SYNC_APPLY_PATH: &str = "/api/peer/v1/config-sync/apply";
+/// `POST /api/peer/v1/thread-arrivals` (peer-to-peer thread move arrival, Operate+ link).
+pub const PEER_THREAD_ARRIVALS_PATH: &str = "/api/peer/v1/thread-arrivals";
+/// `POST /api/webchat/v2/threads/{thread_id}/move` (one-shot backend-carried move).
+pub const WEBUI_V2_THREAD_MOVE_TO_PEER_PATH: &str = "/api/webchat/v2/threads/{thread_id}/move";
 
 /// `GET` / `POST /api/peer-links/{environment_id}/limits`: what a linked
 /// environment lets this one's work use (its largest machine and spend cap),
@@ -488,6 +527,11 @@ pub trait PeerLinkService: Send + Sync {
     /// This environment's own id and label (for `t3_capabilities`).
     async fn local_environment(&self) -> Result<(EnvironmentId, String), PeerLinkError>;
 
+    /// What this environment runs on.
+    fn local_device(&self) -> DeviceFacts {
+        DeviceFacts::this_build(None)
+    }
+
     async fn links(&self) -> Result<Vec<PeerLinkSummary>, PeerLinkError>;
 
     /// Redeem `request.pairing_code` at `request.url` and store the link.
@@ -515,6 +559,16 @@ pub trait PeerLinkService: Send + Sync {
 
     /// The linked environment's headroom.
     async fn resources(&self, environment_id: &str) -> Result<EnvironmentResources, PeerLinkError>;
+
+    /// Carry `thread_id` directly from this backend to the linked `environment`
+    /// (by id or label), running export -> peer arrival -> done server-side.
+    async fn carry_thread(
+        &self,
+        _thread_id: &str,
+        _environment: &str,
+    ) -> Result<Value, PeerLinkError> {
+        Err(PeerLinkError::Unavailable)
+    }
 }
 
 /// Records of the links this environment holds (no tokens: those live in
@@ -755,6 +809,22 @@ pub trait SecretReferenceReader: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn device_facts_are_additive_on_a_link() {
+        let mut raw = serde_json::json!({
+            "environment_id": "e", "label": "vps", "urls": [], "access": "operate",
+            "linked_at": "2026-12-01T00:00:00Z", "expires_at": "2099-01-01T00:00:00Z",
+        });
+        let old: PeerLinkSummary = serde_json::from_value(raw.clone()).unwrap();
+        assert_eq!(old.device, DeviceFacts::default(), "an older record reads");
+        raw["os"] = "linux".into();
+        raw["arch"] = "x86_64".into();
+        let new: PeerLinkSummary = serde_json::from_value(raw).unwrap();
+        assert_eq!(new.device.os.as_deref(), Some("linux"));
+        let wire = serde_json::to_value(&new).unwrap();
+        assert_eq!(wire["arch"], "x86_64", "flattened on the wire");
+    }
 
     #[test]
     fn outside_session_ids_are_only_ones_mint_could_make() {

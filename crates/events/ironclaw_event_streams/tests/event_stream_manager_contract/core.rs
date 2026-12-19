@@ -421,6 +421,7 @@ async fn in_memory_replay_tails_are_bounded_by_scope_count() {
             .replay_after(tail("thread-b"), None, 16)
             .await
             .unwrap()
+            .envelopes
             .is_empty(),
         "the least recently published scope is evicted"
     );
@@ -429,6 +430,7 @@ async fn in_memory_replay_tails_are_bounded_by_scope_count() {
             .replay_after(tail("thread-a"), None, 16)
             .await
             .unwrap()
+            .envelopes
             .len(),
         2
     );
@@ -437,6 +439,7 @@ async fn in_memory_replay_tails_are_bounded_by_scope_count() {
             .replay_after(tail("thread-c"), None, 16)
             .await
             .unwrap()
+            .envelopes
             .len(),
         1
     );

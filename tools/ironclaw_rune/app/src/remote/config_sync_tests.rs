@@ -331,9 +331,9 @@ fn memory_goes_there_and_comes_back_and_a_settled_difference_is_not_carried_agai
     }
     config_sync::sync(&mut s);
     settle(&mut s, &mut pump);
-    // Each leg: the receiver's index, then the sender's page, then the
-    // receiver's apply. The second leg writes this computer.
-    assert_eq!(gw_a.requests_to("/config-sync/export"), 2);
+    // Leg 1 reads receiver B's index, then A's page, then B's apply. Leg 2
+    // reuses A's index from leg 1, so A gets only one export call.
+    assert_eq!(gw_a.requests_to("/config-sync/export"), 1);
     assert_eq!(gw_b.requests_to("/config-sync/export"), 2);
     assert_eq!(gw_b.requests_to("/config-sync/apply"), 1);
     assert_eq!(gw_a.requests_to("/config-sync/apply"), 1);
@@ -351,7 +351,7 @@ fn memory_goes_there_and_comes_back_and_a_settled_difference_is_not_carried_agai
     config_sync::sync(&mut s);
     settle(&mut s, &mut pump);
     assert_eq!(gw_b.requests_to("/config-sync/manifest"), 2);
-    assert_eq!(gw_a.requests_to("/config-sync/export"), 2);
+    assert_eq!(gw_a.requests_to("/config-sync/export"), 1);
     assert_eq!(gw_b.requests_to("/config-sync/apply"), 1);
 
     // "Sync now" compares everything again.

@@ -4801,6 +4801,7 @@ dependencies = [
  "ironclaw_host_api",
  "ironclaw_libsql_runtime",
  "ironclaw_product_contracts",
+ "ironclaw_safety",
  "libc",
  "libsql",
  "secrecy",
@@ -4869,6 +4870,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "futures-util",
  "ironclaw_extension_contracts",
  "ironclaw_host_api",
  "secrecy",
@@ -5378,6 +5380,7 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "chrono",
+ "flate2",
  "futures",
  "hex",
  "hmac",

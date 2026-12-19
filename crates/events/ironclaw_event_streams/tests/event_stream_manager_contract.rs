@@ -11,5 +11,7 @@ mod core;
 mod misc;
 #[path = "event_stream_manager_contract/redaction_live.rs"]
 mod redaction_live;
+#[path = "event_stream_manager_contract/replay_completeness.rs"]
+mod replay_completeness;
 #[path = "event_stream_manager_contract/subscription.rs"]
 mod subscription;

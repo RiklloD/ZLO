@@ -3,7 +3,7 @@
 //! Every mutation carries a fresh `client_action_id`, the gateway's
 //! idempotency key, exactly like the SPA.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use ironclaw_product_contracts::inbound_requests::{
@@ -90,13 +90,47 @@ pub(crate) fn same_origin_redirects() -> reqwest::redirect::Policy {
     })
 }
 
+/// Process-wide HTTP pool shared across all `Client` instances so reconnects
+/// and peer switches reuse warm TLS connections instead of handshaking cold.
+fn shared_http_client() -> Result<reqwest::Client, ClientError> {
+    static POOL: OnceLock<reqwest::Client> = OnceLock::new();
+    if let Some(client) = POOL.get() {
+        return Ok(client.clone());
+    }
+    let built = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .pool_idle_timeout(Duration::from_secs(90))
+        .tcp_keepalive(Duration::from_secs(15))
+        .user_agent(concat!("zlo/", env!("CARGO_PKG_VERSION")))
+        .redirect(same_origin_redirects())
+        .build()?;
+    let _ = POOL.set(built.clone());
+    Ok(POOL.get().cloned().unwrap_or(built))
+}
+
+const MAX_RATE_LIMIT_RETRIES: usize = 6;
+
+/// Parse HTTP `Retry-After` (delta-seconds) clamped to a bounded wait, or fall
+/// back to a small exponential backoff.
+pub(crate) fn retry_after_delay(
+    headers: &reqwest::header::HeaderMap,
+    attempt: usize,
+) -> Duration {
+    if let Some(raw) = headers
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        && let Ok(secs) = raw.parse::<u64>()
+    {
+        return Duration::from_secs(secs.clamp(1, 15));
+    }
+    let fallback_ms = (500u64 << attempt.min(4)).min(10_000);
+    Duration::from_millis(fallback_ms)
+}
+
 impl Client {
     pub fn new(conn: Connection) -> Result<Self, ClientError> {
-        let http = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(5))
-            .user_agent(concat!("zlo/", env!("CARGO_PKG_VERSION")))
-            .redirect(same_origin_redirects())
-            .build()?;
+        let http = shared_http_client()?;
         Ok(Self {
             inner: Arc::new(Inner { http, conn }),
         })
@@ -114,15 +148,31 @@ impl Client {
             .bearer_auth(self.inner.conn.token.expose())
     }
 
+    async fn send_retrying(req: RequestBuilder) -> Result<reqwest::Response, ClientError> {
+        let mut attempt = 0usize;
+        let mut current = req.timeout(Duration::from_secs(30));
+        loop {
+            let next_retry = current.try_clone();
+            let resp = current.send().await?;
+            if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
+                && attempt < MAX_RATE_LIMIT_RETRIES
+                && let Some(cloned) = next_retry
+            {
+                let delay = retry_after_delay(resp.headers(), attempt);
+                tokio::time::sleep(delay).await;
+                attempt += 1;
+                current = cloned;
+                continue;
+            }
+            return Ok(resp);
+        }
+    }
+
     pub(crate) async fn send<T: DeserializeOwned>(
         &self,
         req: RequestBuilder,
     ) -> Result<T, ClientError> {
-        let resp = req
-            .header(reqwest::header::ACCEPT, "application/json")
-            .timeout(Duration::from_secs(30))
-            .send()
-            .await?;
+        let resp = Self::send_retrying(req.header(reqwest::header::ACCEPT, "application/json")).await?;
         let status = resp.status();
         let bytes = resp.bytes().await?;
         if !status.is_success() {
@@ -137,7 +187,7 @@ impl Client {
 
     /// For routes that answer 204 with no body.
     pub(crate) async fn send_unit(&self, req: RequestBuilder) -> Result<(), ClientError> {
-        let resp = req.timeout(Duration::from_secs(30)).send().await?;
+        let resp = Self::send_retrying(req).await?;
         let status = resp.status();
         if !status.is_success() {
             let text = resp.text().await?;

@@ -11,8 +11,12 @@
 //! live copy however many trips it took, `live_copy`). A moved thread is
 //! not offered "Continue on" again. A failed send is a toast (`workspace::shell::thread_move`). What moves and what does not is the backend's
 //! (`ironclaw_orchestrator::thread_moves`): the conversation, title,
-//! profile, model and small attachments travel; folders, worktrees, running
-//! work and sign-ins stay.
+//! profile, model, attachments and session files travel, and a repository
+//! folder's git state (branch, commit, unpushed changes) is set up there in
+//! a worktree when that computer has a checkout of it; running work and
+//! sign-ins stay. The carrier (`move_thread`) checks the target's sign-ins
+//! first and notes a provider signed out there, and tells the source when a
+//! send stops part way so the thread is free there again.
 //!
 //! The action is offered for connected computers only and is off while the
 //! thread works. After the send the thread opens on the target (a warm
@@ -122,9 +126,21 @@ pub struct LiveCopy {
 /// links; the furthest copy found when a computer is not known or the
 /// links run on. `None` when the thread did not move.
 pub fn live_copy(s: &State, computer: &str, thread: &str) -> Option<LiveCopy> {
+    let local_env_id = s
+        .remote
+        .descriptor
+        .as_ref()
+        .map(|d| d.environment_id.as_str());
+    let ui_key = |env_id: &str| {
+        if local_env_id == Some(env_id) {
+            zlo_client::environments::THIS_MAC.to_string()
+        } else {
+            env_id.to_string()
+        }
+    };
     let to = |row: &InboxRow| {
         row.moved_to.as_ref().map(|m| LiveCopy {
-            key: m.environment_id.clone(),
+            key: ui_key(&m.environment_id),
             label: m.label.clone(),
             thread: m.thread_id.clone(),
         })
@@ -217,19 +233,56 @@ pub fn send(s: &mut State, from: &str, thread: &str, to: &str) {
         to: to.to_string(),
         run,
     });
+    let canonical_id = |key: &str| -> String {
+        if key == zlo_client::environments::THIS_MAC
+            && let Some(desc) = s.remote.descriptor.as_ref()
+        {
+            return desc.environment_id.clone();
+        }
+        key.to_string()
+    };
     let from_end = MoveEnd {
-        environment_id: from.to_string(),
+        environment_id: canonical_id(from),
         label: label_of(s, from),
     };
     let to_end = MoveEnd {
-        environment_id: to.to_string(),
+        environment_id: canonical_id(to),
         label: label_of(s, to),
     };
+    let sync_allowed = !super::config_sync::is_running(s, from)
+        && !super::config_sync::is_running(s, to)
+        && super::config_sync::enabled(s, from)
+        && super::config_sync::enabled(s, to);
     let delivery = s.rt.delivery();
     let from_client = source.client().clone();
     let thread = thread.to_string();
     // Only clients travel: no backend is dropped off the UI thread.
     target.spawn(move |to_client| async move {
+        if sync_allowed {
+            // Best-effort bounded pre-sync of profiles and skills so a moved
+            // thread lands with its real profile and skills even if periodic
+            // sync hasn't run yet, without stalling on a slow link.
+            use zlo_client::config_sync::{ConfigSyncDomain, SyncMemo, sync_once};
+            let excluded: std::collections::BTreeSet<_> = ConfigSyncDomain::ALL
+                .iter()
+                .copied()
+                .filter(|d| !matches!(d, ConfigSyncDomain::Profiles | ConfigSyncDomain::Skills))
+                .collect();
+            let never_stop = std::sync::atomic::AtomicBool::new(false);
+            // silent-ok: older peers, timeouts, or transient sync errors still let the move proceed.
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                sync_once(
+                    &from_client,
+                    &to_client,
+                    &excluded,
+                    SyncMemo::default(),
+                    &never_stop,
+                    true,
+                ),
+            )
+            .await;
+        }
         let result = move_thread(&from_client, &to_client, &thread, &from_end, &to_end).await;
         delivery.deliver(move |s, tx| {
             let taken = finished(s, run, result);

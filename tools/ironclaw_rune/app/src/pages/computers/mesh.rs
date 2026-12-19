@@ -893,6 +893,7 @@ mod tests {
             self_update: false,
             addresses: Vec::new(),
             peer_links: false,
+            device: Default::default(),
         });
         assert!(matches!(next_step(&s), NextStep::Ready { .. }));
     }
@@ -942,6 +943,7 @@ mod tests {
             expires_at: chrono::Utc::now(),
             preference: Default::default(),
             revoked,
+            device: Default::default(),
         };
         s.remote.linked.links = Some(Ok(vec![
             link("cloud", "Verpin cloud", "https://x.convex.site/zlo", false),

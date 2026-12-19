@@ -181,7 +181,7 @@ fn caller(user: &str, operator: bool) -> ProductSurfaceCaller {
     .with_operator_config(operator)
 }
 
-fn sh(dir: &Path, line: &str) {
+pub(super) fn sh(dir: &Path, line: &str) {
     let ok = std::process::Command::new("sh")
         .args(["-c", line])
         .current_dir(dir)
@@ -191,14 +191,14 @@ fn sh(dir: &Path, line: &str) {
     assert!(ok, "{line}");
 }
 
-struct Fixture {
+pub(super) struct Fixture {
     _dir: tempfile::TempDir,
-    repo: PathBuf,
-    engine: Arc<Engine>,
+    pub(super) repo: PathBuf,
+    pub(super) engine: Arc<Engine>,
     surface: OrchestratedProductSurface,
 }
 
-async fn fixture(console: bool) -> Fixture {
+pub(super) async fn fixture(console: bool) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let repo = dir.path().join("project");
     std::fs::create_dir_all(&repo).unwrap();

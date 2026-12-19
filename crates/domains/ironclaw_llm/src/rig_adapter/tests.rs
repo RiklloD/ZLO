@@ -158,6 +158,7 @@ mod models_endpoint_tests;
 mod provider_tests;
 mod request_tests;
 mod schema_tests;
+mod timeout_tests;
 mod wire_tests;
 
 // The finish-reason conformance suite — provider fixtures, payload

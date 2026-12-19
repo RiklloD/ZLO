@@ -225,3 +225,84 @@ impl ConfigSyncDomainHandler for KeysDomainHandler {
         Ok(result)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ironclaw_host_api::ids::{TenantId, UserId};
+    use ironclaw_product_contracts::surface::ProductSurfaceCaller;
+    use ironclaw_product_contracts::test_support::fakes::FakeOperatorSecretValueStore;
+
+    fn ctx() -> ConfigSyncContext {
+        ConfigSyncContext {
+            caller: ProductSurfaceCaller::new(
+                TenantId::new("tenant-a").expect("tenant"),
+                UserId::new("alice").expect("user"),
+                None,
+                None,
+            ),
+            data_folder: "/data".into(),
+            home_dir: "/home/alice".into(),
+            page: super::super::items::PageRequest::default(),
+            fresh: false,
+            merge_back: false,
+            peer_environment_id: Some("peer".into()),
+            here: "studio".into(),
+            notes: Arc::new(super::super::notes::SettingsNotes::new(Arc::new(
+                ironclaw_filesystem::InMemoryBackend::new(),
+            ))),
+        }
+    }
+
+    /// Secrets a plugin (a consent-gated extension package) or a channel
+    /// holds stay on their computer: only provider keys and the
+    /// Settings → Keys service keys leave, and a snapshot naming any other
+    /// handle is refused before anything is written.
+    #[tokio::test]
+    async fn plugin_and_channel_secrets_are_never_synced() {
+        let store = Arc::new(FakeOperatorSecretValueStore::new());
+        let local_only = [
+            "computer_use_plugin_token",
+            "plugin_github_token",
+            "telegram_bot_token",
+            "slack_bot_token",
+            "mcp-docs_bearer_token",
+            "llm_provider__api_key",
+            "llm_provider_openai_api_key_backup",
+            "peer_link_token_box",
+            "sync_backup_llm_provider_openai_api_key",
+        ];
+        for handle in local_only
+            .iter()
+            .chain(["llm_provider_openai_api_key", "supermemory_api_key"].iter())
+        {
+            store
+                .put(
+                    &SecretHandle::new(*handle).expect("handle"),
+                    SecretString::from(format!("value of {handle}")),
+                )
+                .await
+                .expect("put");
+        }
+        let handler = KeysDomainHandler::new(store, vec!["supermemory_api_key".to_string()]);
+        let ConfigSyncDomainPayload::Keys(payload) = handler.export(&ctx()).await.expect("export")
+        else {
+            panic!("keys payload");
+        };
+        assert_eq!(
+            payload.keys.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["llm_provider_openai_api_key", "supermemory_api_key"]
+        );
+        for handle in local_only {
+            assert!(!payload.stamps.contains_key(handle), "{handle}");
+            let mut forged = payload.clone();
+            forged.keys.insert(handle.to_string(), "x".into());
+            assert!(
+                handler
+                    .validate(&ConfigSyncDomainPayload::Keys(forged))
+                    .is_err(),
+                "{handle} is refused on arrival"
+            );
+        }
+    }
+}

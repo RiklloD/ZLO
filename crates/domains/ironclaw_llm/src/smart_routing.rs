@@ -1682,6 +1682,7 @@ mod tests {
     #[test]
     fn detects_uncertain_short_response() {
         let response = CompletionResponse {
+            served_by_model: None,
             content: "I'm not sure.".to_string(),
             input_tokens: 10,
             output_tokens: 5,
@@ -1697,6 +1698,7 @@ mod tests {
     #[test]
     fn detects_empty_response_as_uncertain() {
         let response = CompletionResponse {
+            served_by_model: None,
             content: "".to_string(),
             input_tokens: 10,
             output_tokens: 0,
@@ -1712,6 +1714,7 @@ mod tests {
     #[test]
     fn short_confident_response_is_not_uncertain() {
         let response = CompletionResponse {
+            served_by_model: None,
             content: "Yes.".to_string(),
             input_tokens: 10,
             output_tokens: 1,
@@ -1727,6 +1730,7 @@ mod tests {
     #[test]
     fn confident_response_is_not_uncertain() {
         let response = CompletionResponse {
+            served_by_model: None,
             content: "The answer is 42. This is a well-known constant from the Hitchhiker's Guide."
                 .to_string(),
             input_tokens: 10,
@@ -1792,6 +1796,7 @@ mod tests {
 
         fn response(&self) -> CompletionResponse {
             CompletionResponse {
+                served_by_model: None,
                 content: self.response.to_string(),
                 input_tokens: 10,
                 output_tokens: 5,
@@ -1872,6 +1877,7 @@ mod tests {
                 sink.text_delta((*delta).to_string()).await;
             }
             Ok(ToolCompletionResponse {
+                served_by_model: None,
                 content: Some(self.response.to_string()),
                 tool_calls: Vec::new(),
                 input_tokens: 10,

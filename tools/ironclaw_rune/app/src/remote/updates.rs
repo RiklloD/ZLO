@@ -2288,6 +2288,7 @@ mod tests {
             self_update: true,
             addresses: Vec::new(),
             peer_links: false,
+            device: Default::default(),
         };
         let v = ENVIRONMENT_PROTOCOL_VERSION;
         assert!(same_computer(&d("env-fedora", v), "env-fedora", "Fedora").is_ok());

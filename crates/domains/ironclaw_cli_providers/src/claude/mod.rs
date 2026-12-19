@@ -52,6 +52,7 @@ use tokio::process::Command;
 use tokio::sync::watch;
 
 use crate::bridge::{CliBridge, SESSION_TOKEN_TTL, SessionGrant, mcp_config_json};
+use crate::slot::{GroupGuard, ReportGuard};
 use control::{BridgedTurn, SharedSteers, Step, TurnIo};
 use input::{Input, InputState, SteerAdmit};
 use stream::TurnFold;
@@ -123,9 +124,10 @@ pub struct ClaudeCliConfig {
     pub skills: SkillListing,
 }
 
+/// What Stop and a steer need from the running turn; the slot it is
+/// published in (`slot.rs`) carries the turn's cancellation flag.
 struct ActiveTurn {
     pgid: i32,
-    cancelled: Arc<std::sync::atomic::AtomicBool>,
     /// Flips to `true` once the turn has been reported finished.
     done: watch::Receiver<bool>,
     /// The owner of the turn's stdin (see `input.rs`): a bridged turn keeps
@@ -136,13 +138,17 @@ struct ActiveTurn {
     run_id: String,
 }
 
+type Slots = crate::slot::Slots<ActiveTurn>;
+type Claim = crate::slot::Claim<ActiveTurn>;
+
 pub struct ClaudeCliRuntime {
     id: RuntimeId,
     config: ClaudeCliConfig,
     sink: Weak<dyn TurnEventSink>,
     // arch-exempt: optional_arc, a host without the gateway runs the CLI tools-off, plan #25
     bridge: Option<Arc<CliBridge>>,
-    active: Arc<Mutex<HashMap<ThreadId, ActiveTurn>>>,
+    /// One turn per thread, claimed before anything else (`slot.rs`).
+    active: Slots,
     /// Each thread's last profile context, reused when Stop restarts a turn.
     profiles: Mutex<HashMap<ThreadId, TurnProfile>>,
     /// Threads bound to their own git worktree (`TurnInput::work_dir`):
@@ -167,6 +173,8 @@ pub struct ClaudeCliRuntime {
     idle_delay: Duration,
     /// How long one frame may take to go onto the CLI's stdin.
     write_timeout: Duration,
+    #[cfg(test)]
+    seams: tests::Seams,
 }
 
 /// What one turn's process is started with, besides the session.
@@ -192,10 +200,21 @@ impl TurnPlan<'_> {
     }
 }
 
-/// A turn's per-process MCP grant: the token and the 0600 config file.
+/// A run's MCP grant: the token and the 0600 config file. Dropping it
+/// revokes the token and removes the file, however the run ends.
 struct McpSession {
+    bridge: Arc<CliBridge>,
     token: String,
     config_file: PathBuf,
+}
+
+impl Drop for McpSession {
+    fn drop(&mut self) {
+        self.bridge.revoke_token(&self.token);
+        if let Err(error) = std::fs::remove_file(&self.config_file) {
+            tracing::debug!(%error, "claude cli: could not remove the MCP config temp file");
+        }
+    }
 }
 
 impl ClaudeCliRuntime {
@@ -210,7 +229,7 @@ impl ClaudeCliRuntime {
             config,
             sink,
             bridge,
-            active: Arc::new(Mutex::new(HashMap::new())),
+            active: Slots::default(),
             profiles: Mutex::new(HashMap::new()),
             work_dirs: Mutex::new(HashMap::new()),
             compactor: Arc::default(),
@@ -222,6 +241,8 @@ impl ClaudeCliRuntime {
             exit_grace: EXIT_GRACE,
             idle_delay: compact::IDLE_DELAY,
             thinking_summaries: thinking::ThinkingSupport::probing(),
+            #[cfg(test)]
+            seams: tests::Seams::default(),
         })
     }
 
@@ -527,11 +548,9 @@ impl ClaudeCliRuntime {
         .await
     }
 
+    /// Whether a turn holds the thread, from its admission on.
     fn is_active(&self, thread: &ThreadId) -> bool {
-        self.active
-            .lock()
-            .map(|a| a.contains_key(thread))
-            .unwrap_or(false) // silent-ok: a poisoned map only happens after a panic elsewhere
+        self.active.held(thread)
     }
 
     /// Mint the turn's MCP token and write its config file (0600). `None`
@@ -563,18 +582,27 @@ impl ClaudeCliRuntime {
             file.flush().await
         }
         .await;
+        // Built first: a failed write drops it, which revokes the token.
+        let session = McpSession {
+            bridge: Arc::clone(bridge),
+            token,
+            config_file,
+        };
         match written {
-            Ok(()) => Some(McpSession { token, config_file }),
+            Ok(()) => Some(session),
             Err(error) => {
                 tracing::debug!(%error, "claude cli: mcp config not written; orchestrator tools off");
-                bridge.revoke_token(&token);
                 None
             }
         }
     }
 
+    /// `claim` is the thread's slot, taken at admission: it is published
+    /// once the CLI took its first input and freed by the turn's task, or
+    /// by any earlier return.
     async fn spawn_turn(
         &self,
+        claim: Claim,
         thread: &ThreadRecord,
         text: &str,
         (goal, memory, recalled): (Option<&str>, Option<&str>, Option<&str>),
@@ -603,7 +631,15 @@ impl ClaudeCliRuntime {
             .await
             .map_err(|e| RuntimeError::Unavailable(format!("work dir: {}", e.kind())))?;
         self.follow_session(&session_id, &plan.dir).await?;
+        #[cfg(test)]
+        crate::slot::PrepGate::pass(self.seams.prep_gate.as_ref()).await;
         let run_id = uuid::Uuid::new_v4().to_string();
+        // A Stop while the turn prepared: the CLI is never launched.
+        if claim.is_cancelled() {
+            let thread = thread.thread_id.clone();
+            crate::slot::report_cancelled(claim, self.sink.clone(), thread, run_id.clone());
+            return Ok(run_id);
+        }
         let mcp = self.mcp_session(&thread.thread_id, &run_id).await;
         // The system note, plus the profile skills as the CLI lists them
         // under this turn's `skillOverrides`; recorded once the CLI runs with
@@ -615,17 +651,6 @@ impl ClaudeCliRuntime {
             &crate::context_meter::Notes::default(),
             mcp.is_some(),
         );
-        let end_mcp = {
-            let bridge = self.bridge.clone();
-            move |mcp: Option<McpSession>| async move {
-                if let (Some(bridge), Some(mcp)) = (bridge, mcp) {
-                    bridge.revoke_token(&mcp.token);
-                    if let Err(error) = tokio::fs::remove_file(&mcp.config_file).await {
-                        tracing::debug!(%error, "claude cli: could not remove the MCP config temp file");
-                    }
-                }
-            }
-        };
         let thinking_summaries = self.thinking_summaries();
         let spawned = self
             .command(
@@ -636,26 +661,21 @@ impl ClaudeCliRuntime {
                 thinking_summaries,
             )
             .spawn();
-        let mut child = match spawned {
-            Ok(child) => child,
-            Err(e) => {
-                end_mcp(mcp).await;
-                return Err(RuntimeError::Unavailable(format!(
-                    "spawn claude: {}",
-                    e.kind()
-                )));
-            }
-        };
-        let pgid = child.id().and_then(|id| i32::try_from(id).ok());
+        let mut child = spawned
+            .map_err(|e| RuntimeError::Unavailable(format!("spawn claude: {}", e.kind())))?;
         let (Some(pgid), Some(stdin), Some(stdout), Some(stderr)) = (
-            pgid,
+            crate::rpc::group_of(&child),
             child.stdin.take(),
             child.stdout.take(),
             child.stderr.take(),
         ) else {
-            end_mcp(mcp).await;
             return Err(RuntimeError::Unavailable("claude stdio unavailable".into()));
         };
+        // Ends the CLI and the tool subprocesses in its group on every exit
+        // that skips the turn's own teardown: an early return here, a panic
+        // or the turn's task being dropped (`kill_on_drop` reaches only the
+        // CLI itself).
+        let mut group = GroupGuard::new(pgid, "claude cli: turn dropped");
         let prompt = control::prompt_with_recalled(&run_id, text, plan.recalled).await;
         let steers = SharedSteers::default();
         // From here on only the input owner writes to the CLI.
@@ -683,8 +703,6 @@ impl ClaudeCliRuntime {
             prompt
         };
         if !input.frame(first).await {
-            crate::rpc::kill_group(pgid, "claude cli: child could not take input");
-            end_mcp(mcp).await;
             return Err(RuntimeError::Unavailable(
                 "claude stdin: the CLI did not take its first input".into(),
             ));
@@ -694,20 +712,23 @@ impl ClaudeCliRuntime {
             input.close(true);
         }
 
-        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancelled = claim.cancel_flag();
         let (done_tx, done_rx) = watch::channel(false);
-        if let Ok(mut active) = self.active.lock() {
-            active.insert(
-                thread.thread_id.clone(),
-                ActiveTurn {
-                    pgid,
-                    cancelled: Arc::clone(&cancelled),
-                    done: done_rx,
-                    input: input.clone(),
-                    admission: Arc::default(),
-                    run_id: run_id.clone(),
-                },
-            );
+        let published = claim.fill(ActiveTurn {
+            pgid,
+            done: done_rx,
+            input: input.clone(),
+            admission: Arc::default(),
+            run_id: run_id.clone(),
+        });
+        if !published {
+            // Stopped while the CLI started: it ends before it does anything.
+            input.stop(KILL_GRACE).await;
+            crate::rpc::end_tree(&mut child, pgid, KILL_GRACE).await;
+            group.disarm();
+            let thread = thread.thread_id.clone();
+            crate::slot::report_cancelled(claim, self.sink.clone(), thread, run_id.clone());
+            return Ok(run_id);
         }
 
         tokio::spawn(async move {
@@ -726,7 +747,6 @@ impl ClaudeCliRuntime {
         );
         let sink = self.sink.clone();
         let bridge = self.bridge.clone();
-        let active = Arc::clone(&self.active);
         let thread_id = thread.thread_id.clone();
         let provider = self.config.runtime_id.clone();
         let usage_file = self.config.usage_file.clone();
@@ -738,6 +758,16 @@ impl ClaudeCliRuntime {
         let steer_idle_timeout = self.steer_idle_timeout;
         let exit_grace = self.exit_grace;
         let mut input_state = input.watch();
+        // A turn whose task panics or is dropped is still reported failed.
+        let mut report = ReportGuard::new(
+            sink.clone(),
+            bridge.clone(),
+            thread_id.clone(),
+            run.clone(),
+            "claude cli",
+        );
+        #[cfg(test)]
+        let fault = self.seams.fault_on_output;
         tokio::spawn(async move {
             if let Some(sink) = sink.upgrade() {
                 sink.turn_started(&thread_id, Some(run.clone()), now_ms())
@@ -877,6 +907,8 @@ impl ClaudeCliRuntime {
                         report_reads(&sink, &thread_id, &run, &steers).await;
                     }
                     Ok(Some(line)) => {
+                        #[cfg(test)]
+                        assert!(!fault, "test seam: the turn task panics"); // safety: cfg(test) seam only
                         let was_steered = control::with_ledger(&steers, |l| l.has_steers());
                         let is_cancelled = cancelled.load(std::sync::atomic::Ordering::SeqCst);
                         fold.push_line_steered(&line, Instant::now(), was_steered, is_cancelled);
@@ -908,6 +940,8 @@ impl ClaudeCliRuntime {
                     None
                 }
             };
+            // The CLI is reaped (or its tree ended): nothing left to guard.
+            group.disarm();
             let mut outcome =
                 fold.outcome(cancelled.load(std::sync::atomic::Ordering::SeqCst), exit);
             if let Some(reason) = refused {
@@ -941,9 +975,7 @@ impl ClaudeCliRuntime {
                 &outcome,
                 fold.telemetry(&provider).and_then(|t| t.context_used),
             );
-            if let Ok(mut map) = active.lock() {
-                map.remove(&thread_id);
-            }
+            drop(claim);
             if let Some(bridge) = &bridge {
                 bridge.turn_ended(
                     &thread_id,
@@ -952,7 +984,7 @@ impl ClaudeCliRuntime {
                     outcome.error.as_deref(),
                 );
             }
-            end_mcp(mcp).await;
+            drop(mcp);
             skills::record_turn(
                 &skill_usage,
                 skill_source.as_ref(),
@@ -963,10 +995,13 @@ impl ClaudeCliRuntime {
             if let (Some(path), Some(windows)) = (usage_file, fold.limit_windows()) {
                 write_limit_windows(&path, windows, now_ms()).await;
             }
-            if let Some(sink) = sink.upgrade() {
-                if let Some(telemetry) = fold.telemetry(&provider) {
-                    sink.turn_telemetry(&thread_id, telemetry, now_ms()).await;
-                }
+            let sink = sink.upgrade();
+            if let (Some(sink), Some(telemetry)) = (&sink, fold.telemetry(&provider)) {
+                sink.turn_telemetry(&thread_id, telemetry, now_ms()).await;
+            }
+            // The normal report follows: the guard stands down only now.
+            report.disarm();
+            if let Some(sink) = sink {
                 sink.turn_finished(&thread_id, Some(run), outcome, now_ms())
                     .await;
             }
@@ -992,10 +1027,9 @@ impl ClaudeCliRuntime {
     /// result is in); the engine then queues the text instead. A held steer
     /// the turn never writes is reported unread at its end.
     async fn steer_in_turn(&self, thread: &ThreadId, id: &str, text: &str) -> SteerOutcome {
-        let entry = self.active.lock().ok().and_then(|a| {
-            a.get(thread)
-                .map(|t| (t.input.clone(), Arc::clone(&t.admission), t.run_id.clone()))
-        }); // silent-ok: a poisoned map only follows a panic elsewhere
+        let entry = self.active.with_turn(thread, |t| {
+            (t.input.clone(), Arc::clone(&t.admission), t.run_id.clone())
+        });
         let Some((input, admission, run_id)) = entry else {
             return SteerOutcome::TurnEnded;
         };
@@ -1043,20 +1077,16 @@ impl ClaudeCliRuntime {
 
     /// Kill the turn's process group and wait until it is reported finished.
     async fn stop(&self, thread: &ThreadId) {
-        let entry = self.active.lock().ok().and_then(|a| {
-            a.get(thread).map(|t| {
-                (
-                    t.pgid,
-                    Arc::clone(&t.cancelled),
-                    t.done.clone(),
-                    t.input.clone(),
-                )
-            })
-        });
-        let Some((pgid, cancelled, mut done, input)) = entry else {
+        // Sets the turn's cancelled flag; a turn still preparing never runs.
+        if !self.active.stop_admitted(thread).await {
+            return;
+        }
+        let entry = self
+            .active
+            .with_turn(thread, |t| (t.pgid, t.done.clone(), t.input.clone()));
+        let Some((pgid, mut done, input)) = entry else {
             return;
         };
-        cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
         // The Stop boundary, in the input's own order: from here on nothing
         // new is written (no prompt, no steer, no gate answer); what came
         // before it is. Bounded: a write in progress has its own bound.
@@ -1159,9 +1189,10 @@ impl TurnRuntime for ClaudeCliRuntime {
         thread: &ThreadRecord,
         input: TurnInput,
     ) -> Result<TurnAdmission, RuntimeError> {
-        if self.is_active(&thread.thread_id) {
+        // Atomic, before any await: a racing start is `Busy`.
+        let Some(claim) = self.active.claim(&thread.thread_id) else {
             return Ok(TurnAdmission::Busy);
-        }
+        };
         let mut thread = thread.clone();
         if input.model.is_some() {
             thread.model = input.model.clone();
@@ -1175,14 +1206,15 @@ impl TurnRuntime for ClaudeCliRuntime {
                 None => dirs.remove(&thread.thread_id),
             };
         }
-        let recalled = crate::recalled_block(&input);
+        let (recalled, guidance) = (crate::recalled_block(&input), crate::turn_guidance(&input));
         let run_id = self
             .spawn_turn(
+                claim,
                 &thread,
                 &input.text,
                 (
                     input.goal.as_deref(),
-                    crate::memory_guidance(&input),
+                    guidance.as_deref(),
                     recalled.as_deref(),
                 ),
                 input.effort.as_deref(),
@@ -1235,12 +1267,17 @@ impl TurnRuntime for ClaudeCliRuntime {
             return Ok(self.steer_in_turn(&thread.thread_id, &id, text).await);
         }
         self.stop(&thread.thread_id).await;
+        // Something else took the slot meanwhile: the engine queues the text.
+        let Some(claim) = self.active.claim(&thread.thread_id) else {
+            return Ok(SteerOutcome::Rejected);
+        };
         let profile = self
             .profiles
             .lock()
             .ok()
             .and_then(|p| p.get(&thread.thread_id).cloned()); // silent-ok: a poisoned map only follows a panic elsewhere
-        self.spawn_turn(thread, text, (None, None, None), None, profile.as_ref())
+        let context = (None, None, None);
+        self.spawn_turn(claim, thread, text, context, None, profile.as_ref())
             .await?;
         Ok(SteerOutcome::Restarted)
     }
@@ -1438,66 +1475,4 @@ fn has_entries(dir: &Path) -> bool {
 pub const SECOND_ACCOUNT_DIR: &str = ".claude-account2";
 
 #[cfg(test)]
-mod tests {
-    use super::{SECOND_ACCOUNT_DIR, autocompact_setting, default_accounts};
-    use crate::skill_listing::CliSkillUsage;
-
-    fn login(path: &std::path::Path, uuid: Option<&str>) {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let body = match uuid {
-            Some(uuid) => serde_json::json!({"oauthAccount": {"accountUuid": uuid}}),
-            None => serde_json::json!({"numStartups": 1}),
-        };
-        std::fs::write(path, body.to_string()).unwrap();
-    }
-
-    fn runtimes(home: &std::path::Path) -> Vec<String> {
-        default_accounts(home, &home.join("claude"), &CliSkillUsage::default())
-            .into_iter()
-            .map(|c| c.runtime_id)
-            .collect()
-    }
-
-    /// The bug: a fresh install listed "Claude CLI 2" beside "Claude CLI",
-    /// both Ready, both the same login. The second account runs only for a
-    /// different signed-in login, or one that already has transcripts (its
-    /// threads and profiles must keep resolving).
-    #[test]
-    fn the_second_account_runs_only_when_distinct_or_already_used() {
-        let home = tempfile::tempdir().unwrap();
-        let home = home.path();
-        let first = home.join(".claude.json");
-        let dir = home.join(SECOND_ACCOUNT_DIR);
-        let second = dir.join(".claude.json");
-        login(&first, Some("acct-a"));
-        assert_eq!(runtimes(home), ["claude-cli"], "no second login");
-
-        login(&second, None);
-        assert_eq!(
-            runtimes(home),
-            ["claude-cli"],
-            "a login file that never signed in"
-        );
-
-        login(&second, Some(" acct-a "));
-        assert_eq!(runtimes(home), ["claude-cli"], "the same account");
-
-        login(&second, Some("acct-b"));
-        assert_eq!(runtimes(home), ["claude-cli", "claude-cli-2"]);
-
-        // Used before: kept even as a duplicate, or with its login gone.
-        std::fs::remove_file(&second).unwrap();
-        std::fs::create_dir_all(dir.join("projects").join("-work")).unwrap();
-        assert_eq!(runtimes(home), ["claude-cli", "claude-cli-2"]);
-    }
-
-    #[test]
-    fn autocompact_takes_only_what_the_cli_accepts() {
-        assert_eq!(autocompact_setting(Some("300000")), Some(300_000));
-        assert_eq!(autocompact_setting(Some(" 1_000_000 ")), Some(1_000_000));
-        assert_eq!(autocompact_setting(Some("99999")), None);
-        assert_eq!(autocompact_setting(Some("2000000")), None);
-        assert_eq!(autocompact_setting(Some("auto")), None);
-        assert_eq!(autocompact_setting(None), None);
-    }
-}
+mod tests;

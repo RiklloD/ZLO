@@ -517,6 +517,7 @@ mod tests {
             self_update: false,
             addresses: Vec::new(),
             peer_links: false,
+            device: Default::default(),
         });
         name_saved(&mut s, "Studio PC".into());
         assert_eq!(s.onboarding.connect.name.text, "Studio PC");

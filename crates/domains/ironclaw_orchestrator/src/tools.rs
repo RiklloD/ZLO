@@ -54,7 +54,7 @@ fn with_environment(mut schema: Value) -> Value {
     schema
 }
 
-pub const TOOLS: [ToolSpec; 8] = [
+pub const TOOLS: [ToolSpec; 9] = [
     ToolSpec {
         name: "t3_capabilities",
         description: "T3 orchestrator: list the providers and models this thread can delegate to, the inherited provider/model, and orchestration features and limits. Call before choosing a target for t3_delegate.",
@@ -99,13 +99,14 @@ pub const TOOLS: [ToolSpec; 8] = [
     },
     ToolSpec {
         name: "t3_thread",
-        description: "T3 orchestrator thread operations. action=list returns the newest threads you may see (on another environment: those its link started, unless it has full access), each with threadId, title, state and parentThreadId; limit (default 20, max 50). action=read returns a thread's latest messages, tool calls and tool results included, oldest first; limit (default 20, max 100). Use list then read to find and follow threads on another environment, then send to drive one. action=runs lists a thread's runs (turns) with status and token usage. action=fork branches a thread from a run (default: latest) into a new thread that receives a portable context handoff; target may pick a different provider/model. action=merge_back brings a fork's work since the fork point back into its source thread (or target_thread). action=lineage shows forks and merges. action=send messages another thread: mode auto (start idle / steer active), queue (durable follow-up), steer (inject into the active turn) or restart (redirect the active turn). action=worktree_status shows a thread's git worktree (branch, path, ahead/behind this checkout, dirty files). action=merge_worktree brings a finished child's worktree branch into the checkout it was made from (strategy merge|squash|cherry_pick). It refuses a worktree with uncommitted changes (nothing is committed for anyone) or whose HEAD left its branch with work on it, and a checkout with uncommitted tracked changes or a merge/rebase in progress; a merge that does not finish is rolled back (conflicts too, unless on_conflict='leave') and comes back as an error listing the files. action=remove_worktree removes the folder: refused while it has uncommitted changes; a branch with unmerged commits is kept and archived. Omit thread to act on this thread.",
+        description: "T3 orchestrator thread operations. action=search finds threads whose title or starting brief matches query (same fence and fields as list; environment='all' searches this computer and every linked one, each result naming its environment). action=list returns the newest threads you may see (on another environment: those its link started, unless it has full access), each with threadId, title, state and parentThreadId; limit (default 20, max 50). action=read returns a thread's latest messages, tool calls and tool results included, oldest first; limit (default 20, max 100). Use list then read to find and follow threads on another environment, then send to drive one. action=runs lists a thread's runs (turns) with status and token usage. action=fork branches a thread from a run (default: latest) into a new thread that receives a portable context handoff; target may pick a different provider/model. action=merge_back brings a fork's work since the fork point back into its source thread (or target_thread). action=lineage shows forks and merges. action=send messages another thread: mode auto (start idle / steer active), queue (durable follow-up), steer (inject into the active turn) or restart (redirect the active turn). action=worktree_status shows a thread's git worktree (branch, path, ahead/behind this checkout, dirty files). action=merge_worktree brings a finished child's worktree branch into the checkout it was made from (strategy merge|squash|cherry_pick). It refuses a worktree with uncommitted changes (nothing is committed for anyone) or whose HEAD left its branch with work on it, and a checkout with uncommitted tracked changes or a merge/rebase in progress; a merge that does not finish is rolled back (conflicts too, unless on_conflict='leave') and comes back as an error listing the files. action=remove_worktree removes the folder: refused while it has uncommitted changes; a branch with unmerged commits is kept and archived. action=move carries thread (its conversation, files and git state) to the linked computer to_environment (label or id), where it continues; refused while it is working, and a thread cannot move itself during its own turn. Omit thread to act on this thread.",
         schema: || {
             with_environment(json!({
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["list", "read", "runs", "fork", "merge_back", "lineage", "send", "worktree_status", "merge_worktree", "remove_worktree"]},
-                    "limit": {"type": "integer", "description": "list/read: how many threads or messages."},
+                    "action": {"type": "string", "enum": ["search", "list", "read", "runs", "fork", "merge_back", "lineage", "send", "worktree_status", "merge_worktree", "remove_worktree", "move"]},
+                    "limit": {"type": "integer", "description": "search/list/read: how many threads or messages."},
+                    "query": {"type": "string", "description": "search: words to find in thread titles and briefs."},
                     "thread": {"type": "string", "description": "Thread id; defaults to this thread."},
                     "run": {"type": "integer", "description": "Run ordinal (1-based) for fork/merge_back; default latest."},
                     "title": {"type": "string"},
@@ -114,7 +115,8 @@ pub const TOOLS: [ToolSpec; 8] = [
                     "message": {"type": "string"},
                     "mode": {"type": "string", "enum": ["auto", "queue", "steer", "restart"]},
                     "strategy": {"type": "string", "enum": ["merge", "squash", "cherry_pick"], "description": "merge_worktree: how the branch lands (default merge, a --no-ff merge commit)."},
-                    "on_conflict": {"type": "string", "enum": ["abort", "leave"], "description": "merge_worktree: abort (default) restores the checkout; leave keeps the conflicted merge there."}
+                    "on_conflict": {"type": "string", "enum": ["abort", "leave"], "description": "merge_worktree: abort (default) restores the checkout; leave keeps the conflicted merge there."},
+                    "to_environment": {"type": "string", "description": "move: the linked computer (label or id) the thread goes to. Not `environment`, which runs this call on another computer."}
                 },
                 "required": ["action"]
             }))
@@ -157,6 +159,23 @@ pub const TOOLS: [ToolSpec; 8] = [
                     "computer_use_reads": {"type": "array", "items": {"type": "string"}}
                 },
                 "required": ["action"]
+            }))
+        },
+    },
+    ToolSpec {
+        name: "t3_files",
+        description: "Files on a linked computer (environment is required): action=list a folder's entries; read a text file's lines (offset 1-based, limit up to 2000; at most 256 KiB of text); fetch copies a file there (up to 8 MiB) to a new dest_path here; send copies a file here (path, up to 8 MiB) to a new dest_path there. list/read/fetch work at any link access, send needs operate or full. Paths are absolute or start with ~/ (that computer's home). Files are only created, never overwritten. Keys, tokens, .env files, credentials, databases and ZLO's own data are refused on both ends. To change files there, t3_delegate.",
+        schema: || {
+            with_environment(json!({
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["list", "read", "fetch", "send"]},
+                    "path": {"type": "string", "description": "Absolute path on that computer, or ~/... (send: the file on this computer)."},
+                    "offset": {"type": "integer", "description": "read: first line (1-based, default 1)."},
+                    "limit": {"type": "integer", "description": "read: how many lines (default 400, max 2000)."},
+                    "dest_path": {"type": "string", "description": "fetch: path on this computer for the copy; send: path on that computer. Must not exist yet."}
+                },
+                "required": ["action", "path", "environment"]
             }))
         },
     },
@@ -234,6 +253,8 @@ struct ThreadArgs {
     strategy: Option<String>,
     on_conflict: Option<String>,
     limit: Option<usize>,
+    query: Option<String>,
+    to_environment: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -349,7 +370,11 @@ impl Engine {
                 let thread_id = thread_arg(a.thread.as_deref(), ctx)?;
                 let limit = a.limit.filter(|n| *n > 0);
                 match a.action.as_str() {
-                    "list" => self.thread_list_for(ctx, limit).await,
+                    "list" => self.thread_list_for(ctx, limit, None).await,
+                    "search" => {
+                        let query = required(&a.query, "query")?;
+                        self.thread_list_for(ctx, limit, Some(query)).await
+                    }
                     "read" => self.thread_read(ctx, &thread_id, limit).await,
                     "runs" => {
                         self.runs(&self.owned_thread(&thread_id, &ctx.scope).await?)
@@ -406,8 +431,12 @@ impl Engine {
                         self.refuse_unattended_worktree(ctx, &thread).await?;
                         self.remove_worktree(&thread).await
                     }
+                    "move" => {
+                        let to = required(&a.to_environment, "to_environment")?;
+                        self.carry_thread(ctx, &thread_id, to).await
+                    }
                     _ => Err(OrchestratorError::invalid(
-                        "action must be list, read, runs, fork, merge_back, lineage, send, worktree_status, merge_worktree or remove_worktree",
+                        "action must be search, list, read, runs, fork, merge_back, lineage, send, worktree_status, merge_worktree, remove_worktree or move",
                     )),
                 }
             }
@@ -477,6 +506,9 @@ impl Engine {
                 let authority = crate::schedules::ScheduleAuthority::Model;
                 self.schedule_tool(ctx, args(input)?, authority).await
             }
+            "t3_files" => Err(OrchestratorError::invalid(
+                "t3_files reads another computer: pass environment (a linked computer's label or id).",
+            )),
             "t3_request_secret" => self.request_secret_tool(ctx, input).await,
             "t3_environment_link" => self.environment_link_tool(ctx, input).await,
             other => Err(OrchestratorError::invalid(format!("unknown tool {other}"))),

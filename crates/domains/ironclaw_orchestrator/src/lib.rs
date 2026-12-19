@@ -38,11 +38,13 @@ pub mod goals;
 pub mod handoff;
 pub mod history_sources;
 pub mod inbox;
+mod linked_machines;
 mod migrate;
 pub mod model;
 pub mod operator_vault;
 pub mod peer;
 mod peer_arrive;
+mod peer_files;
 mod peer_label;
 mod peer_land;
 pub mod peer_offload;
@@ -50,6 +52,8 @@ mod peer_receiver;
 mod peer_remote;
 #[cfg(test)]
 mod peer_tests;
+#[cfg(test)]
+mod peer_tools_tests;
 pub(crate) mod peer_workspace;
 pub mod profile_runtime;
 pub mod profiles;
@@ -71,10 +75,12 @@ mod steer_tests;
 pub mod steers;
 pub mod store;
 mod store_recoveries;
+mod store_schema;
 #[cfg(test)]
 mod store_tests;
 pub mod telemetry;
 mod temperature;
+mod thread_carry;
 pub mod thread_moves;
 mod thread_ops;
 pub mod thread_plugins;

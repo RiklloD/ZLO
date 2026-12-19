@@ -125,6 +125,7 @@ mod tests {
             expires_at: Utc::now(),
             preference: BalancePreference::Normal,
             revoked: false,
+            device: Default::default(),
         }
     }
 

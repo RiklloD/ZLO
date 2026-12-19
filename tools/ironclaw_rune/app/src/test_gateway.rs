@@ -173,7 +173,7 @@ impl Gateway {
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .iter()
-                        .find(|(suffix, _)| path.ends_with(suffix.as_str()))
+                        .find(|(suffix, _)| path_matches(&path, suffix.as_str()))
                         .map(|(_, answer)| answer.clone());
                     let answer = if routed.is_some() {
                         routed
@@ -292,7 +292,7 @@ impl Gateway {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
-            .filter(|p| p.ends_with(suffix))
+            .filter(|p| path_matches(p, suffix))
             .count()
     }
 
@@ -303,7 +303,7 @@ impl Gateway {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
-            .filter(|(p, _)| p.ends_with(suffix))
+            .filter(|(p, _)| path_matches(p, suffix))
             .map(|(_, b)| b.clone())
             .collect()
     }
@@ -327,5 +327,13 @@ impl Gateway {
             token_source: "test".into(),
         };
         Backend::new(Client::new(conn).expect("client")).expect("backend")
+    }
+}
+
+fn path_matches(path: &str, suffix: &str) -> bool {
+    if suffix.contains('?') {
+        path.ends_with(suffix)
+    } else {
+        path.split('?').next().unwrap_or(path).ends_with(suffix)
     }
 }

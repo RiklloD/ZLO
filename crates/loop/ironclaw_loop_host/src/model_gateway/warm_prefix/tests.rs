@@ -64,6 +64,7 @@ impl ScriptedProvider {
 
 fn text_tool_response(content: &str) -> ToolCompletionResponse {
     ToolCompletionResponse {
+        served_by_model: None,
         content: Some(content.to_string()),
         tool_calls: Vec::new(),
         input_tokens: 10,
@@ -89,6 +90,7 @@ impl LlmProvider for ScriptedProvider {
     async fn complete(&self, request: CompletionRequest) -> Result<CompletionResponse, LlmError> {
         self.completions.lock().expect("lock").push(request);
         Ok(CompletionResponse {
+            served_by_model: None,
             content: "standalone summary".to_string(),
             input_tokens: 10,
             output_tokens: 5,

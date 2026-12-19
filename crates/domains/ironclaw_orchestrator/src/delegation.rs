@@ -238,6 +238,33 @@ impl Engine {
         let provider = trimmed(&target.provider);
         let model = trimmed(&target.model);
         if provider.is_none() && model.is_none() {
+            if ctx.provider.is_none() && ctx.model.is_none() {
+                // E.g. a peer-link or outside-agent call that omitted target:
+                // if the inherited runtime has no authenticated provider here,
+                // pick an authenticated provider instead of failing with
+                // `model_not_configured`.
+                let catalog = self.catalog(&ctx.scope).await;
+                let inherit_ready = catalog.is_empty()
+                    || catalog.iter().any(|(rt, p)| {
+                        rt == inherit_runtime
+                            && p.provider == inherit_runtime.as_str()
+                            && p.authenticated
+                    });
+                if !inherit_ready {
+                    let picker = self.store.settings().await?.model_picker;
+                    if let Some((rt, p)) = catalog
+                        .iter()
+                        .find(|(_, p)| p.authenticated && !picker.hides(&p.provider))
+                    {
+                        return Ok(Route {
+                            runtime: rt.clone(),
+                            provider: Some(p.provider.clone()),
+                            model: p.models.first().cloned(),
+                            effort: None,
+                        });
+                    }
+                }
+            }
             return Ok(Route {
                 runtime: inherit_runtime.clone(),
                 provider: ctx.provider.clone(),
@@ -514,12 +541,22 @@ impl Engine {
                 let route = self
                     .resolve_target(&target, ctx, &parent.runtime_id)
                     .await?;
-                // On IronClaw's loop the profile's model is a per-turn hint.
-                let hint = profile.as_ref().and_then(|p| {
-                    (trimmed(&target.model).is_none() && route.runtime == self.default_runtime)
-                        .then(|| p.settings.default_model.clone())
-                        .flatten()
-                });
+                // On IronClaw's loop the profile's model is a per-turn hint,
+                // unless it is a model of a provider not signed in here (the
+                // child then runs on this computer's default).
+                let hint = match profile.as_ref() {
+                    Some(p)
+                        if trimmed(&target.model).is_none()
+                            && route.runtime == self.default_runtime
+                            && self
+                                .signed_out_provider(&p.settings, &parent.scope)
+                                .await
+                                .is_none() =>
+                    {
+                        p.settings.default_model.clone()
+                    }
+                    _ => None,
+                };
                 (
                     route.runtime,
                     route.provider,

@@ -341,6 +341,9 @@ async fn get_descriptor(State(state): State<Arc<RouteState>>) -> Response {
         self_update: (state.self_update)(),
         addresses: (state.addresses)(),
         peer_links: state.peer_links,
+        device: ironclaw_product_contracts::peer::DeviceFacts::this_build(
+            crate::peer_client::host_name(),
+        ),
     })
     .into_response()
 }

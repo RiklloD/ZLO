@@ -555,6 +555,7 @@ impl OpenAiCodexProvider {
         let parsed = self.send_with_reasoning_recovery(body, sink).await?;
 
         Ok(CompletionResponse {
+            served_by_model: None,
             content: parsed.text_content,
             input_tokens: parsed.input_tokens,
             output_tokens: parsed.output_tokens,
@@ -617,6 +618,7 @@ impl OpenAiCodexProvider {
         let finish_reason = parsed.finish_reason;
 
         Ok(ToolCompletionResponse {
+            served_by_model: None,
             content: (!parsed.text_content.is_empty()).then_some(parsed.text_content),
             tool_calls: parsed.tool_calls,
             input_tokens: parsed.input_tokens,
@@ -1298,6 +1300,9 @@ where
                 ("response.reasoning_summary_text.delta", Some(delta)) => {
                     sink.reasoning_delta(delta.to_string()).await;
                 }
+                // Other model output fragments (tool arguments) show
+                // nothing but prove the call is alive.
+                (event_type, _) if event_type.ends_with(".delta") => sink.progress().await,
                 _ => {}
             }
             // A closed function call is announced before `response.completed`

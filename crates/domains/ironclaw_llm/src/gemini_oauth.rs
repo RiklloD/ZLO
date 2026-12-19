@@ -1916,6 +1916,7 @@ impl GeminiOauthProvider {
             })?;
             return Ok((
                 CompletionResponse {
+                    served_by_model: None,
                     content: String::new(),
                     finish_reason: crate::provider::resolve_finish_reason(
                         map_provider_finish_token(reason),
@@ -2026,6 +2027,7 @@ impl GeminiOauthProvider {
 
         Ok((
             CompletionResponse {
+                served_by_model: None,
                 content: text_content,
                 finish_reason: stop_reason,
                 input_tokens,
@@ -2146,6 +2148,7 @@ impl LlmProvider for GeminiOauthProvider {
         }
 
         Ok(crate::provider::ToolCompletionResponse {
+            served_by_model: None,
             content: if response.content.is_empty() {
                 None
             } else {

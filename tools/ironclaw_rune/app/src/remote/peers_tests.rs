@@ -622,3 +622,66 @@ fn a_linked_subagent_thread_opens_only_on_an_added_computer() {
         Ok(())
     );
 }
+
+/// An open inbox stream stretches a peer's fallback poll to a minute; a
+/// pending send keeps its quick confirmation poll either way.
+#[test]
+fn an_open_inbox_stream_stretches_the_fallback_poll() {
+    let mut peer = Peer::new(Computer::remote("e", "Mini"), PeerConn::Ready);
+    assert_eq!(streamed_poll_period(&peer, false), POLL);
+    assert_eq!(streamed_poll_period(&peer, true), STREAMED_POLL);
+    peer.sent.insert(
+        "t".into(),
+        Sent {
+            at: Instant::now(),
+            before: None,
+        },
+    );
+    assert_eq!(streamed_poll_period(&peer, true), SENT_POLL);
+}
+
+/// Window wake retries a `Connecting` peer waiting out a far-future backoff at
+/// once, with its backoff reset.
+#[test]
+fn wake_retries_a_backing_off_peer_at_once() {
+    let gw_a = Gateway::start(vec![Answer::ok("{}")]);
+    let gw_b = Gateway::start(Vec::new());
+    gw_b.route("/inbox", Answer::ok(inbox_json("t-b", "Beta", None)));
+    gw_b.route(
+        "/notifications?limit=20",
+        Answer::ok(notifications_json("n-b", "t-b")),
+    );
+    let mut s = state();
+    let mut pump = Pump::install(&mut s);
+    s.remote.registry.run_local_backend = false;
+    s.remote
+        .registry
+        .upsert(saved_env("env-a", "Box A", &gw_a.base_url));
+    s.remote
+        .registry
+        .upsert(saved_env("env-b", "Box B", &gw_b.base_url));
+    s.remote.tokens.set("env-b", "tok-b").expect("token b");
+    focus_on(&mut s, "env-a", "Box A", &gw_a, "t-a");
+    sync(&mut s);
+    pump.run_for(&mut s, Duration::from_millis(300));
+
+    gw_b.script(vec![
+        Answer::ok(descriptor_json("env-b", "Box B")),
+        Answer::ok(session_json()),
+    ]);
+    let p = s.remote.peers.get_mut("env-b").expect("peer b");
+    p.generation.bump();
+    p.conn = PeerConn::Connecting;
+    p.backend = None;
+    p.retry_attempt = 4;
+    p.retry_at = Some(Instant::now() + Duration::from_secs(3600));
+
+    wake_asleep(&mut s);
+    assert_eq!(get(&s, "env-b").expect("b").retry_attempt, 0);
+    assert!(
+        pump.until(&mut s, Duration::from_secs(5), |s| {
+            get(s, "env-b").is_some_and(|p| p.conn == PeerConn::Ready)
+        }),
+        "wake must retry a backing-off peer now"
+    );
+}

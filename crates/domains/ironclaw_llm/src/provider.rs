@@ -625,6 +625,10 @@ pub struct CompletionResponse {
     /// reports [`ModelUsageSource::Provider`]. `ToolCompletionResponse` has no
     /// such field because tool completions are never cached.
     pub usage_source: ModelUsageSource,
+    /// The model that served this response, when a routing decorator chose
+    /// among several (`FailoverProvider`). `None`: the chain's
+    /// `effective_model_name` for the request already names it.
+    pub served_by_model: Option<String>,
 }
 
 /// Why the completion finished.
@@ -924,6 +928,8 @@ pub struct ToolCompletionResponse {
     /// Typed provider reasoning payloads for clients that require exact
     /// encrypted/redacted/summary round-trip rather than display text.
     pub reasoning_details: Option<ReasoningDetails>,
+    /// See [`CompletionResponse::served_by_model`].
+    pub served_by_model: Option<String>,
 }
 
 /// Metadata about a model returned by the provider's API.
@@ -1152,6 +1158,13 @@ pub trait CompletionStreamSink: Send + Sync {
     /// call as a hint and reconcile it against the final response by id,
     /// name, and arguments before acting on any result derived from it.
     async fn tool_call_ready(&self, _call: ToolCall) {}
+
+    /// The call is alive but has nothing to show: a tool-argument fragment
+    /// arrived, or a bounded buffered request is still waiting. Carries no
+    /// content; hosts use it only to re-arm an idle watchdog. Providers must
+    /// send it only for evidence that itself is bounded (a frame from the
+    /// wire, or a wait under a hard deadline). Decorators must forward it.
+    async fn progress(&self) {}
 
     /// Whether emitted text is visible outside the provider chain. Decorators
     /// use this to avoid suppressing safe retries or failover when a caller is

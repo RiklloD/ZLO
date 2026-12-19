@@ -493,8 +493,13 @@ impl ProfileIdentityContextSource {
                 None // silent-ok: the goal is additive context, the turn still runs
             }
         };
-        let Some(content) = profile_context(soul.as_deref(), goal.map(|g| g.objective).as_deref())
-        else {
+        // Read per turn: a computer linked or unlinked shows on the next one.
+        let linked = self.engine.linked_machines_note().await;
+        let Some(content) = profile_context(
+            soul.as_deref(),
+            goal.map(|g| g.objective).as_deref(),
+            linked.as_deref(),
+        ) else {
             return Ok(None);
         };
         let name = IdentityFileName::new(SOUL_FILE)?;
@@ -505,8 +510,9 @@ impl ProfileIdentityContextSource {
 }
 
 /// SOUL.md as the turn sees it: the profile soul, the orchestrator's
-/// subagent rules (the same ones the CLI runtimes get), then the thread goal.
-fn profile_context(soul: Option<&str>, goal: Option<&str>) -> Option<String> {
+/// subagent rules (the same ones the CLI runtimes get), the linked
+/// computers when any is linked, then the thread goal.
+fn profile_context(soul: Option<&str>, goal: Option<&str>, linked: Option<&str>) -> Option<String> {
     let soul = soul.map(str::trim).filter(|s| !s.is_empty());
     let delegation = Some(ironclaw_orchestrator::tools::DELEGATION_PROMPT.trim());
     let goal = goal.map(str::trim).filter(|g| !g.is_empty()).map(|g| {
@@ -514,7 +520,8 @@ fn profile_context(soul: Option<&str>, goal: Option<&str>) -> Option<String> {
             "## Thread goal\n\nThe user set this goal for the thread; keep working toward it:\n{g}"
         )
     });
-    let parts: Vec<&str> = [soul, delegation, goal.as_deref()]
+    let linked = linked.map(str::trim).filter(|l| !l.is_empty());
+    let parts: Vec<&str> = [soul, delegation, linked, goal.as_deref()]
         .into_iter()
         .flatten()
         .collect();
@@ -874,6 +881,101 @@ mod tests {
             "a done goal is not sent: {done}"
         );
         assert!(done.contains(rules), "{done}");
+
+        // A lone computer's prompt has no linked-computers note; once one is
+        // linked, the very next turn carries it with the live roster.
+        let linked = "## Linked computers";
+        assert!(!done.contains(linked), "{done}");
+        engine.set_peer_links(Arc::new(OneLink));
+        let with_link = context().await.unwrap();
+        assert!(
+            with_link.contains(linked)
+                && with_link.contains("- fedora (linux, x86_64): read_only access"),
+            "{with_link}"
+        );
+    }
+
+    /// One active `read_only` link to a Fedora box.
+    struct OneLink;
+
+    #[async_trait]
+    impl ironclaw_product_contracts::peer::PeerLinkService for OneLink {
+        async fn local_environment(
+            &self,
+        ) -> std::result::Result<
+            (
+                ironclaw_product_contracts::environment_access::EnvironmentId,
+                String,
+            ),
+            ironclaw_product_contracts::peer::PeerLinkError,
+        > {
+            Ok((
+                ironclaw_product_contracts::environment_access::EnvironmentId::new(
+                    "2d9e3b80-3c4d-4e5f-a0b1-223344556677",
+                )
+                .unwrap(),
+                "laptop".into(),
+            ))
+        }
+        async fn links(
+            &self,
+        ) -> std::result::Result<
+            Vec<ironclaw_product_contracts::peer::PeerLinkSummary>,
+            ironclaw_product_contracts::peer::PeerLinkError,
+        > {
+            Ok(vec![
+                serde_json::from_value(serde_json::json!({
+                    "environment_id": "0b7c1f6e-1a2b-4c3d-8e9f-001122334455",
+                    "label": "fedora", "urls": [], "access": "read_only",
+                    "linked_at": "2026-12-01T00:00:00Z", "expires_at": "2099-01-01T00:00:00Z",
+                    "os": "linux", "arch": "x86_64",
+                }))
+                .unwrap(),
+            ])
+        }
+        async fn link(
+            &self,
+            _: ironclaw_product_contracts::peer::LinkEnvironmentRequest,
+        ) -> std::result::Result<
+            ironclaw_product_contracts::peer::PeerLinkSummary,
+            ironclaw_product_contracts::peer::PeerLinkError,
+        > {
+            Err(ironclaw_product_contracts::peer::PeerLinkError::Unavailable)
+        }
+        async fn forget(
+            &self,
+            _: &str,
+        ) -> std::result::Result<bool, ironclaw_product_contracts::peer::PeerLinkError> {
+            Ok(false)
+        }
+        async fn set_preference(
+            &self,
+            _: &str,
+            _: ironclaw_product_contracts::peer::BalancePreference,
+        ) -> std::result::Result<
+            ironclaw_product_contracts::peer::PeerLinkSummary,
+            ironclaw_product_contracts::peer::PeerLinkError,
+        > {
+            Err(ironclaw_product_contracts::peer::PeerLinkError::Unavailable)
+        }
+        async fn call_tool(
+            &self,
+            _: &str,
+            _: &str,
+            _: ironclaw_product_contracts::peer::PeerToolRequest,
+        ) -> std::result::Result<serde_json::Value, ironclaw_product_contracts::peer::PeerLinkError>
+        {
+            Err(ironclaw_product_contracts::peer::PeerLinkError::Unavailable)
+        }
+        async fn resources(
+            &self,
+            _: &str,
+        ) -> std::result::Result<
+            ironclaw_product_contracts::peer::EnvironmentResources,
+            ironclaw_product_contracts::peer::PeerLinkError,
+        > {
+            Err(ironclaw_product_contracts::peer::PeerLinkError::Unavailable)
+        }
     }
 
     struct AllowAll;

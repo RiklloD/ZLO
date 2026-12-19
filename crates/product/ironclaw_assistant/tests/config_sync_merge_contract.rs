@@ -274,6 +274,8 @@ struct Host {
     documents: Arc<Documents>,
     usage: Arc<Usage>,
     skills: Arc<ScopedSkillManagementPort>,
+    /// What the skill store keeps, as written below the store.
+    skill_files: Arc<InMemoryBackend>,
     notes: Arc<dyn SyncNotes>,
     service: ConfigSyncService,
 }
@@ -281,9 +283,10 @@ struct Host {
 fn host(id: &'static str) -> Host {
     let documents = Arc::new(Documents::default());
     let usage = Arc::new(Usage::default());
+    let skill_files = Arc::new(InMemoryBackend::new());
     let skills = build_scoped_skill_management_port(
         UserId::new("alice").expect("user"),
-        Arc::new(InMemoryBackend::new()),
+        skill_files.clone(),
     );
     let notes: Arc<dyn SyncNotes> = Arc::new(SettingsNotes::new(Arc::new(InMemoryBackend::new())));
     let service = ConfigSyncService::new(
@@ -302,15 +305,15 @@ fn host(id: &'static str) -> Host {
     .with_handler(Arc::new(SkillUsageDomainHandler::new(
         SharedSkillUsage::new(usage.clone()),
     )))
-    .with_handler(Arc::new(SkillsDomainHandler::new(
-        skills.clone(),
-        notes.clone(),
-    )));
+    .with_handler(Arc::new(
+        SkillsDomainHandler::new(skills.clone(), notes.clone()).with_index_ttl(Duration::ZERO),
+    ));
     Host {
         id,
         documents,
         usage,
         skills,
+        skill_files,
         notes,
         service,
     }
@@ -441,7 +444,7 @@ async fn sync(mac: &Host, boxed: &Host, domain: ConfigSyncDomain) -> Vec<String>
 
 async fn hash(host: &Host, domain: ConfigSyncDomain) -> String {
     host.service
-        .manifest(caller())
+        .manifest(caller(), false)
         .await
         .expect("manifest")
         .domains[&domain]
@@ -1309,4 +1312,110 @@ async fn an_override_reset_on_either_computer_is_reset_on_the_other_and_a_later_
     assert_eq!(quiet.domains[&APPROVALS].applied_count, 0);
     let quiet = leg(boxed, mac).await;
     assert_eq!(quiet.domains[&APPROVALS].applied_count, 0);
+}
+
+/// Skills a plugin or extension package brings are installed with it, as
+/// the build's own (system) skills: they are never exported as the
+/// person's skills, so another computer gets only the plugin's absence.
+#[tokio::test]
+async fn plugin_bundled_skills_are_never_synced() {
+    use ironclaw_filesystem::RootFilesystem;
+    use ironclaw_host_api::path::VirtualPath;
+    let (mac, boxed) = (host(MAC), host(BOX));
+    let plugin_skill = "---\nname: computer-use\ndescription: drive the screen\n---\n# Use\n";
+    mac.skill_files
+        .write_file(
+            &VirtualPath::new("/projects/system/skills/computer-use/SKILL.md").expect("path"),
+            plugin_skill.as_bytes(),
+        )
+        .await
+        .expect("plugin skill");
+    mac.skills
+        .replace_bundle_for_scope(
+            scope(),
+            "deploy",
+            vec![("SKILL.md".to_string(), DEPLOY.as_bytes().to_vec())],
+        )
+        .await
+        .expect("own skill");
+    let listed = mac.skills.list_for_scope(scope()).await.expect("list");
+    assert!(
+        listed.iter().any(|skill| skill.name == "computer-use"
+            && skill.source == ironclaw_skills::ManagedSkillSource::System),
+        "the plugin's skill is there on its own computer: {listed:?}"
+    );
+
+    let snapshot = mac
+        .service
+        .export(
+            caller(),
+            ConfigSyncExportRequest {
+                domains: vec![ConfigSyncDomain::Skills],
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("export");
+    let Some(ConfigSyncDomainPayload::Skills(page)) =
+        snapshot.domains.get(&ConfigSyncDomain::Skills)
+    else {
+        panic!("skills page: {snapshot:?}");
+    };
+    let keys: Vec<&str> = page.items.iter().map(|item| item.key.as_str()).collect();
+    assert_eq!(keys, ["deploy"], "only the person's own skill is exported");
+
+    assert!(
+        sync(&mac, &boxed, ConfigSyncDomain::Skills)
+            .await
+            .is_empty()
+    );
+    assert!(
+        boxed
+            .skills
+            .read_content_for_scope(scope(), "deploy")
+            .await
+            .is_ok()
+    );
+    let arrived = boxed.skills.list_for_scope(scope()).await.expect("list");
+    assert!(
+        arrived.iter().all(|skill| skill.name != "computer-use"),
+        "a plugin's skill never arrives: {arrived:?}"
+    );
+}
+
+/// A manifest answers from a recent index for 30 seconds; `fresh` (the
+/// person's "Sync now", a thread move's pre-sync) reads every document
+/// again, so an edit made just before is never reported "Up to date".
+#[tokio::test]
+async fn a_fresh_manifest_sees_an_edit_the_cached_index_does_not() {
+    let documents = Arc::new(Documents::default());
+    let notes: Arc<dyn SyncNotes> = Arc::new(SettingsNotes::new(Arc::new(InMemoryBackend::new())));
+    let service = ConfigSyncService::new(Arc::new(Identity(MAC)), "/data", "/home/alice", notes)
+        .with_handler(Arc::new(MemoryDomainHandler::new(
+            documents.clone() as Arc<dyn MemoryDocumentsSource>,
+            Arc::new(Bases::default()),
+        )));
+    let memory_hash = |fresh| {
+        let service = &service;
+        async move {
+            service
+                .manifest(caller(), fresh)
+                .await
+                .expect("manifest")
+                .domains[&MEMORY]
+                .hash
+                .clone()
+        }
+    };
+    documents.set("MEMORY.md", "before\n");
+    let before = memory_hash(false).await;
+    documents.set("MEMORY.md", "after\n");
+    assert_eq!(memory_hash(false).await, before, "answered from the index");
+    let fresh = memory_hash(true).await;
+    assert_ne!(fresh, before, "read afresh");
+    assert_eq!(
+        memory_hash(false).await,
+        fresh,
+        "the fresh read refreshed it"
+    );
 }

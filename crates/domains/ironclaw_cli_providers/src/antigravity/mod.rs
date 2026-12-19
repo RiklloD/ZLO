@@ -1940,14 +1940,14 @@ impl TurnRuntime for AntigravityRuntime {
             .listed_profile(&thread.thread_id, input.profile.as_ref(), &input.text)
             .await;
         self.bind_work_dir(&thread.thread_id, &input);
-        let context = TurnContext::new(
+        let guidance = crate::turn_guidance(&input);
+        let mut context = TurnContext::new(
             &self.primed,
             (&thread.thread_id, &self.mcp_server),
             listed.profile.as_ref(),
             listed.requested.as_deref(),
-            (input.goal.as_deref(), crate::memory_guidance(&input)),
+            (input.goal.as_deref(), guidance.as_deref()),
         );
-        let mut context = context;
         context.recalled = crate::recalled_block(&input);
         // Typed by the person, or their own queued message going out.
         let attended = matches!(

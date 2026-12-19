@@ -1829,7 +1829,7 @@ fn orchestrator_thread_worktree_descriptor() -> IngressRouteDescriptor {
 }
 
 fn thread_move_export_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
+    transfer_route(
         WEBUI_V2_ROUTE_THREAD_MOVE_EXPORT,
         NetworkMethod::Post,
         WEBUI_V2_PATTERN_THREAD_MOVE_EXPORT,
@@ -1838,7 +1838,7 @@ fn thread_move_export_descriptor() -> IngressRouteDescriptor {
 }
 
 fn thread_move_done_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
+    transfer_route(
         WEBUI_V2_ROUTE_THREAD_MOVE_DONE,
         NetworkMethod::Post,
         WEBUI_V2_PATTERN_THREAD_MOVE_DONE,
@@ -1849,7 +1849,7 @@ fn thread_move_done_descriptor() -> IngressRouteDescriptor {
 /// One part: rows bounded at the export's part size, or one attachment
 /// (`THREAD_MOVE_MAX_FILE_BASE64`), under the config-sync snapshot limit.
 fn thread_move_import_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
+    transfer_route(
         WEBUI_V2_ROUTE_THREAD_MOVE_IMPORT,
         NetworkMethod::Post,
         WEBUI_V2_PATTERN_THREAD_MOVE_IMPORT,
@@ -2426,7 +2426,7 @@ fn operator_config_sync_manifest_descriptor() -> IngressRouteDescriptor {
 }
 
 fn operator_config_sync_export_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
+    transfer_route(
         WEBUI_V2_ROUTE_OPERATOR_CONFIG_SYNC_EXPORT,
         NetworkMethod::Post,
         WEBUI_V2_PATTERN_OPERATOR_CONFIG_SYNC_EXPORT,
@@ -2439,7 +2439,7 @@ fn operator_config_sync_export_descriptor() -> IngressRouteDescriptor {
 /// A snapshot subset is the whole body: bounded at the contract's
 /// `CONFIG_SYNC_MAX_SNAPSHOT_BYTES` (4 MiB).
 fn operator_config_sync_apply_descriptor() -> IngressRouteDescriptor {
-    mutation_route(
+    transfer_route(
         WEBUI_V2_ROUTE_OPERATOR_CONFIG_SYNC_APPLY,
         NetworkMethod::Post,
         WEBUI_V2_PATTERN_OPERATOR_CONFIG_SYNC_APPLY,
@@ -2595,6 +2595,29 @@ fn projection_read_route(
     )
 }
 
+/// A product-surface bulk transfer mutation (chunked config sync and thread
+/// moves) on a dedicated transfer budget so multi-page transfers between linked
+/// machines do not trip the interactive mutation bucket. Still bearer-token
+/// authenticated per caller with bounded body limits.
+fn transfer_route(
+    route_id: &'static str,
+    method: NetworkMethod,
+    pattern: &'static str,
+    body_kib: u64,
+) -> IngressRouteDescriptor {
+    descriptor(
+        route_id,
+        method,
+        pattern,
+        mutation_policy(
+            body_limit_kib(body_kib),
+            transfer_rate_limit(),
+            AuditTraceClass::UserAction,
+            AllowedEffectPath::ProductSurface,
+        ),
+    )
+}
+
 /// A product-surface mutation on the standard mutation budget with a body of
 /// at most `body_kib` KiB.
 fn mutation_route(
@@ -2704,6 +2727,13 @@ fn body_limit_kib(kib: u64) -> BodyLimitPolicy {
 
 fn mutation_rate_limit() -> RateLimitPolicy {
     rate_limit_per_caller(60, 60)
+}
+
+/// Higher per-caller budget reserved for authenticated bulk transfers
+/// (config-sync pages and thread-move parts) so initial sync and large thread
+/// continuations complete without 429 stalls.
+fn transfer_rate_limit() -> RateLimitPolicy {
+    rate_limit_per_caller(600, 60)
 }
 
 fn read_rate_limit() -> RateLimitPolicy {

@@ -266,8 +266,23 @@ path-keyed `orch_worktree_hook_trust` of an earlier build is left unread). First
 the legacy `ironclaw_threads` thread records once (marker
 `legacy_threads_imported_v1`).
 
+The schema carries its own version in `orch_meta` (`schema_version`,
+`store_schema::CURRENT_SCHEMA_VERSION`; never `PRAGMA user_version`, which the
+filesystem owns). A database at the current version skips every schema batch
+and upgrade routine on open; an older or unstamped one runs them all and is
+stamped last; a newer one is refused. **Any schema change bumps the
+version** — a test pins the schema's fingerprint to it. Rollback: an older
+build ignores the key and re-runs its idempotent schema.
+
 ## Invariants
 
+- A turn's start writes the running state and its `orch_live_work` marker in
+  one transaction (`Store::start_turn`); its end writes the turn log, the
+  ended state and the removal of that run's marker in one
+  (`Store::end_turn`). A late end of an older run never removes a newer
+  run's marker. Boot idles a thread left running, since before the engine
+  opened, with no marker (runtimes that report their own restart cuts keep
+  theirs).
 - Automatic turns start only on an idle, unheld thread, decided under the
   dispatch lock Stop also takes.
 - A start holds `dispatch` across the runtime's `start_turn`, and for

@@ -7,6 +7,7 @@
 //! numbered `1..=n` and the thread's own rows move up by `n`. The oldest own
 //! page is filled up with the newest carried rows; older carried rows are
 //! served on `carried:<end>` cursor pages, newest first like every page.
+//! Only the carried rows a page shows are read (by ordinal), never all.
 
 use ironclaw_host_api::ids::ThreadId;
 use ironclaw_orchestrator::model::ThreadScope;
@@ -60,8 +61,8 @@ impl OrchestratedProductSurface {
             .and_then(|raw| ThreadId::new(raw).ok())
         {
             Some(id) if self.engine.owned_thread(&id, scope).await.is_ok() => {
-                match self.engine.store().carried_rows(&id).await {
-                    Ok(rows) if !rows.is_empty() => Some((id, rows)),
+                match self.engine.store().carried_count(&id).await {
+                    Ok(n) if n > 0 => Some((id, usize::try_from(n).unwrap_or(usize::MAX))),
                     Ok(_) => None,
                     Err(error) => {
                         soft("carried rows", Err::<(), _>(error));
@@ -71,13 +72,13 @@ impl OrchestratedProductSurface {
             }
             _ => None,
         };
-        let Some((id, rows)) = carried else {
+        let Some((id, n)) = carried else {
             return self.own_timeline(caller, request, scope).await;
         };
         let limit = limit_of(&request);
         let carried_end = cursor_of(&request)
             .and_then(|c| c.strip_prefix(CARRIED_CURSOR).map(str::to_string))
-            .map(|end| end.parse::<usize>().unwrap_or(0).min(rows.len()));
+            .map(|end| end.parse::<usize>().unwrap_or(0).min(n));
         let mut page = match carried_end {
             // An older page of carried rows: the envelope from the first own page.
             Some(_) => {
@@ -93,7 +94,6 @@ impl OrchestratedProductSurface {
             }
             None => self.own_timeline(caller, request, scope).await?,
         };
-        let n = rows.len();
         let Some(item) = page.items.first_mut() else {
             return Ok(page);
         };
@@ -112,8 +112,16 @@ impl OrchestratedProductSurface {
                 .saturating_sub(messages.len())
                 .max(usize::from(carried_end.is_some()));
             let start = end.saturating_sub(room);
-            let mut shown: Vec<Value> = (start..end)
-                .map(|i| carried_row(&id, i, &rows[i]))
+            let rows = self
+                .engine
+                .store()
+                .carried_rows_page(&id, start as u64, end as u64)
+                .await
+                .map_err(ProductSurfaceError::internal_from)?;
+            let mut shown: Vec<Value> = rows
+                .iter()
+                .enumerate()
+                .map(|(k, raw)| carried_row(&id, start + k, raw))
                 .collect();
             shown.append(&mut messages);
             messages = shown;
