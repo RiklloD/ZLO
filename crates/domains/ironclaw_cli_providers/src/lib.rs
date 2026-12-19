@@ -33,6 +33,7 @@ pub mod session_import;
 pub mod skill_listing;
 mod slot;
 mod steer_door;
+pub mod task_completion;
 pub mod user_rules;
 mod workspace;
 

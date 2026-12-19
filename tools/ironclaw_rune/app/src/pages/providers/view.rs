@@ -96,7 +96,15 @@ fn render_task_models(s: &State, k: &Kit) -> El {
         .and_then(|m| m.thread_titles.clone());
     let label = current.as_ref().map_or_else(
         || "Off".to_string(),
-        |c| format!("{} · {}", display_name(&c.provider_id), c.model),
+        |c| {
+            let effort = c.effort.as_deref().map(|e| format!(" · {e}"));
+            format!(
+                "{} · {}{}",
+                display_name(&c.provider_id),
+                c.model,
+                effort.unwrap_or_default()
+            )
+        },
     );
     let mut card = card(p).key("task-models").child(
         row()
@@ -131,33 +139,66 @@ fn render_task_models(s: &State, k: &Kit) -> El {
                         .key("title-model-off"),
                 )),
             );
-        for (pix, (provider, name, models)) in task_choices(ps).into_iter().enumerate() {
-            let buttons = models.into_iter().enumerate().map(|(mix, model)| {
-                let selected = current
-                    .as_ref()
-                    .is_some_and(|c| c.provider_id == provider && c.model == model);
-                let choice = TaskModelChoice {
-                    provider_id: provider.clone(),
+        for (pix, choice) in task_choices(ps).into_iter().enumerate() {
+            let on_this = current
+                .as_ref()
+                .filter(|c| c.provider_id == choice.provider);
+            let buttons = choice.models.iter().enumerate().map(|(mix, model)| {
+                let selected = on_this.is_some_and(|c| c.model == *model);
+                // Moving to another model keeps the effort when it has it.
+                let effort = on_this
+                    .and_then(|c| c.effort.clone())
+                    .filter(|e| choice.efforts(model).contains(e));
+                let pick = TaskModelChoice {
+                    provider_id: choice.provider.clone(),
                     model: model.clone(),
+                    effort,
                 };
                 pressable(
                     button_sized(
-                        model,
+                        model.clone(),
                         crate::pages::common::choice_look(selected),
                         Size::Small,
                     )
-                    .on_press(move |s: &mut State| super::set_title_model(s, Some(choice.clone())))
+                    .on_press(move |s: &mut State| super::set_title_model(s, Some(pick.clone())))
                     .build(k),
                 )
                 .key(format!("title-model-{pix}-{mix}"))
             });
-            list = list.child(
-                col()
-                    .w_full()
-                    .gap(4.)
-                    .child(text(name).font(xs()).color(p.text_muted))
-                    .child(row().w_full().flex_wrap().gap(4.).children(buttons)),
-            );
+            let mut group = col()
+                .w_full()
+                .gap(4.)
+                .child(text(choice.name.clone()).font(xs()).color(p.text_muted))
+                .child(row().w_full().flex_wrap().gap(4.).children(buttons));
+            // A CLI's chosen model: its efforts, and the CLI's own default.
+            if let Some(c) = on_this.filter(|c| !choice.efforts(&c.model).is_empty()) {
+                let levels =
+                    std::iter::once(None).chain(choice.efforts(&c.model).iter().cloned().map(Some));
+                let buttons = levels.enumerate().map(|(eix, effort)| {
+                    let selected = c.effort == effort;
+                    let label = effort.clone().unwrap_or_else(|| "Default".into());
+                    let pick = TaskModelChoice {
+                        effort,
+                        ..c.clone()
+                    };
+                    pressable(
+                        button_sized(
+                            label,
+                            crate::pages::common::choice_look(selected),
+                            Size::Small,
+                        )
+                        .on_press(move |s: &mut State| {
+                            super::set_title_model(s, Some(pick.clone()))
+                        })
+                        .build(k),
+                    )
+                    .key(format!("title-effort-{pix}-{eix}"))
+                });
+                group = group
+                    .child(text("Effort").font(xs()).color(p.text_muted))
+                    .child(row().w_full().flex_wrap().gap(4.).children(buttons));
+            }
+            list = list.child(group);
         }
         card = card.child(list);
     }

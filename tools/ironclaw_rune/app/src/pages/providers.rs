@@ -35,6 +35,9 @@ use crate::state::State;
 use catalog::{Kind, display_name, kind_of};
 
 const CODEX_ADAPTER: &str = "openai_codex";
+/// Coding-agent CLIs a background task can run on, by runtime id: the
+/// backend's `ironclaw_cli_providers::task_completion::CliTaskRuntime`.
+const CLI_TASK_RUNTIMES: &[&str] = &["claude-cli", "codex"];
 /// Device codes and browser sign-ins live up to 15 minutes; poll until then.
 const CODEX_POLL_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 const CODEX_POLL_FOR: std::time::Duration = std::time::Duration::from_secs(15 * 60);
@@ -312,10 +315,14 @@ fn fail(s: &mut State, e: impl ToString) {
 }
 
 fn set_title_model(s: &mut State, choice: Option<TaskModelChoice>) {
+    // A CLI pick stays open: its effort is picked next.
+    let cli = choice
+        .as_ref()
+        .is_some_and(|c| CLI_TASK_RUNTIMES.contains(&c.provider_id.as_str()));
     let models = TaskModels {
         thread_titles: choice,
     };
-    st(s).titles_open = false;
+    st(s).titles_open = cli;
     jobs::run(
         s,
         "providers",
@@ -331,17 +338,37 @@ fn set_title_model(s: &mut State, choice: Option<TaskModelChoice>) {
     );
 }
 
-/// API providers a task can run on, with their models: the routable
-/// providers of the orchestrator catalog, or the connected ones with their
-/// default model when no thread exists to read the catalog.
-fn task_choices(p: &ProvidersState) -> Vec<(String, String, Vec<String>)> {
+/// A provider a task can run on, and its models.
+pub(super) struct TaskChoice {
+    pub provider: String,
+    pub name: String,
+    pub models: Vec<String>,
+    /// A coding-agent CLI's catalog row: its models' efforts.
+    pub cli: Option<RouteProvider>,
+}
+
+impl TaskChoice {
+    /// The efforts `model` takes on this CLI; none on an API provider.
+    pub fn efforts(&self, model: &str) -> &[String] {
+        self.cli.as_ref().map_or(&[], |r| {
+            r.model_efforts.get(model).unwrap_or(&r.efforts).as_slice()
+        })
+    }
+}
+
+/// Providers a task can run on, with their models: the routable providers
+/// of the orchestrator catalog and the signed-in coding-agent CLIs, or the
+/// connected providers with their default model when no thread exists to
+/// read the catalog.
+fn task_choices(p: &ProvidersState) -> Vec<TaskChoice> {
     let active = p
         .llm
         .as_ref()
         .and_then(|l| l.active.as_ref())
         .map(|a| a.provider_id.clone());
-    let mut out: Vec<(String, String, Vec<String>)> = Vec::new();
+    let mut out: Vec<TaskChoice> = Vec::new();
     for r in p.runtimes.iter().flatten() {
+        let mut cli = None;
         // The "ironclaw" row is IronClaw's loop on the active provider.
         let id = if r.provider == "ironclaw" {
             match &active {
@@ -350,13 +377,21 @@ fn task_choices(p: &ProvidersState) -> Vec<(String, String, Vec<String>)> {
             }
         } else if r.runtime == "ironclaw" {
             r.provider.clone()
+        } else if CLI_TASK_RUNTIMES.contains(&r.runtime.as_str()) && r.authenticated {
+            cli = Some(r.clone());
+            r.runtime.clone()
         } else {
             continue;
         };
-        if r.models.is_empty() || out.iter().any(|(p, ..)| *p == id) {
+        if r.models.is_empty() || out.iter().any(|c| c.provider == id) {
             continue;
         }
-        out.push((id.clone(), display_name(&id), r.models.clone()));
+        out.push(TaskChoice {
+            name: display_name(&id),
+            provider: id,
+            models: r.models.clone(),
+            cli,
+        });
     }
     if out.is_empty()
         && let Some(llm) = &p.llm
@@ -366,7 +401,12 @@ fn task_choices(p: &ProvidersState) -> Vec<(String, String, Vec<String>)> {
                 .active_model
                 .clone()
                 .unwrap_or_else(|| provider.default_model.clone());
-            out.push((provider.id.clone(), display_name(&provider.id), vec![model]));
+            out.push(TaskChoice {
+                provider: provider.id.clone(),
+                name: display_name(&provider.id),
+                models: vec![model],
+                cli: None,
+            });
         }
     }
     out
@@ -721,5 +761,48 @@ fn open_tile(s: &mut State, provider: &LlmProviderView) {
         if kind_of(&provider.id) == Kind::ApiKey && provider.accepts_api_key {
             open_key_editor(s, provider.id.clone());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn route(runtime: &str, authenticated: bool) -> RouteProvider {
+        RouteProvider {
+            provider: runtime.into(),
+            name: runtime.into(),
+            runtime: runtime.into(),
+            authenticated,
+            models: vec!["claude-sonnet-5-5".into(), "claude-haiku-5-5".into()],
+            efforts: vec!["low".into(), "high".into()],
+            model_efforts: [("claude-haiku-5-5".to_string(), Vec::new())].into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn signed_in_coding_agent_clis_can_name_threads_with_an_effort() {
+        let p = ProvidersState {
+            runtimes: Some(vec![
+                route("claude-cli", true),
+                route("codex", false),
+                route("antigravity", true),
+            ]),
+            ..ProvidersState::default()
+        };
+        let choices = task_choices(&p);
+        // Signed out, or a CLI with no one-shot mode: not offered.
+        assert_eq!(
+            choices
+                .iter()
+                .map(|c| c.provider.as_str())
+                .collect::<Vec<_>>(),
+            ["claude-cli"]
+        );
+        let claude = &choices[0];
+        assert_eq!(claude.name, "Claude CLI");
+        assert_eq!(claude.efforts("claude-sonnet-5-5"), ["low", "high"]);
+        assert!(claude.efforts("claude-haiku-5-5").is_empty());
     }
 }
