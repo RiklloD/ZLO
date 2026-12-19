@@ -6,6 +6,9 @@
 //! (`mission.ledger`), drawn with `El::virtual_rows` so thousands of rows
 //! cost what a screenful does. From a row: open its sheet, put it back on
 //! the map, or keep it there.
+//!
+//! It is drawn out of the profile's core: it unrolls from the core's side
+//! and a tether holds it to the core while it is open (`sheet::tether`).
 
 use rune::{El, GrowthSpec, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text};
 use zlo_client::ClientError;
@@ -17,12 +20,13 @@ use super::camera::HALF;
 use super::live::{self, Request};
 use super::model::NodeId;
 use super::queue::{self, Weight};
+use super::sheet::{GUTTER, HEAD_TOP, LEDGER_KEY, head_row, scale};
 use crate::state::State;
 
 /// Rows asked for at a time.
 const PAGE: u32 = 40;
-const ROW_H: f32 = 96.;
-const DAY_H: f32 = 34.;
+const ROW_H: f32 = 62.;
+const DAY_H: f32 = 40.;
 
 pub struct Ledger {
     pub profile_id: String,
@@ -209,51 +213,46 @@ fn ledger_row(s: &State, entry: &MissionLedgerRow) -> El {
         entry.thread_id.clone(),
         entry.thread_id.clone(),
     );
-    let mut words = col().grow(1.).min_w(0.).gap(3.).child(
-        text(entry.title.clone())
-            .font(TextStyle::new(13.5, 600.))
-            .color(p.text)
-            .truncate(),
-    );
-    if let Some(goal) = &entry.goal_objective {
-        words = words.child(
-            text(format!("Goal: {goal}"))
-                .font(TextStyle::new(12., 400.))
-                .color(p.text_faint)
+    // A title and what came of it: read at a glance, the rest is a press.
+    let words = col()
+        .grow(1.)
+        .min_w(0.)
+        .gap(3.)
+        .child(
+            text(entry.title.clone())
+                .font(TextStyle::new(scale::PROJECT, 500.))
+                .color(p.text)
+                .truncate(),
+        )
+        .child(
+            text(entry.outcome.clone().unwrap_or_else(|| "Finished".into()))
+                .font(TextStyle::new(scale::SECONDARY, 400.))
+                .color(p.text_muted)
                 .truncate(),
         );
-    }
-    words = words.child(
-        text(entry.outcome.clone().unwrap_or_else(|| "Finished".into()))
-            .font(TextStyle::new(12.5, 400.))
-            .color(p.text_muted)
-            .wrap()
-            .max_lines(2),
-    );
     let key = format!("mc-ledger-{}", entry.thread_id);
     let line = row()
+        .key(format!("{key}-open"))
         .w_full()
-        .h(ROW_H - 2.)
-        .pl(10.)
-        .pr(2.)
+        .h(ROW_H - 4.)
+        .pl(GUTTER - 10.)
+        .pr(4.)
         .gap(10.)
-        .items_start()
-        .pt(10.)
+        .center_y()
         .radius(10.)
         .continuous_corners()
         .hover_fill(p.text.alpha(if p.light { 0.04 } else { 0.05 }))
+        .role("button")
+        .label(format!("Open {}", entry.title))
+        .help("Open its sheet")
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            super::sheet::open(s, &open.thread_id, open.title.clone(), false, tx);
+            super::refit(s, false);
+        })
         .child(words)
         .child(
             row()
-                .gap(2.)
-                .child(
-                    queue::button(s, format!("{key}-open"), "Open", Weight::Plain).on_press(
-                        move |s: &mut State, tx: &mut Tx| {
-                            super::sheet::open(s, &open.thread_id, open.title.clone(), false, tx);
-                            super::refit(s, false);
-                        },
-                    ),
-                )
+                .gap(0.)
                 .child(
                     queue::button(s, format!("{key}-reopen"), "Reopen", Weight::Quiet)
                         .help("Put it back on the map")
@@ -277,7 +276,7 @@ fn ledger_row(s: &State, entry: &MissionLedgerRow) -> El {
         );
     // Inset from the panel's edges, so the wash under the pointer is a
     // rounded row and not a band.
-    el().key(key).w_full().h(ROW_H).px(8.).child(line)
+    el().key(key).w_full().h(ROW_H).px(10.).py(2.).child(line)
 }
 
 pub fn view(s: &State) -> Option<El> {
@@ -303,11 +302,12 @@ pub fn view(s: &State) -> Option<El> {
         .collect();
     let keys = lines.clone();
     let ids: Vec<String> = ledger.rows.iter().map(|r| r.thread_id.clone()).collect();
-    let search = crate::workspace::ui::plain_area(&ledger.query, 13.5, "Search settled work…", p)
-        .key("mc-ledger-search")
-        .label("Search settled work")
-        .on_edit_opt(|s: &mut State| s.mission.ledger.as_mut().map(|l| &mut l.query))
-        .on_input_change(|s: &mut State, _: &mut Tx| ask(s, false));
+    let search =
+        crate::workspace::ui::plain_area(&ledger.query, scale::BODY, "Search settled work…", p)
+            .key("mc-ledger-search")
+            .label("Search settled work")
+            .on_edit_opt(|s: &mut State| s.mission.ledger.as_mut().map(|l| &mut l.query))
+            .on_input_change(|s: &mut State, _: &mut Tx| ask(s, false));
     let settle_all = s.mission.store.settleable(&ledger.profile_id);
     let mut head_actions = row().gap(2.).center_y();
     if !settle_all.is_empty() {
@@ -316,7 +316,7 @@ pub fn view(s: &State) -> Option<El> {
             queue::button(
                 s,
                 "mc-ledger-settle-all".into(),
-                &format!("Settle all read · {}", settle_all.len()),
+                &format!("Settle {} read", settle_all.len()),
                 Weight::Plain,
             )
             .on_press(move |s: &mut State, tx: &mut Tx| super::settle_all_read(s, &profile_id, tx)),
@@ -337,60 +337,62 @@ pub fn view(s: &State) -> Option<El> {
     } else {
         format!("{} found", ledger.total.max(ledger.rows.len() as u64))
     };
+    let core = NodeId::Profile(ledger.profile_id.clone());
+    let focused = ledger.query.focused;
+    let ice = super::optics::ice(p);
     let head = col()
         .w_full()
-        .pl(18.)
-        .pr(10.)
-        .pt(12.)
-        .pb(8.)
-        .gap(10.)
+        .pl(GUTTER)
+        .pr(12.)
+        .pt(HEAD_TOP)
+        .pb(10.)
+        .gap(8.)
+        .child(head_row(
+            s,
+            Some(super::sheet::node_mark(s, &core, 12.).key("mc-ledger-mark")),
+            "Ledger".to_string(),
+            head_actions,
+        ))
         .child(
-            row()
+            col()
                 .w_full()
-                .center_y()
+                .gap(4.)
                 .child(
-                    col()
-                        .grow(1.)
-                        .min_w(0.)
-                        .gap(2.)
-                        .child(
-                            text(format!("{} · Ledger", profile.display_name))
-                                .font(TextStyle::new(18., 600.))
-                                .color(p.text)
-                                .truncate(),
-                        )
-                        .child(
-                            text(shown)
-                                .key("mc-ledger-count")
-                                .font(TextStyle::new(12., 400.).features("'tnum' 1"))
-                                .color(p.text_faint),
-                        ),
+                    text(profile.display_name.clone())
+                        .font(TextStyle::new(scale::TITLE, 600.).tracking(-0.2))
+                        .color(p.text)
+                        .truncate(),
                 )
-                .child(head_actions),
+                .child(
+                    text(shown)
+                        .key("mc-ledger-count")
+                        .font(TextStyle::new(scale::SECONDARY, 400.).features("'tnum' 1"))
+                        .color(p.text_faint),
+                ),
         )
         .child(
-            el().w_full().pr(8.).child(
+            el().w_full().pr(GUTTER - 12.).pt(8.).child(
                 row()
                     .w_full()
-                    .h(32.)
-                    .px(11.)
+                    .h(34.)
+                    .px(12.)
                     .center_y()
                     .radius(10.)
                     .continuous_corners()
-                    // Lit while it is typed in: a fine ring of ice, a deeper well.
+                    // A quiet well; a fine ring of ice while it is typed in.
+                    .fill(p.text.alpha(if focused { 0.03 } else { 0.045 }))
                     .border(
                         1.,
-                        if ledger.query.focused {
-                            super::optics::ice(p).alpha(0.55)
+                        if focused {
+                            ice.alpha(0.5)
                         } else {
-                            p.border_strong
+                            p.text.alpha(0.0)
                         },
                     )
-                    .fill(p.bg.alpha(if ledger.query.focused { 0.8 } else { 0.5 }))
-                    .hover_border(if ledger.query.focused {
-                        super::optics::ice(p).alpha(0.55)
+                    .hover_border(if focused {
+                        ice.alpha(0.5)
                     } else {
-                        p.text.alpha(0.22)
+                        p.text.alpha(0.14)
                     })
                     .on_press(|s: &mut State| {
                         if let Some(l) = s.mission.ledger.as_mut() {
@@ -401,13 +403,13 @@ pub fn view(s: &State) -> Option<El> {
             ),
         );
     let body = if count == 0 && !ledger.loading {
-        col().w_full().grow(1.).px(18.).pt(8.).child(
+        col().w_full().grow(1.).px(GUTTER).pt(12.).child(
             text(if ledger.query.text.trim().is_empty() {
                 "Nothing settled yet. Finished work you have read folds in here."
             } else {
                 "No settled work matches."
             })
-            .font(TextStyle::new(13., 400.))
+            .font(TextStyle::new(scale::BODY, 400.))
             .color(p.text_muted)
             .wrap(),
         )
@@ -454,7 +456,7 @@ pub fn view(s: &State) -> Option<El> {
         .h_full()
         .child(head)
         .child(body);
-    Some(super::sheet::panel(s, "mc-ledger-panel", content))
+    Some(super::sheet::panel(s, LEDGER_KEY, content))
 }
 
 /// Line `i` of the open ledger.
@@ -464,16 +466,16 @@ fn line_view(s: &State, i: usize) -> El {
         return el();
     };
     match lines(ledger, s.mission.now_ms()).get(i) {
-        Some(Line::Day(day)) => row().w_full().h(DAY_H).px(18.).items_end().pb(7.).child(
-            text(day.to_uppercase())
-                .font(TextStyle::new(10., 600.).tracking(0.6))
-                .color(p.text_faint),
+        Some(Line::Day(day)) => row().w_full().h(DAY_H).px(GUTTER).items_end().pb(6.).child(
+            text(day.clone())
+                .font(TextStyle::new(scale::SECONDARY, 600.))
+                .color(p.text_muted),
         ),
         Some(Line::Row(n)) => match ledger.rows.get(*n) {
             Some(entry) => ledger_row(s, entry),
             None => el(),
         },
-        Some(Line::More) => row().w_full().h(52.).px(18.).center_y().child(
+        Some(Line::More) => row().w_full().h(52.).px(GUTTER).center_y().child(
             queue::button(
                 s,
                 "mc-ledger-more".into(),

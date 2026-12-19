@@ -13,14 +13,22 @@
 //! 3. **Project names** pick, of the places round their node, the one that
 //!    covers least: never a node, then as little of a name, a caption or a
 //!    link as it can ([`Place`]).
+//!
+//! A hovered task's or project's name unfolds in place into a short
+//! explanation ([`Unfold`]): it takes the room those lines need, so the same
+//! passes push its neighbours aside. Where it still lies on something
+//! ([`Labels::unfolded`] is `None`) the card covers instead.
 
 use std::collections::HashMap;
 
-use zlo_client::mission::{MapProfile, MapProject, MapProjectState};
+use rune::Color;
+use zlo_client::mission::{MapProfile, MapProject, MapProjectState, MapTaskState};
 
+use super::card;
 use super::layout::{PlacedProfile, PlacedProject, Side};
 use super::model::NodeId;
 use super::near::{GROUP_D, LABEL_W, PROJECT_D, TASK_D, elapsed, task_line};
+use super::shapes;
 use crate::state::State;
 
 /// A rectangle in screen points: `[x0, y0, x1, y1]`.
@@ -46,6 +54,13 @@ const LINE_CH: f32 = 5.7;
 /// The height of a name alone, and of a name with its second line.
 const ONE_LINE: f32 = 18.;
 const TWO_LINES: f32 = 34.;
+/// An unfolded name's state line, and each line of what it found or asks.
+const STATE_LINE: f32 = 16.;
+const DETAIL_LINE: f32 = 17.;
+/// The most lines of what it found or asks an unfolded name shows.
+pub(super) const DETAIL_LINES: usize = 3;
+/// Points a character of the detail (body text) takes.
+const DETAIL_CH: f32 = 6.3;
 /// The furthest a task's name moves off its node's line.
 const MAX_SHIFT: f32 = 38.;
 /// How far a project's name steps out when the place beside its node is taken.
@@ -66,8 +81,20 @@ const LINK_COST: f32 = 120.;
 const OWN_LINK: f32 = 0.3;
 /// Points between two samples along a link.
 const LINK_STEP: f32 = 5.;
-/// Clear room kept between a task's name and the profile's ring's stroke.
-const RING_AIR: f32 = 8.;
+/// Clear room kept between a name and the profile's dial's strokes.
+const RING_AIR: f32 = 6.;
+/// What a project's name lying across the dial costs: more than covering
+/// a node, so it takes any clear place first.
+const DIAL_COST: f32 = 20_000.;
+/// Points a character of the focused profile's own name takes.
+const PROFILE_CH: f32 = 9.;
+/// What each point a project's name steps out from its node costs, squared:
+/// it stays by its node unless that place lies on something.
+const OUT_COST: f32 = 1.5;
+/// The furthest a task's name steps out from its node to clear the dial.
+const MAX_OUT: f32 = 96.;
+/// The steps it takes out.
+const OUT_STEP: f32 = 12.;
 /// Clear room kept between a project's name and a neighbouring project's
 /// ring: wider, so the name never reads as the neighbour's.
 const NAME_AIR: f32 = 20.;
@@ -154,17 +181,115 @@ impl Seat {
     }
 }
 
+/// A hovered node's name, unfolded: its state, and one short paragraph of
+/// what it found or asks.
+pub(super) struct Unfold {
+    pub state: String,
+    pub ink: Color,
+    pub detail: Option<String>,
+}
+
+impl Unfold {
+    /// How many lines the detail wraps to (at most [`DETAIL_LINES`]).
+    pub(super) fn detail_lines(&self) -> usize {
+        self.detail.as_deref().map_or(0, |d| {
+            let per_line = (LABEL_W - 8.) / DETAIL_CH;
+            ((d.chars().count() as f32 / per_line).ceil() as usize).clamp(1, DETAIL_LINES)
+        })
+    }
+
+    /// The room the unfolded name takes, in screen points.
+    pub(super) fn size(&self) -> [f32; 2] {
+        [
+            LABEL_W,
+            ONE_LINE + STATE_LINE + DETAIL_LINE * self.detail_lines() as f32 + 2.,
+        ]
+    }
+}
+
+/// What `id`'s name unfolds into while it is hovered: tasks and projects.
+pub(super) fn unfold(s: &State, id: &NodeId) -> Option<Unfold> {
+    if !matches!(id, NodeId::Task(_) | NodeId::Project(_)) {
+        return None;
+    }
+    let p = &s.palette;
+    let facts = card::inspect(s, id)?;
+    let mut state = facts.state;
+    let mut detail = facts.body;
+    if let NodeId::Task(thread_id) = id
+        && let Some(task) = s.mission.store.task(thread_id)
+        && let Some((line, _)) = task_line(s, task, p)
+    {
+        match task.state {
+            // What it asks is the detail; the state says so in amber.
+            MapTaskState::NeedsYou => {
+                if detail.is_none() {
+                    detail = Some(line);
+                }
+            }
+            _ if detail.as_deref() == Some(line.as_str()) => {}
+            _ => state = format!("{state} · {line}"),
+        }
+    }
+    // A project says how its tasks stand beside its own state.
+    if let NodeId::Project(project_id) = id
+        && let Some(project) = s.mission.store.project(project_id)
+    {
+        let count = |want: MapTaskState| project.tasks.iter().filter(|t| t.state == want).count();
+        let parts: Vec<String> = [
+            (count(MapTaskState::NeedsYou), "need you"),
+            (count(MapTaskState::Working), "working"),
+            (count(MapTaskState::NewResult), "new"),
+            (count(MapTaskState::Done), "done"),
+        ]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, word)| match (n, word) {
+            (1, "need you") => "1 needs you".to_string(),
+            (n, word) => format!("{n} {word}"),
+        })
+        .collect();
+        if !parts.is_empty() {
+            state = format!("{state} · {}", parts.join(" · "));
+        }
+        if detail.is_none() {
+            detail = project.live_verb.clone();
+        }
+    }
+    // Amber is for what needs the person, and nothing else.
+    let ink = match facts.state_ink {
+        Some(ink) if ink == p.warning => p.warning,
+        Some(ink) if ink == super::optics::mint(p) => ink,
+        _ => p.text_muted,
+    };
+    if detail.as_deref().is_some_and(|d| d.trim().is_empty()) {
+        detail = None;
+    }
+    Some(Unfold { state, ink, detail })
+}
+
 /// Where everything the focused profile says goes.
 pub(super) struct Labels {
     /// How far each task's name moves off its node's line (by thread id),
     /// in screen points, down positive.
     pub shifts: HashMap<String, f32>,
+    /// How much further out than its usual gap each task's name starts (by
+    /// thread id), to clear the dial.
+    pub outs: HashMap<String, f32>,
+    /// Each task's name that took another side than the layout gave it, to
+    /// clear the dial.
+    pub sides: HashMap<String, Side>,
+    /// How far the profile's own name steps down under its dial, past the
+    /// names that hang there.
+    pub name_drop: f32,
     /// Each project's name's place and room, in `pp.projects` order.
     pub projects: Vec<Option<(Place, Rect)>>,
     pub parked: Seat,
     pub more: Seat,
     /// The room of every node and name, for the camera and the hover card.
     pub rects: Vec<Rect>,
+    /// The hovered node, when its name unfolded clear of everything else.
+    pub unfolded: Option<NodeId>,
 }
 
 /// A task's name while it is being placed.
@@ -178,11 +303,14 @@ struct TaskName {
     size: [f32; 2],
     gap: f32,
     shift: f32,
+    /// How much further than `gap` it starts from its node: past the
+    /// dial's outline when its node sits just inside it.
+    out: f32,
 }
 
 impl TaskName {
     fn rect(&self) -> Rect {
-        let ([w, h], c, gap) = (self.size, self.c, self.gap);
+        let ([w, h], c, gap) = (self.size, self.c, self.gap + self.out);
         let y = c[1] + self.shift;
         match self.side {
             Side::Right => [c[0] + gap, y - h / 2., c[0] + gap + w, y + h / 2.],
@@ -297,48 +425,111 @@ fn spread(names: &mut [TaskName], nodes: &[NodeRoom]) {
     }
 }
 
-/// Whether the circle of radius `r` round `c` runs through `rect`.
-pub(super) fn struck(rect: Rect, c: [f32; 2], r: f32) -> bool {
-    let near = [
-        c[0].clamp(rect[0], rect[2]) - c[0],
-        c[1].clamp(rect[1], rect[3]) - c[1],
-    ];
-    let far = [
-        (rect[0] - c[0]).abs().max((rect[2] - c[0]).abs()),
-        (rect[1] - c[1]).abs().max((rect[3] - c[1]).abs()),
-    ];
-    near[0].hypot(near[1]) < r && far[0].hypot(far[1]) > r
+/// `rect` with the air a name keeps from the dial.
+fn dial_air(b: Rect) -> Rect {
+    [
+        b[0] - RING_AIR,
+        b[1] - RING_AIR,
+        b[2] + RING_AIR,
+        b[3] + RING_AIR,
+    ]
 }
 
-/// Move a task name the profile's ring runs through off the stroke, by the
-/// least that clears it without landing on another name or a node. A name
-/// with nowhere to go stays where it was.
-fn off_ring(names: &mut [TaskName], nodes: &[NodeRoom], core: [f32; 2], r: f32) {
-    let air = |b: Rect| [b[0], b[1] - RING_AIR, b[2], b[3] + RING_AIR];
+/// Move every task name that lies on something (the dial's strokes,
+/// another name or a node) to the nearest place that is clear of all of
+/// them: up or down a little, then another side of its node, then further
+/// out, away from the core only, past the dial's outline. A name with nowhere to go
+/// stays where it was.
+fn settle_names(
+    names: &mut [TaskName],
+    blocks: &[NodeRoom],
+    dial: &[[[f32; 2]; 2]],
+    core: [f32; 2],
+) {
+    const NUDGE: [f32; 3] = [0., -8., 8.];
+    // The ring the dial's strokes lie in: a name wholly inside or wholly
+    // outside it cannot touch them, so most places skip the strokes.
+    let reach = |p: [f32; 2]| (p[0] - core[0]).hypot(p[1] - core[1]);
+    let (r_in, r_out) = dial.iter().flatten().fold((f32::MAX, 0f32), |(lo, hi), p| {
+        (lo.min(reach(*p)), hi.max(reach(*p)))
+    });
+    // A chord dips inside its ends; the air keeps names off the stroke.
+    let (r_in, r_out) = (r_in * 0.96 - RING_AIR - 2., r_out + RING_AIR + 2.);
+    let on_dial = |rect: Rect| {
+        let near = [
+            core[0].clamp(rect[0], rect[2]) - core[0],
+            core[1].clamp(rect[1], rect[3]) - core[1],
+        ];
+        let far = [
+            (rect[0] - core[0]).abs().max((rect[2] - core[0]).abs()),
+            (rect[1] - core[1]).abs().max((rect[3] - core[1]).abs()),
+        ];
+        near[0].hypot(near[1]) < r_out
+            && far[0].hypot(far[1]) > r_in
+            && shapes::strikes(dial, dial_air(rect))
+    };
+    // Cheapest first: other names and nodes, then the dial's strokes.
+    let clear = |rect: Rect, others: &[Rect], blocks: &[Rect]| {
+        let padded_rect = padded(rect);
+        others.iter().all(|o| overlap(padded_rect, *o) <= 0.)
+            && blocks.iter().all(|b| overlap(rect, *b) <= 0.)
+            && !on_dial(rect)
+    };
     for i in 0..names.len() {
-        if !struck(air(names[i].rect()), core, r) {
+        let others: Vec<Rect> = names
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| *j != i)
+            .map(|(_, o)| o.rect())
+            .collect();
+        let mine: Vec<Rect> = blocks
+            .iter()
+            .filter(|b| b.thread.as_deref() != Some(names[i].thread_id.as_str()))
+            .map(|b| b.rect)
+            .collect();
+        if clear(names[i].rect(), &others, &mine) {
             continue;
         }
-        let was = names[i].shift;
-        let clear = |names: &[TaskName]| {
-            let rect = names[i].rect();
-            !struck(air(rect), core, r)
-                && names
-                    .iter()
-                    .enumerate()
-                    .all(|(j, other)| j == i || overlap(padded(rect), other.rect()) <= 0.)
-                && nodes.iter().all(|node| {
-                    node.thread.as_deref() == Some(names[i].thread_id.as_str())
-                        || overlap(rect, node.rect) <= 0.
-                })
-        };
-        let found = (1..=MAX_SHIFT as i32).flat_map(|d| [-d, d]).any(|d| {
-            names[i].shift = was;
-            names[i].push(d as f32);
-            clear(names)
+        let (side, shift, out) = (names[i].side, names[i].shift, names[i].out);
+        let c = names[i].c;
+        let mut tries: Vec<(Side, f32, f32)> = (1..=(MAX_SHIFT / 4.) as i32)
+            .flat_map(|d| [-d, d])
+            .map(|d| (side, shift + 2. * d as f32, out))
+            .collect();
+        for other in [Side::Right, Side::Left, Side::Below, Side::Above] {
+            if other != side {
+                tries.extend(NUDGE.map(|d| (other, d, 0.)));
+            }
+        }
+        // Out, away from the core: sideways first, then up or down.
+        let away = [
+            if c[0] >= core[0] {
+                Side::Right
+            } else {
+                Side::Left
+            },
+            if c[1] >= core[1] {
+                Side::Below
+            } else {
+                Side::Above
+            },
+        ];
+        for step in 1..=(MAX_OUT / OUT_STEP) as i32 {
+            for x in away {
+                tries.extend(NUDGE.map(|d| (x, d, step as f32 * OUT_STEP)));
+            }
+        }
+        let found = tries.iter().any(|(x, d, o)| {
+            names[i].side = *x;
+            names[i].shift = 0.;
+            names[i].out = *o;
+            names[i].push(*d);
+            clear(names[i].rect(), &others, &mine)
         });
         if !found {
-            names[i].shift = was;
+            names[i].side = side;
+            names[i].shift = shift;
+            names[i].out = out;
         }
     }
 }
@@ -418,7 +609,19 @@ pub(super) fn project_words(s: &State, project: &MapProject) -> (Option<String>,
 
 /// Place every word of the focused profile at scale `k`.
 pub(super) fn layout(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32) -> Labels {
+    place_all(s, pp, profile, k, true)
+}
+
+/// [`layout`], with task names left beside their nodes when `settle` is
+/// false: a cheap first look for the camera's search for a scale.
+fn place_all(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32, settle: bool) -> Labels {
     let at = |q: [f32; 2]| [q[0] * k, q[1] * k];
+    // The hovered node's name takes the room of its unfolded words.
+    let hovered: Option<(NodeId, Unfold)> = s
+        .mission
+        .hover
+        .as_ref()
+        .and_then(|id| unfold(s, id).map(|u| (id.clone(), u)));
     let core = at(pp.center);
     let mut nodes = vec![NodeRoom {
         rect: round(core, 14. * k + 8.),
@@ -480,7 +683,12 @@ pub(super) fn layout(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32
                 0.
             };
             let w = ((text_w(&task.title, NAME_CH) + dots).max(line) + 6.).min(LABEL_W);
-            let selected = s.mission.selected.as_ref() == Some(&NodeId::Task(pt.thread_id.clone()));
+            let task_id = NodeId::Task(pt.thread_id.clone());
+            let [w, h] = match hovered.as_ref().filter(|(id, _)| *id == task_id) {
+                Some((_, unfolded)) => unfolded.size(),
+                None => [w, h],
+            };
+            let selected = s.mission.selected.as_ref() == Some(&task_id);
             names.push(TaskName {
                 thread_id: pt.thread_id.clone(),
                 owner: n,
@@ -489,6 +697,7 @@ pub(super) fn layout(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32
                 size: [w, h],
                 gap: task_gap(selected),
                 shift: 0.,
+                out: 0.,
             });
         }
         if let Some(fold) = &pj.folded {
@@ -497,9 +706,12 @@ pub(super) fn layout(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32
         }
     }
 
-    // 1. Task names clear of each other and of every node.
+    // 1. Task names clear of each other, of every node and of the dial.
+    let dial = shapes::outline(pp.dial, core, pp.radius * k);
     spread(&mut names, &nodes);
-    off_ring(&mut names, &nodes, core, pp.radius * k);
+    if settle {
+        settle_names(&mut names, &nodes, &dial, core);
+    }
     let task_rects: Vec<(Rect, usize)> = names.iter().map(|t| (t.rect(), t.owner)).collect();
 
     let mut rects: Vec<Rect> = nodes.iter().map(|b| b.rect).collect();
@@ -562,10 +774,14 @@ pub(super) fn layout(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32
         .projects
         .iter()
         .map(|pj| {
-            profile
-                .projects
-                .get(pj.index)
-                .map(|project| project_words(s, project).1)
+            let id = NodeId::Project(pj.project_id.clone());
+            match hovered.as_ref().filter(|(h, _)| *h == id) {
+                Some((_, unfolded)) => Some(unfolded.size()),
+                None => profile
+                    .projects
+                    .get(pj.index)
+                    .map(|project| project_words(s, project).1),
+            }
         })
         .collect();
     let mut chosen: Vec<Option<(Place, Rect)>> = vec![None; pp.projects.len()];
@@ -583,18 +799,18 @@ pub(super) fn layout(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32
                     .sum();
                 let on_tasks: f32 = task_rects
                     .iter()
-                    .map(|(b, owner)| overlap(probe, *b) * NAME_WEIGHT * own(Some(*owner)))
+                    .map(|(b, owner)| overlap(probe, *b) * NODE_WEIGHT * own(Some(*owner)))
                     .sum();
                 let on_names: f32 = chosen
                     .iter()
                     .enumerate()
                     .filter(|(m, _)| *m != n)
                     .filter_map(|(_, other)| other.as_ref())
-                    .map(|(_, other)| overlap(probe, *other) * NAME_WEIGHT * 2.)
+                    .map(|(_, other)| overlap(probe, *other) * NODE_WEIGHT)
                     .sum();
                 let on_captions: f32 = captions
                     .iter()
-                    .map(|b| overlap(probe, *b) * NAME_WEIGHT * 2.)
+                    .map(|b| overlap(probe, *b) * NODE_WEIGHT)
                     .sum();
                 let on_rings: f32 = halos
                     .iter()
@@ -602,14 +818,38 @@ pub(super) fn layout(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32
                     .filter(|(m, _)| *m != n)
                     .map(|(_, halo)| overlap(rect, *halo) * NODE_WEIGHT)
                     .sum();
+                let on_dial = if shapes::strikes(&dial, dial_air(rect)) {
+                    DIAL_COST
+                } else {
+                    0.
+                };
                 on_nodes
+                    + on_dial
                     + on_rings
                     + on_tasks
                     + on_names
                     + on_captions
                     + crossed(probe, &links, Some(n)) * LINK_COST
             };
-            let best = places(pp, pj)
+            let mut options = places(pp, pj);
+            // Where every place by the node lies across the dial: the same
+            // directions again, each stepped out just past it.
+            let near_count = options.len();
+            for i in 0..near_count {
+                let mut place = options[i];
+                if place.out > 0. {
+                    continue;
+                }
+                let jump = (1..=MAX_OUT as i32 / 6).map(|o| o as f32 * 6.).find(|out| {
+                    place.out = *out;
+                    !shapes::strikes(&dial, dial_air(place.rect(c, size)))
+                });
+                if let Some(out) = jump.filter(|o| *o > LABEL_STEP * LABEL_STEPS as f32) {
+                    place.out = out;
+                    options.push(place);
+                }
+            }
+            let best = options
                 .into_iter()
                 .enumerate()
                 .map(|(rank, mut place)| {
@@ -636,7 +876,8 @@ pub(super) fn layout(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32
                     }
                     // A touch for every place passed over: on a tie, and
                     // on a near tie, the name stays by its node.
-                    (place, rect, cost(rect) + rank as f32 * 2.)
+                    let far = place.out * place.out * OUT_COST;
+                    (place, rect, cost(rect) + far + rank as f32 * 2.)
                 })
                 // The first of the least: `min_by` keeps the earliest.
                 .min_by(|a, b| a.2.total_cmp(&b.2));
@@ -649,20 +890,134 @@ pub(super) fn layout(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32
 
     rects.extend(chosen.iter().flatten().map(|(_, rect)| *rect));
 
+    // 4. The profile's own name, under the dial (`far::profile`): it steps
+    // down past every name that hangs there.
+    let name_w = s
+        .mission
+        .store
+        .map
+        .profiles
+        .get(pp.index)
+        .map_or(0., |p| text_w(&p.display_name, PROFILE_CH))
+        + 16.;
+    let name_top = (pp.center[1] + pp.dial.below(pp.radius) + 6.) * k;
+    let span = [core[0] - name_w / 2., core[0] + name_w / 2.];
+    let name_drop = rects[node_count..]
+        .iter()
+        .filter(|r| r[0] < span[1] && r[2] > span[0] && r[3] > name_top - 2.)
+        .map(|r| r[3] + 6. - name_top)
+        .fold(0f32, f32::max);
+    rects.push([
+        span[0],
+        name_top + name_drop,
+        span[1],
+        name_top + name_drop + 22.,
+    ]);
+
+    // The unfolded name, if it came out clear: of every node but its own,
+    // of every other name and caption, and inside the stage.
+    let unfolded = hovered.and_then(|(id, _)| {
+        let (mine, own_node): (Rect, Option<Rect>) = match &id {
+            NodeId::Task(thread_id) => {
+                let i = names.iter().position(|t| &t.thread_id == thread_id)?;
+                (names[i].rect(), None)
+            }
+            NodeId::Project(project_id) => {
+                let n = pp
+                    .projects
+                    .iter()
+                    .position(|pj| &pj.project_id == project_id)?;
+                let (_, rect) = chosen[n]?;
+                (
+                    rect,
+                    Some(round(at(pp.projects[n].pos), PROJECT_D / 2. + 3.)),
+                )
+            }
+            _ => return None,
+        };
+        let own_thread = match &id {
+            NodeId::Task(t) => Some(t.as_str()),
+            _ => None,
+        };
+        let on_node = nodes.iter().any(|b| {
+            let own = own_thread.is_some() && b.thread.as_deref() == own_thread;
+            !own && Some(b.rect) != own_node && overlap(mine, b.rect) > 0.
+        });
+        let others = names
+            .iter()
+            .filter(|t| Some(t.thread_id.as_str()) != own_thread)
+            .map(|t| t.rect())
+            .chain(captions.iter().copied())
+            .chain(
+                chosen
+                    .iter()
+                    .flatten()
+                    .map(|(_, r)| *r)
+                    .filter(|r| *r != mine),
+            );
+        let on_name = others.into_iter().any(|r| overlap(mine, r) > 0.);
+        let inside = on_stage(s, mine);
+        (!on_node && !on_name && inside).then_some(id)
+    });
+
     Labels {
+        sides: names
+            .iter()
+            .filter_map(|t| {
+                let pt = pp
+                    .projects
+                    .iter()
+                    .flat_map(|pj| &pj.tasks)
+                    .find(|pt| pt.thread_id == t.thread_id)?;
+                (pt.side != t.side).then(|| (t.thread_id.clone(), t.side))
+            })
+            .collect(),
+        outs: names
+            .iter()
+            .filter(|t| t.out > 0.)
+            .map(|t| (t.thread_id.clone(), t.out))
+            .collect(),
         shifts: names.into_iter().map(|t| (t.thread_id, t.shift)).collect(),
         projects: chosen,
+        name_drop,
         parked,
         more,
         rects,
+        unfolded,
     }
+}
+
+/// Whether `rect` (scaled points) is inside the stage while the camera rests
+/// where it was sent: under Nova, beside the index and any panel.
+fn on_stage(s: &State, rect: Rect) -> bool {
+    let camera = &s.mission.camera;
+    if camera.viewport[0] <= 0. {
+        return true;
+    }
+    let zero = camera.screen_of([0., 0.]);
+    let [left, right] = super::stage_edges(s);
+    let top = super::nova::room(s, super::panel_room(s)) - 8.;
+    let (x0, y0, x1, y1) = (
+        rect[0] + zero[0],
+        rect[1] + zero[1],
+        rect[2] + zero[0],
+        rect[3] + zero[1],
+    );
+    x0 >= left && x1 <= right && y0 >= top && y1 <= camera.viewport[1]
 }
 
 /// Everything the focused profile draws at scale `k`, names included, as
 /// one rectangle in scaled points (world points times `k`). The camera
 /// frames this beside a sheet, where a name must not run under a panel.
-pub(super) fn extent(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32) -> Rect {
-    let placed = layout(s, pp, profile, k);
+/// `settle` false takes the cheap first look ([`place_all`]).
+pub(super) fn extent(
+    s: &State,
+    pp: &PlacedProfile,
+    profile: &MapProfile,
+    k: f32,
+    settle: bool,
+) -> Rect {
+    let placed = place_all(s, pp, profile, k, settle);
     let (cx, cy, r) = (pp.center[0] * k, pp.center[1] * k, pp.radius * k);
     placed
         .rects

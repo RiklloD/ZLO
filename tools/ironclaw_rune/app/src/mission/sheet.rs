@@ -2,28 +2,67 @@
 //! task or Nova. It is not another chat: it hosts the thread's own
 //! `ChatState` (the one the classic view shows) in a **brief** presentation.
 //!
-//! 1. Where it sits: project and task, state, how long, where it runs.
-//! 2. If it needs the person: the decision card, with its buttons.
-//! 3. "You asked", the two-sentence outcome, the latest answer. No
-//!    reasoning, no tool rows.
+//! 1. Where it sits: the node's own mark, its profile and project, then
+//!    the title, and one quiet line of state, time and place.
+//! 2. If it needs the person: the question (`queue::card`), which then
+//!    leads the sheet and the title steps back.
+//! 3. One column: what the person asked, the outcome, the latest answer.
+//!    No captions over the obvious, no boxes. No reasoning, no tool rows.
 //! 4. The subagents, one line each.
 //! 5. "Show the work" swaps the brief for the whole transcript in place;
 //!    "Open full thread" leaves the map for the classic chat pane.
 //!
-//! `Esc` closes it and touches nothing about the run. The camera moves the
-//! focused profile into what the sheet leaves free (`mission::insets`).
+//! The sheet is the node it came from: it unrolls from the node's side,
+//! a thin tether runs from the node to its header's mark and follows the
+//! camera ([`tether`]); on `Esc` the tether draws back into the node as
+//! the sheet leaves. The ledger
+//! opens the same way from its profile's core. `Esc` touches nothing about
+//! the run. The camera moves the focused profile into what the sheet leaves
+//! free (`mission::insets`).
 
-use rune::{El, ScrollSpec, TextStyle, Transition, Tx, col, el, row, text};
+use rune::{
+    Color, Edge, Effect, El, LineCap, Path, Reveal, ScrollSpec, Shape, TextStyle, Transition, Tx,
+    Vec2, col, el, row, text,
+};
 use rune_kit::Kit;
 use zlo_client::mission::{MapEnvironment, MapProjectState, MapTaskState};
 use zlo_client::orchestration::TaskStatus;
 use zlo_client::transcript::Row;
 
+use super::camera::HALF;
+use super::model::NodeId;
 use super::near::{elapsed, project_state_label, task_state_label};
+use super::optics;
 use super::queue::{self, Weight};
 use crate::state::{Page, State};
 
 pub const SHEET_W: f32 = 520.;
+
+/// The type scale the panels, the rail and the titlebar set in (points):
+/// WAVE7's, as far as these files use it. The question (23) is `queue`'s.
+pub(super) mod scale {
+    /// A sheet's or the ledger's title.
+    pub const TITLE: f32 = 21.;
+    /// A profile's name where it is the subject.
+    pub const PROFILE: f32 = 17.;
+    /// A profile's name in a list.
+    pub const PROFILE_LIST: f32 = 15.;
+    pub const PROJECT: f32 = 13.5;
+    /// Task names and body text.
+    pub const BODY: f32 = 12.5;
+    /// Secondary lines and captions, always dim.
+    pub const SECONDARY: f32 = 11.5;
+}
+
+/// The panels' side margin: the column the type hangs from.
+pub(super) const GUTTER: f32 = 24.;
+/// The header's first line (the mark, the place, the actions).
+pub(super) const HEAD_TOP: f32 = 16.;
+pub(super) const HEAD_ROW: f32 = 28.;
+/// The highest the tether lands on the panel's edge: level with the
+/// header's mark.
+const MARK_Y: f32 = HEAD_TOP + HEAD_ROW / 2.;
+const MARK_D: f32 = 12.;
 
 /// The open sheet. The map node it stands on is `MissionState::selected`.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -126,27 +165,282 @@ pub fn open_full(s: &mut State) {
     super::open_thread(s, &thread);
 }
 
-/// A small pill of the header.
-fn pill(words: String, ink: rune::Color) -> El {
-    row()
-        .h(20.)
-        .px(8.)
-        .center_y()
-        .radius(10.)
-        .fill(ink.alpha(0.08))
-        .border(1., ink.alpha(0.16))
-        .child(
-            text(words)
-                .font(TextStyle::new(11., 500.).features("'tnum' 1"))
-                .color(ink),
-        )
-}
-
-fn section(s: &State, name: &str) -> El {
-    text(name.to_uppercase())
-        .font(TextStyle::new(10., 600.).tracking(0.6))
+/// A caption over a list that is not self-evident: sentence case, dim.
+fn caption(s: &State, name: &str) -> El {
+    text(name.to_string())
+        .font(TextStyle::new(scale::SECONDARY, 500.))
         .color(s.palette.text_faint)
 }
+
+/// The ink a node wears on the map: amber while it needs the person, ice
+/// while it works, mint for a result nobody has read, else plain.
+pub(super) fn node_ink(s: &State, id: &NodeId) -> Color {
+    let p = &s.palette;
+    let store = &s.mission.store;
+    match id {
+        NodeId::Task(thread) => match store.task(thread).map(|t| t.state) {
+            Some(MapTaskState::NeedsYou) => p.warning,
+            Some(MapTaskState::Working) => optics::ice(p),
+            Some(MapTaskState::NewResult) => optics::mint(p),
+            _ => p.text_muted,
+        },
+        NodeId::Project(project_id) => match store.project(project_id) {
+            Some(x) if x.tasks.iter().any(|t| t.state == MapTaskState::NeedsYou) => p.warning,
+            Some(x) => match x.state {
+                MapProjectState::Open => optics::ice(p),
+                MapProjectState::CompleteUnread => optics::mint(p),
+                _ => p.text_muted,
+            },
+            None => p.text_muted,
+        },
+        NodeId::Profile(profile_id) => {
+            match s
+                .mission
+                .placed
+                .profiles
+                .iter()
+                .find(|pp| &pp.profile_id == profile_id)
+            {
+                Some(pp) if pp.needs > 0 => p.warning,
+                Some(pp) if pp.working > 0 => optics::ice(p),
+                Some(pp) if pp.fresh > 0 => optics::mint(p),
+                _ => p.text_muted,
+            }
+        }
+        _ => p.text_muted,
+    }
+}
+
+/// The node's own mark, small: a task's bead, a project's ring, a
+/// profile's core in its dial. The header of a panel wears the mark of the
+/// node it came from, so the eye knows they are one object.
+pub(super) fn node_mark(s: &State, id: &NodeId, d: f32) -> El {
+    let p = &s.palette;
+    let ink = node_ink(s, id);
+    let disc = || el().size(d, d).radius(d / 2.);
+    let mark = match id {
+        NodeId::Task(_) => optics::pearl(disc(), d * 0.5, ink),
+        NodeId::Project(project_id) => {
+            let done = s.mission.store.project(project_id).is_some_and(|x| {
+                matches!(
+                    x.state,
+                    MapProjectState::CompleteUnread | MapProjectState::CompleteRead
+                )
+            });
+            let ring = disc()
+                .fill(p.bg)
+                .gradient(ink.alpha(0.22), ink.alpha(0.04))
+                .border(1.5, ink)
+                .center();
+            if done {
+                let c = d * 0.4;
+                ring.child(el().size(c, c).radius(c / 2.).fill(ink))
+            } else {
+                ring
+            }
+        }
+        NodeId::Profile(profile_id) => {
+            let c = d * 0.36;
+            dial_mark(s, profile_id, d, ink.alpha(0.75))
+                .center()
+                .child(optics::pearl(el().size(c, c).radius(c / 2.), c * 0.6, ink))
+        }
+        _ => disc().border(1., ink.alpha(0.6)),
+    };
+    el().size(d, d).center().a11y_hidden().inert().child(mark)
+}
+
+/// A profile's own dial (`shapes`), small, in a `d`-point box: the
+/// silhouette it wears on the map, so a list or a panel names it the way
+/// the map draws it.
+pub(super) fn dial_mark(s: &State, profile_id: &str, d: f32, ink: Color) -> El {
+    let dial = s
+        .mission
+        .placed
+        .profiles
+        .iter()
+        .find(|pp| pp.profile_id == profile_id)
+        .map(|pp| pp.dial)
+        .unwrap_or(super::shapes::Dial::Halo);
+    // Inner edge so that the widest dial's corners stay inside the box.
+    let r = d / 2. / super::shapes::REACH - 0.5;
+    el().size(d, d).shape(super::shapes::paint(
+        Shape::new(),
+        dial,
+        [d / 2., d / 2.],
+        r,
+        ink,
+        false,
+    ))
+}
+
+/// The world point a panel is tied to: the open node (a sheet), or the
+/// profile's core (the ledger). `None` for Nova's sheet, a hidden node, or
+/// a narrow window, where the panel covers the map.
+fn anchor(s: &State) -> Option<(NodeId, [f32; 2])> {
+    if covers(s) {
+        return None;
+    }
+    let m = &s.mission;
+    let id = match (&m.sheet, &m.ledger) {
+        (Some(sheet), _) if sheet.nova => return None,
+        (Some(_), _) => m.selected.clone()?,
+        (None, Some(ledger)) => NodeId::Profile(ledger.profile_id.clone()),
+        (None, None) => return None,
+    };
+    let at = match &id {
+        NodeId::Profile(profile_id) => m
+            .placed
+            .profiles
+            .iter()
+            .find(|pp| &pp.profile_id == profile_id)
+            .map(|pp| pp.center)?,
+        other => m
+            .placed
+            .profiles
+            .iter()
+            .find_map(|pp| super::card::position(pp, other))?,
+    };
+    Some((id, at))
+}
+
+/// How far from its node the tether starts: clear of the node's own ring.
+fn clearance(id: &NodeId) -> f32 {
+    match id {
+        NodeId::Task(_) => super::near::TASK_D / 2. + 6.,
+        NodeId::Project(_) => super::near::PROJECT_D / 2. + 7.,
+        _ => 18.,
+    }
+}
+
+const TETHER_EYE: &str = "mc-tether-eye";
+
+/// The panel's tether to its node, as page-level siblings of the panel:
+/// the canvas and the eye (an unseen element the camera moves exactly as it
+/// moves the map, so its middle is always the node's place on screen; the
+/// way Nova's sightline finds its node). It draws itself on from the node
+/// as the panel unrolls, follows every pan and zoom with no commit, and
+/// draws itself back in on `Esc`.
+pub fn tether(s: &State) -> Vec<El> {
+    let Some((id, world)) = anchor(s) else {
+        return Vec::new();
+    };
+    let panel_key = panel_key(s);
+    // A sheet's tether wears its node's ink; the ledger's is history, not
+    // a call to act, so it is plain whatever the profile's state.
+    let ink = match id {
+        NodeId::Profile(_) => s.palette.text.alpha(0.55),
+        _ => node_ink(s, &id),
+    };
+    let start = clearance(&id);
+    let ring = matches!(id, NodeId::Profile(_));
+    let eye = s.mission.camera.bind_twin(
+        el().key(TETHER_EYE)
+            .pin(Some(0.), Some(0.), None, None)
+            .size(2. * (HALF + world[0]), 2. * (HALF + world[1]))
+            .origin(0., 0.)
+            .inert()
+            .a11y_hidden(),
+    );
+    let canvas = el()
+        .key("mc-tether")
+        .pin(Some(0.), Some(0.), Some(0.), Some(0.))
+        .inert()
+        .a11y_hidden()
+        .transition(
+            Transition::draw().springs(rune::SpringPair::with_exit_ratio(
+                crate::design::motion::pop_spring(),
+                0.7,
+            )),
+        )
+        .shape_between([panel_key, TETHER_EYE.to_string()], move |frames, shape| {
+            let Some([panel, eye]) = frames else {
+                return shape;
+            };
+            let at = [eye[0] + eye[2] / 2., eye[1] + eye[3] / 2.];
+            tether_shape(shape, at, panel, start, ring, ink)
+        });
+    vec![canvas, eye]
+}
+
+/// The tether from the node at `at` to the panel's edge: it leaves the
+/// node flat, bows once if it must and lands flat.
+fn tether_shape(
+    mut shape: Shape,
+    at: [f32; 2],
+    panel: [f32; 4],
+    start: f32,
+    ring: bool,
+    ink: Color,
+) -> Shape {
+    // It lands on the panel's edge level with its node, so it reads as
+    // one short line out of the node; never above the header's mark.
+    let end = [
+        panel[0],
+        at[1].clamp(
+            panel[1] + MARK_Y,
+            (panel[1] + panel[3] - 28.).max(panel[1] + MARK_Y),
+        ),
+    ];
+    let [dx, dy] = [end[0] - at[0], end[1] - at[1]];
+    let len = (dx * dx + dy * dy).sqrt();
+    if dx < start + 12. || len < 1. {
+        // The node is under the panel, or right at its edge.
+        return shape;
+    }
+    if ring {
+        // A core has no ring of its own up close: the tether's is it.
+        shape = shape.stroke_path(
+            &Path::arc(at, start - 3., 0., std::f32::consts::TAU),
+            1.,
+            LineCap::Round,
+            ink.alpha(0.42),
+        );
+    }
+    let from = [at[0] + dx / len * start, at[1] + dy / len * start];
+    let run = end[0] - from[0];
+    let c1 = [from[0] + run * 0.5, from[1]];
+    let c2 = [end[0] - run * 0.5, end[1]];
+    const STEPS: usize = 28;
+    let mut last = from;
+    for i in 1..=STEPS {
+        let t = i as f32 / STEPS as f32;
+        let next = bezier(from, c1, c2, end, t);
+        // It comes up from a breath at the node to a line at the panel.
+        let alpha = 0.3 + 0.38 * t;
+        shape = shape.segment(last, next, 1., LineCap::Round, ink.alpha(alpha));
+        last = next;
+    }
+    // Where it lands, a socket on the panel's edge.
+    shape.stroke_path(
+        &Path::arc(end, 2.5, 0., std::f32::consts::TAU),
+        1.5,
+        LineCap::Round,
+        ink.alpha(0.8),
+    )
+}
+
+fn bezier(a: [f32; 2], c1: [f32; 2], c2: [f32; 2], b: [f32; 2], t: f32) -> [f32; 2] {
+    let u = 1. - t;
+    let (w0, w1, w2, w3) = (u * u * u, 3. * u * u * t, 3. * u * t * t, t * t * t);
+    [
+        w0 * a[0] + w1 * c1[0] + w2 * c2[0] + w3 * b[0],
+        w0 * a[1] + w1 * c1[1] + w2 * c2[1] + w3 * b[1],
+    ]
+}
+
+/// The key of the open panel's frame.
+fn panel_key(s: &State) -> String {
+    match s.mission.sheet.as_ref() {
+        Some(sheet) => match &sheet.thread {
+            Some(thread) => format!("mc-sheet-{thread}"),
+            None => "mc-sheet-nova".to_string(),
+        },
+        None => LEDGER_KEY.to_string(),
+    }
+}
+
+pub(super) const LEDGER_KEY: &str = "mc-ledger-panel";
 
 /// What the header and the brief read off the map for the open node.
 struct Facts {
@@ -220,26 +514,28 @@ fn facts(s: &State, sheet: &Sheet) -> Facts {
     f
 }
 
-fn header(s: &State, sheet: &Sheet, f: &Facts) -> El {
+/// The header's first line: the node's mark, where it sits, and the few
+/// actions. Shared by the sheet and the ledger, so both hang from one
+/// column and land the tether on the same mark.
+pub(super) fn head_row(s: &State, mark: Option<El>, place: String, actions: El) -> El {
     let p = &s.palette;
-    let mut pills = row().gap(6.).center_y();
-    if !f.state.is_empty() {
-        pills = pills.child(pill(f.state.clone(), f.state_ink).key("mc-sheet-state"));
+    let mut line = row().w_full().h(HEAD_ROW).gap(10.).center_y();
+    if let Some(mark) = mark {
+        line = line.child(mark);
     }
-    if let Some(since) = f.since {
-        pills = pills.child(pill(elapsed(since, s.mission.now_ms()), p.text_muted));
-    }
-    if let Some(branch) = &f.branch {
-        pills = pills.child(pill(branch.clone(), p.text_muted));
-    }
-    if let Some(env) = &f.runs_on {
-        let words = if env.reachable {
-            format!("on {}", env.label)
-        } else {
-            format!("on {} · unreachable", env.label)
-        };
-        pills = pills.child(pill(words, p.text_muted).key("mc-sheet-runs-on"));
-    }
+    line.child(
+        el().grow(1.).min_w(0.).child(
+            text(place)
+                .font(TextStyle::new(scale::SECONDARY, 500.))
+                .color(p.text_faint)
+                .truncate(),
+        ),
+    )
+    .child(actions)
+}
+
+fn header(s: &State, sheet: &Sheet, f: &Facts, deciding: bool) -> El {
+    let p = &s.palette;
     let mut actions = row().gap(2.).center_y();
     if let Some(project_id) = &f.project_id {
         let (keep, read, settle) = (project_id.clone(), project_id.clone(), project_id.clone());
@@ -248,7 +544,7 @@ fn header(s: &State, sheet: &Sheet, f: &Facts) -> El {
                 s,
                 "mc-sheet-keep".into(),
                 if f.keep { "Kept" } else { "Keep" },
-                if f.keep { Weight::Plain } else { Weight::Quiet },
+                Weight::Quiet,
             )
             .help("Keep on the map: it never settles or parks by itself")
             .on_press(move |s: &mut State| super::toggle_keep(s, &keep)),
@@ -278,59 +574,91 @@ fn header(s: &State, sheet: &Sheet, f: &Facts) -> El {
                 super::back(s);
             }),
     );
+    // On a decision the question leads; the title steps back to a name.
     let title = text(sheet.title.clone())
-        .font(TextStyle::new(18., 600.))
-        .color(p.text)
+        .font(if deciding {
+            TextStyle::new(scale::PROFILE, 500.)
+        } else {
+            TextStyle::new(scale::TITLE, 600.).tracking(-0.2)
+        })
+        .color(if deciding { p.text_muted } else { p.text })
         .wrap()
         .max_lines(2);
-    let place = if sheet.nova {
-        "Watching every profile".to_string()
+    let (mark, place) = if sheet.nova {
+        (
+            Some(super::nova::optic_mark(s, MARK_D + 4.)),
+            "Watching every profile".to_string(),
+        )
     } else {
-        f.place.clone()
+        (
+            s.mission
+                .selected
+                .as_ref()
+                .map(|id| node_mark(s, id, MARK_D).key("mc-sheet-mark")),
+            f.place.clone(),
+        )
     };
     let mut head = col()
         .key("mc-sheet-head")
         .w_full()
-        .pl(18.)
-        .pr(10.)
-        .pt(10.)
-        .gap(7.)
-        .child(
-            row()
-                .w_full()
-                .h(26.)
-                .gap(8.)
-                .center_y()
-                .child(
-                    el().grow(1.).min_w(0.).child(
-                        text(place)
-                            .font(TextStyle::new(11.5, 500.))
-                            .color(p.text_faint)
-                            .truncate(),
-                    ),
-                )
-                .child(actions),
-        )
-        .child(if sheet.nova {
-            // Nova's own sheet wears its optic, small, beside its name.
-            row()
-                .gap(9.)
-                .center_y()
-                .child(super::nova::optic_mark(s, 20.))
-                .child(title)
-        } else {
-            row().pr(8.).child(title)
-        });
-    if !sheet.nova {
-        head = head.child(pills);
+        .pl(GUTTER)
+        .pr(12.)
+        .pt(HEAD_TOP)
+        .pb(if deciding { 4. } else { 22. })
+        .gap(8.)
+        .child(head_row(s, mark, place, actions))
+        .child(el().w_full().pr(GUTTER - 12.).child(title));
+    if !sheet.nova
+        && let Some(meta) = meta_line(s, f, deciding)
+    {
+        head = head.child(meta);
     }
-    head.child(el().h(5.))
-        .child(
-            el().w_full()
-                .pr(8.)
-                .child(el().w_full().h(1.).fill(p.border)),
-        )
-        .child(el().h(12.))
+    head
+}
+
+/// One quiet line under the title: state, how long, branch, where it runs.
+/// Words, not chips; only "needs you" is amber.
+fn meta_line(s: &State, f: &Facts, deciding: bool) -> Option<El> {
+    let p = &s.palette;
+    let mut words: Vec<(String, Color)> = Vec::new();
+    // While the question shows, it says what the state would.
+    if !f.state.is_empty() && !deciding {
+        words.push((f.state.clone(), f.state_ink));
+    }
+    if let Some(since) = f.since {
+        words.push((elapsed(since, s.mission.now_ms()), p.text_faint));
+    }
+    if let Some(branch) = &f.branch {
+        words.push((branch.clone(), p.text_faint));
+    }
+    if let Some(env) = &f.runs_on {
+        let line = if env.reachable {
+            format!("on {}", env.label)
+        } else {
+            format!("on {}, unreachable", env.label)
+        };
+        words.push((line, p.text_faint));
+    }
+    if words.is_empty() {
+        return None;
+    }
+    let mut line = row().key("mc-sheet-state").gap(6.).center_y();
+    for (i, (word, ink)) in words.into_iter().enumerate() {
+        if i > 0 {
+            line = line.child(
+                text("·")
+                    .font(TextStyle::new(scale::SECONDARY, 400.))
+                    .color(p.text_faint.alpha(0.6)),
+            );
+        }
+        line = line.child(
+            text(word)
+                .font(TextStyle::new(scale::SECONDARY, 400.).features("'tnum' 1"))
+                .color(ink)
+                .truncate(),
+        );
+    }
+    Some(line)
 }
 
 /// The subagents of the open thread, one line each: the Agents lanes' data
@@ -346,8 +674,8 @@ fn subagents(s: &State, thread: &str, f: &Facts) -> Option<El> {
     let mut strip = col()
         .key("mc-sheet-subs")
         .w_full()
-        .gap(6.)
-        .child(section(s, "Subagents"));
+        .gap(8.)
+        .child(caption(s, "Subagents"));
     if tasks.is_empty() {
         let (live, total) = f.subagents;
         return Some(
@@ -356,7 +684,7 @@ fn subagents(s: &State, thread: &str, f: &Facts) -> Option<El> {
                     "{live} working, {} finished",
                     total.saturating_sub(live)
                 ))
-                .font(TextStyle::new(12.5, 400.))
+                .font(TextStyle::new(scale::BODY, 400.))
                 .color(p.text_muted),
             ),
         );
@@ -378,14 +706,14 @@ fn subagents(s: &State, thread: &str, f: &Facts) -> Option<El> {
                 .child(
                     el().grow(1.).min_w(0.).child(
                         text(task.title.clone())
-                            .font(TextStyle::new(12.5, 400.))
+                            .font(TextStyle::new(scale::BODY, 400.))
                             .color(p.text)
                             .truncate(),
                     ),
                 )
                 .child(
                     text(word)
-                        .font(TextStyle::new(11.5, 400.))
+                        .font(TextStyle::new(scale::SECONDARY, 400.))
                         .color(p.text_faint),
                 ),
         );
@@ -393,14 +721,15 @@ fn subagents(s: &State, thread: &str, f: &Facts) -> Option<El> {
     if tasks.len() > 8 {
         strip = strip.child(
             text(format!("+ {} more", tasks.len() - 8))
-                .font(TextStyle::new(11.5, 400.))
+                .font(TextStyle::new(scale::SECONDARY, 400.))
                 .color(p.text_faint),
         );
     }
     Some(strip)
 }
 
-/// The brief: what needs the person, what was asked, what came of it.
+/// The brief: what needs the person, then one well-set column of what was
+/// asked, what came of it and the latest answer.
 fn brief(s: &State, sheet: &Sheet, f: &Facts, k: &Kit, inner: f32) -> El {
     let p = &s.palette;
     let thread = sheet.thread.as_deref().unwrap_or_default();
@@ -418,59 +747,60 @@ fn brief(s: &State, sheet: &Sheet, f: &Facts, k: &Kit, inner: f32) -> El {
         Row::Assistant { key, text, .. } if !text.trim().is_empty() => Some((key, text)),
         _ => None,
     });
-    let mut body = col().w_full().px(18.).pb(22.).gap(20.);
+    let mut body = col().w_full().px(GUTTER).pb(28.).gap(28.);
 
-    // What needs the person comes first.
-    let waiting: Vec<_> = queue::stacks(s)
-        .into_iter()
-        .filter(|stack| {
-            stack
-                .iter()
-                .any(|a| a.thread_id == thread || a.root_thread_id == thread)
-        })
-        .collect();
+    // What needs the person comes first, with room round it: the question
+    // is the one thing on the sheet that asks for something.
+    let waiting = waiting(s, thread);
     for stack in &waiting {
-        body = body.child(queue::card(s, stack, inner));
-    }
-    if let Some(asked) = asked {
         body = body.child(
-            col().w_full().gap(5.).child(section(s, "You asked")).child(
-                text(asked)
-                    .font(TextStyle::new(13.5, 400.))
-                    .color(p.text)
-                    .wrap()
-                    .max_lines(6),
-            ),
+            el().key(format!(
+                "mc-sheet-ask-{}",
+                stack.first().map(|a| a.source_ref.as_str()).unwrap_or("")
+            ))
+            .w_full()
+            .pt(10.)
+            .pb(6.)
+            .child(queue::card(s, stack, inner)),
+        );
+    }
+    // What was asked, what came of it, the answer: one column, set as text.
+    let mut story = col().key("mc-sheet-story").w_full().gap(14.);
+    if let Some(asked) = asked {
+        story = story.child(
+            col()
+                .key("mc-sheet-asked")
+                .w_full()
+                .pl(12.)
+                .border_sides(
+                    [0., 0., 0., 2.],
+                    p.text.alpha(if p.light { 0.14 } else { 0.12 }),
+                )
+                .label("You asked")
+                .child(
+                    text(asked)
+                        .font(TextStyle::new(scale::BODY, 400.).lh(18.5))
+                        .color(p.text_muted)
+                        .wrap()
+                        .max_lines(5),
+                ),
         );
     }
     if let Some(outcome) = &f.outcome {
-        body = body.child(
-            col()
-                .key("mc-sheet-outcome")
-                .w_full()
-                .padding(12.)
-                .gap(5.)
-                .radius(12.)
-                .continuous_corners()
-                .fill(p.text.alpha(0.035))
-                .border(1., p.border)
-                .child(section(s, "Outcome"))
-                .child(
-                    text(outcome.clone())
-                        .font(TextStyle::new(14., 500.))
-                        .color(p.text)
-                        .wrap(),
-                ),
+        story = story.child(
+            el().key("mc-sheet-outcome").w_full().child(
+                text(outcome.clone())
+                    .font(TextStyle::new(15., 500.).lh(21.).tracking(-0.1))
+                    .color(p.text)
+                    .wrap(),
+            ),
         );
     }
     match answer {
         Some((key, words)) => {
-            body = body.child(
-                col()
-                    .key("mc-sheet-answer")
+            story = story.child(
+                el().key("mc-sheet-answer")
                     .w_full()
-                    .gap(5.)
-                    .child(section(s, "Answer"))
                     .child(crate::chat::answer_view(s, thread, key, words, k)),
             );
         }
@@ -480,15 +810,16 @@ fn brief(s: &State, sheet: &Sheet, f: &Facts, k: &Kit, inner: f32) -> El {
                 None if f.since.is_some() => "Working. Nothing to read yet.".to_string(),
                 None => "Nothing to read yet.".to_string(),
             };
-            body = body.child(
+            story = story.child(
                 text(line)
-                    .font(TextStyle::new(13., 400.))
+                    .font(TextStyle::new(scale::BODY, 400.))
                     .color(p.text_muted)
                     .wrap(),
             );
         }
         None => {}
     }
+    body = body.child(story);
     if let Some(strip) = subagents(s, thread, f) {
         body = body.child(strip);
     }
@@ -513,12 +844,24 @@ fn brief(s: &State, sheet: &Sheet, f: &Facts, k: &Kit, inner: f32) -> El {
     body.child(foot)
 }
 
+/// What needs the person on this thread, one stack per question.
+fn waiting(s: &State, thread: &str) -> Vec<Vec<zlo_client::mission::AttentionItem>> {
+    queue::stacks(s)
+        .into_iter()
+        .filter(|stack| {
+            stack
+                .iter()
+                .any(|a| a.thread_id == thread || a.root_thread_id == thread)
+        })
+        .collect()
+}
+
 /// The quiet line at the foot of Nova's sheet: how to write to it.
 fn nova_cue(s: &State) -> El {
     let p = &s.palette;
     let words = |w: &str| {
         text(w.to_string())
-            .font(TextStyle::new(11.5, 400.))
+            .font(TextStyle::new(scale::SECONDARY, 400.))
             .color(p.text_faint)
     };
     row()
@@ -536,29 +879,62 @@ fn nova_cue(s: &State) -> El {
 
 /// The frame both side panels (the sheet, the ledger) sit in: on the right
 /// of the map, or over all of it in a narrow window (the bar stays).
+///
+/// Beside the map it unrolls from the edge nearest its node (or core),
+/// nudged out of the node's direction, opaque all the way: a mask, not a
+/// fade, so the map's names never show through its text while the stage
+/// is still making room. It leaves opaque off the window's edge while its
+/// tether draws back into the node.
 pub fn panel(s: &State, key: &str, content: El) -> El {
     let p = &s.palette;
     let cover = covers(s);
-    // All of its width and its margin: it starts fully off the window.
-    let slide = width(s) + 24.;
+    let springs = rune::SpringPair::with_exit_ratio(crate::design::motion::pop_spring(), 0.7);
+    let transition = if cover {
+        // Over the whole map the node is hidden: it comes up from the
+        // window's right edge, all of it, and goes back there.
+        Transition::offset(width(s) + 24., 0.)
+    } else {
+        // Where its node is on screen, once the camera rests.
+        let left = s.mission.camera.viewport[0] - 10. - width(s);
+        let pull = anchor(s)
+            .map(|(_, world)| s.mission.camera.screen_of(world)[0] - left)
+            .unwrap_or(-48.)
+            .clamp(-56., -16.);
+        let from = Effect {
+            offset: Vec2::new(pull, 0.),
+            reveal: Some(Reveal {
+                // The masked side is the far one: it opens from the node's.
+                edge: Edge::Leading,
+                feather: 32.,
+            }),
+            ..Effect::IDENTITY
+        };
+        Transition {
+            insertion: from,
+            // Rune crossfades a masked removal in place (the map would show
+            // through the text), so it leaves as it always has: opaque, off
+            // the window's edge. The tether draws itself back into the node.
+            removal: Effect {
+                offset: Vec2::new(width(s) + 24., 0.),
+                ..Effect::IDENTITY
+            },
+            ..Transition::identity()
+        }
+    }
+    .springs(springs)
+    // Every removal fades as it travels unless told not to: this one keeps
+    // its ink until it is all but gone.
+    .fade_last(0.01);
     let frame = super::optics::glass(col(), p)
         .key(key.to_string())
         .radius(if cover { 0. } else { 18. })
-        .border_gradient(if cover { 0. } else { 1. }, p.text.alpha(0.2), p.border)
-        .clip_rounded(if cover { 0. } else { 18. })
-        // It slides in from the window's right edge and back out, opaque
-        // all the way: a panel that fades in lets the map's names show
-        // through its own text while the stage is still making room.
-        .transition(
-            Transition::offset(slide, 0.)
-                .springs(rune::SpringPair::with_exit_ratio(
-                    crate::design::motion::pop_spring(),
-                    0.7,
-                ))
-                // Every removal fades as it travels unless told not to:
-                // this one keeps its ink until it is off the window.
-                .fade_last(0.01),
+        .border_gradient(
+            if cover { 0. } else { 1. },
+            p.text.alpha(if p.light { 0.12 } else { 0.2 }),
+            p.border,
         )
+        .clip_rounded(if cover { 0. } else { 18. })
+        .transition(transition)
         .role("group")
         .child(content);
     if cover {
@@ -571,7 +947,7 @@ pub fn panel(s: &State, key: &str, content: El) -> El {
             .shadow(
                 12.,
                 32.,
-                rune::Color::BLACK.alpha(if p.light { 0.1 } else { 0.4 }),
+                rune::Color::BLACK.alpha(if p.light { 0.08 } else { 0.4 }),
             )
     }
 }
@@ -580,11 +956,14 @@ pub fn view(s: &State, k: &Kit) -> Option<El> {
     let p = &s.palette;
     let sheet = s.mission.sheet.as_ref()?;
     let f = facts(s, sheet);
-    let inner = width(s) - 36.;
+    let inner = width(s) - 2. * GUTTER;
     let chat = sheet
         .thread
         .as_deref()
         .and_then(|thread| crate::chat::chat_ref(s, thread));
+    let deciding = !sheet.work
+        && !sheet.nova
+        && !waiting(s, sheet.thread.as_deref().unwrap_or_default()).is_empty();
     let body = match (sheet.work, chat) {
         // The whole transcript. The bar below is its composer.
         (true, Some(chat)) => {
@@ -592,7 +971,7 @@ pub fn view(s: &State, k: &Kit) -> Option<El> {
             if !sheet.nova {
                 whole = whole.child(
                     row()
-                        .px(18.)
+                        .px(GUTTER)
                         .pb(8.)
                         .gap(6.)
                         .child(
@@ -637,9 +1016,9 @@ pub fn view(s: &State, k: &Kit) -> Option<El> {
             .w_full()
             .grow(1.)
             .child(
-                el().w_full().grow(1.).px(18.).child(
+                el().w_full().grow(1.).px(GUTTER).child(
                     text("Nova watches every profile and starts work where it belongs.")
-                        .font(TextStyle::new(13.5, 400.))
+                        .font(TextStyle::new(scale::BODY, 400.))
                         .color(p.text_muted)
                         .wrap(),
                 ),
@@ -655,16 +1034,12 @@ pub fn view(s: &State, k: &Kit) -> Option<El> {
             })
             .child(brief(s, sheet, &f, k, inner)),
     };
-    let key = match &sheet.thread {
-        Some(thread) => format!("mc-sheet-{thread}"),
-        None => "mc-sheet-nova".to_string(),
-    };
     let content = col()
         .key("mc-sheet")
         .w_full()
         .h_full()
         .label(format!("Sheet: {}", sheet.title))
-        .child(header(s, sheet, &f))
+        .child(header(s, sheet, &f, deciding))
         .child(body);
-    Some(panel(s, &key, content))
+    Some(panel(s, &panel_key(s), content))
 }

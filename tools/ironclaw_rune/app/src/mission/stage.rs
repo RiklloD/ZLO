@@ -183,6 +183,17 @@ fn attention_dots(s: &State) -> Vec<El> {
                     .press_scale(crate::design::motion::press())
                     .role("button")
                     .label(format!("Needs you: {}", item.question))
+                    // It sits over its node: hovering it inspects the node.
+                    .on_hover_change({
+                        let node = if s.mission.store.task(&item.thread_id).is_some() {
+                            NodeId::Task(item.thread_id.clone())
+                        } else {
+                            NodeId::Project(item.root_thread_id.clone())
+                        };
+                        move |s: &mut State, inside, tx: &mut Tx| {
+                            near::hovered(s, &node, inside, tx)
+                        }
+                    })
                     .on_press(move |s: &mut State, tx: &mut Tx| {
                         let item = s
                             .mission
@@ -276,6 +287,9 @@ fn zoomed(s: &mut State, x: f32, y: f32, factor: f32, eased: bool, tx: &mut Tx) 
     }
 }
 
+/// Clear room between a section's heading and the rings under it.
+pub(super) const SECTION_GAP: f32 = 8.;
+
 pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El {
     let p = &s.palette;
     let m = &s.mission;
@@ -290,21 +304,23 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El
                     .key(format!("mc-section-{name}"))
                     .pin(
                         Some(HALF + section.center[0] - 150.),
-                        Some(HALF + section.top - 60.),
+                        Some(HALF + section.top - 40.),
                         None,
                         None,
                     )
                     .w(300.)
                     .h(40.)
                     .origin(0.5, 1.)
+                    .pb(SECTION_GAP)
                     .justify_end()
                     .items_center()
                     .screen_box(true)
                     .inert()
+                    // A quiet word over its group, at the caption size.
                     .child(
-                        text(name.to_uppercase())
-                            .font(TextStyle::new(10., 600.).tracking(0.8))
-                            .color(p.text_faint),
+                        text(name.clone())
+                            .font(TextStyle::new(11.5, 400.))
+                            .color(p.text_muted),
                     ),
             );
         }
@@ -322,7 +338,10 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El
         let look = far::Look {
             level,
             dim,
-            near: near_level && focused,
+            panel: dim && (m.sheet.is_some() || m.ledger.is_some()),
+            flying: dim && m.motion.journeying(),
+            // Up close, and while the camera flies back out of it.
+            near: near::drawn(s, &pp.profile_id),
             // A stepped-back neighbour whose name the index or a sheet
             // would cut in half goes without it.
             unnamed: dim && !m.camera.touched && {
@@ -331,10 +350,11 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El
                 x - NEIGHBOUR_NAME_HALF < left || x + NEIGHBOUR_NAME_HALF > right
             },
         };
-        children.extend(far::profile(s, pp, profile, look));
+        let mut drop = 0.;
         if look.near {
-            near = near::profile(s, pp, profile);
+            (near, drop) = near::profile(s, pp, profile);
         }
+        children.extend(far::profile(s, pp, profile, look, drop));
     }
     // The focused profile's elements over every painted profile, the amber
     // dots over everything. The carrier of the light its working links run
@@ -347,6 +367,7 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El
         );
     }
     children.extend(near);
+    children.extend(near::flares(s));
     children.extend(attention_dots(s));
     children.extend(ledger::drawer(s));
 
@@ -425,7 +446,9 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El
     if strip_shown(s) {
         page = page.child(section_strip(s));
     }
-    // A side panel over the map: the sheet, else the ledger.
+    // A side panel over the map: the sheet, else the ledger, tied to its
+    // node by a tether under it.
+    page = page.children(sheet::tether(s));
     if let Some(side) = sheet::view(s, k).or_else(|| ledger::view(s)) {
         page = page.child(side);
     }

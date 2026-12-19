@@ -12,7 +12,7 @@ use super::camera::{Level, level_for};
 use super::fixtures::{self, NOW};
 use super::layout::{
     self, DORMANT_SCALE, LayoutPrefs, MAX_NOTCHES, MAX_SUB_DOTS, MAX_TASKS, Placed, RING_R,
-    ROW_PITCH, SEAT_PITCH, SLOTS, hex_seat,
+    ROW_PITCH, SEAT_PITCH, SLOTS, cells,
 };
 use super::model::{self, Change, NodeId, Store};
 
@@ -26,6 +26,8 @@ fn place(
         &LayoutPrefs {
             seats,
             slots,
+            dials: &HashMap::new(),
+            sizes: &HashMap::new(),
             now_ms: NOW,
         },
     )
@@ -45,29 +47,23 @@ fn center(placed: &Placed, id: &str) -> [f32; 2] {
 }
 
 #[test]
-fn the_spiral_has_a_middle_and_rings_of_distinct_cells() {
-    assert_eq!(hex_seat(0), [0., 0.]);
-    let cells: Vec<[f32; 2]> = (0..37).map(hex_seat).collect();
-    for (i, a) in cells.iter().enumerate() {
-        for b in &cells[i + 1..] {
+fn the_lattice_grows_from_one_cell_under_nova_with_distinct_cells() {
+    let all = cells();
+    assert_eq!(all[0].at, [0., 0.], "the first cell is right under Nova");
+    let some: Vec<[f32; 2]> = all.iter().take(60).map(|c| c.at).collect();
+    for (i, a) in some.iter().enumerate() {
+        for b in &some[i + 1..] {
             let d = ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt();
             assert!(d > SEAT_PITCH - 1., "two seats share a cell or touch: {d}");
         }
     }
-    // Ring one: a pitch out sideways, a row (taller than the lattice's own,
-    // for the names under the rings) up or down.
-    for cell in &cells[1..7] {
-        let d = (cell[0].powi(2) + cell[1].powi(2)).sqrt();
-        let row = cell[1].abs() > 1.;
-        let want = if row {
-            ((SEAT_PITCH / 2.).powi(2) + ROW_PITCH.powi(2)).sqrt()
-        } else {
-            SEAT_PITCH
-        };
-        assert!((d - want).abs() < 0.5, "ring one is one seat out: {d}");
-        assert!(!row || (cell[1].abs() - ROW_PITCH).abs() < 0.5);
+    // Nothing above the first row: it sits right under Nova's zone.
+    for c in &all {
+        assert!(c.at[1] >= 0., "a cell above the first row: {:?}", c.at);
     }
-    // Two rows leave the name and status line room between their rings.
+    // Ranked: never further out than the cell after it.
+    assert!(all.windows(2).all(|w| w[0].rank <= w[1].rank));
+    // Two rows leave the name room between their rings.
     const { assert!(ROW_PITCH - 2. * RING_R >= 76.) };
 }
 
@@ -101,8 +97,8 @@ fn a_profile_keeps_its_seat_when_others_come_and_go() {
         assert_eq!(center(&again, id), *at, "{id} moved when Garden arrived");
     }
     assert_eq!(
-        center(&again, "garden"),
-        before.iter().find(|(id, _)| id == "club").expect("club").1,
+        again.seats.get("garden"),
+        first.seats.get("club"),
         "the newcomer takes the first free seat"
     );
 }
@@ -276,7 +272,7 @@ fn quiet_profiles_shrink_and_parked_work_is_one_node() {
             |p: [f32; 2]| ((p[0] - zlo.center[0]).powi(2) + (p[1] - zlo.center[1]).powi(2)).sqrt();
         for pt in &pj.tasks {
             assert!(out(pt.pos) > out(pj.pos), "a task sits inside its project");
-            assert!(out(pt.pos) < RING_R, "a task left its profile's ring");
+            assert!(out(pt.pos) < zlo.radius, "a task left its profile's ring");
         }
     }
 }
@@ -470,7 +466,8 @@ fn a_diff_names_what_entered_changed_moved_and_left() {
     assert!(has(&Change::Update(NodeId::Task("zlo-build".into()))));
     assert!(has(&Change::Exit(NodeId::Project("mob-rel".into()))));
     assert!(has(&Change::Exit(NodeId::Task("mob-pair".into()))));
-    // The two tasks beside the new one made room: they moved, nothing else.
+    // The two tasks beside the new one made room, and Mobile, its work gone,
+    // shrank inside its own cell: they moved, nothing else.
     let moved: Vec<&NodeId> = changes
         .iter()
         .filter_map(|c| match c {
@@ -478,7 +475,8 @@ fn a_diff_names_what_entered_changed_moved_and_left() {
             _ => None,
         })
         .collect();
-    assert_eq!(moved.len(), 2, "{moved:?}");
+    assert_eq!(moved.len(), 3, "{moved:?}");
+    assert!(moved.contains(&&NodeId::Profile("mobile".into())));
     assert!(moved.contains(&&NodeId::Task("zlo-layout".into())));
     assert!(model::diff((&new, &new_placed), (&new, &new_placed)).is_empty());
 }

@@ -3,7 +3,6 @@
 use std::time::{Duration, Instant};
 
 use rune::{Key, KeyEvent, Tx};
-use zlo_client::mission::MapProjectState;
 
 use super::camera::Level;
 use super::model::NodeId;
@@ -13,7 +12,7 @@ use crate::state::{Page, State};
 
 /// Timers, all one-shot: let entered nodes spring, finish a settle, settle
 /// what was read hours ago, escalate what was left unseen, drop a toast,
-/// step the planning ring, and turn the working times over each minute.
+/// land the map's finite events, and turn the working times over each minute.
 /// Never a standing timer: one wake at the next thing due, and none when
 /// nothing is. Away from the page it asks for nothing at all.
 pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
@@ -21,16 +20,21 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let mut changed = live::sync(s, tx);
     if s.page != Page::Mission {
         s.mission.wake = None;
-        s.mission.motion.rest_dash();
-        s.mission.motion.rest_clock();
         return changed;
     }
     let now = Instant::now();
-    if s.mission.motion.has_pending() {
-        s.mission.motion.release();
-    }
+    // Nova's attention switch steps on its own wake key.
+    changed |= super::nova::step_aim(s, tx);
     let mut next: Option<Instant> = None;
     let mut soonest = |at: Instant| next = Some(next.map_or(at, |n: Instant| n.min(at)));
+    // The map's finite events: a flight between tiers, a hit, a branch.
+    let (landed, due) = super::motion::land(s, now);
+    changed |= landed;
+    if let Some(at) = due {
+        soonest(at);
+    }
+    // Built at their start pose: let go once that frame is on screen.
+    super::motion::release_after_present(s, tx);
 
     if let Some((_, at)) = &s.mission.settling {
         if *at <= now {
@@ -92,30 +96,13 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
             .iter()
             .find(|p| &p.profile_id == id)
     });
-    let planning = focused.is_some_and(|p| {
-        p.projects
-            .iter()
-            .any(|x| x.state == MapProjectState::Planning)
-    });
     let working = focused.is_some_and(|p| {
         p.projects
             .iter()
             .any(|x| x.working_since.is_some() || x.tasks.iter().any(|t| t.working_since.is_some()))
     });
-    if live && near_level && planning {
-        let wait = s.mission.motion.step_dash(now);
-        soonest(now + wait);
-    } else {
-        s.mission.motion.rest_dash();
-    }
-    // The map breathes while anything works or waits: Nova's optic turns
-    // on a clock stepped here, thirty times a second, with no commit.
-    if super::ambient(s) && bar::mood(s) != bar::Mood::Idle {
-        let wait = s.mission.motion.step_clock(now);
-        soonest(now + wait);
-    } else {
-        s.mission.motion.rest_clock();
-    }
+    // Nothing breathes: a planning ring is dashed and still, and the map
+    // with agents at work comes to rest between events.
     if live && near_level && working {
         let minute = now_ms.div_euclid(60_000);
         if minute != s.mission.minute {

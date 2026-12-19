@@ -161,6 +161,12 @@ pub struct Prefs {
     /// Mission control: each open project's angle slot on its profile's
     /// ring (project id → slot), kept until the project settles.
     pub mission_slots: std::collections::HashMap<String, usize>,
+    /// Mission control: each profile's dial (profile id → one of the ten
+    /// dial shapes), taken once and changed only by the person.
+    pub mission_dials: std::collections::HashMap<String, usize>,
+    /// Mission control: each profile's last ring size, so it does not
+    /// change size every time one task finishes.
+    pub mission_sizes: std::collections::HashMap<String, u8>,
     /// Mission control is the home screen instead of the classic sidebar.
     pub mission_home: bool,
     /// Hours a read, finished project stays on the map before it settles.
@@ -221,6 +227,8 @@ impl Default for Prefs {
             profile_sections: Vec::new(),
             mission_seats: Default::default(),
             mission_slots: Default::default(),
+            mission_dials: Default::default(),
+            mission_sizes: Default::default(),
             mission_home: true,
             mission_settle_hours: 4,
             mission_park_hours: 48,

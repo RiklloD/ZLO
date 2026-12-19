@@ -16,12 +16,18 @@ fn mc_ign(p: vec2<f32>) -> f32 {
 fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let size = max(u_rune.size, vec2<f32>(1.0));
     let px = in.uv * size;
-    let ground = rune_linear_to_srgb(u_rune.params[0].rgb);
+    // The ground: a deep, cool night, or a warm, pale paper by day.
+    let base = rune_linear_to_srgb(u_rune.params[0].rgb);
     let light = rune_linear_to_srgb(u_rune.params[1].rgb);
     let ink = rune_linear_to_srgb(u_rune.params[2].rgb);
     let strength = u_rune.params[3].x;
     let centre = vec2<f32>(u_rune.params[3].y, u_rune.params[3].z) * size;
     let pale = u_rune.params[3].w;
+    let ground = mix(
+        mix(base, vec3<f32>(0.020, 0.031, 0.055), 0.6),
+        mix(base, vec3<f32>(0.965, 0.949, 0.918), 0.7),
+        pale,
+    );
 
     // One wide pool of light and a tighter one inside it.
     let reach = vec2<f32>(size.x * 0.62, size.y * 0.80);
@@ -29,7 +35,10 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let r2 = dot(d, d);
     let pool = exp(-r2 * 2.4);
     let heart = pool * pool * pool * pool;
-    var col = mix(ground, light, strength * (0.64 * pool + 0.36 * heart));
+    // By day the lamp only warms the middle of the paper: the linework, not
+    // the light, carries the map.
+    let lamp_k = strength * mix(1.0, 0.42, pale);
+    var col = mix(ground, light, lamp_k * (0.7 * pool + 0.3 * heart));
 
     // The far edges fall away: into the dark at night, and by day a breath
     // of warm shade, as paper does away from the lamp.
@@ -46,7 +55,7 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let dot_r = mix(0.58, 0.98, major);
     let mark = 1.0 - smoothstep(dot_r - 0.5, dot_r + 0.5, length(near));
     let lamp = exp(-r2 * 1.7);
-    let lit = mix(0.10, 0.27, major) * (0.06 + 0.94 * lamp);
+    let lit = mix(0.07, 0.2, major) * (0.06 + 0.94 * lamp);
     col = mix(col, ink, mark * lit);
 
     // Triangular noise, one code value wide.

@@ -1,13 +1,30 @@
 //! The command menu's view of the map: every project on it, the settled
-//! work its search finds, and opening either.
+//! work its search finds, each profile's dial shape, and acting on any.
 
 use rune::Tx;
 
-use super::{close_panels, open, open_project, refit, sheet};
+use super::shapes::{self, Dial};
+use super::{close_panels, open, open_project, refit, relayout, sheet};
 use crate::state::{Page, State};
 
+/// The prefix of the command menu's dial entries (they travel in the
+/// thread-id slot): `mc-dial:<dial index>:<profile id>`.
+const DIAL: &str = "mc-dial:";
+
+/// A profile's dial as the map wears it.
+fn dial_of(s: &State, profile_id: &str) -> Dial {
+    s.mission
+        .placed
+        .profiles
+        .iter()
+        .find(|pp| pp.profile_id == profile_id)
+        .map(|pp| pp.dial)
+        .unwrap_or(Dial::Halo)
+}
+
 /// What the command menu lists from the map: every project on it, then the
-/// settled work its search found. `(thread id, title, hint)`.
+/// settled work its search found, then each profile's "Dial shape" (the
+/// next dial; the focused profile lists all ten). `(id, title, hint)`.
 pub fn command_entries(s: &State) -> Vec<(String, String, String)> {
     let map = &s.mission.store.map;
     let mut out: Vec<(String, String, String)> = map
@@ -41,7 +58,45 @@ pub fn command_entries(s: &State) -> Vec<(String, String, String)> {
             format!("Settled · {}", name(&row.profile_id)),
         )
     }));
+    for profile in &map.profiles {
+        let id = &profile.profile_id;
+        let now = dial_of(s, id);
+        if s.mission.focus.as_deref() == Some(id.as_str()) {
+            for dial in shapes::ALL {
+                let hint = if dial == now {
+                    format!("Dial shape · {} · now", profile.display_name)
+                } else {
+                    format!("Dial shape · {}", profile.display_name)
+                };
+                out.push((
+                    format!("{DIAL}{}:{id}", dial.index()),
+                    format!("Dial shape: {}", dial.name()),
+                    hint,
+                ));
+            }
+        } else {
+            let next = now.next();
+            out.push((
+                format!("{DIAL}{}:{id}", next.index()),
+                format!("Dial shape for {}", profile.display_name),
+                format!("{} → {}", now.name(), next.name()),
+            ));
+        }
+    }
     out
+}
+
+/// Give a profile the dial the person picked: stored with its seat, kept
+/// until they pick another.
+pub fn set_dial(s: &mut State, profile_id: &str, dial: Dial) {
+    let mut dials = s.prefs.mission_dials.clone();
+    dials.insert(profile_id.to_string(), dial.index());
+    if s.fixture {
+        s.prefs.mission_dials = dials;
+    } else {
+        s.update_prefs(|p| p.mission_dials = dials);
+    }
+    relayout(s);
 }
 
 /// The command menu's search changed: look the words up in every profile's
@@ -103,6 +158,14 @@ pub fn command_search(s: &mut State, query: &str) {
 pub fn open_from_command(s: &mut State, thread_id: &str, tx: &mut Tx) {
     if s.page != Page::Mission {
         open(s);
+    }
+    if let Some(rest) = thread_id.strip_prefix(DIAL) {
+        if let Some((index, profile_id)) = rest.split_once(':')
+            && let Some(dial) = index.parse().ok().and_then(Dial::from_index)
+        {
+            set_dial(s, profile_id, dial);
+        }
+        return;
     }
     if let Some(project_id) = s
         .mission

@@ -8,6 +8,7 @@ use rune::{El, TextStyle, Tx, row, text};
 use rune_kit::Kit;
 use zlo_client::mission::MissionPresenceMode;
 
+use super::sheet::scale;
 use crate::state::State;
 
 /// The breadcrumb: "Mission control / All profiles", or the focused profile
@@ -75,13 +76,13 @@ fn word(s: &State, key: &str, caption: Option<&str>, label: &str) -> El {
     if let Some(caption) = caption {
         line = line.child(
             text(caption.to_string())
-                .font(TextStyle::new(12., 400.))
+                .font(TextStyle::new(scale::SECONDARY, 400.))
                 .color(p.text_faint),
         );
     }
     line.child(
         text(label.to_string())
-            .font(TextStyle::new(12., 500.))
+            .font(TextStyle::new(scale::BODY, 500.))
             .color(p.text_muted),
     )
 }

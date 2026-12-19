@@ -4,8 +4,17 @@
 //! the same for the same input and is checked with plain asserts
 //! (`layout_tests.rs`). Positions are world points around `(0, 0)`.
 //!
-//! - A profile sits in a cell of its section's hexagonal spiral. The cell is
-//!   taken once and stored; nobody shifts when a profile comes or goes.
+//! - A profile sits in a cell of one lattice that fans out from just under
+//!   Nova: cells are ranked by how near they are to Nova (wide rather than
+//!   deep, with a hole where Nova's keep-clear zone is), and each section
+//!   owns a sector of the fan. The cell is taken once and stored; nobody
+//!   shifts when a profile comes, goes or gets busy. Profiles seen for the
+//!   first time together take cells in order of what matters now (needing
+//!   the person, then the most open work), so those sit nearest Nova.
+//! - A ring's size follows its open work in three steps ([`Size`]), with
+//!   hysteresis, and stays inside its cell: a smaller ring sits toward the
+//!   cell's outer side, so quiet profiles recede to the edge of the field.
+//! - Each profile wears one of ten dials ([`super::shapes`]), stored once.
 //! - A project takes one of eight angle slots on its profile's ring and keeps
 //!   it until it settles.
 //! - Tasks fan out from their project, away from the profile's core.
@@ -33,11 +42,33 @@ pub const PROJECT_R: f32 = 60.;
 pub const TASK_R: f32 = 42.;
 pub const TASK_R_FAR: f32 = 54.;
 /// How much smaller a dormant profile draws.
-pub const DORMANT_SCALE: f32 = 0.6;
+pub const DORMANT_SCALE: f32 = 0.4;
+/// Load (see [`load`]) at which a ring grows to [`Size::Major`], and below
+/// which a major ring steps back down: the gap is the hysteresis.
+pub const MAJOR_FROM: u32 = 7;
+pub const MAJOR_UNTIL: u32 = 4;
+/// Nova's keep-clear zone at the overview, in screen points: centred on
+/// the stage, from the top of the page.
+pub const NOVA_ZONE: [f32; 2] = [600., 220.];
+/// How much wider than deep the seats are taken: at one, the field grows
+/// as a hexagon from the cell under Nova (three, then four under them), so
+/// a handful of profiles fills the stage's height as well as its width.
+const RANK_WIDE: f32 = 1.;
+/// Past this many profiles every ring draws smaller, so neighbours keep
+/// clear air and room for their names at the overview's small scale.
+pub const CROWD_FROM: usize = 12;
+pub const CROWD_SCALE: f32 = 0.68;
+/// A section's band: three seats across, so its group reads as one block.
+const BAND: f32 = 3. * SEAT_PITCH;
+/// Extra air between two sections' bands.
+const BAND_GAP: f32 = 0.45 * SEAT_PITCH;
+/// The fan's reach either side of straight down, in radians: up to just
+/// past level with Nova.
+const FAN: f32 = 2.2;
+/// How much wider than deep the fan grows.
+const FAN_WIDE: f32 = 1.9;
 /// No open work and nothing new for this long: dormant.
 pub const DORMANT_AFTER_MS: i64 = 14 * 24 * 60 * 60 * 1000;
-/// Room between two sections' spirals.
-pub const SECTION_GAP: f32 = 70.;
 
 pub const SLOTS: usize = 8;
 pub const MAX_TASKS: usize = 7;
@@ -50,7 +81,57 @@ pub const MAX_NOTCHES: usize = 18;
 pub struct LayoutPrefs<'a> {
     pub seats: &'a HashMap<String, usize>,
     pub slots: &'a HashMap<String, usize>,
+    /// Each profile's dial (an index into [`super::shapes::ALL`]).
+    pub dials: &'a HashMap<String, usize>,
+    /// Each profile's last size ([`Size::code`]), for the hysteresis.
+    pub sizes: &'a HashMap<String, u8>,
     pub now_ms: i64,
+}
+
+/// A ring's size, from its open work.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Size {
+    /// Nothing open: a small ring toward the edge.
+    Minor,
+    #[default]
+    Standard,
+    /// A lot open: the full ring.
+    Major,
+}
+
+impl Size {
+    pub fn scale(self) -> f32 {
+        match self {
+            Self::Minor => 0.5,
+            Self::Standard => 0.72,
+            Self::Major => 1.,
+        }
+    }
+
+    pub fn code(self) -> u8 {
+        self as u8
+    }
+
+    pub fn from_code(code: u8) -> Option<Self> {
+        [Self::Minor, Self::Standard, Self::Major]
+            .get(usize::from(code))
+            .copied()
+    }
+
+    /// The size for `load` coming from `prev`. A profile with open
+    /// projects is never minor (its tasks need the room); it grows at
+    /// [`MAJOR_FROM`] and shrinks again only below [`MAJOR_UNTIL`].
+    pub fn next(prev: Option<Self>, load: u32, open: bool) -> Self {
+        if !open {
+            return Self::Minor;
+        }
+        let major = if prev == Some(Self::Major) {
+            load >= MAJOR_UNTIL
+        } else {
+            load >= MAJOR_FROM
+        };
+        if major { Self::Major } else { Self::Standard }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -63,6 +144,9 @@ pub struct Placed {
     /// the caller stores, so the next layout finds them taken.
     pub seats: HashMap<String, usize>,
     pub slots: HashMap<String, usize>,
+    /// Every present profile's dial and size, stored the same way.
+    pub dials: HashMap<String, usize>,
+    pub sizes: HashMap<String, u8>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -80,8 +164,11 @@ pub struct PlacedProfile {
     pub index: usize,
     pub seat: usize,
     pub center: [f32; 2],
-    /// The ring's radius (smaller when dormant).
+    /// The ring's radius: [`RING_R`] times its size's scale (smaller still
+    /// when dormant).
     pub radius: f32,
+    pub size: Size,
+    pub dial: super::shapes::Dial,
     pub dormant: bool,
     pub projects: Vec<PlacedProject>,
     /// "+ n more": open projects past the eight slots.
@@ -161,55 +248,157 @@ impl Side {
     }
 }
 
-/// The centre of seat `i` of a hexagonal spiral: 0 is the middle, then ring
-/// after ring, each ring walked from its right-hand corner.
-pub fn hex_seat(i: usize) -> [f32; 2] {
-    if i == 0 {
-        return [0., 0.];
-    }
-    // Ring `r` holds seats `3r(r-1)+1 ..= 3r(r+1)`.
-    let mut ring = 1usize;
-    while 3 * ring * (ring + 1) < i {
-        ring += 1;
-    }
-    let first = 3 * ring * (ring - 1) + 1;
-    let step = i - first;
-    let (side, along) = (step / ring, step % ring);
-    // Axial corners, each followed by the direction to the next corner.
-    const CORNERS: [(i32, i32); 6] = [(1, 0), (0, 1), (-1, 1), (-1, 0), (0, -1), (1, -1)];
-    let (cq, cr) = CORNERS[side % 6];
-    let (nq, nr) = CORNERS[(side + 1) % 6];
-    let (ring, along) = (ring as i32, along as i32);
-    let q = cq * ring + (nq - cq) * along;
-    let r = cr * ring + (nr - cr) * along;
-    let (q, r) = (q as f32, r as f32);
-    [SEAT_PITCH * (q + r / 2.), ROW_PITCH * r]
+/// One cell of the lattice the map is seated on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cell {
+    pub at: [f32; 2],
+    /// How far from Nova it reads: lower is nearer, taken first.
+    pub rank: f32,
+    /// Its direction from Nova, in radians from straight down (right is
+    /// positive): which section's sector it is in.
+    pub angle: f32,
 }
 
-/// The centre of seat `i` when the map has several sections: each section
-/// is a staggered column two seats wide, filled top to bottom, so sections
-/// stand side by side as tall blocks and a crowded map uses the stage's
-/// height instead of running off its width. Cells are the same hexagonal
-/// lattice as the spiral's (no two rings touch).
-pub fn column_seat(i: usize) -> [f32; 2] {
-    let (row, col) = (i / 2, i % 2);
-    let stagger = if row % 2 == 1 { SEAT_PITCH / 2. } else { 0. };
-    [
-        (col as f32 - 0.75) * SEAT_PITCH + stagger,
-        row as f32 * ROW_PITCH,
-    ]
+/// Every cell of the lattice, nearest Nova first. A hexagonal lattice (no
+/// two rings can touch at the largest size) from the middle row down: the
+/// first row sits right under Nova's zone, so nothing floats beside it.
+pub fn cells() -> Vec<Cell> {
+    let mut out = Vec::new();
+    for r in 0i32..=16 {
+        for q in -24i32..=24 {
+            let x = SEAT_PITCH * (q as f32 + r as f32 / 2.);
+            if x.abs() > 12.5 * SEAT_PITCH {
+                continue;
+            }
+            let y = ROW_PITCH * r as f32;
+            // Measured on the fan's own (widened) shape, so sectors split
+            // its width evenly rather than its angle.
+            let angle = (x / FAN_WIDE).atan2(y + 0.6 * ROW_PITCH);
+            if angle.abs() > FAN {
+                continue;
+            }
+            let rank = (x / RANK_WIDE).hypot(y + 0.4 * ROW_PITCH);
+            out.push(Cell {
+                at: [x, y],
+                rank,
+                angle,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.rank.total_cmp(&b.rank).then(a.at[0].total_cmp(&b.at[0])));
+    out
 }
 
-/// Half the width of a column section, and the rows `seats` fill.
-const COLUMN_HALF: f32 = 0.75 * SEAT_PITCH + RING_R;
-
-/// The ring a seat is on (0 for the middle).
-fn seat_ring(i: usize) -> usize {
-    let mut ring = 0usize;
-    while 3 * ring * (ring + 1) < i {
-        ring += 1;
+/// The cells of section `i` of `n`: its own band of the field, side by
+/// side left to right in section order and [`BAND`] wide, each filling
+/// from just under Nova downward, a row at a time. One section has the
+/// whole field.
+pub fn section_cells(all: &[Cell], i: usize, n: usize) -> Vec<[f32; 2]> {
+    let n = n.max(1);
+    if n == 1 {
+        return all.iter().map(|c| c.at).collect();
     }
-    ring
+    let mid = (i as f32 - (n - 1) as f32 / 2.) * BAND;
+    let (lo, hi) = (mid - BAND / 2., mid + BAND / 2.);
+    let mut band: Vec<[f32; 2]> = all
+        .iter()
+        .filter(|c| c.at[0] >= lo && c.at[0] < hi)
+        .map(|c| c.at)
+        .collect();
+    // A row at a time from the top, each from the band's middle out: the
+    // group grows as a block and its first seats are right under Nova.
+    band.sort_by(|a, b| {
+        a[1].total_cmp(&b[1])
+            .then((a[0] - mid).abs().total_cmp(&(b[0] - mid).abs()))
+            .then(a[0].total_cmp(&b[0]))
+    });
+    // Groups stand a little apart, so each reads as one.
+    let apart = (i as f32 - (n - 1) as f32 / 2.) * BAND_GAP;
+    band.iter_mut().for_each(|c| c[0] += apart);
+    band
+}
+
+/// Where seat `seat` is in `cells`, or far below the field when a map has
+/// more profiles than the fan holds.
+fn cell_at(cells: &[[f32; 2]], seat: usize) -> [f32; 2] {
+    cells
+        .get(seat)
+        .copied()
+        .unwrap_or([0., ROW_PITCH * (18 + seat) as f32])
+}
+
+/// How much open work a profile holds: open projects, open tasks, and what
+/// needs the person counted twice more.
+pub fn load(map: &MissionMap, profile: &MapProfile) -> u32 {
+    let open_tasks = profile
+        .projects
+        .iter()
+        .flat_map(|p| p.tasks.iter())
+        .filter(|t| t.state != MapTaskState::Done)
+        .count() as u32;
+    let open_projects = profile
+        .projects
+        .iter()
+        .filter(|p| !matches!(p.state, MapProjectState::CompleteRead))
+        .count() as u32;
+    let needs = profile
+        .projects
+        .iter()
+        .filter(|p| needs_you(map, p))
+        .count() as u32;
+    open_projects + open_tasks + 2 * needs
+}
+
+/// The overview's top inset: the least that keeps every ring and its name
+/// out of Nova's keep-clear `zone` (screen `[x0, y0, x1, y1]`) when the map
+/// is fitted as `Camera::fly_to` fits it. Rings beside Nova may rise into
+/// the top corners; anything that would sit under Nova pushes the map down.
+pub fn overview_top(rings: &[([f32; 2], f32)], frame: [f32; 4], fit: &OverviewFit) -> f32 {
+    let [vw, vh] = fit.viewport;
+    let (w, h) = ((frame[2] - frame[0]).max(1.), (frame[3] - frame[1]).max(1.));
+    let (cx, cy) = ((frame[0] + frame[2]) / 2., (frame[1] + frame[3]) / 2.);
+    let clear = |t: f32| {
+        let free_w = (vw - fit.left - fit.right).max(1.);
+        let free_h = (vh - t - fit.bottom).max(1.);
+        let k = (free_w / w).min(free_h / h).clamp(fit.min_k, fit.max_k);
+        let ax = fit.left + free_w / 2. - cx * k;
+        let ay = t + free_h / 2. - cy * k;
+        rings.iter().all(|(c, r)| {
+            let x0 = ax + (c[0] - r) * k;
+            let x1 = ax + (c[0] + r) * k;
+            let y0 = ay + (c[1] - r) * k - fit.head_room;
+            let y1 = ay + (c[1] + r) * k + fit.name_room;
+            x1 <= fit.zone[0] || x0 >= fit.zone[2] || y1 <= fit.zone[1] || y0 >= fit.zone[3]
+        })
+    };
+    let mut t = fit.top_min;
+    while t < fit.zone[3] {
+        if clear(t) {
+            return t;
+        }
+        t += 4.;
+    }
+    fit.zone[3].max(fit.top_min)
+}
+
+/// What [`overview_top`] fits into.
+#[derive(Clone, Copy, Debug)]
+pub struct OverviewFit {
+    pub viewport: [f32; 2],
+    pub left: f32,
+    pub right: f32,
+    /// The bottom inset, the lowest names' room included.
+    pub bottom: f32,
+    /// The least top inset (the stage's own top).
+    pub top_min: f32,
+    pub zone: [f32; 4],
+    /// The room a name takes under its ring, in screen points.
+    pub name_room: f32,
+    /// The room a section's heading takes over its rings (none without
+    /// headings), in screen points.
+    pub head_room: f32,
+    pub min_k: f32,
+    pub max_k: f32,
 }
 
 /// A slot's angle in radians. No slot points straight down, where the
@@ -268,7 +457,8 @@ fn dormant(profile: &MapProfile, now_ms: i64) -> bool {
 }
 
 pub fn layout(map: &MissionMap, prefs: &LayoutPrefs) -> Placed {
-    // Sections left to right: the unnamed one first, then by name.
+    // Sections left to right round the fan: the unnamed one first, then
+    // by name.
     let mut by_section: BTreeMap<Option<&str>, Vec<usize>> = BTreeMap::new();
     for (index, profile) in map.profiles.iter().enumerate() {
         by_section
@@ -276,62 +466,141 @@ pub fn layout(map: &MissionMap, prefs: &LayoutPrefs) -> Placed {
             .or_default()
             .push(index);
     }
+    let lattice = cells();
+    let count = by_section.len();
+    let crowd = if map.profiles.len() > CROWD_FROM {
+        CROWD_SCALE
+    } else {
+        1.
+    };
+    let dials = assign_dials(map, prefs.dials);
     let mut placed = Placed::default();
-    let mut cursor_x = 0f32;
-    let mut first = true;
-    // One section is a spiral round the middle; several are columns.
-    let columns = by_section.len() > 1;
-    for (name, members) in by_section {
+    for (i, (name, members)) in by_section.into_iter().enumerate() {
+        let cells = section_cells(&lattice, i, count);
         let seats = assign_seats(map, &members, prefs.seats);
-        let ring = seats.values().map(|s| seat_ring(*s)).max().unwrap_or(0);
-        let half = if columns {
-            COLUMN_HALF
-        } else {
-            ring as f32 * SEAT_PITCH + RING_R
-        };
-        if !first {
-            cursor_x += SECTION_GAP + half;
-        }
-        first = false;
-        let center = [cursor_x, 0.];
-        placed.sections.push(PlacedSection {
-            name: name.map(str::to_string),
-            center,
-            top: if columns {
-                -RING_R
-            } else {
-                -(ring as f32 * ROW_PITCH + RING_R)
-            },
-        });
+        // The heading sits over the section's first row, centred on it.
+        let mut seated: Vec<[f32; 2]> = Vec::new();
         for index in members {
             let profile = &map.profiles[index];
             let Some(seat) = seats.get(profile.profile_id.as_str()).copied() else {
                 continue;
             };
-            let cell = if columns {
-                column_seat(seat)
+            let cell = cell_at(&cells, seat);
+            let dormant = dormant(profile, prefs.now_ms);
+            let prev = prefs
+                .sizes
+                .get(&profile.profile_id)
+                .and_then(|c| Size::from_code(*c));
+            let size = if dormant {
+                Size::Minor
             } else {
-                hex_seat(seat)
+                Size::next(prev, load(map, profile), !profile.projects.is_empty())
             };
-            let at = [center[0] + cell[0], center[1] + cell[1]];
-            let one = place_profile(map, profile, index, seat, at, prefs, &mut placed.slots);
+            let own = if dormant { DORMANT_SCALE } else { size.scale() };
+            let k = crowd * own;
+            // A smaller ring leans out of its cell, away from Nova.
+            let slack = RING_R * crowd * (1. - own) * 0.4;
+            let out = [cell[0], cell[1] + 0.6 * ROW_PITCH];
+            let len = out[0].hypot(out[1]).max(1.);
+            let at = [
+                cell[0] + slack * out[0] / len,
+                cell[1] + slack * out[1] / len,
+            ];
+            seated.push(cell);
+            let dial = dials
+                .get(profile.profile_id.as_str())
+                .copied()
+                .unwrap_or(super::shapes::Dial::Halo);
+            let one = place_profile(
+                map,
+                profile,
+                Seated {
+                    index,
+                    seat,
+                    center: at,
+                    k,
+                    size,
+                    dial,
+                    dormant,
+                },
+                prefs,
+                &mut placed.slots,
+            );
             placed.seats.insert(profile.profile_id.clone(), seat);
+            placed
+                .dials
+                .insert(profile.profile_id.clone(), dial.index());
+            placed.sizes.insert(profile.profile_id.clone(), size.code());
             placed.profiles.push(one);
         }
-        cursor_x += half;
+        let first = seated.iter().map(|c| c[1]).fold(f32::MAX, f32::min);
+        let row: Vec<f32> = seated
+            .iter()
+            .filter(|c| c[1] < first + ROW_PITCH / 2.)
+            .map(|c| c[0])
+            .collect();
+        let (x0, x1) = row
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(a, b), x| (a.min(*x), b.max(*x)));
+        let head = if row.is_empty() {
+            cell_at(&cells, 0)
+        } else {
+            [(x0 + x1) / 2., first]
+        };
+        placed.sections.push(PlacedSection {
+            name: name.map(str::to_string),
+            center: head,
+            // Over the largest ring the row could hold, so every heading
+            // stands at one height.
+            top: head[1] - RING_R * crowd,
+        });
     }
     placed.profiles.sort_by_key(|p| p.index);
     placed.bounds = bounds(&placed.profiles);
     placed
 }
 
+/// Each profile's dial: the stored one, else the one its id leans to, or
+/// the next one no present profile wears yet (served in id order, so a
+/// clash resolves the same way every time).
+fn assign_dials<'a>(
+    map: &'a MissionMap,
+    stored: &HashMap<String, usize>,
+) -> HashMap<&'a str, super::shapes::Dial> {
+    use super::shapes::{ALL, Dial};
+    let mut ids: Vec<&str> = map.profiles.iter().map(|p| p.profile_id.as_str()).collect();
+    ids.sort_unstable();
+    let mut out = HashMap::new();
+    let mut worn = [0usize; ALL.len()];
+    for id in &ids {
+        if let Some(dial) = stored.get(*id).and_then(|i| Dial::from_index(*i)) {
+            worn[dial.index()] += 1;
+            out.insert(*id, dial);
+        }
+    }
+    for id in &ids {
+        if out.contains_key(id) {
+            continue;
+        }
+        let least = worn.iter().copied().min().unwrap_or(0);
+        let start = Dial::preferred(id);
+        let pick = (0..ALL.len())
+            .map(|o| (start + o) % ALL.len())
+            .find(|i| worn[*i] == least)
+            .unwrap_or(start);
+        worn[pick] += 1;
+        out.insert(*id, ALL[pick]);
+    }
+    out
+}
+
 fn bounds(profiles: &[PlacedProfile]) -> [f32; 4] {
     let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
     for p in profiles {
-        b[0] = b[0].min(p.center[0] - RING_R);
-        b[1] = b[1].min(p.center[1] - RING_R);
-        b[2] = b[2].max(p.center[0] + RING_R);
-        b[3] = b[3].max(p.center[1] + RING_R);
+        b[0] = b[0].min(p.center[0] - p.radius);
+        b[1] = b[1].min(p.center[1] - p.radius);
+        b[2] = b[2].max(p.center[0] + p.radius);
+        b[3] = b[3].max(p.center[1] + p.radius);
     }
     if profiles.is_empty() {
         [-RING_R, -RING_R, RING_R, RING_R]
@@ -362,9 +631,28 @@ fn assign_seats<'a>(
             seats.insert(*id, seat);
         }
     }
-    // The rest in the order the map lists them: the first profile ever seen
-    // takes the middle.
-    for index in members {
+    // The rest by what matters now: needing the person, then the most open
+    // work, then the order the map lists them. The cells are ranked nearest
+    // Nova first, so the newcomer that matters most sits nearest.
+    let mut newcomers: Vec<usize> = members
+        .iter()
+        .copied()
+        .filter(|i| !seats.contains_key(map.profiles[*i].profile_id.as_str()))
+        .collect();
+    newcomers.sort_by_key(|i| {
+        let profile = &map.profiles[*i];
+        let needs = profile.projects.iter().any(|p| needs_you(map, p))
+            || map
+                .attention
+                .iter()
+                .any(|a| a.profile_id == profile.profile_id);
+        (
+            std::cmp::Reverse(needs),
+            std::cmp::Reverse(load(map, profile)),
+            *i,
+        )
+    });
+    for index in &newcomers {
         let id = map.profiles[*index].profile_id.as_str();
         if seats.contains_key(id) {
             continue;
@@ -376,17 +664,33 @@ fn assign_seats<'a>(
     seats
 }
 
-fn place_profile(
-    map: &MissionMap,
-    profile: &MapProfile,
+/// Where a profile was seated and how large it draws.
+struct Seated {
     index: usize,
     seat: usize,
     center: [f32; 2],
+    k: f32,
+    size: Size,
+    dial: super::shapes::Dial,
+    dormant: bool,
+}
+
+fn place_profile(
+    map: &MissionMap,
+    profile: &MapProfile,
+    seated: Seated,
     prefs: &LayoutPrefs,
     slots_out: &mut HashMap<String, usize>,
 ) -> PlacedProfile {
-    let dormant = dormant(profile, prefs.now_ms);
-    let k = if dormant { DORMANT_SCALE } else { 1. };
+    let Seated {
+        index,
+        seat,
+        center,
+        k,
+        size,
+        dial,
+        dormant,
+    } = seated;
     let needs: Vec<bool> = profile.projects.iter().map(|p| needs_you(map, p)).collect();
 
     // Who is drawn: everyone while they fit; past eight, the least recently
@@ -505,6 +809,8 @@ fn place_profile(
         seat,
         center,
         radius: RING_R * k,
+        size,
+        dial,
         dormant,
         projects,
         more,

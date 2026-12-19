@@ -96,8 +96,10 @@ fn a_drag_that_starts_on_a_profile_pans_the_map_and_a_press_still_flies_to_it() 
         .find(|p| p.profile_id == "zlo")
         .expect("ZLO is on the map");
     let c = m.camera.screen_of(zlo.center);
-    // Inside the ring, off its core and nodes.
-    let from = (c[0] + 6., c[1] - zlo.radius * m.camera.k() * 0.8);
+    // Inside the ring, off its core and nodes, and clear of Nova's deck
+    // just above the first row.
+    let r = zlo.radius * m.camera.k();
+    let from = (c[0] - r * 0.75, c[1] - r * 0.2);
     let before = m.camera.at();
     drag(&mut rt, from, (-140., 60.));
     let m = &rt.state.mission;
@@ -271,11 +273,12 @@ fn what_else_waits_folds_to_a_count_while_a_sheet_or_the_ledger_is_open() {
 }
 
 #[test]
-fn a_hovered_node_gives_its_name_to_its_card() {
+fn a_hovered_node_unfolds_its_name_in_place() {
     let rt = runtime(super::demo::hover);
-    assert!(shown(&rt, "mc-card"));
-    // The card says the name; the one on the map would show from under it.
-    assert!(!shown(&rt, "mc-pl-zlo-map"));
+    // There is room: the name unfolds where it is, and no card covers the
+    // map.
+    assert!(!shown(&rt, "mc-card"));
+    assert!(shown(&rt, "mc-pl-zlo-map"));
     assert!(shown(&rt, "mc-pl-zlo-ledger") || shown(&rt, "mc-pl-zlo-cold"));
 
     let rt = runtime(fixtures::focused);
@@ -283,11 +286,16 @@ fn a_hovered_node_gives_its_name_to_its_card() {
 }
 
 #[test]
-fn a_ring_strikes_only_the_names_its_stroke_runs_through() {
-    use super::labels::struck;
-    let core = [0., 0.];
-    // Across the top of the ring, inside it, and outside it.
-    assert!(struck([-40., -105., 40., -95.], core, 100.));
-    assert!(!struck([-40., -60., 40., -40.], core, 100.));
-    assert!(!struck([-40., -130., 40., -112.], core, 100.));
+fn a_dial_strikes_only_the_names_its_strokes_run_through() {
+    use super::shapes::{ALL, outline, strikes};
+    for dial in ALL {
+        let strokes = outline(dial, [0., 0.], 100.);
+        // Well inside every dial, and well outside every dial.
+        assert!(!strikes(&strokes, [-30., -20., 30., -5.]), "{dial:?}");
+        assert!(!strikes(&strokes, [-40., -190., 40., -172.]), "{dial:?}");
+        // Across its outline on the right, where every dial has a stroke.
+        if dial != super::shapes::Dial::Brackets {
+            assert!(strikes(&strokes, [60., -20., 150., 20.]), "{dial:?}");
+        }
+    }
 }

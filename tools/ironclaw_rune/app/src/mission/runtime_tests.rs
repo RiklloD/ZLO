@@ -483,11 +483,21 @@ fn keep_pins_the_project_on_its_gateway_and_unpins_it_again() {
 #[test]
 fn the_map_is_framed_under_everything_novas_deck_shows() {
     let mut rt = runtime(fixtures::overview_plain);
+    // Rings beside Nova may rise into the top corners; the highest ring
+    // under Nova's keep-clear zone clears the deck.
     let highest = |rt: &Runtime<State>| {
         let m = &rt.state.mission;
+        let [l, r] = super::stage_edges(&rt.state);
+        let half = super::layout::NOVA_ZONE[0] / 2.;
+        let zone = [(l + r) / 2. - half, (l + r) / 2. + half];
         m.placed
             .profiles
             .iter()
+            .filter(|pp| {
+                let x0 = m.camera.screen_of([pp.center[0] - pp.radius, 0.])[0];
+                let x1 = m.camera.screen_of([pp.center[0] + pp.radius, 0.])[0];
+                x1 > zone[0] && x0 < zone[1]
+            })
             .map(|pp| m.camera.screen_of([pp.center[0], pp.center[1] - pp.radius])[1])
             .fold(f32::MAX, f32::min)
     };
@@ -531,7 +541,10 @@ fn the_map_is_framed_under_everything_novas_deck_shows() {
         s.mission.store.map.attention.clear();
         super::reframe(s);
     });
-    assert!(room(&rt) < 100., "a quiet deck is its head alone");
+    assert!(
+        room(&rt) < super::nova::OPTIC_D + 50.,
+        "quiet Nova is its optic alone"
+    );
 }
 
 #[test]
@@ -1025,7 +1038,10 @@ fn the_ping_runs_only_while_something_is_unseen() {
     rt.update(|s, tx| crate::window_focus(s, true, tx));
     settle(&mut rt);
     assert!(shown(&rt, "mc-attn-ask-build-ping"), "unseen: it pings");
-    assert!(rt.next_wake().is_some(), "the ping is paced by a timer");
+    assert!(
+        !rt.animating(),
+        "the ping is a still ring: unseen without moving"
+    );
 
     // Both seen: the dots stay amber and the map rests, window in front.
     typed(&mut rt, " ");

@@ -45,6 +45,8 @@ pub struct QueueState {
     pub stepping: Option<String>,
     /// The signal in the spotlight ([`Signal::id`]); `None` is the first.
     pub spot: Option<String>,
+    /// Where Nova looks, and the switch that changes it.
+    pub aim: super::nova::Aim,
 }
 
 /// What a press on a choice does.
@@ -162,6 +164,7 @@ pub fn answer(s: &mut State, source_ref: &str, choice_id: &str, tx: &mut Tx) {
     tx.animated();
     match act(&item, choice_id) {
         Act::Send(request) => {
+            let looked = super::nova::looking_at(s);
             // Gone here at once; every other surface drops it on the next hint.
             s.mission.store.drop_attention(source_ref);
             s.mission.queue.suggested.remove(source_ref);
@@ -173,6 +176,7 @@ pub fn answer(s: &mut State, source_ref: &str, choice_id: &str, tx: &mut Tx) {
             }
             live::send(s, request);
             super::reframe(s);
+            super::nova::retarget(s, looked, tx);
         }
         Act::Open => super::go_to_attention(s, &item, tx),
     }
@@ -266,34 +270,51 @@ pub enum Weight {
     Quiet,
 }
 
-/// A small text button on the map's cards.
+/// A small text button. None of them is the brightest thing on the
+/// screen: the one `Enter` takes is a lit outline, the rest are quieter.
 pub fn button(s: &State, key: String, label: &str, weight: Weight) -> El {
     let p = &s.palette;
-    let (fill, ink, hover) = match weight {
-        Weight::Primary => (p.text, p.bg, p.text.alpha(0.86)),
-        Weight::Plain => (p.text.alpha(0.075), p.text, p.active),
-        Weight::Quiet => (Color::TRANSPARENT, p.text_muted, p.hover),
+    let (fill, rim, ink, hover) = match weight {
+        Weight::Primary => (
+            p.text.alpha(if p.light { 0.09 } else { 0.1 }),
+            p.text.alpha(if p.light { 0.42 } else { 0.34 }),
+            p.text,
+            p.text.alpha(0.16),
+        ),
+        Weight::Plain => (
+            p.text.alpha(if p.light { 0.055 } else { 0.06 }),
+            p.text.alpha(0.1),
+            p.text,
+            p.active,
+        ),
+        Weight::Quiet => (
+            Color::TRANSPARENT,
+            Color::TRANSPARENT,
+            p.text_muted,
+            p.hover,
+        ),
+    };
+    let weight_pt = if weight == Weight::Primary {
+        600.
+    } else {
+        500.
     };
     row()
         .key(key)
-        .h(26.)
-        .px(10.)
+        .h(28.)
+        .px(12.)
         .center()
-        .radius(8.)
+        .radius(9.)
         .continuous_corners()
         .fill(fill)
-        .shadow(
-            2.,
-            5.,
-            Color::BLACK.alpha(if weight == Weight::Primary { 0.14 } else { 0. }),
-        )
+        .border(1., rim)
         .hover_fill(hover)
         .press_scale(crate::design::motion::press())
         .role("button")
         .label(label.to_string())
         .child(
             text(label.to_string())
-                .font(TextStyle::new(12.5, 500.))
+                .font(TextStyle::new(12.5, weight_pt))
                 .color(ink),
         )
 }
@@ -389,8 +410,10 @@ pub fn step(s: &mut State, forward: bool, tx: &mut Tx) -> bool {
         (at + all.len() - 1) % all.len()
     };
     tx.animated();
+    let looked = super::nova::looking_at(s);
     s.mission.queue.spot = Some(all[next].id().to_string());
     super::reframe(s);
+    super::nova::retarget(s, looked, tx);
     true
 }
 
@@ -419,20 +442,6 @@ fn profile_name(s: &State, profile_id: &str) -> String {
         .iter()
         .find(|x| x.profile_id == profile_id)
         .map_or_else(|| profile_id.to_string(), |x| x.display_name.clone())
-}
-
-/// Where a stack is from, in small capitals: "APPROVAL · ZLO › COLD START".
-fn place(s: &State, first: &AttentionItem) -> String {
-    let mut place = format!(
-        "{} · {} › {}",
-        kind_label(first.kind),
-        profile_name(s, &first.profile_id),
-        first.project_title
-    );
-    if let Some(sub) = &first.subagent_title {
-        place.push_str(&format!(" › {sub}"));
-    }
-    place.to_uppercase()
 }
 
 /// A stack's buttons: one per choice. Only a kind that allows a default
@@ -514,7 +523,36 @@ fn choices(s: &State, stack: &[AttentionItem], key: &str) -> El {
     buttons
 }
 
-/// The sheet's "needs you" block: one stack with its context and buttons.
+/// The matched id the question carries from Nova into the sheet, so it
+/// keeps its identity as it travels.
+pub fn question_id(source_ref: &str) -> String {
+    format!("mc-ask-{source_ref}")
+}
+
+/// The decision's question, at the largest size on the screen.
+fn question(s: &State, words: String, source_ref: Option<&str>, centred: bool) -> El {
+    let mut q = text(words)
+        .font(
+            TextStyle::new(QUESTION_PT, 600.)
+                .tracking(-0.4)
+                .lh(QUESTION_LINE),
+        )
+        .color(s.palette.text)
+        .wrap()
+        .max_lines(2);
+    if centred {
+        q = q.align(rune::Align::Center);
+    }
+    match source_ref {
+        Some(r) => q.key(question_id(r)).matched(question_id(r)),
+        None => q,
+    }
+}
+
+/// The sheet's decision: the same question Nova held up (it travels in),
+/// its context and its buttons, set straight into the sheet. No box and no
+/// badge: the amber line to its node already says it needs the person.
+/// `sheet.rs` calls this.
 pub fn card(s: &State, stack: &[AttentionItem], width: f32) -> El {
     let p = &s.palette;
     let Some(first) = stack.first() else {
@@ -523,35 +561,31 @@ pub fn card(s: &State, stack: &[AttentionItem], width: f32) -> El {
     let key = format!("mc-q-{}", first.source_ref);
     let many =
         stack.len() > 1 && s.mission.queue.stepping.as_deref() != Some(first.source_ref.as_str());
-    let walked = stack
-        .iter()
-        .any(|a| s.mission.walked.as_deref() == Some(a.source_ref.as_str()));
     let nudged = stack.iter().any(nudging);
     let now = s.mission.now_ms();
 
-    let mut head = row().w_full().gap(8.).center_y().child(
-        el().grow(1.).min_w(0.).child(
-            text(place(s, first))
-                .font(TextStyle::new(10.5, 600.))
-                .color(if nudged { p.warning } else { p.text_faint })
-                .truncate(),
-        ),
+    let mut context = format!(
+        "{} · {}",
+        kind_label(first.kind),
+        elapsed(first.raised_at, now)
     );
     if first.blocks > 0 {
-        head = head.child(caption(
-            s,
-            format!("{} waiting on this", first.blocks),
-            p.text_muted,
-        ));
+        context.push_str(&format!(" · {} waiting on this", first.blocks));
     }
-    head = head.child(caption(s, elapsed(first.raised_at, now), p.text_faint));
-
-    let mut body = col().w_full().gap(6.).child(head).child(
-        text(headline(s, stack))
-            .font(TextStyle::new(13.5, 600.))
-            .color(p.text)
-            .wrap(),
-    );
+    let mut body = col()
+        .w_full()
+        .gap(8.)
+        .child(
+            text(context)
+                .font(TextStyle::new(11.5, 400.))
+                .color(if nudged { p.warning } else { p.text_faint }),
+        )
+        .child(question(
+            s,
+            headline(s, stack),
+            Some(&first.source_ref),
+            false,
+        ));
     if nudged {
         body = body.child(caption(
             s,
@@ -562,46 +596,24 @@ pub fn card(s: &State, stack: &[AttentionItem], width: f32) -> El {
     if !many && let Some(why) = &first.why {
         body = body.child(
             text(why.clone())
-                .font(TextStyle::new(12.5, 400.))
+                .font(TextStyle::new(12.5, 400.).lh(18.))
                 .color(p.text_muted)
                 .wrap(),
         );
     }
-    body = body.child(choices(s, stack, &key).w_full());
+    body = body
+        .child(el().h(4.))
+        .child(choices(s, stack, &key).w_full());
 
-    let border = if nudged {
-        p.warning.alpha(0.55)
-    } else if walked {
-        p.warning.alpha(0.3)
-    } else {
-        p.border_strong
-    };
     let item = first.clone();
-    // A hairline frame and one fine amber line down its left: a note in
-    // the margin, not a box inside a box.
-    let accent = el()
-        .pin(Some(0.), Some(12.), None, Some(12.))
-        .w(2.)
-        .radius(1.)
-        .fill(p.warning.alpha(if nudged { 1. } else { 0.8 }))
-        .inert()
-        .a11y_hidden();
     col()
         .key(key)
         .w(width)
-        .pl(14.)
-        .pr(12.)
-        .py(12.)
-        .radius(12.)
-        .continuous_corners()
-        .fill(p.warning.alpha(if p.light { 0.035 } else { 0.03 }))
-        .border_gradient(1., border, p.border)
-        .child(accent)
         .transition(crate::design::motion::pop(6.))
         .role("group")
         .label(format!("Needs you: {}", first.question))
         .on_press(move |s: &mut State, tx: &mut Tx| {
-            // A press on the card (not a button) goes to its node.
+            // A press on the decision (not a button) goes to its node.
             tx.animated();
             super::go_to_attention(s, &item, tx);
         })
@@ -628,20 +640,22 @@ fn headline(s: &State, stack: &[AttentionItem]) -> String {
 
 /// The spotlight's type and measures. Its height is worked out from the
 /// words ([`spot_height`]) and the block is exactly that tall, so the camera
-/// frames the map under the deck without waiting for a layout.
-const SPOT_PAD_X: f32 = 18.;
-const SPOT_PAD_TOP: f32 = 10.;
-const SPOT_PAD_BOTTOM: f32 = 13.;
+/// frames the map under Nova without waiting for a layout.
+const QUESTION_PT: f32 = 23.;
+const QUESTION_LINE: f32 = 28.;
 const KICKER_H: f32 = 16.;
-const QUESTION_LINE: f32 = 21.;
 const WHY_LINE: f32 = 17.;
-const SPOT_GAP: f32 = 5.;
-const BUTTONS_H: f32 = 26.;
-/// Points a character of the quieter line takes, a little wide.
-const WHY_CH: f32 = 5.85;
+const SPOT_GAP: f32 = 4.;
+const BUTTONS_GAP: f32 = 12.;
+const BUTTONS_H: f32 = 28.;
+/// Points a character of the question takes, a little wide, so the
+/// estimate never comes up short.
+const QUESTION_CH: f32 = 12.2;
+/// The stepper's arrows, one each side of the question.
+const STEPPER_W: f32 = 30.;
 
 /// How many lines `words` wrap to in `width` points, at `per_char` points
-/// a character (a little wide, so the estimate never comes up short).
+/// a character.
 fn lines(words: &str, per_char: f32, width: f32, most: f32) -> f32 {
     (words.chars().count() as f32 * per_char / width.max(1.))
         .ceil()
@@ -660,8 +674,8 @@ fn words(s: &State, signal: &Signal) -> Words {
     match signal {
         Signal::Start(confirm) => Words {
             kicker: format!(
-                "NOVA PROPOSES · {}",
-                profile_name(s, &confirm.start.profile_id).to_uppercase()
+                "Nova proposes · {}",
+                profile_name(s, &confirm.start.profile_id)
             ),
             ask: confirm.start.prompt.clone(),
             more: Some((
@@ -688,8 +702,18 @@ fn words(s: &State, signal: &Signal) -> Words {
                 Some(first) if !many => first.why.clone().map(|why| (why, false)),
                 _ => None,
             };
+            // Where it is from and how long it has waited; the kind and
+            // what waits on it are the sheet's to say.
+            let kicker = first.map_or_else(String::new, |a| {
+                let mut k = format!("{} › {}", profile_name(s, &a.profile_id), a.project_title);
+                if let Some(sub) = &a.subagent_title {
+                    k.push_str(&format!(" › {sub}"));
+                }
+                k.push_str(&format!(" · {}", elapsed(a.raised_at, now)));
+                k
+            });
             Words {
-                kicker: first.map(|a| place(s, a)).unwrap_or_default(),
+                kicker,
                 ask: headline(s, stack),
                 more,
             }
@@ -697,111 +721,118 @@ fn words(s: &State, signal: &Signal) -> Words {
     }
 }
 
-/// The height the spotlight takes for `signal` at `width`.
-pub fn spot_height(s: &State, signal: &Signal, width: f32) -> f32 {
-    let inner = width - 2. * SPOT_PAD_X;
-    let w = words(s, signal);
-    let mut h = SPOT_PAD_TOP + KICKER_H + SPOT_GAP + QUESTION_LINE * lines(&w.ask, 8.4, inner, 2.);
-    if let Some((more, _)) = &w.more {
-        h += 3. + WHY_LINE * lines(more, WHY_CH, inner, 2.);
-    }
-    h + 10. + BUTTONS_H + SPOT_PAD_BOTTOM
+/// The question's measure in a spotlight `width` wide.
+fn measure(width: f32) -> f32 {
+    width - 2. * STEPPER_W
 }
 
-/// A small round glyph button of the stepper.
+/// The quieter line shows only when the question takes one line.
+fn shows_more(w: &Words, width: f32) -> bool {
+    w.more.is_some() && lines(&w.ask, QUESTION_CH, measure(width), 2.) < 2.
+}
+
+/// The height the spotlight takes for `signal` at `width`.
+pub fn spot_height(s: &State, signal: &Signal, width: f32) -> f32 {
+    let w = words(s, signal);
+    let mut h =
+        KICKER_H + SPOT_GAP + QUESTION_LINE * lines(&w.ask, QUESTION_CH, measure(width), 2.);
+    if shows_more(&w, width) {
+        h += 2. + WHY_LINE;
+    }
+    h + BUTTONS_GAP + BUTTONS_H
+}
+
+/// One arrow of the stepper, beside the question.
 fn step_button(s: &State, key: &str, glyph: &str, label: &str, forward: bool) -> El {
     let p = &s.palette;
     el().key(key.to_string())
-        .size(22., 22.)
-        .radius(11.)
+        .size(26., 26.)
+        .radius(13.)
         .center()
         .hover_fill(p.hover)
         .press_scale(crate::design::motion::press())
         .role("button")
         .label(label.to_string())
+        .help(if forward {
+            "The next one  →"
+        } else {
+            "The one before  ←"
+        })
         .on_press(move |s: &mut State, tx: &mut Tx| {
             step(s, forward, tx);
         })
         .child(
             text(glyph.to_string())
-                .font(TextStyle::new(14., 500.))
-                .color(p.text_muted),
+                .font(TextStyle::new(17., 400.))
+                .color(p.text_faint),
         )
 }
 
-/// The spotlight: the one signal Nova holds up, `at` of `signals`, with
-/// its buttons and the stepper to the others. `width` wide and exactly
-/// [`spot_height`] tall.
+/// The spotlight: the one signal Nova holds up, `at` of `signals`, typeset
+/// under the optic: where it is from, the question at the largest size on
+/// the screen, one quieter line, its buttons, and arrows to the others on
+/// each side. `width` wide and exactly [`spot_height`] tall.
 pub fn spotlight(s: &State, signals: &[Signal], at: usize, width: f32) -> Option<El> {
     let p = &s.palette;
     let signal = signals.get(at)?;
     let w = words(s, signal);
-    let inner = width - 2. * SPOT_PAD_X;
+    let inner = measure(width);
     let height = spot_height(s, signal, width);
     let nudged = matches!(signal, Signal::Decision(stack) if stack.iter().any(nudging));
-    let now = s.mission.now_ms();
-
-    let mut kicker = row().w_full().h(KICKER_H).gap(8.).center_y().child(
-        el().grow(1.).min_w(0.).child(
-            text(w.kicker)
-                .font(TextStyle::new(10., 600.).tracking(0.4))
-                .color(if nudged { p.warning } else { p.text_faint })
-                .truncate(),
-        ),
-    );
-    if let Signal::Decision(stack) = signal
-        && let Some(first) = stack.first()
-    {
-        if first.blocks > 0 {
-            kicker = kicker.child(caption(
-                s,
-                format!("{} waiting on this", first.blocks),
-                p.text_muted,
-            ));
-        }
-        kicker = kicker.child(caption(s, elapsed(first.raised_at, now), p.text_faint));
-    }
+    let more_shown = shows_more(&w, width);
+    let mut kicker = w.kicker.clone();
     if signals.len() > 1 {
-        kicker = kicker.child(
+        kicker.push_str(&format!("  ·  {} of {}", at + 1, signals.len()));
+    }
+    let ask_lines = lines(&w.ask, QUESTION_CH, inner, 2.);
+    let source_ref = match signal {
+        Signal::Decision(stack) => stack.first().map(|a| a.source_ref.clone()),
+        Signal::Start(_) => None,
+    };
+    let arrow = |key: &str, glyph: &str, label: &str, forward: bool| {
+        if signals.len() > 1 {
+            step_button(s, key, glyph, label, forward)
+        } else {
+            el().size(26., 26.)
+        }
+    };
+    let mut body = col()
+        .w_full()
+        .items_center()
+        .child(
+            el().w_full().h(KICKER_H).center().child(
+                text(kicker)
+                    .key("mc-deck-kicker")
+                    .font(TextStyle::new(11.5, 400.).features("'tnum' 1"))
+                    .color(if nudged { p.warning } else { p.text_faint })
+                    .truncate(),
+            ),
+        )
+        .child(
             row()
                 .key("mc-deck-steps")
+                .w_full()
+                .mt(SPOT_GAP)
+                .h(QUESTION_LINE * ask_lines)
                 .center_y()
-                .child(step_button(s, "mc-deck-prev", "‹", "The one before", false))
+                .child(arrow("mc-deck-prev", "‹", "The one before", false))
                 .child(
-                    text(format!("{} / {}", at + 1, signals.len()))
-                        .font(TextStyle::new(11.5, 500.).features("'tnum' 1"))
-                        .color(p.text_muted),
+                    el().grow(1.)
+                        .min_w(0.)
+                        .h(QUESTION_LINE * ask_lines)
+                        .px(STEPPER_W - 26.)
+                        .child(question(s, w.ask.clone(), source_ref.as_deref(), true).w_full()),
                 )
-                .child(step_button(s, "mc-deck-next", "›", "The next one", true)),
+                .child(arrow("mc-deck-next", "›", "The next one", true)),
         );
-    }
-
-    let ask_lines = lines(&w.ask, 8.4, inner, 2.);
-    let mut body = col().w_full().child(kicker).child(
-        el().w_full()
-            .mt(SPOT_GAP)
-            .h(QUESTION_LINE * ask_lines)
-            .clip_rounded(0.)
-            .child(
-                text(w.ask)
-                    .font(TextStyle::new(15., 600.).lh(QUESTION_LINE))
-                    .color(p.text)
-                    .wrap(),
-            ),
-    );
-    if let Some((more, warn)) = w.more {
-        let more_lines = lines(&more, WHY_CH, inner, 2.);
+    if more_shown && let Some((more, warn)) = w.more {
         body = body.child(
-            el().w_full()
-                .mt(3.)
-                .h(WHY_LINE * more_lines)
-                .clip_rounded(0.)
-                .child(
-                    text(more)
-                        .font(TextStyle::new(12.5, 400.).lh(WHY_LINE))
-                        .color(if warn { p.warning } else { p.text_muted })
-                        .wrap(),
-                ),
+            el().w(inner).mt(2.).h(WHY_LINE).center().child(
+                text(more)
+                    .font(TextStyle::new(12.5, 400.).lh(WHY_LINE))
+                    .color(if warn { p.warning } else { p.text_muted })
+                    .truncate(),
+            ),
         );
     }
     let (key, buttons, press): (String, El, Option<AttentionItem>) = match signal {
@@ -809,7 +840,7 @@ pub fn spotlight(s: &State, signals: &[Signal], at: usize, width: f32) -> Option
         Signal::Start(_) => (
             "mc-confirm".into(),
             row()
-                .gap(6.)
+                .gap(8.)
                 .center_y()
                 .child(
                     button(
@@ -840,19 +871,18 @@ pub fn spotlight(s: &State, signals: &[Signal], at: usize, width: f32) -> Option
     body = body.child(
         row()
             .w_full()
-            .mt(10.)
+            .mt(BUTTONS_GAP)
             .h(BUTTONS_H)
-            .center_y()
+            .center()
             .child(buttons),
     );
     let mut block = col()
         .key(key)
         .w(width)
         .h(height)
-        .px(SPOT_PAD_X)
-        .pt(SPOT_PAD_TOP)
-        .pb(SPOT_PAD_BOTTOM)
-        .transition(rune::Transition::opacity())
+        // The words change at once as the line runs, so two questions never
+        // sit on top of each other: the line is what moves.
+        .transition(rune::Transition::none())
         .role("group")
         .label(match signal {
             Signal::Start(_) => "Nova proposes a project".to_string(),

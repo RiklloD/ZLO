@@ -33,7 +33,7 @@ const L2_LEAVE: f32 = 1.35;
 
 /// The fly-to spring: quick, no bounce. Critically damped, it covers 95%
 /// of the way in about 0.23 s and reads as landed by 0.3 s.
-const FLY: Spring = Spring::new(0.3, 0.0);
+pub(super) const FLY: Spring = Spring::new(0.3, 0.0);
 /// Where the spring counts as landed: half a point of offset, and a scale
 /// step that moves the far edge of the stage by less than that. Without
 /// these the last sub-pixel of a fly keeps drawing frames nobody can see.

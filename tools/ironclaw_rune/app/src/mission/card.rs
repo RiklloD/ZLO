@@ -1,5 +1,6 @@
-//! The card under a hovered or open node: its whole name, its state and
-//! what it found or asks.
+//! What a hovered node is ([`inspect`]): its whole name, its state and what
+//! it found or asks. Hovering unfolds the node's own label with it
+//! (`near`); the covering card is the fallback where there is no room.
 
 use rune::{Color, El, TextStyle, col, el, row, text};
 
@@ -74,9 +75,19 @@ fn offset(s: &State, pos: [f32; 2], height: f32, taken: &[Rect]) -> [f32; 2] {
     best.map_or([OFF, OFF], |(at, _)| at)
 }
 
-/// The card under a hovered or selected node: its name, state and what it
-/// found or asks. Long titles are whole here.
-pub(super) fn card(s: &State, id: &NodeId, pos: [f32; 2], taken: &[Rect]) -> Option<El> {
+/// What a node is, for inspection: its whole name, its state (with the
+/// state's own ink), and what it found or asks.
+pub(super) struct Inspect {
+    pub title: String,
+    pub state: String,
+    pub state_ink: Option<Color>,
+    pub body: Option<String>,
+    hint: &'static str,
+}
+
+/// What hovering `id` shows: the unfolded label and, where there is no
+/// room for it, the card.
+pub(super) fn inspect(s: &State, id: &NodeId) -> Option<Inspect> {
     let p = &s.palette;
     let store = &s.mission.store;
     let (title, state, state_ink, body, hint): (
@@ -185,6 +196,26 @@ pub(super) fn card(s: &State, id: &NodeId, pos: [f32; 2], taken: &[Rect]) -> Opt
         }
         NodeId::Profile(_) => return None,
     };
+    Some(Inspect {
+        title,
+        state,
+        state_ink,
+        body,
+        hint,
+    })
+}
+
+/// The card over a hovered node, where its label has no room to unfold:
+/// its name, state and what it found or asks. Long titles are whole here.
+pub(super) fn card(s: &State, id: &NodeId, pos: [f32; 2], taken: &[Rect]) -> Option<El> {
+    let p = &s.palette;
+    let Inspect {
+        title,
+        state,
+        state_ink,
+        body,
+        hint,
+    } = inspect(s, id)?;
     // Its height, near enough to place it: the name, its state, what it
     // found or asks, and the hint.
     let mut height = 24. + 18. * wrapped(&title, 7.4) + 4. + 15.;
@@ -225,7 +256,7 @@ pub(super) fn card(s: &State, id: &NodeId, pos: [f32; 2], taken: &[Rect]) -> Opt
         )
         .child(
             text(title)
-                .font(TextStyle::new(13., 600.))
+                .font(TextStyle::new(13.5, 500.))
                 .color(p.text)
                 .wrap(),
         )

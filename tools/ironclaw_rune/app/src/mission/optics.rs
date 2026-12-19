@@ -1,22 +1,42 @@
-//! Shared map materials. All illumination follows the existing scene and
-//! palette, with no clock or backdrop sampling.
+//! Shared map materials: the one place the map's colours come from (all
+//! four tiers and panels read these). All illumination follows the scene
+//! and palette, with no clock or backdrop sampling.
+//!
+//! Dark is a deep, cool ground with ivory linework and a restrained
+//! blue-white for activity; light is graphite linework on a warm, pale
+//! surface. Amber (`p.warning`) means "needs you" and nothing else.
 use crate::design::Palette;
 use rune::{Color, El, LineCap, Path, Shape};
 use zlo_client::mission::MapTaskState;
 
+/// Ordinary activity: a restrained blue-white at night, a slate blue by day.
 pub fn ice(p: &Palette) -> Color {
-    Color::srgb(if p.light { 0x305e95 } else { 0xa1d2ff })
+    Color::srgb(if p.light { 0x2c5584 } else { 0xc6ddf6 })
 }
+/// A fresh result.
 pub fn mint(p: &Palette) -> Color {
-    Color::srgb(if p.light { 0x00745e } else { 0x85f1cc })
+    Color::srgb(if p.light { 0x006b57 } else { 0x8fe9c9 })
+}
+/// The map's geometry: ivory at night, graphite by day.
+pub fn line(p: &Palette) -> Color {
+    Color::srgb(if p.light { 0x24262b } else { 0xefe9dc })
+}
+/// The ground under the map, as the atmosphere shader lays it: what a dot
+/// knocks out to so it reads as a hole in the linework.
+pub fn ground(p: &Palette) -> Color {
+    if p.light {
+        p.bg.mix(Color::srgb(0xf6f2ea), 0.7)
+    } else {
+        p.bg.mix(Color::srgb(0x05080e), 0.6)
+    }
 }
 pub fn thread(p: &Palette, state: MapTaskState) -> Color {
     match state {
-        MapTaskState::NeedsYou => p.warning.alpha(0.72),
-        MapTaskState::Working => ice(p).alpha(0.64),
-        MapTaskState::NewResult => mint(p).alpha(0.62),
-        MapTaskState::Queued => p.text.alpha(0.17),
-        _ => p.text.alpha(0.24),
+        MapTaskState::NeedsYou => p.warning.alpha(0.78),
+        MapTaskState::Working => ice(p).alpha(if p.light { 0.78 } else { 0.66 }),
+        MapTaskState::NewResult => mint(p).alpha(0.68),
+        MapTaskState::Queued => line(p).alpha(if p.light { 0.3 } else { 0.2 }),
+        _ => line(p).alpha(if p.light { 0.4 } else { 0.28 }),
     }
 }
 /// Rune triangulates translucent paths on zoom. Sample the quadratic into
@@ -28,10 +48,7 @@ pub fn filament(mut shape: Shape, a: [f32; 2], b: [f32; 2], ink: Color) -> Shape
         let t = i as f32 / 6.;
         let bow = 0.34 * t * (1. - t);
         let next = [a[0] + t * dx - bow * dy, a[1] + t * dy + bow * dx];
-        if ink.a > 0.5 {
-            shape = shape.segment(last, next, 3.6, LineCap::Butt, ink.alpha(0.09));
-        }
-        shape = shape.segment(last, next, 1.15, LineCap::Butt, ink);
+        shape = shape.segment(last, next, 1.1, LineCap::Butt, ink);
         last = next;
     }
     shape
@@ -58,7 +75,7 @@ pub fn pearl(e: El, d: f32, ink: Color) -> El {
                 (1., Color::BLACK.alpha(0.17)),
             ],
         )
-        .shadow(0., d, ink.alpha(0.54))
+        .shadow(0., d * 0.6, ink.alpha(0.3))
 }
 
 /// [`filament`] along which light runs from `b` back to `a`: `phase` is
@@ -92,8 +109,10 @@ pub fn filament_lit(
                 width += 1.1 * glow;
             }
         }
-        if c.a > 0.5 {
-            shape = shape.segment(last, next, width + 2.6, LineCap::Butt, c.alpha(0.09));
+        // Only the travelling light keeps a soft edge; a resting line is
+        // crisp.
+        if phase.is_some() && width > 1.3 {
+            shape = shape.segment(last, next, width + 2.2, LineCap::Butt, c.alpha(0.08));
         }
         shape = shape.segment(last, next, width, LineCap::Butt, c);
         last = next;

@@ -316,6 +316,14 @@ pub const SCENES: &[Scene] = &[
         crate::mission::fixtures::overview(s);
         light_theme(s);
     }),
+    ("mission-light-sheet", |s| {
+        crate::mission::fixtures::sheet_decision(s);
+        light_theme(s);
+    }),
+    ("mission-light-ledger", |s| {
+        crate::mission::fixtures::ledger(s);
+        light_theme(s);
+    }),
     ("mission-live", crate::mission::fixtures::live),
     (
         "mission-live-profile",
@@ -326,6 +334,14 @@ pub const SCENES: &[Scene] = &[
     ("mission-overview", crate::mission::fixtures::overview),
     ("mission-profile", crate::mission::fixtures::focused),
     ("mission-research", crate::mission::demo::research),
+    ("mission-shapes", |s| crate::mission::shapes::scene(s, false)),
+    ("mission-shapes-light", |s| {
+        crate::mission::shapes::scene_light(s, false)
+    }),
+    ("mission-shapes-small", |s| crate::mission::shapes::scene(s, true)),
+    ("mission-shapes-small-light", |s| {
+        crate::mission::shapes::scene_light(s, true)
+    }),
     (
         "mission-research-sheet",
         crate::mission::demo::research_sheet,

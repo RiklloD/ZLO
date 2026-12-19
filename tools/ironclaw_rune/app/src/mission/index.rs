@@ -3,11 +3,16 @@
 //! focused profile's projects, their tasks) with states and counts in its
 //! labels, walked with Tab and the arrows. It renders from the same store
 //! and layout as the map, so the two cannot disagree. Hidden below 860 pt.
+//!
+//! It answers the map's hover: the row of the node under the pointer
+//! lights, and a row under the pointer brings its node out on the map
+//! (both through `MissionState::hover` / `hover_profile`).
 
 use rune::{Color, El, TextStyle, Tx, col, el, row, text};
 use zlo_client::mission::{MapProjectState, MapTaskState};
 
 use super::model::NodeId;
+use super::sheet::scale;
 use crate::state::State;
 
 /// A nested row's state mark.
@@ -174,6 +179,37 @@ fn press(s: &mut State, id: &NodeId, tx: &mut Tx) {
     }
 }
 
+/// Whether `id` is what the pointer is over on the map.
+fn hovered(s: &State, id: &NodeId) -> bool {
+    let m = &s.mission;
+    match id {
+        NodeId::Profile(profile_id) => m.hover_profile.as_deref() == Some(profile_id.as_str()),
+        other => m.hover.as_ref() == Some(other),
+    }
+}
+
+/// The pointer came onto a row (or left it): its node comes out on the
+/// map as if the pointer were over it there.
+fn rail_hover(s: &mut State, id: &NodeId, inside: bool) {
+    let m = &mut s.mission;
+    match id {
+        NodeId::Profile(profile_id) => {
+            if inside {
+                m.hover_profile = Some(profile_id.clone());
+            } else if m.hover_profile.as_ref() == Some(profile_id) {
+                m.hover_profile = None;
+            }
+        }
+        other => {
+            if inside {
+                m.hover = Some(other.clone());
+            } else if m.hover.as_ref() == Some(other) {
+                m.hover = None;
+            }
+        }
+    }
+}
+
 pub fn view(s: &State, width: f32) -> El {
     let p = &s.palette;
     let m = &s.mission;
@@ -186,7 +222,7 @@ pub fn view(s: &State, width: f32) -> El {
         .into_iter()
         .flatten()
         .find_map(|want| all.iter().position(|e| is(&e.id, Some(want))));
-    let row_h = |e: &Entry| if e.depth == 0 { 30. } else { 26. };
+    let row_h = |e: &Entry| if e.depth == 0 { 32. } else { 27. };
     let wash = lead.map(|at| {
         let top: f32 = all.iter().take(at).map(|e| row_h(e) + 1.).sum();
         el().key("mc-ix-wash")
@@ -216,39 +252,44 @@ pub fn view(s: &State, width: f32) -> El {
         // breath of it inside.
         let here = matches!(&e.id, NodeId::Profile(id) if m.focus.as_deref() == Some(id.as_str()));
         let ice = super::optics::ice(p);
-        let lead = match (e.number, e.depth) {
-            (Some(n), _) => {
-                let cap = el().size(18., 18.).center().radius(5.5);
-                let cap = if here {
-                    cap.fill(ice.alpha(0.16))
-                        .border(1., ice.alpha(0.55))
-                        .shadow(0., 7., ice.alpha(0.3))
+        // The node under the pointer on the map lights its row here.
+        let lit = !on && hovered(s, &e.id);
+        let lead = match (&e.id, e.depth) {
+            // A profile's keycap is its own dial: the number that flies
+            // to it (profiles 1 to 9), framed by the silhouette it wears
+            // on the map. Past nine the dial shows alone.
+            (NodeId::Profile(profile_id), 0) => {
+                let ink = if here {
+                    ice
+                } else if lit {
+                    p.text.alpha(0.6)
                 } else {
-                    cap.fill(p.text.alpha(0.04)).border_gradient(
-                        1.,
-                        p.text.alpha(0.17),
-                        p.text.alpha(0.08),
-                    )
+                    p.text.alpha(0.3)
                 };
-                cap.child(
-                    text(n.to_string())
-                        .font(TextStyle::new(10.5, 500.).features("'tnum' 1"))
-                        .color(if on { p.text } else { p.text_muted }),
-                )
+                let mark = super::sheet::dial_mark(s, profile_id, 20., ink).center();
+                match e.number {
+                    Some(n) => mark.child(
+                        text(n.to_string())
+                            .font(TextStyle::new(10., 500.).features("'tnum' 1"))
+                            .color(if on { p.text } else { p.text_muted }),
+                    ),
+                    None => mark,
+                }
             }
-            (None, 0) => el().w(18.),
+            (_, 0) => el().w(20.),
             // A project is a small ring, a task a point: the tree reads by
             // its marks as well as by its indent.
-            (None, 1) => el()
+            (_, 1) => el()
                 .size(5., 5.)
                 .radius(2.5)
                 .border(1., p.text_faint.alpha(0.9)),
-            (None, _) => el().size(3., 3.).radius(1.5).fill(p.text_faint.alpha(0.7)),
+            (_, _) => el().size(3., 3.).radius(1.5).fill(p.text_faint.alpha(0.7)),
         };
+        let hover_id = e.id.clone();
         let mut line = row()
             .key(key)
             .w_full()
-            .h(if e.depth == 0 { 30. } else { 26. })
+            .h(row_h(&e))
             .pl(match e.depth {
                 0 => 7.,
                 1 => 14.,
@@ -258,19 +299,26 @@ pub fn view(s: &State, width: f32) -> El {
             .gap(if e.depth == 0 { 9. } else { 7. })
             .center_y()
             .radius(7.)
+            .fill(if lit { p.hover } else { Color::TRANSPARENT })
             .hover_fill(p.hover)
             .role("button")
             .label(e.spoken)
+            .on_hover_change(move |s: &mut State, inside, _: &mut Tx| {
+                rail_hover(s, &hover_id, inside)
+            })
             .on_press(move |s: &mut State, tx: &mut Tx| press(s, &id, tx))
             .child(lead)
             .child(
                 el().grow(1.).min_w(0.).child(
                     text(e.name)
-                        .font(TextStyle::new(
-                            if e.depth == 0 { 13. } else { 12.5 },
-                            if e.depth == 2 { 400. } else { 500. },
-                        ))
-                        .color(if e.depth == 2 && !on {
+                        .font(match e.depth {
+                            0 => TextStyle::new(scale::PROFILE_LIST, 500.).tracking(-0.1),
+                            1 => TextStyle::new(scale::PROJECT, 500.),
+                            _ => TextStyle::new(scale::BODY, 400.),
+                        })
+                        .color(if lit {
+                            p.text
+                        } else if e.depth == 2 && !on {
                             p.text_muted.mix(p.text_faint, 0.35)
                         } else {
                             ink
@@ -281,7 +329,7 @@ pub fn view(s: &State, width: f32) -> El {
         if let Some((meta, meta_ink)) = e.meta {
             line = line.child(
                 text(meta)
-                    .font(TextStyle::new(11.5, 500.).features("'tnum' 1"))
+                    .font(TextStyle::new(scale::SECONDARY, 500.).features("'tnum' 1"))
                     .color(meta_ink),
             );
         }

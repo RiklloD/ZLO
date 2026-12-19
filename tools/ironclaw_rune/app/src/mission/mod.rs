@@ -48,14 +48,23 @@ pub mod model;
 pub mod motion;
 mod near;
 pub mod nova;
+#[cfg(test)]
+mod nova_tests;
 mod optics;
+#[cfg(test)]
+mod panels_tests;
 pub mod queue;
 #[cfg(test)]
 mod runtime_tests;
 mod settling;
+pub mod shapes;
+#[cfg(test)]
+mod shapes_tests;
 pub mod sheet;
 mod stage;
 mod titlebar;
+#[cfg(test)]
+mod travel_tests;
 
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -86,6 +95,8 @@ const CLICK_SLOP: f32 = 4.;
 /// Past this many profiles the section strip shows.
 pub const SECTION_STRIP_FROM: usize = 12;
 const STRIP_ROOM: f32 = 46.;
+/// The room a section's heading takes over its rings at the overview.
+const SECTION_HEAD_ROOM: f32 = 18. + stage::SECTION_GAP;
 /// Half the room a stepped-back neighbour's name needs to show whole.
 const NEIGHBOUR_NAME_HALF: f32 = 56.;
 /// Clear map between the stage's edge and a side panel's.
@@ -235,29 +246,28 @@ const FOCUS_MIN_K: f32 = 1.0;
 /// re-centred sideways just as far as the names need.
 fn focus_fit(s: &State, pp: &layout::PlacedProfile, insets: Insets) -> (f32, [f32; 4]) {
     let camera = &s.mission.camera;
-    let frame = profile_frame(pp.center);
+    let frame = profile_frame(pp);
     let k0 = camera.fit_k(frame, insets, FOCUS_MAX_K);
     let framed = |k: f32| frame.map(|v| v * k);
     let Some(profile) = s.mission.store.map.profiles.get(pp.index) else {
         return (k0, framed(k0));
     };
-    let [free_w, _] = camera.free(insets);
-    let wide = |k: f32| {
-        let e = labels::extent(s, pp, profile, k);
-        (e[0], e[2])
-    };
-    let fits = |k: f32| {
-        let (x0, x1) = wide(k);
-        x1 - x0 <= free_w
+    let [free_w, free_h] = camera.free(insets);
+    let fits = |k: f32, settle: bool| {
+        let e = labels::extent(s, pp, profile, k, settle);
+        let f = framed(k);
+        e[2] - e[0] <= free_w && e[3].max(f[3]) - e[1].min(f[1]) <= free_h
     };
     let mut k = k0;
-    if !fits(k) {
+    if !fits(k, false) {
         // Names keep their size, so the room they need does not shrink with
         // the scale: search for the closest scale they fit at.
         let (mut lo, mut hi) = (FOCUS_MIN_K.min(k0), k0);
-        for _ in 0..14 {
+        // Each step lays out every name: eight are close enough.
+        for _ in 0..8 {
             let mid = (lo + hi) / 2.;
-            if fits(mid) {
+            // The search takes the cheap look at where names go.
+            if fits(mid, false) {
                 lo = mid;
             } else {
                 hi = mid;
@@ -265,7 +275,14 @@ fn focus_fit(s: &State, pp: &layout::PlacedProfile, insets: Insets) -> (f32, [f3
         }
         k = lo;
     }
-    let (x0, x1) = wide(k);
+    let mut e = labels::extent(s, pp, profile, k, true);
+    // Names that stepped aside may need a little more room: one step down.
+    let f = framed(k);
+    if e[2] - e[0] > free_w || e[3].max(f[3]) - e[1].min(f[1]) > free_h {
+        k = (k * 0.92).max(FOCUS_MIN_K.min(k0));
+        e = labels::extent(s, pp, profile, k, true);
+    }
+    let (x0, x1) = (e[0], e[2]);
     let f = framed(k);
     // Centred on the ring while the names fit that way; else on the names.
     let half = (f[2] - f[0]) / 2.;
@@ -276,7 +293,8 @@ fn focus_fit(s: &State, pp: &layout::PlacedProfile, insets: Insets) -> (f32, [f3
     } else {
         [x0, x1]
     };
-    (k, [x[0], f[1], x[1], f[3]])
+    // Tall enough for the names under the dial (the profile's own last).
+    (k, [x[0], f[1].min(e[1]), x[1], f[3].max(e[3])])
 }
 
 fn strip_shown(s: &State) -> bool {
@@ -322,11 +340,17 @@ fn relayout(s: &mut State) {
         &LayoutPrefs {
             seats: &s.prefs.mission_seats,
             slots: &s.prefs.mission_slots,
+            dials: &s.prefs.mission_dials,
+            sizes: &s.prefs.mission_sizes,
             now_ms: s.mission.now_ms(),
         },
     );
     let mut seats = s.prefs.mission_seats.clone();
     seats.extend(placed.seats.iter().map(|(k, v)| (k.clone(), *v)));
+    let mut dials = s.prefs.mission_dials.clone();
+    dials.extend(placed.dials.iter().map(|(k, v)| (k.clone(), *v)));
+    let mut sizes = s.prefs.mission_sizes.clone();
+    sizes.extend(placed.sizes.iter().map(|(k, v)| (k.clone(), *v)));
     // A slot is kept while its project is on the map in any form.
     let mut slots = placed.slots.clone();
     for (id, slot) in &s.prefs.mission_slots {
@@ -334,14 +358,22 @@ fn relayout(s: &mut State) {
             slots.entry(id.clone()).or_insert(*slot);
         }
     }
-    if seats != s.prefs.mission_seats || slots != s.prefs.mission_slots {
+    if seats != s.prefs.mission_seats
+        || slots != s.prefs.mission_slots
+        || dials != s.prefs.mission_dials
+        || sizes != s.prefs.mission_sizes
+    {
         if s.fixture {
             s.prefs.mission_seats = seats;
             s.prefs.mission_slots = slots;
+            s.prefs.mission_dials = dials;
+            s.prefs.mission_sizes = sizes;
         } else {
             s.update_prefs(|p| {
                 p.mission_seats = seats;
                 p.mission_slots = slots;
+                p.mission_dials = dials;
+                p.mission_sizes = sizes;
             });
         }
     }
@@ -463,9 +495,11 @@ pub fn began(s: &mut State, profile_id: &str, words: &str, tx: &mut Tx) {
         .take(80)
         .collect();
     let profile_id = profile_id.to_string();
+    let before = near::project_ids(s, &profile_id);
     restructure(s, tx, |store| {
         store.add_planning(&profile_id, &title, now);
     });
+    near::arrive(s, &profile_id, &before);
 }
 
 /// Say one line in Nova's deck (a gateway's refusal).
@@ -492,6 +526,7 @@ pub(super) fn pulse_for(s: &mut State, thread_id: &str) {
     });
     if let Some(delta) = delta {
         s.mission.motion.pulse(&id, delta, !lively(s));
+        nova::arrive(s);
     }
 }
 
@@ -507,20 +542,23 @@ pub fn apply_hint(s: &mut State, hint: &MissionHintEvent) -> bool {
 }
 
 /// The world rectangle a focused profile is framed by.
-fn profile_frame(center: [f32; 2]) -> [f32; 4] {
+fn profile_frame(pp: &layout::PlacedProfile) -> [f32; 4] {
     // Names run sideways out of the ring; above it only a task's name, and
-    // below it the profile's own.
+    // below it the profile's own. Framed by the profile's own ring, the
+    // size it is drawn at, so its nodes and its dial agree.
+    let (c, r) = (pp.center, pp.radius);
     [
-        center[0] - RING_R - 70.,
-        center[1] - RING_R - 30.,
-        center[0] + RING_R + 70.,
-        center[1] + RING_R + 50.,
+        c[0] - r - 70.,
+        c[1] - r - 30.,
+        c[0] + r + 70.,
+        c[1] + r + 50.,
     ]
 }
 
 /// Frame what the state says is in view: the focused profile, else all.
 pub(super) fn refit(s: &mut State, instant: bool) {
     let instant = instant || crate::design::look::motion_reduced();
+    let (near_was, k_was) = near::near_before(s);
     let insets = insets(s);
     // Under the section filter the overview frames that section alone.
     let shown: Vec<[f32; 2]> = s
@@ -539,6 +577,17 @@ pub(super) fn refit(s: &mut State, instant: bool) {
             .find(|p| &p.profile_id == id)
             .map(|pp| focus_fit(s, pp, insets))
     });
+    // Nova's keep-clear zone at the overview: as wide as Nova says, as
+    // deep as its room and the strip under it.
+    let zone = match nova::keep_clear(s, panel_room(s)) {
+        Some([x, _, w, _]) => [x, 0., x + w, insets.top],
+        None => {
+            let [l, r] = stage_edges(s);
+            let mid = (l + r) / 2.;
+            let half = layout::NOVA_ZONE[0] / 2.;
+            [mid - half, 0., mid + half, insets.top]
+        }
+    };
     let m = &mut s.mission;
     match focused {
         Some((k, rect)) => {
@@ -565,17 +614,48 @@ pub(super) fn refit(s: &mut State, instant: bool) {
                 m.placed.bounds
             };
             // The lowest row's names hang under its rings at screen size.
+            let frame = [b[0] - 14., b[1] - 14., b[2] + 14., b[3] + 8.];
+            // Rings beside Nova may rise into the top corners; none goes
+            // under it.
+            let rings: Vec<([f32; 2], f32)> = m
+                .placed
+                .profiles
+                .iter()
+                .filter(|pp| shown.contains(&pp.center))
+                .map(|pp| (pp.center, pp.radius))
+                .collect();
+            let top = layout::overview_top(
+                &rings,
+                frame,
+                &layout::OverviewFit {
+                    viewport: m.camera.viewport,
+                    left: insets.left,
+                    right: insets.right,
+                    bottom: insets.bottom + NAME_ROOM,
+                    top_min: 16.,
+                    zone,
+                    name_room: NAME_ROOM,
+                    // A section's heading stands over its rings.
+                    head_room: if m.placed.sections.len() > 1 {
+                        SECTION_HEAD_ROOM
+                    } else {
+                        0.
+                    },
+                    min_k: camera::MIN_K,
+                    max_k: OVERVIEW_MAX_K,
+                },
+            );
             let insets = Insets {
-                top: insets.top,
+                top,
                 bottom: insets.bottom + NAME_ROOM,
                 ..insets
             };
-            let frame = [b[0] - 14., b[1] - 14., b[2] + 14., b[3] + 8.];
             m.camera.fly_to(frame, insets, OVERVIEW_MAX_K, instant);
             m.camera.level = level_for(Level::L1, m.camera.k()).min(Level::L1);
         }
     }
     m.camera.touched = false;
+    near::journey(s, near_was, k_was, instant);
 }
 
 /// Nova's deck changed height: frame the map again in
