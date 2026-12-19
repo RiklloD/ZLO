@@ -110,6 +110,7 @@ pub(super) fn main_area(
         Page::Chat if s.chat.is_some() => None,
         Page::Chat => Some(empty(s, p, k)),
         Page::Draft => Some(draft::view(s, cx, k, layer)),
+        Page::Mission => Some(crate::mission::view(s, cx, k, layer)),
         page => Some(crate::pages::view(s, page, cx, k, layer)),
     };
     if let Some(page) = page {

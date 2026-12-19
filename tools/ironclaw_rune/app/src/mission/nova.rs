@@ -1,0 +1,997 @@
+//! Nova signs the left margin of a note, fixed to the free stage. Press
+//! the fold to write or the signature to open the thread. With a panel
+//! open the same two controls and the three counts fit on one line.
+//!
+//! A finite page turn flexes the fold and draws its coloured edge to a
+//! new node. Rune resolves both ends from presented frames, including
+//! during camera travel. Neither the paper nor the thread owns a clock.
+
+use std::sync::LazyLock;
+use std::time::{Duration, Instant};
+
+use rune::{
+    Color, El, ElementShader, LineCap, Live, Path, ShaderSpec, Shape, Spring, TextStyle,
+    Transition, Tx, WakeKey, col, el, row, text,
+};
+use rune_kit::{Kit, RollingText};
+use zlo_client::mission::MapTaskState;
+
+use super::bar::{self, Address, Mood};
+use super::camera::HALF;
+use super::queue::{self, Signal, Weight};
+use super::{optics, stage};
+use crate::state::State;
+
+pub const OPTIC_D: f32 = 96.;
+const SMALL: f32 = 34.;
+pub const ZONE_W: f32 = 600.;
+const TOP: f32 = 17.;
+const SLIM_TOP: f32 = 9.;
+const HEADER: f32 = 32.;
+const NOTE_Y: f32 = TOP + HEADER + 17.;
+const ZONE_CLEAR: f32 = 16.;
+const TOAST_H: f32 = 30.;
+const AIM_TIME: f64 = 0.38;
+const AIM_WAKE: WakeKey = WakeKey::new(0x6e6f_7661_6169_6d00);
+const ARRIVE_EVERY: Duration = Duration::from_secs(4);
+static FOLD: LazyLock<ShaderSpec> =
+    LazyLock::new(|| ShaderSpec::new(include_str!("shaders/optic.wgsl")));
+
+#[derive(Clone, Copy)]
+struct Turn {
+    start: f64,
+    flex: f32,
+    from: Option<[f32; 2]>,
+    length: f32,
+}
+
+pub struct Aim {
+    turn: Live<f32>,
+    outgoing: Live<[f32; 2]>,
+    retract: Live<[f32; 2]>,
+    tip: Live<[f32; 2]>,
+    lift: Live<[f32; 2]>,
+    arrived: Option<Instant>,
+    run: Option<Turn>,
+}
+
+impl Default for Aim {
+    fn default() -> Self {
+        Self {
+            turn: Live::new(0.),
+            outgoing: Live::new([0., 1.]),
+            retract: Live::new([0., 0.]),
+            tip: Live::new([0., 0.]),
+            lift: Live::new([0., 0.]),
+            arrived: None,
+            run: None,
+        }
+    }
+}
+
+impl Aim {
+    pub fn running(&self) -> bool {
+        self.run.is_some()
+    }
+
+    fn finish(&mut self) {
+        self.run = None;
+        self.turn.set(0.);
+        self.outgoing.set([0., 1.]);
+        self.retract.set([0., 0.]);
+        self.tip.set([0., 0.]);
+    }
+}
+
+/// The mark occupies its own margin. The header, note and writing area
+/// all use the other column's full measure.
+struct Frame {
+    left: f32,
+    width: f32,
+    margin: f32,
+    slim: bool,
+    quiet: bool,
+    writing: bool,
+}
+
+impl Frame {
+    fn tight(&self) -> bool {
+        self.slim && self.width < 310.
+    }
+
+    fn measure(&self) -> f32 {
+        self.width - self.margin
+    }
+
+    fn mark(&self) -> [f32; 4] {
+        let d = if self.slim {
+            SMALL
+        } else if self.quiet && !self.writing {
+            60.
+        } else {
+            OPTIC_D.min(self.margin - 20.)
+        };
+        let x = if self.slim {
+            self.left
+        } else {
+            self.left + (self.margin - d - 20.) / 2.
+        };
+        let y = if self.slim { SLIM_TOP } else { NOTE_Y - 4. };
+        [x, y, d, d]
+    }
+}
+
+fn frame(s: &State, right: f32) -> Frame {
+    let left = super::index_room(s);
+    let free = (s.mission.camera.viewport[0] - left - right).max(1.);
+    let slim = queue::folded(s) || free < 500.;
+    let width = (free - 16.).clamp(1., if slim { 430. } else { ZONE_W - 40. });
+    let margin = if slim {
+        0.
+    } else {
+        (width * 0.23).clamp(98., 128.)
+    };
+    let quiet = s.mission.store.map.attention.is_empty() && s.mission.queue.confirm.is_none();
+    Frame {
+        left: left + (free - width) / 2.,
+        width,
+        margin,
+        slim,
+        quiet,
+        writing: s.mission.bar.commanding(),
+    }
+}
+
+/// Leave the tallest decision's room throughout a turn. The writing area
+/// is bounded even for a long paste with the address picker still open.
+pub fn room(s: &State, right: f32) -> f32 {
+    let f = frame(s, right);
+    if f.slim && !f.writing {
+        return slim_room();
+    }
+    let mut h = if f.slim {
+        0.
+    } else if f.quiet {
+        f.mark()[2] - 4.
+    } else {
+        queue::SPOT_HEIGHT
+    };
+    if f.writing {
+        h = h.max(command_height());
+    }
+    let toast = if s.mission.toast.is_some() {
+        TOAST_H
+    } else {
+        0.
+    };
+    (if f.slim { slim_room() } else { NOTE_Y }) + h + toast + ZONE_CLEAR
+}
+
+fn slim_room() -> f32 {
+    SLIM_TOP + SMALL + 10.
+}
+
+pub fn keep_clear(s: &State, right: f32) -> Option<[f32; 4]> {
+    let f = frame(s, right);
+    (!f.slim).then(|| [f.left - 20., 0., f.width + 40., room(s, right)])
+}
+
+/// Lower crease of the diagonal face, in the presented mark's rectangle.
+fn crease([x, y, w, h]: [f32; 4]) -> [f32; 2] {
+    [x + w * 0.68, y + h * 0.79]
+}
+
+pub fn mouth(s: &State) -> [f32; 2] {
+    crease(frame(s, 0.).mark())
+}
+
+fn edge(s: &State) -> Color {
+    let p = &s.palette;
+    match bar::mood(s) {
+        Mood::Idle => optics::line(p),
+        Mood::Working => optics::ice(p),
+        Mood::Waiting | Mood::Urgent => p.warning,
+    }
+}
+
+/// Rune can paint the three flat plies immediately, including on the CPU
+/// while the bounded shader compiles. No clock or backdrop is requested.
+fn paper(s: &State, key: &str, d: f32) -> El {
+    let p = &s.palette;
+    let face = optics::line(p);
+    let ground = optics::ground(p);
+    let back = face.mix(ground, 0.45);
+    let ply = |top: f32, bottom: f32| {
+        Path::new().polygon([
+            [(top - 0.11) * d, 0.2 * d],
+            [(top + 0.11) * d, 0.2 * d],
+            [(bottom + 0.11) * d, 0.8 * d],
+            [(bottom - 0.11) * d, 0.8 * d],
+        ])
+    };
+    let flat = Shape::new()
+        .fill_path(&ply(0.32, 0.16), back)
+        .fill_path(&ply(0.84, 0.68), back)
+        .fill_path(&ply(0.32, 0.68), face);
+    let aim = &s.mission.queue.aim;
+    el().key(key.to_string())
+        .size(d, d)
+        .inert()
+        .a11y_hidden()
+        .shape(flat)
+        .shader(
+            ElementShader::new(&*FOLD)
+                .uniform_color(face)
+                .uniform_color(edge(s))
+                .uniform_color(ground)
+                .live_f32(&aim.turn)
+                .uniform_f32(bar::mood(s).energy())
+                .uniform_f32(if d <= SMALL { 1. } else { 0. })
+                .uniform_f32(if p.light { 1. } else { 0. }),
+        )
+}
+
+fn write(s: &mut State, tx: &mut Tx) {
+    tx.animated();
+    bar::focus(s, "");
+}
+
+fn fold(s: &State, d: f32) -> El {
+    let words = match bar::mood(s) {
+        Mood::Idle => "Nova: nothing needs you",
+        Mood::Working => "Nova: agents are working",
+        Mood::Waiting => "Nova: something needs you",
+        Mood::Urgent => "Nova: this has waited a while",
+    };
+    el().key("mc-nova")
+        .matched("mc-nova-paper")
+        .matched_motion(crate::design::motion::slide())
+        .size(d, d)
+        .live_offset(
+            s.mission
+                .queue
+                .aim
+                .lift
+                .smooth(Spring::new(0.16, 0.))
+                .rest(Spring::new(0.35, 0.12)),
+        )
+        .hover_scale(1.04)
+        .press_scale(crate::design::motion::press())
+        .role("button")
+        .label(format!("{words}. Write to {}", bar::address(s).label()))
+        .help("Write  /   ·   Choose a profile  @")
+        .on_press(write)
+        .child(paper(s, "mc-fold", d))
+}
+
+pub(super) fn optic_mark(s: &State, d: f32) -> El {
+    paper(s, "mc-nova-mark", d)
+}
+
+fn signature(s: &State, slim: bool) -> El {
+    let p = &s.palette;
+    row()
+        .key("mc-nova-thread")
+        .center()
+        .h(28.)
+        .gap(4.)
+        .hover_group()
+        .press_scale(crate::design::motion::press())
+        .role("button")
+        .label("Open Nova’s thread")
+        .help(zlo_client::mac_or!(
+            "Nova’s thread  ⌘N",
+            "Nova’s thread  Ctrl+N"
+        ))
+        .on_press(super::sheet::open_nova)
+        .child(
+            text("Nova")
+                .font(TextStyle::new(if slim { 13. } else { 17. }, 550.).tracking(-0.3))
+                .color(p.text),
+        )
+        .child(
+            text("↗")
+                .font(TextStyle::new(12., 500.))
+                .color(p.text_muted)
+                .group_color(p.text),
+        )
+}
+
+/// What runs, what waits and what is new, across every profile.
+struct Counts {
+    running: usize,
+    waiting: usize,
+    fresh: usize,
+}
+
+fn counts(s: &State) -> Counts {
+    let m = &s.mission;
+    Counts {
+        running: m.placed.profiles.iter().map(|p| p.working as usize).sum(),
+        waiting: queue::stacks(s).len() + usize::from(m.queue.confirm.is_some()),
+        fresh: m.placed.profiles.iter().map(|p| p.fresh as usize).sum(),
+    }
+}
+
+fn numerals(size: f32, weight: f32) -> TextStyle {
+    TextStyle::new(size, weight).features("'tnum' 1")
+}
+
+/// One readout: a rolling figure and its unit on one line.
+fn readout(s: &State, k: &Kit, key: &str, n: usize, unit: &str, lit: Color, f: &Frame) -> El {
+    let slim = f.slim;
+    let p = &s.palette;
+    let ink = if n == 0 { p.text_muted } else { lit };
+    let number = RollingText::new(format!("{key}-n"), n.to_string())
+        .value(n as f64)
+        .font(numerals(if slim { 13. } else { 20. }, 500.))
+        .color(ink)
+        .spring(crate::design::motion::roll())
+        .build(k);
+    let tight = f.tight();
+    let group = if tight {
+        col().items_center()
+    } else {
+        row().gap(if slim { 4. } else { 6. }).items_baseline()
+    };
+    group.key(key.to_string()).child(number).child(
+        text(unit.to_string())
+            .font(TextStyle::new(if tight { 10. } else { 11.5 }, 400.))
+            .color(p.text_muted),
+    )
+}
+
+fn waiting_readout(s: &State, k: &Kit, n: usize, f: &Frame) -> El {
+    readout(s, k, "mc-deck-waiting", n, "waiting", s.palette.warning, f)
+        .role("button")
+        .label(match n {
+            0 => "Nothing waits for you".to_string(),
+            1 => "1 thing waits for you. Go to it".to_string(),
+            n => format!("{n} things wait for you. Go to the next one"),
+        })
+        .help("Next thing that needs you  Space")
+        .press_scale(crate::design::motion::press())
+        .on_press(|s: &mut State, tx: &mut Tx| {
+            super::next_attention(s, tx);
+        })
+}
+
+/// The three figures form one baseline, in the same order at either size.
+fn readouts(s: &State, k: &Kit, f: &Frame) -> El {
+    let p = &s.palette;
+    let c = counts(s);
+    let slim = f.slim;
+    let tight = f.tight();
+    let mut line = row()
+        .key("mc-deck-readouts")
+        .gap(if tight {
+            4.
+        } else if slim {
+            14.
+        } else {
+            24.
+        })
+        .center_y()
+        .h(HEADER);
+    if slim {
+        line = line
+            .child(fold(s, if tight { 26. } else { SMALL }))
+            .child(signature(s, true));
+    }
+    line.child(readout(
+        s,
+        k,
+        "mc-deck-running",
+        c.running,
+        "running",
+        p.text,
+        f,
+    ))
+    .child(readout(
+        s,
+        k,
+        "mc-deck-new",
+        c.fresh,
+        "new",
+        if slim { p.text } else { optics::mint(p) },
+        f,
+    ))
+    .child(waiting_readout(s, k, c.waiting, f))
+}
+
+fn header(s: &State, k: &Kit, f: &Frame) -> El {
+    let p = &s.palette;
+    let mut line = row()
+        .key("mc-nova-header")
+        .w(f.width)
+        .h(HEADER)
+        .center_y()
+        .child(el().w(f.margin - 20.).center().child(signature(s, false)))
+        .child(el().w(20.))
+        .child(readouts(s, k, f))
+        .child(el().grow(1.));
+    if !f.writing {
+        line = line.child(
+            row()
+                .key("mc-nova-write")
+                .gap(7.)
+                .center_y()
+                .h(28.)
+                .hover_group()
+                .role("button")
+                .label("Write a command")
+                .on_press(write)
+                .press_scale(crate::design::motion::press())
+                .child(
+                    text(if s.mission.bar.input.text.is_empty() {
+                        "Write"
+                    } else {
+                        "Draft"
+                    })
+                    .font(TextStyle::new(12., 500.))
+                    .color(p.text_muted)
+                    .group_color(p.text),
+                )
+                .child(keycap(s, "/")),
+        );
+    }
+    col()
+        .key("mc-nova-masthead")
+        .transition_motion(crate::design::motion::slide(), rune::Anim::INSTANT)
+        .pin(Some(f.left), Some(TOP), None, None)
+        .child(line)
+        .child(
+            el().w(f.width)
+                .h(1.)
+                .mt(7.)
+                .fill(p.text.alpha(if p.light { 0.16 } else { 0.14 })),
+        )
+}
+
+/// With no decision to read, show what the most recent agent is doing.
+fn hearing(s: &State) -> String {
+    let map = &s.mission.store.map;
+    let freshest = map
+        .profiles
+        .iter()
+        .flat_map(|profile| {
+            profile.projects.iter().flat_map(move |project| {
+                project
+                    .tasks
+                    .iter()
+                    .filter(|t| t.state == MapTaskState::Working)
+                    .map(move |t| (profile, t))
+            })
+        })
+        .max_by_key(|(_, t)| (t.live_verb.is_some(), t.activity_seq));
+    if let Some((profile, task)) = freshest {
+        let verb = task.live_verb.clone().unwrap_or_else(|| task.title.clone());
+        return format!("{} · {verb}", profile.display_name);
+    }
+    if map.profiles.is_empty() {
+        "Waiting for the first profile".into()
+    } else {
+        "All quiet".into()
+    }
+}
+
+/// A keycap, as the index draws its numbers.
+pub(super) fn keycap(s: &State, glyph: &str) -> El {
+    let p = &s.palette;
+    el().h(18.)
+        .min_w(18.)
+        .px(4.)
+        .center()
+        .radius(5.5)
+        .fill(p.text.alpha(0.045))
+        .border_gradient(1., p.text.alpha(0.16), p.text.alpha(0.08))
+        .child(
+            text(glyph.to_string())
+                .font(TextStyle::new(10.5, 500.))
+                .color(p.text_muted),
+        )
+}
+
+/// The settle toast: what just left the map, and the way to put it back.
+fn toast(s: &State, toast: &super::Toast) -> El {
+    let p = &s.palette;
+    let mut line = row()
+        .key("mc-toast")
+        .h(TOAST_H)
+        .gap(10.)
+        .center_y()
+        .transition(Transition::opacity())
+        .child(
+            text(toast.text.clone())
+                .font(TextStyle::new(12.5, 400.))
+                .color(p.text_muted)
+                .truncate(),
+        );
+    if toast.undo {
+        line = line.child(
+            queue::button(
+                s,
+                "mc-toast-undo".into(),
+                zlo_client::mac_or!("Undo  ⌘Z", "Undo  Ctrl+Z"),
+                Weight::Quiet,
+            )
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                super::undo_settle(s, tx);
+            }),
+        );
+    }
+    line
+}
+
+const WRITE_PT: f32 = 16.;
+const PICK_H: f32 = 26.;
+
+fn command_height() -> f32 {
+    // Reserve either four lines or two plus the picker. This stays
+    // constant while typing and so does the camera.
+    let line = crate::workspace::ui::plain_area_line(WRITE_PT);
+    46. + (4. * line).max(2. * line + 2. * PICK_H)
+}
+
+/// Writing takes over the same column as the question. Keep the recipient
+/// visible above the text, even when a long draft scrolls.
+fn command(s: &State, width: f32) -> El {
+    let p = &s.palette;
+    let m = &s.mission;
+    let to = bar::address(s);
+    let hint = match &to {
+        Address::Nova if width < 350. => "Ask Nova",
+        Address::Nova => "Ask Nova, or type @ to choose a profile",
+        Address::Profile { .. } => "Give this profile a goal",
+        Address::Task { .. } => "Message this task",
+    };
+    let hits = if m.bar.input.focused {
+        bar::at_matches(s)
+    } else {
+        Vec::new()
+    };
+    let field = crate::workspace::ui::grow_box(
+        crate::workspace::ui::plain_area(&m.bar.input, WRITE_PT, hint, p)
+            .key("mc-bar-input")
+            .label("Message")
+            .on_edit(|s: &mut State| &mut s.mission.bar.input)
+            .on_input_change(|s: &mut State, _: &mut Tx| bar::input_changed(s))
+            .on_key(bar::on_input_key)
+            .on_submit(bar::submit),
+        crate::workspace::ui::plain_area_line(WRITE_PT),
+        1,
+        if hits.is_empty() { 4 } else { 2 },
+    );
+    let mut block = col()
+        .key("mc-deck-command")
+        .preserve_focus_on_press(true)
+        .w(width)
+        // The answer and the draft share this measure. Never paint one
+        // behind the other when writing starts or ends.
+        .transition_motion(crate::design::motion::slide(), rune::Anim::INSTANT)
+        .role("group")
+        .label(format!("Message {}", to.label()))
+        .child(
+            row()
+                .w_full()
+                .h(24.)
+                .center_y()
+                .gap(6.)
+                .child(
+                    text("To")
+                        .font(TextStyle::new(12., 400.))
+                        .color(p.text_muted),
+                )
+                .child(
+                    text(to.label())
+                        .key("mc-bar-to")
+                        .grow(1.)
+                        .min_w(0.)
+                        .truncate()
+                        .font(TextStyle::new(13., 550.))
+                        .color(p.text),
+                )
+                .child(
+                    el().h(24.)
+                        .px(4.)
+                        .center()
+                        .hover_group()
+                        .key("mc-nova-dismiss")
+                        .role("button")
+                        .label("Back to the map")
+                        .help("Return to the map and keep your draft")
+                        .on_press(|s: &mut State, tx: &mut Tx| {
+                            tx.animated();
+                            bar::dismiss(s);
+                        })
+                        .child(keycap(s, "esc")),
+                ),
+        )
+        .child(
+            row()
+                .w_full()
+                .mt(7.)
+                .center_y()
+                .gap(8.)
+                .child(el().grow(1.).min_w(0.).child(field))
+                .child(
+                    el().key("mc-bar-submit")
+                        .size(26., 26.)
+                        .center()
+                        .role("button")
+                        .label("Send")
+                        .help("Send  ↵")
+                        .hover_group()
+                        .on_press(bar::submit)
+                        .press_scale(crate::design::motion::press())
+                        .child(
+                            text("↵")
+                                .font(TextStyle::new(17., 500.))
+                                .color(if m.bar.input.text.is_empty() {
+                                    p.text_faint
+                                } else {
+                                    p.text
+                                })
+                                .group_color(p.text),
+                        ),
+                ),
+        )
+        .child(
+            el().key("mc-bar-rule")
+                .mt(7.)
+                .h(1.)
+                .w_full()
+                .fill(optics::ice(p).alpha(0.56)),
+        );
+    if !hits.is_empty() {
+        // Two rows of three, including when a display name is very long.
+        let mut picker = col().key("mc-bar-pick").w_full().mt(4.);
+        for chunk in hits.chunks(3) {
+            picker = picker.child(row().w_full().h(PICK_H).children(chunk.iter().map(
+                |(id, name)| {
+                    let id = id.clone();
+                    row()
+                        .key(format!("mc-pick-{id}"))
+                        .w(width / 3.)
+                        .h(PICK_H)
+                        .px(4.)
+                        .center_y()
+                        .hover_fill(p.hover)
+                        .role("button")
+                        .label(format!("Choose {name}"))
+                        .help(name.clone())
+                        .on_press(move |s: &mut State| bar::pick(s, &id))
+                        .child(
+                            text(format!("@{name}"))
+                                .font(TextStyle::new(12., 500.))
+                                .color(p.text_muted)
+                                .truncate(),
+                        )
+                },
+            )));
+        }
+        block = block.child(picker);
+    }
+    block
+}
+
+/// The world point the sightline ends on for `signal`, and its colour.
+fn sight(s: &State, signal: &Signal) -> Option<([f32; 2], Color)> {
+    let p = &s.palette;
+    let placed = &s.mission.placed;
+    match signal {
+        Signal::Decision(stack) => Some((stage::attention_pos(placed, stack.first()?)?, p.warning)),
+        Signal::Start(confirm) => placed
+            .profiles
+            .iter()
+            .find(|pp| pp.profile_id == confirm.start.profile_id)
+            .map(|pp| (pp.center, optics::ice(p))),
+    }
+}
+
+/// The world point Nova looks at now, if any: the spotlighted signal's.
+pub(super) fn looking_at(s: &State) -> Option<[f32; 2]> {
+    let signals = queue::signals(s);
+    let at = queue::spot(s, &signals);
+    signals.get(at).and_then(|x| sight(s, x)).map(|(w, _)| w)
+}
+
+fn ease(x: f32) -> f32 {
+    let x = x.clamp(0., 1.);
+    x * x * (3. - 2. * x)
+}
+
+/// One interruptible turn. The old thread retracts while the fold lifts.
+/// Its crease falls back into place as the new thread pays out.
+pub(super) fn retarget(s: &mut State, from: Option<[f32; 2]>, tx: &mut Tx) {
+    if looking_at(s) == from && !s.mission.queue.aim.running() {
+        return;
+    }
+    if !super::lively(s) {
+        s.mission.queue.aim.finish();
+        return;
+    }
+    let aim = &mut s.mission.queue.aim;
+    let start = tx.clock();
+    let length = aim.outgoing.get()[1];
+    aim.run = Some(Turn {
+        start,
+        flex: aim.turn.get(),
+        from,
+        length,
+    });
+    aim.retract.set([0., length]);
+    aim.outgoing.set([0., 0.]);
+    aim.tip.set([0., 0.]);
+    tx.wake_at_key(AIM_WAKE, start);
+}
+
+pub(super) fn step_aim(s: &mut State, tx: &mut Tx) -> bool {
+    let Some(Turn {
+        start,
+        flex,
+        length,
+        ..
+    }) = s.mission.queue.aim.run
+    else {
+        return false;
+    };
+    let now = tx.clock();
+    let t = ((now - start) / AIM_TIME).clamp(0., 1.) as f32;
+    let lively = super::lively(s);
+    let aim = &mut s.mission.queue.aim;
+    if t >= 1. || !lively {
+        aim.finish();
+        return true;
+    }
+    let up = ease(t / 0.36);
+    let down = ease((t - 0.36) / 0.64);
+    aim.turn.set((flex + (1. - flex) * up) * (1. - down));
+    aim.retract.set([0., length * (1. - ease(t / 0.4))]);
+    let lead = ease((t - 0.23) / 0.65);
+    aim.outgoing.set([0., lead]);
+    aim.tip.set([ease((t - 0.31) / 0.69), lead]);
+    tx.wake_at_key(AIM_WAKE, now + 1. / 120.);
+    false
+}
+
+/// Reports lift the paper once. A burst of reports reads as one arrival.
+pub(super) fn arrive(s: &mut State) {
+    if !super::ambient(s) {
+        return;
+    }
+    let now = Instant::now();
+    let aim = &mut s.mission.queue.aim;
+    if aim
+        .arrived
+        .is_some_and(|at| now.saturating_duration_since(at) < ARRIVE_EVERY)
+    {
+        return;
+    }
+    aim.arrived = Some(now);
+    aim.lift
+        .pulse([0., -4.], [0., 0.], Duration::from_millis(115));
+}
+
+fn bezier(a: [f32; 2], c1: [f32; 2], c2: [f32; 2], b: [f32; 2], t: f32) -> [f32; 2] {
+    let u = 1. - t;
+    let (w0, w1, w2, w3) = (u * u * u, 3. * u * u * t, 3. * u * t * t, t * t * t);
+    [
+        w0 * a[0] + w1 * c1[0] + w2 * c2[0] + w3 * b[0],
+        w0 * a[1] + w1 * c1[1] + w2 * c2[1] + w3 * b[1],
+    ]
+}
+
+/// The two bends are measured in screen points. Leave the paper through
+/// its lower crease, stay in the margin past the last line of type (or
+/// the section strip) and enter the node from above.
+fn thread_path(
+    mark: [f32; 4],
+    words: [f32; 4],
+    node: [f32; 4],
+    strip_bottom: f32,
+) -> Vec<[f32; 2]> {
+    let start = crease(mark);
+    let end = [node[0] + node[2] / 2., node[1] + node[3] / 2. - 12.];
+    let span = end[1] - start[1];
+    let mut path = Vec::with_capacity(34);
+    let crosses = end[0] > words[0] - 8.;
+    let floor = (words[1] + words[3] + 7.).max(strip_bottom);
+    // On a manual pan a node can be underneath the note itself.
+    if span < 12. || (crosses && end[1] < floor) {
+        return path;
+    }
+    let shoulder = if crosses {
+        (floor - 22.).max(start[1])
+    } else {
+        start[1]
+    };
+    path.push(start);
+    let a = [start[0], shoulder];
+    if shoulder > start[1] {
+        path.push(a);
+    }
+    let fall = end[1] - shoulder;
+    let (c1, c2) = if !crosses {
+        let bow = -0.12 * span.min(130.);
+        (
+            [a[0] + bow, shoulder + fall * 0.57],
+            [end[0] + bow, end[1] - fall * 0.32],
+        )
+    } else if strip_bottom > 0. {
+        // Thread the gap between the section control and its headings.
+        ([a[0], floor + 6.], [end[0], floor - 12.])
+    } else {
+        // Round the outside of a deep branch instead of running down
+        // through the other tasks immediately above its waiting node.
+        let reach = (fall - 96.).clamp(0., 72.) * 0.7;
+        (
+            [a[0], shoulder + (fall * 0.46).max(34.)],
+            [end[0] + reach, shoulder + (fall * 0.27).max(26.)],
+        )
+    };
+    for i in 1..=32 {
+        path.push(bezier(a, c1, c2, end, i as f32 / 32.));
+    }
+    path
+}
+
+/// Each stroke follows presented rectangles, including on a pan without
+/// a commit. Rune trims along the actual path length, keeping the turn's
+/// speed independent of the distance to a node and the number of samples.
+fn sightline_layers(s: &State, world: [f32; 2], ink: Color) -> Vec<El> {
+    let m = &s.mission;
+    let aim = &m.queue.aim;
+    let strip_bottom = if super::strip_shown(s) {
+        room(s, super::panel_room(s)) + super::STRIP_ROOM
+    } else {
+        0.
+    };
+    let twin = |key: &str, w: [f32; 2]| {
+        m.camera.bind_twin(
+            el().key(key.to_string())
+                .pin(Some(0.), Some(0.), None, None)
+                .size(2. * (HALF + w[0]), 2. * (HALF + w[1]))
+                .origin(0., 0.)
+                .inert()
+                .a11y_hidden(),
+        )
+    };
+    let stroke = |key: &str, target: &str, width: f32, colour: Color| {
+        el().key(key.to_string())
+            .pin(Some(0.), Some(0.), Some(0.), Some(0.))
+            .inert()
+            .a11y_hidden()
+            .transition(Transition::none())
+            .shape_between(
+                ["mc-nova".into(), "mc-deck".into(), target.to_string()],
+                move |frames, shape| {
+                    let Some([mark, words, node]) = frames else {
+                        return shape;
+                    };
+                    shape.stroke_with(
+                        thread_path(mark, words, node, strip_bottom),
+                        false,
+                        width,
+                        LineCap::Round,
+                        colour,
+                    )
+                },
+            )
+    };
+    let line = ink.alpha(if s.palette.light { 0.56 } else { 0.52 });
+    let mut out = vec![
+        twin("mc-anchor", world),
+        stroke("mc-sight", "mc-anchor", 1.15, line).live_trim(&aim.outgoing),
+    ];
+    if let Some(turn) = &aim.run {
+        if let Some(old) = turn.from {
+            out.push(twin("mc-eye-from", old));
+            out.push(stroke("mc-sight-old", "mc-eye-from", 1.15, line).live_trim(&aim.retract));
+        }
+        let tip = ink.mix(s.palette.text, 0.32);
+        out.push(stroke("mc-sight-tip", "mc-anchor", 2.25, tip).live_trim(&aim.tip));
+    }
+    out
+}
+
+/// The send's pulse: three lights that leave the fold.
+fn travel(s: &State) -> Vec<El> {
+    let p = &s.palette;
+    let [x, y] = mouth(s);
+    let ink = optics::ice(p);
+    (0..3)
+        .map(|n| {
+            let d = 7. - 1.5 * n as f32;
+            let dot = el()
+                .key(format!("mc-travel-light-{n}"))
+                .size(d, d)
+                .radius(d / 2.)
+                .fill(Color::WHITE.mix(ink, 0.25 + 0.2 * n as f32))
+                .shadow(0., 12., ink.alpha(0.8))
+                .inert();
+            s.mission
+                .bar
+                .bind_travel(n, dot)
+                .key(format!("mc-travel-{n}"))
+                .pin(Some(x - d / 2.), Some(y - d / 2.), None, None)
+                .size(d, d)
+        })
+        .collect()
+}
+
+/// The mark, the note and the invisible camera anchors are page siblings.
+/// Rune's connector reads their presented positions without a view rebuild.
+pub fn view(s: &State, k: &Kit, right: f32) -> Vec<El> {
+    let m = &s.mission;
+    let f = frame(s, right);
+    let mut out = Vec::new();
+
+    if f.slim {
+        // The folded line and the note have different origins. Only
+        // the paper and question travel between them. Reusing the note’s
+        // key here would slide the counts straight through the sheet.
+        let mut slim = col()
+            .key("mc-nova-compact")
+            .transition_motion(crate::design::motion::slide(), rune::Anim::INSTANT)
+            .enter_delay(if super::lively(s) { 0.08 } else { 0. })
+            .w(f.width)
+            .items_center()
+            .pin(Some(f.left), Some(SLIM_TOP), None, None)
+            .role("group")
+            .label("Nova")
+            .child(readouts(s, k, &f));
+        if f.writing {
+            slim = slim.child(el().h(12.)).child(command(s, f.width));
+        }
+        out.push(slim);
+    } else {
+        let mut note = col()
+            .key("mc-deck")
+            .transition_motion(crate::design::motion::slide(), rune::Anim::INSTANT)
+            .enter_delay(if super::lively(s) { 0.08 } else { 0. })
+            .pin(Some(f.left + f.margin), Some(NOTE_Y), None, None)
+            .w(f.measure())
+            .items_start()
+            .role("group")
+            .label("Nova");
+        if let Some(t) = &m.toast {
+            note = note.child(toast(s, t));
+        }
+        if f.writing {
+            note = note.child(command(s, f.measure()));
+        } else {
+            let signals = queue::signals(s);
+            let at = queue::spot(s, &signals);
+            if let Some(signal) = signals.get(at) {
+                // Up close the node has its own name and amber marker.
+                if m.camera.level < super::camera::Level::L2
+                    && super::in_view(s, signal.profile_id())
+                    && m.focus
+                        .as_deref()
+                        .is_none_or(|id| id == signal.profile_id())
+                    && let Some((world, ink)) = sight(s, signal)
+                {
+                    out.extend(sightline_layers(s, world, ink));
+                }
+                note = note.children(queue::spotlight(s, &signals, at, f.measure()));
+            } else {
+                note = note.child(
+                    text(hearing(s))
+                        .key("mc-deck-hearing")
+                        .transition(Transition::none())
+                        .font(TextStyle::new(13., 400.))
+                        .color(s.palette.text_muted)
+                        .mt(12.)
+                        .truncate(),
+                );
+            }
+        }
+        let [x, y, d, _] = f.mark();
+        out.push(header(s, k, &f));
+        out.push(fold(s, d).pin(Some(x), Some(y), None, None));
+        out.push(note);
+    }
+    out.extend(travel(s));
+    out
+}

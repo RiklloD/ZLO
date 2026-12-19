@@ -1374,6 +1374,17 @@ pub fn embedded_view(
     view::column(s, chat, cx, k, layer)
 }
 
+/// A chat's whole transcript without its composer (mission control's sheet).
+pub(crate) fn transcript_view(s: &State, chat: &ChatState, k: &Kit) -> El {
+    view::transcript_only(s, chat, k)
+}
+
+/// One reply drawn as the transcript draws it (Markdown, visuals), for a
+/// brief of the thread outside its chat (mission control's sheet).
+pub(crate) fn answer_view(s: &State, thread: &str, key: &str, text: &str, k: &Kit) -> El {
+    visual::reply(s, thread, key, text, false, k)
+}
+
 /// The open thread's titlebar actions at the breadcrumb's right end: the
 /// side pane's toggles (and the screen-share toggle).
 pub fn titlebar_actions(s: &State, cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>) -> Option<El> {

@@ -15,6 +15,7 @@ use crate::descriptors::ProductSurfaceCommandDescriptor;
 #[serde(rename_all = "snake_case")]
 pub enum BackgroundTask {
     ThreadTitles,
+    Outcomes,
 }
 
 /// A provider from the LLM catalog and one of its models, or a coding-agent
@@ -36,12 +37,15 @@ pub struct TaskModelChoice {
 pub struct TaskModels {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_titles: Option<TaskModelChoice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcomes: Option<TaskModelChoice>,
 }
 
 impl TaskModels {
     pub fn get(&self, task: BackgroundTask) -> Option<&TaskModelChoice> {
         match task {
             BackgroundTask::ThreadTitles => self.thread_titles.as_ref(),
+            BackgroundTask::Outcomes => self.outcomes.as_ref(),
         }
     }
 }

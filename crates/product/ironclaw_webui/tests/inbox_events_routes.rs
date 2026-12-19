@@ -17,6 +17,9 @@ use ironclaw_product_contracts::environment_access::{DeviceGrant, DeviceId, Devi
 use ironclaw_product_contracts::inbox::{
     INBOX_CHANGED_EVENT_KIND, INBOX_EVENTS_STREAM_ID, INBOX_VIEW, InboxChangedEvent,
 };
+use ironclaw_product_contracts::mission::{
+    MISSION_EVENTS_STREAM_ID, MissionHintEvent, MissionHintKind,
+};
 use ironclaw_product_contracts::surface::{
     ProductSurface, ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceEventSubscription,
     ProductSurfaceInvokeRequest, ProductSurfaceInvokeResponse, ProductSurfaceQueryPage,
@@ -114,7 +117,14 @@ impl ProductSurface for WiredSurface {
         _caller: ProductSurfaceCaller,
         request: ProductSurfaceStreamRequest,
     ) -> Result<ProductSurfaceStreamResponse, ProductSurfaceError> {
-        assert_eq!(request.stream_id.as_deref(), Some(INBOX_EVENTS_STREAM_ID));
+        assert!(
+            matches!(
+                request.stream_id.as_deref(),
+                Some(INBOX_EVENTS_STREAM_ID | MISSION_EVENTS_STREAM_ID)
+            ),
+            "unexpected stream_id: {:?}",
+            request.stream_id
+        );
         let rx = self
             .rx
             .lock()
@@ -328,4 +338,59 @@ async fn inbox_events_stream_is_never_compressed() {
     let response = router.oneshot(request).await.expect("response");
     assert_eq!(response.status(), StatusCode::OK);
     assert!(response.headers().get(header::CONTENT_ENCODING).is_none());
+}
+
+#[tokio::test]
+async fn mission_events_stream_delivers_typed_mission_hint_and_checks_auth() {
+    let (router, _tx) = app_with_stream();
+    let unauth = router
+        .oneshot(req("/api/webchat/v2/mission/events", None))
+        .await
+        .expect("unauth");
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+    let (router, tx) = app_with_stream();
+    let uri = format!("/api/webchat/v2/mission/events?token={OPERATOR_TOKEN}");
+    let response = router.oneshot(req(&uri, None)).await.expect("response");
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let event = MissionHintEvent {
+        revision: 9,
+        kind: MissionHintKind::Attention,
+        thread_ids: vec!["proj-9".into()],
+        live_verb: None,
+        present: None,
+    };
+    tx.send(Ok(ProductSurfaceStreamResponse {
+        events: vec![serde_json::to_value(&event).expect("json")],
+        next_cursor: None,
+        subscription: None,
+    }))
+    .await
+    .expect("send mission hint");
+
+    let mut body = response.into_body();
+    let mut collected = String::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout(Duration::from_millis(500), body.frame()).await {
+            Ok(Some(Ok(frame))) => {
+                if let Some(data) = frame.data_ref() {
+                    collected.push_str(&String::from_utf8_lossy(data));
+                    if collected.contains("mission_hint") {
+                        break;
+                    }
+                }
+            }
+            _ => break,
+        }
+    }
+    assert!(
+        collected.contains("event: mission_hint"),
+        "expected mission_hint SSE event in: {collected}"
+    );
+    assert!(
+        collected.contains("proj-9"),
+        "expected thread_id in: {collected}"
+    );
 }

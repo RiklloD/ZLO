@@ -53,7 +53,7 @@ pub struct PagesState {
 /// `page` became visible: load it on first visit, refresh otherwise.
 pub fn opened(s: &mut State, page: Page) {
     match page {
-        Page::Chat | Page::Draft => {}
+        Page::Chat | Page::Draft | Page::Mission => {}
         Page::Settings | Page::Threads | Page::Appearance | Page::Permissions | Page::Traces => {
             settings::opened(s)
         }
@@ -92,6 +92,7 @@ pub fn view(s: &State, page: Page, cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<
 fn page_view(s: &State, page: Page, cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>) -> El {
     match page {
         Page::Chat | Page::Draft => crate::chat::view(s, cx, k, layer),
+        Page::Mission => crate::mission::view(s, cx, k, layer),
         Page::Settings | Page::Threads | Page::Appearance | Page::Permissions | Page::Traces => {
             settings::view(s, page, cx, k, layer)
         }

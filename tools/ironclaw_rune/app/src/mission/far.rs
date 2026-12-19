@@ -1,0 +1,598 @@
+//! The far tier: a whole profile as one painted shape.
+//!
+//! Used at L0 and L1 and for every profile but the focused one at L2. The
+//! core, its notches, the links and every project and task dot are one
+//! `Shape` on one element, repainted only when that profile's content, the
+//! level or the palette changes (`El::shape_with_live`, bumped from a
+//! signature of what it draws, the dial included). The profile's dial
+//! (`shapes.rs`) is painted here too, round the same core; an invisible
+//! round element under it takes hover and a press. The name is a
+//! screen-sized block so it stays crisp at any zoom; counts live on focus,
+//! in the index and in the accessible tree, not under every dial. Amber "needs you" dots are not painted here:
+//! they are real elements at every level (`mission::attention_dots`).
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::f32::consts::TAU;
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
+
+use rune::{Color, El, LineCap, LiveRev, Path, Shape, TextStyle, col, el, text};
+use zlo_client::mission::{MapProfile, MapProject, MapProjectState, MapTask, MapTaskState};
+
+use super::camera::{HALF, Level};
+use super::layout::{PlacedProfile, RING_R};
+use super::optics;
+use super::shapes::{self, Dial};
+use crate::design::Palette;
+use crate::state::State;
+
+/// Room round the ring inside a profile's canvas: the furthest a dial
+/// reaches past its radius.
+const PAD: f32 = RING_R * (shapes::REACH - 1.) + 4.;
+/// The canvas's side and its middle.
+pub const BOX: f32 = 2. * (RING_R + PAD);
+const MID: f32 = BOX / 2.;
+/// The label block under a ring.
+const LABEL_W: f32 = 280.;
+
+/// How far a stepped-back neighbour fades, and beside an open panel.
+const DIM: f32 = 0.22;
+const DIM_PANEL: f32 = 0.1;
+/// How long it takes to fade: about the camera's journey.
+const DIM_TIME: f32 = 0.36;
+
+/// Screen points between a dial and the name under it, and between a low
+/// amber dot (12 across, glowing) and the name.
+const NAME_GAP: f32 = 4.;
+const DOT_CLEAR: f32 = 12.;
+
+/// World-point radii of what is painted.
+pub const CORE_R: f32 = 4.5;
+/// The profile's shape: the mark at the middle of its graph, which is what
+/// tells one profile from another. Nothing is drawn round the graph.
+pub const CORE_SHAPE_R: f32 = 18.;
+const PROJECT_DOT: f32 = 6.;
+const TASK_DOT: f32 = 4.;
+
+/// Recent settled work: a short ring of notches just outside the shape.
+const NOTCH_AT: f32 = CORE_SHAPE_R * 1.3 + 4.;
+
+/// How a profile is drawn this frame.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Look {
+    pub level: Level,
+    /// Another profile is focused: this one steps back.
+    pub dim: bool,
+    /// A sheet or the ledger is open beside the focused profile: a
+    /// stepped-back neighbour recedes further, so nothing of it reads
+    /// under the focused profile's names.
+    pub panel: bool,
+    /// The camera is still flying between the tiers: a stepped-back
+    /// neighbour keeps its tasks while it fades.
+    pub flying: bool,
+    /// This profile's nodes are real elements (`near`): paint the core only.
+    pub near: bool,
+    /// Its name would be cut by the stage's edge: it is left out.
+    pub unnamed: bool,
+}
+
+/// One thing the shape draws, in the canvas's own points.
+#[derive(Clone, Copy)]
+enum Prim {
+    Segmented([f32; 2], f32, Color),
+    /// A dial at a radius round a point, with its detail or without.
+    Dial(Dial, [f32; 2], f32, Color, bool),
+    Arc([f32; 2], f32, Color),
+    Tick([f32; 2], [f32; 2], Color),
+    Line([f32; 2], [f32; 2], Color),
+    Disc([f32; 2], f32, Color),
+    Ring([f32; 2], f32, f32, Color),
+}
+
+impl Prim {
+    fn mark(&self, h: &mut impl Hasher) {
+        let mut put = |values: &[f32]| values.iter().for_each(|v| v.to_bits().hash(h));
+        match self {
+            Self::Segmented(at, r, c) => put(&[3., at[0], at[1], *r, c.r, c.g, c.b, c.a]),
+            Self::Dial(d, at, r, c, detail) => put(&[
+                4.,
+                d.index() as f32,
+                at[0],
+                at[1],
+                *r,
+                c.r,
+                c.g,
+                c.b,
+                c.a,
+                f32::from(u8::from(*detail)),
+            ]),
+            Self::Arc(at, r, c) => put(&[5., at[0], at[1], *r, c.r, c.g, c.b, c.a]),
+            Self::Tick(a, b, c) => put(&[6., a[0], a[1], b[0], b[1], c.r, c.g, c.b, c.a]),
+            Self::Line(a, b, c) => put(&[0., a[0], a[1], b[0], b[1], c.r, c.g, c.b, c.a]),
+            Self::Disc(at, r, c) => put(&[1., at[0], at[1], *r, c.r, c.g, c.b, c.a]),
+            Self::Ring(at, r, w, c) => put(&[2., at[0], at[1], *r, *w, c.r, c.g, c.b, c.a]),
+        }
+    }
+}
+
+/// Each profile's repaint counter and the signature of what it last drew.
+#[derive(Default)]
+pub struct Paints(RefCell<HashMap<String, (u64, LiveRev)>>);
+
+impl Paints {
+    /// The profile's counter, bumped when `sig` differs from last time.
+    fn rev(&self, profile_id: &str, sig: u64) -> LiveRev {
+        let mut all = self.0.borrow_mut();
+        match all.get_mut(profile_id) {
+            Some((last, rev)) => {
+                if *last != sig {
+                    *last = sig;
+                    rev.bump();
+                }
+                rev.clone()
+            }
+            None => {
+                let rev = LiveRev::new();
+                all.insert(profile_id.to_string(), (sig, rev.clone()));
+                rev
+            }
+        }
+    }
+}
+
+/// Translucent closed paths trigger Rune's expanded stroke tessellator.
+/// Small beads need only twelve chords, the wide project guide up to 64.
+fn track(mut shape: Shape, at: [f32; 2], r: f32, w: f32, c: Color, dashed: bool) -> Shape {
+    let n = if dashed {
+        16
+    } else {
+        ((r * 2.) as usize).clamp(12, 64)
+    };
+    let mut last = [at[0] + r, at[1]];
+    for i in 1..=n {
+        let (sin, cos) = (i as f32 * TAU / n as f32).sin_cos();
+        let next = [at[0] + r * cos, at[1] + r * sin];
+        if !dashed || i % 2 == 1 {
+            shape = shape.segment(last, next, w, LineCap::Butt, c);
+        }
+        last = next;
+    }
+    shape
+}
+
+fn paint(prims: &[Prim], mut shape: Shape) -> Shape {
+    for prim in prims {
+        shape = match *prim {
+            Prim::Tick(a, b, c) => shape.segment(a, b, 1.25, LineCap::Round, c),
+            Prim::Line(a, b, c) => optics::filament(shape, a, b, c),
+            Prim::Arc(at, r, c) => {
+                shape.stroke_path(&Path::arc(at, r, -2.6, -0.45), 1.45, LineCap::Round, c)
+            }
+            Prim::Segmented(at, r, c) => track(shape, at, r, 1., c, true),
+            Prim::Dial(d, at, r, c, detail) => shapes::paint(shape, d, at, r, c, detail),
+            Prim::Disc(at, r, c) => {
+                shape.rounded_rect([at[0] - r, at[1] - r, 2. * r, 2. * r], r, c)
+            }
+            Prim::Ring(at, r, w, c) => track(shape, at, r, w, c, false),
+        };
+    }
+    shape
+}
+
+/// A task's dot. A task that needs the person paints nothing: its amber
+/// element sits there.
+fn task_dot(out: &mut Vec<Prim>, at: [f32; 2], task: &MapTask, p: &Palette, g: f32) {
+    // A computer that cannot be reached: its last-known nodes, dimmed.
+    let g = if super::model::unreachable(&task.runs_on) {
+        g * 0.4
+    } else {
+        g
+    };
+    let ink = |a: f32| optics::line(p).alpha(a * g);
+    match task.state {
+        MapTaskState::NeedsYou => {}
+        MapTaskState::Working => {
+            let ice = optics::ice(p).alpha(g);
+            out.push(Prim::Arc(at, 7., ice));
+            out.push(Prim::Disc(at, TASK_DOT, optics::ground(p)));
+            out.push(Prim::Ring(at, TASK_DOT, 1.25, ice));
+            out.push(Prim::Disc(at, TASK_DOT * 0.55, ink(0.9)));
+        }
+        MapTaskState::NewResult => {
+            let mint = optics::mint(p).alpha(g);
+            out.push(Prim::Disc(at, TASK_DOT, mint));
+            out.push(Prim::Ring(at, TASK_DOT + 3., 1., mint));
+        }
+        MapTaskState::Done => out.push(Prim::Disc(at, TASK_DOT * 0.8, ink(0.36))),
+        MapTaskState::Queued | MapTaskState::Limited | MapTaskState::Broken => {
+            out.push(Prim::Disc(at, TASK_DOT * 0.8, optics::ground(p)));
+            out.push(Prim::Segmented(at, TASK_DOT * 0.8, ink(0.58)));
+        }
+    }
+    if task.heat.is_some() {
+        out.push(Prim::Ring(at, TASK_DOT + 5.5, 1., p.warning.alpha(0.6 * g)));
+    }
+}
+
+fn project_dot(out: &mut Vec<Prim>, at: [f32; 2], project: &MapProject, p: &Palette, g: f32) {
+    let g = if super::model::unreachable(&project.runs_on) {
+        g * 0.4
+    } else {
+        g
+    };
+    let ink = |a: f32| optics::line(p).alpha(a * g);
+    out.push(Prim::Disc(at, PROJECT_DOT, optics::ground(p)));
+    match project.state {
+        MapProjectState::Planning => {
+            out.push(Prim::Ring(at, PROJECT_DOT, 1., ink(0.45)));
+            out.push(Prim::Segmented(
+                at,
+                PROJECT_DOT + 4.,
+                optics::ice(p).alpha(0.75 * g),
+            ));
+        }
+        MapProjectState::Open => {
+            out.push(Prim::Ring(at, PROJECT_DOT, 1.4, optics::ice(p).alpha(g)));
+        }
+        MapProjectState::CompleteUnread => {
+            out.push(Prim::Ring(at, PROJECT_DOT, 1.25, ink(1.)));
+            out.push(Prim::Disc(at, PROJECT_DOT * 0.6, optics::mint(p).alpha(g)));
+            out.push(Prim::Ring(
+                at,
+                PROJECT_DOT + 3.5,
+                1.,
+                optics::mint(p).alpha(g),
+            ));
+        }
+        MapProjectState::CompleteRead | MapProjectState::Parked => {
+            out.push(Prim::Ring(at, PROJECT_DOT, 1., ink(0.3)));
+            out.push(Prim::Disc(at, PROJECT_DOT * 0.45, ink(0.3)));
+        }
+    }
+    if project.heat.is_some() {
+        out.push(Prim::Ring(
+            at,
+            PROJECT_DOT + 6.,
+            1.,
+            p.warning.alpha(0.6 * g),
+        ));
+    }
+}
+
+fn health(pp: &PlacedProfile, p: &Palette) -> Color {
+    if pp.needs > 0 {
+        p.warning
+    } else if pp.working > 0 {
+        optics::ice(p)
+    } else if pp.fresh > 0 {
+        optics::mint(p)
+    } else {
+        optics::line(p).alpha(0.8)
+    }
+}
+
+/// How far below its middle a profile's graph reaches (world points):
+/// its name goes under what is drawn, not under an outline that is not.
+pub fn reach_below(pp: &PlacedProfile) -> f32 {
+    let mut y = CORE_SHAPE_R * 1.25;
+    for pj in &pp.projects {
+        y = y.max(pj.pos[1] - pp.center[1] + PROJECT_DOT);
+        for pt in &pj.tasks {
+            y = y.max(pt.pos[1] - pp.center[1] + TASK_DOT);
+        }
+        if let Some(f) = &pj.folded {
+            y = y.max(f.pos[1] - pp.center[1] + TASK_DOT);
+        }
+    }
+    for group in pp.more.iter().chain(&pp.parked) {
+        y = y.max(group.pos[1] - pp.center[1] + PROJECT_DOT);
+    }
+    y.min(pp.radius)
+}
+
+/// Everything the profile's shape draws.
+fn prims(
+    pp: &PlacedProfile,
+    profile: &MapProfile,
+    p: &Palette,
+    look: Look,
+    lit: bool,
+    landing: &[String],
+) -> Vec<Prim> {
+    // A stepped-back neighbour is painted whole and faded by its element's
+    // opacity, which eases along the camera's journey (`profile`).
+    let g = if pp.dormant { 0.5 } else { 1. };
+    let local = |at: [f32; 2]| [at[0] - pp.center[0] + MID, at[1] - pp.center[1] + MID];
+    let ink = |a: f32| optics::line(p).alpha(a * g);
+    let core = [MID, MID];
+    let mut out = Vec::new();
+    let tint = health(pp, p);
+    let detail = !(look.dim && !look.flying) && look.level != Level::L0;
+    // The graph stands free: no outline round it. Its middle wears the
+    // profile's shape (painted last, over the links' inner ends). Busier
+    // profiles draw it a little firmer; hover and focus firm it up again.
+    let firm: f32 = match pp.size {
+        super::layout::Size::Major => 0.95,
+        super::layout::Size::Standard => 0.85,
+        super::layout::Size::Minor => 0.72,
+    } + if lit { 0.1 } else { 0. };
+    let tree = look.level != Level::L0 && !look.near;
+    // A neighbour that stepped back is a ring, a core and its projects:
+    // its tasks would be faint specks, most of them off the stage, and
+    // they are most of what a profile paints.
+    let tasks = tree && !(look.dim && !look.flying);
+    // A project a sent command just made shows once the light reaches its
+    // slot (`motion::Motion::landing`).
+    let shown = |pj: &&super::layout::PlacedProject| !landing.contains(&pj.project_id);
+    if tree {
+        for pj in pp.projects.iter().filter(shown) {
+            let at = local(pj.pos);
+            if tasks {
+                out.push(Prim::Line(core, at, optics::ice(p).alpha(0.48 * g)));
+            }
+            if !tasks {
+                continue;
+            }
+            for pt in &pj.tasks {
+                if let Some(task) = profile
+                    .projects
+                    .get(pj.index)
+                    .and_then(|pr| pr.tasks.get(pt.index))
+                {
+                    let c = optics::thread(p, task.state);
+                    out.push(Prim::Line(at, local(pt.pos), c.alpha(c.a * g)));
+                }
+            }
+            if let Some(fold) = &pj.folded {
+                out.push(Prim::Line(at, local(fold.pos), ink(0.1)));
+            }
+        }
+        for group in pp.more.iter().chain(&pp.parked) {
+            let at = local(group.pos);
+            out.push(Prim::Line(core, at, ink(0.1)));
+            out.push(Prim::Disc(at, PROJECT_DOT * 0.8, optics::ground(p)));
+            out.push(Prim::Ring(at, PROJECT_DOT * 0.8, 1., ink(0.26)));
+        }
+        for pj in pp.projects.iter().filter(shown) {
+            let Some(project) = profile.projects.get(pj.index) else {
+                continue;
+            };
+            if tasks {
+                for pt in &pj.tasks {
+                    if let Some(task) = project.tasks.get(pt.index) {
+                        task_dot(&mut out, local(pt.pos), task, p, g);
+                    }
+                }
+                if let Some(fold) = &pj.folded {
+                    out.push(Prim::Disc(local(fold.pos), TASK_DOT * 0.7, ink(0.26)));
+                }
+            }
+            if tasks {
+                project_dot(&mut out, local(pj.pos), project, p, g);
+            } else {
+                out.push(Prim::Disc(local(pj.pos), PROJECT_DOT, ink(0.62)));
+            }
+        }
+    }
+    // The core: the profile's shape in the colour of how it stands, with
+    // a point at its heart, and one notch for each project settled lately.
+    let far_away = look.level == Level::L0;
+    let shape_r = if far_away { CORE_SHAPE_R * 1.6 } else { CORE_SHAPE_R };
+    let core_r = if far_away { CORE_R * 1.8 } else { CORE_R };
+    out.push(Prim::Dial(
+        pp.dial,
+        core,
+        shape_r,
+        tint.alpha(firm.min(1.) * g),
+        false,
+    ));
+    if detail {
+        for i in 0..pp.notches {
+            let a = i as f32 / 18. * TAU - TAU / 4.;
+            let at = [MID + a.cos() * NOTCH_AT, MID + a.sin() * NOTCH_AT];
+            out.push(Prim::Tick(
+                at,
+                [at[0] + a.cos() * 3., at[1] + a.sin() * 3.],
+                ink(0.85),
+            ));
+        }
+    }
+    if !look.near {
+        out.push(Prim::Disc(core, core_r, ink(0.92)));
+    }
+    out
+}
+
+/// The status line's parts: what needs the person first, in amber.
+pub fn status(pp: &PlacedProfile, profile: &MapProfile, p: &Palette) -> Vec<(String, Color)> {
+    let mut parts = Vec::new();
+    if pp.needs > 0 {
+        let word = if pp.needs == 1 {
+            "needs you"
+        } else {
+            "need you"
+        };
+        parts.push((format!("{} {word}", pp.needs), p.warning));
+    }
+    if pp.working > 0 {
+        parts.push((format!("{} working", pp.working), p.text_muted));
+    }
+    if pp.fresh > 0 {
+        parts.push((format!("{} new", pp.fresh), optics::mint(p)));
+    }
+    if parts.is_empty() {
+        let line = if !profile.projects.is_empty() {
+            "All read".to_string()
+        } else if !profile.parked_projects.is_empty() {
+            format!("{} parked", profile.parked_projects.len())
+        } else if profile.settled_count == 0 {
+            format!("Give {} a goal", profile.display_name)
+        } else if pp.dormant {
+            "Quiet".to_string()
+        } else {
+            "Nothing open".to_string()
+        };
+        parts.push((line, p.text_faint));
+    }
+    parts
+}
+
+/// A profile's ring, painted content and label, as world-layer children.
+/// `drop`: how far its name steps down under the dial up close, past the
+/// names that hang there (`labels::Labels::name_drop`).
+pub fn profile(
+    s: &State,
+    pp: &PlacedProfile,
+    profile: &MapProfile,
+    look: Look,
+    drop: f32,
+) -> Vec<El> {
+    let p = &s.palette;
+    let id = &pp.profile_id;
+    let focused = s.mission.focus.as_deref() == Some(id.as_str());
+    let hovered = s.mission.hover_profile.as_deref() == Some(id.as_str());
+    let g: f32 = if look.dim {
+        0.3
+    } else if pp.dormant {
+        0.6
+    } else {
+        1.
+    };
+    // How far a stepped-back neighbour fades: further beside a panel.
+    let fade = match (look.dim, look.panel) {
+        (false, _) => 1.,
+        (true, false) => DIM,
+        (true, true) => DIM_PANEL,
+    };
+    let eased = || rune::Curve::tween(DIM_TIME, rune::Easing::EASE_OUT);
+
+    // The ring: the profile's hit target, drawn by the dial in the shape.
+    let (r, to) = (pp.radius, id.clone());
+    let ring = el()
+        .key(format!("mc-ring-{id}"))
+        .pin(
+            Some(HALF + pp.center[0] - r),
+            Some(HALF + pp.center[1] - r),
+            None,
+            None,
+        )
+        .size(2. * r, 2. * r)
+        .radius(r)
+        .role("button")
+        .label(format!("Profile {}", profile.display_name))
+        // A drag that starts on a profile moves the map all the same; a
+        // press flies to it.
+        .on_drag(
+            move |s: &mut State, d: &mut rune::Drag, tx: &mut rune::Tx| {
+                if super::stage::pan(s, d, tx) {
+                    tx.animated();
+                    super::focus_profile(s, &to, tx);
+                }
+            },
+        );
+
+    // The painted content.
+    let landing = s.mission.motion.landing(&pp.profile_id);
+    let drawn = Rc::new(prims(pp, profile, p, look, focused || hovered, &landing));
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    drawn.iter().for_each(|prim| prim.mark(&mut h));
+    let rev = s.mission.paints.rev(id, h.finish());
+    let canvas = el()
+        .key(format!("mc-far-{id}"))
+        .pin(
+            Some(HALF + pp.center[0] - MID),
+            Some(HALF + pp.center[1] - MID),
+            None,
+            None,
+        )
+        .size(BOX, BOX)
+        .inert()
+        .opacity(fade)
+        .opacity_motion(eased())
+        .shape_with_live(&rev, move |_, _, shape| paint(&drawn, shape));
+
+    // The name alone, at screen size under the dial: the counts are on
+    // focus, in the index and in the accessible tree.
+    let name_ink = if look.dim { p.text_muted } else { p.text };
+    let size = if focused { 17. } else { 15. };
+    // Under the dial, and under an amber dot that sits low on it.
+    let base = pp.center[1] + reach_below(pp) + 10.;
+    let dot = (!look.near)
+        .then(|| {
+            s.mission
+                .store
+                .map
+                .attention
+                .iter()
+                .filter(|a| a.profile_id == *id)
+                .filter_map(|a| super::stage::attention_pos(&s.mission.placed, a))
+                .map(|at| at[1])
+                .filter(|y| *y > pp.center[1] + r * 0.4)
+                .fold(f32::MIN, f32::max)
+        })
+        .filter(|y| *y > f32::MIN);
+    let top = dot.map_or(base, |y| y.max(base));
+    let block = col()
+        .key(format!("mc-label-{id}"))
+        .pin(
+            Some(HALF + pp.center[0] - LABEL_W / 2.),
+            Some(HALF + top),
+            None,
+            None,
+        )
+        .w(LABEL_W)
+        .origin(0.5, 0.)
+        // Up close the lowest tasks' names sit under the ring: the
+        // profile's own name steps down past them.
+        .pt(if look.near {
+            drop
+        } else if dot.is_some() {
+            DOT_CLEAR
+        } else {
+            NAME_GAP
+        })
+        .screen_box(true)
+        .inert()
+        .items_center()
+        .opacity(g)
+        .opacity_motion(eased())
+        .child(
+            text(profile.display_name.clone())
+                .font(TextStyle::new(size, 500.).tracking(-0.1))
+                .color(name_ink)
+                .truncate(),
+        );
+    let mut out = vec![ring, canvas];
+    if !look.unnamed {
+        out.push(block);
+    }
+    out
+}
+
+#[test]
+fn profile_paint_signature_tracks_attention_even_with_only_the_core_visible() {
+    let rt = super::runtime_tests::runtime(super::fixtures::focused);
+    let s = &rt.state;
+    let mut pp = s.mission.placed.profiles[0].clone();
+    let profile = &s.mission.store.map.profiles[pp.index];
+    let signature = |pp: &PlacedProfile| {
+        let look = Look {
+            level: Level::L2,
+            dim: false,
+            panel: false,
+            flying: false,
+            near: true,
+            unnamed: false,
+        };
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for prim in prims(pp, profile, &s.palette, look, false, &[]) {
+            prim.mark(&mut h);
+        }
+        h.finish()
+    };
+    pp.needs = 0;
+    let before = signature(&pp);
+    pp.needs = 1;
+    assert_ne!(before, signature(&pp)); // safety: unit test inside #[cfg(test)]
+}

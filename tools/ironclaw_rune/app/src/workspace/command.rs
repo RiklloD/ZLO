@@ -45,6 +45,8 @@ fn scrim_transition() -> Transition {
 #[derive(Clone, PartialEq)]
 enum Cmd {
     Thread(String),
+    /// A Mission Control project, on the map or settled (by its thread).
+    Project(String),
     /// A history-search hit: open the thread at the message.
     Message {
         thread_id: String,
@@ -76,6 +78,7 @@ impl Cmd {
     fn key(&self) -> String {
         match self {
             Cmd::Thread(id) => format!("thread:{id}"),
+            Cmd::Project(id) => format!("project:{id}"),
             Cmd::Message { message_id, .. } => format!("message:{message_id}"),
             Cmd::NewThread(profile) => format!("new:{profile}"),
             Cmd::NewThreadIn => "new-thread-in".into(),
@@ -488,6 +491,17 @@ fn entries(s: &State) -> Vec<Entry> {
             profile: None,
         });
     }
+    // Mission Control's projects, and the settled work its search found.
+    if typed || s.page == Page::Mission {
+        for (thread_id, title, hint) in crate::mission::command_entries(s) {
+            out.push(Entry::new(
+                Cmd::Project(thread_id),
+                &icons::TARGET,
+                title,
+                hint,
+            ));
+        }
+    }
     for (page, icon, label) in super::settings_pages(s) {
         out.push(Entry {
             cmd: Cmd::Page(page),
@@ -708,6 +722,7 @@ fn run(s: &mut State, cmd: Cmd, tx: &mut Tx) {
         Cmd::AddProfile => picker::add_profile(s, section, tx),
         Cmd::PickForSection | Cmd::AddToSection(_) => {}
         Cmd::Thread(id) => super::open_thread(s, id),
+        Cmd::Project(id) => crate::mission::open_from_command(s, &id, tx),
         Cmd::Message {
             thread_id,
             message_id,
@@ -772,6 +787,8 @@ fn input_changed(s: &mut State) {
     }
     let query = menu.input.text.clone();
     message_search::search(s, &query);
+    // Settled work is looked up in the ledgers, as messages are in history.
+    crate::mission::command_search(s, &query);
 }
 
 /// The open menu, pushed into `layer`.

@@ -26,6 +26,7 @@ mod admission;
 #[cfg(test)]
 mod admission_tests;
 pub mod agent_requests;
+pub mod attention_marks;
 mod child_settle;
 pub mod cli_approvals;
 mod console;
@@ -40,8 +41,10 @@ pub mod history_sources;
 pub mod inbox;
 mod linked_machines;
 mod migrate;
+pub mod mission_reads;
 pub mod model;
 pub mod operator_vault;
+pub mod outcomes;
 pub mod peer;
 mod peer_arrive;
 mod peer_files;

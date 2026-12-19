@@ -11,6 +11,7 @@
 //! | `snapshot` | `snapshot` | SnapShots |
 //! | `design` | `design::look` | wallpaper, battery saver, motion prefs |
 //! | `plugins` | `plugins` | plugin UI slots and trees |
+//! | `mission` | `mission` | mission control's map, camera and motion |
 //!
 //! Handlers reach their slot from the root (`s.chat.as_mut()`, `&mut s.pages`)
 //! — Rune has no state lenses, every handler closure is `Fn(&mut State)`.
@@ -50,6 +51,8 @@ pub enum Page {
     Hooks,
     /// Settings → Computers (`pages::computers`).
     Computers,
+    /// Mission control: the map of profiles, projects and tasks (`mission`).
+    Mission,
 }
 
 /// Gateway connection state.
@@ -117,6 +120,8 @@ pub struct State {
     pub agy_login: crate::agy_login::AgyLogin,
     /// One live-stream slot per chat pane (`chat::StreamLanes`).
     pub stream_lanes: crate::chat::StreamLanes,
+    /// Mission control's map (`mission`).
+    pub mission: crate::mission::MissionState,
 }
 
 impl State {
@@ -163,6 +168,7 @@ impl State {
             cli_installs: Default::default(),
             agy_login: Default::default(),
             stream_lanes: Default::default(),
+            mission: Default::default(),
         }
     }
 

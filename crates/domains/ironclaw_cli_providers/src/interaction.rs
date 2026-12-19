@@ -125,6 +125,7 @@ fn options(raw: Option<&Value>, label_key: &str) -> Vec<QuestionOption> {
                 label: text(o, label_key)?,
                 description: text(o, "description"),
                 value: None,
+                recommended: o.get("recommended").and_then(Value::as_bool) == Some(true),
             })
         })
         .collect()
@@ -297,6 +298,7 @@ fn enum_options(prop: &Value) -> Option<Vec<QuestionOption>> {
                         label,
                         description: None,
                         value: Some(value),
+                        recommended: false,
                     })
                 })
                 .collect(),
@@ -314,6 +316,7 @@ fn enum_options(prop: &Value) -> Option<Vec<QuestionOption>> {
                     label: text(o, "title").unwrap_or_else(|| value.clone()),
                     description: None,
                     value: Some(value),
+                    recommended: false,
                 })
             })
             .collect(),
@@ -476,6 +479,7 @@ pub fn acp_interaction_form(params: &Value) -> Option<QuestionForm> {
                             label: text(o, "name")?,
                             description: None,
                             value: text(o, "optionId"),
+                            recommended: false,
                         })
                     })
                     .collect(),

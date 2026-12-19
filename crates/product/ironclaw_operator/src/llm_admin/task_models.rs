@@ -43,7 +43,10 @@ pub(crate) async fn load(path: &Path) -> Result<TaskModels, LlmConfigServiceErro
 
 /// Write through a temp file and rename, so a crash never leaves half a file.
 pub(crate) async fn save(path: &Path, models: &TaskModels) -> Result<(), LlmConfigServiceError> {
-    for choice in [&models.thread_titles].into_iter().flatten() {
+    for choice in [&models.thread_titles, &models.outcomes]
+        .into_iter()
+        .flatten()
+    {
         if choice.provider_id.trim().is_empty() || choice.model.trim().is_empty() {
             return Err(LlmConfigServiceError::InvalidRequest {
                 field: Some("model".into()),
@@ -186,6 +189,11 @@ mod tests {
                 model: "glm-4.6".into(),
                 effort: None,
             }),
+            outcomes: Some(TaskModelChoice {
+                provider_id: "glm".into(),
+                model: "glm-4.6-flash".into(),
+                effort: None,
+            }),
         };
         save(&path, &models).await.expect("save");
         assert_eq!(load(&path).await.expect("load"), models);
@@ -195,6 +203,7 @@ mod tests {
                 model: " ".into(),
                 effort: None,
             }),
+            outcomes: None,
         };
         assert!(save(&path, &blank).await.is_err());
         assert_eq!(load(&path).await.expect("unchanged"), models);
@@ -208,6 +217,7 @@ mod tests {
                     model: format!("glm-{i}"),
                     effort: None,
                 }),
+                outcomes: None,
             })
             .collect();
         let mut saves = tokio::task::JoinSet::new();

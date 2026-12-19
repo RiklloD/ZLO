@@ -364,6 +364,26 @@ pub const WEBUI_V2_PATTERN_COMPUTER_USE_PLUGIN: &str = "/api/webchat/v2/computer
 pub const WEBUI_V2_ROUTE_INBOX_LIST: &str = "webui.v2.inbox.list";
 pub const WEBUI_V2_ROUTE_INBOX_EVENTS: &str = "webui.v2.inbox.events";
 pub const WEBUI_V2_ROUTE_INBOX_MUTATE: &str = "webui.v2.inbox.mutate";
+pub const WEBUI_V2_ROUTE_MISSION_MAP: &str = "webui.v2.mission.map";
+pub const WEBUI_V2_ROUTE_MISSION_ATTENTION: &str = "webui.v2.mission.attention";
+pub const WEBUI_V2_ROUTE_MISSION_LEDGER: &str = "webui.v2.mission.ledger";
+pub const WEBUI_V2_ROUTE_MISSION_EVENTS: &str = "webui.v2.mission.events";
+pub const WEBUI_V2_ROUTE_MISSION_ATTENTION_MARK: &str = "webui.v2.mission.attention_mark";
+pub const WEBUI_V2_ROUTE_MISSION_PROJECT_READ: &str = "webui.v2.mission.project_read";
+pub const WEBUI_V2_ROUTE_MISSION_PROJECT_SETTLE: &str = "webui.v2.mission.project_settle";
+pub const WEBUI_V2_ROUTE_MISSION_START: &str = "webui.v2.mission.start";
+pub const WEBUI_V2_ROUTE_MISSION_NOVA_THREAD: &str = "webui.v2.mission.nova_thread";
+pub const WEBUI_V2_ROUTE_MISSION_PRESENT: &str = "webui.v2.mission.present";
+pub const WEBUI_V2_PATTERN_MISSION_MAP: &str = "/api/webchat/v2/mission/map";
+pub const WEBUI_V2_PATTERN_MISSION_ATTENTION: &str = "/api/webchat/v2/mission/attention";
+pub const WEBUI_V2_PATTERN_MISSION_LEDGER: &str = "/api/webchat/v2/mission/ledger";
+pub const WEBUI_V2_PATTERN_MISSION_EVENTS: &str = "/api/webchat/v2/mission/events";
+pub const WEBUI_V2_PATTERN_MISSION_ATTENTION_MARK: &str = "/api/webchat/v2/mission/attention/mark";
+pub const WEBUI_V2_PATTERN_MISSION_PROJECT_READ: &str = "/api/webchat/v2/mission/projects/read";
+pub const WEBUI_V2_PATTERN_MISSION_PROJECT_SETTLE: &str = "/api/webchat/v2/mission/projects/settle";
+pub const WEBUI_V2_PATTERN_MISSION_START: &str = "/api/webchat/v2/mission/start";
+pub const WEBUI_V2_PATTERN_MISSION_NOVA_THREAD: &str = "/api/webchat/v2/mission/nova/thread";
+pub const WEBUI_V2_PATTERN_MISSION_PRESENT: &str = "/api/webchat/v2/mission/present";
 pub const WEBUI_V2_ROUTE_THREAD_GOAL_GET: &str = "webui.v2.goals.get";
 pub const WEBUI_V2_ROUTE_THREAD_GOAL_SET: &str = "webui.v2.goals.set";
 pub const WEBUI_V2_ROUTE_TASK_MODELS_GET: &str = "webui.v2.task_models.get";
@@ -838,6 +858,52 @@ pub fn webui_v2_routes_with_artifact_flags(
             WEBUI_V2_ROUTE_INBOX_MUTATE,
             NetworkMethod::Post,
             WEBUI_V2_PATTERN_INBOX_THREAD,
+        ),
+        profile_route_descriptor(
+            WEBUI_V2_ROUTE_MISSION_MAP,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_MISSION_MAP,
+        ),
+        profile_route_descriptor(
+            WEBUI_V2_ROUTE_MISSION_ATTENTION,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_MISSION_ATTENTION,
+        ),
+        profile_route_descriptor(
+            WEBUI_V2_ROUTE_MISSION_LEDGER,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_MISSION_LEDGER,
+        ),
+        mission_events_descriptor(),
+        profile_route_descriptor(
+            WEBUI_V2_ROUTE_MISSION_ATTENTION_MARK,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_MISSION_ATTENTION_MARK,
+        ),
+        profile_route_descriptor(
+            WEBUI_V2_ROUTE_MISSION_PROJECT_READ,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_MISSION_PROJECT_READ,
+        ),
+        profile_route_descriptor(
+            WEBUI_V2_ROUTE_MISSION_PROJECT_SETTLE,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_MISSION_PROJECT_SETTLE,
+        ),
+        profile_route_descriptor(
+            WEBUI_V2_ROUTE_MISSION_START,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_MISSION_START,
+        ),
+        profile_route_descriptor(
+            WEBUI_V2_ROUTE_MISSION_NOVA_THREAD,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_MISSION_NOVA_THREAD,
+        ),
+        profile_route_descriptor(
+            WEBUI_V2_ROUTE_MISSION_PRESENT,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_MISSION_PRESENT,
         ),
         profile_route_descriptor(
             WEBUI_V2_ROUTE_SESSION_IMPORT_STATUS,
@@ -1435,6 +1501,20 @@ fn inbox_events_descriptor() -> IngressRouteDescriptor {
         WEBUI_V2_ROUTE_INBOX_EVENTS,
         NetworkMethod::Get,
         WEBUI_V2_PATTERN_INBOX_EVENTS,
+        read_policy(
+            stream_rate_limit(),
+            AuditTraceClass::StreamingSubscription,
+            AllowedEffectPath::ProjectionOnly,
+            StreamingMode::Sse,
+        ),
+    )
+}
+
+fn mission_events_descriptor() -> IngressRouteDescriptor {
+    descriptor(
+        WEBUI_V2_ROUTE_MISSION_EVENTS,
+        NetworkMethod::Get,
+        WEBUI_V2_PATTERN_MISSION_EVENTS,
         read_policy(
             stream_rate_limit(),
             AuditTraceClass::StreamingSubscription,

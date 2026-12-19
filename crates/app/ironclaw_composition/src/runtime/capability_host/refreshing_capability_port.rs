@@ -66,6 +66,8 @@ pub(crate) struct RefreshingCapabilityPortConfig {
     pub(super) outbound_preferences_service: Option<Arc<dyn OutboundPreferencesProductService>>,
     /// The `t3_*` orchestrator tools are offered when the deployment has an engine.
     pub(super) orchestrator: Option<Arc<ironclaw_orchestrator::engine::Engine>>,
+    /// Late-bound surface handle for Nova's `mission_*` capabilities.
+    pub(super) nova_surface: Option<Arc<ironclaw_assistant::orchestration::NovaSurfaceHandle>>,
     /// Installed plugins' descriptors, for the on-demand plugin filter and
     /// the `plugins` tool (used only with an `orchestrator`).
     pub(super) extension_registry: Arc<SharedExtensionRegistry>,
@@ -135,6 +137,7 @@ pub(crate) async fn create_refreshing_capability_port(
         trajectory_observer: config.trajectory_observer,
         outbound_preferences_service: config.outbound_preferences_service,
         orchestrator: config.orchestrator,
+        nova_surface: config.nova_surface,
         extension_registry: config.extension_registry,
         supermemory: config.supermemory,
         computer_use: config.computer_use,
@@ -181,6 +184,7 @@ struct RefreshingCapabilityPort {
     trajectory_observer: Option<Arc<dyn crate::RebornTrajectoryObserver>>,
     outbound_preferences_service: Option<Arc<dyn OutboundPreferencesProductService>>,
     orchestrator: Option<Arc<ironclaw_orchestrator::engine::Engine>>,
+    nova_surface: Option<Arc<ironclaw_assistant::orchestration::NovaSurfaceHandle>>,
     extension_registry: Arc<SharedExtensionRegistry>,
     supermemory: Option<Arc<ironclaw_supermemory::Supermemory>>,
     computer_use: Option<Arc<ironclaw_computer_use::ComputerUse>>,
@@ -463,13 +467,14 @@ impl RefreshingCapabilityPort {
         }
         if let Some(engine) = &self.orchestrator {
             synthetic_capabilities.extend(
-                ironclaw_assistant::orchestration::orchestrator_capabilities(
+                ironclaw_assistant::orchestration::orchestrator_or_nova_capabilities(
                     Arc::clone(engine),
+                    self.nova_surface.as_ref(),
+                    &self.run_context.thread_id,
                     self.fallback_user_id.clone(),
-                    // What this run delegates, sends or queues is as
-                    // unattended as the run itself.
                     admission_policy.is_unattended(),
-                )?,
+                )
+                .await?,
             );
         }
         if let (Some(engine), Some(plugins)) = (&self.orchestrator, on_demand_plugins) {
@@ -780,6 +785,7 @@ pub(crate) async fn create_refreshing_capability_port_for_test(
         trajectory_observer,
         outbound_preferences_service,
         orchestrator: None,
+        nova_surface: None,
         extension_registry: Arc::new(SharedExtensionRegistry::new(
             ironclaw_extension_registry::ExtensionRegistry::new(),
         )),

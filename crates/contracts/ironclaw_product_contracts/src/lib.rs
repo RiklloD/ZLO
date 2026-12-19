@@ -61,6 +61,7 @@ pub mod ironhub;
 pub mod lifecycle_service;
 pub mod memory_page;
 pub mod mention;
+pub mod mission;
 pub mod notification_inbox;
 pub mod notification_setup;
 pub mod operator_llm;
