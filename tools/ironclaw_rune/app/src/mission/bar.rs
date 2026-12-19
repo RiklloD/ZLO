@@ -53,6 +53,8 @@ pub struct BarState {
     pub input: TextEdit,
     /// A profile picked with `@` or a number key; `None` follows the camera.
     pub picked: Option<String>,
+    /// Escape tucks away a non-empty draft until the next explicit edit.
+    dismissed: bool,
     /// The travelling pulse's offset from the deck, sideways and downwards
     /// apart, and its opacity.
     travel_x: Live<[f32; 2]>,
@@ -65,6 +67,7 @@ impl Default for BarState {
         Self {
             input: TextEdit::new(""),
             picked: None,
+            dismissed: false,
             travel_x: Live::new([0., 0.]),
             travel_y: Live::new([0., 0.]),
             travel_alpha: Live::new(0.),
@@ -73,9 +76,9 @@ impl Default for BarState {
 }
 
 impl BarState {
-    /// The deck shows its command line: the field has the keys, or words.
+    /// The field keeps a draft visible after blur until explicitly dismissed.
     pub fn commanding(&self) -> bool {
-        self.input.focused || !self.input.text.is_empty()
+        self.input.focused || (!self.input.text.is_empty() && !self.dismissed)
     }
 
     /// The three lights of the send's pulse, head first: `dot` is drawn
@@ -192,22 +195,42 @@ pub(super) fn input_changed(s: &mut State) {
 
 /// Put the keys in the bar, with `typed` as its first characters.
 pub fn focus(s: &mut State, typed: &str) {
+    let opening = !s.mission.bar.commanding();
+    s.mission.bar.dismissed = false;
     let input = &mut s.mission.bar.input;
     input.focused = true;
     if !typed.is_empty() {
         input.insert(typed);
     }
+    if opening {
+        reframe_editor(s);
+    }
+}
+
+/// Only a quiet or folded Nova needs extra space to write.
+fn reframe_editor(s: &mut State) {
+    if super::queue::folded(s)
+        || (s.mission.store.map.attention.is_empty() && s.mission.queue.confirm.is_none())
+    {
+        super::reframe(s);
+    }
+}
+
+pub(super) fn dismiss(s: &mut State) {
+    let bar = &mut s.mission.bar;
+    bar.input.focused = false;
+    bar.dismissed = true;
+    if bar.input.text.is_empty() {
+        bar.picked = None;
+    }
+    reframe_editor(s);
 }
 
 /// Keys while the bar has them: `Esc` hands them back to the map.
 pub(super) fn on_input_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
     match ev.key {
         Key::Escape => {
-            let bar = &mut s.mission.bar;
-            bar.input.focused = false;
-            if bar.input.text.is_empty() {
-                bar.picked = None;
-            }
+            dismiss(s);
             true
         }
         _ => false,
@@ -314,7 +337,7 @@ fn travel(s: &mut State, profile_id: Option<&str>) {
     m.bar.travel_alpha.pulse(1., 0., TRAVEL_HOLD);
 }
 
-/// How Nova stands: what its optic burns with.
+/// Activity reflected in the fold’s edge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mood {
     Idle,
@@ -324,7 +347,7 @@ pub enum Mood {
 }
 
 impl Mood {
-    /// How hard the optic burns, 0 to 1.
+    /// Prominence of the coloured edge, 0 to 1.
     pub fn energy(self) -> f32 {
         match self {
             Self::Idle => 0.,

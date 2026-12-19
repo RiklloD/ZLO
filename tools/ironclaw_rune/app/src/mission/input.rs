@@ -175,11 +175,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         tx.animated();
         if bar_has {
-            let bar = &mut s.mission.bar;
-            bar.input.focused = false;
-            if bar.input.text.is_empty() {
-                bar.picked = None;
-            }
+            bar::dismiss(s);
             return true;
         }
         return back(s);
@@ -252,18 +248,22 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 
-/// Keys taken before the focused field sees them. A text field swallows
+/// Capture Escape before Rune blurs the field, so even a non-empty draft
+/// returns to the map. A text field also swallows
 /// Backspace even when it is empty, so the field's own key handler never
 /// hears it: this is where Backspace in the bar's empty field lets a picked
 /// `@profile` go, back to the open sheet's task or the camera's profile.
 pub fn on_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.page != Page::Mission || !s.mission.bar.input.focused {
+        return false;
+    }
+    if ev.key == Key::Escape {
+        tx.animated();
+        bar::dismiss(s);
+        return true;
+    }
     let bar = &mut s.mission.bar;
-    if s.page != Page::Mission
-        || ev.key != Key::Backspace
-        || !bar.input.focused
-        || !bar.input.text.is_empty()
-        || bar.picked.is_none()
-    {
+    if ev.key != Key::Backspace || !bar.input.text.is_empty() || bar.picked.is_none() {
         return false;
     }
     tx.animated();

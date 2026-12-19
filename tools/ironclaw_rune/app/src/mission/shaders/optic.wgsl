@@ -1,80 +1,57 @@
-// Nova: a soft round body with a small companion moon. Nothing in it
-// looks or opens; it is not an eye. The moon sits on the side of what
-// Nova is holding up, and for the moment Nova switches from one thing to
-// the next the moon slips in close to the body and swings round, then
-// settles. The body breathes in light only through its colours: calm and
-// pale when all is quiet, cool while agents work, warm when something
-// needs the person.
-//
-// Nothing here moves by itself: the look is a `Live` vec4 that `nova.rs`
-// steps for one ~380 ms switch and then leaves.
-//
-// params: 0 main light (linear RGBA), 1 second light, 2 ground,
-//         3 (clock seconds, energy 0..1, light theme, unused),
-//         4 look (dir x, dir y, lean 0..1, gathered 0..1).
-
-fn disc(p: vec2<f32>, c: vec2<f32>, r: f32, px: f32) -> f32 {
-    return 1.0 - smoothstep(r - px, r + px, length(p - c));
+// A continuous strip folded twice. Read horizontally through the three
+// plies, with the diagonal face in front. No texture, clock or backdrop.
+// 0 paper, 1 cut edge, 2 ground (linear RGBA), 3 (turn, energy, small, day).
+fn coverage(distance: f32) -> f32 {
+    let aa = max(0.0001, fwidth(distance) * 0.54);
+    return 1.0 - smoothstep(-aa, aa, distance);
 }
 
 @fragment
 fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
-    let p = (in.uv - vec2<f32>(0.5)) * 2.0;
-    let main = rune_linear_to_srgb(u_rune.params[0].rgb);
-    let second = rune_linear_to_srgb(u_rune.params[1].rgb);
-    let energy = clamp(u_rune.params[3].y, 0.0, 1.0);
-    let pale = u_rune.params[3].z;
-    let look = u_rune.params[4];
-    let dir_raw = look.xy;
-    let has_dir = step(0.0001, length(dir_raw));
-    let dir = mix(vec2<f32>(0.0, 1.0), dir_raw / max(length(dir_raw), 0.0001), has_dir);
-    let gathered = clamp(look.w, 0.0, 1.0);
-    let white = vec3<f32>(1.0);
-    let px = 1.5 * 2.0 / max(u_rune.pixel_size.x, 1.0);
+    let paper = rune_linear_to_srgb(u_rune.params[0].rgb);
+    let edge = rune_linear_to_srgb(u_rune.params[1].rgb);
+    let ground = rune_linear_to_srgb(u_rune.params[2].rgb);
+    let state = u_rune.params[3];
+    let turn = state.x;
+    let small = state.z;
+    let day = state.w;
+    let p = in.uv;
+    let x = p.x;
+    // A bias cut across both free ends. The upper crease lifts on a page
+    // turn. Pin the lower crease so the thread never leaves the paper.
+    let bias = 0.13 * (x - 0.5) + 0.022 * sin(6.28318 * x);
+    let rise = 0.09 * turn;
+    let y = (p.y + bias - 0.205 + rise) / (0.59 + rise);
+    let t = clamp(y, 0.0, 1.0);
+    let bow = t * (1.0 - t);
+    let curl = bow * (0.12 + turn * 0.20);
+    let left = mix(0.318, 0.163, t) - curl;
+    let middle = mix(0.318, 0.682, t) + bow * ((t - 0.5) * 0.78 + turn * 0.42);
+    let right = mix(0.837, 0.682, t) + curl;
+    let radius = 0.108 + 0.012 * small;
+    // On the free ends round the corners ever so slightly. Tighten
+    // both bends as they wrap round the top and bottom creases.
+    let cap = max(-y, y - 1.0);
+    let back_x = select(x - left, x - right, x > 0.5);
+    let q = vec2<f32>(abs(back_x) - radius, cap * 0.59) + vec2<f32>(0.028);
+    let back = coverage(length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - 0.028);
+    let u = (x - middle) / radius;
+    let front_q = vec2<f32>(abs(u) - 1.0, cap * 5.4) + vec2<f32>(0.26);
+    let face = coverage(length(max(front_q, vec2<f32>(0.0))) + min(max(front_q.x, front_q.y), 0.0) - 0.26);
 
-    // The body: round, softly lit from the top left.
-    let body_r = 0.54;
-    let bc = -dir * 0.04;
-    let body = disc(p, bc, body_r, px);
-    let q = (p - bc) / body_r;
-    // A gentle two-tone wash across the body, top left to bottom right.
-    let wash = clamp(0.5 + 0.5 * dot(q, vec2<f32>(0.62, 0.78)), 0.0, 1.0);
-    var col = mix(mix(main, white, 0.38), mix(main, second, 0.42), wash);
-    // Rounded: lighter toward the top left, a soft shade under the rim.
-    let lift = exp(-dot(q - vec2<f32>(-0.38, -0.46), q - vec2<f32>(-0.38, -0.46)) * 2.2);
-    col = mix(col, white, lift * 0.32);
-    let rim = smoothstep(0.72, 1.0, length(q));
-    col = mix(col, col * 0.82, rim * 0.5);
-
-    // The moon: on the side of what Nova holds up; in close while it
-    // switches.
-    let moon_at = bc + dir * mix(0.78, 0.62, gathered);
-    let moon_r = mix(0.13, 0.11, gathered);
-    let moon = disc(p, moon_at, moon_r, px);
-    let mq = (p - moon_at) / moon_r;
-    var moon_col = mix(main, white, 0.55);
-    moon_col = mix(moon_col, white, exp(-dot(mq + vec2<f32>(0.4, 0.45), mq + vec2<f32>(0.4, 0.45)) * 2.0) * 0.4);
-
-    // A faint halo of the body's light round both.
-    let d = max(length(p - bc) - body_r, 0.0);
-    let halo = exp(-d * d * 60.0) * (1.0 - body) * (1.0 - moon);
-    let alive = 0.55 + 0.45 * energy;
-
-    var out_col = col;
-    var alpha = body;
-    out_col = mix(out_col, moon_col, moon);
-    alpha = max(alpha, moon);
-    if (pale > 0.5) {
-        out_col = mix(out_col, out_col * 0.9, 0.2);
-        let glow = halo * 0.16 * alive;
-        out_col = mix(main, out_col, clamp(alpha / max(alpha + glow, 0.0001), 0.0, 1.0));
-        alpha = alpha + glow;
-    } else {
-        out_col = out_col * (0.82 + 0.18 * alive);
-        let glow = halo * 0.28 * alive;
-        out_col = mix(main, out_col, clamp(alpha / max(alpha + glow, 0.0001), 0.0, 1.0));
-        alpha = alpha + glow;
-    }
-
-    return rune_from_srgb(vec4<f32>(clamp(out_col, vec3<f32>(0.0), vec3<f32>(1.0)), clamp(alpha, 0.0, 1.0)));
+    // The inside of each fold is shaded by the face above it. Fine
+    // parallel cuts on the reverse merge to a solid at printer's size.
+    let free = select(t, 1.0 - t, x > 0.5);
+    let light = 0.28 + 0.67 * smoothstep(0.10, 1.18, free) + 0.07 * back_x / radius;
+    let pleat = 0.5 + 0.5 * cos(6.28318 * (back_x / radius * 3.5 + 0.5));
+    let ribs = mix(0.78 + 0.22 * pleat, 1.0, small);
+    let underside = mix(ground, paper, (light + 0.08 * small) * ribs);
+    let roll = 0.99 - 0.20 * smoothstep(0.22, 1.0, t) + 0.045 * u;
+    let front = mix(ground, paper, clamp(roll + day * 0.015, 0.0, 1.0));
+    // A single stripe folds over the bottom and becomes the connector.
+    let selvedge = 0.76 - 0.20 * small - 0.08 * state.y;
+    let stripe = coverage(selvedge - u);
+    let tip = coverage(0.96 - t - small * 0.04);
+    let colour = mix(underside, mix(front, edge, max(stripe, tip)), face);
+    return rune_from_srgb(vec4<f32>(colour, max(face, back)));
 }

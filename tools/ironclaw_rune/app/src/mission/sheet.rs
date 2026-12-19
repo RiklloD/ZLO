@@ -587,7 +587,7 @@ fn header(s: &State, sheet: &Sheet, f: &Facts, deciding: bool) -> El {
     let (mark, place) = if sheet.nova {
         (
             Some(super::nova::optic_mark(s, MARK_D + 4.)),
-            "Watching every profile".to_string(),
+            "Across all profiles".to_string(),
         )
     } else {
         (
@@ -938,8 +938,8 @@ pub fn panel(s: &State, key: &str, content: El) -> El {
         .role("group")
         .child(content);
     if cover {
-        // Nova's slim deck stays above it.
-        frame.pin(Some(0.), Some(super::nova::slim_room()), Some(0.), Some(0.))
+        // Keep the folded mark and any open command above a full-width sheet.
+        frame.pin(Some(0.), Some(super::nova::room(s, 0.)), Some(0.), Some(0.))
     } else {
         frame
             .pin(None, Some(10.), Some(10.), Some(10.))

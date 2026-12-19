@@ -64,7 +64,25 @@ fn stepping_decisions_retargets_the_sightline_and_settles() {
 
 #[test]
 fn the_command_line_opens_on_slash_on_typing_and_on_the_optic() {
-    let mut rt = runtime(fixtures::overview_plain);
+    // Bind the real capture hook. A naked Runtime blurs the field on
+    // Escape before a non-empty draft can return to the decision.
+    let size = (1280., 820.);
+    let app = rune::App::new(rune::AppSpec::new(
+        "Nova",
+        size,
+        || unreachable!(),
+        crate::view,
+    ))
+    .on_key_capture(super::on_key_capture);
+    let mut state = State::new(crate::jobs::Rt::new(app.handle()));
+    fixtures::overview_plain(&mut state);
+    let mut rt = app
+        .init(move || state)
+        .headless_runtime(size, rune::Env::new(true, 1.));
+    rt.on_key = Some(crate::on_key);
+    rt.poll = Some(crate::poll);
+    rt.frame(0.);
+    settle(&mut rt);
     assert!(!shown(&rt, "mc-deck-command"), "not there until wanted");
 
     typed(&mut rt, "/");
@@ -78,7 +96,18 @@ fn the_command_line_opens_on_slash_on_typing_and_on_the_optic() {
     assert_eq!(rt.state.mission.bar.input.text, "S");
     assert!(shown(&rt, "mc-deck-command"));
     key(&mut rt, Key::Escape);
-    rt.update(|s, _| s.mission.bar.input.replace_text(""));
+    settle(&mut rt);
+    assert!(
+        shown(&rt, "mc-deck-next"),
+        "Escape returns to the question even with a draft"
+    );
+    rt.click("mc-nova");
+    settle(&mut rt);
+    assert_eq!(rt.state.mission.bar.input.text, "S");
+    rt.click("mc-bar-submit");
+    assert!(
+        matches!(super::runtime_tests::sent(&rt).last(), Some(Request::NovaMessage(words)) if words=="S")
+    );
     rt.frame(1. / 60.);
     assert!(!shown(&rt, "mc-deck-command"));
 
@@ -155,19 +184,49 @@ fn enter_never_answers_an_approval_in_novas_spotlight() {
         settle(&mut rt);
     }
     assert_eq!(rt.state.mission.walked.as_deref(), Some("gate-push"));
-    // Nothing is preselected: no button carries the Enter mark.
-    let marked = rt
-        .elements()
-        .iter()
-        .filter(|e| {
-            e.key
-                .as_deref()
-                .is_some_and(|k| k.starts_with("mc-q-gate-push-"))
-        })
-        .any(|e| e.label.as_deref().is_some_and(|l| l.contains('↵')));
-    assert!(!marked, "no default on an approval");
-    for _ in 0..3 {
-        key(&mut rt, Key::Enter);
+    // None of the protected prompts can promote a poisoned recommendation,
+    // including while walking the queue with the editor closed.
+    for kind in [
+        AttentionKind::Approval,
+        AttentionKind::CliApproval,
+        AttentionKind::SignIn,
+        AttentionKind::Secret,
+        AttentionKind::LinkComputer,
+    ] {
+        rt.update(|s, _| {
+            let item = s
+                .mission
+                .store
+                .map
+                .attention
+                .iter_mut()
+                .find(|a| a.source_ref == "gate-push")
+                .expect("the walked item");
+            item.kind = kind;
+            item.nova_suggestion = Some("approve_once".into());
+        });
+        settle(&mut rt);
+        assert!(!shown(&rt, "mc-q-gate-push-nova"));
+        let sent_before = super::runtime_tests::sent(&rt).len();
+        // Nothing is preselected: no button carries the Enter mark.
+        let marked = rt
+            .elements()
+            .iter()
+            .filter(|e| {
+                e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("mc-q-gate-push-"))
+            })
+            .any(|e| e.label.as_deref().is_some_and(|l| l.contains('↵')));
+        assert!(!marked, "no default on an approval");
+        for _ in 0..3 {
+            key(&mut rt, Key::Enter);
+        }
+        assert_eq!(
+            super::runtime_tests::sent(&rt).len(),
+            sent_before,
+            "Enter answered {kind:?}"
+        );
     }
     assert!(
         !rt.state
@@ -198,4 +257,106 @@ fn idle_nova_schedules_no_frames() {
         rt.update(|s, tx| crate::window_focus(s, false, tx));
         assert_still(&mut rt, "Nova at rest");
     }
+}
+
+fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+    rt.elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("missing {key}"))
+        .rect
+}
+
+#[test]
+fn the_signature_opens_novas_thread_and_the_fold_still_writes_beside_it() {
+    let mut rt = runtime(fixtures::overview_plain);
+    assert!(shown(&rt, "mc-nova-thread"));
+    rt.click("mc-nova-thread");
+    settle(&mut rt);
+    assert!(
+        rt.state
+            .mission
+            .sheet
+            .as_ref()
+            .is_some_and(|sheet| sheet.nova)
+    );
+    assert!(!shown(&rt, "mc-sight"));
+    for key in ["mc-deck-running", "mc-deck-new", "mc-deck-waiting"] {
+        assert!(shown(&rt, key));
+    }
+    rt.set_viewport((860., 650.), 1.);
+    settle(&mut rt);
+    let [left, right] = super::stage_edges(&rt.state);
+    for key in ["mc-nova", "mc-nova-thread", "mc-deck-waiting"] {
+        let [l, _, w, _] = rect(&rt, key);
+        assert!(
+            l >= left && l + w <= right,
+            "{key} overlaps the rail or sheet"
+        );
+    }
+    rt.set_viewport((720., 600.), 1.);
+    settle(&mut rt);
+    rt.click("mc-nova");
+    settle(&mut rt);
+    assert!(rt.state.mission.bar.input.focused);
+    let [_, t, _, h] = rect(&rt, "mc-deck-command");
+    assert!(
+        t + h <= rect(&rt, "mc-sheet")[1],
+        "a full width sheet must clear the command"
+    );
+    assert_eq!(super::bar::address(&rt.state), super::bar::Address::Nova);
+    assert!(shown(&rt, "mc-deck-waiting"));
+}
+
+#[test]
+fn the_pager_stays_together_and_all_sides_of_the_note_clear_the_map() {
+    let mut rt = runtime(fixtures::overview);
+    let prev = rect(&rt, "mc-deck-prev");
+    let next = rect(&rt, "mc-deck-next");
+    assert!(next[0] > prev[0] && next[0] - prev[0] < 100.);
+    let [x, _, w, h] = super::nova::keep_clear(&rt.state, 0.).expect("full Nova");
+    let top = rect(&rt, "mission")[1];
+    for _ in 0..3 {
+        for key in [
+            "mc-nova",
+            "mc-nova-thread",
+            "mc-deck",
+            "mc-deck-running",
+            "mc-deck-waiting",
+            "mc-nova-write",
+        ] {
+            let [l, t, width, height] = rect(&rt, key);
+            assert!(
+                l >= x && t >= top && l + width <= x + w && t + height <= top + h,
+                "{key} escaped its zone"
+            );
+        }
+        assert_eq!(rect(&rt, "mc-deck-next"), next);
+        rt.click("mc-deck-next");
+        settle(&mut rt);
+    }
+    assert!(shown(&rt, "mc-q-ask-event"));
+    rt.click("mc-nova-write");
+    settle(&mut rt);
+    assert!(rt.state.mission.bar.input.focused);
+    typed(&mut rt, "@");
+    settle(&mut rt);
+    assert!(shown(&rt, "mc-bar-pick"));
+    for e in rt
+        .elements()
+        .into_iter()
+        .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("mc-pick-")))
+    {
+        let [l, t, width, height] = e.rect;
+        assert!(l >= x && l + width <= x + w && t + height <= top + h);
+    }
+
+    rt.click("mc-pick-zlo");
+    settle(&mut rt);
+    assert_eq!(rt.state.mission.bar.picked.as_deref(), Some("zlo"));
+    assert!(rt.state.mission.bar.input.focused);
+    rt.click("mc-nova-dismiss");
+    settle(&mut rt);
+    assert!(shown(&rt, "mc-q-ask-event"));
+    assert!(rt.state.mission.bar.picked.is_none());
 }

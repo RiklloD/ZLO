@@ -163,9 +163,6 @@ pub struct Motion {
     release_asked: bool,
     /// The planning rings' shared dash phase (still).
     dash: Live<f32>,
-    /// What Nova's optic shader reads as its clock. Nothing steps it: the
-    /// map does not breathe.
-    clock: Live<f32>,
     /// The focused profile's names: 0 while its branches resolve, then 1.
     names: Live<f32>,
     journey: Option<Journey>,
@@ -189,7 +186,6 @@ impl Default for Motion {
             pending: Vec::new(),
             release_asked: false,
             dash: Live::new(0.),
-            clock: Live::new(0.),
             names: Live::new(1.),
             journey: None,
             near: None,
@@ -542,11 +538,6 @@ impl Motion {
             .border_dash(DASH.0, DASH.1)
             .live_dash_phase(&self.dash)
             .inert()
-    }
-
-    /// What Nova's optic shader reads as its clock (still).
-    pub fn clock(&self) -> &Live<f32> {
-        &self.clock
     }
 }
 
