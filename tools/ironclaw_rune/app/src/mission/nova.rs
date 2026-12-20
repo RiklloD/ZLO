@@ -398,16 +398,34 @@ fn readouts(s: &State, k: &Kit, f: &Frame) -> El {
             .child(fold(s, if tight { 26. } else { SMALL }))
             .child(signature(s, true));
     }
-    line.child(readout(
+    // A count is a way in: a press on what runs goes to it, a press on what
+    // is new opens the next result, as the waiting count walks what waits.
+    let way_in =
+        |e: El, n: usize, label: &str, find: fn(&State) -> Option<super::model::NodeId>| {
+            if n == 0 {
+                return e;
+            }
+            e.role("button")
+                .cursor(rune::Cursor::Pointer)
+                .label(label.to_string())
+                .press_scale(crate::design::motion::press())
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    if let Some(id) = find(s) {
+                        tx.animated();
+                        super::open_node(s, &id, tx);
+                    }
+                })
+        };
+    let running = readout(
         s,
         k,
         "mc-deck-running",
         c.running,
         "running",
-        p.text,
+        if slim { p.text } else { optics::ice(p) },
         f,
-    ))
-    .child(readout(
+    );
+    let fresh = readout(
         s,
         k,
         "mc-deck-new",
@@ -415,8 +433,10 @@ fn readouts(s: &State, k: &Kit, f: &Frame) -> El {
         "new",
         if slim { p.text } else { optics::mint(p) },
         f,
-    ))
-    .child(waiting_readout(s, k, c.waiting, f))
+    );
+    line.child(way_in(running, c.running, "Go to what runs", next_running))
+        .child(way_in(fresh, c.fresh, "Read the next result", next_unread))
+        .child(waiting_readout(s, k, c.waiting, f))
 }
 
 fn header(s: &State, k: &Kit, f: &Frame) -> El {
@@ -484,16 +504,19 @@ enum Offer {
     Settle(String),
 }
 
-/// Nova's offers, most useful first: what came back, what can be put away,
-/// what runs. The focused profile's come before the rest of the map's.
-fn offers(s: &State) -> Vec<(String, Offer)> {
-    use super::model::NodeId;
-    let m = &s.mission;
-    let focus = m.focus.as_deref();
-    let mut profiles: Vec<&zlo_client::mission::MapProfile> = m.store.map.profiles.iter().collect();
+/// The profiles, the focused one first: what Nova points at is nearest
+/// where the person already is.
+fn nearest_first(s: &State) -> Vec<&zlo_client::mission::MapProfile> {
+    let focus = s.mission.focus.as_deref();
+    let mut profiles: Vec<_> = s.mission.store.map.profiles.iter().collect();
     profiles.sort_by_key(|p| Some(p.profile_id.as_str()) != focus);
-    let mut out = Vec::new();
-    let unread = profiles.iter().find_map(|profile| {
+    profiles
+}
+
+/// The next result nobody has read: a task's, else a project's own.
+fn next_unread(s: &State) -> Option<super::model::NodeId> {
+    use super::model::NodeId;
+    nearest_first(s).into_iter().find_map(|profile| {
         profile.projects.iter().find_map(|project| {
             project
                 .tasks
@@ -505,11 +528,31 @@ fn offers(s: &State) -> Vec<(String, Offer)> {
                         .then(|| NodeId::Project(project.project_id.clone()))
                 })
         })
-    });
-    if let Some(id) = unread {
+    })
+}
+
+/// A task that runs now.
+fn next_running(s: &State) -> Option<super::model::NodeId> {
+    nearest_first(s).into_iter().find_map(|profile| {
+        profile.projects.iter().find_map(|project| {
+            project
+                .tasks
+                .iter()
+                .find(|t| t.state == MapTaskState::Working)
+                .map(|t| super::model::NodeId::Task(t.thread_id.clone()))
+        })
+    })
+}
+
+/// Nova's offers, most useful first: what came back, what can be put away,
+/// what runs. The focused profile's come before the rest of the map's.
+fn offers(s: &State) -> Vec<(String, Offer)> {
+    let m = &s.mission;
+    let mut out = Vec::new();
+    if let Some(id) = next_unread(s) {
         out.push(("Read the next result".to_string(), Offer::Read(id)));
     }
-    if let Some(profile_id) = focus {
+    if let Some(profile_id) = m.focus.as_deref() {
         let n = m.store.settleable(profile_id).len();
         if n > 0 {
             let label = if n == 1 {
@@ -520,16 +563,7 @@ fn offers(s: &State) -> Vec<(String, Offer)> {
             out.push((label, Offer::Settle(profile_id.to_string())));
         }
     }
-    let running = profiles.iter().find_map(|profile| {
-        profile.projects.iter().find_map(|project| {
-            project
-                .tasks
-                .iter()
-                .find(|t| t.state == MapTaskState::Working)
-                .map(|t| NodeId::Task(t.thread_id.clone()))
-        })
-    });
-    if let Some(id) = running {
+    if let Some(id) = next_running(s) {
         out.push(("See what runs".to_string(), Offer::Watch(id)));
     }
     out.truncate(2);
@@ -558,10 +592,14 @@ fn resting(s: &State, width: f32) -> El {
         .label("Ask Nova")
         .on_press(write)
         .child(
-            text(if s.mission.bar.input.text.is_empty() {
-                "Ask Nova, or type @ to choose a profile"
-            } else {
+            text(if !s.mission.bar.input.text.is_empty() {
                 "Go on with your draft"
+            } else {
+                match bar::address(s) {
+                    Address::Nova => "Ask Nova, or type @ to choose a profile",
+                    Address::Profile { .. } => "Give this profile a goal, or ask Nova",
+                    Address::Task { .. } => "Message this task",
+                }
             })
             .font(TextStyle::new(13.5, 400.))
             .color(p.text_faint)

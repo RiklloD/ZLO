@@ -186,7 +186,9 @@ fn the_map_says_how_work_stands_without_the_pointer() {
     );
     // From afar a profile at rest is its name alone; one with news says so.
     let rt = runtime(dense::overview);
-    assert!(says(&rt, "7 new"));
+    // From afar a state is its mark and its count: no line of words to run
+    // into the next profile's.
+    assert!(says(&rt, "7") && !says(&rt, "7 new"));
     assert!(!says(&rt, "Nothing open"));
     assert!(
         !shown(&rt, "mc-legend"),

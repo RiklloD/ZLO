@@ -334,7 +334,8 @@ fn project_node(s: &State, pj: &PlacedProject, project: &MapProject, f: f32) -> 
         .center();
     // How its tasks stand, as a bar along the plate's foot: one segment per
     // state, as long as that state's share.
-    let count = |want: fn(MapTaskState) -> bool| project.tasks.iter().filter(|t| want(t.state)).count();
+    let count =
+        |want: fn(MapTaskState) -> bool| project.tasks.iter().filter(|t| want(t.state)).count();
     let parts = [
         (count(|t| t == MapTaskState::NeedsYou), p.warning),
         (count(|t| t == MapTaskState::Working), optics::ice(p)),
@@ -344,7 +345,10 @@ fn project_node(s: &State, pj: &PlacedProject, project: &MapProject, f: f32) -> 
             count(|t| matches!(t, MapTaskState::Queued | MapTaskState::Limited)),
             optics::line(p).alpha(0.5),
         ),
-        (count(|t| t == MapTaskState::Done), optics::line(p).alpha(0.26)),
+        (
+            count(|t| t == MapTaskState::Done),
+            optics::line(p).alpha(0.26),
+        ),
     ];
     let mut face = col().items_center().gap(2.5);
     let open = project
@@ -357,7 +361,11 @@ fn project_node(s: &State, pj: &PlacedProject, project: &MapProject, f: f32) -> 
         face = face.child(el().size(d, d).radius(d / 2.).fill(ink));
     } else if project.state == MapProjectState::Parked && project.tasks.is_empty() {
         // Idle: two bars, as on a paused player.
-        let bar = || el().size(2.5, 9.).radius(1.25).fill(optics::line(p).alpha(0.6));
+        let bar = || {
+            el().size(2.5, 9.)
+                .radius(1.25)
+                .fill(optics::line(p).alpha(0.6))
+        };
         face = face.child(row().gap(3.).child(bar()).child(bar()));
     } else if open > 0 {
         // What is still open, counted on the plate.

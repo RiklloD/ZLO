@@ -978,11 +978,20 @@ fn place_all(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32, settle
             hovered.as_ref().is_some_and(|(h, _)| *h == id)
                 || s.mission.selected.as_ref() == Some(&id)
         });
+        // Nor does it lie on another project's plate or on the core: a
+        // plate with no name still says its count, a name on a plate hides
+        // both. A task's bead is small enough to pass under a name.
+        let own = round(at(pp.projects[n].pos), PROJECT_D / 2. + GAUGE_ROOM);
+        let on_node = nodes
+            .iter()
+            .filter(|b| b.owner.is_none())
+            .any(|b| b.rect != own && quiet::crowds(rect, b.rect));
         let under = !read
-            && chosen[..n]
-                .iter()
-                .flatten()
-                .any(|(_, other)| quiet::crowds(rect, *other));
+            && (on_node
+                || chosen[..n]
+                    .iter()
+                    .flatten()
+                    .any(|(_, other)| quiet::crowds(rect, *other)));
         if under {
             chosen[n] = None;
         }

@@ -617,21 +617,52 @@ pub fn profile(
         if look.near && profile.settled_count > 0 {
             parts.push((format!("{} settled", profile.settled_count), p.text_faint));
         }
-        let mut line = row().gap(5.).center_y().mt(2.);
-        for (i, (words, ink)) in parts.into_iter().enumerate() {
-            if i > 0 {
+        let line = if look.near {
+            let mut line = row().gap(5.).center_y().mt(2.);
+            for (i, (words, ink)) in parts.into_iter().enumerate() {
+                if i > 0 {
+                    line = line.child(
+                        text("·")
+                            .font(TextStyle::new(11.5, 400.))
+                            .color(p.text_faint),
+                    );
+                }
                 line = line.child(
-                    text("·")
-                        .font(TextStyle::new(11.5, 400.))
-                        .color(p.text_faint),
+                    optics::haloed(text(words), p)
+                        .font(TextStyle::new(11.5, 500.).features("'tnum' 1"))
+                        .color(ink),
                 );
             }
-            line = line.child(
-                optics::haloed(text(words), p)
-                    .font(TextStyle::new(11.5, 500.).features("'tnum' 1"))
-                    .color(ink),
-            );
-        }
+            line
+        } else {
+            // From afar neighbours stand close: each state is its mark and
+            // its count, as the legend draws them, never a line of words
+            // that runs into the next profile's.
+            let mark = |ink: Color, ring: bool| {
+                let dot = el().size(6., 6.).radius(3.);
+                if ring {
+                    dot.border(1.5, ink)
+                } else {
+                    dot.fill(ink)
+                }
+            };
+            let counts = [
+                (pp.needs, p.warning, false),
+                (pp.working, optics::ice(p), true),
+                (pp.fresh, optics::mint(p), false),
+            ];
+            let mut line = row().gap(9.).center_y().mt(3.);
+            for (n, ink, ring) in counts.into_iter().filter(|(n, _, _)| *n > 0) {
+                line = line.child(
+                    row().gap(4.).center_y().child(mark(ink, ring)).child(
+                        optics::haloed(text(n.to_string()), p)
+                            .font(TextStyle::new(11.5, 600.).features("'tnum' 1"))
+                            .color(ink),
+                    ),
+                );
+            }
+            line
+        };
         block.child(line)
     };
     // A neighbour that does not show takes no press either: the map under

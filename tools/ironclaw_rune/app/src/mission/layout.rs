@@ -298,8 +298,12 @@ pub fn section_cells(all: &[Cell], i: usize, n: usize) -> Vec<[f32; 2]> {
     if n == 1 {
         return all.iter().map(|c| c.at).collect();
     }
-    let mid = (i as f32 - (n - 1) as f32 / 2.) * BAND;
-    let (lo, hi) = (mid - BAND / 2., mid + BAND / 2.);
+    // Three sections or more stand two seats wide each: the field is as
+    // deep as it is wide, as the stage under Nova is, and every ring is
+    // drawn larger for it.
+    let band = if n >= 3 { BAND * 2. / 3. } else { BAND };
+    let mid = (i as f32 - (n - 1) as f32 / 2.) * band;
+    let (lo, hi) = (mid - band / 2., mid + band / 2.);
     let mut band: Vec<[f32; 2]> = all
         .iter()
         .filter(|c| c.at[0] >= lo && c.at[0] < hi)

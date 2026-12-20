@@ -447,7 +447,7 @@ fn choices(s: &State, stack: &[AttentionItem], key: &str, in_note: bool) -> El {
     let action = |s: &State, key: String, label: &str, weight: Weight| {
         let base = button(s, key, label, weight);
         if in_note {
-            base.radius(5.).h(BUTTONS_H)
+            base.radius(BUTTONS_H / 2.).h(BUTTONS_H)
         } else {
             base
         }
@@ -818,13 +818,13 @@ pub fn spotlight(s: &State, signals: &[Signal], at: usize, width: f32) -> Option
                         "Start (approvals on)",
                         Weight::Plain,
                     )
-                    .radius(5.)
+                    .radius(BUTTONS_H / 2.)
                     .h(BUTTONS_H)
                     .on_press(confirm_start),
                 )
                 .child(
                     button(s, "mc-confirm-cancel".into(), "Cancel", Weight::Quiet)
-                        .radius(5.)
+                        .radius(BUTTONS_H / 2.)
                         .h(BUTTONS_H)
                         .on_press(|s: &mut State, tx: &mut Tx| {
                             tx.animated();

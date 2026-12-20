@@ -934,7 +934,13 @@ fn idle_work_stays_on_the_map_until_it_is_settled() {
     assert!(!shown(&rt, "mc-parked-zlo"), "nothing is piled away");
     assert!(shown(&rt, "mc-p-zlo-old-1") && shown(&rt, "mc-p-zlo-old-2"));
     let store = &rt.state.mission.store;
-    assert!(store.map.profiles.iter().all(|p| p.parked_projects.is_empty()));
+    assert!(
+        store
+            .map
+            .profiles
+            .iter()
+            .all(|p| p.parked_projects.is_empty())
+    );
     assert!(store.can_settle("zlo-old-1"));
     rt.click("mc-p-zlo-old-1");
     settle(&mut rt);
