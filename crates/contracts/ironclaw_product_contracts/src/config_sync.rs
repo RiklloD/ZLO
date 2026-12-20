@@ -27,6 +27,11 @@ pub const CONFIG_SYNC_SCHEMA_VERSION: u32 = 1;
 /// Maximum serialized snapshot size accepted by `apply` (4 MiB for Phase 1).
 pub const CONFIG_SYNC_MAX_SNAPSHOT_BYTES: usize = 4 * 1024 * 1024;
 
+/// Manifest feature: this backend sends and takes a skill larger than one
+/// page in parts ([`ConfigSyncItem::part`]). A carrier asks for parts
+/// (`ConfigSyncExportRequest::parts`) only when both ends list it.
+pub const CONFIG_SYNC_FEATURE_SKILL_PARTS: &str = "skills.parts";
+
 /// Maximum `SYSTEM.md` payload size accepted by `prompts` (64 KiB).
 pub const CONFIG_SYNC_MAX_SYSTEM_PROMPT_BYTES: usize = 64 * 1024;
 
@@ -182,6 +187,10 @@ pub struct ConfigSyncManifest {
     pub environment_id: String,
     pub os: String,
     pub domains: BTreeMap<ConfigSyncDomain, ConfigSyncDomainDigest>,
+    /// What this backend can do beyond the schema version
+    /// ([`CONFIG_SYNC_FEATURE_SKILL_PARTS`]). Absent from an older one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
 }
 
 /// Request body for `POST /api/webchat/v2/operator/config-sync/export`.
@@ -211,6 +220,12 @@ pub struct ConfigSyncExportRequest {
     /// ([`ConfigSyncItem::base`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer: Option<String>,
+    /// Skills: an item larger than one page may be sent in parts, one page
+    /// each ([`ConfigSyncItem::part`]). Asked for only when both ends list
+    /// [`CONFIG_SYNC_FEATURE_SKILL_PARTS`]; without it such an item is left
+    /// out as too large.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub parts: bool,
 }
 
 /// Portable `config.toml` sections (paths normalized with `$HOME`/`$ZLO_HOME`).
@@ -338,6 +353,11 @@ pub struct ConfigSyncItemFile {
     pub path: String,
     /// Standard base64 of the file's bytes.
     pub data_b64: String,
+    /// In a part ([`ConfigSyncItem::part`]): where these bytes start in
+    /// the file, for a file too large for one part and sent in pieces, in
+    /// order. Absent: the file's start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u64>,
 }
 
 /// One item of an itemized domain: a skill (key: its name) or a memory
@@ -361,6 +381,22 @@ pub struct ConfigSyncItem {
     /// difference the later change wins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stamp: Option<i64>,
+    /// Skills only: this is one part of an item too large for one page.
+    /// Every part carries the whole item's `hash`; the receiver joins the
+    /// parts, in order, and takes the item only when the last arrives and
+    /// the joined bundle has that hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<ConfigSyncItemPart>,
+}
+
+/// Which part of an item one [`ConfigSyncItem`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfigSyncItemPart {
+    /// From 0.
+    pub index: u32,
+    /// How many parts the item was cut into.
+    pub count: u32,
 }
 
 /// A page of an itemized domain (`skills`, `memory`).

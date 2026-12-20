@@ -44,10 +44,10 @@ use async_trait::async_trait;
 use chrono::Utc;
 use ironclaw_config::HomePathRewrite;
 use ironclaw_product_contracts::config_sync::{
-    CONFIG_SYNC_APPLY_COMMAND_ID, CONFIG_SYNC_EXPORT_VIEW_ID, CONFIG_SYNC_MANIFEST_VIEW_ID,
-    CONFIG_SYNC_MAX_SNAPSHOT_BYTES, CONFIG_SYNC_SCHEMA_VERSION, ConfigSnapshotV1,
-    ConfigSyncApplyOutcome, ConfigSyncApplyReport, ConfigSyncApplyRequest, ConfigSyncDomain,
-    ConfigSyncDomainDigest, ConfigSyncDomainPayload, ConfigSyncExportOutcome,
+    CONFIG_SYNC_APPLY_COMMAND_ID, CONFIG_SYNC_EXPORT_VIEW_ID, CONFIG_SYNC_FEATURE_SKILL_PARTS,
+    CONFIG_SYNC_MANIFEST_VIEW_ID, CONFIG_SYNC_MAX_SNAPSHOT_BYTES, CONFIG_SYNC_SCHEMA_VERSION,
+    ConfigSnapshotV1, ConfigSyncApplyOutcome, ConfigSyncApplyReport, ConfigSyncApplyRequest,
+    ConfigSyncDomain, ConfigSyncDomainDigest, ConfigSyncDomainPayload, ConfigSyncExportOutcome,
     ConfigSyncExportRequest, ConfigSyncManifest, DomainApplyOutcome, DomainApplyStatus,
 };
 use ironclaw_product_contracts::environment_access::EnvironmentAccessService;
@@ -308,11 +308,19 @@ impl ConfigSyncService {
             );
             domains.insert(*domain, digest);
         }
+        // Large skills travel in parts when the skills domain is here.
+        let features = self
+            .handlers
+            .contains_key(&ConfigSyncDomain::Skills)
+            .then(|| CONFIG_SYNC_FEATURE_SKILL_PARTS.to_string())
+            .into_iter()
+            .collect();
         Ok(ConfigSyncManifest {
             schema_version: CONFIG_SYNC_SCHEMA_VERSION,
             environment_id,
             os: std::env::consts::OS.to_string(),
             domains,
+            features,
         })
     }
 
@@ -326,12 +334,16 @@ impl ConfigSyncService {
     ) -> Result<ConfigSnapshotV1, ConfigSyncError> {
         let environment_id = self.environment_id().await?;
         let mut ctx = self.context(caller);
+        // Parts are a skills page's alone: memory and rules files are never
+        // cut, whatever a carrier asks.
+        let parts = request.parts && request.domains == [ConfigSyncDomain::Skills];
         ctx.page = items::PageRequest {
             index_only: request.index_only,
             have: request.have,
             after: request.after,
             until: request.until,
             peer: request.peer,
+            parts,
         };
         let selected: BTreeSet<ConfigSyncDomain> = if request.domains.is_empty() {
             self.handlers
@@ -634,7 +646,7 @@ fn parse_raw_export_request(raw: Value) -> Result<ConfigSyncExportRequest, (Stri
     for key in obj.keys() {
         if !matches!(
             key.as_str(),
-            "domains" | "index_only" | "have" | "after" | "until" | "peer"
+            "domains" | "index_only" | "have" | "after" | "until" | "peer" | "parts"
         ) {
             return Err((
                 key.clone(),
@@ -643,10 +655,12 @@ fn parse_raw_export_request(raw: Value) -> Result<ConfigSyncExportRequest, (Stri
         }
     }
     // A page belongs to one itemized domain.
-    let paged = ["index_only", "have", "after", "until"].iter().any(|key| {
-        obj.get(*key)
-            .is_some_and(|v| !v.is_null() && v != &Value::Bool(false))
-    });
+    let paged = ["index_only", "have", "after", "until", "parts"]
+        .iter()
+        .any(|key| {
+            obj.get(*key)
+                .is_some_and(|v| !v.is_null() && v != &Value::Bool(false))
+        });
     let names: Vec<&str> = obj
         .get("domains")
         .and_then(Value::as_array)

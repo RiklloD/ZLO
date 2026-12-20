@@ -8,7 +8,7 @@ use ironclaw_host_api::path::ScopedPath;
 
 use crate::{
     INSTALL_METADATA_FILE_NAME, InstalledSkillMetadata, MAX_INSTALL_METADATA_BYTES,
-    MAX_PROMPT_FILE_SIZE, normalize_safe_relative_path, validate_skill_name,
+    normalize_safe_relative_path, validate_skill_name,
 };
 
 use super::{
@@ -22,10 +22,19 @@ use super::{
 pub const MAX_INSTALL_BUNDLE_FILES: usize = 256;
 pub const MAX_INSTALL_BUNDLE_FILE_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_INSTALL_BUNDLE_TOTAL_BYTES: usize = 20 * 1024 * 1024;
-const MAX_SKILL_SNAPSHOT_FILES: usize = MAX_INSTALL_BUNDLE_FILES + 2;
-const MAX_SKILL_SNAPSHOT_ENTRIES: usize = MAX_SKILL_SNAPSHOT_FILES * 64;
-const MAX_SKILL_SNAPSHOT_TOTAL_BYTES: usize =
-    MAX_INSTALL_BUNDLE_TOTAL_BYTES + MAX_PROMPT_FILE_SIZE as usize + MAX_INSTALL_METADATA_BYTES;
+// A skill already here (written by its person, imported from disk, or
+// synced from their other computer) is read whole within these bounds: wider
+// than what an install takes from outside, so a large skill of the person's
+// own can be kept, replaced and synced. Still bounded, so one skill cannot
+// exhaust memory.
+pub(super) const MAX_SKILL_SNAPSHOT_FILES: usize = 8_192;
+const MAX_SKILL_SNAPSHOT_ENTRIES: usize = MAX_SKILL_SNAPSHOT_FILES * 4;
+pub(super) const MAX_SKILL_SNAPSHOT_FILE_BYTES: usize = 64 * 1024 * 1024;
+#[cfg(not(test))]
+pub(super) const MAX_SKILL_SNAPSHOT_TOTAL_BYTES: usize = 256 * 1024 * 1024;
+// Small enough for a test to go past without holding hundreds of MiB.
+#[cfg(test)]
+pub(super) const MAX_SKILL_SNAPSHOT_TOTAL_BYTES: usize = 24 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SkillInstallFile<'a> {
@@ -160,7 +169,7 @@ async fn capture_unlocked(
                         .read_bytes_bounded(
                             &context.scope,
                             &entry_path,
-                            MAX_INSTALL_BUNDLE_FILE_BYTES,
+                            MAX_SKILL_SNAPSHOT_FILE_BYTES,
                         )
                         .await
                         .map_err(filesystem_error)?

@@ -1141,7 +1141,7 @@ async fn replacement_snapshot_enforces_file_count_file_size_and_total_size_caps(
         skill_md("too-many", "description", "PROMPT"),
     )
     .await;
-    for index in 0..=(super::install_bundle::MAX_INSTALL_BUNDLE_FILES + 2) {
+    for index in 0..super::install_bundle::MAX_SKILL_SNAPSHOT_FILES {
         write_file(
             too_many_files.as_ref(),
             &format!("/projects/skills/too-many/references/{index}.txt"),
@@ -1169,7 +1169,7 @@ async fn replacement_snapshot_enforces_file_count_file_size_and_total_size_caps(
     oversized_file
         .write_file(
             &VirtualPath::new("/projects/skills/oversized/references/large.bin").unwrap(),
-            &vec![b'x'; MAX_INSTALL_BUNDLE_FILE_BYTES + 1],
+            &vec![b'x'; super::install_bundle::MAX_SKILL_SNAPSHOT_FILE_BYTES + 1],
         )
         .await
         .expect("seed oversized snapshot file");
@@ -1191,7 +1191,7 @@ async fn replacement_snapshot_enforces_file_count_file_size_and_total_size_caps(
     )
     .await;
     let chunk = vec![b'x'; MAX_INSTALL_BUNDLE_FILE_BYTES];
-    for index in 0..12 {
+    for index in 0..13 {
         oversized_total
             .write_file(
                 &VirtualPath::new(format!(

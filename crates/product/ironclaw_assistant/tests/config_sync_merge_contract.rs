@@ -269,18 +269,18 @@ impl SkillUsageStore for Usage {
     }
 }
 
-struct Host {
-    id: &'static str,
+pub(super) struct Host {
+    pub(super) id: &'static str,
     documents: Arc<Documents>,
     usage: Arc<Usage>,
-    skills: Arc<ScopedSkillManagementPort>,
+    pub(super) skills: Arc<ScopedSkillManagementPort>,
     /// What the skill store keeps, as written below the store.
     skill_files: Arc<InMemoryBackend>,
     notes: Arc<dyn SyncNotes>,
-    service: ConfigSyncService,
+    pub(super) service: ConfigSyncService,
 }
 
-fn host(id: &'static str) -> Host {
+pub(super) fn host(id: &'static str) -> Host {
     let documents = Arc::new(Documents::default());
     let usage = Arc::new(Usage::default());
     let skill_files = Arc::new(InMemoryBackend::new());
@@ -319,7 +319,7 @@ fn host(id: &'static str) -> Host {
     }
 }
 
-fn caller() -> ProductSurfaceCaller {
+pub(super) fn caller() -> ProductSurfaceCaller {
     ProductSurfaceCaller::new(
         TenantId::new("tenant-a").expect("tenant"),
         UserId::new("alice").expect("user"),
@@ -328,7 +328,7 @@ fn caller() -> ProductSurfaceCaller {
     )
 }
 
-fn scope() -> ResourceScope {
+pub(super) fn scope() -> ResourceScope {
     ResourceScope {
         tenant_id: TenantId::new("tenant-a").expect("tenant"),
         user_id: UserId::new("alice").expect("user"),
@@ -384,8 +384,8 @@ async fn leg(
                     index_only: false,
                     have: have.clone(),
                     after: after.clone(),
-                    until: None,
                     peer: Some(to.id.to_string()),
+                    ..Default::default()
                 },
             )
             .await
@@ -452,8 +452,8 @@ async fn hash(host: &Host, domain: ConfigSyncDomain) -> String {
         .clone()
 }
 
-const MAC: &str = "0f6c2d0e-3b0a-4a51-9b7e-6b1c8f1f2a10";
-const BOX: &str = "1a7d3e1f-4c1b-4b62-8c8f-7c2d9a2a3b21";
+pub(super) const MAC: &str = "0f6c2d0e-3b0a-4a51-9b7e-6b1c8f1f2a10";
+pub(super) const BOX: &str = "1a7d3e1f-4c1b-4b62-8c8f-7c2d9a2a3b21";
 const MEMORY: ConfigSyncDomain = ConfigSyncDomain::Memory;
 
 #[tokio::test]

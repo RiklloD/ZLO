@@ -20,6 +20,7 @@ mod child_gate_notification_registry;
 mod cli_computer_use_codex;
 mod config_sync_contract;
 mod config_sync_merge_contract;
+mod config_sync_parts_contract;
 mod durable_ledger_contract;
 mod durable_scoped_ledger_contract;
 mod extension_account_setup_contract;

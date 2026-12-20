@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use base64::Engine as _;
 use ironclaw_product_contracts::config_sync::{
-    ConfigSyncDomain, ConfigSyncItem, ConfigSyncItemFile, ItemizedDomainPayload,
+    ConfigSyncDomain, ConfigSyncItem, ConfigSyncItemFile, ConfigSyncItemPart, ItemizedDomainPayload,
 };
 use sha2::{Digest as _, Sha256};
 
@@ -22,6 +22,28 @@ pub const ITEM_CONTENT_BYTES: usize = 2 * 1024 * 1024;
 pub const PAGE_NOTES: usize = 60;
 /// Items listed in one page, with or without content.
 pub const PAGE_ITEMS: usize = 2_000;
+/// A skill larger than [`ITEM_CONTENT_BYTES`] travels in parts, one page
+/// each, when both ends can ([`PageRequest::parts`]); one larger than this
+/// is not carried at all.
+pub const PARTED_ITEM_BYTES: usize = 256 * 1024 * 1024;
+/// What one part may hold before base64: its bytes, plus each file's path
+/// as JSON and a little for its fields. Base64 makes that at most 4/3,
+/// well under [`PAGE_ENCODED_BYTES`].
+pub const PART_CONTENT_BYTES: usize = 2 * 1024 * 1024;
+/// Most parts one item is cut into.
+pub const MAX_PARTS: u32 = 1_024;
+/// A file is not cut so that a piece of it smaller than this ends a part:
+/// it starts the next one instead.
+const MIN_PIECE_BYTES: usize = 64 * 1024;
+/// What a piece costs in a part besides its path and bytes.
+const PIECE_FIELDS_BYTES: usize = 48;
+/// Between an item's key and a part number in a page cursor: below every
+/// character a key is made of, so the cursor sorts after the key and
+/// before any later key.
+const PART_CURSOR: char = '\u{1}';
+/// After [`PART_CURSOR`]: the item's last part went, the page goes on
+/// after it. Sorts after every part number.
+const PARTS_DONE: &str = "~";
 
 /// An item's files: path inside the item, and bytes.
 pub type Files = Vec<(String, Vec<u8>)>;
@@ -36,6 +58,200 @@ pub struct PageRequest {
     pub until: Option<String>,
     /// The installation the page is for.
     pub peer: Option<String>,
+    /// An item too large for one page may be cut into parts.
+    pub parts: bool,
+}
+
+/// The item and part a cursor resumes from, when it points inside an item
+/// sent in parts. A cursor past an item's last part ([`PARTS_DONE`]), like
+/// a plain key, resumes after it.
+fn resumes_part(after: &str) -> Option<(&str, u32)> {
+    let (key, part) = after.split_once(PART_CURSOR)?;
+    let index = part.parse::<u32>().ok()?;
+    Some((key, index.saturating_add(1)))
+}
+
+/// The cursor after part `index` of `key`.
+pub fn part_cursor(key: &str, index: u32) -> String {
+    format!("{key}{PART_CURSOR}{index:06}")
+}
+
+/// The cursor after the last part of `key`.
+fn parts_done(key: &str) -> String {
+    format!("{key}{PART_CURSOR}{PARTS_DONE}")
+}
+
+/// A stretch of one file in a part: `files[file]`, bytes `start..end`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Piece {
+    file: usize,
+    start: usize,
+    end: usize,
+}
+
+/// How an item's files are cut into parts: by path, each part filled up to
+/// [`PART_CONTENT_BYTES`], a file too large for the room left cut into
+/// pieces. The same files always cut the same way, so each page can cut
+/// again and send the part it is at. `None`: a path alone does not fit a
+/// part.
+fn plan_parts(files: &[(String, Vec<u8>)]) -> Option<Vec<Vec<Piece>>> {
+    let mut order: Vec<usize> = (0..files.len()).collect();
+    order.sort_by(|a, b| files[*a].0.cmp(&files[*b].0));
+    let mut parts = Vec::new();
+    let mut part: Vec<Piece> = Vec::new();
+    let mut room = PART_CONTENT_BYTES;
+    for file in order {
+        let (path, bytes) = &files[file];
+        let fixed = serde_json::to_string(path).map_or(6 * path.len() + 2, |s| s.len())
+            + PIECE_FIELDS_BYTES;
+        if fixed > PART_CONTENT_BYTES / 2 {
+            return None;
+        }
+        let mut start = 0usize;
+        loop {
+            let left = bytes.len() - start;
+            let space = room.saturating_sub(fixed);
+            if !part.is_empty() && (room < fixed || space < left.min(MIN_PIECE_BYTES)) {
+                parts.push(std::mem::take(&mut part));
+                room = PART_CONTENT_BYTES;
+                continue;
+            }
+            let take = left.min(space);
+            part.push(Piece {
+                file,
+                start,
+                end: start + take,
+            });
+            room -= fixed + take;
+            start += take;
+            if start >= bytes.len() {
+                break;
+            }
+        }
+    }
+    if !part.is_empty() || parts.is_empty() {
+        parts.push(part);
+    }
+    Some(parts)
+}
+
+/// One part's files, as sent: a piece that is not a whole file says where
+/// it starts.
+fn encode_part(files: &[(String, Vec<u8>)], pieces: &[Piece]) -> Vec<ConfigSyncItemFile> {
+    pieces
+        .iter()
+        .map(|piece| {
+            let (path, bytes) = &files[piece.file];
+            let whole = piece.start == 0 && piece.end == bytes.len();
+            ConfigSyncItemFile {
+                path: path.clone(),
+                data_b64: base64::engine::general_purpose::STANDARD
+                    .encode(&bytes[piece.start..piece.end]),
+                offset: (!whole).then_some(piece.start as u64),
+            }
+        })
+        .collect()
+}
+
+/// An item arriving in parts, joined as they come, in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Joining {
+    /// The whole item's digest, which every part carries.
+    pub hash: String,
+    pub count: u32,
+    /// The part expected next.
+    pub next: u32,
+    files: Vec<(String, Vec<u8>)>,
+    at: BTreeMap<String, usize>,
+    /// Bytes joined so far.
+    pub bytes: usize,
+}
+
+/// What a part did to an item arriving in parts.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Joined {
+    /// More parts are to come.
+    Pending,
+    /// A part already joined (two carriers at once, or a pass resumed).
+    Again,
+    /// That was the last part: the whole item.
+    Whole(Files),
+}
+
+impl Joining {
+    /// Starts an item from its first part.
+    pub fn new(item: &ConfigSyncItem, part: ConfigSyncItemPart) -> Self {
+        Self {
+            hash: item.hash.clone(),
+            count: part.count,
+            next: 0,
+            files: Vec::new(),
+            at: BTreeMap::new(),
+            bytes: 0,
+        }
+    }
+
+    /// Whether `item`'s part belongs to this item (same digest, same cut).
+    pub fn same_item(&self, item: &ConfigSyncItem, part: ConfigSyncItemPart) -> bool {
+        self.hash == item.hash && self.count == part.count
+    }
+
+    /// Joins one part. An error says why the item cannot be joined: it is
+    /// then dropped, and sent again whole next time.
+    pub fn add(
+        &mut self,
+        item: &ConfigSyncItem,
+        part: ConfigSyncItemPart,
+    ) -> Result<Joined, String> {
+        if !self.same_item(item, part) {
+            return Err("its parts were from different versions".into());
+        }
+        if part.index < self.next {
+            return Ok(Joined::Again);
+        }
+        if part.index > self.next {
+            return Err(format!(
+                "part {} of {} came before part {}",
+                part.index + 1,
+                part.count,
+                self.next + 1
+            ));
+        }
+        for file in item.files.as_deref().unwrap_or_default() {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(&file.data_b64)
+                .map_err(|error| format!("a part is not valid base64: {error}"))?;
+            self.bytes += bytes.len();
+            if self.bytes > PARTED_ITEM_BYTES {
+                return Err(format!(
+                    "it is larger than {} MiB",
+                    PARTED_ITEM_BYTES / (1024 * 1024)
+                ));
+            }
+            let offset = file.offset.unwrap_or(0);
+            match self.at.get(&file.path) {
+                Some(&at) if self.files[at].1.len() as u64 == offset => {
+                    self.files[at].1.extend_from_slice(&bytes);
+                }
+                None if offset == 0 => {
+                    self.at.insert(file.path.clone(), self.files.len());
+                    self.files.push((file.path.clone(), bytes));
+                }
+                _ => {
+                    return Err(format!("the pieces of `{}` did not line up", file.path));
+                }
+            }
+        }
+        self.next += 1;
+        if self.next < self.count {
+            return Ok(Joined::Pending);
+        }
+        let files = std::mem::take(&mut self.files);
+        if files_hash(&files) != self.hash {
+            return Err("its parts did not join into the skill that was sent".into());
+        }
+        Ok(Joined::Whole(files))
+    }
 }
 
 /// A file name under which a key, a certificate bundle, a cluster sign-in
@@ -232,6 +448,7 @@ pub fn encode(files: Vec<(String, Vec<u8>)>) -> Vec<ConfigSyncItemFile> {
         .map(|(path, bytes)| ConfigSyncItemFile {
             path,
             data_b64: base64::engine::general_purpose::STANDARD.encode(bytes),
+            offset: None,
         })
         .collect()
 }
@@ -278,6 +495,63 @@ pub fn validate(
             format!("{domain}.items"),
             "items are not in key order, or a key appears twice",
         ));
+    }
+    // Parts are a skills page's alone, one per page, and a part that is not
+    // an item's last ends its page (the next page continues it).
+    let mut parted = 0usize;
+    for (at, item) in page.items.iter().enumerate() {
+        let Some(part) = item.part else {
+            if item
+                .files
+                .iter()
+                .flatten()
+                .any(|file| file.offset.is_some())
+            {
+                return Err(ConfigSyncError::validation(
+                    format!("{domain}.items"),
+                    format!(
+                        "item `{}` has a piece of a file but is not a part",
+                        item.key
+                    ),
+                ));
+            }
+            continue;
+        };
+        let field = format!("{domain}.items");
+        if domain != ConfigSyncDomain::Skills {
+            return Err(ConfigSyncError::validation(
+                field,
+                "only skills travel in parts",
+            ));
+        }
+        parted += 1;
+        if parted > 1 {
+            return Err(ConfigSyncError::validation(
+                field,
+                "more than one part in one page",
+            ));
+        }
+        if part.count < 2 || part.count > MAX_PARTS || part.index >= part.count {
+            return Err(ConfigSyncError::validation(
+                field,
+                format!(
+                    "item `{}` has part {} of {}",
+                    item.key, part.index, part.count
+                ),
+            ));
+        }
+        if item.files.is_none() {
+            return Err(ConfigSyncError::validation(
+                field,
+                format!("part of item `{}` has no content", item.key),
+            ));
+        }
+        if part.index + 1 < part.count && at + 1 != page.items.len() {
+            return Err(ConfigSyncError::validation(
+                field,
+                "a part that is not its item's last must end its page",
+            ));
+        }
     }
     if page.not_carried.len() > PAGE_NOTES + 2 {
         return Err(ConfigSyncError::validation(
@@ -336,10 +610,20 @@ where
         |item: &ConfigSyncItem| serde_json::to_vec(item).map_or(usize::MAX / 2, |b| b.len() + 1);
     // The last key dealt with, carried or not: where the next page starts.
     let mut consumed: Option<String> = None;
+    // The page goes on with an item sent in parts: from this part.
+    let resume = request.after.as_deref().and_then(resumes_part);
     for (key, hash) in all {
-        if request.after.as_ref().is_some_and(|after| key <= after) {
+        let resuming = resume.and_then(|(at, index)| (at == key.as_str()).then_some(index));
+        if resuming.is_none() && request.after.as_ref().is_some_and(|after| key <= after) {
             continue;
         }
+        // What `next` says once this item is dealt with: past its parts
+        // when the page began inside them, so the cursor still advances.
+        let past = if resuming.is_some() {
+            parts_done(key)
+        } else {
+            key.clone()
+        };
         if let Some(until) = &request.until
             && key > until
         {
@@ -352,12 +636,13 @@ where
             files: None,
             base: None,
             stamp: None,
+            part: None,
         };
         if out.items.len() >= PAGE_ITEMS || weight + sent(&item) > PAGE_ENCODED_BYTES {
             out.next = consumed.clone();
             break;
         }
-        if !(request.index_only || request.have.get(key) == Some(hash)) {
+        if resuming.is_some() || !(request.index_only || request.have.get(key) == Some(hash)) {
             let Some(files) = load(key.clone()).await? else {
                 // Gone or changed since it was listed: said, so the pass
                 // is not taken for a clean one.
@@ -366,14 +651,57 @@ where
                     &mut weight,
                     format!("{key} (changed while syncing)"),
                 );
-                consumed = Some(key.clone());
+                consumed = Some(past.clone());
                 continue;
             };
             let bytes: usize = files.iter().map(|(_, b)| b.len()).sum();
+            if bytes > ITEM_CONTENT_BYTES && request.parts && bytes <= PARTED_ITEM_BYTES {
+                // In parts, one page each: it starts a page of its own.
+                if !out.items.is_empty() {
+                    out.next = consumed.clone();
+                    break;
+                }
+                let from = resuming.unwrap_or(0);
+                let plan = plan_parts(&files).filter(|plan| plan.len() as u64 <= MAX_PARTS as u64);
+                // Each page cuts again: what it cuts must be what was
+                // listed, or the parts would not join up.
+                let changed = files_hash(&files) != *hash;
+                let Some(plan) = plan.filter(|plan| !changed && (from as usize) < plan.len())
+                else {
+                    let line = if changed || resuming.is_some() {
+                        format!("{key} (changed while syncing)")
+                    } else {
+                        format!("{key} (too large, {} KiB)", bytes.div_ceil(1024))
+                    };
+                    say(&mut out, &mut weight, line);
+                    consumed = Some(parts_done(key));
+                    continue;
+                };
+                let count = plan.len() as u32;
+                item.part = Some(ConfigSyncItemPart { index: from, count });
+                item.files = Some(encode_part(&files, &plan[from as usize]));
+                if sent(&item) > PAGE_ENCODED_BYTES {
+                    say(
+                        &mut out,
+                        &mut weight,
+                        format!("{key} (too large once encoded)"),
+                    );
+                    consumed = Some(parts_done(key));
+                    continue;
+                }
+                weight += sent(&item);
+                out.items.push(item);
+                if from + 1 < count {
+                    out.next = Some(part_cursor(key, from));
+                    break;
+                }
+                consumed = Some(parts_done(key));
+                continue;
+            }
             if bytes > ITEM_CONTENT_BYTES {
                 let line = format!("{key} (too large, {} KiB)", bytes.div_ceil(1024));
                 say(&mut out, &mut weight, line);
-                consumed = Some(key.clone());
+                consumed = Some(past.clone());
                 continue;
             }
             item.files = Some(encode(files));
@@ -386,7 +714,7 @@ where
                     &mut weight,
                     format!("{key} (too large once encoded)"),
                 );
-                consumed = Some(key.clone());
+                consumed = Some(past.clone());
                 continue;
             }
             // The first item of a page always goes: the notes ahead of it
@@ -397,7 +725,7 @@ where
             }
         }
         weight += sent(&item);
-        consumed = Some(key.clone());
+        consumed = Some(past.clone());
         out.items.push(item);
     }
     if unsaid > 0 {
@@ -602,6 +930,242 @@ mod tests {
         }
     }
 
+    /// Bytes that are not all alike, so a bad join shows.
+    fn noise(len: usize, seed: u8) -> Vec<u8> {
+        (0..len)
+            .map(|n| (n as u32).wrapping_mul(2_654_435_761).to_le_bytes()[3] ^ seed)
+            .collect()
+    }
+
+    /// A skill of about 8 MiB: many small files and one file larger than a
+    /// whole part.
+    fn large_bundle() -> Files {
+        let mut files = vec![("SKILL.md".to_string(), b"---\nname: big\n---\n".to_vec())];
+        for n in 0..300 {
+            files.push((format!("assets/icons/{n:03}.svg"), noise(4_000, n as u8)));
+        }
+        files.push(("assets/photo.webp".into(), noise(5 * 1024 * 1024 + 17, 7)));
+        files.push(("assets/empty.txt".into(), Vec::new()));
+        files.push(("references/guide.md".into(), noise(900 * 1024, 9)));
+        files
+    }
+
+    /// Every page of `all` under `request`, following each page's cursor;
+    /// `big` is the content of the item `big`.
+    async fn every_page(
+        all: &BTreeMap<String, String>,
+        big: &Files,
+        mut request: PageRequest,
+    ) -> Vec<ItemizedDomainPayload> {
+        let mut pages = Vec::new();
+        loop {
+            let page = page(all, &request, |key| {
+                let big = big.clone();
+                async move {
+                    Ok(Some(if key == "big" {
+                        big
+                    } else {
+                        vec![(String::new(), key.into_bytes())]
+                    }))
+                }
+            })
+            .await
+            .expect("page");
+            if let (Some(next), Some(after)) = (&page.next, &request.after) {
+                assert!(next > after, "the cursor advances: {after:?} then {next:?}");
+            }
+            request.after = page.next.clone();
+            pages.push(page);
+            if request.after.is_none() {
+                return pages;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_large_item_travels_in_parts_that_join_into_it() {
+        let big = large_bundle();
+        let mut all = index(&["a", "c"]);
+        all.insert("big".into(), files_hash(&big));
+        let request = PageRequest {
+            parts: true,
+            ..PageRequest::default()
+        };
+        let pages = every_page(&all, &big, request).await;
+        let mut joining: Option<Joining> = None;
+        let mut whole = None;
+        let mut keys = Vec::new();
+        for page in &pages {
+            validate(ConfigSyncDomain::Skills, page).expect("a valid page");
+            let sent = serde_json::to_vec(page).expect("json").len();
+            assert!(sent <= PAGE_ENCODED_BYTES + 64 * 1024, "{sent}");
+            for item in &page.items {
+                keys.push(item.key.clone());
+                let Some(part) = item.part else { continue };
+                assert_eq!(item.hash, all["big"], "every part carries the whole digest");
+                let into = joining.get_or_insert_with(|| Joining::new(item, part));
+                match into.add(item, part).expect("joins") {
+                    Joined::Whole(files) => whole = Some(files),
+                    Joined::Pending => {}
+                    Joined::Again => panic!("no part twice"),
+                }
+            }
+        }
+        let parts = keys.iter().filter(|key| *key == "big").count();
+        assert!(parts >= 4, "{parts} parts");
+        keys.dedup();
+        assert_eq!(keys, ["a", "big", "c"], "the items after it still go");
+        let mut whole = whole.expect("the last part arrived");
+        let mut expected = big.clone();
+        whole.sort();
+        expected.sort();
+        assert_eq!(whole, expected);
+        // The large file went in pieces, each saying where it starts.
+        let pieces = pages
+            .iter()
+            .flat_map(|page| &page.items)
+            .flat_map(|item| item.files.iter().flatten())
+            .filter(|file| file.path == "assets/photo.webp")
+            .count();
+        assert!(pieces >= 3, "{pieces}");
+    }
+
+    #[tokio::test]
+    async fn without_parts_a_large_item_is_left_out_and_said() {
+        let big = large_bundle();
+        let mut all = index(&["a"]);
+        all.insert("big".into(), files_hash(&big));
+        let pages = every_page(&all, &big, PageRequest::default()).await;
+        let items: Vec<&ConfigSyncItem> = pages.iter().flat_map(|page| &page.items).collect();
+        assert_eq!(items.len(), 1);
+        assert!(items.iter().all(|item| item.part.is_none()));
+        assert!(pages[0].not_carried[0].starts_with("big (too large"));
+    }
+
+    #[tokio::test]
+    async fn a_page_cut_inside_an_item_resumes_at_its_next_part() {
+        let big = large_bundle();
+        let mut all = index(&["a"]);
+        all.insert("big".into(), files_hash(&big));
+        let request = PageRequest {
+            parts: true,
+            ..PageRequest::default()
+        };
+        let first = every_page(&all, &big, request.clone()).await;
+        // A later request from the second page's cursor cuts the same parts.
+        let resumed = every_page(
+            &all,
+            &big,
+            PageRequest {
+                after: first[1].next.clone(),
+                ..request
+            },
+        )
+        .await;
+        assert_eq!(resumed[..], first[2..]);
+        // An item that changed under the pass is not resumed: its parts
+        // would not join up.
+        let changed = page(
+            &all,
+            &PageRequest {
+                after: first[1].next.clone(),
+                parts: true,
+                ..PageRequest::default()
+            },
+            |_| async { Ok(Some(vec![("SKILL.md".to_string(), noise(3 << 20, 1))])) },
+        )
+        .await
+        .expect("page");
+        assert!(changed.items.is_empty());
+        assert_eq!(changed.not_carried, ["big (changed while syncing)"]);
+    }
+
+    #[test]
+    fn parts_join_only_in_order_whole_and_as_sent() {
+        let files = large_bundle();
+        let hash = files_hash(&files);
+        let plan = plan_parts(&files).expect("plan");
+        let count = plan.len() as u32;
+        let part = |index: u32| {
+            (
+                ConfigSyncItem {
+                    key: "big".into(),
+                    hash: hash.clone(),
+                    files: Some(encode_part(&files, &plan[index as usize])),
+                    base: None,
+                    stamp: None,
+                    part: Some(ConfigSyncItemPart { index, count }),
+                },
+                ConfigSyncItemPart { index, count },
+            )
+        };
+        // Out of order.
+        let (first, at) = part(0);
+        let mut joining = Joining::new(&first, at);
+        assert_eq!(joining.add(&first, at), Ok(Joined::Pending));
+        assert_eq!(joining.add(&first, at), Ok(Joined::Again));
+        let (third, at3) = part(2);
+        assert!(joining.add(&third, at3).is_err());
+        // A part that was changed on the way: the join is refused at the end.
+        let mut joining = Joining::new(&first, at);
+        for index in 0..count {
+            let (mut item, at) = part(index);
+            if index == 1 {
+                let files = item.files.as_mut().expect("files");
+                files[0].data_b64 = base64::engine::general_purpose::STANDARD.encode(b"other");
+            }
+            let joined = joining.add(&item, at);
+            if index + 1 < count {
+                assert!(matches!(joined, Ok(Joined::Pending) | Err(_)), "{joined:?}");
+                if joined.is_err() {
+                    return;
+                }
+            } else {
+                assert!(joined.is_err(), "a changed part never joins");
+            }
+        }
+    }
+
+    #[test]
+    fn parts_are_for_skills_only_one_a_page_and_a_middle_part_ends_its_page() {
+        let part = |key: &str, index: u32, count: u32| ConfigSyncItem {
+            key: key.into(),
+            hash: "h".into(),
+            files: Some(Vec::new()),
+            base: None,
+            stamp: None,
+            part: Some(ConfigSyncItemPart { index, count }),
+        };
+        let whole = |key: &str| ConfigSyncItem {
+            part: None,
+            ..part(key, 0, 2)
+        };
+        let page = |items: Vec<ConfigSyncItem>| ItemizedDomainPayload {
+            hash: String::new(),
+            items,
+            next: None,
+            not_carried: Vec::new(),
+        };
+        let skills = ConfigSyncDomain::Skills;
+        assert!(validate(skills, &page(vec![whole("a"), part("b", 0, 2)])).is_ok());
+        assert!(validate(skills, &page(vec![part("b", 1, 2), whole("c")])).is_ok());
+        assert!(validate(ConfigSyncDomain::Memory, &page(vec![part("b", 0, 2)])).is_err());
+        assert!(validate(skills, &page(vec![part("b", 0, 2), whole("c")])).is_err());
+        assert!(validate(skills, &page(vec![part("b", 1, 2), part("c", 0, 2)])).is_err());
+        assert!(validate(skills, &page(vec![part("b", 2, 2)])).is_err());
+        assert!(validate(skills, &page(vec![part("b", 0, 1)])).is_err());
+        let mut piece = whole("a");
+        piece.files = Some(vec![ConfigSyncItemFile {
+            path: "x".into(),
+            data_b64: String::new(),
+            offset: Some(4),
+        }]);
+        assert!(
+            validate(skills, &page(vec![piece])).is_err(),
+            "a piece outside a part"
+        );
+    }
+
     #[test]
     fn a_page_with_a_key_twice_or_out_of_order_is_refused() {
         let item = |key: &str| ConfigSyncItem {
@@ -610,6 +1174,7 @@ mod tests {
             files: None,
             base: None,
             stamp: None,
+            part: None,
         };
         let page = |keys: &[&str]| ItemizedDomainPayload {
             hash: String::new(),
