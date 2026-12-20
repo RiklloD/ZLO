@@ -6,6 +6,11 @@
 //! one the receiver lacks is created. A skill removed on one computer comes
 //! back from the other (removal does not travel). System skills ship with
 //! the build and are never carried.
+//!
+//! A skill too large for one page travels in parts, one page each, when
+//! both ends can (`skills.parts` in their manifests): the parts are held
+//! here, in memory, until the last arrives, and the joined bundle is taken
+//! like any other only when it has the digest every part carried.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -14,7 +19,8 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use ironclaw_host_api::resource::ResourceScope;
 use ironclaw_product_contracts::config_sync::{
-    ConfigSyncDomain, ConfigSyncDomainDigest, ConfigSyncDomainPayload,
+    ConfigSyncDomain, ConfigSyncDomainDigest, ConfigSyncDomainPayload, ConfigSyncItem,
+    ConfigSyncItemPart,
 };
 use ironclaw_skills::{ManagedSkillSource, ScopedSkillManagementError, ScopedSkillManagementPort};
 
@@ -29,6 +35,82 @@ const DOMAIN: ConfigSyncDomain = ConfigSyncDomain::Skills;
 /// Skill names to bundle digests, and the skills held back.
 type Index = (BTreeMap<String, String>, Vec<String>);
 
+/// A large bundle being sent in parts: when it was read, whose, its name,
+/// and its files.
+type Sending = (Instant, String, String, Arc<items::Files>);
+
+/// How long a skill arriving in parts waits for its next part.
+const ARRIVING_TTL: Duration = Duration::from_secs(15 * 60);
+/// Bytes of skills arriving in parts held at once, for every caller.
+const ARRIVING_BYTES: usize = 512 * 1024 * 1024;
+
+/// Skills arriving in parts, by caller and name, each with when its last
+/// part came; and those just joined, so a part sent twice (two carriers at
+/// once) is not taken for one missing the parts before it.
+#[derive(Default)]
+struct Arriving {
+    joining: BTreeMap<(String, String), (Instant, items::Joining)>,
+    joined: BTreeMap<(String, String), (Instant, String)>,
+}
+
+impl Arriving {
+    fn add(
+        &mut self,
+        who: &str,
+        item: &ConfigSyncItem,
+        part: ConfigSyncItemPart,
+        now: Instant,
+    ) -> Result<items::Joined, String> {
+        let fresh = |at: &Instant| now.saturating_duration_since(*at) < ARRIVING_TTL;
+        self.joining.retain(|_, (at, _)| fresh(at));
+        self.joined.retain(|_, (at, _)| fresh(at));
+        let slot = (who.to_string(), item.key.clone());
+        let mut joining = match self.joining.remove(&slot) {
+            Some((_, joining)) if joining.same_item(item, part) => joining,
+            _ if part.index == 0 => items::Joining::new(item, part),
+            _ if self
+                .joined
+                .get(&slot)
+                .is_some_and(|(_, hash)| *hash == item.hash) =>
+            {
+                return Ok(items::Joined::Again);
+            }
+            _ => {
+                return Err(format!(
+                    "part {} of {} came without the ones before it",
+                    part.index + 1,
+                    part.count
+                ));
+            }
+        };
+        // An error drops what was joined: the item comes again whole.
+        let joined = joining.add(item, part)?;
+        if matches!(joined, items::Joined::Whole(_)) {
+            self.joined.insert(slot, (now, item.hash.clone()));
+            return Ok(joined);
+        }
+        if joining.bytes > ARRIVING_BYTES {
+            return Err("it is too large to hold while its parts arrive".into());
+        }
+        // Room for it: the items whose parts stopped coming longest ago go.
+        while self.joining.values().map(|(_, j)| j.bytes).sum::<usize>() + joining.bytes
+            > ARRIVING_BYTES
+        {
+            let Some(oldest) = self
+                .joining
+                .iter()
+                .min_by_key(|(_, (at, _))| *at)
+                .map(|(slot, _)| slot.clone())
+            else {
+                break;
+            };
+            self.joining.remove(&oldest);
+        }
+        self.joining.insert(slot, (now, joining));
+        Ok(joined)
+    }
+}
+
 pub struct SkillsDomainHandler {
     skills: Arc<ScopedSkillManagementPort>,
     /// Where a skill's bundle is copied before a pass replaces it.
@@ -38,6 +120,11 @@ pub struct SkillsDomainHandler {
     /// manifest check answers from it instead of reading every bundle.
     /// Export and apply always read afresh (and refresh it).
     cached: Mutex<Option<(Instant, String, Index)>>,
+    /// Skills arriving here in parts.
+    arriving: Mutex<Arriving>,
+    /// The large bundle being sent in parts (when read, caller, name), so
+    /// each later page cuts its part from one reading.
+    sending: Mutex<Option<Sending>>,
 }
 
 impl SkillsDomainHandler {
@@ -50,6 +137,8 @@ impl SkillsDomainHandler {
             notes,
             index_ttl: super::memory::INDEX_TTL,
             cached: Mutex::new(None),
+            arriving: Mutex::new(Arriving::default()),
+            sending: Mutex::new(None),
         }
     }
 
@@ -215,15 +304,36 @@ impl ConfigSyncDomainHandler for SkillsDomainHandler {
     ) -> Result<ConfigSyncDomainPayload, ConfigSyncError> {
         let scope = caller_skill_scope(ctx.caller.clone());
         let (index, held_back) = self.index_for(ctx, ctx.page.after.is_none()).await?;
+        let who = Self::who(ctx);
+        let (who, sending) = (&who, &self.sending);
         let mut page = items::page(&index, &ctx.page, |name| {
             let skills = Arc::clone(&self.skills);
             let scope = scope.clone();
+            // A later page of a skill sent in parts cuts from the reading
+            // the first page made.
+            let read = ctx.page.parts && ctx.page.after.is_some();
             async move {
-                skills
+                if read
+                    && let Some((at, whose, held, files)) = sending
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .as_ref()
+                    && whose == who
+                    && *held == name
+                    && at.elapsed() < super::memory::INDEX_TTL
+                {
+                    return Ok(Some(files.as_ref().clone()));
+                }
+                let files = skills
                     .export_bundle_for_scope(scope, &name)
                     .await
-                    .map(Some)
-                    .map_err(store_error)
+                    .map_err(store_error)?;
+                let bytes: usize = files.iter().map(|(_, b)| b.len()).sum();
+                if bytes > items::ITEM_CONTENT_BYTES {
+                    *sending.lock().unwrap_or_else(PoisonError::into_inner) =
+                        Some((Instant::now(), who.clone(), name, Arc::new(files.clone())));
+                }
+                Ok(Some(files))
             }
         })
         .await?;
@@ -262,15 +372,56 @@ impl ConfigSyncDomainHandler for SkillsDomainHandler {
             ));
         };
         let scope = caller_skill_scope(ctx.caller.clone());
-        let (held, kept_here) = self.index_for(ctx, true).await?;
-        let mut ledger = Ledger::observed(ctx, DOMAIN, &held, &BTreeMap::new(), false).await?;
-        let (mut applied, mut skipped) = (0u64, 0u64);
         let mut warnings: Vec<String> = page
             .not_carried
             .iter()
             .map(|item| format!("skill {item} was not carried"))
             .collect();
-        for item in &page.items {
+        // Parts first: held until their skill's last part, which is then
+        // taken like a whole skill.
+        let who = Self::who(ctx);
+        let mut arrivals: Vec<Option<Result<items::Joined, String>>> = {
+            let mut arriving = self.arriving.lock().unwrap_or_else(PoisonError::into_inner);
+            let now = Instant::now();
+            page.items
+                .iter()
+                .map(|item| item.part.map(|part| arriving.add(&who, item, part, now)))
+                .collect()
+        };
+        let mut skipped = 0u64;
+        for (item, arrival) in page.items.iter().zip(&mut arrivals) {
+            if let Some(Err(why)) = arrival {
+                warnings.push(format!(
+                    "skill {} was not synced: {why}; it is sent again next time",
+                    item.key
+                ));
+                skipped += 1;
+            }
+        }
+        let whole = |arrival: &Option<Result<items::Joined, String>>| {
+            !matches!(
+                arrival,
+                Some(Ok(items::Joined::Pending | items::Joined::Again) | Err(_))
+            )
+        };
+        // Only parts that are not a skill's last: nothing to decide yet, so
+        // the skills here are not read.
+        if !arrivals.iter().any(whole) {
+            let mut result = DomainApplyResult::unchanged(skipped);
+            result.outcome.warnings = warnings;
+            return Ok(result);
+        }
+        let (held, kept_here) = self.index_for(ctx, true).await?;
+        let mut ledger = Ledger::observed(ctx, DOMAIN, &held, &BTreeMap::new(), false).await?;
+        let mut applied = 0u64;
+        for (item, arrival) in page.items.iter().zip(arrivals) {
+            if !whole(&arrival) {
+                continue;
+            }
+            let joined = match arrival {
+                Some(Ok(items::Joined::Whole(files))) => Some(files),
+                _ => None,
+            };
             let at = item.stamp.unwrap_or(0);
             let local = held.get(&item.key).map(String::as_str);
             // Taken only when the other side's copy is the later one (the
@@ -282,7 +433,10 @@ impl ConfigSyncDomainHandler for SkillsDomainHandler {
                 skipped += 1;
                 continue;
             }
-            let Some(files) = items::decode(DOMAIN, item)? else {
+            let Some(files) = (match joined {
+                Some(files) => Some(files),
+                None => items::decode(DOMAIN, item)?,
+            }) else {
                 skipped += 1;
                 continue;
             };

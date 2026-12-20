@@ -1107,6 +1107,7 @@ mod tests {
             files: Some(files),
             base: None,
             stamp: None,
+            part: None,
         }
     }
 
@@ -1405,6 +1406,7 @@ mod tests {
         bad.files = Some(vec![ConfigSyncItemFile {
             path: "a".into(),
             data_b64: String::new(),
+            offset: None,
         }]);
         let page = ItemizedDomainPayload {
             hash: String::new(),

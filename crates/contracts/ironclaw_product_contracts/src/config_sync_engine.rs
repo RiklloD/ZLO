@@ -38,7 +38,9 @@ use futures_util::{StreamExt, TryStreamExt, future, stream};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::config_sync::{CONFIG_SYNC_SCHEMA_VERSION, ConfigSyncDomain, SyncPrimary};
+use crate::config_sync::{
+    CONFIG_SYNC_FEATURE_SKILL_PARTS, CONFIG_SYNC_SCHEMA_VERSION, ConfigSyncDomain, SyncPrimary,
+};
 
 /// Itemized domains carried at the same time.
 const PARALLEL_DOMAINS: usize = 3;
@@ -138,6 +140,8 @@ pub struct SyncManifest {
     /// The main computer as that backend knows it; `None`: a backend that
     /// predates main computers (it is never sent one).
     pub primary: Option<SyncPrimary>,
+    /// What the backend can do beyond the schema (empty from an older one).
+    pub features: BTreeSet<String>,
 }
 
 #[derive(Deserialize)]
@@ -152,9 +156,16 @@ struct RawManifest {
     domains: BTreeMap<String, Digest>,
     #[serde(default)]
     primary: Option<SyncPrimary>,
+    #[serde(default)]
+    features: BTreeSet<String>,
 }
 
 impl SyncManifest {
+    /// Whether the backend sends and takes a large skill in parts.
+    pub fn skill_parts(&self) -> bool {
+        self.features.contains(CONFIG_SYNC_FEATURE_SKILL_PARTS)
+    }
+
     /// Domains this build does not know are dropped, not an error.
     pub fn parse(value: Value) -> Result<Self, serde_json::Error> {
         let raw: RawManifest = serde_json::from_value(value)?;
@@ -168,6 +179,7 @@ impl SyncManifest {
                 })
                 .collect(),
             primary: raw.primary,
+            features: raw.features,
         })
     }
 }
@@ -395,6 +407,8 @@ struct Pass<'a, E> {
     other: End<'a, E>,
     other_id: &'a str,
     stop: Option<&'a AtomicBool>,
+    /// Both ends send and take a large skill in parts.
+    skill_parts: bool,
 }
 
 impl<E: Send> Pass<'_, E> {
@@ -489,6 +503,8 @@ impl<E: Send> Pass<'_, E> {
             let mut request = json!({ "domains": [domain], "have": window, "peer": to_id });
             if leg == Leg::Confirm {
                 request["index_only"] = Value::Bool(true);
+            } else if domain == ConfigSyncDomain::Skills && self.skill_parts {
+                request["parts"] = Value::Bool(true);
             }
             if let Some(after) = &after {
                 request["after"] = Value::String(after.clone());
@@ -669,6 +685,7 @@ pub async fn carry<'a, E: Send>(
     // The main computer sends first: a mirror settles a clash with it
     // before its own changes go back.
     let main_is_other = main_id == Some(theirs.environment_id.as_str());
+    let skill_parts = ours.skill_parts() && theirs.skill_parts();
     let pass = if main_is_other {
         Pass {
             here: other,
@@ -676,6 +693,7 @@ pub async fn carry<'a, E: Send>(
             other: here,
             other_id: &ours.environment_id,
             stop: options.stop,
+            skill_parts,
         }
     } else {
         Pass {
@@ -684,6 +702,7 @@ pub async fn carry<'a, E: Send>(
             other,
             other_id: &theirs.environment_id,
             stop: options.stop,
+            skill_parts,
         }
     };
     // Each itemized domain is its own store on both sides: carried side by
@@ -728,6 +747,7 @@ mod tests {
                 .map(|(domain, hash)| (*domain, (*hash).to_string()))
                 .collect(),
             primary: None,
+            features: BTreeSet::new(),
         }
     }
 
@@ -941,6 +961,135 @@ mod tests {
         assert_eq!(live::<()>(Some(&stop)), Err(PassError::Stopped));
         let said = PassError::Stopped.into_end(|message: String| message);
         assert!(said.contains("stopped"), "{said}");
+    }
+
+    /// A backend that differs on skills, lists `features`, and records the
+    /// export requests it is sent.
+    struct Recorder {
+        id: &'static str,
+        features: Vec<&'static str>,
+        exports: std::sync::Mutex<Vec<Value>>,
+    }
+
+    impl Recorder {
+        fn new(id: &'static str, features: &[&'static str]) -> Self {
+            Self {
+                id,
+                features: features.to_vec(),
+                exports: std::sync::Mutex::default(),
+            }
+        }
+
+        fn asked_for_parts(&self) -> Vec<bool> {
+            self.exports
+                .lock()
+                .expect("exports")
+                .iter()
+                .filter(|request| request.get("index_only").is_none())
+                .map(|request| request.get("parts") == Some(&Value::Bool(true)))
+                .collect()
+        }
+    }
+
+    #[async_trait]
+    impl SyncEnd for Recorder {
+        type Error = ();
+        async fn manifest(&self, _: bool) -> Result<Value, ()> {
+            let mut manifest = json!({
+                "schema_version": 1,
+                "environment_id": self.id,
+                "os": "test",
+                "domains": {"skills": {"hash": self.id, "item_count": 1}},
+            });
+            if !self.features.is_empty() {
+                manifest["features"] = json!(self.features);
+            }
+            Ok(manifest)
+        }
+        async fn export(&self, request: &Value) -> Result<Value, ()> {
+            self.exports.lock().expect("exports").push(request.clone());
+            Ok(json!({"domains": {"skills": {"hash": self.id, "items": []}}}))
+        }
+        async fn apply(&self, _: &Value) -> Result<Value, ()> {
+            Ok(json!({"domains": {}}))
+        }
+    }
+
+    #[tokio::test]
+    async fn skills_are_asked_for_in_parts_only_when_both_ends_can_take_them() {
+        let parts = [CONFIG_SYNC_FEATURE_SKILL_PARTS];
+        for (here, there, expected) in [
+            (&parts[..], &parts[..], true),
+            // An older backend on either end: an item too large for one
+            // page is left out, as before.
+            (&parts[..], &[][..], false),
+            (&[][..], &parts[..], false),
+        ] {
+            let (a, b) = (Recorder::new("a", here), Recorder::new("b", there));
+            sync_pair(&a, &b, SyncMemo::new(), PassOptions::default())
+                .await
+                .expect("pass");
+            let asked: Vec<bool> = a
+                .asked_for_parts()
+                .into_iter()
+                .chain(b.asked_for_parts())
+                .collect();
+            assert_eq!(asked, [expected, expected], "{here:?} / {there:?}");
+        }
+        // A manifest from an older backend, with no features, still reads.
+        let old =
+            SyncManifest::parse(json!({"environment_id": "x", "domains": {}})).expect("manifest");
+        assert!(!old.skill_parts());
+    }
+
+    #[test]
+    fn a_part_cursor_advances_past_its_key_and_before_the_next() {
+        // As `items` cuts them: key, separator, zero-padded part number;
+        // past the last part, `~`.
+        let part = |n: u32| format!("deploy\u{1}{n:06}");
+        assert_eq!(
+            next_of(
+                &json!({"domains": {"memory": {"next": part(0)}}}),
+                Some("cut")
+            ),
+            Ok(Some(part(0)))
+        );
+        assert!(
+            next_of(
+                &json!({"domains": {"memory": {"next": part(1)}}}),
+                Some(&part(0))
+            )
+            .is_ok()
+        );
+        assert!(
+            next_of(
+                &json!({"domains": {"memory": {"next": part(10)}}}),
+                Some(&part(9))
+            )
+            .is_ok()
+        );
+        let done = "deploy\u{1}~".to_string();
+        assert!(
+            next_of(
+                &json!({"domains": {"memory": {"next": done}}}),
+                Some(&part(999))
+            )
+            .is_ok()
+        );
+        assert!(
+            next_of(
+                &json!({"domains": {"memory": {"next": "deploy-b"}}}),
+                Some("deploy\u{1}~")
+            )
+            .is_ok()
+        );
+        assert!(
+            next_of(
+                &json!({"domains": {"memory": {"next": "deploy"}}}),
+                Some(&part(0))
+            )
+            .is_err()
+        );
     }
 
     #[test]
