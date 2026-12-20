@@ -392,6 +392,7 @@ mod tests {
             page: super::super::items::PageRequest::default(),
             fresh: false,
             merge_back: false,
+            authority: crate::config_sync::stamps::Authority::Equal,
             peer_environment_id: Some("peer".into()),
             here: "this computer".into(),
             notes: Arc::new(super::super::notes::SettingsNotes::new(Arc::new(

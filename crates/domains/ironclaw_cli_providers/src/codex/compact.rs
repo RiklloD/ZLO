@@ -20,8 +20,7 @@ use ironclaw_orchestrator::runtime::{TurnEndStatus, TurnEventSink};
 use tokio::sync::watch;
 
 use super::actions::{self, Compacted};
-use super::admission::Admission;
-use super::{CodexConfig, CodexRuntime};
+use super::{CodexConfig, CodexRuntime, Holder, Slots};
 
 /// Idle time before compacting: half a minute inside a 5-minute cache TTL.
 const IDLE_DELAY: Duration = Duration::from_secs(270);
@@ -108,7 +107,7 @@ pub(super) struct IdleArm {
     config: Arc<CodexConfig>,
     sink: Weak<dyn TurnEventSink>,
     bridged: bool,
-    admission: Arc<Admission>,
+    active: Slots,
     compactor: Arc<IdleCompactor>,
     thread_id: ThreadId,
     session: Option<String>,
@@ -122,7 +121,7 @@ impl IdleArm {
             config: Arc::clone(&rt.config),
             sink: rt.sink.clone(),
             bridged: rt.bridge.is_some(),
-            admission: Arc::clone(&rt.admission),
+            active: rt.active.clone(),
             compactor: Arc::clone(&rt.compactor),
             thread_id: thread.thread_id.clone(),
             session: thread.native_session_id.clone(),
@@ -158,7 +157,7 @@ impl IdleArm {
         };
         // The session is ours until the compaction's process is gone; a
         // turn or action holding it means the thread is not idle.
-        let Some(_claim) = self.admission.try_claim(&self.thread_id, "idle compaction") else {
+        let Some(_claim) = self.active.claim_as(&self.thread_id, Holder::Compaction) else {
             return;
         };
         let Some(sink) = self.sink.upgrade() else {

@@ -34,6 +34,8 @@ use ironclaw_product_contracts::inbox::{
     INBOX_MUTATE_COMMAND_ID, INBOX_VIEW, InboxMutationRequest, THREAD_GOAL_SET_COMMAND_ID,
     THREAD_GOAL_VIEW, ThreadGoalSetRequest,
 };
+// arch-exempt: large_file, OrchestratedProductSurface delegates mission logic to mission/ and only adds thin stream/notification hooks, plan #0000
+use ironclaw_product_contracts::mission::*;
 use ironclaw_product_contracts::orchestration::*;
 use ironclaw_product_contracts::product_wire::RebornSubmitTurnResponse;
 use ironclaw_product_contracts::profiles::*;
@@ -89,6 +91,12 @@ pub struct OrchestratedProductSurface {
     /// Caller-scoped inbox invalidation hints emitted on marks, goals,
     /// profile threads, and session imports.
     inbox_hints: Arc<crate::inbox_hints::InboxHintBus>,
+    /// The computed inbox per caller, until a hint or a command stales it.
+    inbox_cache: inbox::InboxReadModel,
+    /// Caller-scoped Mission Control hints and ephemeral live verbs.
+    mission_hints: Arc<crate::mission_hints::MissionHintBus>,
+    /// Optional kernel/product gate readers for `mission.attention`.
+    mission_gates: super::mission::MissionGateSources,
 }
 
 impl OrchestratedProductSurface {
@@ -106,6 +114,9 @@ impl OrchestratedProductSurface {
             workspace: Arc::new(NoWorkspaceFolders),
             triage_sessions: None,
             inbox_hints: Arc::new(crate::inbox_hints::InboxHintBus::new()),
+            inbox_cache: Default::default(),
+            mission_hints: Arc::new(crate::mission_hints::MissionHintBus::new()),
+            mission_gates: super::mission::MissionGateSources::default(),
         }
     }
 
@@ -125,6 +136,24 @@ impl OrchestratedProductSurface {
     /// mutations and orchestrated thread actions wake live subscribers.
     pub fn with_inbox_hints(mut self, inbox_hints: Arc<crate::inbox_hints::InboxHintBus>) -> Self {
         self.inbox_hints = inbox_hints;
+        self
+    }
+
+    /// Share the runtime's [`crate::mission_hints::MissionHintBus`].
+    pub fn with_mission_hints(
+        mut self,
+        mission_hints: Arc<crate::mission_hints::MissionHintBus>,
+    ) -> Self {
+        self.mission_hints = mission_hints;
+        self
+    }
+
+    /// Inject live native gate readers for `mission.attention`.
+    pub fn with_mission_gate_sources(
+        mut self,
+        mission_gates: super::mission::MissionGateSources,
+    ) -> Self {
+        self.mission_gates = mission_gates;
         self
     }
 }
@@ -948,7 +977,9 @@ impl OrchestratedProductSurface {
         }
         Ok(Some(match view {
             v if v == INBOX_VIEW.id => {
-                to_json(inbox::list(engine, self.home.as_ref(), &self.inner, caller).await?)
+                let (home, cache) = (self.home.as_ref(), &self.inbox_cache);
+                let hints = &self.inbox_hints;
+                to_json(inbox::list(engine, home, &self.inner, caller, cache, hints).await?)
                     .map_err(ProductSurfaceError::internal_from)?
             }
             v if v == THREAD_GOAL_VIEW.id => {
@@ -958,6 +989,25 @@ impl OrchestratedProductSurface {
                         .await
                         .and_then(to_json),
                 )?
+            }
+            v if v == MISSION_MAP_VIEW_ID
+                || v == MISSION_ATTENTION_VIEW_ID
+                || v == MISSION_LEDGER_VIEW_ID =>
+            {
+                let out = super::mission::dispatch_query(
+                    engine,
+                    caller,
+                    self.home.as_ref(),
+                    &self.mission_gates,
+                    &self.mission_hints,
+                    v,
+                    input,
+                )
+                .await?;
+                match out {
+                    Some(v) => v,
+                    None => return Ok(None),
+                }
             }
             _ => return Ok(None),
         }))
@@ -988,22 +1038,47 @@ impl OrchestratedProductSurface {
                 let req: InboxMutationRequest = decode(input)?;
                 let thread_id = req.thread_id.clone();
                 let home = self.home.as_ref();
+                let (cache, hints) = (&self.inbox_cache, &self.inbox_hints);
                 let value = answer(
-                    inbox::mutate(engine, home, &self.inner, caller, req)
+                    inbox::mutate(engine, home, &self.inner, caller, cache, hints, req)
                         .await?
                         .and_then(to_json),
                 )?;
-                self.inbox_hints.notify_caller(caller, Some(thread_id));
+                self.inbox_hints
+                    .notify_caller(caller, Some(thread_id.clone()));
+                self.mission_hints.notify_caller(
+                    caller,
+                    MissionHintKind::Structure,
+                    Some(thread_id),
+                );
                 value
             }
             THREAD_GOAL_SET_COMMAND_ID => {
                 let req: ThreadGoalSetRequest = decode(input)?;
                 let thread_id = req.thread_id.clone();
                 let value = answer(inbox::set_goal(engine, caller, req).await.and_then(to_json))?;
-                self.inbox_hints.notify_caller(caller, Some(thread_id));
+                self.inbox_hints
+                    .notify_caller(caller, Some(thread_id.clone()));
+                self.mission_hints.notify_caller(
+                    caller,
+                    MissionHintKind::Structure,
+                    Some(thread_id),
+                );
                 value
             }
-            _ => return Ok(None),
+            _ => {
+                return super::mission::dispatch_command(
+                    self,
+                    engine,
+                    caller,
+                    &self.mission_gates,
+                    &self.inbox_hints,
+                    &self.mission_hints,
+                    operation,
+                    input,
+                )
+                .await;
+            }
         }))
     }
 }
@@ -1016,6 +1091,8 @@ impl ProductSurface for OrchestratedProductSurface {
         mut request: ProductSurfaceInvokeRequest,
     ) -> Result<ProductSurfaceInvokeResponse, ProductSurfaceError> {
         let scope = scope_of(&caller);
+        // Any command may change what the caller's inbox shows.
+        let _stale_inbox = self.inbox_cache.invalidate_when_done(&caller);
         let operation = request.operation_id.as_str().to_string();
         if let Some(output) = self
             .inbox_command(&caller, &operation, request.input.clone())
@@ -1353,12 +1430,20 @@ impl ProductSurface for OrchestratedProductSurface {
                         gate_ref,
                         answer,
                     )?;
+                    self.mission_hints.notify_caller(
+                        &caller,
+                        MissionHintKind::Attention,
+                        Some(id.to_string()),
+                    );
                     return Ok(ProductSurfaceInvokeResponse {
                         output: serde_json::to_value(response)
                             .map_err(ProductSurfaceError::internal_from)?,
                     });
                 }
-                self.inner.invoke(caller, request).await
+                let res = self.inner.invoke(caller.clone(), request).await?;
+                self.mission_hints
+                    .notify_caller(&caller, MissionHintKind::Attention, None);
+                Ok(res)
             }
             CREATE_THREAD_COMMAND_ID => {
                 let response = self.inner.invoke(caller, request).await?;
@@ -1448,6 +1533,13 @@ impl ProductSurface for OrchestratedProductSurface {
         caller: ProductSurfaceCaller,
         request: ProductSurfaceStreamRequest,
     ) -> Result<ProductSurfaceStreamResponse, ProductSurfaceError> {
+        if request.stream_id.as_deref() == Some(MISSION_EVENTS_STREAM_ID) {
+            return Ok(ProductSurfaceStreamResponse {
+                events: Vec::new(),
+                next_cursor: None,
+                subscription: Some(self.mission_hints.subscribe_for_caller(&caller)),
+            });
+        }
         if let Some(bridge) = &self.bridge
             && let Some(id) = request
                 .stream_id

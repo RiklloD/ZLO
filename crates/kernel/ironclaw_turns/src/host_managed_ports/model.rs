@@ -23,8 +23,10 @@ use ironclaw_loop_contracts::{
 
 /// Maximum idle period for a primary assistant model call.
 ///
-/// This is a defense-in-depth bound for every provider, not just NEAR AI. Text
-/// progress resets the watchdog so a healthy long response is not cancelled.
+/// This is a defense-in-depth bound for every provider, not just NEAR AI. Text,
+/// reasoning, and bare `model_progress` reports reset the watchdog so a healthy
+/// long response (a large tool call, a bounded buffered request) is not
+/// cancelled.
 /// It MUST stay below the process runner lease (90s by default) so a hung
 /// provider is surfaced as a retryable `Unavailable` error before the lease
 /// reclaims the runner mid-flight — the failure mode that wedged the Reborn
@@ -348,6 +350,12 @@ where
             "loop model reasoning progress milestone failed during model stream",
         );
     }
+
+    /// Re-arms the idle watchdog and nothing else: no milestone, no text.
+    async fn model_progress(&self) {
+        self.progress_generation
+            .send_modify(|generation| *generation = generation.wrapping_add(1));
+    }
 }
 
 async fn await_with_progress_timeout<F, T>(
@@ -458,6 +466,34 @@ mod tests {
     fn primary_model_call_idle_timeout_is_below_runner_lease() {
         assert!(
             PRIMARY_MODEL_CALL_IDLE_TIMEOUT < ironclaw_processes::DEFAULT_PROCESS_LEASE_DURATION
+        );
+    }
+
+    /// The watchdog bounds silence, not length: a call whose progress
+    /// generation keeps moving outlives the idle timeout, a silent one does
+    /// not. (Through the port: `agent_loop_host_contract.rs`.)
+    #[tokio::test(start_paused = true)]
+    async fn idle_watchdog_progress_resets_and_silence_times_out() {
+        let idle = Duration::from_secs(75);
+        let work = || tokio::time::sleep(Duration::from_secs(180));
+
+        let (generation, updates) = tokio::sync::watch::channel(0_u64);
+        let reporter = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                generation.send_modify(|generation| *generation = generation.wrapping_add(1));
+            }
+        });
+        assert_eq!(
+            await_with_progress_timeout(work(), updates, idle).await,
+            Ok(())
+        );
+        reporter.abort();
+
+        let (_generation, updates) = tokio::sync::watch::channel(0_u64);
+        assert_eq!(
+            await_with_progress_timeout(work(), updates, idle).await,
+            Err(())
         );
     }
 

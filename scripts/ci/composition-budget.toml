@@ -554,7 +554,9 @@ observed_date = "2026-12-01"
 # parallel module migrations do not contend on this file.
 # ✎ 2026-12-09 (merge t3/audit-cli-feature-parity + t3/antigravity-image-generation-plan):
 # 31146 -> 31531 for host_management + image_gen module wiring.
-loc_ceiling = 31531
+# ✎ 2026-12-18 (mission control): 31531 -> 31540 for MissionHintBus, MissionGateSources,
+# and NovaSurfaceHandle assembly wiring (observed 31840 = 31540 + 300, zero added headroom).
+loc_ceiling = 31540
 # Working slack for in-flight PRs. Sized so routine parallel module migrations
 # don't collide on this file while large unreviewed inflow still trips the gate.
 loc_tolerance = 300

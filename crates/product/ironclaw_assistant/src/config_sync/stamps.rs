@@ -11,6 +11,13 @@
 //! other computer or was seen to match it; replacing an item that is not
 //! agreed replaces an edit made here, and the caller keeps a copy of it.
 //!
+//! With a main computer (`SyncPrimary`) the later change still wins,
+//! except where both sides changed an item since they last agreed: then
+//! the main computer's version wins on both sides, and the other's is kept
+//! as a copy ([`Authority`]). Each record keeps the stamp of the version
+//! last agreed (`base`), which is how a mirror tells "the main computer
+//! moved on" from "only I changed it".
+//!
 //! Removal travels only for domains where removing is a plain value (a
 //! config section, an override, a pin, a provider, a key): there the record
 //! keeps a removed item as a dated removal. Elsewhere (profiles, skills,
@@ -33,6 +40,35 @@ struct Entry {
     at: i64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     agreed: bool,
+    /// The stamp of the version last agreed with the other computer, kept
+    /// while this one is an edit made here (`None`: never agreed, or a
+    /// record from before this was kept).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    base: Option<i64>,
+}
+
+impl Entry {
+    /// The stamp last agreed: this one's when it is agreed.
+    fn agreed_at(&self) -> Option<i64> {
+        if self.agreed {
+            Some(self.at)
+        } else {
+            self.base
+        }
+    }
+}
+
+/// Which side's version wins where both changed an item since they last
+/// agreed (the pass's `SyncPrimary`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Authority {
+    /// No main computer, or neither side is it: the later change wins.
+    #[default]
+    Equal,
+    /// The other computer is the main one.
+    Theirs,
+    /// This computer is the main one.
+    Ours,
 }
 
 /// What to do with one incoming item.
@@ -51,6 +87,7 @@ pub enum Decision {
 #[derive(Clone)]
 pub struct Ledger {
     domain: ConfigSyncDomain,
+    authority: Authority,
     entries: BTreeMap<String, Entry>,
     /// No record existed: what is held now predates sync and is stamped
     /// with the store's own time, or as the oldest change.
@@ -100,6 +137,7 @@ impl Ledger {
         };
         Ok(Self {
             domain,
+            authority: ctx.authority,
             entries,
             fresh,
             dirty: false,
@@ -148,12 +186,14 @@ impl Ledger {
             };
             // A change always comes after what it replaced.
             let at = prior.map_or(at, |e| at.max(e.at + 1));
+            let base = prior.and_then(Entry::agreed_at);
             self.entries.insert(
                 key.clone(),
                 Entry {
                     hash: Some(hash.clone()),
                     at,
                     agreed: false,
+                    base,
                 },
             );
             self.dirty = true;
@@ -167,6 +207,7 @@ impl Ledger {
         for key in gone {
             if removals {
                 if let Some(entry) = self.entries.get_mut(&key) {
+                    entry.base = entry.agreed_at();
                     entry.at = now.max(entry.at + 1);
                     entry.hash = None;
                     entry.agreed = false;
@@ -218,6 +259,30 @@ impl Ledger {
         if local.is_none() && own.is_none() {
             return Decision::Take { own_edit: false };
         }
+        // Changed (or removed) here since the two last agreed.
+        let edited_here = own.is_some_and(|e| !e.agreed);
+        if edited_here {
+            match self.authority {
+                // The main computer keeps its own edit; the mirror, which
+                // sees the same, takes it (below).
+                Authority::Ours => return Decision::Keep,
+                // Only this side changed it since they agreed: it goes to
+                // the main computer. The main computer changed it too (or
+                // the two never agreed, as on a first sync): its version
+                // wins, and this side's edit is kept as a copy.
+                Authority::Theirs => {
+                    let moved_on = own.and_then(|e| e.base).is_none_or(|base| at > base);
+                    return if moved_on {
+                        Decision::Take {
+                            own_edit: local.is_some(),
+                        }
+                    } else {
+                        Decision::Keep
+                    };
+                }
+                Authority::Equal => {}
+            }
+        }
         let own_at = own.map_or(0, |e| e.at);
         // Equal stamps: the larger digest wins, the same on both sides.
         if (at, incoming) > (own_at, local) {
@@ -234,10 +299,12 @@ impl Ledger {
             hash: hash.map(str::to_string),
             at,
             agreed: false,
+            base: None,
         });
         if !entry.agreed || entry.at < at {
             entry.agreed = true;
             entry.at = entry.at.max(at);
+            entry.base = None;
             self.dirty = true;
         }
     }
@@ -250,6 +317,7 @@ impl Ledger {
                 hash: hash.map(str::to_string),
                 at,
                 agreed: true,
+                base: None,
             },
         );
         self.dirty = true;
@@ -370,6 +438,7 @@ mod tests {
     fn ledger() -> Ledger {
         Ledger {
             domain: ConfigSyncDomain::Config,
+            authority: Authority::Equal,
             entries: BTreeMap::new(),
             fresh: true,
             dirty: false,
@@ -501,5 +570,134 @@ mod tests {
             Decision::Take { own_edit: true }
         );
         assert_eq!(b.decide("x", Some("h2"), Some("h1"), 0), Decision::Keep);
+    }
+
+    /// The main computer and a mirror, both holding `x` = a, agreed.
+    fn agreed_pair() -> (Ledger, Ledger) {
+        let (mut main, mut mirror) = (ledger(), ledger());
+        main.authority = Authority::Ours;
+        mirror.authority = Authority::Theirs;
+        for side in [&mut main, &mut mirror] {
+            side.observe(&held(&[("x", "a")]), &BTreeMap::new(), false);
+            side.fresh = false;
+            assert_eq!(side.decide("x", Some("a"), Some("a"), 0), Decision::Same);
+        }
+        (main, mirror)
+    }
+
+    fn tick() {
+        std::thread::sleep(std::time::Duration::from_millis(3));
+    }
+
+    #[test]
+    fn where_both_changed_an_item_the_main_computers_version_wins_on_both_sides() {
+        let (mut main, mut mirror) = agreed_pair();
+        main.observe(&held(&[("x", "m")]), &BTreeMap::new(), false);
+        tick();
+        // The mirror's edit is the later one: by time alone it would win.
+        mirror.observe(&held(&[("x", "r")]), &BTreeMap::new(), false);
+        let (m_at, r_at) = (main.stamp("x").unwrap(), mirror.stamp("x").unwrap());
+        assert!(r_at > m_at);
+        assert_eq!(main.decide("x", Some("m"), Some("r"), r_at), Decision::Keep);
+        assert_eq!(
+            mirror.decide("x", Some("r"), Some("m"), m_at),
+            Decision::Take { own_edit: true }
+        );
+        mirror.took("x", Some("m"), m_at);
+        assert_eq!(main.decide("x", Some("m"), Some("m"), m_at), Decision::Same);
+        assert_eq!(
+            mirror.decide("x", Some("m"), Some("m"), m_at),
+            Decision::Same
+        );
+    }
+
+    #[test]
+    fn an_edit_made_only_on_a_mirror_still_reaches_the_main_computer() {
+        let (mut main, mut mirror) = agreed_pair();
+        mirror.observe(&held(&[("x", "r")]), &BTreeMap::new(), false);
+        let r_at = mirror.stamp("x").unwrap();
+        let a_at = main.stamp("x").unwrap();
+        // The main computer has not moved on: the mirror keeps its edit…
+        assert_eq!(
+            mirror.decide("x", Some("r"), Some("a"), a_at),
+            Decision::Keep
+        );
+        // …and the main computer takes it.
+        assert_eq!(
+            main.decide("x", Some("a"), Some("r"), r_at),
+            Decision::Take { own_edit: false }
+        );
+        // An edit made only on the main computer reaches the mirror.
+        let (mut main, mut mirror) = agreed_pair();
+        main.observe(&held(&[("x", "m")]), &BTreeMap::new(), false);
+        let m_at = main.stamp("x").unwrap();
+        assert_eq!(
+            mirror.decide("x", Some("a"), Some("m"), m_at),
+            Decision::Take { own_edit: false }
+        );
+    }
+
+    #[test]
+    fn a_mirrors_edit_based_on_an_older_version_loses_even_after_the_main_computer_agreed_with_another()
+     {
+        let (mut main, mut mirror) = agreed_pair();
+        main.observe(&held(&[("x", "m")]), &BTreeMap::new(), false);
+        let m_at = main.stamp("x").unwrap();
+        // A third computer took m: the main computer's record is agreed now.
+        assert_eq!(main.decide("x", Some("m"), Some("m"), m_at), Decision::Same);
+        tick();
+        mirror.observe(&held(&[("x", "r")]), &BTreeMap::new(), false);
+        // The mirror's edit was made over `a`, before it saw m.
+        assert_eq!(
+            mirror.decide("x", Some("r"), Some("m"), m_at),
+            Decision::Take { own_edit: true }
+        );
+    }
+
+    #[test]
+    fn a_new_mirror_takes_the_main_computers_items_and_sends_up_only_its_own_new_ones() {
+        let mut main = ledger();
+        main.authority = Authority::Ours;
+        main.observe(
+            &held(&[("x", "old")]),
+            &BTreeMap::from([("x".into(), 5)]),
+            false,
+        );
+        let mut mirror = ledger();
+        mirror.authority = Authority::Theirs;
+        // Edited on the new computer before pairing, after the main's.
+        mirror.observe(
+            &held(&[("x", "mine"), ("y", "only-here")]),
+            &BTreeMap::from([("x".into(), 9), ("y".into(), 9)]),
+            false,
+        );
+        assert_eq!(
+            mirror.decide("x", Some("mine"), Some("old"), 5),
+            Decision::Take { own_edit: true }
+        );
+        assert_eq!(
+            main.decide("x", Some("old"), Some("mine"), 9),
+            Decision::Keep
+        );
+        // What only the mirror has goes to the main computer.
+        assert_eq!(
+            main.decide("y", None, Some("only-here"), 9),
+            Decision::Take { own_edit: false }
+        );
+    }
+
+    #[test]
+    fn a_removal_on_the_main_computer_wins_over_a_mirrors_edit() {
+        let (mut main, mut mirror) = agreed_pair();
+        main.observe(&held(&[]), &BTreeMap::new(), true);
+        let gone_at = main.stamp("x").unwrap();
+        tick();
+        mirror.observe(&held(&[("x", "r")]), &BTreeMap::new(), true);
+        assert_eq!(
+            mirror.decide("x", Some("r"), None, gone_at),
+            Decision::Take { own_edit: true }
+        );
+        let r_at = mirror.stamp("x").unwrap();
+        assert_eq!(main.decide("x", None, Some("r"), r_at), Decision::Keep);
     }
 }

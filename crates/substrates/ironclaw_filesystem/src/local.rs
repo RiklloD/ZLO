@@ -552,44 +552,10 @@ impl RootFilesystem for DiskFilesystem {
         after: Option<&str>,
         max_entries: usize,
     ) -> Result<Vec<DirEntry>, FilesystemError> {
-        if max_entries == 0 {
-            return Ok(Vec::new());
-        }
-        let resolved = self
-            .resolve_existing(path, FilesystemOperation::ListDir)
-            .await?;
-        let mut read_dir = tokio::fs::read_dir(resolved)
-            .await
-            .map_err(|error| io_error(path.clone(), FilesystemOperation::ListDir, error))?;
-        let mut page = std::collections::BTreeMap::<String, DirEntry>::new();
-        while let Some(entry) = read_dir
-            .next_entry()
-            .await
-            .map_err(|error| io_error(path.clone(), FilesystemOperation::ListDir, error))?
-        {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if after.is_some_and(|cursor| name.as_str() <= cursor) {
-                continue;
-            }
-            let entry_path =
-                VirtualPath::new(format!("{}/{}", path.as_str().trim_end_matches('/'), name))?;
-            let metadata = entry
-                .metadata()
-                .await
-                .map_err(|error| io_error(entry_path.clone(), FilesystemOperation::Stat, error))?;
-            page.insert(
-                name.clone(),
-                DirEntry {
-                    name,
-                    path: entry_path,
-                    file_type: file_type_from_metadata(&metadata),
-                },
-            );
-            if page.len() > max_entries {
-                page.pop_last();
-            }
-        }
-        Ok(page.into_values().collect())
+        self.list_dir_page_with(path, after, max_entries, async |entry| {
+            entry.metadata().await
+        })
+        .await
     }
 
     async fn stat(&self, path: &VirtualPath) -> Result<FileStat, FilesystemError> {
@@ -638,6 +604,78 @@ impl RootFilesystem for DiskFilesystem {
 }
 
 impl DiskFilesystem {
+    /// Name-ordered keyset page whose `stat` cost is bounded by the page.
+    ///
+    /// Each pass enumerates names only, keeps the smallest `max_entries` names
+    /// after the cursor, and stats just those. A candidate that vanishes
+    /// between enumeration and `stat` is skipped; the page is then refilled
+    /// from a further pass that resumes after the last name already examined,
+    /// so a concurrent delete neither fails the page nor returns it short
+    /// while later entries exist. `stat` is a parameter so tests can count
+    /// calls and delete an entry at the exact race point.
+    async fn list_dir_page_with(
+        &self,
+        path: &VirtualPath,
+        after: Option<&str>,
+        max_entries: usize,
+        stat: impl AsyncFn(&tokio::fs::DirEntry) -> std::io::Result<std::fs::Metadata>,
+    ) -> Result<Vec<DirEntry>, FilesystemError> {
+        if max_entries == 0 {
+            return Ok(Vec::new());
+        }
+        let resolved = self
+            .resolve_existing(path, FilesystemOperation::ListDir)
+            .await?;
+        let mut cursor = after.map(str::to_owned);
+        let mut page = Vec::new();
+        loop {
+            let wanted = max_entries.saturating_sub(page.len());
+            let mut read_dir = tokio::fs::read_dir(&resolved)
+                .await
+                .map_err(|error| io_error(path.clone(), FilesystemOperation::ListDir, error))?;
+            let mut candidates = std::collections::BTreeMap::<String, tokio::fs::DirEntry>::new();
+            let mut more_after_candidates = false;
+            while let Some(entry) = read_dir
+                .next_entry()
+                .await
+                .map_err(|error| io_error(path.clone(), FilesystemOperation::ListDir, error))?
+            {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if cursor
+                    .as_deref()
+                    .is_some_and(|cursor| name.as_str() <= cursor)
+                {
+                    continue;
+                }
+                candidates.insert(name, entry);
+                if candidates.len() > wanted {
+                    candidates.pop_last();
+                    more_after_candidates = true;
+                }
+            }
+            let last_candidate = candidates.keys().next_back().cloned();
+            for (name, entry) in candidates {
+                let entry_path =
+                    VirtualPath::new(format!("{}/{}", path.as_str().trim_end_matches('/'), name))?;
+                match stat(&entry).await {
+                    Ok(metadata) => page.push(DirEntry {
+                        name,
+                        path: entry_path,
+                        file_type: file_type_from_metadata(&metadata),
+                    }),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(io_error(entry_path, FilesystemOperation::Stat, error));
+                    }
+                }
+            }
+            if page.len() >= max_entries || !more_after_candidates {
+                return Ok(page);
+            }
+            cursor = last_candidate;
+        }
+    }
+
     async fn write_file_with_cas(
         &self,
         path: &VirtualPath,
@@ -1149,6 +1187,9 @@ fn io_error(
 fn io_reason(error: std::io::Error) -> String {
     error.kind().to_string()
 }
+
+#[cfg(test)]
+mod page_tests;
 
 #[cfg(test)]
 mod tests {

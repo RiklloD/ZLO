@@ -226,7 +226,7 @@ When ZLO is connected to another computer, everything runs there:
 | Changes, History: status, diff, stage, unstage, discard, undo the last turn | Yes, git runs there |
 | Commit, push, pull | Not yet; disabled with a note |
 | Console | Yes, on a single-user setup (the same condition under which the agent gets a shell). Otherwise it says it isn't available. |
-| Computer use | Uses that machine's screen and permissions. ZLO shows "Computer use on Studio: ready" or what to grant there (Studio being that computer's name). |
+| Computer use | Uses that machine's screen and permissions. ZLO shows nothing when it is ready, or what to grant there (Studio being that computer's name). |
 | Open in editor | Opens VS Code over SSH (`vscode://vscode-remote/ssh-remote+<host>`) when ZLO knows the host |
 | Updates | See [Keeping machines updated](updates.md) |
 

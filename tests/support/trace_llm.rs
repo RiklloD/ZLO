@@ -969,6 +969,7 @@ impl LlmProvider for TraceLlm {
                     cache_creation_input_tokens,
                 } => {
                     return Ok(CompletionResponse {
+                        served_by_model: None,
                         content,
                         input_tokens,
                         output_tokens,
@@ -1023,6 +1024,7 @@ impl LlmProvider for TraceLlm {
                 cache_read_input_tokens,
                 cache_creation_input_tokens,
             } => Ok(ToolCompletionResponse {
+                served_by_model: None,
                 content: Some(content),
                 tool_calls: Vec::new(),
                 input_tokens,
@@ -1052,6 +1054,7 @@ impl LlmProvider for TraceLlm {
                     })
                     .collect();
                 Ok(ToolCompletionResponse {
+                    served_by_model: None,
                     content: None,
                     tool_calls: calls,
                     input_tokens,

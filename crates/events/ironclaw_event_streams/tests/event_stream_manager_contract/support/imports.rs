@@ -12,6 +12,7 @@ use ironclaw_event_streams::{
     InMemoryProjectionUpdateSource, LagReason, NoExposureProjectionRedactionValidator,
     ProductProjectionEnvelope, ProjectionAccessPolicy, ProjectionAccessRequest,
     ProjectionFetchRequest, ProjectionLiveUpdateRequest, ProjectionRedactionValidator,
+    ProjectionReplayOutcome,
     ProjectionStreamAdmissionPolicy, ProjectionStreamAdmissionRequest, ProjectionStreamError,
     ProjectionStreamItem, ProjectionStreamLimits, ProjectionSubscribeRequest, ProjectionTarget,
     ProjectionUpdateSource, ProjectionViewClass,

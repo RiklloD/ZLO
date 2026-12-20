@@ -14,6 +14,7 @@ use ironclaw_host_api::{
 use super::install_bundle::MAX_INSTALL_BUNDLE_FILE_BYTES;
 use super::*;
 
+mod install_intent;
 mod install_name;
 mod listing;
 
@@ -589,53 +590,6 @@ async fn install_bundle_failure_cleans_up_partial_directory() {
     assert_missing(
         backend.as_ref(),
         "/projects/skills/partial-helper/references/guide.md",
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn install_rejects_preexisting_skill_directory_without_deleting_contents() {
-    let filesystem = Arc::new(InMemoryBackend::default());
-    filesystem
-        .write_file(
-            &VirtualPath::new("/projects/skills/existing-helper/references/guide.md").unwrap(),
-            b"# Keep\n",
-        )
-        .await
-        .unwrap();
-    let context = skill_management_context(filesystem.clone(), skill_mounts());
-
-    let error = install_skill(
-        &context,
-        SkillInstallRequest {
-            name: None,
-            content: &skill_md("existing-helper", "description", "PROMPT"),
-            files: &[SkillInstallFile {
-                relative_path: "scripts/run.py",
-                contents: b"print('new')\n",
-            }],
-            source: SkillInstallSource::User,
-            source_url: None,
-        },
-    )
-    .await
-    .unwrap_err();
-
-    assert_eq!(error.kind(), SkillManagementErrorKind::Conflict);
-    assert_file_contents(
-        filesystem.as_ref(),
-        "/projects/skills/existing-helper/references/guide.md",
-        b"# Keep\n",
-    )
-    .await;
-    assert_missing(
-        filesystem.as_ref(),
-        "/projects/skills/existing-helper/SKILL.md",
-    )
-    .await;
-    assert_missing(
-        filesystem.as_ref(),
-        "/projects/skills/existing-helper/scripts/run.py",
     )
     .await;
 }

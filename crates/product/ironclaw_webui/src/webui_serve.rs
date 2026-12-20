@@ -973,7 +973,7 @@ pub(crate) fn is_v2_sse_event_request(request: &Request) -> bool {
         return false;
     }
     let path = request.uri().path();
-    if path == "/api/webchat/v2/inbox/events" {
+    if path == "/api/webchat/v2/inbox/events" || path == "/api/webchat/v2/mission/events" {
         return true;
     }
     let Some(rest) = path.strip_prefix("/api/webchat/v2/threads/") else {

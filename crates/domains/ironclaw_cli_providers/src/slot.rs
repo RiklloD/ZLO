@@ -1,5 +1,5 @@
-//! One thread's turn slot for the drivers that run an agent host per turn
-//! (Antigravity, Muse Code): admission is an atomic take before any await
+//! One thread's turn slot, shared by every driver (Claude CLI, Codex,
+//! Antigravity, Muse Code): admission is an atomic take before any await
 //! or spawn, the running turn is published into the slot once its host
 //! runs, and the slot is released only by the [`Claim`] that took it, on
 //! every exit (normal end, error, panic or a dropped future).
@@ -113,6 +113,22 @@ pub(crate) enum Cancel {
 impl<T> Slots<T> {
     /// Takes the thread's slot, or `None` when something already holds it.
     pub(crate) fn claim(&self, thread: &ThreadId) -> Option<Claim<T>> {
+        self.take(thread, None)
+    }
+
+    /// [`Slots::claim`] with the holder published in the same step, for a
+    /// holder with nothing to prepare: nobody ever sees its slot unfilled.
+    pub(crate) fn claim_as(&self, thread: &ThreadId, holder: T) -> Option<Claim<T>> {
+        self.take(thread, Some(holder))
+    }
+
+    /// Whether anything holds the thread's slot, published or not.
+    pub(crate) fn held(&self, thread: &ThreadId) -> bool {
+        // silent-ok: a poisoned map reads as held, which fails closed
+        self.0.lock().map_or(true, |map| map.contains_key(thread))
+    }
+
+    fn take(&self, thread: &ThreadId, turn: Option<T>) -> Option<Claim<T>> {
         let mut map = self.0.lock().ok()?; // silent-ok: a poisoned map reads as busy, which fails closed
         if map.contains_key(thread) {
             return None;
@@ -124,7 +140,7 @@ impl<T> Slots<T> {
             thread.clone(),
             Slot {
                 claim: id,
-                turn: None,
+                turn,
                 cancelled: Arc::clone(&cancelled),
                 released,
             },
@@ -403,15 +419,8 @@ pub(crate) mod test_support {
         (host, marker)
     }
 
-    /// Start a turn held at the prep gate, Stop it there, then let it go:
-    /// the host must never launch, the turn is reported `Cancelled`, and
-    /// Stop returns only after that report.
-    pub(crate) async fn stop_before_launch<R: TurnRuntime + 'static>(
-        rt: Arc<R>,
-        gate: Arc<PrepGate>,
-        recorder: Arc<Recorder>,
-        marker: &std::path::Path,
-    ) {
+    /// A thread of `rt` and a first message for it.
+    pub(crate) async fn thread_and_input<R: TurnRuntime>(rt: &R) -> (ThreadRecord, TurnInput) {
         let scope = ThreadScope {
             tenant_id: ironclaw_host_api::ids::TenantId::new("t").unwrap(),
             user_id: ironclaw_host_api::ids::UserId::new("u").unwrap(),
@@ -443,6 +452,31 @@ pub(crate) mod test_support {
             work_dir: None,
             linked_machines: None,
         };
+        (thread, input)
+    }
+
+    /// Wait (at most 5 s) until `count` turns were reported finished.
+    pub(crate) async fn finished(recorder: &Recorder, count: usize) -> Vec<TurnOutcome> {
+        for _ in 0..500 {
+            let seen = recorder.0.lock().unwrap().len(); // safety: test support
+            if seen >= count {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        recorder.0.lock().unwrap().clone() // safety: test support
+    }
+
+    /// Start a turn held at the prep gate, Stop it there, then let it go:
+    /// the host must never launch, the turn is reported `Cancelled`, and
+    /// Stop returns only after that report.
+    pub(crate) async fn stop_before_launch<R: TurnRuntime + 'static>(
+        rt: Arc<R>,
+        gate: Arc<PrepGate>,
+        recorder: Arc<Recorder>,
+        marker: &std::path::Path,
+    ) {
+        let (thread, input) = thread_and_input(rt.as_ref()).await;
         let start = tokio::spawn({
             let (rt, thread) = (Arc::clone(&rt), thread.clone());
             async move { rt.start_turn(&thread, input).await }
@@ -514,6 +548,74 @@ mod tests {
         });
         assert!(task.await.is_err());
         assert!(slots.claim(&thread).is_some(), "slot stranded");
+    }
+
+    #[test]
+    fn a_slot_claimed_as_its_holder_is_never_seen_unfilled() {
+        let slots: Slots<u8> = Slots::default();
+        let thread = ThreadId::new("t1").unwrap();
+        assert!(!slots.held(&thread));
+        let claim = slots.claim_as(&thread, 3).unwrap();
+        assert!(slots.held(&thread));
+        assert_eq!(slots.with_turn(&thread, |t| *t), Some(3));
+        assert!(slots.claim_as(&thread, 4).is_none(), "second admission");
+        assert!(matches!(slots.cancel(&thread), Cancel::Running));
+        drop(claim);
+        assert!(!slots.held(&thread));
+        // An unpublished claim holds the slot too.
+        let _claim = slots.claim(&thread).unwrap();
+        assert!(slots.held(&thread));
+    }
+
+    // A turn task the runtime aborts mid-flight (no panic, its future is
+    // just dropped) frees the slot, ends the host's process group and is
+    // still reported failed.
+    #[tokio::test]
+    async fn an_aborted_turn_task_frees_the_slot_and_is_reported_failed() {
+        let recorder = Arc::new(test_support::Recorder::default());
+        let slots: Slots<u8> = Slots::default();
+        let thread = ThreadId::new("t1").unwrap();
+        let claim = slots.claim(&thread).unwrap();
+        let mut child = tokio::process::Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let group = GroupGuard::new(crate::rpc::group_of(&child).unwrap(), "test");
+        let report = ReportGuard::new(
+            recorder.sink(),
+            None,
+            thread.clone(),
+            "run-1".into(),
+            "test",
+        );
+        let (running, started) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            let _guards = (group, report);
+            assert!(claim.fill(1));
+            running.send(()).unwrap();
+            std::future::pending::<()>().await;
+        });
+        started.await.unwrap();
+        assert!(slots.held(&thread));
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert!(!slots.held(&thread), "slot stranded");
+        assert!(slots.claim(&thread).is_some());
+        let status = tokio::time::timeout(std::time::Duration::from_secs(5), child.wait())
+            .await
+            .expect("the group was not killed")
+            .unwrap();
+        assert!(!status.success());
+        for _ in 0..200 {
+            if !recorder.0.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let finished = recorder.0.lock().unwrap().clone();
+        assert_eq!(finished.len(), 1, "{finished:?}");
+        assert_eq!(finished[0].status, TurnEndStatus::Failed);
     }
 
     // Review (2nd round, B): a Stop that lands between admission and

@@ -15,13 +15,21 @@ use crate::descriptors::ProductSurfaceCommandDescriptor;
 #[serde(rename_all = "snake_case")]
 pub enum BackgroundTask {
     ThreadTitles,
+    Outcomes,
 }
 
-/// A provider from the LLM catalog and one of its models.
+/// A provider from the LLM catalog and one of its models, or a coding-agent
+/// CLI (by orchestrator runtime id; the CLI crate says which can run tasks)
+/// and one of its models.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskModelChoice {
     pub provider_id: String,
     pub model: String,
+    /// The CLI's reasoning effort (`low`, `high`, ...), as the runtime
+    /// catalog lists it; `None` keeps the CLI's default. API providers
+    /// ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 /// Every task's model; `None` turns the task off.
@@ -29,12 +37,15 @@ pub struct TaskModelChoice {
 pub struct TaskModels {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_titles: Option<TaskModelChoice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcomes: Option<TaskModelChoice>,
 }
 
 impl TaskModels {
     pub fn get(&self, task: BackgroundTask) -> Option<&TaskModelChoice> {
         match task {
             BackgroundTask::ThreadTitles => self.thread_titles.as_ref(),
+            BackgroundTask::Outcomes => self.outcomes.as_ref(),
         }
     }
 }
@@ -98,6 +109,21 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&empty).expect("ser"),
             serde_json::json!({})
+        );
+        let cli: TaskModels = serde_json::from_value(serde_json::json!({
+            "thread_titles": {"provider_id": "claude-cli", "model": "claude-sonnet-5-5",
+                "effort": "low"}
+        }))
+        .expect("cli");
+        assert_eq!(
+            cli.get(BackgroundTask::ThreadTitles)
+                .and_then(|c| c.effort.as_deref()),
+            Some("low")
+        );
+        // No effort: the field is left out, as older readers expect.
+        assert_eq!(
+            serde_json::to_value(&set).expect("ser")["thread_titles"],
+            serde_json::json!({"provider_id": "glm", "model": "glm-4.6"})
         );
     }
 }

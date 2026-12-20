@@ -433,7 +433,7 @@ pub fn back_to_threads(s: &mut State) {
 }
 
 pub fn in_settings(s: &State) -> bool {
-    !matches!(s.page, Page::Chat | Page::Draft)
+    !matches!(s.page, Page::Chat | Page::Draft | Page::Mission)
 }
 
 /// Esc closes what the user last opened: a model picker, else
@@ -457,6 +457,10 @@ fn dismiss(s: &mut State) -> bool {
     }
     if s.workspace.default_computer_menu {
         s.workspace.default_computer_menu = false;
+        return true;
+    }
+    if s.remote.config_sync.main.menu {
+        s.remote.config_sync.main.menu = false;
         return true;
     }
     if in_settings(s) {

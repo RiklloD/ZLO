@@ -33,6 +33,8 @@ struct Links {
     links: Vec<PeerLinkSummary>,
     receiver: Option<PeerReceiver>,
     access: PeerLinkAccess,
+    /// Each `carry_thread` asked of these links: thread and computer.
+    carried: std::sync::Mutex<Vec<(String, String)>>,
 }
 
 #[async_trait]
@@ -79,6 +81,17 @@ impl PeerLinkService for Links {
         };
         Ok(receiver.call_peer_tool(caller, tool, request.input).await)
     }
+    async fn carry_thread(
+        &self,
+        thread_id: &str,
+        environment: &str,
+    ) -> Result<Value, PeerLinkError> {
+        self.carried
+            .lock()
+            .unwrap()
+            .push((thread_id.to_string(), environment.to_string()));
+        Ok(json!({"status": "moved", "remote_thread_id": "arrived-1"}))
+    }
     async fn resources(&self, environment_id: &str) -> Result<EnvironmentResources, PeerLinkError> {
         // Every answering computer is idle; one without a receiver is silent.
         if self.receiver.is_some() && environment_id == VPS {
@@ -97,6 +110,7 @@ async fn linked(access: PeerLinkAccess) -> (Harness, Harness) {
         links: vec![link("vps", level, false, "2099-01-01T00:00:00Z")],
         receiver: Some(PeerReceiver::new(Arc::clone(&there.engine), scope())),
         access,
+        carried: Default::default(),
     }));
     (here, there)
 }
@@ -144,6 +158,7 @@ async fn the_linked_note_is_only_there_while_a_link_is_active() {
         ],
         receiver: None,
         access: PeerLinkAccess::Full,
+        carried: Default::default(),
     }));
     assert_eq!(
         only_dead.engine.linked_machines_note().await,
@@ -166,13 +181,26 @@ async fn the_linked_note_is_only_there_while_a_link_is_active() {
 }
 
 #[tokio::test]
-async fn files_are_listed_read_and_fetched_at_read_only_and_secrets_refused() {
-    let (here, _there) = linked(PeerLinkAccess::ReadOnly).await;
+async fn files_require_operate_access_and_secrets_are_refused() {
     let dir = tempfile::tempdir().unwrap();
     let notes = dir.path().join("notes.txt");
     std::fs::write(&notes, "one\ntwo\nthree\n").unwrap();
     std::fs::write(dir.path().join(".env"), "TOKEN=x").unwrap();
     std::fs::write(dir.path().join("id_ed25519"), "key").unwrap();
+
+    // `ReadOnly` links stay scoped to capabilities/tasks/link-threads: no host files.
+    let (ro_here, _ro_there) = linked(PeerLinkAccess::ReadOnly).await;
+    let ro_refused = ro_here
+        .engine
+        .call_tool(
+            "t3_files",
+            &ctx("files-ro"),
+            &json!({"action": "read", "path": notes, "environment": "vps"}),
+        )
+        .await;
+    assert_eq!(ro_refused["error"], "peer_refused", "{ro_refused}");
+
+    let (here, _there) = linked(PeerLinkAccess::Operate).await;
     let from = ctx("files-caller");
     let call = |input: Value| {
         let here = &here;
@@ -489,6 +517,7 @@ async fn silent_computers_show_offline_and_auto_skips_them() {
         links: vec![silent, link("vps", "full", false, "2099-01-01T00:00:00Z")],
         receiver: Some(PeerReceiver::new(Arc::clone(&there.engine), scope())),
         access: PeerLinkAccess::Full,
+        carried: Default::default(),
     }));
     let from = ctx("liveness-caller");
     let note = here.engine.linked_machines_note().await.unwrap();
@@ -523,5 +552,88 @@ async fn silent_computers_show_offline_and_auto_skips_them() {
         picked.map(|l| l.label),
         Some("vps".to_string()),
         "the preferred but silent computer is skipped"
+    );
+}
+
+/// Links that only record what `carry_thread` was asked.
+fn recording_links() -> Arc<Links> {
+    Arc::new(Links {
+        links: vec![link("vps", "full", false, "2099-01-01T00:00:00Z")],
+        receiver: None,
+        access: PeerLinkAccess::Full,
+        carried: Default::default(),
+    })
+}
+
+/// `t3_thread action="move"` hands the named thread and `to_environment`
+/// to the host's carrier; a missing target, a working thread and a thread
+/// moving itself during its own turn never reach it.
+#[tokio::test]
+async fn move_hands_the_thread_and_target_to_the_carrier() {
+    let here = harness().await;
+    let links = recording_links();
+    here.engine.set_peer_links(links.clone());
+    titled(&here, "mover", "Mover").await;
+    let caller = ctx("caller");
+
+    let moved = here
+        .engine
+        .call_tool(
+            "t3_thread",
+            &caller,
+            &json!({"action": "move", "thread": "mover", "to_environment": "vps"}),
+        )
+        .await;
+    assert_eq!(moved["status"], "moved", "{moved}");
+    assert_eq!(moved["remote_thread_id"], "arrived-1", "{moved}");
+
+    let missing = here
+        .engine
+        .call_tool(
+            "t3_thread",
+            &caller,
+            &json!({"action": "move", "thread": "mover"}),
+        )
+        .await;
+    assert_eq!(missing["ok"], false, "{missing}");
+
+    let mut in_turn = ctx("mover");
+    in_turn.run_id = Some("run-1".into());
+    let itself = here
+        .engine
+        .call_tool(
+            "t3_thread",
+            &in_turn,
+            &json!({"action": "move", "to_environment": "vps"}),
+        )
+        .await;
+    assert_eq!(itself["error"], "thread_running", "{itself}");
+
+    assert_eq!(
+        *links.carried.lock().unwrap(),
+        vec![("mover".to_string(), "vps".to_string())]
+    );
+}
+
+/// A linked computer may move this computer's threads only over a full
+/// link: `read_only` and `operate` are refused before the carrier.
+#[tokio::test]
+async fn a_remote_move_needs_a_full_link() {
+    let there = harness().await;
+    let links = recording_links();
+    there.engine.set_peer_links(links.clone());
+    titled(&there, "theirs", "Theirs").await;
+    let input = json!({"action": "move", "thread": "theirs", "to_environment": "vps"});
+    for access in [PeerLinkAccess::ReadOnly, PeerLinkAccess::Operate] {
+        let refused = call_there(&there, access, "t3_thread", input.clone()).await;
+        assert_eq!(refused["error"], "peer_refused", "{refused}");
+    }
+    assert!(links.carried.lock().unwrap().is_empty());
+
+    let moved = call_there(&there, PeerLinkAccess::Full, "t3_thread", input).await;
+    assert_eq!(moved["status"], "moved", "{moved}");
+    assert_eq!(
+        *links.carried.lock().unwrap(),
+        vec![("theirs".to_string(), "vps".to_string())]
     );
 }

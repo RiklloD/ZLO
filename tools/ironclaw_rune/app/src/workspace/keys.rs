@@ -66,6 +66,11 @@ const BINDINGS: &[Binding] = &[
         tx.animated();
         super::toggle_status_bar(s)
     }),
+    // The map of every profile's open work, and back to the classic view.
+    ("Mission Control", "mod+shift+u", |s, tx| {
+        tx.animated();
+        crate::mission::toggle(s)
+    }),
     ("Toggle Light and Dark", "mod+shift+y", |s, tx| {
         super::toggle_scheme(s, tx)
     }),
@@ -179,6 +184,14 @@ pub(super) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         // Taken only when ⌘-held flipped, so the frame rebuilds: the ⌘N
         // badges and the composer's live "Steer/Queue message" follow it.
         return s.workspace.inbox.cmd_held != was;
+    }
+    // The map's own keys (digits, Space, Esc, the arrows) while it shows
+    // and nothing floats over it.
+    if s.page == crate::state::Page::Mission
+        && s.workspace.command.is_none()
+        && crate::mission::on_key(s, ev, tx)
+    {
+        return true;
     }
     if ev.key == Key::Escape {
         return super::dismiss(s);

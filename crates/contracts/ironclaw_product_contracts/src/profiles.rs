@@ -16,6 +16,10 @@ use crate::descriptors::{ProductSurfaceCommandDescriptor, ProductView};
 /// Id of the profile every thread without one belongs to.
 pub const DEFAULT_PROFILE_ID: &str = "default";
 
+/// Built-in profile for Nova (Mission Control overseeing chief-of-staff
+/// assistant). Hidden from map profile seats.
+pub const NOVA_PROFILE_ID: &str = "nova";
+
 /// Supermemory settings carried by a profile. Stored only; the Supermemory
 /// integration reads them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +76,10 @@ pub struct ProfileSettings {
     /// `None` follows the global auto-approve setting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_mode: Option<ApprovalMode>,
+    /// When true, the profile stays visible on the Mission Control map but
+    /// its outcomes and answers are never sent to Nova's model.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private_to_nova: bool,
 }
 
 /// Per-profile approval mode. Hard safety floors (actions the policy always

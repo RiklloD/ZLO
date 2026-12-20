@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{Extension, Path, Query, State};
-use axum::http::{HeaderName, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use futures::Stream;
@@ -20,7 +20,7 @@ use ironclaw_product_contracts::session_import::{
     SESSION_IMPORT_COMMAND, SESSION_IMPORT_PROJECTS_VIEW, SESSION_IMPORT_VIEW, SessionImportRequest,
 };
 use ironclaw_product_contracts::surface::{
-    BoundProductSurface, ProductSurfaceCaller, ProductSurfaceStreamRequest,
+    BoundProductSurface, ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceStreamRequest,
     ProductSurfaceStreamResponse,
 };
 use ironclaw_product_contracts::task_models::{
@@ -41,14 +41,57 @@ use crate::webui_v2::sse_capacity::{SSE_MAX_LIFETIME, SseAcquireResult, SseSlot}
 const INBOX_SSE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(25);
 
 /// `GET /api/webchat/v2/inbox` — rows joined and classified by the backend.
+///
+/// The list is large (every thread the caller owns) and phones re-read it on
+/// each `inbox_changed` hint, so it carries a strong `ETag` of its exact bytes
+/// and answers `If-None-Match` with `304 Not Modified` and no body.
 pub async fn inbox_list(
     State(state): State<WebUiV2State>,
     Extension(caller): Extension<ProductSurfaceCaller>,
-) -> Result<Json<Value>, WebUiV2HttpError> {
+    headers: HeaderMap,
+) -> Result<Response, WebUiV2HttpError> {
     let view = INBOX_VIEW.descriptor();
-    Ok(Json(
-        query_product_view(state.services(), caller, view, serde_json::json!({}), None).await?,
-    ))
+    let value: Value =
+        query_product_view(state.services(), caller, view, serde_json::json!({}), None).await?;
+    let body = serde_json::to_vec(&value)
+        .map_err(|error| WebUiV2HttpError::from(ProductSurfaceError::internal_from(error)))?;
+    Ok(json_with_etag(body, headers.get(header::IF_NONE_MATCH)))
+}
+
+/// A JSON body tagged with `"sha256-<hex>"`, or `304` when the caller already
+/// holds exactly these bytes. Private: the response is never cached by
+/// intermediaries because it is per caller.
+fn json_with_etag(body: Vec<u8>, if_none_match: Option<&HeaderValue>) -> Response {
+    let etag = format!("\"sha256-{}\"", ironclaw_common::hashing::sha256_hex(&body));
+    let matches = if_none_match
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value
+                .split(',')
+                .any(|candidate| candidate.trim().trim_start_matches("W/") == etag)
+        });
+    let etag_value = HeaderValue::from_str(&etag).ok();
+    let mut response = if matches {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        (
+            [(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            )],
+            body,
+        )
+            .into_response()
+    };
+    let headers = response.headers_mut();
+    if let Some(etag_value) = etag_value {
+        headers.insert(header::ETAG, etag_value);
+    }
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-cache"),
+    );
+    response
 }
 
 /// `GET /api/webchat/v2/inbox/events` — caller-scoped SSE stream of coalesced

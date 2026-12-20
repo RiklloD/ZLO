@@ -408,7 +408,7 @@ fn permissions_card(p: &Palette, id: &str, cu: &ComputerState, k: &Kit) -> El {
 }
 
 /// One line about the backend computer's computer use, with Hide.
-fn remote_line_card(p: &Palette, id: &str, line: String, ready: bool, k: &Kit) -> El {
+fn remote_line_card(p: &Palette, id: &str, line: String, k: &Kit) -> El {
     let hide_id = id.to_string();
     row()
         .key("cu-remote-readiness")
@@ -420,7 +420,7 @@ fn remote_line_card(p: &Palette, id: &str, line: String, ready: bool, k: &Kit) -
         .radius(8.)
         .fill(p.surface_overlay)
         .border(1., p.border)
-        .child(txt(line, XS, if ready { p.text_faint } else { p.text }).wrap())
+        .child(txt(line, XS, p.text).wrap())
         .child(ghost_button(
             k,
             "cu-remote-hide",
@@ -450,23 +450,20 @@ pub fn view(
     if !cu.missing.is_empty() && !cu.permissions_hidden {
         return Some(permissions_card(p, id, cu, k));
     }
-    // A remote backend: its own readiness, in the same place. "Ready" shows
-    // until the agent starts driving apps (or Hide); a gap shows until Hide.
-    // On an existing thread we only explain when another computer can do it.
+    // A remote backend: its own readiness, in the same place. Only a gap
+    // shows (until Hide); "ready" is never announced.
     if let Some(remote) = &cu.remote
         && cu.enabled
         && !cu.permissions_hidden
-        && (!remote.readiness.ready() || cu.session.is_none())
+        && let Some(mut line) =
+            super::remote::line(&crate::remote::computer_label(s), &remote.readiness)
     {
-        let mut line = super::remote::line(&crate::remote::computer_label(s), &remote.readiness);
-        if !remote.readiness.ready()
-            && let Some((_, peer_label)) = super::remote::capable_peer(s)
-        {
+        if let Some((_, peer_label)) = super::remote::capable_peer(s) {
             line.push_str(&format!(
                 ". Start a new thread on {peer_label} to use computer use."
             ));
         }
-        return Some(remote_line_card(p, id, line, remote.readiness.ready(), k));
+        return Some(remote_line_card(p, id, line, k));
     }
     let session = cu.session.as_ref().filter(|_| !cu.hidden)?;
     let status = status_of(cu, session);

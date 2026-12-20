@@ -25,8 +25,16 @@ pub(super) struct Remote {
     pub(super) at: Instant,
 }
 
-/// The short line for `computer`'s readiness.
-pub fn line(computer: &str, r: &ComputerUseReadiness) -> String {
+/// The short line for what `computer` lacks for computer use; `None` when it
+/// is ready (nobody needs telling that).
+pub fn line(computer: &str, r: &ComputerUseReadiness) -> Option<String> {
+    if r.ready() {
+        return None;
+    }
+    Some(gap_line(computer, r))
+}
+
+fn gap_line(computer: &str, r: &ComputerUseReadiness) -> String {
     if r.platform == ComputerUsePlatform::Unsupported {
         return format!(
             "Computer use isn't available on {computer}: no engine runs on its operating system"
@@ -60,11 +68,7 @@ pub fn line(computer: &str, r: &ComputerUseReadiness) -> String {
             missing.join(" and ")
         );
     }
-    if r.ready() {
-        format!("Computer use on {computer}: ready")
-    } else {
-        format!("Computer use on {computer}: permissions unknown — check them on {computer}")
-    }
+    format!("Computer use on {computer}: permissions unknown — check them on {computer}")
 }
 
 /// Whether the app reads computer-use readiness from the backend: always for
@@ -177,29 +181,28 @@ mod tests {
 
     #[test]
     fn the_line_names_the_backend_computer_and_what_it_lacks() {
+        assert_eq!(line("Studio", &readiness(Granted, Granted)), None);
         assert_eq!(
-            line("Studio", &readiness(Granted, Granted)),
-            "Computer use on Studio: ready"
+            line("Studio", &readiness(Granted, Missing)).as_deref(),
+            Some("Computer use on Studio: needs Screen Recording — grant it on Studio")
         );
         assert_eq!(
-            line("Studio", &readiness(Granted, Missing)),
-            "Computer use on Studio: needs Screen Recording — grant it on Studio"
+            line("Studio", &readiness(Missing, Missing)).as_deref(),
+            Some(
+                "Computer use on Studio: needs Accessibility and Screen Recording — grant it on Studio"
+            )
         );
         assert_eq!(
-            line("Studio", &readiness(Missing, Missing)),
-            "Computer use on Studio: needs Accessibility and Screen Recording — grant it on Studio"
-        );
-        assert_eq!(
-            line("Studio", &readiness(Unknown, Granted)),
-            "Computer use on Studio: permissions unknown — check them on Studio"
+            line("Studio", &readiness(Unknown, Granted)).as_deref(),
+            Some("Computer use on Studio: permissions unknown — check them on Studio")
         );
         let no_engine = ComputerUseReadiness {
             engine: ComputerUseEngineState::Missing,
             ..readiness(Granted, Granted)
         };
         assert_eq!(
-            line("Studio", &no_engine),
-            "Computer use on Studio: no engine installed — install one in Settings → Plugins"
+            line("Studio", &no_engine).as_deref(),
+            Some("Computer use on Studio: no engine installed — install one in Settings → Plugins")
         );
         let unsupported = ComputerUseReadiness {
             platform: ComputerUsePlatform::Unsupported,
@@ -207,7 +210,7 @@ mod tests {
             screen_recording: ComputerUsePermissionState::NotApplicable,
             ..readiness(Granted, Granted)
         };
-        let said = line("Box", &unsupported);
+        let said = line("Box", &unsupported).unwrap_or_default();
         assert_eq!(
             said,
             "Computer use isn't available on Box: no engine runs on its operating system"
@@ -231,19 +234,22 @@ mod tests {
         };
         assert_eq!(
             line("Fedora", &fedora(ComputerUseWaylandHelper::Active)),
-            "Computer use on Fedora: ready"
+            None
         );
-        let missing = line("Fedora", &fedora(ComputerUseWaylandHelper::Missing));
+        let missing =
+            line("Fedora", &fedora(ComputerUseWaylandHelper::Missing)).unwrap_or_default();
         assert!(
             missing.starts_with("Computer use on Fedora: install the GNOME Wayland helper"),
             "{missing}"
         );
         assert!(!missing.contains("macOS") && !missing.contains("Screen Recording"));
         // GNOME 49: the helper is installed and a login loads it.
-        let not_loaded = line("Fedora", &fedora(ComputerUseWaylandHelper::NotLoaded));
+        let not_loaded =
+            line("Fedora", &fedora(ComputerUseWaylandHelper::NotLoaded)).unwrap_or_default();
         assert!(not_loaded.contains("log out and back in"), "{not_loaded}");
         // GNOME 50+: the helper refuses to run, so a login never helps.
-        let unsupported = line("Fedora", &fedora(ComputerUseWaylandHelper::Unsupported));
+        let unsupported =
+            line("Fedora", &fedora(ComputerUseWaylandHelper::Unsupported)).unwrap_or_default();
         assert!(
             unsupported.starts_with("Computer use on Fedora: ")
                 && unsupported.contains("GNOME 50+")

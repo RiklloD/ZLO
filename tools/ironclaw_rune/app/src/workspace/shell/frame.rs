@@ -148,6 +148,7 @@ fn breadcrumb(s: &State, p: &Palette, cx: &mut Cx<State>, k: &Kit, layer: &mut V
             (profile, title)
         }
         Page::Draft => (draft::profile_name(s), "New thread".into()),
+        Page::Mission => crate::mission::crumbs(s),
         page => {
             let label = settings_pages(s)
                 .into_iter()
@@ -185,6 +186,7 @@ fn breadcrumb(s: &State, p: &Palette, cx: &mut Cx<State>, k: &Kit, layer: &mut V
     let mut bar = Toolbar::new().leading(crumbs);
     let actions = match s.page {
         Page::Chat if s.chat.is_some() => crate::chat::titlebar_actions(s, cx, k, layer),
+        Page::Mission => crate::mission::titlebar_actions(s, k),
         _ => None,
     };
     if let Some(actions) = actions {

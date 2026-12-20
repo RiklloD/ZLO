@@ -45,6 +45,7 @@ INTERACTIONS = {
     "typing": ("bench-typing", 7.0),
     "shelf": ("bench-shelf", 4.0),
     "tools": ("bench-tools", 5.0),
+    "mission": ("bench-mission", 6.5),
 }
 
 PHASES = ["view_cpu", "commit_cpu", "layout_cpu", "text_cpu", "paint_cpu", "encode_ms"]

@@ -1,0 +1,681 @@
+//! Mission Control wire DTOs, views, and commands.
+//!
+//! Shared between the gateway (`ironclaw_assistant`, `ironclaw_webui`) and
+//! clients (`zlo_client`, `ironclaw_rune`, mobile) so there are no mirror DTOs.
+//!
+//! Hierarchy: Profile -> Project (root thread + goal in v1) -> Task (depth-1
+//! delegated child) -> Subagents (depth >= 2 count/dots).
+//! Settled work is excluded from `MissionMap` (represented only as counts and
+//! recent core notches) and lives in the paginated searchable ledger
+//! (`MISSION_LEDGER_VIEW`).
+
+use serde::{Deserialize, Serialize};
+
+use crate::descriptors::{ProductSurfaceCommandDescriptor, ProductView};
+use crate::inbox::{GoalRecord, InboxEngine};
+
+/// Maximum UTF-8 character length of a stored outcome summary.
+pub const MAX_OUTCOME_CHARS: usize = 280;
+
+/// Maximum number of recent settled timestamps returned for profile core notches.
+pub const MAX_RECENT_SETTLED_NOTCHES: usize = 18;
+
+/// Maximum UTF-8 character length returned by `mission.read_answer`.
+pub const MAX_READ_ANSWER_CHARS: usize = 4_000;
+
+/// How an outcome summary was produced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutcomeSource {
+    TaskModel,
+    ChildResult,
+    Excerpt,
+    Error,
+}
+
+/// Lifecycle state of a project (root thread) on the Mission Control map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MapProjectState {
+    /// Lead thread is planning or starting work.
+    Planning,
+    /// Lead or at least one task is active, queued, or waiting.
+    Open,
+    /// All work finished and the person has not read the outcome yet.
+    CompleteUnread,
+    /// All work finished and the person has read it; dims and settles later.
+    CompleteRead,
+    /// Idle past the park threshold or stopped by the person.
+    Parked,
+}
+
+/// Lifecycle state of a task (delegated child thread) on the map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MapTaskState {
+    Queued,
+    Working,
+    NeedsYou,
+    Limited,
+    NewResult,
+    Done,
+    Broken,
+}
+
+/// Remote or local computer where a project or task executes.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct MapEnvironment {
+    pub environment_id: String,
+    pub label: String,
+    #[serde(default = "default_true")]
+    pub reachable: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Static warning indicator when a running turn crosses a tool-call or spend
+/// threshold (runaway-agent visibility without animation cost).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskHeat {
+    pub tool_calls: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_usd_cents: Option<u64>,
+    pub reason: String,
+}
+
+/// One delegated task inside a project (depth-1 child thread).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MapTask {
+    pub thread_id: String,
+    pub title: String,
+    pub state: MapTaskState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_since: Option<i64>,
+    pub last_activity_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_reset_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome_source: Option<OutcomeSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_verb: Option<String>,
+    pub engine: InboxEngine,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs_on: Option<MapEnvironment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_branch: Option<String>,
+    #[serde(default)]
+    pub live_subagents: u32,
+    #[serde(default)]
+    pub total_subagents: u32,
+    #[serde(default)]
+    pub activity_seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heat: Option<TaskHeat>,
+}
+
+/// One project inside a profile (in v1, `project_id == lead_thread_id`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MapProject {
+    pub project_id: String,
+    pub lead_thread_id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<GoalRecord>,
+    /// Pinned on the map: retains its slot and never auto-settles or parks.
+    #[serde(default)]
+    pub keep: bool,
+    pub state: MapProjectState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome_source: Option<OutcomeSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_verb: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_since: Option<i64>,
+    pub last_activity_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_ended_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visited_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_reset_at: Option<i64>,
+    pub engine: InboxEngine,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs_on: Option<MapEnvironment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_branch: Option<String>,
+    #[serde(default)]
+    pub live_subagents: u32,
+    #[serde(default)]
+    pub total_subagents: u32,
+    #[serde(default)]
+    pub activity_seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heat: Option<TaskHeat>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<MapTask>,
+}
+
+/// One profile seat on the Mission Control map.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MapProfile {
+    pub profile_id: String,
+    pub display_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_activity_at: Option<i64>,
+    #[serde(default)]
+    pub settled_count: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_settled_at: Option<i64>,
+    /// Unix ms of up to 18 settled projects in the last 14 days (core notches).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_settled_notches: Vec<i64>,
+    #[serde(default)]
+    pub private_to_nova: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub projects: Vec<MapProject>,
+    /// Idle or stopped projects collapsed into the profile's single "Parked" node.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parked_projects: Vec<MapProject>,
+}
+
+/// Source kind of an attention item requiring human action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttentionKind {
+    Approval,
+    CliApproval,
+    SignIn,
+    Question,
+    Secret,
+    LinkComputer,
+    CheckFailed,
+    Broken,
+}
+
+impl AttentionKind {
+    /// True when preselecting a choice or allowing Nova suggestions is forbidden
+    /// for safety (prompt-injection defense: section 9.3).
+    pub const fn forbids_preselect(self) -> bool {
+        matches!(
+            self,
+            Self::Approval | Self::CliApproval | Self::SignIn | Self::Secret | Self::LinkComputer
+        )
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Approval => "approval",
+            Self::CliApproval => "cli_approval",
+            Self::SignIn => "sign_in",
+            Self::Question => "question",
+            Self::Secret => "secret",
+            Self::LinkComputer => "link_computer",
+            Self::CheckFailed => "check_failed",
+            Self::Broken => "broken",
+        }
+    }
+}
+
+/// One selectable choice on an attention card.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttentionChoice {
+    pub id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Set only on `Question` / `CheckFailed` / `Broken`; always false on
+    /// approvals, sign-ins, secrets, and link requests.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recommended: bool,
+}
+
+/// One item in the backend-joined attention queue ("Needs you").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttentionItem {
+    pub kind: AttentionKind,
+    pub source_ref: String,
+    pub thread_id: String,
+    pub root_thread_id: String,
+    pub profile_id: String,
+    pub project_title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_title: Option<String>,
+    /// Tool name for approvals so identical gates within one project stack.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
+    pub question: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<AttentionChoice>,
+    /// Choice id suggested by Nova on a `Question`; never set on gated kinds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nova_suggestion: Option<String>,
+    pub raised_at: i64,
+    /// Number of queued or blocked sibling tasks waiting behind this item.
+    #[serde(default)]
+    pub blocks: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nudged_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    /// Form field id for `Question` items (e.g. `"q1"`), so clients can submit
+    /// an answer directly from the overview queue without refetching the timeline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question_field_id: Option<String>,
+}
+
+/// Whole-map read model returned by `mission.map`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissionMap {
+    pub revision: u64,
+    #[serde(default)]
+    pub profiles: Vec<MapProfile>,
+    #[serde(default)]
+    pub attention: Vec<AttentionItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nova_thread_id: Option<String>,
+}
+
+/// Response of `mission.attention`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissionAttentionResponse {
+    pub revision: u64,
+    #[serde(default)]
+    pub items: Vec<AttentionItem>,
+}
+
+/// Presence mode controlling Nova's escalation ladder.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MissionPresenceMode {
+    #[default]
+    Here,
+    Away,
+    Quiet,
+}
+
+/// Payload-light SSE hint kind on `/api/webchat/v2/mission/events`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MissionHintKind {
+    Structure,
+    Attention,
+    Outcome,
+    Activity,
+    Present,
+}
+
+/// Ephemeral in-memory verb for a working thread (never written to DB).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissionLiveVerb {
+    pub thread_id: String,
+    pub verb: String,
+    pub activity_seq: u64,
+}
+
+/// Navigation or confirmation directive emitted by Nova's `mission.present`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MissionPresentAction {
+    FlyToProfile,
+    FlyToProject,
+    OpenSheet,
+    SurfaceDecision,
+    ConfirmStart,
+}
+
+/// Proposed project start awaiting explicit human confirmation (when Nova
+/// tries to start work outside a direct user turn).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissionPendingStart {
+    pub profile_id: String,
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissionPresentDirective {
+    pub action: MissionPresentAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attention_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nova_suggestion: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_start: Option<MissionPendingStart>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// One SSE frame on `mission.events`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissionHintEvent {
+    pub revision: u64,
+    pub kind: MissionHintKind,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thread_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_verb: Option<MissionLiveVerb>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub present: Option<MissionPresentDirective>,
+}
+
+/// Paginated settled history row (`mission.ledger`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissionLedgerRow {
+    pub thread_id: String,
+    pub profile_id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_objective: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome_source: Option<OutcomeSource>,
+    pub settled_at: i64,
+    pub last_activity_at: i64,
+    #[serde(default)]
+    pub task_count: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissionLedgerRequest {
+    pub profile_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissionLedgerPage {
+    #[serde(default)]
+    pub rows: Vec<MissionLedgerRow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+    #[serde(default)]
+    pub total_count: u64,
+}
+
+/// Action on an attention mark row (`orch_attention_marks`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttentionMarkAction {
+    Seen,
+    Nudged,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissionAttentionMarkRequest {
+    pub kind: AttentionKind,
+    pub source_ref: String,
+    pub action: AttentionMarkAction,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissionMarkReadRequest {
+    pub thread_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissionSettleRequest {
+    pub thread_ids: Vec<String>,
+    /// True to settle, false to undo settle / reopen onto the map.
+    pub settle: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MissionOrigin {
+    #[default]
+    Person,
+    Nova,
+    Schedule,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissionStartRequest {
+    pub profile_id: String,
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<String>,
+    #[serde(default)]
+    pub origin: MissionOrigin,
+    /// Must be true (or originate from a live person message in Nova's thread)
+    /// when `origin == MissionOrigin::Nova`.
+    #[serde(default)]
+    pub confirmed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissionStartResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    pub profile_id: String,
+    #[serde(default)]
+    pub needs_confirmation: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmation_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissionNovaThreadResponse {
+    pub thread_id: String,
+    pub profile_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissionReadAnswerRequest {
+    pub thread_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissionReadAnswerResponse {
+    pub thread_id: String,
+    pub profile_id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<String>,
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissionAck {
+    pub revision: u64,
+}
+
+pub const MISSION_MAP_VIEW_ID: &str = "mission.map";
+pub const MISSION_MAP_VIEW: ProductView<serde_json::Value, MissionMap> =
+    ProductView::new(MISSION_MAP_VIEW_ID, false);
+
+pub const MISSION_ATTENTION_VIEW_ID: &str = "mission.attention";
+pub const MISSION_ATTENTION_VIEW: ProductView<serde_json::Value, MissionAttentionResponse> =
+    ProductView::new(MISSION_ATTENTION_VIEW_ID, false);
+
+pub const MISSION_LEDGER_VIEW_ID: &str = "mission.ledger";
+pub const MISSION_LEDGER_VIEW: ProductView<MissionLedgerRequest, MissionLedgerPage> =
+    ProductView::new(MISSION_LEDGER_VIEW_ID, true);
+
+pub const MISSION_EVENTS_STREAM_ID: &str = "mission.events";
+
+pub const MISSION_MARK_ATTENTION_COMMAND_ID: &str = "mission.attention.mark";
+pub const MISSION_MARK_ATTENTION_COMMAND: ProductSurfaceCommandDescriptor<
+    MissionAttentionMarkRequest,
+    MissionAck,
+> = ProductSurfaceCommandDescriptor::new(MISSION_MARK_ATTENTION_COMMAND_ID);
+
+pub const MISSION_MARK_READ_COMMAND_ID: &str = "mission.project.mark_read";
+pub const MISSION_MARK_READ_COMMAND: ProductSurfaceCommandDescriptor<
+    MissionMarkReadRequest,
+    MissionAck,
+> = ProductSurfaceCommandDescriptor::new(MISSION_MARK_READ_COMMAND_ID);
+
+pub const MISSION_SETTLE_COMMAND_ID: &str = "mission.project.settle";
+pub const MISSION_SETTLE_COMMAND: ProductSurfaceCommandDescriptor<
+    MissionSettleRequest,
+    MissionAck,
+> = ProductSurfaceCommandDescriptor::new(MISSION_SETTLE_COMMAND_ID);
+
+pub const MISSION_START_COMMAND_ID: &str = "mission.start";
+pub const MISSION_START_COMMAND: ProductSurfaceCommandDescriptor<
+    MissionStartRequest,
+    MissionStartResponse,
+> = ProductSurfaceCommandDescriptor::new(MISSION_START_COMMAND_ID);
+
+pub const MISSION_NOVA_THREAD_COMMAND_ID: &str = "mission.nova.thread";
+pub const MISSION_NOVA_THREAD_COMMAND: ProductSurfaceCommandDescriptor<
+    serde_json::Value,
+    MissionNovaThreadResponse,
+> = ProductSurfaceCommandDescriptor::new(MISSION_NOVA_THREAD_COMMAND_ID);
+
+pub const MISSION_PRESENT_COMMAND_ID: &str = "mission.present";
+pub const MISSION_PRESENT_COMMAND: ProductSurfaceCommandDescriptor<
+    MissionPresentDirective,
+    MissionAck,
+> = ProductSurfaceCommandDescriptor::new(MISSION_PRESENT_COMMAND_ID);
+
+pub const MISSION_READ_ANSWER_COMMAND_ID: &str = "mission.read_answer";
+pub const MISSION_READ_ANSWER_COMMAND: ProductSurfaceCommandDescriptor<
+    MissionReadAnswerRequest,
+    MissionReadAnswerResponse,
+> = ProductSurfaceCommandDescriptor::new(MISSION_READ_ANSWER_COMMAND_ID);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mission_map_round_trips_and_enforces_preselect_policy() {
+        assert!(AttentionKind::Approval.forbids_preselect());
+        assert!(AttentionKind::CliApproval.forbids_preselect());
+        assert!(AttentionKind::SignIn.forbids_preselect());
+        assert!(AttentionKind::Secret.forbids_preselect());
+        assert!(AttentionKind::LinkComputer.forbids_preselect());
+        assert!(!AttentionKind::Question.forbids_preselect());
+        assert!(!AttentionKind::CheckFailed.forbids_preselect());
+        assert!(!AttentionKind::Broken.forbids_preselect());
+
+        let map = MissionMap {
+            revision: 42,
+            profiles: vec![MapProfile {
+                profile_id: "zlo".into(),
+                display_name: "ZLO".into(),
+                icon_revision: None,
+                section: Some("Work".into()),
+                git_branch: Some("main".into()),
+                folder: Some("/Users/lorik/ironclaw".into()),
+                last_activity_at: Some(1_700_000_000_000),
+                settled_count: 14,
+                last_settled_at: Some(1_699_900_000_000),
+                recent_settled_notches: vec![1_699_900_000_000],
+                private_to_nova: false,
+                projects: vec![MapProject {
+                    project_id: "t-1".into(),
+                    lead_thread_id: "t-1".into(),
+                    title: "Cut cold start under 1.5s".into(),
+                    goal: None,
+                    keep: false,
+                    state: MapProjectState::Open,
+                    outcome: Some("Trimmed boot sequence by 640 ms.".into()),
+                    outcome_source: Some(OutcomeSource::TaskModel),
+                    live_verb: Some("Running cargo test".into()),
+                    working_since: Some(1_700_000_000_000),
+                    last_activity_at: 1_700_000_005_000,
+                    last_ended_at: None,
+                    visited_at: None,
+                    limit_reset_at: None,
+                    engine: InboxEngine {
+                        runtime_id: "ironclaw".into(),
+                        provider: Some("anthropic".into()),
+                        model: Some("claude-fable-5-2".into()),
+                    },
+                    runs_on: None,
+                    worktree_branch: Some("perf/boot".into()),
+                    live_subagents: 1,
+                    total_subagents: 2,
+                    activity_seq: 9,
+                    heat: None,
+                    tasks: vec![],
+                }],
+                parked_projects: vec![],
+            }],
+            attention: vec![AttentionItem {
+                kind: AttentionKind::Question,
+                source_ref: "call-1".into(),
+                thread_id: "t-2".into(),
+                root_thread_id: "t-1".into(),
+                profile_id: "zlo".into(),
+                project_title: "Cut cold start under 1.5s".into(),
+                task_title: Some("Profile SQLite open".into()),
+                subagent_title: None,
+                tool_name: None,
+                question: "Keep WAL synchronous=NORMAL?".into(),
+                why: Some("Cuts boot write stall by 120 ms with crash safety intact.".into()),
+                choices: vec![AttentionChoice {
+                    id: "normal".into(),
+                    label: "Keep NORMAL".into(),
+                    description: None,
+                    recommended: true,
+                }],
+                nova_suggestion: None,
+                raised_at: 1_700_000_004_000,
+                blocks: 2,
+                seen_at: None,
+                nudged_at: None,
+                run_id: Some("run-1".into()),
+                question_field_id: Some("q1".into()),
+            }],
+            nova_thread_id: Some("nova-root".into()),
+        };
+
+        let json = serde_json::to_string(&map).expect("serialize MissionMap");
+        let back: MissionMap = serde_json::from_str(&json).expect("deserialize MissionMap");
+        assert_eq!(back, map);
+    }
+
+    #[test]
+    fn mission_hint_event_round_trips() {
+        let hint = MissionHintEvent {
+            revision: 7,
+            kind: MissionHintKind::Activity,
+            thread_ids: vec!["t-1".into()],
+            live_verb: Some(MissionLiveVerb {
+                thread_id: "t-1".into(),
+                verb: "Reading 3 files".into(),
+                activity_seq: 11,
+            }),
+            present: None,
+        };
+        let json = serde_json::to_string(&hint).expect("serialize hint");
+        let back: MissionHintEvent = serde_json::from_str(&json).expect("deserialize hint");
+        assert_eq!(back, hint);
+    }
+}

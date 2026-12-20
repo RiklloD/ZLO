@@ -260,6 +260,60 @@ fn nothing_is_sent_between_two_other_computers() {
 }
 
 #[test]
+fn the_main_computer_is_read_on_the_computers_page_chosen_here_and_named_on_a_mirror_pair() {
+    let (mut s, mut pump, gw_a, gw_b) = two_computers(Computer::ThisMac);
+    let with_main = |id: &str, main: Option<&str>, set_at: i64| {
+        Answer::ok(
+            serde_json::json!({"schema_version": 1, "environment_id": id, "os": "macos",
+                "domains": {"config": {"hash": "c1", "item_count": 1}},
+                "primary": {"environment_id": main, "set_at": set_at}})
+            .to_string(),
+        )
+    };
+    gw_a.route("/config-sync/manifest", with_main("mac", None, 0));
+    gw_b.route("/config-sync/manifest", with_main("env-b", None, 0));
+    gw_a.route("/config-sync/apply", applied(&[]));
+    gw_b.route("/config-sync/apply", applied(&[]));
+    config_sync::sync(&mut s);
+    settle(&mut s, &mut pump);
+    // Not on the Computers page: not read.
+    assert!(s.remote.config_sync.main.here.is_none());
+
+    s.page = crate::state::Page::Computers;
+    config_sync::sync(&mut s);
+    settle(&mut s, &mut pump);
+    assert_eq!(s.remote.config_sync.main.here.as_deref(), Some("mac"));
+    assert_eq!(config_sync::main_id(&s), None);
+
+    // Choosing this computer tells its backend, then Box B at once.
+    let applies = gw_b.requests_to("/config-sync/apply");
+    // This computer's backend keeps it, as a real one does.
+    gw_a.route("/config-sync/manifest", with_main("mac", Some("mac"), 99));
+    config_sync::choose_main(&mut s, Some("mac".into()));
+    settle(&mut s, &mut pump);
+    assert_eq!(config_sync::main_id(&s), Some("mac"));
+    assert_eq!(gw_a.requests_to("/config-sync/apply"), 1);
+    // Box B still says none: the pass hands the choice on.
+    assert!(gw_b.requests_to("/config-sync/apply") > applies);
+
+    // A main computer that is neither end: the pass carries nothing, and
+    // the line says why.
+    gw_a.route("/config-sync/manifest", with_main("mac", Some("env-c"), 50));
+    gw_b.route(
+        "/config-sync/manifest",
+        with_main("env-b", Some("env-c"), 50),
+    );
+    let exports = gw_a.requests_to("/config-sync/export");
+    config_sync::sync_now(&mut s, "env-b");
+    settle(&mut s, &mut pump);
+    assert_eq!(gw_a.requests_to("/config-sync/export"), exports);
+    assert_eq!(
+        text(&s),
+        "Box B and this computer each sync with the main computer, a computer not saved here"
+    );
+}
+
+#[test]
 fn a_reply_for_a_computer_that_went_away_is_dropped() {
     let (mut s, mut pump, gw_a, gw_b) = two_computers(Computer::ThisMac);
     gw_a.route("/config-sync/manifest", manifest("mac", "c1", "p1"));

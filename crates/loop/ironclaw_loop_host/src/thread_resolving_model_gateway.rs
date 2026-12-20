@@ -236,4 +236,8 @@ impl HostManagedModelStreamSink for LoopProgressHostStreamSink {
     async fn safe_reasoning_delta(&self, safe_delta: String) {
         self.inner.model_reasoning_update(safe_delta).await;
     }
+
+    async fn progress(&self) {
+        self.inner.model_progress().await;
+    }
 }

@@ -38,6 +38,7 @@ use crate::workspace::shell::update_button;
 
 pub(crate) mod default_computer;
 pub mod fixtures;
+pub(crate) mod main_computer;
 mod mesh;
 pub(crate) mod qr;
 mod roles;
@@ -104,7 +105,8 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>) -> El 
     body = body
         .child(group_header(p, "Computers", None))
         .child(computer_cards)
-        .children(default_computer::row_card(s, k, layer));
+        .children(default_computer::row_card(s, k, layer))
+        .children(main_computer::row_card(s, k, layer));
 
     // 3. Phones & devices (folded pairing QR + paired devices)
     if s.rt.backend.is_some() || s.fixture {

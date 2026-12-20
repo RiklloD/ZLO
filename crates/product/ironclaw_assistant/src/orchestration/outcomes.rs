@@ -1,0 +1,361 @@
+//! Outcome generator (`orch_outcomes`) on completed and failed turns.
+//!
+//! Runs on `TurnCompletedListener::turn_completed`, mirroring `ThreadTitler` in
+//! `inbox.rs`:
+//! 1. Failed / interrupted turns immediately get an `OutcomeSource::Error` row.
+//! 2. Completed turns try a short completion on `BackgroundTask::Outcomes`
+//!    (`prompts/outcome.md`), capped to the last 6,000 chars of the final
+//!    answer (never raw tool output).
+//! 3. Fallback chain: `task_model` -> delegated child's own `summary`
+//!    (`OutcomeSource::ChildResult`) -> first 240 chars of the final answer
+//!    cut at a sentence boundary (`OutcomeSource::Excerpt`).
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex as StdMutex, PoisonError, Weak};
+
+use ironclaw_host_api::ids::{ActivityId, ThreadId};
+use ironclaw_orchestrator::engine::{Engine, TurnCompletedListener};
+use ironclaw_orchestrator::model::{ThreadRecord, now_ms};
+use ironclaw_orchestrator::outcomes::{
+    EXCERPT_FALLBACK_CHARS, OUTCOME_SYSTEM_PROMPT, OutcomeRecord, bound_outcome_text,
+};
+use ironclaw_product_contracts::mission::{MAX_OUTCOME_CHARS, MissionHintKind, OutcomeSource};
+use ironclaw_product_contracts::surface::{
+    ProductSurface, ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceInvokeRequest,
+    ProductSurfaceQueryRequest,
+};
+use ironclaw_product_contracts::task_models::{
+    BackgroundTask, TASK_COMPLETE_COMMAND, TaskCompletionRequest, TaskCompletionResult,
+};
+use serde::Deserialize;
+
+use crate::mission_hints::MissionHintBus;
+use crate::reborn_services::TIMELINE_VIEW;
+
+/// Maximum trailing characters of the final assistant answer sent to the
+/// outcome task model (ARCHITECTURE.md §4).
+const ANSWER_INPUT_MAX_CHARS: usize = 6_000;
+const ASK_INPUT_MAX_CHARS: usize = 1_000;
+const OUTCOME_MAX_TOKENS: u32 = 120;
+const TIMELINE_LIMIT: u64 = 40;
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct TimelineDoc {
+    messages: Vec<TimelineMsg>,
+}
+
+#[derive(Deserialize)]
+struct TimelineMsg {
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    content: Option<String>,
+}
+
+fn tail_chars(raw: &str, max_chars: usize) -> String {
+    let total = raw.chars().count();
+    if total <= max_chars {
+        return raw.to_string();
+    }
+    raw.chars().skip(total - max_chars).collect()
+}
+
+fn head_chars(raw: &str, max_chars: usize) -> String {
+    raw.chars().take(max_chars).collect()
+}
+
+fn build_outcome_prompt(ask: Option<&str>, answer: &str) -> String {
+    let mut out = String::new();
+    if let Some(ask) = ask
+        && !ask.trim().is_empty()
+    {
+        out.push_str("<task_ask>\n");
+        out.push_str(&head_chars(ask.trim(), ASK_INPUT_MAX_CHARS));
+        out.push_str("\n</task_ask>\n\n");
+    }
+    out.push_str("<final_answer>\n");
+    out.push_str(&tail_chars(answer.trim(), ANSWER_INPUT_MAX_CHARS));
+    out.push_str("\n</final_answer>");
+    out
+}
+
+pub(super) struct OutcomeGenerator {
+    engine: Weak<Engine>,
+    surface: Weak<dyn ProductSurface>,
+    running: StdMutex<HashMap<ThreadId, bool>>,
+    mission_hints: Option<Arc<MissionHintBus>>,
+}
+
+impl OutcomeGenerator {
+    fn new(
+        engine: Weak<Engine>,
+        surface: Weak<dyn ProductSurface>,
+        mission_hints: Option<Arc<MissionHintBus>>,
+    ) -> Self {
+        Self {
+            engine,
+            surface,
+            running: StdMutex::new(HashMap::new()),
+            mission_hints,
+        }
+    }
+
+    fn running(&self) -> std::sync::MutexGuard<'_, HashMap<ThreadId, bool>> {
+        self.running.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn schedule(self: &Arc<Self>, thread: ThreadRecord) {
+        {
+            let mut running = self.running();
+            if let Some(again) = running.get_mut(&thread.thread_id) {
+                *again = true;
+                return;
+            }
+            running.insert(thread.thread_id.clone(), false);
+        }
+        let generator = Arc::clone(self);
+        tokio::spawn(async move {
+            loop {
+                match generator.generate_if_needed(&thread).await {
+                    Ok(true) => {
+                        if let Some(hints) = &generator.mission_hints {
+                            hints.notify_kind(
+                                thread.scope.tenant_id.clone(),
+                                Some(thread.scope.user_id.clone()),
+                                MissionHintKind::Outcome,
+                                Some(thread.thread_id.as_str().to_string()),
+                            );
+                        }
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        tracing::debug!(?error, thread_id = %thread.thread_id, "outcome generation skipped");
+                    }
+                }
+                let mut running = generator.running();
+                match running.get_mut(&thread.thread_id) {
+                    Some(again) if *again => *again = false,
+                    _ => {
+                        running.remove(&thread.thread_id);
+                        break;
+                    }
+                }
+            }
+        });
+    }
+
+    async fn generate_if_needed(&self, thread: &ThreadRecord) -> Result<bool, ProductSurfaceError> {
+        let (Some(engine), Some(surface)) = (self.engine.upgrade(), self.surface.upgrade()) else {
+            return Ok(false);
+        };
+        let store = engine.store();
+        let id = &thread.thread_id;
+        let Some(turn) = store
+            .latest_turn_info(id)
+            .await
+            .map_err(ProductSurfaceError::internal_from)?
+        else {
+            return Ok(false);
+        };
+        let run_key = turn.run_id.clone().unwrap_or_else(|| turn.turn_id.clone());
+        if store
+            .has_outcome(id, &run_key)
+            .await
+            .map_err(ProductSurfaceError::internal_from)?
+        {
+            return Ok(false);
+        }
+
+        // Failed or interrupted turns write an Error outcome directly so broken
+        // nodes explain why they stopped without opening the transcript.
+        if turn.status == "failed" || turn.status == "interrupted" {
+            let reason = turn
+                .error
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(if turn.status == "interrupted" {
+                    "Turn interrupted before finishing."
+                } else {
+                    "Turn failed before producing an answer."
+                });
+            let record = OutcomeRecord {
+                thread_id: id.clone(),
+                run_id: run_key,
+                text: reason.to_string(),
+                source: OutcomeSource::Error,
+                created_at: now_ms(),
+            };
+            return store
+                .record_outcome(&record)
+                .await
+                .map_err(ProductSurfaceError::internal_from);
+        }
+
+        if turn.status != "completed" {
+            return Ok(false);
+        }
+
+        let caller = ProductSurfaceCaller::new(
+            thread.scope.tenant_id.clone(),
+            thread.scope.user_id.clone(),
+            thread.scope.agent_id.clone(),
+            thread.scope.project_id.clone(),
+        );
+
+        let (ask, answer) = read_ask_and_final_answer(surface.as_ref(), &caller, id).await;
+
+        // 1. Try cheap task model (`BackgroundTask::Outcomes`).
+        if let Some(answer_text) = answer.as_deref().filter(|s| !s.trim().is_empty()) {
+            let completion = TaskCompletionRequest {
+                task: BackgroundTask::Outcomes,
+                system: OUTCOME_SYSTEM_PROMPT.to_string(),
+                prompt: build_outcome_prompt(ask.as_deref(), answer_text),
+                max_tokens: OUTCOME_MAX_TOKENS,
+            };
+            if let Ok(input) = serde_json::to_value(completion)
+                && let Ok(cap_id) = TASK_COMPLETE_COMMAND.capability_id()
+                && let Ok(response) = surface
+                    .invoke(
+                        caller.clone(),
+                        ProductSurfaceInvokeRequest {
+                            operation_id: cap_id,
+                            input,
+                            activity_id: ActivityId::new(),
+                        },
+                    )
+                    .await
+                && let Ok(result) = serde_json::from_value::<TaskCompletionResult>(response.output)
+                && let Some(model_text) = result
+                    .text
+                    .as_deref()
+                    .and_then(|t| bound_outcome_text(t, MAX_OUTCOME_CHARS))
+            {
+                let record = OutcomeRecord {
+                    thread_id: id.clone(),
+                    run_id: run_key,
+                    text: model_text,
+                    source: OutcomeSource::TaskModel,
+                    created_at: now_ms(),
+                };
+                return store
+                    .record_outcome(&record)
+                    .await
+                    .map_err(ProductSurfaceError::internal_from);
+            }
+        }
+
+        // 2. Fallback: delegated child's own result.
+        if let Ok(Some(task)) = store.task_for_child(id).await
+            && let Some(summary) = task
+                .result
+                .as_deref()
+                .and_then(|s| bound_outcome_text(s, MAX_OUTCOME_CHARS))
+        {
+            let record = OutcomeRecord {
+                thread_id: id.clone(),
+                run_id: run_key,
+                text: summary,
+                source: OutcomeSource::ChildResult,
+                created_at: now_ms(),
+            };
+            return store
+                .record_outcome(&record)
+                .await
+                .map_err(ProductSurfaceError::internal_from);
+        }
+
+        // 3. Fallback: first 240 chars of final answer cut at sentence end.
+        if let Some(excerpt) = answer
+            .as_deref()
+            .and_then(|a| bound_outcome_text(a, EXCERPT_FALLBACK_CHARS))
+        {
+            let record = OutcomeRecord {
+                thread_id: id.clone(),
+                run_id: run_key,
+                text: excerpt,
+                source: OutcomeSource::Excerpt,
+                created_at: now_ms(),
+            };
+            return store
+                .record_outcome(&record)
+                .await
+                .map_err(ProductSurfaceError::internal_from);
+        }
+
+        Ok(false)
+    }
+}
+
+/// Read the first user ask and the final assistant answer (never tool output)
+/// from the thread's scoped timeline view.
+pub(super) async fn read_ask_and_final_answer(
+    surface: &dyn ProductSurface,
+    caller: &ProductSurfaceCaller,
+    thread_id: &ThreadId,
+) -> (Option<String>, Option<String>) {
+    let request = ProductSurfaceQueryRequest {
+        view_id: TIMELINE_VIEW.id.to_string(),
+        input: serde_json::json!({
+            "thread_id": thread_id.as_str(),
+            "limit": TIMELINE_LIMIT,
+        }),
+        cursor: None,
+        limit: None,
+    };
+    let Ok(page) = surface.query(caller.clone(), request).await else {
+        return (None, None);
+    };
+    let Some(item) = page.items.into_iter().next() else {
+        return (None, None);
+    };
+    let Ok(doc) = serde_json::from_value::<TimelineDoc>(item) else {
+        return (None, None);
+    };
+    let ask = doc
+        .messages
+        .iter()
+        .find(|m| m.kind == "user")
+        .and_then(|m| m.content.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let answer = doc
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.kind == "assistant")
+        .and_then(|m| m.content.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    (ask, answer)
+}
+
+struct OutcomeOnCompletion(Arc<OutcomeGenerator>);
+
+impl TurnCompletedListener for OutcomeOnCompletion {
+    fn turn_completed(&self, thread: &ThreadRecord) {
+        self.0.schedule(thread.clone());
+    }
+
+    fn busy(&self, thread: &ThreadId) -> bool {
+        self.0.running().contains_key(thread)
+    }
+}
+
+/// Wire outcome generation onto `engine`'s turn-completed listener list.
+pub(super) fn outcomes_on_completion(
+    engine: &Arc<Engine>,
+    surface: &Arc<dyn ProductSurface>,
+    mission_hints: Option<Arc<MissionHintBus>>,
+) -> Arc<OutcomeGenerator> {
+    let generator = Arc::new(OutcomeGenerator::new(
+        Arc::downgrade(engine),
+        Arc::downgrade(surface),
+        mission_hints,
+    ));
+    engine.add_turn_listener(Arc::new(OutcomeOnCompletion(Arc::clone(&generator))));
+    generator
+}

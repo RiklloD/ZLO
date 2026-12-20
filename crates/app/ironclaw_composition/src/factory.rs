@@ -390,6 +390,7 @@ pub(crate) struct RebornRuntimeStores {
     /// in-memory graphs run without orchestration.
     // arch-exempt: optional_arc, libSQL-only engine absent on other backends, plan #orchestrator-stage-3
     pub(crate) orchestrator: Option<Arc<ironclaw_orchestrator::engine::Engine>>,
+    pub(crate) nova_surface: Arc<ironclaw_assistant::orchestration::NovaSurfaceHandle>,
     /// Approvals, live stream and MCP tokens of CLI threads; set with `orchestrator`.
     // arch-exempt: optional_arc, libSQL-only like the engine it serves, plan #25
     pub(crate) cli_bridge: Option<Arc<ironclaw_cli_providers::bridge::CliBridge>>,

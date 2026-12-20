@@ -35,10 +35,15 @@ mod oidc;
 // readiness snapshot and the operator-only Prometheus scrape. See the module docs.
 mod operator_observability;
 mod outside_mcp;
+mod peer_background;
+mod peer_carry;
 mod peer_client;
 #[cfg(test)]
 mod peer_link_tests;
+mod peer_move_routes;
 mod peer_routes;
+mod peer_sync;
+mod peer_sync_routes;
 mod product_auth;
 // Self-update ("update all machines"): the operator routes over the
 // binary-implemented `SelfUpdateService` port. See the module docs.

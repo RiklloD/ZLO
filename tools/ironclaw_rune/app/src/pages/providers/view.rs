@@ -10,7 +10,7 @@ use rune::{Cx, El, col, el, row, text};
 use rune_kit::Kit;
 use zlo_client::operator_llm::{LlmConfigSnapshot, LlmProviderView};
 use zlo_client::orchestration::RouteProvider;
-use zlo_client::task_models::TaskModelChoice;
+use zlo_client::task_models::{BackgroundTask, TaskModelChoice};
 
 use super::catalog::{Kind, display_name, kind_of};
 use super::{CODEX_ADAPTER, Models, ProvidersState, Tab, connected, task_choices};
@@ -87,18 +87,50 @@ fn tab_panel(tab: &str, content: El) -> El {
         .child(content)
 }
 
+/// What a background task's row says, and the key prefix of its controls.
+fn task_copy(task: BackgroundTask) -> (&'static str, &'static str, &'static str) {
+    match task {
+        BackgroundTask::ThreadTitles => (
+            "Thread titles",
+            "Names a thread after its first reply. One model for every profile.",
+            "title",
+        ),
+        BackgroundTask::Outcomes => (
+            "Outcomes",
+            "Writes two sentences on what each finished turn produced, for mission control.",
+            "outcome",
+        ),
+    }
+}
+
 fn render_task_models(s: &State, k: &Kit) -> El {
+    let mut card = card(&s.palette).key("task-models").gap(12.);
+    for task in [BackgroundTask::ThreadTitles, BackgroundTask::Outcomes] {
+        card = card.child(render_task_row(s, k, task));
+    }
+    card
+}
+
+/// One background task: its name, what it does, its model, and the list of
+/// models while open.
+fn render_task_row(s: &State, k: &Kit, task: BackgroundTask) -> El {
     let p = &s.palette;
     let ps = &s.pages.providers;
-    let current = ps
-        .task_models
-        .as_ref()
-        .and_then(|m| m.thread_titles.clone());
+    let (name, about, key) = task_copy(task);
+    let current = ps.task_models.as_ref().and_then(|m| m.get(task).cloned());
     let label = current.as_ref().map_or_else(
         || "Off".to_string(),
-        |c| format!("{} · {}", display_name(&c.provider_id), c.model),
+        |c| {
+            let effort = c.effort.as_deref().map(|e| format!(" · {e}"));
+            format!(
+                "{} · {}{}",
+                display_name(&c.provider_id),
+                c.model,
+                effort.unwrap_or_default()
+            )
+        },
     );
-    let mut card = card(p).key("task-models").child(
+    let mut block = col().key(format!("task-model-row-{key}")).w_full().child(
         row()
             .w_full()
             .gap(12.)
@@ -107,18 +139,15 @@ fn render_task_models(s: &State, k: &Kit) -> El {
                 col()
                     .grow(1.)
                     .min_w(0.)
-                    .child(text("Thread titles").font(body_semibold()).color(p.text))
-                    .child(muted(
-                        p,
-                        "Names a thread after its first reply. One model for every profile.",
-                    )),
+                    .child(text(name).font(body_semibold()).color(p.text))
+                    .child(muted(p, about)),
             )
-            .child(title_trigger(s, k, label)),
+            .child(task_trigger(s, k, task, label)),
     );
-    if ps.titles_open {
+    if ps.task_open == Some(task) {
         let off = crate::pages::common::choice_look(current.is_none());
         let mut list = col()
-            .key("title-models")
+            .key(format!("{key}-models"))
             .w_full()
             .gap(8.)
             .pt(8.)
@@ -126,50 +155,87 @@ fn render_task_models(s: &State, k: &Kit) -> El {
             .child(
                 row().child(pressable(
                     button_sized("Off", off, Size::Small)
-                        .on_press(|s: &mut State| super::set_title_model(s, None))
+                        .on_press(move |s: &mut State| super::set_task_model(s, task, None))
                         .build(k)
-                        .key("title-model-off"),
+                        .key(format!("{key}-model-off")),
                 )),
             );
-        for (pix, (provider, name, models)) in task_choices(ps).into_iter().enumerate() {
-            let buttons = models.into_iter().enumerate().map(|(mix, model)| {
-                let selected = current
-                    .as_ref()
-                    .is_some_and(|c| c.provider_id == provider && c.model == model);
-                let choice = TaskModelChoice {
-                    provider_id: provider.clone(),
+        for (pix, choice) in task_choices(ps).into_iter().enumerate() {
+            let on_this = current
+                .as_ref()
+                .filter(|c| c.provider_id == choice.provider);
+            let buttons = choice.models.iter().enumerate().map(|(mix, model)| {
+                let selected = on_this.is_some_and(|c| c.model == *model);
+                // Moving to another model keeps the effort when it has it.
+                let effort = on_this
+                    .and_then(|c| c.effort.clone())
+                    .filter(|e| choice.efforts(model).contains(e));
+                let pick = TaskModelChoice {
+                    provider_id: choice.provider.clone(),
                     model: model.clone(),
+                    effort,
                 };
                 pressable(
                     button_sized(
-                        model,
+                        model.clone(),
                         crate::pages::common::choice_look(selected),
                         Size::Small,
                     )
-                    .on_press(move |s: &mut State| super::set_title_model(s, Some(choice.clone())))
+                    .on_press(move |s: &mut State| {
+                        super::set_task_model(s, task, Some(pick.clone()))
+                    })
                     .build(k),
                 )
-                .key(format!("title-model-{pix}-{mix}"))
+                .key(format!("{key}-model-{pix}-{mix}"))
             });
-            list = list.child(
-                col()
-                    .w_full()
-                    .gap(4.)
-                    .child(text(name).font(xs()).color(p.text_muted))
-                    .child(row().w_full().flex_wrap().gap(4.).children(buttons)),
-            );
+            let mut group = col()
+                .w_full()
+                .gap(4.)
+                .child(text(choice.name.clone()).font(xs()).color(p.text_muted))
+                .child(row().w_full().flex_wrap().gap(4.).children(buttons));
+            // A CLI's chosen model: its efforts, and the CLI's own default.
+            if let Some(c) = on_this.filter(|c| !choice.efforts(&c.model).is_empty()) {
+                let levels =
+                    std::iter::once(None).chain(choice.efforts(&c.model).iter().cloned().map(Some));
+                let buttons = levels.enumerate().map(|(eix, effort)| {
+                    let selected = c.effort == effort;
+                    let label = effort.clone().unwrap_or_else(|| "Default".into());
+                    let pick = TaskModelChoice {
+                        effort,
+                        ..c.clone()
+                    };
+                    pressable(
+                        button_sized(
+                            label,
+                            crate::pages::common::choice_look(selected),
+                            Size::Small,
+                        )
+                        .on_press(move |s: &mut State| {
+                            super::set_task_model(s, task, Some(pick.clone()))
+                        })
+                        .build(k),
+                    )
+                    .key(format!("title-effort-{pix}-{eix}"))
+                });
+                group = group
+                    .child(text("Effort").font(xs()).color(p.text_muted))
+                    .child(row().w_full().flex_wrap().gap(4.).children(buttons));
+            }
+            list = list.child(group);
         }
-        card = card.child(list);
+        block = block.child(list);
     }
-    card
+    block
 }
 
-/// The thread-title model's button: its chevron turns over as the list
-/// opens and shuts (`kit::chevron`) instead of swapping glyphs. Drawn as the
-/// kit's outline button with its icon slot carrying the turning chevron, so
-/// at rest it is the same button.
-fn title_trigger(s: &State, k: &Kit, label: String) -> El {
-    let open = s.pages.providers.titles_open;
+/// A task model's button: its chevron turns over as the list opens and
+/// shuts (`kit::chevron`) instead of swapping glyphs. Drawn as the kit's
+/// outline button with its icon slot carrying the turning chevron, so at
+/// rest it is the same button.
+fn task_trigger(s: &State, k: &Kit, task: BackgroundTask, label: String) -> El {
+    let open = s.pages.providers.task_open == Some(task);
+    let key = task_copy(task).2;
+    let chev = format!("{key}-model-chev");
     pressable(
         button_sized(label.clone(), Look::Outline, Size::Small)
             .expanded(open)
@@ -177,16 +243,16 @@ fn title_trigger(s: &State, k: &Kit, label: String) -> El {
                 row()
                     .gap(6.)
                     .center_y()
-                    .child(kit::chevron("title-model-chev", open, Turn::Flip, 16., ink))
+                    .child(kit::chevron(&chev, open, Turn::Flip, 16., ink))
                     .child(text(label).key("label").font(font).color(ink))
             })
-            .on_press(|s: &mut State| {
+            .on_press(move |s: &mut State| {
                 let p = &mut s.pages.providers;
-                p.titles_open = !p.titles_open;
+                p.task_open = (p.task_open != Some(task)).then_some(task);
             })
             .build(k),
     )
-    .key("title-model")
+    .key(format!("{key}-model"))
 }
 
 /// The narrowest a connected provider's logo and name get before its

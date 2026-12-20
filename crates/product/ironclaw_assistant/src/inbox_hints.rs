@@ -12,6 +12,7 @@
 //! per connection).
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -64,6 +65,8 @@ impl InboxHint {
 pub struct InboxHintBus {
     sender: broadcast::Sender<InboxHint>,
     coalesce_window: Duration,
+    /// How many hints were published; see [`Self::revision`].
+    revision: Arc<AtomicU64>,
 }
 
 impl Default for InboxHintBus {
@@ -82,13 +85,22 @@ impl InboxHintBus {
         Self {
             sender,
             coalesce_window,
+            revision: Arc::default(),
         }
+    }
+
+    /// Moves on with every published hint, whoever it is for, before any
+    /// subscriber hears of it: a read model built at one revision is stale
+    /// once this differs (the inbox cache checks it on every read).
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::SeqCst)
     }
 
     /// Publish an invalidation hint for `(tenant_id, user_id)`. Non-blocking:
     /// if no subscribers are listening or a subscriber lags, the producer
     /// returns immediately.
     pub fn notify(&self, tenant_id: TenantId, user_id: Option<UserId>, thread_id: Option<String>) {
+        self.revision.fetch_add(1, Ordering::SeqCst);
         #[expect(
             clippy::let_underscore_must_use,
             reason = "a hint with no active subscriber is a no-op by design"

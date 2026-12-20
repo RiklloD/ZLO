@@ -166,8 +166,8 @@ async fn carry(
     let mut header: Option<ThreadMoveHeader> = None;
     let mut readiness: Option<String> = None;
     let mut moved: Option<Moved> = None;
-    let mut compat_strip = false;
-    let mut accepted_newer = false;
+    let mut compat = CompatStrip::default();
+    let mut accepted = CompatStrip::default();
     loop {
         let started = header.is_some();
         let page = source
@@ -207,34 +207,25 @@ async fn carry(
             file: page.file,
             done: next.is_none(),
         };
-        if compat_strip {
-            strip_newer_fields(&mut request);
-        }
-        let carried_newer = has_newer_fields(&request);
-        let answer = match target.move_import(&request).await {
-            Ok(answer) => {
-                if carried_newer {
-                    accepted_newer = true;
+        compat.apply(&mut request);
+        let answer = loop {
+            let carried = CompatStrip::present(&request);
+            match target.move_import(&request).await {
+                Ok(answer) => {
+                    accepted.record_accepted(&carried);
+                    break answer;
                 }
-                answer
+                Err(ClientError::Api {
+                    status: 400 | 422,
+                    ref message,
+                    ..
+                }) if message.to_ascii_lowercase().contains("unknown field")
+                    && compat.strip_for_error(message, &carried, &accepted) =>
+                {
+                    compat.apply(&mut request);
+                }
+                Err(e) => return Err((e, true)),
             }
-            Err(ClientError::Api {
-                status: 400 | 422,
-                ref message,
-                ..
-            }) if !compat_strip
-                && !accepted_newer
-                && carried_newer
-                && message.to_ascii_lowercase().contains("unknown field") =>
-            {
-                // Older targets still have `deny_unknown_fields` on the wire
-                // structs (axum 0.8 returns 422); strip additive fields
-                // (`workspace`, `sha256`) and retry once.
-                compat_strip = true;
-                strip_newer_fields(&mut request);
-                target.move_import(&request).await.map_err(|e| (e, true))?
-            }
-            Err(e) => return Err((e, true)),
         };
         let already_here = answer.already_here;
         let first = moved.get_or_insert_with(|| Moved {
@@ -265,19 +256,71 @@ async fn carry(
     Ok(moved)
 }
 
-fn has_newer_fields(req: &ThreadMoveImportRequest) -> bool {
-    req.header.workspace.is_some()
-        || req
-            .file
-            .as_ref()
-            .is_some_and(|f| f.sha256.is_some() || f.walked)
+#[derive(Default)]
+struct CompatStrip {
+    workspace: bool,
+    sha256: bool,
+    walked: bool,
 }
 
-fn strip_newer_fields(req: &mut ThreadMoveImportRequest) {
-    req.header.workspace = None;
-    if let Some(file) = req.file.as_mut() {
-        file.sha256 = None;
-        file.walked = false;
+impl CompatStrip {
+    fn present(req: &ThreadMoveImportRequest) -> Self {
+        Self {
+            workspace: req.header.workspace.is_some(),
+            sha256: req.file.as_ref().is_some_and(|f| f.sha256.is_some()),
+            walked: req.file.as_ref().is_some_and(|f| f.walked),
+        }
+    }
+
+    fn record_accepted(&mut self, carried: &Self) {
+        self.workspace |= carried.workspace;
+        self.sha256 |= carried.sha256;
+        self.walked |= carried.walked;
+    }
+
+    /// Enable stripping for the specific unsupported field named by `message`
+    /// (never stripping a field the target already accepted). Returns `true` if
+    /// at least one new strip flag was enabled.
+    fn strip_for_error(&mut self, message: &str, carried: &Self, accepted: &Self) -> bool {
+        let lower = message.to_ascii_lowercase();
+        let mut changed = false;
+        let named_workspace = lower.contains("workspace");
+        let named_sha256 = lower.contains("sha256");
+        let named_walked = lower.contains("walked");
+        let named_any = named_workspace || named_sha256 || named_walked;
+        if (named_workspace || !named_any) && carried.workspace && !accepted.workspace && !self.workspace {
+            self.workspace = true;
+            changed = true;
+        }
+        if (named_sha256 || !named_any) && carried.sha256 && !accepted.sha256 && !self.sha256 {
+            self.sha256 = true;
+            changed = true;
+        }
+        if (named_walked || !named_any) && carried.walked && !accepted.walked && !self.walked {
+            self.walked = true;
+            changed = true;
+        }
+        changed
+    }
+
+    fn apply(&self, req: &mut ThreadMoveImportRequest) {
+        if self.workspace {
+            req.header.workspace = None;
+        }
+        if let Some(file) = req.file.as_mut() {
+            if self.sha256 {
+                // Never forward the `"gone"` walked-file sentinel when the
+                // target cannot read `sha256` to discard it.
+                if file.sha256.as_deref() == Some("gone") {
+                    req.file = None;
+                    return;
+                }
+                file.sha256 = None;
+            }
+            if self.walked {
+                file.walked = false;
+            }
+        }
     }
 }
 

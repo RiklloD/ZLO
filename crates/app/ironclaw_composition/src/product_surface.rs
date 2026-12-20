@@ -337,13 +337,19 @@ pub(crate) fn build_product_surface_with_channel_connection(
                 .webui_boot_config()
                 .map(|boot| boot.home().triage_sessions_dir()),
             runtime.inbox_hints(),
+            runtime.mission_hints(),
+            ironclaw_assistant::orchestration::MissionGateSources {
+                approvals: Some(runtime.webui_approval_interaction_service()),
+                auth: Some(runtime.webui_auth_interaction_service()),
+                external_tools: Some(Arc::clone(&runtime.external_tool_catalog)),
+            },
         ),
         None => Arc::new(api) as _,
     };
     // Vertical runtime modules decorate last, in registry boot order:
     // history & plugins, config sync, computer use, usage, extensions UI,
     // hooks, skills, memory.
-    runtime.modules.apply_surface_decorators(
+    let decorated = runtime.modules.apply_surface_decorators(
         &crate::modules::SurfaceDecorationContext {
             thread_scope: &runtime.thread_scope,
             actor_user_id: &runtime.actor_user_id,
@@ -351,7 +357,9 @@ pub(crate) fn build_product_surface_with_channel_connection(
             runtime: Some(runtime),
         },
         surface,
-    )
+    )?;
+    runtime.nova_surface.bind(&decorated);
+    Ok(decorated)
 }
 
 /// Compose the operator LLM-config settings service from the runtime's boot

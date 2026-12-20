@@ -64,6 +64,12 @@ pub use inbox::{
     thread_goal_set,
 };
 pub use inbox::{session_import_projects, session_import_run, session_import_status};
+mod mission;
+pub use mission::{
+    mission_attention, mission_attention_mark, mission_events, mission_ledger, mission_map,
+    mission_nova_thread, mission_present, mission_project_read, mission_project_settle,
+    mission_start,
+};
 mod run_artifact;
 pub use run_artifact::{
     admin_get_thread_scrape_artifact, admin_get_thread_scrape_run_artifact,

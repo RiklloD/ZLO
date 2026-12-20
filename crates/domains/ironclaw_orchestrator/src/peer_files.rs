@@ -126,10 +126,20 @@ async fn resolve(raw: &str) -> Result<PathBuf> {
     Ok(canonical)
 }
 
-/// The bytes of a regular file under [`FILE_MAX`].
+/// The bytes of a regular file under [`FILE_MAX`], read through a single
+/// opened handle with a hard byte bound so concurrent growth cannot bypass
+/// the limit or race between `metadata` and `read`.
 async fn file_bytes(path: &Path, raw: &str) -> Result<Vec<u8>> {
-    let meta = tokio::fs::metadata(path).await.map_err(|e| {
-        OrchestratorError::not_found("file_not_found", format!("{raw}: {}", e.kind()))
+    use tokio::io::AsyncReadExt;
+    let file = tokio::fs::File::open(path).await.map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            OrchestratorError::not_found("file_not_found", format!("{raw}: {}", e.kind()))
+        } else {
+            OrchestratorError::request("file_unreadable", format!("{raw}: {}", e.kind()))
+        }
+    })?;
+    let meta = file.metadata().await.map_err(|e| {
+        OrchestratorError::request("file_unreadable", format!("{raw}: {}", e.kind()))
     })?;
     if !meta.is_file() {
         return Err(OrchestratorError::invalid(format!(
@@ -145,9 +155,21 @@ async fn file_bytes(path: &Path, raw: &str) -> Result<Vec<u8>> {
             ),
         ));
     }
-    let bytes = tokio::fs::read(path).await.map_err(|e| {
-        OrchestratorError::request("file_unreadable", format!("{raw}: {}", e.kind()))
-    })?;
+    let mut bytes = Vec::with_capacity(usize::try_from(meta.len().min(64 * 1024)).unwrap_or(0));
+    file.take(FILE_MAX + 1)
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(|e| {
+            OrchestratorError::request("file_unreadable", format!("{raw}: {}", e.kind()))
+        })?;
+    if bytes.len() as u64 > FILE_MAX {
+        return Err(OrchestratorError::request(
+            "file_too_large",
+            format!(
+                "{raw} exceeds {FILE_MAX} bytes while being read; delegate the work there instead."
+            ),
+        ));
+    }
     if bytes.starts_with(SQLITE_MAGIC) {
         return Err(refused(raw));
     }
@@ -389,22 +411,36 @@ async fn new_file_path(raw: &str) -> Result<PathBuf> {
     Ok(dest)
 }
 
-/// Write `bytes` to a file that must not exist yet (`create_new` also
-/// refuses a symlink in its place); the size written, read back.
+/// Stage `bytes` into a sibling temp file, then atomically publish to `path`
+/// only if `path` does not exist yet (never overwrites an existing file, never
+/// follows a symlink at `path`, and never leaves a partial file on error).
 async fn write_new(path: &Path, bytes: &[u8], raw: &str) -> Result<u64> {
     use tokio::io::AsyncWriteExt;
     let failed = |e: std::io::Error| {
         OrchestratorError::request("write_failed", format!("{raw}: {}", e.kind()))
     };
-    let mut file = tokio::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .await
-        .map_err(failed)?;
-    file.write_all(bytes).await.map_err(failed)?;
-    file.flush().await.map_err(failed)?;
-    Ok(tokio::fs::metadata(path).await.map_err(failed)?.len())
+    let parent = path
+        .parent()
+        .ok_or_else(|| OrchestratorError::invalid("dest_path must name a file"))?;
+    let tmp = parent.join(format!(".zlo-peer-{}.tmp", uuid::Uuid::new_v4().simple()));
+    let write_res = async {
+        let mut file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .await?;
+        file.write_all(bytes).await?;
+        file.flush().await?;
+        // `hard_link` atomically fails with `AlreadyExists` if `path` (or a
+        // symlink at `path`) exists, so it never overwrites or follows symlinks.
+        tokio::fs::hard_link(&tmp, path).await?;
+        Ok::<u64, std::io::Error>(bytes.len() as u64)
+    }
+    .await;
+    if let Err(error) = tokio::fs::remove_file(&tmp).await {
+        tracing::debug!(%error, "peer file temp cleanup failed");
+    }
+    write_res.map_err(failed)
 }
 
 #[cfg(test)]

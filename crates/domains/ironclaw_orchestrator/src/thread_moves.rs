@@ -17,16 +17,21 @@
 //! `last_error`). A subagent result still waiting for a moved parent stays
 //! on its task row, undelivered (`Store::pending_deliveries` skips it).
 //!
-//! **A thread on its way is held.** From the header until the send is done,
-//! aborted, or idle for [`MOVE_HOLD_TTL`], the same gate refuses new turns
-//! with code `thread_moving` ([`Engine::hold_move`]), so the plan the source
-//! froze on part 0 is the thread the target receives. The hold is
-//! process memory only: a restart lets the thread go on here, and the send
-//! (whose frozen plan went with it) is refused and sent again.
+//! **A thread on its way is held, durably.** Each send is one row of
+//! `orch_move_journal` ([`MoveState`]): `prepared` on part 0, `sending`
+//! once a part left, `target_committed` when the target is known to hold
+//! the thread, then `source_closed` (with its `orch_thread_moves` row, in
+//! one transaction) or `aborted`. The same gate refuses new turns with code
+//! `thread_moving` while the row is open, so a restart keeps the fence:
+//! - before the last part left, the target cannot hold the whole thread, so
+//!   a send idle for [`MOVE_HOLD_TTL`] lapses to `aborted`;
+//! - once the last part left it may (`target_may_hold`), and only the abort
+//!   part, a new send (the target answers "already here") or `done` ends it;
+//! - `target_committed` never un-fences: any read of where the thread went
+//!   finishes the close a crash cut short ([`Store::reconcile_move_journal`]).
 
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ironclaw_host_api::ids::ThreadId;
 use ironclaw_product_contracts::inbox::InboxMovedTo;
@@ -48,6 +53,16 @@ CREATE TABLE IF NOT EXISTS orch_thread_moves (
   to_label TEXT NOT NULL,
   to_thread TEXT NOT NULL,
   moved_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS orch_move_journal (
+  thread_id TEXT PRIMARY KEY,
+  operation_id TEXT NOT NULL,
+  to_environment TEXT,
+  to_label TEXT,
+  to_thread TEXT,
+  state TEXT NOT NULL,
+  target_may_hold INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS orch_thread_arrivals (
   from_environment TEXT NOT NULL,
@@ -74,17 +89,19 @@ pub const MAX_CARRIED_ROWS: u64 = 20_000;
 /// How long a send may sit between two parts before its hold lapses.
 pub const MOVE_HOLD_TTL: Duration = Duration::from_secs(5 * 60);
 
-/// Threads on their way to another computer, by id, with when their send
-/// last moved (a process-local hold; see the module docs).
-static MOVING: LazyLock<Mutex<HashMap<String, Instant>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-fn moving() -> std::sync::MutexGuard<'static, HashMap<String, Instant>> {
-    // A poisoned map still holds valid instants.
-    MOVING
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+fn moved_row(r: &libsql::Row) -> Result<InboxMovedTo> {
+    let mut c = Cols::new(r);
+    Ok(InboxMovedTo {
+        environment_id: c.text()?,
+        label: c.text()?,
+        thread_id: c.text()?,
+        moved_at: c.int()?,
+    })
 }
+
+#[path = "move_journal.rs"]
+mod journal;
+pub use journal::{MoveJournalEntry, MoveState};
 
 /// A thread that came from another computer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,40 +137,52 @@ fn int(v: u64) -> Value {
 }
 
 impl Store {
-    /// Record that `thread` now continues on another computer.
+    /// Record that `thread` now continues on another computer: the journal
+    /// first (`target_committed`), then the close.
     pub async fn mark_moved(&self, thread: &ThreadId, to: &InboxMovedTo) -> Result<()> {
-        self.exec(
-            "INSERT OR REPLACE INTO orch_thread_moves \
-             (thread_id, to_environment, to_label, to_thread, moved_at) VALUES (?1,?2,?3,?4,?5)",
-            vec![
-                s(thread.as_str()),
-                s(&to.environment_id),
-                s(&to.label),
-                s(&to.thread_id),
-                to.moved_at.into(),
-            ],
-        )
-        .await?;
-        Ok(())
+        self.commit_move(thread, to).await?;
+        self.close_committed().await
     }
 
-    /// Where `thread` continues, once it moved.
-    pub async fn moved_to(&self, thread: &ThreadId) -> Result<Option<InboxMovedTo>> {
+    async fn read_moved(&self, thread: &ThreadId) -> Result<Option<InboxMovedTo>> {
         self.row(
             "SELECT to_environment, to_label, to_thread, moved_at FROM orch_thread_moves \
              WHERE thread_id = ?1",
             vec![s(thread.as_str())],
-            |r| {
-                let mut c = Cols::new(r);
-                Ok(InboxMovedTo {
-                    environment_id: c.text()?,
-                    label: c.text()?,
-                    thread_id: c.text()?,
-                    moved_at: c.int()?,
-                })
-            },
+            moved_row,
         )
         .await
+    }
+
+    /// Where `thread` continues and its send, closing a committed send
+    /// first (so a crash before the close never shows the thread as here).
+    async fn move_status(
+        &self,
+        thread: &ThreadId,
+    ) -> Result<(Option<InboxMovedTo>, Option<MoveJournalEntry>)> {
+        if let Some(to) = self.read_moved(thread).await? {
+            return Ok((Some(to), None));
+        }
+        let entry = self.move_journal(thread).await?;
+        if entry
+            .as_ref()
+            .is_some_and(|e| e.state == MoveState::TargetCommitted)
+        {
+            self.close_committed().await?;
+            return Ok((self.read_moved(thread).await?, entry));
+        }
+        if entry
+            .as_ref()
+            .is_some_and(|e| e.state == MoveState::SourceClosed)
+        {
+            return Ok((self.read_moved(thread).await?, entry));
+        }
+        Ok((None, entry))
+    }
+
+    /// Where `thread` continues, once it moved.
+    pub async fn moved_to(&self, thread: &ThreadId) -> Result<Option<InboxMovedTo>> {
+        Ok(self.move_status(thread).await?.0)
     }
 
     /// The owner's moved threads, by thread id.
@@ -161,6 +190,7 @@ impl Store {
         &self,
         owner: &ProfileOwner,
     ) -> Result<HashMap<String, InboxMovedTo>> {
+        self.close_committed().await?;
         let rows = self
             .rows(
                 "SELECT m.thread_id, m.to_environment, m.to_label, m.to_thread, m.moved_at \
@@ -520,32 +550,32 @@ impl Engine {
     /// A moved thread is closed and one on its way is held (see the module
     /// docs): refused, naming the computer it continues on.
     pub async fn refuse_moved(&self, thread: &ThreadId) -> Result<()> {
-        if let Some(to) = self.store.moved_to(thread).await? {
+        let (moved, entry) = self.store.move_status(thread).await?;
+        if let Some(to) = moved {
             return Err(moved_error(&to));
         }
-        let held = moving()
-            .get(thread.as_str())
-            .is_some_and(|at| at.elapsed() < MOVE_HOLD_TTL);
-        if held {
+        if entry
+            .as_ref()
+            .is_some_and(|e| e.state == MoveState::SourceClosed)
+        {
+            return Err(OrchestratorError::request(
+                "thread_moved",
+                "This thread already moved to another computer. Open it there, or start a new thread here.",
+            ));
+        }
+        let Some(entry) = entry.filter(MoveJournalEntry::open) else {
+            return Ok(());
+        };
+        let now = now_ms();
+        if entry.fenced(now) {
             return Err(OrchestratorError::request(
                 "thread_moving",
                 "This thread is on its way to another computer. Wait for it to land there, \
-                 or send again here once the send stops.",
+                 or send it again once the send stops.",
             ));
         }
-        Ok(())
-    }
-
-    /// Hold `thread` while its send runs (`true`), or let it go (`false`:
-    /// the send is done or aborted). Each part of a send renews the hold.
-    pub fn hold_move(&self, thread: &ThreadId, held: bool) {
-        let mut map = moving();
-        map.retain(|_, at| at.elapsed() < MOVE_HOLD_TTL);
-        if held {
-            map.insert(thread.as_str().to_string(), Instant::now());
-        } else {
-            map.remove(thread.as_str());
-        }
+        // Its lease ran out before the last part left: the send is over.
+        self.store.reconcile_move_journal(now).await
     }
 
     /// The thread as it travels: route, profile, folder and the conversation
@@ -775,6 +805,14 @@ impl Engine {
         if let Some(existing) = &existing {
             self.owned_thread(&existing.thread_id, scope).await?;
             if existing.complete {
+                let carried = self.store.carried_count(&existing.thread_id).await?;
+                if header.rows > carried {
+                    return Err(OrchestratorError::request(
+                        "move_diverged",
+                        "This thread already landed on this computer earlier, and the source \
+                         has newer messages since then. Open the copy here or start a fresh thread.",
+                    ));
+                }
                 return Ok(Arrived {
                     thread_id: existing.thread_id.clone(),
                     existing: true,
@@ -955,26 +993,6 @@ mod tests {
         let handoff = crate::handoff::portable_context(&got, "t", "s", "r", "x", 10_000);
         assert!(handoff.contains("Bash(cargo check)"), "{handoff}");
         assert!(!handoff.contains("raw output"), "{handoff}");
-    }
-
-    /// A thread on its way takes no turn (`thread_moving`) until its send is
-    /// done or aborted; its own send may start over meanwhile.
-    #[tokio::test]
-    async fn a_thread_on_its_way_is_held_until_the_send_ends() {
-        use crate::tests::{harness, scope, tid};
-        let h = harness().await;
-        let t = tid("move-held-7b3");
-        h.engine.ensure_thread(&t, &scope(), None).await.unwrap();
-        h.engine.hold_move(&t, true);
-        let err = h.engine.refuse_moved(&t).await.unwrap_err();
-        assert_eq!(err.code(), "thread_moving");
-        let record = h.engine.store().thread(&t).await.unwrap().unwrap();
-        assert!(
-            h.engine.move_header(&record).await.is_ok(),
-            "a send starts over"
-        );
-        h.engine.hold_move(&t, false);
-        assert!(h.engine.refuse_moved(&t).await.is_ok());
     }
 
     /// The timeline reads carried rows by page, not all of them.

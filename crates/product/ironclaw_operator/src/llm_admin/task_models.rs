@@ -5,11 +5,12 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use ironclaw_cli_providers::task_completion::{CliTaskRequest, CliTaskRuntime};
 use ironclaw_config::LlmSlotSelection;
 use ironclaw_llm::{ChatMessage, CompletionRequest};
 use ironclaw_product_contracts::operator_llm::LlmConfigServiceError;
 use ironclaw_product_contracts::task_models::{
-    TaskCompletionRequest, TaskCompletionResult, TaskModels,
+    TaskCompletionRequest, TaskCompletionResult, TaskModelChoice, TaskModels,
 };
 
 use crate::llm_admin::LlmKeyStore;
@@ -42,7 +43,10 @@ pub(crate) async fn load(path: &Path) -> Result<TaskModels, LlmConfigServiceErro
 
 /// Write through a temp file and rename, so a crash never leaves half a file.
 pub(crate) async fn save(path: &Path, models: &TaskModels) -> Result<(), LlmConfigServiceError> {
-    for choice in [&models.thread_titles].into_iter().flatten() {
+    for choice in [&models.thread_titles, &models.outcomes]
+        .into_iter()
+        .flatten()
+    {
         if choice.provider_id.trim().is_empty() || choice.model.trim().is_empty() {
             return Err(LlmConfigServiceError::InvalidRequest {
                 field: Some("model".into()),
@@ -88,6 +92,9 @@ pub(crate) async fn complete(
     let Some(choice) = models.get(request.task) else {
         return Ok(TaskCompletionResult::default());
     };
+    if let Some(runtime) = CliTaskRuntime::from_runtime_id(&choice.provider_id) {
+        return complete_on_cli(runtime, choice, &request).await;
+    }
     let selection = LlmSlotSelection {
         provider_id: Some(choice.provider_id.clone()),
         model: Some(choice.model.clone()),
@@ -133,10 +140,42 @@ pub(crate) async fn complete(
     })
 }
 
+/// A CLI call starts a process and signs in: more room than an API call.
+const CLI_COMPLETION_TIMEOUT: Duration = Duration::from_secs(90);
+
+async fn complete_on_cli(
+    runtime: CliTaskRuntime,
+    choice: &TaskModelChoice,
+    request: &TaskCompletionRequest,
+) -> Result<TaskCompletionResult, LlmConfigServiceError> {
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        tracing::warn!("task model on a CLI: HOME is not set");
+        return Err(LlmConfigServiceError::Unavailable);
+    };
+    let ask = CliTaskRequest {
+        model: &choice.model,
+        effort: choice.effort.as_deref(),
+        system: &request.system,
+        prompt: &request.prompt,
+    };
+    let text = ironclaw_cli_providers::task_completion::complete(
+        runtime,
+        &home,
+        ask,
+        CLI_COMPLETION_TIMEOUT,
+    )
+    .await
+    .map_err(|error| {
+        tracing::warn!(%error, provider_id = %choice.provider_id, "task completion on the CLI failed");
+        LlmConfigServiceError::Unavailable
+    })?;
+    Ok(TaskCompletionResult {
+        text: Some(text).filter(|t| !t.is_empty()),
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use ironclaw_product_contracts::task_models::TaskModelChoice;
-
     use super::*;
 
     #[tokio::test]
@@ -148,6 +187,12 @@ mod tests {
             thread_titles: Some(TaskModelChoice {
                 provider_id: "glm".into(),
                 model: "glm-4.6".into(),
+                effort: None,
+            }),
+            outcomes: Some(TaskModelChoice {
+                provider_id: "glm".into(),
+                model: "glm-4.6-flash".into(),
+                effort: None,
             }),
         };
         save(&path, &models).await.expect("save");
@@ -156,7 +201,9 @@ mod tests {
             thread_titles: Some(TaskModelChoice {
                 provider_id: "glm".into(),
                 model: " ".into(),
+                effort: None,
             }),
+            outcomes: None,
         };
         assert!(save(&path, &blank).await.is_err());
         assert_eq!(load(&path).await.expect("unchanged"), models);
@@ -168,7 +215,9 @@ mod tests {
                 thread_titles: Some(TaskModelChoice {
                     provider_id: "glm".into(),
                     model: format!("glm-{i}"),
+                    effort: None,
                 }),
+                outcomes: None,
             })
             .collect();
         let mut saves = tokio::task::JoinSet::new();

@@ -470,6 +470,10 @@ impl RebornRuntime {
         self.projection_services.inbox_hints()
     }
 
+    pub(crate) fn mission_hints(&self) -> Arc<ironclaw_assistant::mission_hints::MissionHintBus> {
+        self.projection_services.mission_hints()
+    }
+
     pub(crate) fn webui_approval_interaction_service(&self) -> Arc<dyn ApprovalInteractionService> {
         self.approval_interaction_service.clone()
     }

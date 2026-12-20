@@ -391,6 +391,17 @@ pub struct PeerLinkTaskList {
     pub spent_usd: Option<f64>,
 }
 
+/// `GET /api/peer/v1/config-sync/manifest` (peer-to-peer config sync, Full link).
+pub const PEER_CONFIG_SYNC_MANIFEST_PATH: &str = "/api/peer/v1/config-sync/manifest";
+/// `POST /api/peer/v1/config-sync/export` (peer-to-peer config sync, Full link).
+pub const PEER_CONFIG_SYNC_EXPORT_PATH: &str = "/api/peer/v1/config-sync/export";
+/// `POST /api/peer/v1/config-sync/apply` (peer-to-peer config sync, Full link).
+pub const PEER_CONFIG_SYNC_APPLY_PATH: &str = "/api/peer/v1/config-sync/apply";
+/// `POST /api/peer/v1/thread-arrivals` (peer-to-peer thread move arrival, Operate+ link).
+pub const PEER_THREAD_ARRIVALS_PATH: &str = "/api/peer/v1/thread-arrivals";
+/// `POST /api/webchat/v2/threads/{thread_id}/move` (one-shot backend-carried move).
+pub const WEBUI_V2_THREAD_MOVE_TO_PEER_PATH: &str = "/api/webchat/v2/threads/{thread_id}/move";
+
 /// `GET` / `POST /api/peer-links/{environment_id}/limits`: what a linked
 /// environment lets this one's work use (its largest machine and spend cap),
 /// read and set by the person at this machine. An environment without
@@ -548,6 +559,16 @@ pub trait PeerLinkService: Send + Sync {
 
     /// The linked environment's headroom.
     async fn resources(&self, environment_id: &str) -> Result<EnvironmentResources, PeerLinkError>;
+
+    /// Carry `thread_id` directly from this backend to the linked `environment`
+    /// (by id or label), running export -> peer arrival -> done server-side.
+    async fn carry_thread(
+        &self,
+        _thread_id: &str,
+        _environment: &str,
+    ) -> Result<Value, PeerLinkError> {
+        Err(PeerLinkError::Unavailable)
+    }
 }
 
 /// Records of the links this environment holds (no tokens: those live in

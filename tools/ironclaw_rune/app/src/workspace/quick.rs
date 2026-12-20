@@ -307,7 +307,13 @@ pub(crate) fn send(s: &mut State, text: String) {
         });
     }
     close(s);
-    super::draft::quick_send(s, text, voice);
+    // With the map showing, the quick composer is the map's bar: a goal for
+    // the focused profile starts a project there, else it goes to Nova.
+    if s.page == crate::state::Page::Mission && voice.is_none() {
+        crate::mission::quick_send(s, text);
+    } else {
+        super::draft::quick_send(s, text, voice);
+    }
     if !s.fixture {
         s.rt.handle.open();
     }

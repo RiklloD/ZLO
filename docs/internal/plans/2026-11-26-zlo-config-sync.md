@@ -812,3 +812,48 @@ because whether something runs is never part of a synced item.
   running: a fire claimed in the instant between can have its claim
   overwritten. Its fire identity is the same slot's, which the trigger path
   is built to see as a replay, but this is not proven by a test.
+
+## 7c. A main computer (2026-12-20)
+
+With three or more computers the mesh had no source of truth: every pair
+synced on its own and the later change won, so a computer could only be
+"ahead" by its clock. The person can now name one computer as the **main
+computer** (Settings → Computers → Main computer); the others mirror it.
+
+- **The choice** is a `SyncPrimary { environment_id, set_at }`, kept by each
+  installation in its sync notes (`config-sync/primary`, never itself a
+  domain) and listed in the manifest (`ConfigSyncManifest::primary`, always
+  sent; a backend without it predates main computers and is never sent
+  one). Every pass (`config_sync_engine::carry`) first hands the later
+  choice (`SyncPrimary::supersedes`) to the end holding an older one, as an
+  apply with an empty snapshot and `primary` set (`primary_request`): no
+  new route. So choosing it on any computer reaches every other on the
+  next pass, and choosing "none" later puts every pair back.
+- **Topology.** A pass between two computers that are both not the main
+  one carries nothing but the choice (`SyncReport::through_main`): each
+  mirrors the main computer instead. This one rule in the shared engine
+  covers both carriers, the desktop app and backend peer links. The
+  price: while the main computer is off, the others do not sync with each
+  other; their edits wait for it.
+- **Order.** In a pass with the main computer at one end, it sends first,
+  so a mirror settles a clash before its own changes go back.
+- **Who wins** (`stamps::Authority`, from the applying side's role and the
+  sender's). Each ledger record now keeps `base`, the stamp of the version
+  last agreed, while the item is an edit made here. Where an item differs:
+  - changed only on the main computer: the mirror takes it;
+  - changed only on a mirror (the main computer's stamp is not past the
+    mirror's `base`): the mirror keeps it and the main computer takes it,
+    so edits made anywhere still flow up and then out to every computer;
+  - changed on both since they agreed, or never agreed (a new computer's
+    own pre-pairing edits): the main computer's version wins on both sides
+    whatever the clocks say, and the mirror's is kept under
+    `sync-conflicts/` as before;
+  - neither changed it (one is stale): the later change wins, as before.
+  An item only a mirror has still goes to the main computer. Removals
+  follow the same rule where they travel.
+- **Memory** keeps its own two-way merge (both versions kept on a clash),
+  which loses nothing; it is unchanged.
+- **Not yet.** A skill, rules file or profile removed on the main computer
+  still comes back from a mirror (these domains do not carry removals). A
+  main computer that is removed from the Computers page stays chosen until
+  the person picks another or none.

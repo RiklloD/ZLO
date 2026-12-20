@@ -766,6 +766,8 @@ impl NearAiChatProvider {
                 }
             }
             if semantic_progress {
+                // Tool-call fragments carry no text for the sink.
+                sink.progress().await;
                 progress_deadline = tokio::time::Instant::now()
                     .checked_add(self.stream_idle_timeout)
                     .ok_or_else(|| LlmError::RequestFailed {
@@ -953,6 +955,7 @@ impl LlmProvider for NearAiChatProvider {
         emit_context_shadow_usage(input_tokens, output_tokens, cached_tokens);
 
         Ok(CompletionResponse {
+            served_by_model: None,
             content,
             finish_reason,
             input_tokens,
@@ -1013,6 +1016,7 @@ impl LlmProvider for NearAiChatProvider {
         );
 
         Ok(CompletionResponse {
+            served_by_model: None,
             content,
             finish_reason: response.finish_reason,
             input_tokens: response.input_tokens,
@@ -1131,6 +1135,7 @@ impl LlmProvider for NearAiChatProvider {
         emit_context_shadow_usage(input_tokens, output_tokens, cached_tokens);
 
         Ok(ToolCompletionResponse {
+            served_by_model: None,
             content,
             tool_calls,
             finish_reason,
@@ -1210,6 +1215,7 @@ impl LlmProvider for NearAiChatProvider {
         );
 
         Ok(ToolCompletionResponse {
+            served_by_model: None,
             content,
             tool_calls: response.tool_calls,
             finish_reason,

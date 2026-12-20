@@ -1115,6 +1115,7 @@ impl RecoverableFailureLlm {
                 limit: 1,
             }),
             RecoverableModelFailure::ContentFiltered => Ok(ToolCompletionResponse {
+                served_by_model: None,
                 content: None,
                 tool_calls: Vec::new(),
                 input_tokens: 0,
@@ -1126,6 +1127,7 @@ impl RecoverableFailureLlm {
                 reasoning_details: None,
             }),
             RecoverableModelFailure::InvalidOutput => Ok(ToolCompletionResponse {
+                served_by_model: None,
                 content: Some(String::new()),
                 tool_calls: Vec::new(),
                 input_tokens: 0,
@@ -1137,6 +1139,7 @@ impl RecoverableFailureLlm {
                 reasoning_details: None,
             }),
             RecoverableModelFailure::OutputTruncated => Ok(ToolCompletionResponse {
+                served_by_model: None,
                 content: Some(
                     "partial response that must not be reported as complete\n\
                      to=builtin__http weirdjson\n\

@@ -1044,11 +1044,17 @@ struct ToolCallReadySink {
     rest_sent: Arc<std::sync::atomic::AtomicBool>,
     release: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     seen: std::sync::Mutex<Vec<(String, bool)>>,
+    progress: std::sync::atomic::AtomicUsize,
 }
 
 #[async_trait]
 impl CompletionStreamSink for ToolCallReadySink {
     async fn text_delta(&self, _delta: String) {}
+
+    async fn progress(&self) {
+        self.progress
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
 
     async fn tool_call_ready(&self, call: ToolCall) {
         let rest_sent = self.rest_sent.load(std::sync::atomic::Ordering::SeqCst);
@@ -1145,6 +1151,7 @@ async fn complete_with_tools_streaming_announces_a_closed_tool_block_before_the_
         rest_sent: Arc::clone(&rest_sent),
         release: std::sync::Mutex::new(Some(release_tx)),
         seen: std::sync::Mutex::new(Vec::new()),
+        progress: std::sync::atomic::AtomicUsize::new(0),
     });
     let response = provider
         .complete_with_tools_streaming(
@@ -1161,6 +1168,12 @@ async fn complete_with_tools_streaming_announces_a_closed_tool_block_before_the_
     assert!(
         released,
         "call #1 must be announced before call #2 finishes"
+    );
+    // The stream carried no text: its three tool-argument fragments (and the
+    // stop reason) are what tell the host the call is alive.
+    assert!(
+        sink.progress.load(std::sync::atomic::Ordering::SeqCst) >= 3,
+        "tool-argument fragments must be reported as progress"
     );
     assert_eq!(
         sink.seen
@@ -1190,6 +1203,7 @@ async fn anthropic_stream_does_not_announce_a_malformed_tool_block() {
         rest_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         release: std::sync::Mutex::new(None),
         seen: std::sync::Mutex::new(Vec::new()),
+        progress: std::sync::atomic::AtomicUsize::new(0),
     };
     let mut response = AnthropicStreamingResponse::for_provider("anthropic_oauth");
     for (event, data) in [

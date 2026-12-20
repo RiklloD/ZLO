@@ -7,9 +7,10 @@
 //!   loop kept, which the rows then name by reference. The rows are the
 //!   timeline this backend serves, so a thread that arrived from elsewhere
 //!   travels on with its own carried rows. Part 0 freezes the plan (rows,
-//!   files, their parts) in a [`MoveSession`] and holds the thread
-//!   (`Engine::hold_move`); later parts are served from it, files by
-//!   offset, each with its SHA-256. [`THREAD_MOVE_ABORT_PART`] drops it.
+//!   files, their parts) in a [`MoveSession`] and holds the thread in the
+//!   durable move journal (`thread_moves`: the fence outlives a restart);
+//!   later parts are served from it, files by offset, each with its
+//!   SHA-256. [`THREAD_MOVE_ABORT_PART`] drops it.
 //!   A repository folder's git state rides in the header and its binary
 //!   patch as one more carried file.
 //! - **import** (target): every part lands on the one thread the engine
@@ -18,7 +19,8 @@
 //!   rows' parsed text once the landed file matches its SHA-256; the notes
 //!   ("Continued here from …", where its git work is) go after the rows
 //!   when the last part lands.
-//! - **done** (source): the thread is marked moved and settled; its rows stay.
+//! - **done** (source): the thread is marked moved (journal first, so a
+//!   crash mid-way still closes it) and settled; its rows stay.
 
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -42,7 +44,6 @@ use ironclaw_product_contracts::surface::{
 use ironclaw_product_contracts::thread_move::*;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
-use tokio::io::{AsyncSeekExt as _, AsyncWriteExt as _};
 
 use super::{OrchestratedProductSurface, answer, decode, to_json};
 use crate::reborn_services::{ATTACHMENT_READ_COMMAND, TIMELINE_VIEW};
@@ -875,7 +876,8 @@ impl OrchestratedProductSurface {
         let key = thread.thread_id.as_str().to_string();
         if req.part == THREAD_MOVE_ABORT_PART {
             sessions().remove(&key);
-            self.engine.hold_move(&thread.thread_id, false);
+            let store = self.engine.store();
+            store.abort_move(&thread.thread_id, now_ms()).await?;
             return Ok(ThreadMoveExportPage {
                 header: None,
                 first_row: 0,
@@ -885,25 +887,31 @@ impl OrchestratedProductSurface {
             });
         }
         let header = if req.part == 0 {
-            // Part 0 decides whether the thread may go, and freezes what goes.
-            let mut header = self.engine.move_header(&thread).await?;
-            self.engine.hold_move(&thread.thread_id, true);
+            let store = self.engine.store();
+            store
+                .begin_move(
+                    &thread.thread_id,
+                    req.to_environment_id.as_deref(),
+                    now_ms(),
+                )
+                .await?;
+            let mut header = match self.engine.move_header(&thread).await {
+                Ok(h) => h,
+                Err(error) => {
+                    self.release_move(&thread.thread_id).await;
+                    return Err(error);
+                }
+            };
             match self.plan_move(caller, &thread, scope, &mut header).await {
                 Ok(session) => {
-                    let mut map = sessions();
-                    map.retain(|_, s| s.touched.elapsed() < MOVE_HOLD_TTL);
-                    if map.len() >= SESSIONS_MAX
-                        && let Some(oldest) = map
-                            .iter()
-                            .min_by_key(|(_, s)| s.touched)
-                            .map(|(k, _)| k.clone())
-                    {
-                        map.remove(&oldest);
+                    for old in insert_session(&key, session, MOVE_HOLD_TTL, SESSIONS_MAX) {
+                        if let Ok(tid) = ThreadId::new(old) {
+                            self.release_move(&tid).await;
+                        }
                     }
-                    map.insert(key.clone(), session);
                 }
                 Err(error) => {
-                    self.engine.hold_move(&thread.thread_id, false);
+                    self.release_move(&thread.thread_id).await;
                     return Err(error);
                 }
             }
@@ -911,8 +919,15 @@ impl OrchestratedProductSurface {
         } else {
             None
         };
-        self.export_part(caller, &thread.thread_id, &key, req.part, header)
+        self.export_part(caller, &thread, &key, req.part, header)
             .await
+    }
+
+    /// A send's plan is gone (not the abort part): its hold goes unless its
+    /// last part left. A failed write only leaves the lease to run out.
+    async fn release_move(&self, thread: &ThreadId) {
+        let released = self.engine.store().abort_move(thread, now_ms()).await;
+        super::soft("move release", released);
     }
 
     /// What part 0 freezes: every row, the files they name (and the
@@ -969,6 +984,7 @@ impl OrchestratedProductSurface {
             files: carried.files,
             chunks,
             upload: None,
+            source_updated_at: thread.updated_at,
             touched: Instant::now(),
         })
     }
@@ -977,7 +993,7 @@ impl OrchestratedProductSurface {
     async fn export_part(
         &self,
         caller: &ProductSurfaceCaller,
-        thread_id: &ThreadId,
+        thread: &ThreadRecord,
         key: &str,
         part: u32,
         header: Option<ThreadMoveHeader>,
@@ -989,16 +1005,24 @@ impl OrchestratedProductSurface {
                  restarted). Send the thread again.",
             )
         };
+        if evict_if_stale(key, thread.updated_at, MOVE_HOLD_TTL) {
+            self.release_move(&thread.thread_id).await;
+            return Err(expired());
+        }
         let index = part as usize;
-        let (rows, file, chunk, hash, cached, total) = {
+        let total = sessions().get(key).map(|s| s.ranges.len() + s.chunks.len());
+        let total = total.ok_or_else(expired)?;
+        let next_part = (index + 1 < total).then(|| part + 1);
+        // In the journal before the part leaves: once the last one is out,
+        // the target may hold the whole thread and no lease ends the hold.
+        let store = self.engine.store();
+        store
+            .renew_move(&thread.thread_id, index + 1 == total, now_ms())
+            .await?;
+        let (rows, file, chunk, hash, cached) = {
             let mut map = sessions();
             let session = map.get_mut(key).ok_or_else(expired)?;
-            if part > 0 {
-                self.engine.hold_move(thread_id, true);
-            }
             session.touched = Instant::now();
-            let total = session.ranges.len() + session.chunks.len();
-            let next_part = (index + 1 < total).then(|| part + 1);
             if let Some(range) = session.ranges.get(index) {
                 return Ok(ThreadMoveExportPage {
                     header,
@@ -1025,10 +1049,8 @@ impl OrchestratedProductSurface {
                 chunk.clone(),
                 session.hashes[chunk.file_index].clone(),
                 cached,
-                total,
             )
         };
-        let next_part = (index + 1 < total).then(|| part + 1);
         // Whole bytes for an upload (read once, kept for its later chunks)
         // or the patch; a file on disk is read at its offset.
         let whole = match (&file.origin, cached) {
@@ -1220,9 +1242,10 @@ impl OrchestratedProductSurface {
             .put_carried_rows(&thread, req.first_row, &rows)
             .await?;
         if let Some(file) = req.file {
-            let landed =
+            let (staged, landed) =
                 land_file_chunk(home.user_home(), &home.attachments(), &thread, &file).await?;
-            let kept = file.more || landed_or_left(store, &thread, &landed, &file, label).await?;
+            let kept =
+                file.more || landed_or_left(store, &thread, &staged, &landed, &file, label).await?;
             if kept && !file.more && !file.path.starts_with(WORKSPACE_PATCH_REF) {
                 let landed_str = landed.display().to_string();
                 store
@@ -1288,6 +1311,13 @@ impl OrchestratedProductSurface {
         if req.to_label.trim().is_empty() || req.to_environment_id.trim().is_empty() {
             return Err(invalid("Name the computer the thread went to."));
         }
+        if evict_if_stale(thread.thread_id.as_str(), thread.updated_at, MOVE_HOLD_TTL) {
+            self.release_move(&thread.thread_id).await;
+            return Err(OrchestratorError::request(
+                "move_expired",
+                "This thread changed on this computer while it was being sent. Send it again.",
+            ));
+        }
         let moved = InboxMovedTo {
             environment_id: req.to_environment_id,
             label: req.to_label,
@@ -1295,9 +1325,10 @@ impl OrchestratedProductSurface {
             moved_at: now_ms(),
         };
         let store = self.engine.store();
+        // Journal first (`target_committed`), then the close: a crash
+        // between them leaves the thread fenced, and the next read closes it.
         store.mark_moved(&thread.thread_id, &moved).await?;
         sessions().remove(thread.thread_id.as_str());
-        self.engine.hold_move(&thread.thread_id, false);
         // Its background work here (a CLI thread's idle compaction) ends.
         if let Some(external) = self.external(&thread.thread_id, scope).await {
             super::soft("move cleanup", self.engine.forget_external(&external).await);
@@ -1442,52 +1473,11 @@ fn dir_repoints(
     pairs
 }
 
-/// Write one chunk of a carried file under the target computer's home or
-/// thread attachments folder.
-async fn land_file_chunk(
-    user_home: &Path,
-    attachments_root: &Path,
-    thread: &ThreadId,
-    file: &ThreadMoveFile,
-) -> Result<PathBuf, OrchestratorError> {
-    if file.offset > FILE_MAX {
-        return Err(invalid("carried file exceeds size limit"));
-    }
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(&file.data)
-        .map_err(|e| invalid(format!("attachment data: {e}")))?;
-    if file.offset.saturating_add(bytes.len() as u64) > FILE_MAX {
-        return Err(invalid("carried file exceeds size limit"));
-    }
-    let path = landing_path(user_home, attachments_root, thread, file)?;
-    let io = |e: std::io::Error| OrchestratorError::Store(format!("attachment write: {e}"));
-    if let Some(parent) = path.parent() {
-        tokio::fs::create_dir_all(parent).await.map_err(io)?;
-    }
-    if file.offset == 0 {
-        tokio::fs::write(&path, bytes).await.map_err(io)?;
-    } else {
-        let mut handle = tokio::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&path)
-            .await
-            .map_err(io)?;
-        handle
-            .seek(std::io::SeekFrom::Start(file.offset))
-            .await
-            .map_err(io)?;
-        handle.write_all(&bytes).await.map_err(io)?;
-        handle.flush().await.map_err(io)?;
-    }
-    Ok(path)
-}
-
 #[path = "move_session.rs"]
 mod session;
 use session::{
-    GONE, MoveSession, landed_or_left, path_chunk, sessions, sha256_hex, with_landed_patch,
+    GONE, MoveSession, evict_if_stale, insert_session, land_file_chunk, landed_or_left, path_chunk,
+    sessions, sha256_hex, with_landed_patch,
 };
 
 #[cfg(test)]

@@ -155,6 +155,26 @@ pub struct Prefs {
     /// Sections made in the picker ("+ New section") before any profile is
     /// in them; a section a profile names needs no entry here.
     pub profile_sections: Vec<String>,
+    /// Mission control: each profile's seat on the map (profile id → cell of
+    /// its section's hexagonal spiral). A seat is taken once and kept.
+    pub mission_seats: std::collections::HashMap<String, usize>,
+    /// Mission control: each open project's angle slot on its profile's
+    /// ring (project id → slot), kept until the project settles.
+    pub mission_slots: std::collections::HashMap<String, usize>,
+    /// Mission control: each profile's dial (profile id → one of the ten
+    /// dial shapes), taken once and changed only by the person.
+    pub mission_dials: std::collections::HashMap<String, usize>,
+    /// Mission control: each profile's last ring size, so it does not
+    /// change size every time one task finishes.
+    pub mission_sizes: std::collections::HashMap<String, u8>,
+    /// Mission control is the home screen instead of the classic sidebar.
+    pub mission_home: bool,
+    /// Hours a read, finished project stays on the map before it settles.
+    pub mission_settle_hours: u32,
+    /// Hours without activity before an open project parks.
+    pub mission_park_hours: u32,
+    /// How far "needs you" escalates (`MissionPresenceMode`).
+    pub mission_presence: zlo_client::mission::MissionPresenceMode,
 }
 
 impl Default for Prefs {
@@ -205,6 +225,14 @@ impl Default for Prefs {
             pinned_profiles: Vec::new(),
             output_pins: std::collections::HashMap::new(),
             profile_sections: Vec::new(),
+            mission_seats: Default::default(),
+            mission_slots: Default::default(),
+            mission_dials: Default::default(),
+            mission_sizes: Default::default(),
+            mission_home: true,
+            mission_settle_hours: 4,
+            mission_park_hours: 48,
+            mission_presence: Default::default(),
         }
     }
 }

@@ -42,6 +42,14 @@ projections means subscription state can never leak into fold logic.
 - **Authorize before anything.** The actor/scope/view/target check must pass
   before any snapshot, replay, or live delivery is returned; tenant/user scope
   is authority-bearing.
+- **Replay says how complete it is.** `ProjectionUpdateSource::replay_after`
+  returns a `ProjectionReplayPage` whose outcome is `Complete`,
+  `MoreAvailable`, or `RebaseRequired`. The manager pages through
+  `MoreAvailable`; on `RebaseRequired` it reloads the durable snapshot
+  (a `RebaseRequired` item on a cursor resume) and replays from its cursor,
+  and ends the stream with `Lagged` if the gap is still there. Only
+  reconstructible envelopes count as a gap: an evicted `ThreadLiveUpdate` is
+  an ephemeral hint, served from whatever window is retained.
 - **Watch and push are two decisions.** Subscription authorization never
   implies delivery eligibility; this crate plans no pushes, and a write path
   into outbound from here is always a defect.

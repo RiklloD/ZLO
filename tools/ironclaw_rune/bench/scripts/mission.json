@@ -1,0 +1,119 @@
+{
+ "events": [
+  {
+   "t": 0.3,
+   "type": "drag",
+   "x": 680,
+   "y": 410,
+   "dx": -180,
+   "dy": 90,
+   "dur": 0.45
+  },
+  {
+   "t": 1.0,
+   "type": "move",
+   "x": 680,
+   "y": 410
+  },
+  {
+   "t": 1.05,
+   "type": "wheel",
+   "x": 680,
+   "y": 410,
+   "dy": 40,
+   "precise": true
+  },
+  {
+   "t": 1.10,
+   "type": "wheel",
+   "x": 680,
+   "y": 410,
+   "dy": 40,
+   "precise": true
+  },
+  {
+   "t": 1.15,
+   "type": "wheel",
+   "x": 680,
+   "y": 410,
+   "dy": 40,
+   "precise": true
+  },
+  {
+   "t": 1.20,
+   "type": "wheel",
+   "x": 680,
+   "y": 410,
+   "dy": 40,
+   "precise": true
+  },
+  {
+   "t": 1.25,
+   "type": "wheel",
+   "x": 680,
+   "y": 410,
+   "dy": 40,
+   "precise": true
+  },
+  {
+   "t": 1.30,
+   "type": "wheel",
+   "x": 680,
+   "y": 410,
+   "dy": 40,
+   "precise": true
+  },
+  {
+   "t": 1.35,
+   "type": "wheel",
+   "x": 680,
+   "y": 410,
+   "dy": 40,
+   "precise": true
+  },
+  {
+   "t": 1.40,
+   "type": "wheel",
+   "x": 680,
+   "y": 410,
+   "dy": 40,
+   "precise": true
+  },
+  {
+   "t": 1.45,
+   "type": "wheel",
+   "x": 680,
+   "y": 410,
+   "dy": 40,
+   "precise": true
+  },
+  {
+   "t": 1.50,
+   "type": "wheel",
+   "x": 680,
+   "y": 410,
+   "dy": 40,
+   "precise": true
+  },
+  {
+   "t": 2.2,
+   "type": "key",
+   "name": "1"
+  },
+  {
+   "t": 3.3,
+   "type": "tap",
+   "key": "mc-p-p00-j0"
+  },
+  {
+   "t": 4.4,
+   "type": "key",
+   "name": "Escape"
+  },
+  {
+   "t": 5.3,
+   "type": "key",
+   "name": "Escape"
+  }
+ ]
+}

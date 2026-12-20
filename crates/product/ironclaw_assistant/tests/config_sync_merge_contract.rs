@@ -23,8 +23,8 @@ use ironclaw_filesystem::InMemoryBackend;
 use ironclaw_host_api::ids::{InvocationId, TenantId, UserId};
 use ironclaw_host_api::resource::ResourceScope;
 use ironclaw_product_contracts::config_sync::{
-    ConfigSyncApplyReport, ConfigSyncApplyRequest, ConfigSyncDomain, ConfigSyncDomainPayload,
-    ConfigSyncExportRequest,
+    CONFIG_SYNC_SCHEMA_VERSION, ConfigSnapshotV1, ConfigSyncApplyReport, ConfigSyncApplyRequest,
+    ConfigSyncDomain, ConfigSyncDomainPayload, ConfigSyncExportRequest, SyncPrimary,
 };
 use ironclaw_product_contracts::environment_access::{
     DeviceGrant, DeviceId, DeviceList, EnvironmentAccessError, EnvironmentAccessService,
@@ -404,6 +404,7 @@ async fn leg(
                         snapshot,
                         domains: Vec::new(),
                         merge_back,
+                        primary: None,
                     },
                 )
                 .await
@@ -717,6 +718,127 @@ async fn skills_arrive_whole_both_ways_and_the_later_edit_wins() {
     );
 }
 
+/// Tell `host` (as if from `from`) that `main` is the main computer,
+/// chosen at `set_at`.
+async fn choose_main(host: &Host, from: &str, main: Option<&str>, set_at: i64) {
+    host.service
+        .apply(
+            caller(),
+            ConfigSyncApplyRequest {
+                snapshot: ConfigSnapshotV1 {
+                    schema_version: CONFIG_SYNC_SCHEMA_VERSION,
+                    source_environment_id: from.to_string(),
+                    source_os: String::new(),
+                    generated_at: chrono::Utc::now(),
+                    domains: BTreeMap::new(),
+                },
+                domains: Vec::new(),
+                merge_back: false,
+                primary: Some(SyncPrimary {
+                    environment_id: main.map(str::to_string),
+                    set_at,
+                }),
+            },
+        )
+        .await
+        .expect("choose the main computer");
+}
+
+async fn skill_text(host: &Host, name: &str) -> String {
+    host.skills
+        .read_content_for_scope(scope(), name)
+        .await
+        .expect("skill")
+        .content
+}
+
+#[tokio::test]
+async fn with_a_main_computer_its_edit_wins_a_clash_and_a_mirrors_own_edits_still_go_up() {
+    let (mac, boxed) = (host(MAC), host(BOX));
+    mac.skills
+        .install_for_scope(scope(), None, DEPLOY)
+        .await
+        .expect("install on the mac");
+    assert!(
+        sync(&mac, &boxed, ConfigSyncDomain::Skills)
+            .await
+            .is_empty()
+    );
+    assert_eq!(skill_text(&boxed, "deploy").await, DEPLOY);
+
+    // The Mac is chosen as the main computer; the box hears it from the
+    // Mac, and a later choice of none would win over it.
+    choose_main(&mac, MAC, Some(MAC), 10).await;
+    choose_main(&boxed, MAC, Some(MAC), 10).await;
+    choose_main(&boxed, MAC, Some(BOX), 5).await;
+    assert_eq!(
+        boxed.service.primary().await.expect("primary").id(),
+        Some(MAC),
+        "an earlier choice does not replace a later one"
+    );
+
+    // Both edit `deploy`; the box's edit is the later one.
+    let on_mac = "---\nname: deploy\ndescription: mac\n---\n# Mac\n";
+    let on_box = "---\nname: deploy\ndescription: box\n---\n# Box\n";
+    mac.skills
+        .update_for_scope(scope(), "deploy", on_mac)
+        .await
+        .expect("edit on the mac");
+    std::thread::sleep(Duration::from_millis(5));
+    boxed
+        .skills
+        .update_for_scope(scope(), "deploy", on_box)
+        .await
+        .expect("edit on the box");
+    // A skill only the box has goes to the Mac all the same.
+    boxed
+        .skills
+        .install_for_scope(
+            scope(),
+            None,
+            "---\nname: box-only\ndescription: local\n---\n# Local\n",
+        )
+        .await
+        .expect("install on the box");
+    // The box's edit is first seen here: it is the later change.
+    boxed
+        .service
+        .manifest(caller(), true)
+        .await
+        .expect("box looks");
+
+    assert!(
+        sync(&mac, &boxed, ConfigSyncDomain::Skills)
+            .await
+            .is_empty()
+    );
+    assert_eq!(skill_text(&mac, "deploy").await, on_mac);
+    assert_eq!(
+        skill_text(&boxed, "deploy").await,
+        on_mac,
+        "the main computer's edit wins"
+    );
+    assert_eq!(
+        skill_text(&mac, "box-only").await,
+        "---\nname: box-only\ndescription: local\n---\n# Local\n"
+    );
+
+    // Now only the box edits: that edit reaches the Mac.
+    let later = "---\nname: deploy\ndescription: box again\n---\n# Box again\n";
+    boxed
+        .skills
+        .update_for_scope(scope(), "deploy", later)
+        .await
+        .expect("edit on the box");
+    assert!(
+        sync(&mac, &boxed, ConfigSyncDomain::Skills)
+            .await
+            .is_empty()
+    );
+    assert_eq!(skill_text(&mac, "deploy").await, later);
+    assert_eq!(skill_text(&boxed, "deploy").await, later);
+}
+
 #[tokio::test]
 async fn an_itemized_domain_is_never_part_of_an_everything_export() {
     let mac = host(MAC);
@@ -761,6 +883,7 @@ async fn an_edit_that_lands_during_a_pass_is_never_written_over() {
                 snapshot,
                 domains: Vec::new(),
                 merge_back: false,
+                primary: None,
             },
         )
         .await
@@ -1254,6 +1377,7 @@ async fn an_override_reset_on_either_computer_is_reset_on_the_other_and_a_later_
                     snapshot,
                     domains: Vec::new(),
                     merge_back: false,
+                    primary: None,
                 },
             )
             .await

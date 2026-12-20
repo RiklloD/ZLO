@@ -44,6 +44,7 @@ fn ask_user_schema() -> Value {
                     "type": "object",
                     "properties": {
                         "question": { "type": "string", "description": "The question, as the person reads it" },
+                        "why": { "type": "string", "description": "One or two sentences of context on what was found and why this choice matters" },
                         "header": { "type": "string", "description": "A short tag, e.g. 'Database'" },
                         "options": {
                             "type": "array",
@@ -52,12 +53,14 @@ fn ask_user_schema() -> Value {
                                 "type": "object",
                                 "properties": {
                                     "label": { "type": "string" },
-                                    "description": { "type": "string" }
+                                    "description": { "type": "string" },
+                                    "recommended": { "type": "boolean", "description": "True for the choice the agent recommends" }
                                 },
                                 "required": ["label"],
                                 "additionalProperties": false
                             }
                         },
+                        "recommended": { "type": "string", "description": "Optional label of the recommended option" },
                         "multi_select": { "type": "boolean" },
                         "allow_free_text": { "type": "boolean" }
                     },
@@ -259,16 +262,23 @@ pub fn form_from_arguments(arguments: &Value) -> Option<QuestionForm> {
         .iter()
         .enumerate()
         .map(|(i, q)| {
+            let recommended_label = text(q, "recommended");
             let options: Vec<QuestionOption> = q
                 .get("options")
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
                 .filter_map(|o| {
+                    let label = text(o, "label")?;
+                    let is_rec = o.get("recommended").and_then(Value::as_bool) == Some(true)
+                        || recommended_label
+                            .as_deref()
+                            .is_some_and(|r| r.eq_ignore_ascii_case(&label));
                     Some(QuestionOption {
-                        label: text(o, "label")?,
+                        label,
                         description: text(o, "description"),
                         value: None,
+                        recommended: is_rec,
                     })
                 })
                 .collect();
@@ -292,7 +302,7 @@ pub fn form_from_arguments(arguments: &Value) -> Option<QuestionForm> {
                 id: format!("q{}", i + 1),
                 label: text(q, "question")?,
                 header: text(q, "header"),
-                description: None,
+                description: text(q, "why"),
                 required: true,
                 kind,
             })

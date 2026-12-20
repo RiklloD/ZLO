@@ -1580,6 +1580,7 @@ pub(super) async fn build_backend_production(
         thread_service,
         trigger_repository: Arc::clone(&trigger_repository),
         orchestrator: None,
+        nova_surface: Arc::new(ironclaw_assistant::orchestration::NovaSurfaceHandle::new()),
         cli_bridge: None,
         workspace_host_root: None,
         profile_approval_engine,

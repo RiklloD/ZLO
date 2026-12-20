@@ -32,6 +32,9 @@ ironclaw_host_api = { path = "../../contracts/ironclaw_host_api" }
 ironclaw_host_ingress = { path = "../ironclaw_host_ingress" }
 ironclaw_product_contracts = { path = "../../contracts/ironclaw_product_contracts", version = "0.1.0" }
 ironclaw_llm = { path = "../../domains/ironclaw_llm", default-features = false }
+# A task model can be a coding-agent CLI (`task_models::complete`): the
+# one-shot call runs on the person's own CLI sign-in.
+ironclaw_cli_providers = { path = "../../domains/ironclaw_cli_providers" }
 ironclaw_config = { path = "../../app/ironclaw_config" }
 ironclaw_safety = { path = "../../substrates/ironclaw_safety" }
 # `LlmProvider::cost_per_token` returns `Decimal`; the metrics provider

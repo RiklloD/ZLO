@@ -291,6 +291,7 @@ impl LlmProvider for GithubCopilotProvider {
         };
 
         Ok(CompletionResponse {
+            served_by_model: None,
             content: content.unwrap_or_default(),
             finish_reason,
             input_tokens: response
@@ -370,6 +371,7 @@ impl LlmProvider for GithubCopilotProvider {
         };
 
         Ok(ToolCompletionResponse {
+            served_by_model: None,
             content,
             tool_calls,
             finish_reason,
