@@ -26,11 +26,9 @@ use crate::design::Palette;
 use crate::state::State;
 
 /// Screen sizes of the nodes.
-pub(super) const PROJECT_D: f32 = 24.;
-/// How far the ring of a project's task states stands off its hub, and
-/// the room it takes past the hub's edge.
-pub(super) const GAUGE_OFF: f32 = 4.;
-pub(super) const GAUGE_ROOM: f32 = 7.;
+pub(super) const PROJECT_D: f32 = 28.;
+/// The air a project's plate keeps round itself.
+pub(super) const GAUGE_ROOM: f32 = 4.;
 pub(super) const TASK_D: f32 = 16.;
 pub(super) const GROUP_D: f32 = 16.;
 const CORE_D: f32 = 11.;
@@ -65,7 +63,7 @@ const RECEDE_TIME: f32 = 0.16;
 
 /// A task's name (the type scale's 12.5 regular).
 fn task_font() -> TextStyle {
-    TextStyle::new(12.5, 400.)
+    TextStyle::new(12.5, 500.)
 }
 
 /// A project's name (13.5 medium).
@@ -314,8 +312,8 @@ fn project_node(s: &State, pj: &PlacedProject, project: &MapProject, f: f32) -> 
     let selected = s.mission.selected.as_ref() == Some(&id);
     let dim = project.state == MapProjectState::CompleteRead;
     let ink = match project.state {
-        MapProjectState::CompleteRead | MapProjectState::Parked => p.text.alpha(0.3),
-        MapProjectState::Planning => p.text.alpha(0.45),
+        MapProjectState::CompleteRead | MapProjectState::Parked => optics::line(p).alpha(0.36),
+        MapProjectState::Planning => optics::line(p).alpha(0.5),
         MapProjectState::Open => optics::ice(p),
         MapProjectState::CompleteUnread => optics::mint(p),
     };
@@ -324,21 +322,19 @@ fn project_node(s: &State, pj: &PlacedProject, project: &MapProject, f: f32) -> 
         MapProjectState::CompleteUnread | MapProjectState::CompleteRead
     );
     let ground = optics::ground(p);
+    // A project is a plate: a rounded square, where a task is a round bead.
     let mut node = el()
         .size(PROJECT_D, PROJECT_D)
-        .radius(PROJECT_D / 2.)
+        .radius(PROJECT_D * 0.32)
+        .continuous_corners()
         .fill(ground)
-        .radial_gradient(
-            [0.32, 0.22],
-            PROJECT_D * 0.9,
-            [(0., ink.alpha(0.42)), (1., ink.alpha(0.06))],
-        )
+        .gradient(ink.alpha(0.34), ink.alpha(0.08))
         .border(1.25, ink.alpha(0.9))
         .group_border(p.text)
         .center();
-    // How its tasks stand, as a ring round the hub: one arc per state.
-    let count =
-        |want: fn(MapTaskState) -> bool| project.tasks.iter().filter(|t| want(t.state)).count();
+    // How its tasks stand, as a bar along the plate's foot: one segment per
+    // state, as long as that state's share.
+    let count = |want: fn(MapTaskState) -> bool| project.tasks.iter().filter(|t| want(t.state)).count();
     let parts = [
         (count(|t| t == MapTaskState::NeedsYou), p.warning),
         (count(|t| t == MapTaskState::Working), optics::ice(p)),
@@ -348,38 +344,46 @@ fn project_node(s: &State, pj: &PlacedProject, project: &MapProject, f: f32) -> 
             count(|t| matches!(t, MapTaskState::Queued | MapTaskState::Limited)),
             optics::line(p).alpha(0.5),
         ),
-        (
-            count(|t| t == MapTaskState::Done),
-            optics::line(p).alpha(0.26),
-        ),
+        (count(|t| t == MapTaskState::Done), optics::line(p).alpha(0.26)),
     ];
-    if !project.tasks.is_empty() {
-        let d = PROJECT_D + 2. * GAUGE_OFF + 4.4;
-        let off = -(d - PROJECT_D) / 2.;
-        node = node.child(
-            optics::gauge(d, &parts, optics::line(p).alpha(0.07))
-                .key(format!("mc-gauge-{}", pj.project_id))
-                .pin(Some(off), Some(off), None, None),
-        );
-        // What is still open, counted in the hub.
-        let open = project
-            .tasks
-            .iter()
-            .filter(|t| t.state != MapTaskState::Done)
-            .count();
-        if open > 0 && !done {
-            node = node.child(
-                text(open.to_string())
-                    .font(TextStyle::new(10.5, 600.).features("'tnum' 1"))
-                    .color(p.text),
-            );
-        }
-    }
+    let mut face = col().items_center().gap(2.5);
+    let open = project
+        .tasks
+        .iter()
+        .filter(|t| t.state != MapTaskState::Done)
+        .count();
     if done {
-        let d = PROJECT_D * 0.36;
-        node = node.child(el().size(d, d).radius(d / 2.).fill(ink));
+        let d = PROJECT_D * 0.3;
+        face = face.child(el().size(d, d).radius(d / 2.).fill(ink));
+    } else if project.state == MapProjectState::Parked && project.tasks.is_empty() {
+        // Idle: two bars, as on a paused player.
+        let bar = || el().size(2.5, 9.).radius(1.25).fill(optics::line(p).alpha(0.6));
+        face = face.child(row().gap(3.).child(bar()).child(bar()));
+    } else if open > 0 {
+        // What is still open, counted on the plate.
+        face = face.child(
+            text(open.to_string())
+                .font(TextStyle::new(11., 600.).features("'tnum' 1").lh(11.))
+                .color(p.text),
+        );
     }
-    let past = GAUGE_ROOM + 4.;
+    if !project.tasks.is_empty() {
+        face = face.child(
+            row()
+                .key(format!("mc-gauge-{}", pj.project_id))
+                .w(PROJECT_D - 11.)
+                .h(3.)
+                .gap(1.)
+                .children(
+                    parts
+                        .into_iter()
+                        .filter(|(n, _)| *n > 0)
+                        .map(|(n, ink)| el().grow(n as f32).h(3.).radius(1.5).fill(ink)),
+                ),
+        );
+    }
+    node = node.child(face);
+    let past = GAUGE_ROOM + 3.;
     if selected {
         node = node.outline(1.25, past, p.text);
     } else if project.state == MapProjectState::CompleteUnread {
@@ -1009,10 +1013,10 @@ pub fn profile(s: &State, pp: &PlacedProfile, profile: &MapProfile) -> (Vec<El>,
                 format!("mc-link-{}", pj.project_id),
                 pp,
                 [(core_key.clone(), pp.center), (project_key.clone(), pj.pos)],
-                optics::ice(p).alpha(if on.as_deref() == Some(&pj.project_id) {
-                    0.85
+                optics::line(p).alpha(if on.as_deref() == Some(&pj.project_id) {
+                    0.8
                 } else {
-                    0.5
+                    0.4
                 }),
                 2.,
             ),
@@ -1209,7 +1213,7 @@ pub fn profile(s: &State, pp: &PlacedProfile, profile: &MapProfile) -> (Vec<El>,
         .radius(CORE_D / 2.)
         .fill(p.text)
         .outline(1., 4., p.text.alpha(0.22))
-        .shadow(0., 16., optics::ice(p).alpha(0.5));
+        .shadow(0., 16., optics::line(p).alpha(0.4));
     let core = pans(node_box(pp.center, CORE_HIT, core_key, pearl))
         .role("button")
         .label(format!(

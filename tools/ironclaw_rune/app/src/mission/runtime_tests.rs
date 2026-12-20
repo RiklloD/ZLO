@@ -543,8 +543,8 @@ fn the_map_is_framed_under_everything_novas_deck_shows() {
         super::reframe(s);
     });
     assert!(
-        room(&rt) < super::nova::OPTIC_D + 50.,
-        "quiet Nova is its optic alone"
+        room(&rt) < with_card,
+        "quiet Nova is its ask line and its offers: less than a decision takes"
     );
 }
 

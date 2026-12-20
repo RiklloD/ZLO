@@ -195,3 +195,37 @@ fn the_map_says_how_work_stands_without_the_pointer() {
     // Nova stands on its own pane over the map.
     assert!(shown(&rt, "mc-deck-pane"));
 }
+
+#[test]
+fn nova_at_rest_can_be_asked_and_offers_the_next_thing_to_do() {
+    // Nothing waits on the person and seven results came back: Nova shows
+    // a line to ask it on, says so, and offers to read the next one.
+    let mut rt = runtime(dense::focused);
+    assert!(shown(&rt, "mc-nova-write"), "the ask line is always there");
+    assert!(shown(&rt, "mc-deck-hearing"));
+    assert!(shown(&rt, "mc-nova-offer-0"));
+    let new_before = rt.state.mission.store.map.profiles[0]
+        .projects
+        .iter()
+        .flat_map(|p| &p.tasks)
+        .filter(|t| t.state == MapTaskState::NewResult)
+        .count();
+    rt.click("mc-nova-offer-0");
+    settle(&mut rt);
+    let m = &rt.state.mission;
+    assert!(m.sheet.is_some(), "the next result opens in its sheet");
+    assert!(matches!(m.selected, Some(NodeId::Task(_))));
+    let new_after = m.store.map.profiles[0]
+        .projects
+        .iter()
+        .flat_map(|p| &p.tasks)
+        .filter(|t| t.state == MapTaskState::NewResult)
+        .count();
+    assert!(new_after < new_before, "opening it read it");
+    // The line opens the real field.
+    let mut rt = runtime(dense::focused);
+    assert!(!rt.state.mission.bar.commanding());
+    rt.click("mc-nova-write");
+    rt.frame(1. / 60.);
+    assert!(rt.state.mission.bar.commanding());
+}

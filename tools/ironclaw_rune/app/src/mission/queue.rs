@@ -270,22 +270,17 @@ pub enum Weight {
     Quiet,
 }
 
-/// A small text button. None of them is the brightest thing on the
-/// screen: the one `Enter` takes is a lit outline, the rest are quieter.
+/// A button: a pill. The one `Enter` takes is solid, in the text's own
+/// colour; a plain one is tinted glass; a quiet one is its words.
 pub fn button(s: &State, key: String, label: &str, weight: Weight) -> El {
     let p = &s.palette;
     let (fill, rim, ink, hover) = match weight {
-        Weight::Primary => (
-            p.text.alpha(if p.light { 0.09 } else { 0.1 }),
-            p.text.alpha(if p.light { 0.42 } else { 0.34 }),
-            p.text,
-            p.text.alpha(0.16),
-        ),
+        Weight::Primary => (p.text, Color::TRANSPARENT, p.bg, p.text.alpha(0.86)),
         Weight::Plain => (
-            p.text.alpha(if p.light { 0.055 } else { 0.06 }),
-            p.text.alpha(0.1),
+            p.text.alpha(if p.light { 0.06 } else { 0.08 }),
+            p.text.alpha(0.16),
             p.text,
-            p.active,
+            p.text.alpha(0.14),
         ),
         Weight::Quiet => (
             Color::TRANSPARENT,
@@ -301,11 +296,10 @@ pub fn button(s: &State, key: String, label: &str, weight: Weight) -> El {
     };
     row()
         .key(key)
-        .h(28.)
-        .px(12.)
+        .h(30.)
+        .px(14.)
         .center()
-        .radius(9.)
-        .continuous_corners()
+        .radius(15.)
         .fill(fill)
         .border(1., rim)
         .hover_fill(hover)

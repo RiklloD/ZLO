@@ -2,25 +2,27 @@
 //! four tiers and panels read these). All illumination follows the scene
 //! and palette, with no clock or backdrop sampling.
 //!
-//! Dark is a deep, cool ground with ivory linework and a restrained
-//! blue-white for activity; light is graphite linework on a warm, pale
-//! surface. Amber (`p.warning`) means "needs you" and nothing else.
+//! Dark is a neutral graphite ground with silver linework; light is
+//! graphite linework on a warm, pale surface. Colour is signal, and only
+//! signal: azure is work that runs, green is what came back, amber
+//! (`p.warning`) is what needs the person, coral is what stopped. Whatever
+//! rests is silver.
 use crate::design::Palette;
 use rune::{Color, El, LineCap, Path, Shape};
 use zlo_client::mission::MapTaskState;
 
-/// Ordinary activity: a restrained blue-white at night, a slate blue by day.
+/// Work that runs: azure.
 pub fn ice(p: &Palette) -> Color {
-    Color::srgb(if p.light { 0x2c5584 } else { 0xc6ddf6 })
+    Color::srgb(if p.light { 0x1f62c4 } else { 0x78b6ff })
 }
 /// A fresh result.
 pub fn mint(p: &Palette) -> Color {
-    Color::srgb(if p.light { 0x006b57 } else { 0x8fe9c9 })
+    Color::srgb(if p.light { 0x0a7a55 } else { 0x5fe3a9 })
 }
 /// Work that stopped on an error. Its own colour, so amber stays "needs
 /// you" and nothing else.
 pub fn coral(p: &Palette) -> Color {
-    Color::srgb(if p.light { 0xb4432e } else { 0xf2826b })
+    Color::srgb(if p.light { 0xb93a26 } else { 0xff7a66 })
 }
 /// The colour a task's state is drawn in, wherever the map says it.
 pub fn state_ink(p: &Palette, state: MapTaskState) -> Color {
@@ -35,7 +37,7 @@ pub fn state_ink(p: &Palette, state: MapTaskState) -> Color {
 }
 /// The map's geometry: ivory at night, graphite by day.
 pub fn line(p: &Palette) -> Color {
-    Color::srgb(if p.light { 0x24262b } else { 0xefe9dc })
+    Color::srgb(if p.light { 0x24262b } else { 0xe4e7ec })
 }
 /// The ground under the map, as the atmosphere shader lays it: what a dot
 /// knocks out to so it reads as a hole in the linework.
@@ -43,7 +45,7 @@ pub fn ground(p: &Palette) -> Color {
     if p.light {
         p.bg.mix(Color::srgb(0xf6f2ea), 0.7)
     } else {
-        p.bg.mix(Color::srgb(0x05080e), 0.6)
+        p.bg.mix(Color::srgb(0x08090a), 0.6)
     }
 }
 /// Words on the map, with the ground's own colour close round each glyph:
@@ -83,15 +85,23 @@ pub fn filament(mut shape: Shape, a: [f32; 2], b: [f32; 2], ink: Color) -> Shape
     shape
 }
 
+/// The one material every panel over the map is made of (the index,
+/// Nova's pane, a sheet, a drawer, a card, a strip): a plate of dark glass
+/// lit from its top edge, standing off the ground on a deep soft shadow.
+/// A caller sets its radius, and may override the rim or the shadow.
 pub fn glass(e: El, p: &Palette) -> El {
-    e.continuous_corners().fill(p.surface_overlay).gradient(
-        if p.light {
-            Color::WHITE.alpha(0.55)
-        } else {
-            ice(p).alpha(0.075)
-        },
-        ice(p).alpha(0.016),
-    )
+    e.continuous_corners()
+        .fill(p.surface_overlay)
+        .gradient(
+            Color::WHITE.alpha(if p.light { 0.55 } else { 0.07 }),
+            Color::WHITE.alpha(if p.light { 0.1 } else { 0.012 }),
+        )
+        .border_gradient(1., line(p).alpha(0.2), line(p).alpha(0.05))
+        .shadow(
+            12.,
+            40.,
+            Color::BLACK.alpha(if p.light { 0.07 } else { 0.42 }),
+        )
 }
 pub fn pearl(e: El, d: f32, ink: Color) -> El {
     e.fill(ink)

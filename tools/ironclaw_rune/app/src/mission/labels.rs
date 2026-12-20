@@ -854,6 +854,13 @@ fn place_all(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32, settle
                 None => profile
                     .projects
                     .get(pj.index)
+                    // In a crowd, idle work keeps its plate and leaves its
+                    // name to the pointer, as a task at rest does.
+                    .filter(|project| {
+                        !crowded
+                            || project.state != MapProjectState::Parked
+                            || s.mission.selected.as_ref() == Some(&id)
+                    })
                     .map(|project| project_words(s, project).1),
             }
         })
