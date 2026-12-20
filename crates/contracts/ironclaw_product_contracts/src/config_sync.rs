@@ -7,6 +7,10 @@
 //!
 //! Every domain is written on both computers; each side keeps when each
 //! item last changed (`stamps`) and a difference goes to the later change.
+//! When the person names a main computer ([`SyncPrimary`]), the others
+//! mirror it: they sync only with it, and where it and another computer
+//! both changed the same item since they last agreed, the main computer's
+//! version wins (the other's is kept as a copy).
 //!
 //! Later phases extend [`ConfigSyncDomain`] and
 //! [`ConfigSyncDomainPayload`] with additional variants without changing the
@@ -158,6 +162,75 @@ impl fmt::Display for ConfigSyncDomain {
     }
 }
 
+/// Longest environment id accepted as a main computer.
+pub const CONFIG_SYNC_MAX_ENVIRONMENT_ID_BYTES: usize = 128;
+
+/// Which computer is the main one (the "source of truth" the others
+/// mirror), shared by every computer that syncs. `environment_id: None`:
+/// there is none, and every pair settles a difference by the later change.
+///
+/// Each installation keeps its own copy; a pass hands the newer one
+/// ([`Self::supersedes`]) to the side holding the older, so choosing it on
+/// any computer reaches them all.
+// Read leniently (no `deny_unknown_fields`): a newer backend's manifest
+// may say more about it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncPrimary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment_id: Option<String>,
+    /// When it was chosen (ms since the epoch); 0 when never.
+    #[serde(default)]
+    pub set_at: i64,
+}
+
+impl SyncPrimary {
+    /// Chosen later than `other` (equal times: the larger id, the same on
+    /// every computer).
+    pub fn supersedes(&self, other: &Self) -> bool {
+        (self.set_at, &self.environment_id) > (other.set_at, &other.environment_id)
+    }
+
+    /// The main computer's id, when there is one.
+    pub fn id(&self) -> Option<&str> {
+        self.environment_id.as_deref()
+    }
+
+    /// What `environment_id` is, as far as sync goes.
+    pub fn role_of(&self, environment_id: &str) -> SyncRole {
+        match self.id() {
+            None => SyncRole::Equal,
+            Some(main) if main == environment_id => SyncRole::Main,
+            Some(_) => SyncRole::Mirror,
+        }
+    }
+
+    /// Fit to keep: an id of sensible length with no control characters.
+    pub fn validate(&self) -> Result<(), String> {
+        match self.id() {
+            None => Ok(()),
+            Some(id)
+                if id.is_empty()
+                    || id.len() > CONFIG_SYNC_MAX_ENVIRONMENT_ID_BYTES
+                    || id.chars().any(char::is_control) =>
+            {
+                Err("not an environment id".into())
+            }
+            Some(_) => Ok(()),
+        }
+    }
+}
+
+/// One computer's part in sync.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncRole {
+    /// No main computer: the later change wins.
+    Equal,
+    /// The main computer: its version wins where both changed.
+    Main,
+    /// Mirrors the main computer.
+    Mirror,
+}
+
 /// Request body for `operator.config_sync.manifest` (empty).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -182,6 +255,11 @@ pub struct ConfigSyncManifest {
     pub environment_id: String,
     pub os: String,
     pub domains: BTreeMap<ConfigSyncDomain, ConfigSyncDomainDigest>,
+    /// The main computer as this installation knows it. Always sent, so a
+    /// carrier can tell a backend that understands it (an older one has
+    /// no `primary` and is never sent one).
+    #[serde(default)]
+    pub primary: SyncPrimary,
 }
 
 /// Request body for `POST /api/webchat/v2/operator/config-sync/export`.
@@ -532,6 +610,12 @@ pub struct ConfigSyncApplyRequest {
     /// same way, by the later change.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub merge_back: bool,
+    /// A main computer to keep, applied first, when it
+    /// [`SyncPrimary::supersedes`] the receiver's (a later choice made on
+    /// another computer, or here by the person). Sent with an empty
+    /// snapshot to change only this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary: Option<SyncPrimary>,
 }
 
 /// Per-domain outcome status in [`ConfigSyncApplyReport`].

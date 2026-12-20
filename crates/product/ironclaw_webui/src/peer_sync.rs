@@ -441,7 +441,14 @@ mod tests {
         applies: Mutex<usize>,
         manifests: Mutex<usize>,
         missing: std::sync::atomic::AtomicBool,
+        /// The main computer it knows (`None`: predates main computers).
+        primary: Mutex<Option<Value>>,
+        /// When it first exported, on the clock all fakes share.
+        first_export: Mutex<Option<usize>>,
     }
+
+    /// One clock for every fake: which exported first.
+    static CLOCK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
     impl Fake {
         fn new(id: &'static str) -> Self {
@@ -454,7 +461,20 @@ mod tests {
                 applies: Mutex::new(0),
                 manifests: Mutex::new(0),
                 missing: std::sync::atomic::AtomicBool::new(false),
+                primary: Mutex::new(None),
+                first_export: Mutex::new(None),
             }
+        }
+        fn main_computer(self, id: Option<&str>, set_at: i64) -> Self {
+            *self.primary.lock().unwrap() = Some(json!({"environment_id": id, "set_at": set_at}));
+            self
+        }
+        fn main_id(&self) -> Option<String> {
+            self.primary
+                .lock()
+                .unwrap()
+                .as_ref()
+                .and_then(|p| p["environment_id"].as_str().map(str::to_string))
         }
         fn set(self, domain: ConfigSyncDomain, value: &str, stamp: i64) -> Self {
             self.small
@@ -529,13 +549,19 @@ mod tests {
                 .into_iter()
                 .map(|(d, h)| (d.as_str().to_string(), json!({"hash": h, "item_count": 1})))
                 .collect();
-            Ok(
-                json!({"schema_version": 1, "environment_id": self.id, "os": "test", "domains": domains}),
-            )
+            let mut manifest = json!({"schema_version": 1, "environment_id": self.id, "os": "test", "domains": domains});
+            if let Some(primary) = self.primary.lock().unwrap().clone() {
+                manifest["primary"] = primary;
+            }
+            Ok(manifest)
         }
 
         async fn export(&self, request: &Value) -> Result<Value, SyncError> {
             *self.exports.lock().unwrap() += 1;
+            self.first_export
+                .lock()
+                .unwrap()
+                .get_or_insert_with(|| CLOCK.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
             let mut out = serde_json::Map::new();
             for domain in domains_of(request) {
                 if domain == ConfigSyncDomain::Skills {
@@ -572,6 +598,15 @@ mod tests {
         async fn apply(&self, request: &Value) -> Result<Value, SyncError> {
             *self.applies.lock().unwrap() += 1;
             assert!(request["snapshot"].get("outcome").is_none());
+            if let Some(offered) = request.get("primary") {
+                let mut held = self.primary.lock().unwrap();
+                let held = held
+                    .as_mut()
+                    .expect("only a backend that knows main computers is sent one");
+                if offered["set_at"].as_i64() > held["set_at"].as_i64() {
+                    *held = offered.clone();
+                }
+            }
             let mut report = serde_json::Map::new();
             for domain in domains_of(request) {
                 let payload = &request["snapshot"]["domains"][domain.as_str()];
@@ -645,6 +680,72 @@ mod tests {
             before,
             "a no-op pass exports nothing"
         );
+    }
+
+    #[tokio::test]
+    async fn a_main_computer_chosen_anywhere_reaches_every_computer_and_mirrors_sync_only_with_it()
+    {
+        let mac =
+            Fake::new("env_mac")
+                .main_computer(Some("env_mac"), 10)
+                .set(Config, "config-mac", 1);
+        let linux = Fake::new("env_linux")
+            .main_computer(None, 0)
+            .set(Config, "config-linux", 5);
+        let third = Fake::new("env_third")
+            .main_computer(None, 0)
+            .set(Config, "config-third", 9);
+        let old = Fake::new("env_old").set(Config, "config-old", 1);
+
+        // Carried from the Linux box: the Mac's choice reaches it, and the
+        // Mac (the main computer) sends first.
+        let (report, _) = ironclaw_product_contracts::config_sync_engine::sync_pair(
+            &linux as &End<'_>,
+            &mac as &End<'_>,
+            SyncMemo::new(),
+            PassOptions::default(),
+        )
+        .await
+        .map_err(SyncError::of)
+        .unwrap();
+        assert_eq!(linux.main_id().as_deref(), Some("env_mac"));
+        assert!(report.unwrap().through_main.is_none());
+        assert!(
+            mac.first_export.lock().unwrap().unwrap() < linux.first_export.lock().unwrap().unwrap(),
+            "the main computer sends first"
+        );
+
+        // Two mirrors: the choice passes on, and nothing else moves.
+        let before = third.transfers();
+        let (report, _) = ironclaw_product_contracts::config_sync_engine::sync_pair(
+            &linux as &End<'_>,
+            &third as &End<'_>,
+            SyncMemo::new(),
+            PassOptions::default(),
+        )
+        .await
+        .map_err(SyncError::of)
+        .unwrap();
+        assert_eq!(third.main_id().as_deref(), Some("env_mac"));
+        assert_eq!(report.unwrap().through_main.as_deref(), Some("env_mac"));
+        assert_eq!(
+            third.transfers(),
+            before + 1,
+            "only the main computer was handed over"
+        );
+        assert_eq!(third.hashes()[&Config], "config-third");
+
+        // A backend that predates main computers is sent no choice, and
+        // still syncs with the main computer.
+        let (applied, _) = sync_pair(&mac, &old, SyncMemo::new()).await.unwrap();
+        assert_eq!(applied, vec![Config]);
+        assert!(old.primary.lock().unwrap().is_none());
+
+        // Choosing none later, on any computer, puts every pair back.
+        let third = third.main_computer(None, 20);
+        let (applied, _) = sync_pair(&third, &linux, SyncMemo::new()).await.unwrap();
+        assert_eq!(linux.main_id(), None);
+        assert_eq!(applied, vec![Config]);
     }
 
     #[tokio::test]

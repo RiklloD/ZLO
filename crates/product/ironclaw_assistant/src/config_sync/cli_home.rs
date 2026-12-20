@@ -976,6 +976,7 @@ mod tests {
             page: items::PageRequest::default(),
             fresh: false,
             merge_back: false,
+            authority: crate::config_sync::stamps::Authority::Equal,
             peer_environment_id: Some("peer".into()),
             here: "this computer".into(),
             notes,

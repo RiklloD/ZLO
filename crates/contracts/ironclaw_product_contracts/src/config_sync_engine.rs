@@ -16,6 +16,13 @@
 //! before, so an index is fetched once per domain. Itemized domains are
 //! carried side by side, a few at a time.
 //!
+//! With a main computer ([`SyncPrimary`]) chosen, a pass first hands the
+//! later choice to the side that holds an older one; then two computers
+//! that are both not the main one carry nothing between them (each mirrors
+//! the main computer instead), and a pass with the main computer at one
+//! end has it send first, so a mirror settles a clash with it before its
+//! own changes go back.
+//!
 //! Each backend keeps when every item last changed and settles a
 //! difference the same way (the later change wins), so a pass is idempotent
 //! and two carriers running at once do not fight. Snapshots pass through as
@@ -31,7 +38,7 @@ use futures_util::{StreamExt, TryStreamExt, future, stream};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::config_sync::ConfigSyncDomain;
+use crate::config_sync::{CONFIG_SYNC_SCHEMA_VERSION, ConfigSyncDomain, SyncPrimary};
 
 /// Itemized domains carried at the same time.
 const PARALLEL_DOMAINS: usize = 3;
@@ -101,6 +108,9 @@ pub struct SyncReport {
     pub restart_required: Vec<String>,
     /// The same, for the source (written by the second leg).
     pub restart_source: Vec<String>,
+    /// Nothing was carried: neither end is the main computer (this id),
+    /// and each syncs with it instead.
+    pub through_main: Option<String>,
 }
 
 impl SyncReport {
@@ -125,6 +135,9 @@ pub struct PassOptions<'a> {
 pub struct SyncManifest {
     pub environment_id: String,
     pub hashes: BTreeMap<ConfigSyncDomain, String>,
+    /// The main computer as that backend knows it; `None`: a backend that
+    /// predates main computers (it is never sent one).
+    pub primary: Option<SyncPrimary>,
 }
 
 #[derive(Deserialize)]
@@ -137,6 +150,8 @@ struct RawManifest {
     environment_id: String,
     #[serde(default)]
     domains: BTreeMap<String, Digest>,
+    #[serde(default)]
+    primary: Option<SyncPrimary>,
 }
 
 impl SyncManifest {
@@ -152,6 +167,7 @@ impl SyncManifest {
                     Some((ConfigSyncDomain::from_wire(&name)?, digest.hash))
                 })
                 .collect(),
+            primary: raw.primary,
         })
     }
 }
@@ -532,6 +548,59 @@ impl<E: Send> Pass<'_, E> {
     }
 }
 
+/// The main computer for a pass: the later choice of the two ends, handed
+/// to the end that holds an older one (an end that predates main computers
+/// is sent nothing).
+async fn settle_primary<'a, E: Send>(
+    (here, other): (
+        &'a (dyn SyncEnd<Error = E> + 'a),
+        &'a (dyn SyncEnd<Error = E> + 'a),
+    ),
+    (ours, theirs): (&SyncManifest, &SyncManifest),
+    stop: Option<&AtomicBool>,
+) -> Result<SyncPrimary, PassError<E>> {
+    let newest = [&ours.primary, &theirs.primary].into_iter().flatten().fold(
+        SyncPrimary::default(),
+        |best, one| {
+            if one.supersedes(&best) {
+                one.clone()
+            } else {
+                best
+            }
+        },
+    );
+    // Each told as if by the other end, so it knows whom it heard it from.
+    for (end, held, from) in [
+        (here, &ours.primary, &theirs.environment_id),
+        (other, &theirs.primary, &ours.environment_id),
+    ] {
+        let Some(held) = held else { continue };
+        if !newest.supersedes(held) {
+            continue;
+        }
+        live(stop)?;
+        let body = primary_request(from, &newest);
+        accepted("apply", end.apply(&body).await.map_err(PassError::End)?)?;
+    }
+    Ok(newest)
+}
+
+/// An apply that changes only the main computer: `primary`, with an empty
+/// snapshot from `from`.
+pub fn primary_request(from: &str, primary: &SyncPrimary) -> Value {
+    json!({
+        "snapshot": {
+            "schema_version": CONFIG_SYNC_SCHEMA_VERSION,
+            "source_environment_id": from,
+            "source_os": "",
+            "generated_at": chrono::Utc::now(),
+            "domains": {},
+        },
+        "domains": [],
+        "primary": primary,
+    })
+}
+
 /// One end's manifest, read and parsed. A failure names `side`.
 pub async fn manifest_of<'a, E: Send>(
     end: &'a (dyn SyncEnd<Error = E> + 'a),
@@ -579,18 +648,43 @@ pub async fn carry<'a, E: Send>(
     if ours.environment_id == theirs.environment_id {
         return Ok((None, memo));
     }
+    let main = settle_primary((here, other), (ours, theirs), options.stop).await?;
+    let main_id = main.id();
+    if let Some(main_id) = main_id
+        && main_id != ours.environment_id
+        && main_id != theirs.environment_id
+    {
+        let report = SyncReport {
+            through_main: Some(main_id.to_string()),
+            ..SyncReport::default()
+        };
+        return Ok((Some(report), memo));
+    }
     let none = BTreeSet::new();
     let domains = differing(ours, theirs, options.excluded.unwrap_or(&none), &memo);
     if domains.is_empty() {
         return Ok((None, memo));
     }
     let (paged, plain): (Vec<_>, Vec<_>) = domains.iter().copied().partition(|d| d.itemized());
-    let pass = Pass {
-        here,
-        here_id: &ours.environment_id,
-        other,
-        other_id: &theirs.environment_id,
-        stop: options.stop,
+    // The main computer sends first: a mirror settles a clash with it
+    // before its own changes go back.
+    let main_is_other = main_id == Some(theirs.environment_id.as_str());
+    let pass = if main_is_other {
+        Pass {
+            here: other,
+            here_id: &theirs.environment_id,
+            other: here,
+            other_id: &ours.environment_id,
+            stop: options.stop,
+        }
+    } else {
+        Pass {
+            here,
+            here_id: &ours.environment_id,
+            other,
+            other_id: &theirs.environment_id,
+            stop: options.stop,
+        }
     };
     // Each itemized domain is its own store on both sides: carried side by
     // side, a few at a time, reported in order.
@@ -612,6 +706,12 @@ pub async fn carry<'a, E: Send>(
         }
     }
     tally.report.applied = tally.wrote.into_iter().collect();
+    if main_is_other {
+        // The legs ran the other way round: restart notes back to the
+        // carrier's sides.
+        let report = &mut tally.report;
+        std::mem::swap(&mut report.restart_required, &mut report.restart_source);
+    }
     let report = (!tally.report.changed_nothing()).then_some(tally.report);
     Ok((report, memo))
 }
@@ -627,6 +727,7 @@ mod tests {
                 .iter()
                 .map(|(domain, hash)| (*domain, (*hash).to_string()))
                 .collect(),
+            primary: None,
         }
     }
 

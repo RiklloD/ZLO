@@ -185,6 +185,7 @@ async fn a_snapshot_from_one_host_lands_on_the_other_and_keeps_its_local_section
                 snapshot: snapshot.clone(),
                 domains: Vec::new(),
                 merge_back: false,
+                primary: None,
             },
         )
         .await
@@ -232,6 +233,7 @@ async fn a_snapshot_from_one_host_lands_on_the_other_and_keeps_its_local_section
                 snapshot,
                 domains: Vec::new(),
                 merge_back: false,
+                primary: None,
             },
         )
         .await
@@ -324,6 +326,7 @@ async fn the_default_model_and_formerly_portable_sections_stay_on_each_computer(
                 snapshot,
                 domains: Vec::new(),
                 merge_back: false,
+                primary: None,
             },
         )
         .await
@@ -392,6 +395,7 @@ async fn only_the_asked_domains_are_applied() {
                 snapshot,
                 domains: vec![ConfigSyncDomain::Prompts],
                 merge_back: false,
+                primary: None,
             },
         )
         .await
@@ -564,6 +568,7 @@ async fn profiles_and_settings_take_the_later_edit_and_keep_what_only_one_side_h
                 snapshot: snapshot.clone(),
                 domains: Vec::new(),
                 merge_back: false,
+                primary: None,
             },
         )
         .await
@@ -600,6 +605,7 @@ async fn profiles_and_settings_take_the_later_edit_and_keep_what_only_one_side_h
                 snapshot,
                 domains: Vec::new(),
                 merge_back: false,
+                primary: None,
             },
         )
         .await

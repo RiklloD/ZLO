@@ -459,6 +459,10 @@ fn dismiss(s: &mut State) -> bool {
         s.workspace.default_computer_menu = false;
         return true;
     }
+    if s.remote.config_sync.main.menu {
+        s.remote.config_sync.main.menu = false;
+        return true;
+    }
     if in_settings(s) {
         // A search in the settings sidebar clears before settings close.
         if !s.workspace.settings_search.text.is_empty() {

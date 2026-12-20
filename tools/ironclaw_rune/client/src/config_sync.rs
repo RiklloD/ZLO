@@ -21,8 +21,10 @@ use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
 
 use async_trait::async_trait;
-pub use ironclaw_product_contracts::config_sync::ConfigSyncDomain;
-use ironclaw_product_contracts::config_sync_engine::{PassError, PassOptions, SyncEnd, sync_pair};
+pub use ironclaw_product_contracts::config_sync::{ConfigSyncDomain, SyncPrimary};
+use ironclaw_product_contracts::config_sync_engine::{
+    PassError, PassOptions, SyncEnd, primary_request, sync_pair,
+};
 pub use ironclaw_product_contracts::config_sync_engine::{
     Side, SyncManifest as Manifest, SyncMemo, SyncReport, differing,
 };
@@ -53,6 +55,29 @@ impl Client {
     pub async fn config_sync_manifest(&self, fresh: bool) -> Result<Manifest, ClientError> {
         Manifest::parse(self.get(&manifest_path(fresh)).await?)
             .map_err(|e| ClientError::Decode(e.to_string()))
+    }
+
+    /// Name the main computer on this backend (`here`: its own environment
+    /// id, from its manifest). Kept when chosen later than the one it
+    /// holds; the next passes hand it to every other computer.
+    pub async fn config_sync_choose_main(
+        &self,
+        here: &str,
+        primary: &SyncPrimary,
+    ) -> Result<(), ClientError> {
+        let reply: Value = self
+            .post(
+                &format!("{V2}/operator/config-sync/apply"),
+                &primary_request(here, primary),
+            )
+            .await?;
+        if reply.get("outcome").and_then(Value::as_str) == Some("rejected") {
+            let reason = reply.get("reason").and_then(Value::as_str).unwrap_or("");
+            return Err(ClientError::Config(format!(
+                "the main computer was not changed: {reason}"
+            )));
+        }
+        Ok(())
     }
 }
 

@@ -12,6 +12,11 @@
 //! config_sync_off` lists the ones turned off). Coding-agent CLI sign-ins
 //! are never carried.
 //!
+//! The person may name a main computer (`Main`): every other computer then
+//! mirrors it, syncing only with it, and where both changed the same item
+//! the main computer's version wins. The choice is kept by this computer's
+//! backend and handed on by every pass.
+//!
 //! No timer (README rule 4). A target is checked when it connects, when
 //! the window comes to the front, when the person leaves a page (a setting
 //! may have changed), and on "Sync now". A check is two small reads; data
@@ -23,7 +28,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use zlo_client::config_sync::{Side, SyncMemo, SyncOutcome, SyncReport, sync_once};
+use zlo_client::config_sync::{Side, SyncMemo, SyncOutcome, SyncPrimary, SyncReport, sync_once};
 use zlo_client::environments::THIS_MAC;
 use zlo_client::{Backend, ClientError};
 
@@ -80,6 +85,24 @@ pub struct ConfigSync {
     rows: HashMap<String, Row>,
     next_run: u64,
     last_page: Option<Page>,
+    pub main: Main,
+}
+
+/// The main computer, as this computer's backend knows it.
+#[derive(Default)]
+pub struct Main {
+    /// This computer's environment id (its backend's manifest).
+    pub here: Option<String>,
+    /// `None`: not read yet, or a backend that predates main computers.
+    pub primary: Option<SyncPrimary>,
+    /// A read or a change in flight.
+    busy: bool,
+    /// Read again when nothing is in flight.
+    stale: bool,
+    /// Why the last change did not take.
+    pub error: Option<String>,
+    /// The picker on the Computers page is open.
+    pub menu: bool,
 }
 
 impl ConfigSync {
@@ -141,6 +164,95 @@ pub fn sync_now(s: &mut State, key: &str) {
     sync(s);
 }
 
+/// The main computer's environment id, when one is chosen.
+pub fn main_id(s: &State) -> Option<&str> {
+    s.remote.config_sync.main.primary.as_ref()?.id()
+}
+
+/// The local backend, when it is up.
+fn local(s: &State) -> Option<zlo_client::Backend> {
+    connections(s)
+        .into_iter()
+        .find(|(key, _, _)| key == THIS_MAC)
+        .map(|(_, _, backend)| backend)
+}
+
+/// Read the main computer from this computer's backend again.
+fn refresh_main(s: &mut State) {
+    if s.fixture || s.remote.app_only {
+        return;
+    }
+    let Some(backend) = local(s) else { return };
+    let main = &mut s.remote.config_sync.main;
+    if main.busy {
+        main.stale = true;
+        return;
+    }
+    main.busy = true;
+    main.stale = false;
+    let delivery = s.rt.delivery();
+    backend.spawn(move |client| async move {
+        let read = client.config_sync_manifest(false).await;
+        delivery.deliver(move |s, _| {
+            let main = &mut s.remote.config_sync.main;
+            main.busy = false;
+            match read {
+                Ok(manifest) => {
+                    main.here = Some(manifest.environment_id);
+                    main.primary = manifest.primary;
+                }
+                Err(e) => tracing::debug!(error = %e, "main computer unreadable"),
+            }
+            if std::mem::take(&mut main.stale) {
+                refresh_main(s);
+            }
+            true
+        });
+    });
+}
+
+/// The person chose `environment_id` as the main computer (`None`: no main
+/// computer). Kept by this computer's backend, then handed to every other
+/// computer by a pass to each, started now.
+pub fn choose_main(s: &mut State, environment_id: Option<String>) {
+    let backend = local(s);
+    let main = &mut s.remote.config_sync.main;
+    main.menu = false;
+    if main.primary.as_ref().map(|p| p.environment_id.clone()) == Some(environment_id.clone()) {
+        return;
+    }
+    let (Some(here), Some(backend)) = (main.here.clone(), backend) else {
+        main.error = Some("IronClaw is not running on this computer".into());
+        return;
+    };
+    let chosen = SyncPrimary {
+        environment_id,
+        set_at: chrono::Utc::now().timestamp_millis(),
+    };
+    main.busy = true;
+    main.error = None;
+    let delivery = s.rt.delivery();
+    backend.spawn(move |client| async move {
+        let done = client.config_sync_choose_main(&here, &chosen).await;
+        delivery.deliver(move |s, _| {
+            let main = &mut s.remote.config_sync.main;
+            main.busy = false;
+            match done {
+                Ok(()) => {
+                    main.primary = Some(chosen);
+                    // Every computer hears of it now, not on the next check.
+                    let keys: Vec<String> = s.remote.config_sync.rows.keys().cloned().collect();
+                    for key in keys {
+                        sync_now(s, &key);
+                    }
+                }
+                Err(e) => main.error = Some(super::first_line(&e.to_string())),
+            }
+            true
+        });
+    });
+}
+
 /// The window came to the front.
 pub fn window_active(s: &mut State) {
     mark_due(s, ACTIVATION_GAP);
@@ -179,6 +291,11 @@ pub fn sync(s: &mut State) {
     if s.remote.config_sync.last_page != Some(s.page) {
         s.remote.config_sync.last_page = Some(s.page);
         mark_due(s, PAGE_GAP);
+        // The main computer is shown on the Computers page only: read
+        // when it opens.
+        if s.page == Page::Computers {
+            refresh_main(s);
+        }
     }
     let mut connections = connections(s);
     let source = connections
@@ -317,6 +434,10 @@ fn finished(
     if profiles {
         crate::workspace::inbox::refresh(s);
     }
+    // A pass may have brought a main computer chosen elsewhere.
+    if s.page == Page::Computers {
+        refresh_main(s);
+    }
     true
 }
 
@@ -388,6 +509,14 @@ pub fn line(s: &State, key: &str, label: &str) -> Option<Line> {
                 Tone::Warn,
             ),
             Some(Phase::Failed(why)) => (format!("Settings sync failed: {why}"), Tone::Bad),
+            // Neither this computer nor that one is the main computer.
+            Some(Phase::Synced(report)) if report.through_main.is_some() => (
+                format!(
+                    "{label} and this computer each sync with the main computer, {}",
+                    computer_label(s, report.through_main.as_deref().unwrap_or_default())
+                ),
+                Tone::Quiet,
+            ),
             Some(Phase::Synced(report)) if !report.skipped.is_empty() => {
                 let (domain, why) = &report.skipped[0];
                 (
@@ -438,6 +567,18 @@ pub fn line(s: &State, key: &str, label: &str) -> Option<Line> {
         on,
         can_sync: !running,
     })
+}
+
+/// A computer's name by its environment id, as the Computers page shows it.
+pub fn computer_label(s: &State, environment_id: &str) -> String {
+    if s.remote.config_sync.main.here.as_deref() == Some(environment_id) {
+        return crate::system::this_computer_label();
+    }
+    super::saved(s)
+        .iter()
+        .find(|env| env.environment_id == environment_id)
+        .map(|env| env.label.clone())
+        .unwrap_or_else(|| "a computer not saved here".into())
 }
 
 fn domain_name(domain: zlo_client::config_sync::ConfigSyncDomain) -> String {

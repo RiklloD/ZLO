@@ -49,6 +49,7 @@ use ironclaw_product_contracts::config_sync::{
     ConfigSyncApplyOutcome, ConfigSyncApplyReport, ConfigSyncApplyRequest, ConfigSyncDomain,
     ConfigSyncDomainDigest, ConfigSyncDomainPayload, ConfigSyncExportOutcome,
     ConfigSyncExportRequest, ConfigSyncManifest, DomainApplyOutcome, DomainApplyStatus,
+    SyncPrimary, SyncRole,
 };
 use ironclaw_product_contracts::environment_access::EnvironmentAccessService;
 use ironclaw_product_contracts::surface::{
@@ -59,6 +60,9 @@ use ironclaw_product_contracts::surface::{
 use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
+
+/// The sync note holding the main computer ([`SyncPrimary`]).
+const PRIMARY_NOTE: &str = "primary";
 
 /// Typed errors produced by [`ConfigSyncService`] and domain handlers.
 #[derive(Debug, Error)]
@@ -111,6 +115,9 @@ pub struct ConfigSyncContext {
     pub merge_back: bool,
     /// Apply: the installation the snapshot came from.
     pub peer_environment_id: Option<String>,
+    /// Apply: whose version wins where both changed an item since they
+    /// last agreed (the main computer's, when one of the two is it).
+    pub authority: stamps::Authority,
     /// This installation's name, as the person sees it ("studio-mac"):
     /// what a note says needs doing on this computer names it.
     pub here: String,
@@ -253,6 +260,7 @@ impl ConfigSyncService {
             fresh: false,
             merge_back: false,
             peer_environment_id: None,
+            authority: stamps::Authority::Equal,
             here: "this computer".to_string(),
             notes: Arc::clone(&self.notes),
         }
@@ -272,6 +280,34 @@ impl ConfigSyncService {
                 reason: error.to_string(),
             })?;
         Ok((env.environment_id.as_str().to_string(), env.label))
+    }
+
+    /// The main computer as this installation knows it.
+    pub async fn primary(&self) -> Result<SyncPrimary, ConfigSyncError> {
+        let Some(bytes) = self.notes.read(&[PRIMARY_NOTE]).await? else {
+            return Ok(SyncPrimary::default());
+        };
+        serde_json::from_slice(&bytes).map_err(|source| ConfigSyncError::Serialization {
+            domain: ConfigSyncDomain::Config,
+            source,
+        })
+    }
+
+    /// Keep `offered` when it was chosen later than the one held. Returns
+    /// the one held afterwards.
+    async fn take_primary(&self, offered: &SyncPrimary) -> Result<SyncPrimary, ConfigSyncError> {
+        let held = self.primary().await?;
+        if !offered.supersedes(&held) {
+            return Ok(held);
+        }
+        let bytes =
+            serde_json::to_vec(offered).map_err(|source| ConfigSyncError::Serialization {
+                domain: ConfigSyncDomain::Config,
+                source,
+            })?;
+        self.notes.write(&[PRIMARY_NOTE], &bytes).await?;
+        tracing::debug!(primary = ?offered.environment_id, "config sync: main computer changed");
+        Ok(offered.clone())
     }
 
     /// Compute the per-domain manifest for every registered domain.
@@ -313,6 +349,7 @@ impl ConfigSyncService {
             environment_id,
             os: std::env::consts::OS.to_string(),
             domains,
+            primary: self.primary().await?,
         })
     }
 
@@ -376,10 +413,25 @@ impl ConfigSyncService {
         self.validate_apply_request(&request)?;
 
         let (target_environment_id, here) = self.environment().await?;
+        // A main computer chosen later is kept first: what follows is
+        // settled by it.
+        let primary = match &request.primary {
+            Some(offered) => self.take_primary(offered).await?,
+            None => self.primary().await?,
+        };
+        let peer = &request.snapshot.source_environment_id;
         let mut ctx = self.context(caller);
         ctx.here = here;
         ctx.merge_back = request.merge_back;
-        ctx.peer_environment_id = Some(request.snapshot.source_environment_id.clone());
+        ctx.authority = match (
+            primary.role_of(&target_environment_id),
+            primary.role_of(peer),
+        ) {
+            (SyncRole::Main, SyncRole::Mirror) => stamps::Authority::Ours,
+            (SyncRole::Mirror, SyncRole::Main) => stamps::Authority::Theirs,
+            _ => stamps::Authority::Equal,
+        };
+        ctx.peer_environment_id = Some(peer.clone());
         let selected: Vec<ConfigSyncDomain> = if request.domains.is_empty() {
             request.snapshot.domains.keys().copied().collect()
         } else {
@@ -461,6 +513,11 @@ impl ConfigSyncService {
         &self,
         request: &ConfigSyncApplyRequest,
     ) -> Result<(), ConfigSyncError> {
+        if let Some(primary) = &request.primary {
+            primary
+                .validate()
+                .map_err(|reason| ConfigSyncError::validation("primary", reason))?;
+        }
         if request.snapshot.schema_version != CONFIG_SYNC_SCHEMA_VERSION {
             return Err(ConfigSyncError::validation(
                 "schema_version",
@@ -721,7 +778,10 @@ fn parse_raw_apply_request(raw: Value) -> Result<ConfigSyncApplyRequest, (String
         ));
     };
     for key in obj.keys() {
-        if !matches!(key.as_str(), "snapshot" | "domains" | "merge_back") {
+        if !matches!(
+            key.as_str(),
+            "snapshot" | "domains" | "merge_back" | "primary"
+        ) {
             return Err((
                 key.clone(),
                 format!("unknown field `{key}` in apply request"),
