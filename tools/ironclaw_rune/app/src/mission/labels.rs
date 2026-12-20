@@ -19,15 +19,18 @@
 //! passes push its neighbours aside. Where it still lies on something
 //! ([`Labels::unfolded`] is `None`) the card covers instead.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rune::Color;
-use zlo_client::mission::{MapProfile, MapProject, MapProjectState, MapTaskState};
+use zlo_client::mission::{MapProfile, MapProject, MapProjectState, MapTask, MapTaskState};
 
 use super::card;
 use super::layout::{PlacedProfile, PlacedProject, Side};
 use super::model::NodeId;
-use super::near::{GROUP_D, LABEL_W, PROJECT_D, TASK_D, elapsed, task_line};
+use super::near::{
+    GAUGE_ROOM, GROUP_D, LABEL_W, PROJECT_D, PROJECT_LABEL_W, TASK_D, elapsed, task_line,
+};
+use super::quiet;
 use super::shapes;
 use crate::state::State;
 
@@ -63,6 +66,8 @@ pub(super) const DETAIL_LINES: usize = 3;
 const DETAIL_CH: f32 = 6.3;
 /// The furthest a task's name moves off its node's line.
 const MAX_SHIFT: f32 = 38.;
+/// Past this far out from its node, a crowded profile's task name is dropped.
+const ADRIFT: f32 = 28.;
 /// How far a project's name steps out when the place beside its node is taken.
 pub(super) const LABEL_STEP: f32 = 18.;
 /// The most steps out a name takes.
@@ -145,7 +150,7 @@ impl Place {
     /// point `c`.
     fn rect(self, c: [f32; 2], size: [f32; 2]) -> Rect {
         let [w, h] = size;
-        let gap = PROJECT_D / 2. + 4. + self.out;
+        let gap = PROJECT_D / 2. + GAUGE_ROOM + 2. + self.out;
         let x = match (self.rise, self.right) {
             (Rise::Level, true) => [c[0] + gap + 2., c[0] + gap + 2. + w],
             (Rise::Level, false) => [c[0] - gap - 2. - w, c[0] - gap - 2.],
@@ -227,7 +232,15 @@ pub(super) fn unfold(s: &State, id: &NodeId) -> Option<Unfold> {
                     detail = Some(line);
                 }
             }
-            _ if detail.as_deref() == Some(line.as_str()) => {}
+            // What it found is the detail already: the state adds only
+            // where it ran.
+            MapTaskState::NewResult => {
+                if let Some(env) = &task.runs_on {
+                    state = format!("{state} · on {}", env.label);
+                }
+            }
+            // A line that opens with the state says it once.
+            _ if line.starts_with(state.as_str()) => state = line,
             _ => state = format!("{state} · {line}"),
         }
     }
@@ -290,6 +303,12 @@ pub(super) struct Labels {
     pub rects: Vec<Rect>,
     /// The hovered node, when its name unfolded clear of everything else.
     pub unfolded: Option<NodeId>,
+    /// The tasks that show no name here (by thread id): at rest in a
+    /// crowded profile, or with no room that is not another's ([`quiet`]).
+    pub quiet: HashSet<String>,
+    /// More tasks than can all be named: a result's line is left to the
+    /// pointer too.
+    pub crowded: bool,
 }
 
 /// A task's name while it is being placed.
@@ -306,6 +325,10 @@ struct TaskName {
     /// How much further than `gap` it starts from its node: past the
     /// dial's outline when its node sits just inside it.
     out: f32,
+    /// How much it matters now ([`quiet::voice`]).
+    voice: u8,
+    /// Hovered or selected: it is shown whatever it covers.
+    held: bool,
 }
 
 impl TaskName {
@@ -598,10 +621,9 @@ pub(super) fn project_words(s: &State, project: &MapProject) -> (Option<String>,
         (Some(doing), Some(on)) => Some(format!("{doing} · {on}")),
         (doing, on) => doing.or(on),
     };
+    let name_w = (project.title.chars().count() as f32 * (NAME_CH + 0.3)).min(PROJECT_LABEL_W);
     let size = [
-        text_w(&project.title, NAME_CH + 0.3)
-            .max(line.as_deref().map_or(0., |l| text_w(l, LINE_CH)))
-            + 6.,
+        name_w.max(line.as_deref().map_or(0., |l| text_w(l, LINE_CH))) + 6.,
         if line.is_some() { TWO_LINES } else { ONE_LINE },
     ];
     (line, size)
@@ -628,6 +650,15 @@ fn place_all(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32, settle
         owner: None,
         thread: None,
     }];
+    // The notches of settled work stand off the dial: a name keeps clear
+    // of the arc they take, as of a node.
+    if let Some(rect) = super::far::notch_room(pp.notches, core, k) {
+        nodes.push(NodeRoom {
+            rect,
+            owner: None,
+            thread: None,
+        });
+    }
     let mut links: Vec<Link> = Vec::new();
     let link = |a, b, owner| Link {
         ends: [a, b],
@@ -643,6 +674,9 @@ fn place_all(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32, settle
         links.push(link(core, c, None));
     }
     let mut names: Vec<TaskName> = Vec::new();
+    // Past what a profile can name, work at rest keeps only its dot.
+    let crowded = crowded(pp);
+    let mut silent: HashSet<String> = HashSet::new();
     // Each project's ring with air round it: a neighbour's name stays out.
     let mut halos: Vec<Rect> = Vec::new();
     for (n, pj) in pp.projects.iter().enumerate() {
@@ -654,7 +688,7 @@ fn place_all(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32, settle
         let ring = PROJECT_D / 2. + if planning { PLAN_RING } else { 0. };
         halos.push(round(c, ring + NAME_AIR));
         nodes.push(NodeRoom {
-            rect: round(c, PROJECT_D / 2. + 3.),
+            rect: round(c, PROJECT_D / 2. + GAUGE_ROOM),
             owner: None,
             thread: None,
         });
@@ -673,7 +707,17 @@ fn place_all(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32, settle
                 owner: Some(n),
                 thread: Some(pt.thread_id.clone()),
             });
-            let line = task_line(s, task, &s.palette);
+            let task_id = NodeId::Task(pt.thread_id.clone());
+            let selected = s.mission.selected.as_ref() == Some(&task_id);
+            let held = selected || hovered.as_ref().is_some_and(|(id, _)| *id == task_id);
+            let voice = quiet::voice(task.state);
+            if crowded && voice == 0 && !held {
+                silent.insert(pt.thread_id.clone());
+                continue;
+            }
+            let line = says_line(crowded, task)
+                .then(|| task_line(s, task, &s.palette))
+                .flatten();
             let h = if line.is_some() { TWO_LINES } else { ONE_LINE };
             let line = line.map_or(0., |(l, _)| text_w(&l, LINE_CH));
             // Reserve clearance for the satellite arc and overflow count.
@@ -683,12 +727,10 @@ fn place_all(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32, settle
                 0.
             };
             let w = ((text_w(&task.title, NAME_CH) + dots).max(line) + 6.).min(LABEL_W);
-            let task_id = NodeId::Task(pt.thread_id.clone());
             let [w, h] = match hovered.as_ref().filter(|(id, _)| *id == task_id) {
                 Some((_, unfolded)) => unfolded.size(),
                 None => [w, h],
             };
-            let selected = s.mission.selected.as_ref() == Some(&task_id);
             names.push(TaskName {
                 thread_id: pt.thread_id.clone(),
                 owner: n,
@@ -698,6 +740,8 @@ fn place_all(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32, settle
                 gap: task_gap(selected),
                 shift: 0.,
                 out: 0.,
+                voice,
+                held,
             });
         }
         if let Some(fold) = &pj.folded {
@@ -712,6 +756,36 @@ fn place_all(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32, settle
     if settle {
         settle_names(&mut names, &nodes, &dial, core);
     }
+    // A name that still lies on another, or on a node, gives way.
+    let spoken: Vec<quiet::Spoken> = names
+        .iter()
+        .map(|t| quiet::Spoken {
+            rect: t.rect(),
+            voice: t.voice,
+            held: t.held,
+        })
+        .collect();
+    let fixed: Vec<(Rect, Option<usize>)> = nodes
+        .iter()
+        .map(|b| {
+            let own = b
+                .thread
+                .as_deref()
+                .and_then(|id| names.iter().position(|t| t.thread_id == id));
+            (b.rect, own)
+        })
+        .collect();
+    let mut gone = quiet::dropped(&spoken, &fixed).into_iter();
+    names.retain(|t| {
+        // In a crowd, a name that found room only far from its node reads
+        // as nobody's: it goes too.
+        let adrift = crowded && !t.held && t.out > ADRIFT;
+        let drop = gone.next().unwrap_or(false) || adrift;
+        if drop {
+            silent.insert(t.thread_id.clone());
+        }
+        !drop
+    });
     let task_rects: Vec<(Rect, usize)> = names.iter().map(|t| (t.rect(), t.owner)).collect();
 
     let mut rects: Vec<Rect> = nodes.iter().map(|b| b.rect).collect();
@@ -888,6 +962,39 @@ fn place_all(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32, settle
         }
     }
 
+    // Two project names that still lie on each other: the later gives way,
+    // unless it is the one being read.
+    for n in 0..chosen.len() {
+        let Some((_, rect)) = chosen[n] else { continue };
+        let read = pp.projects.get(n).is_some_and(|pj| {
+            let id = NodeId::Project(pj.project_id.clone());
+            hovered.as_ref().is_some_and(|(h, _)| *h == id)
+                || s.mission.selected.as_ref() == Some(&id)
+        });
+        let under = !read
+            && chosen[..n]
+                .iter()
+                .flatten()
+                .any(|(_, other)| quiet::crowds(rect, *other));
+        if under {
+            chosen[n] = None;
+        }
+    }
+    // A project's name outranks a task's: a task name one came to lie on
+    // gives way, unless it is the one being read.
+    names.retain(|t| {
+        let rect = t.rect();
+        let under = !t.held
+            && chosen
+                .iter()
+                .flatten()
+                .any(|(_, name)| quiet::crowds(rect, *name));
+        if under {
+            silent.insert(t.thread_id.clone());
+            rects.retain(|r| *r != rect);
+        }
+        !under
+    });
     rects.extend(chosen.iter().flatten().map(|(_, rect)| *rect));
 
     // 4. The profile's own name, under the dial (`far::profile`): it steps
@@ -911,16 +1018,20 @@ fn place_all(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32, settle
         span[0],
         name_top + name_drop,
         span[1],
-        name_top + name_drop + 22.,
+        // Its name and the status line under it.
+        name_top + name_drop + 40.,
     ]);
 
     // The unfolded name, if it came out clear: of every node but its own,
-    // of every other name and caption, and inside the stage.
+    // of the names of its own branch, and inside the stage. The rest of
+    // the map has stepped back while it is read (`near::RECEDE`), so the
+    // unfolded words may lie over another branch's name or a caption: they
+    // are drawn last, on the ground's own colour.
     let unfolded = hovered.and_then(|(id, _)| {
-        let (mine, own_node): (Rect, Option<Rect>) = match &id {
+        let (mine, own_node, branch): (Rect, Option<Rect>, usize) = match &id {
             NodeId::Task(thread_id) => {
                 let i = names.iter().position(|t| &t.thread_id == thread_id)?;
-                (names[i].rect(), None)
+                (names[i].rect(), None, names[i].owner)
             }
             NodeId::Project(project_id) => {
                 let n = pp
@@ -930,7 +1041,8 @@ fn place_all(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32, settle
                 let (_, rect) = chosen[n]?;
                 (
                     rect,
-                    Some(round(at(pp.projects[n].pos), PROJECT_D / 2. + 3.)),
+                    Some(round(at(pp.projects[n].pos), PROJECT_D / 2. + GAUGE_ROOM)),
+                    n,
                 )
             }
             _ => return None,
@@ -945,14 +1057,14 @@ fn place_all(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32, settle
         });
         let others = names
             .iter()
-            .filter(|t| Some(t.thread_id.as_str()) != own_thread)
+            .filter(|t| t.owner == branch && Some(t.thread_id.as_str()) != own_thread)
             .map(|t| t.rect())
-            .chain(captions.iter().copied())
             .chain(
                 chosen
-                    .iter()
+                    .get(branch)
+                    .copied()
                     .flatten()
-                    .map(|(_, r)| *r)
+                    .map(|(_, r)| r)
                     .filter(|r| *r != mine),
             );
         let on_name = others.into_iter().any(|r| overlap(mine, r) > 0.);
@@ -984,7 +1096,20 @@ fn place_all(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32, settle
         more,
         rects,
         unfolded,
+        quiet: silent,
+        crowded,
     }
+}
+
+/// Whether `pp` holds more tasks than can all be named.
+fn crowded(pp: &PlacedProfile) -> bool {
+    pp.projects.iter().map(|pj| pj.tasks.len()).sum::<usize>() > quiet::NAMES_FULL
+}
+
+/// Whether `task` shows its second line beside its name: always in a
+/// profile with room, and in a crowded one only while it runs or asks.
+pub(super) fn says_line(crowded: bool, task: &MapTask) -> bool {
+    !crowded || quiet::voice(task.state) >= 2
 }
 
 /// Whether `rect` (scaled points) is inside the stage while the camera rests

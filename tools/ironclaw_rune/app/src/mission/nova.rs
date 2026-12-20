@@ -27,6 +27,10 @@ const SMALL: f32 = 34.;
 pub const ZONE_W: f32 = 600.;
 const TOP: f32 = 17.;
 const SLIM_TOP: f32 = 9.;
+/// The pane under the deck: how far it reaches past the deck's words, and
+/// where its top edge is.
+const PANE_PAD: f32 = 22.;
+const PANE_TOP: f32 = 6.;
 const HEADER: f32 = 32.;
 const NOTE_Y: f32 = TOP + HEADER + 17.;
 const ZONE_CLEAR: f32 = 16.;
@@ -124,7 +128,12 @@ impl Frame {
 fn frame(s: &State, right: f32) -> Frame {
     let left = super::index_room(s);
     let free = (s.mission.camera.viewport[0] - left - right).max(1.);
-    let slim = queue::folded(s) || free < 500.;
+    // One line beside a panel, in a narrow stage, and on a short page,
+    // where the note would leave the map a strip. While the person writes
+    // the note has the room it needs all the same.
+    let page_h = s.mission.camera.viewport[1];
+    let short = page_h > 0. && page_h < super::DECK_MIN_H;
+    let slim = queue::folded(s) || free < 500. || short;
     let width = (free - 16.).clamp(1., if slim { 430. } else { ZONE_W - 40. });
     let margin = if slim {
         0.
@@ -258,6 +267,7 @@ fn fold(s: &State, d: f32) -> El {
         .hover_scale(1.04)
         .press_scale(crate::design::motion::press())
         .role("button")
+        .cursor(rune::Cursor::Pointer)
         .label(format!("{words}. Write to {}", bar::address(s).label()))
         .help("Write  /   ·   Choose a profile  @")
         .on_press(write)
@@ -278,6 +288,7 @@ fn signature(s: &State, slim: bool) -> El {
         .hover_group()
         .press_scale(crate::design::motion::press())
         .role("button")
+        .cursor(rune::Cursor::Pointer)
         .label("Open Nova’s thread")
         .help(zlo_client::mac_or!(
             "Nova’s thread  ⌘N",
@@ -344,6 +355,11 @@ fn readout(s: &State, k: &Kit, key: &str, n: usize, unit: &str, lit: Color, f: &
 fn waiting_readout(s: &State, k: &Kit, n: usize, f: &Frame) -> El {
     readout(s, k, "mc-deck-waiting", n, "waiting", s.palette.warning, f)
         .role("button")
+        .cursor(if n > 0 {
+            rune::Cursor::Pointer
+        } else {
+            rune::Cursor::Default
+        })
         .label(match n {
             0 => "Nothing waits for you".to_string(),
             1 => "1 thing waits for you. Go to it".to_string(),
@@ -419,6 +435,7 @@ fn header(s: &State, k: &Kit, f: &Frame) -> El {
                 .h(28.)
                 .hover_group()
                 .role("button")
+                .cursor(rune::Cursor::Pointer)
                 .label("Write a command")
                 .on_press(write)
                 .press_scale(crate::design::motion::press())
@@ -469,9 +486,27 @@ fn hearing(s: &State) -> String {
         return format!("{} · {verb}", profile.display_name);
     }
     if map.profiles.is_empty() {
-        "Waiting for the first profile".into()
-    } else {
-        "All quiet".into()
+        return "Waiting for the first profile".into();
+    }
+    // Nothing runs and nothing asks; what came back still waits to be read.
+    let unread = map
+        .profiles
+        .iter()
+        .flat_map(|profile| &profile.projects)
+        .map(|project| {
+            let tasks = project
+                .tasks
+                .iter()
+                .filter(|t| t.state == MapTaskState::NewResult)
+                .count();
+            tasks
+                + usize::from(project.state == zlo_client::mission::MapProjectState::CompleteUnread)
+        })
+        .sum::<usize>();
+    match unread {
+        0 => "All quiet".into(),
+        1 => "1 result to read".into(),
+        n => format!("{n} results to read"),
     }
 }
 
@@ -598,6 +633,7 @@ fn command(s: &State, width: f32) -> El {
                         .hover_group()
                         .key("mc-nova-dismiss")
                         .role("button")
+                        .cursor(rune::Cursor::Pointer)
                         .label("Back to the map")
                         .help("Return to the map and keep your draft")
                         .on_press(|s: &mut State, tx: &mut Tx| {
@@ -619,6 +655,7 @@ fn command(s: &State, width: f32) -> El {
                         .size(26., 26.)
                         .center()
                         .role("button")
+                        .cursor(rune::Cursor::Pointer)
                         .label("Send")
                         .help("Send  ↵")
                         .hover_group()
@@ -658,6 +695,7 @@ fn command(s: &State, width: f32) -> El {
                         .center_y()
                         .hover_fill(p.hover)
                         .role("button")
+                        .cursor(rune::Cursor::Pointer)
                         .label(format!("Choose {name}"))
                         .help(name.clone())
                         .on_press(move |s: &mut State| bar::pick(s, &id))
@@ -987,6 +1025,25 @@ pub fn view(s: &State, k: &Kit, right: f32) -> Vec<El> {
                 );
             }
         }
+        // The deck stands on a pane of glass: Nova has a place of its own
+        // over the map, not words afloat on it.
+        let p = &s.palette;
+        out.push(
+            optics::glass(el(), p)
+                .key("mc-deck-pane")
+                .pin(Some(f.left - PANE_PAD), Some(PANE_TOP), None, None)
+                .w(f.width + 2. * PANE_PAD)
+                .h((room(s, right) - PANE_TOP - 6.).max(40.))
+                .radius(20.)
+                .border_gradient(1., p.text.alpha(0.16), p.text.alpha(0.04))
+                .shadow(
+                    10.,
+                    34.,
+                    rune::Color::BLACK.alpha(if p.light { 0.06 } else { 0.34 }),
+                )
+                .inert()
+                .a11y_hidden(),
+        );
         let [x, y, d, _] = f.mark();
         out.push(header(s, k, &f));
         out.push(fold(s, d).pin(Some(x), Some(y), None, None));

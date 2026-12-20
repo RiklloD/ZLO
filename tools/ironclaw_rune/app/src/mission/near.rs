@@ -12,7 +12,7 @@
 
 use std::time::Instant;
 
-use rune::{Align, Color, El, PointerPress, PopupItem, PopupMenu, TextStyle, Tx};
+use rune::{Align, Color, Cursor, El, PointerPress, PopupItem, PopupMenu, TextStyle, Tx};
 use rune::{col, el, row, text};
 use zlo_client::mission::{MapProfile, MapProject, MapProjectState, MapTask, MapTaskState};
 
@@ -26,10 +26,27 @@ use crate::design::Palette;
 use crate::state::State;
 
 /// Screen sizes of the nodes.
-pub(super) const PROJECT_D: f32 = 22.;
-pub(super) const TASK_D: f32 = 14.;
+pub(super) const PROJECT_D: f32 = 24.;
+/// How far the ring of a project's task states stands off its hub, and
+/// the room it takes past the hub's edge.
+pub(super) const GAUGE_OFF: f32 = 4.;
+pub(super) const GAUGE_ROOM: f32 = 7.;
+pub(super) const TASK_D: f32 = 16.;
 pub(super) const GROUP_D: f32 = 16.;
-const CORE_D: f32 = 9.;
+const CORE_D: f32 = 11.;
+/// What a press lands on round each node: wider than the disc it draws, so
+/// a task is not a 14-point target. Nodes this close are rare; where two
+/// boxes share room the one drawn later takes it.
+const PROJECT_HIT: f32 = 40.;
+const TASK_HIT: f32 = 28.;
+const GROUP_HIT: f32 = 28.;
+const CORE_HIT: f32 = 24.;
+/// How far out a project's name steps before a hairline ties it back to
+/// its node.
+const LEADER_FROM: f32 = 12.;
+/// The room a name's words keep round themselves: their backing, and the
+/// edge of what a press on the name lands on.
+const NAME_PAD: [f32; 2] = [4., 2.];
 /// The painted tier's radii of a project's and a task's dot, in world
 /// points (`far.rs`): what a node matches at the moment it becomes an
 /// element, and when it goes back to paint.
@@ -37,6 +54,9 @@ const FAR_PROJECT_R: f32 = 6.;
 const FAR_TASK_R: f32 = 4.;
 /// A label block's width and a task label's height.
 pub(super) const LABEL_W: f32 = 230.;
+/// The widest a project's name runs before it ends in "…": a project is
+/// named in a phrase, and there are few of them.
+pub(super) const PROJECT_LABEL_W: f32 = 300.;
 const TASK_LABEL_H: f32 = 36.;
 
 /// How far what is off the hovered branch recedes, and how fast.
@@ -50,7 +70,7 @@ fn task_font() -> TextStyle {
 
 /// A project's name (13.5 medium).
 fn project_font() -> TextStyle {
-    TextStyle::new(13.5, 500.)
+    TextStyle::new(13.5, 600.).tracking(-0.1)
 }
 
 /// A name of the focused profile: it comes in after its branch on a
@@ -124,6 +144,18 @@ pub fn project_state_label(state: MapProjectState) -> &'static str {
 /// layout puts them. It is still: a report travels it once
 /// ([`super::motion::Motion::pulse`]), and nothing runs along it by itself.
 fn link(key: String, pp: &PlacedProfile, ends: [(String, [f32; 2]); 2], ink: Color) -> El {
+    strand(key, pp, ends, ink, 1.3)
+}
+
+/// A link at a stroke of `weight` points: the trunk from the core to a
+/// project is heavier than a task's twig.
+fn strand(
+    key: String,
+    pp: &PlacedProfile,
+    ends: [(String, [f32; 2]); 2],
+    ink: Color,
+    weight: f32,
+) -> El {
     let corner = [pp.center[0] - BOX / 2., pp.center[1] - BOX / 2.];
     let [(a_key, a), (b_key, b)] = ends;
     let rest = [a, b].map(|p| [p[0] - corner[0], p[1] - corner[1]]);
@@ -134,16 +166,66 @@ fn link(key: String, pp: &PlacedProfile, ends: [(String, [f32; 2]); 2], ink: Col
         .inert()
         .shape_between([a_key, b_key], move |frames, shape| {
             let [from, to] = frames.map(|f| f.map(middle)).unwrap_or(rest);
-            optics::filament_lit(shape, from, to, ink, None)
+            optics::strand(shape, from, to, ink, None, weight)
+        })
+}
+
+/// A node: `dot`, the disc it draws, in the middle of the wider box that
+/// takes the pointer. The box carries the node's key, so a link still ends
+/// at the disc's middle; the box and the node's name light together
+/// (`El::hover_group_shared`).
+fn node_box(pos: [f32; 2], hit: f32, key: String, dot: El) -> El {
+    centred(pos, hit, hit)
+        .key(key.clone())
+        .center()
+        .hover_group_shared(key)
+        .press_scale(crate::design::motion::press())
+        .child(dot)
+}
+
+/// A drag that starts on a node or on a name moves the map all the same:
+/// only a press that stays put is a press.
+fn pans(e: El) -> El {
+    e.cursor(Cursor::Pointer)
+        .click_slop(super::CLICK_SLOP)
+        .on_drag(|s: &mut State, d: &mut rune::Drag, tx: &mut Tx| {
+            super::stage::pan(s, d, tx);
         })
 }
 
 /// Hover, press and the context menu shared by every node.
 fn interactive(node: El, id: &NodeId, label: String) -> El {
     let (hover, press, menu) = (id.clone(), id.clone(), id.clone());
-    node.role("button")
+    pans(node)
+        .role("button")
         .label(label)
         .on_hover_change(move |s: &mut State, inside, tx: &mut Tx| hovered(s, &hover, inside, tx))
+        .on_press(move |s: &mut State, tx: &mut Tx| super::open_node(s, &press, tx))
+        .on_secondary_press(move |s: &mut State, at: PointerPress, tx: &mut Tx| {
+            context_menu(s, &menu, at, tx)
+        })
+}
+
+/// A name's words as part of their node: a press on them opens it, the
+/// context menu is the node's, and the two light together. Only the
+/// pointer finds it (the node is the button), and hovering a name does not
+/// inspect the node: names are most of the map, and the map would flinch
+/// under every crossing.
+fn name_hit(words: El, id: &NodeId, unfolded: bool, p: &Palette) -> El {
+    let (press, menu) = (id.clone(), id.clone());
+    let mut words = words
+        .px(NAME_PAD[0])
+        .py(NAME_PAD[1])
+        .radius(6.)
+        .group_fill(p.text.alpha(0.08));
+    if unfolded {
+        // The ground's own colour under the unfolded words, so a ring or a
+        // link behind them does not strike them through. No edge and no
+        // shadow: it is the name, not a card.
+        let backing = p.bg.alpha(0.82);
+        words = words.fill(backing).group_fill(backing);
+    }
+    pans(el().hover_group_shared(id.key()).child(words))
         .on_press(move |s: &mut State, tx: &mut Tx| super::open_node(s, &press, tx))
         .on_secondary_press(move |s: &mut State, at: PointerPress, tx: &mut Tx| {
             context_menu(s, &menu, at, tx)
@@ -161,6 +243,18 @@ pub(super) fn hovered(s: &mut State, id: &NodeId, inside: bool, tx: &mut Tx) {
         tx.animated();
         s.mission.hover = None;
     }
+}
+
+/// A caption (a count that stands for several things) as part of its
+/// node: the two light together. The caller says what a press on it does.
+fn caption_hit(words: El, key: String, p: &Palette) -> El {
+    let words = col()
+        .px(NAME_PAD[0])
+        .py(NAME_PAD[1])
+        .radius(6.)
+        .group_fill(p.text.alpha(0.08))
+        .child(words);
+    pans(el().hover_group_shared(key).child(words))
 }
 
 /// Mark read, Settle, Keep and Open thread, for a project or one of its tasks.
@@ -229,29 +323,75 @@ fn project_node(s: &State, pj: &PlacedProject, project: &MapProject, f: f32) -> 
         project.state,
         MapProjectState::CompleteUnread | MapProjectState::CompleteRead
     );
-    let mut node = centred(pj.pos, PROJECT_D, PROJECT_D)
-        .key(id.key())
+    let ground = optics::ground(p);
+    let mut node = el()
+        .size(PROJECT_D, PROJECT_D)
         .radius(PROJECT_D / 2.)
-        .fill(p.bg)
-        .gradient(ink.alpha(0.22), ink.alpha(0.04))
-        .border(1.5, ink)
-        .hover_border(p.text)
-        .press_scale(crate::design::motion::press())
+        .fill(ground)
+        .radial_gradient(
+            [0.32, 0.22],
+            PROJECT_D * 0.9,
+            [(0., ink.alpha(0.42)), (1., ink.alpha(0.06))],
+        )
+        .border(1.25, ink.alpha(0.9))
+        .group_border(p.text)
         .center();
+    // How its tasks stand, as a ring round the hub: one arc per state.
+    let count =
+        |want: fn(MapTaskState) -> bool| project.tasks.iter().filter(|t| want(t.state)).count();
+    let parts = [
+        (count(|t| t == MapTaskState::NeedsYou), p.warning),
+        (count(|t| t == MapTaskState::Working), optics::ice(p)),
+        (count(|t| t == MapTaskState::NewResult), optics::mint(p)),
+        (count(|t| t == MapTaskState::Broken), optics::coral(p)),
+        (
+            count(|t| matches!(t, MapTaskState::Queued | MapTaskState::Limited)),
+            optics::line(p).alpha(0.5),
+        ),
+        (
+            count(|t| t == MapTaskState::Done),
+            optics::line(p).alpha(0.26),
+        ),
+    ];
+    if !project.tasks.is_empty() {
+        let d = PROJECT_D + 2. * GAUGE_OFF + 4.4;
+        let off = -(d - PROJECT_D) / 2.;
+        node = node.child(
+            optics::gauge(d, &parts, optics::line(p).alpha(0.07))
+                .key(format!("mc-gauge-{}", pj.project_id))
+                .pin(Some(off), Some(off), None, None),
+        );
+        // What is still open, counted in the hub.
+        let open = project
+            .tasks
+            .iter()
+            .filter(|t| t.state != MapTaskState::Done)
+            .count();
+        if open > 0 && !done {
+            node = node.child(
+                text(open.to_string())
+                    .font(TextStyle::new(10.5, 600.).features("'tnum' 1"))
+                    .color(p.text),
+            );
+        }
+    }
     if done {
-        let d = PROJECT_D * 0.4;
+        let d = PROJECT_D * 0.36;
         node = node.child(el().size(d, d).radius(d / 2.).fill(ink));
     }
+    let past = GAUGE_ROOM + 4.;
     if selected {
-        node = node.outline(1.25, 5., p.text);
+        node = node.outline(1.25, past, p.text);
     } else if project.state == MapProjectState::CompleteUnread {
-        node = node
-            .outline(1., 3., optics::mint(p))
-            .shadow(0., 14., optics::mint(p).alpha(0.42));
+        node = node.shadow(0., 18., optics::mint(p).alpha(0.42));
     } else if project.heat.is_some() {
-        node = node.outline(1., 4., p.warning.alpha(0.65));
+        node = node.outline(1., past, p.warning.alpha(0.65));
     }
-    let node = interactive(node, &id, format!("Project {}", project.title));
+    let node = interactive(
+        node_box(pj.pos, PROJECT_HIT, id.key(), node),
+        &id,
+        format!("Project {}", project.title),
+    );
     let own = if super::model::unreachable(&project.runs_on) {
         0.4
     } else if dim {
@@ -266,11 +406,10 @@ fn task_node(s: &State, pt: &PlacedTask, task: &MapTask, f: f32) -> El {
     let p = &s.palette;
     let id = NodeId::Task(pt.thread_id.clone());
     let selected = s.mission.selected.as_ref() == Some(&id);
-    let mut node = centred(pt.pos, TASK_D, TASK_D)
-        .key(id.key())
+    let mut node = el()
+        .size(TASK_D, TASK_D)
         .radius(TASK_D / 2.)
-        .hover_border(p.text)
-        .press_scale(crate::design::motion::press())
+        .group_border(p.text)
         .center();
     node = match task.state {
         MapTaskState::Working => {
@@ -294,14 +433,23 @@ fn task_node(s: &State, pt: &PlacedTask, task: &MapTask, f: f32) -> El {
                     .pin(Some(-6.), Some(-6.), None, None),
                 )
         }
-        MapTaskState::NeedsYou => node.fill(p.warning).border(1.5, p.warning),
+        MapTaskState::NeedsYou => optics::pearl(node, TASK_D, p.warning)
+            .border(1., p.warning)
+            .outline(1., 3., p.warning.alpha(0.6)),
         MapTaskState::NewResult => {
             optics::pearl(node, TASK_D, optics::mint(p)).border(1., optics::mint(p))
         }
-        MapTaskState::Done => node
-            .fill(p.text.alpha(0.34))
-            .border(1.5, Color::TRANSPARENT),
-        MapTaskState::Broken => node.fill(p.bg).border(1.5, p.warning.alpha(0.8)),
+        // Finished work recedes: a small bead in the node's room.
+        MapTaskState::Done => {
+            let d = TASK_D * 0.56;
+            node.border(1.5, Color::TRANSPARENT)
+                .child(el().size(d, d).radius(d / 2.).fill(p.text.alpha(0.36)))
+        }
+        // Stopped on an error: a ring in its own colour, crossed.
+        MapTaskState::Broken => node
+            .fill(optics::ground(p))
+            .border(1.5, optics::coral(p).alpha(0.9))
+            .child(optics::cross(TASK_D * 0.3, optics::coral(p))),
         MapTaskState::Queued | MapTaskState::Limited => node
             .fill(p.bg)
             .border(1.25, p.text.alpha(0.62))
@@ -323,7 +471,7 @@ fn task_node(s: &State, pt: &PlacedTask, task: &MapTask, f: f32) -> El {
         );
     }
     let node = interactive(
-        node,
+        node_box(pt.pos, TASK_HIT, id.key(), node),
         &id,
         format!("Task {}, {}", task.title, task_state_label(task.state)),
     );
@@ -353,10 +501,16 @@ pub(super) fn task_line(s: &State, task: &MapTask, p: &Palette) -> Option<(Strin
                 .attention
                 .iter()
                 .find(|a| a.thread_id == task.thread_id)
-                .map(|a| a.question.clone());
+                .map(|a| super::words::brief(&a.question))
+                .filter(|q| !q.is_empty());
             Some((question.unwrap_or_else(|| "Needs you".into()), p.warning))
         }
-        MapTaskState::NewResult => task.outcome.clone().map(|o| (o, p.text_muted)),
+        MapTaskState::NewResult => task
+            .outcome
+            .as_deref()
+            .map(super::words::brief)
+            .filter(|found| !found.is_empty())
+            .map(|found| (found, p.text_muted)),
         MapTaskState::Limited | MapTaskState::Broken => {
             Some((task_state_label(task.state).into(), p.text_faint))
         }
@@ -379,6 +533,9 @@ pub(super) fn task_line(s: &State, task: &MapTask, p: &Palette) -> Option<(Strin
 struct Say<'a> {
     rank: usize,
     f: f32,
+    /// Whether the line under the name shows: a crowded profile leaves a
+    /// result's line to the pointer ([`labels::says_line`]).
+    line: bool,
     unfold: Option<&'a labels::Unfold>,
     /// The side a task's name took instead of its layout's, to clear the dial.
     side: Option<Side>,
@@ -388,10 +545,7 @@ struct Say<'a> {
 /// found or asks, in the body size.
 fn unfolded_lines(block: El, unfold: &labels::Unfold, align: Align, s: &State) -> El {
     let p = &s.palette;
-    // The ground's own colour under the words, so a ring or a link behind
-    // them does not strike them through. No edge and no shadow: it is the
-    // label, not a card.
-    let mut block = block.fill(p.bg.alpha(0.82)).radius(6.).px(4.).py(2.).child(
+    let mut block = block.child(
         text(unfold.state.clone())
             .font(small_font())
             .color(unfold.ink)
@@ -427,15 +581,35 @@ fn task_label(s: &State, pt: &PlacedTask, task: &MapTask, at: (f32, f32), say: S
         MapTaskState::Queued | MapTaskState::Limited | MapTaskState::Broken => p.text_muted,
         MapTaskState::Done => p.text_faint,
     };
+    // Under the pointer a grey name comes up to the text's own colour; the
+    // two that already say a state keep it.
+    let lit = match task.state {
+        MapTaskState::NeedsYou | MapTaskState::NewResult => ink,
+        _ => p.text,
+    };
     let align = match side {
         Side::Right => Align::Start,
         Side::Left => Align::End,
         Side::Above | Side::Below => Align::Center,
     };
-    let mut name = row().gap(6.).center_y().child(
-        text(task.title.clone())
+    // The words end where their block does: a long name ends in "…".
+    let id = NodeId::Task(pt.thread_id.clone());
+    let selected = s.mission.selected.as_ref() == Some(&id);
+    let gap = labels::task_gap(selected) + out;
+    let w = match side {
+        Side::Right => side_room(s, pt.pos[0], true, LABEL_W),
+        Side::Left => side_room(s, pt.pos[0], false, LABEL_W),
+        Side::Above | Side::Below => LABEL_W,
+    };
+    let sideways = matches!(side, Side::Right | Side::Left);
+    let room = (w - if sideways { gap } else { 0. } - 2. * NAME_PAD[0]).max(40.);
+    let more_w = if pt.sub_more > 0 { 28. } else { 0. };
+    let mut name = row().gap(6.).center_y().max_w(room).child(
+        optics::haloed(text(task.title.clone()), p)
             .font(task_font())
             .color(ink)
+            .group_color(lit)
+            .max_w(room - more_w)
             .truncate(),
     );
     if pt.sub_more > 0 {
@@ -450,20 +624,16 @@ fn task_label(s: &State, pt: &PlacedTask, task: &MapTask, at: (f32, f32), say: S
         .w(LABEL_W)
         .justify_center()
         .screen_box(true)
-        .inert()
+        .a11y_hidden()
         .names(s, say.rank);
-    let selected = s.mission.selected.as_ref() == Some(&NodeId::Task(pt.thread_id.clone()));
-    let gap = labels::task_gap(selected) + out;
+    // The words keep `NAME_PAD` round themselves: the block's gap is short
+    // by it, so they start where they always did.
+    let (gap_x, gap_y) = (gap - NAME_PAD[0], gap - NAME_PAD[1]);
     // `shift` moves the words up or down from their node's line, in screen
     // points, to clear a neighbour's: the block grows both ways and pads
     // one, so it still hangs on the node at any zoom.
     let (up, down) = ((-shift).max(0.), shift.max(0.));
     let (x, y) = (HALF + pt.pos[0], HALF + pt.pos[1]);
-    let w = match side {
-        Side::Right => side_room(s, pt.pos[0], true),
-        Side::Left => side_room(s, pt.pos[0], false),
-        Side::Above | Side::Below => LABEL_W,
-    };
     let h = say.unfold.map_or(TASK_LABEL_H, |u| u.size()[1]);
     let tall = h + 2. * shift.abs();
     block = block.w(w);
@@ -474,7 +644,7 @@ fn task_label(s: &State, pt: &PlacedTask, task: &MapTask, at: (f32, f32), say: S
             .h(tall)
             .pt(2. * down)
             .pb(2. * up)
-            .pl(gap)
+            .pl(gap_x)
             .items_start(),
         Side::Left => block
             .pin(Some(x - w), Some(y - tall / 2.), None, None)
@@ -482,20 +652,20 @@ fn task_label(s: &State, pt: &PlacedTask, task: &MapTask, at: (f32, f32), say: S
             .h(tall)
             .pt(2. * down)
             .pb(2. * up)
-            .pr(gap)
+            .pr(gap_x)
             .items_end(),
         Side::Below => block
             .pin(Some(x - w / 2.), Some(y), None, None)
             .origin(0.5, 0.)
             .h(h + gap + down)
-            .pt(gap + down)
+            .pt(gap_y + down)
             .justify_start()
             .items_center(),
         Side::Above => block
             .pin(Some(x - w / 2.), Some(y - h - gap - up), None, None)
             .origin(0.5, 1.)
             .h(h + gap + up)
-            .pb(gap + up)
+            .pb(gap_y + up)
             .justify_end()
             .items_center(),
     };
@@ -509,33 +679,34 @@ fn task_label(s: &State, pt: &PlacedTask, task: &MapTask, at: (f32, f32), say: S
     match say.unfold {
         Some(unfold) => words = unfolded_lines(words, unfold, align, s),
         None => {
-            if let Some((line, ink)) = task_line(s, task, p) {
+            if let Some((line, ink)) = say.line.then(|| task_line(s, task, p)).flatten() {
                 words = words.child(
-                    text(line)
+                    optics::haloed(text(line), p)
                         .font(small_font())
                         .color(ink)
                         .align(align)
+                        .max_w(room)
                         .truncate(),
                 );
             }
         }
     }
-    block.child(recede(words, say.f))
+    block.child(recede(name_hit(words, &id, say.unfold.is_some(), p), say.f))
 }
 
 /// The width a name running sideways from world point `x` may take: its
 /// block's own, or what the stage leaves on that side while the camera is
 /// where it was sent, so a long name ends in an ellipsis and never under
 /// the index or a sheet.
-fn side_room(s: &State, x: f32, right: bool) -> f32 {
+fn side_room(s: &State, x: f32, right: bool, widest: f32) -> f32 {
     let camera = &s.mission.camera;
     if camera.touched {
-        return LABEL_W;
+        return widest;
     }
     let at = camera.screen_of([x, 0.])[0];
     let [left, edge] = super::stage_edges(s);
     let room = if right { edge - at } else { at - left };
-    (room - 6.).clamp(48., LABEL_W)
+    (room - 6.).clamp(48., widest)
 }
 
 /// A project's name, beside its node where it touches nothing: not the
@@ -555,61 +726,66 @@ fn project_label(
         MapProjectState::CompleteRead | MapProjectState::Parked => p.text_faint,
         _ => p.text,
     };
+    let id = NodeId::Project(pj.project_id.clone());
     let unfolded_h = say.unfold.map_or(0., |u| u.size()[1]);
-    let gap = PROJECT_D / 2. + 4. + place.out;
+    let gap = PROJECT_D / 2. + GAUGE_ROOM + 2. + place.out;
+    // The words keep `NAME_PAD` round themselves (`name_hit`): each gap
+    // is short by it, so they start where they always did.
+    let (gap_x, gap_y) = (gap + 2. - NAME_PAD[0], gap - NAME_PAD[1]);
+    let slide = (place.slide - NAME_PAD[0]).max(0.);
     // Tall enough for the words wherever they step out to.
     let h = (40. + LABEL_STEP * LABEL_STEPS as f32)
         .max(unfolded_h + LABEL_STEP * 2.)
         .max(gap + 40.)
         .max(gap + unfolded_h + 8.);
     let (x, y) = (HALF + pj.pos[0], HALF + pj.pos[1]);
-    let w = side_room(s, pj.pos[0], place.right);
+    let w = side_room(s, pj.pos[0], place.right, PROJECT_LABEL_W);
     let mut block = col()
         .key(format!("mc-pl-{}", pj.project_id))
         .w(w)
         .h(h)
         .screen_box(true)
-        .inert()
+        .a11y_hidden()
         .names(s, say.rank);
     block = match (place.right, place.rise) {
         (true, Rise::Below) => block
             .pin(Some(x), Some(y), None, None)
             .origin(0., 0.)
-            .pt(gap)
-            .pl(place.slide)
+            .pt(gap_y)
+            .pl(slide)
             .items_start()
             .justify_start(),
         (true, Rise::Above) => block
             .pin(Some(x), Some(y - h), None, None)
             .origin(0., 1.)
-            .pb(gap)
-            .pl(place.slide)
+            .pb(gap_y)
+            .pl(slide)
             .items_start()
             .justify_end(),
         (false, Rise::Below) => block
             .pin(Some(x - w), Some(y), None, None)
             .origin(1., 0.)
-            .pt(gap)
-            .pr(place.slide)
+            .pt(gap_y)
+            .pr(slide)
             .items_end()
             .justify_start(),
         (false, Rise::Above) => block
             .pin(Some(x - w), Some(y - h), None, None)
             .origin(1., 1.)
-            .pb(gap)
-            .pr(place.slide)
+            .pb(gap_y)
+            .pr(slide)
             .items_end()
             .justify_end(),
         (true, Rise::Level) => block
             .pin(Some(x), Some(y - h / 2.), None, None)
             .origin(0., 0.5)
-            .pl(gap + 2.)
+            .pl(gap_x)
             .items_start()
             .justify_center(),
         (false, Rise::Level) => block
             .pin(Some(x - w), Some(y - h / 2.), None, None)
             .origin(1., 0.5)
-            .pr(gap + 2.)
+            .pr(gap_x)
             .items_end()
             .justify_center(),
     };
@@ -624,21 +800,56 @@ fn project_label(
     } else {
         words.items_end()
     };
+    // The words end where their block does: a long name ends in "…".
+    let level = if place.rise == Rise::Level {
+        gap_x
+    } else {
+        slide
+    };
+    let room = (w - level - 2. * NAME_PAD[0]).clamp(40., PROJECT_LABEL_W);
     words = words.child(
-        text(project.title.clone())
+        optics::haloed(text(project.title.clone()), p)
             .font(project_font())
             .color(ink)
+            .group_color(p.text)
+            .max_w(room)
             .truncate(),
     );
     match say.unfold {
         Some(unfold) => words = unfolded_lines(words, unfold, align, s),
         None => {
             if let Some(line) = line {
-                words = words.child(text(line).font(small_font()).color(p.text_muted).truncate());
+                words = words.child(
+                    optics::haloed(text(line), p)
+                        .font(small_font())
+                        .color(p.text_muted)
+                        .max_w(room)
+                        .truncate(),
+                );
             }
         }
     }
-    block.child(recede(words, say.f))
+    // A name that stepped out to find clear room is tied back to its node
+    // by a hairline, so it never reads as its neighbour's.
+    if place.rise != Rise::Level && place.out >= LEADER_FROM {
+        let reach = PROJECT_D / 2. + GAUGE_ROOM;
+        let line = el()
+            .w(1.)
+            .h((gap - reach - 2.).max(0.))
+            .fill(p.text.alpha(0.24))
+            .inert();
+        let (left, right) = if place.right {
+            (Some(0.), None)
+        } else {
+            (None, Some(0.))
+        };
+        let line = match place.rise {
+            Rise::Above => line.pin(left, None, right, Some(reach)),
+            _ => line.pin(left, Some(reach), right, None),
+        };
+        block = block.child(recede(line, say.f));
+    }
+    block.child(recede(name_hit(words, &id, say.unfold.is_some(), p), say.f))
 }
 
 /// A small dim node standing for several things, with its caption.
@@ -651,25 +862,28 @@ fn group_node(
     say: Say,
 ) -> [El; 2] {
     let p = &s.palette;
-    let node = centred(pos, GROUP_D, GROUP_D)
-        .key(id.key())
+    let dot = el()
+        .size(GROUP_D, GROUP_D)
         .radius(GROUP_D / 2.)
         .fill(p.bg)
         .border(1.25, p.text.alpha(0.28))
-        .hover_border(p.text_muted);
-    let (hover, press) = (id.clone(), id.clone());
-    let node = node.press_scale(crate::design::motion::press()).on_press(
+        .group_border(p.text_muted);
+    // What the node stands for, listed with its actions: a press on the
+    // node or on its caption opens the list, and closes it again.
+    let toggle = |id: &NodeId| {
+        let id = id.clone();
         move |s: &mut State, tx: &mut Tx| {
-            // What the node stands for, listed with its actions.
             tx.animated();
             s.mission.hover = None;
             s.mission.drawer = match s.mission.drawer.take() {
-                Some(open) if open == press => None,
-                _ => Some(press.clone()),
+                Some(open) if open == id => None,
+                _ => Some(id.clone()),
             };
-        },
-    );
-    let node = node
+        }
+    };
+    let hover = id.clone();
+    let node = pans(node_box(pos, GROUP_HIT, id.key(), dot))
+        .on_press(toggle(&id))
         .role("button")
         .label(caption.clone())
         .on_hover_change(move |s: &mut State, inside, tx: &mut Tx| hovered(s, &hover, inside, tx))
@@ -681,7 +895,7 @@ fn group_node(
         .key(format!("{}-label", id.key()))
         .w(120.)
         .screen_box(true)
-        .inert()
+        .a11y_hidden()
         .names(s, say.rank);
     let (x, y) = (HALF + pos[0], HALF + pos[1]);
     let label = match seat {
@@ -689,27 +903,32 @@ fn group_node(
             .pin(Some(x - 120.), Some(y - 10.), None, None)
             .h(20.)
             .origin(1., 0.5)
-            .pr(GROUP_D / 2. + 6.)
+            .pr(GROUP_D / 2. + 6. - NAME_PAD[0])
             .justify_center()
             .items_end(),
         Seat::Right => label
             .pin(Some(x), Some(y - 10.), None, None)
             .h(20.)
             .origin(0., 0.5)
-            .pl(GROUP_D / 2. + 6.)
+            .pl(GROUP_D / 2. + 6. - NAME_PAD[0])
             .justify_center()
             .items_start(),
         Seat::Below => label
             .pin(Some(x - 60.), Some(y), None, None)
             .origin(0.5, 0.)
-            .pt(GROUP_D / 2. + 4.)
+            .pt(GROUP_D / 2. + 4. - NAME_PAD[1])
             .items_center(),
-    }
-    .child(recede(
-        text(caption).font(small_font()).color(p.text_faint),
-        say.f,
-    ));
-    [recede(node, say.f), label]
+    };
+    let words = caption_hit(
+        optics::haloed(text(caption), p)
+            .font(small_font())
+            .color(p.text_faint)
+            .group_color(p.text_muted),
+        id.key(),
+        p,
+    )
+    .on_press(toggle(&id));
+    [recede(node, say.f), label.child(recede(words, say.f))]
 }
 
 /// The hovered node's branch, as the project it belongs to: what stays in
@@ -748,6 +967,8 @@ pub fn profile(s: &State, pp: &PlacedProfile, profile: &MapProfile) -> (Vec<El>,
     let mut links = Vec::new();
     let mut nodes = Vec::new();
     let mut labels = Vec::new();
+    // The unfolded name: drawn over every other, which it may lie on.
+    let mut top = None;
     let placed = labels::layout(s, pp, profile, s.mission.camera.k());
     let on = branch(s, pp);
     let f = |project_id: &str| match &on {
@@ -784,15 +1005,16 @@ pub fn profile(s: &State, pp: &PlacedProfile, profile: &MapProfile) -> (Vec<El>,
         let project_id = NodeId::Project(pj.project_id.clone());
         let project_key = project_id.key();
         links.push(recede(
-            link(
+            strand(
                 format!("mc-link-{}", pj.project_id),
                 pp,
                 [(core_key.clone(), pp.center), (project_key.clone(), pj.pos)],
                 optics::ice(p).alpha(if on.as_deref() == Some(&pj.project_id) {
-                    0.8
+                    0.85
                 } else {
-                    0.48
+                    0.5
                 }),
+                2.,
             ),
             fp,
         ));
@@ -825,14 +1047,21 @@ pub fn profile(s: &State, pp: &PlacedProfile, profile: &MapProfile) -> (Vec<El>,
             nodes.push(task_node(s, pt, task, fp));
             let shift = placed.shifts.get(&pt.thread_id).copied().unwrap_or(0.);
             let out = placed.outs.get(&pt.thread_id).copied().unwrap_or(0.);
-            if carded != Some(&task_id) {
+            if carded != Some(&task_id) && !placed.quiet.contains(&pt.thread_id) {
                 let say = Say {
                     rank: task_rank,
                     f: fp,
+                    line: labels::says_line(placed.crowded, task),
                     unfold: unfold_for(&task_id),
                     side: placed.sides.get(&pt.thread_id).copied(),
                 };
-                labels.push(task_label(s, pt, task, (shift, out), say));
+                let over = say.unfold.is_some();
+                let label = task_label(s, pt, task, (shift, out), say);
+                if over {
+                    top = Some(label);
+                } else {
+                    labels.push(label);
+                }
             }
             task_rank += 1;
         }
@@ -843,14 +1072,30 @@ pub fn profile(s: &State, pp: &PlacedProfile, profile: &MapProfile) -> (Vec<El>,
                 format!("+ {} more", fold.count)
             };
             let d = TASK_D * 0.7;
+            // The tasks it stands for are in their project's sheet: a press
+            // on the dot or its count opens the project.
+            let fold_key = format!("mc-fold-{}", pj.project_id);
+            let open = || {
+                let project = project_id.clone();
+                move |s: &mut State, tx: &mut Tx| super::open_node(s, &project, tx)
+            };
+            let dot = el().size(d, d).radius(d / 2.).fill(p.text.alpha(0.24));
             nodes.push(recede(
-                centred(fold.pos, d, d)
-                    .key(format!("mc-fold-{}", pj.project_id))
-                    .radius(d / 2.)
-                    .fill(p.text.alpha(0.24))
-                    .inert(),
+                pans(node_box(fold.pos, TASK_HIT, fold_key.clone(), dot))
+                    .on_press(open())
+                    .role("button")
+                    .label(format!("{caption}, in {}", project.title)),
                 fp,
             ));
+            let words = caption_hit(
+                optics::haloed(text(caption), p)
+                    .font(small_font())
+                    .color(p.text_faint)
+                    .group_color(p.text_muted),
+                fold_key,
+                p,
+            )
+            .on_press(open());
             labels.push(
                 col()
                     .key(format!("mc-fold-label-{}", pj.project_id))
@@ -862,15 +1107,12 @@ pub fn profile(s: &State, pp: &PlacedProfile, profile: &MapProfile) -> (Vec<El>,
                     )
                     .w(100.)
                     .origin(0.5, 0.)
-                    .pt(d / 2. + 3.)
+                    .pt(d / 2. + 3. - NAME_PAD[1])
                     .screen_box(true)
-                    .inert()
+                    .a11y_hidden()
                     .items_center()
                     .names(s, task_rank)
-                    .child(recede(
-                        text(caption).font(small_font()).color(p.text_faint),
-                        fp,
-                    )),
+                    .child(recede(words, fp)),
             );
         }
         if project.state == MapProjectState::Planning {
@@ -897,10 +1139,17 @@ pub fn profile(s: &State, pp: &PlacedProfile, profile: &MapProfile) -> (Vec<El>,
             let say = Say {
                 rank: n,
                 f: fp,
+                line: true,
                 unfold: unfold_for(&project_id),
                 side: None,
             };
-            labels.push(project_label(s, pj, project, place, say));
+            let over = say.unfold.is_some();
+            let label = project_label(s, pj, project, place, say);
+            if over {
+                top = Some(label);
+            } else {
+                labels.push(label);
+            }
         }
     }
     let group_rank = pp.projects.len();
@@ -918,6 +1167,7 @@ pub fn profile(s: &State, pp: &PlacedProfile, profile: &MapProfile) -> (Vec<El>,
         let say = Say {
             rank: group_rank,
             f: quiet,
+            line: true,
             unfold: None,
             side: None,
         };
@@ -940,6 +1190,7 @@ pub fn profile(s: &State, pp: &PlacedProfile, profile: &MapProfile) -> (Vec<El>,
         let say = Say {
             rank: group_rank,
             f: quiet,
+            line: true,
             unfold: None,
             side: None,
         };
@@ -953,11 +1204,13 @@ pub fn profile(s: &State, pp: &PlacedProfile, profile: &MapProfile) -> (Vec<El>,
     // drawn into it: it takes each as a short swell (`motion`).
     // A press on the core opens the profile's ledger: where the past lives.
     let ledger = pp.profile_id.clone();
-    let core = optics::pearl(centred(pp.center, CORE_D, CORE_D), CORE_D, p.text)
-        .key(core_key)
+    // The core: where every branch starts. A lit pearl with a soft ring.
+    let pearl = optics::pearl(el().size(CORE_D, CORE_D), CORE_D, p.text)
         .radius(CORE_D / 2.)
         .fill(p.text)
-        .press_scale(crate::design::motion::press())
+        .outline(1., 4., p.text.alpha(0.22))
+        .shadow(0., 16., optics::ice(p).alpha(0.5));
+    let core = pans(node_box(pp.center, CORE_HIT, core_key, pearl))
         .role("button")
         .label(format!(
             "{}: ledger, {} settled",
@@ -966,37 +1219,12 @@ pub fn profile(s: &State, pp: &PlacedProfile, profile: &MapProfile) -> (Vec<El>,
         .help("Ledger  L")
         .on_press(move |s: &mut State, tx: &mut Tx| super::ledger::open(s, &ledger, tx));
     nodes.push(s.mission.motion.bind(&core_id, core));
-    if let Some(count) = pp.notch_count {
-        labels.push(
-            col()
-                .key(format!("mc-settled-{}", pp.profile_id))
-                .pin(
-                    Some(HALF + pp.center[0] - 50.),
-                    Some(HALF + pp.center[1] - 40.),
-                    None,
-                    None,
-                )
-                .w(100.)
-                .h(40.)
-                .origin(0.5, 1.)
-                .pb(CORE_D / 2. + 16.)
-                .justify_end()
-                .screen_box(true)
-                .inert()
-                .items_center()
-                .names(s, 0)
-                .child(
-                    text(format!("{count} settled"))
-                        .font(small_font())
-                        .color(p.text_faint),
-                ),
-        );
-    }
     let card = carded.and_then(|id| card::card(s, id, card::position(pp, id)?, &placed.rects));
     let drawn = links
         .into_iter()
         .chain(nodes)
         .chain(labels)
+        .chain(top)
         .chain(card)
         .collect();
     (drawn, placed.name_drop)

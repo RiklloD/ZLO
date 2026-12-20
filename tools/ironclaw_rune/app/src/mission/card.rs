@@ -120,8 +120,9 @@ pub(super) fn inspect(s: &State, id: &NodeId) -> Option<Inspect> {
                 },
                 project
                     .outcome
-                    .clone()
-                    .or_else(|| project.goal.as_ref().map(|g| g.objective.clone())),
+                    .as_deref()
+                    .or_else(|| project.goal.as_ref().map(|g| g.objective.as_str()))
+                    .map(super::words::gist),
                 "Press to open",
             )
         }
@@ -142,7 +143,9 @@ pub(super) fn inspect(s: &State, id: &NodeId) -> Option<Inspect> {
                         .as_ref()
                         .map(|h| format!("{} tool calls so far. {}", h.tool_calls, h.reason))
                 }),
-            };
+            }
+            // A result is a document; the card says what it states.
+            .map(|body| super::words::gist(&body));
             let ink = Some(match task.state {
                 MapTaskState::NeedsYou => p.warning,
                 MapTaskState::Working => super::optics::ice(p),

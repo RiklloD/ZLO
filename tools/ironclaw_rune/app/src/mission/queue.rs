@@ -311,6 +311,7 @@ pub fn button(s: &State, key: String, label: &str, weight: Weight) -> El {
         .hover_fill(hover)
         .press_scale(crate::design::motion::press())
         .role("button")
+        .cursor(rune::Cursor::Pointer)
         .label(label.to_string())
         .child(
             text(label.to_string())
@@ -730,6 +731,7 @@ fn step_button(s: &State, key: &str, glyph: &str, label: &str, forward: bool) ->
         .hover_fill(p.hover)
         .press_scale(crate::design::motion::press())
         .role("button")
+        .cursor(rune::Cursor::Pointer)
         .label(label.to_string())
         .help(if forward {
             "The next one  →"

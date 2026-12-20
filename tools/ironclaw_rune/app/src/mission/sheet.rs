@@ -458,6 +458,14 @@ struct Facts {
     subagents: (u32, u32),
 }
 
+/// A result as the sheet's headline: what it states, in plain words. The
+/// document itself is the thread below.
+fn said(outcome: Option<&str>) -> Option<String> {
+    outcome
+        .map(super::words::gist)
+        .filter(|found| !found.is_empty())
+}
+
 fn facts(s: &State, sheet: &Sheet) -> Facts {
     let p = &s.palette;
     let store = &s.mission.store;
@@ -498,7 +506,7 @@ fn facts(s: &State, sheet: &Sheet) -> Facts {
             f.since = task.working_since;
             f.branch = task.worktree_branch.clone();
             f.runs_on = task.runs_on.clone();
-            f.outcome = task.outcome.clone();
+            f.outcome = said(task.outcome.as_deref());
             f.subagents = (task.live_subagents, task.total_subagents);
         }
         None => {
@@ -507,7 +515,7 @@ fn facts(s: &State, sheet: &Sheet) -> Facts {
             f.since = project.working_since;
             f.branch = project.worktree_branch.clone();
             f.runs_on = project.runs_on.clone();
-            f.outcome = project.outcome.clone();
+            f.outcome = said(project.outcome.as_deref());
             f.subagents = (project.live_subagents, project.total_subagents);
         }
     }
@@ -792,7 +800,9 @@ fn brief(s: &State, sheet: &Sheet, f: &Facts, k: &Kit, inner: f32) -> El {
                 text(outcome.clone())
                     .font(TextStyle::new(15., 500.).lh(21.).tracking(-0.1))
                     .color(p.text)
-                    .wrap(),
+                    .w_full()
+                    .wrap()
+                    .max_lines(6),
             ),
         );
     }

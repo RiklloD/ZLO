@@ -678,7 +678,7 @@ fn window_size() -> [f32; 2] {
 }
 
 /// The page with `map` on it/// The page with `map` on it, the sidebar folded so the map has the window.
-fn scene(s: &mut State, map: MissionMap) {
+pub(super) fn scene(s: &mut State, map: MissionMap) {
     s.fixture = true;
     s.conn = Conn::Ready;
     s.prefs = Default::default();
