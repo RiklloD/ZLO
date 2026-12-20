@@ -700,9 +700,16 @@ fn place_profile(
     let mut folded: Vec<usize> = Vec::new();
     if drawn.len() > SLOTS {
         let mut calm: Vec<usize> = drawn.iter().copied().filter(|i| !needs[*i]).collect();
+        // Idle work folds first, then what is finished and read; open and
+        // unread work keeps its seat longest.
         calm.sort_by_key(|i| {
             let p = &profile.projects[*i];
-            (p.keep, p.last_activity_at, p.project_id.clone())
+            let rank = match p.state {
+                MapProjectState::Parked => 0,
+                MapProjectState::CompleteRead => 1,
+                _ => 2,
+            };
+            (rank, p.keep, p.last_activity_at, p.project_id.clone())
         });
         let over = drawn.len() - (SLOTS - 1);
         folded = calm.into_iter().take(over).collect();

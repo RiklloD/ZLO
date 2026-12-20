@@ -443,8 +443,17 @@ pub fn status(pp: &PlacedProfile, profile: &MapProfile, p: &Palette) -> Vec<(Str
     if pp.working > 0 {
         parts.push((format!("{} working", pp.working), p.text_muted));
     }
+    let idle = profile
+        .projects
+        .iter()
+        .filter(|project| project.state == MapProjectState::Parked)
+        .count();
     if pp.fresh > 0 {
         parts.push((format!("{} new", pp.fresh), optics::mint(p)));
+    }
+    // Open work nobody is on: still tracked, until it is settled.
+    if idle > 0 {
+        parts.push((format!("{idle} idle"), p.text_muted));
     }
     if parts.is_empty() {
         let line = if !profile.projects.is_empty() {

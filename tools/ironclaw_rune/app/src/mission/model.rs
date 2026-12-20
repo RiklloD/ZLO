@@ -104,7 +104,20 @@ impl Store {
                 .any(|p| p.profile_id == u.profile_id && !has_project(p, &u.project.project_id))
         });
         self.map = map;
+        self.keep_idle_on_the_map();
         true
+    }
+
+    /// Idle work stays on the map. The gateway lists apart ("parked") a
+    /// project nobody prompted for two days, or one that was stopped. To
+    /// the person it is still open: it is tracked until they settle it. So
+    /// it is drawn with the open ones, at rest (`MapProjectState::Parked`
+    /// is its "idle" look), after them.
+    fn keep_idle_on_the_map(&mut self) {
+        for profile in &mut self.map.profiles {
+            let idle = std::mem::take(&mut profile.parked_projects);
+            profile.projects.extend(idle);
+        }
     }
 
     /// Apply a stream hint. `true` means the map must be fetched again: the

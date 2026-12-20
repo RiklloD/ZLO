@@ -135,7 +135,7 @@ pub fn project_state_label(state: MapProjectState) -> &'static str {
         MapProjectState::Open => "Open",
         MapProjectState::CompleteUnread => "New result",
         MapProjectState::CompleteRead => "Read",
-        MapProjectState::Parked => "Parked",
+        MapProjectState::Parked => "Idle",
     }
 }
 

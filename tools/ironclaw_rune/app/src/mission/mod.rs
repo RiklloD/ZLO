@@ -893,6 +893,30 @@ fn see(s: &mut State, source_ref: &str, now: i64) {
 
 /// Leave the map for a thread's full chat.
 pub fn open_thread(s: &mut State, thread_id: &str) {
+    // Work on a linked computer opens there: the app moves to that computer
+    // and opens the thread on it, as a click in its sidebar would. Asking
+    // this computer's gateway for it is a 404: the thread is not here.
+    let env = match s.mission.store.task(thread_id) {
+        Some(task) => task.runs_on.clone(),
+        None => s
+            .mission
+            .store
+            .locate(thread_id)
+            .and_then(|(_, project)| project.runs_on.clone()),
+    };
+    if let Some(env) = env {
+        let opened = crate::remote::peers::open_linked_thread(
+            s,
+            &env.environment_id,
+            &env.label,
+            thread_id.to_string(),
+        );
+        if let Err(why) = opened {
+            let mut tx = Tx::default();
+            notice(s, why, &mut tx);
+        }
+        return;
+    }
     crate::workspace::open_thread(s, thread_id.to_string());
     if s.page == Page::Mission {
         s.page = Page::Chat;
