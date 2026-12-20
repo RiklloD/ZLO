@@ -11,9 +11,9 @@ use super::camera::{HALF, Level, WORLD};
 use super::layout::Placed;
 use super::model::{self, NodeId};
 use super::{
-    ATTENTION_D, CLICK_SLOP, INDEX_W, NEIGHBOUR_NAME_HALF, ambient, back, bar, far, focus_profile,
-    in_section, index, index_shown, ledger, lively, motion, near, nova, optics, panel_room,
-    resized, sheet, show_section, stage_edges, strip_shown,
+    ATTENTION_D, ATTENTION_HIT, CLICK_SLOP, INDEX_W, NEIGHBOUR_NAME_HALF, ambient, back, bar, far,
+    focus_profile, in_section, index, index_shown, ledger, lively, motion, near, nova, optics,
+    panel_room, resized, sheet, show_section, stage_edges, strip_shown,
 };
 use super::{open_node, see, thread_of};
 use crate::state::State;
@@ -21,8 +21,10 @@ use crate::state::State;
 /// How much a wheel delta of one point zooms (as an exponent): a 40 pt
 /// notch is a sixth closer.
 const WHEEL_ZOOM: f32 = 0.004;
-/// How strongly a stepped-back neighbour's amber dot shows.
-const NEIGHBOUR_DOT_ALPHA: f32 = 0.18;
+/// Clear page kept round a stepped-back neighbour that shows, and the
+/// room its name takes under its dial.
+const NEIGHBOUR_AIR: f32 = 12.;
+const NEIGHBOUR_NAME_ROOM: f32 = 34.;
 
 /// Seconds for a working link's light to run from a task to its project.
 const LINK_PERIOD: f64 = 2.2;
@@ -135,79 +137,95 @@ fn attention_dots(s: &State) -> Vec<El> {
         let key = format!("mc-attn-{}", item.source_ref);
         let source = item.source_ref.clone();
         let d = ATTENTION_D;
+        // The dot in the middle of a wider box that takes the pointer: at
+        // the overview it is the only thing to press on its node.
+        let (hit, o) = (ATTENTION_HIT, (ATTENTION_HIT - d) / 2.);
         let mut dot = el()
             .key(key.clone())
             .pin(
-                Some(HALF + pos[0] - d / 2.),
-                Some(HALF + pos[1] - d / 2.),
+                Some(HALF + pos[0] - hit / 2.),
+                Some(HALF + pos[1] - hit / 2.),
                 None,
                 None,
             )
-            .size(d, d)
+            .size(hit, hit)
             .screen_box(true);
-        let back = stepped_back(&item.profile_id);
-        let ink = if back {
-            p.warning.alpha(NEIGHBOUR_DOT_ALPHA)
-        } else {
-            p.warning
-        };
-        if !back {
-            dot = dot.child(
-                el().pin(Some(-4.), Some(-4.), None, None)
-                    .size(d + 8., d + 8.)
-                    .radius(d)
-                    .inert()
-                    .border(1., ink.alpha(0.64))
-                    .fill(ink.alpha(0.14))
-                    .shadow(0., 16., ink.alpha(0.55)),
+        let ink = p.warning;
+        if stepped_back(&item.profile_id) {
+            // A neighbour that stepped back is its dial, in amber while
+            // something of it waits: its dots go with its tasks.
+            dots.push(
+                dot.inert()
+                    .opacity(0.)
+                    .opacity_motion(far::dim_motion())
+                    .child(
+                        el().key(format!("{key}-dot"))
+                            .pin(Some(o), Some(o), None, None)
+                            .size(d, d)
+                            .radius(d / 2.)
+                            .fill(ink),
+                    ),
             );
+            continue;
         }
-        if let Some(ping) = motion::ping(&key, d, p.warning, unseen && live && !back) {
-            dot = dot.child(ping.pin(Some(0.), Some(0.), None, None));
+        dot = dot.child(
+            el().pin(Some(o - 4.), Some(o - 4.), None, None)
+                .size(d + 8., d + 8.)
+                .radius(d)
+                .inert()
+                .border(1., ink.alpha(0.64))
+                .fill(ink.alpha(0.14))
+                .shadow(0., 16., ink.alpha(0.55)),
+        );
+        if let Some(ping) = motion::ping(&key, d, p.warning, unseen && live) {
+            dot = dot.child(ping.pin(Some(o), Some(o), None, None));
         }
         dots.push(
-            dot.child(
-                el().key(format!("{key}-dot"))
-                    .pin(Some(0.), Some(0.), None, None)
-                    .size(d, d)
-                    .radius(d / 2.)
-                    .fill(ink)
-                    .radial_gradient(
-                        [0.38, 0.32],
-                        d * 0.68,
-                        [
-                            (0., rune::Color::WHITE.alpha(if back { 0. } else { 0.8 })),
-                            (0.78, ink.alpha(0.)),
-                        ],
-                    )
-                    .press_scale(crate::design::motion::press())
-                    .role("button")
-                    .label(format!("Needs you: {}", item.question))
-                    // It sits over its node: hovering it inspects the node.
-                    .on_hover_change({
-                        let node = if s.mission.store.task(&item.thread_id).is_some() {
-                            NodeId::Task(item.thread_id.clone())
-                        } else {
-                            NodeId::Project(item.root_thread_id.clone())
-                        };
-                        move |s: &mut State, inside, tx: &mut Tx| {
-                            near::hovered(s, &node, inside, tx)
-                        }
-                    })
-                    .on_press(move |s: &mut State, tx: &mut Tx| {
-                        let item = s
-                            .mission
-                            .store
-                            .map
-                            .attention
-                            .iter()
-                            .find(|a| a.source_ref == source)
-                            .cloned();
-                        if let Some(item) = item {
-                            go_to_attention(s, &item, tx);
-                        }
-                    }),
-            ),
+            dot.opacity(1.)
+                .opacity_motion(far::dim_motion())
+                .cursor(Cursor::Pointer)
+                .press_scale(crate::design::motion::press())
+                .role("button")
+                .label(format!("Needs you: {}", item.question))
+                // It sits over its node: hovering it inspects the node.
+                .on_hover_change({
+                    let node = if s.mission.store.task(&item.thread_id).is_some() {
+                        NodeId::Task(item.thread_id.clone())
+                    } else {
+                        NodeId::Project(item.root_thread_id.clone())
+                    };
+                    move |s: &mut State, inside, tx: &mut Tx| near::hovered(s, &node, inside, tx)
+                })
+                // A drag that starts on it moves the map all the same.
+                .click_slop(CLICK_SLOP)
+                .on_drag(|s: &mut State, d: &mut rune::Drag, tx: &mut Tx| {
+                    pan(s, d, tx);
+                })
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    let item = s
+                        .mission
+                        .store
+                        .map
+                        .attention
+                        .iter()
+                        .find(|a| a.source_ref == source)
+                        .cloned();
+                    if let Some(item) = item {
+                        go_to_attention(s, &item, tx);
+                    }
+                })
+                .child(
+                    el().key(format!("{key}-dot"))
+                        .pin(Some(o), Some(o), None, None)
+                        .size(d, d)
+                        .radius(d / 2.)
+                        .fill(ink)
+                        .radial_gradient(
+                            [0.38, 0.32],
+                            d * 0.68,
+                            [(0., rune::Color::WHITE.alpha(0.8)), (0.78, ink.alpha(0.))],
+                        ),
+                ),
         );
     }
     dots
@@ -287,6 +305,45 @@ fn zoomed(s: &mut State, x: f32, y: f32, factor: f32, eased: bool, tx: &mut Tx) 
     }
 }
 
+/// Whether a stepped-back neighbour shows: only whole. Its dial and its
+/// name clear the index, Nova's deck and the page's edges where the camera
+/// was sent, and no panel is open (the stage beside one is the focused
+/// profile's). Once the person moves the map by hand it is theirs: every
+/// neighbour shows, wherever it is.
+fn neighbour_shows(s: &State, pp: &super::layout::PlacedProfile) -> bool {
+    let m = &s.mission;
+    if m.camera.touched {
+        return true;
+    }
+    if m.sheet.is_some() || m.ledger.is_some() {
+        return false;
+    }
+    let [x, y] = m.camera.screen_of(pp.center);
+    let r = far::CORE_SHAPE_R * super::shapes::REACH * m.camera.k() + 6.;
+    let half = NEIGHBOUR_NAME_HALF.max(r);
+    let [left, right] = stage_edges(s);
+    let [_, vh] = m.camera.viewport;
+    let inside = x - half >= left + NEIGHBOUR_AIR
+        && x + half <= right - NEIGHBOUR_AIR
+        && y - r >= NEIGHBOUR_AIR
+        && y + r + NEIGHBOUR_NAME_ROOM <= vh - NEIGHBOUR_AIR;
+    let under_nova = nova::keep_clear(s, panel_room(s))
+        .is_some_and(|[nx, _, nw, nh]| x + half > nx && x - half < nx + nw && y - r < nh);
+    // Nor on the focused profile's names, which run a label's width out of
+    // its ring.
+    let on_focus = m
+        .focus
+        .as_ref()
+        .and_then(|id| m.placed.profiles.iter().find(|f| &f.profile_id == id))
+        .is_some_and(|f| {
+            let [fx, fy] = m.camera.screen_of(f.center);
+            let reach = f.radius * m.camera.k();
+            (x - fx).abs() < reach + near::LABEL_W + half
+                && (y - fy).abs() < reach + NEIGHBOUR_NAME_ROOM + r
+        });
+    inside && !under_nova && !on_focus
+}
+
 /// Clear room between a section's heading and the rings under it.
 pub(super) const SECTION_GAP: f32 = 8.;
 
@@ -338,17 +395,10 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El
         let look = far::Look {
             level,
             dim,
-            panel: dim && (m.sheet.is_some() || m.ledger.is_some()),
+            hidden: dim && !neighbour_shows(s, pp),
             flying: dim && m.motion.journeying(),
             // Up close, and while the camera flies back out of it.
             near: near::drawn(s, &pp.profile_id),
-            // A stepped-back neighbour whose name the index or a sheet
-            // would cut in half goes without it.
-            unnamed: dim && !m.camera.touched && {
-                let x = m.camera.screen_of(pp.center)[0];
-                let [left, right] = stage_edges(s);
-                x - NEIGHBOUR_NAME_HALF < left || x + NEIGHBOUR_NAME_HALF > right
-            },
         };
         let mut drop = 0.;
         if look.near {
@@ -446,6 +496,9 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El
     if strip_shown(s) {
         page = page.child(section_strip(s));
     }
+    if super::legend_shown(s) {
+        page = page.child(legend(s));
+    }
     // A side panel over the map: the sheet, else the ledger, tied to its
     // node by a tether under it.
     page = page.children(sheet::tether(s));
@@ -455,6 +508,54 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El
     // Nova's deck stays, whatever is open, centred in what the panel
     // leaves: its sightline, the deck, the pulse of a send.
     page.children(nova::view(s, k, panel))
+}
+
+/// What a node's look says, in one quiet line under the focused profile:
+/// the six states a task is drawn in, each beside its own mark.
+fn legend(s: &State) -> El {
+    use zlo_client::mission::MapTaskState as T;
+    let p = &s.palette;
+    const D: f32 = 9.;
+    let mark = |state: T| {
+        let ink = optics::state_ink(p, state);
+        let dot = el().size(D, D).radius(D / 2.).center();
+        match state {
+            T::NeedsYou | T::NewResult => optics::pearl(dot, D, ink),
+            T::Working => dot.border(1.5, ink),
+            T::Broken => dot.border(1.25, ink).child(optics::cross(3., ink)),
+            T::Queued | T::Limited => dot.border(1.25, ink).border_dash(2., 2.),
+            T::Done => dot.child(el().size(5., 5.).radius(2.5).fill(p.text.alpha(0.36))),
+        }
+    };
+    let items = [
+        (T::NeedsYou, "Needs you"),
+        (T::Working, "Running"),
+        (T::NewResult, "New result"),
+        (T::Queued, "Queued"),
+        (T::Broken, "Stopped"),
+        (T::Done, "Done"),
+    ];
+    let [left, right] = stage_edges(s);
+    row()
+        .key("mc-legend")
+        .pin(
+            Some(left),
+            None,
+            Some((s.mission.camera.viewport[0] - right).max(0.)),
+            Some(12.),
+        )
+        .h(22.)
+        .center()
+        .gap(18.)
+        .inert()
+        .a11y_hidden()
+        .children(items.into_iter().map(|(state, words)| {
+            row().gap(7.).center_y().child(mark(state)).child(
+                text(words)
+                    .font(TextStyle::new(11., 500.))
+                    .color(p.text_faint),
+            )
+        }))
 }
 
 /// `All · Home · Study · Work`: narrows a crowded map to one section.
@@ -497,6 +598,7 @@ fn section_strip(s: &State) -> El {
             .hover_fill(p.hover)
             .press_scale(crate::design::motion::press())
             .role("button")
+            .cursor(rune::Cursor::Pointer)
             .label(format!("Show {label}: {count} profiles"))
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 tx.animated();
@@ -513,13 +615,14 @@ fn section_strip(s: &State) -> El {
                     .color(p.text_faint),
             )
     });
-    let left = if index_shown(s) { INDEX_W } else { 0. };
+    // Centred on the stage: between the index and an open side panel.
+    let [left, right] = stage_edges(s);
     row()
         .key("mc-sections")
         .pin(
             Some(left),
             Some(nova::room(s, panel_room(s)) - 2.),
-            Some(0.),
+            Some((m.camera.viewport[0] - right).max(0.)),
             None,
         )
         .h(30.)

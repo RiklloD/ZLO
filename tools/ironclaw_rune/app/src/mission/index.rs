@@ -302,6 +302,7 @@ pub fn view(s: &State, width: f32) -> El {
             .fill(if lit { p.hover } else { Color::TRANSPARENT })
             .hover_fill(p.hover)
             .role("button")
+            .cursor(rune::Cursor::Pointer)
             .label(e.spoken)
             .on_hover_change(move |s: &mut State, inside, _: &mut Tx| {
                 rail_hover(s, &hover_id, inside)

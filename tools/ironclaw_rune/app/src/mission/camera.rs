@@ -19,7 +19,7 @@ pub const HALF: f32 = WORLD / 2.;
 pub const MIN_K: f32 = 0.18;
 pub const MAX_K: f32 = 4.5;
 /// The most the overview zooms in, and the most a focused profile does.
-pub const OVERVIEW_MAX_K: f32 = 1.25;
+pub const OVERVIEW_MAX_K: f32 = 1.8;
 pub const FOCUS_MAX_K: f32 = 3.1;
 
 /// Below `L0_ENTER` profiles are a core, a ring and a name; back above

@@ -32,6 +32,9 @@ pub mod camera;
 mod card;
 mod command;
 pub mod demo;
+pub mod dense;
+#[cfg(test)]
+mod dense_tests;
 pub mod far;
 pub mod fixtures;
 mod index;
@@ -54,6 +57,7 @@ mod optics;
 #[cfg(test)]
 mod panels_tests;
 pub mod queue;
+mod quiet;
 #[cfg(test)]
 mod runtime_tests;
 mod settling;
@@ -65,6 +69,7 @@ mod stage;
 mod titlebar;
 #[cfg(test)]
 mod travel_tests;
+mod words;
 
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -88,8 +93,14 @@ pub use titlebar::{crumbs, titlebar_actions};
 /// Below this width the index hides and the map takes the whole page.
 pub const INDEX_MIN_W: f32 = 860.;
 const INDEX_W: f32 = 244.;
-/// The amber dot's screen size.
+/// The least width of map the index and a side panel leave between them.
+const STAGE_MIN_W: f32 = 480.;
+/// Below this height of page Nova keeps to one line: the note would leave
+/// the map a strip.
+pub(super) const DECK_MIN_H: f32 = 590.;
+/// The amber dot's screen size, and the box round it that takes a press.
 const ATTENTION_D: f32 = 12.;
+const ATTENTION_HIT: f32 = 24.;
 /// A drag shorter than this is a click.
 const CLICK_SLOP: f32 = 4.;
 /// Past this many profiles the section strip shows.
@@ -191,7 +202,10 @@ pub(super) fn ambient(s: &State) -> bool {
 }
 
 fn index_shown(s: &State) -> bool {
-    s.mission.camera.viewport[0] >= INDEX_MIN_W
+    let w = s.mission.camera.viewport[0];
+    // Beside an open sheet or ledger the index gives way where the two
+    // would leave the map less than `STAGE_MIN_W` between them.
+    w >= INDEX_MIN_W && (sheet::room(s) == 0. || w - INDEX_W - sheet::room(s) >= STAGE_MIN_W)
 }
 
 /// The width the index takes from the page's left (none when it is hidden).
@@ -223,13 +237,24 @@ fn insets(s: &State) -> Insets {
         } else {
             28.
         },
-        bottom: 22.,
+        // The legend has the stage's last line while a profile fills it.
+        bottom: if legend_shown(s) { 46. } else { 22. },
     }
+}
+
+/// Whether the legend of task states shows: under a focused profile, where
+/// the window has a line to spare and no panel is open beside the map.
+pub(super) fn legend_shown(s: &State) -> bool {
+    let [w, h] = s.mission.camera.viewport;
+    s.mission.focus.is_some() && panel_room(s) == 0. && w >= 900. && h >= DECK_MIN_H
 }
 
 /// The room a profile's name and status line take under its ring, in
 /// screen points: they keep their size however far out the camera is.
 const NAME_ROOM: f32 = 42.;
+/// How far a profile's name reaches past its ring to either side at the
+/// overview, in screen points.
+const NAME_SIDE: f32 = 48.;
 
 /// The stage's left and right edges in page points: where the map shows
 /// between the index and an open side panel.
@@ -240,29 +265,48 @@ pub(super) fn stage_edges(s: &State) -> [f32; 2] {
 }
 /// The least a focused profile is scaled to so its names fit beside a sheet.
 const FOCUS_MIN_K: f32 = 1.0;
+/// How far the names may push a focused profile back from the scale its
+/// ring fills the stage at. Past it the ring stays and the names give way:
+/// a long one ends at the stage's edge, a crowded one is left to the
+/// pointer ([`quiet`]).
+const FOCUS_GIVE: f32 = 0.62;
 
 /// The scale and scaled rectangle that show the focused profile `pp` with
 /// every name inside what `insets` leave: `frame` at `k`, zoomed out and
 /// re-centred sideways just as far as the names need.
 fn focus_fit(s: &State, pp: &layout::PlacedProfile, insets: Insets) -> (f32, [f32; 4]) {
     let camera = &s.mission.camera;
-    let frame = profile_frame(pp);
-    let k0 = camera.fit_k(frame, insets, FOCUS_MAX_K);
-    let framed = |k: f32| frame.map(|v| v * k);
+    let [free_w, free_h] = camera.free(insets);
+    // The ring fills what the stage leaves once the names have their room.
+    // That room is in screen points, as names are: a small profile (one of
+    // many) comes as close as a large one.
+    let (c, r) = (pp.center, pp.radius);
+    let across = (2. * r).max(1.);
+    let k0 = ((free_w - FRAME_AIR[0] - FRAME_AIR[2]) / across)
+        .min((free_h - FRAME_AIR[1] - FRAME_AIR[3]) / across)
+        .clamp(camera::MIN_K, FOCUS_MAX_K);
+    let framed = |k: f32| {
+        [
+            (c[0] - r) * k - FRAME_AIR[0],
+            (c[1] - r) * k - FRAME_AIR[1],
+            (c[0] + r) * k + FRAME_AIR[2],
+            (c[1] + r) * k + FRAME_AIR[3],
+        ]
+    };
     let Some(profile) = s.mission.store.map.profiles.get(pp.index) else {
         return (k0, framed(k0));
     };
-    let [free_w, free_h] = camera.free(insets);
     let fits = |k: f32, settle: bool| {
         let e = labels::extent(s, pp, profile, k, settle);
         let f = framed(k);
         e[2] - e[0] <= free_w && e[3].max(f[3]) - e[1].min(f[1]) <= free_h
     };
+    let floor = FOCUS_MIN_K.min(k0).max(k0 * FOCUS_GIVE);
     let mut k = k0;
     if !fits(k, false) {
         // Names keep their size, so the room they need does not shrink with
         // the scale: search for the closest scale they fit at.
-        let (mut lo, mut hi) = (FOCUS_MIN_K.min(k0), k0);
+        let (mut lo, mut hi) = (floor, k0);
         // Each step lays out every name: eight are close enough.
         for _ in 0..8 {
             let mid = (lo + hi) / 2.;
@@ -279,7 +323,7 @@ fn focus_fit(s: &State, pp: &layout::PlacedProfile, insets: Insets) -> (f32, [f3
     // Names that stepped aside may need a little more room: one step down.
     let f = framed(k);
     if e[2] - e[0] > free_w || e[3].max(f[3]) - e[1].min(f[1]) > free_h {
-        k = (k * 0.92).max(FOCUS_MIN_K.min(k0));
+        k = (k * 0.92).max(floor);
         e = labels::extent(s, pp, profile, k, true);
     }
     let (x0, x1) = (e[0], e[2]);
@@ -298,7 +342,11 @@ fn focus_fit(s: &State, pp: &layout::PlacedProfile, insets: Insets) -> (f32, [f3
 }
 
 fn strip_shown(s: &State) -> bool {
-    s.mission.store.map.profiles.len() > SECTION_STRIP_FROM && s.mission.placed.sections.len() > 1
+    // It narrows the overview: with one profile filling the stage there is
+    // nothing for it to narrow.
+    s.mission.focus.is_none()
+        && s.mission.store.map.profiles.len() > SECTION_STRIP_FROM
+        && s.mission.placed.sections.len() > 1
 }
 
 /// Whether a profile is in view under the section filter.
@@ -541,19 +589,10 @@ pub fn apply_hint(s: &mut State, hint: &MissionHintEvent) -> bool {
     refetch
 }
 
-/// The world rectangle a focused profile is framed by.
-fn profile_frame(pp: &layout::PlacedProfile) -> [f32; 4] {
-    // Names run sideways out of the ring; above it only a task's name, and
-    // below it the profile's own. Framed by the profile's own ring, the
-    // size it is drawn at, so its nodes and its dial agree.
-    let (c, r) = (pp.center, pp.radius);
-    [
-        c[0] - r - 70.,
-        c[1] - r - 30.,
-        c[0] + r + 70.,
-        c[1] + r + 50.,
-    ]
-}
+/// The room a focused profile keeps round its ring, in screen points
+/// (left, top, right, bottom). Names run sideways out of the ring; above it
+/// only a task's name, and below it the profile's own.
+const FRAME_AIR: [f32; 4] = [120., 50., 120., 86.];
 
 /// Frame what the state says is in view: the focused profile, else all.
 pub(super) fn refit(s: &mut State, instant: bool) {
@@ -615,6 +654,13 @@ pub(super) fn refit(s: &mut State, instant: bool) {
             };
             // The lowest row's names hang under its rings at screen size.
             let frame = [b[0] - 14., b[1] - 14., b[2] + 14., b[3] + 8.];
+            // A name is wider than its ring: the outermost keep that much
+            // from the index and the window's edge.
+            let insets = Insets {
+                left: insets.left + NAME_SIDE,
+                right: insets.right + NAME_SIDE,
+                ..insets
+            };
             // Rings beside Nova may rise into the top corners; none goes
             // under it.
             let rings: Vec<([f32; 2], f32)> = m

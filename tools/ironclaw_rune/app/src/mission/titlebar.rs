@@ -72,7 +72,8 @@ fn word(s: &State, key: &str, caption: Option<&str>, label: &str) -> El {
         .continuous_corners()
         .hover_fill(p.hover)
         .press_scale(crate::design::motion::press())
-        .role("button");
+        .role("button")
+        .cursor(rune::Cursor::Pointer);
     if let Some(caption) = caption {
         line = line.child(
             text(caption.to_string())

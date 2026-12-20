@@ -17,7 +17,7 @@ use std::f32::consts::TAU;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
-use rune::{Color, El, LineCap, LiveRev, Path, Shape, TextStyle, col, el, text};
+use rune::{Color, El, LineCap, LiveRev, Path, Shape, TextStyle, col, el, row, text};
 use zlo_client::mission::{MapProfile, MapProject, MapProjectState, MapTask, MapTaskState};
 
 use super::camera::{HALF, Level};
@@ -36,9 +36,9 @@ const MID: f32 = BOX / 2.;
 /// The label block under a ring.
 const LABEL_W: f32 = 280.;
 
-/// How far a stepped-back neighbour fades, and beside an open panel.
-const DIM: f32 = 0.22;
-const DIM_PANEL: f32 = 0.1;
+/// How far a stepped-back neighbour fades: its dial and its name still
+/// read, and say no more than where it is.
+const DIM: f32 = 0.34;
 /// How long it takes to fade: about the camera's journey.
 const DIM_TIME: f32 = 0.36;
 
@@ -57,6 +57,32 @@ const TASK_DOT: f32 = 4.;
 
 /// Recent settled work: a short ring of notches just outside the shape.
 const NOTCH_AT: f32 = CORE_SHAPE_R * 1.3 + 4.;
+const NOTCH_LEN: f32 = 3.;
+
+/// The way the `i`th notch points from the core: clockwise from twelve.
+fn notch_dir(i: usize) -> [f32; 2] {
+    let a = i as f32 / 18. * TAU - TAU / 4.;
+    [a.cos(), a.sin()]
+}
+
+/// The room `notches` notches take round a core at scaled point `core`,
+/// at camera scale `k`: the arc they stand on, with a little air.
+pub(super) fn notch_room(notches: usize, core: [f32; 2], k: f32) -> Option<[f32; 4]> {
+    let reach = (NOTCH_AT + NOTCH_LEN) * k;
+    (0..notches)
+        .map(notch_dir)
+        .map(|[x, y]| [core[0] + x * reach, core[1] + y * reach])
+        .fold(None, |room: Option<[f32; 4]>, [x, y]| {
+            let [x0, y0, x1, y1] = room.unwrap_or([x, y, x, y]);
+            Some([x0.min(x), y0.min(y), x1.max(x), y1.max(y)])
+        })
+        .map(|[x0, y0, x1, y1]| [x0 - 3., y0 - 3., x1 + 3., y1 + 3.])
+}
+
+/// How a neighbour steps back and comes forward again.
+pub(super) fn dim_motion() -> rune::Curve {
+    rune::Curve::tween(DIM_TIME, rune::Easing::EASE_OUT)
+}
 
 /// How a profile is drawn this frame.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -64,17 +90,15 @@ pub struct Look {
     pub level: Level,
     /// Another profile is focused: this one steps back.
     pub dim: bool,
-    /// A sheet or the ledger is open beside the focused profile: a
-    /// stepped-back neighbour recedes further, so nothing of it reads
-    /// under the focused profile's names.
-    pub panel: bool,
+    /// A stepped-back neighbour that does not show whole on the stage (cut
+    /// by the index, a panel, Nova's deck or the page's edge) does not
+    /// show at all: half a dial reads as a fault, not as a neighbour.
+    pub hidden: bool,
     /// The camera is still flying between the tiers: a stepped-back
     /// neighbour keeps its tasks while it fades.
     pub flying: bool,
     /// This profile's nodes are real elements (`near`): paint the core only.
     pub near: bool,
-    /// Its name would be cut by the stage's edge: it is left out.
-    pub unnamed: bool,
 }
 
 /// One thing the shape draws, in the canvas's own points.
@@ -205,7 +229,16 @@ fn task_dot(out: &mut Vec<Prim>, at: [f32; 2], task: &MapTask, p: &Palette, g: f
             out.push(Prim::Ring(at, TASK_DOT + 3., 1., mint));
         }
         MapTaskState::Done => out.push(Prim::Disc(at, TASK_DOT * 0.8, ink(0.36))),
-        MapTaskState::Queued | MapTaskState::Limited | MapTaskState::Broken => {
+        MapTaskState::Broken => {
+            out.push(Prim::Disc(at, TASK_DOT * 0.8, optics::ground(p)));
+            out.push(Prim::Ring(
+                at,
+                TASK_DOT * 0.8,
+                1.25,
+                optics::coral(p).alpha(0.9 * g),
+            ));
+        }
+        MapTaskState::Queued | MapTaskState::Limited => {
             out.push(Prim::Disc(at, TASK_DOT * 0.8, optics::ground(p)));
             out.push(Prim::Segmented(at, TASK_DOT * 0.8, ink(0.58)));
         }
@@ -317,23 +350,17 @@ fn prims(
         super::layout::Size::Standard => 0.85,
         super::layout::Size::Minor => 0.72,
     } + if lit { 0.1 } else { 0. };
-    let tree = look.level != Level::L0 && !look.near;
-    // A neighbour that stepped back is a ring, a core and its projects:
-    // its tasks would be faint specks, most of them off the stage, and
-    // they are most of what a profile paints.
-    let tasks = tree && !(look.dim && !look.flying);
+    // A neighbour that stepped back is its dial and its core: its projects
+    // and tasks would be faint specks with nothing to tie them together,
+    // and they are most of what a profile paints.
+    let tree = look.level != Level::L0 && !look.near && !(look.dim && !look.flying);
     // A project a sent command just made shows once the light reaches its
     // slot (`motion::Motion::landing`).
     let shown = |pj: &&super::layout::PlacedProject| !landing.contains(&pj.project_id);
     if tree {
         for pj in pp.projects.iter().filter(shown) {
             let at = local(pj.pos);
-            if tasks {
-                out.push(Prim::Line(core, at, optics::ice(p).alpha(0.48 * g)));
-            }
-            if !tasks {
-                continue;
-            }
+            out.push(Prim::Line(core, at, optics::ice(p).alpha(0.48 * g)));
             for pt in &pj.tasks {
                 if let Some(task) = profile
                     .projects
@@ -358,27 +385,25 @@ fn prims(
             let Some(project) = profile.projects.get(pj.index) else {
                 continue;
             };
-            if tasks {
-                for pt in &pj.tasks {
-                    if let Some(task) = project.tasks.get(pt.index) {
-                        task_dot(&mut out, local(pt.pos), task, p, g);
-                    }
-                }
-                if let Some(fold) = &pj.folded {
-                    out.push(Prim::Disc(local(fold.pos), TASK_DOT * 0.7, ink(0.26)));
+            for pt in &pj.tasks {
+                if let Some(task) = project.tasks.get(pt.index) {
+                    task_dot(&mut out, local(pt.pos), task, p, g);
                 }
             }
-            if tasks {
-                project_dot(&mut out, local(pj.pos), project, p, g);
-            } else {
-                out.push(Prim::Disc(local(pj.pos), PROJECT_DOT, ink(0.62)));
+            if let Some(fold) = &pj.folded {
+                out.push(Prim::Disc(local(fold.pos), TASK_DOT * 0.7, ink(0.26)));
             }
+            project_dot(&mut out, local(pj.pos), project, p, g);
         }
     }
     // The core: the profile's shape in the colour of how it stands, with
     // a point at its heart, and one notch for each project settled lately.
     let far_away = look.level == Level::L0;
-    let shape_r = if far_away { CORE_SHAPE_R * 1.6 } else { CORE_SHAPE_R };
+    let shape_r = if far_away {
+        CORE_SHAPE_R * 1.6
+    } else {
+        CORE_SHAPE_R
+    };
     let core_r = if far_away { CORE_R * 1.8 } else { CORE_R };
     out.push(Prim::Dial(
         pp.dial,
@@ -389,11 +414,11 @@ fn prims(
     ));
     if detail {
         for i in 0..pp.notches {
-            let a = i as f32 / 18. * TAU - TAU / 4.;
-            let at = [MID + a.cos() * NOTCH_AT, MID + a.sin() * NOTCH_AT];
+            let [x, y] = notch_dir(i);
+            let at = [MID + x * NOTCH_AT, MID + y * NOTCH_AT];
             out.push(Prim::Tick(
                 at,
-                [at[0] + a.cos() * 3., at[1] + a.sin() * 3.],
+                [at[0] + x * NOTCH_LEN, at[1] + y * NOTCH_LEN],
                 ink(0.85),
             ));
         }
@@ -452,20 +477,21 @@ pub fn profile(
     let id = &pp.profile_id;
     let focused = s.mission.focus.as_deref() == Some(id.as_str());
     let hovered = s.mission.hover_profile.as_deref() == Some(id.as_str());
-    let g: f32 = if look.dim {
-        0.3
-    } else if pp.dormant {
+    let g: f32 = if look.hidden {
+        0.
+    } else if look.dim || pp.dormant {
         0.6
     } else {
         1.
     };
-    // How far a stepped-back neighbour fades: further beside a panel.
-    let fade = match (look.dim, look.panel) {
+    // How far a stepped-back neighbour fades: all the way where it would
+    // not show whole.
+    let fade = match (look.dim, look.hidden) {
         (false, _) => 1.,
         (true, false) => DIM,
-        (true, true) => DIM_PANEL,
+        (true, true) => 0.,
     };
-    let eased = || rune::Curve::tween(DIM_TIME, rune::Easing::EASE_OUT);
+    let eased = dim_motion;
 
     // The ring: the profile's hit target, drawn by the dial in the shape.
     let (r, to) = (pp.radius, id.clone());
@@ -516,9 +542,15 @@ pub fn profile(
     // focus, in the index and in the accessible tree.
     let name_ink = if look.dim { p.text_muted } else { p.text };
     let size = if focused { 17. } else { 15. };
-    // Under the dial, and under an amber dot that sits low on it.
-    let base = pp.center[1] + reach_below(pp) + 10.;
-    let dot = (!look.near)
+    // Under what is drawn (a stepped-back neighbour is its dial alone), and
+    // under an amber dot that sits low on it.
+    let reach = if look.dim {
+        CORE_SHAPE_R * 1.25
+    } else {
+        reach_below(pp)
+    };
+    let base = pp.center[1] + reach + 10.;
+    let dot = (!look.near && !look.dim)
         .then(|| {
             s.mission
                 .store
@@ -559,14 +591,47 @@ pub fn profile(
         .opacity_motion(eased())
         .child(
             text(profile.display_name.clone())
-                .font(TextStyle::new(size, 500.).tracking(-0.1))
+                .font(TextStyle::new(size, 600.).tracking(-0.2))
                 .color(name_ink)
                 .truncate(),
         );
-    let mut out = vec![ring, canvas];
-    if !look.unnamed {
-        out.push(block);
+    // How it stands, under its name: what needs the person, what runs,
+    // what came back. Up close the ledger's count stands with them, off
+    // the dial, whose notches already say how much is settled.
+    let live = pp.needs + pp.working + pp.fresh > 0;
+    let block = if look.dim || !(live || look.near) {
+        // A profile at rest is its name alone: a map of "Nothing open"
+        // lines says nothing.
+        block
+    } else {
+        let mut parts = status(pp, profile, p);
+        if look.near && profile.settled_count > 0 {
+            parts.push((format!("{} settled", profile.settled_count), p.text_faint));
+        }
+        let mut line = row().gap(5.).center_y().mt(2.);
+        for (i, (words, ink)) in parts.into_iter().enumerate() {
+            if i > 0 {
+                line = line.child(
+                    text("·")
+                        .font(TextStyle::new(11.5, 400.))
+                        .color(p.text_faint),
+                );
+            }
+            line = line.child(
+                optics::haloed(text(words), p)
+                    .font(TextStyle::new(11.5, 500.).features("'tnum' 1"))
+                    .color(ink),
+            );
+        }
+        block.child(line)
+    };
+    // A neighbour that does not show takes no press either: the map under
+    // it is empty map.
+    let mut out = Vec::with_capacity(3);
+    if !look.hidden || look.flying {
+        out.push(ring);
     }
+    out.extend([canvas, block]);
     out
 }
 
@@ -580,10 +645,9 @@ fn profile_paint_signature_tracks_attention_even_with_only_the_core_visible() {
         let look = Look {
             level: Level::L2,
             dim: false,
-            panel: false,
+            hidden: false,
             flying: false,
             near: true,
-            unnamed: false,
         };
         let mut h = std::collections::hash_map::DefaultHasher::new();
         for prim in prims(pp, profile, &s.palette, look, false, &[]) {

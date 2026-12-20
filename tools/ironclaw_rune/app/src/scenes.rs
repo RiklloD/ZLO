@@ -309,6 +309,8 @@ pub const SCENES: &[Scene] = &[
     ("memory-draft", memory_draft),
     ("memory-supermemory", memory_supermemory),
     // Mission control: the map at its distances, empty and crowded.
+    ("mission-dense", crate::mission::dense::focused),
+    ("mission-dense-overview", crate::mission::dense::overview),
     ("mission-empty", crate::mission::fixtures::first_run),
     ("mission-ledger", crate::mission::fixtures::ledger),
     ("mission-hover", crate::mission::demo::hover),

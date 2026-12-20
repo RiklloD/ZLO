@@ -225,10 +225,17 @@ fn ledger_row(s: &State, entry: &MissionLedgerRow) -> El {
                 .truncate(),
         )
         .child(
-            text(entry.outcome.clone().unwrap_or_else(|| "Finished".into()))
-                .font(TextStyle::new(scale::SECONDARY, 400.))
-                .color(p.text_muted)
-                .truncate(),
+            text(
+                entry
+                    .outcome
+                    .as_deref()
+                    .map(super::words::brief)
+                    .filter(|found| !found.is_empty())
+                    .unwrap_or_else(|| "Finished".into()),
+            )
+            .font(TextStyle::new(scale::SECONDARY, 400.))
+            .color(p.text_muted)
+            .truncate(),
         );
     let key = format!("mc-ledger-{}", entry.thread_id);
     let line = row()
@@ -243,6 +250,7 @@ fn ledger_row(s: &State, entry: &MissionLedgerRow) -> El {
         .continuous_corners()
         .hover_fill(p.text.alpha(if p.light { 0.04 } else { 0.05 }))
         .role("button")
+        .cursor(rune::Cursor::Pointer)
         .label(format!("Open {}", entry.title))
         .help("Open its sheet")
         .on_press(move |s: &mut State, tx: &mut Tx| {
@@ -515,25 +523,38 @@ pub fn drawer(s: &State) -> Option<El> {
     } else {
         pp.more.as_ref()?
     };
-    let mut list = col()
-        .w(340.)
-        .padding(10.)
-        .gap(2.)
-        .radius(12.)
-        .fill(p.surface_overlay)
-        .border(1., p.border_strong)
+    let rows = group.ids.len() as f32;
+    let size = [
+        DRAWER_W,
+        2. * DRAWER_PAD + DRAWER_HEAD + rows * (DRAWER_ROW + DRAWER_GAP),
+    ];
+    let mut list = super::optics::glass(col(), p)
+        .w(size[0])
+        .h(size[1])
+        .padding(DRAWER_PAD)
+        .gap(DRAWER_GAP)
+        .radius(14.)
+        .border_gradient(1., p.text.alpha(0.26), p.border)
+        .shadow(
+            10.,
+            28.,
+            rune::Color::BLACK.alpha(if p.light { 0.1 } else { 0.45 }),
+        )
         .child(
-            row().w_full().px(6.).pb(4.).center_y().child(
-                el().grow(1.).child(
+            row()
+                .w_full()
+                .h(DRAWER_HEAD - DRAWER_GAP)
+                .px(8.)
+                .center_y()
+                .child(
                     text(if parked {
-                        format!("PARKED · {}", group.ids.len())
+                        format!("Parked · {}", group.ids.len())
                     } else {
-                        format!("MORE OPEN PROJECTS · {}", group.ids.len())
+                        format!("More open projects · {}", group.ids.len())
                     })
-                    .font(TextStyle::new(10.5, 600.))
-                    .color(p.text_faint),
+                    .font(TextStyle::new(11.5, 500.))
+                    .color(p.text_muted),
                 ),
-            ),
         );
     for project_id in &group.ids {
         let Some(project) = profile
@@ -546,13 +567,7 @@ pub fn drawer(s: &State) -> Option<El> {
         };
         let key = format!("mc-drawer-{project_id}");
         let (open, resume, settle) = (project.clone(), project.clone(), project_id.clone());
-        let mut actions = row().gap(2.).child(
-            queue::button(s, format!("{key}-open"), "Open", Weight::Plain).on_press(
-                move |s: &mut State, tx: &mut Tx| {
-                    super::open_project(s, &open.project_id, tx);
-                },
-            ),
-        );
+        let mut actions = row().gap(2.);
         if parked {
             actions = actions.child(
                 queue::button(s, format!("{key}-resume"), "Resume", Weight::Quiet)
@@ -580,40 +595,120 @@ pub fn drawer(s: &State) -> Option<El> {
                 ),
             );
         }
+        // The row is the way in: a press on its name opens the project.
+        // What else can be done with it sits at its end, quieter.
         list = list.child(
             row()
-                .key(key)
+                .key(key.clone())
                 .w_full()
-                .h(36.)
-                .px(6.)
+                .h(DRAWER_ROW)
+                .pl(8.)
+                .pr(3.)
                 .gap(8.)
                 .center_y()
-                .radius(8.)
+                .radius(9.)
+                .continuous_corners()
                 .hover_fill(p.hover)
                 .child(
-                    el().grow(1.).min_w(0.).child(
-                        text(project.title.clone())
-                            .font(TextStyle::new(12.5, 500.))
-                            .color(p.text)
-                            .truncate(),
-                    ),
+                    row()
+                        .key(format!("{key}-open"))
+                        .grow(1.)
+                        .min_w(0.)
+                        .h_full()
+                        .center_y()
+                        .cursor(rune::Cursor::Pointer)
+                        .role("button")
+                        .label(format!("Open {}", project.title))
+                        .help(project.title.clone())
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                            super::open_project(s, &open.project_id, tx);
+                        })
+                        .child(
+                            text(project.title.clone())
+                                .font(TextStyle::new(13., 500.))
+                                .color(p.text)
+                                .truncate(),
+                        ),
                 )
                 .child(actions),
         );
     }
-    Some(
-        el().key("mc-drawer")
-            .pin(
-                Some(HALF + group.pos[0]),
-                Some(HALF + group.pos[1]),
-                None,
-                None,
-            )
-            .origin(0., 0.)
-            .pt(16.)
-            .pl(16.)
-            .screen_box(true)
-            .transition(crate::design::motion::pop(4.))
-            .child(list),
-    )
+    // On the side of its node where it covers least of the profile.
+    let [right, below] = drawer_side(s, pp, group.pos, size);
+    let (x, y) = (HALF + group.pos[0], HALF + group.pos[1]);
+    let outer = [size[0] + DRAWER_OFF, size[1] + DRAWER_OFF];
+    let drawer = el()
+        .key("mc-drawer")
+        .pin(
+            Some(if right { x } else { x - outer[0] }),
+            Some(if below { y } else { y - outer[1] }),
+            None,
+            None,
+        )
+        .size(outer[0], outer[1])
+        .origin(if right { 0. } else { 1. }, if below { 0. } else { 1. })
+        .screen_box(true)
+        .transition(crate::design::motion::pop(4.));
+    let drawer = match (right, below) {
+        (true, true) => drawer.pl(DRAWER_OFF).pt(DRAWER_OFF),
+        (true, false) => drawer.pl(DRAWER_OFF),
+        (false, true) => drawer.pt(DRAWER_OFF),
+        (false, false) => drawer,
+    };
+    Some(drawer.child(list))
+}
+
+/// The drawer's width, its rows, and how far it stands off its node.
+const DRAWER_W: f32 = 400.;
+const DRAWER_PAD: f32 = 8.;
+const DRAWER_HEAD: f32 = 28.;
+const DRAWER_ROW: f32 = 36.;
+const DRAWER_GAP: f32 = 2.;
+const DRAWER_OFF: f32 = 14.;
+
+/// Which corner of its node a drawer of `size` opens from (`[right,
+/// below]`): the one where it covers the fewest of the profile's nodes and
+/// stays on the stage, below and to the right when it is all the same.
+fn drawer_side(
+    s: &State,
+    pp: &super::layout::PlacedProfile,
+    pos: [f32; 2],
+    size: [f32; 2],
+) -> [bool; 2] {
+    let camera = &s.mission.camera;
+    let at = camera.screen_of(pos);
+    let nodes: Vec<[f32; 2]> = std::iter::once(pp.center)
+        .chain(
+            pp.projects
+                .iter()
+                .flat_map(|pj| std::iter::once(pj.pos).chain(pj.tasks.iter().map(|t| t.pos))),
+        )
+        .map(|q| camera.screen_of(q))
+        .collect();
+    let [left, right_edge] = super::stage_edges(s);
+    let [_, vh] = camera.viewport;
+    let top = super::nova::room(s, super::panel_room(s));
+    let cost = |right: bool, below: bool| {
+        let x0 = if right {
+            at[0] + DRAWER_OFF
+        } else {
+            at[0] - DRAWER_OFF - size[0]
+        };
+        let y0 = if below {
+            at[1] + DRAWER_OFF
+        } else {
+            at[1] - DRAWER_OFF - size[1]
+        };
+        let (x1, y1) = (x0 + size[0], y0 + size[1]);
+        let covered = nodes
+            .iter()
+            .filter(|n| n[0] > x0 - 12. && n[0] < x1 + 12. && n[1] > y0 - 12. && n[1] < y1 + 12.)
+            .count();
+        let off = x0 < left || x1 > right_edge || y0 < top || y1 > vh;
+        covered + if off { 100 } else { 0 }
+    };
+    [(true, true), (false, true), (true, false), (false, false)]
+        .into_iter()
+        .min_by_key(|(right, below)| cost(*right, *below))
+        .map_or([true, true], |(right, below)| [right, below])
 }

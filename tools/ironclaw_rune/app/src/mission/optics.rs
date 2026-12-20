@@ -17,6 +17,22 @@ pub fn ice(p: &Palette) -> Color {
 pub fn mint(p: &Palette) -> Color {
     Color::srgb(if p.light { 0x006b57 } else { 0x8fe9c9 })
 }
+/// Work that stopped on an error. Its own colour, so amber stays "needs
+/// you" and nothing else.
+pub fn coral(p: &Palette) -> Color {
+    Color::srgb(if p.light { 0xb4432e } else { 0xf2826b })
+}
+/// The colour a task's state is drawn in, wherever the map says it.
+pub fn state_ink(p: &Palette, state: MapTaskState) -> Color {
+    match state {
+        MapTaskState::NeedsYou => p.warning,
+        MapTaskState::Working => ice(p),
+        MapTaskState::NewResult => mint(p),
+        MapTaskState::Broken => coral(p),
+        MapTaskState::Queued | MapTaskState::Limited => line(p).alpha(0.5),
+        MapTaskState::Done => line(p).alpha(0.3),
+    }
+}
 /// The map's geometry: ivory at night, graphite by day.
 pub fn line(p: &Palette) -> Color {
     Color::srgb(if p.light { 0x24262b } else { 0xefe9dc })
@@ -30,11 +46,24 @@ pub fn ground(p: &Palette) -> Color {
         p.bg.mix(Color::srgb(0x05080e), 0.6)
     }
 }
+/// Words on the map, with the ground's own colour close round each glyph:
+/// a link or a ring that passes behind them goes under the words instead
+/// of striking them through, and no box shows.
+pub fn haloed(words: El, p: &Palette) -> El {
+    let g = ground(p);
+    words
+        .text_shadow(0., 0., 1.5, g)
+        .text_shadow(0., 0., 2.5, g)
+        .text_shadow(0., 0., 2.5, g)
+        .text_shadow(0., 0., 4., g)
+        .text_shadow(0., 0., 7., g)
+}
 pub fn thread(p: &Palette, state: MapTaskState) -> Color {
     match state {
         MapTaskState::NeedsYou => p.warning.alpha(0.78),
         MapTaskState::Working => ice(p).alpha(if p.light { 0.78 } else { 0.66 }),
         MapTaskState::NewResult => mint(p).alpha(0.68),
+        MapTaskState::Broken => coral(p).alpha(0.46),
         MapTaskState::Queued => line(p).alpha(if p.light { 0.3 } else { 0.2 }),
         _ => line(p).alpha(if p.light { 0.4 } else { 0.28 }),
     }
@@ -78,15 +107,63 @@ pub fn pearl(e: El, d: f32, ink: Color) -> El {
         .shadow(0., d * 0.6, ink.alpha(0.3))
 }
 
+/// A ring round a hub that says how its work stands: one arc per state,
+/// as long as that state's share, clockwise from the top. `d` is the
+/// ring's diameter; `parts` are (count, colour), in the order drawn.
+pub fn gauge(d: f32, parts: &[(usize, Color)], track: Color) -> El {
+    const WIDTH: f32 = 2.2;
+    let total: usize = parts.iter().map(|(n, _)| n).sum();
+    let c = [d / 2., d / 2.];
+    let r = d / 2. - WIDTH / 2.;
+    let shown = parts.iter().filter(|(n, _)| *n > 0).count();
+    // Arcs keep a gap between them; one state alone closes the ring.
+    let gap = if shown > 1 { 0.2 } else { 0. };
+    let mut shape = Shape::new();
+    let mut at = -std::f32::consts::FRAC_PI_2;
+    for (n, ink) in parts.iter().filter(|(n, _)| *n > 0) {
+        let sweep = std::f32::consts::TAU * *n as f32 / total.max(1) as f32;
+        let (a0, a1) = (at + gap / 2., at + (sweep - gap / 2.).max(gap / 2. + 0.02));
+        shape = shape.stroke_path(&Path::arc(c, r, a0, a1), WIDTH, LineCap::Round, *ink);
+        at += sweep;
+    }
+    rune::el()
+        .size(d, d)
+        .radius(d / 2.)
+        .border(WIDTH, track)
+        .inert()
+        .shape(shape)
+}
+
+/// The small cross of work that stopped, `d` across.
+pub fn cross(d: f32, ink: Color) -> El {
+    let shape = Shape::new()
+        .segment([0., 0.], [d, d], 1.5, LineCap::Round, ink)
+        .segment([d, 0.], [0., d], 1.5, LineCap::Round, ink);
+    rune::el().size(d, d).inert().shape(shape)
+}
+
 /// [`filament`] along which light runs from `b` back to `a`: `phase` is
 /// how far it has come (0 at `b`, 1 at `a`); `None` draws the plain
 /// filament, a little finer than the far tier's.
 pub fn filament_lit(
+    shape: Shape,
+    a: [f32; 2],
+    b: [f32; 2],
+    ink: Color,
+    phase: Option<f32>,
+) -> Shape {
+    strand(shape, a, b, ink, phase, 1.3)
+}
+
+/// [`filament_lit`] at a stroke of `weight` points: a trunk is heavier than
+/// the twigs that leave it.
+pub fn strand(
     mut shape: Shape,
     a: [f32; 2],
     b: [f32; 2],
     ink: Color,
     phase: Option<f32>,
+    weight: f32,
 ) -> Shape {
     const STEPS: usize = 12;
     let [dx, dy] = [b[0] - a[0], b[1] - a[1]];
@@ -99,7 +176,7 @@ pub fn filament_lit(
         let t = i as f32 / STEPS as f32;
         let next = at(t);
         let mut c = ink;
-        let mut width = 1.15;
+        let mut width = weight;
         if let Some(head) = phase {
             // The light's head is at `1 - head` along a..b, its tail behind.
             let behind = (t - 0.5 / STEPS as f32) - (1. - head);
@@ -111,7 +188,7 @@ pub fn filament_lit(
         }
         // Only the travelling light keeps a soft edge; a resting line is
         // crisp.
-        if phase.is_some() && width > 1.3 {
+        if phase.is_some() && width > weight {
             shape = shape.segment(last, next, width + 2.2, LineCap::Butt, c.alpha(0.08));
         }
         shape = shape.segment(last, next, width, LineCap::Butt, c);
