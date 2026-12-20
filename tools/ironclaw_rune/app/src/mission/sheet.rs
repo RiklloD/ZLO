@@ -846,6 +846,29 @@ fn brief(s: &State, sheet: &Sheet, f: &Facts, k: &Kit, inner: f32) -> El {
                 }),
         );
     }
+    // Idle work goes on when the person says so: it was never put away.
+    let idle = s
+        .mission
+        .store
+        .project(thread)
+        .is_some_and(|p| p.state == MapProjectState::Parked);
+    if idle {
+        let lead = thread.to_string();
+        foot = foot.child(
+            queue::button(s, "mc-sheet-resume".into(), "Resume", Weight::Plain)
+                .help("Tell it to go on")
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    tx.animated();
+                    super::live::send(
+                        s,
+                        super::live::Request::Continue {
+                            thread_id: lead.clone(),
+                            run_id: None,
+                        },
+                    );
+                }),
+        );
+    }
     foot = foot.child(
         queue::button(s, "mc-sheet-full".into(), "Open full thread", Weight::Quiet)
             .help("The classic chat: steer, queue, goal, files, outputs")

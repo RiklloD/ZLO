@@ -24,7 +24,7 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let centre = vec2<f32>(u_rune.params[3].y, u_rune.params[3].z) * size;
     let pale = u_rune.params[3].w;
     let ground = mix(
-        mix(base, vec3<f32>(0.020, 0.031, 0.055), 0.6),
+        mix(base, vec3<f32>(0.030, 0.032, 0.036), 0.6),
         mix(base, vec3<f32>(0.965, 0.949, 0.918), 0.7),
         pale,
     );
@@ -39,6 +39,14 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     // the light, carries the map.
     let lamp_k = strength * mix(1.0, 0.42, pale);
     var col = mix(ground, light, lamp_k * (0.7 * pool + 0.3 * heart));
+
+    // Two far lights give the dark its depth: a cool one high on the left,
+    // a green one low on the right. Night only, and barely there.
+    let far_a = (px - size * vec2<f32>(0.16, 0.06)) / (size * 0.58);
+    let far_b = (px - size * vec2<f32>(0.90, 1.00)) / (size * 0.62);
+    let tint = exp(-dot(far_a, far_a) * 2.2) * vec3<f32>(0.010, 0.026, 0.060)
+        + exp(-dot(far_b, far_b) * 2.2) * vec3<f32>(0.004, 0.038, 0.030);
+    col += (1.0 - pale) * tint;
 
     // The far edges fall away: into the dark at night, and by day a breath
     // of warm shade, as paper does away from the lamp.

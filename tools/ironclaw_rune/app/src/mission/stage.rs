@@ -42,7 +42,8 @@ fn atmosphere(s: &State) -> El {
     let [vw, vh] = s.mission.camera.viewport;
     let [left, right] = stage_edges(s);
     let centre = [((left + right) / 2. / vw.max(1.)).clamp(0., 1.), 0.47];
-    let ice = optics::ice(p);
+    // The lamp is neutral: colour on the map is signal, never the ground.
+    let ice = optics::line(p);
     let waiting = matches!(bar::mood(s), bar::Mood::Waiting | bar::Mood::Urgent);
     let light = if p.light {
         // A lamp over alabaster: the middle of the table is lit, and warm.
@@ -57,11 +58,11 @@ fn atmosphere(s: &State) -> El {
     } else {
         ice
     };
-    let strength = if p.light { 0.85 } else { 0.15 };
+    let strength = if p.light { 0.85 } else { 0.1 };
     let ink = if p.light {
         rune::Color::srgb(0x355270)
     } else {
-        rune::Color::srgb(0xb6ceef)
+        rune::Color::srgb(0xc9d0da)
     };
     el().key(if p.light {
         "mc-air-light"

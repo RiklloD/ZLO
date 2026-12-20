@@ -298,8 +298,12 @@ pub fn section_cells(all: &[Cell], i: usize, n: usize) -> Vec<[f32; 2]> {
     if n == 1 {
         return all.iter().map(|c| c.at).collect();
     }
-    let mid = (i as f32 - (n - 1) as f32 / 2.) * BAND;
-    let (lo, hi) = (mid - BAND / 2., mid + BAND / 2.);
+    // Three sections or more stand two seats wide each: the field is as
+    // deep as it is wide, as the stage under Nova is, and every ring is
+    // drawn larger for it.
+    let band = if n >= 3 { BAND * 2. / 3. } else { BAND };
+    let mid = (i as f32 - (n - 1) as f32 / 2.) * band;
+    let (lo, hi) = (mid - band / 2., mid + band / 2.);
     let mut band: Vec<[f32; 2]> = all
         .iter()
         .filter(|c| c.at[0] >= lo && c.at[0] < hi)
@@ -700,9 +704,16 @@ fn place_profile(
     let mut folded: Vec<usize> = Vec::new();
     if drawn.len() > SLOTS {
         let mut calm: Vec<usize> = drawn.iter().copied().filter(|i| !needs[*i]).collect();
+        // Idle work folds first, then what is finished and read; open and
+        // unread work keeps its seat longest.
         calm.sort_by_key(|i| {
             let p = &profile.projects[*i];
-            (p.keep, p.last_activity_at, p.project_id.clone())
+            let rank = match p.state {
+                MapProjectState::Parked => 0,
+                MapProjectState::CompleteRead => 1,
+                _ => 2,
+            };
+            (rank, p.keep, p.last_activity_at, p.project_id.clone())
         });
         let over = drawn.len() - (SLOTS - 1);
         folded = calm.into_iter().take(over).collect();

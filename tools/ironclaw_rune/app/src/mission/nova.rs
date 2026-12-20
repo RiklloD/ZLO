@@ -32,6 +32,10 @@ const SLIM_TOP: f32 = 9.;
 const PANE_PAD: f32 = 22.;
 const PANE_TOP: f32 = 6.;
 const HEADER: f32 = 32.;
+/// Nova at rest: its ask line, the gap under it, and the line of offers.
+const ASK_H: f32 = 38.;
+const ASK_GAP: f32 = 8.;
+const OFFER_H: f32 = 30.;
 const NOTE_Y: f32 = TOP + HEADER + 17.;
 const ZONE_CLEAR: f32 = 16.;
 const TOAST_H: f32 = 30.;
@@ -161,7 +165,7 @@ pub fn room(s: &State, right: f32) -> f32 {
     let mut h = if f.slim {
         0.
     } else if f.quiet {
-        f.mark()[2] - 4.
+        (ASK_H + ASK_GAP + OFFER_H + 2.).max(f.mark()[2] - 4.)
     } else {
         queue::SPOT_HEIGHT
     };
@@ -394,16 +398,34 @@ fn readouts(s: &State, k: &Kit, f: &Frame) -> El {
             .child(fold(s, if tight { 26. } else { SMALL }))
             .child(signature(s, true));
     }
-    line.child(readout(
+    // A count is a way in: a press on what runs goes to it, a press on what
+    // is new opens the next result, as the waiting count walks what waits.
+    let way_in =
+        |e: El, n: usize, label: &str, find: fn(&State) -> Option<super::model::NodeId>| {
+            if n == 0 {
+                return e;
+            }
+            e.role("button")
+                .cursor(rune::Cursor::Pointer)
+                .label(label.to_string())
+                .press_scale(crate::design::motion::press())
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    if let Some(id) = find(s) {
+                        tx.animated();
+                        super::open_node(s, &id, tx);
+                    }
+                })
+        };
+    let running = readout(
         s,
         k,
         "mc-deck-running",
         c.running,
         "running",
-        p.text,
+        if slim { p.text } else { optics::ice(p) },
         f,
-    ))
-    .child(readout(
+    );
+    let fresh = readout(
         s,
         k,
         "mc-deck-new",
@@ -411,8 +433,10 @@ fn readouts(s: &State, k: &Kit, f: &Frame) -> El {
         "new",
         if slim { p.text } else { optics::mint(p) },
         f,
-    ))
-    .child(waiting_readout(s, k, c.waiting, f))
+    );
+    line.child(way_in(running, c.running, "Go to what runs", next_running))
+        .child(way_in(fresh, c.fresh, "Read the next result", next_unread))
+        .child(waiting_readout(s, k, c.waiting, f))
 }
 
 fn header(s: &State, k: &Kit, f: &Frame) -> El {
@@ -426,7 +450,11 @@ fn header(s: &State, k: &Kit, f: &Frame) -> El {
         .child(el().w(20.))
         .child(readouts(s, k, f))
         .child(el().grow(1.));
-    if !f.writing {
+    // At rest the ask line is the way in; "Write" stands here only while a
+    // decision holds the note.
+    let signals = queue::signals(s);
+    let held = signals.get(queue::spot(s, &signals)).is_some();
+    if !f.writing && held {
         line = line.child(
             row()
                 .key("mc-nova-write")
@@ -463,6 +491,146 @@ fn header(s: &State, k: &Kit, f: &Frame) -> El {
                 .mt(7.)
                 .fill(p.text.alpha(if p.light { 0.16 } else { 0.14 })),
         )
+}
+
+/// What Nova offers to do next while nothing waits on the person.
+#[derive(Clone)]
+enum Offer {
+    /// Open the next result nobody has read.
+    Read(super::model::NodeId),
+    /// Go to the work that runs now.
+    Watch(super::model::NodeId),
+    /// Settle a profile's read, finished projects.
+    Settle(String),
+}
+
+/// The profiles, the focused one first: what Nova points at is nearest
+/// where the person already is.
+fn nearest_first(s: &State) -> Vec<&zlo_client::mission::MapProfile> {
+    let focus = s.mission.focus.as_deref();
+    let mut profiles: Vec<_> = s.mission.store.map.profiles.iter().collect();
+    profiles.sort_by_key(|p| Some(p.profile_id.as_str()) != focus);
+    profiles
+}
+
+/// The next result nobody has read: a task's, else a project's own.
+fn next_unread(s: &State) -> Option<super::model::NodeId> {
+    use super::model::NodeId;
+    nearest_first(s).into_iter().find_map(|profile| {
+        profile.projects.iter().find_map(|project| {
+            project
+                .tasks
+                .iter()
+                .find(|t| t.state == MapTaskState::NewResult)
+                .map(|t| NodeId::Task(t.thread_id.clone()))
+                .or_else(|| {
+                    (project.state == zlo_client::mission::MapProjectState::CompleteUnread)
+                        .then(|| NodeId::Project(project.project_id.clone()))
+                })
+        })
+    })
+}
+
+/// A task that runs now.
+fn next_running(s: &State) -> Option<super::model::NodeId> {
+    nearest_first(s).into_iter().find_map(|profile| {
+        profile.projects.iter().find_map(|project| {
+            project
+                .tasks
+                .iter()
+                .find(|t| t.state == MapTaskState::Working)
+                .map(|t| super::model::NodeId::Task(t.thread_id.clone()))
+        })
+    })
+}
+
+/// Nova's offers, most useful first: what came back, what can be put away,
+/// what runs. The focused profile's come before the rest of the map's.
+fn offers(s: &State) -> Vec<(String, Offer)> {
+    let m = &s.mission;
+    let mut out = Vec::new();
+    if let Some(id) = next_unread(s) {
+        out.push(("Read the next result".to_string(), Offer::Read(id)));
+    }
+    if let Some(profile_id) = m.focus.as_deref() {
+        let n = m.store.settleable(profile_id).len();
+        if n > 0 {
+            let label = if n == 1 {
+                "Settle 1 read project".to_string()
+            } else {
+                format!("Settle {n} read projects")
+            };
+            out.push((label, Offer::Settle(profile_id.to_string())));
+        }
+    }
+    if let Some(id) = next_running(s) {
+        out.push(("See what runs".to_string(), Offer::Watch(id)));
+    }
+    out.truncate(2);
+    out
+}
+
+/// Nova at rest: a line to ask it on, always there; what it has to say;
+/// and what it offers to do next. The line looks like a field and opens
+/// the real one, so talking to Nova never hides behind a key.
+fn resting(s: &State, width: f32) -> El {
+    let p = &s.palette;
+    let ask = row()
+        .key("mc-nova-write")
+        .w(width)
+        .h(ASK_H)
+        .px(14.)
+        .gap(10.)
+        .center_y()
+        .radius(ASK_H / 2.)
+        .fill(p.text.alpha(if p.light { 0.045 } else { 0.055 }))
+        .border(1., p.text.alpha(0.13))
+        .hover_fill(p.text.alpha(0.09))
+        .press_scale(crate::design::motion::press())
+        .role("button")
+        .cursor(rune::Cursor::Pointer)
+        .label("Ask Nova")
+        .on_press(write)
+        .child(
+            text(if !s.mission.bar.input.text.is_empty() {
+                "Go on with your draft"
+            } else {
+                match bar::address(s) {
+                    Address::Nova => "Ask Nova, or type @ to choose a profile",
+                    Address::Profile { .. } => "Give this profile a goal, or ask Nova",
+                    Address::Task { .. } => "Message this task",
+                }
+            })
+            .font(TextStyle::new(13.5, 400.))
+            .color(p.text_faint)
+            .truncate(),
+        )
+        .child(el().grow(1.))
+        .child(keycap(s, "/"));
+    let mut line = row().w(width).h(OFFER_H).gap(8.).center_y().child(
+        text(hearing(s))
+            .key("mc-deck-hearing")
+            .transition(Transition::none())
+            .font(TextStyle::new(12.5, 500.))
+            .color(p.text_muted)
+            .truncate(),
+    );
+    line = line.child(el().grow(1.));
+    for (i, (label, offer)) in offers(s).into_iter().enumerate() {
+        let weight = if i == 0 { Weight::Plain } else { Weight::Quiet };
+        line = line.child(
+            queue::button(s, format!("mc-nova-offer-{i}"), &label, weight).on_press(
+                move |s: &mut State, tx: &mut Tx| {
+                    tx.animated();
+                    match &offer {
+                        Offer::Read(id) | Offer::Watch(id) => super::open_node(s, id, tx),
+                        Offer::Settle(profile) => super::settle_all_read(s, profile, tx),
+                    }
+                },
+            ),
+        );
+    }
+    col().w(width).gap(ASK_GAP).mt(2.).child(ask).child(line)
 }
 
 /// With no decision to read, show what the most recent agent is doing.
@@ -1014,15 +1182,7 @@ pub fn view(s: &State, k: &Kit, right: f32) -> Vec<El> {
                 }
                 note = note.children(queue::spotlight(s, &signals, at, f.measure()));
             } else {
-                note = note.child(
-                    text(hearing(s))
-                        .key("mc-deck-hearing")
-                        .transition(Transition::none())
-                        .font(TextStyle::new(13., 400.))
-                        .color(s.palette.text_muted)
-                        .mt(12.)
-                        .truncate(),
-                );
+                note = note.child(resting(s, f.measure()));
             }
         }
         // The deck stands on a pane of glass: Nova has a place of its own

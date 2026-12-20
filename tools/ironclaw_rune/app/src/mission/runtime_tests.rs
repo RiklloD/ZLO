@@ -151,7 +151,8 @@ fn a_press_on_a_profile_flies_to_it_and_its_nodes_become_real() {
         "mc-t-zlo-build",
         "mc-link-zlo-build",
         "mc-plan-zlo-ledger",
-        "mc-parked-zlo",
+        // Idle work is still open work: a node of its own, not a "Parked" pile.
+        "mc-p-zlo-old-1",
         "mc-ix-mc-t-zlo-layout",
     ] {
         assert!(shown(&rt, key), "{key} is missing at L2");
@@ -542,8 +543,8 @@ fn the_map_is_framed_under_everything_novas_deck_shows() {
         super::reframe(s);
     });
     assert!(
-        room(&rt) < super::nova::OPTIC_D + 50.,
-        "quiet Nova is its optic alone"
+        room(&rt) < with_card,
+        "quiet Nova is its ask line and its offers: less than a decision takes"
     );
 }
 
@@ -925,13 +926,26 @@ fn a_press_on_a_profile_core_opens_its_ledger() {
 }
 
 #[test]
-fn parked_work_opens_a_drawer_with_its_actions() {
+fn idle_work_stays_on_the_map_until_it_is_settled() {
+    // The gateway lists a project nobody prompted for two days apart, as
+    // parked. It is still open: it keeps its node, says "Idle", and goes on
+    // or settles from its own sheet.
     let mut rt = runtime(fixtures::focused);
-    rt.click("mc-parked-zlo");
-    rt.frame(1. / 60.);
-    assert!(shown(&rt, "mc-drawer"));
-    assert!(shown(&rt, "mc-drawer-zlo-old-1-open"));
-    rt.click("mc-drawer-zlo-old-1-resume");
+    assert!(!shown(&rt, "mc-parked-zlo"), "nothing is piled away");
+    assert!(shown(&rt, "mc-p-zlo-old-1") && shown(&rt, "mc-p-zlo-old-2"));
+    let store = &rt.state.mission.store;
+    assert!(
+        store
+            .map
+            .profiles
+            .iter()
+            .all(|p| p.parked_projects.is_empty())
+    );
+    assert!(store.can_settle("zlo-old-1"));
+    rt.click("mc-p-zlo-old-1");
+    settle(&mut rt);
+    assert!(shown(&rt, "mc-sheet-resume"));
+    rt.click("mc-sheet-resume");
     assert_eq!(
         sent(&rt).last(),
         Some(&Request::Continue {
@@ -939,7 +953,35 @@ fn parked_work_opens_a_drawer_with_its_actions() {
             run_id: None,
         })
     );
-    assert!(rt.state.mission.drawer.is_none());
+}
+
+#[test]
+fn a_thread_on_another_computer_opens_there_and_never_on_this_one() {
+    // Asking this computer's gateway for a thread that lives on a linked
+    // one is a 404. The map knows where it runs, so it asks there; when
+    // that computer is not one this app can open, it says so.
+    let mut rt = runtime(fixtures::focused);
+    let env = zlo_client::mission::MapEnvironment {
+        environment_id: "env-fedora".into(),
+        label: "fedora".into(),
+        reachable: true,
+    };
+    for profile in &mut rt.state.mission.store.map.profiles {
+        for project in &mut profile.projects {
+            for task in &mut project.tasks {
+                if task.thread_id == "zlo-build" {
+                    task.runs_on = Some(env.clone());
+                }
+            }
+        }
+    }
+    super::open_thread(&mut rt.state, "zlo-build");
+    rt.frame(1. / 60.);
+    let s = &rt.state;
+    assert_eq!(s.page, crate::state::Page::Mission, "nothing opened here");
+    assert!(s.chat.is_none(), "this gateway was never asked for it");
+    let said = s.mission.toast.as_ref().map(|t| t.text.as_str());
+    assert!(said.is_some_and(|t| t.contains("fedora")), "{said:?}");
 }
 
 #[test]
