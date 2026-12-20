@@ -1,73 +1,104 @@
-// The map's atmosphere: a studio table lit from where the work is, a quiet
-// coordinate lattice that is there under the lamp and gone by the corners,
-// and triangular dither so no gradient bands in 8 bits.
-// Static: no clock, so a resting map draws nothing.
-//
-// params: 0..3 ground, 4..7 light, 8..11 lattice ink (all linear RGBA),
-//         12 light strength, 13..14 light centre (0..1), 15 light theme.
+// A static wash of pigment and a compass engraved about the stage lamp.
+// 0 paper, 1 lamp, 2 engraving (linear), 3 (waiting, centre.xy, daylight),
+// 4 window paper, 5.x status bar visible.
+fn tooth(q: vec2<f32>) -> f32 {
+    var p = fract(q.xyx * vec3<f32>(0.1031, 0.1030, 0.0973));
+    p += dot(p, p.yzx + vec3<f32>(33.33));
+    return fract((p.x + p.y) * p.z);
+}
 
-// Interleaved gradient noise: one multiply-add and two fracts a sample,
-// and no visible grain of its own.
-fn mc_ign(p: vec2<f32>) -> f32 {
-    return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
+fn pigment(q: vec2<f32>) -> f32 {
+    let p = floor(q);
+    let f = smoothstep(vec2<f32>(0.0), vec2<f32>(1.0), fract(q));
+    let a = mix(tooth(p), tooth(p + vec2<f32>(1.0, 0.0)), f.x);
+    let b = mix(tooth(p + vec2<f32>(0.0, 1.0)), tooth(p + vec2<f32>(1.0)), f.x);
+    return mix(a, b, f.y);
+}
+
+// Rotate between glazes so the tooth doesn't follow a square lattice.
+fn wash(q: vec2<f32>) -> f32 {
+    let brush = mat2x2<f32>(1.72, 1.29, -1.29, 1.72);
+    var p = q;
+    var value = 0.0;
+    var weight = 0.47;
+    for (var i = 0; i < 5; i++) {
+        value += weight * (pigment(p) - 0.5);
+        p = brush * p + vec2<f32>(13.1, 3.4);
+        weight *= 0.55;
+    }
+    return value;
+}
+
+fn hair(distance: f32) -> f32 {
+    return 1.0 - smoothstep(0.0, 1.05, abs(distance));
+}
+
+fn compass(q: vec2<f32>, unit: f32) -> f32 {
+    let r = length(q);
+    let t = r / unit;
+    let rim = r - 3.0 * unit;
+    let ring = hair((t - round(t)) * unit);
+    let axes = hair(min(abs(q.x), abs(q.y)));
+    // Minute divisions and longer marks every ten degrees on the limb.
+    let a = atan2(q.y, q.x + 0.0001) * 57.29578;
+    let tick = hair((a - 2.0 * round(a / 2.0)) * r * 0.0174533);
+    let major = hair((a - 10.0 * round(a / 10.0)) * r * 0.0174533);
+    let scale = tick * (1.0 - smoothstep(2.0, 3.0, abs(rim + 4.0)))
+              + major * (1.0 - smoothstep(5.0, 6.0, abs(rim + 7.0)));
+    let cross = abs(abs(q) - vec2<f32>(3.0 * unit));
+    let jewel = hair(min(cross.x + abs(q.y), cross.y + abs(q.x)) - 4.0);
+    let face = 0.076 * ring + 0.043 * axes + 0.088 * hair(rim - 5.0)
+             + 0.092 * scale + 0.28 * jewel;
+    return face * smoothstep(0.55, 1.7, t) * (1.0 - smoothstep(4.1, 6.5, t));
 }
 
 @fragment
 fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let size = max(u_rune.size, vec2<f32>(1.0));
-    let px = in.uv * size;
-    // The ground: a deep, cool night, or a warm, pale paper by day.
-    let base = rune_linear_to_srgb(u_rune.params[0].rgb);
-    let light = rune_linear_to_srgb(u_rune.params[1].rgb);
+    let state = u_rune.params[3];
+    let day = state.w;
+    let paper = rune_linear_to_srgb(u_rune.params[0].rgb);
+    let lamp = rune_linear_to_srgb(u_rune.params[1].rgb);
     let ink = rune_linear_to_srgb(u_rune.params[2].rgb);
-    let strength = u_rune.params[3].x;
-    let centre = vec2<f32>(u_rune.params[3].y, u_rune.params[3].z) * size;
-    let pale = u_rune.params[3].w;
-    let ground = mix(
-        mix(base, vec3<f32>(0.030, 0.032, 0.036), 0.6),
-        mix(base, vec3<f32>(0.965, 0.949, 0.918), 0.7),
-        pale,
-    );
+    let q = (in.uv - state.yz) * size;
+    let p = q / size.y;
+    let r = length(p);
+    let grain = tooth(floor(in.pos.xy)) + tooth(floor(in.pos.yx) + vec2<f32>(73.0, 11.0)) - 1.0;
+    let cloud = wash(p * vec2<f32>(4.3, 6.8) + vec2<f32>(5.3, 8.1));
+    let strokes = wash(vec2<f32>(p.x * 8.0, (p.y + p.x * 0.45 + cloud * 0.18) * 18.0));
+    let scatter = cloud + strokes * 0.5;
+    let field = p + vec2<f32>(cloud, strokes) * 0.19;
+    let pool = exp(-dot(field, field) * 5.3);
+    let blue = field + vec2<f32>(0.405, 0.284);
+    let plum = field - vec2<f32>(0.52, -0.26);
+    let band = abs(p.y + 0.44 * p.x - 0.28 + scatter * 0.27);
+    let sunset = exp(-band * band * 34.0) * smoothstep(-0.38, 0.57, p.x + cloud);
+    let ochre = mix(vec3<f32>(0.50, 0.265, 0.203), vec3<f32>(0.95, 0.72, 0.39), day);
+    let azure = mix(vec3<f32>(0.13, 0.295, 0.505), vec3<f32>(0.44, 0.68, 0.78), day);
+    let mauve = mix(vec3<f32>(0.34, 0.192, 0.36), vec3<f32>(0.82, 0.63, 0.56), day);
 
-    // One wide pool of light and a tighter one inside it.
-    let reach = vec2<f32>(size.x * 0.62, size.y * 0.80);
-    let d = (px - centre) / reach;
-    let r2 = dot(d, d);
-    let pool = exp(-r2 * 2.4);
-    let heart = pool * pool * pool * pool;
-    // By day the lamp only warms the middle of the paper: the linework, not
-    // the light, carries the map.
-    let lamp_k = strength * mix(1.0, 0.42, pale);
-    var col = mix(ground, light, lamp_k * (0.7 * pool + 0.3 * heart));
+    var col = mix(paper, lamp, pool * (0.84 + cloud * 0.3));
+    col = mix(col, azure, exp(-dot(blue, blue) * 6.5) * (0.36 + scatter * 0.66) * (1.0 - 0.44 * day));
+    col = mix(col, mauve, exp(-dot(plum, plum) * 6.4) * (0.38 + scatter * 0.6));
+    col = mix(col, ochre, sunset * (0.29 + 0.46 * strokes + 0.13 * state.x) + state.x * pool * 0.06);
+    col += vec3<f32>(scatter * 0.056 + strokes * 0.023);
+    col *= 1.0 - smoothstep(0.37, 1.0, r) * mix(0.32, 0.043, day);
 
-    // Two far lights give the dark its depth: a cool one high on the left,
-    // a green one low on the right. Night only, and barely there.
-    let far_a = (px - size * vec2<f32>(0.16, 0.06)) / (size * 0.58);
-    let far_b = (px - size * vec2<f32>(0.90, 1.00)) / (size * 0.62);
-    let tint = exp(-dot(far_a, far_a) * 2.2) * vec3<f32>(0.010, 0.026, 0.060)
-        + exp(-dot(far_b, far_b) * 2.2) * vec3<f32>(0.004, 0.038, 0.030);
-    col += (1.0 - pale) * tint;
-
-    // The far edges fall away: into the dark at night, and by day a breath
-    // of warm shade, as paper does away from the lamp.
-    let edge = smoothstep(0.5, 2.0, r2);
-    col *= vec3<f32>(1.0) - edge * mix(vec3<f32>(0.36), vec3<f32>(0.020, 0.026, 0.038), pale);
-
-    // The lattice: a point every 32, a brighter one every fourth. It is lit
-    // by the same lamp, so it is gone before the window's corners.
-    let cell = px / 32.0;
-    let near = (fract(cell) - 0.5) * 32.0;
+    // Scattered pinpricks in the outer wash, clear of the working centre.
+    let cell = q / 29.0;
     let id = floor(cell);
-    let major = step(abs(id.x - 4.0 * round(id.x / 4.0)), 0.5)
-        * step(abs(id.y - 4.0 * round(id.y / 4.0)), 0.5);
-    let dot_r = mix(0.58, 0.98, major);
-    let mark = 1.0 - smoothstep(dot_r - 0.5, dot_r + 0.5, length(near));
-    let lamp = exp(-r2 * 1.7);
-    let lit = mix(0.07, 0.2, major) * (0.06 + 0.94 * lamp);
-    col = mix(col, ink, mark * lit);
-
-    // Triangular noise, one code value wide.
-    let n = mc_ign(in.pos.xy) + mc_ign(in.pos.yx + vec2<f32>(47.0, 17.0)) - 1.0;
-    col += vec3<f32>(n / 255.0);
-    return rune_from_srgb(vec4<f32>(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0));
+    let star = vec2<f32>(tooth(id), tooth(id + vec2<f32>(91.7))) * 0.88 + 0.06;
+    let dust = (1.0 - smoothstep(0.1, 1.22, length(fract(cell) - star) * 29.0))
+        * smoothstep(0.69, 1.0, tooth(id + vec2<f32>(4.9, 31.7))) * smoothstep(0.14, 0.51, r);
+    col = mix(col, ink, compass(q, max(78.0, size.y * 0.149)) + dust * 0.47);
+    // Bleed the pigment into the window paper at the title and status
+    // bars. A single brass hairline finishes each glazed edge.
+    let bottom = mix(size.y, (1.0 - in.uv.y) * size.y, u_rune.params[5].x);
+    let margin = min(in.uv.y * size.y, bottom);
+    let window = rune_linear_to_srgb(u_rune.params[4].rgb);
+    col = mix(window, col, 0.18 + 0.82 * smoothstep(0.0, 76.0, margin));
+    col = mix(col, ink, 0.095 * (1.0 - smoothstep(0.5, 1.2, margin)));
+    // Triangular dither in screen pixels, over every layer including the etching.
+    col += vec3<f32>(grain * mix(0.023, 0.022, day));
+    return rune_from_srgb(vec4<f32>(saturate(col), 1.0));
 }

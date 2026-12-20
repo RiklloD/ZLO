@@ -105,7 +105,8 @@ const ATTENTION_HIT: f32 = 24.;
 const CLICK_SLOP: f32 = 4.;
 /// Past this many profiles the section strip shows.
 pub const SECTION_STRIP_FROM: usize = 12;
-const STRIP_ROOM: f32 = 46.;
+// The filter, a screen-sized caption and air on either side of it.
+const STRIP_ROOM: f32 = 60.;
 /// The room a section's heading takes over its rings at the overview.
 const SECTION_HEAD_ROOM: f32 = 18. + stage::SECTION_GAP;
 /// Half the room a stepped-back neighbour's name needs to show whole.
@@ -301,7 +302,15 @@ fn focus_fit(s: &State, pp: &layout::PlacedProfile, insets: Insets) -> (f32, [f3
         let f = framed(k);
         e[2] - e[0] <= free_w && e[3].max(f[3]) - e[1].min(f[1]) <= free_h
     };
-    let floor = FOCUS_MIN_K.min(k0).max(k0 * FOCUS_GIVE);
+    // A crowded ring may already have been scaled down for the overview.
+    // In focus, keep its task fan at the same minimum pitch as a full
+    // ring. Long names can trim at the edge, but seals cannot overlap.
+    let minimum = if labels::crowded(pp) {
+        FOCUS_MIN_K * layout::RING_R / r
+    } else {
+        FOCUS_MIN_K
+    };
+    let floor = minimum.min(k0).max(k0 * FOCUS_GIVE);
     let mut k = k0;
     if !fits(k, false) {
         // Names keep their size, so the room they need does not shrink with

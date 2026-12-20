@@ -33,7 +33,7 @@ static ATMOSPHERE: LazyLock<ShaderSpec> =
     LazyLock::new(|| ShaderSpec::new(include_str!("shaders/atmosphere.wgsl")));
 
 /// The map's ground: one WGSL pass (`shaders/atmosphere.wgsl`) that lights
-/// the field from the middle of the stage, lays the coordinate lattice and
+/// the field from the middle of the stage, engraves the meridians and
 /// dithers it all, so no gradient bands. It leans a little towards amber
 /// while something waits. Static: it has no clock. Without a GPU shader
 /// the same light is a plain radial gradient.
@@ -42,28 +42,10 @@ fn atmosphere(s: &State) -> El {
     let [vw, vh] = s.mission.camera.viewport;
     let [left, right] = stage_edges(s);
     let centre = [((left + right) / 2. / vw.max(1.)).clamp(0., 1.), 0.47];
-    // The lamp is neutral: colour on the map is signal, never the ground.
-    let ice = optics::line(p);
     let waiting = matches!(bar::mood(s), bar::Mood::Waiting | bar::Mood::Urgent);
-    let light = if p.light {
-        // A lamp over alabaster: the middle of the table is lit, and warm.
-        let lamp = rune::Color::srgb(0xfffdf9);
-        if waiting {
-            lamp.mix(p.warning, 0.05)
-        } else {
-            lamp
-        }
-    } else if waiting {
-        ice.mix(p.warning, 0.22)
-    } else {
-        ice
-    };
-    let strength = if p.light { 0.85 } else { 0.1 };
-    let ink = if p.light {
-        rune::Color::srgb(0x355270)
-    } else {
-        rune::Color::srgb(0xc9d0da)
-    };
+    let light = rune::Color::srgb(if p.light { 0xfffbee } else { 0x243452 });
+    let ink = optics::brass(p);
+    let ground = optics::ground(p);
     el().key(if p.light {
         "mc-air-light"
     } else {
@@ -72,20 +54,22 @@ fn atmosphere(s: &State) -> El {
     .pin(Some(0.), Some(0.), Some(0.), Some(0.))
     .inert()
     .a11y_hidden()
-    .fill(p.bg)
+    .fill(ground)
     .radial_gradient(
         centre,
         [vw * 0.62, vh * 0.8],
-        [(0., light.alpha(strength * 0.8)), (1., light.alpha(0.))],
+        [(0., light.alpha(0.8)), (1., light.alpha(0.))],
     )
     .shader(
         ElementShader::new(&*ATMOSPHERE)
-            .uniform_color(p.bg)
+            .uniform_color(ground)
             .uniform_color(light.alpha(1.))
             .uniform_color(ink)
-            .uniform_f32(strength)
+            .uniform_f32(if waiting { 1. } else { 0. })
             .uniform_vec2(centre)
-            .uniform_f32(if p.light { 1. } else { 0. }),
+            .uniform_f32(if p.light { 1. } else { 0. })
+            .uniform_color(p.bg)
+            .uniform_f32(if s.prefs.status_bar_hidden { 0. } else { 1. }),
     )
 }
 
@@ -169,14 +153,16 @@ fn attention_dots(s: &State) -> Vec<El> {
             );
             continue;
         }
+        // The keyed attention target is painted over its task. Back it
+        // with an opaque well so their two emblems never show together.
         dot = dot.child(
             el().pin(Some(o - 4.), Some(o - 4.), None, None)
                 .size(d + 8., d + 8.)
                 .radius(d)
                 .inert()
-                .border(1., ink.alpha(0.64))
-                .fill(ink.alpha(0.14))
-                .shadow(0., 16., ink.alpha(0.55)),
+                .border(1.4, ink)
+                .fill(optics::ground(p))
+                .shadow(0., 18., optics::saffron(p).alpha(0.62)),
         );
         if let Some(ping) = motion::ping(&key, d, p.warning, unseen && live) {
             dot = dot.child(ping.pin(Some(o), Some(o), None, None));
@@ -215,18 +201,15 @@ fn attention_dots(s: &State) -> Vec<El> {
                         go_to_attention(s, &item, tx);
                     }
                 })
-                .child(
+                .child(optics::jewel(
                     el().key(format!("{key}-dot"))
                         .pin(Some(o), Some(o), None, None)
                         .size(d, d)
-                        .radius(d / 2.)
-                        .fill(ink)
-                        .radial_gradient(
-                            [0.38, 0.32],
-                            d * 0.68,
-                            [(0., rune::Color::WHITE.alpha(0.8)), (0.78, ink.alpha(0.))],
-                        ),
-                ),
+                        .radius(d / 2.),
+                    d,
+                    p,
+                    optics::Jewel::Saffron,
+                )),
         );
     }
     dots
@@ -376,9 +359,9 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El
                     .inert()
                     // A quiet word over its group, at the caption size.
                     .child(
-                        text(name.clone())
-                            .font(TextStyle::new(11.5, 400.))
-                            .color(p.text_muted),
+                        text(name.to_uppercase())
+                            .font(TextStyle::new(11., 600.).mono().tracking(2.))
+                            .color(optics::brass(p)),
                     ),
             );
         }
@@ -403,7 +386,9 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El
         };
         let mut drop = 0.;
         if look.near {
-            (near, drop) = near::profile(s, pp, profile);
+            // Keep the links and anchors siblings for camera travel, but
+            // set the engraved plate between the links and the sun.
+            (near, drop) = near::profile(s, pp, profile, &mut children);
         }
         children.extend(far::profile(s, pp, profile, look, drop));
     }
@@ -490,6 +475,8 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El
         .fill(p.bg)
         .child(atmosphere(s))
         .on_layout(|s: &mut State, rect: [f32; 4]| resized(s, [rect[2], rect[3]]))
+        // Words, symbols and the painted dial all occlude the tether.
+        .children(sheet::tether(s))
         .child(viewport);
     if index_shown(s) {
         page = page.child(index::view(s, INDEX_W));
@@ -502,7 +489,6 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El
     }
     // A side panel over the map: the sheet, else the ledger, tied to its
     // node by a tether under it.
-    page = page.children(sheet::tether(s));
     if let Some(side) = sheet::view(s, k).or_else(|| ledger::view(s)) {
         page = page.child(side);
     }
@@ -516,16 +502,19 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El
 fn legend(s: &State) -> El {
     use zlo_client::mission::MapTaskState as T;
     let p = &s.palette;
-    const D: f32 = 9.;
+    const D: f32 = 10.;
     let mark = |state: T| {
         let ink = optics::state_ink(p, state);
         let dot = el().size(D, D).radius(D / 2.).center();
         match state {
-            T::NeedsYou | T::NewResult => optics::pearl(dot, D, ink),
-            T::Working => dot.border(1.5, ink),
+            T::NeedsYou => optics::jewel(dot, D, p, optics::Jewel::Saffron).outline(1., 1.5, ink),
+            T::NewResult => optics::jewel(dot, D, p, optics::Jewel::Jade),
+            T::Working => dot
+                .border(1.8, ink)
+                .child(el().size(3., 3.).radius(1.5).fill(ink)),
             T::Broken => dot.border(1.25, ink).child(optics::cross(3., ink)),
             T::Queued | T::Limited => dot.border(1.25, ink).border_dash(2., 2.),
-            T::Done => dot.child(el().size(5., 5.).radius(2.5).fill(p.text.alpha(0.36))),
+            T::Done => dot.child(el().size(5., 5.).radius(2.5).fill(ink)),
         }
     };
     let items = [
@@ -553,8 +542,8 @@ fn legend(s: &State) -> El {
         .children(items.into_iter().map(|(state, words)| {
             row().gap(7.).center_y().child(mark(state)).child(
                 text(words)
-                    .font(TextStyle::new(11., 500.))
-                    .color(p.text_faint),
+                    .font(TextStyle::new(11., 500.).mono())
+                    .color(p.text_muted),
             )
         }))
 }
@@ -587,12 +576,12 @@ fn section_strip(s: &State) -> El {
         row()
             .key(format!("mc-section-chip-{label}"))
             .h(24.)
-            .px(10.)
+            .px(13.)
             .gap(6.)
             .center_y()
             .radius(12.)
             .fill(if on {
-                p.text.alpha(0.085)
+                optics::brass(p).alpha(0.18)
             } else {
                 rune::Color::TRANSPARENT
             })
@@ -605,14 +594,14 @@ fn section_strip(s: &State) -> El {
                 tx.animated();
                 show_section(s, name.clone());
             })
-            .child(text(label).font(TextStyle::new(12., 500.)).color(if on {
+            .child(text(label).font(TextStyle::new(12., 600.)).color(if on {
                 p.text
             } else {
                 p.text_muted
             }))
             .child(
                 text(count.to_string())
-                    .font(TextStyle::new(11., 400.).features("'tnum' 1"))
+                    .font(TextStyle::new(11., 400.).mono())
                     .color(p.text_faint),
             )
     });
@@ -634,12 +623,6 @@ fn section_strip(s: &State) -> El {
                 .gap(2.)
                 .padding(2.)
                 .radius(15.)
-                .border_gradient(1., p.text.alpha(0.2), p.border)
-                .shadow(
-                    6.,
-                    18.,
-                    rune::Color::BLACK.alpha(if p.light { 0.05 } else { 0.3 }),
-                )
                 .role("group")
                 .label("Sections")
                 .children(chips),

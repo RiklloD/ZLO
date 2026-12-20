@@ -164,23 +164,59 @@ impl Place {
         };
         [x[0], y[0], x[1], y[1]]
     }
+
+    /// A wide fan can surround its hub on three sides. Offer a seat
+    /// on the same line just beyond the last task it would obscure.
+    fn past_tasks(mut self, rect: Rect, owner: usize, nodes: &[NodeRoom]) -> Option<(Self, f32)> {
+        let shift = nodes
+            .iter()
+            .filter(|b| b.owner == Some(owner) && b.rect[3] > rect[1] && b.rect[1] < rect[3])
+            .map(|b| {
+                if self.right {
+                    b.rect[2] - rect[0]
+                } else {
+                    rect[2] - b.rect[0]
+                }
+            })
+            .fold(0., f32::max);
+        if shift <= 0. {
+            return None;
+        }
+        let step = shift + AIR_X;
+        if self.rise == Rise::Level {
+            self.out += step;
+        } else {
+            self.slide += step;
+        }
+        Some((self, step))
+    }
 }
 
 /// The side of a "Parked" or "+ n more" node its caption sits on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Seat {
+    Above,
     Left,
     Right,
     Below,
 }
 
 impl Seat {
+    /// Lift an otherwise boxed-in caption past the adjacent task row.
+    pub(super) const LIFT: f32 = 38.;
+
     /// The room a caption `w` wide takes here, round the node at `c`.
     fn rect(self, c: [f32; 2], w: f32) -> Rect {
         let gap = GROUP_D / 2. + 6.;
         match self {
             Self::Left => [c[0] - gap - w, c[1] - 9., c[0] - gap, c[1] + 9.],
             Self::Right => [c[0] + gap, c[1] - 9., c[0] + gap + w, c[1] + 9.],
+            Self::Above => [
+                c[0] - w / 2.,
+                c[1] - Self::LIFT - ONE_LINE,
+                c[0] + w / 2.,
+                c[1] - Self::LIFT,
+            ],
             Self::Below => [c[0] - w / 2., c[1] + 12., c[0] + w / 2., c[1] + 30.],
         }
     }
@@ -793,7 +829,7 @@ fn place_all(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32, settle
 
     // 2. The captions, on the side no link crosses.
     let node_count = nodes.len();
-    let mut seat = |pos: Option<[f32; 2]>, w: f32, order: [Seat; 3]| {
+    let mut seat = |pos: Option<[f32; 2]>, w: f32, order: [Seat; 4]| {
         let Some(c) = pos.map(at) else {
             return order[0];
         };
@@ -831,12 +867,12 @@ fn place_all(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32, settle
     let parked = seat(
         pp.parked.as_ref().map(|g| g.pos),
         caption_w(pp.parked.as_ref().map_or(0, |g| g.ids.len()), 9.),
-        [Seat::Left, Seat::Right, Seat::Below],
+        [Seat::Left, Seat::Right, Seat::Below, Seat::Above],
     );
     let more = seat(
         pp.more.as_ref().map(|g| g.pos),
         caption_w(pp.more.as_ref().map_or(0, |g| g.ids.len()), 7.),
-        [Seat::Below, Seat::Right, Seat::Left],
+        [Seat::Below, Seat::Right, Seat::Left, Seat::Above],
     );
 
     let captions: Vec<Rect> = rects[node_count + task_rects.len()..].to_vec();
@@ -955,10 +991,17 @@ fn place_all(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32, settle
                             rect = place.rect(c, size);
                         }
                     }
-                    // A touch for every place passed over: on a tie, and
-                    // on a near tie, the name stays by its node.
                     let far = place.out * place.out * OUT_COST;
-                    (place, rect, cost(rect) + far + rank as f32 * 2.)
+                    let mut score = cost(rect) + far;
+                    if crowded && let Some((outer, step)) = place.past_tasks(rect, n, &nodes) {
+                        let beyond = outer.rect(c, size);
+                        let moved = cost(beyond) + far + step * step * OUT_COST / NODE_WEIGHT;
+                        if moved < score {
+                            (place, rect, score) = (outer, beyond, moved);
+                        }
+                    }
+                    // On a near tie, the name stays by its node.
+                    (place, rect, score + rank as f32 * 2.)
                 })
                 // The first of the least: `min_by` keeps the earliest.
                 .min_by(|a, b| a.2.total_cmp(&b.2));
@@ -1118,7 +1161,7 @@ fn place_all(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32, settle
 }
 
 /// Whether `pp` holds more tasks than can all be named.
-fn crowded(pp: &PlacedProfile) -> bool {
+pub(super) fn crowded(pp: &PlacedProfile) -> bool {
     pp.projects.iter().map(|pj| pj.tasks.len()).sum::<usize>() > quiet::NAMES_FULL
 }
 

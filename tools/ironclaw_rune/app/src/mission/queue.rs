@@ -274,19 +274,25 @@ pub enum Weight {
 /// colour; a plain one is tinted glass; a quiet one is its words.
 pub fn button(s: &State, key: String, label: &str, weight: Weight) -> El {
     let p = &s.palette;
+    let brass = super::optics::brass(p);
     let (fill, rim, ink, hover) = match weight {
-        Weight::Primary => (p.text, Color::TRANSPARENT, p.bg, p.text.alpha(0.86)),
-        Weight::Plain => (
-            p.text.alpha(if p.light { 0.06 } else { 0.08 }),
-            p.text.alpha(0.16),
+        Weight::Primary => (
             p.text,
-            p.text.alpha(0.14),
+            super::optics::brass(p).alpha(0.65),
+            p.bg,
+            p.text.mix(super::optics::brass(p), 0.28),
+        ),
+        Weight::Plain => (
+            Color::srgb(if p.light { 0xf0e1cb } else { 0x30385a }),
+            brass.alpha(if p.light { 0.52 } else { 0.61 }),
+            p.text,
+            Color::srgb(if p.light { 0xe7cda8 } else { 0x464f76 }),
         ),
         Weight::Quiet => (
             Color::TRANSPARENT,
             Color::TRANSPARENT,
             p.text_muted,
-            p.hover,
+            brass.alpha(0.12),
         ),
     };
     let weight_pt = if weight == Weight::Primary {
@@ -294,16 +300,25 @@ pub fn button(s: &State, key: String, label: &str, weight: Weight) -> El {
     } else {
         500.
     };
-    row()
+    let mut pill = row()
         .key(key)
         .h(30.)
         .px(14.)
         .center()
         .radius(15.)
         .fill(fill)
-        .border(1., rim)
-        .hover_fill(hover)
-        .press_scale(crate::design::motion::press())
+        .border_gradient(1., rim, rim.alpha(rim.a * 0.56))
+        .hover_fill(hover);
+    if weight == Weight::Plain {
+        pill = pill
+            .gradient(
+                Color::WHITE.alpha(if p.light { 0.38 } else { 0.045 }),
+                super::optics::ground(p).alpha(0.22),
+            )
+            .hover_border(brass.alpha(0.88))
+            .shadow(2., 4., super::optics::ground(p).alpha(0.38));
+    }
+    pill.press_scale(crate::design::motion::press())
         .role("button")
         .cursor(rune::Cursor::Pointer)
         .label(label.to_string())
@@ -538,7 +553,7 @@ pub fn question_id(source_ref: &str) -> String {
 fn question(s: &State, words: String, source_ref: Option<&str>) -> El {
     let q = text(words)
         .font(
-            TextStyle::new(QUESTION_PT, 600.)
+            crate::design::display(QUESTION_PT)
                 .tracking(-0.4)
                 .lh(QUESTION_LINE),
         )
@@ -579,7 +594,7 @@ pub fn card(s: &State, stack: &[AttentionItem], width: f32) -> El {
         .gap(8.)
         .child(
             text(context)
-                .font(TextStyle::new(11.5, 400.))
+                .font(TextStyle::new(11., 500.).mono())
                 .color(if nudged { p.warning } else { p.text_faint }),
         )
         .child(question(s, headline(s, stack), Some(&first.source_ref)));
@@ -593,7 +608,7 @@ pub fn card(s: &State, stack: &[AttentionItem], width: f32) -> El {
     if !many && let Some(why) = &first.why {
         body = body.child(
             text(why.clone())
-                .font(TextStyle::new(12.5, 400.).lh(18.))
+                .font(TextStyle::new(13., 400.).lh(19.))
                 .color(p.text_muted)
                 .wrap(),
         );
@@ -638,7 +653,7 @@ fn headline(s: &State, stack: &[AttentionItem]) -> String {
 /// Bound both paragraphs by real wrapped lines. Reserve their maximum
 /// for the camera so long words, CJK and explicit breaks cannot push the
 /// answers into the map. Short questions still flow at natural height.
-const QUESTION_PT: f32 = 23.;
+const QUESTION_PT: f32 = 25.;
 const QUESTION_LINE: f32 = 28.;
 const WHY_LINE: f32 = 18.;
 const SOURCE_H: f32 = 28.;
@@ -757,7 +772,7 @@ pub fn spotlight(s: &State, signals: &[Signal], at: usize, width: f32) -> Option
         source = source
             .child(
                 text(name)
-                    .font(TextStyle::new(12., 550.))
+                    .font(TextStyle::new(12., 600.).mono().tracking(0.5))
                     .max_w(width * 0.3)
                     .truncate()
                     .color(p.warning),
@@ -772,7 +787,7 @@ pub fn spotlight(s: &State, signals: &[Signal], at: usize, width: f32) -> Option
     source = source.child(
         text(w.kicker)
             .key("mc-deck-kicker")
-            .font(TextStyle::new(12., 450.).features("'tnum' 1"))
+            .font(TextStyle::new(12., 500.))
             .color(p.text_muted)
             .grow(1.)
             .min_w(0.)
@@ -783,7 +798,7 @@ pub fn spotlight(s: &State, signals: &[Signal], at: usize, width: f32) -> Option
             .child(step_button(s, "mc-deck-prev", "‹", "The one before", false))
             .child(
                 text(format!("{} / {}", at + 1, signals.len()))
-                    .font(TextStyle::new(12., 500.).features("'tnum' 1"))
+                    .font(TextStyle::new(12., 500.).mono())
                     .color(p.text_muted),
             )
             .child(step_button(s, "mc-deck-next", "›", "The next one", true));

@@ -284,6 +284,21 @@ fn the_signature_opens_novas_thread_and_the_fold_still_writes_beside_it() {
     for key in ["mc-deck-running", "mc-deck-new", "mc-deck-waiting"] {
         assert!(shown(&rt, key));
     }
+    let cue = |rt: &Runtime<State>, action: &str| {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.text.as_deref() == Some(action))
+    };
+    assert!(cue(&rt, "to write to Nova"));
+    // The drawn tips sit about three points inside the star's hit box.
+    let [x, _, w, _] = rect(&rt, "mc-slim-pane");
+    let [end, _, last, _] = rect(&rt, "mc-deck-waiting");
+    let left = rect(&rt, "mc-nova")[0] + 3. - x;
+    let right = x + w - end - last;
+    assert!(
+        (left - right).abs() < 2. && (12. ..=30.).contains(&right),
+        "compact Nova margins: {left} and {right}"
+    );
     rt.set_viewport((860., 650.), 1.);
     settle(&mut rt);
     let [left, right] = super::stage_edges(&rt.state);
@@ -299,6 +314,8 @@ fn the_signature_opens_novas_thread_and_the_fold_still_writes_beside_it() {
     rt.click("mc-nova");
     settle(&mut rt);
     assert!(rt.state.mission.bar.input.focused);
+    assert!(!cue(&rt, "to write to Nova"));
+    assert!(cue(&rt, "to close the editor"));
     let [_, t, _, h] = rect(&rt, "mc-deck-command");
     assert!(
         t + h <= rect(&rt, "mc-sheet")[1],

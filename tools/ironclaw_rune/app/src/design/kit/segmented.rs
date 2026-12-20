@@ -15,7 +15,7 @@ const SEG_H: f32 = 24.;
 const INSET: f32 = 2.;
 /// Room either side of a label.
 const SEG_PAD: f32 = 7.;
-/// Geist's average advance as a share of the font size, a little generous
+/// DM Sans’s average advance as a share of the font size, a little generous
 /// so a label never touches its segment's edge.
 const ADVANCE: f32 = 0.55;
 

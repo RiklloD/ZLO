@@ -186,8 +186,8 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             back(s)
         }
         Key::Enter => queue::enter(s, tx) || index::activate(s, tx),
-        Key::Tab | Key::Down => index::walk(s, !ev.mods.shift || ev.key == Key::Down),
-        Key::Up => index::walk(s, false),
+        Key::Tab | Key::Down => index::walk(s, !ev.mods.shift || ev.key == Key::Down, tx),
+        Key::Up => index::walk(s, false, tx),
         // Nova turns its spotlight to the next thing that waits. It only
         // looks: nothing is answered and nothing opens.
         Key::Left => queue::step(s, false, tx),

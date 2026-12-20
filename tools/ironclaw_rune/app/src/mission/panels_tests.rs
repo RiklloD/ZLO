@@ -88,6 +88,16 @@ fn the_ledger_is_drawn_from_its_core_and_goes_back_into_it() {
         shown(&rt, "mc-ledger-mark"),
         "the header wears the core's dial"
     );
+    let first = &fixtures::ledger_rows("zlo")[0];
+    let summary = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.text.as_deref() == first.outcome.as_deref())
+        .expect("the first settled outcome");
+    assert!(
+        summary.rect[3] >= 28.,
+        "long ledger outcomes get a second line"
+    );
 
     key(&mut rt, Key::Escape);
     settle(&mut rt);

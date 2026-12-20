@@ -112,7 +112,7 @@ fn poly(mut shape: Shape, pts: &[[f32; 2]], w: f32, c: Color, closed: bool) -> S
 /// An arc from `a0` to `a1` (radians, clockwise on screen) as chords.
 fn arc(shape: Shape, at: [f32; 2], r: f32, a0: f32, a1: f32, w: f32, c: Color) -> Shape {
     let span = (a1 - a0).abs();
-    let n = ((r * span / 12.).ceil() as usize).clamp(2, 32);
+    let n = ((r * span / 5.).ceil() as usize).clamp(2, 32);
     let pts: Vec<[f32; 2]> = (0..=n)
         .map(|i| polar(at, r, a0 + (a1 - a0) * i as f32 / n as f32))
         .collect();
@@ -122,7 +122,7 @@ fn arc(shape: Shape, at: [f32; 2], r: f32, a0: f32, a1: f32, w: f32, c: Color) -
 /// How many chords a closed curve of radius `r` takes: enough to read
 /// round at its size, and no more (each chord is one instance to draw).
 fn chords(r: f32, most: usize) -> usize {
-    ((r * TAU / 14.).ceil() as usize).clamp(8, most)
+    ((r * TAU / 4.).ceil() as usize).clamp(8, most)
 }
 
 fn circle(shape: Shape, at: [f32; 2], r: f32, w: f32, c: Color) -> Shape {
@@ -163,7 +163,7 @@ pub fn paint(
     ink: Color,
     detail: bool,
 ) -> Shape {
-    let w = if r < 30. { 1.1 } else { 1.35 };
+    let w = if r < 12. { 1.45 } else { 2.25 };
     let soft = ink.alpha(ink.a * 0.5);
     let fine = ink.alpha(ink.a * 0.32);
     // Ticks scale with the dial but never vanish on a small one.
@@ -173,7 +173,9 @@ pub fn paint(
             shape = circle(shape, at, r, w, ink);
             for i in 0..4 {
                 let a = i as f32 * FRAC_PI_2 - FRAC_PI_2;
-                shape = tick(shape, at, r + 2., r + 2. + t * 1.1, a, w * 1.2, ink);
+                let offset = if r < 12. { 0.4 } else { 2. };
+                let length = if r < 12. { r * 0.22 } else { t * 1.1 };
+                shape = tick(shape, at, r + offset, r + offset + length, a, w * 1.2, ink);
             }
             if detail {
                 for i in 0..24 {
@@ -234,12 +236,15 @@ pub fn paint(
             }
         }
         Dial::Twin => {
-            shape = circle(shape, at, r + 5., w, ink);
-            shape = circle(shape, at, r - 3., 0.9, soft);
+            // The paired rings also have to fit a tiny index keycap.
+            let outer = r + if r < 12. { r * 0.22 } else { 5. };
+            let inner = (r - 3.).max(r * 0.56);
+            shape = circle(shape, at, outer, w, ink);
+            shape = circle(shape, at, inner, 0.9, soft);
             if detail {
                 for i in 0..12 {
                     let a = i as f32 * TAU / 12. - FRAC_PI_2;
-                    shape = tick(shape, at, r - 3., r + 5., a, 0.9, soft);
+                    shape = tick(shape, at, inner, outer, a, 0.9, soft);
                 }
             }
         }

@@ -31,7 +31,7 @@ pub(super) const PROJECT_D: f32 = 28.;
 pub(super) const GAUGE_ROOM: f32 = 4.;
 pub(super) const TASK_D: f32 = 16.;
 pub(super) const GROUP_D: f32 = 16.;
-const CORE_D: f32 = 11.;
+const CORE_D: f32 = 13.;
 /// What a press lands on round each node: wider than the disc it draws, so
 /// a task is not a 14-point target. Nodes this close are rare; where two
 /// boxes share room the one drawn later takes it.
@@ -142,7 +142,7 @@ pub fn project_state_label(state: MapProjectState) -> &'static str {
 /// layout puts them. It is still: a report travels it once
 /// ([`super::motion::Motion::pulse`]), and nothing runs along it by itself.
 fn link(key: String, pp: &PlacedProfile, ends: [(String, [f32; 2]); 2], ink: Color) -> El {
-    strand(key, pp, ends, ink, 1.3)
+    strand(key, pp, ends, ink, 1.)
 }
 
 /// A link at a stroke of `weight` points: the trunk from the core to a
@@ -164,7 +164,7 @@ fn strand(
         .inert()
         .shape_between([a_key, b_key], move |frames, shape| {
             let [from, to] = frames.map(|f| f.map(middle)).unwrap_or(rest);
-            optics::strand(shape, from, to, ink, None, weight)
+            optics::strand(shape, from, to, ink, weight, true)
         })
 }
 
@@ -306,7 +306,13 @@ fn context_menu(s: &mut State, id: &NodeId, at: PointerPress, tx: &mut Tx) {
     });
 }
 
-fn project_node(s: &State, pj: &PlacedProject, project: &MapProject, f: f32) -> El {
+fn project_node(
+    s: &State,
+    pp: &PlacedProfile,
+    pj: &PlacedProject,
+    project: &MapProject,
+    f: f32,
+) -> El {
     let p = &s.palette;
     let id = NodeId::Project(pj.project_id.clone());
     let selected = s.mission.selected.as_ref() == Some(&id);
@@ -322,18 +328,37 @@ fn project_node(s: &State, pj: &PlacedProject, project: &MapProject, f: f32) -> 
         MapProjectState::CompleteUnread | MapProjectState::CompleteRead
     );
     let ground = optics::ground(p);
-    // A project is a plate: a rounded square, where a task is a round bead.
+    // Only shrink the paint of a resting seal where a neighbouring fan
+    // comes close. The centre, label clearance and hit area stay fixed.
+    let idle = project.state == MapProjectState::Parked && project.tasks.is_empty();
+    let d = if idle {
+        let k = s.mission.camera.k();
+        pp.projects
+            .iter()
+            .flat_map(|other| &other.tasks)
+            .map(|t| (t.pos[0] - pj.pos[0]).hypot(t.pos[1] - pj.pos[1]) * k)
+            .fold(24_f32, |size, distance| {
+                size.min((distance - TASK_D / 2. - 5.) * 2.)
+            })
+            .max(13.)
+    } else {
+        PROJECT_D
+    };
     let mut node = el()
-        .size(PROJECT_D, PROJECT_D)
-        .radius(PROJECT_D * 0.32)
-        .continuous_corners()
+        .size(d, d)
+        .radius(d / 2.)
         .fill(ground)
-        .gradient(ink.alpha(0.34), ink.alpha(0.08))
-        .border(1.25, ink.alpha(0.9))
+        .gradient(ink.alpha(0.2), ink.alpha(0.025))
+        .border_gradient(
+            1.5,
+            optics::brass(p).alpha(0.91),
+            optics::line(p).alpha(0.5),
+        )
+        .outline(1., -4., optics::line(p).alpha(0.2))
+        .shadow(3., 7., ground.alpha(0.78))
         .group_border(p.text)
         .center();
-    // How its tasks stand, as a bar along the plate's foot: one segment per
-    // state, as long as that state's share.
+    // One arc per state around the enamel face.
     let count =
         |want: fn(MapTaskState) -> bool| project.tasks.iter().filter(|t| want(t.state)).count();
     let parts = [
@@ -347,10 +372,10 @@ fn project_node(s: &State, pj: &PlacedProject, project: &MapProject, f: f32) -> 
         ),
         (
             count(|t| t == MapTaskState::Done),
-            optics::line(p).alpha(0.26),
+            optics::brass(p).alpha(0.54),
         ),
     ];
-    let mut face = col().items_center().gap(2.5);
+    let mut face = el().center();
     let open = project
         .tasks
         .iter()
@@ -359,35 +384,35 @@ fn project_node(s: &State, pj: &PlacedProject, project: &MapProject, f: f32) -> 
     if done {
         let d = PROJECT_D * 0.3;
         face = face.child(el().size(d, d).radius(d / 2.).fill(ink));
-    } else if project.state == MapProjectState::Parked && project.tasks.is_empty() {
-        // Idle: two bars, as on a paused player.
-        let bar = || {
-            el().size(2.5, 9.)
-                .radius(1.25)
-                .fill(optics::line(p).alpha(0.6))
-        };
-        face = face.child(row().gap(3.).child(bar()).child(bar()));
+    } else if idle {
+        // A crescent cut out of moonstone.
+        let moon = (d * 0.44).max(7.);
+        face = face.child(
+            el().size(moon, moon)
+                .radius(moon * 0.5)
+                .fill(optics::line(p))
+                .child(
+                    el().size(moon * 0.8, moon * 0.8)
+                        .radius(moon * 0.4)
+                        .pin(Some(moon * 0.31), Some(-moon * 0.07), None, None)
+                        .fill(ground),
+                ),
+        );
     } else if open > 0 {
-        // What is still open, counted on the plate.
+        let size = if open >= 100 { 10. } else { 14. };
         face = face.child(
             text(open.to_string())
-                .font(TextStyle::new(11., 600.).features("'tnum' 1").lh(11.))
+                .font(TextStyle::new(size, 600.).mono().lh(16.))
                 .color(p.text),
         );
+    } else if project.state == MapProjectState::Planning {
+        face = face.child(el().size(7., 7.).radius(3.5).border(1.5, optics::ice(p)));
     }
     if !project.tasks.is_empty() {
-        face = face.child(
-            row()
+        node = node.child(
+            optics::gauge(d + 4., &parts, ground)
                 .key(format!("mc-gauge-{}", pj.project_id))
-                .w(PROJECT_D - 11.)
-                .h(3.)
-                .gap(1.)
-                .children(
-                    parts
-                        .into_iter()
-                        .filter(|(n, _)| *n > 0)
-                        .map(|(n, ink)| el().grow(n as f32).h(3.).radius(1.5).fill(ink)),
-                ),
+                .pin(Some(-2.), Some(-2.), None, None),
         );
     }
     node = node.child(face);
@@ -425,12 +450,16 @@ fn task_node(s: &State, pt: &PlacedTask, task: &MapTask, f: f32) -> El {
         .center();
     node = match task.state {
         MapTaskState::Working => {
-            let d = TASK_D * 0.36;
-            node.fill(p.bg)
-                .border(1.5, optics::ice(p))
+            let d = TASK_D * 0.43;
+            node.fill(optics::ground(p))
+                .border(2., optics::ice(p))
                 .shadow(0., 12., optics::ice(p).alpha(0.52))
                 .outline(1., 2.5, optics::ice(p).alpha(0.3))
-                .child(el().size(d, d).radius(d / 2.).fill(p.text))
+                .child(optics::pin(
+                    el().size(d, d).radius(d / 2.),
+                    d,
+                    optics::ice(p),
+                ))
                 // The sheen of work: one arc of light round the node.
                 .child(
                     motion::sheen(
@@ -445,33 +474,34 @@ fn task_node(s: &State, pt: &PlacedTask, task: &MapTask, f: f32) -> El {
                     .pin(Some(-6.), Some(-6.), None, None),
                 )
         }
-        MapTaskState::NeedsYou => optics::pearl(node, TASK_D, p.warning)
-            .border(1., p.warning)
-            .outline(1., 3., p.warning.alpha(0.6)),
-        MapTaskState::NewResult => {
-            optics::pearl(node, TASK_D, optics::mint(p)).border(1., optics::mint(p))
-        }
+        MapTaskState::NeedsYou => optics::jewel(node, TASK_D, p, optics::Jewel::Saffron)
+            .outline(1.35, 3., p.warning)
+            .shadow(0., 21., optics::saffron(p).alpha(0.58)),
+        MapTaskState::NewResult => optics::jewel(node, TASK_D, p, optics::Jewel::Jade),
         // Finished work recedes: a small bead in the node's room.
         MapTaskState::Done => {
             let d = TASK_D * 0.56;
-            node.border(1.5, Color::TRANSPARENT)
-                .child(el().size(d, d).radius(d / 2.).fill(p.text.alpha(0.36)))
+            node.border(1.5, Color::TRANSPARENT).child(
+                el().size(d, d)
+                    .radius(d / 2.)
+                    .fill(optics::state_ink(p, task.state)),
+            )
         }
         // Stopped on an error: a ring in its own colour, crossed.
         MapTaskState::Broken => node
             .fill(optics::ground(p))
-            .border(1.5, optics::coral(p).alpha(0.9))
-            .child(optics::cross(TASK_D * 0.3, optics::coral(p))),
+            .border(1.8, optics::coral(p))
+            .child(optics::cross(TASK_D * 0.36, optics::coral(p))),
         MapTaskState::Queued | MapTaskState::Limited => node
-            .fill(p.bg)
-            .border(1.25, p.text.alpha(0.62))
-            .border_dash(2., 2.),
+            .fill(optics::ground(p))
+            .border(1.6, optics::line(p).alpha(0.83))
+            .border_dash(2., 2.6),
     };
     if selected {
         node = node.outline(1.25, 5., p.text);
     } else if task.state == MapTaskState::NewResult {
         node = node
-            .outline(1., 3., optics::mint(p))
+            .outline(1.1, 2., optics::mint(p))
             .shadow(0., 14., optics::mint(p).alpha(0.42));
     } else if task.heat.is_some() {
         node = node.outline(1., 4., p.warning.alpha(0.65));
@@ -751,7 +781,12 @@ fn project_label(
         .max(gap + 40.)
         .max(gap + unfolded_h + 8.);
     let (x, y) = (HALF + pj.pos[0], HALF + pj.pos[1]);
-    let w = side_room(s, pj.pos[0], place.right, PROJECT_LABEL_W);
+    let inset = if place.rise == Rise::Level {
+        gap_x
+    } else {
+        slide
+    };
+    let w = side_room(s, pj.pos[0], place.right, PROJECT_LABEL_W + inset);
     let mut block = col()
         .key(format!("mc-pl-{}", pj.project_id))
         .w(w)
@@ -813,12 +848,7 @@ fn project_label(
         words.items_end()
     };
     // The words end where their block does: a long name ends in "…".
-    let level = if place.rise == Rise::Level {
-        gap_x
-    } else {
-        slide
-    };
-    let room = (w - level - 2. * NAME_PAD[0]).clamp(40., PROJECT_LABEL_W);
+    let room = (w - inset - 2. * NAME_PAD[0]).clamp(40., PROJECT_LABEL_W);
     words = words.child(
         optics::haloed(text(project.title.clone()), p)
             .font(project_font())
@@ -846,6 +876,7 @@ fn project_label(
     if place.rise != Rise::Level && place.out >= LEADER_FROM {
         let reach = PROJECT_D / 2. + GAUGE_ROOM;
         let line = el()
+            .key("leader")
             .w(1.)
             .h((gap - reach - 2.).max(0.))
             .fill(p.text.alpha(0.24))
@@ -925,6 +956,21 @@ fn group_node(
             .pl(GROUP_D / 2. + 6. - NAME_PAD[0])
             .justify_center()
             .items_start(),
+        Seat::Above => label
+            .pin(Some(x - 60.), Some(y - Seat::LIFT - 20.), None, None)
+            .h(Seat::LIFT + 20.)
+            .origin(0.5, 1.)
+            .pb(Seat::LIFT - NAME_PAD[1])
+            .justify_end()
+            .items_center()
+            .child(recede(
+                el().key("leader")
+                    .pin(Some(59.5), None, None, Some(GROUP_D / 2. + 2.))
+                    .size(1., Seat::LIFT - GROUP_D / 2. - 4.)
+                    .fill(p.text.alpha(0.24))
+                    .inert(),
+                say.f,
+            )),
         Seat::Below => label
             .pin(Some(x - 60.), Some(y), None, None)
             .origin(0.5, 0.)
@@ -972,11 +1018,15 @@ fn branch(s: &State, pp: &PlacedProfile) -> Option<String> {
 /// only where the unfolded name found no clear room, and for the "+ n
 /// more" and "Parked" nodes, whose contents are a list.
 /// Also how far the profile's own name steps down under its dial.
-pub fn profile(s: &State, pp: &PlacedProfile, profile: &MapProfile) -> (Vec<El>, f32) {
+pub fn profile(
+    s: &State,
+    pp: &PlacedProfile,
+    profile: &MapProfile,
+    links: &mut Vec<El>,
+) -> (Vec<El>, f32) {
     let p = &s.palette;
     let core_id = NodeId::Profile(pp.profile_id.clone());
     let core_key = core_id.key();
-    let mut links = Vec::new();
     let mut nodes = Vec::new();
     let mut labels = Vec::new();
     // The unfolded name: drawn over every other, which it may lie on.
@@ -1016,17 +1066,42 @@ pub fn profile(s: &State, pp: &PlacedProfile, profile: &MapProfile) -> (Vec<El>,
         let fp = f(&pj.project_id);
         let project_id = NodeId::Project(pj.project_id.clone());
         let project_key = project_id.key();
+        let active = !matches!(
+            project.state,
+            MapProjectState::Parked | MapProjectState::CompleteRead
+        );
+        let trunk = if pj.needs_you {
+            p.warning
+        } else if project
+            .tasks
+            .iter()
+            .any(|t| t.state == MapTaskState::Working)
+        {
+            optics::ice(p)
+        } else if project
+            .tasks
+            .iter()
+            .any(|t| t.state == MapTaskState::NewResult)
+        {
+            optics::mint(p)
+        } else {
+            optics::line(p)
+        };
         links.push(recede(
             strand(
                 format!("mc-link-{}", pj.project_id),
                 pp,
                 [(core_key.clone(), pp.center), (project_key.clone(), pj.pos)],
-                optics::line(p).alpha(if on.as_deref() == Some(&pj.project_id) {
-                    0.8
-                } else {
-                    0.4
-                }),
-                2.,
+                trunk
+                    .mix(optics::brass(p), 0.28)
+                    .alpha(if on.as_deref() == Some(&pj.project_id) {
+                        0.92
+                    } else if active {
+                        0.68
+                    } else {
+                        0.38
+                    }),
+                optics::TRUNK,
             ),
             fp,
         ));
@@ -1037,11 +1112,12 @@ pub fn profile(s: &State, pp: &PlacedProfile, profile: &MapProfile) -> (Vec<El>,
             let task_id = NodeId::Task(pt.thread_id.clone());
 
             links.push(recede(
-                link(
+                strand(
                     format!("mc-link-{}", pt.thread_id),
                     pp,
                     [(project_key.clone(), pj.pos), (task_id.key(), pt.pos)],
                     optics::thread(p, task.state),
+                    optics::branch_width(task.state),
                 ),
                 fp,
             ));
@@ -1146,7 +1222,7 @@ pub fn profile(s: &State, pp: &PlacedProfile, profile: &MapProfile) -> (Vec<El>,
                 .screen_box(true);
             nodes.push(s.mission.motion.bind(&project_id, recede(ring, fp)));
         }
-        nodes.push(project_node(s, pj, project, fp));
+        nodes.push(project_node(s, pp, pj, project, fp));
         if let (Some((place, _)), false) = (placed.projects[n], carded == Some(&project_id)) {
             let say = Say {
                 rank: n,
@@ -1216,13 +1292,14 @@ pub fn profile(s: &State, pp: &PlacedProfile, profile: &MapProfile) -> (Vec<El>,
     // drawn into it: it takes each as a short swell (`motion`).
     // A press on the core opens the profile's ledger: where the past lives.
     let ledger = pp.profile_id.clone();
-    // The core: where every branch starts. A lit pearl with a soft ring.
-    let pearl = optics::pearl(el().size(CORE_D, CORE_D), CORE_D, p.text)
+    let sun = optics::pin(el().size(CORE_D, CORE_D), CORE_D, Color::srgb(0xffdda3))
         .radius(CORE_D / 2.)
-        .fill(p.text)
-        .outline(1., 4., p.text.alpha(0.22))
-        .shadow(0., 16., optics::line(p).alpha(0.4));
-    let core = pans(node_box(pp.center, CORE_HIT, core_key, pearl))
+        .border(1.25, optics::brass(p))
+        .outline(1.25, 3., optics::brass(p).alpha(0.88))
+        .shadow(0., 16., optics::brass(p).alpha(0.55))
+        .center()
+        .child(el().size(5., 5.).radius(2.5).fill(Color::srgb(0xfff7d8)));
+    let core = pans(node_box(pp.center, CORE_HIT, core_key, sun))
         .role("button")
         .label(format!(
             "{}: ledger, {} settled",
@@ -1232,9 +1309,8 @@ pub fn profile(s: &State, pp: &PlacedProfile, profile: &MapProfile) -> (Vec<El>,
         .on_press(move |s: &mut State, tx: &mut Tx| super::ledger::open(s, &ledger, tx));
     nodes.push(s.mission.motion.bind(&core_id, core));
     let card = carded.and_then(|id| card::card(s, id, card::position(pp, id)?, &placed.rects));
-    let drawn = links
+    let drawn = nodes
         .into_iter()
-        .chain(nodes)
         .chain(labels)
         .chain(top)
         .chain(card)

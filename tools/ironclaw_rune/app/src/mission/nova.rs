@@ -1,10 +1,10 @@
 //! Nova signs the left margin of a note, fixed to the free stage. Press
-//! the fold to write or the signature to open the thread. With a panel
+//! the star to write or the signature to open the thread. With a panel
 //! open the same two controls and the three counts fit on one line.
 //!
-//! A finite page turn flexes the fold and draws its coloured edge to a
+//! Each page turn rotates the astrolabe and draws its sightline to a
 //! new node. Rune resolves both ends from presented frames, including
-//! during camera travel. Neither the paper nor the thread owns a clock.
+//! during camera travel. Neither the star nor the thread owns a clock.
 
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
@@ -24,6 +24,7 @@ use crate::state::State;
 
 pub const OPTIC_D: f32 = 96.;
 const SMALL: f32 = 34.;
+const EDITOR_PAD: f32 = 8.;
 pub const ZONE_W: f32 = 600.;
 const TOP: f32 = 17.;
 const SLIM_TOP: f32 = 9.;
@@ -42,7 +43,7 @@ const TOAST_H: f32 = 30.;
 const AIM_TIME: f64 = 0.38;
 const AIM_WAKE: WakeKey = WakeKey::new(0x6e6f_7661_6169_6d00);
 const ARRIVE_EVERY: Duration = Duration::from_secs(4);
-static FOLD: LazyLock<ShaderSpec> =
+static OPTIC: LazyLock<ShaderSpec> =
     LazyLock::new(|| ShaderSpec::new(include_str!("shaders/optic.wgsl")));
 
 #[derive(Clone, Copy)]
@@ -115,7 +116,7 @@ impl Frame {
         let d = if self.slim {
             SMALL
         } else if self.quiet && !self.writing {
-            60.
+            80.
         } else {
             OPTIC_D.min(self.margin - 20.)
         };
@@ -170,7 +171,7 @@ pub fn room(s: &State, right: f32) -> f32 {
         queue::SPOT_HEIGHT
     };
     if f.writing {
-        h = h.max(command_height());
+        h = h.max(command_height() + if f.slim { 2. * EDITOR_PAD } else { 0. });
     }
     let toast = if s.mission.toast.is_some() {
         TOAST_H
@@ -189,43 +190,37 @@ pub fn keep_clear(s: &State, right: f32) -> Option<[f32; 4]> {
     (!f.slim).then(|| [f.left - 20., 0., f.width + 40., room(s, right)])
 }
 
-/// Lower crease of the diagonal face, in the presented mark's rectangle.
-fn crease([x, y, w, h]: [f32; 4]) -> [f32; 2] {
-    [x + w * 0.68, y + h * 0.79]
+/// The south pole of the prism, in the presented mark’s rectangle.
+fn south_pole([x, y, w, h]: [f32; 4]) -> [f32; 2] {
+    [x + w * 0.5, y + h * 0.903]
 }
 
 pub fn mouth(s: &State) -> [f32; 2] {
-    crease(frame(s, 0.).mark())
+    south_pole(frame(s, 0.).mark())
 }
 
 fn edge(s: &State) -> Color {
     let p = &s.palette;
     match bar::mood(s) {
-        Mood::Idle => optics::line(p),
+        Mood::Idle if s.mission.placed.profiles.iter().any(|pp| pp.fresh > 0) => optics::mint(p),
+        Mood::Idle => Color::srgb(if p.light { 0x504e95 } else { 0xb9bbff }),
         Mood::Working => optics::ice(p),
         Mood::Waiting | Mood::Urgent => p.warning,
     }
 }
 
-/// Rune can paint the three flat plies immediately, including on the CPU
-/// while the bounded shader compiles. No clock or backdrop is requested.
-fn paper(s: &State, key: &str, d: f32) -> El {
+/// A four-point star also on the CPU, while the GPU pipeline warms up.
+fn prism(s: &State, key: &str, d: f32) -> El {
     let p = &s.palette;
-    let face = optics::line(p);
+    let face = Color::srgb(0xfff2cf);
     let ground = optics::ground(p);
-    let back = face.mix(ground, 0.45);
-    let ply = |top: f32, bottom: f32| {
-        Path::new().polygon([
-            [(top - 0.11) * d, 0.2 * d],
-            [(top + 0.11) * d, 0.2 * d],
-            [(bottom + 0.11) * d, 0.8 * d],
-            [(bottom - 0.11) * d, 0.8 * d],
-        ])
-    };
-    let flat = Shape::new()
-        .fill_path(&ply(0.32, 0.16), back)
-        .fill_path(&ply(0.84, 0.68), back)
-        .fill_path(&ply(0.32, 0.68), face);
+    let tint = edge(s);
+    let star = Path::new().polygon(std::array::from_fn::<_, 8, _>(|i| {
+        let (sin, cos) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+        let radius = if i % 2 == 0 { 0.403 } else { 0.128 };
+        [d * (0.5 + radius * cos), d * (0.5 + radius * sin)]
+    }));
+    let flat = Shape::new().fill_path(&star, tint);
     let aim = &s.mission.queue.aim;
     el().key(key.to_string())
         .size(d, d)
@@ -233,9 +228,9 @@ fn paper(s: &State, key: &str, d: f32) -> El {
         .a11y_hidden()
         .shape(flat)
         .shader(
-            ElementShader::new(&*FOLD)
+            ElementShader::new(&*OPTIC)
                 .uniform_color(face)
-                .uniform_color(edge(s))
+                .uniform_color(tint)
                 .uniform_color(ground)
                 .live_f32(&aim.turn)
                 .uniform_f32(bar::mood(s).energy())
@@ -249,7 +244,7 @@ fn write(s: &mut State, tx: &mut Tx) {
     bar::focus(s, "");
 }
 
-fn fold(s: &State, d: f32) -> El {
+fn star_button(s: &State, d: f32) -> El {
     let words = match bar::mood(s) {
         Mood::Idle => "Nova: nothing needs you",
         Mood::Working => "Nova: agents are working",
@@ -275,11 +270,11 @@ fn fold(s: &State, d: f32) -> El {
         .label(format!("{words}. Write to {}", bar::address(s).label()))
         .help("Write  /   ·   Choose a profile  @")
         .on_press(write)
-        .child(paper(s, "mc-fold", d))
+        .child(prism(s, "mc-fold", d))
 }
 
 pub(super) fn optic_mark(s: &State, d: f32) -> El {
-    paper(s, "mc-nova-mark", d)
+    prism(s, "mc-nova-mark", d)
 }
 
 fn signature(s: &State, slim: bool) -> El {
@@ -301,7 +296,7 @@ fn signature(s: &State, slim: bool) -> El {
         .on_press(super::sheet::open_nova)
         .child(
             text("Nova")
-                .font(TextStyle::new(if slim { 13. } else { 17. }, 550.).tracking(-0.3))
+                .font(crate::design::display(if slim { 16. } else { 23. }).tracking(-0.4))
                 .color(p.text),
         )
         .child(
@@ -329,7 +324,7 @@ fn counts(s: &State) -> Counts {
 }
 
 fn numerals(size: f32, weight: f32) -> TextStyle {
-    TextStyle::new(size, weight).features("'tnum' 1")
+    TextStyle::new(size, weight).mono()
 }
 
 /// One readout: a rolling figure and its unit on one line.
@@ -394,9 +389,21 @@ fn readouts(s: &State, k: &Kit, f: &Frame) -> El {
         .center_y()
         .h(HEADER);
     if slim {
+        // Fit the glass to the visible readouts. Its right inset includes
+        // the transparent three points before the star's western tip.
+        if !tight {
+            line = line.pr(3.).child(
+                optics::glass(el(), p)
+                    .key("mc-slim-pane")
+                    .pin(Some(-15.), Some(-5.), Some(-15.), Some(-5.))
+                    .radius(21.)
+                    .inert()
+                    .a11y_hidden(),
+            );
+        }
         line = line
-            .child(fold(s, if tight { 26. } else { SMALL }))
-            .child(signature(s, true));
+            .child(star_button(s, if tight { 26. } else { SMALL }))
+            .child(signature(s, true).ml(if tight { 0. } else { -6. }));
     }
     // A count is a way in: a press on what runs goes to it, a press on what
     // is new opens the next result, as the waiting count walks what waits.
@@ -422,18 +429,10 @@ fn readouts(s: &State, k: &Kit, f: &Frame) -> El {
         "mc-deck-running",
         c.running,
         "running",
-        if slim { p.text } else { optics::ice(p) },
+        optics::ice(p),
         f,
     );
-    let fresh = readout(
-        s,
-        k,
-        "mc-deck-new",
-        c.fresh,
-        "new",
-        if slim { p.text } else { optics::mint(p) },
-        f,
-    );
+    let fresh = readout(s, k, "mc-deck-new", c.fresh, "new", optics::mint(p), f);
     line.child(way_in(running, c.running, "Go to what runs", next_running))
         .child(way_in(fresh, c.fresh, "Read the next result", next_unread))
         .child(waiting_readout(s, k, c.waiting, f))
@@ -486,10 +485,22 @@ fn header(s: &State, k: &Kit, f: &Frame) -> El {
         .pin(Some(f.left), Some(TOP), None, None)
         .child(line)
         .child(
-            el().w(f.width)
-                .h(1.)
-                .mt(7.)
-                .fill(p.text.alpha(if p.light { 0.16 } else { 0.14 })),
+            // The engraved divider breaks for a brass lozenge directly
+            // over the compass spindle, on the signature's centre line.
+            row()
+                .w(f.width)
+                .h(6.)
+                .mt(4.)
+                .gap(5.)
+                .center_y()
+                .inert()
+                .child(
+                    el().w((f.margin - 20.) / 2. - 8.)
+                        .h(1.)
+                        .fill(optics::brass(p).alpha(0.35)),
+                )
+                .child(optics::lozenge(p))
+                .child(el().grow(1.).h(1.).fill(optics::brass(p).alpha(0.32))),
         )
 }
 
@@ -583,8 +594,12 @@ fn resting(s: &State, width: f32) -> El {
         .gap(10.)
         .center_y()
         .radius(ASK_H / 2.)
-        .fill(p.text.alpha(if p.light { 0.045 } else { 0.055 }))
-        .border(1., p.text.alpha(0.13))
+        .fill(optics::ground(p).alpha(0.72))
+        .border_gradient(
+            1.,
+            optics::brass(p).alpha(0.36),
+            optics::line(p).alpha(0.19),
+        )
         .hover_fill(p.text.alpha(0.09))
         .press_scale(crate::design::motion::press())
         .role("button")
@@ -601,8 +616,8 @@ fn resting(s: &State, width: f32) -> El {
                     Address::Task { .. } => "Message this task",
                 }
             })
-            .font(TextStyle::new(13.5, 400.))
-            .color(p.text_faint)
+            .font(TextStyle::new(14., 400.))
+            .color(p.text_muted)
             .truncate(),
         )
         .child(el().grow(1.))
@@ -686,11 +701,15 @@ pub(super) fn keycap(s: &State, glyph: &str) -> El {
         .px(4.)
         .center()
         .radius(5.5)
-        .fill(p.text.alpha(0.045))
-        .border_gradient(1., p.text.alpha(0.16), p.text.alpha(0.08))
+        .fill(optics::brass(p).alpha(0.06))
+        .border_gradient(
+            1.,
+            optics::brass(p).alpha(0.30),
+            optics::brass(p).alpha(0.14),
+        )
         .child(
             text(glyph.to_string())
-                .font(TextStyle::new(10.5, 500.))
+                .font(TextStyle::new(11., 500.).mono())
                 .color(p.text_muted),
         )
 }
@@ -907,8 +926,8 @@ fn ease(x: f32) -> f32 {
     x * x * (3. - 2. * x)
 }
 
-/// One interruptible turn. The old thread retracts while the fold lifts.
-/// Its crease falls back into place as the new thread pays out.
+/// One interruptible turn. The old thread retracts while the star lifts.
+/// Its lower ray falls back into place as the new thread pays out.
 pub(super) fn retarget(s: &mut State, from: Option<[f32; 2]>, tx: &mut Tx) {
     if looking_at(s) == from && !s.mission.queue.aim.running() {
         return;
@@ -961,7 +980,7 @@ pub(super) fn step_aim(s: &mut State, tx: &mut Tx) -> bool {
     false
 }
 
-/// Reports lift the paper once. A burst of reports reads as one arrival.
+/// Reports lift the star once. A burst of reports reads as one arrival.
 pub(super) fn arrive(s: &mut State) {
     if !super::ambient(s) {
         return;
@@ -988,8 +1007,8 @@ fn bezier(a: [f32; 2], c1: [f32; 2], c2: [f32; 2], b: [f32; 2], t: f32) -> [f32;
     ]
 }
 
-/// The two bends are measured in screen points. Leave the paper through
-/// its lower crease, stay in the margin past the last line of type (or
+/// The two bends are measured in screen points. Leave the star through
+/// its south pole, stay in the margin past the last line of type (or
 /// the section strip) and enter the node from above.
 fn thread_path(
     mark: [f32; 4],
@@ -997,7 +1016,7 @@ fn thread_path(
     node: [f32; 4],
     strip_bottom: f32,
 ) -> Vec<[f32; 2]> {
-    let start = crease(mark);
+    let start = south_pole(mark);
     let end = [node[0] + node[2] / 2., node[1] + node[3] / 2. - 12.];
     let span = end[1] - start[1];
     let mut path = Vec::with_capacity(34);
@@ -1101,7 +1120,7 @@ fn sightline_layers(s: &State, world: [f32; 2], ink: Color) -> Vec<El> {
     out
 }
 
-/// The send's pulse: three lights that leave the fold.
+/// The send's pulse: three lights that leave the star.
 fn travel(s: &State) -> Vec<El> {
     let p = &s.palette;
     let [x, y] = mouth(s);
@@ -1135,7 +1154,7 @@ pub fn view(s: &State, k: &Kit, right: f32) -> Vec<El> {
 
     if f.slim {
         // The folded line and the note have different origins. Only
-        // the paper and question travel between them. Reusing the note’s
+        // the star and question travel between them. Reusing the note’s
         // key here would slide the counts straight through the sheet.
         let mut slim = col()
             .key("mc-nova-compact")
@@ -1148,7 +1167,16 @@ pub fn view(s: &State, k: &Kit, right: f32) -> Vec<El> {
             .label("Nova")
             .child(readouts(s, k, &f));
         if f.writing {
-            slim = slim.child(el().h(12.)).child(command(s, f.width));
+            // Give the editor its own surface when the deck folds away.
+            let inset = if f.tight() { 8. } else { 16. };
+            slim = slim.child(el().h(12.)).child(
+                optics::glass(col(), &s.palette)
+                    .w(f.width)
+                    .px(inset)
+                    .py(EDITOR_PAD)
+                    .radius(15.)
+                    .child(command(s, (f.width - 2. * inset).max(1.))),
+            );
         }
         out.push(slim);
     } else {
@@ -1195,18 +1223,12 @@ pub fn view(s: &State, k: &Kit, right: f32) -> Vec<El> {
                 .w(f.width + 2. * PANE_PAD)
                 .h((room(s, right) - PANE_TOP - 6.).max(40.))
                 .radius(20.)
-                .border_gradient(1., p.text.alpha(0.16), p.text.alpha(0.04))
-                .shadow(
-                    10.,
-                    34.,
-                    rune::Color::BLACK.alpha(if p.light { 0.06 } else { 0.34 }),
-                )
                 .inert()
                 .a11y_hidden(),
         );
         let [x, y, d, _] = f.mark();
         out.push(header(s, k, &f));
-        out.push(fold(s, d).pin(Some(x), Some(y), None, None));
+        out.push(star_button(s, d).pin(Some(x), Some(y), None, None));
         out.push(note);
     }
     out.extend(travel(s));

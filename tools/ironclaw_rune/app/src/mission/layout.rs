@@ -871,8 +871,10 @@ fn place_tasks(
         shown.retain(|i| !fold.contains(i));
     }
     let nodes = shown.len() + usize::from(!fold.is_empty());
+    // The nearest neighbouring slot is 45° away. Keep even the end
+    // tasks eight degrees outside the tangent, clear of its seal.
     let spread = (34f32 * nodes.saturating_sub(1) as f32)
-        .min(204.)
+        .min(164.)
         .to_radians();
     let point = |j: usize| {
         let t = if nodes > 1 {

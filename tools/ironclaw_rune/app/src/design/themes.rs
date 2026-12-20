@@ -2,8 +2,8 @@
 //! Zeron's built-in themes (MIT, see `THIRD_PARTY_NOTICES.md`) and popular
 //! editor palettes, nine flat themes taken from a set of textured
 //! gradients, and Lamplight, a warm late-night theme. The editor ones keep
-//! the sidebar a step darker than the content; IronClaw's dark one, the
-//! dark gradient ones and Lamplight are a single plane parted by a hairline;
+//! the sidebar a step darker than the content. The dark gradient themes
+//! and Lamplight share a single plane.
 //! [`super::Palette::from_seed`] derives every other token from these eleven
 //! colors.
 
@@ -39,13 +39,10 @@ macro_rules! seeds {
 }
 
 seeds! {
-    // IronClaw's own pair: flat neutral near-black and paper, lit in ember.
-    // The dark one is one plane: the sidebar shares the panel's fill and a
-    // hairline parts them; colour is kept for state, not chrome. Its panel
-    // is all but black so OLED screens light almost nothing, a hair above
-    // #000 so scrolling does not smear; cards and chips are faint grey steps.
-    "ironclaw" "ZLO" 0x050505 0x050505 0x1a1a1a 0x0f0f0f 0xededed 0x9e9e9e 0x666666 0xff8a4c 0xf87171 0xfbbf24 0x4ade80;
-    "ironclaw-light" "IronClaw Light" 0xfdfdfc 0xf3f2ef 0xe9e8e4 0xffffff 0x1c1b1a 0x5f5e5a 0x8f8d88 0xe8590c 0xdc2626 0xb45309 0x15803d;
+    // Nocturne Atelier and Sunlit Vellum. Keep the existing ids so the
+    // shell, status bar and Mission Control share the same ink and paper.
+    "ironclaw" "ZLO" 0x101523 0x111625 0x293149 0x181e30 0xf3ede0 0xc9c2d6 0xa9a5bc 0x97baff 0xec7a6b 0xf5b84c 0x6fdcb8;
+    "ironclaw-light" "IronClaw Light" 0xf4eee2 0xf8f2e7 0xe9decd 0xfff9ed 0x1f1b17 0x51483f 0x716353 0x2558b8 0xb53d2e 0x965309 0x12694d;
     // Dark, from Zeron (MIT) and each project's published palette.
     "zeron-dark" "Zeron Dark" 0x111113 0x080808 0x2c2c30 0x18181b 0xe8e8ea 0xa9a9ae 0x85858a 0x8b7cf6 0xf87171 0xfacc15 0x34d399;
     "catppuccin-mocha" "Catppuccin Mocha" 0x1e1e2e 0x181825 0x313244 0x242436 0xcdd6f4 0xa6adc8 0x9399b2 0xcba6f7 0xf38ba8 0xf9e2af 0xa6e3a1;
@@ -176,7 +173,8 @@ mod tests {
         (x.max(y) + 0.05) / (x.min(y) + 0.05)
     }
 
-    const GRADIENT_DARK: [&str; 6] = [
+    const DARK: [&str; 7] = [
+        DEFAULT_THEME,
         "cedar-smoke",
         "moon-haze",
         "lantern-dusk",
@@ -184,11 +182,16 @@ mod tests {
         "autumn-ridge",
         "red-horizon",
     ];
-    const GRADIENT_LIGHT: [&str; 3] = ["moss-light", "fuji-morning", "snow-country"];
+    const LIGHT: [&str; 4] = [
+        DEFAULT_LIGHT_THEME,
+        "moss-light",
+        "fuji-morning",
+        "snow-country",
+    ];
 
     #[test]
     fn gradient_themes_sit_on_their_side_and_stay_readable() {
-        for (ids, light) in [(&GRADIENT_DARK[..], false), (&GRADIENT_LIGHT[..], true)] {
+        for (ids, light) in [(&DARK[..], false), (&LIGHT[..], true)] {
             for id in ids {
                 let t = find_for(id, light);
                 assert_eq!(

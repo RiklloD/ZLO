@@ -4,7 +4,7 @@
 //! the classic view. No pills and no colour: what needs the person is
 //! Nova's to say.
 
-use rune::{El, TextStyle, Tx, row, text};
+use rune::{El, TextStyle, Tx, el, row, text};
 use rune_kit::Kit;
 use zlo_client::mission::MissionPresenceMode;
 
@@ -70,7 +70,7 @@ fn word(s: &State, key: &str, caption: Option<&str>, label: &str) -> El {
         .center_y()
         .radius(7.)
         .continuous_corners()
-        .hover_fill(p.hover)
+        .hover_fill(super::optics::brass(p).alpha(0.13))
         .press_scale(crate::design::motion::press())
         .role("button")
         .cursor(rune::Cursor::Pointer);
@@ -83,8 +83,8 @@ fn word(s: &State, key: &str, caption: Option<&str>, label: &str) -> El {
     }
     line.child(
         text(label.to_string())
-            .font(TextStyle::new(scale::BODY, 500.))
-            .color(p.text_muted),
+            .font(TextStyle::new(scale::BODY, 600.))
+            .color(p.text),
     )
 }
 
@@ -119,14 +119,22 @@ pub fn titlebar_actions(s: &State, _k: &Kit) -> Option<El> {
             }),
     );
 
-    bar = bar.child(
-        word(s, "mc-classic", None, "Classic")
-            .label("Classic view")
-            .help(zlo_client::mac_or!(
-                "Back to the sidebar and chat  ⇧⌘U",
-                "Back to the sidebar and chat  Ctrl+Shift+U"
-            ))
-            .on_press(|s: &mut State| super::classic(s)),
-    );
+    bar = bar
+        .child(
+            el().w(1.)
+                .h(13.)
+                .mx(3.)
+                .inert()
+                .fill(super::optics::brass(&s.palette).alpha(0.32)),
+        )
+        .child(
+            word(s, "mc-classic", None, "Classic")
+                .label("Classic view")
+                .help(zlo_client::mac_or!(
+                    "Back to the sidebar and chat  ⇧⌘U",
+                    "Back to the sidebar and chat  Ctrl+Shift+U"
+                ))
+                .on_press(|s: &mut State| super::classic(s)),
+        );
     Some(bar)
 }

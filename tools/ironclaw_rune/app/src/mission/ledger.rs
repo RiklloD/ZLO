@@ -25,7 +25,7 @@ use crate::state::State;
 
 /// Rows asked for at a time.
 const PAGE: u32 = 40;
-const ROW_H: f32 = 62.;
+const ROW_H: f32 = 74.;
 const DAY_H: f32 = 40.;
 
 pub struct Ledger {
@@ -217,10 +217,10 @@ fn ledger_row(s: &State, entry: &MissionLedgerRow) -> El {
     let words = col()
         .grow(1.)
         .min_w(0.)
-        .gap(3.)
+        .gap(5.)
         .child(
             text(entry.title.clone())
-                .font(TextStyle::new(scale::PROJECT, 500.))
+                .font(TextStyle::new(14., 600.))
                 .color(p.text)
                 .truncate(),
         )
@@ -233,9 +233,11 @@ fn ledger_row(s: &State, entry: &MissionLedgerRow) -> El {
                     .filter(|found| !found.is_empty())
                     .unwrap_or_else(|| "Finished".into()),
             )
-            .font(TextStyle::new(scale::SECONDARY, 400.))
+            .font(TextStyle::new(12., 400.).lh(16.))
             .color(p.text_muted)
-            .truncate(),
+            .w_full()
+            .wrap_anywhere()
+            .max_lines(2),
         );
     let key = format!("mc-ledger-{}", entry.thread_id);
     let line = row()
@@ -248,7 +250,7 @@ fn ledger_row(s: &State, entry: &MissionLedgerRow) -> El {
         .center_y()
         .radius(10.)
         .continuous_corners()
-        .hover_fill(p.text.alpha(if p.light { 0.04 } else { 0.05 }))
+        .hover_fill(super::optics::brass(p).alpha(0.07))
         .role("button")
         .cursor(rune::Cursor::Pointer)
         .label(format!("Open {}", entry.title))
@@ -367,14 +369,14 @@ pub fn view(s: &State) -> Option<El> {
                 .gap(4.)
                 .child(
                     text(profile.display_name.clone())
-                        .font(TextStyle::new(scale::TITLE, 600.).tracking(-0.2))
+                        .font(crate::design::display(scale::TITLE).tracking(-0.3))
                         .color(p.text)
                         .truncate(),
                 )
                 .child(
                     text(shown)
                         .key("mc-ledger-count")
-                        .font(TextStyle::new(scale::SECONDARY, 400.).features("'tnum' 1"))
+                        .font(TextStyle::new(scale::SECONDARY, 400.).mono())
                         .color(p.text_faint),
                 ),
         )
@@ -382,25 +384,25 @@ pub fn view(s: &State) -> Option<El> {
             el().w_full().pr(GUTTER - 12.).pt(8.).child(
                 row()
                     .w_full()
-                    .h(34.)
-                    .px(12.)
+                    .h(38.)
+                    .px(14.)
                     .center_y()
-                    .radius(10.)
+                    .radius(14.)
                     .continuous_corners()
                     // A quiet well; a fine ring of ice while it is typed in.
-                    .fill(p.text.alpha(if focused { 0.03 } else { 0.045 }))
+                    .fill(super::optics::ground(p).alpha(0.72))
                     .border(
                         1.,
                         if focused {
                             ice.alpha(0.5)
                         } else {
-                            p.text.alpha(0.0)
+                            super::optics::brass(p).alpha(0.28)
                         },
                     )
                     .hover_border(if focused {
                         ice.alpha(0.5)
                     } else {
-                        p.text.alpha(0.14)
+                        super::optics::brass(p).alpha(0.55)
                     })
                     .on_press(|s: &mut State| {
                         if let Some(l) = s.mission.ledger.as_mut() {
@@ -474,11 +476,24 @@ fn line_view(s: &State, i: usize) -> El {
         return el();
     };
     match lines(ledger, s.mission.now_ms()).get(i) {
-        Some(Line::Day(day)) => row().w_full().h(DAY_H).px(GUTTER).items_end().pb(6.).child(
-            text(day.clone())
-                .font(TextStyle::new(scale::SECONDARY, 600.))
-                .color(p.text_muted),
-        ),
+        Some(Line::Day(day)) => row()
+            .w_full()
+            .h(DAY_H)
+            .px(GUTTER)
+            .pt(8.)
+            .gap(10.)
+            .center_y()
+            .child(
+                text(day.clone())
+                    .font(crate::design::display(16.))
+                    .color(super::optics::brass(p)),
+            )
+            .child(
+                el().grow(1.)
+                    .h(1.)
+                    .fill(super::optics::brass(p).alpha(0.23)),
+            )
+            .child(super::optics::lozenge(p)),
         Some(Line::Row(n)) => match ledger.rows.get(*n) {
             Some(entry) => ledger_row(s, entry),
             None => el(),
@@ -534,12 +549,6 @@ pub fn drawer(s: &State) -> Option<El> {
         .padding(DRAWER_PAD)
         .gap(DRAWER_GAP)
         .radius(14.)
-        .border_gradient(1., p.text.alpha(0.26), p.border)
-        .shadow(
-            10.,
-            28.,
-            rune::Color::BLACK.alpha(if p.light { 0.1 } else { 0.45 }),
-        )
         .child(
             row()
                 .w_full()
@@ -552,7 +561,7 @@ pub fn drawer(s: &State) -> Option<El> {
                     } else {
                         format!("More open projects · {}", group.ids.len())
                     })
-                    .font(TextStyle::new(11.5, 500.))
+                    .font(crate::design::display(14.))
                     .color(p.text_muted),
                 ),
         );

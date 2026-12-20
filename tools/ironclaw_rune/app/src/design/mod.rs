@@ -55,15 +55,26 @@ pub const BUBBLE_RADIUS: f32 = 16.;
 pub const COMPOSER_RADIUS: f32 = 14.;
 pub const ROW_HEIGHT: f32 = 34.;
 
-pub const FONT_SANS: &str = "Geist";
-pub const FONT_MONO: &str = "Geist Mono";
+pub const FONT_SANS: &str = "DM Sans";
+pub const FONT_MONO: &str = "IBM Plex Mono";
+pub const FONT_DISPLAY: &str = "Fraunces";
 
-/// `AppSpec::fonts`: Geist and Geist Mono (OFL, `assets/fonts`).
+pub const fn display(size: f32) -> rune::TextStyle {
+    rune::TextStyle::new(size, 600.).family(rune::Family::Named(FONT_DISPLAY))
+}
+
+/// Static OFL faces from google/fonts (ofl/{dmsans,ibmplexmono,fraunces}).
+/// DM Sans at opsz 14 for small labels. Fraunces at opsz 36, SOFT 65, WONK 1.
+/// Static instances let Rune match the same weights on every platform.
 pub const FONTS: &[&[u8]] = &[
-    include_bytes!("../../assets/fonts/Geist.ttf"),
-    include_bytes!("../../assets/fonts/Geist-Medium.ttf"),
-    include_bytes!("../../assets/fonts/Geist-SemiBold.ttf"),
-    include_bytes!("../../assets/fonts/GeistMono.ttf"),
+    include_bytes!("../../assets/fonts/DMSans-Regular.ttf"),
+    include_bytes!("../../assets/fonts/DMSans-Medium.ttf"),
+    include_bytes!("../../assets/fonts/DMSans-SemiBold.ttf"),
+    include_bytes!("../../assets/fonts/DMSans-Bold.ttf"),
+    include_bytes!("../../assets/fonts/IBMPlexMono-Regular.ttf"),
+    include_bytes!("../../assets/fonts/IBMPlexMono-Medium.ttf"),
+    include_bytes!("../../assets/fonts/IBMPlexMono-SemiBold.ttf"),
+    include_bytes!("../../assets/fonts/Fraunces-SemiBold.ttf"),
 ];
 /// `AppSpec::families`: (sans, mono).
 pub const FAMILIES: (&str, &str) = (FONT_SANS, FONT_MONO);
@@ -299,5 +310,28 @@ pub fn on_fill(fill: Color) -> Color {
         ink
     } else {
         Color::WHITE
+    }
+}
+
+#[test]
+fn bundled_typefaces_shape_without_fallback() {
+    use rune::{Family, TextStyle, text::TextSystem};
+
+    let mut system = TextSystem::new(FONTS, FAMILIES);
+    let mut faces = FONTS.iter();
+    for (family, name, weights) in [
+        (Family::Sans, "DM Sans", &[400, 500, 600, 700][..]),
+        (Family::Mono, "IBM Plex Mono", &[400, 500, 600][..]),
+        (display(16.).family, "Fraunces", &[600][..]),
+    ] {
+        assert_eq!(system.resolved_family(family).as_deref(), Some(name));
+        for &weight in weights {
+            let style = TextStyle::new(16., weight as f32).family(family);
+            let layout = system.layout_rich("Nova 0123456789", &[], style, 1., None);
+            let expected = *faces.next().expect("every style has its own bundled face");
+            for run in layout.lines().flat_map(|line| line.runs()) {
+                assert!(run.font().data.as_ref() == expected, "{name} {weight}");
+            }
+        }
     }
 }

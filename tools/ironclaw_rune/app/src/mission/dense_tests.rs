@@ -26,14 +26,17 @@ fn placed(rt: &Runtime<State>) -> labels::Labels {
     labels::layout(&rt.state, pp, profile, m.camera.k())
 }
 
-/// The middle of the element keyed `key`, in page points.
-fn middle(rt: &Runtime<State>, key: &str) -> (f32, f32) {
-    let rect = rt
-        .elements()
+/// The element keyed `key`, in page points.
+fn bounds(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+    rt.elements()
         .iter()
         .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
         .unwrap_or_else(|| panic!("{key} is on the page"))
-        .rect;
+        .rect
+}
+
+fn middle(rt: &Runtime<State>, key: &str) -> (f32, f32) {
+    let rect = bounds(rt, key);
     (rect[0] + rect[2] / 2., rect[1] + rect[3] / 2.)
 }
 
@@ -64,6 +67,58 @@ fn a_crowded_profile_names_what_matters_and_leaves_the_rest_to_the_pointer() {
         .filter(|t| shown(&rt, &format!("mc-tl-{}", t.thread_id)))
         .count();
     assert!(named >= 4, "{named} of 7 new results are named");
+}
+
+#[test]
+fn wide_task_fans_clear_neighbouring_seals_and_captions() {
+    let mut rt = runtime(dense::focused);
+    for size in [(1440., 900.), (1280., 820.), (950., 670.)] {
+        rt.set_viewport(size, 1.);
+        settle(&mut rt);
+        let m = &rt.state.mission;
+        let pp = m
+            .placed
+            .profiles
+            .iter()
+            .find(|p| p.profile_id == "default")
+            .expect("placed");
+        let elements = rt.elements();
+        let centre = |id: NodeId| {
+            let key = id.key();
+            let [x, y, w, h] = elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(&key))
+                .expect("visible node")
+                .rect;
+            (x + w / 2., y + h / 2.)
+        };
+        let project_titles = &m.store.map.profiles[pp.index].projects;
+        let [left, _] = super::stage_edges(&rt.state);
+        for task in pp.projects.iter().flat_map(|p| &p.tasks) {
+            let (a, b) = centre(NodeId::Task(task.thread_id.clone()));
+            for project in &pp.projects {
+                let (x, y) = centre(NodeId::Project(project.project_id.clone()));
+                let distance = (x - a).hypot(y - b);
+                assert!(
+                    distance >= 18.,
+                    "{} is only {distance} from {} at {size:?}",
+                    task.thread_id,
+                    project.project_id
+                );
+            }
+            for item in &elements {
+                let Some(name) = &item.text else { continue };
+                let [x, y, w, h] = item.rect;
+                if x >= left
+                    && !item.exiting
+                    && (name.ends_with(" more") || project_titles.iter().any(|p| p.title == *name))
+                {
+                    let gap = (a - a.clamp(x, x + w)).hypot(b - b.clamp(y, y + h));
+                    assert!(gap >= 8., "{name} covers {} at {size:?}", task.thread_id);
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -109,6 +164,50 @@ fn no_name_of_a_crowded_profile_lies_on_another_or_runs_past_its_label() {
 }
 
 #[test]
+fn overview_titles_keep_space_between_neighbouring_profiles() {
+    let mut rt = runtime(super::fixtures::crowded);
+    rt.set_viewport((1080., 740.), 1.);
+    settle(&mut rt);
+    let profiles = &rt.state.mission.store.map.profiles;
+    let [left, _] = super::stage_edges(&rt.state);
+    // The index and the decision kicker also name profiles.
+    let [_, top, _, height] = bounds(&rt, "mc-deck-pane");
+    let mut titles = Vec::new();
+    for element in rt
+        .elements()
+        .iter()
+        .filter(|e| !e.exiting && e.rect[0] >= left && e.rect[1] > top + height)
+    {
+        let Some(title) = &element.text else { continue };
+        if profiles.iter().any(|p| p.display_name == *title) {
+            let [x, y, w, h] = element.rect;
+            let bounds = [x - 5., y, x + w + 5., y + h];
+            for (other, rect) in &titles {
+                assert!(!quiet::crowds(bounds, *rect), "{title} touches {other}");
+            }
+            titles.push((title.clone(), bounds));
+        }
+    }
+    assert_eq!(titles.len(), profiles.len());
+}
+
+#[test]
+fn the_dense_index_fits_the_page_and_reveals_the_keyboard_cursor() {
+    let mut rt = runtime(dense::focused);
+    super::runtime_tests::key(&mut rt, rune::Key::Up);
+    settle(&mut rt);
+    let cursor = rt.state.mission.cursor.as_ref().expect("index cursor");
+    let [_, top, _, height] = bounds(&rt, "mc-index");
+    let [_, page, _, room] = bounds(&rt, "mission");
+    let [_, y, _, h] = bounds(&rt, &format!("mc-ix-{}", cursor.key()));
+    assert!(
+        top + height <= page + room,
+        "the index ends above the status bar"
+    );
+    assert!(y >= top && y + h <= top + height, "the cursor is on screen");
+}
+
+#[test]
 fn a_result_written_as_markdown_is_said_in_plain_words() {
     let rt = runtime(dense::focused);
     let s = &rt.state;
@@ -140,11 +239,28 @@ fn a_quiet_dot_says_its_name_under_the_pointer() {
 
 #[test]
 fn a_small_profile_among_many_fills_the_stage_and_the_strip_stays_with_the_overview() {
-    let rt = runtime(dense::overview);
+    let mut rt = runtime(dense::overview);
     assert!(
         shown(&rt, "mc-sections"),
         "fifteen profiles in sections get the strip"
     );
+    for size in [(1440., 900.), (1080., 740.)] {
+        rt.set_viewport(size, 1.);
+        settle(&mut rt);
+        let [_, y, _, h] = bounds(&rt, "mc-sections");
+        for name in ["DEV", "UNI"] {
+            let heading = rt
+                .elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.text.as_deref() == Some(name))
+                .expect("section heading");
+            let gap = heading.rect[1] - y - h;
+            assert!(
+                gap >= 10.,
+                "{name} only clears the strip by {gap} at {size:?}"
+            );
+        }
+    }
     let rt = runtime(dense::focused);
     assert!(
         !shown(&rt, "mc-sections"),
@@ -171,6 +287,17 @@ fn the_map_says_how_work_stands_without_the_pointer() {
     let rt = runtime(dense::focused);
     assert!(shown(&rt, "mc-legend"));
     assert!(shown(&rt, "mc-gauge-d-flats"));
+    // The opaque dial must cover the inner ends of the trunks, with
+    // the interactive hub and core above both.
+    let elements = rt.elements();
+    let layer = |key: &str| {
+        elements
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .expect("painted layer")
+    };
+    assert!(layer("mc-link-d-flats") < layer("mc-far-default"));
+    assert!(layer("mc-far-default") < layer("mc-gauge-d-flats"));
     let says = |rt: &Runtime<State>, words: &str| {
         let [left, _] = super::stage_edges(&rt.state);
         rt.elements()

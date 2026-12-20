@@ -109,7 +109,7 @@ enum Prim {
     Dial(Dial, [f32; 2], f32, Color, bool),
     Arc([f32; 2], f32, Color),
     Tick([f32; 2], [f32; 2], Color),
-    Line([f32; 2], [f32; 2], Color),
+    Line([f32; 2], [f32; 2], Color, f32),
     Disc([f32; 2], f32, Color),
     Ring([f32; 2], f32, f32, Color),
 }
@@ -133,7 +133,7 @@ impl Prim {
             ]),
             Self::Arc(at, r, c) => put(&[5., at[0], at[1], *r, c.r, c.g, c.b, c.a]),
             Self::Tick(a, b, c) => put(&[6., a[0], a[1], b[0], b[1], c.r, c.g, c.b, c.a]),
-            Self::Line(a, b, c) => put(&[0., a[0], a[1], b[0], b[1], c.r, c.g, c.b, c.a]),
+            Self::Line(a, b, c, w) => put(&[0., *w, a[0], a[1], b[0], b[1], c.r, c.g, c.b, c.a]),
             Self::Disc(at, r, c) => put(&[1., at[0], at[1], *r, c.r, c.g, c.b, c.a]),
             Self::Ring(at, r, w, c) => put(&[2., at[0], at[1], *r, *w, c.r, c.g, c.b, c.a]),
         }
@@ -189,7 +189,7 @@ fn paint(prims: &[Prim], mut shape: Shape) -> Shape {
     for prim in prims {
         shape = match *prim {
             Prim::Tick(a, b, c) => shape.segment(a, b, 1.25, LineCap::Round, c),
-            Prim::Line(a, b, c) => optics::filament(shape, a, b, c),
+            Prim::Line(a, b, c, w) => optics::strand(shape, a, b, c, w, false),
             Prim::Arc(at, r, c) => {
                 shape.stroke_path(&Path::arc(at, r, -2.6, -0.45), 1.45, LineCap::Round, c)
             }
@@ -220,7 +220,7 @@ fn task_dot(out: &mut Vec<Prim>, at: [f32; 2], task: &MapTask, p: &Palette, g: f
             let ice = optics::ice(p).alpha(g);
             out.push(Prim::Arc(at, 7., ice));
             out.push(Prim::Disc(at, TASK_DOT, optics::ground(p)));
-            out.push(Prim::Ring(at, TASK_DOT, 1.25, ice));
+            out.push(Prim::Ring(at, TASK_DOT, 2., ice));
             out.push(Prim::Disc(at, TASK_DOT * 0.55, ink(0.9)));
         }
         MapTaskState::NewResult => {
@@ -266,10 +266,10 @@ fn project_dot(out: &mut Vec<Prim>, at: [f32; 2], project: &MapProject, p: &Pale
             ));
         }
         MapProjectState::Open => {
-            out.push(Prim::Ring(at, PROJECT_DOT, 1.4, optics::ice(p).alpha(g)));
+            out.push(Prim::Ring(at, PROJECT_DOT, 2.5, optics::ice(p).alpha(g)));
         }
         MapProjectState::CompleteUnread => {
-            out.push(Prim::Ring(at, PROJECT_DOT, 1.25, ink(1.)));
+            out.push(Prim::Ring(at, PROJECT_DOT, 2., ink(1.)));
             out.push(Prim::Disc(at, PROJECT_DOT * 0.6, optics::mint(p).alpha(g)));
             out.push(Prim::Ring(
                 at,
@@ -279,7 +279,7 @@ fn project_dot(out: &mut Vec<Prim>, at: [f32; 2], project: &MapProject, p: &Pale
             ));
         }
         MapProjectState::CompleteRead | MapProjectState::Parked => {
-            out.push(Prim::Ring(at, PROJECT_DOT, 1., ink(0.3)));
+            out.push(Prim::Ring(at, PROJECT_DOT, 1.7, ink(0.66)));
             out.push(Prim::Disc(at, PROJECT_DOT * 0.45, ink(0.3)));
         }
     }
@@ -301,7 +301,7 @@ fn health(pp: &PlacedProfile, p: &Palette) -> Color {
     } else if pp.fresh > 0 {
         optics::mint(p)
     } else {
-        optics::line(p).alpha(0.8)
+        optics::brass(p).mix(optics::line(p), 0.25)
     }
 }
 
@@ -335,7 +335,11 @@ fn prims(
 ) -> Vec<Prim> {
     // A stepped-back neighbour is painted whole and faded by its element's
     // opacity, which eases along the camera's journey (`profile`).
-    let g = if pp.dormant { 0.5 } else { 1. };
+    let g = if pp.dormant {
+        if p.light { 0.72 } else { 0.58 }
+    } else {
+        1.
+    };
     let local = |at: [f32; 2]| [at[0] - pp.center[0] + MID, at[1] - pp.center[1] + MID];
     let ink = |a: f32| optics::line(p).alpha(a * g);
     let core = [MID, MID];
@@ -360,7 +364,7 @@ fn prims(
     if tree {
         for pj in pp.projects.iter().filter(shown) {
             let at = local(pj.pos);
-            out.push(Prim::Line(core, at, optics::ice(p).alpha(0.48 * g)));
+            out.push(Prim::Line(core, at, tint.alpha(0.54 * g), optics::TRUNK));
             for pt in &pj.tasks {
                 if let Some(task) = profile
                     .projects
@@ -368,16 +372,21 @@ fn prims(
                     .and_then(|pr| pr.tasks.get(pt.index))
                 {
                     let c = optics::thread(p, task.state);
-                    out.push(Prim::Line(at, local(pt.pos), c.alpha(c.a * g)));
+                    out.push(Prim::Line(
+                        at,
+                        local(pt.pos),
+                        c.alpha(c.a * g),
+                        optics::branch_width(task.state),
+                    ));
                 }
             }
             if let Some(fold) = &pj.folded {
-                out.push(Prim::Line(at, local(fold.pos), ink(0.1)));
+                out.push(Prim::Line(at, local(fold.pos), ink(0.28), 1.));
             }
         }
         for group in pp.more.iter().chain(&pp.parked) {
             let at = local(group.pos);
-            out.push(Prim::Line(core, at, ink(0.1)));
+            out.push(Prim::Line(core, at, ink(0.24), 1.6));
             out.push(Prim::Disc(at, PROJECT_DOT * 0.8, optics::ground(p)));
             out.push(Prim::Ring(at, PROJECT_DOT * 0.8, 1., ink(0.26)));
         }
@@ -401,10 +410,45 @@ fn prims(
     let far_away = look.level == Level::L0;
     let shape_r = if far_away {
         CORE_SHAPE_R * 1.6
+    } else if !look.near && !look.dim && pp.projects.is_empty() {
+        // An empty profile has only its dial to identify it at a distance.
+        // Keep its engraving inside the notches.
+        CORE_SHAPE_R * 1.15
     } else {
         CORE_SHAPE_R
     };
     let core_r = if far_away { CORE_R * 1.8 } else { CORE_R };
+    // The dial keeps its unique silhouette. Calibrate the inner limb
+    // against it, leaving the outer notches exclusively for the ledger.
+    let brass = optics::brass(p);
+    let aura = if pp.needs + pp.working + pp.fresh > 0 {
+        tint
+    } else {
+        optics::ice(p)
+    };
+    for (scale, alpha) in [(1.48, 0.04), (1.2, 0.07), (0.86, 0.1)] {
+        out.push(Prim::Disc(core, shape_r * scale, aura.alpha(alpha * g)));
+    }
+    out.push(Prim::Disc(core, shape_r * 0.86, optics::ground(p)));
+    out.push(Prim::Ring(
+        core,
+        shape_r * 0.72,
+        1.25,
+        brass.alpha(0.72 * g),
+    ));
+    if look.near {
+        out.push(Prim::Ring(core, shape_r * 0.54, 1., tint.alpha(0.48 * g)));
+        for i in 0..24 {
+            let (y, x) = (TAU * i as f32 / 24.).sin_cos();
+            let at = |scale: f32| [MID + x * shape_r * scale, MID + y * shape_r * scale];
+            let major = i % 6 == 0;
+            out.push(Prim::Tick(
+                at(if major { 0.52 } else { 0.64 }),
+                at(0.72),
+                brass.alpha(if major { g } else { 0.52 * g }),
+            ));
+        }
+    }
     out.push(Prim::Dial(
         pp.dial,
         core,
@@ -419,12 +463,18 @@ fn prims(
             out.push(Prim::Tick(
                 at,
                 [at[0] + x * NOTCH_LEN, at[1] + y * NOTCH_LEN],
-                ink(0.85),
+                brass.alpha(0.82 * g),
             ));
         }
     }
     if !look.near {
-        out.push(Prim::Disc(core, core_r, ink(0.92)));
+        out.push(Prim::Disc(core, core_r * 1.8, tint.alpha(0.29 * g)));
+        out.push(Prim::Disc(core, core_r * 1.15, tint.alpha(g)));
+        out.push(Prim::Disc(
+            core,
+            core_r * 0.65,
+            Color::srgb(0xfff1cd).alpha(g),
+        ));
     }
     out
 }
@@ -441,7 +491,7 @@ pub fn status(pp: &PlacedProfile, profile: &MapProfile, p: &Palette) -> Vec<(Str
         parts.push((format!("{} {word}", pp.needs), p.warning));
     }
     if pp.working > 0 {
-        parts.push((format!("{} working", pp.working), p.text_muted));
+        parts.push((format!("{} working", pp.working), optics::ice(p)));
     }
     let idle = profile
         .projects
@@ -488,8 +538,10 @@ pub fn profile(
     let hovered = s.mission.hover_profile.as_deref() == Some(id.as_str());
     let g: f32 = if look.hidden {
         0.
-    } else if look.dim || pp.dormant {
+    } else if look.dim {
         0.6
+    } else if pp.dormant {
+        if p.light { 0.82 } else { 0.72 }
     } else {
         1.
     };
@@ -550,7 +602,17 @@ pub fn profile(
     // The name alone, at screen size under the dial: the counts are on
     // focus, in the index and in the accessible tree.
     let name_ink = if look.dim { p.text_muted } else { p.text };
-    let size = if focused { 17. } else { 15. };
+    // Titles stay screen-sized as the seats converge. Leave air for the
+    // neighbouring dial's title and the small outward offset of quiet seats.
+    let pitch = super::layout::SEAT_PITCH * s.mission.camera.k();
+    let width = (pitch * 0.92 - 10.).clamp(42., LABEL_W);
+    let size = if focused {
+        22.
+    } else if look.level == Level::L0 {
+        15.5
+    } else {
+        18.
+    };
     // Under what is drawn (a stepped-back neighbour is its dial alone), and
     // under an amber dot that sits low on it.
     let reach = if look.dim {
@@ -600,8 +662,9 @@ pub fn profile(
         .opacity_motion(eased())
         .child(
             text(profile.display_name.clone())
-                .font(TextStyle::new(size, 600.).tracking(-0.2))
+                .font(crate::design::display(size).tracking(-0.2))
                 .color(name_ink)
+                .max_w(width)
                 .truncate(),
         );
     // How it stands, under its name: what needs the person, what runs,
@@ -629,7 +692,7 @@ pub fn profile(
                 }
                 line = line.child(
                     optics::haloed(text(words), p)
-                        .font(TextStyle::new(11.5, 500.).features("'tnum' 1"))
+                        .font(TextStyle::new(11., 500.).mono())
                         .color(ink),
                 );
             }
@@ -651,12 +714,15 @@ pub fn profile(
                 (pp.working, optics::ice(p), true),
                 (pp.fresh, optics::mint(p), false),
             ];
-            let mut line = row().gap(9.).center_y().mt(3.);
+            let mut line = row()
+                .gap(if width < 90. { 5. } else { 9. })
+                .center_y()
+                .mt(3.);
             for (n, ink, ring) in counts.into_iter().filter(|(n, _, _)| *n > 0) {
                 line = line.child(
                     row().gap(4.).center_y().child(mark(ink, ring)).child(
                         optics::haloed(text(n.to_string()), p)
-                            .font(TextStyle::new(11.5, 600.).features("'tnum' 1"))
+                            .font(TextStyle::new(11.5, 600.).mono())
                             .color(ink),
                     ),
                 );

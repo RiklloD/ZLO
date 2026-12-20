@@ -38,15 +38,15 @@ use crate::state::{Page, State};
 
 pub const SHEET_W: f32 = 520.;
 
-/// The type scale the panels, the rail and the titlebar set in (points):
-/// WAVE7's, as far as these files use it. The question (23) is `queue`'s.
+/// Type sizes in points for panels, index and titlebar. The decision
+/// question is shared with Nova and sized in `queue`.
 pub(super) mod scale {
     /// A sheet's or the ledger's title.
-    pub const TITLE: f32 = 21.;
+    pub const TITLE: f32 = 23.;
     /// A profile's name where it is the subject.
-    pub const PROFILE: f32 = 17.;
+    pub const PROFILE: f32 = 18.;
     /// A profile's name in a list.
-    pub const PROFILE_LIST: f32 = 15.;
+    pub const PROFILE_LIST: f32 = 16.;
     pub const PROJECT: f32 = 13.5;
     /// Task names and body text.
     pub const BODY: f32 = 12.5;
@@ -165,10 +165,10 @@ pub fn open_full(s: &mut State) {
     super::open_thread(s, &thread);
 }
 
-/// A caption over a list that is not self-evident: sentence case, dim.
+/// Editorial heading for a list in the brief.
 fn caption(s: &State, name: &str) -> El {
     text(name.to_string())
-        .font(TextStyle::new(scale::SECONDARY, 500.))
+        .font(crate::design::display(15.))
         .color(s.palette.text_faint)
 }
 
@@ -182,6 +182,7 @@ pub(super) fn node_ink(s: &State, id: &NodeId) -> Color {
             Some(MapTaskState::NeedsYou) => p.warning,
             Some(MapTaskState::Working) => optics::ice(p),
             Some(MapTaskState::NewResult) => optics::mint(p),
+            Some(MapTaskState::Broken) => optics::coral(p),
             _ => p.text_muted,
         },
         NodeId::Project(project_id) => match store.project(project_id) {
@@ -219,7 +220,13 @@ pub(super) fn node_mark(s: &State, id: &NodeId, d: f32) -> El {
     let ink = node_ink(s, id);
     let disc = || el().size(d, d).radius(d / 2.);
     let mark = match id {
-        NodeId::Task(_) => optics::pearl(disc(), d * 0.5, ink),
+        NodeId::Task(thread) => match s.mission.store.task(thread).map(|t| t.state) {
+            Some(MapTaskState::NeedsYou) => {
+                optics::jewel(disc(), d, p, optics::Jewel::Saffron).outline(1., 1.5, ink)
+            }
+            Some(MapTaskState::NewResult) => optics::jewel(disc(), d, p, optics::Jewel::Jade),
+            _ => optics::pin(disc(), d, ink),
+        },
         NodeId::Project(project_id) => {
             let done = s.mission.store.project(project_id).is_some_and(|x| {
                 matches!(
@@ -228,9 +235,9 @@ pub(super) fn node_mark(s: &State, id: &NodeId, d: f32) -> El {
                 )
             });
             let ring = disc()
-                .fill(p.bg)
-                .gradient(ink.alpha(0.22), ink.alpha(0.04))
-                .border(1.5, ink)
+                .fill(optics::ground(p))
+                .gradient(ink.alpha(0.3), ink.alpha(0.04))
+                .border(2., ink)
                 .center();
             if done {
                 let c = d * 0.4;
@@ -243,7 +250,7 @@ pub(super) fn node_mark(s: &State, id: &NodeId, d: f32) -> El {
             let c = d * 0.36;
             dial_mark(s, profile_id, d, ink.alpha(0.75))
                 .center()
-                .child(optics::pearl(el().size(c, c).radius(c / 2.), c * 0.6, ink))
+                .child(optics::pin(el().size(c, c).radius(c / 2.), c * 0.6, ink))
         }
         _ => disc().border(1., ink.alpha(0.6)),
     };
@@ -329,11 +336,10 @@ pub fn tether(s: &State) -> Vec<El> {
     // A sheet's tether wears its node's ink; the ledger's is history, not
     // a call to act, so it is plain whatever the profile's state.
     let ink = match id {
-        NodeId::Profile(_) => s.palette.text.alpha(0.55),
+        NodeId::Profile(_) => optics::brass(&s.palette),
         _ => node_ink(s, &id),
     };
     let start = clearance(&id);
-    let ring = matches!(id, NodeId::Profile(_));
     let eye = s.mission.camera.bind_twin(
         el().key(TETHER_EYE)
             .pin(Some(0.), Some(0.), None, None)
@@ -358,21 +364,14 @@ pub fn tether(s: &State) -> Vec<El> {
                 return shape;
             };
             let at = [eye[0] + eye[2] / 2., eye[1] + eye[3] / 2.];
-            tether_shape(shape, at, panel, start, ring, ink)
+            tether_shape(shape, at, panel, start, ink)
         });
     vec![canvas, eye]
 }
 
 /// The tether from the node at `at` to the panel's edge: it leaves the
 /// node flat, bows once if it must and lands flat.
-fn tether_shape(
-    mut shape: Shape,
-    at: [f32; 2],
-    panel: [f32; 4],
-    start: f32,
-    ring: bool,
-    ink: Color,
-) -> Shape {
+fn tether_shape(mut shape: Shape, at: [f32; 2], panel: [f32; 4], start: f32, ink: Color) -> Shape {
     // It lands on the panel's edge level with its node, so it reads as
     // one short line out of the node; never above the header's mark.
     let end = [
@@ -388,15 +387,6 @@ fn tether_shape(
         // The node is under the panel, or right at its edge.
         return shape;
     }
-    if ring {
-        // A core has no ring of its own up close: the tether's is it.
-        shape = shape.stroke_path(
-            &Path::arc(at, start - 3., 0., std::f32::consts::TAU),
-            1.,
-            LineCap::Round,
-            ink.alpha(0.42),
-        );
-    }
     let from = [at[0] + dx / len * start, at[1] + dy / len * start];
     let run = end[0] - from[0];
     let c1 = [from[0] + run * 0.5, from[1]];
@@ -407,8 +397,8 @@ fn tether_shape(
         let t = i as f32 / STEPS as f32;
         let next = bezier(from, c1, c2, end, t);
         // It comes up from a breath at the node to a line at the panel.
-        let alpha = 0.3 + 0.38 * t;
-        shape = shape.segment(last, next, 1., LineCap::Round, ink.alpha(alpha));
+        let alpha = 0.16 + 0.46 * t;
+        shape = shape.segment(last, next, 1., LineCap::Butt, ink.alpha(alpha));
         last = next;
     }
     // Where it lands, a socket on the panel's edge.
@@ -534,7 +524,7 @@ pub(super) fn head_row(s: &State, mark: Option<El>, place: String, actions: El) 
     line.child(
         el().grow(1.).min_w(0.).child(
             text(place)
-                .font(TextStyle::new(scale::SECONDARY, 500.))
+                .font(TextStyle::new(11., 500.).mono())
                 .color(p.text_faint)
                 .truncate(),
         ),
@@ -585,9 +575,9 @@ fn header(s: &State, sheet: &Sheet, f: &Facts, deciding: bool) -> El {
     // On a decision the question leads; the title steps back to a name.
     let title = text(sheet.title.clone())
         .font(if deciding {
-            TextStyle::new(scale::PROFILE, 500.)
+            crate::design::display(scale::PROFILE)
         } else {
-            TextStyle::new(scale::TITLE, 600.).tracking(-0.2)
+            crate::design::display(scale::TITLE).tracking(-0.3)
         })
         .color(if deciding { p.text_muted } else { p.text })
         .wrap()
@@ -616,9 +606,14 @@ fn header(s: &State, sheet: &Sheet, f: &Facts, deciding: bool) -> El {
         .gap(8.)
         .child(head_row(s, mark, place, actions))
         .child(el().w_full().pr(GUTTER - 12.).child(title));
-    if !sheet.nova
-        && let Some(meta) = meta_line(s, f, deciding)
-    {
+    if sheet.nova {
+        head = head.pb(10.).child(
+            el().w_full()
+                .pr(GUTTER - 12.)
+                .pt(6.)
+                .child(el().w_full().h(1.).fill(optics::brass(p).alpha(0.24))),
+        );
+    } else if let Some(meta) = meta_line(s, f, deciding) {
         head = head.child(meta);
     }
     head
@@ -661,7 +656,7 @@ fn meta_line(s: &State, f: &Facts, deciding: bool) -> Option<El> {
         }
         line = line.child(
             text(word)
-                .font(TextStyle::new(scale::SECONDARY, 400.).features("'tnum' 1"))
+                .font(TextStyle::new(scale::SECONDARY, 400.).mono())
                 .color(ink)
                 .truncate(),
         );
@@ -699,10 +694,10 @@ fn subagents(s: &State, thread: &str, f: &Facts) -> Option<El> {
     }
     for task in tasks.iter().take(8) {
         let (word, ink) = match task.status {
-            TaskStatus::Starting | TaskStatus::Running => ("working", p.text),
+            TaskStatus::Starting | TaskStatus::Running => ("working", optics::ice(p)),
             TaskStatus::Waiting | TaskStatus::WaitingChildren => ("waiting", p.warning),
             TaskStatus::Completed => ("done", p.text_faint),
-            TaskStatus::Failed | TaskStatus::Interrupted => ("stopped", p.warning),
+            TaskStatus::Failed | TaskStatus::Interrupted => ("stopped", optics::coral(p)),
             TaskStatus::Cancelled | TaskStatus::Unknown => ("cancelled", p.text_faint),
         };
         strip = strip.child(
@@ -768,7 +763,8 @@ fn brief(s: &State, sheet: &Sheet, f: &Facts, k: &Kit, inner: f32) -> El {
             ))
             .w_full()
             .pt(10.)
-            .pb(6.)
+            .pb(20.)
+            .border_sides([0., 0., 1., 0.], optics::brass(p).alpha(0.23))
             .child(queue::card(s, stack, inner)),
         );
     }
@@ -779,15 +775,12 @@ fn brief(s: &State, sheet: &Sheet, f: &Facts, k: &Kit, inner: f32) -> El {
             col()
                 .key("mc-sheet-asked")
                 .w_full()
-                .pl(12.)
-                .border_sides(
-                    [0., 0., 0., 2.],
-                    p.text.alpha(if p.light { 0.14 } else { 0.12 }),
-                )
+                .pl(14.)
+                .border_sides([0., 0., 0., 2.], optics::brass(p).alpha(0.92))
                 .label("You asked")
                 .child(
                     text(asked)
-                        .font(TextStyle::new(scale::BODY, 400.).lh(18.5))
+                        .font(TextStyle::new(13.5, 400.).lh(20.))
                         .color(p.text_muted)
                         .wrap()
                         .max_lines(5),
@@ -798,7 +791,7 @@ fn brief(s: &State, sheet: &Sheet, f: &Facts, k: &Kit, inner: f32) -> El {
         story = story.child(
             el().key("mc-sheet-outcome").w_full().child(
                 text(outcome.clone())
-                    .font(TextStyle::new(15., 500.).lh(21.).tracking(-0.1))
+                    .font(crate::design::display(17.).lh(21.))
                     .color(p.text)
                     .w_full()
                     .wrap()
@@ -897,17 +890,22 @@ fn nova_cue(s: &State) -> El {
             .font(TextStyle::new(scale::SECONDARY, 400.))
             .color(p.text_faint)
     };
+    let (key, action) = if s.mission.bar.input.focused {
+        ("esc", "to close the editor")
+    } else {
+        ("/", "to write to Nova")
+    };
     row()
         .key("mc-sheet-nova-cue")
         .w_full()
         .h(38.)
         .gap(6.)
         .center()
-        .border_sides([1., 0., 0., 0.], p.border)
+        .border_sides([1., 0., 0., 0.], optics::brass(p).alpha(0.24))
         .inert()
         .child(words("Press"))
-        .child(super::nova::keycap(s, "/"))
-        .child(words("to write to Nova"))
+        .child(super::nova::keycap(s, key))
+        .child(words(action))
 }
 
 /// The frame both side panels (the sheet, the ledger) sit in: on the right
@@ -961,11 +959,6 @@ pub fn panel(s: &State, key: &str, content: El) -> El {
     let frame = super::optics::glass(col(), p)
         .key(key.to_string())
         .radius(if cover { 0. } else { 18. })
-        .border_gradient(
-            if cover { 0. } else { 1. },
-            p.text.alpha(if p.light { 0.12 } else { 0.2 }),
-            p.border,
-        )
         .clip_rounded(if cover { 0. } else { 18. })
         .transition(transition)
         .role("group")
@@ -974,14 +967,7 @@ pub fn panel(s: &State, key: &str, content: El) -> El {
         // Keep the folded mark and any open command above a full-width sheet.
         frame.pin(Some(0.), Some(super::nova::room(s, 0.)), Some(0.), Some(0.))
     } else {
-        frame
-            .pin(None, Some(10.), Some(10.), Some(10.))
-            .w(width(s))
-            .shadow(
-                12.,
-                32.,
-                rune::Color::BLACK.alpha(if p.light { 0.08 } else { 0.4 }),
-            )
+        frame.pin(None, Some(10.), Some(10.), Some(10.)).w(width(s))
     }
 }
 
@@ -1034,6 +1020,8 @@ pub fn view(s: &State, k: &Kit) -> Option<El> {
             }
             let whole = whole.child(
                 el().key("mc-sheet-chat")
+                    // The transcript brings sixteen points of its own.
+                    .px(GUTTER - 16.)
                     .w_full()
                     .grow(1.)
                     .min_h(0.)

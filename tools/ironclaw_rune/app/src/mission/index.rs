@@ -64,9 +64,9 @@ fn entries(s: &State) -> Vec<Entry> {
         let meta = if pp.needs > 0 {
             Some((pp.needs.to_string(), p.warning))
         } else if pp.working > 0 {
-            Some((format!("{} working", pp.working), p.text_muted))
+            Some((format!("{} working", pp.working), super::optics::ice(p)))
         } else if pp.fresh > 0 {
-            Some((format!("{} new", pp.fresh), p.text_muted))
+            Some((format!("{} new", pp.fresh), super::optics::mint(p)))
         } else {
             None
         };
@@ -134,7 +134,7 @@ fn entries(s: &State) -> Vec<Entry> {
 }
 
 /// Move the cursor one row down (`forward`) or up, wrapping.
-pub fn walk(s: &mut State, forward: bool) -> bool {
+pub fn walk(s: &mut State, forward: bool, tx: &mut Tx) -> bool {
     let rows = entries(s);
     if rows.is_empty() {
         return false;
@@ -150,6 +150,9 @@ pub fn walk(s: &mut State, forward: bool) -> bool {
         (Some(i), true) => (i + 1) % rows.len(),
         (Some(i), false) => (i + rows.len() - 1) % rows.len(),
     };
+    if super::index_shown(s) {
+        tx.scroll_into_view(format!("mc-ix-{}", rows[next].id.key()));
+    }
     s.mission.cursor = Some(rows[next].id.clone());
     true
 }
@@ -223,6 +226,19 @@ pub fn view(s: &State, width: f32) -> El {
         .flatten()
         .find_map(|want| all.iter().position(|e| is(&e.id, Some(want))));
     let row_h = |e: &Entry| if e.depth == 0 { 32. } else { 27. };
+    // Stop at a whole row above the status bar. The cursor and its wash
+    // share the same scroll content so they move together.
+    const PAD: f32 = 7.;
+    const MARGIN: f32 = 10.;
+    let room = (m.camera.viewport[1] - 2. * (MARGIN + PAD)).max(0.);
+    let mut height = 0.;
+    for entry in &all {
+        let next = height + row_h(entry) + if height > 0. { 1. } else { 0. };
+        if next > room {
+            break;
+        }
+        height = next;
+    }
     let wash = lead.map(|at| {
         let top: f32 = all.iter().take(at).map(|e| row_h(e) + 1.).sum();
         el().key("mc-ix-wash")
@@ -245,7 +261,11 @@ pub fn view(s: &State, width: f32) -> El {
         let on = m.cursor.as_ref() == Some(&e.id)
             || m.selected.as_ref() == Some(&e.id)
             || matches!(&e.id, NodeId::Profile(id) if m.focus.as_deref() == Some(id.as_str()));
-        let ink = if on { p.text } else { p.text_muted };
+        let ink = if on || e.depth == 0 {
+            p.text
+        } else {
+            p.text_muted
+        };
         let key = format!("mc-ix-{}", e.id.key());
         let id = e.id.clone();
         // The focused profile's keycap is lit: a fine ring of ice and a
@@ -264,14 +284,21 @@ pub fn view(s: &State, width: f32) -> El {
                 } else if lit {
                     p.text.alpha(0.6)
                 } else {
-                    p.text.alpha(0.3)
+                    super::optics::brass(p).alpha(0.67)
                 };
                 let mark = super::sheet::dial_mark(s, profile_id, 20., ink).center();
                 match e.number {
                     Some(n) => mark.child(
-                        text(n.to_string())
-                            .font(TextStyle::new(10., 500.).features("'tnum' 1"))
-                            .color(if on { p.text } else { p.text_muted }),
+                        // Knock out any spokes that enter the counter.
+                        el().size(13., 13.)
+                            .radius(6.5)
+                            .fill(super::optics::ground(p))
+                            .center()
+                            .child(
+                                text(n.to_string())
+                                    .font(TextStyle::new(10.5, 600.).mono().lh(13.))
+                                    .color(p.text),
+                            ),
                     ),
                     None => mark,
                 }
@@ -280,9 +307,9 @@ pub fn view(s: &State, width: f32) -> El {
             // A project is a small ring, a task a point: the tree reads by
             // its marks as well as by its indent.
             (_, 1) => el()
-                .size(5., 5.)
-                .radius(2.5)
-                .border(1., p.text_faint.alpha(0.9)),
+                .size(6., 6.)
+                .radius(3.)
+                .border(1.5, super::optics::brass(p).alpha(0.82)),
             (_, _) => el().size(3., 3.).radius(1.5).fill(p.text_faint.alpha(0.7)),
         };
         let hover_id = e.id.clone();
@@ -313,8 +340,8 @@ pub fn view(s: &State, width: f32) -> El {
                 el().grow(1.).min_w(0.).child(
                     text(e.name)
                         .font(match e.depth {
-                            0 => TextStyle::new(scale::PROFILE_LIST, 500.).tracking(-0.1),
-                            1 => TextStyle::new(scale::PROJECT, 500.),
+                            0 => crate::design::display(scale::PROFILE_LIST).tracking(-0.12),
+                            1 => TextStyle::new(scale::PROJECT, 600.),
                             _ => TextStyle::new(scale::BODY, 400.),
                         })
                         .color(if lit {
@@ -330,7 +357,7 @@ pub fn view(s: &State, width: f32) -> El {
         if let Some((meta, meta_ink)) = e.meta {
             line = line.child(
                 text(meta)
-                    .font(TextStyle::new(scale::SECONDARY, 500.).features("'tnum' 1"))
+                    .font(TextStyle::new(11., 500.).mono())
                     .color(meta_ink),
             );
         }
@@ -344,19 +371,21 @@ pub fn view(s: &State, width: f32) -> El {
         }
         line
     });
+    let list = col()
+        .key("mc-index-scroll")
+        .w_full()
+        .h(height)
+        .scroll(rune::ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(col().w_full().gap(1.).children(wash).children(rows));
     super::optics::glass(col(), p)
         .key("mc-index")
-        .pin(Some(10.), Some(10.), None, None)
-        .padding(5.)
-        .radius(15.)
-        .border_gradient(1., p.text.alpha(0.2), p.border)
-        .shadow(
-            10.,
-            28.,
-            Color::BLACK.alpha(if p.light { 0.07 } else { 0.34 }),
-        )
-        .w(width - 10.)
+        .pin(Some(MARGIN), Some(MARGIN), None, None)
+        .padding(PAD)
+        .radius(17.)
+        .w(width - MARGIN)
         .role("group")
         .label("Profiles, projects and tasks")
-        .child(col().w_full().gap(1.).children(wash).children(rows))
+        .child(crate::design::look::scroll_bar(list))
 }

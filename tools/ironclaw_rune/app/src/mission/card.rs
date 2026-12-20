@@ -150,6 +150,7 @@ pub(super) fn inspect(s: &State, id: &NodeId) -> Option<Inspect> {
                 MapTaskState::NeedsYou => p.warning,
                 MapTaskState::Working => super::optics::ice(p),
                 MapTaskState::NewResult => super::optics::mint(p),
+                MapTaskState::Broken => super::optics::coral(p),
                 _ => p.text_faint,
             });
             (
@@ -237,12 +238,6 @@ pub(super) fn card(s: &State, id: &NodeId, pos: [f32; 2], taken: &[Rect]) -> Opt
         .py(11.)
         .gap(4.)
         .radius(14.)
-        .border_gradient(1., p.text.alpha(0.26), p.border)
-        .shadow(
-            10.,
-            28.,
-            Color::BLACK.alpha(if p.light { 0.1 } else { 0.45 }),
-        )
         // One point of light along its top edge.
         .child(
             el().pin(Some(14.), Some(1.), Some(14.), None)
