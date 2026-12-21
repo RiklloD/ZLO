@@ -328,6 +328,7 @@ pub const SCENES: &[Scene] = &[
         light_theme(s);
     }),
     ("mission-live", crate::mission::fixtures::live),
+    ("mission-file", crate::mission::chrome_scenes::from_file),
     (
         "mission-live-profile",
         crate::mission::fixtures::live_profile,

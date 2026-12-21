@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 use zlo_client::mission::{
-    AttentionKind, MapProfile, MapProject, MapProjectState, MapTaskState, MissionMap,
+    AttentionKind, MapProfile, MapProject, MapProjectState, MapTask, MapTaskState, MissionMap,
 };
 
 /// The four orbits, nearest Nova first.
@@ -143,6 +143,21 @@ pub struct Kept<'a> {
     pub dials: &'a HashMap<String, usize>,
 }
 
+/// What a task says on the map. A helper that failed went back to the agent
+/// that sent it, which tries again or says so; it is red only while the
+/// gateway lists it among what waits for a person.
+pub fn sign_of_task(map: &MissionMap, task: &MapTask) -> Sign {
+    let listed = || {
+        map.attention
+            .iter()
+            .any(|a| a.kind == AttentionKind::Broken && a.thread_id == task.thread_id)
+    };
+    match Sign::of_task(task.state) {
+        Sign::Broken if !listed() => Sign::Still,
+        sign => sign,
+    }
+}
+
 /// The strongest thing a project says, its tasks and its open questions
 /// included.
 pub fn sign_of(map: &MissionMap, project: &MapProject) -> Sign {
@@ -154,7 +169,7 @@ pub fn sign_of(map: &MissionMap, project: &MapProject) -> Sign {
             AttentionKind::Broken => Sign::Broken,
             _ => Sign::Asks,
         });
-    let tasks = project.tasks.iter().map(|t| Sign::of_task(t.state));
+    let tasks = project.tasks.iter().map(|t| sign_of_task(map, t));
     let own = match project.state {
         MapProjectState::CompleteUnread => Sign::News,
         MapProjectState::Planning => Sign::Working,
@@ -182,9 +197,8 @@ fn tally(map: &MissionMap, profile: &MapProfile) -> Tally {
             .filter(|a| a.profile_id == profile.profile_id)
     };
     let asked = mine().filter(|a| a.kind != AttentionKind::Broken).count() as u32;
-    let stopped = mine().filter(|a| a.kind == AttentionKind::Broken).count() as u32;
     t.asks = asked.max(count(MapTaskState::NeedsYou));
-    t.broken = stopped.max(count(MapTaskState::Broken));
+    t.broken = mine().filter(|a| a.kind == AttentionKind::Broken).count() as u32;
     // A lead at work with tasks of its own is one thing at work, not two.
     t.working = count(MapTaskState::Working)
         + of(&|p| {
@@ -332,12 +346,7 @@ fn moons(
         .map(|(i, ((project, parked, sign), ring))| {
             let shown = project.tasks.len().min(MAX_PEBBLES);
             let mut tasks: Vec<_> = project.tasks.iter().collect();
-            tasks.sort_by_key(|t| {
-                (
-                    std::cmp::Reverse(Sign::of_task(t.state)),
-                    t.thread_id.clone(),
-                )
-            });
+            tasks.sort_by_key(|t| (std::cmp::Reverse(sign_of_task(map, t)), t.thread_id.clone()));
             tasks.truncate(shown);
             tasks.sort_by_key(|t| t.thread_id.clone());
             Moon {
@@ -352,7 +361,7 @@ fn moons(
                     .enumerate()
                     .map(|(j, t)| Pebble {
                         thread_id: t.thread_id.clone(),
-                        sign: Sign::of_task(t.state),
+                        sign: sign_of_task(map, t),
                         angle: round(shown, j),
                     })
                     .collect(),

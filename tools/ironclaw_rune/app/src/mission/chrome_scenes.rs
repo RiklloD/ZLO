@@ -5,7 +5,9 @@
 use zlo_client::mission::{MapProjectState as P, MapTaskState as T};
 
 use super::NodeId;
-use super::fixtures::{NOW, day, day_busy, empty, profile, project, said, scene, sheet_on, task};
+use super::fixtures::{
+    NOW, day, day_busy, empty, profile, project, said, scene, sheet_on, stop, task,
+};
 use crate::state::State;
 
 const MINUTE: i64 = 60_000;
@@ -15,6 +17,17 @@ pub fn now(s: &mut State) {
     scene(s, day_busy());
     s.mission.now = true;
     s.mission.rig.still();
+}
+
+/// `mission-file`: the map saved in the file `ZLO_SCENE_MAP` names (what
+/// `GET …/mission/map` answers), at the present hour; empty without one.
+/// For looking at a person's own garden without touching their window.
+pub fn from_file(s: &mut State) {
+    let map = std::env::var_os("ZLO_SCENE_MAP")
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| serde_json::from_str(&text).ok());
+    scene(s, map.unwrap_or_else(empty));
+    s.mission.clock_ms = None;
 }
 
 /// `mission-now-quiet`: the same, when nothing goes on.
@@ -67,6 +80,9 @@ pub fn broken(s: &mut State) {
     );
     p.last_activity_at = NOW - 40 * MINUTE;
     p.outcome = Some("The old disk stopped answering after 181 GB. Nothing on it was changed; the copy can go on from where it stopped once the disk is back.".into());
+    let at = map.profiles[0].profile_id.clone();
+    let titles = (p.title.as_str(), p.tasks[0].title.as_str());
+    map.attention.push(stop(&at, "ops", titles, &p.tasks[0]));
     map.profiles[0].projects.push(p);
     scene(s, map);
     sheet_on(

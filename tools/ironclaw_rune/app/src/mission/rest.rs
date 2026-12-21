@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 
 use rune::{Align, El, Link, LinkPaint, Span, Transition, Tx, row, text};
-use zlo_client::mission::{MapProfile, MapProjectState, MapTask, MapTaskState};
+use zlo_client::mission::{AttentionKind, MapProfile, MapProjectState, MapTask, MapTaskState};
 
 use super::bar::{self, Address};
 use super::model::NodeId;
@@ -73,14 +73,23 @@ fn nearest_first(s: &State) -> Vec<&MapProfile> {
     profiles
 }
 
-/// Every task that stopped on an error, the nearest first.
+/// Everything that stopped on an error and waits for the person, the
+/// nearest first. A helper's failure is its lead's to deal with.
 fn stopped(s: &State) -> Vec<NodeId> {
-    nearest_first(s)
+    let (store, focus) = (&s.mission.store, s.mission.focus.as_deref());
+    let mut items: Vec<_> = store
+        .map
+        .attention
+        .iter()
+        .filter(|a| a.kind == AttentionKind::Broken)
+        .collect();
+    items.sort_by_key(|a| Some(a.profile_id.as_str()) != focus);
+    items
         .into_iter()
-        .flat_map(|profile| &profile.projects)
-        .flat_map(|project| &project.tasks)
-        .filter(|t| t.state == MapTaskState::Broken)
-        .map(|t| NodeId::Task(t.thread_id.clone()))
+        .map(|a| match store.task(&a.thread_id) {
+            Some(_) => NodeId::Task(a.thread_id.clone()),
+            None => NodeId::Project(a.root_thread_id.clone()),
+        })
         .collect()
 }
 
@@ -202,9 +211,21 @@ fn named(s: &State, id: &NodeId) -> Option<(String, String, String)> {
     Some((super::profile_name(s, &at)?, at, title))
 }
 
-/// "Thesis finished Chapter 3 draft": one result, named.
+/// A title past this many letters is not one to say in a sentence.
+const SAYABLE: usize = 32;
+
+/// Whether what `id` is called fits in a sentence.
+fn sayable(s: &State, id: &NodeId) -> bool {
+    named(s, id).is_none_or(|(_, _, title)| title.chars().count() <= SAYABLE)
+}
+
+/// "Thesis finished Chapter 3 draft": one result, named. "Thesis has a new
+/// result" when its name is a sentence of its own.
 fn finished(s: &State, into: Sentence, id: &NodeId) -> Sentence {
     match named(s, id) {
+        Some((name, _, _)) if !sayable(s, id) => into
+            .way(&name, Way::To(id.clone()))
+            .plain(" has a new result"),
         Some((name, at, title)) => into
             .way(&name, Way::To(NodeId::Profile(at)))
             .plain(" finished ")
@@ -215,11 +236,20 @@ fn finished(s: &State, into: Sentence, id: &NodeId) -> Sentence {
 
 /// "Thesis finished Chapter 3 draft.", or how many results there are.
 fn news(s: &State, into: Sentence, ids: &[NodeId]) -> Sentence {
+    // Two that are too long to name are told by where they are.
+    if let [one, two] = ids
+        && !(sayable(s, one) && sayable(s, two))
+        && let (Some((a, at, _)), Some((b, other, _))) = (named(s, one), named(s, two))
+        && at != other
+    {
+        let names = vec![(a, Way::To(one.clone())), (b, Way::To(two.clone()))];
+        return into.list(names).plain(" have new results.");
+    }
     match ids {
         [] => into,
         [one] => finished(s, into, one).plain("."),
         // Both by name, when they are all there is to say.
-        [one, two] if !into.words.ends_with(". ") => {
+        [one, two] if !into.words.ends_with(". ") && sayable(s, one) && sayable(s, two) => {
             let into = finished(s, into, one).plain(", and ");
             finished(s, into, two).plain(".")
         }

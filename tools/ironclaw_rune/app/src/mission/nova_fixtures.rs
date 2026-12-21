@@ -33,7 +33,7 @@ pub(super) fn calm() -> MissionMap {
 }
 
 /// Nothing at work, everything read.
-fn still() -> MissionMap {
+pub(super) fn still() -> MissionMap {
     let mut map = calm();
     for profile in &mut map.profiles {
         profile
@@ -197,15 +197,24 @@ pub(super) fn stopped() -> MissionMap {
         t.last_activity_at -= n * 60_000;
         t
     });
+    let at = map.profiles[1].profile_id.clone();
     if let Some(project) = map.profiles[1].projects.first_mut() {
-        project.tasks.extend(more);
+        for t in more {
+            let titles = (project.title.as_str(), t.title.as_str());
+            let item = super::fixtures::stop(&at, &project.project_id, titles, &t);
+            map.attention.push(item);
+            project.tasks.push(t);
+        }
     }
     map
 }
 
-/// `mission-rest-broken`: what stopped comes before what is new.
+/// `mission-rest-broken`: what stopped comes before what is new. Seen from
+/// another planet: at the overview Nova asks about it instead.
 pub fn rest_broken(s: &mut State) {
     with(s, stopped());
+    super::focus_profile(s, "zlo");
+    s.mission.rig.still();
 }
 
 /// `mission-rest-point`: the pointer on a planet, which the words answer.

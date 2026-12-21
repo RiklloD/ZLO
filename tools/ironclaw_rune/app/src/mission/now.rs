@@ -109,7 +109,6 @@ pub(super) fn groups(s: &State) -> Vec<(Sign, Vec<Thing>)> {
                 };
                 match task.state {
                     MapTaskState::NeedsYou if !known(&asks) => asks.push(one(None)),
-                    MapTaskState::Broken if !known(&broken) => broken.push(one(None)),
                     MapTaskState::NewResult if !finished => {
                         news.push(one(words::task_line(map, task, now)));
                     }
