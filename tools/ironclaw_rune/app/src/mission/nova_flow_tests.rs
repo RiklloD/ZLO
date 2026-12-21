@@ -464,7 +464,7 @@ fn at_rest_nova_says_what_is_true() {
         "While you were away, Thesis finished Chapter 3 draft."
     );
     assert!(says(nova_fixtures::rest).ends_with("are working. Thesis finished Chapter 3 draft."));
-    assert!(says(nova_fixtures::rest_empty).starts_with("Nothing grows here yet."));
+    assert!(says(nova_fixtures::rest_empty).starts_with("No profiles yet."));
     assert!(says(nova_fixtures::rest_offline).ends_with("ZLO's engine isn't answering."));
     assert_eq!(says(|s| s.mission = Default::default()), "One moment.");
 }

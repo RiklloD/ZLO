@@ -1,7 +1,7 @@
 //! The writing line: the person's own words, as large as Nova's, always in
 //! the same place at the foot of the page. It is the same field whether the
-//! garden is behind it or the conversation is above it, so opening one never
-//! moves what is being typed.
+//! garden is behind it or the conversation is above it. Alone it is centred
+//! under the garden; under a conversation it keeps the column's left edge.
 
 use rune::{Align, Cursor, El, TextStyle, Transition, Tx, col, el, row, text};
 
@@ -143,7 +143,7 @@ fn keys(s: &State, width: f32) -> El {
     let mut line = row()
         .key("mc-bar-keys")
         .h(KEYS_H)
-        .center()
+        .center_y()
         .transition(Transition::opacity());
     if !empty {
         line = line
@@ -179,7 +179,8 @@ pub(super) fn view(s: &State, width: f32) -> El {
     // Empty, the caret stands before the hint's first letter, so the hint
     // is centred by its own width and the field starts where it starts.
     let empty = input.text.is_empty();
-    let inset = if empty {
+    let column = talk::showing(s) && talk::has_words(s);
+    let inset = if empty && !column {
         ((width - phrase::width(hint, &TextStyle::new(rem(set.size), 400.))) / 2.).max(0.)
     } else {
         0.
@@ -187,7 +188,11 @@ pub(super) fn view(s: &State, width: f32) -> El {
     let field = ui::grow_box(
         ui::plain_area(input, set.size, hint, p)
             .key("mc-bar-input")
-            .align(if empty { Align::Start } else { Align::Center })
+            .align(if empty || column {
+                Align::Start
+            } else {
+                Align::Center
+            })
             .label("Message")
             .on_edit(|s: &mut State| &mut s.mission.bar.input)
             .on_input_change(|s: &mut State, _: &mut Tx| bar::input_changed(s))
@@ -197,15 +202,21 @@ pub(super) fn view(s: &State, width: f32) -> El {
         1,
         set.most,
     );
-    col()
+    let lines = col()
         .key("mc-listening")
         .preserve_focus_on_press(true)
-        .w(width)
-        .items_center()
+        .w(width);
+    let lines = if column {
+        lines.items_start()
+    } else {
+        lines.items_center()
+    };
+    lines
         .transition(nova::rise())
         .role("group")
         .label(format!("Message {}", to.label()))
         .children(says_to(s, &to).then(|| to_line(s, &to)))
         .child(el().key("mc-bar-field").w(width).pl(inset).child(field))
-        .child(keys(s, width))
+        // The keys' words, not their edges, stand on the column's edge.
+        .child(keys(s, width).ml(if column { -11. } else { 0. }))
 }

@@ -361,7 +361,7 @@ fn sentence(s: &State) -> (Sentence, Remedy) {
     }
     if m.store.map.profiles.is_empty() {
         return (
-            say().plain("Nothing grows here yet. Make a profile and give it something to do."),
+            say().plain("No profiles yet. Make one and give it something to do."),
             Remedy::NewProfile,
         );
     }
