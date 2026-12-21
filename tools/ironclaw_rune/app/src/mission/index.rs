@@ -12,6 +12,7 @@ use rune::{Color, El, TextStyle, Tx, col, el, row, text};
 use zlo_client::mission::{MapProjectState, MapTaskState};
 
 use super::model::NodeId;
+use super::optics;
 use super::sheet::scale;
 use crate::state::State;
 
@@ -22,11 +23,11 @@ const MARK_D: f32 = 6.;
 /// keep the column.
 #[derive(Clone, Copy, PartialEq)]
 enum Mark {
-    /// Amber: it needs the person.
+    /// Orange: it needs the person.
     NeedsYou,
-    /// A dim dot: an agent is on it.
+    /// A framed square marks an active task.
     Working,
-    /// A hollow ring: a result nobody has read yet.
+    /// A solid square marks an unread result.
     New,
 }
 
@@ -64,9 +65,9 @@ fn entries(s: &State) -> Vec<Entry> {
         let meta = if pp.needs > 0 {
             Some((pp.needs.to_string(), p.warning))
         } else if pp.working > 0 {
-            Some((format!("{} working", pp.working), super::optics::ice(p)))
+            Some((format!("{} working", pp.working), optics::cobalt(p)))
         } else if pp.fresh > 0 {
-            Some((format!("{} new", pp.fresh), super::optics::mint(p)))
+            Some((format!("{} new", pp.fresh), optics::emerald(p)))
         } else {
             None
         };
@@ -230,7 +231,8 @@ pub fn view(s: &State, width: f32) -> El {
     // share the same scroll content so they move together.
     const PAD: f32 = 7.;
     const MARGIN: f32 = 10.;
-    let room = (m.camera.viewport[1] - 2. * (MARGIN + PAD)).max(0.);
+    const HEAD: f32 = 34.;
+    let room = (m.camera.viewport[1] - 2. * (MARGIN + PAD) - HEAD).max(0.);
     let mut height = 0.;
     for entry in &all {
         let next = height + row_h(entry) + if height > 0. { 1. } else { 0. };
@@ -244,10 +246,10 @@ pub fn view(s: &State, width: f32) -> El {
         el().key("mc-ix-wash")
             .pin(Some(0.), Some(top), Some(0.), None)
             .h(row_h(&all[at]))
-            .radius(crate::design::CONTROL_RADIUS)
-            .continuous_corners()
-            .fill(super::optics::ice(p).alpha(if p.light { 0.08 } else { 0.1 }))
-            .border(1., super::optics::ice(p).alpha(0.25))
+            // The scroll content already sits PAD inside the frame.
+            // On light paper the panel itself is plate-coloured.
+            .fill(if p.light { optics::ground(p) } else { optics::plate(p) })
+            .border_sides([0., 0., 0., 3.], optics::cobalt(p))
             .a11y_hidden()
             .inert()
             .motion(crate::design::motion::pill())
@@ -264,49 +266,38 @@ pub fn view(s: &State, width: f32) -> El {
         };
         let key = format!("mc-ix-{}", e.id.key());
         let id = e.id.clone();
-        // The focused profile's keycap is lit: a fine ring of ice and a
-        // breath of it inside.
         let here = matches!(&e.id, NodeId::Profile(id) if m.focus.as_deref() == Some(id.as_str()));
-        let ice = super::optics::ice(p);
         // The node under the pointer on the map lights its row here.
         let lit = !on && hovered(s, &e.id);
         let lead = match (&e.id, e.depth) {
-            // A profile's keycap is its own dial: the number that flies
-            // to it (profiles 1 to 9), framed by the silhouette it wears
-            // on the map. Past nine the dial shows alone.
-            (NodeId::Profile(profile_id), 0) => {
-                let ink = if here {
-                    ice
-                } else if lit {
-                    p.text.alpha(0.6)
-                } else {
-                    super::optics::line(p).alpha(0.85)
-                };
-                let mark = super::sheet::dial_mark(s, profile_id, 20., ink).center();
-                match e.number {
-                    Some(n) => mark.child(
-                        // Knock out any spokes that enter the counter.
-                        el().size(13., 13.)
-                            .radius(6.5)
-                            .fill(super::optics::ground(p))
-                            .center()
-                            .child(
-                                text(n.to_string())
-                                    .font(TextStyle::new(10.5, 600.).mono().lh(13.))
-                                    .color(p.text),
-                            ),
+            // Numbered shortcuts get high-contrast printed keycaps. The
+            // remaining profiles use the badge from their map station.
+            (NodeId::Profile(profile_id), 0) => match e.number {
+                Some(n) => el()
+                    .size(19., 19.)
+                    .radius(2.)
+                    .center()
+                    .fill(if here {
+                        optics::cobalt(p)
+                    } else if lit {
+                        p.text
+                    } else {
+                        p.text_muted
+                    })
+                    .child(
+                        text(n.to_string())
+                            .font(TextStyle::new(12., 600.).mono().lh(16.))
+                            .color(if here {
+                                crate::design::on_fill(optics::cobalt(p))
+                            } else {
+                                optics::ground(p)
+                            }),
                     ),
-                    None => mark,
-                }
-            }
-            (_, 0) => el().w(20.),
-            // A project is a small ring, a task a point: the tree reads by
-            // its marks as well as by its indent.
-            (_, 1) => el()
-                .size(6., 6.)
-                .radius(3.)
-                .border(1.5, super::optics::line(p).alpha(0.82)),
-            (_, _) => el().size(3., 3.).radius(1.5).fill(p.text_faint.alpha(0.7)),
+                None => super::sheet::dial_mark(s, profile_id, 19., p.text_muted),
+            },
+            (_, 0) => el().w(19.),
+            (_, 1) => el().size(7., 7.).border(1.5, optics::line(p)),
+            (_, _) => el().size(4., 1.).fill(optics::line(p)),
         };
         let hover_id = e.id.clone();
         let mut line = row()
@@ -321,7 +312,6 @@ pub fn view(s: &State, width: f32) -> El {
             .pr(9.)
             .gap(if e.depth == 0 { 9. } else { 7. })
             .center_y()
-            .radius(crate::design::CONTROL_RADIUS)
             .fill(if lit { p.hover } else { Color::TRANSPARENT })
             .hover_fill(p.hover)
             .role("button")
@@ -337,13 +327,13 @@ pub fn view(s: &State, width: f32) -> El {
                     text(e.name)
                         .font(match e.depth {
                             0 => crate::design::display(scale::PROFILE_LIST),
-                            1 => TextStyle::new(scale::PROJECT, 600.),
+                            1 => TextStyle::new(scale::PROJECT, 700.).tracking(-0.16),
                             _ => TextStyle::new(scale::BODY, 400.),
                         })
                         .color(if lit {
                             p.text
                         } else if e.depth == 2 && !on {
-                            p.text_muted.mix(p.text_faint, 0.35)
+                            p.text_muted.mix(p.text_faint, 0.20)
                         } else {
                             ink
                         })
@@ -358,11 +348,11 @@ pub fn view(s: &State, width: f32) -> El {
             );
         }
         if let Some(mark) = e.mark {
-            let dot = el().size(MARK_D, MARK_D).radius(MARK_D / 2.);
+            let dot = el().size(MARK_D, MARK_D);
             line = line.child(match mark {
-                Mark::NeedsYou => dot.fill(super::optics::amber(p)),
-                Mark::Working => dot.fill(super::optics::ice(p)),
-                Mark::New => dot.fill(super::optics::mint(p)),
+                Mark::NeedsYou => optics::diamond(MARK_D + 2., optics::orange(p)),
+                Mark::Working => dot.border(1.5, optics::cobalt(p)),
+                Mark::New => dot.fill(optics::emerald(p)),
             });
         }
         line
@@ -375,13 +365,32 @@ pub fn view(s: &State, width: f32) -> El {
             stick_bottom: false,
         })
         .child(col().w_full().gap(1.).children(wash).children(rows));
-    super::optics::glass(col(), p)
+    optics::panel(col(), p)
         .key("mc-index")
         .pin(Some(MARGIN), Some(MARGIN), None, None)
         .padding(PAD)
-        .radius(crate::design::PANEL_RADIUS)
         .w(width - MARGIN)
         .role("group")
         .label("Profiles, projects and tasks")
+        .child(
+            row()
+                .w_full()
+                .h(HEAD - 5.)
+                .mb(5.)
+                .px(8.)
+                .center_y()
+                .border_sides([0., 0., 1., 0.], optics::rule(p))
+                .child(
+                    text("PROFILES")
+                        .font(optics::label(11.))
+                        .color(p.text_muted),
+                )
+                .child(el().grow(1.))
+                .child(
+                    text(format!("{:02}", m.placed.profiles.len()))
+                        .font(optics::label(11.))
+                        .color(p.text_faint),
+                ),
+        )
         .child(crate::design::look::scroll_bar(list))
 }

@@ -83,7 +83,7 @@ const OWN_WEIGHT: f32 = 2.5;
 /// What one sampled point of a link under a name costs (as an area).
 const LINK_COST: f32 = 120.;
 /// How much a project's own links weigh under its own name.
-const OWN_LINK: f32 = 0.3;
+const OWN_LINK: f32 = 0.95;
 /// Points between two samples along a link.
 const LINK_STEP: f32 = 5.;
 /// Clear room kept between a name and the profile's dial's strokes.
@@ -262,7 +262,7 @@ pub(super) fn unfold(s: &State, id: &NodeId) -> Option<Unfold> {
         && let Some((line, _)) = task_line(s, task, p)
     {
         match task.state {
-            // What it asks is the detail; the state says so in amber.
+            // What it asks is the detail; the state says so in orange.
             MapTaskState::NeedsYou => {
                 if detail.is_none() {
                     detail = Some(line);
@@ -305,10 +305,10 @@ pub(super) fn unfold(s: &State, id: &NodeId) -> Option<Unfold> {
             detail = project.live_verb.clone();
         }
     }
-    // Amber is for what needs the person, and nothing else.
+    // Orange is for what needs the person, and nothing else.
     let ink = match facts.state_ink {
         Some(ink) if ink == p.warning => p.warning,
-        Some(ink) if ink == super::optics::mint(p) => ink,
+        Some(ink) if ink == super::optics::emerald(p) => ink,
         _ => p.text_muted,
     };
     if detail.as_deref().is_some_and(|d| d.trim().is_empty()) {
@@ -687,9 +687,14 @@ fn place_all(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32, settle
         thread: None,
     }];
     let mut links: Vec<Link> = Vec::new();
-    let link = |a, b, owner| Link {
-        ends: [a, b],
-        owner,
+    let mut link = |a, b, owner| {
+        // Cost the actual transfer legs, including the corners, so names
+        // and routes still agree on the focused map.
+        let path = super::optics::filament(a, b);
+        links.extend(path.windows(2).map(|pair| Link {
+            ends: [pair[0], pair[1]],
+            owner,
+        }));
     };
     for group in pp.parked.iter().chain(&pp.more) {
         let c = at(group.pos);
@@ -698,7 +703,7 @@ fn place_all(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32, settle
             owner: None,
             thread: None,
         });
-        links.push(link(core, c, None));
+        link(core, c, None);
     }
     let mut names: Vec<TaskName> = Vec::new();
     // Past what a profile can name, work at rest keeps only its dot.
@@ -719,7 +724,7 @@ fn place_all(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32, settle
             owner: None,
             thread: None,
         });
-        links.push(link(core, c, Some(n)));
+        link(core, c, Some(n));
         let Some(project) = profile.projects.get(pj.index) else {
             continue;
         };
@@ -728,7 +733,7 @@ fn place_all(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32, settle
                 continue;
             };
             let tc = at(pt.pos);
-            links.push(link(c, tc, Some(n)));
+            link(c, tc, Some(n));
             nodes.push(NodeRoom {
                 rect: round(tc, TASK_D / 2. + 3.),
                 owner: Some(n),
@@ -747,7 +752,7 @@ fn place_all(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32, settle
                 .flatten();
             let h = if line.is_some() { TWO_LINES } else { ONE_LINE };
             let line = line.map_or(0., |(l, _)| text_w(&l, LINE_CH));
-            // Reserve clearance for the satellite arc and overflow count.
+            // Reserve clearance for the subagent ticks and overflow count.
             let dots = if pt.sub_dots > 0 {
                 6. + 7. * pt.sub_dots as f32 + if pt.sub_more > 0 { 22. } else { 0. }
             } else {
@@ -773,7 +778,7 @@ fn place_all(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32, settle
         }
         if let Some(fold) = &pj.folded {
             let fc = at(fold.pos);
-            links.push(link(c, fc, Some(n)));
+            link(c, fc, Some(n));
         }
     }
 

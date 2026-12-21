@@ -2,7 +2,7 @@
 //! the optic to write or the signature to open the thread. With a panel
 //! open the same two controls and the three counts fit on one line.
 //!
-//! Each page turn rotates the aperture and draws its sightline to a
+//! Each page turn shifts the signal key and draws its sightline to a
 //! new node. Rune resolves both ends from presented frames, including
 //! during camera travel. Neither the optic nor the thread owns a clock.
 
@@ -10,8 +10,8 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use rune::{
-    Color, El, ElementShader, LineCap, Live, Path, ShaderSpec, Shape, Spring, TextStyle,
-    Transition, Tx, WakeKey, col, el, row, text,
+    Color, El, ElementShader, LineCap, Live, ShaderSpec, Shape, Spring, TextStyle, Transition, Tx,
+    WakeKey, col, el, row, text,
 };
 use rune_kit::{Kit, RollingText};
 use zlo_client::mission::MapTaskState;
@@ -26,12 +26,15 @@ pub const OPTIC_D: f32 = 96.;
 const SMALL: f32 = 34.;
 const EDITOR_PAD: f32 = 8.;
 pub const ZONE_W: f32 = 600.;
-const TOP: f32 = 17.;
-const SLIM_TOP: f32 = 9.;
+const TOP: f32 = 20.;
+const SLIM_TOP: f32 = 14.;
 /// The pane under the deck: how far it reaches past the deck's words, and
 /// where its top edge is.
 const PANE_PAD: f32 = 22.;
-const PANE_TOP: f32 = 6.;
+const PANE_TOP: f32 = 10.;
+const PANE_CLEAR: f32 = 6.;
+const SIGNATURE_H: f32 = 28.;
+const SIGNATURE_GAP: f32 = 1.;
 const HEADER: f32 = 32.;
 /// Nova at rest: its ask line, the gap under it, and the line of offers.
 const ASK_H: f32 = 38.;
@@ -105,27 +108,38 @@ struct Frame {
 
 impl Frame {
     fn tight(&self) -> bool {
-        self.slim && self.width < 310.
+        self.slim && self.width < 350.
     }
 
     fn measure(&self) -> f32 {
         self.width - self.margin
     }
 
-    fn mark(&self) -> [f32; 4] {
-        let d = if self.slim {
-            SMALL
-        } else if self.quiet && !self.writing {
+    fn bay(&self) -> f32 {
+        self.margin + PANE_PAD - 20.
+    }
+
+    fn diameter(&self) -> f32 {
+        if self.quiet && !self.writing {
             80.
         } else {
-            OPTIC_D.min(self.margin - 20.)
-        };
-        let x = if self.slim {
-            self.left
-        } else {
-            self.left + (self.margin - d - 20.) / 2.
-        };
-        let y = if self.slim { SLIM_TOP } else { NOTE_Y - 4. };
+            OPTIC_D.min(self.bay() - 14.)
+        }
+    }
+
+    fn pane_height(&self, s: &State) -> f32 {
+        reserved(s, self) - PANE_TOP - PANE_CLEAR
+    }
+
+    fn mark(&self, s: &State) -> [f32; 4] {
+        if self.slim {
+            return [self.left, SLIM_TOP, SMALL, SMALL];
+        }
+        let d = self.diameter();
+        let x = self.left - PANE_PAD + (self.bay() - d) / 2.;
+        // The optic and its signature share one centre, including when
+        // a draft or a toast changes the height of the opposite column.
+        let y = PANE_TOP + (self.pane_height(s) - d - SIGNATURE_GAP - SIGNATURE_H) / 2.;
         [x, y, d, d]
     }
 }
@@ -139,7 +153,11 @@ fn frame(s: &State, right: f32) -> Frame {
     let page_h = s.mission.camera.viewport[1];
     let short = page_h > 0. && page_h < super::DECK_MIN_H;
     let slim = queue::folded(s) || free < 500. || short;
-    let width = (free - 16.).clamp(1., if slim { 430. } else { ZONE_W - 40. });
+    let width = if slim {
+        (free - 16.).clamp(1., 430.)
+    } else {
+        (free - 2. * PANE_PAD - 16.).clamp(1., ZONE_W - 40.)
+    };
     let margin = if slim {
         0.
     } else {
@@ -159,14 +177,17 @@ fn frame(s: &State, right: f32) -> Frame {
 /// Leave the tallest decision's room throughout a turn. The writing area
 /// is bounded even for a long paste with the address picker still open.
 pub fn room(s: &State, right: f32) -> f32 {
-    let f = frame(s, right);
+    reserved(s, &frame(s, right))
+}
+
+fn reserved(s: &State, f: &Frame) -> f32 {
     if f.slim && !f.writing {
         return slim_room();
     }
     let mut h = if f.slim {
         0.
     } else if f.quiet {
-        (ASK_H + ASK_GAP + OFFER_H + 2.).max(f.mark()[2] - 4.)
+        (ASK_H + ASK_GAP + OFFER_H + 2.).max(f.diameter() - 4.)
     } else {
         queue::SPOT_HEIGHT
     };
@@ -187,46 +208,63 @@ fn slim_room() -> f32 {
 
 pub fn keep_clear(s: &State, right: f32) -> Option<[f32; 4]> {
     let f = frame(s, right);
-    (!f.slim).then(|| [f.left - 20., 0., f.width + 40., room(s, right)])
+    (!f.slim).then(|| [f.left - PANE_PAD, 0., f.width + 2. * PANE_PAD, reserved(s, &f)])
 }
 
-/// The lower edge of the aperture, in the presented mark’s rectangle.
+/// The lower edge of the badge, in the presented mark’s rectangle.
 fn south_pole([x, y, w, h]: [f32; 4]) -> [f32; 2] {
     [x + w * 0.5, y + h * 0.903]
 }
 
 pub fn mouth(s: &State) -> [f32; 2] {
-    south_pole(frame(s, 0.).mark())
+    south_pole(frame(s, 0.).mark(s))
 }
 
 fn edge(s: &State) -> Color {
     let p = &s.palette;
     match bar::mood(s) {
-        Mood::Idle if s.mission.placed.profiles.iter().any(|pp| pp.fresh > 0) => optics::mint(p),
+        Mood::Idle if s.mission.placed.profiles.iter().any(|pp| pp.fresh > 0) => optics::emerald(p),
         Mood::Idle => optics::line(p),
-        Mood::Working => optics::ice(p),
-        Mood::Waiting | Mood::Urgent => optics::amber(p),
+        Mood::Working => optics::cobalt(p),
+        Mood::Waiting | Mood::Urgent => optics::orange(p),
     }
 }
 
-/// The same split aperture on the CPU while the GPU pipeline warms up.
-fn aperture(s: &State, key: &str, d: f32) -> El {
-    use std::f32::consts::{FRAC_PI_2, FRAC_PI_8, TAU};
+/// Matte mark during GPU warm-up. All three dies use the same unit
+/// coordinates as the shader at rest, including the compact spacing.
+fn emblem(s: &State, key: &str, d: f32) -> El {
     let p = &s.palette;
+    let body = p.bg;
     let tint = edge(s);
-    let c = d / 2.;
     let energy = bar::mood(s).energy();
-    let rim = Path::arc([c, c], d * 0.33, FRAC_PI_8 + 0.06, TAU - FRAC_PI_2 - 0.06);
-    let band = |radius| Path::arc([c, c], radius, -FRAC_PI_2 + 0.08, FRAC_PI_8 - 0.08);
-    let r = d * (0.103 + energy * 0.023);
-    let flat = Shape::new().stroke_path(&rim, 0.146 * d, LineCap::Butt, p.text);
-    let flat = if d < 26. {
-        flat.stroke_path(&band(0.30 * d), 0.20 * d, LineCap::Butt, tint)
-    } else {
-        flat.stroke_path(&band(0.364 * d), 0.078 * d, LineCap::Butt, tint)
-            .stroke_path(&band(0.247 * d), 0.076 * d, LineCap::Butt, tint)
-    }
-    .rounded_rect([c - r, c - r, 2. * r, 2. * r], r, tint);
+    let compact = if d <= SMALL { 1. } else { 0. };
+    let gap = 0.059 + compact * 0.008;
+    let cut = 0.11 + 0.11 * (1. - energy);
+    let x = 0.45 - gap;
+    let points = |unit: &[[f32; 2]]| {
+        unit.iter()
+            .map(|pt| pt.map(|v| d * (0.09 + 0.82 * v)))
+            .collect::<Vec<_>>()
+    };
+    let flat = Shape::new()
+        .fill(
+            points(&[[0., 0.24], [0.24, 0.], [x, 0.], [x, 0.91 - x], [0., 0.91]]),
+            body,
+        )
+        .fill(
+            points(&[[0., 1.], [0.39, 0.61], [1., 0.61], [1., 0.79], [0.79, 1.]]),
+            body,
+        )
+        .fill(
+            points(&[
+                [0.45, 0.],
+                [1. - cut, 0.],
+                [1., cut],
+                [1., 0.61 - gap],
+                [0.45, 0.61 - gap],
+            ]),
+            tint,
+        );
     let aim = &s.mission.queue.aim;
     el().key(key.to_string())
         .size(d, d)
@@ -235,13 +273,11 @@ fn aperture(s: &State, key: &str, d: f32) -> El {
         .shape(flat)
         .shader(
             ElementShader::new(&*OPTIC)
-                .uniform_color(p.text)
+                .uniform_color(body)
                 .uniform_color(tint)
-                .uniform_color(optics::ground(p))
                 .live_f32(&aim.turn)
                 .uniform_f32(energy)
-                .uniform_f32(if d <= SMALL { 1. } else { 0. })
-                .uniform_f32(if p.light { 1. } else { 0. }),
+                .uniform_f32(compact),
         )
 }
 
@@ -276,11 +312,27 @@ fn optic_button(s: &State, d: f32) -> El {
         .label(format!("{words}. Write to {}", bar::address(s).label()))
         .help("Write  /   ·   Choose a profile  @")
         .on_press(write)
-        .child(aperture(s, "mc-fold", d))
+        .center()
+        .child(if d <= SMALL {
+            // Keep the hit target and the three-point optical inset.
+            tile(s, "mc-fold-tile", "mc-fold", d - 6.)
+        } else {
+            emblem(s, "mc-fold", d)
+        })
+}
+
+fn tile(s: &State, key: &str, mark: &str, d: f32) -> El {
+    el().key(key.to_string())
+        .size(d, d)
+        .fill(s.palette.text)
+        .center()
+        .inert()
+        .a11y_hidden()
+        .child(emblem(s, mark, d - if d >= 24. { 4. } else { 2. }))
 }
 
 pub(super) fn optic_mark(s: &State, d: f32) -> El {
-    aperture(s, "mc-nova-mark", d)
+    tile(s, "mc-nova-mark", "mc-nova-dies", d)
 }
 
 fn signature(s: &State, slim: bool) -> El {
@@ -288,7 +340,7 @@ fn signature(s: &State, slim: bool) -> El {
     row()
         .key("mc-nova-thread")
         .center()
-        .h(28.)
+        .h(SIGNATURE_H)
         .gap(4.)
         .hover_group()
         .press_scale(crate::design::motion::press())
@@ -301,15 +353,21 @@ fn signature(s: &State, slim: bool) -> El {
         ))
         .on_press(super::sheet::open_nova)
         .child(
-            text("Nova")
-                .font(crate::design::display(if slim { 16. } else { 23. }))
-                .color(p.text),
+            text("NOVA")
+                .font(
+                    crate::design::display(if slim { 15. } else { 19. }).tracking(if slim {
+                        0.35
+                    } else {
+                        1.4
+                    }),
+                )
+                .color(if slim { p.text } else { p.bg }),
         )
         .child(
             text("↗")
                 .font(TextStyle::new(12., 500.))
-                .color(p.text_muted)
-                .group_color(p.text),
+                .color(if slim { p.text_muted } else { p.bg })
+                .group_color(optics::cobalt(p)),
         )
 }
 
@@ -340,7 +398,7 @@ fn readout(s: &State, k: &Kit, key: &str, n: usize, unit: &str, lit: Color, f: &
     let ink = if n == 0 { p.text_muted } else { lit };
     let number = RollingText::new(format!("{key}-n"), n.to_string())
         .value(n as f64)
-        .font(numerals(if slim { 13. } else { 20. }, 600.))
+        .font(numerals(if slim { 14. } else { 22. }, 600.))
         .color(ink)
         .spring(crate::design::motion::roll())
         .build(k);
@@ -351,8 +409,14 @@ fn readout(s: &State, k: &Kit, key: &str, n: usize, unit: &str, lit: Color, f: &
         row().gap(if slim { 4. } else { 6. }).items_baseline()
     };
     group.key(key.to_string()).child(number).child(
-        text(unit.to_string())
-            .font(TextStyle::new(if tight { 10. } else { 11.5 }, 500.))
+        text(unit.to_uppercase())
+            .font(optics::label(if tight {
+                8.5
+            } else if slim {
+                10.
+            } else {
+                11.
+            }))
             .color(p.text_muted),
     )
 }
@@ -389,20 +453,22 @@ fn readouts(s: &State, k: &Kit, f: &Frame) -> El {
             4.
         } else if slim {
             14.
+        } else if f.measure() < 400. {
+            10.
         } else {
-            24.
+            20.
         })
         .center_y()
         .h(HEADER);
     if slim {
-        // Fit the glass to the visible readouts. Its right inset includes
+        // Fit the plate to the visible readouts. Its right inset includes
         // the transparent three points before the optic's edge.
         if !tight {
             line = line.pr(3.).child(
-                optics::glass(el(), p)
+                optics::panel(el(), p)
                     .key("mc-slim-pane")
                     .pin(Some(-15.), Some(-5.), Some(-15.), Some(-5.))
-                    .radius(21.)
+                    .radius(4.)
                     .inert()
                     .a11y_hidden(),
             );
@@ -435,12 +501,15 @@ fn readouts(s: &State, k: &Kit, f: &Frame) -> El {
         "mc-deck-running",
         c.running,
         "running",
-        optics::ice(p),
+        optics::cobalt(p),
         f,
     );
-    let fresh = readout(s, k, "mc-deck-new", c.fresh, "new", optics::mint(p), f);
+    let fresh = readout(s, k, "mc-deck-new", c.fresh, "new", optics::emerald(p), f);
+    let divider = || (!slim).then(|| el().w(1.).h(19.).fill(optics::rule(p)).inert());
     line.child(way_in(running, c.running, "Go to what runs", next_running))
+        .children(divider())
         .child(way_in(fresh, c.fresh, "Read the next result", next_unread))
+        .children(divider())
         .child(waiting_readout(s, k, c.waiting, f))
 }
 
@@ -448,11 +517,9 @@ fn header(s: &State, k: &Kit, f: &Frame) -> El {
     let p = &s.palette;
     let mut line = row()
         .key("mc-nova-header")
-        .w(f.width)
+        .w(f.measure())
         .h(HEADER)
         .center_y()
-        .child(el().w(f.margin - 20.).center().child(signature(s, false)))
-        .child(el().w(20.))
         .child(readouts(s, k, f))
         .child(el().grow(1.));
     // At rest the ask line is the way in; "Write" stands here only while a
@@ -488,15 +555,8 @@ fn header(s: &State, k: &Kit, f: &Frame) -> El {
     col()
         .key("mc-nova-masthead")
         .transition_motion(crate::design::motion::slide(), rune::Anim::INSTANT)
-        .pin(Some(f.left), Some(TOP), None, None)
+        .pin(Some(f.left + f.margin), Some(TOP), None, None)
         .child(line)
-        .child(
-            el().w(f.width)
-                .h(1.)
-                .mt(7.)
-                .inert()
-                .fill(optics::line(p).alpha(0.27)),
-        )
 }
 
 /// What Nova offers to do next while nothing waits on the person.
@@ -588,9 +648,9 @@ fn resting(s: &State, width: f32) -> El {
         .px(14.)
         .gap(10.)
         .center_y()
-        .radius(crate::design::ROW_RADIUS)
-        .fill(optics::ground(p).alpha(0.85))
-        .border(1., optics::line(p).alpha(0.30))
+        .radius(optics::CONTROL_RADIUS)
+        .fill(optics::ground(p))
+        .border(1., optics::line(p).alpha(0.5))
         .hover_border(optics::line(p).alpha(0.55))
         .hover_fill(p.text.alpha(0.09))
         .press_scale(crate::design::motion::press())
@@ -624,7 +684,11 @@ fn resting(s: &State, width: f32) -> El {
     );
     line = line.child(el().grow(1.));
     for (i, (label, offer)) in offers(s).into_iter().enumerate() {
-        let weight = if i == 0 { Weight::Plain } else { Weight::Quiet };
+        let weight = if i == 0 {
+            Weight::Primary
+        } else {
+            Weight::Quiet
+        };
         line = line.child(
             queue::button(s, format!("mc-nova-offer-{i}"), &label, weight).on_press(
                 move |s: &mut State, tx: &mut Tx| {
@@ -692,13 +756,13 @@ pub(super) fn keycap(s: &State, glyph: &str) -> El {
         .min_w(18.)
         .px(4.)
         .center()
-        .radius(4.)
-        .fill(optics::line(p).alpha(0.07))
-        .border(1., optics::line(p).alpha(0.24))
+        .radius(2.)
+        .fill(optics::plate(p))
+        .border(1., optics::line(p).alpha(0.68))
         .child(
             text(glyph.to_string())
-                .font(TextStyle::new(11., 500.).mono())
-                .color(p.text_muted),
+                .font(TextStyle::new(11., 600.).mono())
+                .color(p.text),
         )
 }
 
@@ -746,6 +810,8 @@ fn command_height() -> f32 {
 /// Writing takes over the same column as the question. Keep the recipient
 /// visible above the text, even when a long draft scrolls.
 fn command(s: &State, width: f32) -> El {
+    const KEY_W: f32 = 28.;
+    const KEY_GAP: f32 = 10.;
     let p = &s.palette;
     let m = &s.mission;
     let to = bar::address(s);
@@ -788,11 +854,7 @@ fn command(s: &State, width: f32) -> El {
                 .h(24.)
                 .center_y()
                 .gap(6.)
-                .child(
-                    text("To")
-                        .font(TextStyle::new(12., 400.))
-                        .color(p.text_muted),
-                )
+                .child(text("TO").font(optics::label(11.)).color(p.text_muted))
                 .child(
                     text(to.label())
                         .key("mc-bar-to")
@@ -803,8 +865,7 @@ fn command(s: &State, width: f32) -> El {
                         .color(p.text),
                 )
                 .child(
-                    el().h(24.)
-                        .px(4.)
+                    el().size(KEY_W, 24.)
                         .center()
                         .hover_group()
                         .key("mc-nova-dismiss")
@@ -816,7 +877,7 @@ fn command(s: &State, width: f32) -> El {
                             tx.animated();
                             bar::dismiss(s);
                         })
-                        .child(keycap(s, "esc")),
+                        .child(keycap(s, "esc").w(KEY_W)),
                 ),
         )
         .child(
@@ -824,12 +885,12 @@ fn command(s: &State, width: f32) -> El {
                 .w_full()
                 .mt(7.)
                 .center_y()
-                .gap(8.)
+                .gap(KEY_GAP)
                 .child(el().grow(1.).min_w(0.).child(field))
                 .child(
                     el().key("mc-bar-submit")
-                        .size(26., 26.)
-                        .radius(crate::design::CONTROL_RADIUS)
+                        .size(KEY_W, KEY_W)
+                        .radius(optics::CONTROL_RADIUS)
                         .fill(if ready { p.text } else { p.hover })
                         .center()
                         .role("button")
@@ -849,10 +910,10 @@ fn command(s: &State, width: f32) -> El {
         )
         .child(
             el().key("mc-bar-rule")
-                .mt(7.)
+                .mt(4.)
                 .h(1.)
-                .w_full()
-                .fill(optics::ice(p).alpha(0.56)),
+                .w((width - KEY_W - KEY_GAP).max(1.))
+                .fill(optics::cobalt(p)),
         );
     if !hits.is_empty() {
         // Two rows of three, including when a display name is very long.
@@ -897,7 +958,7 @@ fn sight(s: &State, signal: &Signal) -> Option<([f32; 2], Color)> {
             .profiles
             .iter()
             .find(|pp| pp.profile_id == confirm.start.profile_id)
-            .map(|pp| (pp.center, optics::ice(p))),
+            .map(|pp| (pp.center, optics::cobalt(p))),
     }
 }
 
@@ -914,7 +975,7 @@ fn ease(x: f32) -> f32 {
 }
 
 /// One interruptible turn. The old thread retracts while the optic lifts.
-/// The aperture closes as the new thread pays out.
+/// The signal key shifts as the route changes.
 pub(super) fn retarget(s: &mut State, from: Option<[f32; 2]>, tx: &mut Tx) {
     if looking_at(s) == from && !s.mission.queue.aim.running() {
         return;
@@ -985,18 +1046,7 @@ pub(super) fn arrive(s: &mut State) {
         .pulse([0., -4.], [0., 0.], Duration::from_millis(115));
 }
 
-fn bezier(a: [f32; 2], c1: [f32; 2], c2: [f32; 2], b: [f32; 2], t: f32) -> [f32; 2] {
-    let u = 1. - t;
-    let (w0, w1, w2, w3) = (u * u * u, 3. * u * u * t, 3. * u * t * t, t * t * t);
-    [
-        w0 * a[0] + w1 * c1[0] + w2 * c2[0] + w3 * b[0],
-        w0 * a[1] + w1 * c1[1] + w2 * c2[1] + w3 * b[1],
-    ]
-}
-
-/// The two bends are measured in screen points. Leave the optic through
-/// its south pole, stay in the margin past the last line of type (or
-/// the section strip) and enter the node from above.
+/// The decision lead runs below the deck and any section switches.
 fn thread_path(
     mark: [f32; 4],
     words: [f32; 4],
@@ -1005,45 +1055,24 @@ fn thread_path(
 ) -> Vec<[f32; 2]> {
     let start = south_pole(mark);
     let end = [node[0] + node[2] / 2., node[1] + node[3] / 2. - 12.];
-    let span = end[1] - start[1];
-    let mut path = Vec::with_capacity(34);
-    let crosses = end[0] > words[0] - 8.;
-    let floor = (words[1] + words[3] + 7.).max(strip_bottom);
-    // On a manual pan a node can be underneath the note itself.
-    if span < 12. || (crosses && end[1] < floor) {
-        return path;
+    let floor = (words[1] + words[3] + 15.).max(strip_bottom);
+    if end[1] < start[1] + 12. || (end[0] > words[0] - 8. && end[1] < floor) {
+        return Vec::new();
     }
-    let shoulder = if crosses {
-        (floor - 22.).max(start[1])
+    let bend = [start[0], floor.min(end[1]).max(start[1])];
+    let mut path = vec![start];
+    if strip_bottom > 0. && end[1] > strip_bottom {
+        // Run the bus below the switches, above the section titles.
+        let y = strip_bottom - 24.;
+        let turn = (end[0] - start[0]).clamp(-8., 8.);
+        path.extend([
+            [start[0], y - turn.abs()],
+            [start[0] + turn, y],
+            [end[0], y],
+            end,
+        ]);
     } else {
-        start[1]
-    };
-    path.push(start);
-    let a = [start[0], shoulder];
-    if shoulder > start[1] {
-        path.push(a);
-    }
-    let fall = end[1] - shoulder;
-    let (c1, c2) = if !crosses {
-        let bow = -0.12 * span.min(130.);
-        (
-            [a[0] + bow, shoulder + fall * 0.57],
-            [end[0] + bow, end[1] - fall * 0.32],
-        )
-    } else if strip_bottom > 0. {
-        // Thread the gap between the section control and its headings.
-        ([a[0], floor + 6.], [end[0], floor - 12.])
-    } else {
-        // Round the outside of a deep branch instead of running down
-        // through the other tasks immediately above its waiting node.
-        let reach = (fall - 96.).clamp(0., 72.) * 0.7;
-        (
-            [a[0], shoulder + (fall * 0.46).max(34.)],
-            [end[0] + reach, shoulder + (fall * 0.27).max(26.)],
-        )
-    };
-    for i in 1..=32 {
-        path.push(bezier(a, c1, c2, end, i as f32 / 32.));
+        path.extend(optics::filament(bend, end));
     }
     path
 }
@@ -1085,7 +1114,7 @@ fn sightline_layers(s: &State, world: [f32; 2], ink: Color) -> Vec<El> {
                         thread_path(mark, words, node, strip_bottom),
                         false,
                         width,
-                        LineCap::Round,
+                        LineCap::Butt,
                         colour,
                     )
                 },
@@ -1111,14 +1140,14 @@ fn sightline_layers(s: &State, world: [f32; 2], ink: Color) -> Vec<El> {
 fn travel(s: &State) -> Vec<El> {
     let p = &s.palette;
     let [x, y] = mouth(s);
-    let ink = optics::ice(p);
+    let ink = optics::cobalt(p);
     (0..3)
         .map(|n| {
             let d = 7. - 1.5 * n as f32;
             let dot = el()
                 .key(format!("mc-travel-light-{n}"))
                 .size(d, d)
-                .radius(d / 2.)
+                .radius(1.)
                 .fill(Color::WHITE.mix(ink, 0.25 + 0.2 * n as f32))
                 .border(1., optics::ground(p))
                 .inert();
@@ -1157,11 +1186,11 @@ pub fn view(s: &State, k: &Kit, right: f32) -> Vec<El> {
             // Give the editor its own surface when the deck folds away.
             let inset = if f.tight() { 8. } else { 16. };
             slim = slim.child(el().h(12.)).child(
-                optics::glass(col(), &s.palette)
+                optics::panel(col(), &s.palette)
                     .w(f.width)
                     .px(inset)
                     .py(EDITOR_PAD)
-                    .radius(crate::design::PANEL_RADIUS)
+                    .radius(optics::PANEL_RADIUS)
                     .child(command(s, (f.width - 2. * inset).max(1.))),
             );
         }
@@ -1185,7 +1214,7 @@ pub fn view(s: &State, k: &Kit, right: f32) -> Vec<El> {
             let signals = queue::signals(s);
             let at = queue::spot(s, &signals);
             if let Some(signal) = signals.get(at) {
-                // Up close the node has its own name and amber marker.
+                // Up close the node has its own name and orange marker.
                 if m.camera.level < super::camera::Level::L2
                     && super::in_view(s, signal.profile_id())
                     && m.focus
@@ -1200,21 +1229,42 @@ pub fn view(s: &State, k: &Kit, right: f32) -> Vec<El> {
                 note = note.child(resting(s, f.measure()));
             }
         }
-        // The deck stands on a pane of glass: Nova has a place of its own
-        // over the map, not words afloat on it.
+        // The masthead, instrument bay and writing area share through rules.
         let p = &s.palette;
+        let h = f.pane_height(s);
+        let split = f.bay();
         out.push(
-            optics::glass(el(), p)
+            optics::panel(el(), p)
                 .key("mc-deck-pane")
                 .pin(Some(f.left - PANE_PAD), Some(PANE_TOP), None, None)
                 .w(f.width + 2. * PANE_PAD)
-                .h((room(s, right) - PANE_TOP - 6.).max(40.))
-                .radius(crate::design::PANEL_RADIUS)
+                .h(h)
+                .clip_rounded(optics::PANEL_RADIUS)
+                .child(
+                    el().pin(Some(1.), Some(1.), Some(1.), None)
+                        .h(TOP + HEADER + 7. - PANE_TOP)
+                        .fill(if p.light {
+                            optics::ground(p)
+                        } else {
+                            optics::plate(p)
+                        })
+                        .border_sides([0., 0., 1., 0.], optics::rule(p)),
+                )
+                .child(
+                    el().pin(Some(0.), Some(0.), None, Some(0.))
+                        .w(split)
+                        .fill(p.text),
+                )
                 .inert()
                 .a11y_hidden(),
         );
-        let [x, y, d, _] = f.mark();
+        let [x, y, d, _] = f.mark(s);
         out.push(header(s, k, &f));
+        out.push(
+            signature(s, false)
+                .w(d)
+                .pin(Some(x), Some(y + d + SIGNATURE_GAP), None, None),
+        );
         out.push(optic_button(s, d).pin(Some(x), Some(y), None, None));
         out.push(note);
     }

@@ -114,8 +114,8 @@ pub(super) fn inspect(s: &State, id: &NodeId) -> Option<Inspect> {
                 format!("{}{pinned}", project_state_label(project.state)),
                 match project.state {
                     _ if needs => Some(p.warning),
-                    MapProjectState::CompleteUnread => Some(super::optics::mint(p)),
-                    _ if project.working_since.is_some() => Some(super::optics::ice(p)),
+                    MapProjectState::CompleteUnread => Some(super::optics::emerald(p)),
+                    _ if project.working_since.is_some() => Some(super::optics::cobalt(p)),
                     _ => Some(p.text_faint),
                 },
                 project
@@ -148,9 +148,9 @@ pub(super) fn inspect(s: &State, id: &NodeId) -> Option<Inspect> {
             .map(|body| super::words::gist(&body));
             let ink = Some(match task.state {
                 MapTaskState::NeedsYou => p.warning,
-                MapTaskState::Working => super::optics::ice(p),
-                MapTaskState::NewResult => super::optics::mint(p),
-                MapTaskState::Broken => super::optics::coral(p),
+                MapTaskState::Working => super::optics::cobalt(p),
+                MapTaskState::NewResult => super::optics::emerald(p),
+                MapTaskState::Broken => super::optics::crimson(p),
                 _ => p.text_faint,
             });
             (
@@ -230,14 +230,14 @@ pub(super) fn card(s: &State, id: &NodeId, pos: [f32; 2], taken: &[Rect]) -> Opt
         height += 4. + 15.;
     }
     let [dx, dy] = offset(s, pos, height, taken);
-    let mut body_col = super::optics::glass(col(), p)
+    let mut body_col = super::optics::panel(col(), p)
         .key("mc-card-body")
         .pin(Some(dx), Some(dy), None, None)
         .w(CARD_W)
         .px(13.)
         .py(11.)
         .gap(4.)
-        .radius(crate::design::PANEL_RADIUS)
+        .radius(super::optics::PANEL_RADIUS)
         .child(
             text(title)
                 .font(TextStyle::new(13.5, 500.))
@@ -248,7 +248,7 @@ pub(super) fn card(s: &State, id: &NodeId, pos: [f32; 2], taken: &[Rect]) -> Opt
             // Its state, with a dot of the state's own colour.
             let mut line = row().gap(6.).center_y();
             if let Some(ink) = state_ink {
-                line = line.child(el().size(6., 6.).radius(3.).fill(ink));
+                line = line.child(el().size(6., 6.).fill(ink));
             }
             line.child(text(state).font(small_font()).color(match state_ink {
                 Some(ink) if ink == p.warning => p.warning,

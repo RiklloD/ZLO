@@ -14,7 +14,7 @@
 //! | `nova.rs` | Nova's deck: the optic, the readouts, the spotlight, the sightline |
 //! | `bar.rs` | what the person says to the map and to whom (the deck's command line) |
 //! | `queue.rs` | what needs the person: the spotlight, the sheet's card, their rules |
-//! | `stage.rs` | the world layer, the amber dots, drag / wheel / pinch |
+//! | `stage.rs` | the world layer, the orange diamonds, drag / wheel / pinch |
 //! | `sheet.rs` | the overlay that hosts a thread's chat as a brief |
 //! | `settling.rs` | a project leaving the map: the flight, the toast, undo |
 //! | `command.rs` | what the command menu lists and finds on the map |
@@ -98,15 +98,15 @@ const STAGE_MIN_W: f32 = 480.;
 /// Below this height of page Nova keeps to one line: the note would leave
 /// the map a strip.
 pub(super) const DECK_MIN_H: f32 = 590.;
-/// The amber dot's screen size, and the box round it that takes a press.
-const ATTENTION_D: f32 = 12.;
+/// The orange diamond’s screen size, and the box round it that takes a press.
+const ATTENTION_D: f32 = 18.;
 const ATTENTION_HIT: f32 = 24.;
 /// A drag shorter than this is a click.
 const CLICK_SLOP: f32 = 4.;
 /// Past this many profiles the section strip shows.
 pub const SECTION_STRIP_FROM: usize = 12;
 // The filter, a screen-sized caption and air on either side of it.
-const STRIP_ROOM: f32 = 60.;
+const STRIP_ROOM: f32 = 64.;
 /// The room a section's heading takes over its rings at the overview.
 const SECTION_HEAD_ROOM: f32 = 18. + stage::SECTION_GAP;
 /// Half the room a stepped-back neighbour's name needs to show whole.
@@ -573,16 +573,16 @@ pub fn notice(s: &mut State, text: String, tx: &mut Tx) {
 /// The report dot of `thread_id` travels its link once.
 pub(super) fn pulse_for(s: &mut State, thread_id: &str) {
     let id = NodeId::Task(thread_id.to_string());
-    let delta = s.mission.placed.profiles.iter().find_map(|pp| {
-        pp.projects.iter().find_map(|pj| {
-            pj.tasks
-                .iter()
-                .find(|t| t.thread_id == thread_id)
-                .map(|t| [pj.pos[0] - t.pos[0], pj.pos[1] - t.pos[1]])
-        })
-    });
-    if let Some(delta) = delta {
-        s.mission.motion.pulse(&id, delta, !lively(s));
+    let visible = s
+        .mission
+        .placed
+        .profiles
+        .iter()
+        .flat_map(|pp| &pp.projects)
+        .flat_map(|pj| &pj.tasks)
+        .any(|t| t.thread_id == thread_id);
+    if visible {
+        s.mission.motion.pulse(&id, !lively(s));
         nova::arrive(s);
     }
 }

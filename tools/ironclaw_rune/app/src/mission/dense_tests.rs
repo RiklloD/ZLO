@@ -72,7 +72,7 @@ fn a_crowded_profile_names_what_matters_and_leaves_the_rest_to_the_pointer() {
 #[test]
 fn wide_task_fans_clear_neighbouring_seals_and_captions() {
     let mut rt = runtime(dense::focused);
-    for size in [(1440., 900.), (1280., 820.), (950., 670.)] {
+    for size in [(1440., 900.), (1280., 820.), (960., 680.), (950., 670.)] {
         rt.set_viewport(size, 1.);
         settle(&mut rt);
         let m = &rt.state.mission;
@@ -244,10 +244,16 @@ fn a_small_profile_among_many_fills_the_stage_and_the_strip_stays_with_the_overv
         shown(&rt, "mc-sections"),
         "fifteen profiles in sections get the strip"
     );
-    for size in [(1440., 900.), (1080., 740.)] {
+    for size in [(1440., 900.), (1280., 820.), (1080., 740.), (960., 680.)] {
         rt.set_viewport(size, 1.);
         settle(&mut rt);
         let [_, y, _, h] = bounds(&rt, "mc-sections");
+        let [_, deck, _, height] = bounds(&rt, "mc-deck-pane");
+        let air = y - deck - height;
+        assert!((8. ..=10.).contains(&air), "deck clearance {air} at {size:?}");
+        for e in rt.elements().iter().filter(|e| !e.exiting && e.rect[1] > y + h && e.rect[0] >= super::index_room(&rt.state)) {
+            assert!(!e.text_cut, "{:?} cut at {size:?}: {:?} {:?}", e.text, e.rect, e.text_style);
+        }
         for name in ["DEV", "UNI"] {
             let heading = rt
                 .elements()

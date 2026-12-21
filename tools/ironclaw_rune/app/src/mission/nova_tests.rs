@@ -253,10 +253,21 @@ fn idle_nova_schedules_no_frames() {
     for fill in [fixtures::first_run as fn(&mut State), fixtures::overview] {
         let mut rt = runtime(fill);
         assert!(shown(&rt, "mc-nova"));
+        assert_centered_signature(&rt);
         assert!(!rt.state.mission.queue.aim.running());
         rt.update(|s, tx| crate::window_focus(s, false, tx));
         assert_still(&mut rt, "Nova at rest");
     }
+}
+
+fn assert_centered_signature(rt: &Runtime<State>) {
+    let [x, y, _, h] = rect(rt, "mc-deck-pane");
+    let [l, top, w, _] = rect(rt, "mc-nova");
+    let [_, t, _, height] = rect(rt, "mc-nova-thread");
+    let [right, _, _, _] = rect(rt, "mc-deck");
+    let bottom = y + h - t - height;
+    assert!((top - y - bottom).abs() <= 1., "top {} bottom {bottom}", top-y);
+    assert!((l - x - (right - 20. - l - w)).abs() <= 1.);
 }
 
 fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
@@ -299,6 +310,11 @@ fn the_signature_opens_novas_thread_and_the_fold_still_writes_beside_it() {
         (left - right).abs() < 2. && (12. ..=30.).contains(&right),
         "compact Nova margins: {left} and {right}"
     );
+    for key in ["mc-fold-tile", "mc-nova-mark"] {
+        let tile = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).expect("inverted Nova badge");
+        assert_eq!(tile.fill, rt.state.palette.text);
+        assert_eq!(tile.rect[2], tile.rect[3]);
+    }
     rt.set_viewport((860., 650.), 1.);
     settle(&mut rt);
     let [left, right] = super::stage_edges(&rt.state);
@@ -317,12 +333,23 @@ fn the_signature_opens_novas_thread_and_the_fold_still_writes_beside_it() {
     assert!(!cue(&rt, "to write to Nova"));
     assert!(cue(&rt, "to close the editor"));
     let [_, t, _, h] = rect(&rt, "mc-deck-command");
+    assert_editor_columns(&rt);
     assert!(
         t + h <= rect(&rt, "mc-sheet")[1],
         "a full width sheet must clear the command"
     );
     assert_eq!(super::bar::address(&rt.state), super::bar::Address::Nova);
     assert!(shown(&rt, "mc-deck-waiting"));
+}
+
+fn assert_editor_columns(rt: &Runtime<State>) {
+    let [left, _, width, _] = rect(rt, "mc-bar-rule");
+    let [x, y, w, h] = rect(rt, "mc-bar-submit");
+    let [esc, _, key_w, _] = rect(rt, "mc-nova-dismiss");
+    let [field, top, _, height] = rect(rt, "mc-bar-input");
+    assert!((left-field).abs() <= 1. && left + width <= x - 8.);
+    assert!((esc + key_w/2. - x - w/2.).abs() <= 1.);
+    assert!((y + h/2. - top - height/2.).abs() <= 1.);
 }
 
 #[test]
@@ -359,6 +386,8 @@ fn the_pager_stays_together_and_all_sides_of_the_note_clear_the_map() {
     typed(&mut rt, "@");
     settle(&mut rt);
     assert!(shown(&rt, "mc-bar-pick"));
+    assert_centered_signature(&rt);
+    assert_editor_columns(&rt);
     for e in rt
         .elements()
         .into_iter()

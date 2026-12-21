@@ -44,39 +44,35 @@ pub const SIDEBAR_SEARCH_HEIGHT: f32 = 44.;
 pub const SIDEBAR_TITLE_SIZE: f32 = 15.;
 pub const SIDEBAR_META_SIZE: f32 = 13.;
 pub const SIDEBAR_CONTROL: f32 = 32.;
-// Radius scale, after T3 Code's design pass: 4/6/8/12/14/16. Controls 6,
-// rows 8, cards and popovers 12, the composer and user messages 14, other
-// bubbles 16. Nothing off the scale.
+// Shared shell radii. Mission Control has its own tighter panel scale.
 pub const PANEL_RADIUS: f32 = 12.;
 pub const CONTROL_RADIUS: f32 = 6.;
 pub const ROW_RADIUS: f32 = 8.;
 pub const BUBBLE_RADIUS: f32 = 16.;
-/// The composer card, a step tighter than a bubble.
-pub const COMPOSER_RADIUS: f32 = 14.;
+/// The writing surface and sent messages, including Nova’s transcript.
+pub const COMPOSER_RADIUS: f32 = 4.;
 pub const ROW_HEIGHT: f32 = 34.;
 
-pub const FONT_SANS: &str = "DM Sans";
-pub const FONT_MONO: &str = "IBM Plex Mono";
-pub const FONT_DISPLAY: &str = "Fraunces";
+pub const FONT_SANS: &str = "Space Grotesk";
+pub const FONT_MONO: &str = "JetBrains Mono";
+pub const FONT_DISPLAY: &str = FONT_SANS;
 
 pub const fn display(size: f32) -> rune::TextStyle {
-    rune::TextStyle::new(size, 600.)
+    rune::TextStyle::new(size, 700.)
         .family(rune::Family::Named(FONT_DISPLAY))
-        .tracking(-0.018 * size)
+        .tracking(-0.032 * size)
 }
 
-/// Static OFL faces from google/fonts (ofl/{dmsans,ibmplexmono,fraunces}).
-/// DM Sans at opsz 14 for small labels. Fraunces at opsz 36, SOFT 65, WONK 1.
-/// Static instances let Rune match the same weights on every platform.
+/// Static weight instances from google/fonts (ofl/spacegrotesk and
+/// ofl/jetbrainsmono). Display and UI share Space Grotesk.
 pub const FONTS: &[&[u8]] = &[
-    include_bytes!("../../assets/fonts/DMSans-Regular.ttf"),
-    include_bytes!("../../assets/fonts/DMSans-Medium.ttf"),
-    include_bytes!("../../assets/fonts/DMSans-SemiBold.ttf"),
-    include_bytes!("../../assets/fonts/DMSans-Bold.ttf"),
-    include_bytes!("../../assets/fonts/IBMPlexMono-Regular.ttf"),
-    include_bytes!("../../assets/fonts/IBMPlexMono-Medium.ttf"),
-    include_bytes!("../../assets/fonts/IBMPlexMono-SemiBold.ttf"),
-    include_bytes!("../../assets/fonts/Fraunces-SemiBold.ttf"),
+    include_bytes!("../../assets/fonts/SpaceGrotesk-Regular.ttf"),
+    include_bytes!("../../assets/fonts/SpaceGrotesk-Medium.ttf"),
+    include_bytes!("../../assets/fonts/SpaceGrotesk-SemiBold.ttf"),
+    include_bytes!("../../assets/fonts/SpaceGrotesk-Bold.ttf"),
+    include_bytes!("../../assets/fonts/JetBrainsMono-Regular.ttf"),
+    include_bytes!("../../assets/fonts/JetBrainsMono-Medium.ttf"),
+    include_bytes!("../../assets/fonts/JetBrainsMono-SemiBold.ttf"),
 ];
 /// `AppSpec::families`: (sans, mono).
 pub const FAMILIES: (&str, &str) = (FONT_SANS, FONT_MONO);
@@ -320,11 +316,16 @@ fn bundled_typefaces_shape_without_fallback() {
     use rune::{Family, TextStyle, text::TextSystem};
 
     let mut system = TextSystem::new(FONTS, FAMILIES);
+    assert_eq!(display(16.).family, Family::Named("Space Grotesk"));
+    assert_eq!(display(16.).weight, 700.);
+    let title = system.layout_rich("Nova 0123456789", &[], display(16.), 1., None);
+    let mut runs = title.lines().flat_map(|line| line.runs());
+    let first = runs.next().expect("display title shaped");
+    assert!(first.font().data.as_ref() == FONTS[3]);
     let mut faces = FONTS.iter();
     for (family, name, weights) in [
-        (Family::Sans, "DM Sans", &[400, 500, 600, 700][..]),
-        (Family::Mono, "IBM Plex Mono", &[400, 500, 600][..]),
-        (display(16.).family, "Fraunces", &[600][..]),
+        (Family::Sans, "Space Grotesk", &[400, 500, 600, 700][..]),
+        (Family::Mono, "JetBrains Mono", &[400, 500, 600][..]),
     ] {
         assert_eq!(system.resolved_family(family).as_deref(), Some(name));
         for &weight in weights {

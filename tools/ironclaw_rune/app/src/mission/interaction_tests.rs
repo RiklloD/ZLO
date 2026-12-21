@@ -290,6 +290,11 @@ fn a_dial_strikes_only_the_names_its_strokes_run_through() {
     use super::shapes::{ALL, outline, strikes};
     for dial in ALL {
         let strokes = outline(dial, [0., 0.], 100.);
+        for [[x0, y0], [x1, y1]] in &strokes {
+            let dx = (x1 - x0).abs();
+            let dy = (y1 - y0).abs();
+            assert!(dx == 0. || dy == 0. || (dx - dy).abs() < 0.001, "{dial:?}");
+        }
         // Well inside every dial, and well outside every dial.
         assert!(!strikes(&strokes, [-30., -20., 30., -5.]), "{dial:?}");
         assert!(!strikes(&strokes, [-40., -190., 40., -172.]), "{dial:?}");

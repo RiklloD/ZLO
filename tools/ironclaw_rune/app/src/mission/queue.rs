@@ -270,6 +270,8 @@ pub enum Weight {
     Quiet,
 }
 
+pub(super) const BUTTON_PAD: f32 = 14.;
+
 /// The action Enter takes is solid. Explicit choices are tinted, and
 /// ancillary actions are type only.
 pub fn button(s: &State, key: String, label: &str, weight: Weight) -> El {
@@ -277,7 +279,12 @@ pub fn button(s: &State, key: String, label: &str, weight: Weight) -> El {
     let line = super::optics::line(p);
     let (fill, rim, ink, hover) = match weight {
         Weight::Primary => (p.text, Color::TRANSPARENT, p.bg, p.text.mix(line, 0.20)),
-        Weight::Plain => (line.alpha(0.13), line.alpha(0.38), p.text, line.alpha(0.24)),
+        Weight::Plain => (
+            super::optics::plate(p),
+            line.alpha(0.68),
+            p.text,
+            line.alpha(0.24),
+        ),
         Weight::Quiet => (
             Color::TRANSPARENT,
             Color::TRANSPARENT,
@@ -286,16 +293,16 @@ pub fn button(s: &State, key: String, label: &str, weight: Weight) -> El {
         ),
     };
     let weight_pt = if weight == Weight::Primary {
-        600.
+        700.
     } else {
-        500.
+        600.
     };
     row()
         .key(key)
         .h(30.)
-        .px(14.)
+        .px(BUTTON_PAD)
         .center()
-        .radius(crate::design::CONTROL_RADIUS)
+        .radius(super::optics::CONTROL_RADIUS)
         .fill(fill)
         .border(1., rim)
         .hover_fill(hover)
@@ -541,7 +548,7 @@ fn question(s: &State, words: String, source_ref: Option<&str>) -> El {
 
 /// The sheet's decision: the same question Nova held up (it travels in),
 /// its context and its buttons, set straight into the sheet. No box and no
-/// badge: the amber line to its node already says it needs the person.
+/// badge: the orange line to its node already says it needs the person.
 /// `sheet.rs` calls this.
 pub fn card(s: &State, stack: &[AttentionItem], width: f32) -> El {
     let p = &s.palette;
@@ -566,9 +573,9 @@ pub fn card(s: &State, stack: &[AttentionItem], width: f32) -> El {
         .w_full()
         .gap(8.)
         .child(
-            text(context)
-                .font(TextStyle::new(11., 500.).mono())
-                .color(if nudged { p.warning } else { p.text_faint }),
+            text(context.to_uppercase())
+                .font(super::optics::label(11.))
+                .color(p.warning),
         )
         .child(question(s, headline(s, stack), Some(&first.source_ref)));
     if nudged {
@@ -760,7 +767,7 @@ pub fn spotlight(s: &State, signals: &[Signal], at: usize, width: f32) -> Option
     source = source.child(
         text(w.kicker)
             .key("mc-deck-kicker")
-            .font(TextStyle::new(12., 500.))
+            .font(TextStyle::new(11., 500.).mono())
             .color(p.text_muted)
             .grow(1.)
             .min_w(0.)

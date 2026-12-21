@@ -7,31 +7,21 @@
 //! in the rail and a sheet's header); the graph itself stands free, with
 //! nothing drawn round it. [`paint`] is the one entry point.
 
-use std::f32::consts::{FRAC_PI_2, PI, TAU};
-
 use rune::{Color, LineCap, Shape};
 
 /// The ten dials, in the order the menu and the `mission-shapes` scene list
 /// them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Dial {
-    /// A plain circle.
+    // Keep these identities and their order stable for saved preferences.
     Halo,
-    /// A rounded square (a superellipse).
     Tile,
-    /// A flat-topped hexagon.
     Hex,
-    /// A regular octagon.
     Octa,
-    /// Six arcs with open gaps between them.
     Segments,
-    /// Two concentric rings, the inner one fine.
     Twin,
-    /// A ring with three machined breaks.
     Notch,
-    /// Four corner brackets: a frame with no sides.
     Brackets,
-    /// A single angled ellipse.
     Orbit,
     /// A square stood on its corner.
     Diamond,
@@ -95,111 +85,143 @@ impl Dial {
     }
 }
 
-fn polar(at: [f32; 2], r: f32, a: f32) -> [f32; 2] {
-    [at[0] + r * a.cos(), at[1] + r * a.sin()]
+/// Unit contours shared by the printed badges and the label solver.
+/// Closed contours repeat their first point. The short open ones leave
+/// deliberate breaks in the frame.
+fn contours(dial: Dial) -> &'static [&'static [[f32; 2]]] {
+    match dial {
+        Dial::Halo => &[&[
+            [-1., -0.5],
+            [-0.5, -1.],
+            [1., -1.],
+            [1., 0.5],
+            [0.5, 1.],
+            [-1., 1.],
+            [-1., -0.5],
+        ]],
+        Dial::Tile => &[&[[-1., -1.], [1., -1.], [1., 1.], [-1., 1.], [-1., -1.]]],
+        Dial::Hex => &[&[
+            [-1.2, 0.],
+            [-0.35, -0.85],
+            [0.35, -0.85],
+            [1.2, 0.],
+            [0.35, 0.85],
+            [-0.35, 0.85],
+            [-1.2, 0.],
+        ]],
+        Dial::Octa => &[&[
+            [-1., -0.45],
+            [-0.45, -1.],
+            [0.45, -1.],
+            [1., -0.45],
+            [1., 0.45],
+            [0.45, 1.],
+            [-0.45, 1.],
+            [-1., 0.45],
+            [-1., -0.45],
+        ]],
+        Dial::Segments => &[
+            &[[-0.18, -1.], [-1., -1.], [-1., 1.], [-0.18, 1.]],
+            &[[0.18, 1.], [1., 1.], [1., -1.], [0.18, -1.]],
+        ],
+        Dial::Twin => &[
+            &[
+                [-1.12, -1.12],
+                [1.12, -1.12],
+                [1.12, 1.12],
+                [-1.12, 1.12],
+                [-1.12, -1.12],
+            ],
+            &[
+                [-0.73, -0.73],
+                [0.73, -0.73],
+                [0.73, 0.73],
+                [-0.73, 0.73],
+                [-0.73, -0.73],
+            ],
+        ],
+        // Leave paper between the re-entrant corner and the core square
+        // and between the rightmost tick and the vertical leg.
+        Dial::Notch => &[&[
+            [-1., -1.],
+            [0.54, -1.],
+            [0.54, -0.54],
+            [1., -0.54],
+            [1., 1.],
+            [-1., 1.],
+            [-1., -1.],
+        ]],
+        Dial::Brackets => &[
+            &[[-1., -0.36], [-1., -1.], [-0.36, -1.]],
+            &[[0.36, -1.], [1., -1.], [1., -0.36]],
+            &[[1., 0.36], [1., 1.], [0.36, 1.]],
+            &[[-0.36, 1.], [-1., 1.], [-1., 0.36]],
+        ],
+        Dial::Orbit => &[&[
+            [-1., 0.25],
+            [0.25, -1.],
+            [1., -1.],
+            [1., -0.25],
+            [-0.25, 1.],
+            [-1., 1.],
+            [-1., 0.25],
+        ]],
+        Dial::Diamond => &[&[
+            [0., -1.22],
+            [1.22, 0.],
+            [0., 1.22],
+            [-1.22, 0.],
+            [0., -1.22],
+        ]],
+    }
 }
 
-/// A regular polygon whose sides are `r` from the middle, its first vertex
-/// at angle `turn`.
-fn regular(at: [f32; 2], r: f32, sides: usize, turn: f32) -> Vec<[f32; 2]> {
-    let outer = r / (PI / sides as f32).cos();
-    (0..sides)
-        .map(|i| polar(at, outer, turn + i as f32 * TAU / sides as f32))
-        .collect()
+fn paths(dial: Dial, at: [f32; 2], r: f32) -> impl Iterator<Item = Vec<[f32; 2]>> {
+    contours(dial).iter().map(move |points| {
+        points
+            .iter()
+            .map(|[x, y]| [at[0] + x * r, at[1] + y * r])
+            .collect()
+    })
 }
 
-/// Keep the printed silhouette and the label exclusion geometry identical.
-/// The same outlines also frame the index numerals and sheet headings.
+/// Cut out the badge before printing its frame so that the incoming
+/// tracks stop flush with it, including on diagonals and cut corners.
+pub fn mask(shape: Shape, dial: Dial, at: [f32; 2], r: f32, ground: Color) -> Shape {
+    match dial {
+        Dial::Segments | Dial::Brackets => {
+            shape.rect([at[0] - r, at[1] - r, 2. * r, 2. * r], ground)
+        }
+        _ => {
+            let mut points = paths(dial, at, r).next().unwrap_or_default();
+            points.pop();
+            shape.fill(points, ground)
+        }
+    }
+}
+
 pub fn paint(mut shape: Shape, dial: Dial, at: [f32; 2], r: f32, ink: Color) -> Shape {
-    let weight = if r < 12. { 1.45 } else { 2.65 };
-    let strokes = outline(dial, at, r);
-    for (i, [a, b]) in strokes.iter().enumerate() {
-        let width = if dial == Dial::Twin && i >= strokes.len() / 2 {
-            weight * 0.48
+    for (i, mut points) in paths(dial, at, r).enumerate() {
+        let closed = points.first() == points.last();
+        if closed {
+            points.pop();
+        }
+        let width = if i == 1 && dial == Dial::Twin {
+            1.25
+        } else if r < 12. {
+            1.7
         } else {
-            weight
+            2.5
         };
-        shape = shape.segment(*a, *b, width, LineCap::Round, ink);
+        shape = shape.stroke_with(points, closed, width, LineCap::Butt, ink);
     }
     shape
 }
 
-/// Straight chords, clockwise in screen coordinates. Use the same chord
-/// count on both rings of Twin so its return stroke can be lighter.
 pub fn outline(dial: Dial, at: [f32; 2], r: f32) -> Vec<[[f32; 2]; 2]> {
     let mut out = Vec::new();
-    let mut trace = |pts: Vec<[f32; 2]>, closed: bool| {
-        out.extend(pts.windows(2).map(|pair| [pair[0], pair[1]]));
-        if closed && let (Some(&last), Some(&first)) = (pts.last(), pts.first()) {
-            out.push([last, first]);
-        }
-    };
-    let steps = ((r * TAU / 4.).ceil() as usize)
-        .clamp(16, 48)
-        .next_multiple_of(4);
-    let round = |radius| {
-        (0..steps)
-            .map(|i| polar(at, radius, TAU * i as f32 / steps as f32))
-            .collect()
-    };
-    match dial {
-        Dial::Halo => trace(round(r), true),
-        Dial::Tile => {
-            let pts = (0..steps)
-                .map(|i| {
-                    let a = TAU * i as f32 / steps as f32;
-                    let side = |x: f32| r * 1.02 * x.signum() * x.abs().sqrt();
-                    [at[0] + side(a.cos()), at[1] + side(a.sin())]
-                })
-                .collect();
-            trace(pts, true);
-        }
-        Dial::Hex => trace(regular(at, r, 6, 0.), true),
-        Dial::Octa => trace(regular(at, r, 8, PI / 8.), true),
-        Dial::Segments | Dial::Notch => {
-            let n = if dial == Dial::Segments { 6 } else { 3 };
-            let gap = if r < 12. { 0.2 } else { 0.145 };
-            let span = TAU / n as f32;
-            let count = steps.div_ceil(n);
-            for i in 0..n {
-                let start = i as f32 * span - FRAC_PI_2 + gap;
-                trace(
-                    (0..=count)
-                        .map(|j| polar(at, r, start + (span - 2. * gap) * j as f32 / count as f32))
-                        .collect(),
-                    false,
-                );
-            }
-        }
-        Dial::Twin => {
-            trace(round(r * 1.18), true);
-            trace(round(r * 0.9), true);
-        }
-        Dial::Brackets => {
-            let s = r * 1.04;
-            let arm = s * 0.56;
-            for (sx, sy) in [(-1f32, -1f32), (1., -1.), (1., 1.), (-1., 1.)] {
-                let c = [at[0] + sx * s, at[1] + sy * s];
-                trace(
-                    vec![[c[0] - sx * arm, c[1]], c, [c[0], c[1] - sy * arm]],
-                    false,
-                );
-            }
-        }
-        Dial::Orbit => {
-            let (st, ct) = (-PI / 6.).sin_cos();
-            trace(
-                (0..steps)
-                    .map(|i| {
-                        let t = i as f32 * TAU / steps as f32;
-                        let (x, y) = (r * REACH * t.cos(), r * t.sin());
-                        [at[0] + x * ct - y * st, at[1] + x * st + y * ct]
-                    })
-                    .collect(),
-                true,
-            );
-        }
-        Dial::Diamond => trace(regular(at, r * 0.86, 4, -FRAC_PI_2), true),
+    for path in paths(dial, at, r) {
+        out.extend(path.windows(2).map(|pair| [pair[0], pair[1]]));
     }
     out
 }

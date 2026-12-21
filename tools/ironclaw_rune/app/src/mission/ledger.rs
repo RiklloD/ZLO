@@ -20,7 +20,7 @@ use super::camera::HALF;
 use super::live::{self, Request};
 use super::model::NodeId;
 use super::queue::{self, Weight};
-use super::sheet::{GUTTER, HEAD_TOP, LEDGER_KEY, head_row, scale};
+use super::sheet::{CONTROL_INSET, GUTTER, HEAD_TOP, LEDGER_KEY, head_row, scale};
 use crate::state::State;
 
 /// Rows asked for at a time.
@@ -220,7 +220,7 @@ fn ledger_row(s: &State, entry: &MissionLedgerRow) -> El {
         .gap(5.)
         .child(
             text(entry.title.clone())
-                .font(TextStyle::new(14., 600.))
+                .font(crate::design::display(15.))
                 .color(p.text)
                 .truncate(),
         )
@@ -244,12 +244,10 @@ fn ledger_row(s: &State, entry: &MissionLedgerRow) -> El {
         .key(format!("{key}-open"))
         .w_full()
         .h(ROW_H - 4.)
-        .pl(GUTTER - 10.)
-        .pr(4.)
+        .pl(GUTTER - CONTROL_INSET)
         .gap(10.)
         .center_y()
-        .radius(crate::design::ROW_RADIUS)
-        .continuous_corners()
+        .radius(super::optics::CONTROL_RADIUS)
         .hover_fill(super::optics::line(p).alpha(0.07))
         .role("button")
         .cursor(rune::Cursor::Pointer)
@@ -284,9 +282,13 @@ fn ledger_row(s: &State, entry: &MissionLedgerRow) -> El {
                         }),
                 ),
         );
-    // Inset from the panel's edges, so the wash under the pointer is a
-    // rounded row and not a band.
-    el().key(key).w_full().h(ROW_H).px(10.).py(2.).child(line)
+    el().key(key)
+        .w_full()
+        .h(ROW_H)
+        .px(CONTROL_INSET)
+        .py(2.)
+        .border_sides([0., 0., 1., 0.], super::optics::rule(p))
+        .child(line)
 }
 
 pub fn view(s: &State) -> Option<El> {
@@ -349,23 +351,24 @@ pub fn view(s: &State) -> Option<El> {
     };
     let core = NodeId::Profile(ledger.profile_id.clone());
     let focused = ledger.query.focused;
-    let ice = super::optics::ice(p);
+    let cobalt = super::optics::cobalt(p);
     let head = col()
         .w_full()
-        .pl(GUTTER)
-        .pr(12.)
+        .px(CONTROL_INSET)
         .pt(HEAD_TOP)
-        .pb(10.)
+        .pb(16.)
+        .border_sides([0., 0., 1., 0.], super::optics::rule(p))
         .gap(8.)
         .child(head_row(
             s,
             Some(super::sheet::node_mark(s, &core, 12.).key("mc-ledger-mark")),
             "Ledger".to_string(),
             head_actions,
-        ))
+        ).pl(queue::BUTTON_PAD))
         .child(
             col()
                 .w_full()
+                .px(queue::BUTTON_PAD)
                 .gap(4.)
                 .child(
                     text(profile.display_name.clone())
@@ -381,26 +384,25 @@ pub fn view(s: &State) -> Option<El> {
                 ),
         )
         .child(
-            el().w_full().pr(GUTTER - 12.).pt(8.).child(
+            el().w_full().pt(8.).child(
                 row()
                     .w_full()
                     .h(38.)
-                    .px(14.)
+                    .px(queue::BUTTON_PAD)
                     .center_y()
-                    .radius(crate::design::ROW_RADIUS)
-                    .continuous_corners()
-                    // A quiet well; a fine ring of ice while it is typed in.
-                    .fill(super::optics::ground(p).alpha(0.72))
+                    .radius(super::optics::CONTROL_RADIUS)
+                    // The focus rule uses the same cobalt as the editor.
+                    .fill(super::optics::ground(p))
                     .border(
                         1.,
                         if focused {
-                            ice.alpha(0.5)
+                            cobalt
                         } else {
                             super::optics::line(p).alpha(0.28)
                         },
                     )
                     .hover_border(if focused {
-                        ice.alpha(0.5)
+                        cobalt
                     } else {
                         super::optics::line(p).alpha(0.55)
                     })
@@ -484,11 +486,11 @@ fn line_view(s: &State, i: usize) -> El {
             .gap(10.)
             .center_y()
             .child(
-                text(day.clone())
-                    .font(TextStyle::new(12., 600.).mono().tracking(0.6))
+                text(day.to_uppercase())
+                    .font(super::optics::label(11.))
                     .color(p.text_muted),
             )
-            .child(el().grow(1.).h(1.).fill(super::optics::line(p).alpha(0.23))),
+            .child(el().grow(1.).h(1.).mb(2.).fill(super::optics::rule(p))),
         Some(Line::Row(n)) => match ledger.rows.get(*n) {
             Some(entry) => ledger_row(s, entry),
             None => el(),
@@ -538,12 +540,12 @@ pub fn drawer(s: &State) -> Option<El> {
         DRAWER_W,
         2. * DRAWER_PAD + DRAWER_HEAD + rows * (DRAWER_ROW + DRAWER_GAP),
     ];
-    let mut list = super::optics::glass(col(), p)
+    let mut list = super::optics::panel(col(), p)
         .w(size[0])
         .h(size[1])
         .padding(DRAWER_PAD)
         .gap(DRAWER_GAP)
-        .radius(crate::design::PANEL_RADIUS)
+        .radius(super::optics::PANEL_RADIUS)
         .child(
             row()
                 .w_full()
@@ -610,8 +612,7 @@ pub fn drawer(s: &State) -> Option<El> {
                 .pr(3.)
                 .gap(8.)
                 .center_y()
-                .radius(crate::design::ROW_RADIUS)
-                .continuous_corners()
+                .radius(super::optics::CONTROL_RADIUS)
                 .hover_fill(p.hover)
                 .child(
                     row()

@@ -4,11 +4,11 @@
 //! the classic view. No pills and no colour: what needs the person is
 //! Nova's to say.
 
-use rune::{El, TextStyle, Tx, el, row, text};
+use rune::{El, Tx, el, row, text};
 use rune_kit::Kit;
 use zlo_client::mission::MissionPresenceMode;
 
-use super::sheet::scale;
+use super::optics;
 use crate::state::State;
 
 /// The breadcrumb: "Mission control / All profiles", or the focused profile
@@ -26,8 +26,8 @@ pub fn crumbs(s: &State) -> (String, String) {
     match profile {
         // Two spaces a side: the same rhythm as the slash the titlebar
         // itself sets between a parent and its leaf.
-        Some(name) => (format!("Mission control  /  {name}"), leaf(s)),
-        None => ("Mission control".into(), "All profiles".into()),
+        Some(name) => (format!("MISSION CONTROL  /  {name}"), leaf(s)),
+        None => ("MISSION CONTROL".into(), "All profiles".into()),
     }
 }
 
@@ -46,7 +46,10 @@ fn presence_label(mode: MissionPresenceMode) -> (&'static str, &'static str) {
     match mode {
         MissionPresenceMode::Here => ("Here", "You are here: a nudge, then a notification"),
         MissionPresenceMode::Away => ("Away", "You are away: what needs you goes to your phone"),
-        MissionPresenceMode::Quiet => ("Quiet", "Quiet: amber dots on the map and nothing more"),
+        MissionPresenceMode::Quiet => (
+            "Quiet",
+            "Quiet: orange diamonds on the map and nothing more",
+        ),
     }
 }
 
@@ -68,22 +71,21 @@ fn word(s: &State, key: &str, caption: Option<&str>, label: &str) -> El {
         .px(7.)
         .gap(5.)
         .center_y()
-        .radius(crate::design::CONTROL_RADIUS)
-        .continuous_corners()
+        .radius(optics::CONTROL_RADIUS)
         .hover_fill(p.hover)
         .press_scale(crate::design::motion::press())
         .role("button")
         .cursor(rune::Cursor::Pointer);
     if let Some(caption) = caption {
         line = line.child(
-            text(caption.to_string())
-                .font(TextStyle::new(scale::SECONDARY, 400.))
+            text(caption.to_uppercase())
+                .font(optics::label(10.))
                 .color(p.text_faint),
         );
     }
     line.child(
-        text(label.to_string())
-            .font(TextStyle::new(scale::BODY, 600.))
+        text(label.to_uppercase())
+            .font(optics::label(11.))
             .color(p.text),
     )
 }
@@ -110,7 +112,7 @@ pub fn titlebar_actions(s: &State, _k: &Kit) -> Option<El> {
     let mode = s.prefs.mission_presence;
     let (name, help) = presence_label(mode);
     bar = bar.child(
-        word(s, "mc-presence", Some("You are"), &name.to_lowercase())
+        word(s, "mc-presence", Some("You are"), name)
             .label(format!("Presence: {name}"))
             .help(help)
             .on_press(|s: &mut State| {
@@ -125,7 +127,7 @@ pub fn titlebar_actions(s: &State, _k: &Kit) -> Option<El> {
                 .h(13.)
                 .mx(3.)
                 .inert()
-                .fill(super::optics::line(&s.palette).alpha(0.32)),
+                .fill(optics::line(&s.palette).alpha(0.32)),
         )
         .child(
             word(s, "mc-classic", None, "Classic")

@@ -98,6 +98,13 @@ fn the_ledger_is_drawn_from_its_core_and_goes_back_into_it() {
         summary.rect[3] >= 28.,
         "long ledger outcomes get a second line"
     );
+    let elements = rt.elements();
+    let search = elements.iter().find(|e| e.key.as_deref() == Some("mc-ledger-search")).expect("search field");
+    assert!((search.rect[0]-summary.rect[0]).abs() <= 1., "search text aligns with row copy");
+    let right = search.rect[0] + search.rect[2];
+    for action in elements.iter().filter(|e| matches!(e.text.as_deref(), Some("Keep" | "Close"))) {
+        assert!((action.rect[0]+action.rect[2]-right).abs() <= 1., "{:?} misses the right column",action.text);
+    }
 
     key(&mut rt, Key::Escape);
     settle(&mut rt);
@@ -144,6 +151,27 @@ fn a_sheet_on_a_decision_shows_its_question_once() {
             .any(|e| !e.exiting && inside(e.rect) && e.text.as_deref() == Some("Needs you")),
         "no second word saying what the question says"
     );
+}
+
+#[test]
+fn the_active_row_and_compact_badge_keep_their_contrast_in_both_schemes() {
+    for scheme in ["dark", "light"] {
+        let mut rt = runtime(fixtures::sheet_decision);
+        rt.set_viewport((1440., 900.), 1.);
+        rt.update(move |s, _| {
+            s.prefs.scheme = scheme.into();
+            s.set_palette(crate::design::resolve(&s.prefs, false));
+        });
+        settle(&mut rt);
+        let elements = rt.elements();
+        let get = |key: &str| elements.iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("missing {key}"));
+        let panel = get("mc-index");
+        let wash = get("mc-ix-wash");
+        assert!(wash.rect[0] >= panel.rect[0]+1.);
+        assert_ne!(wash.fill, panel.fill);
+        assert_eq!(wash.border_color, Some(super::optics::cobalt(&rt.state.palette)));
+        assert_eq!(get("mc-fold-tile").fill, rt.state.palette.text);
+    }
 }
 
 #[test]

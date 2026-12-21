@@ -1,10 +1,17 @@
-//! Shared materials for every level of the map, the legend and panels.
+//! Shared print, surfaces, station signs and routes for both map scales.
 use crate::design::{Palette, themes};
-use rune::{Color, El, LineCap, Path, Shape, el};
+use rune::{Color, El, LineCap, Shape, TextStyle, el};
 use zlo_client::mission::MapTaskState;
 
-/// Keep map signals consistent when a custom accent or editor preset is
-/// selected. The window itself uses the person's chosen theme.
+pub const PANEL_RADIUS: f32 = 5.;
+pub const CONTROL_RADIUS: f32 = 3.;
+pub const TRUNK: f32 = 3.;
+
+pub fn label(size: f32) -> TextStyle {
+    TextStyle::new(size, 600.).mono().tracking(0.055 * size)
+}
+
+/// The signals keep their meaning across editor themes and accent overrides.
 fn studio(p: &Palette) -> &'static themes::ThemeSeed {
     themes::find(if p.light {
         themes::DEFAULT_LIGHT_THEME
@@ -13,216 +20,230 @@ fn studio(p: &Palette) -> &'static themes::ThemeSeed {
     })
 }
 
-pub fn ice(p: &Palette) -> Color {
+pub fn cobalt(p: &Palette) -> Color {
     Color::srgb(studio(p).accent)
 }
-pub fn mint(p: &Palette) -> Color {
+pub fn emerald(p: &Palette) -> Color {
     Color::srgb(studio(p).success)
 }
-pub fn coral(p: &Palette) -> Color {
+pub fn crimson(p: &Palette) -> Color {
     Color::srgb(studio(p).danger)
 }
-/// Use stronger ochre (p.warning) for small type on paper.
-pub fn amber(p: &Palette) -> Color {
-    if p.light {
-        Color::srgb(0xb8680a)
-    } else {
-        Color::srgb(studio(p).warning)
-    }
+pub fn orange(p: &Palette) -> Color {
+    Color::srgb(if p.light { 0xd94100 } else { 0xff5c1a })
 }
-
-pub fn state_ink(p: &Palette, state: MapTaskState) -> Color {
-    match state {
-        MapTaskState::NeedsYou => amber(p),
-        MapTaskState::Working => ice(p),
-        MapTaskState::NewResult => mint(p),
-        MapTaskState::Broken => coral(p),
-        MapTaskState::Queued | MapTaskState::Limited => line(p).alpha(0.80),
-        MapTaskState::Done => line(p).alpha(0.62),
-    }
-}
-
 pub fn line(p: &Palette) -> Color {
-    Color::srgb(if p.light { 0x5a5e66 } else { 0xa9b0c0 })
+    Color::srgb(if p.light { 0x6a6a63 } else { 0x8f8e86 })
 }
-
+pub fn rule(p: &Palette) -> Color {
+    Color::srgb(if p.light { 0xd2d1ca } else { 0x3a3a35 })
+}
 pub fn ground(p: &Palette) -> Color {
     Color::srgb(studio(p).bg)
+}
+/// Match the drawing field close to its centre, where labels knock out
+/// the routes underneath them.
+pub fn label_ground(p: &Palette) -> Color {
+    Color::srgb(if p.light { 0xeeeee9 } else { 0x131312 })
 }
 
 pub fn plate(p: &Palette) -> Color {
     Color::srgb(studio(p).card)
 }
-
-/// Words on the map, with the ground's own colour close round each glyph:
-/// a link or a ring that passes behind them goes under the words instead
-/// of striking them through, and no box shows.
-pub fn haloed(words: El, p: &Palette) -> El {
-    let g = ground(p);
-    words
-        .text_shadow(0., 0., 1.5, g)
-        .text_shadow(0., 0., 2.5, g)
-        .text_shadow(0., 0., 2.5, g)
-        .text_shadow(0., 0., 4., g)
+pub fn panel(e: El, p: &Palette) -> El {
+    e.radius(PANEL_RADIUS)
+        .fill(if p.light {
+            plate(p)
+        } else {
+            Color::srgb(studio(p).shell)
+        })
+        .border(1., rule(p))
+        .shadow(
+            2.,
+            0.,
+            Color::BLACK.alpha(if p.light { 0.10 } else { 0.55 }),
+        )
 }
-pub fn thread(p: &Palette, state: MapTaskState) -> Color {
+
+pub fn state_ink(p: &Palette, state: MapTaskState) -> Color {
     match state {
-        MapTaskState::NeedsYou => amber(p).alpha(0.84),
-        MapTaskState::Working => ice(p).alpha(if p.light { 0.81 } else { 0.77 }),
-        MapTaskState::NewResult => mint(p).alpha(0.76),
-        MapTaskState::Broken => coral(p).alpha(0.70),
-        MapTaskState::Queued => line(p).alpha(if p.light { 0.3 } else { 0.2 }),
-        _ => line(p).alpha(if p.light { 0.4 } else { 0.28 }),
+        MapTaskState::NeedsYou => orange(p),
+        MapTaskState::Working => cobalt(p),
+        MapTaskState::NewResult => emerald(p),
+        MapTaskState::Broken => crimson(p),
+        MapTaskState::Queued | MapTaskState::Limited => line(p),
+        MapTaskState::Done => line(p).alpha(0.8),
     }
 }
-pub const TRUNK: f32 = 2.8;
+
+/// Knock the links out behind the letters.
+pub fn haloed(words: El, p: &Palette) -> El {
+    let g = label_ground(p);
+    words
+        .text_shadow(0., 0., 1., g)
+        .text_shadow(0., 0., 2., g)
+        .text_shadow(0., 0., 2., g)
+}
+
+pub fn thread(p: &Palette, state: MapTaskState) -> Color {
+    let opacity = match state {
+        MapTaskState::Done => 0.46,
+        MapTaskState::Queued | MapTaskState::Limited => 0.58,
+        _ => 0.96,
+    };
+    state_ink(p, state).alpha(opacity)
+}
 
 pub fn branch_width(state: MapTaskState) -> f32 {
     match state {
-        MapTaskState::NeedsYou => 1.8,
-        MapTaskState::Working | MapTaskState::NewResult => 1.75,
-        MapTaskState::Broken => 1.5,
-        MapTaskState::Queued | MapTaskState::Limited | MapTaskState::Done => 0.9,
+        MapTaskState::Queued | MapTaskState::Limited | MapTaskState::Done => 1.,
+        _ => 1.8,
     }
 }
 
-/// Opaque across the entire plate, including where the map's links and
-/// the moving tether pass underneath. A single machined edge at all sizes.
-pub fn glass(e: El, p: &Palette) -> El {
-    let shadow = Color::srgb(if p.light { 0x30291e } else { 0x070a10 });
-    let base = Color::srgb(studio(p).shell);
-    e.continuous_corners()
-        .fill(base)
-        .gradient(plate(p), plate(p).alpha(if p.light { 0.72 } else { 0.15 }))
-        .border(1., line(p).alpha(if p.light { 0.26 } else { 0.30 }))
-        .shadow(2., 4., shadow.alpha(if p.light { 0.07 } else { 0.26 }))
-        .shadow(8., 22., shadow.alpha(if p.light { 0.09 } else { 0.30 }))
+/// The decision diamond has the same footprint as the other signs.
+pub fn diamond(d: f32, ink: Color) -> El {
+    let c = d / 2.;
+    el().size(d, d)
+        .inert()
+        .shape(Shape::new().fill([[c, 0.], [d, c], [c, d], [0., c]], ink))
 }
 
-/// One drawing for the graph, attention target, legend and sheet. The
-/// silhouettes must stay distinct even without colour at legend size.
+/// One sign per state, shared by the map, legend, sheet and counters.
 pub fn task_mark(e: El, d: f32, p: &Palette, state: MapTaskState) -> El {
     let ink = state_ink(p, state);
     let paper = ground(p);
-    let weight = (0.125 * d).max(1.35);
-    let mark = e.size(d, d).radius(d / 2.).center();
-    let dot = |size: f32| el().size(size, size).radius(size / 2.).fill(ink);
+    let weight = (0.14 * d).max(1.25);
+    let mark = e.size(d, d).center();
+    let square = |size: f32| el().size(size, size).fill(ink);
     match state {
-        MapTaskState::NeedsYou => mark
+        MapTaskState::NeedsYou => mark.child(diamond(d, ink)),
+        MapTaskState::Working => mark.fill(paper).border(weight, ink).child(square(d * 0.42)),
+        MapTaskState::NewResult => mark
             .fill(ink)
-            .outline((d * 0.09).max(1.), d * 0.13, ink)
-            .child(
-                el().size((d * 0.17).max(2.), d * 0.53)
-                    .radius(0.6)
-                    .fill(paper),
-            ),
-        MapTaskState::NewResult => mark.fill(ink).child(
-            el().size(d * 0.55, d * 0.55)
-                .radius(d * 0.275)
-                .border((d * 0.0875).max(1.), paper),
-        ),
-        MapTaskState::Working => mark.fill(paper).border(weight, ink).child(dot(d * 0.38)),
-        MapTaskState::Broken => mark
-            .fill(paper)
-            .border(weight, ink)
-            .child(cross(d * 0.36, ink)),
-        MapTaskState::Queued | MapTaskState::Limited => {
-            mark.fill(paper).border(1.35, ink).border_dash(2., 2.4)
+            .child(el().size(d * 0.38, d * 0.38).fill(paper)),
+        MapTaskState::Broken => {
+            let lo = d * 0.29;
+            let hi = d - lo;
+            mark.fill(paper).border(weight, ink).shape(
+                Shape::new()
+                    .segment([lo, lo], [hi, hi], weight * 0.85, LineCap::Butt, ink)
+                    .segment([hi, lo], [lo, hi], weight * 0.85, LineCap::Butt, ink),
+            )
         }
-        MapTaskState::Done => mark.border(1., Color::TRANSPARENT).child(dot(d * 0.50)),
+        MapTaskState::Queued | MapTaskState::Limited => mark
+            .fill(paper)
+            .border(1.4, ink)
+            .border_dash(d / 4., d / 4.),
+        MapTaskState::Done => mark.child(square(d * 0.48)),
     }
 }
 
-/// The standby bar also fits the smaller hub used near a dense task fan.
 pub fn standby(d: f32, p: &Palette) -> El {
-    el().size(d * 0.48, (d * 0.115).max(1.6))
-        .radius(0.75)
-        .fill(line(p))
+    el().size(d * 0.5, (d * 0.125).max(2.)).fill(line(p))
 }
 
-/// A ring round a hub that says how its work stands: one arc per state,
-/// as long as that state's share, clockwise from the top. `d` is the
-/// ring's diameter; `parts` are (count, colour), in the order drawn.
+/// State shares wrap the four sides of a square. Trace through each corner
+/// between the endpoints, including for a single state spanning all sides.
 pub fn gauge(d: f32, parts: &[(usize, Color)], track: Color) -> El {
-    const WIDTH: f32 = 3.;
-    let total: usize = parts.iter().map(|(n, _)| n).sum();
-    let c = [d / 2., d / 2.];
-    let r = d / 2. - WIDTH / 2.;
-    let shown = parts.iter().filter(|(n, _)| *n > 0).count();
-    // Arcs keep a gap between them; one state alone closes the ring.
-    let gap = if shown > 1 { 0.29 } else { 0. };
+    let total = parts.iter().map(|(n, _)| n).sum::<usize>().max(1);
     let mut shape = Shape::new();
-    let mut at = -std::f32::consts::FRAC_PI_2;
+    let mut at = 0.;
+    let point = |t: f32| {
+        let x = 1.5 + t.fract() * (d - 3.);
+        match t as usize % 4 {
+            0 => [x, 1.5],
+            1 => [d - 1.5, x],
+            2 => [d - x, d - 1.5],
+            _ => [1.5, d - x],
+        }
+    };
     for (n, ink) in parts.iter().filter(|(n, _)| *n > 0) {
-        let sweep = std::f32::consts::TAU * *n as f32 / total.max(1) as f32;
-        let (a0, a1) = (at + gap / 2., at + (sweep - gap / 2.).max(gap / 2. + 0.02));
-        shape = shape.stroke_path(&Path::arc(c, r, a0, a1), WIDTH, LineCap::Round, *ink);
-        at += sweep;
+        let span = 4. * *n as f32 / total as f32;
+        let gap = if span < 4. {
+            0.028_f32.min(span / 5.)
+        } else {
+            0.
+        };
+        let (a, b) = (at + gap, at + span - gap);
+        let mut path = vec![point(a)];
+        for i in (a.floor() as usize + 1)..b.ceil() as usize {
+            path.push(point(i as f32));
+        }
+        path.push(point(b));
+        let closed = span == 4.;
+        if closed {
+            path.pop();
+        }
+        shape = shape.stroke_with(path, closed, 3., LineCap::Butt, *ink);
+        at += span;
     }
-    rune::el()
-        .size(d, d)
-        .radius(d / 2.)
-        .border(WIDTH, track)
+    el().size(d, d)
+        .radius(2.)
+        .border(3., track)
+        .clip_rounded(2.)
         .inert()
         .shape(shape)
 }
 
-/// The small cross of work that stopped, `d` across.
-fn cross(d: f32, ink: Color) -> El {
-    let weight = if d < 4. { 1.3 } else { 1.8 };
-    let shape = Shape::new()
-        .segment([0., 0.], [d, d], weight, LineCap::Butt, ink)
-        .segment([d, 0.], [0., d], weight, LineCap::Butt, ink);
-    rune::el().size(d, d).inert().shape(shape)
+/// An axial departure, a 45-degree transfer and an axial arrival. The
+/// route stays inside its endpoints' bounds, even mid-flight. Drop empty
+/// legs so a horizontal, vertical or diagonal link is just one stroke.
+pub fn filament(a: [f32; 2], b: [f32; 2]) -> Vec<[f32; 2]> {
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    if a == b {
+        return vec![a];
+    }
+    if dx == 0. || dy == 0. || dx.abs() == dy.abs() {
+        return vec![a, b];
+    }
+    let diagonal = dx.abs().min(dy.abs());
+    let axial = [dx - dx.signum() * diagonal, dy - dy.signum() * diagonal];
+    let mut points = vec![
+        a,
+        [a[0] + axial[0] * 0.4, a[1] + axial[1] * 0.4],
+        [b[0] - axial[0] * 0.6, b[1] - axial[1] * 0.6],
+        b,
+    ];
+    points.dedup_by(|u, v| (u[0] - v[0]).abs() + (u[1] - v[1]).abs() < 0.001);
+    points
 }
 
-/// Short chords bound the zoom cost of a translucent path. Close up, the
-/// heavier trunks get a wash under the stroke and a socket at the hub.
 pub fn strand(
-    mut shape: Shape,
+    shape: Shape,
     a: [f32; 2],
     b: [f32; 2],
     ink: Color,
     weight: f32,
-    near: bool,
 ) -> Shape {
-    let steps = if near { 12 } else { 6 };
-    let [dx, dy] = [b[0] - a[0], b[1] - a[1]];
-    let mut last = a;
-    let mut socket = None;
-    for i in 1..=steps {
-        let t = i as f32 / steps as f32;
-        let bow = 0.34 * t * (1. - t);
-        let next = [a[0] + t * dx - bow * dy, a[1] + t * dy + bow * dx];
-        if near && weight == TRUNK {
-            shape = shape.segment(
-                last,
-                next,
-                weight + 2.,
-                LineCap::Butt,
-                ink.alpha(ink.a * 0.12),
-            );
-        }
-        shape = shape.segment(last, next, weight, LineCap::Butt, ink);
-        if near && weight == TRUNK && i == steps - 2 {
-            socket = Some(next);
-        }
-        last = next;
-    }
-    // Cover the join of both chords with the socket's recessed pin.
-    if let Some([x, y]) = socket {
-        shape = shape
-            .rounded_rect([x - 1.15, y - 1.15, 2.3, 2.3], 1.15, ink)
-            .rounded_rect(
-                [x - 0.60, y - 0.60, 1.2, 1.2],
-                0.60,
-                Color::srgb(0x11141c).alpha(0.85 * ink.a),
-            );
-    }
-    shape
+    // The camera holds strokes at screen weight. A filled square at a
+    // bend would zoom with the world, protruding beyond both legs.
+    shape.stroke_with(filament(a, b), false, weight, LineCap::Butt, ink)
 }
 
-/// The count of live subagents is a short row of ticks above the ring.
+#[test]
+fn routes_stay_octilinear_through_all_quadrants() {
+    let a = [7.5, -12.25];
+    for dx in [-50., -10., 0., 10., 50.] {
+        for dy in [-50., -10., 0., 10., 50.] {
+            let b = [a[0] + dx, a[1] + dy];
+            let route = filament(a, b);
+            assert_eq!(route.first(), Some(&a));
+            assert_eq!(route.last(), Some(&b));
+            if dx == 0. || dy == 0. || dx.abs() == dy.abs() {
+                assert!(route.len() <= 2, "straight routes have no bends");
+            }
+            for pair in route.windows(2) {
+                let x = (pair[0][0] - pair[1][0]).abs();
+                let y = (pair[0][1] - pair[1][1]).abs();
+                assert!(x + y > 0. && (x == 0. || y == 0. || (x - y).abs() < 0.001));
+            }
+        }
+    }
+}
+
+/// Subagent ticks sit above the station.
 pub fn satellites(count: u32, d: f32, ink: Color) -> El {
     let offset = d / 2. - 14.;
     el().size(28., 28.)

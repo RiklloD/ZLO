@@ -104,14 +104,25 @@ impl NodeLive {
         Self {
             scale: Live::new(scale),
             offset: Live::new([0., 0.]),
-            pulse_at: Live::new([0., 0.]),
+            pulse_at: Live::new([0.92, 1.]),
             pulse_alpha: Live::new(0.),
         }
     }
 
+    pub fn highlight(&self, key: String, d: f32, ink: Color) -> El {
+        let size = d * 0.42;
+        let off = (d - size) / 2.;
+        el().key(key)
+            .pin(Some(off), Some(off), None, None)
+            .size(size, size)
+            .fill(ink)
+            .inert()
+            .live_opacity(self.pulse_alpha.smooth(PULSE_FADE))
+    }
+
     /// Bind the report dot that travels this node's link.
     pub fn bind_pulse(&self, dot: El) -> El {
-        dot.live_offset(
+        dot.live_trim(
             self.pulse_at
                 .smooth(PULSE_OUT)
                 .rest_with(rune::Anim::INSTANT),
@@ -310,14 +321,14 @@ impl Motion {
         }
     }
 
-    /// A task did something: one dot travels `delta` (to its project) and
+    /// On a task report one segment travels back to the project and
     /// fades. Nothing under reduced motion.
-    pub fn pulse(&self, id: &NodeId, delta: [f32; 2], reduced: bool) {
+    pub fn pulse(&self, id: &NodeId, reduced: bool) {
         if reduced {
             return;
         }
         if let Some(node) = self.nodes.get(id) {
-            node.pulse_at.pulse(delta, [0., 0.], PULSE_HOLD * 3);
+            node.pulse_at.pulse([0., 0.08], [0.92, 1.], PULSE_HOLD * 3);
             node.pulse_alpha.pulse(0.9, 0., PULSE_HOLD);
         }
     }
@@ -533,7 +544,7 @@ impl Motion {
     pub fn planning_ring(&self, key: String, d: f32, color: Color) -> El {
         el().key(key)
             .size(d, d)
-            .radius(d / 2.)
+            .radius(4.)
             .border(1.25, color)
             .border_dash(DASH.0, DASH.1)
             .live_dash_phase(&self.dash)
@@ -561,43 +572,25 @@ pub(super) fn land(s: &mut State, now: Instant) -> (bool, Option<Instant>) {
 /// How long a settling project takes to reach its core.
 pub const SETTLE_TIME: Duration = Duration::from_millis(380);
 
-/// The amber mark round an unseen attention dot: a crisp ring standing off
-/// the dot, still. `on` is false once the item is seen: then there is no
-/// ring. Unseen is unmistakable without moving.
+/// A second diamond frames unseen decisions without waking the renderer.
 pub fn ping(key: &str, d: f32, color: Color, on: bool) -> Option<El> {
     on.then(|| {
-        let ring = d * 2.;
-        let off = (ring - d) / 2.;
+        let side = d + 6.;
+        let half = side / 2.;
+        let off = (side - d) / 2.;
         el().key(format!("{key}-ping")).size(d, d).inert().child(
             el().key(format!("{key}-ping-ring"))
                 .pin(Some(-off), Some(-off), None, None)
-                .size(ring, ring)
-                .radius(ring / 2.)
-                .border(1.5, color.alpha(0.9)),
+                .size(side, side)
+                .shape(rune::Shape::new().stroke_with(
+                    [[half, 0.], [side, half], [half, side], [0., half]],
+                    true,
+                    1.5,
+                    rune::LineCap::Butt,
+                    color,
+                )),
         )
     })
-}
-
-/// A working ring's mark: one arc of light that fades along its tail, on a
-/// ring `d` points across and `width` thick. The highlight is stationary.
-pub fn sheen(key: String, d: f32, width: f32, ink: Color) -> El {
-    let r = d / 2.;
-    el().key(key)
-        .size(d, d)
-        .radius(r)
-        .inert()
-        .conic_gradient(
-            [0.5, 0.5],
-            -0.24,
-            [
-                (0., ink.alpha(0.)),
-                (0.55, ink.alpha(0.)),
-                (0.9, ink.alpha(ink.a * 0.55)),
-                (0.995, ink),
-                (1., ink.alpha(0.)),
-            ],
-        )
-        .cutout_circle([r, r], r - width - 0.5, r - width + 0.5)
 }
 
 /// The flow's carrier: an unseen point that rests at zero. Light no longer
@@ -630,7 +623,7 @@ pub fn flare_els(flare: &Flare, ink: Color) -> Vec<El> {
         .live_opacity(flare.shown.smooth_with(tween(0.04, Easing::EASE_OUT, hit)))
         .child(
             el().size(d, d)
-                .radius(d / 2.)
+                .radius(4.)
                 .border(1.5, ink)
                 .live_scale(
                     flare
@@ -650,7 +643,7 @@ pub fn flare_els(flare: &Flare, ink: Color) -> Vec<El> {
         .live_opacity(flare.shown.smooth_with(tween(0.04, Easing::EASE_OUT, hit)))
         .child(
             el().size(f, f)
-                .radius(f / 2.)
+                .radius(1.)
                 .fill(Color::WHITE.mix(ink, 0.35))
                 .border(1., ink)
                 .live_scale(
@@ -679,7 +672,7 @@ pub fn flare_els(flare: &Flare, ink: Color) -> Vec<El> {
                 )
                 .child(
                     el().size(dd, dd)
-                        .radius(dd / 2.)
+                        .radius(1.)
                         .fill(Color::WHITE.mix(ink, 0.3))
                         .border(1., ink)
                         .live_opacity(flare.gone.smooth_with(tween(

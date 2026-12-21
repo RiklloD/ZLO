@@ -1,4 +1,4 @@
-//! The stage: the world layer with every profile on it, the amber dots,
+//! The stage: the world layer with every profile on it, the orange diamonds,
 //! and the pointer's ways of moving the camera (drag, wheel, pinch).
 
 use std::sync::LazyLock;
@@ -33,13 +33,13 @@ static ATMOSPHERE: LazyLock<ShaderSpec> =
     LazyLock::new(|| ShaderSpec::new(include_str!("shaders/atmosphere.wgsl")));
 
 /// A static drafting grid lit from above the free stage. The CPU fallback
-/// uses the same ground and light, without the fine ruling.
+/// uses the same matte ground without the fine ruling.
 fn atmosphere(s: &State) -> El {
     let p = &s.palette;
-    let [vw, vh] = s.mission.camera.viewport;
+    let [vw, _] = s.mission.camera.viewport;
     let [left, right] = stage_edges(s);
     let centre = [((left + right) / 2. / vw.max(1.)).clamp(0., 1.), 0.5];
-    let light = rune::Color::srgb(if p.light { 0xf8f5ed } else { 0x1b202c });
+    let light = optics::label_ground(p);
     let ink = optics::line(p);
     let ground = optics::ground(p);
     el().key(if p.light {
@@ -51,21 +51,14 @@ fn atmosphere(s: &State) -> El {
     .inert()
     .a11y_hidden()
     .fill(ground)
-    .radial_gradient(
-        [centre[0] - 0.08, centre[1] - 0.15],
-        [vw * 0.62, vh * 0.8],
-        [(0., light.alpha(0.8)), (1., light.alpha(0.))],
-    )
     .shader(
         ElementShader::new(&*ATMOSPHERE)
             .uniform_color(ground)
-            .uniform_color(light.alpha(1.))
+            .uniform_color(light)
             .uniform_color(ink)
-            .uniform_f32(32.)
+            .uniform_f32(112.)
             .uniform_vec2(centre)
-            .uniform_f32(if p.light { 1. } else { 0. })
-            .uniform_color(p.bg)
-            .uniform_f32(if s.prefs.status_bar_hidden { 0. } else { 1. }),
+            .uniform_f32(if p.light { 1. } else { 0. }),
     )
 }
 
@@ -89,7 +82,7 @@ pub(super) fn attention_pos(placed: &Placed, item: &AttentionItem) -> Option<[f3
     task.or(project.map(|pj| pj.pos)).or(Some(pp.center))
 }
 
-/// The amber dots: real elements at every level, one per node that needs
+/// The orange diamonds: real elements at every level, one per node that needs
 /// the person, pinging while any of its items is unseen.
 fn attention_dots(s: &State) -> Vec<El> {
     let p = &s.palette;
@@ -117,8 +110,12 @@ fn attention_dots(s: &State) -> Vec<El> {
             .any(|a| attention_pos(&s.mission.placed, a) == Some(pos));
         let key = format!("mc-attn-{}", item.source_ref);
         let source = item.source_ref.clone();
-        let d = ATTENTION_D;
-        // The dot in the middle of a wider box that takes the pointer: at
+        let d = if m.camera.level >= Level::L2 {
+            ATTENTION_D
+        } else {
+            13.
+        };
+        // The diamond in a wider box that takes the pointer: at
         // the overview it is the only thing to press on its node.
         let (hit, o) = (ATTENTION_HIT, (ATTENTION_HIT - d) / 2.);
         let mut dot = el()
@@ -131,9 +128,9 @@ fn attention_dots(s: &State) -> Vec<El> {
             )
             .size(hit, hit)
             .screen_box(true);
-        let ink = optics::amber(p);
+        let ink = optics::orange(p);
         if stepped_back(&item.profile_id) {
-            // A neighbour that stepped back is its dial, in amber while
+            // A neighbour that stepped back is its dial, in orange while
             // something of it waits: its dots go with its tasks.
             dots.push(
                 dot.inert()
@@ -143,7 +140,7 @@ fn attention_dots(s: &State) -> Vec<El> {
                         el().key(format!("{key}-dot"))
                             .pin(Some(o), Some(o), None, None)
                             .size(d, d)
-                            .radius(d / 2.)
+                            .rotate(std::f32::consts::FRAC_PI_4)
                             .fill(ink),
                     ),
             );
@@ -151,14 +148,12 @@ fn attention_dots(s: &State) -> Vec<El> {
         }
         // The keyed attention target is painted over its task. Back it
         // with an opaque well so their two emblems never show together.
-        dot = dot.child(
-            el().pin(Some(o - 6.), Some(o - 6.), None, None)
-                .size(d + 12., d + 12.)
-                .radius(d)
-                .inert()
-                .fill(optics::ground(p))
-                .shadow(0., 4., ink.alpha(0.20)),
-        );
+        dot = dot.child(optics::diamond(d + 4., optics::ground(p)).pin(
+            Some(o - 2.),
+            Some(o - 2.),
+            None,
+            None,
+        ));
         if let Some(ping) = motion::ping(&key, d, ink, unseen && live) {
             dot = dot.child(ping.pin(Some(o), Some(o), None, None));
         }
@@ -385,7 +380,7 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El
         }
         children.extend(far::profile(s, pp, profile, look, drop));
     }
-    // The focused profile's elements over every painted profile, the amber
+    // The focused profile's elements over every painted profile, the orange
     // dots over everything. The carrier of the light its working links run
     // with is their sibling.
     if !near.is_empty() {
@@ -470,7 +465,21 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El
         .on_layout(|s: &mut State, rect: [f32; 4]| resized(s, [rect[2], rect[3]]))
         // Words, symbols and the painted dial all occlude the tether.
         .children(sheet::tether(s))
-        .child(viewport);
+        .child(viewport)
+        .child(
+            el().pin(Some(0.), Some(0.), Some(0.), None)
+                .h(1.)
+                .fill(optics::rule(p))
+                .inert(),
+        );
+    if !s.prefs.status_bar_hidden {
+        page = page.child(
+            el().pin(Some(0.), None, Some(0.), Some(0.))
+                .h(1.)
+                .fill(optics::rule(p))
+                .inert(),
+        );
+    }
     if index_shown(s) {
         page = page.child(index::view(s, INDEX_W));
     }
@@ -495,7 +504,7 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El
 fn legend(s: &State) -> El {
     use zlo_client::mission::MapTaskState as T;
     let p = &s.palette;
-    const D: f32 = 10.;
+    const D: f32 = 12.;
     let mark = |state| optics::task_mark(el(), D, p, state);
     let items = [
         (T::NeedsYou, "Needs you"),
@@ -516,13 +525,13 @@ fn legend(s: &State) -> El {
         )
         .h(22.)
         .center()
-        .gap(18.)
+        .gap(20.)
         .inert()
         .a11y_hidden()
         .children(items.into_iter().map(|(state, words)| {
             row().gap(7.).center_y().child(mark(state)).child(
-                text(words)
-                    .font(TextStyle::new(11., 500.).mono())
+                text(words.to_uppercase())
+                    .font(optics::label(10.5))
                     .color(p.text_muted),
             )
         }))
@@ -559,13 +568,9 @@ fn section_strip(s: &State) -> El {
             .px(13.)
             .gap(6.)
             .center_y()
-            .radius(crate::design::CONTROL_RADIUS)
-            .fill(if on {
-                optics::line(p).alpha(0.18)
-            } else {
-                rune::Color::TRANSPARENT
-            })
-            .hover_fill(p.hover)
+            .radius(optics::CONTROL_RADIUS)
+            .fill(if on { p.text } else { rune::Color::TRANSPARENT })
+            .hover_fill(if on { p.text } else { p.hover })
             .press_scale(crate::design::motion::press())
             .role("button")
             .cursor(rune::Cursor::Pointer)
@@ -574,15 +579,15 @@ fn section_strip(s: &State) -> El {
                 tx.animated();
                 show_section(s, name.clone());
             })
-            .child(text(label).font(TextStyle::new(12., 600.)).color(if on {
-                p.text
+            .child(text(label).font(TextStyle::new(12., 700.)).color(if on {
+                p.bg
             } else {
                 p.text_muted
             }))
             .child(
                 text(count.to_string())
-                    .font(TextStyle::new(11., 400.).mono())
-                    .color(p.text_faint),
+                    .font(TextStyle::new(11., 500.).mono())
+                    .color(if on { p.bg } else { p.text_faint }),
             )
     });
     // Centred on the stage: between the index and an open side panel.
@@ -591,18 +596,18 @@ fn section_strip(s: &State) -> El {
         .key("mc-sections")
         .pin(
             Some(left),
-            Some(nova::room(s, panel_room(s)) - 2.),
+            Some(nova::room(s, panel_room(s)) + 2.),
             Some((m.camera.viewport[0] - right).max(0.)),
             None,
         )
         .h(30.)
         .center()
         .child(
-            // The deck's own glass and rim, a size down.
-            optics::glass(row(), p)
+            // A compact bank of section switches.
+            optics::panel(row(), p)
                 .gap(2.)
                 .padding(2.)
-                .radius(crate::design::ROW_RADIUS)
+                .radius(optics::CONTROL_RADIUS)
                 .role("group")
                 .label("Sections")
                 .children(chips),
