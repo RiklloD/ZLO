@@ -1,11 +1,7 @@
-//! The ten dial designs a profile can wear. A profile keeps its dial: the
-//! default comes from its id (and is stored the first time it is seen, so
-//! two profiles rarely share one), and the person changes it from the
-//! command menu ("Dial shape"). Dials never change by themselves.
-//!
-//! The shape is the mark at the middle of a profile's graph (and its mark
-//! in the rail and a sheet's header); the graph itself stands free, with
-//! nothing drawn round it. [`paint`] is the one entry point.
+//! The ten circular / precision astrolabe dial designs a profile can wear.
+//! A profile keeps its dial: the default comes from its id (and is stored
+//! the first time it is seen, so two profiles rarely share one), and the
+//! person changes it from the command menu ("Dial shape").
 
 use rune::{Color, LineCap, Shape};
 
@@ -23,7 +19,6 @@ pub enum Dial {
     Notch,
     Brackets,
     Orbit,
-    /// A square stood on its corner.
     Diamond,
 }
 
@@ -40,21 +35,21 @@ pub const ALL: [Dial; 10] = [
     Dial::Diamond,
 ];
 
-/// How far past its radius a dial may reach: what
-/// a canvas that paints one must leave round it.
+/// How far past its radius a dial may reach: what a canvas that paints one
+/// must leave round it.
 pub const REACH: f32 = 1.24;
 
 impl Dial {
     pub fn name(self) -> &'static str {
         match self {
             Self::Halo => "Halo",
-            Self::Tile => "Tile",
+            Self::Tile => "Ring",
             Self::Hex => "Hex",
             Self::Octa => "Octagon",
-            Self::Segments => "Segments",
+            Self::Segments => "Arcs",
             Self::Twin => "Twin",
             Self::Notch => "Notch",
-            Self::Brackets => "Brackets",
+            Self::Brackets => "Compass",
             Self::Orbit => "Orbit",
             Self::Diamond => "Diamond",
         }
@@ -68,13 +63,10 @@ impl Dial {
         ALL.get(i).copied()
     }
 
-    /// The dial after this one, for the menu's "next dial".
     pub fn next(self) -> Self {
         ALL[(self.index() + 1) % ALL.len()]
     }
 
-    /// The dial a profile id leans to: FNV-1a over its bytes, so it is the
-    /// same on every run and every computer.
     pub fn preferred(profile_id: &str) -> usize {
         let mut h: u32 = 0x811c_9dc5;
         for b in profile_id.bytes() {
@@ -85,135 +77,108 @@ impl Dial {
     }
 }
 
-/// Unit contours shared by the printed badges and the label solver.
-/// Closed contours repeat their first point. The short open ones leave
-/// deliberate breaks in the frame.
-fn contours(dial: Dial) -> &'static [&'static [[f32; 2]]] {
-    match dial {
-        Dial::Halo => &[&[
-            [-1., -0.5],
-            [-0.5, -1.],
-            [1., -1.],
-            [1., 0.5],
-            [0.5, 1.],
-            [-1., 1.],
-            [-1., -0.5],
-        ]],
-        Dial::Tile => &[&[[-1., -1.], [1., -1.], [1., 1.], [-1., 1.], [-1., -1.]]],
-        Dial::Hex => &[&[
-            [-1.2, 0.],
-            [-0.35, -0.85],
-            [0.35, -0.85],
-            [1.2, 0.],
-            [0.35, 0.85],
-            [-0.35, 0.85],
-            [-1.2, 0.],
-        ]],
-        Dial::Octa => &[&[
-            [-1., -0.45],
-            [-0.45, -1.],
-            [0.45, -1.],
-            [1., -0.45],
-            [1., 0.45],
-            [0.45, 1.],
-            [-0.45, 1.],
-            [-1., 0.45],
-            [-1., -0.45],
-        ]],
-        Dial::Segments => &[
-            &[[-0.18, -1.], [-1., -1.], [-1., 1.], [-0.18, 1.]],
-            &[[0.18, 1.], [1., 1.], [1., -1.], [0.18, -1.]],
-        ],
-        Dial::Twin => &[
-            &[
-                [-1.12, -1.12],
-                [1.12, -1.12],
-                [1.12, 1.12],
-                [-1.12, 1.12],
-                [-1.12, -1.12],
-            ],
-            &[
-                [-0.73, -0.73],
-                [0.73, -0.73],
-                [0.73, 0.73],
-                [-0.73, 0.73],
-                [-0.73, -0.73],
-            ],
-        ],
-        // Leave paper between the re-entrant corner and the core square
-        // and between the rightmost tick and the vertical leg.
-        Dial::Notch => &[&[
-            [-1., -1.],
-            [0.54, -1.],
-            [0.54, -0.54],
-            [1., -0.54],
-            [1., 1.],
-            [-1., 1.],
-            [-1., -1.],
-        ]],
-        Dial::Brackets => &[
-            &[[-1., -0.36], [-1., -1.], [-0.36, -1.]],
-            &[[0.36, -1.], [1., -1.], [1., -0.36]],
-            &[[1., 0.36], [1., 1.], [0.36, 1.]],
-            &[[-0.36, 1.], [-1., 1.], [-1., 0.36]],
-        ],
-        Dial::Orbit => &[&[
-            [-1., 0.25],
-            [0.25, -1.],
-            [1., -1.],
-            [1., -0.25],
-            [-0.25, 1.],
-            [-1., 1.],
-            [-1., 0.25],
-        ]],
-        Dial::Diamond => &[&[
-            [0., -1.22],
-            [1.22, 0.],
-            [0., 1.22],
-            [-1.22, 0.],
-            [0., -1.22],
-        ]],
-    }
+fn arc(radius: f32, start: f32, end: f32, steps: usize) -> Vec<[f32; 2]> {
+    (0..=steps)
+        .map(|i| {
+            let a = start + (end - start) * (i as f32) / (steps as f32);
+            [radius * a.cos(), radius * a.sin()]
+        })
+        .collect()
 }
 
-fn paths(dial: Dial, at: [f32; 2], r: f32) -> impl Iterator<Item = Vec<[f32; 2]>> {
-    contours(dial).iter().map(move |points| {
-        points
-            .iter()
-            .map(|[x, y]| [at[0] + x * r, at[1] + y * r])
-            .collect()
-    })
+fn polygon(sides: usize, radius: f32, offset: f32) -> Vec<[f32; 2]> {
+    (0..=sides)
+        .map(|i| {
+            let a = offset + std::f32::consts::TAU * (i as f32) / (sides as f32);
+            [radius * a.cos(), radius * a.sin()]
+        })
+        .collect()
 }
 
-/// Cut out the badge before printing its frame so that the incoming
-/// tracks stop flush with it, including on diagonals and cut corners.
+/// Precision circular & astronomical contours in unit space.
+fn paths(dial: Dial, at: [f32; 2], r: f32) -> Vec<Vec<[f32; 2]>> {
+    use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, FRAC_PI_6, TAU};
+    let raw: Vec<Vec<[f32; 2]>> = match dial {
+        Dial::Halo => vec![arc(1.0, 0., TAU, 48)],
+        Dial::Tile => vec![
+            arc(1.02, 0., TAU, 48),
+            vec![[0., -1.16], [0., -0.96]],
+            vec![[0., 0.96], [0., 1.16]],
+        ],
+        Dial::Hex => vec![polygon(6, 1.06, -FRAC_PI_6)],
+        Dial::Octa => vec![polygon(8, 1.04, FRAC_PI_4 / 2.)],
+        Dial::Segments => vec![
+            arc(1.0, -FRAC_PI_2 + 0.24, FRAC_PI_2 - 0.24, 24),
+            arc(1.0, FRAC_PI_2 + 0.24, TAU - FRAC_PI_2 - 0.24, 24),
+        ],
+        Dial::Twin => vec![arc(1.12, 0., TAU, 48), arc(0.84, 0., TAU, 40)],
+        Dial::Notch => vec![
+            arc(1.0, -0.34, TAU - 0.80, 40),
+            vec![[0.64, -0.64], [0.80, -0.80]],
+        ],
+        Dial::Brackets => vec![
+            arc(1.06, -0.45, 0.45, 12),
+            arc(1.06, FRAC_PI_2 - 0.45, FRAC_PI_2 + 0.45, 12),
+            arc(1.06, std::f32::consts::PI - 0.45, std::f32::consts::PI + 0.45, 12),
+            arc(1.06, -FRAC_PI_2 - 0.45, -FRAC_PI_2 + 0.45, 12),
+        ],
+        Dial::Orbit => vec![
+            arc(1.0, 0., TAU, 48),
+            arc(1.18, -0.9, 0.7, 16),
+        ],
+        Dial::Diamond => vec![polygon(4, 1.12, -FRAC_PI_2)],
+    };
+    raw.into_iter()
+        .map(|pts| {
+            pts.into_iter()
+                .map(|[x, y]| [at[0] + x * r, at[1] + y * r])
+                .collect()
+        })
+        .collect()
+}
+
+/// Fill the circular medallion under incoming filaments so links stop cleanly
+/// at the rim.
 pub fn mask(shape: Shape, dial: Dial, at: [f32; 2], r: f32, ground: Color) -> Shape {
-    match dial {
-        Dial::Segments | Dial::Brackets => {
-            shape.rect([at[0] - r, at[1] - r, 2. * r, 2. * r], ground)
-        }
-        _ => {
-            let mut points = paths(dial, at, r).next().unwrap_or_default();
-            points.pop();
-            shape.fill(points, ground)
-        }
-    }
+    let fill_pts = match dial {
+        Dial::Hex => polygon(6, 1.06, -std::f32::consts::FRAC_PI_6)
+            .into_iter()
+            .take(6)
+            .map(|[x, y]| [at[0] + x * r, at[1] + y * r])
+            .collect(),
+        Dial::Octa => polygon(8, 1.04, std::f32::consts::FRAC_PI_4 / 2.)
+            .into_iter()
+            .take(8)
+            .map(|[x, y]| [at[0] + x * r, at[1] + y * r])
+            .collect(),
+        Dial::Diamond => polygon(4, 1.12, -std::f32::consts::FRAC_PI_2)
+            .into_iter()
+            .take(4)
+            .map(|[x, y]| [at[0] + x * r, at[1] + y * r])
+            .collect(),
+        _ => super::optics::circle_pts(at, r * 1.0, 40),
+    };
+    shape.fill(fill_pts, ground)
 }
 
 pub fn paint(mut shape: Shape, dial: Dial, at: [f32; 2], r: f32, ink: Color) -> Shape {
-    for (i, mut points) in paths(dial, at, r).enumerate() {
-        let closed = points.first() == points.last();
+    for (i, mut points) in paths(dial, at, r).into_iter().enumerate() {
+        let closed = points.len() > 2
+            && points
+                .first()
+                .zip(points.last())
+                .is_some_and(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1]) < 0.01);
         if closed {
             points.pop();
         }
-        let width = if i == 1 && dial == Dial::Twin {
-            1.25
+        let width = if i == 1 && matches!(dial, Dial::Twin | Dial::Orbit) {
+            1.1
         } else if r < 12. {
-            1.7
+            1.4
         } else {
-            2.5
+            1.8
         };
-        shape = shape.stroke_with(points, closed, width, LineCap::Butt, ink);
+        shape = shape.stroke_with(points, closed, width, LineCap::Round, ink);
     }
     shape
 }
@@ -231,7 +196,6 @@ pub fn strikes(strokes: &[[[f32; 2]; 2]], rect: [f32; 4]) -> bool {
     strokes.iter().any(|[a, b]| segment_hits(*a, *b, rect))
 }
 
-/// Whether the segment `a`–`b` touches `rect` (Liang–Barsky clipping).
 fn segment_hits(a: [f32; 2], b: [f32; 2], rect: [f32; 4]) -> bool {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
     let (mut t0, mut t1) = (0f32, 1f32);
@@ -260,7 +224,6 @@ fn segment_hits(a: [f32; 2], b: [f32; 2], rect: [f32; 4]) -> bool {
     true
 }
 
-/// The cell index (seat) at `at` in a one-section map, for the scenes.
 fn seat_at(at: [f32; 2]) -> usize {
     let cells = super::layout::section_cells(&super::layout::cells(), 0, 1);
     cells
@@ -269,9 +232,6 @@ fn seat_at(at: [f32; 2]) -> usize {
         .unwrap_or(0)
 }
 
-/// `mission-shapes` (`small`: false) and `mission-shapes-small`: the ten
-/// dials side by side under their names, five a row, busy (the full ring
-/// with its work) or quiet (the smallest ring), for choosing between them.
 pub fn scene(s: &mut crate::state::State, small: bool) {
     use super::fixtures::{profile, project, task};
     use super::layout::{ROW_PITCH, SEAT_PITCH};
@@ -323,7 +283,6 @@ pub fn scene(s: &mut crate::state::State, small: bool) {
     super::set_map(s, map, &mut tx);
 }
 
-/// [`scene`] in the light theme.
 pub fn scene_light(s: &mut crate::state::State, small: bool) {
     scene(s, small);
     s.prefs.scheme = "light".into();

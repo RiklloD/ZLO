@@ -311,8 +311,17 @@ fn the_signature_opens_novas_thread_and_the_fold_still_writes_beside_it() {
         "compact Nova margins: {left} and {right}"
     );
     for key in ["mc-fold-tile", "mc-nova-mark"] {
-        let tile = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).expect("inverted Nova badge");
-        assert_eq!(tile.fill, rt.state.palette.text);
+        let tile = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+            .expect("recessed Nova badge");
+        let expected = if rt.state.palette.light {
+            rune::Color::srgb(0xefede7)
+        } else {
+            rune::Color::srgb(0x111110)
+        };
+        assert_eq!(tile.fill, expected);
         assert_eq!(tile.rect[2], tile.rect[3]);
     }
     rt.set_viewport((860., 650.), 1.);

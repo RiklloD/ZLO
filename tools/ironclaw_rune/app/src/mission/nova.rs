@@ -223,62 +223,69 @@ pub fn mouth(s: &State) -> [f32; 2] {
 fn edge(s: &State) -> Color {
     let p = &s.palette;
     match bar::mood(s) {
-        Mood::Idle if s.mission.placed.profiles.iter().any(|pp| pp.fresh > 0) => optics::emerald(p),
-        Mood::Idle => optics::line(p),
-        Mood::Working => optics::cobalt(p),
         Mood::Waiting | Mood::Urgent => optics::orange(p),
+        Mood::Idle if s.mission.placed.profiles.iter().any(|pp| pp.broken > 0) => {
+            optics::crimson(p)
+        }
+        Mood::Working => optics::working(p),
+        Mood::Idle => optics::bronze(p),
     }
 }
 
-/// Matte mark during GPU warm-up. All three dies use the same unit
-/// coordinates as the shader at rest, including the compact spacing.
+/// CPU warm-up fallback matching the 3D dotted sphere shader (`optic.wgsl`).
 fn emblem(s: &State, key: &str, d: f32) -> El {
     let p = &s.palette;
-    let body = p.bg;
+    let recessed = if p.light {
+        Color::srgb(0xefede7)
+    } else {
+        Color::srgb(0x111110)
+    };
     let tint = edge(s);
     let energy = bar::mood(s).energy();
     let compact = if d <= SMALL { 1. } else { 0. };
-    let gap = 0.059 + compact * 0.008;
-    let cut = 0.11 + 0.11 * (1. - energy);
-    let x = 0.45 - gap;
-    let points = |unit: &[[f32; 2]]| {
-        unit.iter()
-            .map(|pt| pt.map(|v| d * (0.09 + 0.82 * v)))
-            .collect::<Vec<_>>()
-    };
-    let flat = Shape::new()
-        .fill(
-            points(&[[0., 0.24], [0.24, 0.], [x, 0.], [x, 0.91 - x], [0., 0.91]]),
-            body,
-        )
-        .fill(
-            points(&[[0., 1.], [0.39, 0.61], [1., 0.61], [1., 0.79], [0.79, 1.]]),
-            body,
-        )
-        .fill(
-            points(&[
-                [0.45, 0.],
-                [1. - cut, 0.],
-                [1., cut],
-                [1., 0.61 - gap],
-                [0.45, 0.61 - gap],
-            ]),
-            tint,
-        );
+    let count = if compact > 0.5 { 4 } else { 7 };
+    let mut flat = Shape::new();
+    let mid = d / 2.;
+    let radius = d * 0.36;
+    for iy in -count..=count {
+        for ix in -count..=count {
+            let (nx, ny) = (ix as f32 / count as f32, iy as f32 / count as f32);
+            let r2 = nx * nx + ny * ny;
+            if r2 > 0.92 {
+                continue;
+            }
+            let nz = (1. - r2).max(0.).sqrt();
+            let diff = (-0.55 * nx + 0.58 * -ny + 0.62 * nz).clamp(0., 1.);
+            let dot_r = (0.045 + 0.11 * diff) * (radius / count as f32) * 3.0;
+            let col = if diff > 0.45 {
+                tint.alpha(0.55 + 0.45 * energy)
+            } else {
+                optics::bronze(p).alpha(0.32 + 0.4 * diff)
+            };
+            let cx = mid + nx * radius;
+            let cy = mid + ny * radius;
+            flat = flat.fill(optics::circle_pts([cx, cy], dot_r, 8), col);
+        }
+    }
     let aim = &s.mission.queue.aim;
-    el().key(key.to_string())
-        .size(d, d)
-        .inert()
-        .a11y_hidden()
-        .shape(flat)
-        .shader(
-            ElementShader::new(&*OPTIC)
-                .uniform_color(body)
-                .uniform_color(tint)
-                .live_f32(&aim.turn)
-                .uniform_f32(energy)
-                .uniform_f32(compact),
-        )
+    let bay = if d <= SMALL {
+        el().key(key.to_string()).size(d, d)
+    } else {
+        el().key(key.to_string())
+            .size(d, d)
+            .radius(12.)
+            .fill(recessed)
+            .border(1., optics::bronze(p).alpha(if p.light { 0.28 } else { 0.34 }))
+    };
+    bay.inert().a11y_hidden().shape(flat).shader(
+        ElementShader::new(&*OPTIC)
+            .uniform_color(recessed)
+            .uniform_color(tint)
+            .live_f32(&aim.turn)
+            .uniform_f32(energy)
+            .uniform_f32(compact)
+            .uniform_f32(if p.light { 1. } else { 0. }),
+    )
 }
 
 fn write(s: &mut State, tx: &mut Tx) {
@@ -322,13 +329,21 @@ fn optic_button(s: &State, d: f32) -> El {
 }
 
 fn tile(s: &State, key: &str, mark: &str, d: f32) -> El {
+    let p = &s.palette;
+    let recessed = if p.light {
+        Color::srgb(0xefede7)
+    } else {
+        Color::srgb(0x111110)
+    };
     el().key(key.to_string())
         .size(d, d)
-        .fill(s.palette.text)
+        .radius(8.)
+        .fill(recessed)
+        .border(1., optics::bronze(p).alpha(if p.light { 0.34 } else { 0.42 }))
         .center()
         .inert()
         .a11y_hidden()
-        .child(emblem(s, mark, d - if d >= 24. { 4. } else { 2. }))
+        .child(emblem(s, mark, d - if d >= 24. { 2. } else { 1. }))
 }
 
 pub(super) fn optic_mark(s: &State, d: f32) -> El {
@@ -353,20 +368,16 @@ fn signature(s: &State, slim: bool) -> El {
         ))
         .on_press(super::sheet::open_nova)
         .child(
-            text("NOVA")
+            text("Nova")
                 .font(
-                    crate::design::display(if slim { 15. } else { 19. }).tracking(if slim {
-                        0.35
-                    } else {
-                        1.4
-                    }),
+                    crate::design::display(if slim { 14.5 } else { 15.5 }).tracking(-0.2),
                 )
-                .color(if slim { p.text } else { p.bg }),
+                .color(p.text),
         )
         .child(
             text("↗")
-                .font(TextStyle::new(12., 500.))
-                .color(if slim { p.text_muted } else { p.bg })
+                .font(TextStyle::new(11.5, 500.))
+                .color(p.text_faint)
                 .group_color(optics::cobalt(p)),
         )
 }
@@ -501,7 +512,7 @@ fn readouts(s: &State, k: &Kit, f: &Frame) -> El {
         "mc-deck-running",
         c.running,
         "running",
-        optics::cobalt(p),
+        optics::working(p),
         f,
     );
     let fresh = readout(s, k, "mc-deck-new", c.fresh, "new", optics::emerald(p), f);
@@ -650,9 +661,9 @@ fn resting(s: &State, width: f32) -> El {
         .center_y()
         .radius(optics::CONTROL_RADIUS)
         .fill(optics::ground(p))
-        .border(1., optics::line(p).alpha(0.5))
-        .hover_border(optics::line(p).alpha(0.55))
-        .hover_fill(p.text.alpha(0.09))
+        .border(1., optics::rule(p))
+        .hover_border(optics::bronze(p).alpha(0.55))
+        .hover_fill(p.text.alpha(0.05))
         .press_scale(crate::design::motion::press())
         .role("button")
         .cursor(rune::Cursor::Pointer)
@@ -754,15 +765,15 @@ pub(super) fn keycap(s: &State, glyph: &str) -> El {
     let p = &s.palette;
     el().h(18.)
         .min_w(18.)
-        .px(4.)
+        .px(5.)
         .center()
-        .radius(2.)
-        .fill(optics::plate(p))
-        .border(1., optics::line(p).alpha(0.68))
+        .radius(5.)
+        .fill(optics::ground(p))
+        .border(1., optics::rule(p))
         .child(
             text(glyph.to_string())
-                .font(TextStyle::new(11., 600.).mono())
-                .color(p.text),
+                .font(TextStyle::new(10.5, 500.).mono())
+                .color(p.text_muted),
         )
 }
 
@@ -891,7 +902,11 @@ fn command(s: &State, width: f32) -> El {
                     el().key("mc-bar-submit")
                         .size(KEY_W, KEY_W)
                         .radius(optics::CONTROL_RADIUS)
-                        .fill(if ready { p.text } else { p.hover })
+                        .fill(if ready {
+                            optics::lime_fill()
+                        } else {
+                            p.hover
+                        })
                         .center()
                         .role("button")
                         .cursor(rune::Cursor::Pointer)
@@ -902,9 +917,17 @@ fn command(s: &State, width: f32) -> El {
                         .press_scale(crate::design::motion::press())
                         .child(
                             text("↵")
-                                .font(TextStyle::new(17., 500.))
-                                .color(if ready { p.bg } else { p.text_faint })
-                                .group_color(if ready { p.bg } else { p.text }),
+                                .font(TextStyle::new(16., 600.))
+                                .color(if ready {
+                                    optics::on_lime_fill()
+                                } else {
+                                    p.text_faint
+                                })
+                                .group_color(if ready {
+                                    optics::on_lime_fill()
+                                } else {
+                                    p.text
+                                }),
                         ),
                 ),
         )
@@ -1140,14 +1163,14 @@ fn sightline_layers(s: &State, world: [f32; 2], ink: Color) -> Vec<El> {
 fn travel(s: &State) -> Vec<El> {
     let p = &s.palette;
     let [x, y] = mouth(s);
-    let ink = optics::cobalt(p);
+    let ink = optics::lime_fill();
     (0..3)
         .map(|n| {
             let d = 7. - 1.5 * n as f32;
             let dot = el()
                 .key(format!("mc-travel-light-{n}"))
                 .size(d, d)
-                .radius(1.)
+                .radius(d / 2.)
                 .fill(Color::WHITE.mix(ink, 0.25 + 0.2 * n as f32))
                 .border(1., optics::ground(p))
                 .inert();
@@ -1229,7 +1252,8 @@ pub fn view(s: &State, k: &Kit, right: f32) -> Vec<El> {
                 note = note.child(resting(s, f.measure()));
             }
         }
-        // The masthead, instrument bay and writing area share through rules.
+        // Unified calm matte console: subtle hairline separating Nova's
+        // recessed dotted-sphere bay from the header, note, and command line.
         let p = &s.palette;
         let h = f.pane_height(s);
         let split = f.bay();
@@ -1241,19 +1265,14 @@ pub fn view(s: &State, k: &Kit, right: f32) -> Vec<El> {
                 .h(h)
                 .clip_rounded(optics::PANEL_RADIUS)
                 .child(
-                    el().pin(Some(1.), Some(1.), Some(1.), None)
+                    el().pin(Some(split), Some(1.), Some(1.), None)
                         .h(TOP + HEADER + 7. - PANE_TOP)
-                        .fill(if p.light {
-                            optics::ground(p)
-                        } else {
-                            optics::plate(p)
-                        })
                         .border_sides([0., 0., 1., 0.], optics::rule(p)),
                 )
                 .child(
-                    el().pin(Some(0.), Some(0.), None, Some(0.))
-                        .w(split)
-                        .fill(p.text),
+                    el().pin(Some(split), Some(14.), None, Some(14.))
+                        .w(1.)
+                        .fill(optics::rule(p)),
                 )
                 .inert()
                 .a11y_hidden(),

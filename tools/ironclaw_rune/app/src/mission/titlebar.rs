@@ -4,7 +4,7 @@
 //! the classic view. No pills and no colour: what needs the person is
 //! Nova's to say.
 
-use rune::{El, Tx, el, row, text};
+use rune::{El, TextStyle, Tx, el, row, text};
 use rune_kit::Kit;
 use zlo_client::mission::MissionPresenceMode;
 
@@ -48,7 +48,7 @@ fn presence_label(mode: MissionPresenceMode) -> (&'static str, &'static str) {
         MissionPresenceMode::Away => ("Away", "You are away: what needs you goes to your phone"),
         MissionPresenceMode::Quiet => (
             "Quiet",
-            "Quiet: orange diamonds on the map and nothing more",
+            "Quiet: lime beacons on the map and nothing more",
         ),
     }
 }
@@ -78,14 +78,14 @@ fn word(s: &State, key: &str, caption: Option<&str>, label: &str) -> El {
         .cursor(rune::Cursor::Pointer);
     if let Some(caption) = caption {
         line = line.child(
-            text(caption.to_uppercase())
-                .font(optics::label(10.))
+            text(caption)
+                .font(TextStyle::new(11.5, 400.))
                 .color(p.text_faint),
         );
     }
     line.child(
-        text(label.to_uppercase())
-            .font(optics::label(11.))
+        text(label)
+            .font(TextStyle::new(11.5, 550.))
             .color(p.text),
     )
 }
@@ -127,7 +127,7 @@ pub fn titlebar_actions(s: &State, _k: &Kit) -> Option<El> {
                 .h(13.)
                 .mx(3.)
                 .inert()
-                .fill(optics::line(&s.palette).alpha(0.32)),
+                .fill(optics::rule(&s.palette)),
         )
         .child(
             word(s, "mc-classic", None, "Classic")

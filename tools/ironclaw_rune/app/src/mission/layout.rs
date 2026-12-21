@@ -179,6 +179,7 @@ pub struct PlacedProfile {
     pub notches: usize,
     pub notch_count: Option<u64>,
     pub needs: u32,
+    pub broken: u32,
     pub working: u32,
     pub fresh: u32,
 }
@@ -829,6 +830,7 @@ fn place_profile(
         notches: profile.recent_settled_notches.len().min(MAX_NOTCHES),
         notch_count: (profile.settled_count > MAX_NOTCHES as u64).then_some(profile.settled_count),
         needs: attention.max(count(MapTaskState::NeedsYou)),
+        broken: count(MapTaskState::Broken),
         working: count(MapTaskState::Working) + lead_working,
         fresh: count(MapTaskState::NewResult).max(lead(MapProjectState::CompleteUnread)),
     }

@@ -1,17 +1,18 @@
-//! Shared print, surfaces, station signs and routes for both map scales.
+//! Shared visual tokens, matte surfaces, circular medallions, gauges and
+//! curved filaments for Soot & Lime × Lunar Bronze across both map scales.
 use crate::design::{Palette, themes};
 use rune::{Color, El, LineCap, Shape, TextStyle, el};
 use zlo_client::mission::MapTaskState;
 
-pub const PANEL_RADIUS: f32 = 5.;
-pub const CONTROL_RADIUS: f32 = 3.;
-pub const TRUNK: f32 = 3.;
+pub const PANEL_RADIUS: f32 = 14.;
+pub const CONTROL_RADIUS: f32 = 8.;
+pub const TRUNK: f32 = 1.8;
 
 pub fn label(size: f32) -> TextStyle {
-    TextStyle::new(size, 600.).mono().tracking(0.055 * size)
+    TextStyle::new(size, 500.).mono().tracking(0.025 * size)
 }
 
-/// The signals keep their meaning across editor themes and accent overrides.
+/// Signal and structural pigments keep their meaning across editor themes.
 fn studio(p: &Palette) -> &'static themes::ThemeSeed {
     themes::find(if p.light {
         themes::DEFAULT_LIGHT_THEME
@@ -20,240 +21,287 @@ fn studio(p: &Palette) -> &'static themes::ThemeSeed {
     })
 }
 
+/// Pale lime (dark) / deep olive-lime (light): active UI, focus & waiting.
 pub fn cobalt(p: &Palette) -> Color {
     Color::srgb(studio(p).accent)
 }
+/// Electric pale lime fill for primary action buttons on both schemes.
+pub fn lime_fill() -> Color {
+    Color::srgb(0xdafa9c)
+}
+pub fn on_lime_fill() -> Color {
+    Color::srgb(0x111408)
+}
+/// Crisp platinum-white (dark) / deep carbon (light) for running work.
+pub fn working(p: &Palette) -> Color {
+    Color::srgb(if p.light { 0x20201e } else { 0xeceae5 })
+}
+/// Warm lunar bronze for structural rims, orbital hairlines & quote rules.
+pub fn bronze(p: &Palette) -> Color {
+    Color::srgb(if p.light { 0x8a6d56 } else { 0xa08672 })
+}
+/// Lunar ivory / warm white (dark) or deep slate-taupe (light) for
+/// finished unread results — clearly "on track", never competing with red.
 pub fn emerald(p: &Palette) -> Color {
     Color::srgb(studio(p).success)
 }
+/// Vivid muted red for broken/buggy/stopped work that needs debugging.
 pub fn crimson(p: &Palette) -> Color {
     Color::srgb(studio(p).danger)
 }
+/// Pale lime (dark) / deep olive-lime (light) for attention / needs you.
 pub fn orange(p: &Palette) -> Color {
-    Color::srgb(if p.light { 0xd94100 } else { 0xff5c1a })
+    Color::srgb(studio(p).warning)
 }
 pub fn line(p: &Palette) -> Color {
-    Color::srgb(if p.light { 0x6a6a63 } else { 0x8f8e86 })
+    Color::srgb(if p.light { 0x766f65 } else { 0x7d756c })
 }
 pub fn rule(p: &Palette) -> Color {
-    Color::srgb(if p.light { 0xd2d1ca } else { 0x3a3a35 })
+    Color::srgb(if p.light { 0x141413 } else { 0xffffff }).alpha(0.10)
 }
 pub fn ground(p: &Palette) -> Color {
     Color::srgb(studio(p).bg)
 }
-/// Match the drawing field close to its centre, where labels knock out
-/// the routes underneath them.
+/// Slightly lifted field behind the focused stage, used for text knockouts.
 pub fn label_ground(p: &Palette) -> Color {
-    Color::srgb(if p.light { 0xeeeee9 } else { 0x131312 })
+    Color::srgb(if p.light { 0xf6f5f1 } else { 0x131312 })
 }
-
+/// Dark obsidian-bronze medallion fill for profile cores.
+pub fn core_fill(p: &Palette) -> Color {
+    Color::srgb(if p.light { 0xf8f5ef } else { 0x1d1916 })
+}
 pub fn plate(p: &Palette) -> Color {
     Color::srgb(studio(p).card)
 }
 pub fn panel(e: El, p: &Palette) -> El {
     e.radius(PANEL_RADIUS)
-        .fill(if p.light {
-            plate(p)
-        } else {
-            Color::srgb(studio(p).shell)
-        })
+        .fill(plate(p))
         .border(1., rule(p))
         .shadow(
-            2.,
+            12.,
             0.,
-            Color::BLACK.alpha(if p.light { 0.10 } else { 0.55 }),
+            Color::BLACK.alpha(if p.light { 0.08 } else { 0.36 }),
         )
 }
 
 pub fn state_ink(p: &Palette, state: MapTaskState) -> Color {
     match state {
         MapTaskState::NeedsYou => orange(p),
-        MapTaskState::Working => cobalt(p),
+        MapTaskState::Working => working(p),
         MapTaskState::NewResult => emerald(p),
         MapTaskState::Broken => crimson(p),
         MapTaskState::Queued | MapTaskState::Limited => line(p),
-        MapTaskState::Done => line(p).alpha(0.8),
+        MapTaskState::Done => line(p).alpha(0.75),
     }
 }
 
-/// Knock the links out behind the letters.
+/// Knock the links out behind map typography using the stage ground.
 pub fn haloed(words: El, p: &Palette) -> El {
     let g = label_ground(p);
     words
-        .text_shadow(0., 0., 1., g)
-        .text_shadow(0., 0., 2., g)
-        .text_shadow(0., 0., 2., g)
+        .text_shadow(0., 0., 1.5, g)
+        .text_shadow(0., 0., 3., g)
+        .text_shadow(0., 0., 3., g)
 }
 
 pub fn thread(p: &Palette, state: MapTaskState) -> Color {
     let opacity = match state {
-        MapTaskState::Done => 0.46,
-        MapTaskState::Queued | MapTaskState::Limited => 0.58,
-        _ => 0.96,
+        MapTaskState::Done => 0.24,
+        MapTaskState::Queued | MapTaskState::Limited => 0.30,
+        MapTaskState::Working => 0.56,
+        MapTaskState::NewResult => 0.58,
+        MapTaskState::Broken => 0.82,
+        MapTaskState::NeedsYou => 0.90,
     };
     state_ink(p, state).alpha(opacity)
 }
 
 pub fn branch_width(state: MapTaskState) -> f32 {
     match state {
-        MapTaskState::Queued | MapTaskState::Limited | MapTaskState::Done => 1.,
-        _ => 1.8,
+        MapTaskState::Queued | MapTaskState::Limited | MapTaskState::Done => 1.0,
+        MapTaskState::NeedsYou | MapTaskState::Broken => 1.85,
+        _ => 1.35,
     }
 }
 
-/// The decision diamond has the same footprint as the other signs.
-pub fn diamond(d: f32, ink: Color) -> El {
-    let c = d / 2.;
-    el().size(d, d)
-        .inert()
-        .shape(Shape::new().fill([[c, 0.], [d, c], [c, d], [0., c]], ink))
+/// Sample a full circle polygon centred at `c` with radius `r`.
+pub fn circle_pts(c: [f32; 2], r: f32, steps: usize) -> Vec<[f32; 2]> {
+    (0..steps)
+        .map(|i| {
+            let a = std::f32::consts::TAU * (i as f32) / (steps as f32);
+            [c[0] + r * a.cos(), c[1] + r * a.sin()]
+        })
+        .collect()
 }
 
-/// One sign per state, shared by the map, legend, sheet and counters.
+/// Circular beacon backing/mark (replaces brutalist rotated diamond).
+pub fn diamond(d: f32, ink: Color) -> El {
+    el().size(d, d).radius(d / 2.).inert().fill(ink)
+}
+
+/// One circular sign per state, shared by the map, legend, sheet and rail.
 pub fn task_mark(e: El, d: f32, p: &Palette, state: MapTaskState) -> El {
     let ink = state_ink(p, state);
     let paper = ground(p);
-    let weight = (0.14 * d).max(1.25);
-    let mark = e.size(d, d).center();
-    let square = |size: f32| el().size(size, size).fill(ink);
+    let r = d / 2.;
+    let weight = (0.13 * d).max(1.25);
+    let mark = e.size(d, d).radius(r).center();
+    let dot = |size: f32, col: Color| el().size(size, size).radius(size / 2.).fill(col);
     match state {
-        MapTaskState::NeedsYou => mark.child(diamond(d, ink)),
-        MapTaskState::Working => mark.fill(paper).border(weight, ink).child(square(d * 0.42)),
-        MapTaskState::NewResult => mark
-            .fill(ink)
-            .child(el().size(d * 0.38, d * 0.38).fill(paper)),
+        MapTaskState::NeedsYou => {
+            let halo = ink.alpha(if p.light { 0.22 } else { 0.26 });
+            mark.fill(halo).child(dot(d * 0.72, ink))
+        }
+        MapTaskState::Working => mark
+            .fill(paper)
+            .border(weight, ink)
+            .child(dot(d * 0.36, ink)),
+        MapTaskState::NewResult => mark.fill(ink),
         MapTaskState::Broken => {
-            let lo = d * 0.29;
+            let lo = d * 0.33;
             let hi = d - lo;
             mark.fill(paper).border(weight, ink).shape(
                 Shape::new()
-                    .segment([lo, lo], [hi, hi], weight * 0.85, LineCap::Butt, ink)
-                    .segment([hi, lo], [lo, hi], weight * 0.85, LineCap::Butt, ink),
+                    .segment([lo, lo], [hi, hi], weight * 0.85, LineCap::Round, ink)
+                    .segment([hi, lo], [lo, hi], weight * 0.85, LineCap::Round, ink),
             )
         }
         MapTaskState::Queued | MapTaskState::Limited => mark
             .fill(paper)
-            .border(1.4, ink)
-            .border_dash(d / 4., d / 4.),
-        MapTaskState::Done => mark.child(square(d * 0.48)),
+            .border(1.25, ink)
+            .border_dash(d / 4.2, d / 4.2),
+        MapTaskState::Done => mark.child(dot(d * 0.48, ink)),
     }
 }
 
+/// Dead-centered recessed pause bars for circular idle project hubs.
 pub fn standby(d: f32, p: &Palette) -> El {
-    el().size(d * 0.5, (d * 0.125).max(2.)).fill(line(p))
+    let bar_h = (d * 0.38).max(5.);
+    let bar_w = (d * 0.11).max(1.8);
+    let gap = (d * 0.12).max(2.);
+    let ink = bronze(p).alpha(if p.light { 0.88 } else { 0.80 });
+    rune::row()
+        .gap(gap)
+        .center()
+        .inert()
+        .child(el().size(bar_w, bar_h).radius(bar_w / 2.).fill(ink))
+        .child(el().size(bar_w, bar_h).radius(bar_w / 2.).fill(ink))
 }
 
-/// State shares wrap the four sides of a square. Trace through each corner
-/// between the endpoints, including for a single state spanning all sides.
+/// Smooth circular segmented perimeter gauge around project hubs.
 pub fn gauge(d: f32, parts: &[(usize, Color)], track: Color) -> El {
     let total = parts.iter().map(|(n, _)| n).sum::<usize>().max(1);
-    let mut shape = Shape::new();
-    let mut at = 0.;
-    let point = |t: f32| {
-        let x = 1.5 + t.fract() * (d - 3.);
-        match t as usize % 4 {
-            0 => [x, 1.5],
-            1 => [d - 1.5, x],
-            2 => [d - x, d - 1.5],
-            _ => [1.5, d - x],
+    let r = (d - 2.4) / 2.;
+    let mid = d / 2.;
+    let mut shape = Shape::new().stroke_with(
+        circle_pts([mid, mid], r, 48),
+        true,
+        2.2,
+        LineCap::Round,
+        track,
+    );
+    let active: Vec<_> = parts.iter().filter(|(n, _)| *n > 0).collect();
+    let multi = active.len() > 1;
+    let gap = if multi { 0.12 } else { 0. };
+    let mut at = -std::f32::consts::FRAC_PI_2;
+    for (n, ink) in active {
+        let span = std::f32::consts::TAU * (*n as f32) / (total as f32);
+        let start = at + gap / 2.;
+        let end = at + span - gap / 2.;
+        if end > start {
+            if !multi && span >= std::f32::consts::TAU - 0.01 {
+                shape = shape.stroke_with(
+                    circle_pts([mid, mid], r, 48),
+                    true,
+                    2.2,
+                    LineCap::Round,
+                    *ink,
+                );
+            } else {
+                let steps = (((end - start) / std::f32::consts::TAU) * 48.).ceil() as usize;
+                let steps = steps.max(4);
+                let pts: Vec<[f32; 2]> = (0..=steps)
+                    .map(|i| {
+                        let a = start + (end - start) * (i as f32) / (steps as f32);
+                        [mid + r * a.cos(), mid + r * a.sin()]
+                    })
+                    .collect();
+                shape = shape.stroke_with(pts, false, 2.2, LineCap::Round, *ink);
+            }
         }
-    };
-    for (n, ink) in parts.iter().filter(|(n, _)| *n > 0) {
-        let span = 4. * *n as f32 / total as f32;
-        let gap = if span < 4. {
-            0.028_f32.min(span / 5.)
-        } else {
-            0.
-        };
-        let (a, b) = (at + gap, at + span - gap);
-        let mut path = vec![point(a)];
-        for i in (a.floor() as usize + 1)..b.ceil() as usize {
-            path.push(point(i as f32));
-        }
-        path.push(point(b));
-        let closed = span == 4.;
-        if closed {
-            path.pop();
-        }
-        shape = shape.stroke_with(path, closed, 3., LineCap::Butt, *ink);
         at += span;
     }
     el().size(d, d)
-        .radius(2.)
-        .border(3., track)
-        .clip_rounded(2.)
+        .radius(d / 2.)
         .inert()
         .shape(shape)
 }
 
-/// An axial departure, a 45-degree transfer and an axial arrival. The
-/// route stays inside its endpoints' bounds, even mid-flight. Drop empty
-/// legs so a horizontal, vertical or diagonal link is just one stroke.
+/// Smooth organic quadratic Bezier filament from `a` to `b`.
+/// Gently bows perpendicular to the chord without jarring subway elbows.
 pub fn filament(a: [f32; 2], b: [f32; 2]) -> Vec<[f32; 2]> {
     let dx = b[0] - a[0];
     let dy = b[1] - a[1];
-    if a == b {
+    let len = dx.hypot(dy);
+    if len < 0.001 {
         return vec![a];
     }
-    if dx == 0. || dy == 0. || dx.abs() == dy.abs() {
+    if len < 4. {
         return vec![a, b];
     }
-    let diagonal = dx.abs().min(dy.abs());
-    let axial = [dx - dx.signum() * diagonal, dy - dy.signum() * diagonal];
-    let mut points = vec![
-        a,
-        [a[0] + axial[0] * 0.4, a[1] + axial[1] * 0.4],
-        [b[0] - axial[0] * 0.6, b[1] - axial[1] * 0.6],
-        b,
-    ];
-    points.dedup_by(|u, v| (u[0] - v[0]).abs() + (u[1] - v[1]).abs() < 0.001);
-    points
+    let bend = (len * 0.14).clamp(4., 32.);
+    let sign = if dx * dy >= 0. { 1. } else { -1. };
+    let nx = -dy / len * bend * sign;
+    let ny = dx / len * bend * sign;
+    let ctrl = [(a[0] + b[0]) * 0.5 + nx, (a[1] + b[1]) * 0.5 + ny];
+    let steps = (len / 14.).clamp(10., 28.) as usize;
+    (0..=steps)
+        .map(|i| {
+            let t = i as f32 / steps as f32;
+            let u = 1. - t;
+            [
+                u * u * a[0] + 2. * u * t * ctrl[0] + t * t * b[0],
+                u * u * a[1] + 2. * u * t * ctrl[1] + t * t * b[1],
+            ]
+        })
+        .collect()
 }
 
-pub fn strand(
-    shape: Shape,
-    a: [f32; 2],
-    b: [f32; 2],
-    ink: Color,
-    weight: f32,
-) -> Shape {
-    // The camera holds strokes at screen weight. A filled square at a
-    // bend would zoom with the world, protruding beyond both legs.
-    shape.stroke_with(filament(a, b), false, weight, LineCap::Butt, ink)
+pub fn strand(shape: Shape, a: [f32; 2], b: [f32; 2], ink: Color, weight: f32) -> Shape {
+    shape.stroke_with(filament(a, b), false, weight, LineCap::Round, ink)
 }
 
 #[test]
-fn routes_stay_octilinear_through_all_quadrants() {
+fn routes_curve_smoothly_between_endpoints() {
     let a = [7.5, -12.25];
-    for dx in [-50., -10., 0., 10., 50.] {
-        for dy in [-50., -10., 0., 10., 50.] {
+    for dx in [-80., -18., 0., 18., 80.] {
+        for dy in [-80., -18., 0., 18., 80.] {
+            if dx == 0. && dy == 0. {
+                continue;
+            }
             let b = [a[0] + dx, a[1] + dy];
             let route = filament(a, b);
             assert_eq!(route.first(), Some(&a));
             assert_eq!(route.last(), Some(&b));
-            if dx == 0. || dy == 0. || dx.abs() == dy.abs() {
-                assert!(route.len() <= 2, "straight routes have no bends");
-            }
+            assert!(route.len() >= 10);
             for pair in route.windows(2) {
-                let x = (pair[0][0] - pair[1][0]).abs();
-                let y = (pair[0][1] - pair[1][1]).abs();
-                assert!(x + y > 0. && (x == 0. || y == 0. || (x - y).abs() < 0.001));
+                assert!((pair[0][0] - pair[1][0]).hypot(pair[0][1] - pair[1][1]) > 0.);
             }
         }
     }
 }
 
-/// Subagent ticks sit above the station.
+/// Delicate circular subagent dots orbiting above the project/task node.
 pub fn satellites(count: u32, d: f32, ink: Color) -> El {
     let offset = d / 2. - 14.;
     el().size(28., 28.)
-        .pin(Some(offset), Some(offset), None, None)
+        .pin(Some(offset), Some(offset - 3.), None, None)
         .inert()
         .children((0..count).map(|i| {
-            let x = 13. + (i as f32 - (count as f32 - 1.) / 2.) * 4.;
+            let x = 12.5 + (i as f32 - (count as f32 - 1.) / 2.) * 5.;
             el().pin(Some(x), Some(0.), None, None)
-                .size(2., 3.)
-                .radius(0.5)
+                .size(3., 3.)
+                .radius(1.5)
                 .fill(ink)
         }))
 }

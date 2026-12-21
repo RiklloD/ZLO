@@ -115,7 +115,7 @@ pub(super) fn inspect(s: &State, id: &NodeId) -> Option<Inspect> {
                 match project.state {
                     _ if needs => Some(p.warning),
                     MapProjectState::CompleteUnread => Some(super::optics::emerald(p)),
-                    _ if project.working_since.is_some() => Some(super::optics::cobalt(p)),
+                    _ if project.working_since.is_some() => Some(super::optics::working(p)),
                     _ => Some(p.text_faint),
                 },
                 project
@@ -148,7 +148,7 @@ pub(super) fn inspect(s: &State, id: &NodeId) -> Option<Inspect> {
             .map(|body| super::words::gist(&body));
             let ink = Some(match task.state {
                 MapTaskState::NeedsYou => p.warning,
-                MapTaskState::Working => super::optics::cobalt(p),
+                MapTaskState::Working => super::optics::working(p),
                 MapTaskState::NewResult => super::optics::emerald(p),
                 MapTaskState::Broken => super::optics::crimson(p),
                 _ => p.text_faint,
@@ -248,7 +248,7 @@ pub(super) fn card(s: &State, id: &NodeId, pos: [f32; 2], taken: &[Rect]) -> Opt
             // Its state, with a dot of the state's own colour.
             let mut line = row().gap(6.).center_y();
             if let Some(ink) = state_ink {
-                line = line.child(el().size(6., 6.).fill(ink));
+                line = line.child(el().size(6., 6.).radius(3.).fill(ink));
             }
             line.child(text(state).font(small_font()).color(match state_ink {
                 Some(ink) if ink == p.warning => p.warning,

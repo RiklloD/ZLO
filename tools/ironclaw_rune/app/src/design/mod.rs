@@ -44,32 +44,32 @@ pub const SIDEBAR_SEARCH_HEIGHT: f32 = 44.;
 pub const SIDEBAR_TITLE_SIZE: f32 = 15.;
 pub const SIDEBAR_META_SIZE: f32 = 13.;
 pub const SIDEBAR_CONTROL: f32 = 32.;
-// Shared shell radii. Mission Control has its own tighter panel scale.
-pub const PANEL_RADIUS: f32 = 12.;
-pub const CONTROL_RADIUS: f32 = 6.;
+// Shared shell radii aligned with Mission Control's matte panel scale.
+pub const PANEL_RADIUS: f32 = 14.;
+pub const CONTROL_RADIUS: f32 = 8.;
 pub const ROW_RADIUS: f32 = 8.;
 pub const BUBBLE_RADIUS: f32 = 16.;
 /// The writing surface and sent messages, including Nova’s transcript.
-pub const COMPOSER_RADIUS: f32 = 4.;
+pub const COMPOSER_RADIUS: f32 = 12.;
 pub const ROW_HEIGHT: f32 = 34.;
 
-pub const FONT_SANS: &str = "Space Grotesk";
+pub const FONT_SANS: &str = "Host Grotesk";
 pub const FONT_MONO: &str = "JetBrains Mono";
 pub const FONT_DISPLAY: &str = FONT_SANS;
 
 pub const fn display(size: f32) -> rune::TextStyle {
     rune::TextStyle::new(size, 700.)
         .family(rune::Family::Named(FONT_DISPLAY))
-        .tracking(-0.032 * size)
+        .tracking(-0.028 * size)
 }
 
-/// Static weight instances from google/fonts (ofl/spacegrotesk and
-/// ofl/jetbrainsmono). Display and UI share Space Grotesk.
+/// Static weight instances from google/fonts (ofl/hostgrotesk and
+/// ofl/jetbrainsmono). Display and UI share Host Grotesk.
 pub const FONTS: &[&[u8]] = &[
-    include_bytes!("../../assets/fonts/SpaceGrotesk-Regular.ttf"),
-    include_bytes!("../../assets/fonts/SpaceGrotesk-Medium.ttf"),
-    include_bytes!("../../assets/fonts/SpaceGrotesk-SemiBold.ttf"),
-    include_bytes!("../../assets/fonts/SpaceGrotesk-Bold.ttf"),
+    include_bytes!("../../assets/fonts/HostGrotesk-Regular.ttf"),
+    include_bytes!("../../assets/fonts/HostGrotesk-Medium.ttf"),
+    include_bytes!("../../assets/fonts/HostGrotesk-SemiBold.ttf"),
+    include_bytes!("../../assets/fonts/HostGrotesk-Bold.ttf"),
     include_bytes!("../../assets/fonts/JetBrainsMono-Regular.ttf"),
     include_bytes!("../../assets/fonts/JetBrainsMono-Medium.ttf"),
     include_bytes!("../../assets/fonts/JetBrainsMono-SemiBold.ttf"),
@@ -131,8 +131,8 @@ impl Palette {
             },
             hover: text.alpha(if light { 0.055 } else { 0.07 }),
             active: text.alpha(if light { 0.085 } else { 0.11 }),
-            border: line.alpha(if light { 0.09 } else { 0.08 }),
-            border_strong: line.alpha(if light { 0.16 } else { 0.14 }),
+            border: line.alpha(0.10),
+            border_strong: line.alpha(if light { 0.16 } else { 0.15 }),
             text,
             text_muted: rgb(t.muted),
             text_faint: rgb(t.faint),
@@ -316,7 +316,7 @@ fn bundled_typefaces_shape_without_fallback() {
     use rune::{Family, TextStyle, text::TextSystem};
 
     let mut system = TextSystem::new(FONTS, FAMILIES);
-    assert_eq!(display(16.).family, Family::Named("Space Grotesk"));
+    assert_eq!(display(16.).family, Family::Named("Host Grotesk"));
     assert_eq!(display(16.).weight, 700.);
     let title = system.layout_rich("Nova 0123456789", &[], display(16.), 1., None);
     let mut runs = title.lines().flat_map(|line| line.runs());
@@ -324,7 +324,7 @@ fn bundled_typefaces_shape_without_fallback() {
     assert!(first.font().data.as_ref() == FONTS[3]);
     let mut faces = FONTS.iter();
     for (family, name, weights) in [
-        (Family::Sans, "Space Grotesk", &[400, 500, 600, 700][..]),
+        (Family::Sans, "Host Grotesk", &[400, 500, 600, 700][..]),
         (Family::Mono, "JetBrains Mono", &[400, 500, 600][..]),
     ] {
         assert_eq!(system.resolved_family(family).as_deref(), Some(name));

@@ -272,18 +272,23 @@ pub enum Weight {
 
 pub(super) const BUTTON_PAD: f32 = 14.;
 
-/// The action Enter takes is solid. Explicit choices are tinted, and
-/// ancillary actions are type only.
+/// Primary actions wear electric pale lime with dark ink on both schemes.
+/// Explicit choices use calm hairline surfaces; quiet actions are type only.
 pub fn button(s: &State, key: String, label: &str, weight: Weight) -> El {
     let p = &s.palette;
-    let line = super::optics::line(p);
+    let lime = super::optics::lime_fill();
     let (fill, rim, ink, hover) = match weight {
-        Weight::Primary => (p.text, Color::TRANSPARENT, p.bg, p.text.mix(line, 0.20)),
+        Weight::Primary => (
+            lime,
+            Color::TRANSPARENT,
+            super::optics::on_lime_fill(),
+            lime.mix(Color::WHITE, 0.16),
+        ),
         Weight::Plain => (
-            super::optics::plate(p),
-            line.alpha(0.68),
+            p.surface_raised,
+            super::optics::rule(p),
             p.text,
-            line.alpha(0.24),
+            p.hover.mix(super::optics::bronze(p), 0.12),
         ),
         Weight::Quiet => (
             Color::TRANSPARENT,
@@ -293,9 +298,9 @@ pub fn button(s: &State, key: String, label: &str, weight: Weight) -> El {
         ),
     };
     let weight_pt = if weight == Weight::Primary {
-        700.
+        650.
     } else {
-        600.
+        500.
     };
     row()
         .key(key)
@@ -715,7 +720,7 @@ fn step_button(s: &State, key: &str, glyph: &str, label: &str, forward: bool) ->
     let p = &s.palette;
     el().key(key.to_string())
         .size(30., SOURCE_H)
-        .radius(4.)
+        .radius(super::optics::CONTROL_RADIUS)
         .center()
         .hover_fill(p.hover)
         .press_scale(crate::design::motion::press())

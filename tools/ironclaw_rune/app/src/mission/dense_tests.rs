@@ -324,7 +324,8 @@ fn the_map_says_how_work_stands_without_the_pointer() {
         let p = Palette::from_seed(themes::find(id));
         assert_eq!(super::optics::ground(&p), p.bg);
         for (state, ink) in [
-            (MapTaskState::Working, p.accent),
+            (MapTaskState::NeedsYou, p.accent),
+            (MapTaskState::Working, super::optics::working(&p)),
             (MapTaskState::Broken, p.danger),
             (MapTaskState::NewResult, p.success),
         ] {

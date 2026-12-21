@@ -176,23 +176,26 @@ fn caption(s: &State, name: &str) -> El {
         .color(s.palette.text_faint)
 }
 
-/// The ink a node wears on the map: orange while it needs the person, cobalt
-/// while it works, emerald for a result nobody has read, else plain.
+/// The ink a node wears on the map: pale lime while it needs the person,
+/// platinum while it works, lunar bronze for a result nobody has read, else plain.
 pub(super) fn node_ink(s: &State, id: &NodeId) -> Color {
     let p = &s.palette;
     let store = &s.mission.store;
     match id {
         NodeId::Task(thread) => match store.task(thread).map(|t| t.state) {
             Some(MapTaskState::NeedsYou) => p.warning,
-            Some(MapTaskState::Working) => optics::cobalt(p),
+            Some(MapTaskState::Working) => optics::working(p),
             Some(MapTaskState::NewResult) => optics::emerald(p),
             Some(MapTaskState::Broken) => optics::crimson(p),
             _ => p.text_muted,
         },
         NodeId::Project(project_id) => match store.project(project_id) {
+            Some(x) if x.tasks.iter().any(|t| t.state == MapTaskState::Broken) => {
+                optics::crimson(p)
+            }
             Some(x) if x.tasks.iter().any(|t| t.state == MapTaskState::NeedsYou) => p.warning,
             Some(x) => match x.state {
-                MapProjectState::Open => optics::cobalt(p),
+                MapProjectState::Open => optics::working(p),
                 MapProjectState::CompleteUnread => optics::emerald(p),
                 _ => p.text_muted,
             },
@@ -206,23 +209,22 @@ pub(super) fn node_ink(s: &State, id: &NodeId) -> Color {
                 .iter()
                 .find(|pp| &pp.profile_id == profile_id)
             {
+                Some(pp) if pp.broken > 0 => optics::crimson(p),
                 Some(pp) if pp.needs > 0 => p.warning,
-                Some(pp) if pp.working > 0 => optics::cobalt(p),
+                Some(pp) if pp.working > 0 => optics::working(p),
                 Some(pp) if pp.fresh > 0 => optics::emerald(p),
-                _ => p.text_muted,
+                _ => optics::bronze(p),
             }
         }
         _ => p.text_muted,
     }
 }
 
-/// The node's own mark, small: a task's bead, a project's ring, a
-/// profile's core in its dial. The header of a panel wears the mark of the
-/// node it came from, so the eye knows they are one object.
+/// The node's own circular mark, small.
 pub(super) fn node_mark(s: &State, id: &NodeId, d: f32) -> El {
     let p = &s.palette;
     let ink = node_ink(s, id);
-    let disc = || el().size(d, d).radius(1.);
+    let disc = || el().size(d, d).radius(d / 2.);
     let mark = match id {
         NodeId::Task(thread) => match s.mission.store.task(thread) {
             Some(task) => optics::task_mark(el(), d, p, task.state),
@@ -230,11 +232,11 @@ pub(super) fn node_mark(s: &State, id: &NodeId, d: f32) -> El {
         },
         NodeId::Project(project_id) => {
             let project = s.mission.store.project(project_id);
-            let ring = disc().fill(optics::plate(p)).border(1.5, ink).center();
+            let ring = disc().fill(optics::plate(p)).border(1.4, ink).center();
             match project.map(|x| x.state) {
                 Some(MapProjectState::CompleteUnread | MapProjectState::CompleteRead) => {
-                    let c = d * 0.4;
-                    ring.child(el().size(c, c).fill(ink))
+                    let c = d * 0.42;
+                    ring.child(el().size(c, c).radius(c / 2.).fill(ink))
                 }
                 Some(MapProjectState::Parked) => ring.child(optics::standby(d, p)),
                 _ => ring,
@@ -242,9 +244,9 @@ pub(super) fn node_mark(s: &State, id: &NodeId, d: f32) -> El {
         }
         NodeId::Profile(profile_id) => {
             let c = d * 0.36;
-            dial_mark(s, profile_id, d, ink.alpha(0.75))
+            dial_mark(s, profile_id, d, ink.alpha(0.85))
                 .center()
-                .child(el().size(c, c).fill(ink))
+                .child(el().size(c, c).radius(c / 2.).fill(ink))
         }
         _ => disc().border(1., ink.alpha(0.6)),
     };
@@ -362,7 +364,7 @@ pub fn tether(s: &State) -> Vec<El> {
     vec![canvas, eye]
 }
 
-/// The selected route lands in a square socket at the sheet's edge.
+/// The selected route lands in a circular bronze/signal socket at the sheet's edge.
 fn tether_shape(shape: Shape, at: [f32; 2], panel: [f32; 4], start: f32, ink: Color) -> Shape {
     let end = [
         panel[0],
@@ -374,14 +376,8 @@ fn tether_shape(shape: Shape, at: [f32; 2], panel: [f32; 4], start: f32, ink: Co
     if end[0] - at[0] < start + 12. {
         return shape;
     }
-    optics::strand(
-        shape,
-        [at[0] + start, at[1]],
-        end,
-        ink.alpha(0.52),
-        1.,
-    )
-    .rect([end[0] - 5., end[1] - 3., 6., 6.], ink)
+    optics::strand(shape, [at[0] + start, at[1]], end, ink.alpha(0.55), 1.2)
+        .fill(optics::circle_pts([end[0] - 2., end[1]], 3.2, 16), ink)
 }
 
 /// The key of the open panel's frame.
@@ -656,7 +652,7 @@ fn subagents(s: &State, thread: &str, f: &Facts) -> Option<El> {
     }
     for task in tasks.iter().take(8) {
         let (word, ink) = match task.status {
-            TaskStatus::Starting | TaskStatus::Running => ("working", optics::cobalt(p)),
+            TaskStatus::Starting | TaskStatus::Running => ("working", optics::working(p)),
             TaskStatus::Waiting | TaskStatus::WaitingChildren => ("waiting", p.warning),
             TaskStatus::Completed => ("done", p.text_faint),
             TaskStatus::Failed | TaskStatus::Interrupted => ("stopped", optics::crimson(p)),
@@ -667,7 +663,7 @@ fn subagents(s: &State, thread: &str, f: &Facts) -> Option<El> {
                 .w_full()
                 .gap(8.)
                 .center_y()
-                .child(el().size(5., 5.).fill(ink))
+                .child(el().size(5., 5.).radius(2.5).fill(ink))
                 .child(
                     el().grow(1.).min_w(0.).child(
                         text(task.title.clone())
@@ -742,7 +738,7 @@ fn brief(s: &State, sheet: &Sheet, f: &Facts, k: &Kit, inner: f32) -> El {
                 .key("mc-sheet-asked")
                 .w_full()
                 .pl(14.)
-                .border_sides([0., 0., 0., 3.], optics::orange(p))
+                .border_sides([0., 0., 0., 2.], optics::bronze(p))
                 .label("You asked")
                 .child(
                     text(asked)

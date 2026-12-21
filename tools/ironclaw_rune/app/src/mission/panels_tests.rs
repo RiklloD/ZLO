@@ -170,7 +170,12 @@ fn the_active_row_and_compact_badge_keep_their_contrast_in_both_schemes() {
         assert!(wash.rect[0] >= panel.rect[0]+1.);
         assert_ne!(wash.fill, panel.fill);
         assert_eq!(wash.border_color, Some(super::optics::cobalt(&rt.state.palette)));
-        assert_eq!(get("mc-fold-tile").fill, rt.state.palette.text);
+        let expected_tile = if rt.state.palette.light {
+            rune::Color::srgb(0xefede7)
+        } else {
+            rune::Color::srgb(0x111110)
+        };
+        assert_eq!(get("mc-fold-tile").fill, expected_tile);
     }
 }
 

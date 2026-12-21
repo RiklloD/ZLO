@@ -32,15 +32,15 @@ const LINK_PERIOD: f64 = 2.2;
 static ATMOSPHERE: LazyLock<ShaderSpec> =
     LazyLock::new(|| ShaderSpec::new(include_str!("shaders/atmosphere.wgsl")));
 
-/// A static drafting grid lit from above the free stage. The CPU fallback
-/// uses the same matte ground without the fine ruling.
+/// A matte soot / alabaster stage with delicate concentric lunar orbital rings
+/// and static powder-coat grain. No clock: idle frames cost zero work.
 fn atmosphere(s: &State) -> El {
     let p = &s.palette;
     let [vw, _] = s.mission.camera.viewport;
     let [left, right] = stage_edges(s);
-    let centre = [((left + right) / 2. / vw.max(1.)).clamp(0., 1.), 0.5];
+    let centre = [((left + right) / 2. / vw.max(1.)).clamp(0., 1.), 0.52];
     let light = optics::label_ground(p);
-    let ink = optics::line(p);
+    let bronze = optics::bronze(p);
     let ground = optics::ground(p);
     el().key(if p.light {
         "mc-air-light"
@@ -55,8 +55,8 @@ fn atmosphere(s: &State) -> El {
         ElementShader::new(&*ATMOSPHERE)
             .uniform_color(ground)
             .uniform_color(light)
-            .uniform_color(ink)
-            .uniform_f32(112.)
+            .uniform_color(bronze)
+            .uniform_f32(145.)
             .uniform_vec2(centre)
             .uniform_f32(if p.light { 1. } else { 0. }),
     )
@@ -130,8 +130,7 @@ fn attention_dots(s: &State) -> Vec<El> {
             .screen_box(true);
         let ink = optics::orange(p);
         if stepped_back(&item.profile_id) {
-            // A neighbour that stepped back is its dial, in orange while
-            // something of it waits: its dots go with its tasks.
+            // A neighbour that stepped back is its dial: its beacons go with its tasks.
             dots.push(
                 dot.inert()
                     .opacity(0.)
@@ -140,14 +139,14 @@ fn attention_dots(s: &State) -> Vec<El> {
                         el().key(format!("{key}-dot"))
                             .pin(Some(o), Some(o), None, None)
                             .size(d, d)
-                            .rotate(std::f32::consts::FRAC_PI_4)
+                            .radius(d / 2.)
                             .fill(ink),
                     ),
             );
             continue;
         }
-        // The keyed attention target is painted over its task. Back it
-        // with an opaque well so their two emblems never show together.
+        // Back the circular beacon with an opaque ground well so the
+        // underlying task node never doubles behind it.
         dot = dot.child(optics::diamond(d + 4., optics::ground(p)).pin(
             Some(o - 2.),
             Some(o - 2.),
@@ -348,8 +347,8 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El
                     // A quiet word over its group, at the caption size.
                     .child(
                         text(name.to_uppercase())
-                            .font(TextStyle::new(11., 600.).mono().tracking(2.))
-                            .color(optics::line(p)),
+                            .font(TextStyle::new(10.5, 500.).mono().tracking(1.4))
+                            .color(optics::bronze(p).alpha(0.92)),
                     ),
             );
         }
@@ -530,8 +529,8 @@ fn legend(s: &State) -> El {
         .a11y_hidden()
         .children(items.into_iter().map(|(state, words)| {
             row().gap(7.).center_y().child(mark(state)).child(
-                text(words.to_uppercase())
-                    .font(optics::label(10.5))
+                text(words)
+                    .font(TextStyle::new(11.5, 500.))
                     .color(p.text_muted),
             )
         }))
@@ -565,12 +564,20 @@ fn section_strip(s: &State) -> El {
         row()
             .key(format!("mc-section-chip-{label}"))
             .h(24.)
-            .px(13.)
+            .px(12.)
             .gap(6.)
             .center_y()
-            .radius(optics::CONTROL_RADIUS)
-            .fill(if on { p.text } else { rune::Color::TRANSPARENT })
-            .hover_fill(if on { p.text } else { p.hover })
+            .radius(optics::CONTROL_RADIUS - 2.)
+            .fill(if on {
+                optics::lime_fill()
+            } else {
+                rune::Color::TRANSPARENT
+            })
+            .hover_fill(if on {
+                optics::lime_fill()
+            } else {
+                p.hover
+            })
             .press_scale(crate::design::motion::press())
             .role("button")
             .cursor(rune::Cursor::Pointer)
@@ -579,15 +586,19 @@ fn section_strip(s: &State) -> El {
                 tx.animated();
                 show_section(s, name.clone());
             })
-            .child(text(label).font(TextStyle::new(12., 700.)).color(if on {
-                p.bg
+            .child(text(label).font(TextStyle::new(12., 600.)).color(if on {
+                optics::on_lime_fill()
             } else {
                 p.text_muted
             }))
             .child(
                 text(count.to_string())
                     .font(TextStyle::new(11., 500.).mono())
-                    .color(if on { p.bg } else { p.text_faint }),
+                    .color(if on {
+                        optics::on_lime_fill().alpha(0.75)
+                    } else {
+                        p.text_faint
+                    }),
             )
     });
     // Centred on the stage: between the index and an open side panel.

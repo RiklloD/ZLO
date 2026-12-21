@@ -315,9 +315,9 @@ fn project_node(
     let selected = s.mission.selected.as_ref() == Some(&id);
     let dim = project.state == MapProjectState::CompleteRead;
     let ink = match project.state {
-        MapProjectState::CompleteRead | MapProjectState::Parked => optics::line(p).alpha(0.36),
-        MapProjectState::Planning => optics::line(p).alpha(0.5),
-        MapProjectState::Open => optics::cobalt(p),
+        MapProjectState::CompleteRead | MapProjectState::Parked => optics::bronze(p).alpha(0.55),
+        MapProjectState::Planning => optics::bronze(p).alpha(0.75),
+        MapProjectState::Open => optics::working(p),
         MapProjectState::CompleteUnread => optics::emerald(p),
     };
     let done = matches!(
@@ -334,42 +334,46 @@ fn project_node(
             .iter()
             .flat_map(|other| &other.tasks)
             .map(|t| (t.pos[0] - pj.pos[0]).hypot(t.pos[1] - pj.pos[1]) * k)
-            .fold(24_f32, |size, distance| {
+            .fold(26_f32, |size, distance| {
                 size.min((distance - TASK_D / 2. - 5.) * 2.)
             })
-            .max(13.)
+            .max(15.)
     } else {
         PROJECT_D
     };
     let mut node = el()
         .size(d, d)
-        .radius(if project.tasks.is_empty() { 3. } else { 1. })
-        .fill(if idle { ground } else { optics::plate(p) })
+        .radius(d / 2.)
+        .fill(if idle {
+            optics::core_fill(p)
+        } else {
+            optics::plate(p)
+        })
         .border(
-            if idle { 2. } else { 1. },
+            1.2,
             if project.state == MapProjectState::Planning {
-                optics::cobalt(p)
+                optics::bronze(p).alpha(0.55)
             } else {
-                optics::line(p)
+                optics::bronze(p).alpha(if idle { 0.42 } else { 0.65 })
             },
         )
         .group_border(p.text)
         .center();
-    // A segmented perimeter shows the distribution of task states.
+    // A circular segmented perimeter gauge shows the distribution of task states.
     let count =
         |want: fn(MapTaskState) -> bool| project.tasks.iter().filter(|t| want(t.state)).count();
     let parts = [
         (count(|t| t == MapTaskState::NeedsYou), optics::orange(p)),
-        (count(|t| t == MapTaskState::Working), optics::cobalt(p)),
+        (count(|t| t == MapTaskState::Working), optics::working(p)),
         (count(|t| t == MapTaskState::NewResult), optics::emerald(p)),
         (count(|t| t == MapTaskState::Broken), optics::crimson(p)),
         (
             count(|t| matches!(t, MapTaskState::Queued | MapTaskState::Limited)),
-            optics::line(p).alpha(0.5),
+            optics::line(p).alpha(0.45),
         ),
         (
             count(|t| t == MapTaskState::Done),
-            optics::line(p).alpha(0.54),
+            optics::line(p).alpha(0.32),
         ),
     ];
     let mut face = el().center();
@@ -379,33 +383,39 @@ fn project_node(
         .filter(|t| t.state != MapTaskState::Done)
         .count();
     if done {
-        let d = PROJECT_D * 0.3;
-        face = face.child(el().size(d, d).radius(1.).fill(ink));
+        let dot_d = PROJECT_D * 0.28;
+        face = face.child(el().size(dot_d, dot_d).radius(dot_d / 2.).fill(ink));
     } else if idle {
         face = face.child(optics::standby(d, p));
     } else if open > 0 {
-        let size = if open >= 100 { 10. } else { 16. };
+        let size = if open >= 100 { 10. } else { 13.5 };
         face = face.child(
             text(open.to_string())
-                .font(TextStyle::new(size, 600.).mono().lh(18.))
+                .font(TextStyle::new(size, 600.).mono().lh(16.))
                 .color(p.text),
         );
     } else if project.state == MapProjectState::Planning {
-        face = face.child(el().size(7., 7.).border(1.5, optics::cobalt(p)));
+        let dot = || {
+            el().size(2.5, 2.5)
+                .radius(1.25)
+                .fill(optics::bronze(p).alpha(0.85))
+        };
+        face = face.child(row().gap(2.5).center().child(dot()).child(dot()).child(dot()));
     }
     if !project.tasks.is_empty() {
         node = node.child(
-            optics::gauge(d + 4., &parts, ground)
+            optics::gauge(d + 5., &parts, optics::rule(p))
                 .key(format!("mc-gauge-{}", pj.project_id))
-                .pin(Some(-2.), Some(-2.), None, None),
+                .pin(Some(-2.5), Some(-2.5), None, None),
         );
     }
+    let _ = ground;
     node = node.child(face);
     let past = GAUGE_ROOM + 3.;
     if selected {
-        node = node.outline(1.25, past, p.text);
+        node = node.outline(1.25, past, optics::cobalt(p));
     } else if project.state == MapProjectState::CompleteUnread {
-        node = node.outline(1.25, 2., optics::emerald(p));
+        node = node.outline(1.2, 2.5, optics::emerald(p));
     } else if project.heat.is_some() {
         node = node.outline(1., past, p.warning.alpha(0.65));
     }
@@ -442,7 +452,7 @@ fn task_node(s: &State, pt: &PlacedTask, task: &MapTask, f: f32) -> El {
     }
     if pt.sub_dots > 0 || task.state == MapTaskState::Working {
         node = node.child(
-            optics::satellites(pt.sub_dots, TASK_D, optics::cobalt(p))
+            optics::satellites(pt.sub_dots, TASK_D, optics::working(p))
                 .key(format!("mc-subs-{}", pt.thread_id)),
         );
     }
@@ -552,15 +562,16 @@ fn task_label(s: &State, pt: &PlacedTask, task: &MapTask, at: (f32, f32), say: S
     // the text's own greys. One weight: the colour says the state.
     let ink = match task.state {
         MapTaskState::NeedsYou => p.warning,
+        MapTaskState::Broken => optics::crimson(p),
         MapTaskState::NewResult => optics::emerald(p),
         MapTaskState::Working => p.text,
-        MapTaskState::Queued | MapTaskState::Limited | MapTaskState::Broken => p.text_muted,
+        MapTaskState::Queued | MapTaskState::Limited => p.text_muted,
         MapTaskState::Done => p.text_faint,
     };
     // Under the pointer a grey name comes up to the text's own colour; the
-    // two that already say a state keep it.
+    // three that already say a state keep it.
     let lit = match task.state {
-        MapTaskState::NeedsYou | MapTaskState::NewResult => ink,
+        MapTaskState::NeedsYou | MapTaskState::Broken | MapTaskState::NewResult => ink,
         _ => p.text,
     };
     let align = match side {
@@ -841,9 +852,9 @@ fn group_node(
     let p = &s.palette;
     let dot = el()
         .size(GROUP_D, GROUP_D)
-        .radius(2.)
-        .fill(p.bg)
-        .border(1.25, p.text.alpha(0.28))
+        .radius(GROUP_D / 2.)
+        .fill(optics::core_fill(p))
+        .border(1.1, optics::bronze(p).alpha(0.45))
         .group_border(p.text_muted);
     // What the node stands for, listed with its actions: a press on the
     // node or on its caption opens the list, and closes it again.
@@ -1004,14 +1015,17 @@ pub fn profile(
             project.state,
             MapProjectState::Parked | MapProjectState::CompleteRead
         );
-        let trunk = if pj.needs_you {
+        let broken = project.tasks.iter().any(|t| t.state == MapTaskState::Broken);
+        let trunk = if broken {
+            optics::crimson(p)
+        } else if pj.needs_you {
             optics::orange(p)
         } else if project
             .tasks
             .iter()
             .any(|t| t.state == MapTaskState::Working)
         {
-            optics::cobalt(p)
+            optics::working(p)
         } else if project
             .tasks
             .iter()
@@ -1019,7 +1033,7 @@ pub fn profile(
         {
             optics::emerald(p)
         } else {
-            optics::line(p)
+            optics::bronze(p).alpha(0.65)
         };
         links.push(recede(
             strand(
@@ -1027,13 +1041,17 @@ pub fn profile(
                 pp,
                 [(core_key.clone(), pp.center), (project_key.clone(), pj.pos)],
                 trunk.alpha(if on.as_deref() == Some(&pj.project_id) {
-                    1.
-                } else if active {
                     0.95
+                } else if active {
+                    0.68
                 } else {
-                    0.62
+                    0.34
                 }),
-                optics::TRUNK,
+                if pj.needs_you || broken {
+                    optics::TRUNK
+                } else {
+                    1.35
+                },
             ),
             fp,
         ));
@@ -1100,7 +1118,10 @@ pub fn profile(
                 let project = project_id.clone();
                 move |s: &mut State, tx: &mut Tx| super::open_node(s, &project, tx)
             };
-            let dot = el().size(d, d).radius(1.).fill(p.text.alpha(0.24));
+            let dot = el()
+                .size(d, d)
+                .radius(d / 2.)
+                .fill(optics::bronze(p).alpha(0.32));
             nodes.push(recede(
                 pans(node_box(fold.pos, TASK_HIT, fold_key.clone(), dot))
                     .on_press(open())
@@ -1143,7 +1164,7 @@ pub fn profile(
             let ring = s.mission.motion.planning_ring(
                 format!("mc-plan-{}", pj.project_id),
                 d,
-                optics::cobalt(p).alpha(0.85),
+                optics::bronze(p).alpha(0.75),
             );
             let ring = ring
                 .pin(
@@ -1223,7 +1244,10 @@ pub fn profile(
     // A press on the focal dot opens the ledger. Keep its screen-sized
     // hit area and travel independent of the world-sized dial beneath.
     let ledger = pp.profile_id.clone();
-    let dot = el().size(CORE_D, CORE_D).fill(optics::ground(p));
+    let dot = el()
+        .size(CORE_D, CORE_D)
+        .radius(CORE_D / 2.)
+        .fill(optics::core_fill(p));
     let core = pans(node_box(pp.center, CORE_HIT, core_key, dot))
         .role("button")
         .label(format!(

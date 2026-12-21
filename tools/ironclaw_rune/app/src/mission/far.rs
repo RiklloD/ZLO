@@ -140,22 +140,29 @@ impl Paints {
     }
 }
 
-/// An outline with optional breaks, shared by planning and queued work.
-fn track(mut shape: Shape, [x, y]: [f32; 2], r: f32, w: f32, c: Color, dashed: bool) -> Shape {
-    let corners = [
-        [x - r, y - r],
-        [x + r, y - r],
-        [x + r, y + r],
-        [x - r, y + r],
-    ];
+/// A circular outline with optional dashes, shared by planning and queued work.
+fn track(mut shape: Shape, at: [f32; 2], r: f32, w: f32, c: Color, dashed: bool) -> Shape {
     if !dashed {
-        return shape.stroke_with(corners, true, w, LineCap::Butt, c);
+        return shape.stroke_with(
+            optics::circle_pts(at, r, 32),
+            true,
+            w,
+            LineCap::Round,
+            c,
+        );
     }
-    for (i, a) in corners.iter().enumerate() {
-        for b in [corners[(i + 1) % 4], corners[(i + 3) % 4]] {
-            let end = [a[0] + (b[0] - a[0]) * 0.32, a[1] + (b[1] - a[1]) * 0.32];
-            shape = shape.segment(*a, end, w, LineCap::Butt, c);
-        }
+    let dashes = 8usize;
+    let step = std::f32::consts::TAU / (dashes as f32);
+    for i in 0..dashes {
+        let a0 = i as f32 * step;
+        let a1 = a0 + step * 0.52;
+        let pts: Vec<[f32; 2]> = (0..=4)
+            .map(|j| {
+                let a = a0 + (a1 - a0) * (j as f32 / 4.);
+                [at[0] + r * a.cos(), at[1] + r * a.sin()]
+            })
+            .collect();
+        shape = shape.stroke_with(pts, false, w, LineCap::Round, c);
     }
     shape
 }
@@ -163,23 +170,22 @@ fn track(mut shape: Shape, [x, y]: [f32; 2], r: f32, w: f32, c: Color, dashed: b
 fn paint(prims: &[Prim], mut shape: Shape) -> Shape {
     for prim in prims {
         shape = match *prim {
-            Prim::Tick(a, b, c) => shape.segment(a, b, 1., LineCap::Butt, c),
+            Prim::Tick(a, b, c) => shape.segment(a, b, 1.1, LineCap::Round, c),
             Prim::Line(a, b, c, w) => optics::strand(shape, a, b, c, w),
-            Prim::Segmented(at, r, c) => track(shape, at, r, 1., c, true),
+            Prim::Segmented(at, r, c) => track(shape, at, r, 1.1, c, true),
             Prim::Dial(d, at, r, c, bg) => {
                 shapes::paint(shapes::mask(shape, d, at, r, bg), d, at, r, c)
             }
-            Prim::Block(at, r, c) => shape.rect([at[0] - r, at[1] - r, 2. * r, 2. * r], c),
+            Prim::Block(at, r, c) => shape.fill(optics::circle_pts(at, r, 24), c),
             Prim::Frame(at, r, w, c) => track(shape, at, r, w, c, false),
         };
     }
     shape
 }
 
-/// A task's dot. A task that needs the person paints nothing: its orange
-/// element sits there.
+/// A task's circular dot. A task that needs the person paints nothing: its
+/// pale-lime attention beacon sits there as a real element.
 fn task_dot(out: &mut Vec<Prim>, at: [f32; 2], task: &MapTask, p: &Palette, g: f32) {
-    // A computer that cannot be reached: its last-known nodes, dimmed.
     let g = if super::model::unreachable(&task.runs_on) {
         g * 0.4
     } else {
@@ -189,44 +195,43 @@ fn task_dot(out: &mut Vec<Prim>, at: [f32; 2], task: &MapTask, p: &Palette, g: f
     match task.state {
         MapTaskState::NeedsYou => {}
         MapTaskState::Working => {
-            let cobalt = optics::cobalt(p).alpha(g);
+            let work = optics::working(p).alpha(g);
             out.push(Prim::Block(at, TASK_DOT, optics::ground(p)));
-            out.push(Prim::Frame(at, TASK_DOT, 2., cobalt));
-            out.push(Prim::Block(at, TASK_DOT * 0.43, cobalt));
+            out.push(Prim::Frame(at, TASK_DOT, 1.6, work));
+            out.push(Prim::Block(at, TASK_DOT * 0.4, work));
         }
         MapTaskState::NewResult => {
-            let emerald = optics::emerald(p).alpha(g);
-            out.push(Prim::Block(at, TASK_DOT, emerald));
-            out.push(Prim::Block(at, TASK_DOT * 0.36, optics::ground(p)));
+            let bronze = optics::emerald(p).alpha(g);
+            out.push(Prim::Block(at, TASK_DOT, bronze));
         }
-        MapTaskState::Done => out.push(Prim::Block(at, TASK_DOT * 0.8, ink(0.36))),
+        MapTaskState::Done => out.push(Prim::Block(at, TASK_DOT * 0.65, ink(0.45))),
         MapTaskState::Broken => {
-            out.push(Prim::Block(at, TASK_DOT * 0.8, optics::ground(p)));
+            out.push(Prim::Block(at, TASK_DOT * 0.9, optics::ground(p)));
             out.push(Prim::Frame(
                 at,
-                TASK_DOT * 0.8,
+                TASK_DOT * 0.9,
                 1.25,
                 optics::crimson(p).alpha(0.9 * g),
             ));
-            for dy in [-1.35, 1.35] {
+            for dy in [-1.5, 1.5] {
                 out.push(Prim::Tick(
-                    [at[0] - 1.35, at[1] - dy],
-                    [at[0] + 1.35, at[1] + dy],
+                    [at[0] - 1.5, at[1] - dy],
+                    [at[0] + 1.5, at[1] + dy],
                     optics::crimson(p).alpha(g),
                 ));
             }
         }
         MapTaskState::Queued | MapTaskState::Limited => {
-            out.push(Prim::Block(at, TASK_DOT * 0.8, optics::ground(p)));
-            out.push(Prim::Segmented(at, TASK_DOT * 0.8, ink(0.58)));
+            out.push(Prim::Block(at, TASK_DOT * 0.85, optics::ground(p)));
+            out.push(Prim::Segmented(at, TASK_DOT * 0.85, ink(0.55)));
         }
     }
     if task.heat.is_some() {
         out.push(Prim::Frame(
             at,
-            TASK_DOT + 5.5,
+            TASK_DOT + 5.,
             1.,
-            p.warning.alpha(0.6 * g),
+            p.warning.alpha(0.55 * g),
         ));
     }
 }
@@ -238,70 +243,79 @@ fn project_dot(out: &mut Vec<Prim>, at: [f32; 2], project: &MapProject, p: &Pale
         g
     };
     let ink = |a: f32| optics::line(p).alpha(a * g);
-    out.push(Prim::Block(at, PROJECT_DOT, optics::ground(p)));
+    out.push(Prim::Block(at, PROJECT_DOT, optics::plate(p)));
     match project.state {
         MapProjectState::Planning => {
-            out.push(Prim::Frame(at, PROJECT_DOT, 1., ink(0.45)));
             out.push(Prim::Segmented(
                 at,
-                PROJECT_DOT + 4.,
-                optics::cobalt(p).alpha(0.75 * g),
+                PROJECT_DOT,
+                optics::bronze(p).alpha(0.75 * g),
             ));
         }
         MapProjectState::Open => {
             out.push(Prim::Frame(
                 at,
                 PROJECT_DOT,
-                2.5,
-                optics::cobalt(p).alpha(g),
+                1.8,
+                optics::working(p).alpha(0.85 * g),
             ));
         }
         MapProjectState::CompleteUnread => {
-            out.push(Prim::Frame(at, PROJECT_DOT, 2., ink(1.)));
+            out.push(Prim::Frame(at, PROJECT_DOT, 1.4, optics::bronze(p).alpha(g)));
             out.push(Prim::Block(
                 at,
-                PROJECT_DOT * 0.6,
+                PROJECT_DOT * 0.55,
                 optics::emerald(p).alpha(g),
             ));
             out.push(Prim::Frame(
                 at,
-                PROJECT_DOT + 3.5,
-                1.,
-                optics::emerald(p).alpha(g),
+                PROJECT_DOT + 3.2,
+                0.9,
+                optics::emerald(p).alpha(0.45 * g),
             ));
         }
         MapProjectState::CompleteRead | MapProjectState::Parked => {
-            out.push(Prim::Frame(at, PROJECT_DOT, 1.7, ink(0.66)));
+            out.push(Prim::Frame(
+                at,
+                PROJECT_DOT,
+                1.3,
+                optics::bronze(p).alpha(0.65 * g),
+            ));
             if project.state == MapProjectState::Parked {
                 out.push(Prim::Tick(
-                    [at[0] - 3., at[1]],
-                    [at[0] + 3., at[1]],
-                    ink(0.95),
+                    [at[0] - 1.7, at[1] - 2.3],
+                    [at[0] - 1.7, at[1] + 2.3],
+                    ink(0.9),
+                ));
+                out.push(Prim::Tick(
+                    [at[0] + 1.7, at[1] - 2.3],
+                    [at[0] + 1.7, at[1] + 2.3],
+                    ink(0.9),
                 ));
             } else {
-                out.push(Prim::Block(at, PROJECT_DOT * 0.45, ink(0.3)));
+                out.push(Prim::Block(at, PROJECT_DOT * 0.4, ink(0.35)));
             }
         }
     }
     if project.heat.is_some() {
         out.push(Prim::Frame(
             at,
-            PROJECT_DOT + 6.,
+            PROJECT_DOT + 5.5,
             1.,
-            p.warning.alpha(0.6 * g),
+            p.warning.alpha(0.55 * g),
         ));
     }
 }
 
 fn health(pp: &PlacedProfile, p: &Palette) -> Color {
-    if pp.needs > 0 {
+    if pp.broken > 0 {
+        optics::crimson(p)
+    } else if pp.needs > 0 {
         optics::orange(p)
-    } else if pp.working > 0 {
-        optics::cobalt(p)
-    } else if pp.fresh > 0 {
-        optics::emerald(p)
+    } else if pp.working > 0 || pp.fresh > 0 {
+        optics::working(p)
     } else {
-        optics::line(p)
+        optics::bronze(p)
     }
 }
 
@@ -421,18 +435,15 @@ fn prims(
     } else {
         CORE_R * 1.15
     };
-    // The central interchange masks all route ends. Recent settlements
-    // are short index strokes along the top and bottom of the face.
+    // The circular dark-bronze medallion masks all route ends. Recent
+    // settlements are delicate radial ticks inside the medallion rim.
     out.push(Prim::Dial(
         pp.dial,
         core,
         shape_r,
         tint.alpha(firm.min(1.) * g),
-        optics::plate(p),
+        optics::core_fill(p),
     ));
-    // Quantise the focused face in screen points. Snap the pitch once
-    // for the entire row so a scale change cannot bunch adjacent ticks.
-    // The overview keeps continuous world coordinates at small scales.
     let camera = &s.mission.camera;
     let k = camera.k();
     let snap = |v: f32| if look.near { (v * k).round() / k } else { v };
@@ -441,27 +452,30 @@ fn prims(
     } else {
         core
     };
-    if (!look.dim || look.flying) && !far_away {
-        let cols = super::layout::MAX_NOTCHES.div_ceil(2);
-        let pitch = shape_r * 0.105;
-        for i in 0..pp.notches {
-            let row_len = (pp.notches - i / cols * cols).min(cols);
-            let col = (i % cols) as f32 - (row_len - 1) as f32 / 2.;
-            let x = face[0] + if look.near {
-                ((col * (pitch * k).round()).floor() + 0.5) / k
-            } else { col * pitch };
-            let side = if i < cols { 1. } else { -1. };
+    if (!look.dim || look.flying) && !far_away && pp.notches > 0 {
+        let r0 = snap(shape_r * 0.56);
+        let r1 = snap(shape_r * 0.72);
+        let n = pp.notches;
+        for i in 0..n {
+            let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * (i as f32) / (n as f32);
+            let (ca, sa) = (a.cos(), a.sin());
             out.push(Prim::Tick(
-                [x, face[1] + side * snap(shape_r * 0.49)],
-                [x, face[1] + side * snap(shape_r * 0.61)],
-                ink(if look.near { 0.95 } else { 0.52 }),
+                [face[0] + r0 * ca, face[1] + r0 * sa],
+                [face[0] + r1 * ca, face[1] + r1 * sa],
+                optics::bronze(p).alpha(if look.near { 0.85 } else { 0.55 }),
             ));
         }
     }
     if look.near {
-        out.push(Prim::Block(face, snap(shape_r * 0.37), p.text));
+        out.push(Prim::Frame(
+            face,
+            snap(shape_r * 0.31),
+            1.2,
+            optics::bronze(p).alpha(0.55),
+        ));
+        out.push(Prim::Block(face, snap(shape_r * 0.15), p.text));
     } else {
-        out.push(Prim::Block(core, core_r, tint.alpha(g)));
+        out.push(Prim::Block(core, core_r * 0.82, tint.alpha(g)));
     }
     out
 }
@@ -477,8 +491,11 @@ pub fn status(pp: &PlacedProfile, profile: &MapProfile, p: &Palette) -> Vec<(Str
         };
         parts.push((format!("{} {word}", pp.needs), p.warning));
     }
+    if pp.broken > 0 {
+        parts.push((format!("{} stopped", pp.broken), optics::crimson(p)));
+    }
     if pp.working > 0 {
-        parts.push((format!("{} working", pp.working), optics::cobalt(p)));
+        parts.push((format!("{} working", pp.working), optics::working(p)));
     }
     let idle = profile
         .projects
@@ -691,7 +708,8 @@ pub fn profile(
             // that runs into the next profile's.
             let counts = [
                 (pp.needs, p.warning, MapTaskState::NeedsYou),
-                (pp.working, optics::cobalt(p), MapTaskState::Working),
+                (pp.broken, optics::crimson(p), MapTaskState::Broken),
+                (pp.working, optics::working(p), MapTaskState::Working),
                 (pp.fresh, optics::emerald(p), MapTaskState::NewResult),
             ];
             let mut line = row()

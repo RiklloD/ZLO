@@ -115,6 +115,7 @@ impl NodeLive {
         el().key(key)
             .pin(Some(off), Some(off), None, None)
             .size(size, size)
+            .radius(size / 2.)
             .fill(ink)
             .inert()
             .live_opacity(self.pulse_alpha.smooth(PULSE_FADE))
@@ -544,8 +545,8 @@ impl Motion {
     pub fn planning_ring(&self, key: String, d: f32, color: Color) -> El {
         el().key(key)
             .size(d, d)
-            .radius(4.)
-            .border(1.25, color)
+            .radius(d / 2.)
+            .border(1.2, color)
             .border_dash(DASH.0, DASH.1)
             .live_dash_phase(&self.dash)
             .inert()
@@ -572,23 +573,17 @@ pub(super) fn land(s: &mut State, now: Instant) -> (bool, Option<Instant>) {
 /// How long a settling project takes to reach its core.
 pub const SETTLE_TIME: Duration = Duration::from_millis(380);
 
-/// A second diamond frames unseen decisions without waking the renderer.
+/// A delicate circular halo frames unseen decisions without waking the renderer.
 pub fn ping(key: &str, d: f32, color: Color, on: bool) -> Option<El> {
     on.then(|| {
-        let side = d + 6.;
-        let half = side / 2.;
+        let side = d + 8.;
         let off = (side - d) / 2.;
         el().key(format!("{key}-ping")).size(d, d).inert().child(
             el().key(format!("{key}-ping-ring"))
                 .pin(Some(-off), Some(-off), None, None)
                 .size(side, side)
-                .shape(rune::Shape::new().stroke_with(
-                    [[half, 0.], [side, half], [half, side], [0., half]],
-                    true,
-                    1.5,
-                    rune::LineCap::Butt,
-                    color,
-                )),
+                .radius(side / 2.)
+                .border(1.25, color.alpha(0.55)),
         )
     })
 }
@@ -623,7 +618,7 @@ pub fn flare_els(flare: &Flare, ink: Color) -> Vec<El> {
         .live_opacity(flare.shown.smooth_with(tween(0.04, Easing::EASE_OUT, hit)))
         .child(
             el().size(d, d)
-                .radius(4.)
+                .radius(d / 2.)
                 .border(1.5, ink)
                 .live_scale(
                     flare
@@ -643,7 +638,7 @@ pub fn flare_els(flare: &Flare, ink: Color) -> Vec<El> {
         .live_opacity(flare.shown.smooth_with(tween(0.04, Easing::EASE_OUT, hit)))
         .child(
             el().size(f, f)
-                .radius(1.)
+                .radius(f / 2.)
                 .fill(Color::WHITE.mix(ink, 0.35))
                 .border(1., ink)
                 .live_scale(
@@ -672,7 +667,7 @@ pub fn flare_els(flare: &Flare, ink: Color) -> Vec<El> {
                 )
                 .child(
                     el().size(dd, dd)
-                        .radius(1.)
+                        .radius(dd / 2.)
                         .fill(Color::WHITE.mix(ink, 0.3))
                         .border(1., ink)
                         .live_opacity(flare.gone.smooth_with(tween(
