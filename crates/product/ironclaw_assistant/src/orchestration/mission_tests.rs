@@ -276,6 +276,10 @@ async fn mission_attention_joins_native_questions_and_cli_approvals_with_safety_
         .unwrap();
     assert_eq!(q.question, "Keep WAL synchronous=NORMAL?");
     assert_eq!(q.why.as_deref(), Some("Cuts boot write stall by 120 ms."));
+    // One field, and `ask_user` takes other answers unless told not to: the
+    // map says it can be answered in words from the overview.
+    assert_eq!(q.question_field_id.as_deref(), Some("q1"));
+    assert!(q.question_open);
     assert!(
         q.choices
             .iter()
@@ -292,6 +296,7 @@ async fn mission_attention_joins_native_questions_and_cli_approvals_with_safety_
         .iter()
         .find(|a| a.kind == AttentionKind::CliApproval)
         .unwrap();
+    assert!(!ap.question_open, "an approval takes no other answer");
     // Approvals NEVER preselect any choice.
     assert!(ap.choices.iter().all(|c| !c.recommended));
     assert_eq!(ap.tool_name.as_deref(), Some("Bash"));

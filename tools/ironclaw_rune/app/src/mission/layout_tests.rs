@@ -298,6 +298,7 @@ fn approval(source: &str, root: &str, tool: Option<&str>, raised_at: i64) -> Att
         nudged_at: None,
         run_id: None,
         question_field_id: None,
+        question_open: false,
     }
 }
 

@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 use rune::{Key, KeyEvent, Tx};
 
 use super::model::NodeId;
-use super::{back, bar, finish_settle, focus_profile, index, ledger, live, queue, sheet};
-use super::{next_attention, nova, stage, undo_settle};
+use super::{asking, next_attention, rest, stage, talk, undo_settle};
+use super::{back, bar, finish_settle, focus_profile, index, ledger, live, queue};
 use crate::state::{Page, State};
 
 /// Timers, all one-shot: finish a settle, settle what was read hours ago,
@@ -23,6 +23,8 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     }
     let now = Instant::now();
     changed |= stage::frame(s, clock, tx);
+    changed |= asking::settle(s, clock, tx);
+    changed |= rest::watch(s);
     let mut next: Option<Instant> = None;
     let mut soonest = |at: Instant| next = Some(next.map_or(at, |n: Instant| n.min(at)));
     if let Some((_, at)) = &s.mission.settling {
@@ -152,8 +154,8 @@ fn turn(s: &mut State, forward: bool, tx: &mut Tx) -> bool {
 
 /// The page's keys.
 ///
-/// - Typing goes to Nova; `/` starts with nothing typed and `@` picks who it
-///   is for.
+/// - Typing goes to Nova (up close, to the profile there); `/` opens the
+///   conversation and `@` picks who the words are for.
 /// - `Left` and `Right` go round the planets, `Enter` goes in, `Esc` and `0`
 ///   back out one place. `Tab` and the arrows walk the sidebar.
 /// - `Space` goes to the next thing that needs the person. `1`-`9` take the
@@ -168,7 +170,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return undo_settle(s, tx);
     }
     if ev.is_command('n') && !ev.mods.shift {
-        sheet::open_nova(s, tx);
+        talk::open(s, tx);
         return true;
     }
     if ev.mods.cmd || ev.mods.ctrl || ev.mods.alt {
@@ -192,6 +194,14 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return back(s);
     }
+    // Under the conversation there is one thing to type into.
+    if talk::showing(s)
+        && let Key::Text(typed) = &ev.key
+        && typed.chars().all(|c| !c.is_control())
+    {
+        bar::focus(s, typed);
+        return true;
+    }
     match &ev.key {
         Key::Escape => {
             tx.animated();
@@ -212,10 +222,15 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 bar::focus(s, "@");
                 true
             }
-            // `/` opens Nova's command line with nothing in it.
+            // `/` opens the conversation, or up close the line to the
+            // profile or task the person is at.
             "/" => {
-                tx.animated();
-                bar::focus(s, "");
+                if bar::address(s) == bar::Address::Nova {
+                    talk::open(s, tx);
+                } else {
+                    tx.animated();
+                    bar::focus(s, "");
+                }
                 true
             }
             "e" if settle_target(s).is_some() => {
@@ -231,7 +246,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 }
                 true
             }
-            "r" => nova::read_next(s, tx),
+            "r" => rest::read_next(s, tx),
             digit if digit.parse::<usize>().is_ok_and(|n| (1..=9).contains(&n)) => {
                 let n = digit.parse::<usize>().unwrap_or(1);
                 if queue::take_number(s, n, tx) {

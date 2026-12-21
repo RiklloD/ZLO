@@ -27,6 +27,10 @@ fn hovered(s: &mut State, id: &NodeId, inside: bool, tx: &mut Tx) {
 /// A press on a body or its name.
 pub(super) fn press(s: &mut State, id: &NodeId, tx: &mut Tx) {
     tx.animated();
+    // While the person writes, a planet is first who the words are for.
+    if super::nova::pressed(s, id) {
+        return;
+    }
     s.mission.cursor = Some(id.clone());
     match id {
         NodeId::Profile(profile_id) => {

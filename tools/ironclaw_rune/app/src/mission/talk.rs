@@ -1,0 +1,736 @@
+//! Talking with Nova. The lower half of the page becomes a place to read:
+//! one column on the bare floor, the newest words at its foot, over the
+//! writing line that never moves (`listen.rs`). The garden stays above it
+//! and shows what is said: a profile, project or task an answer names is a
+//! way there, and Nova turns to the one being read.
+//!
+//! The words are Nova's own thread, hosted as the page's chat like any other
+//! thread's: nothing is stored or sent here in a way of its own.
+
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::hash::{Hash, Hasher};
+use std::ops::Range;
+use std::rc::Rc;
+
+use rune::{El, GrowthSpec, ScrollSpec, Tx, col, el, memo, row, text};
+use rune_kit::{Kit, Markdown, TextLink};
+use zlo_client::transcript::Row;
+
+use super::live::{self, Request};
+use super::model::NodeId;
+use super::{bar, nova, phrase, sheet};
+use crate::chat::{ChatState, Item, flow};
+use crate::state::State;
+
+/// What a name in an answer links to, as its address.
+const SCHEME: &str = "garden:";
+/// A name shorter than this is a word like any other.
+const NAME_MIN: usize = 3;
+/// How far the words fade out at the column's top.
+const TOP_FADE: f32 = 56.;
+
+/// The last remark the camera left the conversation for, kept as a caption.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fold {
+    /// The planet it is about: it shows while the camera is there.
+    pub at: String,
+    /// Empty while Nova is still saying it: then its newest words.
+    pub words: String,
+}
+
+#[derive(Default)]
+pub struct Talk {
+    pub open: bool,
+    /// Words on their way to Nova before its chat shows them.
+    pub waiting: Option<String>,
+    /// Why the last words did not reach Nova.
+    pub failed: Option<String>,
+    pub fold: Option<Fold>,
+    /// The person closed the conversation before the answer came.
+    pub owed: bool,
+    /// The name Nova last said, worked out once per piece of answer.
+    reading: RefCell<Option<(u64, Option<NodeId>)>>,
+}
+
+/// Whether the conversation is what the page's lower half shows.
+pub fn showing(s: &State) -> bool {
+    let m = &s.mission;
+    m.talk.open && m.focus.is_none() && m.sheet.is_none() && m.ledger.is_none()
+}
+
+/// Nova's thread, while the page hosts it.
+pub(super) fn chat(s: &State) -> Option<&ChatState> {
+    let id = s.mission.store.map.nova_thread_id.as_deref()?;
+    crate::chat::chat_ref(s, id)
+}
+
+/// Whether there is anything to read back: words said, on their way, or
+/// still being fetched.
+pub(super) fn has_words(s: &State) -> bool {
+    let t = &s.mission.talk;
+    t.waiting.is_some()
+        || t.failed.is_some()
+        || chat(s).is_some_and(|c| !c.items.is_empty() || c.error.is_some())
+}
+
+/// Open the conversation (the lantern, `/`, "Ask Nova", mod+N). The camera
+/// comes back out, for Nova speaks about the whole garden.
+pub fn open(s: &mut State, tx: &mut Tx) {
+    tx.animated();
+    super::overview(s);
+    let t = &mut s.mission.talk;
+    t.open = true;
+    t.owed = false;
+    s.mission.bar.picked = None;
+    bar::focus(s, "");
+    match s.mission.store.map.nova_thread_id.clone() {
+        Some(id) => host(s, &id),
+        None => live::send(s, Request::NovaThread),
+    }
+}
+
+/// The titlebar's word for it: there and back.
+pub fn toggle(s: &mut State, tx: &mut Tx) {
+    if showing(s) {
+        tx.animated();
+        bar::dismiss(s);
+    } else {
+        open(s, tx);
+    }
+}
+
+/// Close it. Nova goes on with whatever it was asked.
+pub fn close(s: &mut State) -> bool {
+    let was = showing(s);
+    let owed = was && nova::thinking(s);
+    let t = &mut s.mission.talk;
+    t.open = false;
+    t.owed |= owed;
+    was
+}
+
+/// Make Nova's thread the page's chat, leaving the keys in the writing line.
+fn host(s: &mut State, thread_id: &str) {
+    let writing = s.mission.bar.input.focused;
+    sheet::host(s, thread_id);
+    s.mission.bar.input.focused = writing;
+}
+
+/// Nova's thread is known (or was just made): show it, and pass on any
+/// words that were waiting for it.
+pub(super) fn arrived(s: &mut State, thread_id: String, tx: &mut Tx) {
+    s.mission.store.map.nova_thread_id = Some(thread_id.clone());
+    if !showing(s) && s.mission.talk.waiting.is_none() {
+        return;
+    }
+    tx.animated();
+    // A task the person opened meanwhile keeps the page's chat.
+    if s.mission.sheet.is_none() {
+        host(s, &thread_id);
+        deliver(s, tx);
+    }
+}
+
+/// Nova could not be reached. The words stay, with the way to send them.
+pub(super) fn unreachable(s: &mut State, why: String, tx: &mut Tx) {
+    tx.animated();
+    if s.mission.talk.waiting.is_some() || showing(s) {
+        s.mission.talk.failed = Some(why);
+    } else {
+        super::notice(s, why, tx);
+    }
+}
+
+/// Say `words` to Nova.
+pub fn say(s: &mut State, words: String, tx: &mut Tx) {
+    let t = &mut s.mission.talk;
+    t.open = true;
+    t.owed = false;
+    t.failed = None;
+    // Words that did not get through go with the new ones.
+    t.waiting = Some(match t.waiting.take() {
+        Some(before) => format!("{before}\n\n{words}"),
+        None => words,
+    });
+    pass_on(s, tx);
+}
+
+fn pass_on(s: &mut State, tx: &mut Tx) {
+    let Some(words) = s.mission.talk.waiting.clone() else {
+        return;
+    };
+    match s.mission.store.map.nova_thread_id.clone() {
+        Some(id) if !s.fixture => {
+            #[cfg(test)]
+            s.mission.live.sent.push(Request::NovaMessage(words));
+            host(s, &id);
+            deliver(s, tx);
+        }
+        _ => live::send(s, Request::NovaMessage(words)),
+    }
+}
+
+/// Hand the waiting words to the hosted chat: its own path steers a running
+/// turn, queues, or starts one.
+fn deliver(s: &mut State, tx: &mut Tx) {
+    let Some(words) = s.mission.talk.waiting.take() else {
+        return;
+    };
+    // A send the gateway refused left its words in the chat's composer.
+    let left = s
+        .chat
+        .as_ref()
+        .filter(|c| c.error.is_some())
+        .map(|c| c.composer.text.trim().to_string())
+        .filter(|left| !left.is_empty());
+    let words = match left {
+        Some(left) => format!("{left}\n\n{words}"),
+        None => words,
+    };
+    if let Some(c) = s.chat.as_mut() {
+        c.error = None;
+    }
+    crate::chat::send_text(s, words, Vec::new(), Vec::new(), None, tx);
+}
+
+/// "Try again" under words that did not get through.
+fn again(s: &mut State, run: Option<&str>, tx: &mut Tx) {
+    tx.animated();
+    if s.mission.talk.failed.take().is_some() {
+        if s.mission.talk.waiting.is_some() {
+            pass_on(s, tx);
+        } else {
+            live::send(s, Request::NovaThread);
+        }
+        return;
+    }
+    let Some(id) = s.mission.store.map.nova_thread_id.clone() else {
+        return;
+    };
+    match run {
+        Some(run) => crate::chat::actions::retry(s, &id, run.to_string()),
+        None => {
+            if let Some(c) = crate::chat::chat_for(s, &id) {
+                c.error = None;
+            }
+            crate::chat::actions::send(s, &id, tx);
+        }
+    }
+}
+
+/// Fly to something Nova named. The conversation folds to the line that
+/// named it, and is one press away.
+fn go(s: &mut State, id: &NodeId, words: String, tx: &mut Tx) {
+    let Some(at) = profile_of(s, id) else { return };
+    tx.animated();
+    close(s);
+    bar::dismiss(s);
+    match id {
+        NodeId::Profile(profile_id) => super::focus_profile(s, profile_id),
+        other => super::open_node(s, other, tx),
+    }
+    s.mission.talk.fold = (!words.is_empty()).then_some(Fold { at, words });
+}
+
+/// A press on `id` where `answer` names it (scenes and tests).
+pub(super) fn probe_go(s: &mut State, answer: &str, id: &NodeId) {
+    let words = line_naming(s, answer, id);
+    go(s, id, words, &mut Tx::default());
+}
+
+/// Nova takes the camera to `profile_id` itself, mid-answer: the
+/// conversation folds to what it is saying.
+pub(super) fn led(s: &mut State, profile_id: &str) {
+    if !showing(s) {
+        return;
+    }
+    bar::dismiss(s);
+    let t = &mut s.mission.talk;
+    t.owed = false;
+    t.fold = Some(Fold {
+        at: profile_id.to_string(),
+        words: String::new(),
+    });
+}
+
+/// The caption the conversation folded to, while the camera is where it
+/// points.
+pub(super) fn fold(s: &State) -> Option<&Fold> {
+    let m = &s.mission;
+    m.talk
+        .fold
+        .as_ref()
+        .filter(|f| m.focus.as_deref() == Some(f.at.as_str()))
+}
+
+/// The planet a named thing belongs to.
+pub(super) fn profile_of(s: &State, id: &NodeId) -> Option<String> {
+    let store = &s.mission.store;
+    match id {
+        NodeId::Profile(id) => Some(id.clone()),
+        NodeId::Project(id) => {
+            let lead = &store.project(id)?.lead_thread_id;
+            Some(store.locate(lead)?.0.profile_id.clone())
+        }
+        NodeId::Task(id) => Some(store.locate(id)?.0.profile_id.clone()),
+        _ => None,
+    }
+}
+
+// ---- Names ----------------------------------------------------------------
+
+/// Everything in the garden an answer could name, the longest name first so
+/// a project wins over a profile whose name starts it.
+struct Names(Vec<(String, NodeId)>);
+
+impl Names {
+    fn of(s: &State) -> Self {
+        let mut out: Vec<(String, NodeId)> = Vec::new();
+        for profile in &s.mission.store.map.profiles {
+            out.push((
+                profile.display_name.clone(),
+                NodeId::Profile(profile.profile_id.clone()),
+            ));
+            for project in &profile.projects {
+                out.push((
+                    project.title.clone(),
+                    NodeId::Project(project.project_id.clone()),
+                ));
+                out.extend(
+                    project
+                        .tasks
+                        .iter()
+                        .map(|t| (t.title.clone(), NodeId::Task(t.thread_id.clone()))),
+                );
+            }
+        }
+        out.retain(|(name, _)| name.chars().count() >= NAME_MIN);
+        out.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
+        Self(out)
+    }
+
+    fn print(&self) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for (name, id) in &self.0 {
+            (name, id.key()).hash(&mut h);
+        }
+        h.finish()
+    }
+
+    /// Where `words` names something, as whole words, first to last.
+    fn found(&self, words: &str) -> Vec<(Range<usize>, &NodeId)> {
+        let mut out: Vec<(Range<usize>, &NodeId)> = Vec::new();
+        for (name, id) in &self.0 {
+            for (at, _) in words.match_indices(name.as_str()) {
+                let here = at..at + name.len();
+                let whole = !words[..here.start] // safety: `match_indices` gives character boundaries
+                    .chars()
+                    .next_back()
+                    .is_some_and(char::is_alphanumeric)
+                    && !words[here.end..]
+                        .chars()
+                        .next()
+                        .is_some_and(char::is_alphanumeric);
+                let taken = out
+                    .iter()
+                    .any(|(r, _)| r.start < here.end && here.start < r.end);
+                if whole && !taken {
+                    out.push((here, id));
+                }
+            }
+        }
+        out.sort_by_key(|(r, _)| r.start);
+        out
+    }
+}
+
+fn address(id: &NodeId) -> String {
+    match id {
+        NodeId::Profile(id) => format!("{SCHEME}profile/{id}"),
+        NodeId::Project(id) => format!("{SCHEME}project/{id}"),
+        NodeId::Task(id) => format!("{SCHEME}task/{id}"),
+        other => format!("{SCHEME}{}", other.key()),
+    }
+}
+
+fn node(href: &str) -> Option<NodeId> {
+    let (kind, id) = href.strip_prefix(SCHEME)?.split_once('/')?;
+    let id = id.to_string();
+    match kind {
+        "profile" => Some(NodeId::Profile(id)),
+        "project" => Some(NodeId::Project(id)),
+        "task" => Some(NodeId::Task(id)),
+        _ => None,
+    }
+}
+
+/// The planet the newest answer is about: the last thing it named so far.
+/// Asked on every frame, so it is worked out once per piece of answer.
+pub(super) fn reading(s: &State) -> Option<String> {
+    let chat = chat(s)?;
+    let (key, words) = chat.items.iter().rev().find_map(|i| match i.row() {
+        Some(Row::Assistant { key, text, .. }) => Some((key, text)),
+        _ => None,
+    })?;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (key, words.len(), s.mission.store.map.revision).hash(&mut h);
+    let stamp = h.finish();
+    let mut held = s.mission.talk.reading.borrow_mut();
+    if held.as_ref().is_none_or(|(of, _)| *of != stamp) {
+        let last = Names::of(s)
+            .found(words)
+            .last()
+            .map(|(_, id)| (*id).clone());
+        *held = Some((stamp, last));
+    }
+    let id = held.as_ref()?.1.clone()?;
+    drop(held);
+    profile_of(s, &id)
+}
+
+/// The newest answer in one line, for the person who left before it came.
+pub(super) fn last_answer(s: &State) -> Option<String> {
+    chat(s)?
+        .items
+        .iter()
+        .rev()
+        .find_map(|i| match i.row() {
+            Some(Row::Assistant { text, .. }) => Some(super::words::brief(text)),
+            _ => None,
+        })
+        .filter(|words| !words.is_empty())
+}
+
+/// The line of `answer` that names `id`, as plain words.
+fn line_naming(s: &State, answer: &str, id: &NodeId) -> String {
+    let names = Names::of(s);
+    answer
+        .lines()
+        .find(|line| names.found(line).iter().any(|(_, x)| *x == id))
+        .map(super::words::brief)
+        .unwrap_or_default()
+}
+
+// ---- The column -------------------------------------------------------------
+
+/// One stretch of the conversation.
+enum Line {
+    /// The person's words.
+    Said { key: String, words: String },
+    /// Nova's.
+    Told(Rc<Row>),
+    /// A form, a card or a command's output: the chat draws those.
+    Card(Rc<Row>),
+    /// At work, nothing to read yet.
+    Busy(&'static str),
+    /// Did not get through, or stopped.
+    Failed { words: String, run: Option<String> },
+}
+
+impl Line {
+    fn key(&self) -> String {
+        match self {
+            Self::Said { key, .. } => format!("mc-talk-{key}"),
+            Self::Told(row) | Self::Card(row) => format!("mc-talk-{}", row.key()),
+            Self::Busy(_) => "mc-talk-busy".into(),
+            Self::Failed { run, .. } => {
+                format!("mc-talk-failed-{}", run.as_deref().unwrap_or("send"))
+            }
+        }
+    }
+}
+
+/// The whole conversation, first to last. What Nova did on the way (its
+/// steps, its reasoning) stays in the thread: here it only speaks.
+fn lines(s: &State) -> Vec<Line> {
+    let mut out: Vec<Line> = Vec::new();
+    let mut busy = false;
+    let mut steps = false;
+    if let Some(chat) = chat(s) {
+        for item in chat.items.iter() {
+            match item {
+                Item::Row(row) => match &**row {
+                    Row::User {
+                        key,
+                        text,
+                        attachments,
+                        ..
+                    } => {
+                        steps = false;
+                        out.push(Line::Said {
+                            key: key.clone(),
+                            words: zlo_client::transcript::readable(text, attachments),
+                        });
+                    }
+                    Row::Assistant { text, .. } if text.trim().is_empty() => {}
+                    Row::Assistant { .. } => out.push(Line::Told(row.clone())),
+                    Row::RunNotice {
+                        run_id,
+                        text,
+                        failed: true,
+                        retryable,
+                        ..
+                    } => out.push(Line::Failed {
+                        words: phrase::plain(text),
+                        run: retryable.then(|| run_id.clone()),
+                    }),
+                    Row::Gate { .. }
+                    | Row::Question { .. }
+                    | Row::FixIt { .. }
+                    | Row::Command { .. } => out.push(Line::Card(row.clone())),
+                    _ => {}
+                },
+                Item::Activity { live, .. } => steps |= live,
+                _ => {}
+            }
+        }
+        busy = chat.running_run().is_some();
+        if let Some(error) = &chat.error {
+            out.push(Line::Failed {
+                words: phrase::plain(error),
+                run: None,
+            });
+        }
+    }
+    let t = &s.mission.talk;
+    if let Some(words) = &t.waiting {
+        out.push(Line::Said {
+            key: "waiting".into(),
+            words: words.clone(),
+        });
+        busy = t.failed.is_none();
+    }
+    if let Some(why) = &t.failed {
+        out.push(Line::Failed {
+            words: why.clone(),
+            run: None,
+        });
+    }
+    // Quiet once the answer itself is coming.
+    if busy && !matches!(out.last(), Some(Line::Told(_) | Line::Card(_))) {
+        out.push(Line::Busy(if steps {
+            "Looking into it"
+        } else {
+            "Thinking"
+        }));
+    }
+    out
+}
+
+struct Column {
+    lines: Vec<Line>,
+    names: Rc<Names>,
+    print: u64,
+    width: f32,
+    look: u64,
+    kit: Kit,
+}
+
+impl Column {
+    fn build(&self, s: &State, ix: usize) -> El {
+        let p = &s.palette;
+        let Some(line) = self.lines.get(ix) else {
+            return el();
+        };
+        let above = match (ix, line) {
+            // The first words start under the fade.
+            (0, _) => TOP_FADE * 0.6,
+            (_, Line::Said { .. }) => 34.,
+            _ => 10.,
+        };
+        let body = match line {
+            Line::Said { words, .. } => text(words.clone())
+                .font(flow::type_at(s, 14., 21., 450.))
+                .color(p.text_muted)
+                .wrap_anywhere()
+                .selectable(true),
+            Line::Told(row) => self.told(s, row),
+            Line::Card(row) => match chat(s) {
+                Some(chat) => crate::chat::card_view(s, chat, row, &self.kit),
+                None => el(),
+            },
+            Line::Busy(words) => text(*words)
+                .font(flow::type_at(s, 16., 25., 400.))
+                .color(p.text_faint),
+            Line::Failed { words, run } => self.failed(s, words, run.clone()),
+        };
+        col()
+            .key(line.key())
+            .w_full()
+            .pt(above)
+            .transition(flow::rise(8.))
+            .child(body)
+    }
+
+    fn told(&self, s: &State, row: &Rc<Row>) -> El {
+        let Row::Assistant {
+            key,
+            text: words,
+            streaming,
+        } = &**row
+        else {
+            return el();
+        };
+        let version = (words.as_str(), *streaming, self.print, self.look);
+        memo(format!("mc-told-{key}"), version, || {
+            let p = &s.palette;
+            let names = self.names.clone();
+            let thread = s
+                .mission
+                .store
+                .map
+                .nova_thread_id
+                .clone()
+                .unwrap_or_default();
+            if !*streaming && crate::chat::holds_blocks(words) {
+                return crate::chat::answer_view(s, &thread, key, words, &self.kit);
+            }
+            let answer = words.clone();
+            let (style, fade) = crate::chat::reply_setting(s, *streaming, &self.kit);
+            let mut style = style
+                .body_font(flow::reading_type(s, 16., 25.))
+                .text(p.text)
+                .link(p.text)
+                .link_underline(p.text.alpha(0.3))
+                .strong_weight(650.)
+                .text_width(self.width);
+            for (level, size) in [(1, 19.), (2, 18.), (3, 16.), (4, 16.)] {
+                style = style.heading_font(level, crate::design::display(size).lh(size * 1.4));
+            }
+            Markdown::new(words.clone())
+                .style(style)
+                .scroll_wide(true)
+                .wrap_code(true)
+                .streaming(*streaming)
+                .reveal(fade)
+                .selectable(true)
+                .text_links(self.print, move |run: &str| {
+                    names
+                        .found(run)
+                        .into_iter()
+                        .map(|(range, id)| TextLink::new(range, address(id)))
+                        .collect()
+                })
+                .on_link_hover(|s: &mut State, href, _, tx: &mut Tx| {
+                    // The garden lights what the pointer reads.
+                    s.mission.hover = href.and_then(node);
+                    tx.wake_after(std::time::Duration::ZERO);
+                })
+                .on_link_tx(
+                    move |s: &mut State, href: &str, tx: &mut Tx| match node(href) {
+                        Some(id) => {
+                            let words = line_naming(s, &answer, &id);
+                            go(s, &id, words, tx);
+                        }
+                        None => {
+                            let external = tx.mods().cmd;
+                            crate::chat::actions::open_link(s, &thread, href, external, tx);
+                        }
+                    },
+                )
+                .build(&self.kit)
+        })
+    }
+
+    fn failed(&self, s: &State, words: &str, run: Option<String>) -> El {
+        row()
+            .w_full()
+            .gap(4.)
+            .center_y()
+            .child(
+                text(words.to_string())
+                    .font(flow::type_at(s, 16., 25., 400.))
+                    .color(s.palette.text)
+                    .wrap(),
+            )
+            .child(
+                nova::action(s, "mc-talk-again", "Try again".into(), "")
+                    .on_press(move |s: &mut State, tx: &mut Tx| again(s, run.as_deref(), tx)),
+            )
+    }
+}
+
+/// The conversation's column, at most `tall`, its foot on the writing line.
+pub(super) fn view(s: &State, k: &Kit, width: f32, tall: f32) -> El {
+    let names = Names::of(s);
+    let look = {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        s.palette_rev.hash(&mut h);
+        s.prefs.ui_font_size.to_bits().hash(&mut h);
+        width.to_bits().hash(&mut h);
+        h.finish()
+    };
+    let column = Rc::new(Column {
+        lines: lines(s),
+        print: names.print(),
+        names: Rc::new(names),
+        width,
+        look,
+        kit: k.clone(),
+    });
+    let keys = column.clone();
+    let count = column.lines.len();
+    col()
+        .key("mc-talk")
+        .w(width)
+        .h(tall)
+        .justify_end()
+        .role("log")
+        .label("Conversation with Nova")
+        .child(
+            col()
+                .key("mc-talk-scroll")
+                .w_full()
+                .max_h(tall)
+                .min_h(0.)
+                .scroll(ScrollSpec { stick_bottom: true })
+                .scroll_edge_fade(TOP_FADE)
+                .child(
+                    col()
+                        .key("mc-talk-lines")
+                        .w_full()
+                        .growth(GrowthSpec::default())
+                        .whole_rows()
+                        .virtual_rows(
+                            count,
+                            96.,
+                            move |_: &State, ix| {
+                                Cow::Owned(keys.lines.get(ix).map_or_else(String::new, Line::key))
+                            },
+                            move |s: &State, ix| column.build(s, ix),
+                        ),
+                ),
+        )
+}
+
+#[cfg(test)]
+pub(super) mod probe {
+    //! What the tests ask of the conversation without drawing it.
+    use super::*;
+
+    pub fn named(s: &State, words: &str) -> Vec<NodeId> {
+        Names::of(s)
+            .found(words)
+            .into_iter()
+            .map(|(_, id)| id.clone())
+            .collect()
+    }
+
+    /// The conversation as it reads: who, and the words.
+    pub fn read(s: &State) -> Vec<String> {
+        lines(s)
+            .iter()
+            .map(|line| match line {
+                Line::Said { words, .. } => format!("said: {words}"),
+                Line::Told(row) => match &**row {
+                    Row::Assistant { text, .. } => format!("told: {text}"),
+                    _ => "told".into(),
+                },
+                Line::Card(_) => "card".into(),
+                Line::Busy(words) => format!("busy: {words}"),
+                Line::Failed { words, .. } => format!("failed: {words}"),
+            })
+            .collect()
+    }
+}

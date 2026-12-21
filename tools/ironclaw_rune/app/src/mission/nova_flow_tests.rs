@@ -1,0 +1,569 @@
+//! Nova, driven through `rune::Runtime` with the app's real view, poll and
+//! keys: the conversation in and out, the names in its answers, asking and
+//! being answered, the writing line, the resting sentence, and refusals.
+
+use ironclaw_host_api::agent_plan::QuestionValue;
+use rune::{App, AppSpec, Env, Key, KeyEvent, Mods, Runtime, Tx};
+use zlo_client::ClientError;
+use zlo_client::mission::{AttentionItem, AttentionKind, MissionMap};
+
+use super::live::{Decision, Request};
+use super::model::NodeId;
+use super::{Toast, asking, bar, fixtures, nova_fixtures, phrase, queue, rest, talk};
+use crate::state::State;
+
+const SIZE: (f32, f32) = (1280., 820.);
+
+fn no_init() -> State {
+    unreachable!("tests build the state themselves")
+}
+
+fn runtime(fill: fn(&mut State)) -> Runtime<State> {
+    // The real capture hook: without it Rune blurs the field on Escape
+    // before the page hears the key.
+    let app = App::new(AppSpec::new("ZLO test", SIZE, no_init, crate::view))
+        .on_key_capture(super::on_key_capture);
+    let mut s = State::new(crate::jobs::Rt::new(app.handle()));
+    fill(&mut s);
+    let mut rt = app
+        .init(move || s)
+        .headless_runtime(SIZE, Env::new(true, 1.));
+    rt.poll = Some(crate::poll);
+    rt.on_key = Some(crate::on_key);
+    rt.frame(0.);
+    run(&mut rt, 1.);
+    rt
+}
+
+fn run(rt: &mut Runtime<State>, seconds: f32) {
+    for _ in 0..(seconds * 60.) as usize {
+        rt.frame(1. / 60.);
+    }
+}
+
+fn key(rt: &mut Runtime<State>, key: Key) {
+    rt.key(KeyEvent {
+        key,
+        mods: Mods::default(),
+    });
+    rt.frame(1. / 60.);
+}
+
+fn typed(rt: &mut Runtime<State>, text: &str) {
+    key(rt, Key::Text(text.into()));
+}
+
+fn shown(rt: &Runtime<State>, key: &str) -> bool {
+    rt.elements()
+        .iter()
+        .any(|e| e.key.as_deref() == Some(key) && !e.exiting)
+}
+
+/// Where the element with this key stands, on the page.
+fn place(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+    rt.elements()
+        .iter()
+        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+        .map(|e| e.rect)
+        .unwrap_or_else(|| panic!("{key} is not on the page"))
+}
+
+fn sent(rt: &Runtime<State>) -> &[Request] {
+    &rt.state.mission.live.sent
+}
+
+fn write(rt: &mut Runtime<State>, words: &str) {
+    rt.update(|s, _| s.mission.bar.input.replace_text(words));
+    rt.frame(1. / 60.);
+}
+
+/// The day with only `item` waiting.
+fn only(item: AttentionItem) -> MissionMap {
+    let mut map = nova_fixtures::calm();
+    map.attention = vec![item];
+    map
+}
+
+/// A question of the fixture day that can be answered from the garden.
+fn question() -> AttentionItem {
+    let mut item = fixtures::day().attention.remove(0);
+    assert_eq!(item.kind, AttentionKind::Question);
+    item.run_id = Some("run".into());
+    item
+}
+
+fn approval() -> AttentionItem {
+    let item = fixtures::day_busy()
+        .attention
+        .into_iter()
+        .find(|a| a.kind == AttentionKind::CliApproval);
+    item.expect("the busy day has approvals")
+}
+
+// ---- The conversation -------------------------------------------------------
+
+#[test]
+fn slash_opens_the_conversation_and_escape_or_the_sand_closes_it() {
+    let mut rt = runtime(nova_fixtures::rest);
+    assert!(!shown(&rt, "mc-bar-input"));
+    typed(&mut rt, "/");
+    run(&mut rt, 1.);
+    assert!(talk::showing(&rt.state));
+    assert!(rt.state.mission.bar.input.focused);
+    assert!(shown(&rt, "mc-bar-input"));
+    assert_eq!(sent(&rt), [Request::NovaThread], "its thread is made once");
+    key(&mut rt, Key::Escape);
+    run(&mut rt, 1.);
+    assert!(!talk::showing(&rt.state));
+    assert!(!shown(&rt, "mc-bar-input"));
+
+    let mut rt = runtime(nova_fixtures::talk);
+    assert!(shown(&rt, "mc-talk"));
+    rt.update(|s, _| {
+        super::back(s);
+    });
+    run(&mut rt, 1.);
+    assert!(!shown(&rt, "mc-talk"), "a press on the sand closes it");
+}
+
+#[test]
+fn the_writing_line_stands_in_one_place_whatever_is_above_it() {
+    let line = |fill: fn(&mut State)| {
+        let rt = runtime(fill);
+        place(&rt, "mc-bar-field")
+    };
+    let (alone, talking) = (line(nova_fixtures::talk_first), line(nova_fixtures::talk));
+    let (busy, asked) = (line(nova_fixtures::talk_busy), line(nova_fixtures::listen));
+    for (other, what) in [
+        (talking, "talking"),
+        (busy, "busy"),
+        (asked, "to a profile"),
+    ] {
+        for i in 0..4 {
+            assert!(
+                (alone[i] - other[i]).abs() < 0.5,
+                "{what}: {alone:?} against {other:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn words_to_nova_open_the_conversation_and_wait_there() {
+    let mut rt = runtime(nova_fixtures::rest);
+    typed(&mut rt, "W");
+    assert!(
+        !talk::showing(&rt.state),
+        "typing is not yet a conversation"
+    );
+    write(&mut rt, "What happened today?");
+    rt.update(bar::submit);
+    run(&mut rt, 1.);
+    assert_eq!(
+        sent(&rt).last(),
+        Some(&Request::NovaMessage("What happened today?".into()))
+    );
+    assert!(talk::showing(&rt.state));
+    assert!(rt.state.mission.bar.input.focused, "ready for more");
+    assert_eq!(
+        talk::probe::read(&rt.state),
+        ["said: What happened today?", "busy: Thinking"]
+    );
+}
+
+#[test]
+fn nova_out_of_reach_says_so_in_plain_words_and_keeps_them() {
+    let mut rt = runtime(nova_fixtures::rest);
+    write(&mut rt, "What happened today?");
+    rt.update(|s, _| bar::focus(s, ""));
+    rt.update(bar::submit);
+    let e = ClientError::Api {
+        status: 400,
+        message: "Missing field (client_action_id)".into(),
+        body: Box::default(),
+    };
+    rt.update(|s, tx| talk::unreachable(s, phrase::refusal(&e), tx));
+    run(&mut rt, 1.);
+    assert_eq!(
+        talk::probe::read(&rt.state),
+        [
+            "said: What happened today?",
+            "failed: ZLO's engine turned it down."
+        ]
+    );
+    let before = sent(&rt).len();
+    rt.click("mc-talk-again");
+    assert_eq!(
+        sent(&rt)[before..],
+        [Request::NovaMessage("What happened today?".into())],
+        "Try again sends the same words"
+    );
+}
+
+#[test]
+fn an_answer_that_comes_after_closing_is_what_the_garden_says() {
+    let mut rt = runtime(nova_fixtures::talk_busy);
+    assert!(super::nova::thinking(&rt.state));
+    key(&mut rt, Key::Escape);
+    rt.update(|s, _| {
+        s.mission.store.map.attention.clear();
+    });
+    run(&mut rt, 1.);
+    assert_eq!(rest::words(&rt.state), "Nova is thinking it over.");
+}
+
+#[test]
+fn names_in_an_answer_lead_into_the_garden_and_the_talk_folds() {
+    let rt = runtime(nova_fixtures::talk);
+    let s = &rt.state;
+    assert_eq!(
+        talk::probe::named(s, "ZLO Mobile waits for ZLO, not for ZLOs or Thesisward."),
+        [
+            NodeId::Profile("mobile".into()),
+            NodeId::Profile("zlo".into())
+        ],
+        "whole names, the longest first"
+    );
+    assert_eq!(
+        talk::reading(s).as_deref(),
+        Some("club"),
+        "Nova turns to what it named last"
+    );
+    let mut rt = runtime(nova_fixtures::fold);
+    assert_eq!(rt.state.mission.focus.as_deref(), Some("thesis"));
+    assert!(!talk::showing(&rt.state));
+    assert!(shown(&rt, "mc-fold"));
+    let fold = talk::fold(&rt.state).expect("the talk folded");
+    assert!(fold.words.starts_with("Thesis finished"), "{}", fold.words);
+    rt.click("mc-fold-back");
+    run(&mut rt, 1.);
+    assert!(talk::showing(&rt.state));
+    assert_eq!(rt.state.mission.focus, None);
+}
+
+#[test]
+fn nothing_moves_by_itself_once_the_conversation_stands() {
+    let mut rt = runtime(nova_fixtures::talk);
+    run(&mut rt, 2.);
+    assert!(
+        !rt.frame(1. / 60.),
+        "an idle conversation asks for no frames"
+    );
+}
+
+// ---- Asking -----------------------------------------------------------------
+
+#[test]
+fn no_key_answers_an_approval() {
+    let mut rt = runtime(|s| fixtures::scene(s, only(approval())));
+    assert!(asking::asking(&rt.state));
+    for k in ["1", "2", "3", "9"] {
+        typed(&mut rt, k);
+    }
+    key(&mut rt, Key::Enter);
+    run(&mut rt, 1.);
+    assert_eq!(sent(&rt), [], "nothing was answered");
+    assert_eq!(rt.state.mission.focus, None, "and the camera stayed");
+    assert!(asking::asking(&rt.state));
+    // A press does.
+    let id = approval().source_ref;
+    rt.click(&format!("mc-q-{id}-allow"));
+    assert!(matches!(
+        sent(&rt),
+        [Request::ResolveGate {
+            decision: Decision::Approve { always: false },
+            ..
+        }]
+    ));
+}
+
+#[test]
+fn an_answer_settles_before_the_next_question_rises() {
+    let mut rt = runtime(nova_fixtures::ask_many);
+    let first = queue::spotlight(&rt.state).expect("asked").id().to_string();
+    typed(&mut rt, "1");
+    assert!(
+        matches!(sent(&rt), [Request::AnswerQuestion { .. }]),
+        "sent at once: {:?}",
+        sent(&rt)
+    );
+    assert!(
+        shown(&rt, &format!("mc-ask-from-{first}")),
+        "still in view, its answer lit"
+    );
+    typed(&mut rt, "1");
+    assert_eq!(sent(&rt).len(), 1, "a second tap does not answer the next");
+    run(&mut rt, 1.5);
+    assert!(rt.state.mission.queue.held.is_none());
+    assert!(!shown(&rt, &format!("mc-ask-from-{first}")));
+    let next = queue::spotlight(&rt.state)
+        .expect("the next")
+        .id()
+        .to_string();
+    assert_ne!(first, next);
+    assert!(shown(&rt, &format!("mc-ask-from-{next}")));
+}
+
+#[test]
+fn a_question_takes_an_answer_in_the_persons_own_words() {
+    let mut rt = runtime(|s| {
+        fixtures::scene(s, only(question()));
+        // A draft for someone else waits meanwhile.
+        s.mission.bar.input.replace_text("Look at the logs");
+        bar::dismiss(s);
+    });
+    let id = question().source_ref;
+    rt.click(&format!("mc-q-{id}-write"));
+    run(&mut rt, 1.);
+    assert!(matches!(
+        bar::address(&rt.state),
+        bar::Address::Answer { .. }
+    ));
+    assert!(rt.state.mission.bar.input.text.is_empty(), "an empty line");
+    write(&mut rt, "@home Neither: ask me on Friday");
+    rt.update(bar::submit);
+    assert!(
+        matches!(
+            sent(&rt),
+            [Request::AnswerQuestion { value: QuestionValue::Choices(words), .. }]
+                if words == &["@home Neither: ask me on Friday"]
+        ),
+        "{:?}",
+        sent(&rt)
+    );
+    run(&mut rt, 1.5);
+    assert!(!asking::asking(&rt.state));
+    assert_eq!(rt.state.mission.bar.input.text, "Look at the logs");
+    assert!(!rt.state.mission.bar.commanding(), "tucked away again");
+}
+
+#[test]
+fn a_question_with_no_choices_is_answered_as_text() {
+    let mut item = question();
+    item.choices.clear();
+    let id = item.source_ref.clone();
+    let mut rt = runtime(nova_fixtures::rest);
+    rt.update(move |s, _| fixtures::scene(s, only(item.clone())));
+    rt.update(|s, tx| asking::write(s, &id, tx));
+    write(&mut rt, "Friday");
+    rt.update(bar::submit);
+    assert!(matches!(
+        sent(&rt),
+        [Request::AnswerQuestion { value: QuestionValue::Text(words), .. }] if words == "Friday"
+    ));
+}
+
+#[test]
+fn escape_gives_up_the_answer_and_the_question_stays() {
+    let mut rt = runtime(nova_fixtures::ask_write);
+    key(&mut rt, Key::Escape);
+    run(&mut rt, 1.);
+    assert_eq!(sent(&rt), []);
+    assert!(rt.state.mission.queue.writing.is_none());
+    assert!(asking::asking(&rt.state));
+    assert!(rt.state.mission.bar.input.text.is_empty());
+}
+
+#[test]
+fn up_close_nova_speaks_only_of_the_planet_it_is_at() {
+    let mut rt = runtime(nova_fixtures::ask_many);
+    rt.update(|s, _| super::focus_profile(s, "homelab"));
+    run(&mut rt, 1.);
+    assert!(!asking::asking(&rt.state));
+    let asks = question().profile_id;
+    rt.update(|s, _| super::focus_profile(s, &asks));
+    assert!(asking::asking(&rt.state));
+}
+
+// ---- Listening --------------------------------------------------------------
+
+#[test]
+fn a_goal_for_a_profile_flies_off_and_nova_says_so_in_one_line() {
+    let mut rt = runtime(nova_fixtures::rest);
+    typed(&mut rt, "@");
+    write(&mut rt, "@thes Outline chapter 4");
+    rt.update(bar::submit);
+    run(&mut rt, 1.);
+    assert!(matches!(sent(&rt).last(), Some(Request::Start(r)) if r.profile_id == "thesis"));
+    assert_eq!(rt.state.mission.focus, None, "back at the overview");
+    let line = rt.state.mission.toast.as_ref().map(|t| t.text.as_str());
+    assert_eq!(line, Some("Thesis is starting on it."));
+    assert!(!rt.state.mission.bar.commanding(), "and out of the way");
+}
+
+#[test]
+fn a_planet_pressed_while_writing_is_who_the_words_are_for() {
+    let mut rt = runtime(nova_fixtures::rest);
+    typed(&mut rt, "F");
+    write(&mut rt, "Fix the flicker");
+    let zlo = NodeId::Profile("zlo".into());
+    rt.update(|s, tx| super::names::press(s, &zlo, tx));
+    let m = &rt.state.mission;
+    assert_eq!(m.focus, None, "the camera stays");
+    assert_eq!(bar::address(&rt.state).label(), "@ZLO");
+    assert_eq!(m.bar.input.text, "Fix the flicker");
+    rt.update(|s, tx| super::names::press(s, &zlo, tx));
+    assert_eq!(rt.state.mission.focus.as_deref(), Some("zlo"));
+}
+
+#[test]
+fn long_words_step_down_and_the_line_stops_growing() {
+    let mut rt = runtime(nova_fixtures::listen);
+    let one = place(&rt, "mc-bar-field")[3];
+    write(
+        &mut rt,
+        &"Measure what it costs, and write it down. ".repeat(4),
+    );
+    run(&mut rt, 1.);
+    let some = place(&rt, "mc-bar-field")[3];
+    write(
+        &mut rt,
+        &"Measure what it costs, and write it down. ".repeat(60),
+    );
+    run(&mut rt, 1.);
+    let much = place(&rt, "mc-bar-field")[3];
+    assert!(one < some && some < much, "{one} {some} {much}");
+    assert!(much < 140., "then it scrolls: {much}");
+}
+
+// ---- At rest ----------------------------------------------------------------
+
+fn says(fill: impl FnOnce(&mut State)) -> String {
+    let mut rt = runtime(nova_fixtures::rest);
+    rt.update(|s, _| fill(s));
+    rest::words(&rt.state)
+}
+
+#[test]
+fn at_rest_nova_says_what_is_true() {
+    assert_eq!(
+        says(nova_fixtures::rest_still),
+        "All quiet. Nothing needs you."
+    );
+    assert_eq!(
+        says(nova_fixtures::rest_away),
+        "While you were away, Thesis finished Chapter 3 draft."
+    );
+    assert!(says(nova_fixtures::rest).ends_with("are working. Thesis finished Chapter 3 draft."));
+    assert!(says(nova_fixtures::rest_empty).starts_with("Nothing grows here yet."));
+    assert!(says(nova_fixtures::rest_offline).ends_with("ZLO's engine isn't answering."));
+    assert_eq!(says(|s| s.mission = Default::default()), "One moment.");
+}
+
+#[test]
+fn an_absence_is_reported_once_and_only_when_it_was_one() {
+    let mut rt = runtime(nova_fixtures::rest_still);
+    let away = |rt: &mut Runtime<State>, minutes: i64| {
+        rt.update(|s, _| s.workspace.window_active = false);
+        rt.frame(1. / 60.);
+        rt.update(move |s, _| {
+            s.mission.clock_ms = s.mission.clock_ms.map(|t| t + minutes * 60_000);
+            super::set_map(s, {
+                let mut map = nova_fixtures::calm();
+                map.revision += 100 + minutes as u64;
+                map
+            });
+            s.workspace.window_active = true;
+        });
+        rt.frame(1. / 60.);
+        rest::words(&rt.state)
+    };
+    rt.update(|s, _| s.workspace.window_active = true);
+    rt.frame(1. / 60.);
+    assert!(!away(&mut rt, 2).starts_with("While"), "a glance elsewhere");
+    let mut rt = runtime(nova_fixtures::rest_still);
+    rt.update(|s, _| s.workspace.window_active = true);
+    rt.frame(1. / 60.);
+    assert!(away(&mut rt, 45).starts_with("While you were away, Thesis"));
+    rt.update(|s, _| super::overview(s));
+    assert!(!rest::words(&rt.state).starts_with("While"));
+}
+
+#[test]
+fn a_refusal_stays_until_it_is_read_and_can_be_tried_again() {
+    let again = Request::Continue {
+        thread_id: "zlo-build".into(),
+        run_id: None,
+    };
+    let mut rt = runtime(nova_fixtures::rest);
+    let request = again.clone();
+    rt.update(|s, tx| {
+        s.fixture = false;
+        super::refused(s, "That didn't go through.".into(), Some(request), tx);
+        s.fixture = true;
+    });
+    run(&mut rt, 12.);
+    assert!(rt.state.mission.toast.is_some());
+    rt.click("mc-toast-retry");
+    assert_eq!(sent(&rt), [again]);
+    assert!(rt.state.mission.toast.is_none());
+
+    rt.update(|s, _| {
+        s.mission.toast = Some(Toast {
+            text: "That didn't go through.".into(),
+            undo: false,
+            retry: Some(Box::new(Request::NovaThread)),
+            until: None,
+        })
+    });
+    key(&mut rt, Key::Escape);
+    assert!(rt.state.mission.toast.is_none(), "Escape reads it");
+}
+
+// ---- Words ------------------------------------------------------------------
+
+#[test]
+fn a_refusal_never_shows_a_code_or_a_field() {
+    for status in [400, 401, 404, 409, 429, 500, 503] {
+        let e = ClientError::Api {
+            status,
+            message: "Missing field (client_action_id)".into(),
+            body: Box::default(),
+        };
+        for words in [phrase::refusal(&e), phrase::plain(&e.to_string())] {
+            assert!(
+                !words.contains("HTTP") && !words.contains('_') && !words.contains("field"),
+                "{status}: {words}"
+            );
+            assert!(words.ends_with('.'));
+        }
+    }
+}
+
+#[test]
+fn balanced_words_take_no_more_lines_and_leave_no_word_alone() {
+    let words = "The venue is confirmed, the date is not. I would mark it Planned so the page is not empty today.";
+    for measure in [300., 380., 460., 540.] {
+        let n = phrase::lines(words, 14., 0., measure);
+        let set = phrase::balanced(words, 14., 0., measure);
+        assert!(set <= measure);
+        assert_eq!(phrase::lines(words, 14., 0., set), n);
+        // Greedy lines at that width: the last is at least half as long.
+        let (mut line, mut last) = (String::new(), 0.);
+        for word in words.split(' ') {
+            let next = if line.is_empty() {
+                word.to_string()
+            } else {
+                format!("{line} {word}")
+            };
+            if phrase::width(&next, 14., 0.) > set {
+                line = word.to_string();
+            } else {
+                line = next;
+            }
+            last = phrase::width(&line, 14., 0.);
+        }
+        assert!(last > set * 0.5, "at {measure}: {last} of {set}");
+    }
+}
+
+#[test]
+fn reduced_motion_shows_every_caption_at_once() {
+    let mut rt = runtime(nova_fixtures::rest);
+    rt.update(|s, tx: &mut Tx| talk::open(s, tx));
+    rt.frame(1. / 60.);
+    // A press is never held up by words on their way in.
+    assert!(shown(&rt, "mc-nova-dismiss"));
+    rt.click("mc-nova-dismiss");
+    assert!(!talk::showing(&rt.state));
+}

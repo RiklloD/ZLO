@@ -8,7 +8,9 @@
 //! | `orrery/` | the 3D scene, its one camera and everything that moves |
 //! | `stage.rs` | the page: the garden and the hands on it (scroll, drag, pinch) |
 //! | `names.rs` | the names in the garden, and what a press on a body does |
-//! | `nova.rs` | Nova's voice: one caption at the foot of the garden |
+//! | `nova.rs` | Nova's voice: which caption stands at the foot of the garden |
+//! | `rest.rs`, `ask.rs`, `listen.rs`, `talk.rs` | the captions: at rest, asking, the writing line, the conversation |
+//! | `phrase.rs` | setting Nova's words, and refusals in plain ones |
 //! | `bar.rs` | what the person says, and to whom |
 //! | `queue.rs` | what needs the person: decisions and their safety rules |
 //! | `titlebar.rs`, `index.rs` | the titlebar's few quiet words, the sidebar |
@@ -23,6 +25,7 @@
 //! [`apply_hint`], both fed by `live`. The view reads the store and what is
 //! open; the camera and the bodies write `Live` values and never rebuild it.
 
+mod asking;
 pub mod bar;
 mod command;
 pub mod demo;
@@ -32,19 +35,27 @@ pub mod glaze;
 mod index;
 mod input;
 pub mod ledger;
+mod listen;
 pub mod live;
 pub mod model;
 mod names;
 pub mod nova;
+pub mod nova_fixtures;
 mod optics;
 pub mod orrery;
+mod phrase;
 pub mod queue;
+mod rest;
 mod settling;
 pub mod sheet;
 pub mod sky;
 mod stage;
+pub mod talk;
 mod titlebar;
 mod words;
+
+#[cfg(test)]
+mod nova_flow_tests;
 
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -65,7 +76,6 @@ pub use settling::{settle, settle_all_read, undo_settle};
 use stage::go_to_attention;
 pub use stage::{next_attention, view};
 
-
 /// Below this width a side panel covers the garden.
 pub const NARROW_W: f32 = 860.;
 /// Past this many profiles the titlebar offers the sections.
@@ -79,7 +89,9 @@ const TOAST_TIME: Duration = Duration::from_secs(8);
 pub struct Toast {
     pub text: String,
     pub undo: bool,
-    /// `None` in a fixture scene: it stays.
+    /// What was refused, to try again. Such a line stays until it is read.
+    pub retry: Option<Box<live::Request>>,
+    /// `None`: it stays (a refusal, or a fixture scene).
     pub until: Option<Instant>,
 }
 
@@ -104,7 +116,9 @@ pub struct MissionState {
     pub walked: Option<String>,
     pub bar: bar::BarState,
     pub queue: queue::QueueState,
-    /// The open sheet (L3, or Nova's from anywhere).
+    pub talk: talk::Talk,
+    pub rest: rest::Rest,
+    /// The open sheet.
     pub sheet: Option<sheet::Sheet>,
     pub ledger: Option<ledger::Ledger>,
     /// The open "Parked" or "+ n more" drawer.
@@ -229,8 +243,15 @@ fn relayout(s: &mut State) {
         map.profiles.get(p.index).map_or((0., 0., p.letters), |x| {
             let (hue, much) = crate::workspace::profile_hue(&x.display_name);
             // The line under a name is set smaller than the name.
-            let said: usize = words::under(p.tally, x).iter().map(|(w, _)| w.chars().count() + 3).sum();
-            (hue, f32::from(much), p.letters.max(said.saturating_sub(3) * 5 / 6))
+            let said: usize = words::under(p.tally, x)
+                .iter()
+                .map(|(w, _)| w.chars().count() + 3)
+                .sum();
+            (
+                hue,
+                f32::from(much),
+                p.letters.max(said.saturating_sub(3) * 5 / 6),
+            )
         })
     });
     m.rig.tagged(all_nodes(&sky).into_iter());
@@ -308,6 +329,13 @@ pub fn set_map(s: &mut State, map: MissionMap) {
         m.queue.surfaced = None;
     }
     m.queue.suggested.retain(|r, _| open.contains(r.as_str()));
+    if m.queue
+        .writing
+        .as_deref()
+        .is_some_and(|r| !open.contains(r))
+    {
+        m.queue.writing = None;
+    }
 }
 
 /// A project was just asked of `profile_id`: a planning moon stands in its
@@ -325,12 +353,27 @@ pub fn began(s: &mut State, profile_id: &str, words: &str) {
     relayout(s);
 }
 
+/// Have Nova say one passing line: what is happening now.
+pub(super) fn say(s: &mut State, text: String, tx: &mut Tx) {
+    notice(s, text, tx);
+}
+
+/// Have Nova say what was refused, and offer to try it again.
+pub(super) fn refused(s: &mut State, text: String, again: Option<live::Request>, tx: &mut Tx) {
+    notice(s, text, tx);
+    if let (Some(again), Some(toast)) = (again, s.mission.toast.as_mut()) {
+        toast.retry = Some(Box::new(again));
+        toast.until = None;
+    }
+}
+
 /// Have Nova say one line (a gateway's refusal).
 pub fn notice(s: &mut State, text: String, tx: &mut Tx) {
     tx.animated();
     s.mission.toast = Some(Toast {
         text,
         undo: false,
+        retry: None,
         until: (!s.fixture).then(|| Instant::now() + TOAST_TIME),
     });
     tx.wake_after(TOAST_TIME);
@@ -429,20 +472,24 @@ pub fn close_panels(s: &mut State) {
 /// Back to all profiles.
 pub fn overview(s: &mut State) {
     close_panels(s);
-    s.mission.focus = None;
-    s.mission.hover = None;
+    talk::close(s);
+    let m = &mut s.mission;
+    m.focus = None;
+    m.hover = None;
+    m.talk.fold = None;
+    m.rest.back = None;
 }
 
 /// One level out: a drawer, the ledger or the sheet closes, then the
 /// profile lets go. `false` when there was nothing to back out of.
 pub fn back(s: &mut State) -> bool {
+    if nova::hush(s) {
+        return true;
+    }
     if s.mission.drawer.take().is_some() {
         return true;
     }
-    if s.mission.ledger.take().is_some()
-        || sheet::close(s)
-        || s.mission.selected.take().is_some()
-    {
+    if s.mission.ledger.take().is_some() || sheet::close(s) || s.mission.selected.take().is_some() {
         return true;
     }
     if s.mission.focus.is_some() {

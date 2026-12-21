@@ -156,6 +156,7 @@ pub(super) async fn collect_attention(
                                 nudged_at: mark.and_then(|m| m.nudged_at),
                                 run_id: Some(ap.run_id.to_string()),
                                 question_field_id: None,
+                                question_open: false,
                             });
                         }
                     }
@@ -201,6 +202,7 @@ pub(super) async fn collect_attention(
                             nudged_at: mark.and_then(|m| m.nudged_at),
                             run_id: row.run_id.clone(),
                             question_field_id: None,
+                            question_open: false,
                         });
                     }
                 }
@@ -257,6 +259,7 @@ pub(super) async fn collect_attention(
                                 nudged_at: mark.and_then(|m| m.nudged_at),
                                 run_id: Some(auth.run_id.to_string()),
                                 question_field_id: None,
+                                question_open: false,
                             });
                         }
                     }
@@ -305,6 +308,16 @@ pub(super) async fn collect_attention(
                                 .collect(),
                             _ => Vec::new(),
                         };
+                        // One field, answered with one pick or in words, can
+                        // be answered without its whole form.
+                        let (one, open) = match &first.kind {
+                            QuestionFieldKind::Choice {
+                                multi, allow_other, ..
+                            } => (!multi, *allow_other),
+                            QuestionFieldKind::Text { .. } => (true, true),
+                            _ => (false, false),
+                        };
+                        let answerable = one && form.fields.len() == 1;
                         let mark = marks.get(&key);
                         items.push(AttentionItem {
                             kind: AttentionKind::Question,
@@ -325,12 +338,8 @@ pub(super) async fn collect_attention(
                             seen_at: mark.and_then(|m| m.seen_at),
                             nudged_at: mark.and_then(|m| m.nudged_at),
                             run_id: row.run_id.clone(),
-                            question_field_id: (form.fields.len() == 1
-                                && matches!(
-                                    &first.kind,
-                                    QuestionFieldKind::Choice { multi: false, .. }
-                                ))
-                            .then(|| first.id.clone()),
+                            question_field_id: answerable.then(|| first.id.clone()),
+                            question_open: answerable && open,
                         });
                     }
                 }
@@ -407,6 +416,7 @@ pub(super) async fn collect_attention(
             nudged_at: mark.and_then(|m| m.nudged_at),
             run_id: Some(ap.run_id),
             question_field_id: None,
+            question_open: false,
         });
     }
 
@@ -471,6 +481,7 @@ pub(super) async fn collect_attention(
             nudged_at: mark.and_then(|m| m.nudged_at),
             run_id: None,
             question_field_id: None,
+            question_open: false,
         });
     }
 
@@ -533,6 +544,7 @@ pub(super) async fn collect_attention(
             nudged_at: mark.and_then(|m| m.nudged_at),
             run_id: None,
             question_field_id: None,
+            question_open: false,
         });
     }
 
@@ -603,6 +615,7 @@ pub(super) async fn collect_attention(
             nudged_at: mark.and_then(|m| m.nudged_at),
             run_id: None,
             question_field_id: None,
+            question_open: false,
         });
     }
 
@@ -666,6 +679,7 @@ fn push_fallback_awaiting(
         nudged_at: mark.and_then(|m| m.nudged_at),
         run_id: row.run_id.clone(),
         question_field_id: None,
+        question_open: false,
     });
 }
 

@@ -5,6 +5,7 @@
 //! is needed. Keep fixture builders in the owning module
 //! (e.g. `chat::fixtures`) and list them here, one line each, sorted.
 
+use crate::mission::nova_fixtures;
 use crate::design::gallery;
 use crate::state::{Conn, Page, State};
 use crate::workspace::fixtures as ws;
@@ -333,6 +334,46 @@ pub const SCENES: &[Scene] = &[
     ),
     ("mission-many", crate::mission::fixtures::crowded),
     ("mission-nova", crate::mission::fixtures::nova),
+    // Nova: every caption it can be saying.
+    ("mission-talk", nova_fixtures::talk),
+    ("mission-talk-busy", nova_fixtures::talk_busy),
+    ("mission-talk-first", nova_fixtures::talk_first),
+    ("mission-talk-fold", nova_fixtures::fold),
+    ("mission-error", nova_fixtures::talk_failed),
+    ("mission-listen", nova_fixtures::listen),
+    ("mission-listen-long", nova_fixtures::listen_long),
+    ("mission-listen-who", nova_fixtures::listen_who),
+    ("mission-ask-many", nova_fixtures::ask_many),
+    ("mission-ask-approval", nova_fixtures::ask_approval),
+    ("mission-ask-write", nova_fixtures::ask_write),
+    ("mission-ask-answered", nova_fixtures::ask_answered),
+    ("mission-rest", nova_fixtures::rest),
+    ("mission-rest-still", nova_fixtures::rest_still),
+    ("mission-rest-away", nova_fixtures::rest_away),
+    ("mission-rest-offline", nova_fixtures::rest_offline),
+    ("mission-rest-empty", nova_fixtures::rest_empty),
+    ("mission-refused", nova_fixtures::refused),
+    ("mission-begun", nova_fixtures::begun),
+    ("mission-talk-light", |s| {
+        nova_fixtures::talk(s);
+        light_theme(s);
+    }),
+    ("mission-ask-many-light", |s| {
+        nova_fixtures::ask_many(s);
+        light_theme(s);
+    }),
+    ("mission-listen-long-light", |s| {
+        nova_fixtures::listen_long(s);
+        light_theme(s);
+    }),
+    ("mission-rest-light", |s| {
+        nova_fixtures::rest(s);
+        light_theme(s);
+    }),
+    ("mission-error-light", |s| {
+        nova_fixtures::talk_failed(s);
+        light_theme(s);
+    }),
     ("mission-overview", crate::mission::fixtures::overview),
     ("mission-profile", crate::mission::fixtures::focused),
     ("mission-research", crate::mission::demo::research),

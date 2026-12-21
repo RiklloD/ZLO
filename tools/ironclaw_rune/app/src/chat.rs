@@ -1385,6 +1385,33 @@ pub(crate) fn answer_view(s: &State, thread: &str, key: &str, text: &str, k: &Ki
     visual::reply(s, thread, key, text, false, k)
 }
 
+/// One card of `chat` (a gate, a form, a command's output) on its own, for a
+/// surface that sets the words around it itself (Mission Control's talk).
+pub(crate) fn card_view(s: &State, chat: &ChatState, row: &Row, k: &Kit) -> El {
+    match row {
+        Row::Question {
+            key,
+            run_id,
+            gate_ref,
+            form,
+            state,
+        } => question_form::render_question(s, chat, key, run_id, gate_ref, form, *state, k),
+        _ => rows::render_row(s, chat, row, k),
+    }
+}
+
+/// How a reply's Markdown is set, and how its words fade in while it
+/// streams, for a surface that sets replies at a size of its own.
+pub(crate) fn reply_setting(s: &State, streaming: bool, k: &Kit) -> (rune_kit::MarkdownStyle, f32) {
+    let fade = if streaming { visual::word_fade() } else { 0. };
+    (visual::markdown_style(s, k), fade)
+}
+
+/// Whether a reply holds blocks only the chat can draw (charts, callouts).
+pub(crate) fn holds_blocks(text: &str) -> bool {
+    text.contains("```visual") || notes::holds(text)
+}
+
 /// The open thread's titlebar actions at the breadcrumb's right end: the
 /// side pane's toggles (and the screen-share toggle).
 pub fn titlebar_actions(s: &State, cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>) -> Option<El> {

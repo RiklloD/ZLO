@@ -74,6 +74,7 @@ fn settle_now(s: &mut State, project_id: &str) -> Option<String> {
     m.toast = Some(Toast {
         text: format!("Settled '{title}'"),
         undo,
+        retry: None,
         until: (!s.fixture).then(|| Instant::now() + TOAST_TIME),
     });
     Some(title)

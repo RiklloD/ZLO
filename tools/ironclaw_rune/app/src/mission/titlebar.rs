@@ -294,7 +294,7 @@ fn actions(s: &State, _k: &Kit) -> El {
         if s.mission.sheet.is_some() {
             super::sheet::close(s);
         } else {
-            super::sheet::open_nova(s, tx);
+            super::talk::toggle(s, tx);
         }
     });
     let capsule_bg = if p.light {

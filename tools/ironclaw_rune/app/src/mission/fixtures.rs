@@ -143,6 +143,7 @@ fn question(
         nudged_at: None,
         run_id: None,
         question_field_id: Some("q1".into()),
+        question_open: true,
     }
 }
 
@@ -471,6 +472,7 @@ pub fn day_busy() -> MissionMap {
             nudged_at: None,
             run_id: Some("run-backtest".into()),
             question_field_id: None,
+            question_open: false,
         });
     }
     map
@@ -746,7 +748,7 @@ pub(super) fn said(key: &str, text: &str) -> Row {
     }
 }
 
-fn answered(key: &str, text: &str) -> Row {
+pub(super) fn answered(key: &str, text: &str) -> Row {
     Row::Assistant {
         key: key.into(),
         text: text.into(),
@@ -828,7 +830,7 @@ pub fn nova(s: &mut State) {
     map.nova_thread_id = Some("nova-thread".into());
     scene(s, map);
     let mut tx = rune::Tx::default();
-    super::sheet::open_nova(s, &mut tx);
+    super::talk::open(s, &mut tx);
     if let Some(chat) = s.chat.as_mut() {
         crate::chat::fixtures::fill(
             chat,
@@ -866,6 +868,7 @@ pub fn ledger(s: &mut State) {
     s.mission.toast = Some(super::Toast {
         text: "Settled 'Fix the reconnect band flicker'".into(),
         undo: true,
+        retry: None,
         until: None,
     });
     s.mission.rig.still();

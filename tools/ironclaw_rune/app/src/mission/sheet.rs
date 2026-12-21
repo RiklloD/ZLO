@@ -1,5 +1,5 @@
-//! Getting sucked in: the sheet that opens over the map on a project, a
-//! task or Nova. It is not another chat: it hosts the thread's own
+//! Getting sucked in: the sheet that opens over the map on a project or a
+//! task. It is not another chat: it hosts the thread's own
 //! `ChatState` (the one the classic view shows) in a **brief** presentation.
 //!
 //! 1. Where it sits: the node's own mark, its profile and project, then
@@ -68,10 +68,9 @@ const MARK_D: f32 = 12.;
 /// The open sheet. The map node it stands on is `MissionState::selected`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Sheet {
-    /// The thread it shows; `None` while Nova's is being made.
+    /// The thread it shows.
     pub thread: Option<String>,
     pub title: String,
-    pub nova: bool,
     /// "Show the work": the whole transcript instead of the brief.
     pub work: bool,
 }
@@ -98,7 +97,7 @@ pub fn room(s: &State) -> f32 {
 }
 
 /// Make the thread's chat the open one without leaving the map.
-fn host(s: &mut State, thread_id: &str) {
+pub(super) fn host(s: &mut State, thread_id: &str) {
     if s.chat.as_ref().is_none_or(|c| c.thread_id != thread_id) {
         crate::workspace::open_thread(s, thread_id.to_string());
     }
@@ -119,31 +118,10 @@ pub fn open(s: &mut State, thread_id: &str, title: String, remote: bool, tx: &mu
     s.mission.sheet = Some(Sheet {
         thread: Some(thread_id.to_string()),
         title,
-        nova: false,
         work: false,
     });
     if !remote {
         host(s, thread_id);
-    }
-}
-
-/// Open Nova's thread in the sheet (`mod+n`, a press on its glyph). The
-/// thread is made on first use; closing the sheet never stops Nova.
-pub fn open_nova(s: &mut State, tx: &mut Tx) {
-    tx.animated();
-    let thread = s.mission.store.map.nova_thread_id.clone();
-    s.mission.ledger = None;
-    s.mission.drawer = None;
-    s.mission.selected = None;
-    s.mission.sheet = Some(Sheet {
-        thread: thread.clone(),
-        title: "Nova".into(),
-        nova: true,
-        work: true,
-    });
-    match thread {
-        Some(thread_id) => host(s, &thread_id),
-        None => super::live::send(s, super::live::Request::NovaThread),
     }
 }
 
@@ -418,20 +396,11 @@ fn header(s: &State, sheet: &Sheet, f: &Facts, deciding: bool) -> El {
         .color(if deciding { p.text_muted } else { p.text })
         .wrap()
         .max_lines(2);
-    let (mark, place) = if sheet.nova {
-        (
-            Some(super::nova::mark(s, MARK_D + 6.)),
-            "Across all profiles".to_string(),
-        )
-    } else {
-        (
-            s.mission
-                .selected
-                .as_ref()
-                .map(|id| node_mark(s, id, MARK_D).key("mc-sheet-mark")),
-            f.place.clone(),
-        )
-    };
+    let mark = s
+        .mission
+        .selected
+        .as_ref()
+        .map(|id| node_mark(s, id, MARK_D).key("mc-sheet-mark"));
     let mut head = col()
         .key("mc-sheet-head")
         .w_full()
@@ -441,11 +410,9 @@ fn header(s: &State, sheet: &Sheet, f: &Facts, deciding: bool) -> El {
         .pb(if deciding { 12. } else { 18. })
         .border_sides([0., 0., 1., 0.], optics::rule(p))
         .gap(8.)
-        .child(head_row(s, mark, place, actions))
+        .child(head_row(s, mark, f.place.clone(), actions))
         .child(el().w_full().pr(queue::BUTTON_PAD).child(title));
-    if sheet.nova {
-        head = head.pb(14.);
-    } else if let Some(meta) = meta_line(s, f, deciding) {
+    if let Some(meta) = meta_line(s, f, deciding) {
         head = head.child(meta);
     }
     head
@@ -718,32 +685,6 @@ fn waiting(s: &State, thread: &str) -> Vec<Vec<zlo_client::mission::AttentionIte
         .collect()
 }
 
-/// The quiet line at the foot of Nova's sheet: how to write to it.
-fn nova_cue(s: &State) -> El {
-    let p = &s.palette;
-    let words = |w: &str| {
-        text(w.to_string())
-            .font(TextStyle::new(scale::SECONDARY, 400.))
-            .color(p.text_faint)
-    };
-    let (key, action) = if s.mission.bar.input.focused {
-        ("esc", "to close the editor")
-    } else {
-        ("/", "to write to Nova")
-    };
-    row()
-        .key("mc-sheet-nova-cue")
-        .w_full()
-        .h(38.)
-        .gap(6.)
-        .center()
-        .border_sides([1., 0., 0., 0.], optics::rule(p))
-        .inert()
-        .child(words("Press"))
-        .child(super::nova::keycap(s, key))
-        .child(words(action))
-}
-
 /// The frame both side panels (the sheet, the ledger) sit in: on the right
 /// of the map, or over all of it in a narrow window (the bar stays).
 ///
@@ -804,7 +745,6 @@ pub fn panel(s: &State, key: &str, content: El) -> El {
 }
 
 pub fn view(s: &State, k: &Kit) -> Option<El> {
-    let p = &s.palette;
     let sheet = s.mission.sheet.as_ref()?;
     let f = facts(s, sheet);
     let inner = width(s) - 2. * GUTTER;
@@ -813,44 +753,44 @@ pub fn view(s: &State, k: &Kit) -> Option<El> {
         .as_deref()
         .and_then(|thread| crate::chat::chat_ref(s, thread));
     let deciding = !sheet.work
-        && !sheet.nova
         && !waiting(s, sheet.thread.as_deref().unwrap_or_default()).is_empty();
     let body = match (sheet.work, chat) {
         // The whole transcript. The bar below is its composer.
         (true, Some(chat)) => {
-            let mut whole = col().w_full().grow(1.).min_h(0.);
-            if !sheet.nova {
-                whole = whole.child(
-                    row()
-                        .px(GUTTER)
-                        .pb(8.)
-                        .gap(6.)
-                        .child(
-                            queue::button(
-                                s,
-                                "mc-sheet-brief".into(),
-                                "Back to the brief",
-                                Weight::Plain,
-                            )
-                            .on_press(|s: &mut State, tx: &mut Tx| {
-                                tx.animated();
-                                if let Some(sheet) = s.mission.sheet.as_mut() {
-                                    sheet.work = false;
-                                }
-                            }),
+            col()
+                .w_full()
+                .grow(1.)
+                .min_h(0.)
+                .child(
+                row()
+                    .px(GUTTER)
+                    .pb(8.)
+                    .gap(6.)
+                    .child(
+                        queue::button(
+                            s,
+                            "mc-sheet-brief".into(),
+                            "Back to the brief",
+                            Weight::Plain,
                         )
-                        .child(
-                            queue::button(
-                                s,
-                                "mc-sheet-full".into(),
-                                "Open full thread",
-                                Weight::Quiet,
-                            )
-                            .on_press(open_full),
-                        ),
-                );
-            }
-            let whole = whole.child(
+                        .on_press(|s: &mut State, tx: &mut Tx| {
+                            tx.animated();
+                            if let Some(sheet) = s.mission.sheet.as_mut() {
+                                sheet.work = false;
+                            }
+                        }),
+                    )
+                    .child(
+                        queue::button(
+                            s,
+                            "mc-sheet-full".into(),
+                            "Open full thread",
+                            Weight::Quiet,
+                        )
+                        .on_press(open_full),
+                    ),
+                )
+                .child(
                 el().key("mc-sheet-chat")
                     // The transcript brings sixteen points of its own.
                     .px(GUTTER - 16.)
@@ -858,25 +798,8 @@ pub fn view(s: &State, k: &Kit) -> Option<El> {
                     .grow(1.)
                     .min_h(0.)
                     .child(crate::chat::transcript_view(s, chat, k)),
-            );
-            if sheet.nova {
-                whole.child(nova_cue(s))
-            } else {
-                whole
-            }
+                )
         }
-        (true, None) if sheet.nova => col()
-            .w_full()
-            .grow(1.)
-            .child(
-                el().w_full().grow(1.).px(GUTTER).child(
-                    text("Nova watches every profile and starts work where it belongs.")
-                        .font(TextStyle::new(scale::BODY, 400.))
-                        .color(p.text_muted)
-                        .wrap(),
-                ),
-            )
-            .child(nova_cue(s)),
         _ => col()
             .key("mc-sheet-scroll")
             .w_full()

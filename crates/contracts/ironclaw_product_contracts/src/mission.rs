@@ -281,6 +281,10 @@ pub struct AttentionItem {
     /// an answer directly from the overview queue without refetching the timeline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question_field_id: Option<String>,
+    /// The question named by `question_field_id` takes an answer in the
+    /// person's own words, beside its choices or instead of them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub question_open: bool,
 }
 
 /// Whole-map read model returned by `mission.map`.
@@ -652,6 +656,7 @@ mod tests {
                 nudged_at: None,
                 run_id: Some("run-1".into()),
                 question_field_id: Some("q1".into()),
+                question_open: true,
             }],
             nova_thread_id: Some("nova-root".into()),
         };
