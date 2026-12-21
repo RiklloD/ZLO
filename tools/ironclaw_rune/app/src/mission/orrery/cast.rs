@@ -8,6 +8,7 @@ use rune::{Color, LineCap};
 
 use super::super::model::NodeId;
 use super::super::sky::{Sign, Sky};
+use super::flight::ring_at;
 use super::glide::{ease, mix, mix3};
 use super::labels::{Named, Shade};
 use super::lens::{Lens, V3};
@@ -322,7 +323,8 @@ impl Rig {
             // Many together are each a little smaller.
             let many = self.crowd.get(&sat.home).copied().unwrap_or(0) as f32;
             let small = small * mix(1., 0.62, ease(5., 13., many));
-            let base = mix(3.5, 6.4 + (sat.pebbles.len() as f32).sqrt() * 0.7, open) * small;
+            let entered = 6.4 + (sat.pebbles.len() as f32).sqrt() * 0.7;
+            let base = mix(3.5, entered, open) * small;
             let r = base * mix(1., 1.45, sat.lit.x * (1. - open * 0.7)) * mix(1., 1.16, sat.held.x);
             let mut body = Body {
                 pos: [at[0], at[1] + sat.lit.x * (1. - open) * 5., at[2]],
@@ -396,6 +398,14 @@ impl Rig {
             let globe = &self.globes[&sat.home];
             let center = lens.see(self.globe_at(&sat.home).map_or([0.; 3], |g| g.0));
             let side = self.rests_beside(sat.angle.x + self.ring.x);
+            // Its pebbles go close round it: the name starts past them.
+            let past = if sat.pebbles.is_empty() { 0. } else { 6.4 };
+            let room = self.room_beside(
+                look,
+                entered * small + past,
+                ring_at(globe.r.to, sat.ring.to, 1.),
+                sat.angle.to + self.ring.to,
+            );
             if let (Some(c), Some(g)) = (center, self.globe_at(&sat.home))
                 && open > 0.02
             {
@@ -411,14 +421,14 @@ impl Rig {
             if (side < 0.) != was && (tag.fade.x < 0.02 || !tag.met) {
                 tag.left = side < 0.;
             }
+            tag.room = room;
             let turned = (side < 0.) != tag.left;
             let chosen = sat.chosen.x;
-            let wide = (sat.letters.clamp(8, 30) as f32) * 6.9 + 8.;
-            // Its pebbles go close round it: the name starts past them.
+            let wide = ((sat.letters.clamp(8, 30) as f32) * 6.9 + 8.).min(room);
             let round = if sat.pebbles.is_empty() {
                 0.
             } else {
-                (r + 6.4) * seen.scale * ease(0.35, 1., open)
+                (r + past) * seen.scale * ease(0.35, 1., open)
             };
             let gap = rs.max(round) + 9.;
             let y = seen.at[1] - 10.;

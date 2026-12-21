@@ -59,6 +59,12 @@ fn shown(rt: &Runtime<State>, key: &str) -> bool {
         .any(|e| e.key.as_deref() == Some(key) && !e.exiting)
 }
 
+/// Whether the page has these words on it.
+fn reads(rt: &Runtime<State>, words: &str) -> bool {
+    let has = |e: &rune::ElementInfo| e.text.as_deref() == Some(words) && !e.exiting;
+    rt.elements().iter().any(has)
+}
+
 /// Where the element with this key stands, on the page.
 fn place(rt: &Runtime<State>, key: &str) -> [f32; 4] {
     rt.elements()
@@ -173,19 +179,28 @@ fn words_to_nova_open_the_conversation_and_wait_there() {
 /// same words once more, and the old failure then offers nothing.
 #[test]
 fn an_answer_no_account_could_give_leads_to_the_accounts() {
-    let mut rt = runtime(nova_fixtures::talk_no_account);
-    run(&mut rt, 0.5);
-    let read = talk::probe::read(&rt.state);
-    let why = "failed: I can't answer yet: no AI account that works for me is signed in on this \
-               computer.";
-    assert_eq!(read.last().map(String::as_str), Some(why));
-    rt.click("mc-talk-again");
-    assert_eq!(
-        sent(&rt).last(),
-        Some(&Request::NovaMessage(
-            "What is waiting on me right now?".into()
-        ))
-    );
+    // Even a run that could go on asks anew: it would go on with the account
+    // that is signed out.
+    for retryable in [false, true] {
+        let fill: fn(&mut State) = if retryable {
+            |s| nova_fixtures::no_account(s, true)
+        } else {
+            nova_fixtures::talk_no_account
+        };
+        let mut rt = runtime(fill);
+        run(&mut rt, 0.5);
+        let read = talk::probe::read(&rt.state);
+        let why = "failed: I can't answer yet: no AI account that works for me is signed in on \
+                   this computer.";
+        assert_eq!(read.last().map(String::as_str), Some(why));
+        rt.click("mc-talk-again");
+        assert_eq!(
+            sent(&rt).last(),
+            Some(&Request::NovaMessage(
+                "What is waiting on me right now?".into()
+            ))
+        );
+    }
 
     let mut rt = runtime(nova_fixtures::talk_no_account);
     run(&mut rt, 0.5);
@@ -263,10 +278,35 @@ fn names_in_an_answer_lead_into_the_garden_and_the_talk_folds() {
     assert!(shown(&rt, "mc-fold"));
     let fold = talk::fold(&rt.state).expect("the talk folded");
     assert!(fold.words.starts_with("Thesis finished"), "{}", fold.words);
+    assert!(reads(&rt, "Read all of it"), "the answer goes on after it");
     rt.click("mc-fold-back");
     run(&mut rt, 1.);
     assert!(talk::showing(&rt.state));
     assert_eq!(rt.state.mission.focus, None);
+}
+
+/// Nova flies off with the person's hands still on the line: it closes, and
+/// the keys go to the garden, not to the next button in the titlebar.
+#[test]
+fn the_keys_are_the_gardens_once_nova_flies_off() {
+    let mut rt = runtime(nova_fixtures::talk);
+    rt.update(|s, _| bar::focus(s, ""));
+    run(&mut rt, 1.);
+    assert!(rt.elements().iter().any(|e| e.focused), "on the line");
+    rt.update(|s, _| talk::probe_go(s, "Thesis finished.", &NodeId::Profile("thesis".into())));
+    run(&mut rt, 1.);
+    let held: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter_map(|e| e.focused.then_some(e.key))
+        .collect();
+    assert_eq!(held, [], "nothing on the page holds the keys");
+    // Esc lets the words go, then the planet.
+    for _ in 0..2 {
+        key(&mut rt, Key::Escape);
+        run(&mut rt, 1.);
+    }
+    assert_eq!(rt.state.mission.focus, None, "Esc is the garden's way out");
 }
 
 #[test]

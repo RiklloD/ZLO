@@ -378,8 +378,9 @@ impl Rig {
         for m in &planet.moons {
             let ring = ring_at(planet.r, f32::from(m.ring), 1.);
             reach = reach.max(ring);
-            let out = (ring * m.angle.sin().abs() + 10.).max(1.);
-            let name = m.letters.clamp(8, 32) as f32 * 7. + 14.;
+            let out = (ring * m.angle.sin().abs() + 14.).max(1.);
+            // A short name still has a line under it that wants to be read.
+            let name = m.letters.clamp(24, 32) as f32 * 7. + 14.;
             k = k.min((free[0] / 2. - name) / out);
         }
         let tall = (free[1] / 2. - 26.) / (reach * pitch.sin() * 1.16 + 14.);
@@ -526,6 +527,18 @@ impl Rig {
         -(angle + swing).sin()
     }
 
+    /// How wide the name of a moon may be that is `r` large, on a ring `ring`
+    /// out at `angle`, once the camera rests at its planet: what is left
+    /// between it and the stage's edge.
+    pub(super) fn room_beside(&self, look: &Look, r: f32, ring: f32, angle: f32) -> f32 {
+        let half = (look.size[0] - look.stage[0] - look.stage[2]) / 2.;
+        let near = angle.cos() * ring * self.close[1].to.cos();
+        let scale = FOCAL / (FOCAL / self.close[0].to.max(0.1) - near).max(1.);
+        let free = half - (angle.sin().abs() * ring + r) * scale - 9.;
+        // In steps: a hand that turns the ring builds the names seldom.
+        ((free / 12.).floor() * 12.).clamp(96., NAME_W)
+    }
+
     /// Where a moon is now: close round its planet at the overview, out on
     /// its ring at the planet's own height once that is entered.
     pub(super) fn moon_at(&self, id: &str) -> Option<V3> {
@@ -572,7 +585,7 @@ fn lift(r: f32) -> f32 {
 
 /// The radius of a planet's ring `ring` (0 inner, 1 outer): close in until
 /// it is entered (`open`).
-fn ring_at(r: f32, ring: f32, open: f32) -> f32 {
+pub(super) fn ring_at(r: f32, ring: f32, open: f32) -> f32 {
     mix(r * 1.5 + 7. + ring * 6., r + 56. + ring * 46., open)
 }
 

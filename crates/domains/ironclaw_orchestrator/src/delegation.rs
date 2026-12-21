@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use ironclaw_host_api::ids::ThreadId;
+use ironclaw_product_contracts::profiles::NOVA_PROFILE_ID;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -219,8 +220,9 @@ impl Engine {
             .profile(&ProfileOwner::from(scope), &id, false)
             .await?
         {
-            Some(record) => Ok(record),
-            None => Err(OrchestratorError::request(
+            // Nova works for the person, never for another agent.
+            Some(record) if record.profile_id.as_str() != NOVA_PROFILE_ID => Ok(record),
+            _ => Err(OrchestratorError::request(
                 "profile_unavailable",
                 format!("Unknown profile '{raw}'. t3_capabilities lists the available profiles."),
             )),

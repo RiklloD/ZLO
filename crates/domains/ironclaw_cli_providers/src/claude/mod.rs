@@ -470,6 +470,8 @@ impl ClaudeCliRuntime {
         }
         if plan.closed {
             cmd.env("ENABLE_TOOL_SEARCH", "false");
+            // Nor the person's hooks, plugins and memory file.
+            cmd.args(["--setting-sources", ""]);
         }
         if let Some(config) = mcp {
             cmd.arg("--mcp-config").arg(config);

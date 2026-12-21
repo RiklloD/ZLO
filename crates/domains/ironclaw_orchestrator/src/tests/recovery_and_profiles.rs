@@ -430,15 +430,19 @@ async fn profiles_own_threads_for_life_and_steer_delegation() {
     let child = tid(inherit["childThreadId"].as_str().unwrap());
     let child_profile = store.thread(&child).await.unwrap().unwrap().profile_id;
     assert_eq!(child_profile, Some(work.clone()));
-    let unknown = h
-        .engine
-        .delegate(
-            &ctx("p"),
-            serde_json::from_value(json!({"task": "y", "target": {"profile": "nope"}})).unwrap(),
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(unknown.code(), "profile_unavailable");
+    // Nova is there, but not for another agent to put to work.
+    store.ensure_nova_profile(&owner).await.unwrap();
+    for name in ["nope", "nova"] {
+        let unknown = h
+            .engine
+            .delegate(
+                &ctx("p"),
+                serde_json::from_value(json!({"task": "y", "target": {"profile": name}})).unwrap(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(unknown.code(), "profile_unavailable", "{name}");
+    }
 
     // Archiving hides the profile; its threads still resolve it.
     store.archive_profile(&owner, &work).await.unwrap();

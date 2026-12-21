@@ -303,7 +303,8 @@ impl Store {
     }
 
     /// Ensure the hidden built-in `nova` profile exists for `owner` with its
-    /// locked-down capability allowlist and AskFirst approval mode.
+    /// locked-down capability allowlist and AskFirst approval mode, as this
+    /// version of ZLO has them: nobody edits it, so an update rewrites it.
     pub async fn ensure_nova_profile(&self, owner: &ProfileOwner) -> Result<ProfileRecord> {
         let settings = ProfileSettings {
             display_name: "Nova".to_string(),
@@ -327,9 +328,12 @@ impl Store {
             now.into(),
         ]);
         self.exec(
-            "INSERT OR IGNORE INTO orch_profiles \
+            "INSERT INTO orch_profiles \
              (tenant_id, user_id, profile_id, settings, created_at, updated_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+             ON CONFLICT (tenant_id, user_id, profile_id) DO UPDATE \
+             SET settings = excluded.settings, updated_at = excluded.updated_at \
+             WHERE settings <> excluded.settings",
             params,
         )
         .await?;

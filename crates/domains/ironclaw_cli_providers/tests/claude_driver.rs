@@ -935,7 +935,10 @@ async fn a_closed_thread_runs_with_none_of_the_clis_own_tools() {
     // One `--tools` flag: Nova's launch, not the ordinary thread's.
     let args = std::fs::read_to_string(dir.path().join("args.log")).unwrap();
     let (closed, open) = args.split_once("--session-id").unwrap();
-    assert!(closed.contains("--tools  --mcp-config"), "{closed}");
+    assert!(
+        closed.contains("--tools  --setting-sources  --mcp-config"),
+        "{closed}"
+    );
     assert!(closed.contains("You are Nova."), "{closed}");
     assert!(!closed.contains("Subagents"), "{closed}");
     assert!(!closed.contains("--plugin-dir"), "{closed}");

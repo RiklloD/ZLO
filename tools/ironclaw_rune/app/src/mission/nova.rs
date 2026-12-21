@@ -308,6 +308,12 @@ fn remark(s: &State, fold: &talk::Fold, width: f32) -> Vec<El> {
         fold.words.clone()
     };
     let measure = phrase::balanced(&words, &optics::reading(), width * 0.9);
+    // The line is only how the answer begins: the way back is the way to it.
+    let back = if talk::says_more(s, &words) {
+        "Read all of it"
+    } else {
+        "Back to Nova"
+    };
     vec![
         settling(
             text(words)
@@ -321,7 +327,7 @@ fn remark(s: &State, fold: &talk::Fold, width: f32) -> Vec<El> {
             0,
         ),
         settling(
-            action(s, "mc-fold-back", "Back to Nova".into(), "/")
+            action(s, "mc-fold-back", back.into(), "/")
                 .mt(4.)
                 .on_press(talk::open),
             1,

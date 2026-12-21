@@ -9,6 +9,7 @@
 use ironclaw_product_contracts::profiles::DEFAULT_PROFILE_ID;
 
 use crate::engine::{Engine, Result};
+use crate::error::OrchestratorError;
 use crate::model::*;
 use crate::profiles::{ProfileOwner, ProfileRecord};
 use crate::runtime::CatalogProvider;
@@ -34,6 +35,7 @@ impl Engine {
         if !signed_out(&catalog, &self.default_runtime) {
             return Ok(None);
         }
+        let picker = self.store.settings().await?.model_picker;
         let everyday = ProfileId::new(DEFAULT_PROFILE_ID)?;
         if profile.profile_id != everyday
             && let Some(everyday) = self
@@ -42,10 +44,10 @@ impl Engine {
                 .await?
             && let Some(route) = self.profile_route(&everyday, scope).await?
             && self.may_run(thread, &route.0)
+            && !route.1.as_deref().is_some_and(|p| picker.hides(p))
         {
             return Ok(Some(route));
         }
-        let picker = self.store.settings().await?.model_picker;
         Ok(catalog
             .into_iter()
             .find(|(rt, p)| {
@@ -58,8 +60,8 @@ impl Engine {
     }
 
     /// Before the next message of a thread no model picker reaches (Nova's):
-    /// when what it runs on is gone or signed out here, it moves to a route
-    /// that works, its conversation with it. Returns whether it moved.
+    /// when what it runs on is gone, signed out here or removed in Settings,
+    /// it moves to a route that works, its conversation with it. Returns whether it moved.
     pub(crate) async fn keep_on_a_working_route(&self, thread: &ThreadRecord) -> Result<bool> {
         if thread.is_running() {
             return Ok(false);
@@ -69,6 +71,7 @@ impl Engine {
             .as_deref()
             .unwrap_or(self.default_runtime.as_str());
         let works = self.may_run(thread, &thread.runtime_id)
+            && !self.store.settings().await?.model_picker.hides(on)
             && self
                 .catalog(&thread.scope)
                 .await
@@ -93,6 +96,23 @@ impl Engine {
         self.switch_in_place(thread, runtime_id, provider, model)
             .await?;
         Ok(true)
+    }
+
+    /// Refuse to put `thread` on, or start it on, a `runtime` that cannot hold
+    /// its agent to the tools it may have.
+    pub(crate) fn refuse_open_tools(
+        &self,
+        thread: &ThreadRecord,
+        runtime: &RuntimeId,
+    ) -> Result<()> {
+        if thread.host_tools_only() && !self.runtime(runtime)?.runs_host_tools_only() {
+            return Err(OrchestratorError::request(
+                "tools_not_closed",
+                "This thread's agent may only use ZLO's own tools, and the program it is set to \
+                 cannot be held to that.",
+            ));
+        }
+        Ok(())
     }
 
     /// `runtime` is here and can hold `thread`'s agent to the tools it may

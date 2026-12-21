@@ -295,12 +295,22 @@ fn plain(line: &str) -> String {
     bare.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// `words` cut to `max` characters at a word's end, "…" after the cut.
+/// `words` in at most `max` characters: the whole sentences that fit, or, when
+/// not even one does, up to a word's end with "…" after the cut.
 fn clip(words: String, max: usize) -> String {
     if words.chars().count() <= max {
         return words;
     }
     let cut: String = words.chars().take(max).collect();
+    let ends = cut.match_indices(['.', '!', '?']).map(|(i, _)| i + 1);
+    let whole = ends.rev().find(|i| {
+        // Not the dot of "21.12.", of "e.g. two" or of "No. 3".
+        let next = cut[*i..].strip_prefix(' ');
+        *i > max / 4 && next.is_some_and(|n| n.starts_with(char::is_uppercase))
+    });
+    if let Some(end) = whole {
+        return cut[..end].to_string(); // safety: `end` follows an ASCII mark
+    }
     let end = cut.rfind(' ').filter(|i| *i > max / 2).unwrap_or(cut.len());
     format!("{}…", cut[..end].trim_end_matches([',', ';', ':', '.']))
 }
@@ -363,6 +373,20 @@ mod tests {
         let said = brief(&long);
         assert!(said.chars().count() <= BRIEF_MAX + 1);
         assert!(said.ends_with("word…"), "{said}");
+    }
+
+    #[test]
+    fn what_is_too_long_ends_with_its_last_whole_sentence() {
+        let said = "The most recent thing to finish is the **Zurich flats run for 21.12.2026**, \
+            in the Default profile. It found 179 new listings, and 12 of them start in February.";
+        assert_eq!(
+            brief(said),
+            "The most recent thing to finish is the Zurich flats run for 21.12.2026, \
+             in the Default profile."
+        );
+        // An abbreviation is no end, and three words are not worth stopping at.
+        let one = format!("It ran. Then {}", "e.g. more ".repeat(20));
+        assert!(brief(&one).ends_with('…'), "{}", brief(&one));
     }
 
     #[test]

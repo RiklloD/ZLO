@@ -88,6 +88,10 @@ pub struct Tag {
     /// The side the view last built its name on, if it built one that has
     /// sides (a planet's is centred over it or under it).
     drawn_left: Cell<Option<bool>>,
+    /// How wide a moon's name may be before it leaves the stage, and how wide
+    /// the view last built it.
+    pub(super) room: f32,
+    drawn_room: Cell<f32>,
     /// Something wore it this frame.
     pub(super) worn: bool,
 }
@@ -99,9 +103,18 @@ impl Tag {
         self.left
     }
 
-    /// Its name comes into sight on another side than it was built on.
+    /// How wide its name may be, for the view that builds it.
+    pub fn room(&self) -> f32 {
+        self.drawn_room.set(self.room);
+        self.room
+    }
+
+    /// Its name comes into sight on another side, or with another room, than
+    /// it was built for.
     pub(super) fn turned(&self) -> bool {
-        self.fade.to > 0. && self.drawn_left.get().is_some_and(|l| l != self.left)
+        let built = self.drawn_left.get();
+        self.fade.to > 0.
+            && built.is_some_and(|l| l != self.left || self.drawn_room.get() != self.room)
     }
 
     /// What is not to be seen takes no press either.
@@ -128,6 +141,8 @@ impl Default for Tag {
             fade: Glide::default(),
             met: false,
             drawn_left: Cell::default(),
+            room: NAME_W,
+            drawn_room: Cell::new(NAME_W),
             worn: false,
         }
     }

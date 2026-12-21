@@ -69,3 +69,52 @@ fn the_garden_stands_at_any_size_with_any_number_of_profiles() {
         }
     }
 }
+
+#[test]
+fn what_a_moon_says_ends_before_the_stage_does() {
+    // As the gateway reports a run: the title fits, the line under it does not.
+    let line = "The 21.12 run worked: 179 new listings, and 12 of them start in February";
+    let mut read = 0;
+    for size in [(900., 640.), (1280., 820.), (1352., 849.)] {
+        for n in 1..=5 {
+            let mut rt = sized(size, |s| {
+                let mut map = many(1);
+                map.profiles[0].projects = (0..n)
+                    .map(|i| {
+                        let done = vec![fixtures::task(
+                            &format!("m{i}-t"),
+                            "A task",
+                            MapTaskState::NewResult,
+                        )];
+                        let title = ["Flats", "Zurich daily flat hunt scope"][i % 2];
+                        let state = MapProjectState::CompleteUnread;
+                        let mut one = fixtures::project(&format!("m{i}"), title, state, done);
+                        one.outcome = Some(line.into());
+                        one
+                    })
+                    .collect();
+                fixtures::scene(s, map);
+                // The sidebar covers what runs under it.
+                s.workspace.sidebar.set_open(true);
+            });
+            rt.click("mc-core-n0");
+            land(&mut rt);
+            let page = rect(&rt, "mc-viewport");
+            for e in rt.elements() {
+                let said = e.text.as_deref().unwrap_or_default();
+                let name = said == line || said == "Zurich daily flat hunt scope";
+                if !name || !e.path.contains("mc-name-") || e.opacity < 0.1 {
+                    continue;
+                }
+                read += 1;
+                let [x, _, w, _] = e.rect;
+                assert!(
+                    x >= page[0] && x + w <= page[0] + page[2],
+                    "{n} projects at {size:?}: {said:?} runs from {x} to {} on {page:?}",
+                    x + w
+                );
+            }
+        }
+    }
+    assert!(read > 20, "only {read} names were read");
+}

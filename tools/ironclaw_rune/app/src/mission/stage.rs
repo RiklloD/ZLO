@@ -265,7 +265,10 @@ pub(super) fn edges(s: &State) -> [f32; 2] {
     [0., s.mission.size[0] - panel_room(s)]
 }
 
-pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El {
+pub fn view(s: &State, cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El {
+    // With no line to write on the garden has the keys: they never fall to
+    // whichever button of the titlebar comes next.
+    cx.no_focus_rescue();
     let m = &s.mission;
     let garden = el()
         .key("mc-garden-bleed")

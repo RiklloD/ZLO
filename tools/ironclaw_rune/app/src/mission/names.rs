@@ -186,7 +186,7 @@ fn beside(
         words.items_start()
     };
     let quiet = sign == Sign::Still;
-    let most = if pebble { PEBBLE_W } else { NAME_W };
+    let most = if pebble { PEBBLE_W } else { tag.room() };
     let words = words
         .max_w(most)
         .child(line(

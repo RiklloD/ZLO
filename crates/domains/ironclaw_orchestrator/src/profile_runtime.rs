@@ -164,7 +164,7 @@ impl Engine {
         let Some(thread) = self.store.thread(thread_id).await? else {
             return Ok(false);
         };
-        if thread.host_tools_only() && !is_fresh(&thread) {
+        if thread.host_tools_only() && (thread.provider.is_some() || !is_fresh(&thread)) {
             return self.keep_on_a_working_route(&thread).await;
         }
         if thread.provider.is_some() || thread.model.is_some() {
@@ -476,6 +476,7 @@ impl Engine {
                 .await?;
             (route.runtime, route.provider, route.model, route.effort)
         };
+        self.refuse_open_tools(thread, &runtime_id)?;
         // A thread in a worktree stays on runtimes that run turns there.
         if self.thread_work_dir(&thread.thread_id).await?.is_some() {
             let runtime = self.runtime(&runtime_id)?;

@@ -110,6 +110,34 @@ async fn novas_thread_leaves_a_route_that_stopped_working() {
     );
     assert!(!h.engine.bind_thread_profile_route(&t).await.unwrap());
     assert_eq!(route_of(&h, &t).await, moved);
+
+    // Removed in Settings, it is no longer one to run on; the next that can
+    // hold Nova's agent takes over, and the open one still never does.
+    let other = cli("tight", true);
+    h.engine.register_runtime(other);
+    let removed = json!({"hiddenProviders": ["shut"]});
+    h.engine.set_model_picker(removed).await.unwrap();
+    assert!(h.engine.bind_thread_profile_route(&t).await.unwrap());
+    assert_eq!(route_of(&h, &t).await.0, "tight");
+    let thread = store.thread(&t).await.unwrap().unwrap();
+    let target = serde_json::from_value(json!({"provider": "open"})).unwrap();
+    let refused = h.engine.set_route(&thread, &target).await.unwrap_err();
+    assert_eq!(refused.code(), "tools_not_closed");
+}
+
+/// The instructions ZLO ships reach a Nova made by an earlier version.
+#[tokio::test]
+async fn an_update_rewrites_novas_profile() {
+    let h = harness_with(signed_out_loop()).await;
+    let owner = ProfileOwner::from(&scope());
+    let store = h.engine.store();
+    let shipped = store.ensure_nova_profile(&owner).await.unwrap();
+    let mut old = shipped.settings.clone();
+    old.soul = "You are an older Nova.".into();
+    let id = &shipped.profile_id;
+    store.update_profile(&owner, id, &old).await.unwrap();
+    let now = store.ensure_nova_profile(&owner).await.unwrap();
+    assert_eq!(now.settings, shipped.settings);
 }
 
 /// However it got there, a program that cannot switch its own tools off

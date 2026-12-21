@@ -733,14 +733,13 @@ impl Engine {
         if self.runtime_held(&thread.runtime_id) {
             return Ok(false);
         }
+        self.refuse_open_tools(&thread, &thread.runtime_id)?;
         let runtime = self.runtime(&thread.runtime_id)?;
-        if thread.host_tools_only() && !runtime.runs_host_tools_only() {
-            return Err(OrchestratorError::request(
-                "tools_not_closed",
-                "This thread's agent may only use ZLO's own tools, and the program it is set to \
-                 cannot be held to that.",
-            ));
-        }
+        // Nova starts work on the person's own word only: what the engine or
+        // another agent sent it runs as if nobody were there.
+        let theirs =
+            origin == TurnOrigin::UserPrompt || (origin == TurnOrigin::QueueDrain && remember);
+        let unattended = unattended || (thread.host_tools_only() && !theirs);
         let work_dir = self.thread_work_dir(thread_id).await?;
         // A runtime that ignores `work_dir` would edit the original checkout.
         if work_dir.is_some() && !runtime.supports_work_dir() {

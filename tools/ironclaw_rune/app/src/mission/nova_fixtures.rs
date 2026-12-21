@@ -112,6 +112,11 @@ pub fn talk_failed(s: &mut State) {
 
 /// `mission-talk-no-account`: nothing here can answer.
 pub fn talk_no_account(s: &mut State) {
+    no_account(s, false);
+}
+
+/// The same, the run itself `retryable` or not.
+pub(super) fn no_account(s: &mut State, retryable: bool) {
     let mut rows = exchange();
     rows.push(said("u9", "What is waiting on me right now?"));
     rows.push(Row::RunNotice {
@@ -121,7 +126,7 @@ pub fn talk_no_account(s: &mut State) {
                model in the model picker, then try again."
             .into(),
         failed: true,
-        retryable: false,
+        retryable,
     });
     talking(s, day(), rows, false);
 }

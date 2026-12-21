@@ -450,6 +450,17 @@ pub(super) fn last_answer(s: &State) -> Option<String> {
         .filter(|words| !words.is_empty())
 }
 
+/// Whether Nova's newest answer goes on after `words`.
+pub(super) fn says_more(s: &State, words: &str) -> bool {
+    let newest = chat(s).and_then(|c| {
+        c.items.iter().rev().find_map(|i| match i.row() {
+            Some(Row::Assistant { text, .. }) => Some(super::words::gist(text)),
+            _ => None,
+        })
+    });
+    newest.is_some_and(|all| all.chars().count() > words.chars().count() && !words.is_empty())
+}
+
 /// The line of `answer` that names `id`, as plain words.
 fn line_naming(s: &State, answer: &str, id: &NodeId) -> String {
     let names = Names::of(s);
@@ -528,15 +539,18 @@ fn lines(s: &State) -> Vec<Line> {
                             Line::Said { words, .. } => Some(Retry::Ask(words.clone())),
                             _ => None,
                         });
+                        let accounts = phrase::no_account(text);
                         out.push(Line::Failed {
                             key: format!("failed-{run_id}"),
                             words: phrase::stopped(text),
-                            retry: if *retryable {
+                            // A run goes on with the account it had: with that
+                            // one signed out, only asking anew finds another.
+                            retry: if *retryable && !accounts {
                                 Some(Retry::Run(run_id.clone()))
                             } else {
                                 asked
                             },
-                            accounts: phrase::no_account(text),
+                            accounts,
                         });
                     }
                     Row::Gate { .. }
@@ -737,16 +751,16 @@ impl Column {
         let font = set_in(s, optics::reading());
         let said = text(words.to_string())
             .font(font)
-            .color(if retry.is_some() {
+            .color(if retry.is_some() || accounts {
                 p.text
             } else {
                 p.text_muted
             })
             .wrap()
             .selectable(true);
-        let Some(retry) = retry else {
+        if retry.is_none() && !accounts {
             return said;
-        };
+        }
         col().w_full().gap(6.).child(said).child(
             row()
                 .ml(-nova::ACTION_PAD)
@@ -759,10 +773,10 @@ impl Column {
                         },
                     )
                 }))
-                .child(
+                .children(retry.map(|retry| {
                     nova::action(s, "mc-talk-again", "Try again".into(), "")
-                        .on_press(move |s: &mut State, tx: &mut Tx| again(s, &retry, tx)),
-                ),
+                        .on_press(move |s: &mut State, tx: &mut Tx| again(s, &retry, tx))
+                })),
         )
     }
 }

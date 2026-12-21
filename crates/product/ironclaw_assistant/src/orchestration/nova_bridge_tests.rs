@@ -170,24 +170,34 @@ async fn no_other_thread_reaches_novas_tools() {
 /// started by hand only proposes it.
 #[tokio::test]
 async fn nova_starts_work_only_in_a_run_the_person_started() {
-    let rig = rig().await;
     let start = json!({"profile_id": "prod", "prompt": "Deploy hotfix"});
-    let (failed, started) = rig.nova.call("mission_start", start.clone()).await;
-    assert!(!failed, "{started}");
-    assert_eq!(started["result"]["needs_confirmation"], json!(false));
-    assert!(started["result"]["thread_id"].is_string(), "{started}");
-
-    // The same run, begun by a schedule this time.
-    let engine = &rig.nova.engine;
-    engine.register_runtime(Arc::new(Loop));
-    engine
-        .store()
-        .queue_add(&rig.thread, "[Scheduled: Morning]", Author::Schedule)
-        .await
-        .unwrap();
-    engine.tick().await;
-    let (failed, proposed) = rig.nova.call("mission_start", start).await;
-    assert!(!failed, "{proposed}");
-    assert_eq!(proposed["result"]["needs_confirmation"], json!(true));
-    assert!(proposed["result"]["thread_id"].is_null(), "{proposed}");
+    for (author, asks_first) in [
+        (Author::User, false),
+        (Author::Schedule, true),
+        (Author::Agent, true),
+        (Author::System, true),
+    ] {
+        let rig = rig().await;
+        let engine = &rig.nova.engine;
+        engine.register_runtime(Arc::new(Loop));
+        engine
+            .store()
+            .queue_add(&rig.thread, "Deploy the hotfix", author)
+            .await
+            .unwrap();
+        engine.tick().await;
+        let (failed, said) = rig.nova.call("mission_start", start.clone()).await;
+        assert!(!failed, "{author:?}: {said}");
+        let result = &said["result"];
+        assert_eq!(
+            result["needs_confirmation"],
+            json!(asks_first),
+            "{author:?}: {said}"
+        );
+        assert_eq!(
+            result["thread_id"].is_null(),
+            asks_first,
+            "{author:?}: {said}"
+        );
+    }
 }
