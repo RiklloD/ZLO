@@ -136,7 +136,9 @@ async fn an_update_rewrites_novas_profile() {
     old.soul = "You are an older Nova.".into();
     let id = &shipped.profile_id;
     store.update_profile(&owner, id, &old).await.unwrap();
-    let now = store.ensure_nova_profile(&owner).await.unwrap();
+    // Nothing asks for the profile again: the thread is already there.
+    let restarted = open_engine(&h.db).await;
+    let now = restarted.store().profile(&owner, id, false).await.unwrap().unwrap();
     assert_eq!(now.settings, shipped.settings);
 }
 

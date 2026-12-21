@@ -28,7 +28,8 @@ const META_SCHEMA: &str =
 impl Store {
     /// Bring the schema to [`CURRENT_SCHEMA_VERSION`] (a no-op when it is
     /// there already), then the per-boot steps: close approvals a restart
-    /// interrupted and import legacy threads once (`crate::migrate`).
+    /// interrupted, give Nova this version's settings and import legacy
+    /// threads once (`crate::migrate`).
     /// Returns the number of threads imported.
     pub async fn migrate(&self, legacy_runtime: &RuntimeId) -> Result<usize> {
         self.exec(META_SCHEMA, vec![]).await?;
@@ -51,6 +52,7 @@ impl Store {
             .await?;
         }
         self.close_interrupted_cli_approvals(now_ms()).await?;
+        self.refresh_nova_profiles().await?;
         self.import_legacy_threads(legacy_runtime).await
     }
 

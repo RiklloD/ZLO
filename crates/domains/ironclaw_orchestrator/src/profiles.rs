@@ -31,6 +31,23 @@ use crate::store::{Cols, Store, s};
 
 type Result<T> = std::result::Result<T, OrchestratorError>;
 
+/// Nova's settings as this version of ZLO ships them.
+fn nova_settings() -> ProfileSettings {
+    ProfileSettings {
+        display_name: "Nova".to_string(),
+        soul: NOVA_SYSTEM_PROMPT.to_string(),
+        allowed_capabilities: Some(
+            NOVA_ALLOWED_CAPABILITIES
+                .iter()
+                .map(|c| (*c).to_string())
+                .collect(),
+        ),
+        enabled_mcp_servers: Some(Vec::new()),
+        approval_mode: Some(ApprovalMode::AskFirst),
+        ..ProfileSettings::default()
+    }
+}
+
 pub(crate) const PROFILES_SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS orch_profiles (
   tenant_id TEXT NOT NULL,
@@ -303,42 +320,41 @@ impl Store {
     }
 
     /// Ensure the hidden built-in `nova` profile exists for `owner` with its
-    /// locked-down capability allowlist and AskFirst approval mode, as this
-    /// version of ZLO has them: nobody edits it, so an update rewrites it.
+    /// locked-down capability allowlist and AskFirst approval mode.
     pub async fn ensure_nova_profile(&self, owner: &ProfileOwner) -> Result<ProfileRecord> {
-        let settings = ProfileSettings {
-            display_name: "Nova".to_string(),
-            soul: NOVA_SYSTEM_PROMPT.to_string(),
-            allowed_capabilities: Some(
-                NOVA_ALLOWED_CAPABILITIES
-                    .iter()
-                    .map(|c| (*c).to_string())
-                    .collect(),
-            ),
-            enabled_mcp_servers: Some(Vec::new()),
-            approval_mode: Some(ApprovalMode::AskFirst),
-            ..ProfileSettings::default()
-        };
         let now = now_ms();
         let mut params = owner_params(owner);
         params.extend([
             s(NOVA_PROFILE_ID),
-            s(serde_json::to_string(&settings)?),
+            s(serde_json::to_string(&nova_settings())?),
             now.into(),
             now.into(),
         ]);
         self.exec(
-            "INSERT INTO orch_profiles \
+            "INSERT OR IGNORE INTO orch_profiles \
              (tenant_id, user_id, profile_id, settings, created_at, updated_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
-             ON CONFLICT (tenant_id, user_id, profile_id) DO UPDATE \
-             SET settings = excluded.settings, updated_at = excluded.updated_at \
-             WHERE settings <> excluded.settings",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params,
         )
         .await?;
         let id = ProfileId::new(NOVA_PROFILE_ID)?;
         self.require_profile(owner, &id).await
+    }
+
+    /// Put every Nova made by an earlier version on this one's settings:
+    /// nobody edits that profile, so its prompt and tools are the app's.
+    pub(crate) async fn refresh_nova_profiles(&self) -> Result<()> {
+        self.exec(
+            "UPDATE orch_profiles SET settings = ?2, updated_at = ?3 \
+             WHERE profile_id = ?1 AND settings <> ?2",
+            vec![
+                s(NOVA_PROFILE_ID),
+                s(serde_json::to_string(&nova_settings())?),
+                now_ms().into(),
+            ],
+        )
+        .await?;
+        Ok(())
     }
 
     /// Create a profile. An archived profile with the same id comes back
