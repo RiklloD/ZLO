@@ -27,6 +27,7 @@
 //! [`apply_hint`], both fed by `live`. The view reads the store and what is
 //! open; the camera and the bodies write `Live` values and never rebuild it.
 
+mod afar;
 mod ask;
 mod asking;
 pub mod bar;
@@ -131,6 +132,7 @@ pub struct MissionState {
     pub bar: bar::BarState,
     pub queue: queue::QueueState,
     pub talk: talk::Talk,
+    pub(crate) afar: afar::Afar,
     pub rest: rest::Rest,
     /// The open sheet.
     pub sheet: Option<sheet::Sheet>,

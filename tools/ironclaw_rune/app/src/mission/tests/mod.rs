@@ -16,6 +16,7 @@
 //! | `resting.rs` | no frames at rest, no view built in flight |
 //! | `sizes.rs` | none to sixty profiles, small to very large windows |
 
+mod afar;
 mod answering;
 mod finding;
 mod gateway;

@@ -77,7 +77,7 @@ fn nova_can_fly_the_camera_and_open_a_sheet() {
 
 /// A linked computer with the same ZLO profile, one project of its own, and
 /// a profile this one does not have.
-fn theirs() -> MissionMap {
+pub(super) fn theirs() -> MissionMap {
     let mut map = fixtures::empty();
     map.profiles.truncate(1);
     let run = fixtures::task("box-run", "Run the suite", MapTaskState::Working);
@@ -97,7 +97,7 @@ fn theirs() -> MissionMap {
     map
 }
 
-fn linked(rt: &mut Runtime<State>, reachable: bool) {
+pub(super) fn linked(rt: &mut Runtime<State>, reachable: bool) {
     rt.update(move |s, _| {
         take(s, Some("fedora".into()), "Fedora", reachable, theirs());
     });

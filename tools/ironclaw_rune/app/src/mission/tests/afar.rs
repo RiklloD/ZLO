@@ -1,0 +1,131 @@
+//! A thread that runs on a linked computer, read and answered in its sheet.
+
+use rune::Key;
+use zlo_client::ClientError;
+use zlo_client::transcript::Row;
+use zlo_client::wire::{SubmitAck, TimelinePage};
+
+use super::super::afar;
+use super::gateway::linked;
+use super::*;
+
+const THREAD: &str = "box-bench";
+
+/// Its timeline: the person's words and the answers, in turn.
+fn page(said: &[&str]) -> TimelinePage {
+    let messages: Vec<serde_json::Value> = said
+        .iter()
+        .enumerate()
+        .map(|(i, words)| {
+            let (kind, status) = [("user", "accepted"), ("assistant", "finalized")][i % 2];
+            serde_json::json!({"message_id": format!("m{i}"), "sequence": i + 1, "kind": kind,
+                "status": status, "turn_run_id": format!("r{}", i / 2), "content": words})
+        })
+        .collect();
+    serde_json::from_value(serde_json::json!({
+        "thread": {"thread_id": THREAD, "title": null}, "messages": messages
+    }))
+    .expect("a timeline page")
+}
+
+/// The computer is linked, and its project's sheet is open.
+fn opened(reachable: bool) -> Runtime<State> {
+    let mut rt = runtime(calm);
+    rt.update(|s, _| super::super::live::take(s, None, "Mac", true, fixtures::day()));
+    linked(&mut rt, reachable);
+    rt.update(|s, tx| super::super::open_node(s, &project(THREAD), tx));
+    land(&mut rt);
+    rt
+}
+
+fn tells(rt: &mut Runtime<State>, asked: u64, said: &[&str]) -> bool {
+    let page = page(said);
+    let news = std::rc::Rc::new(std::cell::Cell::new(false));
+    let told = news.clone();
+    rt.update(move |s, _| told.set(afar::landed(s, THREAD, asked, Ok(page))));
+    rt.frame(TICK);
+    news.get()
+}
+
+/// The person's last words in it, and whether an answer to them is shown.
+fn last(rt: &Runtime<State>) -> (String, bool) {
+    let said = afar::rows(&rt.state).iter().rev().find_map(|r| match &**r {
+        Row::User { text, .. } => Some(text.clone()),
+        _ => None,
+    });
+    (said.unwrap_or_default(), shown(rt, "mc-sheet-answer"))
+}
+
+#[test]
+fn a_linked_computers_answer_is_read_and_answered_in_its_sheet() {
+    let mut rt = opened(true);
+    assert!(afar::reading(&rt.state), "its computer is asked at once");
+    assert!(rt.state.chat.is_none(), "it is no chat of this computer");
+    assert!(tells(&mut rt, 1, &["Time the build", "It takes 40 s."]));
+    assert_eq!(last(&rt), ("Time the build".into(), true));
+
+    // Words written there go to its thread, and stand in the sheet at once
+    // without the answer to the words before them.
+    typed(&mut rt, "And cold?");
+    key(&mut rt, Key::Enter);
+    rt.frame(TICK);
+    let request = Request::Message {
+        thread_id: THREAD.into(),
+        text: "And cold?".into(),
+    };
+    assert_eq!(sent(&rt).last(), Some(&request));
+    assert_eq!(last(&rt), ("And cold?".into(), false));
+    assert!(rt.state.mission.sheet.is_some(), "the sheet stays");
+
+    // Its computer has them: one copy, then the answer. A read that was
+    // overtaken changes nothing.
+    let ack: SubmitAck = serde_json::from_str("{}").expect("an ack");
+    rt.update(move |s, _| afar::sent(s, THREAD, Some(&ack)));
+    let all = ["Time the build", "It takes 40 s.", "And cold?", "90 s."];
+    assert!(tells(&mut rt, 3, &all));
+    assert_eq!(last(&rt), ("And cold?".into(), true));
+    let said = afar::rows(&rt.state)
+        .iter()
+        .filter(|r| matches!(***r, Row::User { .. }));
+    assert_eq!(said.count(), 2);
+    assert!(!tells(&mut rt, 2, &all[..2]));
+    assert_eq!(last(&rt).0, "And cold?");
+}
+
+#[test]
+fn words_its_computer_refused_do_not_stand_there_as_said() {
+    let mut rt = opened(true);
+    tells(&mut rt, 1, &["Time the build", "It takes 40 s."]);
+    typed(&mut rt, "And cold?");
+    key(&mut rt, Key::Enter);
+    rt.update(|s, _| afar::sent(s, THREAD, None));
+    rt.frame(TICK);
+    assert_eq!(last(&rt), ("Time the build".into(), true));
+}
+
+#[test]
+fn what_is_not_sent_there_waits_for_the_next_visit() {
+    let mut rt = opened(true);
+    typed(&mut rt, "Later");
+    key(&mut rt, Key::Escape);
+    key(&mut rt, Key::Escape);
+    assert!(rt.state.mission.sheet.is_none());
+    rt.update(|s, tx| super::super::open_node(s, &task("zlo-build"), tx));
+    assert_ne!(rt.state.mission.reply.text, "Later");
+    rt.update(|s, tx| super::super::open_node(s, &project(THREAD), tx));
+    assert_eq!(rt.state.mission.reply.text, "Later");
+}
+
+#[test]
+fn a_computer_that_is_away_is_not_asked_and_a_failed_read_says_where_it_is() {
+    let rt = opened(false);
+    assert!(!afar::reading(&rt.state) && !shown(&rt, "mc-sheet-field"));
+
+    let mut rt = opened(true);
+    assert!(shown(&rt, "mc-sheet-field"));
+    let gone = ClientError::Config("away".into());
+    rt.update(move |s, _| assert!(afar::landed(s, THREAD, 1, Err(gone))));
+    rt.frame(TICK);
+    assert!(!afar::reading(&rt.state) && !afar::read_once(&rt.state));
+    assert!(afar::rows(&rt.state).is_empty());
+}

@@ -549,6 +549,9 @@ fn fetch(s: &mut State, who: &Who) {
                 source.revision = source.revision.max(map.revision);
                 source.map = Some(map);
                 remerge(s);
+                if from.is_some() {
+                    super::afar::read(s);
+                }
             }
             Ok(_) => {}
             // The map keeps what it last knew and tries again by itself.
@@ -628,6 +631,31 @@ fn runs_on(s: &State, thread_id: &str) -> Who {
         .contains_key(&Some(env.environment_id.clone()))
         .then(|| env.environment_id.clone())
 }
+
+/// Whether `thread_id` runs on a linked computer that answers now.
+pub(super) fn reaches(s: &State, thread_id: &str) -> bool {
+    let who = runs_on(s, thread_id);
+    who.is_some() && s.mission.live.sources.get(&who).is_some_and(|x| !x.gone)
+}
+
+/// Read the last turns of a thread on a linked computer, for its sheet.
+pub(super) fn read_thread(s: &State, thread_id: String, asked: u64) {
+    let who = runs_on(s, &thread_id);
+    let id = thread_id.clone();
+    ask(
+        s,
+        &who,
+        move |c| async move { c.timeline(&id, LAST_TURNS).await },
+        move |s, result, tx| {
+            if super::afar::landed(s, &thread_id, asked, result) {
+                tx.animated();
+            }
+        },
+    );
+}
+
+/// How many messages of a linked computer's thread its sheet reads.
+const LAST_TURNS: u32 = 200;
 
 /// The computer `request` goes to. What is asked may come from a helper's
 /// thread, which the map does not list, or name no thread: its project says.
@@ -714,9 +742,11 @@ pub fn send(s: &mut State, request: Request) {
     }
     let who = asked_of(s, &request);
     let asked = request.clone();
-    let channel = s
-        .session
-        .as_ref()
+    let session = match &who {
+        None => s.session.as_ref(),
+        Some(key) => crate::remote::peers::get(s, key).and_then(|p| p.session.as_ref()),
+    };
+    let channel = session
         .and_then(|x| x.session_channel_extension_id.clone())
         .unwrap_or_default();
     match request {
@@ -938,6 +968,7 @@ pub fn send(s: &mut State, request: Request) {
                     .await
             },
             move |s, result, tx| {
+                super::afar::sent(s, asked.thread().unwrap_or_default(), result.as_ref().ok());
                 settled(s, asked, result, tx);
             },
         ),

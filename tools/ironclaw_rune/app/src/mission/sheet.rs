@@ -19,7 +19,7 @@ use zlo_client::transcript::Row;
 use super::model::NodeId;
 use super::pane::{self, Face, GUTTER, WORD_PAD, word};
 use super::sky::{Sign, sign_of};
-use super::{ask, optics, words};
+use super::{afar, ask, optics, words};
 use crate::state::{Page, State};
 
 /// The open sheet. The body it stands beside is `MissionState::selected`.
@@ -43,9 +43,8 @@ pub(super) fn host(s: &mut State, thread_id: &str) {
     }
 }
 
-/// Open a thread's sheet. `remote`: it runs on a linked computer, whose
-/// transcript this gateway does not hold, so the brief shows what the map
-/// knows.
+/// Open a thread's sheet. `remote`: it runs on a linked computer, which is
+/// asked for its last turns.
 pub fn open(s: &mut State, thread_id: &str, title: String, remote: bool, tx: &mut Tx) {
     tx.animated();
     leave_draft(s);
@@ -56,7 +55,9 @@ pub fn open(s: &mut State, thread_id: &str, title: String, remote: bool, tx: &mu
         title,
         work: false,
     });
-    if !remote {
+    if remote {
+        afar::open(s, thread_id);
+    } else {
         host(s, thread_id);
     }
     take_draft(s);
@@ -87,10 +88,15 @@ fn chat(s: &State) -> Option<&crate::chat::ChatState> {
     crate::chat::chat_ref(s, thread)
 }
 
+/// Whether the open sheet's thread can be written to.
+fn hears(s: &State) -> bool {
+    chat(s).is_some() || afar::reachable(s)
+}
+
 /// Put the keys in the open sheet's field, with `typed` as its next
 /// characters. `false` when it has none.
 pub(super) fn write(s: &mut State, typed: &str) -> bool {
-    if chat(s).is_none() {
+    if !hears(s) {
         return false;
     }
     let reply = &mut s.mission.reply;
@@ -103,7 +109,7 @@ pub(super) fn write(s: &mut State, typed: &str) -> bool {
 
 /// Whether the open sheet's field has the keys.
 pub(super) fn writing(s: &State) -> bool {
-    s.mission.reply.focused && chat(s).is_some()
+    s.mission.reply.focused && hears(s)
 }
 
 /// Hand the keys back to the garden. What was typed stays in the field.
@@ -116,13 +122,18 @@ pub(super) fn rest(s: &mut State) {
 /// the composer itself: the chat stays mounted under the garden, and one
 /// text cannot have its caret in two fields.)
 fn take_draft(s: &mut State) {
-    let draft = chat(s).map(|c| c.composer.text.to_string());
+    let draft = match chat(s) {
+        Some(c) => Some(c.composer.text.to_string()),
+        None => afar::draft(s),
+    };
     s.mission.reply.replace_text(draft.unwrap_or_default());
     s.mission.reply.focused = false;
 }
 
 pub(super) fn leave_draft(s: &mut State) {
     if chat(s).is_none() {
+        afar::keep_draft(s);
+        rest(s);
         return;
     }
     rest(s);
@@ -138,7 +149,7 @@ pub(super) fn leave_draft(s: &mut State) {
 /// sheet stays, and shows what comes of it.
 fn say(s: &mut State, tx: &mut Tx) {
     let words = s.mission.reply.text.trim().to_string();
-    if words.is_empty() || chat(s).is_none() {
+    if words.is_empty() || !hears(s) {
         return;
     }
     s.mission.reply.replace_text("");
@@ -150,6 +161,11 @@ fn say(s: &mut State, tx: &mut Tx) {
         return;
     }
     s.mission.reply.focused = true;
+    if chat(s).is_none() {
+        tx.animated();
+        afar::say(s, words);
+        return;
+    }
     #[cfg(test)]
     if let Some(thread_id) = s.chat.as_ref().map(|c| c.thread_id.clone()) {
         s.mission.live.sent.push(super::live::Request::Message {
@@ -400,16 +416,17 @@ fn brief(s: &State, f: &Facts, k: &Kit) -> El {
         .as_ref()
         .and_then(|x| x.thread.as_deref())
         .unwrap_or_default();
-    let rows = chat(s).map(|c| c.rows.as_slice()).unwrap_or_default();
-    let asked = rows
+    let rows = chat(s).map_or_else(|| afar::rows(s), |c| c.rows.as_slice());
+    let last = rows
         .iter()
-        .rev()
-        .find_map(|r| match r.as_ref() {
-            Row::User { text, .. } => Some(text.clone()),
-            _ => None,
-        })
-        .or_else(|| f.goal.clone());
-    let answer = rows.iter().rev().find_map(|r| match r.as_ref() {
+        .rposition(|r| matches!(r.as_ref(), Row::User { .. }));
+    let asked = match last.map(|i| rows[i].as_ref()) {
+        Some(Row::User { text, .. }) => Some(text.clone()),
+        _ => f.goal.clone(),
+    };
+    // What was said before it was asked is no answer to it.
+    let since = &rows[last.map_or(0, |i| i + 1)..];
+    let answer = since.iter().rev().find_map(|r| match r.as_ref() {
         Row::Assistant { key, text, .. } if !text.trim().is_empty() => Some((key, text)),
         _ => None,
     });
@@ -478,8 +495,9 @@ fn brief(s: &State, f: &Facts, k: &Kit) -> El {
     let nothing_else = waiting.is_empty() && f.doing.is_none();
     if !told && nothing_else {
         let line = match &f.computer {
-            Some(name) => format!("What it did is on {name}."),
-            None => "There is nothing to read yet.".into(),
+            Some(name) if afar::reading(s) => format!("Reading it on {name}."),
+            Some(name) if !afar::read_once(s) => format!("What it did is on {name}."),
+            _ => "There is nothing to read yet.".into(),
         };
         story = story.child(
             text(line)
@@ -497,7 +515,9 @@ fn brief(s: &State, f: &Facts, k: &Kit) -> El {
 
 /// The field to answer or go on in: the thread's own composer.
 fn field(s: &State, asking: bool, working: bool) -> Option<El> {
-    chat(s)?;
+    if !hears(s) {
+        return None;
+    }
     let p = &s.palette;
     let hint = if asking {
         "Or answer in your own words"
