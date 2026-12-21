@@ -58,6 +58,8 @@ pub mod sheet;
 pub mod sky;
 mod stage;
 pub mod talk;
+#[cfg(test)]
+mod tests;
 mod titlebar;
 mod words;
 
@@ -322,7 +324,13 @@ pub fn set_map(s: &mut State, map: MissionMap) {
     {
         m.focus = None;
         m.selected = None;
+        m.drawer = None;
+        sheet::close(s);
     }
+    let m = &mut s.mission;
+    let sky = &m.sky;
+    m.hover.take_if(|id| !all_nodes(sky).contains(id));
+    m.ledger.take_if(|l| sky.planet(&l.profile_id).is_none());
     if let Some(id) = &m.selected
         && !all_nodes(&m.sky).contains(id)
     {
@@ -462,13 +470,28 @@ pub fn classic(s: &mut State) {
     }
 }
 
+/// Stand the camera at a planet. One the section hides opens the garden
+/// again: nobody is taken to where there is nothing to see.
+fn stand_at(s: &mut State, profile_id: &str) {
+    stage::hand_over(s);
+    let hidden = s
+        .mission
+        .sky
+        .planet(profile_id)
+        .is_some_and(|p| !in_section(s, p.index));
+    if hidden {
+        s.mission.section = None;
+    }
+    s.mission.focus = Some(profile_id.to_string());
+}
+
 /// Go to a planet: the camera dives in and its moons come out.
 pub fn focus_profile(s: &mut State, profile_id: &str) {
     if s.mission.sky.planet(profile_id).is_none() {
         return;
     }
     sheet::close(s);
-    s.mission.focus = Some(profile_id.to_string());
+    stand_at(s, profile_id);
     s.mission.selected = None;
     s.mission.drawer = None;
     s.mission.hover = None;
@@ -495,6 +518,7 @@ pub fn close_panels(s: &mut State) {
 
 /// Back to all profiles.
 pub fn overview(s: &mut State) {
+    stage::hand_over(s);
     close_panels(s);
     talk::close(s);
     let m = &mut s.mission;
@@ -515,6 +539,7 @@ pub fn back(s: &mut State) -> bool {
         return true;
     }
     if s.mission.ledger.take().is_some() || sheet::close(s) || s.mission.selected.take().is_some() {
+        stage::hand_over(s);
         return true;
     }
     if s.mission.focus.is_some() {
@@ -566,7 +591,7 @@ pub fn open_node(s: &mut State, id: &NodeId, tx: &mut Tx) {
     };
     // Its sheet has a field of its own.
     bar::put_answer_away(s);
-    s.mission.focus = Some(profile_id);
+    stand_at(s, &profile_id);
     s.mission.selected = Some(id.clone());
     s.mission.cursor = Some(id.clone());
     s.mission.hover = None;
@@ -657,9 +682,11 @@ pub fn toggle_keep(s: &mut State, project_id: &str) {
 }
 
 /// The quick composer's send while the map shows: the same bar, the same
-/// address (the focused profile, else Nova).
+/// address (the focused profile, else Nova). A draft in the bar stays there.
 pub fn quick_send(s: &mut State, text: String) {
     let mut tx = Tx::default();
+    let draft = s.mission.bar.input.text.clone();
     s.mission.bar.input.replace_text(text);
     bar::submit(s, &mut tx);
+    s.mission.bar.input.replace_text(draft);
 }

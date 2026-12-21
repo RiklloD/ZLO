@@ -44,11 +44,19 @@ impl Rig {
         let mut rebuild = false;
         for tag in self.tags.values_mut() {
             tag.fade.to = 0.;
+            tag.worn = false;
         }
         let (left, right) = (self.stage[0].to, look.size[0] - self.stage[2].to);
         let top = self.stage[1].to - 8.;
         let resting = self.yaw.x == self.yaw.to && self.depth.x == self.depth.to;
         for named in &set.names {
+            // A name nobody is to read needs no place looked for.
+            if named.want <= 0. {
+                if let Some(tag) = self.tags.get_mut(&named.id) {
+                    tag.worn = true;
+                }
+                continue;
+            }
             // 0: no room there. 1: over something farther off. 2: free.
             let room = |rect: &[f32; 4]| {
                 if rect[2] > right + 30.
@@ -86,6 +94,7 @@ impl Rig {
             let Some(tag) = self.tags.get_mut(&named.id) else {
                 continue;
             };
+            tag.worn = true;
             let mut rect = named.rect;
             // It moves unseen, and for a merely better place only once the
             // garden rests.
@@ -106,20 +115,17 @@ impl Rig {
                 taken.push(rect);
             }
         }
-        for (id, tag) in &mut self.tags {
+        for tag in self.tags.values_mut() {
             if snap {
                 tag.fade.snap();
             }
             moving |= tag.fade.step(dt, 0.22, 0.01);
             tag.ink.snap(tag.fade.x * self.wake.x.clamp(0., 1.));
-            if tag.fade.to == 0. && !set.names.iter().any(|n| &n.id == id) {
-                tag.disc.snap([-400., -400.]);
+            if !tag.worn {
+                tag.no_disc();
             }
-            if tag.met && tag.drawn_left != tag.left {
-                rebuild = true;
-            }
+            rebuild |= tag.turned();
             tag.met = true;
-            tag.drawn_left = tag.left;
         }
         (moving, rebuild)
     }

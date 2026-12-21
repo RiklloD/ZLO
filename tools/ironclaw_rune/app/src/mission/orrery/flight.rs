@@ -170,7 +170,9 @@ impl Rig {
         let landed: Vec<Spark> = landed;
         for spark in landed {
             if spark.back {
+                // Its spring was stepped already: it asks for its own frame.
                 self.flare.v = 5.;
+                moving = true;
             } else {
                 self.hit(&spark.planet);
             }
@@ -284,6 +286,13 @@ impl Rig {
         }
         let mut busy = false;
         for p in &sky.planets {
+            // Only up close are a moon's pebbles set out: the rest of a large
+            // garden's thousands need not be copied every frame.
+            let near = self.entered.as_deref() == Some(p.profile_id.as_str())
+                || self
+                    .globes
+                    .get(&p.profile_id)
+                    .is_some_and(|g| g.open.x > 0.);
             for m in &p.moons {
                 busy |= m.sign == Sign::Working;
                 let sat = self
@@ -326,7 +335,9 @@ impl Rig {
                 sat.sign = m.sign;
                 sat.parked = m.parked;
                 sat.letters = m.letters;
-                sat.pebbles.clone_from(&m.pebbles);
+                if near {
+                    sat.pebbles.clone_from(&m.pebbles);
+                }
                 sat.chosen.to = if self.chosen.as_deref() == Some(m.project_id.as_str()) {
                     (self.depth.x - 1.).clamp(0., 1.)
                 } else {
@@ -379,7 +390,7 @@ impl Rig {
     }
 
     /// The camera between the three places it rests at.
-    fn pose(&mut self, sky: &Sky, look: &Look) -> Pose {
+    pub(super) fn pose(&mut self, sky: &Sky, look: &Look) -> Pose {
         let [l, t, r, b] = std::array::from_fn(|i| self.stage[i].x);
         let free = [
             (look.size[0] - l - r).max(200.),
@@ -475,6 +486,30 @@ impl Rig {
     pub(super) fn faces(&self) -> f32 {
         let turn = (self.heading.x - self.yaw.x + TAU / 2.).rem_euclid(TAU) - TAU / 2.;
         FRAC_PI_2 - self.yaw.x - turn * ease_in(self.depth.x.clamp(0., 1.))
+    }
+
+    /// Whether the camera is on its way somewhere, by more than its last
+    /// hair.
+    pub fn flying(&self) -> bool {
+        let far = |g: &Glide, by: f32| (g.to - g.x).abs() > by;
+        let turns = [&self.depth, &self.yaw, &self.heading, &self.swing];
+        self.pulled.is_some()
+            || self.loose.is_some()
+            || turns.into_iter().any(|g| far(g, 0.02))
+            || self.anchor.iter().chain(&self.aim).any(|g| far(g, 2.))
+    }
+
+    /// Which side of what it goes round something at `angle` on its ring
+    /// (0 right in front) comes to rest on: under 0 on the left. A name
+    /// takes this side from the first frame of a flight. Were it to follow
+    /// its body there, every name that crossed over would build the view.
+    pub(super) fn rests_beside(&self, angle: f32) -> f32 {
+        let swing = if self.depth.to > 1. {
+            self.swing.to
+        } else {
+            0.
+        };
+        -(angle + swing).sin()
     }
 
     /// Where a moon is now: close round its planet at the overview, out on

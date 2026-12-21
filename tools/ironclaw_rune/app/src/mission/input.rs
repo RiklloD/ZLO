@@ -125,11 +125,13 @@ fn turn(s: &mut State, forward: bool, tx: &mut Tx) -> bool {
         .filter(|p| super::in_section(s, p.index))
         .collect();
     ring.sort_by(|a, b| a.angle.total_cmp(&b.angle));
+    let stands = |id: &str| ring.iter().position(|p| p.profile_id == id);
     let here = match (&m.focus, &m.cursor) {
-        (Some(id), _) | (None, Some(NodeId::Profile(id))) => Some(id.as_str()),
-        _ => m.rig.front(),
+        (Some(id), _) | (None, Some(NodeId::Profile(id))) => stands(id),
+        _ => None,
     };
-    let Some(at) = here.and_then(|id| ring.iter().position(|p| p.profile_id == id)) else {
+    // The cursor's planet may be gone, or out of the section shown.
+    let Some(at) = here.or_else(|| m.rig.front().and_then(stands)) else {
         return false;
     };
     let n = ring.len();

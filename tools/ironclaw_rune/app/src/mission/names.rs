@@ -21,6 +21,12 @@ fn hovered(s: &mut State, id: &NodeId, inside: bool, tx: &mut Tx) {
     } else if s.mission.hover.as_ref() == Some(id) {
         s.mission.hover = None;
     }
+    // In flight the bodies pass under a pointer that rests: the view hears
+    // of it once, when the camera is there.
+    if s.mission.rig.flying() {
+        s.mission.hand.passing = true;
+        tx.live_only();
+    }
     tx.wake_after(std::time::Duration::ZERO);
 }
 
@@ -171,9 +177,10 @@ fn beside(
         Some(sub) => format!("{title}, {sub}"),
         None => title.clone(),
     };
-    let align = if tag.left { Align::End } else { Align::Start };
+    let left = tag.side();
+    let align = if left { Align::End } else { Align::Start };
     let words = handed(col().key("words"), &id, label.clone()).a11y_hidden();
-    let words = if tag.left {
+    let words = if left {
         words.items_end()
     } else {
         words.items_start()

@@ -10,7 +10,7 @@ use super::super::model::NodeId;
 use super::super::sky::{Sign, Sky};
 use super::glide::{ease, mix, mix3};
 use super::labels::{Named, Shade};
-use super::lens::{Lens, Seen, V3};
+use super::lens::{Lens, V3};
 use super::pack::{Body, Inlay, Matter, SWEEP};
 use super::rig::*;
 use super::scene::Air;
@@ -48,6 +48,21 @@ fn glow(sign: Sign, light: bool) -> [f32; 3] {
         _ => [0., 0., 0.],
     }
 }
+
+/// Whose name is served first: what asks, then what broke, down to what is
+/// still. Within each the nearer goes first (a depth adds less than a step).
+fn turn_of(sign: Sign) -> f32 {
+    match sign {
+        Sign::Asks => 0.,
+        Sign::Broken => 0.1,
+        Sign::News => 0.2,
+        Sign::Working => 0.3,
+        Sign::Still => 0.4,
+    }
+}
+
+/// Less of a body than this and it takes no press: another stands there.
+const IN_REACH: f32 = 0.3;
 
 /// Everything `frame` puts in the scene, and what the names need of it.
 #[derive(Default)]
@@ -250,18 +265,21 @@ impl Rig {
             let rect = places[tag.spot];
             tag.name.snap([(rect[0] + rect[2] - NAME_W) / 2., rect[1]]);
             tag.name_k.snap(k);
-            tag.place_disc(seen.at, rs * 1.08);
+            if show > IN_REACH {
+                tag.place_disc(seen.at, rs * 1.08);
+            } else {
+                tag.no_disc();
+            }
             set.names.push(Named {
                 id: NodeId::Profile(id.clone()),
                 rect,
                 places: (globe.open.x <= 0.02).then_some(places),
                 want: want * (1. - (depth - 1.).clamp(0., 1.)),
-                // Room first for what waits on the person, then by nearness.
-                rank: match self.signs.get(id) {
-                    _ if mine => -1.,
-                    Some(Sign::Asks | Sign::Broken) => -0.5,
-                    _ => 0.,
-                } + seen.depth * 1e-5,
+                rank: if mine {
+                    -1.
+                } else {
+                    turn_of(self.signs.get(id).copied().unwrap_or_default()) + seen.depth * 1e-5
+                },
                 depth: seen.depth,
             });
         }
@@ -375,7 +393,7 @@ impl Rig {
             let sat = &self.moons[&id];
             let globe = &self.globes[&sat.home];
             let center = lens.see(self.globe_at(&sat.home).map_or([0.; 3], |g| g.0));
-            let side = center.map_or(0., |c| seen.at[0] - c.at[0]);
+            let side = self.rests_beside(sat.angle.x + self.ring.x);
             if let (Some(c), Some(g)) = (center, self.globe_at(&sat.home))
                 && open > 0.02
             {
@@ -409,9 +427,14 @@ impl Rig {
             };
             tag.name.snap([x, y]);
             tag.name_k.snap(1.);
-            // Easy to press however small it is, less so among many.
-            let hand = mix(21., 15., ease(5., 13., many)) * open;
-            tag.place_disc(seen.at, (rs * 1.25).max(hand));
+            // Easy to press however small it is, less so among many. From afar
+            // a moon has no name to say what a press would open.
+            if show > IN_REACH && open > IN_REACH {
+                let hand = mix(21., 15., ease(5., 13., many)) * open;
+                tag.place_disc(seen.at, (rs * 1.25).max(hand));
+            } else {
+                tag.no_disc();
+            }
             let want = if turned {
                 0.
             } else {
@@ -432,18 +455,17 @@ impl Rig {
                     thin: false,
                 });
             }
+            // From afar, where most of the garden's bodies are, a moon wants no
+            // name and takes no press: nothing to find room for.
+            if want <= 0. && open <= IN_REACH {
+                continue;
+            }
             set.names.push(Named {
                 id: node,
                 rect,
                 places: None,
                 want,
-                rank: match sat.sign {
-                    Sign::Asks => 0.,
-                    Sign::Broken => 0.1,
-                    Sign::News => 0.2,
-                    Sign::Working => 0.3,
-                    Sign::Still => 0.4 + f32::from(u8::from(sat.parked)) * 0.1,
-                } + seen.depth * 1e-5,
+                rank: turn_of(sat.sign) + if sat.parked { 0.1 } else { 0. } + seen.depth * 1e-5,
                 depth: seen.depth,
             });
         }
@@ -517,8 +539,8 @@ impl Rig {
                         .map(|(a, b)| (a, b, show * near * mix(0.7, 1., chosen), pebble.sign)),
                 );
             }
+            let left = self.rests_beside(pebble.angle + self.ring.x * 0.4) < 0.;
             let tag = self.tags.entry(node.clone()).or_default();
-            let left = a_side(lens, at, seen) < 0.;
             if tag.left != left && (tag.fade.x < 0.02 || !tag.met) {
                 tag.left = left;
             }
@@ -534,7 +556,11 @@ impl Rig {
                 y,
             ]);
             tag.name_k.snap(1.);
-            tag.place_disc(seen.at, (rs * 1.4).max(11.));
+            if show * near > IN_REACH {
+                tag.place_disc(seen.at, (rs * 1.4).max(11.));
+            } else {
+                tag.no_disc();
+            }
             let wide = 170.;
             let named = if look.hover == Some(&node) { near } else { 0. };
             set.names.push(Named {
@@ -651,9 +677,4 @@ fn limb(a: [f32; 2], ra: f32, b: [f32; 2], rb: f32) -> Option<([f32; 2], [f32; 2
         [a[0] + u[0] * ra, a[1] + u[1] * ra],
         [b[0] - u[0] * rb, b[1] - u[1] * rb],
     ))
-}
-
-/// Which side of `parent` something is on, in page points.
-fn a_side(lens: &Lens, parent: V3, seen: Seen) -> f32 {
-    lens.see(parent).map_or(0., |p| seen.at[0] - p.at[0])
 }

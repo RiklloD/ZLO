@@ -46,6 +46,10 @@ INTERACTIONS = {
     "shelf": ("bench-shelf", 4.0),
     "tools": ("bench-tools", 5.0),
     "mission": ("bench-mission", 6.5),
+    # The same journey over other sizes of garden; they share its script.
+    "mission-8": ("bench-mission-8", 6.5),
+    "mission-18": ("bench-mission-18", 6.5),
+    "mission-60": ("bench-mission-60", 6.5),
 }
 
 PHASES = ["view_cpu", "commit_cpu", "layout_cpu", "text_cpu", "paint_cpu", "encode_ms"]
@@ -71,9 +75,10 @@ def read_jsonl(path):
 
 def run_once(name, tmp, pixels):
     scene, secs = INTERACTIONS[name]
+    script = name.rstrip("-0123456789")
     frames = int(secs * FPS)
     flog, trace = tmp / f"{name}-frames.jsonl", tmp / f"{name}-trace.jsonl"
-    cmd = [str(BIN), "--scene", scene, "--script", str(HERE / "scripts" / f"{name}.json"),
+    cmd = [str(BIN), "--scene", scene, "--script", str(HERE / "scripts" / f"{script}.json"),
            "--frames", str(frames), "--fps", str(FPS), "--size", SIZE, "--realtime", "--trace", str(trace)]
     out = None
     if pixels:

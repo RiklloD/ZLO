@@ -149,6 +149,20 @@ struct Source {
     failed: u32,
 }
 
+impl Source {
+    /// A new connection starts over: a read still out on the old one never
+    /// lands. What a linked computer last showed stays; the one in use may
+    /// be another one now, and says so itself.
+    fn renew(&mut self, generation: u64, linked: bool) {
+        *self = Self {
+            generation,
+            label: std::mem::take(&mut self.label),
+            map: self.map.take().filter(|_| linked),
+            ..Self::default()
+        };
+    }
+}
+
 /// `None` is the computer in use; `Some(key)` a linked one.
 type Who = Option<String>;
 
@@ -257,16 +271,7 @@ pub fn sync(s: &mut State, tx: &mut Tx) -> bool {
         let source = source_of(s, &who);
         source.label = label;
         if source.generation != generation {
-            // A new connection starts over: a read still out on the old one
-            // never lands. What a linked computer last showed stays; the one
-            // in use may be another one now, and says so itself.
-            let map = source.map.take().filter(|_| who.is_some());
-            *source = Source {
-                generation,
-                label: std::mem::take(&mut source.label),
-                map,
-                ..Source::default()
-            };
+            source.renew(generation, who.is_some());
         }
         if source.stream.is_none() && !source.unsupported {
             open(s, who.clone(), generation, &backend);
@@ -960,4 +965,29 @@ pub fn take(s: &mut State, who: Who, label: &str, reachable: bool, map: MissionM
     source.map = Some(map);
     source.gone = !reachable;
     remerge(s);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_connection_asks_again_and_keeps_only_a_linked_computers_map() {
+        for linked in [true, false] {
+            let mut source = Source {
+                generation: 1,
+                fetching: true,
+                unsupported: true,
+                revision: 900,
+                label: "Fedora".into(),
+                map: Some(MissionMap::default()),
+                ..Source::default()
+            };
+            source.renew(2, linked);
+            assert!(!source.fetching && !source.unsupported);
+            assert_eq!((source.generation, source.revision), (2, 0));
+            assert_eq!(source.label, "Fedora");
+            assert_eq!(source.map.is_some(), linked);
+        }
+    }
 }

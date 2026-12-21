@@ -43,9 +43,13 @@ pub struct Hand {
     round: Option<bool>,
     /// The pull was let go: what its momentum still brings is spent.
     spent: bool,
+    /// Fingers are on the pad: it says itself when they leave.
+    touching: bool,
     /// When this scroll last moved.
     scrolled: f64,
     notched: f64,
+    /// Bodies passed under the pointer in flight, and the view was not told.
+    pub passing: bool,
     pub dragging: bool,
     was: f32,
 }
@@ -69,8 +73,17 @@ pub(super) fn arrive(s: &mut State, level: u8, tx: &mut Tx) {
                 focus_profile(s, &id);
             }
         }
-        1 => super::close_panels(s),
+        // Out of a moon. A pull that began at the planet closes nothing.
+        1 if s.mission.selected.is_some() => super::close_panels(s),
         _ => {}
+    }
+}
+
+/// A press or a key sends the camera somewhere: a pull still in the hand
+/// lets go, and what is left of that scroll is spent.
+pub(super) fn hand_over(s: &mut State) {
+    if s.mission.rig.drop_pull() {
+        s.mission.hand.spent = true;
     }
 }
 
@@ -105,9 +118,13 @@ fn wheel(s: &mut State, e: rune::WheelEvent, tx: &mut Tx) -> bool {
     }
     let hand = &mut s.mission.hand;
     let rested = clock - std::mem::replace(&mut hand.scrolled, clock) > SCROLL_REST;
-    if (rested || e.phase == GesturePhase::Began) && !e.momentum {
-        hand.round = None;
-        hand.spent = false;
+    if !e.momentum {
+        let began = e.phase == GesturePhase::Began;
+        if began || (rested && !hand.touching) {
+            hand.round = None;
+            hand.spent = false;
+        }
+        hand.touching = (began || hand.touching) && e.phase != GesturePhase::Ended;
     }
     let round = match hand.round {
         Some(round) => round,
@@ -234,6 +251,10 @@ pub(super) fn frame(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     );
     if stepped.moving {
         tx.wake_after(Duration::ZERO);
+    }
+    if s.mission.hand.passing && !s.mission.rig.flying() {
+        s.mission.hand.passing = false;
+        changed = true;
     }
     changed | stepped.rebuild
 }

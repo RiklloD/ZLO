@@ -35,10 +35,15 @@ impl Glide {
         true
     }
 
-    /// Aim at angle `to` the short way round.
+    /// Aim at angle `to` the short way round. Aimed there already, it stays
+    /// as it is: worked out again from where it stands, the aim differs in
+    /// its last digit every time, and a garden at rest would never rest.
     pub fn turn_to(&mut self, to: f32) {
         use std::f32::consts::{PI, TAU};
-        self.to = self.x + (to - self.x + PI).rem_euclid(TAU) - PI;
+        let aim = self.x + (to - self.x + PI).rem_euclid(TAU) - PI;
+        if (aim - self.to).abs() > 1e-5 {
+            self.to = aim;
+        }
     }
 }
 
@@ -89,5 +94,19 @@ mod tests {
         let mut g = Glide::at(6.2);
         g.turn_to(0.1);
         assert!((g.to - 6.2).abs() < 0.3);
+    }
+
+    #[test]
+    fn an_angle_aimed_at_over_and_over_comes_to_rest() {
+        for i in 0..200 {
+            let to = i as f32 * 0.0317;
+            let mut g = Glide::at(1.9);
+            for _ in 0..400 {
+                g.turn_to(to);
+                g.step(1. / 60., 0.7, 0.0004);
+            }
+            g.turn_to(to);
+            assert!(!g.step(1. / 60., 0.7, 0.0004), "{to} still moves");
+        }
     }
 }

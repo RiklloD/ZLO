@@ -1,0 +1,192 @@
+//! What comes in: hints that land in place, Nova's hand on the screen, and
+//! the maps of linked computers.
+
+use zlo_client::mission::{
+    MapEnvironment, MapProjectState, MapTaskState, MissionHintEvent, MissionHintKind,
+    MissionLiveVerb, MissionPresentAction, MissionPresentDirective,
+};
+
+use super::super::live::{on_hint, present, take};
+use super::super::{apply_hint, fixtures, open_thread};
+use super::*;
+use crate::state::Page;
+
+#[test]
+fn what_an_agent_does_lands_without_a_read_and_a_new_task_keeps_the_place() {
+    let mut rt = runtime(fixtures::focused);
+    let hint = MissionHintEvent {
+        revision: 2,
+        kind: MissionHintKind::Activity,
+        thread_ids: vec!["zlo-layout".into()],
+        live_verb: Some(MissionLiveVerb {
+            thread_id: "zlo-layout".into(),
+            verb: "Editing layout.rs".into(),
+            activity_seq: 9,
+        }),
+        present: None,
+    };
+    rt.update(move |s, _| assert!(!apply_hint(s, &hint), "no read is needed"));
+    let doing = rt.state.mission.store.task("zlo-layout");
+    let verb = doing.and_then(|t| t.live_verb.as_deref());
+    assert_eq!(verb, Some("Editing layout.rs"));
+
+    remap(&mut rt, |map| {
+        let new = fixtures::task("zlo-hit", "Hit testing", MapTaskState::Queued);
+        map.profiles[0].projects[1].tasks.push(new);
+    });
+    assert!(shown(&rt, "mc-t-zlo-hit"));
+    assert_eq!(focus(&rt), Some("zlo"), "the person stays where they are");
+}
+
+#[test]
+fn nova_can_fly_the_camera_and_open_a_sheet() {
+    let mut rt = runtime(calm);
+    let mut show = |action, profile: Option<&str>, thread: Option<&str>| {
+        let to = MissionPresentDirective {
+            action,
+            profile_id: profile.map(str::to_string),
+            thread_id: thread.map(str::to_string),
+            attention_ref: None,
+            nova_suggestion: None,
+            pending_start: None,
+            message: None,
+        };
+        rt.update(move |s, tx| present(s, &to, tx));
+        rt.frame(TICK);
+        let m = &rt.state.mission;
+        let sheet = m.sheet.as_ref().and_then(|x| x.thread.clone());
+        (m.focus.clone().unwrap_or_default(), m.cursor.clone(), sheet)
+    };
+    let (at, ..) = show(MissionPresentAction::FlyToProfile, Some("research"), None);
+    assert_eq!(at, "research");
+    let (at, cursor, _) = show(
+        MissionPresentAction::FlyToProject,
+        None,
+        Some("club-drafts"),
+    );
+    assert_eq!(
+        (at.as_str(), cursor),
+        ("club", Some(project("club-sponsors")))
+    );
+    let (.., sheet) = show(MissionPresentAction::OpenSheet, None, Some("thesis-ch3"));
+    assert_eq!(sheet.as_deref(), Some("thesis-ch3"));
+    // A profile that is not here takes the person nowhere.
+    let (at, ..) = show(MissionPresentAction::FlyToProfile, Some("gone"), None);
+    assert_eq!(at, "thesis");
+}
+
+/// A linked computer with the same ZLO profile, one project of its own, and
+/// a profile this one does not have.
+fn theirs() -> MissionMap {
+    let mut map = fixtures::empty();
+    map.profiles.truncate(1);
+    let run = fixtures::task("box-run", "Run the suite", MapTaskState::Working);
+    map.profiles[0].projects.push(fixtures::project(
+        "box-bench",
+        "Benchmark on Linux",
+        MapProjectState::Open,
+        vec![run],
+    ));
+    let own = fixtures::profile("boxonly", "Fedora chores", 1, Vec::new());
+    map.profiles.push(own);
+    let mut ask = approval("box-gate");
+    ask.thread_id = "box-run".into();
+    ask.root_thread_id = "box-bench".into();
+    ask.profile_id = "zlo".into();
+    map.attention = vec![ask];
+    map
+}
+
+fn linked(rt: &mut Runtime<State>, reachable: bool) {
+    rt.update(move |s, _| {
+        take(s, Some("fedora".into()), "Fedora", reachable, theirs());
+    });
+    rt.frame(TICK);
+}
+
+#[test]
+fn a_linked_computers_work_joins_the_same_planet_and_going_away_takes_only_its_own() {
+    let mut rt = runtime(calm);
+    let ours = {
+        let mut map = fixtures::day();
+        map.attention.clear();
+        map
+    };
+    rt.update(move |s, _| take(s, None, "Mac", true, ours));
+    linked(&mut rt, true);
+    let on = |env: &Option<MapEnvironment>| env.as_ref().map(|e| (e.label.clone(), e.reachable));
+    let m = &rt.state.mission;
+    let ids: Vec<&str> = m
+        .sky
+        .planets
+        .iter()
+        .map(|p| p.profile_id.as_str())
+        .collect();
+    assert_eq!(ids.iter().filter(|id| **id == "zlo").count(), 1);
+    assert!(ids.contains(&"boxonly"));
+    let theirs = m.store.project("box-bench").expect("merged");
+    assert_eq!(on(&theirs.runs_on), Some(("Fedora".into(), true)));
+    let own = m.store.project("zlo-start").expect("ours");
+    assert!(own.runs_on.is_none(), "this computer's work has no mark");
+    assert_eq!(
+        m.store.map.attention.len(),
+        1,
+        "their question is asked here"
+    );
+
+    // It goes away: its work stays, marked, and what it asked cannot be
+    // answered now. Nothing of ours moves, and no banner says a word.
+    let before = m.sky.planet("zlo").map(|p| p.moons.len());
+    linked(&mut rt, false);
+    let m = &rt.state.mission;
+    let theirs = m.store.project("box-bench").expect("kept");
+    assert_eq!(on(&theirs.runs_on), Some(("Fedora".into(), false)));
+    assert!(m.store.map.attention.is_empty());
+    assert_eq!(m.sky.planet("zlo").map(|p| p.moons.len()), before);
+    assert!(m.toast.is_none());
+}
+
+#[test]
+fn a_linked_computers_hints_land_and_its_revisions_are_its_own() {
+    let mut rt = runtime(calm);
+    rt.update(|s, _| take(s, None, "Mac", true, fixtures::day()));
+    linked(&mut rt, true);
+    let ours = rt.state.mission.store.map.revision;
+    let hint = MissionHintEvent {
+        revision: 700,
+        kind: MissionHintKind::Activity,
+        thread_ids: vec!["box-run".into()],
+        live_verb: Some(MissionLiveVerb {
+            thread_id: "box-run".into(),
+            verb: "Running the suite".into(),
+            activity_seq: 9,
+        }),
+        present: None,
+    };
+    rt.update(move |s, tx| {
+        assert!(on_hint(s, &Some("fedora".into()), &hint, tx));
+    });
+    let store = &rt.state.mission.store;
+    let verb = store.task("box-run").and_then(|t| t.live_verb.as_deref());
+    assert_eq!(verb, Some("Running the suite"));
+    assert_eq!(store.map.revision, ours, "the local count is untouched");
+}
+
+#[test]
+fn a_thread_on_another_computer_never_opens_on_this_one() {
+    // This gateway does not know the thread: asking it would be a 404. The
+    // app says so when that computer is not one it can open.
+    let mut rt = runtime(calm);
+    rt.update(|s, _| take(s, None, "Mac", true, fixtures::day()));
+    linked(&mut rt, true);
+    rt.update(|s, _| open_thread(s, "box-run"));
+    rt.frame(TICK);
+    let s = &rt.state;
+    assert_eq!(s.page, Page::Mission);
+    assert!(s.chat.is_none());
+    let said = s.mission.toast.as_ref().map(|t| t.text.as_str());
+    assert!(said.is_some_and(|t| t.contains("Fedora")), "{said:?}");
+    // One that runs here opens here.
+    rt.update(|s, _| open_thread(s, "zlo-build"));
+    assert_eq!(rt.state.page, Page::Chat);
+}
