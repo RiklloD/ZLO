@@ -251,8 +251,15 @@ fn relayout(s: &mut State) {
         map.profiles.get(p.index).map_or((0., 0., p.letters), |x| {
             let (hue, much) = crate::workspace::profile_hue(&x.display_name);
             // The line under a name is set smaller than the name.
-            let said: usize = words::under(p.tally, x).iter().map(|(w, _)| w.chars().count() + 3).sum();
-            (hue, f32::from(much), p.letters.max(said.saturating_sub(3) * 5 / 6))
+            let said: usize = words::under(p.tally, x)
+                .iter()
+                .map(|(w, _)| w.chars().count() + 3)
+                .sum();
+            (
+                hue,
+                f32::from(much),
+                p.letters.max(said.saturating_sub(3) * 5 / 6),
+            )
         })
     });
     m.rig.tagged(all_nodes(&sky).into_iter());
@@ -466,10 +473,7 @@ pub fn back(s: &mut State) -> bool {
     if s.mission.drawer.take().is_some() {
         return true;
     }
-    if s.mission.ledger.take().is_some()
-        || sheet::close(s)
-        || s.mission.selected.take().is_some()
-    {
+    if s.mission.ledger.take().is_some() || sheet::close(s) || s.mission.selected.take().is_some() {
         return true;
     }
     if s.mission.focus.is_some() {
