@@ -174,3 +174,28 @@ fn a_crowded_planet_folds_its_quietest_and_never_what_asks() {
     assert_eq!(planet.more.len(), 21 - MAX_MOONS);
     assert_eq!(sky.moon("asks").expect("shown").1.sign, Sign::Asks);
 }
+
+#[test]
+fn only_a_stop_the_gateway_lists_is_red() {
+    let failed = task("helper", "Reply with the hostname", MapTaskState::Broken);
+    let mut map = fixtures::empty();
+    let ping = project(
+        "ping",
+        "Ping the server",
+        MapProjectState::CompleteUnread,
+        vec![failed.clone()],
+    );
+    map.profiles = vec![profile("ops", "Ops", 0, vec![ping])];
+    // The agent that sent the helper has answered since: there is a result
+    // to read, and nothing is wrong.
+    let ops = &placed(&map).planets[0];
+    assert_eq!((ops.tally.broken, ops.tally.news), (0, 1));
+    assert_eq!(ops.moons[0].sign, Sign::News);
+    assert_eq!(ops.moons[0].pebbles[0].sign, Sign::Still);
+    let titles = ("Ping the server", "Reply with the hostname");
+    map.attention
+        .push(fixtures::stop("ops", "ping", titles, &failed));
+    let ops = &placed(&map).planets[0];
+    assert_eq!((ops.tally.broken, ops.tally.sign()), (1, Sign::Broken));
+    assert_eq!(ops.moons[0].pebbles[0].sign, Sign::Broken);
+}

@@ -147,6 +147,34 @@ fn question(
     }
 }
 
+/// A task that stopped on an error, as the gateway lists it when it is the
+/// person's to look at.
+pub(super) fn stop(
+    profile: &str,
+    root: &str,
+    titles: (&str, &str),
+    task: &MapTask,
+) -> AttentionItem {
+    let ids = ["", profile, root, task.thread_id.as_str()];
+    let mut item = question(
+        ids,
+        titles,
+        ("Turn failed before finishing", ""),
+        ["Retry", "Inspect"],
+        0,
+    );
+    item.kind = AttentionKind::Broken;
+    item.source_ref = format!("broken:{}", task.thread_id);
+    item.why = task.outcome.clone();
+    item.choices[0].id = "continue".into();
+    item.choices[1].id = "open_sheet".into();
+    item.raised_at = task.last_activity_at;
+    item.blocks = 0;
+    item.question_field_id = None;
+    item.question_open = false;
+    item
+}
+
 /// A working day: seven profiles, two decisions waiting, unread results, a
 /// planning project, a runaway task, parked work and two quiet profiles.
 pub fn day() -> MissionMap {

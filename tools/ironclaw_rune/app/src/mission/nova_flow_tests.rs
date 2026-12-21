@@ -5,7 +5,7 @@
 use ironclaw_host_api::agent_plan::QuestionValue;
 use rune::{App, AppSpec, Env, Key, KeyEvent, Mods, Runtime, Tx};
 use zlo_client::ClientError;
-use zlo_client::mission::{AttentionItem, AttentionKind, MissionMap};
+use zlo_client::mission::{AttentionItem, AttentionKind, MapProjectState, MissionMap};
 
 use super::live::{Decision, Request};
 use super::model::NodeId;
@@ -464,9 +464,32 @@ fn at_rest_nova_says_what_is_true() {
         "While you were away, Thesis finished Chapter 3 draft."
     );
     assert!(says(nova_fixtures::rest).ends_with("are working. Thesis finished Chapter 3 draft."));
-    assert!(says(nova_fixtures::rest_empty).starts_with("Nothing grows here yet."));
+    assert!(says(nova_fixtures::rest_empty).starts_with("No profiles yet."));
     assert!(says(nova_fixtures::rest_offline).ends_with("ZLO's engine isn't answering."));
     assert_eq!(says(|s| s.mission = Default::default()), "One moment.");
+}
+
+#[test]
+fn a_title_too_long_to_say_is_told_by_its_place() {
+    let with = |titles: &'static [(usize, &'static str)]| {
+        says(move |s| {
+            let mut map = nova_fixtures::still();
+            for (at, title) in titles {
+                let mut p =
+                    fixtures::project(title, title, MapProjectState::CompleteUnread, vec![]);
+                p.project_id = format!("new-{at}");
+                map.profiles[*at].projects.push(p);
+            }
+            fixtures::scene(s, map);
+        })
+    };
+    let one = with(&[(0, "Outside agent, this machine's operator, on the phone")]);
+    assert_eq!(one, "ZLO has a new result.");
+    let two = with(&[
+        (0, "Outside agent, this machine's operator, on the phone"),
+        (1, "Chapter 3"),
+    ]);
+    assert_eq!(two, "ZLO and ZLO Mobile have new results.");
 }
 
 #[test]
@@ -488,6 +511,7 @@ fn what_broke_comes_before_what_is_new() {
     );
     let one = says(|s| {
         let mut map = nova_fixtures::stopped();
+        map.attention.retain(|a| a.thread_id == "stopped-1");
         for profile in &mut map.profiles {
             for project in &mut profile.projects {
                 project
