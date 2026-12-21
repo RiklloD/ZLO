@@ -4,7 +4,7 @@
 //! - **Read.** `mission.map` is fetched when the page opens on a ready
 //!   connection, and again whenever a hint says structure, attention or an
 //!   outcome changed, or a revision was skipped. Fetches are coalesced: at
-//!   most one per source per [`FETCH_GAP`].
+//!   most one per source per [`gap`].
 //! - **Stream.** One held subscription per connected computer while the page
 //!   shows. An activity hint lands in place (the verb, the pulse) with no
 //!   read at all. A dropped stream retries by itself and says nothing: the
@@ -32,8 +32,8 @@ use super::model::{self, NodeId};
 use super::{phrase, talk};
 use crate::state::{Conn, Page, State};
 
-/// The least time between two reads of one computer's map.
-pub const FETCH_GAP: Duration = Duration::from_millis(250);
+const FETCH_GAP: Duration = Duration::from_millis(250);
+const FETCH_GAP_RESTING: Duration = Duration::from_secs(2);
 
 /// How long a failed read waits for its next try, the first time and after.
 const READ_AGAIN: Duration = Duration::from_secs(2);
@@ -189,15 +189,24 @@ fn source_of<'a>(s: &'a mut State, who: &Who) -> &'a mut Source {
     s.mission.live.sources.entry(who.clone()).or_default()
 }
 
-/// Whether the streams should be open: the page shows on a ready connection
-/// and the window is in use.
+/// Whether the streams should be open: the page shows on a ready connection.
+/// Beside another window, or watched with the hands off, it is as live as
+/// under them: that is what it is for, and Nova may be about to show a place.
 fn listening(s: &State) -> bool {
     s.page == Page::Mission
         && !s.fixture
         && matches!(s.conn, Conn::Ready)
         && s.rt.backend.is_some()
-        && s.workspace.window_active
-        && !crate::design::look::saving(s)
+}
+
+/// The least time between two reads of one computer's map, longer while
+/// nobody has a hand on it.
+fn gap(s: &State) -> Duration {
+    if crate::workspace::window_active(s) && !crate::design::look::saving(s) {
+        FETCH_GAP
+    } else {
+        FETCH_GAP_RESTING
+    }
 }
 
 fn fingerprint(s: &State, on: bool) -> u64 {
@@ -227,7 +236,8 @@ pub fn sync(s: &mut State, tx: &mut Tx) -> bool {
     }
     s.mission.live.synced = Some(seen);
     if !on {
-        // Hidden or resting: no held connection. What was read stays.
+        // Another page, or no connection: nothing is held. What was read
+        // stays.
         for source in s.mission.live.sources.values_mut() {
             source.stream = None;
             source.due = None;
@@ -459,17 +469,17 @@ pub fn present(s: &mut State, directive: &MissionPresentDirective, tx: &mut Tx) 
     }
 }
 
-/// Ask for a read of `who`'s map, at most one per [`FETCH_GAP`].
+/// Ask for a read of `who`'s map, at most one per [`gap`].
 fn schedule(s: &mut State, who: &Who, tx: &mut Tx) {
-    let now = Instant::now();
+    let (now, gap) = (Instant::now(), gap(s));
     let source = source_of(s, who);
     if source.fetching {
         source.stale = true;
         return;
     }
     match source.fetched {
-        Some(at) if now.saturating_duration_since(at) < FETCH_GAP => {
-            let due = at + FETCH_GAP;
+        Some(at) if now.saturating_duration_since(at) < gap => {
+            let due = at + gap;
             if source.due.is_none() {
                 source.due = Some(due);
                 tx.wake_after(due.saturating_duration_since(now));
@@ -1001,6 +1011,26 @@ pub fn take(s: &mut State, who: Who, label: &str, reachable: bool, map: MissionM
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Watched with the hands off, or from another window, the garden still
+    /// hears what happens; on another page nothing is held.
+    #[test]
+    fn the_line_is_open_while_the_page_shows() {
+        let gateway = crate::test_gateway::Gateway::start(vec![crate::test_gateway::Answer::fail()]);
+        let mut s = crate::chat::fixtures::test_state();
+        s.fixture = false;
+        s.conn = Conn::Ready;
+        s.rt.backend = Some(gateway.backend());
+        s.page = Page::Mission;
+        crate::design::look::on_focus(&mut s, false, &mut Tx::default());
+        s.workspace.window_active = false;
+        sync(&mut s, &mut Tx::default());
+        assert!(source_of(&mut s, &None).stream.is_some());
+        assert_eq!(gap(&s), FETCH_GAP_RESTING);
+        s.page = Page::Chat;
+        sync(&mut s, &mut Tx::default());
+        assert!(source_of(&mut s, &None).stream.is_none());
+    }
 
     #[test]
     fn a_new_connection_asks_again_and_keeps_only_a_linked_computers_map() {

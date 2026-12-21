@@ -96,6 +96,14 @@ pub fn open(s: &mut State, tx: &mut Tx) {
         Some(id) => host(s, &id),
         None => find(s),
     }
+    // A long answer is read from the question down, not from its end.
+    let asked = lines(s).iter().rev().find_map(|line| match line {
+        Line::Said { .. } => Some(line.key()),
+        _ => None,
+    });
+    if let Some(key) = asked {
+        tx.scroll_key_to(key, TOP_FADE);
+    }
 }
 
 /// Ask for Nova's thread, once at a time: asked for twice at once it could
@@ -177,6 +185,7 @@ pub(super) fn unreachable(s: &mut State, why: String, tx: &mut Tx) {
 
 /// Say `words` to Nova.
 pub fn say(s: &mut State, words: String, tx: &mut Tx) {
+    tx.scroll_to_bottom("mc-talk-scroll");
     let t = &mut s.mission.talk;
     t.open = true;
     t.owed = false;
