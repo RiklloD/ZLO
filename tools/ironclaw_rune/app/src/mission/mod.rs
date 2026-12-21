@@ -269,11 +269,7 @@ fn relayout(s: &mut State) {
                 .iter()
                 .map(|(w, _)| w.chars().count() + 3)
                 .sum();
-            (
-                hue,
-                f32::from(much),
-                p.letters.max(said.saturating_sub(3) * 5 / 6),
-            )
+            (hue, much, p.letters.max(said.saturating_sub(3) * 5 / 6))
         })
     });
     m.rig.tagged(all_nodes(&sky).into_iter());

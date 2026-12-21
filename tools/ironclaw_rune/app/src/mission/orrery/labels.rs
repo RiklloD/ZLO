@@ -26,14 +26,17 @@ pub(super) struct Shade {
     pub(super) thin: bool,
 }
 
+/// How much of a planet is its face, as a share of its radius.
+const FACE: f32 = 0.6;
+
 fn overlaps(a: [f32; 4], b: [f32; 4]) -> bool {
     a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
 }
 
 impl Rig {
     /// Give the names their room, the ones that matter most first: one that
-    /// would lie on another, on something nearer or off the stage waits
-    /// unseen.
+    /// would lie on another, on something nearer, across a planet's face or
+    /// off the stage waits unseen.
     pub(super) fn name(&mut self, look: &Look, mut set: Set, dt: f32, snap: bool) -> (bool, bool) {
         set.names.sort_by(|a, b| a.rank.total_cmp(&b.rank));
         let mut taken: Vec<[f32; 4]> = Vec::new();
@@ -55,15 +58,22 @@ impl Rig {
                 {
                     return 0;
                 }
-                let under = set.shades.iter().filter(|s| {
+                let mut most = 2;
+                for s in &set.shades {
                     let x = s.at[0].clamp(rect[0], rect[2]);
                     let y = s.at[1].clamp(rect[1], rect[3]);
-                    (s.at[0] - x).hypot(s.at[1] - y) < s.r
-                });
-                under
-                    .map(|s| u8::from(s.thin || s.depth >= named.depth - 4.))
-                    .min()
-                    .unwrap_or(2)
+                    let off = (s.at[0] - x).hypot(s.at[1] - y);
+                    // The edge of what stands farther off may be written on,
+                    // its face not: that would hide a planet behind a word.
+                    let nearer = s.depth < named.depth - 4.;
+                    if !s.thin && off < if nearer { s.r } else { s.r * FACE } {
+                        return 0;
+                    }
+                    if off < s.r {
+                        most = 1;
+                    }
+                }
+                most
             };
             let here = room(&named.rect);
             // The best place there is, an earlier one over a later.

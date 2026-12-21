@@ -219,7 +219,12 @@ impl Rig {
                 rect,
                 places: (globe.open.x <= 0.02).then_some(places),
                 want: want * (1. - (depth - 1.).clamp(0., 1.)),
-                rank: if mine { -1. } else { seen.depth * 1e-5 },
+                // Room first for what waits on the person, then by nearness.
+                rank: match self.signs.get(id) {
+                    _ if mine => -1.,
+                    Some(Sign::Asks | Sign::Broken) => -0.5,
+                    _ => 0.,
+                } + seen.depth * 1e-5,
                 depth: seen.depth,
             });
         }

@@ -375,7 +375,7 @@ fn moons(
 /// gap on the far one, where the lantern would hide whoever stood there.
 fn bearing(rank: usize, n: usize) -> f32 {
     const ROUND: f32 = 0.87;
-    let half = if n % 2 == 0 { 0.5 } else { 0. };
+    let half = if n.is_multiple_of(2) { 0.5 } else { 0. };
     let turn = (rank as f32 + half) / n as f32;
     let turn = if turn > 0.5 { turn - 1. } else { turn };
     FRAC_PI_2 + TAU * turn * ROUND
