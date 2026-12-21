@@ -11,7 +11,7 @@ use super::super::sky::{Sign, Sky};
 use super::glide::{ease, mix, mix3};
 use super::labels::{Named, Shade};
 use super::lens::{Lens, Seen, V3};
-use super::pack::{Body, Inlay, Matter};
+use super::pack::{Body, Inlay, Matter, SWEEP};
 use super::rig::*;
 use super::scene::Air;
 
@@ -59,6 +59,9 @@ pub(super) struct Set {
     pub(super) names: Vec<Named>,
     pub(super) shades: Vec<Shade>,
 }
+
+/// How many points of an inlay the names look out for.
+const INLAY_MARKS: usize = 12;
 
 impl Rig {
     /// Every body where it is this frame, and every name that would like to
@@ -113,6 +116,11 @@ impl Rig {
                 });
                 show *= mix(1., keep * clear, inside);
             }
+            // What goes round it comes and goes with it.
+            if let Some(globe) = self.globes.get_mut(id) {
+                globe.seen = show;
+            }
+            let globe = &self.globes[id];
             let (hue, much) = self.hues.get(id).copied().unwrap_or((0., 0.));
             let light = look.light;
             let tint = oklch(if light { 0.62 } else { 0.58 }, 0.075 * much + 0.008, hue);
@@ -159,6 +167,24 @@ impl Rig {
                         depth: seen.depth,
                         thin: true,
                     });
+                }
+            }
+            // The last stretch of its inlay, which a name had better not be
+            // written across.
+            if show > 0.35 && inside < 0.5 {
+                let (len, turn) = (at[0].hypot(at[2]).max(1.), at[2].atan2(at[0]));
+                for step in 0..INLAY_MARKS {
+                    let out = mix(0.45, 1., step as f32 / (INLAY_MARKS - 1) as f32);
+                    let a = turn + SWEEP * out.ln();
+                    let mark = [len * out * a.cos(), 0., len * out * a.sin()];
+                    if let Some(on) = lens.see(mark) {
+                        set.shades.push(Shade {
+                            at: on.at,
+                            r: 4.,
+                            depth: on.depth,
+                            thin: true,
+                        });
+                    }
                 }
             }
             // Its name hangs under it, larger the nearer the person is.
@@ -259,7 +285,7 @@ impl Rig {
             } else {
                 mix(1., 0.45, (self.depth.x - 1.).clamp(0., 1.))
             };
-            let show = sat.show.x * globe.show.x * others * beside;
+            let show = sat.show.x * globe.seen * others * beside;
             let node = NodeId::Project(id.clone());
             let small = if sat.parked { 0.72 } else { 1. };
             // Many together are each a little smaller.

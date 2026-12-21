@@ -246,6 +246,7 @@ impl Rig {
                     },
                     r: Glide::at(p.r),
                     show: Glide::default(),
+                    seen: 0.,
                     open: Glide::default(),
                     hit: Glide::default(),
                     held: Glide::default(),

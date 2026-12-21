@@ -23,7 +23,7 @@ const NONE: u8 = 255;
 /// How many bearings round Nova the floor's inlays are looked up by.
 const BEARINGS: usize = 256;
 /// The inlays sweep out as one family of equal spirals, so no two cross.
-const SWEEP: f32 = 0.42;
+pub const SWEEP: f32 = 0.42;
 const SPOKES: usize = MAX_BODIES * STRIDE + TILES[0] * TILES[1] * (PER_TILE / 3);
 const TEXELS: usize = SPOKES + BEARINGS;
 
