@@ -376,6 +376,10 @@ pub fn empty() -> MissionMap {
 /// Twenty profiles in three sections, every one past every ceiling: ten
 /// open projects, nine tasks each, six subagents on a task, thirty settled.
 pub fn many() -> MissionMap {
+    many_of(20)
+}
+
+pub fn many_of(count: usize) -> MissionMap {
     use MapTaskState as T;
     const STATES: [MapTaskState; 9] = [
         T::Done,
@@ -389,7 +393,7 @@ pub fn many() -> MissionMap {
         T::Done,
     ];
     let sections = ["Work", "Study", "Home"];
-    let profiles = (0..20)
+    let profiles = (0..count)
         .map(|n| {
             let id = format!("p{n:02}");
             let projects = (0..10)
@@ -887,4 +891,9 @@ pub fn crowded(s: &mut State) {
 /// `bench-mission`: twenty profiles past every ceiling, from the overview.
 pub fn ceilings(s: &mut State) {
     scene(s, many());
+}
+
+/// `bench-mission-N`: the same with `count` profiles.
+pub fn ceilings_of(s: &mut State, count: usize) {
+    scene(s, many_of(count));
 }

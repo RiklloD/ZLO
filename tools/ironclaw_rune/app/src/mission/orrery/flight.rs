@@ -213,6 +213,13 @@ impl Rig {
         }
         let mut busy = false;
         for p in &sky.planets {
+            // Only up close are a moon's pebbles set out: the rest of a large
+            // garden's thousands need not be copied every frame.
+            let near = self.entered.as_deref() == Some(p.profile_id.as_str())
+                || self
+                    .globes
+                    .get(&p.profile_id)
+                    .is_some_and(|g| g.open.x > 0.);
             for m in &p.moons {
                 busy |= m.sign == Sign::Working;
                 let sat = self
@@ -250,7 +257,9 @@ impl Rig {
                 sat.sign = m.sign;
                 sat.parked = m.parked;
                 sat.letters = m.letters;
-                sat.pebbles.clone_from(&m.pebbles);
+                if near {
+                    sat.pebbles.clone_from(&m.pebbles);
+                }
                 sat.chosen.to = if self.chosen.as_deref() == Some(m.project_id.as_str()) {
                     (self.depth.x - 1.).clamp(0., 1.)
                 } else {

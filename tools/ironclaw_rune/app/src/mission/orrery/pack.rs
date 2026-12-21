@@ -222,6 +222,9 @@ pub fn pack(out: &Pixels, bodies: &[Body], lens: &Lens, size: [f32; 2], lamp: [f
     let tiles = TILES[0] * TILES[1];
     let mut lists = vec![[NONE; PER_TILE]; tiles];
     let mut counts = vec![0usize; tiles];
+    // The smallest body in a full tile, by its radius: most that come after
+    // are smaller still and need not look further.
+    let mut floor = vec![0f32; tiles];
     let step = [
         size[0].max(1.) / TILES[0] as f32,
         size[1].max(1.) / TILES[1] as f32,
@@ -262,14 +265,19 @@ pub fn pack(out: &Pixels, bodies: &[Body], lens: &Lens, size: [f32; 2], lamp: [f
                 let (list, count) = (&mut lists[t], &mut counts[t]);
                 if *count == PER_TILE {
                     // Full: the smallest there gives way, or stays out.
+                    if b.r <= floor[t] {
+                        continue;
+                    }
                     let size =
                         |slot: u8| order.get(slot as usize).map_or(0., |(i, _)| bodies[*i].r);
                     let least = (0..PER_TILE)
                         .min_by(|a, b| size(list[*a]).total_cmp(&size(list[*b])))
                         .unwrap_or(0);
-                    if size(list[least]) < b.r {
+                    floor[t] = size(list[least]);
+                    if floor[t] < b.r {
                         list[least..].rotate_left(1);
                         list[PER_TILE - 1] = slot as u8;
+                        floor[t] = 0.;
                     }
                 } else {
                     list[*count] = slot as u8;
@@ -293,12 +301,14 @@ pub fn pack(out: &Pixels, bodies: &[Body], lens: &Lens, size: [f32; 2], lamp: [f
         .filter(|(_, b)| b.inlay != Inlay::None)
         .map(|(slot, b)| {
             let far = b.pos[0].hypot(b.pos[2]).max(1.);
-            (slot, b.pos[2].atan2(b.pos[0]) - SWEEP * far.ln())
+            let bearing = b.pos[2].atan2(b.pos[0]) - SWEEP * far.ln();
+            (slot, bearing.rem_euclid(TAU))
         })
         .collect();
     for bin in 0..BEARINGS {
         let at = (bin as f32 + 0.5) / BEARINGS as f32 * TAU;
-        let off = |a: f32| ((a - at + TAU / 2.).rem_euclid(TAU) - TAU / 2.).abs();
+        // Both lie within one turn: the short way round is one or the other.
+        let off = |a: f32| (a - at).abs().min(TAU - (a - at).abs());
         let slot = laid
             .iter()
             .min_by(|a, b| off(a.1).total_cmp(&off(b.1)))

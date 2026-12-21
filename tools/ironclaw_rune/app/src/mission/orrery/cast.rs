@@ -374,6 +374,11 @@ impl Rig {
                     depth: seen.depth,
                 });
             }
+            // From afar, where most of the garden's bodies are, a moon wants no
+            // name and takes no press: nothing to find room for.
+            if want <= 0. && open <= IN_REACH {
+                continue;
+            }
             set.names.push(Named {
                 id: node,
                 rect,

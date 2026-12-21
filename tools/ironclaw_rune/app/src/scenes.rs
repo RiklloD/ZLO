@@ -19,6 +19,9 @@ pub const SCENES: &[Scene] = &[
     // Frame-time bench scenes (`bench.rs`, `bench/run.py`).
     ("bench-dock", crate::bench::dock),
     ("bench-mission", crate::bench::mission),
+    ("bench-mission-18", crate::bench::mission_18),
+    ("bench-mission-60", crate::bench::mission_60),
+    ("bench-mission-8", crate::bench::mission_8),
     ("bench-scroll", crate::bench::scroll),
     ("bench-shelf", crate::bench::shelf),
     ("bench-sidebar", crate::bench::sidebar),

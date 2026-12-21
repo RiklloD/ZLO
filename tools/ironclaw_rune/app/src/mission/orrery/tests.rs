@@ -384,3 +384,48 @@ fn the_lanterns_place_is_where_the_shader_draws_it() {
     let k = rig.lamp.disc_k.get() * half;
     assert!((k - LAMP_R * seen.scale).abs() < 0.5);
 }
+
+/// What a frame costs apart from the window: every spring stepped and every
+/// body set out, packed and named.
+#[test]
+#[ignore = "bench: run optimised with --ignored --nocapture"]
+fn what_a_frame_costs() {
+    for count in [8, 18, 60] {
+        let sky = placed(&fixtures::many_of(count));
+        for focus in [None, Some("p00")] {
+            let mut look = look(focus, PAGE);
+            look.ambient = true;
+            let mut rig = Rig::default();
+            rig.wear(&sky.planets, |p| (0., 1., p.letters));
+            rig.still();
+            rig.frame(&sky, &look, 0.);
+            let mut each: Vec<f64> = (0..600)
+                .map(|i| {
+                    rig.circle(0.01, 0., false);
+                    let from = std::time::Instant::now();
+                    rig.frame(&sky, &look, f64::from(i + 1) / 120.);
+                    from.elapsed().as_secs_f64() * 1e3
+                })
+                .collect();
+            each.sort_by(f64::total_cmp);
+            let bodies = {
+                let lens = rig.pose(&sky, &look).lens();
+                rig.set_out(&look, &lens).bodies
+            };
+            let lens = rig.pose(&sky, &look).lens();
+            let from = std::time::Instant::now();
+            for _ in 0..200 {
+                pack(&Pixels::new(), &bodies, &lens, PAGE, [0., 30., 0.]);
+            }
+            let packed = from.elapsed().as_secs_f64() * 1e3 / 200.;
+            eprintln!(
+                "COST {count} profiles, {}: {} bodies, rig and pack p50 {:.3} ms p99 {:.3} ms, \
+                 of it pack {packed:.3} ms",
+                focus.map_or("overview", |_| "entered"),
+                bodies.len(),
+                each[300],
+                each[594],
+            );
+        }
+    }
+}

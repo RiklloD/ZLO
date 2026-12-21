@@ -323,6 +323,26 @@ pub fn dock(s: &mut State) {
 /// a profile; nothing here feeds it.
 pub fn mission(s: &mut State) {
     crate::mission::fixtures::ceilings(s);
+    still(s);
+}
+
+/// The same with 8, 18 and 60 profiles, each with ten projects.
+pub fn mission_8(s: &mut State) {
+    crate::mission::fixtures::ceilings_of(s, 8);
+    still(s);
+}
+
+pub fn mission_18(s: &mut State) {
+    crate::mission::fixtures::ceilings_of(s, 18);
+    still(s);
+}
+
+pub fn mission_60(s: &mut State) {
+    crate::mission::fixtures::ceilings_of(s, 60);
+    still(s);
+}
+
+fn still(s: &mut State) {
     s.bench = Some(Box::new(Bench {
         feed: Feed::None,
         start: None,

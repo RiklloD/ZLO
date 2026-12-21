@@ -42,6 +42,13 @@ impl Rig {
         }
         let [left, right] = [self.stage[0].to, look.size[0] - self.stage[2].to];
         for named in &set.names {
+            // A name nobody is to read needs no place looked for.
+            if named.want <= 0. {
+                if let Some(tag) = self.tags.get_mut(&named.id) {
+                    tag.worn = true;
+                }
+                continue;
+            }
             // 0: no room there. 1: over something farther off. 2: free.
             let room = |rect: &[f32; 4]| {
                 if rect[2] > right + 30.
