@@ -17,8 +17,7 @@ use zlo_client::mission::AttentionItem;
 use super::model::{self, NodeId};
 use super::orrery::Look;
 use super::{
-    ambient, back, focus_profile, lively, names, nova, optics, overview, pane, panel_room,
-    resized,
+    ambient, back, focus_profile, lively, names, nova, optics, overview, pane, panel_room, resized,
 };
 use super::{open_node, see, thread_of};
 use crate::state::State;
