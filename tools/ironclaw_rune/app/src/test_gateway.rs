@@ -72,6 +72,23 @@ struct Shared {
     routes: Mutex<Vec<(String, Answer)>>,
 }
 
+/// An inbox and its notifications are asked for at once and arrive in either
+/// order: whether the next answer is the other one's and the one after it
+/// is what `path` asked for.
+fn crossed(script: &VecDeque<Answer>, path: &str) -> bool {
+    let (inbox, notes) = ("\"rows\"", "\"notifications\"");
+    let path = path.split('?').next().unwrap_or(path);
+    let (mine, other) = if path.ends_with("/inbox") {
+        (inbox, notes)
+    } else if path.ends_with("/notifications") {
+        (notes, inbox)
+    } else {
+        return false;
+    };
+    let has = |at: usize, what: &str| script.get(at).is_some_and(|a| a.body.contains(what));
+    has(0, other) && !has(0, mine) && has(1, mine)
+}
+
 /// One `/inbox/events` connection: 404 when the route is off, else an open
 /// event stream fed by [`Gateway::hint_inbox_changed`] until the client goes.
 fn serve_inbox_events(shared: &Shared, mut sock: std::net::TcpStream) {
@@ -188,7 +205,8 @@ impl Gateway {
                         let mut script =
                             shared.script.lock().unwrap_or_else(PoisonError::into_inner);
                         if script.len() > 1 {
-                            script.pop_front()
+                            let at = usize::from(crossed(&script, &path));
+                            script.remove(at)
                         } else {
                             script.front().cloned()
                         }
