@@ -1293,9 +1293,9 @@ fn zooming_moves_live_values_and_commits_only_at_a_level_change() {
         rt.wheel_event(ev);
         rt.frame(1. / 60.);
     };
-    let before = rt.state.mission.camera.k();
+    let before = rt.state.mission.camera.orbit_zoom();
     wheel(&mut rt, 20.);
-    let after = rt.state.mission.camera.k();
+    let after = rt.state.mission.camera.orbit_zoom();
     assert!(after > before, "the wheel zooms in");
     assert_eq!(
         rt.state.mission.camera.level,
@@ -1303,8 +1303,8 @@ fn zooming_moves_live_values_and_commits_only_at_a_level_change() {
         "still the overview"
     );
     assert!(!shown(&rt, "mc-p-zlo-start"));
-    // Far enough in, the level changes and the nearest profile is real.
-    for _ in 0..18 {
+    // Far enough in, the frontmost planet opens at L2.
+    for _ in 0..24 {
         wheel(&mut rt, 20.);
     }
     assert_eq!(rt.state.mission.camera.level, Level::L2);
@@ -1313,7 +1313,7 @@ fn zooming_moves_live_values_and_commits_only_at_a_level_change() {
     for _ in 0..40 {
         wheel(&mut rt, -20.);
     }
-    assert_eq!(rt.state.mission.camera.level, Level::L0);
+    assert_eq!(rt.state.mission.camera.level, Level::L1);
     assert_eq!(rt.state.mission.focus, None);
 }
 

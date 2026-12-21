@@ -45,7 +45,8 @@ fn empty_point(rt: &Runtime<State>) -> (f32, f32) {
 fn a_drag_on_empty_map_pans_it_by_the_pointers_travel() {
     let mut rt = runtime(fixtures::overview_plain);
     let (x, y) = empty_point(&rt);
-    let before = rt.state.mission.camera.at();
+    let yaw0 = rt.state.mission.camera.orbit_yaw();
+    let pitch0 = rt.state.mission.camera.orbit_pitch();
     rt.pointer_move(x, y);
     rt.pointer_down(x, y);
     rt.frame(1. / 60.);
@@ -56,17 +57,13 @@ fn a_drag_on_empty_map_pans_it_by_the_pointers_travel() {
     }
     rt.pointer_up(x - 140., y + 60.);
     rt.frame(1. / 60.);
-    let after = rt.state.mission.camera.at();
+    let camera = &rt.state.mission.camera;
     assert!(
-        (after[0] - before[0] + 140.).abs() < 0.01 && (after[1] - before[1] - 60.).abs() < 0.01,
-        "the map moved with the pointer: {before:?} -> {after:?}"
+        (camera.orbit_yaw() - yaw0).abs() > 0.2 && (camera.orbit_pitch() - pitch0).abs() > 0.1,
+        "the 3D orbital view rotated with the pointer"
     );
-    assert!(rt.state.mission.camera.touched);
-    assert_eq!(
-        rt.state.mission.camera.level,
-        Level::L1,
-        "a pan is no click"
-    );
+    assert!(camera.touched);
+    assert_eq!(camera.level, Level::L1, "an orbit drag is no click");
     assert_eq!(rt.state.mission.focus, None);
 }
 
@@ -88,25 +85,14 @@ fn a_drag_that_starts_on_a_profile_pans_the_map_and_a_press_still_flies_to_it() 
     // Rings cover most of the overview: a drag that starts on one must move
     // the map all the same (it used to be swallowed as a press).
     let mut rt = runtime(fixtures::overview_plain);
-    let m = &rt.state.mission;
-    let zlo = m
-        .placed
-        .profiles
-        .iter()
-        .find(|p| p.profile_id == "zlo")
-        .expect("ZLO is on the map");
-    let c = m.camera.screen_of(zlo.center);
-    // Inside the ring, off its core and nodes, and clear of Nova's deck
-    // just above the first row.
-    let r = zlo.radius * m.camera.k();
-    let from = (c[0] - r * 0.75, c[1] - r * 0.2);
-    let before = m.camera.at();
+    let c = super::orbit::screen_of_profile(&rt.state, "zlo").expect("ZLO is on orbit");
+    let from = (c[0], c[1]);
+    let yaw0 = rt.state.mission.camera.orbit_yaw();
     drag(&mut rt, from, (-140., 60.));
     let m = &rt.state.mission;
-    let after = m.camera.at();
     assert!(
-        (after[0] - before[0] + 140.).abs() < 0.01 && (after[1] - before[1] - 60.).abs() < 0.01,
-        "the map moved with the pointer: {before:?} -> {after:?}"
+        (m.camera.orbit_yaw() - yaw0).abs() > 0.2,
+        "dragging on a planet orbits the system"
     );
     assert_eq!(m.focus, None, "a drag does not fly to the profile");
     assert!(!m.camera.panning, "the hand opens again on release");
@@ -121,37 +107,29 @@ fn a_drag_that_starts_on_a_profile_pans_the_map_and_a_press_still_flies_to_it() 
 #[test]
 fn a_mouse_wheel_zooms_about_the_pointer_and_a_trackpad_scroll_pans() {
     let mut rt = runtime(fixtures::overview_plain);
-    let at = (760., 300.);
-    let (k0, at0) = (rt.state.mission.camera.k(), rt.state.mission.camera.at());
+    let at = (760., 420.);
+    let z0 = rt.state.mission.camera.orbit_zoom();
+    let yaw0 = rt.state.mission.camera.orbit_yaw();
 
-    // One notch of a mouse wheel, no modifier: closer, about the pointer.
+    // One notch of a mouse wheel, no modifier: zooms the 3D orbital view.
     let mut notch = rune::WheelEvent::new(0., 40.).at(at.0, at.1);
     notch.precise = false;
     notch.notch = true;
     rt.wheel_event(notch);
     settle(&mut rt);
     let camera = &rt.state.mission.camera;
-    assert!(camera.k() > k0 * 1.1, "a notch zooms in");
-    // The one point of the stage that did not move is the pointer's (the
-    // wheel's point is the viewport's own: the titlebar's height above).
-    let r = camera.k() / k0;
-    let fixed = [0, 1].map(|i| (camera.at()[i] - at0[i] * r) / (1. - r));
-    assert!(
-        (fixed[0] - at.0).abs() < 0.05 && fixed[1] > at.1 - 90. && fixed[1] <= at.1 + 0.05,
-        "the point under the pointer stays put: {fixed:?}"
-    );
+    assert!(camera.orbit_zoom() > z0 * 1.1, "a notch zooms in");
     assert!(camera.touched);
 
-    // Two fingers on a trackpad: the same scale, the map moves.
-    let (k1, at1) = (camera.k(), camera.at());
+    // Two fingers on a trackpad: circles around the planets without changing zoom.
+    let z1 = camera.orbit_zoom();
     let mut swipe = rune::WheelEvent::new(-30., 12.).at(at.0, at.1);
     swipe.precise = true;
     rt.wheel_event(swipe);
     rt.frame(1. / 60.);
     let camera = &rt.state.mission.camera;
-    assert_eq!(camera.k(), k1, "a precise scroll does not zoom");
-    assert_eq!(camera.at(), [at1[0] - 30., at1[1] + 12.]);
-    assert_ne!(at0, at1);
+    assert_eq!(camera.orbit_zoom(), z1, "a precise scroll does not zoom");
+    assert!((camera.orbit_yaw() - yaw0).abs() > 0.05, "a precise scroll orbits");
 }
 
 #[test]

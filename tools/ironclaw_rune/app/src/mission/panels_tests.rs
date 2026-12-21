@@ -159,6 +159,7 @@ fn the_active_row_and_compact_badge_keep_their_contrast_in_both_schemes() {
         let mut rt = runtime(fixtures::sheet_decision);
         rt.set_viewport((1440., 900.), 1.);
         rt.update(move |s, _| {
+            s.workspace.sidebar.set_open(true);
             s.prefs.scheme = scheme.into();
             s.set_palette(crate::design::resolve(&s.prefs, false));
         });
@@ -254,6 +255,27 @@ fn windowed(fill: fn(&mut State)) -> Runtime<State> {
 /// The ghost: a panel that fades while it is still over the map lets the
 /// map's names show through its text. A sheet and the ledger leave opaque
 /// until they are all but off the window.
+#[test]
+fn titlebar_toggles_open_and_close_ledger_and_nova_sidebar() {
+    let mut rt = runtime(fixtures::overview_plain);
+    assert!(shown(&rt, "mc-work-toggle"));
+    assert!(shown(&rt, "mc-side-toggle"));
+
+    rt.click("mc-side-toggle");
+    settle(&mut rt);
+    assert!(rt.state.mission.sheet.as_ref().is_some_and(|s| s.nova));
+    rt.click("mc-side-toggle");
+    settle(&mut rt);
+    assert!(rt.state.mission.sheet.is_none());
+
+    rt.click("mc-work-toggle");
+    settle(&mut rt);
+    assert!(rt.state.mission.ledger.is_some());
+    rt.click("mc-work-toggle");
+    settle(&mut rt);
+    assert!(rt.state.mission.ledger.is_none());
+}
+
 #[test]
 fn a_closing_panel_stays_opaque_while_it_is_over_the_map() {
     for (open, panel) in [

@@ -54,6 +54,7 @@ pub mod nova;
 #[cfg(test)]
 mod nova_tests;
 mod optics;
+pub mod orbit;
 #[cfg(test)]
 mod panels_tests;
 pub mod queue;
@@ -83,6 +84,7 @@ use layout::{LayoutPrefs, Placed, RING_R};
 use model::{NodeId, Store};
 
 pub use command::{command_entries, command_search, open_from_command};
+pub use index::sidebar_view;
 pub use input::{on_key, on_key_capture, poll};
 use settling::{finish_settle, settle_due};
 pub use settling::{settle, settle_all_read, undo_settle};
@@ -202,11 +204,10 @@ pub(super) fn ambient(s: &State) -> bool {
     lively(s) && (!s.fixture || s.mission.demo_motion)
 }
 
-fn index_shown(s: &State) -> bool {
-    let w = s.mission.camera.viewport[0];
-    // Beside an open sheet or ledger the index gives way where the two
-    // would leave the map less than `STAGE_MIN_W` between them.
-    w >= INDEX_MIN_W && (sheet::room(s) == 0. || w - INDEX_W - sheet::room(s) >= STAGE_MIN_W)
+fn index_shown(_s: &State) -> bool {
+    // `SplitView` owns the `Profiles` sidebar (`mission::sidebar_view`) both
+    // docked and on left-edge hover peek, so the stage never draws a second copy.
+    false
 }
 
 /// The width the index takes from the page's left (none when it is hidden).
@@ -706,6 +707,7 @@ pub(super) fn refit(s: &mut State, instant: bool) {
                 ..insets
             };
             m.camera.fly_to(frame, insets, OVERVIEW_MAX_K, instant);
+            m.camera.reset_orbit();
             m.camera.level = level_for(Level::L1, m.camera.k()).min(Level::L1);
         }
     }

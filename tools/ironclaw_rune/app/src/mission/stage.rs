@@ -42,6 +42,12 @@ fn atmosphere(s: &State) -> El {
     let light = optics::label_ground(p);
     let bronze = optics::bronze(p);
     let ground = optics::ground(p);
+    // Subtle radial warmth + grain always; flat concentric rings only in L2/L3.
+    let base_r = if super::orbit::active(s) {
+        1_000_000.
+    } else {
+        145.
+    };
     el().key(if p.light {
         "mc-air-light"
     } else {
@@ -56,7 +62,7 @@ fn atmosphere(s: &State) -> El {
             .uniform_color(ground)
             .uniform_color(light)
             .uniform_color(bronze)
-            .uniform_f32(145.)
+            .uniform_f32(base_r)
             .uniform_vec2(centre)
             .uniform_f32(if p.light { 1. } else { 0. }),
     )
@@ -80,6 +86,28 @@ pub(super) fn attention_pos(placed: &Placed, item: &AttentionItem) -> Option<[f3
             .map(|t| t.pos)
     });
     task.or(project.map(|pj| pj.pos)).or(Some(pp.center))
+}
+
+/// Drag handler for orbiting the 3D overview planet system.
+pub(super) fn orbit_pan(s: &mut State, d: &rune::Drag, _tx: &mut Tx) -> bool {
+    let far = d.dx.abs().max(d.dy.abs()) > CLICK_SLOP;
+    let camera = &mut s.mission.camera;
+    match d.phase {
+        Phase::Down => {
+            camera.begin_orbit_drag();
+            false
+        }
+        Phase::Move => {
+            if far || camera.panning {
+                camera.drag_orbit_to(d.dx, d.dy);
+            }
+            false
+        }
+        Phase::Up => {
+            let orbited = camera.end_drag();
+            !orbited && !d.cancelled()
+        }
+    }
 }
 
 /// The orange diamonds: real elements at every level, one per node that needs
@@ -321,117 +349,210 @@ pub(super) const SECTION_GAP: f32 = 8.;
 pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El {
     let p = &s.palette;
     let m = &s.mission;
+    let orbital = super::orbit::active(s);
     let level = m.camera.level;
     let near_level = level >= Level::L2;
     let mut children: Vec<El> = Vec::new();
-    if m.placed.sections.len() > 1 {
-        for section in &m.placed.sections {
-            let Some(name) = &section.name else { continue };
-            children.push(
-                col()
-                    .key(format!("mc-section-{name}"))
-                    .pin(
-                        Some(HALF + section.center[0] - 150.),
-                        Some(HALF + section.top - 40.),
-                        None,
-                        None,
-                    )
-                    .w(300.)
-                    .h(40.)
-                    .origin(0.5, 1.)
-                    .pb(SECTION_GAP)
-                    .justify_end()
-                    .items_center()
-                    .screen_box(true)
-                    .inert()
-                    // A quiet word over its group, at the caption size.
-                    .child(
-                        text(name.to_uppercase())
-                            .font(TextStyle::new(10.5, 500.).mono().tracking(1.4))
-                            .color(optics::bronze(p).alpha(0.92)),
-                    ),
-            );
-        }
-    }
-    let mut near: Vec<El> = Vec::new();
-    for pp in &m.placed.profiles {
-        let Some(profile) = m.store.map.profiles.get(pp.index) else {
-            continue;
-        };
-        if !in_section(s, pp.index) {
-            continue;
-        }
-        let focused = m.focus.as_deref() == Some(pp.profile_id.as_str());
-        let dim = near_level && m.focus.is_some() && !focused;
-        let look = far::Look {
-            level,
-            dim,
-            hidden: dim && !neighbour_shows(s, pp),
-            flying: dim && m.motion.journeying(),
-            // Up close, and while the camera flies back out of it.
-            near: near::drawn(s, &pp.profile_id),
-        };
-        let mut drop = 0.;
-        if look.near {
-            // Keep the links and anchors siblings for camera travel, but
-            // set the dial between the links and its focal dot.
-            (near, drop) = near::profile(s, pp, profile, &mut children);
-        }
-        children.extend(far::profile(s, pp, profile, look, drop));
-    }
-    // The focused profile's elements over every painted profile, the orange
-    // dots over everything. The carrier of the light its working links run
-    // with is their sibling.
-    if !near.is_empty() {
-        children.push(
-            motion::flow(LINK_PERIOD, ambient(s))
-                .pin(Some(HALF), Some(HALF), None, None)
-                .a11y_hidden(),
-        );
-    }
-    children.extend(near);
-    children.extend(near::flares(s));
-    children.extend(attention_dots(s));
-    children.extend(ledger::drawer(s));
-
-    let world = m.camera.bind(
-        el().key("mc-world")
-            .pin(Some(0.), Some(0.), None, None)
-            .size(WORLD, WORLD)
-            .origin(0., 0.)
-            .children(children),
-    );
-    // The map draws only where nothing lies over it: right of the index,
-    // left of an open sheet or ledger. The camera's points stay the page's.
     let [vw, vh] = m.camera.viewport;
     let panel = panel_room(s);
     let [clip_l, stage_r] = stage_edges(s);
     let clip_r = vw - stage_r;
-    let stage = el()
-        .key("mc-stage")
-        .pin(Some(clip_l), Some(0.), Some(clip_r), Some(0.))
-        .clip_rounded(0.)
-        .child(
-            el().key("mc-stage-page")
-                .pin(Some(-clip_l), Some(0.), None, None)
-                .size(vw.max(1.), vh.max(1.))
-                .child(world),
+
+    let stage = if orbital {
+        let live = lively(s);
+        let planets = super::orbit::planets(s);
+        // Hide a back planet's text when a closer planet's body sits right over it.
+        let mut planet_els: Vec<El> = vec![super::orbit::rings_layer(s)];
+        for (idx, pl) in planets.iter().enumerate() {
+            if let Some(pp) = m.placed.profiles.get(pl.index)
+                && let Some(profile) = m.store.map.profiles.get(pp.index)
+            {
+                let occluded = planets[idx + 1..].iter().any(|front| {
+                    let dx = (front.screen[0] - pl.screen[0]).abs();
+                    let dy = (front.screen[1] - (pl.screen[1] + 24. * pl.scale)).abs();
+                    dx < 66. * front.scale && dy < 44. * front.scale
+                });
+                planet_els.extend(far::planet(s, pp, profile, *pl, !occluded));
+            }
+        }
+        // Attention beacons ride on their orbiting planets (real mc-attn-* elements).
+        let mut seen_profiles = std::collections::HashSet::new();
+        for item in &m.store.map.attention {
+            if !seen_profiles.insert(item.profile_id.clone()) {
+                continue;
+            }
+            let Some(pl) = planets
+                .iter()
+                .find(|pl| m.placed.profiles.get(pl.index).is_some_and(|p| p.profile_id == item.profile_id))
+            else {
+                continue;
+            };
+            let unseen = m
+                .store
+                .unseen()
+                .any(|a| a.profile_id == item.profile_id);
+            let key = format!("mc-attn-{}", item.source_ref);
+            let source = item.source_ref.clone();
+            let d = (11. * pl.scale).clamp(8., 15.);
+            let hit = ATTENTION_HIT;
+            let o = (hit - d) / 2.;
+            let bx = pl.screen[0] + 18. * pl.scale;
+            let by = pl.screen[1] - 18. * pl.scale;
+            let ink = optics::orange(p);
+            let mut dot = el()
+                .key(key.clone())
+                .pin(Some(bx - hit / 2.), Some(by - hit / 2.), None, None)
+                .size(hit, hit)
+                .cursor(Cursor::Pointer)
+                .role("button")
+                .label(format!("Needs you: {}", item.question))
+                .child(optics::diamond(d + 4., optics::ground(p)).pin(
+                    Some(o - 2.),
+                    Some(o - 2.),
+                    None,
+                    None,
+                ));
+            if let Some(ping) = motion::ping(&key, d, ink, unseen && live) {
+                dot = dot.child(ping.pin(Some(o), Some(o), None, None));
+            }
+            dot = dot
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    let item = s
+                        .mission
+                        .store
+                        .map
+                        .attention
+                        .iter()
+                        .find(|a| a.source_ref == source)
+                        .cloned();
+                    if let Some(item) = item {
+                        go_to_attention(s, &item, tx);
+                    }
+                })
+                .child(optics::task_mark(
+                    el().key(format!("{key}-dot"))
+                        .pin(Some(o), Some(o), None, None),
+                    d,
+                    p,
+                    MapTaskState::NeedsYou,
+                ));
+            planet_els.push(dot);
+        }
+        planet_els.extend(near::flares(s));
+        el().key("mc-stage")
+            .pin(Some(clip_l), Some(0.), Some(clip_r), Some(0.))
+            .clip_rounded(0.)
+            .children(planet_els)
+    } else {
+        if m.placed.sections.len() > 1 {
+            for section in &m.placed.sections {
+                let Some(name) = &section.name else { continue };
+                children.push(
+                    col()
+                        .key(format!("mc-section-{name}"))
+                        .pin(
+                            Some(HALF + section.center[0] - 150.),
+                            Some(HALF + section.top - 40.),
+                            None,
+                            None,
+                        )
+                        .w(300.)
+                        .h(40.)
+                        .origin(0.5, 1.)
+                        .pb(SECTION_GAP)
+                        .justify_end()
+                        .items_center()
+                        .screen_box(true)
+                        .inert()
+                        .child(
+                            text(name.to_uppercase())
+                                .font(TextStyle::new(10.5, 500.).mono().tracking(1.4))
+                                .color(optics::bronze(p).alpha(0.92)),
+                        ),
+                );
+            }
+        }
+        let mut near: Vec<El> = Vec::new();
+        for pp in &m.placed.profiles {
+            let Some(profile) = m.store.map.profiles.get(pp.index) else {
+                continue;
+            };
+            if !in_section(s, pp.index) {
+                continue;
+            }
+            let focused = m.focus.as_deref() == Some(pp.profile_id.as_str());
+            let dim = near_level && m.focus.is_some() && !focused;
+            let look = far::Look {
+                level,
+                dim,
+                hidden: dim && !neighbour_shows(s, pp),
+                flying: dim && m.motion.journeying(),
+                near: near::drawn(s, &pp.profile_id),
+            };
+            let mut drop = 0.;
+            if look.near {
+                (near, drop) = near::profile(s, pp, profile, &mut children);
+            }
+            children.extend(far::profile(s, pp, profile, look, drop));
+        }
+        if !near.is_empty() {
+            children.push(
+                motion::flow(LINK_PERIOD, ambient(s))
+                    .pin(Some(HALF), Some(HALF), None, None)
+                    .a11y_hidden(),
+            );
+        }
+        children.extend(near);
+        children.extend(near::flares(s));
+        children.extend(attention_dots(s));
+        children.extend(ledger::drawer(s));
+
+        let world = m.camera.bind(
+            el().key("mc-world")
+                .pin(Some(0.), Some(0.), None, None)
+                .size(WORLD, WORLD)
+                .origin(0., 0.)
+                .children(children),
         );
+        el().key("mc-stage")
+            .pin(Some(clip_l), Some(0.), Some(clip_r), Some(0.))
+            .clip_rounded(0.)
+            .child(
+                el().key("mc-stage-page")
+                    .pin(Some(-clip_l), Some(0.), None, None)
+                    .size(vw.max(1.), vh.max(1.))
+                    .child(world),
+            )
+    };
     let viewport = el()
         .key("mc-viewport")
         .pin(Some(0.), Some(0.), Some(0.), Some(0.))
         .clip_rounded(0.)
-        // The open hand over the map, closed while it is held.
         .cursor(if m.camera.panning {
             Cursor::Grabbing
         } else {
             Cursor::Grab
         })
         .on_wheel(|s: &mut State, e: rune::WheelEvent, tx: &mut Tx| {
-            // A mouse wheel turns in notches and has one axis: it zooms
-            // about the pointer, as `mod` + scroll always does. Two fingers
-            // on a trackpad (point-precise) pan; a pinch magnifies.
             let wheel = !e.precise || e.notch;
+            if super::orbit::active(s) {
+                if e.mods.cmd || e.mods.ctrl || wheel {
+                    let by = if e.dy != 0. { e.dy } else { e.dx };
+                    let before = s.mission.camera.orbit_zoom();
+                    s.mission.camera.orbit_zoom_by((by * WHEEL_ZOOM).exp());
+                    if by > 0. && before >= super::orbit::MAX_ZOOM - 0.02
+                        && let Some(front) = super::orbit::frontmost_profile(s)
+                    {
+                        tx.animated();
+                        focus_profile(s, &front, tx);
+                    }
+                } else {
+                    s.mission
+                        .camera
+                        .orbit_by(-e.dx * 0.0052, -e.dy * 0.0036);
+                }
+                return true;
+            }
             if e.mods.cmd || e.mods.ctrl || wheel {
                 let by = if e.dy != 0. { e.dy } else { e.dx };
                 zoomed(s, e.x, e.y, (by * WHEEL_ZOOM).exp(), wheel, tx);
@@ -445,12 +566,17 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El
             true
         })
         .on_magnify(|s: &mut State, e: rune::MagnifyEvent, tx: &mut Tx| {
+            if super::orbit::active(s) {
+                s.mission.camera.orbit_zoom_by(1. + e.delta);
+                return true;
+            }
             zoomed(s, e.x, e.y, 1. + e.delta, false, tx);
             true
         })
         .on_drag(|s: &mut State, d: &mut rune::Drag, tx: &mut Tx| {
-            // A press on empty map backs out one level.
-            if pan(s, d, tx) {
+            if super::orbit::active(s) {
+                let _ = orbit_pan(s, d, tx);
+            } else if pan(s, d, tx) {
                 back(s);
             }
         })

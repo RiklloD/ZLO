@@ -743,6 +743,132 @@ pub fn profile(
     out
 }
 
+/// Render one profile as a 3D-projected orbiting planet on the overview stage.
+pub fn planet(
+    s: &State,
+    pp: &PlacedProfile,
+    profile: &MapProfile,
+    pl: super::orbit::Planet,
+    show_label: bool,
+) -> Vec<El> {
+    let p = &s.palette;
+    let id = &pp.profile_id;
+    let hovered = s.mission.hover_profile.as_deref() == Some(id.as_str());
+    let [sx, sy] = pl.screen;
+    let scale = pl.scale;
+    // Scale the visual size gracefully with depth while keeping a healthy hit area.
+    let base_r = (pp.radius * 0.68).clamp(32., 76.);
+    let hit_r = (base_r * scale).max(26.);
+    let alpha = if hovered { 1. } else { pl.alpha };
+    let look = Look {
+        level: Level::L1,
+        dim: false,
+        hidden: false,
+        flying: false,
+        near: false,
+    };
+
+    let to = id.clone();
+    let hover_in = id.clone();
+    let ring = el()
+        .key(format!("mc-ring-{id}"))
+        .pin(Some(sx - hit_r), Some(sy - hit_r), None, None)
+        .size(2. * hit_r, 2. * hit_r)
+        .radius(hit_r)
+        .cursor(rune::Cursor::Pointer)
+        .click_slop(super::CLICK_SLOP)
+        .role("button")
+        .label(format!("Profile {}", profile.display_name))
+        .on_hover_change(move |s: &mut State, inside, _tx: &mut rune::Tx| {
+            if inside {
+                s.mission.hover_profile = Some(hover_in.clone());
+            } else if s.mission.hover_profile.as_deref() == Some(hover_in.as_str()) {
+                s.mission.hover_profile = None;
+            }
+        })
+        .on_drag(
+            move |s: &mut State, d: &mut rune::Drag, tx: &mut rune::Tx| {
+                if super::stage::orbit_pan(s, d, tx) {
+                    tx.animated();
+                    super::focus_profile(s, &to, tx);
+                }
+            },
+        );
+
+    let landing = s.mission.motion.landing(&pp.profile_id);
+    let drawn = Rc::new(prims(pp, profile, s, look, hovered, &landing));
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    drawn.iter().for_each(|prim| prim.mark(&mut h));
+    let rev = s.mission.paints.rev(id, h.finish());
+    let draw_scale = (scale * 0.68).clamp(0.36, 0.92);
+    let canvas = el()
+        .key(format!("mc-far-{id}"))
+        .pin(Some(sx - MID), Some(sy - MID), None, None)
+        .size(BOX, BOX)
+        .origin(0.5, 0.5)
+        .scale(draw_scale)
+        .inert()
+        .opacity(alpha)
+        .shape_with_live(&rev, move |_, _, shape| paint(&drawn, shape));
+
+    let label_offset = (reach_below(pp) * draw_scale).max(20. * scale) + 10. * scale;
+    let font_size = (10.5 + 6.5 * pl.depth).clamp(11., 17.5);
+    let max_name_w = (120. + 130. * pl.depth).clamp(120., 250.);
+    let name_ink = if pl.depth > 0.35 || hovered {
+        p.text
+    } else {
+        p.text_muted
+    };
+    let mut block = col()
+        .key(format!("mc-label-{id}"))
+        .pin(
+            Some(sx - LABEL_W / 2.),
+            Some(sy + label_offset),
+            None,
+            None,
+        )
+        .w(LABEL_W)
+        .inert()
+        .items_center()
+        .opacity(alpha.max(0.45))
+        .child(
+            optics::haloed(text(profile.display_name.clone()), p)
+                .font(crate::design::display(font_size))
+                .color(name_ink)
+                .max_w(max_name_w)
+                .truncate(),
+        );
+    let counts = [
+        (pp.needs, p.warning, MapTaskState::NeedsYou),
+        (pp.broken, optics::crimson(p), MapTaskState::Broken),
+        (pp.working, optics::working(p), MapTaskState::Working),
+        (pp.fresh, optics::emerald(p), MapTaskState::NewResult),
+    ];
+    let has_counts = counts.iter().any(|(n, _, _)| *n > 0);
+    if has_counts && pl.depth > 0.15 {
+        let mut line = row().gap(8.).center_y().mt(3.);
+        for (n, ink, state) in counts.into_iter().filter(|(n, _, _)| *n > 0) {
+            line = line.child(
+                row()
+                    .gap(4.)
+                    .center_y()
+                    .child(optics::task_mark(el(), 8.5, p, state))
+                    .child(
+                        optics::haloed(text(n.to_string()), p)
+                            .font(TextStyle::new(11., 600.).mono())
+                            .color(ink),
+                    ),
+            );
+        }
+        block = block.child(line);
+    }
+    if show_label {
+        vec![canvas, ring, block]
+    } else {
+        vec![canvas, ring]
+    }
+}
+
 #[test]
 fn profile_paint_signature_tracks_attention_even_with_only_the_core_visible() {
     let rt = super::runtime_tests::runtime(super::fixtures::focused);

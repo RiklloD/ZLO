@@ -60,7 +60,11 @@ pub(super) fn ready(
                 .child(over),
         );
     }
-    let content = sidebar(s, p, cx, k, layer);
+    let content = if s.page == Page::Mission {
+        crate::mission::sidebar_view(s)
+    } else {
+        sidebar(s, p, cx, k, layer)
+    };
     let frame = SplitView::new(main)
         .sidebar(
             &s.workspace.sidebar,

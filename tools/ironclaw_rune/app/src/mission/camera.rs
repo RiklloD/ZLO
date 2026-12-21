@@ -105,6 +105,11 @@ pub struct Camera {
     drag_from: Option<[f32; 2]>,
     /// A drag is moving the view (the hand is closed).
     pub panning: bool,
+    /// 3D orbital angles for the overview planet system.
+    yaw: f32,
+    pitch: f32,
+    orbit_zoom: f32,
+    orbit_drag_from: Option<(f32, f32)>,
 }
 
 impl Default for Camera {
@@ -119,6 +124,10 @@ impl Default for Camera {
             touched: false,
             drag_from: None,
             panning: false,
+            yaw: 0.,
+            pitch: super::orbit::DEFAULT_PITCH,
+            orbit_zoom: 1.,
+            orbit_drag_from: None,
         }
     }
 }
@@ -266,6 +275,58 @@ impl Camera {
     /// The press ended. Returns whether it had moved the view.
     pub fn end_drag(&mut self) -> bool {
         self.drag_from = None;
+        self.orbit_drag_from = None;
         std::mem::take(&mut self.panning)
+    }
+
+    pub fn orbit_yaw(&self) -> f32 {
+        self.yaw
+    }
+
+    pub fn orbit_pitch(&self) -> f32 {
+        self.pitch
+    }
+
+    pub fn orbit_zoom(&self) -> f32 {
+        self.orbit_zoom
+    }
+
+    pub fn orbit_by(&mut self, dyaw: f32, dpitch: f32) {
+        self.yaw = (self.yaw + dyaw).rem_euclid(std::f32::consts::TAU);
+        self.pitch = (self.pitch + dpitch).clamp(super::orbit::MIN_PITCH, super::orbit::MAX_PITCH);
+        self.touched = true;
+    }
+
+    pub fn orbit_zoom_by(&mut self, factor: f32) {
+        if !factor.is_finite() || factor <= 0. {
+            return;
+        }
+        self.orbit_zoom =
+            (self.orbit_zoom * factor).clamp(super::orbit::MIN_ZOOM, super::orbit::MAX_ZOOM);
+        self.touched = true;
+    }
+
+    pub fn begin_orbit_drag(&mut self) {
+        self.orbit_drag_from = Some((self.yaw, self.pitch));
+        self.panning = false;
+    }
+
+    pub fn drag_orbit_to(&mut self, dx: f32, dy: f32) -> bool {
+        let Some((yaw0, pitch0)) = self.orbit_drag_from else {
+            return false;
+        };
+        let began = !self.panning;
+        self.yaw = (yaw0 + dx * 0.0055).rem_euclid(std::f32::consts::TAU);
+        self.pitch =
+            (pitch0 + dy * 0.0038).clamp(super::orbit::MIN_PITCH, super::orbit::MAX_PITCH);
+        self.touched = true;
+        self.panning = true;
+        began
+    }
+
+    pub fn reset_orbit(&mut self) {
+        self.yaw = 0.;
+        self.pitch = super::orbit::DEFAULT_PITCH;
+        self.orbit_zoom = 1.;
     }
 }

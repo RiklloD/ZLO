@@ -1159,6 +1159,59 @@ fn sightline_layers(s: &State, world: [f32; 2], ink: Color) -> Vec<El> {
     out
 }
 
+/// Screen-space sightline tracking an orbiting planet in the 3D overview.
+fn sightline_screen(s: &State, screen: [f32; 2], ink: Color) -> Vec<El> {
+    let m = &s.mission;
+    let aim = &m.queue.aim;
+    let strip_bottom = if super::strip_shown(s) {
+        room(s, super::panel_room(s)) + super::STRIP_ROOM
+    } else {
+        0.
+    };
+    let anchor = el()
+        .key("mc-anchor")
+        .pin(Some(screen[0] - 1.), Some(screen[1] - 1.), None, None)
+        .size(2., 2.)
+        .inert()
+        .a11y_hidden();
+    let line = ink.alpha(if s.palette.light { 0.48 } else { 0.45 });
+    let stroke = |key: &str, width: f32, colour: Color| {
+        el().key(key.to_string())
+            .pin(Some(0.), Some(0.), Some(0.), Some(0.))
+            .inert()
+            .a11y_hidden()
+            .transition(Transition::none())
+            .shape_between(
+                ["mc-nova".into(), "mc-deck".into(), "mc-anchor".into()],
+                move |frames, shape| {
+                    let Some([mark, words, node]) = frames else {
+                        return shape;
+                    };
+                    shape.stroke_with(
+                        thread_path(mark, words, node, strip_bottom),
+                        false,
+                        width,
+                        LineCap::Round,
+                        colour,
+                    )
+                },
+            )
+    };
+    let mut out = vec![anchor, stroke("mc-sight", 1.15, line).live_trim(&aim.outgoing)];
+    if aim.run.is_some() {
+        out.push(
+            el().key("mc-eye-from")
+                .pin(Some(screen[0] - 1.), Some(screen[1] - 1.), None, None)
+                .size(2., 2.)
+                .inert()
+                .a11y_hidden(),
+        );
+        let tip = ink.mix(s.palette.text, 0.32);
+        out.push(stroke("mc-sight-tip", 2.25, tip).live_trim(&aim.tip));
+    }
+    out
+}
+
 /// The send's pulse: three lights that leave the optic.
 fn travel(s: &State) -> Vec<El> {
     let p = &s.palette;
@@ -1237,7 +1290,7 @@ pub fn view(s: &State, k: &Kit, right: f32) -> Vec<El> {
             let signals = queue::signals(s);
             let at = queue::spot(s, &signals);
             if let Some(signal) = signals.get(at) {
-                // Up close the node has its own name and orange marker.
+                // Up close the node has its own name and beacon.
                 if m.camera.level < super::camera::Level::L2
                     && super::in_view(s, signal.profile_id())
                     && m.focus
@@ -1245,7 +1298,13 @@ pub fn view(s: &State, k: &Kit, right: f32) -> Vec<El> {
                         .is_none_or(|id| id == signal.profile_id())
                     && let Some((world, ink)) = sight(s, signal)
                 {
-                    out.extend(sightline_layers(s, world, ink));
+                    if super::orbit::active(s) {
+                        if let Some(screen) = super::orbit::screen_of_profile(s, signal.profile_id()) {
+                            out.extend(sightline_screen(s, screen, ink));
+                        }
+                    } else {
+                        out.extend(sightline_layers(s, world, ink));
+                    }
                 }
                 note = note.children(queue::spotlight(s, &signals, at, f.measure()));
             } else {

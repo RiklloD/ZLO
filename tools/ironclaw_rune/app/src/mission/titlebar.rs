@@ -121,6 +121,96 @@ pub fn titlebar_actions(s: &State, _k: &Kit) -> Option<El> {
             }),
     );
 
+    // Toggle capsule matching normal view: workspace (ledger) + right sidebar (Nova/sheet).
+    let work_open = m.ledger.is_some();
+    let side_open = m.sheet.is_some();
+    let p = &s.palette;
+    let work_toggle = crate::design::panels::toggle_with(
+        s,
+        "mc-work-toggle",
+        if work_open {
+            "Hide ledger"
+        } else {
+            "Show ledger"
+        },
+        crate::design::panels::work_glyph(
+            "mc-work-toggle-glyph",
+            work_open,
+            crate::design::panels::GLYPH_PX,
+            if work_open { p.text } else { p.text_muted },
+        )
+        .group_color(p.text),
+    )
+    .on_press(|s: &mut State, tx: &mut Tx| {
+        tx.animated();
+        if s.mission.ledger.is_some() {
+            s.mission.ledger = None;
+            super::refit(s, false);
+        } else {
+            let target = s.mission.focus.clone().or_else(|| {
+                s.mission
+                    .placed
+                    .profiles
+                    .first()
+                    .map(|pp| pp.profile_id.clone())
+            });
+            if let Some(pid) = target {
+                super::ledger::open(s, &pid, tx);
+            }
+        }
+    });
+    let side_toggle = crate::design::panels::toggle_with(
+        s,
+        "mc-side-toggle",
+        if side_open {
+            "Hide right sidebar"
+        } else {
+            "Show Nova sidebar"
+        },
+        crate::design::panels::glyph(
+            "mc-side-toggle-glyph",
+            side_open,
+            true,
+            crate::design::panels::GLYPH_PX,
+            if side_open { p.text } else { p.text_muted },
+        )
+        .group_color(p.text),
+    )
+    .on_press(|s: &mut State, tx: &mut Tx| {
+        tx.animated();
+        if s.mission.sheet.is_some() {
+            super::sheet::close(s);
+            super::refit(s, false);
+        } else {
+            super::sheet::open_nova(s, tx);
+        }
+    });
+    let capsule_bg = if p.light {
+        rune::Color::BLACK.alpha(0.04)
+    } else {
+        rune::Color::WHITE.alpha(0.05)
+    };
+    let active = |btn: El, on: bool| {
+        if on {
+            btn.fill(if p.light { p.surface_card } else { p.active })
+                .border(1., p.border_strong)
+        } else {
+            btn
+        }
+    };
+    let toggles = row()
+        .key("mc-titlebar-toggles")
+        .h(crate::design::panels::TOGGLE_SIZE + 6.)
+        .px(4.)
+        .gap(2.)
+        .items_center()
+        .radius(10.)
+        .fill(capsule_bg)
+        .border(1., p.border)
+        .no_window_drag()
+        .child(active(work_toggle, work_open))
+        .child(active(side_toggle, side_open));
+
     bar = bar
         .child(
             el().w(1.)
@@ -137,6 +227,8 @@ pub fn titlebar_actions(s: &State, _k: &Kit) -> Option<El> {
                     "Back to the sidebar and chat  Ctrl+Shift+U"
                 ))
                 .on_press(|s: &mut State| super::classic(s)),
-        );
+        )
+        .child(el().w(4.))
+        .child(toggles);
     Some(bar)
 }
