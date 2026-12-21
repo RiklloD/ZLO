@@ -1,5 +1,6 @@
-//! What needs the person: the decisions Nova asks one at a time at the foot
-//! of the garden ([`decision`]); the open sheet asks the same in `ask.rs`.
+//! What needs the person: which decisions there are, which one is up, and
+//! what each answer does. `asking.rs` sets the one Nova asks at the foot of
+//! the garden, `ask.rs` the ones on the open sheet.
 //!
 //! **The safety rule (design section 9.3).** `Enter` takes the recommended
 //! choice only on a question, a failed check or a broken turn, and only when
@@ -8,14 +9,16 @@
 //! has the same weight, and `Enter` does nothing: the person clicks. Nova's
 //! suggestion is words beside a question's buttons, never a default, and is
 //! dropped for every other kind ([`suggestion`]). A start Nova proposes is
-//! the person's click too.
+//! the person's click too. The number keys follow the same rule: they answer
+//! questions, checks and broken turns, never an approval ([`take_number`]).
 //!
 //! Answering calls the gate's own command (`live::Request`); no surface has
 //! an answer path of its own, so the first answer wins everywhere.
 
 use std::collections::HashMap;
 
-use rune::{Color, El, TextStyle, Tx, col, row, text};
+use ironclaw_host_api::agent_plan::QuestionValue;
+use rune::Tx;
 use zlo_client::mission::{
     AttentionChoice, AttentionItem, AttentionKind, MissionOrigin, MissionPendingStart,
     MissionStartRequest,
@@ -23,7 +26,6 @@ use zlo_client::mission::{
 
 use super::live::{self, Decision, Request};
 use super::model;
-use super::words::elapsed;
 use crate::state::State;
 
 /// A project Nova wants to start, waiting for the person's word.
@@ -44,6 +46,11 @@ pub struct QueueState {
     pub stepping: Option<String>,
     /// The signal in the spotlight ([`Signal::id`]); `None` is the first.
     pub spot: Option<String>,
+    /// The question (its source ref) being answered in the person's own
+    /// words: the writing line is its answer.
+    pub writing: Option<String>,
+    /// The decision answered a moment ago, still in view with its answer lit.
+    pub held: Option<super::asking::Held>,
 }
 
 /// What a press on a choice does.
@@ -110,7 +117,7 @@ pub fn act(item: &AttentionItem, choice_id: &str) -> Act {
                         run_id: run_id.clone(),
                         call_id: item.source_ref.clone(),
                         field_id: field_id.clone(),
-                        label: option.label.clone(),
+                        value: QuestionValue::Choices(vec![option.label.clone()]),
                     })
                 }
                 _ => Act::Open,
@@ -176,6 +183,49 @@ pub fn answer(s: &mut State, source_ref: &str, choice_id: &str, tx: &mut Tx) {
     }
 }
 
+/// Whether `item` takes an answer in the person's own words from here.
+pub fn takes_words(item: &AttentionItem) -> bool {
+    item.kind == AttentionKind::Question
+        && item.question_open
+        && item.run_id.is_some()
+        && item.question_field_id.is_some()
+}
+
+/// The question being answered in words, while it still waits.
+pub fn writing(s: &State) -> Option<&AttentionItem> {
+    let source_ref = s.mission.queue.writing.as_deref()?;
+    let items = &s.mission.store.map.attention;
+    items.iter().find(|a| a.source_ref == source_ref)
+}
+
+/// Answer `source_ref` in the person's own words.
+pub fn answer_in_words(s: &mut State, source_ref: &str, words: String) {
+    let Some(item) = find(s, source_ref) else {
+        return;
+    };
+    let (Some(run_id), Some(field_id)) = (item.run_id, item.question_field_id) else {
+        return;
+    };
+    // Beside choices the words stand where a pick would; alone they are text.
+    let value = if item.choices.is_empty() {
+        QuestionValue::Text(words)
+    } else {
+        QuestionValue::Choices(vec![words])
+    };
+    s.mission.store.drop_attention(source_ref);
+    s.mission.queue.suggested.remove(source_ref);
+    live::send(
+        s,
+        Request::AnswerQuestion {
+            thread_id: item.thread_id,
+            run_id,
+            call_id: item.source_ref,
+            field_id,
+            value,
+        },
+    );
+}
+
 /// Answer every item of a stack with the same choice.
 pub fn answer_all(s: &mut State, source_refs: &[String], choice_id: &str, tx: &mut Tx) {
     for source_ref in source_refs {
@@ -207,6 +257,11 @@ pub fn confirm_start(s: &mut State, tx: &mut Tx) {
     let start = confirm.start;
     super::began(s, &start.profile_id, &start.prompt);
     s.mission.rig.spark(&start.profile_id);
+    super::say(
+        s,
+        format!("{} is starting on it.", profile_name(s, &start.profile_id)),
+        tx,
+    );
     live::send(
         s,
         Request::Start(MissionStartRequest {
@@ -241,11 +296,6 @@ pub fn stacks(s: &State) -> Vec<Vec<AttentionItem>> {
 /// Left unseen past its wait: the card says so until it is seen.
 pub(super) fn nudging(item: &AttentionItem) -> bool {
     item.nudged_at.is_some() && item.seen_at.is_none()
-}
-
-fn caption(s: &State, words: String, ink: Color) -> El {
-    let _ = s;
-    text(words).font(TextStyle::new(11.5, 500.)).color(ink)
 }
 
 /// One thing Nova holds up for the person: a start it proposes, or a stack
@@ -321,10 +371,27 @@ pub fn spot(s: &State, signals: &[Signal]) -> usize {
         .unwrap_or(0)
 }
 
+/// What Nova asks here. Up close it only speaks of the planet it is at: the
+/// rest waits for the person to come back out.
+pub fn asked(s: &State) -> Vec<Signal> {
+    let mut all = signals(s);
+    if let Some(focus) = &s.mission.focus {
+        all.retain(|x| x.profile_id() == focus);
+    }
+    all
+}
+
+/// The one it asks now.
+pub fn spotlight(s: &State) -> Option<Signal> {
+    let all = asked(s);
+    let at = spot(s, &all);
+    all.into_iter().nth(at)
+}
+
 /// Turn the spotlight to the next signal (or the one before), round and
 /// round. Nothing is answered and nothing is marked seen: Nova only looks.
 pub fn step(s: &mut State, forward: bool, tx: &mut Tx) -> bool {
-    let all = signals(s);
+    let all = asked(s);
     if all.len() < 2 {
         return false;
     }
@@ -356,7 +423,7 @@ pub fn spot_on_start(s: &mut State) {
     s.mission.queue.spot = Some(START_ID.to_string());
 }
 
-fn profile_name(s: &State, profile_id: &str) -> String {
+pub(super) fn profile_name(s: &State, profile_id: &str) -> String {
     s.mission
         .store
         .map
@@ -372,6 +439,8 @@ fn profile_name(s: &State, profile_id: &str) -> String {
 pub struct Answer {
     pub(super) key: String,
     pub label: String,
+    /// What the choice means, in the agent's words.
+    pub(super) more: Option<String>,
     refs: Vec<String>,
     choice: String,
     next: Option<String>,
@@ -383,11 +452,6 @@ impl Answer {
     /// The choice it stands for, as the gateway names it.
     pub(super) fn choice_id(&self) -> &str {
         &self.choice
-    }
-
-    /// Whether it answers the question `source_ref` names.
-    pub(super) fn is_for(&self, source_ref: &str) -> bool {
-        self.refs.iter().any(|r| r == source_ref)
     }
 }
 
@@ -412,6 +476,7 @@ pub fn answers(s: &State, stack: &[AttentionItem]) -> Vec<Answer> {
             } else {
                 choice.label.clone()
             },
+            more: choice.description.clone(),
             refs: if many {
                 refs.clone()
             } else {
@@ -427,144 +492,69 @@ pub fn answers(s: &State, stack: &[AttentionItem]) -> Vec<Answer> {
 }
 
 /// Take one of a stack's answers.
-fn take(s: &mut State, answer: &(Vec<String>, String, Option<String>), tx: &mut Tx) {
-    answer_all(s, &answer.0, &answer.1, tx);
-    s.mission.queue.stepping = answer.2.clone();
+pub(super) fn take(s: &mut State, answer: &Answer, tx: &mut Tx) {
+    answer_all(s, &answer.refs, &answer.choice, tx);
+    s.mission.queue.stepping = answer.next.clone();
 }
 
-/// Take `answer`, from wherever it was offered.
-pub(super) fn choose(s: &mut State, answer: Answer, tx: &mut Tx) {
-    take(s, &(answer.refs, answer.choice, answer.next), tx);
+/// Whether taking `answer` settles it, rather than opening its thread.
+pub(super) fn settles(s: &State, answer: &Answer) -> bool {
+    answer
+        .refs
+        .iter()
+        .filter_map(|r| find(s, r))
+        .all(|item| matches!(act(&item, &answer.choice), Act::Send(_)))
 }
 
-/// A number key: the answer with that number to what Nova asks now. `false`
-/// when nothing is asked, or it has no such answer.
+/// Whether a stack's answers have numbers: only where a default could be
+/// allowed at all. An approval is never one keystroke away.
+pub(super) fn numbered(stack: &[AttentionItem]) -> bool {
+    stack.first().is_some_and(|a| !a.kind.forbids_preselect())
+}
+
+/// A number key: the answer with that number to what Nova asks now. While
+/// anything is asked the key is taken, whether or not it answers: the next
+/// question may have come up under the person's finger, and a digit must
+/// neither approve something nor fly the camera away from it.
 pub fn take_number(s: &mut State, n: usize, tx: &mut Tx) -> bool {
-    if s.mission.bar.commanding() || folded(s) {
+    if !super::asking::hears(s) {
         return false;
     }
-    let all = signals(s);
-    let Some(Signal::Decision(stack)) = all.get(spot(s, &all)) else {
-        return false;
+    if s.mission.queue.held.is_some() {
+        return true;
+    }
+    let stack = match spotlight(s) {
+        Some(Signal::Decision(stack)) => stack,
+        Some(Signal::Start(_)) => return true,
+        None => return false,
     };
-    let Some(answer) = answers(s, stack).into_iter().nth(n.wrapping_sub(1)) else {
-        return false;
-    };
-    take(s, &(answer.refs, answer.choice, answer.next), tx);
+    if numbered(&stack) {
+        let all = answers(s, &stack);
+        match all.get(n.wrapping_sub(1)) {
+            Some(answer) => super::asking::take(s, answer, tx),
+            None if n == all.len() + 1 && takes_words(&stack[0]) => {
+                super::asking::write(s, &stack[0].source_ref, tx);
+            }
+            None => {}
+        }
+    }
     true
 }
 
-/// One answer as a plate: its number, then its words.
-fn plate(
-    s: &State,
-    key: String,
-    n: Option<usize>,
-    label: String,
-    default: bool,
-    quiet: bool,
-) -> El {
-    let p = &s.palette;
-    let (fill, ink, faint) = if default {
-        (p.text, p.bg, p.bg.alpha(0.6))
-    } else if quiet {
-        (Color::TRANSPARENT, p.text_muted, p.text_faint)
-    } else {
-        (p.text.alpha(0.09), p.text, p.text_muted)
+/// "One by one" on a stack answered together, and back.
+pub(super) fn step_through(s: &mut State, first_ref: &str, tx: &mut Tx) {
+    tx.animated();
+    let q = &mut s.mission.queue;
+    q.stepping = match q.stepping.take() {
+        Some(on) if on == first_ref => None,
+        _ => Some(first_ref.to_string()),
     };
-    row()
-        .key(key)
-        .h(ANSWER_H)
-        .px(13.)
-        .gap(8.)
-        .center_y()
-        .radius(10.)
-        .fill(fill)
-        .hover_fill(if default {
-            p.text.mix(p.bg, 0.12)
-        } else {
-            p.text.alpha(0.15)
-        })
-        .press_scale(crate::design::motion::press())
-        .role("button")
-        .cursor(rune::Cursor::Pointer)
-        .label(label.clone())
-        .children(n.map(|n| {
-            text(n.to_string())
-                .font(TextStyle::new(12., 500.))
-                .color(faint)
-        }))
-        .child(text(label).font(TextStyle::new(13.5, 550.)).color(ink))
-}
-
-/// A stack's answers side by side, numbered as their keys are.
-fn choices(s: &State, stack: &[AttentionItem], numbered: bool) -> El {
-    let p = &s.palette;
-    let mut buttons = row().gap(6.).center_y();
-    let Some(first) = stack.first() else {
-        return buttons;
-    };
-    let stepping = s.mission.queue.stepping.as_deref() == Some(first.source_ref.as_str());
-    for (i, x) in answers(s, stack).into_iter().enumerate() {
-        let taken = (x.refs, x.choice, x.next);
-        buttons = buttons.child(
-            plate(
-                s,
-                x.key,
-                numbered.then_some(i + 1),
-                x.label,
-                x.default,
-                x.quiet,
-            )
-            .on_press(move |s: &mut State, tx: &mut Tx| take(s, &taken, tx)),
-        );
-    }
-    if stack.len() > 1 {
-        let first_ref = first.source_ref.clone();
-        let label = if stepping {
-            "Answer together".to_string()
-        } else {
-            "One by one".to_string()
-        };
-        let key = format!("mc-q-{first_ref}-step");
-        buttons = buttons.child(plate(s, key, None, label, false, true).on_press(
-            move |s: &mut State, tx: &mut Tx| {
-                tx.animated();
-                let q = &mut s.mission.queue;
-                q.stepping = match q.stepping.take() {
-                    Some(on) if on == first_ref => None,
-                    _ => Some(first_ref.clone()),
-                };
-            },
-        ));
-    }
-    if (stack.len() == 1 || stepping)
-        && let Some(choice) = suggestion(s, first)
-    {
-        buttons = buttons.child(
-            caption(s, format!("Nova suggests {}", choice.label), p.text_muted)
-                .key(format!("mc-q-{}-nova", first.source_ref)),
-        );
-    }
-    buttons
 }
 
 /// The matched id the question carries from Nova into the sheet, so it
 /// keeps its identity as it travels.
 pub fn question_id(source_ref: &str) -> String {
     format!("mc-ask-{source_ref}")
-}
-
-/// The decision's question, at the largest size on the screen.
-fn question(s: &State, words: String, source_ref: Option<&str>) -> El {
-    let q = text(words)
-        .font(crate::design::display(QUESTION_PT).lh(QUESTION_LINE))
-        .color(s.palette.text)
-        .wrap_anywhere()
-        .max_lines(2);
-    match source_ref {
-        Some(r) => q.key(question_id(r)).matched(question_id(r)),
-        None => q,
-    }
 }
 
 /// What a stack asks, in one line.
@@ -583,135 +573,4 @@ pub(super) fn headline(s: &State, stack: &[AttentionItem]) -> String {
     } else {
         first.question.clone()
     }
-}
-
-const QUESTION_PT: f32 = 21.;
-const QUESTION_LINE: f32 = 26.;
-const WHY_LINE: f32 = 19.;
-const ANSWER_H: f32 = 34.;
-
-/// Who a signal is from: the profile, and the place in it.
-pub fn place(s: &State, signal: &Signal) -> (String, String) {
-    match signal {
-        Signal::Start(confirm) => (
-            profile_name(s, &confirm.start.profile_id),
-            "Nova would like to start this".into(),
-        ),
-        Signal::Decision(stack) => stack.first().map_or_else(Default::default, |a| {
-            let mut place = a.project_title.clone();
-            if let Some(sub) = &a.subagent_title {
-                place.push_str(&format!(", {sub}"));
-            }
-            place.push_str(&format!(" · {}", elapsed(a.raised_at, s.mission.now_ms())));
-            (profile_name(s, &a.profile_id), place)
-        }),
-    }
-}
-
-/// What a signal asks, and the one quieter line of why.
-fn asks(s: &State, signal: &Signal) -> (String, Option<String>) {
-    match signal {
-        Signal::Start(confirm) => (
-            confirm.start.prompt.clone(),
-            Some(match &confirm.message {
-                Some(message) => format!("{message} Approvals stay on."),
-                None => "A new project. Approvals stay on.".to_string(),
-            }),
-        ),
-        Signal::Decision(stack) => {
-            let why = match stack.first() {
-                Some(a) if stack.iter().any(nudging) => Some(format!(
-                    "This has waited {}.",
-                    elapsed(a.raised_at, s.mission.now_ms())
-                )),
-                Some(a) if stack.len() == 1 => a.why.clone(),
-                _ => None,
-            };
-            (headline(s, stack), why)
-        }
-    }
-}
-
-/// What Nova asks, at the foot of the garden: the question, why, and the
-/// answers. A press on the words goes to where it came from.
-pub fn decision(s: &State, signal: &Signal, width: f32) -> El {
-    let p = &s.palette;
-    let (ask, why) = asks(s, signal);
-    let source_ref = match signal {
-        Signal::Decision(stack) => stack.first().map(|a| a.source_ref.as_str()),
-        Signal::Start(_) => None,
-    };
-    let mut words = col()
-        .key("mc-ask-words")
-        .w(width)
-        .items_center()
-        .gap(4.)
-        .child(question(s, ask, source_ref).align(rune::Align::Center));
-    if let Some(why) = why {
-        words = words.child(
-            text(why)
-                .key("mc-ask-why")
-                .font(TextStyle::new(13.5, 400.).lh(WHY_LINE))
-                .color(p.text_muted)
-                .max_w(width * 0.86)
-                .align(rune::Align::Center)
-                .wrap_anywhere()
-                .max_lines(2),
-        );
-    }
-    let answers = match signal {
-        // No default here either: starting work is the person's click.
-        Signal::Start(_) => row()
-            .gap(6.)
-            .child(
-                plate(
-                    s,
-                    "mc-confirm-start".into(),
-                    None,
-                    "Start it".into(),
-                    false,
-                    false,
-                )
-                .on_press(confirm_start),
-            )
-            .child(
-                plate(
-                    s,
-                    "mc-confirm-cancel".into(),
-                    None,
-                    "Not now".into(),
-                    false,
-                    true,
-                )
-                .on_press(|s: &mut State, tx: &mut Tx| {
-                    tx.animated();
-                    s.mission.queue.confirm = None;
-                }),
-            ),
-        Signal::Decision(stack) => choices(s, stack, true),
-    };
-    if let Signal::Decision(stack) = signal
-        && let Some(item) = stack.first().cloned()
-    {
-        words = words
-            .cursor(rune::Cursor::Pointer)
-            .on_press(move |s: &mut State, tx: &mut Tx| {
-                super::go_to_attention(s, &item, tx);
-            });
-    }
-    col()
-        .key("mc-ask")
-        .w(width)
-        .items_center()
-        .gap(12.)
-        .role("group")
-        .label(match signal {
-            Signal::Start(_) => "Nova proposes a project".to_string(),
-            Signal::Decision(stack) => format!(
-                "Needs you: {}",
-                stack.first().map_or("", |a| a.question.as_str())
-            ),
-        })
-        .child(words)
-        .child(answers)
 }

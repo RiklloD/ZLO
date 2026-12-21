@@ -110,6 +110,7 @@ fn approval(source: &str, thread: &str, root: &str, profile: &str) -> AttentionI
         nudged_at: None,
         run_id: Some("run-push".into()),
         question_field_id: None,
+        question_open: false,
     }
 }
 
@@ -531,6 +532,7 @@ fn the_map_is_framed_under_everything_novas_deck_shows() {
         s.mission.toast = Some(super::Toast {
             text: "Settled".into(),
             undo: true,
+            retry: None,
             until: None,
         });
     });

@@ -55,13 +55,6 @@ pub const ROW_HEIGHT: f32 = 34.;
 
 pub const FONT_SANS: &str = "Host Grotesk";
 pub const FONT_MONO: &str = "JetBrains Mono";
-pub const FONT_DISPLAY: &str = FONT_SANS;
-
-pub const fn display(size: f32) -> rune::TextStyle {
-    rune::TextStyle::new(size, 700.)
-        .family(rune::Family::Named(FONT_DISPLAY))
-        .tracking(-0.028 * size)
-}
 
 /// Static weight instances from google/fonts (ofl/hostgrotesk and
 /// ofl/jetbrainsmono). Display and UI share Host Grotesk.
@@ -316,12 +309,6 @@ fn bundled_typefaces_shape_without_fallback() {
     use rune::{Family, TextStyle, text::TextSystem};
 
     let mut system = TextSystem::new(FONTS, FAMILIES);
-    assert_eq!(display(16.).family, Family::Named("Host Grotesk"));
-    assert_eq!(display(16.).weight, 700.);
-    let title = system.layout_rich("Nova 0123456789", &[], display(16.), 1., None);
-    let mut runs = title.lines().flat_map(|line| line.runs());
-    let first = runs.next().expect("display title shaped");
-    assert!(first.font().data.as_ref() == FONTS[3]);
     let mut faces = FONTS.iter();
     for (family, name, weights) in [
         (Family::Sans, "Host Grotesk", &[400, 500, 600, 700][..]),

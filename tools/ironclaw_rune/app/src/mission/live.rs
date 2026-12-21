@@ -19,6 +19,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
+use ironclaw_host_api::agent_plan::{QuestionAnswer, QuestionValue};
 use rune::Tx;
 use zlo_client::mission::{
     MapEnvironment, MissionAttentionMarkRequest, MissionHintEvent, MissionHintKind,
@@ -28,10 +29,15 @@ use zlo_client::mission::{
 use zlo_client::{Backend, Client, ClientError, MissionEventStream, MissionStreamMessage};
 
 use super::model::{self, NodeId};
+use super::{phrase, talk};
 use crate::state::{Conn, Page, State};
 
 /// The least time between two reads of one computer's map.
 pub const FETCH_GAP: Duration = Duration::from_millis(250);
+
+/// How long a failed read waits for its next try, the first time and after.
+const READ_AGAIN: Duration = Duration::from_secs(2);
+const READ_AGAIN_LATER: Duration = Duration::from_secs(20);
 
 /// What a gate is answered with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,7 +53,7 @@ pub enum Request {
     MarkRead(MissionMarkReadRequest),
     Settle(MissionSettleRequest),
     Start(MissionStartRequest),
-    /// Make sure Nova's thread exists, and open it in the sheet.
+    /// Make sure Nova's thread exists, and show it.
     NovaThread,
     /// A message to Nova (its thread is made first if need be).
     NovaMessage(String),
@@ -63,14 +69,14 @@ pub enum Request {
         gate_ref: String,
         decision: Decision,
     },
-    /// A question, answered with one of its options: the form's field id
-    /// and the option's label, both as the attention item carries them.
+    /// A question, answered with one of its options (by its label) or in the
+    /// person's own words; the form's field id is the attention item's.
     AnswerQuestion {
         thread_id: String,
         run_id: String,
         call_id: String,
         field_id: String,
-        label: String,
+        value: QuestionValue,
     },
     /// "Keep": pin a project to the map, or let it go.
     Keep {
@@ -139,6 +145,8 @@ struct Source {
     revision: u64,
     /// A linked computer that is not connected now: its nodes draw dimmed.
     gone: bool,
+    /// Reads that failed in a row.
+    failed: u32,
 }
 
 /// `None` is the computer in use; `Some(key)` a linked one.
@@ -147,11 +155,20 @@ type Who = Option<String>;
 #[derive(Default)]
 pub struct Live {
     sources: BTreeMap<Who, Source>,
+    /// Why this computer's map cannot be read, in plain words, once a second
+    /// try has failed too.
+    pub(super) trouble: Option<String>,
     /// What the sources were last reconciled against.
     synced: Option<u64>,
     /// Every request, in order (tests read it; a fixture sends nothing).
     #[cfg(test)]
     pub sent: Vec<Request>,
+}
+
+impl Live {
+    pub(super) fn trouble(&self) -> Option<&str> {
+        self.trouble.as_deref()
+    }
 }
 
 fn source_of<'a>(s: &'a mut State, who: &Who) -> &'a mut Source {
@@ -352,6 +369,7 @@ pub fn present(s: &mut State, directive: &MissionPresentDirective, tx: &mut Tx) 
     match directive.action {
         MissionPresentAction::FlyToProfile => {
             if let Some(profile_id) = &directive.profile_id {
+                talk::led(s, profile_id);
                 super::close_panels(s);
                 super::focus_profile(s, profile_id);
             }
@@ -363,6 +381,7 @@ pub fn present(s: &mut State, directive: &MissionPresentDirective, tx: &mut Tx) 
                 })
             });
             if let Some((profile_id, project_id)) = profile {
+                talk::led(s, &profile_id);
                 super::close_panels(s);
                 super::focus_profile(s, &profile_id);
                 s.mission.cursor = Some(NodeId::Project(project_id));
@@ -489,6 +508,14 @@ fn fetch(s: &mut State, who: &Who) {
         let source = source_of(s, &from);
         source.fetching = false;
         let again = std::mem::take(&mut source.stale);
+        source.failed = match &result {
+            Ok(_) => 0,
+            Err(_) => source.failed.saturating_add(1),
+        };
+        if result.is_ok() && from.is_none() && s.mission.live.trouble.take().is_some() {
+            tx.animated();
+        }
+        let source = source_of(s, &from);
         match result {
             // An older read overtaken by a newer one changes nothing.
             Ok(map) if asked > source.taken => {
@@ -498,9 +525,23 @@ fn fetch(s: &mut State, who: &Who) {
                 remerge(s);
             }
             Ok(_) => {}
-            // The map keeps what it last knew; the stream's next word, or
-            // the next change, reads again.
-            Err(e) => tracing::debug!(error = %e, "mission map not read"),
+            // The map keeps what it last knew and tries again by itself.
+            // Nova says so only once that has failed too.
+            Err(e) => {
+                tracing::debug!(error = %e, "mission map not read");
+                let wait = if source.failed == 1 {
+                    READ_AGAIN
+                } else {
+                    READ_AGAIN_LATER
+                };
+                source.due = Some(Instant::now() + wait);
+                let twice = source.failed > 1;
+                tx.wake_after(wait);
+                if twice && from.is_none() {
+                    tx.animated();
+                    s.mission.live.trouble = Some(phrase::unreadable(&e));
+                }
+            }
         }
         if again {
             schedule(s, &from, tx);
@@ -577,13 +618,34 @@ fn ask<F, Fut, T>(
     }
 }
 
+/// What did not happen, when `request` is refused.
+fn undone(request: &Request) -> &'static str {
+    match request {
+        Request::Start(_) => "That didn't start.",
+        Request::Settle(_) => "That didn't settle.",
+        Request::ResolveGate { .. }
+        | Request::AnswerQuestion { .. }
+        | Request::DeclineAgentAsk { .. } => "Your answer didn't get through.",
+        Request::Message { .. } => "Your words didn't get through.",
+        _ => "That didn't go through.",
+    }
+}
+
 /// A change went through (or did not): read what the gateway holds now. A
-/// refusal is said once, above the bar.
-fn settled<T>(s: &mut State, result: Result<T, ClientError>, tx: &mut Tx) -> Option<T> {
+/// refusal is said once, in plain words, with the way to try again.
+fn settled<T>(
+    s: &mut State,
+    asked: Request,
+    result: Result<T, ClientError>,
+    tx: &mut Tx,
+) -> Option<T> {
     let value = match result {
         Ok(value) => Some(value),
         Err(e) => {
-            super::notice(s, e.to_string(), tx);
+            tracing::debug!(error = %e, "mission change refused");
+            let words = format!("{} {}", undone(&asked), phrase::refusal(&e));
+            let again = phrase::worth_retrying(&e).then_some(asked);
+            super::refused(s, words, again, tx);
             None
         }
     };
@@ -600,6 +662,7 @@ pub fn send(s: &mut State, request: Request) {
         return;
     }
     let who = request.thread().and_then(|t| runs_on(s, t));
+    let asked = request.clone();
     let channel = s
         .session
         .as_ref()
@@ -621,20 +684,20 @@ pub fn send(s: &mut State, request: Request) {
             s,
             &who,
             move |c| async move { c.mission_mark_read(&req).await },
-            |s, result, tx| {
-                settled(s, result, tx);
+            move |s, result, tx| {
+                settled(s, asked, result, tx);
             },
         ),
         Request::Settle(req) => ask(
             s,
             &who,
             move |c| async move { c.mission_settle(&req).await },
-            |s, result, tx| {
-                settled(s, result, tx);
+            move |s, result, tx| {
+                settled(s, asked, result, tx);
             },
         ),
         Request::Start(req) => {
-            let asked = req.clone();
+            let start = req.clone();
             ask(
                 s,
                 &who,
@@ -642,15 +705,15 @@ pub fn send(s: &mut State, request: Request) {
                 move |s, result, tx| {
                     // The gateway wants the person's word first (a start
                     // Nova asked for): the card above the bar asks.
-                    if let Some(reply) = settled(s, result, tx)
+                    if let Some(reply) = settled(s, asked, result, tx)
                         && reply.needs_confirmation
                     {
                         tx.animated();
                         s.mission.queue.confirm = Some(super::queue::Confirm {
                             start: zlo_client::mission::MissionPendingStart {
-                                profile_id: asked.profile_id,
-                                prompt: asked.prompt,
-                                goal: asked.goal,
+                                profile_id: start.profile_id,
+                                prompt: start.prompt,
+                                goal: start.goal,
                             },
                             message: reply.confirmation_reason,
                         });
@@ -664,14 +727,8 @@ pub fn send(s: &mut State, request: Request) {
             &None,
             |c| async move { c.mission_nova_thread().await },
             |s, result, tx| match result {
-                Ok(nova) => {
-                    s.mission.store.map.nova_thread_id = Some(nova.thread_id);
-                    // Still wanted: the sheet was not closed meanwhile.
-                    if s.mission.sheet.as_ref().is_some_and(|x| x.nova) {
-                        super::sheet::open_nova(s, tx);
-                    }
-                }
-                Err(e) => super::notice(s, e.to_string(), tx),
+                Ok(nova) => talk::arrived(s, nova.thread_id, tx),
+                Err(e) => talk::unreachable(s, phrase::refusal(&e), tx),
             },
         ),
         Request::NovaMessage(text) => ask(
@@ -683,13 +740,19 @@ pub fn send(s: &mut State, request: Request) {
                     .await?;
                 Ok(nova.thread_id)
             },
-            |s, result, tx| {
-                if let Some(thread_id) = settled(s, result, tx) {
-                    s.mission.store.map.nova_thread_id = Some(thread_id);
+            |s, result, tx| match result {
+                Ok(thread_id) => {
+                    // They are Nova's now: its thread shows them.
+                    s.mission.talk.waiting = None;
+                    talk::arrived(s, thread_id, tx);
                 }
+                Err(e) => talk::unreachable(s, phrase::refusal(&e), tx),
             },
         ),
-        Request::Ledger { request, asked } => {
+        Request::Ledger {
+            request,
+            asked: number,
+        } => {
             let profile_id = request.profile_id.clone();
             let more = request.cursor.is_some();
             ask(
@@ -697,7 +760,7 @@ pub fn send(s: &mut State, request: Request) {
                 &None,
                 move |c| async move { c.mission_ledger(&request).await },
                 move |s, result: Result<MissionLedgerPage, ClientError>, _| {
-                    super::ledger::landed(s, &profile_id, asked, more, result);
+                    super::ledger::landed(s, &profile_id, number, more, result);
                 },
             );
         }
@@ -718,8 +781,8 @@ pub fn send(s: &mut State, request: Request) {
                     c.resolve_gate(&thread_id, &run_id, &gate_ref, decision)
                         .await
                 },
-                |s, result, tx| {
-                    settled(s, result, tx);
+                move |s, result, tx| {
+                    settled(s, asked, result, tx);
                 },
             );
         }
@@ -733,8 +796,8 @@ pub fn send(s: &mut State, request: Request) {
                 s,
                 &who,
                 move |c| async move { c.inbox_mutate(&thread_id, action, None).await },
-                |s, result, tx| {
-                    settled(s, result, tx);
+                move |s, result, tx| {
+                    settled(s, asked, result, tx);
                 },
             );
         }
@@ -743,13 +806,12 @@ pub fn send(s: &mut State, request: Request) {
             run_id,
             call_id,
             field_id,
-            label,
+            value,
         } => {
-            use ironclaw_host_api::agent_plan::{QuestionAnswer, QuestionValue};
             let open = thread_id.clone();
             let gate_ref = question_gate_ref(&call_id);
             let answer = QuestionAnswer {
-                values: [(field_id, QuestionValue::Choices(vec![label]))].into(),
+                values: [(field_id, value)].into(),
             };
             ask(
                 s,
@@ -761,7 +823,7 @@ pub fn send(s: &mut State, request: Request) {
                 move |s, result, tx| {
                     // The gate refused (the form changed, or was answered
                     // elsewhere): its sheet has the whole form.
-                    if settled(s, result, tx).is_none() {
+                    if settled(s, asked, result, tx).is_none() {
                         let id = NodeId::Task(open.clone());
                         if s.mission.store.task(&open).is_some() {
                             super::open_node(s, &id, tx);
@@ -777,8 +839,8 @@ pub fn send(s: &mut State, request: Request) {
                 c.answer_agent_request(&request_id, &zlo_client::peer::AgentRequestAnswer::Decline)
                     .await
             },
-            |s, result, tx| {
-                settled(s, result, tx);
+            move |s, result, tx| {
+                settled(s, asked, result, tx);
             },
         ),
         Request::RunGoalCheck {
@@ -795,8 +857,8 @@ pub fn send(s: &mut State, request: Request) {
                 )
                 .await
             },
-            |s, result, tx| {
-                settled(s, result, tx);
+            move |s, result, tx| {
+                settled(s, asked, result, tx);
             },
         ),
         Request::Continue { thread_id, run_id } => ask(
@@ -813,8 +875,8 @@ pub fn send(s: &mut State, request: Request) {
                         .map(|_| ()),
                 }
             },
-            |s, result, tx| {
-                settled(s, result, tx);
+            move |s, result, tx| {
+                settled(s, asked, result, tx);
             },
         ),
         Request::Message { thread_id, text } => ask(
@@ -824,8 +886,8 @@ pub fn send(s: &mut State, request: Request) {
                 c.send_message(&channel, &thread_id, &text, Vec::new())
                     .await
             },
-            |s, result, tx| {
-                settled(s, result, tx);
+            move |s, result, tx| {
+                settled(s, asked, result, tx);
             },
         ),
     }
