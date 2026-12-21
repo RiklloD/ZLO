@@ -880,6 +880,7 @@ pub(crate) fn adopt(s: &mut State, computer: Computer, descriptor: Option<Enviro
 
 /// Per-computer state the new computer must not see.
 pub(crate) fn reset_for_switch(s: &mut State) {
+    crate::mission::computer_switched(s);
     s.chat = None;
     // New stream slots on the new computer.
     s.stream_lanes = Default::default();
@@ -1016,13 +1017,12 @@ mod tests {
         let slow = Gateway::start(vec![Answer::ok(descriptor()).after(Duration::from_secs(5))]);
         let fast = Gateway::start(vec![Answer::ok(descriptor())]);
         let started = Instant::now();
-        let (rank, origin, d) =
-            race_descriptors(
-                vec![(0, slow.base_url.clone()), (1, fast.base_url.clone())],
-                None,
-            )
-                .await
-                .unwrap();
+        let (rank, origin, d) = race_descriptors(
+            vec![(0, slow.base_url.clone()), (1, fast.base_url.clone())],
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(
             (rank, origin.as_str(), d.label.as_str()),
             (1, fast.base_url.as_str(), "Mac")
@@ -1041,13 +1041,12 @@ mod tests {
             status: 404,
             ..Answer::fail()
         }]);
-        let mut failures =
-            race_descriptors(
-                vec![(0, down.base_url.clone()), (1, old.base_url.clone())],
-                None,
-            )
-                .await
-                .unwrap_err();
+        let mut failures = race_descriptors(
+            vec![(0, down.base_url.clone()), (1, old.base_url.clone())],
+            None,
+        )
+        .await
+        .unwrap_err();
         failures.sort_by_key(|(rank, ..)| *rank);
         assert_eq!(failures.len(), 2);
         let (_, origin, e) = failures.pop().unwrap();

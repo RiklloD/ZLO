@@ -20,7 +20,8 @@ pub(crate) fn connected(
     // The launch (or failure) screen giving way to the app is what the
     // person is waiting on: this one reply crossfades (`shell::view`). A
     // route refresh, already on the app, lands as replies do.
-    if !matches!(s.conn, Conn::Ready) {
+    let first = !matches!(s.conn, Conn::Ready);
+    if first {
         tx.animated();
     }
     s.workspace.connect_attempt = 0;
@@ -58,6 +59,13 @@ pub(crate) fn connected(
     // stays on screen instead of the last thread opened there.
     let triage_draft = triage::connected(s);
     if triage_draft || draft::runs_on::connected(s) {
+        return;
+    }
+    // Mission Control stays: a thread opens there when the person opens it.
+    if s.page == Page::Mission {
+        if first {
+            crate::mission::open(s);
+        }
         return;
     }
     let reopen = reopen.filter(|id| {

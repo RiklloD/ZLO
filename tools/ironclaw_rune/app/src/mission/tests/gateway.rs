@@ -7,9 +7,9 @@ use zlo_client::mission::{
 };
 
 use super::super::live::{on_hint, present, take};
-use super::super::{apply_hint, fixtures, open_thread};
+use super::super::{apply_hint, fixtures, open_project, open_thread};
 use super::*;
-use crate::state::Page;
+use crate::state::{Conn, Page};
 
 #[test]
 fn what_an_agent_does_lands_without_a_read_and_a_new_task_keeps_the_place() {
@@ -189,4 +189,44 @@ fn a_thread_on_another_computer_never_opens_on_this_one() {
     // One that runs here opens here.
     rt.update(|s, _| open_thread(s, "zlo-build"));
     assert_eq!(rt.state.page, Page::Chat);
+}
+
+/// The computer answers, at launch or again after a drop: the home screen
+/// stays, and what is open in it. It used to give way to the top thread.
+#[test]
+fn a_computer_that_answers_leaves_the_garden_on_screen() {
+    let answers = |s: &mut State, tx: &mut rune::Tx| {
+        let session = serde_json::from_str(r#"{"tenant_id":"t","user_id":"u"}"#).expect("session");
+        let list = s.workspace.inbox.list.clone();
+        crate::workspace::connected(s, session, list, None, tx);
+    };
+    let mut rt = runtime(|s| {
+        crate::workspace::fixtures::fixture_shell(s);
+        s.chat = None;
+        calm(s);
+        s.conn = Conn::Connecting;
+    });
+    rt.update(answers);
+    assert_eq!(rt.state.page, Page::Mission);
+    assert!(rt.state.chat.is_none(), "nothing opens by itself");
+
+    rt.update(|s, tx| open_project(s, "thesis-ch3", tx));
+    rt.update(answers);
+    assert_eq!(rt.state.page, Page::Mission);
+    assert!(rt.state.mission.sheet.is_some(), "an open sheet stays");
+
+    rt.update(|s, _| {
+        s.chat = None;
+        super::super::classic(s);
+    });
+    assert_eq!(rt.state.page, Page::Chat, "Classic has a thread to show");
+    assert!(rt.state.chat.is_some());
+
+    // Another computer: the sheet's thread is not there.
+    rt.update(|s, tx| {
+        super::super::open(s);
+        open_project(s, "thesis-ch3", tx);
+        crate::remote::connect::reset_for_switch(s);
+    });
+    assert!(rt.state.mission.sheet.is_none());
 }

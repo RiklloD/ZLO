@@ -460,22 +460,26 @@ pub fn toggle(s: &mut State) {
 }
 
 /// Back to the classic sidebar and chat. Nova's own thread, which this page
-/// hosts, is no chat there: the sidebar's first card is shown instead.
+/// hosts, is no chat there. With nothing to go back to (the app started
+/// here), the sidebar's first card is shown.
 pub fn classic(s: &mut State) {
     sheet::leave_draft(s);
     if talk::chat(s).is_some() {
         s.chat = None;
-        crate::workspace::open_first(s);
-        return;
     }
-    s.page = if s.chat.is_some() {
-        Page::Chat
-    } else {
-        Page::Draft
-    };
-    if s.page == Page::Draft && s.workspace.draft.is_none() {
+    if s.chat.is_some() {
         s.page = Page::Chat;
+    } else if s.workspace.draft.is_some() {
+        s.page = Page::Draft;
+    } else {
+        crate::workspace::open_first(s);
     }
+}
+
+/// The app leaves its computer: what was open here was a thread there.
+pub fn computer_switched(s: &mut State) {
+    sheet::close(s);
+    talk::close(s);
 }
 
 /// Stand the camera at a planet. One the section hides opens the garden
