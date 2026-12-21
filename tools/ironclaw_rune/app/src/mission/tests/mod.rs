@@ -180,6 +180,7 @@ fn approval(source: &str) -> AttentionItem {
         nudged_at: None,
         run_id: Some("run-push".into()),
         question_field_id: None,
+        question_open: false,
     }
 }
 

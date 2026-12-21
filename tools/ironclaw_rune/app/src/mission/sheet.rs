@@ -25,16 +25,15 @@ use crate::state::{Page, State};
 /// The open sheet. The body it stands beside is `MissionState::selected`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Sheet {
-    /// The thread it shows; `None` while Nova's is being made.
+    /// The thread it shows.
     pub thread: Option<String>,
     pub title: String,
-    pub nova: bool,
     /// "Show the work": the whole transcript instead of the brief.
     pub work: bool,
 }
 
 /// Make the thread's chat the open one without leaving the garden.
-fn host(s: &mut State, thread_id: &str) {
+pub(super) fn host(s: &mut State, thread_id: &str) {
     if s.chat.as_ref().is_none_or(|c| c.thread_id != thread_id) {
         crate::workspace::open_thread(s, thread_id.to_string());
     }
@@ -55,34 +54,12 @@ pub fn open(s: &mut State, thread_id: &str, title: String, remote: bool, tx: &mu
     s.mission.sheet = Some(Sheet {
         thread: Some(thread_id.to_string()),
         title,
-        nova: false,
         work: false,
     });
     if !remote {
         host(s, thread_id);
     }
     take_draft(s);
-}
-
-/// Open Nova's thread in the sheet (`mod+n`, a press on its glyph). The
-/// thread is made on first use; closing the sheet never stops Nova.
-pub fn open_nova(s: &mut State, tx: &mut Tx) {
-    tx.animated();
-    let thread = s.mission.store.map.nova_thread_id.clone();
-    leave_draft(s);
-    s.mission.ledger = None;
-    s.mission.drawer = None;
-    s.mission.selected = None;
-    s.mission.sheet = Some(Sheet {
-        thread: thread.clone(),
-        title: "Nova".into(),
-        nova: true,
-        work: true,
-    });
-    match thread {
-        Some(thread_id) => host(s, &thread_id),
-        None => super::live::send(s, super::live::Request::NovaThread),
-    }
 }
 
 /// Close the sheet. The run it showed is untouched.
@@ -166,6 +143,12 @@ fn say(s: &mut State, tx: &mut Tx) {
     }
     s.mission.reply.replace_text("");
     leave_draft(s);
+    // Its question takes words: they are the answer, not a message beside it.
+    if let Some(source_ref) = ask::takes_words(s) {
+        tx.animated();
+        super::queue::answer_in_words(s, &source_ref, words);
+        return;
+    }
     s.mission.reply.focused = true;
     #[cfg(test)]
     if let Some(thread_id) = s.chat.as_ref().map(|c| c.thread_id.clone()) {
@@ -638,7 +621,7 @@ pub(super) fn view(s: &State, k: &Kit) -> Option<Face> {
     let f = facts(s, thread).unwrap_or_default();
     let transcript = sheet.work.then(|| chat(s)).flatten();
     let sign = f.standing.as_ref().map(|x| x.sign).unwrap_or_default();
-    let tall = transcript.is_some() || pane::covers(s) || sheet.nova;
+    let tall = transcript.is_some() || pane::covers(s);
     let body = match transcript {
         Some(chat) => el()
             .key("mc-sheet-chat")
@@ -649,7 +632,6 @@ pub(super) fn view(s: &State, k: &Kit) -> Option<Face> {
             // The transcript brings sixteen points of its own.
             .px(GUTTER - 16.)
             .child(crate::chat::transcript_view(s, chat, k)),
-        None if sheet.nova => el().grow(1.),
         None => {
             let brief = pane::scroll("mc-sheet-scroll", brief(s, &f, k));
             if tall { brief.grow(1.) } else { brief }
@@ -662,33 +644,31 @@ pub(super) fn view(s: &State, k: &Kit) -> Option<Face> {
         .pt(4.)
         .pb(12.)
         .gap(8.);
-    if !sheet.nova {
-        // An idle one goes on when the person says so: it was never put away.
-        if f.idle {
-            let lead = thread.to_string();
-            foot = foot.child(
-                row().child(
-                    word(s, "mc-sheet-resume", "Resume")
-                        .h(38.)
-                        .px(16.)
-                        .fill(optics::wash(&s.palette))
-                        .on_press(move |s: &mut State, tx: &mut Tx| {
-                            tx.animated();
-                            super::live::send(
-                                s,
-                                super::live::Request::Continue {
-                                    thread_id: lead.clone(),
-                                    run_id: None,
-                                },
-                            );
-                        }),
-                ),
-            );
-        }
-        foot = foot
-            .children(field(s, sign == Sign::Asks, sign == Sign::Working))
-            .child(acts(s, sheet, &f));
+    // An idle one goes on when the person says so: it was never put away.
+    if f.idle {
+        let lead = thread.to_string();
+        foot = foot.child(
+            row().child(
+                word(s, "mc-sheet-resume", "Resume")
+                    .h(38.)
+                    .px(16.)
+                    .fill(optics::wash(&s.palette))
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        tx.animated();
+                        super::live::send(
+                            s,
+                            super::live::Request::Continue {
+                                thread_id: lead.clone(),
+                                run_id: None,
+                            },
+                        );
+                    }),
+            ),
+        );
     }
+    foot = foot
+        .children(field(s, sign == Sign::Asks, sign == Sign::Working))
+        .child(acts(s, sheet, &f));
     let content = col()
         .key("mc-sheet")
         .w_full()
@@ -699,11 +679,7 @@ pub(super) fn view(s: &State, k: &Kit) -> Option<Face> {
         .child(body)
         .child(foot);
     Some(Face {
-        key: if thread.is_empty() {
-            "nova".into()
-        } else {
-            thread.to_string()
-        },
+        key: thread.to_string(),
         tall,
         body: if tall { content.h_full() } else { content },
     })

@@ -1,6 +1,7 @@
 //! What waits on the person: how it is answered, and what no key may ever
 //! answer for them.
 
+use ironclaw_host_api::agent_plan::QuestionValue;
 use rune::Key;
 use zlo_client::mission::{
     MissionOrigin, MissionPendingStart, MissionPresentAction, MissionPresentDirective,
@@ -54,7 +55,7 @@ fn enter_takes_the_agents_own_recommendation_on_a_question() {
     let Some(Request::AnswerQuestion {
         call_id,
         field_id,
-        label,
+        value,
         run_id,
         ..
     }) = sent(&rt).last()
@@ -63,7 +64,10 @@ fn enter_takes_the_agents_own_recommendation_on_a_question() {
     };
     assert_eq!((call_id.as_str(), field_id.as_str()), ("ask-event", "q1"));
     assert_eq!(run_id, "run-ask-event");
-    assert_eq!(label, "Mark it Planned");
+    assert_eq!(
+        value,
+        &QuestionValue::Choices(vec!["Mark it Planned".into()])
+    );
     assert!(!waits(&rt, "ask-event"), "answered, it leaves at once");
 
     // A question whose form the gateway did not name is not answered blind:
@@ -142,18 +146,6 @@ fn a_press_on_an_approvals_button_answers_it_through_the_gate() {
         );
         assert!(!waits(&rt, "gate-push"));
     }
-}
-
-#[test]
-fn a_number_answers_the_question_nova_asks_and_flies_when_it_asks_none() {
-    let mut rt = runtime(waiting(questions()));
-    typed(&mut rt, "2");
-    let answered = sent(&rt).iter().rev().find_map(|r| match r {
-        Request::AnswerQuestion { label, .. } => Some(label.as_str()),
-        _ => None,
-    });
-    assert_eq!(answered, Some("Keep it hidden"));
-    assert_eq!(focus(&rt), None, "the same key did not also fly");
 }
 
 #[test]
@@ -257,16 +249,14 @@ fn a_start_nova_proposes_waits_for_the_persons_press() {
 #[test]
 fn looking_through_what_waits_answers_and_marks_nothing() {
     let mut rt = runtime(fixtures::overview_plain);
-    let at = |s: &State| {
-        let all = queue::signals(s);
-        all[queue::spot(s, &all)].id().to_string()
-    };
+    let at = |s: &State| queue::spotlight(s).expect("asked").id().to_string();
     let first = at(&rt.state);
-    rt.click("mc-ask-next");
-    land(&mut rt);
-    assert_ne!(at(&rt.state), first);
-    rt.click("mc-ask-next");
-    assert_eq!(at(&rt.state), first, "round and round");
+    let all = queue::signals(&rt.state).len();
+    for turn in 1..=all {
+        rt.click("mc-ask-on");
+        land(&mut rt);
+        assert_eq!(at(&rt.state) == first, turn == all, "round and round");
+    }
     assert_eq!(rt.state.mission.store.unseen().count(), 2);
     assert!(sent(&rt).is_empty());
     assert_eq!(focus(&rt), None, "Nova only looked");

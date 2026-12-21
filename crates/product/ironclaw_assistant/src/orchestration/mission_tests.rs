@@ -14,6 +14,9 @@ use ironclaw_orchestrator::inbox::AwaitingKind;
 use ironclaw_orchestrator::model::{ProfileId, ThreadScope, now_ms};
 use ironclaw_orchestrator::outcomes::OutcomeRecord;
 use ironclaw_orchestrator::profiles::ProfileOwner;
+use ironclaw_product_contracts::inbound_requests::{
+    ProductCreateThreadRequest, ProductSubmitTurnRequest,
+};
 use ironclaw_product_contracts::inbox::InboxAction;
 use ironclaw_product_contracts::mission::*;
 use ironclaw_product_contracts::profiles::{ApprovalMode, NOVA_PROFILE_ID, ProfileSettings};
@@ -27,6 +30,7 @@ use serde_json::json;
 
 use crate::mission_hints::MissionHintBus;
 use crate::orchestration::{MissionGateSources, OrchestratedProductSurface};
+use crate::product_surface_inbound::IntoProductInboundCommand;
 use crate::reborn_services::{CREATE_THREAD_COMMAND_ID, SUBMIT_TURN_COMMAND_ID, TIMELINE_VIEW};
 
 struct FakeInner {
@@ -45,20 +49,29 @@ impl Default for FakeInner {
 impl ProductSurface for FakeInner {
     async fn invoke(
         &self,
-        _caller: ProductSurfaceCaller,
+        caller: ProductSurfaceCaller,
         request: ProductSurfaceInvokeRequest,
     ) -> Result<ProductSurfaceInvokeResponse, ProductSurfaceError> {
+        // The real services normalize the body before anything else, so what
+        // they would refuse (a missing `client_action_id`) is refused here.
         match request.operation_id.as_str() {
             CREATE_THREAD_COMMAND_ID => {
+                let body: ProductCreateThreadRequest =
+                    serde_json::from_value(request.input).unwrap();
+                body.into_command(caller)?;
                 let n = self.next_id.fetch_add(1, Ordering::SeqCst);
                 let id = format!("created-{n}");
                 Ok(ProductSurfaceInvokeResponse {
                     output: json!({ "thread": { "thread_id": id } }),
                 })
             }
-            SUBMIT_TURN_COMMAND_ID => Ok(ProductSurfaceInvokeResponse {
-                output: json!({ "accepted": true }),
-            }),
+            SUBMIT_TURN_COMMAND_ID => {
+                let body: ProductSubmitTurnRequest = serde_json::from_value(request.input).unwrap();
+                body.into_command(caller)?;
+                Ok(ProductSurfaceInvokeResponse {
+                    output: json!({ "accepted": true }),
+                })
+            }
             _ => Err(ProductSurfaceError::not_found()),
         }
     }
@@ -263,6 +276,10 @@ async fn mission_attention_joins_native_questions_and_cli_approvals_with_safety_
         .unwrap();
     assert_eq!(q.question, "Keep WAL synchronous=NORMAL?");
     assert_eq!(q.why.as_deref(), Some("Cuts boot write stall by 120 ms."));
+    // One field, and `ask_user` takes other answers unless told not to: the
+    // map says it can be answered in words from the overview.
+    assert_eq!(q.question_field_id.as_deref(), Some("q1"));
+    assert!(q.question_open);
     assert!(
         q.choices
             .iter()
@@ -279,6 +296,7 @@ async fn mission_attention_joins_native_questions_and_cli_approvals_with_safety_
         .iter()
         .find(|a| a.kind == AttentionKind::CliApproval)
         .unwrap();
+    assert!(!ap.question_open, "an approval takes no other answer");
     // Approvals NEVER preselect any choice.
     assert!(ap.choices.iter().all(|c| !c.recommended));
     assert_eq!(ap.tool_name.as_deref(), Some("Bash"));
@@ -658,4 +676,48 @@ async fn private_to_nova_profile_blocks_read_answer_for_nova() {
         nova_err.is_err(),
         "private_to_nova must block Nova read_answer"
     );
+}
+
+/// Regression: "Missing field (client_action_id) (HTTP 400)" on the first
+/// word to Nova, and on every project started from the map.
+#[tokio::test]
+async fn threads_and_turns_the_server_starts_itself_carry_an_action_id() {
+    let (_dir, _db, engine, _catalog, _hints, surface) = setup().await;
+    engine
+        .store()
+        .create_profile(
+            &ProfileOwner::from(&scope()),
+            &ProfileId::new("prod").unwrap(),
+            &ProfileSettings {
+                display_name: "Prod".into(),
+                ..ProfileSettings::default()
+            },
+        )
+        .await
+        .unwrap();
+    let start = serde_json::to_value(MissionStartRequest {
+        profile_id: "prod".into(),
+        prompt: "Deploy hotfix".into(),
+        goal: None,
+        origin: MissionOrigin::Person,
+        confirmed: true,
+    })
+    .unwrap();
+    for (operation, input) in [
+        (MISSION_NOVA_THREAD_COMMAND_ID, json!({})),
+        (MISSION_START_COMMAND_ID, start),
+    ] {
+        let refused = surface
+            .invoke(
+                caller(),
+                ProductSurfaceInvokeRequest {
+                    operation_id: CapabilityId::new(operation).unwrap(),
+                    input,
+                    activity_id: ActivityId::new(),
+                },
+            )
+            .await
+            .err();
+        assert_eq!(refused, None, "{operation} was refused");
+    }
 }

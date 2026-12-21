@@ -17,9 +17,22 @@ use crate::state::State;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Address {
     Nova,
-    Profile { id: String, name: String },
-    Task { thread_id: String, title: String },
+    Profile {
+        id: String,
+        name: String,
+    },
+    Task {
+        thread_id: String,
+        title: String,
+    },
+    /// The question Nova holds up, answered in the person's own words.
+    Answer {
+        source_ref: String,
+    },
 }
+
+/// Nova, picked outright, among the profiles' ids.
+pub const NOVA: &str = "nova";
 
 impl Address {
     pub fn label(&self) -> String {
@@ -27,6 +40,7 @@ impl Address {
             Self::Nova => "Nova".into(),
             Self::Profile { name, .. } => format!("@{name}"),
             Self::Task { title, .. } => title.clone(),
+            Self::Answer { .. } => "your answer".into(),
         }
     }
 }
@@ -35,8 +49,12 @@ pub struct BarState {
     pub input: TextEdit,
     /// A profile picked with `@` or a number key; `None` follows the camera.
     pub picked: Option<String>,
+    /// The person asked who else the words could go to.
+    pub choosing: bool,
     /// Escape tucks away a non-empty draft until the next explicit edit.
     dismissed: bool,
+    /// A draft put aside while a question is answered on the same line.
+    aside: Option<String>,
 }
 
 impl Default for BarState {
@@ -44,7 +62,9 @@ impl Default for BarState {
         Self {
             input: TextEdit::new(""),
             picked: None,
+            choosing: false,
             dismissed: false,
+            aside: None,
         }
     }
 }
@@ -69,6 +89,14 @@ fn profile_name(s: &State, id: &str) -> Option<String> {
 /// Who the bar is addressed to right now.
 pub fn address(s: &State) -> Address {
     let m = &s.mission;
+    if let Some(item) = super::queue::writing(s) {
+        return Address::Answer {
+            source_ref: item.source_ref.clone(),
+        };
+    }
+    if m.bar.picked.as_deref() == Some(NOVA) {
+        return Address::Nova;
+    }
     // A profile picked with `@` is said outright: it wins over the open
     // sheet. Backspace in the empty field lets it go, back to the sheet.
     if let Some((id, name)) = m
@@ -79,16 +107,13 @@ pub fn address(s: &State) -> Address {
     {
         return Address::Profile { id, name };
     }
-    if let Some(sheet) = &m.sheet {
-        if sheet.nova {
-            return Address::Nova;
-        }
-        if let Some(thread_id) = &sheet.thread {
-            return Address::Task {
-                thread_id: thread_id.clone(),
-                title: sheet.title.clone(),
-            };
-        }
+    if let Some(sheet) = &m.sheet
+        && let Some(thread_id) = &sheet.thread
+    {
+        return Address::Task {
+            thread_id: thread_id.clone(),
+            title: sheet.title.clone(),
+        };
     }
     let profile = m.focus.as_ref();
     match profile.and_then(|id| Some((id.clone(), profile_name(s, id)?))) {
@@ -97,31 +122,51 @@ pub fn address(s: &State) -> Address {
     }
 }
 
-/// The profiles an `@name` being typed could mean, best first.
-pub(super) fn at_matches(s: &State) -> Vec<(String, String)> {
+/// Nova and the profiles whose name starts with `typed`.
+fn named(s: &State, typed: &str) -> Vec<(String, String)> {
+    let typed = typed.to_lowercase();
+    let profiles = s.mission.store.map.profiles.iter();
+    std::iter::once((NOVA.to_string(), "Nova".to_string()))
+        .chain(profiles.map(|p| (p.profile_id.clone(), p.display_name.clone())))
+        .filter(|(_, name)| {
+            name.to_lowercase()
+                .replace(' ', "")
+                .starts_with(typed.as_str())
+        })
+        .collect()
+}
+
+/// Whom an `@name` being typed could mean, best first.
+fn at_matches(s: &State) -> Vec<(String, String)> {
     let Some(typed) = s.mission.bar.input.text.strip_prefix('@') else {
         return Vec::new();
     };
-    let typed = typed.split_whitespace().next().unwrap_or("").to_lowercase();
-    let mut hits: Vec<(String, String)> = s
-        .mission
-        .store
-        .map
-        .profiles
-        .iter()
-        .filter(|p| {
-            p.display_name
-                .to_lowercase()
-                .replace(' ', "")
-                .starts_with(&typed)
-        })
-        .map(|p| (p.profile_id.clone(), p.display_name.clone()))
-        .collect();
-    hits.truncate(6);
-    hits
+    named(s, typed.split_whitespace().next().unwrap_or(""))
 }
 
-/// Address the bar to a profile (from `@`, or a chip).
+/// Whom the words could go to, while the person picks: after `@`, or a
+/// press on the name they go to now.
+pub(super) fn matches(s: &State) -> Vec<(String, String)> {
+    let bar = &s.mission.bar;
+    if super::queue::writing(s).is_some() {
+        Vec::new()
+    } else if bar.choosing {
+        named(s, "")
+    } else if bar.input.focused {
+        at_matches(s)
+    } else {
+        Vec::new()
+    }
+}
+
+/// Offer everyone the words could go to (or put the offer away).
+pub(super) fn choose(s: &mut State) {
+    let bar = &mut s.mission.bar;
+    bar.choosing = !bar.choosing;
+    bar.input.focused = true;
+}
+
+/// Address the bar to a profile or Nova (from `@`, a press on its planet).
 pub fn pick(s: &mut State, profile_id: &str) {
     let rest = s.mission.bar.input.text.strip_prefix('@').map(|t| {
         t.split_once(char::is_whitespace)
@@ -131,13 +176,21 @@ pub fn pick(s: &mut State, profile_id: &str) {
     if let Some(rest) = rest {
         s.mission.bar.input.replace_text(rest);
     }
-    s.mission.bar.picked = Some(profile_id.to_string());
-    s.mission.bar.input.focused = true;
+    let bar = &mut s.mission.bar;
+    bar.picked = Some(profile_id.to_string());
+    bar.choosing = false;
+    bar.dismissed = false;
+    bar.input.focused = true;
 }
 
 /// The field changed: `@name ` followed by a space picks that profile.
 pub(super) fn input_changed(s: &mut State) {
+    s.mission.bar.choosing = false;
     let text = s.mission.bar.input.text.clone();
+    // An answer goes to its question, whatever it starts with.
+    if super::queue::writing(s).is_some() {
+        return;
+    }
     if !text.starts_with('@') || !text.contains(char::is_whitespace) {
         return;
     }
@@ -156,9 +209,35 @@ pub fn focus(s: &mut State, typed: &str) {
     }
 }
 
+/// Make room on the line for an answer: the draft waits until it is given.
+pub(super) fn put_aside(s: &mut State) {
+    let bar = &mut s.mission.bar;
+    if bar.aside.is_none() && !bar.input.text.is_empty() {
+        bar.aside = Some(bar.input.text.clone());
+        bar.input.replace_text("");
+    }
+}
+
+/// The answer was given or given up: the draft is back, tucked away.
+fn take_back(s: &mut State) {
+    let bar = &mut s.mission.bar;
+    let draft = bar.aside.take().unwrap_or_default();
+    bar.input.replace_text(draft);
+    bar.input.focused = false;
+    bar.dismissed = true;
+}
+
+/// Hand the keys back: the line closes (a draft stays in it), and with it
+/// the conversation, or the answer being written.
 pub(super) fn dismiss(s: &mut State) {
+    super::talk::close(s);
+    if s.mission.queue.writing.take().is_some() {
+        take_back(s);
+        return;
+    }
     let bar = &mut s.mission.bar;
     bar.input.focused = false;
+    bar.choosing = false;
     bar.dismissed = true;
     if bar.input.text.is_empty() {
         bar.picked = None;
@@ -179,8 +258,9 @@ pub(super) fn on_input_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
 /// Send what the bar holds to whom it is addressed, then return to the
 /// overview: any sheet closes and the camera flies back out.
 pub fn submit(s: &mut State, tx: &mut Tx) {
-    // `@name` alone: Enter picks the profile.
-    if s.mission.bar.input.text.starts_with('@')
+    // `@name` alone: Enter picks whom it names.
+    if super::queue::writing(s).is_none()
+        && s.mission.bar.input.text.starts_with('@')
         && let Some((id, _)) = at_matches(s).into_iter().next()
     {
         pick(s, &id);
@@ -194,11 +274,25 @@ pub fn submit(s: &mut State, tx: &mut Tx) {
     }
     tx.animated();
     let to = address(s);
+    if let Address::Answer { source_ref } = &to {
+        super::asking::written(s, source_ref, words, tx);
+        take_back(s);
+        return;
+    }
+    s.mission.bar.choosing = false;
     s.mission.bar.input.replace_text("");
+    if to == Address::Nova {
+        // The line stays open under the conversation, ready for more.
+        s.mission.bar.picked = None;
+        super::overview(s);
+        super::talk::say(s, words, tx);
+        focus(s, "");
+        return;
+    }
     s.mission.bar.input.focused = false;
     s.mission.bar.picked = None;
     let target = match &to {
-        Address::Nova => None,
+        Address::Nova | Address::Answer { .. } => None,
         Address::Profile { id, .. } => Some(id.clone()),
         Address::Task { thread_id, .. } => s
             .mission
@@ -207,9 +301,10 @@ pub fn submit(s: &mut State, tx: &mut Tx) {
             .map(|(profile, _)| profile.profile_id.clone()),
     };
     match to {
-        Address::Nova => live::send(s, Request::NovaMessage(words)),
-        Address::Profile { id, .. } => {
+        Address::Nova | Address::Answer { .. } => {}
+        Address::Profile { id, name } => {
             super::began(s, &id, &words);
+            super::say(s, format!("{name} is starting on it."), tx);
             live::send(
                 s,
                 Request::Start(MissionStartRequest {
@@ -221,7 +316,8 @@ pub fn submit(s: &mut State, tx: &mut Tx) {
                 }),
             );
         }
-        Address::Task { thread_id, .. } => {
+        Address::Task { thread_id, title } => {
+            super::say(s, format!("{title} has your words."), tx);
             // Its chat is the sheet's: the message takes the chat's own
             // path (a steer while a turn runs, queued or a new turn if not).
             let open = s.chat.as_ref().is_some_and(|c| c.thread_id == thread_id);

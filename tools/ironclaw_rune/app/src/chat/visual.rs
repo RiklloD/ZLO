@@ -153,7 +153,7 @@ pub(crate) fn markdown_style(s: &State, k: &Kit) -> MarkdownStyle {
 /// display's full rate; the pacer already lands the reply word by word, so
 /// with the window in the background, the battery saver engaged or motion
 /// reduced, words land without it.
-fn word_fade() -> f32 {
+pub(super) fn word_fade() -> f32 {
     // `ZLO_WORD_FADE=1`/`0` forces it, for energy measurements (`energy.rs`).
     static FORCED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
     let forced = *FORCED.get_or_init(|| match std::env::var("ZLO_WORD_FADE").as_deref() {

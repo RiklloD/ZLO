@@ -27,6 +27,12 @@ use crate::inbox_hints::InboxHintBus;
 use crate::mission_hints::MissionHintBus;
 use crate::reborn_services::SUBMIT_TURN_COMMAND_ID;
 
+/// The id every create and submit needs. These calls start here, not at a
+/// client, so nobody else has given them one; without it both are refused.
+fn new_action_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
 /// Mark an attention item seen or nudged.
 pub(in crate::orchestration) async fn mark_attention(
     engine: &Engine,
@@ -222,7 +228,7 @@ pub(in crate::orchestration) async fn start_project(
 
     let create_req = ProfileThreadCreateRequest {
         profile_id: request.profile_id.clone(),
-        client_action_id: None,
+        client_action_id: Some(new_action_id()),
     };
     let created = surface
         .invoke(
@@ -277,6 +283,7 @@ pub(in crate::orchestration) async fn start_project(
         .map_err(map_orch_error)?;
 
     let submit_req = ProductSubmitTurnRequest {
+        client_action_id: Some(new_action_id()),
         thread_id: Some(thread_id_str.clone()),
         content: Some(prompt.to_string()),
         ..Default::default()
@@ -334,7 +341,7 @@ pub(in crate::orchestration) async fn ensure_nova_thread(
     }
     let create_req = ProfileThreadCreateRequest {
         profile_id: NOVA_PROFILE_ID.to_string(),
-        client_action_id: None,
+        client_action_id: Some(new_action_id()),
     };
     let created = surface
         .invoke(

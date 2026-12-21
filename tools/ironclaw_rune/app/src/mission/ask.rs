@@ -2,9 +2,10 @@
 //! offers, as things to press. The rules for what may be a default are the
 //! queue's (`queue::answers`).
 
-use rune::{Cursor, El, Tx, col, el, row, text};
+use rune::{El, Tx, col, el, row, text};
 use zlo_client::mission::AttentionItem;
 
+use super::asking::{self, Weight};
 use super::optics;
 use super::queue::{self, Answer};
 use crate::state::State;
@@ -25,81 +26,33 @@ pub(super) fn waiting(s: &State) -> Vec<Vec<AttentionItem>> {
 
 /// Take an answer here. One that needs the thread itself (a page to sign in
 /// on, a key to type) goes on to the full thread: this sheet is open already.
-fn take(s: &mut State, answer: Answer, tx: &mut Tx) {
-    let needs_thread = waiting(s)
-        .iter()
-        .flatten()
-        .find(|a| answer.is_for(&a.source_ref))
-        .is_some_and(|a| queue::act(a, answer.choice_id()) == queue::Act::Open);
-    if needs_thread {
+fn take(s: &mut State, answer: &Answer, tx: &mut Tx) {
+    if queue::settles(s, answer) {
+        queue::take(s, answer, tx);
+    } else {
         super::sheet::open_full(s);
-    } else {
-        queue::choose(s, answer, tx);
     }
 }
 
-/// A number key while a sheet asks: the answer with that number.
+/// A number key while a sheet asks: the answer with that number. The key is
+/// taken whether or not it answers: an approval has no numbers.
 pub(super) fn take_number(s: &mut State, n: usize, tx: &mut Tx) -> bool {
-    let answer = waiting(s)
-        .first()
-        .filter(|stack| queue::by_number(stack))
-        .and_then(|stack| queue::answers(s, stack).into_iter().nth(n.wrapping_sub(1)));
-    match answer {
-        Some(answer) => {
-            take(s, answer, tx);
-            true
-        }
-        None => false,
+    let waiting = waiting(s);
+    let Some(stack) = waiting.first() else {
+        return false;
+    };
+    if queue::numbered(stack)
+        && let Some(answer) = queue::answers(s, stack).get(n.wrapping_sub(1))
+    {
+        take(s, answer, tx);
     }
+    true
 }
 
-/// One answer. The agent's own recommendation is solid; the rest are plain.
-fn choice(s: &State, answer: Answer, n: Option<usize>, about: Option<String>) -> El {
-    let p = &s.palette;
-    let (fill, over, ink, quiet) = if answer.default {
-        (p.text, p.text.mix(p.bg, 0.12), p.bg, p.bg.alpha(0.62))
-    } else {
-        (optics::wash(p), optics::wash_hover(p), p.text, p.text_muted)
-    };
-    let mut words = col().min_w(0.).shrink().child(
-        text(answer.label.clone())
-            .font(optics::name())
-            .color(ink)
-            .truncate(),
-    );
-    if let Some(about) = &about {
-        words = words.child(
-            text(about.clone())
-                .font(optics::line())
-                .color(quiet)
-                .wrap()
-                .max_lines(3),
-        );
-    }
-    let line = row()
-        .key(answer.key.clone())
-        .px(14.)
-        .gap(9.)
-        .radius(11.)
-        .fill(fill)
-        .hover_fill(over)
-        .press_scale(crate::design::motion::press())
-        .role("button")
-        .cursor(Cursor::Pointer)
-        .label(answer.label.clone())
-        .children(n.map(|n| {
-            text(n.to_string())
-                .font(optics::small().lh(19.))
-                .color(quiet)
-                .a11y_hidden()
-        }))
-        .child(words)
-        .on_press(move |s: &mut State, tx: &mut Tx| take(s, answer.clone(), tx));
-    if about.is_some() {
-        line.w_full().py(10.).items_start()
-    } else {
-        line.h(38.).center_y()
-    }
+/// The open sheet's question the person may answer in their own words.
+pub(super) fn takes_words(s: &State) -> Option<String> {
+    let first = waiting(s).into_iter().next()?.into_iter().next()?;
+    queue::takes_words(&first).then_some(first.source_ref)
 }
 
 /// One question with its answers. `numbered`: the number keys take them.
@@ -110,7 +63,7 @@ fn question(s: &State, stack: &[AttentionItem], numbered: bool) -> El {
     };
     let stepping = s.mission.queue.stepping.as_deref() == Some(first.source_ref.as_str());
     let many = stack.len() > 1 && !stepping;
-    let ask = queue::headline(s, stack);
+    let ask = asking::asked(s, stack);
     let mut said = col().w_full().gap(8.).child(
         text(ask.clone())
             .key(queue::question_id(&first.source_ref))
@@ -120,7 +73,18 @@ fn question(s: &State, stack: &[AttentionItem], numbered: bool) -> El {
             .wrap_anywhere()
             .max_lines(6),
     );
-    if !many && let Some(why) = &first.why {
+    // Each thing it would let through, letter for letter: the reading face
+    // joins "--" into a dash.
+    if let Some(each) = asking::unseen(s, stack) {
+        said = said.child(col().w_full().gap(4.).children(each.into_iter().map(|one| {
+            text(one.to_string())
+                .font(optics::line().mono())
+                .color(p.text_muted)
+                .w_full()
+                .wrap_anywhere()
+                .max_lines(3)
+        })));
+    } else if let Some(why) = &first.why {
         said = said.child(
             text(why.clone())
                 .font(optics::reading())
@@ -129,20 +93,11 @@ fn question(s: &State, stack: &[AttentionItem], numbered: bool) -> El {
                 .wrap(),
         );
     }
-    // Several alike: what each one is, so none is allowed unseen.
-    if many {
-        said = said.child(col().w_full().gap(4.).children(stack.iter().map(|a| {
-            text(a.question.clone())
-                .font(optics::line())
-                .color(p.text_muted)
-                .truncate()
-        })));
-    }
     let about = |id: &str| {
         let of = first.choices.iter().find(|c| c.id == id);
         of.and_then(|c| c.description.clone())
     };
-    let numbered = numbered && queue::by_number(stack);
+    let numbered = numbered && queue::numbered(stack);
     let answers = queue::answers(s, stack);
     let explained = answers.iter().any(|a| about(a.choice_id()).is_some());
     let mut offers = if explained {
@@ -152,8 +107,24 @@ fn question(s: &State, stack: &[AttentionItem], numbered: bool) -> El {
     };
     for (i, answer) in answers.into_iter().enumerate() {
         let n = (numbered && i < 9).then_some(i + 1);
-        let about = explained.then(|| about(answer.choice_id()).unwrap_or_default());
-        offers = offers.child(choice(s, answer, n, about.filter(|x| !x.is_empty())));
+        let about = about(answer.choice_id()).filter(|_| explained);
+        let weight = if answer.default {
+            Weight::Primary
+        } else {
+            Weight::Plain
+        };
+        let plate = asking::plate(
+            s,
+            answer.key.clone(),
+            n,
+            &answer.label,
+            about.as_deref(),
+            weight,
+        );
+        offers = offers.child(
+            if explained { plate.w_full() } else { plate }
+                .on_press(move |s: &mut State, tx: &mut Tx| take(s, &answer, tx)),
+        );
     }
     if stack.len() > 1 {
         let first_ref = first.source_ref.clone();
@@ -163,16 +134,15 @@ fn question(s: &State, stack: &[AttentionItem], numbered: bool) -> El {
             "One by one"
         };
         offers = offers.child(
-            super::pane::word(s, &format!("mc-q-{first_ref}-step"), label)
-                .h(38.)
-                .on_press(move |s: &mut State, tx: &mut Tx| {
-                    tx.animated();
-                    let q = &mut s.mission.queue;
-                    q.stepping = match q.stepping.take() {
-                        Some(on) if on == first_ref => None,
-                        _ => Some(first_ref.clone()),
-                    };
-                }),
+            asking::plate(
+                s,
+                format!("mc-q-{first_ref}-step"),
+                None,
+                label,
+                None,
+                Weight::Quiet,
+            )
+            .on_press(move |s: &mut State, tx: &mut Tx| queue::step_through(s, &first_ref, tx)),
         );
     }
     let mut block = col()

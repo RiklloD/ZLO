@@ -74,24 +74,6 @@ fn a_profiles_ledger_reads_searches_and_puts_work_back() {
 }
 
 #[test]
-fn novas_conversation_opens_in_the_sheet_and_closing_it_stops_nothing() {
-    for open in ["key", "lantern"] {
-        let mut rt = runtime(calm);
-        match open {
-            "key" => command(&mut rt, 'n'),
-            _ => rt.click("mc-nova"),
-        }
-        land(&mut rt);
-        assert!(rt.state.mission.sheet.as_ref().is_some_and(|x| x.nova));
-        // Its thread is made on first use.
-        assert_eq!(sent(&rt), [Request::NovaThread]);
-        key(&mut rt, Key::Escape);
-        assert!(rt.state.mission.sheet.is_none());
-        assert_eq!(sent(&rt).len(), 1, "closing sends nothing about a run");
-    }
-}
-
-#[test]
 fn idle_work_stays_in_reach_until_it_is_settled_and_can_go_on() {
     let mut rt = runtime(fixtures::focused);
     let store = &rt.state.mission.store;

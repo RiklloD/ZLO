@@ -150,13 +150,14 @@ fn a_word_about_what_settled_leaves_by_itself() {
     let mut rt = runtime(read);
     rt.update(|s, _| {
         s.mission.toast = Some(super::super::Toast {
+            retry: None,
             text: "Settled".into(),
             undo: true,
             until: Some(Instant::now() + Duration::from_millis(5)),
         });
     });
     rt.frame(TICK);
-    assert!(shown(&rt, "mc-toast"));
+    assert!(shown(&rt, "mc-toast-undo"));
     std::thread::sleep(Duration::from_millis(10));
     rt.frame(TICK);
     assert!(rt.state.mission.toast.is_none());
