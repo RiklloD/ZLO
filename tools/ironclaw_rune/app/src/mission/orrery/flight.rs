@@ -95,7 +95,13 @@ impl Rig {
         }
         // What asks for eyes while nobody moves the camera gets Nova's.
         let attends = look.attends.and_then(|id| sky.planet(id));
-        self.beam.to = if attends.is_some() { 1. } else { 0. };
+        let pointed = matches!(look.hover, Some(NodeId::Profile(_)));
+        self.beam.to = match (attends, pointed) {
+            (None, _) => 0.,
+            (_, false) => 1.,
+            // Pointed at, the light pours along its inlay.
+            (_, true) => 2.6,
+        };
         if let Some(p) = attends {
             if self.beam.x < 0.05 {
                 self.beam_at = Glide::at(p.angle);
@@ -105,6 +111,15 @@ impl Rig {
         self.ripple.to = if look.thinking { 1. } else { 0. };
 
         let mut moving = false;
+        if let Some(since) = self.loose {
+            // A scroll says nothing when it ends: it ended if it rested.
+            let rested = since + dt > LET_GO as f32;
+            self.loose = (!rested).then_some(since + dt);
+            if rested {
+                self.yaw.to = self.unhidden(self.yaw.to);
+            }
+            moving = true;
+        }
         let mut step = |g: &mut Glide, time: f32, rest: f32| {
             if snap {
                 g.snap();
@@ -162,6 +177,38 @@ impl Rig {
         moving | !self.sparks.is_empty()
     }
 
+    /// The turn nearest `yaw` that leaves no planet behind the lantern, or
+    /// hides the least of one.
+    fn unhidden(&self, yaw: f32) -> f32 {
+        let hidden = |yaw: f32| {
+            self.globes
+                .values()
+                .filter(|g| g.show.to > 0.)
+                .map(|g| {
+                    let (sin, cos) = (yaw + g.angle.to).sin_cos();
+                    if sin > -0.2 {
+                        return 0.;
+                    }
+                    (LAMP_R * 1.3 + g.r.to + 6. - (g.orbit.to * cos).abs()).max(0.)
+                })
+                .fold(0., f32::max)
+        };
+        let mut best = (hidden(yaw), yaw);
+        for step in 1..=40 {
+            for side in [1., -1.] {
+                if best.0 <= 0. {
+                    return best.1;
+                }
+                let at = yaw + side * step as f32 * 0.015;
+                let much = hidden(at);
+                if much < best.0 - 0.5 {
+                    best = (much, at);
+                }
+            }
+        }
+        best.1
+    }
+
     /// The bodies' springs: who is here, where each belongs, how much of it
     /// shows.
     fn populate(&mut self, sky: &Sky, look: &Look, dt: f32, snap: bool) -> bool {
@@ -192,11 +239,16 @@ impl Rig {
                     show: Glide::default(),
                     open: Glide::default(),
                     hit: Glide::default(),
+                    held: Glide::default(),
                 });
             globe.angle.turn_to(p.angle);
             globe.orbit.to = p.orbit;
             globe.r.to = p.r;
             globe.show.to = if (look.hidden)(p) { 0. } else { 1. };
+            globe.held.to = match look.hover {
+                Some(NodeId::Profile(id)) if *id == p.profile_id => 1.,
+                _ => 0.,
+            };
             globe.open.to = if self.entered.as_deref() == Some(p.profile_id.as_str()) {
                 self.depth.x.clamp(0., 1.)
             } else {
@@ -210,6 +262,7 @@ impl Rig {
             step(&mut globe.show, SETTLE, 0.003);
             step(&mut globe.open, 0.16, 0.001);
             step(&mut globe.hit, 0.45, 0.003);
+            step(&mut globe.held, HOLD, 0.003);
         }
         self.globes
             .retain(|id, g| g.show.x > 0.003 || sky.planet(id).is_some());
@@ -231,6 +284,7 @@ impl Rig {
                         show: Glide::default(),
                         lit: Glide::default(),
                         chosen: Glide::default(),
+                        held: Glide::default(),
                         sign: m.sign,
                         parked: m.parked,
                         letters: m.letters,
@@ -253,6 +307,10 @@ impl Rig {
                 } else {
                     0.
                 };
+                sat.held.to = match look.hover {
+                    Some(NodeId::Project(id)) if *id == m.project_id => 1.,
+                    _ => 0.,
+                };
                 sat.sign = m.sign;
                 sat.parked = m.parked;
                 sat.letters = m.letters;
@@ -270,6 +328,7 @@ impl Rig {
             step(&mut sat.show, 0.55, 0.003);
             step(&mut sat.lit, SETTLE, 0.004);
             step(&mut sat.chosen, 0.16, 0.001);
+            step(&mut sat.held, HOLD, 0.003);
         }
         self.moons.retain(|_, m| m.show.x > 0.003 || m.show.to > 0.);
         if busy && look.ambient {
@@ -301,7 +360,10 @@ impl Rig {
             k = k.min((free[0] / 2. - name) / out);
         }
         let tall = (free[1] / 2. - 26.) / (reach * pitch.sin() * 1.16 + 14.);
-        [k.max(free[0] * 0.2 / reach).min(tall).clamp(1.1, 3.7), pitch]
+        [
+            k.max(free[0] * 0.2 / reach).min(tall).clamp(1.1, 3.7),
+            pitch,
+        ]
     }
 
     /// The camera between the three places it rests at.
@@ -375,11 +437,12 @@ impl Rig {
     /// Where a globe is now.
     pub(super) fn globe_at(&self, id: &str) -> Option<(V3, f32)> {
         let g = self.globes.get(id)?;
-        let r = g.r.x * (1. + g.hit.x * 0.12);
+        let held = g.held.x * (1. - g.open.x.clamp(0., 1.));
+        let r = g.r.x * (1. + g.hit.x * 0.12 + held * 0.05);
         Some((
             [
                 g.orbit.x * g.angle.x.cos(),
-                lift(g.r.x),
+                lift(g.r.x) + held * 9.,
                 g.orbit.x * g.angle.x.sin(),
             ],
             r,

@@ -90,6 +90,7 @@ fn wheel(s: &mut State, e: rune::WheelEvent, tx: &mut Tx) -> bool {
         // A mouse wheel: a notch is a whole step in or out.
         if e.dx.abs() > e.dy.abs() {
             s.mission.rig.circle(-e.dx.signum() * 0.22, 0., true);
+            s.mission.rig.let_go();
         } else if e.dy != 0. && clock - s.mission.hand.notched > NOTCH_REST {
             s.mission.hand.notched = clock;
             tx.animated();
@@ -119,6 +120,7 @@ fn wheel(s: &mut State, e: rune::WheelEvent, tx: &mut Tx) -> bool {
     };
     if round {
         s.mission.rig.circle(-e.dx * TURN, 0., false);
+        s.mission.rig.let_go();
         tx.live_only();
         tx.wake_after(Duration::ZERO);
         return true;

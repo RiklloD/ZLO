@@ -24,6 +24,8 @@ pub(super) const FOCAL: f32 = 1600.;
 pub(super) const FLIGHT: f32 = 0.62;
 pub(super) const TURN: f32 = 0.7;
 pub(super) const SETTLE: f32 = 0.5;
+/// And a thing to rise under the pointer.
+pub(super) const HOLD: f32 = 0.34;
 pub(super) const WAKE: f32 = 0.9;
 /// A pull that has rested this long lets go.
 pub(super) const LET_GO: f64 = 0.12;
@@ -110,6 +112,8 @@ pub(super) struct Globe {
     pub(super) open: Glide,
     /// The swell of something landing on it.
     pub(super) hit: Glide,
+    /// The pointer is on it: it rises off the sand.
+    pub(super) held: Glide,
 }
 
 pub(super) struct Satellite {
@@ -119,6 +123,7 @@ pub(super) struct Satellite {
     pub(super) show: Glide,
     pub(super) lit: Glide,
     pub(super) chosen: Glide,
+    pub(super) held: Glide,
     pub(super) sign: Sign,
     pub(super) parked: bool,
     pub(super) letters: usize,
@@ -141,6 +146,8 @@ pub struct Rig {
     /// Lit already; if not, the next frame starts from the dark.
     pub(super) woken: bool,
     pub(super) yaw: Glide,
+    /// The hand has just left it: seconds since, until it has settled.
+    pub(super) loose: Option<f32>,
     pub(super) tilt: Glide,
     pub(super) sway: [Glide; 2],
     pub(super) depth: Glide,
@@ -199,6 +206,7 @@ impl Default for Rig {
             snap: true,
             woken: true,
             yaw: Glide::at(0.),
+            loose: None,
             tilt: Glide::default(),
             sway: Default::default(),
             depth: Glide::default(),
@@ -378,11 +386,19 @@ impl Rig {
         let g = if ring { &mut self.ring } else { &mut self.yaw };
         g.to += speed * 0.22;
         self.tilt.to = 0.;
+        self.let_go();
+    }
+
+    /// Nobody turns the garden any more: it comes to rest where the lantern
+    /// hides no planet.
+    pub fn let_go(&mut self) {
+        self.loose = Some(0.);
     }
 
     /// Bring the planet at `angle` to the front.
     pub fn face(&mut self, angle: f32) {
         self.yaw.turn_to(FRAC_PI_2 - angle);
+        self.let_go();
     }
 
     /// The pointer leans the camera a hair, so depth is felt at rest.

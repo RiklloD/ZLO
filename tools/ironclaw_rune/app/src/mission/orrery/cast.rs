@@ -113,11 +113,10 @@ impl Rig {
             let tint = oklch(if light { 0.62 } else { 0.58 }, 0.075 * much + 0.008, hue);
             let second = oklch(0.86, 0.03 * much + 0.008, hue + 0.55);
             let dial = self.dials.get(id).copied().unwrap_or(0);
-            let hover = matches!(look.hover, Some(NodeId::Profile(h)) if h == id);
             let Some(seen) = lens.see(at) else { continue };
             set.bodies.push(Body {
                 pos: at,
-                r: r * if hover { 1.05 } else { 1. },
+                r,
                 matter: Matter::of_dial(dial),
                 seed: (id
                     .bytes()
@@ -137,6 +136,7 @@ impl Rig {
                 },
                 // Up close the garden's other lines step back.
                 laid: show * mix(1., if mine { 0.8 } else { 0.3 }, inside),
+                bright: globe.held.x * (1. - inside),
                 ..Body::default()
             });
             let rs = r * seen.scale;
@@ -153,7 +153,12 @@ impl Rig {
             let ring = if dial == RINGED { 1.25 } else { 1. };
             let gap = rs * ring + mix(9., 12., globe.open.x);
             let under = seen.at[1] + gap;
-            let over = seen.at[1] - rs - 7. - 34. * k;
+            // One line when it has nothing to say, two when it has.
+            let tall = match self.signs.get(id) {
+                None | Some(Sign::Still) => 18.,
+                Some(_) => 34.,
+            } * k;
+            let over = seen.at[1] - rs - 7. - tall;
             let half = (self.letters.get(id).copied().unwrap_or(8).max(10) as f32 * 3.7 + 6.) * k;
             let want = show
                 * if mine {
@@ -165,13 +170,26 @@ impl Rig {
             if globe.open.x > 0.02 {
                 tag.left = false;
             }
-            let place = |top: f32| [seen.at[0] - half, top, seen.at[0] + half, top + 34. * k];
+            // Beside the lantern a name steps out of its light.
+            let aside = |top: f32| {
+                let Some(l) = &lamp else { return 0. };
+                let r = LAMP_R * l.scale * 1.08 + 8.;
+                let off = (l.at[1] - (top + tall)).max(top - l.at[1]).max(0.);
+                let wide = (r * r - off * off).max(0.).sqrt();
+                let side = (seen.at[0] - l.at[0]).signum();
+                let over = wide + half - (seen.at[0] - l.at[0]).abs();
+                side * over.clamp(0., half) * ease(r * 1.2, r * 0.95, off) * (1. - inside)
+            };
+            let place = |top: f32| {
+                let x = seen.at[0] + aside(top);
+                [x - half, top, x + half, top + tall]
+            };
             let (top, other) = if tag.left {
                 (over, under)
             } else {
                 (under, over)
             };
-            tag.name.snap([seen.at[0] - NAME_W / 2., top]);
+            tag.name.snap([seen.at[0] + aside(top) - NAME_W / 2., top]);
             tag.name_k.snap(k);
             tag.place_disc(seen.at, rs * 1.08);
             set.names.push(Named {
@@ -216,14 +234,12 @@ impl Rig {
             };
             let show = sat.show.x * globe.show.x * others * beside;
             let node = NodeId::Project(id.clone());
-            let hover = look.hover == Some(&node);
             let small = if sat.parked { 0.72 } else { 1. };
             // Many together are each a little smaller.
             let many = self.crowd.get(&sat.home).copied().unwrap_or(0) as f32;
             let small = small * mix(1., 0.62, ease(5., 13., many));
             let base = mix(3.5, 6.4 + (sat.pebbles.len() as f32).sqrt() * 0.7, open) * small;
-            let r =
-                base * mix(1., 1.45, sat.lit.x * (1. - open * 0.7)) * if hover { 1.12 } else { 1. };
+            let r = base * mix(1., 1.45, sat.lit.x * (1. - open * 0.7)) * mix(1., 1.16, sat.held.x);
             let mut body = Body {
                 pos: [at[0], at[1] + sat.lit.x * (1. - open) * 5., at[2]],
                 r,
@@ -520,6 +536,7 @@ impl Rig {
         let (lamp, lamp_r) = self.lantern();
         let look_at = self.beam_at.x;
         let beam = self.beam.x;
+        let lean = 0.16 * beam.min(1.) + 0.05 * (beam - 1.).max(0.);
         let light = look.light;
         let talk = (self.phase * 1.7).sin() * self.ripple.x;
         let inside = self.depth.x.clamp(0., 1.);
@@ -535,7 +552,7 @@ impl Rig {
                     * (1. + 0.12 * self.flare.x)
                     * self.wake.x.max(0.),
                 squash: [1.08 - talk * 0.015, 0.92 + talk * 0.02],
-                lean: [look_at.cos() * 0.16 * beam, look_at.sin() * 0.16 * beam],
+                lean: [look_at.cos() * lean, look_at.sin() * lean],
                 ripple: [self.phase, self.ripple.x],
                 key: if light { 0.85 } else { mix(0.34, 0.42, inside) },
                 ground: [look.ground.r, look.ground.g, look.ground.b],
