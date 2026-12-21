@@ -49,6 +49,21 @@ fn glow(sign: Sign, light: bool) -> [f32; 3] {
     }
 }
 
+/// Whose name is served first: what asks, then what broke, down to what is
+/// still. Within each the nearer goes first (a depth adds less than a step).
+fn turn_of(sign: Sign) -> f32 {
+    match sign {
+        Sign::Asks => 0.,
+        Sign::Broken => 0.1,
+        Sign::News => 0.2,
+        Sign::Working => 0.3,
+        Sign::Still => 0.4,
+    }
+}
+
+/// Less of a body than this and it takes no press: another stands there.
+const IN_REACH: f32 = 0.3;
+
 /// Everything `frame` puts in the scene, and what the names need of it.
 #[derive(Default)]
 pub(super) struct Set {
@@ -173,13 +188,21 @@ impl Rig {
             };
             tag.name.snap([seen.at[0] - NAME_W / 2., top]);
             tag.name_k.snap(k);
-            tag.place_disc(seen.at, rs * 1.08);
+            if show > IN_REACH {
+                tag.place_disc(seen.at, rs * 1.08);
+            } else {
+                tag.no_disc();
+            }
             set.names.push(Named {
                 id: NodeId::Profile(id.clone()),
                 rect: place(top),
                 other: (globe.open.x <= 0.02).then(|| place(other)),
                 want: want * (1. - (depth - 1.).clamp(0., 1.)),
-                rank: if mine { -1. } else { seen.depth * 1e-5 },
+                rank: if mine {
+                    -1.
+                } else {
+                    turn_of(self.signs.get(id).copied().unwrap_or_default()) + seen.depth * 1e-5
+                },
                 depth: seen.depth,
             });
         }
@@ -326,7 +349,12 @@ impl Rig {
             };
             tag.name.snap([x, y]);
             tag.name_k.snap(1.);
-            tag.place_disc(seen.at, (rs * 1.25).max(13. * open));
+            // From afar a moon has no name to say what a press would open.
+            if show > IN_REACH && open > IN_REACH {
+                tag.place_disc(seen.at, (rs * 1.25).max(13. * open));
+            } else {
+                tag.no_disc();
+            }
             let want = if turned {
                 0.
             } else {
@@ -351,13 +379,7 @@ impl Rig {
                 rect,
                 other: None,
                 want,
-                rank: match sat.sign {
-                    Sign::Asks => 0.,
-                    Sign::Broken => 0.1,
-                    Sign::News => 0.2,
-                    Sign::Working => 0.3,
-                    Sign::Still => 0.4 + f32::from(u8::from(sat.parked)) * 0.1,
-                } + seen.depth * 1e-5,
+                rank: turn_of(sat.sign) + if sat.parked { 0.1 } else { 0. } + seen.depth * 1e-5,
                 depth: seen.depth,
             });
         }
@@ -448,7 +470,11 @@ impl Rig {
                 y,
             ]);
             tag.name_k.snap(1.);
-            tag.place_disc(seen.at, (rs * 1.4).max(11.));
+            if show * near > IN_REACH {
+                tag.place_disc(seen.at, (rs * 1.4).max(11.));
+            } else {
+                tag.no_disc();
+            }
             let wide = 170.;
             let named = if look.hover == Some(&node) { near } else { 0. };
             set.names.push(Named {

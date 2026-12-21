@@ -167,9 +167,10 @@ fn beside(
         Some(sub) => format!("{title}, {sub}"),
         None => title.clone(),
     };
-    let align = if tag.left { Align::End } else { Align::Start };
+    let left = tag.side();
+    let align = if left { Align::End } else { Align::Start };
     let words = handed(col().key("words"), &id, label.clone()).a11y_hidden();
-    let words = if tag.left {
+    let words = if left {
         words.items_end()
     } else {
         words.items_start()

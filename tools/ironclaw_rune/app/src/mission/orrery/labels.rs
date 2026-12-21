@@ -38,6 +38,7 @@ impl Rig {
         let mut rebuild = false;
         for tag in self.tags.values_mut() {
             tag.fade.to = 0.;
+            tag.worn = false;
         }
         let [left, right] = [self.stage[0].to, look.size[0] - self.stage[2].to];
         for named in &set.names {
@@ -64,6 +65,7 @@ impl Rig {
             let Some(tag) = self.tags.get_mut(&named.id) else {
                 continue;
             };
+            tag.worn = true;
             let mut rect = named.rect;
             if here > 0 && !(snap && there > here) {
                 tag.fade.to = named.want;
@@ -82,20 +84,17 @@ impl Rig {
                 taken.push(rect);
             }
         }
-        for (id, tag) in &mut self.tags {
+        for tag in self.tags.values_mut() {
             if snap {
                 tag.fade.snap();
             }
             moving |= tag.fade.step(dt, 0.22, 0.01);
             tag.ink.snap(tag.fade.x);
-            if tag.fade.to == 0. && !set.names.iter().any(|n| &n.id == id) {
-                tag.disc.snap([-400., -400.]);
+            if !tag.worn {
+                tag.no_disc();
             }
-            if tag.met && tag.drawn_left != tag.left {
-                rebuild = true;
-            }
+            rebuild |= tag.turned();
             tag.met = true;
-            tag.drawn_left = tag.left;
         }
         (moving, rebuild)
     }

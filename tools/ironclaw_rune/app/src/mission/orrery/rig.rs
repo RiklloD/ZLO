@@ -7,7 +7,8 @@
 //! with its moons, 2 one moon with its pebbles. A scroll pulls on it
 //! directly, a press sends it, and in between it rests on whole numbers.
 
-use std::collections::{BTreeMap, HashMap};
+use std::cell::Cell;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f32::consts::FRAC_PI_2;
 
 use rune::{Color, Live, LiveShape};
@@ -74,10 +75,30 @@ pub struct Tag {
     pub left: bool,
     pub(super) fade: Glide,
     pub(super) met: bool,
-    pub(super) drawn_left: bool,
+    /// The side the view last built its name on, if it built one that has
+    /// sides (a planet's is centred over it or under it).
+    drawn_left: Cell<Option<bool>>,
+    /// Something wore it this frame.
+    pub(super) worn: bool,
 }
 
 impl Tag {
+    /// Which side its name is on, for the view that builds it.
+    pub fn side(&self) -> bool {
+        self.drawn_left.set(Some(self.left));
+        self.left
+    }
+
+    /// Its name comes into sight on another side than it was built on.
+    pub(super) fn turned(&self) -> bool {
+        self.fade.to > 0. && self.drawn_left.get().is_some_and(|l| l != self.left)
+    }
+
+    /// What is not to be seen takes no press either.
+    pub(super) fn no_disc(&self) {
+        self.disc.snap([-400., -400.]);
+    }
+
     pub(super) fn place_disc(&self, at: [f32; 2], r: f32) {
         self.disc.snap([at[0] - DISC / 2., at[1] - DISC / 2.]);
         self.disc_k.snap((2. * r / DISC).max(0.05));
@@ -95,7 +116,8 @@ impl Default for Tag {
             left: false,
             fade: Glide::default(),
             met: false,
-            drawn_left: false,
+            drawn_left: Cell::default(),
+            worn: false,
         }
     }
 }
@@ -261,8 +283,11 @@ impl Rig {
         }
     }
 
-    /// Have a tag for every id the view is about to draw.
+    /// Have a tag for every id the view is about to draw, and for no other:
+    /// a day of work comes and goes, and every frame walks them all.
     pub fn tagged(&mut self, ids: impl Iterator<Item = NodeId>) {
+        let ids: HashSet<NodeId> = ids.collect();
+        self.tags.retain(|id, _| ids.contains(id));
         for id in ids {
             self.tags.entry(id).or_default();
         }
@@ -329,6 +354,12 @@ impl Rig {
         };
         self.depth.to = level;
         Some(level.clamp(0., self.pulled_from.max(1.)) as u8)
+    }
+
+    /// Something else decided where the camera goes: forget the pull. `true`
+    /// when there was one.
+    pub fn let_go(&mut self) -> bool {
+        self.pulled.take().is_some()
     }
 
     /// Circle the garden (or turn the entered planet's ring), and tip it.

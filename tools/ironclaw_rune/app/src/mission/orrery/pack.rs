@@ -18,12 +18,12 @@ const STRIDE: usize = 10;
 pub const MAX_BODIES: usize = 250;
 /// The screen's tiles, and the bodies each can name (three per texel).
 pub const TILES: [usize; 2] = [56, 36];
-const PER_TILE: usize = 12;
+pub(super) const PER_TILE: usize = 12;
 const NONE: u8 = 255;
 /// How many bearings round Nova the floor's inlays are looked up by.
-const BEARINGS: usize = 256;
+pub(super) const BEARINGS: usize = 256;
 /// The inlays sweep out as one family of equal spirals, so no two cross.
-const SWEEP: f32 = 0.42;
+pub(super) const SWEEP: f32 = 0.42;
 const SPOKES: usize = MAX_BODIES * STRIDE + TILES[0] * TILES[1] * (PER_TILE / 3);
 const TEXELS: usize = SPOKES + BEARINGS;
 
@@ -207,12 +207,16 @@ pub fn pack(out: &Pixels, bodies: &[Body], lens: &Lens, size: [f32; 2], lamp: [f
     // Farthest first: the shader paints over what it has.
     let mut order: Vec<(usize, f32)> = bodies
         .iter()
-        .take(MAX_BODIES)
         .enumerate()
         .filter(|(_, b)| b.presence > 0.003 && b.r > 0.01)
         .map(|(i, b)| (i, lens.see(b.pos).map_or(0., |s| s.depth)))
         .filter(|(_, depth)| *depth > 0.)
         .collect();
+    // More than there is room for: the smallest go, never a planet.
+    if order.len() > MAX_BODIES {
+        order.sort_by(|a, b| bodies[b.0].r.total_cmp(&bodies[a.0].r));
+        order.truncate(MAX_BODIES);
+    }
     order.sort_by(|a, b| b.1.total_cmp(&a.1));
 
     let tiles = TILES[0] * TILES[1];

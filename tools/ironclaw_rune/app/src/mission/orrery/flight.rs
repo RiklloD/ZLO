@@ -146,7 +146,9 @@ impl Rig {
         let landed: Vec<Spark> = landed;
         for spark in landed {
             if spark.back {
+                // Its spring was stepped already: it asks for its own frame.
                 self.flare.v = 5.;
+                moving = true;
             } else {
                 self.hit(&spark.planet);
             }
@@ -274,7 +276,7 @@ impl Rig {
     }
 
     /// The camera between the three places it rests at.
-    fn pose(&mut self, sky: &Sky, look: &Look) -> Pose {
+    pub(super) fn pose(&mut self, sky: &Sky, look: &Look) -> Pose {
         let [l, t, r, b] = std::array::from_fn(|i| self.stage[i].x);
         let free = [
             (look.size[0] - l - r).max(200.),

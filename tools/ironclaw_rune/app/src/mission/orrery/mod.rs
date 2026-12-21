@@ -22,6 +22,8 @@ mod lens;
 mod pack;
 mod rig;
 mod scene;
+#[cfg(test)]
+mod tests;
 
 pub use cast::tint;
 pub use rig::{DISC, Look, NAME_W, Rig, Tag};
