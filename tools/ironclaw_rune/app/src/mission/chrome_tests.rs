@@ -233,3 +233,27 @@ fn the_garden_runs_to_the_windows_foot_and_a_still_page_asks_for_no_frames() {
     settle(&mut rt);
     assert!(!rt.frame(1. / 60.), "nothing moves by itself");
 }
+
+#[test]
+fn a_small_idle_project_is_pressed_from_a_little_way_off() {
+    let mut rt = runtime(fixtures::focused);
+    let idle = rt
+        .state
+        .mission
+        .sky
+        .planets
+        .iter()
+        .filter(|p| rt.state.mission.focus.as_ref() == Some(&p.profile_id))
+        .flat_map(|p| &p.moons)
+        .find(|x| x.parked)
+        .map(|x| NodeId::Project(x.project_id.clone()))
+        .expect("an idle project on the entered planet");
+    let (disc, _) = at(&rt, &idle.key()).expect("it can be pressed");
+    // Above it, away from its name and its line to the planet.
+    let (x, y) = (disc[0] + disc[2] / 2., disc[1] + disc[3] / 2. - 19.);
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(&mut rt);
+    assert_eq!(rt.state.mission.selected, Some(idle));
+}

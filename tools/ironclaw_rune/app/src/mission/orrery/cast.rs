@@ -367,7 +367,9 @@ impl Rig {
             };
             tag.name.snap([x, y]);
             tag.name_k.snap(1.);
-            tag.place_disc(seen.at, (rs * 1.25).max(13. * open));
+            // Easy to press however small it is, less so among many.
+            let hand = mix(21., 15., ease(5., 13., many)) * open;
+            tag.place_disc(seen.at, (rs * 1.25).max(hand));
             let want = if turned {
                 0.
             } else {
