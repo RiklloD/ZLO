@@ -34,8 +34,8 @@ fn oklch(l: f32, c: f32, h: f32) -> [f32; 3] {
 
 /// The colour of a planet as a flat mark elsewhere in the page.
 pub fn tint(hue: f32, much: f32) -> Color {
-    let [r, g, b] = oklch(0.62, 0.075 * much + 0.008, hue);
-    Color { r, g, b, a: 1. }
+    let c = 0.09 * much + 0.008;
+    Color::from_oklab([0.62, c * hue.cos(), c * hue.sin(), 1.])
 }
 
 /// The glow of a small lantern that says `sign`.
@@ -99,8 +99,13 @@ impl Rig {
                 at: seen.at,
                 r: LAMP_R * seen.scale,
                 depth: seen.depth,
+                thin: false,
             });
         }
+        // How near a body is, is judged against the garden's own middle, so
+        // a small window dims nobody.
+        let middle = lens.see([0., 0., 0.]).map_or(1., |s| s.scale.max(0.01));
+        let middle = mix(middle, 1., inside);
         let ids: Vec<String> = self.globes.keys().cloned().collect();
         for id in &ids {
             let Some((at, r)) = self.globe_at(id) else {
@@ -160,10 +165,19 @@ impl Rig {
                     at: seen.at,
                     r: rs,
                     depth: seen.depth,
+                    thin: false,
                 });
+                if dial == RINGED {
+                    set.shades.push(Shade {
+                        at: seen.at,
+                        r: rs * 1.7,
+                        depth: seen.depth,
+                        thin: true,
+                    });
+                }
             }
             // Its name hangs under it, larger the nearer the person is.
-            let far = ease(0.62, 1.12, seen.scale);
+            let far = ease(0.62, 1.12, seen.scale / middle);
             let k = mix(mix(0.92, 1.06, far), 1.62, globe.open.x);
             let ring = if dial == RINGED { 1.25 } else { 1. };
             let gap = rs * ring + mix(9., 12., globe.open.x);
@@ -183,7 +197,7 @@ impl Rig {
                 };
             let tag = self.tags.entry(NodeId::Profile(id.clone())).or_default();
             if globe.open.x > 0.02 {
-                tag.left = false;
+                tag.spot = 0;
             }
             // Beside the lantern a name steps out of its light.
             let aside = |top: f32| {
@@ -199,12 +213,20 @@ impl Rig {
                 let x = seen.at[0] + aside(top);
                 [x - half, top, x + half, top + tall]
             };
-            let (top, other) = if tag.left {
-                (over, under)
-            } else {
-                (under, over)
+            // On the side away from the lantern.
+            let outer = match &lamp {
+                Some(l) if seen.at[0] < l.at[0] => -1.,
+                _ => 1.,
             };
-            tag.name.snap([seen.at[0] + aside(top) - NAME_W / 2., top]);
+            let beside = seen.at[0] + outer * (rs * ring + 8. + half);
+            let level = seen.at[1] - tall / 2.;
+            let places = [
+                place(under),
+                place(over),
+                [beside - half, level, beside + half, level + tall],
+            ];
+            let rect = places[tag.spot];
+            tag.name.snap([(rect[0] + rect[2] - NAME_W) / 2., rect[1]]);
             tag.name_k.snap(k);
             if show > IN_REACH {
                 tag.place_disc(seen.at, rs * 1.08);
@@ -213,8 +235,8 @@ impl Rig {
             }
             set.names.push(Named {
                 id: NodeId::Profile(id.clone()),
-                rect: place(top),
-                other: (globe.open.x <= 0.02).then(|| place(other)),
+                rect,
+                places: (globe.open.x <= 0.02).then_some(places),
                 want: want * (1. - (depth - 1.).clamp(0., 1.)),
                 rank: if mine {
                     -1.
@@ -391,6 +413,7 @@ impl Rig {
                     at: seen.at,
                     r: rs * show,
                     depth: seen.depth,
+                    thin: false,
                 });
             }
             // From afar, where most of the garden's bodies are, a moon wants no
@@ -401,7 +424,7 @@ impl Rig {
             set.names.push(Named {
                 id: node,
                 rect,
-                other: None,
+                places: None,
                 want,
                 rank: turn_of(sat.sign) + if sat.parked { 0.1 } else { 0. } + seen.depth * 1e-5,
                 depth: seen.depth,
@@ -508,7 +531,7 @@ impl Rig {
                 } else {
                     [seen.at[0] + gap, y, seen.at[0] + gap + wide, y + 18.]
                 },
-                other: None,
+                places: None,
                 want: show * ease(0.55, 1., chosen).max(named),
                 rank: -0.5 + seen.depth * 1e-5,
                 depth: seen.depth,

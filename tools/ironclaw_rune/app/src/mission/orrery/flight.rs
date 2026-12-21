@@ -148,6 +148,7 @@ impl Rig {
         for g in &mut self.close {
             step(g, FLIGHT, 0.001);
         }
+        step(&mut self.swing, FLIGHT, 0.0005);
         step(&mut self.beam, SETTLE, 0.004);
         step(&mut self.beam_at, TURN, 0.002);
         step(&mut self.ripple, 0.6, 0.004);
@@ -221,6 +222,14 @@ impl Rig {
             }
             moving |= g.step(dt, time, rest);
         };
+        // On a small stage the planets are drawn larger for their garden.
+        let free = [
+            look.size[0] - look.stage[0] - look.stage[2],
+            look.size[1] - look.stage[1] - look.stage[3],
+        ];
+        let garden = sky.garden.max(200.);
+        let tight = (free[0] / garden / 2.2).min(free[1] / garden / 1.25);
+        let swell = mix(1., 1.45, ease(0.85, 0.45, tight));
         for (id, globe) in &mut self.globes {
             if sky.planet(id).is_none() {
                 globe.show.to = 0.;
@@ -245,7 +254,7 @@ impl Rig {
                 });
             globe.angle.turn_to(p.angle);
             globe.orbit.to = p.orbit;
-            globe.r.to = p.r;
+            globe.r.to = p.r * mix(swell, 1., self.depth.x.clamp(0., 1.));
             globe.show.to = if (look.hidden)(p) { 0. } else { 1. };
             globe.held.to = match look.hover {
                 Some(NodeId::Profile(id)) if *id == p.profile_id => 1.,
@@ -429,14 +438,24 @@ impl Rig {
             for (g, to) in self.aim.iter_mut().zip(at) {
                 g.to = to;
             }
+            // It is seen from where its planet is beside it, a little behind.
+            let bears = (at[2] - anchor[2]).atan2(at[0] - anchor[0]) + self.heading.x;
+            let turn = |to: f32| (to - bears + TAU / 2.).rem_euclid(TAU) - TAU / 2.;
+            let (left, right) = (turn(TAU / 2. - BEHIND), turn(BEHIND));
+            self.swing.to = if left.abs() <= right.abs() {
+                left
+            } else {
+                right
+            };
             if std::mem::take(&mut self.meet_aim) {
                 self.aim.iter_mut().for_each(Glide::snap);
+                self.swing.snap();
             }
         }
         let k2 = ((free[0] / 2. - 120.) / super::cast::PEBBLES_OUT).clamp(k * 1.1, 5.6);
         let close = Pose {
             target: std::array::from_fn(|i| self.aim[i].x),
-            yaw: entered.yaw,
+            yaw: entered.yaw + self.swing.x,
             pitch: near_pitch,
             distance: FOCAL / k2,
             focal: FOCAL,

@@ -25,6 +25,8 @@ pub(super) const FOCAL: f32 = 1600.;
 pub(super) const FLIGHT: f32 = 0.62;
 pub(super) const TURN: f32 = 0.7;
 pub(super) const SETTLE: f32 = 0.5;
+/// How far behind an opened moon its planet stands, in radians.
+pub(super) const BEHIND: f32 = 0.32;
 /// And a thing to rise under the pointer.
 pub(super) const HOLD: f32 = 0.34;
 pub(super) const WAKE: f32 = 0.9;
@@ -73,9 +75,10 @@ pub struct Tag {
     pub ink: Live<f32>,
     pub disc: Live<[f32; 2]>,
     pub disc_k: Live<f32>,
-    /// Which side of a moon its name is on; for a planet, whether it is over
-    /// it and not under.
+    /// Whether a moon's name is on its left.
     pub left: bool,
+    /// Where a planet's name is: 0 under it, 1 over it, 2 beside it.
+    pub(super) spot: usize,
     pub(super) fade: Glide,
     pub(super) met: bool,
     /// The side the view last built its name on, if it built one that has
@@ -117,6 +120,7 @@ impl Default for Tag {
             disc: Live::new([-200., -200.]),
             disc_k: Live::new(1.),
             left: false,
+            spot: 0,
             fade: Glide::default(),
             met: false,
             drawn_left: Cell::default(),
@@ -189,6 +193,9 @@ pub struct Rig {
     /// How near the camera stands to a planet, and how far it tips over it.
     pub(super) close: [Glide; 2],
     pub(super) aim: [Glide; 3],
+    /// How far the camera circles an opened moon, so its planet stands
+    /// aside.
+    pub(super) swing: Glide,
     pub(super) meet_aim: bool,
     /// What each planet wears, learned with the sky: its hue, glaze and the
     /// length of its name.
@@ -243,6 +250,7 @@ impl Default for Rig {
             chosen: None,
             close: Default::default(),
             aim: Default::default(),
+            swing: Glide::default(),
             meet_aim: true,
             hues: HashMap::new(),
             dials: HashMap::new(),

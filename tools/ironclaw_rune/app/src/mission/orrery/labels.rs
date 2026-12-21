@@ -9,8 +9,9 @@ use super::rig::*;
 pub(super) struct Named {
     pub(super) id: NodeId,
     pub(super) rect: [f32; 4],
-    /// The other place it may take when that one is blocked.
-    pub(super) other: Option<[f32; 4]>,
+    /// Every place a planet's name can take, the best first; none for what
+    /// has only the one.
+    pub(super) places: Option<[[f32; 4]; 3]>,
     pub(super) want: f32,
     /// Served in this order.
     pub(super) rank: f32,
@@ -21,6 +22,8 @@ pub(super) struct Shade {
     pub(super) at: [f32; 2],
     pub(super) r: f32,
     pub(super) depth: f32,
+    /// A ring: better not covered, but it may be.
+    pub(super) thin: bool,
 }
 
 fn overlaps(a: [f32; 4], b: [f32; 4]) -> bool {
@@ -42,6 +45,7 @@ impl Rig {
         }
         let (left, right) = (self.stage[0].to, look.size[0] - self.stage[2].to);
         let top = self.stage[1].to - 8.;
+        let resting = self.yaw.x == self.yaw.to && self.depth.x == self.depth.to;
         for named in &set.names {
             // A name nobody is to read needs no place looked for.
             if named.want <= 0. {
@@ -65,29 +69,37 @@ impl Rig {
                     (s.at[0] - x).hypot(s.at[1] - y) < s.r
                 });
                 under
-                    .map(|s| u8::from(s.depth >= named.depth - 4.))
+                    .map(|s| u8::from(s.thin || s.depth >= named.depth - 4.))
                     .min()
                     .unwrap_or(2)
             };
             let here = room(&named.rect);
-            let there = named.other.as_ref().map_or(0, room);
+            // The best place there is, an earlier one over a later.
+            let best = named.places.as_ref().and_then(|places| {
+                let rooms = places.each_ref().map(room);
+                let most = rooms.iter().copied().max().filter(|r| *r > here)?;
+                let spot = rooms.iter().position(|r| *r == most)?;
+                Some((spot, places[spot]))
+            });
             let Some(tag) = self.tags.get_mut(&named.id) else {
                 continue;
             };
             tag.worn = true;
             let mut rect = named.rect;
-            if here > 0 && !(snap && there > here) {
-                tag.fade.to = named.want;
-            } else if there > 0
-                && (snap || tag.fade.x < 0.02)
-                && let Some(other) = named.other
-            {
-                // Out of sight, it takes its other place.
-                tag.left = !tag.left;
-                tag.fade.to = named.want;
-                tag.name
-                    .snap([(other[0] + other[2] - NAME_W) / 2., other[1]]);
-                rect = other;
+            // It moves unseen, and for a merely better place only once the
+            // garden rests.
+            let moves = snap || here == 0 || resting;
+            match best {
+                Some((spot, place)) if moves && (snap || tag.fade.x < 0.02) => {
+                    tag.spot = spot;
+                    tag.fade.to = named.want;
+                    tag.name
+                        .snap([(place[0] + place[2] - NAME_W) / 2., place[1]]);
+                    rect = place;
+                }
+                Some(_) if moves => {}
+                _ if here > 0 => tag.fade.to = named.want,
+                _ => {}
             }
             if tag.fade.to > 0.05 {
                 taken.push(rect);

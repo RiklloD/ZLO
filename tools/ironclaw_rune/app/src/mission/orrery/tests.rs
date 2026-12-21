@@ -253,6 +253,7 @@ fn read(
     let lens = rig.pose(sky, look).lens();
     for tag in rig.tags.values_mut() {
         tag.left = false;
+        tag.spot = 0;
         tag.fade = Glide::default();
     }
     let mut set: Set = rig.set_out(look, &lens);
