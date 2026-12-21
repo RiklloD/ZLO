@@ -49,6 +49,8 @@ pub struct Talk {
     pub open: bool,
     /// Words on their way to Nova before its chat shows them.
     pub waiting: Option<String>,
+    /// The connection Nova's thread is being asked for on.
+    finding: Option<u64>,
     /// Why the last words did not reach Nova.
     pub failed: Option<String>,
     pub fold: Option<Fold>,
@@ -83,6 +85,7 @@ pub(super) fn has_words(s: &State) -> bool {
 /// comes back out, for Nova speaks about the whole garden.
 pub fn open(s: &mut State, tx: &mut Tx) {
     tx.animated();
+    bar::put_answer_away(s);
     super::overview(s);
     let t = &mut s.mission.talk;
     t.open = true;
@@ -91,7 +94,16 @@ pub fn open(s: &mut State, tx: &mut Tx) {
     bar::focus(s, "");
     match s.mission.store.map.nova_thread_id.clone() {
         Some(id) => host(s, &id),
-        None => live::send(s, Request::NovaThread),
+        None => find(s),
+    }
+}
+
+/// Ask for Nova's thread, once at a time: asked for twice at once it could
+/// be made twice.
+fn find(s: &mut State) {
+    let on = s.remote.tag.generation.0;
+    if s.mission.talk.finding.replace(on) != Some(on) {
+        live::send(s, Request::NovaThread);
     }
 }
 
@@ -126,20 +138,36 @@ fn host(s: &mut State, thread_id: &str) {
 /// words that were waiting for it.
 pub(super) fn arrived(s: &mut State, thread_id: String, tx: &mut Tx) {
     s.mission.store.map.nova_thread_id = Some(thread_id.clone());
+    s.mission.talk.finding = None;
     if !showing(s) && s.mission.talk.waiting.is_none() {
         return;
     }
     tx.animated();
-    // A task the person opened meanwhile keeps the page's chat.
+    // A task the person opened meanwhile keeps the page's chat, and the
+    // words go without one.
     if s.mission.sheet.is_none() {
         host(s, &thread_id);
         deliver(s, tx);
+    } else if let Some(words) = s.mission.talk.waiting.take() {
+        live::send(s, Request::NovaMessage(words));
     }
+}
+
+/// `words` sent without the chat did not reach Nova: they wait again, ahead
+/// of any said since.
+pub(super) fn unsaid(s: &mut State, words: String, why: String, tx: &mut Tx) {
+    let t = &mut s.mission.talk;
+    t.waiting = Some(match t.waiting.take() {
+        Some(since) => format!("{words}\n\n{since}"),
+        None => words,
+    });
+    unreachable(s, why, tx);
 }
 
 /// Nova could not be reached. The words stay, with the way to send them.
 pub(super) fn unreachable(s: &mut State, why: String, tx: &mut Tx) {
     tx.animated();
+    s.mission.talk.finding = None;
     if s.mission.talk.waiting.is_some() || showing(s) {
         s.mission.talk.failed = Some(why);
     } else {
@@ -166,13 +194,12 @@ fn pass_on(s: &mut State, tx: &mut Tx) {
         return;
     };
     match s.mission.store.map.nova_thread_id.clone() {
-        Some(id) if !s.fixture => {
-            #[cfg(test)]
-            s.mission.live.sent.push(Request::NovaMessage(words));
+        Some(_) if s.fixture => live::send(s, Request::NovaMessage(words)),
+        Some(id) => {
             host(s, &id);
             deliver(s, tx);
         }
-        _ => live::send(s, Request::NovaMessage(words)),
+        None => find(s),
     }
 }
 
@@ -182,6 +209,11 @@ fn deliver(s: &mut State, tx: &mut Tx) {
     let Some(words) = s.mission.talk.waiting.take() else {
         return;
     };
+    #[cfg(test)]
+    s.mission
+        .live
+        .sent
+        .push(Request::NovaMessage(words.clone()));
     // A send the gateway refused left its words in the chat's composer.
     let left = s
         .chat
@@ -206,7 +238,7 @@ fn again(s: &mut State, run: Option<&str>, tx: &mut Tx) {
         if s.mission.talk.waiting.is_some() {
             pass_on(s, tx);
         } else {
-            live::send(s, Request::NovaThread);
+            find(s);
         }
         return;
     }

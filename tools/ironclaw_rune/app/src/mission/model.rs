@@ -69,12 +69,11 @@ pub struct Store {
 }
 
 impl Store {
-    /// Take a map from the backend. An older revision than the one held is
-    /// dropped (a slow reply overtaken by a newer one).
-    pub fn replace(&mut self, map: MissionMap) -> bool {
-        if map.revision < self.map.revision {
-            return false;
-        }
+    /// Take a map from the backend. Its revision says nothing of its age: a
+    /// restarted gateway counts from the start, and a linked computer's news
+    /// comes with this one's old count. `live::fetch` drops a slow reply
+    /// overtaken by a newer one.
+    pub fn replace(&mut self, map: MissionMap) {
         // The backend's word on what is settled wins over a local undo list
         // that names projects it no longer lists.
         self.undo.retain(|u| {
@@ -84,7 +83,6 @@ impl Store {
         });
         self.map = map;
         self.keep_idle_on_the_map();
-        true
     }
 
     /// Idle work stays on the map. The gateway lists apart ("parked") a

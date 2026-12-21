@@ -25,7 +25,7 @@ pub struct Rest {
     pub(super) back: Option<HashSet<String>>,
     /// The pointer is on a word of the sentence: the planet that lights is
     /// the one it names, and the sentence stays.
-    read: bool,
+    pub(super) read: bool,
 }
 
 impl Rest {

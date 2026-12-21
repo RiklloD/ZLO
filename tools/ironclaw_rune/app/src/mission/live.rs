@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use ironclaw_host_api::agent_plan::{QuestionAnswer, QuestionValue};
 use rune::Tx;
 use zlo_client::mission::{
-    MapEnvironment, MissionAttentionMarkRequest, MissionHintEvent, MissionHintKind,
+    AttentionItem, MapEnvironment, MissionAttentionMarkRequest, MissionHintEvent, MissionHintKind,
     MissionLedgerPage, MissionLedgerRequest, MissionMap, MissionMarkReadRequest,
     MissionPresentAction, MissionPresentDirective, MissionSettleRequest, MissionStartRequest,
 };
@@ -231,9 +231,21 @@ pub fn sync(s: &mut State, tx: &mut Tx) -> bool {
             .unwrap_or_else(|| key.clone());
         wanted.push((Some(key), generation.0, backend, label));
     }
+    // One that is linked no more, or is now the one in use, is no source of
+    // its own: its work would stand in the garden twice.
+    let known: Vec<Who> = s.mission.live.sources.keys().cloned().collect();
+    let before = known.len();
+    for who in known {
+        if who
+            .as_deref()
+            .is_some_and(|key| crate::remote::peers::get(s, key).is_none())
+        {
+            s.mission.live.sources.remove(&who);
+        }
+    }
+    let mut changed = s.mission.live.sources.len() != before;
     // A linked computer that went away keeps its map (drawn dimmed) and
     // loses its stream.
-    let mut changed = false;
     for (who, source) in &mut s.mission.live.sources {
         let gone = !wanted.iter().any(|(w, ..)| w == who);
         if gone {
@@ -245,9 +257,16 @@ pub fn sync(s: &mut State, tx: &mut Tx) -> bool {
         let source = source_of(s, &who);
         source.label = label;
         if source.generation != generation {
-            source.generation = generation;
-            source.unsupported = false;
-            source.stream = None;
+            // A new connection starts over: a read still out on the old one
+            // never lands. What a linked computer last showed stays; the one
+            // in use may be another one now, and says so itself.
+            let map = source.map.take().filter(|_| who.is_some());
+            *source = Source {
+                generation,
+                label: std::mem::take(&mut source.label),
+                map,
+                ..Source::default()
+            };
         }
         if source.stream.is_none() && !source.unsupported {
             open(s, who.clone(), generation, &backend);
@@ -295,6 +314,8 @@ fn on_message(
         // Open (again): whatever changed while it was down is read now.
         // A drop in between shows nothing.
         MissionStreamMessage::Status(zlo_client::StreamStatus::Live) => {
+            // A gateway that was restarted counts from the start again.
+            source.revision = 0;
             schedule(s, who, tx);
             false
         }
@@ -580,7 +601,10 @@ fn remerge(s: &mut State) {
             ))
         })
         .collect();
-    let merged = model::merge(local, &peers);
+    let mut merged = model::merge(local, &peers);
+    // The hints taken since it was read are in the count.
+    let counted = live.sources.get(&None).map_or(0, |x| x.revision);
+    merged.revision = merged.revision.max(counted);
     super::set_map(s, merged);
 }
 
@@ -598,6 +622,28 @@ fn runs_on(s: &State, thread_id: &str) -> Who {
         .sources
         .contains_key(&Some(env.environment_id.clone()))
         .then(|| env.environment_id.clone())
+}
+
+/// The computer `request` goes to. What is asked may come from a helper's
+/// thread, which the map does not list, or name no thread: its project says.
+pub(super) fn asked_of(s: &State, request: &Request) -> Who {
+    let store = &s.mission.store;
+    let of = |is: &dyn Fn(&AttentionItem) -> bool| {
+        let item = store.map.attention.iter().find(|a| is(a))?;
+        runs_on(s, &item.root_thread_id)
+    };
+    match request {
+        Request::DeclineAgentAsk { request_id } => of(&|a| &a.source_ref == request_id),
+        Request::MarkAttention(mark) => of(&|a| a.source_ref == mark.source_ref),
+        other => {
+            let thread = other.thread()?;
+            if store.locate(thread).is_some() {
+                runs_on(s, thread)
+            } else {
+                of(&|a| a.thread_id == thread)
+            }
+        }
+    }
 }
 
 /// Run `f` on the computer `who` names; `done` lands on the UI thread and is
@@ -661,7 +707,7 @@ pub fn send(s: &mut State, request: Request) {
     if s.fixture {
         return;
     }
-    let who = request.thread().and_then(|t| runs_on(s, t));
+    let who = asked_of(s, &request);
     let asked = request.clone();
     let channel = s
         .session
@@ -731,24 +777,24 @@ pub fn send(s: &mut State, request: Request) {
                 Err(e) => talk::unreachable(s, phrase::refusal(&e), tx),
             },
         ),
-        Request::NovaMessage(text) => ask(
-            s,
-            &None,
-            move |c| async move {
-                let nova = c.mission_nova_thread().await?;
-                c.send_message(&channel, &nova.thread_id, &text, Vec::new())
-                    .await?;
-                Ok(nova.thread_id)
-            },
-            |s, result, tx| match result {
-                Ok(thread_id) => {
-                    // They are Nova's now: its thread shows them.
-                    s.mission.talk.waiting = None;
-                    talk::arrived(s, thread_id, tx);
-                }
-                Err(e) => talk::unreachable(s, phrase::refusal(&e), tx),
-            },
-        ),
+        Request::NovaMessage(text) => {
+            let words = text.clone();
+            ask(
+                s,
+                &None,
+                move |c| async move {
+                    let nova = c.mission_nova_thread().await?;
+                    c.send_message(&channel, &nova.thread_id, &text, Vec::new())
+                        .await
+                        .map(|_| ())
+                },
+                move |s, result, tx| {
+                    if let Err(e) = result {
+                        talk::unsaid(s, words, phrase::refusal(&e), tx);
+                    }
+                },
+            );
+        }
         Request::Ledger {
             request,
             asked: number,
@@ -908,7 +954,7 @@ fn question_gate_ref(call_id: &str) -> String {
 
 /// Tests: hand the page a map as a read of `who` would.
 #[cfg(test)]
-pub fn take(s: &mut State, who: Who, label: &str, reachable: bool, map: MissionMap, tx: &mut Tx) {
+pub fn take(s: &mut State, who: Who, label: &str, reachable: bool, map: MissionMap) {
     let source = source_of(s, &who);
     source.label = label.to_string();
     source.map = Some(map);

@@ -667,7 +667,11 @@ pub(super) fn view(s: &State, k: &Kit) -> Option<Face> {
         );
     }
     foot = foot
-        .children(field(s, sign == Sign::Asks, sign == Sign::Working))
+        .children(field(
+            s,
+            ask::takes_words(s).is_some(),
+            matches!(sign, Sign::Working | Sign::Asks),
+        ))
         .child(acts(s, sheet, &f));
     let content = col()
         .key("mc-sheet")

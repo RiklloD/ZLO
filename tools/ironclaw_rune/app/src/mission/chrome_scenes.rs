@@ -21,13 +21,19 @@ pub fn now(s: &mut State) {
 
 /// `mission-file`: the map saved in the file `ZLO_SCENE_MAP` names (what
 /// `GET …/mission/map` answers), at the present hour; empty without one.
-/// For looking at a person's own garden without touching their window.
+/// For looking at a person's own garden without touching their window: in
+/// their own type and colours too, with `ZLO_SCENE_PREFS` naming a
+/// `prefs.json`.
 pub fn from_file(s: &mut State) {
-    let map = std::env::var_os("ZLO_SCENE_MAP")
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .and_then(|text| serde_json::from_str(&text).ok());
+    let read =
+        |name: &str| std::env::var_os(name).and_then(|path| std::fs::read_to_string(path).ok());
+    let map = read("ZLO_SCENE_MAP").and_then(|text| serde_json::from_str(&text).ok());
     scene(s, map.unwrap_or_else(empty));
     s.mission.clock_ms = None;
+    if let Some(prefs) = read("ZLO_SCENE_PREFS").and_then(|text| serde_json::from_str(&text).ok()) {
+        s.prefs = prefs;
+        s.set_palette(crate::design::resolve(&s.prefs, true));
+    }
 }
 
 /// `mission-now-quiet`: the same, when nothing goes on.

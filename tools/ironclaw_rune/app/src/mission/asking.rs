@@ -44,6 +44,25 @@ struct Up {
     of: (usize, usize),
 }
 
+/// The question being answered in words. It stays up while that is written,
+/// whatever else comes to wait.
+fn up_to_write(s: &State) -> Option<Up> {
+    let id = &queue::writing(s)?.source_ref;
+    let mut all = queue::stacks(s);
+    let n = all.len();
+    let at = all
+        .iter()
+        .position(|x| x.iter().any(|a| &a.source_ref == id))?;
+    let stack = all.swap_remove(at);
+    Some(Up {
+        answers: queue::answers(s, &stack),
+        signal: Signal::Decision(stack),
+        taken: None,
+        words: None,
+        of: (at, n),
+    })
+}
+
 fn up(s: &State) -> Option<Up> {
     if let Some(held) = &s.mission.queue.held {
         return Some(Up {
@@ -112,7 +131,7 @@ pub(super) fn write(s: &mut State, source_ref: &str, tx: &mut Tx) {
 /// The person's words are the answer.
 pub(super) fn written(s: &mut State, source_ref: &str, words: String, tx: &mut Tx) {
     tx.animated();
-    let of = up(s).filter(|x| x.signal.id() == source_ref);
+    let of = up_to_write(s);
     queue::answer_in_words(s, source_ref, words.clone());
     s.mission.queue.writing = None;
     if let Some(was) = of {
@@ -701,7 +720,9 @@ pub(super) fn view(s: &State, width: f32) -> Vec<El> {
 
 /// The question alone, over the line it is being answered on.
 pub(super) fn over_writing(s: &State, width: f32) -> Vec<El> {
-    up(s).map(|x| ask_lines(s, &x, width)).unwrap_or_default()
+    up_to_write(s)
+        .map(|x| ask_lines(s, &x, width))
+        .unwrap_or_default()
 }
 
 fn words_height(s: &State, x: &Up, width: f32) -> f32 {
@@ -719,7 +740,7 @@ pub(super) fn height(s: &State, width: f32) -> f32 {
 
 /// The same without them.
 pub(super) fn height_over_writing(s: &State, width: f32) -> f32 {
-    up(s).map_or(0., |x| words_height(s, &x, width))
+    up_to_write(s).map_or(0., |x| words_height(s, &x, width))
 }
 
 /// Whether keys may answer now: nothing else has the person's attention.

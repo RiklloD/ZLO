@@ -227,12 +227,43 @@ fn take_back(s: &mut State) {
     bar.dismissed = true;
 }
 
+/// `source_ref` was answered or withdrawn some other way while an answer to
+/// it was being written. What was typed stays as a draft, put away: it has
+/// nowhere to go by itself. `true` when there were such words.
+pub(super) fn let_go(s: &mut State, source_ref: &str) -> bool {
+    if s.mission.queue.writing.as_deref() != Some(source_ref) {
+        return false;
+    }
+    s.mission.queue.writing = None;
+    let typed = s.mission.bar.input.text.trim().to_string();
+    take_back(s);
+    if typed.is_empty() {
+        return false;
+    }
+    let draft = s.mission.bar.input.text.to_string();
+    let both = if draft.is_empty() {
+        typed
+    } else {
+        format!("{draft}\n{typed}")
+    };
+    s.mission.bar.input.replace_text(both);
+    true
+}
+
+/// Put the answer being written away, and get back the draft it stood in
+/// for: the line is wanted for something else.
+pub(super) fn put_answer_away(s: &mut State) {
+    if s.mission.queue.writing.take().is_some() {
+        take_back(s);
+    }
+}
+
 /// Hand the keys back: the line closes (a draft stays in it), and with it
 /// the conversation, or the answer being written.
 pub(super) fn dismiss(s: &mut State) {
     super::talk::close(s);
-    if s.mission.queue.writing.take().is_some() {
-        take_back(s);
+    if s.mission.queue.writing.is_some() {
+        put_answer_away(s);
         return;
     }
     let bar = &mut s.mission.bar;

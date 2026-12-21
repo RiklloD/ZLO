@@ -168,7 +168,10 @@ pub fn answer(s: &mut State, source_ref: &str, choice_id: &str, tx: &mut Tx) {
     tx.animated();
     match act(&item, choice_id) {
         Act::Send(request) => {
+            // While it is listed: that says which computer asked.
+            live::send(s, request);
             // Gone here at once; every other surface drops it on the next hint.
+            super::bar::let_go(s, source_ref);
             s.mission.store.drop_attention(source_ref);
             s.mission.queue.suggested.remove(source_ref);
             if s.mission.walked.as_deref() == Some(source_ref) {
@@ -177,7 +180,6 @@ pub fn answer(s: &mut State, source_ref: &str, choice_id: &str, tx: &mut Tx) {
             if s.mission.queue.surfaced.as_deref() == Some(source_ref) {
                 s.mission.queue.surfaced = None;
             }
-            live::send(s, request);
         }
         Act::Open => super::go_to_attention(s, &item, tx),
     }
@@ -212,8 +214,6 @@ pub fn answer_in_words(s: &mut State, source_ref: &str, words: String) {
     } else {
         QuestionValue::Choices(vec![words])
     };
-    s.mission.store.drop_attention(source_ref);
-    s.mission.queue.suggested.remove(source_ref);
     live::send(
         s,
         Request::AnswerQuestion {
@@ -224,6 +224,8 @@ pub fn answer_in_words(s: &mut State, source_ref: &str, words: String) {
             value,
         },
     );
+    s.mission.store.drop_attention(source_ref);
+    s.mission.queue.suggested.remove(source_ref);
 }
 
 /// Answer every item of a stack with the same choice.
@@ -234,11 +236,27 @@ pub fn answer_all(s: &mut State, source_refs: &[String], choice_id: &str, tx: &m
     s.mission.queue.stepping = None;
 }
 
+/// Whether the person has `source_ref` in front of them: on the open sheet,
+/// or asked by Nova with nothing before it.
+fn in_view(s: &State, source_ref: &str) -> bool {
+    let holds = |stack: &Vec<AttentionItem>| stack.iter().any(|a| a.source_ref == source_ref);
+    if s.mission.sheet.is_some() {
+        return super::ask::waiting(s).iter().any(holds);
+    }
+    super::asking::hears(s)
+        && s.mission.queue.held.is_none()
+        && matches!(spotlight(s), Some(Signal::Decision(stack)) if holds(&stack))
+}
+
 /// `Enter` on the decision the person walked to. `false` when there is none
-/// (the key then goes to the index). On a kind that forbids a default the
-/// key is taken and nothing happens.
+/// in view (the key then goes to the index). On a kind that forbids a
+/// default the key is taken and nothing happens.
 pub fn enter(s: &mut State, tx: &mut Tx) -> bool {
-    let Some(item) = s.mission.walked.as_ref().and_then(|r| find(s, r)) else {
+    let walked = s.mission.walked.as_ref();
+    let Some(item) = walked
+        .and_then(|r| find(s, r))
+        .filter(|a| in_view(s, &a.source_ref))
+    else {
         return false;
     };
     if let Some(choice) = enter_choice(&item).map(|c| c.id.clone()) {
@@ -507,9 +525,15 @@ pub(super) fn settles(s: &State, answer: &Answer) -> bool {
 }
 
 /// Whether a stack's answers have numbers: only where a default could be
-/// allowed at all. An approval is never one keystroke away.
+/// allowed at all. An approval is never one keystroke away, and neither is
+/// a goal's check that was never allowed to run: that one comes as a failed
+/// check with nothing recommended.
 pub(super) fn numbered(stack: &[AttentionItem]) -> bool {
-    stack.first().is_some_and(|a| !a.kind.forbids_preselect())
+    stack.first().is_some_and(|a| {
+        let unapproved =
+            a.kind == AttentionKind::CheckFailed && !a.choices.iter().any(|c| c.recommended);
+        !a.kind.forbids_preselect() && !unapproved
+    })
 }
 
 /// A number key: the answer with that number to what Nova asks now. While

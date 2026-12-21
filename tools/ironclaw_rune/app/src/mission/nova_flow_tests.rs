@@ -159,10 +159,7 @@ fn words_to_nova_open_the_conversation_and_wait_there() {
     write(&mut rt, "What happened today?");
     rt.update(bar::submit);
     run(&mut rt, 1.);
-    assert_eq!(
-        sent(&rt).last(),
-        Some(&Request::NovaMessage("What happened today?".into()))
-    );
+    assert_eq!(sent(&rt), [Request::NovaThread], "its thread comes first");
     assert!(talk::showing(&rt.state));
     assert!(rt.state.mission.bar.input.focused, "ready for more");
     assert_eq!(
@@ -195,8 +192,14 @@ fn nova_out_of_reach_says_so_in_plain_words_and_keeps_them() {
     rt.click("mc-talk-again");
     assert_eq!(
         sent(&rt)[before..],
-        [Request::NovaMessage("What happened today?".into())],
-        "Try again sends the same words"
+        [Request::NovaThread],
+        "Try again looks for Nova once more"
+    );
+    rt.update(|s, tx| talk::arrived(s, "nova".into(), tx));
+    assert_eq!(
+        sent(&rt).last(),
+        Some(&Request::NovaMessage("What happened today?".into())),
+        "and hands over the same words"
     );
 }
 

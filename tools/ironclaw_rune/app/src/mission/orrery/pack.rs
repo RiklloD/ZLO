@@ -209,11 +209,10 @@ pub fn pack(out: &Pixels, bodies: &[Body], lens: &Lens, size: [f32; 2], lamp: [f
     // Farthest first: the shader paints over what it has.
     let mut order: Vec<(usize, f32)> = bodies
         .iter()
-        .take(MAX_BODIES)
         .enumerate()
         .filter(|(_, b)| b.presence > 0.003 && b.r > 0.01)
-        .map(|(i, b)| (i, lens.see(b.pos).map_or(0., |s| s.depth)))
-        .filter(|(_, depth)| *depth > 0.)
+        .filter_map(|(i, b)| Some((i, lens.see(b.pos)?.depth)))
+        .take(MAX_BODIES)
         .collect();
     order.sort_by(|a, b| b.1.total_cmp(&a.1));
 

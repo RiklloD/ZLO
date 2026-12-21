@@ -228,7 +228,7 @@ impl Default for Rig {
             heading: Glide::default(),
             ring: Glide::default(),
             chosen: None,
-            close: Default::default(),
+            close: [Glide::at(2.), Glide::at(0.47)],
             aim: Default::default(),
             swing: Glide::default(),
             meet_aim: true,
@@ -339,6 +339,10 @@ impl Rig {
             self.meet_anchor = true;
             self.ring = Glide::default();
             turned = true;
+        }
+        // An empty garden has nowhere to go in to.
+        if self.entered.is_none() && by > 0. {
+            return turned;
         }
         // One level a pull, and a moon is only entered by opening it. Past
         // either end the pull gives less and less.

@@ -93,6 +93,8 @@ pub fn walk(s: &mut State, forward: bool, tx: &mut Tx) -> bool {
     }
     s.mission.hover = Some(to.clone());
     s.mission.cursor = Some(to);
+    // `Enter` is for what the cursor is on now.
+    s.mission.walked = None;
     true
 }
 

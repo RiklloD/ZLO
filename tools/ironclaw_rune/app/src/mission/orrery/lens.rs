@@ -84,7 +84,7 @@ impl Lens {
     pub fn see(&self, p: V3) -> Option<Seen> {
         let v = sub(p, self.eye);
         let depth = dot(v, self.ahead);
-        if depth < NEAR {
+        if depth.is_nan() || depth < NEAR {
             return None;
         }
         let scale = self.focal / depth;

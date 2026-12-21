@@ -65,6 +65,8 @@ mod words;
 mod chrome_tests;
 #[cfg(test)]
 mod nova_flow_tests;
+#[cfg(test)]
+mod sending_tests;
 
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -291,9 +293,7 @@ fn all_nodes(sky: &Sky) -> Vec<NodeId> {
 /// Take a map from the backend (or a fixture). What entered, moved or left
 /// travels there in the garden (`Rig::frame`); the first one just stands.
 pub fn set_map(s: &mut State, map: MissionMap) {
-    if !s.mission.store.replace(map) {
-        return;
-    }
+    s.mission.store.replace(map);
     relayout(s);
     // What came back from the ledger with "Keep" is kept as it lands.
     let returned: Vec<String> = s
@@ -347,12 +347,12 @@ pub fn set_map(s: &mut State, map: MissionMap) {
         m.queue.surfaced = None;
     }
     m.queue.suggested.retain(|r, _| open.contains(r.as_str()));
-    if m.queue
-        .writing
-        .as_deref()
-        .is_some_and(|r| !open.contains(r))
+    let gone = m.queue.writing.clone();
+    if let Some(gone) = gone.filter(|r| !open.contains(r.as_str()))
+        && bar::let_go(s, &gone)
     {
-        m.queue.writing = None;
+        let words = "That was answered elsewhere. Your words are kept.";
+        notice(s, words.into(), &mut Tx::default());
     }
 }
 
@@ -472,6 +472,7 @@ pub fn focus_profile(s: &mut State, profile_id: &str) {
     s.mission.selected = None;
     s.mission.drawer = None;
     s.mission.hover = None;
+    s.mission.rest.read = false;
     s.mission.bar.picked = None;
     // Another profile's ledger does not follow the camera.
     if s.mission
@@ -499,6 +500,7 @@ pub fn overview(s: &mut State) {
     let m = &mut s.mission;
     m.focus = None;
     m.hover = None;
+    m.rest.read = false;
     m.talk.fold = None;
     m.rest.back = None;
 }
@@ -562,10 +564,13 @@ pub fn open_node(s: &mut State, id: &NodeId, tx: &mut Tx) {
             .map(|p| (p.title.clone(), p.runs_on.clone()))
             .unwrap_or_default(),
     };
+    // Its sheet has a field of its own.
+    bar::put_answer_away(s);
     s.mission.focus = Some(profile_id);
     s.mission.selected = Some(id.clone());
     s.mission.cursor = Some(id.clone());
     s.mission.hover = None;
+    s.mission.rest.read = false;
     sheet::open(s, &thread, title, runs_on.is_some(), tx);
     // Opening a project (or one of its tasks) is what reads it.
     mark_read(s, &project_id);

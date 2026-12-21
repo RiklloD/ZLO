@@ -526,7 +526,11 @@ pub(super) async fn collect_attention(
             choices: vec![
                 AttentionChoice {
                     id: "retry_check".into(),
-                    label: "Retry check".into(),
+                    label: match check.status {
+                        GoalCheckStatus::AwaitingApproval => "Run it",
+                        _ => "Retry check",
+                    }
+                    .into(),
                     description: None,
                     recommended: check.status != GoalCheckStatus::AwaitingApproval,
                 },
