@@ -1,0 +1,209 @@
+//! Going places: a press, a number, `Space`, a project from anywhere, and
+//! back to where the person was.
+
+use rune::Key;
+use zlo_client::mission::{MapProjectState, MapTaskState};
+
+use super::super::live::Request;
+use super::super::{bar, fixtures, open_project};
+use super::*;
+use crate::state::Page;
+
+#[test]
+fn a_press_on_a_planet_enters_it_and_its_projects_come_within_reach() {
+    let mut rt = runtime(fixtures::overview_plain);
+    assert!(shown(&rt, "mc-core-zlo") && shown(&rt, "mc-nova"));
+    let small = rect(&rt, "mc-core-zlo")[2];
+    rt.click("mc-core-zlo");
+    land(&mut rt);
+    assert_eq!(focus(&rt), Some("zlo"));
+    assert!(rect(&rt, "mc-core-zlo")[2] > small * 1.5, "it came nearer");
+    for key in ["mc-p-zlo-start", "mc-t-zlo-build", "mc-p-zlo-old-1"] {
+        assert!(shown(&rt, key), "{key} is missing up close");
+    }
+    assert!(!shown(&rt, "mc-p-club-page"), "another planet's moon");
+    assert_eq!(bar::address(&rt.state).label(), "@ZLO");
+    // Its own disc, pressed again, is its history.
+    rt.click("mc-core-zlo");
+    assert!(rt.state.mission.ledger.is_some());
+}
+
+#[test]
+fn a_press_while_the_camera_flies_elsewhere_goes_to_what_was_pressed() {
+    let mut rt = runtime(calm);
+    rt.click("mc-core-club");
+    frames(&mut rt, 8);
+    let depth = rect(&rt, "mc-core-club")[2];
+    // Half-way to Tech Club, Homelab is still on the page: pressed, it wins.
+    let at = middle(&rt, "mc-core-homelab");
+    rt.pointer_move(at.0, at.1);
+    rt.pointer_down(at.0, at.1);
+    rt.pointer_up(at.0, at.1);
+    rt.frame(TICK);
+    assert_eq!(focus(&rt), Some("homelab"));
+    land(&mut rt);
+    assert!(rect(&rt, "mc-core-homelab")[2] > depth, "and it is entered");
+    assert_eq!(rt.state.mission.rig.entered(), Some("homelab"));
+}
+
+#[test]
+fn opening_a_project_flies_there_opens_its_sheet_and_closing_comes_back() {
+    let mut rt = runtime(|s| fixtures::focused_on(s, "thesis"));
+    let before = rect(&rt, "mc-core-thesis");
+    rt.update(|s, tx| open_project(s, "thesis-ch3", tx));
+    land(&mut rt);
+    let m = &rt.state.mission;
+    assert_eq!(m.selected, Some(project("thesis-ch3")));
+    assert_eq!(focus(&rt), Some("thesis"));
+    let sheet = m.sheet.as_ref().expect("its sheet");
+    assert_eq!(sheet.thread.as_deref(), Some("thesis-ch3"));
+    assert!(!sheet.work, "the brief first, not the transcript");
+    assert!(shown(&rt, "mc-sheet") && shown(&rt, "mc-sheet-full"));
+    assert_eq!(rt.state.page, Page::Mission);
+    // The moon stands in what the sheet leaves of the garden.
+    assert!(middle(&rt, "mc-p-thesis-ch3").0 < rect(&rt, "mc-sheet")[0]);
+    assert_eq!(bar::address(&rt.state).label(), "Chapter 3 draft");
+
+    // Reading is per project: this one is read, and nothing else is.
+    let store = &m.store;
+    let state = store.project("thesis-ch3").map(|p| p.state);
+    assert_eq!(state, Some(MapProjectState::CompleteRead));
+    let other = store.task("mob-pair").map(|t| t.state);
+    assert_eq!(other, Some(MapTaskState::NewResult));
+    let reads = |r: &&Request| matches!(r, Request::MarkRead(_));
+    assert_eq!(sent(&rt).iter().filter(reads).count(), 1);
+
+    key(&mut rt, Key::Escape);
+    land(&mut rt);
+    assert_eq!(focus(&rt), Some("thesis"));
+    assert!(rt.state.mission.sheet.is_none() && rt.state.mission.selected.is_none());
+    let after = rect(&rt, "mc-core-thesis");
+    assert!(
+        before.iter().zip(after).all(|(a, b)| (a - b).abs() < 1.),
+        "the camera is back where it was: {before:?} {after:?}"
+    );
+}
+
+#[test]
+fn numbers_fly_to_planets_and_zero_backs_out() {
+    let mut rt = runtime(calm);
+    typed(&mut rt, "3");
+    assert_eq!(focus(&rt), Some("club"));
+    typed(&mut rt, "1");
+    assert_eq!(focus(&rt), Some("zlo"), "from one planet to the next");
+    typed(&mut rt, "0");
+    assert_eq!(focus(&rt), None);
+    typed(&mut rt, "9");
+    assert_eq!(focus(&rt), None, "there is no ninth planet");
+    assert_eq!(rt.state.page, Page::Mission);
+}
+
+#[test]
+fn the_arrows_go_all_the_way_round_and_come_back() {
+    let mut rt = runtime(calm);
+    let mut met = Vec::new();
+    for _ in 0..7 {
+        key(&mut rt, Key::Right);
+        met.push(rt.state.mission.cursor.clone().expect("a cursor").key());
+    }
+    let first = met[0].clone();
+    met.sort();
+    met.dedup();
+    assert_eq!(met.len(), 7, "each planet once");
+    key(&mut rt, Key::Right);
+    let cursor = |rt: &Runtime<State>| rt.state.mission.cursor.as_ref().map(NodeId::key);
+    assert_eq!(cursor(&rt), Some(first), "and round again");
+    // The one it stands at is the one Enter goes into.
+    land(&mut rt);
+    let at = cursor(&rt);
+    key(&mut rt, Key::Enter);
+    assert_eq!(focus(&rt).map(|id| format!("mc-core-{id}")), at);
+    // Up close they hop from planet to planet.
+    key(&mut rt, Key::Left);
+    assert_ne!(focus(&rt).map(|id| format!("mc-core-{id}")), at);
+    assert!(focus(&rt).is_some());
+}
+
+#[test]
+fn space_walks_what_needs_the_person_oldest_first_and_marks_it_seen() {
+    let mut rt = runtime(fixtures::overview_plain);
+    assert_eq!(rt.state.mission.store.unseen().count(), 2);
+    typed(&mut rt, " ");
+    land(&mut rt);
+    let m = &rt.state.mission;
+    assert_eq!(focus(&rt), Some("club"), "the oldest one first");
+    assert_eq!(m.selected, Some(task("club-event")));
+    assert_eq!(m.walked.as_deref(), Some("ask-event"));
+    assert_eq!(m.store.unseen().count(), 1, "going to it is seeing it");
+    assert!(
+        sent(&rt).iter().any(|r| matches!(
+            r,
+            Request::MarkAttention(mark) if mark.source_ref == "ask-event"
+        )),
+        "the gateway is told it was seen"
+    );
+    typed(&mut rt, " ");
+    assert_eq!(rt.state.mission.selected, Some(task("zlo-build")));
+    assert_eq!(rt.state.mission.store.unseen().count(), 0);
+    typed(&mut rt, " ");
+    assert_eq!(focus(&rt), Some("club"), "round again");
+    // With nothing waiting it goes nowhere.
+    let mut rt = runtime(calm);
+    typed(&mut rt, " ");
+    assert_eq!(focus(&rt), None);
+}
+
+#[test]
+fn r_reads_the_next_result_until_none_is_left() {
+    let mut rt = runtime(calm);
+    let left = |rt: &Runtime<State>| {
+        let sky = &rt.state.mission.sky;
+        sky.planets.iter().map(|p| p.tally.news).sum::<u32>()
+    };
+    let (mut news, mut stops) = (left(&rt), 0);
+    assert!(news > 1);
+    while news > 0 {
+        typed(&mut rt, "r");
+        remap(&mut rt, |_| {});
+        assert!(rt.state.mission.sheet.is_some(), "it opens in its sheet");
+        assert!(left(&rt) < news, "opening it reads it");
+        news = left(&rt);
+        stops += 1;
+        assert!(stops < 20);
+    }
+    let at = rt.state.mission.selected.clone();
+    typed(&mut rt, "r");
+    assert_eq!(rt.state.mission.selected, at, "nothing left to read");
+}
+
+#[test]
+fn a_planet_removed_while_the_camera_is_in_it_lets_the_person_out() {
+    let mut rt = runtime(fixtures::overview_plain);
+    rt.update(|s, tx| super::super::open_node(s, &task("club-event"), tx));
+    land(&mut rt);
+    remap(&mut rt, |map| {
+        map.profiles.retain(|p| p.profile_id != "club");
+        map.attention.retain(|a| a.profile_id != "club");
+    });
+    land(&mut rt);
+    let m = &rt.state.mission;
+    assert!(m.focus.is_none() && m.selected.is_none());
+    assert!(m.sheet.is_none(), "its sheet goes with it");
+    assert!(!shown(&rt, "mc-core-club"));
+    // The garden is whole and still answers to the hand.
+    rt.click("mc-core-zlo");
+    assert_eq!(focus(&rt), Some("zlo"));
+
+    // The same for its history; Nova's own sheet has nothing to do with it.
+    let mut rt = runtime(fixtures::focused);
+    typed(&mut rt, "l");
+    assert!(rt.state.mission.ledger.is_some());
+    remap(&mut rt, |map| {
+        map.profiles.retain(|p| p.profile_id != "zlo")
+    });
+    assert!(rt.state.mission.ledger.is_none());
+    command(&mut rt, 'n');
+    typed(&mut rt, "1");
+    remap(&mut rt, |map| map.profiles.clear());
+    assert_eq!(focus(&rt), None);
+}

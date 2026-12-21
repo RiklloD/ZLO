@@ -846,7 +846,7 @@ fn question_gate_ref(call_id: &str) -> String {
 
 /// Tests: hand the page a map as a read of `who` would.
 #[cfg(test)]
-pub fn take(s: &mut State, who: Who, label: &str, reachable: bool, map: MissionMap, tx: &mut Tx) {
+pub fn take(s: &mut State, who: Who, label: &str, reachable: bool, map: MissionMap, _tx: &mut Tx) {
     let source = source_of(s, &who);
     source.label = label.to_string();
     source.map = Some(map);

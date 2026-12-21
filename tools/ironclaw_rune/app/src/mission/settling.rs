@@ -99,8 +99,13 @@ pub(super) fn settle_due(s: &mut State, project_id: &str) -> bool {
     settle_now(s, project_id).is_some()
 }
 
-/// Put the last settled project back (`mod+z`, the toast's Undo).
+/// Put the last settled project back (`mod+z`, the toast's Undo). One still
+/// on its way home turns round: nobody was told of it yet.
 pub fn undo_settle(s: &mut State, tx: &mut Tx) -> bool {
+    if s.mission.settling.take().is_some() {
+        tx.animated();
+        return true;
+    }
     let Some(request) = s.mission.store.undo_settle() else {
         return false;
     };

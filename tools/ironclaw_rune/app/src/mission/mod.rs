@@ -43,6 +43,8 @@ mod settling;
 pub mod sheet;
 pub mod sky;
 mod stage;
+#[cfg(test)]
+mod tests;
 mod titlebar;
 mod words;
 
@@ -64,7 +66,6 @@ use settling::{finish_settle, settle_due};
 pub use settling::{settle, settle_all_read, undo_settle};
 use stage::go_to_attention;
 pub use stage::{next_attention, view};
-
 
 /// Below this width a side panel covers the garden.
 pub const NARROW_W: f32 = 860.;
@@ -229,8 +230,15 @@ fn relayout(s: &mut State) {
         map.profiles.get(p.index).map_or((0., 0., p.letters), |x| {
             let (hue, much) = crate::workspace::profile_hue(&x.display_name);
             // The line under a name is set smaller than the name.
-            let said: usize = words::under(p.tally, x).iter().map(|(w, _)| w.chars().count() + 3).sum();
-            (hue, f32::from(much), p.letters.max(said.saturating_sub(3) * 5 / 6))
+            let said: usize = words::under(p.tally, x)
+                .iter()
+                .map(|(w, _)| w.chars().count() + 3)
+                .sum();
+            (
+                hue,
+                f32::from(much),
+                p.letters.max(said.saturating_sub(3) * 5 / 6),
+            )
         })
     });
     m.rig.tagged(all_nodes(&sky).into_iter());
@@ -283,7 +291,12 @@ pub fn set_map(s: &mut State, map: MissionMap) {
     {
         m.focus = None;
         m.selected = None;
+        m.drawer = None;
+        // Nova's own conversation belongs to no planet.
+        m.sheet.take_if(|x| !x.nova);
     }
+    let sky = &m.sky;
+    m.ledger.take_if(|l| sky.planet(&l.profile_id).is_none());
     if let Some(id) = &m.selected
         && !all_nodes(&m.sky).contains(id)
     {
@@ -396,12 +409,27 @@ pub fn classic(s: &mut State) {
     }
 }
 
+/// Stand the camera at a planet. One the section hides opens the garden
+/// again: nobody is taken to where there is nothing to see.
+fn stand_at(s: &mut State, profile_id: &str) {
+    stage::hand_over(s);
+    let hidden = s
+        .mission
+        .sky
+        .planet(profile_id)
+        .is_some_and(|p| !in_section(s, p.index));
+    if hidden {
+        s.mission.section = None;
+    }
+    s.mission.focus = Some(profile_id.to_string());
+}
+
 /// Go to a planet: the camera dives in and its moons come out.
 pub fn focus_profile(s: &mut State, profile_id: &str) {
     if s.mission.sky.planet(profile_id).is_none() {
         return;
     }
-    s.mission.focus = Some(profile_id.to_string());
+    stand_at(s, profile_id);
     s.mission.selected = None;
     s.mission.sheet = None;
     s.mission.drawer = None;
@@ -428,6 +456,7 @@ pub fn close_panels(s: &mut State) {
 
 /// Back to all profiles.
 pub fn overview(s: &mut State) {
+    stage::hand_over(s);
     close_panels(s);
     s.mission.focus = None;
     s.mission.hover = None;
@@ -439,10 +468,8 @@ pub fn back(s: &mut State) -> bool {
     if s.mission.drawer.take().is_some() {
         return true;
     }
-    if s.mission.ledger.take().is_some()
-        || sheet::close(s)
-        || s.mission.selected.take().is_some()
-    {
+    if s.mission.ledger.take().is_some() || sheet::close(s) || s.mission.selected.take().is_some() {
+        stage::hand_over(s);
         return true;
     }
     if s.mission.focus.is_some() {
@@ -492,7 +519,7 @@ pub fn open_node(s: &mut State, id: &NodeId, tx: &mut Tx) {
             .map(|p| (p.title.clone(), p.runs_on.clone()))
             .unwrap_or_default(),
     };
-    s.mission.focus = Some(profile_id);
+    stand_at(s, &profile_id);
     s.mission.selected = Some(id.clone());
     s.mission.cursor = Some(id.clone());
     s.mission.hover = None;
@@ -582,9 +609,11 @@ pub fn toggle_keep(s: &mut State, project_id: &str) {
 }
 
 /// The quick composer's send while the map shows: the same bar, the same
-/// address (the focused profile, else Nova).
+/// address (the focused profile, else Nova). A draft in the bar stays there.
 pub fn quick_send(s: &mut State, text: String) {
     let mut tx = Tx::default();
+    let draft = s.mission.bar.input.text.clone();
     s.mission.bar.input.replace_text(text);
     bar::submit(s, &mut tx);
+    s.mission.bar.input.replace_text(draft);
 }

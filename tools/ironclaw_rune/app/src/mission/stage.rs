@@ -33,6 +33,9 @@ const DIVE: f32 = 250.;
 const TURN: f32 = 0.0046;
 /// Between two notches of a mouse wheel that each move one level.
 const NOTCH_REST: f64 = 0.22;
+/// Exact scrolls that say neither when they begin nor when they end (a
+/// smooth-scrolling mouse): one after this long a rest begins a new pull.
+const HAND_REST: f64 = 0.25;
 
 /// What the hand on the garden is doing.
 #[derive(Debug, Default)]
@@ -41,6 +44,9 @@ pub struct Hand {
     round: Option<bool>,
     /// The pull was let go: what its momentum still brings is spent.
     spent: bool,
+    /// Fingers are on the pad: it says itself when they leave.
+    touching: bool,
+    scrolled: f64,
     notched: f64,
     pub dragging: bool,
     was: f32,
@@ -65,8 +71,17 @@ pub(super) fn arrive(s: &mut State, level: u8, tx: &mut Tx) {
                 focus_profile(s, &id);
             }
         }
-        1 => super::close_panels(s),
+        // Out of a moon. A pull that began at the planet closes nothing.
+        1 if s.mission.selected.is_some() => super::close_panels(s),
         _ => {}
+    }
+}
+
+/// A press or a key sends the camera somewhere: a pull still in the hand
+/// lets go, and what is left of that scroll is spent.
+pub(super) fn hand_over(s: &mut State) {
+    if s.mission.rig.let_go() {
+        s.mission.hand.spent = true;
     }
 }
 
@@ -99,9 +114,14 @@ fn wheel(s: &mut State, e: rune::WheelEvent, tx: &mut Tx) -> bool {
         return true;
     }
     let hand = &mut s.mission.hand;
-    if e.phase == GesturePhase::Began && !e.momentum {
-        hand.round = None;
-        hand.spent = false;
+    let rested = clock - std::mem::replace(&mut hand.scrolled, clock) > HAND_REST;
+    if !e.momentum {
+        let began = e.phase == GesturePhase::Began;
+        if began || (rested && !hand.touching) {
+            hand.round = None;
+            hand.spent = false;
+        }
+        hand.touching = (began || hand.touching) && e.phase != GesturePhase::Ended;
     }
     let round = match hand.round {
         Some(round) => round,

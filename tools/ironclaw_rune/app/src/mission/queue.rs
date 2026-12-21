@@ -493,7 +493,8 @@ fn take(s: &mut State, answer: &(Vec<String>, String, Option<String>), tx: &mut 
 }
 
 /// A number key: the answer with that number to what Nova asks now. `false`
-/// when nothing is asked, or it has no such answer.
+/// when nothing is asked, or it has no such answer. The same keys fly to the
+/// planets, so none of them answers what must have a press (the safety rule).
 pub fn take_number(s: &mut State, n: usize, tx: &mut Tx) -> bool {
     if s.mission.bar.commanding() || folded(s) {
         return false;
@@ -502,6 +503,9 @@ pub fn take_number(s: &mut State, n: usize, tx: &mut Tx) -> bool {
     let Some(Signal::Decision(stack)) = all.get(spot(s, &all)) else {
         return false;
     };
+    if stack.iter().any(|a| a.kind.forbids_preselect()) {
+        return false;
+    }
     let Some(answer) = answers(s, stack).into_iter().nth(n.wrapping_sub(1)) else {
         return false;
     };
@@ -565,7 +569,7 @@ fn choices(s: &State, stack: &[AttentionItem], numbered: bool) -> El {
             plate(
                 s,
                 x.key,
-                numbered.then_some(i + 1),
+                (numbered && !first.kind.forbids_preselect()).then_some(i + 1),
                 x.label,
                 x.default,
                 x.quiet,
