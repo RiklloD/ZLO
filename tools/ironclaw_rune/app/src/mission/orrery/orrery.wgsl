@@ -108,7 +108,7 @@ fn spill(d: f32, r: f32, reach: f32) -> f32 {
 }
 
 // ---- the inlays: brass in the floor from under Nova to every planet ----
-struct Spoke { kind: f32, side: f32, along: f32, end: f32, across: vec2<f32>, show: f32 }
+struct Spoke { kind: f32, side: f32, along: f32, end: f32, across: vec2<f32>, show: f32, bright: f32 }
 
 fn spoke(p: vec3<f32>, rad: f32) -> Spoke {
     var s: Spoke;
@@ -124,7 +124,8 @@ fn spoke(p: vec3<f32>, rad: f32) -> Spoke {
     let c = vec2<f32>(number(n), number(n + 2));
     let len = max(length(c), 1.0);
     let laid = texel(n + 9);
-    s.kind = laid.x;
+    s.bright = floor(laid.x / 8.0) / 31.0;
+    s.kind = laid.x - floor(laid.x / 8.0) * 8.0;
     let slant = 1.0 / sqrt(1.0 + SWEEP * SWEEP);
     let out_dir = p.xz / rad;
     s.across = (vec2<f32>(-out_dir.y, out_dir.x) - out_dir * SWEEP) * slant;
@@ -151,14 +152,15 @@ fn inlay(p: vec3<f32>, rad: f32, d: vec3<f32>, foot: f32, lamp_e: f32, day: f32,
     var a = saturate((ring_half - abs(rad - 58.0)) / ring_w + 0.5) * 0.6 / ring_half;
     var kind = 1.0;
     var lit = 0.0;
+    var bright = 0.0;
     let s = spoke(p, rad);
     if (s.kind > 0.5) {
         let w = length(vec2<f32>(foot, long * dot(flat_dir, s.across)));
-        let thick = select(0.55, 0.85, s.kind > 1.5);
+        let thick = select(0.55, 0.85, s.kind > 1.5) + s.bright * 0.3;
         let half = max(thick, w * 0.6);
         let line = saturate((half - s.side) / w + 0.5) * thick / half
             * smoothstep(57.0, 59.0, s.along) * (1.0 - smoothstep(s.end - 4.0, s.end, s.along)) * s.show;
-        if (line > a) { a = line; kind = s.kind; }
+        if (line > a) { a = line; kind = s.kind; bright = s.bright; }
         // Work: light runs out along it, a comet at a time.
         if (s.kind > 1.5 && s.kind < 2.5) {
             let f = fract(s.along / 150.0 - u_rune.params[11].z);
@@ -168,8 +170,8 @@ fn inlay(p: vec3<f32>, rad: f32, d: vec3<f32>, foot: f32, lamp_e: f32, day: f32,
     let m = metal(kind, light);
     let burn = select(0.0, mix(0.6, 0.35, light), kind > 2.5);
     let shine = mix(0.10 + 2.0 * lamp_e, 0.35 + 0.65 * day, light);
-    let col = m * (shine + burn) + mix(vec3<f32>(1.0, 0.86, 0.62), vec3<f32>(0.9, 0.42, 0.05), light) * lit * 1.1;
-    let strength = select(0.5, 0.95, kind > 1.5);
+    let col = m * (shine * (1.0 + bright * 1.2) + burn + bright * mix(0.7, 0.2, light)) + mix(vec3<f32>(1.0, 0.86, 0.62), vec3<f32>(0.9, 0.42, 0.05), light) * lit * 1.1;
+    let strength = max(select(0.5, 0.95, kind > 1.5), bright);
     return vec4<f32>(col, saturate(a * strength));
 }
 // What asks and what broke lights the sand along its line.
@@ -589,7 +591,7 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
                 let f = fract(lat * 7.0);
                 let rib = (1.0 - smoothstep(0.0, 0.1 + fine * 1.2, min(f, 1.0 - f))) * (1.0 - smoothstep(0.1, 0.3, fine));
                 let face = saturate(dot(n1, v));
-                c = mix(b.glow, vec3<f32>(1.0), 0.42 * face * face) * (0.62 + 0.62 * face) * (1.0 - 0.3 * rib);
+                c = mix(b.glow, vec3<f32>(1.0), mix(0.13, 0.42, saturate(b.glow.g * 1.3)) * face * face) * (0.62 + 0.62 * face) * (1.0 - 0.3 * rib);
             }
             // Far bodies sink into the room's air.
             let haze = saturate((depth - lamp_depth) / 900.0) * u_rune.params[11].y;

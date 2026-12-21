@@ -351,6 +351,41 @@ fn nothing_that_has_stepped_back_takes_a_press() {
 }
 
 #[test]
+fn a_garden_let_go_hides_no_planet_behind_the_lantern() {
+    let sky = placed(&fixtures::day());
+    let look = look(None, PAGE);
+    // How far the lantern's disc covers the middle of a planet behind it.
+    let covered = |rig: &mut Rig| {
+        let lens = rig.pose(&sky, &look).lens();
+        let lamp = lens.see(rig.lantern().0).expect("in sight");
+        let mut most = 0f32;
+        for id in rig.globes.keys() {
+            let seen = lens.see(rig.globe_at(id).expect("placed").0);
+            let seen = seen.expect("in sight");
+            if seen.depth > lamp.depth {
+                let off = (seen.at[0] - lamp.at[0]).hypot(seen.at[1] - lamp.at[1]);
+                most = most.max(LAMP_R * lamp.scale - off);
+            }
+        }
+        most
+    };
+    let mut hidden = 0;
+    for i in 0..48 {
+        let mut rig = standing(&sky, &look);
+        rig.circle(TAU / 48. * i as f32, 0., false);
+        hidden += usize::from(covered(&mut rig) > 0.);
+        rig.let_go();
+        let mut clock = 10.;
+        while rig.frame(&sky, &look, clock).moving {
+            clock += 1. / 60.;
+            assert!(clock < 20., "it never rests");
+        }
+        assert!(covered(&mut rig) <= 0., "a planet is hidden at turn {i}");
+    }
+    assert!(hidden > 0, "no turn hid one to begin with");
+}
+
+#[test]
 fn a_garden_that_changes_all_day_keeps_no_tags_of_what_left() {
     let mut rig = Rig::default();
     for i in 0..50 {

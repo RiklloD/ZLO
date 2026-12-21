@@ -25,6 +25,75 @@ pub fn elapsed(since_ms: i64, now_ms: i64) -> String {
     }
 }
 
+/// "14 min", "1 h 36 min", "3 days": how long something has gone on, said in
+/// a sentence or at a row's end.
+pub fn span(since_ms: i64, now_ms: i64) -> String {
+    let minutes = (now_ms.saturating_sub(since_ms) / 60_000).max(0);
+    match (minutes / 1440, minutes / 60, minutes % 60) {
+        (0, 0, 0) => "under a minute".into(),
+        (0, 0, m) => format!("{m} min"),
+        (0, h, 0) => format!("{h} h"),
+        (0, h, m) if h < 6 => format!("{h} h {m} min"),
+        (0, h, _) => format!("{h} h"),
+        (1, ..) => "a day".into(),
+        (d, ..) => format!("{d} days"),
+    }
+}
+
+/// How a task or project stands, in one plain line, and what that means.
+/// `raised` is when it began to wait on the person.
+pub struct Standing {
+    pub said: String,
+    pub sign: Sign,
+}
+
+/// How a task stands.
+pub fn task_standing(task: &MapTask, raised: Option<i64>, now: i64) -> Standing {
+    let sign = Sign::of_task(task.state);
+    let last = task.last_activity_at;
+    let said = match task.state {
+        MapTaskState::Queued => "Not started yet".to_string(),
+        MapTaskState::Working => for_since("Working", task.working_since, now),
+        MapTaskState::NeedsYou => for_since("Waiting on you", raised, now),
+        MapTaskState::Limited => "Waiting for the provider".into(),
+        MapTaskState::NewResult | MapTaskState::Done => format!("Finished {} ago", span(last, now)),
+        MapTaskState::Broken => format!("Stopped on an error {} ago", span(last, now)),
+    };
+    Standing { said, sign }
+}
+
+/// How a project stands; `sign` is what its moon says.
+pub fn project_standing(
+    project: &MapProject,
+    sign: Sign,
+    raised: Option<i64>,
+    now: i64,
+) -> Standing {
+    let last = project.last_activity_at;
+    let since = project
+        .working_since
+        .or_else(|| project.tasks.iter().filter_map(|t| t.working_since).min());
+    let said = match (sign, project.state) {
+        (Sign::Asks, _) => for_since("Waiting on you", raised, now),
+        (Sign::Broken, _) => format!("Stopped on an error {} ago", span(last, now)),
+        (Sign::Working, MapProjectState::Planning) => for_since("Planning", since, now),
+        (Sign::Working, _) => for_since("Working", since, now),
+        (Sign::News, _) | (_, MapProjectState::CompleteRead | MapProjectState::CompleteUnread) => {
+            format!("Finished {} ago", span(last, now))
+        }
+        (_, MapProjectState::Parked) => format!("Idle for {}", span(last, now)),
+        _ => "Nothing is running".into(),
+    };
+    Standing { said, sign }
+}
+
+fn for_since(what: &str, since: Option<i64>, now: i64) -> String {
+    match since {
+        Some(since) => format!("{what} for {}", span(since, now)),
+        None => what.to_string(),
+    }
+}
+
 pub fn task_state_label(state: MapTaskState) -> &'static str {
     match state {
         MapTaskState::Queued => "Queued",
@@ -34,16 +103,6 @@ pub fn task_state_label(state: MapTaskState) -> &'static str {
         MapTaskState::NewResult => "New result",
         MapTaskState::Done => "Done",
         MapTaskState::Broken => "Stopped on an error",
-    }
-}
-
-pub fn project_state_label(state: MapProjectState) -> &'static str {
-    match state {
-        MapProjectState::Planning => "Planning",
-        MapProjectState::Open => "Open",
-        MapProjectState::CompleteUnread => "New result",
-        MapProjectState::CompleteRead => "Read",
-        MapProjectState::Parked => "Idle",
     }
 }
 

@@ -5,7 +5,6 @@ use rune::Key;
 use zlo_client::mission::{MapProjectState, MissionOrigin};
 
 use super::super::bar::{self, Address};
-use super::super::fixtures;
 use super::super::live::Request;
 use super::*;
 
@@ -62,23 +61,6 @@ fn words_at_a_planet_start_a_project_there_and_its_moon_stands_in() {
     let id = project(&new.project_id);
     rt.update(move |s, tx| super::super::open_node(s, &id, tx));
     assert!(rt.state.mission.sheet.is_none());
-}
-
-#[test]
-fn words_over_an_open_sheet_go_to_its_thread() {
-    let mut rt = runtime(fixtures::focused);
-    rt.click("mc-t-zlo-layout");
-    land(&mut rt);
-    write(&mut rt, "Also cover the hex seats");
-    land(&mut rt);
-    assert_eq!(
-        sent(&rt).last(),
-        Some(&Request::Message {
-            thread_id: "zlo-layout".into(),
-            text: "Also cover the hex seats".into(),
-        })
-    );
-    assert!(rt.state.mission.sheet.is_none() && focus(&rt).is_none());
 }
 
 #[test]

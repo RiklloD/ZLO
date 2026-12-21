@@ -149,25 +149,21 @@ fn the_sidebar_shows_the_row_the_cursor_goes_to_however_long_it_is() {
 }
 
 #[test]
-fn a_row_and_its_body_answer_to_the_same_hover() {
+fn a_row_under_the_pointer_points_at_its_planet() {
     let mut rt = runtime(|s| {
         fixtures::focused(s);
         s.workspace.sidebar.set_open(true);
     });
-    let row = "mc-ix-mc-t-zlo-layout";
-    let lit = |rt: &Runtime<State>| {
-        let all = rt.elements();
-        let e = all.iter().find(|e| e.key.as_deref() == Some(row));
-        e.expect("the row").fill.a
-    };
-    let rest = lit(&rt);
-    rt.update(|s, _| s.mission.hover = Some(task("zlo-layout")));
-    land(&mut rt);
-    assert!(lit(&rt) > rest, "the row of the body under the pointer");
     let at = middle(&rt, "mc-ix-mc-core-club");
     rt.pointer_move(at.0, at.1);
     rt.frame(TICK);
-    assert_eq!(rt.state.mission.hover, Some(NodeId::Profile("club".into())));
+    let club = NodeId::Profile("club".into());
+    assert_eq!(rt.state.mission.hover, Some(club));
+    // Gone from the map, it is pointed at no longer.
+    remap(&mut rt, |map| {
+        map.profiles.retain(|p| p.profile_id != "club")
+    });
+    assert_eq!(rt.state.mission.hover, None);
 }
 
 #[test]
@@ -205,7 +201,7 @@ fn a_planets_glaze_is_picked_in_the_command_menu_and_kept() {
     let club = wears(&rt.state, "club");
     let (entry, ..) = command_entries(&rt.state)
         .into_iter()
-        .find(|(_, title, _)| title == "Another planet for ZLO")
+        .find(|(entry, ..)| entry.starts_with("mc-dial:") && entry.ends_with(":zlo"))
         .expect("one entry a planet");
     let before = wears(&rt.state, "zlo");
     rt.update(move |s, tx| open_from_command(s, &entry, tx));

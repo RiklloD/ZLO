@@ -40,7 +40,8 @@ impl Rig {
             tag.fade.to = 0.;
             tag.worn = false;
         }
-        let [left, right] = [self.stage[0].to, look.size[0] - self.stage[2].to];
+        let (left, right) = (self.stage[0].to, look.size[0] - self.stage[2].to);
+        let top = self.stage[1].to - 8.;
         for named in &set.names {
             // A name nobody is to read needs no place looked for.
             if named.want <= 0. {
@@ -53,6 +54,7 @@ impl Rig {
             let room = |rect: &[f32; 4]| {
                 if rect[2] > right + 30.
                     || rect[0] < left - 30.
+                    || rect[1] < top
                     || taken.iter().any(|r| overlaps(*r, *rect))
                 {
                     return 0;
@@ -96,7 +98,7 @@ impl Rig {
                 tag.fade.snap();
             }
             moving |= tag.fade.step(dt, 0.22, 0.01);
-            tag.ink.snap(tag.fade.x);
+            tag.ink.snap(tag.fade.x * self.wake.x.clamp(0., 1.));
             if !tag.worn {
                 tag.no_disc();
             }

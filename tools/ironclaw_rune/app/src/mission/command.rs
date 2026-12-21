@@ -61,16 +61,16 @@ pub fn command_entries(s: &State) -> Vec<(String, String, String)> {
                 let now = if i == now { " · now" } else { "" };
                 out.push(of(
                     i,
-                    format!("Planet: {name}"),
-                    format!("Glaze · {}{now}", profile.display_name),
+                    format!("Glaze {}: {name}", profile.display_name),
+                    format!("Its planet in Mission control{now}"),
                 ));
             }
         } else {
             let next = (now + 1) % glaze::NAMES.len();
             out.push(of(
                 next,
-                format!("Another planet for {}", profile.display_name),
-                format!("{} → {}", glaze::NAMES[now], glaze::NAMES[next]),
+                format!("Glaze {}: {}", profile.display_name, glaze::NAMES[next]),
+                format!("Its planet in Mission control, now {}", glaze::NAMES[now]),
             ));
         }
     }

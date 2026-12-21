@@ -85,6 +85,30 @@ fn opening_a_project_flies_there_opens_its_sheet_and_closing_comes_back() {
 }
 
 #[test]
+fn backing_out_of_a_planet_returns_to_the_bearing_the_person_left() {
+    let mut rt = runtime(calm);
+    rt.update(|s, tx| {
+        s.mission.rig.face(2.1);
+        tx.wake_after(std::time::Duration::ZERO);
+    });
+    land(&mut rt);
+    let ids = ["zlo", "club", "homelab", "thesis"].map(|id| format!("mc-core-{id}"));
+    let left = ids.clone().map(|id| middle(&rt, &id));
+    // By way of one planet and on to another.
+    for id in ["homelab", "zlo"] {
+        rt.update(|s, _| super::super::focus_profile(s, id));
+        land(&mut rt);
+    }
+    key(&mut rt, Key::Escape);
+    land(&mut rt);
+    for (id, was) in ids.iter().zip(left) {
+        let is = middle(&rt, id);
+        let off = (is.0 - was.0).hypot(is.1 - was.1);
+        assert!(off < 1.5, "{id} was at {was:?} and is at {is:?}");
+    }
+}
+
+#[test]
 fn numbers_fly_to_planets_and_zero_backs_out() {
     let mut rt = runtime(calm);
     typed(&mut rt, "3");

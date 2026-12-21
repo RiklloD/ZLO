@@ -140,6 +140,25 @@ fn a_flight_builds_the_view_when_it_starts_and_never_again() {
 }
 
 #[test]
+fn a_planet_pointed_at_rises_and_falls_back() {
+    let mut rt = runtime(calm);
+    let point = |rt: &mut Runtime<State>, at: Option<&'static str>| {
+        rt.update(move |s, tx| {
+            s.mission.hover = at.map(|id| NodeId::Profile(id.into()));
+            tx.wake_after(Duration::ZERO);
+        });
+        land(rt);
+        middle(rt, "mc-core-club").1
+    };
+    let rest = point(&mut rt, None);
+    let up = point(&mut rt, Some("club"));
+    assert!(up < rest - 2., "it rose from {rest} to {up}");
+    let down = point(&mut rt, None);
+    assert!((down - rest).abs() < 0.5, "{rest}, then {down}");
+    assert_rests(&mut rt, "pointed at and left");
+}
+
+#[test]
 fn with_reduced_motion_the_camera_is_there_at_once() {
     let mut rt = runtime(|s| {
         calm(s);
