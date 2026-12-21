@@ -23,7 +23,12 @@ const SWEEP: f32 = 0.42;
 fn texel(n: i32) -> vec3<f32> {
     let o = vec2<i32>(u_rune.tex[0].atlas_uv.xy);
     let c = textureLoad(t_tex0, o + vec2<i32>(n % WIDTH, n / WIDTH), 0).rgb;
-    return floor(rune_linear_to_srgb(c) * 255.0 + 0.5);
+    // The byte that was written, by square roots: a power costs a small GPU
+    // several times as much, and this lands on the same one of the 256.
+    let a = sqrt(c);
+    let b = sqrt(a);
+    let near = a * 0.662002687 + b * 0.68412206 - sqrt(b) * 0.323583601 - c * 0.0225411470;
+    return floor(select(near, c * 12.92, c <= vec3<f32>(0.0031308)) * 255.0 + 0.5);
 }
 fn number(n: i32) -> f32 {
     return dot(texel(n), vec3<f32>(65536.0, 256.0, 1.0)) / 16777215.0 * 8192.0 - 4096.0;
@@ -88,15 +93,16 @@ fn lamp_at(p: vec3<f32>, n: vec3<f32>) -> f32 {
     return e;
 }
 
-struct Body {
-    pos: vec3<f32>,
-    r: f32,
-    glow: vec3<f32>,
-    presence: f32,
-    reach: f32,
-    rake: f32,
-    spill: f32,
-    solid: bool,
+// A body, read where it is needed: kept in an array they would not fit a
+// small GPU's registers, and every pixel would wait on its memory.
+fn placed(n: i32) -> vec4<f32> {
+    return vec4<f32>(number(n), number(n + 1), number(n + 2), number(n + 3));
+}
+// The `i`th body of a tile's list, or BODIES past its end.
+fn listed(base: i32, i: i32) -> i32 {
+    let three = texel(base + i / 3);
+    let k = i % 3;
+    return i32(select(select(three.z, three.y, k == 1), three.x, k == 0));
 }
 
 // A small light's strength `d` away: bright close to, and nothing at all past
@@ -142,7 +148,7 @@ fn metal(kind: f32, light: f32) -> vec3<f32> {
     if (kind > 2.5) { return mix(vec3<f32>(0.50, 0.46, 0.40), vec3<f32>(0.42, 0.33, 0.20), light); }
     return mix(vec3<f32>(0.56, 0.35, 0.15), vec3<f32>(0.42, 0.25, 0.08), light);
 }
-fn inlay(p: vec3<f32>, rad: f32, d: vec3<f32>, foot: f32, lamp_e: f32, day: f32, light: f32) -> vec4<f32> {
+fn inlay(s: Spoke, p: vec3<f32>, rad: f32, d: vec3<f32>, foot: f32, lamp_e: f32, day: f32, light: f32) -> vec4<f32> {
     let flat_dir = d.xz / max(length(d.xz), 1e-4);
     let long = foot / max(-d.y, 0.12);
     // The ring they all start from.
@@ -153,7 +159,6 @@ fn inlay(p: vec3<f32>, rad: f32, d: vec3<f32>, foot: f32, lamp_e: f32, day: f32,
     var kind = 1.0;
     var lit = 0.0;
     var bright = 0.0;
-    let s = spoke(p, rad);
     if (s.kind > 0.5) {
         let w = length(vec2<f32>(foot, long * dot(flat_dir, s.across)));
         let thick = select(0.55, 0.85, s.kind > 1.5) + s.bright * 0.3;
@@ -175,8 +180,7 @@ fn inlay(p: vec3<f32>, rad: f32, d: vec3<f32>, foot: f32, lamp_e: f32, day: f32,
     return vec4<f32>(col, saturate(a * strength));
 }
 // What asks and what broke lights the sand along its line.
-fn inlay_halo(p: vec3<f32>, rad: f32, light: f32) -> vec3<f32> {
-    let s = spoke(p, rad);
+fn inlay_halo(s: Spoke, light: f32) -> vec3<f32> {
     if (s.kind < 3.5) { return vec3<f32>(0.0); }
     let ends = smoothstep(50.0, 90.0, s.along) * (1.0 - smoothstep(s.end - 10.0, s.end + 6.0, s.along));
     return metal(s.kind, 0.0) * exp(-s.side * 0.2) * 0.055 * ends * s.show * (1.0 - light);
@@ -366,30 +370,6 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     // The tile's bodies, farthest first.
     let tile = clamp(floor(in.uv * TILES), vec2<f32>(0.0), TILES - 1.0);
     let base = BODIES * STRIDE + i32(tile.y * TILES.x + tile.x) * (LIST / 3);
-    var ids: array<i32, 12>;
-    var bodies: array<Body, 12>;
-    var count = 0;
-    for (var i = 0; i < LIST / 3; i++) {
-        let three = texel(base + i);
-        if (three.x > 250.0) { break; }
-        for (var j = 0; j < 3; j++) {
-            let id = i32(three[j]);
-            if (id >= BODIES) { break; }
-            let n = id * STRIDE;
-            let misc = texel(n + 8) / 255.0;
-            ids[count] = n;
-            bodies[count].pos = vec3<f32>(number(n), number(n + 1), number(n + 2));
-            bodies[count].r = number(n + 3);
-            bodies[count].glow = colour(n + 7);
-            bodies[count].presence = misc.x;
-            bodies[count].reach = misc.y * 32.0;
-            bodies[count].rake = misc.z * 8.0;
-            bodies[count].spill = texel(n + 9).z / 255.0;
-            bodies[count].solid = texel(n + 4).x < 11.5;
-            count++;
-        }
-    }
-
     // ---- the floor ----
     var col = ground;
     if (d.y < -1e-4) {
@@ -415,43 +395,51 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
         let to_lamp = lamp - p;
         let lamp_d = length(to_lamp);
         let l = to_lamp / lamp_d;
-        for (var i = 0; i < count; i++) {
-            let b = bodies[i];
-            let c = b.pos - p;
+        for (var i = 0; i < LIST; i++) {
+            let id = listed(base, i);
+            if (id >= BODIES) { break; }
+            let n = id * STRIDE;
+            let b = placed(n);
+            let r = b.w;
+            let misc = texel(n + 8) / 255.0;
+            let presence = misc.x;
+            let reach = misc.y * 32.0;
+            let rake = misc.z * 8.0;
+            let solid = texel(n + 4).x < 11.5;
+            let c = b.xyz - p;
             let flat_d = length(c.xz);
             // Rings raked round it, and the orbit's lines give way to them.
-            if (b.rake > 0.0) {
-                let a = flat_d / b.r;
-                let inside = 1.0 - smoothstep(b.rake - 0.12, b.rake, a);
-                let ring_pitch = pitch * clamp(b.r / 24.0, 0.3, 1.6);
+            if (rake > 0.0) {
+                let a = flat_d / r;
+                let inside = 1.0 - smoothstep(rake - 0.12, rake, a);
+                let ring_pitch = pitch * clamp(r / 24.0, 0.3, 1.6);
                 let crisp = 1.0 - smoothstep(0.18, 0.5, foot / ring_pitch / max(-d.y, 0.2));
                 let ring = -(c.xz / max(flat_d, 0.01)) * sin(flat_d / ring_pitch * TAU) * 0.5 * crisp / max(sharp, 0.05);
-                slope = mix(slope, ring * smoothstep(0.55, 0.9, a), inside * b.presence);
+                slope = mix(slope, ring * smoothstep(0.55, 0.9, a), inside * presence);
             }
             // The lantern's shadow, softer the farther it falls.
             let along = dot(c, l);
-            if (b.solid && along > 0.0 && along < lamp_d) {
+            if (solid && along > 0.0 && along < lamp_d) {
                 let miss = length(c - l * along);
                 // It gives out before it leaves the tiles that know of it.
-                let soft = min(u_rune.params[4].w * 0.55 * along / max(lamp_d - along, 1.0), b.r * 1.7) + foot * 1.5;
-                let dark = (1.0 - smoothstep(b.r - soft, b.r + soft, miss)) * min(1.0, (b.r * b.r) / (soft * soft + 1e-3))
-                    * (1.0 - smoothstep(b.r * 5.0, b.r * 11.0, flat_d));
-                lamp_shade *= 1.0 - dark * b.presence;
+                let soft = min(u_rune.params[4].w * 0.55 * along / max(lamp_d - along, 1.0), r * 1.7) + foot * 1.5;
+                let dark = (1.0 - smoothstep(r - soft, r + soft, miss)) * min(1.0, (r * r) / (soft * soft + 1e-3))
+                    * (1.0 - smoothstep(r * 5.0, r * 11.0, flat_d));
+                lamp_shade *= 1.0 - dark * presence;
             }
             // The room's soft key, and the dark right under it.
             let k = dot(c, key_dir);
-            if (b.solid && k > 0.0) {
+            if (solid && k > 0.0) {
                 let miss = length(c - key_dir * k);
                 let soft = 0.34 * k + foot;
-                key_shade *= 1.0 - (1.0 - smoothstep(b.r - soft, b.r + soft, miss)) * min(1.0, b.r * b.r / (soft * soft)) * b.presence * 0.9;
+                key_shade *= 1.0 - (1.0 - smoothstep(r - soft, r + soft, miss)) * min(1.0, r * r / (soft * soft)) * presence * 0.9;
             }
             let c2 = dot(c, c);
-            let contact = saturate(c.y / sqrt(c2)) * b.r * b.r / c2;
-            if (b.solid) { key_shade *= 1.0 - saturate(contact * 1.1) * (1.0 - smoothstep(1.6, 2.7, sqrt(c2) / b.r)) * b.presence; }
+            let contact = saturate(c.y / sqrt(c2)) * r * r / c2;
+            if (solid) { key_shade *= 1.0 - saturate(contact * 1.1) * (1.0 - smoothstep(1.6, 2.7, sqrt(c2) / r)) * presence; }
             // Its own light, spilling over the floor from under it.
-            let gl = max(b.glow.r, max(b.glow.g, b.glow.b));
-            if (gl > 0.001) {
-                pool += b.glow * b.spill * b.presence * spill(length(c), b.r, b.reach) * saturate(c.y / length(c) + 0.25);
+            if (reach > 0.0) {
+                pool += colour(n + 7) * texel(n + 9).z / 255.0 * presence * spill(length(c), r, reach) * saturate(c.y / length(c) + 0.25);
             }
         }
         slope *= sharp;
@@ -475,8 +463,9 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
         let rd = reflect(d, n);
         let glint = pow(saturate(dot(rd, l)), 18.0) * lamp_shade * fall;
         lit += warm * glint * power * mix(0.035, 0.05, light);
-        let brass = inlay(p, rad, d, foot, lamp_e, key_shade, light);
-        lit = mix(lit, brass.rgb, brass.a * fall) + inlay_halo(p, rad, light) * fall;
+        let line = spoke(p, rad);
+        let brass = inlay(line, p, rad, d, foot, lamp_e, key_shade, light);
+        lit = mix(lit, brass.rgb, brass.a * fall) + inlay_halo(line, light) * fall;
         lit += pool * mix(vec3<f32>(0.5), vec3<f32>(0.42), light) * sand;
         col = mix(lit, ground, smoothstep(garden * 1.1, garden * 2.6, rad));
     }
@@ -486,9 +475,14 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let paper = lantern(eye, d, px);
     let has_lamp = u_rune.params[4].w > 0.5;
     var hung = !has_lamp;
-    for (var i = 0; i < count; i++) {
-        let b = bodies[i];
-        let oc = b.pos - eye;
+    for (var i = 0; i < LIST; i++) {
+        let id = listed(base, i);
+        if (id >= BODIES) { break; }
+        let n0 = id * STRIDE;
+        let b = placed(n0);
+        let radius = b.w;
+        let presence = texel(n0 + 8).x / 255.0;
+        let oc = b.xyz - eye;
         let depth = dot(oc, ahead);
         if (!hung && depth < lamp_depth) {
             col = mix(col + warm * paper.air * 0.05 * power, paper.col, paper.cov);
@@ -498,44 +492,43 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
         let near = d * along - oc;
         let h = length(near);
         let foot = px * along;
-        let n0 = ids[i];
         let info = texel(n0 + 4);
         let ringed = abs(info.x - 5.0) < 0.5;
-        let cov = (1.0 - smoothstep(b.r - foot, b.r + foot, h)) * b.presence;
+        let cov = (1.0 - smoothstep(radius - foot, radius + foot, h)) * presence;
 
         // A ring, if it wears one: a tilted plate with a gap.
         var ring_a = 0.0;
         var ring_t = 0.0;
         var ring_col = vec3<f32>(0.0);
-        if (ringed && h < b.r * 2.3) {
+        if (ringed && h < radius * 2.3) {
             let axis = normalize(vec3<f32>(0.34, 0.9, 0.24));
             let dn = dot(d, axis);
             ring_t = dot(oc, axis) / dn;
             let at = d * ring_t - oc;
-            let rr = length(at) / b.r;
-            let fr = foot / b.r / max(abs(dn), 0.12);
+            let rr = length(at) / radius;
+            let fr = foot / radius / max(abs(dn), 0.12);
             let plate = smoothstep(1.36 - fr, 1.36 + fr, rr) * (1.0 - smoothstep(2.0 - fr, 2.0 + fr, rr));
             let gap = 1.0 - 0.8 * smoothstep(0.045 + fr, 0.02, abs(rr - 1.74));
-            ring_a = plate * gap * 0.92 * b.presence;
+            ring_a = plate * gap * 0.92 * presence;
             let rp = eye + d * ring_t;
             let e = lamp_at(rp, axis * sign(lamp.y - rp.y)) * power;
             let groove = 0.84 + 0.16 * sin(rr * 90.0) * saturate(1.0 - fr * 40.0);
             // The body's own shadow over its ring.
             let lv = normalize(lamp - rp);
-            let ca = dot(b.pos - rp, lv);
-            let miss = length(b.pos - rp - lv * ca);
-            let dark = select(0.0, 1.0 - smoothstep(b.r * 0.86, b.r * 1.1, miss), ca > 0.0);
+            let ca = dot(b.xyz - rp, lv);
+            let miss = length(b.xyz - rp - lv * ca);
+            let dark = select(0.0, 1.0 - smoothstep(radius * 0.86, radius * 1.1, miss), ca > 0.0);
             ring_col = colour(n0 + 6) * groove * (warm * e * 1.5 * (1.0 - 0.85 * dark) + key * 0.62);
         }
-        let hit_t = along - sqrt(max(b.r * b.r - h * h, 0.0));
+        let hit_t = along - sqrt(max(radius * radius - h * h, 0.0));
         if (ring_a > 0.0 && (ring_t > hit_t || cov <= 0.0)) { col = mix(col, ring_col, ring_a); }
 
         if (cov > 0.0) {
             // Off the very edge the surface is taken at the rim.
-            let inside = min(h, b.r * 0.9995);
+            let inside = min(h, radius * 0.9995);
             let edge = near * (inside / max(h, 1e-4));
-            let n1 = normalize(edge - d * sqrt(b.r * b.r - inside * inside));
-            let p = b.pos + n1 * b.r;
+            let n1 = normalize(edge - d * sqrt(radius * radius - inside * inside));
+            let p = b.xyz + n1 * radius;
             // Its own turn, about a leaning axis.
             let a = (info.z / 255.0) * TAU + info.y;
             let ca = cos(a);
@@ -543,12 +536,12 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
             var q = vec3<f32>(n1.x * ca + n1.z * sa, n1.y, -n1.x * sa + n1.z * ca);
             let tilt = 0.32 + 0.1 * sin(info.y);
             q = vec3<f32>(q.x * cos(tilt) - q.y * sin(tilt), q.x * sin(tilt) + q.y * cos(tilt), q.z);
-            let fine = foot / b.r;
+            let fine = foot / radius;
             let s = skin(info.x, info.y, colour(n0 + 5), colour(n0 + 6), q, fine);
             var n = n1;
             if (s.bump > 0.001) {
                 let g = vec3<f32>(dpdx(s.bump), dpdy(s.bump), 0.0);
-                n = normalize(n1 - (right * g.x - up * g.y) * 0.35 * saturate(b.r / foot / 60.0));
+                n = normalize(n1 - (right * g.x - up * g.y) * 0.35 * saturate(radius / foot / 60.0));
             }
             let v = -d;
             let l = normalize(lamp - p);
@@ -556,15 +549,19 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
             let kd = saturate((dot(n, key_dir) + 0.28) / 1.28);
             // The floor lifts what it receives back onto the underside.
             let low = saturate(0.5 - 0.5 * n.y);
-            let close = saturate(1.0 - (p.y / b.r - 0.25) * 0.42);
+            let close = saturate(1.0 - (p.y / radius - 0.25) * 0.42);
             let bounce = lamp_at(vec3<f32>(p.x, 0.0, p.z), vec3<f32>(0.0, 1.0, 0.0)) * power * low * mix(0.1, 0.24, light);
             var small = vec3<f32>(0.0);
-            for (var j = 0; j < count; j++) {
-                let g = bodies[j];
-                if (j == i || g.reach <= 0.0) { continue; }
-                let v2 = g.pos - p;
+            for (var j = 0; j < LIST; j++) {
+                let other = listed(base, j);
+                if (other >= BODIES) { break; }
+                let m = other * STRIDE;
+                let misc = texel(m + 8) / 255.0;
+                if (j == i || misc.y <= 0.0) { continue; }
+                let g = placed(m);
+                let v2 = g.xyz - p;
                 let gd = length(v2);
-                small += g.glow * g.spill * g.presence * spill(gd, g.r, g.reach) * saturate((dot(n, v2) / gd + 0.1) / 1.1);
+                small += colour(m + 7) * texel(m + 9).z / 255.0 * misc.x * spill(gd, g.w, misc.y * 32.0) * saturate((dot(n, v2) / gd + 0.1) / 1.1);
             }
             let amb = mix(0.035, 0.42, light) * (0.6 + 0.4 * n.y) + mix(0.0, 0.12, light) * low;
             let shade = 1.0 - 0.45 * low * close;
@@ -591,7 +588,8 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
                 let f = fract(lat * 7.0);
                 let rib = (1.0 - smoothstep(0.0, 0.1 + fine * 1.2, min(f, 1.0 - f))) * (1.0 - smoothstep(0.1, 0.3, fine));
                 let face = saturate(dot(n1, v));
-                c = mix(b.glow, vec3<f32>(1.0), mix(0.13, 0.42, saturate(b.glow.g * 1.3)) * face * face) * (0.62 + 0.62 * face) * (1.0 - 0.3 * rib);
+                let own = colour(n0 + 7);
+                c = mix(own, vec3<f32>(1.0), mix(0.13, 0.42, saturate(own.g * 1.3)) * face * face) * (0.62 + 0.62 * face) * (1.0 - 0.3 * rib);
             }
             // Far bodies sink into the room's air.
             let haze = saturate((depth - lamp_depth) / 900.0) * u_rune.params[11].y;
