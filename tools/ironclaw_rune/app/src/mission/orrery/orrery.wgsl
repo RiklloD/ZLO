@@ -589,7 +589,7 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
                 let f = fract(lat * 7.0);
                 let rib = (1.0 - smoothstep(0.0, 0.1 + fine * 1.2, min(f, 1.0 - f))) * (1.0 - smoothstep(0.1, 0.3, fine));
                 let face = saturate(dot(n1, v));
-                c = mix(b.glow, vec3<f32>(1.0), 0.42 * face * face) * (0.62 + 0.62 * face) * (1.0 - 0.3 * rib);
+                c = mix(b.glow, vec3<f32>(1.0), mix(0.13, 0.42, saturate(b.glow.g * 1.3)) * face * face) * (0.62 + 0.62 * face) * (1.0 - 0.3 * rib);
             }
             // Far bodies sink into the room's air.
             let haze = saturate((depth - lamp_depth) / 900.0) * u_rune.params[11].y;

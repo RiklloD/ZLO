@@ -372,7 +372,11 @@ fn resized(s: &mut State, size: [f32; 2]) {
 pub fn open(s: &mut State) {
     s.page = Page::Mission;
     relayout(s);
-    s.mission.rig.still();
+    if s.fixture && !s.mission.demo_motion {
+        s.mission.rig.still();
+    } else {
+        s.mission.rig.light_up();
+    }
 }
 
 /// The View menu's "Mission Control": there and back to the classic view.

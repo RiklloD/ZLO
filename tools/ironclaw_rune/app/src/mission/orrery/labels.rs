@@ -39,12 +39,14 @@ impl Rig {
         for tag in self.tags.values_mut() {
             tag.fade.to = 0.;
         }
-        let [left, right] = [self.stage[0].to, look.size[0] - self.stage[2].to];
+        let (left, right) = (self.stage[0].to, look.size[0] - self.stage[2].to);
+        let top = self.stage[1].to - 8.;
         for named in &set.names {
             // 0: no room there. 1: over something farther off. 2: free.
             let room = |rect: &[f32; 4]| {
                 if rect[2] > right + 30.
                     || rect[0] < left - 30.
+                    || rect[1] < top
                     || taken.iter().any(|r| overlaps(*r, *rect))
                 {
                     return 0;
@@ -87,7 +89,7 @@ impl Rig {
                 tag.fade.snap();
             }
             moving |= tag.fade.step(dt, 0.22, 0.01);
-            tag.ink.snap(tag.fade.x);
+            tag.ink.snap(tag.fade.x * self.wake.x.clamp(0., 1.));
             if tag.fade.to == 0. && !set.names.iter().any(|n| &n.id == id) {
                 tag.disc.snap([-400., -400.]);
             }

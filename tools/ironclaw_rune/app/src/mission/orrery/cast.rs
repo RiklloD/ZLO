@@ -218,6 +218,9 @@ impl Rig {
             let node = NodeId::Project(id.clone());
             let hover = look.hover == Some(&node);
             let small = if sat.parked { 0.72 } else { 1. };
+            // Many together are each a little smaller.
+            let many = self.crowd.get(&sat.home).copied().unwrap_or(0) as f32;
+            let small = small * mix(1., 0.62, ease(5., 13., many));
             let base = mix(3.5, 6.4 + (sat.pebbles.len() as f32).sqrt() * 0.7, open) * small;
             let r =
                 base * mix(1., 1.45, sat.lit.x * (1. - open * 0.7)) * if hover { 1.12 } else { 1. };
@@ -528,7 +531,9 @@ impl Rig {
                 lamp,
                 lamp_r,
                 warm: [1., 0.79, 0.54],
-                power: (if light { 0.9 } else { 1.05 }) * (1. + 0.12 * self.flare.x),
+                power: (if light { 0.9 } else { 1.05 })
+                    * (1. + 0.12 * self.flare.x)
+                    * self.wake.x.max(0.),
                 squash: [1.08 - talk * 0.015, 0.92 + talk * 0.02],
                 lean: [look_at.cos() * 0.16 * beam, look_at.sin() * 0.16 * beam],
                 ripple: [self.phase, self.ripple.x],

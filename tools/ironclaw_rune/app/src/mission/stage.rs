@@ -33,6 +33,9 @@ const DIVE: f32 = 250.;
 const TURN: f32 = 0.0046;
 /// Between two notches of a mouse wheel that each move one level.
 const NOTCH_REST: f64 = 0.22;
+/// A scroll that rested this long is over: what comes next is a new one.
+/// Not every touchpad says when the fingers land.
+const SCROLL_REST: f64 = 0.28;
 
 /// What the hand on the garden is doing.
 #[derive(Debug, Default)]
@@ -41,6 +44,8 @@ pub struct Hand {
     round: Option<bool>,
     /// The pull was let go: what its momentum still brings is spent.
     spent: bool,
+    /// When this scroll last moved.
+    scrolled: f64,
     notched: f64,
     pub dragging: bool,
     was: f32,
@@ -99,7 +104,8 @@ fn wheel(s: &mut State, e: rune::WheelEvent, tx: &mut Tx) -> bool {
         return true;
     }
     let hand = &mut s.mission.hand;
-    if e.phase == GesturePhase::Began && !e.momentum {
+    let rested = clock - std::mem::replace(&mut hand.scrolled, clock) > SCROLL_REST;
+    if (rested || e.phase == GesturePhase::Began) && !e.momentum {
         hand.round = None;
         hand.spent = false;
     }

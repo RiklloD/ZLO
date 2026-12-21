@@ -4,8 +4,8 @@
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 use super::super::model::NodeId;
-use super::super::sky::{Sign, Sky};
-use super::glide::{Glide, mix, mix3};
+use super::super::sky::{Planet, Sign, Sky};
+use super::glide::{Glide, ease, mix, mix3};
 use super::lens::{Lens, Pose, V3};
 use super::rig::*;
 
@@ -19,7 +19,12 @@ impl Rig {
         };
         self.clock = Some(clock);
         let snap = std::mem::take(&mut self.snap);
+        if !std::mem::replace(&mut self.woken, true) {
+            self.wake = Glide::default();
+            self.wake.to = 1.;
+        }
         let mut moving = self.pulled.is_some();
+        moving |= self.wake.step(dt, WAKE, 0.002);
         moving |= self.follow(sky, look, dt, snap);
         moving |= self.populate(sky, look, dt, snap);
 
@@ -67,6 +72,7 @@ impl Rig {
             g.to = to;
         }
         let entered = self.entered.as_deref().and_then(|id| sky.planet(id));
+        let close = entered.map(|p| self.closeness(p, look));
         if let Some(p) = entered {
             let globe = self.globes.get(&p.profile_id);
             let angle = globe.map_or(p.angle, |g| g.angle.x);
@@ -76,17 +82,16 @@ impl Rig {
                 g.to = to;
             }
             self.heading.turn_to(FRAC_PI_2 - angle + SHOULDER);
+            for (g, to) in self.close.iter_mut().zip(close.unwrap_or([2., 0.47])) {
+                g.to = to;
+            }
             if std::mem::take(&mut self.meet_anchor) {
                 self.anchor.iter_mut().for_each(Glide::snap);
+                self.close.iter_mut().for_each(Glide::snap);
                 self.heading.x = self.yaw.x;
                 self.heading.turn_to(self.heading.to);
                 self.heading.snap();
             }
-        }
-        // Once inside, the overview's own bearing is where the person is:
-        // backing out goes straight back, never round.
-        if self.depth.x > 0.98 && self.depth.to >= 1. {
-            self.yaw = Glide::at(self.heading.x);
         }
         // What asks for eyes while nobody moves the camera gets Nova's.
         let attends = look.attends.and_then(|id| sky.planet(id));
@@ -124,6 +129,9 @@ impl Rig {
         }
         for g in &mut self.aim {
             step(g, FLIGHT, 0.05);
+        }
+        for g in &mut self.close {
+            step(g, FLIGHT, 0.001);
         }
         step(&mut self.beam, SETTLE, 0.004);
         step(&mut self.beam_at, TURN, 0.002);
@@ -273,6 +281,29 @@ impl Rig {
         moving
     }
 
+    /// How near the camera goes to a planet, in page points per unit, and
+    /// how far it tips over it: its moons fill the stage and their names
+    /// have room beside them. The more there are, the more from above.
+    fn closeness(&self, planet: &Planet, look: &Look) -> [f32; 2] {
+        let free = [
+            look.size[0] - look.stage[0] - look.stage[2],
+            look.size[1] - look.stage[1] - look.stage[3],
+        ];
+        let count = planet.moons.len() as f32;
+        let pitch = mix(0.47, 0.80, ease(6., 14., count));
+        let mut k: f32 = 3.7;
+        let mut reach = planet.r * 1.7;
+        for m in &planet.moons {
+            let ring = ring_at(planet.r, f32::from(m.ring), 1.);
+            reach = reach.max(ring);
+            let out = (ring * m.angle.sin().abs() + 10.).max(1.);
+            let name = m.letters.clamp(8, 32) as f32 * 7. + 14.;
+            k = k.min((free[0] / 2. - name) / out);
+        }
+        let tall = (free[1] / 2. - 26.) / (reach * pitch.sin() * 1.16 + 14.);
+        [k.max(free[0] * 0.2 / reach).min(tall).clamp(1.1, 3.7), pitch]
+    }
+
     /// The camera between the three places it rests at.
     fn pose(&mut self, sky: &Sky, look: &Look) -> Pose {
         let [l, t, r, b] = std::array::from_fn(|i| self.stage[i].x);
@@ -292,7 +323,8 @@ impl Rig {
             target: [0., 0., 0.],
             yaw: self.yaw.x + self.sway[0].x,
             pitch,
-            distance: distance * (1. - depth.min(0.) * 0.5),
+            // Waking, the garden comes the last of its way to the person.
+            distance: distance * (1. - depth.min(0.) * 0.5) * mix(1.09, 1., self.wake.x),
             focal: FOCAL,
             center,
         };
@@ -302,20 +334,7 @@ impl Rig {
 
         // A planet: its moons fill the stage, their names beside them.
         let anchor: [f32; 4] = std::array::from_fn(|i| self.anchor[i].x);
-        let planet = self.entered.as_deref().and_then(|id| sky.planet(id));
-        let rings = planet.map_or(0., |p| {
-            if p.moons.iter().any(|m| m.ring == 1) {
-                ring_at(anchor[3], 1., 1.)
-            } else if p.moons.is_empty() {
-                anchor[3] * 1.7
-            } else {
-                ring_at(anchor[3], 0., 1.)
-            }
-        });
-        let near_pitch = tilt(0.47);
-        let side = (free[0] / 2. - 190.).max(free[0] * 0.22) / rings.max(1.);
-        let tall = (free[1] / 2. - 26.) / (rings * near_pitch.sin() * 1.16 + 14.).max(1.);
-        let k = side.min(tall).clamp(1.2, 4.6);
+        let (k, near_pitch) = (self.close[0].x, tilt(self.close[1].x));
         // Hopping from planet to planet the camera rises and comes down.
         let away =
             (self.anchor[0].to - self.anchor[0].x).hypot(self.anchor[2].to - self.anchor[2].x);
