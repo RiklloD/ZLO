@@ -112,7 +112,10 @@ pub(super) struct Globe {
     pub(super) orbit: Glide,
     pub(super) r: Glide,
     pub(super) show: Glide,
-    /// How much of it this frame draws: it makes way for the entered planet.
+    /// How far it keeps its place: 0 once it has made way for the entered
+    /// planet.
+    pub(super) stays: Glide,
+    /// How much of it this frame draws.
     pub(super) seen: f32,
     /// How far its moons have come out: 1 once it is entered.
     pub(super) open: Glide,

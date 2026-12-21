@@ -66,7 +66,7 @@ const INLAY_MARKS: usize = 12;
 impl Rig {
     /// Every body where it is this frame, and every name that would like to
     /// be read.
-    pub(super) fn set_out(&mut self, look: &Look, lens: &Lens) -> Set {
+    pub(super) fn set_out(&mut self, look: &Look, lens: &Lens, snap: bool) -> Set {
         let mut set = Set {
             light: look.light,
             ..Set::default()
@@ -74,7 +74,9 @@ impl Rig {
         let depth = self.depth.x;
         let inside = depth.clamp(0., 1.);
         let entered = self.entered.clone();
-        let anchor: V3 = std::array::from_fn(|i| self.anchor[i].x);
+        // Where the camera is going to stand, not where it passes: what is out
+        // of its way there stays all along the flight.
+        let anchor: V3 = std::array::from_fn(|i| self.anchor[i].to);
         // From the garden's middle out through the entered planet: what
         // stands on the camera's side of it makes way.
         let out = {
@@ -99,9 +101,8 @@ impl Rig {
             let Some((at, r)) = self.globe_at(id) else {
                 continue;
             };
-            let globe = &self.globes[id];
             let mine = entered.as_deref() == Some(id.as_str());
-            let mut show = globe.show.x;
+            let mut stays = 1.;
             if !mine && inside > 0. {
                 let ahead = (at[0] - anchor[0]) * out[0] + (at[2] - anchor[2]) * out[1];
                 let beside = (at[0] - anchor[0]).hypot(at[2] - anchor[2]);
@@ -114,12 +115,22 @@ impl Rig {
                         s.at[1] - r * s.scale,
                     )
                 });
-                show *= mix(1., keep * clear, inside);
+                // Dimmed or gone: nothing rests as a smudge in between.
+                let left = keep * clear;
+                let left = ease(0.3, 0.6, left) * mix(0.5, 1., left);
+                stays = mix(1., left, inside);
+            }
+            let Some(globe) = self.globes.get_mut(id) else {
+                continue;
+            };
+            // From planet to planet the one left bows out, it does not go out.
+            globe.stays.to = stays;
+            if snap {
+                globe.stays.snap();
             }
             // What goes round it comes and goes with it.
-            if let Some(globe) = self.globes.get_mut(id) {
-                globe.seen = show;
-            }
+            globe.seen = globe.show.x * globe.stays.x;
+            let show = globe.seen;
             let globe = &self.globes[id];
             let (hue, much) = self.hues.get(id).copied().unwrap_or((0., 0.));
             let light = look.light;
@@ -618,6 +629,8 @@ impl Rig {
                 orbits: sky.orbits,
                 rake: 1.,
                 haze: if light { 0.5 } else { 0.62 },
+                // Up close names stand over it.
+                ring: mix(1., 0.32, self.depth.x.clamp(0., 1.)),
                 flow: self.flow,
                 light,
             },

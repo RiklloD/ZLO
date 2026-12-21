@@ -9,7 +9,7 @@
 // params[6]  squash.xy, lean.xz      params[7]  ripple phase, ripple, stir, key
 // params[8]  ground.rgb, garden radius
 // params[9]  beam.xz (unit), beam strength, foot shade
-// params[10] four orbit radii        params[11] orbit strength, haze, flow, -
+// params[10] four orbit radii        params[11] orbit strength, haze, flow, ring
 
 const TAU: f32 = 6.28318530718;
 const WIDTH: i32 = 128;
@@ -155,7 +155,7 @@ fn inlay(s: Spoke, p: vec3<f32>, rad: f32, d: vec3<f32>, foot: f32, lamp_e: f32,
     let out_dir = p.xz / max(rad, 1.0);
     let ring_w = length(vec2<f32>(foot, long * dot(flat_dir, out_dir)));
     let ring_half = max(0.6, ring_w * 0.6);
-    var a = saturate((ring_half - abs(rad - 58.0)) / ring_w + 0.5) * 0.6 / ring_half;
+    var a = saturate((ring_half - abs(rad - 58.0)) / ring_w + 0.5) * 0.6 / ring_half * u_rune.params[11].w;
     var kind = 1.0;
     var lit = 0.0;
     var bright = 0.0;
@@ -494,7 +494,13 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
         let foot = px * along;
         let info = texel(n0 + 4);
         let ringed = abs(info.x - 5.0) < 0.5;
-        let cov = (1.0 - smoothstep(radius - foot, radius + foot, h)) * presence;
+        // What makes way loses its light first and stays solid: the sand never
+        // shows through a planet. Only then is it gone. Lights just fade.
+        let glows = info.x > 10.5;
+        let there = select(smoothstep(0.02, 0.3, presence), presence, glows);
+        let lit = select(smoothstep(0.1, 1.0, presence), 1.0, glows);
+        let unlit = ground * mix(0.3, 0.92, light);
+        let cov = (1.0 - smoothstep(radius - foot, radius + foot, h)) * there;
 
         // A ring, if it wears one: a tilted plate with a gap.
         var ring_a = 0.0;
@@ -509,7 +515,7 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
             let fr = foot / radius / max(abs(dn), 0.12);
             let plate = smoothstep(1.36 - fr, 1.36 + fr, rr) * (1.0 - smoothstep(2.0 - fr, 2.0 + fr, rr));
             let gap = 1.0 - 0.8 * smoothstep(0.045 + fr, 0.02, abs(rr - 1.74));
-            ring_a = plate * gap * 0.92 * presence;
+            ring_a = plate * gap * 0.92 * there;
             let rp = eye + d * ring_t;
             let e = lamp_at(rp, axis * sign(lamp.y - rp.y)) * power;
             let groove = 0.84 + 0.16 * sin(rr * 90.0) * saturate(1.0 - fr * 40.0);
@@ -518,7 +524,7 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
             let ca = dot(b.xyz - rp, lv);
             let miss = length(b.xyz - rp - lv * ca);
             let dark = select(0.0, 1.0 - smoothstep(radius * 0.86, radius * 1.1, miss), ca > 0.0);
-            ring_col = colour(n0 + 6) * groove * (warm * e * 1.5 * (1.0 - 0.85 * dark) + key * 0.62);
+            ring_col = mix(unlit, colour(n0 + 6) * groove * (warm * e * 1.5 * (1.0 - 0.85 * dark) + key * 0.62), lit);
         }
         let hit_t = along - sqrt(max(radius * radius - h * h, 0.0));
         if (ring_a > 0.0 && (ring_t > hit_t || cov <= 0.0)) { col = mix(col, ring_col, ring_a); }
@@ -594,7 +600,7 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
             // Far bodies sink into the room's air.
             let haze = saturate((depth - lamp_depth) / 900.0) * u_rune.params[11].y;
             c = mix(c, ground * 1.6, haze);
-            col = mix(col, c, cov);
+            col = mix(col, mix(unlit, c, lit), cov);
         }
         if (ring_a > 0.0 && cov > 0.0 && ring_t <= hit_t) { col = mix(col, ring_col, ring_a); }
     }

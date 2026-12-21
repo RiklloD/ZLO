@@ -47,6 +47,8 @@ pub struct Air {
     pub orbits: [f32; 4],
     pub rake: f32,
     pub haze: f32,
+    /// How much of the brass ring shows.
+    pub ring: f32,
     /// How far the light running along the inlays has come.
     pub flow: f32,
     pub light: bool,
@@ -83,7 +85,7 @@ impl Scene {
             with(air.ground, air.garden),
             with(air.beam, air.foot),
             air.orbits,
-            [air.rake, air.haze, air.flow, 0.],
+            [air.rake, air.haze, air.flow, air.ring],
         ];
         for (live, row) in self.params.iter().zip(rows) {
             live.snap(row);

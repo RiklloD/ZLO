@@ -31,7 +31,7 @@ impl Rig {
         let pose = self.pose(sky, look);
         let lens = pose.lens();
         self.front = self.foremost(sky, look, &lens);
-        let set = self.set_out(look, &lens);
+        let set = self.set_out(look, &lens, snap);
         self.write(sky, look, &lens, &set.bodies);
         self.tie(look, &set.links);
         let (fading, rebuild) = self.name(look, set, dt, snap);
@@ -246,6 +246,7 @@ impl Rig {
                     },
                     r: Glide::at(p.r),
                     show: Glide::default(),
+                    stays: Glide::at(1.),
                     seen: 0.,
                     open: Glide::default(),
                     hit: Glide::default(),
@@ -270,6 +271,7 @@ impl Rig {
             step(&mut globe.orbit, 0.9, 0.05);
             step(&mut globe.r, SETTLE, 0.02);
             step(&mut globe.show, SETTLE, 0.003);
+            step(&mut globe.stays, 0.4, 0.003);
             step(&mut globe.open, 0.16, 0.001);
             step(&mut globe.hit, 0.45, 0.003);
             step(&mut globe.held, HOLD, 0.003);
