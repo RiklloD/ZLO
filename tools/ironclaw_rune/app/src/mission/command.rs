@@ -1,30 +1,24 @@
 //! The command menu's view of the map: every project on it, the settled
-//! work its search finds, each profile's dial shape, and acting on any.
+//! work its search finds, each profile's glaze, and acting on any.
 
 use rune::Tx;
 
-use super::shapes::{self, Dial};
-use super::{close_panels, open, open_project, refit, relayout, sheet};
+use super::glaze;
+use super::{close_panels, open, open_project, relayout, sheet};
 use crate::state::{Page, State};
 
-/// The prefix of the command menu's dial entries (they travel in the
-/// thread-id slot): `mc-dial:<dial index>:<profile id>`.
-const DIAL: &str = "mc-dial:";
+/// The prefix of the command menu's glaze entries (they travel in the
+/// thread-id slot): `mc-dial:<glaze index>:<profile id>`.
+const GLAZE: &str = "mc-dial:";
 
-/// A profile's dial as the map wears it.
-fn dial_of(s: &State, profile_id: &str) -> Dial {
-    s.mission
-        .placed
-        .profiles
-        .iter()
-        .find(|pp| pp.profile_id == profile_id)
-        .map(|pp| pp.dial)
-        .unwrap_or(Dial::Halo)
+/// The glaze a profile's planet wears.
+fn glaze_of(s: &State, profile_id: &str) -> usize {
+    s.mission.sky.planet(profile_id).map_or(0, |p| p.dial)
 }
 
 /// What the command menu lists from the map: every project on it, then the
-/// settled work its search found, then each profile's "Dial shape" (the
-/// next dial; the focused profile lists all ten). `(id, title, hint)`.
+/// settled work its search found, then each profile's planet (the
+/// next glaze; the focused profile lists all ten). `(id, title, hint)`.
 pub fn command_entries(s: &State) -> Vec<(String, String, String)> {
     let map = &s.mission.store.map;
     let mut out: Vec<(String, String, String)> = map
@@ -60,37 +54,34 @@ pub fn command_entries(s: &State) -> Vec<(String, String, String)> {
     }));
     for profile in &map.profiles {
         let id = &profile.profile_id;
-        let now = dial_of(s, id);
+        let now = glaze_of(s, id);
+        let of = |i: usize, title: String, hint: String| (format!("{GLAZE}{i}:{id}"), title, hint);
         if s.mission.focus.as_deref() == Some(id.as_str()) {
-            for dial in shapes::ALL {
-                let hint = if dial == now {
-                    format!("Dial shape · {} · now", profile.display_name)
-                } else {
-                    format!("Dial shape · {}", profile.display_name)
-                };
-                out.push((
-                    format!("{DIAL}{}:{id}", dial.index()),
-                    format!("Dial shape: {}", dial.name()),
-                    hint,
+            for (i, name) in glaze::NAMES.iter().enumerate() {
+                let now = if i == now { " · now" } else { "" };
+                out.push(of(
+                    i,
+                    format!("Planet: {name}"),
+                    format!("Glaze · {}{now}", profile.display_name),
                 ));
             }
         } else {
-            let next = now.next();
-            out.push((
-                format!("{DIAL}{}:{id}", next.index()),
-                format!("Dial shape for {}", profile.display_name),
-                format!("{} → {}", now.name(), next.name()),
+            let next = (now + 1) % glaze::NAMES.len();
+            out.push(of(
+                next,
+                format!("Another planet for {}", profile.display_name),
+                format!("{} → {}", glaze::NAMES[now], glaze::NAMES[next]),
             ));
         }
     }
     out
 }
 
-/// Give a profile the dial the person picked: stored with its seat, kept
+/// Give a planet the glaze the person picked: stored with its seat, kept
 /// until they pick another.
-pub fn set_dial(s: &mut State, profile_id: &str, dial: Dial) {
+pub fn set_glaze(s: &mut State, profile_id: &str, glaze: usize) {
     let mut dials = s.prefs.mission_dials.clone();
-    dials.insert(profile_id.to_string(), dial.index());
+    dials.insert(profile_id.to_string(), glaze);
     if s.fixture {
         s.prefs.mission_dials = dials;
     } else {
@@ -159,11 +150,11 @@ pub fn open_from_command(s: &mut State, thread_id: &str, tx: &mut Tx) {
     if s.page != Page::Mission {
         open(s);
     }
-    if let Some(rest) = thread_id.strip_prefix(DIAL) {
+    if let Some(rest) = thread_id.strip_prefix(GLAZE) {
         if let Some((index, profile_id)) = rest.split_once(':')
-            && let Some(dial) = index.parse().ok().and_then(Dial::from_index)
+            && let Some(glaze) = index.parse().ok().filter(|i| *i < glaze::NAMES.len())
         {
-            set_dial(s, profile_id, dial);
+            set_glaze(s, profile_id, glaze);
         }
         return;
     }
@@ -186,5 +177,4 @@ pub fn open_from_command(s: &mut State, thread_id: &str, tx: &mut Tx) {
         .unwrap_or_default();
     close_panels(s);
     sheet::open(s, thread_id, title, false, tx);
-    refit(s, false);
 }

@@ -7,17 +7,12 @@
 //! the caller sends it; the next map from the backend replaces the local
 //! state either way.
 
-use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
-
 use zlo_client::mission::{
     AttentionItem, AttentionKind, AttentionMarkAction, MapEnvironment, MapProfile, MapProject,
     MapProjectState, MapTask, MapTaskState, MissionAttentionMarkRequest, MissionHintEvent,
     MissionHintKind, MissionLiveVerb, MissionMap, MissionMarkReadRequest, MissionPresenceMode,
     MissionSettleRequest,
 };
-
-use super::layout::Placed;
 
 /// An approval, sign-in, secret or link request left unseen this long is
 /// escalated; anything else (a question, a failed check) waits longer.
@@ -32,9 +27,8 @@ pub enum NodeId {
     Profile(String),
     Project(String),
     Task(String),
-    /// A profile's "+ n more" node, and its "Parked" node (by profile id).
+    /// The projects past what a profile's planet carries (by profile id).
     More(String),
-    Parked(String),
 }
 
 impl NodeId {
@@ -45,23 +39,8 @@ impl NodeId {
             Self::Project(id) => format!("mc-p-{id}"),
             Self::Task(id) => format!("mc-t-{id}"),
             Self::More(id) => format!("mc-more-{id}"),
-            Self::Parked(id) => format!("mc-parked-{id}"),
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum Change {
-    Enter(NodeId),
-    /// Same place, different content.
-    Update(NodeId),
-    /// A new place; `from` is where it was.
-    Move {
-        id: NodeId,
-        from: [f32; 2],
-        to: [f32; 2],
-    },
-    Exit(NodeId),
 }
 
 /// One settle, kept so it can be put back.
@@ -597,103 +576,4 @@ fn has_any(profile: &MapProfile, project_id: &str) -> bool {
         .iter()
         .chain(&profile.parked_projects)
         .any(|p| p.project_id == project_id)
-}
-
-/// Whether a node's computer cannot be reached now (it draws dimmed).
-pub fn unreachable(runs_on: &Option<MapEnvironment>) -> bool {
-    runs_on.as_ref().is_some_and(|env| !env.reachable)
-}
-
-/// Every node of a layout with its place and a fingerprint of what it shows.
-fn nodes(map: &MissionMap, placed: &Placed) -> HashMap<NodeId, ([f32; 2], u64)> {
-    let mut out = HashMap::new();
-    for pp in &placed.profiles {
-        let Some(profile) = map.profiles.get(pp.index) else {
-            continue;
-        };
-        out.insert(
-            NodeId::Profile(pp.profile_id.clone()),
-            (
-                pp.center,
-                print(&(
-                    &profile.display_name,
-                    profile.settled_count,
-                    pp.dormant,
-                    pp.needs,
-                    pp.working,
-                    pp.fresh,
-                )),
-            ),
-        );
-        for pj in &pp.projects {
-            let Some(project) = profile.projects.get(pj.index) else {
-                continue;
-            };
-            out.insert(
-                NodeId::Project(pj.project_id.clone()),
-                (
-                    pj.pos,
-                    print(&(
-                        &project.title,
-                        project.state,
-                        project.keep,
-                        &project.outcome,
-                        &project.live_verb,
-                        project.activity_seq,
-                    )),
-                ),
-            );
-            for pt in &pj.tasks {
-                let Some(task) = project.tasks.get(pt.index) else {
-                    continue;
-                };
-                out.insert(
-                    NodeId::Task(pt.thread_id.clone()),
-                    (
-                        pt.pos,
-                        print(&(
-                            &task.title,
-                            task.state,
-                            &task.outcome,
-                            &task.live_verb,
-                            task.live_subagents,
-                            task.activity_seq,
-                        )),
-                    ),
-                );
-            }
-        }
-    }
-    out
-}
-
-fn print(value: &impl Hash) -> u64 {
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    value.hash(&mut h);
-    h.finish()
-}
-
-/// What changed between two maps as they were laid out, by stable id.
-pub fn diff(old: (&MissionMap, &Placed), new: (&MissionMap, &Placed)) -> Vec<Change> {
-    let before = nodes(old.0, old.1);
-    let after = nodes(new.0, new.1);
-    let mut changes = Vec::new();
-    for (id, (to, mark)) in &after {
-        match before.get(id) {
-            None => changes.push(Change::Enter(id.clone())),
-            Some((from, _)) if from != to => changes.push(Change::Move {
-                id: id.clone(),
-                from: *from,
-                to: *to,
-            }),
-            Some((_, was)) if was != mark => changes.push(Change::Update(id.clone())),
-            Some(_) => {}
-        }
-    }
-    for id in before.keys() {
-        if !after.contains_key(id) {
-            changes.push(Change::Exit(id.clone()));
-        }
-    }
-    changes
 }

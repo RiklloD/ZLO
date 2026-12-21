@@ -16,7 +16,6 @@ use zlo_client::mission::{
     MissionLedgerPage, MissionLedgerRequest, MissionLedgerRow, MissionSettleRequest,
 };
 
-use super::camera::HALF;
 use super::live::{self, Request};
 use super::model::NodeId;
 use super::queue::{self, Weight};
@@ -115,11 +114,10 @@ pub fn open(s: &mut State, profile_id: &str, tx: &mut Tx) {
         asked: 0,
     });
     if s.mission.focus.as_deref() != Some(profile_id) {
-        super::focus_profile(s, profile_id, tx);
+        super::focus_profile(s, profile_id);
         // `focus_profile` closes panels; the ledger is the one just opened.
     }
     ask(s, false);
-    super::refit(s, false);
 }
 
 /// Ask for the first page of the current search, or the next one.
@@ -255,7 +253,6 @@ fn ledger_row(s: &State, entry: &MissionLedgerRow) -> El {
         .help("Open its sheet")
         .on_press(move |s: &mut State, tx: &mut Tx| {
             super::sheet::open(s, &open.thread_id, open.title.clone(), false, tx);
-            super::refit(s, false);
         })
         .child(words)
         .child(
@@ -359,12 +356,15 @@ pub fn view(s: &State) -> Option<El> {
         .pb(16.)
         .border_sides([0., 0., 1., 0.], super::optics::rule(p))
         .gap(8.)
-        .child(head_row(
-            s,
-            Some(super::sheet::node_mark(s, &core, 12.).key("mc-ledger-mark")),
-            "Ledger".to_string(),
-            head_actions,
-        ).pl(queue::BUTTON_PAD))
+        .child(
+            head_row(
+                s,
+                Some(super::sheet::node_mark(s, &core, 12.).key("mc-ledger-mark")),
+                "Ledger".to_string(),
+                head_actions,
+            )
+            .pl(queue::BUTTON_PAD),
+        )
         .child(
             col()
                 .w_full()
@@ -513,32 +513,18 @@ fn line_view(s: &State, i: usize) -> El {
     }
 }
 
-/// The drawer under a "Parked" or "+ n more" node: what it stands for, each
-/// with its actions. A real element in the world layer, at its node.
+/// The projects past what a planet carries, each with its way in.
 pub fn drawer(s: &State) -> Option<El> {
     let p = &s.palette;
-    let id = s.mission.drawer.as_ref()?;
-    let (profile_id, parked) = match id {
-        NodeId::Parked(profile_id) => (profile_id, true),
-        NodeId::More(profile_id) => (profile_id, false),
-        _ => return None,
+    let Some(NodeId::More(profile_id)) = s.mission.drawer.as_ref() else {
+        return None;
     };
-    let pp = s
-        .mission
-        .placed
-        .profiles
-        .iter()
-        .find(|x| &x.profile_id == profile_id)?;
-    let profile = s.mission.store.map.profiles.get(pp.index)?;
-    let group = if parked {
-        pp.parked.as_ref()?
-    } else {
-        pp.more.as_ref()?
-    };
-    let rows = group.ids.len() as f32;
+    let planet = s.mission.sky.planet(profile_id)?;
+    let ids = &planet.more;
+    let rows = ids.len() as f32;
     let size = [
         DRAWER_W,
-        2. * DRAWER_PAD + DRAWER_HEAD + rows * (DRAWER_ROW + DRAWER_GAP),
+        (2. * DRAWER_PAD + DRAWER_HEAD + rows * (DRAWER_ROW + DRAWER_GAP)).min(420.),
     ];
     let mut list = super::optics::panel(col(), p)
         .w(size[0])
@@ -553,44 +539,18 @@ pub fn drawer(s: &State) -> Option<El> {
                 .px(8.)
                 .center_y()
                 .child(
-                    text(if parked {
-                        format!("Parked · {}", group.ids.len())
-                    } else {
-                        format!("More open projects · {}", group.ids.len())
-                    })
-                    .font(crate::design::display(14.))
-                    .color(p.text_muted),
+                    text(format!("{} more projects", ids.len()))
+                        .font(crate::design::display(14.))
+                        .color(p.text_muted),
                 ),
         );
-    for project_id in &group.ids {
-        let Some(project) = profile
-            .projects
-            .iter()
-            .chain(&profile.parked_projects)
-            .find(|x| &x.project_id == project_id)
-        else {
+    for project_id in ids {
+        let Some(project) = s.mission.store.project(project_id) else {
             continue;
         };
         let key = format!("mc-drawer-{project_id}");
-        let (open, resume, settle) = (project.clone(), project.clone(), project_id.clone());
+        let (open, settle) = (project_id.clone(), project_id.clone());
         let mut actions = row().gap(2.);
-        if parked {
-            actions = actions.child(
-                queue::button(s, format!("{key}-resume"), "Resume", Weight::Quiet)
-                    .help("Tell it to go on; it returns to its slot")
-                    .on_press(move |s: &mut State, tx: &mut Tx| {
-                        tx.animated();
-                        s.mission.drawer = None;
-                        live::send(
-                            s,
-                            Request::Continue {
-                                thread_id: resume.lead_thread_id.clone(),
-                                run_id: None,
-                            },
-                        );
-                    }),
-            );
-        }
         if s.mission.store.can_settle(project_id) {
             actions = actions.child(
                 queue::button(s, format!("{key}-settle"), "Settle", Weight::Quiet).on_press(
@@ -626,7 +586,7 @@ pub fn drawer(s: &State) -> Option<El> {
                         .label(format!("Open {}", project.title))
                         .help(project.title.clone())
                         .on_press(move |s: &mut State, tx: &mut Tx| {
-                            super::open_project(s, &open.project_id, tx);
+                            super::open_project(s, &open, tx);
                         })
                         .child(
                             text(project.title.clone())
@@ -638,82 +598,24 @@ pub fn drawer(s: &State) -> Option<El> {
                 .child(actions),
         );
     }
-    // On the side of its node where it covers least of the profile.
-    let [right, below] = drawer_side(s, pp, group.pos, size);
-    let (x, y) = (HALF + group.pos[0], HALF + group.pos[1]);
-    let outer = [size[0] + DRAWER_OFF, size[1] + DRAWER_OFF];
-    let drawer = el()
-        .key("mc-drawer")
-        .pin(
-            Some(if right { x } else { x - outer[0] }),
-            Some(if below { y } else { y - outer[1] }),
-            None,
-            None,
-        )
-        .size(outer[0], outer[1])
-        .origin(if right { 0. } else { 1. }, if below { 0. } else { 1. })
-        .screen_box(true)
-        .transition(crate::design::motion::pop(4.));
-    let drawer = match (right, below) {
-        (true, true) => drawer.pl(DRAWER_OFF).pt(DRAWER_OFF),
-        (true, false) => drawer.pl(DRAWER_OFF),
-        (false, true) => drawer.pt(DRAWER_OFF),
-        (false, false) => drawer,
-    };
-    Some(drawer.child(list))
+    let [left, right] = super::stage::edges(s);
+    Some(
+        col()
+            .key("mc-drawer")
+            .pin(
+                Some(left),
+                None,
+                Some(s.mission.size[0] - right),
+                Some(super::nova::room(s) + 8.),
+            )
+            .items_center()
+            .transition(crate::design::motion::pop(4.))
+            .child(list),
+    )
 }
 
-/// The drawer's width, its rows, and how far it stands off its node.
 const DRAWER_W: f32 = 400.;
 const DRAWER_PAD: f32 = 8.;
 const DRAWER_HEAD: f32 = 28.;
 const DRAWER_ROW: f32 = 36.;
 const DRAWER_GAP: f32 = 2.;
-const DRAWER_OFF: f32 = 14.;
-
-/// Which corner of its node a drawer of `size` opens from (`[right,
-/// below]`): the one where it covers the fewest of the profile's nodes and
-/// stays on the stage, below and to the right when it is all the same.
-fn drawer_side(
-    s: &State,
-    pp: &super::layout::PlacedProfile,
-    pos: [f32; 2],
-    size: [f32; 2],
-) -> [bool; 2] {
-    let camera = &s.mission.camera;
-    let at = camera.screen_of(pos);
-    let nodes: Vec<[f32; 2]> = std::iter::once(pp.center)
-        .chain(
-            pp.projects
-                .iter()
-                .flat_map(|pj| std::iter::once(pj.pos).chain(pj.tasks.iter().map(|t| t.pos))),
-        )
-        .map(|q| camera.screen_of(q))
-        .collect();
-    let [left, right_edge] = super::stage_edges(s);
-    let [_, vh] = camera.viewport;
-    let top = super::nova::room(s, super::panel_room(s));
-    let cost = |right: bool, below: bool| {
-        let x0 = if right {
-            at[0] + DRAWER_OFF
-        } else {
-            at[0] - DRAWER_OFF - size[0]
-        };
-        let y0 = if below {
-            at[1] + DRAWER_OFF
-        } else {
-            at[1] - DRAWER_OFF - size[1]
-        };
-        let (x1, y1) = (x0 + size[0], y0 + size[1]);
-        let covered = nodes
-            .iter()
-            .filter(|n| n[0] > x0 - 12. && n[0] < x1 + 12. && n[1] > y0 - 12. && n[1] < y1 + 12.)
-            .count();
-        let off = x0 < left || x1 > right_edge || y0 < top || y1 > vh;
-        covered + if off { 100 } else { 0 }
-    };
-    [(true, true), (false, true), (true, false), (false, false)]
-        .into_iter()
-        .min_by_key(|(right, below)| cost(*right, *below))
-        .map_or([true, true], |(right, below)| [right, below])
-}

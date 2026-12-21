@@ -692,9 +692,8 @@ pub(super) fn scene(s: &mut State, map: MissionMap) {
     // band and the status bar: a snapshot is one frame, so the page must
     // know its size before its own layout reports it.
     let [w, h] = window_size();
-    s.mission.camera.viewport = [w, h - 76.];
-    let mut tx = rune::Tx::default();
-    super::set_map(s, map, &mut tx);
+    s.mission.size = [w, h - 76.];
+    super::set_map(s, map);
 }
 
 /// `mission-overview`: the working day from the default distance, with the
@@ -732,10 +731,9 @@ pub fn focused(s: &mut State) {
 /// The working day with `profile_id` filling the stage.
 pub fn focused_on(s: &mut State, profile_id: &str) {
     scene(s, day());
-    let mut tx = rune::Tx::default();
-    super::focus_profile(s, profile_id, &mut tx);
+    super::focus_profile(s, profile_id);
     // Rest where the fly lands: a scene has no frames to spring through.
-    super::refit(s, true);
+    s.mission.rig.still();
 }
 
 pub(super) fn said(key: &str, text: &str) -> Row {
@@ -763,7 +761,7 @@ pub(super) fn sheet_on(s: &mut State, id: super::NodeId, rows: Vec<Row>) {
     if let Some(chat) = s.chat.as_mut() {
         crate::chat::fixtures::fill(chat, rows, false);
     }
-    super::refit(s, true);
+    s.mission.rig.still();
 }
 
 /// `mission-sheet-decision`: a task that needs the person, opened. Its
@@ -855,7 +853,7 @@ pub fn nova(s: &mut State) {
         },
         message: Some("Nova proposed this in its briefing; it starts only if you say so.".into()),
     });
-    super::refit(s, true);
+    s.mission.rig.still();
 }
 
 /// `mission-ledger`: a profile's settled history, and the toast of a
@@ -863,14 +861,14 @@ pub fn nova(s: &mut State) {
 pub fn ledger(s: &mut State) {
     scene(s, day());
     let mut tx = rune::Tx::default();
-    super::focus_profile(s, "zlo", &mut tx);
+    super::focus_profile(s, "zlo");
     super::ledger::open(s, "zlo", &mut tx);
     s.mission.toast = Some(super::Toast {
         text: "Settled 'Fix the reconnect band flicker'".into(),
         undo: true,
         until: None,
     });
-    super::refit(s, true);
+    s.mission.rig.still();
 }
 
 /// `mission-empty`: the first run, the bar ready for the first goal.
@@ -878,7 +876,7 @@ pub fn first_run(s: &mut State) {
     scene(s, empty());
     s.mission.bar.input.focused = true;
     // The open command line has its room in the frame.
-    super::refit(s, true);
+    s.mission.rig.still();
 }
 
 /// `mission-many`: twenty profiles in three sections, as a week leaves them.

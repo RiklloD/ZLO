@@ -1,0 +1,102 @@
+//! Which names are read: the ones that matter most first, each where there
+//! is room for it.
+
+use super::super::model::NodeId;
+use super::cast::Set;
+use super::rig::*;
+
+/// Something with a name, before it is known whether the name has room.
+pub(super) struct Named {
+    pub(super) id: NodeId,
+    pub(super) rect: [f32; 4],
+    /// The other place it may take when that one is blocked.
+    pub(super) other: Option<[f32; 4]>,
+    pub(super) want: f32,
+    /// Served in this order.
+    pub(super) rank: f32,
+    pub(super) depth: f32,
+}
+
+pub(super) struct Shade {
+    pub(super) at: [f32; 2],
+    pub(super) r: f32,
+    pub(super) depth: f32,
+}
+
+fn overlaps(a: [f32; 4], b: [f32; 4]) -> bool {
+    a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
+}
+
+impl Rig {
+    /// Give the names their room, the ones that matter most first: one that
+    /// would lie on another, on something nearer or off the stage waits
+    /// unseen.
+    pub(super) fn name(&mut self, look: &Look, mut set: Set, dt: f32, snap: bool) -> (bool, bool) {
+        set.names.sort_by(|a, b| a.rank.total_cmp(&b.rank));
+        let mut taken: Vec<[f32; 4]> = Vec::new();
+        let mut moving = false;
+        let mut rebuild = false;
+        for tag in self.tags.values_mut() {
+            tag.fade.to = 0.;
+        }
+        let [left, right] = [self.stage[0].to, look.size[0] - self.stage[2].to];
+        for named in &set.names {
+            // 0: no room there. 1: over something farther off. 2: free.
+            let room = |rect: &[f32; 4]| {
+                if rect[2] > right + 30.
+                    || rect[0] < left - 30.
+                    || taken.iter().any(|r| overlaps(*r, *rect))
+                {
+                    return 0;
+                }
+                let under = set.shades.iter().filter(|s| {
+                    let x = s.at[0].clamp(rect[0], rect[2]);
+                    let y = s.at[1].clamp(rect[1], rect[3]);
+                    (s.at[0] - x).hypot(s.at[1] - y) < s.r
+                });
+                under
+                    .map(|s| u8::from(s.depth >= named.depth - 4.))
+                    .min()
+                    .unwrap_or(2)
+            };
+            let here = room(&named.rect);
+            let there = named.other.as_ref().map_or(0, room);
+            let Some(tag) = self.tags.get_mut(&named.id) else {
+                continue;
+            };
+            let mut rect = named.rect;
+            if here > 0 && !(snap && there > here) {
+                tag.fade.to = named.want;
+            } else if there > 0
+                && (snap || tag.fade.x < 0.02)
+                && let Some(other) = named.other
+            {
+                // Out of sight, it takes its other place.
+                tag.left = !tag.left;
+                tag.fade.to = named.want;
+                tag.name
+                    .snap([(other[0] + other[2] - NAME_W) / 2., other[1]]);
+                rect = other;
+            }
+            if tag.fade.to > 0.05 {
+                taken.push(rect);
+            }
+        }
+        for (id, tag) in &mut self.tags {
+            if snap {
+                tag.fade.snap();
+            }
+            moving |= tag.fade.step(dt, 0.22, 0.01);
+            tag.ink.snap(tag.fade.x);
+            if tag.fade.to == 0. && !set.names.iter().any(|n| &n.id == id) {
+                tag.disc.snap([-400., -400.]);
+            }
+            if tag.met && tag.drawn_left != tag.left {
+                rebuild = true;
+            }
+            tag.met = true;
+            tag.drawn_left = tag.left;
+        }
+        (moving, rebuild)
+    }
+}

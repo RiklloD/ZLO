@@ -1,0 +1,499 @@
+//! One frame of the garden: step every spring and stand the camera. What is
+//! then drawn is `cast.rs`'s, and which names are read `labels.rs`'s.
+
+use std::f32::consts::{FRAC_PI_2, TAU};
+
+use super::super::model::NodeId;
+use super::super::sky::{Sign, Sky};
+use super::glide::{Glide, mix, mix3};
+use super::lens::{Lens, Pose, V3};
+use super::rig::*;
+
+impl Rig {
+    /// Step to `clock` (seconds) and write the frame.
+    pub fn frame(&mut self, sky: &Sky, look: &Look, clock: f64) -> Stepped {
+        let dt = match self.clock {
+            // The first frame after a rest is one frame long.
+            Some(last) if clock > last && clock - last < 0.1 => (clock - last) as f32,
+            _ => 1. / 120.,
+        };
+        self.clock = Some(clock);
+        let snap = std::mem::take(&mut self.snap);
+        let mut moving = self.pulled.is_some();
+        moving |= self.follow(sky, look, dt, snap);
+        moving |= self.populate(sky, look, dt, snap);
+
+        let pose = self.pose(sky, look);
+        let lens = pose.lens();
+        self.front = self.foremost(sky, look, &lens);
+        let set = self.set_out(look, &lens);
+        self.write(sky, look, &lens, &set.bodies);
+        self.tie(look, &set.links);
+        let (fading, rebuild) = self.name(look, set, dt, snap);
+        Stepped {
+            moving: moving | fading,
+            rebuild,
+        }
+    }
+
+    /// The camera's own springs.
+    fn follow(&mut self, sky: &Sky, look: &Look, dt: f32, snap: bool) -> bool {
+        // Which planet the camera is at, or on its way to.
+        if let Some(id) = look.focus
+            && self.entered.as_deref() != Some(id)
+        {
+            self.meet_anchor = self.depth.x < 0.06;
+            self.entered = Some(id.to_string());
+            self.ring = Glide::default();
+        }
+        if self.pulled.is_none() {
+            self.depth.to = match (look.focus, look.selected) {
+                (None, _) => 0.,
+                (Some(_), Some(NodeId::Project(_) | NodeId::Task(_))) => 2.,
+                _ => 1.,
+            };
+        }
+        // The open moon.
+        let chosen = match look.selected {
+            Some(NodeId::Project(id)) => Some(id.clone()),
+            Some(NodeId::Task(id)) => sky.pebble(id).map(|(_, m, _)| m.project_id.clone()),
+            _ => None,
+        };
+        let meet_aim = chosen.is_some() && self.depth.x < 1.05;
+        if chosen.is_some() {
+            self.chosen = chosen;
+        }
+        for (g, to) in self.stage.iter_mut().zip(look.stage) {
+            g.to = to;
+        }
+        let entered = self.entered.as_deref().and_then(|id| sky.planet(id));
+        if let Some(p) = entered {
+            let globe = self.globes.get(&p.profile_id);
+            let angle = globe.map_or(p.angle, |g| g.angle.x);
+            let orbit = globe.map_or(p.orbit, |g| g.orbit.x);
+            let at = [orbit * angle.cos(), lift(p.r), orbit * angle.sin(), p.r];
+            for (g, to) in self.anchor.iter_mut().zip(at) {
+                g.to = to;
+            }
+            self.heading.turn_to(FRAC_PI_2 - angle + SHOULDER);
+            if std::mem::take(&mut self.meet_anchor) {
+                self.anchor.iter_mut().for_each(Glide::snap);
+                self.heading.x = self.yaw.x;
+                self.heading.turn_to(self.heading.to);
+                self.heading.snap();
+            }
+        }
+        // Once inside, the overview's own bearing is where the person is:
+        // backing out goes straight back, never round.
+        if self.depth.x > 0.98 && self.depth.to >= 1. {
+            self.yaw = Glide::at(self.heading.x);
+        }
+        // What asks for eyes while nobody moves the camera gets Nova's.
+        let attends = look.attends.and_then(|id| sky.planet(id));
+        self.beam.to = if attends.is_some() { 1. } else { 0. };
+        if let Some(p) = attends {
+            if self.beam.x < 0.05 {
+                self.beam_at = Glide::at(p.angle);
+            }
+            self.beam_at.turn_to(p.angle);
+        }
+        self.ripple.to = if look.thinking { 1. } else { 0. };
+
+        let mut moving = false;
+        let mut step = |g: &mut Glide, time: f32, rest: f32| {
+            if snap {
+                g.snap();
+            }
+            moving |= g.step(dt, time, rest);
+        };
+        if self.pulled.is_none() {
+            step(&mut self.depth, FLIGHT, 0.0005);
+        }
+        step(&mut self.yaw, TURN, 0.0004);
+        step(&mut self.heading, TURN, 0.0004);
+        step(&mut self.ring, TURN, 0.0005);
+        step(&mut self.tilt, SETTLE, 0.0004);
+        for g in &mut self.sway {
+            step(g, 0.9, 0.0003);
+        }
+        for g in &mut self.stage {
+            step(g, 0.42, 0.2);
+        }
+        for g in &mut self.anchor {
+            step(g, FLIGHT, 0.05);
+        }
+        for g in &mut self.aim {
+            step(g, FLIGHT, 0.05);
+        }
+        step(&mut self.beam, SETTLE, 0.004);
+        step(&mut self.beam_at, TURN, 0.002);
+        step(&mut self.ripple, 0.6, 0.004);
+        if meet_aim {
+            self.meet_aim = true;
+        }
+        step(&mut self.flare, 0.5, 0.004);
+        if self.ripple.x > 0.004 {
+            self.phase += dt * 5.2;
+            moving = true;
+        }
+        for spark in &mut self.sparks {
+            spark.t += dt / if spark.back { 1.3 } else { 0.85 };
+        }
+        let (landed, flying) = std::mem::take(&mut self.sparks)
+            .into_iter()
+            .partition(|s| s.t >= 1. || snap);
+        self.sparks = flying;
+        let landed: Vec<Spark> = landed;
+        for spark in landed {
+            if spark.back {
+                self.flare.v = 5.;
+            } else {
+                self.hit(&spark.planet);
+            }
+        }
+        moving | !self.sparks.is_empty()
+    }
+
+    /// The bodies' springs: who is here, where each belongs, how much of it
+    /// shows.
+    fn populate(&mut self, sky: &Sky, look: &Look, dt: f32, snap: bool) -> bool {
+        let mut moving = false;
+        let mut step = |g: &mut Glide, time: f32, rest: f32| {
+            if snap {
+                g.snap();
+            }
+            moving |= g.step(dt, time, rest);
+        };
+        for (id, globe) in &mut self.globes {
+            if sky.planet(id).is_none() {
+                globe.show.to = 0.;
+            }
+        }
+        for p in &sky.planets {
+            let globe = self
+                .globes
+                .entry(p.profile_id.clone())
+                .or_insert_with(|| Globe {
+                    angle: Glide::at(p.angle),
+                    orbit: Glide {
+                        x: p.orbit + 90.,
+                        v: 0.,
+                        to: p.orbit,
+                    },
+                    r: Glide::at(p.r),
+                    show: Glide::default(),
+                    open: Glide::default(),
+                    hit: Glide::default(),
+                });
+            globe.angle.turn_to(p.angle);
+            globe.orbit.to = p.orbit;
+            globe.r.to = p.r;
+            globe.show.to = if (look.hidden)(p) { 0. } else { 1. };
+            globe.open.to = if self.entered.as_deref() == Some(p.profile_id.as_str()) {
+                self.depth.x.clamp(0., 1.)
+            } else {
+                0.
+            };
+        }
+        for globe in self.globes.values_mut() {
+            step(&mut globe.angle, 0.9, 0.0005);
+            step(&mut globe.orbit, 0.9, 0.05);
+            step(&mut globe.r, SETTLE, 0.02);
+            step(&mut globe.show, SETTLE, 0.003);
+            step(&mut globe.open, 0.16, 0.001);
+            step(&mut globe.hit, 0.45, 0.003);
+        }
+        self.globes
+            .retain(|id, g| g.show.x > 0.003 || sky.planet(id).is_some());
+
+        for moon in self.moons.values_mut() {
+            moon.show.to = 0.;
+        }
+        let mut busy = false;
+        for p in &sky.planets {
+            for m in &p.moons {
+                busy |= m.sign == Sign::Working;
+                let sat = self
+                    .moons
+                    .entry(m.project_id.clone())
+                    .or_insert_with(|| Satellite {
+                        home: p.profile_id.clone(),
+                        angle: Glide::at(m.angle),
+                        ring: Glide::at(f32::from(m.ring)),
+                        show: Glide::default(),
+                        lit: Glide::default(),
+                        chosen: Glide::default(),
+                        sign: m.sign,
+                        parked: m.parked,
+                        letters: m.letters,
+                        pebbles: Vec::new(),
+                    });
+                sat.home.clone_from(&p.profile_id);
+                sat.angle.turn_to(m.angle);
+                sat.ring.to = f32::from(m.ring);
+                // Settled, it goes home; just asked for, it waits for the
+                // words to land.
+                let waits = sat.show.x < 0.01
+                    && self
+                        .sparks
+                        .iter()
+                        .any(|x| !x.back && x.planet == p.profile_id);
+                let leaves = look.leaving == Some(m.project_id.as_str());
+                sat.show.to = if waits || leaves { 0. } else { 1. };
+                sat.lit.to = if matches!(m.sign, Sign::Asks | Sign::Broken) {
+                    1.
+                } else {
+                    0.
+                };
+                sat.sign = m.sign;
+                sat.parked = m.parked;
+                sat.letters = m.letters;
+                sat.pebbles.clone_from(&m.pebbles);
+                sat.chosen.to = if self.chosen.as_deref() == Some(m.project_id.as_str()) {
+                    (self.depth.x - 1.).clamp(0., 1.)
+                } else {
+                    0.
+                };
+            }
+        }
+        for sat in self.moons.values_mut() {
+            step(&mut sat.angle, 0.8, 0.001);
+            step(&mut sat.ring, 0.8, 0.002);
+            step(&mut sat.show, 0.55, 0.003);
+            step(&mut sat.lit, SETTLE, 0.004);
+            step(&mut sat.chosen, 0.16, 0.001);
+        }
+        self.moons.retain(|_, m| m.show.x > 0.003 || m.show.to > 0.);
+        if busy && look.ambient {
+            self.drift = (self.drift + dt * 0.3).fract();
+            self.flow = (self.flow + dt * 0.32).fract();
+            self.spin = (self.spin + dt * 0.012).fract();
+            moving = true;
+        }
+        moving
+    }
+
+    /// The camera between the three places it rests at.
+    fn pose(&mut self, sky: &Sky, look: &Look) -> Pose {
+        let [l, t, r, b] = std::array::from_fn(|i| self.stage[i].x);
+        let free = [
+            (look.size[0] - l - r).max(200.),
+            (look.size[1] - t - b).max(160.),
+        ];
+        let mid = [l + free[0] / 2., t + free[1] / 2.];
+        let depth = self.depth.x;
+
+        // The garden: tipped so that it fills the stage's own shape.
+        let lean = (free[1] / free[0] * 0.98).clamp(0.40, 0.80).asin();
+        let tilt = |base: f32| (base + self.tilt.x + self.sway[1].x).clamp(TILT[0], TILT[1]);
+        let pitch = tilt(lean);
+        let (distance, center) = fit(sky.garden.max(200.), pitch, free, mid);
+        let garden = Pose {
+            target: [0., 0., 0.],
+            yaw: self.yaw.x + self.sway[0].x,
+            pitch,
+            distance: distance * (1. - depth.min(0.) * 0.5),
+            focal: FOCAL,
+            center,
+        };
+        if depth <= 0. {
+            return garden;
+        }
+
+        // A planet: its moons fill the stage, their names beside them.
+        let anchor: [f32; 4] = std::array::from_fn(|i| self.anchor[i].x);
+        let planet = self.entered.as_deref().and_then(|id| sky.planet(id));
+        let rings = planet.map_or(0., |p| {
+            if p.moons.iter().any(|m| m.ring == 1) {
+                ring_at(anchor[3], 1., 1.)
+            } else if p.moons.is_empty() {
+                anchor[3] * 1.7
+            } else {
+                ring_at(anchor[3], 0., 1.)
+            }
+        });
+        let near_pitch = tilt(0.47);
+        let side = (free[0] / 2. - 190.).max(free[0] * 0.22) / rings.max(1.);
+        let tall = (free[1] / 2. - 26.) / (rings * near_pitch.sin() * 1.16 + 14.).max(1.);
+        let k = side.min(tall).clamp(1.2, 4.6);
+        // Hopping from planet to planet the camera rises and comes down.
+        let away =
+            (self.anchor[0].to - self.anchor[0].x).hypot(self.anchor[2].to - self.anchor[2].x);
+        let rise = 1. + (away / 300.).min(1.3) * (1. - (depth - 1.).abs()).max(0.);
+        let entered = Pose {
+            target: [anchor[0], anchor[1], anchor[2]],
+            yaw: self.heading.x + self.sway[0].x * 2.,
+            pitch: near_pitch,
+            distance: FOCAL / k * rise,
+            focal: FOCAL,
+            center: [mid[0], mid[1] - 6.],
+        };
+        if depth <= 1. {
+            return between(&garden, &entered, ease_in(depth.clamp(0., 1.)));
+        }
+
+        // A moon: its pebbles come out round it.
+        if let Some(at) = self.chosen.clone().and_then(|id| self.moon_at(&id)) {
+            for (g, to) in self.aim.iter_mut().zip(at) {
+                g.to = to;
+            }
+            if std::mem::take(&mut self.meet_aim) {
+                self.aim.iter_mut().for_each(Glide::snap);
+            }
+        }
+        let k2 = ((free[0] / 2. - 120.) / super::cast::PEBBLES_OUT).clamp(k * 1.1, 5.6);
+        let close = Pose {
+            target: std::array::from_fn(|i| self.aim[i].x),
+            yaw: entered.yaw,
+            pitch: near_pitch,
+            distance: FOCAL / k2,
+            focal: FOCAL,
+            center: mid,
+        };
+        between(&entered, &close, (depth - 1.).clamp(0., 1.2))
+    }
+
+    /// Where a globe is now.
+    pub(super) fn globe_at(&self, id: &str) -> Option<(V3, f32)> {
+        let g = self.globes.get(id)?;
+        let r = g.r.x * (1. + g.hit.x * 0.12);
+        Some((
+            [
+                g.orbit.x * g.angle.x.cos(),
+                lift(g.r.x),
+                g.orbit.x * g.angle.x.sin(),
+            ],
+            r,
+        ))
+    }
+
+    /// The bearing that faces the person.
+    pub(super) fn faces(&self) -> f32 {
+        let turn = (self.heading.x - self.yaw.x + TAU / 2.).rem_euclid(TAU) - TAU / 2.;
+        FRAC_PI_2 - self.yaw.x - turn * ease_in(self.depth.x.clamp(0., 1.))
+    }
+
+    /// Where a moon is now: close round its planet at the overview, out on
+    /// its ring at the planet's own height once that is entered.
+    pub(super) fn moon_at(&self, id: &str) -> Option<V3> {
+        let sat = self.moons.get(id)?;
+        let globe = self.globes.get(&sat.home)?;
+        let (at, _) = self.globe_at(&sat.home)?;
+        let open = globe.open.x;
+        // Leaving, it is drawn into its planet; arriving, it comes out of it.
+        let out = ring_at(globe.r.x, sat.ring.x, open) * mix(0.1, 1., sat.show.x);
+        // The ring stands to the person, 0 right in front: nothing ever
+        // comes before the planet's name.
+        let a = self.faces() + sat.angle.x + self.ring.x * open;
+        Some([
+            at[0] + out * a.cos(),
+            mix(7., at[1], open),
+            at[2] + out * a.sin(),
+        ])
+    }
+
+    /// The visible planet nearest the person.
+    fn foremost(&self, sky: &Sky, look: &Look, lens: &Lens) -> Option<String> {
+        sky.planets
+            .iter()
+            .filter(|p| !(look.hidden)(p))
+            .filter_map(|p| {
+                let seen = lens.see(self.globe_at(&p.profile_id)?.0)?;
+                let off = (seen.at[0] - look.size[0] / 2.).abs() / look.size[0].max(1.);
+                Some((p, seen.scale - off * 0.9))
+            })
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(p, _)| p.profile_id.clone())
+    }
+
+    /// The lantern's middle and radius.
+    pub(super) fn lantern(&self) -> (V3, f32) {
+        ([0., LAMP_Y, 0.], LAMP_R)
+    }
+}
+
+/// How high over the floor a planet's middle is.
+fn lift(r: f32) -> f32 {
+    r + 7.
+}
+
+/// The radius of a planet's ring `ring` (0 inner, 1 outer): close in until
+/// it is entered (`open`).
+fn ring_at(r: f32, ring: f32, open: f32) -> f32 {
+    mix(r * 1.5 + 7. + ring * 6., r + 56. + ring * 46., open)
+}
+
+/// A pull starts slowly and never stops dead: the same curve both ways.
+fn ease_in(t: f32) -> f32 {
+    t * t * (3. - 2. * t) * 0.35 + t * 0.65
+}
+
+/// The camera `t` of the way from `a` to `b`: the distance shrinks by equal
+/// factors and the target follows it, so what it flies to stays on one
+/// straight line across the page and grows evenly.
+fn between(a: &Pose, b: &Pose, t: f32) -> Pose {
+    let distance = a.distance * (b.distance / a.distance).powf(t);
+    let s = if (a.distance - b.distance).abs() > 1. {
+        ((a.distance - distance) / (a.distance - b.distance)).clamp(-0.5, 1.5)
+    } else {
+        t
+    };
+    let turn = (b.yaw - a.yaw + TAU / 2.).rem_euclid(TAU) - TAU / 2.;
+    Pose {
+        target: mix3(a.target, b.target, s),
+        yaw: a.yaw + turn * t,
+        pitch: mix(a.pitch, b.pitch, t),
+        distance,
+        focal: a.focal,
+        center: [
+            mix(a.center[0], b.center[0], t),
+            mix(a.center[1], b.center[1], t),
+        ],
+    }
+}
+
+/// How far back the camera stands to have the whole garden (and the names
+/// under its nearest planets) inside `free`, and where its middle lands.
+fn fit(garden: f32, pitch: f32, free: [f32; 2], mid: [f32; 2]) -> (f32, [f32; 2]) {
+    // The garden is round, so its reach on the page has no bearing in it.
+    let reach = |distance: f32| {
+        let lens = Pose {
+            target: [0.; 3],
+            yaw: 0.,
+            pitch,
+            distance,
+            focal: FOCAL,
+            center: [0., 0.],
+        }
+        .lens();
+        let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        for i in 0..32 {
+            let a = TAU * i as f32 / 32.;
+            if let Some(s) = lens.see([garden * a.cos(), 26., garden * a.sin()]) {
+                let r = 30. * s.scale;
+                b = [
+                    b[0].min(s.at[0] - r.max(46.)),
+                    b[1].min(s.at[1] - r),
+                    b[2].max(s.at[0] + r.max(46.)),
+                    b[3].max(s.at[1] + r + 44.),
+                ];
+            }
+        }
+        b
+    };
+    let (mut near, mut far) = (garden * 1.7, garden * 14.);
+    for _ in 0..16 {
+        let d = (near + far) / 2.;
+        let b = reach(d);
+        if b[2] - b[0] <= free[0] && b[3] - b[1] <= free[1] {
+            far = d;
+        } else {
+            near = d;
+        }
+    }
+    let b = reach(far);
+    (
+        far,
+        [mid[0] - (b[0] + b[2]) / 2., mid[1] - (b[1] + b[3]) / 2.],
+    )
+}

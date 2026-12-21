@@ -21,19 +21,18 @@
 //! free (`mission::insets`).
 
 use rune::{
-    Color, Edge, Effect, El, Reveal, ScrollSpec, Shape, TextStyle, Transition, Tx, Vec2, col, el,
-    row, text,
+    Color, Edge, Effect, El, Reveal, ScrollSpec, TextStyle, Transition, Tx, Vec2, col, el, row,
+    text,
 };
 use rune_kit::Kit;
 use zlo_client::mission::{MapEnvironment, MapProjectState, MapTaskState};
 use zlo_client::orchestration::TaskStatus;
 use zlo_client::transcript::Row;
 
-use super::camera::HALF;
 use super::model::NodeId;
-use super::near::{elapsed, project_state_label, task_state_label};
 use super::optics;
 use super::queue::{self, Weight};
+use super::words::{elapsed, project_state_label, task_state_label};
 use crate::state::{Page, State};
 
 pub const SHEET_W: f32 = 520.;
@@ -62,10 +61,8 @@ pub(super) const CONTROL_INSET: f32 = GUTTER - queue::BUTTON_PAD;
 /// The header's first line (the mark, the place, the actions).
 pub(super) const HEAD_TOP: f32 = 16.;
 pub(super) const HEAD_ROW: f32 = 28.;
-/// The highest the tether lands on the panel's edge: level with the
-/// header's mark.
+/// How far the header's mark is lifted to stand level with its words.
 const MARK_LIFT: f32 = 1.;
-const MARK_Y: f32 = HEAD_TOP + HEAD_ROW / 2. - MARK_LIFT;
 const MARK_D: f32 = 12.;
 
 /// The open sheet. The map node it stands on is `MissionState::selected`.
@@ -81,13 +78,13 @@ pub struct Sheet {
 
 /// The sheet's width: beside the map, or all of it in a narrow window.
 pub fn width(s: &State) -> f32 {
-    let w = s.mission.camera.viewport[0];
+    let w = s.mission.size[0];
     if covers(s) { w } else { SHEET_W.min(w * 0.46) }
 }
 
 /// A narrow window: the sheet covers the map and the bar stays.
 pub fn covers(s: &State) -> bool {
-    s.mission.camera.viewport[0] < super::INDEX_MIN_W
+    s.mission.size[0] < super::NARROW_W
 }
 
 /// The room a side panel (sheet or ledger) takes from the map's right.
@@ -148,7 +145,6 @@ pub fn open_nova(s: &mut State, tx: &mut Tx) {
         Some(thread_id) => host(s, &thread_id),
         None => super::live::send(s, super::live::Request::NovaThread),
     }
-    super::refit(s, false);
 }
 
 /// Close the sheet. The run it showed is untouched.
@@ -201,21 +197,11 @@ pub(super) fn node_ink(s: &State, id: &NodeId) -> Color {
             },
             None => p.text_muted,
         },
-        NodeId::Profile(profile_id) => {
-            match s
-                .mission
-                .placed
-                .profiles
-                .iter()
-                .find(|pp| &pp.profile_id == profile_id)
-            {
-                Some(pp) if pp.broken > 0 => optics::crimson(p),
-                Some(pp) if pp.needs > 0 => p.warning,
-                Some(pp) if pp.working > 0 => optics::working(p),
-                Some(pp) if pp.fresh > 0 => optics::emerald(p),
-                _ => optics::bronze(p),
-            }
-        }
+        NodeId::Profile(profile_id) => s
+            .mission
+            .sky
+            .planet(profile_id)
+            .map_or(p.text_muted, |x| super::words::sign_ink(p, x.tally.sign())),
         _ => p.text_muted,
     }
 }
@@ -242,142 +228,30 @@ pub(super) fn node_mark(s: &State, id: &NodeId, d: f32) -> El {
                 _ => ring,
             }
         }
-        NodeId::Profile(profile_id) => {
-            let c = d * 0.36;
-            dial_mark(s, profile_id, d, ink.alpha(0.85))
-                .center()
-                .child(el().size(c, c).radius(c / 2.).fill(ink))
-        }
+        NodeId::Profile(profile_id) => dial_mark(s, profile_id, d),
         _ => disc().border(1., ink.alpha(0.6)),
     };
     el().size(d, d).center().a11y_hidden().inert().child(mark)
 }
 
-/// A profile's own dial (`shapes`), small, in a `d`-point box: the
-/// silhouette it wears on the map, so a list or a panel names it the way
-/// the map draws it.
-pub(super) fn dial_mark(s: &State, profile_id: &str, d: f32, ink: Color) -> El {
-    let dial = s
+/// A profile's planet, small, in a `d`-point box: a ball in its own glaze's
+/// colour, so a list or a panel names it the way the garden shows it.
+pub(super) fn dial_mark(s: &State, profile_id: &str, d: f32) -> El {
+    let name = s
         .mission
-        .placed
+        .store
+        .map
         .profiles
         .iter()
-        .find(|pp| pp.profile_id == profile_id)
-        .map(|pp| pp.dial)
-        .unwrap_or(super::shapes::Dial::Halo);
-    // Inner edge so that the widest dial's corners stay inside the box.
-    let r = d / 2. / super::shapes::REACH - 0.5;
-    el().size(d, d).shape(super::shapes::paint(
-        Shape::new(),
-        dial,
-        [d / 2., d / 2.],
-        r,
-        ink,
-    ))
-}
-
-/// The world point a panel is tied to: the open node (a sheet), or the
-/// profile's core (the ledger). `None` for Nova's sheet, a hidden node, or
-/// a narrow window, where the panel covers the map.
-fn anchor(s: &State) -> Option<(NodeId, [f32; 2])> {
-    if covers(s) {
-        return None;
-    }
-    let m = &s.mission;
-    let id = match (&m.sheet, &m.ledger) {
-        (Some(sheet), _) if sheet.nova => return None,
-        (Some(_), _) => m.selected.clone()?,
-        (None, Some(ledger)) => NodeId::Profile(ledger.profile_id.clone()),
-        (None, None) => return None,
-    };
-    let at = match &id {
-        NodeId::Profile(profile_id) => m
-            .placed
-            .profiles
-            .iter()
-            .find(|pp| &pp.profile_id == profile_id)
-            .map(|pp| pp.center)?,
-        other => m
-            .placed
-            .profiles
-            .iter()
-            .find_map(|pp| super::card::position(pp, other))?,
-    };
-    Some((id, at))
-}
-
-/// How far from its node the tether starts: clear of the node's own ring.
-fn clearance(id: &NodeId) -> f32 {
-    match id {
-        NodeId::Task(_) => super::near::TASK_D / 2. + 6.,
-        NodeId::Project(_) => super::near::PROJECT_D / 2. + 7.,
-        _ => 18.,
-    }
-}
-
-const TETHER_EYE: &str = "mc-tether-eye";
-
-/// The panel's tether to its node, as page-level siblings of the panel:
-/// the canvas and the eye (an unseen element the camera moves exactly as it
-/// moves the map, so its middle is always the node's place on screen; the
-/// way Nova's sightline finds its node). It draws itself on from the node
-/// as the panel unrolls, follows every pan and zoom with no commit, and
-/// draws itself back in on `Esc`.
-pub fn tether(s: &State) -> Vec<El> {
-    let Some((id, world)) = anchor(s) else {
-        return Vec::new();
-    };
-    let panel_key = panel_key(s);
-    // A sheet's tether wears its node's ink; the ledger's is history, not
-    // a call to act, so it is plain whatever the profile's state.
-    let ink = match id {
-        NodeId::Profile(_) => optics::line(&s.palette),
-        _ => node_ink(s, &id),
-    };
-    let start = clearance(&id);
-    let eye = s.mission.camera.bind_twin(
-        el().key(TETHER_EYE)
-            .pin(Some(0.), Some(0.), None, None)
-            .size(2. * (HALF + world[0]), 2. * (HALF + world[1]))
-            .origin(0., 0.)
-            .inert()
-            .a11y_hidden(),
-    );
-    let canvas = el()
-        .key("mc-tether")
-        .pin(Some(0.), Some(0.), Some(0.), Some(0.))
-        .inert()
-        .a11y_hidden()
-        .transition(
-            Transition::draw().springs(rune::SpringPair::with_exit_ratio(
-                crate::design::motion::pop_spring(),
-                0.7,
-            )),
-        )
-        .shape_between([panel_key, TETHER_EYE.to_string()], move |frames, shape| {
-            let Some([panel, eye]) = frames else {
-                return shape;
-            };
-            let at = [eye[0] + eye[2] / 2., eye[1] + eye[3] / 2.];
-            tether_shape(shape, at, panel, start, ink)
-        });
-    vec![canvas, eye]
-}
-
-/// The selected route lands in a circular bronze/signal socket at the sheet's edge.
-fn tether_shape(shape: Shape, at: [f32; 2], panel: [f32; 4], start: f32, ink: Color) -> Shape {
-    let end = [
-        panel[0],
-        at[1].clamp(
-            panel[1] + MARK_Y,
-            (panel[1] + panel[3] - 28.).max(panel[1] + MARK_Y),
-        ),
-    ];
-    if end[0] - at[0] < start + 12. {
-        return shape;
-    }
-    optics::strand(shape, [at[0] + start, at[1]], end, ink.alpha(0.55), 1.2)
-        .fill(optics::circle_pts([end[0] - 2., end[1]], 3.2, 16), ink)
+        .find(|p| p.profile_id == profile_id)
+        .map_or("", |p| p.display_name.as_str());
+    let (hue, much) = crate::workspace::profile_hue(name);
+    let ball = d * 0.72;
+    el().size(d, d).center().inert().a11y_hidden().child(
+        el().size(ball, ball)
+            .radius(ball / 2.)
+            .fill(super::orrery::tint(hue, f32::from(much))),
+    )
 }
 
 /// The key of the open panel's frame.
@@ -546,7 +420,7 @@ fn header(s: &State, sheet: &Sheet, f: &Facts, deciding: bool) -> El {
         .max_lines(2);
     let (mark, place) = if sheet.nova {
         (
-            Some(super::nova::optic_mark(s, MARK_D + 6.)),
+            Some(super::nova::mark(s, MARK_D + 6.)),
             "Across all profiles".to_string(),
         )
     } else {
@@ -887,12 +761,7 @@ pub fn panel(s: &State, key: &str, content: El) -> El {
         // window's right edge, all of it, and goes back there.
         Transition::offset(width(s) + 24., 0.)
     } else {
-        // Where its node is on screen, once the camera rests.
-        let left = s.mission.camera.viewport[0] - 10. - width(s);
-        let pull = anchor(s)
-            .map(|(_, world)| s.mission.camera.screen_of(world)[0] - left)
-            .unwrap_or(-48.)
-            .clamp(-56., -16.);
+        let pull = -40.;
         let from = Effect {
             offset: Vec2::new(pull, 0.),
             reveal: Some(Reveal {
@@ -928,7 +797,7 @@ pub fn panel(s: &State, key: &str, content: El) -> El {
         .child(content);
     if cover {
         // Keep the folded mark and any open command above a full-width sheet.
-        frame.pin(Some(0.), Some(super::nova::room(s, 0.)), Some(0.), Some(0.))
+        frame.pin(Some(0.), Some(0.), Some(0.), Some(0.))
     } else {
         frame.pin(None, Some(10.), Some(10.), Some(10.)).w(width(s))
     }

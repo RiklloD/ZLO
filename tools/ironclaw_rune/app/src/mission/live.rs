@@ -238,7 +238,7 @@ pub fn sync(s: &mut State, tx: &mut Tx) -> bool {
         }
     }
     if changed {
-        remerge(s, tx);
+        remerge(s);
     }
     changed
 }
@@ -353,7 +353,7 @@ pub fn present(s: &mut State, directive: &MissionPresentDirective, tx: &mut Tx) 
         MissionPresentAction::FlyToProfile => {
             if let Some(profile_id) = &directive.profile_id {
                 super::close_panels(s);
-                super::focus_profile(s, profile_id, tx);
+                super::focus_profile(s, profile_id);
             }
         }
         MissionPresentAction::FlyToProject => {
@@ -364,7 +364,7 @@ pub fn present(s: &mut State, directive: &MissionPresentDirective, tx: &mut Tx) 
             });
             if let Some((profile_id, project_id)) = profile {
                 super::close_panels(s);
-                super::focus_profile(s, &profile_id, tx);
+                super::focus_profile(s, &profile_id);
                 s.mission.cursor = Some(NodeId::Project(project_id));
             }
         }
@@ -409,7 +409,6 @@ pub fn present(s: &mut State, directive: &MissionPresentDirective, tx: &mut Tx) 
                     message: directive.message.clone(),
                 });
                 super::queue::spot_on_start(s);
-                super::reframe(s);
             }
         }
     }
@@ -496,7 +495,7 @@ fn fetch(s: &mut State, who: &Who) {
                 source.taken = asked;
                 source.revision = source.revision.max(map.revision);
                 source.map = Some(map);
-                remerge(s, tx);
+                remerge(s);
             }
             Ok(_) => {}
             // The map keeps what it last knew; the stream's next word, or
@@ -520,7 +519,7 @@ fn fetch(s: &mut State, who: &Who) {
 }
 
 /// Put every computer's map together and hand it to the page.
-fn remerge(s: &mut State, tx: &mut Tx) {
+fn remerge(s: &mut State) {
     let live = &s.mission.live;
     let Some(local) = live.sources.get(&None).and_then(|x| x.map.as_ref()) else {
         return;
@@ -541,7 +540,7 @@ fn remerge(s: &mut State, tx: &mut Tx) {
         })
         .collect();
     let merged = model::merge(local, &peers);
-    super::set_map(s, merged, tx);
+    super::set_map(s, merged);
 }
 
 /// The linked computer a thread runs on, when it is not this one.
@@ -656,7 +655,6 @@ pub fn send(s: &mut State, request: Request) {
                             message: reply.confirmation_reason,
                         });
                         super::queue::spot_on_start(s);
-                        super::reframe(s);
                     }
                 },
             );
@@ -853,5 +851,5 @@ pub fn take(s: &mut State, who: Who, label: &str, reachable: bool, map: MissionM
     source.label = label.to_string();
     source.map = Some(map);
     source.gone = !reachable;
-    remerge(s, tx);
+    remerge(s);
 }

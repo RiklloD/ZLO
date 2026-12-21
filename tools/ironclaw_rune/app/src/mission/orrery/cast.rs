@@ -1,0 +1,568 @@
+//! What stands in the garden this frame: every body with its matter, light
+//! and place, the lines between them, and the names that would like to be
+//! read.
+
+use std::f32::consts::TAU;
+
+use rune::{Color, LineCap};
+
+use super::super::model::NodeId;
+use super::super::sky::{Sign, Sky};
+use super::glide::{ease, mix, mix3};
+use super::labels::{Named, Shade};
+use super::lens::{Lens, Seen, V3};
+use super::pack::{Body, Inlay, Matter};
+use super::rig::*;
+use super::scene::Air;
+
+/// The ringed glaze's place among the ten.
+const RINGED: usize = 5;
+/// How far out a chosen moon's pebbles go.
+pub(super) const PEBBLES_OUT: f32 = 31.;
+
+fn oklch(l: f32, c: f32, h: f32) -> [f32; 3] {
+    let lin = Color::from_oklab([l, c * h.cos(), c * h.sin(), 1.]);
+    [lin.r, lin.g, lin.b].map(|x| {
+        let x = x.clamp(0., 1.);
+        if x <= 0.003_130_8 {
+            x * 12.92
+        } else {
+            1.055 * x.powf(1. / 2.4) - 0.055
+        }
+    })
+}
+
+/// The colour of a planet as a flat mark elsewhere in the page.
+pub fn tint(hue: f32, much: f32) -> Color {
+    let [r, g, b] = oklch(0.62, 0.075 * much + 0.008, hue);
+    Color { r, g, b, a: 1. }
+}
+
+/// The glow of a small lantern that says `sign`.
+fn glow(sign: Sign, light: bool) -> [f32; 3] {
+    match (sign, light) {
+        (Sign::Asks, false) => [0.78, 0.95, 0.44],
+        (Sign::Asks, true) => [0.62, 0.86, 0.16],
+        (Sign::Broken, false) => [0.95, 0.27, 0.17],
+        (Sign::Broken, true) => [0.93, 0.26, 0.16],
+        _ => [0., 0., 0.],
+    }
+}
+
+/// Everything `frame` puts in the scene, and what the names need of it.
+#[derive(Default)]
+pub(super) struct Set {
+    light: bool,
+    pub(super) bodies: Vec<Body>,
+    /// Lines between bodies, limb to limb: ends, ink, which kind.
+    pub(super) links: Vec<([f32; 2], [f32; 2], f32, Sign)>,
+    pub(super) names: Vec<Named>,
+    pub(super) shades: Vec<Shade>,
+}
+
+impl Rig {
+    /// Every body where it is this frame, and every name that would like to
+    /// be read.
+    pub(super) fn set_out(&mut self, look: &Look, lens: &Lens) -> Set {
+        let mut set = Set {
+            light: look.light,
+            ..Set::default()
+        };
+        let depth = self.depth.x;
+        let inside = depth.clamp(0., 1.);
+        let entered = self.entered.clone();
+        let anchor: V3 = std::array::from_fn(|i| self.anchor[i].x);
+        // From the garden's middle out through the entered planet: what
+        // stands on the camera's side of it makes way.
+        let out = {
+            let d = anchor[0].hypot(anchor[2]).max(1.);
+            [anchor[0] / d, anchor[2] / d]
+        };
+        let lamp = lens.see(self.lantern().0);
+        if let Some(seen) = lamp {
+            set.shades.push(Shade {
+                at: seen.at,
+                r: LAMP_R * seen.scale,
+                depth: seen.depth,
+            });
+        }
+        let ids: Vec<String> = self.globes.keys().cloned().collect();
+        for id in &ids {
+            let Some((at, r)) = self.globe_at(id) else {
+                continue;
+            };
+            let globe = &self.globes[id];
+            let mine = entered.as_deref() == Some(id.as_str());
+            let mut show = globe.show.x;
+            if !mine && inside > 0. {
+                let ahead = (at[0] - anchor[0]) * out[0] + (at[2] - anchor[2]) * out[1];
+                let beside = (at[0] - anchor[0]).hypot(at[2] - anchor[2]);
+                let keep = ease(20., -80., ahead) * ease(120., 200., beside);
+                // Nor does anything but the lantern pass behind the titlebar.
+                let clear = lens.see(at).map_or(0., |s| {
+                    ease(
+                        look.stage[1] - 10.,
+                        look.stage[1] + 30.,
+                        s.at[1] - r * s.scale,
+                    )
+                });
+                show *= mix(1., keep * clear, inside);
+            }
+            let (hue, much) = self.hues.get(id).copied().unwrap_or((0., 0.));
+            let light = look.light;
+            let tint = oklch(if light { 0.62 } else { 0.58 }, 0.075 * much + 0.008, hue);
+            let second = oklch(0.86, 0.03 * much + 0.008, hue + 0.55);
+            let dial = self.dials.get(id).copied().unwrap_or(0);
+            let hover = matches!(look.hover, Some(NodeId::Profile(h)) if h == id);
+            let Some(seen) = lens.see(at) else { continue };
+            set.bodies.push(Body {
+                pos: at,
+                r: r * if hover { 1.05 } else { 1. },
+                matter: Matter::of_dial(dial),
+                seed: (id
+                    .bytes()
+                    .fold(7u32, |h, b| h.wrapping_mul(31) + u32::from(b))
+                    % 61) as u8,
+                tint,
+                second,
+                presence: show,
+                spin: self.spin,
+                rake: mix(2.5, 3.4, globe.open.x),
+                inlay: match self.signs.get(id).copied().unwrap_or_default() {
+                    Sign::Still => Inlay::Quiet,
+                    Sign::Working => Inlay::Working,
+                    Sign::News => Inlay::News,
+                    Sign::Broken => Inlay::Broken,
+                    Sign::Asks => Inlay::Asks,
+                },
+                // Up close the garden's other lines step back.
+                laid: show * mix(1., if mine { 0.8 } else { 0.3 }, inside),
+                ..Body::default()
+            });
+            let rs = r * seen.scale;
+            if show > 0.35 {
+                set.shades.push(Shade {
+                    at: seen.at,
+                    r: rs,
+                    depth: seen.depth,
+                });
+            }
+            // Its name hangs under it, larger the nearer the person is.
+            let far = ease(0.62, 1.12, seen.scale);
+            let k = mix(mix(0.92, 1.06, far), 1.62, globe.open.x);
+            let ring = if dial == RINGED { 1.25 } else { 1. };
+            let gap = rs * ring + mix(9., 12., globe.open.x);
+            let under = seen.at[1] + gap;
+            let over = seen.at[1] - rs - 7. - 34. * k;
+            let half = (self.letters.get(id).copied().unwrap_or(8).max(10) as f32 * 3.7 + 6.) * k;
+            let want = show
+                * if mine {
+                    1.
+                } else {
+                    mix(mix(0.5, 1., far), 0.55, inside)
+                };
+            let tag = self.tags.entry(NodeId::Profile(id.clone())).or_default();
+            if globe.open.x > 0.02 {
+                tag.left = false;
+            }
+            let place = |top: f32| [seen.at[0] - half, top, seen.at[0] + half, top + 34. * k];
+            let (top, other) = if tag.left {
+                (over, under)
+            } else {
+                (under, over)
+            };
+            tag.name.snap([seen.at[0] - NAME_W / 2., top]);
+            tag.name_k.snap(k);
+            tag.place_disc(seen.at, rs * 1.08);
+            set.names.push(Named {
+                id: NodeId::Profile(id.clone()),
+                rect: place(top),
+                other: (globe.open.x <= 0.02).then(|| place(other)),
+                want: want * (1. - (depth - 1.).clamp(0., 1.)),
+                rank: if mine { -1. } else { seen.depth * 1e-5 },
+                depth: seen.depth,
+            });
+        }
+        self.set_moons(look, lens, inside, &mut set);
+        self.set_sparks(&mut set);
+        if let Some(seen) = lamp {
+            let (_, r) = self.lantern();
+            self.lamp.place_disc(seen.at, r * seen.scale);
+            self.lamp
+                .name
+                .snap([seen.at[0] - NAME_W / 2., seen.at[1] + r * seen.scale + 10.]);
+        }
+        set
+    }
+
+    fn set_moons(&mut self, look: &Look, lens: &Lens, inside: f32, set: &mut Set) {
+        let light = look.light;
+        let ids: Vec<String> = self.moons.keys().cloned().collect();
+        for id in ids {
+            let Some(at) = self.moon_at(&id) else {
+                continue;
+            };
+            let sat = &self.moons[&id];
+            let Some(globe) = self.globes.get(&sat.home) else {
+                continue;
+            };
+            let open = globe.open.x;
+            // Far from the entered planet the small things go first.
+            let others = if open > 0.02 { 1. } else { 1. - inside * 0.8 };
+            let beside = if sat.chosen.to > 0. || sat.chosen.x > 0.01 {
+                1.
+            } else {
+                mix(1., 0.45, (self.depth.x - 1.).clamp(0., 1.))
+            };
+            let show = sat.show.x * globe.show.x * others * beside;
+            let node = NodeId::Project(id.clone());
+            let hover = look.hover == Some(&node);
+            let small = if sat.parked { 0.72 } else { 1. };
+            let base = mix(3.5, 6.4 + (sat.pebbles.len() as f32).sqrt() * 0.7, open) * small;
+            let r =
+                base * mix(1., 1.45, sat.lit.x * (1. - open * 0.7)) * if hover { 1.12 } else { 1. };
+            let mut body = Body {
+                pos: [at[0], at[1] + sat.lit.x * (1. - open) * 5., at[2]],
+                r,
+                presence: show,
+                seed: (id.len() % 37) as u8,
+                rake: 0.,
+                ..Body::default()
+            };
+            match sat.sign {
+                Sign::Asks | Sign::Broken => {
+                    body.matter = Matter::Lamp;
+                    // Up close a little of it goes a long way.
+                    body.glow = glow(sat.sign, light);
+                    body.spill = mix(1., 0.5, open);
+                    body.reach = mix(9., 7., open);
+                }
+                Sign::News => {
+                    body.matter = Matter::Porcelain;
+                    body.tint = [0.95, 0.94, 0.91];
+                }
+                Sign::Working => {
+                    body.matter = Matter::Clay;
+                    body.tint = if light {
+                        [0.36, 0.34, 0.32]
+                    } else {
+                        [0.82, 0.78, 0.71]
+                    };
+                }
+                Sign::Still => {
+                    body.matter = Matter::Clay;
+                    body.tint = if light {
+                        [0.62, 0.59, 0.54]
+                    } else {
+                        [0.47, 0.43, 0.38]
+                    };
+                }
+            }
+            set.bodies.push(body);
+            // Work is a light that goes round it, with a tail.
+            if sat.sign == Sign::Working {
+                let round = r * mix(2.2, 1.6, open);
+                for i in 0..6u8 {
+                    let i = f32::from(i);
+                    let a = self.drift * TAU - i * 0.2 + sat.angle.x;
+                    set.bodies.push(Body {
+                        pos: [
+                            at[0] + round * a.cos(),
+                            body.pos[1] + round * a.sin() * 0.55,
+                            at[2] + round * a.sin() * 0.84,
+                        ],
+                        r: r * mix(0.3, 0.13, open) * (1. - 0.12 * i),
+                        matter: Matter::Lamp,
+                        glow: if light {
+                            [0.93, 0.62, 0.24]
+                        } else {
+                            [1., 0.88, 0.68]
+                        },
+                        presence: show * (1. - 0.165 * i),
+                        ..Body::default()
+                    });
+                }
+            }
+            let Some(seen) = lens.see(body.pos) else {
+                continue;
+            };
+            self.set_pebbles(&id, body.pos, [r, show], look, lens, set);
+
+            let rs = r * seen.scale;
+            let sat = &self.moons[&id];
+            let globe = &self.globes[&sat.home];
+            let center = lens.see(self.globe_at(&sat.home).map_or([0.; 3], |g| g.0));
+            let side = center.map_or(0., |c| seen.at[0] - c.at[0]);
+            if let (Some(c), Some(g)) = (center, self.globe_at(&sat.home))
+                && open > 0.02
+            {
+                let from = g.1 * c.scale * 1.02 + 5.;
+                set.links.extend(
+                    limb(c.at, from, seen.at, rs + 5.)
+                        .map(|(a, b)| (a, b, show * ease(0.25, 1., open), sat.sign)),
+                );
+            }
+            let tag = self.tags.entry(node.clone()).or_default();
+            let was = tag.left;
+            // It changes sides only when it is out of sight.
+            if (side < 0.) != was && (tag.fade.x < 0.02 || !tag.met) {
+                tag.left = side < 0.;
+            }
+            let turned = (side < 0.) != tag.left;
+            let chosen = sat.chosen.x;
+            let wide = (sat.letters.clamp(8, 30) as f32) * 6.9 + 8.;
+            // Its pebbles go close round it: the name starts past them.
+            let round = if sat.pebbles.is_empty() {
+                0.
+            } else {
+                (r + 6.4) * seen.scale * ease(0.35, 1., open)
+            };
+            let gap = rs.max(round) + 9.;
+            let y = seen.at[1] - 10.;
+            let x = if tag.left {
+                seen.at[0] - gap - NAME_W
+            } else {
+                seen.at[0] + gap
+            };
+            tag.name.snap([x, y]);
+            tag.name_k.snap(1.);
+            tag.place_disc(seen.at, (rs * 1.25).max(13. * open));
+            let want = if turned {
+                0.
+            } else {
+                // Once it is chosen the crumbs and the sheet carry its name.
+                show * ease(0.55, 1., globe.open.x) * (1. - chosen)
+            };
+            let rect = if tag.left {
+                [seen.at[0] - gap - wide, y - 2., seen.at[0] - gap, y + 33.]
+            } else {
+                [seen.at[0] + gap, y - 2., seen.at[0] + gap + wide, y + 33.]
+            };
+            // Seen from afar a moon is too small to cost anybody a name.
+            if open > 0.3 {
+                set.shades.push(Shade {
+                    at: seen.at,
+                    r: rs * show,
+                    depth: seen.depth,
+                });
+            }
+            set.names.push(Named {
+                id: node,
+                rect,
+                other: None,
+                want,
+                rank: match sat.sign {
+                    Sign::Asks => 0.,
+                    Sign::Broken => 0.1,
+                    Sign::News => 0.2,
+                    Sign::Working => 0.3,
+                    Sign::Still => 0.4 + f32::from(u8::from(sat.parked)) * 0.1,
+                } + seen.depth * 1e-5,
+                depth: seen.depth,
+            });
+        }
+    }
+
+    /// A moon's tasks: close round it until it is chosen, then out on a
+    /// ring of their own, each with its name.
+    fn set_pebbles(
+        &mut self,
+        id: &str,
+        at: V3,
+        [moon_r, show]: [f32; 2],
+        look: &Look,
+        lens: &Lens,
+        set: &mut Set,
+    ) {
+        let sat = &self.moons[id];
+        let open = self.globes.get(&sat.home).map_or(0., |g| g.open.x);
+        let near = ease(0.35, 1., open);
+        if near <= 0.01 || sat.pebbles.is_empty() {
+            return;
+        }
+        let chosen = sat.chosen.x;
+        let front = self.faces();
+        let ring = mix(moon_r + 4.6, PEBBLES_OUT, chosen) * near;
+        let light = set.light;
+        let pebbles = sat.pebbles.clone();
+        for pebble in &pebbles {
+            let a = front + pebble.angle + self.ring.x * 0.4;
+            let pos = [at[0] + ring * a.cos(), at[1] - 0.5, at[2] + ring * a.sin()];
+            let lit = matches!(pebble.sign, Sign::Asks | Sign::Broken);
+            let r = mix(1.35, 3., chosen) * if lit { 1.25 } else { 1. };
+            let mut body = Body {
+                pos,
+                r,
+                matter: Matter::Clay,
+                presence: show * near,
+                tint: if light {
+                    [0.52, 0.49, 0.45]
+                } else {
+                    [0.5, 0.46, 0.41]
+                },
+                ..Body::default()
+            };
+            match pebble.sign {
+                Sign::Asks | Sign::Broken => {
+                    body.matter = Matter::Lamp;
+                    body.glow = glow(pebble.sign, light);
+                    body.spill = 0.6;
+                    body.reach = 5.;
+                }
+                Sign::News => {
+                    body.matter = Matter::Porcelain;
+                    body.tint = [0.95, 0.94, 0.91];
+                }
+                Sign::Working => {
+                    body.tint = if light {
+                        [0.3, 0.28, 0.26]
+                    } else {
+                        [0.86, 0.82, 0.75]
+                    };
+                }
+                Sign::Still => {}
+            }
+            set.bodies.push(body);
+            let Some(seen) = lens.see(pos) else { continue };
+            let node = NodeId::Task(pebble.thread_id.clone());
+            if let Some(m) = lens.see(at) {
+                set.links.extend(
+                    limb(m.at, moon_r * m.scale + 3., seen.at, r * seen.scale + 3.)
+                        .map(|(a, b)| (a, b, show * near * mix(0.7, 1., chosen), pebble.sign)),
+                );
+            }
+            let tag = self.tags.entry(node.clone()).or_default();
+            let left = a_side(lens, at, seen) < 0.;
+            if tag.left != left && (tag.fade.x < 0.02 || !tag.met) {
+                tag.left = left;
+            }
+            let rs = r * seen.scale;
+            let gap = rs + 9.;
+            let y = seen.at[1] - 10.;
+            tag.name.snap([
+                if tag.left {
+                    seen.at[0] - gap - NAME_W
+                } else {
+                    seen.at[0] + gap
+                },
+                y,
+            ]);
+            tag.name_k.snap(1.);
+            tag.place_disc(seen.at, (rs * 1.4).max(11.));
+            let wide = 170.;
+            let named = if look.hover == Some(&node) { near } else { 0. };
+            set.names.push(Named {
+                id: node,
+                rect: if tag.left {
+                    [seen.at[0] - gap - wide, y, seen.at[0] - gap, y + 18.]
+                } else {
+                    [seen.at[0] + gap, y, seen.at[0] + gap + wide, y + 18.]
+                },
+                other: None,
+                want: show * ease(0.55, 1., chosen).max(named),
+                rank: -0.5 + seen.depth * 1e-5,
+                depth: seen.depth,
+            });
+        }
+    }
+
+    /// Draw the lines between what is entered.
+    pub(super) fn tie(&self, look: &Look, links: &[([f32; 2], [f32; 2], f32, Sign)]) {
+        self.links.update(|mut shape| {
+            for (a, b, k, sign) in links {
+                let ink = match sign {
+                    Sign::Asks => look.lines[1],
+                    Sign::Broken => look.lines[2],
+                    _ => look.lines[0],
+                };
+                shape = shape.segment(*a, *b, 1., LineCap::Round, ink.alpha(ink.a * k));
+            }
+            shape
+        });
+    }
+
+    fn set_sparks(&self, set: &mut Set) {
+        let (from, _) = self.lantern();
+        for spark in &self.sparks {
+            let Some((to, _)) = self.globe_at(&spark.planet) else {
+                continue;
+            };
+            let (from, to) = if spark.back { (to, from) } else { (from, to) };
+            let glow = if spark.back {
+                [0.92, 0.9, 0.86]
+            } else {
+                [1., 0.86, 0.62]
+            };
+            let size = if spark.back { 3.2 } else { 4.6 };
+            for i in 0..5 {
+                let t = (spark.t - i as f32 * 0.035).clamp(0., 1.);
+                let t = t * t * (3. - 2. * t);
+                let mut pos = mix3(from, to, t);
+                pos[1] += (t * TAU / 2.).sin() * 70.;
+                set.bodies.push(Body {
+                    pos,
+                    r: size * (1. - 0.17 * i as f32),
+                    matter: Matter::Lamp,
+                    glow,
+                    reach: if i == 0 { 14. } else { 0. },
+                    spill: 1.,
+                    presence: ease(0., 0.12, t) * ease(1., 0.94, t),
+                    ..Body::default()
+                });
+            }
+        }
+    }
+
+    pub(super) fn write(&self, sky: &Sky, look: &Look, lens: &Lens, bodies: &[Body]) {
+        let (lamp, lamp_r) = self.lantern();
+        let look_at = self.beam_at.x;
+        let beam = self.beam.x;
+        let light = look.light;
+        let talk = (self.phase * 1.7).sin() * self.ripple.x;
+        let inside = self.depth.x.clamp(0., 1.);
+        self.scene.write(
+            bodies,
+            lens,
+            look.size,
+            &Air {
+                lamp,
+                lamp_r,
+                warm: [1., 0.79, 0.54],
+                power: (if light { 0.9 } else { 1.05 }) * (1. + 0.12 * self.flare.x),
+                squash: [1.08 - talk * 0.015, 0.92 + talk * 0.02],
+                lean: [look_at.cos() * 0.16 * beam, look_at.sin() * 0.16 * beam],
+                ripple: [self.phase, self.ripple.x],
+                key: if light { 0.85 } else { mix(0.34, 0.42, inside) },
+                ground: [look.ground.r, look.ground.g, look.ground.b],
+                garden: sky.garden.max(300.),
+                beam: [look_at.cos(), look_at.sin(), beam * 0.55],
+                foot: 0.7,
+                orbits: sky.orbits,
+                rake: 1.,
+                haze: if light { 0.5 } else { 0.62 },
+                flow: self.flow,
+                light,
+            },
+        );
+    }
+}
+
+/// The line between two discs, from one's edge to the other's, if there is
+/// any between them.
+fn limb(a: [f32; 2], ra: f32, b: [f32; 2], rb: f32) -> Option<([f32; 2], [f32; 2])> {
+    let d = [b[0] - a[0], b[1] - a[1]];
+    let len = d[0].hypot(d[1]);
+    if len < ra + rb + 2. {
+        return None;
+    }
+    let u = [d[0] / len, d[1] / len];
+    Some((
+        [a[0] + u[0] * ra, a[1] + u[1] * ra],
+        [b[0] - u[0] * rb, b[1] - u[1] * rb],
+    ))
+}
+
+/// Which side of `parent` something is on, in page points.
+fn a_side(lens: &Lens, parent: V3, seen: Seen) -> f32 {
+    lens.see(parent).map_or(0., |p| seen.at[0] - p.at[0])
+}

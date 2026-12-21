@@ -21,6 +21,7 @@ pub(in crate::workspace) mod list;
 mod mark;
 mod rows;
 
+pub(crate) use mark::profile_hue;
 pub(in crate::workspace) use mark::{MARK_SIZE, profile_color, profile_mark};
 pub(in crate::workspace) use rows::{branch_label, draft_mark, status_label};
 

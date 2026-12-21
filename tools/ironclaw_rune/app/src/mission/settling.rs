@@ -1,18 +1,19 @@
-//! A project leaving the map: finished work drawn back into its core (the
-//! project and its tasks accelerate in along their links, and the core
-//! takes them with a short swell as they land, while its count of settled
-//! work gains a notch), the toast with the way back, "Settle all read",
-//! the timer's settle and undo.
+//! A project leaving the map: its moon is drawn into its planet, which takes
+//! it with a short swell; then the passing line with the way back, "Settle
+//! all read", the timer's settle and undo.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rune::Tx;
 
 use super::model::NodeId;
-use super::{TOAST_TIME, Toast, all_nodes, live, motion, refit, relayout, restructure, sheet};
+use super::{TOAST_TIME, Toast, live, relayout, sheet};
 use crate::state::State;
 
-/// Settle a read project: it is drawn into its core, then leaves the map.
+/// How long the moon takes home (`Rig` flies it while `settling` holds).
+const SETTLE_TIME: Duration = Duration::from_millis(520);
+
+/// Settle a read project: it goes home into its planet, then leaves the map.
 pub fn settle(s: &mut State, project_id: &str, tx: &mut Tx) {
     if !s.mission.store.can_settle(project_id) {
         return;
@@ -24,26 +25,8 @@ pub fn settle(s: &mut State, project_id: &str, tx: &mut Tx) {
         finish_settle(s);
         return;
     }
-    // The project and its tasks are drawn into the core together, each
-    // along its own way in, and the core takes them as they land.
-    let flight = s.mission.placed.profiles.iter().find_map(|pp| {
-        let pj = pp.projects.iter().find(|pj| pj.project_id == project_id)?;
-        let to_core = |pos: [f32; 2]| [pp.center[0] - pos[0], pp.center[1] - pos[1]];
-        let mut ids = vec![(NodeId::Project(pj.project_id.clone()), to_core(pj.pos))];
-        ids.extend(
-            pj.tasks
-                .iter()
-                .map(|t| (NodeId::Task(t.thread_id.clone()), to_core(t.pos))),
-        );
-        Some((pp.center, ids))
-    });
-    if let Some((core, ids)) = flight {
-        let now = Instant::now();
-        // The hit is a deadline `poll` keeps.
-        s.mission.motion.settle(&ids, core, now);
-    }
-    s.mission.settling = Some((project_id.to_string(), Instant::now() + motion::SETTLE_TIME));
-    tx.wake_after(motion::SETTLE_TIME);
+    s.mission.settling = Some((project_id.to_string(), Instant::now() + SETTLE_TIME));
+    tx.wake_after(SETTLE_TIME);
     s.mission.drawer = None;
 }
 
@@ -53,7 +36,16 @@ pub(super) fn finish_settle(s: &mut State) -> bool {
     let Some((project_id, _)) = s.mission.settling.take() else {
         return false;
     };
-    settle_now(s, &project_id).is_some()
+    let home = s
+        .mission
+        .sky
+        .moon(&project_id)
+        .map(|(planet, _)| planet.profile_id.clone());
+    let settled = settle_now(s, &project_id).is_some();
+    if let Some(home) = home.filter(|_| settled) {
+        s.mission.rig.hit(&home);
+    }
+    settled
 }
 
 /// Settle without the flight (the timer, "Settle all read"). Returns the
@@ -74,15 +66,11 @@ fn settle_now(s: &mut State, project_id: &str) -> Option<String> {
         || s.mission.sheet.as_ref().is_some_and(|x| x.thread == thread)
     {
         sheet::close(s);
-        if s.mission.focus.is_some() {
-            refit(s, false);
-        }
     }
     s.mission.drawer = None;
     s.prefs.mission_slots.remove(project_id);
     relayout(s);
     let m = &mut s.mission;
-    m.motion.ensure(all_nodes(&m.placed));
     m.toast = Some(Toast {
         text: format!("Settled '{title}'"),
         undo,
@@ -119,6 +107,6 @@ pub fn undo_settle(s: &mut State, tx: &mut Tx) -> bool {
     tx.animated();
     live::send(s, live::Request::Settle(request));
     s.mission.toast = None;
-    restructure(s, tx, |_| {});
+    relayout(s);
     true
 }

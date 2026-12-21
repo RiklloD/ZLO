@@ -23,6 +23,7 @@ pub(crate) mod thread_move;
 pub(crate) mod update_button;
 pub(crate) mod update_everything;
 
+pub(crate) use frame::CRUMBS_FROM;
 use frame::ready;
 
 /// Cache the `rune_kit::Kit` across `view()` runs so palette/font token scaling

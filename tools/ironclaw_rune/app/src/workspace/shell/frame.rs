@@ -28,6 +28,8 @@ use crate::state::{Page, State};
 pub(super) const CLUSTER_END: f32 = design::TRAFFIC_LIGHTS_WIDTH + panels::TOGGLE_SIZE;
 /// Room between the cluster and the titlebar's text.
 pub(super) const PAST_CLUSTER: f32 = 10.;
+/// Where a panel under a folded sidebar starts its titlebar text.
+pub(crate) const CRUMBS_FROM: f32 = CLUSTER_END + PAST_CLUSTER;
 /// The titlebar band's height (rune-kit's toolbar; the traffic lights sit
 /// in its middle).
 pub(super) const BAND: f32 = TOOLBAR_HEIGHT;
@@ -137,6 +139,11 @@ fn sidebar_toggle(s: &State) -> El {
 /// open thread's actions at its right end. The frame keeps the crumbs clear
 /// of the titlebar cluster while the sidebar is folded.
 fn breadcrumb(s: &State, p: &Palette, cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>) -> Toolbar {
+    // Mission control's garden goes up to the window's edge; the page lays
+    // its own crumbs over it.
+    if s.page == Page::Mission {
+        return Toolbar::new();
+    }
     let (parent, leaf): (String, String) = match s.page {
         Page::Chat => {
             let id = active_id(s).unwrap_or("");
@@ -152,7 +159,6 @@ fn breadcrumb(s: &State, p: &Palette, cx: &mut Cx<State>, k: &Kit, layer: &mut V
             (profile, title)
         }
         Page::Draft => (draft::profile_name(s), "New thread".into()),
-        Page::Mission => crate::mission::crumbs(s),
         page => {
             let label = settings_pages(s)
                 .into_iter()
@@ -190,7 +196,6 @@ fn breadcrumb(s: &State, p: &Palette, cx: &mut Cx<State>, k: &Kit, layer: &mut V
     let mut bar = Toolbar::new().leading(crumbs);
     let actions = match s.page {
         Page::Chat if s.chat.is_some() => crate::chat::titlebar_actions(s, cx, k, layer),
-        Page::Mission => crate::mission::titlebar_actions(s, k),
         _ => None,
     };
     if let Some(actions) = actions {

@@ -4,18 +4,17 @@ use std::time::{Duration, Instant};
 
 use rune::{Key, KeyEvent, Tx};
 
-use super::camera::Level;
 use super::model::NodeId;
-use super::{back, bar, finish_settle, focus_profile, index, ledger, live, lively, queue, sheet};
-use super::{next_attention, undo_settle};
+use super::{back, bar, finish_settle, focus_profile, index, ledger, live, queue, sheet};
+use super::{next_attention, nova, stage, undo_settle};
 use crate::state::{Page, State};
 
-/// Timers, all one-shot: let entered nodes spring, finish a settle, settle
-/// what was read hours ago, escalate what was left unseen, drop a toast,
-/// land the map's finite events, and turn the working times over each minute.
-/// Never a standing timer: one wake at the next thing due, and none when
-/// nothing is. Away from the page it asks for nothing at all.
-pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
+/// Timers, all one-shot: finish a settle, settle what was read hours ago,
+/// escalate what was left unseen, drop a passing line, and turn the working
+/// times over each minute; and the garden's next frame while anything in it
+/// moves. Never a standing timer: one wake at the next thing due, and none
+/// when nothing is. Away from the page it asks for nothing at all.
+pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     // The streams follow the page: open while it shows, closed when not.
     let mut changed = live::sync(s, tx);
     if s.page != Page::Mission {
@@ -23,19 +22,9 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         return changed;
     }
     let now = Instant::now();
-    // Nova's attention switch steps on its own wake key.
-    changed |= super::nova::step_aim(s, tx);
+    changed |= stage::frame(s, clock, tx);
     let mut next: Option<Instant> = None;
     let mut soonest = |at: Instant| next = Some(next.map_or(at, |n: Instant| n.min(at)));
-    // The map's finite events: a flight between tiers, a hit, a branch.
-    let (landed, due) = super::motion::land(s, now);
-    changed |= landed;
-    if let Some(at) = due {
-        soonest(at);
-    }
-    // Built at their start pose: let go once that frame is on screen.
-    super::motion::release_after_present(s, tx);
-
     if let Some((_, at)) = &s.mission.settling {
         if *at <= now {
             changed |= finish_settle(s);
@@ -86,24 +75,8 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         None => {}
     }
 
-    let live = lively(s) && !s.fixture;
-    let near_level = s.mission.camera.level >= Level::L2;
-    let focused = s.mission.focus.as_ref().and_then(|id| {
-        s.mission
-            .store
-            .map
-            .profiles
-            .iter()
-            .find(|p| &p.profile_id == id)
-    });
-    let working = focused.is_some_and(|p| {
-        p.projects
-            .iter()
-            .any(|x| x.working_since.is_some() || x.tasks.iter().any(|t| t.working_since.is_some()))
-    });
-    // Nothing breathes: a planning ring is dashed and still, and the map
-    // with agents at work comes to rest between events.
-    if live && near_level && working {
+    // The times under the names of what works, while they can be read.
+    if !s.fixture && super::lively(s) && s.mission.focus.is_some() {
         let minute = now_ms.div_euclid(60_000);
         if minute != s.mission.minute {
             s.mission.minute = minute;
@@ -139,18 +112,57 @@ fn settle_target(s: &State) -> Option<String> {
     m.store.can_settle(&project_id).then_some(project_id)
 }
 
-/// The map's keys.
+/// The planet `forward` of the one the person faces (or is at), as they
+/// stand round Nova.
+fn turn(s: &mut State, forward: bool, tx: &mut Tx) -> bool {
+    let m = &s.mission;
+    let mut ring: Vec<_> = m
+        .sky
+        .planets
+        .iter()
+        .filter(|p| super::in_section(s, p.index))
+        .collect();
+    ring.sort_by(|a, b| a.angle.total_cmp(&b.angle));
+    let here = match (&m.focus, &m.cursor) {
+        (Some(id), _) | (None, Some(NodeId::Profile(id))) => Some(id.as_str()),
+        _ => m.rig.front(),
+    };
+    let Some(at) = here.and_then(|id| ring.iter().position(|p| p.profile_id == id)) else {
+        return false;
+    };
+    let n = ring.len();
+    // The next one to the right as the person sees it: bearings grow to
+    // the left.
+    let next = ring[if forward {
+        (at + n - 1) % n
+    } else {
+        (at + 1) % n
+    }];
+    let (id, angle) = (next.profile_id.clone(), next.angle);
+    tx.animated();
+    if s.mission.focus.is_some() {
+        super::close_panels(s);
+        focus_profile(s, &id);
+    } else {
+        s.mission.rig.face(angle);
+        s.mission.cursor = Some(NodeId::Profile(id));
+    }
+    true
+}
+
+/// The page's keys.
 ///
-/// - Typing goes to Nova's command line; `/` opens it empty and `@` starts
-///   picking who it is for. `Left` and `Right` turn Nova's spotlight.
-/// - `1`–`9` fly to a profile, `0` and `Esc` back out one level.
-/// - `Space` goes to the next thing that needs the person. `Enter` then
-///   takes its recommended choice, where the rules allow one
-///   (`queue::enter`); otherwise `Enter` opens what the index cursor is on.
-/// - `Tab` and the arrows walk the index.
-/// - `e` settles the open (or selected) read project, `l` opens the focused
-///   profile's ledger, `mod+z` puts the last settled project back, `mod+n`
-///   opens Nova.
+/// - Typing goes to Nova; `/` starts with nothing typed and `@` picks who it
+///   is for.
+/// - `Left` and `Right` go round the planets, `Enter` goes in, `Esc` and `0`
+///   back out one place. `Tab` and the arrows walk the sidebar.
+/// - `Space` goes to the next thing that needs the person. `1`-`9` take the
+///   answer with that number while Nova asks, and go to a planet when it
+///   does not. `Enter` takes the recommended answer of a decision the person
+///   walked to, where the rules allow one (`queue::enter`).
+/// - `r` reads the next result, `e` settles the open (or selected) read
+///   project, `l` opens the planet's history, `mod+z` puts the last settled
+///   project back, `mod+n` opens Nova.
 pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.is_command('z') && !ev.mods.shift {
         return undo_settle(s, tx);
@@ -188,10 +200,8 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Enter => queue::enter(s, tx) || index::activate(s, tx),
         Key::Tab | Key::Down => index::walk(s, !ev.mods.shift || ev.key == Key::Down, tx),
         Key::Up => index::walk(s, false, tx),
-        // Nova turns its spotlight to the next thing that waits. It only
-        // looks: nothing is answered and nothing opens.
-        Key::Left => queue::step(s, false, tx),
-        Key::Right => queue::step(s, true, tx),
+        Key::Left => turn(s, false, tx),
+        Key::Right => turn(s, true, tx),
         Key::Text(t) => match t.as_str() {
             " " => next_attention(s, tx),
             "0" => {
@@ -221,12 +231,16 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 }
                 true
             }
+            "r" => nova::read_next(s, tx),
             digit if digit.parse::<usize>().is_ok_and(|n| (1..=9).contains(&n)) => {
                 let n = digit.parse::<usize>().unwrap_or(1);
+                if queue::take_number(s, n, tx) {
+                    return true;
+                }
                 let Some(id) = s
                     .mission
-                    .placed
-                    .profiles
+                    .sky
+                    .planets
                     .get(n - 1)
                     .map(|p| p.profile_id.clone())
                 else {
@@ -234,7 +248,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 };
                 tx.animated();
                 super::close_panels(s);
-                focus_profile(s, &id, tx);
+                focus_profile(s, &id);
                 true
             }
             // Anything else printable starts a message in the bar.

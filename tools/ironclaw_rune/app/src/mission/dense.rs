@@ -204,9 +204,8 @@ pub fn map() -> MissionMap {
 /// `mission-dense`: the dense profile fills the stage.
 pub fn focused(s: &mut State) {
     fixtures::scene(s, map());
-    let mut tx = rune::Tx::default();
-    super::focus_profile(s, "default", &mut tx);
-    super::refit(s, true);
+    super::focus_profile(s, "default");
+    s.mission.rig.still();
 }
 
 /// `mission-dense-overview`: the same day from the default distance.

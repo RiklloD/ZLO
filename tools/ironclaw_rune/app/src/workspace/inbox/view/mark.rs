@@ -139,6 +139,15 @@ pub(in crate::workspace) fn profile_color(p: &Palette, name: &str) -> Color {
     Color::from_oklab([l, c * h.cos(), c * h.sin(), 1.])
 }
 
+/// The colour a profile's name picks, as its hue in radians and how much
+/// of it there is (0 for the one grey, 1 for the rest): what Mission
+/// Control's planets are glazed with.
+pub(crate) fn profile_hue(name: &str) -> (f32, f32) {
+    let index = color_index(name);
+    let (_, (_, _, hue)) = COLORS[index];
+    (hue.to_radians(), if index == 0 { 0. } else { 1. })
+}
+
 fn color_index(name: &str) -> usize {
     let key = name.nfkc().collect::<String>().trim().to_lowercase();
     let key = if key.is_empty() {

@@ -9,11 +9,11 @@
 //! (both through `MissionState::hover` / `hover_profile`).
 
 use rune::{Color, El, TextStyle, Tx, col, el, row, text};
-use zlo_client::mission::{MapProjectState, MapTaskState};
 
 use super::model::NodeId;
 use super::optics;
 use super::sheet::scale;
+use super::sky::Sign;
 use crate::state::State;
 
 /// A nested row's state mark.
@@ -31,6 +31,18 @@ enum Mark {
     Working,
     /// Soft ivory dot: unread result, on track.
     New,
+}
+
+impl Mark {
+    fn of(sign: Sign) -> Option<Self> {
+        match sign {
+            Sign::Asks => Some(Self::NeedsYou),
+            Sign::Broken => Some(Self::Broken),
+            Sign::News => Some(Self::New),
+            Sign::Working => Some(Self::Working),
+            Sign::Still => None,
+        }
+    }
 }
 
 /// One row of the tree.
@@ -54,29 +66,22 @@ fn entries(s: &State) -> Vec<Entry> {
     let p = &s.palette;
     let m = &s.mission;
     let mut out = Vec::new();
-    for (n, pp) in m.placed.profiles.iter().enumerate() {
-        let Some(profile) = m.store.map.profiles.get(pp.index) else {
+    for (n, planet) in m.sky.planets.iter().enumerate() {
+        let Some(profile) = m.store.map.profiles.get(planet.index) else {
             continue;
         };
-        let parts = super::far::status(pp, profile, p);
+        let parts = super::words::status(planet.tally, profile);
         let spoken = parts
             .iter()
             .map(|(line, _)| line.as_str())
             .collect::<Vec<_>>()
             .join(", ");
-        let meta = if pp.needs > 0 {
-            Some((pp.needs.to_string(), p.warning))
-        } else if pp.broken > 0 {
-            Some((format!("{} stopped", pp.broken), optics::crimson(p)))
-        } else if pp.working > 0 {
-            Some((format!("{} working", pp.working), optics::working(p)))
-        } else if pp.fresh > 0 {
-            Some((format!("{} new", pp.fresh), optics::emerald(p)))
-        } else {
-            None
-        };
+        let meta = parts
+            .first()
+            .filter(|(_, sign)| *sign != Sign::Still)
+            .map(|(line, sign)| (line.clone(), super::words::sign_ink(p, *sign)));
         out.push(Entry {
-            id: NodeId::Profile(pp.profile_id.clone()),
+            id: NodeId::Profile(planet.profile_id.clone()),
             depth: 0,
             name: profile.display_name.clone(),
             meta,
@@ -84,54 +89,43 @@ fn entries(s: &State) -> Vec<Entry> {
             spoken: format!("Profile {}, {spoken}", profile.display_name),
             number: (n < 9).then_some(n + 1),
         });
-        if m.focus.as_deref() != Some(pp.profile_id.as_str()) {
+        if m.focus.as_deref() != Some(planet.profile_id.as_str()) {
             continue;
         }
-        for pj in &pp.projects {
-            let Some(project) = profile.projects.get(pj.index) else {
+        for moon in &planet.moons {
+            let Some(project) = m.store.project(&moon.project_id) else {
                 continue;
             };
-            let state = super::near::project_state_label(project.state);
+            let state = super::words::project_state_label(project.state);
             out.push(Entry {
-                id: NodeId::Project(pj.project_id.clone()),
+                id: NodeId::Project(moon.project_id.clone()),
                 depth: 1,
                 name: project.title.clone(),
                 meta: None,
-                mark: if pj.needs_you {
-                    Some(Mark::NeedsYou)
-                } else if project.tasks.iter().any(|t| t.state == MapTaskState::Broken) {
-                    Some(Mark::Broken)
-                } else if project.state == MapProjectState::CompleteUnread {
-                    Some(Mark::New)
-                } else {
-                    None
-                },
+                mark: Mark::of(moon.sign),
                 spoken: format!(
                     "Project {}, {state}, {} tasks{}",
                     project.title,
                     project.tasks.len(),
-                    if pj.needs_you { ", needs you" } else { "" }
+                    if moon.sign == Sign::Asks {
+                        ", needs you"
+                    } else {
+                        ""
+                    }
                 ),
                 number: None,
             });
-            for pt in &pj.tasks {
-                let Some(task) = project.tasks.get(pt.index) else {
+            for pebble in &moon.pebbles {
+                let Some(task) = m.store.task(&pebble.thread_id) else {
                     continue;
                 };
-                let state = super::near::task_state_label(task.state);
-                let mark = match task.state {
-                    MapTaskState::NeedsYou => Some(Mark::NeedsYou),
-                    MapTaskState::Broken => Some(Mark::Broken),
-                    MapTaskState::NewResult => Some(Mark::New),
-                    MapTaskState::Working => Some(Mark::Working),
-                    _ => None,
-                };
+                let state = super::words::task_state_label(task.state);
                 out.push(Entry {
-                    id: NodeId::Task(pt.thread_id.clone()),
+                    id: NodeId::Task(pebble.thread_id.clone()),
                     depth: 2,
                     name: task.title.clone(),
                     meta: None,
-                    mark,
+                    mark: Mark::of(pebble.sign),
                     spoken: format!("Task {}, {state}", task.title),
                     number: None,
                 });
@@ -183,41 +177,26 @@ fn press(s: &mut State, id: &NodeId, tx: &mut Tx) {
             {
                 super::overview(s);
             } else {
-                super::focus_profile(s, profile_id, tx);
+                super::focus_profile(s, profile_id);
             }
         }
         other => super::open_node(s, other, tx),
     }
 }
 
-/// Whether `id` is what the pointer is over on the map.
+/// Whether `id` is what the pointer is over in the garden.
 fn hovered(s: &State, id: &NodeId) -> bool {
-    let m = &s.mission;
-    match id {
-        NodeId::Profile(profile_id) => m.hover_profile.as_deref() == Some(profile_id.as_str()),
-        other => m.hover.as_ref() == Some(other),
-    }
+    s.mission.hover.as_ref() == Some(id)
 }
 
-/// The pointer came onto a row (or left it): its node comes out on the
-/// map as if the pointer were over it there.
+/// The pointer came onto a row (or left it): its body answers in the garden
+/// as if the pointer were over it there.
 fn rail_hover(s: &mut State, id: &NodeId, inside: bool) {
-    let m = &mut s.mission;
-    match id {
-        NodeId::Profile(profile_id) => {
-            if inside {
-                m.hover_profile = Some(profile_id.clone());
-            } else if m.hover_profile.as_ref() == Some(profile_id) {
-                m.hover_profile = None;
-            }
-        }
-        other => {
-            if inside {
-                m.hover = Some(other.clone());
-            } else if m.hover.as_ref() == Some(other) {
-                m.hover = None;
-            }
-        }
+    let hover = &mut s.mission.hover;
+    if inside {
+        *hover = Some(id.clone());
+    } else if hover.as_ref() == Some(id) {
+        *hover = None;
     }
 }
 
@@ -259,12 +238,12 @@ pub fn sidebar_view(s: &State) -> El {
         .child(col().w_full().gap(1.).children(wash).children(rows));
     // Peeking over the map needs an opaque matte surface; docked shares the shell.
     let peeking = !s.workspace.sidebar.is_open();
-    let surface = if peeking {
-        optics::plate(p)
+    let surface = if peeking { optics::plate(p) } else { p.surface };
+    let top_pad = if peeking {
+        10.
     } else {
-        p.surface
+        crate::design::TITLEBAR_HEIGHT + 6.
     };
-    let top_pad = if peeking { 10. } else { crate::design::TITLEBAR_HEIGHT + 6. };
     col()
         .key("mc-index")
         .w_full()
@@ -296,7 +275,7 @@ pub fn sidebar_view(s: &State) -> El {
                 )
                 .child(el().grow(1.))
                 .child(
-                    text(format!("{:02}", m.placed.profiles.len()))
+                    text(format!("{:02}", m.sky.planets.len()))
                         .font(optics::label(11.))
                         .color(optics::bronze(p)),
                 ),
@@ -346,14 +325,17 @@ fn build_rows(s: &State, all: Vec<Entry>, row_h: &dyn Fn(&Entry) -> f32) -> Vec<
                                     p.text_muted
                                 }),
                         ),
-                    None => super::sheet::dial_mark(s, profile_id, 20., optics::bronze(p)),
+                    None => super::sheet::dial_mark(s, profile_id, 20.),
                 },
                 (_, 0) => el().w(20.),
                 (_, 1) => el()
                     .size(7., 7.)
                     .radius(3.5)
                     .border(1.25, optics::bronze(p).alpha(0.75)),
-                (_, _) => el().size(4., 4.).radius(2.).fill(optics::line(p).alpha(0.55)),
+                (_, _) => el()
+                    .size(4., 4.)
+                    .radius(2.)
+                    .fill(optics::line(p).alpha(0.55)),
             };
             let hover_id = e.id.clone();
             let mut line = row()
@@ -415,189 +397,4 @@ fn build_rows(s: &State, all: Vec<Entry>, row_h: &dyn Fn(&Entry) -> f32) -> Vec<
             line
         })
         .collect()
-}
-
-pub fn view(s: &State, width: f32) -> El {
-    let p = &s.palette;
-    let m = &s.mission;
-    let all = entries(s);
-    // The row the person is on: the open node, else the cursor, else the
-    // focused profile. One wash glides to it on a spring.
-    let is = |id: &NodeId, want: Option<&NodeId>| want == Some(id);
-    let focus = m.focus.clone().map(NodeId::Profile);
-    let lead = [m.selected.as_ref(), m.cursor.as_ref(), focus.as_ref()]
-        .into_iter()
-        .flatten()
-        .find_map(|want| all.iter().position(|e| is(&e.id, Some(want))));
-    let row_h = |e: &Entry| if e.depth == 0 { 32. } else { 27. };
-    // Stop at a whole row above the status bar. The cursor and its wash
-    // share the same scroll content so they move together.
-    const PAD: f32 = 7.;
-    const MARGIN: f32 = 10.;
-    const HEAD: f32 = 34.;
-    let room = (m.camera.viewport[1] - 2. * (MARGIN + PAD) - HEAD).max(0.);
-    let mut height = 0.;
-    for entry in &all {
-        let next = height + row_h(entry) + if height > 0. { 1. } else { 0. };
-        if next > room {
-            break;
-        }
-        height = next;
-    }
-    let wash = lead.map(|at| {
-        let top: f32 = all.iter().take(at).map(|e| row_h(e) + 1.).sum();
-        el().key("mc-ix-wash")
-            .pin(Some(0.), Some(top), Some(0.), None)
-            .h(row_h(&all[at]))
-            .radius(optics::CONTROL_RADIUS)
-            .fill(p.surface_raised)
-            .border_sides([0., 0., 0., 2.], optics::cobalt(p))
-            .a11y_hidden()
-            .inert()
-            .motion(crate::design::motion::pill())
-            .transition(rune::Transition::opacity())
-    });
-    let rows = all.into_iter().map(|e| {
-        let on = m.cursor.as_ref() == Some(&e.id)
-            || m.selected.as_ref() == Some(&e.id)
-            || matches!(&e.id, NodeId::Profile(id) if m.focus.as_deref() == Some(id.as_str()));
-        let ink = if on || e.depth == 0 {
-            p.text
-        } else {
-            p.text_muted
-        };
-        let key = format!("mc-ix-{}", e.id.key());
-        let id = e.id.clone();
-        let here = matches!(&e.id, NodeId::Profile(id) if m.focus.as_deref() == Some(id.as_str()));
-        // The node under the pointer on the map lights its row here.
-        let lit = !on && hovered(s, &e.id);
-        let lead = match (&e.id, e.depth) {
-            // Numbered shortcuts wear circular badges; focused profile wears pale lime.
-            (NodeId::Profile(profile_id), 0) => match e.number {
-                Some(n) => el()
-                    .size(20., 20.)
-                    .radius(10.)
-                    .center()
-                    .fill(if here {
-                        optics::lime_fill()
-                    } else if lit {
-                        p.text
-                    } else {
-                        p.surface_raised
-                    })
-                    .child(
-                        text(n.to_string())
-                            .font(TextStyle::new(11., 600.).mono().lh(14.))
-                            .color(if here {
-                                optics::on_lime_fill()
-                            } else if lit {
-                                optics::ground(p)
-                            } else {
-                                p.text_muted
-                            }),
-                    ),
-                None => super::sheet::dial_mark(s, profile_id, 20., optics::bronze(p)),
-            },
-            (_, 0) => el().w(20.),
-            (_, 1) => el()
-                .size(7., 7.)
-                .radius(3.5)
-                .border(1.25, optics::bronze(p).alpha(0.75)),
-            (_, _) => el().size(4., 4.).radius(2.).fill(optics::line(p).alpha(0.55)),
-        };
-        let hover_id = e.id.clone();
-        let mut line = row()
-            .key(key)
-            .w_full()
-            .h(row_h(&e))
-            .pl(match e.depth {
-                0 => 7.,
-                1 => 14.,
-                _ => 27.,
-            })
-            .pr(9.)
-            .gap(if e.depth == 0 { 9. } else { 7. })
-            .center_y()
-            .fill(if lit { p.hover } else { Color::TRANSPARENT })
-            .hover_fill(p.hover)
-            .role("button")
-            .cursor(rune::Cursor::Pointer)
-            .label(e.spoken)
-            .on_hover_change(move |s: &mut State, inside, _: &mut Tx| {
-                rail_hover(s, &hover_id, inside)
-            })
-            .on_press(move |s: &mut State, tx: &mut Tx| press(s, &id, tx))
-            .child(lead)
-            .child(
-                el().grow(1.).min_w(0.).child(
-                    text(e.name)
-                        .font(match e.depth {
-                            0 => crate::design::display(scale::PROFILE_LIST),
-                            1 => TextStyle::new(scale::PROJECT, 700.).tracking(-0.16),
-                            _ => TextStyle::new(scale::BODY, 400.),
-                        })
-                        .color(if lit {
-                            p.text
-                        } else if e.depth == 2 && !on {
-                            p.text_muted.mix(p.text_faint, 0.20)
-                        } else {
-                            ink
-                        })
-                        .truncate(),
-                ),
-            );
-        if let Some((meta, meta_ink)) = e.meta {
-            line = line.child(
-                text(meta)
-                    .font(TextStyle::new(11., 500.).mono())
-                    .color(meta_ink),
-            );
-        }
-        if let Some(mark) = e.mark {
-            let dot = el().size(MARK_D, MARK_D).radius(MARK_D / 2.);
-            line = line.child(match mark {
-                Mark::NeedsYou => optics::diamond(MARK_D + 1., optics::orange(p)),
-                Mark::Broken => dot.fill(optics::crimson(p)),
-                Mark::Working => dot.border(1.4, optics::working(p)),
-                Mark::New => dot.fill(optics::emerald(p)),
-            });
-        }
-        line
-    });
-    let list = col()
-        .key("mc-index-scroll")
-        .w_full()
-        .h(height)
-        .scroll(rune::ScrollSpec {
-            stick_bottom: false,
-        })
-        .child(col().w_full().gap(1.).children(wash).children(rows));
-    optics::panel(col(), p)
-        .key("mc-index")
-        .pin(Some(MARGIN), Some(MARGIN), None, None)
-        .padding(PAD)
-        .w(width - MARGIN)
-        .role("group")
-        .label("Profiles, projects and tasks")
-        .child(
-            row()
-                .w_full()
-                .h(HEAD - 5.)
-                .mb(5.)
-                .px(8.)
-                .center_y()
-                .border_sides([0., 0., 1., 0.], optics::rule(p))
-                .child(
-                    text("Profiles")
-                        .font(TextStyle::new(12., 600.))
-                        .color(p.text_muted),
-                )
-                .child(el().grow(1.))
-                .child(
-                    text(format!("{:02}", m.placed.profiles.len()))
-                        .font(optics::label(11.))
-                        .color(optics::bronze(p)),
-                ),
-        )
-        .child(crate::design::look::scroll_bar(list))
 }

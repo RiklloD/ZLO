@@ -1,0 +1,176 @@
+use std::collections::HashMap;
+
+use zlo_client::mission::{MapProjectState, MapTaskState, MissionMap};
+
+use super::super::fixtures::{self, profile, project, task};
+use super::*;
+
+fn placed(map: &MissionMap) -> Sky {
+    let none = HashMap::new();
+    place(
+        map,
+        &Kept {
+            seats: &none,
+            slots: &none,
+            dials: &none,
+        },
+    )
+}
+
+fn at(p: &Planet) -> [f32; 2] {
+    [p.orbit * p.angle.cos(), p.orbit * p.angle.sin()]
+}
+
+#[test]
+fn no_two_planets_touch_however_many_there_are() {
+    for map in [
+        fixtures::day(),
+        fixtures::crowd(),
+        fixtures::many(),
+        fixtures::day_busy(),
+    ] {
+        let sky = placed(&map);
+        assert_eq!(sky.planets.len(), map.profiles.len());
+        for (i, a) in sky.planets.iter().enumerate() {
+            for b in &sky.planets[i + 1..] {
+                let d = (at(a)[0] - at(b)[0]).hypot(at(a)[1] - at(b)[1]);
+                assert!(
+                    d > a.r + b.r + 12.,
+                    "{} touches {}: {d}",
+                    a.profile_id,
+                    b.profile_id
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn what_wants_the_person_is_nearest_nova() {
+    let map = MissionMap {
+        profiles: vec![
+            profile("quiet", "Quiet", 3, vec![]),
+            profile(
+                "asks",
+                "Asks",
+                0,
+                vec![project(
+                    "a",
+                    "A",
+                    MapProjectState::Open,
+                    vec![task("t", "T", MapTaskState::NeedsYou)],
+                )],
+            ),
+            profile(
+                "runs",
+                "Runs",
+                0,
+                vec![project(
+                    "b",
+                    "B",
+                    MapProjectState::Open,
+                    vec![task("u", "U", MapTaskState::Working)],
+                )],
+            ),
+        ],
+        ..MissionMap::default()
+    };
+    let sky = placed(&map);
+    let orbit = |id: &str| sky.planet(id).expect("placed").orbit;
+    assert!(orbit("asks") < orbit("runs") && orbit("runs") < orbit("quiet"));
+}
+
+/// A person learns where a profile is: work starting or ending there moves
+/// it nearer or farther, never round to somebody else's bearing.
+#[test]
+fn a_profile_keeps_its_bearing_when_its_work_changes() {
+    let quiet = |busy: bool| MissionMap {
+        profiles: (0..5)
+            .map(|i| {
+                let work = if busy && i == 2 {
+                    vec![project(
+                        "p",
+                        "P",
+                        MapProjectState::Open,
+                        vec![task("t", "T", MapTaskState::Working)],
+                    )]
+                } else {
+                    vec![]
+                };
+                profile(&format!("p{i}"), "P", 1, work)
+            })
+            .collect(),
+        ..MissionMap::default()
+    };
+    let before = placed(&quiet(false));
+    let after = place(
+        &quiet(true),
+        &Kept {
+            seats: &before.seats,
+            slots: &before.slots,
+            dials: &before.dials,
+        },
+    );
+    for (a, b) in before.planets.iter().zip(&after.planets) {
+        assert!(
+            (a.angle - b.angle).abs() < 0.2,
+            "{} moved round",
+            a.profile_id
+        );
+        assert_eq!(a.dial, b.dial);
+    }
+}
+
+/// Idle work stays in sight until the person settles it.
+#[test]
+fn idle_projects_stay_as_moons_on_the_outer_ring() {
+    let mut p = profile(
+        "p",
+        "P",
+        0,
+        vec![
+            project(
+                "live",
+                "Live",
+                MapProjectState::Open,
+                vec![task("t", "T", MapTaskState::Working)],
+            ),
+            project("idle", "Idle", MapProjectState::Parked, vec![]),
+        ],
+    );
+    p.parked_projects = vec![project("old", "Old", MapProjectState::Parked, vec![])];
+    let sky = placed(&MissionMap {
+        profiles: vec![p],
+        ..MissionMap::default()
+    });
+    let ring = |id: &str| sky.moon(id).expect("a moon").1.ring;
+    assert_eq!((ring("live"), ring("idle"), ring("old")), (0, 1, 1));
+}
+
+#[test]
+fn a_crowded_planet_folds_its_quietest_and_never_what_asks() {
+    let mut projects: Vec<_> = (0..20)
+        .map(|i| {
+            project(
+                &format!("p{i:02}"),
+                "P",
+                MapProjectState::CompleteRead,
+                vec![],
+            )
+        })
+        .collect();
+    projects.push(project(
+        "asks",
+        "Asks",
+        MapProjectState::Open,
+        vec![task("t", "T", MapTaskState::NeedsYou)],
+    ));
+    let sky = placed(&MissionMap {
+        profiles: vec![profile("p", "P", 0, projects)],
+        ..MissionMap::default()
+    });
+    let planet = &sky.planets[0];
+    assert_eq!(planet.moons.len(), MAX_MOONS);
+    assert_eq!(planet.more.len(), 21 - MAX_MOONS);
+    assert_eq!(sky.moon("asks").expect("shown").1.sign, Sign::Asks);
+}

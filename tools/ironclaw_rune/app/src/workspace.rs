@@ -53,6 +53,7 @@ pub use draft::{
 #[cfg(test)]
 pub use inbox::RowId;
 pub use inbox::title_of as row_title;
+pub(crate) use inbox::view::profile_hue;
 pub use inbox::{ProfileChange, profiles_changed};
 pub use keys::{menu_items, on_close, quit};
 

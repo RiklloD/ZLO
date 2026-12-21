@@ -115,8 +115,8 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     changed |= design::tune::poll(s);
     // A formula finished typesetting: rows that drew its source build again.
     changed |= s.math.changed();
-    // Mission control's one-shot deadlines (springs, settle, escalation).
-    changed |= mission::poll(s, tx);
+    // Mission control: the garden's next frame, and its deadlines.
+    changed |= mission::poll(s, clock, tx);
     // Bench scenes' feeds (`bench.rs`); nothing outside them.
     changed |= bench::poll(s, clock, tx);
     changed

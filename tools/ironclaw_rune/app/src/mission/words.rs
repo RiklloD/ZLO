@@ -1,7 +1,197 @@
-//! A result as the map can say it. Agents write results as markdown: a
-//! heading, a paragraph, a table, a list. The map has one line beside a
-//! node and three under a hovered name, so it says the first thing the
-//! result states in plain words and leaves the document to the thread.
+//! How the garden says things: a state, a time, a profile's day, and a
+//! result in one plain line.
+//!
+//! Agents write results as markdown: a heading, a paragraph, a table, a
+//! list. A name has one line under it, so it says the first thing the result
+//! states in plain words and leaves the document to the thread.
+
+use rune::Color;
+use zlo_client::mission::{
+    MapProfile, MapProject, MapProjectState, MapTask, MapTaskState, MissionMap,
+};
+
+use super::optics;
+use super::sky::{Sign, Tally};
+use crate::design::Palette;
+
+/// "4m", "2h 5m": how long something has run.
+pub fn elapsed(since_ms: i64, now_ms: i64) -> String {
+    let minutes = (now_ms.saturating_sub(since_ms) / 60_000).max(0);
+    match minutes {
+        0 => "under a minute".to_string(),
+        m if m < 60 => format!("{m}m"),
+        m if m % 60 == 0 => format!("{}h", m / 60),
+        m => format!("{}h {}m", m / 60, m % 60),
+    }
+}
+
+pub fn task_state_label(state: MapTaskState) -> &'static str {
+    match state {
+        MapTaskState::Queued => "Queued",
+        MapTaskState::Working => "Working",
+        MapTaskState::NeedsYou => "Waiting on you",
+        MapTaskState::Limited => "Waiting for the provider",
+        MapTaskState::NewResult => "New result",
+        MapTaskState::Done => "Done",
+        MapTaskState::Broken => "Stopped on an error",
+    }
+}
+
+pub fn project_state_label(state: MapProjectState) -> &'static str {
+    match state {
+        MapProjectState::Planning => "Planning",
+        MapProjectState::Open => "Open",
+        MapProjectState::CompleteUnread => "New result",
+        MapProjectState::CompleteRead => "Read",
+        MapProjectState::Parked => "Idle",
+    }
+}
+
+/// The ink a sign is written in: lime waits on the person, red is broken,
+/// the rest is plain.
+pub fn sign_ink(p: &Palette, sign: Sign) -> Color {
+    match sign {
+        Sign::Asks => optics::orange(p),
+        Sign::Broken => optics::crimson(p),
+        Sign::News => p.text,
+        Sign::Working | Sign::Still => p.text_muted,
+    }
+}
+
+/// What a profile's day comes to, strongest first: "2 wait on you",
+/// "1 stopped", "3 working", "1 new", "2 idle".
+pub fn status(tally: Tally, profile: &MapProfile) -> Vec<(String, Sign)> {
+    let mut parts = Vec::new();
+    match tally.asks {
+        0 => {}
+        1 => parts.push(("1 waits on you".to_string(), Sign::Asks)),
+        n => parts.push((format!("{n} wait on you"), Sign::Asks)),
+    }
+    if tally.broken > 0 {
+        parts.push((format!("{} stopped", tally.broken), Sign::Broken));
+    }
+    if tally.news > 0 {
+        parts.push((format!("{} new", tally.news), Sign::News));
+    }
+    if tally.working > 0 {
+        parts.push((format!("{} working", tally.working), Sign::Working));
+    }
+    if tally.idle > 0 {
+        parts.push((format!("{} idle", tally.idle), Sign::Still));
+    }
+    if parts.is_empty() {
+        let line = if !profile.projects.is_empty() {
+            "All read".to_string()
+        } else if profile.settled_count == 0 {
+            "No goal yet".to_string()
+        } else {
+            "Quiet".to_string()
+        };
+        parts.push((line, Sign::Still));
+    }
+    parts
+}
+
+/// The line under a planet's name: at most two things it has to say, and
+/// nothing at all when it is quiet.
+pub fn under(tally: Tally, profile: &MapProfile) -> Vec<(String, Sign)> {
+    let mut parts = status(tally, profile);
+    parts.retain(|(_, sign)| tally.sign() != Sign::Still && *sign != Sign::Still);
+    parts.truncate(2);
+    parts
+}
+
+fn asked_of(map: &MissionMap, thread_id: &str) -> Option<String> {
+    map.attention
+        .iter()
+        .find(|a| a.thread_id == thread_id)
+        .map(|a| brief(&a.question))
+        .filter(|q| !q.is_empty())
+}
+
+fn working(verb: Option<&String>, since: Option<i64>, now: i64) -> String {
+    match (verb, since) {
+        (Some(verb), _) => brief(verb),
+        (None, Some(since)) => format!("Working, {}", elapsed(since, now)),
+        (None, None) => "Working".into(),
+    }
+}
+
+/// The line under a task's name: what it asks, does or found.
+pub fn task_line(map: &MissionMap, task: &MapTask, now: i64) -> Option<String> {
+    let line = match task.state {
+        MapTaskState::Working => Some(working(task.live_verb.as_ref(), task.working_since, now)),
+        MapTaskState::NeedsYou => {
+            Some(asked_of(map, &task.thread_id).unwrap_or_else(|| "Waiting on you".into()))
+        }
+        MapTaskState::NewResult => task.outcome.as_deref().map(brief).filter(|x| !x.is_empty()),
+        MapTaskState::Limited | MapTaskState::Broken => Some(task_state_label(task.state).into()),
+        MapTaskState::Queued | MapTaskState::Done => None,
+    };
+    on(line, task.runs_on.as_ref().map(|e| e.label.as_str()))
+}
+
+/// The line under a project's name.
+pub fn project_line(
+    map: &MissionMap,
+    project: &MapProject,
+    sign: Sign,
+    now: i64,
+) -> Option<String> {
+    let line = match sign {
+        Sign::Asks => map
+            .attention
+            .iter()
+            .find(|a| a.root_thread_id == project.project_id)
+            .map(|a| brief(&a.question))
+            .filter(|q| !q.is_empty())
+            .or(Some("Waiting on you".into())),
+        Sign::Broken => Some("Stopped on an error".into()),
+        Sign::News => project
+            .outcome
+            .as_deref()
+            .map(brief)
+            .filter(|x| !x.is_empty())
+            .or(Some("New result".into())),
+        Sign::Working => {
+            let verb = project.live_verb.as_ref().or_else(|| {
+                project
+                    .tasks
+                    .iter()
+                    .filter(|t| t.state == MapTaskState::Working)
+                    .max_by_key(|t| t.activity_seq)?
+                    .live_verb
+                    .as_ref()
+            });
+            let since = project
+                .working_since
+                .or_else(|| project.tasks.iter().filter_map(|t| t.working_since).min());
+            if project.state == MapProjectState::Planning {
+                Some("Planning".into())
+            } else {
+                Some(working(verb, since, now))
+            }
+        }
+        Sign::Still => match project.state {
+            MapProjectState::Parked => Some("Idle".into()),
+            _ => project
+                .outcome
+                .as_deref()
+                .map(brief)
+                .filter(|x| !x.is_empty()),
+        },
+    };
+    on(line, project.runs_on.as_ref().map(|e| e.label.as_str()))
+}
+
+/// Work on a linked computer says where it runs.
+fn on(line: Option<String>, computer: Option<&str>) -> Option<String> {
+    match (line, computer) {
+        (Some(line), Some(c)) => Some(format!("{line} · on {c}")),
+        (None, Some(c)) => Some(format!("On {c}")),
+        (line, None) => line,
+    }
+}
 
 /// The most characters a one-line result takes before it ends in "…".
 const BRIEF_MAX: usize = 120;

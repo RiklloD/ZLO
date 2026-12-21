@@ -9,47 +9,131 @@ use rune_kit::Kit;
 use zlo_client::mission::MissionPresenceMode;
 
 use super::optics;
+use super::stage::BAND;
 use crate::state::State;
 
-/// The breadcrumb: "Mission control / All profiles", or the focused profile
-/// and the open node.
-pub fn crumbs(s: &State) -> (String, String) {
+/// One step of the way back: pressable, but for the last, which is here.
+fn step(s: &State, key: String, label: String, go: Option<fn(&mut State, &mut Tx)>) -> El {
+    let p = &s.palette;
+    let here = go.is_none();
+    let mut e = row()
+        .key(key)
+        .h(24.)
+        .px(4.)
+        .min_w(0.)
+        .center_y()
+        .hover_group()
+        .child(
+            text(label.clone())
+                .font(TextStyle::new(13., if here { 500. } else { 450. }))
+                .color(if here { p.text } else { p.text_muted })
+                .group_color(p.text)
+                .max_w(320.)
+                .truncate(),
+        );
+    if let Some(go) = go {
+        e = e
+            .role("button")
+            .label(format!("Back to {label}"))
+            .cursor(rune::Cursor::Pointer)
+            .no_window_drag()
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                tx.animated();
+                go(s, tx);
+            });
+    }
+    e
+}
+
+/// Where the camera is: "Mission control / Field Notes / Rubric". Each step
+/// but the last goes back there.
+fn crumbs(s: &State) -> El {
     let m = &s.mission;
     let profile = m.focus.as_ref().and_then(|id| {
+        let of = |p: &&zlo_client::mission::MapProfile| &p.profile_id == id;
         m.store
             .map
             .profiles
             .iter()
-            .find(|p| &p.profile_id == id)
+            .find(of)
             .map(|p| p.display_name.clone())
     });
-    match profile {
-        // Two spaces a side: the same rhythm as the slash the titlebar
-        // itself sets between a parent and its leaf.
-        Some(name) => (format!("MISSION CONTROL  /  {name}"), leaf(s)),
-        None => ("MISSION CONTROL".into(), "All profiles".into()),
-    }
-}
-
-/// The open node's name, else the level's.
-fn leaf(s: &State) -> String {
-    let m = &s.mission;
     let open = m.selected.as_ref().and_then(|id| match id {
-        super::NodeId::Project(project_id) => m.store.project(project_id).map(|p| p.title.clone()),
-        super::NodeId::Task(thread_id) => m.store.task(thread_id).map(|t| t.title.clone()),
+        super::NodeId::Project(id) => m.store.project(id).map(|p| p.title.clone()),
+        super::NodeId::Task(id) => m.store.task(id).map(|t| t.title.clone()),
         _ => None,
     });
-    open.unwrap_or_else(|| m.camera.level.label().into())
+    let slash = |n: usize| {
+        text("/")
+            .key(format!("mc-crumb-slash-{n}"))
+            .font(TextStyle::new(13., 400.))
+            .color(s.palette.text_faint)
+            .inert()
+    };
+    let home: fn(&mut State, &mut Tx) = |s, _| super::overview(s);
+    let mut line = row()
+        .key("mc-crumbs")
+        .min_w(0.)
+        .gap(2.)
+        .center_y()
+        .child(step(
+            s,
+            "mc-crumb-home".into(),
+            "Mission control".into(),
+            profile.is_some().then_some(home),
+        ));
+    if let Some(name) = profile {
+        let planet: fn(&mut State, &mut Tx) = |s, _| super::close_panels(s);
+        line = line.child(slash(0)).child(step(
+            s,
+            format!("mc-crumb-profile-{name}"),
+            name,
+            open.is_some().then_some(planet),
+        ));
+        if let Some(title) = open {
+            line =
+                line.child(slash(1))
+                    .child(step(s, format!("mc-crumb-open-{title}"), title, None));
+        }
+    }
+    line
+}
+
+/// The page's own titlebar. It lies over the garden, which goes up under
+/// it to the window's edge; what is left bare moves the window.
+pub(super) fn band(s: &State, k: &Kit) -> El {
+    let from = if s.workspace.sidebar.is_open() {
+        8.
+    } else {
+        crate::workspace::shell::CRUMBS_FROM - 4.
+    };
+    row()
+        .key("mc-band")
+        .pin(Some(0.), Some(-BAND), Some(0.), None)
+        .h(BAND)
+        .pl(from)
+        .gap(14.)
+        .center_y()
+        .window_drag()
+        .motion(crate::design::panels::reveal())
+        .child(crumbs(s))
+        .child(
+            row()
+                .key("mc-sections")
+                .gap(0.)
+                .center_y()
+                .no_window_drag()
+                .children(sections(s)),
+        )
+        .child(el().grow(1.))
+        .child(actions(s, k))
 }
 
 fn presence_label(mode: MissionPresenceMode) -> (&'static str, &'static str) {
     match mode {
         MissionPresenceMode::Here => ("Here", "You are here: a nudge, then a notification"),
         MissionPresenceMode::Away => ("Away", "You are away: what needs you goes to your phone"),
-        MissionPresenceMode::Quiet => (
-            "Quiet",
-            "Quiet: lime beacons on the map and nothing more",
-        ),
+        MissionPresenceMode::Quiet => ("Quiet", "Quiet: lime beacons on the map and nothing more"),
     }
 }
 
@@ -83,31 +167,63 @@ fn word(s: &State, key: &str, caption: Option<&str>, label: &str) -> El {
                 .color(p.text_faint),
         );
     }
-    line.child(
-        text(label)
-            .font(TextStyle::new(11.5, 550.))
-            .color(p.text),
-    )
+    line.child(text(label).font(TextStyle::new(11.5, 550.)).color(p.text))
+}
+
+/// `All  Dev  Uni`: narrows a crowded garden to one section.
+fn sections(s: &State) -> Vec<El> {
+    let m = &s.mission;
+    let mut names: Vec<&String> = m
+        .store
+        .map
+        .profiles
+        .iter()
+        .filter_map(|p| p.section.as_ref())
+        .collect();
+    names.sort();
+    names.dedup();
+    if m.focus.is_some() || m.store.map.profiles.len() <= super::SECTIONS_FROM || names.len() < 2 {
+        return Vec::new();
+    }
+    let p = &s.palette;
+    std::iter::once(None)
+        .chain(names.into_iter().cloned().map(Some))
+        .map(|name| {
+            let on = m.section == name;
+            let label = name.clone().unwrap_or_else(|| "All".into());
+            row()
+                .key(format!("mc-section-{label}"))
+                .h(22.)
+                .px(7.)
+                .center_y()
+                .hover_group()
+                .role("button")
+                .cursor(rune::Cursor::Pointer)
+                .label(format!("Show {label}"))
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    tx.animated();
+                    super::show_section(s, name.clone());
+                })
+                .child(
+                    text(label)
+                        .font(TextStyle::new(12.5, if on { 600. } else { 450. }))
+                        .color(if on { p.text } else { p.text_faint })
+                        .group_color(p.text),
+                )
+        })
+        .collect()
 }
 
 /// The titlebar's right end: a few quiet words. What needs the person is
-/// Nova's to say (its deck counts it), so nothing here is coloured.
-pub fn titlebar_actions(s: &State, _k: &Kit) -> Option<El> {
+/// Nova's to say, so nothing here is coloured.
+fn actions(s: &State, _k: &Kit) -> El {
     let m = &s.mission;
-    let mut bar = row().key("mc-titlebar").gap(4.).center_y().pr(8.);
-
-    // Only once the person has moved the camera themselves.
-    if m.camera.touched {
-        bar = bar.child(
-            word(s, "mc-reset", None, "Reset view")
-                .label("Reset the view")
-                .help("Back to where the map was framed  0")
-                .on_press(|s: &mut State, tx: &mut Tx| {
-                    tx.animated();
-                    super::refit(s, false);
-                }),
-        );
-    }
+    let mut bar = row()
+        .key("mc-titlebar")
+        .gap(4.)
+        .center_y()
+        .pr(8.)
+        .no_window_drag();
 
     let mode = s.prefs.mission_presence;
     let (name, help) = presence_label(mode);
@@ -145,15 +261,12 @@ pub fn titlebar_actions(s: &State, _k: &Kit) -> Option<El> {
         tx.animated();
         if s.mission.ledger.is_some() {
             s.mission.ledger = None;
-            super::refit(s, false);
         } else {
-            let target = s.mission.focus.clone().or_else(|| {
-                s.mission
-                    .placed
-                    .profiles
-                    .first()
-                    .map(|pp| pp.profile_id.clone())
-            });
+            let target = s
+                .mission
+                .focus
+                .clone()
+                .or_else(|| s.mission.sky.planets.first().map(|p| p.profile_id.clone()));
             if let Some(pid) = target {
                 super::ledger::open(s, &pid, tx);
             }
@@ -180,7 +293,6 @@ pub fn titlebar_actions(s: &State, _k: &Kit) -> Option<El> {
         tx.animated();
         if s.mission.sheet.is_some() {
             super::sheet::close(s);
-            super::refit(s, false);
         } else {
             super::sheet::open_nova(s, tx);
         }
@@ -230,5 +342,5 @@ pub fn titlebar_actions(s: &State, _k: &Kit) -> Option<El> {
         )
         .child(el().w(4.))
         .child(toggles);
-    Some(bar)
+    bar
 }

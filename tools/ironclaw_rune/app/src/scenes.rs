@@ -336,14 +336,7 @@ pub const SCENES: &[Scene] = &[
     ("mission-overview", crate::mission::fixtures::overview),
     ("mission-profile", crate::mission::fixtures::focused),
     ("mission-research", crate::mission::demo::research),
-    ("mission-shapes", |s| crate::mission::shapes::scene(s, false)),
-    ("mission-shapes-light", |s| {
-        crate::mission::shapes::scene_light(s, false)
-    }),
-    ("mission-shapes-small", |s| crate::mission::shapes::scene(s, true)),
-    ("mission-shapes-small-light", |s| {
-        crate::mission::shapes::scene_light(s, true)
-    }),
+    ("mission-planets", crate::mission::glaze::scene),
     (
         "mission-research-sheet",
         crate::mission::demo::research_sheet,
