@@ -485,6 +485,30 @@ impl Rig {
         FRAC_PI_2 - self.yaw.x - turn * ease_in(self.depth.x.clamp(0., 1.))
     }
 
+    /// Whether the camera is on its way somewhere, by more than its last
+    /// hair.
+    pub fn flying(&self) -> bool {
+        let far = |g: &Glide, by: f32| (g.to - g.x).abs() > by;
+        let turns = [&self.depth, &self.yaw, &self.heading, &self.swing];
+        self.pulled.is_some()
+            || self.loose.is_some()
+            || turns.into_iter().any(|g| far(g, 0.02))
+            || self.anchor.iter().chain(&self.aim).any(|g| far(g, 2.))
+    }
+
+    /// Which side of what it goes round something at `angle` on its ring
+    /// (0 right in front) comes to rest on: under 0 on the left. A name
+    /// takes this side from the first frame of a flight. Were it to follow
+    /// its body there, every name that crossed over would build the view.
+    pub(super) fn rests_beside(&self, angle: f32) -> f32 {
+        let swing = if self.depth.to > 1. {
+            self.swing.to
+        } else {
+            0.
+        };
+        -(angle + swing).sin()
+    }
+
     /// Where a moon is now: close round its planet at the overview, out on
     /// its ring at the planet's own height once that is entered.
     pub(super) fn moon_at(&self, id: &str) -> Option<V3> {

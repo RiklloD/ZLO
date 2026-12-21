@@ -185,3 +185,37 @@ fn with_reduced_motion_the_camera_is_there_at_once() {
     rt.update(|s, tx| super::super::settle(s, "thesis-ch3", tx));
     assert!(rt.state.mission.store.project("thesis-ch3").is_none());
 }
+
+#[test]
+fn flying_past_a_resting_pointer_does_not_build_the_view_body_by_body() {
+    let mut rt = runtime(fixtures::ceilings);
+    // The pointer rests in the garden: the bodies pass under it.
+    let at = middle(&rt, "mc-viewport");
+    rt.pointer_move(at.0, at.1);
+    land(&mut rt);
+    let mut built = Vec::new();
+    let mut fly = |rt: &mut Runtime<State>, what, go: fn(&mut State, &mut rune::Tx)| {
+        rt.update(go);
+        // The change itself builds it; how often does the journey?
+        rt.frame(TICK);
+        let before = views();
+        land(rt);
+        built.push((what, views() - before));
+    };
+    fly(&mut rt, "in", |s, _| super::super::focus_profile(s, "p02"));
+    fly(&mut rt, "on to a project", |s, tx| {
+        super::super::open_project(s, "p02-j3", tx);
+    });
+    fly(&mut rt, "back out of it", |s, _| {
+        super::super::back(s);
+    });
+    fly(&mut rt, "across", |s, _| {
+        super::super::focus_profile(s, "p05");
+    });
+    fly(&mut rt, "home", |s, _| super::super::overview(s));
+    // Once when it is there; a sheet that opens has a few of its own.
+    for (what, n) in &built {
+        let most = if *what == "on to a project" { 4 } else { 2 };
+        assert!(*n <= most, "{what}: {built:?}");
+    }
+}

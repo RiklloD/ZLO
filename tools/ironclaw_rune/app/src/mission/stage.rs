@@ -48,6 +48,8 @@ pub struct Hand {
     /// When this scroll last moved.
     scrolled: f64,
     notched: f64,
+    /// Bodies passed under the pointer in flight, and the view was not told.
+    pub passing: bool,
     pub dragging: bool,
     was: f32,
 }
@@ -249,6 +251,10 @@ pub(super) fn frame(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     );
     if stepped.moving {
         tx.wake_after(Duration::ZERO);
+    }
+    if s.mission.hand.passing && !s.mission.rig.flying() {
+        s.mission.hand.passing = false;
+        changed = true;
     }
     changed | stepped.rebuild
 }

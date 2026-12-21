@@ -10,7 +10,7 @@ use super::super::model::NodeId;
 use super::super::sky::{Sign, Sky};
 use super::glide::{ease, mix, mix3};
 use super::labels::{Named, Shade};
-use super::lens::{Lens, Seen, V3};
+use super::lens::{Lens, V3};
 use super::pack::{Body, Inlay, Matter};
 use super::rig::*;
 use super::scene::Air;
@@ -356,7 +356,7 @@ impl Rig {
             let sat = &self.moons[&id];
             let globe = &self.globes[&sat.home];
             let center = lens.see(self.globe_at(&sat.home).map_or([0.; 3], |g| g.0));
-            let side = center.map_or(0., |c| seen.at[0] - c.at[0]);
+            let side = self.rests_beside(sat.angle.x + self.ring.x);
             if let (Some(c), Some(g)) = (center, self.globe_at(&sat.home))
                 && open > 0.02
             {
@@ -502,8 +502,8 @@ impl Rig {
                         .map(|(a, b)| (a, b, show * near * mix(0.7, 1., chosen), pebble.sign)),
                 );
             }
+            let left = self.rests_beside(pebble.angle + self.ring.x * 0.4) < 0.;
             let tag = self.tags.entry(node.clone()).or_default();
-            let left = a_side(lens, at, seen) < 0.;
             if tag.left != left && (tag.fade.x < 0.02 || !tag.met) {
                 tag.left = left;
             }
@@ -638,9 +638,4 @@ fn limb(a: [f32; 2], ra: f32, b: [f32; 2], rb: f32) -> Option<([f32; 2], [f32; 2
         [a[0] + u[0] * ra, a[1] + u[1] * ra],
         [b[0] - u[0] * rb, b[1] - u[1] * rb],
     ))
-}
-
-/// Which side of `parent` something is on, in page points.
-fn a_side(lens: &Lens, parent: V3, seen: Seen) -> f32 {
-    lens.see(parent).map_or(0., |p| seen.at[0] - p.at[0])
 }
