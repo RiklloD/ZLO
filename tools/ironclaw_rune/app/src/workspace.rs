@@ -370,6 +370,14 @@ pub fn open_thread(s: &mut State, thread_id: String) {
     status::refresh_telemetry(s);
 }
 
+/// Open the sidebar's top card, or a fresh draft when there is none.
+pub fn open_first(s: &mut State) {
+    match inbox::first_open(s) {
+        Some(next) => open_thread(s, next),
+        None => draft::open(s),
+    }
+}
+
 /// Open `thread_id` scrolled to `message_id` (a message-search hit).
 pub fn open_thread_at(s: &mut State, thread_id: String, message_id: String) {
     open_thread(s, thread_id.clone());
@@ -520,10 +528,7 @@ pub fn delete_thread(s: &mut State, thread_id: String) {
                 .retain(|t| t.thread_id != thread_id);
             if active_id(s) == Some(thread_id.as_str()) {
                 s.chat = None;
-                match inbox::first_open(s) {
-                    Some(next) => open_thread(s, next),
-                    None => draft::open(s),
-                }
+                open_first(s);
             }
         },
     );

@@ -437,14 +437,29 @@ impl Rig {
         }
 
         // A moon: its pebbles come out round it.
-        if let Some(at) = self.chosen.clone().and_then(|id| self.moon_at(&id)) {
+        let k2 = ((free[0] / 2. - 120.) / super::cast::PEBBLES_OUT).clamp(k * 1.1, 5.6);
+        let chosen = self.chosen.clone().and_then(|id| {
+            let home = &self.moons.get(&id)?.home;
+            Some((self.moon_at(&id)?, self.globe_at(home)?.1))
+        });
+        if let Some((at, globe)) = chosen {
             for (g, to) in self.aim.iter_mut().zip(at) {
                 g.to = to;
             }
-            // It is seen from where its planet is beside it, a little behind.
-            let bears = (at[2] - anchor[2]).atan2(at[0] - anchor[0]) + self.heading.x;
+            // It is seen from where its planet is beside it, a little behind,
+            // and as much further behind as a narrow stage needs to hold it.
+            let (ax, az) = (at[0] - anchor[0], at[2] - anchor[2]);
+            let edge = |behind: f32| {
+                let back = ax.hypot(az) * behind.sin() * near_pitch.cos();
+                (ax.hypot(az) * behind.cos() + globe) * FOCAL / (FOCAL / k2 + back)
+            };
+            let mut behind = BEHIND;
+            while behind < BEHIND_MOST && edge(behind) > free[0] / 2. - 14. {
+                behind += 0.02;
+            }
+            let bears = az.atan2(ax) + self.heading.x;
             let turn = |to: f32| (to - bears + TAU / 2.).rem_euclid(TAU) - TAU / 2.;
-            let (left, right) = (turn(TAU / 2. - BEHIND), turn(BEHIND));
+            let (left, right) = (turn(TAU / 2. - behind), turn(behind));
             self.swing.to = if left.abs() <= right.abs() {
                 left
             } else {
@@ -455,7 +470,6 @@ impl Rig {
                 self.swing.snap();
             }
         }
-        let k2 = ((free[0] / 2. - 120.) / super::cast::PEBBLES_OUT).clamp(k * 1.1, 5.6);
         let close = Pose {
             target: std::array::from_fn(|i| self.aim[i].x),
             yaw: entered.yaw + self.swing.x,

@@ -9,7 +9,7 @@ use rune::{
 use zlo_client::mission::{MapProjectState, MapTaskState};
 
 use super::model::NodeId;
-use super::orrery::{DISC, NAME_W, Tag};
+use super::orrery::{DISC, NAME_W, PEBBLE_W, Tag};
 use super::sky::{Moon, Planet, Sign};
 use super::{stage, words};
 use crate::state::State;
@@ -186,7 +186,9 @@ fn beside(
         words.items_start()
     };
     let quiet = sign == Sign::Still;
+    let most = if pebble { PEBBLE_W } else { NAME_W };
     let words = words
+        .max_w(most)
         .child(line(
             s,
             title,

@@ -26,4 +26,4 @@ mod scene;
 mod tests;
 
 pub use cast::tint;
-pub use rig::{DISC, Look, NAME_W, Rig, Tag};
+pub use rig::{DISC, Look, NAME_W, PEBBLE_W, Rig, Tag};

@@ -150,3 +150,17 @@ fn the_quick_composer_sends_to_whom_the_page_is_addressed() {
     rt.update(|s, _| super::super::quick_send(s, "And this?".into()));
     assert_eq!(rt.state.mission.bar.input.text, "D");
 }
+
+/// The page hosts Nova's thread as its chat. Classic never showed it as one
+/// more "New conversation".
+#[test]
+fn classic_does_not_take_novas_thread_for_a_chat() {
+    let mut rt = runtime(calm);
+    write(&mut rt, "What is waiting on me?");
+    nova_answers(&mut rt);
+    let hosted = |s: &State| s.chat.as_ref().map(|c| c.thread_id.clone());
+    assert_eq!(hosted(&rt.state).as_deref(), Some("nova"));
+    rt.update(|s, _| super::super::classic(s));
+    assert_ne!(hosted(&rt.state).as_deref(), Some("nova"));
+    assert_ne!(rt.state.page, crate::state::Page::Mission);
+}

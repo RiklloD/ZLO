@@ -459,9 +459,15 @@ pub fn toggle(s: &mut State) {
     }
 }
 
-/// Back to the classic sidebar and chat.
+/// Back to the classic sidebar and chat. Nova's own thread, which this page
+/// hosts, is no chat there: the sidebar's first card is shown instead.
 pub fn classic(s: &mut State) {
     sheet::leave_draft(s);
+    if talk::chat(s).is_some() {
+        s.chat = None;
+        crate::workspace::open_first(s);
+        return;
+    }
     s.page = if s.chat.is_some() {
         Page::Chat
     } else {

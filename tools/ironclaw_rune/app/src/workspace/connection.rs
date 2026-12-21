@@ -60,7 +60,10 @@ pub(crate) fn connected(
     if triage_draft || draft::runs_on::connected(s) {
         return;
     }
-    let reopen = reopen.filter(|id| s.workspace.inbox.row(id).is_some());
+    let reopen = reopen.filter(|id| {
+        let row = s.workspace.inbox.row(id);
+        row.is_some_and(|r| r.profile_id != crate::mission::bar::NOVA)
+    });
     match reopen.or_else(|| inbox::first_open(s)) {
         Some(first) => open_thread(s, first),
         // Nothing open: a fresh draft in the default profile.

@@ -25,8 +25,10 @@ pub(super) const FOCAL: f32 = 1600.;
 pub(super) const FLIGHT: f32 = 0.62;
 pub(super) const TURN: f32 = 0.7;
 pub(super) const SETTLE: f32 = 0.5;
-/// How far behind an opened moon its planet stands, in radians.
+/// How far behind an opened moon its planet stands, in radians: at the
+/// least, and where the stage is too narrow for it beside the moon.
 pub(super) const BEHIND: f32 = 0.8;
+pub(super) const BEHIND_MOST: f32 = 1.2;
 /// And a thing to rise under the pointer.
 pub(super) const HOLD: f32 = 0.34;
 pub(super) const WAKE: f32 = 0.9;
@@ -42,6 +44,8 @@ pub(super) const TILT: [f32; 2] = [0.34, 1.05];
 pub(super) const SHOULDER: f32 = -0.5;
 /// The box a name is written in, and a pressable disc before its scale.
 pub const NAME_W: f32 = 230.;
+/// The most a pebble's name takes: more would run off a narrow stage.
+pub const PEBBLE_W: f32 = 176.;
 pub const DISC: f32 = 48.;
 
 /// What the frame is told about the page.

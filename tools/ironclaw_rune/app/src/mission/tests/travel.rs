@@ -231,3 +231,22 @@ fn a_planet_removed_while_the_camera_is_in_it_lets_the_person_out() {
     remap(&mut rt, |map| map.profiles.clear());
     assert_eq!(focus(&rt), None);
 }
+
+#[test]
+fn an_opened_projects_planet_stands_clear_of_the_sheet_beside_the_sidebar() {
+    for size in [(1352., 849.), (1120., 760.)] {
+        let mut rt = sized(size, |s| {
+            s.workspace.sidebar.set_open(true);
+            fixtures::focused_on(s, "thesis");
+        });
+        rt.update(|s, tx| open_project(s, "thesis-ch3", tx));
+        land(&mut rt);
+        let [x, _, w, _] = rect(&rt, "mc-core-thesis");
+        let [left, _, across, _] = rect(&rt, "mc-sheet");
+        assert!(
+            x + w <= left || x >= left + across,
+            "{size:?}: the planet ends at {}, the sheet begins at {left}",
+            x + w
+        );
+    }
+}

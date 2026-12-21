@@ -1052,6 +1052,18 @@ mod tests {
         assert_eq!(shown(&s), ["moved"]);
     }
 
+    /// Nova is spoken to in Mission Control: its own thread is no card
+    /// here, and nothing lands on it.
+    #[test]
+    fn novas_own_thread_is_no_card() {
+        let mut nova = row("nova-thread", InboxState::Inbox, None);
+        nova.profile_id = crate::mission::bar::NOVA.into();
+        let mut s = settled_with(vec![nova, row("mine", InboxState::Inbox, None)], &[]);
+        assert_eq!(first_open(&s).as_deref(), Some("mine"));
+        s.workspace.inbox.search = TextEdit::new("title nova");
+        assert!(shelves(&s).main.is_empty());
+    }
+
     #[test]
     fn filters_combine_and_search_reads_titles_and_models() {
         let mut inbox = Inbox::new();

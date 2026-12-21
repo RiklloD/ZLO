@@ -563,14 +563,13 @@ impl Rig {
             } else {
                 tag.no_disc();
             }
-            let wide = 170.;
             let named = if look.hover == Some(&node) { near } else { 0. };
             set.names.push(Named {
                 id: node,
                 rect: if tag.left {
-                    [seen.at[0] - gap - wide, y, seen.at[0] - gap, y + 18.]
+                    [seen.at[0] - gap - PEBBLE_W, y, seen.at[0] - gap, y + 33.]
                 } else {
-                    [seen.at[0] + gap, y, seen.at[0] + gap + wide, y + 18.]
+                    [seen.at[0] + gap, y, seen.at[0] + gap + PEBBLE_W, y + 33.]
                 },
                 places: None,
                 want: show * ease(0.55, 1., chosen).max(named),

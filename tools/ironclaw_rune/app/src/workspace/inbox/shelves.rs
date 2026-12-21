@@ -119,13 +119,16 @@ pub(in crate::workspace) fn shelves(s: &State) -> Shelves<'_> {
         // Side chats live under their parent on their own computer, and a
         // thread continued on another computer lives there now; a search
         // still finds both. The backend says which they are; the prefs say
-        // it for a backend too old to.
+        // it for a backend too old to. Nova's own thread is no card at all:
+        // Nova is spoken to in Mission Control.
         .filter(|e| {
-            !query.is_empty()
-                || !(e.row.side_chat_of.is_some()
-                    || e.row.moved_to.is_some()
-                    || under_moved(e)
-                    || side_chats.contains(&(e.id.computer.as_str(), e.row.thread_id.as_str())))
+            e.row.profile_id != crate::mission::bar::NOVA
+                && (!query.is_empty()
+                    || !(e.row.side_chat_of.is_some()
+                        || e.row.moved_to.is_some()
+                        || under_moved(e)
+                        || side_chats
+                            .contains(&(e.id.computer.as_str(), e.row.thread_id.as_str()))))
         })
         .collect();
     // Subagents fold under their parent on the same computer; the rest of the
