@@ -122,6 +122,11 @@ fn frame_kit(s: &State, p: &Palette, k: &Kit) -> Kit {
     f.c.border_muted = Color::TRANSPARENT;
     f.c.bg_base = p.bg.alpha(st.panel_alpha);
     f.c.bg_deep = Color::TRANSPARENT;
+    if s.page == Page::Mission {
+        // Its peeking sidebar is a pane of glass set in from the edges, with
+        // a shadow of its own.
+        f.elevation.floating.clear();
+    }
     f
 }
 

@@ -1,31 +1,25 @@
-//! Where the past lives: a profile's ledger of settled projects, and the
-//! small drawers that list what a "Parked" or "+ n more" node stands for.
-//!
-//! The ledger is a list because history is looked up, not watched: newest
-//! first, grouped by day, searched on the gateway and read a page at a time
+//! A planet's settled work, to look something up in or to leaf through:
+//! newest first, by day, searched on the gateway and read a page at a time
 //! (`mission.ledger`), drawn with `El::virtual_rows` so thousands of rows
-//! cost what a screenful does. From a row: open its sheet, put it back on
-//! the map, or keep it there.
-//!
-//! It is drawn out of the profile's core: it unrolls from the core's side
-//! and a tether holds it to the core while it is open (`sheet::tether`).
+//! cost what a screenful does. From a row: open its sheet, put it back in
+//! the garden, or keep it there.
 
-use rune::{El, GrowthSpec, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text};
+use rune::{Cursor, El, GrowthSpec, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use zlo_client::ClientError;
 use zlo_client::mission::{
     MissionLedgerPage, MissionLedgerRequest, MissionLedgerRow, MissionSettleRequest,
 };
 
 use super::live::{self, Request};
-use super::model::NodeId;
-use super::queue::{self, Weight};
-use super::sheet::{CONTROL_INSET, GUTTER, HEAD_TOP, LEDGER_KEY, head_row, scale};
+use super::pane::{self, Face, GUTTER, WORD_PAD, word};
+use super::{optics, words};
 use crate::state::State;
 
 /// Rows asked for at a time.
 const PAGE: u32 = 40;
+/// What the list reckons with before a row is measured.
 const ROW_H: f32 = 74.;
-const DAY_H: f32 = 40.;
+const DAY_H: f32 = 44.;
 
 pub struct Ledger {
     pub profile_id: String,
@@ -204,6 +198,19 @@ fn reopen(s: &mut State, thread_id: &str, tx: &mut Tx) {
     );
 }
 
+/// The time of day something settled.
+fn clock(ms: i64) -> String {
+    use chrono::{Local, TimeZone};
+    Local
+        .timestamp_millis_opt(ms)
+        .single()
+        .map(|t| t.format("%H:%M").to_string())
+        .unwrap_or_default()
+}
+
+/// Room at the end of a row's first line: the time, or what can be done.
+const END_W: f32 = 118.;
+
 fn ledger_row(s: &State, entry: &MissionLedgerRow) -> El {
     let p = &s.palette;
     let (open, back, keep) = (
@@ -211,96 +218,150 @@ fn ledger_row(s: &State, entry: &MissionLedgerRow) -> El {
         entry.thread_id.clone(),
         entry.thread_id.clone(),
     );
-    // A title and what came of it: read at a glance, the rest is a press.
-    let words = col()
-        .grow(1.)
-        .min_w(0.)
-        .gap(5.)
+    let key = format!("mc-ledger-{}", entry.thread_id);
+    let said = entry
+        .outcome
+        .as_deref()
+        .map(words::gist)
+        .filter(|found| !found.is_empty());
+    let acts = row()
+        .pin(None, Some(-5.), Some(-WORD_PAD), None)
+        .group_opacity(0., 1.)
         .child(
-            text(entry.title.clone())
-                .font(crate::design::display(15.))
-                .color(p.text)
-                .truncate(),
+            word(s, &format!("{key}-reopen"), "Reopen")
+                .help("Put it back in the garden")
+                .on_press(move |s: &mut State, tx: &mut Tx| reopen(s, &back, tx)),
         )
         .child(
-            text(
-                entry
-                    .outcome
-                    .as_deref()
-                    .map(super::words::brief)
-                    .filter(|found| !found.is_empty())
-                    .unwrap_or_else(|| "Finished".into()),
-            )
-            .font(TextStyle::new(12., 400.).lh(16.))
-            .color(p.text_muted)
-            .w_full()
-            .wrap_anywhere()
-            .max_lines(2),
+            word(s, &format!("{key}-keep"), "Keep")
+                .help("Put it back, and keep it there")
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    s.mission.keep_on_return.insert(keep.clone());
+                    reopen(s, &keep, tx);
+                    live::send(
+                        s,
+                        Request::Keep {
+                            thread_id: keep.clone(),
+                            keep: true,
+                        },
+                    );
+                }),
         );
-    let key = format!("mc-ledger-{}", entry.thread_id);
-    let line = row()
+    let end = row()
+        .w(END_W)
+        .h(19.)
+        .justify_end()
+        .center_y()
+        .child(
+            text(clock(entry.settled_at))
+                .font(optics::small())
+                .color(p.text_faint)
+                .group_opacity(1., 0.),
+        )
+        .child(acts);
+    let line = col()
         .key(format!("{key}-open"))
         .w_full()
-        .h(ROW_H - 4.)
-        .pl(GUTTER - CONTROL_INSET)
-        .gap(10.)
-        .center_y()
-        .radius(super::optics::CONTROL_RADIUS)
-        .hover_fill(super::optics::line(p).alpha(0.07))
+        .px(WORD_PAD)
+        .py(9.)
+        .gap(3.)
+        .radius(optics::CONTROL_RADIUS + 2.)
+        .hover_fill(optics::wash(p))
+        .hover_group()
         .role("button")
-        .cursor(rune::Cursor::Pointer)
+        .cursor(Cursor::Pointer)
         .label(format!("Open {}", entry.title))
-        .help("Open its sheet")
         .on_press(move |s: &mut State, tx: &mut Tx| {
             super::sheet::open(s, &open.thread_id, open.title.clone(), false, tx);
         })
-        .child(words)
         .child(
             row()
-                .gap(0.)
+                .w_full()
                 .child(
-                    queue::button(s, format!("{key}-reopen"), "Reopen", Weight::Quiet)
-                        .help("Put it back on the map")
-                        .on_press(move |s: &mut State, tx: &mut Tx| reopen(s, &back, tx)),
+                    el().grow(1.).min_w(0.).child(
+                        text(entry.title.clone())
+                            .font(optics::name())
+                            .color(p.text)
+                            .wrap_anywhere()
+                            .max_lines(2),
+                    ),
                 )
-                .child(
-                    queue::button(s, format!("{key}-keep"), "Keep", Weight::Quiet)
-                        .help("Put it back on the map and keep it there")
-                        .on_press(move |s: &mut State, tx: &mut Tx| {
-                            s.mission.keep_on_return.insert(keep.clone());
-                            reopen(s, &keep, tx);
-                            live::send(
-                                s,
-                                Request::Keep {
-                                    thread_id: keep.clone(),
-                                    keep: true,
-                                },
-                            );
-                        }),
-                ),
-        );
+                .child(end),
+        )
+        .children(said.map(|said| {
+            text(said)
+                .font(optics::line())
+                .color(p.text_muted)
+                .w_full()
+                .wrap_anywhere()
+                .max_lines(2)
+        }));
     el().key(key)
         .w_full()
-        .h(ROW_H)
-        .px(CONTROL_INSET)
-        .py(2.)
-        .border_sides([0., 0., 1., 0.], super::optics::rule(p))
+        .px(GUTTER - WORD_PAD)
+        .pb(2.)
         .child(line)
 }
 
-pub fn view(s: &State) -> Option<El> {
+/// "1,612".
+fn grouped(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The search, which says how much there is to search.
+fn search(s: &State, ledger: &Ledger) -> El {
+    let p = &s.palette;
+    let hint = match ledger.total {
+        0 | 1 => "Search settled work".to_string(),
+        n => format!("Search {} settled projects", grouped(n)),
+    };
+    // Once something is searched for, the total is what was found.
+    let hint = if ledger.query.text.is_empty() {
+        hint
+    } else {
+        String::new()
+    };
+    row()
+        .key("mc-ledger-field")
+        .w_full()
+        .h(40.)
+        .px(12.)
+        .gap(9.)
+        .center_y()
+        .radius(12.)
+        .fill(optics::wash(p))
+        .cursor(Cursor::Text)
+        .on_press(|s: &mut State| {
+            if let Some(l) = s.mission.ledger.as_mut() {
+                l.query.focused = true;
+            }
+        })
+        .child(rune::icon(&crate::icons::SEARCH, 15.).color(p.text_faint))
+        .child(
+            el().grow(1.).min_w(0.).child(
+                crate::workspace::ui::plain_area(&ledger.query, 14., &hint, p)
+                    .key("mc-ledger-search")
+                    .label("Search settled work")
+                    .on_edit_opt(|s: &mut State| s.mission.ledger.as_mut().map(|l| &mut l.query))
+                    .on_input_change(|s: &mut State, _: &mut Tx| ask(s, false)),
+            ),
+        )
+}
+
+pub(super) fn view(s: &State) -> Option<Face> {
     let p = &s.palette;
     let ledger = s.mission.ledger.as_ref()?;
-    let profile = s
-        .mission
-        .store
-        .map
-        .profiles
-        .iter()
-        .find(|x| x.profile_id == ledger.profile_id)?;
     let lines = lines(ledger, s.mission.now_ms());
     let count = lines.len();
-    let heights: Vec<f32> = lines
+    let estimate = lines
         .iter()
         .map(|l| match l {
             Line::Day(_) => DAY_H,
@@ -308,167 +369,96 @@ pub fn view(s: &State) -> Option<El> {
             Line::More => 52.,
             Line::End => END_H,
         })
-        .collect();
-    let keys = lines.clone();
+        .sum::<f32>()
+        / count.max(1) as f32;
     let ids: Vec<String> = ledger.rows.iter().map(|r| r.thread_id.clone()).collect();
-    let search =
-        crate::workspace::ui::plain_area(&ledger.query, scale::BODY, "Search settled work…", p)
-            .key("mc-ledger-search")
-            .label("Search settled work")
-            .on_edit_opt(|s: &mut State| s.mission.ledger.as_mut().map(|l| &mut l.query))
-            .on_input_change(|s: &mut State, _: &mut Tx| ask(s, false));
-    let settle_all = s.mission.store.settleable(&ledger.profile_id);
-    let mut head_actions = row().gap(2.).center_y();
-    if !settle_all.is_empty() {
+    let readable = s.mission.store.settleable(&ledger.profile_id);
+    let mut acts = row().center_y();
+    if !readable.is_empty() {
         let profile_id = ledger.profile_id.clone();
-        head_actions = head_actions.child(
-            queue::button(
+        acts = acts.child(
+            word(
                 s,
-                "mc-ledger-settle-all".into(),
-                &format!("Settle {} read", settle_all.len()),
-                Weight::Plain,
+                "mc-ledger-settle-all",
+                &format!("Settle {} read", readable.len()),
             )
             .on_press(move |s: &mut State, tx: &mut Tx| super::settle_all_read(s, &profile_id, tx)),
         );
     }
-    head_actions = head_actions.child(
-        queue::button(s, "mc-ledger-close".into(), "Close", Weight::Quiet)
-            .help("Close  Esc")
-            .on_press(|s: &mut State, tx: &mut Tx| {
-                tx.animated();
-                super::back(s);
-            }),
-    );
-    let shown = if ledger.rows.is_empty() && ledger.loading {
-        "Reading…".to_string()
-    } else if ledger.query.text.trim().is_empty() {
-        format!("{} settled", ledger.total.max(ledger.rows.len() as u64))
-    } else {
-        format!("{} found", ledger.total.max(ledger.rows.len() as u64))
-    };
-    let core = NodeId::Profile(ledger.profile_id.clone());
-    let focused = ledger.query.focused;
-    let cobalt = super::optics::cobalt(p);
+    let acts = acts.child(pane::close(s, "mc-ledger-close"));
     let head = col()
         .w_full()
-        .px(CONTROL_INSET)
-        .pt(HEAD_TOP)
-        .pb(16.)
-        .border_sides([0., 0., 1., 0.], super::optics::rule(p))
-        .gap(8.)
-        .child(
-            head_row(
-                s,
-                Some(super::sheet::node_mark(s, &core, 12.).key("mc-ledger-mark")),
-                "Ledger".to_string(),
-                head_actions,
-            )
-            .pl(queue::BUTTON_PAD),
-        )
-        .child(
-            col()
-                .w_full()
-                .px(queue::BUTTON_PAD)
-                .gap(4.)
-                .child(
-                    text(profile.display_name.clone())
-                        .font(crate::design::display(scale::TITLE))
-                        .color(p.text)
-                        .truncate(),
-                )
-                .child(
-                    text(shown)
-                        .key("mc-ledger-count")
-                        .font(TextStyle::new(scale::SECONDARY, 400.).mono())
-                        .color(p.text_faint),
-                ),
-        )
-        .child(
-            el().w_full().pt(8.).child(
-                row()
-                    .w_full()
-                    .h(38.)
-                    .px(queue::BUTTON_PAD)
-                    .center_y()
-                    .radius(super::optics::CONTROL_RADIUS)
-                    // The focus rule uses the same cobalt as the editor.
-                    .fill(super::optics::ground(p))
-                    .border(
-                        1.,
-                        if focused {
-                            cobalt
-                        } else {
-                            super::optics::line(p).alpha(0.28)
-                        },
-                    )
-                    .hover_border(if focused {
-                        cobalt
-                    } else {
-                        super::optics::line(p).alpha(0.55)
-                    })
-                    .on_press(|s: &mut State| {
-                        if let Some(l) = s.mission.ledger.as_mut() {
-                            l.query.focused = true;
-                        }
-                    })
-                    .child(search),
-            ),
-        );
-    let body = if count == 0 && !ledger.loading {
+        .pl(GUTTER)
+        .pr(GUTTER - 8.)
+        .pt(16.)
+        .pb(8.)
+        .gap(12.)
+        .child(pane::head(pane::place(s, &ledger.profile_id, None), acts))
+        .child(text("History").font(optics::title()).color(p.text))
+        .child(el().w_full().pr(8.).child(search(s, ledger)));
+    let body = if count == 0 {
+        let said = if ledger.loading {
+            "Reading\u{2026}"
+        } else if ledger.query.text.trim().is_empty() {
+            "Nothing is settled yet. Work you have finished and read is put away here."
+        } else {
+            "Nothing settled matches that."
+        };
         col().w_full().grow(1.).px(GUTTER).pt(12.).child(
-            text(if ledger.query.text.trim().is_empty() {
-                "Nothing settled yet. Finished work you have read folds in here."
-            } else {
-                "No settled work matches."
-            })
-            .font(TextStyle::new(scale::BODY, 400.))
-            .color(p.text_muted)
-            .wrap(),
+            text(said)
+                .font(optics::reading())
+                .color(p.text_muted)
+                .wrap(),
         )
     } else {
-        let estimate = heights.iter().sum::<f32>() / count.max(1) as f32;
-        col()
-            .key("mc-ledger-scroll")
-            .w_full()
-            .grow(1.)
-            .min_h(0.)
-            .scroll(ScrollSpec {
-                stick_bottom: false,
-            })
-            .child(
-                col()
-                    .key("mc-ledger-rows")
-                    .w_full()
-                    .growth(GrowthSpec::default())
-                    .whole_rows()
-                    .virtual_rows(
-                        count,
-                        estimate,
-                        move |_: &State, i| {
-                            match keys.get(i) {
-                                Some(Line::Day(day)) => format!("mc-ledger-day-{day}"),
-                                // A row is its thread: it keeps its element as
-                                // pages land and rows leave.
-                                Some(Line::Row(n)) => match ids.get(*n) {
-                                    Some(id) => format!("mc-ledger-{id}"),
-                                    None => format!("mc-ledger-line-{n}"),
-                                },
-                                Some(Line::End) => "mc-ledger-end".to_string(),
-                                _ => "mc-ledger-more-line".to_string(),
-                            }
-                            .into()
-                        },
-                        move |s: &State, i| line_view(s, i),
-                    ),
-            )
+        crate::design::look::scroll_bar(
+            col()
+                .key("mc-ledger-scroll")
+                .w_full()
+                .grow(1.)
+                .min_h(0.)
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .scroll_edge_fade(28.)
+                .child(
+                    col()
+                        .key("mc-ledger-rows")
+                        .w_full()
+                        .growth(GrowthSpec::default())
+                        .whole_rows()
+                        .virtual_rows(
+                            count,
+                            estimate,
+                            move |_: &State, i| {
+                                match lines.get(i) {
+                                    Some(Line::Day(day)) => format!("mc-ledger-day-{day}"),
+                                    // A row is its thread: it keeps its element
+                                    // as pages land and rows leave.
+                                    Some(Line::Row(n)) => match ids.get(*n) {
+                                        Some(id) => format!("mc-ledger-{id}"),
+                                        None => format!("mc-ledger-line-{n}"),
+                                    },
+                                    Some(Line::End) => "mc-ledger-end".to_string(),
+                                    _ => "mc-ledger-more-line".to_string(),
+                                }
+                                .into()
+                            },
+                            move |s: &State, i| line_view(s, i),
+                        ),
+                ),
+        )
     };
-    let content = col()
-        .key("mc-ledger")
-        .w_full()
-        .h_full()
-        .child(head)
-        .child(body);
-    Some(super::sheet::panel(s, LEDGER_KEY, content))
+    Some(Face {
+        key: format!("ledger-{}", ledger.profile_id),
+        tall: true,
+        body: col()
+            .key("mc-ledger")
+            .w_full()
+            .h_full()
+            .child(head)
+            .child(body),
+    })
 }
 
 /// Line `i` of the open ledger.
@@ -478,144 +468,35 @@ fn line_view(s: &State, i: usize) -> El {
         return el();
     };
     match lines(ledger, s.mission.now_ms()).get(i) {
-        Some(Line::Day(day)) => row()
+        Some(Line::Day(day)) => col()
             .w_full()
             .h(DAY_H)
             .px(GUTTER)
-            .pt(8.)
-            .gap(10.)
-            .center_y()
-            .child(
-                text(day.to_uppercase())
-                    .font(super::optics::label(11.))
-                    .color(p.text_muted),
-            )
-            .child(el().grow(1.).h(1.).mb(2.).fill(super::optics::rule(p))),
+            .pb(6.)
+            .justify_end()
+            .child(text(day.clone()).font(optics::word()).color(p.text_faint)),
         Some(Line::Row(n)) => match ledger.rows.get(*n) {
             Some(entry) => ledger_row(s, entry),
             None => el(),
         },
-        Some(Line::More) => row().w_full().h(52.).px(GUTTER).center_y().child(
-            queue::button(
-                s,
-                "mc-ledger-more".into(),
-                if ledger.loading {
-                    "Reading…"
-                } else {
-                    "Show older"
-                },
-                Weight::Plain,
-            )
-            .on_press(|s: &mut State| ask(s, true)),
-        ),
+        Some(Line::More) => row()
+            .w_full()
+            .h(52.)
+            .px(GUTTER - WORD_PAD)
+            .center_y()
+            .child(
+                word(
+                    s,
+                    "mc-ledger-more",
+                    if ledger.loading {
+                        "Reading\u{2026}"
+                    } else {
+                        "Show older"
+                    },
+                )
+                .on_press(|s: &mut State| ask(s, true)),
+            ),
         Some(Line::End) => el().w_full().h(END_H).inert(),
         None => el(),
     }
 }
-
-/// The projects past what a planet carries, each with its way in.
-pub fn drawer(s: &State) -> Option<El> {
-    let p = &s.palette;
-    let Some(NodeId::More(profile_id)) = s.mission.drawer.as_ref() else {
-        return None;
-    };
-    let planet = s.mission.sky.planet(profile_id)?;
-    let ids = &planet.more;
-    let rows = ids.len() as f32;
-    let size = [
-        DRAWER_W,
-        (2. * DRAWER_PAD + DRAWER_HEAD + rows * (DRAWER_ROW + DRAWER_GAP)).min(420.),
-    ];
-    let mut list = super::optics::panel(col(), p)
-        .w(size[0])
-        .h(size[1])
-        .padding(DRAWER_PAD)
-        .gap(DRAWER_GAP)
-        .radius(super::optics::PANEL_RADIUS)
-        .child(
-            row()
-                .w_full()
-                .h(DRAWER_HEAD - DRAWER_GAP)
-                .px(8.)
-                .center_y()
-                .child(
-                    text(format!("{} more projects", ids.len()))
-                        .font(crate::design::display(14.))
-                        .color(p.text_muted),
-                ),
-        );
-    for project_id in ids {
-        let Some(project) = s.mission.store.project(project_id) else {
-            continue;
-        };
-        let key = format!("mc-drawer-{project_id}");
-        let (open, settle) = (project_id.clone(), project_id.clone());
-        let mut actions = row().gap(2.);
-        if s.mission.store.can_settle(project_id) {
-            actions = actions.child(
-                queue::button(s, format!("{key}-settle"), "Settle", Weight::Quiet).on_press(
-                    move |s: &mut State, tx: &mut Tx| {
-                        tx.animated();
-                        super::settle(s, &settle, tx);
-                    },
-                ),
-            );
-        }
-        // The row is the way in: a press on its name opens the project.
-        // What else can be done with it sits at its end, quieter.
-        list = list.child(
-            row()
-                .key(key.clone())
-                .w_full()
-                .h(DRAWER_ROW)
-                .pl(8.)
-                .pr(3.)
-                .gap(8.)
-                .center_y()
-                .radius(super::optics::CONTROL_RADIUS)
-                .hover_fill(p.hover)
-                .child(
-                    row()
-                        .key(format!("{key}-open"))
-                        .grow(1.)
-                        .min_w(0.)
-                        .h_full()
-                        .center_y()
-                        .cursor(rune::Cursor::Pointer)
-                        .role("button")
-                        .label(format!("Open {}", project.title))
-                        .help(project.title.clone())
-                        .on_press(move |s: &mut State, tx: &mut Tx| {
-                            super::open_project(s, &open, tx);
-                        })
-                        .child(
-                            text(project.title.clone())
-                                .font(TextStyle::new(13., 500.))
-                                .color(p.text)
-                                .truncate(),
-                        ),
-                )
-                .child(actions),
-        );
-    }
-    let [left, right] = super::stage::edges(s);
-    Some(
-        col()
-            .key("mc-drawer")
-            .pin(
-                Some(left),
-                None,
-                Some(s.mission.size[0] - right),
-                Some(super::nova::room(s) + 8.),
-            )
-            .items_center()
-            .transition(crate::design::motion::pop(4.))
-            .child(list),
-    )
-}
-
-const DRAWER_W: f32 = 400.;
-const DRAWER_PAD: f32 = 8.;
-const DRAWER_HEAD: f32 = 28.;
-const DRAWER_ROW: f32 = 36.;
-const DRAWER_GAP: f32 = 2.;

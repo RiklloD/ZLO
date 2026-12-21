@@ -111,7 +111,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             ));
     // The intro's stage is the whole window: no bar under it until it opens.
     let staging = intro && matches!(s.conn, Conn::Connecting);
-    if !s.prefs.status_bar_hidden && !staging {
+    // The garden goes on to the window's edge: no strip cuts it off.
+    let garden = matches!(s.conn, Conn::Ready) && s.page == crate::state::Page::Mission;
+    if !s.prefs.status_bar_hidden && !staging && !garden {
         // Connected, on the panel's fill, so the bar is the same plane as
         // the panel above it rather than a darker strip of the shell; while
         // connecting or failed there is no panel, and it stays on the shell.

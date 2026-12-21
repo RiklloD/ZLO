@@ -350,6 +350,34 @@ pub const SCENES: &[Scene] = &[
         "mission-sheet-result",
         crate::mission::fixtures::sheet_result,
     ),
+    // Its chrome: the right panel, the sidebar, the sheets of odd days.
+    ("mission-now", crate::mission::chrome_scenes::now),
+    ("mission-now-quiet", crate::mission::chrome_scenes::now_quiet),
+    ("mission-sidebar", crate::mission::chrome_scenes::sidebar),
+    ("mission-sidebar-many", crate::mission::chrome_scenes::sidebar_many),
+    ("mission-sidebar-peek", crate::mission::chrome_scenes::sidebar_peek),
+    ("mission-broken", crate::mission::chrome_scenes::broken),
+    ("mission-drawer", crate::mission::chrome_scenes::drawer),
+    ("mission-work", crate::mission::chrome_scenes::work),
+    ("mission-plain", crate::mission::chrome_scenes::plain),
+    ("mission-one", crate::mission::chrome_scenes::one),
+    ("mission-none", crate::mission::chrome_scenes::none),
+    ("mission-light-now", |s| {
+        crate::mission::chrome_scenes::now(s);
+        light_theme(s);
+    }),
+    ("mission-light-sidebar", |s| {
+        crate::mission::chrome_scenes::sidebar(s);
+        light_theme(s);
+    }),
+    ("mission-light-sidebar-peek", |s| {
+        crate::mission::chrome_scenes::sidebar_peek(s);
+        light_theme(s);
+    }),
+    ("mission-light-result", |s| {
+        crate::mission::fixtures::sheet_result(s);
+        light_theme(s);
+    }),
     ("model-picker", |s| {
         crate::chat::model_picker::scene(s, false)
     }),

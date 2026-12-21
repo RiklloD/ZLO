@@ -277,9 +277,9 @@ fn context_menu(s: &mut State, id: &NodeId, at: PointerPress, tx: &mut Tx) {
         .item(PopupItem::new(
             "keep",
             if keep {
-                "Unpin from the map"
+                "Stop keeping"
             } else {
-                "Keep on the map"
+                "Keep in the garden"
             },
         ));
     tx.popup_menu(menu, at, move |s: &mut State, picked, tx| match picked {

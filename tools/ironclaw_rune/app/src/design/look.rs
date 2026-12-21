@@ -82,6 +82,8 @@ thread_local! {
     /// whether the palette is light, as [`apply_motion`] set them.
     /// Whether this view run frosts its floating surfaces (`Prefs::frosted_menus`).
     static FROSTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether this view run lays clear glass ([`glassy`]).
+    static GLASSY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static SCROLL_INK: std::cell::Cell<(rune::Color, rune::Color, bool)> =
         const { std::cell::Cell::new((rune::Color::WHITE, rune::Color::WHITE, false)) };
 }
@@ -97,6 +99,14 @@ pub fn frost(el: El, fill: rune::Color) -> El {
     let alpha = super::tune::get(&super::tune::FROST_FILL);
     el.fill(fill.alpha(fill.a * alpha))
         .backdrop_blur(super::tune::get(&super::tune::FROST_BLUR))
+}
+
+/// Whether a surface may let what is behind it through as a blur: Frosted
+/// menus is on and the system does not ask for less transparency. The
+/// battery saver has no say: a still page draws no frames, and glass that
+/// went solid after thirty quiet seconds would flash at whoever is reading.
+pub fn glassy() -> bool {
+    GLASSY.with(std::cell::Cell::get)
 }
 
 /// A thin scroll bar over `viewport` (a keyed `El::scroll` column), in the
@@ -121,6 +131,9 @@ pub fn apply_motion(s: &State, cx: &mut Cx<State>) {
     let reduced = battery::reduced(&s.prefs, &s.look.battery, cx.system_reduced_motion());
     MOTION_REDUCED.with(|m| m.set(reduced));
     FROSTED.with(|f| f.set(s.prefs.frosted_menus));
+    GLASSY.with(|g| {
+        g.set(s.prefs.frosted_menus && !cx.system_reduced_transparency());
+    });
     let p = &s.palette;
     SCROLL_INK.with(|i| i.set((p.text.alpha(0.24), p.text.alpha(0.44), p.light)));
     cx.reduced_motion(reduced);
