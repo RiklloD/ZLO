@@ -494,11 +494,11 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
         let foot = px * along;
         let info = texel(n0 + 4);
         let ringed = abs(info.x - 5.0) < 0.5;
-        // What makes way loses its light first and stays solid: the sand never
-        // shows through a planet. Only then is it gone. Lights just fade.
+        // What makes way loses its light and draws in to a point: the sand
+        // never shows through a planet. Lights just fade.
         let glows = info.x > 10.5;
-        let there = select(smoothstep(0.02, 0.3, presence), presence, glows);
-        let lit = select(smoothstep(0.1, 1.0, presence), 1.0, glows);
+        let there = select(smoothstep(0.0, 0.1, presence), presence, glows);
+        let lit = select(smoothstep(0.0, 0.7, presence), 1.0, glows);
         let unlit = ground * mix(0.3, 0.92, light);
         let cov = (1.0 - smoothstep(radius - foot, radius + foot, h)) * there;
 

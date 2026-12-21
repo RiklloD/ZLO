@@ -138,13 +138,15 @@ impl Rig {
             let Some(globe) = self.globes.get_mut(id) else {
                 continue;
             };
-            // From planet to planet the one left bows out, it does not go out.
+            // From planet to planet the one left bows out: it dims and draws
+            // in to a point, and is never seen through.
             globe.stays.to = stays;
             if snap {
                 globe.stays.snap();
             }
             // What goes round it comes and goes with it.
             globe.seen = globe.show.x * globe.stays.x;
+            let drawn = r * mix(0.15, 1., ease(0.05, 0.75, globe.stays.x));
             let show = globe.seen;
             let globe = &self.globes[id];
             let (hue, much) = self.hues.get(id).copied().unwrap_or((0., 0.));
@@ -155,7 +157,7 @@ impl Rig {
             let Some(seen) = lens.see(at) else { continue };
             set.bodies.push(Body {
                 pos: at,
-                r,
+                r: drawn,
                 matter: Matter::of_dial(dial),
                 seed: (id
                     .bytes()

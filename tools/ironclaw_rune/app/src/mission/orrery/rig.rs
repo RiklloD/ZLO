@@ -26,7 +26,7 @@ pub(super) const FLIGHT: f32 = 0.62;
 pub(super) const TURN: f32 = 0.7;
 pub(super) const SETTLE: f32 = 0.5;
 /// How far behind an opened moon its planet stands, in radians.
-pub(super) const BEHIND: f32 = 0.32;
+pub(super) const BEHIND: f32 = 0.8;
 /// And a thing to rise under the pointer.
 pub(super) const HOLD: f32 = 0.34;
 pub(super) const WAKE: f32 = 0.9;

@@ -213,9 +213,10 @@ fn flying_past_a_resting_pointer_does_not_build_the_view_body_by_body() {
         super::super::focus_profile(s, "p05");
     });
     fly(&mut rt, "home", |s, _| super::super::overview(s));
-    // Once when it is there; a sheet that opens has a few of its own.
+    // Once when it is there; a sheet that opens has a few of its own, and
+    // the turn that brings its planet out behind the moon swaps a name's side.
     for (what, n) in &built {
-        let most = if *what == "on to a project" { 4 } else { 2 };
+        let most = if *what == "on to a project" { 5 } else { 2 };
         assert!(*n <= most, "{what}: {built:?}");
     }
 }
