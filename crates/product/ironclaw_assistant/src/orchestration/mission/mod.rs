@@ -35,6 +35,7 @@ use ironclaw_product_contracts::surface::{
 };
 use ironclaw_turns::ExternalToolCatalog;
 
+use super::inbox::is_hidden_parent;
 use super::profiles::{self, ProfileHome};
 use super::surface::scope_of;
 use crate::approval_interaction::ApprovalInteractionService;
@@ -60,16 +61,67 @@ pub struct MissionGateSources {
     pub external_tools: Option<Arc<dyn ExternalToolCatalog>>,
 }
 
+/// The task tree without hidden parents: a link's and an outside agent's
+/// session thread hold no work of their own, so what was delegated through
+/// one stands as a project of its own, as it does in the inbox.
+fn without_hidden_parents(tasks: Vec<MissionTaskEdge>) -> (Vec<MissionTaskEdge>, Freed) {
+    let freed: Freed = tasks
+        .iter()
+        .filter(|e| is_hidden_parent(e.parent_thread.as_str()))
+        .filter_map(|e| Some((e.child_thread.as_ref()?.to_string(), e.title.clone())))
+        .collect();
+    let parents: HashMap<ThreadId, ThreadId> = tasks
+        .iter()
+        .filter_map(|e| Some((e.child_thread.clone()?, e.parent_thread.clone())))
+        .collect();
+    let kept = tasks
+        .into_iter()
+        .filter(|e| !is_hidden_parent(e.parent_thread.as_str()))
+        .map(|mut edge| {
+            if is_hidden_parent(edge.root_thread.as_str()) {
+                let mut root = edge.parent_thread.clone();
+                // Bounded: a damaged tree must not hang the map.
+                for _ in 0..edge.depth {
+                    match parents.get(&root) {
+                        Some(up) if !is_hidden_parent(up.as_str()) => root = up.clone(),
+                        _ => break,
+                    }
+                }
+                edge.root_thread = root;
+                edge.depth = edge.depth.saturating_sub(1);
+            }
+            edge
+        })
+        .collect();
+    (kept, freed)
+}
+
+/// Threads whose parent is hidden, and the titles they were delegated under.
+type Freed = HashMap<String, String>;
+
+/// Whether `thread` heads a project: nothing hands it work, and it is no
+/// hidden parent itself.
+fn heads_a_project(thread: &InboxThread, index: &ThreadIndex<'_>) -> bool {
+    let tid = thread.thread_id.as_str();
+    !is_hidden_parent(tid)
+        && thread
+            .parent_thread_id
+            .as_ref()
+            .is_none_or(|parent| is_hidden_parent(parent.as_str()))
+        && index.depth_of.get(tid).copied().unwrap_or(0) == 0
+}
+
 struct ThreadIndex<'a> {
     by_id: HashMap<&'a str, &'a InboxThread>,
     parent_of: HashMap<&'a str, &'a str>,
     root_of: HashMap<&'a str, &'a str>,
     depth_of: HashMap<&'a str, u32>,
     task_edge_by_child: HashMap<&'a str, &'a MissionTaskEdge>,
+    freed: &'a Freed,
 }
 
 impl<'a> ThreadIndex<'a> {
-    fn build(threads: &'a [InboxThread], tasks: &'a [MissionTaskEdge]) -> Self {
+    fn build(threads: &'a [InboxThread], tasks: &'a [MissionTaskEdge], freed: &'a Freed) -> Self {
         let by_id: HashMap<&'a str, &'a InboxThread> =
             threads.iter().map(|t| (t.thread_id.as_str(), t)).collect();
         let mut parent_of = HashMap::new();
@@ -91,6 +143,7 @@ impl<'a> ThreadIndex<'a> {
             root_of,
             depth_of,
             task_edge_by_child,
+            freed,
         }
     }
 
@@ -116,10 +169,14 @@ impl<'a> ThreadIndex<'a> {
         {
             return saved.to_string();
         }
-        if let Some(edge) = self.task_edge_by_child.get(thread_id)
-            && !edge.title.trim().is_empty()
+        if let Some(title) = self
+            .task_edge_by_child
+            .get(thread_id)
+            .map(|edge| &edge.title)
+            .or_else(|| self.freed.get(thread_id))
+            && !title.trim().is_empty()
         {
-            return edge.title.clone();
+            return title.clone();
         }
         if let Some(t) = self.by_id.get(thread_id)
             && let Some(title) = t.title.as_deref()
@@ -264,7 +321,8 @@ pub(in crate::orchestration) async fn mission_map(
         .map_err(map_orch_error)?
         .map(|id| id.to_string());
 
-    let index = ThreadIndex::build(&threads, &tasks);
+    let (tasks, freed) = without_hidden_parents(tasks);
+    let index = ThreadIndex::build(&threads, &tasks, &freed);
 
     let attention = collect_attention(
         engine,
@@ -358,7 +416,7 @@ pub(in crate::orchestration) async fn mission_map(
     for thread in &threads {
         let tid = thread.thread_id.as_str();
         // Skip delegated children — they appear as tasks/subagents under their root project.
-        if thread.parent_thread_id.is_some() || index.depth_of.get(tid).copied().unwrap_or(0) > 0 {
+        if !heads_a_project(thread, &index) {
             continue;
         }
         let rec = records.get(tid);
@@ -636,7 +694,8 @@ pub(in crate::orchestration) async fn mission_ledger(
         .latest_outcomes_for_owner(&owner)
         .await
         .map_err(map_orch_error)?;
-    let index = ThreadIndex::build(&threads, &tasks);
+    let (tasks, freed) = without_hidden_parents(tasks);
+    let index = ThreadIndex::build(&threads, &tasks, &freed);
 
     let mut task_counts: HashMap<&str, u32> = HashMap::new();
     for edge in &tasks {
@@ -655,7 +714,7 @@ pub(in crate::orchestration) async fn mission_ledger(
     let mut rows: Vec<MissionLedgerRow> = Vec::new();
     for thread in &threads {
         let tid = thread.thread_id.as_str();
-        if thread.parent_thread_id.is_some() || index.depth_of.get(tid).copied().unwrap_or(0) > 0 {
+        if !heads_a_project(thread, &index) {
             continue;
         }
         let profile_id = thread
@@ -727,4 +786,3 @@ pub(in crate::orchestration) async fn mission_ledger(
         total_count,
     })
 }
-

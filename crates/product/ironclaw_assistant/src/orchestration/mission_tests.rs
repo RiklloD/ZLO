@@ -721,3 +721,44 @@ async fn threads_and_turns_the_server_starts_itself_carry_an_action_id() {
         assert_eq!(refused, None, "{operation} was refused");
     }
 }
+
+/// What a linked computer or an outside agent delegated here is the project;
+/// the session thread it came through is none, however often one connects.
+#[tokio::test]
+async fn work_delegated_through_a_hidden_parent_is_its_own_project() {
+    let (_dir, db, engine, _catalog, _hints, surface) = setup().await;
+    let now = now_ms();
+    let outside = "outside-agent-00000000000000000000000000000000-s1";
+    for id in [
+        outside,
+        "peer-link-dev1",
+        "peer-link-idle",
+        "look",
+        "deeper",
+    ] {
+        let id = ThreadId::new(id).unwrap();
+        engine.ensure_thread(&id, &scope(), None).await.unwrap();
+    }
+    db.connect()
+        .unwrap()
+        // safety: single test-fixture INSERT statement
+        .execute(
+            "INSERT INTO orch_tasks (id, parent_thread, child_thread, root_thread, depth, title, role, runtime_id, prompt, status, created_at) \
+             VALUES ('h1', 'peer-link-dev1', 'look', 'peer-link-dev1', 1, 'From laptop: look', 'worker', 'ironclaw', 'p', 'running', ?1), \
+                    ('h2', 'look', 'deeper', 'peer-link-dev1', 2, 'Read the logs', 'worker', 'ironclaw', 'p', 'running', ?1)",
+            [libsql::Value::Integer(now)],
+        )
+        .await
+        .unwrap();
+
+    let map = query_map(&surface).await;
+    let projects: Vec<_> = map
+        .profiles
+        .iter()
+        .flat_map(|p| p.projects.iter().chain(&p.parked_projects))
+        .collect();
+    let titles: Vec<&str> = projects.iter().map(|p| p.title.as_str()).collect();
+    assert_eq!(titles, ["From laptop: look"]);
+    let tasks: Vec<&str> = projects[0].tasks.iter().map(|t| t.title.as_str()).collect();
+    assert_eq!(tasks, ["Read the logs"]);
+}

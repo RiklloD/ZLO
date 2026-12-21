@@ -86,6 +86,7 @@ pub(in crate::orchestration) async fn mark_project_read(
         .all_mission_tasks_for_owner(&owner)
         .await
         .map_err(map_orch_error)?;
+    let (tasks, _) = super::without_hidden_parents(tasks);
     for edge in tasks {
         if edge.root_thread == tid
             && let Some(child) = edge.child_thread

@@ -220,7 +220,7 @@ fn surface_waiting_subagents(rows: &mut [InboxRow]) {
 /// parent (`peer-link-<device>`) and an outside agent's MCP session thread
 /// (`outside-agent-<device>-<session>`, which has no conversation, so
 /// opening it was a 404).
-fn is_hidden_parent(thread_id: &str) -> bool {
+pub(super) fn is_hidden_parent(thread_id: &str) -> bool {
     ironclaw_orchestrator::peer::is_link_thread_id(thread_id)
         || ironclaw_orchestrator::peer::is_outside_agent_thread_id(thread_id)
 }
