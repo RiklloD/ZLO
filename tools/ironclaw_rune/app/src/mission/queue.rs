@@ -270,29 +270,19 @@ pub enum Weight {
     Quiet,
 }
 
-/// A button: a pill. The one `Enter` takes is solid, in the text's own
-/// colour; a plain one is tinted glass; a quiet one is its words.
+/// The action Enter takes is solid. Explicit choices are tinted, and
+/// ancillary actions are type only.
 pub fn button(s: &State, key: String, label: &str, weight: Weight) -> El {
     let p = &s.palette;
-    let brass = super::optics::brass(p);
+    let line = super::optics::line(p);
     let (fill, rim, ink, hover) = match weight {
-        Weight::Primary => (
-            p.text,
-            super::optics::brass(p).alpha(0.65),
-            p.bg,
-            p.text.mix(super::optics::brass(p), 0.28),
-        ),
-        Weight::Plain => (
-            Color::srgb(if p.light { 0xf0e1cb } else { 0x30385a }),
-            brass.alpha(if p.light { 0.52 } else { 0.61 }),
-            p.text,
-            Color::srgb(if p.light { 0xe7cda8 } else { 0x464f76 }),
-        ),
+        Weight::Primary => (p.text, Color::TRANSPARENT, p.bg, p.text.mix(line, 0.20)),
+        Weight::Plain => (line.alpha(0.13), line.alpha(0.38), p.text, line.alpha(0.24)),
         Weight::Quiet => (
             Color::TRANSPARENT,
             Color::TRANSPARENT,
             p.text_muted,
-            brass.alpha(0.12),
+            p.hover,
         ),
     };
     let weight_pt = if weight == Weight::Primary {
@@ -300,25 +290,16 @@ pub fn button(s: &State, key: String, label: &str, weight: Weight) -> El {
     } else {
         500.
     };
-    let mut pill = row()
+    row()
         .key(key)
         .h(30.)
         .px(14.)
         .center()
-        .radius(15.)
+        .radius(crate::design::CONTROL_RADIUS)
         .fill(fill)
-        .border_gradient(1., rim, rim.alpha(rim.a * 0.56))
-        .hover_fill(hover);
-    if weight == Weight::Plain {
-        pill = pill
-            .gradient(
-                Color::WHITE.alpha(if p.light { 0.38 } else { 0.045 }),
-                super::optics::ground(p).alpha(0.22),
-            )
-            .hover_border(brass.alpha(0.88))
-            .shadow(2., 4., super::optics::ground(p).alpha(0.38));
-    }
-    pill.press_scale(crate::design::motion::press())
+        .border(1., rim)
+        .hover_fill(hover)
+        .press_scale(crate::design::motion::press())
         .role("button")
         .cursor(rune::Cursor::Pointer)
         .label(label.to_string())
@@ -461,11 +442,7 @@ fn profile_name(s: &State, profile_id: &str) -> String {
 fn choices(s: &State, stack: &[AttentionItem], key: &str, in_note: bool) -> El {
     let action = |s: &State, key: String, label: &str, weight: Weight| {
         let base = button(s, key, label, weight);
-        if in_note {
-            base.radius(BUTTONS_H / 2.).h(BUTTONS_H)
-        } else {
-            base
-        }
+        if in_note { base.h(BUTTONS_H) } else { base }
     };
     let p = &s.palette;
     let mut buttons = row().gap(6.).center_y();
@@ -552,11 +529,7 @@ pub fn question_id(source_ref: &str) -> String {
 /// The decision's question, at the largest size on the screen.
 fn question(s: &State, words: String, source_ref: Option<&str>) -> El {
     let q = text(words)
-        .font(
-            crate::design::display(QUESTION_PT)
-                .tracking(-0.4)
-                .lh(QUESTION_LINE),
-        )
+        .font(crate::design::display(QUESTION_PT).lh(QUESTION_LINE))
         .color(s.palette.text)
         .wrap_anywhere()
         .max_lines(2);
@@ -833,13 +806,11 @@ pub fn spotlight(s: &State, signals: &[Signal], at: usize, width: f32) -> Option
                         "Start (approvals on)",
                         Weight::Plain,
                     )
-                    .radius(BUTTONS_H / 2.)
                     .h(BUTTONS_H)
                     .on_press(confirm_start),
                 )
                 .child(
                     button(s, "mc-confirm-cancel".into(), "Cancel", Weight::Quiet)
-                        .radius(BUTTONS_H / 2.)
                         .h(BUTTONS_H)
                         .on_press(|s: &mut State, tx: &mut Tx| {
                             tx.animated();

@@ -60,7 +60,9 @@ pub const FONT_MONO: &str = "IBM Plex Mono";
 pub const FONT_DISPLAY: &str = "Fraunces";
 
 pub const fn display(size: f32) -> rune::TextStyle {
-    rune::TextStyle::new(size, 600.).family(rune::Family::Named(FONT_DISPLAY))
+    rune::TextStyle::new(size, 600.)
+        .family(rune::Family::Named(FONT_DISPLAY))
+        .tracking(-0.018 * size)
 }
 
 /// Static OFL faces from google/fonts (ofl/{dmsans,ibmplexmono,fraunces}).

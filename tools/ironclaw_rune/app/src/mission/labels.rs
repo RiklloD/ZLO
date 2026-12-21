@@ -686,15 +686,6 @@ fn place_all(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32, settle
         owner: None,
         thread: None,
     }];
-    // The notches of settled work stand off the dial: a name keeps clear
-    // of the arc they take, as of a node.
-    if let Some(rect) = super::far::notch_room(pp.notches, core, k) {
-        nodes.push(NodeRoom {
-            rect,
-            owner: None,
-            thread: None,
-        });
-    }
     let mut links: Vec<Link> = Vec::new();
     let link = |a, b, owner| Link {
         ends: [a, b],

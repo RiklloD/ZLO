@@ -278,14 +278,7 @@ fn ten_dials_each_profile_keeps_one_and_the_person_can_change_it() {
     // Every dial paints at any size without leaving its reach.
     for d in ALL {
         for r in [9., 60., 120.] {
-            let _ = shapes::paint(
-                rune::Shape::new(),
-                d,
-                [150., 150.],
-                r,
-                rune::Color::WHITE,
-                true,
-            );
+            let _ = shapes::paint(rune::Shape::new(), d, [150., 150.], r, rune::Color::WHITE);
         }
     }
 }

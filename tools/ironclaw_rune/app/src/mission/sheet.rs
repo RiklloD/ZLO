@@ -220,37 +220,27 @@ pub(super) fn node_mark(s: &State, id: &NodeId, d: f32) -> El {
     let ink = node_ink(s, id);
     let disc = || el().size(d, d).radius(d / 2.);
     let mark = match id {
-        NodeId::Task(thread) => match s.mission.store.task(thread).map(|t| t.state) {
-            Some(MapTaskState::NeedsYou) => {
-                optics::jewel(disc(), d, p, optics::Jewel::Saffron).outline(1., 1.5, ink)
-            }
-            Some(MapTaskState::NewResult) => optics::jewel(disc(), d, p, optics::Jewel::Jade),
-            _ => optics::pin(disc(), d, ink),
+        NodeId::Task(thread) => match s.mission.store.task(thread) {
+            Some(task) => optics::task_mark(el(), d, p, task.state),
+            None => disc().fill(ink),
         },
         NodeId::Project(project_id) => {
-            let done = s.mission.store.project(project_id).is_some_and(|x| {
-                matches!(
-                    x.state,
-                    MapProjectState::CompleteUnread | MapProjectState::CompleteRead
-                )
-            });
-            let ring = disc()
-                .fill(optics::ground(p))
-                .gradient(ink.alpha(0.3), ink.alpha(0.04))
-                .border(2., ink)
-                .center();
-            if done {
-                let c = d * 0.4;
-                ring.child(el().size(c, c).radius(c / 2.).fill(ink))
-            } else {
-                ring
+            let project = s.mission.store.project(project_id);
+            let ring = disc().fill(optics::plate(p)).border(1.5, ink).center();
+            match project.map(|x| x.state) {
+                Some(MapProjectState::CompleteUnread | MapProjectState::CompleteRead) => {
+                    let c = d * 0.4;
+                    ring.child(el().size(c, c).radius(c / 2.).fill(ink))
+                }
+                Some(MapProjectState::Parked) => ring.child(optics::standby(d, p)),
+                _ => ring,
             }
         }
         NodeId::Profile(profile_id) => {
             let c = d * 0.36;
             dial_mark(s, profile_id, d, ink.alpha(0.75))
                 .center()
-                .child(optics::pin(el().size(c, c).radius(c / 2.), c * 0.6, ink))
+                .child(el().size(c, c).radius(c / 2.).fill(ink))
         }
         _ => disc().border(1., ink.alpha(0.6)),
     };
@@ -277,7 +267,6 @@ pub(super) fn dial_mark(s: &State, profile_id: &str, d: f32, ink: Color) -> El {
         [d / 2., d / 2.],
         r,
         ink,
-        false,
     ))
 }
 
@@ -336,7 +325,7 @@ pub fn tether(s: &State) -> Vec<El> {
     // A sheet's tether wears its node's ink; the ledger's is history, not
     // a call to act, so it is plain whatever the profile's state.
     let ink = match id {
-        NodeId::Profile(_) => optics::brass(&s.palette),
+        NodeId::Profile(_) => optics::line(&s.palette),
         _ => node_ink(s, &id),
     };
     let start = clearance(&id);
@@ -577,7 +566,7 @@ fn header(s: &State, sheet: &Sheet, f: &Facts, deciding: bool) -> El {
         .font(if deciding {
             crate::design::display(scale::PROFILE)
         } else {
-            crate::design::display(scale::TITLE).tracking(-0.3)
+            crate::design::display(scale::TITLE)
         })
         .color(if deciding { p.text_muted } else { p.text })
         .wrap()
@@ -611,7 +600,7 @@ fn header(s: &State, sheet: &Sheet, f: &Facts, deciding: bool) -> El {
             el().w_full()
                 .pr(GUTTER - 12.)
                 .pt(6.)
-                .child(el().w_full().h(1.).fill(optics::brass(p).alpha(0.24))),
+                .child(el().w_full().h(1.).fill(optics::line(p).alpha(0.24))),
         );
     } else if let Some(meta) = meta_line(s, f, deciding) {
         head = head.child(meta);
@@ -764,7 +753,7 @@ fn brief(s: &State, sheet: &Sheet, f: &Facts, k: &Kit, inner: f32) -> El {
             .w_full()
             .pt(10.)
             .pb(20.)
-            .border_sides([0., 0., 1., 0.], optics::brass(p).alpha(0.23))
+            .border_sides([0., 0., 1., 0.], optics::line(p).alpha(0.23))
             .child(queue::card(s, stack, inner)),
         );
     }
@@ -776,7 +765,7 @@ fn brief(s: &State, sheet: &Sheet, f: &Facts, k: &Kit, inner: f32) -> El {
                 .key("mc-sheet-asked")
                 .w_full()
                 .pl(14.)
-                .border_sides([0., 0., 0., 2.], optics::brass(p).alpha(0.92))
+                .border_sides([0., 0., 0., 2.], optics::line(p).alpha(0.92))
                 .label("You asked")
                 .child(
                     text(asked)
@@ -901,7 +890,7 @@ fn nova_cue(s: &State) -> El {
         .h(38.)
         .gap(6.)
         .center()
-        .border_sides([1., 0., 0., 0.], optics::brass(p).alpha(0.24))
+        .border_sides([1., 0., 0., 0.], optics::line(p).alpha(0.24))
         .inert()
         .child(words("Press"))
         .child(super::nova::keycap(s, key))
@@ -956,10 +945,15 @@ pub fn panel(s: &State, key: &str, content: El) -> El {
     // Every removal fades as it travels unless told not to: this one keeps
     // its ink until it is all but gone.
     .fade_last(0.01);
-    let frame = super::optics::glass(col(), p)
+    let radius = if cover {
+        0.
+    } else {
+        crate::design::PANEL_RADIUS
+    };
+    let frame = optics::glass(col(), p)
         .key(key.to_string())
-        .radius(if cover { 0. } else { 18. })
-        .clip_rounded(if cover { 0. } else { 18. })
+        .radius(radius)
+        .clip_rounded(radius)
         .transition(transition)
         .role("group")
         .child(content);

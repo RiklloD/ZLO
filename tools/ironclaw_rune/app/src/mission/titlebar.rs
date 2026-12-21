@@ -68,9 +68,9 @@ fn word(s: &State, key: &str, caption: Option<&str>, label: &str) -> El {
         .px(7.)
         .gap(5.)
         .center_y()
-        .radius(7.)
+        .radius(crate::design::CONTROL_RADIUS)
         .continuous_corners()
-        .hover_fill(super::optics::brass(p).alpha(0.13))
+        .hover_fill(p.hover)
         .press_scale(crate::design::motion::press())
         .role("button")
         .cursor(rune::Cursor::Pointer);
@@ -125,7 +125,7 @@ pub fn titlebar_actions(s: &State, _k: &Kit) -> Option<El> {
                 .h(13.)
                 .mx(3.)
                 .inert()
-                .fill(super::optics::brass(&s.palette).alpha(0.32)),
+                .fill(super::optics::line(&s.palette).alpha(0.32)),
         )
         .child(
             word(s, "mc-classic", None, "Classic")

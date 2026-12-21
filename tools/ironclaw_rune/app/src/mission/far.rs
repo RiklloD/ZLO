@@ -17,7 +17,7 @@ use std::f32::consts::TAU;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
-use rune::{Color, El, LineCap, LiveRev, Path, Shape, TextStyle, col, el, row, text};
+use rune::{Color, El, LineCap, LiveRev, Shape, TextStyle, col, el, row, text};
 use zlo_client::mission::{MapProfile, MapProject, MapProjectState, MapTask, MapTaskState};
 
 use super::camera::{HALF, Level};
@@ -43,7 +43,7 @@ const DIM: f32 = 0.34;
 const DIM_TIME: f32 = 0.36;
 
 /// Screen points between a dial and the name under it, and between a low
-/// amber dot (12 across, glowing) and the name.
+/// amber dot (12 across, outlined) and the name.
 const NAME_GAP: f32 = 4.;
 const DOT_CLEAR: f32 = 12.;
 
@@ -54,30 +54,6 @@ pub const CORE_R: f32 = 4.5;
 pub const CORE_SHAPE_R: f32 = 18.;
 const PROJECT_DOT: f32 = 6.;
 const TASK_DOT: f32 = 4.;
-
-/// Recent settled work: a short ring of notches just outside the shape.
-const NOTCH_AT: f32 = CORE_SHAPE_R * 1.3 + 4.;
-const NOTCH_LEN: f32 = 3.;
-
-/// The way the `i`th notch points from the core: clockwise from twelve.
-fn notch_dir(i: usize) -> [f32; 2] {
-    let a = i as f32 / 18. * TAU - TAU / 4.;
-    [a.cos(), a.sin()]
-}
-
-/// The room `notches` notches take round a core at scaled point `core`,
-/// at camera scale `k`: the arc they stand on, with a little air.
-pub(super) fn notch_room(notches: usize, core: [f32; 2], k: f32) -> Option<[f32; 4]> {
-    let reach = (NOTCH_AT + NOTCH_LEN) * k;
-    (0..notches)
-        .map(notch_dir)
-        .map(|[x, y]| [core[0] + x * reach, core[1] + y * reach])
-        .fold(None, |room: Option<[f32; 4]>, [x, y]| {
-            let [x0, y0, x1, y1] = room.unwrap_or([x, y, x, y]);
-            Some([x0.min(x), y0.min(y), x1.max(x), y1.max(y)])
-        })
-        .map(|[x0, y0, x1, y1]| [x0 - 3., y0 - 3., x1 + 3., y1 + 3.])
-}
 
 /// How a neighbour steps back and comes forward again.
 pub(super) fn dim_motion() -> rune::Curve {
@@ -105,9 +81,8 @@ pub struct Look {
 #[derive(Clone, Copy)]
 enum Prim {
     Segmented([f32; 2], f32, Color),
-    /// A dial at a radius round a point, with its detail or without.
-    Dial(Dial, [f32; 2], f32, Color, bool),
-    Arc([f32; 2], f32, Color),
+    /// The profile silhouette, radius and state colour.
+    Dial(Dial, [f32; 2], f32, Color),
     Tick([f32; 2], [f32; 2], Color),
     Line([f32; 2], [f32; 2], Color, f32),
     Disc([f32; 2], f32, Color),
@@ -119,19 +94,9 @@ impl Prim {
         let mut put = |values: &[f32]| values.iter().for_each(|v| v.to_bits().hash(h));
         match self {
             Self::Segmented(at, r, c) => put(&[3., at[0], at[1], *r, c.r, c.g, c.b, c.a]),
-            Self::Dial(d, at, r, c, detail) => put(&[
-                4.,
-                d.index() as f32,
-                at[0],
-                at[1],
-                *r,
-                c.r,
-                c.g,
-                c.b,
-                c.a,
-                f32::from(u8::from(*detail)),
-            ]),
-            Self::Arc(at, r, c) => put(&[5., at[0], at[1], *r, c.r, c.g, c.b, c.a]),
+            Self::Dial(d, at, r, c) => {
+                put(&[4., d.index() as f32, at[0], at[1], *r, c.r, c.g, c.b, c.a])
+            }
             Self::Tick(a, b, c) => put(&[6., a[0], a[1], b[0], b[1], c.r, c.g, c.b, c.a]),
             Self::Line(a, b, c, w) => put(&[0., *w, a[0], a[1], b[0], b[1], c.r, c.g, c.b, c.a]),
             Self::Disc(at, r, c) => put(&[1., at[0], at[1], *r, c.r, c.g, c.b, c.a]),
@@ -171,7 +136,7 @@ fn track(mut shape: Shape, at: [f32; 2], r: f32, w: f32, c: Color, dashed: bool)
     let n = if dashed {
         16
     } else {
-        ((r * 2.) as usize).clamp(12, 64)
+        ((r * 4.) as usize).clamp(12, 64)
     };
     let mut last = [at[0] + r, at[1]];
     for i in 1..=n {
@@ -188,13 +153,10 @@ fn track(mut shape: Shape, at: [f32; 2], r: f32, w: f32, c: Color, dashed: bool)
 fn paint(prims: &[Prim], mut shape: Shape) -> Shape {
     for prim in prims {
         shape = match *prim {
-            Prim::Tick(a, b, c) => shape.segment(a, b, 1.25, LineCap::Round, c),
+            Prim::Tick(a, b, c) => shape.segment(a, b, 1.15, LineCap::Butt, c),
             Prim::Line(a, b, c, w) => optics::strand(shape, a, b, c, w, false),
-            Prim::Arc(at, r, c) => {
-                shape.stroke_path(&Path::arc(at, r, -2.6, -0.45), 1.45, LineCap::Round, c)
-            }
             Prim::Segmented(at, r, c) => track(shape, at, r, 1., c, true),
-            Prim::Dial(d, at, r, c, detail) => shapes::paint(shape, d, at, r, c, detail),
+            Prim::Dial(d, at, r, c) => shapes::paint(shape, d, at, r, c),
             Prim::Disc(at, r, c) => {
                 shape.rounded_rect([at[0] - r, at[1] - r, 2. * r, 2. * r], r, c)
             }
@@ -218,15 +180,14 @@ fn task_dot(out: &mut Vec<Prim>, at: [f32; 2], task: &MapTask, p: &Palette, g: f
         MapTaskState::NeedsYou => {}
         MapTaskState::Working => {
             let ice = optics::ice(p).alpha(g);
-            out.push(Prim::Arc(at, 7., ice));
             out.push(Prim::Disc(at, TASK_DOT, optics::ground(p)));
             out.push(Prim::Ring(at, TASK_DOT, 2., ice));
-            out.push(Prim::Disc(at, TASK_DOT * 0.55, ink(0.9)));
+            out.push(Prim::Disc(at, TASK_DOT * 0.43, ice));
         }
         MapTaskState::NewResult => {
             let mint = optics::mint(p).alpha(g);
             out.push(Prim::Disc(at, TASK_DOT, mint));
-            out.push(Prim::Ring(at, TASK_DOT + 3., 1., mint));
+            out.push(Prim::Ring(at, TASK_DOT * 0.5, 1., optics::ground(p)));
         }
         MapTaskState::Done => out.push(Prim::Disc(at, TASK_DOT * 0.8, ink(0.36))),
         MapTaskState::Broken => {
@@ -237,6 +198,13 @@ fn task_dot(out: &mut Vec<Prim>, at: [f32; 2], task: &MapTask, p: &Palette, g: f
                 1.25,
                 optics::coral(p).alpha(0.9 * g),
             ));
+            for dy in [-1.35, 1.35] {
+                out.push(Prim::Tick(
+                    [at[0] - 1.35, at[1] - dy],
+                    [at[0] + 1.35, at[1] + dy],
+                    optics::coral(p).alpha(g),
+                ));
+            }
         }
         MapTaskState::Queued | MapTaskState::Limited => {
             out.push(Prim::Disc(at, TASK_DOT * 0.8, optics::ground(p)));
@@ -280,7 +248,15 @@ fn project_dot(out: &mut Vec<Prim>, at: [f32; 2], project: &MapProject, p: &Pale
         }
         MapProjectState::CompleteRead | MapProjectState::Parked => {
             out.push(Prim::Ring(at, PROJECT_DOT, 1.7, ink(0.66)));
-            out.push(Prim::Disc(at, PROJECT_DOT * 0.45, ink(0.3)));
+            if project.state == MapProjectState::Parked {
+                out.push(Prim::Tick(
+                    [at[0] - 3., at[1]],
+                    [at[0] + 3., at[1]],
+                    ink(0.95),
+                ));
+            } else {
+                out.push(Prim::Disc(at, PROJECT_DOT * 0.45, ink(0.3)));
+            }
         }
     }
     if project.heat.is_some() {
@@ -295,13 +271,13 @@ fn project_dot(out: &mut Vec<Prim>, at: [f32; 2], project: &MapProject, p: &Pale
 
 fn health(pp: &PlacedProfile, p: &Palette) -> Color {
     if pp.needs > 0 {
-        p.warning
+        optics::amber(p)
     } else if pp.working > 0 {
         optics::ice(p)
     } else if pp.fresh > 0 {
         optics::mint(p)
     } else {
-        optics::brass(p).mix(optics::line(p), 0.25)
+        optics::line(p)
     }
 }
 
@@ -412,69 +388,37 @@ fn prims(
         CORE_SHAPE_R * 1.6
     } else if !look.near && !look.dim && pp.projects.is_empty() {
         // An empty profile has only its dial to identify it at a distance.
-        // Keep its engraving inside the notches.
         CORE_SHAPE_R * 1.15
     } else {
         CORE_SHAPE_R
     };
     let core_r = if far_away { CORE_R * 1.8 } else { CORE_R };
-    // The dial keeps its unique silhouette. Calibrate the inner limb
-    // against it, leaving the outer notches exclusively for the ledger.
-    let brass = optics::brass(p);
-    let aura = if pp.needs + pp.working + pp.fresh > 0 {
-        tint
-    } else {
-        optics::ice(p)
-    };
-    for (scale, alpha) in [(1.48, 0.04), (1.2, 0.07), (0.86, 0.1)] {
-        out.push(Prim::Disc(core, shape_r * scale, aura.alpha(alpha * g)));
-    }
-    out.push(Prim::Disc(core, shape_r * 0.86, optics::ground(p)));
-    out.push(Prim::Ring(
-        core,
-        shape_r * 0.72,
-        1.25,
-        brass.alpha(0.72 * g),
-    ));
-    if look.near {
-        out.push(Prim::Ring(core, shape_r * 0.54, 1., tint.alpha(0.48 * g)));
-        for i in 0..24 {
-            let (y, x) = (TAU * i as f32 / 24.).sin_cos();
-            let at = |scale: f32| [MID + x * shape_r * scale, MID + y * shape_r * scale];
-            let major = i % 6 == 0;
-            out.push(Prim::Tick(
-                at(if major { 0.52 } else { 0.64 }),
-                at(0.72),
-                brass.alpha(if major { g } else { 0.52 * g }),
-            ));
-        }
-    }
+    // A matte face masks all trunk ends. Recent settlements occupy an
+    // inset scale, leaving a clear gap at six o'clock even at capacity.
+    out.push(Prim::Disc(core, shape_r * 0.90, optics::ground(p)));
+    out.push(Prim::Disc(core, shape_r * 0.76, optics::plate(p)));
     out.push(Prim::Dial(
         pp.dial,
         core,
         shape_r,
         tint.alpha(firm.min(1.) * g),
-        false,
     ));
     if detail {
         for i in 0..pp.notches {
-            let [x, y] = notch_dir(i);
-            let at = [MID + x * NOTCH_AT, MID + y * NOTCH_AT];
+            let a = TAU * (0.375 + 0.75 * i as f32 / (super::layout::MAX_NOTCHES - 1) as f32);
+            let (y, x) = a.sin_cos();
+            let at = |scale: f32| [MID + x * shape_r * scale, MID + y * shape_r * scale];
             out.push(Prim::Tick(
-                at,
-                [at[0] + x * NOTCH_LEN, at[1] + y * NOTCH_LEN],
-                brass.alpha(0.82 * g),
+                at(0.62),
+                at(0.74),
+                ink(if look.near { 0.78 } else { 0.52 }),
             ));
         }
     }
-    if !look.near {
-        out.push(Prim::Disc(core, core_r * 1.8, tint.alpha(0.29 * g)));
-        out.push(Prim::Disc(core, core_r * 1.15, tint.alpha(g)));
-        out.push(Prim::Disc(
-            core,
-            core_r * 0.65,
-            Color::srgb(0xfff1cd).alpha(g),
-        ));
+    if look.near {
+        out.push(Prim::Ring(core, shape_r * 0.45, 2.1, ink(0.57)));
+    } else {
+        out.push(Prim::Disc(core, core_r, tint.alpha(g)));
     }
     out
 }
@@ -662,7 +606,7 @@ pub fn profile(
         .opacity_motion(eased())
         .child(
             text(profile.display_name.clone())
-                .font(crate::design::display(size).tracking(-0.2))
+                .font(crate::design::display(size))
                 .color(name_ink)
                 .max_w(width)
                 .truncate(),
@@ -747,20 +691,35 @@ fn profile_paint_signature_tracks_attention_even_with_only_the_core_visible() {
     let s = &rt.state;
     let mut pp = s.mission.placed.profiles[0].clone();
     let profile = &s.mission.store.map.profiles[pp.index];
+    let look = Look {
+        level: Level::L2,
+        dim: false,
+        hidden: false,
+        flying: false,
+        near: true,
+    };
     let signature = |pp: &PlacedProfile| {
-        let look = Look {
-            level: Level::L2,
-            dim: false,
-            hidden: false,
-            flying: false,
-            near: true,
-        };
         let mut h = std::collections::hash_map::DefaultHasher::new();
         for prim in prims(pp, profile, &s.palette, look, false, &[]) {
             prim.mark(&mut h);
         }
         h.finish()
     };
+    // The scale is inside the dial. Each tick means one recent settlement,
+    // including on the busiest profiles, with no extra decorative marks.
+    for n in [0, 3, 18] {
+        pp.notches = n;
+        let mut ticks = 0;
+        for prim in prims(&pp, profile, &s.palette, look, false, &[]) {
+            if let Prim::Tick(a, b, _) = prim {
+                ticks += 1;
+                for [x, y] in [a, b] {
+                    assert!((x - MID).hypot(y - MID) < CORE_SHAPE_R);
+                }
+            }
+        }
+        assert_eq!(ticks, n);
+    }
     pp.needs = 0;
     let before = signature(&pp);
     pp.needs = 1;

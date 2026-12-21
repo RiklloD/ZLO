@@ -311,6 +311,31 @@ fn the_map_says_how_work_stands_without_the_pointer() {
         super::optics::state_ink(p, MapTaskState::Broken),
         super::optics::state_ink(p, MapTaskState::NeedsYou)
     );
+    // Small state marks in both default themes should use the same ink
+    // as the shell and remain distinct against either map or panel.
+    use crate::design::{Palette, contrast, themes};
+    for id in [themes::DEFAULT_THEME, themes::DEFAULT_LIGHT_THEME] {
+        let p = Palette::from_seed(themes::find(id));
+        assert_eq!(super::optics::ground(&p), p.bg);
+        for (state, ink) in [
+            (MapTaskState::Working, p.accent),
+            (MapTaskState::Broken, p.danger),
+            (MapTaskState::NewResult, p.success),
+        ] {
+            assert_eq!(super::optics::state_ink(&p, state), ink, "{id} {state:?}");
+        }
+        for state in [
+            MapTaskState::NeedsYou,
+            MapTaskState::Working,
+            MapTaskState::Broken,
+            MapTaskState::NewResult,
+        ] {
+            let ink = super::optics::state_ink(&p, state);
+            for background in [p.bg, p.surface_card] {
+                assert!(contrast(ink, background) >= 3., "{id} {state:?}");
+            }
+        }
+    }
     // From afar a profile at rest is its name alone; one with news says so.
     let rt = runtime(dense::overview);
     // From afar a state is its mark and its count: no line of words to run

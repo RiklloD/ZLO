@@ -5,13 +5,13 @@ use std::sync::LazyLock;
 
 use rune::{Cursor, Cx, El, ElementShader, Phase, ShaderSpec, TextStyle, Tx, col, el, row, text};
 use rune_kit::Kit;
-use zlo_client::mission::AttentionItem;
+use zlo_client::mission::{AttentionItem, MapTaskState};
 
 use super::camera::{HALF, Level, WORLD};
 use super::layout::Placed;
 use super::model::{self, NodeId};
 use super::{
-    ATTENTION_D, ATTENTION_HIT, CLICK_SLOP, INDEX_W, NEIGHBOUR_NAME_HALF, ambient, back, bar, far,
+    ATTENTION_D, ATTENTION_HIT, CLICK_SLOP, INDEX_W, NEIGHBOUR_NAME_HALF, ambient, back, far,
     focus_profile, in_section, index, index_shown, ledger, lively, motion, near, nova, optics,
     panel_room, resized, sheet, show_section, stage_edges, strip_shown,
 };
@@ -32,19 +32,15 @@ const LINK_PERIOD: f64 = 2.2;
 static ATMOSPHERE: LazyLock<ShaderSpec> =
     LazyLock::new(|| ShaderSpec::new(include_str!("shaders/atmosphere.wgsl")));
 
-/// The map's ground: one WGSL pass (`shaders/atmosphere.wgsl`) that lights
-/// the field from the middle of the stage, engraves the meridians and
-/// dithers it all, so no gradient bands. It leans a little towards amber
-/// while something waits. Static: it has no clock. Without a GPU shader
-/// the same light is a plain radial gradient.
+/// A static drafting grid lit from above the free stage. The CPU fallback
+/// uses the same ground and light, without the fine ruling.
 fn atmosphere(s: &State) -> El {
     let p = &s.palette;
     let [vw, vh] = s.mission.camera.viewport;
     let [left, right] = stage_edges(s);
-    let centre = [((left + right) / 2. / vw.max(1.)).clamp(0., 1.), 0.47];
-    let waiting = matches!(bar::mood(s), bar::Mood::Waiting | bar::Mood::Urgent);
-    let light = rune::Color::srgb(if p.light { 0xfffbee } else { 0x243452 });
-    let ink = optics::brass(p);
+    let centre = [((left + right) / 2. / vw.max(1.)).clamp(0., 1.), 0.5];
+    let light = rune::Color::srgb(if p.light { 0xf8f5ed } else { 0x1b202c });
+    let ink = optics::line(p);
     let ground = optics::ground(p);
     el().key(if p.light {
         "mc-air-light"
@@ -56,7 +52,7 @@ fn atmosphere(s: &State) -> El {
     .a11y_hidden()
     .fill(ground)
     .radial_gradient(
-        centre,
+        [centre[0] - 0.08, centre[1] - 0.15],
         [vw * 0.62, vh * 0.8],
         [(0., light.alpha(0.8)), (1., light.alpha(0.))],
     )
@@ -65,7 +61,7 @@ fn atmosphere(s: &State) -> El {
             .uniform_color(ground)
             .uniform_color(light.alpha(1.))
             .uniform_color(ink)
-            .uniform_f32(if waiting { 1. } else { 0. })
+            .uniform_f32(32.)
             .uniform_vec2(centre)
             .uniform_f32(if p.light { 1. } else { 0. })
             .uniform_color(p.bg)
@@ -98,7 +94,7 @@ pub(super) fn attention_pos(placed: &Placed, item: &AttentionItem) -> Option<[f3
 fn attention_dots(s: &State) -> Vec<El> {
     let p = &s.palette;
     let live = lively(s);
-    // Up close only the focused profile's dots glow: a neighbour's step
+    // Up close only the focused profile's dots show: a neighbour's step
     // back with it, and do not ping.
     let m = &s.mission;
     let stepped_back = |profile_id: &str| {
@@ -135,7 +131,7 @@ fn attention_dots(s: &State) -> Vec<El> {
             )
             .size(hit, hit)
             .screen_box(true);
-        let ink = p.warning;
+        let ink = optics::amber(p);
         if stepped_back(&item.profile_id) {
             // A neighbour that stepped back is its dial, in amber while
             // something of it waits: its dots go with its tasks.
@@ -156,15 +152,14 @@ fn attention_dots(s: &State) -> Vec<El> {
         // The keyed attention target is painted over its task. Back it
         // with an opaque well so their two emblems never show together.
         dot = dot.child(
-            el().pin(Some(o - 4.), Some(o - 4.), None, None)
-                .size(d + 8., d + 8.)
+            el().pin(Some(o - 6.), Some(o - 6.), None, None)
+                .size(d + 12., d + 12.)
                 .radius(d)
                 .inert()
-                .border(1.4, ink)
                 .fill(optics::ground(p))
-                .shadow(0., 18., optics::saffron(p).alpha(0.62)),
+                .shadow(0., 4., ink.alpha(0.20)),
         );
-        if let Some(ping) = motion::ping(&key, d, p.warning, unseen && live) {
+        if let Some(ping) = motion::ping(&key, d, ink, unseen && live) {
             dot = dot.child(ping.pin(Some(o), Some(o), None, None));
         }
         dots.push(
@@ -201,14 +196,12 @@ fn attention_dots(s: &State) -> Vec<El> {
                         go_to_attention(s, &item, tx);
                     }
                 })
-                .child(optics::jewel(
+                .child(optics::task_mark(
                     el().key(format!("{key}-dot"))
-                        .pin(Some(o), Some(o), None, None)
-                        .size(d, d)
-                        .radius(d / 2.),
+                        .pin(Some(o), Some(o), None, None),
                     d,
                     p,
-                    optics::Jewel::Saffron,
+                    MapTaskState::NeedsYou,
                 )),
         );
     }
@@ -361,7 +354,7 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El
                     .child(
                         text(name.to_uppercase())
                             .font(TextStyle::new(11., 600.).mono().tracking(2.))
-                            .color(optics::brass(p)),
+                            .color(optics::line(p)),
                     ),
             );
         }
@@ -387,7 +380,7 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El
         let mut drop = 0.;
         if look.near {
             // Keep the links and anchors siblings for camera travel, but
-            // set the engraved plate between the links and the sun.
+            // set the dial between the links and its focal dot.
             (near, drop) = near::profile(s, pp, profile, &mut children);
         }
         children.extend(far::profile(s, pp, profile, look, drop));
@@ -503,20 +496,7 @@ fn legend(s: &State) -> El {
     use zlo_client::mission::MapTaskState as T;
     let p = &s.palette;
     const D: f32 = 10.;
-    let mark = |state: T| {
-        let ink = optics::state_ink(p, state);
-        let dot = el().size(D, D).radius(D / 2.).center();
-        match state {
-            T::NeedsYou => optics::jewel(dot, D, p, optics::Jewel::Saffron).outline(1., 1.5, ink),
-            T::NewResult => optics::jewel(dot, D, p, optics::Jewel::Jade),
-            T::Working => dot
-                .border(1.8, ink)
-                .child(el().size(3., 3.).radius(1.5).fill(ink)),
-            T::Broken => dot.border(1.25, ink).child(optics::cross(3., ink)),
-            T::Queued | T::Limited => dot.border(1.25, ink).border_dash(2., 2.),
-            T::Done => dot.child(el().size(5., 5.).radius(2.5).fill(ink)),
-        }
-    };
+    let mark = |state| optics::task_mark(el(), D, p, state);
     let items = [
         (T::NeedsYou, "Needs you"),
         (T::Working, "Running"),
@@ -579,9 +559,9 @@ fn section_strip(s: &State) -> El {
             .px(13.)
             .gap(6.)
             .center_y()
-            .radius(12.)
+            .radius(crate::design::CONTROL_RADIUS)
             .fill(if on {
-                optics::brass(p).alpha(0.18)
+                optics::line(p).alpha(0.18)
             } else {
                 rune::Color::TRANSPARENT
             })
@@ -622,7 +602,7 @@ fn section_strip(s: &State) -> El {
             optics::glass(row(), p)
                 .gap(2.)
                 .padding(2.)
-                .radius(15.)
+                .radius(crate::design::ROW_RADIUS)
                 .role("group")
                 .label("Sections")
                 .children(chips),

@@ -237,21 +237,7 @@ pub(super) fn card(s: &State, id: &NodeId, pos: [f32; 2], taken: &[Rect]) -> Opt
         .px(13.)
         .py(11.)
         .gap(4.)
-        .radius(14.)
-        // One point of light along its top edge.
-        .child(
-            el().pin(Some(14.), Some(1.), Some(14.), None)
-                .h(1.)
-                .inert()
-                .linear_gradient(
-                    std::f32::consts::FRAC_PI_2,
-                    [
-                        (0., Color::WHITE.alpha(0.)),
-                        (0.5, Color::WHITE.alpha(if p.light { 0.9 } else { 0.14 })),
-                        (1., Color::WHITE.alpha(0.)),
-                    ],
-                ),
-        )
+        .radius(crate::design::PANEL_RADIUS)
         .child(
             text(title)
                 .font(TextStyle::new(13.5, 500.))

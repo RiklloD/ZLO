@@ -579,10 +579,8 @@ pub fn ping(key: &str, d: f32, color: Color, on: bool) -> Option<El> {
 }
 
 /// A working ring's mark: one arc of light that fades along its tail, on a
-/// ring `d` points across and `width` thick, resting where `at` puts it
-/// (radians from twelve o'clock). Still: work shows by the arc, not by
-/// motion.
-pub fn sheen(key: String, d: f32, width: f32, ink: Color, at: f32, _period: f64, _on: bool) -> El {
+/// ring `d` points across and `width` thick. The highlight is stationary.
+pub fn sheen(key: String, d: f32, width: f32, ink: Color) -> El {
     let r = d / 2.;
     el().key(key)
         .size(d, d)
@@ -590,7 +588,7 @@ pub fn sheen(key: String, d: f32, width: f32, ink: Color, at: f32, _period: f64,
         .inert()
         .conic_gradient(
             [0.5, 0.5],
-            at,
+            -0.24,
             [
                 (0., ink.alpha(0.)),
                 (0.55, ink.alpha(0.)),
@@ -654,7 +652,7 @@ pub fn flare_els(flare: &Flare, ink: Color) -> Vec<El> {
             el().size(f, f)
                 .radius(f / 2.)
                 .fill(Color::WHITE.mix(ink, 0.35))
-                .shadow(0., 16., ink.alpha(0.9))
+                .border(1., ink)
                 .live_scale(
                     flare
                         .grow
@@ -683,7 +681,7 @@ pub fn flare_els(flare: &Flare, ink: Color) -> Vec<El> {
                     el().size(dd, dd)
                         .radius(dd / 2.)
                         .fill(Color::WHITE.mix(ink, 0.3))
-                        .shadow(0., 10., ink.alpha(0.8))
+                        .border(1., ink)
                         .live_opacity(flare.gone.smooth_with(tween(
                             0.25,
                             Easing::EASE_IN,

@@ -290,7 +290,7 @@ fn the_signature_opens_novas_thread_and_the_fold_still_writes_beside_it() {
             .any(|e| !e.exiting && e.text.as_deref() == Some(action))
     };
     assert!(cue(&rt, "to write to Nova"));
-    // The drawn tips sit about three points inside the star's hit box.
+    // The aperture sits about three points inside the optic's hit box.
     let [x, _, w, _] = rect(&rt, "mc-slim-pane");
     let [end, _, last, _] = rect(&rt, "mc-deck-waiting");
     let left = rect(&rt, "mc-nova")[0] + 3. - x;

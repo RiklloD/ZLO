@@ -248,9 +248,9 @@ fn ledger_row(s: &State, entry: &MissionLedgerRow) -> El {
         .pr(4.)
         .gap(10.)
         .center_y()
-        .radius(10.)
+        .radius(crate::design::ROW_RADIUS)
         .continuous_corners()
-        .hover_fill(super::optics::brass(p).alpha(0.07))
+        .hover_fill(super::optics::line(p).alpha(0.07))
         .role("button")
         .cursor(rune::Cursor::Pointer)
         .label(format!("Open {}", entry.title))
@@ -369,7 +369,7 @@ pub fn view(s: &State) -> Option<El> {
                 .gap(4.)
                 .child(
                     text(profile.display_name.clone())
-                        .font(crate::design::display(scale::TITLE).tracking(-0.3))
+                        .font(crate::design::display(scale::TITLE))
                         .color(p.text)
                         .truncate(),
                 )
@@ -387,7 +387,7 @@ pub fn view(s: &State) -> Option<El> {
                     .h(38.)
                     .px(14.)
                     .center_y()
-                    .radius(14.)
+                    .radius(crate::design::ROW_RADIUS)
                     .continuous_corners()
                     // A quiet well; a fine ring of ice while it is typed in.
                     .fill(super::optics::ground(p).alpha(0.72))
@@ -396,13 +396,13 @@ pub fn view(s: &State) -> Option<El> {
                         if focused {
                             ice.alpha(0.5)
                         } else {
-                            super::optics::brass(p).alpha(0.28)
+                            super::optics::line(p).alpha(0.28)
                         },
                     )
                     .hover_border(if focused {
                         ice.alpha(0.5)
                     } else {
-                        super::optics::brass(p).alpha(0.55)
+                        super::optics::line(p).alpha(0.55)
                     })
                     .on_press(|s: &mut State| {
                         if let Some(l) = s.mission.ledger.as_mut() {
@@ -485,15 +485,10 @@ fn line_view(s: &State, i: usize) -> El {
             .center_y()
             .child(
                 text(day.clone())
-                    .font(crate::design::display(16.))
-                    .color(super::optics::brass(p)),
+                    .font(TextStyle::new(12., 600.).mono().tracking(0.6))
+                    .color(p.text_muted),
             )
-            .child(
-                el().grow(1.)
-                    .h(1.)
-                    .fill(super::optics::brass(p).alpha(0.23)),
-            )
-            .child(super::optics::lozenge(p)),
+            .child(el().grow(1.).h(1.).fill(super::optics::line(p).alpha(0.23))),
         Some(Line::Row(n)) => match ledger.rows.get(*n) {
             Some(entry) => ledger_row(s, entry),
             None => el(),
@@ -548,7 +543,7 @@ pub fn drawer(s: &State) -> Option<El> {
         .h(size[1])
         .padding(DRAWER_PAD)
         .gap(DRAWER_GAP)
-        .radius(14.)
+        .radius(crate::design::PANEL_RADIUS)
         .child(
             row()
                 .w_full()
@@ -615,7 +610,7 @@ pub fn drawer(s: &State) -> Option<El> {
                 .pr(3.)
                 .gap(8.)
                 .center_y()
-                .radius(9.)
+                .radius(crate::design::ROW_RADIUS)
                 .continuous_corners()
                 .hover_fill(p.hover)
                 .child(

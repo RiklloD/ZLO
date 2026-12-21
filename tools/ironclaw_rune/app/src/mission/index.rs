@@ -244,14 +244,10 @@ pub fn view(s: &State, width: f32) -> El {
         el().key("mc-ix-wash")
             .pin(Some(0.), Some(top), Some(0.), None)
             .h(row_h(&all[at]))
-            .radius(8.)
+            .radius(crate::design::CONTROL_RADIUS)
             .continuous_corners()
             .fill(super::optics::ice(p).alpha(if p.light { 0.08 } else { 0.1 }))
-            .border_gradient(
-                1.,
-                super::optics::ice(p).alpha(0.24),
-                super::optics::ice(p).alpha(0.06),
-            )
+            .border(1., super::optics::ice(p).alpha(0.25))
             .a11y_hidden()
             .inert()
             .motion(crate::design::motion::pill())
@@ -284,7 +280,7 @@ pub fn view(s: &State, width: f32) -> El {
                 } else if lit {
                     p.text.alpha(0.6)
                 } else {
-                    super::optics::brass(p).alpha(0.67)
+                    super::optics::line(p).alpha(0.85)
                 };
                 let mark = super::sheet::dial_mark(s, profile_id, 20., ink).center();
                 match e.number {
@@ -309,7 +305,7 @@ pub fn view(s: &State, width: f32) -> El {
             (_, 1) => el()
                 .size(6., 6.)
                 .radius(3.)
-                .border(1.5, super::optics::brass(p).alpha(0.82)),
+                .border(1.5, super::optics::line(p).alpha(0.82)),
             (_, _) => el().size(3., 3.).radius(1.5).fill(p.text_faint.alpha(0.7)),
         };
         let hover_id = e.id.clone();
@@ -325,7 +321,7 @@ pub fn view(s: &State, width: f32) -> El {
             .pr(9.)
             .gap(if e.depth == 0 { 9. } else { 7. })
             .center_y()
-            .radius(7.)
+            .radius(crate::design::CONTROL_RADIUS)
             .fill(if lit { p.hover } else { Color::TRANSPARENT })
             .hover_fill(p.hover)
             .role("button")
@@ -340,7 +336,7 @@ pub fn view(s: &State, width: f32) -> El {
                 el().grow(1.).min_w(0.).child(
                     text(e.name)
                         .font(match e.depth {
-                            0 => crate::design::display(scale::PROFILE_LIST).tracking(-0.12),
+                            0 => crate::design::display(scale::PROFILE_LIST),
                             1 => TextStyle::new(scale::PROJECT, 600.),
                             _ => TextStyle::new(scale::BODY, 400.),
                         })
@@ -364,9 +360,9 @@ pub fn view(s: &State, width: f32) -> El {
         if let Some(mark) = e.mark {
             let dot = el().size(MARK_D, MARK_D).radius(MARK_D / 2.);
             line = line.child(match mark {
-                Mark::NeedsYou => dot.fill(p.warning).shadow(0., 6., p.warning.alpha(0.42)),
+                Mark::NeedsYou => dot.fill(super::optics::amber(p)),
                 Mark::Working => dot.fill(super::optics::ice(p)),
-                Mark::New => dot.border(1.25, super::optics::mint(p)),
+                Mark::New => dot.fill(super::optics::mint(p)),
             });
         }
         line
@@ -383,7 +379,7 @@ pub fn view(s: &State, width: f32) -> El {
         .key("mc-index")
         .pin(Some(MARGIN), Some(MARGIN), None, None)
         .padding(PAD)
-        .radius(17.)
+        .radius(crate::design::PANEL_RADIUS)
         .w(width - MARGIN)
         .role("group")
         .label("Profiles, projects and tasks")
