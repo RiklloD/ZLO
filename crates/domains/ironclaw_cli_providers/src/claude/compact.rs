@@ -118,6 +118,7 @@ pub(super) struct IdleArm {
     effort: Option<String>,
     profile: Option<TurnProfile>,
     settings: Option<String>,
+    closed: bool,
 }
 
 impl IdleArm {
@@ -163,6 +164,7 @@ impl IdleArm {
             effort: plan.effort.map(str::to_string),
             profile: plan.profile.cloned(),
             settings: plan.settings.map(str::to_string),
+            closed: plan.closed,
         }
     }
 
@@ -257,6 +259,7 @@ impl IdleArm {
             effort: self.effort.as_deref(),
             profile: self.profile.as_ref(),
             settings: self.settings.as_deref(),
+            closed: self.closed,
         };
         let spawned = rt
             .command(

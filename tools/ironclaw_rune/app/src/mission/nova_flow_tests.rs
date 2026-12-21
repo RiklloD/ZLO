@@ -168,6 +168,31 @@ fn words_to_nova_open_the_conversation_and_wait_there() {
     );
 }
 
+/// With no AI account that can answer, Nova says so in one sentence made
+/// for people, and offers the way to the accounts. "Try again" asks the
+/// same words once more, and the old failure then offers nothing.
+#[test]
+fn an_answer_no_account_could_give_leads_to_the_accounts() {
+    let mut rt = runtime(nova_fixtures::talk_no_account);
+    run(&mut rt, 0.5);
+    let read = talk::probe::read(&rt.state);
+    let why = "failed: I can't answer yet: no AI account that works for me is signed in on this \
+               computer.";
+    assert_eq!(read.last().map(String::as_str), Some(why));
+    rt.click("mc-talk-again");
+    assert_eq!(
+        sent(&rt).last(),
+        Some(&Request::NovaMessage(
+            "What is waiting on me right now?".into()
+        ))
+    );
+
+    let mut rt = runtime(nova_fixtures::talk_no_account);
+    run(&mut rt, 0.5);
+    rt.click("mc-talk-accounts");
+    assert_eq!(rt.state.page, crate::state::Page::Providers);
+}
+
 #[test]
 fn nova_out_of_reach_says_so_in_plain_words_and_keeps_them() {
     let mut rt = runtime(nova_fixtures::rest);

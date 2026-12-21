@@ -884,6 +884,66 @@ fn bridged_script(dir: &Path) -> PathBuf {
     )
 }
 
+/// Nova's thread on Claude: the CLI's own tools and the profile's skills are
+/// off, ZLO's route is still there, and the agent reads who it is without
+/// the rules for tools it does not have. The next turn of an ordinary thread
+/// is not affected.
+#[tokio::test]
+async fn a_closed_thread_runs_with_none_of_the_clis_own_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let sink = Arc::new(Recorder::default());
+    let bridge = CliBridge::new(Duration::from_secs(10));
+    bridge.set_mcp_url("http://127.0.0.1:9/api/cli-bridge/mcp".into());
+    let rt = bridged_runtime(
+        dir.path(),
+        bridged_script(dir.path()),
+        &sink,
+        Some(Arc::clone(&bridge)),
+    );
+    assert!(rt.runs_host_tools_only());
+    let mut events = bridge.subscribe();
+    let ordinary = thread(&rt).await;
+    let mut nova = thread(&rt).await;
+    nova.profile_id = Some(
+        ironclaw_orchestrator::model::ProfileId::new(
+            ironclaw_product_contracts::profiles::NOVA_PROFILE_ID,
+        )
+        .unwrap(),
+    );
+    for thread in [&nova, &ordinary] {
+        let mut turn = input();
+        turn.goal = Some("Ship it".into());
+        turn.profile = Some(TurnProfile {
+            soul: "You are Nova.".into(),
+            folder: None,
+            skills: Some(ProfileSkills {
+                plugin_dir: dir.path().join("skills"),
+                index: String::new(),
+                entries: Vec::new(),
+            }),
+        });
+        rt.start_turn(thread, turn).await.unwrap();
+        follow_turn(
+            &bridge,
+            &mut events,
+            &thread.thread_id,
+            Some(GateAnswer::Decline { feedback: None }),
+        )
+        .await;
+    }
+
+    // One `--tools` flag: Nova's launch, not the ordinary thread's.
+    let args = std::fs::read_to_string(dir.path().join("args.log")).unwrap();
+    let (closed, open) = args.split_once("--session-id").unwrap();
+    assert!(closed.contains("--tools  --mcp-config"), "{closed}");
+    assert!(closed.contains("You are Nova."), "{closed}");
+    assert!(!closed.contains("Subagents"), "{closed}");
+    assert!(!closed.contains("--plugin-dir"), "{closed}");
+    assert!(!open.contains("--tools"), "{open}");
+    assert!(open.contains("## Subagents (T3 orchestrator)"), "{open}");
+    assert!(open.contains("--plugin-dir"), "{open}");
+}
+
 /// Waits for the turn's gate on the live stream, answering it with
 /// `answer` (`None` leaves it to the timeout); returns every event seen.
 async fn follow_turn(

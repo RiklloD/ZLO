@@ -49,6 +49,12 @@ pub trait BridgeToolProvider: Send + Sync {
         self.tools()
     }
     fn handles(&self, name: &str) -> bool;
+    /// This provider's tools are all a thread with only ZLO's own tools may
+    /// have ([`ThreadRecord::host_tools_only`]): the route lists and answers
+    /// these for it, and refuses every other tool, the orchestrator's too.
+    fn serves_closed_threads(&self) -> bool {
+        false
+    }
     /// How a call of `name` from the CLI session of `grant` is approved,
     /// decided from the provider's own state (never from anything the CLI
     /// sends besides the name). [`BridgeCallApproval::Ask`] (the default)
@@ -113,12 +119,30 @@ pub(crate) async fn handle_with_tools(
     grant: &SessionGrant,
     message: &Value,
 ) -> Option<Value> {
-    let providers = bridge.tool_providers();
-    if providers.is_empty() {
-        return handle_mcp(engine, grant, message).await;
-    }
+    let mut providers = bridge.tool_providers();
     let method = message.get("method").and_then(Value::as_str).unwrap_or("");
     let name = message["params"]["name"].as_str().unwrap_or("");
+    let closed = match engine.store().thread(&grant.thread_id).await {
+        Ok(thread) => thread.is_some_and(|t| t.host_tools_only()),
+        Err(error) => {
+            // Which tools the thread may have is not known: none are given.
+            tracing::debug!(%error, "cli bridge: thread lookup failed");
+            let id = message.get("id").cloned()?;
+            return Some(json!({"jsonrpc": "2.0", "id": id,
+                "error": {"code": -32603, "message": "thread unavailable"}}));
+        }
+    };
+    if closed {
+        providers.retain(|provider| provider.serves_closed_threads());
+        if method == "tools/call" && !providers.iter().any(|p| p.handles(name)) {
+            let id = message.get("id").cloned()?;
+            return Some(json!({"jsonrpc": "2.0", "id": id,
+                "error": {"code": -32602, "message": "unknown tool"}}));
+        }
+    }
+    if providers.is_empty() && !closed {
+        return handle_mcp(engine, grant, message).await;
+    }
     let handler = (method == "tools/call")
         .then(|| providers.iter().find(|provider| provider.handles(name)))
         .flatten();
@@ -164,6 +188,9 @@ pub(crate) async fn handle_with_tools(
     if method == "tools/list"
         && let Some(tools) = answer["result"]["tools"].as_array_mut()
     {
+        if closed {
+            tools.clear();
+        }
         let mut seen: std::collections::HashSet<String> = tools
             .iter()
             .filter_map(|tool| tool["name"].as_str().map(str::to_string))

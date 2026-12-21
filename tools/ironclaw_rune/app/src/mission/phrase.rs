@@ -148,6 +148,27 @@ pub(super) fn plain(error: &str) -> String {
     sentence(error)
 }
 
+/// Whether an answer stopped because no AI account could give it.
+pub(super) fn no_account(error: &str) -> bool {
+    error.contains("no model is configured") || error.contains("credentials or provider")
+}
+
+/// Why an answer of Nova's stopped. The engine writes these for a thread
+/// with a model picker; Nova has none.
+pub(super) fn stopped(error: &str) -> String {
+    if no_account(error) {
+        return "I can't answer yet: no AI account that works for me is signed in on this computer."
+            .into();
+    }
+    let why = error
+        .strip_prefix("Run failed")
+        .map_or(error, |rest| rest.trim_start_matches([':', ' ']));
+    if why.is_empty() {
+        return "My answer stopped before it was done.".into();
+    }
+    plain(why)
+}
+
 /// `words` as a sentence: it starts with a capital and ends with a stop.
 fn sentence(words: &str) -> String {
     let mut out = capital(words.trim());

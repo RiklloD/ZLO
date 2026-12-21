@@ -610,6 +610,13 @@ pub trait TurnRuntime: Send + Sync {
         false
     }
 
+    /// The runtime can run a thread whose agent has only ZLO's own tools
+    /// ([`ThreadRecord::host_tools_only`]): its agent's own tools stay off.
+    /// Runtimes that cannot are refused such a thread.
+    fn runs_host_tools_only(&self) -> bool {
+        false
+    }
+
     /// The folder its agents work in when nothing else names one.
     fn default_work_dir(&self) -> Option<std::path::PathBuf> {
         None

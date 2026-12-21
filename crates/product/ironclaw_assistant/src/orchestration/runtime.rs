@@ -487,6 +487,13 @@ impl TurnRuntime for AgentLoopRuntime {
             .collect())
     }
 
+    /// The loop offers a Nova run its mission capabilities and none of the
+    /// others (`nova_tools::orchestrator_or_nova_capabilities`, the profile's
+    /// allowlist).
+    fn runs_host_tools_only(&self) -> bool {
+        true
+    }
+
     async fn catalog(&self, scope: &ThreadScope) -> Result<Vec<CatalogProvider>, RuntimeError> {
         let page = self
             .bound(scope)

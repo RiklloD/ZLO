@@ -1358,15 +1358,15 @@ async fn profile_thread_create_succeeds_when_default_provider_is_unauthenticated
     );
     let profile_owner = ProfileOwner::from(&scope_of(&owner));
     let slug = parse_profile_slug("avallon-case").unwrap();
-    let mut settings = ProfileSettings::default();
-    settings.display_name = "Avallon Case".into();
-    settings.default_provider = Some("ironclaw".into());
-    settings.default_model = Some("gpt-6.1-sol".into());
-    engine
-        .store()
-        .create_profile(&profile_owner, &slug, &settings)
-        .await
-        .unwrap();
+    let settings = ProfileSettings {
+        display_name: "Avallon Case".into(),
+        default_provider: Some("ironclaw".into()),
+        default_model: Some("gpt-6.1-sol".into()),
+        ..ProfileSettings::default()
+    };
+    let created = engine.store();
+    let created = created.create_profile(&profile_owner, &slug, &settings);
+    created.await.unwrap();
     let surface = OrchestratedProductSurface::new(Arc::new(CreatesThreads), engine.clone(), None);
 
     let out = surface

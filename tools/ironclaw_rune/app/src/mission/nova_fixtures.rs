@@ -110,6 +110,22 @@ pub fn talk_failed(s: &mut State) {
     s.mission.rig.still();
 }
 
+/// `mission-talk-no-account`: nothing here can answer.
+pub fn talk_no_account(s: &mut State) {
+    let mut rows = exchange();
+    rows.push(said("u9", "What is waiting on me right now?"));
+    rows.push(Row::RunNotice {
+        key: "notice:r9".into(),
+        run_id: "r9".into(),
+        text: "Run failed: The run failed because no model is configured for this thread. Pick a \
+               model in the model picker, then try again."
+            .into(),
+        failed: true,
+        retryable: false,
+    });
+    talking(s, day(), rows, false);
+}
+
 /// `mission-talk-fold`: the camera went to what Nova named.
 pub fn fold(s: &mut State) {
     talk(s);

@@ -240,17 +240,11 @@ impl Engine {
         if provider.is_none() && model.is_none() {
             if ctx.provider.is_none() && ctx.model.is_none() {
                 // E.g. a peer-link or outside-agent call that omitted target:
-                // if the inherited runtime has no authenticated provider here,
+                // if the inherited runtime's own provider is signed out here,
                 // pick an authenticated provider instead of failing with
                 // `model_not_configured`.
                 let catalog = self.catalog(&ctx.scope).await;
-                let inherit_ready = catalog.is_empty()
-                    || catalog.iter().any(|(rt, p)| {
-                        rt == inherit_runtime
-                            && p.provider == inherit_runtime.as_str()
-                            && p.authenticated
-                    });
-                if !inherit_ready {
+                if crate::standin_route::signed_out(&catalog, inherit_runtime) {
                     let picker = self.store.settings().await?.model_picker;
                     if let Some((rt, p)) = catalog
                         .iter()

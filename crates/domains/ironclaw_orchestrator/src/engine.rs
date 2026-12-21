@@ -734,6 +734,13 @@ impl Engine {
             return Ok(false);
         }
         let runtime = self.runtime(&thread.runtime_id)?;
+        if thread.host_tools_only() && !runtime.runs_host_tools_only() {
+            return Err(OrchestratorError::request(
+                "tools_not_closed",
+                "This thread's agent may only use ZLO's own tools, and the program it is set to \
+                 cannot be held to that.",
+            ));
+        }
         let work_dir = self.thread_work_dir(thread_id).await?;
         // A runtime that ignores `work_dir` would edit the original checkout.
         if work_dir.is_some() && !runtime.supports_work_dir() {

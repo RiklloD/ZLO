@@ -116,7 +116,7 @@ fn caller() -> ProductSurfaceCaller {
     )
 }
 
-fn scope() -> ThreadScope {
+pub(super) fn scope() -> ThreadScope {
     ThreadScope {
         tenant_id: TenantId::new("t1").unwrap(),
         user_id: UserId::new("u1").unwrap(),
@@ -125,7 +125,7 @@ fn scope() -> ThreadScope {
     }
 }
 
-async fn setup() -> (
+pub(super) async fn setup() -> (
     tempfile::TempDir,
     Arc<libsql::Database>,
     Arc<Engine>,
@@ -172,7 +172,7 @@ async fn query_map(surface: &OrchestratedProductSurface) -> MissionMap {
     serde_json::from_value(page.items.into_iter().next().unwrap()).unwrap()
 }
 
-async fn invoke_cmd<Req: serde::Serialize, Resp: serde::de::DeserializeOwned>(
+pub(super) async fn invoke_cmd<Req: serde::Serialize, Resp: serde::de::DeserializeOwned>(
     surface: &OrchestratedProductSurface,
     op: &str,
     req: Req,

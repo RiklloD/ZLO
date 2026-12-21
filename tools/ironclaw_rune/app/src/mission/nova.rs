@@ -200,13 +200,16 @@ pub(super) fn hush(s: &mut State) -> bool {
     false
 }
 
+/// The room either side of a quiet action's words.
+pub(super) const ACTION_PAD: f32 = 11.;
+
 /// A quiet action: words, and the key that does the same.
 pub(super) fn action(s: &State, key: &str, label: String, hint: &str) -> El {
     let p = &s.palette;
     row()
         .key(key.to_string())
         .h(28.)
-        .px(11.)
+        .px(ACTION_PAD)
         .gap(7.)
         .center_y()
         .radius(optics::CONTROL_RADIUS)

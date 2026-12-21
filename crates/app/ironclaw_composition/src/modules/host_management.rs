@@ -1,6 +1,6 @@
-//! The CLI manager and linked-computer tools on the CLI MCP bridge: what
-//! coding-agent CLIs ZLO runs threads on (and each thread's route), and the
-//! computers this ZLO links to.
+//! The CLI manager, linked-computer and Nova tools on the CLI MCP bridge:
+//! what coding-agent CLIs ZLO runs threads on (and each thread's route), the
+//! computers this ZLO links to, and Mission Control for Nova's own thread.
 //!
 //! Like `HistoryAndPluginsModule`, `decorate_product_surface` registers this
 //! slice's CLI bridge tools once the runtime's `cli_bridge` and
@@ -31,8 +31,8 @@ impl RuntimeModule for HostManagementModule {
         if let (Some(bridge), Some(engine)) =
             (runtime.cli_bridge.as_ref(), runtime.orchestrator.as_ref())
         {
-            ironclaw_assistant::orchestration::register_cli_manager_bridge_tool(bridge, engine);
-            ironclaw_assistant::orchestration::register_environments_bridge_tool(bridge, engine);
+            let nova = &runtime.nova_surface;
+            ironclaw_assistant::orchestration::register_host_bridge_tools(bridge, engine, nova);
         }
         Ok(surface)
     }

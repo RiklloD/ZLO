@@ -26,6 +26,7 @@ mod mentions_surface_tests;
 pub(crate) mod mission;
 #[cfg(test)]
 mod mission_tests;
+mod nova_bridge;
 mod nova_tools;
 mod observer;
 mod outcomes;
@@ -50,12 +51,8 @@ mod tools;
 mod unpark_surface_tests;
 mod workspace;
 
-pub use cli_manager_bridge::{
-    CLI_MANAGER_CHANGE_TOOL_NAME, CLI_MANAGER_TOOL_NAME, register_cli_manager_bridge_tool,
-};
-pub use environments_bridge::{
-    ENVIRONMENTS_FORGET_TOOL_NAME, ENVIRONMENTS_TOOL_NAME, register_environments_bridge_tool,
-};
+pub use cli_manager_bridge::{CLI_MANAGER_CHANGE_TOOL_NAME, CLI_MANAGER_TOOL_NAME};
+pub use environments_bridge::{ENVIRONMENTS_FORGET_TOOL_NAME, ENVIRONMENTS_TOOL_NAME};
 pub use hermes_keys::HermesKeySource;
 pub use history::{
     HISTORY_SEARCH_CAPABILITY_ID, HISTORY_SEARCH_TOOL_NAME, HistorySearchSurface,
@@ -63,6 +60,7 @@ pub use history::{
     wrap_surface as wrap_history_search,
 };
 pub use mission::MissionGateSources;
+pub use nova_bridge::register_host_bridge_tools;
 pub use nova_tools::{NovaSurfaceHandle, nova_capabilities, orchestrator_or_nova_capabilities};
 pub use observer::OrchestratorProcessObserver;
 pub use plugins::{

@@ -231,8 +231,18 @@ fn deliver(s: &mut State, tx: &mut Tx) {
     crate::chat::send_text(s, words, Vec::new(), Vec::new(), None, tx);
 }
 
-/// "Try again" under words that did not get through.
-fn again(s: &mut State, run: Option<&str>, tx: &mut Tx) {
+/// What "Try again" does under words that got no answer.
+#[derive(Clone)]
+enum Retry {
+    /// They never left: hand them over again.
+    Send,
+    /// The run stopped where it can go on.
+    Run(String),
+    /// The run is over: ask the same once more.
+    Ask(String),
+}
+
+fn again(s: &mut State, retry: &Retry, tx: &mut Tx) {
     tx.animated();
     if s.mission.talk.failed.take().is_some() {
         if s.mission.talk.waiting.is_some() {
@@ -245,9 +255,10 @@ fn again(s: &mut State, run: Option<&str>, tx: &mut Tx) {
     let Some(id) = s.mission.store.map.nova_thread_id.clone() else {
         return;
     };
-    match run {
-        Some(run) => crate::chat::actions::retry(s, &id, run.to_string()),
-        None => {
+    match retry {
+        Retry::Run(run) => crate::chat::actions::retry(s, &id, run.clone()),
+        Retry::Ask(words) => say(s, words.clone(), tx),
+        Retry::Send => {
             if let Some(c) = crate::chat::chat_for(s, &id) {
                 c.error = None;
             }
@@ -462,18 +473,22 @@ enum Line {
     /// At work, nothing to read yet.
     Busy(&'static str),
     /// Did not get through, or stopped.
-    Failed { words: String, run: Option<String> },
+    Failed {
+        key: String,
+        words: String,
+        /// How to go on; none once the conversation did.
+        retry: Option<Retry>,
+        /// No AI account could answer: the way to them.
+        accounts: bool,
+    },
 }
 
 impl Line {
     fn key(&self) -> String {
         match self {
-            Self::Said { key, .. } => format!("mc-talk-{key}"),
+            Self::Said { key, .. } | Self::Failed { key, .. } => format!("mc-talk-{key}"),
             Self::Told(row) | Self::Card(row) => format!("mc-talk-{}", row.key()),
             Self::Busy(_) => "mc-talk-busy".into(),
-            Self::Failed { run, .. } => {
-                format!("mc-talk-failed-{}", run.as_deref().unwrap_or("send"))
-            }
         }
     }
 }
@@ -508,10 +523,22 @@ fn lines(s: &State) -> Vec<Line> {
                         failed: true,
                         retryable,
                         ..
-                    } => out.push(Line::Failed {
-                        words: phrase::plain(text),
-                        run: retryable.then(|| run_id.clone()),
-                    }),
+                    } => {
+                        let asked = out.iter().rev().find_map(|line| match line {
+                            Line::Said { words, .. } => Some(Retry::Ask(words.clone())),
+                            _ => None,
+                        });
+                        out.push(Line::Failed {
+                            key: format!("failed-{run_id}"),
+                            words: phrase::stopped(text),
+                            retry: if *retryable {
+                                Some(Retry::Run(run_id.clone()))
+                            } else {
+                                asked
+                            },
+                            accounts: phrase::no_account(text),
+                        });
+                    }
                     Row::Gate { .. }
                     | Row::Question { .. }
                     | Row::FixIt { .. }
@@ -525,8 +552,10 @@ fn lines(s: &State) -> Vec<Line> {
         busy = chat.running_run().is_some();
         if let Some(error) = &chat.error {
             out.push(Line::Failed {
+                key: "failed-send".into(),
                 words: phrase::plain(error),
-                run: None,
+                retry: Some(Retry::Send),
+                accounts: false,
             });
         }
     }
@@ -540,9 +569,23 @@ fn lines(s: &State) -> Vec<Line> {
     }
     if let Some(why) = &t.failed {
         out.push(Line::Failed {
+            key: "failed-nova".into(),
             words: why.clone(),
-            run: None,
+            retry: Some(Retry::Send),
+            accounts: false,
         });
+    }
+    // What the conversation went on from is over: only the last can be
+    // tried again.
+    let last = out.len().saturating_sub(1);
+    for (ix, line) in out.iter_mut().enumerate() {
+        if let Line::Failed {
+            retry, accounts, ..
+        } = line
+            && (ix != last || busy)
+        {
+            (*retry, *accounts) = (None, false);
+        }
     }
     // Quiet once the answer itself is coming.
     if busy && !matches!(out.last(), Some(Line::Told(_) | Line::Card(_))) {
@@ -590,7 +633,12 @@ impl Column {
             Line::Busy(words) => text(*words)
                 .font(set_in(s, optics::reading()))
                 .color(p.text_faint),
-            Line::Failed { words, run } => self.failed(s, words, run.clone()),
+            Line::Failed {
+                words,
+                retry,
+                accounts,
+                ..
+            } => self.failed(s, words, retry.clone(), *accounts),
         };
         col()
             .key(line.key())
@@ -682,21 +730,40 @@ impl Column {
         })
     }
 
-    fn failed(&self, s: &State, words: &str, run: Option<String>) -> El {
-        row()
-            .w_full()
-            .gap(4.)
-            .center_y()
-            .child(
-                text(words.to_string())
-                    .font(set_in(s, optics::reading()))
-                    .color(s.palette.text)
-                    .wrap(),
-            )
-            .child(
-                nova::action(s, "mc-talk-again", "Try again".into(), "")
-                    .on_press(move |s: &mut State, tx: &mut Tx| again(s, run.as_deref(), tx)),
-            )
+    /// The words, and under them what can be done about it, on their
+    /// margin: the words keep the whole line, however long they are.
+    fn failed(&self, s: &State, words: &str, retry: Option<Retry>, accounts: bool) -> El {
+        let p = &s.palette;
+        let font = set_in(s, optics::reading());
+        let said = text(words.to_string())
+            .font(font)
+            .color(if retry.is_some() {
+                p.text
+            } else {
+                p.text_muted
+            })
+            .wrap()
+            .selectable(true);
+        let Some(retry) = retry else {
+            return said;
+        };
+        col().w_full().gap(6.).child(said).child(
+            row()
+                .ml(-nova::ACTION_PAD)
+                .gap(2.)
+                .children(accounts.then(|| {
+                    nova::action(s, "mc-talk-accounts", "Open Providers".into(), "").on_press(
+                        |s: &mut State, tx: &mut Tx| {
+                            tx.animated();
+                            crate::workspace::show(s, crate::state::Page::Providers);
+                        },
+                    )
+                }))
+                .child(
+                    nova::action(s, "mc-talk-again", "Try again".into(), "")
+                        .on_press(move |s: &mut State, tx: &mut Tx| again(s, &retry, tx)),
+                ),
+        )
     }
 }
 

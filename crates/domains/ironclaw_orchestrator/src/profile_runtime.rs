@@ -158,11 +158,15 @@ impl Engine {
     /// created without a route never reaches IronClaw's loop carrying a
     /// provider that lives on another runtime. A thread that already has a
     /// provider or model (picked, or bound before) keeps it, so a replayed
-    /// create never undoes a pick. Returns whether the route changed.
+    /// create never undoes a pick; Nova's, which no picker reaches, moves
+    /// when its route stopped working. Returns whether the route changed.
     pub async fn bind_thread_profile_route(&self, thread_id: &ThreadId) -> Result<bool> {
         let Some(thread) = self.store.thread(thread_id).await? else {
             return Ok(false);
         };
+        if thread.host_tools_only() && !is_fresh(&thread) {
+            return self.keep_on_a_working_route(&thread).await;
+        }
         if thread.provider.is_some() || thread.model.is_some() {
             return Ok(false);
         }
@@ -172,9 +176,10 @@ impl Engine {
         }
     }
 
-    /// Put a new, idle thread on its profile's provider and model, moving it
-    /// to that runtime when it lives elsewhere. A thread that has already
-    /// run a turn keeps its route. Returns whether the route changed.
+    /// Put a new, idle thread on its profile's provider and model (or the
+    /// one standing in for them, [`Self::starting_route`]), moving it to that
+    /// runtime when it lives elsewhere. A thread that has already run a turn
+    /// keeps its route. Returns whether the route changed.
     pub async fn bind_profile_runtime(
         &self,
         thread_id: &ThreadId,
@@ -183,14 +188,13 @@ impl Engine {
         let Some(thread) = self.store.thread(thread_id).await? else {
             return Ok(false);
         };
-        let Some((runtime_id, provider, model)) =
-            self.profile_route(profile, &thread.scope).await?
-        else {
-            return Ok(false);
-        };
         if thread.turn_started_at.is_some() || thread.is_running() {
             return Ok(false);
         }
+        let Some((runtime_id, provider, model)) = self.starting_route(profile, &thread).await?
+        else {
+            return Ok(false);
+        };
         // IronClaw's loop serves several providers: without the pin the
         // thread would run on the loop's own default model.
         if runtime_id == thread.runtime_id {

@@ -60,6 +60,8 @@ pub(crate) struct FakeRuntime {
     pub(crate) adopted: Mutex<Vec<ThreadId>>,
     /// Its provider is not signed in on this computer.
     pub(crate) signed_out: bool,
+    /// Can hold an agent to ZLO's own tools (`runs_host_tools_only`).
+    pub(crate) closes: bool,
 }
 
 impl FakeRuntime {
@@ -110,6 +112,9 @@ impl TurnRuntime for FakeRuntime {
     }
     fn supports_work_dir(&self) -> bool {
         self.work_dir
+    }
+    fn runs_host_tools_only(&self) -> bool {
+        self.closes
     }
     fn default_work_dir(&self) -> Option<std::path::PathBuf> {
         self.home.clone()
@@ -349,6 +354,7 @@ mod recovery_and_profiles;
 mod schedule_desktop;
 mod schedule_reads;
 mod schedules_and_goals;
+mod standin_routes;
 mod subagent_anchor;
 mod thread_moved;
 mod unattended_hands_off;

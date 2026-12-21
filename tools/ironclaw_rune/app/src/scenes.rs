@@ -344,6 +344,7 @@ pub const SCENES: &[Scene] = &[
     ("mission-talk-first", nova_fixtures::talk_first),
     ("mission-talk-fold", nova_fixtures::fold),
     ("mission-error", nova_fixtures::talk_failed),
+    ("mission-talk-no-account", nova_fixtures::talk_no_account),
     ("mission-listen", nova_fixtures::listen),
     ("mission-listen-long", nova_fixtures::listen_long),
     ("mission-listen-who", nova_fixtures::listen_who),

@@ -190,12 +190,19 @@ struct TurnPlan<'a> {
     profile: Option<&'a TurnProfile>,
     /// `--settings` JSON (the skill listing); `None` passes none.
     settings: Option<&'a str>,
+    /// The agent has only the tools ZLO's route offers it
+    /// ([`ThreadRecord::host_tools_only`]): none of the CLI's own, no skills
+    /// and none of the notes about tools it does not have.
+    closed: bool,
 }
 
 impl TurnPlan<'_> {
     /// `--append-system-prompt`: SOUL.md, the delegation and visuals notes
     /// and the goal.
     fn system_note(&self) -> crate::context_meter::Notes {
+        if self.closed {
+            return crate::closed_note(self.profile);
+        }
         crate::system_note(self.profile, self.goal, self.memory)
     }
 }
@@ -456,8 +463,13 @@ impl ClaudeCliRuntime {
             cmd.arg(thinking::SUMMARIES);
         }
         // Without the approval hook there is nobody to ask: no tools at all.
-        if self.bridge.is_none() {
+        // A closed thread keeps the route's (MCP tools are not in this set),
+        // listed at once, as the CLI's tool search is off with the rest.
+        if self.bridge.is_none() || plan.closed {
             cmd.args(["--tools", ""]);
+        }
+        if plan.closed {
+            cmd.env("ENABLE_TOOL_SEARCH", "false");
         }
         if let Some(config) = mcp {
             cmd.arg("--mcp-config").arg(config);
@@ -494,7 +506,9 @@ impl ClaudeCliRuntime {
             cmd.arg("--append-system-prompt").arg(note);
         }
         // The profile's skills load as a plugin, so they are native skills.
-        if let Some(skills) = plan.profile.and_then(|p| p.skills.as_ref()) {
+        if !plan.closed
+            && let Some(skills) = plan.profile.and_then(|p| p.skills.as_ref())
+        {
             cmd.arg("--plugin-dir").arg(&skills.plugin_dir);
         }
         if self.transcript_path(&plan.dir, session_id).is_file() {
@@ -626,6 +640,7 @@ impl ClaudeCliRuntime {
             effort,
             profile,
             settings: launch.settings.as_deref(),
+            closed: thread.host_tools_only(),
         };
         tokio::fs::create_dir_all(&plan.dir)
             .await
@@ -1159,6 +1174,11 @@ impl TurnRuntime for ClaudeCliRuntime {
 
     fn supports_work_dir(&self) -> bool {
         true
+    }
+
+    /// `--tools ""` switches the CLI's own off; ZLO's come over the bridge.
+    fn runs_host_tools_only(&self) -> bool {
+        self.bridge.is_some()
     }
 
     fn default_work_dir(&self) -> Option<PathBuf> {

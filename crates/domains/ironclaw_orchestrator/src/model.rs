@@ -372,6 +372,16 @@ impl ThreadRecord {
     pub fn is_running(&self) -> bool {
         self.turn_state == TurnState::Running
     }
+
+    /// The thread's agent has the tools ZLO offers it and nothing else: no
+    /// shell, files, web or connectors. Nova's thread, whose agent reads
+    /// reports other agents wrote. Read from the thread itself, so a missing
+    /// profile context never opens it.
+    pub fn host_tools_only(&self) -> bool {
+        self.profile_id
+            .as_ref()
+            .is_some_and(|p| p.as_str() == ironclaw_product_contracts::profiles::NOVA_PROFILE_ID)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
