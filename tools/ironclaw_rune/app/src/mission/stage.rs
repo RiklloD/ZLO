@@ -17,8 +17,8 @@ use zlo_client::mission::AttentionItem;
 use super::model::{self, NodeId};
 use super::orrery::Look;
 use super::{
-    ambient, back, focus_profile, ledger, lively, names, nova, optics, overview, panel_room,
-    resized, sheet,
+    ambient, back, focus_profile, lively, names, nova, optics, overview, pane, panel_room,
+    resized,
 };
 use super::{open_node, see, thread_of};
 use crate::state::State;
@@ -299,10 +299,10 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El
         .on_layout(|s: &mut State, rect: [f32; 4]| resized(s, [rect[2], rect[3]]))
         .child(garden)
         .child(hands);
-    if let Some(side) = sheet::view(s, k).or_else(|| ledger::view(s)) {
+    if let Some(side) = pane::view(s, k) {
         page = page.child(side);
     }
-    page.children(ledger::drawer(s))
+    page.children(super::drawer::view(s))
         .children(nova::view(s, k))
         .child(super::titlebar::band(s, k))
 }

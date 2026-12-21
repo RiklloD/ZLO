@@ -677,7 +677,7 @@ fn window_size() -> [f32; 2] {
         .unwrap_or([1280., 820.])
 }
 
-/// The page with `map` on it/// The page with `map` on it, the sidebar folded so the map has the window.
+/// The page with `map` on it, the sidebar folded so the map has the window.
 pub(super) fn scene(s: &mut State, map: MissionMap) {
     s.fixture = true;
     s.conn = Conn::Ready;
@@ -692,7 +692,7 @@ pub(super) fn scene(s: &mut State, map: MissionMap) {
     // band and the status bar: a snapshot is one frame, so the page must
     // know its size before its own layout reports it.
     let [w, h] = window_size();
-    s.mission.size = [w, h - 76.];
+    s.mission.size = [w, h - 52.];
     super::set_map(s, map);
 }
 

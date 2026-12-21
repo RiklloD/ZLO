@@ -1,16 +1,45 @@
-//! The page's flat vocabulary: surfaces, inks and the small round state marks.
+//! What the page is made of besides the garden: one scale of type, the
+//! signal inks, and the pane of smoked glass everything read at length lies
+//! on. Every size, weight and line height of the page's chrome is one of the
+//! seven below.
+
 use crate::design::{Palette, themes};
-use rune::{Color, El, LineCap, Shape, TextStyle, el};
-use zlo_client::mission::MapTaskState;
+use rune::{BackdropBlur, Color, El, Shadow, TextStyle, el};
 
-pub const PANEL_RADIUS: f32 = 14.;
-pub const CONTROL_RADIUS: f32 = 8.;
+/// A pane's corner, a control's on it, and a field's.
+pub const PANEL_RADIUS: f32 = 18.;
+pub const CONTROL_RADIUS: f32 = 9.;
 
-pub fn label(size: f32) -> TextStyle {
-    TextStyle::new(size, 500.).mono().tracking(0.025 * size)
+/// The one name a pane is about.
+pub fn title() -> TextStyle {
+    TextStyle::new(25., 600.).lh(30.).tracking(-0.55)
+}
+/// A question, or the one thing being done right now.
+pub fn lead() -> TextStyle {
+    TextStyle::new(18., 600.).lh(25.).tracking(-0.26)
+}
+/// What is read at length.
+pub fn reading() -> TextStyle {
+    TextStyle::new(15., 400.).lh(23.).tracking(-0.05)
+}
+/// A name in a list.
+pub fn name() -> TextStyle {
+    TextStyle::new(14., 500.).lh(19.).tracking(-0.08)
+}
+/// What a name is, does or found: the line under it, a word to press.
+pub fn line() -> TextStyle {
+    TextStyle::new(13., 400.).lh(18.)
+}
+/// [`line`] for a word that is pressed.
+pub fn word() -> TextStyle {
+    TextStyle::new(13., 500.).lh(18.)
+}
+/// A time, a key, a heading over a group.
+pub fn small() -> TextStyle {
+    TextStyle::new(12., 400.).lh(16.).tracking(0.05)
 }
 
-/// Signal and structural pigments keep their meaning across editor themes.
+/// The signal pigments keep their meaning across editor themes.
 fn studio(p: &Palette) -> &'static themes::ThemeSeed {
     themes::find(if p.light {
         themes::DEFAULT_LIGHT_THEME
@@ -19,122 +48,90 @@ fn studio(p: &Palette) -> &'static themes::ThemeSeed {
     })
 }
 
-/// Pale lime (dark) / deep olive-lime (light): active UI, focus & waiting.
-pub fn cobalt(p: &Palette) -> Color {
-    Color::srgb(studio(p).accent)
-}
-/// Electric pale lime fill for primary action buttons on both schemes.
-pub fn lime_fill() -> Color {
-    Color::srgb(0xdafa9c)
-}
-pub fn on_lime_fill() -> Color {
-    Color::srgb(0x111408)
-}
-/// Crisp platinum-white (dark) / deep carbon (light) for running work.
-pub fn working(p: &Palette) -> Color {
-    Color::srgb(if p.light { 0x20201e } else { 0xeceae5 })
-}
-/// Warm lunar bronze for structural rims, orbital hairlines & quote rules.
-pub fn bronze(p: &Palette) -> Color {
-    Color::srgb(if p.light { 0x8a6d56 } else { 0xa08672 })
-}
-/// Lunar ivory / warm white (dark) or deep slate-taupe (light) for
-/// finished unread results — clearly "on track", never competing with red.
-pub fn emerald(p: &Palette) -> Color {
-    Color::srgb(studio(p).success)
-}
-/// Vivid muted red for broken/buggy/stopped work that needs debugging.
+/// Red: broken, and nothing else.
 pub fn crimson(p: &Palette) -> Color {
     Color::srgb(studio(p).danger)
 }
-/// Pale lime (dark) / deep olive-lime (light) for attention / needs you.
+/// Pale lime (dark) / deep olive-lime (light): it waits on the person, and
+/// nothing else.
 pub fn orange(p: &Palette) -> Color {
     Color::srgb(studio(p).warning)
 }
-pub fn line(p: &Palette) -> Color {
-    Color::srgb(if p.light { 0x766f65 } else { 0x7d756c })
+/// The plain wash of a control on glass, at rest and under the pointer.
+pub fn wash(p: &Palette) -> Color {
+    p.text.alpha(if p.light { 0.055 } else { 0.075 })
 }
-pub fn rule(p: &Palette) -> Color {
-    Color::srgb(if p.light { 0x141413 } else { 0xffffff }).alpha(0.10)
+pub fn wash_hover(p: &Palette) -> Color {
+    p.text.alpha(if p.light { 0.10 } else { 0.14 })
 }
-pub fn ground(p: &Palette) -> Color {
-    Color::srgb(studio(p).bg)
-}
-pub fn plate(p: &Palette) -> Color {
-    Color::srgb(studio(p).card)
-}
-pub fn panel(e: El, p: &Palette) -> El {
-    e.radius(PANEL_RADIUS)
-        .fill(plate(p))
-        .border(1., rule(p))
-        .shadow(
-            12.,
-            0.,
-            Color::BLACK.alpha(if p.light { 0.08 } else { 0.36 }),
+
+/// A pane laid over the garden: smoked glass at night, vellum by day. What
+/// is behind it comes through as light and colour only, held down so the
+/// type on it reads the same over bare sand and over the lantern. One lit
+/// edge along the top, where the lamp catches it, and a deep soft shadow.
+///
+/// With frosted surfaces, transparency or the battery spared, it is plain.
+pub fn glass(e: El, p: &Palette) -> El {
+    let clear = crate::design::look::glassy();
+    let ink = if p.light {
+        p.bg.mix(Color::srgb(0xfffdf7), 0.65)
+    } else {
+        p.bg.mix(Color::srgb(0x1f1a14), 0.45)
+    };
+    let e = if clear {
+        let (keep, blur) = if p.light {
+            (0.80, BackdropBlur::new(30.).saturate(1.25))
+        } else {
+            // The lantern is the brightest thing in the room: the glass is
+            // smoked before it is tinted.
+            (0.52, BackdropBlur::new(34.).saturate(1.5).brightness(0.62))
+        };
+        e.fill(ink.alpha(keep)).backdrop_blur(blur)
+    } else {
+        e.fill(ink)
+    };
+    let (lit, dim) = if p.light {
+        (Color::WHITE, Color::srgb(0x4a4238).alpha(0.16))
+    } else {
+        (
+            Color::srgb(0xffe9cc).alpha(0.30),
+            Color::srgb(0xffe9cc).alpha(0.05),
         )
+    };
+    let (deep, near) = if p.light {
+        (
+            Color::srgb(0x4a3b28).alpha(0.20),
+            Color::srgb(0x4a3b28).alpha(0.10),
+        )
+    } else {
+        (Color::BLACK.alpha(0.55), Color::BLACK.alpha(0.35))
+    };
+    e.border_gradient(1., lit, dim)
+        .shadow(28., 70., deep)
+        .box_shadow(Shadow {
+            x: 0.,
+            y: 2.,
+            blur: 8.,
+            spread: 0.,
+            color: near,
+            inset: false,
+        })
 }
 
-pub fn state_ink(p: &Palette, state: MapTaskState) -> Color {
-    match state {
-        MapTaskState::NeedsYou => orange(p),
-        MapTaskState::Working => working(p),
-        MapTaskState::NewResult => emerald(p),
-        MapTaskState::Broken => crimson(p),
-        MapTaskState::Queued | MapTaskState::Limited => line(p),
-        MapTaskState::Done => line(p).alpha(0.75),
-    }
-}
-
-/// Circular beacon backing/mark (replaces brutalist rotated diamond).
-pub fn diamond(d: f32, ink: Color) -> El {
-    el().size(d, d).radius(d / 2.).inert().fill(ink)
-}
-
-/// One circular sign per state, shared by the map, legend, sheet and rail.
-pub fn task_mark(e: El, d: f32, p: &Palette, state: MapTaskState) -> El {
-    let ink = state_ink(p, state);
-    let paper = ground(p);
-    let r = d / 2.;
-    let weight = (0.13 * d).max(1.25);
-    let mark = e.size(d, d).radius(r).center();
-    let dot = |size: f32, col: Color| el().size(size, size).radius(size / 2.).fill(col);
-    match state {
-        MapTaskState::NeedsYou => {
-            let halo = ink.alpha(if p.light { 0.22 } else { 0.26 });
-            mark.fill(halo).child(dot(d * 0.72, ink))
-        }
-        MapTaskState::Working => mark
-            .fill(paper)
-            .border(weight, ink)
-            .child(dot(d * 0.36, ink)),
-        MapTaskState::NewResult => mark.fill(ink),
-        MapTaskState::Broken => {
-            let lo = d * 0.33;
-            let hi = d - lo;
-            mark.fill(paper).border(weight, ink).shape(
-                Shape::new()
-                    .segment([lo, lo], [hi, hi], weight * 0.85, LineCap::Round, ink)
-                    .segment([hi, lo], [lo, hi], weight * 0.85, LineCap::Round, ink),
-            )
-        }
-        MapTaskState::Queued | MapTaskState::Limited => mark
-            .fill(paper)
-            .border(1.25, ink)
-            .border_dash(d / 4.2, d / 4.2),
-        MapTaskState::Done => mark.child(dot(d * 0.48, ink)),
-    }
-}
-
-/// Dead-centered recessed pause bars for circular idle project hubs.
-pub fn standby(d: f32, p: &Palette) -> El {
-    let bar_h = (d * 0.38).max(5.);
-    let bar_w = (d * 0.11).max(1.8);
-    let gap = (d * 0.12).max(2.);
-    let ink = bronze(p).alpha(if p.light { 0.88 } else { 0.80 });
-    rune::row()
-        .gap(gap)
-        .center()
+/// A profile's planet as a ball `d` points across, lit from above like the
+/// ones in the garden.
+pub fn ball(tint: Color, d: f32) -> El {
+    el().size(d, d)
+        .radius(d / 2.)
         .inert()
-        .child(el().size(bar_w, bar_h).radius(bar_w / 2.).fill(ink))
-        .child(el().size(bar_w, bar_h).radius(bar_w / 2.).fill(ink))
+        .a11y_hidden()
+        .radial_gradient(
+            [0.36, 0.24],
+            d * 0.86,
+            [
+                (0., tint.mix(Color::WHITE, 0.34)),
+                (0.30, tint),
+                (1., tint.mix(Color::BLACK, 0.66)),
+            ],
+        )
 }

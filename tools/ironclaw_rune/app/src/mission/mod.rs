@@ -12,7 +12,9 @@
 //! | `bar.rs` | what the person says, and to whom |
 //! | `queue.rs` | what needs the person: decisions and their safety rules |
 //! | `titlebar.rs`, `index.rs` | the titlebar's few quiet words, the sidebar |
-//! | `sheet.rs`, `ledger.rs` | a thread's brief, settled history |
+//! | `pane.rs`, `optics.rs` | the glass on the right, the page's type and inks |
+//! | `sheet.rs`, `ask.rs` | a thread's brief, and the question it holds |
+//! | `ledger.rs`, `now.rs` | settled history, what is going on everywhere |
 //! | `settling.rs` | a project leaving the garden: the toast, undo |
 //! | `command.rs` | what the command menu lists and finds here |
 //! | `live.rs` | the gateway: reads, the hint stream, every change, peers |
@@ -23,10 +25,13 @@
 //! [`apply_hint`], both fed by `live`. The view reads the store and what is
 //! open; the camera and the bodies write `Live` values and never rebuild it.
 
+mod ask;
 pub mod bar;
+pub mod chrome_scenes;
 mod command;
 pub mod demo;
 pub mod dense;
+mod drawer;
 pub mod fixtures;
 pub mod glaze;
 mod index;
@@ -36,8 +41,10 @@ pub mod live;
 pub mod model;
 mod names;
 pub mod nova;
+mod now;
 mod optics;
 pub mod orrery;
+mod pane;
 pub mod queue;
 mod settling;
 pub mod sheet;
@@ -45,6 +52,9 @@ pub mod sky;
 mod stage;
 mod titlebar;
 mod words;
+
+#[cfg(test)]
+mod chrome_tests;
 
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -60,11 +70,11 @@ use sky::{Kept, Sky};
 pub use command::{command_entries, command_search, open_from_command};
 pub use index::sidebar_view;
 pub use input::{on_key, on_key_capture, poll};
+pub use pane::{toggle_history, toggle_side};
 use settling::{finish_settle, settle_due};
 pub use settling::{settle, settle_all_read, undo_settle};
 use stage::go_to_attention;
 pub use stage::{next_attention, view};
-
 
 /// Below this width a side panel covers the garden.
 pub const NARROW_W: f32 = 860.;
@@ -106,7 +116,12 @@ pub struct MissionState {
     pub queue: queue::QueueState,
     /// The open sheet (L3, or Nova's from anywhere).
     pub sheet: Option<sheet::Sheet>,
+    /// What is being written in the sheet's field.
+    pub reply: rune::TextEdit,
     pub ledger: Option<ledger::Ledger>,
+    /// The person keeps the right panel open: with nothing else on it, it
+    /// says what is going on.
+    pub now: bool,
     /// The open "Parked" or "+ n more" drawer.
     pub drawer: Option<NodeId>,
     pub toast: Option<Toast>,
@@ -163,7 +178,14 @@ pub(super) fn ambient(s: &State) -> bool {
 /// The room a side panel takes from the garden's right: none when there is
 /// no panel, or when it covers the garden in a narrow window.
 fn panel_room(s: &State) -> f32 {
-    if sheet::covers(s) { 0. } else { sheet::room(s) }
+    pane::room(s)
+}
+
+/// The name of a profile.
+fn profile_name(s: &State, profile_id: &str) -> Option<String> {
+    let profiles = &s.mission.store.map.profiles;
+    let found = profiles.iter().find(|p| p.profile_id == profile_id);
+    found.map(|p| p.display_name.clone())
 }
 
 /// Whether a profile is in view under the section filter.
@@ -386,6 +408,7 @@ pub fn toggle(s: &mut State) {
 
 /// Back to the classic sidebar and chat.
 pub fn classic(s: &mut State) {
+    sheet::leave_draft(s);
     s.page = if s.chat.is_some() {
         Page::Chat
     } else {
@@ -401,9 +424,9 @@ pub fn focus_profile(s: &mut State, profile_id: &str) {
     if s.mission.sky.planet(profile_id).is_none() {
         return;
     }
+    sheet::close(s);
     s.mission.focus = Some(profile_id.to_string());
     s.mission.selected = None;
-    s.mission.sheet = None;
     s.mission.drawer = None;
     s.mission.hover = None;
     s.mission.bar.picked = None;
@@ -420,7 +443,7 @@ pub fn focus_profile(s: &mut State, profile_id: &str) {
 
 /// Close the sheet, the ledger and any drawer. Nothing about a run changes.
 pub fn close_panels(s: &mut State) {
-    s.mission.sheet = None;
+    sheet::close(s);
     s.mission.ledger = None;
     s.mission.drawer = None;
     s.mission.selected = None;

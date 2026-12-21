@@ -1,0 +1,143 @@
+//! Scenes of the chrome round the garden: the right panel with nothing
+//! selected, the sidebar docked and peeking, and the sheets a day does not
+//! always bring.
+
+use zlo_client::mission::{MapProjectState as P, MapTaskState as T};
+
+use super::NodeId;
+use super::fixtures::{NOW, day, day_busy, empty, profile, project, said, scene, sheet_on, task};
+use crate::state::State;
+
+const MINUTE: i64 = 60_000;
+
+/// `mission-now`: nothing selected, the right panel open.
+pub fn now(s: &mut State) {
+    scene(s, day_busy());
+    s.mission.now = true;
+    s.mission.rig.still();
+}
+
+/// `mission-now-quiet`: the same, when nothing goes on.
+pub fn now_quiet(s: &mut State) {
+    scene(s, empty());
+    s.mission.now = true;
+    s.mission.rig.still();
+}
+
+/// `mission-sidebar`: the profiles docked beside the garden, one entered.
+pub fn sidebar(s: &mut State) {
+    scene(s, day_busy());
+    dock(s);
+    super::focus_profile(s, "zlo");
+    s.mission.rig.still();
+}
+
+/// `mission-sidebar-many`: twenty profiles in three sections, docked.
+pub fn sidebar_many(s: &mut State) {
+    super::fixtures::crowded(s);
+    dock(s);
+}
+
+fn dock(s: &mut State) {
+    s.prefs.sidebar_hidden = false;
+    s.workspace.sidebar = crate::workspace::sidebar_pane(&s.prefs);
+    s.mission.size[0] -= s.workspace.sidebar.width();
+    s.mission.rig.still();
+}
+
+/// `mission-sidebar-peek`: folded, brought out by the window's left edge.
+pub fn sidebar_peek(s: &mut State) {
+    scene(s, day_busy());
+    s.workspace.sidebar.peek();
+}
+
+/// `mission-broken`: a project whose name runs on, stopped on an error.
+pub fn broken(s: &mut State) {
+    let mut map = day();
+    let mut failed = task("ops-restore", "Restore the photo library", T::Broken);
+    failed.last_activity_at = NOW - 40 * MINUTE;
+    let mut p = project(
+        "ops",
+        "Move the family photo library from the old disk to the server and check every album against it",
+        P::Open,
+        vec![
+            failed,
+            task("ops-copy", "Copy 214 GB to the server", T::Done),
+        ],
+    );
+    p.last_activity_at = NOW - 40 * MINUTE;
+    p.outcome = Some("The old disk stopped answering after 181 GB. Nothing on it was changed; the copy can go on from where it stopped once the disk is back.".into());
+    map.profiles[0].projects.push(p);
+    scene(s, map);
+    sheet_on(
+        s,
+        NodeId::Project("ops".into()),
+        vec![said(
+            "msg:1",
+            "Move the photo library over and compare every album.",
+        )],
+    );
+}
+
+/// `mission-work`: a finished project's sheet, turned to the whole work.
+pub fn work(s: &mut State) {
+    super::fixtures::sheet_result(s);
+    if let Some(sheet) = s.mission.sheet.as_mut() {
+        sheet.work = true;
+    }
+}
+
+/// `mission-plain`: the same day with frosted surfaces switched off.
+pub fn plain(s: &mut State) {
+    super::fixtures::sheet_decision(s);
+    s.prefs.frosted_menus = false;
+}
+
+/// `mission-one`: one profile, and nothing beside it.
+pub fn one(s: &mut State) {
+    let mut map = day();
+    map.profiles.truncate(1);
+    let id = map.profiles[0].profile_id.clone();
+    map.attention.retain(|a| a.profile_id == id);
+    scene(s, map);
+    s.mission.now = true;
+    s.mission.rig.still();
+}
+
+/// `mission-none`: no profile at all.
+pub fn none(s: &mut State) {
+    let mut map = empty();
+    map.profiles.clear();
+    scene(s, map);
+    dock(s);
+    s.mission.now = true;
+}
+
+/// `mission-drawer`: sixty projects in one profile with a long name, and
+/// the drawer of those past its moons.
+pub fn drawer(s: &mut State) {
+    let mut map = day();
+    let projects = (0..60)
+        .map(|n| {
+            let state = if n % 3 == 0 { P::Open } else { P::Parked };
+            let mut p = project(
+                &format!("many-{n}"),
+                &format!("Errand number {n} for the spring move"),
+                state,
+                Vec::new(),
+            );
+            p.last_activity_at = NOW - i64::from(n) * 47 * MINUTE;
+            p
+        })
+        .collect();
+    map.profiles.push(profile(
+        "sixty",
+        "Everything about the house and the move in April",
+        412,
+        projects,
+    ));
+    scene(s, map);
+    super::focus_profile(s, "sixty");
+    s.mission.drawer = Some(NodeId::More("sixty".into()));
+    s.mission.rig.still();
+}
