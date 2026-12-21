@@ -24,6 +24,9 @@ pub(super) const FOCAL: f32 = 1600.;
 pub(super) const FLIGHT: f32 = 0.62;
 pub(super) const TURN: f32 = 0.7;
 pub(super) const SETTLE: f32 = 0.5;
+/// And a thing to rise under the pointer.
+pub(super) const HOLD: f32 = 0.34;
+pub(super) const WAKE: f32 = 0.9;
 /// A pull that has rested this long lets go.
 pub(super) const LET_GO: f64 = 0.12;
 /// Where Nova's lantern stands, and its radius.
@@ -109,6 +112,8 @@ pub(super) struct Globe {
     pub(super) open: Glide,
     /// The swell of something landing on it.
     pub(super) hit: Glide,
+    /// The pointer is on it: it rises off the sand.
+    pub(super) held: Glide,
 }
 
 pub(super) struct Satellite {
@@ -118,6 +123,7 @@ pub(super) struct Satellite {
     pub(super) show: Glide,
     pub(super) lit: Glide,
     pub(super) chosen: Glide,
+    pub(super) held: Glide,
     pub(super) sign: Sign,
     pub(super) parked: bool,
     pub(super) letters: usize,
@@ -137,7 +143,11 @@ pub struct Rig {
     pub(super) clock: Option<f64>,
     /// The next frame lands everything: the first one, a resize, a still.
     pub(super) snap: bool,
+    /// Lit already; if not, the next frame starts from the dark.
+    pub(super) woken: bool,
     pub(super) yaw: Glide,
+    /// The hand has just left it: seconds since, until it has settled.
+    pub(super) loose: Option<f32>,
     pub(super) tilt: Glide,
     pub(super) sway: [Glide; 2],
     pub(super) depth: Glide,
@@ -154,6 +164,8 @@ pub struct Rig {
     /// The entered planet's ring, turned by hand.
     pub(super) ring: Glide,
     pub(super) chosen: Option<String>,
+    /// How near the camera stands to a planet, and how far it tips over it.
+    pub(super) close: [Glide; 2],
     pub(super) aim: [Glide; 3],
     pub(super) meet_aim: bool,
     /// What each planet wears, learned with the sky: its hue, glaze and the
@@ -162,12 +174,16 @@ pub struct Rig {
     pub(super) dials: HashMap<String, usize>,
     pub(super) letters: HashMap<String, usize>,
     pub(super) signs: HashMap<String, Sign>,
+    /// How many moons it has.
+    pub(super) crowd: HashMap<String, usize>,
     pub(super) globes: BTreeMap<String, Globe>,
     pub(super) moons: BTreeMap<String, Satellite>,
     pub(super) tags: HashMap<NodeId, Tag>,
     pub lamp: Tag,
     pub(super) links: LiveShape,
     pub(super) flare: Glide,
+    /// How far the lantern has been lit: 0 when the page opens.
+    pub(super) wake: Glide,
     pub(super) sparks: Vec<Spark>,
     pub(super) drift: f32,
     pub(super) ripple: Glide,
@@ -188,7 +204,9 @@ impl Default for Rig {
             scene: Scene::default(),
             clock: None,
             snap: true,
+            woken: true,
             yaw: Glide::at(0.),
+            loose: None,
             tilt: Glide::default(),
             sway: Default::default(),
             depth: Glide::default(),
@@ -201,18 +219,21 @@ impl Default for Rig {
             heading: Glide::default(),
             ring: Glide::default(),
             chosen: None,
+            close: Default::default(),
             aim: Default::default(),
             meet_aim: true,
             hues: HashMap::new(),
             dials: HashMap::new(),
             letters: HashMap::new(),
             signs: HashMap::new(),
+            crowd: HashMap::new(),
             globes: BTreeMap::new(),
             moons: BTreeMap::new(),
             tags: HashMap::new(),
             lamp: Tag::default(),
             links: LiveShape::default(),
             flare: Glide::default(),
+            wake: Glide::at(1.),
             sparks: Vec::new(),
             drift: 0.,
             ripple: Glide::default(),
@@ -245,6 +266,13 @@ impl Rig {
         self.snap = true;
     }
 
+    /// The page opens: everything stands in its place, and the lantern is
+    /// lit.
+    pub fn light_up(&mut self) {
+        self.snap = true;
+        self.woken = false;
+    }
+
     pub fn tag(&self, id: &NodeId) -> Option<&Tag> {
         self.tags.get(id)
     }
@@ -258,6 +286,7 @@ impl Rig {
             self.dials.insert(p.profile_id.clone(), p.dial);
             self.letters.insert(p.profile_id.clone(), letters);
             self.signs.insert(p.profile_id.clone(), p.tally.sign());
+            self.crowd.insert(p.profile_id.clone(), p.moons.len());
         }
     }
 
@@ -357,11 +386,19 @@ impl Rig {
         let g = if ring { &mut self.ring } else { &mut self.yaw };
         g.to += speed * 0.22;
         self.tilt.to = 0.;
+        self.let_go();
+    }
+
+    /// Nobody turns the garden any more: it comes to rest where the lantern
+    /// hides no planet.
+    pub fn let_go(&mut self) {
+        self.loose = Some(0.);
     }
 
     /// Bring the planet at `angle` to the front.
     pub fn face(&mut self, angle: f32) {
         self.yaw.turn_to(FRAC_PI_2 - angle);
+        self.let_go();
     }
 
     /// The pointer leans the camera a hair, so depth is felt at rest.

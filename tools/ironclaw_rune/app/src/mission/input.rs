@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 use rune::{Key, KeyEvent, Tx};
 
 use super::model::NodeId;
-use super::{asking, next_attention, rest, stage, talk, undo_settle};
-use super::{back, bar, finish_settle, focus_profile, index, ledger, live, queue};
+use super::{ask, asking, next_attention, rest, stage, talk, undo_settle};
+use super::{back, bar, finish_settle, focus_profile, index, ledger, live, queue, sheet};
 use crate::state::{Page, State};
 
 /// Timers, all one-shot: finish a settle, settle what was read hours ago,
@@ -154,8 +154,9 @@ fn turn(s: &mut State, forward: bool, tx: &mut Tx) -> bool {
 
 /// The page's keys.
 ///
-/// - Typing goes to Nova (up close, to the profile there); `/` opens the
-///   conversation and `@` picks who the words are for.
+/// - Typing goes to the open sheet's field, else to Nova (up close, to the
+///   profile there); `/` opens the conversation and `@` picks who the words
+///   are for.
 /// - `Left` and `Right` go round the planets, `Enter` goes in, `Esc` and `0`
 ///   back out one place. `Tab` and the arrows walk the sidebar.
 /// - `Space` goes to the next thing that needs the person. `1`-`9` take the
@@ -180,9 +181,8 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // "Show the work"): only `Esc` is the map's.
     let m = &s.mission;
     let bar_has = m.bar.input.focused;
-    let field_has = m.ledger.as_ref().is_some_and(|l| l.query.focused)
-        || (m.sheet.as_ref().is_some_and(|x| x.work)
-            && s.chat.as_ref().is_some_and(|c| c.composer.focused));
+    let sheet_has = sheet::writing(s);
+    let field_has = sheet_has || m.ledger.as_ref().is_some_and(|l| l.query.focused);
     if bar_has || field_has {
         if ev.key != Key::Escape {
             return false;
@@ -190,6 +190,10 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         tx.animated();
         if bar_has {
             bar::dismiss(s);
+            return true;
+        }
+        if sheet_has {
+            sheet::rest(s);
             return true;
         }
         return back(s);
@@ -205,7 +209,8 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     match &ev.key {
         Key::Escape => {
             tx.animated();
-            back(s)
+            // With nowhere left to back out of, the right panel goes.
+            back(s) || std::mem::take(&mut s.mission.now)
         }
         Key::Enter => queue::enter(s, tx) || index::activate(s, tx),
         Key::Tab | Key::Down => index::walk(s, !ev.mods.shift || ev.key == Key::Down, tx),
@@ -222,13 +227,16 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 bar::focus(s, "@");
                 true
             }
-            // `/` opens the conversation, or up close the line to the
-            // profile or task the person is at.
+            // `/` puts the caret in the open sheet, else opens the
+            // conversation, or up close the line to the profile there.
             "/" => {
+                tx.animated();
+                if sheet::write(s, "") {
+                    return true;
+                }
                 if bar::address(s) == bar::Address::Nova {
                     talk::open(s, tx);
                 } else {
-                    tx.animated();
                     bar::focus(s, "");
                 }
                 true
@@ -249,16 +257,10 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             "r" => rest::read_next(s, tx),
             digit if digit.parse::<usize>().is_ok_and(|n| (1..=9).contains(&n)) => {
                 let n = digit.parse::<usize>().unwrap_or(1);
-                if queue::take_number(s, n, tx) {
+                if ask::take_number(s, n, tx) || queue::take_number(s, n, tx) {
                     return true;
                 }
-                let Some(id) = s
-                    .mission
-                    .sky
-                    .planets
-                    .get(n - 1)
-                    .map(|p| p.profile_id.clone())
-                else {
+                let Some(id) = index::order(s).get(n - 1).map(|p| p.profile_id.clone()) else {
                     return false;
                 };
                 tx.animated();
@@ -266,9 +268,11 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 focus_profile(s, &id);
                 true
             }
-            // Anything else printable starts a message in the bar.
+            // Anything else printable starts a message.
             typed if !typed.is_empty() && typed.chars().all(|c| !c.is_control()) => {
-                bar::focus(s, typed);
+                if !sheet::write(s, typed) {
+                    bar::focus(s, typed);
+                }
                 true
             }
             _ => false,
@@ -283,7 +287,15 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// hears it: this is where Backspace in the bar's empty field lets a picked
 /// `@profile` go, back to the open sheet's task or the camera's profile.
 pub fn on_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if s.page != Page::Mission || !s.mission.bar.input.focused {
+    if s.page != Page::Mission {
+        return false;
+    }
+    if ev.key == Key::Escape && sheet::writing(s) {
+        tx.animated();
+        sheet::rest(s);
+        return true;
+    }
+    if !s.mission.bar.input.focused {
         return false;
     }
     if ev.key == Key::Escape {

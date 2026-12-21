@@ -1,71 +1,28 @@
-//! Getting sucked in: the sheet that opens over the map on a project or a
-//! task. It is not another chat: it hosts the thread's own
-//! `ChatState` (the one the classic view shows) in a **brief** presentation.
+//! What one task or project is, readable in five seconds: whose it is, its
+//! name, how it stands, then the one thing that matters now (the question it
+//! asks, what it is doing, or what came of it). It hosts the thread's own
+//! `ChatState`, the one the classic view shows, in a **brief** presentation:
+//! no reasoning, no tool rows.
 //!
-//! 1. Where it sits: the node's own mark, its profile and project, then
-//!    the title, and one quiet line of state, time and place.
-//! 2. If it needs the person: the question (`queue::card`), which then
-//!    leads the sheet and the title steps back.
-//! 3. One column: what the person asked, the outcome, the latest answer.
-//!    No captions over the obvious, no boxes. No reasoning, no tool rows.
-//! 4. The subagents, one line each.
-//! 5. "Show the work" swaps the brief for the whole transcript in place;
-//!    "Open full thread" leaves the map for the classic chat pane.
-//!
-//! The sheet is the node it came from: it unrolls from the node's side,
-//! a thin tether runs from the node to its header's mark and follows the
-//! camera ([`tether`]); on `Esc` the tether draws back into the node as
-//! the sheet leaves. The ledger
-//! opens the same way from its profile's core. `Esc` touches nothing about
-//! the run. The camera moves the focused profile into what the sheet leaves
-//! free (`mission::insets`).
+//! The person's own prompt is quoted, quieter than the answer. Everything
+//! that acts on the thread sits at the foot, under a field to answer or go
+//! on in: "Show the work" swaps the brief for the whole transcript in place,
+//! "Open full thread" leaves for the classic chat. Closing it touches
+//! nothing about the run.
 
-use rune::{
-    Color, Edge, Effect, El, Reveal, ScrollSpec, TextStyle, Transition, Tx, Vec2, col, el, row,
-    text,
-};
+use rune::{Cursor, El, Tx, col, el, row, text};
 use rune_kit::Kit;
-use zlo_client::mission::{MapEnvironment, MapProjectState, MapTaskState};
+use zlo_client::mission::{MapProjectState, MapTaskState};
 use zlo_client::orchestration::TaskStatus;
 use zlo_client::transcript::Row;
 
 use super::model::NodeId;
-use super::optics;
-use super::queue::{self, Weight};
-use super::words::{elapsed, project_state_label, task_state_label};
+use super::pane::{self, Face, GUTTER, WORD_PAD, word};
+use super::sky::{Sign, sign_of};
+use super::{ask, optics, words};
 use crate::state::{Page, State};
 
-pub const SHEET_W: f32 = 520.;
-
-/// Type sizes in points for panels, index and titlebar. The decision
-/// question is shared with Nova and sized in `queue`.
-pub(super) mod scale {
-    /// A sheet's or the ledger's title.
-    pub const TITLE: f32 = 23.;
-    /// A profile's name where it is the subject.
-    pub const PROFILE: f32 = 18.;
-    /// A profile's name in a list.
-    pub const PROFILE_LIST: f32 = 16.;
-    pub const PROJECT: f32 = 13.5;
-    /// Task names and body text.
-    pub const BODY: f32 = 12.5;
-    /// Secondary lines and captions, always dim.
-    pub const SECONDARY: f32 = 11.5;
-}
-
-/// The panels' side margin: the column the type hangs from.
-pub(super) const GUTTER: f32 = 24.;
-/// Let button and field padding hang in the gutter so their text lines
-/// up with the column on both sides.
-pub(super) const CONTROL_INSET: f32 = GUTTER - queue::BUTTON_PAD;
-/// The header's first line (the mark, the place, the actions).
-pub(super) const HEAD_TOP: f32 = 16.;
-pub(super) const HEAD_ROW: f32 = 28.;
-/// How far the header's mark is lifted to stand level with its words.
-const MARK_LIFT: f32 = 1.;
-const MARK_D: f32 = 12.;
-
-/// The open sheet. The map node it stands on is `MissionState::selected`.
+/// The open sheet. The body it stands beside is `MissionState::selected`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Sheet {
     /// The thread it shows.
@@ -75,35 +32,13 @@ pub struct Sheet {
     pub work: bool,
 }
 
-/// The sheet's width: beside the map, or all of it in a narrow window.
-pub fn width(s: &State) -> f32 {
-    let w = s.mission.size[0];
-    if covers(s) { w } else { SHEET_W.min(w * 0.46) }
-}
-
-/// A narrow window: the sheet covers the map and the bar stays.
-pub fn covers(s: &State) -> bool {
-    s.mission.size[0] < super::NARROW_W
-}
-
-/// The room a side panel (sheet or ledger) takes from the map's right.
-pub fn room(s: &State) -> f32 {
-    let open = s.mission.sheet.is_some() || s.mission.ledger.is_some();
-    if open && !covers(s) {
-        width(s) + 12.
-    } else {
-        0.
-    }
-}
-
-/// Make the thread's chat the open one without leaving the map.
+/// Make the thread's chat the open one without leaving the garden.
 pub(super) fn host(s: &mut State, thread_id: &str) {
     if s.chat.as_ref().is_none_or(|c| c.thread_id != thread_id) {
         crate::workspace::open_thread(s, thread_id.to_string());
     }
     s.page = Page::Mission;
     if let Some(c) = s.chat.as_mut() {
-        // The bar is the composer here.
         c.composer.focused = false;
     }
 }
@@ -113,6 +48,7 @@ pub(super) fn host(s: &mut State, thread_id: &str) {
 /// knows.
 pub fn open(s: &mut State, thread_id: &str, title: String, remote: bool, tx: &mut Tx) {
     tx.animated();
+    leave_draft(s);
     s.mission.ledger = None;
     s.mission.drawer = None;
     s.mission.sheet = Some(Sheet {
@@ -123,10 +59,12 @@ pub fn open(s: &mut State, thread_id: &str, title: String, remote: bool, tx: &mu
     if !remote {
         host(s, thread_id);
     }
+    take_draft(s);
 }
 
 /// Close the sheet. The run it showed is untouched.
 pub fn close(s: &mut State) -> bool {
+    leave_draft(s);
     if s.mission.sheet.take().is_none() {
         return false;
     }
@@ -134,7 +72,7 @@ pub fn close(s: &mut State) -> bool {
     true
 }
 
-/// Leave the map for the thread's full chat: steer, queue, goal, files.
+/// Leave the garden for the thread's full chat: steer, queue, goal, files.
 pub fn open_full(s: &mut State) {
     let Some(thread) = s.mission.sheet.as_ref().and_then(|x| x.thread.clone()) else {
         return;
@@ -143,400 +81,326 @@ pub fn open_full(s: &mut State) {
     super::open_thread(s, &thread);
 }
 
-/// Editorial heading for a list in the brief.
-fn caption(s: &State, name: &str) -> El {
-    text(name.to_uppercase())
-        .font(optics::label(11.))
-        .color(s.palette.text_faint)
+/// The open sheet's own chat, when this computer holds it.
+fn chat(s: &State) -> Option<&crate::chat::ChatState> {
+    let thread = s.mission.sheet.as_ref()?.thread.as_deref()?;
+    crate::chat::chat_ref(s, thread)
 }
 
-/// The ink a node wears on the map: pale lime while it needs the person,
-/// platinum while it works, lunar bronze for a result nobody has read, else plain.
-pub(super) fn node_ink(s: &State, id: &NodeId) -> Color {
-    let p = &s.palette;
-    let store = &s.mission.store;
-    match id {
-        NodeId::Task(thread) => match store.task(thread).map(|t| t.state) {
-            Some(MapTaskState::NeedsYou) => p.warning,
-            Some(MapTaskState::Working) => optics::working(p),
-            Some(MapTaskState::NewResult) => optics::emerald(p),
-            Some(MapTaskState::Broken) => optics::crimson(p),
-            _ => p.text_muted,
-        },
-        NodeId::Project(project_id) => match store.project(project_id) {
-            Some(x) if x.tasks.iter().any(|t| t.state == MapTaskState::Broken) => {
-                optics::crimson(p)
-            }
-            Some(x) if x.tasks.iter().any(|t| t.state == MapTaskState::NeedsYou) => p.warning,
-            Some(x) => match x.state {
-                MapProjectState::Open => optics::working(p),
-                MapProjectState::CompleteUnread => optics::emerald(p),
-                _ => p.text_muted,
-            },
-            None => p.text_muted,
-        },
-        NodeId::Profile(profile_id) => s
-            .mission
-            .sky
-            .planet(profile_id)
-            .map_or(p.text_muted, |x| super::words::sign_ink(p, x.tally.sign())),
-        _ => p.text_muted,
+/// Put the keys in the open sheet's field, with `typed` as its next
+/// characters. `false` when it has none.
+pub(super) fn write(s: &mut State, typed: &str) -> bool {
+    if chat(s).is_none() {
+        return false;
+    }
+    let reply = &mut s.mission.reply;
+    reply.focused = true;
+    if !typed.is_empty() {
+        reply.insert(typed);
+    }
+    true
+}
+
+/// Whether the open sheet's field has the keys.
+pub(super) fn writing(s: &State) -> bool {
+    s.mission.reply.focused && chat(s).is_some()
+}
+
+/// Hand the keys back to the garden. What was typed stays in the field.
+pub(super) fn rest(s: &mut State) {
+    s.mission.reply.focused = false;
+}
+
+/// The field starts with the thread's own draft, and leaves what was not
+/// sent there: the full thread and the next visit go on from it. (It is not
+/// the composer itself: the chat stays mounted under the garden, and one
+/// text cannot have its caret in two fields.)
+fn take_draft(s: &mut State) {
+    let draft = chat(s).map(|c| c.composer.text.to_string());
+    s.mission.reply.replace_text(draft.unwrap_or_default());
+    s.mission.reply.focused = false;
+}
+
+pub(super) fn leave_draft(s: &mut State) {
+    if chat(s).is_none() {
+        return;
+    }
+    rest(s);
+    let State { chat, mission, .. } = s;
+    if let Some(c) = chat.as_mut()
+        && c.composer.text != mission.reply.text
+    {
+        c.composer.replace_text(mission.reply.text.to_string());
     }
 }
 
-/// The node's own circular mark, small.
-pub(super) fn node_mark(s: &State, id: &NodeId, d: f32) -> El {
-    let p = &s.palette;
-    let ink = node_ink(s, id);
-    let disc = || el().size(d, d).radius(d / 2.);
-    let mark = match id {
-        NodeId::Task(thread) => match s.mission.store.task(thread) {
-            Some(task) => optics::task_mark(el(), d, p, task.state),
-            None => disc().fill(ink),
-        },
-        NodeId::Project(project_id) => {
-            let project = s.mission.store.project(project_id);
-            let ring = disc().fill(optics::plate(p)).border(1.4, ink).center();
-            match project.map(|x| x.state) {
-                Some(MapProjectState::CompleteUnread | MapProjectState::CompleteRead) => {
-                    let c = d * 0.42;
-                    ring.child(el().size(c, c).radius(c / 2.).fill(ink))
-                }
-                Some(MapProjectState::Parked) => ring.child(optics::standby(d, p)),
-                _ => ring,
-            }
-        }
-        NodeId::Profile(profile_id) => dial_mark(s, profile_id, d),
-        _ => disc().border(1., ink.alpha(0.6)),
-    };
-    el().size(d, d).center().a11y_hidden().inert().child(mark)
-}
-
-/// A profile's planet, small, in a `d`-point box: a ball in its own glaze's
-/// colour, so a list or a panel names it the way the garden shows it.
-pub(super) fn dial_mark(s: &State, profile_id: &str, d: f32) -> El {
-    let name = s
-        .mission
-        .store
-        .map
-        .profiles
-        .iter()
-        .find(|p| p.profile_id == profile_id)
-        .map_or("", |p| p.display_name.as_str());
-    let (hue, much) = crate::workspace::profile_hue(name);
-    let ball = d * 0.72;
-    el().size(d, d).center().inert().a11y_hidden().child(
-        el().size(ball, ball)
-            .radius(ball / 2.)
-            .fill(super::orrery::tint(hue, f32::from(much))),
-    )
-}
-
-/// The key of the open panel's frame.
-fn panel_key(s: &State) -> String {
-    match s.mission.sheet.as_ref() {
-        Some(sheet) => match &sheet.thread {
-            Some(thread) => format!("mc-sheet-{thread}"),
-            None => "mc-sheet-nova".to_string(),
-        },
-        None => LEDGER_KEY.to_string(),
+/// Send the field: an answer, a word while it works, or the next turn. The
+/// sheet stays, and shows what comes of it.
+fn say(s: &mut State, tx: &mut Tx) {
+    let words = s.mission.reply.text.trim().to_string();
+    if words.is_empty() || chat(s).is_none() {
+        return;
+    }
+    s.mission.reply.replace_text("");
+    leave_draft(s);
+    // Its question takes words: they are the answer, not a message beside it.
+    if let Some(source_ref) = ask::takes_words(s) {
+        tx.animated();
+        super::queue::answer_in_words(s, &source_ref, words);
+        return;
+    }
+    s.mission.reply.focused = true;
+    #[cfg(test)]
+    if let Some(thread_id) = s.chat.as_ref().map(|c| c.thread_id.clone()) {
+        s.mission.live.sent.push(super::live::Request::Message {
+            thread_id,
+            text: words.clone(),
+        });
+    }
+    if !s.fixture {
+        // Files already waiting on the thread's draft go along.
+        let files = s.chat.as_mut().map(|c| std::mem::take(&mut c.staged));
+        crate::chat::send_text(s, words, Vec::new(), files.unwrap_or_default(), None, tx);
     }
 }
 
-pub(super) const LEDGER_KEY: &str = "mc-ledger-panel";
-
-/// What the header and the brief read off the map for the open node.
+/// What the sheet reads off the map for the open thread.
+#[derive(Default)]
 struct Facts {
-    project_id: Option<String>,
-    place: String,
-    state: String,
-    state_ink: rune::Color,
-    since: Option<i64>,
-    branch: Option<String>,
-    runs_on: Option<MapEnvironment>,
+    profile_id: String,
+    project_id: String,
+    /// The project a task belongs to: its id and name.
+    under: Option<(String, String)>,
+    standing: Option<words::Standing>,
+    /// What it holds up, where it runs, and on which branch.
+    also: Vec<String>,
+    /// The computer it runs on, when that is another one.
+    computer: Option<String>,
+    doing: Option<String>,
+    /// Why a long run may want a look.
+    heat: Option<String>,
     outcome: Option<String>,
     goal: Option<String>,
     keep: bool,
     unread: bool,
-    subagents: (u32, u32),
+    idle: bool,
+    live_subagents: u32,
 }
 
-/// A result as the sheet's headline: what it states, in plain words. The
-/// document itself is the thread below.
-fn said(outcome: Option<&str>) -> Option<String> {
-    outcome
-        .map(super::words::gist)
-        .filter(|found| !found.is_empty())
-}
-
-fn facts(s: &State, sheet: &Sheet) -> Facts {
-    let p = &s.palette;
+fn facts(s: &State, thread: &str) -> Option<Facts> {
     let store = &s.mission.store;
-    let thread = sheet.thread.as_deref().unwrap_or_default();
-    let located = store.locate(thread);
+    let (profile, project) = store.locate(thread)?;
     let task = store.task(thread);
-    let mut f = Facts {
-        project_id: located.map(|(_, project)| project.project_id.clone()),
-        place: sheet.title.clone(),
-        state: String::new(),
-        state_ink: p.text_muted,
-        since: None,
-        branch: None,
-        runs_on: None,
-        outcome: None,
-        goal: None,
-        keep: false,
-        unread: false,
-        subagents: (0, 0),
+    let now = s.mission.now_ms();
+    let asked: Vec<_> = store
+        .map
+        .attention
+        .iter()
+        .filter(|a| a.thread_id == thread || a.root_thread_id == thread)
+        .collect();
+    let raised = asked.iter().map(|a| a.raised_at).min();
+    let (runs_on, branch) = match task {
+        Some(t) => (&t.runs_on, &t.worktree_branch),
+        None => (&project.runs_on, &project.worktree_branch),
     };
-    let Some((profile, project)) = located else {
-        return f;
-    };
-    f.keep = project.keep;
-    f.goal = project.goal.as_ref().map(|g| g.objective.clone());
-    f.unread = project.state == MapProjectState::CompleteUnread
-        || project
-            .tasks
-            .iter()
-            .any(|t| t.state == MapTaskState::NewResult);
-    match task {
-        Some(task) => {
-            f.place = format!("{} › {}", profile.display_name, project.title);
-            f.state = task_state_label(task.state).into();
-            if task.state == MapTaskState::NeedsYou {
-                f.state_ink = p.warning;
-            }
-            f.since = task.working_since;
-            f.branch = task.worktree_branch.clone();
-            f.runs_on = task.runs_on.clone();
-            f.outcome = said(task.outcome.as_deref());
-            f.subagents = (task.live_subagents, task.total_subagents);
-        }
-        None => {
-            f.place = profile.display_name.clone();
-            f.state = project_state_label(project.state).into();
-            f.since = project.working_since;
-            f.branch = project.worktree_branch.clone();
-            f.runs_on = project.runs_on.clone();
-            f.outcome = said(project.outcome.as_deref());
-            f.subagents = (project.live_subagents, project.total_subagents);
-        }
+    let mut also = Vec::new();
+    match asked.iter().map(|a| a.blocks).sum::<u32>() {
+        0 => {}
+        1 => also.push("holding up a task".to_string()),
+        n => also.push(format!("holding up {n} tasks")),
     }
-    f
-}
-
-/// The header's first line: the node's mark, where it sits, and the few
-/// actions. Shared by the sheet and the ledger, so both hang from one
-/// column and land the tether on the same mark.
-pub(super) fn head_row(s: &State, mark: Option<El>, place: String, actions: El) -> El {
-    let p = &s.palette;
-    let mut line = row().w_full().h(HEAD_ROW).gap(10.).center_y();
-    if let Some(mark) = mark {
-        // Centre the mark on the capitals, above the font's descenders.
-        line = line.child(mark.mb(2. * MARK_LIFT));
-    }
-    line.child(
-        el().grow(1.).min_w(0.).child(
-            text(place.to_uppercase())
-                .font(optics::label(10.5))
-                .color(p.text_faint)
-                .truncate(),
-        ),
-    )
-    .child(actions)
-}
-
-fn header(s: &State, sheet: &Sheet, f: &Facts, deciding: bool) -> El {
-    let p = &s.palette;
-    let mut actions = row().gap(2.).center_y();
-    if let Some(project_id) = &f.project_id {
-        let (keep, read, settle) = (project_id.clone(), project_id.clone(), project_id.clone());
-        actions = actions.child(
-            queue::button(
-                s,
-                "mc-sheet-keep".into(),
-                if f.keep { "Kept" } else { "Keep" },
-                Weight::Quiet,
-            )
-            .help("Keep on the map: it never settles or parks by itself")
-            .on_press(move |s: &mut State| super::toggle_keep(s, &keep)),
-        );
-        if f.unread {
-            actions = actions.child(
-                queue::button(s, "mc-sheet-read".into(), "Mark read", Weight::Quiet)
-                    .on_press(move |s: &mut State| super::mark_read(s, &read)),
-            );
-        }
-        if s.mission.store.can_settle(project_id) {
-            actions = actions.child(
-                queue::button(s, "mc-sheet-settle".into(), "Settle", Weight::Quiet)
-                    .help("Fold it into the profile's core  E")
-                    .on_press(move |s: &mut State, tx: &mut Tx| {
-                        tx.animated();
-                        super::settle(s, &settle, tx);
-                    }),
-            );
-        }
-    }
-    actions = actions.child(
-        queue::button(s, "mc-sheet-close".into(), "Close", Weight::Quiet)
-            .help("Close  Esc")
-            .on_press(|s: &mut State, tx: &mut Tx| {
-                tx.animated();
-                super::back(s);
-            }),
-    );
-    // On a decision the question leads; the title steps back to a name.
-    let title = text(sheet.title.clone())
-        .font(if deciding {
-            crate::design::display(scale::PROFILE)
+    if let Some(env) = runs_on {
+        also.push(if env.reachable {
+            format!("on {}", env.label)
         } else {
-            crate::design::display(scale::TITLE)
-        })
-        .color(if deciding { p.text_muted } else { p.text })
-        .wrap()
-        .max_lines(2);
-    let mark = s
-        .mission
-        .selected
-        .as_ref()
-        .map(|id| node_mark(s, id, MARK_D).key("mc-sheet-mark"));
-    let mut head = col()
+            format!("on {}, which cannot be reached", env.label)
+        });
+    }
+    also.extend(branch.clone());
+    let sign = sign_of(&store.map, project);
+    let (standing, doing, outcome) = match task {
+        Some(t) => (
+            words::task_standing(t, raised, now),
+            &t.live_verb,
+            &t.outcome,
+        ),
+        None => (
+            words::project_standing(project, sign, raised, now),
+            &project.live_verb,
+            &project.outcome,
+        ),
+    };
+    let working = standing.sign == Sign::Working;
+    Some(Facts {
+        profile_id: profile.profile_id.clone(),
+        project_id: project.project_id.clone(),
+        under: task.map(|_| (project.project_id.clone(), project.title.clone())),
+        standing: Some(standing),
+        also,
+        computer: runs_on.as_ref().map(|e| e.label.clone()),
+        doing: doing.as_ref().filter(|_| working).cloned(),
+        heat: task
+            .map_or(project.heat.as_ref(), |t| t.heat.as_ref())
+            .filter(|_| working)
+            .map(|h| h.reason.clone()),
+        outcome: outcome
+            .as_deref()
+            .map(words::gist)
+            .filter(|x| !x.is_empty()),
+        goal: project.goal.as_ref().map(|g| g.objective.clone()),
+        keep: project.keep,
+        unread: project.state == MapProjectState::CompleteUnread
+            || project
+                .tasks
+                .iter()
+                .any(|t| t.state == MapTaskState::NewResult),
+        idle: task.is_none() && project.state == MapProjectState::Parked && sign == Sign::Still,
+        live_subagents: task.map_or(project.live_subagents, |t| t.live_subagents),
+    })
+}
+
+/// The one title, and how it stands.
+fn header(s: &State, sheet: &Sheet, f: &Facts) -> El {
+    let p = &s.palette;
+    let place = if f.profile_id.is_empty() {
+        el()
+    } else {
+        pane::place(s, &f.profile_id, f.under.clone())
+    };
+    let mut name = col().w_full().gap(5.).child(
+        text(sheet.title.clone())
+            .font(optics::title())
+            .color(p.text)
+            .w_full()
+            .wrap_anywhere()
+            .max_lines(3),
+    );
+    if let Some(standing) = &f.standing {
+        let ink = words::sign_ink(p, standing.sign);
+        let mut line = row()
+            .key("mc-sheet-state")
+            .w_full()
+            .child(text(standing.said.clone()).font(optics::word()).color(ink));
+        if !f.also.is_empty() {
+            line = line.child(
+                el().shrink().min_w(0.).child(
+                    text(format!(", {}", f.also.join(", ")))
+                        .font(optics::line())
+                        .color(p.text_muted)
+                        .truncate(),
+                ),
+            );
+        }
+        name = name.child(line);
+    }
+    col()
         .key("mc-sheet-head")
         .w_full()
         .pl(GUTTER)
-        .pr(CONTROL_INSET)
-        .pt(HEAD_TOP)
-        .pb(if deciding { 12. } else { 18. })
-        .border_sides([0., 0., 1., 0.], optics::rule(p))
-        .gap(8.)
-        .child(head_row(s, mark, f.place.clone(), actions))
-        .child(el().w_full().pr(queue::BUTTON_PAD).child(title));
-    if let Some(meta) = meta_line(s, f, deciding) {
-        head = head.child(meta);
-    }
-    head
+        .pr(GUTTER - 8.)
+        .pt(16.)
+        .gap(12.)
+        .child(pane::head(place, pane::close(s, "mc-sheet-close")))
+        .child(el().w_full().pr(8.).child(name))
 }
 
-/// One quiet line under the title: state, how long, branch, where it runs.
-/// Words, not chips; only "needs you" is orange.
-fn meta_line(s: &State, f: &Facts, deciding: bool) -> Option<El> {
+/// One line of who is on it: a name, and how that one stands.
+fn hand(s: &State, title: String, word: &str, sign: Sign) -> El {
     let p = &s.palette;
-    let mut words: Vec<(String, Color)> = Vec::new();
-    // While the question shows, it says what the state would.
-    if !f.state.is_empty() && !deciding {
-        words.push((f.state.clone(), f.state_ink));
-    }
-    if let Some(since) = f.since {
-        words.push((elapsed(since, s.mission.now_ms()), p.text_faint));
-    }
-    if let Some(branch) = &f.branch {
-        words.push((branch.clone(), p.text_faint));
-    }
-    if let Some(env) = &f.runs_on {
-        let line = if env.reachable {
-            format!("on {}", env.label)
-        } else {
-            format!("on {}, unreachable", env.label)
-        };
-        words.push((line, p.text_faint));
-    }
-    if words.is_empty() {
-        return None;
-    }
-    let mut line = row().key("mc-sheet-state").gap(6.).center_y();
-    for (i, (word, ink)) in words.into_iter().enumerate() {
-        if i > 0 {
-            line = line.child(
-                text("·")
-                    .font(TextStyle::new(scale::SECONDARY, 400.))
-                    .color(p.text_faint.alpha(0.6)),
-            );
-        }
-        line = line.child(
-            text(word)
-                .font(TextStyle::new(scale::SECONDARY, 400.).mono())
-                .color(ink)
-                .truncate(),
-        );
-    }
-    Some(line)
-}
-
-/// The subagents of the open thread, one line each: the Agents lanes' data
-/// when the chat has it, else the counts the map carries.
-fn subagents(s: &State, thread: &str, f: &Facts) -> Option<El> {
-    let p = &s.palette;
-    let tasks = crate::chat::chat_ref(s, thread)
-        .map(|c| c.orchestration.tasks.as_slice())
-        .unwrap_or_default();
-    if tasks.is_empty() && f.subagents.1 == 0 {
-        return None;
-    }
-    let mut strip = col()
-        .key("mc-sheet-subs")
+    let quiet = sign == Sign::Still;
+    row()
         .w_full()
-        .gap(8.)
-        .child(caption(s, "Subagents"));
-    if tasks.is_empty() {
-        let (live, total) = f.subagents;
-        return Some(
-            strip.child(
-                text(format!(
-                    "{live} working, {} finished",
-                    total.saturating_sub(live)
-                ))
-                .font(TextStyle::new(scale::BODY, 400.))
-                .color(p.text_muted),
+        .h(34.)
+        .px(WORD_PAD)
+        .gap(12.)
+        .center_y()
+        .radius(optics::CONTROL_RADIUS)
+        .child(
+            el().grow(1.).min_w(0.).child(
+                text(title)
+                    .font(optics::name())
+                    .color(if quiet { p.text_muted } else { p.text })
+                    .truncate(),
             ),
-        );
-    }
-    for task in tasks.iter().take(8) {
-        let (word, ink) = match task.status {
-            TaskStatus::Starting | TaskStatus::Running => ("working", optics::working(p)),
-            TaskStatus::Waiting | TaskStatus::WaitingChildren => ("waiting", p.warning),
-            TaskStatus::Completed => ("done", p.text_faint),
-            TaskStatus::Failed | TaskStatus::Interrupted => ("stopped", optics::crimson(p)),
-            TaskStatus::Cancelled | TaskStatus::Unknown => ("cancelled", p.text_faint),
-        };
-        strip = strip.child(
-            row()
-                .w_full()
-                .gap(8.)
-                .center_y()
-                .child(el().size(5., 5.).radius(2.5).fill(ink))
-                .child(
-                    el().grow(1.).min_w(0.).child(
-                        text(task.title.clone())
-                            .font(TextStyle::new(scale::BODY, 400.))
-                            .color(p.text)
-                            .truncate(),
-                    ),
-                )
-                .child(
-                    text(word)
-                        .font(TextStyle::new(scale::SECONDARY, 400.))
-                        .color(p.text_faint),
-                ),
-        );
-    }
-    if tasks.len() > 8 {
-        strip = strip.child(
-            text(format!("+ {} more", tasks.len() - 8))
-                .font(TextStyle::new(scale::SECONDARY, 400.))
-                .color(p.text_faint),
-        );
-    }
-    Some(strip)
+        )
+        .child(
+            text(word.to_string())
+                .font(optics::line())
+                .color(match sign {
+                    Sign::Still => p.text_faint,
+                    other => words::sign_ink(p, other),
+                }),
+        )
 }
 
-/// The brief: what needs the person, then one well-set column of what was
-/// asked, what came of it and the latest answer.
-fn brief(s: &State, sheet: &Sheet, f: &Facts, k: &Kit, inner: f32) -> El {
+/// Who is on it: a project's tasks, each the way to its own sheet, or a
+/// task's subagents.
+fn hands(s: &State, thread: &str, f: &Facts) -> Option<El> {
     let p = &s.palette;
-    let thread = sheet.thread.as_deref().unwrap_or_default();
-    let chat = crate::chat::chat_ref(s, thread);
-    let rows = chat.map(|c| c.rows.as_slice()).unwrap_or_default();
+    let mut rows = Vec::new();
+    let mut heading = "Tasks".to_string();
+    if let Some(project) = s.mission.store.project(thread)
+        && !project.tasks.is_empty()
+    {
+        rows.extend(project.tasks.iter().map(|t| {
+            let id = NodeId::Task(t.thread_id.clone());
+            let label = words::task_state_label(t.state);
+            hand(s, t.title.clone(), label, Sign::of_task(t.state))
+                .key(format!("mc-sheet-task-{}", t.thread_id))
+                .role("button")
+                .cursor(Cursor::Pointer)
+                .hover_fill(optics::wash(p))
+                .label(format!("{}, {label}", t.title))
+                .on_press(move |s: &mut State, tx: &mut Tx| super::open_node(s, &id, tx))
+        }));
+    } else if let Some(c) = chat(s).filter(|c| !c.orchestration.tasks.is_empty()) {
+        heading = "Subagents".into();
+        rows.extend(c.orchestration.tasks.iter().map(|t| {
+            let (word, sign) = match t.status {
+                TaskStatus::Starting | TaskStatus::Running => ("Working", Sign::Working),
+                TaskStatus::Waiting | TaskStatus::WaitingChildren => ("Waiting", Sign::Working),
+                TaskStatus::Completed => ("Done", Sign::Still),
+                TaskStatus::Failed | TaskStatus::Interrupted => ("Stopped", Sign::Broken),
+                TaskStatus::Cancelled | TaskStatus::Unknown => ("Cancelled", Sign::Still),
+            };
+            hand(s, t.title.clone(), word, sign)
+        }));
+    } else if f.live_subagents > 0 {
+        let line = match f.live_subagents {
+            1 => "One subagent is on it.".to_string(),
+            n => format!("{n} subagents are on it."),
+        };
+        return Some(
+            text(line)
+                .key("mc-sheet-subs")
+                .font(optics::line())
+                .color(p.text_muted),
+        );
+    }
+    if rows.is_empty() {
+        return None;
+    }
+    Some(
+        col()
+            .key("mc-sheet-subs")
+            .w_full()
+            .gap(4.)
+            .child(text(heading).font(optics::small()).color(p.text_faint))
+            .child(col().mx(-WORD_PAD).children(rows)),
+    )
+}
+
+/// What needs the person, what it is doing, then what was asked and what
+/// came of it.
+fn brief(s: &State, f: &Facts, k: &Kit) -> El {
+    let p = &s.palette;
+    let thread = s
+        .mission
+        .sheet
+        .as_ref()
+        .and_then(|x| x.thread.as_deref())
+        .unwrap_or_default();
+    let rows = chat(s).map(|c| c.rows.as_slice()).unwrap_or_default();
     let asked = rows
         .iter()
         .rev()
@@ -549,273 +413,274 @@ fn brief(s: &State, sheet: &Sheet, f: &Facts, k: &Kit, inner: f32) -> El {
         Row::Assistant { key, text, .. } if !text.trim().is_empty() => Some((key, text)),
         _ => None,
     });
-    let mut body = col().w_full().px(GUTTER).pb(28.).gap(28.);
-
-    // What needs the person comes first, with room round it: the question
-    // is the one thing on the sheet that asks for something.
-    let waiting = waiting(s, thread);
-    for stack in &waiting {
-        body = body.child(
-            el().key(format!(
-                "mc-sheet-ask-{}",
-                stack.first().map(|a| a.source_ref.as_str()).unwrap_or("")
-            ))
-            .w_full()
-            .pt(18.)
-            .pb(20.)
-            .border_sides([0., 0., 1., 0.], optics::rule(p))
-            .child(queue::card(s, stack, inner)),
-        );
-    }
-    // What was asked, what came of it, the answer: one column, set as text.
-    let mut story = col()
-        .key("mc-sheet-story")
+    let waiting = ask::waiting(s);
+    let mut body = col()
+        .key("mc-sheet-brief-body")
         .w_full()
-        .pt(if waiting.is_empty() { 20. } else { 0. })
-        .gap(14.);
-    if let Some(asked) = asked {
-        story = story.child(
-            col()
-                .key("mc-sheet-asked")
+        .px(GUTTER)
+        .pt(24.)
+        .pb(20.)
+        .gap(28.)
+        .children(ask::view(s, &waiting));
+
+    if let Some(doing) = &f.doing {
+        let mut now = col().key("mc-sheet-doing").w_full().gap(6.).child(
+            text(doing.clone())
+                .font(optics::lead())
+                .color(p.text)
                 .w_full()
-                .pl(14.)
-                .border_sides([0., 0., 0., 2.], optics::bronze(p))
-                .label("You asked")
-                .child(
-                    text(asked)
-                        .font(TextStyle::new(14., 500.).lh(20.))
-                        .color(p.text_muted)
-                        .wrap()
-                        .max_lines(5),
-                ),
+                .wrap_anywhere()
+                .max_lines(3),
         );
-    }
-    if let Some(outcome) = &f.outcome {
-        story = story.child(
-            el().key("mc-sheet-outcome").w_full().child(
-                text(outcome.clone())
-                    .font(crate::design::display(17.).lh(21.))
-                    .color(p.text)
-                    .w_full()
-                    .wrap()
-                    .max_lines(6),
-            ),
-        );
-    }
-    match answer {
-        Some((key, words)) => {
-            story = story.child(
-                el().key("mc-sheet-answer")
-                    .w_full()
-                    .child(crate::chat::answer_view(s, thread, key, words, k)),
-            );
-        }
-        None if f.outcome.is_none() && waiting.is_empty() => {
-            let line = match f.runs_on.as_ref() {
-                Some(env) => format!("This runs on {}. Its transcript is there.", env.label),
-                None if f.since.is_some() => "Working. Nothing to read yet.".to_string(),
-                None => "Nothing to read yet.".to_string(),
-            };
-            story = story.child(
-                text(line)
-                    .font(TextStyle::new(scale::BODY, 400.))
+        if let Some(why) = &f.heat {
+            now = now.child(
+                text(why.clone())
+                    .font(optics::reading())
                     .color(p.text_muted)
                     .wrap(),
             );
         }
-        None => {}
+        body = body.child(now);
     }
-    body = body.child(story);
-    if let Some(strip) = subagents(s, thread, f) {
-        body = body.child(strip);
-    }
-    let mut foot = row().gap(6.).center_y();
-    if chat.is_some() {
-        foot = foot.child(
-            queue::button(s, "mc-sheet-work".into(), "Show the work", Weight::Plain)
-                .help("Every step and tool call, here")
-                .on_press(|s: &mut State, tx: &mut Tx| {
-                    tx.animated();
-                    if let Some(sheet) = s.mission.sheet.as_mut() {
-                        sheet.work = true;
-                    }
-                }),
+
+    let mut story = col().key("mc-sheet-story").w_full().gap(14.);
+    let mut told = false;
+    if let Some(asked) = asked {
+        told = true;
+        story = story.child(
+            text(format!("\u{201c}{}\u{201d}", asked.trim()))
+                .key("mc-sheet-asked")
+                .font(optics::line().lh(19.))
+                .color(p.text_muted)
+                .w_full()
+                .wrap_anywhere()
+                .max_lines(3),
         );
     }
-    // Idle work goes on when the person says so: it was never put away.
-    let idle = s
-        .mission
-        .store
-        .project(thread)
-        .is_some_and(|p| p.state == MapProjectState::Parked);
-    if idle {
-        let lead = thread.to_string();
-        foot = foot.child(
-            queue::button(s, "mc-sheet-resume".into(), "Resume", Weight::Plain)
-                .help("Tell it to go on")
+    if let Some((key, said)) = answer {
+        told = true;
+        story = story.child(
+            el().key("mc-sheet-answer")
+                .w_full()
+                .child(crate::chat::answer_view(s, thread, key, said, k)),
+        );
+    } else if let Some(outcome) = &f.outcome {
+        told = true;
+        story = story.child(
+            text(outcome.clone())
+                .key("mc-sheet-outcome")
+                .font(optics::reading())
+                .color(p.text)
+                .w_full()
+                .wrap(),
+        );
+    }
+    let nothing_else = waiting.is_empty() && f.doing.is_none();
+    if !told && nothing_else {
+        let line = match &f.computer {
+            Some(name) => format!("What it did is on {name}."),
+            None => "There is nothing to read yet.".into(),
+        };
+        story = story.child(
+            text(line)
+                .font(optics::reading())
+                .color(p.text_muted)
+                .wrap(),
+        );
+        told = true;
+    }
+    if told {
+        body = body.child(story);
+    }
+    body.children(hands(s, thread, f))
+}
+
+/// The field to answer or go on in: the thread's own composer.
+fn field(s: &State, asking: bool, working: bool) -> Option<El> {
+    chat(s)?;
+    let p = &s.palette;
+    let hint = if asking {
+        "Or answer in your own words"
+    } else if working {
+        "Tell it something"
+    } else {
+        "What next?"
+    };
+    const SIZE: f32 = 14.;
+    let line = crate::workspace::ui::plain_area_line(SIZE);
+    let edit = crate::workspace::ui::grow_box(
+        crate::workspace::ui::plain_area(&s.mission.reply, SIZE, hint, p)
+            .key("mc-sheet-input")
+            .label("Message")
+            .on_edit(rune::edit_access(|s: &mut State| &mut s.mission.reply))
+            .on_submit(say),
+        line,
+        1,
+        6,
+    );
+    let ready = !s.mission.reply.text.trim().is_empty();
+    let send = el()
+        .key("mc-sheet-send")
+        .size(28., 28.)
+        .radius(14.)
+        .center()
+        .fill(if ready { p.text } else { p.text.alpha(0.) })
+        .press_scale(crate::design::motion::press())
+        .child(rune::icon(&crate::icons::ARROW_UP, 16.).color(if ready {
+            p.bg
+        } else {
+            p.text_faint
+        }));
+    let send = if ready {
+        send.role("button")
+            .cursor(Cursor::Pointer)
+            .label("Send")
+            .on_press(say)
+    } else {
+        send.inert().a11y_hidden()
+    };
+    Some(
+        row()
+            .key("mc-sheet-field")
+            .preserve_focus_on_press(true)
+            .w_full()
+            .pl(14.)
+            .pr(7.)
+            .py(7.)
+            .gap(8.)
+            .items_end()
+            .radius(14.)
+            .fill(optics::wash(p))
+            .cursor(Cursor::Text)
+            .on_press(|s: &mut State| {
+                write(s, "");
+            })
+            .child(el().grow(1.).min_w(0.).py((28. - line) / 2.).child(edit))
+            .child(send),
+    )
+}
+
+/// What can be done about it, out of the way and always in one place.
+fn acts(s: &State, sheet: &Sheet, f: &Facts) -> El {
+    let mut line = row().mx(-WORD_PAD).center_y();
+    if chat(s).is_some() {
+        let (key, label) = if sheet.work {
+            ("mc-sheet-brief", "Show the brief")
+        } else {
+            ("mc-sheet-work", "Show the work")
+        };
+        line = line.child(word(s, key, label).on_press(|s: &mut State, tx: &mut Tx| {
+            tx.animated();
+            if let Some(sheet) = s.mission.sheet.as_mut() {
+                sheet.work = !sheet.work;
+            }
+        }));
+    }
+    let full = match &f.computer {
+        Some(name) => format!("Open on {name}"),
+        None => "Open full thread".into(),
+    };
+    line = line
+        .child(word(s, "mc-sheet-full", &full).on_press(open_full))
+        .child(el().grow(1.));
+    if f.project_id.is_empty() {
+        return line;
+    }
+    let (keep, read, settle) = (
+        f.project_id.clone(),
+        f.project_id.clone(),
+        f.project_id.clone(),
+    );
+    if f.unread {
+        line = line.child(
+            word(s, "mc-sheet-read", "Mark read")
+                .on_press(move |s: &mut State| super::mark_read(s, &read)),
+        );
+    }
+    line = line.child(
+        word(s, "mc-sheet-keep", if f.keep { "Kept" } else { "Keep" })
+            .help("Kept work stays in the garden until you settle it")
+            .on_press(move |s: &mut State| super::toggle_keep(s, &keep)),
+    );
+    if s.mission.store.can_settle(&f.project_id) {
+        line = line.child(
+            word(s, "mc-sheet-settle", "Settle")
+                .help("Put it away into its planet  E")
                 .on_press(move |s: &mut State, tx: &mut Tx| {
                     tx.animated();
-                    super::live::send(
-                        s,
-                        super::live::Request::Continue {
-                            thread_id: lead.clone(),
-                            run_id: None,
-                        },
-                    );
+                    super::settle(s, &settle, tx);
                 }),
         );
     }
-    foot = foot.child(
-        queue::button(s, "mc-sheet-full".into(), "Open full thread", Weight::Quiet)
-            .help("The classic chat: steer, queue, goal, files, outputs")
-            .on_press(open_full),
-    );
-    body.child(foot)
+    line
 }
 
-/// What needs the person on this thread, one stack per question.
-fn waiting(s: &State, thread: &str) -> Vec<Vec<zlo_client::mission::AttentionItem>> {
-    queue::stacks(s)
-        .into_iter()
-        .filter(|stack| {
-            stack
-                .iter()
-                .any(|a| a.thread_id == thread || a.root_thread_id == thread)
-        })
-        .collect()
-}
-
-/// The frame both side panels (the sheet, the ledger) sit in: on the right
-/// of the map, or over all of it in a narrow window (the bar stays).
-///
-/// Beside the map it unrolls from the edge nearest its node (or core),
-/// nudged out of the node's direction, opaque all the way: a mask, not a
-/// fade, so the map's names never show through its text while the stage
-/// is still making room. It leaves opaque off the window's edge while its
-/// tether draws back into the node.
-pub fn panel(s: &State, key: &str, content: El) -> El {
-    let p = &s.palette;
-    let cover = covers(s);
-    let springs = rune::SpringPair::with_exit_ratio(crate::design::motion::pop_spring(), 0.7);
-    let transition = if cover {
-        // Over the whole map the node is hidden: it comes up from the
-        // window's right edge, all of it, and goes back there.
-        Transition::offset(width(s) + 24., 0.)
-    } else {
-        let pull = -40.;
-        let from = Effect {
-            offset: Vec2::new(pull, 0.),
-            reveal: Some(Reveal {
-                // The masked side is the far one: it opens from the node's.
-                edge: Edge::Leading,
-                feather: 32.,
-            }),
-            ..Effect::IDENTITY
-        };
-        Transition {
-            insertion: from,
-            // Rune crossfades a masked removal in place (the map would show
-            // through the text), so it leaves as it always has: opaque, off
-            // the window's edge. The tether draws itself back into the node.
-            removal: Effect {
-                offset: Vec2::new(width(s) + 24., 0.),
-                ..Effect::IDENTITY
-            },
-            ..Transition::identity()
-        }
-    }
-    .springs(springs)
-    // Every removal fades as it travels unless told not to: this one keeps
-    // its ink until it is all but gone.
-    .fade_last(0.01);
-    let radius = if cover { 0. } else { optics::PANEL_RADIUS };
-    let frame = optics::panel(col(), p)
-        .key(key.to_string())
-        .radius(radius)
-        .clip_rounded(radius)
-        .transition(transition)
-        .role("group")
-        .child(content);
-    if cover {
-        // Keep the folded mark and any open command above a full-width sheet.
-        frame.pin(Some(0.), Some(0.), Some(0.), Some(0.))
-    } else {
-        frame.pin(None, Some(10.), Some(10.), Some(10.)).w(width(s))
-    }
-}
-
-pub fn view(s: &State, k: &Kit) -> Option<El> {
+pub(super) fn view(s: &State, k: &Kit) -> Option<Face> {
     let sheet = s.mission.sheet.as_ref()?;
-    let f = facts(s, sheet);
-    let inner = width(s) - 2. * GUTTER;
-    let chat = sheet
-        .thread
-        .as_deref()
-        .and_then(|thread| crate::chat::chat_ref(s, thread));
-    let deciding = !sheet.work
-        && !waiting(s, sheet.thread.as_deref().unwrap_or_default()).is_empty();
-    let body = match (sheet.work, chat) {
-        // The whole transcript. The bar below is its composer.
-        (true, Some(chat)) => {
-            col()
-                .w_full()
-                .grow(1.)
-                .min_h(0.)
-                .child(
-                row()
-                    .px(GUTTER)
-                    .pb(8.)
-                    .gap(6.)
-                    .child(
-                        queue::button(
-                            s,
-                            "mc-sheet-brief".into(),
-                            "Back to the brief",
-                            Weight::Plain,
-                        )
-                        .on_press(|s: &mut State, tx: &mut Tx| {
-                            tx.animated();
-                            if let Some(sheet) = s.mission.sheet.as_mut() {
-                                sheet.work = false;
-                            }
-                        }),
-                    )
-                    .child(
-                        queue::button(
-                            s,
-                            "mc-sheet-full".into(),
-                            "Open full thread",
-                            Weight::Quiet,
-                        )
-                        .on_press(open_full),
-                    ),
-                )
-                .child(
-                el().key("mc-sheet-chat")
-                    // The transcript brings sixteen points of its own.
-                    .px(GUTTER - 16.)
-                    .w_full()
-                    .grow(1.)
-                    .min_h(0.)
-                    .child(crate::chat::transcript_view(s, chat, k)),
-                )
-        }
-        _ => col()
-            .key("mc-sheet-scroll")
+    let thread = sheet.thread.as_deref().unwrap_or_default();
+    let f = facts(s, thread).unwrap_or_default();
+    let transcript = sheet.work.then(|| chat(s)).flatten();
+    let sign = f.standing.as_ref().map(|x| x.sign).unwrap_or_default();
+    let tall = transcript.is_some() || pane::covers(s);
+    let body = match transcript {
+        Some(chat) => el()
+            .key("mc-sheet-chat")
             .w_full()
             .grow(1.)
             .min_h(0.)
-            .scroll(ScrollSpec {
-                stick_bottom: false,
-            })
-            .child(brief(s, sheet, &f, k, inner)),
+            .pt(10.)
+            // The transcript brings sixteen points of its own.
+            .px(GUTTER - 16.)
+            .child(crate::chat::transcript_view(s, chat, k)),
+        None => {
+            let brief = pane::scroll("mc-sheet-scroll", brief(s, &f, k));
+            if tall { brief.grow(1.) } else { brief }
+        }
     };
+    let mut foot = col()
+        .key("mc-sheet-foot")
+        .w_full()
+        .px(GUTTER)
+        .pt(4.)
+        .pb(12.)
+        .gap(8.);
+    // An idle one goes on when the person says so: it was never put away.
+    if f.idle {
+        let lead = thread.to_string();
+        foot = foot.child(
+            row().child(
+                word(s, "mc-sheet-resume", "Resume")
+                    .h(38.)
+                    .px(16.)
+                    .fill(optics::wash(&s.palette))
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        tx.animated();
+                        super::live::send(
+                            s,
+                            super::live::Request::Continue {
+                                thread_id: lead.clone(),
+                                run_id: None,
+                            },
+                        );
+                    }),
+            ),
+        );
+    }
+    foot = foot
+        .children(field(s, sign == Sign::Asks, sign == Sign::Working))
+        .child(acts(s, sheet, &f));
     let content = col()
         .key("mc-sheet")
         .w_full()
-        .h_full()
+        .shrink()
+        .min_h(0.)
         .label(format!("Sheet: {}", sheet.title))
-        .child(header(s, sheet, &f, deciding))
-        .child(body);
-    Some(panel(s, &panel_key(s), content))
+        .child(header(s, sheet, &f))
+        .child(body)
+        .child(foot);
+    Some(Face {
+        key: thread.to_string(),
+        tall,
+        body: if tall { content.h_full() } else { content },
+    })
 }

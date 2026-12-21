@@ -3,24 +3,21 @@
 //! does). An answer settles before the next question rises: its plate lights
 //! for a moment while the others step back.
 
-use rune::{Align, Color, Cursor, El, TextStyle, Tx, row, text};
+use rune::{Align, Color, Cursor, El, TextStyle, Tx, col, row, text};
 use zlo_client::mission::{AttentionItem, AttentionKind};
 
-use super::queue::{self, Answer, Signal, Weight};
-use super::words::elapsed;
-use super::{bar, nova, phrase, talk};
+use super::queue::{self, Answer, Signal};
+use super::words::span;
+use super::{bar, nova, optics, phrase, talk};
 use crate::icons;
 use crate::state::State;
 
 /// How long an answered question stays, its answer lit.
 const HOLD: f64 = 0.45;
-const PLATE_H: f32 = 36.;
+pub(super) const PLATE_H: f32 = 38.;
 const PLATE_GAP: f32 = 8.;
 const FROM_H: f32 = 26.;
-const WHY: f32 = 14.;
-const WHY_LINE: f32 = 21.;
 const OVER_PLATES: f32 = 16.;
-const CODE: f32 = 13.;
 /// The most commands shown of a stack.
 const COMMANDS: usize = 5;
 
@@ -155,13 +152,16 @@ fn write_key(source_ref: &str) -> String {
 /// One line of the caption's type.
 struct Set {
     words: String,
-    size: f32,
-    line: f32,
+    font: TextStyle,
     /// The width that breaks it evenly.
     measure: f32,
     lines: usize,
-    /// Commands, letter for letter.
-    code: bool,
+}
+
+impl Set {
+    fn height(&self) -> f32 {
+        self.lines as f32 * self.font.line_height
+    }
 }
 
 /// Commands to be allowed, one to a line, exactly as they would run: the
@@ -182,18 +182,17 @@ fn commands(each: &[&str], width: f32) -> Set {
         words.push_str(&format!("\nand {} more", phrase::count(each.len() - shown)));
     }
     // The code face sets every letter 0.6 em wide.
-    let across = (width / (CODE * 0.6)).max(1.) as usize;
+    let font = optics::line().mono();
+    let across = (width / (font.size * 0.6)).max(1.) as usize;
     let lines = words
         .lines()
         .map(|line| line.chars().count().div_ceil(across).max(1))
         .sum::<usize>();
     Set {
         words,
-        size: CODE,
-        line: 20.,
+        font,
         measure: width,
         lines: lines.min(COMMANDS + 1),
-        code: true,
     }
 }
 
@@ -205,14 +204,12 @@ fn command(item: &AttentionItem) -> Option<&str> {
         .map(|(_, command)| command)
 }
 
-fn set(words: String, size: f32, line: f32, tracking: f32, width: f32, most: usize) -> Set {
+fn set(words: String, font: TextStyle, width: f32, most: usize) -> Set {
     Set {
-        measure: phrase::balanced(&words, size, tracking, width),
-        lines: phrase::lines(&words, size, tracking, width).min(most),
+        measure: phrase::balanced(&words, &font, width),
+        lines: phrase::lines(&words, &font, width).min(most),
         words,
-        size,
-        line,
-        code: false,
+        font,
     }
 }
 
@@ -222,32 +219,46 @@ fn together(s: &State, stack: &[AttentionItem]) -> bool {
         && s.mission.queue.stepping.as_deref() != stack.first().map(|a| a.source_ref.as_str())
 }
 
+/// What a stack asks, in words.
+pub(super) fn asked(s: &State, stack: &[AttentionItem]) -> String {
+    let Some(first) = stack.first() else {
+        return String::new();
+    };
+    let tool = first.tool_name.as_deref().unwrap_or("this");
+    if together(s, stack) {
+        format!("Allow {tool} {} times?", phrase::count(stack.len()))
+    } else if command(first).is_some() {
+        format!("Allow {tool}?")
+    } else {
+        queue::headline(s, stack)
+    }
+}
+
+/// What an answer would let through, one by one: nobody should allow what
+/// they cannot see.
+pub(super) fn unseen<'a>(s: &State, stack: &'a [AttentionItem]) -> Option<Vec<&'a str>> {
+    let all = together(s, stack) || command(stack.first()?).is_some();
+    all.then(|| {
+        let shown = if together(s, stack) { stack.len() } else { 1 };
+        let some = stack.iter().take(shown);
+        some.map(|a| command(a).unwrap_or(&a.question)).collect()
+    })
+}
+
 /// The question: large, and smaller when it is long or the window low.
 fn question(s: &State, x: &Up, width: f32) -> Set {
     let words = match &x.signal {
         Signal::Start(confirm) => confirm.start.prompt.clone(),
-        Signal::Decision(stack) if together(s, stack) => format!(
-            "Allow {} {} times?",
-            stack[0].tool_name.as_deref().unwrap_or("this"),
-            phrase::count(stack.len())
-        ),
-        Signal::Decision(stack) => match stack.first() {
-            Some(a) if command(a).is_some() => {
-                format!("Allow {}?", a.tool_name.as_deref().unwrap_or("this"))
-            }
-            _ => queue::headline(s, stack),
-        },
+        Signal::Decision(stack) => asked(s, stack),
     };
     let low = s.mission.size[1] < nova::LOW;
-    let (size, line) = [(26., 33.), (21., 28.)]
-        .into_iter()
-        .find(|(size, _)| {
-            let tracking = crate::design::display(*size).tracking;
-            !low && phrase::lines(&words, *size, tracking, width) <= 2
-        })
-        .unwrap_or(if low { (19., 25.) } else { (19., 26.) });
-    let tracking = crate::design::display(size).tracking;
-    set(words, size, line, tracking, width, if low { 2 } else { 4 })
+    let large = !low && phrase::lines(&words, &optics::title(), width) <= 2;
+    let font = if large {
+        optics::title()
+    } else {
+        optics::lead()
+    };
+    set(words, font, width, if low { 2 } else { 4 })
 }
 
 fn why(s: &State, x: &Up, width: f32) -> Option<Set> {
@@ -258,23 +269,14 @@ fn why(s: &State, x: &Up, width: f32) -> Option<Set> {
         },
         Signal::Decision(stack) => {
             let first = stack.first()?;
-            // Several at once: what each of them is, for nobody should allow
-            // what they cannot see.
-            let why = if together(s, stack) {
-                let each: Vec<&str> = stack
-                    .iter()
-                    .map(|a| command(a).unwrap_or(&a.question))
-                    .collect();
+            if let Some(each) = unseen(s, stack) {
                 return Some(commands(&each, width));
-            } else if let Some(one) = command(first) {
-                return Some(commands(&[one], width));
-            } else {
-                first.why.clone()
-            };
+            }
+            let why = first.why.clone();
             let late = stack.iter().any(queue::nudging).then(|| {
                 format!(
                     "This has waited {}.",
-                    elapsed(first.raised_at, s.mission.now_ms())
+                    span(first.raised_at, s.mission.now_ms())
                 )
             });
             match (why, late) {
@@ -283,7 +285,7 @@ fn why(s: &State, x: &Up, width: f32) -> Option<Set> {
             }
         }
     };
-    Some(set(words, WHY, WHY_LINE, 0., width * 0.9, 2))
+    Some(set(words, optics::reading(), width * 0.9, 2))
 }
 
 /// Who asks, and what about.
@@ -310,15 +312,19 @@ fn from(s: &State, signal: &Signal) -> (String, String) {
 
 fn from_line(s: &State, x: &Up, width: f32) -> El {
     let p = &s.palette;
-    let small = |w: String, weight, ink| text(w).font(TextStyle::new(13., weight)).color(ink);
     let (who, about) = from(s, &x.signal);
     let mut line = row()
         .h(FROM_H)
         .max_w(width)
         .gap(7.)
         .center()
-        .child(small(who, 600., p.text).nowrap())
-        .child(small(about, 400., p.text_muted).truncate());
+        .child(text(who).font(optics::word()).color(p.text).nowrap())
+        .child(
+            text(about)
+                .font(optics::line())
+                .color(p.text_muted)
+                .truncate(),
+        );
     let (at, n) = x.of;
     if n > 1 {
         let turn = |forward: bool| {
@@ -352,51 +358,87 @@ fn from_line(s: &State, x: &Up, width: f32) -> El {
                 .ml(5.)
                 .center_y()
                 .child(turn(false))
-                .child(small(format!("{} of {n}", at + 1), 400., p.text_faint).nowrap())
+                .child(
+                    text(format!("{} of {n}", at + 1))
+                        .font(optics::line())
+                        .color(p.text_faint)
+                        .nowrap(),
+                )
                 .child(turn(true)),
         );
     }
     line
 }
 
-/// One answer as a plate: its number, then its words. The recommended one
-/// is the light one.
-pub(super) fn plate(s: &State, key: String, n: Option<usize>, label: &str, weight: Weight) -> El {
+/// How much an answer weighs.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Weight {
+    /// The agent's own recommendation: the light one.
+    Primary,
+    Plain,
+    Quiet,
+}
+
+/// One answer as a plate: its number, its words, and with `about` what it
+/// would mean. The open sheet and Nova offer the same ones.
+pub(super) fn plate(
+    s: &State,
+    key: String,
+    n: Option<usize>,
+    label: &str,
+    about: Option<&str>,
+    weight: Weight,
+) -> El {
     let p = &s.palette;
-    let (fill, hover, ink, faint) = match weight {
-        Weight::Primary => (p.text, p.text.mix(p.bg, 0.12), p.bg, p.bg.alpha(0.6)),
-        Weight::Plain => (p.text.alpha(0.09), p.text.alpha(0.16), p.text, p.text_muted),
+    let (fill, over, ink, quiet) = match weight {
+        Weight::Primary => (p.text, p.text.mix(p.bg, 0.12), p.bg, p.bg.alpha(0.62)),
+        Weight::Plain => (optics::wash(p), optics::wash_hover(p), p.text, p.text_muted),
         Weight::Quiet => (
             Color::TRANSPARENT,
-            p.text.alpha(0.08),
+            optics::wash(p),
             p.text_muted,
             p.text_faint,
         ),
     };
-    row()
+    let words = col()
+        .min_w(0.)
+        .shrink()
+        .child(
+            text(label.to_string())
+                .font(optics::name())
+                .color(ink)
+                .truncate(),
+        )
+        .children(about.map(|about| {
+            text(about.to_string())
+                .font(optics::line())
+                .color(quiet)
+                .wrap()
+                .max_lines(3)
+        }));
+    let plate = row()
         .key(key)
-        .h(PLATE_H)
         .px(14.)
         .gap(9.)
-        .center_y()
-        .radius(10.)
+        .radius(11.)
         .fill(fill)
-        .hover_fill(hover)
+        .hover_fill(over)
         .press_scale(crate::design::motion::press())
         .role("button")
         .cursor(Cursor::Pointer)
         .label(label.to_string())
         .children(n.map(|n| {
             text(n.to_string())
-                .font(TextStyle::new(12., 500.))
-                .color(faint)
+                .font(optics::small().lh(19.))
+                .color(quiet)
+                .a11y_hidden()
         }))
-        .child(
-            text(label.to_string())
-                .font(TextStyle::new(14., 550.))
-                .color(ink)
-                .truncate(),
-        )
+        .child(words);
+    if about.is_some() {
+        plate.w_full().py(10.).items_start()
+    } else {
+        plate.h(PLATE_H).center_y()
+    }
 }
 
 /// What a plate is, before it is drawn: the caption's height needs only its
@@ -454,7 +496,8 @@ fn plates(s: &State, x: &Up) -> Vec<Plate> {
             label: answer.label.clone(),
             weight: match (answer.default, answer.quiet) {
                 (true, _) => Weight::Primary,
-                (_, true) => Weight::Quiet,
+                // Allowing never looks likelier than refusing.
+                (_, true) if numbered => Weight::Quiet,
                 _ => Weight::Plain,
             },
             help: answer.more.clone(),
@@ -523,7 +566,7 @@ fn rows(plates: &[Plate], width: f32) -> usize {
     let (mut n, mut at) = (1, 0f32);
     for x in plates {
         let number = if x.n.is_some() { 17. } else { 0. };
-        let w = (phrase::width(&x.label, 14., 0.) + 28. + number).min(width);
+        let w = (phrase::width(&x.label, &optics::name()) + 28. + number).min(width);
         let next = if at > 0. { at + PLATE_GAP + w } else { w };
         if next > width {
             n += 1;
@@ -552,7 +595,7 @@ fn plate_row(s: &State, x: &Up, all: Vec<Plate>, width: f32) -> El {
                 act,
             } = plate_;
             let Some(taken) = &x.taken else {
-                let mut e = plate(s, key, n, &label, weight).max_w(width);
+                let mut e = plate(s, key, n, &label, None, weight).max_w(width);
                 if let Some(help) = help {
                     e = e.help(help);
                 }
@@ -560,12 +603,12 @@ fn plate_row(s: &State, x: &Up, all: Vec<Plate>, width: f32) -> El {
             };
             // Answered: the one taken lights, the others step back.
             if &key == taken {
-                plate(s, key, None, &label, Weight::Primary)
+                plate(s, key, None, &label, None, Weight::Primary)
                     .max_w(width)
                     .child(rune::icon(&icons::CHECK, 13.).color(p.bg))
                     .inert()
             } else {
-                plate(s, key, n, &label, weight)
+                plate(s, key, n, &label, None, weight)
                     .max_w(width)
                     .opacity(0.22)
                     .inert()
@@ -587,10 +630,9 @@ fn ask_lines(s: &State, x: &Up, width: f32) -> Vec<El> {
     let p = &s.palette;
     let id = x.signal.id().to_string();
     let q = question(s, x, width);
-    let font = crate::design::display(q.size).lh(q.line);
     let mut ask = text(q.words)
         .key(queue::question_id(&id))
-        .font(font)
+        .font(q.font)
         .color(p.text)
         .max_w(q.measure)
         .align(Align::Center)
@@ -618,11 +660,7 @@ fn ask_lines(s: &State, x: &Up, width: f32) -> Vec<El> {
             text(w.words)
                 .key(format!("mc-ask-why-{id}"))
                 .mt(5.)
-                .font(if w.code {
-                    TextStyle::new(w.size, 400.).lh(w.line).mono()
-                } else {
-                    TextStyle::new(w.size, 400.).lh(w.line)
-                })
+                .font(w.font)
                 .color(p.text_muted)
                 .max_w(w.measure)
                 .align(Align::Center)
@@ -653,7 +691,7 @@ pub(super) fn view(s: &State, width: f32) -> Vec<El> {
             text(words)
                 .key(format!("mc-ask-aside-{id}"))
                 .mt(8.)
-                .font(TextStyle::new(13., 400.).lh(18.))
+                .font(optics::line())
                 .color(s.palette.text_muted),
             4,
         ));
@@ -667,9 +705,8 @@ pub(super) fn over_writing(s: &State, width: f32) -> Vec<El> {
 }
 
 fn words_height(s: &State, x: &Up, width: f32) -> f32 {
-    let q = question(s, x, width);
-    let why = why(s, x, width).map_or(0., |w| 5. + w.lines as f32 * w.line);
-    FROM_H + q.lines as f32 * q.line + why
+    let why = why(s, x, width).map_or(0., |w| 5. + w.height());
+    FROM_H + question(s, x, width).height() + why
 }
 
 /// How tall the question stands with its answers.

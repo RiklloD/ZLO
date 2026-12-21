@@ -348,6 +348,12 @@ pub const SCENES: &[Scene] = &[
     ("mission-ask-write", nova_fixtures::ask_write),
     ("mission-ask-answered", nova_fixtures::ask_answered),
     ("mission-rest", nova_fixtures::rest),
+    ("mission-rest-broken", nova_fixtures::rest_broken),
+    ("mission-rest-broken-light", |s| {
+        nova_fixtures::rest_broken(s);
+        light_theme(s);
+    }),
+    ("mission-rest-point", nova_fixtures::rest_point),
     ("mission-rest-still", nova_fixtures::rest_still),
     ("mission-rest-away", nova_fixtures::rest_away),
     ("mission-rest-offline", nova_fixtures::rest_offline),
@@ -391,6 +397,34 @@ pub const SCENES: &[Scene] = &[
         "mission-sheet-result",
         crate::mission::fixtures::sheet_result,
     ),
+    // Its chrome: the right panel, the sidebar, the sheets of odd days.
+    ("mission-now", crate::mission::chrome_scenes::now),
+    ("mission-now-quiet", crate::mission::chrome_scenes::now_quiet),
+    ("mission-sidebar", crate::mission::chrome_scenes::sidebar),
+    ("mission-sidebar-many", crate::mission::chrome_scenes::sidebar_many),
+    ("mission-sidebar-peek", crate::mission::chrome_scenes::sidebar_peek),
+    ("mission-broken", crate::mission::chrome_scenes::broken),
+    ("mission-drawer", crate::mission::chrome_scenes::drawer),
+    ("mission-work", crate::mission::chrome_scenes::work),
+    ("mission-plain", crate::mission::chrome_scenes::plain),
+    ("mission-one", crate::mission::chrome_scenes::one),
+    ("mission-none", crate::mission::chrome_scenes::none),
+    ("mission-light-now", |s| {
+        crate::mission::chrome_scenes::now(s);
+        light_theme(s);
+    }),
+    ("mission-light-sidebar", |s| {
+        crate::mission::chrome_scenes::sidebar(s);
+        light_theme(s);
+    }),
+    ("mission-light-sidebar-peek", |s| {
+        crate::mission::chrome_scenes::sidebar_peek(s);
+        light_theme(s);
+    }),
+    ("mission-light-result", |s| {
+        crate::mission::fixtures::sheet_result(s);
+        light_theme(s);
+    }),
     ("model-picker", |s| {
         crate::chat::model_picker::scene(s, false)
     }),

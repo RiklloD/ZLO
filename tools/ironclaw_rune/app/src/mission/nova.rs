@@ -3,7 +3,7 @@
 //!
 //! - **at rest** (`rest.rs`), one sentence about the day, its nouns the way
 //!   there;
-//! - **asking** (`ask.rs`), a decision that waits on the person;
+//! - **asking** (`asking.rs`), a decision that waits on the person;
 //! - **listening** (`listen.rs`), the person's own words as they type them;
 //! - **talking** (`talk.rs`), the conversation, over that same writing line;
 //! - and over any of these one passing line: what settled, what failed.
@@ -12,7 +12,7 @@
 //! what it speaks about ([`attends`]) and light walks out from it while it
 //! thinks ([`thinking`]). A press on it opens the conversation.
 
-use rune::{Color, Cursor, El, Spring, SpringPair, TextStyle, Transition, Tx, col, el, row, text};
+use rune::{Color, Cursor, El, Spring, SpringPair, Transition, Tx, col, el, row, text};
 use rune_kit::Kit;
 
 use super::bar::{self, Address};
@@ -211,21 +211,21 @@ pub(super) fn action(s: &State, key: &str, label: String, hint: &str) -> El {
         .center_y()
         .radius(optics::CONTROL_RADIUS)
         .hover_group()
-        .hover_fill(p.text.alpha(0.07))
+        .hover_fill(optics::wash(p))
         .press_scale(crate::design::motion::press())
         .role("button")
         .cursor(Cursor::Pointer)
         .label(label.clone())
         .child(
             text(label)
-                .font(TextStyle::new(13., 500.))
+                .font(optics::word())
                 .color(p.text_muted)
                 .group_color(p.text)
                 .nowrap(),
         )
         .children((!hint.is_empty()).then(|| {
             text(hint.to_string())
-                .font(TextStyle::new(12., 400.))
+                .font(optics::small())
                 .color(p.text_faint)
         }))
 }
@@ -253,9 +253,9 @@ fn passing(s: &State, toast: &super::Toast, large: bool) -> El {
     let p = &s.palette;
     let words = text(toast.text.clone())
         .font(if large {
-            TextStyle::new(17., 500.).lh(25.)
+            optics::lead()
         } else {
-            TextStyle::new(13., 450.)
+            optics::line()
         })
         .color(if large { p.text } else { p.text_muted })
         .max_w(width(s) * 0.86)
@@ -304,12 +304,12 @@ fn remark(s: &State, fold: &talk::Fold, width: f32) -> Vec<El> {
     } else {
         fold.words.clone()
     };
-    let measure = phrase::balanced(&words, 16., 0., width * 0.9);
+    let measure = phrase::balanced(&words, &optics::reading(), width * 0.9);
     vec![
         settling(
             text(words)
                 .key("mc-fold")
-                .font(TextStyle::new(16., 450.).lh(23.))
+                .font(optics::reading())
                 .color(p.text)
                 .max_w(measure)
                 .align(rune::Align::Center)

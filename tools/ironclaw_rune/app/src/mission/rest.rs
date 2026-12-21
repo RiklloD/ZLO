@@ -2,29 +2,30 @@
 //! the way there, and at most three quiet things to do next.
 
 use std::collections::HashSet;
+use std::ops::Range;
 
 use rune::{Align, El, Link, LinkPaint, Span, Transition, Tx, row, text};
-use zlo_client::mission::{MapProfile, MapProjectState, MapTaskState};
+use zlo_client::mission::{MapProfile, MapProjectState, MapTask, MapTaskState};
 
 use super::bar::{self, Address};
 use super::model::NodeId;
-use super::{nova, phrase, queue, talk};
+use super::{nova, optics, phrase, queue, talk};
 use crate::state::State;
 
-/// The sentence's size and its line.
-const SAID: f32 = 21.;
-const LINE: f32 = 29.;
 /// An absence shorter than this is not one worth reporting on.
 const ABSENCE_MS: i64 = 10 * 60_000;
 
-/// What was already waiting to be read when the person left, so that what
-/// came since can be told apart.
+/// What had already stopped or come in when the person left, so that what
+/// happened since can be told apart.
 #[derive(Default)]
 pub struct Rest {
     left: Option<(i64, HashSet<String>)>,
     /// Back from an absence: what was known before it. The next look
     /// around the garden puts it away.
     pub(super) back: Option<HashSet<String>>,
+    /// The pointer is on a word of the sentence: the planet that lights is
+    /// the one it names, and the sentence stays.
+    read: bool,
 }
 
 impl Rest {
@@ -33,6 +34,7 @@ impl Rest {
         Self {
             left: None,
             back: Some(known.into_iter().collect()),
+            read: false,
         }
     }
 }
@@ -46,7 +48,11 @@ pub(super) fn watch(s: &mut State) -> bool {
     let now = s.mission.now_ms();
     match s.mission.rest.left.take() {
         None => {
-            let known = unread(s).iter().map(NodeId::key).collect();
+            let known = stopped(s)
+                .iter()
+                .chain(&unread(s))
+                .map(NodeId::key)
+                .collect();
             s.mission.rest.left = Some((now, known));
             false
         }
@@ -65,6 +71,17 @@ fn nearest_first(s: &State) -> Vec<&MapProfile> {
     let mut profiles: Vec<_> = s.mission.store.map.profiles.iter().collect();
     profiles.sort_by_key(|p| Some(p.profile_id.as_str()) != focus);
     profiles
+}
+
+/// Every task that stopped on an error, the nearest first.
+fn stopped(s: &State) -> Vec<NodeId> {
+    nearest_first(s)
+        .into_iter()
+        .flat_map(|profile| &profile.projects)
+        .flat_map(|project| &project.tasks)
+        .filter(|t| t.state == MapTaskState::Broken)
+        .map(|t| NodeId::Task(t.thread_id.clone()))
+        .collect()
 }
 
 /// Every result nobody has read, the nearest first.
@@ -100,6 +117,8 @@ pub(super) fn read_next(s: &mut State, tx: &mut Tx) -> bool {
 enum Way {
     To(NodeId),
     Next,
+    /// The list of what is going on, what broke in it.
+    Everything,
     Talk,
 }
 
@@ -108,6 +127,7 @@ impl Way {
         match self {
             Self::To(id) => format!("mc-said-{}", id.key()),
             Self::Next => "mc-said-unread".into(),
+            Self::Everything => "mc-said-everything".into(),
             Self::Talk => "mc-said-talk".into(),
         }
     }
@@ -118,7 +138,9 @@ impl Way {
 #[derive(Default)]
 struct Sentence {
     words: String,
-    ways: Vec<(std::ops::Range<usize>, Way)>,
+    ways: Vec<(Range<usize>, Way)>,
+    /// What broke, in the red its moon has.
+    broke: Option<Range<usize>>,
 }
 
 impl Sentence {
@@ -132,6 +154,17 @@ impl Sentence {
         self.words.push_str(words);
         self.ways.push((from..self.words.len(), way));
         self
+    }
+
+    /// Without the space for a sentence that did not come.
+    fn tidy(mut self) -> Self {
+        self.words.truncate(self.words.trim_end().len());
+        self
+    }
+
+    /// Whether what is said next begins a sentence.
+    fn begins(&self) -> bool {
+        self.words.is_empty() || self.words.ends_with(". ")
     }
 
     /// `items` as "a", "a and b", "a, b and c".
@@ -157,24 +190,26 @@ enum Remedy {
     Wait,
 }
 
-/// "Thesis finished Chapter 3 draft": one result, named.
-fn finished(s: &State, into: Sentence, id: &NodeId) -> Sentence {
+/// Whose something is, and what it is called.
+fn named(s: &State, id: &NodeId) -> Option<(String, String, String)> {
     let store = &s.mission.store;
     let title = match id {
-        NodeId::Project(id) => store.project(id).map(|p| p.title.clone()),
-        NodeId::Task(id) => store.task(id).map(|t| t.title.clone()),
-        _ => None,
+        NodeId::Project(id) => store.project(id)?.title.clone(),
+        NodeId::Task(id) => store.task(id)?.title.clone(),
+        _ => return None,
     };
-    let who = talk::profile_of(s, id).and_then(|at| {
-        let profile = store.map.profiles.iter().find(|p| p.profile_id == at)?;
-        Some((profile.display_name.clone(), at))
-    });
-    match (who, title) {
-        (Some((name, at)), Some(title)) => into
+    let at = talk::profile_of(s, id)?;
+    Some((super::profile_name(s, &at)?, at, title))
+}
+
+/// "Thesis finished Chapter 3 draft": one result, named.
+fn finished(s: &State, into: Sentence, id: &NodeId) -> Sentence {
+    match named(s, id) {
+        Some((name, at, title)) => into
             .way(&name, Way::To(NodeId::Profile(at)))
             .plain(" finished ")
             .way(&title, Way::To(id.clone())),
-        _ => into.way("One result", Way::Next).plain(" came in"),
+        None => into.way("One result", Way::Next).plain(" came in"),
     }
 }
 
@@ -183,19 +218,130 @@ fn news(s: &State, into: Sentence, ids: &[NodeId]) -> Sentence {
     match ids {
         [] => into,
         [one] => finished(s, into, one).plain("."),
-        [one, two] => {
+        // Both by name, when they are all there is to say.
+        [one, two] if !into.words.ends_with(". ") => {
             let into = finished(s, into, one).plain(", and ");
             finished(s, into, two).plain(".")
         }
         many => {
-            let n = phrase::count(many.len());
-            let mut words = format!("{n} results");
-            if into.words.is_empty() || into.words.ends_with(". ") {
+            let mut words = format!("{} results", phrase::count(many.len()));
+            if into.begins() {
                 words = phrase::capital(&words);
             }
             into.way(&words, Way::Next).plain(" are ready to read.")
         }
     }
+}
+
+/// "Reindex the vault stopped on an error.", or how many did, and where
+/// when that is one place.
+fn trouble(s: &State, into: Sentence, ids: &[NodeId]) -> Sentence {
+    let from = into.words.len();
+    let (mut out, place) = match ids {
+        [] => return into,
+        [one] => {
+            let title = named(s, one).map_or_else(|| "One task".into(), |(_, _, title)| title);
+            (into.way(&title, Way::To(one.clone())), None)
+        }
+        many => {
+            let mut words = format!("{} tasks", phrase::count(many.len()));
+            if into.begins() {
+                words = phrase::capital(&words);
+            }
+            let at = talk::profile_of(s, &many[0]);
+            let together = many.iter().all(|id| talk::profile_of(s, id) == at);
+            (into.way(&words, Way::Everything), at.filter(|_| together))
+        }
+    };
+    out.broke = Some(from..out.words.len());
+    let out = out.plain(" stopped on an error");
+    match place.and_then(|at| Some((super::profile_name(s, &at)?, at))) {
+        Some((name, at)) => out
+            .plain(" in ")
+            .way(&name, Way::To(NodeId::Profile(at)))
+            .plain("."),
+        None => out.plain("."),
+    }
+}
+
+/// "Thesis and Ops are working."
+fn at_work(s: &State, into: Sentence) -> Sentence {
+    let m = &s.mission;
+    let busy: Vec<(String, Way)> = m
+        .sky
+        .planets
+        .iter()
+        .filter(|p| p.tally.working > 0 && super::in_section(s, p.index))
+        .filter_map(|p| {
+            let profile = m.store.map.profiles.get(p.index)?;
+            Some((
+                profile.display_name.clone(),
+                Way::To(NodeId::Profile(p.profile_id.clone())),
+            ))
+        })
+        .collect();
+    match busy.len() {
+        0 => into,
+        1 => into.list(busy).plain(" is working."),
+        2 | 3 => into.list(busy).plain(" are working."),
+        n => {
+            let mut out = into;
+            for (i, (words, way)) in busy.into_iter().take(2).enumerate() {
+                out = out.plain(if i > 0 { ", " } else { "" }).way(&words, way);
+            }
+            out.plain(&format!(" and {} more are working.", phrase::count(n - 2)))
+        }
+    }
+}
+
+/// The planet under the pointer, in a line: what matters most there.
+fn pointed(s: &State) -> Option<(String, Sentence)> {
+    let m = &s.mission;
+    let NodeId::Profile(at) = m.hover.as_ref().filter(|_| !m.rest.read)? else {
+        return None;
+    };
+    let name = super::profile_name(s, at)?;
+    let here = |ids: Vec<NodeId>| -> Vec<NodeId> {
+        ids.into_iter()
+            .filter(|id| talk::profile_of(s, id).as_ref() == Some(at))
+            .collect()
+    };
+    let (broke, unread) = (here(stopped(s)), here(unread(s)));
+    let say = Sentence::default();
+    let line = if !broke.is_empty() {
+        trouble(s, say, &broke)
+    } else if let [one] = unread.as_slice() {
+        finished(s, say, one).plain(".")
+    } else if !unread.is_empty() {
+        let n = phrase::capital(&phrase::count(unread.len()));
+        say.plain(&format!("{n} results are ready to read in {name}."))
+    } else {
+        let profile = m.store.map.profiles.iter().find(|p| &p.profile_id == at)?;
+        let titles: Vec<&str> = profile
+            .projects
+            .iter()
+            .filter(|p| p.working_since.is_some() || p.tasks.iter().any(working))
+            .map(|p| p.title.as_str())
+            .collect();
+        say.plain(&match titles.as_slice() {
+            [] if profile.projects.is_empty() && profile.settled_count == 0 => {
+                format!("{name} has nothing to do yet.")
+            }
+            [] => format!("Nothing is running in {name}."),
+            [one] => format!("{name} is working on {one}."),
+            [one, rest @ ..] => {
+                format!(
+                    "{name} is working on {one} and {} more.",
+                    phrase::count(rest.len())
+                )
+            }
+        })
+    };
+    Some((at.clone(), line))
+}
+
+fn working(t: &MapTask) -> bool {
+    t.state == MapTaskState::Working
 }
 
 /// The day in one sentence (two short ones when both matter).
@@ -235,55 +381,41 @@ fn sentence(s: &State) -> (Sentence, Remedy) {
             return (say().way(&answer, Way::Talk), Remedy::None);
         }
     }
-    let unread = unread(s);
+    let (broke, unread) = (stopped(s), unread(s));
     if let Some(known) = &m.rest.back {
-        let fresh: Vec<NodeId> = unread
-            .iter()
-            .filter(|id| !known.contains(&id.key()))
-            .cloned()
-            .collect();
-        if !fresh.is_empty() {
-            let lead = say().plain("While you were away, ");
-            return (news(s, lead, &fresh), Remedy::None);
+        let fresh = |ids: &[NodeId]| -> Vec<NodeId> {
+            let new = ids.iter().filter(|id| !known.contains(&id.key()));
+            new.cloned().collect()
+        };
+        let (broke, unread) = (fresh(&broke), fresh(&unread));
+        if !broke.is_empty() || !unread.is_empty() {
+            let lead = trouble(s, say().plain("While you were away, "), &broke);
+            let lead = if broke.is_empty() {
+                lead
+            } else {
+                lead.plain(" ")
+            };
+            return (news(s, lead, &unread).tidy(), Remedy::None);
         }
     }
-    let busy: Vec<(String, Way)> = m
-        .sky
-        .planets
-        .iter()
-        .filter(|p| p.tally.working > 0 && super::in_section(s, p.index))
-        .filter_map(|p| {
-            let profile = m.store.map.profiles.get(p.index)?;
-            Some((
-                profile.display_name.clone(),
-                Way::To(NodeId::Profile(p.profile_id.clone())),
-            ))
-        })
-        .collect();
-    let mut out = say();
-    match busy.len() {
-        0 => {}
-        1 => out = out.list(busy).plain(" is working."),
-        2 | 3 => out = out.list(busy).plain(" are working."),
-        n => {
-            let first = busy.into_iter().take(2).collect::<Vec<_>>();
-            for (i, (words, way)) in first.into_iter().enumerate() {
-                out = out.plain(if i > 0 { ", " } else { "" }).way(&words, way);
-            }
-            out = out.plain(&format!(" and {} more are working.", phrase::count(n - 2)));
-        }
-    }
-    let quiet = out.words.is_empty();
-    if !unread.is_empty() {
-        let lead = if quiet { out } else { out.plain(" ") };
-        return (news(s, lead, &unread), Remedy::None);
-    }
-    let out = if quiet {
-        out.plain("All quiet. Nothing needs you.")
+    // What broke, else what runs; then what is there to read.
+    let lead = if broke.is_empty() {
+        at_work(s, say())
     } else {
-        out.plain(" Nothing needs you.")
+        trouble(s, say(), &broke)
     };
-    (out, Remedy::None)
+    let quiet = lead.words.is_empty();
+    let lead = if quiet { lead } else { lead.plain(" ") };
+    let out = if !unread.is_empty() {
+        news(s, lead, &unread)
+    } else if !broke.is_empty() {
+        at_work(s, lead)
+    } else if quiet {
+        lead.plain("All quiet. Nothing needs you.")
+    } else {
+        lead.plain("Nothing needs you.")
+    };
+    (out.tidy(), Remedy::None)
 }
 
 fn follow(s: &mut State, way: &Way, tx: &mut Tx) {
@@ -294,14 +426,15 @@ fn follow(s: &mut State, way: &Way, tx: &mut Tx) {
         Way::Next => {
             read_next(s, tx);
         }
+        Way::Everything => s.mission.now = true,
         Way::Talk => talk::open(s, tx),
     }
 }
 
 fn set(s: &State, said: Sentence, width: f32) -> El {
     let p = &s.palette;
-    let font = crate::design::display(SAID).lh(LINE);
-    let measure = phrase::balanced(&said.words, SAID, font.tracking, width);
+    let font = optics::lead();
+    let measure = phrase::balanced(&said.words, &font, width);
     let mut line = text(said.words)
         .key("mc-said")
         .font(font)
@@ -312,10 +445,14 @@ fn set(s: &State, said: Sentence, width: f32) -> El {
         .link_menu(false);
     let mut spans = Vec::new();
     for (range, way) in &said.ways {
-        spans.push(Span::new(range.start, range.end).color(p.text));
+        let ink = if said.broke.as_ref() == Some(range) {
+            optics::crimson(p)
+        } else {
+            p.text
+        };
+        spans.push(Span::new(range.start, range.end).color(ink));
         line = line.link(
-            Link::new(range.clone(), way.key())
-                .hover(LinkPaint::new().underline(p.text.alpha(0.45))),
+            Link::new(range.clone(), way.key()).hover(LinkPaint::new().underline(ink.alpha(0.45))),
         );
     }
     let ways: Vec<Way> = said.ways.into_iter().map(|(_, way)| way).collect();
@@ -327,6 +464,7 @@ fn set(s: &State, said: Sentence, width: f32) -> El {
             }
         })
         .on_link_hover(move |s: &mut State, key, _, tx: &mut Tx| {
+            s.mission.rest.read = key.is_some();
             s.mission.hover = key.and_then(|key| {
                 lit.iter().find_map(|w| match w {
                     Way::To(id) if w.key() == key => Some(id.clone()),
@@ -430,9 +568,8 @@ fn offers(s: &State, remedy: Remedy) -> El {
 /// `said` with its second sentence on a line of its own, when the two do
 /// not fit on one.
 fn broken(mut said: Sentence, width: f32) -> Sentence {
-    let tracking = crate::design::display(SAID).tracking;
     if let Some(stop) = said.words.find(". ")
-        && phrase::lines(&said.words, SAID, tracking, width) > 1
+        && phrase::lines(&said.words, &optics::lead(), width) > 1
     {
         // A space for a break: every way keeps its place.
         said.words.replace_range(stop + 1..stop + 2, "\n");
@@ -442,9 +579,9 @@ fn broken(mut said: Sentence, width: f32) -> Sentence {
 
 /// How tall the sentence stands, for the room the garden gives it.
 pub(super) fn height(s: &State, width: f32) -> f32 {
-    let font = crate::design::display(SAID);
+    let font = optics::lead();
     let words = broken(sentence(s).0, width).words;
-    phrase::lines(&words, SAID, font.tracking, width) as f32 * LINE
+    phrase::lines(&words, &font, width) as f32 * font.line_height
 }
 
 /// The resting caption, top line first. `passing` is a line that takes the
@@ -456,9 +593,21 @@ pub(super) fn view(s: &State, width: f32, passing: Option<El>) -> Vec<El> {
     } else {
         (Sentence::default(), Remedy::None)
     };
-    let words = match passing {
-        Some(passing) => Some(passing),
-        None => overview.then(|| nova::settling(set(s, broken(said, width), width), 0)),
+    let words = match (passing, pointed(s)) {
+        (Some(passing), _) => Some(passing),
+        _ if !overview => None,
+        // One line in the sentence's place, whose room does not change: the
+        // garden never moves under the pointer.
+        (None, Some((at, line))) if remedy == Remedy::None => Some(
+            text(line.words)
+                .key(format!("mc-said-of-{at}"))
+                .font(optics::lead())
+                .color(s.palette.text_muted)
+                .max_w(width)
+                .truncate()
+                .transition(Transition::opacity()),
+        ),
+        _ => Some(nova::settling(set(s, broken(said, width), width), 0)),
     };
     words
         .into_iter()

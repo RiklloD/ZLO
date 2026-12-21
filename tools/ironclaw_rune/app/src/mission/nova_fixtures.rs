@@ -168,7 +168,7 @@ pub fn ask_write(s: &mut State) {
     if let Some(up) = queue::spotlight(s) {
         asking::write(s, up.id(), &mut Tx::default());
     }
-    bar::focus(s, "Ship compact, but keep wide behind a flag for a week.");
+    bar::focus(s, "Say it is in May, and that the day follows.");
     s.mission.rig.still();
 }
 
@@ -183,6 +183,36 @@ pub fn ask_answered(s: &mut State) {
 /// `mission-rest`: work under way and one result.
 pub fn rest(s: &mut State) {
     with(s, calm());
+}
+
+/// Ten tasks of the calm day stopped, and there are results as well.
+pub(super) fn stopped() -> MissionMap {
+    let mut map = calm();
+    let more = (0..10).map(|n| {
+        let mut t = super::fixtures::task(
+            &format!("stopped-{n}"),
+            &format!("Check source {}", n + 1),
+            MapTaskState::Broken,
+        );
+        t.last_activity_at -= n * 60_000;
+        t
+    });
+    if let Some(project) = map.profiles[1].projects.first_mut() {
+        project.tasks.extend(more);
+    }
+    map
+}
+
+/// `mission-rest-broken`: what stopped comes before what is new.
+pub fn rest_broken(s: &mut State) {
+    with(s, stopped());
+}
+
+/// `mission-rest-point`: the pointer on a planet, which the words answer.
+pub fn rest_point(s: &mut State) {
+    with(s, calm());
+    s.mission.hover = Some(NodeId::Profile("zlo".into()));
+    s.mission.rig.still();
 }
 
 /// `mission-rest-still`: nothing going on.

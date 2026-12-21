@@ -13,13 +13,13 @@ use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
 
-use rune::{El, GrowthSpec, ScrollSpec, Tx, col, el, memo, row, text};
+use rune::{El, GrowthSpec, ScrollSpec, TextStyle, Tx, col, el, memo, row, text};
 use rune_kit::{Kit, Markdown, TextLink};
 use zlo_client::transcript::Row;
 
 use super::live::{self, Request};
 use super::model::NodeId;
-use super::{bar, nova, phrase, sheet};
+use super::{bar, nova, optics, phrase, sheet};
 use crate::chat::{ChatState, Item, flow};
 use crate::state::State;
 
@@ -29,6 +29,11 @@ const SCHEME: &str = "garden:";
 const NAME_MIN: usize = 3;
 /// How far the words fade out at the column's top.
 const TOP_FADE: f32 = 56.;
+
+/// One of the page's settings at the size the person reads chats in.
+fn set_in(s: &State, font: TextStyle) -> TextStyle {
+    flow::type_at(s, font.size, font.line_height, font.weight)
+}
 
 /// The last remark the camera left the conversation for, kept as a caption.
 #[derive(Clone, Debug, PartialEq)]
@@ -541,7 +546,7 @@ impl Column {
         };
         let body = match line {
             Line::Said { words, .. } => text(words.clone())
-                .font(flow::type_at(s, 14., 21., 450.))
+                .font(set_in(s, optics::name()))
                 .color(p.text_muted)
                 .wrap_anywhere()
                 .selectable(true),
@@ -551,7 +556,7 @@ impl Column {
                 None => el(),
             },
             Line::Busy(words) => text(*words)
-                .font(flow::type_at(s, 16., 25., 400.))
+                .font(set_in(s, optics::reading()))
                 .color(p.text_faint),
             Line::Failed { words, run } => self.failed(s, words, run.clone()),
         };
@@ -589,14 +594,26 @@ impl Column {
             let answer = words.clone();
             let (style, fade) = crate::chat::reply_setting(s, *streaming, &self.kit);
             let mut style = style
-                .body_font(flow::reading_type(s, 16., 25.))
+                .body_font(flow::reading_type(
+                    s,
+                    optics::reading().size,
+                    optics::reading().line_height,
+                ))
                 .text(p.text)
                 .link(p.text)
                 .link_underline(p.text.alpha(0.3))
                 .strong_weight(650.)
                 .text_width(self.width);
-            for (level, size) in [(1, 19.), (2, 18.), (3, 16.), (4, 16.)] {
-                style = style.heading_font(level, crate::design::display(size).lh(size * 1.4));
+            for level in 1..=4 {
+                let font = if level < 3 {
+                    set_in(s, optics::lead())
+                } else {
+                    TextStyle {
+                        weight: 600.,
+                        ..set_in(s, optics::reading())
+                    }
+                };
+                style = style.heading_font(level, font);
             }
             Markdown::new(words.clone())
                 .style(style)
@@ -640,7 +657,7 @@ impl Column {
             .center_y()
             .child(
                 text(words.to_string())
-                    .font(flow::type_at(s, 16., 25., 400.))
+                    .font(set_in(s, optics::reading()))
                     .color(s.palette.text)
                     .wrap(),
             )

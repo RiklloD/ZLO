@@ -17,8 +17,8 @@ use zlo_client::mission::AttentionItem;
 use super::model::{self, NodeId};
 use super::orrery::Look;
 use super::{
-    ambient, back, focus_profile, ledger, lively, names, nova, optics, overview, panel_room,
-    resized, sheet,
+    ambient, back, focus_profile, lively, names, nova, optics, overview, pane, panel_room,
+    resized,
 };
 use super::{open_node, see, thread_of};
 use crate::state::State;
@@ -33,6 +33,9 @@ const DIVE: f32 = 250.;
 const TURN: f32 = 0.0046;
 /// Between two notches of a mouse wheel that each move one level.
 const NOTCH_REST: f64 = 0.22;
+/// A scroll that rested this long is over: what comes next is a new one.
+/// Not every touchpad says when the fingers land.
+const SCROLL_REST: f64 = 0.28;
 
 /// What the hand on the garden is doing.
 #[derive(Debug, Default)]
@@ -41,6 +44,8 @@ pub struct Hand {
     round: Option<bool>,
     /// The pull was let go: what its momentum still brings is spent.
     spent: bool,
+    /// When this scroll last moved.
+    scrolled: f64,
     notched: f64,
     pub dragging: bool,
     was: f32,
@@ -85,6 +90,7 @@ fn wheel(s: &mut State, e: rune::WheelEvent, tx: &mut Tx) -> bool {
         // A mouse wheel: a notch is a whole step in or out.
         if e.dx.abs() > e.dy.abs() {
             s.mission.rig.circle(-e.dx.signum() * 0.22, 0., true);
+            s.mission.rig.let_go();
         } else if e.dy != 0. && clock - s.mission.hand.notched > NOTCH_REST {
             s.mission.hand.notched = clock;
             tx.animated();
@@ -99,7 +105,8 @@ fn wheel(s: &mut State, e: rune::WheelEvent, tx: &mut Tx) -> bool {
         return true;
     }
     let hand = &mut s.mission.hand;
-    if e.phase == GesturePhase::Began && !e.momentum {
+    let rested = clock - std::mem::replace(&mut hand.scrolled, clock) > SCROLL_REST;
+    if (rested || e.phase == GesturePhase::Began) && !e.momentum {
         hand.round = None;
         hand.spent = false;
     }
@@ -113,6 +120,7 @@ fn wheel(s: &mut State, e: rune::WheelEvent, tx: &mut Tx) -> bool {
     };
     if round {
         s.mission.rig.circle(-e.dx * TURN, 0., false);
+        s.mission.rig.let_go();
         tx.live_only();
         tx.wake_after(Duration::ZERO);
         return true;
@@ -299,10 +307,10 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El
         .on_layout(|s: &mut State, rect: [f32; 4]| resized(s, [rect[2], rect[3]]))
         .child(garden)
         .child(hands);
-    if let Some(side) = sheet::view(s, k).or_else(|| ledger::view(s)) {
+    if let Some(side) = pane::view(s, k) {
         page = page.child(side);
     }
-    page.children(ledger::drawer(s))
+    page.children(super::drawer::view(s))
         .children(nova::view(s, k))
         .child(super::titlebar::band(s, k))
 }

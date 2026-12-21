@@ -105,6 +105,8 @@ pub struct Body {
     pub inlay: Inlay,
     /// How much of its inlay shows.
     pub laid: f32,
+    /// How much more light runs in it: the pointer is on the planet.
+    pub bright: f32,
     /// How much of its light falls on what is round it.
     pub spill: f32,
 }
@@ -237,7 +239,12 @@ pub fn pack(out: &Pixels, bodies: &[Body], lens: &Lens, size: [f32; 2], lamp: [f
             n + 8,
             [byte(b.presence), byte(b.reach / 32.), byte(b.rake / 8.)],
         );
-        sheet.put(n + 9, [b.inlay as u8, byte(b.laid), byte(b.spill)]);
+        // The kind in the low three bits, the brightness over them.
+        let bright = (b.bright.clamp(0., 1.) * 31.).round() as u8;
+        sheet.put(
+            n + 9,
+            [b.inlay as u8 | bright << 3, byte(b.laid), byte(b.spill)],
+        );
         let Some(rect) = touches(b, lens, lamp) else {
             continue;
         };

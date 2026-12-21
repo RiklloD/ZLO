@@ -1,6 +1,7 @@
 //! Setting words: how wide a line of Nova's type comes out, the width that
 //! breaks it well, and what a refusal is in plain words.
 
+use rune::TextStyle;
 use zlo_client::ClientError;
 
 /// Host Grotesk's advances in hundredths of an em, from space to `~`. Every
@@ -12,10 +13,9 @@ const ADVANCE: [u8; 95] = [
     62, 57, 21, 21, 53, 21, 90, 57, 58, 60, 60, 38, 50, 36, 54, 55, 81, 57, 59, 46, 38, 23, 38, 59,
 ];
 
-/// How wide `words` come out on one line, at `size` with `tracking` points
-/// after each letter. Near enough to break lines by; Rune measures the real
+/// How wide `words` come out on one line set in `font`. Near enough to break lines by; Rune measures the real
 /// ones when it draws.
-pub(super) fn width(words: &str, size: f32, tracking: f32) -> f32 {
+pub(super) fn width(words: &str, font: &TextStyle) -> f32 {
     words
         .chars()
         .map(|c| {
@@ -27,20 +27,20 @@ pub(super) fn width(words: &str, size: f32, tracking: f32) -> f32 {
                 .map_or(if (c as u32) < 0x2000 { 58. } else { 100. }, |a| {
                     f32::from(*a)
                 });
-            em * size / 100. + tracking
+            em * font.size / 100. + font.tracking
         })
         .sum()
 }
 
 /// How many lines `words` take in `measure` points.
-pub(super) fn lines(words: &str, size: f32, tracking: f32, measure: f32) -> usize {
-    let space = width(" ", size, tracking);
+pub(super) fn lines(words: &str, font: &TextStyle, measure: f32) -> usize {
+    let space = width(" ", font);
     words
         .split('\n')
         .map(|line| {
             let (mut n, mut at) = (1usize, 0f32);
             for word in line.split(' ') {
-                let w = width(word, size, tracking);
+                let w = width(word, font);
                 let next = if at > 0. { at + space + w } else { w };
                 if next > measure && at > 0. {
                     n += 1;
@@ -62,15 +62,15 @@ pub(super) fn lines(words: &str, size: f32, tracking: f32, measure: f32) -> usiz
 /// The width that sets `words` in as few lines as `measure` allows with the
 /// lines about equally long, so none ends on a word alone. Rune wraps
 /// greedily and has no balanced wrapping, so the width does it.
-pub(super) fn balanced(words: &str, size: f32, tracking: f32, measure: f32) -> f32 {
-    let n = lines(words, size, tracking, measure);
+pub(super) fn balanced(words: &str, font: &TextStyle, measure: f32) -> f32 {
+    let n = lines(words, font, measure);
     if n == 1 {
         return measure;
     }
     let (mut low, mut high) = (measure / n as f32 * 0.8, measure);
     while high - low > 4. {
         let mid = (low + high) / 2.;
-        if lines(words, size, tracking, mid) <= n {
+        if lines(words, font, mid) <= n {
             high = mid;
         } else {
             low = mid;

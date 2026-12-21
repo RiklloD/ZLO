@@ -9,7 +9,7 @@ use zlo_client::mission::{AttentionItem, AttentionKind, MissionMap};
 
 use super::live::{Decision, Request};
 use super::model::NodeId;
-use super::{Toast, asking, bar, fixtures, nova_fixtures, phrase, queue, rest, talk};
+use super::{Toast, asking, bar, fixtures, nova, nova_fixtures, optics, phrase, queue, rest, talk};
 use crate::state::State;
 
 const SIZE: (f32, f32) = (1280., 820.);
@@ -375,6 +375,25 @@ fn up_close_nova_speaks_only_of_the_planet_it_is_at() {
     assert!(asking::asking(&rt.state));
 }
 
+/// The open sheet asks by the same rules Nova does.
+#[test]
+fn the_sheet_never_lets_a_key_allow_something() {
+    let item = approval();
+    let thread = item.thread_id.clone();
+    let mut rt = runtime(nova_fixtures::rest);
+    rt.update(move |s, tx| {
+        fixtures::scene(s, only(item.clone()));
+        super::sheet::open(s, &thread, "Release".into(), true, tx);
+    });
+    run(&mut rt, 1.);
+    let sheet = rt.state.mission.sheet.clone();
+    for n in ["1", "2", "3"] {
+        typed(&mut rt, n);
+    }
+    assert_eq!(sent(&rt), []);
+    assert_eq!(rt.state.mission.sheet, sheet, "nor flies away from it");
+}
+
 // ---- Listening --------------------------------------------------------------
 
 #[test]
@@ -448,6 +467,55 @@ fn at_rest_nova_says_what_is_true() {
     assert!(says(nova_fixtures::rest_empty).starts_with("Nothing grows here yet."));
     assert!(says(nova_fixtures::rest_offline).ends_with("ZLO's engine isn't answering."));
     assert_eq!(says(|s| s.mission = Default::default()), "One moment.");
+}
+
+#[test]
+fn what_broke_comes_before_what_is_new() {
+    let all = says(nova_fixtures::rest_broken);
+    let (broke, new) = all.split_once(". ").expect("two sentences");
+    assert!(
+        broke.starts_with("10 tasks stopped on an error in "),
+        "{all}"
+    );
+    assert!(new.contains("Thesis finished Chapter 3 draft"), "{all}");
+    let away = says(|s| {
+        nova_fixtures::rest_broken(s);
+        s.mission.rest = rest::Rest::after([]);
+    });
+    assert!(
+        away.starts_with("While you were away, 10 tasks stopped"),
+        "{away}"
+    );
+    let one = says(|s| {
+        let mut map = nova_fixtures::stopped();
+        for profile in &mut map.profiles {
+            for project in &mut profile.projects {
+                project
+                    .tasks
+                    .retain(|t| !t.thread_id.starts_with("stopped-") || t.thread_id == "stopped-1");
+            }
+        }
+        fixtures::scene(s, map);
+    });
+    assert!(
+        one.starts_with("Check source 2 stopped on an error. "),
+        "{one}"
+    );
+}
+
+#[test]
+fn a_planet_under_the_pointer_is_answered_without_moving_anything() {
+    let mut rt = runtime(nova_fixtures::rest);
+    let (room, ask) = (nova::room(&rt.state), place(&rt, "mc-nova-write"));
+    let zlo = NodeId::Profile("zlo".into());
+    rt.update(move |s, _| s.mission.hover = Some(zlo));
+    run(&mut rt, 1.);
+    assert!(shown(&rt, "mc-said-of-zlo"));
+    assert_eq!(nova::room(&rt.state), room, "the garden keeps its place");
+    assert_eq!(place(&rt, "mc-nova-write"), ask);
+    rt.update(|s, _| s.mission.hover = None);
+    run(&mut rt, 1.);
+    assert!(shown(&rt, "mc-said"));
 }
 
 #[test]
@@ -534,10 +602,10 @@ fn a_refusal_never_shows_a_code_or_a_field() {
 fn balanced_words_take_no_more_lines_and_leave_no_word_alone() {
     let words = "The venue is confirmed, the date is not. I would mark it Planned so the page is not empty today.";
     for measure in [300., 380., 460., 540.] {
-        let n = phrase::lines(words, 14., 0., measure);
-        let set = phrase::balanced(words, 14., 0., measure);
+        let n = phrase::lines(words, &optics::name(), measure);
+        let set = phrase::balanced(words, &optics::name(), measure);
         assert!(set <= measure);
-        assert_eq!(phrase::lines(words, 14., 0., set), n);
+        assert_eq!(phrase::lines(words, &optics::name(), set), n);
         // Greedy lines at that width: the last is at least half as long.
         let (mut line, mut last) = (String::new(), 0.);
         for word in words.split(' ') {
@@ -546,12 +614,12 @@ fn balanced_words_take_no_more_lines_and_leave_no_word_alone() {
             } else {
                 format!("{line} {word}")
             };
-            if phrase::width(&next, 14., 0.) > set {
+            if phrase::width(&next, &optics::name()) > set {
                 line = word.to_string();
             } else {
                 line = next;
             }
-            last = phrase::width(&line, 14., 0.);
+            last = phrase::width(&line, &optics::name());
         }
         assert!(last > set * 0.5, "at {measure}: {last} of {set}");
     }

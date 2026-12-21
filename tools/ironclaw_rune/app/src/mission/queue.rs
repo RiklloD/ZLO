@@ -1,6 +1,6 @@
-//! What needs the person: which decisions there are, which one is up, what
-//! each answer does, and the same decision as the sheet's "needs you" block
-//! ([`card`]). `ask.rs` sets the one Nova asks at the foot of the garden.
+//! What needs the person: which decisions there are, which one is up, and
+//! what each answer does. `asking.rs` sets the one Nova asks at the foot of
+//! the garden, `ask.rs` the ones on the open sheet.
 //!
 //! **The safety rule (design section 9.3).** `Enter` takes the recommended
 //! choice only on a question, a failed check or a broken turn, and only when
@@ -18,7 +18,7 @@
 use std::collections::HashMap;
 
 use ironclaw_host_api::agent_plan::QuestionValue;
-use rune::{Color, El, TextStyle, Tx, col, el, row, text};
+use rune::Tx;
 use zlo_client::mission::{
     AttentionChoice, AttentionItem, AttentionKind, MissionOrigin, MissionPendingStart,
     MissionStartRequest,
@@ -26,7 +26,6 @@ use zlo_client::mission::{
 
 use super::live::{self, Decision, Request};
 use super::model;
-use super::words::elapsed;
 use crate::state::State;
 
 /// A project Nova wants to start, waiting for the person's word.
@@ -299,84 +298,6 @@ pub(super) fn nudging(item: &AttentionItem) -> bool {
     item.nudged_at.is_some() && item.seen_at.is_none()
 }
 
-fn kind_label(kind: AttentionKind) -> &'static str {
-    match kind {
-        AttentionKind::Approval | AttentionKind::CliApproval => "Approval",
-        AttentionKind::SignIn => "Sign-in",
-        AttentionKind::Question => "Question",
-        AttentionKind::Secret => "Key needed",
-        AttentionKind::LinkComputer => "Link a computer",
-        AttentionKind::CheckFailed => "Check failed",
-        AttentionKind::Broken => "Stopped",
-    }
-}
-
-/// How a button weighs.
-#[derive(Clone, Copy, PartialEq)]
-pub enum Weight {
-    /// The one `Enter` takes.
-    Primary,
-    Plain,
-    Quiet,
-}
-
-pub(super) const BUTTON_PAD: f32 = 14.;
-
-/// Primary actions wear electric pale lime with dark ink on both schemes.
-/// Explicit choices use calm hairline surfaces; quiet actions are type only.
-pub fn button(s: &State, key: String, label: &str, weight: Weight) -> El {
-    let p = &s.palette;
-    let lime = super::optics::lime_fill();
-    let (fill, rim, ink, hover) = match weight {
-        Weight::Primary => (
-            lime,
-            Color::TRANSPARENT,
-            super::optics::on_lime_fill(),
-            lime.mix(Color::WHITE, 0.16),
-        ),
-        Weight::Plain => (
-            p.surface_raised,
-            super::optics::rule(p),
-            p.text,
-            p.hover.mix(super::optics::bronze(p), 0.12),
-        ),
-        Weight::Quiet => (
-            Color::TRANSPARENT,
-            Color::TRANSPARENT,
-            p.text_muted,
-            p.hover,
-        ),
-    };
-    let weight_pt = if weight == Weight::Primary {
-        650.
-    } else {
-        500.
-    };
-    row()
-        .key(key)
-        .h(30.)
-        .px(BUTTON_PAD)
-        .center()
-        .radius(super::optics::CONTROL_RADIUS)
-        .fill(fill)
-        .border(1., rim)
-        .hover_fill(hover)
-        .press_scale(crate::design::motion::press())
-        .role("button")
-        .cursor(rune::Cursor::Pointer)
-        .label(label.to_string())
-        .child(
-            text(label.to_string())
-                .font(TextStyle::new(12.5, weight_pt))
-                .color(ink),
-        )
-}
-
-fn caption(s: &State, words: String, ink: Color) -> El {
-    let _ = s;
-    text(words).font(TextStyle::new(11.5, 500.)).color(ink)
-}
-
 /// One thing Nova holds up for the person: a start it proposes, or a stack
 /// of decisions (several identical approvals in one project are one).
 #[derive(Clone, Debug, PartialEq)]
@@ -409,7 +330,8 @@ impl Signal {
 /// A sheet or the ledger is open: the person is reading one thing, and what
 /// else waits folds to Nova's count so the panel and the map keep their room.
 pub fn folded(s: &State) -> bool {
-    s.mission.sheet.is_some() || s.mission.ledger.is_some()
+    let m = &s.mission;
+    m.sheet.is_some() || m.ledger.is_some() || (m.now && super::pane::covers(s))
 }
 
 /// Everything Nova could ask, first to last: its own proposed start,
@@ -526,6 +448,13 @@ pub struct Answer {
     pub quiet: bool,
 }
 
+impl Answer {
+    /// The choice it stands for, as the gateway names it.
+    pub(super) fn choice_id(&self) -> &str {
+        &self.choice
+    }
+}
+
 /// The answers to a stack, in the order the number keys take them. Only a
 /// kind that allows a default has one, and only the agent's own
 /// recommendation is it.
@@ -622,135 +551,10 @@ pub(super) fn step_through(s: &mut State, first_ref: &str, tx: &mut Tx) {
     };
 }
 
-/// The sheet's answers, side by side.
-fn choices(s: &State, stack: &[AttentionItem]) -> El {
-    let p = &s.palette;
-    let mut buttons = row().flex_wrap().gap(6.).center_y();
-    let Some(first) = stack.first() else {
-        return buttons;
-    };
-    let stepping = s.mission.queue.stepping.as_deref() == Some(first.source_ref.as_str());
-    for x in answers(s, stack) {
-        let weight = match (x.default, x.quiet) {
-            (true, _) => Weight::Primary,
-            (_, true) => Weight::Quiet,
-            _ => Weight::Plain,
-        };
-        buttons = buttons.child(
-            super::asking::plate(s, x.key.clone(), None, &x.label, weight)
-                .on_press(move |s: &mut State, tx: &mut Tx| take(s, &x, tx)),
-        );
-    }
-    if stack.len() > 1 {
-        let first_ref = first.source_ref.clone();
-        let label = if stepping {
-            "Answer together"
-        } else {
-            "One by one"
-        };
-        buttons = buttons.child(
-            super::asking::plate(
-                s,
-                format!("mc-q-{first_ref}-step"),
-                None,
-                label,
-                Weight::Quiet,
-            )
-            .on_press(move |s: &mut State, tx: &mut Tx| step_through(s, &first_ref, tx)),
-        );
-    }
-    if (stack.len() == 1 || stepping)
-        && let Some(choice) = suggestion(s, first)
-    {
-        buttons = buttons.child(
-            caption(s, format!("Nova suggests {}", choice.label), p.text_muted)
-                .key(format!("mc-q-{}-nova", first.source_ref)),
-        );
-    }
-    buttons
-}
-
 /// The matched id the question carries from Nova into the sheet, so it
 /// keeps its identity as it travels.
 pub fn question_id(source_ref: &str) -> String {
     format!("mc-ask-{source_ref}")
-}
-
-/// The decision's question, the sheet's headline.
-fn question(s: &State, words: String, source_ref: Option<&str>) -> El {
-    let q = text(words)
-        .font(crate::design::display(QUESTION_PT).lh(QUESTION_LINE))
-        .color(s.palette.text)
-        .wrap_anywhere()
-        .max_lines(2);
-    match source_ref {
-        Some(r) => q.key(question_id(r)).matched(question_id(r)),
-        None => q,
-    }
-}
-
-/// The sheet's decision: the same question Nova held up (it travels in),
-/// its context and its buttons, set straight into the sheet. No box and no
-/// badge: the orange line to its node already says it needs the person.
-/// `sheet.rs` calls this.
-pub fn card(s: &State, stack: &[AttentionItem], width: f32) -> El {
-    let p = &s.palette;
-    let Some(first) = stack.first() else {
-        return el();
-    };
-    let key = format!("mc-q-{}", first.source_ref);
-    let many =
-        stack.len() > 1 && s.mission.queue.stepping.as_deref() != Some(first.source_ref.as_str());
-    let nudged = stack.iter().any(nudging);
-    let now = s.mission.now_ms();
-
-    let mut context = format!(
-        "{} · {}",
-        kind_label(first.kind),
-        elapsed(first.raised_at, now)
-    );
-    if first.blocks > 0 {
-        context.push_str(&format!(" · {} waiting on this", first.blocks));
-    }
-    let mut body = col()
-        .w_full()
-        .gap(8.)
-        .child(
-            text(context)
-                .font(TextStyle::new(12.5, 500.))
-                .color(p.warning),
-        )
-        .child(question(s, headline(s, stack), Some(&first.source_ref)));
-    if nudged {
-        body = body.child(caption(
-            s,
-            format!("Nova: this has waited {}.", elapsed(first.raised_at, now)),
-            p.warning,
-        ));
-    }
-    if !many && let Some(why) = &first.why {
-        body = body.child(
-            text(why.clone())
-                .font(TextStyle::new(13., 400.).lh(19.))
-                .color(p.text_muted)
-                .wrap(),
-        );
-    }
-    body = body.child(el().h(4.)).child(choices(s, stack).w_full());
-
-    let item = first.clone();
-    col()
-        .key(key)
-        .w(width)
-        .transition(crate::design::motion::pop(6.))
-        .role("group")
-        .label(format!("Needs you: {}", first.question))
-        .on_press(move |s: &mut State, tx: &mut Tx| {
-            // A press on the decision (not a button) goes to its node.
-            tx.animated();
-            super::go_to_attention(s, &item, tx);
-        })
-        .child(body)
 }
 
 /// What a stack asks, in one line.
@@ -770,6 +574,3 @@ pub(super) fn headline(s: &State, stack: &[AttentionItem]) -> String {
         first.question.clone()
     }
 }
-
-const QUESTION_PT: f32 = 21.;
-const QUESTION_LINE: f32 = 26.;

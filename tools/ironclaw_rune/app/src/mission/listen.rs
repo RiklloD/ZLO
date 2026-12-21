@@ -6,14 +6,20 @@
 use rune::{Align, Cursor, El, TextStyle, Transition, Tx, col, el, row, text};
 
 use super::bar::{self, Address};
-use super::{nova, phrase, talk};
+use super::{nova, optics, phrase, talk};
 use crate::design::styles::rem;
 use crate::state::State;
 use crate::workspace::ui;
 
 /// The type steps down as the words grow: a size, and the lines it holds
 /// before the next one takes over.
-const STEPS: [(f32, usize); 3] = [(24., 2), (20., 3), (17., usize::MAX)];
+fn steps() -> [(f32, usize); 3] {
+    [
+        (optics::title().size, 2),
+        (optics::lead().size, 4),
+        (optics::reading().size, usize::MAX),
+    ]
+}
 /// Past this many lines the field scrolls inside itself.
 const LINES: usize = 5;
 /// The same in a window too low to give it that much.
@@ -33,12 +39,13 @@ struct Setting {
 /// How the words are set. Measured, for the garden makes room by it.
 fn setting(s: &State, width: f32) -> Setting {
     let words = &s.mission.bar.input.text;
-    let count = |size: f32| phrase::lines(words, rem(size), 0., width);
-    let (size, lines) = STEPS
+    let count = |size: f32| phrase::lines(words, &TextStyle::new(rem(size), 400.), width);
+    let steps = steps();
+    let (size, lines) = steps
         .iter()
         .map(|(size, most)| (*size, *most, count(*size)))
         .find(|(_, most, n)| n <= most)
-        .map_or((STEPS[2].0, 1), |(size, _, n)| (size, n));
+        .map_or((steps[2].0, 1), |(size, _, n)| (size, n));
     let most = if s.mission.size[1] < nova::LOW {
         LINES_LOW
     } else {
@@ -83,7 +90,6 @@ fn hint(to: &Address) -> &'static str {
 
 fn to_line(s: &State, to: &Address) -> El {
     let p = &s.palette;
-    let words = |w: String, weight, ink| text(w).font(TextStyle::new(13., weight)).color(ink);
     let name = to.label().trim_start_matches('@').to_string();
     row()
         .key("mc-bar-to")
@@ -100,9 +106,11 @@ fn to_line(s: &State, to: &Address) -> El {
             tx.animated();
             bar::choose(s);
         })
-        .child(words("To".into(), 400., p.text_faint))
+        .child(text("To").font(optics::line()).color(p.text_faint))
         .child(
-            words(name, 550., p.text_muted)
+            text(name)
+                .font(optics::word())
+                .color(p.text_muted)
                 .group_color(p.text)
                 .truncate()
                 .max_w(320.),
@@ -116,7 +124,7 @@ fn keys(s: &State, width: f32) -> El {
         // One row of them; typing "@na" reaches the rest.
         let mut room = width + 24. - 60.;
         hits.retain(|(_, name)| {
-            room -= phrase::width(name, 13., 0.) + 24.;
+            room -= phrase::width(name, &optics::word()) + 24.;
             room > 0.
         });
         let typing = !s.mission.bar.choosing;
@@ -172,7 +180,7 @@ pub(super) fn view(s: &State, width: f32) -> El {
     // is centred by its own width and the field starts where it starts.
     let empty = input.text.is_empty();
     let inset = if empty {
-        ((width - phrase::width(hint, rem(set.size), 0.)) / 2.).max(0.)
+        ((width - phrase::width(hint, &TextStyle::new(rem(set.size), 400.))) / 2.).max(0.)
     } else {
         0.
     };

@@ -258,7 +258,7 @@ fn glazes<'a>(map: &'a MissionMap, stored: &HashMap<String, usize>) -> HashMap<&
 /// of what they go round, nor hidden right behind it, and a clear side for
 /// every name.
 fn round(n: usize, i: usize) -> f32 {
-    const ARC: f32 = 0.72 * TAU / 2.;
+    const REACH: f32 = 0.9;
     let right = n.div_ceil(2);
     let (side, of, at) = if i < right {
         (TAU / 4., right, i)
@@ -266,7 +266,9 @@ fn round(n: usize, i: usize) -> f32 {
         // On round the ring: up the right side, down the left.
         (TAU * 0.75, n - right, i - right)
     };
-    side + ARC * ((at as f32 + 0.5) / of as f32 - 0.5)
+    // Evenly up the page, not along the ring: each name gets the same room.
+    let up = (at as f32 + 0.5) / of as f32 * 2. - 1.;
+    side + (REACH * up).asin()
 }
 
 fn moons(
