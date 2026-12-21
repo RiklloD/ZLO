@@ -92,24 +92,6 @@ pub(super) fn lantern(s: &State) -> Option<El> {
     )
 }
 
-/// Nova's mark: the lantern's silhouette in seven ribs.
-pub(super) fn mark(s: &State, d: f32) -> El {
-    let p = &s.palette;
-    let rib = d / 9.5;
-    let ribs = [0.46f32, 0.78, 0.95, 1., 0.95, 0.78, 0.46];
-    col()
-        .size(d, d)
-        .center()
-        .gap(rib * 0.42)
-        .inert()
-        .a11y_hidden()
-        .children(ribs.map(|w| {
-            el().size(d * w * 0.92, rib * 0.94)
-                .radius(rib / 2.)
-                .fill(p.text)
-        }))
-}
-
 /// A quiet action: words, and the key that does the same.
 pub(super) fn action(s: &State, key: &str, label: String, hint: &str) -> El {
     let p = &s.palette;
@@ -137,12 +119,6 @@ pub(super) fn action(s: &State, key: &str, label: String, hint: &str) -> El {
                 .font(TextStyle::new(12., 400.))
                 .color(p.text_faint)
         }))
-}
-
-pub(super) fn keycap(s: &State, glyph: &str) -> El {
-    text(glyph.to_string())
-        .font(TextStyle::new(12., 500.))
-        .color(s.palette.text_muted)
 }
 
 /// The profiles, the focused one first: what Nova points at is nearest
