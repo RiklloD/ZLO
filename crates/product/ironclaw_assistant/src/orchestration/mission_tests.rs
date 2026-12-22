@@ -714,6 +714,7 @@ async fn per_project_read_settle_undo_and_ledger_search() {
                 created_at: now,
                 made: None,
                 changed: None,
+                next: Vec::new(),
             })
             .await
             .unwrap();

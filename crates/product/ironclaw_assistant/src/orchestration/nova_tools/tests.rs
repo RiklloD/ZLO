@@ -277,6 +277,7 @@ impl House {
                 created_at: now,
                 made: None,
                 changed: None,
+                next: Vec::new(),
             })
             .await
             .unwrap();

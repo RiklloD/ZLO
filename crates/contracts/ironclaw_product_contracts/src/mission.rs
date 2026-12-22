@@ -164,6 +164,9 @@ pub struct MapProject {
     pub outcome: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome_source: Option<OutcomeSource>,
+    /// What the person would most likely ask for now.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub next: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub made: Vec<MadeFile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -721,6 +724,7 @@ mod tests {
                     state: MapProjectState::Open,
                     outcome: Some("Trimmed boot sequence by 640 ms.".into()),
                     outcome_source: Some(OutcomeSource::TaskModel),
+                    next: vec!["Measure it on the old phone too".into()],
                     made: Vec::new(),
                     changed: Some(CodeChange {
                         files: 6,

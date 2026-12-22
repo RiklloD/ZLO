@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS orch_outcomes (
   source TEXT NOT NULL,
   created_at INTEGER NOT NULL,
   made TEXT,
+  next TEXT,
   PRIMARY KEY (thread_id, run_id)
 );
 CREATE INDEX IF NOT EXISTS orch_outcomes_thread ON orch_outcomes(thread_id, created_at DESC);
@@ -48,12 +49,63 @@ pub struct OutcomeRecord {
     /// What its turn changed in the code it works on. Read only: it is kept
     /// by `crate::code_changes`.
     pub changed: Option<CodeChange>,
+    /// What the person would most likely ask for now.
+    pub next: Vec<String>,
+}
+
+/// Characters of one thing that could come next.
+const NEXT_MAX: usize = 90;
+
+/// A model's answer in the form the notes are asked for in: what stands after
+/// `label`, cut to `most`, and up to `steps` lines that begin with "Next".
+pub(crate) fn read_note(
+    answer: &str,
+    label: &str,
+    most: usize,
+    steps: usize,
+) -> Option<(String, Vec<String>)> {
+    let mut text = None;
+    let mut next: Vec<String> = Vec::new();
+    for line in answer.lines() {
+        let line = line.trim().trim_start_matches(['-', '*', '#', ' ']);
+        let Some((before, said)) = line.split_once(':') else {
+            continue;
+        };
+        let said = said.trim().trim_matches(['*', '"', ' ']);
+        let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
+        if said.is_empty() {
+            continue;
+        }
+        let before = before.trim_matches(['*', ' ']).to_lowercase();
+        if before == label && text.is_none() {
+            text = bound_outcome_text(&said, most);
+        } else if before == "next" {
+            let said = said.trim_end_matches('.').to_string();
+            let nothing = ["none", "nothing", "n/a"].contains(&said.to_lowercase().as_str());
+            // Half an instruction is none.
+            if !nothing
+                && said.chars().count() <= NEXT_MAX
+                && next.len() < steps
+                && !next.contains(&said)
+            {
+                next.push(said);
+            }
+        }
+    }
+    text.map(|text| (text, next))
+}
+
+/// What came of a turn and what could follow, in a model's answer. One that
+/// kept to no form is taken as the result itself.
+pub fn read_result(answer: &str) -> Option<(String, Vec<String>)> {
+    read_note(answer, "result", MAX_OUTCOME_CHARS, 2)
+        .or_else(|| Some((bound_outcome_text(answer, MAX_OUTCOME_CHARS)?, Vec::new())))
 }
 
 /// The columns [`read_outcome`] reads, of an outcome `o` and of what its
 /// turn changed, `c`.
 const COLUMNS: &str = "o.thread_id, o.run_id, o.text, o.source, o.created_at, o.made, \
-     c.files, c.added, c.removed, c.mixed, c.undone_at";
+     c.files, c.added, c.removed, c.mixed, c.undone_at, o.next";
 const FROM: &str = "FROM orch_outcomes o LEFT JOIN orch_code_changes c \
      ON c.thread_id = o.thread_id AND c.run_id = o.run_id";
 
@@ -195,6 +247,12 @@ fn read_outcome(r: &libsql::Row) -> Result<OutcomeRecord> {
             }),
             _ => None,
         },
+        next: match c.otext()? {
+            Some(raw) => serde_json::from_str(&raw).map_err(|error| {
+                OrchestratorError::Corrupt(format!("orch_outcomes.next: {error}"))
+            })?,
+            None => Vec::new(),
+        },
     })
 }
 
@@ -208,13 +266,11 @@ fn made_json(made: &[MadeFile]) -> Result<String> {
 }
 
 impl Store {
-    /// Add the documents column to a table from before they were kept.
+    /// Add what a table from before it was kept has no column for.
     pub(crate) async fn upgrade_outcomes_schema(&self) -> Result<()> {
-        if !self.has_column("orch_outcomes", "made").await? {
-            self.exec("ALTER TABLE orch_outcomes ADD COLUMN made TEXT", vec![])
-                .await?;
-        }
-        Ok(())
+        self.add_column_once("orch_outcomes", "made", "TEXT")
+            .await?;
+        self.add_column_once("orch_outcomes", "next", "TEXT").await
     }
 
     /// Persist one outcome for `(thread_id, run_id)`. Idempotent: if a row
@@ -224,11 +280,15 @@ impl Store {
             return Ok(false);
         };
         let made = record.made.as_deref().map(made_json).transpose()?;
+        let next = (!record.next.is_empty())
+            .then(|| serde_json::to_string(&record.next))
+            .transpose()
+            .map_err(|error| OrchestratorError::Store(format!("orch_outcomes.next: {error}")))?;
         let written = self
             .exec(
                 "INSERT OR IGNORE INTO orch_outcomes \
-                 (thread_id, run_id, text, source, created_at, made) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                 (thread_id, run_id, text, source, created_at, made, next) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 vec![
                     s(record.thread_id.as_str()),
                     s(&record.run_id),
@@ -236,6 +296,7 @@ impl Store {
                     s(source_str(record.source)),
                     Value::Integer(record.created_at),
                     opt(made),
+                    opt(next),
                 ],
             )
             .await?;
@@ -409,6 +470,18 @@ mod tests {
         assert!(bounded.chars().count() <= 20);
     }
 
+    #[test]
+    fn a_result_brings_what_could_follow_and_a_plain_answer_is_the_result() {
+        let answer = "Result: Rue du Lac 4 is the one to see first, at 1,840.\n\
+            Next: Write to the owner for a visit on Saturday.\nNext: none";
+        let (text, next) = read_result(answer).unwrap();
+        assert_eq!(text, "Rue du Lac 4 is the one to see first, at 1,840.");
+        assert_eq!(next, ["Write to the owner for a visit on Saturday"]);
+        let plain = "Three flats fit. The cheapest has no lift.";
+        assert_eq!(read_result(plain), Some((plain.into(), Vec::new())));
+        assert_eq!(read_result("  "), None);
+    }
+
     #[tokio::test]
     async fn outcomes_are_written_once_per_run_and_latest_wins() {
         let h = harness().await;
@@ -423,6 +496,7 @@ mod tests {
             created_at: 1_000,
             made: None,
             changed: None,
+            next: Vec::new(),
         };
         assert!(store.record_outcome(&first).await.unwrap());
         // Duplicate write for the same (thread_id, run_id) is ignored.
@@ -445,6 +519,7 @@ mod tests {
             created_at: 2_000,
             made: None,
             changed: None,
+            next: Vec::new(),
         };
         assert!(store.record_outcome(&failed).await.unwrap());
         let latest = store.latest_outcome(&thread).await.unwrap().unwrap();
@@ -466,6 +541,7 @@ mod tests {
             created_at: at,
             made,
             changed: None,
+            next: Vec::new(),
         };
         let slides = vec![MadeFile {
             name: "Slides, final.pdf".into(),

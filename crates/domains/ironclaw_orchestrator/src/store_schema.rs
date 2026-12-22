@@ -22,7 +22,8 @@ use crate::store::{Result, SCHEMA, Store, s};
 /// 4: what a turn changed in the code it works on (`orch_code_changes`).
 /// 5: when the person took it back (`undone_at`).
 /// 6: where each profile stands (`orch_standings`).
-pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 6;
+/// 7: what could follow a result (`orch_outcomes.next`).
+pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 7;
 
 const SCHEMA_VERSION_KEY: &str = "schema_version";
 
@@ -134,8 +135,8 @@ mod tests {
     /// SHA-256 over every `orch_*` object of a new database. A change here is
     /// a schema change: bump [`CURRENT_SCHEMA_VERSION`], then update this.
     const SCHEMA_FINGERPRINT: (i64, &str) = (
-        6,
-        "490654299193c980dd4b58b4a546a9df6dae45c4fb1fb9f21998a8c40b5f5c44",
+        7,
+        "99c4eddd15a77350dd9c5630c10074b222871865c134a33021d68a2158baf82a",
     );
 
     const QUEUE_INDEXES: [&str; 3] = ["orch_queue_position", "orch_queue_seq", "orch_queue_thread"];

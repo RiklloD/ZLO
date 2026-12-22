@@ -699,6 +699,7 @@ pub(in crate::orchestration) async fn mission_map(
             state: project_state,
             outcome: outcome.map(in_words),
             outcome_source: outcome.map(|o| o.source),
+            next: outcome.map(|o| o.next.clone()).unwrap_or_default(),
             made: made_of(outcome),
             changed: outcome.and_then(|o| o.changed),
             live_verb: if thread.facts.running {

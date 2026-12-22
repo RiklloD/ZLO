@@ -98,6 +98,7 @@ async fn a_profile_says_where_it_stands_from_what_came_of_its_work() {
             created_at: now_ms(),
             made: None,
             changed: None,
+            next: Vec::new(),
         };
         assert!(store.record_outcome(&outcome).await.unwrap());
     }

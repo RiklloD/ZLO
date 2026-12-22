@@ -22,7 +22,7 @@ use ironclaw_host_api::ids::{ActivityId, ThreadId};
 use ironclaw_orchestrator::engine::{Engine, TurnCompletedListener};
 use ironclaw_orchestrator::model::{ThreadRecord, now_ms};
 use ironclaw_orchestrator::outcomes::{
-    EXCERPT_FALLBACK_CHARS, OUTCOME_SYSTEM_PROMPT, OutcomeRecord, bound_outcome_text,
+    EXCERPT_FALLBACK_CHARS, OUTCOME_SYSTEM_PROMPT, OutcomeRecord, bound_outcome_text, read_result,
 };
 use ironclaw_product_contracts::mission::{
     MAX_OUTCOME_CHARS, MadeFile, MissionHintKind, OutcomeSource,
@@ -47,7 +47,7 @@ use crate::reborn_services::TIMELINE_VIEW;
 /// outcome task model (ARCHITECTURE.md §4).
 const ANSWER_INPUT_MAX_CHARS: usize = 6_000;
 const ASK_INPUT_MAX_CHARS: usize = 1_000;
-const OUTCOME_MAX_TOKENS: u32 = 120;
+const OUTCOME_MAX_TOKENS: u32 = 260;
 const TIMELINE_LIMIT: u64 = 40;
 
 #[derive(Deserialize, Default)]
@@ -415,6 +415,7 @@ impl OutcomeGenerator {
                 created_at,
                 made: Some(Vec::new()),
                 changed: None,
+                next: Vec::new(),
             };
             return store
                 .record_outcome(&record)
@@ -431,6 +432,14 @@ impl OutcomeGenerator {
         let made = match &answer {
             Some(answer) => Some(self.made_in(&engine, thread, &caller, answer).await),
             None => Some(Vec::new()),
+        };
+
+        // A helper reports to whoever sent it, and Nova speaks for herself:
+        // neither needs a model to say it again.
+        let child = store.task_for_child(id).await.ok().flatten();
+        let writer = match writer {
+            Writer::Model if child.is_some() || thread.host_tools_only() => Writer::Excerpt,
+            writer => writer,
         };
 
         // 1. Try cheap task model (`BackgroundTask::Outcomes`).
@@ -456,19 +465,17 @@ impl OutcomeGenerator {
                     )
                     .await
                 && let Ok(result) = serde_json::from_value::<TaskCompletionResult>(response.output)
-                && let Some(model_text) = result
-                    .text
-                    .as_deref()
-                    .and_then(|t| bound_outcome_text(t, MAX_OUTCOME_CHARS))
+                && let Some((text, next)) = result.text.as_deref().and_then(read_result)
             {
                 let record = OutcomeRecord {
                     thread_id: id.clone(),
                     run_id: run_key,
-                    text: model_text,
+                    text,
                     source: OutcomeSource::TaskModel,
                     created_at,
                     made,
                     changed: None,
+                    next,
                 };
                 return store
                     .record_outcome(&record)
@@ -478,7 +485,7 @@ impl OutcomeGenerator {
         }
 
         // 2. Fallback: delegated child's own result.
-        if let Ok(Some(task)) = store.task_for_child(id).await
+        if let Some(task) = child
             && let Some(summary) = task
                 .result
                 .as_deref()
@@ -492,6 +499,7 @@ impl OutcomeGenerator {
                 created_at,
                 made,
                 changed: None,
+                next: Vec::new(),
             };
             return store
                 .record_outcome(&record)
@@ -512,6 +520,7 @@ impl OutcomeGenerator {
                 created_at,
                 made,
                 changed: None,
+                next: Vec::new(),
             };
             return store
                 .record_outcome(&record)
@@ -548,14 +557,18 @@ pub(super) async fn read_ask_and_final_answer(
     let Ok(doc) = serde_json::from_value::<TimelineDoc>(item) else {
         return (None, None);
     };
-    let ask = doc
+    let mut asked = doc
         .messages
         .iter()
-        .find(|m| m.kind == "user")
-        .and_then(|m| m.content.as_deref())
+        .filter(|m| m.kind == "user")
+        .filter_map(|m| m.content.as_deref())
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
+        .filter(|s| !s.is_empty());
+    // What it was all about, and what was asked last: that is answered.
+    let ask = match (asked.next(), asked.next_back()) {
+        (Some(first), Some(last)) => Some(format!("{last}\n\n(It began with: {first})")),
+        (first, _) => first.map(str::to_string),
+    };
     let answer = doc
         .messages
         .iter()

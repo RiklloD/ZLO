@@ -237,6 +237,16 @@ pub(super) fn write(s: &mut State, typed: &str) -> bool {
     true
 }
 
+/// What the open sheet shows of what is on the map.
+pub(super) fn shown(s: &State) -> Option<NodeId> {
+    let thread = s.mission.sheet.as_ref()?.thread.clone()?;
+    let store = &s.mission.store;
+    match store.task(&thread) {
+        Some(_) => Some(NodeId::Task(thread)),
+        None => store.project(&thread).map(|_| NodeId::Project(thread)),
+    }
+}
+
 /// Whether the open sheet's field has the keys.
 pub(super) fn writing(s: &State) -> bool {
     s.mission.reply.focused && hears(s)
@@ -284,7 +294,13 @@ fn say(s: &mut State, tx: &mut Tx) {
     }
     s.mission.reply.replace_text("");
     leave_draft(s);
+    // Told on the way through what is new, there is nothing left to do here:
+    // the person goes on.
+    let on_the_way = shown(s).is_some() && super::round::told_of(s) == shown(s);
     tell(s, words, tx);
+    if on_the_way {
+        super::round::next(s, tx);
+    }
 }
 
 /// Say `words` to the open sheet's thread for the person.
@@ -887,7 +903,13 @@ pub(super) fn view(s: &State, k: &Kit) -> Option<Face> {
     };
     let later = away(s).map(|name| format!("Tell it when {name} is back"));
     let hint = later.as_deref().unwrap_or(hint);
-    foot = foot.children(field(s, hint)).child(acts(s, sheet, &f));
+    // "What next?" with the likeliest answers over it.
+    let moves = shown(s).filter(|_| !sheet.work && s.mission.reply.text.trim().is_empty());
+    let moves = moves.and_then(|id| super::moves::view(s, &id));
+    foot = foot
+        .children(moves.map(|x| el().w_full().mx(-10.).child(x)))
+        .children(field(s, hint))
+        .child(acts(s, sheet, &f));
     let content = col()
         .key("mc-sheet")
         .w_full()

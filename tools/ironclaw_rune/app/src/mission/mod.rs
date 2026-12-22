@@ -56,6 +56,7 @@ mod listen;
 pub mod live;
 pub(crate) mod made;
 pub mod model;
+mod moves;
 mod names;
 pub mod nova;
 pub mod nova_fixtures;

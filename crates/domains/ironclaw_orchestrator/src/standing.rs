@@ -26,9 +26,8 @@ CREATE TABLE IF NOT EXISTS orch_standings (
 /// What the background model is asked for.
 pub const STANDING_SYSTEM_PROMPT: &str = include_str!("../prompts/standing.md");
 
-/// Characters of a note, and of one thing that could come next.
+/// Characters of a note.
 const TEXT_MAX: usize = 320;
-const NEXT_MAX: usize = 90;
 /// Things that could come next.
 const NEXT_COUNT: usize = 3;
 
@@ -43,38 +42,7 @@ pub struct StandingRecord {
 
 /// The note in a model's answer: what stands, and what could come next.
 pub fn read_standing(answer: &str) -> Option<(String, Vec<String>)> {
-    let mut text = None;
-    let mut next: Vec<String> = Vec::new();
-    for line in answer.lines() {
-        let line = line.trim().trim_start_matches(['-', '*', '#', ' ']);
-        let Some((label, said)) = line.split_once(':') else {
-            continue;
-        };
-        let said = said.trim().trim_matches(['*', '"', ' ']);
-        let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
-        if said.is_empty() {
-            continue;
-        }
-        match label.trim_matches(['*', ' ']).to_lowercase().as_str() {
-            "stands" if text.is_none() => {
-                text = crate::outcomes::bound_outcome_text(&said, TEXT_MAX);
-            }
-            "next" => {
-                let said = said.trim_end_matches('.').to_string();
-                let nothing = ["none", "nothing", "n/a"].contains(&said.to_lowercase().as_str());
-                // Half an instruction is none.
-                if !nothing
-                    && said.chars().count() <= NEXT_MAX
-                    && next.len() < NEXT_COUNT
-                    && !next.contains(&said)
-                {
-                    next.push(said);
-                }
-            }
-            _ => {}
-        }
-    }
-    text.map(|text| (text, next))
+    crate::outcomes::read_note(answer, "stands", TEXT_MAX, NEXT_COUNT)
 }
 
 fn read_row(r: &libsql::Row) -> Result<StandingRecord> {
@@ -207,6 +175,7 @@ mod tests {
             created_at: 1_000,
             made: None,
             changed: None,
+            next: Vec::new(),
         };
         assert!(store.record_outcome(&outcome).await.unwrap());
         let behind = [(owner.clone(), thesis.clone())];

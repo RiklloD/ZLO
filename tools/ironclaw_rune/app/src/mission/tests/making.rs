@@ -316,7 +316,7 @@ fn a_picture_that_was_made_is_shown_with_its_result() {
 fn pictures_that_came_together_are_an_arrow_apart() {
     let at = |n: &str| format!("/home/sam/Documents/Readings by {n}.png");
     let (month, hour) = (at("month"), at("hour"));
-    let mut rt = sized((1280., 900.), super::super::chrome_scenes::look);
+    let mut rt = sized((1280., 1000.), super::super::chrome_scenes::look);
     land(&mut rt);
     assert!(shown(&rt, "viewer-image") && shown(&rt, "viewer-on"));
     key(&mut rt, Key::Left);

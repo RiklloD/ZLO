@@ -78,6 +78,7 @@ pub fn project(id: &str, title: &str, state: MapProjectState, tasks: Vec<MapTask
         state,
         outcome: None,
         outcome_source: None,
+        next: Vec::new(),
         made: Vec::new(),
         changed: None,
         live_verb: None,
@@ -375,6 +376,10 @@ pub fn day() -> MissionMap {
     );
     chapter.outcome = Some("Chapter 3 is drafted at 4,100 words with three figures.".into());
     chapter.made = vec![file("Chapter 3.docx"), file("Figures 3.1 to 3.3.pdf")];
+    chapter.next = vec![
+        "Add the page numbers to the two citations".into(),
+        "Write a mail to the supervisor with the draft".into(),
+    ];
     let thesis = profile("thesis", "Thesis", 3, vec![chapter]);
 
     let mut homelab = profile("homelab", "Homelab", 6, Vec::new());
