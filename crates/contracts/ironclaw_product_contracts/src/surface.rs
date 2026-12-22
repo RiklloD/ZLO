@@ -1,10 +1,6 @@
 //! Host/kernel-facing product surface contract.
 
-#[cfg(feature = "test-support")]
-use std::collections::VecDeque;
 use std::sync::Arc;
-#[cfg(feature = "test-support")]
-use std::sync::Mutex;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -525,163 +521,8 @@ impl BoundProductSurface {
     }
 }
 
-#[cfg(feature = "test-support")]
-#[derive(Debug, Clone, PartialEq)]
-pub struct RecordedProductSurfaceInvoke {
-    pub caller: ProductSurfaceCaller,
-    pub request: ProductSurfaceInvokeRequest,
-}
-
-#[cfg(feature = "test-support")]
-#[derive(Debug, Clone, PartialEq)]
-pub struct RecordedProductSurfaceQuery {
-    pub caller: ProductSurfaceCaller,
-    pub request: ProductSurfaceQueryRequest,
-}
-
-#[cfg(feature = "test-support")]
-#[derive(Debug, Clone, PartialEq)]
-pub struct RecordedProductSurfaceStream {
-    pub caller: ProductSurfaceCaller,
-    pub request: ProductSurfaceStreamRequest,
-}
-
-#[cfg(feature = "test-support")]
-#[derive(Default)]
-pub struct RecordingProductSurface {
-    invokes: Mutex<Vec<RecordedProductSurfaceInvoke>>,
-    queries: Mutex<Vec<RecordedProductSurfaceQuery>>,
-    streams: Mutex<Vec<RecordedProductSurfaceStream>>,
-    invoke_responses: Mutex<VecDeque<Result<ProductSurfaceInvokeResponse, ProductSurfaceError>>>,
-    query_responses: Mutex<VecDeque<Result<ProductSurfaceQueryPage, ProductSurfaceError>>>,
-    stream_responses: Mutex<VecDeque<Result<ProductSurfaceStreamResponse, ProductSurfaceError>>>,
-}
-
-#[cfg(feature = "test-support")]
-impl RecordingProductSurface {
-    pub fn enqueue_invoke(
-        &self,
-        response: Result<ProductSurfaceInvokeResponse, ProductSurfaceError>,
-    ) {
-        self.invoke_responses
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push_back(response);
-    }
-
-    pub fn enqueue_query(&self, response: Result<ProductSurfaceQueryPage, ProductSurfaceError>) {
-        self.query_responses
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push_back(response);
-    }
-
-    pub fn enqueue_stream(
-        &self,
-        response: Result<ProductSurfaceStreamResponse, ProductSurfaceError>,
-    ) {
-        self.stream_responses
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push_back(response);
-    }
-
-    pub fn invokes(&self) -> Vec<RecordedProductSurfaceInvoke> {
-        self.invokes
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
-    }
-
-    pub fn queries(&self) -> Vec<RecordedProductSurfaceQuery> {
-        self.queries
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
-    }
-
-    pub fn streams(&self) -> Vec<RecordedProductSurfaceStream> {
-        self.streams
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
-    }
-
-    fn next_invoke_response(&self) -> Result<ProductSurfaceInvokeResponse, ProductSurfaceError> {
-        let mut responses = self
-            .invoke_responses
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        responses
-            .pop_front()
-            .unwrap_or_else(|| Err(ProductSurfaceError::unavailable(false)))
-    }
-
-    fn next_query_response(&self) -> Result<ProductSurfaceQueryPage, ProductSurfaceError> {
-        let mut responses = self
-            .query_responses
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        responses
-            .pop_front()
-            .unwrap_or_else(|| Err(ProductSurfaceError::unavailable(false)))
-    }
-
-    fn next_stream_response(&self) -> Result<ProductSurfaceStreamResponse, ProductSurfaceError> {
-        let mut responses = self
-            .stream_responses
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        responses
-            .pop_front()
-            .unwrap_or_else(|| Err(ProductSurfaceError::unavailable(false)))
-    }
-}
-
-#[cfg(feature = "test-support")]
-#[async_trait]
-impl ProductSurface for RecordingProductSurface {
-    async fn invoke(
-        &self,
-        caller: ProductSurfaceCaller,
-        request: ProductSurfaceInvokeRequest,
-    ) -> Result<ProductSurfaceInvokeResponse, ProductSurfaceError> {
-        self.invokes
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push(RecordedProductSurfaceInvoke { caller, request });
-        self.next_invoke_response()
-    }
-
-    async fn query(
-        &self,
-        caller: ProductSurfaceCaller,
-        request: ProductSurfaceQueryRequest,
-    ) -> Result<ProductSurfaceQueryPage, ProductSurfaceError> {
-        self.queries
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push(RecordedProductSurfaceQuery { caller, request });
-        self.next_query_response()
-    }
-
-    async fn stream_events(
-        &self,
-        caller: ProductSurfaceCaller,
-        request: ProductSurfaceStreamRequest,
-    ) -> Result<ProductSurfaceStreamResponse, ProductSurfaceError> {
-        self.streams
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push(RecordedProductSurfaceStream { caller, request });
-        self.next_stream_response()
-    }
-}
-
-#[cfg(all(test, feature = "test-support"))]
+#[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use serde_json::json;
 
     use super::*;
@@ -702,26 +543,49 @@ mod tests {
         )
     }
 
+    /// Answers every call with what it was asked, and by whom.
+    struct Echo;
+
+    #[async_trait]
+    impl ProductSurface for Echo {
+        async fn invoke(
+            &self,
+            caller: ProductSurfaceCaller,
+            request: ProductSurfaceInvokeRequest,
+        ) -> Result<ProductSurfaceInvokeResponse, ProductSurfaceError> {
+            let output = json!({ "user": caller.user_id, "input": request.input });
+            Ok(ProductSurfaceInvokeResponse { output })
+        }
+
+        async fn query(
+            &self,
+            _caller: ProductSurfaceCaller,
+            _request: ProductSurfaceQueryRequest,
+        ) -> Result<ProductSurfaceQueryPage, ProductSurfaceError> {
+            Err(ProductSurfaceError::unavailable(false))
+        }
+
+        async fn stream_events(
+            &self,
+            _caller: ProductSurfaceCaller,
+            _request: ProductSurfaceStreamRequest,
+        ) -> Result<ProductSurfaceStreamResponse, ProductSurfaceError> {
+            Err(ProductSurfaceError::unavailable(false))
+        }
+    }
+
     #[tokio::test]
-    async fn recording_surface_records_bound_invoke_caller_and_request() {
-        let surface = Arc::new(RecordingProductSurface::default());
-        surface.enqueue_invoke(Ok(ProductSurfaceInvokeResponse {
-            output: json!({ "ok": true }),
-        }));
-        let caller = caller();
-        let bound = BoundProductSurface::new(surface.clone(), caller.clone());
+    async fn a_bound_surface_invokes_as_its_caller() {
+        let bound = BoundProductSurface::new(Arc::new(Echo), caller());
         let request = ProductSurfaceInvokeRequest {
             operation_id: CapabilityId::new("demo.invoke").expect("operation"),
             input: json!({ "value": 1 }),
             activity_id: ActivityId::new(),
         };
 
-        let response = bound.invoke(request.clone()).await.expect("invoke");
+        let response = bound.invoke(request).await.expect("invoke");
 
-        assert_eq!(response.output, json!({ "ok": true }));
-        assert_eq!(
-            surface.invokes(),
-            vec![RecordedProductSurfaceInvoke { caller, request }]
-        );
+        let expected = json!({ "user": "user-alpha", "input": { "value": 1 } });
+        assert_eq!(response.output, expected);
     }
 }
