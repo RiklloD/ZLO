@@ -393,6 +393,9 @@ pub const SCENES: &[Scene] = &[
     ("mission-first-day-projects", |s| {
         nova_fixtures::first_day(s, crate::onboarding::fixtures::projects);
     }),
+    ("mission-first-day-no-projects", |s| {
+        nova_fixtures::first_day(s, crate::onboarding::fixtures::projects_none);
+    }),
     ("mission-mute", nova_fixtures::mute),
     ("mission-morning", crate::mission::desk::scenes::morning),
     ("mission-rest-away", nova_fixtures::rest_away),

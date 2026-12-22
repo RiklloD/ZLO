@@ -256,8 +256,12 @@ fn stop_watch(a: &mut AgentsState) {
 
 /// Ask the gateway which CLIs it found (t3code `refreshProviders`), in the
 /// background (the window came back to the front): the answer lands at
-/// once.
+/// once. Back from a sign-in in Terminal, it is looked for until it shows.
 pub fn refresh(s: &mut State) {
+    let signing_in = s.onboarding.agents.terminal.as_ref();
+    if let Some(driver) = signing_in.filter(|t| !t.install).map(|t| t.driver) {
+        watch_sign_in(s, driver);
+    }
     request_catalog(s, false);
 }
 
@@ -331,10 +335,19 @@ fn land_catalog(
                 .watching
                 .iter()
                 .any(|d| agent_state(Some(&catalog.providers), &hidden, *d) == AgentState::Ready);
+            // Done in Terminal: its panel has nothing left to say.
+            let done = a.terminal.as_ref().is_some_and(|t| {
+                let state = agent_state(Some(&catalog.providers), &hidden, t.driver);
+                !t.install && state == AgentState::Ready
+            });
+            if done {
+                a.terminal = None;
+                a.agent_notice = None;
+            }
             a.hidden = hidden;
             a.catalog = Some(catalog.providers);
             a.catalog_error = None;
-            signed_in
+            signed_in || done
         }
         // Not knowing must not block setup: the cards say so.
         Err(e) => {
@@ -549,7 +562,7 @@ pub fn view(s: &State, k: &Kit) -> StepView {
                 .transition(motion::reveal()),
         );
     }
-    if nothing_can_answer(s) {
+    if nothing_can_answer(s) && a.agent_notice.is_none() {
         body = body.child(
             muted(
                 p,
@@ -1099,6 +1112,27 @@ mod tests {
             s.onboarding.agents.agent_notice.as_deref(),
             Some("Codex CLI is installed. Sign in to use it.")
         );
+    }
+
+    /// Signed in in Terminal and back at the window: the panel goes by
+    /// itself. It used to stay until the person closed it, with the agent
+    /// already Ready above it.
+    #[test]
+    fn a_sign_in_made_in_terminal_closes_its_own_panel() {
+        let claude = Driver::ClaudeCode;
+        let (mut s, mut pump, gateway) = live(vec![Answer::ok(catalog(&[("claude-cli", false)]))]);
+        s.onboarding.agents.terminal = Some(AgentTerminal {
+            driver: claude,
+            command: claude.login().unwrap(),
+            install: false,
+            state: TerminalState::Ready,
+        });
+        super::super::window_focus(&mut s, true);
+        assert!(pump.until(&mut s, WAIT, |s| state_of(s, claude) == AgentState::SignIn));
+        assert!(s.onboarding.agents.terminal.is_some(), "still at it");
+        gateway.script(vec![Answer::ok(catalog(&[("claude-cli", true)]))]);
+        assert!(pump.until(&mut s, WAIT, |s| s.onboarding.agents.terminal.is_none()));
+        assert_eq!(state_of(&s, claude), AgentState::Ready);
     }
 
     /// Review P2: a second sign-in panel closing joins the watch instead

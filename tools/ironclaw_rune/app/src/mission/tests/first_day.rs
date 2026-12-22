@@ -62,6 +62,22 @@ fn in_a_small_window_setup_covers_the_garden() {
     assert!(foot[1] + foot[3] <= 600.5, "{foot:?}");
 }
 
+/// One account is enough, and Nova notices it.
+#[test]
+fn nova_says_when_the_agents_can_think() {
+    let mut rt = runtime(|s| {
+        super::super::nova_fixtures::first_day(s, setup::agents);
+        s.pages.providers.llm.as_mut().expect("listed").active = None;
+    });
+    let says = |rt: &Runtime<State>| super::super::rest::words(&rt.state);
+    assert!(says(&rt).starts_with("Every planet here is an agent."));
+    rt.update(|s, _| {
+        let catalog = s.onboarding.agents.catalog.as_mut().expect("asked");
+        catalog[0].authenticated = true;
+    });
+    assert!(says(&rt).starts_with("They can think now."));
+}
+
 /// Nothing was ever done with another agent here: there is nothing to pick,
 /// and one button, that ends setup.
 #[test]

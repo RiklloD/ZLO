@@ -501,6 +501,13 @@ pub(crate) fn mute(s: &State) -> bool {
     agents::nothing_can_answer(s)
 }
 
+/// Something here can run a turn, and that is known.
+pub(crate) fn thinks(s: &State) -> bool {
+    let a = &s.onboarding.agents;
+    let known = a.catalog.is_some() && a.catalog_error.is_none() && s.pages.providers.llm.is_some();
+    known && !mute(s)
+}
+
 /// The wizard over the home screen and the note after it, into `layer`. In
 /// the garden it stands on the garden's own pane.
 pub fn view(s: &State, k: &Kit, layer: &mut Vec<El>) {

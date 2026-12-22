@@ -24,6 +24,7 @@ pub(super) fn in_front(s: &State) -> bool {
 pub(super) fn word(s: &State) -> &'static str {
     match s.onboarding.step {
         Step::Connect => "This is where your agents live. First, the computer they will work on.",
+        Step::Agents if onboarding::thinks(s) => "They can think now. Add another, or go on.",
         Step::Agents => "Every planet here is an agent. This is what they think with.",
         Step::Memory => "What one of them learns should stay. This is where.",
         Step::Projects if onboarding::nothing_to_import(s) => {
