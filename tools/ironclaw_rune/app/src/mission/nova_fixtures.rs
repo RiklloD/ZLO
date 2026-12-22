@@ -250,6 +250,12 @@ pub fn rest_still(s: &mut State) {
     with(s, still());
 }
 
+/// `mission-rest-next`: nothing goes on, and something is to run later.
+pub fn rest_next(s: &mut State) {
+    with(s, still());
+    super::desk::scenes::routines(s);
+}
+
 /// `mission-rest-away`: back after an absence.
 pub fn rest_away(s: &mut State) {
     scene(s, calm());

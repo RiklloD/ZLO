@@ -130,12 +130,27 @@ pub fn items(s: &State) -> Vec<Item> {
     out
 }
 
+/// What runs by itself next, on any computer whose scheduler is on: its name
+/// and when.
+pub fn next(s: &State) -> Option<(String, i64)> {
+    let now = s.mission.now_ms();
+    let lists = &s.mission.desk.routines.lists;
+    let on = |x: &Item| lists.get(&x.computer).is_some_and(|list| !list.off);
+    let soon = items(s)
+        .into_iter()
+        .filter(|x| !x.paused && on(x))
+        .filter_map(|x| Some((x.name, x.next.filter(|next| *next > now)?)));
+    soon.min_by_key(|(_, next)| *next)
+}
+
 /// One that was to run by now has: its list is old.
 pub fn due(s: &State) -> bool {
     let now = s.mission.now_ms();
+    let lists = &s.mission.desk.routines.lists;
+    let on = |x: &Item| lists.get(&x.computer).is_some_and(|list| !list.off);
     items(s)
         .iter()
-        .any(|x| x.next.is_some_and(|next| next < now))
+        .any(|x| on(x) && x.next.is_some_and(|next| next < now))
 }
 
 fn act(s: &mut State, item: &Item, act: Act, tx: &mut Tx) {

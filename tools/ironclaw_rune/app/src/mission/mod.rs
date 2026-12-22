@@ -325,6 +325,7 @@ fn all_nodes(sky: &Sky) -> Vec<NodeId> {
 /// travels there in the garden (`Rig::frame`); the first one just stands.
 pub fn set_map(s: &mut State, map: MissionMap) {
     s.mission.store.replace(map);
+    desk::went_on(s);
     relayout(s);
     // What came back from the ledger with "Keep" is kept as it lands.
     let returned: Vec<String> = s

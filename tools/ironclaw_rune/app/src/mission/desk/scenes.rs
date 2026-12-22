@@ -305,7 +305,8 @@ fn decoded<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> Vec<T> {
     })
 }
 
-fn routines(s: &mut State) {
+/// What the fixture's two computers run by themselves.
+pub fn routines(s: &mut State) {
     let schedule = |id: &str, title: &str, spec, next: i64, last: i64, thread: &str| {
         json!({
             "id": id, "title": title, "prompt": "", "schedule": spec, "enabled": true,

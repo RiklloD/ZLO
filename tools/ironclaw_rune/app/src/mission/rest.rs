@@ -129,6 +129,8 @@ enum Way {
     /// The list of what is going on, what broke in it.
     Everything,
     Talk,
+    /// What runs by itself.
+    Routines,
 }
 
 impl Way {
@@ -138,6 +140,7 @@ impl Way {
             Self::Next => "mc-said-unread".into(),
             Self::Everything => "mc-said-everything".into(),
             Self::Talk => "mc-said-talk".into(),
+            Self::Routines => "mc-said-routines".into(),
         }
     }
 }
@@ -374,6 +377,20 @@ fn working(t: &MapTask) -> bool {
     t.state == MapTaskState::Working
 }
 
+/// "Zurich flats runs at 07:00.": what happens next by itself, or that
+/// nothing is asked of the person.
+fn coming(s: &State, into: Sentence) -> Sentence {
+    match super::desk::coming(s) {
+        Some((name, when)) if name.chars().count() <= SAYABLE => into
+            .way(&name, Way::Routines)
+            .plain(&format!(" runs {when}.")),
+        Some((_, when)) => into
+            .way("The next routine", Way::Routines)
+            .plain(&format!(" runs {when}.")),
+        None => into.plain("Nothing needs you."),
+    }
+}
+
 /// The day in one sentence (two short ones when both matter).
 fn sentence(s: &State) -> (Sentence, Remedy) {
     let m = &s.mission;
@@ -441,7 +458,7 @@ fn sentence(s: &State) -> (Sentence, Remedy) {
     } else if !broke.is_empty() {
         at_work(s, lead)
     } else if quiet {
-        lead.plain("All quiet. Nothing needs you.")
+        coming(s, lead.plain("All quiet. "))
     } else {
         lead.plain("Nothing needs you.")
     };
@@ -458,6 +475,7 @@ fn follow(s: &mut State, way: &Way, tx: &mut Tx) {
         }
         Way::Everything => super::desk::show(s, super::desk::Place::Activity, tx),
         Way::Talk => talk::open(s, tx),
+        Way::Routines => super::desk::show(s, super::desk::Place::Routines, tx),
     }
 }
 

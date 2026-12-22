@@ -527,6 +527,8 @@ fn at_rest_nova_says_what_is_true() {
         says(nova_fixtures::rest_still),
         "All quiet. Nothing needs you."
     );
+    let next = says(nova_fixtures::rest_next);
+    assert!(next.starts_with("All quiet. Zurich flats runs "), "{next}");
     assert_eq!(
         says(nova_fixtures::rest_away),
         "While you were away, Thesis finished Chapter 3 draft."

@@ -120,6 +120,19 @@ pub fn until(next: i64, now: i64) -> String {
     }
 }
 
+/// "at 07:00", "tomorrow at 07:00", "on Friday at 07:00": a time that stays
+/// true while the minutes pass. `None` a week off and later.
+pub fn on_the_clock(next: i64, now: i64) -> Option<String> {
+    let (then, today) = (local(next)?, local(now)?);
+    let time = then.format("%H:%M");
+    match (then.date_naive() - today.date_naive()).num_days() {
+        0 => Some(format!("at {time}")),
+        1 => Some(format!("tomorrow at {time}")),
+        d if (2..7).contains(&d) => Some(format!("on {} at {time}", then.format("%A"))),
+        _ => None,
+    }
+}
+
 fn day(date: NaiveDate, this_year: i32) -> String {
     let form = if date.year() == this_year {
         "%-d %B"

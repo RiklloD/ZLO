@@ -125,7 +125,7 @@ fn a_stop_that_is_refused_is_said_and_can_be_tried_again() {
 }
 
 #[test]
-fn routines_are_read_when_they_come_into_view_and_not_before() {
+fn routines_are_read_once_for_the_quiet_garden_and_anew_in_view() {
     let gateway = Gateway::start(vec![Answer::ok("{}")]);
     gateway.route(
         "/schedules",
@@ -142,18 +142,20 @@ fn routines_are_read_when_they_come_into_view_and_not_before() {
     let mut s = connected(&gateway);
     let mut pump = Pump::install(&mut s);
     poll(&mut s, &mut Tx::default());
-    pump.run_for(&mut s, Duration::from_millis(80));
-    assert!(!posted(&gateway, "/schedules"), "Activity shows none of it");
+    let read = |s: &State| !routines::items(s).is_empty();
+    assert!(pump.until(&mut s, SOON, read), "{:?}", gateway.paths());
+    let said = super::coming(&s);
+    assert!(said.is_none(), "2100 is no news: {said:?}");
+    assert_eq!(gateway.requests_to("/schedules"), 1);
 
-    // The place is picked: it is read once, not on every frame.
+    // The place is picked: it is read once more, not on every frame.
     s.prefs.mission_place = Place::Routines.id().into();
     for _ in 0..3 {
         poll(&mut s, &mut Tx::default());
     }
-    let read = |s: &State| !routines::items(s).is_empty();
     assert!(pump.until(&mut s, SOON, read), "{:?}", gateway.paths());
     assert_eq!(routines::items(&s)[0].name, "Sum up my mail");
-    assert_eq!(gateway.requests_to("/schedules"), 1);
+    assert!(pump.until(&mut s, SOON, |_| gateway.requests_to("/schedules") == 2));
 
     // Another page, and back: it is read anew.
     s.page = Page::Settings;
@@ -161,5 +163,5 @@ fn routines_are_read_when_they_come_into_view_and_not_before() {
     s.page = Page::Mission;
     show(&mut s, Place::Routines, &mut Tx::default());
     poll(&mut s, &mut Tx::default());
-    assert!(pump.until(&mut s, SOON, |_| gateway.requests_to("/schedules") == 2));
+    assert!(pump.until(&mut s, SOON, |_| gateway.requests_to("/schedules") == 3));
 }

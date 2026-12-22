@@ -145,6 +145,9 @@ pub struct Desk {
     since: Option<Instant>,
     /// The unread count the open bell was last read at.
     unread: usize,
+    /// The computers whose routines are known: the one in use, and how many
+    /// are linked and there.
+    fleet: Option<(String, usize)>,
     /// What was asked of which computer, in order.
     #[cfg(test)]
     pub asked: Vec<(String, String)>,
@@ -241,6 +244,18 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         return changed;
     }
     let ready = matches!(s.conn, Conn::Ready);
+    if ready && s.page == Page::Mission {
+        // A quiet garden says what runs next, whatever the column shows.
+        let there = crate::remote::peers::list(s)
+            .into_iter()
+            .filter(|p| p.conn == crate::remote::peers::PeerConn::Ready)
+            .count();
+        let fleet = Some((s.onboarding.computer.key(), there));
+        if s.mission.desk.fleet != fleet {
+            s.mission.desk.fleet = fleet;
+            routines::load(s);
+        }
+    }
     let seen: Option<Seen> = (ready && appears(s)).then(|| {
         let key = s.onboarding.computer.key();
         (Place::of(s), s.mission.desk.over, key)
@@ -287,6 +302,20 @@ pub(super) fn minute(s: &mut State) {
     if on(s, Place::Routines) && routines::due(s) {
         routines::load(s);
     }
+}
+
+/// The map was read: what was due has begun, and has a next time.
+pub(super) fn went_on(s: &mut State) {
+    if !s.fixture && routines::due(s) {
+        routines::load(s);
+    }
+}
+
+/// What runs by itself next, and when, in the week to come.
+pub(super) fn coming(s: &State) -> Option<(String, String)> {
+    let (name, next) = routines::next(s)?;
+    let when = timetable::on_the_clock(next, s.mission.now_ms())?;
+    Some((name, when))
 }
 
 /// Ask one computer: the one in use on the app's own connection, another on
