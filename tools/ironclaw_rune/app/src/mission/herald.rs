@@ -627,20 +627,28 @@ pub(crate) fn finds(s: &mut State, thread: &str, tx: &mut Tx) -> bool {
     go(s, item.as_ref(), thread, tx)
 }
 
-/// An answer was pressed on a notification: it is given from here, and the
-/// window stays where it is. So it does for a document, which its own app
-/// shows.
-pub(crate) fn answered(s: &mut State, tag: &str, button: &str, tx: &mut Tx) {
+/// A button was pressed on a notification. An answer is given from here, and
+/// the window stays where it is, as it does for a document that another app
+/// shows. `true` when ZLO shows it itself: the window is to come forward.
+pub(crate) fn answered(s: &mut State, tag: &str, button: &str, tx: &mut Tx) -> bool {
     let Some(Target::One(news)) = target(s, tag) else {
-        return;
+        return false;
     };
     if let Some(file) = news.made.as_ref().filter(|_| button == OPEN) {
+        let here = made::shown_here(file);
+        if here && s.page != Page::Mission {
+            super::open(s);
+        }
         made::open(s, &news.thread, file, tx);
-        return;
+        return here;
     }
-    let Some(item) = news.item.as_ref() else {
-        return;
-    };
+    if let Some(item) = news.item.clone() {
+        answer(s, news, &item, button, tx);
+    }
+    false
+}
+
+fn answer(s: &mut State, news: Box<News>, item: &AttentionItem, button: &str, tx: &mut Tx) {
     let n = button.parse::<usize>().ok();
     let Some((choice, _)) = n.and_then(|n| news.answers.get(n)) else {
         return;

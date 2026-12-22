@@ -1,17 +1,16 @@
-//! Reading what an agent wrote: a Markdown or text file it handed over, set
-//! as a page on the pane, over whatever was open there. What it wrote for a
-//! person to read is not handed to an editor that shows its marks.
+//! Reading what an agent wrote: a Markdown or text file it handed over, or a
+//! table, set as a page on the pane, over whatever was open there. What it
+//! wrote for a person to read is not handed to an editor that shows its marks.
 
 use std::path::{Path, PathBuf};
 
 use rune::{El, TextStyle, Tx, col, el, memo, row, text};
 use rune_kit::{Kit, Markdown};
-use zlo_client::ClientError;
 use zlo_client::mission::MadeFile;
 
 use super::pane::{self, Face, GUTTER, WORD_PAD, word};
-use super::{live, made, optics};
-use crate::chat::{downloads, flow};
+use super::{made, optics, tables};
+use crate::chat::flow;
 use crate::state::State;
 
 /// The most that is read of one: more is a book, and its own app has it.
@@ -30,11 +29,18 @@ enum Page {
     Failed(String),
 }
 
-/// Whether ZLO shows `file` itself.
+fn is_one_of(name: &str, kinds: &[&str]) -> bool {
+    let ext = name.rsplit_once('.').map_or("", |(_, ext)| ext);
+    kinds.iter().any(|kind| kind.eq_ignore_ascii_case(ext))
+}
+
+fn is_table(name: &str) -> bool {
+    is_one_of(name, &["csv", "tsv"])
+}
+
+/// Whether it is set as a page here.
 pub(super) fn takes(file: &MadeFile) -> bool {
-    let ext = file.name.rsplit_once('.').map_or("", |(_, ext)| ext);
-    let ext = ext.to_ascii_lowercase();
-    ["md", "markdown", "txt"].contains(&ext.as_str())
+    is_table(&file.name) || is_one_of(&file.name, &["md", "markdown", "txt"])
 }
 
 /// Open `file`, which `thread` made, over what the pane shows.
@@ -51,28 +57,14 @@ pub(super) fn open(s: &mut State, thread: &str, file: &MadeFile, tx: &mut Tx) {
     if s.fixture {
         return;
     }
-    let who = live::runs_on(s, thread);
-    if who.is_none() && !crate::remote::backend_is_remote(s) {
-        read(s, file.clone(), PathBuf::from(&file.path));
-        return;
+    if let Some(path) = made::at(s, thread, file) {
+        return read(s, file.clone(), path);
     }
-    let (thread, file) = (thread.to_string(), file.clone());
-    let dir = downloads::dir_for("made", &[&thread, &file.path]);
-    let (to, path) = (downloads::file_name(&file.name), file.path.clone());
-    live::ask(
-        s,
-        &who,
-        move |c| async move {
-            let bytes = c.thread_file_bytes(&thread, &path).await?;
-            downloads::save_async(dir, to, bytes)
-                .await
-                .map_err(|e| ClientError::Decode(format!("it could not be kept here: {e}")))
-        },
-        move |s, got, tx| match got {
-            Ok(path) => read(s, file, path),
-            Err(e) => land(s, &file, Page::Failed(e.to_string()), tx),
-        },
-    );
+    let of = file.clone();
+    made::fetch(s, thread, file, move |s, got, tx| match got {
+        Ok(path) => read(s, of, path),
+        Err(why) => land(s, &of, Page::Failed(why), tx),
+    });
 }
 
 fn read(s: &State, file: MadeFile, path: PathBuf) {
@@ -87,6 +79,7 @@ fn read(s: &State, file: MadeFile, path: PathBuf) {
 fn words_of(path: &Path) -> Page {
     use std::io::Read as _;
     let mut bytes = Vec::new();
+    let table = is_table(&path.to_string_lossy());
     let got = std::fs::File::open(path)
         .and_then(|f| f.take(MOST as u64 + 1).read_to_end(&mut bytes).map(|_| ()));
     match got {
@@ -100,8 +93,15 @@ fn words_of(path: &Path) -> Page {
             bytes.truncate(MOST);
             let words = String::from_utf8_lossy(&bytes);
             // A letter cut in two at the end is not shown broken.
-            let words = words.trim_end_matches('\u{fffd}').to_string();
-            Page::Read(words, more)
+            let words = words.trim_end_matches('\u{fffd}');
+            if table {
+                // Nor is a row cut in two shown as a whole one.
+                let whole = words.rfind('\n').filter(|_| more);
+                let words = whole.map_or(words, |end| &words[..end]); // safety: at an ASCII mark
+                let (table, left_out) = tables::markdown(words);
+                return Page::Read(table, more || left_out);
+            }
+            Page::Read(words.to_string(), more)
         }
     }
 }
@@ -138,6 +138,8 @@ fn setting(s: &State, k: &Kit) -> rune_kit::MarkdownStyle {
         .link(p.text)
         .link_underline(p.text.alpha(0.3))
         .strong_weight(650.)
+        // A date or a name stays on its line; prose makes room for it.
+        .table_shrink(rune_kit::TableShrink::WidestFirst)
         .text_width(pane::width(s) - 2. * GUTTER);
     for level in 1..=4 {
         let font = match level {
@@ -168,7 +170,7 @@ fn page(s: &State, reading: &Reading, k: &Kit) -> El {
         Page::Failed(why) => note(why.clone()),
         Page::Read(words, _) if words.trim().is_empty() => note("Nothing is written in it.".into()),
         Page::Read(words, more) => {
-            let plain = reading.file.name.to_ascii_lowercase().ends_with(".txt");
+            let plain = is_one_of(&reading.file.name, &["txt"]);
             let key = format!("mc-read-{}", reading.file.path);
             let width = pane::width(s).to_bits();
             let size = s.prefs.ui_font_size.to_bits();
@@ -285,6 +287,11 @@ mod tests {
             panic!("the start of it");
         };
         assert!(words.len() <= MOST && words.chars().all(|c| c == '\u{e9}'));
+        let row = "1234,5678\n".repeat(MOST / 8);
+        let Page::Read(table, true) = put("long.csv", row.as_bytes()) else {
+            panic!("the start of it");
+        };
+        assert!(table.lines().skip(2).all(|l| l == "| 1234 | 5678 |"));
         assert!(matches!(put("b.txt", b"a\0b"), Page::Failed(_)));
         assert!(matches!(
             words_of(&dir.path().join("gone.md")),

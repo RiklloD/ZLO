@@ -1,21 +1,23 @@
 //! The picture an agent made, where its result is told: a chart or a poster
 //! is taken in at a glance, sooner than any words about it. Read once it is
-//! about to be shown, from this computer's disk or from the one it is on.
+//! about to be shown, from this computer's disk or from the one it is on. A
+//! press looks at it at its full size, over the window (`chat::viewer`).
 
 use std::cell::RefCell;
 use std::path::Path;
 use std::sync::Arc;
 
 use rune::{Cursor, El, Image, ImageCache, SurfaceFit, Tx, el};
-use zlo_client::ClientError;
 use zlo_client::mission::MadeFile;
 
-use super::{live, made, optics, round};
-use crate::chat::downloads;
+use super::{made, optics, round};
+use crate::chat::viewer;
 use crate::state::State;
 
 /// The longest side it is decoded for, in points.
 const SIDE: f32 = 480.;
+/// The same in pixels: a picture this large may be larger on disk.
+pub(crate) const READ_AT: f32 = 2. * SIDE;
 /// Files past this are not read for a look at them.
 const MOST: u64 = 12 * 1024 * 1024;
 /// How many are kept.
@@ -84,9 +86,7 @@ fn read(s: &mut State, thread: String, file: MadeFile) {
     if s.fixture {
         return;
     }
-    let who = live::runs_on(s, &thread);
-    if who.is_none() && !crate::remote::backend_is_remote(s) {
-        let path = file.path.clone();
+    if let Some(path) = made::at(s, &thread, &file) {
         let small = move || {
             let meta = std::fs::metadata(&path).ok(); // silent-ok: a picture that is gone is not shown
             meta.filter(|m| m.is_file() && m.len() <= MOST)
@@ -94,28 +94,16 @@ fn read(s: &mut State, thread: String, file: MadeFile) {
         };
         crate::jobs::blocking(s, small, move |s, path, _| {
             if let Some(path) = path {
-                land(s, &key, Path::new(&path));
+                land(s, &key, &path);
             }
         });
         return;
     }
-    let dir = downloads::dir_for("made", &[&thread, &file.path]);
-    let to = downloads::file_name(&file.name);
-    live::ask(
-        s,
-        &who,
-        move |c| async move {
-            let bytes = c.thread_file_bytes(&thread, &file.path).await?;
-            downloads::save_async(dir, to, bytes)
-                .await
-                .map_err(|e| ClientError::Decode(e.to_string()))
-        },
-        move |s, got, _| match got {
-            Ok(path) => land(s, &key, &path),
-            // Its name still stands there, and a press on it says why.
-            Err(e) => tracing::debug!(error = %e, "a picture was not fetched"),
-        },
-    );
+    made::fetch(s, &thread, &file, move |s, got, _| match got {
+        Ok(path) => land(s, &key, &path),
+        // Its name still stands there, and a press on it says why.
+        Err(why) => tracing::debug!(why, "a picture was not fetched"),
+    });
 }
 
 fn land(s: &mut State, key: &str, path: &Path) {
@@ -131,6 +119,79 @@ pub(super) fn put(s: &mut State, thread: &str, file: &MadeFile, [w, h]: [u32; 2]
     let image = with_cache(s, |cache| cache.rgba(w, h, rgba));
     let key = key_of(thread, file);
     s.mission.pictures.0.push((key, Some(image)));
+}
+
+/// Look at `file`, a picture `thread` made, at its full size; the others
+/// that came with it are an arrow away.
+pub(super) fn look(s: &mut State, thread: &str, file: &MadeFile, tx: &mut Tx) {
+    tx.animated();
+    super::bar::rest(s);
+    s.mission.toast = None;
+    let store = &s.mission.store;
+    let with = match store.task(thread) {
+        Some(task) => task.made.as_slice(),
+        None => store
+            .locate(thread)
+            .map_or(&[][..], |(_, project)| project.made.as_slice()),
+    };
+    let shown = with.iter().filter(|f| viewer::shows(&f.name));
+    let mut files: Vec<MadeFile> = shown.cloned().collect();
+    let at = files.iter().position(|f| f.path == file.path);
+    let at = at.unwrap_or_else(|| {
+        // Work put away has only this one to show.
+        files = vec![file.clone()];
+        0
+    });
+    turn_to(
+        s,
+        viewer::Album {
+            thread: thread.to_string(),
+            files,
+            at,
+        },
+    );
+}
+
+/// The picture before or after the one that is looked at.
+pub(crate) fn turn(s: &mut State, album: &viewer::Album, by: isize, tx: &mut Tx) {
+    let Some(at) = album.at.checked_add_signed(by) else {
+        return;
+    };
+    if at < album.files.len() {
+        tx.animated();
+        turn_to(
+            s,
+            viewer::Album {
+                at,
+                ..album.clone()
+            },
+        );
+    }
+}
+
+fn turn_to(s: &mut State, album: viewer::Album) {
+    let Some(file) = album.files.get(album.at).cloned() else {
+        return;
+    };
+    let thread = album.thread.clone();
+    // As it is known already, small, until the whole of it is read.
+    let key = key_of(&thread, &file);
+    let mut kept = s.mission.pictures.0.iter();
+    let small = kept.find(|(k, _)| *k == key).and_then(|(_, i)| i.clone());
+    viewer::open_album(s, album, small);
+    if s.fixture {
+        return;
+    }
+    match made::at(s, &thread, &file) {
+        Some(path) if path.is_file() => viewer::has(s, &file.path, Ok(path)),
+        Some(_) => viewer::has(s, &file.path, Err("It is not there any more.".into())),
+        None => {
+            let path = file.path.clone();
+            made::fetch(s, &thread, &file, move |s, got, _| {
+                viewer::has(s, &path, got);
+            });
+        }
+    }
 }
 
 /// The picture among `made`, once it can be shown, and how large within
@@ -169,9 +230,15 @@ pub(super) fn view(
     let p = &s.palette;
     let (image, file, [w, h]) = seen(s, thread, made, room)?;
     let (thread, file) = (thread.to_string(), file.clone());
+    let place = el().key(key.to_string()).size(w, h);
+    if viewer::holds(s, &file.path) {
+        // It is the one being looked at: its place waits for it.
+        return Some(place);
+    }
     Some(
-        el().key(key.to_string())
-            .size(w, h)
+        place
+            .matched(viewer::flight(&file.path))
+            .motion(viewer::FLIGHT)
             .radius(10.)
             .border(1., optics::wash_hover(p))
             .clip_rounded(10.)

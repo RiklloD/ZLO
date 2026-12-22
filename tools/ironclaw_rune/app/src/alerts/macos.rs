@@ -63,9 +63,13 @@ define_class!(
                     .and_then(|a| a.strip_prefix(BUTTON_ACTION))
                     .map(str::to_string);
                 match (button, action.as_deref()) {
-                    // The window stays where it is.
-                    (Some(button), _) => app
-                        .update(move |s, tx| crate::workspace::alert_pressed(s, &tag, &button, tx)),
+                    // The window stays where it is, unless ZLO shows what
+                    // the button is for.
+                    (Some(button), _) => app.update(move |s, tx| {
+                        if crate::workspace::alert_pressed(s, &tag, &button, tx) {
+                            app.open();
+                        }
+                    }),
                     (None, Some(CLICK_ACTION) | None) => {
                         app.open();
                         app.update(move |s, tx| crate::workspace::alert_clicked(s, &tag, tx));

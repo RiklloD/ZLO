@@ -314,9 +314,10 @@ pub(crate) fn post_notice(
 }
 
 /// A button on a system notification was pressed: only the garden's carry
-/// any, each an answer to what it asks.
-pub fn alert_pressed(s: &mut State, tag: &str, button: &str, tx: &mut Tx) {
-    crate::mission::herald::answered(s, tag, button, tx);
+/// any, an answer to what it asks or a document to open. `true` when ZLO
+/// shows what was asked for, so that its window is to come forward.
+pub fn alert_pressed(s: &mut State, tag: &str, button: &str, tx: &mut Tx) -> bool {
+    crate::mission::herald::answered(s, tag, button, tx)
 }
 
 /// A system notification was clicked: bring the window up on what it told

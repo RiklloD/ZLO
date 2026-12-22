@@ -5,8 +5,8 @@
 //! leave to do so (a Wayland desktop only calls a window "ready" otherwise),
 //! and goes on to [`crate::workspace::alert_clicked`] as the macOS click does.
 //! A button goes to [`crate::workspace::alert_pressed`] with the window left
-//! where it is. Nothing here blocks: the notifications have a thread of their
-//! own.
+//! where it is, unless ZLO shows what the button is for. Nothing here blocks:
+//! the notifications have a thread of their own.
 
 use std::sync::OnceLock;
 
@@ -46,13 +46,22 @@ pub(super) fn post(post: &Post) {
 fn pressed(click: Click) {
     let Some(app) = APP.get() else { return };
     let tag = click.id.clone();
+    let token = click.activation_token().map(str::to_string);
     if let Some(button) = click.action().map(str::to_string) {
-        app.update(move |s, tx| crate::workspace::alert_pressed(s, &tag, &button, tx));
+        app.update(move |s, tx| {
+            if crate::workspace::alert_pressed(s, &tag, &button, tx) {
+                come_forward(app, token);
+            }
+        });
         return;
     }
-    match click.activation_token() {
+    come_forward(app, token);
+    app.update(move |s, tx| crate::workspace::alert_clicked(s, &tag, tx));
+}
+
+fn come_forward(app: &AppHandle<State>, token: Option<String>) {
+    match token {
         Some(token) => app.activate(token),
         None => app.open(),
     }
-    app.update(move |s, tx| crate::workspace::alert_clicked(s, &tag, tx));
 }

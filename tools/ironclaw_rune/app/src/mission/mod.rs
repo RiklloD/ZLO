@@ -52,7 +52,7 @@ pub mod keys;
 pub mod ledger;
 mod listen;
 pub mod live;
-mod made;
+pub(crate) mod made;
 pub mod model;
 mod names;
 pub mod nova;
@@ -71,6 +71,7 @@ mod setup;
 pub mod sheet;
 pub mod sky;
 mod stage;
+mod tables;
 pub mod talk;
 #[cfg(test)]
 mod tests;

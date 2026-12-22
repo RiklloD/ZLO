@@ -195,6 +195,33 @@ pub fn read(s: &mut State) {
     s.mission.rig.still();
 }
 
+/// `mission-table`: a table one wrote, as rows and columns.
+pub fn table(s: &mut State) {
+    with_notes(s);
+    let file = super::fixtures::file("Harvest by bed.csv");
+    super::reader::open(s, "thesis-ch3", &file, &mut rune::Tx::default());
+    let rows = "Bed,Crop,Sown,Harvest (kg),Note\n1,Leek,2025-03-12,18.4,\"Lifted early, frost\"\n\
+2,Winter cabbage,2025-05-02,31.0,\n3,Kale,2025-05-20,12.75,Second cut in January\n\
+4,Beetroot,2025-04-18,\"1,024.5\",\"Weighed with the leaves | see notes\"\n";
+    super::reader::say(s, &super::tables::markdown(rows).0);
+    s.mission.rig.still();
+}
+
+/// `mission-look`: the chart at its full size, and the others beside it.
+pub fn look(s: &mut State) {
+    sheet_picture(s);
+    let file = super::fixtures::file("Readings by month.png");
+    let mut map = s.mission.store.map.clone();
+    for project in map.profiles.iter_mut().flat_map(|p| &mut p.projects) {
+        if project.project_id == "thesis-ch3" {
+            project.made = vec![file.clone(), super::fixtures::file("Readings by hour.png")];
+        }
+    }
+    super::set_map(s, map);
+    super::pictures::look(s, "thesis-ch3", &file, &mut rune::Tx::default());
+    s.mission.rig.still();
+}
+
 /// `mission-round-picture`: catching up shows the chart itself.
 pub fn round_picture(s: &mut State) {
     with_chart(s);

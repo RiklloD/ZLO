@@ -7,6 +7,7 @@ use zlo_client::mission::{MissionPresentAction, MissionPresentDirective};
 use super::super::desk::{Place, scenes};
 use super::super::{fixtures, live, made, sheet};
 use super::*;
+use crate::chat::viewer;
 
 const CHAPTER: &str = "/home/sam/Documents/Chapter 3.docx";
 const FIGURES: &str = "/home/sam/Documents/Figures 3.1 to 3.3.pdf";
@@ -192,7 +193,14 @@ fn a_picture_that_was_made_is_shown_with_its_result() {
     assert!(y > 0. && y + h < said[1], "it stands over the words");
     rt.click(&key);
     land(&mut rt);
-    assert_eq!(opened(&rt), [("thesis-ch3", picture)]);
+    assert!(viewer::holds(&rt.state, picture) && shown(&rt, "viewer-image"));
+    let [_, _, large, tall] = rect(&rt, "viewer-image");
+    assert!(large > w && (tall / large - h / w).abs() < 0.02, "it grows");
+    assert!(opened(&rt).is_empty(), "no other app has it");
+    let there = rt.state.mission.selected.clone();
+    typed(&mut rt, " ");
+    land(&mut rt);
+    assert!(!shown(&rt, "viewer") && rt.state.mission.selected != there);
 
     // A low window keeps its garden; the name still opens it.
     let mut rt = sized((1000., 640.), round_picture);
@@ -204,6 +212,48 @@ fn a_picture_that_was_made_is_shown_with_its_result() {
     let mut rt = sized((1280., 900.), sheet_picture);
     land(&mut rt);
     assert!(shown(&rt, "mc-sheet-picture") && shown(&rt, "mc-sheet-made-0"));
+}
+
+/// The pictures of one result are an arrow apart, over what was open, and one
+/// that is gone says so instead of leaving a dark window.
+#[test]
+fn pictures_that_came_together_are_an_arrow_apart() {
+    let at = |n: &str| format!("/home/sam/Documents/Readings by {n}.png");
+    let (month, hour) = (at("month"), at("hour"));
+    let mut rt = sized((1280., 900.), super::super::chrome_scenes::look);
+    land(&mut rt);
+    assert!(shown(&rt, "viewer-image") && shown(&rt, "viewer-on"));
+    key(&mut rt, Key::Left);
+    assert!(viewer::holds(&rt.state, &month), "nothing is before it");
+    key(&mut rt, Key::Right);
+    assert!(viewer::holds(&rt.state, &hour));
+    // The one before comes late: it does not take the place of this one.
+    rt.update({
+        let month = month.clone();
+        move |s, _| viewer::has(s, &month, Err("It is not there any more.".into()))
+    });
+    rt.click("viewer-back");
+    land(&mut rt);
+    assert!(viewer::holds(&rt.state, &month) && shown(&rt, "viewer-image"));
+    rt.click("viewer-app");
+    land(&mut rt);
+    assert_eq!(opened(&rt), [("thesis-ch3", month.as_str())]);
+    assert!(!shown(&rt, "viewer") && shown(&rt, "mc-sheet"));
+
+    rt.click("mc-sheet-picture");
+    key(&mut rt, Key::Escape);
+    land(&mut rt);
+    assert!(!shown(&rt, "viewer") && shown(&rt, "mc-sheet"));
+    rt.click("mc-sheet-made-1");
+    rt.update(move |s, _| viewer::has(s, &hour, Err("It is not there any more.".into())));
+    land(&mut rt);
+    assert!(shown(&rt, "viewer-note") && !shown(&rt, "viewer-image"));
+    key(&mut rt, Key::Left);
+    land(&mut rt);
+    assert!(shown(&rt, "viewer-image"), "the other one is still there");
+    key(&mut rt, Key::Escape);
+    land(&mut rt);
+    assert!(!shown(&rt, "viewer") && shown(&rt, "mc-sheet"));
 }
 
 /// What an agent wrote to be read is read here, set as a page, over what was

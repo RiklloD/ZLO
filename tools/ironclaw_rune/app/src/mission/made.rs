@@ -1,16 +1,18 @@
 //! What agents made: the documents a result hands over, one press away
-//! wherever the result is shown. One on this computer opens in the app the
-//! person has for it; one on another computer is fetched from there first.
+//! wherever the result is shown. What ZLO can show it shows itself: what is
+//! written to be read as a page (`reader.rs`), a picture at its full size
+//! (`pictures.rs`). Any other opens in the app the person has for it. One on
+//! another computer is fetched from there first.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rune::{Cursor, El, Icon, Tx, icon, row, text};
 use zlo_client::ClientError;
 use zlo_client::mission::{MadeFile, MapProject, MapProjectState};
 
 use super::model::NodeId;
-use super::{live, notice, optics, reader};
-use crate::chat::downloads;
+use super::{live, notice, optics, phrase, pictures, reader};
+use crate::chat::{downloads, viewer};
 use crate::icons;
 use crate::state::{Page, State};
 
@@ -97,9 +99,51 @@ pub(super) fn slips(s: &State, key: &str, thread: &str, made: &[MadeFile]) -> Op
     Some(row().w_full().flex_wrap().pt(6.).gap(4.).children(slips))
 }
 
-/// Open `file`, which `thread` made: what is written to be read, here; any
-/// other in the app the person has for it. Who opens what a result made has
-/// taken the result in, as who opens its sheet has.
+/// Whether ZLO shows `file` itself.
+pub(super) fn shown_here(file: &MadeFile) -> bool {
+    reader::takes(file) || viewer::shows(&file.name)
+}
+
+/// Where `file`, which `thread` made, lies on this computer; none when it is
+/// on another one.
+pub(super) fn at(s: &State, thread: &str, file: &MadeFile) -> Option<PathBuf> {
+    let here = live::runs_on(s, thread).is_none() && !crate::remote::backend_is_remote(s);
+    here.then(|| PathBuf::from(&file.path))
+}
+
+/// Fetch `file` from the computer it is on; `then` has the copy kept here,
+/// or why there is none.
+pub(super) fn fetch(
+    s: &State,
+    thread: &str,
+    file: &MadeFile,
+    then: impl FnOnce(&mut State, Result<PathBuf, String>, &mut Tx) + Send + 'static,
+) {
+    let dir = downloads::dir_for("made", &[thread, &file.path]);
+    let to = downloads::file_name(&file.name);
+    let (thread, path) = (thread.to_string(), file.path.clone());
+    live::ask(
+        s,
+        &live::runs_on(s, &thread),
+        move |c| async move {
+            let bytes = c.thread_file_bytes(&thread, &path).await?;
+            downloads::save_async(dir, to, bytes)
+                .await
+                .map_err(|e| ClientError::Decode(format!("it could not be kept here: {e}")))
+        },
+        move |s, got, tx| then(s, got.map_err(|e| e.to_string()), tx),
+    );
+}
+
+/// The computer `thread`'s files are on, when it cannot be reached.
+fn away(s: &State, thread: &str) -> Option<String> {
+    let key = live::runs_on(s, thread).filter(|_| !live::reaches(s, thread))?;
+    Some(live::label(s, &key).unwrap_or_else(|| "a computer".into()))
+}
+
+/// Open `file`, which `thread` made: here what ZLO can show, any other in the
+/// app the person has for it. Who opens what a result made has taken the
+/// result in, as who opens its sheet has.
 pub(super) fn open(s: &mut State, thread: &str, file: &MadeFile, tx: &mut Tx) {
     let of_a_result = s.mission.store.locate(thread).filter(|(_, project)| {
         // The way through what is new reads each of its stops itself.
@@ -108,9 +152,11 @@ pub(super) fn open(s: &mut State, thread: &str, file: &MadeFile, tx: &mut Tx) {
     if let Some(project) = of_a_result.map(|(_, project)| project.project_id.clone()) {
         super::mark_read(s, &project);
     }
-    // With ZLO in the back its own page would be seen by nobody.
-    let here = reader::takes(file) && s.page == Page::Mission && s.workspace.window_active;
-    if here && (live::runs_on(s, thread).is_none() || live::reaches(s, thread)) {
+    if away(s, thread).is_some() {
+        open_in_app(s, thread, file, tx);
+    } else if viewer::shows(&file.name) {
+        pictures::look(s, thread, file, tx);
+    } else if reader::takes(file) && s.page == Page::Mission {
         reader::open(s, thread, file, tx);
     } else {
         open_in_app(s, thread, file, tx);
@@ -118,12 +164,9 @@ pub(super) fn open(s: &mut State, thread: &str, file: &MadeFile, tx: &mut Tx) {
 }
 
 /// Open `file` in the app the person has for it.
-pub(super) fn open_in_app(s: &mut State, thread: &str, file: &MadeFile, tx: &mut Tx) {
-    let who = live::runs_on(s, thread);
+pub(crate) fn open_in_app(s: &mut State, thread: &str, file: &MadeFile, tx: &mut Tx) {
     let name = short(&file.name);
-    if who.is_some() && !live::reaches(s, thread) {
-        let there = who.as_deref().and_then(|key| live::label(s, key));
-        let there = there.unwrap_or_else(|| "a computer".into());
+    if let Some(there) = away(s, thread) {
         let words = format!("{name} is on {there}, which is away.");
         super::herald::undone(s, &words);
         return notice(s, words, tx);
@@ -137,32 +180,20 @@ pub(super) fn open_in_app(s: &mut State, thread: &str, file: &MadeFile, tx: &mut
     if s.fixture {
         return;
     }
-    if who.is_none() && !crate::remote::backend_is_remote(s) {
-        let path = file.path.clone();
-        let hand = move || hand_over(Path::new(&path));
+    let give = move |s: &mut State, path: PathBuf| {
+        let hand = move || hand_over(&path);
         crate::jobs::blocking(s, hand, move |s, opened, tx| told(s, &name, opened, tx));
-        return;
+    };
+    match at(s, thread, file) {
+        Some(path) => give(s, path),
+        None => {
+            let name = short(&file.name);
+            fetch(s, thread, file, move |s, got, tx| match got {
+                Ok(path) => give(s, path),
+                Err(why) => told(s, &name, Err(why), tx),
+            });
+        }
     }
-    let (thread, path) = (thread.to_string(), file.path.clone());
-    let dir = downloads::dir_for("made", &[&thread, &path]);
-    let to = downloads::file_name(&file.name);
-    live::ask(
-        s,
-        &who,
-        move |c| async move {
-            let bytes = c.thread_file_bytes(&thread, &path).await?;
-            downloads::save_async(dir, to, bytes)
-                .await
-                .map_err(|e| ClientError::Decode(format!("it could not be kept here: {e}")))
-        },
-        move |s, fetched, tx| match fetched {
-            Ok(path) => {
-                let hand = move || hand_over(&path);
-                crate::jobs::blocking(s, hand, move |s, opened, tx| told(s, &name, opened, tx));
-            }
-            Err(e) => told(s, &name, Err(e.to_string()), tx),
-        },
-    );
 }
 
 /// Give the file to the app the person has for it. Blocking.
@@ -175,8 +206,8 @@ fn hand_over(path: &Path) -> Result<(), String> {
 
 fn told(s: &mut State, name: &str, opened: Result<(), String>, tx: &mut Tx) {
     if let Err(why) = opened {
-        let why = why.trim_end_matches('.');
-        let words = format!("{name} did not open: {why}.");
+        let why = phrase::capital(why.trim_end_matches('.'));
+        let words = format!("{name} did not open. {why}.");
         // Pressed on a notification, with ZLO in the back.
         super::herald::undone(s, &words);
         notice(s, words, tx);

@@ -86,7 +86,9 @@ fn a_question_is_answered_from_the_notification_and_the_window_stays() {
     assert_eq!(labels, choices);
 
     let (tag, button) = (post.tag.clone(), post.buttons[1].id.clone());
-    rt.update(move |s, tx| crate::workspace::alert_pressed(s, &tag, &button, tx));
+    rt.update(move |s, tx| {
+        crate::workspace::alert_pressed(s, &tag, &button, tx);
+    });
     let answer = sent(&rt).iter().find_map(|r| match r {
         Request::AnswerQuestion { run_id, value, .. } => Some((run_id.clone(), value.clone())),
         _ => None,
@@ -120,25 +122,43 @@ fn what_is_let_happen_is_read_in_full_first() {
 }
 
 /// The report is ready, and ZLO in the back: one press on the notification
-/// opens the report, not ZLO.
+/// opens the report. ZLO comes forward only with what it shows itself.
 #[test]
 fn a_document_opens_from_the_notification_of_its_result() {
-    let mut rt = away();
-    next(&mut rt, |map| {
-        done(map, "club-sponsors", Some("The list has twelve names."));
-        let mut projects = map.profiles.iter_mut().flat_map(|p| &mut p.projects);
-        let project = projects.find(|p| p.project_id == "club-sponsors");
-        project.expect("on the map").made = vec![fixtures::file("Sponsors.xlsx")];
-    });
-    let [post] = posted(&rt) else {
-        panic!("one notification: {:?}", posted(&rt));
+    let press = |name: &'static str, forward: bool| {
+        let mut rt = away();
+        next(&mut rt, |map| {
+            done(map, "club-sponsors", Some("The list has twelve names."));
+            let mut projects = map.profiles.iter_mut().flat_map(|p| &mut p.projects);
+            let project = projects.find(|p| p.project_id == "club-sponsors");
+            project.expect("on the map").made = vec![fixtures::file(name)];
+        });
+        let [post] = posted(&rt) else {
+            panic!("one notification: {:?}", posted(&rt));
+        };
+        let [open] = post.buttons.as_slice() else {
+            panic!("one button: {:?}", post.buttons);
+        };
+        assert_eq!(open.label, format!("Open {name}"));
+        let (tag, button) = (post.tag.clone(), open.id.clone());
+        rt.update(move |s, tx| {
+            // Whichever page was left open.
+            s.page = Page::Chat;
+            let comes = crate::workspace::alert_pressed(s, &tag, &button, tx);
+            assert_eq!(comes, forward);
+            assert_eq!(s.page == Page::Mission, forward);
+        });
+        rt
     };
-    let [open] = post.buttons.as_slice() else {
-        panic!("one button: {:?}", post.buttons);
-    };
-    assert_eq!(open.label, "Open Sponsors.xlsx");
-    let (tag, button) = (post.tag.clone(), open.id.clone());
-    rt.update(move |s, tx| crate::workspace::alert_pressed(s, &tag, &button, tx));
+    let rt = press("Sponsors.png", true);
+    assert!(crate::chat::viewer::holds(
+        &rt.state,
+        "/home/sam/Documents/Sponsors.png"
+    ));
+    let rt = press("Sponsors.csv", true);
+    assert!(rt.state.mission.reading.is_some());
+
+    let rt = press("Sponsors.xlsx", false);
     let asked = rt.state.mission.desk.asked.last();
     let file = "open /home/sam/Documents/Sponsors.xlsx".to_string();
     assert_eq!(asked, Some(&("club-sponsors".to_string(), file)));
