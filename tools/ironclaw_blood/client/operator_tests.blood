@@ -1,0 +1,42 @@
+namespace zlo.client.operator
+
+test "setup, status and logs decode as the engine sends them" {
+    let s = std.json.decode<RebornOperatorSetupResponse>(r#"{"area":"setup","status":"complete","message":"Provider setup is available.","active_provider_id":"standin","active_model":"stand-in","steps":[{"name":"provider","status":"complete","message":"An active provider is set."}]}"#)?
+    assert s.status.known() == .Some(.Complete) && s.steps[0].status.known() == .Some(.Complete) && s.area.known() == .Some(.Setup)
+    let p = std.json.decode<RebornOperatorCommandPlaneResponse>(r#"{"area":"diagnostics","status":"unavailable","message":"operator diagnostics completed","operator_status":{"generated_at":"2026-12-22T21:14:45.140492277Z","overall":"blocked","checks":[{"id":"runtime","status":"degraded","severity":"warning","summary":"dev only"},{"id":"x","status":"not_configured","severity":"loud","summary":"s","remediation":"Do it."}]},"diagnostics":[{"key":"k","severity":"warning","reason_code":"r","message":"m","owning_area":"service_lifecycle","remediation":"x"}]}"#)?
+    assert p.operator_status is .Some(o) && o.overall.known() == .Some(.Blocked) && o.checks.len() == 2 && o.checks[1].severity.known() is .None
+    assert p.diagnostics[0].owning_area.known() == .Some(.ServiceLifecycle) && p.logs is .None
+    let l = std.json.decode<RebornLogQueryResponse>(r#"{"source":"in_memory_tracing","entries":[{"id":"22","timestamp":"2026-12-22T21:14:43.601538736Z","level":"error","target":"ironclaw_webui","message":"no","thread_id":"t"}],"next_cursor":"21","tail_supported":true,"follow_supported":false}"#)?
+    assert l.entries[0].level.known() == .Some(.Error) && l.entries[0].thread_id == .Some("t") && l.next_cursor == .Some("21")
+}
+
+test "a log query says only what is asked" {
+    assert with_query("/x", RebornOperatorLogsQuery {}) == "/x?tail=false&follow=false"
+    let q = RebornOperatorLogsQuery { limit: .Some(20), level: .Some(.Warn), thread_id: .Some("a b"), source: .Some("s"), tail: true }
+    assert with_query("/x", q) == "/x?limit=20&level=warn&thread_id=a%20b&source=s&tail=true&follow=false"
+}
+
+test "extension configuration decodes, and a save guards its revision" {
+    let g = std.json.decode<AdminConfigGroups>(r#"{"groups":[{"complete":false,"description":"Slack bot","display_name":"Slack","fields":[{"description":"","handle":"slack_app_id","label":"App id","provided":true,"required":true,"secret":false,"value":"A1"},{"handle":"slack_secret","label":"Secret","provided":false,"required":true,"secret":true}],"group_id":"slack","revision":0,"used_by":[{"display_name":"Slack","installed":false}]}]}"#)?
+    assert g.groups[0].fields[0].value == .Some("A1") && g.groups[0].fields[1].secret && g.groups[0].used_by.len() == 1
+    provide { zlo.client.fake.Loopback } {
+        let c = zlo.client.fake.client()?
+        let port = std.sync.Channel.new<u16>(1)
+        let seen = scope {
+            let t = fork { zlo.client.fake.run(port, [
+                zlo.client.fake.route("/operator/service ", 200, r#"{"area":"service_lifecycle","status":"available","message":"ok","service_lifecycle":{"action":"status","state":"stopped","message":"Not running."}}"#),
+                zlo.client.fake.route("", 200, r#"{"entry":{"key":"k","value":null,"source":"s","redacted":true,"mutable":true}}"#),
+            ]) }
+            c.conn.base_url = zlo.client.fake.ready(port)
+            assert (try replace_extension_configuration(c, "slack", 3, [AdminConfigValue { handle: "h", value: "v" }])).is_ok()
+            assert (try set_config_key(c, "a.b", zlo.client.Json { text: "[1]" })).ok() is .Some(r) && r.entry.redacted && r.entry.value.is_null()
+            assert (try service(c, .Status)).ok() is .Some(r) && r.service_lifecycle is .Some(s) && s.state.known() == .Some(.Stopped)
+            zlo.client.fake.stop(c)
+            std.tasks.Task.join_ok(move t)
+        }
+        std.sync.Channel.release(move port)
+        assert seen[0].line == "PUT /api/webchat/v2/operator/extension-configuration/slack HTTP/1.1"
+        assert seen[0].body.starts_with(r#"{"values":[{"handle":"h","value":"v"}],"expected_revision":3,"idempotency_key":""#)
+        assert seen[1].body == r#"{"value":[1]}"# && seen[2].body == r#"{"action":"status"}"#
+    }
+}

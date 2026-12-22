@@ -1,0 +1,43 @@
+/// The requests `Client.call` does not cover: a body that is not JSON, and an
+/// answer whose status its caller reads itself.
+namespace zlo.client
+
+/// One request and its answer, whatever its status, sent once. It fails only
+/// when no answer came, or one larger than `max_bytes`.
+pub fn send_once(c: Client, method: http.Method, path: str, body: str, timeout_ms: u64, max_bytes: u64 = 67_108_864) -> Answer
+    needs { Wire } fails { Failure } {
+    let limits = http.ClientTimeout { connect_ms: 5_000, headers_ms: timeout_ms, total_ms: timeout_ms, idle_ms: timeout_ms }
+    let plain = c.request(method, path)?.with_timeout(limits).with_max_response_bytes(max_bytes)
+    let req = if body.len() > 0 { http.ClientRequest.with_json_body(move plain, body) } else { move plain }
+    exchange(req)?
+}
+
+/// Posts `data` as `content_type` and answers the bytes of a 2xx.
+pub fn send_file(c: Client, path: str, content_type: str, move data: Vec<u8>, timeout_ms: u64 = 60_000) -> Vec<u8>
+    needs { Wire } fails { Failure } {
+    let limits = http.ClientTimeout { connect_ms: 5_000, headers_ms: timeout_ms, total_ms: timeout_ms, idle_ms: timeout_ms }
+    let plain = c.request(.Post, path)?.with_timeout(limits)
+    let req = http.ClientRequest.with_bytes_body(move plain, move data).with_header("Content-Type", content_type) catch {
+        _ => fail Failure.config("$content_type cannot be sent")
+    }
+    let a = exchange(req)?
+    if a.status < 200u16 || a.status >= 300u16 { fail Failure.from_status(a.status, std.text.from_utf8_lossy(a.body)) }
+    a.body
+}
+
+/// A `PUT` of `body` as JSON, and its answer.
+pub fn put_json<B: std.Json, T: std.Json>(c: Client, path: str, body: B) -> T needs { Wire } fails { Failure } {
+    let bytes = c.call(.Put, path, std.json.encode(body))?
+    decode<T>(bytes)?
+}
+
+/// The body `{}`, for a command whose input has nothing to say.
+@derive(std.Json, Copy)
+pub struct NoInput {}
+
+/// A `POST` without a body, and its answer: a command route without an input
+/// refuses any body, even `null`.
+pub fn post_empty<T: std.Json>(c: Client, path: str) -> T needs { Wire } fails { Failure } {
+    let bytes = c.call(.Post, path, "")?
+    decode<T>(bytes)?
+}

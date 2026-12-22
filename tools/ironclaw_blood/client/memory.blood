@@ -1,0 +1,320 @@
+/// The Memory page: local memory documents, the Supermemory account, and the
+/// read-only list of hooks. The Supermemory key never comes back from any of
+/// these.
+namespace zlo.client.memory
+
+// --- local memory documents ---
+
+/// How the page shows a document.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum MemoryDocumentKind {
+    /// The standing memory (`MEMORY.md`), recalled every turn.
+    Standing
+    /// `USER.md`, `SOUL.md`, `AGENTS.md`, …
+    Identity
+    /// `context/profile.json`.
+    Profile
+    /// `daily/…`.
+    DailyLog
+    /// Kept, never recalled.
+    Archived
+    Note
+}
+
+@derive(std.Json, std.Eq)
+pub struct MemoryDocumentEntry {
+    /// Relative to the person's memory, e.g. `daily/2026-11-03.md`.
+    pub path: str
+    pub kind: zlo.client.Maybe<MemoryDocumentKind>
+}
+
+@derive(std.Json, std.Eq)
+pub struct MemoryTreeResponse {
+    /// False when this memory has no documents to show.
+    pub available: bool
+    /// Sorted by path.
+    pub documents: Vec<MemoryDocumentEntry>
+}
+
+/// Who last changed a document, as far as that was recorded.
+@derive(std.Json, std.Eq, std.Show)
+pub struct MemoryProvenance {
+    /// Earlier versions kept (each edit keeps one).
+    pub version_count: u64 = 0
+    pub last_changed_by: Option<str> = .None
+}
+
+@derive(std.Json, std.Eq)
+pub struct MemoryDocument {
+    pub path: str
+    pub kind: zlo.client.Maybe<MemoryDocumentKind>
+    pub content: str
+    /// Sent back to save: a document that changed since is not overwritten.
+    pub content_hash: str
+    pub word_count: u64
+    pub provenance: MemoryProvenance
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct MemorySearchHit {
+    pub path: str
+    pub snippet: str
+    pub score: f32
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct MemorySearchResponse {
+    pub query: str
+    pub hits: Vec<MemorySearchHit>
+}
+
+@derive(std.Json)
+priv struct MemoryWriteRequest {
+    path: str
+    content: str
+    @std.Json(omit_empty: true) expected_content_hash: Option<str>
+}
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum MemoryPageWriteOutcome {
+    /// Saved; `document` is the read-back.
+    Written
+    /// The document changed since it was read (or exists, for a new one);
+    /// nothing was overwritten. `document` is the current one.
+    Conflict
+}
+
+@derive(std.Json, std.Eq)
+pub struct MemoryWriteResponse {
+    pub outcome: zlo.client.Maybe<MemoryPageWriteOutcome>
+    pub document: Option<MemoryDocument> = .None
+}
+
+@derive(std.Json)
+priv struct MemoryArchiveRequest { path: str, expected_content_hash: str }
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum MemoryArchiveOutcome { Archived, Conflict }
+
+@derive(std.Json, std.Eq)
+pub struct MemoryArchiveResponse {
+    pub outcome: zlo.client.Maybe<MemoryArchiveOutcome>
+    /// Where the document is now.
+    pub archived_path: Option<str> = .None
+}
+
+// --- Supermemory ---
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum SupermemoryBindingOrigin {
+    /// The profile's own settings.
+    Profile
+    /// The deployment's default.
+    Default
+}
+
+@derive(std.Json, std.Eq)
+pub struct SupermemoryBindingInfo {
+    /// Recalled every turn; everything new goes here.
+    pub primary_container: str
+    /// Searched, never written.
+    pub read_containers: Vec<str>
+    pub origin: zlo.client.Maybe<SupermemoryBindingOrigin>
+}
+
+@derive(std.Json, std.Eq)
+pub struct SupermemoryStatus {
+    pub available: bool
+    /// A key is stored; it never leaves the engine.
+    pub key_configured: bool
+    pub profile_id: Option<str> = .None
+    pub binding: Option<SupermemoryBindingInfo> = .None
+    /// It replaces local memory for this profile's threads.
+    pub active: bool
+    pub auto_recall: bool
+    pub auto_capture: bool
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct SupermemoryDocumentSummary {
+    pub id: str
+    pub custom_id: Option<str> = .None
+    pub title: Option<str> = .None
+    /// The provider's summary, or the start of the content.
+    pub preview: Option<str> = .None
+    pub status: Option<str> = .None
+    pub container_tags: Vec<str> = []
+    pub created_at: Option<str> = .None
+    pub updated_at: Option<str> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct SupermemoryDocumentPage {
+    pub container: str
+    pub documents: Vec<SupermemoryDocumentSummary>
+    /// From 1.
+    pub page: u32
+    pub total_pages: Option<u32> = .None
+    pub total_items: Option<u64> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct SupermemoryMemoryHit {
+    pub id: str
+    pub container: str
+    pub content: str
+    pub similarity: Option<f64> = .None
+    pub updated_at: Option<str> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct SupermemorySearchResponse {
+    pub query: str
+    pub hits: Vec<SupermemoryMemoryHit>
+}
+
+@derive(std.Json)
+priv struct DeleteDocumentBody {
+    @std.Json(omit_empty: true) profile_id: Option<str>
+    id: str
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct SupermemoryDeleteDocumentResponse {
+    pub id: str
+    /// Read again by its id, the document is gone.
+    pub verified: bool
+}
+
+@derive(std.Json)
+priv struct ForgetBody {
+    @std.Json(omit_empty: true) profile_id: Option<str>
+    container: str
+    id: str
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct SupermemoryForgetResponse {
+    pub id: str
+    /// Supermemory confirmed that it is marked forgotten.
+    pub forgotten: bool
+}
+
+// --- hooks ---
+
+/// Where a hook comes from; that fixes how far it is trusted.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum HookSource { Builtin, Extension, Skill, User }
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum HookTrustClassView { Builtin, Trusted, Installed, SelfAuthored }
+
+@derive(std.Json, std.Eq)
+pub struct HookCatalogEntry {
+    /// E.g. `memory.curation.after_turn`.
+    pub id: str
+    pub name: str
+    pub source: zlo.client.Maybe<HookSource>
+    pub trust_class: zlo.client.Maybe<HookTrustClassView>
+    /// The extension or package it belongs to.
+    pub owner: Option<str> = .None
+    /// E.g. `before_capability`, `after_turn`.
+    pub points: Vec<str>
+    /// Installed into new runs right now.
+    pub enabled: bool
+    /// Why it is off, or what it does.
+    pub note: Option<str> = .None
+}
+
+/// Every hook the engine would install. There is no switch per hook.
+@derive(std.Json, std.Eq)
+pub struct HookCatalog {
+    pub framework_enabled: bool
+    pub third_party_enabled: bool
+    pub toggle_supported: bool
+    pub hooks: Vec<HookCatalogEntry>
+}
+
+// --- the calls ---
+
+/// Adds `key=value` to `url`, unless there is no value or an empty one.
+priv fn push_param(mut url: str, key: str, value: Option<str>) {
+    let .Some(v) = value else { return }
+    if v.is_empty() { return }
+    url.push(if url.contains("?") { "&" } else { "?" })
+    url.push("$key=${zlo.client.seg(v)}")
+}
+
+pub fn tree(c: zlo.client.Client) -> MemoryTreeResponse needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get("${zlo.client.V2}/memory/documents")?
+}
+
+pub fn document(c: zlo.client.Client, path: str) -> MemoryDocument needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get("${zlo.client.V2}/memory/documents/content?path=${zlo.client.seg(path)}")?
+}
+
+pub fn search(c: zlo.client.Client, query: str, limit: u64) -> MemorySearchResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get("${zlo.client.V2}/memory/search?q=${zlo.client.seg(query)}&limit=${limit}")?
+}
+
+/// Saves the whole document. `expected_content_hash` is the hash the read
+/// answered (nothing makes a new one); a document that changed since answers
+/// `Conflict`.
+pub fn write(c: zlo.client.Client, path: str, content: str, expected_content_hash: Option<str>) -> MemoryWriteResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let body = MemoryWriteRequest { path: path.clone(), content: content.clone(), expected_content_hash: expected_content_hash.clone() }
+    c.post("${zlo.client.V2}/memory/documents", body)?
+}
+
+/// "Remove": moves the document into `archive/`; nothing is deleted.
+pub fn archive(c: zlo.client.Client, path: str, expected_content_hash: str) -> MemoryArchiveResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let body = MemoryArchiveRequest { path: path.clone(), expected_content_hash: expected_content_hash.clone() }
+    c.post("${zlo.client.V2}/memory/documents/archive", body)?
+}
+
+pub fn supermemory_status(c: zlo.client.Client, profile_id: Option<str>) -> SupermemoryStatus
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let url = "${zlo.client.V2}/memory/supermemory"
+    push_param(mut url, "profile_id", profile_id)
+    c.get(url)?
+}
+
+/// `page` counts from 1.
+pub fn supermemory_documents(c: zlo.client.Client, profile_id: Option<str>, container: Option<str>, page: u32) -> SupermemoryDocumentPage
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let url = "${zlo.client.V2}/memory/supermemory/documents?page=${page}"
+    push_param(mut url, "profile_id", profile_id)
+    push_param(mut url, "container", container)
+    c.get(url)?
+}
+
+pub fn supermemory_search(c: zlo.client.Client, profile_id: Option<str>, query: str, container: Option<str>) -> SupermemorySearchResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let url = "${zlo.client.V2}/memory/supermemory/search?q=${zlo.client.seg(query)}"
+    push_param(mut url, "profile_id", profile_id)
+    push_param(mut url, "container", container)
+    c.get(url)?
+}
+
+pub fn supermemory_delete_document(c: zlo.client.Client, profile_id: Option<str>, id: str) -> SupermemoryDeleteDocumentResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.post("${zlo.client.V2}/memory/supermemory/documents/delete", DeleteDocumentBody { profile_id: profile_id.clone(), id: id.clone() })?
+}
+
+pub fn supermemory_forget(c: zlo.client.Client, profile_id: Option<str>, container: str, id: str) -> SupermemoryForgetResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let body = ForgetBody { profile_id: profile_id.clone(), container: container.clone(), id: id.clone() }
+    c.post("${zlo.client.V2}/memory/supermemory/memories/forget", body)?
+}
+
+pub fn hooks_catalog(c: zlo.client.Client) -> HookCatalog needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get("${zlo.client.V2}/hooks")?
+}

@@ -1,0 +1,50 @@
+namespace zlo.client.skill_listing
+
+/// Fields this version does not know, counts that are missing, a state from a
+/// newer engine and an entry with no name.
+priv const MIXED: str = r#"{"managed":true,"budget":{"tokens":900},"skills":[
+    {"name":"pdf","uses":3,"last_used_ms":7,"listing":"full","pin":null,"sources":["harness","cli:codex"],"basis":"auto","score":0.4},
+    {"name":"slim","listing":"name_only","pin":"always_full"},
+    {"name":"future","uses":1,"listing":"summarized","sources":[]},
+    {"name":"future-pin","uses":1,"listing":"off","pin":"sometimes","sources":[]},
+    {"uses":2,"listing":"off","sources":[]},
+    "not an entry"]}"#
+
+test "the listing reads what it can and leaves the rest out" {
+    assert (try std.json.decode<Vec<RebornSkillListingEntry>>(r#"[{"name":"future","listing":"summarized"}]"#)).is_err()
+    provide { zlo.client.fake.Loopback } {
+        let c = zlo.client.fake.client()?
+        let port = std.sync.Channel.new<u16>(1)
+        let seen = scope {
+            let t = fork { zlo.client.fake.run(port, [zlo.client.fake.route("/skill-listing", 200, MIXED)]) }
+            c.conn.base_url = zlo.client.fake.ready(port)
+            for l in [read(c) ?? RebornSkillListingResponse {}, set_pin(c, "pdf", .Some(.Off)) ?? RebornSkillListingResponse {}] {
+                assert l.managed && [e.name.clone() for e in l.skills] == ["pdf", "slim"]
+                let pdf = l.skills[0].clone()
+                assert pdf.uses == 3 && pdf.last_used_ms == .Some(7) && pdf.pin is .None && pdf.sources == ["harness", "cli:codex"]
+                let slim = l.skills[1].clone()
+                assert slim.uses == 0 && slim.last_used_ms is .None && slim.sources.is_empty()
+                assert slim.listing == .NameOnly && slim.pin == .Some(.Full)
+            }
+            assert (try set_pin(c, "my skill", .None)).is_ok()
+            zlo.client.fake.stop(c)
+            std.tasks.Task.join_ok(move t)
+        }
+        std.sync.Channel.release(move port)
+        assert seen[0].line == "GET /api/webchat/v2/skill-listing HTTP/1.1"
+        assert seen[1].line == "PUT /api/webchat/v2/skill-listing/pdf/pin HTTP/1.1" && seen[1].body == r#"{"pin":"off"}"#
+        assert seen[2].line.contains("/my%20skill/pin") && seen[2].body == r#"{"pin":null}"#
+    }
+}
+
+test "a listing without its fields reads as none" {
+    let l = lenient_listing(std.json.decode<RawListing>(r#"{"skills":"later"}"#)?)
+    assert !l.managed && l.skills.is_empty()
+}
+
+test "the old always full pin still reads" {
+    assert std.json.decode<RebornSkillListingState>("\"always_full\"")? == .Full
+    for (state, wire) in [(RebornSkillListingState.Full, "\"full\""), (.NameOnly, "\"name_only\""), (.Off, "\"off\"")] {
+        assert std.json.encode(state) == wire && std.json.decode<RebornSkillListingState>(wire)? == state
+    }
+}

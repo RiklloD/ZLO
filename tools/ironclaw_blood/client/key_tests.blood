@@ -1,0 +1,29 @@
+namespace zlo.client.key
+
+test "keys and the wiki decode as the engine sends them" {
+    let l = std.json.decode<ServiceKeysListResponse>(r#"{"keys":[{"docs_url":"https://console.supermemory.ai","id":"supermemory_api_key","label":"Supermemory","purpose":"Cloud memory.","stored":false}]}"#)?
+    assert !l.keys[0].stored && l.keys[0].import_from is .None && l.keys[0].docs_url == .Some("https://console.supermemory.ai")
+    assert std.json.decode<ServiceKeySetResponse>(r#"{"id":"k","stored":true,"check":"not_checked"}"#)?.check.known() == .Some(.NotChecked)
+    let w = std.json.decode<MemoryWikiInitResponse>(r#"{"created":["wiki/SCHEMA.md"],"kept":[],"status":{"available":true,"initialized":true,"pages":3}}"#)?
+    assert w.status == MemoryWikiStatus { available: true, initialized: true, pages: 3 }
+}
+
+test "a rejected key says why" {
+    provide { zlo.client.fake.Loopback } {
+        let c = zlo.client.fake.client()?
+        let port = std.sync.Channel.new<u16>(1)
+        let seen = scope {
+            let t = fork { zlo.client.fake.run(port, [
+                zlo.client.fake.route("POST /api/webchat/v2/keys ", 400, r#"{"error":"invalid_request","kind":"validation","retryable":false,"field":"value","validation_code":"invalid_value"}"#),
+                zlo.client.fake.route("/keys/remove ", 200, r#"{"id":"k","stored":false}"#),
+            ]) }
+            c.conn.base_url = zlo.client.fake.ready(port)
+            assert (try set(c, "k", "secret-1")).err() is .Some(f) && f.code == "invalid_value" && f.message.contains("(value)") && !f.message.contains("secret-1")
+            assert (try remove(c, "k")).ok() is .Some(r) && !r.stored
+            zlo.client.fake.stop(c)
+            std.tasks.Task.join_ok(move t)
+        }
+        std.sync.Channel.release(move port)
+        assert seen[0].body == r#"{"id":"k","value":"secret-1"}"# && seen[1].body == r#"{"id":"k"}"#
+    }
+}

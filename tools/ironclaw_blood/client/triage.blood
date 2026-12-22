@@ -1,0 +1,42 @@
+/// "Triage an issue": ask the engine to prepare a session, and tell whether a
+/// message is a triage draft.
+namespace zlo.client.triage
+
+/// The operator route that prepares a session.
+pub const OPERATOR_TRIAGE_PATH: str = "/api/operator/triage"
+/// The file each session's playbook is written to. A composer draft is a triage
+/// draft while it links a file of this name.
+pub const TRIAGE_PROMPT_FILE_NAME: str = "triage-playbook.md"
+/// What a person can run when the app cannot start triage.
+pub const TRIAGE_CLI_COMMAND: str = "zlo triage"
+
+/// The app "Triage an issue" was pressed in: free text for the session's
+/// context file.
+@derive(std.Json, std.Eq, std.Show)
+pub struct TriageClient {
+    @std.Json(omit_empty: true) pub label: Option<str> = .None
+    @std.Json(omit_empty: true) pub app_version: Option<str> = .None
+    @std.Json(omit_empty: true) pub os: Option<str> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct PrepareTriageRequest { pub client: TriageClient = TriageClient {} }
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct PrepareTriageResponse {
+    /// The composer text: a sentence linking the playbook, ending in a space for
+    /// the person's description.
+    pub prompt: str
+    /// The engine's version, for the draft's machine line.
+    pub server_version: str
+}
+
+/// The engine writes the session's files, starts fetching its source, and
+/// answers the composer text.
+pub fn prepare(c: zlo.client.Client, client: TriageClient) -> PrepareTriageResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.post(OPERATOR_TRIAGE_PATH, PrepareTriageRequest { client: client.clone() })?
+}
+
+/// A draft is a triage draft while its text still links the playbook file.
+pub fn is_triage_prompt(text: str) -> bool { text.contains("[@$TRIAGE_PROMPT_FILE_NAME](") }

@@ -1,0 +1,209 @@
+/// The plugin UI node tree, `reborn.plugin_ui.v1`, decoded from untrusted JSON.
+///
+/// A plugin describes its view as data; the app draws it with its own components
+/// and theme. The tree is treated as hostile: it is walked by hand under
+/// `MAX_DEPTH` and `MAX_NODES`, text is capped, a node type this version does
+/// not know becomes `Unknown` (drawn as nothing), and a known node with a
+/// missing or mistyped field is unknown too. Plugins get no say in styling
+/// beyond `style` and `tone`.
+namespace zlo.client.plugin_ui
+
+/// Deepest nesting accepted, the root being depth 1.
+pub const MAX_DEPTH: u64 = 8
+/// Most nodes accepted in one tree (list items count, as do their trailing
+/// nodes).
+pub const MAX_NODES: u64 = 500
+/// Longest text kept from any field; the rest is cut.
+priv const MAX_TEXT: u64 = 4_000
+/// Longest markdown source kept.
+priv const MAX_MARKDOWN: u64 = 32_000
+/// Widest gap accepted between children, in points.
+priv const MAX_GAP: f64 = 32.0
+/// Largest action payload kept, encoded.
+priv const MAX_PAYLOAD: u64 = 8_192
+
+@derive(Copy, Eq, Show)
+pub enum Tone { Neutral, Success, Warning, Danger, Accent }
+
+@derive(Copy, Eq, Show)
+pub enum TextStyle { Title, Body, Caption, Mono }
+
+@derive(Copy, Eq, Show)
+pub enum ButtonStyle { Primary, Secondary, Ghost }
+
+@derive(std.Eq)
+pub struct ListItem {
+    pub title: str
+    pub subtitle: Option<str> = .None
+    /// At most one node.
+    pub trailing: Vec<Node> = []
+    pub action: Option<str> = .None
+    pub payload: zlo.client.Json = zlo.client.Json {}
+}
+
+@derive(std.Eq)
+pub enum Node {
+    Col { gap: Option<f32>, children: Vec<Node> }
+    Row { gap: Option<f32>, children: Vec<Node> }
+    /// Without a tone the text keeps its style's own ink.
+    Text { text: str, style: TextStyle, tone: Option<Tone> }
+    Badge { text: str, tone: Tone }
+    Button { label: str, action: str, payload: zlo.client.Json, style: ButtonStyle }
+    List { items: Vec<ListItem> }
+    Markdown { source: str }
+    Divider
+    /// A type this version does not draw, or a malformed node.
+    Unknown
+}
+
+@derive(Copy, Eq, Show)
+pub enum TreeError { TooDeep, TooLarge }
+
+pub fn TreeError.words(e: TreeError) -> str {
+    match e {
+        .TooDeep => "This view nests too deeply to show."
+        .TooLarge => "This view is too large to show."
+    }
+}
+
+/// Decodes a tree, or refuses it whole when it breaks a limit.
+pub fn decode(text: str) -> Node fails { TreeError } {
+    // The text is JSON already: only its nesting can stop this.
+    let v = std.json.Value.parse(text) catch { std.json.Bad { .. } => fail TreeError.TooDeep }
+    let count: u64 = 0
+    node(v, 1, mut count)?
+}
+
+priv fn bump(mut count: u64) fails { TreeError } {
+    count += 1
+    if count > MAX_NODES { fail TreeError.TooLarge }
+}
+
+priv fn node(v: std.json.Value, depth: u64, mut count: u64) -> Node fails { TreeError } {
+    if depth > MAX_DEPTH { fail TreeError.TooDeep }
+    bump(mut count)?
+    let kind = word(v, "type")
+    if kind == "col" || kind == "row" {
+        let gap: Option<f32> = if v.get_view("gap") is .Some(g) && g.as_f64() is .Some(n) {
+            .Some(std.num.clamp<f64>(n, 0.0, MAX_GAP).to_f32())
+        } else { .None }
+        let children: Vec<Node> = []
+        if v.get_view("children") is .Some(all) && all.is_array() {
+            for i in 0..all.len() {
+                if all.at_view(i) is .Some(child) { children.push(node(child, depth + 1, mut count)?) }
+            }
+        }
+        return if kind == "col" { .Col { gap, children: move children } } else { .Row { gap, children: move children } }
+    }
+    match kind {
+        "text" => {
+            let .Some(text) = field(v, "text", MAX_TEXT) else { return .Unknown }
+            let style: TextStyle = match word(v, "style") {
+                "title" => .Title
+                "caption" => .Caption
+                "mono" => .Mono
+                _ => .Body
+            }
+            .Text { text, style, tone: tone_of(v) }
+        }
+        "badge" => {
+            let .Some(text) = field(v, "text", 80) else { return .Unknown }
+            .Badge { text, tone: tone_of(v) ?? .Neutral }
+        }
+        "button" => {
+            let .Some(label) = field(v, "label", 80) else { return .Unknown }
+            let .Some(action) = field(v, "action", 200) else { return .Unknown }
+            let style: ButtonStyle = match word(v, "style") {
+                "primary" => .Primary
+                "ghost" => .Ghost
+                _ => .Secondary
+            }
+            .Button { label, action, payload: payload_of(v), style }
+        }
+        "list" => {
+            let items: Vec<ListItem> = []
+            if v.get_view("items") is .Some(all) && all.is_array() {
+                for i in 0..all.len() {
+                    bump(mut count)?
+                    if all.at_view(i) is .Some(it) {
+                        if item(it, depth, mut count)? is .Some(done) { items.push(done.clone()) }
+                    }
+                }
+            }
+            .List { items: move items }
+        }
+        "markdown" => {
+            let .Some(source) = field(v, "source", MAX_MARKDOWN) else { return .Unknown }
+            .Markdown { source }
+        }
+        "divider" => .Divider
+        _ => .Unknown
+    }
+}
+
+/// One list item; nothing without a title.
+priv fn item(it: std.json.Value, depth: u64, mut count: u64) -> Option<ListItem> fails { TreeError } {
+    let .Some(title) = field(it, "title", MAX_TEXT) else { return .None }
+    let trailing: Vec<Node> = []
+    if it.get_view("trailing") is .Some(t) {
+        if !t.is_null() { trailing.push(node(t, depth + 2, mut count)?) }
+    }
+    .Some(ListItem {
+        title,
+        subtitle: field(it, "subtitle", MAX_TEXT),
+        trailing: move trailing,
+        action: field(it, "action", 200),
+        payload: payload_of(it),
+    })
+}
+
+/// The word in field `key`, or `""`.
+priv fn word(v: std.json.Value, key: str) -> str {
+    if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" }
+}
+
+priv fn tone_of(v: std.json.Value) -> Option<Tone> {
+    match word(v, "tone") {
+        "neutral" => .Some(.Neutral)
+        "success" => .Some(.Success)
+        "warning" => .Some(.Warning)
+        "danger" => .Some(.Danger)
+        "accent" => .Some(.Accent)
+        _ => .None
+    }
+}
+
+/// A button's or list item's payload, sent back as it came. One over
+/// `MAX_PAYLOAD` is dropped (the action is still sent) rather than held in the
+/// tree and copied on every press.
+priv fn payload_of(v: std.json.Value) -> zlo.client.Json {
+    let .Some(p) = v.get_view("payload") else { return zlo.client.Json {} }
+    let text = p.encode()
+    if text.len() > MAX_PAYLOAD { zlo.client.Json {} } else { zlo.client.Json { text } }
+}
+
+/// The text in field `key`, cut to `max` bytes on a character boundary, with
+/// control characters other than newlines and tabs dropped.
+priv fn field(v: std.json.Value, key: str, max: u64) -> Option<str> {
+    let .Some(x) = v.get_view(key) else { return .None }
+    let .Some(raw) = x.as_str() else { return .None }
+    let out: str = ""
+    for c in raw.chars() {
+        let control = c < 32 || (c >= 127 && c < 160)
+        if control && c != 10 && c != 9 { continue }
+        let one = std.text.from_scalar(c)
+        if out.len() + one.len() > max { break }
+        out.push(one)
+    }
+    .Some(out)
+}
+
+/// What a session row's badge shows: a lone `badge` or `text`, nothing else
+/// (that slot draws one small chip).
+pub fn Node.as_badge(n: Node) -> Option<(str, Tone)> {
+    match n {
+        .Badge { text, tone } => if text.is_empty() { .None } else { .Some((text.clone(), tone)) }
+        .Text { text, tone, .. } => if text.is_empty() { .None } else { .Some((text.clone(), tone ?? .Neutral)) }
+        _ => .None
+    }
+}

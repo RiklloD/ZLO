@@ -1,0 +1,506 @@
+/// The pages beside chat: notifications, automations, projects and the
+/// workspace's files.
+namespace zlo.client.pages
+
+/// Files larger than this are listed but not shown.
+pub const PREVIEW_LIMIT_BYTES: u64 = 1_048_576
+
+// --- notifications ---
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum ProductNotificationKind {
+    ApprovalRequired
+    AuthenticationRequired
+    RunBlocked
+    RunFailed
+    RunCompleted
+    DeliveryFailed
+}
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum ProductNotificationSeverity { Info, Success, Warning, Error }
+
+/// What pressing a notification does.
+@std.Json(tag: "kind", rename_all: "snake_case")
+@derive(std.Json, std.Eq, std.Show)
+pub enum ProductNotificationAction {
+    None
+    OpenThread { thread_id: str }
+}
+
+@derive(std.Json, std.Eq)
+pub struct ProductNotification {
+    pub id: str
+    pub kind: zlo.client.Maybe<ProductNotificationKind>
+    pub severity: zlo.client.Maybe<ProductNotificationSeverity>
+    pub action: zlo.client.Maybe<ProductNotificationAction>
+    pub thread_id: Option<str> = .None
+    pub turn_run_id: Option<str> = .None
+    pub created_at: zlo.client.Stamp
+    pub updated_at: zlo.client.Stamp
+    pub read_at: Option<zlo.client.Stamp> = .None
+    pub resolved_at: Option<zlo.client.Stamp> = .None
+}
+
+@derive(std.Json, std.Eq)
+pub struct ProductListNotificationsResponse {
+    pub notifications: Vec<ProductNotification>
+    pub next_cursor: Option<str> = .None
+    pub unread_count: u64
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct ProductNotificationMutationResponse { pub updated: bool }
+
+// --- where notifications go ---
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct RebornOutboundDeliveryTargetSummary {
+    pub target_id: str
+    pub channel: str
+    pub display_name: str
+    pub description: Option<str> = .None
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct RebornOutboundDeliveryTargetCapabilities {
+    pub final_replies: bool
+    pub gate_prompts: bool
+    pub auth_prompts: bool
+    /// Automations that got stuck can tell the person here: the notification
+    /// picker lists these.
+    pub notifications: bool = false
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct RebornOutboundDeliveryTargetOption {
+    pub target: RebornOutboundDeliveryTargetSummary
+    pub capabilities: RebornOutboundDeliveryTargetCapabilities
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct RebornOutboundDeliveryTargetListResponse {
+    pub targets: Vec<RebornOutboundDeliveryTargetOption>
+    pub next_cursor: Option<str> = .None
+}
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum RebornOutboundDeliveryTargetStatus { NoneConfigured, Available, Unavailable }
+
+/// One channel the person chose. One that is gone stays listed, `Unavailable`
+/// and without its `option`.
+@derive(std.Json, std.Eq)
+pub struct RebornNotificationChannel {
+    pub target_id: str
+    pub status: zlo.client.Maybe<RebornOutboundDeliveryTargetStatus>
+    pub option: Option<RebornOutboundDeliveryTargetOption> = .None
+}
+
+@derive(std.Json, std.Eq)
+pub struct RebornNotificationChannelsResponse { pub channels: Vec<RebornNotificationChannel> = [] }
+
+@derive(std.Json)
+priv struct SetChannelsBody { target_ids: Vec<str> }
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct RebornNotificationSetupStatusResponse {
+    pub extension_id: str
+    /// Whether the channel needs each person to enroll at all.
+    pub requires_setup: bool
+    /// Notifications reach this person there now.
+    pub enabled: bool
+    /// For the channel's own client only.
+    pub detail: zlo.client.Json = zlo.client.Json {}
+}
+
+/// Channels that can carry notifications (web push, Telegram, …).
+pub fn delivery_targets(c: zlo.client.Client) -> RebornOutboundDeliveryTargetListResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get("${zlo.client.V2}/outbound/targets")?
+}
+
+pub fn notification_channels(c: zlo.client.Client) -> RebornNotificationChannelsResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get("${zlo.client.V2}/outbound/notification-channels")?
+}
+
+/// Replaces the whole list: an empty one turns every channel off.
+pub fn set_notification_channels(c: zlo.client.Client, target_ids: Vec<str>) -> RebornNotificationChannelsResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.post("${zlo.client.V2}/outbound/notification-channels", SetChannelsBody { target_ids: target_ids.clone() })?
+}
+
+/// Whether `channel` needs the person to enroll, and has them.
+pub fn notification_setup(c: zlo.client.Client, channel: str) -> RebornNotificationSetupStatusResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get("${zlo.client.V2}/channels/${zlo.client.seg(channel)}/notifications")?
+}
+
+pub fn list_notifications(c: zlo.client.Client, limit: u32) -> ProductListNotificationsResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get("${zlo.client.V2}/notifications?limit=${limit}")?
+}
+
+pub fn mark_notification_read(c: zlo.client.Client, id: str) -> ProductNotificationMutationResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.post_empty(c, "${zlo.client.V2}/notifications/${zlo.client.seg(id)}/read")?
+}
+
+pub fn mark_all_notifications_read(c: zlo.client.Client) -> ProductNotificationMutationResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.post_empty(c, "${zlo.client.V2}/notifications/read-all")?
+}
+
+pub fn archive_notification(c: zlo.client.Client, id: str) -> ProductNotificationMutationResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.post_empty(c, "${zlo.client.V2}/notifications/${zlo.client.seg(id)}/archive")?
+}
+
+// --- automations ---
+
+/// What starts an automation.
+@std.Json(tag: "type", rename_all: "snake_case")
+@derive(std.Json, std.Eq, std.Show)
+pub enum RebornAutomationSource {
+    /// `timezone` is the zone the cron expression is read in.
+    Schedule { cron: str, timezone: str }
+    /// Once, at `at` (RFC 3339, UTC); `timezone` is for showing it.
+    Once { at: str, timezone: str }
+}
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum RebornAutomationState { Active, Scheduled, Paused, Disabled, Inactive, Completed, Unknown }
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum RebornAutomationRunStatus { Ok, Error }
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum RebornAutomationRecentRunStatus { Running, Ok, Error, Unknown }
+
+@derive(std.Json, std.Eq)
+pub struct RebornAutomationRecentRunInfo {
+    pub run_id: Option<str> = .None
+    /// Without one the run has no conversation to open.
+    pub thread_id: Option<str> = .None
+    pub fire_slot: Option<zlo.client.Stamp> = .None
+    pub status: zlo.client.Maybe<RebornAutomationRecentRunStatus> = .Known(.Unknown)
+    pub submitted_at: zlo.client.Stamp
+    pub completed_at: Option<zlo.client.Stamp> = .None
+}
+
+/// Why a schedule is held. `InProgress`: the run before it still goes on; the
+/// gates need the person.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum RebornAutomationHoldReason { Approval, Auth, InProgress, Other }
+
+@derive(std.Json, std.Eq)
+pub struct RebornAutomationActiveHold {
+    pub reason: zlo.client.Maybe<RebornAutomationHoldReason>
+    pub since: Option<zlo.client.Stamp> = .None
+    /// Times it would have fired meanwhile, for showing.
+    pub elapsed_occurrences: Option<u32> = .None
+    /// The count stopped at its cap: "N+".
+    pub elapsed_occurrences_capped: bool = false
+}
+
+@derive(std.Json, std.Eq)
+pub struct RebornAutomationInfo {
+    pub automation_id: str
+    pub name: str
+    pub source: zlo.client.Maybe<RebornAutomationSource>
+    pub state: zlo.client.Maybe<RebornAutomationState>
+    pub next_run_at: Option<zlo.client.Stamp> = .None
+    pub last_run_at: Option<zlo.client.Stamp> = .None
+    pub last_status: Option<zlo.client.Maybe<RebornAutomationRunStatus>> = .None
+    pub recent_runs: Vec<RebornAutomationRecentRunInfo> = []
+    pub is_active: bool = false
+    pub created_at: Option<zlo.client.Stamp> = .None
+    /// Set while its last run holds it and its times are being skipped.
+    pub active_hold: Option<RebornAutomationActiveHold> = .None
+    /// Screen-reading tools the person allowed its runs; empty while "Allow
+    /// reading the screen" is off.
+    pub computer_use_reads: Vec<str> = []
+}
+
+@derive(std.Json, std.Eq)
+pub struct RebornListAutomationsResponse {
+    pub automations: Vec<RebornAutomationInfo>
+    /// False: scheduling is off, and nothing listed will fire.
+    pub scheduler_enabled: bool = true
+}
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum RebornAutomationRunMutationStatus { Submitted, Replayed }
+
+@derive(std.Json, std.Eq)
+pub struct RebornAutomationRunMutationResult {
+    pub status: zlo.client.Maybe<RebornAutomationRunMutationStatus>
+    pub run_id: str
+}
+
+@derive(std.Json, std.Eq)
+pub struct RebornAutomationMutationResponse {
+    pub updated: bool
+    pub automation: Option<RebornAutomationInfo> = .None
+    pub run_result: Option<RebornAutomationRunMutationResult> = .None
+}
+
+/// Actions on an automation that answer alike.
+@derive(Copy, Eq, Show)
+pub enum AutomationAction { RunNow, Pause, Resume, Delete }
+
+priv fn automation_path(id: str) -> str { "${zlo.client.V2}/automations/${zlo.client.seg(id)}" }
+
+pub fn list_automations(c: zlo.client.Client) -> RebornListAutomationsResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get("${zlo.client.V2}/automations?run_limit=5&include_completed=true")?
+}
+
+pub fn automation_action(c: zlo.client.Client, id: str, action: AutomationAction) -> RebornAutomationMutationResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let base = automation_path(id)
+    let bytes = match action {
+        .RunNow => c.call(.Post, "$base/run", "")?
+        .Pause => c.call(.Post, "$base/pause", "")?
+        .Resume => c.call(.Post, "$base/resume", "")?
+        .Delete => c.call(.Delete, base, "")?
+    }
+    zlo.client.decode(bytes)?
+}
+
+@derive(std.Json)
+priv struct RenameBody { name: str }
+
+pub fn rename_automation(c: zlo.client.Client, id: str, name: str) -> RebornAutomationMutationResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.post(automation_path(id), RenameBody { name: name.clone() })?
+}
+
+@derive(std.Json, Copy)
+priv struct EnabledBody { enabled: bool }
+
+/// "Allow reading the screen (computer use)" for one routine: on declares the
+/// attached engine's reading tools, off clears them. 409 while no engine with
+/// reading tools is attached.
+pub fn set_automation_screen_reads(c: zlo.client.Client, id: str, enabled: bool) -> RebornAutomationMutationResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.post("${automation_path(id)}/screen-reads", EnabledBody { enabled })?
+}
+
+// --- projects (behind the engine's `reborn_projects` feature) ---
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum RebornProjectRole { Owner, Editor, Viewer }
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum RebornProjectState { Active, Archived }
+
+@derive(std.Json, std.Eq)
+pub struct RebornProjectInfo {
+    pub project_id: str
+    pub name: str
+    pub description: str
+    pub icon: Option<str> = .None
+    pub color: Option<str> = .None
+    /// Goals, links and the like.
+    pub metadata: zlo.client.Json = zlo.client.Json {}
+    pub state: zlo.client.Maybe<RebornProjectState>
+    /// The person's own role.
+    pub role: zlo.client.Maybe<RebornProjectRole>
+    pub created_at: zlo.client.Stamp
+    pub updated_at: zlo.client.Stamp
+}
+
+@derive(std.Json, std.Eq)
+pub struct RebornListProjectsResponse {
+    pub projects: Vec<RebornProjectInfo>
+    pub total_projects: u64 = 0
+    pub active_projects: u64 = 0
+    pub archived_projects: u64 = 0
+}
+
+@derive(std.Json, std.Eq)
+pub struct RebornProjectResponse { pub project: RebornProjectInfo }
+
+@derive(std.Json)
+priv struct CreateProjectBody { name: str, description: str }
+
+@derive(std.Json)
+priv struct UpdateProjectBody { project_id: str, state: RebornProjectState }
+
+priv fn project_path(id: str) -> str { "${zlo.client.V2}/projects/${zlo.client.seg(id)}" }
+
+pub fn list_projects(c: zlo.client.Client) -> RebornListProjectsResponse needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get("${zlo.client.V2}/projects?limit=200")?
+}
+
+pub fn create_project(c: zlo.client.Client, name: str, description: str) -> RebornProjectResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.post("${zlo.client.V2}/projects", CreateProjectBody { name: name.clone(), description: description.clone() })?
+}
+
+pub fn set_project_state(c: zlo.client.Client, id: str, state: RebornProjectState) -> RebornProjectResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.post(project_path(id), UpdateProjectBody { project_id: id.clone(), state })?
+}
+
+pub fn delete_project(c: zlo.client.Client, id: str) needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.act(.Delete, project_path(id), "")?
+}
+
+// --- files ---
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum ProjectFsEntryKind { File, Directory, Symlink, Other }
+
+@derive(std.Json, std.Eq)
+pub struct ProjectFsEntry {
+    pub name: str
+    /// What to ask for to open it.
+    pub path: str
+    pub kind: zlo.client.Maybe<ProjectFsEntryKind>
+    /// Absent for folders, and when it could not be read.
+    pub size_bytes: Option<u64> = .None
+    /// Unix ms.
+    pub modified_at: Option<i64> = .None
+}
+
+@derive(std.Json, std.Eq)
+pub struct ProjectFsStat {
+    pub path: str
+    pub kind: zlo.client.Maybe<ProjectFsEntryKind>
+    pub size_bytes: u64
+    /// Guessed from the name.
+    pub mime_type: str
+}
+
+@derive(std.Json, std.Eq)
+pub struct RebornProjectFsListResponse { pub entries: Vec<ProjectFsEntry> }
+
+@derive(std.Json, std.Eq)
+pub struct ProjectFsIndexEntry {
+    pub path: str
+    pub kind: zlo.client.Maybe<ProjectFsEntryKind>
+}
+
+/// A workspace's files, walked for `@`. `root + "/" + path` is what a mention
+/// of one names.
+@derive(std.Json, std.Eq)
+pub struct RebornProjectFsIndexResponse {
+    pub root: str
+    pub entries: Vec<ProjectFsIndexEntry>
+    /// False when a limit cut the walk.
+    pub complete: bool
+}
+
+/// A place the file browser can look into.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum FsMount { Memory, Workspace, Skills }
+
+/// The name to show when the engine gives none.
+pub fn FsMount.label(m: FsMount) -> str {
+    match m {
+        .Memory => "Memory"
+        .Workspace => "Workspace files"
+        .Skills => "Skills"
+    }
+}
+
+@derive(std.Json, std.Eq)
+pub struct RebornFsMountInfo {
+    pub mount: zlo.client.Maybe<FsMount>
+    pub label: str
+}
+
+@derive(std.Json, std.Eq)
+pub struct RebornFsMountsResponse { pub mounts: Vec<RebornFsMountInfo> }
+
+/// Says again what it was asked for, so a late answer can be told apart.
+@derive(std.Json, std.Eq)
+pub struct RebornFsListResponse {
+    pub mount: zlo.client.Maybe<FsMount>
+    pub path: str
+    pub entries: Vec<ProjectFsEntry>
+}
+
+@derive(std.Json)
+priv struct RebornFsStatResponse { stat: ProjectFsStat }
+
+/// What the file pane shows for one file.
+@derive(std.Eq, std.Show)
+pub enum FilePreview {
+    Text { text: str, markdown: bool }
+    Binary { mime_type: str, size_bytes: u64 }
+    TooLarge { size_bytes: u64 }
+}
+
+priv fn mount_query(mount: FsMount, path: str) -> str {
+    let name = match mount {
+        .Memory => "memory"
+        .Workspace => "workspace"
+        .Skills => "skills"
+    }
+    "mount=$name&path=${zlo.client.seg(path)}"
+}
+
+priv fn files_path(thread_id: str) -> str { "${zlo.client.V2}/threads/${zlo.client.seg(thread_id)}/files" }
+
+/// One conversation's own files, with each entry's size and time.
+pub fn thread_files(c: zlo.client.Client, thread_id: str, path: Option<str>) -> RebornProjectFsListResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let url = "${files_path(thread_id)}?details=true"
+    if path is .Some(p) { url.push("&path=${zlo.client.seg(p)}") }
+    c.get(url)?
+}
+
+/// The conversation's files and folders, relative to `/workspace` and bounded by
+/// the engine: what `@` offers when the engine is on another computer.
+pub fn thread_file_index(c: zlo.client.Client, thread_id: str) -> RebornProjectFsIndexResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get("${files_path(thread_id)}/index")?
+}
+
+pub fn thread_file_bytes(c: zlo.client.Client, thread_id: str, path: str) -> Vec<u8>
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.call(.Get, "${files_path(thread_id)}/content?path=${zlo.client.seg(path)}", "", 60_000)?
+}
+
+pub fn fs_mounts(c: zlo.client.Client) -> RebornFsMountsResponse needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get("${zlo.client.V2}/fs/mounts")?
+}
+
+pub fn fs_list(c: zlo.client.Client, mount: FsMount, path: str) -> RebornFsListResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get("${zlo.client.V2}/fs/list?${mount_query(mount, path)}")?
+}
+
+/// Asks what the file is first, so a large one is never downloaded to show it.
+pub fn fs_preview(c: zlo.client.Client, mount: FsMount, path: str) -> FilePreview
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let query = mount_query(mount, path)
+    let stat = c.get<RebornFsStatResponse>("${zlo.client.V2}/fs/stat?$query")?.stat
+    if stat.size_bytes > PREVIEW_LIMIT_BYTES { return .TooLarge { size_bytes: stat.size_bytes } }
+    let bytes = c.call(.Get, "${zlo.client.V2}/fs/content?$query", "")?
+    preview_of(bytes, path, stat)
+}
+
+/// The engine guesses the type from the name; whether the bytes are text is the
+/// better test for "can a person read this".
+priv fn preview_of(bytes: [u8], path: str, stat: ProjectFsStat) -> FilePreview {
+    let text = std.text.from_utf8_slice(bytes) catch {
+        std.Malformed { .. } => return .Binary { mime_type: stat.mime_type.clone(), size_bytes: stat.size_bytes }
+    }
+    .Text { text, markdown: std.text.ascii_lower_str(path).ends_with(".md") }
+}

@@ -1,0 +1,43 @@
+namespace zlo.client.mission_stream
+
+test "mission hints arrive in order and other frames are passed over" {
+    provide { zlo.client.fake.Loopback } {
+        let c = zlo.client.fake.client()?
+        let port = std.sync.Channel.new<u16>(1)
+        let cancel = std.tasks.CancelSource.new()
+        // The first two frames are an engine 1.2's own.
+        let body = ": connected\n\nevent: mission_hint\ndata: {\"kind\":\"present\",\"present\":{\"action\":\"open_place\",\"message\":\"See\",\"place\":\"routines\"},\"revision\":31}\n\nevent: mission_hint\ndata: {\"kind\":\"structure\",\"revision\":33,\"thread_ids\":[\"t-1\"]}\n\nevent: weather\ndata: {\"kind\":\"structure\",\"revision\":34}\n\nevent: mission_hint\ndata: not json\n\nevent: mission_hint\ndata: {\"kind\":\"activity\",\"revision\":35,\"live_verb\":{\"thread_id\":\"t-1\",\"verb\":\"Reading\",\"activity_seq\":3}}\n\n"
+        let _ = scope {
+            let t = fork { zlo.client.fake.run(port, [zlo.client.fake.Route { path: "/mission/events?connection_id=desktop-mission-", status: 200, body: body.clone(), content_type: "text/event-stream" }]) }
+            c.conn.base_url = zlo.client.fake.ready(port)
+            let got: Vec<zlo.client.mission.MissionHintEvent> = []
+            let end = follow(c, cancel.token(), { _ => true }, { ev => got.push(ev.clone()); ev.revision < 35 })
+            assert end is .Superseded && [h.revision for h in got] == [31, 33, 35]
+            assert got[0].kind.known() == .Some(.Present) && got[0].present is .Some(d) && d.action.known() == .Some(.OpenPlace) && d.message == .Some("See")
+            let changed = got[1].thread_ids.clone()
+            assert changed == ["t-1"]
+            assert got[2].live_verb is .Some(v) && v.verb == "Reading"
+            zlo.client.fake.stop(c)
+            std.tasks.Task.join_ok(move t)
+        }
+        std.tasks.CancelSource.close(move cancel)
+        std.sync.Channel.release(move port)
+    }
+}
+
+test "a refused key closes the mission stream with its reason" {
+    provide { zlo.client.fake.Loopback } {
+        let c = zlo.client.fake.client()?
+        let port = std.sync.Channel.new<u16>(1)
+        let cancel = std.tasks.CancelSource.new()
+        let _ = scope {
+            let t = fork { zlo.client.fake.run(port, [zlo.client.fake.route("/mission/events", 401, "{}")]) }
+            c.conn.base_url = zlo.client.fake.ready(port)
+            assert follow(c, cancel.token(), { _ => true }, { _ => true }) is .Closed(why) && why.contains("401")
+            zlo.client.fake.stop(c)
+            std.tasks.Task.join_ok(move t)
+        }
+        std.tasks.CancelSource.close(move cancel)
+        std.sync.Channel.release(move port)
+    }
+}

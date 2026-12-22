@@ -1,0 +1,80 @@
+namespace zlo.client.plugin_ui
+
+/// `n` copies of `one`, as a JSON list's items.
+priv fn copies(one: str, n: u64) -> str { std.text.join([one.clone() for _ in 0..n], ",") }
+
+test "an oversized payload is dropped and the button kept" {
+    let big = "x".repeat(MAX_PAYLOAD + 1)
+    let n = decode("{\"type\":\"button\",\"label\":\"Go\",\"action\":\"go\",\"payload\":{\"blob\":\"$big\"}}")?
+    assert n is .Button { action, payload, .. } && action == "go" && payload.is_null()
+}
+
+test "every node type decodes" {
+    let tree = decode(r#"{"type":"col","gap":8,"children":[
+        {"type":"text","text":"Issues","style":"title"},
+        {"type":"text","text":"3 open","style":"caption","tone":"warning"},
+        {"type":"row","children":[
+            {"type":"badge","text":"In review","tone":"accent"},
+            {"type":"button","label":"Refresh","action":"refresh","style":"ghost"}]},
+        {"type":"divider"},
+        {"type":"list","items":[
+            {"title":"ENG-12 Fix login","subtitle":"Ada","action":"open","payload":{"id":"ENG-12"},"trailing":{"type":"badge","text":"Todo"}},
+            {"title":"ENG-9"}]},
+        {"type":"markdown","source":"**Done** this week"},
+        {"type":"hologram","beam":3}]}"#)?
+    let .Col { gap, children } = tree else { assert false; return }
+    assert gap == .Some(8.0) && children.len() == 7
+    assert children[0] == Node.Text { text: "Issues", style: .Title, tone: .None }
+    assert children[1] == Node.Text { text: "3 open", style: .Caption, tone: .Some(.Warning) }
+    let .Row { children: inner, .. } = children[2].clone() else { assert false; return }
+    assert inner[0] == Node.Badge { text: "In review", tone: .Accent }
+    assert inner[1] is .Button { style, .. } && style == .Ghost
+    assert children[3] == Node.Divider
+    let .List { items } = children[4].clone() else { assert false; return }
+    assert items[0].payload.text == r#"{"id":"ENG-12"}"# && items[0].trailing == [Node.Badge { text: "Todo", tone: .Neutral }]
+    assert items[1].action is .None && items[1].trailing.is_empty() && items[1].payload.is_null()
+    assert children[5] == Node.Markdown { source: "**Done** this week" } && children[6] == Node.Unknown
+}
+
+test "malformed nodes draw as nothing" {
+    assert decode(r#"{"type":"text"}"#)? == Node.Unknown
+    assert decode(r#"{"type":"button","label":"Go"}"#)? == Node.Unknown
+    assert decode(r#""text""#)? == Node.Unknown
+    assert decode(r#"{"type":7,"text":"x"}"#)? == Node.Unknown
+    // An unknown tone falls back to the style's own ink.
+    assert decode(r##"{"type":"text","text":"x","tone":"#ff0000"}"##)? == Node.Text { text: "x", style: .Body, tone: .None }
+}
+
+test "a tree deeper than eight is refused" {
+    let v = r#"{"type":"text","text":"leaf"}"#
+    for _ in 0..7 { v = "{\"type\":\"col\",\"children\":[$v]}" }
+    assert (try decode(v)).is_ok()
+    assert (try decode("{\"type\":\"col\",\"children\":[$v]}")).err() == .Some(TreeError.TooDeep)
+    // A list item's trailing node sits two levels below the list.
+    let far = "[".repeat(2_000)
+    assert (try decode("{\"type\":\"col\",\"children\":$far${"]".repeat(2_000)}}")).err() == .Some(TreeError.TooDeep)
+}
+
+test "a tree over five hundred nodes is refused" {
+    let leaf = r#"{"type":"divider"}"#
+    assert (try decode("{\"type\":\"col\",\"children\":[${copies(leaf, 499)}]}")).is_ok()
+    assert (try decode("{\"type\":\"col\",\"children\":[${copies(leaf, 500)}]}")).err() == .Some(TreeError.TooLarge)
+    // List items count too.
+    assert (try decode("{\"type\":\"list\",\"items\":[${copies(r#"{"title":"x"}"#, 500)}]}")).err() == .Some(TreeError.TooLarge)
+}
+
+test "strings are capped and scrubbed" {
+    let long = decode("{\"type\":\"text\",\"text\":\"${"é".repeat(5_000)}\"}")?
+    assert long is .Text { text, .. } && text.len() == MAX_TEXT
+    let scrubbed = decode("{\"type\":\"text\",\"text\":\"a\\u001b[31mb\\nc\"}")?
+    assert scrubbed is .Text { text, .. } && text == "a[31mb\nc"
+    let wide = decode(r#"{"type":"col","gap":900,"children":[]}"#)?
+    assert wide is .Col { gap, .. } && gap == .Some(32.0)
+}
+
+test "a badge slot takes one badge or text" {
+    assert decode(r#"{"type":"badge","text":"Blocked","tone":"danger"}"#)?.as_badge() is .Some(b) && b.0 == "Blocked" && b.1 == .Danger
+    assert decode(r#"{"type":"text","text":"ENG-4"}"#)?.as_badge() is .Some(b) && b.0 == "ENG-4" && b.1 == .Neutral
+    assert decode(r#"{"type":"col","children":[]}"#)?.as_badge() is .None
+    assert decode(r#"{"type":"badge","text":""}"#)?.as_badge() is .None
+}

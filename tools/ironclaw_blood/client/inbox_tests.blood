@@ -1,0 +1,150 @@
+namespace zlo.client.inbox
+
+/// `GET /inbox` of an engine 1.2, a snoozed row and a profile among them.
+priv const REAL_LIST: str = r#"{"last_used_profile_id":"default","profiles":[{"display_name":"Default","folder":"/h/.ironclaw/profiles/default","last_used_at":1797973497514,"profile_id":"default"}],"rows":[{"automation":false,"engines":[{"model":"stand-in","runtime_id":"ironclaw"}],"last_activity_at":1797973277902,"profile_id":"default","state":"inbox","status":"done","thread_id":"t-1","title":"do: say \"long\""},{"automation":false,"engines":[{"runtime_id":"ironclaw"}],"last_activity_at":1797973497710,"profile_id":"default","snooze_until":1997973277902,"state":"snoozed","thread_id":"t-2"}]}"#
+
+test "an inbox list decodes as the engine sends it" {
+    let l = zlo.client.document<InboxListResponse>(std.bytes.of_str(REAL_LIST))?
+    assert l.rows.len() == 2 && l.profiles.len() == 1 && l.last_used_profile_id == .Some("default")
+    let first = l.rows[0].clone()
+    assert first.state.known() == .Some(.Inbox) && first.title == .Some("do: say \"long\"")
+    assert (first.status ?? .Known(.Failed)).known() == .Some(.Done)
+    assert first.engines[0] == InboxEngine { runtime_id: "ironclaw", model: .Some("stand-in") }
+    assert l.rows[1].state.known() == .Some(.Snoozed) && l.rows[1].snooze_until == .Some(1_997_973_277_902)
+    assert l.rows[1].status is .None && l.rows[1].moved_to is .None
+}
+
+test "a state from a newer engine leaves the rest of the list readable" {
+    let l = std.json.decode<InboxListResponse>(r#"{"rows":[{"thread_id":"a","profile_id":"p","state":"archived","status":"dreaming","last_activity_at":1,"imported":"codex","imported_app":"cursor","moved_to":{"environment_id":"e","label":"Office","thread_id":"b","moved_at":2}}],"profiles":[]}"#)?
+    let row = l.rows[0].clone()
+    assert row.state.known() is .None && row.status is .Some(.Unknown { .. }) && row.imported_app is .Some(.Unknown { .. })
+    assert (row.moved_to ?? InboxMovedTo { environment_id: "", label: "", thread_id: "", moved_at: 0 }).label == "Office"
+}
+
+test "goals and their checks decode as the engine sends them" {
+    let g = std.json.decode<ThreadGoalResponse>(r#"{"goal":{"check":{"attempts":0,"command":"true","max_attempts":2,"revision":1,"status":"not_run","timeout_secs":120},"objective":"Keep the readings right","status":"paused","updated_at":1797974227387},"thread_id":"t"}"#)?
+    let .Some(goal) = g.goal else { assert false; return }
+    assert goal.status.known() == .Some(.Paused) && goal.objective == "Keep the readings right"
+    let .Some(check) = goal.check else { assert false; return }
+    assert check.status.known() == .Some(.NotRun) && check.revision == 1 && check.timeout_secs == 120 && check.exit_code is .None
+    assert std.json.decode<ThreadGoalResponse>(r#"{"goal":null,"thread_id":"t"}"#)?.goal is .None
+}
+
+test "a goal body names what it sets and what it clears" {
+    assert std.json.encode(GoalBody { objective: .None, status: .None }) == r#"{"objective":null,"status":null}"#
+    assert std.json.encode(GoalBody { objective: .Some("Ship"), status: .Some(.Active) }) == r#"{"objective":"Ship","status":"active"}"#
+    assert std.json.encode(check_body(.Some("Ship"), .Some(GoalCheckSpec { command: "cargo test" }))) == r#"{"objective":"Ship","check":{"command":"cargo test"}}"#
+    assert std.json.encode(check_body(.None, .None)) == r#"{"objective":null,"clear_check":true}"#
+}
+
+test "an import request says only what it changes" {
+    assert std.json.encode(SessionImportRequest { run: .Some(.Launch) }) == r#"{"run":"launch"}"#
+    let r = SessionImportRequest { background: .Some(false), projects: .Some(.Only(["/work/app"])) }
+    r.sources.insert("codex", false)
+    assert std.json.encode(r) == r#"{"sources":{"codex":false},"background":false,"projects":{"only":["/work/app"]}}"#
+    assert std.json.encode(SessionImportRequest { projects: .Some(.All) }) == r#"{"projects":"all"}"#
+    let back = std.json.decode<SessionImportRequest>(r#"{"projects":{"only":["/work/app"]}}"#)?
+    assert back.projects == .Some(.Only(["/work/app"]))
+    assert std.json.decode<SessionImportRequest>(r#"{"projects":"all"}"#)?.projects == .Some(.All)
+}
+
+test "the import status and folders decode as the engine sends them" {
+    let s = std.json.decode<SessionImportStatus>(r#"{"background":true,"projects":["/work/app"],"running":false,"sources":[{"available":false,"enabled":true,"label":"Claude Code","source":"claude_code"},{"available":true,"enabled":false,"label":"Codex","source":"codex","counts":{"found":3,"imported":2,"skipped":1}}],"started":false}"#)?
+    assert s.background && !s.running && s.projects == .Some(["/work/app"]) && s.last_trigger is .None
+    assert s.sources[0].counts is .None && (s.sources[1].counts ?? SessionImportCounts {}).imported == 2
+    assert std.json.decode<SessionImportProjects>(r#"{"projects":[],"truncated":false}"#)? == SessionImportProjects {}
+    let p = std.json.decode<SessionImportProjects>(r#"{"projects":[{"path":"/w/a","title":"a","sources":["codex"],"thread_count":2,"git":{"repository":"o/a","remote_key":"github.com/o/a"}}]}"#)?
+    assert (p.projects[0].git ?? SessionImportGit {}).repository == .Some("o/a") && !p.projects[0].imported
+}
+
+test "imported app round trips and reads unknown apps" {
+    for (app, wire) in [(ImportedApp.T3Code, "\"t3_code\""), (.Terminal, "\"terminal\""), (.Desktop, "\"desktop\""), (.Editor, "\"editor\""), (.Sdk, "\"sdk\""), (.Unknown, "\"unknown\"")] {
+        assert std.json.encode(app) == wire
+        assert std.json.decode<ImportedApp>(wire)? == app
+    }
+    assert std.json.decode<zlo.client.Maybe<ImportedApp>>("\"cursor\"")?.known() is .None
+}
+
+test "task models round trip with tasks off" {
+    assert std.json.decode<TaskModels>("{}")? == TaskModels {}
+    assert std.json.encode(TaskModels {}) == "{}"
+    let set = r#"{"thread_titles":{"provider_id":"glm","model":"glm-4.6"}}"#
+    let m = std.json.decode<TaskModels>(set)?
+    // No effort: the field is left out, as older readers expect.
+    assert std.json.encode(m) == set
+    let cli = std.json.decode<TaskModels>(r#"{"thread_titles":{"provider_id":"claude-cli","model":"claude-sonnet-5-5","effort":"low"}}"#)?
+    assert (cli.thread_titles ?? TaskModelChoice { provider_id: "", model: "" }).effort == .Some("low")
+}
+
+test "the calls hit their routes with the bodies the engine reads" {
+    provide { zlo.client.fake.Loopback } {
+        let c = zlo.client.fake.client()?
+        let port = std.sync.Channel.new<u16>(1)
+        let goal = r#"{"goal":null,"thread_id":"t 1"}"#
+        let status = r#"{"background":true,"running":true,"sources":[],"started":true}"#
+        let seen = scope {
+            let t = fork { zlo.client.fake.run(port, [
+                zlo.client.fake.route("/goal ", 200, goal),
+                zlo.client.fake.route("/session-imports ", 200, status),
+                zlo.client.fake.route("/task-models ", 200, "{}"),
+                zlo.client.fake.route("/inbox", 200, REAL_LIST),
+            ]) }
+            c.conn.base_url = zlo.client.fake.ready(port)
+            assert (list(c) ?? InboxListResponse {}).rows.len() == 2
+            assert (mutate(c, "t 1", .Snooze, .Some(9)) ?? InboxListResponse {}).rows.len() == 2
+            assert side_chat(c, "t2", .Some("t1")) ?? false
+            assert (try thread_goal(c, "t 1")).is_ok()
+            assert (try set_thread_goal(c, "t 1", .Some("Ship"), .None)).is_ok()
+            assert (try set_thread_goal_check(c, "t 1", .None, .Some(GoalCheckSpec { command: "true", max_attempts: .Some(2) }))).is_ok()
+            assert (try goal_check_action(c, "t 1", .RunNow, 7)).is_ok()
+            assert (try session_import_tick(c, .Background)).is_ok()
+            assert (task_models(c) ?? TaskModels { outcomes: .Some(TaskModelChoice { provider_id: "", model: "" }) }) == TaskModels {}
+            zlo.client.fake.stop(c)
+            std.tasks.Task.join_ok(move t)
+        }
+        std.sync.Channel.release(move port)
+        let lines = [s.line.clone() for s in seen]
+        assert lines == [
+            "GET /api/webchat/v2/inbox HTTP/1.1",
+            "POST /api/webchat/v2/inbox/t%201 HTTP/1.1",
+            "POST /api/webchat/v2/inbox/t2 HTTP/1.1",
+            "GET /api/webchat/v2/threads/t%201/goal HTTP/1.1",
+            "POST /api/webchat/v2/threads/t%201/goal HTTP/1.1",
+            "POST /api/webchat/v2/threads/t%201/goal HTTP/1.1",
+            "POST /api/webchat/v2/threads/t%201/goal HTTP/1.1",
+            "POST /api/webchat/v2/session-imports HTTP/1.1",
+            "GET /api/webchat/v2/llm/task-models HTTP/1.1",
+        ]
+        assert seen[1].body == r#"{"action":"snooze","until":9}"#
+        assert seen[2].body == r#"{"action":"mark_side_chat","side_chat_of":"t1"}"#
+        assert seen[5].body == r#"{"objective":null,"check":{"command":"true","max_attempts":2}}"#
+        assert seen[6].body == r#"{"check_action":"run_now","check_revision":7}"#
+        assert seen[7].body == r#"{"run":"background"}"#
+    }
+}
+
+test "an older engine answers with its plain thread list" {
+    provide { zlo.client.fake.Loopback } {
+        let c = zlo.client.fake.client()?
+        let port = std.sync.Channel.new<u16>(1)
+        let threads = r#"{"threads":[{"thread_id":"a","title":"Hello","created_at":"2026-12-22T21:01:17.201Z","updated_at":"2026-12-22T21:01:18Z","metadata_json":"{}"},{"thread_id":"b","title":null,"created_at":"1970-01-01T00:00:01Z"},{"thread_id":"c"}]}"#
+        let seen = scope {
+            let t = fork { zlo.client.fake.run(port, [
+                zlo.client.fake.route("/threads?limit=100", 200, threads),
+                zlo.client.fake.route("/inbox/", 422, "unknown variant `mark_side_chat`"),
+            ]) }
+            c.conn.base_url = zlo.client.fake.ready(port)
+            let l = list(c) ?? InboxListResponse {}
+            assert [r.thread_id.clone() for r in l.rows] == ["a", "b", "c"]
+            assert [r.last_activity_at for r in l.rows] == [1_797_973_278_000, 1_000, 0]
+            assert l.rows[0].state.known() == .Some(.Inbox) && l.rows[0].profile_id == "default" && l.rows[0].engines.len() == 1
+            // Too old to know side chats, and to import sessions.
+            assert !(side_chat(c, "a", .None) ?? true)
+            assert (try session_import_tick(c, .Launch)).is_ok()
+            zlo.client.fake.stop(c)
+            std.tasks.Task.join_ok(move t)
+        }
+        std.sync.Channel.release(move port)
+        assert seen.len() == 4 && seen[2].body == r#"{"action":"unmark_side_chat","side_chat_of":null}"#
+    }
+}

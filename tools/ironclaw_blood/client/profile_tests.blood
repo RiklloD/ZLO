@@ -1,0 +1,59 @@
+namespace zlo.client.profile
+
+priv const REAL_PROFILE: str = r#"{"approval_mode":"ask_first","created_at":1797974459151,"display_name":"Blood","effective_folder":"/h/profiles/b","is_default":false,"private_to_nova":true,"profile_id":"b","section":"Work","soul":"","supermemory":{"container":"c"},"thread_count":0,"updated_at":1797974459151}"#
+
+test "a profile decodes as the engine sends it" {
+    let p = zlo.client.document<ProfileInfo>(std.bytes.of_str(REAL_PROFILE))?
+    assert p.profile_id == "b" && p.effective_folder == "/h/profiles/b" && !p.is_default && p.git_branch is .None && p.last_used_at is .None
+    assert p.settings.display_name == "Blood" && p.settings.section == .Some("Work") && p.settings.private_to_nova
+    assert p.settings.supermemory == .Some(ProfileSupermemory { container: "c" })
+    assert !p.settings.auto_approve(true)
+    let l = std.json.decode<ProfileListResponse>(r#"{"last_used_profile_id":"default","profiles":[{"created_at":1,"display_name":"Default","effective_folder":"/h","is_default":true,"last_used_at":2,"profile_id":"default","soul":"","thread_count":4,"updated_at":1}]}"#)?
+    assert l.profiles[0].is_default && l.profiles[0].thread_count == 4 && l.profiles[0].settings.allowed_capabilities is .None
+}
+
+test "a profile's approval mode wins over the global setting" {
+    assert resolve_auto_approve(.Some(.Known(.FullAccess)), false) && !resolve_auto_approve(.Some(.Known(.AskFirst)), true)
+    assert resolve_auto_approve(.None, true) && !resolve_auto_approve(.None, false)
+    assert !resolve_auto_approve(.Some(.Unknown { json: "\"yolo\"" }), true)
+}
+
+test "a write sends the settings flat and only what is set" {
+    let s = ProfileSettings { display_name: "Blood" }
+    assert std.json.encode(ProfileWriteRequest { profile_id: "b", settings: s.clone() }) == r#"{"profile_id":"b","display_name":"Blood","soul":"","private_to_nova":false,"fresh":false}"#
+    s.approval_mode = .Some(.Known(.FullAccess))
+    s.enabled_mcp_servers = .Some([])
+    s.hidden_skills = ["pdf"]
+    assert std.json.encode(ProfileWriteRequest { profile_id: "b", settings: s, fresh: true }) == r#"{"profile_id":"b","display_name":"Blood","soul":"","hidden_skills":["pdf"],"enabled_mcp_servers":[],"approval_mode":"full_access","private_to_nova":false,"fresh":true}"#
+}
+
+test "the profile calls hit their routes and refusals keep their code" {
+    provide { zlo.client.fake.Loopback } {
+        let c = zlo.client.fake.client()?
+        let port = std.sync.Channel.new<u16>(1)
+        let seen = scope {
+            let t = fork { zlo.client.fake.run(port, [
+                zlo.client.fake.route("/icon ", 200, r#"{"error":"no_profile_icon","message":"This profile's folder has no logo.","ok":false}"#),
+                zlo.client.fake.route("POST /api/webchat/v2/profiles/b/threads ", 200, r#"{"profile_id":"b","thread_id":"t-1"}"#),
+                zlo.client.fake.route("DELETE /api/webchat/v2/profiles/b ", 200, r#"{"ok":true}"#),
+                zlo.client.fake.route("/profiles/b ", 200, REAL_PROFILE),
+                zlo.client.fake.route("POST /api/webchat/v2/profiles ", 200, r#"{"error":"profile_exists","message":"A profile with id 'b' already exists.","ok":false}"#),
+                zlo.client.fake.route("/profiles/create/fresh ", 405, ""),
+            ]) }
+            c.conn.base_url = zlo.client.fake.ready(port)
+            let s = ProfileSettings { display_name: "Blood" }
+            assert (try icon(c, "b")).err() is .Some(f) && f.code == "no_profile_icon" && f.message == "This profile's folder has no logo."
+            assert (try get(c, "b")).is_ok() && (try update(c, "b", s)).is_ok()
+            assert (create_thread(c, "b") ?? ProfileThreadCreateResponse { thread_id: "", profile_id: "" }).thread_id == "t-1"
+            assert (try archive(c, "b")).is_ok()
+            assert (try create(c, "b", s)).err() is .Some(f) && f.code == "profile_exists"
+            assert (try create_new(c, "b", s)).err() is .Some(f) && f.code == "engine_outdated" && f.message.starts_with("This computer's ZLO engine is too old")
+            zlo.client.fake.stop(c)
+            std.tasks.Task.join_ok(move t)
+        }
+        std.sync.Channel.release(move port)
+        assert seen[2].line == "POST /api/webchat/v2/profiles/b HTTP/1.1" && seen[2].body == r#"{"display_name":"Blood","soul":"","private_to_nova":false}"#
+        assert seen[3].body.starts_with(r#"{"client_action_id":""#)
+        assert seen[6].line == "POST /api/webchat/v2/profiles/create/fresh HTTP/1.1" && seen[6].body.ends_with(r#""fresh":true}"#)
+    }
+}

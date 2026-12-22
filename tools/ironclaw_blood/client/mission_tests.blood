@@ -1,0 +1,101 @@
+namespace zlo.client.mission
+
+/// `GET /mission/map` of an engine 1.2: one read project with a goal, and an
+/// approval that waits.
+priv const REAL_MAP: str = r#"{"attention":[{"approval":{"exactly":"echo gate","question":"Run this command?"},"blocks":0,"choices":[{"id":"approve_once","label":"Approve"},{"id":"always_allow","label":"Always allow"},{"id":"deny","label":"Decline"}],"kind":"approval","profile_id":"default","project_title":"say done","question":"Run echo gate","raised_at":1797974354475,"root_thread_id":"t-9","run_id":"r-1","source_ref":"gate:approval-9","thread_id":"t-9","tool_name":"builtin.shell"}],"nova_thread_id":"n-1","profiles":[{"display_name":"Default","folder":"/h/default","last_activity_at":1797973497710,"private_to_nova":false,"profile_id":"default","projects":[{"activity_seq":1,"engine":{"model":"stand-in","runtime_id":"ironclaw"},"goal":{"check":{"attempts":0,"command":"true","max_attempts":2,"revision":1,"status":"not_run","timeout_secs":120},"objective":"X","status":"active","updated_at":1797974346480},"keep":false,"last_activity_at":1797973277902,"last_ended_at":1797973277902,"lead_thread_id":"t-1","live_subagents":0,"outcome":"long","outcome_source":"excerpt","project_id":"t-1","state":"complete_read","title":"say long","total_subagents":0,"visited_at":1797974342305}],"settled_count":0}],"revision":40}"#
+
+test "a mission map decodes as the engine sends it" {
+    let m = zlo.client.document<MissionMap>(std.bytes.of_str(REAL_MAP))?
+    assert m.revision == 40 && m.nova_thread_id == .Some("n-1") && m.profiles.len() == 1
+    let p = m.profiles[0].projects[0].clone()
+    assert p.state.known() == .Some(.CompleteRead) && (p.outcome_source ?? .Known(.Error)).known() == .Some(.Excerpt)
+    assert p.goal is .Some(g) && g.objective == "X"
+    assert p.tasks.is_empty() && p.heat is .None && p.visited_at == .Some(1_797_974_342_305)
+    let a = m.attention[0].clone()
+    assert a.kind.known() == .Some(.Approval) && a.forbids_preselect() && a.choices.len() == 3 && !a.choices[0].recommended
+    assert a.approval == .Some(ApprovalAsk { question: "Run this command?", exactly: .Some("echo gate") })
+    // What this version decodes, it can also write and read back.
+    assert std.json.decode<MissionMap>(std.json.encode(m))? == m
+}
+
+test "mission map enforces preselect policy" {
+    for k in [AttentionKind.Approval, .CliApproval, .SignIn, .Secret, .LinkComputer] { assert k.forbids_preselect() }
+    for k in [AttentionKind.Question, .CheckFailed, .Broken] { assert !k.forbids_preselect() }
+    for k in [AttentionKind.Approval, .CliApproval, .SignIn, .Question, .Secret, .LinkComputer, .CheckFailed, .Broken] {
+        assert std.json.encode(k) == "\"${k.as_str()}\""
+    }
+}
+
+test "tasks and their state decode, and a newer state loses nothing else" {
+    let m = std.json.decode<MissionMap>(r#"{"revision":1,"attention":[{"kind":"payment","source_ref":"s","thread_id":"t","root_thread_id":"t","profile_id":"p","project_title":"P","question":"Pay?","raised_at":1}],"profiles":[{"profile_id":"p","display_name":"P","recent_settled_notches":[5,4],"projects":[{"project_id":"t","lead_thread_id":"t","title":"T","state":"dreaming","last_activity_at":1,"engine":{"runtime_id":"codex"},"runs_on":{"environment_id":"e","label":"Office"},"tasks":[{"thread_id":"c","title":"C","state":"needs_you","last_activity_at":2,"engine":{"runtime_id":"claude-cli"},"live_subagents":2,"made":[{"name":"a.md","path":"/w/a.md"}],"changed":{"files":1,"added":2,"removed":3,"mixed":true},"heat":{"tool_calls":90,"reason":"Many steps"}}]}],"parked_projects":[]}]}"#)?
+    let p = m.profiles[0].projects[0].clone()
+    assert p.state.known() is .None && p.runs_on == .Some(MapEnvironment { environment_id: "e", label: "Office", reachable: true })
+    let t = p.tasks[0].clone()
+    assert t.state.known() == .Some(.NeedsYou) && t.live_subagents == 2 && t.made[0].path == "/w/a.md"
+    assert t.changed == .Some(CodeChange { files: 1, added: 2, removed: 3, mixed: true }) && t.heat is .Some(h) && h.tool_calls == 90
+    // A kind of gate this version does not know lets nothing through by itself.
+    assert m.attention[0].kind.known() is .None && m.attention[0].forbids_preselect()
+}
+
+test "the ledger is asked for exactly what was given" {
+    assert ledger_path(MissionLedgerRequest {}) == "/api/webchat/v2/mission/ledger?"
+    assert ledger_path(MissionLedgerRequest { profile_id: .Some("my work"), query: .Some("  "), limit: .Some(20) }) == "/api/webchat/v2/mission/ledger?profile_id=my%20work&limit=20"
+    assert ledger_path(MissionLedgerRequest { query: .Some("a&b"), cursor: .Some("1:t") }) == "/api/webchat/v2/mission/ledger?query=a%26b&cursor=1%3At"
+}
+
+test "a ledger page decodes as the engine sends it" {
+    let p = std.json.decode<MissionLedgerPage>(r#"{"rows":[{"last_activity_at":1797973277902,"outcome":"long","outcome_source":"excerpt","profile_id":"default","settled_at":1797974342319,"task_count":0,"thread_id":"t-1","title":"say long"}],"total_count":1}"#)?
+    assert p.total_count == 1 && p.next_cursor is .None && p.rows[0].settled_at == 1_797_974_342_319 && p.rows[0].goal_objective is .None
+    assert std.json.decode<MissionLedgerPage>(r#"{"rows":[],"total_count":0}"#)? == MissionLedgerPage {}
+}
+
+test "what is sent leaves out what is not set" {
+    assert std.json.encode(MissionStartRequest { profile_id: "work", prompt: "Hi" }) == r#"{"profile_id":"work","prompt":"Hi","origin":"person","confirmed":false}"#
+    assert std.json.encode(MissionPresentDirective { action: .Known(.OpenPlace), place: .Some(.Known(.Routines)) }) == r#"{"action":"open_place","place":"routines"}"#
+    assert std.json.encode(MissionAttentionMarkRequest { kind: .CheckFailed, source_ref: "x", action: .Seen }) == r#"{"kind":"check_failed","source_ref":"x","action":"seen"}"#
+    let d = std.json.decode<MissionPresentDirective>(r#"{"action":"confirm_start","pending_start":{"profile_id":"p","prompt":"Go","computer":"e"}}"#)?
+    assert d.action.known() == .Some(.ConfirmStart) && d.pending_start is .Some(s) && s.computer == .Some("e") && s.goal is .None
+    assert std.json.decode<MissionPresentDirective>(r#"{"action":"dance","place":"moon"}"#)?.action.known() is .None
+}
+
+test "the mission calls hit their routes" {
+    provide { zlo.client.fake.Loopback } {
+        let c = zlo.client.fake.client()?
+        let port = std.sync.Channel.new<u16>(1)
+        let seen = scope {
+            let t = fork { zlo.client.fake.run(port, [
+                zlo.client.fake.route("/mission/map ", 200, REAL_MAP),
+                zlo.client.fake.route("/mission/attention ", 200, r#"{"items":[],"revision":19}"#),
+                zlo.client.fake.route("/mission/start ", 200, r#"{"profile_id":"default","needs_confirmation":true,"confirmation_reason":"Confirm to launch."}"#),
+                zlo.client.fake.route("/nova/thread ", 200, r#"{"thread_id":"n-1","profile_id":"nova"}"#),
+                zlo.client.fake.route("/mission/ledger", 200, "{}"),
+                zlo.client.fake.route("POST /api/webchat/v2/mission/", 200, r#"{"revision":26}"#),
+            ]) }
+            c.conn.base_url = zlo.client.fake.ready(port)
+            assert (map(c) ?? MissionMap { revision: 0 }).revision == 40
+            assert (attention(c) ?? MissionAttentionResponse { revision: 0 }).revision == 19
+            assert (try ledger(c, MissionLedgerRequest { limit: .Some(2) })).is_ok()
+            assert (mark_attention(c, MissionAttentionMarkRequest { kind: .Question, source_ref: "x", action: .Nudged }) ?? MissionAck { revision: 0 }).revision == 26
+            assert (mark_read(c, MissionMarkReadRequest { thread_id: "t" }) ?? MissionAck { revision: 0 }).revision == 26
+            assert (settle(c, MissionSettleRequest { thread_ids: ["t"], settle: true }) ?? MissionAck { revision: 0 }).revision == 26
+            assert (start(c, MissionStartRequest { profile_id: "default", prompt: "Hi", origin: .Nova }) ?? MissionStartResponse { profile_id: "" }).needs_confirmation
+            assert (nova_thread(c) ?? MissionNovaThreadResponse { thread_id: "", profile_id: "" }).profile_id == "nova"
+            assert (present(c, MissionPresentDirective { action: .Known(.CatchUp) }) ?? MissionAck { revision: 0 }).revision == 26
+            zlo.client.fake.stop(c)
+            std.tasks.Task.join_ok(move t)
+        }
+        std.sync.Channel.release(move port)
+        assert [s.line[0..s.line.len() - 9].clone() for s in seen] == [
+            "GET /api/webchat/v2/mission/map",
+            "GET /api/webchat/v2/mission/attention",
+            "GET /api/webchat/v2/mission/ledger?limit=2",
+            "POST /api/webchat/v2/mission/attention/mark",
+            "POST /api/webchat/v2/mission/projects/read",
+            "POST /api/webchat/v2/mission/projects/settle",
+            "POST /api/webchat/v2/mission/start",
+            "POST /api/webchat/v2/mission/nova/thread",
+            "POST /api/webchat/v2/mission/present",
+        ]
+        assert seen[5].body == r#"{"thread_ids":["t"],"settle":true}"# && seen[7].body == "{}" && seen[8].body == r#"{"action":"catch_up"}"#
+    }
+}

@@ -1,0 +1,33 @@
+/// Live inbox hints (`GET /api/webchat/v2/inbox/events`): sent whenever the
+/// caller's inbox list or unread notifications may have changed. They follow
+/// the reconnect rules of every stream, except that a 404 (an older engine
+/// without the route) says so and stops.
+namespace zlo.client.inbox_stream
+
+/// The engine sends a keep-alive comment every 25 s or so; this much silence
+/// means a dead connection.
+priv const ACTIVITY_MS: u64 = 75_000
+
+/// The hint in a frame, when it is one.
+priv fn hint_of(data: str) -> Option<zlo.client.inbox.InboxChangedEvent> {
+    let ev = std.json.decode<zlo.client.inbox.InboxChangedEvent>(data) catch { std.json.Bad { .. } => return .None }
+    if ev.kind == zlo.client.inbox.INBOX_CHANGED_EVENT_KIND { .Some(ev) } else { .None }
+}
+
+/// Follows the hints until `cancel` fires, the engine ends them for good, or a
+/// callback answers false. `.Unsupported` means an older engine without the
+/// route: read the list now and then instead. Run it on a task of its own.
+pub fn follow(
+    c: zlo.client.Client,
+    cancel: std.tasks.CancelToken,
+    status: zlo.client.StreamStatus -> bool,
+    changed: zlo.client.inbox.InboxChangedEvent -> bool,
+) -> zlo.client.StreamEnd needs { zlo.client.Wire } {
+    let spec = zlo.client.StreamSpec {
+        path: "${zlo.client.V2}/inbox/events",
+        connection_id: "desktop-inbox-${zlo.client.action_id().replace("-", "")}",
+        activity_ms: ACTIVITY_MS,
+        optional: true,
+    }
+    c.follow(spec, 1, cancel, status, { f => if hint_of(f.data) is .Some(ev) { changed(ev) } else { true } })
+}

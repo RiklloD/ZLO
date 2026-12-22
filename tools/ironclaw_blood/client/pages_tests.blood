@@ -1,0 +1,91 @@
+namespace zlo.client.pages
+
+test "notifications and their channels decode as the engine sends them" {
+    assert std.json.decode<ProductListNotificationsResponse>(r#"{"notifications":[],"next_cursor":null,"unread_count":0}"#)?.unread_count == 0
+    let l = std.json.decode<ProductListNotificationsResponse>(r#"{"notifications":[{"id":"n","kind":"run_failed","severity":"error","action":{"kind":"open_thread","thread_id":"t"},"thread_id":"t","turn_run_id":null,"created_at":"2026-12-22T21:04:57Z","updated_at":"2026-12-22T21:04:57Z","read_at":null,"resolved_at":null},{"id":"m","kind":"lunar","severity":"info","action":{"kind":"none"},"thread_id":null,"turn_run_id":null,"created_at":1,"updated_at":2,"read_at":3,"resolved_at":null}],"next_cursor":null,"unread_count":1}"#)?
+    assert l.notifications[0].kind.known() == .Some(.RunFailed) && l.notifications[0].read_at is .None
+    assert l.notifications[0].action.known() == .Some(.OpenThread { thread_id: "t" })
+    assert l.notifications[1].kind.known() is .None && l.notifications[1].action.known() == .Some(.None)
+    let t = std.json.decode<RebornOutboundDeliveryTargetListResponse>(r#"{"targets":[{"target":{"target_id":"web-push","channel":"web-app","display_name":"Web app","description":"Browser push"},"capabilities":{"final_replies":false,"gate_prompts":true,"auth_prompts":true,"notifications":true}}]}"#)?
+    assert t.targets[0].target.target_id == "web-push" && t.targets[0].capabilities.notifications && t.next_cursor is .None
+    let c = std.json.decode<RebornNotificationChannelsResponse>(r#"{"channels":[{"target_id":"gone","status":"unavailable"}]}"#)?
+    assert c.channels[0].status.known() == .Some(.Unavailable) && c.channels[0].option is .None
+    assert std.json.decode<RebornNotificationSetupStatusResponse>(r#"{"extension_id":"web-app","requires_setup":true,"enabled":false,"detail":{"key":"k"}}"#)?.detail.text == r#"{"key":"k"}"#
+}
+
+test "automations decode, and an older answer is not misread as switched off" {
+    assert std.json.decode<RebornListAutomationsResponse>(r#"{"automations":[]}"#)?.scheduler_enabled
+    let l = std.json.decode<RebornListAutomationsResponse>(r#"{"automations":[{"automation_id":"a","name":"Digest","source":{"type":"schedule","cron":"0 9 * * *","timezone":"UTC"},"state":"scheduled","next_run_at":"2026-12-23T09:00:00Z","last_status":"ok","recent_runs":[{"run_id":"r","status":"resting","submitted_at":"2026-12-22T09:00:00Z"},{"submitted_at":"2026-12-21T09:00:00Z"}],"is_active":true,"active_hold":{"reason":"in_progress","elapsed_occurrences":3,"elapsed_occurrences_capped":true}},{"automation_id":"b","name":"Once","source":{"type":"moonrise"},"state":"hibernating"}],"scheduler_enabled":false}"#)?
+    let a = l.automations[0].clone()
+    assert !l.scheduler_enabled && a.source.known() == .Some(.Schedule { cron: "0 9 * * *", timezone: "UTC" }) && a.state.known() == .Some(.Scheduled)
+    assert a.recent_runs[0].status.known() is .None && a.recent_runs[1].status.known() == .Some(.Unknown)
+    assert a.active_hold is .Some(h) && h.reason.known() == .Some(.InProgress) && h.elapsed_occurrences_capped
+    assert l.automations[1].source.known() is .None && l.automations[1].state.known() is .None
+}
+
+test "projects and files decode as the engine sends them" {
+    assert std.json.decode<RebornListProjectsResponse>(r#"{"projects":[],"total_projects":0,"active_projects":0,"archived_projects":0}"#)?.projects.is_empty()
+    let p = std.json.decode<RebornProjectResponse>(r#"{"project":{"project_id":"p","name":"P","description":"","metadata":{"goal":1},"state":"active","role":"owner","created_at":"2026-12-22T21:04:57Z","updated_at":"2026-12-22T21:04:57Z"}}"#)?
+    assert p.project.state.known() == .Some(.Active) && p.project.role.known() == .Some(.Owner) && p.project.metadata.text == r#"{"goal":1}"#
+    let l = std.json.decode<RebornFsListResponse>(r#"{"mount":"memory","path":"","entries":[{"name":"notes","path":"notes","kind":"directory"},{"name":"a","path":"a","kind":"file","size_bytes":3,"modified_at":1797973497704}]}"#)?
+    assert l.mount.known() == .Some(.Memory) && l.entries[0].kind.known() == .Some(.Directory) && l.entries[1].size_bytes == .Some(3)
+    let m = std.json.decode<RebornFsMountsResponse>(r#"{"mounts":[{"mount":"memory","label":"Memory"},{"mount":"workspace","label":"Workspace files"}]}"#)?
+    for i in m.mounts { assert i.mount is .Known(k) && k.label() == i.label }
+    let i = std.json.decode<RebornProjectFsIndexResponse>(r#"{"root":"/workspace","entries":[{"path":"src/a.rs","kind":"file"}],"complete":true}"#)?
+    assert i.complete && i.entries[0].path == "src/a.rs"
+}
+
+test "a file is text when its bytes are" {
+    let stat = ProjectFsStat { path: "a", kind: .Known(.File), size_bytes: 3, mime_type: "image/png" }
+    assert preview_of(std.bytes.of_str("# é"), "notes/A.MD", stat) == FilePreview.Text { text: "# é", markdown: true }
+    assert preview_of(std.bytes.of_str("x"), "a.rs", stat) == FilePreview.Text { text: "x", markdown: false }
+    assert preview_of([0xff, 0x00, 0xfe], "a.png", stat) == FilePreview.Binary { mime_type: "image/png", size_bytes: 3 }
+}
+
+test "the page calls hit their routes, and commands without an input send none" {
+    provide { zlo.client.fake.Loopback } {
+        let c = zlo.client.fake.client()?
+        let port = std.sync.Channel.new<u16>(1)
+        let seen = scope {
+            let t = fork { zlo.client.fake.run(port, [
+                zlo.client.fake.route("/notifications/", 200, r#"{"updated":true}"#),
+                zlo.client.fake.route("/automations/", 200, r#"{"updated":true,"run_result":{"status":"submitted","run_id":"r"}}"#),
+                zlo.client.fake.route("DELETE /api/webchat/v2/projects/p ", 204, ""),
+                zlo.client.fake.route("path=big.bin", 200, r#"{"stat":{"path":"big.bin","kind":"file","size_bytes":9000000,"mime_type":"application/octet-stream"}}"#),
+                zlo.client.fake.route("/fs/stat?mount=memory&path=notes%2Fa.md ", 200, r#"{"stat":{"path":"notes/a.md","kind":"file","size_bytes":4,"mime_type":"text/markdown"}}"#),
+                zlo.client.fake.route("/fs/content?mount=memory&path=notes%2Fa.md ", 200, "# Hi"),
+                zlo.client.fake.route("/files", 200, r#"{"entries":[]}"#),
+            ]) }
+            c.conn.base_url = zlo.client.fake.ready(port)
+            assert (mark_notification_read(c, "n 1") ?? ProductNotificationMutationResponse { updated: false }).updated
+            assert (try mark_all_notifications_read(c)).is_ok() && (try archive_notification(c, "n")).is_ok()
+            assert (try automation_action(c, "a", .RunNow)).ok() is .Some(r) && r.run_result is .Some(x) && x.run_id == "r"
+            assert (try automation_action(c, "a", .Delete)).is_ok()
+            assert (try rename_automation(c, "a", "New")).is_ok() && (try set_automation_screen_reads(c, "a", true)).is_ok()
+            assert (try delete_project(c, "p")).is_ok()
+            // A large file is asked about and never downloaded.
+            assert (fs_preview(c, .Workspace, "big.bin") ?? FilePreview.TooLarge { size_bytes: 0 }) == FilePreview.TooLarge { size_bytes: 9_000_000 }
+            assert (fs_preview(c, .Memory, "notes/a.md") ?? FilePreview.TooLarge { size_bytes: 0 }) == FilePreview.Text { text: "# Hi", markdown: true }
+            assert (try thread_files(c, "t", .Some("a b"))).is_ok()
+            zlo.client.fake.stop(c)
+            std.tasks.Task.join_ok(move t)
+        }
+        std.sync.Channel.release(move port)
+        assert [s.line[0..s.line.len() - 9].clone() for s in seen] == [
+            "POST /api/webchat/v2/notifications/n%201/read",
+            "POST /api/webchat/v2/notifications/read-all",
+            "POST /api/webchat/v2/notifications/n/archive",
+            "POST /api/webchat/v2/automations/a/run",
+            "DELETE /api/webchat/v2/automations/a",
+            "POST /api/webchat/v2/automations/a",
+            "POST /api/webchat/v2/automations/a/screen-reads",
+            "DELETE /api/webchat/v2/projects/p",
+            "GET /api/webchat/v2/fs/stat?mount=workspace&path=big.bin",
+            "GET /api/webchat/v2/fs/stat?mount=memory&path=notes%2Fa.md",
+            "GET /api/webchat/v2/fs/content?mount=memory&path=notes%2Fa.md",
+            "GET /api/webchat/v2/threads/t/files?details=true&path=a%20b",
+        ]
+        for i in 0..5 { assert seen[i].body == "" }
+        assert seen[5].body == r#"{"name":"New"}"# && seen[6].body == r#"{"enabled":true}"#
+    }
+}

@@ -1,0 +1,29 @@
+namespace zlo.client
+
+@derive(std.Json, Copy)
+priv struct Answer1 { n: u64 = 0 }
+
+priv fn refused(text: str) -> Failure {
+    try { let _ = document<Answer1>(std.bytes.of_str(text))?; Failure.decode("it was accepted") } catch { f => f.clone() }
+}
+
+test "a refusal that arrives with HTTP 200 is a failure with its code and words" {
+    let f = refused("{\"error\":\"no_profile_icon\",\"message\":\"This profile's folder has no logo.\",\"ok\":false}")
+    assert f.kind is .Api && f.status == 200 && f.code == "no_profile_icon"
+    assert f.message == "This profile's folder has no logo."
+    assert !f.is_not_found() && !f.never_arrived()
+}
+
+test "a refusal without words still says something" {
+    assert refused("{\"ok\":false,\"error\":\"thread_not_found\"}").message == "thread not found"
+    assert refused("{\"ok\":false}").message == "Request failed"
+    // The code is not text: it is left out, never a crash.
+    assert refused("{\"ok\":false,\"error\":{\"a\":1},\"message\":\"No.\"}").code == ""
+}
+
+test "a result is read as it is, with or without ok" {
+    assert document<Answer1>(std.bytes.of_str("{\"n\":3}"))?.n == 3
+    assert document<Answer1>(std.bytes.of_str("{\"ok\":true,\"n\":4}"))?.n == 4
+    assert document<Vec<u64>>(std.bytes.of_str("[1,2]"))?.len() == 2
+    assert refused("<html>").kind is .Decode
+}

@@ -1,0 +1,214 @@
+/// Extensions as the settings pages show them: what is installed, what the
+/// registry offers, and setting one up. The calls are in `settings`.
+///
+/// An extension is the product a person installs; a channel is one surface it
+/// may have.
+namespace zlo.client.extension
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum LifecyclePackageKind { Extension, Skill, Mcp, Wasm }
+
+@derive(std.Json, std.Eq)
+pub struct LifecyclePackageRef {
+    pub kind: zlo.client.Maybe<LifecyclePackageKind>
+    pub id: str
+}
+
+/// How a person connects a channel.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum ChannelConnectStrategy {
+    InboundProofCode
+    AdminManagedChannels
+    WebGeneratedCode
+    DeviceLink
+    QrCode
+    @std.Json(rename: "oauth") OAuth
+}
+
+/// "Connect this channel", in the engine's words.
+@derive(std.Json, std.Eq)
+pub struct ChannelConnectionRequirement {
+    pub channel: str
+    pub display_name: str
+    pub strategy: zlo.client.Maybe<ChannelConnectStrategy>
+    pub instructions: str
+    pub input_placeholder: str
+    pub submit_label: str
+    pub error_message: str
+}
+
+/// One surface an extension has.
+@std.Json(tag: "kind", rename_all: "snake_case")
+@derive(std.Json, std.Eq)
+pub enum RebornExtensionSurface {
+    Tool
+    Auth
+    Channel {
+        /// Messages arrive here.
+        inbound: bool
+        /// Replies and notifications are delivered here.
+        outbound: bool
+        resolved_account_id: Option<str> = .None
+        /// How the account was chosen; `default` today.
+        binding_source: Option<str> = .None
+        connection: Option<ChannelConnectionRequirement> = .None
+    }
+}
+
+@derive(std.Json, std.Eq)
+pub struct RebornExtensionRegistryEntry {
+    pub package_ref: LifecyclePackageRef
+    pub display_name: str
+    /// How it runs (`wasm`, `mcp`, `first_party`); what it is, is `surfaces`.
+    pub runtime: str
+    pub description: str
+    pub installed: bool
+    pub keywords: Vec<str> = []
+    pub version: Option<str> = .None
+    pub surfaces: zlo.client.Items<RebornExtensionSurface> = zlo.client.Items {}
+}
+
+@derive(std.Json, std.Eq)
+pub struct RebornExtensionRegistryResponse { pub entries: Vec<RebornExtensionRegistryEntry> }
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct RebornExtensionOnboardingPayload {
+    pub credential_instructions: Option<str> = .None
+    pub setup_url: Option<str> = .None
+    pub credential_next_step: Option<str> = .None
+}
+
+/// What `GET /extensions` answers.
+@derive(std.Json, std.Eq)
+pub struct ExtensionList { pub extensions: Vec<InstalledExtension> }
+
+@derive(std.Json, std.Eq)
+pub struct InstalledExtension {
+    pub package_ref: LifecyclePackageRef
+    pub display_name: str
+    pub runtime: str = ""
+    pub description: str = ""
+    pub tools: Vec<str> = []
+    pub installation_state: zlo.client.Maybe<zlo.client.plugins.PluginState>
+    /// What the plugin asks for, when it waits for consent or changed after it.
+    pub consent: Option<zlo.client.plugins.Consent> = .None
+    pub activation_error: Option<str> = .None
+    pub version: Option<str> = .None
+    pub onboarding: Option<RebornExtensionOnboardingPayload> = .None
+    pub surfaces: zlo.client.Items<RebornExtensionSurface> = zlo.client.Items {}
+}
+
+pub fn InstalledExtension.id(e: InstalledExtension) -> view str from { e } { e.package_ref.id }
+
+/// Channels connect by pairing a chat account rather than by a form.
+pub fn InstalledExtension.is_channel(e: InstalledExtension) -> bool {
+    for s in e.surfaces.list { if s is .Channel { .. } { return true } }
+    false
+}
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum RebornExtensionOnboardingState { AuthRequired, SetupRequired, Installed, Failed }
+
+/// What installing, removing or importing answers.
+@derive(std.Json, std.Eq)
+pub struct RebornExtensionActionResponse {
+    pub success: bool
+    pub message: str
+    pub activated: Option<bool> = .None
+    pub auth_url: Option<str> = .None
+    pub awaiting_token: Option<bool> = .None
+    pub instructions: Option<str> = .None
+    pub onboarding_state: Option<zlo.client.Maybe<RebornExtensionOnboardingState>> = .None
+    pub onboarding: Option<RebornExtensionOnboardingPayload> = .None
+}
+
+/// How one credential is given.
+@std.Json(tag: "kind", rename_all: "snake_case")
+@derive(std.Json, std.Eq, std.Show)
+pub enum RebornExtensionCredentialSetup {
+    ManualToken
+    @std.Json(rename: "oauth") OAuth { account_label: str, scopes: Vec<str>, invocation_id: str }
+    /// A code sent to the channel's bot; never a form.
+    Pairing
+    /// Signing in on the vendor's own app; there is nothing to paste.
+    DeviceLink
+}
+
+@derive(std.Json, std.Eq)
+pub struct RebornExtensionSetupSecret {
+    pub name: str
+    pub provider: str
+    pub prompt: str
+    pub optional: bool
+    pub provided: bool
+    pub setup: zlo.client.Maybe<RebornExtensionCredentialSetup>
+    pub credential_ref: Option<str> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct RebornExtensionSetupField {
+    pub name: str
+    pub prompt: str
+    pub optional: bool
+    pub placeholder: Option<str> = .None
+}
+
+/// What stands between an extension and running.
+@std.Json(tag: "kind", rename_all: "snake_case")
+@derive(std.Json, std.Eq, std.Show)
+pub enum LifecycleReadinessBlocker {
+    Setup { ref_id: Option<str> = .None }
+    Auth { ref_id: Option<str> = .None }
+    Pairing { ref_id: Option<str> = .None }
+    Approval { ref_id: Option<str> = .None }
+    Policy { ref_id: Option<str> = .None }
+    Credential { ref_id: Option<str> = .None }
+    Runtime { ref_id: Option<str> = .None }
+}
+
+@derive(std.Json, std.Eq)
+pub struct RebornSetupExtensionResponse {
+    pub package_ref: LifecyclePackageRef
+    pub phase: zlo.client.Maybe<zlo.client.plugins.PluginState>
+    pub blockers: zlo.client.Items<LifecycleReadinessBlocker> = zlo.client.Items {}
+    pub message: Option<str> = .None
+    /// The lifecycle's own result, as sent: no page reads it.
+    pub payload: zlo.client.Json = zlo.client.Json {}
+    pub secrets: Vec<RebornExtensionSetupSecret> = []
+    pub fields: Vec<RebornExtensionSetupField> = []
+    pub onboarding: Option<RebornExtensionOnboardingPayload> = .None
+}
+
+/// A code a person sends to a channel's bot, and a link that fills it in.
+@derive(std.Json, std.Eq)
+pub struct PairingCode {
+    pub code: str
+    pub deep_link: Option<str> = .None
+    pub expires_at: zlo.client.Stamp
+}
+
+@derive(std.Json, std.Eq)
+pub struct PairingStatus {
+    pub connected: bool
+    pub pending: Option<PairingCode> = .None
+}
+
+/// How a remote MCP server signs people in; no credential is in it.
+@std.Json(tag: "kind", rename_all: "snake_case")
+@derive(std.Json, std.Eq, std.Show)
+pub enum HostedMcpAuthSelection {
+    /// Ask the server; an unexplained refusal needs a choice below.
+    Auto
+    NoAuth
+    Bearer
+    @std.Json(rename: "oauth") OAuth { @std.Json(omit_empty: true) client_profile_id: Option<str> = .None }
+}
+
+@derive(std.Json, std.Eq)
+pub struct HostedMcpRegistered {
+    pub message: str
+    pub package_ref: LifecyclePackageRef
+}

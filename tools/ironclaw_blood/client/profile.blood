@@ -1,0 +1,210 @@
+/// Profiles: list (most recently used first), read, create, update, archive,
+/// start a thread on one, and the one-time Hermes import.
+///
+/// A profile is what a thread belongs to for its whole life: its own SOUL.md,
+/// capabilities, default provider and model, working folder and memory.
+namespace zlo.client.profile
+
+/// Nova's built-in profile; it has no seat on the map.
+pub const NOVA_PROFILE_ID: str = "nova"
+/// Longest `ProfileSettings.about`, in characters.
+pub const MAX_ABOUT_CHARS: u64 = 160
+
+/// Supermemory settings a profile carries.
+@derive(std.Json, std.Eq, std.Show)
+pub struct ProfileSupermemory {
+    /// Primary container: recalled every turn, new facts are stored here.
+    pub container: str
+    /// Other containers this profile may search.
+    @std.Json(omit_empty: true) pub read_containers: Vec<str> = []
+    @std.Json(omit_empty: true) pub instructions: Option<str> = .None
+}
+
+/// Whether gated tool calls ask first. Hard safety floors apply in both modes.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum ApprovalMode {
+    /// Approval-eligible tool calls run without an approval card.
+    FullAccess
+    /// Tool calls that need approval open an approval card.
+    AskFirst
+}
+
+/// Whether eligible tool calls run without asking: the profile's mode when set,
+/// otherwise the global setting. A mode this version does not know asks.
+pub fn resolve_auto_approve(mode: Option<zlo.client.Maybe<ApprovalMode>>, global_auto_approve: bool) -> bool {
+    match mode {
+        .Some(m) => m.known() is .Some(.FullAccess)
+        .None => global_auto_approve
+    }
+}
+
+/// The editable part of a profile.
+@derive(std.Json, std.Eq)
+pub struct ProfileSettings {
+    pub display_name: str
+    /// The section the pickers group this profile under: free text the person
+    /// names. Nothing is unsectioned.
+    @std.Json(omit_empty: true) pub section: Option<str> = .None
+    /// What this profile is for, in one line of the person's words (at most
+    /// `MAX_ABOUT_CHARS`).
+    @std.Json(omit_empty: true) pub about: Option<str> = .None
+    /// SOUL.md text, added to the system prompt of every turn on the profile's
+    /// threads. Empty means none.
+    pub soul: str = ""
+    /// Capability ids loaded at turn start; nothing loads all.
+    @std.Json(omit_empty: true) pub allowed_capabilities: Option<Vec<str>> = .None
+    /// Shared skills this profile hides.
+    @std.Json(omit_empty: true) pub hidden_skills: Vec<str> = []
+    /// MCP servers loaded at turn start; nothing loads all, the rest on demand.
+    @std.Json(omit_empty: true) pub enabled_mcp_servers: Option<Vec<str>> = .None
+    /// Provider new threads start on.
+    @std.Json(omit_empty: true) pub default_provider: Option<str> = .None
+    /// Model for turns on threads that did not pick one.
+    @std.Json(omit_empty: true) pub default_model: Option<str> = .None
+    /// Absolute working folder; nothing uses the profile's own.
+    @std.Json(omit_empty: true) pub working_folder: Option<str> = .None
+    @std.Json(omit_empty: true) pub supermemory: Option<ProfileSupermemory> = .None
+    /// Nothing follows the global auto-approve setting.
+    @std.Json(omit_empty: true) pub approval_mode: Option<zlo.client.Maybe<ApprovalMode>> = .None
+    /// The profile stays on the map, but its outcomes and answers are never sent
+    /// to Nova's model.
+    pub private_to_nova: bool = false
+}
+
+pub fn ProfileSettings.auto_approve(s: ProfileSettings, global_auto_approve: bool) -> bool {
+    resolve_auto_approve(s.approval_mode, global_auto_approve)
+}
+
+/// One profile as the picker and the Profiles page see it.
+@derive(std.Json, std.Eq)
+pub struct ProfileInfo {
+    pub profile_id: str
+    @std.Json(flatten: true) pub settings: ProfileSettings
+    pub is_default: bool
+    /// The folder CLI agents run in (configured or the default one).
+    pub effective_folder: str
+    /// Current branch when the folder is a git repository.
+    pub git_branch: Option<str> = .None
+    pub thread_count: u64
+    /// Unix ms of the latest activity of the person on one of its threads.
+    pub last_used_at: Option<i64> = .None
+    pub created_at: i64
+    pub updated_at: i64
+}
+
+/// Profiles by last use (most recent first, never-used last by name).
+@derive(std.Json, std.Eq)
+pub struct ProfileListResponse {
+    pub profiles: Vec<ProfileInfo>
+    /// The profile the picker highlights.
+    pub last_used_profile_id: Option<str> = .None
+}
+
+/// A profile folder's own logo.
+@derive(std.Json, std.Eq)
+pub struct ProfileIcon {
+    /// `image/png`, `image/svg+xml`, `image/x-icon`, `image/icns`, …
+    pub mime: str
+    /// The file's bytes, base64 (standard alphabet, padded).
+    pub data_base64: str
+    /// The same token as `InboxProfile.icon_revision`.
+    pub revision: str
+}
+
+@derive(std.Json, std.Eq)
+pub struct ProfileWriteRequest {
+    pub profile_id: str
+    @std.Json(flatten: true) pub settings: ProfileSettings
+    /// Create only a new profile: an archived profile's id is taken too, instead
+    /// of coming back with these settings.
+    pub fresh: bool = false
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct ProfileThreadCreateResponse {
+    pub thread_id: str
+    pub profile_id: str
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct ProfileImportSkipped {
+    pub source: str
+    pub reason: str
+}
+
+/// Result of the one-time Hermes import; again, it imports nothing new.
+@derive(std.Json, std.Eq, std.Show)
+pub struct HermesImportResponse {
+    pub imported: Vec<str>
+    pub skipped: Vec<ProfileImportSkipped>
+}
+
+// --- the calls ---
+
+priv fn path_of(profile_id: str) -> str { "${zlo.client.V2}/profiles/${zlo.client.seg(profile_id)}" }
+
+pub fn list(c: zlo.client.Client) -> ProfileListResponse needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.get_document(c, "${zlo.client.V2}/profiles")?
+}
+
+/// The logo in the profile's folder (`InboxProfile.icon_revision` says there is
+/// one). A folder without one answers `no_profile_icon`; an engine from before
+/// the route answers 404.
+pub fn icon(c: zlo.client.Client, profile_id: str) -> ProfileIcon needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.get_document(c, "${path_of(profile_id)}/icon")?
+}
+
+pub fn get(c: zlo.client.Client, profile_id: str) -> ProfileInfo needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.get_document(c, path_of(profile_id))?
+}
+
+pub fn create(c: zlo.client.Client, profile_id: str, settings: ProfileSettings) -> ProfileInfo
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.post_document(c, "${zlo.client.V2}/profiles", ProfileWriteRequest { profile_id: profile_id.clone(), settings: settings.clone() })?
+}
+
+/// Creates a profile under an id no profile has had: an archived one answers
+/// `profile_exists` instead of coming back. Its own route, so an engine from
+/// before it refuses (`engine_outdated`) rather than reviving an archived
+/// profile through the plain create.
+pub fn create_new(c: zlo.client.Client, profile_id: str, settings: ProfileSettings) -> ProfileInfo
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let body = ProfileWriteRequest { profile_id: profile_id.clone(), settings: settings.clone(), fresh: true }
+    zlo.client.post_document(c, "${zlo.client.V2}/profiles/create/fresh", body) catch {
+        f => {
+            if f.status != 404 && f.status != 405 { fail f.clone() }
+            fail zlo.client.Failure {
+                kind: .Api,
+                message: "This computer's ZLO engine is too old to add a profile from a folder; update it first.",
+                status: f.status,
+                code: "engine_outdated",
+            }
+        }
+    }
+}
+
+pub fn update(c: zlo.client.Client, profile_id: str, settings: ProfileSettings) -> ProfileInfo
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.post_document(c, path_of(profile_id), settings)?
+}
+
+/// Archives the profile; its threads keep it.
+pub fn archive(c: zlo.client.Client, profile_id: str) needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let bytes = c.call(.Delete, path_of(profile_id), "")?
+    let _ = zlo.client.document<zlo.client.Json>(bytes)?
+}
+
+@derive(std.Json)
+priv struct ActionBody { client_action_id: str }
+
+/// A new thread that belongs to `profile_id` for life (the inbox picker).
+pub fn create_thread(c: zlo.client.Client, profile_id: str) -> ProfileThreadCreateResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.post_document(c, "${path_of(profile_id)}/threads", ActionBody { client_action_id: zlo.client.action_id() })?
+}
+
+pub fn import_hermes(c: zlo.client.Client) -> HermesImportResponse needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let bytes = c.call(.Post, "${zlo.client.V2}/profiles/import/hermes", "{}")?
+    zlo.client.document(bytes)?
+}

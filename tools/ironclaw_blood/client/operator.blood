@@ -1,0 +1,329 @@
+/// The operator's calls: setup, config keys, readiness, diagnostics, the
+/// service, logs, one run's diagnostics (types in `inspector`), and the
+/// deployment's extension configuration. Every route here is for operators.
+namespace zlo.client.operator
+
+// --- status ---
+
+/// A readiness check's verdict. Any `Blocked` check blocks the whole; otherwise
+/// any `Degraded` or `NotConfigured` one degrades it.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum RebornOperatorStatusState {
+    Ready
+    /// Usable, but not on a production footing.
+    Degraded
+    Blocked
+    /// This build has no probe for it: says nothing about the deployment.
+    Unsupported
+    /// A required service is not wired.
+    NotConfigured
+}
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum RebornOperatorStatusSeverity { Info, Warning, Critical }
+
+@derive(std.Json, std.Eq)
+pub struct RebornOperatorStatusCheck {
+    /// `runtime`, `storage`, `secrets`, `provider_model`, …
+    pub id: str
+    pub status: zlo.client.Maybe<RebornOperatorStatusState>
+    pub severity: zlo.client.Maybe<RebornOperatorStatusSeverity>
+    pub summary: str
+    /// What would clear this check, when that is known.
+    pub remediation: Option<str> = .None
+}
+
+@derive(std.Json, std.Eq)
+pub struct RebornOperatorStatusResponse {
+    pub generated_at: zlo.client.Stamp
+    pub overall: zlo.client.Maybe<RebornOperatorStatusState>
+    pub checks: Vec<RebornOperatorStatusCheck>
+}
+
+// --- logs ---
+
+@std.Json(rename_all: "lowercase")
+@derive(std.Json, Copy, Eq, Show)
+pub enum RebornLogLevel { Trace, Debug, Info, Warn, Error }
+
+@derive(std.Json, std.Eq)
+pub struct RebornLogEntry {
+    /// Also the cursor to page from.
+    pub id: str
+    pub timestamp: zlo.client.Stamp
+    pub level: zlo.client.Maybe<RebornLogLevel>
+    /// The module that wrote the line.
+    pub target: str
+    pub message: str
+    pub thread_id: Option<str> = .None
+    pub run_id: Option<str> = .None
+    pub turn_id: Option<str> = .None
+    pub tool_call_id: Option<str> = .None
+    pub tool_name: Option<str> = .None
+    pub source: Option<str> = .None
+}
+
+@derive(std.Json, std.Eq)
+pub struct RebornLogQueryResponse {
+    /// Which log answered.
+    pub source: str
+    pub entries: Vec<RebornLogEntry>
+    /// Absent when this page is the last.
+    pub next_cursor: Option<str> = .None
+    pub tail_supported: bool
+    pub follow_supported: bool
+}
+
+/// What log lines to read; nothing set reads the most recent.
+@derive(std.Eq, std.Show)
+pub struct RebornOperatorLogsQuery {
+    pub limit: Option<u32> = .None
+    pub cursor: Option<str> = .None
+    pub level: Option<RebornLogLevel> = .None
+    pub target: Option<str> = .None
+    pub thread_id: Option<str> = .None
+    pub run_id: Option<str> = .None
+    pub turn_id: Option<str> = .None
+    pub tool_call_id: Option<str> = .None
+    pub tool_name: Option<str> = .None
+    pub source: Option<str> = .None
+    pub tail: bool = false
+    pub follow: bool = false
+}
+
+/// `path` with `q` as its query string, what is not set left out.
+priv fn with_query(path: str, q: RebornOperatorLogsQuery) -> str {
+    let asked: Vec<str> = []
+    if q.limit is .Some(n) { asked.push("limit=${n}") }
+    if q.level is .Some(l) { asked.push("level=${std.json.encode(l).replace("\"", "")}") }
+    for (key, value) in [
+        ("cursor", q.cursor.clone()), ("target", q.target.clone()), ("thread_id", q.thread_id.clone()),
+        ("run_id", q.run_id.clone()), ("turn_id", q.turn_id.clone()), ("tool_call_id", q.tool_call_id.clone()),
+        ("tool_name", q.tool_name.clone()), ("source", q.source.clone()),
+    ] {
+        if value is .Some(v) { asked.push("${key}=${zlo.client.seg(v)}") }
+    }
+    asked.push("tail=${q.tail}")
+    asked.push("follow=${q.follow}")
+    "$path?${std.text.join(asked, "&")}"
+}
+
+// --- the service ---
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum RebornOperatorServiceLifecycleAction { Install, Start, Stop, Status }
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum RebornServiceLifecycleState {
+    Installed
+    Running
+    Stopped
+    /// This system has no service manager ZLO can use.
+    Unsupported
+    Failed
+    /// The service manager answered with a state the engine does not map.
+    Unknown
+}
+
+@derive(std.Json, Copy, Eq, Show)
+priv struct ServiceBody { action: RebornOperatorServiceLifecycleAction }
+
+@derive(std.Json, std.Eq)
+pub struct RebornServiceLifecycleResponse {
+    pub action: zlo.client.Maybe<RebornOperatorServiceLifecycleAction>
+    pub state: zlo.client.Maybe<RebornServiceLifecycleState>
+    pub message: str
+    pub remediation: Option<str> = .None
+}
+
+// --- the command plane ---
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum RebornOperatorArea { Setup, Config, Diagnostics, Logs, Status, ServiceLifecycle }
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum RebornOperatorSurfaceStatus { Available, Unavailable }
+
+/// What status, diagnostics, service and log calls answer.
+@derive(std.Json, std.Eq)
+pub struct RebornOperatorCommandPlaneResponse {
+    pub area: zlo.client.Maybe<RebornOperatorArea>
+    pub status: zlo.client.Maybe<RebornOperatorSurfaceStatus>
+    pub message: str
+    pub operator_status: Option<RebornOperatorStatusResponse> = .None
+    pub logs: Option<RebornLogQueryResponse> = .None
+    pub service_lifecycle: Option<RebornServiceLifecycleResponse> = .None
+    pub diagnostics: Vec<RebornOperatorConfigDiagnostic> = []
+}
+
+// --- setup ---
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum RebornOperatorSetupStatus { Complete, Incomplete, Unsupported }
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum RebornOperatorSetupStepStatus { Complete, Required, Unsupported }
+
+@derive(std.Json, std.Eq)
+pub struct RebornOperatorSetupStep {
+    pub name: str
+    pub status: zlo.client.Maybe<RebornOperatorSetupStepStatus>
+    pub message: str
+}
+
+@derive(std.Json, std.Eq)
+pub struct RebornOperatorSetupResponse {
+    pub area: zlo.client.Maybe<RebornOperatorArea>
+    pub status: zlo.client.Maybe<RebornOperatorSetupStatus>
+    pub message: str
+    pub active_provider_id: Option<str> = .None
+    pub active_model: Option<str> = .None
+    pub steps: Vec<RebornOperatorSetupStep> = []
+    pub diagnostics: Vec<RebornOperatorConfigDiagnostic> = []
+}
+
+// --- config keys ---
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum RebornOperatorConfigDiagnosticSeverity { Info, Warning, Error }
+
+@derive(std.Json, std.Eq)
+pub struct RebornOperatorConfigDiagnostic {
+    pub key: str
+    pub severity: zlo.client.Maybe<RebornOperatorConfigDiagnosticSeverity>
+    pub reason_code: str
+    pub message: str
+    pub owning_area: zlo.client.Maybe<RebornOperatorArea>
+    pub remediation: str
+}
+
+@derive(std.Json, std.Eq)
+pub struct RebornOperatorConfigEntry {
+    pub key: str
+    /// Null when `redacted`.
+    pub value: zlo.client.Json = zlo.client.Json {}
+    pub source: str
+    pub redacted: bool
+    pub mutable: bool
+}
+
+@derive(std.Json, std.Eq)
+pub struct RebornOperatorConfigListResponse {
+    pub entries: Vec<RebornOperatorConfigEntry>
+    pub precedence: Vec<str> = []
+    pub diagnostics: Vec<RebornOperatorConfigDiagnostic> = []
+}
+
+@derive(std.Json, std.Eq)
+pub struct RebornOperatorConfigGetResponse { pub entry: RebornOperatorConfigEntry }
+
+@derive(std.Json)
+priv struct ConfigSetBody { value: zlo.client.Json }
+
+// --- extension deployment configuration ---
+
+@derive(std.Json, std.Eq)
+pub struct AdminConfigGroups { pub groups: Vec<AdminConfigGroup> }
+
+@derive(std.Json, std.Eq)
+pub struct AdminConfigGroup {
+    pub group_id: str
+    pub display_name: str
+    pub description: str = ""
+    pub revision: u64
+    pub complete: bool
+    pub fields: Vec<AdminConfigField>
+    pub used_by: Vec<AdminConfigUse> = []
+}
+
+@derive(std.Json, std.Eq)
+pub struct AdminConfigField {
+    pub handle: str
+    pub label: str
+    pub description: str = ""
+    pub secret: bool
+    pub required: bool
+    pub provided: bool
+    /// Present for a field that is not secret and has a value.
+    pub value: Option<str> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct AdminConfigUse {
+    pub display_name: str
+    pub installed: bool
+}
+
+/// One value to save; it may be a secret, so it is never shown or logged.
+@derive(std.Json)
+pub struct AdminConfigValue { pub handle: str, pub value: str }
+
+@derive(std.Json)
+priv struct AdminConfigBody { values: Vec<AdminConfigValue>, expected_revision: u64, idempotency_key: str }
+
+// --- the calls ---
+
+pub fn setup(c: zlo.client.Client) -> RebornOperatorSetupResponse needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get("${zlo.client.V2}/operator/setup")?
+}
+
+pub fn config(c: zlo.client.Client) -> RebornOperatorConfigListResponse needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get("${zlo.client.V2}/operator/config")?
+}
+
+pub fn config_key(c: zlo.client.Client, key: str) -> RebornOperatorConfigGetResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get("${zlo.client.V2}/operator/config/${zlo.client.seg(key)}")?
+}
+
+pub fn set_config_key(c: zlo.client.Client, key: str, value: zlo.client.Json) -> RebornOperatorConfigGetResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.post("${zlo.client.V2}/operator/config/${zlo.client.seg(key)}", ConfigSetBody { value: value.clone() })?
+}
+
+pub fn status(c: zlo.client.Client) -> RebornOperatorCommandPlaneResponse needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get("${zlo.client.V2}/operator/status")?
+}
+
+pub fn diagnostics(c: zlo.client.Client) -> RebornOperatorCommandPlaneResponse needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get("${zlo.client.V2}/operator/diagnostics")?
+}
+
+/// `Stop` takes the engine down, so its answer may never arrive.
+pub fn service(c: zlo.client.Client, action: RebornOperatorServiceLifecycleAction) -> RebornOperatorCommandPlaneResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.post("${zlo.client.V2}/operator/service", ServiceBody { action })?
+}
+
+/// The whole engine's log.
+pub fn logs(c: zlo.client.Client, query: RebornOperatorLogsQuery) -> RebornOperatorCommandPlaneResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get(with_query("${zlo.client.V2}/operator/logs", query))?
+}
+
+/// The person's own log lines; the engine requires `thread_id`.
+pub fn thread_logs(c: zlo.client.Client, query: RebornOperatorLogsQuery) -> RebornLogQueryResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get(with_query("${zlo.client.V2}/logs", query))?
+}
+
+pub fn extension_configuration(c: zlo.client.Client) -> AdminConfigGroups needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get("${zlo.client.V2}/operator/extension-configuration")?
+}
+
+/// Replaces one group's values. A blank secret keeps the stored one; `revision`
+/// guards against overwriting a newer save (409).
+pub fn replace_extension_configuration(c: zlo.client.Client, group_id: str, revision: u64, move values: Vec<AdminConfigValue>)
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let body = AdminConfigBody { values: move values, expected_revision: revision, idempotency_key: zlo.client.action_id() }
+    c.act(.Put, "${zlo.client.V2}/operator/extension-configuration/${zlo.client.seg(group_id)}", std.json.encode(body))?
+}

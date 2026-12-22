@@ -1,0 +1,224 @@
+/// One run's diagnostics (`operator.rs` in the Rune client): its prompt, model
+/// calls, tools and activity, and the live signal that they changed. The
+/// engine keeps a few recent runs per session, in memory.
+namespace zlo.client.inspector
+
+/// Text the engine may have cut, with its size before that.
+@derive(std.Json, std.Eq, std.Show)
+pub struct BoundedDiagnosticText {
+    pub content: str
+    pub original_bytes: u64 = 0
+    pub truncated: bool = false
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct DiagnosticScope {
+    pub tenant_id: str
+    pub user_id: str
+    pub thread_id: str
+    pub run_id: str
+}
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum PromptComponentKind { System, Identity, Instruction, Skill, Capability, Conversation, Other }
+
+@derive(std.Json, std.Eq)
+pub struct PromptComponentDiagnostic {
+    pub kind: zlo.client.Maybe<PromptComponentKind>
+    pub label: BoundedDiagnosticText
+    pub content: BoundedDiagnosticText
+    pub estimated_tokens: Option<u64> = .None
+}
+
+@derive(std.Json, std.Eq)
+pub struct PromptDiagnostic {
+    pub captured_at: zlo.client.Stamp
+    pub components: Vec<PromptComponentDiagnostic>
+    pub components_truncated: bool = false
+    pub reconstructed_prompt: BoundedDiagnosticText
+    pub total_estimated_tokens: Option<u64> = .None
+    pub message_count: u32
+    pub identity_message_count: u32
+    pub instruction_snippet_count: u32
+    pub active_skills: Vec<BoundedDiagnosticText>
+    pub active_skills_truncated: bool = false
+    pub capability_count: u32
+    pub requested_model: Option<BoundedDiagnosticText> = .None
+    pub effective_model: Option<BoundedDiagnosticText> = .None
+    pub context_limit: Option<u64> = .None
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct ModelTokenUsage {
+    pub input_tokens: Option<u64> = .None
+    pub output_tokens: Option<u64> = .None
+    pub cache_read_input_tokens: Option<u64> = .None
+    pub cache_creation_input_tokens: Option<u64> = .None
+}
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum InspectorModelCallStatus { Started, Succeeded, Failed }
+
+@derive(std.Json, std.Eq)
+pub struct ModelCallDiagnostic {
+    pub call_id: str
+    pub iteration: u32
+    pub requested_model: BoundedDiagnosticText
+    pub effective_model: Option<BoundedDiagnosticText> = .None
+    pub started_at: zlo.client.Stamp
+    pub completed_at: Option<zlo.client.Stamp> = .None
+    pub duration_ms: Option<u64> = .None
+    pub status: zlo.client.Maybe<InspectorModelCallStatus>
+    pub usage: Option<ModelTokenUsage> = .None
+    pub failure_summary: Option<BoundedDiagnosticText> = .None
+}
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum ToolExecutionStatus { Started, Succeeded, Failed }
+
+@derive(std.Json, std.Eq)
+pub struct ToolExecutionDiagnostic {
+    pub activity_id: str
+    pub model_call_id: Option<str> = .None
+    pub capability_name: BoundedDiagnosticText
+    pub arguments: Option<BoundedDiagnosticText> = .None
+    pub result: Option<BoundedDiagnosticText> = .None
+    pub status: zlo.client.Maybe<ToolExecutionStatus>
+    pub duration_ms: Option<u64> = .None
+    pub output_bytes: Option<u64> = .None
+    pub failure_category: Option<BoundedDiagnosticText> = .None
+    pub failure_summary: Option<BoundedDiagnosticText> = .None
+}
+
+pub fn ToolExecutionDiagnostic.result_truncated(t: ToolExecutionDiagnostic) -> bool {
+    if t.result is .Some(r) { r.truncated } else { false }
+}
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum DiagnosticActivityKind {
+    TurnStarted
+    PromptPrepared
+    ModelCallStarted
+    ModelCallCompleted
+    ModelCallFailed
+    Progress
+    ToolStarted
+    ToolCompleted
+    ToolFailed
+    GateBlocked
+    FinalResponseCompleted
+    StreamDisconnected
+    StreamResumed
+}
+
+@derive(std.Json, std.Eq)
+pub struct DiagnosticActivityEvent {
+    pub occurred_at: zlo.client.Stamp
+    pub kind: zlo.client.Maybe<DiagnosticActivityKind>
+    pub iteration: Option<u32> = .None
+    pub activity_id: Option<str> = .None
+    pub model_call_id: Option<str> = .None
+    pub summary: Option<BoundedDiagnosticText> = .None
+}
+
+@derive(std.Json, std.Eq)
+pub struct DiagnosticActivityEntry {
+    pub sequence: u64
+    pub event: DiagnosticActivityEvent
+}
+
+/// A sum, and how many samples had no number to add.
+@derive(std.Json, Copy, Eq, Show)
+pub struct DiagnosticMetricTotal {
+    pub known_total: u64 = 0
+    pub unavailable_samples: u64 = 0
+}
+
+@derive(std.Json, std.Eq)
+pub struct DiagnosticModelCount {
+    pub model: BoundedDiagnosticText
+    pub calls: u64
+}
+
+@derive(std.Json, std.Eq)
+pub struct SessionDiagnosticStats {
+    pub total_model_calls: u64 = 0
+    pub calls_per_model: Vec<DiagnosticModelCount> = []
+    pub calls_per_model_truncated: bool = false
+    pub input_tokens: DiagnosticMetricTotal = DiagnosticMetricTotal {}
+    pub output_tokens: DiagnosticMetricTotal = DiagnosticMetricTotal {}
+    pub cache_read_input_tokens: DiagnosticMetricTotal = DiagnosticMetricTotal {}
+    pub cache_creation_input_tokens: DiagnosticMetricTotal = DiagnosticMetricTotal {}
+    pub total_latency_ms: DiagnosticMetricTotal = DiagnosticMetricTotal {}
+    pub total_tool_calls: u64 = 0
+    pub successful_tool_calls: u64 = 0
+    pub failed_tool_calls: u64 = 0
+}
+
+/// What the inspector shows for one run.
+@derive(std.Json, std.Eq)
+pub struct DiagnosticSnapshot {
+    pub scope: DiagnosticScope
+    pub stream_id: str
+    pub prompt: Option<PromptDiagnostic> = .None
+    pub model_calls: Vec<ModelCallDiagnostic>
+    pub tool_executions: Vec<ToolExecutionDiagnostic>
+    pub activity: Vec<DiagnosticActivityEntry>
+    pub stats: SessionDiagnosticStats
+    pub latest_sequence: u64
+}
+
+@derive(std.Json)
+priv struct DiagnosticSnapshotResponse { snapshot: Option<DiagnosticSnapshot> = .None }
+
+@derive(std.Json)
+priv struct DiagnosticPromptResponse { prompt: Option<PromptDiagnostic> = .None }
+
+@derive(std.Json)
+priv struct DiagnosticToolResponse { tool: Option<ToolExecutionDiagnostic> = .None }
+
+// --- the calls ---
+
+priv fn run_path(thread_id: str, run_id: str) -> str {
+    "${zlo.client.V2}/operator/inspector/threads/${zlo.client.seg(thread_id)}/runs/${zlo.client.seg(run_id)}"
+}
+
+/// Nothing when the engine kept no diagnostics for the run.
+pub fn snapshot(c: zlo.client.Client, thread_id: str, run_id: str) -> Option<DiagnosticSnapshot>
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get<DiagnosticSnapshotResponse>(run_path(thread_id, run_id))?.snapshot
+}
+
+pub fn prompt(c: zlo.client.Client, thread_id: str, run_id: str) -> Option<PromptDiagnostic>
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get<DiagnosticPromptResponse>("${run_path(thread_id, run_id)}/prompt")?.prompt
+}
+
+pub fn tool(c: zlo.client.Client, thread_id: str, run_id: str, activity_id: str) -> Option<ToolExecutionDiagnostic>
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get<DiagnosticToolResponse>("${run_path(thread_id, run_id)}/tools/${zlo.client.seg(activity_id)}")?.tool
+}
+
+/// Follows one run's updates until `cancel` fires, the engine ends them for
+/// good, or a callback answers false. An update carries nothing: `changed` means
+/// read the snapshot again, which is the settled state.
+pub fn follow(
+    c: zlo.client.Client,
+    thread_id: str,
+    run_id: str,
+    cancel: std.tasks.CancelToken,
+    status: zlo.client.StreamStatus -> bool,
+    changed: () -> bool,
+) -> zlo.client.StreamEnd needs { zlo.client.Wire } {
+    let spec = zlo.client.StreamSpec {
+        path: "${run_path(thread_id, run_id)}/events",
+        connection_id: "desktop-inspector-${zlo.client.action_id().replace("-", "")}",
+    }
+    c.follow(spec, 1, cancel, status, { f => if is_change(f.event) { changed() } else { true } })
+}
+
+priv fn is_change(event: str) -> bool { event == "diagnostic_update" || event == "diagnostic_rebase" }

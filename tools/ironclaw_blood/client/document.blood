@@ -1,0 +1,36 @@
+/// Answers that are a document: the orchestrator's routes send either their
+/// result or, with the same HTTP 200, a correctable refusal
+/// `{"ok": false, "error": code, "message": words}`.
+namespace zlo.client
+
+/// `ok` and its companions, whatever they hold.
+@derive(std.Json)
+priv struct Verdict { ok: Json = Json {}, error: Json = Json {}, message: Json = Json {} }
+
+/// The refusal in `bytes`, when that is what they hold.
+priv fn refusal_of(bytes: [u8]) -> Option<Failure> {
+    let v = std.json.decode_bytes<Verdict>(bytes) catch { std.json.Bad { .. } => return .None }
+    if v.ok.text != "false" { return .None }
+    let code = v.error.read<str>() ?? ""
+    let words = if code.is_empty() { "Request failed" } else { code.replace("_", " ") }
+    .Some(Failure { kind: .Api, message: v.message.read<str>() ?? words, status: 200, code })
+}
+
+/// `bytes` as `T`, or the refusal they carry, as a `Failure` with its code and
+/// its own words.
+pub fn document<T: std.Json>(bytes: [u8]) -> T fails { Failure } {
+    if refusal_of(bytes) is .Some(f) { fail f.clone() }
+    decode<T>(bytes)?
+}
+
+/// A `GET` whose answer is a document.
+pub fn get_document<T: std.Json>(c: Client, path: str) -> T needs { Wire } fails { Failure } {
+    let bytes = c.call(.Get, path, "")?
+    document<T>(bytes)?
+}
+
+/// A `POST` whose answer is a document.
+pub fn post_document<B: std.Json, T: std.Json>(c: Client, path: str, body: B) -> T needs { Wire } fails { Failure } {
+    let bytes = c.call(.Post, path, std.json.encode(body))?
+    document<T>(bytes)?
+}

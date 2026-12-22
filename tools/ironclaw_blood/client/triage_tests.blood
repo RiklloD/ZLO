@@ -1,0 +1,27 @@
+namespace zlo.client.triage
+
+priv fn app_prompt(uri: str) -> str { "Read [@triage-playbook.md]($uri) and follow it. " }
+
+test "a draft is a triage draft while it links the playbook" {
+    assert !is_triage_prompt("The app crashes, see [@log.md](file:///Users/a/log.md) please.")
+    assert is_triage_prompt(app_prompt("file:///Users/a/.zlo/triage/1/triage-playbook.md"))
+    assert is_triage_prompt(app_prompt("file:///Users/a%20b/zlo%20%28dev%29/triage-playbook.md"))
+}
+
+test "prepare posts the client and reads the prompt" {
+    provide { zlo.client.fake.Loopback } {
+        let c = zlo.client.fake.client()?
+        let port = std.sync.Channel.new<u16>(1)
+        let answer = r#"{"prompt":"Read [@triage-playbook.md](file:///h/t/triage-playbook.md) and follow it. ","server_version":"1.2.0"}"#
+        let seen = scope {
+            let t = fork { zlo.client.fake.run(port, [zlo.client.fake.route("/api/operator/triage ", 200, answer)]) }
+            c.conn.base_url = zlo.client.fake.ready(port)
+            let got = prepare(c, TriageClient { label: .Some("ZLO desktop") }) ?? PrepareTriageResponse { prompt: "", server_version: "" }
+            assert is_triage_prompt(got.prompt) && got.server_version == "1.2.0"
+            zlo.client.fake.stop(c)
+            std.tasks.Task.join_ok(move t)
+        }
+        std.sync.Channel.release(move port)
+        assert seen[0].line == "POST /api/operator/triage HTTP/1.1" && seen[0].body == r#"{"client":{"label":"ZLO desktop"}}"#
+    }
+}

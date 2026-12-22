@@ -1,0 +1,484 @@
+/// Mission Control: the map, the queue of what needs the person, the settled
+/// history and Nova.
+///
+/// Profile -> project (a root thread and its goal) -> task (a delegated child)
+/// -> subagents (counted). Settled work is not on the map: it is a count, a few
+/// notches, and the ledger.
+namespace zlo.client.mission
+
+/// Most settled moments a profile's `recent_settled_notches` holds.
+pub const MAX_RECENT_SETTLED_NOTCHES: u64 = 18
+
+/// How an outcome summary was produced.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum OutcomeSource { TaskModel, ChildResult, Excerpt, Error }
+
+/// Where a project (root thread) stands on the map.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum MapProjectState {
+    /// The lead thread is planning or starting work.
+    Planning
+    /// The lead or a task is active, queued, or waiting.
+    Open
+    /// All work finished and the person has not read the outcome yet.
+    CompleteUnread
+    /// All work finished and read; it dims and settles later.
+    CompleteRead
+    /// Idle for long, or stopped by the person.
+    Parked
+}
+
+/// Where a task (delegated child thread) stands on the map.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum MapTaskState { Queued, Working, NeedsYou, Limited, NewResult, Done, Broken }
+
+/// The computer a project or task runs on.
+@derive(std.Json, std.Eq, std.Show)
+pub struct MapEnvironment {
+    pub environment_id: str
+    pub label: str
+    pub reachable: bool = true
+}
+
+/// A document a finished turn hands over: its answer names it, and it is there
+/// on the computer the turn ran on.
+@derive(std.Json, std.Eq, std.Show)
+pub struct MadeFile {
+    pub name: str
+    /// Absolute, on the computer the turn ran on.
+    pub path: str
+}
+
+/// What a finished turn changed in the code it works on.
+@derive(std.Json, Copy, Eq, Show)
+pub struct CodeChange {
+    pub files: u32 = 0
+    pub added: u32 = 0
+    pub removed: u32 = 0
+    /// Another turn worked in the same folder meanwhile: some may be its.
+    pub mixed: bool = false
+    /// The person took it back since.
+    pub undone: bool = false
+}
+
+/// A running turn crossed a tool-call or spend threshold.
+@derive(std.Json, std.Eq, std.Show)
+pub struct TaskHeat {
+    pub tool_calls: u32
+    pub cost_usd_cents: Option<u64> = .None
+    pub reason: str
+}
+
+/// One delegated task inside a project.
+@derive(std.Json, std.Eq)
+pub struct MapTask {
+    pub thread_id: str
+    pub title: str
+    pub state: zlo.client.Maybe<MapTaskState>
+    pub working_since: Option<i64> = .None
+    pub last_activity_at: i64
+    pub limit_reset_at: Option<i64> = .None
+    pub outcome: Option<str> = .None
+    pub outcome_source: Option<zlo.client.Maybe<OutcomeSource>> = .None
+    pub made: Vec<MadeFile> = []
+    pub changed: Option<CodeChange> = .None
+    pub live_verb: Option<str> = .None
+    pub engine: zlo.client.inbox.InboxEngine
+    pub runs_on: Option<MapEnvironment> = .None
+    pub worktree_branch: Option<str> = .None
+    pub live_subagents: u32 = 0
+    pub total_subagents: u32 = 0
+    pub activity_seq: u64 = 0
+    pub heat: Option<TaskHeat> = .None
+}
+
+/// One project inside a profile; `project_id` is its lead thread's id.
+@derive(std.Json, std.Eq)
+pub struct MapProject {
+    pub project_id: str
+    pub lead_thread_id: str
+    pub title: str
+    pub goal: Option<zlo.client.inbox.GoalRecord> = .None
+    /// Pinned on the map: keeps its slot and never settles or parks by itself.
+    pub keep: bool = false
+    pub state: zlo.client.Maybe<MapProjectState>
+    pub outcome: Option<str> = .None
+    pub outcome_source: Option<zlo.client.Maybe<OutcomeSource>> = .None
+    pub made: Vec<MadeFile> = []
+    pub changed: Option<CodeChange> = .None
+    pub live_verb: Option<str> = .None
+    pub working_since: Option<i64> = .None
+    pub last_activity_at: i64
+    pub last_ended_at: Option<i64> = .None
+    pub visited_at: Option<i64> = .None
+    pub limit_reset_at: Option<i64> = .None
+    pub engine: zlo.client.inbox.InboxEngine
+    pub runs_on: Option<MapEnvironment> = .None
+    pub worktree_branch: Option<str> = .None
+    pub live_subagents: u32 = 0
+    pub total_subagents: u32 = 0
+    pub activity_seq: u64 = 0
+    pub heat: Option<TaskHeat> = .None
+    pub tasks: Vec<MapTask> = []
+}
+
+/// One profile seat on the map.
+@derive(std.Json, std.Eq)
+pub struct MapProfile {
+    pub profile_id: str
+    pub display_name: str
+    pub icon_revision: Option<str> = .None
+    pub section: Option<str> = .None
+    /// What the profile is for, in the person's words.
+    pub about: Option<str> = .None
+    pub git_branch: Option<str> = .None
+    pub folder: Option<str> = .None
+    pub last_activity_at: Option<i64> = .None
+    pub settled_count: u64 = 0
+    pub last_settled_at: Option<i64> = .None
+    /// Unix ms of the projects settled in the last 14 days (core notches).
+    pub recent_settled_notches: Vec<i64> = []
+    pub private_to_nova: bool = false
+    pub projects: Vec<MapProject> = []
+    /// Idle or stopped projects, drawn as the profile's one "Parked" node.
+    pub parked_projects: Vec<MapProject> = []
+}
+
+/// Where an item that needs the person comes from.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum AttentionKind { Approval, CliApproval, SignIn, Question, Secret, LinkComputer, CheckFailed, Broken }
+
+/// Whether preselecting a choice, or letting Nova suggest one, is forbidden: a
+/// yes here lets something through, so only the person may pick it.
+pub fn AttentionKind.forbids_preselect(k: AttentionKind) -> bool {
+    k is .Approval | .CliApproval | .SignIn | .Secret | .LinkComputer
+}
+
+pub fn AttentionKind.as_str(k: AttentionKind) -> str {
+    match k {
+        .Approval => "approval"
+        .CliApproval => "cli_approval"
+        .SignIn => "sign_in"
+        .Question => "question"
+        .Secret => "secret"
+        .LinkComputer => "link_computer"
+        .CheckFailed => "check_failed"
+        .Broken => "broken"
+    }
+}
+
+/// One selectable choice on an attention card.
+@derive(std.Json, std.Eq, std.Show)
+pub struct AttentionChoice {
+    pub id: str
+    pub label: str
+    pub description: Option<str> = .None
+    /// Never set on approvals, sign-ins, secrets and link requests.
+    pub recommended: bool = false
+}
+
+/// An approval's question and exactly what a yes lets through.
+@derive(std.Json, std.Eq, std.Show)
+pub struct ApprovalAsk {
+    pub question: str
+    pub exactly: Option<str> = .None
+}
+
+/// One item in the queue of what needs the person.
+@derive(std.Json, std.Eq)
+pub struct AttentionItem {
+    pub kind: zlo.client.Maybe<AttentionKind>
+    pub source_ref: str
+    pub thread_id: str
+    pub root_thread_id: str
+    pub profile_id: str
+    pub project_title: str
+    pub task_title: Option<str> = .None
+    pub subagent_title: Option<str> = .None
+    /// The tool an approval is for, so equal gates of one project stack.
+    pub tool_name: Option<str> = .None
+    pub question: str
+    pub why: Option<str> = .None
+    pub choices: Vec<AttentionChoice> = []
+    /// The choice Nova suggests on a question; never set on gated kinds.
+    pub nova_suggestion: Option<str> = .None
+    pub raised_at: i64
+    /// Sibling tasks waiting behind this item.
+    pub blocks: u32 = 0
+    pub seen_at: Option<i64> = .None
+    pub nudged_at: Option<i64> = .None
+    pub run_id: Option<str> = .None
+    /// The form field a question's answer goes in (`"q1"`), so it can be
+    /// answered from the queue without reading the timeline.
+    pub question_field_id: Option<str> = .None
+    /// The question takes an answer in the person's own words, beside its
+    /// choices or instead of them.
+    pub question_open: bool = false
+    /// The approval in full, for the place where it is answered; `question` is
+    /// the same in one line.
+    pub approval: Option<ApprovalAsk> = .None
+}
+
+/// `AttentionKind.forbids_preselect` for an item; a kind this version does not
+/// know counts as one that lets something through.
+pub fn AttentionItem.forbids_preselect(a: AttentionItem) -> bool {
+    if a.kind.known() is .Some(k) { k.forbids_preselect() } else { true }
+}
+
+/// The whole map.
+@derive(std.Json, std.Eq)
+pub struct MissionMap {
+    pub revision: u64
+    pub profiles: Vec<MapProfile> = []
+    pub attention: Vec<AttentionItem> = []
+    pub nova_thread_id: Option<str> = .None
+}
+
+@derive(std.Json, std.Eq)
+pub struct MissionAttentionResponse {
+    pub revision: u64
+    pub items: Vec<AttentionItem> = []
+}
+
+/// Controls how far Nova goes to reach the person.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum MissionPresenceMode { Here, Away, Quiet }
+
+/// What a frame of the event stream is about.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum MissionHintKind { Structure, Attention, Outcome, Activity, Present }
+
+/// What a working thread is doing right now; never stored.
+@derive(std.Json, std.Eq, std.Show)
+pub struct MissionLiveVerb {
+    pub thread_id: str
+    pub verb: str
+    pub activity_seq: u64
+}
+
+/// Where Nova asks the app to go, or what to confirm.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum MissionPresentAction {
+    FlyToProfile
+    FlyToProject
+    OpenSheet
+    SurfaceDecision
+    ConfirmStart
+    /// Open the work a profile has put away (`profile_id`; none: every
+    /// profile's), on one project in it (`thread_id`) when that is given.
+    OpenHistory
+    /// Set the person out on the walk through everything that waits, broke or
+    /// came in.
+    CatchUp
+    /// Open one of the app's side places (`place`).
+    OpenPlace
+    /// Keep `message` for `thread_id` until the computer it is on answers.
+    HoldWords
+    /// Keep `pending_start` until the computer it names answers.
+    HoldStart
+    /// Open `file`, one of the documents `thread_id` made.
+    OpenFile
+    /// Open what the last result of `thread_id` changed in the code.
+    OpenChange
+}
+
+/// A place in the app beside the garden, for `OpenPlace`.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum MissionPlace { Activity, Agents, Browser, Routines, Computers }
+
+/// A project Nova proposes, waiting for the person's yes.
+@derive(std.Json, std.Eq, std.Show)
+pub struct MissionPendingStart {
+    pub profile_id: str
+    pub prompt: str
+    @std.Json(omit_empty: true) pub goal: Option<str> = .None
+    /// Environment id of the linked computer it is for.
+    @std.Json(omit_empty: true) pub computer: Option<str> = .None
+}
+
+/// An action or place this version does not know is ignored by who draws it.
+@derive(std.Json, std.Eq)
+pub struct MissionPresentDirective {
+    pub action: zlo.client.Maybe<MissionPresentAction>
+    @std.Json(omit_empty: true) pub profile_id: Option<str> = .None
+    @std.Json(omit_empty: true) pub thread_id: Option<str> = .None
+    @std.Json(omit_empty: true) pub attention_ref: Option<str> = .None
+    @std.Json(omit_empty: true) pub nova_suggestion: Option<str> = .None
+    @std.Json(omit_empty: true) pub pending_start: Option<MissionPendingStart> = .None
+    @std.Json(omit_empty: true) pub message: Option<str> = .None
+    /// With `OpenPlace`: which one.
+    @std.Json(omit_empty: true) pub place: Option<zlo.client.Maybe<MissionPlace>> = .None
+    /// With `OpenFile`: its path.
+    @std.Json(omit_empty: true) pub file: Option<str> = .None
+}
+
+/// One frame of the event stream.
+@derive(std.Json, std.Eq)
+pub struct MissionHintEvent {
+    pub revision: u64
+    pub kind: zlo.client.Maybe<MissionHintKind>
+    pub thread_ids: Vec<str> = []
+    pub live_verb: Option<MissionLiveVerb> = .None
+    pub present: Option<MissionPresentDirective> = .None
+}
+
+/// One settled project in the history.
+@derive(std.Json, std.Eq)
+pub struct MissionLedgerRow {
+    pub thread_id: str
+    pub profile_id: str
+    pub title: str
+    pub goal_objective: Option<str> = .None
+    pub outcome: Option<str> = .None
+    pub outcome_source: Option<zlo.client.Maybe<OutcomeSource>> = .None
+    pub made: Vec<MadeFile> = []
+    pub changed: Option<CodeChange> = .None
+    pub settled_at: i64
+    pub last_activity_at: i64
+    pub task_count: u32 = 0
+}
+
+@derive(std.Eq, std.Show)
+pub struct MissionLedgerRequest {
+    /// Whose settled work; none: every profile's.
+    pub profile_id: Option<str> = .None
+    pub query: Option<str> = .None
+    pub cursor: Option<str> = .None
+    pub limit: Option<u32> = .None
+}
+
+@derive(std.Json, std.Eq)
+pub struct MissionLedgerPage {
+    pub rows: Vec<MissionLedgerRow> = []
+    pub next_cursor: Option<str> = .None
+    pub total_count: u64 = 0
+}
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum AttentionMarkAction { Seen, Nudged }
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct MissionAttentionMarkRequest {
+    pub kind: AttentionKind
+    pub source_ref: str
+    pub action: AttentionMarkAction
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct MissionMarkReadRequest { pub thread_id: str }
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct MissionSettleRequest {
+    pub thread_ids: Vec<str>
+    /// True to settle, false to bring back onto the map.
+    pub settle: bool
+}
+
+/// Who asked for a project. Whoever it was, it runs at its profile's own access
+/// mode: Nova starts work only on the person's own words.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum MissionOrigin { Person, Nova, Schedule }
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct MissionStartRequest {
+    pub profile_id: str
+    pub prompt: str
+    @std.Json(omit_empty: true) pub goal: Option<str> = .None
+    pub origin: MissionOrigin = .Person
+    /// Must be true when `origin` is Nova: the person said yes.
+    pub confirmed: bool = false
+    /// Sent again under the same id (its answer got lost), it is one start.
+    @std.Json(omit_empty: true) pub client_action_id: Option<str> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct MissionStartResponse {
+    pub thread_id: Option<str> = .None
+    pub profile_id: str
+    pub needs_confirmation: bool = false
+    pub confirmation_reason: Option<str> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct MissionNovaThreadResponse {
+    pub thread_id: str
+    pub profile_id: str
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct MissionAck { pub revision: u64 }
+
+// --- the calls ---
+
+/// The whole tree: profiles, their projects, tasks and subagent counts, and
+/// everything that needs the person.
+pub fn map(c: zlo.client.Client) -> MissionMap needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.get_document(c, "${zlo.client.V2}/mission/map")?
+}
+
+/// The queue of what needs the person, across every kind of gate.
+pub fn attention(c: zlo.client.Client) -> MissionAttentionResponse needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.get_document(c, "${zlo.client.V2}/mission/attention")?
+}
+
+priv fn ledger_path(req: MissionLedgerRequest) -> str {
+    let asked: Vec<str> = []
+    if req.profile_id is .Some(id) { asked.push("profile_id=${zlo.client.seg(id)}") }
+    if req.query is .Some(q) && !q.trim().is_empty() { asked.push("query=${zlo.client.seg(q)}") }
+    if req.cursor is .Some(at) { asked.push("cursor=${zlo.client.seg(at)}") }
+    if req.limit is .Some(n) { asked.push("limit=${n}") }
+    "${zlo.client.V2}/mission/ledger?${std.text.join(asked, "&")}"
+}
+
+/// Settled projects, newest first, of one profile or all; a page at a time,
+/// searched when `query` says something.
+pub fn ledger(c: zlo.client.Client, req: MissionLedgerRequest) -> MissionLedgerPage
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.get_document(c, ledger_path(req))?
+}
+
+/// Marks an attention item seen or nudged.
+pub fn mark_attention(c: zlo.client.Client, req: MissionAttentionMarkRequest) -> MissionAck
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.post_document(c, "${zlo.client.V2}/mission/attention/mark", req)?
+}
+
+/// Marks one project (and its tasks) read.
+pub fn mark_read(c: zlo.client.Client, req: MissionMarkReadRequest) -> MissionAck
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.post_document(c, "${zlo.client.V2}/mission/projects/read", req)?
+}
+
+/// Settles projects, or brings them back.
+pub fn settle(c: zlo.client.Client, req: MissionSettleRequest) -> MissionAck
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.post_document(c, "${zlo.client.V2}/mission/projects/settle", req)?
+}
+
+/// Starts a project (a root thread, its goal and first prompt) in a profile.
+pub fn start(c: zlo.client.Client, req: MissionStartRequest) -> MissionStartResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.post_document(c, "${zlo.client.V2}/mission/start", req)?
+}
+
+/// Nova's thread, made on the first call with its hidden profile.
+pub fn nova_thread(c: zlo.client.Client) -> MissionNovaThreadResponse needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let bytes = c.call(.Post, "${zlo.client.V2}/mission/nova/thread", "{}")?
+    zlo.client.document(bytes)?
+}
+
+/// Sends a directive over the event stream to every open app.
+pub fn present(c: zlo.client.Client, directive: MissionPresentDirective) -> MissionAck
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.post_document(c, "${zlo.client.V2}/mission/present", directive)?
+}
