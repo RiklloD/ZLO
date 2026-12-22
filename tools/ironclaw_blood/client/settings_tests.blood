@@ -1,0 +1,97 @@
+namespace zlo.client.settings
+
+test "tool settings decode and say what each tool may do" {
+    let l = std.json.decode<zlo.client.operator.RebornOperatorConfigListResponse>(r#"{"entries":[{"key":"agent.auto_approve_tools","value":true,"source":"default","redacted":false,"mutable":true},{"key":"tool.builtin.echo","value":{"default_state":"ask_each_time","description":"Echo a message","effective_source":"override","locked":false,"name":"builtin.echo","state":"always_allow"},"source":"override","redacted":false,"mutable":true}],"precedence":["locked","override"]}"#)?
+    assert l.entries.len() == 2 && l.entries[0].value.read<bool>() == .Some(true) && l.diagnostics.is_empty()
+    let .Some(t) = l.entries[1].value.read<ToolPermission>() else { assert false; return }
+    assert t.state.known() == .Some(.AlwaysAllow) && t.has_override() && !t.locked
+    assert (t.default_state ?? .Known(.Disabled)).known() == .Some(.AskEachTime)
+}
+
+test "the providers and the switchable models decode as the engine sends them" {
+    let s = std.json.decode<zlo.client.operator_llm.LlmConfigSnapshot>(r#"{"providers":[{"id":"nearai","description":"multi-model access","adapter":"nearai","default_model":"m","base_url":"https://cloud-api.near.ai","builtin":true,"active":false,"api_key_required":false,"accepts_api_key":true,"api_key_set":false,"can_list_models":true}],"active":{"provider_id":"standin","model":"stand-in"}}"#)?
+    assert s.providers[0].base_url == .Some("https://cloud-api.near.ai") && s.providers[0].active_model is .None
+    assert s.active is .Some(a) && a.model == .Some("stand-in")
+    let c = std.json.decode<zlo.client.operator_llm.UserModelCatalog>(r#"{"selection_enabled":false,"models":[],"model_entries":[]}"#)?
+    assert !c.selection_enabled && c.workspace_default is .None
+    let m = std.json.decode<zlo.client.operator_llm.LlmModelsResult>(r#"{"ok":true,"models":["a"],"model_entries":[{"id":"a","input_modalities":["text","smell"],"output_modalities":[]}],"message":""}"#)?
+    assert m.model_entries[0].input_modalities.list == [zlo.client.operator_llm.LlmModelModality.Text]
+}
+
+test "extensions, their surfaces and their setup decode as the engine sends them" {
+    let l = std.json.decode<zlo.client.extension.ExtensionList>(r#"{"extensions":[{"package_ref":{"kind":"extension","id":"telegram"},"display_name":"Telegram","runtime":"first_party","description":"Talk to ZLO in Telegram.","tools":["telegram.send_message"],"installation_state":"setup_needed","activation_error":"vendor wiring failed","version":"0.1.0","onboarding":{"credential_instructions":"Configure it."},"surfaces":[{"kind":"tool"},{"kind":"channel","inbound":true,"outbound":true,"connection":{"channel":"telegram","display_name":"Telegram","strategy":"web_generated_code","instructions":"Send the code.","input_placeholder":"","submit_label":"Connect","error_message":"Try again."}},{"kind":"auth"},{"kind":"hologram"}],"install_scope":"private"},{"package_ref":{"kind":"extension","id":"x"},"display_name":"X","installation_state":"quarantined"}]}"#)?
+    let t = l.extensions[0].clone()
+    assert t.id() == "telegram" && t.is_channel() && t.installation_state.known() == .Some(.SetupNeeded) && t.surfaces.list.len() == 3
+    let x = l.extensions[1].clone()
+    assert !x.is_channel() && x.installation_state.known() is .None && x.consent is .None
+    let s = std.json.decode<zlo.client.extension.RebornSetupExtensionResponse>(r#"{"package_ref":{"id":"notion","kind":"extension"},"phase":"setup_needed","payload":{"kind":"extension_list","count":1,"extensions":[]},"blockers":[{"kind":"auth","ref_id":"a"},{"kind":"weather"}],"secrets":[{"name":"token","optional":false,"prompt":"notion credential","provided":false,"provider":"notion","setup":{"kind":"oauth","scopes":[],"invocation_id":"cd98","account_label":"notion notion"}},{"name":"k","optional":true,"prompt":"p","provided":true,"provider":"g","setup":{"kind":"manual_token"}}]}"#)?
+    assert s.phase.known() == .Some(.SetupNeeded) && s.blockers.list == [zlo.client.extension.LifecycleReadinessBlocker.Auth { ref_id: .Some("a") }]
+    assert s.secrets[0].setup.known() == .Some(.OAuth { account_label: "notion notion", scopes: [], invocation_id: "cd98" })
+    assert s.secrets[1].setup.known() == .Some(.ManualToken) && s.fields.is_empty()
+}
+
+test "skills and credits decode as the engine sends them" {
+    let l = std.json.decode<RebornSkillListResponse>(r#"{"skills":[{"name":"coding","description":"Best practices","version":"1.0.0","trust":"trusted","source":"system","source_kind":"system","keywords":["edit"],"usage_hint":"Type `/coding`.","has_requirements":false,"has_scripts":false,"can_edit":false,"can_delete":false}],"count":1}"#)?
+    assert l.auto_activate_learned && l.skills[0].auto_activate && l.skills[0].source.known() == .Some(.System)
+    assert std.json.decode<RebornSkillSearchResponse>(r#"{"catalog":[{"slug":"pdf"}],"installed":[],"registry_url":""}"#)?.catalog[0].text == r#"{"slug":"pdf"}"#
+    let c = std.json.decode<RebornTraceCreditsResponse>(r#"{"enrolled":false,"pending_credit":-0.0,"final_credit":-0.0,"delayed_credit_delta":-0.0,"submissions_total":0,"submissions_submitted":0,"submissions_accepted":0,"submissions_revoked":0,"submissions_expired":0,"credit_events_total":0,"recent_explanations":["0 submitted trace(s)."],"manual_review_hold_count":0,"note":"Local view as of last sync."}"#)?
+    assert !c.enrolled && c.pending_credit == 0.0 && c.recent_explanations.len() == 1 && c.last_submission_at is .None && c.holds.is_empty()
+    assert std.json.decode<RebornAccountTracesResponse>(r#"{"enrolled":false,"traces":[]}"#)?.traces.is_empty()
+}
+
+test "how a remote server signs in is said the engine's way" {
+    assert std.json.encode(zlo.client.extension.HostedMcpAuthSelection.NoAuth) == r#"{"kind":"no_auth"}"#
+    assert std.json.encode(zlo.client.extension.HostedMcpAuthSelection.OAuth {}) == r#"{"kind":"oauth"}"#
+}
+
+priv fn standin() -> zlo.client.operator_llm.LlmProviderView {
+    zlo.client.operator_llm.LlmProviderView {
+        id: "standin", description: "", adapter: "open_ai_completions", default_model: "a", builtin: false, active: true,
+        active_model: .Some("b"), api_key_required: false, accepts_api_key: true, api_key_set: false, can_list_models: true,
+    }
+}
+
+test "the settings writes hit their routes with the bodies the engine reads" {
+    provide { zlo.client.fake.Loopback } {
+        let c = zlo.client.fake.client()?
+        let port = std.sync.Channel.new<u16>(1)
+        let seen = scope {
+            let t = fork { zlo.client.fake.run(port, [
+                zlo.client.fake.route("/llm/test-connection ", 200, r#"{"ok":true,"message":"connection ok"}"#),
+                zlo.client.fake.route("PUT /api/webchat/v2/llm/model-policy ", 200, r#"{"selection_enabled":true,"models":["a"]}"#),
+                zlo.client.fake.route("/llm/providers ", 200, r#"{"providers":[]}"#),
+                zlo.client.fake.route("/setup ", 200, r#"{"package_ref":{"kind":"extension","id":"g"},"phase":"active"}"#),
+                zlo.client.fake.route("/pairing/unpair ", 204, ""),
+                zlo.client.fake.route("/account-login-link ", 200, r#"{"minted":false,"enrolled":false}"#),
+                zlo.client.fake.route("", 200, r#"{"success":true,"message":"Done."}"#),
+            ]) }
+            c.conn.base_url = zlo.client.fake.ready(port)
+            assert (test_llm_connection(c, standin()) ?? zlo.client.operator_llm.LlmProbeResult { ok: false, message: "" }).ok
+            assert (try set_model_policy(c, "a", ["a"])).is_ok()
+            assert (try set_provider_key(c, standin(), "sk-1")).is_ok()
+            assert (try use_model_server(c, standin(), "http://h:1/v1", "q")).is_ok()
+            let secrets: Map<str, str> = Map.new()
+            secrets.insert("token", "s3")
+            assert (try submit_extension_setup(c, "g", move secrets, Map.new())).is_ok()
+            assert (try unpair_extension(c, "tele gram")).is_ok()
+            assert (try import_extension(c, std.bytes.of_str("PK"))).is_ok()
+            assert (try update_skill(c, "my skill", "# Hi")).is_ok()
+            assert (try remove_skill(c, "pdf")).is_ok()
+            assert (try trace_account_login_link(c)).is_ok()
+            zlo.client.fake.stop(c)
+            std.tasks.Task.join_ok(move t)
+        }
+        std.sync.Channel.release(move port)
+        // The model it runs on now, not its default.
+        assert seen[0].body == r#"{"provider_id":"standin","adapter":"open_ai_completions","base_url":null,"model":"b"}"#
+        assert seen[1].body == r#"{"workspace_default":"a","allowed_models":["a"]}"#
+        assert seen[2].body.contains(r#""default_model":"a","api_key":"sk-1"}"#)
+        assert seen[3].body.contains(r#""base_url":"http://h:1/v1","default_model":"q","set_active":true,"model":"q"}"#)
+        assert seen[4].line == "POST /api/webchat/v2/extensions/g/setup HTTP/1.1"
+        assert seen[4].body.ends_with(r#""action":"submit","payload":{"secrets":{"token":"s3"},"fields":{}}}"#)
+        assert seen[5].line == "POST /api/webchat/v2/extensions/tele%20gram/pairing/unpair HTTP/1.1" && seen[5].body == ""
+        assert seen[6].body == "PK"
+        assert seen[7].line == "PUT /api/webchat/v2/skills/my%20skill HTTP/1.1" && seen[8].line.starts_with("DELETE ")
+        assert seen[9].body == ""
+    }
+}

@@ -1,0 +1,113 @@
+/// The model providers and what a person may switch between: the shapes of
+/// `/llm/*`, used by `settings`. Keys never come back; a provider only says
+/// whether one is stored.
+namespace zlo.client.operator_llm
+
+/// The code a person enters at `verification_uri` to sign Codex in; the engine
+/// waits for it in the background.
+@derive(std.Json, std.Eq)
+pub struct CodexLoginStart {
+    pub user_code: str
+    pub verification_uri: str
+}
+
+/// Every provider and the active selection.
+@derive(std.Json, std.Eq)
+pub struct LlmConfigSnapshot {
+    pub providers: Vec<LlmProviderView>
+    pub active: Option<LlmActiveSelection> = .None
+    /// What the operator lets people switch between, for the active provider.
+    pub user_model_policy: Option<ModelSelectionPolicy> = .None
+}
+
+@derive(std.Json, std.Eq)
+pub struct LlmProviderView {
+    pub id: str
+    pub description: str
+    /// The protocol it speaks (`open_ai_completions`, `anthropic`).
+    pub adapter: str
+    pub default_model: str
+    pub base_url: Option<str> = .None
+    /// False for one the operator added.
+    pub builtin: bool
+    pub active: bool
+    /// Present only while `active`.
+    pub active_model: Option<str> = .None
+    pub api_key_required: bool
+    /// It takes a key at all, required or not.
+    pub accepts_api_key: bool
+    /// A key is stored (never the key).
+    pub api_key_set: bool
+    pub can_list_models: bool
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct LlmActiveSelection {
+    pub provider_id: str
+    pub model: Option<str> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct SetActiveLlmRequest {
+    pub provider_id: str
+    pub model: Option<str> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct LlmProbeResult {
+    pub ok: bool
+    pub message: str
+}
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum LlmModelModality { Text, Image, Audio, Video, Embedding }
+
+/// A model and what goes in and comes out of it, for showing only.
+@derive(std.Json, std.Eq)
+pub struct LlmModelCatalogEntry {
+    pub id: str
+    pub input_modalities: zlo.client.Items<LlmModelModality> = zlo.client.Items {}
+    pub output_modalities: zlo.client.Items<LlmModelModality> = zlo.client.Items {}
+}
+
+@derive(std.Json, std.Eq)
+pub struct LlmModelsResult {
+    pub ok: bool
+    pub models: Vec<str> = []
+    pub model_entries: Vec<LlmModelCatalogEntry> = []
+    pub message: str
+}
+
+@derive(std.Json, std.Eq)
+pub struct ModelSelectionPolicy {
+    pub provider_id: str
+    pub workspace_default: str
+    pub allowed_models: Vec<str>
+    pub model_entries: Vec<LlmModelCatalogEntry> = []
+}
+
+/// The models a person may switch between.
+@derive(std.Json, std.Eq)
+pub struct UserModelCatalog {
+    /// False until an operator saved a list for the active provider.
+    pub selection_enabled: bool
+    pub workspace_default: Option<str> = .None
+    pub models: Vec<str> = []
+    pub model_entries: Vec<LlmModelCatalogEntry> = []
+}
+
+@derive(std.Json, std.Eq)
+pub struct SetUserModelPolicyRequest {
+    pub workspace_default: str
+    pub allowed_models: Vec<str>
+    /// Nothing keeps what an earlier detailed list said; an empty one clears it.
+    @std.Json(omit_empty: true) pub model_entries: Option<Vec<LlmModelCatalogEntry>> = .None
+}
+
+/// A person's own choice; nothing follows the workspace default.
+@derive(std.Json, std.Eq, std.Show)
+pub struct UserModelPreference { pub model: Option<str> = .None }
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct SetUserModelPreferenceRequest { pub model: Option<str> = .None }

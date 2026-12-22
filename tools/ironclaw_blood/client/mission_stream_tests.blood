@@ -14,7 +14,8 @@ test "mission hints arrive in order and other frames are passed over" {
             let end = follow(c, cancel.token(), { _ => true }, { ev => got.push(ev.clone()); ev.revision < 35 })
             assert end is .Superseded && [h.revision for h in got] == [31, 33, 35]
             assert got[0].kind.known() == .Some(.Present) && got[0].present is .Some(d) && d.action.known() == .Some(.OpenPlace) && d.message == .Some("See")
-            assert got[1].thread_ids == ["t-1"]
+            let changed = got[1].thread_ids.clone()
+            assert changed == ["t-1"]
             assert got[2].live_verb is .Some(v) && v.verb == "Reading"
             zlo.client.fake.stop(c)
             std.tasks.Task.join_ok(move t)

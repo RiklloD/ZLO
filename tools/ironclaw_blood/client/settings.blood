@@ -1,0 +1,455 @@
+/// The settings pages: tool permissions, models, extensions, skills and Trace
+/// Commons. The extension types are in `extension`, the model ones in
+/// `operator_llm`, the config ones in `operator`.
+namespace zlo.client.settings
+
+// --- tool permissions ---
+
+/// What a tool may do; `Default` clears its own setting.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum SettingsToolPermissionState { Default, AlwaysAllow, AskEachTime, Disabled }
+
+/// The value of a `tool.<capability>` entry of `tools`.
+@derive(std.Json, std.Eq)
+pub struct ToolPermission {
+    pub name: str
+    pub description: str = ""
+    pub state: zlo.client.Maybe<SettingsToolPermissionState>
+    pub default_state: Option<zlo.client.Maybe<SettingsToolPermissionState>> = .None
+    pub locked: bool = false
+    /// `override` when this tool has its own setting; otherwise it follows the
+    /// global auto-approve switch (`global`) or a hard floor.
+    pub effective_source: Option<str> = .None
+}
+
+pub fn ToolPermission.has_override(t: ToolPermission) -> bool { t.effective_source is .Some(s) && s == "override" }
+
+@derive(std.Json, Copy)
+priv struct EnabledBody { enabled: bool }
+
+@derive(std.Json, Copy)
+priv struct StateBody { state: SettingsToolPermissionState }
+
+/// `agent.auto_approve_tools` and one `tool.<capability>` entry per tool.
+pub fn tools(c: zlo.client.Client) -> zlo.client.operator.RebornOperatorConfigListResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get("${zlo.client.V2}/settings/tools")?
+}
+
+pub fn set_auto_approve(c: zlo.client.Client, enabled: bool) -> zlo.client.operator.RebornOperatorConfigGetResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.post("${zlo.client.V2}/settings/tools", EnabledBody { enabled })?
+}
+
+pub fn set_tool_permission(c: zlo.client.Client, capability_id: str, state: SettingsToolPermissionState) -> zlo.client.operator.RebornOperatorConfigGetResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.post("${zlo.client.V2}/settings/tools/${zlo.client.seg(capability_id)}", StateBody { state })?
+}
+
+// --- models ---
+
+pub fn llm_config(c: zlo.client.Client) -> zlo.client.operator_llm.LlmConfigSnapshot
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get("${zlo.client.V2}/llm/providers")?
+}
+
+pub fn set_active_llm(c: zlo.client.Client, provider_id: str, model: Option<str>) -> zlo.client.operator_llm.LlmConfigSnapshot
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let body = zlo.client.operator_llm.SetActiveLlmRequest { provider_id: provider_id.clone(), model: model.clone() }
+    c.post("${zlo.client.V2}/llm/active", body)?
+}
+
+/// The models a person may switch between.
+pub fn model_catalog(c: zlo.client.Client) -> zlo.client.operator_llm.UserModelCatalog
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get("${zlo.client.V2}/llm/models")?
+}
+
+/// Replaces that list for the active provider (operator only).
+pub fn set_model_policy(c: zlo.client.Client, workspace_default: str, allowed_models: Vec<str>) -> zlo.client.operator_llm.UserModelCatalog
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let body = zlo.client.operator_llm.SetUserModelPolicyRequest {
+        workspace_default: workspace_default.clone(),
+        allowed_models: allowed_models.clone(),
+    }
+    zlo.client.put_json(c, "${zlo.client.V2}/llm/model-policy", body)?
+}
+
+/// Nothing goes back to the workspace default.
+pub fn set_model_preference(c: zlo.client.Client, model: Option<str>) -> zlo.client.operator_llm.UserModelPreference
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.put_json(c, "${zlo.client.V2}/llm/model-preference", zlo.client.operator_llm.SetUserModelPreferenceRequest { model: model.clone() })?
+}
+
+@derive(std.Json)
+priv struct ProbeBody {
+    provider_id: str
+    adapter: str
+    base_url: Option<str>
+    @std.Json(omit_empty: true) model: Option<str> = .None
+}
+
+/// Asks the provider for its models, with its stored key.
+pub fn list_models(c: zlo.client.Client, p: zlo.client.operator_llm.LlmProviderView) -> zlo.client.operator_llm.LlmModelsResult
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let body = ProbeBody { provider_id: p.id.clone(), adapter: p.adapter.clone(), base_url: p.base_url.clone() }
+    c.post("${zlo.client.V2}/llm/list-models", body)?
+}
+
+/// Tries the provider with its stored key and default model.
+pub fn test_llm_connection(c: zlo.client.Client, p: zlo.client.operator_llm.LlmProviderView) -> zlo.client.operator_llm.LlmProbeResult
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let model = p.active_model.clone() ?? p.default_model.clone()
+    let body = ProbeBody { provider_id: p.id.clone(), adapter: p.adapter.clone(), base_url: p.base_url.clone(), model: .Some(model) }
+    c.post("${zlo.client.V2}/llm/test-connection", body)?
+}
+
+/// Removes a provider the operator added, and its stored key.
+pub fn delete_llm_provider(c: zlo.client.Client, id: str) -> zlo.client.operator_llm.LlmConfigSnapshot
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.post("${zlo.client.V2}/llm/providers/${zlo.client.seg(id)}/delete", zlo.client.NoInput {})?
+}
+
+/// Starts signing in with ChatGPT by a code. The engine finishes it in the
+/// background and makes Codex active once the code is entered.
+pub fn start_codex_login(c: zlo.client.Client) -> zlo.client.operator_llm.CodexLoginStart
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.post("${zlo.client.V2}/llm/codex/login", zlo.client.NoInput {})?
+}
+
+/// A provider to save. It may carry a key, so it is never shown or logged.
+@derive(std.Json)
+priv struct ProviderBody {
+    id: str
+    client_action_id: str
+    adapter: str
+    base_url: Option<str>
+    default_model: str
+    @std.Json(omit_empty: true) api_key: Option<str> = .None
+    @std.Json(omit_empty: true) set_active: Option<bool> = .None
+    @std.Json(omit_empty: true) model: Option<str> = .None
+}
+
+/// Stores a new key for a provider. The engine encrypts it; this request is the
+/// only other place it exists.
+pub fn set_provider_key(c: zlo.client.Client, p: zlo.client.operator_llm.LlmProviderView, api_key: str) -> zlo.client.operator_llm.LlmConfigSnapshot
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let body = ProviderBody {
+        id: p.id.clone(),
+        client_action_id: zlo.client.action_id(),
+        adapter: p.adapter.clone(),
+        base_url: p.base_url.clone(),
+        default_model: p.default_model.clone(),
+        api_key: .Some(api_key.clone()),
+    }
+    c.post("${zlo.client.V2}/llm/providers", body)?
+}
+
+/// Saves the address of a model server of the person's own, and runs on `model`
+/// there.
+pub fn use_model_server(c: zlo.client.Client, p: zlo.client.operator_llm.LlmProviderView, address: str, model: str) -> zlo.client.operator_llm.LlmConfigSnapshot
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let body = ProviderBody {
+        id: p.id.clone(),
+        client_action_id: zlo.client.action_id(),
+        adapter: p.adapter.clone(),
+        base_url: .Some(address.clone()),
+        default_model: model.clone(),
+        set_active: .Some(true),
+        model: .Some(model.clone()),
+    }
+    c.post("${zlo.client.V2}/llm/providers", body)?
+}
+
+// --- extensions ---
+
+pub fn extensions(c: zlo.client.Client) -> zlo.client.extension.ExtensionList needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get("${zlo.client.V2}/extensions")?
+}
+
+pub fn extension_registry(c: zlo.client.Client) -> zlo.client.extension.RebornExtensionRegistryResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get("${zlo.client.V2}/extensions/registry")?
+}
+
+@derive(std.Json)
+priv struct InstallBody { package_ref: zlo.client.extension.LifecyclePackageRef, client_action_id: str }
+
+@derive(std.Json)
+priv struct ActionBody { client_action_id: str }
+
+priv fn extension_path(id: str) -> str { "${zlo.client.V2}/extensions/${zlo.client.seg(id)}" }
+
+pub fn install_extension(c: zlo.client.Client, package_ref: zlo.client.extension.LifecyclePackageRef) -> zlo.client.extension.RebornExtensionActionResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.post("${zlo.client.V2}/extensions/install", InstallBody { package_ref: package_ref.clone(), client_action_id: zlo.client.action_id() })?
+}
+
+pub fn remove_extension(c: zlo.client.Client, id: str) -> zlo.client.extension.RebornExtensionActionResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.post("${extension_path(id)}/remove", ActionBody { client_action_id: zlo.client.action_id() })?
+}
+
+/// What a person typed into the setup form; the secrets are never shown or
+/// logged.
+@derive(std.Json)
+priv struct SetupAnswers { secrets: Map<str, str>, fields: Map<str, str> }
+
+@derive(std.Json)
+priv struct SetupBody {
+    client_action_id: str
+    @std.Json(omit_empty: true) action: Option<str> = .None
+    @std.Json(omit_empty: true) payload: Option<SetupAnswers> = .None
+}
+
+/// What the extension needs before it runs.
+pub fn extension_setup(c: zlo.client.Client, id: str) -> zlo.client.extension.RebornSetupExtensionResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.post("${extension_path(id)}/setup", SetupBody { client_action_id: zlo.client.action_id() })?
+}
+
+pub fn submit_extension_setup(c: zlo.client.Client, id: str, move secrets: Map<str, str>, move fields: Map<str, str>) -> zlo.client.extension.RebornSetupExtensionResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let body = SetupBody {
+        client_action_id: zlo.client.action_id(),
+        action: .Some("submit"),
+        payload: .Some(SetupAnswers { secrets: move secrets, fields: move fields }),
+    }
+    c.post("${extension_path(id)}/setup", body)?
+}
+
+/// A short code the person sends to the channel's bot.
+pub fn mint_pairing_code(c: zlo.client.Client, id: str) -> zlo.client.extension.PairingCode
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.post("${extension_path(id)}/pairing/mint", zlo.client.NoInput {})?
+}
+
+pub fn pairing_status(c: zlo.client.Client, id: str) -> zlo.client.extension.PairingStatus
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get("${extension_path(id)}/pairing/status")?
+}
+
+pub fn unpair_extension(c: zlo.client.Client, id: str) needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.act(.Post, "${extension_path(id)}/pairing/unpair", "")?
+}
+
+@derive(std.Json)
+priv struct RegisterBody {
+    desired_id: str
+    desired_name: str
+    endpoint: str
+    auth_selection: zlo.client.extension.HostedMcpAuthSelection
+}
+
+/// Registers a remote MCP server as an extension. The engine asks the address;
+/// credentials are entered afterwards in setup.
+pub fn register_hosted_mcp(c: zlo.client.Client, id: str, name: str, endpoint: str, auth: zlo.client.extension.HostedMcpAuthSelection) -> zlo.client.extension.HostedMcpRegistered
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let body = RegisterBody { desired_id: id.clone(), desired_name: name.clone(), endpoint: endpoint.clone(), auth_selection: auth.clone() }
+    c.post("${zlo.client.V2}/extensions/register-hosted-mcp", body)?
+}
+
+/// Uploads a tool bundle, a zip (operator only).
+pub fn import_extension(c: zlo.client.Client, move bundle: Vec<u8>) -> zlo.client.extension.RebornExtensionActionResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let bytes = zlo.client.send_file(c, "${zlo.client.V2}/extensions/import", "application/zip", move bundle)?
+    zlo.client.decode(bytes)?
+}
+
+// --- skills ---
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum RebornSkillTrustLevel { Trusted, Installed }
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum RebornSkillSourceKind { User, Installed, Workspace, System }
+
+@derive(std.Json, std.Eq)
+pub struct RebornSkillInfo {
+    pub name: str
+    pub description: str
+    pub version: str
+    pub trust: zlo.client.Maybe<RebornSkillTrustLevel>
+    pub source: zlo.client.Maybe<RebornSkillSourceKind>
+    pub source_kind: zlo.client.Maybe<RebornSkillSourceKind>
+    pub keywords: Vec<str> = []
+    pub usage_hint: Option<str> = .None
+    pub setup_hint: Option<str> = .None
+    pub bundle_path: Option<str> = .None
+    pub install_source_url: Option<str> = .None
+    pub has_requirements: bool = false
+    pub has_scripts: bool = false
+    pub can_edit: bool = false
+    pub can_delete: bool = false
+    /// False: it runs only when named with `/name`.
+    pub auto_activate: bool = true
+}
+
+@derive(std.Json, std.Eq)
+pub struct RebornSkillListResponse {
+    pub skills: Vec<RebornSkillInfo>
+    pub count: u64
+    /// The switch for every skill at once; off, a skill runs only when named.
+    pub auto_activate_learned: bool = true
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct RebornSkillContentResponse {
+    pub name: str
+    pub content: str
+}
+
+@derive(std.Json, std.Eq)
+pub struct RebornSkillSearchResponse {
+    /// The catalog's own entries, as sent.
+    pub catalog: Vec<zlo.client.Json> = []
+    pub installed: Vec<RebornSkillInfo> = []
+    pub registry_url: str = ""
+    pub catalog_error: Option<str> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct RebornSkillActionResponse {
+    pub success: bool
+    pub message: str
+}
+
+@derive(std.Json)
+priv struct ContentBody { content: str }
+
+@derive(std.Json)
+priv struct QueryBody { query: str }
+
+@derive(std.Json)
+priv struct NameBody { name: str }
+
+priv fn skill_path(name: str) -> str { "${zlo.client.V2}/skills/${zlo.client.seg(name)}" }
+
+pub fn skills(c: zlo.client.Client) -> RebornSkillListResponse needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get("${zlo.client.V2}/skills")?
+}
+
+pub fn skill_content(c: zlo.client.Client, name: str) -> RebornSkillContentResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get(skill_path(name))?
+}
+
+pub fn set_skill_auto_activate(c: zlo.client.Client, name: str, enabled: bool) -> RebornSkillActionResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.post("${skill_path(name)}/auto-activate", EnabledBody { enabled })?
+}
+
+/// Replaces an editable skill's SKILL.md; the engine checks it again.
+pub fn update_skill(c: zlo.client.Client, name: str, content: str) -> RebornSkillActionResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.put_json(c, skill_path(name), ContentBody { content: content.clone() })?
+}
+
+/// The switch for every skill at once.
+pub fn set_auto_activate_learned(c: zlo.client.Client, enabled: bool) -> RebornSkillActionResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.post("${zlo.client.V2}/skills/auto-activate-learned", EnabledBody { enabled })?
+}
+
+pub fn remove_skill(c: zlo.client.Client, name: str) -> RebornSkillActionResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let bytes = c.call(.Delete, skill_path(name), "")?
+    zlo.client.decode(bytes)?
+}
+
+pub fn search_skills(c: zlo.client.Client, query: str) -> RebornSkillSearchResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.post("${zlo.client.V2}/skills/search", QueryBody { query: query.clone() })?
+}
+
+/// Installs a catalog skill by name; the engine fetches and scans it.
+pub fn install_skill(c: zlo.client.Client, name: str) -> RebornSkillActionResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.post("${zlo.client.V2}/skills/install", NameBody { name: name.clone() })?
+}
+
+// --- Trace Commons ---
+//
+// Its two writes refuse any body, even `{}` (413).
+
+/// One trace that waits for the person's yes before it is submitted.
+@derive(std.Json, std.Eq, std.Show)
+pub struct RebornTraceHold {
+    pub submission_id: str
+    pub reason: str
+}
+
+/// A person's credit, as of the last sync. Not taking part is all zeros, not a
+/// failure.
+@derive(std.Json, std.Eq)
+pub struct RebornTraceCreditsResponse {
+    pub enrolled: bool
+    pub pending_credit: f32
+    pub final_credit: f32
+    pub delayed_credit_delta: f32
+    pub submissions_total: u32
+    pub submissions_submitted: u32
+    pub submissions_accepted: u32
+    pub submissions_revoked: u32
+    pub submissions_expired: u32
+    pub credit_events_total: u32
+    pub last_submission_at: Option<zlo.client.Stamp> = .None
+    pub last_credit_sync_at: Option<zlo.client.Stamp> = .None
+    pub recent_explanations: Vec<str> = []
+    pub manual_review_hold_count: u32 = 0
+    pub holds: Vec<RebornTraceHold> = []
+    /// What these numbers are, in the server's words.
+    pub note: str
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct RebornAccountTrace {
+    pub submission_id: str
+    pub status: str
+    pub pending_credit: f32
+    pub final_credit: Option<f32> = .None
+    pub received_at: Option<str> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct RebornAccountTracesResponse {
+    pub enrolled: bool
+    /// Newest first.
+    pub traces: Vec<RebornAccountTrace>
+}
+
+/// False: there was no such held trace.
+@derive(std.Json, Copy, Eq, Show)
+pub struct RebornTraceHoldAuthorizeResponse { pub authorized: bool }
+
+/// A one-time link into the person's account: a credential, so it has no
+/// `Show`. Open it, never log or keep it.
+@derive(std.Json)
+pub struct RebornAccountLoginLinkResponse {
+    pub minted: bool
+    pub enrolled: bool
+    pub url: Option<str> = .None
+}
+
+pub fn trace_credits(c: zlo.client.Client) -> RebornTraceCreditsResponse needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get("${zlo.client.V2}/traces/credit")?
+}
+
+pub fn account_traces(c: zlo.client.Client) -> RebornAccountTracesResponse needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get("${zlo.client.V2}/traces/account")?
+}
+
+/// Submits a trace held for the person's privacy review, as it is.
+pub fn authorize_trace_hold(c: zlo.client.Client, submission_id: str) -> RebornTraceHoldAuthorizeResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.post_empty(c, "${zlo.client.V2}/traces/holds/${zlo.client.seg(submission_id)}/authorize")?
+}
+
+/// Makes a one-time login link. Every call uses one up.
+pub fn trace_account_login_link(c: zlo.client.Client) -> RebornAccountLoginLinkResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.post_empty(c, "${zlo.client.V2}/traces/account-login-link")?
+}

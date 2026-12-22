@@ -1,0 +1,237 @@
+/// Plugins: consent, a plugin's own settings, and its places in the app.
+///
+/// A plugin is an extension package; the engine does everything on its behalf
+/// and the app only draws what comes back. An older engine answers 404 on these
+/// routes: that means "no plugins here", and nothing is shown.
+namespace zlo.client.plugins
+
+/// Most bytes of a plugin's reply the app reads. The engine caps a tree at 64
+/// KB; this leaves room for the envelope and stops there.
+priv const MAX_REPLY_BYTES: u64 = 262_144
+priv const PLAIN_MS: u64 = 30_000
+
+// --- lifecycle state and consent ---
+
+/// Where an installed extension stands.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum PluginState {
+    Uninstalled
+    SetupNeeded
+    Active
+    /// Installed, but nothing runs until the person allows what it asks for.
+    ConsentRequired
+    /// The package changed after it was allowed.
+    Tampered
+}
+
+/// What a plugin asks for, pinned to the package digest it was read from.
+@derive(std.Json, std.Eq)
+pub struct Consent {
+    pub digest: str
+    pub requests: Vec<ConsentRequest> = []
+}
+
+@derive(std.Json, std.Eq)
+pub struct ConsentRequest {
+    pub kind: zlo.client.Maybe<RequestKind>
+    pub title: str
+    pub detail: str = ""
+}
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum RequestKind { Tool, Network, Credential, Hook, UiSlot, Setting, Service }
+
+@derive(std.Json)
+priv struct GrantConsent { digest: str, client_action_id: str }
+
+/// The answer to a lifecycle command; only the message is shown.
+@derive(std.Json, std.Eq, std.Show)
+pub struct LifecycleReply { pub message: Option<str> = .None }
+
+// --- settings ---
+
+/// A kind this version cannot draw leaves its setting out.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum SettingKind { Switch, Choice, Text, Number }
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct SettingOption {
+    pub value: zlo.client.Json
+    pub label: str
+    pub description: Option<str> = .None
+}
+
+/// One setting as the plugin declares it, with its current value.
+@derive(std.Json, std.Eq)
+pub struct PluginSetting {
+    pub id: str
+    pub kind: zlo.client.Maybe<SettingKind>
+    pub label: str
+    pub description: Option<str> = .None
+    pub section: Option<str> = .None
+    pub options: Vec<SettingOption> = []
+    pub default: zlo.client.Json = zlo.client.Json {}
+    pub value: zlo.client.Json = zlo.client.Json {}
+}
+
+/// The value in effect: the saved one, else the default.
+pub fn PluginSetting.effective(s: PluginSetting) -> zlo.client.Json {
+    if s.value.is_null() { s.default.clone() } else { s.value.clone() }
+}
+
+@derive(std.Json, std.Eq)
+pub struct PluginSettings { pub settings: Vec<PluginSetting> = [] }
+
+@derive(std.Json)
+priv struct SettingValue { value: zlo.client.Json }
+
+// --- places in the app ---
+
+/// Where a slot mounts. One this version does not know is ignored.
+@derive(std.Json, Copy, Eq, Show)
+pub enum SlotKind {
+    @std.Json(rename: "panel.tab") PanelTab
+    @std.Json(rename: "sidebar.session_row.badge") SessionBadge
+    @std.Json(rename: "settings.page") SettingsPage
+    /// A button in the composer that sends the thread to the computer the plugin
+    /// offers (`environment`); the app draws it.
+    @std.Json(rename: "composer.action") ComposerAction
+}
+
+/// The most another computer's agents may do through a link to it.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Ord, Show)
+pub enum PeerLinkAccess { ReadOnly, Operate, Full }
+
+/// The computer a `ComposerAction` slot sends threads to.
+@derive(std.Json, std.Eq)
+pub struct SlotEnvironment {
+    pub label: str
+    /// Its address; a link to it carries this among its `urls`.
+    pub url: str
+    pub access: zlo.client.Maybe<PeerLinkAccess> = .Known(.Operate)
+    /// Where the person signs in and gets the one-time link code.
+    pub sign_in_url: Option<str> = .None
+}
+
+@derive(std.Json, std.Eq)
+pub struct Slot {
+    pub extension_id: str
+    pub slot_id: str
+    pub slot: zlo.client.Maybe<SlotKind>
+    pub title: str
+    pub icon: Option<str> = .None
+    pub environment: Option<SlotEnvironment> = .None
+}
+
+@derive(std.Json, std.Eq)
+pub struct SlotList { pub slots: Vec<Slot> = [] }
+
+/// What a render or an event is about.
+@derive(std.Json, std.Eq, std.Hash, std.Show)
+pub struct SlotContext { pub thread_id: Option<str> = .None }
+
+@derive(std.Json)
+priv struct RenderRequest { extension_id: str, slot_id: str, context: SlotContext }
+
+@derive(std.Json)
+priv struct EventRequest { extension_id: str, slot_id: str, context: SlotContext, action: str, payload: zlo.client.Json }
+
+/// A tree to draw, or the plugin's plain reason (also when the tree breaks the
+/// app's own limits).
+@derive(std.Eq)
+pub enum UiReply {
+    Tree(zlo.client.plugin_ui.Node)
+    Error(str)
+}
+
+@derive(std.Json)
+priv struct RawReply { tree: zlo.client.Json = zlo.client.Json {}, error: Option<str> = .None }
+
+/// `{"tree": node}` or `{"error": reason}`.
+pub fn UiReply.from_json(text: str) -> UiReply fails { zlo.client.Failure } {
+    let raw = zlo.client.decode<RawReply>(std.bytes.of_str(text))?
+    if raw.error is .Some(reason) { return .Error(reason.clone()) }
+    if raw.tree.is_null() { return .Error("The plugin sent nothing to show.") }
+    try { .Tree(zlo.client.plugin_ui.decode(raw.tree.text)?) } catch { e => .Error(e.words()) }
+}
+
+// --- the calls ---
+
+/// The plugin's settings with their current values.
+pub fn settings(c: zlo.client.Client, extension_id: str) -> PluginSettings needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get("${zlo.client.V2}/extensions/${zlo.client.seg(extension_id)}/settings")?
+}
+
+/// Saves one setting; a refusal carries the plugin's own sentence
+/// (`plain_reason`).
+pub fn put_setting(c: zlo.client.Client, extension_id: str, setting_id: str, value: zlo.client.Json) -> PluginSetting
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let path = "${zlo.client.V2}/extensions/${zlo.client.seg(extension_id)}/settings/${zlo.client.seg(setting_id)}"
+    let text = send_plain(c, .Put, path, std.json.encode(SettingValue { value: value.clone() }))?
+    zlo.client.decode(std.bytes.of_str(text))?
+}
+
+/// Allows what the plugin asks for, at the digest the person reviewed.
+pub fn grant_consent(c: zlo.client.Client, extension_id: str, digest: str) -> LifecycleReply
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let body = GrantConsent { digest: digest.clone(), client_action_id: zlo.client.action_id() }
+    c.post("${zlo.client.V2}/extensions/${zlo.client.seg(extension_id)}/consent", body)?
+}
+
+pub fn ui_slots(c: zlo.client.Client) -> SlotList needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get("${zlo.client.V2}/plugin-ui/slots")?
+}
+
+pub fn ui_render(c: zlo.client.Client, extension_id: str, slot_id: str, context: SlotContext) -> UiReply
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let body = RenderRequest { extension_id: extension_id.clone(), slot_id: slot_id.clone(), context: context.clone() }
+    UiReply.from_json(send_plain(c, .Post, "${zlo.client.V2}/plugin-ui/render", std.json.encode(body))?)?
+}
+
+pub fn ui_event(c: zlo.client.Client, extension_id: str, slot_id: str, context: SlotContext, action: str, payload: zlo.client.Json) -> UiReply
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let body = EventRequest {
+        extension_id: extension_id.clone(),
+        slot_id: slot_id.clone(),
+        context: context.clone(),
+        action: action.clone(),
+        payload: payload.clone(),
+    }
+    UiReply.from_json(send_plain(c, .Post, "${zlo.client.V2}/plugin-ui/event", std.json.encode(body))?)?
+}
+
+/// Like `Client.call`, but a refusal keeps the plugin's sentence as it wrote it,
+/// and a reply past `MAX_REPLY_BYTES` is refused: a plugin cannot make the app
+/// hold an unbounded one.
+priv fn send_plain(c: zlo.client.Client, method: http.Method, path: str, body: str) -> str
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let a = zlo.client.send_once(c, method, path, body, PLAIN_MS, MAX_REPLY_BYTES)?
+    let text = std.text.from_utf8_lossy(a.body)
+    if a.status >= 200u16 && a.status < 300u16 { return text }
+    if prose_reason(text) is .Some(message) {
+        fail zlo.client.Failure { kind: .Api, message: message.clone(), status: a.status, code: "" }
+    }
+    fail zlo.client.Failure.from_status(a.status, text)
+}
+
+@derive(std.Json)
+priv struct Reasons {
+    error: zlo.client.Json = zlo.client.Json {}
+    message: zlo.client.Json = zlo.client.Json {}
+    reason: zlo.client.Json = zlo.client.Json {}
+}
+
+/// A sentence in an error body, as the plugin wrote it. A code (no spaces) is
+/// left to the ordinary wording.
+priv fn prose_reason(text: str) -> Option<str> {
+    let body = std.json.decode<Reasons>(text) catch { std.json.Bad { .. } => return .None }
+    for j in [body.error, body.message, body.reason] {
+        let said = (j.read<str>() ?? "").trim().clone()
+        if said.contains(" ") && said.len() <= 300 { return .Some(said) }
+    }
+    .None
+}

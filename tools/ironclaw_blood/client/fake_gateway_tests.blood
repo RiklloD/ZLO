@@ -70,6 +70,8 @@ priv fn answer_to(line: str, routes: Vec<Route>) -> str {
     for x in routes {
         if line.contains(x.path) { r = x.clone(); break }
     }
+    // A 204 has no length, and Blood's client refuses one that says so.
+    if r.status == 204 { return "HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n" }
     "HTTP/1.1 ${r.status} OK\r\ncontent-type: ${r.content_type}\r\ncontent-length: ${r.body.len()}\r\nconnection: close\r\n\r\n${r.body}"
 }
 

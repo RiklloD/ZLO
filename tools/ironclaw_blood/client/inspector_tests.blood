@@ -1,0 +1,41 @@
+namespace zlo.client.inspector
+
+/// One run of an engine 1.2, its long texts cut.
+priv const REAL_RUN: str = r#"{"snapshot":{"activity":[{"event":{"activity_id":null,"iteration":null,"kind":"turn_started","model_call_id":null,"occurred_at":"2026-12-22T21:19:14.449604121Z","summary":{"content":"Turn started","original_bytes":12,"truncated":false}},"sequence":1}],"latest_sequence":17,"model_calls":[{"call_id":"c-1","completed_at":"2026-12-22T21:19:14.452682049Z","duration_ms":7,"effective_model":{"content":"stand-in","original_bytes":8,"truncated":false},"failure_summary":null,"iteration":0,"requested_model":{"content":"interactive_model","original_bytes":17,"truncated":false},"started_at":"2026-12-22T21:19:14.445159640Z","status":"succeeded","usage":{"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"input_tokens":9613,"output_tokens":40}}],"prompt":{"active_skills":[{"content":"available-skills","original_bytes":16,"truncated":false}],"active_skills_truncated":false,"capability_count":66,"captured_at":"2026-12-22T21:19:25.151851437Z","components":[{"content":{"content":"You are an agent","original_bytes":11837,"truncated":true},"estimated_tokens":2971,"kind":"identity","label":{"content":"Identity 1","original_bytes":10,"truncated":false}}],"components_truncated":false,"context_limit":128000,"effective_model":{"content":"stand-in","original_bytes":8,"truncated":false},"identity_message_count":2,"instruction_snippet_count":1,"message_count":8,"reconstructed_prompt":{"content":"Identity 1:","original_bytes":18843,"truncated":true},"requested_model":null,"total_estimated_tokens":4699},"scope":{"run_id":"r-1","tenant_id":"t","thread_id":"t-1","user_id":"u"},"stats":{"cache_creation_input_tokens":{"known_total":0,"unavailable_samples":0},"cache_read_input_tokens":{"known_total":0,"unavailable_samples":0},"calls_per_model":[{"calls":2,"model":{"content":"stand-in","original_bytes":8,"truncated":false}}],"calls_per_model_truncated":false,"failed_tool_calls":0,"input_tokens":{"known_total":19297,"unavailable_samples":0},"output_tokens":{"known_total":80,"unavailable_samples":0},"successful_tool_calls":1,"total_latency_ms":{"known_total":24,"unavailable_samples":0},"total_model_calls":2,"total_tool_calls":1},"stream_id":"s-1","tool_executions":[{"activity_id":"a-1","arguments":{"content":"{\"command\":\"echo gate\"}","original_bytes":23,"truncated":false},"capability_name":{"content":"builtin.shell","original_bytes":13,"truncated":false},"duration_ms":36,"failure_category":null,"failure_summary":null,"model_call_id":null,"output_bytes":81,"result":{"content":"{}","original_bytes":81,"truncated":true},"status":"succeeded"}]}}"#
+
+test "snapshot decodes from gateway shape" {
+    let r = std.json.decode<DiagnosticSnapshotResponse>(REAL_RUN)?
+    let .Some(run) = r.snapshot else { assert false; return }
+    assert run.activity.len() == 1 && run.activity[0].event.kind.known() == .Some(.TurnStarted)
+    assert run.activity[0].event.summary is .Some(s) && s.content == "Turn started"
+    assert run.model_calls[0].status.known() == .Some(.Succeeded) && run.model_calls[0].usage is .Some(u) && u.input_tokens == .Some(9613)
+    assert run.prompt is .Some(p) && p.components[0].kind.known() == .Some(.Identity) && p.requested_model is .None && p.context_limit == .Some(128_000)
+    assert run.tool_executions[0].result_truncated() && run.stats.input_tokens.known_total == 19_297 && run.latest_sequence == 17
+    assert std.json.decode<DiagnosticSnapshotResponse>(r#"{"snapshot":null}"#)?.snapshot is .None
+}
+
+test "updates are a signal to read again and carry nothing" {
+    provide { zlo.client.fake.Loopback } {
+        let c = zlo.client.fake.client()?
+        let port = std.sync.Channel.new<u16>(1)
+        let cancel = std.tasks.CancelSource.new()
+        let body = "event: diagnostic_connected\ndata: {}\n\nevent: diagnostic_update\nid: s-1:1\ndata: {\"sequence\":1}\n\nevent: diagnostic_rebase\nid: s-1:9\ndata: {}\n\n"
+        let seen = scope {
+            let t = fork { zlo.client.fake.run(port, [
+                zlo.client.fake.Route { path: "/events?", status: 200, body: body.clone(), content_type: "text/event-stream" },
+                zlo.client.fake.route("/tools/a-1 ", 200, r#"{"tool":null}"#),
+                zlo.client.fake.route("/runs/r-1 ", 200, REAL_RUN),
+            ]) }
+            c.conn.base_url = zlo.client.fake.ready(port)
+            let n: u64 = 0
+            let end = follow(c, "t 1", "r-1", cancel.token(), { _ => true }, { => n += 1; n < 2 })
+            assert end is .Superseded && n == 2
+            assert (snapshot(c, "t 1", "r-1") ?? .None) is .Some(_) && (tool(c, "t 1", "r-1", "a-1") ?? .None) is .None
+            zlo.client.fake.stop(c)
+            std.tasks.Task.join_ok(move t)
+        }
+        std.tasks.CancelSource.close(move cancel)
+        std.sync.Channel.release(move port)
+        assert seen[0].line.starts_with("GET /api/webchat/v2/operator/inspector/threads/t%201/runs/r-1/events?connection_id=desktop-inspector-")
+    }
+}

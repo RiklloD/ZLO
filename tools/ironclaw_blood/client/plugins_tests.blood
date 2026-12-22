@@ -1,0 +1,99 @@
+namespace zlo.client.plugins
+
+test "plugin states decode and unknown ones do not break the list" {
+    for (wire, want) in [("consent_required", PluginState.ConsentRequired), ("tampered", .Tampered), ("active", .Active), ("setup_needed", .SetupNeeded)] {
+        assert std.json.decode<zlo.client.Maybe<PluginState>>("\"$wire\"")?.known() == .Some(want)
+    }
+    assert std.json.decode<zlo.client.Maybe<PluginState>>("\"quarantined_by_a_newer_backend\"")?.known() is .None
+}
+
+test "consent decodes every request kind" {
+    let c = std.json.decode<Consent>(r#"{"digest":"9f2c","requests":[
+        {"kind":"tool","title":"Run 3 tools","detail":"It can list, create and close issues."},
+        {"kind":"network","title":"Reach api.linear.app"},
+        {"kind":"credential","title":"Use your Linear key"},
+        {"kind":"hook","title":"Watch turns"},
+        {"kind":"ui_slot","title":"Add a side tab"},
+        {"kind":"setting","title":"Keep 2 settings"},
+        {"kind":"service","title":"Run in the background"},
+        {"kind":"telepathy","title":"Something new"}]}"#)?
+    let want: Vec<Option<RequestKind>> = [.Some(.Tool), .Some(.Network), .Some(.Credential), .Some(.Hook), .Some(.UiSlot), .Some(.Setting), .Some(.Service), .None]
+    assert [r.kind.known() for r in c.requests] == want
+    assert c.digest == "9f2c" && c.requests[0].detail.starts_with("It can list") && c.requests[1].detail == ""
+}
+
+test "settings of all four kinds decode" {
+    let l = std.json.decode<PluginSettings>(r#"{"settings":[
+        {"id":"notify","kind":"switch","label":"Notify on close","description":null,"section":null,"options":[],"default":true,"value":null},
+        {"id":"team","kind":"choice","label":"Team","description":"Where new issues go.","section":"Issues","options":[{"value":"eng","label":"Engineering","description":null},{"value":"des","label":"Design","description":"Product design"}],"default":"eng","value":"des"},
+        {"id":"prefix","kind":"text","label":"Title prefix","section":"Issues","options":[],"default":"","value":"[zlo]"},
+        {"id":"limit","kind":"number","label":"Issues to show","options":[],"default":10,"value":25},
+        {"id":"future","kind":"colour_wheel","label":"?","options":[],"default":null,"value":null}]}"#)?
+    let want: Vec<Option<SettingKind>> = [.Some(.Switch), .Some(.Choice), .Some(.Text), .Some(.Number), .None]
+    assert [s.kind.known() for s in l.settings] == want
+    assert l.settings[0].effective().text == "true" && l.settings[1].effective().text == "\"des\""
+    assert l.settings[1].section == .Some("Issues") && l.settings[1].options[1].description == .Some("Product design")
+}
+
+test "slots decode and unknown mount points are kept as unknown" {
+    let l = std.json.decode<SlotList>(r#"{"slots":[
+        {"extension_id":"linear","slot_id":"issues","slot":"panel.tab","title":"Issues","icon":"list"},
+        {"extension_id":"linear","slot_id":"state","slot":"sidebar.session_row.badge","title":"Issue","icon":null},
+        {"extension_id":"linear","slot_id":"about","slot":"settings.page","title":"Linear","icon":null},
+        {"extension_id":"cloud","slot_id":"go","slot":"composer.action","title":"Cloud","environment":{"label":"Cloud","url":"https://c"}},
+        {"extension_id":"linear","slot_id":"x","slot":"statusbar.item","title":"X","icon":null}]}"#)?
+    let want: Vec<Option<SlotKind>> = [.Some(.PanelTab), .Some(.SessionBadge), .Some(.SettingsPage), .Some(.ComposerAction), .None]
+    assert [s.slot.known() for s in l.slots] == want
+    assert l.slots[3].environment is .Some(e) && e.access.known() == .Some(.Operate) && e.sign_in_url is .None
+    assert std.json.decode<SlotList>("{\"slots\":[]}")?.slots.is_empty()
+}
+
+test "a reply is a tree or a plain reason" {
+    assert UiReply.from_json(r#"{"tree":{"type":"badge","text":"In review","tone":"accent"}}"#)? is .Tree(n) && n is .Badge { .. }
+    assert UiReply.from_json(r#"{"error":"Linear is not reachable right now."}"#)? == UiReply.Error("Linear is not reachable right now.")
+    assert UiReply.from_json("{}")? == UiReply.Error("The plugin sent nothing to show.")
+    assert (try UiReply.from_json("<html>")).is_err()
+}
+
+test "a sentence is the plugin's own, a code is not" {
+    assert prose_reason(r#"{"error":" Pick a number from 1 to 50. "}"#) == .Some("Pick a number from 1 to 50.")
+    assert prose_reason(r#"{"error":"not_found","message":"No such setting."}"#) == .Some("No such setting.")
+    assert prose_reason(r#"{"error":"not_found"}"#) is .None && prose_reason("nope") is .None
+}
+
+test "plugin calls post the slot, the action and the reviewed digest" {
+    provide { zlo.client.fake.Loopback } {
+        let c = zlo.client.fake.client()?
+        let port = std.sync.Channel.new<u16>(1)
+        let seen = scope {
+            let t = fork { zlo.client.fake.run(port, [
+                zlo.client.fake.route("/plugin-ui/render ", 200, r#"{"tree":{"type":"text","text":"hi"}}"#),
+                zlo.client.fake.route("/plugin-ui/event ", 200, r#"{"tree":{"type":"divider"}}"#),
+                zlo.client.fake.route("/settings/limit ", 200, r#"{"id":"limit","kind":"number","label":"Issues","default":10,"value":20}"#),
+                zlo.client.fake.route("/settings/bad ", 422, r#"{"error":"Pick a number from 1 to 50."}"#),
+                // The engine's reply carries no message; the app words its own.
+                zlo.client.fake.route("/consent ", 200, r#"{"granted":true,"installation_state":"active"}"#),
+                zlo.client.fake.route("/plugin-ui/render2 ", 200, "x".repeat(300_000)),
+            ]) }
+            c.conn.base_url = zlo.client.fake.ready(port)
+            let on = SlotContext { thread_id: .Some("t1") }
+            assert (try ui_render(c, "linear", "issues", on)).ok() is .Some(r) && r is .Tree(_)
+            assert (try ui_event(c, "linear", "issues", SlotContext {}, "close", zlo.client.Json { text: r#"{"id":"ENG-1"}"# })).is_ok()
+            assert (try put_setting(c, "linear", "limit", zlo.client.Json { text: "20" })).ok() is .Some(s) && s.value.text == "20"
+            // A refused setting keeps the plugin's sentence, without an HTTP status.
+            assert (try put_setting(c, "linear", "bad", zlo.client.Json { text: "99" })).err() is .Some(f) && f.message == "Pick a number from 1 to 50." && f.status == 422
+            assert (try grant_consent(c, "linear", "9f2c")).ok() is .Some(r) && r.message is .None
+            assert (try send_plain(c, .Post, "/plugin-ui/render2", "{}")).err() is .Some(f) && f.message.contains("too large")
+            // An older engine has no plugins.
+            assert (try ui_slots(c)).err() is .Some(f) && f.is_not_found()
+            assert (try settings(c, "linear")).err() is .Some(f) && f.is_not_found()
+            zlo.client.fake.stop(c)
+            std.tasks.Task.join_ok(move t)
+        }
+        std.sync.Channel.release(move port)
+        assert seen[0].line == "POST /api/webchat/v2/plugin-ui/render HTTP/1.1" && seen[0].body == r#"{"extension_id":"linear","slot_id":"issues","context":{"thread_id":"t1"}}"#
+        assert seen[1].body == r#"{"extension_id":"linear","slot_id":"issues","context":{"thread_id":null},"action":"close","payload":{"id":"ENG-1"}}"#
+        assert seen[2].line == "PUT /api/webchat/v2/extensions/linear/settings/limit HTTP/1.1" && seen[2].body == r#"{"value":20}"#
+        assert seen[4].line == "POST /api/webchat/v2/extensions/linear/consent HTTP/1.1" && seen[4].body.starts_with(r#"{"digest":"9f2c","client_action_id":""#)
+    }
+}

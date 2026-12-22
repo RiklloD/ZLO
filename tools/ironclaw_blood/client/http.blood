@@ -92,7 +92,9 @@ pub fn retry_after_of(stream: http.HttpStream) -> Option<u64> {
 }
 
 priv fn exchange(req: http.ClientRequest) -> Answer needs { Wire } fails { Failure } {
-    let stream = http.HttpStream.open(req, stream_config()) catch { e => fail Failure.from_client(e) }
+    // A stream does not read the request's own cap.
+    let config = http.StreamConfig { max_body_bytes: .Some(req.max_response_bytes), ..stream_config() }
+    let stream = http.HttpStream.open(req, config) catch { e => fail Failure.from_client(e) }
     defer http.HttpStream.close(move stream)
     let status = stream.status()
     let retry_after = retry_after_of(stream)
