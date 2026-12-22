@@ -142,10 +142,16 @@ impl<'a> Part<'a> {
 
 /// The reply's Markdown style: Zeron's 14 px reading type on a 22 px line.
 pub(crate) fn markdown_style(s: &State, k: &Kit) -> MarkdownStyle {
-    MarkdownStyle::from_kit(k)
+    let style = MarkdownStyle::from_kit(k)
         .syntax_theme(crate::design::syntax_theme(&s.palette, k))
         .body_font(flow::reading_type(s, 14., 22.))
-        .text_width(super::content_width(s))
+        .text_width(super::content_width(s));
+    if s.page != crate::state::Page::Mission {
+        return style;
+    }
+    // In the garden the accent means one thing: it waits on the person.
+    let ink = s.palette.text;
+    style.link(ink).link_underline(ink.alpha(0.3))
 }
 
 /// The streamed words' fade-in, in seconds. While only word fades run, Rune
