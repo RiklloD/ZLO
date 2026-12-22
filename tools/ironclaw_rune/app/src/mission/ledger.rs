@@ -394,6 +394,7 @@ fn ledger_row(s: &State, entry: &MissionLedgerRow, everybody: bool) -> El {
                 }),
         );
     let end = row()
+        .key(format!("{key}-end"))
         .w(END_W)
         .h(19.)
         .justify_end()
@@ -415,6 +416,8 @@ fn ledger_row(s: &State, entry: &MissionLedgerRow, everybody: bool) -> El {
             .child(
                 el().grow(1.).min_w(0.).child(
                     text(entry.title.clone())
+                        .key(format!("{key}-title"))
+                        .w_full()
                         .font(optics::name())
                         .color(p.text)
                         .wrap_anywhere()

@@ -197,6 +197,7 @@ pub(super) fn bar(s: &State, k: &Kit) -> El {
     };
     let says: El = match word {
         Some(Word::Problem(problem)) => styled(problem.clone(), sm(), p.danger)
+            .w_full()
             .wrap()
             .key("profile-problem"),
         Some(Word::Leaving(_)) => {

@@ -146,6 +146,14 @@ fn a_new_profile_starts_at_its_name() {
     };
     let (why, press) = (middle("profile-problem"), middle("profile-save"));
     assert!((why - press).abs() < 1., "{why} beside {press}");
+    // A long one wraps before them.
+    act(&mut rt, |s| {
+        let why = "The computer did not take it. ".repeat(12);
+        s.pages.profiles.say(Word::Problem(why));
+    });
+    frames(&mut rt, 60);
+    let (why, press) = (rect(&rt, "profile-problem"), rect(&rt, "profile-cancel"));
+    assert!(why[0] + why[2] <= press[0], "{why:?} before {press:?}");
 }
 
 fn live(answer: Answer) -> (State, Pump, Gateway) {

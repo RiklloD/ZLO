@@ -302,3 +302,40 @@ fn an_answer_on_the_open_sheet_is_read_when_the_person_moves() {
     assert_eq!(state(&rt), Some(MapProjectState::CompleteRead));
     assert!(sent(&rt).iter().any(|r| matches!(r, Request::MarkRead(_))));
 }
+
+/// A title of one long line ran through the time and out of the card.
+#[test]
+fn a_long_title_in_the_history_ends_before_its_time() {
+    let mut rt = runtime(fixtures::focused);
+    typed(&mut rt, "l");
+    land(&mut rt);
+    rt.update(|s, tx| {
+        tx.animated();
+        let rows = s.mission.ledger.as_mut().map(|l| &mut l.rows);
+        for (i, row) in rows.into_iter().flatten().take(2).enumerate() {
+            row.title = ["{\"a\":\"b\"}".repeat(12), "Rent and ".repeat(12)][i].clone();
+        }
+    });
+    land(&mut rt);
+    let rows = rt.state.mission.ledger.as_ref().map(|l| &l.rows);
+    let ids: Vec<String> = rows
+        .into_iter()
+        .flatten()
+        .take(2)
+        .map(|r| r.thread_id.clone())
+        .collect();
+    assert_eq!(ids.len(), 2);
+    for id in ids {
+        let at = |part: &str| {
+            rt.presented(&format!("mc-ledger-{id}-{part}"))
+                .expect("drawn")
+                .0
+        };
+        let (title, end) = (at("title"), at("end"));
+        assert!(
+            title[0] + title[2] <= end[0] + 0.5,
+            "{title:?} before {end:?}"
+        );
+        assert!(title[3] < 45., "two lines at most: {title:?}");
+    }
+}
