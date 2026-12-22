@@ -83,7 +83,7 @@ use refreshing_capability_port::{
 };
 #[cfg(test)]
 use result_preview::RESULT_PREVIEW_MAX_BYTES;
-use result_preview::{first_look_result_preview, result_reference_observation};
+use result_preview::{FirstLook, first_look_result_preview, result_reference_observation};
 
 #[cfg(feature = "test-support")]
 pub(super) use ironclaw_loop_host::wrap_result_read_capability_for_test;
@@ -926,7 +926,8 @@ impl LoopCapabilityResultWriter for StagedCapabilityIo {
         // Snapshot the first-look preview from the same bytes the durable
         // record stores, before `output_content` is moved into persistence,
         // so its offsets line up exactly with what `result_read` returns.
-        let preview = first_look_result_preview(&output_content, &result_ref, item_count);
+        let look = FirstLook::of(capability_id);
+        let preview = first_look_result_preview(&output_content, &result_ref, item_count, look);
         let diagnostic_result = self
             .tool_diagnostics
             .prepare_result(&output_content, TOOL_RESULT_DIAGNOSTIC_CAPTURE_MAX_BYTES);
@@ -988,6 +989,7 @@ impl LoopCapabilityResultWriter for StagedCapabilityIo {
             write_result.byte_len,
             preview,
             item_count,
+            look,
         ));
         Ok(write_result)
     }

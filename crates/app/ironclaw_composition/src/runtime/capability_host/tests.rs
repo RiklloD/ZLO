@@ -1568,6 +1568,38 @@ mod tests {
             !observation.summary.contains("result_read"),
             "a complete preview must not instruct the model to call result_read"
         );
+
+        // What a tool search found is what the next call is written from: ten
+        // times that size it still reaches the model whole. A bounded view of
+        // it once left every tool out ("omitted: results, 9 items").
+        let found = serde_json::json!({"query": "delegate", "results": (0..12).map(|i| {
+            serde_json::json!({"name": format!("tool-{i}"), "description": "x".repeat(900)})
+        }).collect::<Vec<_>>()});
+        for bridge in ironclaw_loop_host::bridge_capability_ids() {
+            let written = capability_io
+                .write_capability_result(CapabilityResultWrite {
+                    run_context: &run_context,
+                    input_ref: &input_ref,
+                    invocation_id: InvocationId::new(),
+                    capability_id: &bridge,
+                    output: found.clone(),
+                    display_preview: None,
+                    durable_persistence: DurablePersistence::Persist,
+                })
+                .await
+                .expect("a search result stages");
+            let detail = written.model_observation.expect("a first look").detail;
+            let ironclaw_loop_contracts::ToolObservationDetail::ResultReference {
+                preview: Some(preview),
+                structured_json_view: false,
+                next_offset: None,
+                ..
+            } = detail
+            else {
+                panic!("{bridge:?} left something out: {detail:?}");
+            };
+            assert_eq!(preview, found.to_string());
+        }
     }
 
     /// A large structured result keeps the complete serialized provider output
@@ -2104,7 +2136,7 @@ mod tests {
         });
         let serialized = serde_json::to_vec(&output).expect("fixture serializes");
         let result_ref = LoopResultRef::new("result:redaction-growth").expect("valid result ref");
-        let preview = first_look_result_preview(&serialized, &result_ref, None)
+        let preview = first_look_result_preview(&serialized, &result_ref, None, FirstLook::DATA)
             .expect("text result has a first look");
 
         assert!(

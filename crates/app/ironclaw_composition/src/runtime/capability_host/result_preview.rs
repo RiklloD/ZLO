@@ -1,3 +1,4 @@
+use ironclaw_host_api::ids::CapabilityId;
 use ironclaw_loop_contracts::{
     MODEL_VISIBLE_TOOL_OBSERVATION_SCHEMA_VERSION, ModelVisibleArtifact,
     ModelVisibleToolObservation, ObservationTrust, ToolObservationDetail, ToolObservationStatus,
@@ -7,6 +8,35 @@ use ironclaw_turns::LoopResultRef;
 
 pub(super) const RESULT_PREVIEW_MAX_BYTES: usize = 3 * 1024;
 const RESULT_OBSERVATION_MAX_BYTES: usize = 4 * 1024;
+
+/// How much of one result the model sees without asking for more.
+#[derive(Clone, Copy)]
+pub(super) struct FirstLook {
+    preview_bytes: usize,
+    observation_bytes: usize,
+}
+
+impl FirstLook {
+    /// What `capability_id` returned. A tool's data starts small and is read
+    /// on by reference. The list of tools a search found, or one tool's
+    /// schema, is what the next call is written from: it is shown whole, or
+    /// it would name tools the model never gets to see.
+    pub(super) fn of(capability_id: &CapabilityId) -> Self {
+        if ironclaw_loop_host::bridge_capability_ids().any(|id| id == *capability_id) {
+            let whole = ironclaw_host_api::model_result_preview::MODEL_RESULT_PREVIEW_MAX_BYTES;
+            return Self {
+                preview_bytes: whole,
+                observation_bytes: 2 * whole,
+            };
+        }
+        Self::DATA
+    }
+
+    pub(super) const DATA: Self = Self {
+        preview_bytes: RESULT_PREVIEW_MAX_BYTES,
+        observation_bytes: RESULT_OBSERVATION_MAX_BYTES,
+    };
+}
 const RESULT_JSON_VIEW_MIN_BYTES: usize = 4;
 const RESULT_LEGACY_PREVIEW_MAX_BYTES: usize = 2 * 1024;
 
@@ -25,11 +55,12 @@ pub(super) fn first_look_result_preview(
     serialized: &[u8],
     result_ref: &LoopResultRef,
     item_count: Option<u64>,
+    look: FirstLook,
 ) -> Option<FirstLookResultPreview> {
     let Ok(full_text) = std::str::from_utf8(serialized) else {
         return None;
     };
-    if full_text.len() <= RESULT_PREVIEW_MAX_BYTES {
+    if full_text.len() <= look.preview_bytes {
         return Some(FirstLookResultPreview {
             text: full_text.to_string(),
             next_offset: None,
@@ -37,7 +68,7 @@ pub(super) fn first_look_result_preview(
         });
     }
     let mut lower = RESULT_JSON_VIEW_MIN_BYTES;
-    let mut upper = RESULT_PREVIEW_MAX_BYTES;
+    let mut upper = look.preview_bytes;
     let mut best = None;
     let result_ref_text = result_ref.as_str();
     while lower <= upper {
@@ -60,8 +91,14 @@ pub(super) fn first_look_result_preview(
                 break;
             }
         };
-        if text.len() <= RESULT_PREVIEW_MAX_BYTES
-            && structured_preview_fits_observation(result_ref, serialized.len(), &text, item_count)
+        if text.len() <= look.preview_bytes
+            && structured_preview_fits_observation(
+                result_ref,
+                serialized.len(),
+                &text,
+                item_count,
+                look,
+            )
         {
             best = Some(FirstLookResultPreview {
                 text,
@@ -95,6 +132,7 @@ fn structured_preview_fits_observation(
     byte_len: usize,
     preview: &str,
     item_count: Option<u64>,
+    look: FirstLook,
 ) -> bool {
     let observation = result_reference_observation(
         result_ref,
@@ -105,6 +143,7 @@ fn structured_preview_fits_observation(
             structured_json_view: true,
         }),
         item_count,
+        look,
     );
     matches!(
         observation.detail,
@@ -142,6 +181,7 @@ pub(super) fn result_reference_observation(
     byte_len: u64,
     preview: Option<FirstLookResultPreview>,
     item_count: Option<u64>,
+    look: FirstLook,
 ) -> ModelVisibleToolObservation {
     let (summary, preview_text, structured_json_view, total_bytes, next_offset, item_count) =
         match preview {
@@ -215,10 +255,10 @@ pub(super) fn result_reference_observation(
         trust: ObservationTrust::UntrustedToolOutput,
     };
     if !serde_json::to_vec(&observation)
-        .is_ok_and(|encoded| encoded.len() <= RESULT_OBSERVATION_MAX_BYTES)
+        .is_ok_and(|encoded| encoded.len() <= look.observation_bytes)
     {
         tracing::debug!(
-            max_bytes = RESULT_OBSERVATION_MAX_BYTES,
+            max_bytes = look.observation_bytes,
             "automatic tool-result observation exceeded its budget; falling back to reference-only"
         );
         observation.summary =

@@ -35,15 +35,18 @@ use crate::tool_search::{
 
 const DISCLOSURE_INPUT_PREFIX: &str = "input:tool-disclosure:";
 
-/// Maximum canonical JSON bytes for the complete `tool_search` response.
-/// This mirrors the model-visible inline result ceiling: a result may claim a
-/// complete schema only when the query, metadata, schemas, and JSON envelope
-/// all fit in the bytes the model receives without a follow-up `result_read`.
-const MAX_SEARCH_RESPONSE_BYTES: usize = 24 * 1024;
+/// Maximum canonical JSON bytes for the complete `tool_search` response, well
+/// inside what the result writer shows inline for a bridge (see
+/// `bridge_capability_ids`): every match by name, and the schemas of the best.
+/// A result may claim a complete schema only because the model really sees it.
+const MAX_SEARCH_RESPONSE_BYTES: usize = 12 * 1024;
 
 /// A single schema above this ceiling stays discoverable but requires
 /// `tool_describe`; this prevents one result from consuming the whole budget.
-const MAX_SEARCH_SIGNATURE_BYTES_PER_RESULT: usize = 8 * 1024;
+const MAX_SEARCH_SIGNATURE_BYTES_PER_RESULT: usize = 6 * 1024;
+
+/// How much of its description a match without its schema carries.
+const MAX_SEARCH_BRIEF_CHARS: usize = 240;
 
 /// Tail-delivered usage guidance carried in every `tool_search` result.
 ///
@@ -231,45 +234,52 @@ fn bounded_search_output(
     total_response_bytes: usize,
     per_signature_bytes: usize,
 ) -> Value {
-    let mut output_results = Vec::new();
-    for result in results {
-        let output = json!({
+    let fits = |listed: &[Value]| {
+        let envelope = search_envelope(query, listed.to_vec());
+        serialized_len_within(&envelope, total_response_bytes).is_some()
+    };
+    // Every match by name first, so a long schema at the top never hides the
+    // ones after it; then the schemas, best match first, while there is room.
+    let mut listed: Vec<Value> = Vec::new();
+    for result in &results {
+        listed.push(json!({
             "name": result.name,
             "capability_id": result.capability_id.as_str(),
-            "description": result.description,
+            "description": brief(&result.description),
             "required": result.required_params,
             "schema_complete": false,
-        });
-        let schema_fits = serialized_len_within(&result.parameters, per_signature_bytes).is_some();
-        if schema_fits {
-            let mut complete = output.clone();
-            complete["schema_complete"] = Value::Bool(true);
-            complete["parameters"] = result.parameters;
-            let mut candidate_results = output_results.clone();
-            candidate_results.push(complete.clone());
-            if serialized_len_within(
-                &search_envelope(query, candidate_results),
-                total_response_bytes,
-            )
-            .is_some()
-            {
-                output_results.push(complete);
-                continue;
-            }
-        }
-        let mut candidate_results = output_results.clone();
-        candidate_results.push(output.clone());
-        if serialized_len_within(
-            &search_envelope(query, candidate_results),
-            total_response_bytes,
-        )
-        .is_none()
-        {
+        }));
+        if !fits(&listed) {
+            listed.pop();
             break;
         }
-        output_results.push(output);
     }
-    search_envelope(query, output_results)
+    for (at, result) in results.into_iter().enumerate().take(listed.len()) {
+        if serialized_len_within(&result.parameters, per_signature_bytes).is_none() {
+            continue;
+        }
+        let mut complete = listed[at].clone();
+        complete["description"] = Value::String(result.description);
+        complete["schema_complete"] = Value::Bool(true);
+        complete["parameters"] = result.parameters;
+        let lean = std::mem::replace(&mut listed[at], complete);
+        if !fits(&listed) {
+            listed[at] = lean;
+        }
+    }
+    search_envelope(query, listed)
+}
+
+/// The beginning of a description: enough to tell whether it is the one.
+fn brief(description: &str) -> String {
+    let Some((end, _)) = description.char_indices().nth(MAX_SEARCH_BRIEF_CHARS) else {
+        return description.to_string();
+    };
+    let head = &description[..end]; // safety: `end` is a char boundary
+    match head.rsplit_once(' ') {
+        Some((words, _)) => format!("{words}…"),
+        None => format!("{head}…"),
+    }
 }
 
 fn compact_search_results(results: Vec<CatalogSearchResult>) -> Vec<Value> {
@@ -4191,6 +4201,34 @@ mod tests {
         );
         assert_eq!(overflow["results"][0]["schema_complete"], false);
         assert!(overflow["results"][0].get("parameters").is_none());
+    }
+
+    /// A long tool at the top takes none of the others off the list: each is
+    /// named, and the schemas go to the best that fit.
+    #[test]
+    fn a_search_names_every_match_before_it_spells_any_out() {
+        let named = |name: &str, bytes: usize| {
+            let schema = json!({"type": "object", "description": "x".repeat(bytes)});
+            let mut result = search_result_with_schema(name, schema);
+            result.description = format!("What {name} does. {}", "More words. ".repeat(60));
+            result
+        };
+        let results: Vec<_> = (0..9).map(|i| named(&format!("tool-{i}"), 3_000)).collect();
+        let output = bounded_search_output(
+            "tool",
+            results,
+            MAX_SEARCH_RESPONSE_BYTES,
+            MAX_SEARCH_SIGNATURE_BYTES_PER_RESULT,
+        );
+        let listed = output["results"].as_array().expect("a list");
+        assert_eq!(listed.len(), 9);
+        let spelled = |r: &&Value| r["schema_complete"] == true;
+        assert_eq!(listed.iter().filter(spelled).count(), 2);
+        assert!(listed[0]["parameters"].is_object() && listed[1]["parameters"].is_object());
+        let words = listed[8]["description"].as_str().expect("words");
+        assert!(words.starts_with("What tool-8 does.") && words.ends_with('…'));
+        assert!(words.chars().count() <= MAX_SEARCH_BRIEF_CHARS + 1);
+        assert!(serialized_len_within(&output, MAX_SEARCH_RESPONSE_BYTES).is_some());
     }
 
     #[test]
