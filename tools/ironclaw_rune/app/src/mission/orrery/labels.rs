@@ -11,7 +11,7 @@ pub(super) struct Named {
     pub(super) rect: [f32; 4],
     /// Every place a planet's name can take, the best first; none for what
     /// has only the one.
-    pub(super) places: Option<[[f32; 4]; 3]>,
+    pub(super) places: Option<[[f32; 4]; 2 * SHORTER]>,
     pub(super) want: f32,
     /// Served in this order.
     pub(super) rank: f32,
@@ -31,6 +31,9 @@ pub(super) struct Shade {
 const FACE: f32 = 0.6;
 const FACE_UP_CLOSE: f32 = 0.95;
 const UP_CLOSE: f32 = 80.;
+
+/// From this place on a planet's name is the shorter one, in the same places.
+pub(super) const SHORTER: usize = 4;
 
 fn overlaps(a: [f32; 4], b: [f32; 4]) -> bool {
     a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
@@ -89,10 +92,20 @@ impl Rig {
                 }
                 most
             };
-            let here = room(&named.rect);
+            // The whole name rather than a shorter one, wherever it stands.
+            let worth = |spot: usize, rect: &[f32; 4]| match room(rect) {
+                0 => 0,
+                room if spot < SHORTER => room + 2,
+                room => room,
+            };
+            let spot = self.tags.get(&named.id).map_or(0, |tag| tag.spot);
+            let here = worth(spot, &named.rect);
             // The best place there is, an earlier one over a later.
             let best = named.places.as_ref().and_then(|places| {
-                let rooms = places.each_ref().map(room);
+                let mut spots = 0..;
+                let rooms = places
+                    .each_ref()
+                    .map(|rect| worth(spots.next().unwrap_or(0), rect));
                 let most = rooms.iter().copied().max().filter(|r| *r > here)?;
                 let spot = rooms.iter().position(|r| *r == most)?;
                 Some((spot, places[spot]))

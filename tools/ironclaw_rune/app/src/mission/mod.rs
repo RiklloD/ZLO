@@ -302,14 +302,14 @@ fn relayout(s: &mut State) {
     let m = &mut s.mission;
     let map = &m.store.map;
     m.rig.wear(&sky.planets, |p| {
-        map.profiles.get(p.index).map_or((0., 0., p.letters), |x| {
+        map.profiles.get(p.index).map_or((0., 0., 0), |x| {
             let (hue, much) = crate::workspace::profile_hue(&x.display_name);
             // The line under a name is set smaller than the name.
             let said: usize = words::under(p.tally, x)
                 .iter()
                 .map(|(w, _)| w.chars().count() + 3)
                 .sum();
-            (hue, much, p.letters.max(said.saturating_sub(3) * 5 / 6))
+            (hue, much, said.saturating_sub(3) * 5 / 6)
         })
     });
     m.rig.tagged(all_nodes(&sky).into_iter());

@@ -45,6 +45,8 @@ pub(super) const TILT: [f32; 2] = [0.34, 1.05];
 pub(super) const SHOULDER: f32 = -0.5;
 /// The box a name is written in, and a pressable disc before its scale.
 pub const NAME_W: f32 = 230.;
+/// What a planet's name is cut to where there is no room for more.
+pub(super) const SHORT_W: f32 = 96.;
 /// The most a pebble's name takes: more would run off a narrow stage.
 pub const PEBBLE_W: f32 = 176.;
 pub const DISC: f32 = 48.;
@@ -82,16 +84,18 @@ pub struct Tag {
     pub disc_k: Live<f32>,
     /// Whether a moon's name is on its left.
     pub left: bool,
-    /// Where a planet's name is: 0 under it, 1 over it, 2 beside it.
+    /// Where a planet's name is: 0 under it, 1 over it, 2 beside it, 3 under
+    /// the moons that go close round it; from 4 on the same, cut shorter.
     pub(super) spot: usize,
     pub(super) fade: Glide,
     pub(super) met: bool,
-    /// The side the view last built its name on, if it built one that has
-    /// sides (a planet's is centred over it or under it).
+    /// The side the view last built its name on, if it built one.
     drawn_left: Cell<Option<bool>>,
-    /// How wide a moon's name may be before it leaves the stage, and how wide
+    /// How wide its name may be before it leaves the stage, and how wide
     /// the view last built it.
     pub(super) room: f32,
+    /// How wide a planet's name may be where it is whole.
+    pub(super) wide: f32,
     drawn_room: Cell<f32>,
     /// Something wore it this frame.
     pub(super) worn: bool,
@@ -143,6 +147,7 @@ impl Default for Tag {
             met: false,
             drawn_left: Cell::default(),
             room: NAME_W,
+            wide: NAME_W,
             drawn_room: Cell::new(NAME_W),
             worn: false,
         }
@@ -228,7 +233,7 @@ pub struct Rig {
     /// length of its name.
     pub(super) hues: HashMap<String, (f32, f32)>,
     pub(super) dials: HashMap<String, usize>,
-    pub(super) letters: HashMap<String, usize>,
+    pub(super) letters: HashMap<String, (usize, usize)>,
     pub(super) signs: HashMap<String, Sign>,
     /// How many moons it has.
     pub(super) crowd: HashMap<String, usize>,
@@ -364,10 +369,10 @@ impl Rig {
     /// much of it, and how many letters wide the words under it are.
     pub fn wear(&mut self, planets: &[Planet], of: impl Fn(&Planet) -> (f32, f32, usize)) {
         for p in planets {
-            let (hue, much, letters) = of(p);
+            let (hue, much, said) = of(p);
             self.hues.insert(p.profile_id.clone(), (hue, much));
             self.dials.insert(p.profile_id.clone(), p.dial);
-            self.letters.insert(p.profile_id.clone(), letters);
+            self.letters.insert(p.profile_id.clone(), (p.letters, said));
             self.signs.insert(p.profile_id.clone(), p.tally.sign());
             self.crowd.insert(p.profile_id.clone(), p.moons.len());
         }

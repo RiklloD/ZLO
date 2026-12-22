@@ -227,7 +227,7 @@ fn look<'a>(focus: Option<&'a str>, size: [f32; 2]) -> Look<'a> {
 /// A rig that stands still over `sky`.
 fn standing(sky: &Sky, look: &Look) -> Rig {
     let mut rig = Rig::default();
-    rig.wear(&sky.planets, |p| (0., 1., p.letters));
+    rig.wear(&sky.planets, |_| (0., 1., 0));
     for i in 0..4 {
         rig.still();
         rig.frame(sky, look, f64::from(i));
@@ -303,6 +303,29 @@ fn what_asks_is_never_nameless_where_a_quieter_name_could_give_way() {
         }
     }
     assert!(hidden > 0, "no view was crowded enough to test anything");
+}
+
+/// The room for a name was measured by all its letters, though what does
+/// not fit is cut: a long one found room nowhere, and its planet had none.
+#[test]
+fn a_long_name_is_cut_and_never_left_out() {
+    let long = "Neighbourhood Allotment and Orchard Restoration Committee";
+    for size in [[760., 520.], PAGE] {
+        for ix in 0..fixtures::day().profiles.len() {
+            let look = look(None, size);
+            let shown = |name: Option<&str>| {
+                let mut map = fixtures::day();
+                if let Some(name) = name {
+                    map.profiles[ix].display_name = name.into();
+                }
+                let sky = placed(&map);
+                let rig = standing(&sky, &look);
+                let id = NodeId::Profile(map.profiles[ix].profile_id.clone());
+                rig.tags[&id].ink.get() > 0.05
+            };
+            assert!(shown(Some(long)) || !shown(None), "{ix} at {size:?}");
+        }
+    }
 }
 
 /// Forty profiles, every third of which asks.
@@ -433,7 +456,7 @@ fn what_a_frame_costs() {
             let mut look = look(focus, PAGE);
             look.ambient = true;
             let mut rig = Rig::default();
-            rig.wear(&sky.planets, |p| (0., 1., p.letters));
+            rig.wear(&sky.planets, |_| (0., 1., 0));
             rig.still();
             rig.frame(&sky, &look, 0.);
             let mut each: Vec<f64> = (0..600)

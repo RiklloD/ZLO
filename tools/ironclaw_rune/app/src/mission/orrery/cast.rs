@@ -10,7 +10,7 @@ use super::super::model::NodeId;
 use super::super::sky::{Sign, Sky};
 use super::flight::ring_at;
 use super::glide::{ease, mix, mix3};
-use super::labels::{Named, Shade};
+use super::labels::{Named, SHORTER, Shade};
 use super::lens::{Lens, V3};
 use super::pack::{Body, Inlay, Matter, SWEEP};
 use super::rig::*;
@@ -253,7 +253,26 @@ impl Rig {
                 Some(_) => 34.,
             } * k;
             let over = seen.at[1] - rs - 7. - tall;
-            let half = (self.letters.get(id).copied().unwrap_or(8).max(10) as f32 * 3.7 + 6.) * k;
+            // A long name is cut, and sooner close to the stage's edge.
+            let (left, right) = (self.stage[0].to, look.size[0] - self.stage[2].to);
+            let free = 2. * ((seen.at[0] - left).min(right - seen.at[0]) + 24.) / k;
+            let free = ((free / 12.).floor() * 12.).clamp(SHORT_W, NAME_W);
+            let resting = self.yaw.x == self.yaw.to && self.depth.x == self.depth.to;
+            // Its name, and the line under it, which is never cut.
+            let (name, said) = self.letters.get(id).copied().unwrap_or((8, 0));
+            let across = |letters: usize| letters.max(10) as f32 * 7.4 + 12.;
+            let (name, said) = (across(name), across(said).min(NAME_W));
+            // Past the moons that go close round it, where no word meets one.
+            let past = self
+                .moons
+                .values()
+                .filter(|m| &m.home == id)
+                .map(|m| ring_at(r, m.ring.x, 0.))
+                .fold(0., f32::max);
+            let low = lens
+                .see([at[0], 7., at[2] + past])
+                .filter(|_| past > 0.)
+                .map_or(under, |edge| under.max(edge.at[1] + 9.));
             let want = show
                 * if mine {
                     1.
@@ -264,8 +283,12 @@ impl Rig {
             if globe.open.x > 0.02 {
                 tag.spot = 0;
             }
+            // One in sight is not built anew at every step of a flight.
+            if snap || resting || !tag.met {
+                tag.wide = free;
+            }
             // Beside the lantern a name steps out of its light.
-            let aside = |top: f32| {
+            let aside = |top: f32, half: f32| {
                 let Some(l) = &lamp else { return 0. };
                 let r = LAMP_R * l.scale * 1.08 + 8.;
                 let off = (l.at[1] - (top + tall)).max(top - l.at[1]).max(0.);
@@ -274,8 +297,8 @@ impl Rig {
                 let over = wide + half - (seen.at[0] - l.at[0]).abs();
                 side * over.clamp(0., half) * ease(r * 1.2, r * 0.95, off) * (1. - inside)
             };
-            let place = |top: f32| {
-                let x = seen.at[0] + aside(top);
+            let place = |top: f32, half: f32| {
+                let x = seen.at[0] + aside(top, half);
                 [x - half, top, x + half, top + tall]
             };
             // On the side away from the lantern.
@@ -283,13 +306,27 @@ impl Rig {
                 Some(l) if seen.at[0] < l.at[0] => -1.,
                 _ => 1.,
             };
-            let beside = seen.at[0] + outer * (rs * ring + 8. + half);
             let level = seen.at[1] - tall / 2.;
-            let places = [
-                place(under),
-                place(over),
-                [beside - half, level, beside + half, level + tall],
-            ];
+            // Whole if it can be, else shorter.
+            let at_width = |most: f32| {
+                let half = name.min(most).max(said) / 2. * k;
+                let x = seen.at[0] + outer * (rs * ring + 8. + half);
+                [
+                    place(under, half),
+                    place(over, half),
+                    [x - half, level, x + half, level + tall],
+                    place(low, half),
+                ]
+            };
+            let ([a, b, c, d], [e, f, g, h]) = (at_width(tag.wide), at_width(SHORT_W));
+            let places = [a, b, c, d, e, f, g, h];
+            let most = if tag.spot < SHORTER {
+                tag.wide
+            } else {
+                SHORT_W
+            };
+            // One that is whole either way is not built anew for its room.
+            tag.room = if name <= most { NAME_W } else { most };
             let rect = places[tag.spot];
             tag.name.snap([(rect[0] + rect[2] - NAME_W) / 2., rect[1]]);
             tag.name_k.snap(k);
@@ -483,7 +520,16 @@ impl Rig {
             } else {
                 [seen.at[0] + gap, y - 2., seen.at[0] + gap + wide, y + 33.]
             };
-            // Seen from afar a moon is too small to cost anybody a name.
+            // Seen from afar a moon is too small to cost anybody a name, but
+            // one is better read clear of it.
+            if open <= 0.3 && show > 0.35 {
+                set.shades.push(Shade {
+                    at: seen.at,
+                    r: rs + 2.,
+                    depth: seen.depth,
+                    thin: true,
+                });
+            }
             if open > 0.3 {
                 set.shades.push(Shade {
                     at: seen.at,

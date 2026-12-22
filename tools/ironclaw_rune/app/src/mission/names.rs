@@ -130,6 +130,9 @@ fn planet(s: &State, p: &Planet, out: &mut Vec<El>) {
         return;
     };
     let ink = &s.palette;
+    // Built anew when the room for it changes.
+    tag.side();
+    let most = tag.room();
     let status = words::status(p.tally, profile);
     let spoken: Vec<&str> = status.iter().map(|(w, _)| w.as_str()).collect();
     let label = format!("{}, {}", profile.display_name, spoken.join(", "));
@@ -154,7 +157,7 @@ fn planet(s: &State, p: &Planet, out: &mut Vec<El>) {
         Align::Center,
         handed(col().key("words").items_center().gap(1.), &id, label)
             .a11y_hidden()
-            .child(line(s, profile.display_name.clone(), 14., 600., ink.text))
+            .child(line(s, profile.display_name.clone(), 14., 600., ink.text).max_w(most))
             .child(said),
     ));
 }
