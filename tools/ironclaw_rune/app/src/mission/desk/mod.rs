@@ -175,7 +175,7 @@ pub fn shows_computers(s: &State) -> bool {
 pub use browser::{native_settles_at, native_wanted, open_page};
 
 /// Keep a choice. A scene's are its own, never the person's file.
-fn keep(s: &mut State, edit: impl FnOnce(&mut crate::design::prefs::Prefs)) {
+pub(super) fn keep(s: &mut State, edit: impl FnOnce(&mut crate::design::prefs::Prefs)) {
     if s.fixture {
         edit(&mut s.prefs);
     } else {

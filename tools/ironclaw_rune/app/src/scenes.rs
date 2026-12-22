@@ -393,6 +393,7 @@ pub const SCENES: &[Scene] = &[
     ("mission-rest-point", nova_fixtures::rest_point),
     ("mission-stands", nova_fixtures::stands),
     ("mission-stands-point", nova_fixtures::stands_point),
+    ("mission-could-come", nova_fixtures::could_come),
     ("mission-rest-still", nova_fixtures::rest_still),
     ("mission-rest-next", nova_fixtures::rest_next),
     ("mission-first-day", |s| {

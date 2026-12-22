@@ -705,7 +705,7 @@ fn broken(mut said: Sentence, width: f32) -> Sentence {
 pub(super) fn height(s: &State, width: f32) -> f32 {
     let font = optics::lead();
     let words = broken(sentence(s).0, width).words;
-    phrase::lines(&words, &font, width) as f32 * font.line_height
+    phrase::lines(&words, &font, width) as f32 * font.line_height + could_come_height(s)
 }
 
 /// What is said of the profile the person stands before.
@@ -726,12 +726,8 @@ fn introduction(s: &State) -> Option<Intro> {
     let profile = profiles.find(|p| p.profile_id == at)?;
     let now = s.mission.now_ms();
     if let Some(standing) = &profile.standing {
-        let known = |step: &String| {
-            let mut all = profile.projects.iter();
-            all.any(|p| p.title.eq_ignore_ascii_case(step))
-        };
         let most = if s.mission.size[1] < nova::LOW { 1 } else { 3 };
-        let next = standing.next.iter().filter(|step| !known(step));
+        let next = steps(s, profile);
         return Some(Intro {
             lead: Some(standing.text.clone()),
             under: format!("Written {}.", words::while_ago(standing.written_at, now)),
@@ -823,7 +819,8 @@ fn introduce(s: &State, width: f32) -> Option<El> {
         col()
             .items_start()
             .max_w(width)
-            .children(intro.next.into_iter().map(|step| next_step(s, step)))
+            .ml(NOT_THIS)
+            .children(intro.next.into_iter().map(|step| next_step(s, None, step)))
     });
     Some(
         col()
@@ -854,16 +851,34 @@ fn introduce(s: &State, width: f32) -> Option<El> {
     )
 }
 
-/// One thing that could come next. A press writes it on the line, addressed
-/// to this profile: `Enter` gives it, and the person may say it better first.
-fn next_step(s: &State, step: String) -> El {
+/// One thing that could come next, in the profile the person stands before or
+/// in `of`. A press writes it on the line, addressed there: `Enter` gives it,
+/// and the person may say it better first. Turned down, it does not return.
+fn next_step(s: &State, of: Option<(String, String)>, step: String) -> El {
     let p = &s.palette;
-    let words = step.clone();
+    let at = of
+        .as_ref()
+        .map(|(id, _)| id.clone())
+        .or_else(|| s.mission.focus.clone())
+        .unwrap_or_default();
+    let (words, to) = (step.clone(), of.as_ref().map(|(id, _)| id.clone()));
+    let gone = declined(&at, &step);
+    let spoken = match &of {
+        Some((_, name)) => format!("Give {name} this: {step}"),
+        None => format!("Give it this: {step}"),
+    };
+    let sign = match &of {
+        Some((id, _)) => super::pane::ball(s, id, 12.),
+        None => rune::icon(&crate::icons::PLUS, 13.)
+            .color(p.text_faint)
+            .group_color(p.text),
+    };
     row()
-        .key(format!("mc-next-{step}"))
+        .key(format!("mc-next-{at}-{step}"))
         .h(STEP_H)
-        .px(10.)
-        .gap(7.)
+        .pl(10.)
+        .pr(4.)
+        .gap(8.)
         .center_y()
         .radius(optics::CONTROL_RADIUS)
         .hover_group()
@@ -871,31 +886,126 @@ fn next_step(s: &State, step: String) -> El {
         .press_scale(crate::design::motion::press())
         .role("button")
         .cursor(rune::Cursor::Pointer)
-        .label(format!("Give it this: {step}"))
-        .child(
-            rune::icon(&crate::icons::PLUS, 13.)
-                .color(p.text_faint)
-                .group_color(p.text),
-        )
+        .label(spoken)
+        .child(sign)
+        .children(of.map(|(_, name)| {
+            text(name)
+                .font(optics::word())
+                .color(p.text)
+                .max_w(180.)
+                .truncate()
+        }))
         .child(
             text(step)
-                .font(optics::word())
+                .font(optics::line())
                 .color(p.text_muted)
                 .group_color(p.text)
+                .shrink()
+                .min_w(0.)
                 .truncate(),
+        )
+        .child(
+            super::pane::sign_button(
+                s,
+                &format!("mc-next-not-{at}-{words}"),
+                &crate::icons::CLOSE,
+                "Not this",
+            )
+            .group_opacity(0., 1.)
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                tx.animated();
+                let gone = gone.clone();
+                super::desk::keep(s, move |prefs| {
+                    prefs.mission_declined.push(gone);
+                    let over = prefs.mission_declined.len().saturating_sub(DECLINED_KEPT);
+                    prefs.mission_declined.drain(..over);
+                });
+            }),
         )
         .on_press(move |s: &mut State, tx: &mut Tx| {
             tx.animated();
+            if let Some(id) = &to {
+                bar::pick(s, id);
+            }
             let line = &mut s.mission.bar.input;
             if line.text.trim().is_empty() {
                 line.replace_text(&words);
                 bar::focus(s, "");
             } else {
                 // What is being written stays, with this after it.
-                let more = format!("\n{words}");
-                bar::focus(s, &more);
+                bar::focus(s, &format!("\n{words}"));
             }
         })
+}
+
+/// Steps turned down that are remembered.
+const DECLINED_KEPT: usize = 200;
+
+fn declined(profile_id: &str, step: &str) -> String {
+    format!("{profile_id}: {step}")
+}
+
+/// What could come next in `profile`, without what is there already and what
+/// the person turned down.
+fn steps<'a>(s: &'a State, profile: &'a MapProfile) -> impl Iterator<Item = &'a String> {
+    let known = |step: &str| {
+        let mut all = profile.projects.iter();
+        all.any(|p| p.title.eq_ignore_ascii_case(step))
+            || s.prefs
+                .mission_declined
+                .contains(&declined(&profile.profile_id, step))
+    };
+    let next = profile.standing.iter().flat_map(|standing| &standing.next);
+    next.filter(move |step| !known(step))
+}
+
+/// A note older than this says little about today.
+const FRESH_MS: i64 = 14 * 24 * 3_600_000;
+
+/// With nothing new and nobody asking: one thing that could come next in
+/// each of a few profiles where nothing goes on, the latest used first.
+fn could_come(s: &State) -> Vec<(String, String, String)> {
+    let m = &s.mission;
+    let quiet = m.focus.is_none()
+        && m.loaded
+        && !m.talk.owed
+        && m.size[1] >= nova::LOW
+        && m.live.trouble().is_none()
+        && round::waiting(s) == 0
+        && unread(s).is_empty();
+    if !quiet {
+        return Vec::new();
+    }
+    let now = m.now_ms();
+    let idle = m.sky.planets.iter().filter(|p| p.tally.working == 0);
+    let mut idle: Vec<&MapProfile> = idle
+        .filter(|p| super::in_section(s, p.index))
+        .filter_map(|p| m.store.map.profiles.get(p.index))
+        .filter(|p| {
+            let written = p.standing.as_ref().map(|x| x.written_at);
+            written.is_some_and(|at| now - at < FRESH_MS)
+        })
+        .collect();
+    idle.sort_by_key(|p| std::cmp::Reverse(p.last_activity_at));
+    let first = |p: &MapProfile| {
+        let step = steps(s, p).next()?.clone();
+        Some((p.profile_id.clone(), p.display_name.clone(), step))
+    };
+    idle.into_iter().filter_map(first).take(3).collect()
+}
+
+/// What the hidden "Not this" at the end of each step takes: the words stand
+/// in the middle without it.
+const NOT_THIS: f32 = 24.;
+
+/// Between the sentence and what could come next.
+const OVER_STEPS: f32 = 8.;
+
+fn could_come_height(s: &State) -> f32 {
+    match could_come(s).len() {
+        0 => 0.,
+        n => OVER_STEPS + n as f32 * STEP_H,
+    }
 }
 
 /// The resting caption, top line first. `passing` is a line that takes the
@@ -923,9 +1033,18 @@ pub(super) fn view(s: &State, width: f32, passing: Option<El>) -> Vec<El> {
         ),
         _ => Some(nova::settling(set(s, broken(said, width), width), 0)),
     };
+    let next = if overview { could_come(s) } else { Vec::new() };
+    let next = (!next.is_empty()).then(|| {
+        let each = next.into_iter();
+        let rows = each.map(|(id, name, step)| next_step(s, Some((id, name)), step));
+        let list = col().key("mc-could-come").items_start().max_w(width);
+        let list = list.ml(NOT_THIS);
+        nova::settling(list.mt(OVER_STEPS).children(rows), 1)
+    });
     words
         .into_iter()
-        .chain([nova::settling(offers(s, remedy).mt(8.), 1)])
+        .chain(next)
+        .chain([nova::settling(offers(s, remedy).mt(8.), 2)])
         .collect()
 }
 

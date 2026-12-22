@@ -316,8 +316,17 @@ pub fn rest_point(s: &mut State) {
 
 /// A calm day where profiles say where they stand.
 fn standing() -> MissionMap {
-    let mut map = calm();
-    let notes: [(&str, &str, &[&str]); 2] = [
+    noted(calm())
+}
+
+/// `map` with where three of its profiles stand.
+fn noted(mut map: MissionMap) -> MissionMap {
+    let notes: [(&str, &str, &[&str]); 3] = [
+        (
+            "club",
+            "The spring launch page is up; the programme has one open evening.",
+            &["Write to the three speakers for the open evening"],
+        ),
         (
             "thesis",
             "Chapter 3 is drafted and reads well; the method chapter still lacks its figures. \
@@ -351,6 +360,11 @@ pub fn stands(s: &mut State) {
     with(s, standing());
     super::focus_profile(s, "thesis");
     s.mission.rig.still();
+}
+
+/// `mission-could-come`: nothing going on, and what could.
+pub fn could_come(s: &mut State) {
+    with(s, noted(still()));
 }
 
 /// `mission-stands-point`: the same of a planet the pointer is on.
