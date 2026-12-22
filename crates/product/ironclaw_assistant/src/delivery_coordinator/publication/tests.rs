@@ -514,7 +514,7 @@ async fn a_failed_runs_terminal_reply_carries_neutral_copy_never_the_failure_det
     );
     assert_eq!(
         summary.as_str(),
-        "The run failed before producing a reply.",
+        "It broke off before it could answer.",
         "the terminal copy is the same neutral per-category copy the WebUI shows"
     );
 }

@@ -59,7 +59,7 @@ mod tests {
         );
         assert_eq!(
             checkpoint_rejection_host_explanation_from_detail(Some(
-                "The host rejected the unknown checkpoint because safe cause. No model or capability ran after the rejection. Start a new run. If this repeats, ask an operator to inspect checkpoint storage and run-profile compatibility."
+                "The host rejected the unknown checkpoint because safe cause. Nothing ran after that. Start it again. If it keeps happening, restart ZLO."
             )),
             None
         );

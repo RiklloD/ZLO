@@ -9,78 +9,78 @@
 
 use ironclaw_loop_contracts::LoopFailureKind;
 
-const GENERIC_FAILURE_SUMMARY: &str = "The run failed before producing a reply. Retry the run, and contact support if it keeps happening.";
+const GENERIC_FAILURE_SUMMARY: &str = "It broke off before it could answer. Try again. If it keeps happening, restart ZLO.";
 
 #[test]
 fn failure_summary_covers_every_loop_failure_kind_category() {
     let expected = [
         (
             LoopFailureKind::ModelError.as_str(),
-            "The run failed while calling the model. Check the selected model provider and try again.",
+            "The model could not be reached. Check its provider in Settings and try again.",
         ),
         (
             LoopFailureKind::ContextBuildFailed.as_str(),
-            "The run failed while building the model context. Retry the run, and contact support if it keeps happening.",
+            "ZLO could not put together what the model needs to know. Try again. If it keeps happening, restart ZLO.",
         ),
         (
             LoopFailureKind::CapabilityProtocolError.as_str(),
-            "The run failed because a capability returned an invalid protocol response. Retry the run, and contact support if it keeps happening.",
+            "A tool answered in a way ZLO could not read. Try again. If it keeps happening, restart ZLO.",
         ),
         (
             LoopFailureKind::IterationLimit.as_str(),
-            "The run stopped after reaching its iteration limit before producing a reply. Retry with a narrower request or increase the limit.",
+            "It took all the steps it may take and had no answer yet. Ask for less at once, or tell it to go on.",
         ),
         (
             LoopFailureKind::InvalidModelOutput.as_str(),
-            "The run failed because the model returned output the runner could not use. Retry the run or choose a different model.",
+            "The model answered with something ZLO could not use. Try again, or choose another model.",
         ),
         (
             LoopFailureKind::CheckpointRejected.as_str(),
-            "The host rejected a checkpoint, so the run stopped before continuing. No model or capability ran from the rejected state. Start a new run. If this repeats, ask an operator to inspect checkpoint storage and run-profile compatibility.",
+            "It could not go on from the point it had reached, and nothing ran after that. Start it again. If it keeps happening, restart ZLO.",
         ),
         (
             LoopFailureKind::CheckpointUnavailable.as_str(),
-            "The run failed because the checkpoint could not be loaded. Retry the run, and contact support if the checkpoint remains unavailable.",
+            "The point it had reached could not be read back. Try again. If it keeps happening, restart ZLO.",
         ),
         (
             LoopFailureKind::TranscriptWriteFailed.as_str(),
-            "The run failed while saving transcript output. Retry the run, and contact support if saving still fails.",
+            "Its words could not be saved. Is the disk full? Try again. If it keeps happening, restart ZLO.",
         ),
         (
             LoopFailureKind::DriverBug.as_str(),
-            "The agent runtime reported an internal error. Retry the run, and contact support if it happens again.",
+            "The agent broke down. Try again. If it keeps happening, restart ZLO.",
         ),
         (
             LoopFailureKind::InterruptedUnexpectedly.as_str(),
-            "The run stopped unexpectedly before it could finish. Retry the run.",
+            "It was cut off before it could finish. Try again.",
         ),
         (
             LoopFailureKind::NoProgressDetected.as_str(),
-            "The run stopped because it repeated work without making progress. Retry with a clearer instruction or narrower scope.",
+            "It went round in circles and stopped. Say more exactly what you want and try again.",
         ),
         (
             LoopFailureKind::PolicyDenied.as_str(),
-            "The run stopped because a policy denied the requested action. Change the request or permissions and try again.",
+            "It was not allowed to do this. Change the request, or allow it under Permissions, and try again.",
         ),
         (
             LoopFailureKind::CompactionUnavailable.as_str(),
-            "The run failed because context compaction was unavailable. Retry with a shorter request or start a new thread.",
+            "The conversation is too long, and ZLO could not shorten it. Go on in a new thread.",
         ),
         (
             LoopFailureKind::GateNotSupported.as_str(),
-            "The run stopped because it needed an approval, sign-in, or resource this run profile cannot surface. Run it from an interactive surface or adjust permissions first.",
+            "It needed your permission or a sign-in, and nobody was there to give it. Start it yourself, or allow it beforehand.",
         ),
         (
             LoopFailureKind::WallClockLimit.as_str(),
-            "The run stopped because it reached its time limit. Retry with a narrower request or a higher time limit.",
+            "It ran out of the time it may take. Ask for less at once, or tell it to go on.",
         ),
         (
             LoopFailureKind::ModelCallLimit.as_str(),
-            "The run stopped because it used up its model-call budget. Retry with a narrower request or a higher budget.",
+            "It asked the model as often as it may. Ask for less at once, or tell it to go on.",
         ),
         (
             LoopFailureKind::CapabilityInvocationLimit.as_str(),
-            "The run stopped because it used up its tool-call budget. Retry with a narrower request or a higher budget.",
+            "It used its tools as often as it may. Ask for less at once, or tell it to go on.",
         ),
     ];
 

@@ -284,12 +284,25 @@ pub(crate) fn map_provider_http_error(error: ProviderHttpError<'_>) -> LlmError 
     }
 }
 
+/// How rig-core opens the error for a reply it could not read, such as a
+/// tool call whose arguments are no JSON (weak local models write those).
+const UNREADABLE_REPLY: &str = "JsonError: ";
+
 pub(crate) fn map_provider_message_error(
     provider: &str,
     model: &str,
     message: impl Into<String>,
 ) -> LlmError {
     let message = message.into();
+    // The provider answered, so this is no outage to wait out: the loop asks
+    // the model to repair its reply. Read before anything else, for a line or
+    // column number in it is no HTTP status.
+    if message.starts_with(UNREADABLE_REPLY) {
+        return LlmError::InvalidResponse {
+            provider: provider.to_string(),
+            reason: bounded_provider_message_reason(&message),
+        };
+    }
     let lower = message.to_ascii_lowercase();
     if is_context_length_error_message(&lower) {
         let (used, limit) = parse_context_token_counts(&lower);
@@ -858,6 +871,23 @@ mod tests {
                     fixture.name
                 );
             }
+        }
+    }
+
+    /// A tool call with malformed arguments was taken for an outage: four
+    /// tries each round, twelve rounds, minutes of nothing.
+    #[test]
+    fn a_reply_that_cannot_be_read_is_no_outage() {
+        for message in [
+            "JsonError: data did not match any variant of untagged enum ApiResponse",
+            "JsonError: expected `,` or `}` at line 1 column 503",
+        ] {
+            let error = map_provider_message_error("fixture", "fixture-model", message);
+            assert!(
+                matches!(error, LlmError::InvalidResponse { .. }),
+                "{error:?}"
+            );
+            assert!(!crate::retry::is_retryable(&error));
         }
     }
 

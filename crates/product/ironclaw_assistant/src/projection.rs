@@ -1733,8 +1733,8 @@ pub(crate) fn runtime_failure_summary_for_category(category: &str) -> &'static s
     // produced value (dispatcher codes, `LoopFailureKind` codes) intentionally
     // falls through to the generic summary.
     match category {
-        "unknown" => "The run failed for an unknown reason.",
-        _ => "The run failed before producing a reply.",
+        "unknown" => "It broke off, and ZLO does not know why.",
+        _ => "It broke off before it could answer.",
     }
 }
 

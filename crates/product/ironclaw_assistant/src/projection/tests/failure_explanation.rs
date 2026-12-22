@@ -5,14 +5,14 @@ use ironclaw_host_api::failure::categories::{
     TRANSCRIPT_WRITE_FAILED_CATEGORY,
 };
 
-const GENERIC_FAILURE_SUMMARY: &str = "The run failed before producing a reply. Retry the run, and contact support if it keeps happening.";
+const GENERIC_FAILURE_SUMMARY: &str = "It broke off before it could answer. Try again. If it keeps happening, restart ZLO.";
 
 #[tokio::test]
 async fn product_event_stream_projects_failed_run_failure_summary() {
     assert_failed_run_status_summary(
         "webui-events-failed-thread",
         "lease_expired",
-        "The run failed because its runner lease expired. Retry the run.",
+        "ZLO lost track of it while it worked. Try again.",
     )
     .await;
 }
@@ -22,7 +22,7 @@ async fn product_event_stream_projects_no_progress_failure_summary() {
     assert_failed_run_status_summary(
         "webui-events-no-progress-thread",
         "no_progress_detected",
-        "The run stopped because it repeated work without making progress. Retry with a clearer instruction or narrower scope.",
+        "It went round in circles and stopped. Say more exactly what you want and try again.",
     )
     .await;
 }
@@ -32,7 +32,7 @@ async fn product_event_stream_projects_iteration_limit_failure_summary() {
     assert_failed_run_status_summary(
         "webui-events-iteration-limit-thread",
         "iteration_limit",
-        "The run stopped after reaching its iteration limit before producing a reply. Retry with a narrower request or increase the limit.",
+        "It took all the steps it may take and had no answer yet. Ask for less at once, or tell it to go on.",
     )
     .await;
 }
@@ -42,7 +42,7 @@ async fn product_event_stream_projects_context_build_failed_failure_summary() {
     assert_failed_run_status_summary(
         "webui-events-context-build-thread",
         "context_build_failed",
-        "The run failed while building the model context. Retry the run, and contact support if it keeps happening.",
+        "ZLO could not put together what the model needs to know. Try again. If it keeps happening, restart ZLO.",
     )
     .await;
 }
@@ -52,7 +52,7 @@ async fn product_event_stream_projects_scheduler_heartbeat_failure_summary() {
     assert_failed_run_status_summary(
         "webui-events-scheduler-heartbeat-thread",
         "scheduler_heartbeat_failed",
-        "The run failed after the runner heartbeat could not be recorded.",
+        "ZLO lost track of it while it worked. Try again.",
     )
     .await;
 }
@@ -62,7 +62,7 @@ async fn product_event_stream_projects_host_stage_unavailable_failure_summary() 
     assert_failed_run_status_summary(
         "webui-events-host-stage-thread",
         "host_stage_unavailable_checkpoint",
-        "The run failed because the host checkpoint stage was unavailable. Retry the run, and contact support if checkpoints remain unavailable.",
+        "Something in ZLO broke while its progress was being saved. Try again. If it keeps happening, restart ZLO.",
     )
     .await;
 }
@@ -72,7 +72,7 @@ async fn product_event_stream_projects_scheduler_executor_panic_summary() {
     assert_failed_run_status_summary(
         "webui-events-scheduler-panic-thread",
         "scheduler_executor_panic",
-        "The agent runtime stopped unexpectedly.",
+        "The agent stopped without a word.",
     )
     .await;
 }
@@ -82,7 +82,7 @@ async fn product_event_stream_projects_crash_retry_exhausted_summary() {
     assert_failed_run_status_summary(
         "webui-events-crash-retry-exhausted-thread",
         "crash_retry_exhausted",
-        "The run could not be recovered after repeated runner crashes. Retry the request, and contact support if it happens again.",
+        "It broke off several times and could not be picked up again. Try again. If it keeps happening, restart ZLO.",
     )
     .await;
 }
@@ -106,7 +106,7 @@ async fn product_event_stream_projects_capability_protocol_error_summary() {
     assert_failed_run_status_summary(
         "webui-events-capability-protocol-thread",
         "capability_protocol_error",
-        "The run failed because a capability returned an invalid protocol response. Retry the run, and contact support if it keeps happening.",
+        "A tool answered in a way ZLO could not read. Try again. If it keeps happening, restart ZLO.",
     )
     .await;
 }
@@ -116,31 +116,31 @@ fn failure_summary_covers_host_stage_unavailable_categories() {
     let expected = [
         (
             "host_stage_unavailable_prompt",
-            "The run failed because the host prompt stage was unavailable. Retry the run, and contact support if it keeps happening.",
+            "Something in ZLO broke while it was getting ready to think. Try again. If it keeps happening, restart ZLO.",
         ),
         (
             "host_stage_unavailable_model",
-            "The run failed because the host model stage was unavailable. Check the model provider and try again.",
+            "Something broke between ZLO and the model. Check its provider in Settings and try again.",
         ),
         (
             "host_stage_unavailable_capability",
-            "The run failed because the host capability stage was unavailable. Retry the run, and check the tool integration if it keeps happening.",
+            "Something in ZLO broke while it was using a tool. Try again. If it keeps happening, restart ZLO.",
         ),
         (
             "host_stage_unavailable_transcript",
-            "The run failed because the host transcript stage was unavailable. Retry the run, and contact support if saving still fails.",
+            "Something in ZLO broke while its words were being saved. Try again. If it keeps happening, restart ZLO.",
         ),
         (
             "host_stage_unavailable_checkpoint",
-            "The run failed because the host checkpoint stage was unavailable. Retry the run, and contact support if checkpoints remain unavailable.",
+            "Something in ZLO broke while its progress was being saved. Try again. If it keeps happening, restart ZLO.",
         ),
         (
             "host_stage_unavailable_input",
-            "The run failed because the host input stage was unavailable. Check the submitted message and try again.",
+            "Something in ZLO broke while it was reading your message. Send it again.",
         ),
         (
             "host_stage_unavailable_unknown",
-            "The run failed because a required host stage was unavailable. Retry the run, and contact support if it keeps happening.",
+            "Something in ZLO broke. Try again. If it keeps happening, restart ZLO.",
         ),
     ];
 
@@ -186,7 +186,7 @@ async fn product_event_stream_projects_invalid_model_output_detail_summary() {
         "webui-events-invalid-model-output-detail-thread",
         "model_invalid_output",
         Some("model returned an empty assistant response"),
-        "The run failed because the model returned an empty assistant response. Retry the run or choose a different model.",
+        "The model answered with nothing. Try again, or choose another model.",
         None,
     )
     .await;
@@ -377,7 +377,7 @@ async fn product_event_stream_projects_model_credit_exhaustion_failure_summary()
     assert_failed_run_status_summary(
         "webui-events-credit-failed-thread",
         MODEL_CREDITS_EXHAUSTED_CATEGORY,
-        "The AI provider account is out of credits. Add credits or switch providers and try again.",
+        "The model's account is out of credit. Add some, or choose another model, and try again.",
     )
     .await;
 }
@@ -387,7 +387,7 @@ async fn product_event_stream_projects_model_credentials_failure_summary() {
     assert_failed_run_status_summary(
         "webui-events-model-credentials-thread",
         MODEL_CREDENTIALS_UNAVAILABLE_CATEGORY,
-        "The run failed because model credentials or provider configuration are invalid. Check the selected provider's API key and base URL, then try again.",
+        "The model's provider refused the sign-in. Check its key and address under Providers in Settings, then try again.",
     )
     .await;
 }
@@ -397,7 +397,7 @@ async fn product_event_stream_projects_budget_accounting_failure_summary() {
     assert_failed_run_status_summary(
         "webui-events-budget-accounting-thread",
         BUDGET_ACCOUNTING_FAILED_CATEGORY,
-        "The run failed because resource accounting was temporarily unavailable. Retry the run, and contact support if it keeps happening.",
+        "ZLO could not keep count of what it was using. Try again. If it keeps happening, restart ZLO.",
     )
     .await;
 }
@@ -407,7 +407,7 @@ async fn product_event_stream_pins_model_credentials_summary_before_explainer() 
     assert_failed_run_status_summary_with_explainer(
         "webui-events-pinned-model-credentials-thread",
         MODEL_CREDENTIALS_UNAVAILABLE_CATEGORY,
-        "The run failed because model credentials or provider configuration are invalid. Check the selected provider's API key and base URL, then try again.",
+        "The model's provider refused the sign-in. Check its key and address under Providers in Settings, then try again.",
         Some(Arc::new(FakeFailureExplainer {
             explanation: "SENTINEL explainer output should not be used".to_string(),
         })),
@@ -420,7 +420,7 @@ async fn product_event_stream_pins_transcript_failure_before_explainer() {
     assert_failed_run_status_summary_with_explainer(
         "webui-events-pinned-transcript-write-thread",
         TRANSCRIPT_WRITE_FAILED_CATEGORY,
-        "The run failed while saving transcript output. Retry the run, and contact support if saving still fails.",
+        "Its words could not be saved. Is the disk full? Try again. If it keeps happening, restart ZLO.",
         Some(Arc::new(FakeFailureExplainer {
             explanation: "SENTINEL model output must not cross the failed transcript boundary"
                 .to_string(),
@@ -431,8 +431,8 @@ async fn product_event_stream_pins_transcript_failure_before_explainer() {
 
 #[tokio::test]
 async fn product_event_stream_projects_checkpoint_rejection_without_model_explainer() {
-    const FALLBACK: &str = "The host rejected a checkpoint, so the run stopped before continuing. No model or capability ran from the rejected state. Start a new run. If this repeats, ask an operator to inspect checkpoint storage and run-profile compatibility.";
-    const VALID_DETAIL: &str = "The host rejected the pre-model checkpoint because checkpoint state write conflicted with current turn state. No model or capability ran after the rejection. Start a new run. If this repeats, ask an operator to inspect checkpoint storage and run-profile compatibility.";
+    const FALLBACK: &str = "It could not go on from the point it had reached, and nothing ran after that. Start it again. If it keeps happening, restart ZLO.";
+    const VALID_DETAIL: &str = "The host rejected the pre-model checkpoint because checkpoint state write conflicted with current turn state. Nothing ran after that. Start it again. If it keeps happening, restart ZLO.";
     let calls = Arc::new(AtomicUsize::new(0));
 
     for (thread_id, detail, expected_summary) in [
@@ -449,7 +449,7 @@ async fn product_event_stream_projects_checkpoint_rejection_without_model_explai
         (
             "webui-events-checkpoint-rejected-malformed-thread",
             Some(
-                "The host rejected the pre-model checkpoint because {raw checkpoint payload}. No model or capability ran after the rejection. Start a new run. If this repeats, ask an operator to inspect checkpoint storage and run-profile compatibility.",
+                "The host rejected the pre-model checkpoint because {raw checkpoint payload}. Nothing ran after that. Start it again. If it keeps happening, restart ZLO.",
             ),
             FALLBACK,
         ),
@@ -694,7 +694,7 @@ async fn product_event_stream_projects_recovery_required_failure_summary() {
                 } if *run_id == turn_run
                     && status == "recovery_required"
                     && category.category() == "driver_failed"
-                    && summary == "The agent runtime reported an internal error before producing a reply."
+                    && summary == "The agent broke down before it could answer."
             )
         }),
         _ => false,
@@ -767,7 +767,7 @@ async fn failure_details_returns_fallback_when_model_gateway_times_out() {
                     failure_summary: Some(summary),
                     ..
                 } if *run_id == turn_run
-                    && summary == "The agent runtime stopped unexpectedly."
+                    && summary == "The agent stopped without a word."
             )
         }),
         _ => false,
@@ -807,7 +807,7 @@ async fn model_failure_explainer_returns_bounded_assistant_reply() {
     let explanation = explainer
         .explain_failure(FailureExplanationInput {
             failure_category: "driver_invalid_request".to_string(),
-            fallback_summary: "The agent runtime rejected the request before producing a reply."
+            fallback_summary: "The agent refused the request before it could answer."
                 .to_string(),
             detail: None,
         })
@@ -920,7 +920,7 @@ async fn model_failure_explainer_returns_none_when_gateway_fails() {
     let explanation = explainer
         .explain_failure(FailureExplanationInput {
             failure_category: "driver_unavailable".to_string(),
-            fallback_summary: "The run could not start the agent runtime.".to_string(),
+            fallback_summary: "It could not start its agent.".to_string(),
             detail: None,
         })
         .await;

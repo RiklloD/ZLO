@@ -49,6 +49,9 @@ pub(crate) const CORE_TOOL_NAMES: &[&str] = &[
     "shell",
     // planning
     "plan_update",
+    // a question put to the person: deferred, an agent would have to guess it
+    // can ask before it could, and a choice that is theirs gets guessed instead.
+    "ask_user",
     // on-demand plugins: offered only while the thread's profile leaves an
     // installed plugin out, and its description names those plugins. Deferred
     // behind tool_search, the agent could not know they exist.
@@ -1048,6 +1051,8 @@ mod tests {
             "result_read",
             // ironclaw_assistant's on-demand `plugins` (ironclaw.plugins).
             "plugins",
+            // ironclaw_assistant's question tool (external_tool.ask_user).
+            "ask_user",
         ];
         let mut covered_names = BTreeSet::new();
 

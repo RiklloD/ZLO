@@ -9,82 +9,82 @@
 
 use ironclaw_host_api::failure::categories::MODEL_CREDENTIALS_UNAVAILABLE_CATEGORY;
 
-const GENERIC_FAILURE_SUMMARY: &str = "The run failed before producing a reply. Retry the run, and contact support if it keeps happening.";
+const GENERIC_FAILURE_SUMMARY: &str = "It broke off before it could answer. Try again. If it keeps happening, restart ZLO.";
 
 #[test]
 fn failure_summary_covers_agent_loop_safe_summary_categories() {
     let expected = [
         (
             "model_transient",
-            "The run failed after a temporary model error. Retry the run.",
+            "The model had a passing problem. Try again.",
         ),
         (
             "model_context_overflow",
-            "The run failed because the model context was too large. Retry with a shorter request or start a new thread.",
+            "The conversation has grown too long for the model. Ask for less at once, or go on in a new thread.",
         ),
         (
             "model_content_filtered",
-            "The run failed because the model provider filtered the response. Change the request and try again.",
+            "The model's provider blocked the answer. Put the request another way and try again.",
         ),
         (
             "model_unavailable",
-            "The run failed because the model provider was unavailable. Check the selected provider and retry the run.",
+            "The model did not answer. Try again in a moment, or choose another model.",
         ),
         (
             "model_internal",
-            "The run failed because the model provider returned an internal error. Retry the run or choose a different provider.",
+            "The model's provider had a problem of its own. Try again, or choose another model.",
         ),
         (
             "model_invalid_output",
-            "The run failed because the model returned output the runner could not use. Retry the run or choose a different model.",
+            "The model answered with something ZLO could not use. Try again, or choose another model.",
         ),
         (
             "model_output_truncated",
-            "The run failed because the model repeatedly reached its output limit. Retry with a request for a shorter answer or increase the output limit.",
+            "The answer kept getting longer than the model may write. Ask for a shorter one.",
         ),
         (
             "model_stale_request",
-            "The run failed because the available tools changed while a model request was in flight. Retry the run.",
+            "Its tools changed while it was thinking. Try again.",
         ),
         (
             MODEL_CREDENTIALS_UNAVAILABLE_CATEGORY,
-            "The run failed because model credentials or provider configuration are invalid. Check the selected provider's API key and base URL, then try again.",
+            "The model's provider refused the sign-in. Check its key and address under Providers in Settings, then try again.",
         ),
         (
             "checkpoint_rejected",
-            "The host rejected a checkpoint, so the run stopped before continuing. No model or capability ran from the rejected state. Start a new run. If this repeats, ask an operator to inspect checkpoint storage and run-profile compatibility.",
+            "It could not go on from the point it had reached, and nothing ran after that. Start it again. If it keeps happening, restart ZLO.",
         ),
         (
             "transcript_write_failed",
-            "The run failed while saving transcript output. Retry the run, and contact support if saving still fails.",
+            "Its words could not be saved. Is the disk full? Try again. If it keeps happening, restart ZLO.",
         ),
         (
             "capability_transient",
-            "The run failed after a temporary tool error. Retry the run.",
+            "A tool had a passing problem. Try again.",
         ),
         (
             "capability_permanent",
-            "The run failed because a tool reported a permanent error. Change the request or tool configuration and try again.",
+            "A tool cannot do what was asked. Change the request, or the tool's settings, and try again.",
         ),
         (
             "capability_input_invalid",
-            "The run failed because a tool rejected its input. Retry with a clearer or narrower request.",
+            "A tool could not make sense of what it was given. Say more exactly what you want and try again.",
         ),
         (
             "capability_operation_failed",
-            "The run failed because a tool operation did not complete. Retry the run, and check the tool integration if it keeps happening.",
+            "A tool did not finish its work. Try again, and check the tool in Settings if it keeps happening.",
         ),
         (
             "capability_policy_denied",
-            "The run failed because a tool policy denied the requested action. Change the request or permissions and try again.",
+            "A tool was not allowed to do this. Change the request, or allow it under Permissions, and try again.",
         ),
         (
             "capability_unavailable",
-            "The run failed because a required tool was unavailable. Retry the run, and check the tool integration if it keeps happening.",
+            "A tool it needs did not answer. Try again, and check the tool in Settings if it keeps happening.",
         ),
         (
             "capability_internal",
-            "The run failed because a tool returned an internal error. Retry the run, and check the tool integration if it keeps happening.",
+            "A tool broke down. Try again, and check the tool in Settings if it keeps happening.",
         ),
         // The granular `compaction_*` categories are deliberately absent: the
         // agent loop no longer mints them since non-cancellation compaction

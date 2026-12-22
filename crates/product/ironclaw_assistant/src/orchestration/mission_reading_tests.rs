@@ -267,7 +267,7 @@ async fn old_work_gets_its_line_once_and_no_model_is_asked() {
     assert_eq!(said("fell").as_deref(), Some("The disk was full."));
     let unset = said("unset").unwrap_or_default();
     assert!(
-        unset.starts_with("The run failed because no model is configured"),
+        unset.starts_with("This thread has no model yet"),
         "a name for programs is not said: {unset}"
     );
     assert_eq!(

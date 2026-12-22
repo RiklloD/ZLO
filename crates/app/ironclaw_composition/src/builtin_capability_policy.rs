@@ -830,6 +830,33 @@ mod tests {
         assert_eq!(profile_set.network, CapabilityNetworkProfile::DevWildcard);
     }
 
+    /// A tool the host ships and nobody granted is one no agent ever sees:
+    /// `plan_update` was promised by the prompt and missing for months.
+    #[test]
+    fn every_tool_the_host_ships_is_granted_or_left_out_on_purpose() {
+        // Subagents are the orchestrator's threads, and a login link is made
+        // on the person's own page.
+        const LEFT_OUT: &[&str] = &[
+            "builtin.spawn_subagent",
+            "builtin.trace_commons.account_login_link",
+        ];
+        let policy = builtin_capability_policy().expect("policy parses");
+        let granted: std::collections::HashSet<&str> = policy
+            .grants
+            .iter()
+            .map(|grant| grant.capability.as_str())
+            .collect();
+        let package = ironclaw_host_runtime::builtin_first_party_package().expect("package");
+        let forgotten: Vec<&str> = package
+            .manifest
+            .capabilities
+            .iter()
+            .map(|capability| capability.id.as_str())
+            .filter(|id| !granted.contains(id) && !LEFT_OUT.contains(id))
+            .collect();
+        assert_eq!(forgotten, Vec::<&str>::new());
+    }
+
     #[test]
     fn user_sandbox_shell_grant_uses_transport_workspace_and_managed_egress() {
         let policy = builtin_capability_policy()

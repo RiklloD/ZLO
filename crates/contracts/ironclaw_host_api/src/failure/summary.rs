@@ -36,9 +36,10 @@ pub const CHECKPOINT_REJECTION_PREFIX: &str = "The host rejected the ";
 /// Separator between the checkpoint stage name and the bounded cause.
 pub const CHECKPOINT_REJECTION_CAUSE_SEPARATOR: &str = " checkpoint because ";
 /// Closing remediation clause of the envelope.
-pub const CHECKPOINT_REJECTION_REMEDIATION: &str = ". No model or capability ran after the rejection. Start a new run. If this repeats, ask an operator to inspect checkpoint storage and run-profile compatibility.";
+pub const CHECKPOINT_REJECTION_REMEDIATION: &str =
+    ". Nothing ran after that. Start it again. If it keeps happening, restart ZLO.";
 /// Pinned static explanation used when no valid envelope is available.
-pub const CHECKPOINT_REJECTION_FALLBACK: &str = "The host rejected a checkpoint, so the run stopped before continuing. No model or capability ran from the rejected state. Start a new run. If this repeats, ask an operator to inspect checkpoint storage and run-profile compatibility.";
+pub const CHECKPOINT_REJECTION_FALLBACK: &str = "It could not go on from the point it had reached, and nothing ran after that. Start it again. If it keeps happening, restart ZLO.";
 
 /// The closed checkpoint-stage vocabulary the envelope admits. The writer's
 /// `checkpoint_stage_name` renders exactly these, one per `CheckpointKind`.
@@ -95,170 +96,156 @@ pub fn reborn_failure_summary_for_category(category: Option<&str>) -> &'static s
         // host-outage summary that told the user to "retry the run" — advice
         // that could never work for a refused or malformed request.
         "model_stage_request_invalid" => {
-            "The model request was rejected as invalid. Retrying it unchanged will not help; the request itself needs to change."
+            "The model refused the request as invalid. The same request will be refused again, so change it first."
         }
         "model_stage_policy_denied" => {
-            "Policy does not permit this model request. Retrying will not help; the policy or the model profile needs to change."
+            "A rule does not allow this model request. Trying again will not help until the rule or the profile's model changes."
         }
         "model_stage_scope_mismatch" => {
-            "The model request fell outside the granted scope. Retrying will not help; the scope or configuration needs to change."
+            "This model request is outside what the thread may do. Trying again will not help until its settings change."
         }
-        "driver_not_found" => {
-            "The run could not start because the configured agent runtime was unavailable."
-        }
-        "driver_unavailable" => "The run could not start the agent runtime.",
-        "driver_failed" => "The agent runtime reported an internal error before producing a reply.",
-        "driver_invalid_request" => {
-            "The agent runtime rejected the request before producing a reply."
-        }
-        "scheduler_executor_panic" => "The agent runtime stopped unexpectedly.",
+        "driver_not_found" => "It could not start: the agent it is set to run on is not here.",
+        "driver_unavailable" => "It could not start its agent.",
+        "driver_failed" => "The agent broke down before it could answer.",
+        "driver_invalid_request" => "The agent refused the request before it could answer.",
+        "scheduler_executor_panic" => "The agent stopped without a word.",
         "crash_retry_exhausted" => {
-            "The run could not be recovered after repeated runner crashes. Retry the request, and contact support if it happens again."
+            "It broke off several times and could not be picked up again. Try again. If it keeps happening, restart ZLO."
         }
         "host_creation_failed" => {
-            "The run failed while preparing the runtime host. Retry the run, and contact support if startup keeps failing."
+            "ZLO could not get it started. Try again. If it keeps happening, restart ZLO."
         }
-        "route_snapshot_persistence_failed" => {
-            "The run failed while saving the selected model route. Retry the run."
-        }
-        "scheduler_heartbeat_failed" => {
-            "The run failed after the runner heartbeat could not be recorded."
-        }
+        "route_snapshot_persistence_failed" => "The chosen model could not be saved. Try again.",
+        "scheduler_heartbeat_failed" => "ZLO lost track of it while it worked. Try again.",
         "exit_application_failed" => {
-            "The run failed while recording its final result. Retry the run, and contact support if results keep failing to save."
+            "It finished, but its result could not be saved. Try again. If it keeps happening, restart ZLO."
         }
-        "lease_expired" => "The run failed because its runner lease expired. Retry the run.",
+        "lease_expired" => "ZLO lost track of it while it worked. Try again.",
         "model_error" => {
-            "The run failed while calling the model. Check the selected model provider and try again."
+            "The model could not be reached. Check its provider in Settings and try again."
         }
-        "model_transient" => "The run failed after a temporary model error. Retry the run.",
+        "model_transient" => "The model had a passing problem. Try again.",
         "model_context_overflow" => {
-            "The run failed because the model context was too large. Retry with a shorter request or start a new thread."
+            "The conversation has grown too long for the model. Ask for less at once, or go on in a new thread."
         }
         "model_content_filtered" => {
-            "The run failed because the model provider filtered the response. Change the request and try again."
+            "The model's provider blocked the answer. Put the request another way and try again."
         }
         "model_unavailable" => {
-            "The run failed because the model provider was unavailable. Check the selected provider and retry the run."
+            "The model did not answer. Try again in a moment, or choose another model."
         }
         "model_internal" => {
-            "The run failed because the model provider returned an internal error. Retry the run or choose a different provider."
+            "The model's provider had a problem of its own. Try again, or choose another model."
         }
         "model_invalid_output" => {
-            "The run failed because the model returned output the runner could not use. Retry the run or choose a different model."
+            "The model answered with something ZLO could not use. Try again, or choose another model."
         }
         "model_output_truncated" => {
-            "The run failed because the model repeatedly reached its output limit. Retry with a request for a shorter answer or increase the output limit."
+            "The answer kept getting longer than the model may write. Ask for a shorter one."
         }
-        "model_stale_request" => {
-            "The run failed because the available tools changed while a model request was in flight. Retry the run."
-        }
+        "model_stale_request" => "Its tools changed while it was thinking. Try again.",
         "context_build_failed" => {
-            "The run failed while building the model context. Retry the run, and contact support if it keeps happening."
+            "ZLO could not put together what the model needs to know. Try again. If it keeps happening, restart ZLO."
         }
         "capability_protocol_error" => {
-            "The run failed because a capability returned an invalid protocol response. Retry the run, and contact support if it keeps happening."
+            "A tool answered in a way ZLO could not read. Try again. If it keeps happening, restart ZLO."
         }
-        "capability_transient" => "The run failed after a temporary tool error. Retry the run.",
+        "capability_transient" => "A tool had a passing problem. Try again.",
         "capability_permanent" => {
-            "The run failed because a tool reported a permanent error. Change the request or tool configuration and try again."
+            "A tool cannot do what was asked. Change the request, or the tool's settings, and try again."
         }
         "capability_input_invalid" => {
-            "The run failed because a tool rejected its input. Retry with a clearer or narrower request."
+            "A tool could not make sense of what it was given. Say more exactly what you want and try again."
         }
         "capability_operation_failed" => {
-            "The run failed because a tool operation did not complete. Retry the run, and check the tool integration if it keeps happening."
+            "A tool did not finish its work. Try again, and check the tool in Settings if it keeps happening."
         }
         "capability_policy_denied" => {
-            "The run failed because a tool policy denied the requested action. Change the request or permissions and try again."
+            "A tool was not allowed to do this. Change the request, or allow it under Permissions, and try again."
         }
         "capability_unavailable" => {
-            "The run failed because a required tool was unavailable. Retry the run, and check the tool integration if it keeps happening."
+            "A tool it needs did not answer. Try again, and check the tool in Settings if it keeps happening."
         }
         "capability_internal" => {
-            "The run failed because a tool returned an internal error. Retry the run, and check the tool integration if it keeps happening."
+            "A tool broke down. Try again, and check the tool in Settings if it keeps happening."
         }
         "iteration_limit" => {
-            "The run stopped after reaching its iteration limit before producing a reply. Retry with a narrower request or increase the limit."
+            "It took all the steps it may take and had no answer yet. Ask for less at once, or tell it to go on."
         }
         "invalid_model_output" => {
-            "The run failed because the model returned output the runner could not use. Retry the run or choose a different model."
+            "The model answered with something ZLO could not use. Try again, or choose another model."
         }
         CHECKPOINT_REJECTED_CATEGORY => CHECKPOINT_REJECTION_FALLBACK,
         "checkpoint_unavailable" => {
-            "The run failed because the checkpoint could not be loaded. Retry the run, and contact support if the checkpoint remains unavailable."
+            "The point it had reached could not be read back. Try again. If it keeps happening, restart ZLO."
         }
-        "driver_bug" => {
-            "The agent runtime reported an internal error. Retry the run, and contact support if it happens again."
-        }
-        "interrupted_unexpectedly" => {
-            "The run stopped unexpectedly before it could finish. Retry the run."
-        }
+        "driver_bug" => "The agent broke down. Try again. If it keeps happening, restart ZLO.",
+        "interrupted_unexpectedly" => "It was cut off before it could finish. Try again.",
         "no_progress_detected" => {
-            "The run stopped because it repeated work without making progress. Retry with a clearer instruction or narrower scope."
+            "It went round in circles and stopped. Say more exactly what you want and try again."
         }
         "policy_denied" => {
-            "The run stopped because a policy denied the requested action. Change the request or permissions and try again."
+            "It was not allowed to do this. Change the request, or allow it under Permissions, and try again."
         }
         "compaction_unavailable" => {
-            "The run failed because context compaction was unavailable. Retry with a shorter request or start a new thread."
+            "The conversation is too long, and ZLO could not shorten it. Go on in a new thread."
         }
         "gate_not_supported" => {
-            "The run stopped because it needed an approval, sign-in, or resource this run profile cannot surface. Run it from an interactive surface or adjust permissions first."
+            "It needed your permission or a sign-in, and nobody was there to give it. Start it yourself, or allow it beforehand."
         }
         "wall_clock_limit" => {
-            "The run stopped because it reached its time limit. Retry with a narrower request or a higher time limit."
+            "It ran out of the time it may take. Ask for less at once, or tell it to go on."
         }
         "model_call_limit" => {
-            "The run stopped because it used up its model-call budget. Retry with a narrower request or a higher budget."
+            "It asked the model as often as it may. Ask for less at once, or tell it to go on."
         }
         "capability_invocation_limit" => {
-            "The run stopped because it used up its tool-call budget. Retry with a narrower request or a higher budget."
+            "It used its tools as often as it may. Ask for less at once, or tell it to go on."
         }
         "driver_protocol_violation" => {
-            "The run produced an invalid result and stopped before replying. Retry the run, and contact support if it keeps happening."
+            "It ended without an answer ZLO could use. Try again. If it keeps happening, restart ZLO."
         }
         "compaction_invalid_cut_point" => {
-            "The run failed because context compaction selected an invalid cut point. Retry the run, and contact support if it keeps happening."
+            "ZLO could not shorten the long conversation. Try again. If it keeps happening, restart ZLO."
         }
         "compaction_unsupported_mode" => {
-            "The run failed because the requested context compaction mode is unsupported. Retry with a shorter request or start a new thread."
+            "The conversation is too long, and it cannot be shortened that way. Go on in a new thread."
         }
         "compaction_input_too_large" => {
-            "The run failed because context compaction input was too large. Retry with a shorter request or start a new thread."
+            "The conversation has grown too long even to shorten. Go on in a new thread."
         }
         "compaction_security_rejected" => {
-            "The run failed because context compaction was rejected by a safety check. Change the request and try again."
+            "A safety check stopped ZLO from shortening the conversation. Put the request another way and try again."
         }
         "compaction_inference_failed" => {
-            "The run failed because context compaction could not complete. Retry with a shorter request or start a new thread."
+            "ZLO could not finish shortening the long conversation. Try again, or go on in a new thread."
         }
         "compaction_cancelled" => {
-            "The run stopped while context compaction was being cancelled. Retry the run if you still need a response."
+            "It was stopped while the conversation was being shortened. Try again if you still want an answer."
         }
         "compaction_persistence_failed" => {
-            "The run failed while saving compacted context. Retry the run, and contact support if saving still fails."
+            "The shortened conversation could not be saved. Try again. If it keeps happening, restart ZLO."
         }
         "host_stage_unavailable_prompt" => {
-            "The run failed because the host prompt stage was unavailable. Retry the run, and contact support if it keeps happening."
+            "Something in ZLO broke while it was getting ready to think. Try again. If it keeps happening, restart ZLO."
         }
         "host_stage_unavailable_model" => {
-            "The run failed because the host model stage was unavailable. Check the model provider and try again."
+            "Something broke between ZLO and the model. Check its provider in Settings and try again."
         }
         "host_stage_unavailable_capability" => {
-            "The run failed because the host capability stage was unavailable. Retry the run, and check the tool integration if it keeps happening."
+            "Something in ZLO broke while it was using a tool. Try again. If it keeps happening, restart ZLO."
         }
         "host_stage_unavailable_transcript" => {
-            "The run failed because the host transcript stage was unavailable. Retry the run, and contact support if saving still fails."
+            "Something in ZLO broke while its words were being saved. Try again. If it keeps happening, restart ZLO."
         }
         "host_stage_unavailable_checkpoint" => {
-            "The run failed because the host checkpoint stage was unavailable. Retry the run, and contact support if checkpoints remain unavailable."
+            "Something in ZLO broke while its progress was being saved. Try again. If it keeps happening, restart ZLO."
         }
         "host_stage_unavailable_input" => {
-            "The run failed because the host input stage was unavailable. Check the submitted message and try again."
+            "Something in ZLO broke while it was reading your message. Send it again."
         }
         "host_stage_unavailable_unknown" => {
-            "The run failed because a required host stage was unavailable. Retry the run, and contact support if it keeps happening."
+            "Something in ZLO broke. Try again. If it keeps happening, restart ZLO."
         }
         "unknown_failure" => unknown_failure_summary(),
         _ => unknown_failure_summary(),
@@ -294,31 +281,31 @@ impl ModelInvalidOutputFailureSummary for ModelInvalidOutputDetailReason {
     fn failure_summary(self) -> &'static str {
         match self {
             Self::EmptyAssistantResponse => {
-                "The run failed because the model returned an empty assistant response. Retry the run or choose a different model."
+                "The model answered with nothing. Try again, or choose another model."
             }
             Self::UnattendedQuestionEndingResponse => {
-                "The scheduled run failed because the model ended by asking for input when no user was present. Make the automation prompt self-contained or choose a different model."
+                "It ended with a question while nobody was there to answer. Put everything it needs into the automation's instructions."
             }
             Self::TextualToolCallSyntax => {
-                "The run failed because the model returned a tool call as text instead of structured tool-call data. Retry the run or choose a different model."
+                "The model wrote down a tool instead of using it. Try again, or choose a model that is good with tools."
             }
             Self::OutsideCapabilitySurface => {
-                "The run failed because the model tried to call a tool that was not available in this turn. Retry with a narrower request or choose a different model."
+                "The model reached for a tool it does not have here. Say more exactly what you want, or choose another model."
             }
             Self::ToolUseFinishWithoutToolCalls => {
-                "The run failed because the model requested tool use without providing structured tool calls. Retry the run or choose a different model."
+                "The model wanted to use a tool and did not say which. Try again, or choose another model."
             }
             Self::UnsupportedToolCallsForTextOnlyLoop => {
-                "The run failed because the model tried to call a tool when this turn required a text answer. Retry with a clearer request or choose a different model."
+                "The model reached for a tool where only words were asked for. Try again, or choose another model."
             }
             Self::InvalidReturnedToolName => {
-                "The run failed because the model returned an invalid tool name. Retry the run or choose a different model."
+                "The model called a tool by a name that does not exist. Try again, or choose another model."
             }
             Self::InvalidToolCallArguments => {
-                "The run failed because the model returned invalid tool-call arguments. Retry with a clearer or narrower request."
+                "The model could not fill in a tool properly. Say more exactly what you want, or choose another model."
             }
             Self::MalformedToolCallArguments => {
-                "The run failed because the model returned malformed tool-call arguments. Retry with a clearer or narrower request."
+                "The model kept filling in a tool in a way that cannot be read. Try again, or choose another model."
             }
         }
     }
@@ -327,22 +314,22 @@ impl ModelInvalidOutputFailureSummary for ModelInvalidOutputDetailReason {
 pub fn pinned_failure_summary_for_category(category: &str) -> Option<&'static str> {
     match category {
         MODEL_CREDITS_EXHAUSTED_CATEGORY => Some(
-            "The AI provider account is out of credits. Add credits or switch providers and try again.",
+            "The model's account is out of credit. Add some, or choose another model, and try again.",
         ),
         MODEL_CREDENTIALS_UNAVAILABLE_CATEGORY => Some(
-            "The run failed because model credentials or provider configuration are invalid. Check the selected provider's API key and base URL, then try again.",
+            "The model's provider refused the sign-in. Check its key and address under Providers in Settings, then try again.",
         ),
         MODEL_NOT_CONFIGURED_CATEGORY => Some(
-            "The run failed because no model is configured for this thread. Pick a model in the model picker, or set a default model for the profile (or add a provider in Settings → Inference if none is set up), then try again.",
+            "This thread has no model yet. Pick one, or set one for the profile, and try again. If there is none to pick, add a provider in Settings.",
         ),
-        MODEL_SPEND_BUDGET_EXHAUSTED_CATEGORY => Some(
-            "The run stopped because its configured model spend budget was exhausted. Increase the budget or start a new run.",
-        ),
+        MODEL_SPEND_BUDGET_EXHAUSTED_CATEGORY => {
+            Some("It has spent the money it may spend. Raise its budget, or start again.")
+        }
         BUDGET_ACCOUNTING_FAILED_CATEGORY => Some(
-            "The run failed because resource accounting was temporarily unavailable. Retry the run, and contact support if it keeps happening.",
+            "ZLO could not keep count of what it was using. Try again. If it keeps happening, restart ZLO.",
         ),
         TRANSCRIPT_WRITE_FAILED_CATEGORY => Some(
-            "The run failed while saving transcript output. Retry the run, and contact support if saving still fails.",
+            "Its words could not be saved. Is the disk full? Try again. If it keeps happening, restart ZLO.",
         ),
         CHECKPOINT_REJECTED_CATEGORY => Some(CHECKPOINT_REJECTION_FALLBACK),
         _ => None,
@@ -350,7 +337,7 @@ pub fn pinned_failure_summary_for_category(category: &str) -> Option<&'static st
 }
 
 fn unknown_failure_summary() -> &'static str {
-    "The run failed before producing a reply. Retry the run, and contact support if it keeps happening."
+    "It broke off before it could answer. Try again. If it keeps happening, restart ZLO."
 }
 
 #[cfg(test)]
@@ -362,7 +349,7 @@ mod tests {
     fn reborn_failure_summary_describes_known_category() {
         assert_eq!(
             reborn_failure_summary_for_category(Some("driver_invalid_request")),
-            "The agent runtime rejected the request before producing a reply."
+            "The agent refused the request before it could answer."
         );
     }
 
@@ -370,7 +357,7 @@ mod tests {
     fn reborn_failure_summary_describes_iteration_limit() {
         assert_eq!(
             reborn_failure_summary_for_category(Some("iteration_limit")),
-            "The run stopped after reaching its iteration limit before producing a reply. Retry with a narrower request or increase the limit."
+            "It took all the steps it may take and had no answer yet. Ask for less at once, or tell it to go on."
         );
     }
 
@@ -378,7 +365,7 @@ mod tests {
     fn reborn_failure_summary_falls_back_for_unknown_category() {
         assert_eq!(
             reborn_failure_summary_for_category(Some("unexpected_category")),
-            "The run failed before producing a reply. Retry the run, and contact support if it keeps happening."
+            "It broke off before it could answer. Try again. If it keeps happening, restart ZLO."
         );
     }
 
@@ -389,7 +376,7 @@ mod tests {
                 Some("model_invalid_output"),
                 Some(ModelInvalidOutputDetailReason::EmptyAssistantResponse),
             ),
-            "The run failed because the model returned an empty assistant response. Retry the run or choose a different model."
+            "The model answered with nothing. Try again, or choose another model."
         );
     }
 
@@ -400,7 +387,7 @@ mod tests {
                 Some("invalid_model_output"),
                 Some(ModelInvalidOutputDetailReason::UnattendedQuestionEndingResponse),
             ),
-            "The scheduled run failed because the model ended by asking for input when no user was present. Make the automation prompt self-contained or choose a different model."
+            "It ended with a question while nobody was there to answer. Put everything it needs into the automation's instructions."
         );
     }
 
@@ -412,7 +399,7 @@ mod tests {
     fn reborn_failure_summary_describes_scheduler_heartbeat_failure() {
         assert_eq!(
             reborn_failure_summary_for_category(Some("scheduler_heartbeat_failed")),
-            "The run failed after the runner heartbeat could not be recorded."
+            "ZLO lost track of it while it worked. Try again."
         );
     }
 
@@ -420,7 +407,7 @@ mod tests {
     fn reborn_failure_summary_describes_scheduler_executor_panic() {
         assert_eq!(
             reborn_failure_summary_for_category(Some("scheduler_executor_panic")),
-            "The agent runtime stopped unexpectedly."
+            "The agent stopped without a word."
         );
     }
 
@@ -459,7 +446,7 @@ mod tests {
     fn reborn_failure_summary_describes_capability_protocol_error() {
         assert_eq!(
             reborn_failure_summary_for_category(Some("capability_protocol_error")),
-            "The run failed because a capability returned an invalid protocol response. Retry the run, and contact support if it keeps happening."
+            "A tool answered in a way ZLO could not read. Try again. If it keeps happening, restart ZLO."
         );
     }
 
@@ -497,11 +484,11 @@ mod tests {
     fn reborn_failure_summary_treats_legacy_dead_categories_as_generic() {
         assert_eq!(
             reborn_failure_summary_for_category(Some("heartbeat_failed")),
-            "The run failed before producing a reply. Retry the run, and contact support if it keeps happening."
+            "It broke off before it could answer. Try again. If it keeps happening, restart ZLO."
         );
         assert_eq!(
             reborn_failure_summary_for_category(Some("driver_panic")),
-            "The run failed before producing a reply. Retry the run, and contact support if it keeps happening."
+            "It broke off before it could answer. Try again. If it keeps happening, restart ZLO."
         );
     }
 

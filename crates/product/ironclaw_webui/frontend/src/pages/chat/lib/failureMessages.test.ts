@@ -23,7 +23,7 @@ const ENGLISH_FAILURE_COPY = {
     "The run is awaiting recovery — backend reported `recovery_required`.",
   "chat.failure.run": "The run failed before producing a reply.",
   [NO_PROGRESS_RUN_FAILURE_KEY]:
-    "The run stopped because it repeated work without making progress. Retry with a clearer instruction or narrower scope.",
+    "It went round in circles and stopped. Say more exactly what you want and try again.",
   "chat.failure.streamRetryable":
     "The chat stream hit a retryable error: {detail}.",
   "chat.failure.stream": "The chat stream failed: {detail}.",
@@ -69,7 +69,7 @@ test("failureMessageForRunStatus makes no-progress failures actionable without a
       failureCategory: "no_progress_detected",
       failureSummary: null,
     }, t),
-    "The run stopped because it repeated work without making progress. Retry with a clearer instruction or narrower scope.",
+    "It went round in circles and stopped. Say more exactly what you want and try again.",
   );
 });
 

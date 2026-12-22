@@ -590,9 +590,9 @@ pub(super) async fn collect_attention(
             subagent_title,
             tool_name: None,
             question: if is_interrupted {
-                "Turn was interrupted by a restart".into()
+                "A restart cut it off".into()
             } else {
-                "Turn failed before finishing".into()
+                "It stopped before it was done".into()
             },
             why,
             choices: vec![

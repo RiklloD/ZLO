@@ -491,8 +491,18 @@ impl ExternalToolCapabilityPort {
     }
 }
 
+/// The gate a parked call waits on, named after the call. An id a gate ref
+/// cannot hold is named by its digest: tool disclosure gives a call it routes
+/// an id with colons in it, and a provider may do as it likes. Nothing reads
+/// the id back out of the name.
 fn external_tool_gate_ref(call_id: &str) -> Result<LoopGateRef, AgentLoopHostError> {
-    LoopGateRef::new(format!("gate:external_tool-{call_id}")).map_err(|_| {
+    if let Ok(gate_ref) = LoopGateRef::new(format!("gate:external_tool-{call_id}")) {
+        return Ok(gate_ref);
+    }
+    let digest = ironclaw_host_api::approval::sha256_digest_token(call_id.as_bytes());
+    let digest = digest.replace(':', "-");
+    LoopGateRef::new(format!("gate:external_tool-{digest}")).map_err(|error| {
+        tracing::debug!(%error, "external tool gate ref could not be represented");
         AgentLoopHostError::new(
             AgentLoopHostErrorKind::Internal,
             "external tool gate ref could not be represented",
@@ -950,6 +960,25 @@ mod tests {
             ids.provider_capability_id.as_str(),
             "external_tool.client_tool"
         );
+    }
+
+    /// A question an agent asked through tool disclosure ended its whole run:
+    /// the id that routing gives the call was no gate ref.
+    #[test]
+    fn a_call_of_any_id_has_a_gate_to_wait_on() {
+        let plain = external_tool_gate_ref("call-1").expect("a gate");
+        assert_eq!(plain.as_str(), "gate:external_tool-call-1");
+        let routed = format!("call-1:sha256:{}", "ab".repeat(32));
+        let gate = external_tool_gate_ref(&routed).expect("a gate");
+        assert_eq!(
+            gate,
+            external_tool_gate_ref(&routed).expect("the same gate")
+        );
+        assert_ne!(
+            gate,
+            external_tool_gate_ref("call-2:sha256:ab").expect("another")
+        );
+        assert!(external_tool_gate_ref(&"x/ y".repeat(200)).is_ok());
     }
 
     #[tokio::test]

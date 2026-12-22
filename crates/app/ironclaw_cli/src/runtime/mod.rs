@@ -2642,7 +2642,7 @@ api_key_env = "NEARAI_API_KEY"
         let message = no_assistant_text_message(&reply);
 
         assert!(
-            message.contains("The agent runtime stopped unexpectedly."),
+            message.contains("The agent stopped without a word."),
             "{message}"
         );
         assert!(

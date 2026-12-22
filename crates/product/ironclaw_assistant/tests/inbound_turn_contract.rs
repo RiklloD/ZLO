@@ -1532,7 +1532,7 @@ async fn busy_thread_queue_submit_tolerates_input_ack_before_queued_mark() {
 
 #[tokio::test]
 async fn ack_consumed_is_non_fatal_when_queued_status_flip_fails() {
-    // Regression for the "The run could not start the agent runtime."
+    // Regression for the "It could not start its agent."
     // (driver_unavailable) run-kill: a queued message's status flip
     // (`Queued` → `Submitted`) failing inside `ack_consumed` used to surface as
     // `ThreadStatusUpdate` → `AgentLoopHostErrorKind::Unavailable` → a terminal

@@ -50,7 +50,7 @@ const ENGLISH_FAILURE_COPY = {
     "Connection to the server was lost. Please reconnect and try again.",
   "chat.failure.run": "The run failed before producing a reply.",
   "chat.failure.noProgress":
-    "The run stopped because it repeated work without making progress. Retry with a clearer instruction or narrower scope.",
+    "It went round in circles and stopped. Say more exactly what you want and try again.",
   "chat.failure.runCategory": "The run failed: {detail}.",
   "chat.failure.recoveryRequired":
     "The run is awaiting recovery — backend reported `recovery_required`.",
@@ -3053,7 +3053,7 @@ function assertNoProgressFailureClearsDraft(terminalStatus) {
   assert.equal(harness.messages[1].id, "err-run-1");
   assert.equal(
     harness.messages[1].content,
-    "The run stopped because it repeated work without making progress. Retry with a clearer instruction or narrower scope.",
+    "It went round in circles and stopped. Say more exactly what you want and try again.",
   );
 
   harness.handleEvent({

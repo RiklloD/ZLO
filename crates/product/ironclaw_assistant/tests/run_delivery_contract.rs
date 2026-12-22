@@ -4979,7 +4979,7 @@ async fn triggered_failure_notifies_all_targets() {
     assert!(
         texts
             .iter()
-            .all(|text| text.contains("The run failed before producing a reply")),
+            .all(|text| text.contains("It broke off before it could answer")),
         "generic failure summary reaches every channel: {texts:?}"
     );
     assert!(
@@ -5037,7 +5037,7 @@ async fn triggered_failed_run_with_failure_category_delivers_category_summary() 
     assert!(
         texts
             .iter()
-            .all(|text| text.contains("The run failed while calling the model")),
+            .all(|text| text.contains("The model could not be reached")),
         "per-category failure summary reaches every channel: {texts:?}"
     );
     assert!(
@@ -5073,7 +5073,7 @@ async fn triggered_recovery_required_run_delivers_failure_summary() {
     let texts = harness.adapter.texts();
     assert_eq!(texts.len(), 1);
     assert!(
-        texts[0].contains("The run failed while calling the model"),
+        texts[0].contains("The model could not be reached"),
         "recovery-required carries the per-category summary: {}",
         texts[0]
     );
@@ -5148,7 +5148,7 @@ async fn triggered_cancelled_run_with_failure_category_still_delivers_cancellati
         texts[0]
     );
     assert!(
-        !texts[0].contains("The run failed while calling the model"),
+        !texts[0].contains("The model could not be reached"),
         "no failure summary for a cancelled run: {}",
         texts[0]
     );

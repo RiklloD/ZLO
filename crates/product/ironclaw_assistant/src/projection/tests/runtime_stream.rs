@@ -1013,7 +1013,7 @@ async fn product_event_stream_renders_generic_summary_for_loop_failed_error_kind
         |scope| {
             RuntimeEvent::loop_failed(scope, CapabilityId::new("loop.run").unwrap(), "model_error")
         },
-        "The run failed before producing a reply.",
+        "It broke off before it could answer.",
     )
     .await;
 }
@@ -1035,7 +1035,7 @@ async fn product_event_stream_renders_generic_summary_for_dispatch_failed_error_
                 "missing_runtime_backend",
             )
         },
-        "The run failed before producing a reply.",
+        "It broke off before it could answer.",
     )
     .await;
 }
@@ -1048,7 +1048,7 @@ async fn product_event_stream_renders_unknown_failure_summary() {
     assert_runtime_failure_summary(
         "unknown",
         |scope| RuntimeEvent::loop_failed(scope, CapabilityId::new("loop.run").unwrap(), "unknown"),
-        "The run failed for an unknown reason.",
+        "It broke off, and ZLO does not know why.",
     )
     .await;
 }
@@ -1070,7 +1070,7 @@ async fn product_event_stream_renders_generic_summary_for_process_failed_error_k
                 "model_error",
             )
         },
-        "The run failed before producing a reply.",
+        "It broke off before it could answer.",
     )
     .await;
 }

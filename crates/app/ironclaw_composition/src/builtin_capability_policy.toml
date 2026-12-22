@@ -363,6 +363,19 @@ mounts = "ambient"
 network = "default"
 
 [[grants]]
+capability = "builtin.trigger_run"
+effects = ["dispatch_capability", "external_write"]
+mounts = "ambient"
+network = "default"
+
+# The run's own checklist: it draws the Tasks row and touches nothing.
+[[grants]]
+capability = "builtin.plan_update"
+effects = ["dispatch_capability"]
+mounts = "ambient"
+network = "default"
+
+[[grants]]
 capability = "builtin.outbound_deliver"
 effects = ["dispatch_capability", "external_write"]
 mounts = "ambient"

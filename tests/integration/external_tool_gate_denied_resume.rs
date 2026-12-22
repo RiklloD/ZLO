@@ -9,6 +9,18 @@ use serde_json::json;
 
 #[tokio::test]
 async fn external_tool_gate_denied_resume_does_not_redispatch_parked_call() {
+    deny_a_parked_call(ironclaw_loop_host::ToolDisclosureMode::Off).await;
+}
+
+/// With tool discovery on, as the app runs it, a call to a tool that is not in
+/// plain view is routed under an id of its own: the gate named after it was no
+/// gate ref, and the whole run ended there.
+#[tokio::test]
+async fn external_tool_call_parks_with_tool_discovery_on() {
+    deny_a_parked_call(ironclaw_loop_host::ToolDisclosureMode::default()).await;
+}
+
+async fn deny_a_parked_call(disclosure: ironclaw_loop_host::ToolDisclosureMode) {
     let external_tool = ExternalToolSpec::new(
         "client_weather",
         "Look up weather in the caller",
@@ -22,6 +34,7 @@ async fn external_tool_gate_denied_resume_does_not_redispatch_parked_call() {
     .expect("valid external-tool spec");
     let group = RebornIntegrationGroup::builder()
         .with_external_tools_for_test(vec![external_tool])
+        .with_tool_disclosure_mode(disclosure)
         .builtin_tools()
         .await
         .expect("external-tool group builds");
@@ -81,6 +94,16 @@ async fn external_tool_gate_denied_resume_does_not_redispatch_parked_call() {
 /// resolution does), and the resumed run hands the model that answer.
 #[tokio::test]
 async fn native_ask_user_answer_reaches_the_model_after_resume() {
+    ask_and_answer(ironclaw_loop_host::ToolDisclosureMode::Off).await;
+}
+
+/// The same with tool discovery on, as the app runs it.
+#[tokio::test]
+async fn native_ask_user_answer_reaches_the_model_with_tool_discovery_on() {
+    ask_and_answer(ironclaw_loop_host::ToolDisclosureMode::default()).await;
+}
+
+async fn ask_and_answer(disclosure: ironclaw_loop_host::ToolDisclosureMode) {
     use ironclaw_assistant::native_questions::{ask_user_spec, pending_question, tool_output};
     use ironclaw_host_api::agent_plan::{QuestionAnswer, QuestionValue};
     use ironclaw_turns::ExternalToolCatalog;
@@ -91,6 +114,7 @@ async fn native_ask_user_answer_reaches_the_model_after_resume() {
     let group = RebornIntegrationGroup::builder()
         .with_external_tools_for_test(vec![ask_user_spec().expect("valid ask_user spec")])
         .with_external_tool_catalog_for_test(Arc::clone(&catalog))
+        .with_tool_disclosure_mode(disclosure)
         .builtin_tools()
         .await
         .expect("ask_user group builds");

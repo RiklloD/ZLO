@@ -24,59 +24,59 @@ fn failure_summary_covers_reborn_failure_category_constants() {
     let expected = [
         (
             MODEL_CREDITS_EXHAUSTED_CATEGORY,
-            "The AI provider account is out of credits. Add credits or switch providers and try again.",
+            "The model's account is out of credit. Add some, or choose another model, and try again.",
         ),
         (
             MODEL_CREDENTIALS_UNAVAILABLE_CATEGORY,
-            "The run failed because model credentials or provider configuration are invalid. Check the selected provider's API key and base URL, then try again.",
+            "The model's provider refused the sign-in. Check its key and address under Providers in Settings, then try again.",
         ),
         (
             MODEL_NOT_CONFIGURED_CATEGORY,
-            "The run failed because no model is configured for this thread. Pick a model in the model picker, or set a default model for the profile (or add a provider in Settings → Inference if none is set up), then try again.",
+            "This thread has no model yet. Pick one, or set one for the profile, and try again. If there is none to pick, add a provider in Settings.",
         ),
         (
             MODEL_SPEND_BUDGET_EXHAUSTED_CATEGORY,
-            "The run stopped because its configured model spend budget was exhausted. Increase the budget or start a new run.",
+            "It has spent the money it may spend. Raise its budget, or start again.",
         ),
         (
             BUDGET_ACCOUNTING_FAILED_CATEGORY,
-            "The run failed because resource accounting was temporarily unavailable. Retry the run, and contact support if it keeps happening.",
+            "ZLO could not keep count of what it was using. Try again. If it keeps happening, restart ZLO.",
         ),
         (
             TRANSCRIPT_WRITE_FAILED_CATEGORY,
-            "The run failed while saving transcript output. Retry the run, and contact support if saving still fails.",
+            "Its words could not be saved. Is the disk full? Try again. If it keeps happening, restart ZLO.",
         ),
         (
             CHECKPOINT_REJECTED_CATEGORY,
-            "The host rejected a checkpoint, so the run stopped before continuing. No model or capability ran from the rejected state. Start a new run. If this repeats, ask an operator to inspect checkpoint storage and run-profile compatibility.",
+            "It could not go on from the point it had reached, and nothing ran after that. Start it again. If it keeps happening, restart ZLO.",
         ),
         (
             HOST_STAGE_UNAVAILABLE_PROMPT_CATEGORY,
-            "The run failed because the host prompt stage was unavailable. Retry the run, and contact support if it keeps happening.",
+            "Something in ZLO broke while it was getting ready to think. Try again. If it keeps happening, restart ZLO.",
         ),
         (
             HOST_STAGE_UNAVAILABLE_MODEL_CATEGORY,
-            "The run failed because the host model stage was unavailable. Check the model provider and try again.",
+            "Something broke between ZLO and the model. Check its provider in Settings and try again.",
         ),
         (
             HOST_STAGE_UNAVAILABLE_CAPABILITY_CATEGORY,
-            "The run failed because the host capability stage was unavailable. Retry the run, and check the tool integration if it keeps happening.",
+            "Something in ZLO broke while it was using a tool. Try again. If it keeps happening, restart ZLO.",
         ),
         (
             HOST_STAGE_UNAVAILABLE_TRANSCRIPT_CATEGORY,
-            "The run failed because the host transcript stage was unavailable. Retry the run, and contact support if saving still fails.",
+            "Something in ZLO broke while its words were being saved. Try again. If it keeps happening, restart ZLO.",
         ),
         (
             HOST_STAGE_UNAVAILABLE_CHECKPOINT_CATEGORY,
-            "The run failed because the host checkpoint stage was unavailable. Retry the run, and contact support if checkpoints remain unavailable.",
+            "Something in ZLO broke while its progress was being saved. Try again. If it keeps happening, restart ZLO.",
         ),
         (
             HOST_STAGE_UNAVAILABLE_INPUT_CATEGORY,
-            "The run failed because the host input stage was unavailable. Check the submitted message and try again.",
+            "Something in ZLO broke while it was reading your message. Send it again.",
         ),
         (
             HOST_STAGE_UNAVAILABLE_UNKNOWN_CATEGORY,
-            "The run failed because a required host stage was unavailable. Retry the run, and contact support if it keeps happening.",
+            "Something in ZLO broke. Try again. If it keeps happening, restart ZLO.",
         ),
         // Permanent model-stage failures. Each says retrying will not help,
         // because these previously inherited the generic "Retry the run"
@@ -84,15 +84,15 @@ fn failure_summary_covers_reborn_failure_category_constants() {
         // request.
         (
             MODEL_STAGE_REQUEST_INVALID_CATEGORY,
-            "The model request was rejected as invalid. Retrying it unchanged will not help; the request itself needs to change.",
+            "The model refused the request as invalid. The same request will be refused again, so change it first.",
         ),
         (
             MODEL_STAGE_POLICY_DENIED_CATEGORY,
-            "Policy does not permit this model request. Retrying will not help; the policy or the model profile needs to change.",
+            "A rule does not allow this model request. Trying again will not help until the rule or the profile's model changes.",
         ),
         (
             MODEL_STAGE_SCOPE_MISMATCH_CATEGORY,
-            "The model request fell outside the granted scope. Retrying will not help; the scope or configuration needs to change.",
+            "This model request is outside what the thread may do. Trying again will not help until its settings change.",
         ),
     ];
     let source_values = reborn_failure_category_constant_values_from_source();

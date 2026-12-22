@@ -420,7 +420,7 @@ test("artifact downloads require the deployment gate, and either a final assista
           id: "err-run-1",
           role: CHAT_MESSAGE_ROLES.ERROR,
           content:
-            "The run failed because its runner lease expired. Retry the run.",
+            "ZLO lost track of it while it worked. Try again.",
           timestamp: "2026-06-02T00:00:00.000Z",
           turnRunId,
         },
