@@ -59,7 +59,7 @@ fn held(s: &State, key: &str) -> Option<String> {
     match crate::mission::held::count(s, key) {
         0 => None,
         1 => Some("Your message goes out".into()),
-        n => Some(format!("Your {n} messages go out")),
+        n => Some(format!("Your {} messages go out", phrase::count(n))),
     }
 }
 

@@ -160,6 +160,8 @@ struct Source {
     revision: u64,
     /// A linked computer that is not connected now: its nodes draw dimmed.
     gone: bool,
+    /// When its map was last put down (`kept`).
+    kept: Option<Instant>,
     /// Reads that failed in a row.
     failed: u32,
 }
@@ -261,6 +263,8 @@ fn fingerprint(s: &State, on: bool) -> u64 {
         for (key, generation, _) in crate::remote::peers::stream_targets(s) {
             (key, generation.0).hash(&mut h);
         }
+        // One that joins the list while it is away has a kept map to show.
+        crate::remote::peers::list(s).len().hash(&mut h);
     }
     h.finish()
 }
@@ -311,12 +315,33 @@ pub fn sync(s: &mut State, tx: &mut Tx) -> bool {
         }
     }
     let mut changed = s.mission.live.sources.len() != before;
+    // One that is away as ZLO starts shows what it last did.
+    let linked: Vec<(String, String)> = crate::remote::peers::list(s)
+        .into_iter()
+        .map(|p| (p.computer.key(), p.computer.label()))
+        .collect();
+    for (key, label) in linked {
+        let who = Some(key);
+        if s.mission.live.sources.contains_key(&who) {
+            continue;
+        }
+        if let Some(map) = who.as_deref().and_then(super::kept::last) {
+            let source = source_of(s, &who);
+            source.label = label;
+            source.map = Some(map);
+            source.gone = true;
+            changed = true;
+        }
+    }
     // A linked computer that went away keeps its map (drawn dimmed) and
     // loses its stream.
     for (who, source) in &mut s.mission.live.sources {
         let gone = !wanted.iter().any(|(w, ..)| w == who);
         if gone {
             source.stream = None;
+            if let (false, Some(key), Some(map)) = (source.gone, who, &source.map) {
+                super::kept::keep(key, map);
+            }
         }
         changed |= std::mem::replace(&mut source.gone, gone) != gone;
     }
@@ -619,6 +644,14 @@ fn fetch(s: &mut State, who: &Who) {
             Ok(map) if asked > source.taken => {
                 source.taken = asked;
                 source.revision = source.revision.max(map.revision);
+                if let Some(key) = &from
+                    && source
+                        .kept
+                        .is_none_or(|at| at.elapsed() > super::kept::EVERY)
+                {
+                    source.kept = Some(Instant::now());
+                    super::kept::keep(key, &map);
+                }
                 source.map = Some(map);
                 read_owed(s, &from);
                 super::herald::heard(s, &from, tx);

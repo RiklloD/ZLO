@@ -310,7 +310,7 @@ fn facts(s: &State, sheet: &Sheet) -> Option<Facts> {
         also.push(if env.reachable {
             format!("on {}", env.label)
         } else {
-            format!("on {}, which cannot be reached", env.label)
+            format!("on {}, away now", env.label)
         });
     }
     also.extend(branch.clone());

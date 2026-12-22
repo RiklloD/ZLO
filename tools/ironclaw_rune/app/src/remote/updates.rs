@@ -936,8 +936,10 @@ pub(crate) fn set_row(s: &mut State, key: String, row: RowState) {
     }
 }
 
-/// A computer was removed from this Mac: its row goes with it.
+/// A computer was removed from this one: its row goes with it, and what it
+/// last showed.
 pub fn forget(s: &mut State, key: &str) {
+    crate::mission::kept::forget(key);
     s.remote.updates.rows.remove(key);
     s.remote.updates.refreshing.remove(key);
     s.remote.updates.checked_at.remove(key);

@@ -47,6 +47,7 @@ pub mod held;
 pub(crate) mod herald;
 mod index;
 mod input;
+pub mod kept;
 pub mod keys;
 pub mod ledger;
 mod listen;
