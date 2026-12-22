@@ -788,8 +788,9 @@ impl Transcript {
                 m.kind == MessageKind::User
                     && p.after.is_none_or(|after| m.sequence > after)
                     && !claimed.contains(m.message_id.as_str())
-                    && m.steer_id.is_none()
-                    && m.steer.is_none()
+                    // A steer an engine that names no steers took: its row
+                    // is known by its words.
+                    && (p.steer.is_some() || (m.steer_id.is_none() && m.steer.is_none()))
                     && !is_delegated_result(m.content.as_deref().unwrap_or_default())
             };
             let same_text = |m: &&TimelineMessage| {
@@ -803,7 +804,8 @@ impl Transcript {
             // steer never claims another message's row.
             let same_steer = |m: &&TimelineMessage| {
                 p.steer_id.as_deref().is_some_and(|id| {
-                    m.steer_id.as_deref() == Some(id)
+                    m.message_id == id
+                        || m.steer_id.as_deref() == Some(id)
                         || m.steer.as_ref().is_some_and(|s| s.id == id)
                 })
             };
@@ -815,7 +817,10 @@ impl Transcript {
                 Some(_) => by_id,
                 None => by_id
                     .or_else(|| durable.iter().filter(newer).find(same_text))
-                    .or_else(|| p.acked.then(|| durable.iter().find(newer)).flatten()),
+                    .or_else(|| {
+                        let any = p.acked && p.steer.is_none();
+                        any.then(|| durable.iter().find(newer)).flatten()
+                    }),
             };
             match found {
                 Some(m) => {
@@ -3980,6 +3985,34 @@ mod tests {
             !shown.iter().any(|(_, text)| text == "also check clippy"),
             "the notice stands for it: {shown:?}"
         );
+    }
+
+    /// ZLO's own loop stores a steer as a message like any other. Its marked
+    /// row is what was sent, with or without the ack naming it: a second
+    /// bubble stayed "waiting to be read" below the answer to it.
+    #[test]
+    fn a_steer_of_zlos_own_loop_shows_once_and_read() {
+        for named in [None, Some("m2")] {
+            let mut t = Transcript::default();
+            t.set_timeline(page(serde_json::json!([
+                { "message_id": "m1", "sequence": 1, "kind": "user", "status": "submitted",
+                  "turn_run_id": RUN, "content": "start" }])));
+            let steer = t.push_pending_user("look at the roof", &[]);
+            t.set_pending_steer_id(steer, named.map(str::to_string));
+            t.ack_pending_user(steer);
+            t.set_pending_steer(steer, Some(true));
+            t.set_timeline(page(serde_json::json!([
+                { "message_id": "m1", "sequence": 1, "kind": "user", "status": "submitted",
+                  "turn_run_id": RUN, "content": "start" },
+                { "message_id": "m2", "sequence": 3, "kind": "user", "status": "submitted",
+                  "turn_run_id": RUN, "content": "look at the roof",
+                  "steer": { "id": "m2", "state": "read", "waiting_to_be_read": false } },
+                { "message_id": "m3", "sequence": 4, "kind": "assistant", "status": "finalized",
+                  "turn_run_id": RUN, "content": "The roof is fine." }])));
+            let marks = steers(&t.rows());
+            assert_eq!(marks.len(), 2, "{named:?}: {marks:?}");
+            assert!(!marks[1].1.as_ref().expect("a steer").waiting, "{named:?}");
+        }
     }
 
     /// A steer its turn ended without reading goes back to the queue

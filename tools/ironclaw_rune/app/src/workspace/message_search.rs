@@ -190,20 +190,55 @@ pub(super) fn poll(s: &mut State) -> bool {
     false
 }
 
+/// `text`, a piece of an answer, without the marks that lay the answer out
+/// (`**`, backticks, headings, table bars, a link's address), and where each
+/// byte of it went.
+fn unmarked(text: &str) -> (String, Vec<usize>) {
+    let mut out = String::with_capacity(text.len());
+    let mut at = Vec::with_capacity(text.len() + 1);
+    let mut address = false;
+    for (i, c) in text.char_indices() {
+        at.extend(std::iter::repeat_n(out.len(), c.len_utf8()));
+        let rest = &text[i + c.len_utf8()..];
+        if address {
+            address = c != ')';
+            continue;
+        }
+        match c {
+            ']' if rest.starts_with('(') => address = true,
+            '[' if rest.contains("](") => {}
+            // "3*4" says something, "**so**" does not.
+            '*' if text[..i].ends_with(char::is_alphanumeric)
+                && rest.starts_with(char::is_alphanumeric) =>
+            {
+                out.push(c);
+            }
+            '*' | '`' | '|' => {}
+            '#' if rest.starts_with(['#', ' '])
+                && (out.is_empty() || out.ends_with([' ', '\u{2026}'])) => {}
+            c if c.is_whitespace() => {
+                if !out.is_empty() && !out.ends_with(' ') {
+                    out.push(' ');
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    at.push(out.len());
+    (out, at)
+}
+
 /// A hit's snippet with its matched words in full ink and bold.
 pub fn snippet_text(p: &Palette, hit: &HistoryHit, size: f32) -> El {
+    let (snippet, at) = unmarked(&hit.snippet);
     let spans: Vec<Span> = hit
         .highlights
         .iter()
-        .filter(|h| {
-            h.start < h.end
-                && h.end <= hit.snippet.len()
-                && hit.snippet.is_char_boundary(h.start)
-                && hit.snippet.is_char_boundary(h.end)
-        })
-        .map(|h| Span::new(h.start, h.end).weight(600.).color(p.text))
+        .filter_map(|h| Some((*at.get(h.start)?, *at.get(h.end)?)))
+        .filter(|(start, end)| start < end)
+        .map(|(start, end)| Span::new(start, end).weight(600.).color(p.text))
         .collect();
-    rich(hit.snippet.clone(), spans)
+    rich(snippet, spans)
         .font(TextStyle::new(crate::design::styles::rem(size), 400.))
         .color(p.text_muted)
 }
@@ -241,6 +276,19 @@ mod tests {
                 highlights: Vec::new(),
             }],
         }
+    }
+
+    /// An answer's marks showed in the list as they were written.
+    #[test]
+    fn a_snippet_reads_as_the_answer_does() {
+        let raw = "\u{2026}## The **boat**\n\n| Name | `Möwe` |\nis [on file](https://x.ch/a) # 2";
+        let (words, at) = unmarked(raw);
+        assert_eq!(words, "\u{2026} The boat Name Möwe is on file 2");
+        let start = raw.find("Möwe").unwrap();
+        assert_eq!(&words[at[start]..at[start + "Möwe".len()]], "Möwe");
+        let start = raw.find("boat").unwrap();
+        assert_eq!(&words[at[start]..at[start + 4]], "boat");
+        assert_eq!(unmarked("snake_case [1] 3*4").0, "snake_case [1] 3*4");
     }
 
     #[test]

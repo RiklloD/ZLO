@@ -1,18 +1,12 @@
-//! Reborn integration test — mid-run queued-message steering (E-GATEWAY seam).
+//! Reborn integration test — a message sent into a running turn (E-GATEWAY
+//! seam).
 //!
-//! Proves the queued-steering journey end-to-end through the real stack: a
-//! message submitted while the thread's run is mid-model-call is accepted as
-//! `DeferredBusy` and stored `Queued` (not rejected), the running loop drains
-//! it as steering input, the transcript row flips `Queued` → `Submitted`, and
-//! — the load-bearing assertion — the steering text reaches a subsequent
-//! model request through the real prompt rebuild, shaping the final reply.
-//!
-//! The parked model call doubles as the end-of-turn race: the steering input
-//! arrives while the run's FINAL scripted model call is in flight, so it is
-//! only observable at the reply-only exit boundary. Without the follow-up
-//! drain consuming `Steering` inputs (and without the drain-time ack that
-//! makes the row model-visible before the next prompt build), the run would
-//! complete with the message stranded or silently unseen.
+//! Proves the steering journey end-to-end through the real stack: a message
+//! submitted while the thread's run is mid-model-call is accepted as
+//! `DeferredBusy` (not rejected), the running loop drops that call and drains
+//! the message as steering input, the transcript row flips `Queued` →
+//! `Submitted`, and — the load-bearing assertion — the message's text reaches
+//! the next model request through the real prompt rebuild, shaping the reply.
 
 use crate::reborn_support;
 
@@ -27,23 +21,19 @@ use reborn_support::scripted_provider::ParkingModelGate;
 
 /// The full mid-run steering journey:
 ///
-/// 1. Turn A parks inside its (final) model call.
-/// 2. Message B submitted on the busy thread → `DeferredBusy` ack, transcript
-///    row `Queued` and bound to run A — never `RejectedBusy`.
-/// 3. Release the park: run A's reply-only exit drains B as steering input,
-///    forces one more model iteration, and completes.
+/// 1. Turn A is inside its model call, which never answers on its own.
+/// 2. Message B submitted on the busy thread → `DeferredBusy` ack naming run
+///    A — never `RejectedBusy`.
+/// 3. Nobody waits for that call: run A drops it, drains B and asks again.
 /// 4. B's text appears in a model request (the real prompt rebuild carried
-///    it), the final reply is the steered script entry, and B's transcript
-///    row is `Submitted`, still bound to run A.
+///    it), the run answers it, and B's transcript row is `Submitted`, bound
+///    to run A.
 #[tokio::test]
-async fn queued_steering_message_reaches_the_model_mid_run() {
+async fn a_message_sent_during_a_model_call_reaches_that_turn_at_once() {
     let gate = ParkingModelGate::new();
     let harness = RebornIntegrationHarness::test_default()
         .park_model(gate.clone())
-        .script([
-            RebornScriptedReply::text("first reply before steering"),
-            RebornScriptedReply::text("steered reply"),
-        ])
+        .script([RebornScriptedReply::text("steered reply")])
         .build()
         .await
         .expect("harness builds");
@@ -56,7 +46,6 @@ async fn queued_steering_message_reaches_the_model_mid_run() {
         .await
         .expect("model call parks before the timeout");
 
-    // Submit B while A is mid-model-call: accepted and queued as steering.
     let ack = harness
         .submit_turn_ack("steer the task toward blue")
         .await
@@ -68,23 +57,8 @@ async fn queued_steering_message_reaches_the_model_mid_run() {
         active_run_id, run_id,
         "the deferred ack must name run A as the consuming run"
     );
-    let queued = harness
-        .user_message_record("steer the task toward blue")
-        .await
-        .expect("queued message persisted");
-    assert_eq!(
-        queued.status,
-        MessageStatus::Queued,
-        "the busy-thread message must be stored Queued, not RejectedBusy"
-    );
-    assert_eq!(
-        queued.turn_run_id.as_deref(),
-        Some(run_id.to_string().as_str()),
-        "the Queued row must be bound to run A"
-    );
 
-    // Release the park: A's reply-only exit must drain B and keep iterating.
-    gate.release();
+    // The parked call is never released: the message alone moves the run on.
     harness
         .wait_for_status(run_id, TurnStatus::Completed)
         .await
@@ -97,7 +71,7 @@ async fn queued_steering_message_reaches_the_model_mid_run() {
     harness
         .assert_reply_contains("steered reply")
         .await
-        .expect("the final reply is the post-steering script entry");
+        .expect("the run answers the message");
     let consumed = harness
         .user_message_record("steer the task toward blue")
         .await
@@ -280,20 +254,31 @@ async fn steer_during_an_approval_declines_it_and_the_run_continues_with_it() {
     );
 }
 
-/// Production-wired handoff: a steer is queued while the run's final model
-/// call is in flight, and the run's queue is settled before the loop can
-/// drain it (the schedule the runner's pre-terminal settlement creates). The
-/// steer must start the next turn — the real coordinator, loop, and model —
-/// and a replayed settlement must not deliver it again: one successor run,
-/// one answer to the steer.
+/// Production-wired handoff: a steer is queued while the run is inside a tool
+/// call that nothing interrupts, and the run's queue is settled before the
+/// loop can drain it (the schedule the runner's pre-terminal settlement
+/// creates). The steer must start the next turn — the real coordinator, loop,
+/// and model — and a replayed settlement must not deliver it again: one
+/// successor run, one answer to the steer.
 #[tokio::test]
 async fn a_steer_the_run_never_read_starts_the_next_turn_exactly_once() {
     use ironclaw_loop_host::RunQueueEnding;
 
-    let gate = ParkingModelGate::new();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (started, go) = (dir.path().join("started"), dir.path().join("go"));
     let harness = RebornIntegrationHarness::test_default()
-        .park_model(gate.clone())
+        .with_live_shell()
         .script([
+            RebornScriptedReply::tool_call(
+                "builtin.shell",
+                serde_json::json!({
+                    "command": format!(
+                        "touch '{}'; while [ ! -e '{}' ]; do sleep 0.02; done",
+                        started.display(),
+                        go.display()
+                    )
+                }),
+            ),
             RebornScriptedReply::text("first run reply"),
             RebornScriptedReply::text("successor answers the steer"),
         ])
@@ -304,9 +289,13 @@ async fn a_steer_the_run_never_read_starts_the_next_turn_exactly_once() {
         .submit_turn_async("start a long task")
         .await
         .expect("turn A submitted");
-    tokio::time::timeout(Duration::from_secs(10), gate.wait_until_parked())
-        .await
-        .expect("model call parks");
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !started.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the command starts");
 
     let ack = harness
         .submit_turn_ack("and also check the tests")
@@ -327,7 +316,7 @@ async fn a_steer_the_run_never_read_starts_the_next_turn_exactly_once() {
     let recorded = store.pending().await.expect("handoffs");
     assert_eq!(recorded.len(), 1, "the unread steer is handed off durably");
 
-    gate.release();
+    std::fs::write(&go, "").expect("the command may finish");
     harness
         .wait_for_status(run_a, TurnStatus::Completed)
         .await

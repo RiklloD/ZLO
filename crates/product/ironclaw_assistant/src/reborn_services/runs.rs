@@ -538,6 +538,11 @@ where
                     }
                     _ => "Sent to the running turn; the agent reads it at its next step.",
                 };
+                // The timeline marks a native steer under its message's own id.
+                let steer_id = accepted_message_ref
+                    .as_str()
+                    .strip_prefix("msg:")
+                    .map(str::to_string);
                 Ok(RebornSubmitTurnResponse::DeferredBusy {
                     thread_id: thread_id.clone(),
                     accepted_message_ref,
@@ -546,7 +551,7 @@ where
                     event_cursor: busy.event_cursor,
                     notice: notice.to_string(),
                     delivery: Some(RebornSubmitDelivery::Steered),
-                    steer_id: None,
+                    steer_id,
                     queued_id: None,
                     waiting_for_turn: busy.waiting_for_turn,
                 })

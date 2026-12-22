@@ -485,10 +485,21 @@ async fn webui_queued_replay_re_enqueues_crash_orphaned_message() {
         .submit_turn(caller(), request())
         .await
         .expect("busy submit succeeds");
-    assert!(
-        matches!(response, RebornSubmitTurnResponse::DeferredBusy { .. }),
-        "expected DeferredBusy, got {response:?}"
+    let RebornSubmitTurnResponse::DeferredBusy {
+        accepted_message_ref,
+        steer_id,
+        ..
+    } = &response
+    else {
+        panic!("expected DeferredBusy, got {response:?}");
+    };
+    // The id the timeline marks this steer with (`native_steers`): without
+    // it a client cannot tell that its message was read.
+    assert_eq!(
+        steer_id.as_deref(),
+        accepted_message_ref.as_str().strip_prefix("msg:")
     );
+    assert!(steer_id.is_some());
 
     // Phase 2 — the restarted process with the REAL queue: the same
     // client_action_id triggers the WebUI replay, which must re-enqueue.

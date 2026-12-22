@@ -206,10 +206,7 @@ fn a_stopped_thread_says_why_in_its_row() {
         map.attention = vec![stopped];
     });
     land(&mut rt);
-    assert!(says(
-        &rt,
-        "OpenRouter is out of credit. Add some, then retry."
-    ));
+    assert!(says(&rt, "OpenRouter is out of credit."));
     assert!(!says(&rt, "It stopped before it was done"));
 }
 

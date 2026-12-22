@@ -44,12 +44,13 @@ pub fn groups(s: &State) -> Vec<(Sign, Vec<Thing>)> {
                 .task_title
                 .clone()
                 .unwrap_or_else(|| first.project_title.clone()),
-            // Why it stopped is what tells one from the next.
+            // Why it stopped is what tells one from the next. What to do
+            // about it is said with the button that does it.
             said: first
                 .why
                 .as_deref()
                 .filter(|why| stopped && !why.trim().is_empty())
-                .map(words::brief)
+                .map(|why| words::brief(&words::told(why).0))
                 .or_else(|| Some(queue::headline(s, &stack))),
             since: stack.iter().map(|a| a.raised_at).min(),
             ask: Some(first.clone()),

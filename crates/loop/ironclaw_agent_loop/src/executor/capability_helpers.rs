@@ -307,7 +307,11 @@ pub(super) async fn append_capability_error_ref(
     summary: &CapabilityErrorSummary,
     model_observation: Option<ModelVisibleToolObservation>,
 ) -> Result<(), AgentLoopExecutorError> {
-    state.work.failed(call);
+    // The person said no: nothing is left to repair, and asking the agent to
+    // reconcile it would answer them a second time.
+    if summary.kind != FailureKind::GateDeclined {
+        state.work.failed(call);
+    }
     append_capability_safe_summary_ref_with_observation(
         host,
         state,
