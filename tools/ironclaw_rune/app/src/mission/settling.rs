@@ -5,6 +5,7 @@
 use std::time::{Duration, Instant};
 
 use rune::Tx;
+use zlo_client::mission::MissionSettleRequest;
 
 use super::model::NodeId;
 use super::{TOAST_TIME, Toast, live, relayout, sheet};
@@ -59,14 +60,11 @@ fn settle_now(s: &mut State, project_id: &str) -> Option<String> {
         .project(project_id)
         .map(|p| p.lead_thread_id.clone());
     let now = s.mission.now_ms();
-    // Off the map it no longer says which computer it is on.
-    let there = thread.as_deref().map(|id| live::runs_on(s, id));
+    // Off the map it no longer says which computers it and its tasks are on.
+    let on = computers(s, project_id);
     let request = s.mission.store.settle(project_id, now)?;
-    if let Some(there) = there {
-        live::remember(s, &there, request.thread_ids.clone());
-    }
     let undo = s.mission.store.last_settled() == Some(title.as_str());
-    live::send(s, live::Request::Settle(request));
+    tell(s, request, &on);
     // Its sheet goes with it.
     if s.mission.selected == Some(NodeId::Project(project_id.to_string()))
         || s.mission.sheet.as_ref().is_some_and(|x| x.thread == thread)
@@ -84,6 +82,38 @@ fn settle_now(s: &mut State, project_id: &str) -> Option<String> {
         until: (!s.fixture).then(|| Instant::now() + TOAST_TIME),
     });
     Some(title)
+}
+
+/// Where a project's threads run: those on another computer than the
+/// project itself were handed over.
+fn computers(s: &State, project_id: &str) -> Vec<(String, live::Who)> {
+    let Some(project) = s.mission.store.project(project_id) else {
+        return Vec::new();
+    };
+    let tasks = project.tasks.iter().map(|t| &t.thread_id);
+    std::iter::once(&project.lead_thread_id)
+        .chain(tasks)
+        .map(|id| (id.clone(), live::runs_on(s, id)))
+        .collect()
+}
+
+/// Send `request` to every computer that has a part of it.
+fn tell(s: &mut State, request: MissionSettleRequest, on: &[(String, live::Who)]) {
+    let settle = request.settle;
+    let mut parts: Vec<(live::Who, Vec<String>)> = Vec::new();
+    for id in request.thread_ids {
+        let who = on.iter().find(|(thread, _)| *thread == id);
+        let who = who.and_then(|(_, who)| who.clone());
+        match parts.iter_mut().find(|(w, _)| *w == who) {
+            Some((_, ids)) => ids.push(id),
+            None => parts.push((who, vec![id])),
+        }
+    }
+    for (who, thread_ids) in parts {
+        live::remember(s, &who, thread_ids.clone());
+        let part = MissionSettleRequest { thread_ids, settle };
+        live::send(s, live::Request::Settle(part));
+    }
 }
 
 /// "Settle all read": every finished, read project of a profile at once.
@@ -137,9 +167,11 @@ pub fn undo_settle(s: &mut State, tx: &mut Tx) -> bool {
         return false;
     }
     tx.animated();
-    // Each to the computer it is on.
+    // Each to the computer it is on, and its tasks to theirs.
     for request in back {
-        live::send(s, live::Request::Settle(request));
+        let lead = request.thread_ids.first().cloned().unwrap_or_default();
+        let on = computers(s, &lead);
+        tell(s, request, &on);
     }
     s.mission.toast = None;
     relayout(s);

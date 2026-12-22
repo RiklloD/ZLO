@@ -512,6 +512,12 @@ async fn a_remote_childs_wait_for_approval_surfaces_on_the_caller() {
     assert!(status["remoteTaskId"].is_string(), "{status}");
 
     let owner = crate::profiles::ProfileOwner::from(&scope());
+    // Mission Control draws the task where it runs, and opens it there.
+    let edges = here.engine.store().all_mission_tasks_for_owner(&owner);
+    let edges = edges.await.unwrap();
+    let afar = edges.iter().find_map(|e| e.afar.clone()).unwrap();
+    assert_eq!(afar.environment_id, ENV);
+    assert_eq!(afar.thread.as_deref(), Some(child.as_str()));
     let parent = |threads: Vec<crate::inbox::InboxThread>| {
         threads
             .into_iter()

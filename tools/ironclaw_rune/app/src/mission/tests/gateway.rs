@@ -372,3 +372,99 @@ fn a_computer_that_answers_leaves_the_garden_on_screen() {
     });
     assert!(rt.state.mission.sheet.is_none());
 }
+
+/// Ours asked theirs for a benchmark: it stood twice, as our task and as a
+/// project of its own over there, and said it ran here.
+#[test]
+fn work_handed_over_stands_once_under_who_asked_for_it() {
+    let mut rt = runtime(calm);
+    let ours = {
+        let mut map = fixtures::day();
+        map.attention.clear();
+        let mut task = fixtures::task("box-bench", "Benchmark on Linux", MapTaskState::Working);
+        task.runs_on = Some(MapEnvironment {
+            environment_id: "fedora".into(),
+            label: "Fedora".into(),
+            reachable: true,
+        });
+        let zlo = map.profiles.iter_mut().find(|p| p.profile_id == "zlo");
+        let asker = zlo.and_then(|p| p.projects.iter_mut().find(|p| p.project_id == "zlo-start"));
+        asker.expect("zlo-start").tasks.push(task);
+        map
+    };
+    rt.update(move |s, _| take(s, None, "Mac", true, ours));
+    linked(&mut rt, true);
+    let store = &rt.state.mission.store;
+    let home = |id: &str| store.locate(id).map(|(_, p)| p.project_id.clone());
+    assert_eq!(home("box-bench").as_deref(), Some("zlo-start"));
+    assert!(store.project("box-bench").is_none(), "no moon of its own");
+    // What it waits for is asked in the asker's name, and answered there.
+    let ask = &store.map.attention[0];
+    assert_eq!(ask.root_thread_id, "zlo-start");
+    assert_eq!(
+        store.task("box-bench").map(|t| t.state),
+        Some(MapTaskState::NeedsYou)
+    );
+    let there = super::super::live::runs_on(&rt.state, "box-bench");
+    assert_eq!(there.as_deref(), Some("fedora"));
+    assert_eq!(super::super::live::runs_on(&rt.state, "zlo-start"), None);
+
+    // Put away, each part of it is told to the computer it is on.
+    rt.update(|s, tx| {
+        for p in &mut s.mission.store.map.profiles {
+            for project in p
+                .projects
+                .iter_mut()
+                .filter(|p| p.project_id == "zlo-start")
+            {
+                project.state = MapProjectState::CompleteRead;
+                project
+                    .tasks
+                    .iter_mut()
+                    .for_each(|t| t.state = MapTaskState::Done);
+            }
+        }
+        s.mission.store.map.attention.clear();
+        let gone = super::super::settling::settle_these(s, &["zlo-start".into()], tx);
+        assert_eq!(gone, 1);
+    });
+    let parts: Vec<Vec<String>> = sent(&rt)
+        .iter()
+        .filter_map(|r| match r {
+            Request::Settle(part) => Some(part.thread_ids.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(parts.len(), 2, "{parts:?}");
+    assert_eq!(parts[1], ["box-bench"]);
+    let there = super::super::live::runs_on(&rt.state, "box-bench");
+    assert_eq!(there.as_deref(), Some("fedora"));
+
+    // The asking computer out of reach, the work stands by itself again.
+    let mut asker = fixtures::day();
+    for p in asker.profiles.iter_mut().flat_map(|p| &mut p.projects) {
+        p.tasks.clear();
+    }
+    let own = fixtures::project("run-1", "Asked by the Mac", MapProjectState::Open, vec![]);
+    let mut away = theirs();
+    let mut task = fixtures::task("run-1", "Asked by the Mac", MapTaskState::Working);
+    task.runs_on = Some(MapEnvironment {
+        environment_id: "here".into(),
+        label: "Mac".into(),
+        reachable: true,
+    });
+    away.profiles[0].projects[0].tasks.push(task);
+    let mut here = asker;
+    here.profiles[0].projects.push(own);
+    let env = |reachable| MapEnvironment {
+        environment_id: "fedora".into(),
+        label: "Fedora".into(),
+        reachable,
+    };
+    let stands = |reachable| {
+        let map = super::super::model::merge(&here, &[(env(reachable), &away)]);
+        let mut all = map.profiles.iter().flat_map(|p| &p.projects);
+        all.any(|p| p.project_id == "run-1")
+    };
+    assert!(!stands(true) && stands(false));
+}

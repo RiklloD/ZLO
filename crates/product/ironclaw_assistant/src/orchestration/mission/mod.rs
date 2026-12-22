@@ -583,8 +583,11 @@ pub(in crate::orchestration) async fn mission_map(
                 let (live_subs, total_subs) =
                     subagent_counts.get(child_tid).copied().unwrap_or((0, 0));
 
+                // Handed to a linked computer, its thread is there.
+                let afar = edge.afar.as_ref();
+                let thread_id = afar.and_then(|a| a.thread.as_deref()).unwrap_or(child_tid);
                 project_tasks.push(MapTask {
-                    thread_id: child_tid.to_string(),
+                    thread_id: thread_id.to_string(),
                     title: edge.title.clone(),
                     state: task_state,
                     working_since: edge
@@ -607,7 +610,11 @@ pub(in crate::orchestration) async fn mission_map(
                         provider: edge.provider.clone(),
                         model: edge.model.clone(),
                     },
-                    runs_on: None,
+                    runs_on: afar.map(|a| MapEnvironment {
+                        reachable: engine.answered_lately(&a.environment_id).unwrap_or(true),
+                        environment_id: a.environment_id.clone(),
+                        label: a.label.clone(),
+                    }),
                     worktree_branch: worktree_branches.get(child_tid).cloned(),
                     live_subagents: live_subs,
                     total_subagents: total_subs,

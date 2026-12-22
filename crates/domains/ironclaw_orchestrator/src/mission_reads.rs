@@ -46,6 +46,17 @@ pub struct MissionTaskEdge {
     pub summary: Option<String>,
     pub error: Option<String>,
     pub limit_reset_at: Option<Millis>,
+    /// Handed to a linked computer: which one, and its thread there.
+    pub afar: Option<TaskAfar>,
+}
+
+/// Where a task that was handed to a linked computer runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskAfar {
+    pub environment_id: String,
+    pub label: String,
+    /// `None` until that computer took it.
+    pub thread: Option<String>,
 }
 
 /// Open agent request (`secret` or `link_computer`) for `mission.attention`.
@@ -277,9 +288,11 @@ impl Store {
         self.rows(
             "SELECT k.id, k.parent_thread, k.child_thread, k.root_thread, k.depth, \
                     k.title, k.status, k.runtime_id, k.provider, k.model, \
-                    k.created_at, k.started_at, k.finished_at, k.result, k.error, k.limit_reset_at \
+                    k.created_at, k.started_at, k.finished_at, k.result, k.error, k.limit_reset_at, \
+                    r.environment_id, r.environment_label, r.remote_thread_id \
              FROM orch_tasks k \
              JOIN orch_threads t ON t.thread_id = k.root_thread \
+             LEFT JOIN orch_remote_tasks r ON r.task_id = k.id \
              WHERE t.tenant_id = ?1 AND t.user_id = ?2 \
              ORDER BY k.created_at ASC, k.rowid ASC",
             vec![s(owner.tenant_id.as_str()), s(owner.user_id.as_str())],
@@ -302,6 +315,14 @@ impl Store {
                     summary: c.otext()?,
                     error: c.otext()?,
                     limit_reset_at: c.oint()?,
+                    afar: match (c.otext()?, c.otext()?, c.otext()?) {
+                        (Some(environment_id), Some(label), thread) => Some(TaskAfar {
+                            environment_id,
+                            label,
+                            thread,
+                        }),
+                        _ => None,
+                    },
                 })
             },
         )

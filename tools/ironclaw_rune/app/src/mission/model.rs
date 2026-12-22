@@ -7,6 +7,8 @@
 //! the caller sends it; the next map from the backend replaces the local
 //! state either way.
 
+use std::collections::{HashMap, HashSet};
+
 use zlo_client::mission::{
     AttentionItem, AttentionKind, AttentionMarkAction, MapEnvironment, MapProfile, MapProject,
     MapProjectState, MapTask, MapTaskState, MissionAttentionMarkRequest, MissionHintEvent,
@@ -605,7 +607,68 @@ pub fn merge(local: &MissionMap, peers: &[(MapEnvironment, &MissionMap)]) -> Mis
             }
         }
     }
+    fold_handed_over(&mut out);
     out
+}
+
+/// Work one computer's agent handed to another is that agent's task, not a
+/// project of its own beside it: it stands once, under who asked for it, with
+/// what its own computer knows of it. While the asking computer is away it
+/// stands by itself, where it can be answered.
+fn fold_handed_over(map: &mut MissionMap) {
+    let here = |on: &Option<MapEnvironment>| on.as_ref().is_none_or(|e| e.reachable);
+    // Task thread → the project that asked for it.
+    let mut askers: HashMap<String, (String, String)> = HashMap::new();
+    for project in map.profiles.iter().flat_map(|p| &p.projects) {
+        if !here(&project.runs_on) {
+            continue;
+        }
+        for task in project.tasks.iter().filter(|t| t.runs_on.is_some()) {
+            let asker = (project.project_id.clone(), project.title.clone());
+            askers.insert(task.thread_id.clone(), asker);
+        }
+    }
+    askers.retain(|task, (asker, _)| task != asker);
+    if askers.is_empty() {
+        return;
+    }
+    let mut there: HashMap<String, MapProject> = HashMap::new();
+    for profile in &mut map.profiles {
+        for list in [&mut profile.projects, &mut profile.parked_projects] {
+            for project in list.extract_if(.., |p| askers.contains_key(&p.lead_thread_id)) {
+                there.insert(project.lead_thread_id.clone(), project);
+            }
+        }
+    }
+    let mut asks: HashSet<String> = HashSet::new();
+    for item in &mut map.attention {
+        if !there.contains_key(&item.root_thread_id) {
+            continue;
+        }
+        if let Some((asker, title)) = askers.get(&item.root_thread_id) {
+            asks.insert(std::mem::replace(&mut item.root_thread_id, asker.clone()));
+            item.project_title = title.clone();
+        }
+    }
+    let tasks = map.profiles.iter_mut().flat_map(|p| &mut p.projects);
+    for task in tasks.flat_map(|p| &mut p.tasks) {
+        let Some(own) = there.get(&task.thread_id) else {
+            continue;
+        };
+        if asks.contains(&task.thread_id) {
+            task.state = MapTaskState::NeedsYou;
+        }
+        task.engine = own.engine.clone();
+        task.live_verb = own.live_verb.clone();
+        task.heat = own.heat.clone();
+        task.activity_seq = own.activity_seq;
+        task.live_subagents = own.live_subagents;
+        task.total_subagents = own.total_subagents;
+        task.last_activity_at = task.last_activity_at.max(own.last_activity_at);
+        if own.outcome.is_some() {
+            task.outcome = own.outcome.clone();
+        }
+    }
 }
 
 fn has_any(profile: &MapProfile, project_id: &str) -> bool {
