@@ -119,6 +119,32 @@ fn what_is_let_happen_is_read_in_full_first() {
     );
 }
 
+/// The report is ready, and ZLO in the back: one press on the notification
+/// opens the report, not ZLO.
+#[test]
+fn a_document_opens_from_the_notification_of_its_result() {
+    let mut rt = away();
+    next(&mut rt, |map| {
+        done(map, "club-sponsors", Some("The list has twelve names."));
+        let mut projects = map.profiles.iter_mut().flat_map(|p| &mut p.projects);
+        let project = projects.find(|p| p.project_id == "club-sponsors");
+        project.expect("on the map").made = vec![fixtures::file("Sponsors.xlsx")];
+    });
+    let [post] = posted(&rt) else {
+        panic!("one notification: {:?}", posted(&rt));
+    };
+    let [open] = post.buttons.as_slice() else {
+        panic!("one button: {:?}", post.buttons);
+    };
+    assert_eq!(open.label, "Open Sponsors.xlsx");
+    let (tag, button) = (post.tag.clone(), open.id.clone());
+    rt.update(move |s, tx| crate::workspace::alert_pressed(s, &tag, &button, tx));
+    let asked = rt.state.mission.desk.asked.last();
+    let file = "open /home/sam/Documents/Sponsors.xlsx".to_string();
+    assert_eq!(asked, Some(&("club-sponsors".to_string(), file)));
+    assert!(rt.state.mission.sheet.is_none() && focus(&rt).is_none());
+}
+
 #[test]
 fn a_result_is_told_in_its_own_words_once_they_are_written() {
     let mut rt = away();

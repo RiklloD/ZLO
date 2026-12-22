@@ -94,6 +94,7 @@ pub(super) fn open(s: &mut State, thread: &str, file: &MadeFile, tx: &mut Tx) {
         let there = who.as_deref().and_then(|key| live::label(s, key));
         let there = there.unwrap_or_else(|| "a computer".into());
         let words = format!("{name} is on {there}, which is away.");
+        super::herald::undone(s, &words);
         return notice(s, words, tx);
     }
     notice(s, format!("Opening {name}"), tx);
@@ -144,7 +145,10 @@ fn hand_over(path: &Path) -> Result<(), String> {
 fn told(s: &mut State, name: &str, opened: Result<(), String>, tx: &mut Tx) {
     if let Err(why) = opened {
         let why = why.trim_end_matches('.');
-        notice(s, format!("{name} did not open: {why}."), tx);
+        let words = format!("{name} did not open: {why}.");
+        // Pressed on a notification, with ZLO in the back.
+        super::herald::undone(s, &words);
+        notice(s, words, tx);
     }
 }
 

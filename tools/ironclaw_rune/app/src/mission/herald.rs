@@ -10,21 +10,22 @@
 //!
 //! An answer is offered only where the whole question and every answer fit
 //! on a notification, and never on an approval, a sign-in, a secret or a
-//! link: what they would let happen is read in full first.
+//! link: what they would let happen is read in full first. A result that
+//! hands over a document has a button that opens it.
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use rune::Tx;
 use zlo_client::mission::{
-    AttentionItem, AttentionKind, MapProject, MapProjectState, MapTaskState, MissionMap,
+    AttentionItem, AttentionKind, MadeFile, MapProject, MapProjectState, MapTaskState, MissionMap,
     MissionPresenceMode,
 };
 use zlo_client::notification_inbox::{ProductNotification, ProductNotificationKind};
 
 use super::live::{self, Who};
 use super::model::NodeId;
-use super::{phrase, queue, words};
+use super::{made, phrase, queue, words};
 use crate::alerts::{Button, Post};
 use crate::state::{Page, State};
 
@@ -43,6 +44,8 @@ const SAYABLE: usize = 40;
 const KEPT: usize = 64;
 /// What came in this shortly before the person turned away was not taken in.
 const GLIMPSED: Duration = Duration::from_secs(4);
+/// The button that opens a document.
+const OPEN: &str = "open";
 /// What every tag of this file starts with.
 const TAG: &str = "garden:";
 
@@ -59,6 +62,8 @@ struct News {
     item: Option<AttentionItem>,
     /// The ids of the answers on its buttons.
     answers: Vec<(String, String)>,
+    /// The first document a result hands over: a button opens it.
+    made: Option<MadeFile>,
 }
 
 /// A result whose line is not written yet.
@@ -183,12 +188,13 @@ fn ask(who: &Who, name: &str, item: &AttentionItem) -> News {
         body: body.trim().to_string(),
         answers: answers(item, whole),
         item: Some(item.clone()),
+        made: None,
     }
 }
 
 /// The newest result of a finished project: its lead's, or that of a task
-/// that ended after it. Its thread, title, line and time.
-fn newest(project: &MapProject) -> (&str, &str, Option<&str>, i64) {
+/// that ended after it. Its thread, title, line, time and first document.
+fn newest(project: &MapProject) -> (&str, &str, Option<&str>, i64, Option<&MadeFile>) {
     let ended = project.last_ended_at.unwrap_or(0);
     let late = project
         .tasks
@@ -201,12 +207,14 @@ fn newest(project: &MapProject) -> (&str, &str, Option<&str>, i64) {
             &t.title,
             t.outcome.as_deref(),
             t.last_activity_at,
+            t.made.first(),
         ),
         None => (
             &project.lead_thread_id,
             &project.title,
             project.outcome.as_deref(),
             ended,
+            project.made.first(),
         ),
     }
 }
@@ -225,7 +233,7 @@ fn all(who: &Who, map: &MissionMap) -> Vec<(String, News)> {
     let done = map.profiles.iter().flat_map(|profile| {
         let new = |p: &&MapProject| p.state == MapProjectState::CompleteUnread;
         profile.projects.iter().filter(new).map(|project| {
-            let (thread, title, line, at) = newest(project);
+            let (thread, title, line, at, made) = newest(project);
             let news = News {
                 who: who.clone(),
                 name: profile.display_name.clone(),
@@ -234,6 +242,7 @@ fn all(who: &Who, map: &MissionMap) -> Vec<(String, News)> {
                 body: line.map(words::gist).unwrap_or_default(),
                 item: None,
                 answers: Vec::new(),
+                made: made.cloned(),
             };
             (format!("{thread}@{at}"), news)
         })
@@ -514,7 +523,12 @@ fn tell(s: &mut State, news: Vec<News>) {
             id: n.to_string(),
             label: label.clone(),
         });
-        let (title, body, buttons) = (one.title.clone(), one.body.clone(), buttons.collect());
+        let file = one.made.as_ref().map(|file| Button {
+            id: OPEN.into(),
+            label: format!("Open {}", made::short(&file.name)),
+        });
+        let buttons = buttons.chain(file).collect();
+        let (title, body) = (one.title.clone(), one.body.clone());
         post(s, title, body, buttons, Target::One(Box::new(one)));
     }
 }
@@ -614,11 +628,16 @@ pub(crate) fn finds(s: &mut State, thread: &str, tx: &mut Tx) -> bool {
 }
 
 /// An answer was pressed on a notification: it is given from here, and the
-/// window stays where it is.
+/// window stays where it is. So it does for a document, which its own app
+/// shows.
 pub(crate) fn answered(s: &mut State, tag: &str, button: &str, tx: &mut Tx) {
     let Some(Target::One(news)) = target(s, tag) else {
         return;
     };
+    if let Some(file) = news.made.as_ref().filter(|_| button == OPEN) {
+        made::open(s, &news.thread, file, tx);
+        return;
+    }
     let Some(item) = news.item.as_ref() else {
         return;
     };
