@@ -1307,6 +1307,10 @@ impl Transcript {
                         Some(Live::Gate { auth, .. }) => auth.clone(),
                         _ => None,
                     });
+                let (headline, body) = match &auth {
+                    Some(card) => card.told(headline, body),
+                    None => (headline, body),
+                };
                 self.upsert(
                     key,
                     Some(run.clone()),
@@ -1426,18 +1430,20 @@ impl Transcript {
             Some(Live::Gate { reason, .. }) => reason.clone(),
             _ => None,
         };
-        let auth = Some(Box::new(AuthCard::from_prompt(&view)));
+        let auth = AuthCard::from_prompt(&view);
+        let body = Some(view.body).filter(|b| !b.trim().is_empty());
+        let (headline, body) = auth.told(view.headline, body);
         self.upsert(
             key,
             Some(run.clone()),
             Live::Gate {
                 gate_ref: view.auth_request_ref,
                 kind: ProductGateKind::Auth,
-                headline: view.headline,
-                body: Some(view.body).filter(|b| !b.trim().is_empty()),
+                headline,
+                body,
                 allow_always: false,
                 reason,
-                auth,
+                auth: Some(Box::new(auth)),
             },
         );
         self.park_gate(&run, &gate_ref);

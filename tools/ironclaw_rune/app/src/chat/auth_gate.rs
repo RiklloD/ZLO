@@ -11,7 +11,7 @@ use rune::{El, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Kit, TextInput};
 use zlo_client::GateDecision;
 use zlo_client::auth_calls::{PastedSecret, TokenGate};
-use zlo_client::transcript::{AuthCard, AuthChallenge};
+use zlo_client::transcript::{AuthCard, AuthChallenge, GateState, Row};
 
 use super::cards::{self, Plate, Weight};
 use super::{ChatState, actions, chat_for, flow, set_error};
@@ -44,6 +44,38 @@ pub(crate) struct AuthGate<'a> {
     pub(crate) run_id: &'a str,
     pub(crate) gate_ref: &'a str,
     pub(crate) card: Option<&'a AuthCard>,
+}
+
+/// How long a sign-in pressed in Mission Control waits for its thread to
+/// have the link; later, the card in the thread is pressed instead.
+const PRESSED_FOR: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// The page of the sign-in the person just pressed in Mission Control, once
+/// `thread`'s card has it. Given once.
+pub(crate) fn pressed_page(s: &mut State, thread: &str) -> Option<String> {
+    let (wanted, since) = s.mission.signing_in.as_ref()?;
+    if since.elapsed() > PRESSED_FOR {
+        s.mission.signing_in = None;
+        return None;
+    }
+    let wanted = wanted.clone();
+    let url = chat_for(s, thread)?.rows.iter().find_map(|row| {
+        let Row::Gate {
+            gate_ref,
+            state: GateState::Open,
+            auth: Some(auth),
+            ..
+        } = &**row
+        else {
+            return None;
+        };
+        match &auth.challenge {
+            AuthChallenge::OAuth { url: Some(url) } if *gate_ref == wanted => Some(url.clone()),
+            _ => None,
+        }
+    })?;
+    s.mission.signing_in = None;
+    Some(url)
 }
 
 static EMPTY_SECRET: std::sync::LazyLock<TextEdit> =

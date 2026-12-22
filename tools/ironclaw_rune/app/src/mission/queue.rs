@@ -66,6 +66,9 @@ pub enum Act {
     Open,
     /// It needs an AI account first: Settings > Providers opens.
     Providers,
+    /// Its page to sign in on opens in the browser, by way of its thread,
+    /// which says when that is done.
+    SignIn,
 }
 
 /// A choice of this window's own, offered where an account is what is
@@ -113,6 +116,7 @@ pub fn act(item: &AttentionItem, choice_id: &str) -> Act {
             }
         }
         (AttentionKind::Broken, PROVIDERS) => Act::Providers,
+        (AttentionKind::SignIn, "open_sign_in") => Act::SignIn,
         (AttentionKind::Broken, "continue") => Act::Send(Request::Continue {
             thread_id: item.thread_id.clone(),
             run_id: item.run_id.clone(),
@@ -194,6 +198,11 @@ pub fn answer(s: &mut State, source_ref: &str, choice_id: &str, tx: &mut Tx) {
         }
         Act::Open => super::go_to_attention(s, &item, tx),
         Act::Providers => crate::workspace::show(s, crate::state::Page::Providers),
+        Act::SignIn => {
+            super::sheet::close(s);
+            s.mission.signing_in = Some((item.source_ref.clone(), Instant::now()));
+            super::open_thread(s, &item.thread_id);
+        }
     }
 }
 
@@ -572,7 +581,7 @@ pub(super) fn settles(s: &State, answer: &Answer) -> bool {
 /// Whether taking `answer` goes to another page.
 pub(super) fn leaves(s: &State, answer: &Answer) -> bool {
     let mut items = answer.refs.iter().filter_map(|r| find(s, r));
-    items.any(|item| act(&item, &answer.choice) == Act::Providers)
+    items.any(|item| matches!(act(&item, &answer.choice), Act::Providers | Act::SignIn))
 }
 
 /// Whether a stack's answers have numbers: only where a default could be

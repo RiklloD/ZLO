@@ -119,6 +119,16 @@ impl ApprovalAsk {
             "t3 delegate" | "spawn subagent" => "Hand a task to a helper?".to_string(),
             "t3 thread" => "Write to another thread?".to_string(),
             "t3 schedule" | "trigger create" => "Make a schedule?".to_string(),
+            "extension install" | "ironhub install" if shown => "Install this plugin?".to_string(),
+            "extension activate" if shown => "Turn this plugin on?".to_string(),
+            "extension remove" if shown => "Remove this plugin?".to_string(),
+            "extension register hosted mcp" if shown => "Add this MCP server?".to_string(),
+            "skill install" if shown => "Install this skill?".to_string(),
+            "skill update" if shown => "Change this skill?".to_string(),
+            "skill remove" if shown => "Remove this skill?".to_string(),
+            "trigger remove" => "Delete a schedule?".to_string(),
+            "trigger run" => "Run a schedule now?".to_string(),
+            "outbound deliver" => "Send a message for you?".to_string(),
             "" => "Go ahead?".to_string(),
             name => match from {
                 Some(from) => format!("Use {name} from {from}?"),
@@ -182,6 +192,20 @@ impl ApprovalAsk {
             None => line,
         }
     }
+}
+
+/// The name people know a sign-in's service by: `github` is GitHub.
+pub fn service_name(provider: &str) -> String {
+    match provider {
+        "github" => return "GitHub".into(),
+        "nearai" => return "NEAR AI".into(),
+        _ => {}
+    }
+    let words = provider.replace(['_', '-'], " ");
+    let mut letters = words.trim().chars();
+    letters.next().map_or(words.clone(), |first| {
+        first.to_uppercase().chain(letters).collect()
+    })
 }
 
 /// A tool's name in words, and who it is from when that is not ZLO or the
@@ -338,7 +362,7 @@ fn non_empty_string(value: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::ApprovalAsk;
+    use super::{ApprovalAsk, service_name};
 
     /// A card said "Approval required" and asked to "resolve this gate":
     /// nobody could tell what they were agreeing to.
@@ -382,6 +406,12 @@ mod tests {
                 "Hand this task to a helper: Compare the rents",
             ),
             (
+                "builtin.extension_install",
+                Some("notion"),
+                "Install this plugin?",
+                "Install notion",
+            ),
+            (
                 "tracker.create_issue",
                 None,
                 "Use create issue from tracker?",
@@ -399,6 +429,13 @@ mod tests {
                 (question.into(), brief.into()),
                 "{tool}"
             );
+        }
+        for (id, name) in [
+            ("github", "GitHub"),
+            ("notion", "Notion"),
+            ("my_crm", "My crm"),
+        ] {
+            assert_eq!(service_name(id), name);
         }
         let long = ApprovalAsk::of_tool("Bash", Some("é".repeat(400)));
         assert!(long.in_brief().chars().count() <= 121);

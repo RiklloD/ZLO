@@ -924,6 +924,11 @@ pub(crate) fn refresh_rows(s: &mut State, id: &str, tx: &mut Tx) -> bool {
     if started {
         orchestration::refresh(s, id);
     }
+    if let Some(url) = auth_gate::pressed_page(s, id)
+        && let Err(e) = crate::system::open(&url)
+    {
+        tracing::warn!(error = %e, "couldn't open the sign-in page");
+    }
     sync_items(s, id, tx)
 }
 

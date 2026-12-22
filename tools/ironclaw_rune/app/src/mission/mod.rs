@@ -122,6 +122,9 @@ pub struct Toast {
 #[derive(Default)]
 pub struct MissionState {
     pub store: Store,
+    /// The sign-in just pressed: its page opens once its thread has the
+    /// link.
+    pub signing_in: Option<(String, Instant)>,
     /// Where everything belongs, and what is on its way there.
     pub sky: Sky,
     pub rig: Rig,

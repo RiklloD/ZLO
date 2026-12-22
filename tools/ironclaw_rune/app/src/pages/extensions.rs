@@ -214,6 +214,7 @@ fn install(s: &mut State, entry: &RebornExtensionRegistryEntry) {
         entry.package_ref.clone(),
         entry.package_ref.id.as_str().to_string(),
     );
+    let name = entry.display_name.clone();
     let ext = st(s);
     ext.busy = Some(id.clone());
     ext.notice = None;
@@ -227,10 +228,10 @@ fn install(s: &mut State, entry: &RebornExtensionRegistryEntry) {
 
             st(s).busy = None;
             match result {
-                Ok(resp) => {
+                Ok(_) => {
                     let ext = st(s);
                     ext.error = None;
-                    ext.notice = Some(resp.message);
+                    ext.notice = Some(format!("{name} is installed."));
                     ext.ask_after_install = Some(id.clone());
                     // Installing usually needs a credential next.
                     open_setup(s, id.clone());
@@ -244,21 +245,26 @@ fn install(s: &mut State, entry: &RebornExtensionRegistryEntry) {
 
 fn remove(s: &mut State, id: String) {
     let ext = st(s);
+    let name = ext
+        .installed
+        .iter()
+        .find(|e| e.package_ref.id.as_str() == id)
+        .map_or_else(|| "The plugin".into(), |e| e.display_name.clone());
     ext.busy = Some(id.clone());
     ext.confirm_remove = None;
     jobs::run(
         s,
         "extensions",
         move |c| async move { c.remove_extension(&id).await },
-        |s, result, tx| {
+        move |s, result, tx| {
             // The reply to the person's own action: let it move.
             tx.animated();
 
             st(s).busy = None;
             match result {
-                Ok(resp) => {
+                Ok(_) => {
                     let ext = st(s);
-                    ext.notice = Some(resp.message);
+                    ext.notice = Some(format!("{name} is removed."));
                     ext.setup = None;
                     ext.consent = None;
                     ext.detail = None;

@@ -298,7 +298,7 @@ fn render_mcp(s: &State, k: &Kit, form: &McpForm) -> El {
         )
 }
 
-fn render_setup(s: &State, k: &Kit, setup: &Setup) -> El {
+fn render_setup(s: &State, k: &Kit, e: &InstalledExtension, setup: &Setup) -> El {
     let p = &s.palette;
     let Some(view) = setup.view.as_ref() else {
         return spinner_line(p, k, "Loading setup")
@@ -309,16 +309,16 @@ fn render_setup(s: &State, k: &Kit, setup: &Setup) -> El {
         .secrets
         .iter()
         .any(|x| !x.provided && !matches!(x.setup, RebornExtensionCredentialSetup::ManualToken));
-    let instructions = view
-        .onboarding
-        .as_ref()
+    // What to get and where: the setup's own answer, else the plugin's.
+    let onboarding = view.onboarding.as_ref().or(e.onboarding.as_ref());
+    let instructions = onboarding
         .and_then(|o| {
             o.credential_instructions
                 .clone()
                 .or(o.credential_next_step.clone())
         })
         .or(view.message.clone());
-    let setup_url = view.onboarding.as_ref().and_then(|o| o.setup_url.clone());
+    let setup_url = onboarding.and_then(|o| o.setup_url.clone());
 
     // (prompt, optional, provided, placeholder), in input order.
     let prompts: Vec<(String, bool, bool, String)> = view
@@ -329,10 +329,17 @@ fn render_setup(s: &State, k: &Kit, setup: &Setup) -> El {
             let placeholder = if x.provided {
                 "Saved. Paste a new value to replace it."
             } else {
-                "Paste value"
+                "Paste it here"
             };
             (
-                x.prompt.clone(),
+                // "github credential" is an id's word for it.
+                match x.prompt.strip_suffix(" credential") {
+                    Some(vendor) if vendor.eq_ignore_ascii_case(&e.display_name) => {
+                        format!("{} token", e.display_name)
+                    }
+                    Some(vendor) => format!("{vendor} token"),
+                    None => x.prompt.clone(),
+                },
                 x.optional,
                 x.provided,
                 placeholder.to_string(),
@@ -552,7 +559,7 @@ fn render_installed(s: &State, k: &Kit, ix: usize, e: &InstalledExtension) -> El
                 .key("setup")
                 .w_full()
                 .transition(motion::reveal())
-                .child(render_setup(s, k, x)),
+                .child(render_setup(s, k, e, x)),
         );
     }
     if let Some(x) = pairing {

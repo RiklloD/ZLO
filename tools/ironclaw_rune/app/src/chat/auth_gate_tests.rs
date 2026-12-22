@@ -339,3 +339,51 @@ fn a_re_park_in_one_batch_drops_the_old_parks_token() {
         "no send happened"
     );
 }
+
+/// "Sign in" pressed in Mission Control used to end at this card, to be
+/// pressed again. The page is given once, for that sign-in only.
+#[test]
+fn a_sign_in_pressed_in_mission_control_goes_on_to_its_page() {
+    let mut rt = runtime();
+    let pressed = |s: &mut State, gate: &str, ago: u64| {
+        let since = std::time::Instant::now() - std::time::Duration::from_secs(ago);
+        s.mission.signing_in = Some((gate.to_string(), since));
+        super::auth_gate::pressed_page(s, "t1")
+    };
+    let s = &mut rt.state;
+    let page = pressed(s, "g-oauth", 1).expect("its page");
+    assert!(page.starts_with("https://accounts.example/"), "{page}");
+    assert_eq!(super::auth_gate::pressed_page(s, "t1"), None, "once");
+    assert_eq!(
+        pressed(s, "g-token", 1),
+        None,
+        "a token is typed, not opened"
+    );
+    assert!(s.mission.signing_in.is_some(), "its link may still come");
+    assert_eq!(pressed(s, "g-oauth", 60), None, "long given up");
+    assert!(s.mission.signing_in.is_none());
+}
+
+/// A sign-in the gateway says nothing about names the account it needs.
+#[test]
+fn a_bare_sign_in_names_its_service() {
+    let mut rt = runtime();
+    apply_items(
+        &mut rt,
+        serde_json::json!([{ "gate": { "run_id": RUN, "gate_ref": "g-bare",
+            "gate_kind": "auth", "headline": "Authentication required",
+            "body": "Authenticate to continue this run.", "allow_always": false,
+            "auth_context": { "challenge_kind": "oauth_url", "provider": "notion" } } }]),
+    );
+    let rows = &rt.state.chat.as_ref().expect("chat").rows;
+    let told = rows.iter().find_map(|r| match &**r {
+        Row::Gate {
+            gate_ref,
+            headline,
+            body,
+            ..
+        } if gate_ref == "g-bare" => Some((headline.clone(), body.clone())),
+        _ => None,
+    });
+    assert_eq!(told, Some(("Sign in to Notion".to_string(), None)));
+}

@@ -15,6 +15,7 @@ use ironclaw_extension_contracts::auth_prompt::{
     DeviceLinkPromptView, PairingPromptView,
 };
 use ironclaw_extension_contracts::device_link::DeviceLinkStepKind;
+use ironclaw_product_contracts::approval_prompt::service_name;
 
 /// A sign-in gate's challenge, as the card draws it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,7 +61,22 @@ pub enum AuthChallenge {
     Other,
 }
 
+/// What the gateway says of a sign-in it knows nothing more about.
+const SAYS_NOTHING: &str = "Authenticate to continue";
+
 impl AuthCard {
+    /// The card's title and line in a person's words: which account it is,
+    /// and nothing where the gateway has nothing to add.
+    pub(super) fn told(&self, headline: String, body: Option<String>) -> (String, Option<String>) {
+        let headline = match &self.provider {
+            Some(provider) if headline == "Authentication required" => {
+                format!("Sign in to {}", service_name(provider))
+            }
+            _ => headline,
+        };
+        (headline, body.filter(|b| !b.starts_with(SAYS_NOTHING)))
+    }
+
     /// From the projection gate's `auth_context`.
     pub(super) fn from_context(view: &AuthPromptContextView) -> Self {
         Self::build(Parts {

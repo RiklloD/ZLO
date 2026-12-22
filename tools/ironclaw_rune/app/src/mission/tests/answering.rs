@@ -298,3 +298,24 @@ fn an_agent_that_waits_comes_before_one_that_stopped() {
     typed(&mut rt, "1");
     assert!(!waits(&rt, &asked) && waits(&rt, "stopped"));
 }
+
+/// Signing in happens on a page of its own: one press goes there, by way of
+/// the thread that says when it is done.
+#[test]
+fn sign_in_goes_straight_on() {
+    let mut item = questions().remove(0);
+    item.kind = AttentionKind::SignIn;
+    item.source_ref = "gate:auth-1".into();
+    item.choices[0].id = "open_sign_in".into();
+    assert_eq!(queue::act(&item, "open_sign_in"), queue::Act::SignIn);
+    let thread = item.thread_id.clone();
+    let mut rt = runtime(waiting(vec![item]));
+    rt.update(|s, tx| queue::answer(s, "gate:auth-1", "open_sign_in", tx));
+    let s = &rt.state;
+    let wanted = s.mission.signing_in.as_ref().map(|(gate, _)| gate.as_str());
+    assert_eq!(wanted, Some("gate:auth-1"));
+    assert_eq!(
+        s.chat.as_ref().map(|c| c.thread_id.as_str()),
+        Some(thread.as_str())
+    );
+}
