@@ -104,8 +104,8 @@ enum Kind {
     Other,
 }
 
-/// A tool's name taken apart: `mcp__acme__search`, `cli.mcp.acme.search` and
-/// `acme.search` are all Acme's `search`.
+/// A tool's name taken apart: `mcp__notes__find`, `cli.mcp.notes.find` and
+/// `notes.find` are all the `find` of what is called Notes.
 struct Tool {
     from: Option<String>,
     words: Vec<String>,
@@ -218,7 +218,7 @@ fn host(url: String) -> String {
     host.strip_prefix("www.").unwrap_or(host).to_string()
 }
 
-/// "acme_drive" → "Acme Drive".
+/// "field_notes" → "Field Notes".
 fn proper_name(id: String) -> String {
     let words = id.split(['_', '-', ' ']).filter(|w| !w.is_empty());
     let words = words.map(|word| {
