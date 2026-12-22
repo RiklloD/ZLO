@@ -302,15 +302,24 @@ pub async fn serve_webui_v2(opts: RebornWebuiServeOptions) -> Result<(), RebornW
     serve_bound_webui_v2(bound, router, shutdown).await
 }
 
+/// How long requests under way get to finish once shutdown is asked for. An
+/// app that is open holds live streams that never finish by themselves: past
+/// this they are cut, or the old engine would run on beside the new one for
+/// as long as somebody watches.
+const SHUTDOWN_DRAIN: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// Run the axum serve loop on an already-bound listener and wait for
 /// `shutdown` to fire before returning. Graceful shutdown gives in-flight
-/// requests a chance to complete before the listener closes.
+/// requests a chance to complete ([`SHUTDOWN_DRAIN`]); the listener takes no
+/// new ones meanwhile.
 pub async fn serve_bound_webui_v2(
     bound: BoundWebuiListener,
     router: Router,
     shutdown: tokio::sync::oneshot::Receiver<()>,
 ) -> Result<(), RebornWebuiServeError> {
-    axum::serve(
+    let asked = std::sync::Arc::new(tokio::sync::Notify::new());
+    let ask = std::sync::Arc::clone(&asked);
+    let serving = axum::serve(
         bound.listener,
         router.into_make_service_with_connect_info::<SocketAddr>(),
     )
@@ -324,9 +333,18 @@ pub async fn serve_bound_webui_v2(
             target: "ironclaw::reborn::webui_ingress",
             "WebChat v2 graceful shutdown signal received",
         );
-    })
-    .await
-    .map_err(RebornWebuiServeError::Serve)
+        ask.notify_one();
+    });
+    tokio::select! {
+        served = serving.into_future() => served.map_err(RebornWebuiServeError::Serve),
+        () = async {
+            asked.notified().await;
+            tokio::time::sleep(SHUTDOWN_DRAIN).await;
+        } => {
+            tracing::debug!("open streams cut at shutdown");
+            Ok(())
+        }
+    }
 }
 
 /// Serve the remote identity listener (the `tailscale serve` target) on an

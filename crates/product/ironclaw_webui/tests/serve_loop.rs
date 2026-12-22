@@ -271,3 +271,36 @@ async fn a_bound_listener_accepts_a_connection_made_before_the_serve_loop_runs()
         .expect("serve task joins")
         .expect("serve loop exits cleanly on shutdown");
 }
+
+/// An open app holds live streams that never end by themselves. Waiting for
+/// them kept the old engine at work for minutes beside the new one.
+#[tokio::test]
+async fn an_open_stream_does_not_hold_up_the_shutdown() {
+    let endless = || async {
+        let ticks = futures::stream::unfold((), |()| async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            Some((Ok::<_, std::convert::Infallible>("tick\n"), ()))
+        });
+        axum::body::Body::from_stream(ticks)
+    };
+    let router = axum::Router::new().route("/watch", axum::routing::get(endless));
+    let bound = bind_webui_v2(SocketAddr::from(([127, 0, 0, 1], 0)))
+        .await
+        .expect("bind");
+    let addr = bound.local_addr();
+    let (shutdown_tx, shutdown_rx) = oneshot::channel();
+    let serving = tokio::spawn(serve_bound_webui_v2(bound, router, shutdown_rx));
+    let mut watching = test_client()
+        .get(format!("http://{addr}/watch"))
+        .send()
+        .await
+        .expect("the stream opens");
+    assert!(watching.chunk().await.expect("a tick").is_some());
+
+    shutdown_tx.send(()).expect("still serving");
+    tokio::time::timeout(Duration::from_secs(4), serving)
+        .await
+        .expect("the open stream is cut, not waited for")
+        .expect("no panic")
+        .expect("a clean end");
+}
