@@ -231,7 +231,7 @@ fn crumbs(s: zlo.State, mut v: ui.View<zlo.Msg>, room: f32) {
         widths.push(std.num.min<f32>(std.f32.ceil(v.measure_text(all[i].0, l.font(t))) + 9.0, room) + if i > 0 { 14.0 } else { 0.0 })
     }
     zlo.kit.plain.flow(mut v, "crumbs", widths, room, 2.0, 2.0) { mut v, i =>
-        v.row("crumb", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center }) { mut v =>
+        v.row("crumb-$i", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center }) { mut v =>
             if i > 0 { zlo.kit.icon(mut v, "c", zlo.kit.glyphs.CHEVRON_RIGHT, 12.0, l.p.muted) }
             let face = ui.Box { w: .Hug, h: .Hug, pad: ui.Insets.xy(4.0, 0.0) }
             if i + 1 == all.len() { v.row("here", face) { mut v => zlo.kit.line(mut v, l, "t", all[i].0, l.xs().semibold().tint(l.p.text)) } }

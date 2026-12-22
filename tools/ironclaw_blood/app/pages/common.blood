@@ -142,8 +142,23 @@ pub fn setting_in(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, stacked: bool, title
 /// A quiet centred line for an empty list or a page still being read.
 pub fn empty(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, words: str) {
     v.col("empty", ui.Box { h: .Hug, pad: ui.Insets.xy(24.0, 48.0), align: .Center, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v =>
-        v.col("hold", ui.Box { h: .Hug, max_w: 520.0 }) { mut v => zlo.kit.para(mut v, l, "t", words, l.sm().tint(l.p.muted).centered()) }
+        // The toolkit starts every line of a wrapped text at the left, so the lines are broken here.
+        let t = l.sm().tint(l.p.muted).centered()
+        let lines = broken(mut v, l, words, std.num.min<f32>(520.0, v.vp().w * 0.4), t)
+        v.col("hold", ui.Box { h: .Hug }) { mut v => for i in 0..lines.len() { zlo.kit.line_fill(mut v, l, "t$i", lines[i], t) } }
     }
+}
+
+/// `words` in lines no wider than `room`.
+fn broken(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, words: str, room: f32, t: zlo.kit.Type) -> Vec<str> {
+    let out: Vec<str> = []
+    let line = ""
+    for w in words.split_whitespace() {
+        let longer = if line.is_empty() { w.clone() } else { "$line $w" }
+        if !line.is_empty() && v.measure_text(longer, l.font(t)) > room { out.push(line); line = w.clone() } else { line = longer }
+    }
+    if !line.is_empty() { out.push(line) }
+    out
 }
 
 /// Why something on the page failed. Nothing for no words.
