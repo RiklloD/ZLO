@@ -83,7 +83,7 @@ What differs from macOS:
 | Browser tab | pages open in the system browser |
 | File previews (PDF, Office, media) | not drawn in the window; open them in their app |
 | Voice, SnapShots, computer use | not available (macOS frameworks) |
-| Window | the window manager draws the title bar; no traffic-light gap |
+| Window | drawn by the app to its edges, with its own three buttons where macOS has the traffic lights (`window_frame.rs`); it reopens at the size it was left |
 
 Headless renders (`cargo run -p ironclaw_rune -- --snap …`; Rune keeps `--snap` out of release builds) work without a display through Mesa's
 software Vulkan (`mesa-vulkan-drivers`), so an agent on a Linux box can look

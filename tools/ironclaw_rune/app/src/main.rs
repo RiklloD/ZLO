@@ -51,10 +51,11 @@ mod terminal;
 mod test_gateway;
 mod titles;
 mod voice;
+mod window_frame;
 mod window_state;
 mod workspace;
 
-use rune::{App, AppSpec, Chrome, Cx, El, KeyEvent, Tx, WindowOptions};
+use rune::{App, AppSpec, Chrome, Cx, El, KeyEvent, Tx};
 
 use crate::state::State;
 
@@ -67,7 +68,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(preview) = design::gallery::preview(s, cx) {
         return preview;
     }
-    workspace::view(s, cx)
+    let app = workspace::view(s, cx);
+    window_frame::around(s, cx, app)
 }
 
 /// Hands the window's waker to the formula typesetter, so a formula that
@@ -205,6 +207,7 @@ fn main() {
         // Keep `~/.zlo/bin/zlo` pointing at this bundle (`cli_link.rs`).
         cli_link::refresh_in_background();
     }
+    let (size, maximized) = window_state::opening(headless);
     let spec = AppSpec::<State> {
         min_size: Some((720.0, 480.0)),
         fonts: design::FONTS,
@@ -213,7 +216,7 @@ fn main() {
         poll: Some(poll),
         on_key: Some(on_key),
         scenes: scenes::SCENES,
-        ..AppSpec::new("ZLO", (1280.0, 820.0), placeholder_init, view)
+        ..AppSpec::new("ZLO", size, placeholder_init, view)
     };
     // Translucency is fixed when Rune creates the window, so the pref is
     // read here, at launch (`design::styles`). The same read seeds the
@@ -235,7 +238,8 @@ fn main() {
             traffic_lights: Some((16.0, 17.0)),
             drag_regions: true,
         })
-        .window_options(WindowOptions::default().transparent(translucent))
+        .window_options(window_frame::options(translucent))
+        .maximized(maximized)
         .keep_running()
         // On macOS, motion nobody steers (a reply streaming in, the list
         // following it) draws at most 60 frames a second once input has

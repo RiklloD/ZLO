@@ -7,8 +7,10 @@
 //! written, once the window has rested for [`QUIET`], through the app's one
 //! ordered writer (`persist.rs`), and quit writes the last one again.
 //!
-//! Rune has no window-frame API (it can resize and place, not report), so on
-//! macOS this reads and sets the `NSWindow` frame itself through the raw
+//! On Linux only the size is remembered, and whether the window filled the
+//! screen ([`opening`], [`drawn`]); where it stands is the window manager's.
+//!
+//! On macOS this reads and sets the `NSWindow` frame itself through the raw
 //! handle Rune hands `App::on_window`, and hears moves and resizes from
 //! `NSWindowDidMoveNotification`/`NSWindowDidResizeNotification`. Frames are
 //! stored top-left origin, points, y growing down from the
@@ -32,6 +34,53 @@ struct Frame {
     y: f32,
     w: f32,
     h: f32,
+    /// It filled the screen; `w` and `h` are what it goes back to.
+    #[serde(default)]
+    maximized: bool,
+}
+
+/// The size a window opens at when none was ever left.
+const FIRST: (f32, f32) = (1280., 820.);
+
+/// Off macOS, where the window opens before anything can be placed: the size
+/// it was left at and whether it filled the screen, which a first launch
+/// does. Where it stands is the window manager's.
+pub fn opening(headless: bool) -> ((f32, f32), bool) {
+    if headless || cfg!(target_os = "macos") {
+        return (FIRST, false);
+    }
+    let frame = saved();
+    LAST.with(|l| l.set(frame));
+    opens_at(frame)
+}
+
+fn opens_at(frame: Option<Frame>) -> ((f32, f32), bool) {
+    match frame {
+        Some(f) if f.w >= 100. && f.h >= 100. => ((f.w, f.h), f.maximized),
+        Some(f) => (FIRST, f.maximized),
+        None => (FIRST, true),
+    }
+}
+
+/// Off macOS, called as the window is drawn: it now has this size.
+pub fn drawn((w, h): (f32, f32), maximized: bool) {
+    record(Some(stands(LAST.with(Cell::get), (w, h), maximized)));
+}
+
+/// Maximized keeps the size it goes back to.
+fn stands(last: Option<Frame>, (w, h): (f32, f32), maximized: bool) -> Frame {
+    let (w, h) = match last {
+        Some(last) if maximized => (last.w, last.h),
+        None if maximized => FIRST,
+        _ => (w, h),
+    };
+    Frame {
+        x: 0.,
+        y: 0.,
+        w,
+        h,
+        maximized,
+    }
 }
 
 thread_local! {
@@ -42,6 +91,10 @@ thread_local! {
 }
 
 fn file() -> Option<PathBuf> {
+    // The tests' frames are not the person's window.
+    if cfg!(test) {
+        return None;
+    }
     Some(dirs::config_dir()?.join("ZLO").join("window.json"))
 }
 
@@ -291,6 +344,7 @@ mod mac {
             y: (primary_h - r.origin.y - r.size.h) as f32,
             w: r.size.w as f32,
             h: r.size.h as f32,
+            maximized: false,
         })
     }
 
@@ -357,7 +411,21 @@ mod tests {
             y: 0.,
             w: 800.,
             h: 600.,
+            maximized: false,
         }
+    }
+
+    #[test]
+    fn off_macos_it_opens_as_it_was_left() {
+        assert_eq!(opens_at(None), (FIRST, true), "a first launch fills it");
+        let small = stands(None, (900., 700.), false);
+        assert_eq!(opens_at(Some(small)), ((900., 700.), false));
+        // Maximized: it opens so, and restores to the size before.
+        let full = stands(Some(small), (2560., 1400.), true);
+        assert_eq!(opens_at(Some(full)), ((900., 700.), true));
+        // A frame from a version that knew no such thing.
+        let old: Frame = serde_json::from_str(r#"{"x":0,"y":0,"w":0,"h":0}"#).unwrap();
+        assert_eq!(opens_at(Some(old)), (FIRST, false));
     }
 
     #[test]
