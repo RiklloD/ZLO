@@ -2447,16 +2447,9 @@ impl Transcript {
             return;
         };
         let (text, failed) = match status.status.as_str() {
-            "failed" => (
-                status
-                    .failure
-                    .clone()
-                    .map(|f| format!("Run failed: {f}"))
-                    .unwrap_or_else(|| "Run failed".into()),
-                true,
-            ),
+            "failed" => (failure_words(status.failure.as_deref()), true),
             "cancelled" => ("Stopped".to_string(), false),
-            "recovery_required" => ("Run interrupted; it needs recovery".to_string(), true),
+            "recovery_required" => ("A restart cut it off.".to_string(), true),
             _ => return,
         };
         rows.push(Row::RunNotice {
@@ -2467,6 +2460,34 @@ impl Transcript {
             retryable: status.retryable,
         });
     }
+}
+
+/// Why a turn stopped, as a sentence.
+fn failure_words(why: Option<&str>) -> String {
+    let why = why.map(str::trim).filter(|w| !w.is_empty());
+    let mut letters = why.unwrap_or("It stopped before it was done").chars();
+    let mut words: String = letters
+        .next()
+        .into_iter()
+        .flat_map(char::to_uppercase)
+        .collect();
+    words.extend(letters);
+    if !words.ends_with(['.', '!', '?', ':', ')']) && !words.contains('\n') {
+        words.push('.');
+    }
+    words
+}
+
+/// Whether a turn stopped because no AI account could do it: what is to be
+/// done about it is on Settings > Providers.
+pub fn needs_account(why: &str) -> bool {
+    use ironclaw_host_api::failure::summary::reborn_failure_summary_for_category as says;
+    ["model_not_configured", "model_credentials_unavailable"]
+        .iter()
+        .any(|category| why.contains(says(Some(category))))
+        // What ZLO of before 2026-12-22 says.
+        || why.contains("no model is configured")
+        || why.contains("credentials or provider")
 }
 
 fn tool_status(status: CapabilityActivityStatusView, error_kind: Option<&str>) -> ToolStatus {
@@ -2999,7 +3020,7 @@ mod tests {
         assert_eq!(t.active_run(), None);
         assert!(t.rows().iter().any(|r| matches!(
             r,
-            Row::RunNotice { text, .. } if text == "Run failed: rate limit reached"
+            Row::RunNotice { text, .. } if text == "Rate limit reached."
         )));
 
         let mut t = Transcript::default();

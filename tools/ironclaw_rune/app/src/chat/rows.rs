@@ -11,7 +11,7 @@ use zlo_client::GateDecision;
 use zlo_client::contract::ProductGateKind;
 use zlo_client::inbound_requests::{AnchoredPart, anchored_parts};
 use zlo_client::mentions::{self as mention, MentionPart, MentionSpan, MentionUri};
-use zlo_client::transcript::{AttachmentChip, GateState, Row, ToolStatus};
+use zlo_client::transcript::{AttachmentChip, GateState, Row, ToolStatus, needs_account};
 
 use super::cards::{self, Plate, Weight};
 use super::composer::{attachment_card, sent_subtitle};
@@ -359,13 +359,25 @@ pub(crate) fn render_row(s: &State, chat: &ChatState, row_: &Row, k: &Kit) -> El
                             .key(format!("{key}-retry")),
                     );
                 }
+                if *failed && needs_account(words) {
+                    buttons = buttons.child(
+                        Button::new("Open Providers")
+                            .variant(ButtonVariant::Ghost)
+                            .control_size(ControlSize::Regular)
+                            .on_press(|s: &mut State| {
+                                crate::workspace::show(s, crate::state::Page::Providers)
+                            })
+                            .build(k)
+                            .key(format!("{key}-providers")),
+                    );
+                }
                 if *failed {
                     let run = run_id.clone();
                     buttons = buttons.child(
                         Button::new("Logs")
                             .variant(ButtonVariant::Ghost)
                             .control_size(ControlSize::Regular)
-                            .help("Gateway log lines for this run")
+                            .help("What ZLO's engine noted while it worked")
                             .on_press(move |s: &mut State| {
                                 crate::workspace::open_run_logs(s, run.clone())
                             })

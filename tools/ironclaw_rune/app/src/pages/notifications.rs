@@ -363,7 +363,7 @@ fn render_channels(s: &State, k: &Kit) -> El {
             text_col = text_col.child(para(desc.as_str().to_string(), XS, p.text_muted));
         }
         if let Some(e) = enrollment {
-            text_col = text_col.child(label(e, XS, 400., p.text_muted));
+            text_col = text_col.child(para(e, XS, p.text_muted));
         }
         d = d.child(card(p).key(format!("channel-{}", id.as_str())).child(
             row().gap(12.).center_y().child(text_col).child(switch(
@@ -756,14 +756,15 @@ pub fn thread_of(item: &ProductNotification) -> Option<&str> {
 }
 
 pub fn describe(kind: ProductNotificationKind) -> (&'static rune::Icon, &'static str) {
-    match kind {
-        ProductNotificationKind::ApprovalRequired => (&icons::TRIANGLE_ALERT, "Approval needed"),
-        ProductNotificationKind::AuthenticationRequired => (&icons::CIRCLE_USER, "Sign-in needed"),
-        ProductNotificationKind::RunBlocked => (&icons::BAN, "Run blocked"),
-        ProductNotificationKind::RunFailed => (&icons::CIRCLE_X, "Run failed"),
-        ProductNotificationKind::RunCompleted => (&icons::CIRCLE_CHECK, "Run finished"),
-        ProductNotificationKind::DeliveryFailed => (&icons::CIRCLE_ALERT, "Delivery failed"),
-    }
+    let icon = match kind {
+        ProductNotificationKind::ApprovalRequired => &icons::TRIANGLE_ALERT,
+        ProductNotificationKind::AuthenticationRequired => &icons::CIRCLE_USER,
+        ProductNotificationKind::RunBlocked => &icons::BAN,
+        ProductNotificationKind::RunFailed => &icons::CIRCLE_X,
+        ProductNotificationKind::RunCompleted => &icons::CIRCLE_CHECK,
+        ProductNotificationKind::DeliveryFailed => &icons::CIRCLE_ALERT,
+    };
+    (icon, crate::alerts::describe(kind))
 }
 
 pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El {

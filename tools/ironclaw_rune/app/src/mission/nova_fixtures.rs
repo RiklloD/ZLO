@@ -123,10 +123,7 @@ pub(super) fn no_account(s: &mut State, retryable: bool) {
     rows.push(Row::RunNotice {
         key: "notice:r9".into(),
         run_id: "r9".into(),
-        text: format!(
-            "Run failed: {}",
-            reborn_failure_summary_for_category(Some("model_not_configured"))
-        ),
+        text: reborn_failure_summary_for_category(Some("model_not_configured")).into(),
         failed: true,
         retryable,
     });

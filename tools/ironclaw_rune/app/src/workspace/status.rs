@@ -109,8 +109,14 @@ pub(super) fn bar(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     bar
 }
 
-/// Right side of the bar: context, speed, cache, then the busiest usage
-/// window (a click opens the Usage page).
+/// Whether the figures of a thread's last turn belong under what is open:
+/// a new thread and the pages have none of their own.
+fn in_thread(s: &State) -> bool {
+    s.page == crate::state::Page::Chat && s.chat.is_some()
+}
+
+/// Right side of the bar: the open thread's context, speed and cache, then
+/// the busiest usage window (a click opens the Usage page).
 fn metrics(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     let p = &s.palette;
     let tel = s.workspace.telemetry.as_ref();
@@ -140,12 +146,13 @@ fn metrics(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
             .child(t(name, XS, p.text_faint))
             .child(t(value, XS, p.text_faint))
     };
-    let mut out = row()
-        .gap(12.)
-        .center_y()
-        .child(context::meter(s, context, k, layer))
-        .child(metric("Speed", tps))
-        .child(metric("Cache", cache));
+    let mut out = row().gap(12.).center_y();
+    if in_thread(s) {
+        out = out
+            .child(context::meter(s, context, k, layer))
+            .child(metric("Speed", tps))
+            .child(metric("Cache", cache));
+    }
     if let Some((provider, window)) = crate::pages::usage::peak(s) {
         let resets = window
             .resets_at
@@ -195,7 +202,20 @@ fn trim(v: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::tokens;
+    use super::{in_thread, tokens};
+
+    /// A new thread showed how full the last one was.
+    #[test]
+    fn only_an_open_thread_has_figures() {
+        let mut s = crate::chat::fixtures::test_state();
+        crate::chat::fixtures::chat(&mut s);
+        s.page = crate::state::Page::Chat;
+        assert!(in_thread(&s));
+        for page in [crate::state::Page::Draft, crate::state::Page::Settings] {
+            s.page = page;
+            assert!(!in_thread(&s));
+        }
+    }
 
     #[test]
     fn token_counts_read_short() {

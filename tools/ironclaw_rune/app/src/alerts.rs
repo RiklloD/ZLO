@@ -209,10 +209,10 @@ pub fn describe(kind: ProductNotificationKind) -> &'static str {
     match kind {
         ProductNotificationKind::ApprovalRequired => "Approval needed",
         ProductNotificationKind::AuthenticationRequired => "Sign-in needed",
-        ProductNotificationKind::RunBlocked => "Run blocked",
-        ProductNotificationKind::RunFailed => "Run failed",
-        ProductNotificationKind::RunCompleted => "Run finished",
-        ProductNotificationKind::DeliveryFailed => "Delivery failed",
+        ProductNotificationKind::RunBlocked => "It can't go on",
+        ProductNotificationKind::RunFailed => "Stopped on an error",
+        ProductNotificationKind::RunCompleted => "Finished",
+        ProductNotificationKind::DeliveryFailed => "A message didn't arrive",
     }
 }
 

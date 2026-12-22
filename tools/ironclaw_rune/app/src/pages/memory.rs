@@ -23,6 +23,7 @@ use crate::pages::common::ts::{body_semibold, sm, sm_medium, xs};
 use crate::pages::common::{block_fill, empty_state, error_line, page_body};
 use rune::{Cursor, Cx, El, TextEdit, col, el, row};
 use rune_kit::{Kit, Markdown, TextInput};
+use std::collections::HashMap;
 use zlo_client::memory_page::{
     MemoryArchiveOutcome, MemoryDocument, MemoryDocumentEntry, MemoryDocumentKind,
     MemoryPageWriteOutcome, MemorySearchHit, MemoryWikiStatus, SupermemoryDocumentPage,
@@ -110,6 +111,43 @@ impl Default for MemoryState {
     }
 }
 
+/// The thread whose own notes `path` holds (`threads/<thread>/<run>.md`).
+fn thread_of(path: &str) -> Option<&str> {
+    path.strip_prefix("threads/")?
+        .split_once('/')
+        .map(|(id, _)| id)
+}
+
+/// What a document is called: a conversation's notes go by the
+/// conversation, everything else by its path.
+fn name_of(s: &State, path: &str) -> String {
+    match thread_of(path) {
+        Some(thread) => crate::workspace::title_of(s, thread)
+            .unwrap_or_else(|| "An earlier conversation".into()),
+        None => path.to_string(),
+    }
+}
+
+/// What each document is, beside its name: which of a conversation's notes,
+/// when it has several.
+fn kinds(documents: &[MemoryDocumentEntry]) -> Vec<String> {
+    let mut of = HashMap::<&str, usize>::new();
+    for thread in documents.iter().filter_map(|d| thread_of(&d.path)) {
+        *of.entry(thread).or_default() += 1;
+    }
+    let mut met = HashMap::<&str, usize>::new();
+    let kinds = documents.iter().map(|d| match thread_of(&d.path) {
+        None => kind_label(d.kind).into(),
+        Some(thread) if of[thread] == 1 => "Conversation".into(),
+        Some(thread) => {
+            let at = met.entry(thread).or_default();
+            *at += 1;
+            format!("Conversation, {at} of {}", of[thread])
+        }
+    });
+    kinds.collect()
+}
+
 fn kind_label(kind: MemoryDocumentKind) -> &'static str {
     match kind {
         MemoryDocumentKind::Standing => "Standing memory",
@@ -152,12 +190,20 @@ fn load_tree(s: &mut State) {
             Ok((tree, wiki))
         },
         |s, result, _tx| {
+            if let Ok((tree, _)) = &result {
+                let threads = tree.documents.iter().filter_map(|d| thread_of(&d.path));
+                // One request each: the ones on the first screens.
+                let threads: Vec<String> = threads.take(60).map(str::to_string).collect();
+                crate::workspace::titles_ensure(s, threads);
+            }
             let m = &mut s.pages.memory;
             m.loaded = true;
             match result {
                 Ok((tree, wiki)) => {
                     m.available = tree.available;
                     m.documents = tree.documents;
+                    // What it knows, before what was said in each thread.
+                    m.documents.sort_by_key(|d| thread_of(&d.path).is_some());
                     m.wiki = wiki;
                     m.error = None;
                 }
@@ -561,13 +607,14 @@ fn render_local(s: &State, k: &Kit) -> El {
         row_h,
         6.0,
     ));
-    for entry in &m.documents {
+    for (entry, kind) in m.documents.iter().zip(kinds(&m.documents)) {
         let path = entry.path.clone();
+        let name = name_of(s, &entry.path);
         list = list.child(
             row()
                 .key(format!("memory-doc-{}", entry.path))
                 .role("button")
-                .label(entry.path.clone())
+                .label(name.clone())
                 .w_full()
                 .h(row_h)
                 .gap(12.0)
@@ -581,13 +628,8 @@ fn render_local(s: &State, k: &Kit) -> El {
                     crate::design::motion::hover(),
                 )
                 .press_scale(crate::design::motion::press_card())
-                .child(
-                    styled(entry.path.clone(), sm(), p.text)
-                        .truncate()
-                        .grow(1.0)
-                        .min_w(0.0),
-                )
-                .child(styled(kind_label(entry.kind), xs(), p.text_muted))
+                .child(styled(name, sm(), p.text).truncate().grow(1.0).min_w(0.0))
+                .child(styled(kind, xs(), p.text_muted))
                 .on_press(move |s: &mut State| open_document(s, path.clone())),
         );
     }
@@ -634,7 +676,7 @@ fn render_local(s: &State, k: &Kit) -> El {
                         .w_full()
                         .py(6.0)
                         .cursor(Cursor::Pointer)
-                        .child(styled(hit.path.clone(), sm_medium(), p.text))
+                        .child(styled(name_of(s, &hit.path), sm_medium(), p.text))
                         .child(
                             styled(
                                 hit.snippet.chars().take(240).collect::<String>(),
@@ -813,7 +855,7 @@ fn render_open(s: &State, k: &Kit) -> Option<El> {
                     col()
                         .grow(1.0)
                         .min_w(0.0)
-                        .child(styled(doc.path.clone(), body_semibold(), p.text))
+                        .child(styled(name_of(s, &doc.path), body_semibold(), p.text).wrap())
                         .child(styled(provenance, xs(), p.text_muted).wrap()),
                 )
                 .child(actions),
@@ -875,6 +917,9 @@ fn fixture_tree(m: &mut MemoryState) {
         ("daily/2026-11-06.md", DailyLog),
         ("notes/rune-port.md", Note),
         ("archive/notes/old-plan.md", Archived),
+        ("threads/t1/r1.md", Note),
+        ("threads/t1/r2.md", Note),
+        ("threads/t2/r1.md", Note),
     ]
     .into_iter()
     .map(|(path, kind)| MemoryDocumentEntry {
@@ -941,4 +986,30 @@ pub fn fixture_draft(s: &mut State) {
 pub fn fixture_supermemory(s: &mut State) {
     supermemory::fixture(&mut s.pages.memory);
     s.pages.memory.tab = Tab::Supermemory;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The notes ZLO keeps of each conversation were listed by the ids of
+    /// their thread and run.
+    #[test]
+    fn a_conversations_notes_go_by_the_conversation() {
+        let mut s = crate::chat::fixtures::test_state();
+        fixture_tree(&mut s.pages.memory);
+        assert_eq!(name_of(&s, "notes/rune-port.md"), "notes/rune-port.md");
+        assert_eq!(name_of(&s, "threads/t9/r1.md"), "An earlier conversation");
+        let said = kinds(&s.pages.memory.documents);
+        assert_eq!(said[0], "Standing memory");
+        let last = &said[said.len() - 3..];
+        assert_eq!(
+            last,
+            [
+                "Conversation, 1 of 2",
+                "Conversation, 2 of 2",
+                "Conversation"
+            ]
+        );
+    }
 }

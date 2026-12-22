@@ -589,7 +589,7 @@ fn lines(s: &State) -> Vec<Line> {
                             Line::Said { words, .. } => Some(Retry::Ask(words.clone())),
                             _ => None,
                         });
-                        let accounts = phrase::no_account(text);
+                        let accounts = zlo_client::transcript::needs_account(text);
                         out.push(Line::Failed {
                             key: format!("failed-{run_id}"),
                             words: phrase::stopped(text),

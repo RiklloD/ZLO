@@ -519,7 +519,10 @@ pub fn answers(s: &State, stack: &[AttentionItem]) -> Vec<Answer> {
     let default = (!many).then(|| enter_choice(first)).flatten();
     let refs: Vec<String> = stack.iter().map(|a| a.source_ref.clone()).collect();
     let account = first.kind == AttentionKind::Broken
-        && first.why.as_deref().is_some_and(super::phrase::no_account);
+        && first
+            .why
+            .as_deref()
+            .is_some_and(zlo_client::transcript::needs_account);
     let accounts = account.then(|| AttentionChoice {
         id: PROVIDERS.into(),
         label: "Open Providers".into(),

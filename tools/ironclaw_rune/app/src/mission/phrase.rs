@@ -4,6 +4,7 @@
 use rune::TextStyle;
 use zlo_client::ClientError;
 use zlo_client::mission::AttentionItem;
+use zlo_client::transcript::needs_account;
 
 /// Host Grotesk's advances in hundredths of an em, from space to `~`. Every
 /// weight shares them (the static instances keep one set of widths).
@@ -149,32 +150,17 @@ pub(super) fn plain(error: &str) -> String {
     sentence(error)
 }
 
-/// Whether an answer stopped because no AI account could give it: what is to
-/// be done about it is on Settings > Providers.
-pub(super) fn no_account(error: &str) -> bool {
-    use ironclaw_host_api::failure::summary::reborn_failure_summary_for_category as says;
-    ["model_not_configured", "model_credentials_unavailable"]
-        .iter()
-        .any(|category| error.contains(says(Some(category))))
-        // What ZLO of before 2026-12-22 says.
-        || error.contains("no model is configured")
-        || error.contains("credentials or provider")
-}
-
 /// Why an answer of Nova's stopped. The engine writes these for a thread
 /// with a model picker; Nova has none.
 pub(super) fn stopped(error: &str) -> String {
-    if no_account(error) {
+    if needs_account(error) {
         return "I can't answer yet: no AI account that works for me is signed in on this computer."
             .into();
     }
-    let why = error
-        .strip_prefix("Run failed")
-        .map_or(error, |rest| rest.trim_start_matches([':', ' ']));
-    if why.is_empty() {
+    if error.trim().is_empty() || error == "It stopped before it was done." {
         return "My answer stopped before it was done.".into();
     }
-    plain(why)
+    plain(error)
 }
 
 /// `words` as a sentence: it starts with a capital and ends with a stop.
