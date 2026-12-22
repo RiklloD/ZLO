@@ -661,7 +661,7 @@ impl Rig {
             1.
         };
         let mut best = (f32::INFINITY, (out, NAME_W, 0.));
-        for (habit, side) in [(0., out), (1., -out)] {
+        for (habit, side) in [(0., out), (2.5, -out)] {
             let edge = if side < 0. {
                 moon.at[0] - left
             } else {
@@ -682,7 +682,7 @@ impl Rig {
                     })
                     .map(|(_, _, cost)| cost)
                     .sum();
-                let cost = habit + more + hides + (NAME_W - room) / 24.;
+                let cost = habit + more + hides + (NAME_W - room) / 40.;
                 if cost < best.0 {
                     best = (cost, (side, room, drop));
                 }
