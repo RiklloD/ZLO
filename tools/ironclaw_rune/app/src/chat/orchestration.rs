@@ -630,12 +630,23 @@ fn merged_words(delivery: &str) -> &'static str {
     }
 }
 
-/// A short line for the jump-to-end button: "2 queued", "1 working".
+/// A short line for the jump-to-end button: "1 waits on you", "2 queued",
+/// "1 working".
 pub fn tail_summary(s: &State, id: &str) -> Option<String> {
     let o = &crate::chat::chat_ref(s, id)?.orchestration;
     let queued = o.queue.items.len();
-    let working = o.tasks.iter().filter(|t| t.status.is_live()).count();
+    let (waiting, working): (Vec<_>, Vec<_>) = o
+        .tasks
+        .iter()
+        .filter(|t| t.status.is_live())
+        .partition(|t| t.awaiting.is_some());
+    let working = working.len();
     let mut parts = Vec::new();
+    match waiting.len() {
+        0 => {}
+        1 => parts.push("1 waits on you".into()),
+        n => parts.push(format!("{n} wait on you")),
+    }
     if working > 0 {
         parts.push(format!("{working} working"));
     }
@@ -803,6 +814,34 @@ mod tests {
         close_side_chat(&mut s);
         apply_snapshot(&mut s, "sc2", old, snapshot());
         assert_eq!(queued(&s, "t1"), 0);
+    }
+
+    #[test]
+    fn a_helper_that_waits_on_the_person_is_not_said_to_work() {
+        let mut s = test_state();
+        crate::chat::fixtures::chat(&mut s);
+        let inst = instance(&mut s, "t1");
+        let mut snap = snapshot();
+        let mut tasks = fixture().tasks;
+        snap.tasks = Ok(tasks.clone());
+        snap.queue = Ok(Default::default());
+        apply_snapshot(&mut s, "t1", inst, snap);
+        assert_eq!(super::tail_summary(&s, "t1").as_deref(), Some("2 working"));
+        for task in &mut tasks {
+            if task.task_id == "task-1" {
+                task.awaiting = Some("approval".into());
+            }
+        }
+        let snap = Snapshot {
+            tasks: Ok(tasks),
+            queue: Ok(Default::default()),
+            lineage: None,
+        };
+        apply_snapshot(&mut s, "t1", inst, snap);
+        assert_eq!(
+            super::tail_summary(&s, "t1").as_deref(),
+            Some("1 waits on you · 1 working")
+        );
     }
 
     #[test]

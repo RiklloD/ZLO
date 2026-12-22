@@ -49,7 +49,8 @@ pub use leak_detector::{
 };
 pub use leak_pattern_class::LeakPatternClass;
 pub use model_input_redaction::{
-    ModelInputRedaction, redact_model_input_text, redact_model_input_url,
+    ModelInputRedaction, holds_withheld_placeholder, redact_model_input_text,
+    redact_model_input_url,
 };
 pub use policy::{Policy, PolicyAction, PolicyRule, Severity};
 pub use prompt_validation::{PromptSafetyRejection, validate_trusted_trigger_prompt};

@@ -2,6 +2,7 @@ use ironclaw_host_api::dispatch::DispatchInputIssueCode;
 use ironclaw_loop_contracts::{
     AgentLoopHostError, AgentLoopHostErrorKind, CapabilityFailureDetail, CapabilityInputIssue,
 };
+use ironclaw_safety::holds_withheld_placeholder;
 
 pub(super) const MAX_PROVIDER_NORMALIZATION_DEPTH: usize = 32;
 const MAX_PROVIDER_SCHEMA_ISSUES: usize = 3;
@@ -21,7 +22,65 @@ pub(super) fn prepare_provider_arguments_with_detail(
 ) -> Result<serde_json::Value, ProviderArgumentError> {
     let normalized = normalize_provider_arguments(arguments, schema, label)?;
     validate_provider_arguments_schema(&normalized, schema, label)?;
+    refuse_withheld_placeholders(&normalized)?;
     Ok(normalized)
+}
+
+/// A model that copies the placeholder for a withheld path or key into a
+/// call has nothing to act on: it is told so before anything runs, or is
+/// asked of the person.
+fn refuse_withheld_placeholders(
+    arguments: &serde_json::Value,
+) -> Result<(), ProviderArgumentError> {
+    let mut issues = Vec::new();
+    withheld_placeholders(arguments, "root".to_string(), 0, &mut issues);
+    if issues.is_empty() {
+        return Ok(());
+    }
+    Err(ProviderArgumentError {
+        error: Box::new(AgentLoopHostError::new(
+            AgentLoopHostErrorKind::InvalidInvocation,
+            "nothing was run: an argument holds a bracketed placeholder for text that was \
+             withheld from you, not the text itself. Use a path inside your own folder, or ask \
+             the person"
+                .to_string(),
+        )),
+        detail: Some(CapabilityFailureDetail::InvalidInput { issues }),
+    })
+}
+
+fn withheld_placeholders(
+    value: &serde_json::Value,
+    path: String,
+    depth: usize,
+    issues: &mut Vec<CapabilityInputIssue>,
+) {
+    if depth > MAX_PROVIDER_NORMALIZATION_DEPTH || issues.len() >= MAX_PROVIDER_SCHEMA_ISSUES {
+        return;
+    }
+    match value {
+        serde_json::Value::String(text) if holds_withheld_placeholder(text) => {
+            issues.push(CapabilityInputIssue {
+                path,
+                code: DispatchInputIssueCode::InvalidValue,
+                expected: Some("the value itself".to_string()),
+                received: Some("a placeholder".to_string()),
+                schema_path: None,
+            });
+        }
+        serde_json::Value::Array(items) => {
+            for (at, item) in items.iter().enumerate() {
+                let path = child_schema_path(&path, &at.to_string());
+                withheld_placeholders(item, path, depth + 1, issues);
+            }
+        }
+        serde_json::Value::Object(fields) => {
+            for (name, field) in fields {
+                withheld_placeholders(field, child_schema_path(&path, name), depth + 1, issues);
+            }
+        }
+        _ => {}
+    }
 }
 
 pub(super) struct ProviderArgumentError {

@@ -36,6 +36,9 @@ material itself.
   boundary by inserting whitespace between every character. Provider-visible
   host paths are replaced with `[REDACTED_HOST_PATH]`, and encoded JSON that
   exceeds the bounded decoder fails closed.
+- `holds_withheld_placeholder` — whether text a model sent back holds one of
+  those placeholders, which stands for no real value: a tool call with one is
+  refused before anything runs.
 - `redact_model_input_url` — URL-aware model-view redaction for userinfo and
   credential query parameters; inline `data:` image payloads remain byte-for-byte
   unchanged.

@@ -8,6 +8,13 @@ const REDACTED_SECRET: &str = "[REDACTED_SECRET]";
 const REDACTED_HOST_PATH: &str = "[REDACTED_HOST_PATH]";
 const MAX_JSON_REDACTION_DEPTH: usize = 16;
 
+/// Whether `text` holds a placeholder [`redact_model_input_text`] put where
+/// something was withheld. In what a model sends back it stands for no real
+/// value: run in a shell, the brackets are even a file pattern.
+pub fn holds_withheld_placeholder(text: &str) -> bool {
+    text.contains(REDACTED_HOST_PATH) || text.contains(REDACTED_SECRET)
+}
+
 static LEAK_DETECTOR: LazyLock<LeakDetector> = LazyLock::new(LeakDetector::new);
 static LABELED_SECRET_PATTERNS: LazyLock<Result<Vec<Regex>, regex::Error>> = LazyLock::new(|| {
     [

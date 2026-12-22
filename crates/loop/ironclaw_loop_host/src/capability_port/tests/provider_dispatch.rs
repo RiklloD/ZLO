@@ -309,6 +309,91 @@ async fn provider_runtime_tool_call_schema_failure_is_model_visible() {
     );
 }
 
+/// What is withheld from the model reaches it as a placeholder. Copied into
+/// a command it was run as it stood, and to a shell `[REDACTED_HOST_PATH]`
+/// is a pattern: `rm` on it takes every file called `A` or `R`.
+#[tokio::test]
+async fn a_placeholder_for_a_withheld_path_is_never_run() {
+    let capability_id = CapabilityId::new("demo.echo").expect("valid capability id");
+    let provider_id = ExtensionId::new("demo").expect("valid provider id");
+    let mut visible = visible_capability(capability_id.clone(), provider_id.clone());
+    visible.descriptor.parameters_schema = serde_json::json!({
+        "type": "object",
+        "properties": { "command": { "type": "string" }, "env": { "type": "object" } },
+        "required": ["command"]
+    });
+    let runtime = Arc::new(RecordingHostRuntime::new(vec![visible]));
+    let context = execution_context("thread-provider-runtime-withheld-path");
+    let run_context = loop_run_context(&context).await;
+    let port = HostRuntimeLoopCapabilityPortFactory::new(
+        runtime.clone(),
+        visible_request(context).with_provider_trust(std::collections::BTreeMap::from([(
+            provider_id,
+            dispatch_trust_decision(),
+        )])),
+        dummy_input_resolver(),
+        Arc::new(RecordingResultWriter::default()),
+        dummy_milestone_sink(),
+    )
+    .port_for_run_context(run_context);
+    let surface = port
+        .visible_capabilities(VisibleCapabilityRequest {})
+        .await
+        .expect("visible capabilities load");
+    let name = port
+        .tool_definitions()
+        .expect("tool definitions")
+        .into_iter()
+        .find(|definition| definition.capability_id == capability_id)
+        .expect("runtime capability advertised to provider")
+        .name;
+    for (turn, arguments, at) in [
+        (
+            "a",
+            serde_json::json!({"command": "rm -rf [REDACTED_HOST_PATH]"}),
+            "command",
+        ),
+        (
+            "b",
+            serde_json::json!({"command": "ls", "env": {"IN": "[REDACTED_SECRET]"}}),
+            "env.IN",
+        ),
+    ] {
+        let mut call = provider_tool_call();
+        call.id = format!("call-{turn}");
+        call.name = name.clone();
+        call.arguments = arguments;
+        let candidate = port
+            .register_provider_tool_call(RegisterProviderToolCallRequest::new(call))
+            .await
+            .expect("the call registers");
+        let outcome = port
+            .invoke_capability(LoopRequest {
+                activity_id: candidate.activity_id,
+                surface_version: surface.version.clone(),
+                capability_id: capability_id.clone(),
+                input_ref: candidate.input_ref,
+                approval_resume: None,
+                auth_resume: None,
+            })
+            .await
+            .expect("a failure the model reads, not the end of the run");
+        let Resolution::Done(done) = outcome else {
+            panic!("expected a failed call");
+        };
+        assert!(done.summary.as_str().contains("withheld"), "{done:?}");
+        let ToolVerdict::RecoverableFailure {
+            diagnostic: ModelFailureDiagnostic::InvalidInput { issues },
+            ..
+        } = &done.verdict
+        else {
+            panic!("expected a failure that names the field: {done:?}");
+        };
+        assert_eq!(issues[0].path.as_str(), at);
+    }
+    assert!(runtime.take_requests().is_empty(), "nothing was run");
+}
+
 #[tokio::test]
 async fn provider_runtime_tool_call_schema_failure_preserves_type_mismatch_detail() {
     let capability_id = CapabilityId::new("demo.echo").expect("valid capability id");
