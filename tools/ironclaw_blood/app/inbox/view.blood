@@ -1,0 +1,43 @@
+/// Draws the sidebar's list.
+namespace zlo.inbox
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let p = s.l.p
+    v.row("header", ui.Box { h: .Fixed { pt: 44.0 }, gap: 4.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        zlo.kit.field(mut v, s.l, "search", zlo.kit.Field { label: "Search", icon: zlo.kit.glyphs.SEARCH.clone(), bare: true, pt: 15.0, h: 28.0, pad: 8.0 }, s.inbox.search, { move text => .Inbox(.Search { text }) })
+        let on = zlo.kit.Button { variant: .Ghost, on: .Some(p.surface), ..zlo.kit.Button.glyph("New thread", zlo.kit.glyphs.SQUARE_PEN) }
+        zlo.kit.button(mut v, s.l, "new", on, .Frame(.Show { page: .Draft }))
+    }
+    v.scroll("rows", ui.Box { w: .Fill, h: .Fill, gap: 2.0, pad: ui.Insets { left: 8.0, top: 4.0, right: 9.0, bottom: 8.0 } }) { mut v =>
+        if s.inbox.rows.is_empty() {
+            let words = if !s.inbox.error.is_empty() { s.inbox.error.clone() } else if s.inbox.loaded || s.fixture { "No conversations yet." } else { "" }
+            v.col("none", ui.Box { pad: ui.Insets.xy(8.0, 8.0) }) { mut v => zlo.kit.para(mut v, s.l, "t", words, s.l.xs()) }
+        }
+        for r in s.inbox.rows {
+            if !matches(title_of(r), s.inbox.search) { continue }
+            card(s, mut v, r)
+        }
+    }
+}
+
+priv fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, r: zlo.client.inbox.InboxRow) {
+    let p = s.l.p
+    let on = s.page == .Chat && s.chat.thread_id == r.thread_id
+    zlo.kit.row(mut v, s.l, "t-${r.thread_id}", zlo.kit.Row { label: title_of(r), active: on, h: 72.0, pad: 12.0 }, .Chat(.Open { thread_id: r.thread_id.clone() })) { mut v =>
+        v.col("words", ui.Box { gap: 5.0 }) { mut v =>
+            v.row("meta", ui.Box { gap: 7.0, align: .Center }) { mut v =>
+                zlo.kit.line_fill(mut v, s.l, "who", s.inbox.profile_name(r.profile_id), s.l.sm().sized(13.0).tint(p.muted))
+                zlo.kit.line(mut v, s.l, "age", zlo.words.short_age(r.last_activity_at, s.wall_ms), s.l.xs().tint(p.faint))
+            }
+            zlo.kit.line_fill(mut v, s.l, "title", title_of(r), s.l.sm().sized(15.0).medium().tint(p.text))
+        }
+    }
+}
+
+/// Whether `text` holds what is searched for, whatever its case.
+fn matches(text: str, wanted: str) -> bool {
+    let w = wanted.trim()
+    if w.is_empty() { return true }
+    let _ = std.text.find_fold_from(text, w, 0) catch { std.NotFound => return false }
+    true
+}

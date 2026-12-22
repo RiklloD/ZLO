@@ -148,15 +148,18 @@ pub struct Field {
     pub invalid: bool = false
     /// Drawn on a surface of its own (a search row): no box around it.
     pub bare: bool = false
+    pub pt: f32 = 13.0
+    /// Room before the icon or the text.
+    pub pad: f32 = 9.0
 }
 
 /// A single-line text field over a plain text in the app's state.
 pub fn field<M>(mut v: ui.View<M>, l: Look, key: str, f: Field, value: str, send: |move str| -> M) {
     let p = l.p
-    let pt = if f.mono { l.code_pt } else { l.rem(13.0) }
+    let pt = if f.mono { l.code_pt } else { l.rem(f.pt) }
     let ink = if value.is_empty() { p.faint } else { p.text }
     let font = ui.Font.sized(pt, if f.mono { MONO } else { SANS })
-    let left: f32 = if f.icon.is_empty() { 0.0 } else { 26.0 }
+    let left = f.pad + if f.icon.is_empty() { 0.0 } else { 22.0 }
     let top = std.num.max<f32>((f.h - std.f32.ceil(pt * LINE)) * 0.5 - 1.0, 0.0)
     v.stack(key, ui.Box { w: f.w, h: .Fixed { pt: f.h } }) { mut v =>
         let st = if f.bare {
@@ -165,12 +168,12 @@ pub fn field<M>(mut v: ui.View<M>, l: Look, key: str, f: Field, value: str, send
             v.style(ui.Style {
                 bg: .Some(p.bg), hover_bg: .Some(p.bg), pressed_bg: .Some(p.bg), border_w: 1.0
                 border: .Some(if f.invalid { p.danger } else { p.layer(3) }), pressed_border: .Some(if f.invalid { p.danger } else { p.focus() })
-                radius: 7.0, corners: .Squircle, color: .Some(ink), caret_ink: .Some(p.text), font, pad: ui.Insets { left: left + 9.0, top, right: 9.0, bottom: top }
+                radius: 7.0, corners: .Squircle, color: .Some(ink), caret_ink: .Some(p.text), font, pad: ui.Insets { left, top, right: f.pad, bottom: top }
             })
         }
         v.field("in", f.label, value, ui.FieldSpec { h: .Fill, style: st, font: .Some(font) }, send)
         if !f.icon.is_empty() {
-            v.row("lead", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: if f.bare { 0.0 } else { 9.0 } } }) { mut v => icon(mut v, "i", f.icon, 16.0, p.muted) }
+            v.row("lead", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: f.pad } }) { mut v => icon(mut v, "i", f.icon, 16.0, p.muted) }
             v.decorative()
         }
     }

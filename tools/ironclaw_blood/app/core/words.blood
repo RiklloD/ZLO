@@ -1,0 +1,23 @@
+/// Times and counts as the app says them.
+namespace zlo.words
+
+/// "now", "3m", "5h", "2d", and after a week the date ("14.12.").
+pub fn short_age(at_ms: i64, now_ms: i64) -> str {
+    let secs = std.num.max<i64>(now_ms - at_ms, 0) / 1000
+    if secs < 60 { "now" } else if secs < 3600 { "${secs / 60}m" } else if secs < 86_400 { "${secs / 3600}h" } else if secs < 604_800 { "${secs / 86_400}d" } else { "${secs / 604_800}w" }
+}
+
+/// 51200 as "51.2k", 2000000 as "2M".
+pub fn tokens(n: u64) -> str {
+    if n >= 1_000_000 { "${tenths(n, 1_000_000)}M" } else if n >= 1_000 { "${tenths(n, 1_000)}k" } else { "$n" }
+}
+
+priv fn tenths(n: u64, unit: u64) -> str {
+    let t = (n * 10 + unit / 2) / unit
+    if t % 10 == 0 { "${t / 10}" } else { "${t / 10}.${t % 10}" }
+}
+
+/// "840 B", "2.1 KB", "3.4 MB".
+pub fn size(bytes: u64) -> str {
+    if bytes < 1024 { "$bytes B" } else if bytes < 1_048_576 { "${tenths(bytes, 1024)} KB" } else { "${tenths(bytes, 1_048_576)} MB" }
+}

@@ -1,0 +1,109 @@
+/// A long list whose rows are only drawn near the window: transcripts, logs, search hits.
+/// Rows keep their measured heights under their keys, so rows arriving above or below never
+/// move what is on screen, and a list that is at its end stays there as it grows.
+namespace zlo.kit
+
+pub struct Feed {
+    pub keys: Vec<str> = []
+    /// At the end, and following it.
+    pub stick: bool = true
+    /// The rows on screen have been measured since the keys last changed.
+    pub settled: bool = false
+    priv list: ui.VList
+    priv known: Map<str, f32> = Map.new()
+    priv view: f32 = 600.0
+}
+
+pub fn Feed.new() -> Feed { Feed { list: ui.VList.from(12, 4, [], [], 600.0, OVER) } }
+
+priv const OVER: f32 = 500.0
+/// What a row is taken to be tall until it is measured.
+priv const GUESS: f32 = 60.0
+
+/// Takes the rows as they are now. Cheap when nothing moved.
+pub fn Feed.sync(mut f: Feed, keys: [str]) {
+    if keys.len() == f.keys.len() {
+        let same = true
+        for i in 0..keys.len() { if keys[i] != f.keys[i] { same = false; break } }
+        if same { return }
+    }
+    // The row at the top of the window, to put back where it was.
+    let held: Option<(str, i64)> = if !f.stick && f.list.anchor.row < f.keys.len() { .Some((f.keys[f.list.anchor.row].clone(), f.list.anchor.within)) } else { .None }
+    let heights: Vec<i64> = []
+    let heads: Vec<bool> = []
+    for k in keys {
+        heights.push(ui.engine.height_units(f.known.lookup(k) ?? GUESS))
+        heads.push(false)
+    }
+    let l = ui.VList.from(keys.len() + 8, 4, heights, heads, f.view, OVER)
+    f.keys = [k.clone() for k in keys]
+    if held is .Some(at) {
+        let (key, within) = at
+        for i in 0..keys.len() { if keys[i] == key { l.anchor = ui.Anchor { row: i, within } } }
+    }
+    f.list = move l
+    f.settled = false
+    if f.stick { f.to_end() }
+}
+
+pub fn Feed.to_end(mut f: Feed) {
+    f.stick = true
+    let _ = f.list.scroll_to(ui.engine.I64_MAX / 4)
+}
+
+pub fn Feed.is_at_end(f: Feed) -> bool {
+    f.list.offset() + f.list.view + 128 >= f.list.rows.total()
+}
+
+/// Points the person scrolled: a feed that leaves its end stops following it.
+pub fn Feed.scroll(mut f: Feed, dy: f32) {
+    let _ = f.list.scroll_by(dy)
+    f.stick = f.is_at_end()
+}
+
+/// Puts row `key` at the top of the window.
+pub fn Feed.show(mut f: Feed, key: str) {
+    for i in 0..f.keys.len() {
+        if f.keys[i] == key {
+            f.stick = false
+            let top = f.list.rows.top(i)
+            let _ = f.list.scroll_to(top)
+            return
+        }
+    }
+}
+
+/// How much of the list is above the window, and how much of it the window shows, 0 to 1.
+pub fn Feed.thumb(f: Feed) -> (f32, f32) {
+    let total = f.list.rows.total().to_f32()
+    let view = f.list.view.to_f32()
+    if total <= view { return (0.0, 1.0) }
+    (f.list.offset().to_f32() / total, view / total)
+}
+
+/// Reads back the heights the last layout gave. True when one changed: draw again, and the
+/// rows land where they belong. The app's loop calls this after every turn.
+pub fn Feed.measure<M>(mut f: Feed, scene: ui.Scene<M>, id: ui.Id) -> bool {
+    let .Some(node) = scene.slab.v.decl.find(id) else { return false }
+    let changed = false
+    let at = f.list.shown()
+    let view = ui.engine.height_units(scene.slab.laid.target[node.to_u64()].h)
+    if view != f.list.view { f.list.view = view; changed = true }
+    if f.list.measured(scene.slab.v.decl, scene.slab.laid, node) { changed = true }
+    f.view = ui.engine.points(view)
+    for i in at.first..at.end { if i < f.keys.len() { f.known.insert(f.keys[i].clone(), ui.engine.points(f.list.rows.height(i))) } }
+    if f.stick && f.list.scroll_to(ui.engine.I64_MAX / 4) { changed = true }
+    f.settled = !changed
+    changed
+}
+
+pub fn Feed.shown(f: Feed) -> ui.ListAt { f.list.shown() }
+
+/// Draws the rows near the window. `row` draws row `i` as one node, whatever it holds.
+@inline
+pub fn feed<M>(mut v: ui.View<M>, key: str, f: Feed, row: |mut ui.View<M>, u64| -> ()) {
+    let at = f.shown()
+    v.list(key, ui.Box { w: .Fill, h: .Fill }, at) { mut v =>
+        for i in at.first..at.end { v.col_at("r", i, ui.Box { w: .Fill, h: .Hug }) { mut v => row(mut v, i) } }
+    }
+}

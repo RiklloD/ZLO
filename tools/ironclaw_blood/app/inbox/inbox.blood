@@ -1,0 +1,91 @@
+/// The sidebar's list of conversations: read once, then again whenever the gateway says it
+/// may have changed.
+namespace zlo.inbox
+
+pub struct Inbox {
+    pub rows: Vec<zlo.client.inbox.InboxRow> = []
+    pub profiles: Vec<zlo.client.inbox.InboxProfile> = []
+    pub loaded: bool = false
+    /// Why the last read failed.
+    pub error: str = ""
+    pub search: str = ""
+    /// A read is under way, and another was asked for meanwhile.
+    pub reading: bool = false
+    pub again: bool = false
+}
+
+pub enum Msg {
+    Refresh
+    Listed(Result<zlo.client.inbox.InboxListResponse, zlo.client.Failure>)
+    /// The gateway's event stream says the list may have changed.
+    Changed { thread_ids: Vec<str> }
+    Stream { status: zlo.client.StreamStatus }
+    Search { text: str }
+}
+
+pub enum Job { List, Follow }
+
+/// Starts reading and following the list; called once the gateway answered.
+pub fn start(mut s: zlo.State) {
+    on(mut s, .Refresh)
+    s.run("inbox-stream", .Inbox(.Follow))
+}
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Refresh => {
+            if s.inbox.reading { s.inbox.again = true; return }
+            s.inbox.reading = true
+            s.run("", .Inbox(.List))
+        }
+        .Listed(got) => {
+            s.inbox.reading = false
+            match move got {
+                .Ok(list) => {
+                    let zlo.client.inbox.InboxListResponse { rows, profiles, .. } = move list
+                    s.inbox.rows = move rows
+                    s.inbox.profiles = move profiles
+                    s.inbox.loaded = true
+                    s.inbox.error = ""
+                }
+                .Err(f) => s.inbox.error = f.message.clone()
+            }
+            if s.inbox.again { s.inbox.again = false; on(mut s, .Refresh) }
+        }
+        .Changed { .. } => on(mut s, .Refresh)
+        // Whatever changed while the stream was down is read when it is back.
+        .Stream { status } => if status is .Live && s.inbox.loaded { on(mut s, .Refresh) }
+        .Search { text } => s.inbox.search = move text
+    }
+}
+
+pub fn run(job: Job, c: zlo.client.Client, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.client.Wire, zlo.host.Pipe } {
+    match job {
+        .List => {
+            let got: Result<zlo.client.inbox.InboxListResponse, zlo.client.Failure> = try { .Ok(zlo.client.inbox.list(c)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Inbox(.Listed(move got)))
+        }
+        .Follow => {
+            let _ = zlo.client.inbox_stream.follow(c, cancel,
+                { status => zlo.crew.tell(msgs, wake, .Inbox(.Stream { status })) },
+                { ev => zlo.crew.tell(msgs, wake, .Inbox(.Changed { thread_ids: ev.thread_ids.clone() })) })
+        }
+    }
+}
+
+/// A row's title, or what stands in for one.
+pub fn title_of(r: zlo.client.inbox.InboxRow) -> str {
+    let t = r.title ?? ""
+    if t.trim().is_empty() { "New conversation" } else { t.clone() }
+}
+
+/// Where a conversation is in `rows`.
+pub fn Inbox.find(i: Inbox, thread_id: str) -> Option<u64> {
+    for ix in 0..i.rows.len() { if i.rows[ix].thread_id == thread_id { return .Some(ix) } }
+    .None
+}
+
+pub fn Inbox.profile_name(i: Inbox, id: str) -> str {
+    for p in i.profiles { if p.profile_id == id { return p.display_name.clone() } }
+    if id == "default" || id.is_empty() { "Default" } else { id.clone() }
+}

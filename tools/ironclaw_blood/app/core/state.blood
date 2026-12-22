@@ -82,6 +82,9 @@ pub struct State {
     pub focus: Option<ui.Id> = .None
 
     pub frame: zlo.frame.Frame
+    pub link: zlo.link.Link = zlo.link.Link {}
+    pub inbox: zlo.inbox.Inbox = zlo.inbox.Inbox {}
+    pub chat: zlo.chat.Chat
 
     // Drained by the loop after every turn.
     pub jobs: Vec<Task> = []
@@ -89,11 +92,19 @@ pub struct State {
     pub timers: Vec<Timer> = []
 }
 
-pub fn State.new(move prefs: zlo.prefs.Prefs) -> State {
+pub fn State.new(move prefs: zlo.prefs.Prefs, move lane: zlo.client.thread_stream.StreamLane) -> State {
     let l = prefs.look(true, false)
     let frame = zlo.frame.Frame.of(prefs)
-    State { prefs: move prefs, l, frame }
+    State { prefs: move prefs, l, frame, chat: zlo.chat.Chat.new(move lane) }
 }
+
+/// Gives a job to the crew. `key` names it, so `stop` (or another job of that name) ends it.
+pub fn State.run(mut s: State, key: str, move job: Job) {
+    if s.fixture { return }
+    s.jobs.push(Task { key: key.clone(), job })
+}
+
+pub fn State.stop(mut s: State, key: str) { s.acts.push(.Stop { key: key.clone() }) }
 
 /// Asks for `msg` once `after_ms` have passed. The same name replaces an earlier ask.
 pub fn State.later(mut s: State, name: str, after_ms: u64, move msg: Msg) {
@@ -113,8 +124,8 @@ pub fn State.save_prefs(mut s: State, before: Map<str, zlo.client.Json>) {
     s.l = s.prefs.look(s.system_dark, s.system_reduced)
     let now = s.prefs.keys()
     let changes = zlo.prefs.changed(before, now)
-    if s.fixture || changes.is_empty() || s.prefs_path.is_empty() { return }
-    s.jobs.push(Task { key: "", job: .SavePrefs { path: s.prefs_path.clone(), changes, full: now } })
+    if changes.is_empty() || s.prefs_path.is_empty() { return }
+    s.run("", .SavePrefs { path: s.prefs_path.clone(), changes, full: now })
 }
 
 pub enum Msg {
@@ -129,6 +140,9 @@ pub enum Msg {
     /// A save of a small file failed; it is tried again.
     SaveFailed { what: str, why: str }
     Frame(zlo.frame.Msg)
+    Link(zlo.link.Msg)
+    Inbox(zlo.inbox.Msg)
+    Chat(zlo.chat.Msg)
     Quit
 }
 
@@ -136,6 +150,9 @@ pub enum Msg {
 pub struct Task { pub key: str, pub job: Job }
 
 pub enum Job {
+    Link(zlo.link.Job)
+    Inbox(zlo.inbox.Job)
+    Chat(zlo.chat.Job)
     SavePrefs { path: str, changes: Map<str, zlo.client.Json>, full: Map<str, zlo.client.Json> }
 }
 
@@ -153,10 +170,13 @@ pub fn on(mut s: State, move msg: Msg) {
             }
         }
         .Window { w, h, active } => { s.window.w = w; s.window.h = h; s.window.active = active }
-        .Pasted { .. } => {}
+        .Pasted { to, text } => if to is .Composer { zlo.chat.on(mut s, .Compose(.Edit(.Insert { text }))) }
         .ShowTip => s.resting.shown = true
         .SaveFailed { .. } => {}
         .Frame(m) => zlo.frame.on(mut s, move m)
+        .Link(m) => zlo.link.on(mut s, move m)
+        .Inbox(m) => zlo.inbox.on(mut s, move m)
+        .Chat(m) => zlo.chat.on(mut s, move m)
         .Quit => s.acts.push(.Quit)
     }
 }

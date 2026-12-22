@@ -1,0 +1,73 @@
+/// The connection to this computer's gateway: the first call, the retries while it is away,
+/// and what starts once it answers.
+namespace zlo.link
+
+/// Seconds between tries while the gateway is unreachable; the last one repeats.
+priv const RETRY: [u64; 5] = [1, 2, 5, 10, 30]
+
+pub struct Link {
+    pub session: Option<zlo.client.wire.SessionInfo> = .None
+    /// Tries since it last answered.
+    pub attempt: u64 = 0
+    /// Goes up with every try, so an answer to an older one is dropped.
+    pub turn: u64 = 0
+    /// The gateway's address without its scheme, for the status bar.
+    pub address: str = ""
+}
+
+pub enum Msg {
+    Try
+    /// A second of the wait before the next try has passed.
+    Count
+    Answered { turn: u64, session: Result<zlo.client.wire.SessionInfo, zlo.client.Failure> }
+}
+
+pub enum Job { Session { turn: u64 } }
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Try => {
+            s.link.turn += 1
+            if !(s.conn is .Ready) { s.conn = .Connecting }
+            s.forget("connect")
+            s.run("connect", .Link(.Session { turn: s.link.turn }))
+        }
+        .Count => if s.conn is .Failed { message, retry_in: .Some(left) } {
+            if left <= 1 { on(mut s, .Try) } else {
+                s.conn = .Failed { message: message.clone(), retry_in: .Some(left - 1) }
+                s.later("connect", 1_000, .Link(.Count))
+            }
+        }
+        .Answered { turn, session } => {
+            if turn != s.link.turn { return }
+            match move session {
+                .Ok(info) => {
+                    s.link.attempt = 0
+                    s.link.session = .Some(move info)
+                    s.conn = .Ready
+                    zlo.inbox.start(mut s)
+                }
+                .Err(f) => {
+                    let wait = RETRY[std.num.min<u64>(s.link.attempt, RETRY.len() - 1)]
+                    s.link.attempt += 1
+                    s.conn = .Failed { message: explain(f), retry_in: .Some(wait) }
+                    s.later("connect", 1_000, .Link(.Count))
+                }
+            }
+        }
+    }
+}
+
+/// A failed first call, in words that say what to do.
+priv fn explain(f: zlo.client.Failure) -> str {
+    if f.never_arrived() { "The gateway isn't answering. ZLO's engine may still be starting." } else { f.message.clone() }
+}
+
+pub fn run(job: Job, c: zlo.client.Client) -> zlo.Msg needs { zlo.client.Wire } {
+    match job {
+        .Session { turn } => {
+            let session: Result<zlo.client.wire.SessionInfo, zlo.client.Failure> = try { .Ok(c.get<zlo.client.wire.SessionInfo>("${zlo.client.V2}/session")?) } catch { f => .Err(f) }
+            .Link(.Answered { turn, session })
+        }
+    }
+}

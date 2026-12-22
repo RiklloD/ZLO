@@ -57,8 +57,7 @@ priv fn sidebar(s: zlo.State, mut v: ui.View<zlo.Msg>) {
         zlo.kit.line_fill(mut v, s.l, "name", if s.page.is_settings() { "Settings" } else { "ZLO" }, s.l.sm().semibold())
     }
     grab(mut v)
-    v.col("list", ui.Box { w: .Fill, h: .Fill }) { mut v => if s.page.is_settings() { zlo.nav.draw(s, mut v) } }
-    let _ = p
+    v.col("list", ui.Box { w: .Fill, h: .Fill }) { mut v => if s.page.is_settings() { zlo.nav.draw(s, mut v) } else { zlo.inbox.draw(s, mut v); footer(s, mut v) } }
 }
 
 /// Makes the container just closed a handle for moving the window; a double click fills the screen.
@@ -73,7 +72,10 @@ priv fn crumbs(s: zlo.State, mut v: ui.View<zlo.Msg>, side: f32) {
     if s.page == .Mission { return }
     let p = s.l.p
     let (parent, leaf) = match s.page {
-        .Chat => ("Default", "New conversation")
+        .Chat => match s.inbox.find(s.chat.thread_id) {
+            .Some(ix) => (s.inbox.profile_name(s.inbox.rows[ix].profile_id), zlo.inbox.title_of(s.inbox.rows[ix]))
+            .None => ("Default", "New conversation")
+        }
         .Draft => ("Default", "New thread")
         _ => ("Settings", zlo.nav.label(s.page))
     }
@@ -88,8 +90,6 @@ priv fn crumbs(s: zlo.State, mut v: ui.View<zlo.Msg>, side: f32) {
 }
 
 priv fn main_area(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
-    let _ = w
-    let _ = h
     match s.conn {
         .Connecting => {
             v.col("loading", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
@@ -102,7 +102,19 @@ priv fn main_area(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
                 zlo.kit.line(mut v, s.l, "m", message, s.l.sm().tint(s.l.p.muted))
             }
         }
-        .Ready => {}
+        .Ready => if s.page == .Chat && (s.fixture || !s.chat.thread_id.is_empty()) { zlo.chat.draw(s, mut v, w, h) }
+    }
+}
+
+/// Under the list: notifications, usage and settings.
+priv fn footer(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center, pad: ui.Insets.all(8.0) }) { mut v =>
+        zlo.kit.push(mut v, "room")
+        for (page, glyph, label) in [(zlo.Page.Notifications, zlo.kit.glyphs.BELL, "Notifications"), (zlo.Page.Usage, zlo.kit.glyphs.CHART_PIE, "Usage"), (zlo.Page.Settings, zlo.kit.glyphs.SETTINGS, "Settings")] {
+            v.col(label, ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                zlo.kit.button(mut v, s.l, "b", zlo.kit.Button { on: .Some(s.l.p.surface), size: .Medium, ..zlo.kit.Button.glyph(label, glyph) }, .Frame(.Show { page }))
+            }
+        }
     }
 }
 

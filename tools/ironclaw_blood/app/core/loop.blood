@@ -14,16 +14,18 @@ pub fn run(mut s: zlo.State, client: Option<zlo.client.Client>, assets: str, sho
     defer std.sync.Channel.release(move inbox)
     let orders = std.sync.Channel.new<zlo.crew.Order>(0)
     defer std.sync.Channel.close_drain(move orders) { move o => zlo.crew.Order.drop(move o) }
-    let stop = std.tasks.CancelSource.new()
-    defer std.tasks.CancelSource.close(move stop)
     let wake = zlo.host.Wake.open()?
     defer wake.close()
     let code: u8 = 0
     scope {
         let crew = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0..zlo.crew.WORKERS { crew.push_linear(fork { zlo.crew.worker(orders, inbox, wake) }) }
+        // Jobs that can be ended by name. A finished one stays until its name is used again.
+        let live = Vec.new_linear<Live>()
+        defer live.drain_with { move l => l.close() }
         let turns: u64 = 0
         let quit = false
+        if client is .Some(_) { zlo.on(mut s, .Link(.Try)) }
         while !quit && r.next(mut s,
             { s, mut sh => declare(s, mut sh, wake) },
             { _id, s, mut v => zlo.frame.draw(s, mut v) },
@@ -33,10 +35,22 @@ pub fn run(mut s: zlo.State, client: Option<zlo.client.Client>, assets: str, sho
             while inbox.try_recv() is .Ok(m) {
                 let _ = r.send(mut s, 0, move m, { mut s, move msg, mut c => step(mut s, move msg, mut c) })
             }
-            for act in std.mem.take(mut s.acts) { if act is .Quit { quit = true } else { perform(mut r, mut s, act) } }
+            for act in std.mem.take(mut s.acts) {
+                match act {
+                    .Quit => quit = true
+                    .Stop { key } => end(mut live, key)
+                    _ => perform(mut r, mut s, act)
+                }
+            }
             rest(mut r, mut s)
+            settle(mut r, mut s)
             for task in move std.mem.take(mut s.jobs) {
-                let order = zlo.crew.Order.new(move task, client.clone(), stop.share())
+                let own = std.tasks.CancelSource.new()
+                if !task.key.is_empty() {
+                    end(mut live, task.key)
+                    live.push_linear(Live { key: task.key.clone(), stop: own.share() })
+                }
+                let order = zlo.crew.Order.new(move task, client.clone(), move own)
                 match orders.try_send(move order) {
                     .Ok(_) => {}
                     .Err(.Full { item }) => zlo.crew.Order.drop(move item)
@@ -54,11 +68,30 @@ pub fn run(mut s: zlo.State, client: Option<zlo.client.Client>, assets: str, sho
                 }
             }
         }
-        stop.cancel()
+        for l in live { l.stop.cancel() }
         orders.close()
         crew.drain_with { move t => std.tasks.Task.join_ok(move t) }
     }
     code
+}
+
+/// A job that can be ended by its name.
+priv linear struct Live { key: str, stop: std.tasks.CancelSource }
+
+priv fn Live.close(move l: Live) {
+    let Live { stop, .. } = move l
+    std.tasks.CancelSource.close(move stop)
+}
+
+priv fn end(mut live: Vec<Live>, key: str) {
+    let i: u64 = 0
+    while i < live.len() {
+        if live[i].key == key {
+            live[i].stop.cancel()
+            let gone = live.swap_remove(i) catch { std.NotFound { .. } => return }
+            Live.close(move gone)
+        } else { i += 1 }
+    }
 }
 
 /// Handles one message, then moves the keyboard where the handler asked.
@@ -101,6 +134,14 @@ fn rest(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) {
     // Moving from one shown tooltip to the next control shows that one at once.
     s.resting = zlo.Resting { id, since_ns: s.now_ns, at, shown: had && !id.is_none() }
     if had { lw.session.invalidate() }
+}
+
+/// Long lists learn their rows' heights from the layout just made.
+fn settle(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) {
+    let .Some(ix) = r.find_slot(0) else { return }
+    let .Some(lw) = r.take_slot(ix) else { return }
+    defer r.restore_slot(ix, move lw)
+    if s.page == .Chat && s.chat.feed.measure(lw.session.scene, zlo.chat.feed_id()) { lw.session.invalidate() }
 }
 
 fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, act: zlo.Act) needs { ui.WindowHost, zlo.host.LinuxWindow, std.sys.Process } {
