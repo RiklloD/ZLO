@@ -103,7 +103,7 @@ impl Rig {
         }
         // What asks for eyes while nobody moves the camera gets Nova's.
         let attends = look.attends.and_then(|id| sky.planet(id));
-        let pointed = matches!(look.hover, Some(NodeId::Profile(_)));
+        let pointed = look.hover.is_some();
         self.beam.to = match (attends, pointed) {
             (None, _) => 0.,
             (_, false) => 1.,

@@ -251,12 +251,42 @@ pub(super) fn view(s: &State) -> Vec<El> {
         }
     }
     let entered = m.focus.as_deref().or(m.rig.entered());
-    if let Some(p) = entered.and_then(|id| m.sky.planet(id)) {
+    for p in &m.sky.planets {
+        let here = entered == Some(p.profile_id.as_str());
+        // At a planet the others have stepped back, and their moons.
+        if !here && (m.focus.is_some() || !super::in_section(s, p.index)) {
+            continue;
+        }
         for x in &p.moons {
-            moon(s, p, x, &mut out);
+            if here {
+                moon(s, p, x, &mut out);
+            } else {
+                afar(s, x, &mut out);
+            }
         }
     }
     out
+}
+
+/// A moon seen from the whole garden: what glows there can be pressed, and
+/// says what it is while the pointer is on it.
+fn afar(s: &State, x: &Moon, out: &mut Vec<El>) {
+    let m = &s.mission;
+    let id = NodeId::Project(x.project_id.clone());
+    let (Some(tag), Some(project)) = (m.rig.tag(&id), m.store.project(&x.project_id)) else {
+        return;
+    };
+    let line = words::project_line(&m.store.map, project, x.sign, m.now_ms());
+    // Left, its name goes as it came.
+    if m.hover.as_ref() == Some(&id) || tag.ink.get() > 0.02 {
+        beside(s, id, project.title.clone(), line, x.sign, out);
+        return;
+    }
+    let label = match line {
+        Some(line) => format!("{}, {line}", project.title),
+        None => project.title.clone(),
+    };
+    out.push(disc(&id, tag, label));
 }
 
 /// Mark read, Settle, Keep and Open thread, for a project or one of its tasks.

@@ -170,6 +170,13 @@ pub fn research_sheet(s: &mut State) {
     );
 }
 
+/// `mission-afar`: the pointer on a moon of the whole garden, which says
+/// what waits there.
+pub fn afar(s: &mut State) {
+    fixtures::overview(s);
+    s.mission.hover = Some(super::NodeId::Project("thesis-ch3".into()));
+}
+
 /// `mission-hover`: the pointer resting on a project in ZLO: its card,
 /// clear of the names round it.
 pub fn hover(s: &mut State) {

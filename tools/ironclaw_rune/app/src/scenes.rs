@@ -341,6 +341,7 @@ pub const SCENES: &[Scene] = &[
     ("mission-ledger-all", crate::mission::fixtures::ledger_all),
     ("mission-ledger-past", crate::mission::fixtures::ledger_past),
     ("mission-hover", crate::mission::demo::hover),
+    ("mission-afar", crate::mission::demo::afar),
     ("mission-light", |s| {
         crate::mission::fixtures::overview(s);
         light_theme(s);

@@ -18,6 +18,7 @@ use super::model::NodeId;
 use super::orrery::Look;
 use super::{
     ambient, back, focus_profile, lively, names, nova, optics, overview, pane, panel_room, resized,
+    talk,
 };
 use super::{open_node, see, thread_of};
 use crate::state::State;
@@ -54,13 +55,12 @@ pub struct Hand {
     was: f32,
 }
 
-/// The planet a pull goes into: the one under the pointer, else the nearest.
+/// The planet a pull goes into: the one under the pointer or under a moon of
+/// it, else the nearest.
 fn towards(s: &State) -> Option<String> {
     let m = &s.mission;
-    match &m.hover {
-        Some(NodeId::Profile(id)) => Some(id.clone()),
-        _ => m.rig.front().map(str::to_string),
-    }
+    let under = m.hover.as_ref().and_then(|id| talk::profile_of(s, id));
+    under.or_else(|| m.rig.front().map(str::to_string))
 }
 
 /// The camera was let go between two places: go on to `level`.

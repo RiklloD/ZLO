@@ -11,7 +11,7 @@ use super::super::sky::{Sign, Sky};
 use super::flight::ring_at;
 use super::glide::{ease, mix, mix3};
 use super::labels::{Named, SHORTER, Shade};
-use super::lens::{Lens, V3};
+use super::lens::{Lens, Seen, V3};
 use super::pack::{Body, Inlay, Matter, SWEEP};
 use super::rig::*;
 use super::scene::Air;
@@ -74,6 +74,8 @@ fn turn_of(sign: Sign) -> f32 {
 
 /// Less of a body than this and it takes no press: another stands there.
 const IN_REACH: f32 = 0.3;
+/// Over or under its moon a name begins this far before it.
+const OVER: f32 = 12.;
 
 /// Everything `frame` puts in the scene, and what the names need of it.
 #[derive(Default)]
@@ -523,6 +525,19 @@ impl Rig {
                         .map(|(a, b)| (a, b, show * ease(0.25, 1., open), sat.sign)),
                 );
             }
+            // From afar it is named while it is pointed at, where that hides
+            // the least.
+            let afar = open <= IN_REACH;
+            let pointed = afar && look.hover == Some(&node);
+            // Left again, it goes where it stands.
+            let fades = afar && self.tags.get(&node).is_some_and(|t| t.fade.x >= 0.01);
+            let (side, room, drop) = if pointed || fades {
+                self.clearest(look, lens, &seen, center.as_ref(), rs + 9.)
+            } else if afar {
+                (side, NAME_W, 0.)
+            } else {
+                (side, room, 0.)
+            };
             let tag = self.tags.entry(node.clone()).or_default();
             let was = tag.left;
             // It changes sides only when it is out of sight.
@@ -538,8 +553,12 @@ impl Rig {
             } else {
                 (r + past) * seen.scale * ease(0.35, 1., open)
             };
-            let gap = rs.max(round) + 9.;
-            let y = seen.at[1] - 10.;
+            let gap = if drop == 0. {
+                rs.max(round) + 9.
+            } else {
+                -OVER
+            };
+            let y = seen.at[1] - 10. + drop;
             let x = if tag.left {
                 seen.at[0] - gap - NAME_W
             } else {
@@ -547,16 +566,27 @@ impl Rig {
             };
             tag.name.snap([x, y]);
             tag.name_k.snap(1.);
-            // Easy to press however small it is, less so among many. From afar
-            // a moon has no name to say what a press would open.
-            if show > IN_REACH && open > IN_REACH {
-                let hand = mix(21., 15., ease(5., 13., many)) * open;
+            // Easy to press however small it is, less so among many: from
+            // afar they stand close, and not one that its planet hides.
+            let hidden = center.as_ref().is_some_and(|c| {
+                let r = self.globes[&sat.home].r.x * c.scale;
+                let off = (c.at[0] - seen.at[0]).hypot(c.at[1] - seen.at[1]);
+                seen.depth > c.depth && off < r
+            });
+            if show > IN_REACH && !hidden {
+                let hand = mix(
+                    mix(11., 7., ease(5., 13., many)),
+                    mix(21., 15., ease(5., 13., many)) * open,
+                    ease(IN_REACH * 0.5, IN_REACH * 1.5, open),
+                );
                 tag.place_disc(seen.at, (rs * 1.25).max(hand));
             } else {
                 tag.no_disc();
             }
             let want = if turned {
                 0.
+            } else if pointed {
+                show
             } else {
                 // Once it is chosen the crumbs and the sheet carry its name.
                 show * ease(0.55, 1., globe.open.x) * (1. - chosen)
@@ -584,20 +614,81 @@ impl Rig {
                     cost: None,
                 });
             }
-            // From afar, where most of the garden's bodies are, a moon wants no
-            // name and takes no press: nothing to find room for.
-            if want <= 0. && open <= IN_REACH {
-                continue;
-            }
             set.names.push(Named {
                 id: node,
                 rect,
                 places: None,
                 want,
-                rank: turn_of(sat.sign) + if sat.parked { 0.1 } else { 0. } + seen.depth * 1e-5,
+                rank: if pointed {
+                    -2.
+                } else {
+                    turn_of(sat.sign) + if sat.parked { 0.1 } else { 0. } + seen.depth * 1e-5
+                },
                 depth: seen.depth,
             });
         }
+    }
+
+    /// Where the name of a moon goes that is pointed at from afar: which side
+    /// of it (under 0 on the left), how wide it may be there, and how far up
+    /// or down (0 is beside it), so that it hides neither the lantern nor a
+    /// planet.
+    fn clearest(
+        &self,
+        look: &Look,
+        lens: &Lens,
+        moon: &Seen,
+        home: Option<&Seen>,
+        gap: f32,
+    ) -> (f32, f32, f32) {
+        let (left, right) = (look.stage[0], look.size[0] - look.stage[2]);
+        let lamp = [(self.lantern(), 20.)];
+        let globes = self
+            .globes
+            .keys()
+            .filter_map(|id| Some((self.globe_at(id)?, 6.)));
+        let faces: Vec<([f32; 2], f32, f32)> = lamp
+            .into_iter()
+            .chain(globes)
+            .filter_map(|((at, r), cost)| {
+                let seen = lens.see(at)?;
+                Some((seen.at, r * seen.scale, cost))
+            })
+            .collect();
+        let out = if home.is_some_and(|h| moon.at[0] < h.at[0]) {
+            -1.
+        } else {
+            1.
+        };
+        let mut best = (f32::INFINITY, (out, NAME_W, 0.));
+        for (habit, side) in [(0., out), (1., -out)] {
+            let edge = if side < 0. {
+                moon.at[0] - left
+            } else {
+                right - moon.at[0]
+            };
+            let room = (((edge - gap - 6.) / 12.).floor() * 12.).clamp(96., NAME_W);
+            for (more, drop) in [(0., 0.), (1.5, 22.), (2., -40.)] {
+                let near = moon.at[0] + side * if drop == 0. { gap } else { -OVER };
+                let far = near + side * room;
+                let (x0, x1) = (near.min(far), near.max(far));
+                let (y0, y1) = (moon.at[1] - 10. + drop, moon.at[1] + 23. + drop);
+                let hides: f32 = faces
+                    .iter()
+                    .filter(|(at, r, _)| {
+                        let x = at[0].clamp(x0, x1);
+                        let y = at[1].clamp(y0, y1);
+                        (at[0] - x).hypot(at[1] - y) < *r
+                    })
+                    .map(|(_, _, cost)| cost)
+                    .sum();
+                let cost = habit + more + hides + (NAME_W - room) / 24.;
+                if cost < best.0 {
+                    best = (cost, (side, room, drop));
+                }
+            }
+        }
+        best.1
     }
 
     /// A moon's tasks: close round it until it is chosen, then out on a

@@ -28,6 +28,83 @@ fn a_press_on_a_planet_enters_it_and_its_projects_come_within_reach() {
     assert!(rt.state.mission.ledger.is_some());
 }
 
+/// The lamp that glowed because an agent waited could not be pressed from the
+/// whole garden, and nothing there said what it was.
+#[test]
+fn a_moon_seen_from_the_whole_garden_says_what_it_is_and_opens() {
+    let moons = |rt: &Runtime<State>| -> Vec<(String, String, (f32, f32))> {
+        let sky = &rt.state.mission.sky;
+        let all = sky.planets.iter().flat_map(|p| {
+            let of = |m: &super::super::sky::Moon| (p.profile_id.clone(), m.project_id.clone());
+            p.moons.iter().map(of)
+        });
+        all.map(|(p, id)| {
+            let at = middle(rt, &format!("mc-p-{id}"));
+            (p, id, at)
+        })
+        .collect()
+    };
+    let rt = runtime(calm);
+    let (mut named, mut opened, mut hidden) = (0, 0, 0);
+    for (planet, id, at) in moons(&rt) {
+        // Behind its planet it is not there to be pressed.
+        if at.0 < 0. {
+            hidden += 1;
+            continue;
+        }
+        let mut rt = runtime(calm);
+        rt.pointer_move(at.0, at.1);
+        land(&mut rt);
+        // Two may stand so close that the nearer one takes the pointer.
+        if rt.state.mission.hover != Some(project(&id)) {
+            continue;
+        }
+        let name = format!("mc-name-mc-p-{id}");
+        assert!(shown(&rt, &name), "{id} says nothing");
+        let ink = rt
+            .state
+            .mission
+            .rig
+            .tag(&project(&id))
+            .expect("its tag")
+            .ink
+            .get();
+        assert!(ink > 0.9, "{id} is named at {ink}");
+        named += 1;
+        let at = middle(&rt, &format!("mc-p-{id}"));
+        rt.pointer_down(at.0, at.1);
+        rt.pointer_up(at.0, at.1);
+        land(&mut rt);
+        assert_eq!(focus(&rt), Some(planet.as_str()));
+        assert_eq!(rt.state.mission.selected, Some(project(&id)));
+        assert!(rt.state.mission.sheet.is_some());
+        opened += 1;
+    }
+    assert!(
+        named > 5 && opened == named,
+        "{named} named, {opened} opened, {hidden} hidden"
+    );
+}
+
+/// Left alone again, the garden shows its planets' names and no moon's.
+#[test]
+fn a_moon_that_was_pointed_at_falls_silent() {
+    let mut rt = runtime(calm);
+    let key = "mc-p-thesis-ch3";
+    let at = middle(&rt, key);
+    rt.pointer_move(at.0, at.1);
+    land(&mut rt);
+    let ink = |rt: &Runtime<State>| {
+        let tag = rt.state.mission.rig.tag(&project("thesis-ch3"));
+        tag.expect("its tag").ink.get()
+    };
+    assert!(ink(&rt) > 0.9);
+    rt.pointer_move(40., 120.);
+    land(&mut rt);
+    assert!(ink(&rt) < 0.02, "still named at {}", ink(&rt));
+    assert!(shown(&rt, key), "and can be pressed as before");
+}
+
 #[test]
 fn a_press_while_the_camera_flies_elsewhere_goes_to_what_was_pressed() {
     let mut rt = runtime(calm);
