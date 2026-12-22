@@ -335,6 +335,16 @@ fn all_nodes(sky: &Sky) -> Vec<NodeId> {
     ids
 }
 
+/// What the open sheet is about, where the camera is at its planet.
+fn open_on(m: &MissionState) -> Option<NodeId> {
+    let thread = m.sheet.as_ref()?.thread.as_deref()?;
+    let (profile, project) = m.store.locate(thread)?;
+    (m.focus.as_ref() == Some(&profile.profile_id)).then(|| match m.store.task(thread) {
+        Some(_) => NodeId::Task(thread.to_string()),
+        None => NodeId::Project(project.project_id.clone()),
+    })
+}
+
 /// Take a map from the backend (or a fixture). What entered, moved or left
 /// travels there in the garden (`Rig::frame`); the first one just stands.
 pub fn set_map(s: &mut State, map: MissionMap) {
@@ -384,6 +394,14 @@ pub fn set_map(s: &mut State, map: MissionMap) {
         && !all_nodes(&m.sky).contains(id)
     {
         m.selected = None;
+    }
+    // Between two turns a project can be off the map for a moment: back on
+    // it, the camera is with it again while its sheet is open.
+    if m.selected.is_none()
+        && let Some(id) = open_on(m)
+        && all_nodes(&m.sky).contains(&id)
+    {
+        m.selected = Some(id);
     }
     // Answered elsewhere: nothing stays walked to or suggested for it.
     let open: HashSet<&str> = m

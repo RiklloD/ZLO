@@ -39,6 +39,36 @@ fn what_an_agent_does_lands_without_a_read_and_a_new_task_keeps_the_place() {
     assert_eq!(focus(&rt), Some("zlo"), "the person stays where they are");
 }
 
+/// Told to go on, a project can be off the map until its next turn starts.
+/// The camera used to leave it for good, with its sheet still open.
+#[test]
+fn the_camera_stays_with_the_open_project_through_a_gap() {
+    let mut rt = runtime(fixtures::focused);
+    let first = &rt.state.mission.store.map.profiles[0].projects[0];
+    let first = project(&first.project_id);
+    rt.update(move |s, tx| super::super::open_node(s, &first, tx));
+    land(&mut rt);
+    let at = |rt: &Runtime<State>| rt.state.mission.selected.clone();
+    let open = at(&rt).expect("open");
+    let gone = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let kept = gone.clone();
+    remap(&mut rt, move |map| {
+        *kept.borrow_mut() = Some(map.profiles[0].projects.clone());
+        map.profiles[0].projects.clear();
+    });
+    assert_eq!(at(&rt), None);
+    assert!(shown(&rt, "mc-sheet"), "the person still reads it");
+    remap(&mut rt, move |map| {
+        map.profiles[0].projects = gone.borrow_mut().take().expect("kept");
+    });
+    assert_eq!(at(&rt), Some(open));
+
+    // Closed, or the camera at another planet: nothing pulls it back.
+    key(&mut rt, Key::Escape);
+    remap(&mut rt, |_| {});
+    assert_eq!(at(&rt), None);
+}
+
 #[test]
 fn nova_can_fly_the_camera_and_open_a_sheet() {
     let mut rt = runtime(calm);
