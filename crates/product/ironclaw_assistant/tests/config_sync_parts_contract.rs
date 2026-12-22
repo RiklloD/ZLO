@@ -1,6 +1,8 @@
 //! A skill too large for one page travels between two computers in parts,
 //! carried page by page the way the app and a peer link carry it.
 
+#![deny(clippy::let_underscore_must_use)]
+
 use std::collections::BTreeMap;
 
 use ironclaw_assistant::config_sync::items;

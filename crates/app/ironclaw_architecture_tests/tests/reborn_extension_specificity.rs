@@ -1530,11 +1530,6 @@ const ALLOWLIST: &[(&str, &str)] = &[
         "crates/ironclaw_assistant/src/reborn_services/outbound_delivery_capability_surface.rs",
         "slack",
     ),
-    ("crates/ironclaw_assistant/src/projection.rs", "slack"),
-    (
-        "crates/ironclaw_assistant/src/projection/turn_events.rs",
-        "slack",
-    ),
     (
         "crates/ironclaw_assistant/src/communication_context.rs",
         "slack",
@@ -1763,7 +1758,7 @@ const ALLOWLIST: &[(&str, &str)] = &[
 // bootstrap left `ironclaw_composition/src/llm_admin/` for
 // `ironclaw_extension_manager/src/nearai_bootstrap.rs`; its two rows were
 // repointed 1-for-1 and the `llm_admin/mod.rs` row retired with the module.
-const WS0_EXTENSION_SPECIFICITY_ALLOWLIST_BASELINE: usize = 95;
+const WS0_EXTENSION_SPECIFICITY_ALLOWLIST_BASELINE: usize = 93;
 
 /// §11.2.8 vendor-scope shrink, armed at the WS0 baseline.
 ///

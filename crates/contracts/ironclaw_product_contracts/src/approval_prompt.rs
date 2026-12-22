@@ -94,7 +94,7 @@ impl ApprovalAsk {
     const BRIEF_MAX_CHARS: usize = 120;
 
     /// The ask for one call of `tool`: a capability id (`builtin.shell`) or
-    /// a CLI's own tool name (`Bash`, `mcp__github__create_issue`).
+    /// a CLI's own tool name (`Bash`, `mcp__tracker__create_issue`).
     pub fn of_tool(tool: &str, exactly: Option<String>) -> Self {
         let exactly = exactly.filter(|e| !e.trim().is_empty());
         let shown = exactly.is_some();
@@ -164,7 +164,7 @@ impl ApprovalAsk {
 }
 
 /// A tool's name in words, and who it is from when that is not ZLO or the
-/// CLI itself: `github.create_issue` is ("github", "create issue").
+/// CLI itself: `tracker.create_issue` is ("tracker", "create issue").
 fn tool_words(tool: &str) -> (Option<String>, String) {
     let words = |s: &str| s.replace(['_', '-'], " ").trim().to_lowercase();
     if let Some((from, name)) = tool.strip_prefix("mcp__").and_then(|t| t.split_once("__")) {
@@ -349,10 +349,10 @@ mod tests {
             ),
             ("builtin.shell", None, "Use shell?", "Use shell?"),
             (
-                "github.create_issue",
+                "tracker.create_issue",
                 None,
-                "Use create issue from github?",
-                "Use create issue from github?",
+                "Use create issue from tracker?",
+                "Use create issue from tracker?",
             ),
             (
                 "mcp__yab-browser__open_tab",

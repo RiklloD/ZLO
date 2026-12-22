@@ -301,6 +301,29 @@ async fn carry_logged(
     carry_parts(source, target, thread, false, pages).await
 }
 
+/// One part, asked of `source`. Its turn is over before the engine has
+/// written that down: the part is asked again until it has, as a person would.
+async fn export(source: &Computer, thread: &str, part: u32) -> HarnessResult<Value> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let sent = THREAD_MOVE_EXPORT_COMMAND
+            .invoke_on(
+                &source.surface()?,
+                ThreadMoveExportRequest {
+                    thread_id: thread.to_string(),
+                    part,
+                    to_environment_id: None,
+                },
+                ActivityId::new(),
+            )
+            .await?;
+        if sent["error"] != "thread_running" || std::time::Instant::now() > deadline {
+            return Ok(sent);
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 /// The carrier, cut short after the first part when `cut` (the app quit
 /// or the target dropped away mid-send). The header comes on the first
 /// part; the carrier sends it with every part.
@@ -315,19 +338,8 @@ async fn carry_parts(
     let mut header = None;
     let mut answer: Option<ThreadMoveImportResponse> = None;
     loop {
-        let page: ThreadMoveExportPage = serde_json::from_value(
-            THREAD_MOVE_EXPORT_COMMAND
-                .invoke_on(
-                    &source.surface()?,
-                    ThreadMoveExportRequest {
-                        thread_id: thread.to_string(),
-                        part,
-                        to_environment_id: None,
-                    },
-                    ActivityId::new(),
-                )
-                .await?,
-        )?;
+        let sent = export(source, thread, part).await?;
+        let page: ThreadMoveExportPage = serde_json::from_value(sent.clone())?;
         pages.push(page.clone());
         if let Some(first) = page.header {
             header = Some(first);
@@ -339,7 +351,7 @@ async fn carry_parts(
                     ThreadMoveImportRequest {
                         from_environment_id: source.environment.to_string(),
                         from_label: source.label.to_string(),
-                        header: header.clone().ok_or("the first part has the header")?,
+                        header: header.clone().ok_or_else(|| format!("no header: {sent}"))?,
                         first_row: page.first_row,
                         rows: page.rows,
                         file: page.file,
@@ -416,19 +428,8 @@ async fn a_thread_continues_on_another_computer_with_its_conversation() -> Harne
     // Sent on from the laptop, the thread is the conversation once: the
     // handoff its first message there carried is not in its rows or in the
     // next handoff a second time.
-    let onward: ThreadMoveExportPage = serde_json::from_value(
-        THREAD_MOVE_EXPORT_COMMAND
-            .invoke_on(
-                &laptop.surface()?,
-                ThreadMoveExportRequest {
-                    thread_id: arrived.thread_id.clone(),
-                    part: 0,
-                    to_environment_id: None,
-                },
-                ActivityId::new(),
-            )
-            .await?,
-    )?;
+    let onward: ThreadMoveExportPage =
+        serde_json::from_value(export(&laptop, &arrived.thread_id, 0).await?)?;
     studio.runtime.shutdown().await?;
     laptop.runtime.shutdown().await?;
 
@@ -470,6 +471,9 @@ async fn a_thread_continues_on_another_computer_with_its_conversation() -> Harne
     );
     assert!(laptop_saw_message);
     let onward_handoff = onward.header.ok_or("part 0 has the header")?.handoff;
+    // It goes by its first words, on its first line too.
+    let (named, onward_handoff) = onward_handoff.split_once('\n').ok_or("a first line")?;
+    assert!(named.contains(ASKED), "{named}");
     assert_eq!(onward_handoff.matches(ASKED).count(), 1, "{onward_handoff}");
     let onward_rows: Vec<&str> = onward
         .rows

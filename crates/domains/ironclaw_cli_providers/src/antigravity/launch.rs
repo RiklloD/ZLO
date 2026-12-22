@@ -45,7 +45,7 @@ const KEPT_ENV: [&str; 10] = [
 ];
 
 /// What `SSH_CONNECTION` the native CLI gets, if any. agy 1.5 ignores
-/// `AGY_ACP_FORCE_FILE_STORAGE` and keeps a Google sign-in in one OS
+/// `AGY_ACP_FORCE_FILE_STORAGE` and keeps an account sign-in in one OS
 /// keyring entry, unless it believes it runs over SSH (t3code
 /// `antigravityEnvironment`). ZLO can look that entry up only on macOS
 /// ([`super::signin::KeyringEntry::agy`]); elsewhere the agent, and the
