@@ -34,7 +34,9 @@ type system is no argument here, only the behaviour that was tested is.
 ## Native code
 
 `tls/tls_shim.c` and the patches to Blood's window host are C and run with the app's rights. The shim keeps
-its connections in a fixed table with generations, so a stale handle finds nothing.
+its connections in a fixed table with generations, so a stale handle finds nothing. `dev/tls-check --stress` runs it
+under clang's address and thread checkers: 24 threads, 960 connections, some cut off by the other side, some
+closed while being read (2026-12-22: no error, no race, no wrong byte).
 
 ## Still to look at
 

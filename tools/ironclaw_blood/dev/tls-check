@@ -3,6 +3,7 @@
 refused is refused, for the right reason, and a good one carries data whole.
 
     blood build zlo.probe.main -o build/zlo-probe && dev/tls-check
+    dev/tls-check --stress     # the C shim alone, under clang's address and thread checkers
 
 It makes a certificate authority of its own in a temporary folder and trusts it
 for the probe only (SSL_CERT_FILE); the system's trust store is not touched.
@@ -104,7 +105,54 @@ def cut(conn):
     # No goodbye: the socket just goes away.
 
 
+def echo(d):
+    """A server that sends back what it gets, and vanishes when a message starts with 255."""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(d / "good.pem", d / "good.key")
+    listener = socket.create_server(("127.0.0.1", 0), backlog=256)
+
+    def one(raw):
+        try:
+            conn = ctx.wrap_socket(raw, server_side=True)
+            while (data := conn.recv(65536)) and data[0] != 255:
+                conn.sendall(data)
+        except OSError:
+            pass
+        finally:
+            raw.close()
+
+    def loop():
+        while True:
+            raw, _ = listener.accept()
+            threading.Thread(target=one, args=(raw,), daemon=True).start()
+
+    threading.Thread(target=loop, daemon=True).start()
+    return listener.getsockname()[1]
+
+
+def stress():
+    with tempfile.TemporaryDirectory(prefix="zlo-tls-") as tmp:
+        d = pathlib.Path(tmp)
+        make_certificates(d)
+        port, env, builds = echo(d), {**os.environ, "SSL_CERT_FILE": str(d / "trusted.pem")}, {}
+        for kind in ("address,undefined", "thread"):
+            out = d / kind.split(",")[0]
+            builds[out] = subprocess.Popen(["clang", "-g", "-O1", f"-fsanitize={kind}", ROOT / "tls/tls_shim.c",
+                                            ROOT / "dev/tls_stress.c", "-o", out, "-lpthread"])
+        if any(b.wait() for b in builds.values()):
+            sys.exit("the shim does not compile")
+        runs = [(out.name, subprocess.Popen([out, str(port)], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)) for out in builds]
+        bad = 0
+        for name, p in runs:
+            said = p.communicate(timeout=60)[0].strip()
+            bad += p.returncode != 0
+            print(f"{'ok    ' if p.returncode == 0 else 'WRONG '}{name} checker: {said[-1500:]}")
+        sys.exit(bool(bad))
+
+
 def main():
+    if "--stress" in sys.argv:
+        stress()
     if not PROBE.exists():
         sys.exit("build it first: blood build zlo.probe.main -o build/zlo-probe")
     with tempfile.TemporaryDirectory(prefix="zlo-tls-") as tmp:
