@@ -167,15 +167,16 @@ fn day_name(ms: i64, now: i64, zone_s: i64) -> str {
     if d == today { return "Today" }
     if d == today - 1 { return "Yesterday" }
     let c = std.time.civil_from_days(d)
-    "${std.time.weekday_long(std.time.weekday(d))}, ${c.day.to_u64()} ${std.time.month_long(c.month)}"
+    "${std.time.weekday_long(std.time.weekday(c))}, ${c.day.to_u64()} ${std.time.month_long(c.month)}"
 }
 
 /// The time of day something settled.
 fn clock(ms: i64, zone_s: i64) -> str {
-    let m = std.num.rem_euclid<i64>(ms / 60_000 + zone_s / 60, 1440)
-    let two = { n: i64 => if n < 10 { "0$n" } else { "$n" } }
+    let m = ((ms / 1000 + zone_s) / 60) % 1440
     "${two(m / 60)}:${two(m % 60)}"
 }
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
 
 // ── opening and asking ───────────────────────────────────────────────────
 
@@ -194,7 +195,7 @@ pub fn open(mut s: zlo.State, profile_id: Option<str>) {
     if profile_id is .Some(id) { if s.mission.focus != .Some(id.clone()) { zlo.mission.focus_profile(mut s, id) } }
     let feed = zlo.kit.Feed.new()
     feed.stick = false
-    s.mission.ledger.open = .Some(Ledger { profile_id, feed: move feed })
+    s.mission.ledger.open = .Some(Ledger { profile_id: profile_id.clone(), feed: move feed })
     ask(mut s)
 }
 
@@ -259,7 +260,7 @@ pub fn ask_older(mut s: zlo.State) {
 priv fn send(mut s: zlo.State, who: str, cursor: Option<str>) {
     let .Some(x) = s.mission.ledger.open else { return }
     let query = x.query.text.trim()
-    let request = zlo.client.mission.MissionLedgerRequest { profile_id: x.profile_id.clone(), query: if query.is_empty() { .None } else { .Some(query) }, cursor, limit: .Some(PAGE) }
+    let request = zlo.client.mission.MissionLedgerRequest { profile_id: x.profile_id.clone(), query: if query.is_empty() { .None } else { .Some(query) }, cursor: cursor.clone(), limit: .Some(PAGE) }
     let asked = x.asked
     zlo.mission.live.send(mut s, .Ledger { on: who.clone(), request, asked })
 }
@@ -299,13 +300,15 @@ pub fn reopen(mut s: zlo.State, thread_id: str) {
     with(mut s) { mut x =>
         for i in 0..x.shelves.len() {
             let before = x.shelves[i].rows.len()
-            x.shelves[i].rows.retain { r => r.thread_id != thread_id }
+            x.shelves[i].rows = without(x.shelves[i].rows, thread_id)
             x.shelves[i].total = x.shelves[i].total.saturating_sub(before - x.shelves[i].rows.len())
         }
         x.gather(now, zone)
     }
     zlo.mission.live.send(mut s, .Settle(zlo.client.mission.MissionSettleRequest { thread_ids: [thread_id.clone()], settle: false }))
 }
+
+priv fn without(rows: [zlo.client.mission.MissionLedgerRow], thread: str) -> Vec<zlo.client.mission.MissionLedgerRow> { [r.clone() for r in rows if r.thread_id != thread] }
 
 /// Back into the garden, to stay there until the person settles it.
 pub fn keep(mut s: zlo.State, thread_id: str) {
@@ -399,12 +402,12 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Ledger, w: f32, tall: f32)
 
 /// Whose history it is, and the way to the other: everybody's, or the planet's the person is at.
 priv fn scopes(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Ledger, most: f32) {
-    let at = if x.profile_id is .Some(id) { .Some(id.clone()) } else { s.mission.focus.clone() }
-    if at is .Some(id) { scope(s, mut v, "mc-ledger-one", id, zlo.mission.profile_name(s, id) ?? "", x.profile_id == .Some(id.clone()), .Some(id.clone()), most) }
-    scope(s, mut v, "mc-ledger-all", "", "All profiles", x.profile_id is .None, .None, most)
+    let at: Option<str> = if x.profile_id is .Some(id) { .Some(id.clone()) } else { s.mission.focus.clone() }
+    if at is .Some(id) { whose_word(s, mut v, "mc-ledger-one", id, zlo.mission.profile_name(s, id) ?? "", x.profile_id == .Some(id.clone()), .Some(id.clone()), most) }
+    whose_word(s, mut v, "mc-ledger-all", "", "All profiles", x.profile_id is .None, .None, most)
 }
 
-priv fn scope(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, ball: str, name: str, on: bool, id: Option<str>, most: f32) {
+priv fn whose_word(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, ball: str, name: str, on: bool, id: Option<str>, most: f32) {
     let p = s.l.p
     let t = zlo.mission.optics.word(p).tint(if on { p.text } else { p.faint })
     let lead: f32 = if ball.is_empty() { 0.0 } else { 20.0 }
@@ -412,7 +415,7 @@ priv fn scope(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, ball: str, name: 
     v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 28.0 } }) { mut v =>
         if !on {
             let clear = ui.Color.clear()
-            v.button_box("hit", "Show the history of $name", .Fill, .Fill, v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), radius: 6.0, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit") }), msg(.Whose { profile_id: id }))
+            v.button_box("hit", "Show the history of $name", .Fill, .Fill, v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), radius: 6.0, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit") }), msg(.Whose { profile_id: id.clone() }))
         }
         v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center }) { mut v =>
             if !ball.is_empty() { zlo.mission.pane.ball(s, mut v, "ball", ball, 12.0) }
@@ -435,7 +438,7 @@ priv fn search(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Ledger, w: f32, on: ui.
         v.row("in", ui.Box { w: .Fill, h: .Fill, gap: 9.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
             zlo.kit.icon(mut v, "sign", zlo.kit.glyphs.SEARCH, 15.0, p.faint)
             v.col("mc-ledger-search", ui.Box { w: .Fixed { pt: w - 48.0 }, h: .Hug }) { mut v =>
-                zlo.kit.editor(mut v, s.l, "field", x.query, zlo.kit.EditorLook { label: "Search settled work", placeholder: hint, width: w - 48.0, max_lines: 1, pt: 14.0, line_h: 20.0, on: .Some(fill), ghost: .Some(p.muted) }, false, { move say => msg(.Say(move say)) })
+                zlo.kit.editor(mut v, s.l, "field", x.query, zlo.kit.EditorLook { label: "Search settled work", placeholder: hint, width: w - 48.0, max_lines: 1, pt: 14.0, line_h: 20.0, on: .Some(fill), ghost: .Some(p.faint) }, false, { move say => msg(.Say(move say)) })
             }
             v.describe(0, SEARCH)
         }

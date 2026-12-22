@@ -196,7 +196,7 @@ pub fn change(s: zlo.State, stack: [zlo.client.mission.AttentionItem]) -> Option
     if stack[0].approval is .Some(ask) { ask.change.clone() } else { .None }
 }
 
-priv fn low(s: zlo.State) -> bool { s.mission.size.1 < zlo.mission.nova.LOW }
+priv fn low(s: zlo.State) -> bool { s.mission.size.h < zlo.mission.nova.LOW }
 
 /// The same under the question, and how many lines of it there is room for.
 priv fn slip(s: zlo.State, x: Up) -> Option<(str, u64)> {
@@ -224,7 +224,7 @@ priv fn commands(l: zlo.kit.Look, each: [str], width: f32) -> Told {
     let t = zlo.kit.Type { face: zlo.kit.MONO, scales: false, ..zlo.mission.optics.line(l.p) }
     let across = std.num.max<f32>(width / (t.pt * 0.6), 1.0).to_u64()
     let lines: u64 = 0
-    for line in words.lines() { lines += std.num.max<u64>((zlo.client.char_count(line) + across - 1) / across, 1) }
+    for line in words.lines() { lines += std.num.max<u64>((zlo.client.words.char_count(line) + across - 1) / across, 1) }
     Told { words, t, measure: width, most: COMMANDS + 1, lines: std.num.min<u64>(lines, COMMANDS + 1) }
 }
 
@@ -398,11 +398,11 @@ priv fn plates(s: zlo.State, x: Up) -> Vec<Plate> {
             key: a.key.clone(), n: if numbered { .Some(out.len() + 1) } else { .None }, label: a.label.clone()
             // Allowing never looks likelier than refusing.
             weight: if a.default { .Primary } else if a.quiet && numbered { .Quiet } else { .Plain }
-            help: a.more ?? "", act: .Take { answer: a.clone() }
+            help: (a.more ?? "").clone(), act: .Take { answer: a.clone() }
         })
     }
     if zlo.mission.queue.takes_words(first) {
-        let label = x.words ?? if out.is_empty() { "Write an answer" } else { "Something else" }
+        let label = if x.words is .Some(own) { own.clone() } else if out.is_empty() { "Write an answer" } else { "Something else" }
         out.push(Plate { key: write_key(first.source_ref), n: .Some(out.len() + 1), label, weight: if out.is_empty() { .Plain } else { .Quiet }, act: .Write { source_ref: first.source_ref.clone() } })
     }
     if out.is_empty() { out.push(Plate { key: "mc-ask-open", label: "Open it", act: .Open { source_ref: first.source_ref.clone() } }) }

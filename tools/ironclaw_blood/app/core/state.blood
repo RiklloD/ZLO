@@ -61,7 +61,7 @@ pub enum Act {
 
 /// Where a paste goes.
 @derive(Copy, Eq, Show)
-pub enum PasteTo { Composer, Page }
+pub enum PasteTo { Composer, Page, Bar, Sheet, History }
 
 pub struct State {
     pub prefs: zlo.prefs.Prefs
@@ -244,7 +244,13 @@ pub fn on(mut s: State, move msg: Msg) {
             s.window.active = active
             if back { zlo.compose.awake(mut s) }
         }
-        .Pasted { to, text } => if to is .Composer { zlo.compose.pasted(mut s, text) }
+        .Pasted { to, text } => match to {
+            .Composer => zlo.compose.pasted(mut s, text)
+            .Bar => zlo.mission.on(mut s, .Bar(.Say(.Edit(.Insert { text }))))
+            .Sheet => zlo.mission.on(mut s, .Sheet(.Pasted { text }))
+            .History => zlo.mission.on(mut s, .Ledger(.Pasted { text }))
+            .Page => {}
+        }
         .ShowTip => s.resting.shown = true
         .SaveFailed { what, why } => zlo.pop.tell(mut s, zlo.pop.Toast { text: "Couldn't save your $what", detail: why, tone: .Bad })
         .Pop(m) => zlo.pop.on(mut s, move m)

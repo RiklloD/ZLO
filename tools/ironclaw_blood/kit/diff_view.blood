@@ -456,3 +456,12 @@ priv fn halves<M>(mut v: ui.View<M>, l: zlo.kit.Look, d: Viewer, f: u64, del: Op
         else { v.rect("new", ui.Box { style: v.style(ui.Style { bg: .Some(blank) }), w: .Fixed { pt: w - half - 1.0 }, h: .Fixed { pt: LINE_H } }) }
     }
 }
+
+/// `view` for a diff nobody writes notes under.
+pub fn sheet<M>(mut v: ui.View<M>, l: zlo.kit.Look, key: str, d: Viewer, w: f32, say: |Say| -> M) {
+    v.stack(key, ui.Box { style: v.style(ui.Style { bg: .Some(l.p.bg), clip_children: true }), w: .Fill, h: .Fill }) { mut v =>
+        v.col("body", ui.Box { w: .Fill, h: .Fill }) { mut v => zlo.kit.feed(mut v, "rows", d.feed) { mut v, i => draw_row(mut v, l, d, i, w, say) } }
+        wheel(mut v, say)
+        pinned(mut v, l, d, w, say)
+    }
+}

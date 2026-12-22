@@ -83,8 +83,8 @@ pub fn stops(s: zlo.State) -> Vec<Stop> {
     out.append_move(move stopped)
     let ring: Vec<(f32, u64)> = []
     for i in 0..s.mission.sky.planets.len() { ring.push((s.mission.sky.planets[i].angle, i)) }
-    ring.sort_by { (a, b) => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
-    let facing = s.mission.focus ?? s.mission.rig.front() ?? ""
+    ring.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+    let facing = if s.mission.focus is .Some(at) { at.clone() } else { s.mission.rig.front() ?? "" }
     let from: u64 = 0
     for i in 0..ring.len() { if s.mission.sky.planets[ring[i].1].profile_id == facing { from = i } }
     for k in 0..ring.len() {
@@ -93,8 +93,8 @@ pub fn stops(s: zlo.State) -> Vec<Stop> {
         let projects = s.mission.store.map.profiles[planet.index].projects
         let order: Vec<(i64, u64)> = []
         for i in 0..projects.len() { order.push((projects[i].last_activity_at, i)) }
-        order.sort_by { (a, b) => if a.0 != b.0 { b.0.cmp(a.0) } else { a.1.cmp(b.1) } }
-        for o in order { for id in news_of(projects[o.1]) { out.push(.News(id)) } }
+        order.sort_by { a, b => if a.0 != b.0 { b.0.cmp(a.0) } else { a.1.cmp(b.1) } }
+        for o in order { for id in news_of(projects[o.1]) { out.push(.News(id.clone())) } }
     }
     out
 }
@@ -355,9 +355,9 @@ priv fn page(s: zlo.State, id: zlo.mission.model.NodeId) -> Option<(str, str)> {
     for url in zlo.mission.links.extract_urls(text) {
         // One that the end of a shortened outcome cut in two leads nowhere, and another
         // computer's own address is not this one's.
-        if text.ends_with(url) && zlo.client.char_count(text) + 4 >= MAX_OUTCOME { continue }
+        if text.ends_with(url) && zlo.client.words.char_count(text) + 4 >= MAX_OUTCOME { continue }
         if away && (url.contains("://localhost") || url.contains("://127.0.0.1")) { continue }
-        return .Some((zlo.mission.links.call(url), url))
+        return .Some((zlo.mission.links.call(url), url.clone()))
     }
     .None
 }
@@ -404,7 +404,7 @@ priv fn say(s: zlo.State) -> Option<Told> { if telling(s) is .Some(id) { told(s,
 /// The lead's face: large, and smaller when it is long or the window low.
 priv fn face(s: zlo.State, words: str, width: f32) -> zlo.kit.Type {
     let big = zlo.mission.optics.title(s.l.p)
-    if s.mission.size.1 >= zlo.mission.nova.LOW && zlo.mission.measure.lines(words, big.pt, width) <= 2 { big } else { zlo.mission.optics.lead(s.l.p) }
+    if s.mission.size.h >= zlo.mission.nova.LOW && zlo.mission.measure.lines(words, big.pt, width) <= 2 { big } else { zlo.mission.optics.lead(s.l.p) }
 }
 
 priv const LEAD_LINES: u64 = 3
@@ -429,7 +429,7 @@ pub fn ahead(s: zlo.State) -> Vec<zlo.mission.model.NodeId> {
 
 /// What the result being told made, if its picture has room here.
 priv fn pictured(s: zlo.State) -> Option<zlo.mission.made.By> {
-    if s.mission.size.1 < ROOM_FOR_ONE { return .None }
+    if s.mission.size.h < ROOM_FOR_ONE { return .None }
     let .Some(id) = telling(s) else { return .None }
     zlo.mission.made.of(s, id)
 }

@@ -81,12 +81,12 @@ pub fn keep(mut s: zlo.State, id: str, thread: str, text: str) {
 
 /// Keeps `start` until `computer` is back. Kept already, it stays where it is in line.
 pub fn keep_start(mut s: zlo.State, computer: str, start: zlo.client.mission.MissionStartRequest) {
-    let id = start.client_action_id ?? zlo.client.action_id()
+    let id = if start.client_action_id is .Some(known) { known.clone() } else { zlo.mission.next_action(mut s) }
     let held = all(s)
     if has(held, id) { return }
     held.push(Held {
         id, computer: computer.clone(), text: start.prompt.clone()
-        start: .Some(Start { profile_id: start.profile_id.clone(), goal: start.goal ?? start.prompt.clone(), origin: start.origin })
+        start: .Some(Start { profile_id: start.profile_id.clone(), goal: (start.goal ?? start.prompt).clone(), origin: start.origin })
     })
     keep_all(mut s, held)
 }

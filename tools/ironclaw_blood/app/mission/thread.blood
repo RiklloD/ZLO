@@ -47,3 +47,12 @@ pub fn transcript(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32) { 
 
 /// Where files another computer made are put on this one.
 pub fn downloads(s: zlo.State) -> str { let _ = s.page; "/tmp/zlo" }
+
+/// Row `ix` of the conversation on its own, `w` wide: a form, a card or a command's output, for a
+/// surface that sets the words around it itself.
+pub fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, ix: u64, w: f32) {
+    if held(s, thread) && ix < s.chat.list.rows.len() { zlo.chat.row(s, mut v, s.chat.list.rows[ix], w) }
+}
+
+/// Whether the engine in use runs on this computer: what it wrote lies on this disk.
+pub fn engine_is_here(s: zlo.State) -> bool { let _ = s.page; true }

@@ -51,7 +51,7 @@ pub fn on(mut s: zlo.State, move m: Msg) {
 }
 
 /// A narrow window: the pane covers the garden.
-pub fn covers(s: zlo.State) -> bool { s.mission.size.0 < NARROW_W }
+pub fn covers(s: zlo.State) -> bool { s.mission.size.w < NARROW_W }
 
 /// The whole conversation stands on it, over the garden.
 pub fn is_full(s: zlo.State) -> bool { zlo.mission.sheet.full(s) && !zlo.mission.reader.shown(s) }
@@ -59,13 +59,13 @@ pub fn is_full(s: zlo.State) -> bool { zlo.mission.sheet.full(s) && !zlo.mission
 /// The pane's width: beside the garden, or all of it in a narrow window and for a whole
 /// conversation.
 pub fn width(s: zlo.State) -> f32 {
-    let w = s.mission.size.0
+    let w = s.mission.size.w
     if covers(s) { w } else if is_full(s) { w - 2.0 * MARGIN } else { beside(s) }
 }
 
 /// Its width while the garden stands beside it.
 priv fn beside(s: zlo.State) -> f32 {
-    let w = s.mission.size.0
+    let w = s.mission.size.w
     if zlo.mission.setup.in_front(s) { std.num.clamp<f32>(w * 0.5, 468.0, 580.0) }
     else if zlo.mission.reader.shown(s) {
         // Columns stand side by side; a page is read at a page's width.
@@ -98,7 +98,7 @@ pub fn toggle_history(mut s: zlo.State) {
 }
 
 /// How high the pane may stand.
-pub fn tallest(s: zlo.State) -> f32 { if covers(s) { s.mission.size.1 } else { s.mission.size.1 - 2.0 * MARGIN } }
+pub fn tallest(s: zlo.State) -> f32 { if covers(s) { s.mission.size.h } else { s.mission.size.h - 2.0 * MARGIN } }
 
 /// What the pane is made of, under the words on it.
 pub fn paper(s: zlo.State) -> ui.Color { zlo.mission.optics.glass_ink(s.l.p) }

@@ -65,7 +65,7 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
     match move job {
         .Read { on: whose, thread } => {
             // The one in use is the crew's own.
-            let .Some(on) = whose ?? c else { return }
+            let .Some(on) = if whose is .Some(_) { whose } else { c } else { return }
             let got: Result<Got, zlo.client.Failure> = try {
                 let view = zlo.client.repo_calls.thread_git_diff(on, thread, .Result, .None)?
                 // Not knowing how it is now offers nothing.
@@ -75,7 +75,7 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
             let _ = zlo.crew.tell(msgs, wake, msg(.Landed { thread, got }))
         }
         .Undo { on: whose, thread, again } => {
-            let .Some(on) = whose ?? c else { return }
+            let .Some(on) = if whose is .Some(_) { whose } else { c } else { return }
             let got: Result<str, zlo.client.Failure> = try { .Ok(zlo.client.repo_calls.thread_git_change(on, thread, .UndoResult { again })?.note ?? "") } catch { f => .Err(f) }
             let _ = zlo.crew.tell(msgs, wake, msg(.Undone { thread, undone: !again, got }))
         }
@@ -200,7 +200,7 @@ fn place(d: zlo.kit.diff.Viewer, range: zlo.kit.diff.Range) -> Option<str> {
     let which = if first.line == last.line { "line ${first.line}" } else { "lines ${first.line} to ${last.line}" }
     let gone = if last.side is .Old { ", which you took out" } else { "" }
     let code = line_text(d.files[range.file], first).trim()
-    let quoted = if code.is_empty() || code.contains("`") || zlo.client.char_count(code) > QUOTED { "" } else { " (`$code`)" }
+    let quoted = if code.is_empty() || code.contains("`") || zlo.client.words.char_count(code) > QUOTED { "" } else { " (`$code`)" }
     .Some("In `$path`, $which$gone$quoted: ")
 }
 
@@ -250,7 +250,7 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, c: zlo.client.mission.CodeCha
         // What is no more is read as such.
         v.col("body", ui.Box { style: v.style(ui.Style { opacity: if c.undone { 0.5 } else { 1.0 } }), w: .Fill, h: .Fill }) { mut v =>
             let look = zlo.kit.Look { p: zlo.kit.Palette { bg: on, ..p }, ..s.l }
-            zlo.kit.diff.view(mut v, look, "mc-change-diff", d, w, { say => msg(.Diff { say }) }) { mut v, _ => zlo.kit.gap_h(mut v, "none", 0.0) }
+            zlo.kit.diff.sheet(mut v, look, "mc-change-diff", d, w, { say => msg(.Diff { say }) })
         }
     }
 }

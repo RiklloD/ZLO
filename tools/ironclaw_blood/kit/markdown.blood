@@ -16,10 +16,13 @@ pub struct DocLook {
     /// The ink of links; the information colour unless given.
     pub link: Option<ui.Color> = .None
     /// The size and line of a first, a second and any lower heading.
-    pub h1: (f32, f32) = (17.0, 24.0)
-    pub h2: (f32, f32) = (15.0, 24.0)
-    pub h3: (f32, f32) = (13.0, 20.0)
+    pub h1: Measure = Measure { pt: 17.0, line: 24.0 }
+    pub h2: Measure = Measure { pt: 15.0, line: 24.0 }
+    pub h3: Measure = Measure { pt: 13.0, line: 20.0 }
 }
+
+/// A size of type and its line.
+@derive(Copy) pub struct Measure { pub pt: f32, pub line: f32 }
 
 pub fn Look.reading(l: Look, width: f32) -> DocLook { DocLook { width, ink: l.p.text, on: l.p.bg } }
 
@@ -281,8 +284,8 @@ priv fn block<M>(mut v: ui.View<M>, l: Look, key: str, b: DocBlock, links: [str]
             let _ = rich(mut v, l, key, l.spans(runs, l.rem(k.pt), k.ink, false, k.link), links, width, l.rem(k.line_h), k.on, mut r, say)
         }
         .Heading { level, runs } => {
-            let (pt, lh) = if level <= 1 { k.h1 } else if level == 2 { k.h2 } else { k.h3 }
-            let _ = rich(mut v, l, key, l.spans(runs, l.rem(pt), p.text, true, k.link), links, width, l.rem(lh), k.on, mut r, say)
+            let at = if level <= 1 { k.h1 } else if level == 2 { k.h2 } else { k.h3 }
+            let _ = rich(mut v, l, key, l.spans(runs, l.rem(at.pt), p.text, true, k.link), links, width, l.rem(at.line), k.on, mut r, say)
         }
         .Code { lang, text } => code_block(mut v, l, key, text, lang, width, mut r, say)
         .Table { columns, rows } => table(mut v, l, key, columns, rows, links, k, width, mut r, say)

@@ -46,7 +46,7 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
     match move job {
         .Fetch { on: whose, dir, thread, file, then } => {
             // The one in use is the crew's own.
-            let .Some(on) = whose ?? c else { return }
+            let .Some(on) = if whose is .Some(_) { whose } else { c } else { return }
             let got: Result<str, str> = try {
                 let bytes = zlo.client.pages.thread_file_bytes(on, thread, file.path)?
                 .Ok(save(dir, file_name(file.name), bytes)?)
@@ -105,10 +105,10 @@ pub fn kind_of(name: str) -> str {
 
 /// `name` for a button: a long one keeps its start and what kind it is.
 pub fn short(name: str) -> str {
-    if zlo.client.char_count(name) <= ON_A_BUTTON { return name.clone() }
+    if zlo.client.words.char_count(name) <= ON_A_BUTTON { return name.clone() }
     let at = name.rfind(".") ?? name.len()
     let ext = if at < name.len() { name[at + 1..].clone() } else { "" }
-    let room = ON_A_BUTTON.saturating_sub(zlo.client.char_count(ext) + 1)
+    let room = ON_A_BUTTON.saturating_sub(zlo.client.words.char_count(ext) + 1)
     let end: u64 = 0
     for _ in 0..room { if end < at { end = std.text.next_grapheme(name, end) } }
     "${name[0..end].trim_end()}…$ext"
@@ -127,7 +127,7 @@ pub fn shown_here(file: zlo.client.mission.MadeFile) -> bool { zlo.mission.reade
 
 /// Where `file`, which `thread` made, lies on this computer; none when it is on another one.
 pub fn at(s: zlo.State, thread: str, file: zlo.client.mission.MadeFile) -> Option<str> {
-    if !zlo.mission.live.runs_on(s, thread).is_empty() || s.link.is_remote() { .None } else { .Some(file.path.clone()) }
+    if !zlo.mission.live.runs_on(s, thread).is_empty() || !zlo.mission.thread.engine_is_here(s) { .None } else { .Some(file.path.clone()) }
 }
 
 // ── the slips ────────────────────────────────────────────────────────────
@@ -199,7 +199,7 @@ pub fn away(s: zlo.State, thread: str) -> Option<str> {
 /// Fetches `file` from the computer it is on; `then` says what for.
 pub fn fetch(mut s: zlo.State, thread: str, file: zlo.client.mission.MadeFile, then: Then) {
     let .Some(at) = zlo.mission.peers.at(s, zlo.mission.live.runs_on(s, thread)) else { return }
-    s.run("", .Mission(.Made(.Fetch { on: at.client, dir: dir_for(s.temp, "made", [thread.clone(), file.path.clone()]), thread: thread.clone(), file: file.clone(), then })))
+    s.run("", .Mission(.Made(.Fetch { on: at.client, dir: dir_for(zlo.mission.thread.downloads(s), "made", [thread.clone(), file.path.clone()]), thread: thread.clone(), file: file.clone(), then: then.clone() })))
 }
 
 /// The result of `thread` counts as taken in: who opens what it made has read it, as who opens
@@ -251,14 +251,14 @@ priv const ASK: str = "\"$$0\" \"$$1\" >/dev/null 2>&1 & p=$$!; i=0; while kill 
 /// Gives the file to the app the person has for it; why not, when it did not open.
 fn hand_over(path: str) -> Option<str> needs { std.sys.Process, std.sys.Fs } {
     let there = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return .Some("it is not there any more") }
-    if !there.is_file() { return .Some("it is not there any more") }
+    if !(there.kind is .File) { return .Some("it is not there any more") }
     let cmd = std.sys.command("sh")
     std.sys.arg(mut cmd, "-c")
     std.sys.arg(mut cmd, ASK)
     std.sys.arg(mut cmd, if std.os.target() is .MacOs { "open" } else { "xdg-open" })
     std.sys.arg(mut cmd, path)
     let status = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return .Some("this computer has nothing to open it with") }
-    if status.success() { .None } else { .Some("no app on this computer opens it") }
+    if status.status == .Code(0) { .None } else { .Some("no app on this computer opens it") }
 }
 
 // ── copies kept here ─────────────────────────────────────────────────────
@@ -277,7 +277,7 @@ fn hash(parts: [str]) -> u64 {
 }
 
 /// The folder for one remote file. `kind` is one of this app's own words, never gateway data.
-fn dir_for(temp: str, kind: str, parts: [str]) -> str { std.path.join(temp, "zlo/$kind-${hash(parts)}") }
+fn dir_for(temp: str, kind: str, parts: [str]) -> str { std.path.join(temp, "$kind-${hash(parts)}") }
 
 /// The last plain part of a name the gateway gave; "file" when there is none.
 fn file_name(name: str) -> str {

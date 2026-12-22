@@ -168,7 +168,7 @@ priv fn show(mut s: zlo.State, thread_id: str, title: str, past: Option<zlo.clie
     leave_draft(mut s)
     let _ = zlo.mission.reader.close(mut s)
     s.mission.drawer = .None
-    s.mission.sheet.open = .Some(Sheet { thread: thread_id.clone(), title: title.clone(), past })
+    s.mission.sheet.open = .Some(Sheet { thread: thread_id.clone(), title: title.clone(), past: past.clone() })
     // The sheet has a line of its own: the one at the foot of the garden, open for something
     // else, is put away with what is on it.
     zlo.mission.bar.rest(mut s)
@@ -373,7 +373,7 @@ priv fn past_facts(s: zlo.State, past: zlo.client.mission.MissionLedgerRow) -> F
     Facts {
         profile_id: past.profile_id.clone(), said: "Put away ${zlo.mission.words.span(past.settled_at, s.wall_ms)} ago"
         also: if computer.is_empty() { [] } else { ["on $computer"] }, computer
-        outcome: zlo.mission.words.gist(past.outcome ?? ""), goal: past.goal_objective ?? ""
+        outcome: zlo.mission.words.gist(past.outcome ?? ""), goal: (past.goal_objective ?? "").clone()
     }
 }
 
@@ -406,9 +406,9 @@ priv fn facts(s: zlo.State, x: Sheet) -> Facts {
         out.live_subagents = t.live_subagents
         runs_on = t.runs_on.clone()
         branch = t.worktree_branch.clone()
-        doing = t.live_verb ?? ""
+        doing = (t.live_verb ?? "").clone()
         heat = if t.heat is .Some(h) { h.reason.clone() } else { "" }
-        outcome = t.outcome ?? ""
+        outcome = (t.outcome ?? "").clone()
     } else {
         let standing = zlo.mission.words.project_standing(project, sign, raised, now)
         out.said = standing.said.clone()
@@ -417,16 +417,16 @@ priv fn facts(s: zlo.State, x: Sheet) -> Facts {
         out.live_subagents = project.live_subagents
         runs_on = project.runs_on.clone()
         branch = project.worktree_branch.clone()
-        doing = project.live_verb ?? ""
+        doing = (project.live_verb ?? "").clone()
         heat = if project.heat is .Some(h) { h.reason.clone() } else { "" }
-        outcome = project.outcome ?? ""
+        outcome = (project.outcome ?? "").clone()
     }
     if runs_on is .Some(env) {
         out.also.push(if env.reachable { "on ${env.label}" } else { "on ${env.label}, away now" })
         out.computer = env.label.clone()
     }
     if branch is .Some(b) { out.also.push(b.clone()) }
-    if out.sign is .Working { out.doing = doing; out.heat = heat }
+    if out.sign is .Working { out.doing = doing.clone(); out.heat = heat.clone() }
     out.outcome = zlo.mission.words.gist(outcome)
     out
 }
@@ -538,14 +538,14 @@ priv fn hands(s: zlo.State, x: Sheet) -> (str, Vec<Hand>) {
         if !out.is_empty() { return ("Tasks", out) }
     }
     if zlo.mission.thread.rows(s, x.thread) is .Some(rows) {
-        for r in rows {
-            if r is .Subagent { key, task, .. } {
-                let (word, sign): (str, zlo.mission.sky.Sign) = match task.status.known() ?? .Unknown {
+        for i in 0..rows.len() {
+            if rows[i] is .Subagent { key, task, .. } {
+                let (word, sign): (str, zlo.mission.sky.Sign) = match task.status.known() ?? .Cancelled {
                     .Starting | .Running => ("Working", .Working)
                     .Waiting | .WaitingChildren => ("Waiting", .Working)
                     .Completed => ("Done", .Still)
                     .Failed | .Interrupted => ("Stopped", .Broken)
-                    .Cancelled | .Unknown => ("Cancelled", .Still)
+                    .Cancelled => ("Cancelled", .Still)
                 }
                 out.push(Hand { key: key.clone(), name: task.title.clone(), word, sign })
             }
@@ -574,7 +574,7 @@ priv fn story(rows: [zlo.client.transcript.Row]) -> (Option<str>, Option<str>) {
 priv fn brief(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Sheet, f: Facts, w: f32, on: ui.Color) {
     let p = s.l.p
     let here = zlo.mission.thread.held(s, x.thread)
-    let (asked, answer): (Option<str>, Option<str>) = if zlo.mission.thread.rows(s, x.thread) is .Some(rows) { story(rows) } else if zlo.mission.afar.rows(s) is .Some(rows) { story(rows) } else { (.None, .None) }
+    let (asked, answer): (Option<str>, Option<str>) = if zlo.mission.thread.rows(s, x.thread) is .Some(rows) { story(rows[..]) } else if zlo.mission.afar.rows(s) is .Some(rows) { story(rows[..]) } else { (.None, .None) }
     if asked is .None && !f.goal.is_empty() { asked = .Some(f.goal.clone()) }
     let pad = zlo.mission.pane.WORD_PAD
     // Rows to press hang past the words' edge by their pad; everything else stands on it.
@@ -653,7 +653,7 @@ pub fn field(s: zlo.State, mut v: ui.View<zlo.Msg>, hint: str, w: f32, on: ui.Co
         v.row("in", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .End, pad: ui.Insets { left: 14.0, top: 7.0, right: 7.0, bottom: 7.0 } }) { mut v =>
             v.col("mc-sheet-input", ui.Box { w: .Fixed { pt: w - 57.0 }, h: .Hug, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
                 zlo.kit.editor(mut v, s.l, "field", s.mission.sheet.reply, zlo.kit.EditorLook {
-                    label: "Message", placeholder: hint.clone(), width: w - 57.0, max_lines: FIELD_LINES, pt: FIELD_PT, line_h: FIELD_LINE, on: .Some(fill), ghost: .Some(p.muted)
+                    label: "Message", placeholder: hint.clone(), width: w - 57.0, max_lines: FIELD_LINES, pt: FIELD_PT, line_h: FIELD_LINE, on: .Some(fill), ghost: .Some(p.faint)
                 }, false, { move say => msg(.Say(move say)) })
             }
             v.describe(0, FIELD)

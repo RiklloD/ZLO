@@ -39,9 +39,10 @@ pub fn call(url: str) -> str {
     let at = url.find("://") ?? 0
     let parts: Vec<str> = []
     let first = true
-    for x in url[at + 3..].split("/") { if first { first = false } else if !x.is_empty() { parts.push(x) } }
+    let way = url[at + 3..].clone()
+    for x in way.split("/") { if first { first = false } else if !x.is_empty() { parts.push(x.clone()) } }
     if site == "github.com" && parts.len() >= 4 && parts[2] == "pull" { return "PR ${parts[3]}" }
     if site == "github.com" && parts.len() >= 4 && parts[2] == "issues" { return "issue ${parts[3]}" }
     if site == "github.com" && parts.len() >= 3 && parts[2] == "commit" { return "the commit" }
-    if zlo.client.char_count(site) > 26 { "the page" } else { site }
+    if zlo.client.words.char_count(site) > 26 { "the page" } else { site }
 }

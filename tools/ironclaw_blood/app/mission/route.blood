@@ -1,0 +1,283 @@
+/// Every part of Mission Control, named once: its state, its messages, its jobs, its menus. A part keeps
+/// all of these in its own file; nothing else has to be touched to fill one.
+namespace zlo.mission
+
+/// What Mission Control remembers. Lives in `State.mission`.
+pub struct Part {
+    pub store: zlo.mission.model.Store = zlo.mission.model.Store {}
+    pub live: zlo.mission.live.Live = zlo.mission.live.Live {}
+    pub peers: zlo.mission.peers.Part = zlo.mission.peers.Part {}
+    /// Where linked computers' maps are kept (`kept.folder`); empty for nowhere.
+    pub cache_dir: str = ""
+    /// What ids the engine takes once are made from (`next_action`): one chance text a launch, and a count.
+    pub seed: str = ""
+    pub actions: u64 = 0
+    /// How far the person's clock is ahead of the world's, in seconds.
+    pub zone_s: i64 = 0
+    /// Where everything belongs, and what is on its way there.
+    pub sky: zlo.mission.sky.Sky = zlo.mission.sky.Sky {}
+    pub rig: zlo.mission.orrery.Rig = zlo.mission.orrery.Rig {}
+    /// The garden's size, in points, the title bar's band left out.
+    pub size: ui.Size = ui.Size { w: 0.0, h: 0.0 }
+    pub hand: zlo.mission.stage.Hand = zlo.mission.stage.Hand {}
+    /// The planet the camera is at.
+    pub focus: Option<str> = .None
+    /// The open project or task.
+    pub selected: Option<zlo.mission.model.NodeId> = .None
+    /// What the pointer is over, in the garden or in the left bar.
+    pub hover: Option<zlo.mission.model.NodeId> = .None
+    /// The keyboard's cursor.
+    pub cursor: Option<zlo.mission.model.NodeId> = .None
+    /// The attention item the person last went to: the one `Enter` answers.
+    pub walked: Option<str> = .None
+    /// The open "+ n more" drawer.
+    pub drawer: Option<zlo.mission.model.NodeId> = .None
+    /// The sheet of keys lies over the garden (`?`).
+    pub keys: bool = false
+    pub toast: Option<Toast> = .None
+    /// The section the garden is narrowed to.
+    pub section: Option<str> = .None
+    /// Threads put back from the history with "Keep": kept once they land.
+    pub keep_on_return: Set<str> = Set.new()
+    /// Projects brought back from the history in this window: a crowded planet shows them, however old.
+    pub back: Set<str> = Set.new()
+    /// Settled work found for the command menu's search.
+    pub found: Found = Found {}
+    /// A picture that moves all the same (`mission-live`).
+    pub demo_motion: bool = false
+    /// A map has been taken (the first one lands without entrances).
+    pub loaded: bool = false
+    /// A project on its way into its planet.
+    pub settling: Option<str> = .None
+    /// The deadline a wake was asked for, and the minute the working times were last drawn for.
+    pub wake_at: Option<i64> = .None
+    pub minute: i64 = 0
+
+    pub bar: zlo.mission.bar.Bar = zlo.mission.bar.Bar {}
+    pub desk: zlo.mission.desk.Part = zlo.mission.desk.Part {}
+    pub pictures: zlo.mission.pictures.Part = zlo.mission.pictures.Part {}
+    pub talk: zlo.mission.talk.Part = zlo.mission.talk.Part {}
+    pub queue: zlo.mission.queue.Part = zlo.mission.queue.Part {}
+    pub asking: zlo.mission.asking.Part = zlo.mission.asking.Part {}
+    pub ask: zlo.mission.ask.Part = zlo.mission.ask.Part {}
+    pub round: zlo.mission.round.Part = zlo.mission.round.Part {}
+    pub ledger: zlo.mission.ledger.Part = zlo.mission.ledger.Part {}
+    pub reader: zlo.mission.reader.Part = zlo.mission.reader.Part {}
+    pub sheet: zlo.mission.sheet.Part = zlo.mission.sheet.Part {}
+    pub herald: zlo.mission.herald.Part = zlo.mission.herald.Part {}
+    pub held: zlo.mission.held.Part = zlo.mission.held.Part {}
+    pub listen: zlo.mission.listen.Part = zlo.mission.listen.Part {}
+    pub rest: zlo.mission.rest.Part = zlo.mission.rest.Part {}
+    pub afar: zlo.mission.afar.Part = zlo.mission.afar.Part {}
+    pub made: zlo.mission.made.Part = zlo.mission.made.Part {}
+    pub changes: zlo.mission.changes.Part = zlo.mission.changes.Part {}
+    pub setup: zlo.mission.setup.Part = zlo.mission.setup.Part {}
+    pub pane: zlo.mission.pane.Part = zlo.mission.pane.Part {}
+}
+
+pub enum Msg {
+    /// Something timed is due; `poll` finds what.
+    Due
+    ToastGone
+    /// The moon that settles is home.
+    Settled
+    /// Puts back what settled last.
+    Undo
+    /// A press on a body or its name, and the menu a right click opens there.
+    Press { id: zlo.mission.model.NodeId }
+    NodeMenu { id: zlo.mission.model.NodeId, x: f32, y: f32 }
+    /// The pointer is over a body, or left it.
+    Hover { id: zlo.mission.model.NodeId, inside: bool }
+    Open { id: zlo.mission.model.NodeId }
+    Section { name: Option<str> }
+    Settle { project_id: str }
+    SettleAllRead { profile_id: str }
+    /// One place back, the whole garden, what is open closed (the title bar's way back).
+    Back
+    Overview
+    ClosePanels
+    History
+    Keys
+    CloseDrawer
+
+    Live(zlo.mission.live.Msg)
+    Stage(zlo.mission.stage.Msg)
+    Bar(zlo.mission.bar.Msg)
+    Desk(zlo.mission.desk.Msg)
+    Pictures(zlo.mission.pictures.Msg)
+    Talk(zlo.mission.talk.Msg)
+    Queue(zlo.mission.queue.Msg)
+    Asking(zlo.mission.asking.Msg)
+    Ask(zlo.mission.ask.Msg)
+    Round(zlo.mission.round.Msg)
+    Ledger(zlo.mission.ledger.Msg)
+    Reader(zlo.mission.reader.Msg)
+    Sheet(zlo.mission.sheet.Msg)
+    Herald(zlo.mission.herald.Msg)
+    Held(zlo.mission.held.Msg)
+    Listen(zlo.mission.listen.Msg)
+    Rest(zlo.mission.rest.Msg)
+    Afar(zlo.mission.afar.Msg)
+    Made(zlo.mission.made.Msg)
+    Changes(zlo.mission.changes.Msg)
+    Setup(zlo.mission.setup.Msg)
+    Pane(zlo.mission.pane.Msg)
+}
+
+pub enum Job {
+    /// Puts a linked computer's map down in the cache.
+    Keep { who: str, dir: str, map: zlo.client.mission.MissionMap }
+    Live(zlo.mission.live.Job)
+    Desk(zlo.mission.desk.Job)
+    Talk(zlo.mission.talk.Job)
+    Queue(zlo.mission.queue.Job)
+    Asking(zlo.mission.asking.Job)
+    Ask(zlo.mission.ask.Job)
+    Round(zlo.mission.round.Job)
+    Ledger(zlo.mission.ledger.Job)
+    Reader(zlo.mission.reader.Job)
+    Sheet(zlo.mission.sheet.Job)
+    Herald(zlo.mission.herald.Job)
+    Held(zlo.mission.held.Job)
+    Listen(zlo.mission.listen.Job)
+    Rest(zlo.mission.rest.Job)
+    Afar(zlo.mission.afar.Job)
+    Made(zlo.mission.made.Job)
+    Changes(zlo.mission.changes.Job)
+    Setup(zlo.mission.setup.Job)
+}
+
+/// The menus and popovers this area opens (`zlo.pop.What`).
+@derive(Eq, Show)
+pub enum Menu {
+    /// Open full thread, Mark read, Settle and Keep, for a project or one of its tasks.
+    Node { id: zlo.mission.model.NodeId }
+    Desk(zlo.mission.desk.Menu)
+    Reader(zlo.mission.reader.Menu)
+    Sheet(zlo.mission.sheet.Menu)
+    Listen(zlo.mission.listen.Menu)
+}
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Due => s.mission.wake_at = .None
+        .ToastGone => s.mission.toast = .None
+        .Settled => { let _ = zlo.mission.settling.finish_settle(mut s) }
+        .Undo => { let _ = zlo.mission.settling.undo_settle(mut s) }
+        .Press { id } => zlo.mission.names.press(mut s, id)
+        .NodeMenu { id, x, y } => zlo.mission.names.menu(mut s, id, x, y)
+        .Hover { id, inside } => if inside { s.mission.hover = .Some(id) } else if s.mission.hover == .Some(id.clone()) { s.mission.hover = .None }
+        .Open { id } => open_node(mut s, id)
+        .Section { name } => show_section(mut s, name)
+        .Settle { project_id } => zlo.mission.settling.settle(mut s, project_id)
+        .SettleAllRead { profile_id } => { let _ = zlo.mission.settling.settle_these(mut s, s.mission.store.settleable(profile_id)) }
+        .Back => { let _ = back(mut s) }
+        .Overview => overview(mut s)
+        .ClosePanels => close_panels(mut s)
+        .History => zlo.mission.pane.toggle_history(mut s)
+        .Keys => s.mission.keys = !s.mission.keys
+        .CloseDrawer => s.mission.drawer = .None
+        .Live(m) => zlo.mission.live.on(mut s, move m)
+        .Stage(m) => zlo.mission.stage.on(mut s, move m)
+        .Bar(m) => zlo.mission.bar.on(mut s, move m)
+        .Desk(m) => zlo.mission.desk.on(mut s, move m)
+        .Pictures(m) => zlo.mission.pictures.on(mut s, move m)
+        .Talk(m) => zlo.mission.talk.on(mut s, move m)
+        .Queue(m) => zlo.mission.queue.on(mut s, move m)
+        .Asking(m) => zlo.mission.asking.on(mut s, move m)
+        .Ask(m) => zlo.mission.ask.on(mut s, move m)
+        .Round(m) => zlo.mission.round.on(mut s, move m)
+        .Ledger(m) => zlo.mission.ledger.on(mut s, move m)
+        .Reader(m) => zlo.mission.reader.on(mut s, move m)
+        .Sheet(m) => zlo.mission.sheet.on(mut s, move m)
+        .Herald(m) => zlo.mission.herald.on(mut s, move m)
+        .Held(m) => zlo.mission.held.on(mut s, move m)
+        .Listen(m) => zlo.mission.listen.on(mut s, move m)
+        .Rest(m) => zlo.mission.rest.on(mut s, move m)
+        .Afar(m) => zlo.mission.afar.on(mut s, move m)
+        .Made(m) => zlo.mission.made.on(mut s, move m)
+        .Changes(m) => zlo.mission.changes.on(mut s, move m)
+        .Setup(m) => zlo.mission.setup.on(mut s, move m)
+        .Pane(m) => zlo.mission.pane.on(mut s, move m)
+    }
+}
+
+/// Runs on a worker; answers with messages (`zlo.crew.tell`).
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
+    match move job {
+        .Keep { who, dir, map } => zlo.mission.kept.keep(dir, who, map)
+        .Live(j) => zlo.mission.live.run(move j, c, msgs, wake, cancel)
+        .Desk(j) => zlo.mission.desk.run(move j, c, msgs, wake, cancel)
+        .Talk(j) => zlo.mission.talk.run(move j, c, msgs, wake, cancel)
+        .Queue(j) => zlo.mission.queue.run(move j, c, msgs, wake, cancel)
+        .Asking(j) => zlo.mission.asking.run(move j, c, msgs, wake, cancel)
+        .Ask(j) => zlo.mission.ask.run(move j, c, msgs, wake, cancel)
+        .Round(j) => zlo.mission.round.run(move j, c, msgs, wake, cancel)
+        .Ledger(j) => zlo.mission.ledger.run(move j, c, msgs, wake, cancel)
+        .Reader(j) => zlo.mission.reader.run(move j, c, msgs, wake, cancel)
+        .Sheet(j) => zlo.mission.sheet.run(move j, c, msgs, wake, cancel)
+        .Herald(j) => zlo.mission.herald.run(move j, c, msgs, wake, cancel)
+        .Held(j) => zlo.mission.held.run(move j, c, msgs, wake, cancel)
+        .Listen(j) => zlo.mission.listen.run(move j, c, msgs, wake, cancel)
+        .Rest(j) => zlo.mission.rest.run(move j, c, msgs, wake, cancel)
+        .Afar(j) => zlo.mission.afar.run(move j, c, msgs, wake, cancel)
+        .Made(j) => zlo.mission.made.run(move j, c, msgs, wake, cancel)
+        .Changes(j) => zlo.mission.changes.run(move j, c, msgs, wake, cancel)
+        .Setup(j) => zlo.mission.setup.run(move j, c, msgs, wake, cancel)
+    }
+}
+
+/// The garden came to the front, at the start or from a settings page.
+pub fn opened(mut s: zlo.State, page: zlo.Page) {
+    let _ = page
+    returned(mut s)
+}
+
+/// Draws the garden and everything over it, in a main area `w` by `h`.
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) { zlo.mission.stage.draw(s, mut v, w, h) }
+
+/// Its left bar, inside the window frame's sidebar.
+pub fn sidebar(s: zlo.State, mut v: ui.View<zlo.Msg>) { zlo.mission.desk.draw(s, mut v) }
+
+/// The lines of menu `m`; none for a popover that `body` draws.
+pub fn items(s: zlo.State, m: Menu) -> Vec<zlo.kit.Item> {
+    match m {
+        .Node { id } => zlo.mission.names.items(s, id)
+        .Desk(x) => zlo.mission.desk.items(s, x)
+        .Reader(x) => zlo.mission.reader.items(s, x)
+        .Sheet(x) => zlo.mission.sheet.items(s, x)
+        .Listen(x) => zlo.mission.listen.items(s, x)
+    }
+}
+
+pub fn picked(mut s: zlo.State, m: Menu, ix: u64) {
+    match m {
+        .Node { id } => zlo.mission.names.picked(mut s, id, ix)
+        .Desk(x) => zlo.mission.desk.picked(mut s, x, ix)
+        .Reader(x) => zlo.mission.reader.picked(mut s, x, ix)
+        .Sheet(x) => zlo.mission.sheet.picked(mut s, x, ix)
+        .Listen(x) => zlo.mission.listen.picked(mut s, x, ix)
+    }
+}
+
+pub fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Menu) {
+    match m {
+        .Node { .. } => {}
+        .Desk(x) => zlo.mission.desk.body(s, mut v, x)
+        .Reader(x) => zlo.mission.reader.body(s, mut v, x)
+        .Sheet(x) => zlo.mission.sheet.body(s, mut v, x)
+        .Listen(x) => zlo.mission.listen.body(s, mut v, x)
+    }
+}
+
+/// After every turn: what is due, and the garden's next step. True to draw again.
+pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
+    let _ = scene.focused()
+    let changed = poll(mut s)
+    if s.page is .Mission {
+        if zlo.mission.asking.poll(mut s) { changed = true }
+        if zlo.mission.rest.poll(mut s) { changed = true }
+        if zlo.mission.desk.poll(mut s) { changed = true }
+    }
+    changed
+}

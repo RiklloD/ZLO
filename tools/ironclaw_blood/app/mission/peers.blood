@@ -1,0 +1,52 @@
+/// The other computers linked to this one, as Mission Control needs them: how to reach each, and what it
+/// last showed.
+namespace zlo.mission.peers
+
+/// A computer that answers now. The empty key is the one in use, whose client the crew holds.
+pub struct At {
+    pub key: str = ""
+    pub label: str = ""
+    /// Goes up with every connection, so a late word of an old one is dropped.
+    pub generation: u64 = 0
+    pub client: Option<zlo.client.Client> = .None
+    /// Where its messages go in (`SessionInfo.session_channel_extension_id`).
+    pub channel: str = ""
+}
+
+pub struct Peer {
+    pub key: str
+    pub label: str
+    pub generation: u64 = 0
+    pub ready: bool = false
+    pub client: Option<zlo.client.Client> = .None
+    pub channel: str = ""
+    /// Its map as it was kept here, for one that is away as ZLO starts.
+    pub kept: Option<zlo.client.mission.MissionMap> = .None
+}
+
+pub struct Part {
+    pub list: Vec<Peer> = []
+    /// What the computer in use is called.
+    pub here: str = "This computer"
+}
+
+pub fn Part.knows(p: Part, key: str) -> bool { p.list.any({ x => x.key == key }) }
+
+fn session_channel(s: zlo.State) -> str { if s.link.session is .Some(x) { x.session_channel_extension_id.clone() ?? "" } else { "" } }
+
+fn here(s: zlo.State) -> At { At { label: s.mission.peers.here.clone(), generation: s.link.turn, channel: session_channel(s) } }
+
+/// Every computer that answers now, the one in use first.
+pub fn reachable(s: zlo.State) -> Vec<At> {
+    let out: Vec<At> = []
+    if s.conn is .Ready { out.push(here(s)) }
+    for p in s.mission.peers.list { if p.ready { out.push(At { key: p.key.clone(), label: p.label.clone(), generation: p.generation, client: p.client.clone(), channel: p.channel.clone() }) } }
+    out
+}
+
+/// How to reach `key`, while it answers.
+pub fn at(s: zlo.State, key: str) -> Option<At> {
+    if key.is_empty() { return if s.conn is .Ready { .Some(here(s)) } else { .None } }
+    for p in s.mission.peers.list { if p.key == key && p.ready { return .Some(At { key: p.key.clone(), label: p.label.clone(), generation: p.generation, client: p.client.clone(), channel: p.channel.clone() }) } }
+    .None
+}

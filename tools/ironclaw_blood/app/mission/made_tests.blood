@@ -4,8 +4,8 @@ test "a long name keeps its start and its kind" {
     assert short("Chapter 3.docx") == "Chapter 3.docx"
     let long = short("Neighbourhood allotment committee minutes.pdf")
     assert long == "Neighbourhood allotmen…pdf"
-    assert zlo.client.char_count(long) <= ON_A_BUTTON
-    assert zlo.client.char_count(short(std.text.repeat("x", 40))) == ON_A_BUTTON
+    assert zlo.client.words.char_count(long) <= ON_A_BUTTON
+    assert zlo.client.words.char_count(short(std.text.repeat("x", 40))) == ON_A_BUTTON
 }
 
 test "names keep only their last plain component" {
@@ -20,7 +20,7 @@ test "names keep only their last plain component" {
 
 test "hostile ids stay inside the download root" {
     for ids in [["/etc", "passwd"], ["../../..", "x"], ["..", ".."], ["a/../../b", "/"]] {
-        assert std.path.parent(dir_for("/tmp", "made", ids)) == "/tmp/zlo"
+        assert (std.path.parent(dir_for("/tmp/zlo", "made", ids)) ?? "") == "/tmp/zlo"
     }
     assert dir_for("/tmp", "made", ["ab", "c"]) != dir_for("/tmp", "made", ["a", "bc"])
 }

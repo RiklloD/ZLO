@@ -1,0 +1,114 @@
+/// The left bar: activity, agents, browser, routines, computers, and what its foot opens.
+namespace zlo.mission.desk
+
+pub struct Part {
+    /// The place that shows.
+    pub place: Place = .Activity
+}
+
+pub enum Msg { None }
+
+pub enum Job { None }
+
+@derive(Eq, Show) pub enum Menu { None }
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    let _ = s.page
+    match move msg { .None => {} }
+}
+
+/// On a worker; `c` is the computer in use. Answers with messages (`zlo.crew.tell`).
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
+    let _ = c
+    let _ = cancel
+    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+}
+
+pub fn items(s: zlo.State, m: Menu) -> Vec<zlo.kit.Item> {
+    let _ = s.page
+    match m { .None => [] }
+}
+
+pub fn picked(mut s: zlo.State, m: Menu, ix: u64) {
+    let _ = s.page
+    let _ = ix
+    match m { .None => {} }
+}
+
+pub fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Menu) {
+    let _ = s.page
+    let _ = v.vp()
+    match m { .None => {} }
+}
+
+/// Its places, in the order of the number keys.
+@derive(Copy, Eq, Show)
+pub enum Place { Activity, Agents, Browser, Routines, Computers }
+
+pub const PLACES: [Place; 5] = [.Activity, .Agents, .Browser, .Routines, .Computers]
+
+pub fn Place.named(p: zlo.client.mission.MissionPlace) -> Place {
+    match p { .Activity => .Activity, .Agents => .Agents, .Browser => .Browser, .Routines => .Routines, .Computers => .Computers }
+}
+
+/// Brings the bar out on `place` (a number key, Nova, the command menu).
+pub fn show(mut s: zlo.State, place: Place) {
+    s.mission.desk.place = place
+    if !s.frame.sidebar_open { zlo.frame.on(mut s, .ToggleSidebar) }
+}
+
+/// Something happened on the map: what it lists may have moved.
+pub fn went_on(mut s: zlo.State) {
+    let _ = s.page
+}
+
+/// A minute turned over, while `appears`: the times it says are redrawn.
+pub fn minute(mut s: zlo.State) {
+    let _ = s.page
+}
+
+/// Its times can be read now.
+pub fn appears(s: zlo.State) -> bool {
+    s.frame.sidebar_open
+}
+
+/// Looks after what waits in it, after every turn. True when something must be drawn again.
+pub fn poll(mut s: zlo.State) -> bool {
+    let _ = s.page
+    false
+}
+
+/// A field of it has the keys.
+pub fn typing(s: zlo.State) -> bool {
+    let _ = s.page
+    false
+}
+
+/// Hands the keys back. False when it had none.
+pub fn rest(mut s: zlo.State) -> bool {
+    let _ = s.page
+    false
+}
+
+/// One step back inside it (what its foot opened). False when there was none.
+pub fn back(mut s: zlo.State) -> bool {
+    let _ = s.page
+    false
+}
+
+/// Draws it, inside the window frame's sidebar.
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let _ = s.page
+    let _ = v.vp()
+}
+
+/// What runs by itself next, and when, in the week to come: for a quiet garden.
+pub struct Coming { pub name: str, pub when: str }
+
+pub fn coming(s: zlo.State) -> Option<Coming> {
+    let _ = s.page
+    .None
+}
+
+/// Opens `url` where pages are read.
+pub fn open_page(mut s: zlo.State, url: str) { s.acts.push(.OpenUrl { url: url.clone() }) }

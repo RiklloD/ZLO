@@ -1,0 +1,57 @@
+/// What a press on a body does, and the menu a right click opens there. The names themselves are drawn by
+/// `stage`, placed by the rig.
+namespace zlo.mission.names
+
+/// A press on a body or its name.
+pub fn press(mut s: zlo.State, id: zlo.mission.model.NodeId) {
+    // While the person writes, a planet is first who the words are for.
+    if zlo.mission.nova.pressed(mut s, id) { return }
+    s.mission.cursor = .Some(id.clone())
+    let .Profile(profile_id) = id else { zlo.mission.open_node(mut s, id); return }
+    if s.mission.focus != .Some(profile_id.clone()) {
+        zlo.mission.close_panels(mut s)
+        zlo.mission.focus_profile(mut s, profile_id)
+    } else if s.mission.selected is .Some(_) || zlo.mission.sheet.shown(s) {
+        zlo.mission.close_panels(mut s)
+    } else {
+        // Its own history is what is left to look at up close.
+        zlo.mission.ledger.open(mut s, .Some(profile_id.clone()))
+    }
+}
+
+/// Opens the menu of a project or a task at a point of the window. Nothing else in the garden has one.
+pub fn menu(mut s: zlo.State, id: zlo.mission.model.NodeId, x: f32, y: f32) {
+    if items(s, id).is_empty() { return }
+    zlo.pop.open(mut s, zlo.pop.Pop { what: .Mission(.Node { id: id.clone() }), at: zlo.kit.at_point(x, y) })
+}
+
+/// The thread and the project a node stands for.
+fn of(s: zlo.State, id: zlo.mission.model.NodeId) -> Option<(str, str)> {
+    let .Some(thread) = zlo.mission.thread_of(s, id) else { return .None }
+    let .Some(p) = s.mission.store.project_of(thread) else { return .None }
+    .Some((thread, p.project_id.clone()))
+}
+
+pub fn items(s: zlo.State, id: zlo.mission.model.NodeId) -> Vec<zlo.kit.Item> {
+    let .Some(it) = of(s, id) else { return [] }
+    let .Some(p) = s.mission.store.project(it.1) else { return [] }
+    let unread = p.state is .Known(.CompleteUnread) || p.tasks.any({ t => t.state is .Known(.NewResult) })
+    [
+        zlo.kit.Item.new("Open full thread")
+        zlo.kit.Item.rule()
+        zlo.kit.Item { disabled: !unread, ..zlo.kit.Item.new("Mark read") }
+        zlo.kit.Item { disabled: !s.mission.store.can_settle(it.1), ..zlo.kit.Item.new("Settle") }
+        zlo.kit.Item.new(if p.keep { "Stop keeping" } else { "Keep in the garden" })
+    ]
+}
+
+pub fn picked(mut s: zlo.State, id: zlo.mission.model.NodeId, ix: u64) {
+    let .Some(it) = of(s, id) else { return }
+    match ix {
+        0 => zlo.mission.sheet.widen(mut s, it.0)
+        2 => zlo.mission.mark_read(mut s, it.1)
+        3 => zlo.mission.settling.settle(mut s, it.1)
+        4 => zlo.mission.toggle_keep(mut s, it.1)
+        _ => {}
+    }
+}

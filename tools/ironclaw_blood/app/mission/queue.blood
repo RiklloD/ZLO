@@ -54,7 +54,6 @@ pub fn on(mut s: zlo.State, move m: Msg) {
 }
 
 /// What a press on a choice does.
-@derive(Eq)
 pub enum Act {
     Send(zlo.mission.live.Request)
     /// The answer needs the thread (a sign-in page, a secret to type, a look at what
@@ -96,8 +95,8 @@ pub fn act(item: zlo.client.mission.AttentionItem, choice_id: str) -> Act {
             .Send(.RunGoalCheck { thread_id: item.thread_id.clone(), revision })
         }
         .Broken => match choice_id {
-            PROVIDERS => .Providers
-            MODEL => .Model
+            "open_providers" => .Providers
+            "another_model" => .Model
             "continue" => .Send(.Continue { thread_id: item.thread_id.clone(), run_id: item.run_id.clone() })
             _ => .Open
         }
@@ -228,6 +227,7 @@ pub fn confirm_start(mut s: zlo.State) {
     let taken = std.mem.replace(mut s.mission.queue.confirm, .None)
     let .Some(confirm) = move taken else { return }
     let start = confirm.start
+    let id = zlo.mission.next_action(mut s)
     zlo.mission.began(mut s, start.profile_id, start.prompt)
     s.mission.rig.spark(start.profile_id)
     zlo.mission.notice(mut s, "${profile_name(s, start.profile_id)} is starting on it.")
@@ -235,7 +235,7 @@ pub fn confirm_start(mut s: zlo.State) {
         on: start.computer ?? ""
         start: zlo.client.mission.MissionStartRequest {
             profile_id: start.profile_id.clone(), prompt: start.prompt.clone(), goal: start.goal.clone()
-            origin: .Nova, confirmed: true, client_action_id: .Some(zlo.client.action_id())
+            origin: .Nova, confirmed: true, client_action_id: .Some(id)
         }
     })
 }
@@ -278,7 +278,7 @@ pub fn stacks(s: zlo.State) -> Vec<Vec<zlo.client.mission.AttentionItem>> {
         ranked.push((rank, all.len()))
         all.push(move stack)
     }
-    ranked.sort_by { (a, b) => if a.0 != b.0 { a.0.cmp(b.0) } else { a.1.cmp(b.1) } }
+    ranked.sort_by { a, b => if a.0 != b.0 { a.0.cmp(b.0) } else { a.1.cmp(b.1) } }
     [all[r.1].clone() for r in ranked]
 }
 
@@ -417,7 +417,7 @@ pub fn answers(s: zlo.State, stack: [zlo.client.mission.AttentionItem]) -> Vec<A
     let first = stack[0]
     let stepping = s.mission.queue.stepping == .Some(first.source_ref.clone())
     let many = stack.len() > 1 && !stepping
-    let default = if many { .None } else { enter_choice(first) }
+    let default: Option<str> = if many { .None } else { enter_choice(first) }
     let refs = [a.source_ref.clone() for a in stack]
     let ways: Vec<zlo.client.mission.AttentionChoice> = []
     if first.why is .Some(why) && first.kind is .Known(.Broken) {
