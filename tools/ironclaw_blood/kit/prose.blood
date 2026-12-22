@@ -1,0 +1,315 @@
+/// Text of mixed styles, wrapped and drawn by hand: replies, notes, code and the
+/// editors. Blood's own text leaf sets one style per leaf; here a paragraph is a
+/// list of `Span`s laid out word by word with the window's own measurements, and
+/// painted as plain runs, so a long reply costs no layout nodes.
+///
+/// Every byte of the text keeps its place: `Frag.at` counts bytes from the start
+/// of the block over all spans, which is what selection, find and copy speak.
+namespace zlo.kit
+
+@derive(Copy, Eq, Show) pub enum Deco { None, Code, Strike, Underline }
+
+/// A stretch of text in one style.
+pub struct Span {
+    pub text: str
+    pub face: u8 = SANS
+    pub pt: f32 = SM
+    pub ink: ui.Color
+    pub deco: Deco = .None
+    /// The link this belongs to, counted from 1 by the caller; 0 for none.
+    pub link: u32 = 0
+}
+
+/// A run as painted: bytes `from..to` of span `span`, on line `line`, from `x`.
+@derive(Copy)
+pub struct Frag { pub span: u32, pub from: u32, pub to: u32, pub at: u32, pub line: u32, pub x: f32, pub w: f32 }
+
+pub struct Laid {
+    pub frags: Vec<Frag> = []
+    pub lines: u32 = 1
+    pub line_h: f32
+    /// The widest line.
+    pub w: f32 = 0.0
+}
+
+pub fn Laid.height(l: Laid) -> f32 { l.lines.to_f32() * l.line_h }
+
+/// Room either side of inline code.
+priv const CODE_PAD: f32 = 4.0
+
+/// The smallest piece that cannot be broken: a word, a run of spaces, a line end.
+@derive(Copy, Eq) priv enum Piece { Word, Space, Break }
+
+@derive(Copy)
+priv struct Token { span: u32, from: u32, to: u32, at: u32, piece: Piece, w: f32, lead: f32, trail: f32 }
+
+/// A script written without spaces: a line may end after any character of it.
+fn unspaced(c: u32) -> bool { c >= 0x2E80 && c < 0xFE70 || c >= 0x20000 && c < 0x3FFFF }
+
+/// Where the word that starts at `from` ends.
+priv fn word_end(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == ' ' || b == '\n' || b == '\t' { return i }
+        if b < 0x80 {
+            i += 1
+            // A hyphen between letters lets the line end after it.
+            if b == '-' && i < s.len() && i - from > 1 && std.text.is_ascii_alnum(s.byte(i)) { return i }
+            continue
+        }
+        let c = std.text.scalar_at(s, i)
+        let next = std.text.next_grapheme(s, i)
+        if unspaced(c) { return if i == from { next } else { i } }
+        i = next
+    }
+    i
+}
+
+priv fn tokens<M>(mut v: ui.View<M>, l: Look, spans: [Span]) -> Vec<Token> {
+    let out: Vec<Token> = []
+    let base: u64 = 0
+    for si in 0..spans.len() {
+        let sp = spans[si]
+        let s = sp.text
+        let font = ui.Font.sized(sp.pt, sp.face)
+        // A fixed-width face needs one measurement, not one a word.
+        let cell: f32 = if sp.face == MONO || sp.face == MONO_MEDIUM || sp.face == MONO_SEMIBOLD { v.measure_text("0", font) } else { 0.0 }
+        let pad: f32 = if sp.deco is .Code { CODE_PAD } else { 0.0 }
+        let i: u64 = 0
+        while i < s.len() {
+            let b = s.byte(i)
+            let from = i
+            let piece: Piece = if b == '\n' { .Break } else if b == ' ' || b == '\t' { .Space } else { .Word }
+            let w: f32 = 0.0
+            match piece {
+                .Break => i += 1
+                .Space => {
+                    let n: f32 = 0.0
+                    while i < s.len() && (s.byte(i) == ' ' || s.byte(i) == '\t') {
+                        n += if s.byte(i) == 9 { 4.0 } else { 1.0 }
+                        i += 1
+                    }
+                    w = n * if cell > 0.0 { cell } else { v.measure_text(" ", font) }
+                }
+                .Word => {
+                    i = word_end(s, i)
+                    let word = s[from..i]
+                    w = if cell > 0.0 && std.bytes.is_ascii(word) { cell * word.len().to_f32() } else { v.measure_text(word, font) }
+                }
+            }
+            out.push(Token {
+                span: si.to_u32(), from: from.to_u32(), to: i.to_u32(), at: (base + from).to_u32(), piece, w
+                lead: if from == 0 { pad } else { 0.0 }, trail: if i == s.len() { pad } else { 0.0 }
+            })
+        }
+        base += s.len()
+    }
+    out
+}
+
+/// How many bytes of `s[from..to]` fit in `room`, at least one character.
+fn fit<M>(mut v: ui.View<M>, s: str, from: u64, to: u64, font: ui.Font, room: f32) -> (u64, f32) {
+    let end = std.text.next_grapheme(s, from)
+    let w = v.measure_text(s[from..end], font)
+    let (lo, hi) = (end, to)
+    while lo < hi {
+        let mid = std.text.floor_char_boundary(s, lo + (hi - lo + 1) / 2)
+        let at = if mid <= lo { std.text.next_grapheme(s, lo) } else { mid }
+        let mw = v.measure_text(s[from..at], font)
+        if mw <= room { lo = at; w = mw } else if at == hi && mid <= lo { break } else { hi = if mid <= lo { lo } else { std.text.char_start_before(s, at) } }
+    }
+    (lo, w)
+}
+
+/// Breaks `spans` into lines no wider than `width`; `width` 0 never wraps.
+pub fn lay<M>(mut v: ui.View<M>, l: Look, spans: [Span], width: f32, line_h: f32) -> Laid {
+    let toks = tokens(mut v, l, spans)
+    let out = Laid { line_h }
+    let (line, x): (u32, f32) = (0, 0.0)
+    let i: u64 = 0
+    while i < toks.len() {
+        let t = toks[i]
+        if t.piece is .Break {
+            out.put(t, t.from, t.to, line, x, 0.0)
+            line += 1
+            x = 0.0
+            i += 1
+            continue
+        }
+        if t.piece is .Space {
+            // Spaces never start a wrapped line; they hang past the end of the last one.
+            out.put(t, t.from, t.to, line, x, t.w)
+            x += t.w
+            i += 1
+            continue
+        }
+        // Words that touch, across styles, stay together.
+        let end = i + 1
+        let total = t.lead + t.w + t.trail
+        while end < toks.len() && toks[end].piece is .Word && toks[end].span != toks[end - 1].span {
+            total += toks[end].lead + toks[end].w + toks[end].trail
+            end += 1
+        }
+        if width > 0.0 && x > 0.0 && x + total > width + 0.01 { line += 1; x = 0.0 }
+        for k in i..end {
+            let w = toks[k]
+            x += w.lead
+            if width > 0.0 && x + w.w > width + 0.01 && w.w > width - w.lead - w.trail {
+                // Longer than a line: cut it where the line ends.
+                let sp = spans[w.span.to_u64()]
+                let font = ui.Font.sized(sp.pt, sp.face)
+                let from = w.from.to_u64()
+                while from < w.to.to_u64() {
+                    if x > 0.0 && width - x < sp.pt { line += 1; x = 0.0 }
+                    let (to, fw) = fit(mut v, sp.text, from, w.to.to_u64(), font, width - x)
+                    out.put(w, from.to_u32(), to.to_u32(), line, x, fw)
+                    x += fw
+                    from = to
+                    if from < w.to.to_u64() { line += 1; x = 0.0 }
+                }
+            } else {
+                out.put(w, w.from, w.to, line, x, w.w)
+                x += w.w
+            }
+            x += w.trail
+        }
+        out.w = std.num.max<f32>(out.w, x)
+        i = end
+    }
+    out.lines = line + 1
+    out
+}
+
+/// Adds bytes `from..to` of a token, joining the run before it where they touch.
+priv fn Laid.put(mut o: Laid, t: Token, from: u32, to: u32, line: u32, x: f32, w: f32) {
+    let n = o.frags.len()
+    if n > 0 && !(t.piece is .Break) {
+        let f = o.frags[n - 1]
+        if f.span == t.span && f.line == line && f.to == from {
+            o.frags[n - 1] = Frag { to, w: x + w - f.x, ..f }
+            return
+        }
+    }
+    o.frags.push(Frag { span: t.span, from, to, at: t.at + (from - t.from), line, x, w })
+}
+
+/// The part of a frag's width taken by its first `upto` bytes.
+fn advance<M>(mut v: ui.View<M>, sp: Span, f: Frag, upto: u32) -> f32 {
+    if upto <= f.from { return 0.0 }
+    if upto >= f.to { return f.w }
+    v.measure_text(sp.text[f.from.to_u64()..upto.to_u64()], ui.Font.sized(sp.pt, sp.face))
+}
+
+/// Where byte `at` of the block stands: its line and x.
+pub fn Laid.place<M>(o: Laid, mut v: ui.View<M>, spans: [Span], at: u32) -> (u32, f32) {
+    let best: (u32, f32) = (0, 0.0)
+    for f in o.frags {
+        if f.at > at { break }
+        let end = f.at + (f.to - f.from)
+        let sp = spans[f.span.to_u64()]
+        if sp.text.byte(f.from.to_u64()) == '\n' {
+            best = if at >= end { (f.line + 1, 0.0) } else { (f.line, f.x) }
+        } else if at <= end {
+            best = (f.line, f.x + advance(mut v, sp, f, f.from + (at - f.at)))
+        } else {
+            best = (f.line, f.x + f.w)
+        }
+    }
+    best
+}
+
+/// The byte of the block nearest to a point in it.
+pub fn Laid.hit<M>(o: Laid, mut v: ui.View<M>, spans: [Span], x: f32, y: f32) -> u32 {
+    if o.frags.is_empty() { return 0 }
+    let want = std.num.clamp<f32>(std.f32.floor(y / o.line_h), 0.0, o.lines.to_f32() - 1.0).to_u32()
+    let last: u32 = 0
+    for f in o.frags {
+        if f.line > want { break }
+        let sp = spans[f.span.to_u64()]
+        let brk = sp.text.byte(f.from.to_u64()) == '\n'
+        if f.line < want { last = f.at + (f.to - f.from); continue }
+        if brk { return f.at }
+        if x <= f.x { return f.at }
+        if x < f.x + f.w {
+            let (to, w) = fit(mut v, sp.text, f.from.to_u64(), f.to.to_u64(), ui.Font.sized(sp.pt, sp.face), x - f.x)
+            if w > x - f.x { return if x - f.x > w * 0.5 { f.at + (to.to_u32() - f.from) } else { f.at } }
+            if to < f.to.to_u64() {
+                let next = std.text.next_grapheme(sp.text, to)
+                let nw = advance(mut v, sp, f, next.to_u32())
+                if x - f.x > (w + nw) * 0.5 { return f.at + (next.to_u32() - f.from) }
+            }
+            return f.at + (to.to_u32() - f.from)
+        }
+        last = f.at + (f.to - f.from)
+    }
+    last
+}
+
+/// The link under a point, or 0.
+pub fn Laid.link_at(o: Laid, spans: [Span], x: f32, y: f32) -> u32 {
+    let want = std.f32.floor(y / o.line_h)
+    for f in o.frags {
+        if f.line.to_f32() == want && x >= f.x && x < f.x + f.w { return spans[f.span.to_u64()].link }
+    }
+    0
+}
+
+/// A stretch of the block to colour behind its text: a selection, a find match.
+@derive(Copy) pub struct Tinted { pub from: u32, pub to: u32, pub fill: ui.Color }
+
+/// Paints laid out text into the open container, from its top left corner moved by `dx`, `dy`.
+pub fn Laid.paint<M>(o: Laid, mut v: ui.View<M>, spans: [Span], code_fill: ui.Color, tints: [Tinted], dx: f32 = 0.0, dy: f32 = 0.0) {
+    for f in o.frags {
+        let sp = spans[f.span.to_u64()]
+        let top = dy + f.line.to_f32() * o.line_h
+        if sp.deco is .Code && f.w > 0.0 {
+            let h = std.f32.ceil(sp.pt * 1.45)
+            let _ = v.paint_rect(ui.PaintRect {
+                at: ui.Rect.new(dx + f.x - CODE_PAD, top + (o.line_h - h) * 0.5, f.w + 2.0 * CODE_PAD, h), fill: code_fill, radius: 5.0
+            })
+        }
+        for t in tints {
+            let end = f.at + (f.to - f.from)
+            if t.to <= f.at || t.from >= end { continue }
+            let a = if t.from <= f.at { 0.0 } else { advance(mut v, sp, f, f.from + (t.from - f.at)) }
+            let b = if t.to >= end { f.w } else { advance(mut v, sp, f, f.from + (t.to - f.at)) }
+            let w = if f.w == 0.0 { 4.0 } else { b - a }
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(dx + f.x + a, top, w, o.line_h), fill: t.fill, radius: 2.0 })
+        }
+    }
+    for f in o.frags {
+        if f.w <= 0.0 { continue }
+        let sp = spans[f.span.to_u64()]
+        let top = dy + f.line.to_f32() * o.line_h
+        let _ = v.paint_text(sp.text[f.from.to_u64()..f.to.to_u64()], ui.PaintText {
+            at: ui.Rect.new(dx + f.x, top, f.w + 4.0, o.line_h), color: sp.ink, font: ui.Font.sized(sp.pt, sp.face)
+        })
+        if sp.deco is .Strike | .Underline {
+            let y = if sp.deco is .Strike { o.line_h * 0.5 } else { o.line_h * 0.5 + sp.pt * 0.52 }
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(dx + f.x, top + y, f.w, 1.0), fill: sp.ink })
+        }
+    }
+}
+
+/// The input event the control `id` is about to get, where it lies in it. A handler cannot
+/// measure text, so views that turn a point into a byte do it before attaching the handler.
+pub fn event_at<M>(v: ui.View<M>, id: ui.Id) -> Option<ui.canvas.Pt> {
+    let .Some(r) = v.input_request else { return .None }
+    if r.key != id.bits { return .None }
+    .Some(ui.canvas.Pt { x: r.event.x, y: r.event.y })
+}
+
+/// The text of `spans` from byte `from` to byte `to`.
+pub fn cut(spans: [Span], from: u32, to: u32) -> str {
+    let out = ""
+    let base: u64 = 0
+    for sp in spans {
+        let n = sp.text.len()
+        let a = std.num.max<u64>(from.to_u64(), base)
+        let b = std.num.min<u64>(to.to_u64(), base + n)
+        if a < b { out.push(sp.text[a - base..b - base]) }
+        base += n
+    }
+    out
+}

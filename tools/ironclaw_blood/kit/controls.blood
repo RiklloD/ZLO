@@ -157,14 +157,15 @@ pub fn field<M>(mut v: ui.View<M>, l: Look, key: str, f: Field, value: str, send
     let ink = if value.is_empty() { p.faint } else { p.text }
     let font = ui.Font.sized(pt, if f.mono { MONO } else { SANS })
     let left: f32 = if f.icon.is_empty() { 0.0 } else { 26.0 }
+    let top = std.num.max<f32>((f.h - std.f32.ceil(pt * LINE)) * 0.5 - 1.0, 0.0)
     v.stack(key, ui.Box { w: f.w, h: .Fixed { pt: f.h } }) { mut v =>
         let st = if f.bare {
-            v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(ink), caret_ink: .Some(p.text), font, pad: ui.Insets { left, right: 0.0 } })
+            v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(ink), caret_ink: .Some(p.text), font, pad: ui.Insets { left, top, bottom: top } })
         } else {
             v.style(ui.Style {
                 bg: .Some(p.bg), hover_bg: .Some(p.bg), pressed_bg: .Some(p.bg), border_w: 1.0
                 border: .Some(if f.invalid { p.danger } else { p.layer(3) }), pressed_border: .Some(if f.invalid { p.danger } else { p.focus() })
-                radius: 7.0, corners: .Squircle, color: .Some(ink), caret_ink: .Some(p.text), font, pad: ui.Insets { left: left + 9.0, right: 9.0 }
+                radius: 7.0, corners: .Squircle, color: .Some(ink), caret_ink: .Some(p.text), font, pad: ui.Insets { left: left + 9.0, top, right: 9.0, bottom: top }
             })
         }
         v.field("in", f.label, value, ui.FieldSpec { h: .Fill, style: st, font: .Some(font) }, send)
@@ -186,6 +187,7 @@ pub fn progress<M>(mut v: ui.View<M>, l: Look, key: str, part: f32, h: f32, ink:
 }
 
 /// A sheet of rows on the panel: settings groups, approval prompts.
+@inline
 pub fn card<M>(mut v: ui.View<M>, l: Look, key: str, pad: ui.Insets, gap: f32, body: |mut ui.View<M>| -> ()) {
     let st = v.style(card_plate(l.p, l.p.bg, 12.0))
     v.col(key, ui.Box { style: st, gap, pad }) { mut v => body(mut v) }

@@ -1,0 +1,210 @@
+/// Markdown as a flat list of blocks, from Blood's own parser: what replies,
+/// notes and plugin pages are drawn from. Parsing happens once per change of the
+/// text; drawing reads the blocks.
+namespace zlo.kit
+
+/// A stretch of inline text and what it is.
+pub struct Inline {
+    pub text: str
+    pub strong: bool = false
+    pub em: bool = false
+    pub strike: bool = false
+    pub code: bool = false
+    /// The link it belongs to, counted from 1 in `Doc.links`; 0 for none.
+    pub link: u32 = 0
+}
+
+@derive(Copy, Eq, Show) pub enum Side { Left, Center, Right }
+
+pub struct Column { pub side: Side, pub head: Vec<Inline> }
+
+pub enum Kind {
+    Text { runs: Vec<Inline> }
+    Heading { level: u32, runs: Vec<Inline> }
+    Code { lang: str, text: str }
+    Table { columns: Vec<Column>, rows: Vec<Vec<Vec<Inline>>> }
+    Image { src: str, alt: str }
+    Rule
+}
+
+/// What stands before a block in its list.
+@derive(Eq, Show) pub enum Marker { None, Bullet, Number { n: u64 }, Task { done: bool } }
+
+pub struct DocBlock {
+    pub kind: Kind
+    /// How many lists it is in.
+    pub depth: u32 = 0
+    /// How many quotes it is in.
+    pub quotes: u32 = 0
+    pub marker: Marker = .None
+    /// The first block after a list or quote closed, or the first of one.
+    pub leaves: bool = false
+}
+
+pub struct Doc {
+    pub blocks: Vec<DocBlock> = []
+    pub links: Vec<str> = []
+}
+
+priv struct Reading {
+    doc: Doc
+    runs: Vec<Inline> = []
+    strong: u32 = 0
+    em: u32 = 0
+    strike: u32 = 0
+    link: u32 = 0
+    /// Set while inside an image: its description is not text of the line.
+    image: Option<str> = .None
+    alt: str = ""
+    depth: u32 = 0
+    quotes: u32 = 0
+    marker: Marker = .None
+    leaves: bool = false
+}
+
+priv fn Reading.say(mut r: Reading, text: str, code: bool) {
+    if text.is_empty() { return }
+    if r.image is .Some(_) { r.alt.push(text); return }
+    let i = Inline { text: text.clone(), strong: r.strong > 0, em: r.em > 0, strike: r.strike > 0, code, link: r.link }
+    let n = r.runs.len()
+    if n > 0 && !code {
+        let last = r.runs[n - 1]
+        if !last.code && last.strong == i.strong && last.em == i.em && last.strike == i.strike && last.link == i.link {
+            r.runs[n - 1].text.push(text)
+            return
+        }
+    }
+    r.runs.push(move i)
+}
+
+priv fn Reading.link_to(mut r: Reading, dest: str) {
+    r.doc.links.push(dest.clone())
+    r.link = r.doc.links.len().to_u32()
+}
+
+priv fn Reading.put(mut r: Reading, move kind: Kind) {
+    r.doc.blocks.push(DocBlock { kind, depth: r.depth, quotes: r.quotes, marker: std.mem.replace(mut r.marker, .None), leaves: r.leaves })
+    r.leaves = false
+}
+
+/// Reads one inline event. An image ends the text before it and stands alone.
+priv fn Reading.inline(mut r: Reading, ev: md.Inline) {
+    match ev {
+        .Text { text } | .Html { text } => r.say(std.text.from_utf8_lossy(text), false)
+        .Code { text } => r.say(std.text.from_utf8_lossy(text), true)
+        .Autolink { kind, text, safe } => {
+            let words = std.text.from_utf8_lossy(text)
+            if safe {
+                r.link_to(match kind { .Email => "mailto:$words", .Www => "http://$words", _ => words.clone() })
+                r.say(words, false)
+                r.link = 0
+            } else { r.say(words, false) }
+        }
+        .Open { tag } => match tag { .Strong => r.strong += 1, .Em => r.em += 1, .Del => r.strike += 1 }
+        .Close { tag } => match tag { .Strong => r.strong -= 1, .Em => r.em -= 1, .Del => r.strike -= 1 }
+        .Link { dest, .. } => r.link_to(std.text.from_utf8_lossy(dest))
+        .EndLink => r.link = 0
+        .Image { dest, .. } => { r.image = .Some(std.text.from_utf8_lossy(dest)); r.alt = "" }
+        .EndImage => {
+            let src = std.mem.replace(mut r.image, .None) ?? ""
+            let alt = std.mem.take(mut r.alt)
+            r.flush()
+            r.put(.Image { src, alt })
+        }
+        .Break { kind } => r.say(if kind is .Hard { "\n" } else { " " }, false)
+    }
+}
+
+/// Text gathered so far becomes a paragraph.
+priv fn Reading.flush(mut r: Reading) {
+    let runs = std.mem.take(mut r.runs)
+    let blank = true
+    for i in runs { if !i.text.trim().is_empty() { blank = false } }
+    if !blank { r.put(.Text { runs }) }
+}
+
+priv fn Reading.cell(mut r: Reading, mut inl: md.Inlines, cell: [u8]) -> Vec<Inline> {
+    inl.parse_cell(cell) { ev => r.inline(ev) }
+    std.mem.take(mut r.runs)
+}
+
+priv fn Reading.batch(mut r: Reading, b: md.Batch, mut inl: md.Inlines) {
+    for ev in b.events {
+        match ev {
+            .Quote { count } => { r.quotes += count.to_u32(); r.leaves = true }
+            .EndQuote { count } => { r.quotes = r.quotes.saturating_sub(count.to_u32()); r.leaves = true }
+            .Item { kind, position, task } => {
+                if position is .First { .. } { r.depth += 1; r.leaves = true }
+                r.marker = match task {
+                    .Checked => .Task { done: true }
+                    .Unchecked => .Task { done: false }
+                    .None => match kind { .Bullet => .Bullet, .Ordered { start } => .Number { n: start } }
+                }
+            }
+            .EndItem => {
+                // An item with nothing in it still shows its marker.
+                if !(r.marker is .None) { r.put(.Text { runs: [] }) }
+            }
+            .EndList { count, .. } => {
+                if !(r.marker is .None) { r.put(.Text { runs: [] }) }
+                r.depth = r.depth.saturating_sub(count.to_u32())
+                r.leaves = true
+            }
+            .Heading { level, text } => {
+                inl.parse(text.slice(b.text)) { ev => r.inline(ev) }
+                let runs = std.mem.take(mut r.runs)
+                r.put(.Heading { level: level.to_u32(), runs })
+            }
+            .Para { text, .. } => {
+                inl.parse(text.slice(b.text)) { ev => r.inline(ev) }
+                r.flush()
+            }
+            .Rule => r.put(.Rule)
+            .Code { info, text } => {
+                let words = std.text.from_utf8_lossy(info.slice(b.text))
+                let parts = words.trim().split_whitespace()
+                let lang = if parts.is_empty() { "" } else { parts[0].clone() }
+                let body = std.text.from_utf8_lossy(text.slice(b.text))
+                r.put(.Code { lang, text: body.trim_end().clone() })
+            }
+            .Raw { text } => {
+                // Markup is shown as the text it is, never run.
+                r.say(std.text.from_utf8_lossy(text.slice(b.text)).trim_end(), false)
+                r.flush()
+            }
+            .Table { text, layout } => {
+                let body = text.slice(b.text)
+                let columns: Vec<Column> = []
+                for c in b.columns[layout.start..layout.end] {
+                    let head = r.cell(mut inl, c.cell.slice(body))
+                    columns.push(Column { side: match c.align { .Center => .Center, .Right => .Right, _ => .Left }, head })
+                }
+                let rows: Vec<Vec<Vec<Inline>>> = []
+                let cells: Vec<md.Span> = []
+                let at = layout.body
+                while at < body.len() {
+                    let end = at
+                    while end < body.len() && body[end] != '\n' { end += 1 }
+                    cells.clear()
+                    md.split_table_row(body[at..end], mut cells)
+                    let row: Vec<Vec<Inline>> = []
+                    for i in 0..columns.len() {
+                        row.push(if i < cells.len() { r.cell(mut inl, cells[i].slice(body[at..end])) } else { [] })
+                    }
+                    rows.push(move row)
+                    at = end + 1
+                }
+                r.put(.Table { columns, rows })
+            }
+        }
+    }
+}
+
+/// Reads Markdown. Text still being written reads the same as finished text, so an
+/// open code fence is already a code block.
+pub fn Doc.read(text: str) -> Doc {
+    let r = Reading { doc: Doc {} }
+    md.parse_events(text, .Gfm) { b, mut inl => r.batch(b, mut inl) }
+    let Reading { doc, .. } = move r
+    doc
+}

@@ -1,0 +1,53 @@
+namespace zlo.kit.document_tests
+
+fn words(runs: [zlo.kit.Inline]) -> str {
+    let out = ""
+    for r in runs { out.push(r.text) }
+    out
+}
+
+test "inline styles and links are read" {
+    let d = zlo.kit.Doc.read("Hi **bold *both*** and `x = 1`, see [docs](https://e.com/a).")
+    assert d.blocks.len() == 1
+    let .Text { runs } = d.blocks[0].kind else { assert false; return }
+    assert words(runs) == "Hi bold both and x = 1, see docs."
+    let strong = [r.text.clone() for r in runs if r.strong && !r.em]
+    assert strong == ["bold "]
+    let both = [r.text.clone() for r in runs if r.strong && r.em]
+    assert both == ["both"]
+    let code = [r.text.clone() for r in runs if r.code]
+    assert code == ["x = 1"]
+    assert d.links == ["https://e.com/a"]
+}
+
+test "lists nest and keep their numbers and tasks" {
+    let d = zlo.kit.Doc.read("1. one\n2. two\n   - [x] done\n   - [ ] open\n\nafter")
+    let marks = [b.marker.clone() for b in d.blocks]
+    assert marks == [.Number { n: 1 }, .Number { n: 2 }, .Task { done: true }, .Task { done: false }, .None]
+    let depths = [b.depth for b in d.blocks]
+    assert depths == [1, 1, 2, 2, 0]
+}
+
+test "a fence still being written is already code" {
+    let d = zlo.kit.Doc.read("Look:\n\n```rust\nfn main() {")
+    assert d.blocks.len() == 2
+    let .Code { lang, text } = d.blocks[1].kind else { assert false; return }
+    assert lang == "rust"
+    assert text == "fn main() {"
+}
+
+test "a table keeps its columns, sides and short rows" {
+    let d = zlo.kit.Doc.read("| a | b |\n|:--|--:|\n| 1 | 2 |\n| only |")
+    let .Table { columns, rows } = d.blocks[0].kind else { assert false; return }
+    assert columns.len() == 2
+    assert columns[1].side == .Right
+    assert rows.len() == 2
+    assert words(rows[0][1]) == "2"
+    assert rows[1][1].is_empty()
+}
+
+test "markup is shown as text and never run" {
+    let d = zlo.kit.Doc.read("<script>alert(1)</script>")
+    let .Text { runs } = d.blocks[0].kind else { assert false; return }
+    assert words(runs) == "<script>alert(1)</script>"
+}

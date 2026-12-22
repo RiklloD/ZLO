@@ -10,9 +10,11 @@ pub const MONO: u8 = 20
 pub const MONO_MEDIUM: u8 = 21
 pub const MONO_SEMIBOLD: u8 = 22
 pub const ICONS: u8 = 23
+/// Slanted Host Grotesk: the family has no italic, so `assets/make_oblique.py` slants it.
+pub const SANS_OBLIQUE: u8 = 24
 
 /// The faces the app brings, as files under its assets folder.
-pub const FACES: [(u8, str); 8] = [
+pub const FACES: [(u8, str); 9] = [
     (SANS, "fonts/HostGrotesk-Regular.ttf"),
     (SANS_MEDIUM, "fonts/HostGrotesk-Medium.ttf"),
     (SANS_SEMIBOLD, "fonts/HostGrotesk-SemiBold.ttf"),
@@ -21,6 +23,7 @@ pub const FACES: [(u8, str); 8] = [
     (MONO_MEDIUM, "fonts/JetBrainsMono-Medium.ttf"),
     (MONO_SEMIBOLD, "fonts/JetBrainsMono-SemiBold.ttf"),
     (ICONS, "fonts/ZLOIcons.ttf"),
+    (SANS_OBLIQUE, "fonts/HostGrotesk-Oblique.ttf"),
 ]
 
 /// Small text and body text of the interface, at the 16 point base.

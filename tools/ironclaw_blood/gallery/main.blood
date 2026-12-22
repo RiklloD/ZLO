@@ -1,9 +1,9 @@
 /// `zlo-gallery [--light] [--theme ID] [--snap OUT.png] [--assets DIR]`
 namespace zlo.gallery
 
-@derive(Copy, Eq, Show) pub enum Msg { Press, Toggle, Pick { ix: u64 } }
+@derive(Show) pub enum Msg { Press, Toggle, Pick { ix: u64 }, Doc(zlo.kit.DocSay), Say(zlo.kit.EditorSay), Name { text: str } }
 
-pub struct State { pub l: zlo.kit.Look, pub n: u64 = 0, pub on: bool = true, pub pick: u64 = 1 }
+pub struct State { pub l: zlo.kit.Look, pub n: u64 = 0, pub on: bool = true, pub pick: u64 = 1, pub page: str = "", pub doc: zlo.kit.Doc = zlo.kit.Doc {}, pub e: zlo.kit.Editor = zlo.kit.Editor.of(""), pub name: str = "" }
 
 const CHIPS: [str; 3] = ["All", "Running", "Needs you"]
 const ROWS: [str; 3] = ["Fix the flaky scheduler test", "A thread whose title is far too long to fit in the sidebar", "Draft"]
@@ -38,12 +38,73 @@ fn icons(s: State, mut v: ui.View<Msg>) {
     }
 }
 
+const SAMPLE: str = "# Heading one
+
+A reply with **bold**, *slanted*, ~~struck~~ and `inline code`, and a [link to the docs](https://example.com/docs) that wraps onto another line when the column is narrow, like this one is for sure.
+
+## What changed
+
+- activity folds into one quiet line
+- replies stream as Markdown
+  - and lists nest
+- gates and question forms are cards
+
+1. First
+2. Second
+   - [x] done
+   - [ ] not yet
+
+> A quote with `code` in it, long enough that it has to wrap around to a second line in here.
+
+```rust
+fn view(s: &State, cx: &mut Cx<State>) -> El {
+    chat::view(s, cx, &k, &mut layer) // 42
+}
+```
+
+| Name | Count | Note |
+|:-----|------:|:----:|
+| alpha | 12 | fine |
+| a much longer name | 1,204 | `ok` |
+
+---
+
+The end."
+
+fn text_page(s: State, mut v: ui.View<Msg>) {
+    let l = s.l
+    v.row("text", ui.Box { gap: 40.0 }) { mut v =>
+        zlo.kit.document(mut v, l, "doc", s.doc, l.reading(640.0), { move say => .Doc(move say) })
+        v.col("side", ui.Box { gap: 16.0, w: .Fixed { pt: 480.0 } }) { mut v =>
+            let box = v.style(ui.Style { bg: .Some(l.p.card), border_w: 1.0, border: .Some(l.p.rule_strong(l.p.bg)), radius: 12.0, pad: ui.Insets.all(13.0) })
+            v.col("composer", ui.Box { style: box }) { mut v =>
+                zlo.kit.editor(mut v, l, "e", s.e, zlo.kit.EditorLook { label: "Message", placeholder: "Ask anything…", width: 450.0, min_lines: 2, max_lines: 6 }, false, { move say => .Say(move say) })
+            }
+            zlo.kit.field(mut v, l, "name", zlo.kit.Field { label: "Name" }, s.name, { move text => .Name { text } })
+            zlo.kit.field(mut v, l, "find", zlo.kit.Field { label: "Search settings", icon: zlo.kit.glyphs.SEARCH.clone() }, s.name, { move text => .Name { text } })
+            v.row("ctl", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                zlo.kit.switch(mut v, l, "sw", "On", s.on, .Toggle)
+                zlo.kit.checkbox(mut v, l, "ck", "On", s.on, .Toggle)
+                zlo.kit.segmented(mut v, l, "seg", ["System", "Light", "Dark"], s.pick, false, { ix => .Pick { ix } })
+                zlo.kit.select(mut v, l, "sel", "Theme", "ZLO Light", false, .Fixed { pt: 140.0 }, .Press)
+                zlo.kit.badge(mut v, l, "b", "Linux", l.p.muted, l.p.raised)
+            }
+            zlo.kit.progress(mut v, l, "pr", 0.4, 6.0, l.p.accent, l.p.bg)
+            zlo.kit.card(mut v, l, "card", ui.Insets.all(12.0), 8.0) { mut v =>
+                zlo.kit.line(mut v, l, "t", "Approve this command?", l.sm().medium())
+                zlo.kit.activity_line(mut v, l, "a", zlo.kit.glyphs.FILE_CODE, "Ran cargo build", "Compiling ironclaw_rune v0.1.0 (tools/ironclaw_rune/app) Finished dev profile in 5.54 s", l.p.bg)
+            }
+        }
+    }
+}
+
 fn draw(s: State, mut v: ui.View<Msg>) {
     let l = s.l
     let p = l.p
     let bg = v.style(ui.Style { bg: .Some(p.bg), pad: ui.Insets.all(28.0) })
     v.col("root", ui.Box { style: bg, h: .Fill, gap: 14.0 }) { mut v =>
         zlo.kit.line(mut v, l, "title", "Controls, pressed ${s.n} times", l.sm().semibold().sized(20.0))
+        if s.page == "text" { text_page(s, mut v); return }
         buttons(s, mut v)
         v.row("mid", ui.Box { gap: 16.0, align: .Center }) { mut v =>
             for i in 0..CHIPS.len() { zlo.kit.chip(mut v, l, CHIPS[i], CHIPS[i], i == s.pick, .Pick { ix: i }) }
@@ -70,8 +131,19 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-fn on(mut s: State, msg: Msg) {
-    match msg { .Press => s.n += 1, .Toggle => s.on = !s.on, .Pick { ix } => s.pick = ix }
+fn on(mut s: State, move msg: Msg) {
+    match move msg {
+        .Press => s.n += 1
+        .Toggle => s.on = !s.on
+        .Pick { ix } => s.pick = ix
+        .Name { text } => s.name = move text
+        .Doc(_) => s.n += 1
+        .Say(say) => match move say {
+            .Edit(edit) => { let _ = s.e.apply(move edit) }
+            .Enter { .. } => { let _ = s.e.apply(.Insert { text: "\n" }) }
+            _ => {}
+        }
+    }
 }
 
 fn run() -> u8 needs { ui.WindowHost, std.sys.Env } {
@@ -80,6 +152,7 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Env } {
     let light = false
     let snap = ""
     let assets = "assets"
+    let page = ""
     let i: u64 = 0
     while i < args.len() {
         let next = if i + 1 < args.len() { args[i + 1].clone() } else { "" }
@@ -87,6 +160,7 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Env } {
             "--theme" => { theme = next; i += 1 }
             "--light" => light = true
             "--snap" => { snap = next; i += 1 }
+            "--page" => { page = next; i += 1 }
             "--assets" => { assets = next; i += 1 }
             _ => {}
         }
@@ -95,12 +169,12 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Env } {
     let r = if snap.is_empty() { ui.app.Runner.open<u8, Msg>() } else { ui.app.Runner.open_headless<u8, Msg>(.Scale1x) }
     defer r.close()
     for (face, file) in zlo.kit.FACES { r.font(face, "$assets/$file") }
-    let s = State { l: zlo.kit.Look { p: zlo.kit.Palette.from_seed(zlo.kit.theme_for(theme, light)) } }
+    let s = State { l: zlo.kit.Look { p: zlo.kit.Palette.from_seed(zlo.kit.theme_for(theme, light)) }, page, doc: zlo.kit.Doc.read(SAMPLE) }
     let turns: u64 = 0
     while r.next(mut s,
         { _s, mut sh => sh.window(0, "ZLO kit", 1440.0, 900.0) },
         { _id, s, mut v => draw(s, mut v) },
-        { mut s, move msg, mut _c => on(mut s, msg) }) {
+        { mut s, move msg, mut _c => on(mut s, move msg) }) {
         turns += 1
         if !snap.is_empty() {
             r.wake_now()

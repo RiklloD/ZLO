@@ -1,0 +1,54 @@
+namespace zlo.kit.editor_tests
+
+fn typed(words: [str]) -> zlo.kit.Editor {
+    let e = zlo.kit.Editor.of("")
+    for w in words { let _ = e.apply(.Insert { text: w.clone() }) }
+    e
+}
+
+test "typing is one step to undo, a paste is its own" {
+    let e = typed(["h", "e", "y"])
+    let _ = e.apply(.Insert { text: " and a longer paste" })
+    assert e.text == "hey and a longer paste"
+    let _ = e.apply(.Undo)
+    assert e.text == "hey"
+    let _ = e.apply(.Undo)
+    assert e.text == ""
+    let _ = e.apply(.Redo)
+    assert e.text == "hey"
+}
+
+test "a selection is replaced by what is typed and copied whole" {
+    let e = typed(["one two three"])
+    let _ = e.apply(.Around { at: 5, whole_line: false })
+    assert e.selected() == "two"
+    assert e.apply(.Copy) == zlo.kit.After.Copy { text: "two" }
+    let _ = e.apply(.Insert { text: "2" })
+    assert e.text == "one 2 three"
+}
+
+test "line edges stop at line ends and deleting to one takes the end itself" {
+    let e = typed(["first\nsecond"])
+    let _ = e.apply(.Move { step: .Line, forward: false, extend: false })
+    assert e.caret == 6
+    let _ = e.apply(.Delete { step: .Line, forward: false })
+    assert e.text == "firstsecond"
+}
+
+test "backspace removes a whole character, however many bytes it is" {
+    let e = typed(["a👩‍🚀"])
+    let _ = e.apply(.Delete { step: .Grapheme, forward: false })
+    assert e.text == "a"
+}
+
+test "pasted line ends become plain ones" {
+    let e = typed(["a\r\nb\rc"])
+    assert e.text == "a\nb\nc"
+}
+
+test "clearing after a send forgets the history" {
+    let e = typed(["secret"])
+    e.clear()
+    let _ = e.apply(.Undo)
+    assert e.text == ""
+}

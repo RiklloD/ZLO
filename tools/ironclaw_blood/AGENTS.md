@@ -17,6 +17,7 @@ repository root, then the Rust file you are porting, whole.
 | `kit/` | `zlo.kit` | The design system: palette, type, icons, controls, rich text, Markdown. Nothing about ZLO's data. | `ui` |
 | `host/` | `zlo.host` | The few native calls ZLO makes itself (FFI). | `ui` |
 | `app/` | `zlo` | State, messages, screens, the window and the job crew. | all of the above |
+| `gallery/` | `zlo.gallery` | Every control in one window, to check by eye (`--snap OUT.png`, `--page text`). | `zlo.kit` |
 | `probe/` | `zlo.probe` | A command-line check of the client against a running gateway. | `zlo.client` |
 | `vendor/` | (made by `bootstrap.sh`, git-ignored) | Blood's `ui` with `patches/` applied. Never edit it: change the patch. | |
 
@@ -105,6 +106,11 @@ Unknown object keys are skipped, as serde does.
   unwraps; `o ?? fallback`; `f() catch { E { .. } => .. }`; `f()?`.
 - Name the failures a `catch` expects (`std.Malformed { .. } | std.Overflow { .. }`);
   a catch-all that hides one is a lint.
+- A function that takes a `body: |mut ui.View<M>| -> ()` must be `@inline`, or its
+  callers cannot capture locals ("view_escapes"). A handler closure cannot use `v`:
+  work out what it needs before attaching it (`zlo.kit.event_at`).
+- Characters are `'a'`, for bytes and scalars alike. `for` binds one pattern: walk
+  the index when you need it. A closure cannot be bound with `let`.
 - Every name in a namespace is unique across the package, `priv` ones too. That
   is why each file has its own namespace.
 - `for x in xs` borrows, `for x in move xs` consumes. `match` on a borrowed enum

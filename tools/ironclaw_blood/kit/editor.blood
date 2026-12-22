@@ -1,0 +1,311 @@
+/// A multi-line text editor over `Laid` text: the composer, memory notes, system
+/// prompts. The app owns the `Editor`; the view turns keys and pointer moves into
+/// `Edit` values, and `Editor.apply` is the only thing that changes the text.
+namespace zlo.kit
+
+@derive(Copy, Eq, Show) pub enum Step { Grapheme, Word, Line, All }
+
+/// One thing a person did in an editor.
+@derive(Show)
+pub enum Edit {
+    Insert { text: str }
+    Compose { text: str }
+    Delete { step: Step, forward: bool }
+    Move { step: Step, forward: bool, extend: bool }
+    /// The caret to a byte the view worked out: a click, a drag, or a line up or down, which
+    /// remembers the x it is aiming for in `goal`.
+    To { at: u32, extend: bool, goal: Option<f32> }
+    /// The pointer let go.
+    Release
+    /// The word or paragraph around a byte: a double or triple click.
+    Around { at: u32, whole_line: bool }
+    SelectAll
+    Undo
+    Redo
+    Copy
+    Cut
+    Paste
+    Focus { on: bool }
+}
+
+/// What the app must still do after an edit.
+@derive(Eq, Show)
+pub enum After { Nothing, Changed, Copy { text: str }, Paste }
+
+@derive(Eq) priv struct Past { text: str, anchor: u32, caret: u32, typed: bool }
+
+priv const PAST_MAX: u64 = 200
+
+pub struct Editor {
+    pub text: str = ""
+    pub anchor: u32 = 0
+    pub caret: u32 = 0
+    /// Text the input method is still composing, shown at the caret.
+    pub composing: str = ""
+    pub focused: bool = false
+    /// The pointer went down in the text and has not let go.
+    pub dragging: bool = false
+    /// Goes up with every change of the text.
+    pub rev: u64 = 0
+    /// The x the caret keeps while it moves over shorter lines.
+    pub goal: Option<f32> = .None
+    priv past: Vec<Past> = []
+    priv future: Vec<Past> = []
+    priv typing: bool = false
+}
+
+pub fn Editor.of(text: str) -> Editor {
+    let n = text.len().to_u32()
+    Editor { text: text.clone(), anchor: n, caret: n }
+}
+
+/// The selected bytes, in order.
+pub fn Editor.span(e: Editor) -> (u32, u32) { if e.anchor <= e.caret { (e.anchor, e.caret) } else { (e.caret, e.anchor) } }
+pub fn Editor.selected(e: Editor) -> str {
+    let (a, b) = e.span()
+    e.text[a.to_u64()..b.to_u64()].clone()
+}
+
+/// Puts `text` in place of everything, as one step a person can undo.
+pub fn Editor.set(mut e: Editor, text: str) {
+    if text == e.text { return }
+    e.remember(false)
+    e.text = text.clone()
+    e.caret = text.len().to_u32()
+    e.anchor = e.caret
+    e.composing = ""
+    e.goal = .None
+    e.rev += 1
+}
+
+/// Empties the editor and forgets its history: what a sent message leaves.
+pub fn Editor.clear(mut e: Editor) { e = Editor { focused: e.focused, rev: e.rev + 1 } }
+
+priv fn Editor.remember(mut e: Editor, typed: bool) {
+    // A run of typing is one step to undo.
+    if typed && e.typing && !e.past.is_empty() { return }
+    e.past.push(Past { text: e.text.clone(), anchor: e.anchor, caret: e.caret, typed })
+    if e.past.len() > PAST_MAX { let _ = e.past.remove(0) catch { std.NotFound { .. } => return } }
+    e.future.clear()
+    e.typing = typed
+}
+
+/// Puts `text` in place of bytes `from..to` and the caret after it.
+pub fn Editor.replace(mut e: Editor, from: u32, to: u32, text: str, typed: bool = false) {
+    e.remember(typed)
+    e.text = "${e.text[0..from.to_u64()]}$text${e.text[to.to_u64()..]}"
+    e.caret = from + text.len().to_u32()
+    e.anchor = e.caret
+    e.goal = .None
+    e.rev += 1
+}
+
+priv fn Editor.line_edge(e: Editor, from: u64, forward: bool) -> u64 {
+    let i = from
+    if forward {
+        while i < e.text.len() && e.text.byte(i) != '\n' { i += 1 }
+    } else {
+        while i > 0 && e.text.byte(i - 1) != '\n' { i -= 1 }
+    }
+    i
+}
+
+priv fn Editor.stepped(e: Editor, from: u32, step: Step, forward: bool) -> u32 {
+    let n = e.text.len()
+    let at = from.to_u64()
+    (match step {
+        .Grapheme => ui.edit_step(e.text, 0, n, at, forward, .Grapheme)
+        .Word => ui.edit_step(e.text, 0, n, at, forward, .Word)
+        .Line => e.line_edge(at, forward)
+        .All => if forward { n } else { 0 }
+    }).to_u32()
+}
+
+pub fn Editor.apply(mut e: Editor, move edit: Edit) -> After {
+    let (a, b) = e.span()
+    match move edit {
+        .Insert { text } => {
+            e.composing = ""
+            if text.is_empty() { return .Nothing }
+            let plain = text.replace("\r\n", "\n").replace("\r", "\n")
+            e.replace(a, b, plain, a == b && plain.len() < 8 && plain != "\n")
+            .Changed
+        }
+        .Compose { text } => { e.composing = move text; .Nothing }
+        .Delete { step, forward } => {
+            let (from, to) = if a != b { (a, b) } else {
+                let at = e.stepped(e.caret, step, forward)
+                // At the edge of its line, "to the edge" takes the line end itself.
+                let far = if at == e.caret && step is .Line { e.stepped(e.caret, .Grapheme, forward) } else { at }
+                if far < e.caret { (far, e.caret) } else { (e.caret, far) }
+            }
+            if from == to { return .Nothing }
+            e.replace(from, to, "", false)
+            .Changed
+        }
+        .Move { step, forward, extend } => {
+            let to = if a != b && !extend && step is .Grapheme { if forward { b } else { a } } else { e.stepped(e.caret, step, forward) }
+            e.goal = .None
+            e.go(to, extend)
+        }
+        .To { at, extend, goal } => {
+            e.goal = goal
+            e.dragging = goal is .None
+            e.go(at, extend)
+        }
+        .Release => { e.dragging = false; .Nothing }
+        .Around { at, whole_line } => {
+            let (from, to) = if whole_line {
+                (e.line_edge(at.to_u64(), false), e.line_edge(at.to_u64(), true))
+            } else { ui.edit_run(e.text, 0, e.text.len(), at.to_u64()) }
+            e.typing = false
+            e.anchor = from.to_u32()
+            e.caret = to.to_u32()
+            .Nothing
+        }
+        .SelectAll => {
+            e.anchor = 0
+            e.caret = e.text.len().to_u32()
+            .Nothing
+        }
+        .Undo => e.travel(false)
+        .Redo => e.travel(true)
+        .Copy => if a == b { .Nothing } else { .Copy { text: e.selected() } }
+        .Cut => {
+            if a == b { return .Nothing }
+            let text = e.selected()
+            e.replace(a, b, "", false)
+            .Copy { text }
+        }
+        .Paste => .Paste
+        .Focus { on } => { e.focused = on; e.typing = false; e.dragging = false; if !on { e.composing = "" }; .Nothing }
+    }
+}
+
+priv fn Editor.go(mut e: Editor, to: u32, extend: bool) -> After {
+    e.typing = false
+    let at = ui.edit_snap(e.text, 0, e.text.len(), to.to_u64()).to_u32()
+    e.caret = at
+    if !extend { e.anchor = at }
+    .Nothing
+}
+
+priv fn Editor.travel(mut e: Editor, forward: bool) -> After {
+    let p = if forward { e.future.pop() catch { std.NotFound { .. } => return .Nothing } } else { e.past.pop() catch { std.NotFound { .. } => return .Nothing } }
+    let now = Past { text: e.text.clone(), anchor: e.anchor, caret: e.caret, typed: false }
+    if forward { e.past.push(move now) } else { e.future.push(move now) }
+    let Past { text, anchor, caret, .. } = move p
+    e.text = move text
+    e.anchor = anchor
+    e.caret = caret
+    e.typing = false
+    e.goal = .None
+    e.rev += 1
+    .Changed
+}
+
+pub struct EditorLook {
+    pub label: str
+    pub placeholder: str = ""
+    pub width: f32
+    pub min_lines: u32 = 1
+    pub max_lines: u32 = 12
+    pub pt: f32 = SM
+    pub line_h: f32 = 22.0
+    pub mono: bool = false
+    /// Where the first line shown starts, in points: the app keeps it.
+    pub disabled: bool = false
+}
+
+/// What the view reports: an edit, or a key the app answers itself.
+@derive(Show)
+pub enum EditorSay {
+    Edit(Edit)
+    /// Enter without Shift, or with Ctrl.
+    Enter { shift: bool, cmd: bool }
+    Escape
+    Tab { back: bool }
+    /// Up on the first line or down on the last: history, a menu above.
+    Leave { up: bool }
+}
+
+/// The editor itself, as tall as its text between `min_lines` and `max_lines`; `keys_first`
+/// lets the app take arrows, Enter, Tab and Escape while a suggestion list is open.
+pub fn editor<M>(mut v: ui.View<M>, l: Look, key: str, e: Editor, k: EditorLook, keys_first: bool, send: |move EditorSay| -> M) {
+    let p = l.p
+    let face = if k.mono { MONO } else { SANS }
+    let pt = if k.mono { k.pt } else { l.rem(k.pt) }
+    let line_h = if k.mono { k.line_h } else { l.rem(k.line_h) }
+    let (a, b) = e.span()
+    let shown = if e.composing.is_empty() { e.text.clone() } else { "${e.text[0..a.to_u64()]}${e.composing}${e.text[b.to_u64()..]}" }
+    let spans = [Span { text: move shown, face, pt, ink: p.text }]
+    let laid = lay(mut v, l, spans, k.width, line_h)
+    let rows = std.num.clamp<u32>(laid.lines, k.min_lines, k.max_lines)
+    let h = rows.to_f32() * line_h
+    let caret_at = if e.composing.is_empty() { e.caret } else { a + e.composing.len().to_u32() }
+    let (line, x) = laid.place(mut v, spans, caret_at)
+    // Keep the caret's line in view once the text is taller than the editor.
+    let first = if laid.lines <= rows || line < rows - 1 { 0.0 } else { (std.num.min<u32>(line, laid.lines - 1) + 1 - rows).to_f32() }
+    let dy = 0.0 - first * line_h
+    let st = v.style(ui.Style { clip_children: true })
+    v.stack(key, ui.Box { style: st, w: .Fixed { pt: k.width }, h: .Fixed { pt: h } }) { mut v =>
+        v.col("text", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            if e.text.is_empty() && e.composing.is_empty() {
+                let _ = v.paint_text(k.placeholder, ui.PaintText { at: ui.Rect.new(0.0, 0.0, k.width, line_h), color: p.muted, font: ui.Font.sized(pt, face) })
+            }
+            let tints: Vec<Tinted> = if a != b { [Tinted { from: a, to: b, fill: tint(p.bg, p.accent, 0.28) }] } else { [] }
+            laid.paint(mut v, spans, p.layer(2), tints, 0.0, dy)
+            if e.focused && !k.disabled {
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(std.num.min<f32>(x, k.width - 1.5), dy + line.to_f32() * line_h + (line_h - pt * 1.3) * 0.5, 1.5, pt * 1.3), fill: p.text })
+            }
+        }
+    }
+    // The event is known before its handler runs, and only here can text be measured.
+    let id = v.scope_id().child(key)
+    let (at, above, below, goal): (u32, u32, u32, f32) = match event_at(v, id) {
+        .Some(pt) => {
+            let goal = e.goal ?? x
+            let mid = (line.to_f32() + 0.5) * line_h
+            (laid.hit(mut v, spans, pt.x, pt.y - dy), laid.hit(mut v, spans, goal, mid - line_h), laid.hit(mut v, spans, goal, mid + line_h), goal)
+        }
+        .None => (0, 0, 0, 0.0)
+    }
+    v.on_input { move ev => if k.disabled { .Pass } else {
+        let ui.InputEvent { kind, mods, .. } = move ev
+        match move kind {
+            .Down { button, clicks } => if !(button is .Left) { .Pass }
+                else if clicks >= 2 { .Send(send(.Edit(.Around { at, whole_line: clicks > 2 }))) }
+                else { .Send(send(.Edit(.To { at, extend: mods.shift, goal: .None }))) }
+            .Move => if e.dragging { .Send(send(.Edit(.To { at, extend: true, goal: .None }))) } else { .Pass }
+            .Up { .. } | .Cancel => if e.dragging { .Send(send(.Edit(.Release))) } else { .Pass }
+            .Focus => .Send(send(.Edit(.Focus { on: true })))
+            .Blur => .Send(send(.Edit(.Focus { on: false })))
+            .Text { text } => .Send(send(.Edit(.Insert { text })))
+            .Composing { text, .. } => .Send(send(.Edit(.Compose { text })))
+            .Key { key, .. } => match key {
+                .Enter => .Send(send(.Enter { shift: mods.shift, cmd: mods.cmd }))
+                .Space => if mods.cmd || mods.ctrl || mods.opt { .Pass } else { .Send(send(.Edit(.Insert { text: " " }))) }
+                .Escape => .Send(send(.Escape))
+                .Tab => .Send(send(.Tab { back: mods.shift }))
+                .Up => if keys_first || line == 0 && !mods.shift { .Send(send(.Leave { up: true })) }
+                    else { .Send(send(.Edit(.To { at: if line == 0 { 0 } else { above }, extend: mods.shift, goal: .Some(goal) }))) }
+                .Down => if keys_first || line + 1 >= laid.lines && !mods.shift { .Send(send(.Leave { up: false })) }
+                    else { .Send(send(.Edit(.To { at: if line + 1 >= laid.lines { e.text.len().to_u32() } else { below }, extend: mods.shift, goal: .Some(goal) }))) }
+                _ => match ui.edit_key(key, mods) {
+                    .Move { unit, right, extend } => .Send(send(.Edit(.Move { step: step_of(unit), forward: right, extend })))
+                    .Delete { unit, right } => .Send(send(.Edit(.Delete { step: step_of(unit), forward: right })))
+                    .SelectAll => .Send(send(.Edit(.SelectAll)))
+                    .Copy => .Send(send(.Edit(.Copy)))
+                    .Cut => .Send(send(.Edit(.Cut)))
+                    .Paste => .Send(send(.Edit(.Paste)))
+                    .Undo => .Send(send(.Edit(.Undo)))
+                    .Redo => .Send(send(.Edit(.Redo)))
+                    .Pass => .Pass
+                }
+            }
+            _ => .Pass
+        }
+    } }
+}
+
+priv fn step_of(u: ui.CaretUnit) -> Step { match u { .Grapheme => .Grapheme, .Word => .Word, .Line => .Line } }

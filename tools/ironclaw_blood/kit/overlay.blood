@@ -1,0 +1,196 @@
+/// Surfaces over the page: menus and popovers beside what opened them, dialogs,
+/// notices and tooltips. Each is a layer over the whole window; `Spot` says where
+/// its sheet goes, worked out from the control that opened it.
+namespace zlo.kit
+
+@derive(Copy, Eq, Show) pub enum Side4 { Below, Above, Right, Left }
+
+/// Where a sheet of `w` by `h` lies in the window.
+@derive(Copy) pub struct Spot { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+
+priv const MARGIN: f32 = 8.0
+
+/// Puts a sheet beside `anchor`: on `side`, or across from it when there is more
+/// room there, lined up with the anchor's start (or end) and inside the window.
+/// `h` is what the sheet wants; the spot's own `h` is what it may take.
+pub fn beside(anchor: ui.Rect, side: Side4, at_end: bool, gap: f32, w: f32, h: f32, window: ui.Size) -> Spot {
+    let (below, above) = (window.h - anchor.bottom() - gap - MARGIN, anchor.y - gap - MARGIN)
+    let (right, left) = (window.w - anchor.right() - gap - MARGIN, anchor.x - gap - MARGIN)
+    let across = side is .Right | .Left
+    let go: Side4 = match side {
+        .Below => if h > below && above > below { .Above } else { .Below }
+        .Above => if h > above && below > above { .Below } else { .Above }
+        .Right => if w > right && left > right { .Left } else { .Right }
+        .Left => if w > left && right > left { .Right } else { .Left }
+    }
+    let room = match go { .Below => below, .Above => above, _ => window.h - 2.0 * MARGIN }
+    let hh = std.num.max<f32>(std.num.min<f32>(h, room), 40.0)
+    let (x, y): (f32, f32) = match go {
+        .Below => (if at_end { anchor.right() - w } else { anchor.x }, anchor.bottom() + gap)
+        .Above => (if at_end { anchor.right() - w } else { anchor.x }, anchor.y - gap - hh)
+        .Right => (anchor.right() + gap, if at_end { anchor.bottom() - hh } else { anchor.y })
+        .Left => (anchor.x - gap - w, if at_end { anchor.bottom() - hh } else { anchor.y })
+    }
+    let _ = across
+    Spot {
+        x: std.num.clamp<f32>(x, MARGIN, std.num.max<f32>(window.w - w - MARGIN, MARGIN))
+        y: std.num.clamp<f32>(y, MARGIN, std.num.max<f32>(window.h - hh - MARGIN, MARGIN)), w, h: hh
+    }
+}
+
+/// A point as an anchor: a menu at the pointer.
+pub fn at_point(x: f32, y: f32) -> ui.Rect { ui.Rect.new(x, y, 0.0, 0.0) }
+
+/// A sheet at `spot` over a clear layer that closes it. The sheet hugs its content up to the
+/// spot's height, and scrolls past it.
+@inline
+pub fn popover<M: std.Clone>(mut v: ui.View<M>, l: Look, key: str, spot: Spot, move close: M, body: |mut ui.View<M>| -> ()) {
+    let layer = v.style(ui.Style { overlay: true, blocks_input: true })
+    v.stack(key, ui.Box { style: layer, w: .Fill, h: .Fill }) { mut v =>
+        v.key(.Escape, ui.Mods {}, close.clone())
+        let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+        v.rect("away", ui.Box { style: clear, w: .Fill, h: .Fill })
+        v.on_click(move close)
+        v.decorative()
+        v.col("frame", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: spot.x, top: spot.y } }) { mut v =>
+            let st = v.style(ui.Style { overlay: true, blocks_input: true, fade_enter: !l.reduced, enter_dy: if l.reduced { 0.0 } else { -6.0 }, clip_children: true, ..floating(l.p, 10.0) })
+            v.col("sheet", ui.Box { style: st, w: .Fixed { pt: spot.w }, h: .Hug, max_h: spot.h }) { mut v => body(mut v) }
+        }
+    }
+}
+
+@derive(Eq, Show) pub enum ItemKind { Action, Header, Rule }
+
+/// One line of a menu.
+@derive(Eq, Show)
+pub struct Item {
+    pub label: str = ""
+    pub icon: str = ""
+    /// Quiet words at the right: a shortcut, a value.
+    pub hint: str = ""
+    /// A second, quieter line under the label.
+    pub detail: str = ""
+    pub checked: bool = false
+    pub danger: bool = false
+    pub disabled: bool = false
+    /// Opens another menu.
+    pub more: bool = false
+    pub kind: ItemKind = .Action
+}
+
+pub fn Item.rule() -> Item { Item { kind: .Rule } }
+pub fn Item.header(label: str) -> Item { Item { label: label.clone(), kind: .Header } }
+pub fn Item.new(label: str, icon: str = "") -> Item { Item { label: label.clone(), icon: icon.clone() } }
+
+pub const MENU_ROW: f32 = 30.0
+
+fn Item.height(i: Item) -> f32 { match i.kind { .Rule => 9.0, .Header => 26.0, .Action => if i.detail.is_empty() { MENU_ROW } else { 44.0 } } }
+
+/// What a menu of `items` wants to be tall.
+pub fn menu_height(items: [Item]) -> f32 {
+    let h: f32 = 10.0
+    for i in items { h += i.height() }
+    h
+}
+
+/// The next line a person can pick from `at`, wrapping round.
+pub fn menu_step(items: [Item], at: Option<u64>, down: bool) -> Option<u64> {
+    let n = items.len()
+    if n == 0 { return .None }
+    let i = at ?? if down { n - 1 } else { 0 }
+    for _ in 0..n {
+        i = if down { (i + 1) % n } else { (i + n - 1) % n }
+        if items[i].kind is .Action && !items[i].disabled { return .Some(i) }
+    }
+    .None
+}
+
+priv fn item_face<M>(mut v: ui.View<M>, l: Look, i: Item, marks: bool) {
+    let p = l.p
+    let ink = if i.danger { p.danger } else { p.text }
+    if !i.icon.is_empty() { icon(mut v, "icon", i.icon, 16.0, if i.danger { p.danger } else { p.muted }, .Some(ink)) }
+    v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+        line_fill(mut v, l, "t", i.label, l.sm().sized(13.0).tint(ink))
+        if !i.detail.is_empty() { line_fill(mut v, l, "d", i.detail, l.xs()) }
+    }
+    if !i.hint.is_empty() { line(mut v, l, "h", i.hint, l.xs()) }
+    if i.more { icon(mut v, "m", glyphs.CHEVRON_RIGHT, 12.0, p.muted) }
+    if i.checked { icon(mut v, "c", glyphs.CHECK, 14.0, p.muted) } else if marks { gap_w(mut v, "c", 14.0) }
+}
+
+/// The lines of a menu, inside a popover. `lit` is the line the keyboard is on.
+pub fn menu_items<M>(mut v: ui.View<M>, l: Look, items: [Item], lit: Option<u64>, pick: |u64| -> M) {
+    let p = l.p
+    let marks = false
+    for i in items { if i.checked { marks = true } }
+    v.scroll("lines", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(5.0) }) { mut v =>
+        for ix in 0..items.len() {
+            let i = items[ix]
+            match i.kind {
+                .Rule => v.col("i$ix", ui.Box { h: .Fixed { pt: 9.0 }, pad: ui.Insets.xy(4.0, 4.0) }) { mut v => hairline(mut v, "r", p.rule(p.overlay)) }
+                .Header => v.row("i$ix", ui.Box { h: .Fixed { pt: 26.0 }, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => line_fill(mut v, l, "t", i.label, l.xs()) }
+                .Action => {
+                    let fade = v.style(ui.Style { opacity: if i.disabled { 0.45 } else { 1.0 } })
+                    v.col("i$ix", ui.Box { style: fade, h: .Hug }) { mut v =>
+                        let r = Row { label: i.label.clone(), active: lit == .Some(ix), h: i.height(), pad: 10.0, radius: 7.0, on: .Some(p.overlay), disabled: i.disabled }
+                        row(mut v, l, "row", r, pick(ix)) { mut v => item_face(mut v, l, i, marks) }
+                        v.describe(if i.checked { ui.SELECTED } else { 0 }, "")
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A dialog in the middle of the window, over a dimmed page.
+@inline
+pub fn dialog<M: std.Clone>(mut v: ui.View<M>, l: Look, key: str, w: f32, move close: M, body: |mut ui.View<M>| -> ()) {
+    let shade = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(BLACK.with_alpha(if l.p.light { 0.25 } else { 0.5 })), fade_enter: !l.reduced })
+    v.stack(key, ui.Box { style: shade, w: .Fill, h: .Fill }) { mut v =>
+        v.key(.Escape, ui.Mods {}, close.clone())
+        let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+        v.rect("away", ui.Box { style: clear, w: .Fill, h: .Fill })
+        v.on_click(move close)
+        v.decorative()
+        v.col("mid", ui.Box { w: .Fill, h: .Fill, justify: .Center, pad: ui.Insets.all(24.0) }) { mut v =>
+            v.row("line", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
+                let st = v.style(ui.Style { overlay: true, blocks_input: true, ..floating(l.p, PANEL_RADIUS) })
+                v.col("sheet", ui.Box { style: st, w: .Fixed { pt: w }, h: .Hug, gap: 12.0, pad: ui.Insets.all(18.0) }) { mut v => body(mut v) }
+            }
+        }
+    }
+}
+
+/// The words for the control under the pointer, once it has rested there. `shown` is the
+/// control and where it lies; the app sets it after a pause and clears it when the pointer leaves.
+pub fn tooltip<M>(mut v: ui.View<M>, l: Look, id: ui.Id, at: ui.Rect) {
+    let words = described(v, id)
+    if words.is_empty() { return }
+    let t = l.xs().tint(l.p.text)
+    let w = std.num.min<f32>(std.f32.ceil(v.measure_text(words, l.font(t))) + 18.0, 320.0)
+    let one = w < 320.0
+    let h = if one { l.line_h(t) + 10.0 } else { l.line_h(t) * 3.0 + 10.0 }
+    let window = v.vp()
+    let mid = ui.Rect.new(at.x + (at.w - w) * 0.5, at.y, w, at.h)
+    let spot = beside(mid, .Below, false, 6.0, w, h, window)
+    let layer = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.col("tooltip", ui.Box { style: layer, w: .Fill, h: .Fill, pad: ui.Insets { left: spot.x, top: spot.y } }) { mut v =>
+        let st = v.style(ui.Style { overlay: true, blocks_input: false, fade_enter: !l.reduced, ..floating(l.p, 7.0) })
+        v.col("sheet", ui.Box { style: st, w: .Fixed { pt: w }, h: .Hug, pad: ui.Insets.xy(9.0, 5.0) }) { mut v =>
+            if one { line_fill(mut v, l, "t", words, t) } else { para(mut v, l, "t", words, t) }
+        }
+    }
+    v.decorative()
+}
+
+/// What `tip` said about control `id` in this frame.
+pub fn described<M>(v: ui.View<M>, id: ui.Id) -> str {
+    let .Some(node) = v.decl.find(id) else { return "" }
+    for m in v.decl.marks {
+        if m.node == node && m.value_len > 0 {
+            let at = m.value_at.to_u64()
+            return std.text.from_utf8_lossy(v.decl.bytes[at..at + m.value_len.to_u64()])
+        }
+    }
+    ""
+}

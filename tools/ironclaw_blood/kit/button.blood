@@ -127,6 +127,7 @@ pub struct Row {
 }
 
 /// A list row: its wash marks the selection and the pointer, `body` fills it.
+@inline
 pub fn row<M>(mut v: ui.View<M>, l: Look, key: str, r: Row, move msg: M, body: |mut ui.View<M>| -> ()) {
     let p = l.p
     let on = r.on ?? p.surface

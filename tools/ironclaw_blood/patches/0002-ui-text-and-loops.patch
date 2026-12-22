@@ -26,3 +26,28 @@ index f34b267..8315989 100644
              scale_alpha(st, lo + (1.0 - lo) * wave)
          }
      }
+diff --git a/pkg/ui/text/measure_cache.blood b/pkg/ui/text/measure_cache.blood
+index b5fe583..6c16d42 100644
+--- a/pkg/ui/text/measure_cache.blood
++++ b/pkg/ui/text/measure_cache.blood
+@@ -4,16 +4,16 @@
+ namespace ui.engine
+ 
+ /// Maximum distinct `(size_pt, face, text)` entries retained in a `TextMeasureCache`.
+-const MAX_MEASURE_ENTRIES: u64 = 1024u64
++const MAX_MEASURE_ENTRIES: u64 = 16384u64
+ /// Maximum total UTF-8 bytes stored across all retained `TextMeasureCache` entries.
+-const MAX_MEASURE_BYTES: u64 = 65536u64
++const MAX_MEASURE_BYTES: u64 = 1048576u64
+ /// Maximum byte length of a single string admitted into `TextMeasureCache` (longer strings
+ /// bypass the cache and return the deterministic fallback width without queuing a host lookup).
+ const MAX_MEASURE_SINGLE_STR: u64 = 4096u64
+ /// Maximum unique cache misses queued for host resolution during a single `draw` pass.
+-const MAX_MEASURE_PENDING: u64 = 256u64
++const MAX_MEASURE_PENDING: u64 = 4096u64
+ /// Maximum total UTF-8 bytes queued in `pending_bytes` during a single `draw` pass.
+-const MAX_MEASURE_PENDING_BYTES: u64 = 65536u64
++const MAX_MEASURE_PENDING_BYTES: u64 = 524288u64
+ /// Maximum total `draw` passes per frame (1 initial draw plus up to 3 resolve-and-redraw passes).
+ const MAX_MEASURE_PASSES: u8 = 4u8
+ /// Sentinel stored in open-addressed hash buckets for an empty slot.
