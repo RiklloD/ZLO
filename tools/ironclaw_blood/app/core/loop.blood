@@ -120,7 +120,7 @@ fn declare(s: zlo.State, mut sh: ui.app.Shell<u8, zlo.Msg>, wake: zlo.host.Wake)
 
 fn tick(mut s: zlo.State, now_ns: u64) needs { std.sys.Clock } {
     s.now_ns = now_ns
-    s.wall_ms = std.sys.Clock.wall().ns / 1_000_000
+    if !(s.fixture && s.wall_ms != 0) { s.wall_ms = std.sys.Clock.wall().ns / 1_000_000 }
 }
 
 /// Notes which control the pointer rests on, so its tooltip can follow after a pause.

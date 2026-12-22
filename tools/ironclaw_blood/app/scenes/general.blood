@@ -1,0 +1,12 @@
+/// Made-up data for the pictures of `general`, the same as the Rune app's fixtures.
+namespace zlo.scenes.general
+
+/// Fills `s` with scene `name`; false when it is not one of this area's.
+pub fn set(mut s: zlo.State, name: str) -> bool {
+    match name {
+        "settings" => s.page = .Settings
+        "appearance" => s.page = .Appearance
+        _ => return false
+    }
+    true
+}

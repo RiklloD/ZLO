@@ -1,16 +1,36 @@
 /// Screens filled with made-up data, for pictures and tests: `zlo --scene NAME --snap OUT.png`.
-/// Names match the Rune app's (`--scene`), so two pictures of one name can be compared.
+/// Names match the Rune app's (`--scene`), so two pictures of one name can be compared. Each
+/// area keeps its own scenes beside this file.
 namespace zlo.scenes
 
-/// Fills `s` with scene `name`; false when there is none.
+/// Fills `s` with scene `name`; false when there is none. Nothing outside the app is touched
+/// while `s.fixture` is set. A scene that shows times sets `s.wall_ms`, and the clock stays there.
 pub fn set(mut s: zlo.State, name: str) -> bool {
     s.conn = .Ready
-    match name {
-        "loading" => s.conn = .Connecting
-        "chat" => { s.page = .Chat; s.prefs.status_bar_hidden = true }
-        "settings" => s.page = .Settings
-        "appearance" => s.page = .Appearance
-        _ => return false
-    }
-    true
+    if zlo.scenes.inbox.set(mut s, name) { return true }
+    if zlo.scenes.chat.set(mut s, name) { return true }
+    if zlo.scenes.rich.set(mut s, name) { return true }
+    if zlo.scenes.compose.set(mut s, name) { return true }
+    if zlo.scenes.side.set(mut s, name) { return true }
+    if zlo.scenes.general.set(mut s, name) { return true }
+    if zlo.scenes.usage.set(mut s, name) { return true }
+    if zlo.scenes.notices.set(mut s, name) { return true }
+    if zlo.scenes.providers.set(mut s, name) { return true }
+    if zlo.scenes.keyring.set(mut s, name) { return true }
+    if zlo.scenes.hooks.set(mut s, name) { return true }
+    if zlo.scenes.memory.set(mut s, name) { return true }
+    if zlo.scenes.skills.set(mut s, name) { return true }
+    if zlo.scenes.plugins.set(mut s, name) { return true }
+    if zlo.scenes.profiles.set(mut s, name) { return true }
+    if zlo.scenes.automations.set(mut s, name) { return true }
+    if zlo.scenes.files.set(mut s, name) { return true }
+    if zlo.scenes.projects.set(mut s, name) { return true }
+    if zlo.scenes.operator.set(mut s, name) { return true }
+    if zlo.scenes.computers.set(mut s, name) { return true }
+    if zlo.scenes.mission.set(mut s, name) { return true }
+    if zlo.scenes.command.set(mut s, name) { return true }
+    if zlo.scenes.welcome.set(mut s, name) { return true }
+    if zlo.scenes.voice.set(mut s, name) { return true }
+    if name == "loading" { s.conn = .Connecting; return true }
+    false
 }

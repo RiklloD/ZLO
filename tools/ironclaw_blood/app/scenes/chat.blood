@@ -1,0 +1,11 @@
+/// Made-up data for the pictures of `chat`, the same as the Rune app's fixtures.
+namespace zlo.scenes.chat
+
+/// Fills `s` with scene `name`; false when it is not one of this area's.
+pub fn set(mut s: zlo.State, name: str) -> bool {
+    match name {
+        "chat" => { s.page = .Chat; s.prefs.status_bar_hidden = true }
+        _ => return false
+    }
+    true
+}

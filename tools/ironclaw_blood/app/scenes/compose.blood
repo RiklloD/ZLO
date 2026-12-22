@@ -1,0 +1,9 @@
+/// Made-up data for the pictures of `compose`, the same as the Rune app's fixtures.
+namespace zlo.scenes.compose
+
+/// Fills `s` with scene `name`; false when it is not one of this area's.
+pub fn set(mut s: zlo.State, name: str) -> bool {
+    let _ = s.page
+    let _ = name
+    false
+}
