@@ -271,9 +271,19 @@ fn who_is_on_a_computer_that_does_not_answer_is_not_said_to_be_at_work() {
         &rt,
         "fedora and Mac mini are away, so their routines are not here."
     ));
-    assert!(!shown(&rt, "mc-routine-s-fuzz"));
+    assert!(!shown(&rt, &routine("s-fuzz")));
     let rt = runtime(|s| scenes::alone(s, Place::Computers));
     assert!(!shown(&rt, &format!("mc-computer-line-{FEDORA}")));
+}
+
+/// The key of a routine's row, or of one of its buttons.
+fn routine(id: &str) -> String {
+    let on = if id.ends_with("s-fuzz") {
+        FEDORA
+    } else {
+        THIS_MAC
+    };
+    format!("mc-routine-{id}-{on}")
 }
 
 #[test]
@@ -283,12 +293,12 @@ fn routines_stand_in_the_order_they_run_and_act_on_their_own_computer() {
     let top = |key: &str| rect(&rt, key)[1];
     let order = ["s-flats", "s-fuzz", "s-mail", "a-audit", "a-club"];
     for pair in order.windows(2) {
-        let [a, b] = [pair[0], pair[1]].map(|id| top(&format!("mc-routine-{id}")));
+        let [a, b] = [pair[0], pair[1]].map(|id| top(&routine(id)));
         assert!(a < b, "{pair:?}");
     }
-    press(&mut rt, "mc-routine-run-s-fuzz");
-    press(&mut rt, "mc-routine-pause-s-mail");
-    press(&mut rt, "mc-routine-resume-a-club");
+    press(&mut rt, &routine("run-s-fuzz"));
+    press(&mut rt, &routine("pause-s-mail"));
+    press(&mut rt, &routine("resume-a-club"));
     let want = [
         (FEDORA, "run s-fuzz"),
         (THIS_MAC, "pause s-mail"),
@@ -298,7 +308,7 @@ fn routines_stand_in_the_order_they_run_and_act_on_their_own_computer() {
     assert!(says(&rt, "Starting") && says(&rt, "Pausing"));
     assert!(rt.state.mission.sheet.is_none());
     // A press on one goes to what its last run did.
-    press(&mut rt, "mc-routine-a-audit");
+    press(&mut rt, &routine("a-audit"));
     let open = rt.state.mission.sheet.as_ref();
     assert_eq!(open.and_then(|x| x.thread.as_deref()), Some("x-audit"));
 }
@@ -453,7 +463,7 @@ fn the_wheel_scrolls_the_list_under_it_and_leaves_the_garden_alone() {
     for (place, row) in [
         (Place::Activity, "mc-now-mc-t-club-event"),
         (Place::Agents, "mc-agent-zlo-map"),
-        (Place::Routines, "mc-routine-s-flats"),
+        (Place::Routines, "mc-routine-s-flats-this-mac"),
         (Place::Computers, "mc-computer-this-mac"),
     ] {
         let mut rt = sized((1100., 420.), |s| scenes::day(s, place));

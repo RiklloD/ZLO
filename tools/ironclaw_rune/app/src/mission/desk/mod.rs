@@ -29,7 +29,7 @@ mod going;
 mod lately;
 mod limits;
 mod parts;
-mod routines;
+pub mod routines;
 pub mod scenes;
 mod tabs;
 pub mod timetable;

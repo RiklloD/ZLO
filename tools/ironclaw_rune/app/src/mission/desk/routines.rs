@@ -104,6 +104,46 @@ fn load_one(s: &mut State, key: String) {
     });
 }
 
+/// Computers keep each other's schedules, switched off where they do not
+/// run. Such a copy is no routine of its own: only the one that runs stands
+/// for it, and one paused everywhere stands once, where it last ran.
+fn without_copies(items: Vec<Item>) -> Vec<Item> {
+    let mut paused: HashMap<(Kind, String), Item> = HashMap::new();
+    let mut out: Vec<Item> = Vec::new();
+    for item in items {
+        if !item.paused {
+            out.push(item);
+            continue;
+        }
+        let kept = paused.entry((item.kind, item.id.clone()));
+        kept.and_modify(|kept| {
+            if kept.last.is_none() && item.last.is_some() {
+                *kept = item.clone();
+            }
+        })
+        .or_insert(item);
+    }
+    paused.retain(|(kind, id), _| !out.iter().any(|x| x.kind == *kind && x.id == *id));
+    out.extend(paused.into_values());
+    out
+}
+
+/// The other computers a schedule kept here, `id`, runs on.
+pub fn runs_on(s: &State, id: &str) -> Vec<String> {
+    let here = s.onboarding.computer.key();
+    let lists = &s.mission.desk.routines.lists;
+    machines::fleet(s)
+        .into_iter()
+        .filter(|m| m.key != here)
+        .filter(|m| {
+            lists.get(&m.key).is_some_and(|list| {
+                !list.off && list.schedules.iter().any(|x| x.id == id && x.enabled)
+            })
+        })
+        .map(|m| m.label)
+        .collect()
+}
+
 /// Every routine there is, in the order they run.
 pub fn items(s: &State) -> Vec<Item> {
     let now = s.mission.now_ms();
@@ -123,6 +163,7 @@ pub fn items(s: &State) -> Vec<Item> {
                 .filter_map(|x| timetable::automation(key, x, now)),
         );
     }
+    let mut out = without_copies(out);
     out.sort_by_cached_key(|x| {
         let next = x.next.unwrap_or(i64::MAX);
         (timetable::part(x, now), next, x.name.clone())
@@ -238,7 +279,8 @@ fn line(s: &State, item: Item, on: Option<String>) -> El {
         .join(", ");
     let word = |key: &str, label: &str, what: Act| {
         let of = item.clone();
-        pane::word(s, &format!("mc-routine-{key}-{}", item.id), label)
+        let id = format!("mc-routine-{key}-{}-{}", item.id, item.computer);
+        pane::word(s, &id, label)
             .h(20.)
             .on_press(move |s: &mut State, tx: &mut Tx| act(s, &of, what, tx))
     };
@@ -273,7 +315,8 @@ fn line(s: &State, item: Item, on: Option<String>) -> El {
         }
     };
     let of = item.clone();
-    let mut out = parts::pressed(s, format!("mc-routine-{}", item.id), spoken)
+    let key = format!("mc-routine-{}-{}", item.id, item.computer);
+    let mut out = parts::pressed(s, key, spoken)
         .motion(motion::row_resort())
         .on_press(move |s: &mut State, tx: &mut Tx| open(s, &of, tx));
     out = out.child(el().w(TIME_W).child(if time.is_empty() {
@@ -402,4 +445,51 @@ pub fn view(s: &State) -> El {
         .w_full()
         .h_full()
         .child(parts::scroll("mc-routines-scroll", list).h_full())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(computer: &str, id: &str, paused: bool, ran: bool) -> Item {
+        Item {
+            computer: computer.into(),
+            kind: Kind::Schedule,
+            id: id.into(),
+            name: id.into(),
+            often: "Every day".into(),
+            next: None,
+            paused,
+            last: ran.then(|| timetable::Last {
+                said: "Ran just now".into(),
+                sign: Sign::Still,
+                thread: None,
+            }),
+        }
+    }
+
+    #[test]
+    fn a_copy_kept_on_another_computer_is_no_second_routine() {
+        let mut shown: Vec<(String, String)> = without_copies(vec![
+            item("mac", "mail", true, false),
+            item("fedora", "mail", false, true),
+            // Paused everywhere: where it last ran.
+            item("mac", "water", true, false),
+            item("fedora", "water", true, true),
+            // On both, by the person's own switch.
+            item("mac", "backup", false, false),
+            item("fedora", "backup", false, false),
+        ])
+        .into_iter()
+        .map(|x| (x.id, x.computer))
+        .collect();
+        shown.sort();
+        let want = [
+            ("backup", "fedora"),
+            ("backup", "mac"),
+            ("mail", "fedora"),
+            ("water", "fedora"),
+        ];
+        assert_eq!(shown, want.map(|(a, b)| (a.to_string(), b.to_string())));
+    }
 }

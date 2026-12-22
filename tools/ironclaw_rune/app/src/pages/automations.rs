@@ -463,7 +463,7 @@ fn render_row(s: &State, k: &Kit, a: &RebornAutomationInfo) -> El {
                 .gap(8.)
                 .center_y()
                 .child(name)
-                .child(state_tag(p, a.state))
+                .children(state_tag(p, a.state))
                 .child(actions(buttons)),
         )
         .child(facts_el);
@@ -511,17 +511,17 @@ fn run_keys(id: &str, runs: &[RebornAutomationRecentRunInfo]) -> Vec<String> {
         .collect()
 }
 
-fn state_tag(p: &crate::design::Palette, state: RebornAutomationState) -> El {
-    match state {
-        RebornAutomationState::Active | RebornAutomationState::Scheduled => {
-            tag(p, "Active", Tone::Success)
-        }
-        RebornAutomationState::Paused => tag(p, "Paused", Tone::Warning),
-        RebornAutomationState::Completed => tag(p, "Done", Tone::Secondary),
-        RebornAutomationState::Disabled => tag(p, "Disabled", Tone::Secondary),
-        RebornAutomationState::Inactive => tag(p, "Inactive", Tone::Secondary),
-        RebornAutomationState::Unknown => tag(p, "Unknown", Tone::Secondary),
-    }
+/// What keeps a routine from running; one that runs says when instead.
+fn state_tag(p: &crate::design::Palette, state: RebornAutomationState) -> Option<El> {
+    let said = match state {
+        RebornAutomationState::Active | RebornAutomationState::Scheduled => return None,
+        RebornAutomationState::Paused => "Paused",
+        RebornAutomationState::Completed => "Done",
+        RebornAutomationState::Disabled => "Disabled",
+        RebornAutomationState::Inactive => "Inactive",
+        RebornAutomationState::Unknown => "Unknown",
+    };
+    Some(tag(p, said, Tone::Secondary))
 }
 
 fn schedule_text(source: &RebornAutomationSource) -> String {

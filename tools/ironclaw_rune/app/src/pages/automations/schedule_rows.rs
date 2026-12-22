@@ -12,7 +12,7 @@ use super::{ScheduleAction, form, schedule_act, schedule_key};
 use crate::design::{kit, motion};
 use crate::icons;
 use crate::jobs;
-use crate::mission::desk::timetable;
+use crate::mission::desk::{routines, timetable};
 use crate::pages::common::{
     BASE, Btn, Tone, XS, actions, block_fill, button, button_xs, card, font, glyph, icon_button,
     label, tag,
@@ -57,10 +57,16 @@ fn facts(st: &State, s: &ScheduleInfo, now: i64) -> Vec<String> {
     if let Some(next) = s.next_run_at.filter(|_| s.enabled) {
         facts.push(format!("Next run {}", timetable::until(next, now)));
     }
-    facts.push(
-        timetable::last_run(s, |thread| st.workspace.inbox.row(thread)?.status, now)
-            .map_or_else(|| "Never run".into(), |last| last.said),
-    );
+    let last = timetable::last_run(s, |thread| st.workspace.inbox.row(thread)?.status, now);
+    // One another computer runs is kept here switched off.
+    let elsewhere = (!s.enabled)
+        .then(|| routines::runs_on(st, &s.id))
+        .filter(|on| !on.is_empty());
+    match (last, elsewhere) {
+        (_, Some(on)) => facts.push(format!("Runs on {}", on.join(" and "))),
+        (Some(last), None) => facts.push(last.said),
+        (None, None) => facts.push("Never run".into()),
+    }
     let profile = s.profile_id.as_deref().unwrap_or("default");
     let profile = crate::mission::profile_name(st, profile).unwrap_or_else(|| profile.to_string());
     facts.push(match &s.model {
@@ -161,11 +167,7 @@ pub(super) fn render_schedule(st: &State, k: &Kit, s: &ScheduleInfo) -> El {
         title_row = title_row.child(tag(p, "Webhook", Tone::Secondary));
     }
     title_row = title_row
-        .child(if s.enabled {
-            tag(p, "Active", Tone::Success)
-        } else {
-            tag(p, "Paused", Tone::Warning)
-        })
+        .children((!s.enabled).then(|| tag(p, "Paused", Tone::Secondary)))
         .child(actions([run, pause, edit, delete]));
 
     // Arrives, leaves and glides on the person's own changes
