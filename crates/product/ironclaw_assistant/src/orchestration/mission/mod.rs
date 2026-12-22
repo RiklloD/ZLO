@@ -66,6 +66,11 @@ pub struct MissionGateSources {
     pub approval_requests: Option<Arc<dyn ironclaw_approvals::ApprovalRequestStorePort>>,
 }
 
+/// The documents a thread's latest outcome hands over.
+fn made_of(outcome: Option<&ironclaw_orchestrator::outcomes::OutcomeRecord>) -> Vec<MadeFile> {
+    outcome.and_then(|o| o.made.clone()).unwrap_or_default()
+}
+
 /// The task tree without hidden parents: a link's and an outside agent's
 /// session thread hold no work of their own, so what was delegated through
 /// one stands as a project of its own, as it does in the inbox.
@@ -604,6 +609,7 @@ pub(in crate::orchestration) async fn mission_map(
                     outcome_source: outcome
                         .map(|o| o.source)
                         .or_else(|| edge.summary.as_ref().map(|_| OutcomeSource::ChildResult)),
+                    made: made_of(outcome),
                     live_verb: if child_working { live_verb } else { None },
                     engine: InboxEngine {
                         runtime_id: edge.runtime_id.clone(),
@@ -676,6 +682,7 @@ pub(in crate::orchestration) async fn mission_map(
             state: project_state,
             outcome: outcome.map(in_words),
             outcome_source: outcome.map(|o| o.source),
+            made: made_of(outcome),
             live_verb: if thread.facts.running {
                 live_verb
             } else {
@@ -807,7 +814,9 @@ pub(in crate::orchestration) async fn mission_ledger(
                 .as_deref()
                 .is_some_and(|g| g.to_lowercase().contains(q));
             let matches_outcome = outcome.is_some_and(|o| in_words(o).to_lowercase().contains(q));
-            if !matches_title && !matches_goal && !matches_outcome {
+            let mut made = outcome.iter().flat_map(|o| o.made.iter().flatten());
+            let matches_made = made.any(|m| m.name.to_lowercase().contains(q));
+            if !matches_title && !matches_goal && !matches_outcome && !matches_made {
                 continue;
             }
         }
@@ -818,6 +827,7 @@ pub(in crate::orchestration) async fn mission_ledger(
             goal_objective,
             outcome: outcome.map(in_words),
             outcome_source: outcome.map(|o| o.source),
+            made: made_of(outcome),
             settled_at: rec
                 .and_then(|r| r.settled_at)
                 .unwrap_or(thread.facts.last_activity_at),

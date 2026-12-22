@@ -200,12 +200,13 @@ pub(super) fn nova_tool_specs() -> [(&'static str, &'static str, Value); 7] {
         ),
         (
             MISSION_PRESENT_TOOL,
-            "Take the person's screen somewhere: a project, a profile, a decision that waits for them, put-away work (history), a place in the app, or the walk through everything new, one thing at a time (catch_up).",
+            "Take the person's screen somewhere: a project, a profile, a decision that waits for them, a document a project made (file), put-away work (history), a place in the app, or the walk through everything new, one thing at a time (catch_up).",
             json!({
                 "type": "object",
                 "properties": {
-                    "show": {"type": "string", "enum": ["project", "profile", "decision", "history", "catch_up", "activity", "agents", "browser", "routines", "computers"]},
-                    "project": {"type": "string", "description": format!("show=project. {reference}")},
+                    "show": {"type": "string", "enum": ["project", "file", "profile", "decision", "history", "catch_up", "activity", "agents", "browser", "routines", "computers"]},
+                    "project": {"type": "string", "description": format!("show=project or file. {reference}")},
+                    "file": {"type": "string", "description": "show=file: which of the documents it made, by name; leave out for the first."},
                     "open": {"type": "boolean", "description": "show=project: also open it to read."},
                     "profile": {"type": "string", "description": "show=profile: its id. show=history: its id, or leave out for everybody's."},
                     "decision": {"type": "string", "description": "show=decision: its reference, like !7c1e02."},

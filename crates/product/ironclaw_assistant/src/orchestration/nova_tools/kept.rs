@@ -223,6 +223,10 @@ pub(super) fn project(state: &NovaState, given: &str) -> Option<ProjectView> {
             Some(task) => task.outcome.clone(),
             None => project.outcome.clone(),
         },
+        made: match task {
+            Some(task) => task.made.clone(),
+            None => project.made.clone(),
+        },
         project: Some(project.clone()),
         thread_id: found.thread_id,
         profile_id: found.profile_id,

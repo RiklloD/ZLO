@@ -578,6 +578,7 @@ async fn mission_attention_joins_native_questions_and_cli_approvals_with_safety_
             pending_start: None,
             message: None,
             place: None,
+            file: None,
         },
     )
     .await;
@@ -711,6 +712,7 @@ async fn per_project_read_settle_undo_and_ledger_search() {
                 text: text.into(),
                 source: OutcomeSource::TaskModel,
                 created_at: now,
+                made: None,
             })
             .await
             .unwrap();

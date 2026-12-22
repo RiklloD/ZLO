@@ -264,7 +264,7 @@ fn has_scheme(href: &str) -> bool {
 }
 
 /// `decodeURIComponent`, or the text unchanged when it is not valid.
-fn percent_decode(text: &str) -> String {
+pub(super) fn percent_decode(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

@@ -275,9 +275,22 @@ impl House {
                 text: outcome.into(),
                 source: OutcomeSource::TaskModel,
                 created_at: now,
+                made: None,
             })
             .await
             .unwrap();
+    }
+
+    /// The last answer of `id` names `file`, which is there.
+    async fn made(&self, id: &str, file: &str) {
+        let store = self.engine.store();
+        let latest = store.latest_outcome(&tid(id)).await.unwrap().unwrap();
+        let file = MadeFile {
+            name: file.into(),
+            path: format!("/home/sam/{file}"),
+        };
+        let kept = store.record_made(&tid(id), &latest.run_id, &[file]).await;
+        assert!(kept.unwrap());
     }
 
     async fn mark(&self, id: &str, action: InboxAction) {
@@ -716,6 +729,7 @@ async fn a_private_profile_gives_up_nothing() {
             .await;
         house.project(id, "health", "Blood results").await;
         house.finished(id, "Ferritin is low").await;
+        house.made(id, "Blood values.pdf").await;
         house.waits(id, "open scan.pdf").await;
     }
     let state = here.briefing(false).await;
@@ -1238,6 +1252,64 @@ async fn an_unattended_run_changes_nothing_on_any_computer() {
     )
     .await
     .unwrap();
+}
+
+/// "Open the slides": Nova sees what a result made and opens it on the
+/// person's screen, in their own turn and where its computer answers. Which
+/// file that is, the computer it is on says: she only names it.
+#[tokio::test]
+async fn a_document_a_project_made_is_opened_by_its_name() {
+    let (here, there, links) = two(PeerLinkAccess::Full, false).await;
+    here.made(FLATS, "Three flats.pdf").await;
+    there.made(THESIS, "Chapter 3.docx").await;
+    let state = here.briefing(false).await;
+    assert!(state.contains("(made Three flats.pdf)"), "{state}");
+    assert!(state.contains("(made Chapter 3.docx)"), "{state}");
+    let read = json!({"what": "project", "project": "97fe1a5b"});
+    let read = here.said(MISSION_READ_TOOL, read).await;
+    assert!(
+        read.contains("- Three flats.pdf, at /home/sam/Three flats.pdf"),
+        "{read}"
+    );
+    let found = json!({"what": "search", "query": "docx"});
+    let found = here.said(MISSION_READ_TOOL, found).await;
+    assert!(found.contains("Thesis chapter 3"), "{found}");
+
+    let open = |project: &str| json!({"show": "file", "project": project});
+    // Nobody has the app open to show it in.
+    let nowhere = here
+        .run(MISSION_PRESENT_TOOL, open("97fe1a5b"), false)
+        .await;
+    assert!(nowhere.is_err(), "{nowhere:?}");
+    let app = here.hints.subscribe_for_caller(&House::caller());
+    for (project, file) in [
+        ("97fe1a5b", "/home/sam/Three flats.pdf"),
+        ("3f2a9c1e@robins-mac", "/home/sam/Chapter 3.docx"),
+    ] {
+        let said = here.said(MISSION_PRESENT_TOOL, open(project)).await;
+        assert!(said.starts_with("Opened "), "{said}");
+        let heard = tokio::time::timeout(std::time::Duration::from_secs(5), app.next())
+            .await
+            .unwrap();
+        let event = format!("{heard:?}");
+        assert!(
+            event.contains("open_file") && event.contains(file),
+            "{event}"
+        );
+    }
+
+    let mut other = open("97fe1a5b");
+    other["file"] = json!("/etc/passwd");
+    let refusal = here.refused(MISSION_PRESENT_TOOL, other).await;
+    assert_eq!(refusal.code, "no_such_file");
+    assert!(refusal.message.contains("Three flats.pdf"), "{refusal:?}");
+    let alone = here.run(MISSION_PRESENT_TOOL, open("97fe1a5b"), true).await;
+    assert!(alone.is_err(), "a run nobody asked for opens nothing");
+    links.gone.store(true, Ordering::SeqCst);
+    let away = here
+        .refused(MISSION_PRESENT_TOOL, open("3f2a9c1e@robins-mac"))
+        .await;
+    assert_eq!(away.code, "peer_unreachable");
 }
 
 /// The receiving computer keeps its own fence: whatever a linked computer

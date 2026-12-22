@@ -172,7 +172,11 @@ async fn history_without_a_profile_is_every_profiles() {
 }
 
 /// Transcripts to read, and nobody to ask for a summary.
-struct Transcripts;
+#[derive(Default)]
+struct Transcripts {
+    /// What the last answers name.
+    file: String,
+}
 
 #[async_trait]
 impl ProductSurface for Transcripts {
@@ -193,7 +197,7 @@ impl ProductSurface for Transcripts {
         Ok(ProductSurfaceQueryPage {
             items: vec![json!({ "messages": [
                 { "kind": "user", "content": "How did it go?" },
-                { "kind": "assistant", "content": format!("The work of {thread} is done.") }
+                { "kind": "assistant", "content": format!("The work of {thread} is done.{}", self.file) }
             ] })],
             next_cursor: None,
         })
@@ -246,8 +250,13 @@ async fn old_work_gets_its_line_once_and_no_model_is_asked() {
             .unwrap();
     }
 
-    let transcripts: Arc<dyn ProductSurface> = Arc::new(Transcripts);
-    let writer = super::outcomes::outcomes_on_completion(&engine, &transcripts, Some(hints));
+    let transcripts: Arc<dyn ProductSurface> = Arc::new(Transcripts::default());
+    let writer = super::outcomes::outcomes_on_completion(
+        &engine,
+        &transcripts,
+        Arc::new(super::NoWorkspaceFolders),
+        Some(hints),
+    );
     assert_eq!(writer.fill_in().await, 4, "one that was stopped has none");
     assert_eq!(writer.fill_in().await, 0, "written once");
 
@@ -277,4 +286,131 @@ async fn old_work_gets_its_line_once_and_no_model_is_asked() {
     let old = ThreadId::new("old").unwrap();
     let line = store.latest_outcome(&old).await.unwrap().unwrap();
     assert_eq!(line.created_at, now - 60_000, "it is as old as its turn");
+}
+
+/// `/workspace` is this folder.
+struct Workspace(std::path::PathBuf);
+
+impl super::WorkspaceFolders for Workspace {
+    fn host_folder(&self, _caller: &ProductSurfaceCaller) -> Option<std::path::PathBuf> {
+        Some(self.0.clone())
+    }
+}
+
+/// "The report is done" left the person to look for the report. A result now
+/// says which documents it hands over, one from before that was kept too, and
+/// the history finds the work by the name of its file.
+#[tokio::test]
+async fn what_a_result_made_is_on_the_map_and_in_the_history() {
+    let (dir, _db, engine, _catalog, hints, surface) = setup().await;
+    let store = engine.store();
+    let owner = ProfileOwner::from(&scope());
+    let now = now_ms();
+    for id in ["fresh", "before", "bare"] {
+        let id = ThreadId::new(id).unwrap();
+        engine.ensure_thread(&id, &scope(), None).await.unwrap();
+        let record = TurnLogRecord {
+            id: TurnLogId::generate(),
+            thread_id: id.clone(),
+            run_id: Some(format!("run-{id}")),
+            status: TurnEndStatus::Completed,
+            error: None,
+            started_at: Some(now - 90_000),
+            ended_at: now - 60_000,
+            usage: None,
+        };
+        store.end_turn(&record, TurnState::Idle).await.unwrap();
+    }
+    let line = |id: &str, made| ironclaw_orchestrator::outcomes::OutcomeRecord {
+        thread_id: ThreadId::new(id).unwrap(),
+        run_id: format!("run-{id}"),
+        text: "It is done.".into(),
+        source: OutcomeSource::TaskModel,
+        created_at: now,
+        made,
+    };
+    for record in [line("before", None), line("bare", Some(Vec::new()))] {
+        assert!(store.record_outcome(&record).await.unwrap());
+    }
+
+    let report = dir.path().canonicalize().unwrap().join("Yearly report.pdf");
+    std::fs::write(&report, "%PDF").unwrap();
+    let transcripts: Arc<dyn ProductSurface> = Arc::new(Transcripts {
+        file: format!(" It is in `{}`.", report.display()),
+    });
+    let writer = super::outcomes::outcomes_on_completion(
+        &engine,
+        &transcripts,
+        Arc::new(Workspace(dir.path().to_path_buf())),
+        Some(hints),
+    );
+    assert_eq!(writer.fill_in().await, 1, "the one without a line");
+    assert_eq!(writer.look_into_old().await, 1, "the one from before");
+    assert_eq!(writer.look_into_old().await, 0, "looked into once");
+
+    let map = query_map(&surface).await;
+    let made = |id: &str| {
+        let mut projects = map.profiles.iter().flat_map(|p| &p.projects);
+        let project = projects.find(|p| p.project_id == id).unwrap();
+        project
+            .handed_over()
+            .iter()
+            .map(|f| f.path.clone())
+            .collect::<Vec<_>>()
+    };
+    let path = report.display().to_string();
+    assert_eq!(made("fresh"), [path.clone()]);
+    assert_eq!(made("before"), [path]);
+    assert_eq!(made("bare"), Vec::<String>::new());
+
+    // An app on another computer reads it from here: this one, of a thread of
+    // its own, and no other file.
+    let asks = |thread: &str, path: &std::path::Path| json!({ "thread_id": thread, "path": path.to_str().unwrap() });
+    let read = ProductSurfaceInvokeRequest {
+        operation_id: ironclaw_host_api::ids::CapabilityId::new(
+            crate::reborn_services::PROJECT_FS_READ_COMMAND_ID,
+        )
+        .unwrap(),
+        input: asks("fresh", &report),
+        activity_id: ironclaw_host_api::ids::ActivityId::new(),
+    };
+    let file = surface.invoke(caller(), read).await.unwrap().output;
+    assert_eq!(file["bytes"], json!(b"%PDF"));
+    assert_eq!(file["filename"], "Yearly report.pdf");
+    let beside = report.with_file_name("Private.pdf");
+    std::fs::write(&beside, "mine").unwrap();
+    let stranger = ironclaw_orchestrator::model::ThreadScope {
+        user_id: ironclaw_host_api::ids::UserId::new("u2").unwrap(),
+        ..scope()
+    };
+    for (scope, thread, path) in [
+        (scope(), "fresh", &beside),
+        (scope(), "bare", &report),
+        (stranger, "fresh", &report),
+    ] {
+        let wanted = serde_json::from_value(asks(thread, path)).unwrap();
+        let file = super::made::read(&engine, &scope, &wanted).await.unwrap();
+        assert!(file.is_none(), "{thread} gave out {path:?}");
+    }
+    // A link put in its place leads nowhere.
+    std::fs::remove_file(&report).unwrap();
+    std::os::unix::fs::symlink(&beside, &report).unwrap();
+    let wanted = serde_json::from_value(asks("fresh", &report)).unwrap();
+    assert!(super::made::read(&engine, &scope(), &wanted).await.is_err());
+
+    let id = ThreadId::new("fresh").unwrap();
+    store
+        .inbox_mark(&owner, &id, InboxAction::Settle, None, now)
+        .await
+        .unwrap();
+    let request = ProductSurfaceQueryRequest {
+        view_id: MISSION_LEDGER_VIEW_ID.to_string(),
+        input: json!({"query": "YEARLY"}),
+        cursor: None,
+        limit: None,
+    };
+    let page = surface.query(caller(), request).await.unwrap();
+    let page: MissionLedgerPage = serde_json::from_value(page.items[0].clone()).unwrap();
+    assert_eq!(page.rows.len(), 1, "found by the name of its file");
+    assert_eq!(page.rows[0].made[0].name, "Yearly report.pdf");
 }

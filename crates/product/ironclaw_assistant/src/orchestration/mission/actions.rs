@@ -218,6 +218,7 @@ pub(in crate::orchestration) async fn start_project(
                 }),
                 message: Some(reason.clone()),
                 place: None,
+                file: None,
             },
         );
         return Ok(MissionStartResponse {
@@ -486,10 +487,12 @@ pub(in crate::orchestration) async fn present(
     mut directive: MissionPresentDirective,
     mission_hints: &MissionHintBus,
 ) -> Result<MissionAck, ProductSurfaceError> {
-    // Only an open app can keep something for later.
+    // Only an open app can keep something for later, or open a document.
     if matches!(
         directive.action,
-        MissionPresentAction::HoldWords | MissionPresentAction::HoldStart
+        MissionPresentAction::HoldWords
+            | MissionPresentAction::HoldStart
+            | MissionPresentAction::OpenFile
     ) && !mission_hints.is_watched()
     {
         return Err(ProductSurfaceError::validation(

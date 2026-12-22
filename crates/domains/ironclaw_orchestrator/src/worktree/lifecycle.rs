@@ -99,7 +99,7 @@ fn busy(message: &str) -> OrchestratorError {
 impl Engine {
     /// The folder a thread's agent works in: its worktree (own or shared),
     /// else its profile's folder, else its runtime's default folder.
-    pub(crate) async fn thread_cwd(&self, thread: &ThreadRecord) -> Result<Option<PathBuf>> {
+    pub async fn thread_cwd(&self, thread: &ThreadRecord) -> Result<Option<PathBuf>> {
         if let Some(path) = self.thread_work_dir(&thread.thread_id).await? {
             return Ok(Some(path));
         }

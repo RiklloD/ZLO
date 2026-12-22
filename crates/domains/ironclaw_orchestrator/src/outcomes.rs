@@ -7,12 +7,12 @@
 use std::collections::HashMap;
 
 use ironclaw_host_api::ids::ThreadId;
-use ironclaw_product_contracts::mission::{MAX_OUTCOME_CHARS, OutcomeSource};
+use ironclaw_product_contracts::mission::{MAX_OUTCOME_CHARS, MadeFile, OutcomeSource};
 use libsql::Value;
 
 use crate::error::OrchestratorError;
 use crate::model::Millis;
-use crate::store::{Cols, Store, s};
+use crate::store::{Cols, Store, opt, s};
 
 type Result<T> = std::result::Result<T, OrchestratorError>;
 
@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS orch_outcomes (
   text TEXT NOT NULL,
   source TEXT NOT NULL,
   created_at INTEGER NOT NULL,
+  made TEXT,
   PRIMARY KEY (thread_id, run_id)
 );
 CREATE INDEX IF NOT EXISTS orch_outcomes_thread ON orch_outcomes(thread_id, created_at DESC);
@@ -41,6 +42,9 @@ pub struct OutcomeRecord {
     pub text: String,
     pub source: OutcomeSource,
     pub created_at: Millis,
+    /// The documents its answer hands over; none when nobody has looked for
+    /// them, as in a row from before they were kept.
+    pub made: Option<Vec<MadeFile>>,
 }
 
 fn source_str(source: OutcomeSource) -> &'static str {
@@ -125,37 +129,109 @@ fn read_outcome(r: &libsql::Row) -> Result<OutcomeRecord> {
         text: c.text()?,
         source: parse_source(&c.text()?)?,
         created_at: c.int()?,
+        made: match c.otext()? {
+            Some(raw) => Some(serde_json::from_str(&raw).map_err(|error| {
+                OrchestratorError::Corrupt(format!("orch_outcomes.made: {error}"))
+            })?),
+            None => None,
+        },
     })
 }
 
+fn made_json(made: &[MadeFile]) -> Result<String> {
+    serde_json::to_string(made)
+        .map_err(|error| OrchestratorError::Store(format!("orch_outcomes.made: {error}")))
+}
+
 impl Store {
+    /// Add the documents column to a table from before they were kept.
+    pub(crate) async fn upgrade_outcomes_schema(&self) -> Result<()> {
+        if !self.has_column("orch_outcomes", "made").await? {
+            self.exec("ALTER TABLE orch_outcomes ADD COLUMN made TEXT", vec![])
+                .await?;
+        }
+        Ok(())
+    }
+
     /// Persist one outcome for `(thread_id, run_id)`. Idempotent: if a row
     /// already exists for that run, keeps the first and returns `false`.
     pub async fn record_outcome(&self, record: &OutcomeRecord) -> Result<bool> {
         let Some(bounded) = bound_outcome_text(&record.text, MAX_OUTCOME_CHARS) else {
             return Ok(false);
         };
+        let made = record.made.as_deref().map(made_json).transpose()?;
         let written = self
             .exec(
                 "INSERT OR IGNORE INTO orch_outcomes \
-                 (thread_id, run_id, text, source, created_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                 (thread_id, run_id, text, source, created_at, made) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 vec![
                     s(record.thread_id.as_str()),
                     s(&record.run_id),
                     s(&bounded),
                     s(source_str(record.source)),
                     Value::Integer(record.created_at),
+                    opt(made),
                 ],
             )
             .await?;
         Ok(written > 0)
     }
 
+    /// Say which documents the outcome of `(thread_id, run_id)` hands over,
+    /// when nobody has yet.
+    pub async fn record_made(
+        &self,
+        thread: &ThreadId,
+        run_id: &str,
+        made: &[MadeFile],
+    ) -> Result<bool> {
+        let written = self
+            .exec(
+                "UPDATE orch_outcomes SET made = ?3 \
+                 WHERE thread_id = ?1 AND run_id = ?2 AND made IS NULL",
+                vec![s(thread.as_str()), s(run_id), s(&made_json(made)?)],
+            )
+            .await?;
+        Ok(written > 0)
+    }
+
+    /// Every document `thread`'s results ever handed over.
+    pub async fn made_by(&self, thread: &ThreadId) -> Result<Vec<MadeFile>> {
+        let rows = self
+            .rows(
+                "SELECT thread_id, run_id, text, source, created_at, made \
+                 FROM orch_outcomes WHERE thread_id = ?1 AND made IS NOT NULL",
+                vec![s(thread.as_str())],
+                read_outcome,
+            )
+            .await?;
+        Ok(rows.into_iter().flat_map(|o| o.made).flatten().collect())
+    }
+
+    /// Threads whose latest outcome nobody has looked for documents in, the
+    /// latest first. What broke off handed nothing over.
+    pub async fn outcomes_not_looked_into(&self, limit: u32) -> Result<Vec<(ThreadId, String)>> {
+        self.rows(
+            "SELECT o.thread_id, o.run_id FROM orch_outcomes o \
+             WHERE o.made IS NULL AND o.source != 'error' \
+               AND NOT EXISTS (SELECT 1 FROM orch_outcomes n WHERE n.thread_id = o.thread_id \
+                 AND (n.created_at > o.created_at \
+                   OR (n.created_at = o.created_at AND n.rowid > o.rowid))) \
+             ORDER BY o.created_at DESC LIMIT ?1",
+            vec![Value::Integer(i64::from(limit))],
+            |r| {
+                let mut c = Cols::new(r);
+                Ok((ThreadId::new(c.text()?)?, c.text()?))
+            },
+        )
+        .await
+    }
+
     /// Latest recorded outcome for one thread.
     pub async fn latest_outcome(&self, thread: &ThreadId) -> Result<Option<OutcomeRecord>> {
         self.row(
-            "SELECT thread_id, run_id, text, source, created_at \
+            "SELECT thread_id, run_id, text, source, created_at, made \
              FROM orch_outcomes WHERE thread_id = ?1 \
              ORDER BY created_at DESC, rowid DESC LIMIT 1",
             vec![s(thread.as_str())],
@@ -198,7 +274,7 @@ impl Store {
     ) -> Result<HashMap<String, OutcomeRecord>> {
         let rows = self
             .rows(
-                "SELECT o.thread_id, o.run_id, o.text, o.source, o.created_at \
+                "SELECT o.thread_id, o.run_id, o.text, o.source, o.created_at, o.made \
                  FROM orch_outcomes o \
                  JOIN orch_threads t ON t.thread_id = o.thread_id \
                  WHERE t.tenant_id = ?1 AND t.user_id = ?2 \
@@ -257,6 +333,7 @@ mod tests {
             text: "First answer summarized.".into(),
             source: OutcomeSource::TaskModel,
             created_at: 1_000,
+            made: None,
         };
         assert!(store.record_outcome(&first).await.unwrap());
         // Duplicate write for the same (thread_id, run_id) is ignored.
@@ -277,10 +354,50 @@ mod tests {
             text: "Turn failed: provider rate limit exceeded.".into(),
             source: OutcomeSource::Error,
             created_at: 2_000,
+            made: None,
         };
         assert!(store.record_outcome(&failed).await.unwrap());
         let latest = store.latest_outcome(&thread).await.unwrap().unwrap();
         assert_eq!(latest.run_id, "run-2");
         assert_eq!(latest.source, OutcomeSource::Error);
+    }
+
+    /// Rows from before documents were kept say so by having none at all: they
+    /// are looked into once, the latest of a thread alone.
+    #[tokio::test]
+    async fn what_a_turn_handed_over_is_kept_and_old_rows_are_looked_into_once() {
+        let h = harness().await;
+        let store = h.engine.store();
+        let row = |thread: &str, run: &str, at, source, made| OutcomeRecord {
+            thread_id: tid(thread),
+            run_id: run.into(),
+            text: "Done.".into(),
+            source,
+            created_at: at,
+            made,
+        };
+        let slides = vec![MadeFile {
+            name: "Slides, final.pdf".into(),
+            path: "/home/sam/Slides, final.pdf".into(),
+        }];
+        for record in [
+            row("new", "r1", 5, OutcomeSource::Excerpt, Some(slides.clone())),
+            row("old", "r1", 1, OutcomeSource::Excerpt, None),
+            row("old", "r2", 2, OutcomeSource::TaskModel, None),
+            row("fell", "r1", 3, OutcomeSource::Error, None),
+        ] {
+            assert!(store.record_outcome(&record).await.unwrap());
+        }
+        let latest = |thread| async move {
+            let row = store.latest_outcome(&tid(thread)).await.unwrap();
+            row.unwrap().made
+        };
+        assert_eq!(latest("new").await, Some(slides.clone()));
+        let open = store.outcomes_not_looked_into(10).await.unwrap();
+        assert_eq!(open, [(tid("old"), "r2".to_string())]);
+        assert!(store.record_made(&tid("old"), "r2", &slides).await.unwrap());
+        assert!(!store.record_made(&tid("old"), "r2", &[]).await.unwrap());
+        assert_eq!(latest("old").await, Some(slides));
+        assert_eq!(store.outcomes_not_looked_into(10).await.unwrap(), []);
     }
 }

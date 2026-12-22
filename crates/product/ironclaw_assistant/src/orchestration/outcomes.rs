@@ -24,7 +24,9 @@ use ironclaw_orchestrator::model::{ThreadRecord, now_ms};
 use ironclaw_orchestrator::outcomes::{
     EXCERPT_FALLBACK_CHARS, OUTCOME_SYSTEM_PROMPT, OutcomeRecord, bound_outcome_text,
 };
-use ironclaw_product_contracts::mission::{MAX_OUTCOME_CHARS, MissionHintKind, OutcomeSource};
+use ironclaw_product_contracts::mission::{
+    MAX_OUTCOME_CHARS, MadeFile, MissionHintKind, OutcomeSource,
+};
 use ironclaw_product_contracts::surface::{
     ProductSurface, ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceInvokeRequest,
     ProductSurfaceQueryRequest,
@@ -34,6 +36,9 @@ use ironclaw_product_contracts::task_models::{
 };
 use serde::Deserialize;
 
+use super::made::Places;
+use super::runtime::IRONCLAW_RUNTIME_ID;
+use super::workspace::WorkspaceFolders;
 use crate::mission_hints::MissionHintBus;
 use crate::reborn_services::TIMELINE_VIEW;
 
@@ -87,11 +92,22 @@ fn build_outcome_prompt(ask: Option<&str>, answer: &str) -> String {
 
 /// The most old threads one start writes a line for.
 const FILL_IN_MAX: u32 = 2_000;
+/// The most old answers one start looks into for documents.
+const LOOK_INTO_MAX: u32 = 300;
 /// Between two of them.
 const FILL_IN_PAUSE: std::time::Duration = std::time::Duration::from_millis(40);
 /// How long after a start the old ones wait: a person who opens the app has
 /// the computer to themselves first.
 const FILL_IN_AFTER: std::time::Duration = std::time::Duration::from_secs(20);
+
+fn caller_of(thread: &ThreadRecord) -> ProductSurfaceCaller {
+    ProductSurfaceCaller::new(
+        thread.scope.tenant_id.clone(),
+        thread.scope.user_id.clone(),
+        thread.scope.agent_id.clone(),
+        thread.scope.project_id.clone(),
+    )
+}
 
 /// Who puts a finished turn in a line.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -136,6 +152,7 @@ pub(super) fn in_words(outcome: &OutcomeRecord) -> String {
 pub(super) struct OutcomeGenerator {
     engine: Weak<Engine>,
     surface: Weak<dyn ProductSurface>,
+    workspace: Arc<dyn WorkspaceFolders>,
     running: StdMutex<HashMap<ThreadId, bool>>,
     mission_hints: Option<Arc<MissionHintBus>>,
 }
@@ -144,11 +161,13 @@ impl OutcomeGenerator {
     fn new(
         engine: Weak<Engine>,
         surface: Weak<dyn ProductSurface>,
+        workspace: Arc<dyn WorkspaceFolders>,
         mission_hints: Option<Arc<MissionHintBus>>,
     ) -> Self {
         Self {
             engine,
             surface,
+            workspace,
             running: StdMutex::new(HashMap::new()),
             mission_hints,
         }
@@ -247,6 +266,85 @@ impl OutcomeGenerator {
         written
     }
 
+    /// Look into the latest answer of threads that got their line before
+    /// documents were kept, so what was made last week is a press away too.
+    /// Returns how many of them had made something.
+    pub(super) async fn look_into_old(&self) -> usize {
+        let (Some(engine), Some(surface)) = (self.engine.upgrade(), self.surface.upgrade()) else {
+            return 0;
+        };
+        let store = engine.store();
+        let rows = match store.outcomes_not_looked_into(LOOK_INTO_MAX).await {
+            Ok(rows) => rows,
+            Err(error) => {
+                tracing::debug!(%error, "old outcomes not listed");
+                return 0;
+            }
+        };
+        let mut found = 0;
+        let mut owners = Vec::new();
+        for (id, run) in rows {
+            let Ok(Some(thread)) = store.thread(&id).await else {
+                continue; // silent-ok: a thread that is gone has nothing to show
+            };
+            let caller = caller_of(&thread);
+            let (_, answer) = read_ask_and_final_answer(surface.as_ref(), &caller, &id).await;
+            let made = match &answer {
+                Some(answer) => self.made_in(&engine, &thread, &caller, answer).await,
+                None => Vec::new(),
+            };
+            match store.record_made(&id, &run, &made).await {
+                Ok(true) if !made.is_empty() => {
+                    found += 1;
+                    let owner = (thread.scope.tenant_id, thread.scope.user_id);
+                    if !owners.contains(&owner) {
+                        owners.push(owner);
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::debug!(%error, thread_id = %id, "documents of an old thread not kept");
+                }
+            }
+            tokio::time::sleep(FILL_IN_PAUSE).await;
+        }
+        if let Some(hints) = &self.mission_hints {
+            for (tenant, user) in owners {
+                hints.notify_kind(tenant, Some(user), MissionHintKind::Outcome, None);
+            }
+        }
+        found
+    }
+
+    /// The documents `answer` hands over, looked up on this computer's disk.
+    async fn made_in(
+        &self,
+        engine: &Engine,
+        thread: &ThreadRecord,
+        caller: &ProductSurfaceCaller,
+        answer: &str,
+    ) -> Vec<MadeFile> {
+        let folder = match engine.thread_cwd(thread).await {
+            Ok(folder) => folder,
+            Err(error) => {
+                tracing::debug!(%error, thread_id = %thread.thread_id, "no folder to look for documents in");
+                None
+            }
+        };
+        let places = Places {
+            folder,
+            workspace: self.workspace.host_folder(caller),
+            home: std::env::home_dir(),
+            free: thread.runtime_id.as_str() != IRONCLAW_RUNTIME_ID,
+        };
+        let (answer, since) = (answer.to_string(), thread.created_at);
+        let looked = tokio::task::spawn_blocking(move || places.made_in(&answer, since)).await;
+        looked.unwrap_or_else(|error| {
+            tracing::debug!(%error, "documents of an answer not looked up");
+            Vec::new()
+        })
+    }
+
     async fn generate_if_needed(
         &self,
         thread: &ThreadRecord,
@@ -298,6 +396,7 @@ impl OutcomeGenerator {
                 text: reason.to_string(),
                 source: OutcomeSource::Error,
                 created_at,
+                made: Some(Vec::new()),
             };
             return store
                 .record_outcome(&record)
@@ -309,14 +408,12 @@ impl OutcomeGenerator {
             return Ok(false);
         }
 
-        let caller = ProductSurfaceCaller::new(
-            thread.scope.tenant_id.clone(),
-            thread.scope.user_id.clone(),
-            thread.scope.agent_id.clone(),
-            thread.scope.project_id.clone(),
-        );
-
+        let caller = caller_of(thread);
         let (ask, answer) = read_ask_and_final_answer(surface.as_ref(), &caller, id).await;
+        let made = match &answer {
+            Some(answer) => Some(self.made_in(&engine, thread, &caller, answer).await),
+            None => Some(Vec::new()),
+        };
 
         // 1. Try cheap task model (`BackgroundTask::Outcomes`).
         if writer == Writer::Model
@@ -352,6 +449,7 @@ impl OutcomeGenerator {
                     text: model_text,
                     source: OutcomeSource::TaskModel,
                     created_at,
+                    made,
                 };
                 return store
                     .record_outcome(&record)
@@ -373,6 +471,7 @@ impl OutcomeGenerator {
                 text: summary,
                 source: OutcomeSource::ChildResult,
                 created_at,
+                made,
             };
             return store
                 .record_outcome(&record)
@@ -391,6 +490,7 @@ impl OutcomeGenerator {
                 text: excerpt,
                 source: OutcomeSource::Excerpt,
                 created_at,
+                made,
             };
             return store
                 .record_outcome(&record)
@@ -463,11 +563,13 @@ impl TurnCompletedListener for OutcomeOnCompletion {
 pub(super) fn outcomes_on_completion(
     engine: &Arc<Engine>,
     surface: &Arc<dyn ProductSurface>,
+    workspace: Arc<dyn WorkspaceFolders>,
     mission_hints: Option<Arc<MissionHintBus>>,
 ) -> Arc<OutcomeGenerator> {
     let generator = Arc::new(OutcomeGenerator::new(
         Arc::downgrade(engine),
         Arc::downgrade(surface),
+        workspace,
         mission_hints,
     ));
     engine.add_turn_listener(Arc::new(OutcomeOnCompletion(Arc::clone(&generator))));
@@ -475,8 +577,9 @@ pub(super) fn outcomes_on_completion(
     tokio::spawn(async move {
         tokio::time::sleep(FILL_IN_AFTER).await;
         let written = old.fill_in().await;
-        if written > 0 {
-            tracing::debug!(written, "old threads have an outcome now");
+        let found = old.look_into_old().await;
+        if written + found > 0 {
+            tracing::debug!(written, found, "old threads have an outcome now");
         }
     });
     generator

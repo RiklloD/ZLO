@@ -14,7 +14,7 @@ use super::desk::{
     Call, Found, NovaState, ProjectView, Result, Search, SearchPage, SearchRow, holds, profile_of,
     projects, request,
 };
-use super::words::{names_thread, purpose_from_soul};
+use super::words::{file_names, names_thread, purpose_from_soul};
 
 /// Most rows one search answers.
 const SEARCH_ROWS: usize = 25;
@@ -32,6 +32,7 @@ fn strip_private(map: &mut MissionMap) {
             project.title = "[private]".into();
             project.goal = None;
             project.outcome = None;
+            project.made.clear();
             project.live_verb = None;
             project.worktree_branch = None;
             project.tasks.clear();
@@ -187,6 +188,7 @@ impl Call<'_> {
             })
             .or_else(|| record.and_then(|r| r.title.clone()))
             .unwrap_or(answer.title);
+        let latest = self.engine.store().latest_outcome(&id).await?;
         Ok(ProjectView {
             thread_id: id.to_string(),
             profile_id,
@@ -200,6 +202,7 @@ impl Call<'_> {
             last_active_at: facts.map_or(0, |f| f.last_activity_at),
             project,
             outcome: answer.outcome,
+            made: latest.and_then(|o| o.made).unwrap_or_default(),
             answer: answer.answer,
             truncated: answer.truncated,
         })
@@ -229,6 +232,7 @@ impl Call<'_> {
                     profile_id: profile.profile_id.clone(),
                     title: p.title.clone(),
                     outcome: p.outcome.clone(),
+                    made: p.handed_over().to_vec(),
                     put_away_at: None,
                     last_opened_at: opened(&p.project_id),
                     last_active_at: p.last_activity_at,
@@ -255,6 +259,7 @@ impl Call<'_> {
                     profile_id: r.profile_id,
                     title: r.title,
                     outcome: r.outcome,
+                    made: r.made,
                     put_away_at: Some(r.settled_at),
                     last_active_at: r.last_activity_at,
                 };
@@ -287,9 +292,10 @@ impl Call<'_> {
             .into_iter()
             .filter_map(|(row, more)| {
                 let hay = format!(
-                    "{} {more} {}",
+                    "{} {more} {} {}",
                     row.title,
-                    row.outcome.as_deref().unwrap_or_default()
+                    row.outcome.as_deref().unwrap_or_default(),
+                    file_names(&row.made)
                 )
                 .to_lowercase();
                 let hits = words.iter().filter(|w| hay.contains(w.as_str())).count();

@@ -18,7 +18,7 @@ use super::digest::{FULL_BYTES, Page, is_working, name_of, page};
 use super::garden::{AWAY, Computer, Garden, Refusal, View};
 use super::kept;
 use super::routines::{RoutineAction, RoutineChange, RoutineList, RoutineRow};
-use super::words::{ago, decision_ref, kind_word, line, quote, span};
+use super::words::{ago, decision_ref, file_names, kind_word, line, quote, span};
 use super::{
     MISSION_PRESENT_TOOL, MISSION_READ_TOOL, MISSION_SCHEDULE_TOOL, MISSION_START_TOOL,
     MISSION_STOP_TOOL, MISSION_TELL_TOOL, MISSION_TIDY_TOOL,
@@ -206,6 +206,9 @@ impl Garden<'_> {
             if let Some(outcome) = &row.outcome {
                 out.push_str(&format!(": {}", line(outcome, 160)));
             }
+            if !row.made.is_empty() {
+                out.push_str(&format!(" (made {})", file_names(&row.made)));
+            }
         }
         if total > 25 {
             out.push_str("\nOlder ones are left out; narrow it with more words or since.");
@@ -288,6 +291,13 @@ fn project_text(computer: &Computer, view: &ProjectView, now: Millis) -> String 
             if let Some(said) = task.outcome.as_ref().or(task.live_verb.as_ref()) {
                 out.push_str(&format!(": {}", line(said, 160)));
             }
+        }
+    }
+    if !view.made.is_empty() {
+        out.push_str("\nMade:");
+        for file in &view.made {
+            let (name, path) = (line(&file.name, 80), line(&file.path, 300));
+            out.push_str(&format!("\n- {name}, at {path}"));
         }
     }
     match &view.answer {
@@ -874,6 +884,7 @@ enum Show {
     Browser,
     Routines,
     Computers,
+    File,
 }
 
 #[derive(Deserialize)]
@@ -886,6 +897,7 @@ struct PresentArgs {
     profile: Option<String>,
     decision: Option<String>,
     suggestion: Option<String>,
+    file: Option<String>,
 }
 
 fn directive(action: MissionPresentAction) -> MissionPresentDirective {
@@ -898,6 +910,7 @@ fn directive(action: MissionPresentAction) -> MissionPresentDirective {
         pending_start: None,
         message: None,
         place: None,
+        file: None,
     }
 }
 
@@ -949,6 +962,11 @@ impl Garden<'_> {
                 self.show_decision(&computers, &reference, given(args.suggestion))
                     .await
             }
+            Show::File => {
+                let reference = given(args.project).ok_or_else(|| missing("a project"))?;
+                self.show_file(&computers, here, &reference, given(args.file))
+                    .await
+            }
             _ => {
                 let reference = given(args.project).ok_or_else(|| missing("a project"))?;
                 let (computer, project) = self.find(&computers, &reference)?;
@@ -979,6 +997,61 @@ impl Garden<'_> {
                 .to_string())
             }
         }
+    }
+
+    /// Open a document a project made, by its name: which file that is, the
+    /// computer it is on says, never the one who asks.
+    async fn show_file(
+        &self,
+        computers: &[Computer],
+        here: &Computer,
+        reference: &str,
+        wanted: Option<String>,
+    ) -> Said {
+        let (computer, project) = self.find(computers, reference)?;
+        if computer.away_since().is_some() {
+            return Err(Refusal::new(
+                AWAY,
+                format!(
+                    "{} is away, and the file is on it: it can be opened once that is back.",
+                    line(&computer.label, 40)
+                ),
+            ));
+        }
+        let view: ProjectView = self.ask(computer, NovaOp::Project { project }).await?;
+        let made = match &view.project {
+            Some(p) if view.made.is_empty() => p.handed_over(),
+            _ => view.made.as_slice(),
+        };
+        let Some(first) = made.first() else {
+            return Err(Refusal::new(
+                "nothing_made",
+                "Its last answer names no document that is there. Show the project instead.",
+            ));
+        };
+        let file = match &wanted {
+            None => first,
+            Some(name) => {
+                let name = name.to_lowercase();
+                let whole = made.iter().find(|f| f.name.to_lowercase() == name);
+                whole
+                    .or_else(|| made.iter().find(|f| f.name.to_lowercase().contains(&name)))
+                    .ok_or_else(|| {
+                        Refusal::new(
+                            "no_such_file",
+                            format!("It made {}; none is called that.", file_names(made)),
+                        )
+                    })?
+            }
+        };
+        let shown = MissionPresentDirective {
+            profile_id: Some(view.profile_id.clone()),
+            thread_id: Some(view.thread_id.clone()),
+            file: Some(file.path.clone()),
+            ..directive(MissionPresentAction::OpenFile)
+        };
+        self.show(here, shown).await?;
+        Ok(format!("Opened {}.", line(&file.name, 80)))
     }
 
     async fn show(&self, on: &Computer, directive: MissionPresentDirective) -> Said {

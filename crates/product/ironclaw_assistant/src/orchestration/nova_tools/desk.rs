@@ -83,10 +83,13 @@ impl NovaOp {
             | Self::Search(_)
             | Self::Routines
             | Self::Start { .. } => true,
-            // Words kept for later are words sent, and a start is a start.
+            // Words kept for later are words sent, and a start is a start. A
+            // document opens when the person asks to see it.
             Self::Present { directive } => !matches!(
                 directive.action,
-                MissionPresentAction::HoldWords | MissionPresentAction::HoldStart
+                MissionPresentAction::HoldWords
+                    | MissionPresentAction::HoldStart
+                    | MissionPresentAction::OpenFile
             ),
             Self::Tell { .. } | Self::Stop { .. } | Self::Tidy(_) | Self::Routine(_) => false,
         }
@@ -176,6 +179,9 @@ pub(super) struct ProjectView {
     pub last_active_at: Millis,
     #[serde(default)]
     pub outcome: Option<String>,
+    /// The documents its last answer hands over.
+    #[serde(default)]
+    pub made: Vec<MadeFile>,
     #[serde(default)]
     pub answer: Option<String>,
     #[serde(default)]
@@ -201,6 +207,8 @@ pub(super) struct SearchRow {
     pub title: String,
     #[serde(default)]
     pub outcome: Option<String>,
+    #[serde(default)]
+    pub made: Vec<MadeFile>,
     #[serde(default)]
     pub put_away_at: Option<Millis>,
     #[serde(default)]

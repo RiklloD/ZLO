@@ -20,6 +20,7 @@ mod history_ingest;
 mod history_tests;
 mod inbox;
 mod inbox_cache;
+mod made;
 mod mentions;
 #[cfg(test)]
 mod mentions_surface_tests;
@@ -131,13 +132,13 @@ pub fn orchestrate(
     engine.start(std::time::Duration::from_secs(2));
     let surface: Arc<dyn ProductSurface> = Arc::new(
         OrchestratedProductSurface::new(inner, Arc::clone(engine), cli_bridge)
-            .with_workspace_folders(workspace)
+            .with_workspace_folders(Arc::clone(&workspace))
             .with_triage_sessions(triage_sessions)
             .with_inbox_hints(Arc::clone(&inbox_hints))
             .with_mission_hints(Arc::clone(&mission_hints))
             .with_mission_gate_sources(mission_gates),
     );
     inbox::title_on_completion(engine, &surface, Some(inbox_hints));
-    outcomes::outcomes_on_completion(engine, &surface, Some(mission_hints));
+    outcomes::outcomes_on_completion(engine, &surface, workspace, Some(mission_hints));
     surface
 }

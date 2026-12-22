@@ -17,6 +17,9 @@ use crate::inbox::{GoalRecord, InboxEngine};
 /// Maximum UTF-8 character length of a stored outcome summary.
 pub const MAX_OUTCOME_CHARS: usize = 280;
 
+/// Maximum number of documents one finished turn is said to hand over.
+pub const MAX_MADE_FILES: usize = 3;
+
 /// Maximum number of recent settled timestamps returned for profile core notches.
 pub const MAX_RECENT_SETTLED_NOTCHES: usize = 18;
 
@@ -75,6 +78,15 @@ fn default_true() -> bool {
     true
 }
 
+/// A document a finished turn hands over: its answer names it, and it is
+/// there on the computer the turn ran on.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct MadeFile {
+    pub name: String,
+    /// Absolute, on the computer the turn ran on.
+    pub path: String,
+}
+
 /// Static warning indicator when a running turn crosses a tool-call or spend
 /// threshold (runaway-agent visibility without animation cost).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,6 +112,8 @@ pub struct MapTask {
     pub outcome: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome_source: Option<OutcomeSource>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub made: Vec<MadeFile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_verb: Option<String>,
     pub engine: InboxEngine,
@@ -133,6 +147,8 @@ pub struct MapProject {
     pub outcome: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome_source: Option<OutcomeSource>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub made: Vec<MadeFile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_verb: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -159,6 +175,20 @@ pub struct MapProject {
     pub heat: Option<TaskHeat>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tasks: Vec<MapTask>,
+}
+
+impl MapProject {
+    /// The documents its result hands over: its own, else those of the
+    /// newest of its tasks that has any.
+    pub fn handed_over(&self) -> &[MadeFile] {
+        if !self.made.is_empty() {
+            return &self.made;
+        }
+        let tasks = self.tasks.iter().filter(|t| !t.made.is_empty());
+        tasks
+            .max_by_key(|t| t.last_activity_at)
+            .map_or(&[], |t| &t.made)
+    }
 }
 
 /// One profile seat on the Mission Control map.
@@ -364,6 +394,8 @@ pub enum MissionPresentAction {
     HoldWords,
     /// Keep `pending_start` until the computer it names answers.
     HoldStart,
+    /// Open `file`, one of the documents `thread_id` made.
+    OpenFile,
     /// An action this build does not know (a newer gateway's): ignored.
     #[serde(other)]
     Unknown,
@@ -415,6 +447,9 @@ pub struct MissionPresentDirective {
     /// With [`MissionPresentAction::OpenPlace`]: which one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<MissionPlace>,
+    /// With [`MissionPresentAction::OpenFile`]: its path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
 }
 
 /// One SSE frame on `mission.events`.
@@ -442,6 +477,8 @@ pub struct MissionLedgerRow {
     pub outcome: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome_source: Option<OutcomeSource>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub made: Vec<MadeFile>,
     pub settled_at: i64,
     pub last_activity_at: i64,
     #[serde(default)]

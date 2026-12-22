@@ -299,7 +299,7 @@ impl Store {
         Ok(())
     }
 
-    async fn has_column(&self, table: &str, column: &str) -> Result<bool> {
+    pub(crate) async fn has_column(&self, table: &str, column: &str) -> Result<bool> {
         let present = self
             .rows(&format!("PRAGMA table_info({table})"), vec![], |r| {
                 let mut c = Cols::new(r);

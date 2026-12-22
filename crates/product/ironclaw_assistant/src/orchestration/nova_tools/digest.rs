@@ -18,7 +18,7 @@ use ironclaw_product_contracts::surface::ProductSurfaceCaller;
 use super::NovaSurfaceHandle;
 use super::desk::{is_gate, projects};
 use super::garden::{Computer, Garden, Sight, View};
-use super::words::{ago, decision_ref, kind_word, line, span};
+use super::words::{ago, decision_ref, file_names, kind_word, line, span};
 
 /// How long the page may get on an ordinary turn, and when it is asked for
 /// (one profile's, or all of it).
@@ -312,6 +312,10 @@ impl Page<'_> {
                         let mut text = format!("{head}, {}", ago(at, self.now));
                         if let Some(outcome) = outcome_of(project) {
                             text.push_str(&format!(": {}", line(outcome, chars)));
+                        }
+                        let made = file_names(project.handed_over());
+                        if !made.is_empty() {
+                            text.push_str(&format!(" (made {made})"));
                         }
                         parts.finished.push((-at, text));
                     } else if project.state == MapProjectState::CompleteRead {

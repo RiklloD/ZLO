@@ -1112,6 +1112,14 @@ impl ProductSurface for OrchestratedProductSurface {
         {
             return Ok(ProductSurfaceInvokeResponse { output });
         }
+        if operation == crate::reborn_services::PROJECT_FS_READ_COMMAND_ID {
+            let wanted = decode(request.input.clone())?;
+            if let Some(file) = super::made::read(&self.engine, &scope, &wanted).await? {
+                let output =
+                    serde_json::to_value(file).map_err(ProductSurfaceError::internal_from)?;
+                return Ok(ProductSurfaceInvokeResponse { output });
+            }
+        }
         // A moved thread is closed to a retry of one of its runs too.
         if operation == crate::reborn_services::RETRY_RUN_COMMAND_ID
             && let Some(id) = request

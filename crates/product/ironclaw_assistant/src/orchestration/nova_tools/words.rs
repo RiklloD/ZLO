@@ -2,12 +2,18 @@
 //! short references she passes back.
 
 use ironclaw_orchestrator::model::Millis;
-use ironclaw_product_contracts::mission::AttentionKind;
+use ironclaw_product_contracts::mission::{AttentionKind, MadeFile};
 use sha2::{Digest, Sha256};
 
 const MINUTE: Millis = 60_000;
 const HOUR: Millis = 60 * MINUTE;
 const DAY: Millis = 24 * HOUR;
+
+/// The names of `files`, one after the other.
+pub(super) fn file_names(files: &[MadeFile]) -> String {
+    let each = files.iter().map(|f| line(&f.name, 80));
+    each.collect::<Vec<_>>().join(", ")
+}
 
 /// `text` as one line of at most `max` characters. Angle and square brackets
 /// go: nothing an agent wrote can close the block it is quoted in, or pass
