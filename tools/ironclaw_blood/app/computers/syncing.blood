@@ -1,0 +1,301 @@
+/// Settings, profiles, prompts, approvals, skills, memory, providers and keys kept the same on
+/// this computer and every other connected one (`remote/config_sync.rs`). The app carries: it
+/// reads and writes both sides over connections it holds. The later change wins, or the main
+/// computer's when the person named one. Sign-ins of coding agents are never carried.
+///
+/// No timer: a computer is checked when it connects, when the window comes back after a minute,
+/// when the person leaves a page (a setting may have changed), and on "Sync now".
+namespace zlo.computers.syncing
+
+priv const FRONT_GAP_MS: i64 = 60_000
+priv const PAGE_GAP_MS: i64 = 10_000
+
+pub enum Phase {
+    Pending
+    /// Everything already matched.
+    Matches
+    Synced(zlo.client.config_sync_engine.SyncReport)
+    /// That side is older than settings sync.
+    NeedsUpdate(zlo.client.config_sync_engine.Side)
+    Failed(str)
+}
+
+pub struct Row {
+    pub phase: Phase = .Pending
+    pub running: bool = false
+    on: (u64, u64) = (0, 0)
+    checked_ms: i64 = 0
+    due: bool = true
+    /// The next pass reads both sides afresh.
+    afresh: bool = false
+    memo: zlo.client.config_sync_engine.SyncMemo
+    /// Sections waiting for that computer's engine to restart, and for this one's. Kept across
+    /// passes, forgotten with the connection.
+    pub restart: Vec<str> = []
+    pub restart_here: Vec<str> = []
+}
+
+pub fn Row.new() -> Row { Row { memo: zlo.client.config_sync_engine.SyncMemo.new() } }
+
+pub struct Part {
+    pub rows: Map<str, Row> = Map.new()
+    /// This computer's id, and the main computer, as its engine knows them; none until read, or
+    /// from an engine that predates main computers.
+    pub here: str = ""
+    pub primary: Option<zlo.client.config_sync.SyncPrimary> = .None
+    /// Why the last choice of a main computer did not take.
+    pub error: str = ""
+    busy: bool = false
+    stale: bool = false
+}
+
+/// What a pass ended with.
+pub enum Pass { Done { outcome: zlo.client.config_sync.SyncOutcome, memo: zlo.client.config_sync_engine.SyncMemo }, Failed(zlo.client.Failure) }
+
+pub enum Msg {
+    Now { key: str }
+    Switch { key: str, on: bool }
+    Passed { key: str, on: (u64, u64), pass: Pass }
+    Main { got: Result<(str, Option<zlo.client.config_sync.SyncPrimary>), zlo.client.Failure> }
+    /// The person named the main computer; none for no main computer.
+    Choose { id: Option<str> }
+    Chosen { primary: zlo.client.config_sync.SyncPrimary, why: Option<zlo.client.Failure> }
+}
+
+pub enum Job {
+    Pass { key: str, on: (u64, u64), here: zlo.client.Client, there: zlo.client.Client, memo: zlo.client.config_sync_engine.SyncMemo, afresh: bool }
+    Main { client: zlo.client.Client }
+    Choose { client: zlo.client.Client, here: str, primary: zlo.client.config_sync.SyncPrimary }
+}
+
+pub fn enabled(s: zlo.State, key: str) -> bool { !s.prefs.config_sync_off.contains(key) }
+
+pub fn running(s: zlo.State, key: str) -> bool { s.computers.sync.rows.get_view(key) is .Some(r) && r.running }
+
+pub fn main_id(s: zlo.State) -> Option<str> { if s.computers.sync.primary is .Some(p) { p.environment_id.clone() } else { .None } }
+
+fn mark_due(mut s: zlo.State, gap: i64) {
+    for key in s.computers.sync.rows.keys() {
+        let r = s.computers.sync.rows.lookup(key) ?? continue
+        if s.wall_ms - r.checked_ms >= gap { s.computers.sync.rows.insert(key, Row { due: true, ..r }) }
+    }
+}
+
+pub fn front(mut s: zlo.State) { mark_due(mut s, FRONT_GAP_MS); sync(mut s) }
+
+/// The person went to another page.
+pub fn page_changed(mut s: zlo.State) {
+    if s.fixture { return }
+    mark_due(mut s, PAGE_GAP_MS)
+    if s.page is .Computers { read_main(mut s) }
+    sync(mut s)
+}
+
+fn stop(mut s: zlo.State, key: str) { s.stop("sync-$key") }
+
+/// Starts the passes that are due, and stops those whose computer or connection went.
+pub fn sync(mut s: zlo.State) {
+    if s.fixture { return }
+    let lines = zlo.computers.peers.lines(s)
+    for key in s.computers.sync.rows.keys() {
+        if !lines.any({ l => l.key == key }) { stop(mut s, key); let _ = s.computers.sync.rows.shift_remove(key) }
+    }
+    let home = lines.find_index({ l => l.key == zlo.peers.THIS })
+    for l in lines {
+        if l.key == zlo.peers.THIS { continue }
+        let row = s.computers.sync.rows.lookup(l.key) ?? Row.new()
+        let over: (u64, u64) = (if home is .Some(i) { lines[i].generation } else { 0 }, l.generation)
+        // A pass belongs to the two connections it began on; when either is replaced it is stopped.
+        if row.running && row.on != over { stop(mut s, l.key); row.running = false; row.due = true }
+        let .Some(i) = home else { s.computers.sync.rows.insert(l.key.clone(), row); continue }
+        if row.running || !row.due || !enabled(s, l.key) { if enabled(s, l.key) { s.computers.sync.rows.insert(l.key.clone(), row) }; continue }
+        s.run("sync-${l.key}", .Computers(.Sync(.Pass { key: l.key.clone(), on: over, here: lines[i].client.clone(), there: l.client.clone(), memo: row.memo.clone(), afresh: row.afresh })))
+        s.computers.sync.rows.insert(l.key.clone(), Row { running: true, on: over, due: false, afresh: false, ..row })
+    }
+}
+
+fn read_main(mut s: zlo.State) {
+    if s.fixture || s.computers.app_only { return }
+    let .Some(client) = zlo.computers.peers.client(s, zlo.peers.THIS) else { return }
+    if s.computers.sync.busy { s.computers.sync.stale = true; return }
+    s.computers.sync.busy = true
+    s.computers.sync.stale = false
+    s.run("", .Computers(.Sync(.Main { client })))
+}
+
+fn now(mut s: zlo.State, key: str) {
+    let row = s.computers.sync.rows.lookup(key) ?? Row.new()
+    // Asked for by hand: everything is compared again.
+    s.computers.sync.rows.insert(key.clone(), Row { due: true, afresh: true, memo: zlo.client.config_sync_engine.SyncMemo.new(), ..row })
+    sync(mut s)
+}
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Now { key } => now(mut s, key)
+        .Switch { key, on: want } => {
+            let before = s.prefs.keys()
+            s.prefs.config_sync_off.retain { k => k != key }
+            if !want { s.prefs.config_sync_off.push(key.clone()) }
+            s.save_prefs(before)
+            if want { now(mut s, key) } else { stop(mut s, key); let _ = s.computers.sync.rows.shift_remove(key) }
+        }
+        .Passed { key, on: over, pass } => passed(mut s, key, over, move pass)
+        .Main { got } => {
+            s.computers.sync.busy = false
+            if got is .Ok(m) { s.computers.sync.here = m.0.clone(); s.computers.sync.primary = m.1.clone() }
+            if s.computers.sync.stale { read_main(mut s) }
+        }
+        .Choose { id } => {
+            if s.computers.sync.primary is .Some(p) && p.environment_id == id { return }
+            let client = zlo.computers.peers.client(s, zlo.peers.THIS)
+            let .Some(c) = client else { s.computers.sync.error = "ZLO's backend is not running on this computer"; return }
+            if s.computers.sync.here.is_empty() { s.computers.sync.error = "ZLO's backend is not running on this computer"; return }
+            s.computers.sync.busy = true
+            s.computers.sync.error = ""
+            s.run("", .Computers(.Sync(.Choose { client: c, here: s.computers.sync.here.clone(), primary: zlo.client.config_sync.SyncPrimary { environment_id: id, set_at: s.wall_ms } })))
+        }
+        .Chosen { primary, why } => {
+            s.computers.sync.busy = false
+            if why is .Some(f) { s.computers.sync.error = zlo.computers.roles.first_line(f.message); return }
+            s.computers.sync.primary = .Some(primary)
+            // Every computer hears of it now, not on the next check.
+            for key in s.computers.sync.rows.keys() { now(mut s, key) }
+        }
+    }
+}
+
+fn passed(mut s: zlo.State, key: str, over: (u64, u64), move pass: Pass) {
+    let row = s.computers.sync.rows.lookup(key) ?? return
+    if !row.running || row.on != over { return }
+    row.running = false
+    row.checked_ms = s.wall_ms
+    let profiles = false
+    match move pass {
+        .Failed(f) => {
+            // What an interrupted pass left is unknown; one cut off by a busy or briefly absent side
+            // keeps what earlier passes settled.
+            if !f.retryable { row.memo = zlo.client.config_sync_engine.SyncMemo.new() }
+            row.phase = .Failed(zlo.computers.roles.first_line(f.message))
+        }
+        .Done { outcome, memo } => {
+            row.memo = memo
+            row.phase = match outcome {
+                .UpToDate => .Matches
+                .Unsupported(side) => .NeedsUpdate(side)
+                .Applied(report) => {
+                    for x in report.restart_required { if !row.restart.contains(x) { row.restart.push(x.clone()) } }
+                    for x in report.restart_source { if !row.restart_here.contains(x) { row.restart_here.push(x.clone()) } }
+                    profiles = report.applied.contains(.Profiles)
+                    .Synced(report.clone())
+                }
+            }
+        }
+    }
+    s.computers.sync.rows.insert(key.clone(), row)
+    // Profiles written on either side show in the lists now.
+    if profiles { zlo.inbox.on(mut s, .Refresh); zlo.computers.peers.refresh(mut s) }
+    // A pass may have brought a main computer chosen elsewhere.
+    if s.page is .Computers { read_main(mut s) }
+}
+
+// --- words ---
+
+@derive(Copy, Eq, Show) pub enum Tone { Quiet, Good, Warn, Bad }
+
+/// One computer's line on the page. `notes`: all the last pass had to say, when that is more
+/// than one thing.
+@derive(Eq, Show)
+pub struct Line { pub text: str, pub notes: Vec<str> = [], pub tone: Tone = .Quiet, pub on: bool = true, pub can_sync: bool = false }
+
+pub fn line(s: zlo.State, key: str, label: str) -> Option<Line> {
+    if s.computers.app_only || key == zlo.peers.THIS { return .None }
+    if !enabled(s, key) { return .Some(Line { text: "Settings sync with $label is off", on: false }) }
+    if !(zlo.computers.state_of(s, key) is .Connected) { return .None }
+    if !s.fixture && !(zlo.computers.state_of(s, zlo.peers.THIS) is .Connected) { return .Some(Line { text: "Settings sync needs ZLO's backend running on this computer" }) }
+    let row = s.computers.sync.rows.lookup(key) ?? Row.new()
+    if row.running { return .Some(Line { text: "Syncing settings with $label…" }) }
+    let (text, tone): (str, Tone) = match row.phase {
+        .Pending => ("Settings sync with $label is on", .Quiet)
+        .NeedsUpdate(.Target) => ("Update ZLO on $label to sync settings", .Warn)
+        .NeedsUpdate(.Source) => ("Update ZLO on this computer to sync settings", .Warn)
+        .Failed(why) => ("Settings sync failed: $why", .Bad)
+        .Matches => settled(row, label)
+        .Synced(r) => if r.through_main is .Some(id) {
+            ("$label and this computer each sync with the main computer, ${computer_label(s, id)}", .Quiet)
+        } else if !r.skipped.is_empty() {
+            ("Settings synced, except ${domain(r.skipped[0].domain)}: ${r.skipped[0].reason}", .Warn)
+        } else if !r.warnings.is_empty() {
+            let more = r.warnings.len() - 1
+            ("Settings synced. Note: ${r.warnings[0]}${if more == 0 { "" } else { " (and $more more)" }}", .Warn)
+        } else { settled(row, label) }
+    }
+    let notes: Vec<str> = []
+    if row.phase is .Synced(r) && r.through_main is .None {
+        for x in r.skipped { notes.push("${domain(x.domain)}: ${x.reason}") }
+        for w in r.warnings { notes.push(w.clone()) }
+    }
+    if notes.len() < 2 { notes = [] }
+    .Some(Line { text, notes, tone, can_sync: true })
+}
+
+fn settled(row: Row, label: str) -> (str, Tone) {
+    if !row.restart.is_empty() { ("Settings synced. Restart ZLO's backend on $label to finish (${std.text.join(row.restart, ", ")})", .Warn) }
+    else if !row.restart_here.is_empty() { ("Settings synced. Restart ZLO's backend on this computer to finish (${std.text.join(row.restart_here, ", ")})", .Warn) }
+    else { ("In sync with $label. Sign in to coding CLIs and plugins, and connect channels, on each computer", .Good) }
+}
+
+fn domain(d: zlo.client.config_sync.ConfigSyncDomain) -> str { d.text().replace("_", " ") }
+
+/// A computer's name by its id, as the page shows it.
+pub fn computer_label(s: zlo.State, id: str) -> str {
+    if !s.computers.sync.here.is_empty() && s.computers.sync.here == id { return zlo.computers.here_label(s) }
+    if s.computers.registry.get(id) is .Some(e) { e.label.clone() } else { "a computer not saved here" }
+}
+
+/// What removing something that syncs does elsewhere, said while the person is asked to confirm
+/// it; empty when no other computer shares its settings with the one in use.
+pub fn removed_there_too(s: zlo.State) -> str {
+    let used = s.computers.focus.key
+    let names: Vec<str> = []
+    let any = false
+    for key in s.computers.sync.rows.keys_view() { if enabled(s, key) { any = true } }
+    if !any { return "" }
+    if used != zlo.peers.THIS { names.push(zlo.computers.here_label(s)) }
+    for e in s.computers.registry.environments {
+        if e.environment_id != used && s.computers.sync.rows.contains(e.environment_id) && enabled(s, e.environment_id) { names.push(e.label.clone()) }
+    }
+    match names.len() {
+        0 => ""
+        1 => "It goes from ${names[0]} too, which keeps a copy."
+        2 => "It goes from ${names[0]} and ${names[1]} too, which keep a copy."
+        n => "It goes from ${names[0]} and ${n - 1} others too, which keep a copy."
+    }
+}
+
+// --- on a worker ---
+
+pub fn run(move job: Job, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands } {
+    match move job {
+        .Pass { key, on: over, here, there, memo, afresh } => {
+            let pass: Pass = try {
+                let outcome = zlo.client.config_sync.sync_once(here, there, [], mut memo, cancel, afresh)?
+                .Done { outcome, memo: memo.clone() }
+            } catch { f => .Failed(f) }
+            let _ = tell(msgs, wake, .Passed { key, on: over, pass })
+        }
+        .Main { client } => {
+            let got: Result<(str, Option<zlo.client.config_sync.SyncPrimary>), zlo.client.Failure> = try {
+                let m = zlo.client.config_sync.manifest(client, false)?
+                .Ok((m.environment_id.clone(), m.primary.clone()))
+            } catch { f => .Err(f) }
+            let _ = tell(msgs, wake, .Main { got })
+        }
+        .Choose { client, here, primary } => {
+            let why: Option<zlo.client.Failure> = try { zlo.client.config_sync.choose_main(client, here, primary)?; .None } catch { f => .Some(f) }
+            let _ = tell(msgs, wake, .Chosen { primary, why })
+        }
+    }
+}
+
+fn tell(msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, move m: Msg) -> bool needs { zlo.host.Pipe } { zlo.crew.tell(msgs, wake, .Computers(.Sync(move m))) }

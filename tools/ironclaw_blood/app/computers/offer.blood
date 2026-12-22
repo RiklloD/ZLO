@@ -1,0 +1,186 @@
+/// The person's own computers find each other on the tailnet (`remote/tailnet_offer.rs`).
+///
+/// - **The offer.** One of the same Tailscale owner that is not saved yet and takes one-click
+///   pairing shows as one quiet notice. Connect pairs in that click and stays where it is.
+/// - **Pairing back.** An app that paired here named the computer it runs on; this one sees it
+///   among its own engine's devices and pairs back with it by tailnet identity. Never for an
+///   agent link, never for a computer that is not the owner's. A failed try waits, longer each time.
+///
+/// No timer: the tailnet is looked at after the first connection, when the window comes back
+/// after a minute, and when the Computers page opens.
+namespace zlo.computers.offer
+
+priv const FRONT_GAP_MS: i64 = 60_000
+priv const BACK_FIRST_MS: i64 = 30_000
+priv const BACK_MAX_MS: i64 = 1_800_000
+
+pub struct BackOff { pub key: str, pub failures: u64, pub retry_ms: i64 }
+
+pub struct Part {
+    launched: bool = false
+    scanned_ms: i64 = 0
+    /// This computer's own devices are being read: the offer waits, so one about to be paired
+    /// back never flashes up.
+    pub checking: bool = false
+    pub backing: str = ""
+    pub back_off: Vec<BackOff> = []
+    /// The computer the offer's Connect is pairing with.
+    pub connecting: str = ""
+    /// The offer's last failure: which computer, and why.
+    pub error: Option<(str, str)> = .None
+}
+
+@derive(Eq, Show) pub struct Offer { pub id: str, pub label: str, pub origin: str }
+
+pub enum Msg { Connect { id: str }, Dismiss { id: str }, Devices { got: Result<zlo.client.environment_access.DeviceList, zlo.client.Failure> } }
+
+pub enum Job { Devices { client: zlo.client.Client } }
+
+/// The app connected: the first time, it looks around.
+pub fn connected(mut s: zlo.State) { if !s.computers.offer.launched { s.computers.offer.launched = true; scan(mut s) } }
+
+pub fn front(mut s: zlo.State) { if s.computers.offer.launched && s.wall_ms - s.computers.offer.scanned_ms >= FRONT_GAP_MS { scan(mut s) } }
+
+fn scan(mut s: zlo.State) { s.computers.offer.scanned_ms = s.wall_ms; zlo.computers.pairing.discover(mut s) }
+
+/// The tailnet was read: with an unsaved computer of the owner there, this computer's devices
+/// say whether it paired here.
+pub fn discovered(mut s: zlo.State) {
+    s.computers.offer.scanned_ms = s.wall_ms
+    if candidates(s).is_empty() || s.fixture { return }
+    let .Some(client) = zlo.computers.peers.client(s, zlo.peers.THIS) else { return }
+    s.computers.offer.checking = true
+    s.run("", .Computers(.Offer(.Devices { client })))
+}
+
+/// Unsaved computers of the owner that take one-click pairing.
+fn candidates(s: zlo.State) -> Vec<Offer> {
+    let own = zlo.computers.here_id(s) ?? ""
+    [Offer { id: f.descriptor.environment_id.clone(), label: f.descriptor.label.clone(), origin: f.origin.clone() } for f in zlo.computers.pairing.found_unsaved(s)
+        if f.peer.is_self_owner && f.descriptor.pairing.list.contains(.TailnetIdentity) && f.descriptor.environment_id != own]
+}
+
+/// What the corner offers now: not on the Computers page (its own list is there), not while this
+/// computer's devices are read, never one dismissed or being paired back.
+pub fn current(s: zlo.State) -> Option<Offer> {
+    if s.page is .Computers || s.computers.offer.checking { return .None }
+    for o in candidates(s) { if !s.prefs.tailnet_offer_dismissed.contains(o.id) && s.computers.offer.backing != o.id { return .Some(o) } }
+    .None
+}
+
+/// Whether a device speaks for its computer with the owner's authority: the id on its record is
+/// only what the pairing app claimed.
+fn vouches(d: zlo.client.environment_access.DeviceSummary) -> bool {
+    match d.paired_by.known() {
+        .Some(.TailnetIdentity) => true
+        .Some(.OneTimeCode) => !zlo.client.environment_access.DeviceScope.all().any({ x => !d.scopes.list.contains(x) })
+        .None => false
+    }
+}
+
+/// The computer to pair back with: one of the owner's, unsaved, that holds a live app device
+/// here and whose last failed try has waited long enough.
+pub fn pair_back_target(s: zlo.State, devices: [zlo.client.environment_access.DeviceSummary]) -> Option<Offer> {
+    for o in candidates(s) {
+        if s.prefs.tailnet_offer_dismissed.contains(o.id) || s.computers.offer.back_off.any({ b => b.key == o.id && b.retry_ms > s.wall_ms }) { continue }
+        for d in devices {
+            let live = d.peer_link is .None && d.revoked_at is .None && !(d.expires_at is .Some(at) && at.ms <= s.wall_ms)
+            if live && vouches(d) && d.environment_id == .Some(o.id.clone()) { return .Some(o) }
+        }
+    }
+    .None
+}
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Connect { id } => {
+            if !s.computers.pair.busy.is_empty() { return }
+            for o in candidates(s) {
+                if o.id != id { continue }
+                s.computers.offer.connecting = id
+                s.computers.offer.error = .None
+                zlo.computers.pairing.one_click(mut s, o.origin, o.label, .Stay)
+                return
+            }
+        }
+        .Dismiss { id } => if s.computers.offer.connecting != id { s.computers.offer.error = .None; dismiss(mut s, id) }
+        .Devices { got } => {
+            s.computers.offer.checking = false
+            // Another pairing runs: the next look tries again.
+            if got is .Ok(list) && s.computers.pair.busy.is_empty() {
+                if pair_back_target(s, list.devices) is .Some(o) {
+                    s.computers.offer.backing = o.id.clone()
+                    zlo.computers.pairing.one_click(mut s, o.origin, o.label, .Back)
+                }
+            }
+        }
+    }
+}
+
+/// Never offered again on this computer, and not paired back.
+pub fn dismiss(mut s: zlo.State, id: str) {
+    if s.prefs.tailnet_offer_dismissed.contains(id) { return }
+    let before = s.prefs.keys()
+    s.prefs.tailnet_offer_dismissed.push(id.clone())
+    s.save_prefs(before)
+}
+
+/// Paired by the person: a past dismissal or removal is undone.
+pub fn undismiss(mut s: zlo.State, id: str) {
+    if !s.prefs.tailnet_offer_dismissed.contains(id) { return }
+    let before = s.prefs.keys()
+    s.prefs.tailnet_offer_dismissed.retain { d => d != id }
+    s.save_prefs(before)
+}
+
+pub fn failed(mut s: zlo.State, words: str, after: zlo.computers.pairing.After) {
+    if after is .Stay {
+        let id = std.mem.replace(mut s.computers.offer.connecting, "")
+        if !id.is_empty() { s.computers.offer.error = .Some((id, words.clone())) }
+        return
+    }
+    let id = std.mem.replace(mut s.computers.offer.backing, "")
+    if id.is_empty() { return }
+    let failures: u64 = 1
+    for b in s.computers.offer.back_off { if b.key == id { failures = b.failures + 1 } }
+    s.computers.offer.back_off.retain { b => b.key != id }
+    s.computers.offer.back_off.push(BackOff { key: id, failures, retry_ms: s.wall_ms + wait_ms(failures) })
+}
+
+/// Before the next try after `failures`: half a minute, doubling, half an hour at most.
+pub fn wait_ms(failures: u64) -> i64 {
+    let wait = BACK_FIRST_MS
+    for _ in 1..std.num.min<u64>(failures, 17) { wait = std.num.min<i64>(wait * 2, BACK_MAX_MS) }
+    wait
+}
+
+pub fn succeeded(mut s: zlo.State, id: str) {
+    if s.computers.offer.connecting == id { s.computers.offer.connecting = "" }
+    if s.computers.offer.backing == id { s.computers.offer.backing = "" }
+    s.computers.offer.back_off.retain { b => b.key != id }
+    s.computers.offer.error = .None
+}
+
+/// This computer runs its engine with Tailscale up and HTTPS ready, but does not let others in
+/// yet: one click would.
+pub fn access_offer(s: zlo.State) -> bool {
+    let ready = s.computers.pair.tailscale is .Some(.Running(i)) && i.https_ready && !i.dns_name.is_empty() && !i.tailnet_name.is_empty()
+    ready && !s.computers.app_only && s.computers.registry.run_local_backend && !zlo.computers.focus.remote(s)
+        && (s.fixture || s.computers.focus.client is .Some(_)) && !zlo.computers.pairing.access_on(s)
+}
+
+pub fn run(move job: Job, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.client.Wire, zlo.host.Pipe } {
+    let .Devices { client } = move job
+    let got: Result<zlo.client.environment_access.DeviceList, zlo.client.Failure> = try { .Ok(zlo.client.environment_calls.devices(client)?) } catch { f => .Err(f) }
+    let _ = zlo.crew.tell(msgs, wake, .Computers(.Offer(.Devices { got })))
+}
+
+/// The notice in the corner, over any page but Computers.
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let .Some(o) = current(s) else { return }
+    let l = s.l
+    let busy = s.computers.offer.connecting == o.id
+    let words = if busy { "Connecting…" } else if s.computers.offer.error is .Some(e) && e.0 == o.id { e.1.clone() } else { "Connect to start threads on it from here too." }
+    zlo.computers.notice.draw(s, mut v, "tailnet-offer", "${o.label} is on your tailnet", words, if busy { .None } else { .Some(("Connect", .Computers(.Offer(.Connect { id: o.id.clone() })), .Computers(.Offer(.Dismiss { id: o.id.clone() })))) })
+    let _ = l
+}
