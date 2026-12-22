@@ -1,0 +1,193 @@
+/// Staging files for a message. A file picked from disk goes by its path when
+/// the engine runs on this computer and copies it itself, so there is no upload
+/// and no size limit; for an engine on another computer it is read here and
+/// uploads like a generated file. Generated files have no path and upload as
+/// base64 within the gateway's limits, which these checks only apply early, so a
+/// doomed message is stopped with a clear reason.
+namespace zlo.client.attachments
+
+/// `session.attachments`: what the composer may attach. The defaults are for an
+/// engine that does not say.
+@derive(std.Json, std.Eq, std.Show)
+pub struct AttachmentLimits {
+    /// MIME types and `.ext` suffixes, each MIME followed by its extensions.
+    pub accept: Vec<str> = []
+    pub max_count: u64 = 10
+    pub max_file_bytes: u64 = 10_485_760
+    pub max_total_bytes: u64 = 10_485_760
+}
+
+/// One attachment of a message as it is sent: its bytes, or its path on the
+/// engine's own computer. It has no `Show`, which would write the whole file.
+@derive(std.Json, std.Eq)
+pub struct ProductInboundAttachment {
+    pub mime_type: str
+    @std.Json(omit_empty: true) pub filename: Option<str> = .None
+    pub data_base64: str = ""
+    @std.Json(omit_empty: true) pub path: Option<str> = .None
+}
+
+/// What a staged file sends: its bytes, or its path on this computer.
+@derive(std.Eq)
+pub enum Body {
+    Bytes { data: Vec<u8> }
+    Path { path: str }
+}
+
+/// A file ready to send.
+@derive(std.Eq)
+pub struct StagedFile {
+    /// Its own for each staged file; the composer's inline card carries it.
+    pub key: str
+    pub filename: str
+    pub mime_type: str
+    pub size: u64
+    pub body: Body
+}
+
+/// Why a file cannot go with the message, in the words shown.
+@derive(std.Eq, std.Show)
+pub struct AttachError { pub message: str }
+
+priv fn no(message: str) -> AttachError { AttachError { message: message.clone() } }
+
+/// A file made here (a snapshot, a dragged-in thread).
+pub fn StagedFile.from_bytes(filename: str, mime_type: str, move data: Vec<u8>) -> StagedFile needs { std.sys.Random } {
+    StagedFile { key: zlo.client.action_id(), filename: filename.clone(), mime_type: mime_type.clone(), size: data.len(), body: .Bytes { data: move data } }
+}
+
+/// Whether its bytes are sent, not its path.
+pub fn StagedFile.is_upload(f: StagedFile) -> bool { f.body is .Bytes { .. } }
+
+/// The card's second line: the folder it came from, else its size. `home` is the
+/// person's home folder.
+pub fn StagedFile.subtitle(f: StagedFile, home: Option<str>) -> str {
+    match f.body {
+        .Path { path } => location(path, home)
+        .Bytes { .. } => format_bytes(f.size)
+    }
+}
+
+pub fn StagedFile.to_wire(f: StagedFile) -> ProductInboundAttachment {
+    match f.body {
+        .Bytes { data } => ProductInboundAttachment { mime_type: f.mime_type.clone(), filename: .Some(f.filename.clone()), data_base64: std.enc.base64_str(data, .Standard) }
+        .Path { path } => ProductInboundAttachment { mime_type: f.mime_type.clone(), filename: .Some(f.filename.clone()), path: .Some(path.clone()) }
+    }
+}
+
+/// `Downloads/report.pdf` for a file under `home`, else the whole path.
+pub fn location(path: str, home: Option<str>) -> str {
+    if home is .Some(root) && !root.is_empty() && path.starts_with("$root/") { return path[root.len() + 1..].clone() }
+    path.clone()
+}
+
+/// A dropped thread as a text file. `markdown` is the whole thread, from its
+/// first message.
+pub fn thread_file(title: str, markdown: str, limits: AttachmentLimits) -> StagedFile needs { std.sys.Random } fails { AttachError } {
+    let slug = ""
+    let n: u64 = 0
+    for c in title.chars() {
+        if n == 48 { break }
+        if std.text.is_alphanumeric(c) { slug.push_char(c) } else { slug.push("-") }
+        n += 1
+    }
+    let filename = "thread-${slug.trim_matches("-")}.md"
+    let mime_type = mime_for(filename, limits) ?? mime_for("a.txt", limits) ?? fail no("ZLO's engine takes no text files here.")
+    StagedFile.from_bytes(filename, mime_type, std.bytes.of_str(markdown))
+}
+
+/// The MIME type the accept list pairs with this file's extension.
+pub fn mime_for(filename: str, limits: AttachmentLimits) -> Option<str> {
+    let ext = std.path.extension_in(std.path.host_flavor(), filename) ?? return .None
+    let dotted = ".${ext.lower()}"
+    let current: Option<str> = .None
+    for entry in limits.accept {
+        if !entry.starts_with(".") { current = .Some(entry.clone()) } else if entry == dotted { return current }
+    }
+    .None
+}
+
+/// Checks one more file against the limits, given what is staged already. Only
+/// uploads count; a file sent by its path has no limit.
+pub fn check(file: StagedFile, staged: Vec<StagedFile>, limits: AttachmentLimits) fails { AttachError } {
+    if !file.is_upload() { return }
+    let count: u64 = 0
+    let total = file.size
+    for f in staged {
+        if f.is_upload() {
+            count += 1
+            total += f.size
+        }
+    }
+    if count >= limits.max_count { fail no("At most ${limits.max_count} uploaded files per message.") }
+    if file.size > limits.max_file_bytes {
+        fail no("${file.filename} is ${format_bytes(file.size)}; the limit is ${format_bytes(limits.max_file_bytes)} per file.")
+    }
+    if total > limits.max_total_bytes {
+        fail no("Attachments would total ${format_bytes(total)}; the limit is ${format_bytes(limits.max_total_bytes)} per message.")
+    }
+}
+
+/// Where a file picked from disk goes: this computer's engine copies it by its
+/// path; an engine on another computer cannot see this disk, so the file is read
+/// here and uploaded.
+@derive(Copy, Eq, Show)
+pub enum Backend { Local, Remote }
+
+/// Stages a file from disk for `backend`. Local: nothing is read, the engine
+/// copies the file when the message is sent. Remote: the file is read now, up to
+/// the gateway's limit for one file (`check` applies the others), and this
+/// computer's path is never sent.
+pub fn stage(path: str, limits: AttachmentLimits, backend: Backend) -> StagedFile needs { std.sys.Fs, std.sys.Random } fails { AttachError } {
+    let filename = std.path.file_name_in(std.path.host_flavor(), path) ?? "attachment"
+    let meta = try { std.sys.Fs.stat(std.sys.Fs.resolve(path)?)? } catch { e => fail no("$filename: ${e.kind.message()}") }
+    if meta.kind is .Dir {
+        // The agent reads a folder where it is, so only this computer's engine
+        // can take one.
+        if backend is .Remote { fail no("$filename is a folder; another computer can't open $THIS_COMPUTER's folders.") }
+        return StagedFile { key: zlo.client.action_id(), filename, mime_type: "inode/directory", size: 0, body: .Path { path: path.clone() } }
+    }
+    if !(meta.kind is .File) { fail no("$filename is not a file.") }
+    // Any type goes: the agent reads the file with its own tools.
+    let mime_type = mime_for(filename, limits) ?? "application/octet-stream"
+    if backend is .Remote {
+        return StagedFile.from_bytes(filename, mime_type, read_bounded(path, filename, meta.len, limits.max_file_bytes)?)
+    }
+    StagedFile { key: zlo.client.action_id(), filename, mime_type, size: meta.len, body: .Path { path: path.clone() } }
+}
+
+/// Reads a file for upload; one over `max` is refused before it is read, and
+/// again when it grew since.
+priv fn read_bounded(path: str, filename: str, len: u64, max: u64) -> Vec<u8> needs { std.sys.Fs } fails { AttachError } {
+    if len > max { fail too_big(filename, len, max) }
+    let bytes = std.sys.Fs.read_regular_bounded(path, max) catch {
+        e => fail if e.kind is .Invalid { too_big(filename, max + 1, max) } else { no("$filename: ${e.kind.message()}") }
+    }
+    std.bytes.Bytes.into_vec(move bytes)
+}
+
+priv fn too_big(filename: str, size: u64, max: u64) -> AttachError {
+    no("$filename is ${format_bytes(size)}; a file sent to another computer can be at most ${format_bytes(max)}.")
+}
+
+/// Refuses files staged by their path for an engine on another computer (a draft
+/// from before the switch), instead of sending it this computer's paths.
+pub fn local_paths_for_remote(files: Vec<StagedFile>) fails { AttachError } {
+    let names: Vec<str> = [f.filename.clone() for f in files if !f.is_upload()]
+    if names.is_empty() { return }
+    fail no("Attach ${std.text.join(names, ", ")} again: it was added for $THIS_COMPUTER's backend.")
+}
+
+priv const THIS_COMPUTER: str = if std.os.macos() { "this Mac" } else { "this computer" }
+
+pub fn format_bytes(bytes: u64) -> str {
+    if bytes < 1024 { return "$bytes B" }
+    let units = ["KB", "MB", "GB"]
+    let value = bytes.to_f64() / 1024.0
+    let unit: u64 = 0
+    while value >= 1024.0 && unit < units.len() - 1 {
+        value /= 1024.0
+        unit += 1
+    }
+    "${std.text.fmt_f64_fixed(value, 1)} ${units[unit]}"
+}

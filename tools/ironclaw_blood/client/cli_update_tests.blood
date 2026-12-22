@@ -1,0 +1,77 @@
+namespace zlo.client.cli_update
+
+priv const VIEW: str = r#"{"agents":[{"agent":"claude_code","label":"Claude Code","installed":true,"version":"2.1.346","latest":"2.1.350","state":"behind","install":"native","update_command":"claude update","can_update":true,"manual_reason":null,"blocked_reason":null,"running_threads":1,"update":null}],"checked_at":null}"#
+
+priv fn id(raw: str) -> CliAgentId { CliAgentId.of(raw) ?? CliAgentId { raw: "" } }
+
+test "the calls hit their routes and name only the agent" {
+    provide { zlo.client.fake.Loopback } {
+        let c = zlo.client.fake.client()?
+        let port = std.sync.Channel.new<u16>(1)
+        let seen = scope {
+            let t = fork { zlo.client.fake.run(port, [zlo.client.fake.route("/cli-updates", 200, VIEW)]) }
+            c.conn.base_url = zlo.client.fake.ready(port)
+            assert (try view(c)).ok() is .Some(v) && v.agents[0].offers_update()
+            assert (try check(c)).is_ok()
+            assert (try start(c, id("claude_code"))).is_ok()
+            assert (try cancel(c, id("codex"))).is_ok()
+            zlo.client.fake.stop(c)
+            std.tasks.Task.join_ok(move t)
+        }
+        std.sync.Channel.release(move port)
+        assert [s.line.clone() for s in seen] == [
+            "GET /api/webchat/v2/cli-updates HTTP/1.1",
+            "POST /api/webchat/v2/cli-updates/check HTTP/1.1",
+            "POST /api/webchat/v2/cli-updates/start HTTP/1.1",
+            "POST /api/webchat/v2/cli-updates/cancel HTTP/1.1",
+        ]
+        assert seen[0].body == "" && seen[2].body == r#"{"agent":"claude_code"}"# && seen[3].body == r#"{"agent":"codex"}"#
+    }
+}
+
+test "refusals and old engines read as such" {
+    provide { zlo.client.fake.Loopback } {
+        let c = zlo.client.fake.client()?
+        let port = std.sync.Channel.new<u16>(1)
+        scope {
+            let t = fork { zlo.client.fake.run(port, [
+                zlo.client.fake.route("/start ", 200, r#"{"error":"cli_update_running","message":"Codex is already being updated."}"#),
+                zlo.client.fake.route("/check ", 403, r#"{"message":"operator only"}"#),
+            ]) }
+            c.conn.base_url = zlo.client.fake.ready(port)
+            assert (try start(c, id("codex"))).err() == .Some(.Refused { code: "cli_update_running", message: "Codex is already being updated." })
+            assert (try view(c)).err() == .Some(.TooOld)
+            assert (try check(c)).err() == .Some(.Forbidden)
+            zlo.client.fake.stop(c)
+            let _ = std.tasks.Task.join_ok(move t)
+        }
+        std.sync.Channel.release(move port)
+        assert (try view(c)).err() is .Some(gone) && gone is .Unreachable { .. }
+    }
+    assert classify(503, "") == .Unreachable { why: "HTTP 503" } && classify(401, "") == .Unauthorized
+    assert classify(500, r#"{"message":"broken"}"#).words() == "broken"
+}
+
+test "an update is offered once, and only where one press does it" {
+    let a = std.json.decode<CliUpdatesView>(VIEW)?.agents[0].clone()
+    let run = CliUpdateRun { id: "u1", phase: .Known(.Queued), started_at: a_time()?, message: "Waiting" }
+    a.update = .Some(run.clone())
+    assert !a.offers_update()
+    run.phase = .Known(.Unchanged)
+    a.update = .Some(run.clone())
+    assert a.offers_update()
+    a.blocked_reason = .Some("ZLO does not work with 3.0 yet.")
+    assert !a.offers_update()
+}
+
+priv fn a_time() -> zlo.client.Stamp fails { std.json.Bad } { std.json.decode<zlo.client.Stamp>("\"2026-11-08T21:00:00Z\"")? }
+
+test "an id names a CLI" {
+    assert id("claude_code").as_str() == "claude_code"
+    for bad in ["", "Codex", "a b", "x".repeat(33), "a-b"] { assert CliAgentId.of(bad) is .None }
+}
+
+test "the view decodes as the engine sends it" {
+    let v = std.json.decode<CliUpdatesView>(r#"{"agents":[{"agent":"codex","blocked_reason":null,"can_update":false,"install":null,"installed":false,"label":"Codex","latest":null,"manual_reason":null,"running_threads":0,"state":"unknown","update":null,"update_command":null,"version":null}],"checked_at":null}"#)?
+    assert v.agents[0].install is .None && v.agents[0].state.known() == .Some(.Unknown) && !v.agents[0].offers_update()
+}

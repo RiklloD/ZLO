@@ -1,0 +1,201 @@
+/// Keeping each computer's coding-agent CLIs current. A request names a CLI and
+/// nothing else; the engine decides what runs.
+namespace zlo.client.cli_update
+
+priv const BASE: str = "/api/webchat/v2/cli-updates"
+/// A check looks every newest release up.
+priv const CHECK_MS: u64 = 120_000
+/// The first status asks each CLI for its version.
+priv const CALL_MS: u64 = 30_000
+
+/// Why a CLI update call did not answer the view.
+@derive(std.Eq, std.Show)
+pub enum CliCallError {
+    /// No answer at all (asleep, restarting, offline).
+    Unreachable { why: str }
+    /// That engine is from before CLI updates.
+    TooOld
+    /// The token is not an operator's there.
+    Forbidden
+    Unauthorized
+    /// The engine said no, with its code (`cli_update_running`, …) and why.
+    Refused { code: str, message: str }
+    Other { message: str }
+}
+
+pub fn CliCallError.words(e: CliCallError) -> str {
+    match e {
+        .Unreachable { why } => "not reachable: $why"
+        .TooOld => "ZLO there is too old to update its CLIs"
+        .Forbidden => "only the machine's operator can update its CLIs"
+        .Unauthorized => "the saved token was rejected; pair it again"
+        .Refused { message, .. } => message.clone()
+        .Other { message } => message.clone()
+    }
+}
+
+/// A CLI as the engine names it: 1 to 32 lowercase letters, digits or `_`.
+@std.Json(transparent: true)
+@derive(std.Json, std.Eq, std.Ord, std.Hash, std.Show)
+pub struct CliAgentId { priv raw: str }
+
+/// Nothing when `raw` cannot name a CLI.
+pub fn CliAgentId.of(raw: str) -> Option<CliAgentId> {
+    if raw.is_empty() || raw.len() > 32 { return .None }
+    for b in std.bytes.of_str(raw) {
+        if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_') { return .None }
+    }
+    .Some(CliAgentId { raw: raw.clone() })
+}
+
+pub fn CliAgentId.as_str(id: CliAgentId) -> view str from { id } { id.raw }
+
+/// How the CLI was installed, as far as its files show.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum CliInstall {
+    /// The vendor's own installer, which updates itself.
+    Native
+    Npm
+    Pnpm
+    Bun
+    Homebrew
+    /// A desktop app's own copy; it updates with that app.
+    Bundled
+    Other
+}
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum CliVersionState {
+    Current
+    Behind
+    /// The installed or the newest version could not be read.
+    Unknown
+}
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum CliUpdatePhase {
+    /// Waiting for another update, or for the turns running on the CLI. It can
+    /// still be called off.
+    Queued
+    /// It runs to its end now.
+    Running
+    Succeeded
+    /// It finished, but the CLI still reads as outdated.
+    Unchanged
+    Failed
+}
+
+pub fn CliUpdatePhase.is_active(p: CliUpdatePhase) -> bool { p is .Queued | .Running }
+
+@derive(std.Json, std.Eq)
+pub struct CliUpdateRun {
+    pub id: str
+    pub phase: zlo.client.Maybe<CliUpdatePhase>
+    pub started_at: zlo.client.Stamp
+    pub finished_at: Option<zlo.client.Stamp> = .None
+    /// The step, or the outcome.
+    pub message: str
+    pub from_version: Option<str> = .None
+    pub to_version: Option<str> = .None
+    /// The end of the updater's output, when it failed.
+    pub output: Option<str> = .None
+}
+
+/// One CLI on one computer.
+@derive(std.Json, std.Eq)
+pub struct CliAgentStatus {
+    pub agent: CliAgentId
+    pub label: str
+    pub installed: bool
+    pub version: Option<str> = .None
+    pub latest: Option<str> = .None
+    pub state: zlo.client.Maybe<CliVersionState>
+    pub install: Option<zlo.client.Maybe<CliInstall>> = .None
+    /// The command an update runs, for showing.
+    pub update_command: Option<str> = .None
+    /// ZLO can update it there in one press.
+    pub can_update: bool
+    /// Why not, when it cannot.
+    pub manual_reason: Option<str> = .None
+    /// ZLO is known not to work with the newest release: nobody is offered it.
+    pub blocked_reason: Option<str> = .None
+    /// Threads running on it now: an update waits for them.
+    pub running_threads: u32
+    /// The last update asked for since the engine started.
+    pub update: Option<CliUpdateRun> = .None
+}
+
+/// An update is offered: behind, in one press, not blocked, none running.
+pub fn CliAgentStatus.offers_update(a: CliAgentStatus) -> bool {
+    let busy = a.update is .Some(run) && run.phase is .Known(p) && p.is_active()
+    a.state is .Known(.Behind) && a.can_update && a.blocked_reason is .None && !busy
+}
+
+@derive(std.Json, std.Eq)
+pub struct CliUpdatesView {
+    pub agents: Vec<CliAgentStatus>
+    /// Nothing before the first look.
+    pub checked_at: Option<zlo.client.Stamp> = .None
+}
+
+@derive(std.Json)
+priv struct CliUpdateRequest { agent: CliAgentId }
+
+@derive(std.Json)
+priv struct ErrorDocument { error: str, message: Option<str> = .None }
+
+@derive(std.Json)
+priv struct Message { message: zlo.client.Json = zlo.client.Json {} }
+
+priv fn classify(status: u16, text: str) -> CliCallError {
+    // A body that is not the error document still says its status.
+    let message = (std.json.decode<Message>(text) ?? Message {}).message.read<str>() ?? "HTTP ${status}"
+    match status {
+        401 => .Unauthorized
+        403 => .Forbidden
+        404 | 405 => .TooOld
+        502 | 503 | 504 => .Unreachable { why: message }
+        _ => .Other { message }
+    }
+}
+
+priv fn cli_call(c: zlo.client.Client, method: http.Method, path: str, agent: Option<CliAgentId>, timeout_ms: u64) -> CliUpdatesView
+    needs { zlo.client.Wire } fails { CliCallError } {
+    let body = if agent is .Some(id) { std.json.encode(CliUpdateRequest { agent: id.clone() }) } else { "" }
+    let a = zlo.client.send_once(c, method, path, body, timeout_ms) catch {
+        f => fail if f.kind is .Decode | .Config { CliCallError.Other { message: f.message.clone() } } else { CliCallError.Unreachable { why: f.message.clone() } }
+    }
+    if a.status < 200u16 || a.status >= 300u16 { fail classify(a.status, std.text.from_utf8_lossy(a.body)) }
+    // What the engine cannot do, it answers with its error document.
+    if refusal_of(a.body) is .Some(no) { fail no.clone() }
+    std.json.decode_bytes<CliUpdatesView>(a.body) catch { e => fail CliCallError.Other { message: e.format() } }
+}
+
+priv fn refusal_of(bytes: [u8]) -> Option<CliCallError> {
+    let doc = std.json.decode_bytes<ErrorDocument>(bytes) catch { std.json.Bad { .. } => return .None }
+    // A document without words still names its code.
+    .Some(.Refused { code: doc.error.clone(), message: doc.message ?? doc.error })
+}
+
+/// What is known; the engine asks nobody.
+pub fn view(c: zlo.client.Client) -> CliUpdatesView needs { zlo.client.Wire } fails { CliCallError } {
+    cli_call(c, .Get, BASE, .None, CALL_MS)?
+}
+
+/// Looks every newest release up again.
+pub fn check(c: zlo.client.Client) -> CliUpdatesView needs { zlo.client.Wire } fails { CliCallError } {
+    cli_call(c, .Post, "$BASE/check", .None, CHECK_MS)?
+}
+
+/// Starts updating `agent` there.
+pub fn start(c: zlo.client.Client, agent: CliAgentId) -> CliUpdatesView needs { zlo.client.Wire } fails { CliCallError } {
+    cli_call(c, .Post, "$BASE/start", .Some(agent.clone()), CALL_MS)?
+}
+
+/// Calls off an update that has not started its updater.
+pub fn cancel(c: zlo.client.Client, agent: CliAgentId) -> CliUpdatesView needs { zlo.client.Wire } fails { CliCallError } {
+    cli_call(c, .Post, "$BASE/cancel", .Some(agent.clone()), CALL_MS)?
+}

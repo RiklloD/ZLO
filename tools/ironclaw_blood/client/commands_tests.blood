@@ -1,0 +1,94 @@
+namespace zlo.client.commands
+
+priv fn cmd(name: str, usage: str) -> RebornProductCommandInfo {
+    RebornProductCommandInfo { name: name.clone(), title: name.clone(), description: "", usage: usage.clone() }
+}
+
+priv fn skill(name: str) -> MenuItem { .Skill { name: name.clone(), description: "" } }
+
+priv fn sources() -> MenuSources {
+    MenuSources {
+        commands: [cmd("status", "/status"), cmd("stop", "/stop"), cmd("model", "/model [use <model> | default]")],
+        skills: [skill("security-review"), skill("summarize")],
+        extensions: [MenuItem.Extension { name: "github", description: "" }],
+    }
+}
+
+priv fn shown(text: str) -> Vec<str> { [i.label() for i in menu_matches(text, sources())] }
+
+test "the menu follows the draft" {
+    // Equally good prefixes: the shorter name first.
+    assert shown("/s") == ["/stop", "/status", "/summarize", "/security-review"]
+    // Mid-sentence `/` offers skills only, fuzzy: `/se` also finds s-ummariz-e,
+    // below the prefix hit.
+    assert shown("check this with /se") == ["/security-review", "/summarize"]
+    assert shown("look in @g") == ["@github"]
+    for none in ["/model use", "a/b", "hello", "", "/s "] { assert shown(none).is_empty() }
+    assert complete_mention("check with /se", skill("security-review")) == "check with /security-review "
+}
+
+priv fn tab(text: str, selected: u64) -> str { tab_complete(text, menu_matches(text, sources()), selected) ?? "" }
+
+test "Tab fills in the highlighted entry and never sends" {
+    assert tab_complete("fix with /r", [skill("review-checklist"), skill("review-readiness")], 1) == .Some("fix with /review-readiness ")
+    assert tab("fix with /se", 0) == "fix with /security-review "
+    assert tab("/st", 1) == "/status"
+    assert tab("/mo", 0) == "/model "
+    assert tab("/mo", 9) == "/model "
+    assert tab("hello", 0) == ""
+}
+
+test "a draft's first word names a command" {
+    let all = sources().commands
+    assert match_command(" /Model use x", all) is .Some(c) && c.name == "model"
+    assert match_command("/security-review this", all) is .None && match_command("model", all) is .None && match_command("/", all) is .None
+    assert all[2].takes_arguments() && !all[0].takes_arguments()
+}
+
+priv fn found(text: str) -> Vec<str> {
+    let s = MenuSources { skills: [
+        skill("ironclaw:academic-thesis-humanizer"),
+        skill("anthropic-skills:humanizer"),
+        skill("security-review"),
+        MenuItem.Skill { name: "pdf", description: "Read, merge and create PDF documents" },
+        skill("financial-ml-backtest-pitfalls"),
+    ] }
+    [i.name().to_owned() for i in menu_matches(text, s)]
+}
+
+test "the search for skills is fuzzy" {
+    // Any word of the name, the best (shorter, tighter) first.
+    assert found("/humanizer") == ["anthropic-skills:humanizer", "ironclaw:academic-thesis-humanizer"]
+    // Scattered letters, and words out of order.
+    assert found("/thesis") == ["ironclaw:academic-thesis-humanizer"]
+    assert found("/thesis-academic") == ["ironclaw:academic-thesis-humanizer"]
+    assert found("/btpit") == ["financial-ml-backtest-pitfalls"]
+    assert found("/secrev") == ["security-review"]
+    // The description, below every hit in a name.
+    assert found("/merge") == ["pdf"]
+    assert found("/zzz").is_empty()
+    // `@` ranks skills the same way.
+    assert found("@thesis") == ["ironclaw:academic-thesis-humanizer"]
+}
+
+priv fn rows(q: str) -> Vec<MentionRow> { [MentionRow { uri: "zlo://file/a.rs", label: "a.rs", detail: "src ($q)", section: "Files" }] }
+
+test "mentions come before tools and skills, and a bare @ lists five of each" {
+    let many = MenuSources { skills: [skill("s$n") for n in 0..9], extensions: [MenuItem.Extension { name: "github", description: "" }] }
+    let bare = menu_matches_with("see @", many, |q| rows(q))
+    assert bare.len() == 7 && bare[0].section() == "Files" && bare[1].section() == "Tools" && bare[2].section() == "Skills"
+    let typed = menu_matches_with("see @A", many, |q| rows(q))
+    assert typed.len() == 1 && typed[0].description() == "src (a)" && typed[0].label() == "@a.rs"
+    assert menu_matches_with("see /s", many, |q| rows(q)).len() == 9
+}
+
+test "a trigger starts a word" {
+    assert trigger_token("see @src/é") == .Some(Trigger { start: 4, token: "@src/é" })
+    assert trigger_token("é\n/x") == .Some(Trigger { start: 3, token: "/x" })
+    assert trigger_token("me@x") is .None && trigger_token("@x ") is .None && trigger_token("") is .None
+}
+
+test "commands decode as the engine sends them" {
+    let l = std.json.decode<RebornProductCommandListResponse>(r#"{"commands":[{"name":"extension_search","title":"Search extensions","description":"Search the extension registry","usage":"/extension_search <query>"}]}"#)?
+    assert l.commands[0].takes_arguments() && match_command("/extension_search x", l.commands) is .Some(_)
+}

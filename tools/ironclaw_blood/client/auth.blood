@@ -1,0 +1,85 @@
+/// Answering a sign-in gate with a pasted token, through the product auth route
+/// the web UI's card uses.
+///
+/// The route stores the credential and, when it can, lets the parked run go on
+/// itself. When it only stored it, the gate is resolved with the stored
+/// account's reference. Declining a sign-in is the ordinary gate decline.
+namespace zlo.client.auth
+
+priv const MANUAL_TOKEN_SUBMIT: str = "/api/reborn/product-auth/manual-token/submit"
+
+/// A token or key the person pasted. It has no `Show`, and what it was sent in
+/// is wiped after use.
+pub struct PastedSecret { priv raw: str }
+
+/// Moves the field's text out (the field is left empty); nothing, with the text
+/// wiped, when it is only spaces.
+pub fn PastedSecret.take(mut from: str) -> Option<PastedSecret> {
+    let raw = std.mem.replace(mut from, "")
+    if raw.trim().is_empty() {
+        std.text.zeroize(mut raw)
+        return .None
+    }
+    .Some(PastedSecret { raw: move raw })
+}
+
+/// The sign-in gate a pasted token answers.
+@derive(std.Eq, std.Show)
+pub struct TokenGate {
+    pub thread_id: str
+    pub run_id: str
+    pub gate_ref: str
+    /// What the token is stored under (`github`).
+    pub provider: str
+    pub account_label: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct SubmitBody {
+    provider: str
+    account_label: str
+    token: str
+    thread_id: str
+    run_id: str
+    gate_ref: str
+}
+
+@derive(std.Json)
+priv struct Submitted { credential_ref: str, continuation: Option<Continuation> = .None }
+
+@derive(std.Json)
+priv struct Continuation { @std.Json(rename: "type") kind: str }
+
+@derive(std.Json)
+priv struct ResolveBody { client_action_id: str, resolution: str, credential_ref: str }
+
+/// The web UI's page for a thread, where the same gate's card shows what this
+/// app's cannot (a device link's code to scan).
+pub fn web_thread_url(c: zlo.client.Client, thread_id: str) -> str { "${c.base_url()}/chat/${zlo.client.seg(thread_id)}" }
+
+/// Stores `token` for the gate's provider and lets the parked run go on.
+pub fn submit_token(c: zlo.client.Client, gate: TokenGate, move token: PastedSecret) needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let label = (gate.account_label.clone() ?? "").trim().clone()
+    let body = SubmitBody {
+        provider: gate.provider.clone(),
+        account_label: if label.is_empty() { "${gate.provider} credential" } else { gate.account_label.clone() ?? "" },
+        token: token.raw.trim().clone(),
+        thread_id: gate.thread_id.clone(),
+        run_id: gate.run_id.clone(),
+        gate_ref: gate.gate_ref.clone(),
+    }
+    let text = std.json.encode(body)
+    std.text.zeroize(mut token.raw)
+    std.text.zeroize(mut body.token)
+    let sent = try c.call(.Post, MANUAL_TOKEN_SUBMIT, text)
+    std.text.zeroize(mut text)
+    let done = zlo.client.decode<Submitted>(sent?)?
+    if done.continuation is .Some(next) && next.kind == "turn_gate_resume" { return }
+    let resolve = ResolveBody {
+        client_action_id: zlo.client.action_id(),
+        resolution: "credential_provided",
+        credential_ref: done.credential_ref.clone(),
+    }
+    let path = "${zlo.client.V2}/threads/${zlo.client.seg(gate.thread_id)}/runs/${zlo.client.seg(gate.run_id)}/gates/${zlo.client.seg(gate.gate_ref)}/resolve"
+    c.act(.Post, path, std.json.encode(resolve))?
+}

@@ -1,0 +1,255 @@
+/// Native visuals in a reply: an agent draws a chart, a table or stat tiles by
+/// writing a fenced block tagged `visual` whose body is a JSON spec, and the app
+/// draws it instead of showing the code. Agents learn the format from
+/// `crates/contracts/ironclaw_host_api/prompts/visuals.md`: keep both in step.
+namespace zlo.client.visual
+
+priv const MAX_POINTS: u64 = 500
+priv const MAX_SERIES: u64 = 6
+priv const MAX_ROWS: u64 = 200
+priv const MAX_COLUMNS: u64 = 12
+priv const MAX_STATS: u64 = 8
+
+/// A reply cut into what Markdown draws and what the app draws.
+@derive(std.Eq, std.Show)
+pub enum Segment {
+    Text { text: str }
+    Drawn { visual: Visual }
+    /// The spec does not hold: why, and the block as written.
+    Invalid { error: str, source: str }
+    /// A visual block that is still arriving.
+    Pending
+}
+
+@derive(std.Eq, std.Show)
+pub struct Visual {
+    pub title: Option<str>
+    pub subtitle: Option<str>
+    /// Put on every value: "%", "ms", or a currency sign ("$$", "€", "CHF").
+    pub unit: Option<str>
+    pub body: Body
+}
+
+@derive(std.Eq, std.Show)
+pub enum Body {
+    Bar { x: Vec<str>, series: Series }
+    Line { x: Vec<str>, series: Vec<Series> }
+    Area { x: Vec<str>, series: Vec<Series> }
+    Pie { x: Vec<str>, series: Series }
+    Table { columns: Vec<str>, rows: Vec<Vec<str>> }
+    Stats { stats: Vec<Stat> }
+}
+
+@derive(std.Eq, std.Show)
+pub struct Series { pub name: str, pub values: Vec<f64> }
+
+@derive(std.Eq, std.Show)
+pub struct Stat {
+    pub label: str
+    pub value: str
+    pub delta: Option<str> = .None
+    /// Whether the delta is good news; read from its sign when not said.
+    pub good: Option<bool> = .None
+}
+
+pub fn Stat.delta_good(s: Stat) -> Option<bool> {
+    let delta = (s.delta.clone() ?? "").trim().clone()
+    if delta.is_empty() { return .None }
+    if s.good is .Some(_) { return s.good }
+    if delta.starts_with("+") || delta.starts_with("↑") { return .Some(true) }
+    if delta.starts_with("-") || delta.starts_with("−") || delta.starts_with("↓") { return .Some(false) }
+    .None
+}
+
+/// Why a spec does not hold, in the words shown above it.
+@derive(std.Eq, std.Show)
+pub struct SpecError { pub message: str }
+
+priv fn no(message: str) -> SpecError { SpecError { message: message.clone() } }
+
+/// Cuts `text` at its `visual` blocks. A block that is not closed is `Pending`
+/// while `streaming`, and read as it stands once the reply is final.
+pub fn split(text: str, streaming: bool) -> Vec<Segment> {
+    if !text.contains("```visual") { return [.Text { text: text.clone() }] }
+    let out: Vec<Segment> = []
+    let prose = ""
+    let spec = ""
+    // The backticks of the open fence, 0 outside one, and whether it is ours.
+    let open: u64 = 0
+    let ours = false
+    let at: u64 = 0
+    while at < text.len() {
+        let end = std.num.min<u64>((text.find_from("\n", at) ?? text.len()) + 1, text.len())
+        let line = text[at..end]
+        at = end
+        let trimmed = line.trim()
+        let ticks = ticks_of(trimmed)
+        if open == 0 {
+            if ticks >= 3 {
+                open = ticks
+                ours = std.text.eq_ignore_ascii_case(trimmed[ticks..].trim(), "visual")
+            }
+            if open > 0 && ours { flush(mut prose, mut out) } else { prose.push(line) }
+            continue
+        }
+        let closes = ticks >= open && ticks == trimmed.len()
+        if closes { open = 0 }
+        if !ours { prose.push(line) } else if closes {
+            out.push(segment_of(spec))
+            spec = ""
+        } else { spec.push(line) }
+    }
+    flush(mut prose, mut out)
+    if open > 0 && ours { out.push(if streaming { Segment.Pending } else { segment_of(spec) }) }
+    out
+}
+
+priv fn ticks_of(s: str) -> u64 {
+    let n: u64 = 0
+    for b in std.bytes.of_str(s) { if b == '`' { n += 1 } else { break } }
+    n
+}
+
+priv fn flush(mut prose: str, mut out: Vec<Segment>) {
+    if !prose.trim().is_empty() { out.push(.Text { text: prose.clone() }) }
+    prose = ""
+}
+
+priv fn segment_of(source: str) -> Segment {
+    try { Segment.Drawn { visual: parse(source)? } } catch {
+        e => Segment.Invalid { error: e.message.clone(), source: source.trim_end() }
+    }
+}
+
+@derive(std.Json)
+priv struct Raw {
+    @std.Json(rename: "type") kind: str
+    title: Option<str> = .None
+    subtitle: Option<str> = .None
+    unit: Option<str> = .None
+    x: Vec<std.json.Value> = []
+    series: Vec<RawSeries> = []
+    columns: Vec<std.json.Value> = []
+    rows: Vec<Vec<std.json.Value>> = []
+    items: Vec<RawStat> = []
+}
+
+@derive(std.Json)
+priv struct RawSeries { name: Option<str> = .None, values: Vec<f64> }
+
+@derive(std.Json)
+priv struct RawStat { label: str, value: std.json.Value, delta: Option<std.json.Value> = .None, good: Option<bool> = .None }
+
+pub fn parse(source: str) -> Visual fails { SpecError } {
+    let raw = std.json.decode<Raw>(source) catch { e => fail no("not valid JSON: ${e.format()}") }
+    let body: Body = match raw.kind {
+        "bar" | "pie" => single(raw)?
+        "line" => {
+            let x = labels(raw.x)
+            let series = checked_series(x, raw.series)?
+            .Line { x, series }
+        }
+        "area" => {
+            let x = labels(raw.x)
+            let series = checked_series(x, raw.series)?
+            .Area { x, series }
+        }
+        "table" => table(raw)?
+        "stats" => stats(raw)?
+        other => fail no("unknown type \"$other\"; use bar, line, area, pie, table or stats")
+    }
+    Visual { title: said(raw.title), subtitle: said(raw.subtitle), unit: said(raw.unit), body }
+}
+
+/// Nothing for text that is only spaces.
+priv fn said(text: Option<str>) -> Option<str> {
+    if text is .Some(t) && !t.trim().is_empty() { .Some(t.clone()) } else { .None }
+}
+
+priv fn labels(values: Vec<std.json.Value>) -> Vec<str> { [label(v) for v in values] }
+
+priv fn single(raw: Raw) -> Body fails { SpecError } {
+    let x = labels(raw.x)
+    let all = checked_series(x, raw.series)?
+    if all.len() != 1 { fail no("a ${raw.kind} chart takes one series; use \"line\" to compare several") }
+    let series = all[0].clone()
+    if raw.kind == "bar" { return .Bar { x, series } }
+    for v in series.values { if v < 0.0 { fail no("pie values can't be negative") } }
+    .Pie { x, series }
+}
+
+priv fn table(raw: Raw) -> Body fails { SpecError } {
+    let columns = labels(raw.columns)
+    if columns.is_empty() || columns.len() > MAX_COLUMNS { fail no("a table needs 1 to $MAX_COLUMNS columns") }
+    if raw.rows.len() > MAX_ROWS { fail no("a table holds at most $MAX_ROWS rows") }
+    for i in 0..raw.rows.len() {
+        let cells = raw.rows[i].len()
+        if cells != columns.len() { fail no("row ${i + 1} has $cells cells, there are ${columns.len()} columns") }
+    }
+    .Table { columns, rows: [labels(r) for r in raw.rows] }
+}
+
+priv fn stats(raw: Raw) -> Body fails { SpecError } {
+    if raw.items.is_empty() || raw.items.len() > MAX_STATS { fail no("stats takes 1 to $MAX_STATS items") }
+    let stats: Vec<Stat> = []
+    for s in raw.items {
+        let delta = if s.delta is .Some(d) { label(d) } else { "" }
+        stats.push(Stat { label: s.label.clone(), value: label(s.value), delta: if delta.is_empty() { .None } else { .Some(delta) }, good: s.good })
+    }
+    .Stats { stats }
+}
+
+priv fn checked_series(x: Vec<str>, raw: Vec<RawSeries>) -> Vec<Series> fails { SpecError } {
+    if x.is_empty() || x.len() > MAX_POINTS { fail no("\"x\" needs 1 to $MAX_POINTS labels") }
+    if raw.is_empty() || raw.len() > MAX_SERIES { fail no("a chart takes 1 to $MAX_SERIES series") }
+    let out: Vec<Series> = []
+    for i in 0..raw.len() {
+        let has = raw[i].values.len()
+        if has != x.len() { fail no("series ${i + 1} has $has values, \"x\" has ${x.len()}") }
+        out.push(Series { name: raw[i].name.clone() ?? "Series ${i + 1}", values: raw[i].values.clone() })
+    }
+    out
+}
+
+/// A label or cell as text: a string as it is, nothing for `null`, anything else
+/// as it was written.
+priv fn label(v: std.json.Value) -> str {
+    if v.is_null() { return "" }
+    v.as_str() ?? v.encode()
+}
+
+/// A value as a tooltip shows it: up to two decimals, thousands grouped.
+pub fn exact(v: f64, unit: Option<str>) -> str {
+    let rounded = std.f64.round(v * 100.0) / 100.0
+    let digits = ""
+    // Not `-rounded`, which would write a rounded away value as "-0".
+    std.text.push_f64_trimmed(mut digits, if rounded <= 0.0 { 0.0 - rounded } else { rounded }, 2)
+    let dot = digits.find(".") ?? digits.len()
+    let out = if rounded < 0.0 { "-" } else { "" }
+    for i in 0..dot {
+        if i > 0 && (dot - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    out.push(digits[dot..])
+    with_unit(out, unit)
+}
+
+/// A value as an axis tick shows it: 1.2k, 3.4M.
+pub fn compact(v: f64, unit: Option<str>) -> str {
+    let a = if v < 0.0 { -v } else { v }
+    if a < 10_000.0 { return exact(v, unit) }
+    let text = if a >= 1_000_000_000.0 { "${std.text.fmt_f64_fixed(v / 1_000_000_000.0, 1)}B" }
+        else if a >= 1_000_000.0 { "${std.text.fmt_f64_fixed(v / 1_000_000.0, 1)}M" }
+        else { "${std.text.fmt_f64_fixed(v / 1_000.0, 1)}k" }
+    with_unit(text.replace(".0", ""), unit)
+}
+
+priv fn with_unit(number: str, unit: Option<str>) -> str {
+    let u = (unit.clone() ?? "").trim().clone()
+    match u {
+        "" => number.clone()
+        "$$" | "€" | "£" | "¥" => if number.starts_with("-") { "-$u${number[1..]}" } else { "$u$number" }
+        "%" => "$number$u"
+        _ => "$number $u"
+    }
+}

@@ -1,0 +1,93 @@
+namespace zlo.client.attachments
+
+priv fn bytes(n: u64) -> Vec<u8> { [0u8 for _ in 0..n] }
+
+priv fn upload(n: u64) -> StagedFile needs { std.sys.Random } { StagedFile.from_bytes("f.png", "image/png", bytes(n)) }
+
+test "types are looked up by extension, and the limits hold" {
+    let l = AttachmentLimits { accept: ["image/png", ".png", "image/jpeg", ".jpg", ".jpeg"], max_count: 2, max_file_bytes: 10, max_total_bytes: 15 }
+    assert mime_for("a.JPEG", l) == .Some("image/jpeg") && mime_for("a.png", l) == .Some("image/png")
+    assert mime_for("a.exe", l) is .None && mime_for("noext", l) is .None && mime_for(".png", l) is .None
+    provide { std.sys.Host } {
+        assert (try check(upload(8), [], l)).is_ok()
+        assert (try check(upload(11), [], l)).err() is .Some(big) && big.message == "f.png is 11 B; the limit is 10 B per file."
+        assert (try check(upload(8), [upload(8)], l)).err() is .Some(sum) && sum.message == "Attachments would total 16 B; the limit is 15 B per message."
+        assert (try check(upload(1), [upload(1), upload(1)], l)).err() is .Some(many) && many.message == "At most 2 uploaded files per message."
+        // A file sent by its path has no limit.
+        let by_path = StagedFile { key: "k", filename: "b.mov", mime_type: "video/quicktime", size: 18_446_744_073_709_551_615, body: .Path { path: "/a/b.mov" } }
+        assert (try check(by_path, [upload(1), upload(1)], l)).is_ok()
+        assert (try check(upload(1), [by_path.clone(), upload(1)], l)).is_ok()
+        assert upload(1).key != upload(1).key
+    }
+}
+
+test "byte sizes step up a unit at each 1024" {
+    let mb: u64 = 1024 * 1024
+    assert format_bytes(0) == "0 B" && format_bytes(1023) == "1023 B"
+    assert format_bytes(1024) == "1.0 KB" && format_bytes(1536) == "1.5 KB" && format_bytes(mb - 1) == "1024.0 KB"
+    assert format_bytes(mb) == "1.0 MB" && format_bytes(1024 * mb) == "1.0 GB" && format_bytes(5000 * 1024 * mb) == "5000.0 GB"
+}
+
+priv fn limits(max_file_bytes: u64) -> AttachmentLimits {
+    AttachmentLimits { accept: ["text/plain", ".txt"], max_count: 4, max_file_bytes, max_total_bytes: 100 }
+}
+
+test "this computer's engine is given the path" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("zlo-attach")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = std.path.join(std.test.TempDir.path(dir), "notes.txt")
+        std.sys.write_text(path, "hello")?
+        let file = stage(path, limits(2), .Local)?
+        assert file.body == .Path { path: path.clone() } && file.size == 5 && file.filename == "notes.txt"
+        assert std.json.encode(file.to_wire()) == "{\"mime_type\":\"text/plain\",\"filename\":\"notes.txt\",\"data_base64\":\"\",\"path\":${std.json.encode(path)}}"
+        let refused = "Attach notes.txt again: it was added for $THIS_COMPUTER's backend."
+        assert (try local_paths_for_remote([file.clone()])).err() is .Some(e) && e.message == refused
+
+        let folder = stage(std.test.TempDir.path(dir), limits(2), .Local)?
+        assert folder.mime_type == "inode/directory" && !folder.is_upload()
+        assert (try stage(std.test.TempDir.path(dir), limits(2), .Remote)).err() is .Some(f) && f.message.ends_with("is a folder; another computer can't open $THIS_COMPUTER's folders.")
+        assert (try stage("$path.gone", limits(2), .Local)).err() is .Some(g) && g.message == "notes.txt.gone: No such file or directory"
+    }
+}
+
+test "an engine on another computer is given the bytes, never the path" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("zlo-attach")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = std.path.join(std.test.TempDir.path(dir), "notes.txt")
+        std.sys.write_text(path, "hello")?
+        let file = stage(path, limits(10), .Remote)?
+        assert file.mime_type == "text/plain" && file.is_upload() && file.subtitle(.None) == "5 B"
+        assert std.json.encode(file.to_wire()) == r#"{"mime_type":"text/plain","filename":"notes.txt","data_base64":"aGVsbG8="}"#
+        assert (try local_paths_for_remote([file.clone()])).is_ok()
+
+        let big = std.path.join(std.test.TempDir.path(dir), "big.txt")
+        std.sys.write_text(big, "x".repeat(2048))?
+        assert (try stage(big, limits(1024), .Remote)).err() is .Some(e) && e.message == "big.txt is 2.0 KB; a file sent to another computer can be at most 1.0 KB."
+        // One that grew after it was measured.
+        assert (try read_bounded(big, "big.txt", 1000, 1024)).err() is .Some(g) && g.message.starts_with("big.txt is 1.0 KB;")
+    }
+}
+
+test "a card says where a file came from" {
+    assert location("/home/a/Downloads/report.pdf", .Some("/home/a")) == "Downloads/report.pdf"
+    assert location("/home/ab/report.pdf", .Some("/home/a")) == "/home/ab/report.pdf"
+    assert location("/etc/hosts", .None) == "/etc/hosts"
+}
+
+test "a dropped thread becomes a text file named after it" {
+    provide { std.sys.Host } {
+        let md = AttachmentLimits { accept: ["text/markdown", ".md", "text/plain", ".txt"] }
+        let f = thread_file("Fix: the é bug!", "# Fix", md)?
+        assert f.filename == "thread-Fix--the-é-bug.md" && f.mime_type == "text/markdown" && f.size == 5
+        assert thread_file("x".repeat(60), "a", limits(10))?.filename == "thread-${"x".repeat(48)}.md"
+        assert thread_file("x", "a", limits(10))?.mime_type == "text/plain"
+        assert (try thread_file("x", "a", AttachmentLimits {})).err() is .Some(e) && e.message == "ZLO's engine takes no text files here."
+    }
+}
+
+test "limits decode as the engine sends them" {
+    let l = std.json.decode<AttachmentLimits>(r#"{"accept":["image/png",".png"],"max_count":10,"max_file_bytes":10485760,"max_total_bytes":10485760}"#)?
+    assert l.accept.len() == 2 && l.max_file_bytes == AttachmentLimits {}.max_file_bytes
+}

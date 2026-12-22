@@ -1,0 +1,85 @@
+namespace zlo.client.auth
+
+priv const TOKEN: str = "ghp_0123456789abcdefPASTED"
+
+priv fn gate() -> TokenGate { TokenGate { thread_id: "t1", run_id: "run-1", gate_ref: "gate:auth:1", provider: "github" } }
+
+priv fn secret() -> PastedSecret {
+    let field = TOKEN.clone()
+    PastedSecret.take(mut field) ?? PastedSecret { raw: "" }
+}
+
+test "a pasted secret is moved out of its field" {
+    let field = "  $TOKEN\n"
+    assert PastedSecret.take(mut field) is .Some(s) && s.raw.trim() == TOKEN
+    assert field == ""
+    let blank = "  \n"
+    assert PastedSecret.take(mut blank) is .None
+    assert blank == ""
+}
+
+test "a thread opens in the web UI at its chat" {
+    let c = zlo.client.fake.client()?
+    assert web_thread_url(c, "thread 1/x") == "http://127.0.0.1:9/chat/thread%201%2Fx"
+}
+
+// The route let the run go on itself: one request, the web UI's body.
+test "a token goes to the product auth route with the gate" {
+    provide { zlo.client.fake.Loopback } {
+        let c = zlo.client.fake.client()?
+        let port = std.sync.Channel.new<u16>(1)
+        let seen = scope {
+            let t = fork { zlo.client.fake.run(port, [zlo.client.fake.route("manual-token/submit", 200, r#"{"credential_ref":"acct-1","status":"active","continuation":{"type":"turn_gate_resume","turn_run_ref":"run-1","gate_ref":"gate:auth:1"}}"#)]) }
+            c.conn.base_url = zlo.client.fake.ready(port)
+            assert (try submit_token(c, gate(), secret())).is_ok()
+            zlo.client.fake.stop(c)
+            std.tasks.Task.join_ok(move t)
+        }
+        std.sync.Channel.release(move port)
+        assert seen.len() == 1
+        assert seen[0].line == "POST /api/reborn/product-auth/manual-token/submit HTTP/1.1" && seen[0].auth == "Bearer icd_dev_tok"
+        assert seen[0].body == r#"{"provider":"github","account_label":"github credential","token":"ghp_0123456789abcdefPASTED","thread_id":"t1","run_id":"run-1","gate_ref":"gate:auth:1"}"#
+    }
+}
+
+// Stored but not resumed: the gate is answered with the stored account, and the
+// token is not sent again.
+test "a stored token resolves the gate with its account" {
+    provide { zlo.client.fake.Loopback } {
+        let c = zlo.client.fake.client()?
+        let port = std.sync.Channel.new<u16>(1)
+        let seen = scope {
+            let t = fork { zlo.client.fake.run(port, [
+                zlo.client.fake.route("manual-token/submit", 200, r#"{"credential_ref":"acct-9","status":"active","continuation":{"type":"setup_only"}}"#),
+                zlo.client.fake.route("/resolve", 200, r#"{"status":"queued"}"#),
+            ]) }
+            c.conn.base_url = zlo.client.fake.ready(port)
+            let g = gate()
+            g.account_label = .Some("GitHub PAT")
+            assert (try submit_token(c, g, secret())).is_ok()
+            zlo.client.fake.stop(c)
+            std.tasks.Task.join_ok(move t)
+        }
+        std.sync.Channel.release(move port)
+        assert seen.len() == 2 && seen[0].body.contains(r#""account_label":"GitHub PAT""#)
+        assert seen[1].line == "POST /api/webchat/v2/threads/t1/runs/run-1/gates/gate%3Aauth%3A1/resolve HTTP/1.1"
+        assert !seen[1].body.contains("ghp_")
+        assert seen[1].body.contains(r#""resolution":"credential_provided","credential_ref":"acct-9""#)
+    }
+}
+
+test "a refused token fails without echoing it" {
+    provide { zlo.client.fake.Loopback } {
+        let c = zlo.client.fake.client()?
+        let port = std.sync.Channel.new<u16>(1)
+        let seen = scope {
+            let t = fork { zlo.client.fake.run(port, [zlo.client.fake.route("manual-token/submit", 400, r#"{"error":"invalid_request","message":"The token was rejected."}"#)]) }
+            c.conn.base_url = zlo.client.fake.ready(port)
+            assert (try submit_token(c, gate(), secret())).err() is .Some(f) && f.message.contains("The token was rejected.") && !f.message.contains("ghp_")
+            zlo.client.fake.stop(c)
+            std.tasks.Task.join_ok(move t)
+        }
+        std.sync.Channel.release(move port)
+        assert seen.len() == 1
+    }
+}

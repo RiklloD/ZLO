@@ -1,0 +1,317 @@
+/// The composer's menu. Everything in it comes from the gateway (`GET /commands`,
+/// `/skills`, `/extensions`); no name is written here.
+///
+/// Two triggers:
+/// - `/` opens commands (only as the draft's first word) and skills (anywhere).
+///   The engine activates a `/skill` mention.
+/// - `@` opens mentions (files, folders, threads, profiles and a Changes-tab
+///   selection, sent as Markdown links the engine expands), then extensions (the
+///   engine keeps a mentioned extension's tools for that turn) and skills.
+namespace zlo.client.commands
+
+/// One product command, as `GET /commands` lists it.
+@derive(std.Json, std.Eq, std.Show)
+pub struct RebornProductCommandInfo {
+    pub name: str
+    pub title: str
+    pub description: str
+    pub usage: str
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct RebornProductCommandListResponse { pub commands: Vec<RebornProductCommandInfo> }
+
+/// One `@` row: the mention it inserts, its chip's label, the muted column
+/// (parent folder, thread age) and the heading it stands under.
+@derive(std.Eq, std.Show)
+pub struct MentionRow {
+    pub uri: str
+    pub label: str
+    pub detail: str
+    pub section: str
+}
+
+/// One entry in the composer menu.
+@derive(std.Eq, std.Show)
+pub enum MenuItem {
+    Command { info: RebornProductCommandInfo }
+    Skill { name: str, description: str }
+    Extension { name: str, description: str }
+    /// Inserted as a chip.
+    Mention { row: MentionRow }
+}
+
+pub fn MenuItem.name(i: MenuItem) -> view str from { i } {
+    match i {
+        .Command { info } => info.name
+        .Skill { name, .. } => name
+        .Extension { name, .. } => name
+        .Mention { row } => row.label
+    }
+}
+
+/// The left column: usage for commands, the mention for the others.
+pub fn MenuItem.label(i: MenuItem) -> str {
+    match i {
+        .Command { info } => info.usage.clone()
+        .Skill { name, .. } => "/$name"
+        .Extension { name, .. } => "@$name"
+        .Mention { row } => "@${row.label}"
+    }
+}
+
+pub fn MenuItem.description(i: MenuItem) -> view str from { i } {
+    match i {
+        .Command { info } => info.description
+        .Skill { description, .. } => description
+        .Extension { description, .. } => description
+        .Mention { row } => row.detail
+    }
+}
+
+/// The heading above the first item of each kind.
+pub fn MenuItem.section(i: MenuItem) -> str {
+    match i {
+        .Command { .. } => "Commands"
+        .Skill { .. } => "Skills"
+        .Extension { .. } => "Tools"
+        .Mention { row } => row.section.clone()
+    }
+}
+
+/// What the menu can offer, loaded once for each chat view.
+@derive(std.Eq)
+pub struct MenuSources {
+    pub commands: Vec<RebornProductCommandInfo> = []
+    pub skills: Vec<MenuItem> = []
+    pub extensions: Vec<MenuItem> = []
+}
+
+/// The command the draft's first word names; nothing when the text is an
+/// ordinary message, skill mentions included.
+pub fn match_command(text: str, commands: Vec<RebornProductCommandInfo>) -> Option<RebornProductCommandInfo> {
+    let draft = text.trim()
+    if !draft.starts_with("/") { return .None }
+    let words = draft[1..].split_whitespace()
+    let first = (words.get(0) ?? "").lower()
+    for c in commands { if c.name == first { return .Some(c.clone()) } }
+    .None
+}
+
+/// A `/word` or `@word` in the draft: where it starts, and its text.
+@derive(std.Eq, std.Show)
+pub struct Trigger { pub start: u64, pub token: str }
+
+/// The one being typed at the end of the draft; nothing once a space follows.
+pub fn trigger_token(text: str) -> Option<Trigger> {
+    let start: u64 = 0
+    let after_space = false
+    for (at, c) in text.char_indices() {
+        if after_space { start = at }
+        after_space = std.text.is_whitespace(c)
+    }
+    if after_space { return .None }
+    let token = text[start..].clone()
+    // A mention starts a word: "a/b" and "me@x" are none.
+    if token.starts_with("/") || token.starts_with("@") { .Some(Trigger { start, token }) } else { .None }
+}
+
+/// The menu for the draft without a composer's mentions.
+pub fn menu_matches(text: str, sources: MenuSources) -> Vec<MenuItem> {
+    menu_matches_with(text, sources, |_| [])
+}
+
+/// How many tools and how many skills a bare `@` lists before anything is typed.
+priv const AT_EXTRAS: u64 = 5
+priv const ALL: u64 = 1_000_000
+
+/// The menu for the draft, empty when nothing is being typed. `mentions` answers
+/// the rows for what follows an `@` (lowercase): they come first, then tools and
+/// skills.
+pub fn menu_matches_with(text: str, sources: MenuSources, mentions: |str| -> Vec<MentionRow>) -> Vec<MenuItem> {
+    let t = trigger_token(text) ?? return []
+    let query = t.token[1..].lower()
+    let m = matcher(query)
+    if t.token.starts_with("@") {
+        let extras = if query.is_empty() { AT_EXTRAS } else { ALL }
+        let out: Vec<MenuItem> = [MenuItem.Mention { row: row.clone() } for row in mentions(query)]
+        out.append_move(m.ranked(sources.extensions, extras))
+        out.append_move(m.ranked(sources.skills, extras))
+        return out
+    }
+    // Commands only run as the first word of the draft.
+    let commands: Vec<MenuItem> = if text[0..t.start].trim().is_empty() { [MenuItem.Command { info: c.clone() } for c in sources.commands] } else { [] }
+    let out = m.ranked(commands, ALL)
+    out.append_move(m.ranked(sources.skills, ALL))
+    out
+}
+
+/// The draft with its trailing trigger replaced by `item`'s mention.
+pub fn complete_mention(text: str, item: MenuItem) -> str {
+    let start = if trigger_token(text) is .Some(t) { t.start } else { text.len() }
+    "${text[0..start]}${item.label()} "
+}
+
+/// Tab fills in the highlighted entry: arrows pick the row, Tab takes it. It
+/// never sends: a command without arguments is left as `/name` for Enter to run.
+pub fn tab_complete(text: str, items: Vec<MenuItem>, selected: u64) -> Option<str> {
+    if items.is_empty() || trigger_token(text) is .None { return .None }
+    match items[std.num.min<u64>(selected, items.len() - 1)] {
+        .Command { info } => .Some(if info.takes_arguments() { "/${info.name} " } else { "/${info.name}" })
+        item => .Some(complete_mention(text, item))
+    }
+}
+
+/// Whether the command takes arguments, read from its usage line.
+pub fn RebornProductCommandInfo.takes_arguments(c: RebornProductCommandInfo) -> bool { c.usage.split_whitespace().len() > 1 }
+
+/// Fuzzy matching for menu names, like a command palette: the query's letters in
+/// order anywhere in the name (`/hum` finds `academic-thesis-humanizer`), its
+/// words in any order (`/thesis-academic`), and, below every name hit, a plain
+/// part of the description. Exact and prefix hits come first.
+priv struct Matcher { whole: Prepared, words: Vec<Prepared>, query: str }
+
+/// Puts hits in the description below any hit in a name.
+priv const DESCRIPTION_ONLY: i64 = -10_000
+/// One step of `tier`, above any fuzzy score.
+priv const TIER: i64 = 2_000
+
+priv fn matcher(query: str) -> Matcher {
+    let words = [prepare(w) for w in split_any(query, "-_:/.") if !w.is_empty()]
+    Matcher { whole: prepare(query), words: if words.len() > 1 { words } else { [] }, query: query.lower() }
+}
+
+/// `s` cut at every character of `cuts`, all ASCII.
+priv fn split_any(s: str, cuts: str) -> Vec<str> {
+    let bytes: [u8] = s
+    let marks: [u8] = cuts
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..bytes.len {
+        let cut = false
+        for m in marks { if bytes[i] == m { cut = true } }
+        if cut {
+            out.push(s[from..i].clone())
+            from = i + 1
+        }
+    }
+    out.push(s[from..].clone())
+    out
+}
+
+priv fn starts_with_ignore_case(text: str, prefix: str) -> bool {
+    text.len() >= prefix.len() && text.is_char_boundary(prefix.len()) && std.text.eq_ignore_ascii_case(text[0..prefix.len()], prefix)
+}
+
+/// The better of two scores; nothing is worse than any.
+priv fn better(a: Option<i64>, b: Option<i64>) -> Option<i64> {
+    if a is .Some(x) && b is .Some(y) { return .Some(std.num.max<i64>(x, y)) }
+    if a is .Some(_) { a } else { b }
+}
+
+priv fn Matcher.score(m: Matcher, name: str, description: str) -> Option<i64> {
+    if m.query.is_empty() { return .Some(0) }
+    if m.name_score(name) is .Some(s) { return .Some(s) }
+    if m.query.len() >= 3 && description.lower().contains(m.query) { return .Some(DESCRIPTION_ONLY - name.len().to_i64()) }
+    .None
+}
+
+priv fn Matcher.name_score(m: Matcher, name: str) -> Option<i64> {
+    let fuzzy = better(score(m.whole, name), m.words_score(name)) ?? return .None
+    // A direct hit is a direct hit: the shorter name wins. Letter scores only
+    // order scattered matches.
+    let tier = m.tier(name)
+    .Some(if tier == 0 { fuzzy } else { tier * TIER - name.len().to_i64() })
+}
+
+/// The score of all the query's words, wherever each is.
+priv fn Matcher.words_score(m: Matcher, name: str) -> Option<i64> {
+    if m.words.is_empty() { return .None }
+    let sum: i64 = -50
+    for w in m.words { sum += score(w, name) ?? return .None }
+    .Some(sum)
+}
+
+/// How directly the name answers the query: 3 when it or one of its words is the
+/// query, 2 when one starts with it, 1 when it contains it, 0 for scattered
+/// letters.
+priv fn Matcher.tier(m: Matcher, name: str) -> i64 {
+    let words = split_any(name, ":/-_. ")
+    words.push(name.clone())
+    let starts = false
+    for w in words {
+        if std.text.eq_ignore_ascii_case(w, m.query) { return 3 }
+        if starts_with_ignore_case(w, m.query) { starts = true }
+    }
+    if starts { 2 } else if name.lower().contains(m.query) { 1 } else { 0 }
+}
+
+/// The matching `items`, best first; equally good ones keep their order.
+priv fn Matcher.ranked(m: Matcher, items: Vec<MenuItem>, limit: u64) -> Vec<MenuItem> {
+    let hits: Vec<(i64, u64)> = []
+    for i in 0..items.len() {
+        if m.score(items[i].name(), items[i].description()) is .Some(s) { hits.push((-s, i)) }
+    }
+    std.slice.sort_by(mut hits, |a, b| if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) })
+    [items[hits[n].1].clone() for n in 0..std.num.min<u64>(limit, hits.len())]
+}
+
+/// A query prepared once for scoring many names: lowercase, without spaces.
+priv struct Prepared { chars: Vec<std.text.Char>, text: str }
+
+priv fn prepare(query: str) -> Prepared {
+    let chars: Vec<std.text.Char> = []
+    let text = ""
+    for c in query.lower().chars() {
+        if std.text.is_whitespace(c) { continue }
+        chars.push(c)
+        text.push_char(c)
+    }
+    Prepared { chars, text }
+}
+
+/// The fuzzy score of `query` against a name (higher is better); nothing when its
+/// letters are not all there in order. The composer's mentions score paths the
+/// same way (`mentions`).
+priv fn score(query: Prepared, candidate: str) -> Option<i64> {
+    if query.chars.is_empty() { return .Some(0) }
+    let slash = (try candidate.rfind("/")).ok()
+    let name = if slash is .Some(i) { candidate[i + 1..].clone() } else { candidate.clone() }
+    let lower = name.lower()
+    let bonus: i64 = if lower == query.text { 1_000 } else if lower.starts_with(query.text) { 400 } else if lower.contains(query.text) { 200 } else { 0 }
+    let in_name: Option<i64> = if subsequence(query.chars, name) is .Some(s) { .Some(s + 300) } else { .None }
+    let best = better(in_name, subsequence(query.chars, candidate)) ?? return .None
+    .Some(best + bonus - candidate.len().to_i64() / 4)
+}
+
+/// `query` (lowercase) found letter by letter, in order, in `text`. Word starts
+/// and runs score extra.
+priv fn subsequence(query: Vec<std.text.Char>, text: str) -> Option<i64> {
+    let total: i64 = 0
+    let found: u64 = 0
+    let at: i64 = 0
+    // Where the last hit was; -1 before the first.
+    let last: i64 = -1
+    let prev: Option<std.text.Char> = .None
+    for c in text.chars() {
+        if found == query.len() { break }
+        if std.text.lower_char(c) == query[found] {
+            total += if starts_word(prev, c) { 25 } else { 10 }
+            if last >= 0 { total += if last + 1 == at { 20 } else { -std.num.min<i64>(at - last - 1, 10) } }
+            last = at
+            found += 1
+        }
+        prev = .Some(c)
+        at += 1
+    }
+    if found == query.len() { .Some(total) } else { .None }
+}
+
+/// Whether `c` starts a word after `prev`, by a separator or a capital letter.
+priv fn starts_word(prev: Option<std.text.Char>, c: std.text.Char) -> bool {
+    if prev is .Some(p) {
+        return p == '/' || p == '_' || p == '-' || p == '.' || p == ' ' || p == ':'
+            || (std.text.upper_char(p) != p && std.text.lower_char(c) != c)
+    }
+    true
+}

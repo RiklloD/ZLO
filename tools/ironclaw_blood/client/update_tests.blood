@@ -1,0 +1,91 @@
+namespace zlo.client.update
+
+priv const STATUS: str = r#"{"method":"source","current":{"version":"1.2.0","commit":"aaaa"},"available":{"commit":"bbbb","behind":3,"subjects":["c","b","a"],"checked_at":"2026-11-08T21:00:00Z"},"last_run":{"state":"idle","started_at":null,"finished_at":null,"message":null,"log_tail":""}}"#
+
+test "the calls hit their routes with no body" {
+    provide { zlo.client.fake.Loopback } {
+        let c = zlo.client.fake.client()?
+        let port = std.sync.Channel.new<u16>(1)
+        let seen = scope {
+            let t = fork { zlo.client.fake.run(port, [zlo.client.fake.route("/api/operator/update", 200, STATUS)]) }
+            c.conn.base_url = zlo.client.fake.ready(port)
+            let got = (try status(c)).ok()
+            assert got is .Some(s) && !s.can_enable && s.local_changes == 0 && s.available is .Some(a) && a.behind == 3
+            assert (try check(c)).is_ok()
+            assert (try start(c)).is_ok()
+            assert (try enable(c)).is_ok()
+            assert (try disable(c)).is_ok()
+            assert (try download(c)).is_ok()
+            assert (try install(c, .None)).is_ok()
+            assert (try install(c, UpdateCommit.of("b".repeat(40)))).is_ok()
+            zlo.client.fake.stop(c)
+            std.tasks.Task.join_ok(move t)
+        }
+        std.sync.Channel.release(move port)
+        assert [s.line.clone() for s in seen] == [
+            "GET /api/operator/update HTTP/1.1",
+            "POST /api/operator/update/check HTTP/1.1",
+            "POST /api/operator/update HTTP/1.1",
+            "POST /api/operator/update/enable HTTP/1.1",
+            "POST /api/operator/update/disable HTTP/1.1",
+            "POST /api/operator/update/download HTTP/1.1",
+            "POST /api/operator/update/install HTTP/1.1",
+            "POST /api/operator/update/install?expect=${"b".repeat(40)} HTTP/1.1",
+        ]
+        for s in seen { assert s.auth == "Bearer icd_dev_tok" && s.body == "" }
+    }
+}
+
+test "refusals are typed" {
+    assert classify(409, r#"{"error":"not_configured","message":"Add [update]"}"#) == .NotSetUp { message: "Add [update]" }
+    assert classify(409, r#"{"error":"update_running","message":"busy"}"#) == .Running
+    assert classify(502, r#"{"error":"check_failed","message":"The checkout has local changes"}"#) == .Refused { message: "The checkout has local changes" }
+    assert classify(409, r#"{"error":"no_checkout","message":"Run zlo update enable --repo"}"#) == .Refused { message: "Run zlo update enable --repo" }
+    assert classify(409, r#"{"error":"nothing_staged","message":"Download it first."}"#) == .Refused { message: "Download it first." }
+    assert classify(409, r#"{"error":"staged_changed","message":"Another build waits."}"#) == .Refused { message: "Another build waits." }
+    assert classify(404, "") == .TooOld && classify(405, "") == .TooOld
+    assert classify(409, r#"{"error":"download_unsupported","message":"one go"}"#) == .TooOld
+    assert classify(401, "") == .Unauthorized
+    // A proxy, or an engine in the middle of its restart.
+    assert classify(503, "<html>") == .Unreachable { why: "HTTP 503" }
+    assert classify(500, "") == .Other { message: "HTTP 500" }
+}
+
+test "a refusal reaches the caller of a check" {
+    provide { zlo.client.fake.Loopback } {
+        let c = zlo.client.fake.client()?
+        let port = std.sync.Channel.new<u16>(1)
+        scope {
+            let t = fork { zlo.client.fake.run(port, [zlo.client.fake.route("/update/check ", 409, r#"{"error":"not_configured","message":"Add [update]"}"#)]) }
+            c.conn.base_url = zlo.client.fake.ready(port)
+            assert (try check(c)).err() is .Some(e) && e == .NotSetUp { message: "Add [update]" }
+            zlo.client.fake.stop(c)
+            let _ = std.tasks.Task.join_ok(move t)
+        }
+        std.sync.Channel.release(move port)
+    }
+}
+
+test "an engine that went away is unreachable" {
+    provide { zlo.client.fake.Loopback } {
+        let c = zlo.client.fake.client()?
+        assert (try status(c)).err() is .Some(e) && e is .Unreachable { .. } && e.words().starts_with("not reachable: ")
+    }
+}
+
+test "the words a person reads" {
+    assert UpdateCallError.Running.words() == "an update is already running"
+    assert UpdateCallError.TooOld.words() == "ZLO there is too old to update itself"
+    assert UpdateCallError.Unauthorized.words() == "the saved token was rejected; pair it again"
+}
+
+test "a commit is a full lowercase hash" {
+    assert UpdateCommit.of("a".repeat(40)) is .Some(c) && c.as_str() == "a".repeat(40)
+    assert UpdateCommit.of("0".repeat(64)) is .Some(_)
+    for bad in ["", "abc", "A".repeat(40), "g".repeat(40), "a".repeat(41)] { assert UpdateCommit.of(bad) is .None }
+}
+
+test "a status decodes as the engine sends it" {
+    let s = std.json.decode<UpdateStatus>(r#"{"method":"none","current":{"version":"1.2.0","commit":"98ce"},"available":null,"last_run":{"state":"idle","job":"update","started_at":null,"finished_at":null,"message":null,"log_tail":""},"can_enable":true,"staged":null}"#)?
+    assert s.method.known() == .Some(.None) && s.can_enable && s.staged is .None && s.last_run.job.known() == .Some(.Update)
+}
