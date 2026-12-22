@@ -1,0 +1,27 @@
+/// The @-mention context the backend adds to a stored message
+/// (`ironclaw_product_contracts::mention`): what the transcript needs of it.
+namespace zlo.client.mention_text
+
+pub const MENTION_CONTEXT_OPEN: str = "\n\n---\nMentioned context (expanded by ZLO from the @-mentions above):\n"
+/// Ends the expanded mention context.
+pub const MENTION_CONTEXT_CLOSE: str = "\n[End of mentioned context]"
+
+/// Bytes `(from, to)` of the expanded context in a stored message, opener
+/// through closer, from the last opener: to the end when the message ends with
+/// the closer (whatever the context quotes, as older messages may), else to
+/// the first closer after it, which attachment lines may follow.
+pub fn mention_context_range(text: str) -> Option<(u64, u64)> {
+    let open = text.rfind(MENTION_CONTEXT_OPEN) ?? return .None
+    if text.ends_with(MENTION_CONTEXT_CLOSE) { return .Some((open, text.len())) }
+    let close = text.find_from(MENTION_CONTEXT_CLOSE, open) ?? return .None
+    .Some((open, close + MENTION_CONTEXT_CLOSE.len()))
+}
+
+/// A stored message without the expanded mention context: what was typed, and
+/// any attachment lines after the context.
+pub fn strip_mention_context(text: str) -> str {
+    let .Some((from, to)) = mention_context_range(text) else { return text.clone() }
+    let out = text[..from].clone()
+    out.push(text[to..])
+    out
+}

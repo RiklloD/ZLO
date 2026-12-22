@@ -1,0 +1,46 @@
+/// The delegated tasks and merged forks a transcript draws: only the fields it
+/// reads, under the names of the Rune client's `orchestration.rs`.
+namespace zlo.client.transcript
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum TaskStatus { Starting, Running, Waiting, WaitingChildren, Completed, Failed, Cancelled, Interrupted }
+
+pub fn TaskStatus.is_live(s: TaskStatus) -> bool { s is .Starting | .Running | .Waiting | .WaitingChildren }
+
+/// One delegated child task.
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, std.Eq)
+pub struct TaskView {
+    pub task_id: str
+    pub title: str = ""
+    pub status: zlo.client.Maybe<TaskStatus>
+    pub child_thread_id: Option<str>
+    /// Milliseconds since 1970.
+    pub created_at: i64 = 0
+    pub summary: Option<str>
+    pub error: Option<str>
+    /// The parent's run that launched it: its transcript draws the subagent
+    /// there. Absent from older engines and older tasks.
+    pub parent_run_id: Option<str>
+    /// What a live child is doing, read from its transcript.
+    pub progress: Option<TaskProgress>
+}
+
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, std.Eq)
+pub struct TaskProgress {
+    pub last_tool: Option<str>
+    /// The child's newest words, as one plain line.
+    pub latest_output: Option<str>
+}
+
+/// A fork merged back into a thread.
+pub struct MergedFork {
+    pub title: str
+    /// When it arrived, in milliseconds.
+    pub at: i64
+    /// Not sent to the model yet: it rides on the next message.
+    pub pending: bool
+    pub messages: Vec<zlo.client.wire.TimelineMessage>
+}

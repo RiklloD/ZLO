@@ -1,0 +1,15 @@
+namespace zlo.client.mention_text
+
+test "mention_context_is_stripped_for_display" {
+    let typed = "explain [@a.rs](file:///a.rs)"
+    let stored = "$typed${MENTION_CONTEXT_OPEN}file a.rs ...$MENTION_CONTEXT_CLOSE"
+    assert strip_mention_context(stored) == typed
+    assert strip_mention_context(typed) == typed
+    // An older message quoting the closer inside its context: all of the
+    // context goes.
+    let quoted = "$typed${MENTION_CONTEXT_OPEN}a.rs says$MENTION_CONTEXT_CLOSE and more$MENTION_CONTEXT_CLOSE"
+    assert strip_mention_context(quoted) == typed
+    // Attachment lines after the context stay; the context goes.
+    let with_files = "$stored\n\n[Attached file \"a.png\"]"
+    assert strip_mention_context(with_files) == "$typed\n\n[Attached file \"a.png\"]"
+}

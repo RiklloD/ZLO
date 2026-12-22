@@ -1,0 +1,152 @@
+/// Delegated tasks in the turn that launched them.
+namespace zlo.client.transcript
+
+priv fn task(id: str, run: str, at: i64, s: str) -> TaskView fails { std.json.Bad } {
+    let of = if run.is_empty() { "null" } else { "'$run'" }
+    std.json.decode<TaskView>(js("{'taskId':'$id','title':'Task $id','status':'$s','parentRunId':$of,'createdAt':$at,'childThreadId':'child-$id'}"))?
+}
+
+priv fn said(id: str, seq: u64, kind: str, run: str, at: i64, text: str) -> str { msg(id, seq, kind, run, text, ",'created_at':$at") }
+
+/// A finished call of `run-1`, inside its turn.
+priv fn call(mut t: Transcript, inv: str, title: str, s: ToolStatus) {
+    let no = run_no(mut t, "run-1")
+    upsert_tool(mut t, inv, .Some(no), title, .None, s, 2_000)
+}
+
+/// The rows as `subagent:a tool:1 …`, by key.
+priv fn order(t: Transcript) -> str { std.text.join(keys_of(t), " ") }
+
+/// One settled turn: a prompt, a read, three delegate calls (the second failed),
+/// and the answer.
+priv fn settled() -> Transcript fails { std.json.Bad } {
+    let t = Transcript.new()
+    load(mut t, "[${said("u1", 1, "user", "run-1", 1_000, "Check both")},${said("a1", 9, "assistant", "run-1", 9_000, "Started two.")}]")?
+    call(mut t, "1", "Read", .Completed)
+    call(mut t, "2", "t3_delegate", .Completed)
+    call(mut t, "3", "mcp__ironclaw__t3_delegate", .Failed)
+    call(mut t, "4", "builtin.t3_delegate", .Completed)
+    t
+}
+
+test "a_task_takes_its_delegate_calls_place_and_a_failed_call_stays" {
+    let t = settled()?
+    assert t.set_tasks([task("b", "run-1", 5_000, "running")?, task("a", "run-1", 4_000, "completed")?])
+    // Each task replaces its own call, in order; the failed call stays.
+    assert order(t) == "msg:u1 tool:1 subagent:a tool:3 subagent:b msg:a1"
+    assert t.settled_delegate_calls() == 2
+    assert !t.set_tasks([task("a", "run-1", 4_000, "completed")?, task("b", "run-1", 5_000, "running")?])
+}
+
+/// The stream can bring a quick call after its turn's answer is stored. It stood
+/// under everything, below the answers of later turns too.
+test "a_call_seen_after_its_turns_answer_still_stands_above_it" {
+    for stored in [true, false] {
+        let t = Transcript.new()
+        let no = run_no(mut t, "run-1")
+        // Stamped with the clock: long after every stored row here.
+        upsert_tool(mut t, "1", .Some(no), "t3_delegate", .None, .Completed, NOW)
+        let quick = "{\"version\":1,\"invocation_id\":\"1\",\"capability_id\":\"builtin.t3_delegate\",\"status\":\"completed\",\"output_preview\":\"{\\\"taskId\\\":\\\"a\\\"}\"}"
+        let row = "{'message_id':'p1','sequence':2,'kind':'capability_display_preview','status':'completed','created_at':1400,'turn_run_id':'run-1','content':${std.json.encode(quick)}},"
+        load(mut t, "[${said("u1", 1, "user", "run-1", 1_000, "Hand it over")},${if stored { row } else { "" }}${said("a1", 3, "assistant", "run-1", 1_500, "Handed over.")},${said("d1", 4, "user", "run-2", 9_000, "Delegated work finished. Use it.")},${said("a2", 5, "assistant", "run-2", 9_500, "It is done.")}]")?
+        t.set_tasks([task("a", "run-1", 1_300, "completed")?])
+        // When it ran is not known: with its own turn all the same.
+        let want = if stored { "msg:u1 subagent:a msg:a1 msg:d1 msg:a2" } else { "msg:u1 msg:a1 subagent:a msg:d1 msg:a2" }
+        assert order(t) == want
+    }
+}
+
+test "a_task_without_a_call_goes_above_its_turns_answer_and_old_tasks_find_their_turn" {
+    let t = Transcript.new()
+    load(mut t, "[${said("u1", 1, "user", "run-1", 1_000, "First")},${said("a1", 2, "assistant", "run-1", 2_000, "One")},${said("u2", 3, "user", "run-2", 3_000, "Second")},${said("a2", 4, "assistant", "run-2", 4_000, "Two")}]")?
+    t.set_tasks([
+        task("anchored", "run-1", 1_500, "running")?,
+        // From before anchors: its turn is the last prompt before it.
+        task("legacy", "", 3_500, "completed")?,
+        // A run whose prompt is not shown: the end.
+        task("stray", "run-elsewhere", 9_000, "running")?,
+    ])
+    assert order(t) == "msg:u1 subagent:anchored msg:a1 msg:u2 subagent:legacy msg:a2 subagent:stray"
+}
+
+test "the_preview_reads_failure_result_then_live_words" {
+    let failed = task("f", "", 0, "failed")?
+    failed.error = .Some("Usage limit\nreached")
+    assert words(subagent_preview(failed)) == "Usage limit reached"
+    let done = task("d", "", 0, "completed")?
+    done.summary = .Some("**Fixed** it in `pending.rs` — see [the PR](https://x/1)")
+    assert words(subagent_preview(done)) == "**Fixed** it in pending.rs — see the PR"
+    // The status already says it.
+    done.summary = .Some("Child task ended with status completed")
+    assert subagent_preview(done) is .None
+    let live = std.json.decode<TaskView>(js("{'taskId':'l','status':'running','progress':{'lastTool':'Read(a.rs)','latestOutput':'  '}}"))?
+    assert words(subagent_preview(live)) == "Read(a.rs)"
+    live.progress = .None
+    assert subagent_preview(live) is .None
+    assert is_delegate_call("mcp_ironclaw_t3_delegate") && !is_delegate_call("t3_task")
+}
+
+/// The delegate call a stored or streamed result names takes its own task,
+/// whatever the order the tasks were made in (review 3): a refusal keeps its row
+/// and takes no task, an idempotent retry names a task already shown and keeps its
+/// row, a child that never started shows as its failed task in its own call's
+/// place.
+test "a_call_takes_the_task_its_result_names" {
+    let t = Transcript.new()
+    load(mut t, "[${said("u1", 1, "user", "run-1", 1_000, "Go")},${said("a1", 9, "assistant", "run-1", 9_000, "Done.")}]")?
+    let results: [str; 5] = [
+        r#"{"ok":true,"taskId":"task_b"}"#,
+        r#"{"ok":false,"error":"too_many_tasks"}"#,
+        r#"{"ok":true,"taskId":"task_a"}"#,
+        r#"{"ok":true,"taskId":"task_a"}"#,
+        // A CLI's escaped copy of a failed start's body.
+        r#"{\"ok\":false,\"taskId\":\"task_c\"}"#,
+    ]
+    for i in 0..5u64 {
+        call(mut t, "${i + 1}", "t3_delegate", if i == 4 { .Failed } else { .Completed })
+        note_delegate_result(mut t, "tool:${i + 1}", "builtin.t3_delegate", .Some(results[i].clone()))
+    }
+    t.set_tasks([
+        task("task_a", "run-1", 3_000, "running")?, task("task_b", "run-1", 3_000, "completed")?,
+        task("task_c", "run-1", 3_000, "failed")?,
+    ])
+    assert order(t) == "msg:u1 subagent:task_b tool:2 subagent:task_a tool:4 subagent:task_c msg:a1"
+}
+
+/// A live tool frame without a run id belongs to the run it arrived in, as the
+/// rows group it: its task takes it rather than showing twice (review 6).
+test "a_bare_delegate_frame_pairs_with_its_runs_task" {
+    let t = Transcript.new()
+    call(mut t, "1", "Read", .Completed)
+    upsert_tool(mut t, "2", .None, "t3_delegate", .None, .Completed, 2_000)
+    assert t.live[1].run is .None
+    t.set_tasks([task("a", "run-1", 3_000, "running")?])
+    assert order(t) == "tool:1 subagent:a"
+}
+
+/// Turns end at a delegated result as well as at a prompt (review 2); a task is
+/// drawn before a steer sent after it started (review 7); one older than the
+/// loaded history waits for it (review 5).
+test "a_task_stays_in_its_own_turn" {
+    let t = Transcript.new()
+    let steer = msg("s1", 3, "user", "run-1", "Also check B", ",'created_at':4000,'steer':{'id':'st1','state':'read'}")
+    load(mut t, "[${said("u1", 1, "user", "run-1", 1_000, "Check A")},${said("a0", 2, "assistant", "run-1", 2_000, "Looking.")},$steer,${said("a1", 4, "assistant", "run-1", 5_000, "Both fine.")},${said("d1", 5, "user", "run-2", 6_000, "Delegated work finished. done")},${said("a2", 6, "assistant", "run-2", 7_000, "Noted.")}]")?
+    assert order(t) == "msg:u1 msg:a0 msg:s1 msg:a1 msg:d1 msg:a2"
+    t.set_tasks([
+        task("early", "run-1", 1_500, "completed")?, task("late", "run-1", 4_500, "running")?,
+        task("old", "run-0", 500, "completed")?,
+    ])
+    assert order(t) == "msg:u1 subagent:early msg:a0 msg:s1 subagent:late msg:a1 msg:d1 msg:a2"
+}
+
+/// The preview reads only what one line shows (review 4).
+test "a_long_result_previews_one_bounded_line" {
+    let done = task("d", "", 0, "completed")?
+    done.summary = .Some(std.text.repeat("word ", 20_000))
+    let line = subagent_preview(done) ?? ""
+    assert zlo.client.words.char_count(line) <= PREVIEW_CHARS + 1 && line.ends_with("…")
+    assert plain_line("a  b", 10) == "a b"
+    assert plain_line("- one\n* two [x] [y](z", 40) == "one two [x] [y](z"
+    assert words(task_id_in("{\"taskId\": \"task_9f\"}")) == "task_9f"
+    assert task_id_in("{\"ok\":false}") is .None
+}

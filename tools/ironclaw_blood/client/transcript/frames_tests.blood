@@ -1,0 +1,273 @@
+/// Live frames alone, and against what the timeline stored of them.
+namespace zlo.client.transcript
+
+/// A long-open view keeps the newest output tails only, each bounded, and
+/// reading them copies nothing.
+test "output_tails_are_bounded_and_shared_not_copied" {
+    let t = Transcript.new()
+    for n in 0..CLI_OUTPUTS_MAX + 6 {
+        feed(mut t, "[{'cli_detail':{'id':'output:$n','run_id':'$RUN','kind':'tool_output','invocation_id':'inv-$n','body':'line $n'}}]")?
+    }
+    assert t.cli.outputs.len() == CLI_OUTPUTS_MAX
+    assert t.tool_output("tool:inv-0") is .None && t.tool_output("tool:inv-5") is .None
+    assert t.tool_output("tool:inv-6") is .Some(_) && t.tool_output("tool:inv-69") is .Some(_)
+    // One oversized tail keeps its newest bytes.
+    let long = std.text.repeat("x", 3 * CLI_OUTPUT_MAX_BYTES)
+    feed(mut t, "[{'cli_detail':{'id':'o','run_id':'$RUN','kind':'tool_output','invocation_id':'big','body':'${long}tail-end'}}]")?
+    let before = std.perf.heap_allocs()
+    let .Some(big) = t.tool_output("tool:big") else { fail std.Malformed { at: 0 } }
+    let kept = big.body.len()
+    assert std.perf.heap_allocs() == before
+    assert kept <= CLI_OUTPUT_MAX_BYTES && big.truncated && big.body.ends_with("tail-end")
+    assert t.cli.outputs.len() == CLI_OUTPUTS_MAX
+}
+
+test "cli_detail_frames_feed_tool_output_turn_diff_and_review" {
+    let t = Transcript.new()
+    let applied = feed(mut t, "[{'capability_activity':{'invocation_id':'aa','turn_run_id':'$RUN','thread_id':'t1','capability_id':'cli.shell','status':'running','input_summary':'cargo test','updated_at':'2026-11-04T00:00:00Z'}},{'cli_detail':{'id':'output:aa','run_id':'$RUN','kind':'tool_output','invocation_id':'aa','body':'running 3 tests'}},{'cli_detail':{'id':'diff:$RUN','run_id':'$RUN','kind':'turn_diff','body':'diff --git a/x b/x','truncated':true}}]")?
+    assert applied.changed
+    let rows = t.rows()
+    assert rows.len() == 1 && rows[0] is .Tool { .. }
+    let .Some(out) = t.tool_output(rows[0].key()) else { fail std.Malformed { at: 0 } }
+    assert out.body == "running 3 tests"
+    let .Some(diff) = t.cli_turn_diff() else { fail std.Malformed { at: 1 } }
+    assert diff.truncated && words(diff.run) == RUN
+    assert t.cli_review() is .None
+    let review = "[{'cli_detail':{'id':'review:$RUN','run_id':'$RUN','kind':'review','body':'No issues found.'}}]"
+    feed(mut t, review)?
+    let .Some(found) = t.cli_review() else { fail std.Malformed { at: 2 } }
+    assert found.body == "No issues found."
+    // The revision moves with the diff or review only, not with a repeat of the
+    // same body.
+    let rev = t.cli_report_rev()
+    assert !feed(mut t, review)?.changed
+    assert t.cli_report_rev() == rev
+    feed(mut t, "[{'cli_detail':{'id':'diff:$RUN','run_id':'$RUN','kind':'turn_diff','body':'diff --git a/y b/y'}}]")?
+    assert t.cli_report_rev() > rev
+}
+
+/// A CLI run whose stored timeline caught up mid-run (a reconnect, a
+/// compaction): each text block is its own stored row, as its live segment
+/// streamed it. Every line draws once, in arrival order, with the tools between
+/// them.
+test "a_cli_runs_stored_steps_and_live_segments_draw_each_line_once" {
+    let t = Transcript.new()
+    let call = "'turn_run_id':'$RUN','thread_id':'t1','capability_id':'cli.bash','updated_at':'2026-11-22T21:00:00Z'"
+    status(mut t, "running")?
+    feed(mut t, "[{'capability_activity':{'invocation_id':'1',$call,'status':'completed','input_summary':'ls'}}]")?
+    feed(mut t, "[{'text':{'id':'text:$RUN:cli:t1:0','run_id':'$RUN','body':'First, the decision record.','narration':false}}]")?
+    feed(mut t, "[{'capability_activity':{'invocation_id':'2',$call,'status':'completed','input_summary':'cat roadmap.md'}}]")?
+    feed(mut t, "[{'text':{'id':'text:$RUN:cli:t1:1','run_id':'$RUN','body':'Now the engine contract.','narration':false}}]")?
+    feed(mut t, "[{'capability_activity':{'invocation_id':'3',$call,'status':'running','input_summary':'bun test'}}]")?
+    load(mut t, "[{'message_id':'m1','sequence':1,'kind':'user','status':'accepted','turn_run_id':'$RUN','content':'build it'},{'message_id':'m2','sequence':2,'kind':'assistant','status':'finalized','turn_run_id':'$RUN','content':'First, the decision record.'},{'message_id':'m3','sequence':3,'kind':'assistant','status':'finalized','turn_run_id':'$RUN','content':'Now the engine contract.'}]")?
+    assert shape(t) == "user:build it\ntool:cli.bash:ls\nreply:First, the decision record.\ntool:cli.bash:cat roadmap.md\nreply:Now the engine contract.\ntool:cli.bash:bun test"
+}
+
+test "streaming_text_converges_into_durable_reply" {
+    let t = Transcript.new()
+    load_turn(mut t, "")?
+    status(mut t, "running")?
+    text_update(mut t, "Hel", false, 1)?
+    text_update(mut t, "Hello", false, 1)?
+    assert t.rows()[1] is .Assistant { text: "Hello", streaming: true, .. }
+    assert words(t.active_run()) == RUN
+    // The live gateway sends the reply again as a finalized item keyed by the
+    // stored message's id; it must not show up as a second copy.
+    feed(mut t, "[{'text':{'id':'m2','run_id':'$RUN','body':'Hello','finalized':true}}]")?
+    assert count_rows(t, "narration:") == 0
+    let applied = status(mut t, "completed")?
+    assert applied.reload_timeline && t.active_run() is .None
+    load_turn(mut t, "Hello")?
+    assert shape(t) == "user:hi\nreply:Hello"
+    assert t.rows()[1] is .Assistant { streaming: false, .. }
+}
+
+/// Captured from a live gateway with no LLM configured: the run fails before
+/// producing any output, so only run_status frames arrive.
+test "run_failing_before_output_still_shows_notice" {
+    let t = Transcript.new()
+    load_turn(mut t, "")?
+    status(mut t, "running")?
+    feed(mut t, "[{'run_status':{'run_id':'$RUN','status':'failed','failure_category':'model_credentials_unavailable','failure_summary':'Check the provider API key.','retryable':true}}]")?
+    let rows = t.rows()
+    assert rows.len() == 2 && rows[0] is .User { .. }
+    assert rows[1] is .RunNotice { text: "Check the provider API key.", failed: true, retryable: true, .. }
+}
+
+test "a failure without words names its category" {
+    let t = Transcript.new()
+    load_turn(mut t, "")?
+    status(mut t, "running")?
+    feed(mut t, "[{'run_status':{'run_id':'$RUN','status':'failed','failure_category':'model_context_overflow'}}]")?
+    assert shape(t) == "user:hi\nnotice:Model context overflow."
+    status(mut t, "failed")?
+    assert shape(t) == "user:hi\nnotice:It stopped before it was done."
+    status(mut t, "recovery_required")?
+    assert shape(t) == "user:hi\nnotice:A restart cut it off."
+}
+
+/// Captured from a live gateway: Stop pressed during the thinking phase.
+test "cancelled_run_releases_stop_button" {
+    let t = Transcript.new()
+    load_turn(mut t, "")?
+    for s in ["queued", "running", "cancel_requested"] { status(mut t, s)? }
+    assert words(t.active_run()) == RUN && t.is_stopping()
+    status(mut t, "cancelled")?
+    assert t.active_run() is .None && !t.is_stopping()
+}
+
+/// The click alone shows "Stopping"; a failed request reverts it.
+test "stop_click_shows_stopping_before_the_server_confirms" {
+    let t = Transcript.new()
+    load_turn(mut t, "")?
+    status(mut t, "running")?
+    assert !t.is_stopping()
+    t.mark_stop_requested(RUN)
+    assert t.is_stopping()
+    t.clear_stop_requested()
+    assert !t.is_stopping()
+    t.mark_stop_requested(RUN)
+    status(mut t, "cancelled")?
+    assert !t.is_stopping()
+}
+
+test "earlier_model_calls_render_as_activity_not_bubbles" {
+    let t = Transcript.new()
+    text_update(mut t, "Let me check.", false, 1)?
+    text_update(mut t, "Done.", false, 2)?
+    assert shape(t) == "narration:Let me check.\nreply:Done."
+}
+
+/// Text, a tool, then the same text flagged as narration: the order and the
+/// text's key hold at every step, and no thought becomes a tool's reason.
+test "streamed_text_keeps_its_place_and_key_around_tools" {
+    let t = Transcript.new()
+    status(mut t, "running")?
+    feed(mut t, "[{'thinking':{'id':'th1','run_id':'$RUN','body':'Plan the listing.'}}]")?
+    text_update(mut t, "Let me look.", false, 0)?
+    tool(mut t, "running")?
+    let want: Vec<str> = ["th1", "text:$RUN:0", "tool:6f1c1c0e-0000-4000-8000-0000000000aa"]
+    assert keys_of(t) == want
+    text_update(mut t, "Let me look.", true, 0)?
+    assert keys_of(t) == want
+    assert t.rows()[2] is .Tool { reason: .Some("Let me look."), .. }
+    // A late running frame never reopens the finished call.
+    tool(mut t, "completed")?
+    tool(mut t, "running")?
+    assert t.rows()[2] is .Tool { status: .Completed, .. }
+}
+
+test "a thought is never borrowed as a reason" {
+    let t = Transcript.new()
+    status(mut t, "running")?
+    feed(mut t, "[{'thinking':{'id':'th1','run_id':'$RUN','body':'Plan the listing.'}}]")?
+    tool(mut t, "running")?
+    assert t.rows()[1] is .Tool { reason: .None, .. }
+}
+
+/// A call its run ended without is not still running, and one the person said no
+/// to did not fail.
+test "a_call_cut_off_or_declined_says_so" {
+    let t = Transcript.new()
+    status(mut t, "running")?
+    tool(mut t, "running")?
+    assert t.rows()[0] is .Tool { status: .Running, .. }
+    status(mut t, "cancelled")?
+    assert t.rows()[0] is .Tool { status: .Stopped, .. }
+    assert tool_status(.Failed, .Some("gate_declined")) is .Declined
+    assert tool_status(.Failed, .Some("auth_required")) is .Stopped
+    assert tool_status(.Failed, .Some("network")) is .Failed
+}
+
+test "run_end_is_reported_once" {
+    let t = Transcript.new()
+    assert status(mut t, "running")?.run_ended is .None
+    assert status(mut t, "completed")?.run_ended is .Some(.Completed)
+    assert status(mut t, "completed")?.run_ended is .None
+    // An end for a run this view never saw is not a run ending now.
+    let other = Transcript.new()
+    assert status(mut other, "failed")?.run_ended is .None
+}
+
+test "the_settled_run_is_named" {
+    let t = Transcript.new()
+    assert t.last_settled_run() is .None
+    status(mut t, "running")?
+    assert t.last_settled_run() is .None
+    status(mut t, "completed")?
+    assert words(t.last_settled_run()) == RUN
+}
+
+/// Findings 5 and 7: a CLI thread opened after its turn ended learns how it
+/// ended (a failure with its reason) without that reading as a run ending now
+/// (no alert, no read-aloud); a run seen running settles.
+test "an_end_this_view_never_saw_running_shows_but_does_not_end_now" {
+    let failed = "[{'run_status':{'run_id':'$RUN','status':'failed','failure_summary':'rate limit reached'}}]"
+    let t = Transcript.new()
+    load(mut t, "[{'message_id':'m1','sequence':1,'kind':'user','status':'accepted','turn_run_id':'$RUN','content':'go'}]")?
+    assert feed(mut t, failed)?.run_ended is .None
+    assert t.active_run() is .None
+    assert shape(t) == "user:go\nnotice:Rate limit reached."
+    let live = Transcript.new()
+    status(mut live, "running")?
+    assert feed(mut live, failed)?.run_ended is .Some(.Failed)
+}
+
+/// Finding 5: the orchestrator says the run stopped while this view missed its
+/// end frame: it stops showing as running.
+test "a_run_the_orchestrator_says_stopped_stops_showing_as_running" {
+    let t = Transcript.new()
+    load(mut t, "[{'message_id':'m1','sequence':1,'kind':'user','status':'accepted','turn_run_id':'$RUN','content':'go'}]")?
+    status(mut t, "running")?
+    assert !t.run_gone("another-run")
+    assert words(t.active_run()) == RUN
+    assert t.run_gone(RUN)
+    assert t.active_run() is .None
+    // The late end frame still names how it ended.
+    status(mut t, "cancelled")?
+    assert shape(t) == "user:go\nnotice:Stopped"
+}
+
+test "the bare frames of an older gateway fold in too" {
+    let t = Transcript.new()
+    assert t.apply(event("{'type':'accepted','ack':{'outcome':'submitted','run_id':'$RUN'}}")?, NOW).changed
+    assert words(t.active_run()) == RUN
+    t.apply(event("{'type':'running','progress':{'turn_run_id':'$RUN','kind':'typing','generated_at':'2026-10-28T00:00:00Z'}}")?, NOW)
+    t.apply(event("{'type':'capability_display_preview','preview':{'invocation_id':'i1','capability_id':'builtin.read_file','status':'completed','title':'Read a','output_summary':'12 lines','truncated':false,'updated_at':'2026-10-28T00:00:00Z'}}")?, NOW)
+    assert shape(t) == "tool:Read a:12 lines"
+    assert !t.apply(event("{'type':'keep_alive'}")?, NOW).changed
+    let ended = t.apply(event("{'type':'cancelled','response':{}}")?, NOW)
+    assert ended.reload_timeline && ended.run_ended is .Some(.Cancelled)
+}
+
+/// A run that says the same words twice keeps one row per reply, each under its
+/// own key, and a final frame's copy of a stored reply that is already drawn
+/// never adds a third.
+test "repeated_replies_keep_their_own_keys_and_no_final_copy" {
+    let t = Transcript.new()
+    text_update(mut t, "Done.", true, 1)?
+    tool(mut t, "completed")?
+    text_update(mut t, "Done.", true, 2)?
+    t.apply(event("{'cursor':'c9','type':'final_reply','reply':{'turn_run_id':'$RUN','text':'Done.','generated_at':'2026-10-28T00:00:00Z'}}")?, NOW)
+    load(mut t, "[{'message_id':'m1','sequence':1,'kind':'user','status':'accepted','turn_run_id':'$RUN','content':'go','created_at':'2000-01-01T00:00:01Z'},{'message_id':'a1','sequence':2,'kind':'assistant','status':'finalized','turn_run_id':'$RUN','content':'Done.','created_at':'2000-01-01T00:00:02Z'},{'message_id':'a2','sequence':3,'kind':'assistant','status':'finalized','turn_run_id':'$RUN','content':'Done.','created_at':'2000-01-01T00:00:03Z'}]")?
+    let replies: Vec<str> = []
+    let all: std.Set<str> = std.Set.new()
+    let rows = t.rows()
+    for r in rows {
+        if r is .Assistant { key, .. } { replies.push(key.clone()) }
+        all.insert(r.key().to_owned())
+    }
+    assert replies == ["text:$RUN:1", "text:$RUN:2"]
+    assert all.len() == rows.len()
+}
+
+test "a frame that says nothing new changes nothing" {
+    let t = Transcript.new()
+    status(mut t, "running")?
+    text_update(mut t, "Hello", false, 1)?
+    let rev = t.rev()
+    assert !text_update(mut t, "Hello", false, 1)?.changed
+    assert t.rev() == rev
+    assert text_update(mut t, "Hello there", false, 1)?.changed
+    assert t.rev() > rev
+}

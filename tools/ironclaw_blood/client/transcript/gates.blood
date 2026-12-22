@@ -1,0 +1,213 @@
+/// Which park a gate card belongs to, and where gates and questions stand.
+///
+/// The gateway reuses a gate ref for the same capability and credential, even
+/// when the same run resumes and parks again, and in later runs. So a card
+/// cannot be closed "by ref": it is closed by park.
+///
+/// What the wire gives per park (native runs): one projection frame with the
+/// run's `blocked_*` status and then its gate item. So:
+/// - a run going from a blocked status to any other one (a resume) closes the
+///   gates it had: they are recorded closed for that run;
+/// - a run going into a blocked status starts a new park; the first gate
+///   delivered for that run while it stays blocked is the park's gate, and if
+///   that gate was closed before (same ref) it opens fresh, its old answer
+///   forgotten;
+/// - any other copy of a closed gate (a replayed frame, or a second gate item in
+///   the same park) keeps it closed.
+///
+/// A coding-agent CLI run never reports a blocked status. Its snapshots (sent on
+/// subscribe and after a lag) are one frame: `running`, then the run's work and
+/// the gates still open; answering one gate sends a lone run-wide `running`. So
+/// a CLI gate closes when a snapshot leaves it out, when it was answered here
+/// and a status followed, or when the run ends; never on a status alone, which
+/// would close every other approval still waiting.
+///
+/// A later run's gate with an earlier run's ref gets a live key of its own
+/// ([[gate_key]]), so the earlier card keeps its place and state.
+namespace zlo.client.transcript
+
+/// A CLI run a frame is a snapshot of, with the gates it lists.
+priv struct Listed { run: u64, gates: Vec<str> }
+
+/// The runs a frame is a CLI snapshot of: it holds a run's `running` status and
+/// more besides (a lone status is the answer to one gate, or a start, and lists
+/// nothing).
+priv fn cli_snapshot(mut t: Transcript, items: Vec<zlo.client.wire.ProductProjectionItem>) -> Vec<Listed> {
+    let out: Vec<Listed> = []
+    if items.len() < 2 { return out }
+    for item in items {
+        let .RunStatus { run_id, status, .. } = item else { continue }
+        if status != "running" { continue }
+        let gates: Vec<str> = []
+        for other in items {
+            if other is .Gate { gate } { if gate.run_id == run_id { gates.push(gate.gate_ref.clone()) } }
+        }
+        out.push(Listed { run: run_no(mut t, run_id), gates })
+    }
+    out
+}
+
+/// The live key of run `no`'s gate `gate_ref`.
+priv fn gate_key(t: Transcript, no: u64, gate_ref: str) -> str {
+    let first = "gate:$gate_ref"
+    if entry_at(t, first) is .Some(at) {
+        if t.live[at].run is .Some(other) { if other != no { return "gate:${t.runs[no].id}:$gate_ref" } }
+    }
+    first
+}
+
+/// A status for run `no` arrived (its tick is `t.tick`).
+priv fn park_status(mut t: Transcript, no: u64, status: str) {
+    let blocked = status.starts_with("blocked")
+    let was = t.runs[no].blocked
+    if was && !blocked {
+        // Resumed: every gate the run had so far is answered.
+        for e in t.live {
+            if e.item is .Gate(g) && e.run == .Some(no) {
+                t.closed_gates.insert(GateId { run: no, gate_ref: g.gate_ref.clone() })
+            }
+        }
+    }
+    t.runs[no].blocked = blocked
+    if !blocked { t.runs[no].resumed_at = t.tick }
+    if !(blocked && was) { t.runs[no].parked_on = .None }
+    if !blocked { return }
+    t.runs[no].ever_parked = true
+    if was { return }
+    // A frame may carry the gate before the status: the newest gate delivered
+    // since the last resume is this park's.
+    let newest: Option<u64> = .None
+    for i in 0..t.live.len() {
+        let e = t.live[i]
+        if e.run != .Some(no) || e.tick <= t.runs[no].resumed_at || !(e.item is .Gate(_)) { continue }
+        if newest is .Some(n) { if t.live[n].tick > e.tick { continue } }
+        newest = .Some(i)
+    }
+    if newest is .Some(i) {
+        let .Gate(g) = t.live[i].item else { return }
+        let gate_ref = g.gate_ref.clone()
+        claim_park(mut t, no, gate_ref)
+    }
+}
+
+/// A gate item for run `no` was delivered (after its upsert).
+priv fn park_gate(mut t: Transcript, no: u64, gate_ref: str) {
+    if t.runs[no].blocked && t.runs[no].parked_on.is_none() { claim_park(mut t, no, gate_ref) }
+}
+
+/// `gate_ref` is run `no`'s current park: a fresh card, with an identity of its
+/// own.
+priv fn claim_park(mut t: Transcript, no: u64, gate_ref: str) {
+    t.runs[no].parked_on = .Some(gate_ref.clone())
+    t.park_seq += 1
+    let id = GateId { run: no, gate_ref: gate_ref.clone() }
+    t.closed_gates.remove(id)
+    t.park_ids.insert(move id, t.park_seq)
+    // A park is claimed before its card can be answered, so an answer on record
+    // for this ref belongs to an earlier park or run.
+    t.decisions.remove(gate_ref)
+    t.decided_at.remove(gate_ref)
+    touch(mut t)
+}
+
+/// The identity of the park run `run`'s gate `gate_ref` shows, while the card
+/// is open. What a paste field is tied to: a new park of the same ref (the
+/// gateway reuses refs) is a new identity, even when the resume and the new park
+/// land in one batch. Nothing for a closed card; a gate whose run never parked
+/// (a CLI approval) is open with identity `0`.
+pub fn Transcript.gate_park(t: Transcript, run: str, gate_ref: str) -> Option<u64> {
+    if !t.gate_open(run, gate_ref) { return .None }
+    let no = known_run(t, run)?
+    .Some(t.park_ids.lookup(GateId { run: no, gate_ref: gate_ref.clone() }) ?? 0)
+}
+
+/// After a frame: each CLI run it was a snapshot of keeps open exactly the gates
+/// it listed.
+priv fn close_unlisted_cli_gates(mut t: Transcript, snapshots: Vec<Listed>) {
+    for s in snapshots {
+        if t.runs[s.run].ever_parked { continue }
+        for e in t.live {
+            if e.item is .Gate(g) && e.run == .Some(s.run) {
+                let id = GateId { run: s.run, gate_ref: g.gate_ref.clone() }
+                if s.gates.contains(g.gate_ref) { t.closed_gates.remove(id) } else { t.closed_gates.insert(move id) }
+            }
+        }
+        touch(mut t)
+    }
+}
+
+/// Whether `gate_ref` is a gate of `run` still waiting on the person,
+/// unanswered: the check before anything is sent for it.
+pub fn Transcript.gate_open(t: Transcript, run: str, gate_ref: str) -> bool {
+    let no = known_run(t, run) ?? return false
+    let at = entry_at(t, gate_key(t, no, gate_ref)) ?? return false
+    let e = t.live[at]
+    if e.run != .Some(no) || !(e.item is .Gate(_)) { return false }
+    gate_state(t, e, gate_ref) is .Open
+}
+
+/// The person answered `gate_ref` here.
+pub fn Transcript.mark_gate_resolving(mut t: Transcript, gate_ref: str, decision: zlo.client.threads.GateDecision) {
+    t.decisions.insert(gate_ref.clone(), decision)
+    t.decided_at.insert(gate_ref.clone(), t.tick)
+    touch(mut t)
+}
+
+/// The answer could not be sent: the gate opens again.
+pub fn Transcript.clear_gate_resolving(mut t: Transcript, gate_ref: str) {
+    t.decisions.remove(gate_ref)
+    t.decided_at.remove(gate_ref)
+    touch(mut t)
+}
+
+/// A question form was answered (`true`) or dismissed from this view.
+pub fn Transcript.mark_question_sending(mut t: Transcript, gate_ref: str, answered: bool) {
+    t.question_sends.insert(gate_ref.clone(), answered)
+    touch(mut t)
+}
+
+/// The send failed: the form opens again.
+pub fn Transcript.clear_question_sending(mut t: Transcript, gate_ref: str) {
+    t.question_sends.remove(gate_ref)
+    touch(mut t)
+}
+
+/// Whether run `no` got a status other than a blocked one after tick `since`.
+priv fn moved_on(t: Transcript, no: u64, since: u64) -> bool {
+    match t.runs[no].status { .Some(s) => s.tick > since && !s.status.starts_with("blocked"), .None => false }
+}
+
+/// Closed by its own close frame, or by the run's end. A CLI run asks several
+/// questions at once (`gate:question-*`), so only that form's close counts
+/// there; a native run parks on one gate at a time, so a later non-blocked run
+/// status means its gate moved on.
+priv fn question_state(t: Transcript, e: Entry, gate_ref: str, closed: bool) -> QuestionState {
+    let sent = t.question_sends.lookup_str(gate_ref)
+    let over = closed
+    if e.run is .Some(no) {
+        over = over || t.runs[no].settled
+            || (!gate_ref.starts_with(zlo.client.wire.QUESTION_GATE_REF_PREFIX) && moved_on(t, no, e.tick))
+    }
+    if over { return .Closed(sent) }
+    match sent { .Some(answered) => .Sending(answered), .None => .Open }
+}
+
+priv fn gate_state(t: Transcript, e: Entry, gate_ref: str) -> GateState {
+    let decision = t.decisions.lookup_str(gate_ref)
+    if e.run is .Some(no) {
+        if t.runs[no].settled || t.closed_gates.contains(GateId { run: no, gate_ref: gate_ref.clone() }) {
+            return .Closed(decision)
+        }
+        let superseded = if t.runs[no].ever_parked {
+            // A native park: a later status other than blocked moved on.
+            moved_on(t, no, e.tick)
+        } else {
+            // A CLI approval: the bridge's run-wide `running` follows any
+            // answered gate, so only the one answered here settles on it; the
+            // others close when a snapshot leaves them out.
+            match t.decided_at.lookup_str(gate_ref) { .Some(at) => moved_on(t, no, at), .None => false }
+        }
+        if superseded { return .Closed(decision) }
+    }
+    match decision { .Some(d) => .Resolving(d), .None => .Open }
+}

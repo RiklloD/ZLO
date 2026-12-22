@@ -1,6 +1,6 @@
-/// Small text helpers the client modules share: counting and cutting by
-/// character, and folding whitespace, as Rust's `chars` and `split_whitespace`
-/// do in the Rune client.
+/// Small text helpers the client modules share: trimming, counting and
+/// cutting by character, and folding whitespace, with the meaning Rust's
+/// `trim`, `chars` and `split_whitespace` have in the Rune client.
 namespace zlo.client.words
 
 /// Characters (Unicode scalar values) in `s`.
@@ -15,7 +15,6 @@ pub fn char_count(s: str) -> u64 {
 /// more than `nth`.
 pub fn char_start(s: str, nth: u64) -> Option<u64> {
     let bytes: [u8] = s
-    // Every character is at most four bytes and at least one.
     if nth >= bytes.len { return .None }
     let seen: u64 = 0
     for i in 0..bytes.len {
@@ -27,19 +26,62 @@ pub fn char_start(s: str, nth: u64) -> Option<u64> {
     .None
 }
 
+/// The width of the whitespace character at `at`, or 0 when it is none.
+priv fn space_at(s: str, bytes: [u8], at: u64) -> u64 {
+    let b = bytes[at]
+    if b < 0x80 { return if b == ' ' || (b >= 9 && b <= 13) { 1 } else { 0 } }
+    // Only these lead bytes start a whitespace character past ASCII.
+    if !(b == 0xC2 || b == 0xE1 || b == 0xE2 || b == 0xE3) { return 0 }
+    let d = std.text.decode_char(s, at)
+    if std.text.is_whitespace(d.c) { d.len } else { 0 }
+}
+
+/// `s` without whitespace at its ends, Unicode's included. Nothing is copied.
+pub fn trim(s: str) -> view str {
+    let bytes: [u8] = s
+    let from: u64 = 0
+    while from < bytes.len {
+        let w = space_at(s, bytes, from)
+        if w == 0 { break }
+        from += w
+    }
+    let to = bytes.len
+    while to > from {
+        let at = to - 1
+        while at > from && bytes[at] & 0xC0 == 0x80 { at -= 1 }
+        if space_at(s, bytes, at) == 0 { break }
+        to = at
+    }
+    s[from..to]
+}
+
+pub fn is_blank(s: str) -> bool { trim(s).len() == 0 }
+
+/// `s`, unless it is blank.
+pub fn worded(s: str) -> Option<str> { if is_blank(s) { .None } else { .Some(s.clone()) } }
+
+/// The words of `o`, unless it holds none.
+pub fn some_words(o: Option<str>) -> Option<str> {
+    match o { .Some(s) => worded(s), .None => .None }
+}
+
 /// `s` as one line: runs of whitespace become one space, none at the ends.
 pub fn one_line(s: str) -> str {
     let out = std.bytes.Bytes.with_capacity(s.len())
     let bytes: [u8] = s
     let gap = false
-    for b in bytes {
-        if std.text.is_ascii_space(b) || b == 11 {
+    let at: u64 = 0
+    while at < bytes.len {
+        let w = space_at(s, bytes, at)
+        if w > 0 {
             gap = true
+            at += w
             continue
         }
         if gap && out.len() > 0 { out.push_byte(' ') }
         gap = false
-        out.push_byte(b)
+        out.push_byte(bytes[at])
+        at += 1
     }
     out.to_str() ?? ""
 }

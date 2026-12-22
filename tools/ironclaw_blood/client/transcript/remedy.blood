@@ -1,0 +1,74 @@
+/// "Why the agent asked" and "how to fix this": the two lines a row borrows.
+///
+/// The reason: a gate's own `reason` wins (the gateway sets it when the engine
+/// gave a justification). Otherwise the row takes what the model said last in
+/// the same run before the call, one bounded line. That is also how a call that
+/// ran without asking shows why it ran.
+///
+/// The remedy: when the host refuses a call for a setup gap (an extension not
+/// connected, no OAuth client on this install) it writes the remedy into the
+/// call's stored result with `status: "error"` and `trust: "host_authored"`.
+/// Only that exact provenance counts: an untrusted tool's error text never
+/// becomes a fix-it line.
+namespace zlo.client.transcript
+
+/// Upper bound on a shown reason, in characters (matches the gateway's).
+pub const REASON_MAX_CHARS: u64 = 200
+/// Upper bound on a shown remedy, in characters (the host caps it at 4 KiB).
+priv const FIX_MAX_CHARS: u64 = 600
+
+/// The last paragraph of `said` as one bounded line; nothing when blank.
+priv fn reason_from_said(said: str) -> Option<str> {
+    let end = said.len()
+    loop {
+        let from: u64 = match (try said[..end].rfind("\n\n")).ok() { .Some(at) => at + 2, .None => 0 }
+        let paragraph = zlo.client.words.trim(said[from..end])
+        if paragraph.len() > 0 { return bounded_reason(paragraph) }
+        if from == 0 { return .None }
+        end = from - 2
+    }
+}
+
+/// `text` as one line of at most [[REASON_MAX_CHARS]]; nothing when blank.
+priv fn bounded_reason(text: str) -> Option<str> {
+    let line = zlo.client.words.one_line(text)
+    if line.is_empty() { return .None }
+    if zlo.client.words.char_count(line) <= REASON_MAX_CHARS { return .Some(line) }
+    let cut = zlo.client.words.char_start(line, REASON_MAX_CHARS - 1) ?? line.len()
+    .Some("${zlo.client.words.trim(line[..cut])}…")
+}
+
+@derive(std.Json)
+priv struct StoredResult { model_observation: Option<Observation> }
+
+@derive(std.Json)
+priv struct Observation {
+    status: str = ""
+    trust: str = ""
+    detail: zlo.client.Json = zlo.client.Json {}
+}
+
+@derive(std.Json)
+priv struct FailureDetail { kind: str = "", detail: Option<str> }
+
+/// The host-authored remedy a stored tool result's `content` carries, if any.
+priv fn host_remediation(content: str) -> Option<str> {
+    // Most results are large and none of these: skip reading them whole.
+    if !content.contains("host_authored") { return .None }
+    let stored = try { std.json.decode<StoredResult>(content)? } catch { std.json.Bad { .. } => return .None }
+    let .Some(seen) = stored.model_observation else { return .None }
+    if seen.trust != "host_authored" || seen.status != "error" { return .None }
+    let detail = seen.detail.read<FailureDetail>()?
+    if detail.kind != "generic_failure" { return .None }
+    let .Some(text) = detail.detail else { return .None }
+    bounded_fix(text)
+}
+
+priv fn bounded_fix(raw: str) -> Option<str> {
+    let text = zlo.client.words.trim(raw)
+    if text.is_empty() { return .None }
+    match zlo.client.words.char_start(text, FIX_MAX_CHARS) {
+        .Some(cut) => .Some("${zlo.client.words.trim(text[..cut])}…")
+        .None => .Some(text.to_owned())
+    }
+}

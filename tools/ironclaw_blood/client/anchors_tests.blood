@@ -1,0 +1,11 @@
+namespace zlo.client.anchors
+
+test "content splits at its anchors and lookalikes stay text" {
+    let parts = anchored_parts("compare {{attachment:1}} with {{attachment:0}}{{attachment:x}} end")
+    assert parts == [
+        .Text("compare "), .Attachment(1), .Text(" with "), .Attachment(0), .Text("{{attachment:x}} end"),
+    ]
+    assert anchored_parts("{{attachment:3") == [.Text("{{attachment:3")]
+    assert anchored_parts("").is_empty()
+    assert anchored_parts(attachment_anchor(12)) == [.Attachment(12)]
+}

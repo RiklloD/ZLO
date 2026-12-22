@@ -1,0 +1,340 @@
+/// Live frames: each event folds into the transcript.
+namespace zlo.client.transcript
+
+/// Applies one stream event. It is taken by `move` so streamed text (the bulk of
+/// a frame) goes into the transcript without a copy.
+pub fn Transcript.apply(mut t: Transcript, move event: zlo.client.wire.StreamEvent, now_ms: i64) -> Applied {
+    let out = Applied {}
+    let before = t.shown_rev
+    match move event {
+        .ProjectionSnapshot { state } => apply_state(mut t, move state, now_ms, mut out)
+        .ProjectionUpdate { state } => apply_state(mut t, move state, now_ms, mut out)
+        .Accepted { ack } => if ack.run_id is .Some(run) {
+            let no = run_no(mut t, run)
+            note_run(mut t, no)
+        }
+        .Running { progress } => {
+            let no = run_no(mut t, progress.turn_run_id)
+            note_run(mut t, no)
+        }
+        .CapabilityProgress { progress } => {
+            let no = run_no(mut t, progress.turn_run_id)
+            note_run(mut t, no)
+        }
+        .CapabilityActivity { activity } => upsert_activity(mut t, activity, now_ms)
+        .CapabilityDisplayPreview { preview } => upsert_preview(mut t, preview, now_ms)
+        .Gate { prompt } => upsert_gate_prompt(mut t, prompt, now_ms)
+        .AuthRequired { prompt } => if prompt is .Known(view) { upsert_auth_prompt(mut t, view, now_ms) }
+        .FinalReply { reply } => {
+            let zlo.client.wire.FinalReplyView { turn_run_id, text } = move reply
+            let no = run_no(mut t, turn_run_id)
+            // The reply streamed in already: finish that bubble in place, so the
+            // answer keeps its element and never reflows.
+            let key = streamed_reply(t, no, text) ?? "final:$turn_run_id"
+            upsert(mut t, key, .Some(no), .Text { body: move text, narration: false }, now_ms)
+            settle(mut t, no, .Completed, mut out)
+        }
+        .Cancelled => end_latest(mut t, .Cancelled, mut out)
+        .Failed => end_latest(mut t, .Failed, mut out)
+        .KeepAlive => {}
+        .Unknown => {}
+    }
+    out.changed = t.shown_rev != before
+    out
+}
+
+priv fn end_latest(mut t: Transcript, end: RunEnd, mut out: Applied) {
+    if t.latest_run is .Some(no) { settle(mut t, no, end, mut out) }
+    out.reload_timeline = true
+}
+
+priv fn apply_state(
+    mut t: Transcript, move state: zlo.client.wire.ProductProjectionState, now_ms: i64, mut out: Applied,
+) {
+    let listed = cli_snapshot(mut t, state.items.list)
+    for item in move state.items.list { apply_item(mut t, move item, now_ms, mut out) }
+    close_unlisted_cli_gates(mut t, listed)
+}
+
+priv fn apply_item(
+    mut t: Transcript, move item: zlo.client.wire.ProductProjectionItem, now_ms: i64, mut out: Applied,
+) {
+    match move item {
+        .Text { id, run_id, body, narration, .. } => {
+            let run = run_no_of(mut t, run_id)
+            let key = move id
+            if run is .Some(no) {
+                note_run(mut t, no)
+                // A finalized copy keyed by the stored message id lands in the
+                // bubble it streamed into rather than opening a new one.
+                if !narration && !key.starts_with("text:") && entry_at(t, key).is_none() {
+                    if streamed_reply(t, no, body) is .Some(bubble) { key = bubble.clone() }
+                }
+            }
+            upsert(mut t, key, run, .Text { body: move body, narration }, now_ms)
+        }
+        .Thinking { id, run_id, body } => {
+            let run = run_no_of(mut t, run_id)
+            upsert(mut t, id, run, .Thinking(move body), now_ms)
+        }
+        .CapabilityActivity { activity } => upsert_activity(mut t, activity, now_ms)
+        .WorkSummary { id, run_id, body } => {
+            let no = run_no(mut t, run_id)
+            upsert(mut t, id, .Some(no), .WorkSummary(move body), now_ms)
+        }
+        .CliDetail { run_id, kind, invocation_id, body, truncated, .. } => {
+            let detail = CliBody { run: move run_id, body: move body, truncated }
+            match kind {
+                .ToolOutput => if invocation_id is .Some(invocation) {
+                    let key = "tool:$invocation"
+                    note_delegate_output(mut t, key, detail.body)
+                    put_output(mut t.cli, key, move detail)
+                    touch(mut t)
+                }
+                .TurnDiff => if !is_body(t.cli.diff, detail) {
+                    t.cli.diff = .Some(move detail)
+                    t.cli.rev += 1
+                    touch(mut t)
+                }
+                .Review => if !is_body(t.cli.review, detail) {
+                    t.cli.review = .Some(move detail)
+                    t.cli.rev += 1
+                    touch(mut t)
+                }
+            }
+        }
+        .SkillActivation { id, run_id, skill_names } => {
+            let no = run_no(mut t, run_id)
+            upsert(mut t, id, .Some(no), .Skills(move skill_names), now_ms)
+        }
+        .Gate { gate } => upsert_projected_gate(mut t, move gate, now_ms)
+        .Plan { id, run_id, plan } => {
+            let run = run_no_of(mut t, run_id)
+            upsert(mut t, id, run, .Plan(move plan), now_ms)
+        }
+        .Question { run_id, gate_ref, form, closed } => {
+            let no = run_no(mut t, run_id)
+            let key = "question:$gate_ref"
+            // A close never reopens: a late open frame keeps it closed.
+            let was_closed = match entry_at(t, key) {
+                .Some(at) => t.live[at].item is .Question { closed: true, .. }
+                .None => false
+            }
+            let item = Live.Question { gate_ref: move gate_ref, form: move form, closed: closed || was_closed }
+            upsert(mut t, key, .Some(no), move item, now_ms)
+        }
+        .RunStatus { run_id, status, failure_category, failure_summary, retryable } => {
+            // A run this view never saw (a CLI thread opened after its turn
+            // ended) shows how it ended, but did not just end here.
+            let known = known_run(t, run_id)
+            let no = run_no(mut t, run_id)
+            let seen = known.is_some() && (t.runs[no].status.is_some() || t.latest_run == .Some(no))
+            note_run(mut t, no)
+            t.tick += 1
+            park_status(mut t, no, status)
+            let failure: Option<str> = if failure_summary.is_some() {
+                move failure_summary
+            } else {
+                match failure_category { .Some(c) => .Some(c.replace("_", " ")), .None => .None }
+            }
+            let over = is_terminal(status)
+            let end = run_end_of(status)
+            t.runs[no].status = .Some(RunStatus {
+                status: move status, tick: t.tick, failure: move failure, retryable: retryable ?? false,
+            })
+            touch(mut t)
+            if over { if seen { settle(mut t, no, end, mut out) } else { t.runs[no].settled = true } }
+        }
+    }
+}
+
+priv fn is_body(kept: Option<CliBody>, body: CliBody) -> bool {
+    match kept { .Some(k) => k == body, .None => false }
+}
+
+/// Keeps the newest [[CLI_OUTPUT_MAX_BYTES]] of `body` under `key`, and the
+/// newest [[CLI_OUTPUTS_MAX]] keys.
+priv fn put_output(mut cli: CliDetails, key: str, move body: CliBody) {
+    let kept = move body
+    if kept.body.len() > CLI_OUTPUT_MAX_BYTES {
+        let cut = kept.body.len() - CLI_OUTPUT_MAX_BYTES
+        while !kept.body.is_char_boundary(cut) { cut += 1 }
+        kept.body = kept.body[cut..].clone()
+        kept.truncated = true
+    }
+    cli.outputs.insert(key.clone(), move kept)
+    while cli.outputs.len() > CLI_OUTPUTS_MAX {
+        let oldest = cli.outputs.keys_view()[0].clone()
+        cli.outputs.shift_remove(oldest)
+    }
+}
+
+/// The live, unflagged text of run `no` that `reply` finishes: the same words,
+/// or the start of them. Its key is the bubble the reader watched.
+priv fn streamed_reply(t: Transcript, no: u64, reply: str) -> Option<str> {
+    let i = t.live.len()
+    while i > 0 {
+        i -= 1
+        if t.live[i].run != .Some(no) { continue }
+        if t.live[i].item is .Text { body, narration: false } {
+            let said = zlo.client.words.trim(body)
+            let finishes = said.len() > 0 && zlo.client.words.trim(reply).starts_with(said)
+            return if finishes { .Some(t.live[i].key.clone()) } else { .None }
+        }
+    }
+    .None
+}
+
+/// The bare `gate` prompt names no kind: what the projection said this gate is
+/// stays (a sign-in stays a sign-in), and its challenge and reason.
+priv fn upsert_gate_prompt(mut t: Transcript, prompt: zlo.client.wire.GatePromptView, now_ms: i64) {
+    let no = run_no(mut t, prompt.turn_run_id)
+    let key = gate_key(t, no, prompt.gate_ref)
+    let gate = LiveGate {
+        gate_ref: prompt.gate_ref.clone(),
+        kind: .Approval,
+        headline: prompt.headline.clone(),
+        body: zlo.client.words.worded(prompt.body),
+        allow_always: prompt.allow_always,
+        reason: .None,
+        auth: .None,
+    }
+    if known_gate(t, key) is .Some(known) {
+        gate.kind = known.kind
+        gate.reason = known.reason.clone()
+        gate.auth = known.auth.clone()
+    }
+    upsert(mut t, key, .Some(no), .Gate(move gate), now_ms)
+    park_gate(mut t, no, prompt.gate_ref)
+}
+
+priv fn known_gate(t: Transcript, key: str) -> Option<LiveGate> {
+    let at = entry_at(t, key)?
+    match t.live[at].item { .Gate(g) => .Some(g.clone()), _ => .None }
+}
+
+/// The live `auth_required` frame: the one event carrying the sign-in link, the
+/// paste field or the pairing code. It opens (or fills in) the sign-in card
+/// keyed by its gate ref.
+priv fn upsert_auth_prompt(mut t: Transcript, view: zlo.client.wire.AuthPromptView, now_ms: i64) {
+    let no = run_no(mut t, view.turn_run_id)
+    let key = gate_key(t, no, view.auth_request_ref)
+    let reason: Option<str> = match known_gate(t, key) { .Some(g) => g.reason.clone(), .None => .None }
+    let auth = auth_card(view.challenge)
+    let (headline, body) = told(auth, view.headline.clone(), zlo.client.words.worded(view.body))
+    let gate = LiveGate {
+        gate_ref: view.auth_request_ref.clone(), kind: .Auth, headline, body, allow_always: false, reason,
+        auth: .Some(move auth),
+    }
+    upsert(mut t, key, .Some(no), .Gate(move gate), now_ms)
+    park_gate(mut t, no, view.auth_request_ref)
+}
+
+priv fn upsert_projected_gate(mut t: Transcript, move gate: zlo.client.wire.ProjectedGate, now_ms: i64) {
+    let no = run_no(mut t, gate.run_id)
+    if gate.closed {
+        // A CLI gate closed (answered, declined by a steer, timed out): exactly
+        // this card stops taking answers.
+        t.closed_gates.insert(GateId { run: no, gate_ref: gate.gate_ref.clone() })
+        touch(mut t)
+        return
+    }
+    let key = gate_key(t, no, gate.gate_ref)
+    // An older snapshot without the challenge keeps the one the live
+    // `auth_required` frame gave.
+    let auth: Option<AuthCard> = match gate.auth_context {
+        .Some(c) => .Some(auth_card(c))
+        .None => match known_gate(t, key) { .Some(g) => g.auth.clone(), .None => .None }
+    }
+    let headline = gate.headline.clone()
+    let body = gate.body.clone()
+    if auth is .Some(card) {
+        let (title, line) = told(card, move headline, move body)
+        headline = move title
+        body = move line
+    }
+    let live = LiveGate {
+        gate_ref: gate.gate_ref.clone(), kind: gate.gate_kind, headline, body, allow_always: gate.allow_always,
+        reason: match gate.reason { .Some(r) => bounded_reason(r), .None => .None }, auth,
+    }
+    upsert(mut t, key, .Some(no), .Gate(move live), now_ms)
+    park_gate(mut t, no, gate.gate_ref)
+}
+
+priv fn tool_status(status: zlo.client.wire.CapabilityActivityStatusView, error_kind: Option<str>) -> ToolStatus {
+    match status {
+        .Started | .Running => .Running
+        .Completed => .Completed
+        .Failed => failed_status(error_kind)
+        .Killed => .Stopped
+    }
+}
+
+priv fn upsert_activity(mut t: Transcript, a: zlo.client.wire.CapabilityActivityView, now_ms: i64) {
+    // A plan update shows as its plan once the preview lands; only a failed one
+    // keeps a tool row.
+    if a.capability_id == PLAN_UPDATE_CAPABILITY && !(a.status is .Failed) { return }
+    let subtitle = zlo.client.words.some_words(a.subtitle)
+    let title = match subtitle { .Some(s) => "${a.capability_id} $s", .None => a.capability_id.clone() }
+    let detail = if a.input_summary.is_some() { a.input_summary.clone() } else { a.error_detail.clone() }
+    if a.provider is .Some(extension) { t.tool_extensions.insert("tool:${a.invocation_id}", extension.clone()) }
+    let run = run_no_of(mut t, a.turn_run_id)
+    upsert_tool(mut t, a.invocation_id, run, title, move detail, tool_status(a.status, a.error_kind), now_ms)
+}
+
+priv fn upsert_preview(mut t: Transcript, p: zlo.client.wire.CapabilityDisplayPreviewView, now_ms: i64) {
+    let run = run_no_of(mut t, p.turn_run_id)
+    if preview_plan(p.capability_id, p.output_kind, p.output_preview) is .Some(plan) {
+        upsert(mut t, "plan:${p.invocation_id}", run, .Plan(plan.clone()), now_ms)
+        return
+    }
+    let detail = tool_detail(p.output_summary, p.input_summary)
+    note_delegate_result(mut t, "tool:${p.invocation_id}", p.capability_id, p.output_preview)
+    upsert_tool(mut t, p.invocation_id, run, p.title, move detail, tool_status(p.status, p.error_kind), now_ms)
+}
+
+priv fn upsert_tool(
+    mut t: Transcript, invocation: str, run: Option<u64>, title: str, move detail: Option<str>, status: ToolStatus,
+    now_ms: i64,
+) {
+    let _ = place_tool(mut t, invocation, run, title, move detail, status, now_ms)
+}
+
+/// Puts a call's card and answers where it is.
+priv fn place_tool(
+    mut t: Transcript, invocation: str, run: Option<u64>, title: str, move detail: Option<str>, status: ToolStatus,
+    now_ms: i64,
+) -> u64 {
+    let key = "tool:$invocation"
+    let new_title = title.clone()
+    let new_detail = move detail
+    let new_status = status
+    // A row keeps the first title and detail it showed, so its label never flips
+    // mid-run; a late frame never reopens a finished call.
+    if entry_at(t, key) is .Some(at) {
+        if t.live[at].item is .Tool { title: old_title, detail: old_detail, status: old_status } {
+            // A preview's title beats a bare capability id, once.
+            if !(old_title.contains(".") && !title.contains(".")) { new_title = old_title.clone() }
+            // Input while it runs, the output once it is done.
+            let keep_old = if status is .Running { old_detail.is_some() } else { new_detail.is_none() }
+            if keep_old { new_detail = old_detail.clone() }
+            if !(old_status is .Running) && status is .Running { new_status = old_status }
+        }
+    }
+    let item = Live.Tool { title: new_title, detail: move new_detail, status: new_status }
+    let at = place(mut t, key, run, move item, now_ms)
+    // The stream's own rows for a run replace the ones read from its stored
+    // history, which are the same calls without their ids.
+    if t.live[at].journal { return at }
+    let .Some(no) = t.live[at].run else { return at }
+    if t.live.find_index({ e => e.journal && e.run == .Some(no) }).is_none() { return at }
+    let old = std.mem.take(mut t.live)
+    t.live_at.clear()
+    for e in move old {
+        if e.journal && e.run == .Some(no) { continue }
+        t.live_at.insert(e.key.clone(), t.live.len())
+        t.live.push(move e)
+    }
+    touch(mut t)
+    entry_at(t, key) ?? 0
+}

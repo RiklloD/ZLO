@@ -1,0 +1,8 @@
+namespace zlo.client.threads
+
+/// How a person answered a gate (approval or credential prompt).
+@derive(Copy, Eq, Show)
+pub enum GateDecision {
+    Approve { always: bool }
+    Decline
+}

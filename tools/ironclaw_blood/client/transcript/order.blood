@@ -1,0 +1,521 @@
+/// The order of the rows, as slots: where each row's content is, without any of
+/// it copied. `draw.blood` turns slots into rows.
+namespace zlo.client.transcript
+
+/// Where a row's content is. Numbers index `t.stored`, `t.live`, `t.runs`, …
+@derive(Copy, Eq)
+priv enum Src {
+    /// Row of the fork's source conversation, or its divider.
+    Prefix(u64)
+    /// Row `ix` of merged fork `merge`.
+    Merged { merge: u64, ix: u64 }
+    /// A stored message; `own` is the live text it streamed as, whose key it
+    /// keeps.
+    Said { ix: u64, own: Option<u64> }
+    /// "Not delivered", under the stored message it is about.
+    NotDelivered(u64)
+    /// Steer notice `n` of a stored message.
+    Notice { ix: u64, n: u64 }
+    /// A live item; `said` is the text the model said last before it.
+    Work { ix: u64, bubble: bool, said: Option<u64> }
+    /// A run's plan: where its first update landed, and its newest.
+    Planned { first: u64, newest: u64 }
+    /// How a run ended.
+    Ended(u64)
+    Noted(u64)
+    Sending(u64)
+    Task(u64)
+}
+
+@derive(Copy, Eq)
+priv struct Slot { src: Src, steer: Option<SteerMark> = .None }
+
+/// The live items of one run, in the order they came.
+priv struct Group { run: Option<u64>, items: Vec<u64> }
+
+/// The reply that stands for a run's live text, if one does.
+@derive(Copy, Eq)
+priv enum Reply {
+    /// None yet: the run's trailing text is the bubble.
+    Streaming
+    /// The work is not the end of its run: no bubble, nothing to match.
+    Elsewhere
+    /// Stored message `ix`.
+    At(u64)
+}
+
+/// Everything [[order_rows]] works with. Lists by run are one longer than
+/// `t.runs`: the last place is for items without a run.
+priv struct Order {
+    slots: Vec<Slot> = []
+    groups: Vec<Group> = []
+    /// Where each run's group is.
+    group_of: Vec<Option<u64>> = []
+    /// The run each live item counts to: its own, or the one it arrived during.
+    run_of: Vec<Option<u64>> = []
+    /// Each run's last visible stored reply with text, and with or without.
+    reply: Vec<Option<u64>> = []
+    last_reply: Vec<Option<u64>> = []
+    /// Every stored reply of a run, for matching live copies.
+    replies: Vec<Vec<u64>> = []
+    /// Each run's first plan update and its newest.
+    plan_first: Vec<Option<u64>> = []
+    plan_newest: Vec<Option<u64>> = []
+    /// A person's message already started the run.
+    started: Vec<bool> = []
+    /// The run's group is drawn in full.
+    done: Vec<bool> = []
+    /// Drawn up to one of its replies, with live rows still to come.
+    split: Vec<bool> = []
+    /// Live items drawn, and those whose key a stored reply took.
+    drawn: Vec<bool> = []
+    lent: Vec<bool> = []
+    /// Stored messages drawn.
+    said: Vec<bool> = []
+    /// The run's newest stored time.
+    last_at: Vec<Option<i64>> = []
+    /// Where a steer's segment ends: the person's next message in the same run.
+    segment_end: Vec<Option<i64>> = []
+}
+
+priv fn by_run(run: Option<u64>, t: Transcript) -> u64 { run ?? t.runs.len() }
+
+priv fn body_of(e: Entry) -> view str from { e } { match e.item { .Text { body, .. } => zlo.client.words.trim(body), _ => "" } }
+
+priv fn is_text(e: Entry) -> bool { e.item is .Text { .. } }
+
+priv fn survey(t: Transcript) -> Order {
+    let n = t.runs.len() + 1
+    let o = Order {
+        group_of: Vec.filled(n, .None), reply: Vec.filled(n, .None), last_reply: Vec.filled(n, .None),
+        plan_first: Vec.filled(n, .None), plan_newest: Vec.filled(n, .None), started: Vec.filled(n, false),
+        done: Vec.filled(n, false), split: Vec.filled(n, false), last_at: Vec.filled(n, .None),
+        drawn: Vec.filled(t.live.len(), false), lent: Vec.filled(t.live.len(), false),
+        said: Vec.filled(t.stored.len(), false), segment_end: Vec.filled(t.stored.len(), .None),
+    }
+    o.run_of.reserve(t.live.len())
+    for _ in 0..n { o.replies.push([]) }
+    for i in 0..t.live.len() {
+        let e = t.live[i]
+        // A frame without a run id (some tool activity arrives bare) belongs to
+        // the run it arrived during, not to a trailing group drawn under the
+        // final answer.
+        let g = if e.run.is_none() && o.groups.len() > 0 {
+            o.groups.len() - 1
+        } else {
+            match o.group_of[by_run(e.run, t)] {
+                .Some(at) => at
+                .None => {
+                    o.groups.push(Group { run: e.run, items: [] })
+                    o.group_of[by_run(e.run, t)] = .Some(o.groups.len() - 1)
+                    o.groups.len() - 1
+                }
+            }
+        }
+        o.groups[g].items.push(i)
+        o.run_of.push(o.groups[g].run)
+        if e.item is .Plan(plan) {
+            if e.run is .Some(no) {
+                if o.plan_first[no].is_none() { o.plan_first[no] = .Some(i) }
+                let newer = match o.plan_newest[no] {
+                    .Some(at) => match t.live[at].item { .Plan(p) => plan.updated_at.ms >= p.updated_at.ms, _ => true }
+                    .None => true
+                }
+                if newer { o.plan_newest[no] = .Some(i) }
+            }
+        }
+    }
+    let last_user: Vec<Option<u64>> = Vec.filled(n, .None)
+    for i in 0..t.stored.len() {
+        let s = t.stored[i]
+        let .Some(no) = s.run else { continue }
+        if s.at is .Some(at) { o.last_at[no] = .Some(std.num.max<i64>(o.last_at[no] ?? at, at)) }
+        if s.role is .User && s.at.is_some() {
+            if last_user[no] is .Some(prev) { o.segment_end[prev] = s.at }
+            last_user[no] = .Some(i)
+        }
+        if s.role is .Assistant {
+            if s.msg.content.is_some() { o.replies[no].push(i) }
+            if s.visible {
+                o.last_reply[no] = .Some(i)
+                if s.msg.content.is_some() { o.reply[no] = .Some(i) }
+            }
+        }
+    }
+    o
+}
+
+/// Every row's slot, in order.
+priv fn order_rows(t: Transcript) -> Vec<Slot> {
+    let o = survey(t)
+    let active = active_no(t)
+    for i in 0..t.prefix.len() { o.slots.push(Slot { src: .Prefix(i) }) }
+    // Notices a Stop left on a run's last row (stored or not) show after the
+    // last row drawn at or before it.
+    let owed: Vec<Slot> = []
+    let note: u64 = 0
+    let merge: u64 = 0
+    for ix in 0..t.stored.len() {
+        let s = t.stored[ix]
+        if t.hide_before_ms is .Some(cutoff) { if (s.at ?? cutoff) < cutoff { continue } }
+        if !s.visible {
+            owe(s, ix, mut owed)
+            continue
+        }
+        o.slots.append_copy(owed)
+        owed.clear()
+        owe(s, ix, mut owed)
+        while note < t.notes.len() && t.notes[note].after < s.msg.sequence {
+            o.slots.push(Slot { src: .Noted(note) })
+            note += 1
+        }
+        while merge < t.merges.len() && t.merges[merge].at < (s.at ?? std.i64.MIN) {
+            push_merge(t, merge, mut o)
+            merge += 1
+        }
+        match s.role {
+            .User => {
+                // A context turn the engine sent on its own: nothing to read.
+                if words_of(s).len() == 0 && s.msg.attachments.is_empty() { continue }
+                order_user(t, ix, active, mut o)
+            }
+            .Assistant => order_reply(t, ix, mut o)
+            _ => push_said(ix, .None, .None, mut o)
+        }
+    }
+    o.slots.append_copy(owed)
+    for m in merge..t.merges.len() { push_merge(t, m, mut o) }
+    for i in note..t.notes.len() { o.slots.push(Slot { src: .Noted(i) }) }
+    order_pending(t, active, mut o)
+    order_rest(t, mut o)
+    mark_steer_runs(mut o.slots)
+    place_subagents(t, mut o)
+    std.mem.take(mut o.slots)
+}
+
+priv fn owe(s: Stored, ix: u64, mut owed: Vec<Slot>) {
+    for n in 0..s.msg.steer_notices.len() { owed.push(Slot { src: .Notice { ix, n } }) }
+}
+
+priv fn push_merge(t: Transcript, merge: u64, mut o: Order) {
+    for ix in 0..t.merges[merge].rows.len() { o.slots.push(Slot { src: .Merged { merge, ix } }) }
+}
+
+priv fn push_said(ix: u64, own: Option<u64>, steer: Option<SteerMark>, mut o: Order) {
+    o.said[ix] = true
+    o.slots.push(Slot { src: .Said { ix, own }, steer })
+}
+
+/// The items of group `g` not drawn yet, when `earlier` than a time if given.
+priv fn undrawn(t: Transcript, o: Order, g: u64, earlier: Option<i64>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in o.groups[g].items {
+        if o.drawn[i] { continue }
+        if earlier is .Some(sent) { if t.live[i].at >= sent { continue } }
+        out.push(i)
+    }
+    out
+}
+
+/// A run's notice, when how it ended is worth one.
+priv fn push_ended(t: Transcript, no: u64, mut o: Order) {
+    let .Some(s) = t.runs[no].status else { return }
+    if s.status == "failed" || s.status == "cancelled" || s.status == "recovery_required" {
+        o.slots.push(Slot { src: .Ended(no) })
+    }
+}
+
+/// A stored message of the person's: the work it interrupts, then itself.
+priv fn order_user(t: Transcript, ix: u64, active: Option<u64>, mut o: Order) {
+    let s = t.stored[ix]
+    // Whether this message started a run other than the one asked about: not an
+    // undelivered message (no run) nor a steer.
+    let starts = match s.run { .Some(m) => !o.started[m], .None => false }
+    // An earlier run read back from stored history with no reply to anchor it
+    // (stopped before it answered): its calls go above the prompt that started
+    // the next run, stored times or not.
+    for g in 0..o.groups.len() {
+        let .Some(r) = o.groups[g].run else { continue }
+        if !starts || s.run == .Some(r) || o.done[r] || !o.started[r] || o.reply[r].is_some() { continue }
+        if o.groups[g].items.find_index({ i => !t.live[i].journal }).is_some() { continue }
+        let rest = undrawn(t, o, g, .None)
+        order_work(t, rest, .Elsewhere, mut o)
+        o.done[r] = true
+        push_ended(t, r, mut o)
+    }
+    // A run already working when this was sent: what it did before goes above
+    // the message, the rest below.
+    if s.at is .Some(sent) {
+        for g in 0..o.groups.len() {
+            let .Some(r) = o.groups[g].run else { continue }
+            if o.done[r] { continue }
+            // An earlier, ended run with no reply to anchor it (one stopped
+            // while parked on a gate): it is over by this prompt, so all of it
+            // (even a frame first seen after the prompt was sent) and its notice
+            // go here, by run, not under every newer run at the bottom. One
+            // already drawn up to its answer is over too: what is left of it was
+            // only seen late.
+            let ended_earlier = starts && s.run != .Some(r) && active != .Some(r) && o.started[r]
+                && (o.split[r] || (is_over(t, r) && o.reply[r].is_none()))
+            let before = undrawn(t, o, g, if ended_earlier { .None } else { .Some(sent) })
+            if !before.is_empty() {
+                let reply: Reply = match o.reply[r] { .Some(at) => .At(at), .None => .Elsewhere }
+                order_work(t, before, reply, mut o)
+            }
+            if ended_earlier {
+                o.done[r] = true
+                push_ended(t, r, mut o)
+            }
+        }
+    }
+    if is_delegated_result(placed_words(s)) {
+        if s.run is .Some(r) { o.started[r] = true }
+        push_said(ix, .None, .None, mut o)
+        return
+    }
+    let queued = s.msg.status is .Known(.Queued)
+    let rejected = s.msg.status is .Known(.RejectedBusy)
+    // A run's later message of the person's is a steer; the native loop marks
+    // only unread ones (`queued`), so a read one is known by its run. Not one
+    // that the turn never took (`rejected_busy`).
+    let later = false
+    if !rejected {
+        if s.run is .Some(r) {
+            later = o.started[r]
+            o.started[r] = true
+        }
+    }
+    let waiting: Option<bool> = match s.msg.steer {
+        .Some(ledger) => .Some(ledger.waiting_to_be_read)
+        .None => if later { .Some(queued) } else { .None }
+    }
+    let steer: Option<SteerMark> = .None
+    if waiting is .Some(unread) {
+        steer = .Some(SteerMark { waiting: unread, continued_ms: continued_ms(t, o, ix, active) })
+    }
+    push_said(ix, .None, steer, mut o)
+    if rejected { o.slots.push(Slot { src: .NotDelivered(ix) }) }
+    // A run that fails before producing any output has no live group and no
+    // reply; its notice goes right after the message that started it.
+    if s.run is .Some(r) {
+        if o.reply[r].is_none() && o.group_of[r].is_none() && !o.done[r] {
+            o.done[r] = true
+            push_ended(t, r, mut o)
+        }
+    }
+}
+
+/// How long the turn of steer `ix` kept working after it, once that turn ended.
+priv fn continued_ms(t: Transcript, o: Order, ix: u64, active: Option<u64>) -> Option<i64> {
+    let .Some(r) = t.stored[ix].run else { return .None }
+    let .Some(sent) = t.stored[ix].at else { return .None }
+    if active == .Some(r) { return .None }
+    let end = if o.segment_end[ix].is_some() { o.segment_end[ix] } else { o.last_at[r] }
+    let ms = (end ?? sent) - sent
+    if ms > 0 { .Some(ms) } else { .None }
+}
+
+/// A stored reply: the work before it, then itself.
+priv fn order_reply(t: Transcript, ix: u64, mut o: Order) {
+    let s = t.stored[ix]
+    let text = zlo.client.words.trim(words_of(s))
+    let group: Option<u64> = match s.run { .Some(r) => o.group_of[r], .None => .None }
+    let own: Option<u64> = .None
+    if group is .Some(g) {
+        let r = s.run ?? 0
+        if !o.done[r] {
+            let rest = undrawn(t, o, g, .None)
+            // A run that replies more than once (a steer, or a stored narration)
+            // is drawn in reply order: only what came before this reply goes
+            // above it, the rest waits for the next reply or the run's tail.
+            // A CLI's live text is cumulative: an entry that already runs past
+            // this reply is still growing, so it stays below as the bubble, not
+            // above the reply.
+            let stop: Option<u64> = .None
+            for k in 0..rest.len() {
+                let e = t.live[rest[k]]
+                if !is_text(e) { continue }
+                let body = body_of(e)
+                if body == text {
+                    own = .Some(rest[k])
+                    stop = .Some(k + 1)
+                    break
+                }
+                if body.len() > text.len() && body.starts_with(text) {
+                    stop = .Some(k)
+                    break
+                }
+            }
+            let take: Vec<u64> = []
+            for k in 0..rest.len() {
+                let above = match stop {
+                    .Some(end) => k < end
+                    .None => match s.at { .Some(sent) => t.live[rest[k]].at <= sent, .None => true }
+                }
+                if above { take.push(rest[k]) }
+            }
+            let all = take.len() == rest.len()
+            order_work(t, take, .At(ix), mut o)
+            if all { o.done[r] = true } else { o.split[r] = true }
+        }
+        // The bubble the reply streamed into keeps its key, so the stored copy
+        // replaces it in place. Each live copy lends its key once: a run that
+        // says the same words twice must not draw two rows under one key.
+        if own.is_none() {
+            for i in o.groups[g].items {
+                if is_text(t.live[i]) && !o.lent[i] && body_of(t.live[i]) == text {
+                    own = .Some(i)
+                    break
+                }
+            }
+        }
+    }
+    if own is .Some(i) { o.lent[i] = true }
+    push_said(ix, own, .None, mut o)
+    // The run's notice goes once, under its last row.
+    if s.run is .Some(r) {
+        if o.last_reply[r] == .Some(ix) && (group.is_none() || o.done[r]) { push_ended(t, r, mut o) }
+    }
+}
+
+/// Messages the timeline does not show yet. A steer joins the running turn where
+/// it was sent: what the turn did before goes above it, as a stored steer's
+/// would.
+priv fn order_pending(t: Transcript, active: Option<u64>, mut o: Order) {
+    for i in 0..t.pending.len() {
+        let p = t.pending[i]
+        if p.steer.is_some() {
+            if active is .Some(r) {
+                if o.group_of[r] is .Some(g) {
+                    if !o.done[r] {
+                        let before = undrawn(t, o, g, .Some(p.sent_ms))
+                        order_work(t, before, .Elsewhere, mut o)
+                    }
+                }
+            }
+        }
+        let steer: Option<SteerMark> = match p.steer { .Some(waiting) => .Some(SteerMark { waiting }), .None => .None }
+        o.slots.push(Slot { src: .Sending(i), steer })
+    }
+}
+
+/// What is left of each run, under everything stored.
+priv fn order_rest(t: Transcript, mut o: Order) {
+    for g in 0..o.groups.len() {
+        let run = o.groups[g].run
+        let r = by_run(run, t)
+        if o.done[r] { continue }
+        let rest = undrawn(t, o, g, .None)
+        // A split run's stored replies were matched in place; what is left is
+        // newer, so its last text is the live bubble. A leftover live copy of
+        // one of them (a final frame, an item sent again) is not news.
+        if o.split[r] {
+            rest.retain { i =>
+                !is_text(t.live[i]) || !o.replies[r].any({ at => body_of(t.live[i]) == reply_text(t, at) })
+            }
+        }
+        let reply: Reply = if o.split[r] {
+            .Streaming
+        } else {
+            match o.reply[r] { .Some(at) => .At(at), .None => .Streaming }
+        }
+        order_work(t, rest, reply, mut o)
+        if run is .Some(no) { push_ended(t, no, mut o) }
+    }
+}
+
+/// A stored reply's text, for matching live copies of it.
+priv fn reply_text(t: Transcript, at: u64) -> view str from { t } {
+    match t.stored[at].msg.content { .Some(text) => zlo.client.words.trim(text), .None => "" }
+}
+
+/// Activity of one run. Unless the durable reply already exists, the trailing
+/// unflagged text becomes the (possibly still streaming) bubble. The gateway
+/// sends the reply several times (streamed draft, finalized item, final-reply
+/// frame); live copies of the reply text are dropped.
+priv fn order_work(t: Transcript, items: Vec<u64>, durable: Reply, mut o: Order) {
+    let bubble: Option<u64> = .None
+    if durable is .Streaming {
+        for i in items { if t.live[i].item is .Text { narration: false, .. } { bubble = .Some(i) } }
+    }
+    // What the model said to the person last before each call: the reason it
+    // shows. A thought already has its own row, so it is never borrowed as a
+    // reason (that drew the same paragraph twice).
+    let said: Option<u64> = .None
+    for i in items {
+        o.drawn[i] = true
+        let e = t.live[i]
+        if is_text(e) {
+            said = .Some(i)
+            // The bubble stays where it arrived: tools that follow it draw
+            // below, as they happened, and it never jumps.
+            if bubble == .Some(i) {
+                o.slots.push(Slot { src: .Work { ix: i, bubble: true, said: .None } })
+                continue
+            }
+            // A final reply frame duplicates the durable reply once it lands.
+            if e.key.starts_with("final:") || repeats_reply(t, o, i, durable, bubble) { continue }
+            o.slots.push(Slot { src: .Work { ix: i, bubble: false, said: .None } })
+            continue
+        }
+        if e.item is .Plan(_) {
+            // One Tasks row per run: at its first update, with its newest plan.
+            let first = i
+            let newest = i
+            if e.run is .Some(no) {
+                first = o.plan_first[no] ?? i
+                newest = o.plan_newest[no] ?? i
+            }
+            if first == i { o.slots.push(Slot { src: .Planned { first, newest } }) }
+            continue
+        }
+        o.slots.push(Slot { src: .Work { ix: i, bubble: false, said } })
+    }
+}
+
+/// Whether live text `i` is a copy of its run's reply, flagged as narration or
+/// not. A CLI run's stored reply joins its segments.
+priv fn repeats_reply(t: Transcript, o: Order, i: u64, durable: Reply, bubble: Option<u64>) -> bool {
+    let e = t.live[i]
+    let body = body_of(e)
+    match durable {
+        .At(at) => {
+            let reply = zlo.client.words.trim(words_of(t.stored[at]))
+            if body == reply { return true }
+            if e.key.contains(":cli:") && reply.contains(body) { return true }
+        }
+        .Elsewhere => if body.len() == 0 { return true }
+        .Streaming => if bubble is .Some(b) { if body == body_of(t.live[b]) { return true } }
+    }
+    // A steered run replies more than once, so the live text may match any one
+    // reply, or all of them joined (a CLI's live text is cumulative over the
+    // run).
+    let .Some(no) = e.run else { return false }
+    let replies = o.replies[no]
+    if replies.len() < 2 { return false }
+    for at in replies { if body == reply_text(t, at) { return true } }
+    let from: u64 = 0
+    for k in 0..replies.len() {
+        if k > 0 {
+            if !std.text.matches_at(body, from, "\n\n") { return false }
+            from += 2
+        }
+        let part = reply_text(t, replies[k])
+        if !std.text.matches_at(body, from, part) { return false }
+        from += part.len()
+    }
+    from == body.len()
+}
+
+/// Back-to-back steers show their label once.
+priv fn mark_steer_runs(mut slots: Vec<Slot>) {
+    let after_steer = false
+    for i in 0..slots.len() {
+        if slots[i].steer is .Some(mark) {
+            slots[i].steer = .Some(SteerMark { continues: after_steer, ..mark })
+            after_steer = true
+        } else {
+            after_steer = false
+        }
+    }
+}

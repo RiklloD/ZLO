@@ -1,0 +1,36 @@
+/// Where an attachment sits in a message: `{{attachment:N}}` in its text, `N`
+/// being the attachment's index
+/// (`ironclaw_product_contracts::inbound_requests`).
+namespace zlo.client.anchors
+
+priv const ANCHOR_OPEN: str = "{{attachment:"
+priv const ANCHOR_CLOSE: str = "}}"
+
+pub fn attachment_anchor(index: u64) -> str { "$ANCHOR_OPEN$index$ANCHOR_CLOSE" }
+
+/// One run of a message's text, or the anchor of attachment `N`.
+@derive(std.Eq, std.Show)
+pub enum AnchoredPart {
+    Text(str)
+    Attachment(u64)
+}
+
+/// `content` split at its attachment anchors, in order. Text that only looks
+/// like an anchor (no closing braces, no index) stays text.
+pub fn anchored_parts(content: str) -> Vec<AnchoredPart> {
+    let parts: Vec<AnchoredPart> = []
+    let text_start: u64 = 0
+    let from: u64 = 0
+    while (try content.find_from(ANCHOR_OPEN, from)).ok() is .Some(at) {
+        let after = at + ANCHOR_OPEN.len()
+        from = after
+        let close = content.find_from(ANCHOR_CLOSE, after) ?? continue
+        let index = std.num.parse_u64(content[after..close]) ?? continue
+        if at > text_start { parts.push(.Text(content[text_start..at].clone())) }
+        parts.push(.Attachment(index))
+        from = close + ANCHOR_CLOSE.len()
+        text_start = from
+    }
+    if text_start < content.len() { parts.push(.Text(content[text_start..].clone())) }
+    parts
+}

@@ -1,0 +1,392 @@
+/// Reconciles the durable timeline with the live projection into the rows a
+/// chat view renders. It knows nothing of windows or clocks: whoever calls it
+/// passes the time.
+///
+/// The model:
+/// - projection frames are partial: every item is upserted by identity
+///   (`text:{run}:{call}`, run id, gate ref, invocation id);
+/// - live assistant text is cumulative per model call; the run's trailing
+///   unflagged call is the streaming bubble, earlier calls and `narration`
+///   items are activity, like thinking and tool cards;
+/// - once a run reaches a terminal status the durable reply converges into the
+///   bubble: the app reads the timeline again and the stored message replaces it;
+/// - thinking and narration are live-only; tool cards are live too, but rebuilt
+///   from the stored tool-preview rows when the timeline loads, so a reopened
+///   chat still shows what each run did;
+/// - a message sent while a run works (a steer) sits where it was sent: the
+///   run's activity before it renders above it, the rest below.
+///
+/// What is where: `state.blood` the state and its questions, `timeline.blood`
+/// stored messages and sends, `frames.blood` live frames, `gates.blood` which
+/// park a gate belongs to, `order.blood` the order of the rows,
+/// `subagents.blood` where delegated tasks go, `draw.blood` the rows themselves.
+namespace zlo.client.transcript
+
+/// Output tails a view keeps: the newest rows' only.
+pub const CLI_OUTPUTS_MAX: u64 = 64
+/// Bytes of one output tail a view keeps (the newest end).
+pub const CLI_OUTPUT_MAX_BYTES: u64 = 8_192
+
+/// Runs are numbered as they are first seen, so grouping compares numbers and
+/// not ids; `run` in the types below is that number.
+priv struct Run {
+    id: str
+    status: Option<RunStatus> = .None
+    settled: bool = false
+    /// The run's latest status is a blocked one (`gates.blood`).
+    blocked: bool = false
+    /// Tick of the run's latest resume (a non-blocked status).
+    resumed_at: u64 = 0
+    /// The gate this park is on, once one was delivered.
+    parked_on: Option<str> = .None
+    /// The run reported a blocked status at least once: a native run.
+    ever_parked: bool = false
+}
+
+priv struct RunStatus { status: str, tick: u64, failure: Option<str>, retryable: bool }
+
+priv enum Live {
+    Text { body: str, narration: bool }
+    Thinking(str)
+    Tool { title: str, detail: Option<str>, status: ToolStatus }
+    Skills(Vec<str>)
+    WorkSummary(str)
+    Gate(LiveGate)
+    FixIt { text: str, extension: Option<str> }
+    Plan(zlo.client.wire.AgentPlan)
+    /// `closed`: the stream closed this one form.
+    Question { gate_ref: str, form: zlo.client.wire.QuestionForm, closed: bool }
+}
+
+@derive(std.Eq)
+priv struct LiveGate {
+    gate_ref: str
+    kind: zlo.client.wire.ProductGateKind
+    headline: str
+    body: Option<str>
+    allow_always: bool
+    reason: Option<str>
+    auth: Option<AuthCard>
+}
+
+/// One live item, under the key its row has.
+priv struct Entry {
+    key: str
+    run: Option<u64>
+    /// Tick of the last upsert; orders gates against later run statuses.
+    tick: u64
+    /// When it first appeared, in milliseconds; places it around steers.
+    at: i64
+    item: Live
+    /// Names this entry for as long as it lives, and its content as it is now.
+    id: u64
+    rev: u64
+    /// A call read back from a CLI agent's stored history.
+    journal: bool
+}
+
+@derive(Copy, Eq)
+priv enum Role { User, Assistant, System, Hidden }
+
+/// A stored message with everything its row needs worked out once.
+priv struct Stored {
+    msg: zlo.client.wire.TimelineMessage
+    role: Role
+    run: Option<u64>
+    at: Option<i64>
+    visible: bool
+    /// The words as a person reads them, when they are not `msg.content` itself.
+    shown: Option<str>
+    /// The same with an anchor at each placed file, when files were named in it.
+    placed: Option<str>
+    chips: Vec<AttachmentChip>
+    scheduled: Option<str>
+    /// The engine's own result turn; the person never typed it.
+    delegated: bool
+    key: str
+    rev: u64
+}
+
+/// A message sent from this view that the timeline does not show yet.
+priv struct PendingUser {
+    id: u64
+    /// The engine's id for it once the ack named one (a steer).
+    steer_id: Option<str>
+    text: str
+    /// The gateway accepted the send.
+    acked: bool
+    chips: Vec<AttachmentChip>
+    /// Newest durable sequence when it was sent; its server copy is newer.
+    after: Option<u64>
+    /// Sent into the running turn: `Some(waiting)` until the timeline has it.
+    steer: Option<bool>
+    /// When it was sent: a steer joins the running turn there.
+    sent_ms: i64
+    /// The run a steer went into: settled with no row of the steer, it never
+    /// lands (unread at Stop, sent again), so the bubble goes.
+    run: Option<u64>
+}
+
+/// A row made once and shown after the last durable message it saw.
+priv struct Note { after: u64, row: Row }
+
+/// A merged fork as its rows, and when it arrived.
+priv struct Merge { at: i64, rows: Vec<Row> }
+
+@derive(std.Eq, std.Hash)
+priv struct GateId { run: u64, gate_ref: str }
+
+/// What a CLI agent reported beside its turn. Live-only, kept while the view is
+/// open.
+priv struct CliDetails {
+    /// By tool row key, oldest first.
+    outputs: std.Map<str, CliBody> = std.Map.new()
+    diff: Option<CliBody> = .None
+    review: Option<CliBody> = .None
+    /// Moves whenever `diff` or `review` does.
+    rev: u64 = 0
+}
+
+pub struct Transcript {
+    priv stored: Vec<Stored> = []
+    /// Live items in the order they first appeared.
+    priv live: Vec<Entry> = []
+    /// Where each live key is in `live`.
+    priv live_at: std.Map<str, u64> = std.Map.new()
+    priv runs: Vec<Run> = []
+    priv run_at: std.Map<str, u64> = std.Map.new()
+    /// Answers given in this view, kept after the gate closes for its label.
+    priv decisions: std.Map<str, zlo.client.threads.GateDecision> = std.Map.new()
+    /// The tick each gate was answered in this view.
+    priv decided_at: std.Map<str, u64> = std.Map.new()
+    /// Question forms sent from this view: answered (`true`) or dismissed.
+    priv question_sends: std.Map<str, bool> = std.Map.new()
+    priv pending: Vec<PendingUser> = []
+    priv last_pending: u64 = 0
+    /// Row keys of server messages that replaced an optimistic bubble: the copy
+    /// takes the bubble's key, so the view keeps one element instead of fading
+    /// one out and another in.
+    priv sent_keys: std.Map<str, str> = std.Map.new()
+    priv notes: Vec<Note> = []
+    priv latest_run: Option<u64> = .None
+    /// The run whose end was reported last ([[Applied]]`.run_ended`).
+    priv last_settled: Option<u64> = .None
+    /// Stop clicked in this view; shows "Stopping" before the server confirms.
+    priv stop_requested: Option<u64> = .None
+    priv tick: u64 = 0
+    /// A fork's source conversation, shown read-only above its own messages.
+    priv prefix: Vec<Row> = []
+    /// Stored messages older than this are hidden (an embedded side chat whose
+    /// parent sits beside it).
+    priv hide_before_ms: Option<i64> = .None
+    /// Forks merged back into this thread, each shown where it arrived.
+    priv merges: Vec<Merge> = []
+    /// Moves with `prefix` and `merges`.
+    priv borrowed_rev: u64 = 0
+    priv cli: CliDetails = CliDetails {}
+    /// The thread's delegated tasks and the revision of each one's content.
+    priv tasks: Vec<TaskView> = []
+    priv task_revs: Vec<u64> = []
+    /// Delegate call rows whose result was seen: the task each named.
+    priv delegate_results: std.Map<str, Option<str>> = std.Map.new()
+    /// The extension each tool row's call went to, when the activity said:
+    /// where a fix-it line points.
+    priv tool_extensions: std.Map<str, str> = std.Map.new()
+    /// Gates a resume closed.
+    priv closed_gates: std.Set<GateId> = std.Set.new()
+    /// Each claimed park's identity, and the last one handed out.
+    priv park_ids: std.Map<GateId, u64> = std.Map.new()
+    priv park_seq: u64 = 0
+    /// Moves with every change a row can show.
+    priv shown_rev: u64 = 0
+    /// The last revision given to a piece of content.
+    priv content_rev: u64 = 0
+}
+
+pub fn Transcript.new() -> Transcript { Transcript {} }
+
+/// Moves whenever something a view shows may have changed: compare it before
+/// asking for the rows again.
+pub fn Transcript.rev(t: Transcript) -> u64 { t.shown_rev }
+
+priv fn touch(mut t: Transcript) { t.shown_rev += 1 }
+
+/// A revision no other content has.
+priv fn fresh_rev(mut t: Transcript) -> u64 {
+    t.content_rev += 1
+    t.content_rev
+}
+
+/// The number of run `id`, given now if it is new.
+priv fn run_no(mut t: Transcript, id: str) -> u64 {
+    if t.run_at.index_of_str_opt(id) is .Some(at) { return t.run_at.values_view()[at] }
+    let no = t.runs.len()
+    t.runs.push(Run { id: id.clone() })
+    t.run_at.insert(id.clone(), no)
+    no
+}
+
+priv fn run_no_of(mut t: Transcript, id: Option<str>) -> Option<u64> {
+    match id { .Some(run) => .Some(run_no(mut t, run)), .None => .None }
+}
+
+/// The number of run `id`, if it was seen.
+priv fn known_run(t: Transcript, id: str) -> Option<u64> { t.run_at.lookup_str(id) }
+
+priv fn entry_at(t: Transcript, key: str) -> Option<u64> { t.live_at.lookup_str(key) }
+
+priv fn is_terminal(status: str) -> bool {
+    status == "completed" || status == "succeeded" || status == "failed" || status == "cancelled"
+        || status == "recovery_required"
+}
+
+priv fn run_end_of(status: str) -> RunEnd {
+    if status == "completed" || status == "succeeded" { return .Completed }
+    if status == "cancelled" { .Cancelled } else { .Failed }
+}
+
+/// Whether run `no` has ended, as the stream or the timeline said.
+priv fn is_over(t: Transcript, no: u64) -> bool {
+    if t.runs[no].settled { return true }
+    match t.runs[no].status { .Some(s) => is_terminal(s.status), .None => false }
+}
+
+/// The run in flight: the latest one not yet over.
+priv fn active_no(t: Transcript) -> Option<u64> {
+    let .Some(no) = t.latest_run else { return .None }
+    if is_over(t, no) { .None } else { .Some(no) }
+}
+
+/// The run the Stop button targets.
+pub fn Transcript.active_run(t: Transcript) -> Option<str> {
+    match active_no(t) { .Some(no) => .Some(t.runs[no].id.clone()), .None => .None }
+}
+
+pub fn Transcript.is_running(t: Transcript) -> bool { active_no(t).is_some() }
+
+/// The run whose end [[Transcript.apply]] reported last, so a caller can tell
+/// which run a `run_ended` belongs to.
+pub fn Transcript.last_settled_run(t: Transcript) -> Option<str> {
+    match t.last_settled { .Some(no) => .Some(t.runs[no].id.clone()), .None => .None }
+}
+
+priv fn note_run(mut t: Transcript, no: u64) {
+    if t.latest_run is .Some(latest) { if latest == no { return } }
+    if t.runs[no].settled { return }
+    t.latest_run = .Some(no)
+    touch(mut t)
+}
+
+priv fn settle(mut t: Transcript, no: u64, end: RunEnd, mut out: Applied) {
+    if t.runs[no].settled { return }
+    t.runs[no].settled = true
+    t.last_settled = .Some(no)
+    touch(mut t)
+    out.reload_timeline = true
+    out.run_ended = .Some(end)
+}
+
+/// The orchestrator says `run` stopped, while this view still shows it working:
+/// its end frame was missed (a reconnect gap, a backend restart). It stops
+/// showing as running; a late end frame still adds its notice. False when `run`
+/// was not shown running.
+pub fn Transcript.run_gone(mut t: Transcript, run: str) -> bool {
+    let .Some(no) = active_no(t) else { return false }
+    if t.runs[no].id != run { return false }
+    t.runs[no].settled = true
+    touch(mut t)
+    true
+}
+
+pub fn Transcript.mark_stop_requested(mut t: Transcript, run: str) {
+    let no = run_no(mut t, run)
+    t.stop_requested = .Some(no)
+    touch(mut t)
+}
+
+/// The cancel request failed: fall back to the server's view of the run.
+pub fn Transcript.clear_stop_requested(mut t: Transcript) {
+    t.stop_requested = .None
+    touch(mut t)
+}
+
+/// Stop was clicked or accepted, but the run has not wound down yet.
+pub fn Transcript.is_stopping(t: Transcript) -> bool {
+    let .Some(no) = active_no(t) else { return false }
+    if t.stop_requested is .Some(asked) { if asked == no { return true } }
+    match t.runs[no].status { .Some(s) => s.status == "cancel_requested", .None => false }
+}
+
+/// The retained output tail of the tool row `key` (`tool:{invocation}`).
+pub fn Transcript.tool_output(t: Transcript, key: str) -> Option<view CliBody> { t.cli.outputs.get_view_str(key) }
+
+/// The latest turn diff a CLI agent computed.
+pub fn Transcript.cli_turn_diff(t: Transcript) -> Option<CliBody> { t.cli.diff.clone() }
+
+/// The latest finished review's findings text.
+pub fn Transcript.cli_review(t: Transcript) -> Option<CliBody> { t.cli.review.clone() }
+
+/// Moves whenever [[Transcript.cli_turn_diff]] or [[Transcript.cli_review]]
+/// does, so a caller keeps no copy of either body to compare.
+pub fn Transcript.cli_report_rev(t: Transcript) -> u64 { t.cli.rev }
+
+/// Whether `item` says the same as `old`. Gates and questions always count as
+/// news: when one arrived matters, not only what it says.
+priv fn same_item(old: Live, item: Live) -> bool {
+    match item {
+        .Text { body, narration } => match old {
+            .Text { body: b, narration: n } => n == narration && b == body
+            _ => false
+        }
+        .Thinking(text) => match old { .Thinking(b) => b == text, _ => false }
+        .WorkSummary(text) => match old { .WorkSummary(b) => b == text, _ => false }
+        .Tool { title, detail, status } => match old {
+            .Tool { title: a, detail: b, status: c } => c == status && a == title && b == detail
+            _ => false
+        }
+        .Skills(names) => match old { .Skills(b) => b == names, _ => false }
+        .Plan(plan) => match old { .Plan(b) => b == plan, _ => false }
+        .FixIt { text, extension } => match old {
+            .FixIt { text: a, extension: b } => a == text && b == extension
+            _ => false
+        }
+        _ => false
+    }
+}
+
+priv fn upsert(mut t: Transcript, key: str, run: Option<u64>, move item: Live, now_ms: i64) {
+    let _ = place(mut t, key, run, move item, now_ms)
+}
+
+/// Puts `item` under `key` and answers where it is.
+priv fn place(mut t: Transcript, key: str, run: Option<u64>, move item: Live, now_ms: i64) -> u64 {
+    t.tick += 1
+    if entry_at(t, key) is .Some(at) {
+        t.live[at].tick = t.tick
+        let moved = run.is_some() && t.live[at].run != run
+        if moved { t.live[at].run = run }
+        if !moved && same_item(t.live[at].item, item) { return at }
+        t.live[at].item = move item
+        t.live[at].rev = fresh_rev(mut t)
+        touch(mut t)
+        return at
+    }
+    // A bare frame (some activity arrives without a run id) belongs to the run
+    // in flight, so it never lands in another run's group.
+    let owner = if run.is_some() { run } else { active_no(t) }
+    let at = t.live.len()
+    let id = fresh_rev(mut t)
+    let journal = key.starts_with("tool:j:")
+    t.live.push(Entry { key: key.clone(), run: owner, tick: t.tick, at: now_ms, item, id, rev: id, journal })
+    t.live_at.insert(key.clone(), at)
+    touch(mut t)
+    at
+}
+
+/// Sets when entry `at` happened, when the timeline knows.
+priv fn set_entry_time(mut t: Transcript, at: u64, when: Option<i64>) {
+    let .Some(ms) = when else { return }
+    if t.live[at].at == ms { return }
+    t.live[at].at = ms
+    touch(mut t)
+}

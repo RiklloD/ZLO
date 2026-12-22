@@ -1,0 +1,282 @@
+/// Slots into rows, and a kept list of them that rebuilds only what changed.
+namespace zlo.client.transcript
+
+/// Everything that decides what a slot's row holds. Two slots with the same
+/// print draw the same row, so a new input of [[row_of]] must join it here.
+@derive(Copy, Eq)
+priv struct Print {
+    kind: u8
+    /// Revision of the content, and of the second thing the row reads.
+    of: u64
+    also: u64 = 0
+    steer: Option<SteerMark> = .None
+    gate: Option<GateState> = .None
+    question: Option<QuestionState> = .None
+    flag: bool = false
+}
+
+priv fn print_of(t: Transcript, slot: Slot) -> Print {
+    match slot.src {
+        // The rows of a prefix or a merge never change in place.
+        .Prefix(ix) => Print { kind: 0, of: t.borrowed_rev, also: ix }
+        .Merged { merge, ix } => Print { kind: 1, of: t.borrowed_rev, also: merge * 1_000_000 + ix }
+        .Said { ix, own } => {
+            let key: u64 = match own { .Some(i) => t.live[i].id, .None => 0 }
+            Print { kind: 2, of: t.stored[ix].rev, also: key, steer: slot.steer }
+        }
+        .NotDelivered(ix) => Print { kind: 3, of: t.stored[ix].rev }
+        .Notice { ix, n } => Print { kind: 4, of: t.stored[ix].rev, also: n }
+        .Work { ix, bubble, said } => {
+            let e = t.live[ix]
+            let reason: u64 = match said { .Some(i) => t.live[i].rev, .None => 0 }
+            match e.item {
+                .Text { .. } => Print { kind: if bubble { 6 } else { 5 }, of: e.rev, flag: is_streaming(t, e) }
+                .Tool { status, .. } => Print { kind: 7, of: e.rev, also: reason, flag: status is .Running && cut_off(t, e) }
+                .Gate(g) => Print { kind: 8, of: e.rev, also: reason, gate: .Some(gate_state(t, e, g.gate_ref)) }
+                .Question { gate_ref, closed, .. } =>
+                    Print { kind: 9, of: e.rev, question: .Some(question_state(t, e, gate_ref, closed)) }
+                _ => Print { kind: 10, of: e.rev }
+            }
+        }
+        .Planned { first, newest } => Print { kind: 11, of: t.live[newest].rev, also: t.live[first].id }
+        .Ended(no) => Print { kind: 12, of: no, also: match t.runs[no].status { .Some(s) => s.tick, .None => 0 } }
+        .Noted(ix) => Print { kind: 13, of: ix }
+        .Sending(ix) => Print { kind: 14, of: t.pending[ix].id, steer: slot.steer, flag: t.pending[ix].acked }
+        .Task(ix) => Print { kind: 15, of: t.task_revs[ix] }
+    }
+}
+
+/// Whether the bubble's run still writes it.
+priv fn is_streaming(t: Transcript, e: Entry) -> bool {
+    match e.run { .Some(no) => !t.runs[no].settled, .None => true }
+}
+
+/// Nothing runs on once its run is over.
+priv fn cut_off(t: Transcript, e: Entry) -> bool {
+    match e.run { .Some(no) => is_over(t, no), .None => false }
+}
+
+/// The reason a call shows: what the model said last before it.
+priv fn said_reason(t: Transcript, said: Option<u64>) -> Option<str> {
+    let .Some(i) = said else { return .None }
+    match t.live[i].item { .Text { body, .. } => reason_from_said(body), _ => .None }
+}
+
+priv fn run_id_of(t: Transcript, e: Entry) -> str {
+    match e.run { .Some(no) => t.runs[no].id.clone(), .None => "" }
+}
+
+priv fn row_of(t: Transcript, slot: Slot) -> Row {
+    match slot.src {
+        .Prefix(ix) => t.prefix[ix].clone()
+        .Merged { merge, ix } => t.merges[merge].rows[ix].clone()
+        .Said { ix, own } => {
+            let s = t.stored[ix]
+            // The bubble a reply streamed into keeps its key.
+            let key = match own { .Some(i) => t.live[i].key.clone(), .None => s.key.clone() }
+            match s.role {
+                .User => if s.delegated {
+                    .Delegated { key }
+                } else {
+                    .User {
+                        key,
+                        text: placed_words(s).to_owned(),
+                        // Queued until the model reads it.
+                        pending: s.msg.status is .Known(.Queued),
+                        attachments: s.chips.clone(),
+                        steer: slot.steer,
+                        scheduled: s.scheduled.clone(),
+                    }
+                }
+                // Text the run moved on from is commentary: subdued, folded with
+                // the work, never the answer.
+                .Assistant => if s.msg.commentary {
+                    .Narration { key, text: words_of(s).to_owned() }
+                } else {
+                    .Assistant { key, text: words_of(s).to_owned(), streaming: false }
+                }
+                _ => .System { key, text: words_of(s).to_owned() }
+            }
+        }
+        .NotDelivered(ix) => .SteerNotice {
+            key: "${t.stored[ix].key}:not-delivered",
+            title: "Not delivered",
+            text: "This message wasn't delivered to the running task. Send it again if you still need it.",
+            words: placed_words(t.stored[ix]).to_owned(),
+        }
+        .Notice { ix, n } => {
+            let notice = t.stored[ix].msg.steer_notices[n]
+            .SteerNotice {
+                key: "steer-notice:${notice.steer_id}",
+                title: if zlo.client.words.is_blank(notice.title) { "Steer delivery not confirmed" } else { notice.title.clone() },
+                text: notice.content.clone(),
+                words: notice.text.clone(),
+            }
+        }
+        .Work { ix, bubble, said } => work_row(t, t.live[ix], bubble, said)
+        .Planned { first, newest } => {
+            let key = t.live[first].key.clone()
+            match t.live[newest].item {
+                .Plan(plan) => .Plan { key, plan: plan.clone() }
+                _ => .System { key, text: "" }
+            }
+        }
+        .Ended(no) => {
+            let run_id = t.runs[no].id.clone()
+            let key = "notice:$run_id"
+            let .Some(s) = t.runs[no].status else { return .RunNotice { key, run_id, text: "", failed: false, retryable: false } }
+            let text = if s.status == "failed" {
+                failure_words(s.failure)
+            } else if s.status == "cancelled" {
+                "Stopped"
+            } else {
+                "A restart cut it off."
+            }
+            .RunNotice { key, run_id, text, failed: s.status != "cancelled", retryable: s.retryable }
+        }
+        .Noted(ix) => t.notes[ix].row.clone()
+        .Sending(ix) => {
+            let p = t.pending[ix]
+            .User {
+                key: pending_key(p.id), text: p.text.clone(), pending: !p.acked, attachments: p.chips.clone(),
+                steer: slot.steer, scheduled: .None,
+            }
+        }
+        .Task(ix) => {
+            let task = t.tasks[ix]
+            .Subagent { key: subagent_key(task.task_id), task: task.clone(), preview: subagent_preview(task) }
+        }
+    }
+}
+
+priv fn work_row(t: Transcript, e: Entry, bubble: bool, said: Option<u64>) -> Row {
+    let key = e.key.clone()
+    match e.item {
+        .Text { body, .. } => if bubble {
+            .Assistant { key, text: body.clone(), streaming: is_streaming(t, e) }
+        } else {
+            .Narration { key, text: body.clone() }
+        }
+        .Thinking(text) => .Thinking { key, text: text.clone() }
+        .Tool { title, detail, status } => .Tool {
+            key, title: title.clone(), detail: detail.clone(),
+            status: if status is .Running && cut_off(t, e) { .Stopped } else { status },
+            reason: said_reason(t, said),
+        }
+        .Skills(names) => .Skills { key, names: names.clone() }
+        .WorkSummary(text) => .WorkSummary { key, text: text.clone() }
+        .Plan(plan) => .Plan { key, plan: plan.clone() }
+        .Question { gate_ref, form, closed } => .Question {
+            key, run_id: run_id_of(t, e), gate_ref: gate_ref.clone(), form: form.clone(),
+            state: question_state(t, e, gate_ref, closed),
+        }
+        .Gate(g) => .Gate {
+            key, run_id: run_id_of(t, e), gate_ref: g.gate_ref.clone(), kind: g.kind, headline: g.headline.clone(),
+            body: g.body.clone(), allow_always: g.allow_always, state: gate_state(t, e, g.gate_ref),
+            // The CLI bridge already tied each call to what was said before it;
+            // no reason there means "nothing new", not "guess".
+            reason: if g.reason.is_some() || g.gate_ref.starts_with("gate:cli-") { g.reason.clone() } else { said_reason(t, said) },
+            auth: g.auth.clone(),
+        }
+        .FixIt { text, extension } => .FixIt {
+            key, run_id: run_id_of(t, e), text: text.clone(), extension: extension.clone(),
+        }
+    }
+}
+
+/// Every row, built from nothing. A view that shows the transcript keeps a
+/// [[RowList]] instead.
+pub fn Transcript.rows(t: Transcript) -> Vec<Row> {
+    let slots = order_rows(t)
+    let rows: Vec<Row> = Vec.with_capacity(slots.len())
+    for slot in slots { rows.push(row_of(t, slot)) }
+    rows
+}
+
+/// The rows a view draws, kept between frames.
+pub struct RowList {
+    pub rows: Vec<Row> = []
+    /// Beside each row, a number that moves when its content does: what a layout
+    /// or a parsed text is kept under, together with the row's key.
+    pub revs: Vec<u64> = []
+    priv prints: Vec<Print> = []
+    priv seen: Option<u64> = .None
+    priv last_rev: u64 = 0
+}
+
+/// What [[RowList.refresh]] did.
+@derive(Copy, Eq, Show)
+pub struct Refreshed {
+    /// The first row that is new, changed or moved; the length of the list when
+    /// none is.
+    pub first: u64 = 0
+    /// Rows whose content is new.
+    pub rebuilt: u64 = 0
+    pub changed: bool = false
+}
+
+/// Brings the list up to `t`, one transcript for the list's whole life. Rows
+/// whose content did not change stay as they are, in place, with their revision;
+/// only the others are built again.
+pub fn RowList.refresh(mut list: RowList, t: Transcript) -> Refreshed {
+    if list.seen == .Some(t.shown_rev) { return Refreshed { first: list.rows.len() } }
+    list.seen = .Some(t.shown_rev)
+    let slots = order_rows(t)
+    let same: u64 = 0
+    while same < slots.len() && same < list.rows.len() {
+        if print_of(t, slots[same]) != list.prints[same] { break }
+        same += 1
+    }
+    if same == slots.len() && same == list.rows.len() { return Refreshed { first: same } }
+
+    // The rows past the first difference, to take back what is still good.
+    let old_rows: Vec<Row> = []
+    let old_revs: Vec<u64> = []
+    let old_prints: Vec<Print> = []
+    while list.rows.len() > same {
+        match move list.rows.try_pop() { .Some(row) => old_rows.push(move row), .None => break }
+    }
+    old_rows.reverse()
+    for i in same..list.revs.len() {
+        old_revs.push(list.revs[i])
+        old_prints.push(list.prints[i])
+    }
+    list.revs.truncate(same)
+    list.prints.truncate(same)
+
+    let rebuilt: u64 = 0
+    let next: u64 = 0
+    for i in same..slots.len() {
+        let print = print_of(t, slots[i])
+        let found = next
+        while found < old_prints.len() && old_prints[found] != print { found += 1 }
+        if found < old_prints.len() {
+            list.push_kept(take_row(mut old_rows, found), old_revs[found], print)
+            next = found + 1
+            continue
+        }
+        let row = row_of(t, slots[i])
+        // Drawn from somewhere else now, yet the same to a reader (a stored copy
+        // that took over a finished bubble).
+        if next < old_rows.len() && old_rows[next] == row {
+            list.push_kept(move row, old_revs[next], print)
+            next += 1
+            continue
+        }
+        // The row that stood here changed: its place is used up.
+        if next < old_rows.len() { if old_rows[next].key() == row.key() { next += 1 } }
+        list.last_rev += 1
+        rebuilt += 1
+        list.push_kept(move row, list.last_rev, print)
+    }
+    Refreshed { first: same, rebuilt, changed: true }
+}
+
+priv fn RowList.push_kept(mut list: RowList, move row: Row, rev: u64, print: Print) {
+    list.rows.push(move row)
+    list.revs.push(rev)
+    list.prints.push(print)
+}
+
+/// Takes row `at` out, leaving an empty one in its place.
+priv fn take_row(mut rows: Vec<Row>, at: u64) -> Row { std.mem.replace(mut rows[at], Row.Delegated { key: "" }) }

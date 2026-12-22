@@ -1,0 +1,512 @@
+/// What the timeline stored, and how live work, sends and forks sit around it.
+namespace zlo.client.transcript
+
+priv const RUN2: str = "6f1c1c0e-0000-4000-8000-000000000002"
+
+/// A stored message; `rest` is more fields, each led by a comma.
+priv fn msg(id: str, seq: u64, kind: str, run: str, content: str, rest: str) -> str {
+    let of = if run.is_empty() { "" } else { ",'turn_run_id':'$run'" }
+    let state = if kind == "user" { "accepted" } else { "finalized" }
+    let state_is = if rest.contains("'status'") { "" } else { ",'status':'$state'" }
+    "{'message_id':'$id','sequence':$seq,'kind':'$kind'$state_is$of,'content':'$content'$rest}"
+}
+
+/// Stored content that is itself JSON, with its quotes escaped.
+priv fn inner(json: str) -> str { json.replace("'", "\\'") }
+
+priv fn preview(id: str, title: str) -> str {
+    inner("{'invocation_id':'$id','capability_id':'builtin.read_file','status':'completed','title':'$title'}")
+}
+
+/// A stored row the gateway flags `commentary` (text the run moved on from) is
+/// narration, never an answer bubble. The run's last row stays the answer.
+test "stored_commentary_rows_are_narration_and_the_answer_stays_a_reply" {
+    let t = Transcript.new()
+    let first = msg("m2", 2, "assistant", RUN, "I will launch two subagents.", ",'commentary':true")
+    load(mut t, "[${msg("m1", 1, "user", RUN, "spin up 2", "")},$first,${msg("m3", 3, "assistant", RUN, "Both are running.", "")}]")?
+    assert shape(t) == "user:spin up 2\nnarration:I will launch two subagents.\nreply:Both are running."
+}
+
+/// The running turn's prompt is shown once a message of the person's belongs to
+/// it; a run started elsewhere, its prompt not loaded yet, is not taken for the
+/// newest prompt's.
+test "a_running_prompt_is_shown_once_it_belongs_to_the_run" {
+    let t = Transcript.new()
+    let earlier = msg("m1", 1, "user", "run-0", "earlier", "")
+    load(mut t, "[$earlier]")?
+    assert t.shows_running_prompt()
+    status(mut t, "running")?
+    assert !t.shows_running_prompt()
+    let now = msg("m2", 2, "user", RUN, "now", "")
+    load(mut t, "[$earlier,$now]")?
+    assert t.shows_running_prompt()
+    // A CLI steer is stored under the steer's own id, not the run's: the run's
+    // prompt is still the one shown, so the working line stays under it instead
+    // of dropping below the live work.
+    for steer in ["null", "{'id':'s1','state':'read','waiting_to_be_read':false}"] {
+        load(mut t, "[$earlier,$now,${msg("m3", 3, "user", "run-steer", "a steer", ",'steer':$steer")}]")?
+        assert t.shows_running_prompt()
+    }
+}
+
+/// A settled turn is timed from its prompt to its run's last row; the running
+/// turn has no length yet.
+test "turn_spans_time_each_settled_prompt" {
+    let t = Transcript.new()
+    let go = msg("m1", 1, "user", RUN, "go", ",'created_at':'2026-11-22T21:00:00Z'")
+    let working = msg("m2", 2, "assistant", RUN, "Working on it.", ",'created_at':'2026-11-22T21:10:00Z'")
+    load(mut t, "[$go,$working,${msg("m3", 3, "user", RUN, "a steer", ",'created_at':'2026-11-22T21:20:00Z'")},${msg("m4", 4, "assistant", RUN, "Done.", ",'created_at':'2026-11-22T21:31:12Z'")}]")?
+    // 31m 12s, steers included; a steer is not a turn.
+    assert t.turn_spans().lookup_str("msg:m1") is .Some(1_872_000)
+    assert !t.turn_spans().contains_str("msg:m3")
+    // A live frame seen late does not stretch a turn with stored times.
+    feed(mut t, "[{'text':{'id':'text:$RUN:cli:t1:9','run_id':'$RUN','body':'Done.','narration':false}}]")?
+    status(mut t, "completed")?
+    assert t.turn_spans().lookup_str("msg:m1") is .Some(1_872_000)
+    // While a run is live, its turn has no length yet.
+    let live = Transcript.new()
+    load(mut live, "[$go,$working]")?
+    status(mut live, "running")?
+    assert live.turn_spans().len() == 0
+}
+
+test "reopened_chat_shows_stored_tools_around_a_steer_and_result_cards" {
+    let t = Transcript.new()
+    let messages: Vec<str> = [
+        msg("m1", 1, "user", RUN, "review it", ",'created_at':'2026-10-29T18:10:00Z'"),
+        msg("p1", 2, "capability_display_preview", RUN, preview("i1", "Read a"), ",'created_at':'2026-10-29T18:11:00Z'"),
+        msg("p2", 3, "capability_display_preview", RUN, preview("i2", "Read b"), ",'created_at':'2026-10-29T18:13:00Z'"),
+        // Sent at :12, renumbered when the model read it after "Read b".
+        msg("m2", 4, "user", RUN, "give feedback now", ",'created_at':'2026-10-29T18:12:00Z'"),
+        msg("m3", 5, "assistant", RUN, "Here it is.", ",'created_at':'2026-10-29T18:14:00Z'"),
+        msg("m4", 6, "user", "", "Delegated work finished. Use these results to continue. Looks good.", ",'created_at':'2026-10-29T18:15:00Z'"),
+    ]
+    load(mut t, "[${std.text.join(messages, ",")}]")?
+    assert shape(t) == "user:review it\ntool:Read a:-\nuser:give feedback now\ntool:Read b:-\nreply:Here it is.\nresult"
+    // The result turn is no prompt of the person's (Outputs headings).
+    let prompts = t.prompts()
+    assert prompts.len() == 1 && prompts[0].text == "review it"
+    assert t.last_prompt_sent_ms() is .Some(_)
+}
+
+/// A run an automation started shows what it asks, and says who sent it.
+test "an_automations_prompt_names_the_automation_and_reads_as_the_prompt" {
+    let sent = "[Scheduled: Water [front]]\n\nCheck the beds.\n\nThen say so."
+    let .Some((name, prompt)) = zlo.client.schedule_text.scheduled_run(sent) else { fail std.Malformed { at: 0 } }
+    assert name == "Water [front]" && prompt == "Check the beds.\n\nThen say so."
+    assert zlo.client.schedule_text.scheduled_run("[Scheduled: a talk] was moved") is .None
+    let messages = page("[${msg("m1", 1, "user", RUN, "hi", "")}]")?.messages
+    assert scheduled_by(messages[0]) is .None
+    messages[0].content = .Some(sent.clone())
+    let rows: Vec<Row> = []
+    borrowed_rows(messages, "", mut rows)
+    assert rows.len() == 1
+    assert rows[0] is .User { text: "Check the beds.\n\nThen say so.", scheduled: .Some("Water [front]"), .. }
+    assert thread_markdown("t", messages).contains("## Automation “Water [front]”")
+    let t = Transcript.new()
+    t.set_timeline(zlo.client.wire.TimelinePage {
+        thread: page("[]")?.thread, messages: messages.clone(), next_cursor: .None,
+    }, NOW)
+    assert t.rows()[0] is .User { scheduled: .Some("Water [front]"), .. }
+}
+
+priv fn brief(context: str, task: str) -> str {
+    "You are a delegated child agent (T3 orchestrator task task_1, role: general) working for a parent agent in the thread \"Linked from Studio\". Work autonomously.\nDo the work yourself.\n\n${context}Task:\n$task"
+}
+
+/// A helper's thread opens on what it was asked, not on how to be one.
+test "a_helpers_brief_reads_as_its_task" {
+    let task = "Compare the rents.\n\nTask:\nis a word in it."
+    assert words(delegated_task(brief("", task))) == task
+    let talk = "Context handoff (delegation).\nTask:\nan older one\n[End of context handoff]\n\n"
+    assert words(delegated_task(brief(talk, task))) == task
+    assert delegated_task("You are right.\nTask:\nx") is .None
+}
+
+test "a context handoff is left out of the message it was sent with" {
+    let messages = page("[${msg("m1", 1, "user", RUN, "x", "")}]")?.messages
+    messages[0].content = .Some("Context handoff (provider switch)\nold talk\n[End of context handoff]\n\n---\n\nGo on, please.")
+    assert shown_text(messages[0]) == "Go on, please."
+    messages[0].content = .Some("Merged context from fork A\nx\n[End of merged fork context]\n\n---\n\n")
+    assert shown_text(messages[0]) == ""
+    messages[0].content = .Some("Context handoff (cut short")
+    assert shown_text(messages[0]) == "Context handoff (cut short"
+    messages[0].content = .Some(zlo.client.wire.ATTACHMENTS_ONLY_CONTENT)
+    assert shown_text(messages[0]) == ""
+    // A context turn the engine sent on its own draws nothing.
+    let t = Transcript.new()
+    let handoff = "Context handoff (fork)\\nx\\n[End of context handoff]"
+    load(mut t, "[${msg("m1", 1, "user", "", handoff, "")},${msg("m2", 2, "user", "", "hello", "")}]")?
+    assert shape(t) == "user:hello"
+}
+
+priv fn stored_call(title: str, input: str) -> str {
+    inner("{'invocation_id':'j:x','capability_id':'$title','title':'$title','status':'completed','input_summary':'$input','output_summary':'json output'}")
+}
+
+/// A CLI thread's stored calls show when it is opened again: named by their input
+/// (never by "json output"), and only until the stream draws the same run's calls
+/// itself.
+test "a_reopened_cli_thread_shows_its_stored_calls_once" {
+    let messages: Vec<str> = [
+        msg("m1", 1, "user", RUN, "look it up", ""),
+        msg("j1", 2, "capability_display_preview", RUN, stored_call("cli.search_web", "hans diel arms"), ""),
+        msg("j2", 2, "capability_display_preview", RUN, stored_call("cli.read_file", "notes.md"), ""),
+    ]
+    let stored = std.text.join(messages, ",")
+    let t = Transcript.new()
+    load(mut t, "[$stored]")?
+    // A stopped run with no reply still shows what it did.
+    assert shape(t) == "user:look it up\ntool:cli.search_web:hans diel arms\ntool:cli.read_file:notes.md"
+    // A later run's prompt goes below the stopped run's calls.
+    let later = Transcript.new()
+    load(mut later, "[$stored,${msg("m2", 3, "user", "run-2", "and now?", "")}]")?
+    assert shape(later) == "user:look it up\ntool:cli.search_web:hans diel arms\ntool:cli.read_file:notes.md\nuser:and now?"
+    // The stream replays the run: its rows stand in for the stored ones.
+    tool(mut t, "completed")?
+    assert count_rows(t, "tool:") == 1
+    load(mut t, "[$stored]")?
+    assert count_rows(t, "tool:") == 1
+}
+
+/// A steered run stores its earlier replies while it still streams. Newer live
+/// text must stay below them (and below the steer), not jump above the stored
+/// replies and reflow once the timeline catches up.
+test "a_steered_run_keeps_reply_order_while_it_streams" {
+    let t = Transcript.new()
+    text_update(mut t, "Starting a long run.", false, 1)?
+    tool(mut t, "running")?
+    text_update(mut t, "Starting a long run.", true, 1)?
+    text_update(mut t, "The profile folder holds one file.", false, 2)?
+    text_update(mut t, "The profile folder holds one file.", true, 2)?
+    let messages: Vec<str> = [
+        msg("m1", 1, "user", RUN, "go", ",'created_at':${NOW - 60_000}"),
+        msg("a1", 2, "assistant", RUN, "Starting a long run.", ",'created_at':${NOW + 1}"),
+        msg("a2", 3, "assistant", RUN, "The profile folder holds one file.", ",'created_at':${NOW + 2}"),
+        msg("m2", 4, "user", RUN, "say bananas", ",'created_at':${NOW + 3}"),
+    ]
+    let stored = std.text.join(messages, ",")
+    load(mut t, "[$stored]")?
+    // After the steer: the model answers it while the run goes on.
+    feed_at(mut t, "[{'text':{'id':'text:$RUN:3','run_id':'$RUN','body':'Bananas.','narration':false}}]", NOW + 10)?
+    assert shape(t) == "user:go\nreply:Starting a long run.\ntool:ironclaw.shell:ls\nreply:The profile folder holds one file.\nuser:say bananas\nreply:Bananas."
+    let before = keys_of(t)
+    // The stop lands, then the timeline stores the answer: nothing moves.
+    status(mut t, "cancelled")?
+    let stopped = keys_of(t)
+    assert stopped.len() == before.len() + 1 && stopped.slice(0, before.len()) == before
+    assert stopped[before.len()] == "notice:$RUN"
+    load(mut t, "[$stored,${msg("a3", 5, "assistant", RUN, "Bananas.", ",'created_at':${NOW + 20}")}]")?
+    assert keys_of(t) == stopped
+}
+
+test "a_stored_result_settles_a_card_whose_completion_was_missed" {
+    let t = Transcript.new()
+    let no = run_no(mut t, RUN)
+    upsert_tool(mut t, "i1", .Some(no), "Read a", .Some("path: a"), .Running, NOW)
+    let done = inner("{'invocation_id':'i1','status':'completed','title':'Read a','output_summary':'12 lines'}")
+    load(mut t, "[${msg("p1", 1, "capability_display_preview", RUN, done, "")}]")?
+    assert t.rows().len() == 1
+    assert t.rows()[0] is .Tool { status: .Completed, detail: .Some("12 lines"), .. }
+}
+
+/// An undelivered message (no run) and a steer into the same run are not "the
+/// next prompt": the run's later work and its notice stay below the steer that
+/// preceded them.
+test "an_undelivered_message_does_not_pull_a_runs_later_work_above_its_steer" {
+    let t = Transcript.new()
+    status(mut t, "running")?
+    let messages: Vec<str> = [
+        msg("m1", 1, "user", RUN, "start", ",'created_at':${NOW - 30}"),
+        msg("m2", 2, "user", "", "bounced", ",'status':'rejected_busy','created_at':${NOW - 20}"),
+        msg("m3", 3, "user", RUN, "steer", ",'created_at':${NOW - 10}"),
+    ]
+    load(mut t, "[${std.text.join(messages, ",")}]")?
+    tool(mut t, "completed")?
+    status(mut t, "cancelled")?
+    assert shape(t) == "user:start\nuser:bounced\nsteer-notice:Not delivered:bounced\nuser:steer\ntool:ironclaw.shell:ls\nnotice:Stopped"
+}
+
+priv fn activity(mut t: Transcript, run: str, inv: str, s: str, now_ms: i64) -> Applied fails { std.json.Bad } {
+    feed_at(mut t, "[{'capability_activity':{'invocation_id':'$inv','turn_run_id':'$run','thread_id':'t1','capability_id':'$inv','status':'$s','updated_at':'2026-12-03T23:47:51Z'}}]", now_ms)?
+}
+
+/// A run stopped while parked on a gate (it never replied), then the person's
+/// next prompt started a new run: the "Stopped" notice stays with the stopped
+/// run, above the new prompt, never under the newer run's work.
+test "a_stopped_runs_notice_stays_above_the_next_prompt" {
+    let t = Transcript.new()
+    run_status(mut t, RUN, "running")?
+    activity(mut t, RUN, "a1", "running", NOW)?
+    run_status(mut t, RUN, "cancelled")?
+    let first = msg("m1", 1, "user", RUN, "check my mail", ",'created_at':'2026-12-03T23:47:39Z'")
+    load(mut t, "[$first,${msg("m2", 2, "user", RUN2, "i dont see any sign in", ",'created_at':${NOW + 5}")}]")?
+    run_status(mut t, RUN2, "running")?
+    activity(mut t, RUN2, "a2", "running", NOW + 10)?
+    // A frame of the stopped run first seen after the next prompt (a replay, a
+    // slow stream): it is still the stopped run's.
+    activity(mut t, RUN, "a3", "failed", NOW + 20)?
+    assert shape(t) == "user:check my mail\ntool:a1:-\ntool:a3:-\nnotice:Stopped\nuser:i dont see any sign in\ntool:a2:-"
+}
+
+test "a_sent_message_stays_until_the_timeline_has_its_copy" {
+    let t = Transcript.new()
+    load_turn(mut t, "Hello")?
+    let id = t.push_pending_user("again", [], NOW)
+    // Shown at once.
+    assert count_rows(t, "user:") == 2
+    // Accepted, but the runtime has not written it into history yet.
+    t.ack_pending_user(id)
+    load_turn(mut t, "Hello")?
+    assert count_rows(t, "user:") == 2
+    let turn = "${msg("m1", 1, "user", RUN, "hi", "")},${msg("m2", 2, "assistant", RUN, "Hello", "")}"
+    load(mut t, "[$turn,${msg("m3", 3, "user", "", "again", "")}]")?
+    let rows = t.rows()
+    // The server copy replaces it, no duplicate, and takes the bubble's key.
+    assert count_rows(t, "user:") == 2
+    assert rows[rows.len() - 1] is .User { pending: false, .. }
+    assert rows[rows.len() - 1].key() == "pending:$id"
+    assert t.key_of_message("m3") == "pending:$id" && t.key_of_message("m1") == "msg:m1"
+}
+
+test "pending ids differ and a dropped send is gone" {
+    let t = Transcript.new()
+    let a = t.push_pending_user("one", ["a.pdf"], NOW)
+    let b = t.push_pending_user("two", [], NOW)
+    assert a != b
+    let rows = t.rows()
+    let .User { attachments, pending, .. } = rows[0] else { fail std.Malformed { at: 0 } }
+    assert pending && attachments.len() == 1 && attachments[0].filename == "a.pdf"
+    t.drop_pending_user(a)
+    assert shape(t) == "user:two"
+}
+
+/// A side chat that natively forked its parent carries the parent's messages in
+/// its own timeline; beside the parent it shows only what came after the fork,
+/// and opened on its own it shows everything.
+test "a_native_fork_side_chat_hides_what_it_copied_from_its_parent" {
+    let t = Transcript.new()
+    let all = "user:parent question\nreply:parent answer\nuser:side question"
+    load(mut t, "[${msg("m1", 1, "user", RUN, "parent question", ",'created_at':1000")},${msg("m2", 2, "assistant", RUN, "parent answer", ",'created_at':1005")},${msg("m3", 3, "user", RUN2, "side question", ",'created_at':1300")}]")?
+    assert shape(t) == all
+    t.set_hide_before_ms(.Some(1060))
+    assert shape(t) == "user:side question"
+    t.set_hide_before_ms(.None)
+    assert shape(t) == all
+}
+
+priv fn steer_of(t: Transcript, nth: u64) -> Option<SteerMark> {
+    let seen: u64 = 0
+    for r in t.rows() {
+        if r is .User { steer, .. } {
+            if seen == nth { return steer }
+            seen += 1
+        }
+    }
+    .None
+}
+
+test "a_later_message_of_the_same_run_is_a_steer_and_back_to_back_ones_label_once" {
+    let t = Transcript.new()
+    let messages: Vec<str> = [
+        msg("m1", 1, "user", RUN, "port it", ",'created_at':'2026-11-19T10:00:00Z'"),
+        msg("m2", 2, "user", RUN, "use rune", ",'created_at':'2026-11-19T10:00:10Z','steer':{'id':'s1','state':'read','waiting_to_be_read':false}"),
+        msg("m3", 3, "user", RUN, "and test it", ",'status':'queued','created_at':'2026-11-19T10:00:20Z'"),
+        msg("m4", 4, "assistant", RUN, "Done.", ",'created_at':'2026-11-19T10:02:10Z'"),
+        msg("m5", 5, "user", "run-2", "next", ",'created_at':'2026-11-19T10:03:00Z'"),
+    ]
+    load(mut t, "[${std.text.join(messages, ",")}]")?
+    // The run's first message starts it.
+    assert steer_of(t, 0) is .None
+    // A segment ends where the next steer starts, or with the run.
+    assert steer_of(t, 1) == .Some(SteerMark { continued_ms: .Some(10_000) })
+    assert steer_of(t, 2) == .Some(SteerMark { waiting: true, continues: true, continued_ms: .Some(110_000) })
+    assert steer_of(t, 3) is .None
+    assert t.rows()[2] is .User { pending: true, .. }
+}
+
+test "the_ledger_waiting_flag_wins_and_a_pending_steer_shows_waiting" {
+    let t = Transcript.new()
+    load(mut t, "[${msg("m1", 1, "user", RUN, "hi", "")},${msg("m2", 2, "user", RUN, "steer", ",'steer':{'id':'s1','state':'pending','waiting_to_be_read':true}")}]")?
+    let id = t.push_pending_user("more", [], NOW)
+    t.set_pending_steer(id, .Some(true))
+    assert steer_of(t, 1) is .Some(SteerMark { waiting: true, .. })
+    assert steer_of(t, 2) == .Some(SteerMark { waiting: true, continues: true })
+    // A send that started a turn.
+    t.set_pending_steer(id, .None)
+    assert steer_of(t, 2) is .None
+}
+
+test "unconfirmed_steer_notices_follow_their_run_even_from_a_hidden_row" {
+    let t = Transcript.new()
+    let notice = ",'steer_notices':[{'steer_id':'s9','title':'Steer delivery not confirmed','text':'use rune','content':'The agent did not confirm reading your steer before Stop.'}]"
+    let messages: Vec<str> = [
+        msg("m1", 1, "user", RUN, "hi", ""),
+        msg("m2", 2, "assistant", RUN, "Stopped.", ""),
+        msg("m3", 3, "tool_result_reference", RUN, "", notice),
+        msg("m4", 4, "user", "run-2", "again", ""),
+    ]
+    load(mut t, "[${std.text.join(messages, ",")}]")?
+    assert shape(t) == "user:hi\nreply:Stopped.\nsteer-notice:Steer delivery not confirmed:use rune\nuser:again"
+    assert t.rows()[2] is .SteerNotice { key: "steer-notice:s9", .. }
+}
+
+/// The page's typed `steer_marks` mark rows by message id (and win over row
+/// fields); a native `rejected_busy` row is never a steer and says it was not
+/// delivered; the ack's `steer_id` claims its own row even when the text was
+/// reworded.
+test "steer_marks_rejected_rows_and_steer_ids_from_the_final_wire" {
+    let t = Transcript.new()
+    let rows = "${msg("m1", 1, "user", RUN, "go", "")},${msg("m2", 2, "user", "other-run", "marked by id", ",'steer_id':'s7'")},${msg("m3", 3, "user", RUN, "too late", ",'status':'rejected_busy'")}"
+    let marks = "[{'message_id':'m2','steer':{'id':'s7','state':'pending','waiting_to_be_read':true},'notices':[{'steer_id':'s8','title':'Steer delivery not confirmed','text':'lost words','content':'Not confirmed.'}]}]"
+    t.set_timeline(std.json.decode<zlo.client.wire.TimelinePage>(js("{'thread':{'thread_id':'t1'},'messages':[$rows],'steer_marks':$marks}"))?, NOW)
+    assert shape(t) == "user:go\nuser:marked by id\nsteer-notice:Steer delivery not confirmed:lost words\nuser:too late\nsteer-notice:Not delivered:too late"
+    assert steer_of(t, 1) is .Some(SteerMark { waiting: true, .. })
+    // A message the turn never took is no steer.
+    assert steer_of(t, 2) is .None
+
+    // The ack's steer id claims the stored row, whatever its text.
+    let other = Transcript.new()
+    let id = other.push_pending_user("my words", [], NOW)
+    other.set_pending_steer_id(id, .Some("s9"))
+    other.ack_pending_user(id)
+    load(mut other, "[${msg("m9", 9, "user", RUN, "reworded by the runtime", ",'steer_id':'s9'")}]")?
+    assert other.key_of_message("m9") == "pending:$id"
+}
+
+priv fn send_steer(mut t: Transcript, text: str, id: Option<str>) -> u64 {
+    let sent = t.push_pending_user(text, [], NOW)
+    t.set_pending_steer_id(sent, id)
+    t.ack_pending_user(sent)
+    t.set_pending_steer(sent, .Some(true))
+    sent
+}
+
+/// A steer is claimed only by its steer id: one a Stop left unread is its notice
+/// (the bubble goes), and it never takes the next message's row, so that message
+/// shows once.
+test "a_steer_never_claims_another_message_and_its_notice_replaces_it" {
+    let t = Transcript.new()
+    status(mut t, "running")?
+    send_steer(mut t, "also check clippy", .Some("s1"))
+    let next = t.push_pending_user("continue", [], NOW)
+    t.ack_pending_user(next)
+    let then = msg("m2", 2, "user", "run-2", "continue", "")
+    load(mut t, "[${msg("m1", 1, "user", RUN, "go", "")},$then]")?
+    assert count_rows(t, "user:continue") == 1
+    assert t.key_of_message("m2") == "pending:$next"
+    // Unread and not stored yet: the bubble stays.
+    assert count_rows(t, "user:also check clippy") == 1
+    status(mut t, "cancelled")?
+    let notice = ",'steer_notices':[{'steer_id':'s1','title':'Steer delivery not confirmed','text':'also check clippy','content':'Not confirmed.'}]"
+    load(mut t, "[${msg("m1", 1, "user", RUN, "go", notice)},$then]")?
+    // The notice stands for it.
+    assert count_rows(t, "user:also check clippy") == 0
+    assert count_rows(t, "steer-notice:") == 1
+}
+
+/// ZLO's own loop stores a steer as a message like any other. Its marked row is
+/// what was sent, with or without the ack naming it.
+test "a_steer_of_zlos_own_loop_shows_once_and_read" {
+    for named in [Option<str>.None, .Some("m2")] {
+        let t = Transcript.new()
+        let start = msg("m1", 1, "user", RUN, "start", "")
+        load(mut t, "[$start]")?
+        send_steer(mut t, "look at the roof", named)
+        let steer = msg("m2", 3, "user", RUN, "look at the roof", ",'steer':{'id':'m2','state':'read','waiting_to_be_read':false}")
+        load(mut t, "[$start,$steer,${msg("m3", 4, "assistant", RUN, "The roof is fine.", "")}]")?
+        assert shape(t) == "user:start\nuser:look at the roof\nreply:The roof is fine."
+        assert steer_of(t, 1) is .Some(SteerMark { waiting: false, .. })
+    }
+}
+
+/// A steer its turn ended without reading goes back to the queue: once that turn
+/// settles with no row of the steer, the bubble goes, so the words show once, as
+/// the next turn's prompt. And a plain prompt never takes a steer's row as its
+/// stand-in.
+test "a_steer_its_run_ended_without_shows_once_and_a_prompt_never_takes_a_steer_row" {
+    let go = msg("m1", 1, "user", RUN, "go", "")
+    let t = Transcript.new()
+    load(mut t, "[$go]")?
+    status(mut t, "running")?
+    send_steer(mut t, "also check clippy", .Some("s1"))
+    status(mut t, "completed")?
+    load(mut t, "[$go,${msg("m2", 2, "user", "run-2", "also check clippy", "")}]")?
+    assert shape(t) == "user:go\nuser:also check clippy"
+
+    // A prompt sent, then a steer, before the prompt is journaled: the steer's
+    // (synthetic) row is the steer's, the prompt keeps its bubble.
+    let other = Transcript.new()
+    load(mut other, "[$go]")?
+    let prompt = other.push_pending_user("inspect the repo", [], NOW)
+    other.ack_pending_user(prompt)
+    let steer = send_steer(mut other, "also check README", .Some("s1"))
+    load(mut other, "[$go,${msg("m2", 2, "user", "run-2", "also check README", ",'steer_id':'s1'")}]")?
+    assert other.key_of_message("m2") == "pending:$steer"
+    assert shape(other) == "user:go\nuser:also check README\nuser:inspect the repo"
+}
+
+/// A steer sent while the turn works joins it where it was sent: what the turn
+/// did before goes above it, what it does after below, before and after the
+/// stored copy lands (no jump).
+test "a_pending_steer_sits_after_the_work_before_it" {
+    let t = Transcript.new()
+    load(mut t, "[${msg("m1", 1, "user", RUN, "go", ",'created_at':'2026-10-28T00:00:00Z'")}]")?
+    text_update(mut t, "Looking.", false, 1)?
+    tool(mut t, "running")?
+    let steer = t.push_pending_user("also check clippy", [], NOW + 5)
+    t.set_pending_steer(steer, .Some(true))
+    assert shape(t) == "user:go\nnarration:Looking.\ntool:ironclaw.shell:ls\nuser:also check clippy"
+    feed_at(mut t, "[{'text':{'id':'text:$RUN:2','run_id':'$RUN','body':'On it.','narration':false}}]", NOW + 9)?
+    assert shape(t).ends_with("user:also check clippy\nreply:On it.")
+}
+
+test "a command's answer stays where it was asked" {
+    let t = Transcript.new()
+    load_turn(mut t, "Hello")?
+    let answer = std.json.decode<zlo.client.wire.CommandOutcome>(js("{'command':'status','result':{'title':'Status','fields':[{'label':'Model','value':'x'}]}}"))?
+    t.push_command("/status", answer)
+    t.push_command_failure("/nope", "ZLO's engine isn't answering")
+    t.push_command("/x", std.json.decode<zlo.client.wire.CommandOutcome>(js("{'rejection':{'kind':'unknown','message':'no such command'}}"))?)
+    let turn = "${msg("m1", 1, "user", RUN, "hi", "")},${msg("m2", 2, "assistant", RUN, "Hello", "")}"
+    load(mut t, "[$turn,${msg("m3", 3, "user", "", "again", "")}]")?
+    assert shape(t) == "user:hi\nreply:Hello\ncommand:/status\ncommand:/nope\ncommand:/x\nuser:again"
+    let rows = t.rows()
+    let .Command { title, fields, failed, .. } = rows[2] else { fail std.Malformed { at: 0 } }
+    assert title == "Status" && fields.len() == 1 && !failed
+    let .Command { lines, failed: refused, .. } = rows[4] else { fail std.Malformed { at: 1 } }
+    assert refused && lines == ["no such command"]
+}
+
+test "a fork shows its source above and merged forks where they arrived" {
+    let t = Transcript.new()
+    let source = page("[${msg("s1", 1, "user", "r0", "source question", "")},${msg("s2", 2, "assistant", "r0", "source answer", "")},${msg("s3", 3, "assistant", "r0", "gone", ",'status':'superseded'")}]")?.messages
+    t.set_prefix(source)
+    load(mut t, "[${msg("m1", 1, "user", RUN, "mine", ",'created_at':1000")},${msg("m2", 2, "user", RUN2, "later", ",'created_at':3000")}]")?
+    let forks: Vec<MergedFork> = [
+        MergedFork { title: "Try A", at: 2000, pending: false, messages: source.clone() },
+        MergedFork { title: "Try B", at: 9000, pending: true, messages: [] },
+    ]
+    t.set_merges(forks)
+    assert shape(t) == "user:source question\nreply:source answer\nsystem:Forked here\nuser:mine\nsystem:Merged back from Try A\nuser:source question\nreply:source answer\nuser:later\nsystem:Merged back from Try B\nsystem:Goes along with your next message"
+    assert keys_of(t)[0] == "src:s1" && keys_of(t)[5] == "src:merge:2000:s1"
+    let rev = t.rev()
+    t.set_merges(forks)
+    t.set_prefix(source)
+    assert t.rev() == rev
+}
+
+test "a message's files are cards, those named in it too" {
+    let t = Transcript.new()
+    let files = ",'attachments':[{'id':'f1','mime_type':'image/png','filename':'b.png','size_bytes':9,'storage_key':'k'},{'id':'f2'}]"
+    load(mut t, "[${msg("m1", 1, "user", RUN, "see [Attached file \\'a.pdf\\' is saved at: /x/a.pdf] now", files)},${msg("m2", 2, "user", RUN2, "__ironclaw_attachments_only_v1__", files)}]")?
+    let rows = t.rows()
+    let .User { text, attachments, .. } = rows[0] else { fail std.Malformed { at: 0 } }
+    assert text == "see {{attachment:2}} now"
+    assert attachments.len() == 3
+    assert words(attachments[0].message_id) == "m1" && attachments[0].size is .Some(9)
+    assert attachments[1].message_id is .None && attachments[1].filename == "attachment"
+    assert words(attachments[2].local_path) == "/x/a.pdf"
+    assert rows[1] is .User { text: "", .. }
+    assert words(t.message_text("m2")) == "__ironclaw_attachments_only_v1__"
+}
