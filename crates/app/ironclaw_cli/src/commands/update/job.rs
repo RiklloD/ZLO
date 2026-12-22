@@ -387,10 +387,7 @@ fn steps(
     stage(input, host, &head, log)
         .map_err(|e| anyhow::anyhow!("The build failed: {e:#}. See the log."))?;
     if input.job == UpdateJob::Download {
-        return Ok((
-            format!("Downloaded {short}. Restart to install it."),
-            false,
-        ));
+        return Ok((format!("Downloaded {short}. Restart to install it."), false));
     }
     install(input, host, record, log, step).map(|m| (m, true))
 }
@@ -575,7 +572,7 @@ fn install(
         .map_err(|e| anyhow::anyhow!("Installed {short}, but the restart failed: {e:#}"))?;
     Ok(match restarted {
         Restarted::ByZlo => format!("Updated to {short}; ZLO reopened."),
-        Restarted::Service => format!("Updated to {short}; IronClaw restarted."),
+        Restarted::Service => format!("Updated to {short}; ZLO restarted."),
         Restarted::No => {
             format!("Updated to {short}. Restart `zlo serve` on this machine to run it.")
         }
@@ -583,7 +580,7 @@ fn install(
             // Neutral: the line also shows on another computer's row. The
             // window there reopens on its new binary by itself (Rune's
             // `relaunch.rs`).
-            format!("Updated to {short}; IronClaw restarted. ZLO's window reopens on it.")
+            format!("Updated to {short}; ZLO restarted. Its window reopens on the new version.")
         }
         Restarted::OpenWindow => format!("Updated to {short}. Open ZLO to run it."),
     })
@@ -609,9 +606,7 @@ fn restart_into(
         .map_err(|e| anyhow::anyhow!("{short} is installed, but the restart failed: {e:#}"))?;
     Ok(match restarted {
         Restarted::ByZlo | Restarted::Service | Restarted::ByWindow => {
-            format!(
-                "Updated to {short}: it was already installed, and IronClaw restarted to run it."
-            )
+            format!("Updated to {short}: it was already installed, and ZLO restarted to run it.")
         }
         Restarted::No => {
             format!("{short} is installed. Restart `zlo serve` on this machine to run it.")

@@ -394,7 +394,7 @@ impl Engine {
                 "steer": true, "restart": true,
                 "continueAfterRestart": settings.continue_after_restart,
                 "resumeOnUsageLimit": settings.resume_on_usage_limit,
-                "schedules": "IronClaw automations (routines)",
+                "schedules": "ZLO automations (routines)",
                 "linkedEnvironments": !environments.is_null(),
                 "secretRequests": self.secret_vault.get().is_some(),
             },

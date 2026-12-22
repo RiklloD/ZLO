@@ -264,11 +264,10 @@ pub(super) fn google_calendar_bundle() -> PackageBundle {
                 can run."
                 .to_string(),
             credential_instructions: Some(
-                "Authorize the Google account that IronClaw should use for Google Calendar."
-                    .to_string(),
+                "Authorize the Google account that ZLO should use for Google Calendar.".to_string(),
             ),
             setup_url: None,
-            credential_next_step: "After authorization completes, IronClaw finishes Google \
+            credential_next_step: "After authorization completes, ZLO finishes Google \
                 Calendar installation automatically and publishes its tools."
                 .to_string(),
         }),

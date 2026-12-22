@@ -23,10 +23,10 @@ pub(super) fn bundle() -> PackageBundle {
             instructions: "Gmail needs Google OAuth authorization before mail tools can run."
                 .to_string(),
             credential_instructions: Some(
-                "Authorize the Google account that IronClaw should use for Gmail.".to_string(),
+                "Authorize the Google account that ZLO should use for Gmail.".to_string(),
             ),
             setup_url: None,
-            credential_next_step: "After authorization completes, IronClaw finishes Gmail \
+            credential_next_step: "After authorization completes, ZLO finishes Gmail \
                 installation automatically and publishes its tools."
                 .to_string(),
         }),

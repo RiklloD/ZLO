@@ -305,7 +305,7 @@ async def test_reborn_slack_channel_configure_connect_roundtrip_remove(
         notices = await wait_for_message_containing(
             client,
             fake_slack_server,
-            "Connect your Slack account in the IronClaw web app",
+            "Connect your Slack account in the ZLO web app",
             1,
         )
         assert notices[0]["channel"] == DM_CHANNEL, notices
@@ -417,7 +417,7 @@ async def test_reborn_slack_channel_configure_connect_roundtrip_remove(
         await wait_for_message_containing(
             client,
             fake_slack_server,
-            "Connect your Slack account in the IronClaw web app",
+            "Connect your Slack account in the ZLO web app",
             2,
         )
         final_messages = await fake_sent_messages(client, fake_slack_server)

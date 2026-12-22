@@ -25,7 +25,7 @@ display_name = "Telegram deployment configuration"
 description = "Deployment credentials for the Telegram channel. Telegram delivers updates by webhook, so the instance must be reachable over public HTTPS with a valid certificate — a local installation needs a tunnel (such as ngrok or Cloudflare Tunnel) in front of it."
 fields = [
   { handle = "telegram_bot_token", label = "Bot token", secret = true, required = true, description = "Issued by BotFather when you create the bot (/newbot)." },
-  { handle = "telegram_webhook_secret", label = "Webhook secret token", secret = true, required = true, description = "A random string you invent (1–256 letters, digits, '_' or '-'). IronClaw registers it with Telegram and uses it to verify every incoming update." },
+  { handle = "telegram_webhook_secret", label = "Webhook secret token", secret = true, required = true, description = "A random string you invent (1–256 letters, digits, '_' or '-'). ZLO registers it with Telegram and uses it to verify every incoming update." },
   { handle = "telegram_webhook_url", label = "Public webhook URL", secret = false, required = true, description = "The full public address Telegram delivers to: https://<your-host>/webhooks/extensions/telegram/updates. For a local installation, use your tunnel's hostname." },
   { handle = "bot_username", label = "Bot username", secret = false, required = true, description = "Your bot's username without the leading @ (5–32 characters, ending in 'bot'). Used for group mentions and bot display." },
   # MTProto application identity for the linked-device surface, operator-supplied
@@ -56,7 +56,7 @@ method = "device_link"
 display_name = "Telegram account"
 default_mode_label = "Scan a QR code"
 alternate_mode_label = "Use my phone number"
-instructions = "On your phone, open Telegram → Settings → Devices → Link Desktop Device and scan the code shown here. IronClaw connects as a third-party client, so Telegram may restrict accounts that use one; you can revoke this device at any time from that same Devices list."
+instructions = "On your phone, open Telegram → Settings → Devices → Link Desktop Device and scan the code shown here. ZLO connects as a third-party client, so Telegram may restrict accounts that use one; you can revoke this device at any time from that same Devices list."
 
 # ---- tool surface (the linked account) -------------------------------------
 #
@@ -365,16 +365,16 @@ instructions = "Open the workspace bot and send the generated code. This pairs y
 input_placeholder = ""
 submit_label = "Connect workspace bot"
 error_message = "Telegram workspace-bot pairing failed. Generate a new code and try again."
-connection_success_message = "The workspace bot is connected. You can chat with IronClaw through the bot without linking your personal Telegram account. Personal-account tools remain unavailable until you separately link your account as a device."
+connection_success_message = "The workspace bot is connected. You can chat with ZLO through the bot without linking your personal Telegram account. Personal-account tools remain unavailable until you separately link your account as a device."
 deep_link_template = "https://t.me/{bot_username}?start={code}"
 inbound_code_prefixes = ["/start"]
 
 [channel.connection.notices]
-connect_required = "👋 Connect this Telegram account to the workspace bot from the Telegram extension in IronClaw, then message me again."
-paired = "✅ Workspace bot connected. You can talk to IronClaw right here."
-already_paired_same_user = "✅ This Telegram account is already connected to your IronClaw user through the workspace bot."
-already_bound_to_other_user = "This Telegram account is already connected to another IronClaw user."
-expired_or_unknown = "This pairing code is expired or unknown. Generate a new code from the Telegram extension in IronClaw."
+connect_required = "👋 Connect this Telegram account to the workspace bot from the Telegram extension in ZLO, then message me again."
+paired = "✅ Workspace bot connected. You can talk to ZLO right here."
+already_paired_same_user = "✅ This Telegram account is already connected to your ZLO user through the workspace bot."
+already_bound_to_other_user = "This Telegram account is already connected to another ZLO user."
+expired_or_unknown = "This pairing code is expired or unknown. Generate a new code from the Telegram extension in ZLO."
 
 [channel.ingress]
 route_suffix = "updates"

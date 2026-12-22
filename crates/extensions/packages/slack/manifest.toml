@@ -373,11 +373,11 @@ error_message = "Slack OAuth connection failed. Try connecting Slack again."
 connection_success_message = "Slack is installed and connected for this user. Slack tools use the user's OAuth account, while inbound and outbound channel messages use the administrator-configured workspace bot."
 
 [channel.connection.notices]
-connect_required = "👋 Connect your Slack account in the IronClaw web app, then message me here again."
-paired = "✅ Slack is connected. You can talk to IronClaw here."
+connect_required = "👋 Connect your Slack account in the ZLO web app, then message me here again."
+paired = "✅ Slack is connected. You can talk to ZLO here."
 already_paired_same_user = "✅ This Slack account is already connected to you."
-already_bound_to_other_user = "This Slack account is already connected to another IronClaw user."
-expired_or_unknown = "That Slack connection is invalid or expired. Start a fresh OAuth connection from IronClaw."
+already_bound_to_other_user = "This Slack account is already connected to another ZLO user."
+expired_or_unknown = "That Slack connection is invalid or expired. Start a fresh OAuth connection from ZLO."
 
 [channel.ingress]
 route_suffix = "events"

@@ -450,7 +450,7 @@ mod tests {
 
     #[test]
     fn a_failure_points_at_the_terminal() {
-        let text = failure_text("cannot reach the IronClaw gateway", false, None);
+        let text = failure_text("cannot reach ZLO's engine", false, None);
         assert!(text.contains("zlo triage"));
         assert!(failure_text("", true, None).contains("too old"));
         let text = failure_text(

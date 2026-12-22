@@ -1799,7 +1799,7 @@ mod tests {
                 Ok(status(
                     UpdateRunState::Succeeded,
                     Some(10),
-                    "Updated to b; IronClaw restarted.",
+                    "Updated to b; ZLO restarted.",
                 )),
             ],
         );
@@ -1880,7 +1880,7 @@ mod tests {
         );
         assert_eq!(
             last(&seen, "studio"),
-            RowState::Updated("Updated to b; IronClaw restarted.".into())
+            RowState::Updated("Updated to b; ZLO restarted.".into())
         );
         assert_eq!(
             last(&seen, "mini"),

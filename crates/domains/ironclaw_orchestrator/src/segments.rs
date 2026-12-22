@@ -66,7 +66,7 @@ impl Segment {
             .provider_name
             .as_deref()
             .or(self.provider.as_deref())
-            .unwrap_or("IronClaw");
+            .unwrap_or("ZLO");
         let model = self.model.as_deref().unwrap_or("default model");
         format!("Switched to {model} · {name}")
     }
@@ -86,7 +86,7 @@ impl Segment {
 fn route_label(provider: Option<&str>, model: Option<&str>) -> String {
     format!(
         "{} / {}",
-        provider.unwrap_or("IronClaw"),
+        provider.unwrap_or("ZLO"),
         model.unwrap_or("default model")
     )
 }

@@ -22,10 +22,10 @@ pub(super) fn bundle() -> PackageBundle {
         onboarding: Some(PackageOnboarding {
             instructions: "Notion needs OAuth authorization before MCP tools can run.".to_string(),
             credential_instructions: Some(
-                "Authorize the Notion workspace that IronClaw should access.".to_string(),
+                "Authorize the Notion workspace that ZLO should access.".to_string(),
             ),
             setup_url: None,
-            credential_next_step: "After authorization completes, IronClaw finishes Notion \
+            credential_next_step: "After authorization completes, ZLO finishes Notion \
                 installation automatically and publishes its MCP tools."
                 .to_string(),
         }),

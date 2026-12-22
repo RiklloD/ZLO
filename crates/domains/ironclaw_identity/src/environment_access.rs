@@ -189,7 +189,7 @@ where
             .map_err(|error| unavailable("mint environment id", error))?;
         let record = StoredEnvironment {
             environment_id,
-            label: bounded_client_field(default_label, "IronClaw"),
+            label: bounded_client_field(default_label, "ZLO"),
             created_at: Utc::now(),
         };
         match self

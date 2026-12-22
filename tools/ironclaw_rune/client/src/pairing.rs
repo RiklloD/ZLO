@@ -43,7 +43,7 @@ impl std::fmt::Debug for Paired {
 pub enum PairError {
     #[error("Could not reach {0}. Check that it is awake and on your tailnet.")]
     Unreachable(String),
-    #[error("No IronClaw answers at {0}, or it needs an update before ZLO can pair with it.")]
+    #[error("No ZLO answers at {0}, or it needs an update before this one can pair with it.")]
     NotIronClaw(String),
     #[error("That code did not work: it may be mistyped, used or expired. Make a new one.")]
     InvalidCode,

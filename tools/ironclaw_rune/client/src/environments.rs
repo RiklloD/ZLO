@@ -641,9 +641,9 @@ pub fn pairing_link(origin: &str, code: &str) -> String {
 pub enum DescriptorProblem {
     #[error("This address reaches a different machine ({found}), not {expected}.")]
     DifferentMachine { expected: String, found: String },
-    #[error("{label} runs a newer IronClaw than this ZLO understands. Update ZLO.")]
+    #[error("{label} runs a newer ZLO than this one understands. Update ZLO here.")]
     UpdateApp { label: String },
-    #[error("IronClaw on {label} is older than this ZLO. Update IronClaw on {label}.")]
+    #[error("ZLO on {label} is older than this one. Update ZLO on {label}.")]
     UpdateBackend { label: String },
 }
 
@@ -871,7 +871,7 @@ mod tests {
         ));
         let older = descriptor("env-1", ENVIRONMENT_PROTOCOL_VERSION - 1, None);
         let problem = check_descriptor(&older, None).unwrap_err();
-        assert!(problem.to_string().contains("Update IronClaw on Studio"));
+        assert!(problem.to_string().contains("Update ZLO on Studio"));
     }
 
     #[test]

@@ -187,9 +187,9 @@ pub enum SshError {
     UnknownHostKey { host: String, destination: String },
     #[error("Couldn't reach {0} over SSH. Check the address and that it is awake.")]
     Unreachable(String),
-    #[error("IronClaw isn't installed on {0}")]
+    #[error("ZLO isn't installed on {0}")]
     NotInstalled(String),
-    #[error("IronClaw on {host} didn't make a pairing code: {line}")]
+    #[error("ZLO on {host} didn't make a pairing code: {line}")]
     PairFailed { host: String, line: String },
     #[error("Couldn't open a tunnel to {0}")]
     TunnelFailed(String),
@@ -455,7 +455,7 @@ where
         if ran.code == Some(0) {
             return parse_pair_output(&ran.stdout).ok_or_else(|| SshError::PairFailed {
                 host: target.host.clone(),
-                line: "it answered in an unexpected way. Update IronClaw there.".into(),
+                line: "it answered in an unexpected way. Update ZLO there.".into(),
             });
         }
         if ran.code == Some(255) {
@@ -467,7 +467,7 @@ where
         }
         let line = last_line(&ran.stderr);
         let line = if line.contains("unrecognized subcommand") {
-            "this IronClaw has no `pair` command yet. Update IronClaw there.".to_string()
+            "this ZLO has no `pair` command yet. Update ZLO there.".to_string()
         } else if line.is_empty() {
             format!(
                 "it exited with {:?}. Is `zlo serve` running there?",
@@ -745,7 +745,7 @@ mod tests {
 
         let err = remote_pair_code(&t, |_| Ok(ran(127, "", "command not found"))).unwrap_err();
         assert_eq!(err, SshError::NotInstalled("box".into()));
-        assert_eq!(err.to_string(), "IronClaw isn't installed on box");
+        assert_eq!(err.to_string(), "ZLO isn't installed on box");
     }
 
     #[test]
@@ -779,7 +779,7 @@ mod tests {
             remote_pair_code(&t, |_| Ok(ran(1, "", "Error: backend not reachable"))).unwrap_err();
         assert_eq!(
             err.to_string(),
-            "IronClaw on box didn't make a pairing code: Error: backend not reachable"
+            "ZLO on box didn't make a pairing code: Error: backend not reachable"
         );
         let err = remote_pair_code(&t, |_| Err(std::io::Error::other("no ssh"))).unwrap_err();
         assert!(matches!(err, SshError::NoSsh(_)));

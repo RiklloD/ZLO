@@ -393,7 +393,7 @@ async fn a_finished_job_reads_back_after_the_restart() {
         state: UpdateRunState::Succeeded,
         started_at: Some(Utc.with_ymd_and_hms(2026, 11, 8, 21, 0, 0).unwrap()),
         finished_at: Some(Utc.with_ymd_and_hms(2026, 11, 8, 21, 9, 0).unwrap()),
-        message: Some("Updated to bbbb; IronClaw restarted.".into()),
+        message: Some("Updated to bbbb; ZLO restarted.".into()),
         log_tail: "Finished release".into(),
         ..UpdateRun::default()
     });

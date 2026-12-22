@@ -25,7 +25,7 @@ pub enum ClientError {
     /// while ZLO runs that backend, never a step for the person.
     #[error("ZLO's engine on {this} has not finished its first start (no key at {}).", .0.display(), this = crate::os_words::THIS_COMPUTER)]
     NoToken(std::path::PathBuf),
-    #[error("cannot reach the IronClaw gateway: {0}")]
+    #[error("cannot reach ZLO's engine: {0}")]
     Network(#[from] reqwest::Error),
     #[error("{message} (HTTP {status})")]
     Api {

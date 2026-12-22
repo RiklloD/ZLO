@@ -118,7 +118,7 @@ const SLACK_SIGNING_SECRET: &[u8] = b"itest-slack-signing-secret";
 const SLACK_BOT_TOKEN: &str = "xoxb-itest-bot-token";
 const SLACK_REPLY: &str = "Here is the coordinated Slack reply.";
 const SLACK_CONNECT_REQUIRED: &str =
-    "👋 Connect your Slack account in the IronClaw web app, then message me here again.";
+    "👋 Connect your Slack account in the ZLO web app, then message me here again.";
 
 const TELEGRAM_ROUTE: &str = "/webhooks/extensions/telegram/updates";
 /// The PRODUCTION installation id: the lifecycle service mints installation
@@ -128,7 +128,7 @@ const TELEGRAM_INSTALLATION: &str = "telegram";
 const TELEGRAM_WEBHOOK_SECRET: &str = "itest-telegram-webhook-secret";
 const TELEGRAM_BOT_TOKEN: &str = "123456:itest-telegram-token";
 const TELEGRAM_REPLY: &str = "Here is the coordinated Telegram reply.";
-const TELEGRAM_CONNECT_REQUIRED: &str = "👋 Connect this Telegram account to the workspace bot from the Telegram extension in IronClaw, then message me again.";
+const TELEGRAM_CONNECT_REQUIRED: &str = "👋 Connect this Telegram account to the workspace bot from the Telegram extension in ZLO, then message me again.";
 
 struct UnexpectedAdmissionSink {
     calls: Arc<AtomicUsize>,

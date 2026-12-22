@@ -34,7 +34,7 @@ pub enum UpdateCallError {
     #[error("{0}")]
     Refused(String),
     /// The backend predates self-update.
-    #[error("IronClaw there is too old to update itself")]
+    #[error("ZLO there is too old to update itself")]
     TooOld,
     #[error("the saved token was rejected; pair it again")]
     Unauthorized,

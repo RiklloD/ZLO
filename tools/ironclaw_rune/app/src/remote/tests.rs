@@ -568,9 +568,7 @@ mod triage_switch {
         triage::land(
             &mut s,
             None,
-            Err(ClientError::Config(
-                "cannot reach the IronClaw gateway".into(),
-            )),
+            Err(ClientError::Config("cannot reach ZLO's engine".into())),
         );
         let why = triage::send_block(&s).expect("Send waits");
         assert!(why.contains("zlo triage"), "{why}");

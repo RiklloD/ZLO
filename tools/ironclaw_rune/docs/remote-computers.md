@@ -270,7 +270,7 @@ Run `zlo remote enable` on that computer, then `zlo service restart`.
 **"turned this Mac's token down (it may have been revoked)".**
 Pair again with a code.
 
-**"IronClaw on … is older than this ZLO" or "update ZLO".**
+**"ZLO on … is older than this one" or "update ZLO".**
 The two builds speak different protocol versions. Update the older one; see [updates.md](updates.md).
 
 **SSH: "Set up an SSH key for user@host first".**

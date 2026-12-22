@@ -23,11 +23,11 @@ pub(super) fn bundle() -> PackageBundle {
                 .to_string(),
             credential_instructions: Some(
                 "Create a GitHub personal access token with the repository \
-                permissions you want IronClaw to use, then paste it here."
+                permissions you want ZLO to use, then paste it here."
                     .to_string(),
             ),
             setup_url: Some("https://github.com/settings/personal-access-tokens/new".to_string()),
-            credential_next_step: "After saving the token, IronClaw finishes GitHub installation \
+            credential_next_step: "After saving the token, ZLO finishes GitHub installation \
                 automatically and publishes its tools."
                 .to_string(),
         }),

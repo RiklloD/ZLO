@@ -146,7 +146,7 @@ impl Engine {
         let Some((_, p)) = catalog.iter().find(|(_, p)| p.provider == provider) else {
             return Err(OrchestratorError::request(
                 "unknown_provider",
-                format!("IronClaw has no provider '{provider}'."),
+                format!("ZLO has no provider '{provider}'."),
             ));
         };
         match settings.default_model.as_deref().map(str::trim) {

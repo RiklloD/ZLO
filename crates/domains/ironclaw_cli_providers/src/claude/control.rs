@@ -136,7 +136,7 @@ fn hook_answer(request_id: &str, decision: &ToolDecision) -> String {
     // hands `permissionDecisionReason` to the model as the denied call's
     // result, so "no, do X instead" reaches it without a separate steer.
     let (verdict, reason) = match decision.denial_message() {
-        None => ("allow", "Approved in IronClaw.".to_string()),
+        None => ("allow", "Approved in ZLO.".to_string()),
         Some(reason) => ("deny", reason),
     };
     json!({
@@ -564,7 +564,7 @@ impl BridgedTurn {
             Some("can_use_tool") => {
                 let answer = success(
                     &request_id,
-                    json!({"behavior": "deny", "message": "Tool calls are approved through IronClaw."}),
+                    json!({"behavior": "deny", "message": "Tool calls are approved through ZLO."}),
                 );
                 self.input.frame_unawaited(answer);
             }

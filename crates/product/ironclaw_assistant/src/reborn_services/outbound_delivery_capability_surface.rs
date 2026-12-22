@@ -39,7 +39,7 @@ pub const OUTBOUND_NOTIFICATION_CHANNELS_SET_PROVIDER_TOOL_NAME: &str =
 // capability entirely (verified: registering it with the literal wording
 // fails every turn with `PolicyDenied`/`host_stage_unavailable_prompt`, in
 // this capability and every sibling one registered alongside it).
-pub const OUTBOUND_NOTIFICATION_CHANNELS_SET_DESCRIPTION: &str = "Set the channels where IronClaw notifies this user about background runs (approval gates, reconnect prompts, failures) \u{2014} full replace of the current set. Pass target ids from builtin__outbound_delivery_targets_list; an empty list means notifications stay in the web app only. This does not route replies or routine results \u{2014} deliver those explicitly with builtin__outbound_deliver.";
+pub const OUTBOUND_NOTIFICATION_CHANNELS_SET_DESCRIPTION: &str = "Set the channels where ZLO notifies this user about background runs (approval gates, reconnect prompts, failures) \u{2014} full replace of the current set. Pass target ids from builtin__outbound_delivery_targets_list; an empty list means notifications stay in the web app only. This does not route replies or routine results \u{2014} deliver those explicitly with builtin__outbound_deliver.";
 
 pub fn outbound_delivery_synthetic_provider() -> Result<ExtensionId, HostApiError> {
     ExtensionId::new(OUTBOUND_DELIVERY_SYNTHETIC_PROVIDER_ID)
@@ -258,7 +258,7 @@ mod tests {
         // NOTE on the const) — pin every other clause verbatim instead.
         assert_eq!(
             OUTBOUND_NOTIFICATION_CHANNELS_SET_DESCRIPTION,
-            "Set the channels where IronClaw notifies this user about background runs (approval gates, reconnect prompts, failures) \u{2014} full replace of the current set. Pass target ids from builtin__outbound_delivery_targets_list; an empty list means notifications stay in the web app only. This does not route replies or routine results \u{2014} deliver those explicitly with builtin__outbound_deliver."
+            "Set the channels where ZLO notifies this user about background runs (approval gates, reconnect prompts, failures) \u{2014} full replace of the current set. Pass target ids from builtin__outbound_delivery_targets_list; an empty list means notifications stay in the web app only. This does not route replies or routine results \u{2014} deliver those explicitly with builtin__outbound_deliver."
         );
     }
 

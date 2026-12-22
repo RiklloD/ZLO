@@ -367,9 +367,9 @@ async fn wait_for_callback(listener: &TcpListener) -> Result<Callback, LlmError>
             client_id: get("client_id"),
         };
         let page = if callback.code.is_some() {
-            "<h2>IronClaw is signed in to ChatGPT.</h2><p>You can close this tab.</p>"
+            "<h2>ZLO is signed in to ChatGPT.</h2><p>You can close this tab.</p>"
         } else {
-            "<h2>ChatGPT sign-in did not finish.</h2><p>Return to IronClaw and try again.</p>"
+            "<h2>ChatGPT sign-in did not finish.</h2><p>Return to ZLO and try again.</p>"
         };
         let response = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",

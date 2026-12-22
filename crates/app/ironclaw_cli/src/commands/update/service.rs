@@ -688,7 +688,7 @@ mod tests {
         let paths = UpdatePaths::new(home.path());
         let done = RunRecord::running("Building").finish(
             UpdateRunState::Succeeded,
-            "Updated to bbbbbbbbb; IronClaw restarted.".into(),
+            "Updated to bbbbbbbbb; ZLO restarted.".into(),
         );
         records::write_run(&paths, &done).expect("job wrote");
         // A fresh instance, as after the restart.

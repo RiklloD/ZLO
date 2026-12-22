@@ -234,7 +234,7 @@ mod tests {
             LifecycleExtensionRuntimeKind::WasmTool,
             Some(LifecycleExtensionOnboarding {
                 instructions: "GitHub needs a personal access token before its repository and pull request tools can run.".to_string(),
-                credential_instructions: Some("Create a GitHub personal access token with the repository permissions you want IronClaw to use, then paste it here.".to_string()),
+                credential_instructions: Some("Create a GitHub personal access token with the repository permissions you want ZLO to use, then paste it here.".to_string()),
                 setup_url: Some("https://github.com/settings/personal-access-tokens/new".to_string()),
                 credential_next_step: Some("After saving the token, activate GitHub to publish its tools.".to_string()),
             }),
@@ -275,7 +275,7 @@ mod tests {
                 instructions: "Gmail needs Google OAuth authorization before mail tools can run."
                     .to_string(),
                 credential_instructions: Some(
-                    "Authorize the Google account that IronClaw should use for Gmail.".to_string(),
+                    "Authorize the Google account that ZLO should use for Gmail.".to_string(),
                 ),
                 setup_url: None,
                 credential_next_step: Some(
@@ -339,7 +339,7 @@ mod tests {
             LifecycleExtensionRuntimeKind::WasmTool,
             Some(LifecycleExtensionOnboarding {
                 instructions: "GitHub needs a personal access token before its repository and pull request tools can run.".to_string(),
-                credential_instructions: Some("Create a GitHub personal access token with the repository permissions you want IronClaw to use, then paste it here.".to_string()),
+                credential_instructions: Some("Create a GitHub personal access token with the repository permissions you want ZLO to use, then paste it here.".to_string()),
                 setup_url: Some("https://github.com/settings/personal-access-tokens/new".to_string()),
                 credential_next_step: Some("After saving the token, activate GitHub to publish its tools.".to_string()),
             }),
@@ -370,7 +370,7 @@ mod tests {
                 instructions: "Gmail needs Google OAuth authorization before mail tools can run."
                     .to_string(),
                 credential_instructions: Some(
-                    "Authorize the Google account that IronClaw should use for Gmail.".to_string(),
+                    "Authorize the Google account that ZLO should use for Gmail.".to_string(),
                 ),
                 setup_url: None,
                 credential_next_step: Some(
@@ -407,7 +407,7 @@ mod tests {
             Some(LifecycleExtensionOnboarding {
                 instructions: "Gmail activation failed.".to_string(),
                 credential_instructions: Some(
-                    "Authorize the Google account that IronClaw should use for Gmail.".to_string(),
+                    "Authorize the Google account that ZLO should use for Gmail.".to_string(),
                 ),
                 setup_url: None,
                 credential_next_step: Some(
