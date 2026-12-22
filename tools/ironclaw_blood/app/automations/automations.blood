@@ -1,58 +1,287 @@
-/// The Automations page and its form.
+/// Automations: schedules (by the clock or a webhook, made here or by an agent) with a form to
+/// make and change them, and routines (triggers made in a chat). Each says when it runs next and
+/// how its last run went; pressing it opens the thread of that run.
 namespace zlo.automations
 
 /// What this area remembers. Lives in `State.automations`.
 pub struct Part {
-    pub opened: bool = false
+    pub items: Vec<zlo.client.pages.RebornAutomationInfo> = []
+    pub scheduler_enabled: bool = true
+    pub loaded: bool = false
+    pub error: str = ""
+    /// What a request is running for: a routine's id, or `schedule:ID`.
+    pub busy: Map<str, bool> = Map.new()
+    pub confirm_delete: str = ""
+    /// The routine whose name is being changed, and its field.
+    pub renaming: str = ""
+    pub rename: str = ""
+    pub schedules: Vec<zlo.client.schedules.ScheduleInfo> = []
+    /// The attached computer-use engine's reading tools, which "Allow reading the screen"
+    /// declares; nothing while none is attached.
+    pub computer_use: Option<zlo.client.schedules.ComputerUseReads> = .None
+    pub form: Option<zlo.automation_form.Form> = .None
+    pub confirm_delete_schedule: str = ""
+    pub confirm_rotate: str = ""
+    /// Addresses and secrets the person asked to see, by schedule. Only while shown; a refresh
+    /// forgets them.
+    pub revealed: Map<str, zlo.client.schedules.ScheduleSecret> = Map.new()
+    pub show_curl: Map<str, bool> = Map.new()
+    /// The copy button whose check shows (`copy_key`).
+    pub copied: str = ""
+    pub zone: zlo.timetable.Zone = zlo.timetable.Zone {}
+    /// The computers a schedule kept here runs on instead, by schedule.
+    pub elsewhere: Map<str, Vec<str>> = Map.new()
 }
 
-pub enum Msg { Opened }
+@derive(Copy, Eq, Show) pub enum Act { RunNow, Pause, Resume, Delete, RotateSecret }
 
-pub enum Job { None }
+@derive(Copy, Eq, Show) pub enum What { Url, Secret, Curl }
+
+pub enum Msg {
+    Refresh
+    Schedules(Result<zlo.client.schedules.ScheduleList, zlo.client.Failure>)
+    Routines(Result<zlo.client.pages.RebornListAutomationsResponse, zlo.client.Failure>)
+    Zone(zlo.timetable.Zone)
+    /// Does `what` to a routine; a deletion only once it was asked about.
+    Routine { id: str, what: Act }
+    RoutineDone { id: str, again: bool, got: Result<zlo.client.pages.RebornAutomationMutationResponse, zlo.client.Failure> }
+    AskDelete { id: str }
+    Rename { id: str, name: str }
+    Renamed { text: str }
+    SaveName
+    CloseName
+    /// A routine's "Allow reading the screen".
+    Screen { id: str, on: bool }
+    Schedule { id: str, what: Act }
+    ScheduleDone { id: str, why: Option<str> }
+    AskDeleteSchedule { id: str }
+    AskRotate { id: str }
+    /// Shows a webhook's address and secret, or hides them again.
+    Reveal { id: str }
+    Revealed { id: str, got: Result<zlo.client.schedules.ScheduleSecret, zlo.client.Failure> }
+    Copy { id: str, what: What }
+    CopyReady { id: str, what: What, got: Result<zlo.client.schedules.ScheduleSecret, zlo.client.Failure> }
+    CopyShown
+    Curl { id: str }
+    OpenThread { id: str }
+    Form(zlo.automation_form.Msg)
+}
+
+pub enum Job {
+    Zone { now: i64 }
+    Schedules
+    Routines
+    Routine { id: str, what: Act }
+    Rename { id: str, name: str }
+    Screen { id: str, on: bool }
+    Schedule { id: str, what: Act }
+    Reveal { id: str, copy: Option<What> }
+    Form(zlo.automation_form.Job)
+}
 
 /// The menus and popovers this area opens (`zlo.pop.What`).
-@derive(Eq, Show) pub enum Menu { None }
+@derive(Eq, Show) pub enum Menu { Model }
+
+/// How long a copy button shows its check.
+priv const COPIED_MS: u64 = 1_400
+
+fn schedule_key(id: str) -> str { "schedule:$id" }
+pub fn copy_key(id: str, what: What) -> str { "$id-$what" }
+pub fn is_busy(s: zlo.State, id: str) -> bool { s.automations.busy.contains_str(id) }
+pub fn schedule_busy(s: zlo.State, id: str) -> bool { is_busy(s, schedule_key(id)) }
+
+fn load(mut s: zlo.State) {
+    s.automations.revealed = Map.new()
+    s.run("automations-schedules", .Automations(.Schedules))
+    s.run("automations-routines", .Automations(.Routines))
+}
+
+/// Marks `key` as being worked on; false when it is already.
+fn take(mut s: zlo.State, key: str) -> bool {
+    if s.automations.busy.contains_str(key) { return false }
+    s.automations.busy.insert(key.clone(), true)
+    true
+}
+
+fn release(mut s: zlo.State, key: str) { let _ = s.automations.busy.remove(key) }
 
 pub fn on(mut s: zlo.State, move msg: Msg) {
-    match move msg { .Opened => s.automations.opened = true }
+    match move msg {
+        .Refresh => load(mut s)
+        .Zone(z) => s.automations.zone = move z
+        .Schedules(got) => match move got {
+            .Ok(list) => {
+                let zlo.client.schedules.ScheduleList { schedules, computer_use } = move list
+                s.automations.schedules = move schedules
+                s.automations.computer_use = computer_use
+            }
+            // A gateway without the orchestrator lists routines only.
+            .Err(f) => if f.is_not_found() { s.automations.schedules = []; s.automations.computer_use = .None } else { s.automations.error = f.message.clone() }
+        }
+        .Routines(got) => {
+            match move got {
+                .Ok(page) => {
+                    let zlo.client.pages.RebornListAutomationsResponse { automations, scheduler_enabled } = move page
+                    s.automations.items = move automations
+                    s.automations.scheduler_enabled = scheduler_enabled
+                }
+                .Err(f) => s.automations.error = f.message.clone()
+            }
+            s.automations.loaded = true
+        }
+        .Routine { id, what } => {
+            if !take(mut s, id) { return }
+            s.automations.confirm_delete = ""
+            s.run("", .Automations(.Routine { id, what }))
+        }
+        .RoutineDone { id, again, got } => {
+            release(mut s, id)
+            match move got {
+                // What the gateway says it is now, then the list again for the run history.
+                .Ok(r) => {
+                    if r.automation is .Some(now) {
+                        for i in 0..s.automations.items.len() { if s.automations.items[i].automation_id == id { s.automations.items[i] = now.clone() } }
+                    }
+                    s.automations.error = ""
+                    if again { load(mut s) }
+                }
+                .Err(f) => s.automations.error = f.message.clone()
+            }
+        }
+        .AskDelete { id } => s.automations.confirm_delete = id
+        .Rename { id, name } => {
+            s.automations.renaming = id.clone()
+            s.automations.rename = name
+            s.focus = .Some(zlo.pages.place.of("automations", ["routines", "automation-$id", "head", "rename", "name", "in"]))
+        }
+        .Renamed { text } => s.automations.rename = text
+        .SaveName => save_name(mut s)
+        .CloseName => s.automations.renaming = ""
+        .Screen { id, on: enabled } => if take(mut s, id) { s.run("", .Automations(.Screen { id, on: enabled })) }
+        .Schedule { id, what } => {
+            if !take(mut s, schedule_key(id)) { return }
+            s.automations.confirm_delete_schedule = ""
+            s.automations.confirm_rotate = ""
+            s.run("", .Automations(.Schedule { id, what }))
+        }
+        .ScheduleDone { id, why } => {
+            release(mut s, schedule_key(id))
+            match move why { .None => { s.automations.error = ""; load(mut s) }, .Some(words) => s.automations.error = words }
+        }
+        .AskDeleteSchedule { id } => s.automations.confirm_delete_schedule = id
+        .AskRotate { id } => s.automations.confirm_rotate = id
+        .Reveal { id } => {
+            if s.automations.revealed.contains_str(id) { let _ = s.automations.revealed.remove(id); return }
+            s.run("", .Automations(.Reveal { id, copy: .None }))
+        }
+        .Revealed { id, got } => match move got {
+            .Ok(secret) => s.automations.revealed.insert(id, move secret)
+            .Err(f) => s.automations.error = f.message.clone()
+        }
+        // Copied without leaving the secret on screen: it is asked for on this press.
+        .Copy { id, what } => s.run("", .Automations(.Reveal { id, copy: .Some(what) }))
+        .CopyReady { id, what, got } => match move got {
+            .Ok(secret) => {
+                s.acts.push(.Copy { text: copy_text(s, id, what, secret) })
+                s.automations.copied = copy_key(id, what)
+                s.later("automations-copied", COPIED_MS, .Automations(.CopyShown))
+            }
+            .Err(f) => s.automations.error = f.message.clone()
+        }
+        .CopyShown => s.automations.copied = ""
+        .Curl { id } => if s.automations.show_curl.contains_str(id) { let _ = s.automations.show_curl.remove(id) } else { s.automations.show_curl.insert(id, true) }
+        .OpenThread { id } => zlo.pages.leave.to_thread(mut s, id)
+        .Form(m) => zlo.automation_form.on(mut s, move m)
+    }
+}
+
+pub fn is_signed(x: zlo.client.schedules.ScheduleInfo) -> bool { x.signature is .Some(g) && g.has_secret }
+
+fn copy_text(s: zlo.State, id: str, what: What, secret: zlo.client.schedules.ScheduleSecret) -> str {
+    let url = secret.webhook_url ?? ""
+    match what {
+        .Url => url.clone()
+        .Secret => if secret.signature is .Some(g) { g.secret.clone() } else { "" }
+        .Curl => zlo.client.schedules.curl_example(.Some(url.clone()), secret.signature.clone(), s.automations.schedules.any({ x => x.id == id && is_signed(x) }))
+    }
+}
+
+fn save_name(mut s: zlo.State) {
+    let id = std.mem.take(mut s.automations.renaming)
+    let name = s.automations.rename.trim().clone()
+    if id.is_empty() || name.is_empty() || s.automations.items.any({ a => a.automation_id == id && a.name == name }) { return }
+    if take(mut s, id) { s.run("", .Automations(.Rename { id, name })) }
 }
 
 /// Runs on a worker; answers with messages (`zlo.crew.tell`).
 pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
-    let _ = c
+    if job is .Zone { now } { let _ = zlo.crew.tell(msgs, wake, .Automations(.Zone(zlo.timetable.read_zone(now)))) }
+    let .Some(client) = c else { return }
     let _ = cancel
-    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+    match move job {
+        .Zone { .. } => {}
+        .Schedules => {
+            let got: Result<zlo.client.schedules.ScheduleList, zlo.client.Failure> = try { .Ok(zlo.client.schedules.list(client)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Automations(.Schedules(move got)))
+        }
+        .Routines => {
+            let got: Result<zlo.client.pages.RebornListAutomationsResponse, zlo.client.Failure> = try { .Ok(zlo.client.pages.list_automations(client)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Automations(.Routines(move got)))
+        }
+        .Routine { id, what } => {
+            let action: zlo.client.pages.AutomationAction = match what { .RunNow => .RunNow, .Pause => .Pause, .Delete => .Delete, _ => .Resume }
+            let got: Result<zlo.client.pages.RebornAutomationMutationResponse, zlo.client.Failure> = try { .Ok(zlo.client.pages.automation_action(client, id, action)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Automations(.RoutineDone { id, again: true, got }))
+        }
+        .Rename { id, name } => {
+            let got: Result<zlo.client.pages.RebornAutomationMutationResponse, zlo.client.Failure> = try { .Ok(zlo.client.pages.rename_automation(client, id, name)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Automations(.RoutineDone { id, again: false, got }))
+        }
+        .Screen { id, on: enabled } => {
+            let got: Result<zlo.client.pages.RebornAutomationMutationResponse, zlo.client.Failure> = try { .Ok(zlo.client.pages.set_automation_screen_reads(client, id, enabled)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Automations(.RoutineDone { id, again: false, got }))
+        }
+        .Schedule { id, what } => {
+            let why: Option<str> = try {
+                match what {
+                    .RunNow => { let _ = zlo.client.schedules.run(client, id)? }
+                    .Pause => { let _ = zlo.client.schedules.set_enabled(client, id, false)? }
+                    .Resume => { let _ = zlo.client.schedules.set_enabled(client, id, true)? }
+                    .Delete => zlo.client.schedules.delete(client, id)?
+                    .RotateSecret => { let _ = zlo.client.schedules.rotate_secret(client, id)? }
+                }
+                .None
+            } catch { zlo.client.Failure { message, .. } => .Some(message) }
+            let _ = zlo.crew.tell(msgs, wake, .Automations(.ScheduleDone { id, why }))
+        }
+        .Reveal { id, copy } => {
+            let got: Result<zlo.client.schedules.ScheduleSecret, zlo.client.Failure> = try { .Ok(zlo.client.schedules.reveal_secret(client, id)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Automations(if copy is .Some(what) { .CopyReady { id, what, got } } else { .Revealed { id, got } }))
+        }
+        .Form(j) => zlo.automation_form.run(move j, client, msgs, wake)
+    }
 }
 
 /// One of its pages came to the front.
 pub fn opened(mut s: zlo.State, page: zlo.Page) {
     let _ = page
-    on(mut s, .Opened)
-}
-
-/// Draws the page that is open, in a main area `w` by `h`.
-pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
-    let _ = h
-    zlo.pages.page(mut v, "automations", w) { mut v => zlo.pages.header(mut v, s.l, zlo.nav.label(s.page), "", { mut v => zlo.kit.gap_w(mut v, "none", 0.0) }) }
+    s.run("automations-zone", .Automations(.Zone { now: s.wall_ms }))
+    load(mut s)
 }
 
 /// The lines of menu `m`; none for a popover that `body` draws.
 pub fn items(s: zlo.State, m: Menu) -> Vec<zlo.kit.Item> {
     let _ = s.page
-    match m { .None => [] }
+    match m { .Model => [] }
 }
 
 pub fn picked(mut s: zlo.State, m: Menu, ix: u64) {
     let _ = s.page
     let _ = ix
-    match m { .None => {} }
+    match m { .Model => {} }
 }
 
-pub fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Menu) {
-    let _ = s.page
-    let _ = v.vp()
-    match m { .None => {} }
-}
+pub fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Menu) { match m { .Model => zlo.automation_form.models(s, mut v) } }
 
 /// After every turn: reads heights back into its long lists (`zlo.kit.Feed.measure`). True to draw again.
 pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {

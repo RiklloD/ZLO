@@ -1,0 +1,29 @@
+namespace zlo.schedule_words
+
+test "a cron line is said in a few words or not at all" {
+    let said: Vec<(str, Option<str>)> = [
+        ("0 8 * * *", .Some("Every day")), ("30 7 * * 1-5", .Some("Weekdays")), ("0 9 * * 1", .Some("Mondays")), ("0 9 * * MON", .Some("Mondays"))
+        ("0 9 * * 7", .Some("Sundays")), ("*/15 * * * *", .Some("Every 15 minutes")), ("0 */2 * * *", .Some("Every 2 hours")), ("5 * * * *", .Some("Every hour"))
+        ("0 8,12,18 * * *", .Some("3 times a day")), ("0 0 9 * * 1", .Some("Mondays")), ("0 0 1 * *", .Some("Every month")), ("0 0 1 1 *", .None), ("nonsense", .None)
+    ]
+    for (cron, words) in said { assert often(cron) == words }
+}
+
+fn daily(days: Vec<u8>, zone: str) -> zlo.client.schedules.ScheduleSpec { .FixedTime { time_of_day: "08:00", weekdays: days.clone(), timezone: .Some(zone.clone()) } }
+fn new_york(line: str) -> zlo.client.schedules.ScheduleSpec { .Cron { expression: line.clone(), timezone: .Some("America/New_York") } }
+
+test "a schedule says its time and a zone only when it is another" {
+    assert spec_in(daily([], "Etc/UTC"), "UTC") == .Some("Every day at 08:00")
+    assert spec_in(daily([1, 2, 3, 4, 5], "Europe/Zurich"), "Europe/Zurich") == .Some("Weekdays at 08:00")
+    assert spec_in(daily([0, 5, 1], "Europe/Zurich"), "Europe/Zurich") == .Some("Mon, Fri and Sun at 08:00")
+    assert spec_in(daily([], "UTC"), "Europe/Zurich") == .Some("Every day at 08:00, UTC")
+    assert spec_in(new_york("30 9 * * MON-FRI"), "Europe/Zurich") == .Some("Weekdays at 09:30, New York time")
+    assert spec_in(new_york("*/15 * * * *"), "Europe/Zurich") == .Some("Every 15 minutes")
+    assert spec_in(.Interval { every_ms: 3_600_000 }, "UTC") == .Some("Every hour")
+}
+
+test "what there are no words for is said as its computer says it" {
+    assert spec(.None, "every full moon", "") == "Every full moon"
+    assert spec(.None, "", "") == "On its own times"
+    assert cron("0 0 1 1 *", "UTC", "UTC") == "On its own times (0 0 1 1 *)"
+}
