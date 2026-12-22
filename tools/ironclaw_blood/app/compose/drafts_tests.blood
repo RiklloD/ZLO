@@ -30,7 +30,7 @@ test "the file is the Rune app's own" {
 
 test "a chip whose file is not there goes with its words, a mention stays" {
     let store = zlo.compose.drafts.Store {}
-    let uri = zlo.client.mentions.token_id(zlo.client.mention.MentionUri.Thread { id: "t9" }.to_uri())
+    let uri = zlo.client.mentions.token_id(.Thread { id: "t9" })
     let d = zlo.compose.drafts.Draft { held: zlo.compose.inline.Held { text: "see [gone] and @x end", pills: [zlo.kit.Pill { from: 4, to: 10, id: "7" }, zlo.kit.Pill { from: 15, to: 17, id: uri }] }, profile: .Some("p") }
     store.insert_fixture("t1", d)
     let .Some(out) = store.restore("t1") else { assert false; return }

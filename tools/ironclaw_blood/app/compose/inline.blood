@@ -38,9 +38,20 @@ priv fn is_companion(file: zlo.client.attachments.StagedFile, all: Vec<zlo.clien
 
 /// A picture's own name on its chip: the app it shows is not known here, its file name is.
 pub fn icon_of(id: str, files: Vec<zlo.client.attachments.StagedFile>) -> str {
-    if zlo.client.mentions.token_mention(id) is .Some(uri) { return kind_icon(zlo.client.mentions.kind_of(uri)) }
+    if zlo.client.mentions.token_mention(id) is .Some(uri) { return kind_icon(kind_of(uri)) }
     for f in files { if f.key == id && f.filename.ends_with(SNAP_IMAGE) { return zlo.kit.glyphs.FRAME.clone() } }
     zlo.kit.glyphs.FILE.clone()
+}
+
+/// The section a mention belongs to, for its chip's icon.
+fn kind_of(uri: zlo.client.mention.MentionUri) -> zlo.client.mentions.MentionKind {
+    match uri {
+        .File { .. } => .File
+        .Directory { .. } => .Folder
+        .Thread { .. } => .Thread
+        .Profile { .. } => .Profile
+        .GitDiff { .. } | .Selection { .. } | .Skill { .. } | .Extension { .. } => .Changes
+    }
 }
 
 /// The icon for a mention of `kind`, in the menu and on its chip.
@@ -113,7 +124,7 @@ pub fn fill(mut edit: zlo.kit.Editor, mut files: Vec<zlo.client.attachments.Stag
 /// A sent message's words with each mention link folded back into its chip.
 pub fn restored(text: str) -> Held {
     let r = zlo.client.mentions.restore(text)
-    Held { text: r.text.clone(), pills: [zlo.kit.Pill { from: c.from.to_u32(), to: c.to.to_u32(), id: c.id.clone() } for c in r.chips] }
+    Held { text: r.text.clone(), pills: [zlo.kit.Pill { from: c.start.to_u32(), to: c.end.to_u32(), id: c.id.clone() } for c in r.chips] }
 }
 
 /// `first` with `second` below it after a blank line; `second`'s chips move with it.
