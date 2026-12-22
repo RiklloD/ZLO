@@ -81,6 +81,27 @@ pub(crate) async fn serve(
     content_type: &'static str,
     frames: Vec<ScriptedFrame>,
 ) -> (String, oneshot::Receiver<CapturedRequest>) {
+    let reply = Reply {
+        status,
+        content_type,
+        frames,
+    };
+    let (base_url, mut requests) = serve_each(vec![reply]).await;
+    (base_url, requests.remove(0))
+}
+
+/// One scripted answer of [`serve_each`].
+pub(crate) struct Reply {
+    pub(crate) status: u16,
+    pub(crate) content_type: &'static str,
+    pub(crate) frames: Vec<ScriptedFrame>,
+}
+
+/// Answer one request after another, each with the next reply; the receivers
+/// are in the same order.
+pub(crate) async fn serve_each(
+    replies: Vec<Reply>,
+) -> (String, Vec<oneshot::Receiver<CapturedRequest>>) {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind loopback SSE server");
@@ -88,11 +109,29 @@ pub(crate) async fn serve(
         "http://{}",
         listener.local_addr().expect("loopback SSE server address")
     );
-    let (tx, rx) = oneshot::channel();
+    let (senders, receivers): (Vec<_>, Vec<_>) = replies.iter().map(|_| oneshot::channel()).unzip();
     tokio::spawn(async move {
-        let Ok((mut socket, _)) = listener.accept().await else {
-            return;
-        };
+        for (reply, tx) in replies.into_iter().zip(senders) {
+            let Ok((socket, _)) = listener.accept().await else {
+                return;
+            };
+            answer(socket, reply, tx).await;
+        }
+    });
+    (base_url, receivers)
+}
+
+async fn answer(
+    mut socket: tokio::net::TcpStream,
+    reply: Reply,
+    tx: oneshot::Sender<CapturedRequest>,
+) {
+    let Reply {
+        status,
+        content_type,
+        frames,
+    } = reply;
+    {
         let mut request = Vec::new();
         let mut buffer = [0_u8; 8192];
         let (header_end, content_length) = loop {
@@ -169,8 +208,7 @@ pub(crate) async fn serve(
         if let Err(error) = socket.shutdown().await {
             tracing::debug!(%error, "SSE test server shutdown failed");
         }
-    });
-    (base_url, rx)
+    }
 }
 
 /// Await the captured request with a bounded wait.

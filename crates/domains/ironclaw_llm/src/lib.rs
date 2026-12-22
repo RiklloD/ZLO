@@ -63,6 +63,8 @@ mod sse_test_server;
 
 #[cfg(test)]
 mod factory_tests;
+#[cfg(test)]
+mod live_answer_tests;
 
 pub mod models;
 pub mod reasoning_models;
@@ -317,6 +319,14 @@ fn provider_http_client(provider_id: &str, base_url: &str) -> Result<reqwest::Cl
     )
 }
 
+/// The same client, able to have an answer shown while it is written.
+fn live_http_client(
+    provider_id: &str,
+    base_url: &str,
+) -> Result<rig_adapter::LiveClient, LlmError> {
+    provider_http_client(provider_id, base_url).map(rig_adapter::LiveClient::new)
+}
+
 /// Parse operator-configured extra headers, skipping (and logging) any
 /// invalid name or value rather than failing provider construction.
 fn configured_extra_headers(config: &RegistryProviderConfig) -> reqwest::header::HeaderMap {
@@ -443,7 +453,7 @@ fn create_openai_compat_from_registry(
 
     let mut builder = openai::Client::builder()
         .api_key(&api_key)
-        .http_client(provider_http_client(&config.provider_id, &config.base_url)?);
+        .http_client(live_http_client(&config.provider_id, &config.base_url)?);
     if !config.base_url.is_empty() {
         builder = builder.base_url(&normalized_base_url);
     }
@@ -451,10 +461,11 @@ fn create_openai_compat_from_registry(
         builder = builder.http_headers(extra_headers.clone());
     }
 
-    let client: openai::Client = builder.build().map_err(|e| LlmError::RequestFailed {
-        provider: config.provider_id.clone(),
-        reason: format!("Failed to create OpenAI-compatible client: {e}"),
-    })?;
+    let client: openai::Client<rig_adapter::LiveClient> =
+        builder.build().map_err(|e| LlmError::RequestFailed {
+            provider: config.provider_id.clone(),
+            reason: format!("Failed to create OpenAI-compatible client: {e}"),
+        })?;
 
     // Use CompletionsClient (Chat Completions API) instead of the default
     // Client (Responses API). The Responses API path in rig-core handles
@@ -478,6 +489,7 @@ fn create_openai_compat_from_registry(
     };
     let adapter = RigAdapter::new(model, &config.model)
         .with_provider_id(config.provider_id.clone())
+        .with_live_answers()
         .with_request_timeout(request_timeout_secs)
         .with_structured_output_support(true)
         .with_json_object_support(true)
@@ -524,10 +536,10 @@ fn create_ollama_from_registry(
     use rig::client::Nothing;
     use rig::providers::ollama;
 
-    let client: ollama::Client = ollama::Client::builder()
+    let client: ollama::Client<rig_adapter::LiveClient> = ollama::Client::builder()
         .base_url(&config.base_url)
         .api_key(Nothing)
-        .http_client(provider_http_client(&config.provider_id, &config.base_url)?)
+        .http_client(live_http_client(&config.provider_id, &config.base_url)?)
         .build()
         .map_err(|e| LlmError::RequestFailed {
             provider: config.provider_id.clone(),
@@ -559,6 +571,7 @@ fn create_ollama_from_registry(
 
     let mut adapter = RigAdapter::new(model, &config.model)
         .with_provider_id(config.provider_id.clone())
+        .with_live_answers()
         .with_request_timeout(request_timeout_secs)
         .with_unsupported_params(config.unsupported_params.clone())
         .with_model_listing(models_endpoint)
@@ -601,14 +614,15 @@ fn create_deepseek_from_registry(
 
     let mut builder = deepseek::Client::builder()
         .api_key(&api_key)
-        .http_client(provider_http_client(&config.provider_id, &config.base_url)?);
+        .http_client(live_http_client(&config.provider_id, &config.base_url)?);
     if !config.base_url.is_empty() {
         builder = builder.base_url(&config.base_url);
     }
-    let client: deepseek::Client = builder.build().map_err(|e| LlmError::RequestFailed {
-        provider: config.provider_id.clone(),
-        reason: format!("Failed to create DeepSeek client: {e}"),
-    })?;
+    let client: deepseek::Client<rig_adapter::LiveClient> =
+        builder.build().map_err(|e| LlmError::RequestFailed {
+            provider: config.provider_id.clone(),
+            reason: format!("Failed to create DeepSeek client: {e}"),
+        })?;
 
     let model = client.completion_model(&config.model);
 
@@ -622,6 +636,7 @@ fn create_deepseek_from_registry(
     Ok(Arc::new(
         RigAdapter::new(model, &config.model)
             .with_provider_id(config.provider_id.clone())
+            .with_live_answers()
             .with_request_timeout(request_timeout_secs)
             // rig-core 0.36's DeepSeek request serializer silently omits
             // `output_schema`; reject structured-output requests at the
@@ -663,7 +678,7 @@ fn create_openrouter_from_registry(
 
     let mut builder = openrouter::Client::builder()
         .api_key(&api_key)
-        .http_client(provider_http_client(&config.provider_id, &config.base_url)?);
+        .http_client(live_http_client(&config.provider_id, &config.base_url)?);
     if !config.base_url.is_empty() {
         builder = builder.base_url(&config.base_url);
     }
@@ -671,10 +686,11 @@ fn create_openrouter_from_registry(
         builder = builder.http_headers(extra_headers);
     }
 
-    let client: openrouter::Client = builder.build().map_err(|e| LlmError::RequestFailed {
-        provider: config.provider_id.clone(),
-        reason: format!("Failed to create OpenRouter client: {e}"),
-    })?;
+    let client: openrouter::Client<rig_adapter::LiveClient> =
+        builder.build().map_err(|e| LlmError::RequestFailed {
+            provider: config.provider_id.clone(),
+            reason: format!("Failed to create OpenRouter client: {e}"),
+        })?;
 
     let model = client.completion_model(&config.model);
 
@@ -688,6 +704,7 @@ fn create_openrouter_from_registry(
     Ok(Arc::new(
         RigAdapter::new(model, &config.model)
             .with_provider_id(config.provider_id.clone())
+            .with_live_answers()
             .with_request_timeout(request_timeout_secs)
             // rig-core 0.36's OpenRouter request serializer silently omits
             // `output_schema`; reject structured-output requests at the
@@ -736,14 +753,15 @@ fn create_gemini_from_registry(
 
     let mut builder = gemini::Client::builder()
         .api_key(&api_key)
-        .http_client(provider_http_client(&config.provider_id, &base_url)?);
+        .http_client(live_http_client(&config.provider_id, &base_url)?);
     if !base_url.is_empty() {
         builder = builder.base_url(&base_url);
     }
-    let client: gemini::Client = builder.build().map_err(|e| LlmError::RequestFailed {
-        provider: config.provider_id.clone(),
-        reason: format!("Failed to create Gemini client: {e}"),
-    })?;
+    let client: gemini::Client<rig_adapter::LiveClient> =
+        builder.build().map_err(|e| LlmError::RequestFailed {
+            provider: config.provider_id.clone(),
+            reason: format!("Failed to create Gemini client: {e}"),
+        })?;
 
     let model = client.completion_model(&config.model);
 
@@ -775,6 +793,7 @@ fn create_gemini_from_registry(
     Ok(Arc::new(
         RigAdapter::new(model, &config.model)
             .with_provider_id(config.provider_id.clone())
+            .with_live_answers()
             .with_request_timeout(request_timeout_secs)
             .with_unsupported_params(config.unsupported_params.clone())
             .with_model_listing(models_endpoint)
@@ -1969,10 +1988,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rig_registry_factories_keep_streaming_on_the_buffered_fallback() {
-        // A custom (non-OpenAI) base URL keeps the Chat Completions rig path,
-        // whose rig-core 0.36 stream cannot tell truncation from completion.
-        // Anthropic API keys stream natively now (see `factory_tests`).
+    async fn rig_registry_factories_ask_for_a_live_answer() {
+        // A custom (non-OpenAI) base URL keeps the Chat Completions rig path;
+        // its answer is streamed below rig (see `live_answer_tests`).
         for (protocol, provider_id) in [
             (ProviderProtocol::OpenAiCompletions, "openai"),
             (ProviderProtocol::OpenAiCompletions, "groq"),
@@ -2007,11 +2025,8 @@ mod tests {
                 .expect("loopback server task");
             let body: serde_json::Value =
                 serde_json::from_str(&body).expect("request body is valid JSON");
-            assert_ne!(
-                body.get("stream").and_then(serde_json::Value::as_bool),
-                Some(true),
-                "{provider_id} must not use rig-core streaming until terminal events are observable"
-            );
+            assert_eq!(body["stream"], true, "{provider_id}");
+            assert_eq!(body["stream_options"]["include_usage"], true);
             assert!(receiver.try_recv().is_err());
         }
     }

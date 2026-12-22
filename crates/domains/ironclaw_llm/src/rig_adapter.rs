@@ -42,6 +42,7 @@ use ironclaw_common::llm_costs as costs;
 
 mod convert;
 mod errors;
+mod live;
 mod models_endpoint;
 mod provider_impl;
 mod request;
@@ -51,6 +52,7 @@ mod tests;
 
 use self::convert::*;
 use self::errors::*;
+pub(crate) use self::live::LiveClient;
 pub(crate) use self::models_endpoint::*;
 pub(crate) use self::request::effective_cache_retention;
 use self::request::*;
@@ -104,9 +106,12 @@ pub struct RigAdapter<M: CompletionModel> {
     /// Anthropic requires this field on every request; other rig-backed
     /// providers preserve their existing omission semantics by leaving it unset.
     default_max_tokens: Option<u32>,
-    /// Whether this provider has been live-validated for rig-core streaming.
-    /// Untested rig-backed providers retain the buffered trait fallback.
+    /// Whether rig-core's own stream is used: off, it loses the finish reason
+    /// ([`live`] shows the answer instead).
     native_streaming: bool,
+    /// Whether its HTTP client can have a call answered live ([`live`]): the
+    /// answer is shown as it is written, and read as a whole one.
+    answers_live: bool,
     /// Wall-clock bound on one buffered completion. The HTTP client carries
     /// no total timeout, so this is the only bound on a buffered call.
     buffered_timeout: std::time::Duration,
@@ -168,6 +173,7 @@ impl<M: CompletionModel> RigAdapter<M> {
             default_additional_params: None,
             default_max_tokens: None,
             native_streaming: false,
+            answers_live: false,
             buffered_timeout: std::time::Duration::from_secs(
                 crate::config::BUFFERED_COMPLETION_TIMEOUT_SECS,
             ),
@@ -188,15 +194,24 @@ impl<M: CompletionModel> RigAdapter<M> {
         self
     }
 
-    /// One buffered rig call under the adapter's deadline.
+    /// The model was built on a [`live::LiveClient`].
+    pub(crate) fn with_live_answers(mut self) -> Self {
+        self.answers_live = true;
+        self
+    }
+
+    /// One buffered rig call under the adapter's deadline. One that is
+    /// answered live is bounded by how long the model says nothing instead.
     async fn bounded_completion(
         &self,
         rig_req: RigRequest,
     ) -> Result<rig::completion::CompletionResponse<M::Response>, LlmError> {
+        let failed = |e| map_rig_error_for(&self.provider_id, &self.model_name, e);
+        if live::is_live() {
+            return self.model.completion(rig_req).await.map_err(failed);
+        }
         match tokio::time::timeout(self.buffered_timeout, self.model.completion(rig_req)).await {
-            Ok(result) => {
-                result.map_err(|e| map_rig_error_for(&self.provider_id, &self.model_name, e))
-            }
+            Ok(result) => result.map_err(failed),
             Err(_elapsed) => Err(LlmError::RequestFailed {
                 provider: self.provider_id.clone(),
                 reason: format!(
@@ -205,6 +220,18 @@ impl<M: CompletionModel> RigAdapter<M> {
                 ),
             }),
         }
+    }
+
+    /// `call`, a buffered completion, with its answer told to `sink` as it is
+    /// written.
+    async fn live<T>(
+        &self,
+        sink: std::sync::Arc<dyn CompletionStreamSink>,
+        call: impl Future<Output = Result<T, LlmError>>,
+    ) -> Result<T, LlmError> {
+        let live = std::sync::Arc::clone(&sink);
+        let call = live::answered_live(live, self.buffered_timeout, &self.provider_id, call);
+        with_buffered_progress(sink.as_ref(), call).await
     }
 
     /// Enable Anthropic **automatic** prompt caching through an aggregator's

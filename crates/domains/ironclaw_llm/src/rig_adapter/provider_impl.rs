@@ -123,6 +123,9 @@ where
         sink: std::sync::Arc<dyn CompletionStreamSink>,
     ) -> Result<CompletionResponse, LlmError> {
         self.ensure_structured_output_supported(request.response_format.as_ref())?;
+        if self.answers_live {
+            return self.live(sink, self.complete(request)).await;
+        }
         if !self.native_streaming {
             return with_buffered_progress(sink.as_ref(), self.complete(request)).await;
         }
@@ -305,6 +308,9 @@ where
         sink: std::sync::Arc<dyn CompletionStreamSink>,
     ) -> Result<ToolCompletionResponse, LlmError> {
         self.ensure_structured_output_supported(request.response_format.as_ref())?;
+        if self.answers_live {
+            return self.live(sink, self.complete_with_tools(request)).await;
+        }
         if !self.native_streaming {
             return with_buffered_progress(sink.as_ref(), self.complete_with_tools(request)).await;
         }
