@@ -1,0 +1,58 @@
+/// The keyboard's way round the garden: the planets in the order they stand round the lantern, section by
+/// section, and on into the moons and pebbles of the one the person is at. What the cursor is on lights in
+/// the garden; there is no list of it.
+namespace zlo.mission.index
+
+/// The planets as they stand, by their ids: section by section, then seat by seat.
+pub fn order(s: zlo.State) -> Vec<str> {
+    let k = s.mission.sky
+    let all: Vec<u64> = [i for i in 0..k.planets.len()]
+    all.sort_by { a, b =>
+        zlo.mission.sky.section_order(s.mission.store.map, k.planets[a].index, k.planets[b].index)
+            .then((k.seats.lookup(k.planets[a].profile_id) ?? 0).cmp(k.seats.lookup(k.planets[b].profile_id) ?? 0))
+    }
+    [k.planets[i].profile_id.clone() for i in all]
+}
+
+/// Everything the keyboard walks: the planets, and under the one the person is at its moons and their
+/// pebbles.
+fn stops(s: zlo.State) -> Vec<zlo.mission.model.NodeId> {
+    let out: Vec<zlo.mission.model.NodeId> = []
+    for id in order(s) {
+        out.push(.Profile(id.clone()))
+        if s.mission.focus != .Some(id.clone()) { continue }
+        let .Some(p) = s.mission.sky.planet(id) else { continue }
+        for m in p.moons {
+            out.push(.Project(m.project_id.clone()))
+            for t in m.pebbles { out.push(.Task(t.thread_id.clone())) }
+        }
+    }
+    out
+}
+
+/// Moves the cursor one stop on (`forward`) or back, wrapping. What it is on lights in the garden.
+pub fn walk(mut s: zlo.State, forward: bool) -> bool {
+    let all = stops(s)
+    let n = all.len()
+    if n == 0 { return false }
+    let at: Option<u64> = if s.mission.cursor is .Some(c) { all.find_index({ id => id == c }) } else { .None }
+    let next = if at is .Some(i) { if forward { (i + 1) % n } else { (i + n - 1) % n } } else if forward { 0 } else { n - 1 }
+    s.mission.hover = .Some(all[next].clone())
+    s.mission.cursor = .Some(all[next].clone())
+    // `Enter` is for what the cursor is on now.
+    s.mission.walked = .None
+    true
+}
+
+/// `Enter`: goes to what the cursor is on.
+pub fn activate(mut s: zlo.State) -> bool {
+    let .Some(id) = s.mission.cursor.clone() else { return false }
+    if id is .Profile(profile_id) { press(mut s, profile_id) } else { zlo.mission.open_node(mut s, id) }
+    true
+}
+
+/// Flies to a planet, or back out of the one the person is at.
+fn press(mut s: zlo.State, profile_id: str) {
+    if s.mission.focus == .Some(profile_id.clone()) && s.mission.selected is .None { zlo.mission.overview(mut s) }
+    else { zlo.mission.close_panels(mut s); zlo.mission.focus_profile(mut s, profile_id) }
+}

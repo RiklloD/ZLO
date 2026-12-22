@@ -1,0 +1,42 @@
+/// System notifications while the window is in the back: what came in, and answers on them.
+namespace zlo.mission.herald
+
+pub struct Part {}
+
+pub enum Msg { None }
+
+pub enum Job { None }
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    let _ = s.page
+    match move msg { .None => {} }
+}
+
+/// On a worker; `c` is the computer in use. Answers with messages (`zlo.crew.tell`).
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
+    let _ = c
+    let _ = cancel
+    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+}
+
+/// The streams closed: nothing is compared with what was before.
+pub fn rested(mut s: zlo.State) {
+    let _ = s.page
+}
+
+/// `who`'s own map came anew (`live.map_of`), before it is merged.
+pub fn heard(mut s: zlo.State, who: str) {
+    let _ = s.page
+    let _ = who
+}
+
+/// Something the person did on a notification was refused: `said`, in plain words.
+pub fn undone(mut s: zlo.State, said: str) {
+    let _ = s.page
+    let _ = said
+}
+
+/// Posts what is due, after every turn.
+pub fn poll(mut s: zlo.State) {
+    let _ = s.page
+}

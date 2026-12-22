@@ -1,0 +1,58 @@
+/// Nova's voice at the foot of the garden: which caption stands there, and what the lantern does.
+namespace zlo.mission.nova
+
+pub struct Part {}
+
+pub enum Msg { None }
+
+pub enum Job { None }
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    let _ = s.page
+    match move msg { .None => {} }
+}
+
+/// On a worker; `c` is the computer in use. Answers with messages (`zlo.crew.tell`).
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
+    let _ = c
+    let _ = cancel
+    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+}
+
+/// How much of the page's foot the caption keeps: the garden stands above it.
+pub fn room(s: zlo.State) -> f32 {
+    let _ = s.page
+    96.0
+}
+
+/// The planet Nova turns to: the one under the pointer, the one it speaks about, or the one its question is about.
+pub fn attends(s: zlo.State) -> Option<str> {
+    if s.mission.hover is .Some(id) { zlo.mission.home(s, id) } else { .None }
+}
+
+/// Whether Nova is at work on something the person asked it.
+pub fn thinking(s: zlo.State) -> bool {
+    let _ = s.page
+    false
+}
+
+/// A press on a planet while the person writes says who the words are for. False when the press is the garden's.
+pub fn pressed(mut s: zlo.State, id: zlo.mission.model.NodeId) -> bool {
+    let _ = s.page
+    let _ = id
+    false
+}
+
+/// Puts away what Nova holds open over the garden (Escape, or a press on the bare sand). False when there was none of it.
+pub fn hush(mut s: zlo.State) -> bool {
+    let _ = s.page
+    false
+}
+
+/// Draws the caption, over the garden that is `w` by `h`.
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
+    let _ = s.page
+    let _ = v.vp()
+    let _ = w
+    let _ = h
+}

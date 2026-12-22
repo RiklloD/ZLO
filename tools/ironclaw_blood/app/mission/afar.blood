@@ -1,0 +1,40 @@
+/// A thread on a linked computer, read where the person is.
+namespace zlo.mission.afar
+
+pub struct Part {}
+
+pub enum Msg { None }
+
+pub enum Job { None }
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    let _ = s.page
+    match move msg { .None => {} }
+}
+
+/// On a worker; `c` is the computer in use. Answers with messages (`zlo.crew.tell`).
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
+    let _ = c
+    let _ = cancel
+    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+}
+
+/// Its computer's map came anew: the open one is read again.
+pub fn read(mut s: zlo.State) {
+    let _ = s.page
+}
+
+/// Read number `asked` of `thread_id` came back.
+pub fn landed(mut s: zlo.State, thread_id: str, asked: u64, move got: Result<zlo.client.wire.TimelinePage, zlo.client.Failure>) {
+    let _ = s.page
+    let _ = thread_id
+    let _ = asked
+    let _ = got.is_ok()
+}
+
+/// Its computer took the words, or did not (none).
+pub fn sent(mut s: zlo.State, thread_id: str, ack: Option<zlo.client.wire.SubmitAck>) {
+    let _ = s.page
+    let _ = thread_id
+    let _ = ack.is_some()
+}

@@ -1,0 +1,21 @@
+/// The page: the garden, the names in it, what lies over it, and the hands on it.
+namespace zlo.mission.stage
+
+/// What the hand on the garden is doing.
+pub struct Hand { pub dragging: bool = false }
+
+pub enum Msg {
+    /// The room for the garden is known, or changed.
+    Sized { w: f32, h: f32 }
+}
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg { .Sized { w, h } => s.mission.size = ui.Size { w, h } }
+}
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
+    v.stack("garden", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        zlo.mission.pane.draw(s, mut v, w, h)
+        zlo.mission.nova.draw(s, mut v, w, h)
+    }
+}

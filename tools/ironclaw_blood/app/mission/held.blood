@@ -1,0 +1,69 @@
+/// Words and starts that wait for a computer that is away.
+namespace zlo.mission.held
+
+pub struct Part {}
+
+pub enum Msg { None }
+
+pub enum Job { None }
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    let _ = s.page
+    match move msg { .None => {} }
+}
+
+/// On a worker; `c` is the computer in use. Answers with messages (`zlo.crew.tell`).
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
+    let _ = c
+    let _ = cancel
+    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+}
+
+/// The computer `thread_id` waits for, by name; empty when it can be told now.
+pub fn waits_for(s: zlo.State, thread_id: str) -> str {
+    let who = zlo.mission.live.runs_on(s, thread_id)
+    if who.is_empty() || zlo.mission.live.is_there(s, who) { "" } else { zlo.mission.live.label(s, who) }
+}
+
+/// Keeps `words` for `thread_id` under the id the engine takes once.
+pub fn keep(mut s: zlo.State, id: str, thread_id: str, words: str) {
+    let _ = s.page
+    let _ = id
+    let _ = thread_id
+    let _ = words
+}
+
+/// Keeps a start for `computer`.
+pub fn keep_start(mut s: zlo.State, computer: str, start: zlo.client.mission.MissionStartRequest) {
+    let _ = s.page
+    let _ = computer
+    let _ = start.confirmed
+}
+
+/// Nova leaves words for a computer that is away (`HoldWords`).
+pub fn leave(mut s: zlo.State, revision: u64, d: zlo.client.mission.MissionPresentDirective) {
+    let _ = s.page
+    let _ = revision
+    let _ = d.message
+}
+
+/// The same for a start (`HoldStart`).
+pub fn leave_start(mut s: zlo.State, revision: u64, d: zlo.client.mission.MissionPresentDirective) {
+    let _ = s.page
+    let _ = revision
+    let _ = d.message
+}
+
+/// `who` answers again: what waited for it goes out.
+pub fn go_out(mut s: zlo.State, who: str) {
+    let _ = s.page
+    let _ = who
+}
+
+/// What was sent under `id` arrived (true), was refused (false), or nobody answered (none).
+pub fn went(mut s: zlo.State, who: str, id: str, arrived: Option<bool>) {
+    let _ = s.page
+    let _ = who
+    let _ = id
+    let _ = arrived
+}

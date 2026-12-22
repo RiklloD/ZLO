@@ -1,0 +1,66 @@
+/// The settled history, on the right pane.
+namespace zlo.mission.ledger
+
+pub struct Part {}
+
+pub enum Msg { None }
+
+pub enum Job { None }
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    let _ = s.page
+    match move msg { .None => {} }
+}
+
+/// On a worker; `c` is the computer in use. Answers with messages (`zlo.crew.tell`).
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
+    let _ = c
+    let _ = cancel
+    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+}
+
+/// It is open, on the pane or behind what was opened from it.
+pub fn shown(s: zlo.State) -> bool {
+    let _ = s.page
+    false
+}
+
+/// Whose history it is; none: everybody's, or it is not open.
+pub fn whose(s: zlo.State) -> Option<str> {
+    let _ = s.page
+    .None
+}
+
+/// Opens it, a planet's own or everybody's.
+pub fn open(mut s: zlo.State, profile_id: Option<str>) {
+    let _ = s.page
+    let _ = profile_id
+}
+
+/// Opens it on one settled thread.
+pub fn open_on(mut s: zlo.State, profile_id: Option<str>, thread_id: str) {
+    let _ = s.page
+    let _ = profile_id
+    let _ = thread_id
+}
+
+/// False when it was not open.
+pub fn close(mut s: zlo.State) -> bool {
+    let _ = s.page
+    false
+}
+
+/// Its search field has the keys.
+pub fn typing(s: zlo.State) -> bool {
+    let _ = s.page
+    false
+}
+
+/// A page of `who`'s history for query `asked`; `more` when it follows one already here. A refusal is in plain words.
+pub fn landed(mut s: zlo.State, who: str, asked: u64, more: bool, move page: Result<zlo.client.mission.MissionLedgerPage, str>) {
+    let _ = s.page
+    let _ = who
+    let _ = asked
+    let _ = more
+    let _ = page.is_ok()
+}

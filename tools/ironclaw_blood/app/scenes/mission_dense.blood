@@ -1,0 +1,74 @@
+/// `mission-dense`: a profile as a week of errands between two computers leaves it. Names run a whole
+/// sentence, results are raw Markdown with tables in them, half the work stopped on an error, and thirty
+/// tasks hang on five projects. The garden has to stay readable through all of it.
+namespace zlo.scenes.dense
+
+priv const WORD: str = "Reply with ONLY the exact word"
+priv const KERNEL: str = "Reply with ONLY your hostname and current OS kernel (`uname -sr`), nothing else."
+
+/// A result as an agent writes it: a heading, prose, then a table.
+priv const FLATS: str = "## Zurich flats, 20.12.2026\n\nThe Zurich flat search for 20.12.2026 ran against six portals. Homegate returned HTTP 408, Flatfox timed out on DNS, and two agencies returned 403.\n\n| Listing | Rooms | Rent | Link |\n|---|---|---|---|\n| Wiedikon, near the park | 3.5 | 3,480 | https://flats.example/zuerich/8003-zuerich-a45cc6ee.html |\n| Oerlikon, by the station | 3 | 2,950 | https://flats.example/zuerich/8050-zuerich-dedfa9b5.html |\n| Altstetten | 3.5 | 3,100 | https://flats.example/zuerich/8048-zuerich-76f9b4c2.html |\n\nThe second row matches the known listing, not a new one: matched on postcode, rooms, price and m2."
+
+priv const ASLEEP: str = "The Mac was asleep from 09:13:23 to 09:30:29 (17 min). It woke on its own; the tunnel reconnected 40 s later.\n\n- No kernel panic in the log\n- Power Nap is off"
+
+fn fedora() -> Option<zlo.client.mission.MapEnvironment> { .Some(zlo.client.mission.MapEnvironment { environment_id: "fedora", label: "fedora", reachable: true }) }
+
+fn on_fedora(move t: zlo.client.mission.MapTask) -> zlo.client.mission.MapTask { zlo.client.mission.MapTask { runs_on: fedora(), ..move t } }
+
+fn found(move t: zlo.client.mission.MapTask, text: str) -> zlo.client.mission.MapTask { zlo.client.mission.MapTask { outcome: .Some(text.clone()), ..move t } }
+
+fn aged(move tasks: Vec<zlo.client.mission.MapTask>) -> Vec<zlo.client.mission.MapTask> {
+    for i in 0..tasks.len() { tasks[i].last_activity_at = zlo.scenes.data.NOW - (i.to_i64() + 2) * 9 * zlo.scenes.data.MINUTE }
+    tasks
+}
+
+fn reply(id: str, word: str, state: zlo.client.mission.MapTaskState) -> zlo.client.mission.MapTask { zlo.scenes.data.task(id, "$WORD $word and nothing else.", state) }
+
+fn from_mac(id: str, word: str, state: zlo.client.mission.MapTaskState) -> zlo.client.mission.MapTask { on_fedora(zlo.scenes.data.task(id, "From the studio MacBook Pro: $WORD $word and nothing else.", state)) }
+
+/// Fifteen profiles in two sections; the first is the dense one.
+pub fn map() -> zlo.client.mission.MissionMap {
+    let flats = zlo.client.mission.MapProject {
+        runs_on: fedora()
+        ..zlo.scenes.data.project("d-flats", "Best flat size for two housemates", .Open, aged([
+            on_fedora(found(zlo.scenes.data.task("d-f1", "Zurich flats 2026-12-20", .NewResult), FLATS))
+            on_fedora(zlo.scenes.data.task("d-f2", "Flats: more central Zurich listings", .Broken))
+            found(zlo.scenes.data.task("d-f3", "Send zurich-flats files to fedora", .NewResult), "No files were sent. The supplied source folder is empty on this machine.")
+            on_fedora(zlo.scenes.data.task("d-f4", "Zurich flats 2026-12-19", .Done))
+            on_fedora(zlo.scenes.data.task("d-f5", "Zurich flats 2026-12-18", .Done))
+            on_fedora(zlo.scenes.data.task("d-f6", "Zurich flats 2026-12-17", .Done))
+        ]))
+    }
+    let outside = zlo.scenes.data.project("d-outside", "Outside agent · this machine's operator", .Open, aged([
+        found(reply("d-o1", "FEDORA_LIVE_OK", .NewResult), "FEDORA_LIVE_OK\n\n(Ran on fedora.)")
+        found(reply("d-o2", "FEDORA_ZERO_CONFIG_OK", .NewResult), "FEDORA_ZERO_CONFIG_OK\n\n(Ran on fedora.)")
+        reply("d-o3", "FEDORA_ZERO_CONFIG_OK", .Broken)
+        reply("d-o4", "FEDORA_OK", .Broken)
+        reply("d-o5", "FEDORA_OK", .Broken)
+        zlo.scenes.data.task("d-o6", KERNEL, .Broken)
+    ]))
+    let linked_mac = zlo.client.mission.MapProject {
+        runs_on: fedora()
+        ..zlo.scenes.data.project("d-mac", "Linked from the studio MacBook Pro", .Open, aged([
+            found(from_mac("d-m1", "FEDORA_LIVE_OK", .NewResult), "FEDORA_LIVE_OK")
+            found(from_mac("d-m2", "FEDORA_ZERO_CONFIG_OK", .NewResult), "FEDORA_ZERO_CONFIG_OK")
+            from_mac("d-m3", "FEDORA_ZERO_CONFIG_OK", .Broken)
+            from_mac("d-m4", "FEDORA_OK", .Broken)
+            from_mac("d-m5", "FEDORA_OK", .Broken)
+            on_fedora(zlo.scenes.data.task("d-m6", "From the studio MacBook Pro: $KERNEL", .Broken))
+            from_mac("d-m7", "FEDORA_OK", .Broken)
+        ]))
+    }
+    let linked = zlo.scenes.data.project("d-fedora", "Linked from fedora", .Open, [found(zlo.scenes.data.task("d-l1", "From fedora: Diagnose Mac outage + t3connect tunnel", .NewResult), ASLEEP)])
+    let parked: Vec<zlo.client.mission.MapProject> = [zlo.scenes.data.project("d-parked-$i", "Compare broadband offers for the flat, round ${i + 1}", .Parked, []) for i in 0u64..9]
+    let profiles: Vec<zlo.client.mission.MapProfile> = [zlo.client.mission.MapProfile { parked_projects: parked, ..zlo.scenes.data.profile("default", "Default", 1612, [flats, outside, linked_mac, linked]) }]
+    let names: [(str, str); 14] = [("Techclub", "Uni"), ("Thesis", "Uni"), ("zlo mobile", "Dev"), ("Futurchoices", "Dev"), ("ZLO", "Dev"), ("Rune", "Dev"), ("Verpin", "Dev"), ("Ardia", "Dev"), ("Site", "Dev"), ("Exams", "Uni"), ("Reading", "Uni"), ("Home", ""), ("Travel", ""), ("Money", "")]
+    for i in 0u64..14 {
+        let (name, section) = (names[i].0.clone(), names[i].1.clone())
+        profiles.push(zlo.client.mission.MapProfile {
+            section: if section.is_empty() { .None } else { .Some(section) }, last_activity_at: .Some(zlo.scenes.data.NOW - (i.to_i64() + 1) * 90 * zlo.scenes.data.MINUTE)
+            ..zlo.scenes.data.profile(std.text.lower(name).replace(" ", "-"), name, (i * 37) % 90, [])
+        })
+    }
+    zlo.scenes.data.map(move profiles, [])
+}

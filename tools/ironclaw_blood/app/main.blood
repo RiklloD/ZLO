@@ -2,6 +2,14 @@
 /// scene a picture of one screen made without touching anything outside it.
 namespace zlo
 
+/// How far the clock on the wall is ahead of the world's, in seconds.
+fn zone() -> i64 needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    let (here, there) = (std.time.local(now) catch { std.sys.IoError { .. } => return 0 }, std.time.utc(now))
+    let days = std.time.days_from_civil(here.date) - std.time.days_from_civil(there.date)
+    days * 86_400 + (here.time.hour.to_i64() - there.time.hour.to_i64()) * 3_600 + (here.time.minute.to_i64() - there.time.minute.to_i64()) * 60
+}
+
 fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs, zlo.host.Pipe, zlo.host.LinuxWindow, std.sys.Process, std.sys.Stdio } fails { std.os.Errno } {
     let args = std.os.args()
     let scene = ""
@@ -33,12 +41,16 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs
     s.prefs_path = if dir.is_empty() { "" } else { std.path.join(dir, "prefs.json") }
     s.window.w = w
     s.window.h = h
+    s.mission.seed = zlo.client.action_id()
+    s.mission.cache_dir = zlo.mission.kept.folder() ?? ""
+    s.mission.zone_s = zone()
     let shot: Option<zlo.app.Shot> = if snap.is_empty() { .None } else { .Some(zlo.app.Shot { path: snap, turns }) }
     if !scene.is_empty() {
         s.fixture = true
         if !zlo.scenes.set(mut s, scene) { std.sys.Stdio.eprintln("no scene called $scene"); return 2 }
         return zlo.app.run(mut s, .None, assets, shot)?
     }
+    zlo.mission.start(mut s)
     let client: Option<zlo.client.Client> = try { .Some(zlo.client.Client.new(zlo.client.Connection.discover()?)) } catch {
         zlo.client.Failure { message, .. } => { s.conn = .Failed { message, retry_in: .None }; .None }
     }

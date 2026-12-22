@@ -1,0 +1,34 @@
+/// What a result changed in the code.
+namespace zlo.mission.changes
+
+pub struct Part {}
+
+pub enum Msg { None }
+
+pub enum Job { None }
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    let _ = s.page
+    match move msg { .None => {} }
+}
+
+/// On a worker; `c` is the computer in use. Answers with messages (`zlo.crew.tell`).
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
+    let _ = c
+    let _ = cancel
+    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+}
+
+/// What the last result of `thread_id` changed, as far as the garden knows.
+pub fn of(s: zlo.State, thread_id: str) -> Option<zlo.client.mission.CodeChange> {
+    if s.mission.store.task(thread_id) is .Some(t) { return t.changed }
+    if s.mission.store.project_of(thread_id) is .Some(p) { return p.changed }
+    .None
+}
+
+/// Opens it on the pane.
+pub fn open(mut s: zlo.State, thread_id: str, change: zlo.client.mission.CodeChange) {
+    let _ = s.page
+    let _ = thread_id
+    let _ = change.files
+}

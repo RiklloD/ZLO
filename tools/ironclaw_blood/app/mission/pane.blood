@@ -1,0 +1,54 @@
+/// The right pane: one sheet of glass over the garden. What it shows is a document being read
+/// (`reader`), else the sheet of what is open (`sheet`), else a planet's settled work (`ledger`), else,
+/// on the first day, setting ZLO up (`setup`). Where it stands is worked out here, because the garden
+/// makes room for it.
+namespace zlo.mission.pane
+
+/// The column the type hangs from.
+pub const GUTTER: f32 = 26.0
+/// Between the pane and the window's edges.
+pub const MARGIN: f32 = 10.0
+/// Below this width the pane covers the garden.
+pub const NARROW_W: f32 = 860.0
+
+/// A narrow window: the pane covers the garden.
+pub fn covers(s: zlo.State) -> bool { s.mission.size.w < NARROW_W }
+
+/// The pane's width: beside the garden, or all of it in a narrow window.
+pub fn width(s: zlo.State) -> f32 {
+    let w = s.mission.size.w
+    if covers(s) { w }
+    else if zlo.mission.setup.in_front(s) { std.num.clamp<f32>(w * 0.5, 468.0, 580.0) }
+    else if zlo.mission.reader.shown(s) {
+        // Columns stand side by side; a page is read at a page's width.
+        if zlo.mission.reader.wide(s) { std.num.clamp<f32>(w * 0.6, 440.0, 960.0) } else { std.num.clamp<f32>(w * 0.48, 440.0, 700.0) }
+    } else { std.num.clamp<f32>(w * 0.355, 400.0, 540.0) }
+}
+
+/// Whether anything is on the right.
+pub fn open(s: zlo.State) -> bool { zlo.mission.reader.shown(s) || zlo.mission.sheet.shown(s) || zlo.mission.ledger.shown(s) || zlo.mission.setup.here(s) }
+
+/// The room the pane takes from the garden's right.
+pub fn room(s: zlo.State) -> f32 { if open(s) && !covers(s) { width(s) + MARGIN } else { 0.0 } }
+
+/// Whether the history is what stands on the pane.
+pub fn history(s: zlo.State) -> bool { zlo.mission.ledger.shown(s) && !zlo.mission.sheet.shown(s) && !zlo.mission.reader.shown(s) }
+
+/// The title bar's other toggle: the history comes, or goes. It is that of the planet the person is at, and
+/// everybody's when they are at none.
+pub fn toggle_history(mut s: zlo.State) {
+    if history(s) { let _ = zlo.mission.ledger.close(mut s) }
+    else if zlo.mission.ledger.shown(s) {
+        // Behind what was opened from it.
+        let _ = zlo.mission.reader.close(mut s)
+        let _ = zlo.mission.sheet.close(mut s)
+    } else { zlo.mission.ledger.open(mut s, s.mission.focus.clone()) }
+}
+
+/// Draws it over the garden, which is `w` by `h`.
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
+    let _ = s.page
+    let _ = v.vp()
+    let _ = w
+    let _ = h
+}

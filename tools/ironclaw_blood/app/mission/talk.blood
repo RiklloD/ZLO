@@ -1,0 +1,87 @@
+/// The conversation with Nova.
+namespace zlo.mission.talk
+
+pub struct Part {}
+
+pub enum Msg { None }
+
+pub enum Job { None }
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    let _ = s.page
+    match move msg { .None => {} }
+}
+
+/// On a worker; `c` is the computer in use. Answers with messages (`zlo.crew.tell`).
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
+    let _ = c
+    let _ = cancel
+    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+}
+
+/// The conversation is open.
+pub fn showing(s: zlo.State) -> bool {
+    let _ = s.page
+    false
+}
+
+/// Opens it, making Nova's thread first if need be.
+pub fn open(mut s: zlo.State) {
+    let _ = s.page
+}
+
+/// A press on the lantern.
+pub fn toggle(mut s: zlo.State) {
+    if showing(s) { let _ = close(mut s) } else { open(mut s) }
+}
+
+/// False when it was not open.
+pub fn close(mut s: zlo.State) -> bool {
+    let _ = s.page
+    false
+}
+
+/// Sends `words` to Nova and shows the conversation.
+pub fn say(mut s: zlo.State, words: str) {
+    zlo.mission.live.send(mut s, .NovaMessage(words.clone()))
+}
+
+/// Nova's thread is there.
+pub fn arrived(mut s: zlo.State, thread_id: str) {
+    let _ = s.page
+    let _ = thread_id
+}
+
+/// Nova's thread could not be made: `why`, in plain words.
+pub fn unreachable(mut s: zlo.State, why: str) {
+    zlo.mission.notice(mut s, why)
+}
+
+/// `words` did not reach Nova: `why`, in plain words.
+pub fn unsaid(mut s: zlo.State, words: str, why: str) {
+    let _ = words
+    zlo.mission.notice(mut s, why)
+}
+
+/// Nova answers what the person just said: where it leads them is part of the answer.
+pub fn answers(s: zlo.State) -> bool {
+    let _ = s.page
+    false
+}
+
+/// Nova led the person to `at` (a planet) while it answered: the conversation folds to one line.
+pub fn led(mut s: zlo.State, at: Option<str>) {
+    let _ = s.page
+    let _ = at
+}
+
+/// A hint of this computer's stream, before the map takes it.
+pub fn overhear(mut s: zlo.State, hint: zlo.client.mission.MissionHintEvent) {
+    let _ = s.page
+    let _ = hint.revision
+}
+
+/// Back at the whole garden: what it folded to goes.
+pub fn unfold(mut s: zlo.State) {
+    let _ = s.page
+}
