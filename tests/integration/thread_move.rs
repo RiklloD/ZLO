@@ -727,17 +727,7 @@ impl Computer {
 
     /// Part 0 of an export, as the answer document (a refusal included).
     async fn export_header(&self, thread: &str) -> HarnessResult<Value> {
-        Ok(THREAD_MOVE_EXPORT_COMMAND
-            .invoke_on(
-                &self.surface()?,
-                ThreadMoveExportRequest {
-                    thread_id: thread.to_string(),
-                    part: 0,
-                    to_environment_id: None,
-                },
-                ActivityId::new(),
-            )
-            .await?)
+        export(self, thread, 0).await
     }
 
     /// Where the inbox says `thread` continues, if it moved.
