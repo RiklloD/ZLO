@@ -1020,6 +1020,12 @@ async fn reborn_trace_plan_update_first_party_tool_parity() {
             )],
             expected_tool_results: Vec::new(),
         },
+        // Steps are still open when it first answers, so the loop has it
+        // look once more: the second answer is the one that counts.
+        RebornModelReplayStep::Response {
+            response: HostManagedModelResponse::assistant_reply("Done for now."),
+            expected_tool_results: Vec::new(),
+        },
         RebornModelReplayStep::Response {
             response: HostManagedModelResponse::assistant_reply("plan update trace complete"),
             expected_tool_results: Vec::new(),

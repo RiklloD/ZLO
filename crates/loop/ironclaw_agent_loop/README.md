@@ -59,8 +59,11 @@ Compaction can re-present these facts without putting raw commands, plan
 text or file contents into the control message.
 
 For profiles allowing completion nudges, a reply with unresolved evidence
-can trigger one review. This includes recognized test commands and the
-operator's post-edit check. Recognition is conservative and cannot prove
+can trigger one review. This includes recognized test commands, an edit of
+program source no check followed (a note, a table or a settings file has no
+check to run) and the operator's post-edit check. A call the person declined
+is not unresolved, nor is a text edit of an office document, which can never
+be written that way. Recognition is conservative and cannot prove
 the full user request was verified. Existing stop and budget rules apply.
 Alternating repeated outputs produce an advisory. Edits invalidate earlier
 read and check repetition while preserving repeated write observations.

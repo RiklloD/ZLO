@@ -49,7 +49,9 @@ impl WorkCheckpoint {
     }
     pub(crate) fn failed(&mut self, call: &CapabilityCallCandidate) {
         match call.capability_id.as_str() {
-            "builtin.apply_patch" | "builtin.write_file" => {
+            "builtin.apply_patch" | "builtin.write_file"
+                if !path_of(call).is_some_and(never_text) =>
+            {
                 self.failed_edits = self.failed_edits.saturating_add(1)
             }
             "builtin.shell"
@@ -86,14 +88,7 @@ impl WorkCheckpoint {
                 self.check = match result.progress {
                     CapabilityProgress::Blocked => Check::Failed,
                     CapabilityProgress::MadeProgress => Check::Succeeded,
-                    _ if args.and_then(|a| a["path"].as_str()).is_some_and(|path| {
-                        path.rsplit_once('.').is_some_and(|(_, ext)| {
-                            ext.eq_ignore_ascii_case("txt") || ext.eq_ignore_ascii_case("md")
-                        })
-                    }) =>
-                    {
-                        self.check
-                    }
+                    _ if path_of(call).is_some_and(|path| !takes_a_check(path)) => self.check,
                     _ => Check::Unverified,
                 };
                 self.pending_check = false;
@@ -199,6 +194,43 @@ fn check_outcome(progress: CapabilityProgress) -> Check {
     }
 }
 
+fn path_of(call: &CapabilityCallCandidate) -> Option<&str> {
+    call.provider_replay.as_ref()?.arguments["path"].as_str()
+}
+
+/// The ending of `path`'s name, if it has one.
+fn ending(path: &str) -> Option<&str> {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.rsplit_once('.').map(|(_, ending)| ending)
+}
+
+/// Whether a text edit can never write `path`: an office document, a PDF.
+/// Refusing one leaves nothing to repair, and the agent has said so already.
+fn never_text(path: &str) -> bool {
+    const DOCUMENTS: &[&str] = &["docx", "xlsx", "pptx", "pdf"];
+    ending(path).is_some_and(|e| DOCUMENTS.iter().any(|known| e.eq_ignore_ascii_case(known)))
+}
+
+/// Whether an edit of `path` is one a check could tell something about:
+/// program source, or a build file. A note, a table, a page or a settings
+/// file has none to run, and asking about it made the agent answer the
+/// person twice.
+fn takes_a_check(path: &str) -> bool {
+    const SOURCE: &[&str] = &[
+        "rs", "py", "js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "go", "java", "kt",
+        "kts", "scala", "swift", "m", "mm", "c", "h", "cc", "cpp", "cxx", "hpp", "cs", "fs", "rb",
+        "php", "pl", "lua", "dart", "ex", "exs", "erl", "hs", "ml", "clj", "zig", "sh", "bash",
+        "zsh", "fish", "ps1", "sql", "vue", "svelte", "sol",
+    ];
+    const BUILD: &[&str] = &["Makefile", "Dockerfile", "justfile", "Rakefile"];
+    match ending(path) {
+        Some(ending) => SOURCE
+            .iter()
+            .any(|known| ending.eq_ignore_ascii_case(known)),
+        None => BUILD.iter().any(|known| path.ends_with(known)),
+    }
+}
+
 // A successful unrelated command such as git status cannot clear failed checks.
 fn is_check(command: &str) -> bool {
     if command.contains(['|', ';', '&', '\n', '`', '$', '>', '<']) {
@@ -214,4 +246,38 @@ fn is_check(command: &str) -> bool {
             )
             | (Some("pytest"), _)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{never_text, takes_a_check};
+
+    #[test]
+    fn only_program_source_asks_for_a_check() {
+        for path in [
+            "src/main.rs",
+            "web/App.TSX",
+            "run.sh",
+            "Makefile",
+            "a.b/Dockerfile",
+        ] {
+            assert!(takes_a_check(path), "{path}");
+        }
+        for path in [
+            "notes.md",
+            "/workspace/flats.csv",
+            "a.json",
+            "page.html",
+            "x.py.txt",
+            "a.b/list",
+        ] {
+            assert!(!takes_a_check(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_text_edit_never_writes_an_office_document() {
+        assert!(never_text("/workspace/contract.DOCX") && never_text("a.pdf"));
+        assert!(!never_text("notes.md") && !never_text("docx"));
+    }
 }
