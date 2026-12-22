@@ -50,6 +50,16 @@ fn glow(sign: Sign, light: bool) -> [f32; 3] {
     }
 }
 
+/// What is new to read: a pearl, white in the dark garden and black on the
+/// white one, where a white one was lost against the sand.
+fn pearl(light: bool) -> [f32; 3] {
+    if light {
+        [0.13, 0.125, 0.12]
+    } else {
+        [0.95, 0.94, 0.91]
+    }
+}
+
 /// Whose name is served first: what asks, then what broke, down to what is
 /// still. Within each the nearer goes first (a depth adds less than a step).
 fn turn_of(sign: Sign) -> f32 {
@@ -359,7 +369,7 @@ impl Rig {
                 }
                 Sign::News => {
                     body.matter = Matter::Porcelain;
-                    body.tint = [0.95, 0.94, 0.91];
+                    body.tint = pearl(light);
                 }
                 Sign::Working => {
                     body.matter = Matter::Clay;
@@ -546,7 +556,7 @@ impl Rig {
                 }
                 Sign::News => {
                     body.matter = Matter::Porcelain;
-                    body.tint = [0.95, 0.94, 0.91];
+                    body.tint = pearl(light);
                 }
                 Sign::Working => {
                     body.tint = if light {
