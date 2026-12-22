@@ -227,6 +227,9 @@ fn named(s: zlo.State, key: str) -> str {
     if name.is_empty() { "its computer" } else { name }
 }
 
+/// Something waits for `thread`'s computer.
+pub fn any(s: zlo.State, thread: str) -> bool { all(s).any({ h => h.thread == thread }) }
+
 /// What waits for `thread`'s computer, on its sheet, `w` wide on `on`.
 pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32, on: ui.Color) {
     let p = s.l.p

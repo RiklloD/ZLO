@@ -374,6 +374,13 @@ pub fn plate(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, n: Option<u64>, la
     }
 }
 
+/// How wide `plate` comes out on a page, no wider than `width`.
+pub fn plate_width_of(s: zlo.State, mut v: ui.View<zlo.Msg>, n: Option<u64>, label: str, width: f32) -> f32 {
+    let p = s.l.p
+    let lead: f32 = if n is .Some(k) { std.f32.ceil(v.measure_text("$k", s.l.font(zlo.mission.optics.small(p)))) + 9.0 } else { 0.0 }
+    std.num.min<f32>(std.f32.ceil(v.measure_text(label, s.l.font(zlo.mission.optics.name(p)))) + 29.0 + lead, width)
+}
+
 /// What a plate is, before it is drawn: the caption's height needs only its words.
 struct Plate { key: str, n: Option<u64> = .None, label: str, weight: Weight = .Plain, help: str = "", act: Msg }
 

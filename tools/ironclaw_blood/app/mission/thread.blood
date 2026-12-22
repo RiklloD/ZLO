@@ -1,0 +1,49 @@
+/// Everything Mission Control reads from a conversation this computer holds, and tells it:
+/// the transcript is `zlo.chat`'s and the composer `zlo.compose`'s, and only this file knows
+/// how to reach them.
+namespace zlo.mission.thread
+
+/// Whether the conversation of `thread` is open here.
+pub fn held(s: zlo.State, thread: str) -> bool { !thread.is_empty() && s.chat.thread_id == thread }
+
+/// Opens it and follows it, with a composer of its own when it is written to.
+pub fn open(mut s: zlo.State, thread: str, written: bool = true) {
+    if !held(s, thread) {
+        let was = s.chat.thread_id.clone()
+        zlo.compose.close(mut s, was)
+        zlo.chat.on(mut s, .Open { thread_id: thread.clone() })
+    }
+    if written { zlo.compose.open(mut s, thread) }
+}
+
+/// What it says, as far as it is here.
+pub fn rows(s: zlo.State, thread: str) -> Option<view Vec<zlo.client.transcript.Row>> from { s } {
+    if held(s, thread) { .Some(s.chat.list.rows) } else { .None }
+}
+
+/// The reply called `key`, read as Markdown.
+pub fn doc(s: zlo.State, key: str) -> Option<view zlo.kit.Doc> from { s } {
+    if s.chat.docs.get_view(key) is .Some(d) { .Some(d.doc) } else { .None }
+}
+
+/// Its stored words have been read.
+pub fn loaded(s: zlo.State, thread: str) -> bool { held(s, thread) && s.chat.loaded }
+
+/// The run at work in it.
+pub fn running(s: zlo.State, thread: str) -> Option<str> { zlo.compose.running(s, thread) }
+
+/// Reads its stored words again.
+pub fn reload(mut s: zlo.State, thread: str) { if held(s, thread) { zlo.chat.reload(mut s) } }
+
+/// What went wrong in it last, in plain words; empty when nothing did.
+pub fn trouble(s: zlo.State, thread: str) -> str {
+    let said = if zlo.compose.at(s, thread) is .Some(i) { s.compose.boxes[i].error.clone() } else { "" }
+    if said.is_empty() && held(s, thread) { said = s.chat.error.clone() }
+    if said.is_empty() { "" } else { zlo.mission.phrase.plain(said) }
+}
+
+/// The whole conversation, in a pane `w` wide.
+pub fn transcript(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32) { if held(s, thread) { zlo.chat.transcript(s, mut v, w) } }
+
+/// Where files another computer made are put on this one.
+pub fn downloads(s: zlo.State) -> str { let _ = s.page; "/tmp/zlo" }

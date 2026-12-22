@@ -1,0 +1,130 @@
+/// The question on the open sheet: what it asks, why, and the answers it offers, as things to
+/// press. The rules for what may be a default are the queue's (`queue.answers`).
+namespace zlo.mission.ask
+
+pub struct Part {}
+
+pub enum Msg {
+    Take { answer: zlo.mission.queue.Answer }
+    /// "One by one", and back.
+    Through { source_ref: str }
+}
+
+pub enum Job { None }
+
+pub fn on(mut s: zlo.State, move m: Msg) {
+    match move m {
+        .Take { answer } => take(mut s, answer)
+        .Through { source_ref } => zlo.mission.queue.step_through(mut s, source_ref)
+    }
+}
+
+/// On a worker; this part has nothing that takes time.
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
+    let _ = c
+    let _ = cancel
+    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+}
+
+/// What waits on the person in the open sheet, one stack per question.
+pub fn waiting(s: zlo.State) -> Vec<Vec<zlo.client.mission.AttentionItem>> {
+    let .Some(thread) = zlo.mission.sheet.thread(s) else { return [] }
+    let all = zlo.mission.queue.stacks(s)
+    all.retain { stack => stack.any({ a => a.thread_id == thread || a.root_thread_id == thread }) }
+    all
+}
+
+/// Takes an answer here. One that needs the thread itself (a page to sign in on, a key to type)
+/// widens the sheet to the whole conversation: that is where it is asked.
+priv fn take(mut s: zlo.State, answer: zlo.mission.queue.Answer) {
+    if zlo.mission.queue.settles(s, answer) || zlo.mission.queue.leaves(s, answer) { zlo.mission.queue.take(mut s, answer) }
+    else if zlo.mission.sheet.thread(s) is .Some(thread) { zlo.mission.sheet.widen(mut s, thread) }
+}
+
+/// A number key while a sheet asks: the answer with that number. The key is taken whether or not
+/// it answers: an approval has no numbers.
+pub fn take_number(mut s: zlo.State, n: u64) -> bool {
+    let all = waiting(s)
+    if all.is_empty() { return false }
+    if zlo.mission.queue.numbered(all[0]) {
+        let answers = zlo.mission.queue.answers(s, all[0])
+        if n > 0 && n <= answers.len() { take(mut s, answers[n - 1]) }
+    }
+    true
+}
+
+/// The open sheet's question the person may answer in their own words.
+pub fn takes_words(s: zlo.State) -> Option<str> {
+    let all = waiting(s)
+    if all.is_empty() || all[0].is_empty() { return .None }
+    if zlo.mission.queue.takes_words(all[0][0]) { .Some(all[0][0].source_ref.clone()) } else { .None }
+}
+
+/// Whether the open sheet's question comes with answers to press.
+pub fn offers_answers(s: zlo.State) -> bool {
+    let all = waiting(s)
+    !all.is_empty() && !zlo.mission.queue.answers(s, all[0]).is_empty()
+}
+
+/// One question with its answers, `w` wide. `first`: the number keys take them.
+priv fn question(s: zlo.State, mut v: ui.View<zlo.Msg>, stack: [zlo.client.mission.AttentionItem], first: bool, w: f32, on: ui.Color) {
+    if stack.is_empty() { return }
+    let p = s.l.p
+    let head = stack[0]
+    let stepping = s.mission.queue.stepping == .Some(head.source_ref.clone())
+    let words = zlo.mission.asking.asked(s, stack)
+    let numbered = first && zlo.mission.queue.numbered(stack)
+    let answers = zlo.mission.queue.answers(s, stack)
+    let abouts: Vec<Option<str>> = []
+    let explained = false
+    for a in answers {
+        let about: Option<str> = .None
+        for c in head.choices { if c.id == a.choice { about = c.description.clone() } }
+        if about is .Some(_) { explained = true }
+        abouts.push(about)
+    }
+    v.col("mc-q-${head.source_ref}", ui.Box { w: .Fixed { pt: w }, h: .Hug, gap: 16.0 }) { mut v =>
+        v.col("said", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            let _ = zlo.kit.told(mut v, s.l, "ask", words, zlo.mission.optics.lead(p), w, 6)
+            // Each thing it would let through, letter for letter: the reading face joins "--" into a dash.
+            if zlo.mission.asking.unseen(s, stack) is .Some(each) {
+                let code = zlo.kit.Type { face: zlo.kit.MONO, ..zlo.mission.optics.line(p) }.tint(p.muted)
+                v.col("each", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v => for i in 0..each.len() { let _ = zlo.kit.told(mut v, s.l, "e$i", each[i], code, w, 3) } }
+            } else if head.why is .Some(why) { let _ = zlo.kit.told(mut v, s.l, "why", why, zlo.mission.optics.reading(p).tint(p.muted), w) }
+            if zlo.mission.asking.change(s, stack) is .Some(change) { zlo.mission.edit.view(mut v, s.l, "change", change, w, zlo.mission.edit.MANY, on) }
+        }
+        // Explained answers stand under each other, others side by side.
+        let n = answers.len() + if stack.len() > 1 { 1 } else { 0 }
+        let step = if stepping { "Answer together" } else { "One by one" }
+        let lines: Vec<Vec<u64>> = []
+        let at: f32 = 0.0
+        for i in 0..n {
+            let one = if i < answers.len() { zlo.mission.asking.plate_width_of(s, mut v, if numbered && i < 9 { .Some(i + 1) } else { .None }, answers[i].label, w) } else { zlo.mission.asking.plate_width_of(s, mut v, .None, step, w) }
+            if explained || lines.is_empty() || at + 8.0 + one > w { lines.push([i]); at = one } else { lines[lines.len() - 1].push(i); at += 8.0 + one }
+        }
+        if !lines.is_empty() {
+            v.col("offers", ui.Box { w: .Fill, h: .Hug, gap: if explained { 6.0 } else { 8.0 } }) { mut v =>
+                for li in 0..lines.len() {
+                    v.row_at("l", li, ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                        for i in lines[li] {
+                            if i < answers.len() {
+                                let a = answers[i]
+                                zlo.mission.asking.plate(s, mut v, a.key, if numbered && i < 9 { .Some(i + 1) } else { .None }, a.label, if explained { abouts[i].clone() } else { .None }, if a.default { .Primary } else { .Plain }, on, w, .Some(.Mission(.Ask(.Take { answer: a.clone() }))), a.more ?? "", explained)
+                            } else {
+                                zlo.mission.asking.plate(s, mut v, "mc-q-${head.source_ref}-step", .None, step, .None, .Quiet, on, w, .Some(.Mission(.Ask(.Through { source_ref: head.source_ref.clone() }))))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Beside the answers, never in place of one.
+        if stack.len() == 1 || stepping {
+            if zlo.mission.queue.suggestion(s, head) is .Some(choice) { let _ = zlo.kit.told(mut v, s.l, "nova", "Nova suggests ${choice.label}.", zlo.mission.optics.line(p).tint(p.muted), w) }
+        }
+    }
+    v.describe(0, "Needs you: $words")
+}
+
+/// Every question the open sheet holds.
+pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, all: [Vec<zlo.client.mission.AttentionItem>], w: f32, on: ui.Color) { for i in 0..all.len() { question(s, mut v, all[i], i == 0, w, on) } }

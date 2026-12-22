@@ -80,6 +80,14 @@ pub fn Feed.show(mut f: Feed, key: str) {
     }
 }
 
+pub fn Feed.to_start(mut f: Feed) {
+    f.stick = false
+    let _ = f.list.scroll_to(0)
+}
+
+/// Points of list under the window.
+pub fn Feed.left_below(f: Feed) -> f32 { ui.engine.points(std.num.max<i64>(f.list.rows.total() - f.list.offset() - f.list.view, 0)) }
+
 /// How much of the list is above the window, and how much of it the window shows, 0 to 1.
 pub fn Feed.thumb(f: Feed) -> (f32, f32) {
     let total = f.list.rows.total().to_f32()

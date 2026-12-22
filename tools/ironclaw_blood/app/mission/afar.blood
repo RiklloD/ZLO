@@ -1,0 +1,143 @@
+/// A thread on a linked computer, read where the person is. This computer holds no chat of it,
+/// so its sheet asks that computer for the thread's last turns and shows them as it shows its
+/// own; what is written there goes to that computer. The map says when there may be more to read.
+namespace zlo.mission.afar
+
+/// The thread the open sheet shows, as its own computer tells it.
+struct Told {
+    /// Empty for none.
+    thread: str = ""
+    t: zlo.client.transcript.Transcript
+    list: zlo.client.transcript.RowList = zlo.client.transcript.RowList.new()
+    /// Beside each reply's key, its words read as Markdown and the revision they were read at.
+    docs: Map<str, (u64, zlo.kit.Doc)> = Map.new()
+    /// Reads, numbered as asked, and the newest one taken.
+    asked: u64 = 0
+    taken: u64 = 0
+    failed: bool = false
+    /// Words on their way to it.
+    said: Option<u64> = .None
+}
+
+pub struct Part {
+    told: Told = Told { t: zlo.client.transcript.Transcript.new() }
+    /// What was written to a thread there and not sent.
+    drafts: Map<str, str> = Map.new()
+}
+
+pub enum Msg { None }
+pub enum Job { None }
+
+pub fn on(mut s: zlo.State, move m: Msg) {
+    let _ = s.page
+    match move m { .None => {} }
+}
+
+/// On a worker; what this part asks for goes through `live`.
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
+    let _ = c
+    let _ = cancel
+    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+}
+
+priv fn fold(mut t: Told) {
+    let done = t.list.refresh(t.t)
+    for i in done.first..t.list.rows.len() {
+        if t.list.rows[i] is .Assistant { key, text, .. } {
+            let rev = t.list.revs[i]
+            let known = t.docs.get_view(key) is .Some(d) && d.0 == rev
+            if !known { t.docs.insert(key.clone(), (rev, zlo.kit.Doc.read(text))) }
+        }
+    }
+}
+
+/// The open sheet's thread is read from afar.
+fn here(s: zlo.State) -> bool {
+    let told = s.mission.afar.told
+    !told.thread.is_empty() && zlo.mission.sheet.thread(s) == .Some(told.thread.clone())
+}
+
+/// Its last turns, as far as they are here.
+pub fn rows(s: zlo.State) -> Option<view Vec<zlo.client.transcript.Row>> from { s } { if here(s) { .Some(s.mission.afar.told.list.rows) } else { .None } }
+
+/// The reply called `key`.
+pub fn doc(s: zlo.State, key: str) -> Option<view zlo.kit.Doc> from { s } {
+    if s.mission.afar.told.docs.get_view(key) is .Some(d) { .Some(d.1) } else { .None }
+}
+
+/// Its words are on their way.
+pub fn reading(s: zlo.State) -> bool { here(s) && s.mission.afar.told.taken == 0 && !s.mission.afar.told.failed }
+
+/// Its computer has told what there is.
+pub fn read_once(s: zlo.State) -> bool { here(s) && s.mission.afar.told.taken > 0 }
+
+/// Whether words can be sent to it now.
+pub fn reachable(s: zlo.State) -> bool { here(s) && zlo.mission.live.reaches(s, s.mission.afar.told.thread) }
+
+/// The sheet opened on `thread_id`, which runs on a linked computer.
+pub fn open(mut s: zlo.State, thread_id: str) {
+    s.mission.afar.told = Told { thread: thread_id.clone(), t: zlo.client.transcript.Transcript.new() }
+    read(mut s)
+}
+
+/// Reads the open one again: it opened, or its computer's map came anew and it may have said more.
+pub fn read(mut s: zlo.State) {
+    if !here(s) { return }
+    let id = s.mission.afar.told.thread.clone()
+    if !zlo.mission.live.reaches(s, id) {
+        s.mission.afar.told.failed = s.mission.afar.told.taken == 0
+        return
+    }
+    s.mission.afar.told.asked += 1
+    zlo.mission.live.read_thread(mut s, id, s.mission.afar.told.asked)
+}
+
+/// Read number `asked` of `thread_id` came back.
+pub fn landed(mut s: zlo.State, thread_id: str, asked: u64, move got: Result<zlo.client.wire.TimelinePage, zlo.client.Failure>) {
+    if s.mission.afar.told.thread != thread_id || asked <= s.mission.afar.told.taken { return }
+    match move got {
+        .Ok(page) => {
+            s.mission.afar.told.taken = asked
+            s.mission.afar.told.failed = false
+            s.mission.afar.told.t.set_timeline(move page, s.wall_ms)
+            fold(mut s.mission.afar.told)
+        }
+        // It holds no conversation there: there is nothing to read. Otherwise what was read before stays.
+        .Err(f) => if f.kind is .Api && f.status == 404u16 { s.mission.afar.told.taken = asked } else { s.mission.afar.told.failed = s.mission.afar.told.taken == 0 }
+    }
+}
+
+/// Sends `words` to it. They stand in the sheet at once.
+pub fn say(mut s: zlo.State, words: str) {
+    if !here(s) { return }
+    let thread_id = s.mission.afar.told.thread.clone()
+    let _ = s.mission.afar.drafts.remove(thread_id)
+    let id = zlo.mission.next_action(mut s)
+    if !zlo.mission.live.reaches(s, thread_id) { zlo.mission.held.keep(mut s, id, thread_id, words); return }
+    s.mission.afar.told.said = .Some(s.mission.afar.told.t.push_pending_user(words, [], s.wall_ms))
+    fold(mut s.mission.afar.told)
+    zlo.mission.live.send(mut s, .Message { id, thread_id, text: words.clone() })
+}
+
+/// Its computer took the words, or did not: then they stand there no more (the notice offers to
+/// send them again).
+pub fn sent(mut s: zlo.State, thread_id: str, ack: Option<zlo.client.wire.SubmitAck>) {
+    if s.mission.afar.told.thread != thread_id { return }
+    let .Some(id) = std.mem.replace(mut s.mission.afar.told.said, .None) else { return }
+    if ack is .Some(a) {
+        s.mission.afar.told.t.set_pending_steer_id(id, a.steer_id.clone())
+        s.mission.afar.told.t.ack_pending_user(id)
+    } else { s.mission.afar.told.t.drop_pending_user(id) }
+    fold(mut s.mission.afar.told)
+}
+
+/// What was left written to it last time.
+pub fn draft(s: zlo.State) -> str { if here(s) { s.mission.afar.drafts.lookup(s.mission.afar.told.thread) ?? "" } else { "" } }
+
+/// Keeps what is written to it and not sent.
+pub fn keep_draft(mut s: zlo.State) {
+    if !here(s) { return }
+    let id = s.mission.afar.told.thread.clone()
+    let words = s.mission.sheet.reply.text.clone()
+    if words.trim().is_empty() { let _ = s.mission.afar.drafts.remove(id) } else { s.mission.afar.drafts.insert(id, words) }
+}

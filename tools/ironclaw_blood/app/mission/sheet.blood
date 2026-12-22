@@ -1,0 +1,688 @@
+/// What one task or project is, readable in five seconds: whose it is, its name, how it stands,
+/// then the one thing that matters now (the question it asks, what it is doing, or what came of
+/// it). It hosts the thread's own conversation in a **brief** presentation: no reasoning, no
+/// tool rows.
+///
+/// The person's own prompt is quoted, quieter than the answer. Everything that acts on the
+/// thread sits at the foot, under a field to answer or go on in: "Show the work" swaps the brief
+/// for the whole transcript in place, "Open full thread" widens the pane over the garden to the
+/// whole conversation with its own composer, and the same button (or Esc) narrows it again.
+/// Closing it touches nothing about the run.
+namespace zlo.mission.sheet
+
+/// The open sheet. The body it stands beside is `s.mission.selected`.
+pub struct Sheet {
+    /// The thread it shows.
+    pub thread: str
+    pub title: str
+    /// "Show the work": the whole transcript instead of the brief.
+    pub work: bool = false
+    /// The whole conversation, over the garden, with its composer.
+    pub full: bool = false
+    /// It was read from the history: what the map no longer says of it.
+    pub past: Option<zlo.client.mission.MissionLedgerRow> = .None
+}
+
+pub struct Part {
+    pub open: Option<Sheet> = .None
+    /// The field to answer or go on in.
+    pub reply: zlo.kit.Editor = zlo.kit.Editor.of("")
+}
+
+pub enum Msg {
+    Say(zlo.kit.EditorSay)
+    /// Words came from the clipboard.
+    Pasted { text: str }
+    Send
+    /// The field was pressed beside its words.
+    Focus
+    Work
+    Full
+    Resume { thread: str }
+    MarkRead { project: str }
+    Keep { project: str }
+    /// Settled work comes back to the garden, to stay there or not.
+    BringBack { thread: str, keep: bool }
+    Doc(zlo.kit.DocSay)
+}
+
+pub enum Job { None }
+
+/// The menus it opens: none.
+@derive(Eq, Show) pub enum Menu { None }
+
+priv fn msg(move m: Msg) -> zlo.Msg { .Mission(.Sheet(move m)) }
+
+pub fn on(mut s: zlo.State, move m: Msg) {
+    match move m {
+        .Say(say) => match move say {
+            .Edit(edit) => match s.mission.sheet.reply.apply(move edit) {
+                .Copy { text } => s.acts.push(.Copy { text })
+                .Paste => s.acts.push(.Paste { to: .Sheet })
+                .Changed | .Nothing => {}
+            }
+            .Enter { shift, .. } => if shift { let _ = s.mission.sheet.reply.apply(.Insert { text: "\n" }) } else { say_it(mut s) }
+            .Escape => rest(mut s)
+            .Tab { .. } | .Leave { .. } => {}
+        }
+        .Pasted { text } => { let _ = s.mission.sheet.reply.apply(.Insert { text }) }
+        .Send => say_it(mut s)
+        .Focus => { let _ = write(mut s, "") }
+        .Work => {
+            let taken = std.mem.replace(mut s.mission.sheet.open, .None)
+            if move taken is .Some(x) { x.work = !x.work; s.mission.sheet.open = .Some(move x) }
+        }
+        .Full => if full(s) { let _ = narrow(mut s) } else if thread(s) is .Some(id) { widen(mut s, id) }
+        .Resume { thread } => zlo.mission.live.send(mut s, .Continue { thread_id: thread, run_id: .None })
+        .MarkRead { project } => zlo.mission.mark_read(mut s, project)
+        .Keep { project } => zlo.mission.toggle_keep(mut s, project)
+        .BringBack { thread, keep } => if keep { zlo.mission.ledger.keep(mut s, thread) } else { zlo.mission.ledger.reopen(mut s, thread) }
+        .Doc(say) => match move say {
+            .Link { href } => s.acts.push(.OpenUrl { url: href })
+            .Copy { text } => s.acts.push(.Copy { text })
+            .Over { .. } => {}
+        }
+    }
+}
+
+/// On a worker; the sheet itself asks for nothing.
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
+    let _ = c
+    let _ = cancel
+    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+}
+
+pub fn items(s: zlo.State, m: Menu) -> Vec<zlo.kit.Item> {
+    let _ = s.page
+    match m { .None => [] }
+}
+
+pub fn picked(mut s: zlo.State, m: Menu, ix: u64) {
+    let _ = s.page
+    let _ = ix
+    match m { .None => {} }
+}
+
+pub fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Menu) {
+    let _ = s.page
+    let _ = v.vp()
+    match m { .None => {} }
+}
+
+// ── opening and closing ──────────────────────────────────────────────────
+
+/// The open thread; none when no sheet is open.
+pub fn thread(s: zlo.State) -> Option<str> { if s.mission.sheet.open is .Some(x) { .Some(x.thread.clone()) } else { .None } }
+
+/// A sheet is open.
+pub fn shown(s: zlo.State) -> bool { s.mission.sheet.open is .Some(_) }
+
+/// The name of what it shows.
+pub fn title(s: zlo.State) -> str { if s.mission.sheet.open is .Some(x) { x.title.clone() } else { "" } }
+
+/// It stands over the garden as the whole conversation.
+pub fn full(s: zlo.State) -> bool { if s.mission.sheet.open is .Some(x) { x.full } else { false } }
+
+/// Opens a thread's sheet. One on a linked computer is asked there for its last turns.
+pub fn open(mut s: zlo.State, thread_id: str, title: str) {
+    let _ = zlo.mission.ledger.close(mut s)
+    show(mut s, thread_id, title, .None)
+}
+
+/// Has `thread_id`'s sheet stand behind what is about to be read of it: its field is what the
+/// person answers in. False when it is there already, or the map does not list the thread.
+pub fn bring(mut s: zlo.State, thread_id: str) -> bool {
+    if thread(s) == .Some(thread_id.clone()) { return false }
+    let title = if s.mission.store.task(thread_id) is .Some(t) { t.title.clone() }
+        else if s.mission.store.project_of(thread_id) is .Some(p) { p.title.clone() } else { return false }
+    show(mut s, thread_id, title, .None)
+    true
+}
+
+/// How long an answer stands on the pane before a move counts as reading it: a hand already on
+/// its way when it came in has read nothing.
+priv const LANDED_MS: i64 = 1_500
+
+/// The person moves, with an answer on the pane that came in while it was open: they are looking
+/// at it, so it is read. Nothing of this happens by itself: an answer that comes in at an empty
+/// desk stays new. The walk through what is new reads each of its stops itself.
+pub fn beheld(mut s: zlo.State) {
+    if zlo.mission.round.going(s) { return }
+    let .Some(thread) = thread(s) else { return }
+    let id = if s.mission.store.project_of(thread) is .Some(p) {
+        let landed = p.last_ended_at ?? p.last_activity_at
+        if !(zlo.mission.model.project_state(p) is .CompleteUnread) || s.wall_ms - landed < LANDED_MS { return }
+        p.project_id.clone()
+    } else { return }
+    zlo.mission.mark_read(mut s, id)
+}
+
+/// Opens the sheet of settled work. The history it was picked from stays behind it, where the
+/// person was in it.
+pub fn open_past(mut s: zlo.State, past: zlo.client.mission.MissionLedgerRow) {
+    zlo.mission.ledger.rest(mut s)
+    show(mut s, past.thread_id, past.title, .Some(past.clone()))
+}
+
+priv fn show(mut s: zlo.State, thread_id: str, title: str, past: Option<zlo.client.mission.MissionLedgerRow>) {
+    leave_draft(mut s)
+    let _ = zlo.mission.reader.close(mut s)
+    s.mission.drawer = .None
+    s.mission.sheet.open = .Some(Sheet { thread: thread_id.clone(), title: title.clone(), past })
+    // The sheet has a line of its own: the one at the foot of the garden, open for something
+    // else, is put away with what is on it.
+    zlo.mission.bar.rest(mut s)
+    if zlo.mission.live.runs_on(s, thread_id).is_empty() { zlo.mission.thread.open(mut s, thread_id) } else { zlo.mission.afar.open(mut s, thread_id) }
+    take_draft(mut s)
+}
+
+/// Closes the sheet. The run it showed is untouched. False when none was open.
+pub fn close(mut s: zlo.State) -> bool {
+    leave_draft(mut s)
+    if s.mission.sheet.open is .None { return false }
+    s.mission.sheet.open = .None
+    s.mission.selected = .None
+    true
+}
+
+/// "Open full thread": the pane widens over the garden to the whole conversation of `thread_id`,
+/// with the full composer. The garden stays as it is under it.
+pub fn widen(mut s: zlo.State, thread_id: str) {
+    if thread(s) != .Some(thread_id.clone()) { if zlo.mission.live.node_for(s, thread_id) is .Some(id) { zlo.mission.open_node(mut s, id) } }
+    if thread(s) != .Some(thread_id.clone()) { return }
+    let _ = zlo.mission.reader.close(mut s)
+    leave_draft(mut s)
+    set_full(mut s, true)
+    zlo.compose.focus(mut s, thread_id)
+}
+
+/// Back to the sheet beside the garden. False when it was not wide.
+pub fn narrow(mut s: zlo.State) -> bool {
+    if !full(s) { return false }
+    set_full(mut s, false)
+    take_draft(mut s)
+    s.focus = .Some(ui.Id.none())
+    true
+}
+
+priv fn set_full(mut s: zlo.State, on: bool) {
+    let taken = std.mem.replace(mut s.mission.sheet.open, .None)
+    if move taken is .Some(x) { x.full = on; s.mission.sheet.open = .Some(move x) }
+}
+
+/// The whole conversation of `thread_id`, for a question only it can ask: another model picked in
+/// its composer, a page to sign in on.
+pub fn pick_model(mut s: zlo.State, thread_id: str) { widen(mut s, thread_id) }
+pub fn sign_in(mut s: zlo.State, thread_id: str, source_ref: str) {
+    let _ = source_ref
+    widen(mut s, thread_id)
+}
+
+/// The node the open sheet is about, or what the history said of it.
+priv fn about(s: zlo.State, x: Sheet) -> Option<zlo.mission.model.NodeId> {
+    if s.mission.store.task(x.thread) is .Some(_) { return .Some(.Task(x.thread.clone())) }
+    if s.mission.store.project_of(x.thread) is .Some(p) { .Some(.Project(p.project_id.clone())) } else { .None }
+}
+
+/// What the open sheet's result hands over, and the thread that made it.
+pub fn handed(s: zlo.State, x: Sheet) -> Option<zlo.mission.made.By> {
+    if about(s, x) is .Some(id) { return zlo.mission.made.of(s, id) }
+    let .Some(past) = x.past else { return .None }
+    if past.made.is_empty() { .None } else { .Some(zlo.mission.made.By { thread: x.thread.clone(), files: past.made.clone() }) }
+}
+
+/// What the open sheet's result changed in the code, and the thread that did.
+priv fn changed(s: zlo.State, x: Sheet) -> Option<zlo.mission.changes.By> {
+    if about(s, x) is .Some(id) { return zlo.mission.changes.by_node(s, id) }
+    let .Some(past) = x.past else { return .None }
+    if past.changed is .Some(c) { .Some(zlo.mission.changes.By { thread: x.thread.clone(), change: c.clone() }) } else { .None }
+}
+
+// ── what is written to it ────────────────────────────────────────────────
+
+/// Whether the open sheet's thread can be written to.
+pub fn hears(s: zlo.State) -> bool {
+    let .Some(id) = thread(s) else { return false }
+    zlo.mission.thread.held(s, id) || zlo.mission.afar.reachable(s) || !away(s).is_empty()
+}
+
+/// The computer the open sheet's thread is on, by name, while it is away: what is written to it
+/// now waits for it. Not an answer: whether it is still asked for is not known until then.
+priv fn away(s: zlo.State) -> str {
+    let .Some(id) = thread(s) else { return "" }
+    let name = zlo.mission.held.waits_for(s, id)
+    if name.is_empty() || zlo.mission.thread.held(s, id) || zlo.mission.ask.takes_words(s) is .Some(_) { "" } else { name }
+}
+
+/// Puts the keys in the open sheet's field, with `typed` as its next characters. False when it
+/// has none.
+pub fn write(mut s: zlo.State, typed: str) -> bool {
+    if !hears(s) { return false }
+    if full(s) {
+        if thread(s) is .Some(id) { zlo.compose.focus(mut s, id) }
+        return true
+    }
+    s.mission.sheet.reply.focused = true
+    if !typed.is_empty() { let _ = s.mission.sheet.reply.apply(.Insert { text: typed.clone() }) }
+    true
+}
+
+/// Its field has the keys.
+pub fn writing(s: zlo.State) -> bool { s.mission.sheet.reply.focused && hears(s) }
+
+/// Hands its keys back to the garden. What was typed stays in the field.
+pub fn rest(mut s: zlo.State) { s.mission.sheet.reply.focused = false }
+
+/// The caret stands after the last word.
+pub fn caret_to_end(mut s: zlo.State) {
+    let end = s.mission.sheet.reply.text.len().to_u32()
+    s.mission.sheet.reply.anchor = end
+    s.mission.sheet.reply.caret = end
+}
+
+/// Gives the field the keys again, after something put words in it.
+pub fn focus_field(mut s: zlo.State) { let _ = write(mut s, "") }
+
+/// The field starts with the thread's own draft, and leaves what was not sent there: the full
+/// thread and the next visit go on from it. (It is not the composer itself: one text cannot have
+/// its caret in two fields.)
+priv fn take_draft(mut s: zlo.State) {
+    let .Some(id) = thread(s) else { return }
+    let draft = if zlo.mission.thread.held(s, id) { zlo.compose.draft_of(s, id) } else { zlo.mission.afar.draft(s) }
+    s.mission.sheet.reply.set(draft)
+    s.mission.sheet.reply.focused = false
+}
+
+pub fn leave_draft(mut s: zlo.State) {
+    rest(mut s)
+    let .Some(id) = thread(s) else { return }
+    // Wide, the composer holds it already.
+    if full(s) { return }
+    if !zlo.mission.thread.held(s, id) { zlo.mission.afar.keep_draft(mut s); return }
+    let words = s.mission.sheet.reply.text.clone()
+    zlo.compose.set_draft(mut s, id, words)
+}
+
+/// Sends the field: an answer, a word while it works, or the next turn. The sheet stays, and
+/// shows what comes of it.
+priv fn say_it(mut s: zlo.State) {
+    let words = s.mission.sheet.reply.text.trim()
+    if words.is_empty() || !hears(s) { return }
+    s.mission.sheet.reply.clear()
+    leave_draft(mut s)
+    tell(mut s, words)
+}
+
+/// Says `words` to the open sheet's thread for the person.
+pub fn tell(mut s: zlo.State, words: str) {
+    zlo.mission.reader.answered(mut s)
+    // Its question takes words: they are the answer, not a message beside it.
+    if zlo.mission.ask.takes_words(s) is .Some(source_ref) { zlo.mission.queue.answer_in_words(mut s, source_ref, words); return }
+    let .Some(id) = thread(s) else { return }
+    s.mission.sheet.reply.focused = true
+    if !zlo.mission.thread.held(s, id) { zlo.mission.afar.say(mut s, words); return }
+    if s.fixture { s.mission.live.sent.push(.Message { id: "", thread_id: id, text: words.clone() }); return }
+    let kept = s.mission.sheet.reply.text.clone()
+    zlo.compose.send_text(mut s, id, words)
+    // What else is being written stays a draft.
+    if !kept.is_empty() && zlo.compose.draft_of(s, id).is_empty() { zlo.compose.set_draft(mut s, id, kept) }
+}
+
+/// What the field is found by on screen, to give it the keys.
+pub const FIELD: str = "mission:reply"
+
+/// After a turn: words that could not be sent are in the thread's draft again, and so in the
+/// field.
+pub fn recover(mut s: zlo.State) {
+    if full(s) || !s.mission.sheet.reply.text.is_empty() { return }
+    let .Some(id) = thread(s) else { return }
+    if zlo.mission.thread.trouble(s, id).is_empty() { return }
+    let draft = zlo.compose.draft_of(s, id)
+    if !draft.is_empty() { s.mission.sheet.reply.set(draft) }
+}
+
+// ── what it says ─────────────────────────────────────────────────────────
+
+/// What the sheet reads off the map for the open thread.
+struct Facts {
+    profile_id: str = ""
+    project_id: str = ""
+    /// The project a task belongs to: its id and name.
+    under: Option<(str, str)> = .None
+    said: str = ""
+    sign: zlo.mission.sky.Sign = .Still
+    /// What it holds up, where it runs, and on which branch.
+    also: Vec<str> = []
+    /// The computer it runs on, when that is another one.
+    computer: str = ""
+    doing: str = ""
+    /// Why a long run may want a look.
+    heat: str = ""
+    outcome: str = ""
+    goal: str = ""
+    keep: bool = false
+    unread: bool = false
+    idle: bool = false
+    live_subagents: u32 = 0
+}
+
+/// What the history said of settled work the map no longer lists.
+priv fn past_facts(s: zlo.State, past: zlo.client.mission.MissionLedgerRow) -> Facts {
+    let key = zlo.mission.live.runs_on(s, past.thread_id)
+    let computer = if key.is_empty() { "" } else { zlo.mission.live.label(s, key) }
+    Facts {
+        profile_id: past.profile_id.clone(), said: "Put away ${zlo.mission.words.span(past.settled_at, s.wall_ms)} ago"
+        also: if computer.is_empty() { [] } else { ["on $computer"] }, computer
+        outcome: zlo.mission.words.gist(past.outcome ?? ""), goal: past.goal_objective ?? ""
+    }
+}
+
+priv fn facts(s: zlo.State, x: Sheet) -> Facts {
+    let .Some(at) = s.mission.store.locate(x.thread) else { return if x.past is .Some(past) { past_facts(s, past) } else { Facts {} } }
+    let project = s.mission.store.at(at)
+    let now = s.wall_ms
+    let raised: Option<i64> = .None
+    let blocks: u32 = 0
+    for a in s.mission.store.map.attention {
+        if a.thread_id != x.thread && a.root_thread_id != x.thread { continue }
+        raised = .Some(std.num.min<i64>(raised ?? a.raised_at, a.raised_at))
+        blocks += a.blocks
+    }
+    let sign = zlo.mission.sky.sign_of(s.mission.store.map, project)
+    let out = Facts {
+        profile_id: s.mission.store.map.profiles[at.profile].profile_id.clone(), project_id: project.project_id.clone()
+        goal: if project.goal is .Some(g) { g.objective.clone() } else { "" }, keep: project.keep
+        unread: zlo.mission.model.project_state(project) is .CompleteUnread || project.tasks.any({ t => zlo.mission.model.task_state(t) is .NewResult })
+    }
+    if blocks == 1 { out.also.push("holding up a task") } else if blocks > 1 { out.also.push("holding up $blocks tasks") }
+    let runs_on: Option<zlo.client.mission.MapEnvironment> = .None
+    let branch: Option<str> = .None
+    let (doing, heat, outcome): (str, str, str) = ("", "", "")
+    if s.mission.store.task(x.thread) is .Some(t) {
+        let standing = zlo.mission.words.task_standing(t, raised, now)
+        out.said = standing.said.clone()
+        out.sign = standing.sign
+        out.under = .Some((project.project_id.clone(), project.title.clone()))
+        out.live_subagents = t.live_subagents
+        runs_on = t.runs_on.clone()
+        branch = t.worktree_branch.clone()
+        doing = t.live_verb ?? ""
+        heat = if t.heat is .Some(h) { h.reason.clone() } else { "" }
+        outcome = t.outcome ?? ""
+    } else {
+        let standing = zlo.mission.words.project_standing(project, sign, raised, now)
+        out.said = standing.said.clone()
+        out.sign = standing.sign
+        out.idle = zlo.mission.model.project_state(project) is .Parked && sign is .Still
+        out.live_subagents = project.live_subagents
+        runs_on = project.runs_on.clone()
+        branch = project.worktree_branch.clone()
+        doing = project.live_verb ?? ""
+        heat = if project.heat is .Some(h) { h.reason.clone() } else { "" }
+        outcome = project.outcome ?? ""
+    }
+    if runs_on is .Some(env) {
+        out.also.push(if env.reachable { "on ${env.label}" } else { "on ${env.label}, away now" })
+        out.computer = env.label.clone()
+    }
+    if branch is .Some(b) { out.also.push(b.clone()) }
+    if out.sign is .Working { out.doing = doing; out.heat = heat }
+    out.outcome = zlo.mission.words.gist(outcome)
+    out
+}
+
+// ── how it is drawn ──────────────────────────────────────────────────────
+
+/// Draws the open sheet, `w` wide and at most `tall`.
+pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Sheet, w: f32, tall: f32) {
+    let f = facts(s, x)
+    let g = zlo.mission.pane.GUTTER
+    let on = zlo.mission.pane.paper(s)
+    let here = zlo.mission.thread.held(s, x.thread)
+    let whole = x.full && here
+    let work = (x.work || x.full) && here
+    // Beside the garden everything hangs from one column; wide, from the conversation's own.
+    let col = if whole { zlo.compose.card.column(s, w) } else { w - 2.0 * g }
+    let left = (w - col) * 0.5
+    let name = zlo.kit.set(mut v, s.l, [s.l.span(x.title, zlo.mission.optics.title(s.l.p))], col, zlo.mission.optics.title(s.l.p).line, 3)
+    let head_h = 16.0 + 28.0 + 12.0 + name.h + if f.said.is_empty() { 0.0 } else { 23.0 }
+    let line = if whole { 0.0 } else { field_height(s, mut v, col) }
+    let foot_h = if whole { 40.0 } else { 44.0 + if f.idle { 46.0 } else { 0.0 } + if line > 0.0 { line + 8.0 } else { 0.0 } + if trouble(s, x).is_empty() { 0.0 } else { 26.0 } }
+    let filled = work || zlo.mission.pane.covers(s)
+    v.col("mc-sheet", ui.Box { w: .Fill, h: if filled { .Fill } else { .Hug } }) { mut v =>
+        header(s, mut v, x, f, name, w, left, col, on)
+        if work {
+            zlo.kit.gap_h(mut v, "over", 10.0)
+            v.col("mc-sheet-chat", ui.Box { w: .Fill, h: .Fill }) { mut v => zlo.mission.thread.transcript(s, mut v, x.thread, w) }
+        } else {
+            let room = tall - head_h - foot_h
+            v.scroll("mc-sheet-scroll", ui.Box { w: .Fill, h: if filled { .Fill } else { .Hug }, max_h: if filled { 0.0 } else { std.num.max<f32>(room, 80.0) }, gap: 28.0, pad: ui.Insets { left: g - zlo.mission.pane.WORD_PAD, top: 24.0, right: g - zlo.mission.pane.WORD_PAD, bottom: 20.0 } }) { mut v =>
+                brief(s, mut v, x, f, col, on)
+            }
+        }
+        if whole { zlo.compose.dock(s, mut v, x.thread, w) }
+        v.col("mc-sheet-foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: left - zlo.mission.pane.WORD_PAD, top: if whole { 0.0 } else { 4.0 }, right: left - zlo.mission.pane.WORD_PAD, bottom: 12.0 } }) { mut v =>
+            if !whole {
+                v.col("says", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets.xy(zlo.mission.pane.WORD_PAD, 0.0) }) { mut v =>
+                    // An idle one goes on when the person says so: it was never put away.
+                    if f.idle { zlo.mission.pane.word(s, mut v, zlo.mission.pane.Word { key: "mc-sheet-resume", label: "Resume", send: msg(.Resume { thread: x.thread.clone() }) }, on, true) }
+                    let why = trouble(s, x)
+                    if !why.is_empty() { zlo.kit.line(mut v, s.l, "mc-sheet-trouble", why, zlo.mission.optics.line(s.l.p).tint(zlo.mission.optics.crimson(s.l.p))) }
+                    if line > 0.0 { field(s, mut v, hint(s, f), col, on) }
+                }
+            }
+            acts(s, mut v, x, f, col, on)
+        }
+    }
+    v.describe(0, "Sheet: ${x.title}")
+}
+
+priv fn trouble(s: zlo.State, x: Sheet) -> str { zlo.mission.thread.trouble(s, x.thread) }
+
+/// What the empty field asks for.
+priv fn hint(s: zlo.State, f: Facts) -> str {
+    let later = away(s)
+    if !later.is_empty() { return "Tell it when $later is back" }
+    if zlo.mission.ask.takes_words(s) is .Some(_) { return if zlo.mission.ask.offers_answers(s) { "Or answer in your own words" } else { "Your answer" } }
+    if f.sign is .Working | .Asks { "Tell it something" } else { "What next?" }
+}
+
+/// The one title, and how it stands.
+priv fn header(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Sheet, f: Facts, name: zlo.kit.Set, w: f32, left: f32, col: f32, on: ui.Color) {
+    let p = s.l.p
+    let g = zlo.mission.pane.GUTTER
+    let at: Option<zlo.mission.pane.Place> = if f.profile_id.is_empty() { .None } else { .Some(zlo.mission.pane.Place { profile_id: f.profile_id.clone(), project: f.under.clone() }) }
+    v.col("mc-sheet-head", ui.Box { w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets { left: g, top: 16.0 } }) { mut v =>
+        zlo.mission.pane.head(s, mut v, at, w - 2.0 * g, on, "mc-sheet-close")
+        v.col("name", ui.Box { w: .Fixed { pt: col + left - g }, h: .Hug, gap: 5.0, pad: ui.Insets { left: left - g } }) { mut v =>
+            name.draw(mut v, s.l, "title")
+            if !f.said.is_empty() {
+                v.row("mc-sheet-state", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    zlo.kit.line(mut v, s.l, "how", f.said, zlo.mission.optics.word(p).tint(zlo.mission.words.sign_ink(p, f.sign)))
+                    if !f.also.is_empty() { zlo.kit.line_fill(mut v, s.l, "also", ", ${std.text.join(f.also, ", ")}", zlo.mission.optics.line(p).tint(p.muted)) }
+                }
+            }
+        }
+    }
+}
+
+/// One line of who is on it: a name, and how that one stands.
+priv fn hand(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, name: str, word: str, sign: zlo.mission.sky.Sign, w: f32, on: ui.Color, send: Option<zlo.Msg>) {
+    let p = s.l.p
+    let quiet = sign is .Still
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 34.0 } }) { mut v =>
+        if send is .Some(m) {
+            let wash = zlo.mission.optics.wash(p).on(on)
+            v.button_box("hit", "$name, $word", .Fill, .Fill, v.style(ui.Style {
+                bg: .Some(ui.Color.clear()), hover_bg: .Some(wash), pressed_bg: .Some(wash), radius: zlo.mission.optics.CONTROL_RADIUS, corners: .Squircle
+                font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit")
+            }), m.clone())
+        }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center, pad: ui.Insets.xy(zlo.mission.pane.WORD_PAD, 0.0) }) { mut v =>
+            zlo.kit.line_fill(mut v, s.l, "name", name, zlo.mission.optics.name(p).tint(if quiet { p.muted } else { p.text }))
+            zlo.kit.line(mut v, s.l, "word", word, zlo.mission.optics.line(p).tint(if quiet { p.faint } else { zlo.mission.words.sign_ink(p, sign) }))
+        }
+        if send is .Some(_) { v.decorative() }
+    }
+}
+
+struct Hand { key: str, name: str, word: str, sign: zlo.mission.sky.Sign, send: Option<zlo.Msg> = .None }
+
+/// Who is on it: a project's tasks, each the way to its own sheet, or a task's subagents.
+priv fn hands(s: zlo.State, x: Sheet) -> (str, Vec<Hand>) {
+    let out: Vec<Hand> = []
+    if s.mission.store.project(x.thread) is .Some(p) {
+        for t in p.tasks {
+            out.push(Hand { key: "mc-sheet-task-${t.thread_id}", name: t.title.clone(), word: zlo.mission.words.task_label(t), sign: zlo.mission.sky.Sign.of_task(zlo.mission.model.task_state(t)), send: .Some(.Mission(.Open { id: .Task(t.thread_id.clone()) })) })
+        }
+        if !out.is_empty() { return ("Tasks", out) }
+    }
+    if zlo.mission.thread.rows(s, x.thread) is .Some(rows) {
+        for r in rows {
+            if r is .Subagent { key, task, .. } {
+                let (word, sign): (str, zlo.mission.sky.Sign) = match task.status.known() ?? .Unknown {
+                    .Starting | .Running => ("Working", .Working)
+                    .Waiting | .WaitingChildren => ("Waiting", .Working)
+                    .Completed => ("Done", .Still)
+                    .Failed | .Interrupted => ("Stopped", .Broken)
+                    .Cancelled | .Unknown => ("Cancelled", .Still)
+                }
+                out.push(Hand { key: key.clone(), name: task.title.clone(), word, sign })
+            }
+        }
+    }
+    ("Subagents", out)
+}
+
+/// The last thing asked and what was answered since, as far as the conversation is here: the
+/// words of the first, and the key of the second.
+priv fn story(rows: [zlo.client.transcript.Row]) -> (Option<str>, Option<str>) {
+    let i = rows.len()
+    let answer: Option<str> = .None
+    while i > 0 {
+        i -= 1
+        match rows[i] {
+            .User { text, attachments, .. } => return (.Some(zlo.client.transcript.readable(text, attachments)), answer)
+            .Assistant { key, text, .. } => if answer is .None && !text.trim().is_empty() { answer = .Some(key.clone()) }
+            _ => {}
+        }
+    }
+    (.None, answer)
+}
+
+/// What needs the person, what it is doing, then what was asked and what came of it.
+priv fn brief(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Sheet, f: Facts, w: f32, on: ui.Color) {
+    let p = s.l.p
+    let here = zlo.mission.thread.held(s, x.thread)
+    let (asked, answer): (Option<str>, Option<str>) = if zlo.mission.thread.rows(s, x.thread) is .Some(rows) { story(rows) } else if zlo.mission.afar.rows(s) is .Some(rows) { story(rows) } else { (.None, .None) }
+    if asked is .None && !f.goal.is_empty() { asked = .Some(f.goal.clone()) }
+    let pad = zlo.mission.pane.WORD_PAD
+    // Rows to press hang past the words' edge by their pad; everything else stands on it.
+    let hung = ui.Box { w: .Fixed { pt: w + pad }, h: .Hug, gap: 28.0, pad: ui.Insets { left: pad } }
+    let waiting = zlo.mission.ask.waiting(s)
+    if !waiting.is_empty() { v.col("mc-sheet-asks", hung) { mut v => zlo.mission.ask.view(s, mut v, waiting, w, on) } }
+    if !f.doing.is_empty() {
+        v.col("mc-sheet-doing", ui.Box { gap: 6.0, ..hung }) { mut v =>
+            let _ = zlo.kit.told(mut v, s.l, "now", f.doing, zlo.mission.optics.lead(p), w, 3)
+            if !f.heat.is_empty() { let _ = zlo.kit.told(mut v, s.l, "why", f.heat, zlo.mission.optics.reading(p).tint(p.muted), w) }
+        }
+    }
+    // Why it stopped stands above already, with what can be done.
+    let known = waiting.any({ stack => stack.any({ a => a.why == .Some(f.outcome.clone()) }) })
+    let outcome = answer is .None && !f.outcome.is_empty() && !known
+    let files = handed(s, x)
+    let change = changed(s, x)
+    let gives = f.doing.is_empty() && (files is .Some(_) || change is .Some(_))
+    let nothing = asked is .None && answer is .None && !outcome && waiting.is_empty() && f.doing.is_empty()
+    if asked is .Some(_) || answer is .Some(_) || outcome || nothing {
+        v.col("mc-sheet-story", ui.Box { gap: 14.0, ..hung }) { mut v =>
+            if asked is .Some(words) { let _ = zlo.kit.told(mut v, s.l, "mc-sheet-asked", "“${words.trim()}”", zlo.kit.Type { line: 19.0, ..zlo.mission.optics.line(p) }.tint(p.muted), w, 3) }
+            if answer is .Some(key) {
+                let look = zlo.kit.DocLook { on, ..s.l.reading(w) }
+                if here { if zlo.mission.thread.doc(s, key) is .Some(d) { zlo.kit.document(mut v, s.l, "mc-sheet-answer", d, look, { move say => msg(.Doc(move say)) }) } }
+                else if zlo.mission.afar.doc(s, key) is .Some(d) { zlo.kit.document(mut v, s.l, "mc-sheet-answer", d, look, { move say => msg(.Doc(move say)) }) }
+            } else if outcome { let _ = zlo.kit.told(mut v, s.l, "mc-sheet-outcome", f.outcome, zlo.mission.optics.reading(p), w) }
+            if nothing {
+                let line = if !f.computer.is_empty() && zlo.mission.afar.reading(s) { "Reading it on ${f.computer}." }
+                    else if !f.computer.is_empty() && !zlo.mission.afar.read_once(s) { "What it did is on ${f.computer}." } else { "There is nothing to read yet." }
+                let _ = zlo.kit.told(mut v, s.l, "none", line, zlo.mission.optics.reading(p).tint(p.muted), w)
+            }
+            if gives {
+                let (by, made): (str, Vec<zlo.client.mission.MadeFile>) = if files is .Some(b) { (b.thread.clone(), b.files.clone()) } else { (x.thread.clone(), []) }
+                zlo.mission.pictures.view(s, mut v, "mc-sheet-picture", by, made, w, PICTURE_H)
+                zlo.mission.made.slips(s, mut v, "mc-sheet", by, made, change, w, on)
+            }
+        }
+    }
+    let (heading, all) = hands(s, x)
+    let more = all.is_empty() && f.live_subagents > 0
+    if !all.is_empty() {
+        v.col("mc-sheet-subs", ui.Box { w: .Fixed { pt: w + 2.0 * pad }, h: .Hug }) { mut v =>
+            v.col("over", ui.Box { pad: ui.Insets { left: pad, bottom: 4.0 }, ..hung }) { mut v => zlo.kit.line(mut v, s.l, "heading", heading, zlo.mission.optics.small(p).tint(p.faint)) }
+            for h in all { hand(s, mut v, h.key, h.name, h.word, h.sign, w + 2.0 * pad, on, h.send) }
+        }
+    } else if more { v.col("mc-sheet-subs", hung) { mut v => zlo.kit.line(mut v, s.l, "one", if f.live_subagents == 1 { "One subagent is on it." } else { "${f.live_subagents} subagents are on it." }, zlo.mission.optics.line(p).tint(p.muted)) } }
+    if zlo.mission.held.any(s, x.thread) { v.col("mc-sheet-held", hung) { mut v => zlo.mission.held.view(s, mut v, x.thread, w, on) } }
+}
+
+/// How tall a picture of what was made may stand.
+priv const PICTURE_H: f32 = 300.0
+
+priv const FIELD_PT: f32 = 14.0
+priv const FIELD_LINE: f32 = 20.0
+priv const FIELD_LINES: u32 = 6
+
+/// How tall the field stands in `w`; 0 when the thread cannot be written to.
+fn field_height(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) -> f32 {
+    if !hears(s) { return 0.0 }
+    let line = s.l.rem(FIELD_LINE)
+    let laid = zlo.kit.lay(mut v, s.l, [zlo.kit.Span { text: s.mission.sheet.reply.text.clone(), pt: s.l.rem(FIELD_PT), ink: s.l.p.text }], w - 57.0, line)
+    22.0 + std.num.clamp<u32>(laid.lines, 1, FIELD_LINES).to_f32() * line
+}
+
+/// The field to answer or go on in: the thread's own composer, small.
+pub fn field(s: zlo.State, mut v: ui.View<zlo.Msg>, hint: str, w: f32, on: ui.Color) {
+    let p = s.l.p
+    let h = field_height(s, mut v, w)
+    if h <= 0.0 { return }
+    let fill = zlo.mission.optics.wash(p).on(on)
+    let ready = !s.mission.sheet.reply.text.trim().is_empty()
+    v.stack("mc-sheet-field", ui.Box { style: v.style(ui.Style { bg: .Some(fill), radius: 14.0, corners: .Squircle }), w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+        let clear = ui.Color.clear()
+        v.button_box("room", "Message", .Fill, .Fill, v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), radius: 14.0, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() }), msg(.Focus))
+        v.row("in", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .End, pad: ui.Insets { left: 14.0, top: 7.0, right: 7.0, bottom: 7.0 } }) { mut v =>
+            v.col("mc-sheet-input", ui.Box { w: .Fixed { pt: w - 57.0 }, h: .Hug, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
+                zlo.kit.editor(mut v, s.l, "field", s.mission.sheet.reply, zlo.kit.EditorLook {
+                    label: "Message", placeholder: hint.clone(), width: w - 57.0, max_lines: FIELD_LINES, pt: FIELD_PT, line_h: FIELD_LINE, on: .Some(fill), ghost: .Some(p.muted)
+                }, false, { move say => msg(.Say(move say)) })
+            }
+            v.describe(0, FIELD)
+            v.stack("mc-sheet-send", ui.Box.fixed(28.0, 28.0)) { mut v =>
+                if ready { v.button_box("hit", "Send", .Fill, .Fill, v.style(ui.Style { bg: .Some(p.text), hover_bg: .Some(zlo.kit.mix(p.text, p.bg, 0.12)), pressed_bg: .Some(zlo.kit.mix(p.text, p.bg, 0.2)), corners: .Circle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() }), msg(.Send)) }
+                v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => zlo.kit.icon(mut v, "i", zlo.kit.glyphs.ARROW_UP, 16.0, if ready { p.bg } else { p.faint }) }
+                v.decorative()
+            }
+        }
+    }
+}
+
+/// What can be done about it, out of the way and always in one place.
+priv fn acts(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Sheet, f: Facts, w: f32, on: ui.Color) {
+    let here = zlo.mission.thread.held(s, x.thread)
+    let left: Vec<zlo.mission.pane.Word> = []
+    if here && !x.full { left.push(if x.work { zlo.mission.pane.Word { key: "mc-sheet-brief", label: "Show the brief", send: msg(.Work) } } else { zlo.mission.pane.Word { key: "mc-sheet-work", label: "Show the work", send: msg(.Work) } }) }
+    if here { left.push(zlo.mission.pane.Word { key: "mc-sheet-full", label: if x.full { "Back to the garden" } else { "Open full thread" }, send: msg(.Full), tip: if x.full { "Esc" } else { "" } }) }
+    let right: Vec<zlo.mission.pane.Word> = []
+    if !f.project_id.is_empty() {
+        if f.unread { right.push(zlo.mission.pane.Word { key: "mc-sheet-read", label: "Mark read", send: msg(.MarkRead { project: f.project_id.clone() }) }) }
+        right.push(zlo.mission.pane.Word { key: "mc-sheet-keep", label: if f.keep { "Kept" } else { "Keep" }, send: msg(.Keep { project: f.project_id.clone() }), tip: "Kept work stays in the garden until you settle it" })
+        if s.mission.store.can_settle(f.project_id) { right.push(zlo.mission.pane.Word { key: "mc-sheet-settle", label: "Settle", send: .Mission(.Settle { project_id: f.project_id.clone() }), tip: "Put it away into its planet  E" }) }
+    } else if x.past is .Some(past) {
+        // Put away: it comes back to the garden, and is open there.
+        right.push(zlo.mission.pane.Word { key: "mc-sheet-keep", label: "Keep", send: msg(.BringBack { thread: past.thread_id.clone(), keep: true }), tip: "Put it back in the garden, and keep it there" })
+        right.push(zlo.mission.pane.Word { key: "mc-sheet-reopen", label: "Reopen", send: msg(.BringBack { thread: past.thread_id.clone(), keep: false }), tip: "Put it back in the garden" })
+    }
+    let n = right.len()
+    left.append_move(move right)
+    zlo.mission.pane.words(s, mut v, "w", left, n, w, on)
+}
