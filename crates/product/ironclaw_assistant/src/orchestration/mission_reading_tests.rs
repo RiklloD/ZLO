@@ -63,7 +63,10 @@ async fn reading_a_project_reads_its_tasks_that_have_no_thread_here() {
     let project = &map.profiles.iter().find(|p| !p.projects.is_empty());
     let project = &project.expect("a project").projects[0];
     assert_eq!(project.state, MapProjectState::CompleteRead);
-    assert_eq!(project.title, "Here", "unnamed, it is called by its first task");
+    assert_eq!(
+        project.title, "Here",
+        "unnamed, it is called by its first task"
+    );
 
     // What such a task brings later is news again.
     db.connect()

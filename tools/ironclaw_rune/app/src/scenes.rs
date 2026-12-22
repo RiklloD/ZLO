@@ -333,6 +333,11 @@ pub const SCENES: &[Scene] = &[
         crate::mission::fixtures::ledger(s);
         light_theme(s);
     }),
+    ("mission-keys", crate::mission::chrome_scenes::keys),
+    ("mission-keys-light", |s| {
+        crate::mission::chrome_scenes::keys(s);
+        light_theme(s);
+    }),
     ("mission-live", crate::mission::fixtures::live),
     ("mission-file", crate::mission::chrome_scenes::from_file),
     (

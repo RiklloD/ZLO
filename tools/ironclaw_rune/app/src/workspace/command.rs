@@ -68,6 +68,8 @@ enum Cmd {
     StatusBar,
     ToggleScheme,
     Tune,
+    /// Every key of Mission Control (`mission::keys`).
+    Keys,
     Browser,
     Triage,
 }
@@ -92,6 +94,7 @@ impl Cmd {
             Cmd::ToggleScheme => "toggle-scheme".into(),
             Cmd::Tune => "tune".into(),
             Cmd::Browser => "browser".into(),
+            Cmd::Keys => "keys".into(),
             Cmd::Triage => "triage".into(),
         }
     }
@@ -567,6 +570,14 @@ fn entries(s: &State) -> Vec<Entry> {
         profile: None,
     });
     out.push(Entry {
+        cmd: Cmd::Keys,
+        icon: &icons::KEYBOARD,
+        title: "Show every key of Mission Control".into(),
+        hint: "?".into(),
+        hit: None,
+        profile: None,
+    });
+    out.push(Entry {
         cmd: Cmd::Browser,
         icon: &icons::GLOBE,
         title: "Open the web UI in the browser".into(),
@@ -738,6 +749,7 @@ fn run(s: &mut State, cmd: Cmd, tx: &mut Tx) {
         Cmd::ToggleScheme => super::toggle_scheme(s, tx),
         Cmd::Tune => crate::design::tune::toggle(s, tx),
         Cmd::Browser => super::open_in_browser(s, tx),
+        Cmd::Keys => crate::mission::keys::show(s, tx),
         Cmd::Triage => super::triage::start(s),
     }
 }

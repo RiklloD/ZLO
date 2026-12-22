@@ -254,6 +254,26 @@ fn actions(s: &State) -> El {
                 .color(p.text_muted)
                 .group_color(p.text),
         ));
+    let keys = row()
+        .key("mc-keys-toggle")
+        .size(28., 28.)
+        .center()
+        .radius(panels::TOGGLE_RADIUS)
+        .hover_fill(optics::wash(p))
+        .hover_group()
+        .press_scale(crate::design::motion::press())
+        .role("button")
+        .cursor(Cursor::Pointer)
+        .label("Keys")
+        .help("Every key  ?")
+        .on_press(super::keys::toggle)
+        .child(over(
+            s,
+            text("?")
+                .font(optics::word())
+                .color(if m.keys { p.text } else { p.text_muted })
+                .group_color(p.text),
+        ));
     let ledger = pane::history(s);
     let label = if ledger {
         zlo_client::mac_or!("Hide history  ⌘J", "Hide history  Ctrl+J")
@@ -272,6 +292,7 @@ fn actions(s: &State) -> El {
         .center_y()
         .pr(12.)
         .no_window_drag()
+        .child(keys)
         .child(classic)
         .children(work)
 }

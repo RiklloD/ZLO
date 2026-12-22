@@ -19,6 +19,7 @@
 //! | `pane.rs`, `optics.rs` | the glass on the right, the page's type and inks |
 //! | `sheet.rs`, `ask.rs` | a thread's brief, and the question it holds |
 //! | `ledger.rs` | settled history |
+//! | `keys.rs` | the sheet of keys (`?`) |
 //! | `settling.rs` | a project leaving the garden: the toast, undo |
 //! | `command.rs` | what the command menu lists and finds here |
 //! | `live.rs` | the gateway: reads, the hint stream, every change, peers |
@@ -43,6 +44,7 @@ pub mod fixtures;
 pub mod glaze;
 mod index;
 mod input;
+pub mod keys;
 pub mod ledger;
 mod listen;
 pub mod live;
@@ -152,6 +154,8 @@ pub struct MissionState {
     pub desk: desk::Desk,
     /// The open "Parked" or "+ n more" drawer.
     pub drawer: Option<NodeId>,
+    /// The sheet of keys lies over the garden (`?`).
+    pub keys: bool,
     pub toast: Option<Toast>,
     /// The section the garden is narrowed to.
     pub section: Option<String>,

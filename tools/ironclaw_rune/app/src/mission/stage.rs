@@ -395,6 +395,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El 
     }
     page.children(super::drawer::view(s))
         .children(nova::view(s, k))
+        .children(super::keys::view(s))
         .child(super::titlebar::band(s, k))
 }
 

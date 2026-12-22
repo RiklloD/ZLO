@@ -174,7 +174,17 @@ fn turn(s: &mut State, forward: bool, tx: &mut Tx) -> bool {
 /// - `r` reads the next result, `e` settles the open (or selected) read
 ///   project, `l` opens the planet's history, `mod+z` puts the last settled
 ///   project back, `mod+n` opens Nova.
+/// - `?` lays all of these over the garden (`keys.rs`).
 pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // Over the garden lies the sheet of keys: whatever is pressed puts it
+    // down, and does what it says there.
+    if s.mission.keys {
+        tx.animated();
+        s.mission.keys = false;
+        if only_closes(&ev.key) {
+            return true;
+        }
+    }
     if ev.is_command('z') && !ev.mods.shift {
         return undo_settle(s, tx);
     }
@@ -253,6 +263,10 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Right => turn(s, true, tx),
         Key::Text(t) => match t.as_str() {
             " " => round::next(s, tx),
+            "?" => {
+                super::keys::toggle(s, tx);
+                true
+            }
             "0" => {
                 tx.animated();
                 back(s, tx)
@@ -311,6 +325,18 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
             _ => false,
         },
+        _ => false,
+    }
+}
+
+/// What only puts the sheet of keys down: its own two keys, and those that
+/// answer or put away, for what they would act on lies hidden under it.
+fn only_closes(key: &Key) -> bool {
+    match key {
+        Key::Escape | Key::Enter => true,
+        Key::Text(t) => {
+            matches!(t.as_str(), "?" | "e") || t.chars().all(|c| c.is_ascii_digit())
+        }
         _ => false,
     }
 }

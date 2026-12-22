@@ -13,6 +13,7 @@
 //! | `panels.rs` | the sheet, the ledger, the drawer, one `Esc` at a time |
 //! | `catching_up.rs` | `Space`, through everything that happened |
 //! | `settling.rs` | work leaving the garden, and the way back |
+//! | `keys.rs` | the sheet of keys, and that each of them works |
 //! | `gateway.rs` | hints, Nova's hand on the screen, linked computers |
 //! | `finding.rs` | sections, the keyboard's walk, the command menu |
 //! | `opening.rs` | the app opens: the lantern, the planets, then the words |
@@ -25,6 +26,7 @@ mod catching_up;
 mod desk;
 mod finding;
 mod gateway;
+mod keys;
 mod opening;
 mod panels;
 mod pulling;

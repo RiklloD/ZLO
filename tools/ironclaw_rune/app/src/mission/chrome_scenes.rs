@@ -171,6 +171,12 @@ pub fn none(s: &mut State) {
     dock(s);
 }
 
+/// `mission-keys`: every key, over the garden.
+pub fn keys(s: &mut State) {
+    super::fixtures::overview(s);
+    s.mission.keys = true;
+}
+
 /// `mission-drawer`: sixty projects in one profile with a long name, and
 /// the drawer of those past its moons.
 pub fn drawer(s: &mut State) {
