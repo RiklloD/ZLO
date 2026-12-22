@@ -25,10 +25,11 @@ part client blood test client --db "$stores/client"
 part app blood test app --db "$stores/app"
 part kit blood test kit --db "$stores/kit"
 part tls tls
+part shim dev/tls-check --stress
 wait
 
 bad=0
-for f in lint client app kit tls; do
+for f in lint client app kit tls shim; do
   if [ "$(cat "$out/$f.code")" = 0 ]; then echo "ok     $f: $(tail -1 "$out/$f")"; else
     bad=1; echo "FAILED $f"; tail -40 "$out/$f"; fi
 done
