@@ -99,6 +99,12 @@ impl Rig {
             let d = anchor[0].hypot(anchor[2]).max(1.);
             [anchor[0] / d, anchor[2] / d]
         };
+        // Beside an open moon the camera stands over its planet's shoulder:
+        // the half of the garden on that side would lie across the view.
+        let towards = (self.depth.to > 1.5).then(|| {
+            let yaw = self.heading.to + self.ring.to;
+            [yaw.sin(), yaw.cos()]
+        });
         let lamp = lens.see(self.lantern().0);
         if let Some(seen) = lamp {
             set.shades.push(Shade {
@@ -122,7 +128,11 @@ impl Rig {
             if !mine && inside > 0. {
                 let ahead = (at[0] - anchor[0]) * out[0] + (at[2] - anchor[2]) * out[1];
                 let beside = (at[0] - anchor[0]).hypot(at[2] - anchor[2]);
-                let keep = ease(20., -80., ahead) * ease(120., 200., beside);
+                let near = towards.map_or(1., |t| {
+                    let nearer = (at[0] - anchor[0]) * t[0] + (at[2] - anchor[2]) * t[1];
+                    ease(0., -70., nearer)
+                });
+                let keep = ease(20., -80., ahead) * ease(120., 200., beside) * near;
                 // Nor does anything but the lantern pass behind the titlebar.
                 let clear = lens.see(at).map_or(0., |s| {
                     ease(

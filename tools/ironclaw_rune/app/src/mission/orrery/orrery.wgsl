@@ -187,12 +187,12 @@ fn inlay_halo(s: Spoke, light: f32) -> vec3<f32> {
 }
 
 // ---- what a body is made of ----
-struct Skin { col: vec3<f32>, gloss: f32, bump: f32 }
+struct Skin { col: vec3<f32>, gloss: f32, slope: vec3<f32> }
 
 fn skin(kind: f32, seed: f32, tint: vec3<f32>, second: vec3<f32>, q: vec3<f32>, fine: f32) -> Skin {
     var s: Skin;
     s.gloss = 0.85;
-    s.bump = 0.0;
+    s.slope = vec3<f32>(0.0);
     let o = vec3<f32>(seed * 1.7, seed * 0.9, seed * 2.3);
     // Every glaze breaks a little: thin at the edges, pooled in the hollows.
     let tone = 0.9 + 0.2 * cloud(q * 2.6 + o);
@@ -211,7 +211,9 @@ fn skin(kind: f32, seed: f32, tint: vec3<f32>, second: vec3<f32>, q: vec3<f32>, 
         let lip = smoothstep(0.09, 0.0, abs(edge - 0.035));
         s.col = mix(second * (0.86 + 0.28 * noise3(q * 22.0)), tint * tone * (1.0 - 0.28 * lip), cap);
         s.gloss = mix(0.08, 1.0, cap);
-        s.bump = lip * cap * 0.4;
+        // The glaze ran down and stands proud in a lip.
+        let at = saturate(1.0 - abs(edge - 0.035) / 0.09);
+        s.slope = vec3<f32>(0.0, -sign(edge - 0.035) * 6.0 * at * (1.0 - at) * cap * 0.12, 0.0);
     } else if (kind < 3.5) {     // marble
         let v = abs(sin((q.x * 1.3 + q.y * 0.9 + cloud(q * 1.25 + o) * 2.6) * 2.0));
         let vein = pow(1.0 - v, 3.5) * (0.35 + 0.65 * smoothstep(0.35, 0.7, noise3(q * 1.9 + o)));
@@ -230,21 +232,29 @@ fn skin(kind: f32, seed: f32, tint: vec3<f32>, second: vec3<f32>, q: vec3<f32>, 
         s.gloss = 0.6;
     } else if (kind < 6.5) {     // pocked: a volcanic glaze
         var pit = 0.0;
+        var rim = vec4<f32>(0.0);
         for (var i = 0; i < 3; i++) {
             let f = 2.6 * pow(1.9, f32(i));
             let c = q * f + o;
             let g = floor(c - 0.5);
             var near = 9.0;
+            var off = vec3<f32>(0.0);
             for (var x = 0; x < 2; x++) { for (var y = 0; y < 2; y++) { for (var z = 0; z < 2; z++) {
                 let cell = g + vec3<f32>(f32(x), f32(y), f32(z));
                 let at = cell + 0.5 + 0.3 * (vec3<f32>(hash3(cell), hash3(cell + 17.0), hash3(cell + 41.0)) - 0.5);
-                near = min(near, length(c - at) / (0.12 + 0.22 * hash3(cell + 5.0)));
+                let n = length(c - at) / (0.12 + 0.22 * hash3(cell + 5.0));
+                if (n < near) { near = n; off = c - at; }
             } } }
-            pit = max(pit, (1.0 - smoothstep(0.55, 1.0, near)) * (1.0 - 0.22 * f32(i)));
+            let deep = (1.0 - smoothstep(0.55, 1.0, near)) * (1.0 - 0.22 * f32(i));
+            if (deep > pit) {
+                pit = deep;
+                let t = saturate((near - 0.55) / 0.45);
+                rim = vec4<f32>(normalize(off + 1e-5), 6.0 * t * (1.0 - t));
+            }
         }
         s.col = mix(tint * tone, second * 0.5, pit * 0.85);
         s.gloss = 0.3 * (1.0 - pit);
-        s.bump = pit;
+        s.slope = rim.xyz * rim.w * 0.30 * (1.0 - saturate(fine * 14.0));
     } else if (kind < 7.5) {     // speckled stoneware
         let g = noise3(q * 19.0 + o);
         let h = noise3(q * 41.0 + o);
@@ -260,7 +270,10 @@ fn skin(kind: f32, seed: f32, tint: vec3<f32>, second: vec3<f32>, q: vec3<f32>, 
         let a = atan2(q.z, q.x) / TAU * 22.0;
         let f = abs(fract(a) - 0.5) * 2.0;
         s.col = mix(tint * tone, second, smoothstep(0.7, 1.0, f) * 0.35);
-        s.bump = f * smoothstep(1.0, 0.7, abs(q.y));
+        // Each flute is a shallow trough between two ridges.
+        let way = vec3<f32>(-q.z, 0.0, q.x) / max(q.x * q.x + q.z * q.z, 0.02);
+        s.slope = way * sign(fract(a) - 0.5) * f * 0.24
+            * smoothstep(1.0, 0.7, abs(q.y)) * smoothstep(0.12, 0.03, fine);
         s.gloss = 0.5;
     } else if (kind < 10.5) {    // clay
         s.col = tint * (0.86 + 0.28 * noise3(q * 9.0 + o));
@@ -544,11 +557,16 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
             q = vec3<f32>(q.x * cos(tilt) - q.y * sin(tilt), q.x * sin(tilt) + q.y * cos(tilt), q.z);
             let fine = foot / radius;
             let s = skin(info.x, info.y, colour(n0 + 5), colour(n0 + 6), q, fine);
-            var n = n1;
-            if (s.bump > 0.001) {
-                let g = vec3<f32>(dpdx(s.bump), dpdy(s.bump), 0.0);
-                n = normalize(n1 - (right * g.x - up * g.y) * 0.35 * saturate(radius / foot / 60.0));
-            }
+            // Its relief, turned back from the body's own frame. (Never by
+            // screen derivatives: across a tile's edge two pixels of one quad
+            // are at different bodies.)
+            let g0 = vec3<f32>(
+                s.slope.x * cos(tilt) + s.slope.y * sin(tilt),
+                s.slope.y * cos(tilt) - s.slope.x * sin(tilt),
+                s.slope.z,
+            );
+            let g = vec3<f32>(g0.x * ca - g0.z * sa, g0.y, g0.x * sa + g0.z * ca);
+            let n = normalize(n1 - (g - n1 * dot(g, n1)));
             let v = -d;
             let l = normalize(lamp - p);
             let e_lamp = lamp_at(p, n) * power;
