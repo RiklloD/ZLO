@@ -6,10 +6,11 @@ use std::time::Duration;
 use ironclaw_filesystem::PostgresRootFilesystem;
 use ironclaw_filesystem::RootFilesystem;
 use ironclaw_filesystem::{
-    AtomicSubtreeEntry, Capability, CasExpectation, DiskFilesystem, Entry, FileType,
-    FilesystemError, FilesystemOperation, Filter, InMemoryBackend, IndexKey, IndexKind, IndexName,
-    IndexSpec, IndexValue, LibSqlRootFilesystem, OrderedPage, Page, RecordKind, SeqNo,
-    SortDirection,
+    AtomicSubtreeEntry, BackendCapabilities, BackendId, BackendKind, Capability, CasExpectation,
+    CompositeRootFilesystem, ContentKind, DiskFilesystem, Entry, FileType, FilesystemError,
+    FilesystemOperation, Filter, InMemoryBackend, IndexKey, IndexKind, IndexName, IndexPolicy,
+    IndexSpec, IndexValue, LibSqlRootFilesystem, MountDescriptor, OrderedPage, Page, RecordKind,
+    SeqNo, SortDirection, StorageClass,
 };
 use ironclaw_host_api::path::{HostPath, VirtualPath};
 
@@ -2760,6 +2761,112 @@ async fn local_list_dir_page_follows_keyset_contract() {
     list_dir_page_contract(&filesystem, "/projects/paging").await;
 }
 
+/// Shared `subtree_mark` contract: the mark stays while nothing below the
+/// folder changes; a new file, a rewrite and a deletion each move it, and a
+/// file deleted and written again is not taken for the first one. What
+/// happens beside the folder does not count.
+async fn subtree_mark_contract<F: RootFilesystem>(filesystem: &F, base: &str) {
+    let folder = VirtualPath::new(format!("{base}/marked")).unwrap();
+    let file = |leaf: &str| VirtualPath::new(format!("{base}/{leaf}")).unwrap();
+    let mark = || async {
+        filesystem
+            .subtree_mark(&folder)
+            .await
+            .unwrap()
+            .expect("this backend gives a mark")
+    };
+    let write = |leaf: &'static str, text: &'static str| {
+        let path = file(leaf);
+        async move {
+            filesystem.write_file(&path, text.as_bytes()).await.unwrap();
+        }
+    };
+    let empty = mark().await;
+    write("marked/a/one", "1").await;
+    let first = mark().await;
+    assert_ne!(first, empty, "a new file");
+    assert_eq!(mark().await, first, "asking changes nothing");
+    write("marked/a/one", "2").await;
+    let second = mark().await;
+    assert_ne!(second, first, "a file written over");
+    write("marked/b", "b").await;
+    let with_b = mark().await;
+    assert_ne!(with_b, second, "a second file");
+    filesystem.delete(&file("marked/b")).await.unwrap();
+    assert_eq!(mark().await, second, "the folder is as it was before `b`");
+    write("marked/b", "b").await;
+    assert_ne!(mark().await, with_b, "another `b` is not the first one");
+    let settled = mark().await;
+    filesystem
+        .write_file(&file("marked-beside"), b"x")
+        .await
+        .unwrap();
+    filesystem
+        .write_file(&file("other/file"), b"x")
+        .await
+        .unwrap();
+    assert_eq!(mark().await, settled, "a neighbour moved the mark");
+}
+
+#[tokio::test]
+async fn libsql_subtree_mark_moves_with_every_change() {
+    let filesystem = libsql_root().await;
+    subtree_mark_contract(&*filesystem, "/engine/tenants/t1/users/u1/marks").await;
+}
+
+#[tokio::test]
+async fn in_memory_subtree_mark_moves_with_every_change() {
+    let filesystem = InMemoryBackend::new();
+    subtree_mark_contract(&filesystem, "/secrets/leases/marks").await;
+}
+
+fn mark_mount(root: &str) -> MountDescriptor {
+    MountDescriptor {
+        virtual_root: VirtualPath::new(root).unwrap(),
+        backend_id: BackendId::new(root.trim_start_matches('/').replace('/', "-")).unwrap(),
+        backend_kind: BackendKind::MemoryDocuments,
+        storage_class: StorageClass::StructuredRecords,
+        content_kind: ContentKind::SystemState,
+        index_policy: IndexPolicy::NotIndexed,
+        capabilities: BackendCapabilities::in_memory_full(),
+    }
+}
+
+/// The composite answers from the folder's own mount, and gives no mark for
+/// a folder with another mount below it, whose changes it would not see.
+#[tokio::test]
+async fn composite_subtree_mark_covers_one_mount_only() {
+    let mut composite = CompositeRootFilesystem::new();
+    for root in ["/engine", "/engine/nested/inner"] {
+        composite
+            .mount(
+                mark_mount(root),
+                std::sync::Arc::new(InMemoryBackend::new()),
+            )
+            .unwrap();
+    }
+    subtree_mark_contract(&composite, "/engine/plain").await;
+    let above = VirtualPath::new("/engine/nested").unwrap();
+    assert_eq!(composite.subtree_mark(&above).await.unwrap(), None);
+    let inner = VirtualPath::new("/engine/nested/inner").unwrap();
+    assert!(composite.subtree_mark(&inner).await.unwrap().is_some());
+}
+
+/// A folder on disk has no cheap mark: the caller reads it.
+#[tokio::test]
+async fn local_subtree_mark_is_not_offered() {
+    let storage = tempfile::tempdir().unwrap();
+    let mut filesystem = DiskFilesystem::new();
+    filesystem
+        .mount_local(
+            VirtualPath::new("/projects").unwrap(),
+            HostPath::from_path_buf(storage.path().to_path_buf()),
+        )
+        .unwrap();
+    let folder = VirtualPath::new("/projects/any").unwrap();
+    assert_eq!(filesystem.subtree_mark(&folder).await.unwrap(), None);
+}
+
 async fn libsql_root() -> TestLibSqlRootFilesystem {
     let db_dir = tempfile::tempdir().unwrap();
     let db_path = db_dir.path().join("root-filesystem.db");
@@ -3092,6 +3199,14 @@ mod postgres_tests {
             return;
         };
         super::versions_never_repeat_across_delete_and_recreate_contract(&fs, &prefix).await;
+    }
+
+    #[tokio::test]
+    async fn postgres_subtree_mark_moves_with_every_change() {
+        let Some((fs, prefix)) = postgres_root().await else {
+            return;
+        };
+        super::subtree_mark_contract(&fs, &prefix).await;
     }
 
     #[tokio::test]

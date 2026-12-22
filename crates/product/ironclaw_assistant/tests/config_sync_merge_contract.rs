@@ -19,7 +19,9 @@ use ironclaw_assistant::config_sync::notes::{SettingsNotes, SyncNotes};
 use ironclaw_assistant::config_sync::skill_usage::SkillUsageDomainHandler;
 use ironclaw_assistant::config_sync::skills::SkillsDomainHandler;
 use ironclaw_assistant::config_sync::{ConfigSyncError, items};
-use ironclaw_filesystem::InMemoryBackend;
+use ironclaw_filesystem::{
+    FaultInjecting, FilesystemOperation, InMemoryBackend, RootFilesystem as _,
+};
 use ironclaw_host_api::ids::{InvocationId, TenantId, UserId};
 use ironclaw_host_api::resource::ResourceScope;
 use ironclaw_product_contracts::config_sync::{
@@ -716,6 +718,60 @@ async fn skills_arrive_whole_both_ways_and_the_later_edit_wins() {
             .iter()
             .all(|r| r.domains[&ConfigSyncDomain::Skills].applied_count == 0)
     );
+}
+
+/// A linked computer asks for the manifest every 40 seconds, all day. Once
+/// the skills were read, asking again reads none of them, and an edit made
+/// by anything, straight in the store, shows in the very next answer.
+#[tokio::test]
+async fn an_unchanged_skill_is_not_read_again_and_an_edit_shows_at_once() {
+    let files = Arc::new(FaultInjecting::new(InMemoryBackend::new()));
+    let skills =
+        build_scoped_skill_management_port(UserId::new("alice").expect("user"), files.clone());
+    let notes: Arc<dyn SyncNotes> = Arc::new(SettingsNotes::new(Arc::new(InMemoryBackend::new())));
+    let service = ConfigSyncService::new(
+        Arc::new(Identity(MAC)),
+        "/data",
+        "/home/alice",
+        notes.clone(),
+    )
+    .with_handler(Arc::new(
+        // Long enough that only the store's own mark can tell of the edit.
+        SkillsDomainHandler::new(skills.clone(), notes).with_index_ttl(Duration::from_secs(3_600)),
+    ));
+    let digest = || async {
+        service
+            .manifest(caller(), false)
+            .await
+            .expect("manifest")
+            .domains[&ConfigSyncDomain::Skills]
+            .clone()
+    };
+    skills
+        .install_for_scope(scope(), None, DEPLOY)
+        .await
+        .expect("install");
+
+    let first = digest().await;
+    assert_eq!(first.item_count, 1);
+    let read = files.count(FilesystemOperation::ReadFile);
+    assert_eq!(digest().await.hash, first.hash);
+    assert_eq!(
+        files.count(FilesystemOperation::ReadFile),
+        read,
+        "an unchanged skill was read again"
+    );
+
+    let deploy = files
+        .recorded_paths(FilesystemOperation::WriteFile)
+        .into_iter()
+        .find(|path| path.as_str().ends_with("deploy/SKILL.md"))
+        .expect("where the skill is kept");
+    files
+        .write_file(&deploy, format!("{DEPLOY}\nAlso tag it.\n").as_bytes())
+        .await
+        .expect("edit");
+    assert_ne!(digest().await.hash, first.hash, "the edit was missed");
 }
 
 /// Tell `host` (as if from `from`) that `main` is the main computer,

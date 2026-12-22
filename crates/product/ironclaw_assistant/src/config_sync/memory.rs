@@ -36,8 +36,8 @@ pub const CONFLICTS_ROOT: &str = "sync-conflicts";
 /// Folders tried for one conflict copy before the document is left alone.
 const CONFLICT_SLOTS: usize = 4;
 /// How long a computed index answers manifests before documents are read
-/// again (skills use it too). A "nothing changed" check then costs no
-/// document reads; an edit made outside sync shows within this long, and a
+/// again (skills use it too, where the store cannot say that nothing
+/// changed). A "nothing changed" check then costs no document reads; an edit made outside sync shows within this long, and a
 /// pass's own writes forget the index at once. Export and apply always
 /// read afresh.
 pub const INDEX_TTL: Duration = Duration::from_secs(30);

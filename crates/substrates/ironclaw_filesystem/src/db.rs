@@ -75,6 +75,23 @@ pub(crate) fn descendant_path_range(path: &VirtualPath) -> (String, String) {
     // in the normalized virtual path alphabet used by these storage paths.
     (format!("{prefix}/"), format!("{prefix}0"))
 }
+/// Builds [`crate::RootFilesystem::subtree_mark`] from every entry's path
+/// and version, given in path order. No version is used twice for a path,
+/// even across a deletion, so two folders with one mark hold the same.
+#[derive(Default)]
+pub(crate) struct SubtreeMark(blake3::Hasher);
+
+impl SubtreeMark {
+    pub(crate) fn add(&mut self, path: &str, version: u64) {
+        self.0.update(&(path.len() as u64).to_le_bytes());
+        self.0.update(path.as_bytes());
+        self.0.update(&version.to_le_bytes());
+    }
+
+    pub(crate) fn finish(self) -> String {
+        self.0.finalize().to_hex().to_string()
+    }
+}
 pub(crate) fn not_found(path: VirtualPath, operation: FilesystemOperation) -> FilesystemError {
     FilesystemError::NotFound { path, operation }
 }

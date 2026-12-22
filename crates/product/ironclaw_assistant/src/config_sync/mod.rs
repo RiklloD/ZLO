@@ -323,10 +323,14 @@ impl ConfigSyncService {
         // Every domain at once: each reads its own store.
         let digests = futures::future::join_all(self.handlers.iter().map(|(domain, handler)| {
             let ctx = &ctx;
-            async move { (domain, handler.manifest(ctx).await) }
+            async move {
+                let started = std::time::Instant::now();
+                let digest = handler.manifest(ctx).await;
+                (domain, digest, started.elapsed())
+            }
         }))
         .await;
-        for (domain, digest) in digests {
+        for (domain, digest, took) in digests {
             // A domain that cannot be read here is left out, so the others
             // still sync; the carrier only moves domains both sides list.
             let digest = match digest {
@@ -340,6 +344,7 @@ impl ConfigSyncService {
                 domain = domain.as_str(),
                 hash = %digest.hash,
                 item_count = digest.item_count,
+                took_ms = took.as_millis(),
                 "config sync manifest computed"
             );
             domains.insert(*domain, digest);

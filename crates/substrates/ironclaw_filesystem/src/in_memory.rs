@@ -301,6 +301,23 @@ impl RootFilesystem for InMemoryBackend {
             .collect()
     }
 
+    async fn subtree_mark(&self, path: &VirtualPath) -> Result<Option<String>, FilesystemError> {
+        let prefix = with_trailing_slash(path.as_str());
+        let state = self.state.lock().await;
+        let mut below: Vec<(&str, u64)> = state
+            .entries
+            .iter()
+            .filter(|(entry, _)| entry.as_str().starts_with(&prefix))
+            .map(|(entry, stored)| (entry.as_str(), stored.version.get()))
+            .collect();
+        below.sort_unstable();
+        let mut mark = crate::db::SubtreeMark::default();
+        for (entry, version) in below {
+            mark.add(entry, version);
+        }
+        Ok(Some(mark.finish()))
+    }
+
     async fn stat(&self, path: &VirtualPath) -> Result<FileStat, FilesystemError> {
         let state = self.state.lock().await;
         if let Some(stored) = state.entries.get(path) {

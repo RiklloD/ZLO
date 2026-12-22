@@ -16,7 +16,7 @@ use crate::{
     SkillUpdateRequest, SkillUpdateResult, install_skill, list_skills,
     management::{
         SKILL_FILE_NAME, SkillBundleSnapshot, USER_SKILLS_ROOT, capture_skill_bundle,
-        replace_skill_bundle, restore_skill_bundle,
+        replace_skill_bundle, restore_skill_bundle, user_skills_mark,
     },
     read_skill_content, remove_skill, search_skills, update_skill,
 };
@@ -159,6 +159,18 @@ impl ScopedSkillManagementPort {
             name: snapshot.name,
             source,
         })
+    }
+
+    /// A short text for the person's skills as they are now, made without
+    /// reading them: while it stays the same, whatever was computed from
+    /// their files still holds. `None`: the store cannot tell without
+    /// reading. Take it before reading the skills.
+    pub async fn change_mark_for_scope(
+        &self,
+        scope: ResourceScope,
+    ) -> Result<Option<String>, ScopedSkillManagementError> {
+        let context = self.context_for_scope(scope)?;
+        Ok(user_skills_mark(&context).await?)
     }
 
     /// Every file of one of the person's skills, by its path inside the

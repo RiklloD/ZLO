@@ -11,10 +11,11 @@ use ironclaw_host_api::path::VirtualPath;
 
 use crate::backend::{EventRecord, StorageTxn};
 use crate::db::{
-    db_error, direct_children, directory_append_error, directory_write_error, entry_from_parts,
-    escape_like_literal, escape_like_with_trailing_wildcard, infrastructure_pg_error, is_not_found,
-    not_found, page_offset_to_i64, record_version_from_i64, record_version_to_i64, seq_no_from_i64,
-    sql_index_name, system_time_from_unix_seconds, virtual_path_prefixes,
+    SubtreeMark, db_error, direct_children, directory_append_error, directory_write_error,
+    entry_from_parts, escape_like_literal, escape_like_with_trailing_wildcard,
+    infrastructure_pg_error, is_not_found, not_found, page_offset_to_i64, record_version_from_i64,
+    record_version_to_i64, seq_no_from_i64, sql_index_name, system_time_from_unix_seconds,
+    virtual_path_prefixes,
 };
 use crate::vector::{cosine_similarity, decode_embedding_blob};
 use crate::{
@@ -934,6 +935,26 @@ impl RootFilesystem for PostgresRootFilesystem {
                 })
             })
             .collect()
+    }
+
+    async fn subtree_mark(&self, path: &VirtualPath) -> Result<Option<String>, FilesystemError> {
+        let client = self.client().await?;
+        let (prefix_lower, prefix_upper) = descendant_path_range(path);
+        let rows = cached_query(
+            &client,
+            "SELECT path, version FROM root_filesystem_entries \
+             WHERE path >= $1 AND path < $2 ORDER BY path COLLATE \"C\"",
+            &[&prefix_lower, &prefix_upper],
+        )
+        .await
+        .map_err(|error| db_error(path.clone(), FilesystemOperation::ListDir, error))?;
+        let mut mark = SubtreeMark::default();
+        for row in rows {
+            let entry: &str = row.get("path");
+            let version: i64 = row.get("version");
+            mark.add(entry, version.max(0) as u64);
+        }
+        Ok(Some(mark.finish()))
     }
 
     async fn stat(&self, path: &VirtualPath) -> Result<FileStat, FilesystemError> {

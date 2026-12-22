@@ -111,15 +111,37 @@ impl Arriving {
     }
 }
 
+/// An index, and what it was made from.
+struct Cached {
+    at: Instant,
+    /// Whose skills (tenant, user).
+    who: String,
+    /// The store's change mark from just before the bundles were read. With
+    /// one, the index holds until the mark moves, however long that takes;
+    /// without one it holds for [`super::memory::INDEX_TTL`].
+    mark: Option<String>,
+    index: Index,
+}
+
+impl Cached {
+    fn holds(&self, who: &str, mark: Option<&str>, ttl: Duration) -> bool {
+        self.who == who
+            && match (mark, self.mark.as_deref()) {
+                (Some(now), Some(then)) => now == then,
+                _ => self.at.elapsed() < ttl,
+            }
+    }
+}
+
 pub struct SkillsDomainHandler {
     skills: Arc<ScopedSkillManagementPort>,
     /// Where a skill's bundle is copied before a pass replaces it.
     notes: Arc<dyn super::notes::SyncNotes>,
     index_ttl: Duration,
-    /// The last index per caller (tenant, user), while it is fresh: a
-    /// manifest check answers from it instead of reading every bundle.
-    /// Export and apply always read afresh (and refresh it).
-    cached: Mutex<Option<(Instant, String, Index)>>,
+    /// The last index made: a manifest check answers from it instead of
+    /// reading every bundle. Export and apply always read afresh (and
+    /// refresh it).
+    cached: Mutex<Option<Cached>>,
     /// Skills arriving here in parts.
     arriving: Mutex<Arriving>,
     /// The large bundle being sent in parts (when read, caller, name), so
@@ -142,7 +164,7 @@ impl SkillsDomainHandler {
         }
     }
 
-    /// Tests: read bundles on every manifest.
+    /// How long an index holds where the store gives no change mark.
     pub fn with_index_ttl(mut self, ttl: Duration) -> Self {
         self.index_ttl = ttl;
         self
@@ -156,28 +178,41 @@ impl SkillsDomainHandler {
         )
     }
 
-    /// [`Self::index`] for `ctx`'s caller; `fresh: false` answers from a
-    /// recent read.
+    /// [`Self::index`] for `ctx`'s caller; `fresh: false` answers from the
+    /// last read while no skill changed.
     async fn index_for(
         &self,
         ctx: &ConfigSyncContext,
         fresh: bool,
     ) -> Result<Index, ConfigSyncError> {
         let who = Self::who(ctx);
+        let scope = caller_skill_scope(ctx.caller.clone());
+        // Taken before the bundles are read: a skill written meanwhile
+        // moves it, and the next check reads again.
+        let mark = match self.skills.change_mark_for_scope(scope.clone()).await {
+            Ok(mark) => mark,
+            Err(error) => {
+                tracing::debug!(%error, "config sync: no change mark for skills");
+                None
+            }
+        };
         if !fresh
-            && let Some((at, whose, index)) = self
+            && let Some(cached) = self
                 .cached
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .as_ref()
-            && *whose == who
-            && at.elapsed() < self.index_ttl
+            && cached.holds(&who, mark.as_deref(), self.index_ttl)
         {
-            return Ok(index.clone());
+            return Ok(cached.index.clone());
         }
-        let index = self.index(&caller_skill_scope(ctx.caller.clone())).await?;
-        *self.cached.lock().unwrap_or_else(PoisonError::into_inner) =
-            Some((Instant::now(), who, index.clone()));
+        let index = self.index(&scope).await?;
+        *self.cached.lock().unwrap_or_else(PoisonError::into_inner) = Some(Cached {
+            at: Instant::now(),
+            who,
+            mark,
+            index: index.clone(),
+        });
         Ok(index)
     }
 

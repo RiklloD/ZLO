@@ -696,6 +696,20 @@ where
         result
     }
 
+    /// [`RootFilesystem::subtree_mark`] of a folder the caller may list.
+    pub async fn subtree_mark(
+        &self,
+        scope: &ResourceScope,
+        path: &ScopedPath,
+    ) -> Result<Option<String>, FilesystemError> {
+        let started_at = live_latency_started_at();
+        let (virtual_path, _) =
+            self.resolve_read_root_aware(scope, path, FilesystemOperation::ListDir)?;
+        let result = self.root.subtree_mark(&virtual_path).await;
+        trace_fs_latency("subtree_mark", path, started_at, &result, None);
+        result
+    }
+
     pub async fn stat(
         &self,
         scope: &ResourceScope,

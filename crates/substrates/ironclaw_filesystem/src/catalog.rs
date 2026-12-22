@@ -396,6 +396,19 @@ impl RootFilesystem for CompositeRootFilesystem {
             .await
     }
 
+    async fn subtree_mark(&self, path: &VirtualPath) -> Result<Option<String>, FilesystemError> {
+        // A mount further down keeps its own entries, which the folder's
+        // backend does not see.
+        let mounted_below = self.mounts.iter().any(|mount| {
+            let root = mount.descriptor.virtual_root.as_str();
+            root != path.as_str() && path_prefix_matches(path.as_str(), root)
+        });
+        if mounted_below {
+            return Ok(None);
+        }
+        self.matching_mount(path)?.backend.subtree_mark(path).await
+    }
+
     async fn stat(&self, path: &VirtualPath) -> Result<FileStat, FilesystemError> {
         self.matching_mount(path)?.backend.stat(path).await
     }

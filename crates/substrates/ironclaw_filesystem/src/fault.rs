@@ -426,6 +426,11 @@ where
         self.inner.ensure_index(path, spec).await
     }
 
+    async fn subtree_mark(&self, path: &VirtualPath) -> Result<Option<String>, FilesystemError> {
+        self.gate(FilesystemOperation::ListDir, path)?;
+        self.inner.subtree_mark(path).await
+    }
+
     async fn stat(&self, path: &VirtualPath) -> Result<FileStat, FilesystemError> {
         self.gate(FilesystemOperation::Stat, path)?;
         self.inner.stat(path).await

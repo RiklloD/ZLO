@@ -275,6 +275,19 @@ short page. The local backend stats only the entries it returns, and skips —
 then refills past — an entry deleted between enumeration and `stat`. Pinned by
 `list_dir_page_contract` in `tests/db_root_filesystem_contract.rs`.
 
+## Asking whether a folder changed
+
+`subtree_mark(path)` gives a short text for every entry below `path` as it is
+now, made from paths and versions without reading contents. The same mark
+means the same entries: invariant 9 keeps a version from ever coming back for
+a path. A caller that keeps something computed from a whole folder (a digest
+of every skill, say) compares marks instead of reading the folder again; read
+the mark *before* the folder, so a write that lands in between is noticed the
+next time. It answers `None` where that cannot be told cheaply (the local
+disk, the HSM surface, a folder with another mount below it), and the caller
+then reads. Event logs and sequences do not move it. Pinned by
+`subtree_mark_contract` in `tests/db_root_filesystem_contract.rs`.
+
 ## When you're editing this crate
 
 - Run the full crate tests:

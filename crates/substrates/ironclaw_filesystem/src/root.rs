@@ -127,6 +127,19 @@ pub trait RootFilesystem: Send + Sync {
         Ok(entries)
     }
 
+    /// A short text that stands for every entry below `path` as it is now:
+    /// it stays the same until one of them is written, created or deleted.
+    /// No contents are read, so a caller that keeps something computed from
+    /// a whole folder can ask whether it still holds.
+    ///
+    /// Compare it with an earlier mark of the same folder only; it says
+    /// nothing else. Event logs and sequences are not entries and do not
+    /// move it. `None`: this backend cannot tell without reading, so the
+    /// caller reads.
+    async fn subtree_mark(&self, _path: &VirtualPath) -> Result<Option<String>, FilesystemError> {
+        Ok(None)
+    }
+
     /// Filtered query over `prefix`. Returns the materialized entries
     /// matching `filter`. Backends without `query` capability return
     /// [`FilesystemError::Unsupported`].

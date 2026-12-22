@@ -13,11 +13,11 @@ use ironclaw_libsql_runtime::{
 
 use crate::backend::{EventRecord, StorageTxn};
 use crate::db::{
-    descendant_path_range, direct_children, directory_append_error, directory_write_error,
-    entry_from_parts, escape_like_literal, escape_like_with_trailing_wildcard,
-    infrastructure_libsql_error, is_not_found, libsql_db_error, not_found, page_offset_to_i64,
-    record_version_from_i64, record_version_to_i64, seq_no_from_i64, sql_index_name,
-    system_time_from_unix_seconds, virtual_path_prefixes,
+    SubtreeMark, descendant_path_range, direct_children, directory_append_error,
+    directory_write_error, entry_from_parts, escape_like_literal,
+    escape_like_with_trailing_wildcard, infrastructure_libsql_error, is_not_found, libsql_db_error,
+    not_found, page_offset_to_i64, record_version_from_i64, record_version_to_i64, seq_no_from_i64,
+    sql_index_name, system_time_from_unix_seconds, virtual_path_prefixes,
 };
 use crate::vector::{cosine_similarity, decode_embedding_blob};
 use crate::{
@@ -37,6 +37,10 @@ pub struct LibSqlRootFilesystem {
     ordered_spec_resolution: crate::index::OrderedSpecResolutionCache,
 }
 const LIBSQL_CHILD_ENTRIES_SQL: &str = "SELECT path, length(contents), is_dir \
+    FROM root_filesystem_entries \
+    WHERE path >= ?1 AND path < ?2 \
+    ORDER BY path";
+const LIBSQL_SUBTREE_MARK_SQL: &str = "SELECT path, version \
     FROM root_filesystem_entries \
     WHERE path >= ?1 AND path < ?2 \
     ORDER BY path";
@@ -1288,6 +1292,26 @@ impl RootFilesystem for LibSqlRootFilesystem {
             return Err(not_found(path.clone(), FilesystemOperation::ListDir));
         }
         Ok(page)
+    }
+
+    async fn subtree_mark(&self, path: &VirtualPath) -> Result<Option<String>, FilesystemError> {
+        let failed = |error| libsql_db_error(path.clone(), FilesystemOperation::ListDir, error);
+        let conn = self.read_connection().await?;
+        let (prefix_lower, prefix_upper) = descendant_path_range(path);
+        let mut rows = conn
+            .query(
+                LIBSQL_SUBTREE_MARK_SQL,
+                libsql::params![prefix_lower, prefix_upper],
+            )
+            .await
+            .map_err(failed)?;
+        let mut mark = SubtreeMark::default();
+        while let Some(row) = rows.next().await.map_err(failed)? {
+            let entry: String = row.get(0).map_err(failed)?;
+            let version: i64 = row.get(1).map_err(failed)?;
+            mark.add(&entry, version.max(0) as u64);
+        }
+        Ok(Some(mark.finish()))
     }
 
     async fn stat(&self, path: &VirtualPath) -> Result<FileStat, FilesystemError> {
@@ -3511,7 +3535,11 @@ mod tests {
             "/tenants/tenant/users/user/secrets/product-auth0"
         );
         let conn = fs.read_connection().await.unwrap();
-        for query in [LIBSQL_CHILD_ENTRIES_SQL, LIBSQL_HAS_CHILD_ENTRY_SQL] {
+        for query in [
+            LIBSQL_CHILD_ENTRIES_SQL,
+            LIBSQL_SUBTREE_MARK_SQL,
+            LIBSQL_HAS_CHILD_ENTRY_SQL,
+        ] {
             let explain_sql = format!("EXPLAIN QUERY PLAN {query}");
             let mut rows = conn
                 .query(

@@ -134,6 +134,10 @@ impl RootFilesystem for SkillManagementRootFilesystem {
         self.inner.list_dir_bounded(path, max_entries).await
     }
 
+    async fn subtree_mark(&self, path: &VirtualPath) -> Result<Option<String>, FilesystemError> {
+        self.inner.subtree_mark(path).await
+    }
+
     async fn stat(&self, path: &VirtualPath) -> Result<FileStat, FilesystemError> {
         self.inner.stat(path).await
     }
@@ -898,17 +902,34 @@ async fn list_skill_root_entries_bounded(
     list_skill_root_entries_with(context, scoped_root, Some(max_entries)).await
 }
 
+/// [`RootFilesystem::subtree_mark`] of the person's own skills: the same
+/// until a file of any of them is written, added or removed.
+pub(super) async fn user_skills_mark(
+    context: &SkillManagementContext,
+) -> Result<Option<String>, SkillManagementError> {
+    let root = skill_root(USER_SKILLS_ROOT)?;
+    context
+        .filesystem
+        .subtree_mark(&context.scope, &root)
+        .await
+        .map_err(filesystem_error)
+}
+
+fn skill_root(scoped_root: &str) -> Result<ScopedPath, SkillManagementError> {
+    ScopedPath::new(scoped_root).map_err(|error| {
+        SkillManagementError::with_reason(
+            SkillManagementErrorKind::InvalidInput,
+            format!("invalid skill root path: {error}"),
+        )
+    })
+}
+
 async fn list_skill_root_entries_with(
     context: &SkillManagementContext,
     scoped_root: &str,
     max_entries: Option<usize>,
 ) -> Result<Vec<DirEntry>, SkillManagementError> {
-    let root = ScopedPath::new(scoped_root).map_err(|error| {
-        SkillManagementError::with_reason(
-            SkillManagementErrorKind::InvalidInput,
-            format!("invalid skill root path: {error}"),
-        )
-    })?;
+    let root = skill_root(scoped_root)?;
     let result = match max_entries {
         Some(max_entries) => {
             context
