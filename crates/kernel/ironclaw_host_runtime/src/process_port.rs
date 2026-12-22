@@ -18,6 +18,7 @@ use async_trait::async_trait;
 use ironclaw_host_api::{
     action::NetworkScheme,
     http::RuntimeCredentialTarget,
+    path::PROJECT_ALIAS,
     process::{
         CommandExecutionOutput, CommandExecutionRequest, CredentialedSandboxCommandRequest,
         RuntimeProcessError, SandboxCommandCredential, SandboxCommandCredentialBinding,
@@ -330,6 +331,23 @@ fn validate_credential_bindings(
     Ok(())
 }
 
+/// The folder a conversation works in.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProjectFolder {
+    /// Canonical, on this computer.
+    pub path: PathBuf,
+    /// What a command there is told besides: whose commits it makes, which
+    /// git would read from the home folder commands do not have.
+    pub env: HashMap<String, String>,
+}
+
+/// Which folder a conversation works in, where it has one: the file tools have
+/// it at [`PROJECT_ALIAS`], and commands start in it.
+pub trait ProjectFolderLookup: std::fmt::Debug + Send + Sync {
+    /// The folder of the thread `scope` names, as its run has it.
+    fn project_folder(&self, scope: &ResourceScope) -> Option<ProjectFolder>;
+}
+
 /// Host-process command environment handling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum HostProcessEnvMode {
@@ -359,6 +377,7 @@ pub struct HostProcessPort {
     /// agent wrote `scripts/egfr.py` through `write_file`, ran `python3 scripts/egfr.py` in the shell,
     /// and landed three directories above its own file with no error from either side.
     workspace_scoped_per_caller: bool,
+    projects: Option<Arc<dyn ProjectFolderLookup>>,
 }
 
 impl HostProcessPort {
@@ -367,6 +386,7 @@ impl HostProcessPort {
             env_mode: HostProcessEnvMode::Scrubbed,
             workdir_aliases: Vec::new(),
             workspace_scoped_per_caller: false,
+            projects: None,
         }
     }
 
@@ -375,6 +395,7 @@ impl HostProcessPort {
             env_mode: HostProcessEnvMode::Inherited,
             workdir_aliases: Vec::new(),
             workspace_scoped_per_caller: false,
+            projects: None,
         }
     }
 
@@ -393,17 +414,40 @@ impl HostProcessPort {
         &self,
         scope: &ironclaw_host_api::resource::ResourceScope,
     ) -> Vec<HostWorkdirAlias> {
-        if !self.workspace_scoped_per_caller {
-            return self.workdir_aliases.clone();
+        let mut aliases = self.workdir_aliases.clone();
+        if self.workspace_scoped_per_caller {
+            for alias in &mut aliases {
+                if let Some(theirs) = alias.scoped_to_caller(scope) {
+                    *alias = theirs;
+                }
+            }
         }
-        self.workdir_aliases
-            .iter()
-            .map(|alias| {
-                alias
-                    .scoped_to_caller(scope)
-                    .unwrap_or_else(|| alias.clone())
-            })
-            .collect()
+        let project = self.projects.as_ref().and_then(|p| p.project_folder(scope));
+        if let Some(project) = project {
+            match HostWorkdirAlias::try_new(PROJECT_ALIAS, project.path) {
+                Ok(alias) => aliases.push(alias),
+                Err(reason) => tracing::debug!(%reason, "a project folder has no alias"),
+            }
+        }
+        aliases
+    }
+
+    /// `extra_env` of a command, and what one in the project is told.
+    fn env_for(
+        &self,
+        scope: &ResourceScope,
+        extra: HashMap<String, String>,
+    ) -> HashMap<String, String> {
+        let project = self.projects.as_ref().and_then(|p| p.project_folder(scope));
+        let mut env = project.map(|p| p.env).unwrap_or_default();
+        env.extend(extra);
+        env
+    }
+
+    /// Commands of a conversation that works in a folder start there.
+    pub fn with_project_folders(mut self, projects: Arc<dyn ProjectFolderLookup>) -> Self {
+        self.projects = Some(projects);
+        self
     }
 
     pub fn with_workdir_alias(
@@ -445,7 +489,12 @@ impl HostProcessPort {
             .map(Duration::from_secs)
             .unwrap_or(DEFAULT_COMMAND_TIMEOUT);
         let command = rewrite_local_host_command_aliases(&request.command, &aliases);
-        let mut command = local_command(&command, &cwd, &request.extra_env, self.env_mode);
+        let at = Place {
+            cwd: &cwd,
+            home: home_for(&aliases, &cwd),
+        };
+        let env = self.env_for(&request.scope, request.extra_env);
+        let mut command = local_command(&command, at, &env, self.env_mode);
         let child = command.spawn().map_err(|e| {
             RuntimeProcessError::ExecutionFailed(format!("Failed to spawn command: {e}"))
         })?;
@@ -480,17 +529,21 @@ impl RuntimeProcessPort for HostProcessPort {
         let aliases = self.aliases_for(&request.scope);
         // A command that names no folder starts where the file tools write:
         // one place for both, as `/workspace` is one place for both.
+        // A conversation with a folder of its own works in that.
         let theirs =
             self.workspace_scoped_per_caller && aliases.iter().any(HostWorkdirAlias::is_workspace);
-        let workdir = request
-            .workdir
-            .as_deref()
-            .or(theirs.then_some(WORKSPACE_WORKDIR_ALIAS));
+        let start = if aliases.iter().any(HostWorkdirAlias::is_project) {
+            Some(PROJECT_ALIAS)
+        } else {
+            theirs.then_some(WORKSPACE_WORKDIR_ALIAS)
+        };
+        let workdir = request.workdir.as_deref().or(start);
         let cwd = resolve_local_host_workdir(workdir, &aliases).map_err(|e| {
             RuntimeProcessError::ExecutionFailed(format!("cannot determine working directory: {e}"))
         })?;
+        let home = home_for(&aliases, &cwd);
         if self.workspace_scoped_per_caller {
-            ensure_caller_workspace(&aliases, &cwd).await?;
+            ensure_caller_workspace(&aliases, home).await?;
         }
         let timeout = request
             .timeout_secs
@@ -508,9 +561,9 @@ impl RuntimeProcessPort for HostProcessPort {
         let (output, exit_code) = execute_local_command(
             &request.scope,
             &command,
-            &cwd,
+            Place { cwd: &cwd, home },
             timeout,
-            &request.extra_env,
+            &self.env_for(&request.scope, request.extra_env),
             self.env_mode,
         )
         .await?;
@@ -538,7 +591,8 @@ impl RuntimeProcessPort for HostProcessPort {
     }
 }
 
-/// Create the caller's scoped workspace root when the command runs inside it.
+/// Create the caller's scoped workspace root when the command runs inside it,
+/// or has it for its home.
 ///
 /// Per-caller scoping maps `/workspace` to `<root>/tenants/<t>/users/<u>`, but nothing
 /// else guarantees that directory exists on disk (the file tools may write through a
@@ -547,11 +601,11 @@ impl RuntimeProcessPort for HostProcessPort {
 /// a missing subdirectory the model asked for still fails, as it should.
 async fn ensure_caller_workspace(
     aliases: &[HostWorkdirAlias],
-    cwd: &Path,
+    home: &Path,
 ) -> Result<(), RuntimeProcessError> {
     let Some(root) = aliases
         .iter()
-        .find(|alias| alias.is_workspace() && cwd.starts_with(alias.host_path()))
+        .find(|alias| alias.is_workspace() && home.starts_with(alias.host_path()))
         .map(HostWorkdirAlias::host_path)
     else {
         return Ok(());
@@ -561,13 +615,34 @@ async fn ensure_caller_workspace(
     })
 }
 
-/// `sh -c <cmd>` in `workdir` in its own process group, with the port's
+/// Where a command runs, and what it has for `HOME`.
+#[derive(Clone, Copy)]
+struct Place<'a> {
+    cwd: &'a Path,
+    home: &'a Path,
+}
+
+/// `HOME` of a command that runs in `cwd`: that folder, unless it is in the
+/// person's project. What programs keep in a home (caches, histories,
+/// settings) has no place among the person's files: the workspace takes it.
+fn home_for<'a>(aliases: &'a [HostWorkdirAlias], cwd: &'a Path) -> &'a Path {
+    let in_project = aliases
+        .iter()
+        .any(|alias| alias.is_project() && cwd.starts_with(alias.host_path()));
+    let workspace = aliases.iter().find(|alias| alias.is_workspace());
+    match workspace {
+        Some(workspace) if in_project => workspace.host_path(),
+        _ => cwd,
+    }
+}
+
+/// `sh -c <cmd>` at `at` in its own process group, with the port's
 /// environment (scrubbed to `SAFE_ENV_VARS` unless inherited) plus
 /// `extra_env`, stdin closed and both output streams piped. Shared by the
 /// run-to-completion path and [`HostProcessPort::spawn_streaming`].
 fn local_command(
     cmd: &str,
-    workdir: &Path,
+    at: Place<'_>,
     extra_env: &HashMap<String, String>,
     env_mode: HostProcessEnvMode,
 ) -> Command {
@@ -593,13 +668,13 @@ fn local_command(
                 }
             }
             // Keep shell "~" expansion available without exposing the host user's home.
-            command.env("HOME", workdir);
+            command.env("HOME", at.home);
         }
         HostProcessEnvMode::Inherited => {}
     }
     command.envs(extra_env);
     command
-        .current_dir(workdir)
+        .current_dir(at.cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -610,12 +685,12 @@ fn local_command(
 async fn execute_local_command(
     scope: &ResourceScope,
     cmd: &str,
-    workdir: &Path,
+    at: Place<'_>,
     timeout: Duration,
     extra_env: &HashMap<String, String>,
     env_mode: HostProcessEnvMode,
 ) -> Result<(CapturedCommandOutput, i32), RuntimeProcessError> {
-    let mut command = local_command(cmd, workdir, extra_env, env_mode);
+    let mut command = local_command(cmd, at, extra_env, env_mode);
     let mut child = command.spawn().map_err(|e| {
         RuntimeProcessError::ExecutionFailed(format!("Failed to spawn command: {e}"))
     })?;
@@ -715,6 +790,13 @@ async fn terminate_child_tree(child: &mut tokio::process::Child) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn here(dir: &Path) -> Place<'_> {
+        Place {
+            cwd: dir,
+            home: dir,
+        }
+    }
     use crate::process_output::COMMAND_MAX_OUTPUT_SIZE;
     #[cfg(unix)]
     use ironclaw_host_api::process::SavedCommandOutputSanitization;
@@ -1241,7 +1323,7 @@ mod tests {
         let run = execute_local_command(
             &scope,
             "(sleep 1; touch survived) & sleep 30",
-            &dir,
+            here(&dir),
             Duration::from_secs(60),
             &env,
             HostProcessEnvMode::Scrubbed,
@@ -1268,7 +1350,7 @@ mod tests {
         let (output, exit_code) = execute_local_command(
             &ResourceScope::system(),
             "yes a | head -c 70000; printf 'MIDDLE-FROM-COMMAND'; yes z | head -c 70000",
-            workdir.path(),
+            here(workdir.path()),
             Duration::from_secs(5),
             &HashMap::new(),
             HostProcessEnvMode::Scrubbed,
@@ -1300,7 +1382,7 @@ mod tests {
         let (output, exit_code) = execute_local_command(
             &ResourceScope::system(),
             "printf '%s' \"$HOME\"",
-            workdir.path(),
+            here(workdir.path()),
             Duration::from_secs(5),
             &HashMap::new(),
             HostProcessEnvMode::Scrubbed,
@@ -1322,7 +1404,7 @@ mod tests {
         let (output, exit_code) = execute_local_command(
             &ResourceScope::system(),
             "printf '%s\\n%s' \"$HOME\" \"$IRONCLAW_REBORN_SENTINEL\"",
-            workdir.path(),
+            here(workdir.path()),
             Duration::from_secs(5),
             &HashMap::from([(
                 "IRONCLAW_REBORN_SENTINEL".to_string(),
@@ -1427,6 +1509,46 @@ mod tests {
         let output = port.run_command(bare).await.expect("command succeeds");
         assert_eq!(output.output, "/workspace beds");
 
+        // One whose conversation works in a folder of the person's starts in
+        // that, and leaves nothing there it did not mean to: what programs
+        // keep in a home goes to the workspace.
+        let project = tempfile::tempdir().expect("project");
+        let project = project.path().canonicalize().expect("project");
+        std::fs::write(project.join("beds.txt"), "leeks").expect("the person's file");
+        #[derive(Debug)]
+        struct Works(PathBuf);
+        impl ProjectFolderLookup for Works {
+            fn project_folder(&self, _: &ResourceScope) -> Option<ProjectFolder> {
+                Some(ProjectFolder {
+                    path: self.0.clone(),
+                    env: HashMap::from([("GIT_AUTHOR_NAME".to_string(), "Robin".to_string())]),
+                })
+            }
+        }
+        let port = HostProcessPort::new()
+            .with_workdir_alias("/workspace", workspace_root.clone())
+            .with_workspace_scoped_per_caller(true)
+            .with_project_folders(Arc::new(Works(project.clone())));
+        let run = |workdir: Option<&str>, command: &str| CommandExecutionRequest {
+            command: command.to_string(),
+            workdir: workdir.map(str::to_string),
+            ..request("/workspace")
+        };
+        let say = "printf '%s %s %s ' \"$PWD\" \"$HOME\" \"$GIT_AUTHOR_NAME\"; cat ";
+        let output = port
+            .run_command(run(None, &format!("{say} beds.txt")))
+            .await;
+        assert_eq!(
+            output.expect("runs").output,
+            "/project /workspace Robin leeks"
+        );
+        let other = run(Some("/workspace"), &format!("{say} /project/beds.txt"));
+        let output = port.run_command(other).await;
+        assert_eq!(
+            output.expect("runs").output,
+            "/workspace /workspace Robin leeks"
+        );
+
         // Only the scoped root is created; a missing subdirectory still fails.
         let missing = port.run_command(request("/workspace/missing")).await;
         assert!(missing.is_err());
@@ -1492,7 +1614,7 @@ mod tests {
         let (output, exit_code) = execute_local_command(
             &ResourceScope::system(),
             "echo %HOME%",
-            workdir.path(),
+            here(workdir.path()),
             Duration::from_secs(5),
             &HashMap::new(),
             HostProcessEnvMode::Scrubbed,

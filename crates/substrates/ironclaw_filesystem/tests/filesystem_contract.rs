@@ -882,6 +882,45 @@ async fn duplicate_backend_mount_is_rejected() {
     assert!(matches!(err, FilesystemError::MountConflict { .. }));
 }
 
+/// A folder the person chose while the process runs is mounted then, into a
+/// filesystem that is shared already, and contained like one from the start.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_folder_chosen_later_is_mounted_and_contained() {
+    let storage = tempdir().unwrap();
+    let (project, beside) = (
+        storage.path().join("project"),
+        storage.path().join("beside"),
+    );
+    for dir in [&project, &beside] {
+        std::fs::create_dir(dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "words").unwrap();
+    }
+    std::os::unix::fs::symlink(beside.join("a.txt"), project.join("way.txt")).unwrap();
+    let mut disk = DiskFilesystem::new();
+    disk.mount_local(
+        VirtualPath::new("/projects").unwrap(),
+        HostPath::from_path_buf(beside.clone()),
+    )
+    .unwrap();
+    let root = std::sync::Arc::new(disk);
+    let at = |path: &str| VirtualPath::new(format!("/projects/folders/one{path}")).unwrap();
+    assert!(root.read_file(&at("/a.txt")).await.is_err(), "not yet");
+
+    let mount =
+        |dir: &std::path::Path| root.mount_folder(at(""), HostPath::from_path_buf(dir.into()));
+    mount(&project).unwrap();
+    mount(&project).expect("the same one again");
+    assert!(matches!(
+        mount(&beside).unwrap_err(),
+        FilesystemError::MountConflict { .. }
+    ));
+    assert_eq!(root.read_file(&at("/a.txt")).await.unwrap(), b"words");
+    root.write_file(&at("/src/b.txt"), b"new").await.unwrap();
+    assert_eq!(std::fs::read(project.join("src/b.txt")).unwrap(), b"new");
+    assert!(root.read_file(&at("/way.txt")).await.is_err(), "a way out");
+}
+
 #[tokio::test]
 async fn nonexistent_backend_mount_root_fails_without_leaking_host_path() {
     let storage = tempdir().unwrap();

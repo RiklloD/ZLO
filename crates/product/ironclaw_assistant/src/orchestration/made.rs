@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 use ironclaw_attachments::{DEFAULT_MAX_ATTACHMENT_BYTES, WORKSPACE_ALIAS};
 use ironclaw_host_api::ids::ThreadId;
+use ironclaw_host_api::path::PROJECT_ALIAS;
 use ironclaw_orchestrator::engine::Engine;
 use ironclaw_orchestrator::model::{Millis, ThreadScope};
 use ironclaw_product_contracts::mission::{MAX_MADE_FILES, MadeFile, MapProject};
@@ -25,6 +26,7 @@ use ironclaw_product_contracts::workspace_views::{ProjectFsFile, RebornProjectFs
 use ironclaw_safety::sensitive_paths::is_sensitive_path_str;
 
 use super::profile_icon::percent_decode;
+use super::workspace::WorkspaceFolders;
 
 /// What a person opens to look at, the finished kinds first.
 const FINISHED: &[&str] = &[
@@ -43,7 +45,7 @@ const LEEWAY_MS: Millis = 2_000;
 
 /// Where the names in an answer lead.
 pub(super) struct Places {
-    /// The folder the agent works in.
+    /// The folder the agent works in, `/project` to IronClaw's loop.
     pub(super) folder: Option<PathBuf>,
     /// The folder `/workspace` stands for.
     pub(super) workspace: Option<PathBuf>,
@@ -176,6 +178,13 @@ fn named(answer: &str) -> Vec<String> {
     out
 }
 
+/// The rest of a name below `/project`, as an agent on IronClaw's loop
+/// writes what lies in the folder it works in.
+fn in_project(name: &str) -> Option<&str> {
+    let rest = name.strip_prefix(PROJECT_ALIAS)?.strip_prefix('/')?;
+    (!rest.is_empty()).then_some(rest)
+}
+
 impl Places {
     /// Where `name` leads, the likeliest place first: a bare one is in the
     /// agent's folder, or in its workspace.
@@ -188,6 +197,9 @@ impl Places {
             && let Some(rest) = rest.strip_prefix('/')
         {
             return within(&self.workspace, rest).into_iter().collect();
+        }
+        if let Some(rest) = in_project(name).filter(|_| !self.free) {
+            return within(&self.folder, rest).into_iter().collect();
         }
         if name.starts_with('/') {
             return vec![PathBuf::from(name)];
@@ -255,10 +267,11 @@ impl Places {
 /// there.
 pub(super) async fn read(
     engine: &Engine,
+    folders: &dyn WorkspaceFolders,
     scope: &ThreadScope,
     request: &RebornProjectFsReadRequest,
 ) -> Result<Option<ProjectFsFile>, ProductSurfaceError> {
-    let path = PathBuf::from(&request.path);
+    let mut path = PathBuf::from(&request.path);
     if !path.is_absolute() || path.starts_with(WORKSPACE_ALIAS) {
         return Ok(None);
     }
@@ -268,6 +281,11 @@ pub(super) async fn read(
     let Ok(thread) = engine.owned_thread(&thread, scope).await else {
         return Ok(None); // silent-ok: the workspace read says it is not there
     };
+    if let Some(rest) = in_project(&request.path)
+        && let Some(folder) = folders.project_folder(&thread.thread_id).await
+    {
+        path = folder.join(rest);
+    }
     let kept = engine.store().made_by(&thread.thread_id).await;
     let kept = kept.map_err(ProductSurfaceError::internal_from)?;
     if !kept.iter().any(|file| Path::new(&file.path) == path) {
@@ -427,5 +445,8 @@ mod tests {
         assert_eq!(made(&answer), ["chart.png", "notes.md"]);
         // A bare name is one of its folder's, or of the workspace's.
         assert_eq!(made("It is in `chart.png`."), ["chart.png"]);
+        // Its folder is `/project` to it, and no way out of there.
+        assert_eq!(made("/project/out/talk.pptx"), ["talk.pptx"]);
+        assert_eq!(made("/project/../home/plan.pdf"), Vec::<String>::new());
     }
 }

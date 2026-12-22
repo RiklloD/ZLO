@@ -450,6 +450,63 @@ async fn workspace_mentions_read_the_senders_workspace_folder() {
     assert!(!sent["content"].as_str().unwrap().contains("OWNER-CODE"));
 }
 
+/// The folder every thread works in.
+struct Project(std::path::PathBuf);
+
+#[async_trait::async_trait]
+impl super::WorkspaceFolders for Project {
+    fn host_folder(&self, _caller: &ProductSurfaceCaller) -> Option<std::path::PathBuf> {
+        None
+    }
+
+    async fn project_folder(&self, _thread: &ThreadId) -> Option<std::path::PathBuf> {
+        Some(self.0.clone())
+    }
+}
+
+/// The loop has the folder its thread works in at `/project` and never sees
+/// a full path: one written out in a message, or behind a mention, is told
+/// as the loop's tools take it. The person reads what they wrote.
+#[tokio::test]
+async fn a_full_path_into_the_threads_folder_is_told_as_the_loop_has_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let garden = dir.path().canonicalize().unwrap().join("garden");
+    std::fs::create_dir_all(garden.join("src")).unwrap();
+    std::fs::write(garden.join("src/water.py"), "LITRES = 4").unwrap();
+    let inner = Arc::new(Recording::default());
+    let surface = OrchestratedProductSurface::new(inner.clone(), engine(dir.path()).await, None)
+        .with_workspace_folders(Arc::new(Project(garden.clone())));
+    let link = MentionUri::File {
+        path: garden.join("src/water.py").to_string_lossy().into_owned(),
+        line_range: None,
+    }
+    .to_link("water.py");
+    let at = garden.display();
+    let typed = [
+        format!("Why does {at}/src/water.py fail?"),
+        format!("Why does {link} fail?"),
+        "Why does it fail?".to_string(),
+        format!("Not {at}-old/src/water.py."),
+    ];
+    for typed in &typed {
+        let send = submit("t-current", typed, Vec::new());
+        surface.invoke(caller("owner"), send).await.unwrap();
+    }
+    let sent = inner.submits.lock().unwrap();
+    let content = |ix: usize| sent[ix]["content"].as_str().unwrap();
+    for (ix, typed) in typed.iter().enumerate() {
+        use ironclaw_product_contracts::mention::strip_mention_context;
+        assert_eq!(strip_mention_context(content(ix)), typed.as_str());
+    }
+    assert!(content(0).contains("is /project/src/water.py for your tools"));
+    assert!(content(1).contains("@water.py: /project/src/water.py"));
+    assert!(content(1).contains("LITRES = 4"), "{}", content(1));
+    assert_eq!(
+        (content(2), content(3)),
+        (typed[2].as_str(), typed[3].as_str())
+    );
+}
+
 /// `project_fs_index` is answered by the orchestrating surface from the
 /// inner surface's own listings, under the caller's identity.
 #[tokio::test]

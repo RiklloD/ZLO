@@ -314,10 +314,18 @@ fn classify(raw: &str) -> Line<'_> {
 fn plain(line: &str) -> String {
     // What the gateway takes out of a path of its own computer.
     let line = unlinked(&line.replace("[REDACTED_HOST_PATH]", "…"));
-    let line = named(&line).replace("/workspace/", "");
+    let line = named(&line);
     let bare: String = line.chars().filter(|c| !matches!(c, '*' | '`')).collect();
-    let words = bare.split_whitespace().map(address);
+    let words = bare.split_whitespace().map(below_roots).map(address);
     words.collect::<Vec<_>>().join(" ")
+}
+
+/// A path without the root an agent on ZLO's own loop has it under: its
+/// workspace, or the folder its conversation works in.
+fn below_roots(word: &str) -> &str {
+    let roots = ["/workspace/", "/project/"];
+    let mut rest = roots.iter().filter_map(|root| word.strip_prefix(root));
+    rest.next().unwrap_or(word)
 }
 
 /// A path in backticks as the name it ends in, which may hold spaces.
@@ -532,8 +540,8 @@ mod tests {
                 "In Garden report.md and May.pdf.",
             ),
             (
-                "Saved to /workspace/plan.md, `a/b` stays.",
-                "Saved to plan.md, a/b stays.",
+                "Saved to /workspace/plan.md and /project/src/a.rs, `a/b` and /me/project/b stay.",
+                "Saved to plan.md and src/a.rs, a/b and b stay.",
             ),
             (
                 "The path `[REDACTED_HOST_PATH]` is a folder.",

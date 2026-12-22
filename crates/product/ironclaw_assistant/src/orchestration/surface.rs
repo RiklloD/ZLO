@@ -457,7 +457,10 @@ impl OrchestratedProductSurface {
                 ProductSurfaceValidationCode::TooLong,
             ));
         }
-        if !prompt.text.contains("[@") {
+        let id = &thread.thread_id;
+        let told =
+            prompt.text.contains("[@") || self.project_named(id, &prompt.text, cli).await.is_some();
+        if !told {
             return Ok((shown, None));
         }
         // As on a send: the sender's own scope reads the thread, or nothing
@@ -1114,7 +1117,9 @@ impl ProductSurface for OrchestratedProductSurface {
         }
         if operation == crate::reborn_services::PROJECT_FS_READ_COMMAND_ID {
             let wanted = decode(request.input.clone())?;
-            if let Some(file) = super::made::read(&self.engine, &scope, &wanted).await? {
+            if let Some(file) =
+                super::made::read(&self.engine, &*self.workspace, &scope, &wanted).await?
+            {
                 let output =
                     serde_json::to_value(file).map_err(ProductSurfaceError::internal_from)?;
                 return Ok(ProductSurfaceInvokeResponse { output });

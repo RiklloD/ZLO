@@ -288,12 +288,17 @@ async fn old_work_gets_its_line_once_and_no_model_is_asked() {
     assert_eq!(line.created_at, now - 60_000, "it is as old as its turn");
 }
 
-/// `/workspace` is this folder.
+/// `/workspace` is this folder, and `/project`.
 struct Workspace(std::path::PathBuf);
 
+#[async_trait::async_trait]
 impl super::WorkspaceFolders for Workspace {
     fn host_folder(&self, _caller: &ProductSurfaceCaller) -> Option<std::path::PathBuf> {
         Some(self.0.clone())
+    }
+
+    async fn project_folder(&self, _thread: &ThreadId) -> Option<std::path::PathBuf> {
+        self.0.canonicalize().ok()
     }
 }
 
@@ -380,6 +385,13 @@ async fn what_a_result_made_is_on_the_map_and_in_the_history() {
     };
     assert_eq!((changed("fresh"), changed("bare")), (Some(change), None));
 
+    let folders = Workspace(dir.path().to_path_buf());
+    // An agent on IronClaw's loop names it in its folder's own words.
+    let as_named = std::path::Path::new("/project/Yearly report.pdf");
+    let wanted = serde_json::from_value(json!({ "thread_id": "fresh", "path": as_named })).unwrap();
+    let file = super::made::read(&engine, &folders, &scope(), &wanted).await;
+    assert_eq!(file.unwrap().unwrap().bytes, b"%PDF");
+
     // An app on another computer reads it from here: this one, of a thread of
     // its own, and no other file.
     let asks = |thread: &str, path: &std::path::Path| json!({ "thread_id": thread, "path": path.to_str().unwrap() });
@@ -406,14 +418,20 @@ async fn what_a_result_made_is_on_the_map_and_in_the_history() {
         (stranger, "fresh", &report),
     ] {
         let wanted = serde_json::from_value(asks(thread, path)).unwrap();
-        let file = super::made::read(&engine, &scope, &wanted).await.unwrap();
+        let file = super::made::read(&engine, &folders, &scope, &wanted)
+            .await
+            .unwrap();
         assert!(file.is_none(), "{thread} gave out {path:?}");
     }
     // A link put in its place leads nowhere.
     std::fs::remove_file(&report).unwrap();
     std::os::unix::fs::symlink(&beside, &report).unwrap();
     let wanted = serde_json::from_value(asks("fresh", &report)).unwrap();
-    assert!(super::made::read(&engine, &scope(), &wanted).await.is_err());
+    assert!(
+        super::made::read(&engine, &folders, &scope(), &wanted)
+            .await
+            .is_err()
+    );
 
     let id = ThreadId::new("fresh").unwrap();
     store

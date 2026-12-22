@@ -30,7 +30,9 @@
 //! resolves under `workspace`, the host folder that alias names for the
 //! sender, as one more root ([`fs`] holds the mapping). The loop is shown the
 //! workspace path it addresses; a CLI engine, which reads the disk itself,
-//! the real one.
+//! the real one. The folder a thread works in is one more such root for the
+//! loop, which has it at `/project`; a full path into it that is written out
+//! in the message is told as that too ([`project_paths`]).
 //!
 //! Bounds: every block is size-capped, and the whole message, wrapper and
 //! markers included, stays within the limit the caller passes (the native
@@ -54,6 +56,7 @@
 
 #[cfg(unix)]
 mod fs;
+pub(super) mod project_paths;
 
 use std::path::Path;
 
@@ -78,7 +81,7 @@ struct Roots;
 
 #[cfg(not(unix))]
 impl Roots {
-    fn vet_with_workspace(_: &[String], _: Option<&Path>, _: Option<(&str, &Path)>) -> Self {
+    fn vet(_: &[String], _: Option<&Path>, _: &[(&str, &Path)]) -> Self {
         Self
     }
 }
@@ -170,6 +173,9 @@ pub(super) struct HostFolders<'a> {
     pub(super) home: Option<&'a Path>,
     /// The host folder `/workspace` names for the sender.
     pub(super) workspace: Option<&'a Path>,
+    /// The host folder `/project` names on IronClaw's loop, where the thread
+    /// works in one.
+    pub(super) project: Option<&'a Path>,
     /// The backend's triage sessions folder (`RebornHome::triage_sessions_dir`).
     pub(super) triage: Option<&'a Path>,
 }
@@ -194,11 +200,16 @@ pub(super) async fn expand(
     let typed = strip_mention_context(content);
     let typed = typed.as_ref();
     let mut text = String::with_capacity(typed.len());
+    // What is written between the mentions, which name their own paths.
+    let mut plain = String::new();
     let mut mentions: Vec<MentionSpan> = Vec::new();
     let mut profiles: Vec<MentionSpan> = Vec::new();
     for part in mention_parts(typed) {
         match part {
-            MentionPart::Text(t) => text.push_str(t),
+            MentionPart::Text(t) => {
+                text.push_str(t);
+                plain.push_str(t);
+            }
             MentionPart::Mention(span) => match &span.uri {
                 MentionUri::Skill { name } => text.push_str(&format!("/{name}")),
                 MentionUri::Extension { name } => text.push_str(&format!("@{name}")),
@@ -226,13 +237,20 @@ pub(super) async fn expand(
     else {
         return text;
     };
-    if mentions.is_empty() && profiles.is_empty() {
+    let project = host.project.filter(|_| runtime == MentionRuntime::Loop);
+    let named = project
+        .map(|project| project_paths::named(&plain, project, host.home))
+        .unwrap_or_default();
+    if mentions.is_empty() && profiles.is_empty() && named.is_empty() {
         return text;
     }
-    let workspace = host
-        .workspace
-        .map(|folder| (ironclaw_attachments::WORKSPACE_ALIAS, folder));
-    let roots = Roots::vet_with_workspace(roots, host.home, workspace);
+    let ours = [
+        host.workspace
+            .map(|folder| (ironclaw_attachments::WORKSPACE_ALIAS, folder)),
+        project.map(|folder| (ironclaw_host_api::path::PROJECT_ALIAS, folder)),
+    ];
+    let ours: Vec<(&str, &Path)> = ours.into_iter().flatten().collect();
+    let roots = Roots::vet(roots, host.home, &ours);
     let detector = LeakDetector::new();
     let mut blocks: Vec<String> = Vec::new();
     let mut used = 0usize;
@@ -268,6 +286,13 @@ pub(super) async fn expand(
             .iter()
             .filter_map(|p| Some((p.label.clone(), profile_data(p)?)))
             .collect();
+    }
+    if let Some(block) = project_paths::block(&named) {
+        let (block, _) = detector.redact_all_secrets(&block);
+        if block.len() + 2 <= budget.saturating_sub(used) {
+            used += block.len() + 2;
+            trusted_blocks.push(block);
+        }
     }
     let trusted = (!trusted_blocks.is_empty()).then(|| trusted_blocks.join("\n\n"));
     // Profile descriptions first, then the other mentions, each budgeted.

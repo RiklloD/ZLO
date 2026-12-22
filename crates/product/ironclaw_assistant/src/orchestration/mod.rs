@@ -37,6 +37,7 @@ mod plugins;
 mod profile_context;
 mod profile_icon;
 mod profiles;
+mod project_folders;
 mod repo_surface;
 #[cfg(test)]
 mod repo_surface_tests;
@@ -76,6 +77,7 @@ pub use profile_context::{CliProfileContext, ProfileSkillFilter, SkillFiles, Use
 pub use profiles::{
     ProfileHome, ProfileSupermemoryBindings, profile_identity_source, profile_surface_resolver,
 };
+pub use project_folders::{ProjectFolders, WorkingFolder};
 pub use runtime::{AgentLoopRuntime, IRONCLAW_RUNTIME_ID};
 pub use store_skill_files::StoreUserSkillFiles;
 pub use surface::OrchestratedProductSurface;

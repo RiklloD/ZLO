@@ -646,6 +646,29 @@ impl Engine {
         })
     }
 
+    /// Whose commits are made in `dir`, as git itself reads it here, in the
+    /// variables that tell it to a git without the person's home folder.
+    pub async fn git_identity(&self, dir: &Path) -> HashMap<String, String> {
+        let mut env = HashMap::new();
+        let Some(host) = self.worktree_host.get() else {
+            return env;
+        };
+        let git = Git::new(host.runner.as_ref());
+        for (key, names) in [
+            ("user.name", ["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"]),
+            ("user.email", ["GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"]),
+        ] {
+            let said = git.capture(dir, &["config", "--get", key], SMALL).await;
+            let said = said.ok().filter(|out| out.success()); // silent-ok: git then asks for it as it always does
+            if let Some(value) = said.map(|out| out.text().trim().to_string()) {
+                for name in names {
+                    env.insert(name.to_string(), value.clone());
+                }
+            }
+        }
+        env
+    }
+
     fn checkpoint_of(&self, thread: &ThreadId, repo: &Path) -> Result<Option<Checkpoint>> {
         let map = self
             .git_checkpoints

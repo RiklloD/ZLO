@@ -113,6 +113,24 @@ impl Engine {
         Ok(self.runtime(&thread.runtime_id)?.default_work_dir())
     }
 
+    /// The folder `thread` was given to work in: its worktree, else the one
+    /// it worked in on the computer it came from, else the one `chosen` names
+    /// for its profile. None when it only has what every thread has.
+    pub async fn given_folder(
+        &self,
+        thread: &ThreadId,
+        chosen: impl Fn(&crate::profiles::ProfileRecord) -> Option<PathBuf>,
+    ) -> Result<Option<PathBuf>> {
+        if let Some(path) = self.thread_work_dir(thread).await? {
+            return Ok(Some(path));
+        }
+        if let Some(folder) = self.store.arrival_folder(thread).await? {
+            return Ok(Some(folder.into()));
+        }
+        let profile = self.store.thread_profile(thread).await?;
+        Ok(profile.as_ref().and_then(chosen))
+    }
+
     /// The worktree a thread's turns run in: its own while the folder
     /// exists, else the one it shares. A shared worktree that was removed
     /// is an error, never a silent fall back to the original checkout.

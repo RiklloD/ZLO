@@ -349,7 +349,8 @@ impl LoopCapabilityPortFactory for RefreshingLoopCapabilityPortFactory {
         // its skill mounts can never resolve to different callers.
         let workspace_mounts = self
             .workspace_mounts
-            .capability_grant_view(&resource_scope)
+            .run_view(&resource_scope)
+            .await
             .map_err(host_api_agent_loop_error)?;
         let workspace_mounts = with_read_only_skill_paths(workspace_mounts, &resource_scope)
             .map_err(host_api_agent_loop_error)?;

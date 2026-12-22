@@ -175,7 +175,7 @@ async fn a_shared_folder_is_said() {
 
 #[test]
 fn counts_are_read_from_git() {
-    let out = "3\t1\tsrc/a.rs\0-\t-\tlogo.png\0002\t0\t\0old name\0new name\0";
+    let out = "3\t1\tsrc/a.rs\x00-\t-\tlogo.png\x002\t0\t\x00old name\x00new name\x00";
     assert_eq!(numstat(out), (3, 5, 1));
     assert_eq!(numstat(""), (0, 0, 0));
 }

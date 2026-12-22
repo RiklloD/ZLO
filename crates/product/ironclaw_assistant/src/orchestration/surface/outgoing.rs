@@ -6,6 +6,8 @@ use ironclaw_host_api::ids::ThreadId;
 use ironclaw_orchestrator::model::ThreadScope;
 use ironclaw_product_contracts::surface::ProductSurfaceCaller;
 
+use crate::orchestration::mentions::project_paths;
+
 use super::{
     CallerThreads, HANDOFF_SEP, MENTION_CLI_LIMIT, MENTION_LOOP_LIMIT, OrchestratedProductSurface,
 };
@@ -59,9 +61,29 @@ impl OrchestratedProductSurface {
         }
     }
 
-    /// `text` with its @-mentions expanded for the sender, at most `room`
-    /// bytes in all; unchanged without mentions or when the sender cannot
-    /// read the thread.
+    /// The folder thread `id` works in, when `text` mentions a file or names
+    /// something in that folder by its full path: IronClaw's loop knows it by
+    /// another name.
+    pub(super) async fn project_named(
+        &self,
+        id: &ThreadId,
+        text: &str,
+        cli: bool,
+    ) -> Option<std::path::PathBuf> {
+        if cli || !text.contains('/') {
+            return None;
+        }
+        let project = self.workspace.project_folder(id).await?;
+        let home = std::env::home_dir();
+        let told = text.contains("[@")
+            || !project_paths::named(text, &project, home.as_deref()).is_empty();
+        told.then_some(project)
+    }
+
+    /// `text` with its @-mentions expanded for the sender and what it names
+    /// in the thread's folder told as the loop has it, at most `room` bytes
+    /// in all; unchanged without either or when the sender cannot read the
+    /// thread.
     async fn expand_mentions(
         &self,
         out: &Outgoing<'_>,
@@ -69,7 +91,9 @@ impl OrchestratedProductSurface {
         cli: bool,
         room: usize,
     ) -> String {
-        if !text.contains("[@") || !self.caller_reads_thread(out.caller, out.id).await {
+        let project = self.project_named(out.id, &text, cli).await;
+        let told = text.contains("[@") || project.is_some();
+        if !told || !self.caller_reads_thread(out.caller, out.id).await {
             return text;
         }
         let runtime = if cli {
@@ -97,6 +121,7 @@ impl OrchestratedProductSurface {
         let host = crate::orchestration::mentions::HostFolders {
             home: home.as_deref(),
             workspace: folder.as_deref(),
+            project: project.as_deref(),
             triage: self.triage_sessions.as_deref(),
         };
         crate::orchestration::mentions::expand(&text, out.roots, host, runtime, &threads, room)

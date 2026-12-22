@@ -223,7 +223,9 @@ fn href_for(path: &str) -> Option<String> {
         Some(rest) => home_dir()?.join(rest).to_string_lossy().into_owned(),
         None => path.to_string(),
     };
-    if full.starts_with('/') && !full.starts_with("/workspace/") && !path_is_file(&full) {
+    // An agent on ZLO's own loop writes its paths below these.
+    let theirs = full.starts_with("/workspace/") || full.starts_with("/project/");
+    if full.starts_with('/') && !theirs && !path_is_file(&full) {
         return None;
     }
     Some(
@@ -266,6 +268,10 @@ mod tests {
         assert_eq!(
             rewrite("See (/workspace/ten_words.pdf), done").as_deref(),
             Some("See ([ten\\_words.pdf](/workspace/ten_words.pdf)), done")
+        );
+        assert_eq!(
+            rewrite("In `/project/docs/plan.md`.").as_deref(),
+            Some("In [plan.md](/project/docs/plan.md).")
         );
         // Existing links, code fences, missing local files and code stay.
         assert_eq!(rewrite("[a](/workspace/a.pdf)"), None);

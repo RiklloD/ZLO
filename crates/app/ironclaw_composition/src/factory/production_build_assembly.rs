@@ -350,16 +350,37 @@ async fn build_local_storage_production_shaped(
         &active_tenant_id,
     )
     .await?;
-    context.workspace_filesystems = Some(host_access.build_workspace_filesystems(
+    let mut workspace_filesystems = host_access.build_workspace_filesystems(
         Arc::clone(&filesystem),
         context.workspace_scoped_per_caller,
-    )?);
+    )?;
     context.local_process_port = host_access.process_port;
     // The operator console runs where the agent itself gets a host shell:
     // the policy gave this deployment a local host process port.
     if let (Some((engine, _)), Some(port)) = (&orchestrator, &context.local_process_port) {
         crate::worktree_host::wire_console(engine, port.clone());
+        // And there it may work in the folder of its conversation's profile.
+        if let Some(home) = ironclaw_assistant::orchestration::ProfileHome::from_env() {
+            let own = [
+                Some(root.clone()),
+                ironclaw_config::RebornHome::resolve_from_env()
+                    .map(|home| home.path().to_path_buf())
+                    .ok(), // silent-ok: the storage root is kept out in any case
+            ];
+            let own: Vec<std::path::PathBuf> = own.into_iter().flatten().collect();
+            let projects = Arc::new(ironclaw_assistant::orchestration::ProjectFolders::new(
+                engine,
+                home,
+                Arc::clone(&filesystem_bundle.disk),
+                &own,
+            ));
+            let folders = crate::runtime_mounts::CommandFolders(Arc::clone(&projects));
+            let port = port.clone().with_project_folders(Arc::new(folders));
+            context.local_process_port = Some(port);
+            workspace_filesystems.2 = workspace_filesystems.2.with_projects(projects);
+        }
     }
+    context.workspace_filesystems = Some(workspace_filesystems);
     context.standalone_storage_root = Some(root.clone());
     context.default_system_prompt_path = Some(default_system_prompt_path);
     let scoped_filesystem = crate::wrap_scoped(Arc::clone(&filesystem));

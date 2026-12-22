@@ -1,6 +1,9 @@
 use std::{
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        PoisonError, RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use async_trait::async_trait;
@@ -25,7 +28,8 @@ static LOCAL_WRITE_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// (arch-simplification §4.4 Bucket 2).
 #[derive(Debug, Default)]
 pub struct DiskFilesystem {
-    mounts: Vec<LocalMount>,
+    /// Written at boot, and by [`Self::mount_folder`] after it.
+    mounts: RwLock<Vec<LocalMount>>,
 }
 
 #[derive(Debug, Clone)]
@@ -85,20 +89,36 @@ impl DiskFilesystem {
         self.mount_local_impl(virtual_root, host_root, true)
     }
 
+    /// Mounts a folder the person chose once the process runs, contained in
+    /// `host_root` like any other mount. Naming the same folder again is no
+    /// conflict; another folder under a taken root is.
+    pub fn mount_folder(
+        &self,
+        virtual_root: VirtualPath,
+        host_root: HostPath,
+    ) -> Result<(), FilesystemError> {
+        let folder = std::fs::canonicalize(host_root.as_path());
+        let there = self.mounts().iter().any(|mount| {
+            mount.virtual_root.as_str() == virtual_root.as_str()
+                && folder.as_ref().is_ok_and(|f| *f == mount.host_root)
+        });
+        if there {
+            return Ok(());
+        }
+        self.mount_local_impl(virtual_root, host_root, false)
+    }
+
+    fn mounts(&self) -> std::sync::RwLockReadGuard<'_, Vec<LocalMount>> {
+        // A panic while a mount was added left the list as it was.
+        self.mounts.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn mount_local_impl(
-        &mut self,
+        &self,
         virtual_root: VirtualPath,
         host_root: HostPath,
         leaf_scoped: bool,
     ) -> Result<(), FilesystemError> {
-        if self
-            .mounts
-            .iter()
-            .any(|mount| mount.virtual_root.as_str() == virtual_root.as_str())
-        {
-            return Err(FilesystemError::MountConflict { path: virtual_root });
-        }
-
         let canonical_root = std::fs::canonicalize(host_root.as_path()).map_err(|error| {
             FilesystemError::Backend {
                 path: virtual_root.clone(),
@@ -115,7 +135,14 @@ impl DiskFilesystem {
             });
         }
 
-        self.mounts.push(LocalMount {
+        let mut mounts = self.mounts.write().unwrap_or_else(PoisonError::into_inner);
+        if mounts
+            .iter()
+            .any(|mount| mount.virtual_root.as_str() == virtual_root.as_str())
+        {
+            return Err(FilesystemError::MountConflict { path: virtual_root });
+        }
+        mounts.push(LocalMount {
             virtual_root,
             host_root: canonical_root,
             leaf_scoped,
@@ -183,7 +210,7 @@ impl DiskFilesystem {
         ensure_existing_ancestor_contained(
             path,
             &resolved.containment_root,
-            resolved.bootstrap_root,
+            resolved.bootstrap_root.as_deref(),
             parent,
             operation,
         )
@@ -220,7 +247,7 @@ impl DiskFilesystem {
         ensure_existing_ancestor_contained(
             path,
             &resolved.containment_root,
-            resolved.bootstrap_root,
+            resolved.bootstrap_root.as_deref(),
             &resolved.joined,
             FilesystemOperation::CreateDirAll,
         )
@@ -257,9 +284,9 @@ impl DiskFilesystem {
     /// would silently reopen the bootstrap containment gap this type exists
     /// to close. Computing all three together, once, in the one place that
     /// knows which mount `path` resolved to removes that chance entirely.
-    fn resolve_joined(&self, path: &VirtualPath) -> Result<ResolvedMountPath<'_>, FilesystemError> {
-        let mount = self
-            .mounts
+    fn resolve_joined(&self, path: &VirtualPath) -> Result<ResolvedMountPath, FilesystemError> {
+        let mounts = self.mounts();
+        let mount = mounts
             .iter()
             .filter(|mount| path_prefix_matches(mount.virtual_root.as_str(), path.as_str()))
             .max_by_key(|mount| mount.virtual_root.as_str().len())
@@ -302,7 +329,7 @@ impl DiskFilesystem {
 /// containment invariant every write/read caller must enforce against it —
 /// see [`DiskFilesystem::resolve_joined`] for why these three fields travel
 /// together instead of as a positional tuple.
-struct ResolvedMountPath<'a> {
+struct ResolvedMountPath {
     /// The host path `path` joins to under the mount's `host_root`,
     /// pre-canonicalization.
     joined: PathBuf,
@@ -313,7 +340,7 @@ struct ResolvedMountPath<'a> {
     containment_root: PathBuf,
     /// `Some(host_root)` for a leaf-scoped mount, `None` otherwise — see
     /// [`leaf_bootstrap_root`] for the bootstrap gap this covers.
-    bootstrap_root: Option<&'a Path>,
+    bootstrap_root: Option<PathBuf>,
 }
 
 #[async_trait]
@@ -375,7 +402,7 @@ impl RootFilesystem for DiskFilesystem {
         ensure_existing_ancestor_contained(
             prefix,
             &resolved.containment_root,
-            resolved.bootstrap_root,
+            resolved.bootstrap_root.as_deref(),
             &resolved.joined,
             FilesystemOperation::CreateSubtreeAtomic,
         )
@@ -1078,8 +1105,8 @@ async fn sync_parent_dir_for_operation(
 /// has ever been created (see the "reject brand-new leaf" fix this
 /// accompanies). `None` for an ordinary mount, where `containment_root` is
 /// already `host_root` and no such gap exists.
-fn leaf_bootstrap_root(mount: &LocalMount) -> Option<&Path> {
-    mount.leaf_scoped.then_some(mount.host_root.as_path())
+fn leaf_bootstrap_root(mount: &LocalMount) -> Option<PathBuf> {
+    mount.leaf_scoped.then(|| mount.host_root.clone())
 }
 
 /// Walks up from `candidate` to the nearest ancestor that actually exists on

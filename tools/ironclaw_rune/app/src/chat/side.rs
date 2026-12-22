@@ -926,7 +926,7 @@ pub fn open_link(s: &mut State, href: &str, external: bool, tx: &mut Tx) {
         return;
     }
     let external = external || garden;
-    match target {
+    match on_disk(s, target) {
         Link::File(path) => {
             show(s, Tab::Outputs);
             outputs::open(s, path);
@@ -1178,12 +1178,36 @@ fn body(s: &State, cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>, tab: Tab, w
 
 #[derive(Debug, PartialEq)]
 enum Link {
-    /// A path in the conversation's workspace, as `/workspace/...`.
+    /// A path as the conversation's agent has it: in its workspace, as
+    /// `/workspace/...`, or in the folder it works in, as `/project/...`.
     File(String),
     /// A file on this Mac (CLI providers write real paths).
     Local(PathBuf),
     Web(String),
     Other(String),
+}
+
+/// What an agent on ZLO's own loop has its thread's folder at.
+const PROJECT_ROOT: &str = "/project/";
+
+/// A file of the thread's folder as the file it is on this computer, when
+/// it is there; the gateway is asked for any other.
+fn on_disk(s: &State, link: Link) -> Link {
+    let Link::File(path) = &link else { return link };
+    let Some(rest) = path.strip_prefix(PROJECT_ROOT) else {
+        return link;
+    };
+    let below = Path::new(rest).components();
+    let inside = below.clone().next().is_some()
+        && below
+            .clone()
+            .all(|c| matches!(c, std::path::Component::Normal(_)));
+    if !inside || crate::remote::backend_is_remote(s) {
+        return link;
+    }
+    let folder = side(s).and_then(|x| x.folder.as_ref());
+    let file = folder.map(|folder| folder.join(rest));
+    file.filter(|file| file.is_file()).map_or(link, Link::Local)
 }
 
 /// Agents link their files as `/workspace/report.pdf` or `report.pdf`.
@@ -1202,7 +1226,7 @@ fn link_target(href: &str) -> Link {
     }
     let path = percent_decode(href.split(['#', '?']).next().unwrap_or(href));
     let rel = path.trim_start_matches("./");
-    if rel.starts_with("/workspace/") {
+    if rel.starts_with("/workspace/") || rel.starts_with(PROJECT_ROOT) {
         return Link::File(rel.to_string());
     }
     if rel.starts_with('/') {
@@ -1258,7 +1282,8 @@ mod tabs_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{Link, link_target};
+    use super::{Link, link_target, on_disk};
+    use crate::state::State;
 
     /// A thread with no folder of its own works in its profile's folder
     /// (the details card then names it, not "No project"); a folder the
@@ -1367,6 +1392,34 @@ mod tests {
             link_target("file:///tmp/a.txt"),
             Link::Local("/tmp/a.txt".into())
         );
+    }
+
+    /// An agent on ZLO's own loop has its thread's folder at `/project`: a
+    /// file it links there opens from the folder, and nothing outside it.
+    #[test]
+    fn a_link_into_the_threads_folder_is_the_file_on_disk() {
+        let mut s = crate::chat::fixtures::test_state();
+        s.chat = Some(crate::chat::ChatState::new("t1".into()));
+        let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let link = |s: &State, path: &str| on_disk(s, link_target(path));
+        let same = |path: &str| Link::File(path.into());
+        assert_eq!(
+            link(&s, "/project/src/main.rs"),
+            same("/project/src/main.rs")
+        );
+        s.chat.as_mut().expect("chat").side.folder = Some(here.into());
+        assert_eq!(
+            link(&s, "/project/src/main%2Ers"),
+            Link::Local(here.join("src/main.rs"))
+        );
+        for kept in [
+            "/project/../Cargo.toml",
+            "/project/",
+            "/project/src/gone.rs",
+            "/workspace/Cargo.toml",
+        ] {
+            assert_eq!(link(&s, kept), same(kept));
+        }
     }
 
     /// The composer's place line: a worktree thread names its worktree

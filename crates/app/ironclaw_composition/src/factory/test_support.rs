@@ -1175,6 +1175,6 @@ pub(crate) fn shared_workspace_view(
 ) -> Option<&MountView> {
     match policy {
         crate::runtime_mounts::WorkspaceMountPolicy::Shared(view) => Some(view),
-        crate::runtime_mounts::WorkspaceMountPolicy::PerCaller => None,
+        crate::runtime_mounts::WorkspaceMountPolicy::PerCaller(_) => None,
     }
 }

@@ -390,7 +390,7 @@ mod tests {
             panic!("the start of it");
         };
         assert!(table.lines().skip(2).all(|l| l == "| 1234 | 5678 |"));
-        assert!(matches!(put("b.txt", b"a\0b"), Err(_)));
-        assert!(matches!(words_of(&dir.path().join("gone.md")), Err(_)));
+        assert!(put("b.txt", b"a\0b").is_err());
+        assert!(words_of(&dir.path().join("gone.md")).is_err());
     }
 }

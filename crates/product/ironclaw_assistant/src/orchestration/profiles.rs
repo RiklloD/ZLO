@@ -70,6 +70,12 @@ impl ProfileHome {
         }
     }
 
+    /// The folder the person chose for the profile, if they did.
+    pub fn chosen_folder(&self, record: &ProfileRecord) -> Option<PathBuf> {
+        let folder = record.settings.working_folder.as_deref()?;
+        Some(self.expand(folder))
+    }
+
     /// The user's home folder.
     pub(crate) fn user_home(&self) -> &Path {
         &self.user_home

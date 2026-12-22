@@ -11,12 +11,15 @@
 //! - [`WorkspaceFolders`] names the host folder `/workspace` resolves to for
 //!   a caller, so `@`-mention expansion can read what a remote client named
 //!   (`mentions::fs` does the mapping, once). Composition implements it over
-//!   the same mount policy the workspace views use.
+//!   the same mount policy the workspace views use. It names what
+//!   `/project` resolves to for a thread as well.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use async_trait::async_trait;
+use ironclaw_host_api::ids::ThreadId;
 use ironclaw_product_contracts::surface::{
     ProductSurface, ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceQueryRequest,
 };
@@ -29,8 +32,16 @@ use crate::reborn_services::PROJECT_FS_LIST_VIEW;
 
 /// The host folder the workspace alias names for a caller. `None` when this
 /// deployment has none on local disk, or it cannot be resolved.
+#[async_trait]
 pub trait WorkspaceFolders: Send + Sync {
     fn host_folder(&self, caller: &ProductSurfaceCaller) -> Option<PathBuf>;
+
+    /// The folder `/project` names for `thread` on IronClaw's loop: the one
+    /// of the person's it works in. `None` when it works in none, or this
+    /// deployment gives its agents none.
+    async fn project_folder(&self, _thread: &ThreadId) -> Option<PathBuf> {
+        None
+    }
 }
 
 /// No workspace on local disk: workspace mentions stay links.

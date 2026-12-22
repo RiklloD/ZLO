@@ -5,11 +5,15 @@ use std::{collections::HashSet, path::Path, sync::Arc};
 use ironclaw_filesystem::{CompositeRootFilesystem, ScopedFilesystem};
 use ironclaw_host_api::{
     error::HostApiError,
+    ids::ThreadId,
     mount::{MountGrant, MountPermissions, MountView},
-    path::{MountAlias, VirtualPath},
+    path::{MountAlias, PROJECT_ALIAS, VirtualPath},
     resource::ResourceScope,
 };
+use ironclaw_host_runtime::{ProjectFolder, ProjectFolderLookup};
 use ironclaw_memory::MemoryDocumentScope;
+
+use ironclaw_assistant::orchestration::ProjectFolders;
 
 // One owner for the workspace mount alias: `ironclaw_attachments` also uses it
 // to decide which model-text references become egress attachments.
@@ -190,8 +194,9 @@ pub(crate) enum WorkspaceMountPolicy {
     /// profiles depend on those aliases, so this view is never scoped.
     Shared(MountView),
     /// Workspace mounts key the caller's own subtree under
-    /// `/projects/workspace/tenants/{tenant}/users/{user}`.
-    PerCaller,
+    /// `/projects/workspace/tenants/{tenant}/users/{user}`. A conversation
+    /// that works in a folder has that too, where the deployment knows them.
+    PerCaller(Option<Arc<ProjectFolders>>),
 }
 
 impl WorkspaceMountPolicy {
@@ -210,7 +215,7 @@ impl WorkspaceMountPolicy {
         host_home_aliases: &[&Path],
     ) -> Result<Self, HostApiError> {
         if scoped_per_caller {
-            return Ok(Self::PerCaller);
+            return Ok(Self::PerCaller(None));
         }
         Ok(Self::Shared(ambient_workspace_mount_view(
             MountPermissions::read_write(),
@@ -231,7 +236,36 @@ impl WorkspaceMountPolicy {
     ) -> Result<MountView, HostApiError> {
         match self {
             Self::Shared(view) => Ok(view.clone()),
-            Self::PerCaller => scoped_workspace_mount_view(scope, MountPermissions::read_write()),
+            Self::PerCaller(_) => {
+                scoped_workspace_mount_view(scope, MountPermissions::read_write())
+            }
+        }
+    }
+
+    /// [`Self::capability_grant_view`] and the folder the conversation of
+    /// `scope` works in, as a run or a gate of it has them.
+    pub(crate) async fn run_view(&self, scope: &ResourceScope) -> Result<MountView, HostApiError> {
+        let view = self.capability_grant_view(scope)?;
+        let Self::PerCaller(Some(projects)) = self else {
+            return Ok(view);
+        };
+        let Some(target) = projects.mounted(scope).await else {
+            return Ok(view);
+        };
+        let mut mounts = view.mounts;
+        mounts.push(grant(
+            PROJECT_ALIAS,
+            &target,
+            MountPermissions::read_write(),
+        )?);
+        MountView::new(mounts)
+    }
+
+    /// The same, with the folders its conversations work in.
+    pub(crate) fn with_projects(self, projects: Arc<ProjectFolders>) -> Self {
+        match self {
+            Self::PerCaller(_) => Self::PerCaller(Some(projects)),
+            shared => shared,
         }
     }
 }
@@ -252,7 +286,7 @@ pub(crate) fn read_write_workspace_filesystem(
         // Per-caller: the resolver runs on every call, so each authenticated
         // caller keys its own `tenants/{tenant}/users/{user}` subtree and the
         // shared `/projects/workspace` root is never exposed for writes.
-        WorkspaceMountPolicy::PerCaller => Some(Arc::new(ScopedFilesystem::new(
+        WorkspaceMountPolicy::PerCaller(_) => Some(Arc::new(ScopedFilesystem::new(
             Arc::clone(extension_filesystem),
             move |scope| scoped_workspace_mount_view(scope, permissions.clone()),
         ))),
@@ -366,7 +400,7 @@ mod tests {
         let backend = Arc::new(CompositeRootFilesystem::default());
 
         let per_caller =
-            read_write_workspace_filesystem(&backend, &WorkspaceMountPolicy::PerCaller)
+            read_write_workspace_filesystem(&backend, &WorkspaceMountPolicy::PerCaller(None))
                 .expect("per-caller handle builds");
         let shared = read_write_workspace_filesystem(
             &backend,
@@ -512,6 +546,7 @@ impl HostWorkspaceFolders {
     }
 }
 
+#[async_trait::async_trait]
 impl ironclaw_assistant::orchestration::WorkspaceFolders for HostWorkspaceFolders {
     fn host_folder(
         &self,
@@ -533,6 +568,27 @@ impl ironclaw_assistant::orchestration::WorkspaceFolders for HostWorkspaceFolder
                 None
             }
         }
+    }
+
+    async fn project_folder(&self, thread: &ThreadId) -> Option<std::path::PathBuf> {
+        match &self.policy {
+            WorkspaceMountPolicy::PerCaller(Some(projects)) => projects.folder(thread).await,
+            _ => None,
+        }
+    }
+}
+
+/// The folders as the process port asks for them.
+#[derive(Debug)]
+pub(crate) struct CommandFolders(pub(crate) Arc<ProjectFolders>);
+
+impl ProjectFolderLookup for CommandFolders {
+    fn project_folder(&self, scope: &ResourceScope) -> Option<ProjectFolder> {
+        let folder = self.0.current(scope)?;
+        Some(ProjectFolder {
+            path: folder.path,
+            env: folder.env,
+        })
     }
 }
 
@@ -568,5 +624,140 @@ mod workspace_folder_tests {
             per_caller.host_folder(&caller()),
             Some(root.join("tenants/t1/users/alice"))
         );
+    }
+}
+
+#[cfg(test)]
+mod project_folder_tests {
+    use std::collections::HashMap;
+    use std::path::Path;
+
+    use ironclaw_assistant::orchestration::ProfileHome;
+    use ironclaw_filesystem::DiskFilesystem;
+    use ironclaw_host_api::ids::ThreadId;
+    use ironclaw_host_api::path::{HostPath, VirtualPath};
+    use ironclaw_orchestrator::engine::Engine;
+
+    use super::*;
+
+    /// The whole way: a conversation of a profile with a folder has it at
+    /// `/project`, for its file tools and for its commands, beside the
+    /// workspace, and one of a profile without has the workspace alone.
+    #[tokio::test]
+    async fn an_agent_works_in_the_folder_of_its_profile() {
+        use ironclaw_assistant::orchestration::WorkspaceFolders as _;
+        use ironclaw_filesystem::ScopedFilesystem;
+        use ironclaw_host_api::ids::{InvocationId, TenantId, UserId};
+        use ironclaw_host_api::path::ScopedPath;
+        use ironclaw_host_api::process::CommandExecutionRequest;
+        use ironclaw_host_runtime::{HostProcessPort, RuntimeProcessPort};
+        use ironclaw_product_contracts::profiles::ProfileSettings;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (home, storage) = (root.join("home"), root.join("home/.zlo"));
+        let project = home.join("garden");
+        for at in [&storage.join("workspace"), &project.join("src")] {
+            std::fs::create_dir_all(at).unwrap();
+        }
+        std::fs::write(project.join("src/water.py"), "LITRES = 4\n").unwrap();
+        let db = libsql::Builder::new_local(root.join("o.db"));
+        let db = Arc::new(db.build().await.unwrap());
+        let runtime = Arc::new(ironclaw_libsql_runtime::LibSqlRuntime::new(db).unwrap());
+        let engine = Engine::open_libsql(runtime, "ironclaw").await.unwrap();
+
+        let owner = ironclaw_orchestrator::model::ThreadScope {
+            tenant_id: TenantId::new("t1").unwrap(),
+            user_id: UserId::new("robin").unwrap(),
+            agent_id: None,
+            project_id: None,
+        };
+        let scope = |thread: &str| ResourceScope {
+            tenant_id: owner.tenant_id.clone(),
+            user_id: owner.user_id.clone(),
+            agent_id: None,
+            project_id: None,
+            mission_id: None,
+            thread_id: Some(ThreadId::new(thread).unwrap()),
+            invocation_id: InvocationId::new(),
+        };
+        for (thread, folder) in [("coder", Some("~/garden")), ("writer", None)] {
+            let id = ThreadId::new(thread).unwrap();
+            engine.ensure_thread(&id, &owner, None).await.unwrap();
+            let settings = ProfileSettings {
+                display_name: thread.into(),
+                working_folder: folder.map(str::to_string),
+                ..ProfileSettings::default()
+            };
+            let of = ironclaw_orchestrator::profiles::ProfileOwner::from(&owner);
+            let store = engine.store();
+            let profile = ironclaw_orchestrator::model::ProfileId::new(thread).unwrap();
+            let profile = store
+                .create_profile(&of, &profile, &settings)
+                .await
+                .unwrap();
+            assert!(
+                store
+                    .set_thread_profile(&id, &profile.profile_id)
+                    .await
+                    .unwrap()
+            );
+        }
+
+        let mut disk = DiskFilesystem::new();
+        let mount = |disk: &mut DiskFilesystem, at: &str, folder: &Path| {
+            let folder = HostPath::from_path_buf(folder.to_path_buf());
+            disk.mount_local(VirtualPath::new(at).unwrap(), folder)
+                .unwrap();
+        };
+        mount(&mut disk, "/projects", &storage);
+        mount(&mut disk, "/projects/workspace", &storage.join("workspace"));
+        let disk = Arc::new(disk);
+        let projects = Arc::new(ProjectFolders::new(
+            &engine,
+            ProfileHome::new(home.clone()),
+            Arc::clone(&disk),
+            std::slice::from_ref(&storage),
+        ));
+        let policy = crate::runtime_mounts::WorkspaceMountPolicy::PerCaller(None)
+            .with_projects(Arc::clone(&projects));
+        let port = HostProcessPort::new()
+            .with_workdir_alias("/workspace", storage.join("workspace"))
+            .with_workspace_scoped_per_caller(true)
+            .with_project_folders(Arc::new(CommandFolders(projects)));
+        let run = |thread: &str, command: &str| CommandExecutionRequest {
+            scope: scope(thread),
+            mounts: None,
+            command: command.into(),
+            workdir: None,
+            timeout_secs: Some(10),
+            extra_env: HashMap::new(),
+        };
+
+        // What the rest of ZLO is told of it is the same folder.
+        let folders = crate::runtime_mounts::HostWorkspaceFolders {
+            policy: policy.clone(),
+            workspace_root: storage.join("workspace"),
+        };
+        for (thread, folder) in [("coder", Some(project.clone())), ("writer", None)] {
+            let thread = ThreadId::new(thread).unwrap();
+            assert_eq!(folders.project_folder(&thread).await, folder);
+        }
+
+        let view = policy.run_view(&scope("coder")).await.unwrap();
+        let files = ScopedFilesystem::with_fixed_view(Arc::clone(&disk), view);
+        let water = ScopedPath::new("/project/src/water.py").unwrap();
+        let read = files.read_file(&scope("coder"), &water).await;
+        assert_eq!(read.unwrap(), b"LITRES = 4\n");
+        let out = port.run_command(run(
+            "coder",
+            "pwd; echo more >> src/water.py; cat src/water.py",
+        ));
+        assert_eq!(out.await.unwrap().output, "/project\nLITRES = 4\nmore\n");
+
+        let view = policy.run_view(&scope("writer")).await.unwrap();
+        assert_eq!(view.mounts.len(), 1, "{view:?}");
+        let out = port.run_command(run("writer", "pwd")).await;
+        assert_eq!(out.unwrap().output, "/workspace\n");
     }
 }

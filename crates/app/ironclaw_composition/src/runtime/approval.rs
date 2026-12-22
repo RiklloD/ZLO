@@ -70,12 +70,13 @@ impl PolicyApprovalLeaseTermsProvider {
     ///
     /// Fails closed: a per-caller deployment whose gate scope cannot key a
     /// subtree yields no lease rather than the shared workspace root.
-    fn workspace_mounts_for(
+    async fn workspace_mounts_for(
         &self,
         gate: &ApprovalGateRecord,
     ) -> Result<MountView, ProductSurfaceFailure> {
         self.workspace_mounts
-            .capability_grant_view(gate.resource_scope())
+            .run_view(gate.resource_scope())
+            .await
             .map_err(|error| {
                 tracing::error!(%error, "approval lease workspace mounts could not be scoped");
                 lease_terms_unavailable()
@@ -203,7 +204,7 @@ impl ApprovalLeaseTermsProvider for PolicyApprovalLeaseTermsProvider {
         {
             return Ok(approval);
         }
-        let workspace_mounts = self.workspace_mounts_for(gate)?;
+        let workspace_mounts = self.workspace_mounts_for(gate).await?;
         let skill_mounts = self.skill_mounts_for(gate)?;
         match self.policy.lease_approval_for(
             action,
@@ -249,7 +250,7 @@ impl ApprovalLeaseTermsProvider for PolicyApprovalLeaseTermsProvider {
             return Ok(());
         }
         if action.capability_id().as_str() == OUTBOUND_NOTIFICATION_CHANNELS_SET_CAPABILITY_ID {
-            let workspace_mounts = self.workspace_mounts_for(gate)?;
+            let workspace_mounts = self.workspace_mounts_for(gate).await?;
             let skill_mounts = self.skill_mounts_for(gate)?;
             match self.policy.lease_approval_for(
                 action,

@@ -142,7 +142,9 @@ pub use post_edit_check::{
     POST_EDIT_CHECK_ENV, POST_EDIT_CHECK_TIMEOUT_ENV, PostEditCheckConfig,
     PostEditCheckConfigError, PostEditCheckService,
 };
-pub use process_port::{HostProcessPort, RuntimeProcessPort, UserSandboxProcessPort};
+pub use process_port::{
+    HostProcessPort, ProjectFolder, ProjectFolderLookup, RuntimeProcessPort, UserSandboxProcessPort,
+};
 pub use process_stream::{HostProcessEvent, HostProcessStream};
 pub use production::DefaultHostRuntime;
 // The sandbox lane (`sandbox_process`) moved to `ironclaw_sandbox` with the

@@ -1,5 +1,7 @@
 use std::path::{Component, Path, PathBuf};
 
+use ironclaw_host_api::path::PROJECT_ALIAS;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HostWorkdirAlias {
     alias: String,
@@ -47,6 +49,10 @@ impl HostWorkdirAlias {
         })
     }
 
+    pub(crate) fn is_project(&self) -> bool {
+        self.alias == PROJECT_ALIAS
+    }
+
     pub(crate) fn is_workspace(&self) -> bool {
         self.alias == WORKSPACE_WORKDIR_ALIAS
     }
@@ -79,7 +85,12 @@ pub(crate) fn resolve_local_host_workdir(
         .filter_map(|alias| alias.resolve(workdir).map(|relative| (alias, relative)))
         .max_by_key(|(alias, _)| alias.alias.len())
     {
-        return Ok(alias.host_path.join(relative));
+        // Joined with nothing, a path would end in a slash.
+        return Ok(if relative.as_os_str().is_empty() {
+            alias.host_path.clone()
+        } else {
+            alias.host_path.join(relative)
+        });
     }
     Ok(PathBuf::from(workdir))
 }

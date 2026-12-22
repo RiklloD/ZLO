@@ -67,6 +67,8 @@ pub(crate) async fn write_database_file_for_test(
 
 pub(crate) struct FilesystemAssembly {
     pub(crate) filesystem: Arc<CompositeRootFilesystem>,
+    /// The disk under it, for folders that are chosen while the process runs.
+    pub(crate) disk: Arc<DiskFilesystem>,
     pub(crate) durable_backend: DurableBackend,
 }
 
@@ -107,9 +109,10 @@ pub(crate) async fn build_filesystem(
             build_default_database_roots(storage_root, &mut composite).await?
         }
     };
-    mount_host_disk_roots(&mut composite, disk)?;
+    mount_host_disk_roots(&mut composite, Arc::clone(&disk))?;
     Ok(FilesystemAssembly {
         filesystem: Arc::new(composite),
+        disk,
         durable_backend,
     })
 }

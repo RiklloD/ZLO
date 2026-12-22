@@ -324,10 +324,18 @@ impl OutcomeGenerator {
         caller: &ProductSurfaceCaller,
         answer: &str,
     ) -> Vec<MadeFile> {
-        let folder = match engine.thread_cwd(thread).await {
-            Ok(folder) => folder,
-            Err(error) => {
-                tracing::debug!(%error, thread_id = %thread.thread_id, "no folder to look for documents in");
+        let id = &thread.thread_id;
+        let free = thread.runtime_id.as_str() != IRONCLAW_RUNTIME_ID;
+        let project = if free {
+            None
+        } else {
+            self.workspace.project_folder(id).await
+        };
+        let folder = match (project, engine.thread_cwd(thread).await) {
+            (Some(project), _) => Some(project),
+            (None, Ok(folder)) => folder,
+            (None, Err(error)) => {
+                tracing::debug!(%error, thread_id = %id, "no folder to look for documents in");
                 None
             }
         };
@@ -335,7 +343,7 @@ impl OutcomeGenerator {
             folder,
             workspace: self.workspace.host_folder(caller),
             home: std::env::home_dir(),
-            free: thread.runtime_id.as_str() != IRONCLAW_RUNTIME_ID,
+            free,
         };
         let (answer, since) = (answer.to_string(), thread.created_at);
         let looked = tokio::task::spawn_blocking(move || places.made_in(&answer, since)).await;

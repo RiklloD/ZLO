@@ -104,21 +104,13 @@ impl Roots {
     /// Keep the roots that may grant reads. `home` is the user's home
     /// folder (canonical), which no root may contain. Each kept root is
     /// opened from `/` one component at a time without following symlinks,
-    /// and that descriptor is what every later open starts from. `workspace`
-    /// is the host folder the workspace alias names for the sender
-    /// (`(alias, folder)`), kept ahead of the client's roots.
-    pub(super) fn vet_with_workspace(
-        raw: &[String],
-        home: Option<&Path>,
-        workspace: Option<(&str, &Path)>,
-    ) -> Self {
+    /// and that descriptor is what every later open starts from. `ours`
+    /// are the host folders the aliases name for the sender (`(alias,
+    /// folder)`), kept ahead of the client's roots.
+    pub(super) fn vet(raw: &[String], home: Option<&Path>, ours: &[(&str, &Path)]) -> Self {
         let home = home.and_then(|h| std::fs::canonicalize(h).ok());
         let mut out = Vec::new();
-        if let Some((alias, folder)) = workspace
-            && let Some(root) = host_root(alias, folder)
-        {
-            out.push(root);
-        }
+        out.extend(ours.iter().filter_map(|(alias, at)| host_root(alias, at)));
         for sent in raw.iter().take(MAX_ROOTS).map(PathBuf::from) {
             if !sent.is_absolute() {
                 continue;
@@ -231,7 +223,7 @@ impl Roots {
     }
 }
 
-/// The workspace root: `folder` (host-chosen) held like a vetted root, named
+/// The root of an alias: `folder` (host-chosen) held like a vetted root, named
 /// `alias` by mentions. `None` when it does not exist yet or is not a folder
 /// reachable without symlinks.
 fn host_root(alias: &str, folder: &Path) -> Option<Root> {
@@ -536,7 +528,7 @@ mod tests {
 
     fn vet(roots: &[&Path], home: &Path) -> Roots {
         let raw: Vec<String> = roots.iter().map(|r| r.to_string_lossy().into()).collect();
-        Roots::vet_with_workspace(&raw, Some(home), None)
+        Roots::vet(&raw, Some(home), &[])
     }
 
     #[test]

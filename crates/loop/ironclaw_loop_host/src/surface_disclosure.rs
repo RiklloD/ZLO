@@ -5,6 +5,7 @@ use std::sync::Arc;
 use ironclaw_host_api::{
     ids::CapabilityId,
     mount::MountView,
+    path::PROJECT_ALIAS,
     resolution::{Resolution, ResolutionBatch},
 };
 use ironclaw_host_runtime::{
@@ -109,13 +110,24 @@ impl LoopCapabilityPort for HostSurfaceDisclosurePort {
 
 struct HostSurfaceDisclosure {
     scoped_roots_note: Option<String>,
+    shell_note: &'static str,
 }
 
 impl HostSurfaceDisclosure {
     fn from_workspace_mounts(workspace_mounts: &MountView) -> Self {
         let aliases = model_visible_workspace_aliases(workspace_mounts);
+        let project = aliases.contains(&PROJECT_ALIAS);
         Self {
-            scoped_roots_note: confirmed_host_roots_note(&aliases),
+            scoped_roots_note: if project {
+                Some(PROJECT_ROOTS_NOTE.to_string())
+            } else {
+                confirmed_host_roots_note(&aliases)
+            },
+            shell_note: if project {
+                PROJECT_SHELL_NOTE
+            } else {
+                LOCAL_HOST_SHELL_NOTE
+            },
         }
     }
 
@@ -146,7 +158,7 @@ impl HostSurfaceDisclosure {
         parameters_schema: &mut serde_json::Value,
     ) {
         if capability_id.as_str() == SHELL_CAPABILITY_ID {
-            append_description_note(description, LOCAL_HOST_SHELL_NOTE);
+            append_description_note(description, self.shell_note);
             return;
         }
         if !scoped_path_capability(capability_id.as_str()) {
@@ -161,6 +173,10 @@ impl HostSurfaceDisclosure {
 }
 
 const LOCAL_HOST_SHELL_NOTE: &str = "Runs on the local host with configured host process and network access. Local-host shell command paths may use /workspace and /host aliases when those roots are configured; they are translated to the confirmed local workspace and host-home paths before execution.";
+
+/// The same for a conversation that works in a folder of the person's.
+const PROJECT_SHELL_NOTE: &str = "Runs on the person's computer. A command starts in /project, the folder this conversation works in, unless workdir says otherwise; /project and /workspace work in commands too.";
+const PROJECT_ROOTS_NOTE: &str = "/project is the folder this conversation works in: the person's own files, and their project if it is one. /workspace is your scratch space, and holds what you were sent. Begin a path with one of the two.";
 
 fn scoped_path_capability(capability_id: &str) -> bool {
     matches!(
@@ -178,7 +194,8 @@ fn model_visible_workspace_aliases(workspace_mounts: &MountView) -> Vec<&str> {
     let mut aliases = Vec::new();
     for mount in &workspace_mounts.mounts {
         let alias = mount.alias.as_str();
-        if matches!(alias, "/workspace" | "/host") && !aliases.contains(&alias) {
+        let shown = matches!(alias, "/workspace" | "/host" | PROJECT_ALIAS);
+        if shown && !aliases.contains(&alias) {
             aliases.push(alias);
         }
     }
@@ -250,6 +267,35 @@ mod tests {
         let disclosure = HostSurfaceDisclosure::from_workspace_mounts(&workspace_mounts);
 
         assert!(disclosure.scoped_roots_note.is_none());
+    }
+
+    /// An agent is told where the person's project is, and that its commands
+    /// start there, wherever a tool takes a path.
+    #[test]
+    fn a_project_folder_is_named_where_a_path_is_taken() {
+        let mut view = workspace_mount_view(&[]).expect("workspace mounts build");
+        view.mounts.push(MountGrant::new(
+            MountAlias::new(PROJECT_ALIAS).expect("alias"),
+            VirtualPath::new("/projects/folders/a1").expect("target"),
+            MountPermissions::read_write(),
+        ));
+        let disclosure = HostSurfaceDisclosure::from_workspace_mounts(&view);
+        let note = |id: &str| {
+            let mut description = "Does it.".to_string();
+            let mut schema = serde_json::json!({"properties": {"path": {"description": "Where."}}});
+            let id = CapabilityId::new(id).expect("capability");
+            disclosure.apply_to_surface_fields(&id, &mut description, &mut schema);
+            (
+                description,
+                schema["properties"]["path"]["description"].to_string(),
+            )
+        };
+        let (read, path) = note(READ_FILE_CAPABILITY_ID);
+        assert!(read.contains("/project is the folder this conversation works in"));
+        assert!(path.contains("Begin a path with one of the two."));
+        let (shell, _) = note(SHELL_CAPABILITY_ID);
+        assert!(shell.contains("starts in /project"), "{shell}");
+        assert!(!read.contains("/projects/folders") && !shell.contains("/projects/folders"));
     }
 
     #[test]

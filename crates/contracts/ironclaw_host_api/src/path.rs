@@ -14,6 +14,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::HostApiError;
 
+/// Where a conversation that works in a folder of the person's has it: for
+/// file tools, for commands, and in what is said about it.
+pub const PROJECT_ALIAS: &str = "/project";
+
 /// Physical host/backend path. This type is intentionally not serializable.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct HostPath(PathBuf);

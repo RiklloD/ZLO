@@ -413,7 +413,7 @@ async fn per_caller_workspace_policy_leases_only_the_gates_own_subtree() {
     let terms_provider = PolicyApprovalLeaseTermsProvider::new(
         Arc::new(builtin_capability_policy().expect("policy parses")),
         Arc::new(ExtensionRegistry::new()),
-        WorkspaceMountPolicy::PerCaller,
+        WorkspaceMountPolicy::PerCaller(None),
         MountView::default(),
         MountView::default(),
         ExtensionCapabilitySurfaceSource::default(),
