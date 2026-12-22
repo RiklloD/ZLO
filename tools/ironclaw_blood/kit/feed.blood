@@ -73,6 +73,40 @@ pub fn Feed.show(mut f: Feed, key: str) {
     }
 }
 
+/// The window's height, and how many points of the list lie below it.
+pub fn Feed.room(f: Feed) -> f32 { ui.engine.points(f.list.view) }
+pub fn Feed.below(f: Feed) -> f32 { std.num.max<f32>(ui.engine.points(f.list.rows.total() - f.list.offset() - f.list.view), 0.0) }
+
+/// Where row `i` starts, from the window's top, and how tall it is.
+pub fn Feed.row_top(f: Feed, i: u64) -> f32 { ui.engine.points(f.list.rows.top(i) - f.list.offset()) }
+pub fn Feed.row_height(f: Feed, i: u64) -> f32 { ui.engine.points(f.list.rows.height(i)) }
+
+/// The row `y` points under the window's top; nothing past the last one.
+pub fn Feed.row_at(f: Feed, y: f32) -> Option<u64> {
+    let at = f.list.offset() + ui.engine.units(y)
+    if f.keys.is_empty() || at < 0 || at >= f.list.rows.total() { return .None }
+    .Some(f.list.rows.seek(at).row)
+}
+
+/// Goes `part` of the way that is left to the end. True once it is there, and follows it again.
+pub fn Feed.glide(mut f: Feed, part: f32) -> bool {
+    let left = f.below()
+    if left < 1.0 { f.to_end(); return true }
+    let _ = f.list.scroll_by(std.num.max<f32>(left * part, 1.0))
+    false
+}
+
+/// Puts row `key` `y` points under the window's top, or as near as the list allows.
+pub fn Feed.show_at(mut f: Feed, key: str, y: f32) -> bool {
+    for i in 0..f.keys.len() {
+        if f.keys[i] != key { continue }
+        let _ = f.list.scroll_to(f.list.rows.top(i) - ui.engine.units(y))
+        f.stick = false
+        return true
+    }
+    false
+}
+
 /// How much of the list is above the window, and how much of it the window shows, 0 to 1.
 pub fn Feed.thumb(f: Feed) -> (f32, f32) {
     let total = f.list.rows.total().to_f32()

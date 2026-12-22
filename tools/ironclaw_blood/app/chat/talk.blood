@@ -1,0 +1,253 @@
+/// One open conversation: its transcript, the list a pane draws of it, and how the person reads
+/// it. Several are open at once (a sheet, Nova's talk), each found by its thread.
+namespace zlo.chat
+
+/// A place in the text: rows move when older ones arrive, so it names its item.
+@derive(std.Eq) pub struct Spot { pub key: str, pub block: u32, pub at: u32 }
+
+/// The text the person selected, from where they pressed to where they are.
+@derive(std.Eq) pub struct Picked {
+    pub from: Spot
+    pub to: Spot
+    pub dragging: bool
+    /// How far past the list's edge the pointer pulls, in points: it scrolls that way.
+    pub pull: f32 = 0.0
+}
+
+/// The moment a change is made at.
+@derive(Copy) pub struct Now {
+    pub ns: u64
+    pub ms: i64
+    /// Nobody watches text being typed: reduced motion, or a window in the background.
+    pub still: bool
+}
+
+pub struct Talk {
+    /// Never given twice, so a late answer for a conversation that was closed finds nothing.
+    pub no: u64
+    pub thread_id: str
+    pub t: zlo.client.transcript.Transcript
+    pub list: zlo.client.transcript.RowList
+    /// The rows folded into what the list shows, and beside each whether it is a turn's answer.
+    pub items: Vec<zlo.chat.flow.Item> = []
+    pub answers: Vec<Option<zlo.chat.flow.Answer>> = []
+    /// Beside each reply's and comment's key, what its text reads as.
+    pub read: Map<str, zlo.chat.reply.Parsed> = Map.new()
+    pub feed: zlo.kit.Feed
+    /// The folds and groups the person opened or shut.
+    pub toggles: Map<str, bool> = Map.new()
+    /// How long each settled prompt's turn worked.
+    pub spans: Map<str, i64> = Map.new()
+
+    /// The stream slot it follows its thread in; none while it only remembers.
+    pub lane: Option<u64> = .None
+    pub live: zlo.client.StreamStatus = .Connecting
+    pub loaded: bool = false
+    pub error: str = ""
+    /// `error` came from reading the stored messages: it goes with the next good read.
+    pub error_reading: bool = false
+    /// `error` says that no answer came: it goes once the gateway answers again.
+    pub error_silence: bool = false
+    /// Reads of the stored messages, numbered as asked: the last one asked, the newest one shown.
+    pub asked: u64 = 0
+    pub shown: u64 = 0
+    /// Loaded back to this message (an older search hit was opened): later reads page back to it.
+    pub floor: str = ""
+    pub floor_pending: bool = false
+    /// A message to scroll to once it is in the list.
+    pub reveal: str = ""
+
+    pub pacer: zlo.chat.pace.Pacer
+    pub pacing: bool = false
+    /// Frames landed since the last fold.
+    pub stale: bool = false
+    pub run_id: Option<str> = .None
+    /// When the live run began, by the wall clock.
+    pub run_at: Option<i64> = .None
+
+    /// Room is kept under the newest prompt, so it stays at the top while its answer streams.
+    pub reserve: bool = false
+    /// The list glides to the message just sent, since when and by its last step.
+    pub climb: Option<(u64, u64)> = .None
+
+    pub picked: Option<Picked> = .None
+    /// The item under the pointer: its actions show.
+    pub over: str = ""
+    /// The message whose copy button shows its check.
+    pub copied: str = ""
+    pub find: Option<zlo.chat.find.Find> = .None
+    /// Turns left to bring the current match itself into the window: its row mounts first.
+    pub seek: u32 = 0
+    /// Sent files being fetched to open, by id.
+    pub fetching: Vec<str> = []
+
+    pub gates: zlo.chat.gates.Part = zlo.chat.gates.Part {}
+    /// What the person has filled in on open question forms, by gate.
+    pub drafts: Map<str, zlo.chat.questions.Draft> = Map.new()
+    pub work: zlo.chat.work.Part = zlo.chat.work.Part {}
+    pub composer: zlo.kit.Editor = zlo.kit.Editor.of("")
+    /// A scene's running turn; none in the app.
+    pub fixture_run: Option<str> = .None
+}
+
+pub fn Talk.new(no: u64, thread_id: str) -> Talk {
+    Talk {
+        no, thread_id: thread_id.clone(), t: zlo.client.transcript.Transcript.new(), list: zlo.client.transcript.RowList.new()
+        feed: zlo.kit.Feed.new(), pacer: zlo.chat.pace.Pacer.new()
+    }
+}
+
+/// The running turn, streamed (ZLO's own loop) or read off the queue (a coding agent).
+pub fn Talk.running(c: Talk) -> Option<str> {
+    if c.t.active_run() is .Some(run) { return .Some(run) }
+    if c.work.queue.external_run() is .Some(run) { return .Some(run) }
+    c.fixture_run.clone()
+}
+
+/// Whether the transcript ends with something the agent waits for from the person.
+pub fn Talk.index_of(c: Talk, key: str) -> Option<u64> {
+    for i in 0..c.items.len() { if c.items[i].key() == key { return .Some(i) } }
+    .None
+}
+
+/// The row of item `i`, when it is one.
+pub fn Talk.row_of(c: Talk, i: u64) -> Option<u64> { if i < c.items.len() && c.items[i] is .Row { ix, .. } { .Some(ix) } else { .None } }
+
+/// How far a list may be from its end before it counts as left.
+pub const FAR: f32 = 160.0
+/// Under the last row.
+pub const TAIL_ROOM: f32 = 40.0
+
+/// The item of the newest message of the person's.
+pub fn Talk.newest_prompt(c: Talk) -> Option<u64> {
+    let i = c.items.len()
+    while i > 0 {
+        i -= 1
+        if c.row_of(i) is .Some(ix) && c.list.rows[ix] is .User { .. } { return .Some(i) }
+    }
+    .None
+}
+
+/// The reserve's height: exactly what keeps the newest prompt at the top of the list and no
+/// more. It stays after the run ends, so the view keeps its place.
+pub fn Talk.reserve_h(c: Talk) -> f32 {
+    if !c.reserve { return 0.0 }
+    let .Some(start) = c.newest_prompt() else { return 0.0 }
+    let turn: f32 = 0.0
+    for i in start..c.items.len() { if !(c.items[i] is .Reserve) && i < c.feed.keys.len() { turn += c.feed.row_height(i) } }
+    std.num.max<f32>(c.feed.room() - turn - TAIL_ROOM, 0.0)
+}
+
+/// Brings the list up to the transcript: the rows, what the pacer lets show of them, how they
+/// fold, and the matches of an open search.
+pub fn Talk.refold(mut c: Talk, now: Now, since: Option<i64>, tail: bool, mut known: zlo.chat.links.Known) {
+    c.stale = false
+    let done = c.list.refresh(c.t)
+    if done.changed || c.items.is_empty() {
+        c.spans = c.t.turn_spans()
+        c.gates.sync(c.t)
+        sync_drafts(mut c.drafts, c.list.rows)
+    }
+    let run = c.running()
+    let stopping = c.t.is_stopping()
+    c.clock(run, stopping, since, now.ms)
+    let step = c.pacer.apply(c.list.rows, run is .Some(_), now.ns, now.still)
+    c.pacing = step.behind
+    for i in 0..c.list.rows.len() {
+        let (key, text, streaming) = match c.list.rows[i] {
+            .Assistant { key, text, streaming } => (key, text, streaming)
+            .Narration { key, text } => (key, text, false)
+            _ => continue
+        }
+        let upto = c.pacer.cut(key) ?? text.len()
+        let rev = c.list.revs[i]
+        if c.read.get_view(key) is .Some(p) && p.rev == rev && p.shown == upto { continue }
+        // Half a reply is no place to look for files.
+        let parts = zlo.chat.reply.read(text[..upto].clone(), streaming || upto < text.len(), mut known)
+        c.read.insert(key.clone(), zlo.chat.reply.Parsed { rev, shown: upto, parts })
+    }
+    c.items = zlo.chat.flow.fold(c.list.rows, zlo.chat.flow.Reading {
+        live: run is .Some(_), stopping, tail, reserve: c.reserve, prompt_shown: c.t.shows_running_prompt()
+    }, c.spans, c.toggles)
+    c.answers = zlo.chat.flow.answers(c.list.rows, c.items)
+    c.feed.sync([i.key().to_owned() for i in c.items])
+    c.search()
+}
+
+/// When the live run began: the backend's own word for it wins, then what this view saw, then
+/// when its prompt went out.
+priv fn Talk.clock(mut c: Talk, run: Option<str>, stopping: bool, since: Option<i64>, now_ms: i64) {
+    if run is .None && !stopping { c.run_at = .None; c.run_id = .None; return }
+    if since is .Some(_) { c.run_at = since; c.run_id = run; return }
+    if c.run_at is .Some(_) && (c.run_id == run || c.run_id is .None || run is .None) {
+        if run is .Some(_) { c.run_id = run }
+        return
+    }
+    c.run_at = if c.run_at is .None { .Some(c.t.last_prompt_sent_ms() ?? now_ms) } else { .Some(now_ms) }
+    c.run_id = run
+}
+
+/// A draft for every open form; none for one that closed.
+priv fn sync_drafts(mut drafts: Map<str, zlo.chat.questions.Draft>, rows: [zlo.client.transcript.Row]) {
+    let open: Vec<str> = []
+    for r in rows {
+        if r is .Question { gate_ref, form, state, .. } {
+            if state is .Closed(_) { continue }
+            open.push(gate_ref.clone())
+            if !drafts.contains(gate_ref) { drafts.insert(gate_ref.clone(), zlo.chat.questions.Draft.of(form)) }
+        }
+    }
+    drafts.retain { gate, _ => open.contains(gate) }
+}
+
+/// How much of a paced row shows now.
+pub fn Talk.shown_text(c: Talk, key: str, text: str) -> str {
+    match c.pacer.cut(key) { .Some(n) => text[..std.num.min<u64>(n, text.len())].clone(), .None => text.clone() }
+}
+
+/// Looks for the open search's words again.
+pub fn Talk.search(mut c: Talk) {
+    if c.find is .None { return }
+    let query = if c.find is .Some(f) { f.text.trim() } else { "" }
+    let hits: Vec<zlo.chat.find.Hits> = []
+    if !query.is_empty() {
+        for i in 0..c.items.len() {
+            let .Some(ix) = c.row_of(i) else { continue }
+            if !(c.list.rows[ix] is .User { .. } | .Assistant { .. } | .Narration { .. }) { continue }
+            let at = zlo.chat.find.matches(zlo.chat.passages(c, i), query)
+            if !at.is_empty() { hits.push(zlo.chat.find.Hits { key: c.items[i].key().to_owned(), at }) }
+        }
+    }
+    let taken = std.mem.replace(mut c.find, .None)
+    if move taken is .Some(f) {
+        let g = move f
+        g.take(query, move hits)
+        c.find = .Some(move g)
+    }
+}
+
+/// The item `message_id` is in, once a shut fold over it is opened. A message sent from here
+/// keeps its bubble's key and a reply the key of the live text it replaced: those are found by
+/// their stored text. A repeated line the fold dropped stands for the one it repeats.
+pub fn Talk.find_message(c: Talk, message_id: str) -> Option<(str, Option<str>)> {
+    let sent = c.t.key_of_message(message_id)
+    let stored = (c.t.message_text(message_id) ?? "").trim()
+    let twice = zlo.chat.commentary.repeats(c.list.rows)
+    let keys: Vec<str> = []
+    for i in 0..c.list.rows.len() {
+        let key = c.list.rows[i].key().to_owned()
+        let same = match c.list.rows[i] { .Assistant { text, .. } | .Narration { text, .. } => !stored.is_empty() && text.trim() == stored, _ => false }
+        if !(key.ends_with(message_id) || key == sent || same) { continue }
+        keys.push(key)
+        if twice[i] is .Some(first) { keys.push(c.list.rows[first].key().to_owned()) }
+    }
+    if keys.is_empty() { return .None }
+    for i in c.items {
+        match i {
+            .TurnFold { key, hidden, open: false, .. } => for k in keys { if hidden.contains(k) { return .Some((key.clone(), .Some(k.clone()))) } }
+            .Activity { key, rows, .. } => for r in rows { if keys.contains(c.list.rows[r].key().to_owned()) { return .Some((key.clone(), .None)) } }
+            _ => if keys.contains(i.key().to_owned()) { return .Some((i.key().to_owned(), .None)) }
+        }
+    }
+    .None
+}

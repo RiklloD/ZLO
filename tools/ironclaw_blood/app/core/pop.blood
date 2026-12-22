@@ -6,6 +6,7 @@ namespace zlo.pop
 /// hand it back to that area.
 @derive(Eq, Show)
 pub enum What {
+    Chat(zlo.chat.Menu)
     Compose(zlo.compose.Menu)
     General(zlo.general.Menu)
     Usage(zlo.usage.Menu)
@@ -102,6 +103,7 @@ pub fn tell(mut s: zlo.State, move t: Toast) {
 /// The lines of a menu, or nothing for a popover that draws itself.
 fn items(s: zlo.State, what: What) -> Vec<zlo.kit.Item> {
     match what {
+        .Chat(m) => zlo.chat.items(s, m)
         .Compose(m) => zlo.compose.items(s, m)
         .General(m) => zlo.general.items(s, m)
         .Usage(m) => zlo.usage.items(s, m)
@@ -127,6 +129,7 @@ fn items(s: zlo.State, what: What) -> Vec<zlo.kit.Item> {
 
 fn picked(mut s: zlo.State, what: What, ix: u64) {
     match what {
+        .Chat(m) => zlo.chat.picked(mut s, m, ix)
         .Compose(m) => zlo.compose.picked(mut s, m, ix)
         .General(m) => zlo.general.picked(mut s, m, ix)
         .Usage(m) => zlo.usage.picked(mut s, m, ix)
@@ -153,6 +156,7 @@ fn picked(mut s: zlo.State, what: What, ix: u64) {
 /// Draws a popover that is more than a menu.
 fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, what: What) {
     match what {
+        .Chat(_) => {}
         .Compose(m) => zlo.compose.body(s, mut v, m)
         .General(m) => zlo.general.body(s, mut v, m)
         .Usage(m) => zlo.usage.body(s, mut v, m)

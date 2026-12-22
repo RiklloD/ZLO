@@ -29,9 +29,11 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs
     let _ = zlo.host.LinuxWindow.app_id(std.bytes.of_str("zlo-blood"))
     let dir = zlo.prefs.folder() ?? ""
     let prefs = if scene.is_empty() && !dir.is_empty() { zlo.prefs.load(dir) } else { zlo.prefs.Prefs { version: zlo.prefs.VERSION } }
-    let s = State.new(move prefs, zlo.client.thread_stream.StreamLane.new())
+    let s = State.new(move prefs, [zlo.client.thread_stream.StreamLane.new(), zlo.client.thread_stream.StreamLane.new()])
     s.prefs_path = if dir.is_empty() { "" } else { std.path.join(dir, "prefs.json") }
     s.assets = assets.clone()
+    s.chat.known.home = zlo.client.home_dir()
+    if std.sys.Env.var("TMPDIR") is .Some(t) { if t.starts_with("/") { s.chat.downloads = std.path.join(t, "zlo") } }
     s.window.w = w
     s.window.h = h
     let shot: Option<zlo.app.Shot> = if snap.is_empty() { .None } else { .Some(zlo.app.Shot { path: snap, turns }) }

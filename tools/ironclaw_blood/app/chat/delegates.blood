@@ -1,0 +1,149 @@
+/// Delegated work around a conversation: a subagent's row where its turn launched it, and the
+/// strip that says where this conversation came from and what holds it up.
+namespace zlo.chat.delegates
+
+/// When it finished, or started while it works: "13:03", "Tue 09:00" for another day.
+fn when(t: zlo.client.orchestration.TaskView, now_ms: i64, zone_s: i64) -> str {
+    let at = if t.is_live() { t.started_at ?? t.created_at } else { t.finished_at ?? 0 }
+    // An engine that sent no time has none to show.
+    if at <= 0 { return "" }
+    let day = { ms: i64 => (ms / 1000 + zone_s) / 86_400 }
+    let secs = (at / 1000 + zone_s) % 86_400
+    let clock = "${two(secs / 3600)}:${two(secs % 3600 / 60)}"
+    if day(at) == day(now_ms) { return clock }
+    // 1970 began on a Thursday.
+    let names: [str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"]
+    "${names[(day(at) % 7).to_u64()]} $clock"
+}
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// The engine's logo, a title, one line of what it said or found, its status and time, and the
+/// way to its conversation. Cancel shows under the pointer while it is live.
+pub fn row(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, key: str, task_id: str, preview: Option<str>, on: ui.Color) {
+    let l = s.l
+    let p = l.p
+    let c = s.chat.talks[i]
+    let no = c.no
+    let .Some(at) = c.work.tasks.find_index({ t => t.task_id == task_id }) else { return }
+    let t = c.work.tasks[at]
+    let live = t.is_live()
+    let failed = t.status is .Known(.Failed | .Interrupted)
+    let ink = if failed { p.danger } else { p.muted }
+    let small = zlo.kit.Type { pt: 12.0, ink, line: 16.0 }
+    let status = zlo.chat.work.status(t, s.wall_ms)
+    let h = l.rem(18.0) + 12.0 + if preview is .Some(_) { l.rem(16.0) + 1.0 } else { 0.0 }
+    let near = c.over == key
+    v.stack("task", ui.Box { w: .Fill, h: .Fixed { pt: std.num.max<f32>(h, 36.0) } }) { mut v =>
+        let open = t.child_thread_id is .Some(_)
+        let clear = ui.Color.clear()
+        let st = v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(if open { p.hover.on(on) } else { clear }), pressed_bg: .Some(if open { p.active.on(on) } else { clear }), radius: zlo.kit.ROW_RADIUS, corners: .Squircle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit") })
+        let name = "Subagent ${t.title}, $status"
+        if t.child_thread_id is .Some(child) { v.button_box("hit", name, .Fill, .Fill, st, .Chat(.At { no, say: .Work(.Go { thread_id: child.clone() }) })) } else { v.rect("hit", ui.Box { style: st, w: .Fill, h: .Fill }); v.describe(0, name) }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 10.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            avatar(s, mut v, t, on)
+            v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                zlo.kit.line_fill(mut v, l, "title", t.title, zlo.kit.Type { pt: 13.0, face: zlo.kit.SANS_MEDIUM, ink: p.text, line: 18.0 })
+                if preview is .Some(line) { zlo.kit.line_fill(mut v, l, "preview", line, small) }
+            }
+            zlo.kit.line(mut v, l, "status", status, small)
+            let time = when(t, s.wall_ms, s.chat.zone_s)
+            if !time.is_empty() { zlo.kit.line(mut v, l, "time", time, small.tint(p.faint)) }
+            if live {
+                if t.cancel_requested { v.col("cancelling", ui.Box { w: .Hug, h: .Hug }) { mut v => zlo.kit.spinner(mut v, "s", 12.0, p.muted) }; zlo.kit.tip(mut v, "Cancelling") }
+                else {
+                    v.col("cancel", ui.Box { style: v.style(ui.Style { opacity: if near { 1.0 } else { 0.0 }, hover_opacity: .Some(1.0) }), w: .Hug, h: .Hug }) { mut v =>
+                        zlo.kit.button(mut v, l, "x", zlo.kit.Button { tip: "Cancel this subagent and everything it delegated", on: .Some(on), ..zlo.kit.Button.glyph("Cancel subagent", zlo.kit.glyphs.CLOSE, .XSmall) }, .Chat(.At { no, say: .Work(.Cancel { task_id: task_id.clone() }) }))
+                    }
+                }
+            }
+            if open { zlo.kit.icon(mut v, "go", zlo.kit.glyphs.CHEVRON_RIGHT, 12.0, if near { p.muted } else { p.faint }) }
+        }
+    }
+}
+
+/// The engine's logo in a round hairline tile, its status as a dot at the corner.
+priv fn avatar(s: zlo.State, mut v: ui.View<zlo.Msg>, t: zlo.client.orchestration.TaskView, on: ui.Color) {
+    let p = s.l.p
+    let ids: Vec<str> = []
+    if t.provider is .Some(x) && !x.is_empty() { ids.push(x.clone()) }
+    if !t.runtime.is_empty() { ids.push(t.runtime.clone()) }
+    if t.model is .Some(x) && !x.is_empty() { ids.push(x.clone()) }
+    let dot = if t.is_live() { p.accent } else if t.status is .Known(.Completed) { p.success } else if t.status is .Known(.Failed | .Interrupted) { p.danger } else { p.faint }
+    v.stack("avatar", ui.Box.fixed(24.0, 24.0)) { mut v =>
+        let ring = v.style(ui.Style { border_w: 1.0, border: .Some(p.border.on(on)), corners: .Circle })
+        v.row("tile", ui.Box { style: ring, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            if ids.is_empty() { zlo.kit.icon(mut v, "bot", zlo.kit.glyphs.BOT, 14.0, p.muted) } else { zlo.providers.brands.logo(s, mut v, "logo", ids, 14.0, on) }
+        }
+        v.col("mark", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 15.0, top: 15.0 } }) { mut v =>
+            v.stack("dot", ui.Box.fixed(9.0, 9.0)) { mut v =>
+                v.rect("d", ui.Box { style: v.style(ui.Style { bg: .Some(dot), border_w: 1.5, border: .Some(on), corners: .Circle }), w: .Fill, h: .Fill })
+                if t.status is .Known(.Running | .Starting) && !s.l.reduced { zlo.chat.lines.breathe(mut v, "b", 9.0, 9.0, on, 0.35, 1_200) }
+            }
+        }
+    }
+    v.decorative()
+}
+
+/// Whether the strip has anything to say.
+pub fn has_strip(p: zlo.chat.work.Part) -> bool {
+    p.lineage.delegated_from is .Some(_) || p.lineage.forked_from is .Some(_) || p.queue.held || !p.note.is_empty()
+        || p.tasks.find_index({ t => t.status is .Known(.Waiting) && t.limit_reset_at is .Some(_) }) is .Some(_)
+}
+
+priv fn title_of(s: zlo.State, thread: str) -> str { if s.inbox.find(thread) is .Some(r) { zlo.inbox.title_of(s.inbox.rows[r]) } else { "a conversation" } }
+
+/// The computer that sent this task over a link: such a task hangs under the link's hidden
+/// thread, and its title begins with who sent it.
+fn handed_over_by(t: zlo.client.orchestration.TaskView) -> str {
+    if !t.parent_thread_id.starts_with("peer-link-") || !t.title.starts_with("From ") { return "" }
+    let end = t.title.find(": ") catch { std.NotFound { .. } => return "" }
+    if end < 5 { "" } else { t.title[5..end].clone() }
+}
+
+priv fn note(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, sign: str, words: str) {
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, gap: 4.0, align: .Center }) { mut v =>
+        zlo.kit.icon(mut v, "i", sign, 12.0, s.l.p.muted)
+        zlo.kit.line(mut v, s.l, "t", words, s.l.xs())
+    }
+}
+
+priv fn link(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, sign: str, words: str, move msg: zlo.Msg, on: ui.Color) {
+    zlo.kit.button(mut v, s.l, key, zlo.kit.Button { label: words.clone(), icon: sign.clone(), variant: .Ghost, size: .XSmall, on: .Some(on) }, move msg)
+}
+
+/// Notices that change what a send does: where the conversation came from, a usage limit, a
+/// queue on hold. Over the composer.
+pub fn strip(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, on: ui.Color) {
+    let l = s.l
+    let c = s.chat.talks[i]
+    let no = c.no
+    let w = c.work
+    let work = { m: zlo.chat.work.Say => zlo.Msg.Chat(.At { no, say: .Work(m.clone()) }) }
+    v.row("strip", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+        if w.lineage.delegated_from is .Some(t) {
+            let by = handed_over_by(t)
+            if !by.is_empty() { note(s, mut v, "parent", zlo.kit.glyphs.NETWORK, "Handed over by $by") }
+            else { link(s, mut v, "parent", zlo.kit.glyphs.BOT, "Delegated from ${title_of(s, t.parent_thread_id)}", work(.Go { thread_id: t.parent_thread_id.clone() }), on) }
+            if t.status is .Known(.Waiting) && t.limit_reset_at is .Some(at) { note(s, mut v, "parent-limit", zlo.kit.glyphs.PAUSE, "Usage limit, resumes ${zlo.chat.work.countdown(at, s.wall_ms)}") }
+        }
+        if w.lineage.forked_from is .Some(from) {
+            link(s, mut v, "fork", zlo.kit.glyphs.COPY, "Forked from ${title_of(s, from.source_thread)}", work(.Go { thread_id: from.source_thread.clone() }), on)
+            zlo.kit.button(mut v, l, "merge", zlo.kit.Button { label: "Merge back", icon: zlo.kit.glyphs.UNDO_2, variant: .Ghost, size: .XSmall, disabled: w.busy, tip: "Send what happened here back to the original thread", on: .Some(on) }, work(.MergeBack))
+        }
+        // The earliest limit reset among waiting children.
+        let soonest: Option<i64> = .None
+        for t in w.tasks { if t.status is .Known(.Waiting) && t.limit_reset_at is .Some(at) { soonest = .Some(std.num.min<i64>(soonest ?? at, at)) } }
+        if soonest is .Some(at) { note(s, mut v, "limit", zlo.kit.glyphs.PAUSE, "Subagent usage limit, resumes ${zlo.chat.work.countdown(at, s.wall_ms)}") }
+        if w.queue.held {
+            let cut = w.queue.hold_reason is .Some(.Known(.Interrupted))
+            let (words, go) = if cut { ("Interrupted when the app quit", "Continue") } else if w.queue.hold_reason is .Some(.Known(.Stopped | .Cancelled)) { ("Paused after Stop", "Resume queue") } else { ("Queue on hold", "Release") }
+            note(s, mut v, "held", if cut { zlo.kit.glyphs.TRIANGLE_ALERT } else { zlo.kit.glyphs.PAUSE }, words)
+            zlo.kit.button(mut v, l, "release", zlo.kit.Button {
+                label: go, icon: zlo.kit.glyphs.PLAY, variant: if cut { .Primary } else { .Ghost }, size: .XSmall, disabled: w.busy, on: .Some(on)
+                tip: if cut { "Finish the cut turn, then run the queued follow-ups" } else { "Let queued follow-ups run again" }
+            }, work(.Queue { action: .Release }))
+        }
+        if !w.note.is_empty() { note(s, mut v, "note", zlo.kit.glyphs.CIRCLE_CHECK, w.note) }
+    }
+}
