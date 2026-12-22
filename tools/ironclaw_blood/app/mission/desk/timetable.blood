@@ -146,7 +146,7 @@ pub fn automation(computer: str, x: zlo.client.pages.RebornAutomationInfo, now: 
         .Some(Last { said, sign, thread: run.thread_id.clone() })
     }
     let often = match x.source.known() {
-        .Some(.Schedule { cron, .. }) => zlo.schedule_words.cron(cron) ?? "On its own times"
+        .Some(.Schedule { cron, .. }) => zlo.schedule_words.often(cron) ?? "On its own times"
         .Some(.Once { .. }) => "Once"
         .None => "On its own times"
     }

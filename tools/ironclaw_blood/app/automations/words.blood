@@ -28,7 +28,7 @@ fn weekday(day: str) -> Option<str> {
 }
 
 /// How often a cron line runs, in words; nothing for one that takes more than a few to say.
-pub fn cron(line: str) -> Option<str> {
+pub fn often(line: str) -> Option<str> {
     let f = fields(line)
     if f.len() != 5 { return .None }
     let (minute, hour, date, month, days) = (f[0].clone(), f[1].clone(), f[2].clone(), f[3].clone(), f[4].clone())
@@ -81,7 +81,7 @@ pub fn of_spec(spec: zlo.client.schedules.ScheduleSpec) -> Option<str> {
                 else if on.len() == 1 { if on[0] < 7 { DAYS[on[0]].clone() } else { "Weekly" } }
                 else { "${on.len()} days a week" })
         }
-        .Cron { expression, .. } => cron(expression)
+        .Cron { expression, .. } => often(expression)
         .Webhook => .Some("On each call")
     }
 }
@@ -137,12 +137,12 @@ pub fn at_home(spec: zlo.client.schedules.ScheduleSpec, here: str) -> Option<str
 
 /// When a schedule runs, with its time of day; `said` is how its computer puts one this app has no
 /// words for.
-pub fn say(spec: Option<zlo.client.schedules.ScheduleSpec>, said: str, here: str) -> str {
-    if spec is .Some(x) { if at_home(x, here) is .Some(words) { return words } }
+pub fn spec(x: Option<zlo.client.schedules.ScheduleSpec>, said: str, here: str) -> str {
+    if x is .Some(k) { if at_home(k, here) is .Some(words) { return words } }
     if said.is_empty() { "On its own times" } else { zlo.mission.phrase.capital(said) }
 }
 
 /// When a routine kept as a cron line runs.
-pub fn say_cron(line: str, timezone: str, here: str) -> str {
-    say(.Some(.Cron { expression: line.clone(), timezone: .Some(timezone.clone()) }), "On its own times ($line)", here)
+pub fn cron(line: str, timezone: str, here: str) -> str {
+    spec(.Some(.Cron { expression: line.clone(), timezone: .Some(timezone.clone()) }), "On its own times ($line)", here)
 }

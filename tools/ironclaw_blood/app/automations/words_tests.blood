@@ -6,7 +6,7 @@ test "a cron line is said in a few words or not at all" {
         ("0 9 * * 7", "Sundays"), ("*/15 * * * *", "Every 15 minutes"), ("0 */2 * * *", "Every 2 hours"), ("5 * * * *", "Every hour")
         ("0 8,12,18 * * *", "3 times a day"), ("0 0 9 * * 1", "Mondays"), ("0 0 1 * *", "Every month"), ("0 0 1 1 *", ""), ("nonsense", "")
     ] {
-        assert (zlo.schedule_words.cron(x.0) ?? "") == x.1
+        assert (zlo.schedule_words.often(x.0) ?? "") == x.1
     }
 }
 
@@ -24,7 +24,7 @@ test "a schedule says its time, and a zone only when it is another" {
 }
 
 test "what there are no words for is said as its computer says it" {
-    assert zlo.schedule_words.say(.None, "every full moon", "UTC") == "Every full moon"
-    assert zlo.schedule_words.say(.None, "", "UTC") == "On its own times"
-    assert zlo.schedule_words.say_cron("0 0 1 1 *", "UTC", "UTC") == "On its own times (0 0 1 1 *)"
+    assert zlo.schedule_words.spec(.None, "every full moon", "UTC") == "Every full moon"
+    assert zlo.schedule_words.spec(.None, "", "UTC") == "On its own times"
+    assert zlo.schedule_words.cron("0 0 1 1 *", "UTC", "UTC") == "On its own times (0 0 1 1 *)"
 }
