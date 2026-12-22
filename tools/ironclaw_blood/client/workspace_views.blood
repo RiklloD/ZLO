@@ -1,0 +1,188 @@
+/// Projects and the read-only file browser on the wire (the contract's
+/// `workspace_views`): what the Projects and Files pages and the `@` menu of a remote
+/// thread read and send. A request whose fields all travel in the path or the query has
+/// no type here.
+namespace zlo.client.workspace_views
+
+// ── projects ─────────────────────────────────────────────────────────────
+
+/// The role a person holds on a project, the highest first.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum RebornProjectRole { Owner, Editor, Viewer }
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum RebornProjectState { Active, Archived }
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum RebornProjectMemberStatus { Active, Revoked }
+
+@derive(std.Json, std.Eq)
+pub struct RebornProjectInfo {
+    pub project_id: str
+    pub name: str
+    pub description: str = ""
+    @std.Json(omit_empty: true) pub icon: Option<str> = .None
+    @std.Json(omit_empty: true) pub color: Option<str> = .None
+    /// Goals, GitHub links and whatever else a project carries.
+    pub metadata: zlo.client.Json = zlo.client.Json {}
+    pub state: zlo.client.Maybe<RebornProjectState>
+    /// The caller's effective role on this project.
+    pub role: zlo.client.Maybe<RebornProjectRole>
+    pub created_at: zlo.client.Stamp
+    pub updated_at: zlo.client.Stamp
+}
+
+@derive(std.Json, std.Eq)
+pub struct RebornProjectMemberInfo {
+    pub user_id: str
+    pub role: zlo.client.Maybe<RebornProjectRole>
+    pub status: zlo.client.Maybe<RebornProjectMemberStatus>
+    pub granted_by: str = ""
+    pub created_at: zlo.client.Stamp
+    pub updated_at: zlo.client.Stamp
+}
+
+@derive(std.Json, std.Eq)
+pub struct RebornListProjectsResponse {
+    pub projects: Vec<RebornProjectInfo> = []
+    pub total_projects: u64 = 0
+    pub active_projects: u64 = 0
+    pub archived_projects: u64 = 0
+}
+
+/// One project, as create, get and update answer it.
+@derive(std.Json, std.Eq)
+pub struct RebornProjectResponse { pub project: RebornProjectInfo }
+
+@derive(std.Json, std.Eq)
+pub struct RebornCreateProjectRequest {
+    pub name: str
+    pub description: str = ""
+    @std.Json(omit_empty: true) pub icon: Option<str> = .None
+    @std.Json(omit_empty: true) pub color: Option<str> = .None
+    @std.Json(omit_empty: true) pub metadata: Option<zlo.client.Json> = .None
+}
+
+/// Changes to a project; absent fields stay as they are. The route names the project.
+@derive(std.Json, std.Eq)
+pub struct RebornUpdateProjectRequest {
+    @std.Json(omit_empty: true) pub name: Option<str> = .None
+    @std.Json(omit_empty: true) pub description: Option<str> = .None
+    @std.Json(omit_empty: true) pub icon: Option<str> = .None
+    @std.Json(omit_empty: true) pub color: Option<str> = .None
+    @std.Json(omit_empty: true) pub metadata: Option<zlo.client.Json> = .None
+    @std.Json(omit_empty: true) pub state: Option<RebornProjectState> = .None
+}
+
+@derive(std.Json, std.Eq)
+pub struct RebornListMembersResponse { pub members: Vec<RebornProjectMemberInfo> = [] }
+
+/// Grants a person a role. The route names the project.
+@derive(std.Json, std.Eq)
+pub struct RebornAddMemberRequest { pub user_id: str, pub role: RebornProjectRole }
+
+/// Changes a member's role. The route names the project and the person.
+@derive(std.Json, std.Eq)
+pub struct RebornUpdateMemberRoleRequest { pub role: RebornProjectRole }
+
+// ── files ────────────────────────────────────────────────────────────────
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum ProjectFsEntryKind { File, Directory, Symlink, Other }
+
+/// One entry of a folder. `path` is what to ask for next (`/workspace/...`); a path on
+/// the backend's own disk is never sent.
+@derive(std.Json, std.Eq)
+pub struct ProjectFsEntry {
+    pub name: str
+    pub path: str
+    pub kind: zlo.client.Maybe<ProjectFsEntryKind>
+    /// Absent when the listing could not tell, from an older backend, and for folders.
+    @std.Json(omit_empty: true) pub size_bytes: Option<u64> = .None
+    /// When it last changed, in Unix milliseconds; absent as `size_bytes`.
+    @std.Json(omit_empty: true) pub modified_at: Option<i64> = .None
+}
+
+/// An entry without size or time.
+pub fn ProjectFsEntry.new(name: str, path: str, kind: ProjectFsEntryKind) -> ProjectFsEntry {
+    ProjectFsEntry { name: name.clone(), path: path.clone(), kind: .Known(kind) }
+}
+
+@derive(std.Json, std.Eq)
+pub struct ProjectFsStat {
+    pub path: str
+    pub kind: zlo.client.Maybe<ProjectFsEntryKind>
+    pub size_bytes: u64 = 0
+    /// By the path's extension; `application/octet-stream` when that is unknown.
+    pub mime_type: str = "application/octet-stream"
+}
+
+/// A folder of a thread's project workspace.
+@derive(std.Json, std.Eq)
+pub struct RebornProjectFsListResponse { pub entries: Vec<ProjectFsEntry> = [] }
+
+@derive(std.Json, std.Eq)
+pub struct RebornProjectFsStatResponse { pub stat: ProjectFsStat }
+
+/// One indexed path, relative to the workspace root (`src/main.rs`).
+@derive(std.Json, std.Eq)
+pub struct ProjectFsIndexEntry { pub path: str, pub kind: zlo.client.Maybe<ProjectFsEntryKind> }
+
+/// The files of a thread's project workspace, for the `@` menu of a client that cannot
+/// see the backend's disk. A mention of an entry names `root + "/" + path`. `complete`
+/// is false when a bound (count, depth, folders read, time) cut the walk.
+@derive(std.Json, std.Eq)
+pub struct RebornProjectFsIndexResponse {
+    pub root: str
+    pub entries: Vec<ProjectFsIndexEntry> = []
+    pub complete: bool = false
+}
+
+/// The index as the `@` menu's listing, rooted at the workspace path, so a picked file
+/// mentions `/workspace/<path>`.
+pub fn RebornProjectFsIndexResponse.listing(r: RebornProjectFsIndexResponse) -> zlo.client.file_index.FileIndex {
+    let files = [e.path.clone() for e in r.entries if e.kind is .Known(.File)]
+    zlo.client.file_index.FileIndex.from_listing(r.root, files, !r.complete)
+}
+
+/// A place the file browser shows. Which of them a backend serves is in its own list.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum FsMount {
+    /// Persistent memory (identity files, daily logs, curated memory).
+    Memory
+    /// The project folder the agent's file tools read and write.
+    Workspace
+    /// Installed and user-placed skills.
+    Skills
+}
+
+/// In display order.
+pub const MOUNTS: [FsMount; 3] = [.Memory, .Workspace, .Skills]
+
+pub fn FsMount.label(m: FsMount) -> str { match m { .Memory => "Memory", .Workspace => "Workspace files", .Skills => "Skills" } }
+
+/// The mount as the browse routes name it.
+pub fn FsMount.text(m: FsMount) -> str { match m { .Memory => "memory", .Workspace => "workspace", .Skills => "skills" } }
+
+@derive(std.Json, std.Eq)
+pub struct RebornFsMountInfo { pub mount: zlo.client.Maybe<FsMount>, pub label: str = "" }
+
+@derive(std.Json, std.Eq)
+pub struct RebornFsMountsResponse { pub mounts: Vec<RebornFsMountInfo> = [] }
+
+/// A folder under a mount. It names the asked `mount` and `path` again, so answers that
+/// arrive out of order can be told apart.
+@derive(std.Json, std.Eq)
+pub struct RebornFsListResponse {
+    pub mount: zlo.client.Maybe<FsMount>
+    pub path: str = ""
+    pub entries: Vec<ProjectFsEntry> = []
+}
+
+@derive(std.Json, std.Eq)
+pub struct RebornFsStatResponse { pub stat: ProjectFsStat }
