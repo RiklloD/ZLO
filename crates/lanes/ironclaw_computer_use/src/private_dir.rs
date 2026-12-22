@@ -91,6 +91,7 @@ mod imp {
         Ok(())
     }
 
+    #[allow(clippy::unnecessary_cast)] // `st_mode` is a u16 on macOS
     fn not_writable_by_others(stat: &Stat, what: &str) -> Result<(), PrivateDirError> {
         if (stat.st_mode as u32) & GROUP_OR_WORLD_WRITE != 0 {
             return Err(PrivateDirError::Writable(what.to_string()));

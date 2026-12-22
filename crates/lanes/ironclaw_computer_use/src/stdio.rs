@@ -260,5 +260,12 @@ async fn enable_linux_accessibility() {
     .stdout(Stdio::null())
     .stderr(Stdio::null())
     .kill_on_drop(true);
-    let _ = tokio::time::timeout(Duration::from_secs(2), cmd.status()).await;
+    // Not every desktop has the setting; the driver's own readiness check
+    // says what is missing.
+    match tokio::time::timeout(Duration::from_secs(2), cmd.status()).await {
+        Ok(Ok(status)) if status.success() => {}
+        Ok(Ok(status)) => tracing::debug!(%status, "gsettings did not turn accessibility on"),
+        Ok(Err(error)) => tracing::debug!(%error, "gsettings could not be run"),
+        Err(_) => tracing::debug!("gsettings did not answer in time"),
+    }
 }

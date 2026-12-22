@@ -299,7 +299,9 @@ pub(super) fn open_triage_session(
         if kind != want {
             return Err("not a triage session");
         }
-        if stat.st_uid != me || u32::from(stat.st_mode) & 0o077 != 0 {
+        #[allow(clippy::useless_conversion)] // `st_mode` is a u16 on macOS
+        let mode = u32::from(stat.st_mode);
+        if stat.st_uid != me || mode & 0o077 != 0 {
             return Err("triage session is not private to this user");
         }
         if want == FileType::RegularFile && stat.st_nlink > 1 {

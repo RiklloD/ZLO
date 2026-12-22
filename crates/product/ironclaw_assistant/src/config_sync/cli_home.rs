@@ -91,6 +91,7 @@ struct Stamp {
 }
 
 impl Stamp {
+    #[allow(clippy::unnecessary_cast)] // `st_mode` is a u16 on macOS
     fn of(stat: &rustix::fs::Stat) -> Self {
         Self {
             size: stat.st_size as i128,
@@ -369,6 +370,7 @@ fn file_hash(bytes: &[u8], exec: bool) -> String {
     items::files_hash(&[(mode.to_string(), bytes.to_vec())])
 }
 
+#[allow(clippy::unnecessary_cast)] // `st_mode` is a u16 on macOS
 fn is_executable(stat: &rustix::fs::Stat) -> bool {
     stat.st_mode as u32 & 0o111 != 0
 }
