@@ -350,11 +350,11 @@ pub fn TransportError.message(e: TransportError) -> str {
 /// learned plain-http tailnet route passes `check_learned_transport` instead.)
 /// Answers the origin: `scheme://authority`, lowercase scheme, no path.
 pub fn check_transport(url: str) -> str fails { TransportError } {
-    let url = url.trim()
-    let mark = url.find("://") ?? fail .NotAUrl
-    let scheme = std.text.ascii_lower_str(url[..mark].clone())
+    let typed = url.trim()
+    let mark = typed.find("://") ?? fail .NotAUrl
+    let scheme = std.text.ascii_lower_str(typed[..mark].clone())
     if scheme != "http" && scheme != "https" { fail .NotAUrl }
-    let authority = authority_of(url)
+    let authority = authority_of(typed)
     if authority.is_empty() || authority.contains("@") || has_whitespace(authority) || host_of(authority).is_empty() {
         fail .BadHost
     }
@@ -487,15 +487,15 @@ pub fn PairingInputError.message(e: PairingInputError) -> str {
 
 /// Reads a pasted link or code. A link's origin passes `check_transport`.
 pub fn parse_pairing_input(raw: str) -> PairingInput fails { PairingInputError } {
-    let raw = raw.trim()
-    if raw.is_empty() { fail .Unrecognized }
-    if !raw.contains("://") {
-        if normalize_code(raw) is .Some(code) { return .Code { origin: .None, code: code.clone() } }
-        if raw.contains("/") || raw.contains("#") || raw.contains(".") || raw.contains(":") { fail .Unrecognized }
+    let text = raw.trim()
+    if text.is_empty() { fail .Unrecognized }
+    if !text.contains("://") {
+        if normalize_code(text) is .Some(code) { return .Code { origin: .None, code: code.clone() } }
+        if text.contains("/") || text.contains("#") || text.contains(".") || text.contains(":") { fail .Unrecognized }
         fail .BadCode
     }
-    let origin = check_transport(raw) catch { e => fail .Transport(e) }
-    let fragment = after(raw, "#") ?? ""
+    let origin = check_transport(text) catch { e => fail .Transport(e) }
+    let fragment = after(text, "#") ?? ""
     if fragment_field(fragment, "code=") is .Some(typed) {
         return .Code { origin: .Some(origin), code: normalize_code(typed) ?? fail .BadCode }
     }

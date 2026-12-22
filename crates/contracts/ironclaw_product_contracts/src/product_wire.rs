@@ -1656,43 +1656,6 @@ pub struct RebornOperatorSetupRequest {
     pub webui_access_token: Option<SecretString>,
 }
 
-impl RebornOperatorSetupRequest {
-    pub fn set_provider_id(mut self, provider_id: impl Into<String>) -> Self {
-        self.provider_id = Some(provider_id.into());
-        self
-    }
-
-    pub fn set_adapter(mut self, adapter: impl Into<String>) -> Self {
-        self.adapter = Some(adapter.into());
-        self
-    }
-
-    pub fn set_base_url(mut self, base_url: impl Into<String>) -> Self {
-        self.base_url = Some(base_url.into());
-        self
-    }
-
-    pub fn set_model(mut self, model: impl Into<String>) -> Self {
-        self.model = Some(model.into());
-        self
-    }
-
-    pub fn set_api_key(mut self, api_key: SecretString) -> Self {
-        self.api_key = Some(api_key);
-        self
-    }
-
-    pub fn set_profile_id(mut self, profile_id: impl Into<String>) -> Self {
-        self.profile_id = Some(profile_id.into());
-        self
-    }
-
-    pub fn set_webui_access_token(mut self, webui_access_token: SecretString) -> Self {
-        self.webui_access_token = Some(webui_access_token);
-        self
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RebornOperatorSetupResponse {
     pub area: RebornOperatorArea,

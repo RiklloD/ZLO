@@ -91,7 +91,7 @@ mod tests {
         for (tool, exactly, brief) in [
             ("builtin.shell", Some("git push"), "Run git push"),
             ("Bash", Some("ls\nrm x"), "Run ls"),
-            ("builtin.write_file", Some("notes.md"), "Change notes.md"),
+            ("builtin.write_file", Some("notes.md"), "Write notes.md"),
             ("WebFetch", Some("https://zlo.ch"), "Open https://zlo.ch"),
             ("builtin.shell", None, "Use shell?"),
             ("builtin.t3_delegate", None, "Hand a task to a helper?"),

@@ -111,16 +111,24 @@ async fn wait_for(cond: impl Fn() -> bool) {
     panic!("condition not reached");
 }
 
+/// Whether the process goes on. A killed one is still listed until it is
+/// collected, which a busy machine takes a moment for.
 fn alive(pid_file: &Path) -> bool {
     let pid = std::fs::read_to_string(pid_file)
         .unwrap()
         .trim()
         .to_string();
-    std::process::Command::new("kill")
-        .args(["-0", &pid])
-        .status()
-        .unwrap()
-        .success()
+    let listed = || {
+        let kill = std::process::Command::new("kill")
+            .args(["-0", &pid])
+            .stderr(std::process::Stdio::null())
+            .status();
+        kill.unwrap().success()
+    };
+    (0..40).all(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        listed()
+    })
 }
 
 // ── Antigravity ─────────────────────────────────────────────────────────────
