@@ -31,8 +31,8 @@ use secrecy::ExposeSecret;
 use tokio::process::Command;
 
 use crate::process_aliases::{
-    HostWorkdirAlias, resolve_local_host_workdir, rewrite_local_host_command_aliases,
-    rewrite_local_host_output_aliases,
+    HostWorkdirAlias, WORKSPACE_WORKDIR_ALIAS, resolve_local_host_workdir,
+    rewrite_local_host_command_aliases, rewrite_local_host_output_aliases,
 };
 use crate::process_output::{
     CapturedCommandOutput, StreamCapture, capture_command_output, read_stream_capped,
@@ -478,12 +478,17 @@ impl RuntimeProcessPort for HostProcessPort {
         request: CommandExecutionRequest,
     ) -> Result<CommandExecutionOutput, RuntimeProcessError> {
         let aliases = self.aliases_for(&request.scope);
-        let cwd =
-            resolve_local_host_workdir(request.workdir.as_deref(), &aliases).map_err(|e| {
-                RuntimeProcessError::ExecutionFailed(format!(
-                    "cannot determine working directory: {e}"
-                ))
-            })?;
+        // A command that names no folder starts where the file tools write:
+        // one place for both, as `/workspace` is one place for both.
+        let theirs =
+            self.workspace_scoped_per_caller && aliases.iter().any(HostWorkdirAlias::is_workspace);
+        let workdir = request
+            .workdir
+            .as_deref()
+            .or(theirs.then_some(WORKSPACE_WORKDIR_ALIAS));
+        let cwd = resolve_local_host_workdir(workdir, &aliases).map_err(|e| {
+            RuntimeProcessError::ExecutionFailed(format!("cannot determine working directory: {e}"))
+        })?;
         if self.workspace_scoped_per_caller {
             ensure_caller_workspace(&aliases, &cwd).await?;
         }
@@ -1409,6 +1414,18 @@ mod tests {
         // The caller's own root maps back to `/workspace`, not the tenant layout.
         assert_eq!(output.output, "/workspace");
         assert!(caller_root.is_dir());
+
+        // Without a workdir a command starts there too, where the file tools
+        // write: it used to start in this process's own folder, and
+        // `python3 report.py` did not find the `report.py` just written.
+        std::fs::write(caller_root.join("report.txt"), "beds").expect("the file tools' write");
+        let bare = CommandExecutionRequest {
+            command: "printf '%s ' \"$PWD\"; cat report.txt".to_string(),
+            workdir: None,
+            ..request("/workspace")
+        };
+        let output = port.run_command(bare).await.expect("command succeeds");
+        assert_eq!(output.output, "/workspace beds");
 
         // Only the scoped root is created; a missing subdirectory still fails.
         let missing = port.run_command(request("/workspace/missing")).await;
