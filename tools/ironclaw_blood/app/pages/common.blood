@@ -70,7 +70,7 @@ pub fn blurb_of(title: str) -> str {
         "Notifications" => "Approvals, failed and finished runs, and where they are delivered."
         "Providers" => "The accounts, API keys and CLI agents that run your threads, and the models the picker shows."
         "Profiles" => "Who the agent is: each profile's soul, default model, folder and tools."
-        "Threads" => "How threads run: follow-ups, the model picker, Mission Control, worktrees, compaction, imports and the details card."
+        "Threads" => "How threads run: follow-ups, the model picker, Mission Control, worktrees, compaction and imports."
         "Memory" => if mac { "What ZLO remembers, on this Mac and in Supermemory." } else { "What ZLO remembers, on this computer and in Supermemory." }
         "Skills" => "Instructions the agent loads when they fit, and a catalog to install more."
         "Plugins" => "Installed plugins, MCP servers and channels, and the catalog."
