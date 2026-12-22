@@ -7,7 +7,8 @@
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 /// What runs a command line on this computer: a login shell that knows
 /// `pipefail` (zsh on macOS, as Terminal does; bash elsewhere, whose
@@ -46,13 +47,25 @@ pub fn login_shell() -> String {
         .unwrap_or_else(|| script_shell().program.to_string())
 }
 
-/// The system's opener: `open(1)` on macOS, `xdg-open` elsewhere.
-fn opener() -> Command {
-    if cfg!(target_os = "macos") {
-        Command::new("/usr/bin/open")
-    } else {
-        Command::new("xdg-open")
+/// The system's openers, the usual one first: `open(1)` on macOS; elsewhere
+/// `xdg-open`, or GNOME's own where that is not installed.
+const OPENERS: &[(&str, &[&str])] = if cfg!(target_os = "macos") {
+    &[("/usr/bin/open", &[])]
+} else {
+    &[("xdg-open", &[]), ("gio", &["open"])]
+};
+
+/// Start the first of `openers` this computer has on `args`.
+fn start(openers: &[(&str, &[&str])], args: &[&OsStr]) -> io::Result<Child> {
+    let mut missing = io::Error::from(io::ErrorKind::NotFound);
+    for (program, first) in openers {
+        let mut cmd = quiet(Command::new(program));
+        match cmd.args(*first).args(args).spawn() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => missing = e,
+            started => return started,
+        }
     }
+    Err(missing)
 }
 
 fn quiet(mut cmd: Command) -> Command {
@@ -65,9 +78,26 @@ fn quiet(mut cmd: Command) -> Command {
 /// Open a file, folder or link in the app the system picks for it. The
 /// opener returns at once; waiting on it on a thread reaps the child.
 pub fn open(target: impl AsRef<OsStr>) -> io::Result<()> {
-    let mut cmd = quiet(opener());
-    cmd.arg(target.as_ref());
-    let mut child = cmd.spawn()?;
+    let mut child = start(OPENERS, &[target.as_ref()])?;
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
+/// [`open`], and whether the system had an app for it. Blocks for as long
+/// as the opener takes to say no; one that stays (it became the app) opened.
+pub fn open_told(target: impl AsRef<OsStr>) -> Result<(), String> {
+    const SAYS_NO_WITHIN: Duration = Duration::from_secs(3);
+    let mut child = start(OPENERS, &[target.as_ref()])
+        .map_err(|e| format!("this computer has nothing to open it with ({e})"))?;
+    let asked = Instant::now();
+    while asked.elapsed() < SAYS_NO_WITHIN {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(_)) => return Err("no app on this computer opens it".into()),
+            Ok(None) => std::thread::sleep(Duration::from_millis(40)),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
     std::thread::spawn(move || child.wait());
     Ok(())
 }
@@ -76,9 +106,7 @@ pub fn open(target: impl AsRef<OsStr>) -> io::Result<()> {
 /// the folder holding it (file managers have no common "select" call).
 pub fn reveal(path: &Path) -> io::Result<()> {
     if cfg!(target_os = "macos") {
-        let mut cmd = quiet(opener());
-        cmd.arg("-R").arg(path);
-        let mut child = cmd.spawn()?;
+        let mut child = start(OPENERS, &[OsStr::new("-R"), path.as_os_str()])?;
         std::thread::spawn(move || child.wait());
         return Ok(());
     }
@@ -219,6 +247,17 @@ pub fn find_on_path(name: &str, path: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A computer without the usual opener uses the next one it has.
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_opener_leaves_it_to_the_next() {
+        let openers: &[(&str, &[&str])] = &[("zlo-no-such-opener", &[]), ("sh", &["-c"])];
+        let mut child = start(openers, &[OsStr::new("exit 3")]).unwrap();
+        assert_eq!(child.wait().unwrap().code(), Some(3));
+        let none = start(&openers[..1], &[]).map(|_| ()).unwrap_err();
+        assert_eq!(none.kind(), io::ErrorKind::NotFound);
+    }
 
     /// Setup on a Linux PC said "This Mac" and offered no way to rename
     /// it: the name is the backend's, else the host's, never a Mac.

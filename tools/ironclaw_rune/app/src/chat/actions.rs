@@ -222,28 +222,45 @@ pub(crate) fn open_fetched<Fut>(
                 c.downloading.remove(file);
             }
             match result {
-                Ok(path) => open_with_system(&path),
+                Ok(path) => open_with_system(s, &thread, &path),
                 Err(e) => set_error(s, &thread, e.to_string()),
             }
         },
     );
 }
 
-/// Hand `path` to the system, which opens it in its default app. Only for
-/// files on this computer (downloads, this computer's backend); a path the
-/// backend names goes through [`open_backend_file`].
-pub fn open_with_system(path: &Path) {
-    if let Err(e) = crate::system::open(path) {
-        tracing::warn!(error = %e, path = %path.display(), "couldn't open the file");
-    }
+/// Hand `path` to the system, which opens it in its default app; the chat
+/// says so when it can't. Only for files on this computer (downloads, this
+/// computer's backend); a path the backend names goes through
+/// [`open_backend_file`].
+pub fn open_with_system(s: &mut State, id: &str, path: &Path) {
+    let thread = id.to_string();
+    let name = path
+        .file_name()
+        .map_or_else(|| "the file".into(), |n| n.to_string_lossy().into_owned());
+    let path = path.to_path_buf();
+    jobs::run(
+        s,
+        "open file",
+        move |_| async move {
+            let opened = tokio::task::spawn_blocking(move || crate::system::open_told(path)).await;
+            Ok(opened.unwrap_or_else(|e| Err(e.to_string())))
+        },
+        move |s, opened, _| {
+            if let Ok(Err(why)) = opened {
+                tracing::warn!(why, "couldn't open the file");
+                set_error(s, &thread, format!("Couldn't open {name}: {why}."));
+            }
+        },
+    );
 }
 
-/// Open a file by the path the backend gave. On this Mac it opens in its
-/// app; on a remote backend the path is on that computer, so it opens in
-/// VS Code over SSH to it, never as a path on this Mac.
-pub fn open_backend_file(s: &State, path: &Path) {
+/// Open a file by the path the backend gave. On this computer it opens in
+/// its app; on a remote backend the path is on that computer, so it opens in
+/// VS Code over SSH to it, never as a path here.
+pub fn open_backend_file(s: &mut State, id: &str, path: &Path) {
     if !crate::remote::backend_is_remote(s) {
-        return open_with_system(path);
+        return open_with_system(s, id, path);
     }
     let Some(url) = crate::remote::ssh_host(s).and_then(|host| editor_over_ssh(&host, path)) else {
         tracing::debug!(path = %path.display(), "remote file has no editor route");

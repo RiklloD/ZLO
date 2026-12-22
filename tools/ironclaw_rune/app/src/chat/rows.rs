@@ -258,6 +258,8 @@ pub(crate) fn render_row(s: &State, chat: &ChatState, row_: &Row, k: &Kit) -> El
                 ToolStatus::Running => &icons::LOADER_CIRCLE,
                 ToolStatus::Completed => &icons::CIRCLE_CHECK,
                 ToolStatus::Failed => &icons::CIRCLE_X,
+                ToolStatus::Stopped => &icons::SQUARE,
+                ToolStatus::Declined => &icons::BAN,
             };
             activity_line(s, key, glyph, title, detail.clone())
         }
@@ -585,9 +587,11 @@ fn placed_body(
                     MentionUri::File { path, .. }
                     | MentionUri::Directory { path }
                     | MentionUri::Selection { path, .. } => {
-                        let path = PathBuf::from(path);
+                        let (path, thread) = (PathBuf::from(path), thread.to_string());
                         pressable_card(s, card)
-                            .on_press(move |s: &mut State| actions::open_backend_file(s, &path))
+                            .on_press(move |s: &mut State| {
+                                actions::open_backend_file(s, &thread, &path)
+                            })
                             .press_scale(crate::design::motion::press_card())
                     }
                     _ => card,
@@ -652,9 +656,13 @@ fn openable(s: &State, card: El, thread: &str, chip: &AttachmentChip) -> El {
                 (Some(path), _) if !remote && super::viewer::shows(&chip.filename) => {
                     super::viewer::open_file(s, std::path::Path::new(path), &chip.filename)
                 }
-                (Some(path), _) if !remote => actions::open_with_system(std::path::Path::new(path)),
+                (Some(path), _) if !remote => {
+                    actions::open_with_system(s, &thread, std::path::Path::new(path))
+                }
                 (_, Some(_)) => actions::open_attachment(s, &thread, chip.clone()),
-                (Some(path), None) => actions::open_backend_file(s, std::path::Path::new(path)),
+                (Some(path), None) => {
+                    actions::open_backend_file(s, &thread, std::path::Path::new(path))
+                }
                 (None, None) => {}
             }
         })

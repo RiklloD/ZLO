@@ -604,12 +604,6 @@ pub(crate) fn merge_back(s: &mut State, id: &str) {
         move |s, result, tx| {
             // The person's own action: its result moves (a reply lands at once otherwise).
             tx.animated();
-            let target = result
-                .as_ref()
-                .ok()
-                .and_then(|m| m.target_thread_id.as_deref())
-                .and_then(|id| crate::workspace::title_of(s, id))
-                .unwrap_or_else(|| "the original thread".into());
             // A closed (or closed and reopened) chat's reply is dropped.
             let Some(o) = slot_of(s, &asked, instance) else {
                 return;
@@ -617,9 +611,7 @@ pub(crate) fn merge_back(s: &mut State, id: &str) {
             o.busy = false;
             match result {
                 Ok(merged) => {
-                    o.note = Some(merged.note.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| {
-                        format!("Merged into {target}. It arrives there as context once that thread is idle.")
-                    }));
+                    o.note = Some(merged_words(&merged.delivery).to_string());
                     o.lineage_loaded = false;
                     refresh(s, &asked);
                 }
@@ -627,6 +619,15 @@ pub(crate) fn merge_back(s: &mut State, id: &str) {
             }
         },
     );
+}
+
+/// Where what was sent back is now, for the person.
+fn merged_words(delivery: &str) -> &'static str {
+    if delivery == "next_message" {
+        "Goes along with your next message there."
+    } else {
+        "Read there as soon as that thread is free."
+    }
 }
 
 /// A short line for the jump-to-end button: "2 queued", "1 working".
