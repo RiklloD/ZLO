@@ -384,6 +384,66 @@ fn names_in_an_answer_lead_into_the_garden_and_the_talk_folds() {
     assert_eq!(rt.state.mission.focus, None);
 }
 
+/// Nova opens a page while she answers: her words go on under the garden,
+/// beside the page. Over the whole garden they leave with it.
+#[test]
+fn what_nova_says_of_a_page_she_opened_is_read_beside_it() {
+    let mut rt = runtime(nova_fixtures::talk);
+    let to = serde_json::from_value(serde_json::json!({"action": "open_history"}));
+    let to = to.expect("a directive");
+    rt.update(|s, tx| super::live::present(s, &to, tx));
+    run(&mut rt, 1.);
+    assert!(rt.state.mission.ledger.is_some() && !talk::showing(&rt.state));
+    assert_eq!(rt.state.mission.focus, None);
+    let last = talk::last_answer(&rt.state).expect("an answer");
+    assert!(reads(&rt, &last), "{last}");
+    key(&mut rt, Key::Escape);
+    run(&mut rt, 1.);
+    assert!(rt.state.mission.ledger.is_none(), "the page goes first");
+    assert!(!shown(&rt, "mc-fold"), "and her words with it");
+}
+
+/// A page about somebody's work has that work's chat: Nova's own answer is
+/// read apart, once it is there, and never what she said on the way to it.
+#[test]
+fn an_answer_is_heard_while_her_chat_is_not_the_pages() {
+    let message = |n: u64, kind: &str, said: &str, commentary: bool| {
+        let one = serde_json::json!({"message_id": format!("m{n}"), "sequence": n, "kind": kind,
+            "status": "finalized", "content": said, "commentary": commentary});
+        serde_json::from_value(one).expect("a message")
+    };
+    let mut all = vec![
+        message(1, "user", "What did it change?", false),
+        message(2, "assistant", "It changed nothing then.", false),
+        message(3, "user", "And today?", false),
+        message(4, "assistant", "Let me look.", true),
+    ];
+    let mut rt = runtime(nova_fixtures::talk);
+    let to = serde_json::from_value(serde_json::json!({"action": "open_history"}));
+    let to = to.expect("a directive");
+    rt.update(|s, tx| super::live::present(s, &to, tx));
+    rt.update(|s, _| s.chat = None);
+    let hears = |rt: &mut Runtime<State>, all: &[zlo_client::wire::TimelineMessage]| {
+        rt.update(|s, _| talk::probe_overheard(s, all));
+        run(rt, 1.);
+    };
+    hears(&mut rt, &all);
+    assert!(reads(&rt, "Have a look."), "nothing is said yet");
+    all.push(message(
+        5,
+        "assistant",
+        "Two files. The parser reads dates.\n\nMint wants its own bed.",
+        false,
+    ));
+    hears(&mut rt, &all);
+    assert!(
+        reads(&rt, "Two files. The parser reads dates."),
+        "{:?}",
+        talk::fold(&rt.state)
+    );
+    assert!(reads(&rt, "Read all of it"));
+}
+
 /// Nova flies off with the person's hands still on the line: it closes, and
 /// the keys go to the garden, not to the next button in the titlebar.
 #[test]

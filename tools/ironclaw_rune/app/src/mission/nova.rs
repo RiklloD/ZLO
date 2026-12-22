@@ -131,7 +131,15 @@ pub(super) fn room(s: &State) -> f32 {
         Now::Answering => {
             asking::height_over_writing(s, w) + listen::height(s, w) + WRITING_FOOT + CLEAR + 12.
         }
-        Now::Folded => 96.,
+        Now::Folded => {
+            let more = talk::fold(s).map_or(0., |fold| {
+                let font = optics::reading();
+                let (words, measure) = remarked(s, fold, w);
+                let lines = phrase::lines(&words, &font, measure).clamp(1, remark_lines(w));
+                (lines as f32 - 2.).max(0.) * font.line_height
+            });
+            96. + more
+        }
         Now::Still => 30.,
         Now::Telling => round::height(s, w) + FOOT + CLEAR,
         Now::Asking => asking::height(s, w) + FOOT + CLEAR,
@@ -202,7 +210,7 @@ pub(super) fn hush(s: &mut State) -> bool {
         bar::dismiss(s);
         return true;
     }
-    if talk::fold(s).is_some() && s.mission.sheet.is_none() {
+    if talk::fold(s).is_some() && !queue::folded(s) {
         s.mission.talk.fold = None;
         return true;
     }
@@ -320,18 +328,29 @@ fn passing(s: &State, toast: &super::Toast, large: bool) -> El {
     settling(line, 0)
 }
 
-/// What the conversation folded to when the person went to look at what it
-/// named: that line, and the way back.
-fn remark(s: &State, fold: &talk::Fold, width: f32) -> Vec<El> {
-    let p = &s.palette;
+/// The words the conversation folded to, and their measure.
+fn remarked(s: &State, fold: &talk::Fold, width: f32) -> (String, f32) {
     let words = if fold.words.is_empty() {
         talk::last_answer(s).unwrap_or_else(|| "Have a look.".into())
     } else {
         fold.words.clone()
     };
     let measure = phrase::balanced(&words, &optics::reading(), width * 0.9);
+    (words, measure)
+}
+
+/// Beside a page the garden is narrow, and the same words take more lines.
+fn remark_lines(width: f32) -> usize {
+    if width < 420. { 5 } else { 2 }
+}
+
+/// What the conversation folded to when the person went to look at what it
+/// named: that line, and the way back.
+fn remark(s: &State, fold: &talk::Fold, width: f32) -> Vec<El> {
+    let p = &s.palette;
+    let (words, measure) = remarked(s, fold, width);
     // The line is only how the answer begins: the way back is the way to it.
-    let back = if talk::says_more(s, &words) {
+    let back = if fold.more || talk::says_more(s, &words) {
         "Read all of it"
     } else {
         "Back to Nova"
@@ -345,7 +364,7 @@ fn remark(s: &State, fold: &talk::Fold, width: f32) -> Vec<El> {
                 .max_w(measure)
                 .align(rune::Align::Center)
                 .wrap()
-                .max_lines(2),
+                .max_lines(remark_lines(width)),
             0,
         ),
         settling(

@@ -431,6 +431,7 @@ pub fn on_hint(s: &mut State, who: &Who, hint: &MissionHintEvent, tx: &mut Tx) -
     let mut changed = false;
     let mut refetch = gap;
     if who.is_none() {
+        talk::overhear(s, hint);
         refetch |= super::apply_hint(s, hint);
     } else {
         // A linked computer's revisions are its own: only its verbs land.
@@ -491,10 +492,13 @@ pub fn present(s: &mut State, directive: &MissionPresentDirective, tx: &mut Tx) 
                 .map(|(_, project)| NodeId::Project(project.project_id.clone()))
         }
     };
+    let answers = talk::answers(s);
     match directive.action {
         MissionPresentAction::FlyToProfile => {
             if let Some(profile_id) = &directive.profile_id {
-                talk::led(s, profile_id);
+                if answers {
+                    talk::led(s, Some(profile_id.clone()));
+                }
                 super::close_panels(s);
                 super::focus_profile(s, profile_id);
             }
@@ -506,7 +510,9 @@ pub fn present(s: &mut State, directive: &MissionPresentDirective, tx: &mut Tx) 
                 })
             });
             if let Some((profile_id, project_id)) = profile {
-                talk::led(s, &profile_id);
+                if answers {
+                    talk::led(s, Some(profile_id.clone()));
+                }
                 super::close_panels(s);
                 super::focus_profile(s, &profile_id);
                 s.mission.cursor = Some(NodeId::Project(project_id));
@@ -606,6 +612,18 @@ pub fn present(s: &mut State, directive: &MissionPresentDirective, tx: &mut Tx) 
                 super::queue::spot_on_start(s);
             }
         }
+    }
+    // A page Nova opened takes the talk's place: what it goes on to say
+    // about it is read under the garden.
+    let page = matches!(
+        directive.action,
+        MissionPresentAction::OpenSheet
+            | MissionPresentAction::OpenFile
+            | MissionPresentAction::OpenChange
+            | MissionPresentAction::OpenHistory
+    );
+    if page && answers && super::queue::folded(s) {
+        talk::led(s, s.mission.focus.clone());
     }
 }
 

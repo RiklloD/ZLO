@@ -16,7 +16,9 @@ use std::rc::Rc;
 
 use rune::{El, GrowthSpec, ScrollSpec, TextStyle, Tx, col, el, memo, row, text};
 use rune_kit::{Kit, Markdown, TextLink};
+use zlo_client::mission::{MissionHintEvent, MissionHintKind};
 use zlo_client::transcript::Row;
+use zlo_client::wire::{MessageKind, TimelineMessage};
 
 use super::live::{self, Request};
 use super::model::NodeId;
@@ -39,10 +41,13 @@ fn set_in(s: &State, font: TextStyle) -> TextStyle {
 /// The last remark the camera left the conversation for, kept as a caption.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fold {
-    /// The planet it is about: it shows while the camera is there.
-    pub at: String,
+    /// The planet it is about: it shows while the camera is there. Over the
+    /// whole garden, beside the page it opened.
+    pub at: Option<String>,
     /// Empty while Nova is still saying it: then its newest words.
     pub words: String,
+    /// The answer goes on after them.
+    pub more: bool,
 }
 
 #[derive(Default)]
@@ -328,7 +333,20 @@ fn go(s: &mut State, id: &NodeId, words: String, tx: &mut Tx) {
         NodeId::Profile(profile_id) => super::focus_profile(s, profile_id),
         other => super::open_node(s, other, tx),
     }
-    s.mission.talk.fold = (!words.is_empty()).then_some(Fold { at, words });
+    let at = Some(at);
+    s.mission.talk.fold = (!words.is_empty()).then_some(Fold {
+        at,
+        words,
+        more: false,
+    });
+}
+
+/// `messages` of Nova's thread, read while another has the page's chat.
+#[cfg(test)]
+pub(super) fn probe_overheard(s: &mut State, messages: &[TimelineMessage]) {
+    if let Some(said) = answer_in(messages) {
+        overheard(s, said);
+    }
 }
 
 /// A press on `id` where `answer` names it (scenes and tests).
@@ -337,29 +355,73 @@ pub(super) fn probe_go(s: &mut State, answer: &str, id: &NodeId) {
     go(s, id, words, &mut Tx::default());
 }
 
-/// Nova takes the camera to `profile_id` itself, mid-answer: the
-/// conversation folds to what it is saying.
-pub(super) fn led(s: &mut State, profile_id: &str) {
-    if !showing(s) {
-        return;
-    }
+/// Whether what Nova shows now is part of an answer the person waits for.
+pub(super) fn answers(s: &State) -> bool {
+    showing(s) || s.mission.talk.owed
+}
+
+/// Nova shows something itself, mid-answer: on the planet `at`, or a page
+/// over the whole garden. The conversation folds to what it is saying.
+pub(super) fn led(s: &mut State, at: Option<String>) {
     bar::dismiss(s);
     let t = &mut s.mission.talk;
     t.owed = false;
     t.fold = Some(Fold {
-        at: profile_id.to_string(),
+        at,
         words: String::new(),
+        more: false,
     });
 }
 
-/// The caption the conversation folded to, while the camera is where it
-/// points.
+/// Something of Nova's changed. While a page she opened has another thread's
+/// chat, hers is not followed: her answer is read once it is there.
+pub(super) fn overhear(s: &mut State, hint: &MissionHintEvent) {
+    let Some(id) = s.mission.store.map.nova_thread_id.clone() else {
+        return;
+    };
+    let waits = fold(s).is_some_and(|f| f.words.is_empty()) && chat(s).is_none();
+    let hers = hint.thread_ids.is_empty() || hint.thread_ids.contains(&id);
+    if !waits || !hers || hint.kind == MissionHintKind::Activity {
+        return;
+    }
+    live::ask(
+        s,
+        &None,
+        move |c| async move { c.timeline(&id, 12).await },
+        |s, page, tx| match page {
+            Ok(page) => {
+                if let Some(said) = answer_in(&page.messages) {
+                    tx.animated();
+                    overheard(s, said);
+                }
+            }
+            Err(e) => tracing::debug!(error = %e, "Nova's answer could not be read"),
+        },
+    );
+}
+
+/// The answer to the last words said, if it is there.
+fn answer_in(messages: &[TimelineMessage]) -> Option<&str> {
+    let since = messages.iter().rev();
+    let since = since.take_while(|m| m.kind != MessageKind::User);
+    let mut answers = since.filter(|m| m.kind == MessageKind::Assistant && !m.commentary);
+    let said = answers.find_map(|m| m.content.as_deref())?.trim();
+    (!said.is_empty()).then_some(said)
+}
+
+fn overheard(s: &mut State, said: &str) {
+    if let Some(fold) = s.mission.talk.fold.as_mut().filter(|f| f.words.is_empty()) {
+        fold.words = super::words::brief(said);
+        fold.more = super::words::gist(said).chars().count() > fold.words.chars().count();
+    }
+}
+
+/// The caption the conversation folded to, while what it points at is there.
 pub(super) fn fold(s: &State) -> Option<&Fold> {
     let m = &s.mission;
-    m.talk
-        .fold
-        .as_ref()
-        .filter(|f| m.focus.as_deref() == Some(f.at.as_str()))
+    let page = super::queue::folded(s);
+    let fold = m.talk.fold.as_ref();
+    fold.filter(|f| m.focus == f.at && (f.at.is_some() || page))
 }
 
 /// The planet a named thing belongs to.
