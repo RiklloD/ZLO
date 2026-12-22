@@ -134,7 +134,8 @@ impl Peer {
         self.conn == PeerConn::Connecting && self.retry_attempt >= 2
     }
 
-    /// A peer that was looked for `times` in vain (scenes and tests).
+    /// A peer that was looked for `times` in vain.
+    #[cfg(test)]
     pub(crate) fn unanswered(mut self, times: usize) -> Self {
         self.conn = PeerConn::Connecting;
         self.retry_attempt = times;

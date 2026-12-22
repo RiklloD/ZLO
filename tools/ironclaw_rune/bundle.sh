@@ -145,6 +145,9 @@ stage=$(mktemp -d)
 backend_pid=
 cleanup() {
   if [ -n "$backend_pid" ]; then
+    # Forge does not pass a stop on to the cargo it runs, which would build on
+    # and hold the lock.
+    pkill -TERM -P "$backend_pid" 2>/dev/null || true
     kill "$backend_pid" 2>/dev/null || true
     wait "$backend_pid" 2>/dev/null || true
   fi

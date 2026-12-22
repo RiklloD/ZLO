@@ -17,9 +17,6 @@ pub fn xs() -> TextStyle {
 pub fn xs_medium() -> TextStyle {
     at(12., 500.)
 }
-pub fn xs_semibold() -> TextStyle {
-    at(12., 600.)
-}
 pub fn sm() -> TextStyle {
     at(14., 400.)
 }

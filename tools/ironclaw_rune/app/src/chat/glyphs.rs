@@ -1,6 +1,6 @@
 //! Lucide icons (ISC) the chat draws that the shared catalog
-//! (`crate::icons`) lacks, in the same shape: list-checks, circle-dashed,
-//! circle and circle-question-mark.
+//! (`crate::icons`) lacks, in the same shape: list-checks, circle-dashed and
+//! circle.
 //! Rune's icon parser reads `fill`/`stroke` on each element, not on a
 //! `<g>`, so every element carries them.
 
@@ -30,9 +30,4 @@ lucide!(
     CIRCLE,
     "circle",
     r##"<circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />"##
-);
-lucide!(
-    CIRCLE_QUESTION_MARK,
-    "circle-question-mark",
-    r##"<circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /> <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /> <path d="M12 17h.01" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />"##
 );
