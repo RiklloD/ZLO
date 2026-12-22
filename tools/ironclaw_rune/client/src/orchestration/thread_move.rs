@@ -7,13 +7,13 @@
 //!
 //! Before anything lands the carrier asks the target which providers are
 //! signed in there: a thread whose provider is not gets a note in its
-//! timeline there (and in [`Moved::notes`]). A send that stops part way
-//! tells the source ([`THREAD_MOVE_ABORT_PART`]) so the thread is free
-//! there again at once.
+//! timeline there (and in [`Moved::notes`]). A send that stops tells the
+//! source ([`THREAD_MOVE_NOT_LANDED_PART`]) so the thread is free there
+//! again at once, unless the target may hold it.
 
 use ironclaw_product_contracts::thread_move::{
-    THREAD_MOVE_ABORT_PART, THREAD_MOVE_MAX_ROWS_PER_PART, ThreadMoveExportPage, ThreadMoveHeader,
-    ThreadMoveImportRequest, ThreadMoveImportResponse,
+    THREAD_MOVE_ABORT_PART, THREAD_MOVE_MAX_ROWS_PER_PART, THREAD_MOVE_NOT_LANDED_PART,
+    ThreadMoveExportPage, ThreadMoveHeader, ThreadMoveImportRequest, ThreadMoveImportResponse,
 };
 use serde_json::{Value, json};
 
@@ -102,11 +102,20 @@ pub async fn move_thread(
     let carried = carry(source, target, thread_id, from, to).await;
     let moved = match carried {
         Ok(moved) => moved,
-        Err((error, started)) => {
-            if started {
-                // Best effort: the hold also lapses on its own.
-                if let Err(abort) = source.move_export(thread_id, THREAD_MOVE_ABORT_PART).await {
-                    tracing::debug!(%abort, "thread move: abort not delivered");
+        Err((error, stopped)) => {
+            // An older source knows only the abort.
+            let parts: &[u32] = match stopped {
+                Stopped::Unstarted => &[],
+                Stopped::NotLanded => &[THREAD_MOVE_NOT_LANDED_PART, THREAD_MOVE_ABORT_PART],
+                Stopped::Unknown => &[THREAD_MOVE_ABORT_PART],
+            };
+            for part in parts {
+                match source.move_export(thread_id, *part).await {
+                    Ok(_) => break,
+                    // Best effort: the hold also lapses on its own.
+                    Err(abort) => {
+                        tracing::debug!(%abort, "thread move: the source was not told it stopped");
+                    }
                 }
             }
             return Err(error);
@@ -153,15 +162,36 @@ pub fn readiness_note(
     ))
 }
 
-/// Every part, source to target; `Err` says whether part 0 was served
-/// (the source then holds the thread for this send).
+/// Where a send stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stopped {
+    /// Before part 0 was served: the source holds nothing for it.
+    Unstarted,
+    /// The target does not have the thread.
+    NotLanded,
+    /// The last part went out and nobody said what became of it.
+    Unknown,
+}
+
+/// Whether the target, asked to finish, did nothing of the kind: it was
+/// never reached, or it refused.
+fn not_taken(error: &ClientError) -> bool {
+    match error {
+        ClientError::Network(error) => error.is_connect() || error.is_builder(),
+        ClientError::Api { status, .. } => (400..500).contains(status),
+        ClientError::Refused { .. } | ClientError::Config(_) | ClientError::NoToken(_) => true,
+        ClientError::Decode(_) => false,
+    }
+}
+
+/// Every part, source to target; `Err` says where it stopped.
 async fn carry(
     source: &Client,
     target: &Client,
     thread_id: &str,
     from: &MoveEnd,
     to: &MoveEnd,
-) -> Result<Moved, (ClientError, bool)> {
+) -> Result<Moved, (ClientError, Stopped)> {
     let mut part = 0;
     let mut header: Option<ThreadMoveHeader> = None;
     let mut readiness: Option<String> = None;
@@ -169,11 +199,15 @@ async fn carry(
     let mut compat = CompatStrip::default();
     let mut accepted = CompatStrip::default();
     loop {
-        let started = header.is_some();
+        let before = if header.is_some() {
+            Stopped::NotLanded
+        } else {
+            Stopped::Unstarted
+        };
         let page = source
             .move_export(thread_id, part)
             .await
-            .map_err(|e| (e, started))?;
+            .map_err(|e| (e, before))?;
         let next = page.next_part;
         if let Some(first) = page.header {
             // Best effort: an older target or a failed read leaves no note.
@@ -199,7 +233,7 @@ async fn carry(
             header: header.clone().ok_or_else(|| {
                 (
                     ClientError::Decode("the first part had no header".into()),
-                    false,
+                    Stopped::Unstarted,
                 )
             })?,
             first_row: page.first_row,
@@ -224,7 +258,14 @@ async fn carry(
                 {
                     compat.apply(&mut request);
                 }
-                Err(e) => return Err((e, true)),
+                Err(e) => {
+                    let stopped = if request.done && !not_taken(&e) {
+                        Stopped::Unknown
+                    } else {
+                        Stopped::NotLanded
+                    };
+                    return Err((e, stopped));
+                }
             }
         };
         let already_here = answer.already_here;
@@ -236,7 +277,7 @@ async fn carry(
         if answer.thread_id != first.thread_id {
             return Err((
                 ClientError::Decode("the other computer answered with a different thread".into()),
-                true,
+                Stopped::Unknown,
             ));
         }
         match next {
@@ -244,14 +285,18 @@ async fn carry(
             Some(_) if !already_here => {
                 return Err((
                     ClientError::Decode("this thread has too many parts".into()),
-                    true,
+                    Stopped::NotLanded,
                 ));
             }
             _ => break,
         }
     }
-    let mut moved =
-        moved.ok_or_else(|| (ClientError::Decode("nothing was carried".into()), true))?;
+    let mut moved = moved.ok_or_else(|| {
+        (
+            ClientError::Decode("nothing was carried".into()),
+            Stopped::NotLanded,
+        )
+    })?;
     moved.notes.extend(readiness);
     Ok(moved)
 }
@@ -288,7 +333,11 @@ impl CompatStrip {
         let named_sha256 = lower.contains("sha256");
         let named_walked = lower.contains("walked");
         let named_any = named_workspace || named_sha256 || named_walked;
-        if (named_workspace || !named_any) && carried.workspace && !accepted.workspace && !self.workspace {
+        if (named_workspace || !named_any)
+            && carried.workspace
+            && !accepted.workspace
+            && !self.workspace
+        {
             self.workspace = true;
             changed = true;
         }
@@ -540,9 +589,9 @@ mod tests {
             "{err:?}"
         );
         let source = source_seen.lock().unwrap();
-        assert_eq!(source.len(), 2, "part 0, then the abort");
+        assert_eq!(source.len(), 2, "part 0, then that it did not land");
         let abort: Value = serde_json::from_str(&source[1].body).unwrap();
-        assert_eq!(abort["part"], json!(THREAD_MOVE_ABORT_PART));
+        assert_eq!(abort["part"], json!(THREAD_MOVE_NOT_LANDED_PART));
         assert!(!source.iter().any(|s| s.line.contains("/move/done")));
     }
 

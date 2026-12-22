@@ -10,7 +10,8 @@
 //!   files, their parts) in a [`MoveSession`] and holds the thread in the
 //!   durable move journal (`thread_moves`: the fence outlives a restart);
 //!   later parts are served from it, files by offset, each with its
-//!   SHA-256. [`THREAD_MOVE_ABORT_PART`] drops it.
+//!   SHA-256. [`THREAD_MOVE_ABORT_PART`] drops it, and
+//!   [`THREAD_MOVE_NOT_LANDED_PART`] also frees a thread whose last part left.
 //!   A repository folder's git state rides in the header and its binary
 //!   patch as one more carried file.
 //! - **import** (target): every part lands on the one thread the engine
@@ -874,10 +875,17 @@ impl OrchestratedProductSurface {
     ) -> Result<ThreadMoveExportPage, OrchestratorError> {
         let thread = self.owned(&req.thread_id, scope).await?;
         let key = thread.thread_id.as_str().to_string();
-        if req.part == THREAD_MOVE_ABORT_PART {
+        if matches!(
+            req.part,
+            THREAD_MOVE_ABORT_PART | THREAD_MOVE_NOT_LANDED_PART
+        ) {
             sessions().remove(&key);
             let store = self.engine.store();
-            store.abort_move(&thread.thread_id, now_ms()).await?;
+            if req.part == THREAD_MOVE_NOT_LANDED_PART {
+                store.release_move(&thread.thread_id, now_ms()).await?;
+            } else {
+                store.abort_move(&thread.thread_id, now_ms()).await?;
+            }
             return Ok(ThreadMoveExportPage {
                 header: None,
                 first_row: 0,

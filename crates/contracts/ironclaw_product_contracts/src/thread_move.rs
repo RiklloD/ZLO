@@ -27,6 +27,13 @@ pub const THREAD_MOVE_MAX_FILE_BASE64: usize = 3 * 1024 * 1024;
 /// does not have.
 pub const THREAD_MOVE_ABORT_PART: u32 = u32::MAX;
 
+/// Asked for as an export `part`: the send stopped, and the carrier knows
+/// the target does not hold the thread (it was never reached, it refused, or
+/// the last part was never posted). The source is free again even though it
+/// handed out its last part, which [`THREAD_MOVE_ABORT_PART`] alone leaves
+/// held: a short thread is one part, so a target asleep locked it here.
+pub const THREAD_MOVE_NOT_LANDED_PART: u32 = u32::MAX - 1;
+
 /// What a thread is, apart from its rows: everything the target needs to
 /// recreate it. Unknown fields are ignored, so a newer source's additions
 /// reach an older target as absent.

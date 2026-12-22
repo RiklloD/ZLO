@@ -35,8 +35,8 @@ use ironclaw_product_contracts::surface::{
     BoundProductSurface, ProductSurfaceCaller, ProductSurfaceQueryRequest,
 };
 use ironclaw_product_contracts::thread_move::{
-    THREAD_MOVE_ABORT_PART, THREAD_MOVE_DONE_COMMAND, THREAD_MOVE_EXPORT_COMMAND,
-    THREAD_MOVE_IMPORT_COMMAND, ThreadMoveDoneRequest, ThreadMoveExportPage,
+    THREAD_MOVE_DONE_COMMAND, THREAD_MOVE_EXPORT_COMMAND, THREAD_MOVE_IMPORT_COMMAND,
+    THREAD_MOVE_NOT_LANDED_PART, ThreadMoveDoneRequest, ThreadMoveExportPage,
     ThreadMoveExportRequest, ThreadMoveImportRequest, ThreadMoveImportResponse,
 };
 use ironclaw_turns::{GetRunStateRequest, TurnCoordinator};
@@ -647,7 +647,7 @@ async fn a_send_cut_short_and_sent_again_ends_as_a_clean_send() -> HarnessResult
             &studio.surface()?,
             ThreadMoveExportRequest {
                 thread_id: source.clone(),
-                part: THREAD_MOVE_ABORT_PART,
+                part: THREAD_MOVE_NOT_LANDED_PART,
                 to_environment_id: None,
             },
             ActivityId::new(),

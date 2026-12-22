@@ -102,6 +102,8 @@ impl Store {
     /// already have landed (`target_may_hold`), retries stay pinned to the
     /// same destination and operation id so an uncertain move cannot create a
     /// second live copy on another computer; committed or closed threads stay.
+    /// `target_may_hold` is then 2: this send's failure settles nothing about
+    /// the one before it ([`Self::release_move`]).
     pub async fn begin_move(
         &self,
         thread: &ThreadId,
@@ -125,18 +127,18 @@ impl Store {
             "INSERT INTO orch_move_journal (thread_id, operation_id, to_environment, state, updated_at) \
              VALUES (?1,?2,?4,'prepared',?3) \
              ON CONFLICT(thread_id) DO UPDATE SET \
-             operation_id = CASE WHEN state IN ('prepared','sending') AND target_may_hold = 1 \
+             operation_id = CASE WHEN state IN ('prepared','sending') AND target_may_hold > 0 \
                THEN operation_id ELSE excluded.operation_id END, \
              state = 'prepared', \
-             to_environment = CASE WHEN state IN ('prepared','sending') AND target_may_hold = 1 \
+             to_environment = CASE WHEN state IN ('prepared','sending') AND target_may_hold > 0 \
                THEN COALESCE(to_environment, excluded.to_environment) \
                ELSE excluded.to_environment END, \
-             to_label = CASE WHEN state IN ('prepared','sending') AND target_may_hold = 1 \
+             to_label = CASE WHEN state IN ('prepared','sending') AND target_may_hold > 0 \
                THEN to_label ELSE NULL END, \
-             to_thread = CASE WHEN state IN ('prepared','sending') AND target_may_hold = 1 \
+             to_thread = CASE WHEN state IN ('prepared','sending') AND target_may_hold > 0 \
                THEN to_thread ELSE NULL END, \
-             target_may_hold = CASE WHEN state IN ('prepared','sending') THEN target_may_hold \
-               ELSE 0 END, \
+             target_may_hold = CASE WHEN state IN ('prepared','sending') AND target_may_hold > 0 \
+               THEN 2 ELSE 0 END, \
              updated_at = excluded.updated_at \
              WHERE state NOT IN ('target_committed','source_closed')",
             vec![
@@ -173,6 +175,21 @@ impl Store {
             "UPDATE orch_move_journal SET state = 'aborted', updated_at = ?2 \
              WHERE thread_id = ?1 AND state IN ('prepared','sending') \
              AND target_may_hold = 0",
+            vec![s(thread.as_str()), now.into()],
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// The send stopped and its carrier knows the target does not hold the
+    /// thread: `aborted`, the fence gone, whichever part left last. A send
+    /// the target answered for stays, and so does one after a send nobody
+    /// knows the end of: that one may have landed.
+    pub async fn release_move(&self, thread: &ThreadId, now: Millis) -> Result<()> {
+        self.exec(
+            "UPDATE orch_move_journal SET state = 'aborted', target_may_hold = 0, \
+             updated_at = ?2 WHERE thread_id = ?1 AND state IN ('prepared','sending') \
+             AND target_may_hold < 2",
             vec![s(thread.as_str()), now.into()],
         )
         .await?;
@@ -445,7 +462,10 @@ mod tests {
         assert!(before.fenced(now_ms()), "fenced before the close");
         // Neither an abort nor a new send un-fences a committed move.
         store.abort_move(&t, now_ms()).await.unwrap();
-        store.begin_move(&t, Some("env-laptop"), now_ms()).await.unwrap();
+        store
+            .begin_move(&t, Some("env-laptop"), now_ms())
+            .await
+            .unwrap();
         let held = store.move_journal(&t).await.unwrap().unwrap();
         assert_eq!(held.state, MoveState::TargetCommitted);
 

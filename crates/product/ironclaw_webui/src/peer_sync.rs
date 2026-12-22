@@ -170,7 +170,9 @@ struct PeerEnd<'a> {
 fn peer_failed(error: PeerSendError) -> SyncError {
     match error {
         PeerSendError::NotFound(_) => SyncError::NotFound,
-        PeerSendError::Other(error) => SyncError::Failed(error.to_string()),
+        PeerSendError::NotTaken(error) | PeerSendError::Other(error) => {
+            SyncError::Failed(error.to_string())
+        }
     }
 }
 

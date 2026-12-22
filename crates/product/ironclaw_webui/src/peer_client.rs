@@ -169,8 +169,23 @@ pub struct HttpPeerLinkService {
 /// Crate-private send error separating HTTP 404 (older peer lacking a route)
 /// from all other peer errors.
 pub(crate) enum PeerSendError {
+    /// The computer answered, and has no such route.
     NotFound(String),
+    /// The computer did not act on it: it was never reached, or it refused.
+    NotTaken(PeerLinkError),
+    /// It may have acted on it: no answer, or none that can be read.
     Other(PeerLinkError),
+}
+
+impl PeerSendError {
+    /// `error` of one address, when another `maybe` took it before.
+    fn refused(error: PeerLinkError, maybe: bool) -> Self {
+        if maybe {
+            Self::Other(error)
+        } else {
+            Self::NotTaken(error)
+        }
+    }
 }
 
 impl From<PeerSendError> for PeerLinkError {
@@ -179,7 +194,7 @@ impl From<PeerSendError> for PeerLinkError {
             PeerSendError::NotFound(label) => PeerLinkError::Refused(format!(
                 "{label} does not support this peer route yet (update it)"
             )),
-            PeerSendError::Other(err) => err,
+            PeerSendError::NotTaken(err) | PeerSendError::Other(err) => err,
         }
     }
 }
@@ -511,18 +526,20 @@ impl HttpPeerLinkService {
         let link = self
             .link_record(environment_id)
             .await
-            .map_err(PeerSendError::Other)?;
+            .map_err(PeerSendError::NotTaken)?;
         if link.expires_at <= Utc::now() {
             self.mark_revoked(&link).await;
-            return Err(PeerSendError::Other(PeerLinkError::Revoked(
+            return Err(PeerSendError::NotTaken(PeerLinkError::Revoked(
                 link.label.clone(),
             )));
         }
         let token = self
             .token(environment_id)
             .await
-            .map_err(PeerSendError::Other)?;
+            .map_err(PeerSendError::NotTaken)?;
         let mut last = PeerLinkError::Unreachable(link.label.clone());
+        // Whether one of its addresses may have taken it already.
+        let mut maybe = false;
         for base in &link.urls {
             if !transport_allowed(base) {
                 continue;
@@ -542,7 +559,8 @@ impl HttpPeerLinkService {
                 .await
             {
                 Ok(response) => response,
-                Err(_) => {
+                Err(error) => {
+                    maybe |= !error.is_connect();
                     last = PeerLinkError::Unreachable(link.label.clone());
                     continue;
                 }
@@ -572,16 +590,21 @@ impl HttpPeerLinkService {
             match status.as_u16() {
                 401 => {
                     self.mark_revoked(&link).await;
-                    return Err(PeerSendError::Other(PeerLinkError::Revoked(
-                        link.label.clone(),
-                    )));
+                    let revoked = PeerLinkError::Revoked(link.label.clone());
+                    return Err(PeerSendError::refused(revoked, maybe));
                 }
-                403 => return Err(PeerSendError::Other(PeerLinkError::Refused(detail))),
+                403 => {
+                    let refused = PeerLinkError::Refused(detail);
+                    return Err(PeerSendError::refused(refused, maybe));
+                }
                 404 => return Err(PeerSendError::NotFound(link.label.clone())),
-                _ => last = PeerLinkError::Unreachable(link.label.clone()),
+                _ => {
+                    maybe = true;
+                    last = PeerLinkError::Unreachable(link.label.clone());
+                }
             }
         }
-        Err(PeerSendError::Other(last))
+        Err(PeerSendError::refused(last, maybe))
     }
 
     async fn send(
@@ -596,7 +619,7 @@ impl HttpPeerLinkService {
                 PeerSendError::NotFound(label) => PeerLinkError::Refused(format!(
                     "{label} does not support linked environments yet (update it)"
                 )),
-                PeerSendError::Other(err) => err,
+                PeerSendError::NotTaken(err) | PeerSendError::Other(err) => err,
             })
     }
 }

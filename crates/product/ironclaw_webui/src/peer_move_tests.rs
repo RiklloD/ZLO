@@ -32,8 +32,8 @@ use ironclaw_product_contracts::surface::{
     ProductSurfaceStreamRequest, ProductSurfaceStreamResponse,
 };
 use ironclaw_product_contracts::thread_move::{
-    THREAD_MOVE_ABORT_PART, THREAD_MOVE_DONE_COMMAND_ID, THREAD_MOVE_EXPORT_COMMAND_ID,
-    THREAD_MOVE_IMPORT_COMMAND_ID,
+    THREAD_MOVE_DONE_COMMAND_ID, THREAD_MOVE_EXPORT_COMMAND_ID, THREAD_MOVE_IMPORT_COMMAND_ID,
+    THREAD_MOVE_NOT_LANDED_PART,
 };
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Value, json};
@@ -71,11 +71,13 @@ fn peer_grant(access: Option<PeerLinkAccess>, scopes: Vec<DeviceScope>) -> Devic
 // ── a product surface that answers the thread-move commands ─────────────
 
 /// Export answers from `pages` (by part); import answers one thread id,
-/// failing the import numbered `fail_import` (0-based). Records each call.
+/// failing the import numbered `fail_import` (0-based) and declining the one
+/// numbered `refuse_import`. Records each call.
 #[derive(Default)]
 struct Surface {
     pages: Vec<Value>,
     fail_import: Option<usize>,
+    refuse_import: Option<usize>,
     /// `done` fails (not retryable).
     fail_done: bool,
     calls: Mutex<Vec<(String, Value)>>,
@@ -116,7 +118,7 @@ impl ProductSurface for Surface {
         let output = match op.as_str() {
             THREAD_MOVE_EXPORT_COMMAND_ID => {
                 let part = request.input["part"].as_u64().unwrap() as usize;
-                if part == THREAD_MOVE_ABORT_PART as usize {
+                if part == THREAD_MOVE_NOT_LANDED_PART as usize {
                     json!({"ok": true})
                 } else {
                     self.pages[part].clone()
@@ -126,7 +128,11 @@ impl ProductSurface for Surface {
                 if self.fail_import == Some(imports_before) {
                     return Err(ProductSurfaceError::unavailable(false));
                 }
-                json!({"thread_id": "remote-1", "already_here": false, "notes": ["landed"]})
+                if self.refuse_import == Some(imports_before) {
+                    json!({"ok": false, "error": "move_gap", "message": "Send it again."})
+                } else {
+                    json!({"thread_id": "remote-1", "already_here": false, "notes": ["landed"]})
+                }
             }
             THREAD_MOVE_DONE_COMMAND_ID if self.fail_done => {
                 return Err(ProductSurfaceError::not_found());
@@ -492,10 +498,11 @@ async fn one_call_carries_every_part_and_marks_the_source_moved() {
     );
 }
 
-/// A target that fails before the final part, or is too old to take a thread,
-/// leaves the source free again (the abort part) and never marked moved. A
-/// failure on the final part does NOT send an abort, keeping the fence intact
-/// in case the target committed before its reply was lost.
+/// A target that does not have the thread (it failed before the final part,
+/// refused the final part, or is too old to take a thread) leaves the source
+/// free again and never marked moved. A final part that ends in nobody knows
+/// what releases nothing: the target may have committed before its reply was
+/// lost.
 #[tokio::test]
 async fn a_send_that_stops_releases_the_source() {
     // Non-final part 0 fails on the target -> source is aborted cleanly.
@@ -512,10 +519,27 @@ async fn a_send_that_stops_releases_the_source() {
         .iter()
         .map(|e| e["part"].as_u64().unwrap())
         .collect();
-    assert_eq!(parts, vec![0, u64::from(THREAD_MOVE_ABORT_PART)]);
+    assert_eq!(parts, vec![0, u64::from(THREAD_MOVE_NOT_LANDED_PART)]);
     assert!(source.calls(THREAD_MOVE_DONE_COMMAND_ID).is_empty());
 
-    // Final part 1 fails on the target -> target may have committed, so NO abort.
+    // Final part 1 refused by the target, in words -> not landed either.
+    let source = Surface::exporting(two_parts());
+    let target = Arc::new(Surface {
+        refuse_import: Some(1),
+        ..Surface::default()
+    });
+    let links = linked_source(Arc::clone(&source), Some(target)).await;
+    let refused = links.carry_thread("t1", "fedora").await;
+    assert!(refused.is_err(), "{refused:?}");
+    let parts: Vec<u64> = source
+        .calls(THREAD_MOVE_EXPORT_COMMAND_ID)
+        .iter()
+        .map(|e| e["part"].as_u64().unwrap())
+        .collect();
+    assert_eq!(parts, vec![0, 1, u64::from(THREAD_MOVE_NOT_LANDED_PART)]);
+    assert!(source.calls(THREAD_MOVE_DONE_COMMAND_ID).is_empty());
+
+    // Final part 1 fails on the target -> target may have committed: held.
     let source = Surface::exporting(two_parts());
     let target = Arc::new(Surface {
         fail_import: Some(1),
@@ -529,7 +553,7 @@ async fn a_send_that_stops_releases_the_source() {
         .iter()
         .map(|e| e["part"].as_u64().unwrap())
         .collect();
-    assert_eq!(parts, vec![0, 1], "final-part failure must not abort");
+    assert_eq!(parts, vec![0, 1], "the target may hold it");
     assert!(source.calls(THREAD_MOVE_DONE_COMMAND_ID).is_empty());
 
     // A target without the arrival route says to update it and aborts cleanly.
@@ -545,7 +569,7 @@ async fn a_send_that_stops_releases_the_source() {
         .iter()
         .map(|e| e["part"].as_u64().unwrap())
         .collect();
-    assert_eq!(parts, vec![0, u64::from(THREAD_MOVE_ABORT_PART)]);
+    assert_eq!(parts, vec![0, u64::from(THREAD_MOVE_NOT_LANDED_PART)]);
     assert!(source.calls(THREAD_MOVE_DONE_COMMAND_ID).is_empty());
 }
 

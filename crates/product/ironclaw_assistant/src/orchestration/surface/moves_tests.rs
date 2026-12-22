@@ -498,6 +498,14 @@ async fn a_send_through_the_surface_keeps_the_move_journal() {
     assert_eq!(entry().await.state, MoveState::Aborted);
     assert_eq!(refused().await, Ok(()));
 
+    // All of it left, and the carrier knows the target did not take it.
+    export(0).await.unwrap();
+    export(1).await.unwrap();
+    assert_eq!(refused().await, Err("thread_moving".into()));
+    export(THREAD_MOVE_NOT_LANDED_PART).await.unwrap();
+    assert_eq!(entry().await.state, MoveState::Aborted);
+    assert_eq!(refused().await, Ok(()));
+
     export(0).await.unwrap();
     let last = export(1).await.unwrap();
     assert!(last["next_part"].is_null());
@@ -511,6 +519,10 @@ async fn a_send_through_the_surface_keeps_the_move_journal() {
     // Neither does an abort free it: both computers would take its turns.
     export(THREAD_MOVE_ABORT_PART).await.unwrap();
     assert_eq!(entry().await.state, MoveState::Sending);
+    assert_eq!(refused().await, Err("thread_moving".into()));
+    // Nor does a second send that never landed: the first may have.
+    export(0).await.unwrap();
+    export(THREAD_MOVE_NOT_LANDED_PART).await.unwrap();
     assert_eq!(refused().await, Err("thread_moving".into()));
 
     // Sent again, whole, then done (twice: a retried `done` is the same).

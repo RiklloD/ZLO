@@ -6,15 +6,16 @@
 //! linked computer's `POST /api/peer/v1/thread-arrivals` over the peer link,
 //! and once the target holds the whole thread the source is marked moved.
 //! A send that stops after part 0 was served tells the source
-//! ([`THREAD_MOVE_ABORT_PART`]) so the thread takes turns here again at once.
+//! ([`THREAD_MOVE_NOT_LANDED_PART`]) so the thread takes turns here again at
+//! once, unless the target may hold it.
 //!
 //! The source keeps each send in its durable move journal
 //! (`ironclaw_orchestrator::thread_moves`), so this carrier dying mid-way
 //! never frees a thread the target may hold: once the last part was
 //! exported the thread stays closed to new turns until `done` lands (here,
 //! or on a later move, which the target answers "already here") or the
-//! abort part says the send stopped. So no abort is sent once the target
-//! answered that it holds the thread, whatever `done` does.
+//! carrier says that it did not land. It says so only when it knows: the
+//! last part was not posted, the target was never reached, or it refused.
 
 use std::sync::Arc;
 
@@ -30,7 +31,7 @@ use ironclaw_product_contracts::surface::{
     ProductSurfaceErrorCode,
 };
 use ironclaw_product_contracts::thread_move::{
-    THREAD_MOVE_ABORT_PART, THREAD_MOVE_DONE_COMMAND, THREAD_MOVE_EXPORT_COMMAND,
+    THREAD_MOVE_DONE_COMMAND, THREAD_MOVE_EXPORT_COMMAND, THREAD_MOVE_NOT_LANDED_PART,
     ThreadMoveDoneRequest, ThreadMoveExportPage, ThreadMoveExportRequest, ThreadMoveHeader,
     ThreadMoveImportRequest, ThreadMoveImportResponse,
 };
@@ -169,9 +170,9 @@ pub(crate) async fn carry_thread(
     };
     let arrived = match send_parts(links, surface, owner, thread_id, &from, &target).await {
         Ok(arrived) => arrived,
-        Err((error, started)) => {
-            if started {
-                abort(surface, owner, thread_id).await;
+        Err((error, free)) => {
+            if free {
+                not_landed(surface, owner, thread_id).await;
             }
             return Err(error);
         }
@@ -214,8 +215,9 @@ struct MoveSource {
     label: String,
 }
 
-/// Every part, source to target. `Err` says whether part 0 was served (the
-/// source then holds the thread for this send).
+/// Every part, source to target. `Err` says whether the source is to be
+/// freed: it holds the thread for this send (part 0 was served), and the
+/// target does not have it.
 async fn send_parts(
     links: &HttpPeerLinkService,
     surface: &Arc<dyn ProductSurface>,
@@ -269,14 +271,16 @@ async fn send_parts(
             .map_err(|error| match error {
                 PeerSendError::NotFound(label) => (
                     PeerLinkError::Refused(format!(
-                        "{label} needs an IronClaw update to receive direct thread moves."
+                        "{label} needs an update before it can take threads."
                     )),
                     true,
                 ),
+                PeerSendError::NotTaken(error) => (error, true),
                 PeerSendError::Other(error) => (error, !is_final),
             })?;
+        let refused = refusal(&answer).is_some();
         let answer: ThreadMoveImportResponse =
-            decode(answer, &target.label).map_err(|e| (e, !is_final))?;
+            decode(answer, &target.label).map_err(|e| (e, refused || !is_final))?;
         let already_here = answer.already_here;
         let kept = first.get_or_insert_with(|| answer.clone());
         if answer.thread_id != kept.thread_id {
@@ -303,16 +307,23 @@ async fn send_parts(
     first.ok_or_else(|| (PeerLinkError::Refused("Nothing was carried.".into()), true))
 }
 
-/// Let the source take turns again (best effort: a send whose last part
-/// never left also lapses; one whose last part left waits for a new move).
-async fn abort(surface: &Arc<dyn ProductSurface>, owner: &ProductSurfaceCaller, thread_id: &str) {
+/// Let the source take turns again: the target does not have the thread
+/// (best effort: a send whose last part never left also lapses).
+async fn not_landed(
+    surface: &Arc<dyn ProductSurface>,
+    owner: &ProductSurfaceCaller,
+    thread_id: &str,
+) {
     let request = ThreadMoveExportRequest {
         thread_id: thread_id.to_string(),
-        part: THREAD_MOVE_ABORT_PART,
+        part: THREAD_MOVE_NOT_LANDED_PART,
         to_environment_id: None,
     };
     if let Err(error) = invoke_local(surface, owner, THREAD_MOVE_EXPORT_COMMAND, request).await {
-        tracing::debug!(?error, "thread move: abort not delivered");
+        tracing::debug!(
+            ?error,
+            "thread move: the source was not told it did not land"
+        );
     }
 }
 
