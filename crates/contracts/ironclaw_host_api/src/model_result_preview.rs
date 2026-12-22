@@ -73,6 +73,13 @@ pub struct ModelResultJsonOmittedObject {
     pub node_type: ModelResultJsonNodeType,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item_count: Option<u64>,
+    /// How the value begins, as far as the page has room: the first
+    /// characters of a string, the first items of an array.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<Value>,
+    /// Where `head` ends, to read on from with `json_pointer`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,6 +90,13 @@ pub struct ModelResultJsonOmittedArray {
     pub node_type: ModelResultJsonNodeType,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item_count: Option<u64>,
+    /// How the value begins, as far as the page has room: the first
+    /// characters of a string, the first items of an array.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<Value>,
+    /// Where `head` ends, to read on from with `json_pointer`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,6 +108,31 @@ pub struct ModelResultJsonNextRequest {
     pub max_bytes: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u64>,
+}
+
+impl ModelResultJsonOmittedDescriptor {
+    pub fn head(&self) -> Option<&Value> {
+        match self {
+            Self::Object(omitted) => omitted.head.as_ref(),
+            Self::Array(omitted) => omitted.head.as_ref(),
+        }
+    }
+
+    pub fn head_mut(&mut self) -> Option<&mut Value> {
+        match self {
+            Self::Object(omitted) => omitted.head.as_mut(),
+            Self::Array(omitted) => omitted.head.as_mut(),
+        }
+    }
+
+    /// Show how the left-out value begins, up to `next_offset`, or no more.
+    pub fn set_head(&mut self, head: Option<(Value, u64)>) {
+        let (value, offset) = head.unzip();
+        match self {
+            Self::Object(omitted) => (omitted.head, omitted.next_offset) = (value, offset),
+            Self::Array(omitted) => (omitted.head, omitted.next_offset) = (value, offset),
+        }
+    }
 }
 
 /// Closed host controls around provider-owned JSON selected by threads.
@@ -167,12 +206,15 @@ impl ModelResultPreview {
     /// content has passed the canonical redactor. Opaque references and JSON
     /// pointers remain exact host controls.
     pub fn from_redacted_json_page(page: ModelResultJsonPage) -> Result<Self, HostApiError> {
-        let mut checked_content = page.content.clone();
-        redact_structured_credential_values(&mut checked_content, 0);
-        if checked_content != page.content {
-            return Err(HostApiError::invalid_safe_summary(
-                "JSON result page content must be credential-redacted",
-            ));
+        let heads = page.omitted.iter().filter_map(|omitted| omitted.head());
+        for shown in std::iter::once(&page.content).chain(heads) {
+            let mut checked = shown.clone();
+            redact_structured_credential_values(&mut checked, 0);
+            if checked != *shown {
+                return Err(HostApiError::invalid_safe_summary(
+                    "JSON result page content must be credential-redacted",
+                ));
+            }
         }
         let encoded = serde_json::to_string(&page).map_err(|error| {
             HostApiError::invalid_safe_summary(format!(

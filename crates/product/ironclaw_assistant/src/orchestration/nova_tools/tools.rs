@@ -231,7 +231,7 @@ fn project_text(computer: &Computer, view: &ProjectView, now: Millis) -> String 
     }
     out.push('\n');
     match &view.project {
-        Some(p) if is_working(p) => {
+        Some(p) if is_working(p) && !view.waits.iter().any(|a| is_gate(a.kind)) => {
             out.push_str("Working");
             if let Some(since) = p.working_since {
                 out.push_str(&format!(" for {}", span(now - since)));

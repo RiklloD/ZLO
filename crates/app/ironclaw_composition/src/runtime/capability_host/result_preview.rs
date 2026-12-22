@@ -20,9 +20,14 @@ impl FirstLook {
     /// What `capability_id` returned. A tool's data starts small and is read
     /// on by reference. The list of tools a search found, or one tool's
     /// schema, is what the next call is written from: it is shown whole, or
-    /// it would name tools the model never gets to see.
+    /// it would name tools the model never gets to see. So are the answers of
+    /// Nova's own tools, which are bounded where they are written and which
+    /// she has no tool to read on in.
     pub(super) fn of(capability_id: &CapabilityId) -> Self {
-        if ironclaw_loop_host::bridge_capability_ids().any(|id| id == *capability_id) {
+        let nova = &ironclaw_orchestrator::profiles::NOVA_ALLOWED_CAPABILITIES;
+        if nova.contains(&capability_id.as_str())
+            || ironclaw_loop_host::bridge_capability_ids().any(|id| id == *capability_id)
+        {
             let whole = ironclaw_host_api::model_result_preview::MODEL_RESULT_PREVIEW_MAX_BYTES;
             return Self {
                 preview_bytes: whole,
@@ -192,9 +197,9 @@ pub(super) fn result_reference_observation(
             }) => {
                 let summary = match item_count {
                 Some(count) => format!(
-                    "Tool completed; preview is a bounded JSON view of an array with {count} items. Select omitted nodes or use the preview's next request to continue."
+                    "Tool completed; preview is a bounded JSON view of an array with {count} items. An omitted node shows its beginning as head: read on with result_read, its json_pointer and its next_offset."
                 ),
-                None => "Tool completed; preview is a bounded JSON view. Select omitted nodes or use the preview's next request to continue.".to_string(),
+                None => "Tool completed; preview is a bounded JSON view. An omitted node shows its beginning as head: read on with result_read, its json_pointer and its next_offset.".to_string(),
             };
                 // Selection continuation stays inside the page; the outer total
                 // still reports the durable provider-result size.

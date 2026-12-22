@@ -389,7 +389,7 @@ fn inline_observation(
     observation.summary = if complete {
         "Tool completed; preview contains the full result.".to_string()
     } else {
-        "Tool completed; preview is a bounded JSON view. Select omitted nodes or use the preview's next request to continue.".to_string()
+        "Tool completed; preview is a bounded JSON view. An omitted node shows its beginning as head: read on with result_read, its json_pointer and its next_offset.".to_string()
     };
     observation
 }

@@ -743,6 +743,9 @@ fn validate_observation_detail_strings(
             && let Some(page) = validate_json_page_preview(text)?
         {
             validate_json_page_content(&page.content)?;
+            for head in page.omitted.iter().filter_map(|omitted| omitted.head()) {
+                validate_json_page_content(head)?;
+            }
             let page_value = page.to_value().map_err(|error| error.to_string())?;
             validate_model_observation_value(&page_value, ObservationProvenance::HostAuthored)?;
             continue;

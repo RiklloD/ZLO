@@ -132,6 +132,15 @@ pub fn open_full(s: &mut State) {
     super::open_thread(s, &thread);
 }
 
+/// Leave for the full thread to show one of its files beside it. `false`
+/// when the thread is not open here yet: it is on another computer, which
+/// the app now goes to.
+pub(crate) fn open_beside(s: &mut State) -> bool {
+    let here = chat(s).is_some();
+    open_full(s);
+    here
+}
+
 /// The open sheet's own chat, when this computer holds it.
 fn chat(s: &State) -> Option<&crate::chat::ChatState> {
     let thread = s.mission.sheet.as_ref()?.thread.as_deref()?;

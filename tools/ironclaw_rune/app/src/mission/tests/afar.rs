@@ -58,6 +58,24 @@ fn last(rt: &Runtime<State>) -> (String, bool) {
 }
 
 #[test]
+fn a_web_link_in_a_sheets_answer_opens_in_the_persons_browser() {
+    let mut rt = opened(true);
+    let answer = "[the whole report is on this page](https://example.com/report)";
+    assert!(tells(&mut rt, 1, &["Where is it?", answer]));
+    land(&mut rt);
+    let [x, y, _, h] = rect(&rt, "mc-sheet-answer");
+    let at = (x + 40., y + h / 2.);
+    rt.pointer_move(at.0, at.1);
+    rt.pointer_down(at.0, at.1);
+    rt.pointer_up(at.0, at.1);
+    rt.frame(TICK);
+    assert_eq!(rt.take_url_requests(), ["https://example.com/report"]);
+    // Not in the chat's Browser tab, which this page does not show.
+    assert!(crate::chat::side::browser::page().is_none());
+    assert_eq!(rt.state.page, crate::state::Page::Mission);
+}
+
+#[test]
 fn a_linked_computers_answer_is_read_and_answered_in_its_sheet() {
     let mut rt = opened(true);
     assert!(afar::reading(&rt.state), "its computer is asked at once");

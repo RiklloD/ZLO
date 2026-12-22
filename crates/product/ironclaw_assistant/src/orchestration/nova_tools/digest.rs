@@ -23,7 +23,7 @@ use super::words::{ago, decision_ref, kind_word, line, span};
 /// How long the page may get on an ordinary turn, and when it is asked for
 /// (one profile's, or all of it).
 pub(super) const TURN_BYTES: usize = 6 * 1024;
-pub(super) const FULL_BYTES: usize = 24 * 1024;
+pub(super) const FULL_BYTES: usize = 20 * 1024;
 
 const OPEN: &str = "<state_of_things>";
 const CLOSE: &str = "</state_of_things>";
@@ -202,7 +202,8 @@ impl Page<'_> {
                             ago(*at, self.now)
                         ));
                     }
-                    let working = projects(&state.map).filter(|(_, p)| is_working(p)).count();
+                    let at_work = |(_, p): &(&MapProfile, &MapProject)| at_work(&state.map, p);
+                    let working = projects(&state.map).filter(at_work).count();
                     said.push(format!("{working} working"));
                     if let Some(load) = state.load.filter(|_| *sight == Sight::Now) {
                         said.push(format!("load {load}%"));
@@ -300,7 +301,7 @@ impl Page<'_> {
                         line(&project.title, 80),
                         computer.reference(&project.project_id)
                     );
-                    if is_working(project) {
+                    if at_work(map, project) {
                         let since = project.working_since.unwrap_or(project.last_activity_at);
                         parts
                             .working
@@ -502,6 +503,14 @@ pub(super) fn is_working(project: &MapProject) -> bool {
             .tasks
             .iter()
             .any(|t| matches!(t.state, MapTaskState::Working | MapTaskState::Queued)))
+}
+
+/// [`is_working`], and not only waiting for the person's word: a turn that
+/// asked them something still runs, but does nothing.
+fn at_work(map: &MissionMap, project: &MapProject) -> bool {
+    let asks = |a: &AttentionItem| a.root_thread_id == project.project_id && is_gate(a.kind);
+    let task_works = |t: &MapTask| t.state == MapTaskState::Working;
+    is_working(project) && (project.tasks.iter().any(task_works) || !map.attention.iter().any(asks))
 }
 
 /// A project's result, or the newest of its tasks'.

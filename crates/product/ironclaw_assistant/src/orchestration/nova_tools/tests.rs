@@ -917,6 +917,8 @@ async fn no_words_answer_a_gate() {
         )),
         "{state}"
     );
+    // Its turn is still open, but nothing works.
+    assert!(!state.contains("WORKING NOW"), "{state}");
     let refusal = here
         .refused(
             MISSION_TELL_TOOL,

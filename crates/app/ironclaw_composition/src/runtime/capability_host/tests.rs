@@ -1575,7 +1575,10 @@ mod tests {
         let found = serde_json::json!({"query": "delegate", "results": (0..12).map(|i| {
             serde_json::json!({"name": format!("tool-{i}"), "description": "x".repeat(900)})
         }).collect::<Vec<_>>()});
-        for bridge in ironclaw_loop_host::bridge_capability_ids() {
+        // Nor may an answer Nova gets from her own tools: she cannot read on.
+        let of_nova = ironclaw_orchestrator::profiles::NOVA_ALLOWED_CAPABILITIES;
+        let of_nova = of_nova.map(|id| CapabilityId::new(id).expect("a capability"));
+        for bridge in ironclaw_loop_host::bridge_capability_ids().chain(of_nova) {
             let written = capability_io
                 .write_capability_result(CapabilityResultWrite {
                     run_context: &run_context,

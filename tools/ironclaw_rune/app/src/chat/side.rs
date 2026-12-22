@@ -903,8 +903,20 @@ pub fn changes_selection(s: &State) -> Option<(PathBuf, zlo_client::mentions::Li
 /// A link clicked in the conversation: a file the agent wrote opens in
 /// Outputs, a web page in the Browser tab. `external` (⌘-click) sends a web
 /// page to the default browser and a file on this Mac to its app.
+///
+/// Mission control has no side pane: a web page always goes to the default
+/// browser from there, and a file opens beside its full thread.
 pub fn open_link(s: &mut State, href: &str, external: bool, tx: &mut Tx) {
-    match link_target(href) {
+    let target = link_target(href);
+    let garden = s.page == Page::Mission;
+    if garden
+        && matches!(target, Link::File(_) | Link::Local(_))
+        && !crate::mission::sheet::open_beside(s)
+    {
+        return;
+    }
+    let external = external;
+    match target {
         Link::File(path) => {
             show(s, Tab::Outputs);
             outputs::open(s, path);

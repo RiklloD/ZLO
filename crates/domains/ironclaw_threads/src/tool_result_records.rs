@@ -37,7 +37,7 @@ pub fn model_result_preview_from_json_page(
         page.next = None;
     } else {
         redact_json_page_content(&mut page.content)?;
-        redact_omitted_descriptors(&mut page.omitted);
+        redact_omitted_descriptors(&mut page.omitted)?;
     }
     ModelResultPreview::from_redacted_json_page(page).map_err(|error| error.to_string())
 }
@@ -75,24 +75,35 @@ fn redact_json_page_content(content: &mut Value) -> Result<(), String> {
     Ok(())
 }
 
-fn redact_omitted_descriptors(omitted: &mut [ModelResultJsonOmittedDescriptor]) {
+fn redact_omitted_descriptors(
+    omitted: &mut [ModelResultJsonOmittedDescriptor],
+) -> Result<(), String> {
     for descriptor in omitted {
-        match descriptor {
-            ModelResultJsonOmittedDescriptor::Object(descriptor) => {
-                if json_field_name_requires_redaction(&descriptor.key)
-                    || json_pointer_is_sensitive(&descriptor.json_pointer)
-                {
-                    descriptor.key = "[redacted]".to_string();
-                    descriptor.json_pointer = "[redacted]".to_string();
+        let labeled = match descriptor {
+            ModelResultJsonOmittedDescriptor::Object(omitted) => {
+                let labeled = json_field_name_requires_redaction(&omitted.key)
+                    || json_pointer_is_sensitive(&omitted.json_pointer);
+                if labeled {
+                    omitted.key = "[redacted]".to_string();
+                    omitted.json_pointer = "[redacted]".to_string();
                 }
+                labeled
             }
-            ModelResultJsonOmittedDescriptor::Array(descriptor) => {
-                if json_pointer_is_sensitive(&descriptor.json_pointer) {
-                    descriptor.json_pointer = "[redacted]".to_string();
+            ModelResultJsonOmittedDescriptor::Array(omitted) => {
+                let labeled = json_pointer_is_sensitive(&omitted.json_pointer);
+                if labeled {
+                    omitted.json_pointer = "[redacted]".to_string();
                 }
+                labeled
             }
+        };
+        if labeled {
+            descriptor.set_head(None);
+        } else if let Some(head) = descriptor.head_mut() {
+            redact_json_page_content(head)?;
         }
     }
+    Ok(())
 }
 
 /// Errors in the model-selected JSON view are separate from storage failures
@@ -314,6 +325,7 @@ fn render_object_page(
     let end = start.saturating_add(limit).min(object.len());
     let mut content = Map::new();
     let mut omitted = Vec::new();
+    let mut left_out: Vec<&Value> = Vec::new();
     let mut next_offset = None;
     for (index, (key, value)) in object.iter().skip(start).take(end - start).enumerate() {
         let absolute_index = start + index;
@@ -344,6 +356,7 @@ fn render_object_page(
         );
         if page_fits(&omitted_candidate, budget) {
             omitted.push(descriptor);
+            left_out.push(value);
             continue;
         }
         // The provider-controlled key itself can be larger than the entire
@@ -357,7 +370,11 @@ fn render_object_page(
         next_offset = Some(end as u64);
     }
     ensure_page_fits(
-        controls.page(Value::Object(content), omitted, next_offset),
+        with_heads(
+            controls.page(Value::Object(content), omitted, next_offset),
+            &left_out,
+            budget,
+        ),
         budget,
     )
 }
@@ -385,6 +402,7 @@ fn render_array_page(
     let end = start.saturating_add(limit).min(array.len());
     let mut content = Vec::new();
     let mut omitted = Vec::new();
+    let mut left_out: Vec<&Value> = Vec::new();
     let mut next_offset = None;
     for (index, value) in array.iter().enumerate().skip(start).take(end - start) {
         let reserved_next =
@@ -419,6 +437,7 @@ fn render_array_page(
         );
         if page_fits(&omitted_candidate, budget) {
             omitted.push(descriptor);
+            left_out.push(value);
             continue;
         }
         // Keep collection continuation monotonic even when the envelope plus
@@ -430,9 +449,86 @@ fn render_array_page(
         next_offset = Some(end as u64);
     }
     ensure_page_fits(
-        controls.page(Value::Array(content), omitted, next_offset),
+        with_heads(
+            controls.page(Value::Array(content), omitted, next_offset),
+            &left_out,
+            budget,
+        ),
         budget,
     )
+}
+
+/// What naming a head costs beside the head itself.
+const HEAD_ENVELOPE_BYTES: usize = 48;
+/// A shorter beginning of a string says too little to be worth its room.
+const MIN_STRING_HEAD_BYTES: usize = 48;
+
+/// Use the room a page has left to show how each value it had to leave out
+/// begins (`left_out`, in the order of `page.omitted`). Without it a result
+/// that is one long text (`{"output": "…"}`) shows nothing but its own name.
+fn with_heads(
+    mut page: ModelResultJsonPage,
+    left_out: &[&Value],
+    budget: usize,
+) -> ModelResultJsonPage {
+    for (index, value) in left_out.iter().enumerate() {
+        let used = serde_json::to_vec(&page).map_or(budget, |encoded| encoded.len());
+        // An even share each; what one does not use goes to the next.
+        let share = budget.saturating_sub(used) / (left_out.len() - index);
+        let head = head_within(value, share.saturating_sub(HEAD_ENVELOPE_BYTES));
+        let (Some(head), Some(omitted)) = (head, page.omitted.get_mut(index)) else {
+            continue;
+        };
+        if omitted_is_redacted(omitted) {
+            continue;
+        }
+        omitted.set_head(Some(head));
+        if !page_fits(&page, budget)
+            && let Some(omitted) = page.omitted.get_mut(index)
+        {
+            omitted.set_head(None);
+        }
+    }
+    page
+}
+
+fn omitted_is_redacted(omitted: &ModelResultJsonOmittedDescriptor) -> bool {
+    let pointer = match omitted {
+        ModelResultJsonOmittedDescriptor::Object(omitted) => &omitted.json_pointer,
+        ModelResultJsonOmittedDescriptor::Array(omitted) => &omitted.json_pointer,
+    };
+    pointer == "[redacted]"
+}
+
+/// The beginning of a string or an array that encodes to at most `room`
+/// bytes, and the offset it ends at.
+fn head_within(value: &Value, room: usize) -> Option<(Value, u64)> {
+    let encoded = |value: &Value| serde_json::to_vec(value).map_or(usize::MAX, |v| v.len());
+    match value {
+        Value::String(text) => {
+            let (mut shown, mut used) = (0, 2);
+            for (at, character) in text.char_indices() {
+                used += encoded(&Value::String(character.to_string())) - 2;
+                if used > room {
+                    break;
+                }
+                shown = at + character.len_utf8();
+            }
+            (shown >= MIN_STRING_HEAD_BYTES)
+                .then(|| (Value::String(text[..shown].to_string()), shown as u64))
+        }
+        Value::Array(items) => {
+            let mut used = 1;
+            let fitting = items.iter().take_while(|item| {
+                used += encoded(item).saturating_add(1);
+                used <= room
+            });
+            let head: Vec<Value> = fitting.cloned().collect();
+            let end = head.len() as u64;
+            (end > 0).then_some((Value::Array(head), end))
+        }
+        _ => None,
+    }
 }
 
 fn render_string_page(
@@ -539,6 +635,8 @@ fn omitted_descriptor(
             },
             node_type,
             item_count,
+            head: None,
+            next_offset: None,
         }),
         None => ModelResultJsonOmittedDescriptor::Object(ModelResultJsonOmittedObject {
             key: if json_field_name_requires_redaction(key) || json_pointer_is_sensitive(&pointer) {
@@ -555,6 +653,8 @@ fn omitted_descriptor(
             },
             node_type,
             item_count,
+            head: None,
+            next_offset: None,
         }),
     }
 }
@@ -709,8 +809,11 @@ fn utf8_boundary_at_or_after(content: &[u8], mut index: usize) -> usize {
 mod tests {
     use ironclaw_host_api::model_result_preview::MODEL_RESULT_PREVIEW_MAX_BYTES;
 
+    use serde_json::Value;
+
     use super::{
-        ToolResultRecordReadError, render_json_tool_result_page, tool_result_record_chunk,
+        ToolResultRecordReadError, model_result_preview_from_json_page,
+        render_json_tool_result_page, tool_result_record_chunk,
     };
 
     #[test]
@@ -738,6 +841,69 @@ mod tests {
             error,
             ToolResultRecordReadError::InvalidJsonOffset { offset: 1 }
         ));
+    }
+
+    /// A result that is one long text used to show the model its name alone,
+    /// and a list only its length: both now begin on the page, and reading on
+    /// from there gives the rest.
+    #[test]
+    fn what_a_page_leaves_out_shows_how_it_begins() {
+        let text = "Line \"one\" of é\n".repeat(600);
+        let rows: Vec<_> = (0..200)
+            .map(|n| serde_json::json!({"row": n, "password": "hunter2"}))
+            .collect();
+        let serialized = serde_json::to_vec(&serde_json::json!({
+            "exit_code": 0, "output": text, "rows": rows,
+            "api_key": "k".repeat(4_000), "tree": {"deep": "x".repeat(4_000)},
+        }))
+        .expect("fixture serializes");
+        let read = |pointer: &str, offset: u64| {
+            let page = render_json_tool_result_page(
+                "result:heads",
+                &serialized,
+                pointer,
+                offset,
+                2_048,
+                None,
+            )
+            .expect("page renders");
+            assert!(serde_json::to_vec(&page).expect("encodes").len() <= 2_048);
+            let shown = model_result_preview_from_json_page(&page).expect("redacts");
+            serde_json::from_str::<Value>(shown.as_str()).expect("a page")
+        };
+        let page = read("", 0);
+        assert_eq!(page["content"]["exit_code"], 0);
+        let omitted = page["omitted"].as_array().expect("left out");
+        let of = |pointer: &str| {
+            omitted
+                .iter()
+                .find(|o| o["json_pointer"] == pointer)
+                .unwrap_or_else(|| panic!("{pointer} in {omitted:?}"))
+        };
+
+        let output = of("/output");
+        let head = output["head"].as_str().expect("its beginning");
+        assert!(head.len() > 300 && text.starts_with(head), "{head}");
+        let end = output["next_offset"].as_u64().expect("where it ends");
+        assert_eq!(end as usize, head.len());
+        let on = read("/output", end);
+        let rest = on["content"].as_str().expect("text");
+        assert!(text[head.len()..].starts_with(rest));
+
+        let rows = of("/rows");
+        let head = rows["head"].as_array().expect("its first items");
+        assert_eq!(head[0]["row"], 0);
+        assert_eq!(rows["next_offset"], head.len());
+        assert_eq!(
+            read("/rows", head.len() as u64)["content"][0]["row"],
+            head.len()
+        );
+
+        assert!(of("/tree").get("head").is_none(), "an object has no order");
+        let labeled = of("[redacted]");
+        assert!(labeled.get("head").is_none(), "{labeled}");
+        let all = page.to_string();
+        assert!(!all.contains("hunter2") && !all.contains("kkkk"), "{all}");
     }
 
     #[test]

@@ -146,7 +146,7 @@ pub fn result_read_capability(
         SyntheticCapabilityDescriptor::new(
             RESULT_READ_CAPABILITY_ID,
             RESULT_READ_PROVIDER_TOOL_NAME,
-            "Read a bounded continuation of a prior tool result, or select a JSON node with an RFC 6901 json_pointer.",
+            "Read a bounded continuation of a prior tool result, or select a JSON node with an RFC 6901 json_pointer. To read on in a node a view omitted, give its json_pointer and its next_offset as offset.",
             result_read_input_schema(),
             SyntheticCapabilityEffect::ReadOnly,
         )?,
