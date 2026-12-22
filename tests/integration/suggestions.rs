@@ -641,7 +641,8 @@ async fn generate_suggestions_returns_cards_and_cached_replay() -> HarnessResult
     // not by the surface. That is why write-effect capabilities appear below
     // (`shell`, `write_file`, `outbound_deliver`, `extension_install`). If
     // that posture is revisited, `CapabilitySurfacePolicy` already has the
-    // effect-narrowing seam to do it in one line.
+    // effect-narrowing seam to do it in one line. `plan_update` writes only
+    // the run's own checklist.
     //
     // `tool_search`/`tool_describe`/`tool_call` are progressive-disclosure
     // bridges: this surface is large enough to exceed the disclosure token
@@ -657,6 +658,7 @@ async fn generate_suggestions_returns_cards_and_cached_replay() -> HarnessResult
             "builtin__list_dir",
             "builtin__outbound_deliver",
             "builtin__outbound_delivery_targets_list",
+            "builtin__plan_update",
             "builtin__read_file",
             "builtin__result_read",
             "builtin__shell",

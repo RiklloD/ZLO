@@ -258,8 +258,9 @@ async fn descriptor_is_public_and_carries_no_secrets() {
     assert_eq!(body["peer_links"], json!(true));
     assert_eq!(
         keys.len(),
-        11,
-        "only the eleven contract fields are public: {keys:?}"
+        13,
+        "only the contract fields are public, two of them what it runs on \
+         (os, arch): {keys:?}"
     );
     assert!(!body.to_string().contains(MASTER));
 

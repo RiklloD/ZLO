@@ -1768,9 +1768,11 @@ mod tests {
             .count();
         // 15/12 since `plugins` (2026-11-30): it exists only on runs whose
         // profile leaves installed plugins out, and stands in for every
-        // schema those plugins would otherwise advertise.
+        // schema those plugins would otherwise advertise. 16/13 since
+        // `ask_user` (2026-12-22): behind `tool_search`, agents guessed
+        // instead of asking.
         assert!(
-            CORE_TOOL_NAMES.len() <= 15 && non_bridge_core <= 12,
+            CORE_TOOL_NAMES.len() <= 16 && non_bridge_core <= 13,
             "core grew to {} names ({non_bridge_core} non-bridge): {CORE_TOOL_NAMES:?}",
             CORE_TOOL_NAMES.len()
         );

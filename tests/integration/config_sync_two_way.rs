@@ -245,12 +245,15 @@ async fn pass(a: &Computer, b: &Computer) -> BTreeMap<String, u64> {
     wrote
 }
 
-/// Every carried domain matches, except `providers`, which differs on
-/// purpose once the other computer holds a loopback provider the Mac refuses.
+/// Every carried domain matches, except the two that differ on purpose:
+/// `providers` once the other computer holds a loopback provider the Mac
+/// refuses, and `extensions`, which are each computer's own.
 async fn settled(a: &Computer, b: &Computer) -> bool {
     let (mut ours, mut theirs) = (a.manifest().await, b.manifest().await);
-    ours.remove("providers");
-    theirs.remove("providers");
+    for own in ["providers", "extensions"] {
+        ours.remove(own);
+        theirs.remove(own);
+    }
     ours == theirs
 }
 
@@ -724,7 +727,7 @@ async fn automations_cross_both_ways_paused_and_the_original_never_runs_twice() 
 }
 
 #[tokio::test]
-async fn mcp_servers_and_extensions_cross_and_no_secret_leaves() {
+async fn mcp_servers_cross_extensions_stay_and_no_secret_leaves() {
     let mac = computer("mac").await;
     let other = computer("box").await;
     pass(&mac, &other).await;
@@ -774,17 +777,16 @@ async fn mcp_servers_and_extensions_cross_and_no_secret_leaves() {
     // exactly what it had before.
     let hooks_before = other.query("hooks.catalog", json!({})).await; // safety: product view read, no transaction
     let wrote = pass(&mac, &other).await;
-    assert!(
-        wrote["mcp_servers"] > 0 && wrote["extensions"] > 0,
-        "{wrote:?}"
-    );
+    assert!(wrote["mcp_servers"] > 0, "{wrote:?}");
+    // Extensions are each computer's own: named there, never installed.
+    assert_eq!(wrote["extensions"], 0, "{wrote:?}");
     assert_eq!(other.query("hooks.catalog", json!({})).await, hooks_before); // safety: product view read, no transaction
-    // The server is registered on the other computer (not installed), and
-    // the extension installed there.
+    // The server is registered on the other computer, and nothing is
+    // installed there.
     let registry = other.query("extension_registry", json!({})).await; // safety: product view read, no transaction
     assert!(registry.to_string().contains("mcp-docs"), "{registry}");
     let on_box = other.extensions().await;
-    assert!(on_box.contains_key("nearai"), "{on_box:?}");
+    assert!(!on_box.contains_key("nearai"), "{on_box:?}");
     assert!(!on_box.contains_key("mcp-docs"), "{on_box:?}");
     // Both carriers at once settle, and the next round moves nothing.
     let (_, _) = tokio::join!(pass(&mac, &other), pass(&other, &mac));

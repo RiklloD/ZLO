@@ -525,6 +525,18 @@ async fn wait_for_approval_notification(
     fixture: &Fixture,
     runtime: &RebornRuntime,
 ) -> HarnessResult<ProductNotification> {
+    wait_for_notification(fixture, runtime, |notification| {
+        notification.kind == ProductNotificationKind::ApprovalRequired
+    })
+    .await
+}
+
+/// The owner's first Inbox notification that is one of `wanted`.
+async fn wait_for_notification(
+    fixture: &Fixture,
+    runtime: &RebornRuntime,
+    wanted: impl Fn(&ProductNotification) -> bool,
+) -> HarnessResult<ProductNotification> {
     let surface = runtime.product_surface(None)?;
     let caller = ProductSurfaceCaller::new(
         fixture.tenant_id.clone(),
@@ -550,13 +562,13 @@ async fn wait_for_approval_notification(
             if let Some(notification) = response
                 .notifications
                 .into_iter()
-                .find(|notification| notification.kind == ProductNotificationKind::ApprovalRequired)
+                .find(|notification| wanted(notification))
             {
                 return Ok(notification);
             }
         }
         if std::time::Instant::now() > deadline {
-            return Err("no approval notification reached the owner's Inbox".into());
+            return Err("no such notification reached the owner's Inbox".into());
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -623,30 +635,6 @@ async fn fire_trigger_record(
         .await?;
     runtime.trigger_repository().upsert_trigger(record).await?;
     Ok(())
-}
-
-/// The status of the run an approval notification names.
-async fn blocked_run(
-    fixture: &Fixture,
-    runtime: &RebornRuntime,
-    notification: &ProductNotification,
-) -> HarnessResult<TurnStatus> {
-    let thread_id = notification
-        .thread_id
-        .as_deref()
-        .ok_or("the approval notification names its thread")?;
-    let run_id = notification
-        .turn_run_id
-        .as_deref()
-        .ok_or("the approval notification names its run")?;
-    let state = runtime
-        .product_turn_coordinator_for_test()
-        .get_run_state(GetRunStateRequest {
-            scope: fixture.thread_scope(ThreadId::new(thread_id)?),
-            run_id: TurnRunId::parse(run_id)?,
-        })
-        .await?;
-    Ok(state.status)
 }
 
 async fn generate_suggestions(fixture: &Fixture, runtime: &RebornRuntime) -> HarnessResult<()> {
@@ -776,29 +764,32 @@ async fn unattended_run_refuses_a_t3_delegate_call() -> HarnessResult<()> {
     Ok(())
 }
 
-/// A scheduled trigger fire has an approval channel: with auto-approve off,
-/// its `t3_delegate` call parks on the ordinary approval gate and the user is
-/// notified, exactly as for shell or write_file — the engine is not reached.
+/// Nobody is there to answer a scheduled run's approval: with auto-approve
+/// off, its `t3_delegate` call is declined the moment it asks (the engine is
+/// not reached), the model reads why, and the run finishes. Nothing waits in
+/// the Inbox for an answer.
 #[tokio::test(flavor = "multi_thread")]
-async fn scheduled_trigger_t3_call_parks_on_an_approval_and_notifies() -> HarnessResult<()> {
-    let fixture = Fixture::new([RebornScriptedReply::tool_call(
-        "t3_delegate",
-        json!({"task": "scheduled-delegate-awaits-approval"}),
-    )])
+async fn scheduled_trigger_t3_call_is_declined_with_the_reason() -> HarnessResult<()> {
+    let fixture = Fixture::new([
+        RebornScriptedReply::tool_call(
+            "t3_delegate",
+            json!({"task": "scheduled-delegate-awaits-approval"}),
+        ),
+        RebornScriptedReply::text("It needs your approval."),
+    ])
     .await?;
     let runtime = fixture.runtime(true).await?;
     fixture.set_auto_approve(&runtime, false).await?;
 
     fire_trigger(&fixture, &runtime, None).await?;
-    let notification = wait_for_approval_notification(&fixture, &runtime).await?;
+    let done = wait_for_notification(&fixture, &runtime, |_| true).await?;
     let tools = fixture.tools_at(0)?;
-    let parked = blocked_run(&fixture, &runtime, &notification).await?;
+    let calls = fixture.scripted_llm.captured_requests();
     runtime.shutdown().await?;
 
     assert!(
         tools.contains("t3_delegate"),
-        "a scheduled run keeps its approval channel, so it is offered t3_delegate; \
-         got {tools:?}"
+        "a scheduled run is offered t3_delegate; got {tools:?}"
     );
     assert!(
         !tools
@@ -806,11 +797,24 @@ async fn scheduled_trigger_t3_call_parks_on_an_approval_and_notifies() -> Harnes
             .any(|name| name.starts_with(COMPUTER_USE_TOOL_NAME_PREFIX)),
         "nobody started the fire: no computer use unless it declares a read; got {tools:?}"
     );
-    assert_eq!(parked, TurnStatus::BlockedApproval);
+    let declined = calls
+        .get(1)
+        .and_then(|messages| {
+            messages.iter().find(|message| {
+                message.role == Role::Tool && message.name.as_deref() == Some("t3_delegate")
+            })
+        })
+        .ok_or_else(|| format!("no result for the declined call; got {calls:?}"))?;
+    assert!(
+        declined.content.contains("nobody is present to approve it"),
+        "the model reads why: {}",
+        declined.content
+    );
+    assert!(!declined.content.contains("taskId"), "{}", declined.content);
     assert_eq!(
-        fixture.scripted_llm.captured_requests().len(),
-        1,
-        "the fire stops at the gate: no delegation result reaches the model"
+        done.kind,
+        ProductNotificationKind::RunCompleted,
+        "the only thing the Inbox says is that it finished"
     );
     Ok(())
 }

@@ -774,9 +774,8 @@ async fn unconfigured_provider_fails_fast_with_a_pick_a_model_explanation() {
         ironclaw_host_api::failure::summary::reborn_failure_summary_for_category(Some(
             failure.category()
         )),
-        "The run failed because no model is configured for this thread. Pick a model in the \
-         model picker, or set a default model for the profile (or add a provider in Settings \
-         → Inference if none is set up), then try again.",
+        "This thread has no model yet. Pick one, or set one for the profile, and try again. \
+         If there is none to pick, add a provider in Settings.",
         "the person is told what is missing and how to fix it"
     );
     harness
