@@ -88,25 +88,25 @@ fn hint(to: &Address) -> &'static str {
     }
 }
 
-fn to_line(s: &State, to: &Address) -> El {
+/// One part of who and where the words are for: "To ZLO", "on fedora".
+/// Pressed, it offers the others.
+fn part(s: &State, key: &str, before: &str, name: String, spoken: String, help: &str) -> El {
     let p = &s.palette;
-    let name = to.label().trim_start_matches('@').to_string();
     row()
-        .key("mc-bar-to")
+        .key(key.to_string())
         .h(TO_H)
-        .px(8.)
         .gap(4.)
         .center_y()
         .hover_group()
         .role("button")
         .cursor(Cursor::Pointer)
-        .label(format!("To {name}. Choose who this is for"))
-        .help("Choose who this is for  @")
-        .on_press(|s: &mut State, tx: &mut Tx| {
-            tx.animated();
-            bar::choose(s);
-        })
-        .child(text("To").font(optics::line()).color(p.text_faint))
+        .label(spoken)
+        .help(help.to_string())
+        .child(
+            text(before.to_string())
+                .font(optics::line())
+                .color(p.text_faint),
+        )
         .child(
             text(name)
                 .font(optics::word())
@@ -117,8 +117,60 @@ fn to_line(s: &State, to: &Address) -> El {
         )
 }
 
+fn to_line(s: &State, to: &Address) -> El {
+    let name = to.label().trim_start_matches('@').to_string();
+    let spoken = format!("To {name}. Choose who this is for");
+    let who = part(
+        s,
+        "mc-bar-to",
+        "To",
+        name,
+        spoken,
+        "Choose who this is for  @",
+    )
+    .on_press(|s: &mut State, tx: &mut Tx| {
+        tx.animated();
+        bar::choose(s);
+    });
+    let place = bar::place(s).map(|place| {
+        let spoken = format!("On {}. Choose another computer", place.label);
+        let help = if place.away {
+            format!("{} is away: it starts as soon as it is back", place.label)
+        } else {
+            "Choose the computer it runs on".to_string()
+        };
+        part(s, "mc-bar-on", "on", place.label, spoken, &help).on_press(
+            |s: &mut State, tx: &mut Tx| {
+                tx.animated();
+                bar::choose_place(s);
+            },
+        )
+    });
+    row()
+        .key("mc-bar-for")
+        .h(TO_H)
+        .px(8.)
+        .gap(5.)
+        .center_y()
+        .child(who)
+        .children(place)
+}
+
 /// The few keys that matter now, or who the words could go to.
 fn keys(s: &State, width: f32) -> El {
+    let places = bar::places(s);
+    if !places.is_empty() {
+        return row()
+            .key("mc-bar-places")
+            .h(KEYS_H)
+            .center()
+            .transition(Transition::opacity())
+            .children(places.into_iter().enumerate().map(|(i, place)| {
+                let how = if place.away { "away" } else { "" };
+                nova::action(s, &format!("mc-place-{i}"), place.label, how)
+                    .on_press(move |s: &mut State| bar::pick_place(s, place.who.clone()))
+            }));
+    }
     let mut hits = bar::matches(s);
     if !hits.is_empty() {
         // One row of them; typing "@na" reaches the rest.
@@ -149,8 +201,7 @@ fn keys(s: &State, width: f32) -> El {
         line = line
             .child(nova::action(s, "mc-bar-submit", "Send".into(), ENTER).on_press(bar::submit));
     } else if talk::showing(s) && nova::thinking(s) {
-        line = line
-            .child(nova::action(s, "mc-talk-stop", "Stop".into(), "").on_press(talk::stop));
+        line = line.child(nova::action(s, "mc-talk-stop", "Stop".into(), "").on_press(talk::stop));
     }
     let back = if talk::showing(s) { "Close" } else { "Back" };
     line.child(

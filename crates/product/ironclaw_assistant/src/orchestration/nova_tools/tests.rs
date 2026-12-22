@@ -603,12 +603,15 @@ async fn a_computer_that_is_away_is_known_as_it_last_was() {
     let shown = json!({"show": "project", "project": "48e0c5d6@loriks-mac"});
     assert_eq!(here.said(MISSION_PRESENT_TOOL, shown).await, "Shown.");
 
-    // Nothing begins or stops there, and a profile both have is used here.
+    // Nothing begins or stops there while no app is open to keep it, and a
+    // profile both have is used here.
     let calls = links.calls.load(Ordering::SeqCst);
     let named = json!({"profile": "music", "goal": "x", "prompt": "y"});
     let refusal = here.refused(MISSION_START_TOOL, named).await;
     assert!(
-        refusal.message.starts_with("Lorik’s Mac is away"),
+        refusal
+            .message
+            .starts_with("Not started: Lorik’s Mac is away"),
         "{refusal:?}"
     );
     let refusal = here
@@ -654,6 +657,44 @@ async fn words_for_a_computer_that_is_away_wait_in_the_app() {
     // Nor over the link, dressed up as something to show.
     let dressed = json!({"op": "present", "directive": {
         "action": "hold_words", "thread_id": THESIS, "message": "x"}});
+    let desk = Desk {
+        engine: Arc::downgrade(&there.engine),
+        handle: Arc::clone(&there.handle),
+    };
+    assert!(desk.answer(&scope(), true, dressed).await.is_err());
+}
+
+/// A new project for a computer that is away waits in the open app the same
+/// way, and Nova does not claim that it began.
+#[tokio::test]
+async fn a_start_on_a_computer_that_is_away_waits_in_the_app() {
+    let (here, there, links) = two(PeerLinkAccess::Full, false).await;
+    here.briefing(false).await;
+    links.gone.store(true, Ordering::SeqCst);
+    let start = json!({"profile": "music", "goal": "Quiet evening list",
+                       "prompt": "Twenty slow songs.", "computer": "loriks-mac"});
+    let app = here.hints.subscribe_for_caller(&House::caller());
+    let said = here.said(MISSION_START_TOOL, start.clone()).await;
+    assert!(said.contains("This has not started"), "{said}");
+    let heard = tokio::time::timeout(std::time::Duration::from_secs(5), app.next())
+        .await
+        .unwrap();
+    let event = format!("{heard:?}");
+    for part in [
+        "hold_start",
+        "music",
+        "Quiet evening list",
+        "Twenty slow songs.",
+        MAC,
+    ] {
+        assert!(event.contains(part), "{part} in {event}");
+    }
+
+    // A run the person did not start leaves nothing, nor does a link.
+    let refusal = here.run(MISSION_START_TOOL, start, true).await;
+    assert!(refusal.is_err(), "{refusal:?}");
+    let dressed = json!({"op": "present", "directive": {"action": "hold_start",
+        "pending_start": {"profile_id": "music", "prompt": "x"}}});
     let desk = Desk {
         engine: Arc::downgrade(&there.engine),
         handle: Arc::clone(&there.handle),

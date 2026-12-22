@@ -362,6 +362,8 @@ pub enum MissionPresentAction {
     OpenPlace,
     /// Keep `message` for `thread_id` until the computer it is on answers.
     HoldWords,
+    /// Keep `pending_start` until the computer it names answers.
+    HoldStart,
     /// An action this build does not know (a newer gateway's): ignored.
     #[serde(other)]
     Unknown,
@@ -384,12 +386,15 @@ pub enum MissionPlace {
 
 /// Proposed project start awaiting explicit human confirmation (when Nova
 /// tries to start work outside a direct user turn).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MissionPendingStart {
     pub profile_id: String,
     pub prompt: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<String>,
+    /// Environment id of the linked computer it is for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -505,7 +510,7 @@ pub enum MissionOrigin {
     Schedule,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MissionStartRequest {
     pub profile_id: String,
     pub prompt: String,
@@ -517,6 +522,9 @@ pub struct MissionStartRequest {
     /// when `origin == MissionOrigin::Nova`.
     #[serde(default)]
     pub confirmed: bool,
+    /// Sent again under the same id (its answer got lost), it is one start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_action_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

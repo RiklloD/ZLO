@@ -161,6 +161,47 @@ pub fn listen_who(s: &mut State) {
     s.mission.rig.still();
 }
 
+/// The MacBook is linked and asleep; what is written for ZLO starts there.
+fn on_the_macbook(s: &mut State) {
+    const MACBOOK: &str = "macbook";
+    super::live::stand_in(s, MACBOOK, "MacBook Pro", true, calm());
+    s.mission.bar.place = Some(MACBOOK.into());
+}
+
+/// `mission-listen-on`: choosing the computer the work starts on.
+pub fn listen_on(s: &mut State) {
+    listen(s);
+    on_the_macbook(s);
+    bar::focus(s, "Back up the photos folder");
+    bar::choose_place(s);
+    s.mission.rig.still();
+}
+
+/// `mission-later`: two projects wait for the MacBook, in Activity.
+pub fn later(s: &mut State) {
+    with(s, calm());
+    on_the_macbook(s);
+    for (profile, words) in [
+        ("zlo", "Back up the photos folder"),
+        ("thesis", "Render the figures on the big screen"),
+    ] {
+        let start = zlo_client::mission::MissionStartRequest {
+            profile_id: profile.into(),
+            prompt: words.into(),
+            ..Default::default()
+        };
+        super::held::keep_start(s, "macbook".into(), &start);
+    }
+    s.mission.bar.place = None;
+    super::desk::show(s, super::desk::Place::Activity, &mut Tx::default());
+    super::say(
+        s,
+        "Thesis starts on it as soon as MacBook Pro is back.".into(),
+        &mut Tx::default(),
+    );
+    s.mission.rig.still();
+}
+
 /// A question that can be answered from here, first among several.
 fn asking() -> MissionMap {
     let mut map = day_busy();

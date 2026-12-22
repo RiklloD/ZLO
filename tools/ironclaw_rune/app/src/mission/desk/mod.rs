@@ -28,7 +28,7 @@ mod foot;
 mod going;
 mod lately;
 mod limits;
-mod parts;
+pub(super) mod parts;
 pub mod routines;
 pub mod scenes;
 mod tabs;

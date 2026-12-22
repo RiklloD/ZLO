@@ -10,7 +10,7 @@
 use rune::{Key, KeyEvent, TextEdit, Tx};
 use zlo_client::mission::{MissionOrigin, MissionStartRequest};
 
-use super::live::{self, Request};
+use super::live::{self, Place, Request};
 use super::profile_name;
 use crate::state::State;
 
@@ -52,6 +52,11 @@ pub struct BarState {
     pub picked: Option<String>,
     /// The person asked who else the words could go to.
     pub choosing: bool,
+    /// The linked computer picked for what starts next; `None`: the one in
+    /// use.
+    pub place: live::Who,
+    /// The person asked which other computer it could start on.
+    pub placing: bool,
     /// Escape tucks away a non-empty draft until the next explicit edit.
     dismissed: bool,
     /// A draft put aside while a question is answered on the same line.
@@ -64,6 +69,8 @@ impl Default for BarState {
             input: TextEdit::new(""),
             picked: None,
             choosing: false,
+            place: None,
+            placing: false,
             dismissed: false,
             aside: None,
         }
@@ -154,7 +161,54 @@ pub(super) fn matches(s: &State) -> Vec<(String, String)> {
 pub(super) fn choose(s: &mut State) {
     let bar = &mut s.mission.bar;
     bar.choosing = !bar.choosing;
+    bar.placing = false;
     bar.input.focused = true;
+}
+
+/// Where what is written would start, when there is a choice.
+pub(super) fn place(s: &State) -> Option<Place> {
+    let Address::Profile { id, .. } = address(s) else {
+        return None;
+    };
+    let mut all = live::places(s, &id);
+    let picked = all.iter().position(|x| x.who == s.mission.bar.place);
+    (!all.is_empty()).then(|| all.swap_remove(picked.unwrap_or(0)))
+}
+
+/// The computers it could start on, while the person picks one.
+pub(super) fn places(s: &State) -> Vec<Place> {
+    match address(s) {
+        Address::Profile { id, .. } if s.mission.bar.placing => live::places(s, &id),
+        _ => Vec::new(),
+    }
+}
+
+/// Offer the computers it could start on (or put the offer away).
+pub(super) fn choose_place(s: &mut State) {
+    let bar = &mut s.mission.bar;
+    bar.placing = !bar.placing;
+    bar.choosing = false;
+    bar.input.focused = true;
+}
+
+/// It starts on `who`.
+pub(super) fn pick_place(s: &mut State, who: live::Who) {
+    let bar = &mut s.mission.bar;
+    bar.place = who;
+    bar.placing = false;
+    bar.input.focused = true;
+}
+
+/// Put `words` for `profile_id` back on the line, to start on `who`.
+pub(super) fn take_up(s: &mut State, profile_id: &str, who: live::Who, words: String) {
+    pick(s, profile_id);
+    s.mission.bar.place = who;
+    let input = &mut s.mission.bar.input;
+    let words = match input.text.trim() {
+        "" => words,
+        written => format!("{words}\n\n{written}"),
+    };
+    input.replace_text(words);
 }
 
 /// Address the bar to a profile or Nova (from `@`, a press on its planet).
@@ -177,6 +231,7 @@ pub fn pick(s: &mut State, profile_id: &str) {
 /// The field changed: `@name ` followed by a space picks that profile.
 pub(super) fn input_changed(s: &mut State) {
     s.mission.bar.choosing = false;
+    s.mission.bar.placing = false;
     let text = s.mission.bar.input.text.clone();
     // An answer goes to its question, whatever it starts with.
     if super::queue::writing(s).is_some() {
@@ -270,9 +325,11 @@ pub(super) fn dismiss(s: &mut State) {
     let bar = &mut s.mission.bar;
     bar.input.focused = false;
     bar.choosing = false;
+    bar.placing = false;
     bar.dismissed = true;
     if bar.input.text.is_empty() {
         bar.picked = None;
+        bar.place = None;
     }
 }
 
@@ -306,12 +363,14 @@ pub fn submit(s: &mut State, tx: &mut Tx) {
     }
     tx.animated();
     let to = address(s);
+    let place = place(s);
     if let Address::Answer { source_ref } = &to {
         super::asking::written(s, source_ref, words, tx);
         take_back(s);
         return;
     }
     s.mission.bar.choosing = false;
+    s.mission.bar.placing = false;
     s.mission.bar.input.replace_text("");
     if to == Address::Nova {
         // The line stays open under the conversation, ready for more.
@@ -323,6 +382,7 @@ pub fn submit(s: &mut State, tx: &mut Tx) {
     }
     s.mission.bar.input.focused = false;
     s.mission.bar.picked = None;
+    s.mission.bar.place = None;
     let target = match &to {
         Address::Nova | Address::Answer { .. } => None,
         Address::Profile { id, .. } => Some(id.clone()),
@@ -335,18 +395,35 @@ pub fn submit(s: &mut State, tx: &mut Tx) {
     match to {
         Address::Nova | Address::Answer { .. } => {}
         Address::Profile { id, name } => {
-            super::began(s, &id, &words);
-            super::say(s, format!("{name} is starting on it."), tx);
-            live::send(
-                s,
-                Request::Start(MissionStartRequest {
-                    profile_id: id,
-                    goal: Some(words.clone()),
-                    prompt: words,
-                    origin: MissionOrigin::Person,
-                    confirmed: true,
-                }),
-            );
+            let start = MissionStartRequest {
+                profile_id: id,
+                goal: Some(words.clone()),
+                prompt: words,
+                origin: MissionOrigin::Person,
+                confirmed: true,
+                client_action_id: Some(zlo_client::client_action_id()),
+            };
+            if let Some(Place {
+                who: Some(computer),
+                label,
+                away: true,
+            }) = &place
+            {
+                super::held::keep_start(s, computer.clone(), &start);
+                super::say(
+                    s,
+                    format!("{name} starts on it as soon as {label} is back."),
+                    tx,
+                );
+                super::overview(s);
+                return;
+            }
+            super::began(s, &start.profile_id, &start.prompt);
+            let there = place.as_ref().filter(|x| x.who.is_some());
+            let there = there.map_or(String::new(), |x| format!(", on {}", x.label));
+            super::say(s, format!("{name} is starting on it{there}."), tx);
+            let on = place.and_then(|x| x.who);
+            live::send(s, Request::Start { on, start });
         }
         Address::Task { thread_id, title } => {
             let id = zlo_client::client_action_id();

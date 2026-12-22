@@ -393,16 +393,23 @@ impl Garden<'_> {
         let computers = self.recall().await?;
         let (computer, profile_id) =
             self.place(&computers, args.computer.as_deref(), &args.profile)?;
-        let started: MissionStartResponse = self
-            .ask(
-                computer,
-                NovaOp::Start {
+        let op = NovaOp::Start {
+            profile_id: profile_id.clone(),
+            prompt: prompt.clone(),
+            goal: goal.clone(),
+        };
+        let started = match self.ask::<MissionStartResponse>(computer, op).await {
+            Err(refusal) if refusal.code == AWAY && !self.unattended => {
+                let start = MissionPendingStart {
                     profile_id,
                     prompt,
-                    goal,
-                },
-            )
-            .await?;
+                    goal: Some(goal),
+                    computer: computer.environment_id.clone(),
+                };
+                return self.hold_start(&computers, computer, start).await;
+            }
+            started => started?,
+        };
         match started.thread_id {
             Some(id) => Ok(format!(
                 "Started on {}: [{}]. It is working now.",
@@ -477,22 +484,64 @@ impl Garden<'_> {
             message: Some(message),
             ..directive(MissionPresentAction::HoldWords)
         };
-        let kept = self.ask::<MissionAck>(here, NovaOp::Present { directive });
-        if let Err(refusal) = kept.await {
-            tracing::debug!(why = %refusal.message, "words for an away computer not kept");
-            return Err(Refusal::new(
-                AWAY,
-                format!(
-                    "Not sent: {} is away, and ZLO's window is not open to keep the words for it.",
-                    computer.label
-                ),
-            ));
-        }
+        self.keep(here, directive, || {
+            format!(
+                "Not sent: {} is away, and ZLO's window is not open to keep the words for it.",
+                computer.label
+            )
+        })
+        .await?;
         Ok(format!(
             "{} is away. The words wait for it and go out by themselves as soon as it is back; \
              until then the person can take them back.",
             computer.label
         ))
+    }
+
+    /// Its computer is away: the start waits in the person's app and happens
+    /// when it is back.
+    async fn hold_start(
+        &self,
+        computers: &[Computer],
+        computer: &Computer,
+        start: MissionPendingStart,
+    ) -> Said {
+        let not_kept = || {
+            format!(
+                "Not started: {} is away, and ZLO's window is not open to keep it until then.",
+                computer.label
+            )
+        };
+        let Some(here) = computers.first() else {
+            return Err(Refusal::new(AWAY, not_kept()));
+        };
+        let directive = MissionPresentDirective {
+            profile_id: Some(start.profile_id.clone()),
+            pending_start: Some(start),
+            ..directive(MissionPresentAction::HoldStart)
+        };
+        self.keep(here, directive, not_kept).await?;
+        Ok(format!(
+            "{} is away. This has not started: it starts there by itself as soon as {} is back, \
+             as long as ZLO is open here then. Until then the person can take it back, in Activity.",
+            computer.label, computer.label
+        ))
+    }
+
+    /// Have the person's app keep something for later. `not_kept` says what
+    /// did not happen when no app is open to.
+    async fn keep(
+        &self,
+        here: &Computer,
+        directive: MissionPresentDirective,
+        not_kept: impl FnOnce() -> String,
+    ) -> Result<(), Refusal> {
+        let kept = self.ask::<MissionAck>(here, NovaOp::Present { directive });
+        if let Err(refusal) = kept.await {
+            tracing::debug!(why = %refusal.message, "not kept for an away computer");
+            return Err(Refusal::new(AWAY, not_kept()));
+        }
+        Ok(())
     }
 
     async fn stop(&self, args: StopArgs) -> Said {

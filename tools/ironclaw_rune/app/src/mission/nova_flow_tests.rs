@@ -570,7 +570,9 @@ fn a_goal_for_a_profile_flies_off_and_nova_says_so_in_one_line() {
     write(&mut rt, "@thes Outline chapter 4");
     rt.update(bar::submit);
     run(&mut rt, 1.);
-    assert!(matches!(sent(&rt).last(), Some(Request::Start(r)) if r.profile_id == "thesis"));
+    assert!(
+        matches!(sent(&rt).last(), Some(Request::Start { start, .. }) if start.profile_id == "thesis")
+    );
     assert_eq!(rt.state.mission.focus, None, "back at the overview");
     let line = rt.state.mission.toast.as_ref().map(|t| t.text.as_str());
     assert_eq!(line, Some("Thesis is starting on it."));

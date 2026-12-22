@@ -250,7 +250,8 @@ pub fn view(s: &State) -> El {
         _ => 0,
     };
     let lately = lately::view(s);
-    let first = if groups.is_empty() && lately.is_none() {
+    let later = crate::mission::held::starts(s);
+    let first = if groups.is_empty() && lately.is_none() && later.is_none() {
         let then = if crate::onboarding::mute(s) {
             "Nothing is running either. Your agents need an AI account first."
         } else {
@@ -294,7 +295,7 @@ pub fn view(s: &State) -> El {
                 .child(parts::rows(things.into_iter().map(|x| line(s, sign, x)))),
         );
     }
-    list = list.children(lately);
+    list = list.children(later).children(lately);
     col()
         .key("mc-now")
         .w_full()

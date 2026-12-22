@@ -29,7 +29,7 @@ fn words_at_a_planet_start_a_project_there_and_its_moon_stands_in() {
     });
     write(&mut rt, "Outline chapter 4\nwith three parts");
     land(&mut rt);
-    let Some(Request::Start(start)) = sent(&rt).last() else {
+    let Some(Request::Start { start, .. }) = sent(&rt).last() else {
         panic!("no start was sent: {:?}", sent(&rt));
     };
     assert_eq!(start.profile_id, "thesis");
@@ -78,7 +78,7 @@ fn an_at_name_wins_over_the_open_sheet_until_backspace_lets_it_go() {
     name(&mut rt);
     rt.update(|s, _| s.mission.bar.input.replace_text("Ship polish"));
     key(&mut rt, Key::Enter);
-    let Some(Request::Start(start)) = sent(&rt).last() else {
+    let Some(Request::Start { start, .. }) = sent(&rt).last() else {
         panic!("no project was started: {:?}", sent(&rt));
     };
     assert_eq!(
@@ -137,7 +137,7 @@ fn the_quick_composer_sends_to_whom_the_page_is_addressed() {
         super::super::focus_profile(s, "club");
     });
     rt.update(|s, _| super::super::quick_send(s, "Book the room".into()));
-    let Some(Request::Start(start)) = sent(&rt).last() else {
+    let Some(Request::Start { start, .. }) = sent(&rt).last() else {
         panic!("no start was sent: {:?}", sent(&rt));
     };
     assert_eq!(start.profile_id, "club");
@@ -177,7 +177,10 @@ fn a_sheet_opened_from_the_conversation_is_the_only_place_to_write() {
     land(&mut rt);
     assert!(rt.state.mission.sheet.is_some());
     assert!(!rt.state.mission.bar.input.focused);
-    assert!(!shown(&rt, "mc-bar-input"), "no second line under the sheet");
+    assert!(
+        !shown(&rt, "mc-bar-input"),
+        "no second line under the sheet"
+    );
     key(&mut rt, Key::Escape);
     land(&mut rt);
     assert_eq!(rt.state.mission.bar.input.text, "And then");

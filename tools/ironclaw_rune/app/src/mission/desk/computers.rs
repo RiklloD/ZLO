@@ -54,13 +54,21 @@ fn pressed(r: &Reading<'_>) -> Vec<String> {
     out.into_iter().map(|(_, words)| words).collect()
 }
 
-/// The person's words that wait for it.
+/// What waits for it: the person's words, and what is to start there.
 fn held(s: &State, key: &str) -> Option<String> {
-    match crate::mission::held::count(s, key) {
+    let (words, starts) = crate::mission::held::count(s, key);
+    let words = match words {
         0 => None,
-        1 => Some("Your message goes out".into()),
-        n => Some(format!("Your {} messages go out", phrase::count(n))),
-    }
+        1 => Some("your message goes out".to_string()),
+        n => Some(format!("your {} messages go out", phrase::count(n))),
+    };
+    let starts = match starts {
+        0 => None,
+        1 => Some("one project starts".to_string()),
+        n => Some(format!("{} projects start", phrase::count(n))),
+    };
+    let both: Vec<String> = [words, starts].into_iter().flatten().collect();
+    (!both.is_empty()).then(|| phrase::capital(&both.join(" and ")))
 }
 
 /// The one sentence for how it is.

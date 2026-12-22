@@ -125,7 +125,7 @@ pub(super) fn nova_tool_specs() -> [(&'static str, &'static str, Value); 7] {
         ),
         (
             MISSION_START_TOOL,
-            "Start a new project in a profile. It begins at once, with that profile's own tools and access.",
+            "Start a new project in a profile. It begins at once, with that profile's own tools and access; on a computer that is away it waits and begins once that is back.",
             json!({
                 "type": "object",
                 "properties": {

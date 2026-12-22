@@ -353,3 +353,161 @@ fn words_nova_leaves_wait_in_the_same_line() {
     });
     assert_eq!(out(&rt).len(), 2);
 }
+
+/// The new projects sent out: the computer, the profile, the words, the id.
+fn begun(rt: &Runtime<State>) -> Vec<(Option<String>, String, String, String)> {
+    let starts = sent(rt).iter().filter_map(|r| match r {
+        Request::Start { on, start } => Some((
+            on.clone(),
+            start.profile_id.clone(),
+            start.prompt.clone(),
+            start.client_action_id.clone().expect("an id"),
+        )),
+        _ => None,
+    });
+    starts.collect()
+}
+
+fn asks(rt: &mut Runtime<State>, words: &str) {
+    rt.update(|s, _| super::super::bar::pick(s, "zlo"));
+    let words = words.to_string();
+    rt.update(move |s, _| s.mission.bar.input.replace_text(words));
+    rt.frame(TICK);
+}
+
+/// With a computer linked, the line says where the work starts, and a press
+/// chooses another one, for this one start.
+#[test]
+fn what_starts_can_be_given_a_computer() {
+    let mut rt = opened(true);
+    rt.update(|s, _| super::super::overview(s));
+    asks(&mut rt, "Time the cold start");
+    assert!(shown(&rt, "mc-bar-on"));
+    rt.click("mc-bar-on");
+    land(&mut rt);
+    rt.click("mc-place-1");
+    land(&mut rt);
+    key(&mut rt, Key::Enter);
+    asks(&mut rt, "And the warm one");
+    key(&mut rt, Key::Enter);
+    let first = begun(&rt);
+    let there = super::super::live::runs_on(&rt.state, THREAD);
+    assert!(there.is_some());
+    assert_eq!(first.len(), 2);
+    assert_eq!(
+        (&first[0].0, first[0].2.as_str()),
+        (&there, "Time the cold start")
+    );
+    assert_eq!(first[1].0, None, "the next one starts here again");
+    assert_ne!(first[0].3, first[1].3);
+
+    // A profile only that computer has starts there, without being told to.
+    rt.update(|s, _| super::super::bar::pick(s, "boxonly"));
+    rt.update(|s, _| s.mission.bar.input.replace_text("Tidy up"));
+    rt.frame(TICK);
+    key(&mut rt, Key::Enter);
+    assert_eq!(begun(&rt).last().map(|x| &x.0), Some(&there));
+
+    // What its Nova proposes starts there too.
+    let hint: MissionHintEvent = serde_json::from_value(serde_json::json!({
+        "revision": 9, "kind": "present", "present": {"action": "confirm_start",
+            "pending_start": {"profile_id": "zlo", "prompt": "Rotate the logs"}}
+    }))
+    .expect("a hint");
+    let who = there.clone();
+    rt.update(move |s, tx| {
+        super::super::live::on_hint(s, &who, &hint, tx);
+    });
+    rt.update(|s, tx| super::super::queue::confirm_start(s, tx));
+    let last = begun(&rt).pop().expect("sent");
+    assert_eq!((last.0, last.2.as_str()), (there, "Rotate the logs"));
+
+    // Alone, there is nothing to choose and nothing is said about it.
+    let mut alone = runtime(calm);
+    asks(&mut alone, "Time it");
+    assert!(shown(&alone, "mc-bar-to") && !shown(&alone, "mc-bar-on"));
+}
+
+/// On a computer that sleeps it waits, says so, can be taken back with its
+/// words and its place, and starts by itself, once, when that is back.
+#[test]
+fn a_start_for_a_computer_that_is_away_waits_for_it() {
+    let mut rt = opened(false);
+    rt.update(|s, _| super::super::overview(s));
+    for words in ["Time the cold start", "Read the log"] {
+        asks(&mut rt, words);
+        rt.click("mc-bar-on");
+        land(&mut rt);
+        rt.click("mc-place-1");
+        land(&mut rt);
+        key(&mut rt, Key::Enter);
+        land(&mut rt);
+    }
+    assert!(begun(&rt).is_empty(), "it is away");
+    assert_eq!(waiting_words(&rt), ["Time the cold start", "Read the log"]);
+    let first = rt.state.prefs.mission_held[0].id.clone();
+    let second = rt.state.prefs.mission_held[1].id.clone();
+    let there = Some(rt.state.prefs.mission_held[0].computer.clone());
+
+    rt.update(|s, tx| super::super::desk::show(s, super::super::desk::Place::Activity, tx));
+    land(&mut rt);
+    assert!(shown(&rt, "mc-later"));
+    for _ in 0..20 {
+        let mut e = rune::WheelEvent::new(0., -120.).at(150., 300.);
+        e.precise = true;
+        rt.wheel_event(e);
+        rt.frame(TICK);
+    }
+    land(&mut rt);
+    rt.click(&format!("mc-later-back-{second}"));
+    land(&mut rt);
+    assert_eq!(waiting_words(&rt), ["Time the cold start"]);
+    assert_eq!(rt.state.mission.bar.input.text, "Read the log");
+    assert_eq!(rt.state.mission.bar.place, there, "for the same computer");
+
+    linked(&mut rt, true);
+    assert_eq!(begun(&rt).len(), 1);
+    // Its answer got lost: it waits on under the same id.
+    let who = there.clone();
+    let id = first.clone();
+    rt.update(move |s, _| held::went(s, &who, &id, None));
+    linked(&mut rt, true);
+    let who = there.clone();
+    let id = first.clone();
+    rt.update(move |s, _| held::went(s, &who, &id, Some(true)));
+    let begun = begun(&rt);
+    assert_eq!(begun.len(), 2);
+    assert!(begun.iter().all(|x| x.0 == there && x.3 == first));
+    assert!(waiting_words(&rt).is_empty());
+}
+
+/// Nova leaves a start the same way, for a computer this app is linked to.
+#[test]
+fn a_start_nova_leaves_waits_in_the_same_line() {
+    let mut rt = opened(false);
+    let mac = super::super::live::runs_on(&rt.state, THREAD).expect("linked");
+    let hint = |revision: u64, computer: &str| -> MissionHintEvent {
+        serde_json::from_value(serde_json::json!({
+            "revision": revision, "kind": "present",
+            "present": {"action": "hold_start", "profile_id": "zlo", "pending_start": {
+                "profile_id": "zlo", "goal": "Backups run nightly",
+                "prompt": "Set them up.", "computer": computer}}
+        }))
+        .expect("a hint")
+    };
+    for hint in [hint(7, &mac), hint(7, &mac), hint(8, "somewhere else")] {
+        rt.update(move |s, tx| {
+            super::super::live::on_hint(s, &None, &hint, tx);
+        });
+    }
+    land(&mut rt);
+    assert_eq!(waiting_words(&rt), ["Set them up."]);
+    let said = rt.state.mission.toast.as_ref().map(|t| t.text.clone());
+    assert!(
+        said.is_some_and(|x| x.contains("no link")),
+        "it could not wait"
+    );
+    linked(&mut rt, true);
+    assert_eq!(begun(&rt).len(), 1);
+    assert_eq!(begun(&rt)[0].2, "Set them up.");
+}

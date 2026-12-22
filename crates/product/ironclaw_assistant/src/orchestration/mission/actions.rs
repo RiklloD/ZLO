@@ -214,6 +214,7 @@ pub(in crate::orchestration) async fn start_project(
                     profile_id: request.profile_id.clone(),
                     prompt: prompt.to_string(),
                     goal: request.goal.clone(),
+                    computer: None,
                 }),
                 message: Some(reason.clone()),
                 place: None,
@@ -227,9 +228,15 @@ pub(in crate::orchestration) async fn start_project(
         });
     }
 
+    // The thread and its first message are one start's: sent again, they
+    // are the same ones.
+    let action = match request.client_action_id.as_deref().map(str::trim) {
+        Some(id) if !id.is_empty() => id.to_string(),
+        _ => new_action_id(),
+    };
     let create_req = ProfileThreadCreateRequest {
         profile_id: request.profile_id.clone(),
-        client_action_id: Some(new_action_id()),
+        client_action_id: Some(action.clone()),
     };
     let created = surface
         .invoke(
@@ -288,7 +295,7 @@ pub(in crate::orchestration) async fn start_project(
     }
 
     let submit_req = ProductSubmitTurnRequest {
-        client_action_id: Some(new_action_id()),
+        client_action_id: Some(format!("{action}-words")),
         thread_id: Some(thread_id_str.clone()),
         content: Some(prompt.to_string()),
         ..Default::default()
@@ -479,8 +486,12 @@ pub(in crate::orchestration) async fn present(
     mut directive: MissionPresentDirective,
     mission_hints: &MissionHintBus,
 ) -> Result<MissionAck, ProductSurfaceError> {
-    // Only an open app can keep words.
-    if directive.action == MissionPresentAction::HoldWords && !mission_hints.is_watched() {
+    // Only an open app can keep something for later.
+    if matches!(
+        directive.action,
+        MissionPresentAction::HoldWords | MissionPresentAction::HoldStart
+    ) && !mission_hints.is_watched()
+    {
         return Err(ProductSurfaceError::validation(
             "action",
             ProductSurfaceValidationCode::InvalidValue,

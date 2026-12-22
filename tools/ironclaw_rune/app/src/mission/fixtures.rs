@@ -904,7 +904,7 @@ pub fn nova(s: &mut State) {
             prompt:
                 "Send the 12 sponsor emails that are drafted, one per sponsor, and log the replies."
                     .into(),
-            goal: None,
+            ..MissionPendingStart::default()
         },
         message: Some("Nova proposed this in its briefing; it starts only if you say so.".into()),
     });

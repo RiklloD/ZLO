@@ -303,13 +303,17 @@ pub fn confirm_start(s: &mut State, tx: &mut Tx) {
     );
     live::send(
         s,
-        Request::Start(MissionStartRequest {
-            profile_id: start.profile_id,
-            prompt: start.prompt,
-            goal: start.goal,
-            origin: MissionOrigin::Nova,
-            confirmed: true,
-        }),
+        Request::Start {
+            on: start.computer,
+            start: MissionStartRequest {
+                profile_id: start.profile_id,
+                prompt: start.prompt,
+                goal: start.goal,
+                origin: MissionOrigin::Nova,
+                confirmed: true,
+                client_action_id: Some(zlo_client::client_action_id()),
+            },
+        },
     );
 }
 

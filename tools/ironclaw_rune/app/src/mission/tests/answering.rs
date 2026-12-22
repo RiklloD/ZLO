@@ -217,13 +217,13 @@ fn a_start_nova_proposes_waits_for_the_persons_press() {
         pending_start: Some(MissionPendingStart {
             profile_id: "club".into(),
             prompt: "Send the sponsor emails".into(),
-            goal: None,
+            ..MissionPendingStart::default()
         }),
         ..directive(MissionPresentAction::ConfirmStart)
     };
     let started = |rt: &Runtime<State>| {
         let start = |r: &Request| match r {
-            Request::Start(start) => Some(start.clone()),
+            Request::Start { start, .. } => Some(start.clone()),
             _ => None,
         };
         sent(rt).iter().find_map(start)

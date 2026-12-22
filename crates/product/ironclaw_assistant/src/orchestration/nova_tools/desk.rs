@@ -83,8 +83,11 @@ impl NovaOp {
             | Self::Search(_)
             | Self::Routines
             | Self::Start { .. } => true,
-            // Words kept for later are words sent.
-            Self::Present { directive } => directive.action != MissionPresentAction::HoldWords,
+            // Words kept for later are words sent, and a start is a start.
+            Self::Present { directive } => !matches!(
+                directive.action,
+                MissionPresentAction::HoldWords | MissionPresentAction::HoldStart
+            ),
             Self::Tell { .. } | Self::Stop { .. } | Self::Tidy(_) | Self::Routine(_) => false,
         }
     }

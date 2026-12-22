@@ -63,6 +63,7 @@ impl Call<'_> {
                 goal: Some(goal),
                 origin: MissionOrigin::Nova,
                 confirmed: !self.unattended,
+                client_action_id: None,
             },
         )
         .await

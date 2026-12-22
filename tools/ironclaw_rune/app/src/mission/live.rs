@@ -52,7 +52,11 @@ pub enum Request {
     MarkAttention(MissionAttentionMarkRequest),
     MarkRead(MissionMarkReadRequest),
     Settle(MissionSettleRequest),
-    Start(MissionStartRequest),
+    /// A new project, on the computer `on`.
+    Start {
+        on: Who,
+        start: MissionStartRequest,
+    },
     /// Make sure Nova's thread exists, and show it.
     NovaThread,
     /// A message to Nova (its thread is made first if need be).
@@ -447,14 +451,23 @@ pub fn on_hint(s: &mut State, who: &Who, hint: &MissionHintEvent, tx: &mut Tx) -
     if hint.kind == MissionHintKind::Present
         && let Some(directive) = &hint.present
     {
-        if directive.action == MissionPresentAction::HoldWords {
+        match directive.action {
             // Nova of the computer in use, not of every linked one: each
-            // keeps the words she was asked to leave herself.
-            if who.is_none() {
+            // keeps what she was asked to leave herself.
+            MissionPresentAction::HoldWords if who.is_none() => {
                 super::held::leave(s, hint.revision, directive);
             }
-        } else {
-            present(s, directive, tx);
+            MissionPresentAction::HoldStart if who.is_none() => {
+                super::held::leave_start(s, hint.revision, directive, tx);
+            }
+            _ => {
+                let mut directive = directive.clone();
+                // What another computer's Nova proposes is to start there.
+                if let (Some(there), Some(start)) = (who, &mut directive.pending_start) {
+                    start.computer.get_or_insert_with(|| there.clone());
+                }
+                present(s, &directive, tx);
+            }
         }
         changed = true;
     }
@@ -551,7 +564,9 @@ pub fn present(s: &mut State, directive: &MissionPresentDirective, tx: &mut Tx) 
         }
         // What a newer gateway asks for and this app cannot do changes
         // nothing.
-        MissionPresentAction::Unknown | MissionPresentAction::HoldWords => {}
+        MissionPresentAction::Unknown
+        | MissionPresentAction::HoldWords
+        | MissionPresentAction::HoldStart => {}
         MissionPresentAction::ConfirmStart => {
             if let Some(start) = &directive.pending_start {
                 s.mission.queue.confirm = Some(super::queue::Confirm {
@@ -799,6 +814,46 @@ pub(super) fn label(s: &State, key: &str) -> Option<String> {
     Some(source.label.clone())
 }
 
+/// A computer a new project can go to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Place {
+    pub who: Who,
+    pub label: String,
+    /// It does not answer now: the start waits for it.
+    pub away: bool,
+}
+
+/// Where a project of `profile_id` can start: the computers that have that
+/// profile, the one in use first. Empty while there is nothing to choose.
+pub(super) fn places(s: &State, profile_id: &str) -> Vec<Place> {
+    let sources = &s.mission.live.sources;
+    let has = |x: &Source| {
+        let map = x.map.as_ref();
+        map.is_some_and(|m| m.profiles.iter().any(|p| p.profile_id == profile_id))
+    };
+    let mut linked: Vec<Place> = sources
+        .iter()
+        .filter(|(who, x)| who.is_some() && !x.unsupported && !x.label.is_empty() && has(x))
+        .map(|(who, x)| Place {
+            who: who.clone(),
+            label: x.label.clone(),
+            away: x.gone,
+        })
+        .collect();
+    linked.sort_by(|a, b| a.label.cmp(&b.label));
+    if !linked.is_empty() && sources.get(&None).is_none_or(has) {
+        linked.insert(
+            0,
+            Place {
+                who: None,
+                label: s.onboarding.computer.label(),
+                away: false,
+            },
+        );
+    }
+    linked
+}
+
 /// The computers to ask for something every one of them has a part of.
 pub(super) fn answering(s: &State) -> Vec<Who> {
     let linked = s.mission.live.sources.iter();
@@ -819,6 +874,12 @@ pub(super) fn missing(s: &State) -> Option<String> {
         .map(|(_, x)| x.label.as_str())
         .collect();
     (!names.is_empty()).then(|| names.join(" and "))
+}
+
+/// Whether the linked computer `key` answers now.
+pub(super) fn answers(s: &State, key: &str) -> bool {
+    let source = s.mission.live.sources.get(&Some(key.to_string()));
+    source.is_some_and(|x| !x.gone && x.map.is_some())
 }
 
 /// Whether `thread_id` runs on a linked computer that answers now.
@@ -881,7 +942,7 @@ pub(super) fn asked_of(s: &State, request: &Request) -> Who {
         runs_on(s, &item.root_thread_id)
     };
     match request {
-        Request::Ledger { on, .. } => on.clone(),
+        Request::Ledger { on, .. } | Request::Start { on, .. } => on.clone(),
         Request::DeclineAgentAsk { request_id } => of(&|a| &a.source_ref == request_id),
         Request::MarkAttention(mark) => of(&|a| a.source_ref == mark.source_ref),
         other => {
@@ -934,7 +995,7 @@ fn ask<F, Fut, T>(
 /// What did not happen, when `request` is refused.
 fn undone(request: &Request) -> &'static str {
     match request {
-        Request::Start(_) => "That didn't start.",
+        Request::Start { .. } => "That didn't start.",
         Request::Settle(_) => "That didn't settle.",
         Request::ResolveGate { .. }
         | Request::AnswerQuestion { .. }
@@ -1018,13 +1079,24 @@ pub fn send(s: &mut State, request: Request) {
                 settled(s, asked, result, tx);
             },
         ),
-        Request::Start(req) => {
+        Request::Start { start: req, .. } => {
             let start = req.clone();
+            let there = who.clone();
             ask(
                 s,
                 &who,
                 move |c| async move { c.mission_start(&req).await },
                 move |s, result, tx| {
+                    let id = start.client_action_id.clone().unwrap_or_default();
+                    let unanswered = result.as_ref().is_err_and(ClientError::is_unanswered);
+                    if unanswered && let Some(computer) = &there {
+                        // Its computer went away: the start waits for it.
+                        tx.animated();
+                        super::held::keep_start(s, computer.clone(), &start);
+                        super::held::went(s, &there, &id, None);
+                        return;
+                    }
+                    super::held::went(s, &there, &id, Some(result.is_ok()));
                     // The gateway wants the person's word first (a start
                     // Nova asked for): the card above the bar asks.
                     if let Some(reply) = settled(s, asked, result, tx)
@@ -1036,6 +1108,7 @@ pub fn send(s: &mut State, request: Request) {
                                 profile_id: start.profile_id,
                                 prompt: start.prompt,
                                 goal: start.goal,
+                                computer: there,
                             },
                             message: reply.confirmation_reason,
                         });
@@ -1244,6 +1317,15 @@ fn question_gate_ref(call_id: &str) -> String {
     } else {
         format!("gate:external_tool-{call_id}")
     }
+}
+
+/// A linked computer in a scene, as it was last seen.
+pub(super) fn stand_in(s: &mut State, key: &str, label: &str, gone: bool, map: MissionMap) {
+    let source = source_of(s, &Some(key.to_string()));
+    source.label = label.to_string();
+    source.map = Some(map);
+    source.gone = gone;
+    remerge(s);
 }
 
 /// Tests: hand the page a map as a read of `who` would.

@@ -376,6 +376,8 @@ pub const SCENES: &[Scene] = &[
     ("mission-listen", nova_fixtures::listen),
     ("mission-listen-long", nova_fixtures::listen_long),
     ("mission-listen-who", nova_fixtures::listen_who),
+    ("mission-listen-on", nova_fixtures::listen_on),
+    ("mission-later", nova_fixtures::later),
     ("mission-ask-many", nova_fixtures::ask_many),
     ("mission-ask-approval", nova_fixtures::ask_approval),
     ("mission-ask-write", nova_fixtures::ask_write),

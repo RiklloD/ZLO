@@ -35,12 +35,15 @@ use crate::reborn_services::{CREATE_THREAD_COMMAND_ID, SUBMIT_TURN_COMMAND_ID, T
 
 struct FakeInner {
     next_id: AtomicU64,
+    /// The thread each action made: one action makes one thread.
+    made: std::sync::Mutex<std::collections::HashMap<String, String>>,
 }
 
 impl Default for FakeInner {
     fn default() -> Self {
         Self {
             next_id: AtomicU64::new(1),
+            made: std::sync::Mutex::default(),
         }
     }
 }
@@ -58,9 +61,13 @@ impl ProductSurface for FakeInner {
             CREATE_THREAD_COMMAND_ID => {
                 let body: ProductCreateThreadRequest =
                     serde_json::from_value(request.input).unwrap();
+                let action = body.client_action_id.clone().unwrap_or_default();
                 body.into_command(caller)?;
-                let n = self.next_id.fetch_add(1, Ordering::SeqCst);
-                let id = format!("created-{n}");
+                let mut made = self.made.lock().unwrap();
+                let id = made.entry(action).or_insert_with(|| {
+                    let n = self.next_id.fetch_add(1, Ordering::SeqCst);
+                    format!("created-{n}")
+                });
                 Ok(ProductSurfaceInvokeResponse {
                     output: json!({ "thread": { "thread_id": id } }),
                 })
@@ -557,6 +564,7 @@ async fn a_nova_start_waits_for_the_persons_word_then_runs_at_the_profiles_acces
             goal: Some("Deploy hotfix".into()),
             origin: MissionOrigin::Nova,
             confirmed: false,
+            client_action_id: None,
         },
     )
     .await;
@@ -573,6 +581,7 @@ async fn a_nova_start_waits_for_the_persons_word_then_runs_at_the_profiles_acces
             goal: Some("Deploy hotfix".into()),
             origin: MissionOrigin::Nova,
             confirmed: true,
+            client_action_id: None,
         },
     )
     .await;
@@ -582,6 +591,23 @@ async fn a_nova_start_waits_for_the_persons_word_then_runs_at_the_profiles_acces
         store.thread_full_access(&tid).await,
         "the person confirmed it: the profile's own access mode applies"
     );
+
+    // Sent again because its answer got lost, a start is the same start; the
+    // same words under another id are a project of their own.
+    let start = |id: &str| MissionStartRequest {
+        profile_id: "prod".into(),
+        prompt: "Deploy hotfix".into(),
+        client_action_id: Some(id.into()),
+        ..MissionStartRequest::default()
+    };
+    let mut made = Vec::new();
+    for id in ["held-1", "held-1", "held-2"] {
+        let started: MissionStartResponse =
+            invoke_cmd(&surface, MISSION_START_COMMAND_ID, start(id)).await;
+        made.push(started.thread_id.unwrap());
+    }
+    assert_eq!(made[0], made[1]);
+    assert_ne!(made[0], made[2]);
 
     // Ensure Nova profile & persistent thread stay hidden from map profile seats.
     let nova: MissionNovaThreadResponse =
@@ -880,6 +906,7 @@ async fn threads_and_turns_the_server_starts_itself_carry_an_action_id() {
         goal: None,
         origin: MissionOrigin::Person,
         confirmed: true,
+        client_action_id: None,
     })
     .unwrap();
     for (operation, input) in [
