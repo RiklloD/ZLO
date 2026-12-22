@@ -182,10 +182,12 @@ pub const PARK_HOURS: [u32; 4] = [24, 48, 96, 168]
 
 pub fn hours(h: u32) -> str { if h >= 48 { "${h / 24} days" } else if h == 24 { "1 day" } else { "$h h" } }
 
+fn apart(a: u32, b: u32) -> u32 { if a > b { a - b } else { b - a } }
+
 /// The place of the offered value closest to `value`.
 pub fn nearest(offered: [u32], value: u32) -> u64 {
     let best: u64 = 0
-    for i in 0..offered.len() { if offered[i].abs_diff(value) < offered[best].abs_diff(value) { best = i } }
+    for i in 0..offered.len() { if apart(offered[i], value) < apart(offered[best], value) { best = i } }
     best
 }
 

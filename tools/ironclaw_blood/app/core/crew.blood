@@ -28,7 +28,7 @@ pub fn tell(msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, move msg: zlo.
     sent
 }
 
-pub fn worker(orders: std.sync.Channel<Order>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { Hands, std.sys.Fs } {
+pub fn worker(orders: std.sync.Channel<Order>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { Hands, std.sys.Fs, std.tasks.Tasks, std.sys.Clock } {
     loop {
         let order = orders.recv() catch { _ => return }
         let Order { task, client, cancel } = move order
@@ -37,7 +37,7 @@ pub fn worker(orders: std.sync.Channel<Order>, msgs: std.sync.Channel<zlo.Msg>, 
     }
 }
 
-fn run(move job: zlo.Job, client: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { Hands, std.sys.Fs } {
+fn run(move job: zlo.Job, client: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { Hands, std.sys.Fs, std.tasks.Tasks, std.sys.Clock } {
     match move job {
         .Link(j) => if client is .Some(c) { let _ = tell(msgs, wake, zlo.link.run(j, c)) }
         .Inbox(j) => if client is .Some(c) { zlo.inbox.run(j, c, msgs, wake, cancel) }

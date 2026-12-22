@@ -83,7 +83,7 @@ fn take(mut p: Part, all: zlo.client.operator.RebornOperatorConfigListResponse) 
             if e.value.read<zlo.client.settings.ToolPermission>() is .Some(it) { list.push(Tool { id: e.key[5..].clone(), it }) }
         }
     }
-    list.sort_by { (a, b) => a.id.cmp(b.id) }
+    list.sort_by { a, b => a.id.cmp(b.id) }
     p.list = move list
 }
 
@@ -143,7 +143,7 @@ fn first_word(name: str, dots: bool) -> str {
 }
 
 /// A plugin's name from its tools' prefix, in its own spelling.
-pub fn service_name(prefix: str) -> str { zlo.client.transcript.auth.service_name(prefix) }
+pub fn service_name(prefix: str) -> str { zlo.client.transcript.service_name(prefix) }
 
 /// `builtin.apply_patch` as "Edit files"; a plugin's `github.get_repo` as "Get repo".
 pub fn humanize(id: str) -> str {
@@ -214,7 +214,7 @@ pub fn per_tool(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
         for i in 0..shelves.len() { if shelves[i].title == title { at = .Some(i) } }
         if at is .Some(i) { shelves[i].tools.push(ix) } else { shelves.push(Shelf { rank, title, tools: [ix] }) }
     }
-    shelves.sort_by { (a, b) => if a.rank == b.rank { a.title.cmp(b.title) } else { a.rank.cmp(b.rank) } }
+    shelves.sort_by { a, b => if a.rank == b.rank { a.title.cmp(b.title) } else { a.rank.cmp(b.rank) } }
 
     zlo.pages.group(mut v, l, "Per tool", "Default follows Approve tools automatically. Allow, Ask and Off override it for one tool.")
     v.row("tool-filter-row", ui.Box { h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets { bottom: 12.0 } }) { mut v =>
@@ -281,7 +281,8 @@ priv fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, t: Tool) {
         v.col("about", ui.Box { h: .Fixed { pt: l.rem(34.0) }, style: v.style(ui.Style { clip_children: true }) }) { mut v => zlo.kit.para(mut v, l, "d", line_of(t.it), l.xs()) }
         v.row("foot", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
             zlo.kit.line_fill(mut v, l, "status", status, l.xs().tint(p.faint))
-            zlo.pages.segments(mut v, l, "state", [x.1.clone() for x in STATES], picked(t.it), t.it.locked, { ix => .General(.Tools(.Set { id: t.id.clone(), state: STATES[ix].0 })) }, .Some(p.bg))
+            let labels: Vec<str> = [x.1.clone() for x in STATES]
+            zlo.pages.segments(mut v, l, "state", labels, picked(t.it), t.it.locked, { ix => .General(.Tools(.Set { id: t.id.clone(), state: STATES[ix].0 })) }, .Some(p.bg))
         }
     }
 }

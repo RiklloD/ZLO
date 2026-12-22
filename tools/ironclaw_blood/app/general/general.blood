@@ -12,11 +12,14 @@ pub struct Part {
     pub traces: zlo.traces.Part = zlo.traces.Part {}
     pub running: zlo.running.Part = zlo.running.Part {}
     pub updates: zlo.updates.Part = zlo.updates.Part {}
+    pub wall: zlo.wallpaper.Part = zlo.wallpaper.Part {}
     pub login: Login = Login {}
     /// What ZLO calls the computer it runs on.
     pub computer: str = ""
     /// A read of the tools the person asked for is under way.
     pub reading: bool = false
+    /// The gateway answered since the app started.
+    met: bool = false
 }
 
 /// How this computer starts ZLO, as its files say.
@@ -50,6 +53,7 @@ pub enum Pref {
     Frosted(bool)
     Motion(str)
     Size(u32)
+    Width(u32)
     StatusBar(bool)
     FollowUps(zlo.prefs.FollowUps)
     MatrixPicker(bool)
@@ -73,12 +77,13 @@ pub enum Msg {
     Running(zlo.running.Msg)
     Updates(zlo.updates.Msg)
     Wallpaper(zlo.wallpaper.Msg)
-    Tune(zlo.tune.Msg)
     /// Asks for a picture, or a folder of them, and uses it as the wallpaper.
     PickPicture { folder: bool }
     Picked { folder: bool, got: Result<Option<str>, str> }
     /// What the desktop prefers changed.
     Desktop { dark: Option<bool>, reduced: Option<bool> }
+    /// The battery saver looks at the clock.
+    Idle
     /// New terminal sessions are looked for.
     Rescan
     /// Something was done that shows nothing.
@@ -103,7 +108,7 @@ pub enum Job {
 
 /// The menus this area opens: one per select of Appearance.
 @derive(Copy, Eq, Show)
-pub enum Menu { LightTheme, DarkTheme, Wallpaper, Effect, Area, Opacity, Fit, Interval, Paper, Motion, Size }
+pub enum Menu { LightTheme, DarkTheme, Wallpaper, Effect, Area, Opacity, Fit, Interval, Paper, Motion, Size, Width }
 
 // --- preferences ---
 
@@ -111,7 +116,7 @@ pub enum Menu { LightTheme, DarkTheme, Wallpaper, Effect, Area, Opacity, Fit, In
 pub fn apply(mut p: zlo.prefs.Prefs, move change: Pref) {
     match move change {
         .Scheme(v) => p.scheme = v
-        .Theme(id) => if zlo.kit.theme_for(id, false).is_light() || zlo.kit.theme_for(id, true).id == id && zlo.kit.theme_for(id, true).is_light() { p.light_theme = id } else { p.theme = id }
+        .Theme(id) => if zlo.kit.theme_for(id, true).id == id { p.light_theme = id } else { p.theme = id }
         .Accent(v) => p.accent = v
         .Wallpaper(w) => p.wallpaper = .Known(move w)
         .Effect(v) => p.wallpaper_effect = v
@@ -123,6 +128,7 @@ pub fn apply(mut p: zlo.prefs.Prefs, move change: Pref) {
         .Frosted(v) => p.frosted_menus = v
         .Motion(v) => p.reduce_motion = v
         .Size(n) => p.ui_font_size = n.to_f32()
+        .Width(n) => p.conversation_width = n.to_f32()
         .StatusBar(v) => p.status_bar_hidden = !v
         .FollowUps(v) => p.follow_ups = .Known(v)
         .MatrixPicker(v) => p.signal_matrix_picker = v
@@ -169,7 +175,6 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Running(m) => zlo.running.on(mut s, move m)
         .Updates(m) => zlo.updates.on(mut s, move m)
         .Wallpaper(m) => zlo.wallpaper.on(mut s, move m)
-        .Tune(m) => zlo.tune.on(mut s, move m)
         .PickPicture { folder } => s.run("pick-picture", .General(.PickPicture { folder, home: s.here.home.clone() }))
         .Picked { folder, got } => match move got {
             .Ok(path) => if move path is .Some(at) { set(mut s, .Wallpaper(if folder { .Folder { path: at } } else { .Image { path: at } })) }
@@ -182,6 +187,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
             s.l = s.look_now()
             if s.l.p.light != was { zlo.wallpaper.reload(mut s, false) }
         }
+        .Idle => zlo.quiet.due(mut s)
         .Rescan => {
             s.later("rescan", zlo.running.RESCAN_MS, .General(.Rescan))
             if s.conn is .Ready { s.run("", .General(.Running(.Tick { trigger: .Background }))) }
@@ -192,6 +198,8 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
 
 /// The gateway answers: what is asked for once per launch.
 pub fn connected(mut s: zlo.State) {
+    if s.general.met { return }
+    s.general.met = true
     s.run("", .General(.Name))
     s.run("", .General(.Running(.Tick { trigger: .Launch })))
     s.later("rescan", zlo.running.RESCAN_MS, .General(.Rescan))
@@ -217,7 +225,7 @@ fn login_now(h: zlo.startup.Here) -> Login needs { std.sys.Fs } {
 }
 
 /// Runs on a worker; answers with messages (`zlo.crew.tell`).
-pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs, std.tasks.Tasks, std.sys.Clock } {
     let told: Msg = match move job {
         .Login { here } => .LoginRead { now: login_now(here) }
         .SetLogin { here, on: want } => { let why = zlo.startup.set_login(here, want); .LoginSet { now: login_now(here), why } }

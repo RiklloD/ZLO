@@ -29,18 +29,14 @@ pub fn options(s: zlo.State, m: zlo.general.Menu) -> Vec<(str, str)> {
             out
         }
         .Effect => pairs(zlo.paint.EFFECTS)
-        .Area => {
-            let out = pairs([("window", "Whole window"), ("conversation", "Conversation"), ("sidebar", "Sidebar")])
-            // The Classic chat's right pane: only named when the Rune app chose it.
-            if s.prefs.wallpaper_area == "pane" { out.push(("pane", "Right pane")) }
-            out
-        }
-        .Opacity => [("$n", "$n %") for n in [5, 10, 15, 20, 25, 30, 40, 50, 60]]
+        .Area => pairs([("window", "Whole window"), ("conversation", "Conversation"), ("sidebar", "Sidebar")])
+        .Opacity => [("$n", "$n %") for n in [5u32, 10, 15, 20, 25, 30, 40, 50, 60]]
         .Fit => pairs([("cover", "Fill"), ("contain", "Fit")])
         .Interval => pairs([("0", "New chat"), ("1", "1 min"), ("5", "5 min"), ("15", "15 min"), ("60", "1 hour")])
         .Paper => pairs([("auto", "Auto"), ("on", "On"), ("off", "Off")])
         .Motion => pairs([("system", "System"), ("on", "On"), ("off", "Off")])
-        .Size => [("$n", "$n px") for n in [12, 13, 14, 15, 16, 17, 18, 20]]
+        .Size => [("$n", "$n px") for n in [12u32, 13, 14, 15, 16, 17, 18, 20]]
+        .Width => pairs([("680", "Narrow"), ("800", "Default"), ("920", "Wide"), ("1080", "Widest")])
     }
 }
 
@@ -59,6 +55,7 @@ pub fn current(s: zlo.State, m: zlo.general.Menu) -> str {
         .Paper => p.paper.clone()
         .Motion => p.reduce_motion.clone()
         .Size => "${(if p.ui_font_size > 0.0 { p.ui_font_size } else { 16.0 }).to_u64()}"
+        .Width => "${p.conversation_width.to_u64()}"
     }
 }
 
@@ -88,6 +85,7 @@ pub fn pick(m: zlo.general.Menu, value: str) -> Option<zlo.general.Msg> {
         .Paper => .Set(.Paper(value.clone()))
         .Motion => .Set(.Motion(value.clone()))
         .Size => .Set(.Size(n))
+        .Width => .Set(.Width(n))
     })
 }
 
@@ -140,6 +138,8 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
     zlo.pages.rows(mut v, l, "layout") { mut v =>
         choice(s, mut v, w, "Interface size", "Menus and conversations.", .Size)
         zlo.pages.rule(mut v, l, "r1")
+        choice(s, mut v, w, "Conversation width", "How wide the reading column runs.", .Width)
+        zlo.pages.rule(mut v, l, "r2")
         zlo.pages.setting(mut v, l, "Status bar", "Connection, model and token use along the bottom of the window.") { mut v =>
             zlo.pages.toggle(mut v, l, "status-bar", "Show the status bar", !p.status_bar_hidden, .General(.Set(.StatusBar(p.status_bar_hidden))))
         }

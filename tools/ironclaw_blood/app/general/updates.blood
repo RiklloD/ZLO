@@ -99,7 +99,7 @@ fn pending(st: zlo.client.update.UpdateStatus, a: zlo.client.update.AvailableUpd
 pub fn from_status(st: zlo.client.update.UpdateStatus) -> Row {
     if st.method is .Known(.None) { return .NotSetUp { can_enable: st.can_enable } }
     if st.last_run.state is .Known(.Running) {
-        let step = st.last_run.message ?? ""
+        let step = (st.last_run.message ?? "").clone()
         return if st.last_run.job is .Known(.Download) { .Downloading { step } } else { .Updating { step } }
     }
     if st.staged is .Some(g) {
@@ -249,7 +249,7 @@ fn follow(c: zlo.client.Client, first: zlo.client.update.UpdateStatus, install: 
             ended(msgs, wake, .Failed { why: "another update job started there; check for updates again" })
             return
         }
-        let words = run.message ?? ""
+        let words = (run.message ?? "").clone()
         match run.state {
             .Known(.Succeeded) => { ended(msgs, wake, if install { .Updated { line: words } } else { from_status(st) }); return }
             .Known(.Failed) => { ended(msgs, wake, .Failed { why: words }); return }
