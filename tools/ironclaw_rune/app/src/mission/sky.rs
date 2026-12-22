@@ -27,7 +27,7 @@ const APART: f32 = 62.;
 const CROWD: usize = 6;
 /// A profile's moons past this many fold into one "more".
 pub const MAX_MOONS: usize = 14;
-/// How many share the inner ring before the rest move out.
+/// The most that share a ring.
 const INNER_RING: usize = 7;
 pub const MAX_PEBBLES: usize = 10;
 
@@ -343,15 +343,21 @@ fn moons(
     let resting = |(_, parked, sign): &(&MapProject, bool, Sign)| *parked && *sign == Sign::Still;
     let live = all.iter().filter(|x| !resting(x)).count();
     // The inner ring is what is live; idle work joins it only when it has it
-    // to itself, and live work spills out past a full ring.
+    // to itself. In a crowd what matters most stands on the outer one: its
+    // name has clear room there, while one further in has a neighbour where
+    // its name would go.
+    let crowd = all.len() > INNER_RING;
+    let front = live
+        .min(INNER_RING)
+        .max(all.len().saturating_sub(INNER_RING));
     let mut on: Vec<_> = all
         .iter()
         .enumerate()
         .map(|(i, x)| {
-            let outer = if live == 0 {
-                i >= INNER_RING
+            let outer = if crowd {
+                i < front
             } else {
-                resting(x) || i >= INNER_RING
+                live > 0 && resting(x)
             };
             (*x, u8::from(outer))
         })

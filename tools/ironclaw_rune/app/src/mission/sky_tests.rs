@@ -202,7 +202,13 @@ fn what_is_worked_on_now_stands_before_old_results() {
         profiles: vec![profile("p", "P", 0, projects)],
         ..MissionMap::default()
     });
-    assert_eq!(sky.moon("now").expect("shown").1.sign, Sign::Working);
+    let now = sky.moon("now").expect("shown").1;
+    assert_eq!(now.sign, Sign::Working);
+    // In front, where its name has clear room: on the inner ring an old
+    // result stood where it would be written.
+    assert_eq!(now.ring, 1);
+    let inner = sky.planets[0].moons.iter().filter(|m| m.ring == 0).count();
+    assert_eq!(inner, 7);
 }
 
 /// Reopened from the history of a crowded planet, it went straight into the
