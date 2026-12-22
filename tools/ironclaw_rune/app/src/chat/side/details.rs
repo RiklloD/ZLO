@@ -31,7 +31,7 @@ mod continue_on;
 mod items;
 mod open_in;
 mod rows;
-mod servers;
+pub(crate) mod servers;
 
 pub(crate) use items::{ITEMS, resolve as visibility, set as set_item};
 

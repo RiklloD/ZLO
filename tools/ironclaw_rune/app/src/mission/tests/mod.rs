@@ -9,15 +9,17 @@
 //! | `pulling.rs` | scroll, pinch and drag: the hand on the camera |
 //! | `answering.rs` | decisions, and what may never be answered by a key |
 //! | `speaking.rs` | the person's words: to Nova, a profile, a task |
+//! | `desk.rs` | the left column: its five places and its foot |
 //! | `panels.rs` | the sheet, the ledger, the drawer, one `Esc` at a time |
 //! | `settling.rs` | work leaving the garden, and the way back |
 //! | `gateway.rs` | hints, Nova's hand on the screen, linked computers |
-//! | `finding.rs` | sections, the sidebar's tree, the command menu |
+//! | `finding.rs` | sections, the keyboard's walk, the command menu |
 //! | `resting.rs` | no frames at rest, no view built in flight |
 //! | `sizes.rs` | none to sixty profiles, small to very large windows |
 
 mod afar;
 mod answering;
+mod desk;
 mod finding;
 mod gateway;
 mod panels;

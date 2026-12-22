@@ -6,7 +6,7 @@ use rune::{Key, KeyEvent, Tx};
 
 use super::model::NodeId;
 use super::{ask, asking, next_attention, rest, stage, talk, undo_settle};
-use super::{back, bar, finish_settle, focus_profile, index, ledger, live, queue, sheet};
+use super::{back, bar, desk, finish_settle, focus_profile, index, ledger, live, queue, sheet};
 use crate::state::{Page, State};
 
 /// Timers, all one-shot: finish a settle, settle what was read hours ago,
@@ -25,6 +25,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     changed |= stage::frame(s, clock, tx);
     changed |= asking::settle(s, clock, tx);
     changed |= rest::watch(s);
+    changed |= desk::poll(s, tx);
     let mut next: Option<Instant> = None;
     let mut soonest = |at: Instant| next = Some(next.map_or(at, |n: Instant| n.min(at)));
     if let Some((_, at)) = &s.mission.settling {
@@ -78,10 +79,11 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     }
 
     // The times under the names of what works, while they can be read.
-    if !s.fixture && super::lively(s) && s.mission.focus.is_some() {
+    if !s.fixture && super::lively(s) && (s.mission.focus.is_some() || desk::appears(s)) {
         let minute = now_ms.div_euclid(60_000);
         if minute != s.mission.minute {
             s.mission.minute = minute;
+            desk::minute(s);
             changed = true;
         }
         let left = 60_000 - now_ms.rem_euclid(60_000);
@@ -160,7 +162,9 @@ fn turn(s: &mut State, forward: bool, tx: &mut Tx) -> bool {
 ///   profile there); `/` opens the conversation and `@` picks who the words
 ///   are for.
 /// - `Left` and `Right` go round the planets, `Enter` goes in, `Esc` and `0`
-///   back out one place. `Tab` and the arrows walk the sidebar.
+///   back out one place. `Tab` and the arrows walk the planets, and the
+///   moons of the one the person is at. `mod+1`-`mod+5` bring the left
+///   column out on one of its places.
 /// - `Space` goes to the next thing that needs the person. `1`-`9` take the
 ///   answer with that number while Nova asks, and go to a planet when it
 ///   does not. `Enter` takes the recommended answer of a decision the person
@@ -176,6 +180,16 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         talk::open(s, tx);
         return true;
     }
+    if let Key::Command(c) = &ev.key
+        && !ev.mods.shift
+        && !ev.mods.alt
+        && let Some(place) = c
+            .to_digit(10)
+            .and_then(|n| desk::Place::ALL.get((n as usize).wrapping_sub(1)))
+    {
+        desk::show(s, *place, tx);
+        return true;
+    }
     if ev.mods.cmd || ev.mods.ctrl || ev.mods.alt {
         return false;
     }
@@ -184,7 +198,8 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let m = &s.mission;
     let bar_has = m.bar.input.focused;
     let sheet_has = sheet::writing(s);
-    let field_has = sheet_has || m.ledger.as_ref().is_some_and(|l| l.query.focused);
+    let field_has =
+        sheet_has || m.ledger.as_ref().is_some_and(|l| l.query.focused) || desk::typing(s);
     if bar_has || field_has {
         if ev.key != Key::Escape {
             return false;
@@ -198,7 +213,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             sheet::rest(s);
             return true;
         }
-        return back(s);
+        return desk::rest(s) || back(s);
     }
     // Under the conversation there is one thing to type into.
     if talk::showing(s)
@@ -211,8 +226,9 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     match &ev.key {
         Key::Escape => {
             tx.animated();
-            // With nowhere left to back out of, the right panel goes.
-            back(s) || std::mem::take(&mut s.mission.now)
+            // What the column's foot opened, then the garden, a step at a
+            // time.
+            desk::back(s) || back(s)
         }
         Key::Enter => queue::enter(s, tx) || index::activate(s, tx),
         Key::Tab | Key::Down => index::walk(s, !ev.mods.shift || ev.key == Key::Down, tx),

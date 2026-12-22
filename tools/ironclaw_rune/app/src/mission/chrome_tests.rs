@@ -1,12 +1,11 @@
 //! The chrome round the garden, pressed and typed at as a person does: the
-//! two panels and their toggles, what the sheet says and takes, the history's
-//! rows, the sidebar's order, and one step back at a time.
+//! right panel, what the sheet says and takes, the history's rows, the
+//! keyboard's order, and one step back at a time.
 
 use rune::{App, AppSpec, Env, Key, KeyEvent, Mods, Runtime};
 
 use super::live::Request;
-use super::sky::Sign;
-use super::{NodeId, chrome_scenes, fixtures, index, now, pane, sheet};
+use super::{NodeId, chrome_scenes, fixtures, index, sheet};
 use crate::state::State;
 
 const SIZE: (f32, f32) = (1280., 820.);
@@ -79,57 +78,13 @@ fn words(rt: &Runtime<State>) -> Vec<String> {
 }
 
 #[test]
-fn the_right_toggle_opens_what_is_going_on_and_closes_whatever_is_there() {
+fn a_sheet_can_be_closed_while_it_still_comes_in() {
     let mut rt = runtime(fixtures::overview);
-    assert!(!shown(&rt, "mc-pane"));
-    press(&mut rt, "mc-side-toggle");
-    assert!(shown(&rt, "mc-now"));
-    assert!(pane::room(&rt.state) > 400., "the garden moves over");
-
-    // A row goes to its place, and the same pane now shows it.
-    press(&mut rt, "mc-now-mc-t-zlo-build");
-    assert_eq!(
-        rt.state.mission.selected,
-        Some(NodeId::Task("zlo-build".into()))
-    );
-    assert!(shown(&rt, "mc-sheet") && !shown(&rt, "mc-now"));
-
-    // Closing the sheet comes back to it; the toggle closes the panel.
-    press(&mut rt, "mc-sheet-close");
-    assert!(shown(&rt, "mc-now") && !shown(&rt, "mc-sheet"));
-    press(&mut rt, "mc-now-mc-t-zlo-build");
-    press(&mut rt, "mc-side-toggle");
-    assert!(!shown(&rt, "mc-pane"));
-}
-
-#[test]
-fn now_groups_by_meaning_and_says_each_thing_once() {
-    let mut rt = runtime(chrome_scenes::now);
-    let groups = now::groups(&rt.state);
-    let signs: Vec<Sign> = groups.iter().map(|(sign, _)| *sign).collect();
-    assert_eq!(signs, [Sign::Asks, Sign::News, Sign::Working]);
-    let mut ids: Vec<_> = groups.iter().flat_map(|(_, l)| l).map(|x| &x.id).collect();
-    let all = ids.len();
-    ids.sort_by_key(|id| id.key());
-    ids.dedup();
-    assert_eq!(ids.len(), all, "nothing is listed twice");
-    assert_eq!(
-        groups[0].1[0].title, "List the undated event",
-        "longest wait first"
-    );
-    drop(groups);
-    chrome_scenes::now_quiet(&mut rt.state);
-    assert!(now::groups(&rt.state).is_empty());
-}
-
-#[test]
-fn a_pane_can_be_pressed_while_it_still_comes_in() {
-    let mut rt = runtime(fixtures::overview);
-    rt.click("mc-side-toggle");
+    rt.update(|s, tx| super::open_project(s, "thesis-ch3", tx));
     for _ in 0..4 {
         rt.frame(1. / 60.);
     }
-    rt.click("mc-side-toggle");
+    rt.click("mc-sheet-close");
     settle(&mut rt);
     assert!(!shown(&rt, "mc-pane"));
 }
@@ -160,7 +115,6 @@ fn the_sheet_says_its_title_once_and_takes_an_answer_in_place() {
 #[test]
 fn typing_with_a_sheet_open_writes_to_it_and_esc_steps_back_one_place_at_a_time() {
     let mut rt = runtime(fixtures::sheet_result);
-    rt.state.mission.now = true;
     typed(&mut rt, "A");
     typed(&mut rt, "nd now?");
     assert!(sheet::writing(&rt.state));
@@ -184,9 +138,7 @@ fn typing_with_a_sheet_open_writes_to_it_and_esc_steps_back_one_place_at_a_time(
     assert_eq!(draft.as_deref(), Some("Later"));
     assert!(rt.state.mission.sheet.is_none() && rt.state.mission.focus.is_some());
     key(&mut rt, Key::Escape);
-    assert!(rt.state.mission.focus.is_none() && rt.state.mission.now);
-    key(&mut rt, Key::Escape);
-    assert!(!rt.state.mission.now);
+    assert!(rt.state.mission.focus.is_none());
 }
 
 #[test]
@@ -204,25 +156,20 @@ fn a_history_row_offers_its_way_back_only_under_the_pointer() {
 }
 
 #[test]
-fn the_sidebar_lists_the_garden_in_its_own_order_and_the_keys_follow_it() {
+fn the_arrows_walk_the_garden_in_its_own_order() {
     let mut rt = runtime(chrome_scenes::sidebar_many);
     let order: Vec<String> = index::order(&rt.state)
         .iter()
         .map(|p| p.profile_id.clone())
         .collect();
     assert_eq!(order.len(), 20);
-    let top = |id: &str| at(&rt, &format!("mc-ix-mc-core-{id}")).map(|(r, _)| r[1]);
-    for pair in order.windows(2) {
-        assert!(top(&pair[0]) < top(&pair[1]), "{pair:?}");
+    for id in &order[..3] {
+        key(&mut rt, Key::Down);
+        let at = NodeId::Profile(id.clone());
+        assert_eq!(rt.state.mission.hover, Some(at), "its planet lights");
     }
-    // Lighting a row lights its planet; the arrows walk the same rows.
-    key(&mut rt, Key::Down);
-    let first = NodeId::Profile(order[0].clone());
-    assert_eq!(rt.state.mission.hover, Some(first.clone()));
     key(&mut rt, Key::Enter);
-    assert_eq!(rt.state.mission.focus.as_ref(), Some(&order[0]));
-    press(&mut rt, &format!("mc-ix-mc-core-{}", order[1]));
-    assert_eq!(rt.state.mission.focus.as_ref(), Some(&order[1]));
+    assert_eq!(rt.state.mission.focus.as_ref(), Some(&order[2]));
 }
 
 #[test]

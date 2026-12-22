@@ -1,7 +1,6 @@
 //! The right panel: one pane of glass over the garden, and the few pieces
 //! everything on it is made of. What it shows is the sheet of what is open
-//! (`sheet.rs`), else a planet's settled work (`ledger.rs`), else, while the
-//! person keeps the panel open, what is going on everywhere (`now.rs`).
+//! (`sheet.rs`), else a planet's settled work (`ledger.rs`).
 //!
 //! The pane itself slides in from the window's edge and stays while what it
 //! shows changes: only the words change, and the glass takes their height.
@@ -10,7 +9,7 @@ use rune::{Cursor, Effect, El, Icon, Transition, Tx, Vec2, col, el, row, text};
 use rune_kit::Kit;
 
 use super::model::NodeId;
-use super::{ledger, now, optics, sheet};
+use super::{ledger, optics, sheet};
 use crate::state::State;
 
 /// The column the type hangs from.
@@ -38,7 +37,7 @@ pub fn covers(s: &State) -> bool {
 /// Whether anything is on the right.
 pub fn open(s: &State) -> bool {
     let m = &s.mission;
-    m.sheet.is_some() || m.ledger.is_some() || m.now
+    m.sheet.is_some() || m.ledger.is_some()
 }
 
 /// The room the pane takes from the garden's right.
@@ -47,17 +46,6 @@ pub fn room(s: &State) -> f32 {
         width(s) + MARGIN
     } else {
         0.
-    }
-}
-
-/// The titlebar's right toggle, as in the normal view: what is on the right
-/// goes, or what is going on comes.
-pub fn toggle_side(s: &mut State) {
-    if open(s) {
-        super::close_panels(s);
-        s.mission.now = false;
-    } else {
-        s.mission.now = true;
     }
 }
 
@@ -99,9 +87,7 @@ pub(super) struct Face {
 }
 
 pub fn view(s: &State, k: &Kit) -> Option<El> {
-    let face = sheet::view(s, k)
-        .or_else(|| ledger::view(s))
-        .or_else(|| s.mission.now.then(|| now::view(s)))?;
+    let face = sheet::view(s, k).or_else(|| ledger::view(s))?;
     let p = &s.palette;
     let cover = covers(s);
     let tall = tallest(s);
@@ -213,8 +199,8 @@ pub(super) fn close(s: &State, key: &str) -> El {
     sign_button(s, key, &crate::icons::CLOSE, "Close  Esc").on_press(
         |s: &mut State, tx: &mut Tx| {
             tx.animated();
-            if s.mission.ledger.take().is_none() && !sheet::close(s) {
-                s.mission.now = false;
+            if s.mission.ledger.take().is_none() {
+                sheet::close(s);
             }
         },
     )

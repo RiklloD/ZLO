@@ -292,11 +292,21 @@ fn recolor(bytes: &[u8], hex: &str) -> Arc<[u8]> {
 /// The logo for the first id that has one, else an empty slot of the same
 /// size (keeps columns aligned; no placeholder glyph).
 pub fn provider_logo(s: &State, ids: &[&str], size: f32) -> El {
+    logo_in(s, ids, size, None)
+}
+
+/// [`provider_logo`] drawn in one plain ink, its own colours left out: for a
+/// list where colour has a meaning of its own.
+pub fn provider_mark(s: &State, ids: &[&str], size: f32, ink: Color) -> El {
+    logo_in(s, ids, size, Some(ink))
+}
+
+fn logo_in(s: &State, ids: &[&str], size: f32, ink: Option<Color>) -> El {
     let p = &s.palette;
     let found = ids.iter().find_map(|id| logo_for(id));
     let image = found.as_ref().and_then(|logo| {
-        let color = logo.tint.map(super::rgb).unwrap_or(p.text);
-        s.look.logos.image(logo, color, size)
+        let own = || logo.tint.map(super::rgb).unwrap_or(p.text);
+        s.look.logos.image(logo, ink.unwrap_or_else(own), size)
     });
     match image {
         Some(image) if image.error().is_none() => el()
@@ -309,9 +319,15 @@ pub fn provider_logo(s: &State, ids: &[&str], size: f32) -> El {
 
 /// Decode `ids`' logos now, for a headless fixture that snaps one frame.
 pub fn preload(s: &State, ids: &[&str], size: f32) {
+    preload_in(s, ids, size, None);
+}
+
+/// [`preload`] for [`provider_mark`], or with no ink for the logos' own.
+pub fn preload_in(s: &State, ids: &[&str], size: f32, ink: Option<Color>) {
     for id in ids {
         if let Some(logo) = logo_for(id) {
-            let color = logo.tint.map(super::rgb).unwrap_or(s.palette.text);
+            let own = || logo.tint.map(super::rgb).unwrap_or(s.palette.text);
+            let color = ink.unwrap_or_else(own);
             if let Some(image) = s.look.logos.image(&logo, color, size)
                 && let Err(e) = image.wait()
             {

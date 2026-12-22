@@ -1,0 +1,401 @@
+//! Routines: what runs by itself, in the order it will. Its time stands
+//! before its name, how often it runs and how it last went under it. Under
+//! the pointer that gives way to Run now and Pause.
+
+use std::collections::{BTreeMap, HashMap};
+
+use rune::{El, Tx, col, el, row, text};
+use zlo_client::product_wire::RebornAutomationInfo;
+use zlo_client::schedules::ScheduleInfo;
+use zlo_client::{AutomationAction, Client, ClientError};
+
+use super::parts::{self, APART, GUTTER, HANG};
+use super::timetable::{self, Item, Kind, Part};
+use crate::chat::side::machines;
+use crate::design::motion;
+use crate::icons;
+use crate::mission::model::NodeId;
+use crate::mission::sky::Sign;
+use crate::mission::{optics, pane, phrase, words};
+use crate::remote::EnvState;
+use crate::state::{Page, State};
+
+/// The column the times stand in.
+const TIME_W: f32 = 44.;
+
+/// What one computer keeps.
+#[derive(Default)]
+pub struct List {
+    pub schedules: Vec<ScheduleInfo>,
+    pub automations: Vec<RebornAutomationInfo>,
+    /// Its scheduler is switched off: nothing there runs by itself.
+    pub off: bool,
+    pub read: bool,
+    pub trouble: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Act {
+    Run,
+    Pause,
+    Resume,
+}
+
+#[derive(Default)]
+pub struct Routines {
+    /// By computer.
+    pub lists: BTreeMap<String, List>,
+    /// What was asked of one and is not answered yet.
+    busy: HashMap<(String, String), Act>,
+}
+
+impl Routines {
+    pub fn forget_asks(&mut self) {
+        self.busy.clear();
+    }
+}
+
+async fn read(c: Client) -> Result<List, ClientError> {
+    let schedules = match c.list_schedules().await {
+        Ok(list) => list,
+        // silent-ok: a gateway without schedules keeps routines only.
+        Err(e) if e.is_not_found() => Vec::new(),
+        Err(e) => return Err(e),
+    };
+    let all = c.list_automations().await?;
+    Ok(List {
+        schedules,
+        automations: all.automations,
+        off: !all.scheduler_enabled,
+        read: true,
+        trouble: None,
+    })
+}
+
+/// Read every connected computer's.
+pub fn load(s: &mut State) {
+    let fleet: Vec<(String, bool)> = machines::fleet(s)
+        .iter()
+        .map(|m| (m.key.clone(), matches!(m.state, EnvState::Connected)))
+        .collect();
+    let lists = &mut s.mission.desk.routines.lists;
+    lists.retain(|key, _| fleet.iter().any(|(k, _)| k == key));
+    for (key, connected) in fleet {
+        if connected {
+            load_one(s, key);
+        }
+    }
+}
+
+fn load_one(s: &mut State, key: String) {
+    s.mission
+        .desk
+        .routines
+        .lists
+        .entry(key.clone())
+        .or_default();
+    let of = key.clone();
+    super::ask(s, &key, read, move |s, result, _| {
+        let list = s.mission.desk.routines.lists.entry(of).or_default();
+        match result {
+            Ok(new) => *list = new,
+            // What was read before stays.
+            Err(e) => list.trouble = Some(phrase::refusal(&e)),
+        }
+    });
+}
+
+/// Every routine there is, in the order they run.
+pub fn items(s: &State) -> Vec<Item> {
+    let now = s.mission.now_ms();
+    let fleet = machines::fleet(s);
+    let mut out = Vec::new();
+    for (key, list) in &s.mission.desk.routines.lists {
+        let machine = fleet.iter().find(|m| &m.key == key);
+        let status = |thread: &str| machine.and_then(|m| m.status(thread));
+        out.extend(
+            list.schedules
+                .iter()
+                .map(|x| timetable::schedule(key, x, status, now)),
+        );
+        out.extend(
+            list.automations
+                .iter()
+                .filter_map(|x| timetable::automation(key, x, now)),
+        );
+    }
+    out.sort_by_cached_key(|x| {
+        let next = x.next.unwrap_or(i64::MAX);
+        (timetable::part(x, now), next, x.name.clone())
+    });
+    out
+}
+
+/// One that was to run by now has: its list is old.
+pub fn due(s: &State) -> bool {
+    let now = s.mission.now_ms();
+    items(s)
+        .iter()
+        .any(|x| x.next.is_some_and(|next| next < now))
+}
+
+fn act(s: &mut State, item: &Item, act: Act, tx: &mut Tx) {
+    let who = (item.computer.clone(), item.id.clone());
+    let routines = &mut s.mission.desk.routines;
+    if routines.busy.contains_key(&who) {
+        return;
+    }
+    tx.animated();
+    routines.busy.insert(who.clone(), act);
+    #[cfg(test)]
+    let asked = format!("{act:?} {}", item.id).to_lowercase();
+    #[cfg(test)]
+    s.mission.desk.asked.push((item.computer.clone(), asked));
+    let (kind, id) = (item.kind, item.id.clone());
+    let (name, key) = (item.name.clone(), item.computer.clone());
+    super::ask(
+        s,
+        &item.computer,
+        move |c| async move {
+            match (kind, act) {
+                (Kind::Schedule, Act::Run) => c.run_schedule(&id).await.map(|_| ()),
+                (Kind::Schedule, act) => c
+                    .set_schedule_enabled(&id, act == Act::Resume)
+                    .await
+                    .map(|_| ()),
+                (Kind::Automation, act) => {
+                    let act = match act {
+                        Act::Run => AutomationAction::RunNow,
+                        Act::Pause => AutomationAction::Pause,
+                        Act::Resume => AutomationAction::Resume,
+                    };
+                    c.automation_action(&id, act).await.map(|_| ())
+                }
+            }
+        },
+        move |s, result, tx| {
+            tx.animated();
+            s.mission.desk.routines.busy.remove(&who);
+            if let Err(e) = result {
+                let why = phrase::refusal(&e);
+                let what = match act {
+                    Act::Run => "did not start",
+                    Act::Pause => "is not paused",
+                    Act::Resume => "is still paused",
+                };
+                crate::mission::notice(s, format!("\u{201c}{name}\u{201d} {what}. {why}"), tx);
+            }
+            load_one(s, key);
+        },
+    );
+}
+
+/// Open what its last run did.
+fn open(s: &mut State, item: &Item, tx: &mut Tx) {
+    let Some(thread) = item.last.as_ref().and_then(|x| x.thread.clone()) else {
+        crate::workspace::show(s, Page::Automations);
+        return;
+    };
+    tx.animated();
+    let store = &s.mission.store;
+    if store.task(&thread).is_some() {
+        crate::mission::open_node(s, &NodeId::Task(thread), tx);
+    } else if store.locate(&thread).is_some() {
+        crate::mission::open_node(s, &NodeId::Project(thread), tx);
+    } else if s.onboarding.computer.key() == item.computer {
+        crate::mission::sheet::open(s, &thread, item.name.clone(), false, tx);
+    } else {
+        crate::remote::peers::focus_thread(s, &item.computer, thread);
+    }
+}
+
+fn line(s: &State, item: Item, on: Option<String>) -> El {
+    let p = &s.palette;
+    let now = s.mission.now_ms();
+    let busy = s
+        .mission
+        .desk
+        .routines
+        .busy
+        .get(&(item.computer.clone(), item.id.clone()));
+    let time = timetable::at(&item, now);
+    let ink = if item.paused { p.text_muted } else { p.text };
+    let mut said = vec![(item.often.clone(), p.text_muted)];
+    if let Some(last) = &item.last {
+        let ink = match last.sign {
+            Sign::Still | Sign::Working => p.text_faint,
+            sign => words::sign_ink(p, sign),
+        };
+        said.push((last.said.clone(), ink));
+    }
+    let spoken = std::iter::once(item.name.clone())
+        .chain(said.iter().map(|(words, _)| words.clone()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let word = |key: &str, label: &str, what: Act| {
+        let of = item.clone();
+        pane::word(s, &format!("mc-routine-{key}-{}", item.id), label)
+            .h(20.)
+            .on_press(move |s: &mut State, tx: &mut Tx| act(s, &of, what, tx))
+    };
+    let under = match busy {
+        Some(what) => el().w_full().child(parts::under(vec![(
+            match what {
+                Act::Run => "Starting",
+                Act::Pause => "Pausing",
+                Act::Resume => "Waking it",
+            }
+            .into(),
+            p.text_muted,
+        )])),
+        None => {
+            let acts = row()
+                // At the end: the middle of a row opens it.
+                .pin(None, Some(-1.), Some(-HANG), None)
+                .group_opacity(0., 1.)
+                .child(word("run", "Run now", Act::Run))
+                .child(if item.paused {
+                    word("resume", "Resume", Act::Resume)
+                } else {
+                    word("pause", "Pause", Act::Pause)
+                });
+            el().w_full()
+                .child(
+                    el().w_full()
+                        .group_opacity(1., 0.)
+                        .child(parts::under(said)),
+                )
+                .child(acts)
+        }
+    };
+    let of = item.clone();
+    let mut out = parts::pressed(s, format!("mc-routine-{}", item.id), spoken)
+        .motion(motion::row_resort())
+        .on_press(move |s: &mut State, tx: &mut Tx| open(s, &of, tx));
+    out = out.child(el().w(TIME_W).child(if time.is_empty() {
+        let sign = if item.paused {
+            &icons::PAUSE
+        } else {
+            &icons::ZAP
+        };
+        parts::sign(rune::icon(sign, 13.).color(p.text_faint), 13.)
+    } else {
+        text(time).font(optics::name()).color(p.text_muted)
+    }));
+    out.child(
+        col()
+            .grow(1.)
+            .min_w(0.)
+            .gap(1.)
+            .child(
+                row()
+                    .w_full()
+                    .gap(10.)
+                    .child(parts::name(item.name.clone(), ink))
+                    .children(on.map(|on| parts::time(s, on))),
+            )
+            .child(under),
+    )
+}
+
+/// The computers whose routines are not here, and why nothing may run.
+fn missing(s: &State) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut away = Vec::new();
+    for m in machines::fleet(s) {
+        let list = s.mission.desk.routines.lists.get(&m.key);
+        if !matches!(m.state, EnvState::Connected) {
+            away.push(m.label.clone());
+        } else if list.is_some_and(|l| l.off) {
+            out.push(format!(
+                "Scheduling is switched off on {}: nothing runs there by itself.",
+                m.label
+            ));
+        } else if let Some(why) = list.and_then(|l| l.trouble.as_ref()) {
+            out.push(format!("{} could not be read. {why}", m.label));
+        }
+    }
+    match away.split_last() {
+        None => {}
+        Some((one, [])) => out.push(format!("{one} is away, so its routines are not here.")),
+        Some((last, rest)) => out.push(format!(
+            "{} and {last} are away, so their routines are not here.",
+            rest.join(", ")
+        )),
+    }
+    out
+}
+
+pub fn view(s: &State) -> El {
+    let p = &s.palette;
+    let now = s.mission.now_ms();
+    let items = items(s);
+    let lists = &s.mission.desk.routines.lists;
+    let here = s.onboarding.computer.key();
+    let fleet = machines::fleet(s);
+    let label = |key: &str| fleet.iter().find(|m| m.key == key).map(|m| m.label.clone());
+    let mut list = col().w_full().gap(APART);
+    if items.is_empty() {
+        let waits = lists.is_empty() || lists.values().any(|l| !l.read && l.trouble.is_none());
+        list = list.child(if waits {
+            parts::note(s, "Reading what is scheduled")
+        } else {
+            let then = "Tell Nova what to do and when, like \u{201c}every morning at 8, sum up my mail\u{201d}.";
+            parts::empty(s, "Nothing runs by itself yet", then)
+        });
+    } else {
+        let next = items.iter().find_map(|x| x.next);
+        list = list.child(parts::lead(
+            s,
+            match next {
+                Some(next) => format!("Next one {}", timetable::until(next, now)),
+                None => "Nothing is due by itself".into(),
+            },
+        ));
+    }
+    let mut groups: Vec<(Part, Vec<Item>)> = Vec::new();
+    for item in items {
+        let part = timetable::part(&item, now);
+        match groups.last_mut() {
+            Some((last, group)) if *last == part => group.push(item),
+            _ => groups.push((part, vec![item])),
+        }
+    }
+    for (part, group) in groups {
+        let title = timetable::title(&part, now);
+        list = list.child(
+            col()
+                .key(format!("mc-routines-{title}"))
+                .w_full()
+                .gap(3.)
+                .role("group")
+                .label(title.clone())
+                .child(parts::heading(title, p.text_faint))
+                .child(parts::rows(group.into_iter().map(|x| {
+                    // Where it runs, when that is another computer.
+                    let on = label(&x.computer).filter(|_| x.computer != here);
+                    line(s, x, on)
+                }))),
+        );
+    }
+    for words in missing(s) {
+        list = list.child(
+            text(words)
+                .font(optics::line())
+                .color(p.text_faint)
+                .px(GUTTER)
+                .w_full()
+                .wrap(),
+        );
+    }
+    list = list.child(row().px(GUTTER - HANG).child(
+        pane::word(s, "mc-routines-all", "All routines").on_press(|s: &mut State, tx: &mut Tx| {
+            tx.animated();
+            crate::workspace::show(s, Page::Automations);
+        }),
+    ));
+    el().key("mc-routines")
+        .w_full()
+        .h_full()
+        .child(parts::scroll("mc-routines-scroll", list).h_full())
+}

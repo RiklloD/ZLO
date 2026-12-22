@@ -30,7 +30,8 @@ use crate::icons;
 use crate::remote::{self, EnvState, config_sync, peers};
 use crate::state::{Page, State};
 
-pub(super) use card::{facts, glyph, step_button, tag, why};
+pub(super) use card::{facts, step_button, tag};
+pub(crate) use card::{glyph, why};
 pub(super) use line::{offers, view};
 
 const HOUR_MS: i64 = 3_600_000;
@@ -73,7 +74,7 @@ pub(super) fn actions(k: &Kit) -> Vec<El> {
 }
 
 /// One computer as the tab draws it.
-pub(super) struct Machine<'a> {
+pub(crate) struct Machine<'a> {
     /// `this-mac` or an environment id.
     pub key: String,
     pub label: String,
@@ -209,7 +210,7 @@ impl<'a> Machine<'a> {
 
 /// Every computer on the line: This Mac (unless this is a Light bundle),
 /// then the saved ones in the registry's order.
-pub(super) fn fleet(s: &State) -> Vec<Machine<'_>> {
+pub(crate) fn fleet(s: &State) -> Vec<Machine<'_>> {
     let mut out = Vec::new();
     if !s.remote.app_only {
         let own = if s.onboarding.computer.key() == THIS_MAC {
@@ -298,7 +299,7 @@ pub(super) fn status(s: &State) -> (String, bool) {
 /// that are running too (depth 1, 2, …), so a subagent sits right under
 /// its main thread. A subagent whose parent is not running stays at the
 /// top level. Keeps `running`'s order within each level.
-fn nested<'a>(running: &[&'a InboxRow]) -> Vec<(&'a InboxRow, usize)> {
+pub(crate) fn nested<'a>(running: &[&'a InboxRow]) -> Vec<(&'a InboxRow, usize)> {
     let ids: HashSet<&str> = running.iter().map(|r| r.thread_id.as_str()).collect();
     let mut kids: HashMap<&str, Vec<&'a InboxRow>> = HashMap::new();
     let mut roots = Vec::new();
@@ -344,7 +345,7 @@ fn since(ms: i64) -> String {
 
 /// What can be done about a station from where it stands.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Step {
+pub(crate) enum Step {
     /// Connected and not in use: work on it.
     Switch,
     /// Its tailnet peer is offline: try it again.
@@ -366,7 +367,7 @@ impl Step {
     }
 }
 
-pub(super) fn step_of(m: &Machine<'_>) -> Option<Step> {
+pub(crate) fn step_of(m: &Machine<'_>) -> Option<Step> {
     match &m.state {
         EnvState::Connecting => None,
         EnvState::Connected if m.in_use => None,
@@ -377,7 +378,7 @@ pub(super) fn step_of(m: &Machine<'_>) -> Option<Step> {
     }
 }
 
-pub(super) fn take(s: &mut State, key: &str, step: Step) {
+pub(crate) fn take(s: &mut State, key: &str, step: Step) {
     match step {
         Step::Switch | Step::Connect => peers::focus(s, key),
         Step::Wake => {

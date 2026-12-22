@@ -37,6 +37,11 @@ const BINDINGS: &[Binding] = &[
         super::toggle_sidebar(s, tx)
     }),
     ("Toggle Right Pane", "alt+cmd+b", |s, tx| {
+        if s.page == crate::state::Page::Mission {
+            // There it is the left column, open on what is going on.
+            tx.animated();
+            return crate::mission::toggle_activity(s, tx);
+        }
         crate::chat::side::dock_slide(s, tx);
         toggle_right_pane(s)
     }),
@@ -150,9 +155,6 @@ fn open_command_menu(s: &mut State) {
 
 /// ⌥⌘B folds the open thread's right pane; elsewhere the preference.
 fn toggle_right_pane(s: &mut State) {
-    if s.page == crate::state::Page::Mission {
-        return crate::mission::toggle_side(s);
-    }
     if s.page == crate::state::Page::Chat && s.chat.is_some() {
         crate::chat::side::toggle_right_pane(s);
     } else {

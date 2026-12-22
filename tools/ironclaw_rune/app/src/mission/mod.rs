@@ -13,10 +13,11 @@
 //! | `phrase.rs` | setting Nova's words, and refusals in plain ones |
 //! | `bar.rs` | what the person says, and to whom |
 //! | `queue.rs` | what needs the person: decisions and their safety rules |
-//! | `titlebar.rs`, `index.rs` | the titlebar's few quiet words, the sidebar |
+//! | `titlebar.rs`, `index.rs` | the titlebar's few quiet words, the keyboard's way round |
+//! | `desk/` | the left column: activity, agents, browser, routines, computers |
 //! | `pane.rs`, `optics.rs` | the glass on the right, the page's type and inks |
 //! | `sheet.rs`, `ask.rs` | a thread's brief, and the question it holds |
-//! | `ledger.rs`, `now.rs` | settled history, what is going on everywhere |
+//! | `ledger.rs` | settled history |
 //! | `settling.rs` | a project leaving the garden: the toast, undo |
 //! | `command.rs` | what the command menu lists and finds here |
 //! | `live.rs` | the gateway: reads, the hint stream, every change, peers |
@@ -35,6 +36,7 @@ pub mod chrome_scenes;
 mod command;
 pub mod demo;
 pub mod dense;
+pub mod desk;
 mod drawer;
 pub mod fixtures;
 pub mod glaze;
@@ -47,7 +49,6 @@ pub mod model;
 mod names;
 pub mod nova;
 pub mod nova_fixtures;
-mod now;
 mod optics;
 pub mod orrery;
 mod pane;
@@ -83,9 +84,11 @@ use orrery::Rig;
 use sky::{Kept, Sky};
 
 pub use command::{command_entries, command_search, open_from_command};
-pub use index::sidebar_view;
+pub use desk::{
+    native_settles_at, native_wanted, shows_computers, toggle_activity, view as sidebar_view,
+};
 pub use input::{on_key, on_key_capture, poll};
-pub use pane::{toggle_history, toggle_side};
+pub use pane::toggle_history;
 use settling::{finish_settle, settle_due};
 pub use settling::{settle, settle_all_read, undo_settle};
 use stage::go_to_attention;
@@ -139,9 +142,8 @@ pub struct MissionState {
     /// What is being written in the sheet's field.
     pub reply: rune::TextEdit,
     pub ledger: Option<ledger::Ledger>,
-    /// The person keeps the right panel open: with nothing else on it, it
-    /// says what is going on.
-    pub now: bool,
+    /// The left column.
+    pub desk: desk::Desk,
     /// The open "Parked" or "+ n more" drawer.
     pub drawer: Option<NodeId>,
     pub toast: Option<Toast>,
@@ -480,6 +482,15 @@ pub fn classic(s: &mut State) {
 pub fn computer_switched(s: &mut State) {
     sheet::close(s);
     talk::close(s);
+    desk::computer_switched(s);
+}
+
+/// Back from a settings page that was opened from here: the garden is as it
+/// was left.
+pub fn back_from_settings(s: &mut State) {
+    s.page = Page::Mission;
+    relayout(s);
+    s.mission.rig.still();
 }
 
 /// Stand the camera at a planet. One the section hides opens the garden

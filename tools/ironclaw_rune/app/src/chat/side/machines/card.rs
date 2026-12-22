@@ -17,7 +17,7 @@ use crate::remote::{self, EnvState, config_sync, peers};
 use crate::state::{Page, State};
 
 /// The glyph for a computer, guessed from what it is called.
-pub(in crate::chat::side) fn glyph(label: &str) -> &'static Icon {
+pub(crate) fn glyph(label: &str) -> &'static Icon {
     let name = label.to_ascii_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| name.contains(w));
     if has(&["cloud"]) {
@@ -691,7 +691,7 @@ pub(in crate::chat::side) fn facts(s: &State, m: &Machine<'_>) -> Vec<El> {
 }
 
 /// Why ZLO cannot see into a station, in a sentence.
-pub(in crate::chat::side) fn why(m: &Machine<'_>) -> Option<String> {
+pub(crate) fn why(m: &Machine<'_>) -> Option<String> {
     match &m.state {
         EnvState::Blocked(why) => Some(why.clone()),
         EnvState::Asleep => Some(format!(

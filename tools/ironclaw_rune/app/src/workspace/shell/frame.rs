@@ -63,7 +63,7 @@ pub(super) fn ready(
         );
     }
     let content = if s.page == Page::Mission {
-        crate::mission::sidebar_view(s)
+        crate::mission::sidebar_view(s, k)
     } else {
         sidebar(s, p, cx, k, layer)
     };

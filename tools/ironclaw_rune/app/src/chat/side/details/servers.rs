@@ -28,6 +28,44 @@ fn lsof(args: &[&str]) -> Result<String, String> {
 
 /// The listening servers whose process runs in `folder` or below it, by port.
 pub fn discover(folder: &Path) -> Result<Vec<Server>, String> {
+    let found = discover_in(folder)?;
+    Ok(found.into_iter().map(|(server, _)| server).collect())
+}
+
+/// What serves a page while something is being built: the interpreters and
+/// tools dev servers run on, by how their process is named.
+const DEV: [&str; 16] = [
+    "node",
+    "bun",
+    "deno",
+    "vite",
+    "next",
+    "python",
+    "ruby",
+    "puma",
+    "php",
+    "java",
+    "uvicorn",
+    "gunicorn",
+    "hugo",
+    "caddy",
+    "http-server",
+    "esbuild",
+];
+
+/// The dev servers running in `home` or below it, each with the folder it
+/// runs in. Blocking, as [`discover`].
+pub(crate) fn dev_servers(home: &Path) -> Result<Vec<(Server, PathBuf)>, String> {
+    let mut found = discover_in(home)?;
+    found.retain(|(server, _)| {
+        let name = server.process.to_ascii_lowercase();
+        DEV.iter().any(|dev| name.starts_with(dev))
+    });
+    Ok(found)
+}
+
+/// [`discover`], with the folder each process runs in.
+fn discover_in(folder: &Path) -> Result<Vec<(Server, PathBuf)>, String> {
     let listening = parse_listening(&lsof(&["-nP", "-iTCP", "-sTCP:LISTEN", "-Fpcn"])?);
     if listening.is_empty() {
         return Ok(Vec::new());
@@ -47,7 +85,10 @@ pub fn discover(folder: &Path) -> Result<Vec<Server>, String> {
     Ok(listening
         .into_iter()
         .filter(|s| s.pid != std::process::id())
-        .filter(|s| cwds.get(&s.pid).is_some_and(|cwd| cwd.starts_with(&folder)))
+        .filter_map(|s| {
+            let cwd = cwds.get(&s.pid).filter(|cwd| cwd.starts_with(&folder))?;
+            Some((s, cwd.clone()))
+        })
         .collect())
 }
 

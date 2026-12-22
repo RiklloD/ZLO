@@ -38,7 +38,8 @@ fn short_host(url: &str) -> Option<String> {
     }
 }
 
-fn short_url_parts(url: &str) -> (String, String) {
+/// `https://www.x.dev/a/b` as its host ("x.dev") and what follows ("/a/b").
+pub(crate) fn short_url_parts(url: &str) -> (String, String) {
     let host = short_host(url).unwrap_or_else(|| url.to_string());
     let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
     let path = rest
@@ -87,7 +88,7 @@ pub(super) fn go(s: &mut State, url: String) {
     start(s);
 }
 
-fn open_externally(url: &str, tx: &mut Tx) {
+pub(crate) fn open_externally(url: &str, tx: &mut Tx) {
     if let Err(e) = tx.open_url(url) {
         tracing::warn!(error = %e, "page not opened in the browser");
     }
@@ -115,6 +116,10 @@ pub(super) fn start(s: &mut State) {
 /// so read it, at most four times a second. An idle page notices nothing
 /// and costs nothing; there is no timer. Returns whether the bar changed.
 pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
+    if s.page == crate::state::Page::Mission {
+        // The page on screen is Mission Control's own; it follows it.
+        return false;
+    }
     poll_with(s, tx, Instant::now(), native_view::web_state)
 }
 
@@ -212,7 +217,7 @@ pub(super) fn progress_bar(s: &State, width: f32) -> Option<El> {
 
 /// Extract deduplicated `http://` / `https://` links mentioned in the
 /// conversation, newest first (up to 5), so the user can open them in one click.
-fn extract_urls(text: &str) -> Vec<String> {
+pub(crate) fn extract_urls(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < text.len() {
@@ -557,7 +562,7 @@ pub(super) fn view(s: &State, k: &Kit) -> El {
 }
 
 /// What the address field means: a URL, a bare host, or a search.
-fn address(text: &str) -> Option<String> {
+pub(crate) fn address(text: &str) -> Option<String> {
     if text.is_empty() {
         return None;
     }
