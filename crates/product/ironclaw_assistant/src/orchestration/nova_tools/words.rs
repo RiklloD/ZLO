@@ -109,7 +109,7 @@ pub(super) fn kind_word(kind: AttentionKind) -> &'static str {
     }
 }
 
-/// A computer's short name in references: `Lorik’s Mac` is `loriks-mac`.
+/// A computer's short name in references: `Robin’s Mac` is `robins-mac`.
 pub(super) fn slug(label: &str) -> String {
     let mut out = String::new();
     for c in label.chars() {
@@ -211,7 +211,7 @@ mod tests {
         assert!(names_thread("3f2a9c1e", id) && names_thread(id, id));
         assert!(!names_thread("3f2a", id));
         assert!(!names_thread("created-", "created-1"));
-        assert_eq!(slug("Lorik’s MacBook Pro"), "loriks-macbook-pro");
+        assert_eq!(slug("Robin’s MacBook Pro"), "robins-macbook-pro");
         assert_eq!(decision_ref("gate:1").len(), 7);
     }
 }

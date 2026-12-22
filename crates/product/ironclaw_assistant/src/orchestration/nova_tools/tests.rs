@@ -381,7 +381,7 @@ impl PeerLinkService for Links {
         Ok((id, "fedora".into()))
     }
     async fn links(&self) -> Result<Vec<PeerLinkSummary>, PeerLinkError> {
-        let mut links = vec![link(MAC, "Lorik’s Mac", self.access)];
+        let mut links = vec![link(MAC, "Robin’s Mac", self.access)];
         if self.mac.is_some() {
             links.push(link(GONE, "office", PeerLinkAccess::Full));
         }
@@ -475,10 +475,10 @@ async fn the_state_of_things_covers_every_computer_that_answers() {
     assert!(started.elapsed() < std::time::Duration::from_secs(5));
     for part in [
         "- fedora, this one: 0 working",
-        "- Lorik’s Mac: 0 working",
+        "- Robin’s Mac: 0 working",
         "- office: not answering, so its work is not shown",
         "FINISHED, NOT LOOKED AT YET, newest first (2)",
-        "- Uni · Thesis chapter 3 [3f2a9c1e@loriks-mac]",
+        "- Uni · Thesis chapter 3 [3f2a9c1e@robins-mac]",
         "- Flats · Compare the three flats [97fe1a5b],",
         ": The second one has no lift",
         "- Uni (uni): Thesis and exams. On both computers. 1 out.",
@@ -514,7 +514,7 @@ async fn a_computer_that_may_not_or_cannot_show_its_work_says_so() {
     let (here, _there, _) = two(PeerLinkAccess::Operate, false).await;
     let state = here.briefing(false).await;
     assert!(
-        state.contains("Lorik’s Mac: the link to it does not have full access"),
+        state.contains("Robin’s Mac: the link to it does not have full access"),
         "{state}"
     );
     assert!(!state.contains("Thesis chapter 3"), "{state}");
@@ -522,7 +522,7 @@ async fn a_computer_that_may_not_or_cannot_show_its_work_says_so() {
     let (here, _there, _) = two(PeerLinkAccess::Full, true).await;
     let state = here.briefing(false).await;
     assert!(
-        state.contains("Lorik’s Mac: its ZLO is older, so its work is not shown"),
+        state.contains("Robin’s Mac: its ZLO is older, so its work is not shown"),
         "{state}"
     );
 }
@@ -544,17 +544,17 @@ async fn a_slow_computer_shows_as_it_last_was() {
     }));
     let first = here.briefing(false).await;
     assert!(
-        first.contains("Lorik’s Mac: not answering, so its work is not shown"),
+        first.contains("Robin’s Mac: not answering, so its work is not shown"),
         "{first}"
     );
     // The first read went on and was kept.
     tokio::time::sleep(std::time::Duration::from_millis(900)).await;
     let second = here.briefing(false).await;
     assert!(
-        second.contains("Lorik’s Mac: slow to answer, shown as it was"),
+        second.contains("Robin’s Mac: slow to answer, shown as it was"),
         "{second}"
     );
-    assert!(second.contains("Thesis chapter 3 [3f2a9c1e@loriks-mac]"));
+    assert!(second.contains("Thesis chapter 3 [3f2a9c1e@robins-mac]"));
 }
 
 /// A computer that went to sleep is still known as it last was, over a
@@ -582,11 +582,11 @@ async fn a_computer_that_is_away_is_known_as_it_last_was() {
     digest::briefing(&here.engine, &here.handle, nova.as_ref().unwrap(), false).await;
     let state = here.said(MISSION_READ_TOOL, json!({"what": "state"})).await;
     for part in [
-        "- Lorik’s Mac: away, last heard of",
+        "- Robin’s Mac: away, last heard of",
         "FINISHED, NOT LOOKED AT YET, newest first (1)",
-        "ON LORIK’S MAC, AS IT WAS",
-        "- finished, not looked at yet: Uni · Thesis chapter 3 [3f2a9c1e@loriks-mac]",
-        "- was working: Uni · Slides for Thursday [48e0c5d6@loriks-mac]",
+        "ON ROBIN’S MAC, AS IT WAS",
+        "- finished, not looked at yet: Uni · Thesis chapter 3 [3f2a9c1e@robins-mac]",
+        "- was working: Uni · Slides for Thursday [48e0c5d6@robins-mac]",
     ] {
         assert!(state.contains(part), "{part} in {state}");
     }
@@ -595,12 +595,12 @@ async fn a_computer_that_is_away_is_known_as_it_last_was() {
     let read = here
         .said(
             MISSION_READ_TOOL,
-            json!({"what": "project", "project": "3f2a9c1e@loriks-mac"}),
+            json!({"what": "project", "project": "3f2a9c1e@robins-mac"}),
         )
         .await;
-    assert!(read.starts_with("Lorik’s Mac is away"), "{read}");
+    assert!(read.starts_with("Robin’s Mac is away"), "{read}");
     assert!(read.contains("Section 3.2 repeats"), "{read}");
-    let shown = json!({"show": "project", "project": "48e0c5d6@loriks-mac"});
+    let shown = json!({"show": "project", "project": "48e0c5d6@robins-mac"});
     assert_eq!(here.said(MISSION_PRESENT_TOOL, shown).await, "Shown.");
 
     // Nothing begins or stops there while no app is open to keep it, and a
@@ -611,11 +611,11 @@ async fn a_computer_that_is_away_is_known_as_it_last_was() {
     assert!(
         refusal
             .message
-            .starts_with("Not started: Lorik’s Mac is away"),
+            .starts_with("Not started: Robin’s Mac is away"),
         "{refusal:?}"
     );
     let refusal = here
-        .refused(MISSION_STOP_TOOL, json!({"project": "48e0c5d6@loriks-mac"}))
+        .refused(MISSION_STOP_TOOL, json!({"project": "48e0c5d6@robins-mac"}))
         .await;
     assert_eq!(refusal.code, "peer_unreachable");
     assert_eq!(links.calls.load(Ordering::SeqCst), calls, "not waited for");
@@ -632,7 +632,7 @@ async fn words_for_a_computer_that_is_away_wait_in_the_app() {
     here.briefing(false).await;
     links.gone.store(true, Ordering::SeqCst);
     let tell = |project: &str| json!({"project": project, "message": "Use the new figure."});
-    let thesis = tell("3f2a9c1e@loriks-mac");
+    let thesis = tell("3f2a9c1e@robins-mac");
 
     let refusal = here.refused(MISSION_TELL_TOOL, thesis.clone()).await;
     assert!(refusal.message.starts_with("Not sent"), "{refusal:?}");
@@ -649,7 +649,7 @@ async fn words_for_a_computer_that_is_away_wait_in_the_app() {
     }
 
     let refusal = here
-        .refused(MISSION_TELL_TOOL, tell("48e0c5d6@loriks-mac"))
+        .refused(MISSION_TELL_TOOL, tell("48e0c5d6@robins-mac"))
         .await;
     assert_eq!(refusal.code, "waits_for_the_person");
     let refusal = here.run(MISSION_TELL_TOOL, thesis, true).await;
@@ -672,7 +672,7 @@ async fn a_start_on_a_computer_that_is_away_waits_in_the_app() {
     here.briefing(false).await;
     links.gone.store(true, Ordering::SeqCst);
     let start = json!({"profile": "music", "goal": "Quiet evening list",
-                       "prompt": "Twenty slow songs.", "computer": "loriks-mac"});
+                       "prompt": "Twenty slow songs.", "computer": "robins-mac"});
     let app = here.hints.subscribe_for_caller(&House::caller());
     let said = here.said(MISSION_START_TOOL, start.clone()).await;
     assert!(said.contains("This has not started"), "{said}");
@@ -734,7 +734,7 @@ async fn a_private_profile_gives_up_nothing() {
     let there = here
         .refused(
             MISSION_READ_TOOL,
-            json!({"what": "project", "project": "aa10bb20@loriks-mac"}),
+            json!({"what": "project", "project": "aa10bb20@robins-mac"}),
         )
         .await;
     assert!(state.contains("- Health (health)"), "{state}");
@@ -755,8 +755,8 @@ async fn a_private_profile_gives_up_nothing() {
 async fn a_project_is_read_where_it_is() {
     let (here, _there, _) = two(PeerLinkAccess::Full, false).await;
     for name in [
-        "3f2a9c1e@loriks-mac",
-        "[3f2a9c1e@loriks-mac]",
+        "3f2a9c1e@robins-mac",
+        "[3f2a9c1e@robins-mac]",
         "thesis chapter 3",
     ] {
         let text = here
@@ -766,7 +766,7 @@ async fn a_project_is_read_where_it_is() {
             )
             .await;
         assert!(
-            text.starts_with("Uni · Thesis chapter 3 [3f2a9c1e@loriks-mac] on Lorik’s Mac"),
+            text.starts_with("Uni · Thesis chapter 3 [3f2a9c1e@robins-mac] on Robin’s Mac"),
             "{text}"
         );
         assert!(text.contains("never opened"), "{text}");
@@ -802,7 +802,7 @@ async fn a_search_covers_what_is_put_away_everywhere() {
         .await;
     assert!(found.starts_with("2 found"), "{found}");
     assert!(
-        found.contains("Shortlist of flats for November [aa10bb20@loriks-mac], put away"),
+        found.contains("Shortlist of flats for November [aa10bb20@robins-mac], put away"),
         "{found}"
     );
     assert!(found.contains("last opened under a minute ago"), "{found}");
@@ -856,7 +856,7 @@ async fn a_start_runs_where_its_profile_is_at_its_own_access() {
         .to_string();
     assert_eq!(
         said,
-        format!("Started on Lorik’s Mac: [{id}@loriks-mac]. It is working now.")
+        format!("Started on Robin’s Mac: [{id}@robins-mac]. It is working now.")
     );
     assert!(here.asked(SUBMIT_TURN_COMMAND_ID).is_empty());
     assert!(
@@ -916,7 +916,7 @@ async fn telling_a_project_reaches_it_where_it_is() {
     let said = here
         .said(
             MISSION_TELL_TOOL,
-            json!({"project": "3f2a9c1e@loriks-mac", "message": "Cut section 3.2."}),
+            json!({"project": "3f2a9c1e@robins-mac", "message": "Cut section 3.2."}),
         )
         .await;
     assert!(said.starts_with("Delivered."), "{said}");
@@ -934,7 +934,7 @@ async fn telling_a_project_reaches_it_where_it_is() {
     let said = here
         .said(
             MISSION_TELL_TOOL,
-            json!({"project": "3f2a9c1e@loriks-mac", "message": "Then 3.3.", "when": "after"}),
+            json!({"project": "3f2a9c1e@robins-mac", "message": "Then 3.3.", "when": "after"}),
         )
         .await;
     assert!(said.starts_with("Left for it"), "{said}");
@@ -1033,7 +1033,7 @@ async fn putting_away_what_was_read_leaves_the_rest() {
     let back = here
         .said(
             MISSION_TIDY_TOOL,
-            json!({"action": "bring_back", "projects": ["3f2a9c1e@loriks-mac"]}),
+            json!({"action": "bring_back", "projects": ["3f2a9c1e@robins-mac"]}),
         )
         .await;
     assert_eq!(back, "Brought back 1: Thesis chapter 3.");
@@ -1068,7 +1068,7 @@ async fn a_routine_is_made_paused_and_removed() {
         .unwrap()
         .0
         .to_string();
-    assert!(reference.ends_with("@loriks-mac"), "{reference}");
+    assert!(reference.ends_with("@robins-mac"), "{reference}");
     // Its project has not run: nothing about it is finished or read yet.
     let tidied = here
         .said(
@@ -1195,7 +1195,7 @@ async fn showing_a_place_a_decision_and_a_put_away_project() {
 #[tokio::test]
 async fn an_unattended_run_changes_nothing_on_any_computer() {
     let (here, there, _) = two(PeerLinkAccess::Full, false).await;
-    for project in ["97fe1a5b", "3f2a9c1e@loriks-mac"] {
+    for project in ["97fe1a5b", "3f2a9c1e@robins-mac"] {
         for (tool, input) in [
             (
                 MISSION_TELL_TOOL,
