@@ -67,13 +67,6 @@ pub fn FileDiff.last_line(f: FileDiff) -> u32 {
     n
 }
 
-/// Files, added and removed lines.
-pub fn stats(files: [FileDiff]) -> (u64, u64, u64) {
-    let (a, d): (u64, u64) = (0, 0)
-    for f in files { a += f.count(.Added); d += f.count(.Removed) }
-    (files.len(), a, d)
-}
-
 pub fn parse(patch: str) -> Vec<FileDiff> {
     let files = read(patch)
     for f in mut files { for h in mut f.hunks { pair_lines(mut h) } }
