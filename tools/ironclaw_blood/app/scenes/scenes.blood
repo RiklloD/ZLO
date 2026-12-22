@@ -11,7 +11,6 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
     if zlo.scenes.chat.set(mut s, name) { return true }
     if zlo.scenes.rich.set(mut s, name) { return true }
     if zlo.scenes.compose.set(mut s, name) { return true }
-    if zlo.scenes.side.set(mut s, name) { return true }
     if zlo.scenes.general.set(mut s, name) { return true }
     if zlo.scenes.usage.set(mut s, name) { return true }
     if zlo.scenes.notices.set(mut s, name) { return true }
