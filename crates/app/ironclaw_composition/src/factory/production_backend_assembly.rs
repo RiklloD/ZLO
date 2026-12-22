@@ -420,6 +420,10 @@ pub(super) async fn build_backend_production(
         local_runtime_identity.as_ref(),
     )?;
     let channel_egress_scope = turn_state_scope.clone();
+    let external_tool_catalog = Arc::new(ironclaw_turns::FilesystemExternalToolCatalog::new(
+        Arc::clone(&stores.scoped_filesystem),
+        turn_state_scope.clone(),
+    ));
     let (skill_filesystem, workspace_filesystem, runtime_workspace_mounts) =
         match workspace_filesystems {
             Some(filesystems) => filesystems,
@@ -1529,7 +1533,7 @@ pub(super) async fn build_backend_production(
         owner_user_id,
         approval_requests: Arc::clone(&approval_requests),
         capability_leases: Arc::clone(&stores.leases),
-        external_tool_catalog: Arc::new(InMemoryExternalToolCatalog::new()),
+        external_tool_catalog,
         runtime_policy: runtime_policy_for_return,
         persistent_approval_policies: Arc::clone(&stores.persistent_approval_policies),
         tool_permission_overrides: Arc::clone(&tool_permission_overrides),

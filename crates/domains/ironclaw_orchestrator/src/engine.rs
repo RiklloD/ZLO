@@ -477,8 +477,10 @@ impl Engine {
 
     /// Clean quit: hold every thread this instance is running as
     /// `Interrupted` (its queue waits, nothing auto-continues on reopen),
-    /// then stop the tick loop. Call before the process interrupts its
-    /// turns. A crash skips this, so its cut turns still auto-continue.
+    /// then stop the tick loop. A turn parked on the person's answer is not
+    /// cut by the quit, so it is not held: the answer resumes it. Call before
+    /// the process interrupts its turns. A crash skips this, so its cut turns
+    /// still auto-continue.
     pub async fn prepare_for_shutdown(&self) -> Result<usize> {
         if self.shutting_down.swap(true, Ordering::SeqCst) {
             return Ok(0);
@@ -493,14 +495,19 @@ impl Engine {
             .into_iter()
             .filter(|w| w.instance_id == self.instance_id)
             .collect();
+        let mut cut = 0;
         for work in &mine {
+            if self.store.is_parked(&work.thread_id).await? {
+                continue;
+            }
+            cut += 1;
             if self.store.hold(&work.thread_id).await?.is_none() {
                 self.store
                     .set_hold(&work.thread_id, Some(HoldReason::Interrupted))
                     .await?;
             }
         }
-        Ok(mine.len())
+        Ok(cut)
     }
 
     // ── threads ─────────────────────────────────────────────────────────

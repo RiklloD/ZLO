@@ -581,11 +581,19 @@ where
             .await?;
         request.scope = access.scope;
         request.actor = access.run_actor;
+        let run_id = request.run_id;
         let response = self
             .turn_coordinator
             .cancel_run(request)
             .await
             .map_err(map_turn_error)?;
+        // Nobody answers a stopped run's question any more.
+        if response.status.is_terminal()
+            && let Some(catalog) = &self.external_tool_catalog
+            && let Err(error) = catalog.clear(run_id).await
+        {
+            tracing::debug!(%error, "a stopped run's open calls were not dropped");
+        }
         Ok(types::reborn_cancel_run_response(response))
     }
 

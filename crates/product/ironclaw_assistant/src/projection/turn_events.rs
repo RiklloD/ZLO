@@ -815,21 +815,23 @@ fn product_gate_kind(kind: TurnBlockedGateKind) -> ProductGateKind {
 
 fn gate_projection_headline(kind: TurnBlockedGateKind) -> &'static str {
     match kind {
-        TurnBlockedGateKind::Approval => "Approval required",
-        TurnBlockedGateKind::Auth => "Authentication required",
-        TurnBlockedGateKind::Resource => "Resource unavailable",
-        TurnBlockedGateKind::AwaitDependentRun => "Waiting for dependent run",
-        TurnBlockedGateKind::ExternalTool => "External tool call pending",
+        TurnBlockedGateKind::Approval => "It needs your approval",
+        TurnBlockedGateKind::Auth => "It needs you to sign in",
+        TurnBlockedGateKind::Resource => "It reached a limit you set",
+        TurnBlockedGateKind::AwaitDependentRun => "It waits for a subagent",
+        TurnBlockedGateKind::ExternalTool => "It waits for an answer from outside ZLO",
     }
 }
 
 fn gate_projection_body(kind: TurnBlockedGateKind) -> &'static str {
     match kind {
-        TurnBlockedGateKind::Approval => "Resolve this approval gate to continue the run.",
-        TurnBlockedGateKind::Auth => "Authenticate to continue this run.",
-        TurnBlockedGateKind::Resource => "Resolve this resource gate to continue the run.",
-        TurnBlockedGateKind::AwaitDependentRun => "Waiting for a dependent run to finish.",
-        TurnBlockedGateKind::ExternalTool => "Submit the external tool output to continue the run.",
+        TurnBlockedGateKind::Approval => "It goes on once you allow this.",
+        TurnBlockedGateKind::Auth => "It goes on once you are signed in.",
+        TurnBlockedGateKind::Resource => "It goes on once you allow more.",
+        TurnBlockedGateKind::AwaitDependentRun => "It goes on once the subagent is done.",
+        TurnBlockedGateKind::ExternalTool => {
+            "The app that started this has to answer. Decline, and it goes on without it."
+        }
     }
 }
 

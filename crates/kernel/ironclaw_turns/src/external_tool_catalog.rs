@@ -16,9 +16,17 @@
 //! once. This store never persists raw output into the durable turn record — it
 //! exists only to bridge a parked external-tool call to its client-supplied
 //! result for the lifetime of the run.
+//!
+//! A parked run outlives the process: the turn record keeps it blocked across a
+//! restart. [`FilesystemExternalToolCatalog`] therefore writes what the run is
+//! parked on beside the turn records, and drops it once the call is resolved;
+//! [`InMemoryExternalToolCatalog`] is for tests and callers whose runs end with
+//! the process.
+
+mod filesystem;
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 
 use async_trait::async_trait;
@@ -27,6 +35,8 @@ use serde::ser::SerializeStruct;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::TurnRunId;
+
+pub use filesystem::FilesystemExternalToolCatalog;
 
 /// Maximum accepted external tool name length, in bytes.
 const MAX_EXTERNAL_TOOL_NAME_BYTES: usize = 64;
@@ -414,36 +424,100 @@ const MAX_TRACKED_RUNS: usize = 1024;
 /// tracked. Generous: a parked external-tool call may wait on its client.
 const RUN_ENTRY_IDLE_TTL: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
-struct RunEntry {
-    /// Last write to this run's state (LRU / TTL eviction).
-    last_touched: std::time::Instant,
+/// What one run's client-side calls are at: the tools it was given, the calls
+/// it made and the outputs that came back.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+struct RunCalls {
+    #[serde(default)]
     specs: Vec<ExternalToolSpec>,
     /// Client-submitted outputs keyed by provider `call_id`.
-    outputs: HashMap<String, serde_json::Value>,
+    #[serde(default)]
+    outputs: BTreeMap<String, serde_json::Value>,
     /// `input_ref` → `call_id` bindings for parked external-tool invocations.
-    call_ids_by_input_ref: HashMap<String, String>,
+    #[serde(default)]
+    call_ids_by_input_ref: BTreeMap<String, String>,
     /// Parked external-tool calls (name/arguments/`call_id`), in invocation
     /// order, deduplicated by `call_id`. Surfaced to the Responses API as the
     /// pending `function_call` items of a `BlockedExternalTool` run.
+    #[serde(default)]
     pending_calls: Vec<PendingExternalCall>,
 }
 
-impl RunEntry {
-    fn new(now: std::time::Instant) -> Self {
-        Self {
-            last_touched: now,
-            specs: Vec::new(),
-            outputs: HashMap::new(),
-            call_ids_by_input_ref: HashMap::new(),
-            pending_calls: Vec::new(),
+impl RunCalls {
+    fn submit_for_pending(
+        &mut self,
+        call_id: String,
+        output: serde_json::Value,
+    ) -> Result<(), ExternalToolCatalogError> {
+        if !self.pending_calls.iter().any(|c| c.call_id() == call_id) {
+            return Err(ExternalToolCatalogError::CallNotPending);
+        }
+        match self.outputs.get(&call_id) {
+            Some(existing) if existing == &output => Ok(()),
+            Some(_) => Err(ExternalToolCatalogError::OutputAlreadySubmitted),
+            None => {
+                self.outputs.insert(call_id, output);
+                Ok(())
+            }
         }
     }
+
+    /// The call bound to `input_ref` has its result: nothing of it is kept.
+    fn complete(&mut self, input_ref: &str) {
+        if let Some(call_id) = self.call_ids_by_input_ref.remove(input_ref) {
+            self.outputs.remove(&call_id);
+            self.clear_pending(&call_id);
+        }
+    }
+
+    /// Replaces in place on re-record (same call id re-dispatched) so order is
+    /// stable; otherwise appends.
+    fn record(&mut self, call: PendingExternalCall) {
+        let mut pending = self.pending_calls.iter_mut();
+        match pending.find(|existing| existing.call_id() == call.call_id()) {
+            Some(existing) => *existing = call,
+            None => self.pending_calls.push(call),
+        }
+    }
+
+    fn clear_pending(&mut self, call_id: &str) {
+        self.pending_calls.retain(|call| call.call_id() != call_id);
+    }
+}
+
+fn check_registration(specs: &[ExternalToolSpec]) -> Result<(), ExternalToolCatalogError> {
+    if specs.len() > MAX_EXTERNAL_TOOLS_PER_RUN {
+        return Err(ExternalToolCatalogError::InvalidRegistration {
+            reason: "too many external tools for one run",
+        });
+    }
+    let mut seen = std::collections::HashSet::with_capacity(specs.len());
+    let mut seen_capability_ids = std::collections::HashSet::with_capacity(specs.len());
+    for spec in specs {
+        if !seen.insert(spec.name()) {
+            return Err(ExternalToolCatalogError::InvalidRegistration {
+                reason: "duplicate external tool name",
+            });
+        }
+        if !seen_capability_ids.insert(spec.capability_id()) {
+            return Err(ExternalToolCatalogError::InvalidRegistration {
+                reason: "duplicate external tool capability id",
+            });
+        }
+    }
+    Ok(())
+}
+
+struct RunEntry {
+    /// Last write to this run's state (LRU / TTL eviction).
+    last_touched: std::time::Instant,
+    calls: RunCalls,
 }
 
 /// The run's entry for a write, created if missing. A new entry first
 /// evicts runs idle past [`RUN_ENTRY_IDLE_TTL`], then the least recently
 /// touched while [`MAX_TRACKED_RUNS`] are held.
-fn touch_run(runs: &mut HashMap<TurnRunId, RunEntry>, run_id: TurnRunId) -> &mut RunEntry {
+fn touch_run(runs: &mut HashMap<TurnRunId, RunEntry>, run_id: TurnRunId) -> &mut RunCalls {
     let now = std::time::Instant::now();
     if !runs.contains_key(&run_id) {
         runs.retain(|_, entry| now.duration_since(entry.last_touched) < RUN_ENTRY_IDLE_TTL);
@@ -458,9 +532,12 @@ fn touch_run(runs: &mut HashMap<TurnRunId, RunEntry>, run_id: TurnRunId) -> &mut
             runs.remove(&oldest);
         }
     }
-    let entry = runs.entry(run_id).or_insert_with(|| RunEntry::new(now));
+    let entry = runs.entry(run_id).or_insert_with(|| RunEntry {
+        last_touched: now,
+        calls: RunCalls::default(),
+    });
     entry.last_touched = now;
-    entry
+    &mut entry.calls
 }
 
 /// In-memory [`ExternalToolCatalog`] for standalone / single-process Reborn.
@@ -473,6 +550,35 @@ impl InMemoryExternalToolCatalog {
     pub fn new() -> Self {
         Self::default()
     }
+
+    /// Change a run's state, creating it if missing.
+    fn write<T>(
+        &self,
+        run_id: TurnRunId,
+        change: impl FnOnce(&mut RunCalls) -> T,
+    ) -> Result<T, ExternalToolCatalogError> {
+        let mut runs = self
+            .runs
+            .lock()
+            .map_err(|_| ExternalToolCatalogError::Unavailable)?;
+        Ok(change(touch_run(&mut runs, run_id)))
+    }
+
+    /// Read a run's state, or change it where it exists.
+    fn existing<T: Default>(
+        &self,
+        run_id: TurnRunId,
+        of: impl FnOnce(&mut RunCalls) -> T,
+    ) -> Result<T, ExternalToolCatalogError> {
+        let mut runs = self
+            .runs
+            .lock()
+            .map_err(|_| ExternalToolCatalogError::Unavailable)?;
+        Ok(runs
+            .get_mut(&run_id)
+            .map(|entry| of(&mut entry.calls))
+            .unwrap_or_default())
+    }
 }
 
 #[async_trait]
@@ -482,50 +588,18 @@ impl ExternalToolCatalog for InMemoryExternalToolCatalog {
         run_id: TurnRunId,
         specs: Vec<ExternalToolSpec>,
     ) -> Result<(), ExternalToolCatalogError> {
-        if specs.len() > MAX_EXTERNAL_TOOLS_PER_RUN {
-            return Err(ExternalToolCatalogError::InvalidRegistration {
-                reason: "too many external tools for one run",
-            });
-        }
-        let mut seen = std::collections::HashSet::with_capacity(specs.len());
-        let mut seen_capability_ids = std::collections::HashSet::with_capacity(specs.len());
-        for spec in &specs {
-            if !seen.insert(spec.name()) {
-                return Err(ExternalToolCatalogError::InvalidRegistration {
-                    reason: "duplicate external tool name",
-                });
-            }
-            if !seen_capability_ids.insert(spec.capability_id()) {
-                return Err(ExternalToolCatalogError::InvalidRegistration {
-                    reason: "duplicate external tool capability id",
-                });
-            }
-        }
-        let mut runs = self
-            .runs
-            .lock()
-            .map_err(|_| ExternalToolCatalogError::Unavailable)?;
+        check_registration(&specs)?;
         if specs.is_empty() {
-            runs.remove(&run_id);
-            return Ok(());
+            return self.clear(run_id).await;
         }
-        let entry = touch_run(&mut runs, run_id);
-        entry.specs = specs;
-        Ok(())
+        self.write(run_id, |calls| calls.specs = specs)
     }
 
     async fn specs(
         &self,
         run_id: TurnRunId,
     ) -> Result<Vec<ExternalToolSpec>, ExternalToolCatalogError> {
-        let runs = self
-            .runs
-            .lock()
-            .map_err(|_| ExternalToolCatalogError::Unavailable)?;
-        Ok(runs
-            .get(&run_id)
-            .map(|entry| entry.specs.clone())
-            .unwrap_or_default())
+        self.existing(run_id, |calls| calls.specs.clone())
     }
 
     async fn bind_call(
@@ -534,14 +608,9 @@ impl ExternalToolCatalog for InMemoryExternalToolCatalog {
         input_ref: String,
         call_id: String,
     ) -> Result<(), ExternalToolCatalogError> {
-        let mut runs = self
-            .runs
-            .lock()
-            .map_err(|_| ExternalToolCatalogError::Unavailable)?;
-        touch_run(&mut runs, run_id)
-            .call_ids_by_input_ref
-            .insert(input_ref, call_id);
-        Ok(())
+        self.write(run_id, |calls| {
+            calls.call_ids_by_input_ref.insert(input_ref, call_id);
+        })
     }
 
     async fn call_id_for_input_ref(
@@ -549,13 +618,9 @@ impl ExternalToolCatalog for InMemoryExternalToolCatalog {
         run_id: TurnRunId,
         input_ref: &str,
     ) -> Result<Option<String>, ExternalToolCatalogError> {
-        let runs = self
-            .runs
-            .lock()
-            .map_err(|_| ExternalToolCatalogError::Unavailable)?;
-        Ok(runs
-            .get(&run_id)
-            .and_then(|entry| entry.call_ids_by_input_ref.get(input_ref).cloned()))
+        self.existing(run_id, |calls| {
+            calls.call_ids_by_input_ref.get(input_ref).cloned()
+        })
     }
 
     async fn submit_output(
@@ -564,13 +629,9 @@ impl ExternalToolCatalog for InMemoryExternalToolCatalog {
         call_id: String,
         output: serde_json::Value,
     ) -> Result<(), ExternalToolCatalogError> {
-        let mut runs = self
-            .runs
-            .lock()
-            .map_err(|_| ExternalToolCatalogError::Unavailable)?;
-        let entry = touch_run(&mut runs, run_id);
-        entry.outputs.insert(call_id, output);
-        Ok(())
+        self.write(run_id, |calls| {
+            calls.outputs.insert(call_id, output);
+        })
     }
 
     async fn submit_output_for_pending_call(
@@ -579,26 +640,7 @@ impl ExternalToolCatalog for InMemoryExternalToolCatalog {
         call_id: String,
         output: serde_json::Value,
     ) -> Result<(), ExternalToolCatalogError> {
-        let mut runs = self
-            .runs
-            .lock()
-            .map_err(|_| ExternalToolCatalogError::Unavailable)?;
-        let entry = touch_run(&mut runs, run_id);
-        if !entry
-            .pending_calls
-            .iter()
-            .any(|call| call.call_id() == call_id)
-        {
-            return Err(ExternalToolCatalogError::CallNotPending);
-        }
-        if let Some(existing) = entry.outputs.get(&call_id) {
-            if existing == &output {
-                return Ok(());
-            }
-            return Err(ExternalToolCatalogError::OutputAlreadySubmitted);
-        }
-        entry.outputs.insert(call_id, output);
-        Ok(())
+        self.write(run_id, |calls| calls.submit_for_pending(call_id, output))?
     }
 
     async fn output(
@@ -606,13 +648,7 @@ impl ExternalToolCatalog for InMemoryExternalToolCatalog {
         run_id: TurnRunId,
         call_id: &str,
     ) -> Result<Option<serde_json::Value>, ExternalToolCatalogError> {
-        let runs = self
-            .runs
-            .lock()
-            .map_err(|_| ExternalToolCatalogError::Unavailable)?;
-        Ok(runs
-            .get(&run_id)
-            .and_then(|entry| entry.outputs.get(call_id).cloned()))
+        self.existing(run_id, |calls| calls.outputs.get(call_id).cloned())
     }
 
     async fn take_output(
@@ -620,13 +656,7 @@ impl ExternalToolCatalog for InMemoryExternalToolCatalog {
         run_id: TurnRunId,
         call_id: &str,
     ) -> Result<Option<serde_json::Value>, ExternalToolCatalogError> {
-        let mut runs = self
-            .runs
-            .lock()
-            .map_err(|_| ExternalToolCatalogError::Unavailable)?;
-        Ok(runs
-            .get_mut(&run_id)
-            .and_then(|entry| entry.outputs.remove(call_id)))
+        self.existing(run_id, |calls| calls.outputs.remove(call_id))
     }
 
     async fn complete_call_for_input_ref(
@@ -634,20 +664,7 @@ impl ExternalToolCatalog for InMemoryExternalToolCatalog {
         run_id: TurnRunId,
         input_ref: &str,
     ) -> Result<(), ExternalToolCatalogError> {
-        let mut runs = self
-            .runs
-            .lock()
-            .map_err(|_| ExternalToolCatalogError::Unavailable)?;
-        let Some(entry) = runs.get_mut(&run_id) else {
-            return Ok(());
-        };
-        let Some(call_id) = entry.call_ids_by_input_ref.get(input_ref).cloned() else {
-            return Ok(());
-        };
-        entry.outputs.remove(&call_id);
-        entry.pending_calls.retain(|call| call.call_id() != call_id);
-        entry.call_ids_by_input_ref.remove(input_ref);
-        Ok(())
+        self.existing(run_id, |calls| calls.complete(input_ref))
     }
 
     async fn record_pending_call(
@@ -655,36 +672,14 @@ impl ExternalToolCatalog for InMemoryExternalToolCatalog {
         run_id: TurnRunId,
         call: PendingExternalCall,
     ) -> Result<(), ExternalToolCatalogError> {
-        let mut runs = self
-            .runs
-            .lock()
-            .map_err(|_| ExternalToolCatalogError::Unavailable)?;
-        let pending = &mut touch_run(&mut runs, run_id).pending_calls;
-        // Replace in place on re-record (same call id re-dispatched) so order is
-        // stable; otherwise append.
-        if let Some(existing) = pending
-            .iter_mut()
-            .find(|existing| existing.call_id() == call.call_id())
-        {
-            *existing = call;
-        } else {
-            pending.push(call);
-        }
-        Ok(())
+        self.write(run_id, |calls| calls.record(call))
     }
 
     async fn pending_calls(
         &self,
         run_id: TurnRunId,
     ) -> Result<Vec<PendingExternalCall>, ExternalToolCatalogError> {
-        let runs = self
-            .runs
-            .lock()
-            .map_err(|_| ExternalToolCatalogError::Unavailable)?;
-        Ok(runs
-            .get(&run_id)
-            .map(|entry| entry.pending_calls.clone())
-            .unwrap_or_default())
+        self.existing(run_id, |calls| calls.pending_calls.clone())
     }
 
     async fn clear_pending_call(
@@ -692,14 +687,7 @@ impl ExternalToolCatalog for InMemoryExternalToolCatalog {
         run_id: TurnRunId,
         call_id: &str,
     ) -> Result<(), ExternalToolCatalogError> {
-        let mut runs = self
-            .runs
-            .lock()
-            .map_err(|_| ExternalToolCatalogError::Unavailable)?;
-        if let Some(entry) = runs.get_mut(&run_id) {
-            entry.pending_calls.retain(|call| call.call_id() != call_id);
-        }
-        Ok(())
+        self.existing(run_id, |calls| calls.clear_pending(call_id))
     }
 
     async fn clear(&self, run_id: TurnRunId) -> Result<(), ExternalToolCatalogError> {

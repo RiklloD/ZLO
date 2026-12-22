@@ -111,6 +111,41 @@ async fn restart_cut_turns_continue_once_idle() {
     );
 }
 
+/// A question asked before a clean quit (every update is one) is answered
+/// after it: the parked run is not cut, so nothing says it was interrupted
+/// and its resumption is followed instead of stopped.
+#[tokio::test]
+async fn a_turn_that_waits_on_the_person_is_not_interrupted_by_a_quit() {
+    let h = harness().await;
+    let q = tid("q");
+    h.engine.ensure_thread(&q, &scope(), None).await.unwrap();
+    let store = h.engine.store();
+    store
+        .set_turn_running(&q, Some("r1"), now_ms())
+        .await
+        .unwrap();
+    store
+        .put_live_work(&q, &h.engine.instance_id, &json!({"run_id": "r1"}))
+        .await
+        .unwrap();
+    store
+        .set_awaiting(
+            &q,
+            Some("r1"),
+            crate::inbox::AwaitingKind::Question,
+            now_ms(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(h.engine.prepare_for_shutdown().await.unwrap(), 0);
+    assert_eq!(store.hold(&q).await.unwrap(), None);
+
+    let reopened = open_engine(&h.db).await;
+    reopened.register_runtime(h.rt.clone());
+    reopened.turn_started(&q, Some("r1".into()), now_ms()).await;
+    assert!(h.rt.cancelled.lock().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn usage_limit_parks_task_and_resumes_after_reset() {
     let h = harness().await;

@@ -50,7 +50,7 @@ pub use events::{
 };
 pub use external_tool_catalog::{
     ExternalToolCatalog, ExternalToolCatalogError, ExternalToolSpec, ExternalToolSpecError,
-    InMemoryExternalToolCatalog, PendingExternalCall,
+    FilesystemExternalToolCatalog, InMemoryExternalToolCatalog, PendingExternalCall,
 };
 // The turn vocabulary itself is `ironclaw_host_api::turn`'s, not this crate's:
 // ids, refs, scope/actor/owner, status and its gate correspondence, the event

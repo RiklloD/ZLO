@@ -297,6 +297,20 @@ impl Store {
         .await
     }
 
+    /// Whether `thread`'s turn is parked on a gate in the backend's own
+    /// records: such a turn outlives the process, and the answer resumes it.
+    /// (A CLI's pending approval ends with its process.)
+    pub(crate) async fn is_parked(&self, thread: &ThreadId) -> Result<bool> {
+        let parked = self
+            .row(
+                "SELECT COUNT(*) FROM orch_awaiting WHERE thread_id = ?1",
+                vec![s(thread.as_str())],
+                |r| Cols::new(r).int(),
+            )
+            .await?;
+        Ok(parked.is_some_and(|n| n > 0))
+    }
+
     /// The turn resumed or ended: nothing waits on the person any more.
     pub async fn clear_awaiting(&self, thread: &ThreadId) -> Result<()> {
         self.exec(

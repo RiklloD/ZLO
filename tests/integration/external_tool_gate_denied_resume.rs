@@ -94,42 +94,83 @@ async fn deny_a_parked_call(disclosure: ironclaw_loop_host::ToolDisclosureMode) 
 /// resolution does), and the resumed run hands the model that answer.
 #[tokio::test]
 async fn native_ask_user_answer_reaches_the_model_after_resume() {
-    ask_and_answer(ironclaw_loop_host::ToolDisclosureMode::Off).await;
+    ask_and_answer(ironclaw_loop_host::ToolDisclosureMode::Off, false).await;
 }
 
 /// The same with tool discovery on, as the app runs it.
 #[tokio::test]
 async fn native_ask_user_answer_reaches_the_model_with_tool_discovery_on() {
-    ask_and_answer(ironclaw_loop_host::ToolDisclosureMode::default()).await;
+    ask_and_answer(ironclaw_loop_host::ToolDisclosureMode::default(), false).await;
 }
 
-async fn ask_and_answer(disclosure: ironclaw_loop_host::ToolDisclosureMode) {
-    use ironclaw_assistant::native_questions::{ask_user_spec, pending_question, tool_output};
-    use ironclaw_host_api::agent_plan::{QuestionAnswer, QuestionValue};
-    use ironclaw_turns::ExternalToolCatalog;
+/// The app is updated while the question waits: the run and what it is
+/// parked on are both read back, and the answer goes through.
+#[tokio::test]
+async fn a_native_question_is_answered_after_a_restart() {
+    ask_and_answer(ironclaw_loop_host::ToolDisclosureMode::default(), true).await;
+}
+
+/// The catalog production composes, over `backend`.
+fn durable_catalog(
+    backend: &std::sync::Arc<ironclaw_filesystem::InMemoryBackend>,
+) -> std::sync::Arc<dyn ironclaw_turns::ExternalToolCatalog> {
+    use ironclaw_host_api::mount::{MountGrant, MountPermissions, MountView};
+    use ironclaw_host_api::path::{MountAlias, VirtualPath};
     use std::sync::Arc;
 
-    let catalog: Arc<dyn ExternalToolCatalog> =
-        Arc::new(ironclaw_turns::InMemoryExternalToolCatalog::new());
-    let group = RebornIntegrationGroup::builder()
+    let mounts = MountView::new(vec![MountGrant::new(
+        MountAlias::new("/turns").expect("alias"),
+        VirtualPath::new("/turns").expect("path"),
+        MountPermissions::read_write_list_delete(),
+    )])
+    .expect("mounts");
+    let scope = ironclaw_turns::TurnScope::new(
+        ironclaw_host_api::ids::TenantId::new("tenant").expect("tenant"),
+        None,
+        None,
+        ironclaw_host_api::ids::ThreadId::new("owner").expect("thread"),
+    )
+    .to_resource_scope();
+    Arc::new(ironclaw_turns::FilesystemExternalToolCatalog::new(
+        Arc::new(ironclaw_filesystem::ScopedFilesystem::with_fixed_view(
+            Arc::clone(backend),
+            mounts,
+        )),
+        scope,
+    ))
+}
+
+async fn ask_and_answer(disclosure: ironclaw_loop_host::ToolDisclosureMode, restart: bool) {
+    use ironclaw_assistant::native_questions::{ask_user_spec, pending_question, tool_output};
+    use ironclaw_host_api::agent_plan::{QuestionAnswer, QuestionValue};
+    use reborn_support::builder::StorageMode;
+    use std::sync::Arc;
+
+    let backend = Arc::new(ironclaw_filesystem::InMemoryBackend::new());
+    let mut group = RebornIntegrationGroup::builder()
+        .storage(StorageMode::LibSql)
         .with_external_tools_for_test(vec![ask_user_spec().expect("valid ask_user spec")])
-        .with_external_tool_catalog_for_test(Arc::clone(&catalog))
+        .with_external_tool_catalog_for_test(durable_catalog(&backend))
         .with_tool_disclosure_mode(disclosure)
         .builtin_tools()
         .await
         .expect("ask_user group builds");
-    let harness = group
+    let asks = RebornScriptedReply::tool_call(
+        "ask_user",
+        json!({"questions": [{
+            "question": "Which database?",
+            "options": [{"label": "Postgres"}, {"label": "SQLite"}]
+        }]}),
+    );
+    let ends = || RebornScriptedReply::text("Going with SQLite.");
+    let script = if restart {
+        vec![asks]
+    } else {
+        vec![asks, ends()]
+    };
+    let mut harness = group
         .thread("conv-native-ask-user")
-        .script([
-            RebornScriptedReply::tool_call(
-                "ask_user",
-                json!({"questions": [{
-                    "question": "Which database?",
-                    "options": [{"label": "Postgres"}, {"label": "SQLite"}]
-                }]}),
-            ),
-            RebornScriptedReply::text("Going with SQLite."),
-        ])
+        .script(script)
         .build()
         .await
         .expect("thread builds");
@@ -143,7 +184,22 @@ async fn ask_and_answer(disclosure: ironclaw_loop_host::ToolDisclosureMode) {
         .await
         .expect("ask_user parks the run");
     let gate_ref = blocked.gate_ref.expect("parked run carries a gate ref");
+    if restart {
+        drop(harness);
+        group = group
+            .restart_planned_runtime()
+            .await
+            .expect("the runtime restarts over its durable state");
+        harness = group
+            .thread("conv-native-ask-user")
+            .script([ends()])
+            .build()
+            .await
+            .expect("thread rebuilds");
+    }
 
+    // A catalog that has seen nothing of it, as after a restart.
+    let catalog = durable_catalog(&backend);
     let (call_id, form) = pending_question(catalog.as_ref(), run_id)
         .await
         .expect("catalog read")

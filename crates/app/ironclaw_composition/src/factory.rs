@@ -193,7 +193,7 @@ use ironclaw_triggers::{
 };
 use ironclaw_trust::{AdminConfig, AdminEntry, HostTrustAssignment, HostTrustPolicy};
 use ironclaw_turn_runner::runtime::ProcessRuntimeSystem;
-use ironclaw_turns::{ExternalToolCatalog, InMemoryExternalToolCatalog};
+use ironclaw_turns::ExternalToolCatalog;
 use secrecy::SecretString;
 
 mod auth_engine_assembly;
