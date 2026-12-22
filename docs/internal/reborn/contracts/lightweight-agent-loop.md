@@ -136,7 +136,9 @@ contract rather than minting synthetic conversation state.
 `builtin.result_read` is the single continuation surface: legacy reads return
 UTF-8-safe byte chunks, while a request carrying `json_pointer` returns a
 shallow, bounded JSON page with exact omitted-node pointers and continuation
-arguments. JSON selection is a read-time/model-facing projection, not an
+arguments. An omitted string or array also shows its beginning (`head`), as far
+as the page has room, and the offset it ends at (`next_offset`); a head passes
+the same credential redaction as the page's content. JSON selection is a read-time/model-facing projection, not an
 alternative writer or stored representation. A `limit` applies only to object
 or array selections; there is no recursive value shrinking.
 
