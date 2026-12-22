@@ -370,12 +370,30 @@ fn clip(words: String, max: usize) -> String {
     format!("{}…", cut[..end].trim_end_matches([',', ';', ':', '.']))
 }
 
+/// A line up to a heading that was run into it. (A long answer comes with
+/// its line breaks gone, and where such a heading ends nobody can tell.)
+fn before_heading(line: &str) -> &str {
+    let mut from = 0;
+    while let Some(i) = line[from..].find(" #") {
+        let at = from + i; // safety: `find` gives the start of an ASCII match
+        let (before, mark) = line.split_at(at);
+        let after = mark[1..].trim_start_matches('#');
+        // One alone may be anything ("C # too"), unless a sentence ended.
+        let sure = mark.starts_with(" ##") || before.ends_with(['.', '!', '?', ':']);
+        if sure && after.starts_with(' ') && !before.trim().is_empty() {
+            return before;
+        }
+        from = at + 2;
+    }
+    line
+}
+
 /// The lines of `text` that state something, headings only when nothing
 /// else does.
 fn stated(text: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut heading = None;
-    for raw in text.lines() {
+    for raw in text.lines().map(before_heading) {
         match classify(raw) {
             Line::Words(w) => words.push(plain(w)),
             Line::Heading(h) => {
@@ -466,6 +484,20 @@ mod tests {
         ] {
             assert_eq!(brief(written), said);
         }
+    }
+
+    #[test]
+    fn a_heading_run_into_a_line_ends_it() {
+        let flat = "The run worked. ## New finds **Two people, whole 3 to 3.";
+        assert_eq!(gist(flat), "The run worked.");
+        assert_eq!(told(flat), ("The run worked.".into(), None));
+        assert_eq!(
+            brief("Issue #12 is closed, C # too"),
+            "Issue #12 is closed, C # too"
+        );
+        assert_eq!(brief("## Only a heading"), "Only a heading");
+        assert_eq!(brief("  # Indented"), "Indented");
+        assert_eq!(brief("Fixed é #é and #7"), "Fixed é #é and #7");
     }
 
     #[test]
