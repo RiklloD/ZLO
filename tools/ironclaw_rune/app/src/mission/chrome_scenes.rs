@@ -1,6 +1,6 @@
-//! Scenes of the chrome round the garden: the right panel with nothing
-//! selected, the sidebar docked and peeking, and the sheets a day does not
-//! always bring.
+//! Scenes of the chrome round the garden: the left column docked and
+//! peeking, and the sheets a day does not always bring. The column's own
+//! places are in `desk/scenes.rs`.
 
 use zlo_client::mission::{MapProjectState as P, MapTaskState as T};
 
@@ -12,11 +12,10 @@ use crate::state::State;
 
 const MINUTE: i64 = 60_000;
 
-/// `mission-now`: nothing selected, the right panel open.
+/// `mission-now`: nothing selected, the column on what is going on.
 pub fn now(s: &mut State) {
     scene(s, day_busy());
-    s.mission.now = true;
-    s.mission.rig.still();
+    dock(s);
 }
 
 /// `mission-file`: the map saved in the file `ZLO_SCENE_MAP` names (what
@@ -39,11 +38,10 @@ pub fn from_file(s: &mut State) {
 /// `mission-now-quiet`: the same, when nothing goes on.
 pub fn now_quiet(s: &mut State) {
     scene(s, empty());
-    s.mission.now = true;
-    s.mission.rig.still();
+    dock(s);
 }
 
-/// `mission-sidebar`: the profiles docked beside the garden, one entered.
+/// `mission-sidebar`: the column docked beside the garden, a planet entered.
 pub fn sidebar(s: &mut State) {
     scene(s, day_busy());
     dock(s);
@@ -51,17 +49,14 @@ pub fn sidebar(s: &mut State) {
     s.mission.rig.still();
 }
 
-/// `mission-sidebar-many`: twenty profiles in three sections, docked.
+/// `mission-sidebar-many`: twenty profiles in three sections, and the column.
 pub fn sidebar_many(s: &mut State) {
     super::fixtures::crowded(s);
     dock(s);
 }
 
 fn dock(s: &mut State) {
-    s.prefs.sidebar_hidden = false;
-    s.workspace.sidebar = crate::workspace::sidebar_pane(&s.prefs);
-    s.mission.size[0] -= s.workspace.sidebar.width();
-    s.mission.rig.still();
+    super::desk::scenes::dock(s, super::desk::Place::Activity);
 }
 
 /// `mission-sidebar-peek`: folded, brought out by the window's left edge.
@@ -150,8 +145,7 @@ pub fn one(s: &mut State) {
     let id = map.profiles[0].profile_id.clone();
     map.attention.retain(|a| a.profile_id == id);
     scene(s, map);
-    s.mission.now = true;
-    s.mission.rig.still();
+    dock(s);
 }
 
 /// `mission-none`: no profile at all.
@@ -160,7 +154,6 @@ pub fn none(s: &mut State) {
     map.profiles.clear();
     scene(s, map);
     dock(s);
-    s.mission.now = true;
 }
 
 /// `mission-drawer`: sixty projects in one profile with a long name, and

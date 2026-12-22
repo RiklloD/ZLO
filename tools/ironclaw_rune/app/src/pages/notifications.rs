@@ -264,6 +264,70 @@ fn toggle_channel(s: &mut State, id: RebornOutboundDeliveryTargetId) {
     );
 }
 
+/// One notification of any connected computer, as a short list elsewhere
+/// (Mission Control's column) shows it.
+pub(crate) struct Entry<'a> {
+    /// The computer it is on, when that is not the one in use: its key and
+    /// name.
+    pub on: Option<(String, String)>,
+    pub item: &'a ProductNotification,
+    pub unread: bool,
+    /// Its thread's title.
+    pub thread: Option<String>,
+}
+
+/// The newest notifications of every connected computer.
+pub(crate) fn entries(s: &State) -> Vec<Entry<'_>> {
+    let this = &s.pages.notifications;
+    let mut out: Vec<Entry<'_>> = this
+        .shown()
+        .map(|item| Entry {
+            on: None,
+            unread: this.unread(item),
+            thread: thread_of(item).and_then(|id| crate::workspace::title_of(s, id)),
+            item,
+        })
+        .collect();
+    for peer in crate::remote::peers::list(s) {
+        if peer.conn != crate::remote::peers::PeerConn::Ready {
+            continue;
+        }
+        let key = peer.computer.key();
+        for item in &peer.notifications {
+            if this.peer_archived(&key, &item.id) {
+                continue;
+            }
+            let title = |id: &str| {
+                let rows = &peer.inbox.as_ref()?.rows;
+                rows.iter().find(|r| r.thread_id == id)?.title.clone()
+            };
+            out.push(Entry {
+                on: Some((key.clone(), peer.computer.label())),
+                unread: this.peer_unread(&key, item),
+                thread: thread_of(item).and_then(title),
+                item,
+            });
+        }
+    }
+    out.sort_by_key(|e| std::cmp::Reverse(e.item.created_at));
+    out
+}
+
+/// The person looked at one in such a list. `on` is its computer, when that
+/// is not the one in use.
+pub(crate) fn seen(s: &mut State, on: Option<&str>, id: &str) {
+    let id = id.to_string();
+    let mark = id.clone();
+    let read = move |c: Client| async move { c.mark_notification_read(&mark).await };
+    match on {
+        None => mutate(s, Change::Read(id), read),
+        Some(key) => {
+            let computer = key.to_string();
+            mutate_peer(s, PeerChange::Read { computer, id }, read)
+        }
+    }
+}
+
 fn render_channels(s: &State, k: &Kit) -> El {
     let p = &s.palette;
     let mut d = col()
@@ -342,7 +406,7 @@ fn archive(s: &mut State, id: String) {
     });
 }
 
-fn mark_all_read(s: &mut State) {
+pub(crate) fn mark_all_read(s: &mut State) {
     let focused_has_unread = s.workspace.focused_unread > 0
         || s.pages
             .notifications

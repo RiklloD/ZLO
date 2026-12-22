@@ -290,9 +290,64 @@ fn classify(raw: &str) -> Line<'_> {
 }
 
 /// `line` without the marks markdown wraps words in, its spaces collapsed.
+/// A link is said by its words or its site, and a file by its name.
 fn plain(line: &str) -> String {
+    let line = unlinked(line);
     let bare: String = line.chars().filter(|c| !matches!(c, '*' | '`')).collect();
-    bare.split_whitespace().collect::<Vec<_>>().join(" ")
+    let words = bare.split_whitespace().map(address);
+    words.collect::<Vec<_>>().join(" ")
+}
+
+/// `[words](where)` as its words.
+fn unlinked(line: &str) -> String {
+    let (mut out, mut rest) = (String::with_capacity(line.len()), line);
+    while let Some((before, link)) = rest.split_once('[') {
+        let parts = link
+            .split_once("](")
+            .filter(|(words, _)| !words.contains(['[', ']']))
+            .and_then(|(words, to)| Some((words, to.split_once(')')?.1)));
+        // A picture is no words at all.
+        out.push_str(match parts {
+            Some(_) => before.strip_suffix('!').unwrap_or(before),
+            None => before,
+        });
+        match parts {
+            Some((_, after)) if before.ends_with('!') => rest = after,
+            Some((words, after)) => {
+                out.push_str(words);
+                rest = after;
+            }
+            None => {
+                out.push('[');
+                rest = link;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A web address as its site, a long path as the file it ends in; the marks
+/// around it stay, and any other word is itself.
+fn address(word: &str) -> String {
+    let core = word.trim_matches(|c| "()<>\"'\u{201c}\u{201d},;:.!?".contains(c));
+    let short = match core
+        .strip_prefix("https://")
+        .or_else(|| core.strip_prefix("http://"))
+    {
+        Some(site) => {
+            let host = site.split(['/', '?', '#']).next().unwrap_or(site);
+            host.strip_prefix("www.").unwrap_or(host)
+        }
+        None if (core.starts_with('/') || core.starts_with("~/"))
+            && core.matches('/').count() > 2 =>
+        {
+            let named = core.trim_end_matches('/');
+            named.rsplit('/').next().unwrap_or(named)
+        }
+        None => return word.to_string(),
+    };
+    word.replacen(core, short, 1)
 }
 
 /// `words` in at most `max` characters: the whole sentences that fit, or, when
@@ -388,6 +443,29 @@ mod tests {
         assert_eq!(brief("# Only a heading"), "Only a heading");
         assert_eq!(brief("| a | b |\n|---|---|"), "");
         assert!(!brief(RESULT).contains('\n'));
+    }
+
+    #[test]
+    fn a_link_is_said_by_its_words_or_its_site_and_a_file_by_its_name() {
+        for (written, said) in [
+            (
+                "Merged as [PR 41](https://github.com/x/y/pull/41), see [a](b) too.",
+                "Merged as PR 41, see a too.",
+            ),
+            (
+                "The preview is up at https://www.techclub.dev/preview?x=1.",
+                "The preview is up at techclub.dev.",
+            ),
+            (
+                "It is in `/home/me/work/site/notes.md`, and in ~/notes.",
+                "It is in notes.md, and in ~/notes.",
+            ),
+            ("Take a[0] and [x] ![shot](/a/b.png)", "Take a[0] and [x]"),
+            ("Half a [link](https://a.b", "Half a [link](https://a.b"),
+            ("Either/or, 3 / 4 / 5 / 6", "Either/or, 3 / 4 / 5 / 6"),
+        ] {
+            assert_eq!(brief(written), said);
+        }
     }
 
     #[test]

@@ -141,6 +141,8 @@ pub struct WorkspaceState {
     /// Whether the "New threads start on" select menu on Settings → Computers
     /// is open.
     pub default_computer_menu: bool,
+    /// The settings were opened from Mission Control: Back goes there.
+    pub from_mission: bool,
     /// The settings sidebar's search (`settings_nav::search`).
     pub settings_search: rune::TextEdit,
     /// The ⌘K menu while open.
@@ -212,6 +214,7 @@ impl Default for WorkspaceState {
             carried_draft: None,
             default_computer_menu: false,
             settings_search: rune::TextEdit::default(),
+            from_mission: false,
             command: None,
             command_opens: 0,
             started: None,
@@ -428,13 +431,19 @@ pub fn show(s: &mut State, page: Page) {
     // were left (Back, Esc, ⌘K, a sidebar thread).
     if !in_settings(s) {
         s.workspace.settings_search = rune::TextEdit::default();
+        s.workspace.from_mission = s.page == Page::Mission;
     }
     s.page = page;
     crate::pages::opened(s, page);
 }
 
-/// Leave settings for the open thread, or the new-thread screen.
+/// Leave settings for where the person came from: Mission Control, else the
+/// open thread, or the new-thread screen.
 pub fn back_to_threads(s: &mut State) {
+    if in_settings(s) && std::mem::take(&mut s.workspace.from_mission) {
+        crate::mission::back_from_settings(s);
+        return;
+    }
     match active_id(s).map(str::to_string) {
         Some(id) => open_thread(s, id),
         None => draft::open(s),

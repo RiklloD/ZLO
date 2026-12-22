@@ -183,6 +183,14 @@ impl Peers {
         }
     }
 
+    /// Give a fixture's peer its notifications.
+    pub fn notify_fixture(&mut self, key: &str, items: Vec<ProductNotification>) {
+        if let Some(peer) = self.get_mut(key) {
+            peer.unread_count = items.iter().filter(|n| n.read_at.is_none()).count();
+            peer.notifications = items;
+        }
+    }
+
     fn get(&self, key: &str) -> Option<&Peer> {
         self.entries.iter().find(|p| p.key() == key)
     }

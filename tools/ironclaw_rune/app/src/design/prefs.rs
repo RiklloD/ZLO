@@ -175,6 +175,8 @@ pub struct Prefs {
     pub mission_park_hours: u32,
     /// How far "needs you" escalates (`MissionPresenceMode`).
     pub mission_presence: zlo_client::mission::MissionPresenceMode,
+    /// The place Mission Control's left column was last on (`Place::id`).
+    pub mission_place: String,
 }
 
 impl Default for Prefs {
@@ -233,6 +235,7 @@ impl Default for Prefs {
             mission_settle_hours: 4,
             mission_park_hours: 48,
             mission_presence: Default::default(),
+            mission_place: String::new(),
         }
     }
 }

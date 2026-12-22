@@ -456,7 +456,7 @@ fn follow(s: &mut State, way: &Way, tx: &mut Tx) {
         Way::Next => {
             round::next(s, tx);
         }
-        Way::Everything => s.mission.now = true,
+        Way::Everything => super::desk::show(s, super::desk::Place::Activity, tx),
         Way::Talk => talk::open(s, tx),
     }
 }

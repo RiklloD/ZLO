@@ -1,5 +1,5 @@
-//! Ways to a thing that is not a press on it: the sections, the sidebar's
-//! tree, the command menu.
+//! Ways to a thing that is not a press on it: the sections, the keyboard's
+//! walk, the command menu.
 
 use rune::Key;
 use zlo_client::mission::MapTaskState;
@@ -106,18 +106,15 @@ fn going_to_a_planet_outside_the_section_opens_the_garden_again() {
 }
 
 #[test]
-fn the_sidebars_tree_is_walked_and_entered_with_the_keyboard() {
-    let mut rt = runtime(|s| {
-        calm(s);
-        s.workspace.sidebar.set_open(true);
-    });
+fn the_garden_is_walked_and_entered_with_the_keyboard_without_a_list() {
+    let mut rt = runtime(calm);
     key(&mut rt, Key::Down);
     key(&mut rt, Key::Down);
     let cursor = |rt: &Runtime<State>| rt.state.mission.cursor.clone();
     assert_eq!(cursor(&rt), Some(NodeId::Profile("mobile".into())));
     key(&mut rt, Key::Enter);
     assert_eq!(focus(&rt), Some("mobile"));
-    // Its projects and tasks are rows now.
+    // Its projects and tasks are stops now.
     key(&mut rt, Key::Tab);
     assert_eq!(cursor(&rt), Some(project("mob-rel")));
     key(&mut rt, Key::Tab);
@@ -132,34 +129,9 @@ fn the_sidebars_tree_is_walked_and_entered_with_the_keyboard() {
 }
 
 #[test]
-fn the_sidebar_shows_the_row_the_cursor_goes_to_however_long_it_is() {
-    let mut rt = runtime(|s| {
-        dense::focused(s);
-        s.workspace.sidebar.set_open(true);
-    });
-    key(&mut rt, Key::Up);
-    land(&mut rt);
-    let cursor = rt.state.mission.cursor.as_ref().expect("a cursor").key();
-    let [_, top, _, height] = rect(&rt, "mc-index");
-    let [_, y, _, h] = rect(&rt, &format!("mc-ix-{cursor}"));
-    assert!(
-        y >= top && y + h <= top + height,
-        "{cursor} is off the page"
-    );
-}
-
-#[test]
-fn a_row_under_the_pointer_points_at_its_planet() {
-    let mut rt = runtime(|s| {
-        fixtures::focused(s);
-        s.workspace.sidebar.set_open(true);
-    });
-    let at = middle(&rt, "mc-ix-mc-core-club");
-    rt.pointer_move(at.0, at.1);
-    rt.frame(TICK);
-    let club = NodeId::Profile("club".into());
-    assert_eq!(rt.state.mission.hover, Some(club));
-    // Gone from the map, it is pointed at no longer.
+fn what_is_pointed_at_and_leaves_the_map_is_pointed_at_no_longer() {
+    let mut rt = runtime(fixtures::focused);
+    rt.update(|s, _| s.mission.hover = Some(NodeId::Profile("club".into())));
     remap(&mut rt, |map| {
         map.profiles.retain(|p| p.profile_id != "club")
     });

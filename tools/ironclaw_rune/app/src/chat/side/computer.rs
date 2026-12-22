@@ -31,7 +31,7 @@ use crate::state::{Page, State};
 /// How often a shown computer is read.
 const POLL: Duration = Duration::from_secs(2);
 /// Readings the CPU strip keeps: two minutes of them.
-pub(super) const STRIP: usize = 60;
+pub(crate) const STRIP: usize = 60;
 /// A reading older than this is not shown as the computer's load now.
 const FRESH_FOR: Duration = Duration::from_secs(10);
 /// A read asked for longer ago than this is taken as lost (a computer
@@ -42,8 +42,8 @@ const CPU_SMOOTH: usize = 5;
 /// From this pane width two computers sit side by side.
 const SPLIT_MIN: f32 = 640.;
 
-const GIB: f64 = 1024. * 1024. * 1024.;
-const GB: f64 = 1e9;
+pub(crate) const GIB: f64 = 1024. * 1024. * 1024.;
+pub(crate) const GB: f64 = 1e9;
 
 /// The tab's memory (`s.workspace.computer`).
 #[derive(Default)]
@@ -91,7 +91,7 @@ impl Load {
 
 /// How hard one resource is pressed.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub(super) enum Pressure {
+pub(crate) enum Pressure {
     Calm,
     High,
     Critical,
@@ -109,7 +109,7 @@ impl Pressure {
 
 /// CPU in use, 0..=1: the measured share, or (from a backend that reports
 /// none) the load average over the cores.
-pub(super) fn cpu_share(r: &EnvironmentResources) -> f64 {
+pub(crate) fn cpu_share(r: &EnvironmentResources) -> f64 {
     r.cpu_usage
         .unwrap_or_else(|| {
             if r.cpu_count == 0 {
@@ -130,13 +130,13 @@ pub(super) fn cpu_pressure(share: f64) -> Pressure {
 }
 
 /// Memory in use, 0..=1; `None` when the computer reported no size.
-pub(super) fn memory_share(r: &EnvironmentResources) -> Option<f64> {
+pub(crate) fn memory_share(r: &EnvironmentResources) -> Option<f64> {
     (r.memory_total_bytes > 0).then(|| {
         1. - r.memory_available_bytes.min(r.memory_total_bytes) as f64 / r.memory_total_bytes as f64
     })
 }
 
-pub(super) fn memory_pressure(share: f64) -> Pressure {
+pub(crate) fn memory_pressure(share: f64) -> Pressure {
     match share {
         s if s >= 0.93 => Pressure::Critical,
         s if s >= 0.85 => Pressure::High,
@@ -146,7 +146,7 @@ pub(super) fn memory_pressure(share: f64) -> Pressure {
 
 /// Disk in use, 0..=1; `None` when the computer reported no disk (an
 /// older backend, or a platform it cannot read).
-pub(super) fn disk_share(r: &EnvironmentResources) -> Option<f64> {
+pub(crate) fn disk_share(r: &EnvironmentResources) -> Option<f64> {
     (r.disk_total_bytes > 0).then(|| {
         1. - r.disk_available_bytes.min(r.disk_total_bytes) as f64 / r.disk_total_bytes as f64
     })
@@ -154,7 +154,7 @@ pub(super) fn disk_share(r: &EnvironmentResources) -> Option<f64> {
 
 /// A disk is pressed by how little is left, as a share and in bytes: 5%
 /// of a large disk is still room to work in.
-pub(super) fn disk_pressure(r: &EnvironmentResources) -> Pressure {
+pub(crate) fn disk_pressure(r: &EnvironmentResources) -> Pressure {
     let Some(used) = disk_share(r) else {
         return Pressure::Calm;
     };
@@ -171,7 +171,7 @@ pub(super) fn disk_pressure(r: &EnvironmentResources) -> Pressure {
 
 /// "14.7 GB": memory in binary units and disks in decimal ones, as macOS
 /// itself counts them.
-pub(super) fn amount(bytes: u64, unit: f64) -> String {
+pub(crate) fn amount(bytes: u64, unit: f64) -> String {
     let gb = bytes as f64 / unit;
     let step = if unit == GIB { 1024. } else { 1000. };
     match gb {
@@ -187,7 +187,7 @@ pub(super) fn amount(bytes: u64, unit: f64) -> String {
 const HOT_C: f64 = 85.;
 const CRITICAL_C: f64 = 95.;
 
-pub(super) fn temperature_pressure(celsius: f64) -> Pressure {
+pub(crate) fn temperature_pressure(celsius: f64) -> Pressure {
     match celsius {
         c if c >= CRITICAL_C => Pressure::Critical,
         c if c >= HOT_C => Pressure::High,
@@ -206,6 +206,11 @@ fn percent(share: f64) -> String {
 // ── reading ──
 
 fn visible(s: &State) -> bool {
+    if s.page == Page::Mission {
+        return crate::workspace::window_active(s)
+            && !crate::design::look::saving(s)
+            && crate::mission::shows_computers(s);
+    }
     s.chat.is_some()
         && s.page == Page::Chat
         && crate::workspace::window_active(s)
@@ -216,7 +221,7 @@ fn visible(s: &State) -> bool {
 
 /// The tab was shown, or its Refresh pressed: read now, and keep reading
 /// while it shows. Also looks for computers that were asleep.
-pub(super) fn load(s: &mut State) {
+pub(crate) fn load(s: &mut State) {
     machines::load(s);
     if s.workspace.computer.polling {
         read_all(s);
@@ -325,9 +330,37 @@ fn land(s: &mut State, key: &str, result: Result<EnvironmentResources, ClientErr
     }
 }
 
+/// What a connected computer said last, while that is recent.
+pub(crate) struct Reading<'a> {
+    pub now: &'a EnvironmentResources,
+    /// CPU in use (0..=1) at each reading, oldest first.
+    pub cpu: &'a VecDeque<f32>,
+    /// The CPU now, and how pressed it has been over its last few readings.
+    pub busy: (f64, Pressure),
+}
+
+pub(crate) fn reading<'a>(s: &'a State, key: &str) -> Option<Reading<'a>> {
+    if !matches!(crate::remote::state_of(s, key), EnvState::Connected) {
+        return None;
+    }
+    let load = s.workspace.computer.loads.get(key)?;
+    let now = load.now()?;
+    Some(Reading {
+        now,
+        cpu: &load.cpu,
+        busy: cpu_now(load, now),
+    })
+}
+
+/// The last read of `key` failed: it may be too old to say how loaded it is.
+pub(crate) fn unread(s: &State, key: &str) -> bool {
+    let load = s.workspace.computer.loads.get(key);
+    load.is_some_and(|load| load.failed && load.latest.is_none())
+}
+
 /// A computer's readings for a scene or a test: `cpu` and `temp` are the
 /// strips, oldest first.
-pub(super) fn fixture(
+pub(crate) fn fixture(
     s: &mut State,
     key: &str,
     r: EnvironmentResources,

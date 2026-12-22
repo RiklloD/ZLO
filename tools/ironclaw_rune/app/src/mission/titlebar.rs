@@ -1,18 +1,15 @@
 //! Mission control's part of the titlebar: where the camera is, and at the
-//! right end how the person is reached, the way to the normal view and the
-//! two panels. It is type on the garden itself: nothing is boxed and nothing
+//! right end the way to the normal view and the history. It is type on the garden itself: nothing is boxed and nothing
 //! is coloured, and the ground deepens a little behind it so it stays legible
 //! when the lantern passes under.
 
-use rune::{Color, Cursor, El, Icon, Tx, el, row, text};
+use rune::{Color, Cursor, El, Tx, el, row, text};
 use rune_kit::Kit;
-use zlo_client::mission::MissionPresenceMode;
 
 use super::model::NodeId;
 use super::stage::BAND;
 use super::{optics, pane};
 use crate::design::panels;
-use crate::icons;
 use crate::state::State;
 
 /// Below this width the sections leave the titlebar to the crumbs.
@@ -168,32 +165,6 @@ pub(super) fn band(s: &State, _k: &Kit) -> El {
         .child(actions(s))
 }
 
-/// How the person is reached, as the sign on its button and in words.
-fn presence(mode: MissionPresenceMode) -> (&'static Icon, &'static str) {
-    match mode {
-        MissionPresenceMode::Here => (
-            &icons::BELL,
-            "You are here: Nova nudges you, then notifies this computer",
-        ),
-        MissionPresenceMode::Away => (
-            &icons::SMARTPHONE,
-            "You are away: what waits on you goes to your phone",
-        ),
-        MissionPresenceMode::Quiet => (
-            &icons::MOON,
-            "Quiet: what waits on you only shows in the garden",
-        ),
-    }
-}
-
-fn next_presence(mode: MissionPresenceMode) -> MissionPresenceMode {
-    match mode {
-        MissionPresenceMode::Here => MissionPresenceMode::Away,
-        MissionPresenceMode::Away => MissionPresenceMode::Quiet,
-        MissionPresenceMode::Quiet => MissionPresenceMode::Here,
-    }
-}
-
 /// `All  Dev  Uni`: narrows a crowded garden to one section.
 fn sections(s: &State) -> Vec<El> {
     let m = &s.mission;
@@ -259,19 +230,6 @@ fn toggle(s: &State, key: &str, label: &str, on: bool, ledger: bool) -> El {
 fn actions(s: &State) -> El {
     let p = &s.palette;
     let m = &s.mission;
-    let (sign, help) = presence(s.prefs.mission_presence);
-    let reached = panels::toggle_with(
-        s,
-        "mc-presence",
-        help,
-        rune::icon(sign, 16.)
-            .color(p.text_muted)
-            .group_color(p.text),
-    )
-    .on_press(|s: &mut State| {
-        let next = next_presence(s.prefs.mission_presence);
-        s.update_prefs(|p| p.mission_presence = next);
-    });
     let classic = row()
         .key("mc-classic")
         .h(28.)
@@ -308,12 +266,6 @@ fn actions(s: &State) -> El {
             pane::toggle_history(s);
         })
     });
-    let side = pane::open(s) && !ledger;
-    let label = if side {
-        zlo_client::mac_or!("Hide right panel  ⌥⌘B", "Hide right panel")
-    } else {
-        zlo_client::mac_or!("Show what is going on  ⌥⌘B", "Show what is going on")
-    };
     row()
         .key("mc-titlebar")
         .gap(2.)
@@ -321,12 +273,5 @@ fn actions(s: &State) -> El {
         .pr(12.)
         .no_window_drag()
         .child(classic)
-        .child(reached)
         .children(work)
-        .child(toggle(s, "mc-side-toggle", label, side, false).on_press(
-            |s: &mut State, tx: &mut Tx| {
-                tx.animated();
-                pane::toggle_side(s);
-            },
-        ))
 }

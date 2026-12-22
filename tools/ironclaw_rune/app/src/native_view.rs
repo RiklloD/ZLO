@@ -306,7 +306,10 @@ fn plan(s: &State) -> [Option<(Source, [f32; 4])>; 2] {
     let wanted = if held || s.fixture {
         [None, None]
     } else {
-        crate::chat::side::native_wanted(s)
+        match s.page {
+            crate::state::Page::Mission => [crate::mission::native_wanted(s), None],
+            _ => crate::chat::side::native_wanted(s),
+        }
     };
     let mut ix = 0;
     wanted.map(|source| {
@@ -351,6 +354,7 @@ fn next_change(s: &State) -> Option<Instant> {
     [
         idle_end(hidden),
         crate::chat::side::native_settles_at(s),
+        crate::mission::native_settles_at(s),
         s.native.hold_ends(),
     ]
     .into_iter()
