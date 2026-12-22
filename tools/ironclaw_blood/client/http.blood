@@ -62,6 +62,18 @@ pub fn Client.request(c: Client, method: http.Method, path: str) -> http.ClientR
     }
 }
 
+/// A secure connection that was never made is a computer that isn't there, as in the Rust client.
+/// A refused certificate says so: someone may be answering in its place.
+priv fn from_tls(kind: http.TlsErrorKind, detail: str) -> Failure {
+    match kind {
+        .BadCert | .UnknownCa | .HostnameMismatch | .Expired =>
+            Failure { message: "ZLO's engine isn't answering: its certificate was refused ($detail)", ..Failure.of_kind(.NotThere) }
+        .Disabled => Failure { message: "no secure connection is possible: $detail", ..Failure.of_kind(.NotThere) }
+        .Handshake => Failure.of_kind(.NotThere)
+        .Protocol | .Closed => Failure.of_kind(.CutOff)
+    }
+}
+
 /// The failure a person reads for a transport error.
 pub fn Failure.from_client(e: http.ClientError) -> Failure {
     match e {
@@ -70,7 +82,7 @@ pub fn Failure.from_client(e: http.ClientError) -> Failure {
             .Timeout { phase } => if phase is .Connect { Failure.of_kind(.NotThere) } else { Failure.of_kind(.TooLate) }
             .Cancelled => Failure.of_kind(.Cancelled)
             .InvalidUrl { detail } => Failure.config(detail)
-            .Tls { detail, .. } => Failure { message: "the secure connection failed: $detail", ..Failure.of_kind(.CutOff) }
+            .Tls { kind, detail } => from_tls(kind, detail)
             _ => Failure.of_kind(.CutOff)
         }
         .Response { status, body, kind, .. } => match kind {

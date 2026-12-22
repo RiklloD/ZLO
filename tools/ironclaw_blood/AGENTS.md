@@ -16,6 +16,7 @@ repository root, then the Rust file you are porting, whole.
 | `client/` | `zlo.client` | The gateway client: discovery, calls, event streams, wire types, the transcript reducer. Nothing about windows. | `http`, `toml`, `std` |
 | `kit/` | `zlo.kit` | The design system: palette, type, icons, controls, rich text, Markdown. Nothing about ZLO's data. | `ui` |
 | `host/` | `zlo.host` | The few native calls ZLO makes itself (FFI). | `ui` |
+| `tls/` | `zlo.tls` | `http.Tls` over the system's own TLS library (a small C shim), for computers reached by https. `dev/tls-check` proves what it refuses. | `http` |
 | `app/` | `zlo` | State, messages, screens, the window and the job crew. | all of the above |
 | `gallery/` | `zlo.gallery` | Every control in one window, to check by eye (`--snap OUT.png`, `--page text`). | `zlo.kit` |
 | `probe/` | `zlo.probe` | A command-line check of the client against a running gateway. | `zlo.client` |
