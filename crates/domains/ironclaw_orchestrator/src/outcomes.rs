@@ -161,7 +161,13 @@ pub fn bound_outcome_text(raw: &str, max_chars: usize) -> Option<String> {
         // "4.2 GB" and "notes.md" go on after their dot.
         let after = collapsed.get(at..).unwrap_or_default();
         let after = after.trim_start_matches(['*', '"', '\'', ')', '\u{201d}', '\u{bb}']);
-        after.is_empty() || after.starts_with(char::is_whitespace)
+        // Nor is the "1." of a list an end: what it counts comes after it.
+        let word = prefix
+            .get(..at - 1)
+            .and_then(|head| head.split(' ').next_back());
+        let counts = word
+            .is_some_and(|w| (1..=2).contains(&w.len()) && w.chars().all(|c| c.is_ascii_digit()));
+        after.is_empty() || (!counts && after.starts_with(char::is_whitespace))
     };
     if let Some((byte_idx, ch)) = prefix.char_indices().rev().find(|(idx, c)| {
         matches!(c, '.' | '!' | '?')
@@ -440,6 +446,12 @@ mod tests {
         let two_sentences = "First sentence finishes cleanly right here. Second sentence keeps going well past the limit with extra words.";
         let cut = bound_outcome_text(two_sentences, 60).unwrap();
         assert_eq!(cut, "First sentence finishes cleanly right here.");
+        let list =
+            "I could not ask, the tool is missing. **For you:** 1. Switch it on in the settings";
+        assert_eq!(
+            bound_outcome_text(list, 56).as_deref(),
+            Some("I could not ask, the tool is missing.")
+        );
 
         // A dot inside a number or a name ends nothing, and a link to a file
         // is told by its words: "All three are in [Three quiet flats."
