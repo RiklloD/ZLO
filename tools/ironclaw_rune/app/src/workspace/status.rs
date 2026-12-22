@@ -72,19 +72,18 @@ pub(super) fn bar(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         Conn::Connecting => (p.warning, "Connecting".to_string()),
         Conn::Failed { .. } => (p.danger, "Disconnected".to_string()),
         Conn::Ready => {
-            let host =
-                s.rt.backend
-                    .as_ref()
-                    .map(|b| b.client().connection().base_url.clone())
-                    .unwrap_or_else(|| "127.0.0.1".into());
-            let host = host
-                .trim_start_matches("http://")
-                .trim_start_matches("https://")
-                .trim_end_matches('/')
-                .to_string();
-            (p.text_faint, format!("Connected · {host}"))
+            let on = crate::remote::computer_label(s);
+            (p.text_faint, format!("Connected · {on}"))
         }
     };
+    // Where that is, for whoever wants to know.
+    let address = s.rt.backend.as_ref().map(|b| {
+        let url = b.client().connection().base_url.clone();
+        url.trim_start_matches("http://")
+            .trim_start_matches("https://")
+            .trim_end_matches('/')
+            .to_string()
+    });
     let mut status_dot = ui::dot(dot, 6.);
     if live {
         status_dot = status_dot.cycle(rune::Cycle {
@@ -103,7 +102,10 @@ pub(super) fn bar(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .gap(8.)
         .center_y()
         .child(status_dot)
-        .child(t(label, XS, p.text_faint))
+        .child(match address {
+            Some(address) => t(label, XS, p.text_faint).help(address),
+            None => t(label, XS, p.text_faint),
+        })
         .child(el().grow(1.0));
     if matches!(s.conn, Conn::Ready) {
         bar = bar.child(metrics(s, k, layer));
