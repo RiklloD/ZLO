@@ -489,7 +489,7 @@ async fn environment(
                     return resolved(origin, d, Some(key), rank);
                 }
                 last = Problem::Unreachable(format!(
-                    "The SSH tunnel to {label} is open, but IronClaw isn't answering there. Check that `zlo serve` runs on {label}."
+                    "The SSH tunnel to {label} is open, but ZLO isn't answering there. Check that `zlo serve` runs on {label}."
                 ));
             }
             Err(e) => last = descriptor_problem(&label, &origin, e),
@@ -529,11 +529,11 @@ async fn race_descriptors(
 fn descriptor_problem(label: &str, origin: &str, e: ClientError) -> Problem {
     match e {
         ClientError::Network(_) => Problem::Unreachable(format!(
-            "Could not reach {label} at {}. Check that it is awake, that IronClaw runs there, and that Tailscale is on.",
+            "Could not reach {label} at {}. Check that it is awake, that ZLO runs there, and that Tailscale is on.",
             host_of(origin)
         )),
         ClientError::Api { status: 404, .. } | ClientError::Decode(_) => Problem::Blocked(format!(
-            "IronClaw on {label} is older than this ZLO. Update IronClaw on {label}."
+            "ZLO on {label} is older than this one. Update ZLO on {label}."
         )),
         ClientError::Config(msg) => Problem::Blocked(msg),
         e => Problem::Unreachable(format!("{label}: {e}")),
@@ -1052,7 +1052,7 @@ mod tests {
         let (_, origin, e) = failures.pop().unwrap();
         assert!(matches!(
             descriptor_problem("Mini", &origin, e),
-            Problem::Blocked(m) if m.contains("older than this ZLO")
+            Problem::Blocked(m) if m.contains("older than this one")
         ));
         let (_, origin, e) = failures.pop().unwrap();
         assert!(matches!(

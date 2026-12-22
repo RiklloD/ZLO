@@ -128,7 +128,7 @@ pub(super) fn view(s: &State, k: &Kit) -> StepView {
         Some(Scan::Unsupported) => {
             list = list.child(muted(
                 p,
-                "This IronClaw cannot list projects yet. Skip this step, or update IronClaw on that computer.",
+                "The ZLO there cannot list projects yet. Skip this step, or update ZLO on that computer.",
             ));
         }
         Some(Scan::Ready(scan)) => {

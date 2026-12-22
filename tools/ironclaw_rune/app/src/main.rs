@@ -222,7 +222,7 @@ fn main() {
     // read here, at launch (`design::styles`). The same read seeds the
     // state: preferences come off disk once per launch.
     let prefs = design::prefs::Prefs::load();
-    let translucent = !headless && prefs.translucent;
+    let translucent = !headless && cfg!(target_os = "macos") && prefs.translucent;
     if !headless {
         design::styles::set_window_translucent(translucent);
         design::paper::prewarm_background(&prefs);

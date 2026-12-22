@@ -785,7 +785,7 @@ fn find(s: &mut State, runtime: &'static str, generation: u64, attempt: u32) {
 fn unanswered(runtime: &str, e: &ClientError) -> String {
     let name = known(runtime).map_or(runtime, |k| k.name);
     format!(
-        "{name} is installed, but IronClaw did not answer ({e}). It shows up here once IronClaw finds it."
+        "{name} is installed, but ZLO's backend did not answer ({e}). It shows up here once ZLO finds it."
     )
 }
 
@@ -795,12 +795,14 @@ fn unanswered(runtime: &str, e: &ClientError) -> String {
 fn needs_restart(s: &mut State, runtime: &'static str, generation: u64, flagged: bool) {
     let name = known(runtime).map_or(runtime, |k| k.name);
     let why = if !backend_on_this_mac(s) {
-        format!("{name} is installed. Restart IronClaw on that computer so it finds it.")
+        format!("{name} is installed. Restart ZLO's backend on that computer so it finds it.")
     } else if flagged {
-        format!("{name} is installed. Restart IronClaw to switch to it; threads running now stop.")
+        format!(
+            "{name} is installed. Restart ZLO's backend to switch to it; threads running now stop."
+        )
     } else {
         format!(
-            "{name} is installed, but IronClaw does not see it yet. Restart IronClaw to look again; threads running now stop."
+            "{name} is installed, but ZLO does not see it yet. Restart ZLO's backend to look again; threads running now stop."
         )
     };
     if let Some(install) = s.cli_installs.current_mut(runtime, generation) {
@@ -854,7 +856,7 @@ pub fn restart_now(s: &mut State) {
                 runtime,
                 generation,
                 format!(
-                    "{name} is installed. This app did not start IronClaw, so restart it yourself."
+                    "{name} is installed. This app did not start the backend, so restart it yourself."
                 ),
             );
         }
@@ -914,7 +916,7 @@ fn poll_restarted(s: &mut State, runtime: &'static str, generation: u64, deadlin
                     runtime,
                     generation,
                     format!(
-                        "{name} installed, but IronClaw cannot find `{binary}`. Open a new terminal, check `{binary} --version` runs, then restart IronClaw."
+                        "{name} installed, but ZLO cannot find `{binary}`. Open a new terminal, check `{binary} --version` runs, then restart ZLO's backend."
                     ),
                 );
                 true

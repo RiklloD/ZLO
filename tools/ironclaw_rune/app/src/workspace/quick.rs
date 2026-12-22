@@ -56,7 +56,7 @@ use crate::voice::ui::{Controls, OnPress, Press};
 pub const SHORTCUT: &str = "mod+shift+space";
 const WIDTH: f32 = 640.;
 const HEIGHT: f32 = 132.;
-const PLACEHOLDER: &str = "Ask IronClaw anything…";
+const PLACEHOLDER: &str = "Ask anything…";
 
 /// The main window's side: the quick window's handle, whether it shows,
 /// and the voice mirror of its field.
@@ -270,7 +270,7 @@ pub(crate) fn voice_edit<R>(
 /// The main window's frame hook: send the voice controls to the open quick
 /// composer when they changed. Never changes what the main window shows.
 pub fn poll(s: &mut State) -> bool {
-    if !s.workspace.quick.open {
+    if !s.workspace.quick.open || !s.has_mac_parts() {
         s.workspace.quick.sent_controls = None;
         return false;
     }
@@ -408,7 +408,7 @@ fn card(p: &Palette, input: El, controls: Option<El>) -> El {
         .child(ui::dot(p.accent, 6.))
         .child(
             el().grow(1.0)
-                .child(t("New thread in IronClaw", XS, p.text_faint)),
+                .child(t("New thread in ZLO", XS, p.text_faint)),
         )
         .child(t("↵ send", XS, p.text_faint))
         .child(t("esc close", XS, p.text_faint));

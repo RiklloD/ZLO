@@ -385,7 +385,7 @@ pub fn submit_ssh(s: &mut State) {
         .map_err(|e| match e {
             // The tunnel's own address means nothing to the person.
             PairError::Unreachable(_) | PairError::NotIronClaw(_) => PairError::Other(format!(
-                "The SSH tunnel to {host} is open, but IronClaw isn't answering there. Check that `zlo serve` runs on {host}."
+                "The SSH tunnel to {host} is open, but ZLO isn't answering there. Check that `zlo serve` runs on {host}."
             )),
             e => e,
         })
@@ -775,9 +775,9 @@ pub fn set_run_local(s: &mut State, on: bool) {
         s.remote.tag = super::ConnTag::default();
         s.conn = crate::state::Conn::Failed {
             message: zlo_client::mac_or!(
-                "\"Run IronClaw on this Mac\" is off. Turn it back on here, \
+                "\"Run agents on this Mac\" is off. Turn it back on here, \
                       or start `zlo serve` yourself and try again.",
-                "\"Run IronClaw on this computer\" is off. Turn it back on here, \
+                "\"Run agents on this computer\" is off. Turn it back on here, \
                       or start `zlo serve` yourself and try again."
             )
             .into(),
@@ -940,7 +940,7 @@ pub fn issue_code_for_scope(s: &mut State, scope: PairingScope) {
 /// A route the computer's IronClaw does not have yet.
 fn backend_feature_error(e: &ClientError) -> String {
     if e.is_not_found() {
-        "This computer's IronClaw is too old for pairing. Update it.".into()
+        "This computer's ZLO is too old for pairing. Update it.".into()
     } else {
         e.to_string()
     }
@@ -1050,7 +1050,7 @@ pub fn set_remote_access(s: &mut State, on: bool) {
                     });
                     if restart && !crate::service::restart() {
                         access.note = Some(
-                            zlo_client::mac_or!("Restart IronClaw on this Mac to finish (it was not started by ZLO).", "Restart IronClaw on this computer to finish (it was not started by ZLO).")
+                            zlo_client::mac_or!("Restart ZLO's backend on this Mac to finish (it was not started by ZLO).", "Restart ZLO's backend on this computer to finish (it was not started by ZLO).")
                                 .into(),
                         );
                     }
@@ -1065,8 +1065,8 @@ pub fn set_remote_access(s: &mut State, on: bool) {
 /// `Ok(Some)` after an enable, `Ok(None)` after a disable.
 fn run_remote_command(on: bool) -> Result<Option<EnableReport>, String> {
     let binary = crate::service::backend_binary().ok_or(zlo_client::mac_or!(
-        "ZLO cannot find IronClaw's binary on this Mac.",
-        "ZLO cannot find IronClaw's binary on this computer."
+        "ZLO cannot find its backend program on this Mac.",
+        "ZLO cannot find its backend program on this computer."
     ))?;
     let args: &[&str] = if on {
         &["remote", "enable", "--json"]
@@ -1079,7 +1079,7 @@ fn run_remote_command(on: bool) -> Result<Option<EnableReport>, String> {
     crate::service::set_home_env(&mut cmd, &home);
     let out = cmd
         .output()
-        .map_err(|e| format!("Could not run IronClaw ({}): {e}", binary.display()))?;
+        .map_err(|e| format!("Could not run ZLO's backend ({}): {e}", binary.display()))?;
     let stderr = String::from_utf8_lossy(&out.stderr);
     if !out.status.success() {
         let line = stderr.lines().rev().find(|l| !l.trim().is_empty());
@@ -1088,8 +1088,8 @@ fn run_remote_command(on: bool) -> Result<Option<EnableReport>, String> {
                 if l.contains("unrecognized subcommand") || l.contains("unexpected argument") =>
             {
                 zlo_client::mac_or!(
-                    "This IronClaw has no `remote` command yet. Update IronClaw on this Mac.",
-                    "This IronClaw has no `remote` command yet. Update IronClaw on this computer."
+                    "This ZLO has no `remote` command yet. Update ZLO on this Mac.",
+                    "This ZLO has no `remote` command yet. Update ZLO on this computer."
                 )
                 .into()
             }
@@ -1102,7 +1102,7 @@ fn run_remote_command(on: bool) -> Result<Option<EnableReport>, String> {
     }
     serde_json::from_slice::<EnableReport>(&out.stdout)
         .map(Some)
-        .map_err(|e| format!("IronClaw answered `remote enable` in an unexpected way: {e}"))
+        .map_err(|e| format!("ZLO's backend answered `remote enable` in an unexpected way: {e}"))
 }
 
 /// Read the connected computer's descriptor again (after remote access

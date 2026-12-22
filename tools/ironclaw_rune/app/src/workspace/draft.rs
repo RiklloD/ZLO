@@ -774,7 +774,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>) 
         .children(runs_on::control(s, k, layer))
         .child(attach_button)
         .children(crate::chat::offload::draft_button(s, ready, k))
-        .child(crate::voice::ui::composer_controls(
+        .children(crate::voice::ui::composer_controls(
             s,
             k,
             layer,
@@ -1216,10 +1216,7 @@ mod tests {
         assert!(!in_worktree(&s, &empty_draft("work")), "Local by default");
         s.prefs.thread_worktrees = true;
         let mut draft = empty_draft("work");
-        assert!(
-            in_worktree(&s, &draft),
-            "IronClaw's folder is a git checkout"
-        );
+        assert!(in_worktree(&s, &draft), "ZLO's folder is a git checkout");
         draft.worktree = Some(false);
         assert!(!in_worktree(&s, &draft), "switched to Local");
         let plain = empty_draft("default");

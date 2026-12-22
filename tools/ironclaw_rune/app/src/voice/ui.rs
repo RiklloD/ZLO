@@ -127,7 +127,10 @@ pub fn composer_controls(
     layer: &mut Vec<El>,
     composer: &Composer,
     thread: Option<&str>,
-) -> El {
+) -> Option<El> {
+    if !s.has_mac_parts() {
+        return None;
+    }
     let controls = Controls::of(s, composer);
     let target = composer.clone();
     let owned_thread = thread.map(str::to_string);
@@ -181,7 +184,7 @@ pub fn composer_controls(
         .on_close(|s: &mut State| s.voice.mic_menu = None)
         .build(k, layer)
     };
-    draw(&controls, &s.palette, on, menu)
+    Some(draw(&controls, &s.palette, on, menu))
 }
 
 /// Draw `c` in any window: `on` makes each press's handler in that

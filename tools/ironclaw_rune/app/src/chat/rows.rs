@@ -725,15 +725,13 @@ fn render_gate(s: &State, chat: &ChatState, g: Gate<'_>, k: &Kit) -> El {
                 .child(
                     text(match (g.kind, decision) {
                         (ProductGateKind::Auth, GateDecision::Decline) => {
-                            "Sign-in cancelled, waiting for IronClaw to confirm"
+                            "Sign-in cancelled, waiting for ZLO to confirm"
                         }
                         (ProductGateKind::Auth, GateDecision::Approve { .. }) => {
-                            "Connecting, waiting for IronClaw to confirm"
+                            "Connecting, waiting for ZLO to confirm"
                         }
-                        (_, GateDecision::Decline) => "Declined, waiting for IronClaw to confirm",
-                        (_, GateDecision::Approve { .. }) => {
-                            "Approved, waiting for IronClaw to confirm"
-                        }
+                        (_, GateDecision::Decline) => "Declined, waiting for ZLO to confirm",
+                        (_, GateDecision::Approve { .. }) => "Approved, waiting for ZLO to confirm",
                     })
                     .font(small)
                     .color(p.text_muted),

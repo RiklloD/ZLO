@@ -369,7 +369,7 @@ pub(super) fn view(s: &State, k: &Kit) -> El {
             s,
             &icons::CALENDAR,
             "No routines yet",
-            "Ask IronClaw to run something on a schedule (\"every morning at 8, check…\") or manage automations directly.",
+            "Ask ZLO to run something on a schedule (\"every morning at 8, check…\") or manage automations directly.",
             Some(open_auto),
         );
         return ui::scroll("routines-list", out.child(empty));

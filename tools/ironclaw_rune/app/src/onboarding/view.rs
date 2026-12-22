@@ -486,7 +486,7 @@ fn connect_step(s: &State, k: &Kit) -> StepView {
     if matches!(s.conn, Conn::Failed { .. }) {
         body = body.child(
             text(format!(
-                "Not connected, so setup cannot go on with {}. Pick another computer, or start IronClaw there.",
+                "Not connected, so setup cannot go on with {}. Pick another computer, or start ZLO there.",
                 s.onboarding.computer.label()
             ))
             .font(xs())

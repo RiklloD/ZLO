@@ -675,26 +675,27 @@ pub fn view(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
                 select,
             )
         }))
-        .chain([
-            setting_row(
-                p,
-                "Paper texture",
-                Some("A matte grain over the window, like paper. Auto shows it with Lamplight."),
-                paper_select,
-            ),
+        .chain([setting_row(
+            p,
+            "Paper texture",
+            Some("A matte grain over the window, like paper. Auto shows it with Lamplight."),
+            paper_select,
+        )])
+        // Only macOS blurs what is behind the window.
+        .chain(s.has_mac_parts().then(|| {
             setting_row(
                 p,
                 "Translucent window",
                 Some(translucent_detail(prefs)),
                 translucent,
-            ),
-            setting_row(
-                p,
-                "Frosted menus",
-                Some("Menus and popovers show a blur of what is under them."),
-                frosted,
-            ),
-        ]),
+            )
+        }))
+        .chain([setting_row(
+            p,
+            "Frosted menus",
+            Some("Menus and popovers show a blur of what is under them."),
+            frosted,
+        )]),
     );
 
     let motion_select = select(

@@ -338,7 +338,7 @@ fn render_channels(s: &State, k: &Kit) -> El {
         .child(label("Delivery channels", BASE, 600., p.text))
         .child(para(
             "This app shows notifications itself while it runs. \
-             Pick where else IronClaw should send them.",
+             Pick where else ZLO should send them.",
             XS,
             p.text_muted,
         ));
@@ -827,7 +827,7 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El
         body = body.child(
             empty_state(
                 p,
-                "Nothing here yet. IronClaw lists approvals it needs, failed runs and finished automations here.",
+                "Nothing here yet. Approvals ZLO needs, failed runs and finished automations are listed here.",
             )
             .key("notifications-none"),
         );
@@ -864,7 +864,7 @@ pub fn fixture(s: &mut State) {
     let channels = serde_json::from_value::<Vec<RebornOutboundDeliveryTargetOption>>(
         serde_json::json!([
             {"target": {"target_id": "slack:dm", "channel": "slack", "display_name": "Slack DM",
-                        "description": "A direct message from the IronClaw app."},
+                        "description": "A direct message from the ZLO app."},
              "capabilities": {"final_replies": true, "gate_prompts": true, "auth_prompts": false, "notifications": true}},
             {"target": {"target_id": "web_push", "channel": "web_push", "display_name": "Browser push"},
              "capabilities": {"final_replies": false, "gate_prompts": false, "auth_prompts": false, "notifications": true}}

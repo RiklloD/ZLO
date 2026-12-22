@@ -92,6 +92,8 @@ pub struct State {
     /// A headless scene's fixture state: async replies (gateway, timers)
     /// are dropped so they cannot overwrite it. Set by `scenes.rs`.
     pub fixture: bool,
+    /// On macOS, and in tests: see [`State::has_mac_parts`].
+    pub mac_parts: bool,
     pub workspace: crate::workspace::WorkspaceState,
     /// The open thread, if any.
     pub chat: Option<crate::chat::ChatState>,
@@ -125,6 +127,14 @@ pub struct State {
 }
 
 impl State {
+    /// Whether the parts that only work on macOS are offered: voice,
+    /// SnapShots, folder by folder access, the see-through window. A
+    /// computer that cannot do them says nothing about them. Fixtures have
+    /// them all, so they can be looked at and tested from any computer.
+    pub fn has_mac_parts(&self) -> bool {
+        self.mac_parts || self.fixture
+    }
+
     /// A state with preferences read from disk (tests and benches; the app
     /// reads them once at launch and uses [`State::with_prefs`]).
     #[cfg(test)]
@@ -152,6 +162,7 @@ impl State {
             page: Page::Chat,
             launched: std::time::Instant::now(),
             fixture: false,
+            mac_parts: cfg!(any(target_os = "macos", test)),
             workspace,
             chat: None,
             pages: Default::default(),

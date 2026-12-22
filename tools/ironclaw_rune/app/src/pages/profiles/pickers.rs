@@ -284,7 +284,7 @@ pub(super) fn model_summary(ps: &ProfilesState) -> String {
             .unwrap_or_else(|| id.to_string())
     };
     match (&ps.picks.provider, &ps.picks.model) {
-        (None, None) => "IronClaw default".into(),
+        (None, None) => "ZLO's default".into(),
         (Some(p), None) => format!("{} · its default model", name(p)),
         (Some(p), Some(m)) => format!("{} · {}", pretty_model(m), name(p)),
         (None, Some(m)) => pretty_model(m),
@@ -400,7 +400,7 @@ fn model_popover(s: &State, k: &Kit) -> El {
         .padding(4.0)
         .gap(4.0)
         .child(
-            pick_row(p, "model-none".into(), "IronClaw default".into(), none_on).on_press(
+            pick_row(p, "model-none".into(), "ZLO's default".into(), none_on).on_press(
                 |s: &mut State| {
                     let ps = pr(s);
                     ps.picks.provider = None;

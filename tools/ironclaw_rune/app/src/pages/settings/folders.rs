@@ -92,7 +92,7 @@ fn restart_row(s: &State, k: &Kit) -> El {
         if restarting {
             "Restarting…"
         } else {
-            "Restart IronClaw"
+            "Restart ZLO's backend"
         },
         Btn::Outline,
     )
@@ -104,7 +104,7 @@ fn restart_row(s: &State, k: &Kit) -> El {
         &s.palette,
         "Restart to apply",
         Some(
-            "IronClaw started before this change, so its agents do not have it yet. \
+            "ZLO's backend started before this change, so its agents do not have it yet. \
              Restart it now (threads running now stop), or it applies the next time ZLO starts.",
         ),
         restart.build(k).key("folder-restart"),
@@ -117,10 +117,11 @@ fn restart_now(s: &mut State) {
     }
     if crate::service::restart() {
         crate::cli_install::note_restart(s);
-        s.pages.settings.notice = Some("IronClaw is restarting with the new folder list.".into());
+        s.pages.settings.notice =
+            Some("ZLO's backend is restarting with the new folder list.".into());
     } else {
         s.pages.settings.error =
-            Some("This app did not start IronClaw, so restart it yourself to apply.".into());
+            Some("This app did not start the backend, so restart it yourself to apply.".into());
     }
 }
 

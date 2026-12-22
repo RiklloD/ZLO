@@ -121,7 +121,7 @@ pub fn approvals(s: &State, k: &Kit) -> El {
         .child(group_header(
             p,
             "Approvals",
-            Some("Whether IronClaw asks before a tool changes something."),
+            Some("Whether ZLO asks before a tool changes something."),
         ))
         .child(rows_card(
         p,
@@ -131,7 +131,7 @@ pub fn approvals(s: &State, k: &Kit) -> El {
             Some(if auto {
                 "On: shell commands, file writes and network calls run without asking you. Tools set to Ask below still ask."
             } else {
-                "Off: IronClaw asks before shell commands, file writes and network calls, unless a tool is set to Allow."
+                "Off: ZLO asks before shell commands, file writes and network calls, unless a tool is set to Allow."
             }),
             toggle,
         )],

@@ -313,7 +313,7 @@ pub fn line(s: &State, key: &str, label: &str) -> Option<Line> {
         s.fixture || matches!(super::state_of(s, THIS_MAC), super::EnvState::Connected);
     if !source_ready {
         return Some(Line {
-            text: format!("Agent links need IronClaw running on {THIS_COMPUTER}"),
+            text: format!("Agent links need ZLO's backend running on {THIS_COMPUTER}"),
             tone: Tone::Quiet,
             can_link: false,
             access_here: false,
@@ -413,10 +413,10 @@ fn direction(
         ),
         LinkState::Blocked(Blocker::NotLinked) => format!("{from} → {to} not linked"),
         LinkState::Blocked(Blocker::HolderNeedsUpdate) => {
-            format!("{from} → {to}: update IronClaw on {holder_place}")
+            format!("{from} → {to}: update ZLO on {holder_place}")
         }
         LinkState::Blocked(Blocker::TargetNeedsUpdate) => {
-            format!("{from} → {to}: update IronClaw on {target_place}")
+            format!("{from} → {to}: update ZLO on {target_place}")
         }
         LinkState::Blocked(Blocker::Failed(why)) => {
             format!("{from} → {to} failed: {}", super::first_line(why))

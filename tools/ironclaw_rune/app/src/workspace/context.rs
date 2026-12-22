@@ -145,7 +145,7 @@ fn hsl(h: f32, s: f32, l: f32) -> Color {
 
 pub(super) fn owner_label(owner: &ContextToolOwner) -> String {
     match owner {
-        ContextToolOwner::Builtin => "IronClaw built-ins".into(),
+        ContextToolOwner::Builtin => "ZLO built-ins".into(),
         ContextToolOwner::Mcp(server) => format!("MCP · {server}"),
         ContextToolOwner::Extension(name) => name.clone(),
     }

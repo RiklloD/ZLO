@@ -23,7 +23,7 @@ pub fn stage_snapshot(s: &mut State, snap: Result<Snapshot, String>) {
         Some(limits) => snap.and_then(|snap| {
             snapshot::stage_into(&mut s.snapshot, &mut draft.staged, snap, &limits)
         }),
-        None => Err("ZLO is not connected to IronClaw yet.".into()),
+        None => Err("ZLO is not connected to its backend yet.".into()),
     };
     draft.error = result.err();
     let new = draft.staged.split_off(from);

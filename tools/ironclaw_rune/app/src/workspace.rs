@@ -747,8 +747,8 @@ mod tests {
         assert!(!own.contains("zlo "), "{own}");
         assert!(
             friendly_unreachable("down", false).contains(zlo_client::mac_or!(
-                "Run IronClaw on this Mac",
-                "Run IronClaw on this computer"
+                "Run agents on this Mac",
+                "Run agents on this computer"
             ))
         );
     }

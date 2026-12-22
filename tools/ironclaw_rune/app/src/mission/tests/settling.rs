@@ -154,12 +154,15 @@ fn a_word_about_what_settled_leaves_by_itself() {
             retry: None,
             text: "Settled".into(),
             undo: true,
-            until: Some(Instant::now() + Duration::from_millis(5)),
+            until: Some(Instant::now() + Duration::from_secs(60)),
         });
     });
     rt.frame(TICK);
     assert!(shown(&rt, "mc-toast-undo"));
-    std::thread::sleep(Duration::from_millis(10));
+    // Its time is up.
+    if let Some(toast) = rt.state.mission.toast.as_mut() {
+        toast.until = Some(Instant::now());
+    }
     rt.frame(TICK);
     assert!(rt.state.mission.toast.is_none());
 }

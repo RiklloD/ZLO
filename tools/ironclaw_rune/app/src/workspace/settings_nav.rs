@@ -54,7 +54,7 @@ pub const GROUPS: &[(&str, &[NavPage])] = &[
                 label: "General",
                 blurb: zlo_client::mac_or!(
                     "Startup, updates and SnapShots for ZLO on this Mac.",
-                    "Startup, updates and SnapShots for ZLO on this computer."
+                    "Startup and updates for ZLO on this computer."
                 ),
                 finds: &[
                     "Open at login",
@@ -334,10 +334,7 @@ pub const GROUPS: &[(&str, &[NavPage])] = &[
                 ),
                 finds: &[
                     zlo_client::mac_or!("This Mac", "This computer"),
-                    zlo_client::mac_or!(
-                        "Run IronClaw on this Mac",
-                        "Run IronClaw on this computer"
-                    ),
+                    zlo_client::mac_or!("Run agents on this Mac", "Run agents on this computer"),
                     zlo_client::mac_or!(
                         "Let my other devices use this Mac",
                         "Let my other devices use this computer"
@@ -368,7 +365,7 @@ pub const GROUPS: &[(&str, &[NavPage])] = &[
                 page: Page::Operator,
                 icon: &i::SQUARE_TERMINAL,
                 label: "Operator",
-                blurb: "The IronClaw backend: status, setup, config, logs and the run inspector.",
+                blurb: "ZLO's backend: status, setup, config, logs and the run inspector.",
                 finds: &[
                     "Backend status",
                     "Diagnostics",
@@ -394,13 +391,37 @@ fn projects_enabled(s: &State) -> bool {
 /// The pages this session shows, under their groups.
 fn shown(s: &State) -> impl Iterator<Item = (&'static str, Vec<&'static NavPage>)> + '_ {
     let projects = projects_enabled(s);
+    let mac = s.has_mac_parts();
     GROUPS.iter().map(move |(heading, pages)| {
         let pages = pages
             .iter()
             .filter(|n| projects || n.page != Page::Projects)
+            .filter(|n| mac || n.page != Page::Voice)
             .collect();
         (*heading, pages)
     })
+}
+
+/// Settings on pages every computer has, that only macOS has a row for.
+const MAC_SETTINGS: &[&str] = &[
+    "SnapShots",
+    "Include app text",
+    "SnapShot shortcut",
+    "Screen Recording",
+    "Translucent window",
+    zlo_client::mac_or!("Folders on this Mac", "Folders on this computer"),
+    "Add a folder",
+    "Allow all my files",
+    "Full Disk Access",
+];
+
+/// The settings on a page this computer has.
+fn finds(s: &State, page: &'static NavPage) -> impl Iterator<Item = &'static str> + use<> {
+    let mac = s.has_mac_parts();
+    page.finds
+        .iter()
+        .copied()
+        .filter(move |f| mac || !MAC_SETTINGS.contains(f))
 }
 
 /// Settings pages in sidebar order, under their groups.
@@ -479,10 +500,10 @@ pub fn search(s: &State, query: &str) -> Vec<(&'static str, Vec<Hit>)> {
                         item: n.item(),
                         setting: None,
                     });
-                } else if let Some(f) = n.finds.iter().find(|f| all(f)) {
+                } else if let Some(f) = finds(s, n).find(|f| all(f)) {
                     by_setting.push(Hit {
                         item: n.item(),
-                        setting: Some(*f),
+                        setting: Some(f),
                     });
                 } else if all(n.blurb) {
                     by_setting.push(Hit {
@@ -501,7 +522,7 @@ pub fn search(s: &State, query: &str) -> Vec<(&'static str, Vec<Hit>)> {
 pub fn all_settings(s: &State) -> Vec<(&'static str, &'static NavPage)> {
     shown(s)
         .flat_map(|(_, pages)| pages)
-        .flat_map(|n| n.finds.iter().map(move |f| (*f, n)))
+        .flat_map(|n| finds(s, n).map(move |f| (f, n)))
         .collect()
 }
 
@@ -541,6 +562,27 @@ mod tests {
         assert_eq!(hits[0].1[0].setting, None);
 
         assert!(search(&s, "no such setting zz").is_empty());
+    }
+
+    /// On Linux the page offered Apple Speech and macOS's privacy lists,
+    /// and none of it could work there.
+    #[test]
+    fn what_only_a_mac_can_do_is_not_offered_elsewhere() {
+        let mut s = crate::chat::fixtures::test_state();
+        (s.fixture, s.mac_parts) = (false, false);
+        assert!(settings_pages(&s).iter().all(|(p, ..)| *p != Page::Voice));
+        for name in ["wake word", "snapshot", "translucent", "full disk"] {
+            assert!(search(&s, name).is_empty(), "{name} is offered");
+        }
+        assert!(!search(&s, "open at login").is_empty());
+        let known: Vec<_> = GROUPS
+            .iter()
+            .flat_map(|(_, p)| *p)
+            .flat_map(|n| n.finds)
+            .collect();
+        for name in MAC_SETTINGS {
+            assert!(known.contains(&name), "{name} is no setting");
+        }
     }
 
     /// GPT review: settings always open on the whole list, also when they

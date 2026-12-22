@@ -583,7 +583,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>) -> El {
         body = body.child(
             empty_state(
                 p,
-                "No automations yet. Make one with New automation, or ask IronClaw in a conversation, for example: \"Every weekday at 9:00, summarize my inbox.\"",
+                "No automations yet. Make one with New automation, or ask for one in a conversation, for example: \"Every weekday at 9:00, summarize my inbox.\"",
             )
             .key("automations-empty"),
         );

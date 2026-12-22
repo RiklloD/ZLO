@@ -520,7 +520,7 @@ pub fn view(s: &State, k: &Kit) -> StepView {
     }
     if crate::cli_install::restarting(s) {
         body = body.child(
-            spinner_line(p, k, "Restarting IronClaw so it finds the new agent…")
+            spinner_line(p, k, "Restarting ZLO's backend so it finds the new agent…")
                 .key("agents-restarting")
                 .pt(10.)
                 .transition(motion::reveal()),
@@ -773,7 +773,7 @@ fn install_shown(s: &State, k: &Kit, driver: Driver) -> Option<(String, El)> {
                 if restarting {
                     "Restarting…"
                 } else {
-                    "Restart IronClaw"
+                    "Restart ZLO's backend"
                 },
                 Look::Outline,
             )
@@ -834,7 +834,7 @@ fn terminal_panel(s: &State, k: &Kit, t: &AgentTerminal) -> El {
         }
         TerminalState::Failed(e) => e.clone(),
         TerminalState::Remote(host) if t.install => format!(
-            "Run this in a terminal on {host}, then restart IronClaw there so it finds the agent. Close this when it is done."
+            "Run this in a terminal on {host}, then restart ZLO's backend there so it finds the agent. Close this when it is done."
         ),
         TerminalState::Remote(host) => format!(
             "Run this in a terminal on {host}. Close this when it is done."

@@ -97,7 +97,7 @@ pub(super) fn section(s: &State, k: &Kit) -> El {
         rune::icon(&crate::icons::BOT, 16.).color(p.text_muted),
         "Connect a provider instead",
         Some(
-            text("No CLI needed: IronClaw's own agent runs on your ChatGPT plan or an API key.")
+            text("No CLI needed: ZLO's own agent runs on your ChatGPT plan or an API key.")
                 .font(xs())
                 .color(p.text_muted)
                 .wrap(),

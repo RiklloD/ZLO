@@ -652,8 +652,8 @@ impl LiveMachine {
                 Err(_) => self.live.clone().ok_or_else(|| {
                     UpdateCallError::Unreachable(
                         zlo_client::mac_or!(
-                            "IronClaw isn't running on this Mac",
-                            "IronClaw isn't running on this computer"
+                            "ZLO's backend isn't running on this Mac",
+                            "ZLO's backend isn't running on this computer"
                         )
                         .into(),
                     )

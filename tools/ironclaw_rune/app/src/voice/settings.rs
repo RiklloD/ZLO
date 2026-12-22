@@ -280,7 +280,7 @@ fn fixture_preview(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .radius(16.)
         .fill(p.surface_card)
         .child(chips)
-        .child(super::ui::composer_controls(
+        .children(super::ui::composer_controls(
             s,
             k,
             layer,

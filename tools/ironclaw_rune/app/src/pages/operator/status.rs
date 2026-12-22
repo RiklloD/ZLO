@@ -165,7 +165,7 @@ fn render_service(s: &State, k: &Kit) -> El {
                 col()
                     .grow(1.)
                     .min_w(0.)
-                    .child(text("IronClaw service").font(body_semibold()).color(p.text))
+                    .child(text("Backend service").font(body_semibold()).color(p.text))
                     .child(muted(p, format!("Gateway answering at {base_url}"))),
             )
             .child(outlined_tag(p, Tone::Success, "Running"))
@@ -209,7 +209,7 @@ fn render_service(s: &State, k: &Kit) -> El {
             confirm_row(
                 s,
                 k,
-                "Stop IronClaw? Chats and automations stop, and this app loses its connection. \"Try again\" on the connect screen starts it back up.".into(),
+                "Stop ZLO's backend? Chats and automations stop, and this app loses its connection. \"Try again\" on the connect screen starts it back up.".into(),
                 button_sized("Stop", Look::Danger, Size::Small).on_press(|s: &mut State| {
                     service_action(s, RebornOperatorServiceLifecycleAction::Stop)
                 }),

@@ -157,8 +157,7 @@ pub fn load_links(s: &mut State) {
             l.loading = false;
             l.links = Some(result.map(|list| list.links).map_err(|e| {
                 if e.is_not_found() {
-                    "This computer's IronClaw is too old for linked environments. Update it."
-                        .to_string()
+                    "This computer's ZLO is too old for linked environments. Update it.".to_string()
                 } else {
                     e.to_string()
                 }

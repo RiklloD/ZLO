@@ -129,7 +129,7 @@ fn a_live_mic_is_sampled_on_its_tick_and_never_while_still() {
 fn pill_view(s: &State, _: &mut rune::Cx<State>) -> rune::El {
     let k = crate::design::kit(&s.palette);
     let mut layer = Vec::new();
-    rune::col().child(super::ui::composer_controls(
+    rune::col().children(super::ui::composer_controls(
         s,
         &k,
         &mut layer,

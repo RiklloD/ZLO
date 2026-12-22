@@ -8,6 +8,7 @@
 mod appearance;
 mod compaction;
 mod folders;
+mod mission;
 #[cfg(test)]
 mod motion_tests;
 #[cfg(test)]
@@ -16,7 +17,6 @@ pub mod session_import;
 mod snapshots;
 mod tools;
 mod traces;
-mod mission;
 mod worktrees;
 
 use std::collections::HashSet;
@@ -383,7 +383,7 @@ pub fn view(s: &State, page: Page, _cx: &mut Cx<State>, k: &Kit, layer: &mut Vec
                 Some("Updates download in the background and install when you restart."),
             ))
             .child(crate::pages::computers::updates_card(s, k))
-            .child(snapshots::view(s, k)),
+            .children(s.has_mac_parts().then(|| snapshots::view(s, k))),
         Section::Threads => body
             .child(group_header(
                 p,
@@ -414,7 +414,7 @@ pub fn view(s: &State, page: Page, _cx: &mut Cx<State>, k: &Kit, layer: &mut Vec
         Section::Appearance => body.child(appearance::view(s, k, layer)),
         Section::Permissions => body
             .child(tools::approvals(s, k))
-            .child(folders::view(s, k))
+            .children(s.has_mac_parts().then(|| folders::view(s, k)))
             .child(tools::per_tool(s, k)),
         Section::Traces => body
             .child(group_header(

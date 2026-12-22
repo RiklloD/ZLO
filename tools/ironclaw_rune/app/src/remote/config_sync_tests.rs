@@ -139,7 +139,7 @@ fn a_connected_computer_gets_what_differs_once_and_says_what_is_left() {
     assert_eq!(gw_a.requests_to("/config-sync/apply"), 1);
     assert_eq!(
         text(&s),
-        "Settings synced. Restart IronClaw on Box B to finish (budget)"
+        "Settings synced. Restart ZLO's backend on Box B to finish (budget)"
     );
 
     // Nothing is due: the poll's call sends nothing.
@@ -155,7 +155,7 @@ fn a_connected_computer_gets_what_differs_once_and_says_what_is_left() {
     assert_eq!(gw_b.requests_to("/config-sync/apply"), 1);
     assert_eq!(
         text(&s),
-        "Settings synced. Restart IronClaw on Box B to finish (budget)"
+        "Settings synced. Restart ZLO's backend on Box B to finish (budget)"
     );
 }
 
@@ -229,7 +229,7 @@ fn an_older_backend_is_named_and_a_switched_off_computer_is_left_alone() {
     // Box B has no such routes (404).
     config_sync::sync(&mut s);
     settle(&mut s, &mut pump);
-    assert_eq!(text(&s), "Update IronClaw on Box B to sync settings");
+    assert_eq!(text(&s), "Update ZLO on Box B to sync settings");
     assert_eq!(gw_a.requests_to("/config-sync/export"), 0);
 
     let before = gw_b.requests_to("/config-sync/manifest");

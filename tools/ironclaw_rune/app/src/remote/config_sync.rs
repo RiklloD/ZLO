@@ -222,7 +222,7 @@ pub fn choose_main(s: &mut State, environment_id: Option<String>) {
         return;
     }
     let (Some(here), Some(backend)) = (main.here.clone(), backend) else {
-        main.error = Some("IronClaw is not running on this computer".into());
+        main.error = Some("ZLO's backend is not running on this computer".into());
         return;
     };
     let chosen = SyncPrimary {
@@ -483,7 +483,7 @@ pub fn line(s: &State, key: &str, label: &str) -> Option<Line> {
         s.fixture || matches!(super::state_of(s, THIS_MAC), super::EnvState::Connected);
     if !source_ready {
         return Some(Line {
-            text: "Settings sync needs IronClaw running on this computer".into(),
+            text: "Settings sync needs ZLO's backend running on this computer".into(),
             tone: Tone::Quiet,
             on,
             can_sync: false,
@@ -501,11 +501,11 @@ pub fn line(s: &State, key: &str, label: &str) -> Option<Line> {
                 (format!("Settings sync with {label} is on"), Tone::Quiet)
             }
             Some(Phase::NeedsUpdate(Side::Target)) => (
-                format!("Update IronClaw on {label} to sync settings"),
+                format!("Update ZLO on {label} to sync settings"),
                 Tone::Warn,
             ),
             Some(Phase::NeedsUpdate(Side::Source)) => (
-                "Update IronClaw on this computer to sync settings".into(),
+                "Update ZLO on this computer to sync settings".into(),
                 Tone::Warn,
             ),
             Some(Phase::Failed(why)) => (format!("Settings sync failed: {why}"), Tone::Bad),
@@ -539,14 +539,14 @@ pub fn line(s: &State, key: &str, label: &str) -> Option<Line> {
             }
             Some(Phase::Matches | Phase::Synced(_)) if !restart.is_empty() => (
                 format!(
-                    "Settings synced. Restart IronClaw on {label} to finish ({})",
+                    "Settings synced. Restart ZLO's backend on {label} to finish ({})",
                     restart.join(", ")
                 ),
                 Tone::Warn,
             ),
             Some(Phase::Matches | Phase::Synced(_)) if !restart_here.is_empty() => (
                 format!(
-                    "Settings synced. Restart IronClaw on this computer to finish ({})",
+                    "Settings synced. Restart ZLO's backend on this computer to finish ({})",
                     restart_here.join(", ")
                 ),
                 Tone::Warn,

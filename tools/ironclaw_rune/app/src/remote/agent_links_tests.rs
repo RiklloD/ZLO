@@ -100,8 +100,8 @@ fn a_blocked_direction_says_why_and_offers_link_both_ways() {
         )),
     );
     let l = text(&s).text;
-    assert!(l.contains("update IronClaw on Fedora"), "{l}");
-    assert_eq!(l.matches("update IronClaw on Fedora").count(), 2, "{l}");
+    assert!(l.contains("update ZLO on Fedora"), "{l}");
+    assert_eq!(l.matches("update ZLO on Fedora").count(), 2, "{l}");
 }
 
 /// A blocked computer is tried again only after a wait that doubles; a

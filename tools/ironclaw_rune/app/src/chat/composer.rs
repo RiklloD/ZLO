@@ -383,7 +383,7 @@ pub(crate) fn view(
         .children(super::offload::plugin_buttons(s, chat, k))
         .children(super::offload::button(s, chat, k))
         .child(attach)
-        .child(voice)
+        .children(voice)
         .child(send);
     // Each chat's own model picker (area H); a side chat's is compact.
     let picker = super::model_picker::pills(s, &chat.thread_id, cx, k, layer);
