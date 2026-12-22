@@ -6,13 +6,20 @@ use super::super::fixtures::{self, profile, project, task};
 use super::*;
 
 fn placed(map: &MissionMap) -> Sky {
+    placed_with(map, &[])
+}
+
+/// With `back`, the projects the person just brought back.
+fn placed_with(map: &MissionMap, back: &[&str]) -> Sky {
     let none = HashMap::new();
+    let back = back.iter().map(|id| id.to_string()).collect();
     place(
         map,
         &Kept {
             seats: &none,
             slots: &none,
             dials: &none,
+            back: &back,
         },
     )
 }
@@ -109,6 +116,7 @@ fn a_profile_keeps_its_bearing_when_its_work_changes() {
             seats: &before.seats,
             slots: &before.slots,
             dials: &before.dials,
+            back: &Default::default(),
         },
     );
     for (a, b) in before.planets.iter().zip(&after.planets) {
@@ -173,6 +181,31 @@ fn a_crowded_planet_folds_its_quietest_and_never_what_asks() {
     assert_eq!(planet.moons.len(), MAX_MOONS);
     assert_eq!(planet.more.len(), 21 - MAX_MOONS);
     assert_eq!(sky.moon("asks").expect("shown").1.sign, Sign::Asks);
+}
+
+/// Reopened from the history of a crowded planet, it went straight into the
+/// fold: the person had brought it back and could not see it.
+#[test]
+fn what_the_person_brings_back_or_keeps_is_never_folded() {
+    let mut projects: Vec<_> = (0..20)
+        .map(|i| {
+            let state = MapProjectState::CompleteRead;
+            let mut p = project(&format!("p{i:02}"), "P", state, vec![]);
+            p.last_activity_at -= i * 60_000;
+            p
+        })
+        .collect();
+    projects[18].keep = true;
+    let map = MissionMap {
+        profiles: vec![profile("p", "P", 0, projects)],
+        ..MissionMap::default()
+    };
+    let shown = |sky: &Sky, id: &str| sky.moon(id).is_some();
+    let sky = placed(&map);
+    assert!(shown(&sky, "p18") && !shown(&sky, "p19"));
+    let sky = placed_with(&map, &["p19"]);
+    assert!(shown(&sky, "p19") && shown(&sky, "p18") && !shown(&sky, "p17"));
+    assert_eq!(sky.planets[0].moons.len(), MAX_MOONS);
 }
 
 #[test]

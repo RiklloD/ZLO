@@ -121,6 +121,17 @@ impl Request {
             _ => None,
         }
     }
+
+    /// The thing that waits on the person (its source ref) this answers.
+    pub(super) fn answers(&self) -> Option<&str> {
+        match self {
+            Self::MarkAttention(mark) => Some(&mark.source_ref),
+            Self::ResolveGate { gate_ref, .. } => Some(gate_ref),
+            Self::AnswerQuestion { call_id, .. } => Some(call_id),
+            Self::DeclineAgentAsk { request_id } => Some(request_id),
+            _ => None,
+        }
+    }
 }
 
 /// One computer's stream and reads.

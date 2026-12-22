@@ -141,6 +141,8 @@ pub struct Kept<'a> {
     pub seats: &'a HashMap<String, usize>,
     pub slots: &'a HashMap<String, usize>,
     pub dials: &'a HashMap<String, usize>,
+    /// Projects the person just brought back from the history.
+    pub back: &'a HashSet<String>,
 }
 
 /// What a task says on the map. A helper that failed went back to the agent
@@ -289,6 +291,7 @@ fn moons(
     map: &MissionMap,
     profile: &MapProfile,
     slots: &HashMap<String, usize>,
+    back: &HashSet<String>,
 ) -> (Vec<Moon>, Vec<String>) {
     let mut all: Vec<(&MapProject, bool, Sign)> = profile
         .projects
@@ -301,11 +304,13 @@ fn moons(
                 .map(|p| (p, true, sign_of(map, p))),
         )
         .collect();
-    // Past the most a planet carries, the quietest and oldest fold.
+    // Past the most a planet carries, the quietest and oldest fold: never
+    // one the person keeps, or just asked back.
     all.sort_by_key(|(p, parked, sign)| {
         (
             *parked && *sign == Sign::Still,
             std::cmp::Reverse(*sign),
+            !p.keep && !back.contains(&p.project_id),
             std::cmp::Reverse(p.last_activity_at),
             p.project_id.clone(),
         )
@@ -456,7 +461,7 @@ pub fn place(map: &MissionMap, kept: &Kept) -> Sky {
         };
         let open = profile.projects.len() as f32;
         let r = (19. + 4.6 * open.sqrt() + (1. + profile.settled_count as f32).ln()).min(36.);
-        let (moons, more) = moons(map, profile, &mine);
+        let (moons, more) = moons(map, profile, &mine, kept.back);
         slots.extend(mine);
         planets.push(Planet {
             profile_id: profile.profile_id.clone(),

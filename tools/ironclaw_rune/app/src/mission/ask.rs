@@ -27,7 +27,7 @@ pub(super) fn waiting(s: &State) -> Vec<Vec<AttentionItem>> {
 /// Take an answer here. One that needs the thread itself (a page to sign in
 /// on, a key to type) goes on to the full thread: this sheet is open already.
 fn take(s: &mut State, answer: &Answer, tx: &mut Tx) {
-    if queue::settles(s, answer) {
+    if queue::settles(s, answer) || queue::leaves(s, answer) {
         queue::take(s, answer, tx);
     } else {
         super::sheet::open_full(s);

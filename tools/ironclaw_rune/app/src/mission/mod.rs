@@ -43,9 +43,9 @@ pub mod desk;
 mod drawer;
 pub mod fixtures;
 pub mod glaze;
+pub(crate) mod herald;
 mod index;
 mod input;
-pub(crate) mod herald;
 pub mod keys;
 pub mod ledger;
 mod listen;
@@ -166,6 +166,9 @@ pub struct MissionState {
     pub section: Option<String>,
     /// Threads put back from the ledger with "Keep": kept once they land.
     pub keep_on_return: HashSet<String>,
+    /// Projects brought back from the history in this window: a crowded
+    /// planet shows them, however old.
+    pub back: HashSet<String>,
     pub live: live::Live,
     /// What this computer says while the window is in the back.
     pub(crate) herald: herald::Herald,
@@ -267,6 +270,7 @@ fn relayout(s: &mut State) {
             seats: &s.prefs.mission_seats,
             slots: &s.prefs.mission_slots,
             dials: &s.prefs.mission_dials,
+            back: &s.mission.back,
         },
     );
     let mut seats = s.prefs.mission_seats.clone();
@@ -393,6 +397,11 @@ pub fn set_map(s: &mut State, map: MissionMap) {
         m.queue.surfaced = None;
     }
     m.queue.suggested.retain(|r, _| open.contains(r.as_str()));
+    // Nor is an answer that did not get through still worth trying.
+    m.toast.take_if(|t| {
+        let again = t.retry.as_ref().and_then(|r| r.answers());
+        again.is_some_and(|r| !open.contains(r))
+    });
     let gone = m.queue.writing.clone();
     if let Some(gone) = gone.filter(|r| !open.contains(r.as_str()))
         && bar::let_go(s, &gone)

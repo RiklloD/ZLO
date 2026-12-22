@@ -552,7 +552,10 @@ fn brief(s: &State, f: &Facts, k: &Kit) -> El {
                 .w_full()
                 .child(crate::chat::answer_view(s, thread, key, said, k)),
         );
-    } else if let Some(outcome) = &f.outcome {
+    } else if let Some(outcome) = &f.outcome
+        // Why it stopped stands above already, with what can be done.
+        && !waiting.iter().flatten().any(|a| a.why.as_ref() == Some(outcome))
+    {
         told = true;
         story = story.child(
             text(outcome.clone())

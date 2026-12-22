@@ -64,7 +64,13 @@ pub enum Act {
     /// The answer needs the thread (a sign-in page, a secret to type, a
     /// look at what failed): its sheet opens.
     Open,
+    /// It needs an AI account first: Settings > Providers opens.
+    Providers,
 }
+
+/// A choice of this window's own, offered where an account is what is
+/// missing ([`Act::Providers`]).
+const PROVIDERS: &str = "open_providers";
 
 /// The command a choice stands for, from the item's kind and the choice's
 /// id as the gateway names them.
@@ -106,6 +112,7 @@ pub fn act(item: &AttentionItem, choice_id: &str) -> Act {
                 None => Act::Open,
             }
         }
+        (AttentionKind::Broken, PROVIDERS) => Act::Providers,
         (AttentionKind::Broken, "continue") => Act::Send(Request::Continue {
             thread_id: item.thread_id.clone(),
             run_id: item.run_id.clone(),
@@ -186,6 +193,7 @@ pub fn answer(s: &mut State, source_ref: &str, choice_id: &str, tx: &mut Tx) {
             }
         }
         Act::Open => super::go_to_attention(s, &item, tx),
+        Act::Providers => crate::workspace::show(s, crate::state::Page::Providers),
     }
 }
 
@@ -510,9 +518,20 @@ pub fn answers(s: &State, stack: &[AttentionItem]) -> Vec<Answer> {
     let many = stack.len() > 1 && !stepping;
     let default = (!many).then(|| enter_choice(first)).flatten();
     let refs: Vec<String> = stack.iter().map(|a| a.source_ref.clone()).collect();
-    first
-        .choices
-        .iter()
+    let account = first.kind == AttentionKind::Broken
+        && first.why.as_deref().is_some_and(super::phrase::no_account);
+    let accounts = account.then(|| AttentionChoice {
+        id: PROVIDERS.into(),
+        label: "Open Providers".into(),
+        description: None,
+        recommended: false,
+    });
+    // After what tries again, before what only looks.
+    let looks = |c: &&AttentionChoice| c.id == "open_sheet";
+    let tries = first.choices.iter().filter(|c| !looks(c));
+    tries
+        .chain(&accounts)
+        .chain(first.choices.iter().filter(looks))
         .map(|choice| Answer {
             key: format!("mc-q-{}-{}", first.source_ref, choice.id),
             label: if many {
@@ -530,7 +549,10 @@ pub fn answers(s: &State, stack: &[AttentionItem]) -> Vec<Answer> {
             // One by one: the next of the stack is up after this one.
             next: stepping.then(|| refs.get(1).cloned()).flatten(),
             default: default.is_some_and(|d| d.id == choice.id),
-            quiet: matches!(choice.id.as_str(), "deny" | "decline" | "open_sheet"),
+            quiet: matches!(
+                choice.id.as_str(),
+                "deny" | "decline" | "open_sheet" | PROVIDERS
+            ),
         })
         .collect()
 }
@@ -548,6 +570,12 @@ pub(super) fn settles(s: &State, answer: &Answer) -> bool {
         .iter()
         .filter_map(|r| find(s, r))
         .all(|item| matches!(act(&item, &answer.choice), Act::Send(_)))
+}
+
+/// Whether taking `answer` goes to another page.
+pub(super) fn leaves(s: &State, answer: &Answer) -> bool {
+    let mut items = answer.refs.iter().filter_map(|r| find(s, r));
+    items.any(|item| act(&item, &answer.choice) == Act::Providers)
 }
 
 /// Whether a stack's answers have numbers: only where a default could be

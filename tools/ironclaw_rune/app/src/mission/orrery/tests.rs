@@ -201,6 +201,7 @@ fn placed(map: &zlo_client::mission::MissionMap) -> Sky {
             seats: &none,
             slots: &none,
             dials: &none,
+            back: &Default::default(),
         },
     )
 }

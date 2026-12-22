@@ -149,9 +149,16 @@ pub(super) fn plain(error: &str) -> String {
     sentence(error)
 }
 
-/// Whether an answer stopped because no AI account could give it.
+/// Whether an answer stopped because no AI account could give it: what is to
+/// be done about it is on Settings > Providers.
 pub(super) fn no_account(error: &str) -> bool {
-    error.contains("no model is configured") || error.contains("credentials or provider")
+    use ironclaw_host_api::failure::summary::reborn_failure_summary_for_category as says;
+    ["model_not_configured", "model_credentials_unavailable"]
+        .iter()
+        .any(|category| error.contains(says(Some(category))))
+        // What ZLO of before 2026-12-22 says.
+        || error.contains("no model is configured")
+        || error.contains("credentials or provider")
 }
 
 /// Why an answer of Nova's stopped. The engine writes these for a thread

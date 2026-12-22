@@ -1,5 +1,6 @@
 //! Nova's scenes: one for each thing it can be saying.
 
+use ironclaw_host_api::failure::summary::reborn_failure_summary_for_category;
 use rune::Tx;
 use zlo_client::mission::{MapProjectState, MapTaskState, MissionMap};
 use zlo_client::transcript::Row;
@@ -122,9 +123,10 @@ pub(super) fn no_account(s: &mut State, retryable: bool) {
     rows.push(Row::RunNotice {
         key: "notice:r9".into(),
         run_id: "r9".into(),
-        text: "Run failed: The run failed because no model is configured for this thread. Pick a \
-               model in the model picker, then try again."
-            .into(),
+        text: format!(
+            "Run failed: {}",
+            reborn_failure_summary_for_category(Some("model_not_configured"))
+        ),
         failed: true,
         retryable,
     });

@@ -322,6 +322,7 @@ pub fn landed(
 /// Put a settled project back on the map.
 pub(super) fn reopen(s: &mut State, thread_id: &str, tx: &mut Tx) {
     tx.animated();
+    s.mission.back.insert(thread_id.to_string());
     if let Some(ledger) = s.mission.ledger.as_mut() {
         for shelf in ledger.shelves.values_mut() {
             let before = shelf.rows.len();

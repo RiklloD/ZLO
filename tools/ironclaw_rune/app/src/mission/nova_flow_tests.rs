@@ -3,6 +3,7 @@
 //! being answered, the writing line, the resting sentence, and refusals.
 
 use ironclaw_host_api::agent_plan::QuestionValue;
+use ironclaw_host_api::failure::summary::reborn_failure_summary_for_category;
 use rune::{App, AppSpec, Env, Key, KeyEvent, Mods, Runtime, Tx};
 use zlo_client::ClientError;
 use zlo_client::mission::{AttentionItem, AttentionKind, MapProjectState, MissionMap};
@@ -206,6 +207,35 @@ fn an_answer_no_account_could_give_leads_to_the_accounts() {
     run(&mut rt, 0.5);
     rt.click("mc-talk-accounts");
     assert_eq!(rt.state.page, crate::state::Page::Providers);
+}
+
+/// Work that stopped for want of an account leads to the accounts too, in
+/// the sentences the gateway says it with.
+#[test]
+fn work_no_account_could_do_leads_to_the_accounts() {
+    let with = |why: &str| {
+        let mut map = nova_fixtures::stopped();
+        map.attention.truncate(1);
+        map.attention[0].why = Some(why.into());
+        let mut rt = runtime(nova_fixtures::rest);
+        rt.update(|s, _| fixtures::scene(s, map));
+        rt
+    };
+    let labels = |rt: &Runtime<State>| -> Vec<String> {
+        let all = queue::answers(&rt.state, &rt.state.mission.store.map.attention);
+        all.into_iter().map(|a| a.label).collect()
+    };
+    for category in ["model_not_configured", "model_credentials_unavailable"] {
+        let mut rt = with(reborn_failure_summary_for_category(Some(category)));
+        assert_eq!(labels(&rt), ["Retry", "Open Providers", "Inspect"]);
+        run(&mut rt, 0.5);
+        let id = rt.state.mission.store.map.attention[0].source_ref.clone();
+        rt.click(&format!("mc-q-{id}-open_providers"));
+        assert_eq!(rt.state.page, crate::state::Page::Providers);
+        assert_eq!(sent(&rt), [], "it still waits to be tried again");
+    }
+    let rt = with("The disk is full.");
+    assert_eq!(labels(&rt), ["Retry", "Inspect"]);
 }
 
 #[test]
@@ -739,6 +769,31 @@ fn a_refusal_stays_until_it_is_read_and_can_be_tried_again() {
     });
     key(&mut rt, Key::Escape);
     assert!(rt.state.mission.toast.is_none(), "Escape reads it");
+}
+
+/// It stood there an hour after the question itself was gone.
+#[test]
+fn a_refused_answer_is_forgotten_once_nothing_waits_for_it() {
+    let mut rt = runtime(nova_fixtures::ask_approval);
+    let map = rt.state.mission.store.map.clone();
+    let waiting = &map.attention[0];
+    let again = Request::ResolveGate {
+        thread_id: waiting.thread_id.clone(),
+        run_id: "run".into(),
+        gate_ref: waiting.source_ref.clone(),
+        decision: Decision::Decline,
+    };
+    let still = map.clone();
+    rt.update(|s, tx| {
+        super::refused(s, "Your answer didn't get through.".into(), Some(again), tx);
+        super::set_map(s, still);
+    });
+    assert!(rt.state.mission.toast.is_some(), "it still waits");
+    let mut answered = map;
+    answered.revision += 1;
+    answered.attention.remove(0);
+    rt.update(|s, _| super::set_map(s, answered));
+    assert!(rt.state.mission.toast.is_none());
 }
 
 // ---- Words ------------------------------------------------------------------
