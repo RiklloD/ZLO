@@ -1,0 +1,170 @@
+/// Pairing flows: a one-time code, one click by tailnet identity, the legacy
+/// `#token=` link, and the one-time move of the old `gateway.json`. Each reads the
+/// descriptor first (a wrong machine is turned away before a code is spent) and
+/// ends with the computer to save and its token; the caller writes the token to
+/// the token store and the entry to `environments.json`.
+namespace zlo.client.pairing
+
+priv const DESCRIPTOR_MS: u64 = 8_000
+
+/// A computer to save, and the token for the token store. No `Show`.
+pub struct Paired {
+    pub environment: zlo.client.environments.SavedEnvironment
+    pub token: zlo.client.Token
+}
+
+/// Why pairing did not work.
+@derive(std.Eq, std.Show)
+pub enum PairError {
+    Unreachable(str)
+    NotIronClaw(str)
+    InvalidCode
+    NotOwner(str)
+    TailnetDisabled(str)
+    RateLimited
+    TokenRefused
+    NoSecureRoute(str)
+    Descriptor(zlo.client.environments.DescriptorProblem)
+    Other(str)
+}
+
+/// The words a person reads.
+pub fn PairError.message(e: PairError) -> str {
+    match e {
+        .Unreachable(host) => "Could not reach $host. Check that it is awake and on your tailnet."
+        .NotIronClaw(host) => "No ZLO answers at $host, or it needs an update before this one can pair with it."
+        .InvalidCode => "That code did not work: it may be mistyped, used or expired. Make a new one."
+        .NotOwner(label) => "$label belongs to someone else on your tailnet. Ask its owner for a pairing code."
+        .TailnetDisabled(label) => "One-click pairing is off on $label. Enter a pairing code from it."
+        .RateLimited => "Too many tries. Wait a minute, then try again."
+        .TokenRefused => "That computer turned the token down. Make a pairing code there instead."
+        .NoSecureRoute(label) => "$label has no secure address yet. On it, run `zlo remote enable`, then pair with a code."
+        .Descriptor(problem) => problem.message()
+        .Other(words) => words.clone()
+    }
+}
+
+/// Worth retrying later on its own (the migration's "next launch").
+pub fn PairError.is_transient(e: PairError) -> bool { e is .Unreachable(_) | .RateLimited }
+
+priv fn reach_error(origin: str, f: zlo.client.Failure) -> PairError {
+    let host = zlo.client.environments.host_of(origin)
+    match f.kind {
+        .NotThere | .TooLate | .CutOff => .Unreachable(host)
+        .Decode => .NotIronClaw(host)
+        .Api => if f.status == 404u16 { .NotIronClaw(host) } else if f.status == 429u16 { .RateLimited } else { .Other(f.message.clone()) }
+        .Config | .NoToken | .Cancelled => .Other(f.message.clone())
+    }
+}
+
+priv fn checked(d: zlo.client.environment_access.EnvironmentDescriptor) fails { PairError } {
+    zlo.client.environments.check_descriptor(d, .None) catch { problem => fail .Descriptor(problem) }
+}
+
+priv fn descriptor(origin: str) -> zlo.client.environment_access.EnvironmentDescriptor
+    needs { zlo.client.Wire } fails { PairError } {
+    let d = zlo.client.environment_calls.fetch_descriptor(origin, DESCRIPTOR_MS) catch { f => fail reach_error(origin, f) }
+    checked(d)?
+    d
+}
+
+priv fn token_of(raw: str) -> zlo.client.Token fails { PairError } {
+    zlo.client.Token.new(raw) catch { zlo.client.Failure { message, .. } => fail .Other(message) }
+}
+
+/// The computer to save: its tailnet URL first, then the address it was paired at.
+priv fn entry(origin: str, d: zlo.client.environment_access.EnvironmentDescriptor, legacy_token: bool)
+    -> zlo.client.environments.SavedEnvironment {
+    zlo.client.environments.SavedEnvironment {
+        environment_id: d.environment_id.clone(), label: d.label.clone(),
+        routes: zlo.client.environments.routes_for(origin, d), legacy_token,
+    }
+}
+
+priv fn finish(
+    origin: str,
+    d: zlo.client.environment_access.EnvironmentDescriptor,
+    paired: zlo.client.environment_access.PairedDevice,
+) -> Paired fails { PairError } {
+    if paired.environment_id != d.environment_id {
+        fail .Descriptor(.DifferentMachine { expected: d.label.clone(), found: paired.environment_id.clone() })
+    }
+    Paired { environment: entry(origin, d, false), token: token_of(paired.token)? }
+}
+
+priv fn refusal(label: str, origin: str, f: zlo.client.Failure) -> PairError {
+    match zlo.client.environment_calls.pairing_error(f) {
+        .Some(.InvalidCode) => .InvalidCode
+        .Some(.NotOwner) => .NotOwner(label.clone())
+        .Some(.TailnetPairingDisabled) => .TailnetDisabled(label.clone())
+        .None => {
+            // The normal listener answers 404 for the tailnet route.
+            if f.status == 404u16 { return .TailnetDisabled(label.clone()) }
+            if f.status == 400u16 { return .InvalidCode }
+            reach_error(origin, f)
+        }
+    }
+}
+
+/// Redeems a one-time code at `origin`.
+pub fn with_code(origin: str, code: str, me: zlo.client.environment_access.PairClient) -> Paired
+    needs { zlo.client.Wire } fails { PairError } {
+    let d = descriptor(origin)?
+    let paired = zlo.client.environment_calls.redeem_code(origin, code, me) catch { f => fail refusal(d.label, origin, f) }
+    finish(origin, d, paired)?
+}
+
+/// Redeems a code made over SSH, through the tunnel at `tunnel_origin`
+/// (`http://127.0.0.1:<local port>`). The loopback address is never saved: the
+/// computer gets its tailnet URL (if it has one) and `ssh_route`.
+pub fn over_ssh(
+    tunnel_origin: str,
+    code: str,
+    ssh_route: zlo.client.environments.Route,
+    me: zlo.client.environment_access.PairClient,
+) -> Paired needs { zlo.client.Wire } fails { PairError } {
+    let paired = with_code(tunnel_origin, code, me)?
+    paired.environment.routes.retain({ r => r.url != tunnel_origin && !(r.kind is .Ssh) })
+    paired.environment.routes.push(ssh_route.clone())
+    paired
+}
+
+/// One click: the backend sees this computer's tailnet login.
+pub fn by_tailnet(origin: str, me: zlo.client.environment_access.PairClient) -> Paired
+    needs { zlo.client.Wire } fails { PairError } {
+    let d = descriptor(origin)?
+    let paired = zlo.client.environment_calls.pair_tailnet(origin, me) catch { f => fail refusal(d.label, origin, f) }
+    finish(origin, d, paired)?
+}
+
+/// The part of the session a token check reads.
+@derive(std.Json)
+priv struct Session { tenant_id: str, user_id: str }
+
+/// The legacy `#token=` link: the master token is saved as it is, flagged for a
+/// re-pair.
+pub fn with_legacy_token(origin: str, token: str) -> Paired needs { zlo.client.Wire } fails { PairError } {
+    let d = descriptor(origin)?
+    let c = zlo.client.Client.new(zlo.client.Connection { base_url: origin.clone(), token: token_of(token)?, token_source: "pairing link" })
+    let _ = c.get<Session>("${zlo.client.V2}/session") catch {
+        f => fail if f.status == 401u16 { PairError.TokenRefused } else { reach_error(origin, f) }
+    }
+    Paired { environment: entry(origin, d, true), token: token_of(token)? }
+}
+
+/// Moves the old `gateway.json` computer, keeping its token as a legacy one.
+///
+/// Only an old address that passes the transport rule (https, or this computer) is
+/// trusted to name the computer's routes: a descriptor read over plain http could
+/// be swapped in transit to advertise someone else's https address, and the master
+/// token would then go there. Such a computer has to be paired again with a code.
+pub fn migrate(legacy: zlo.client.environments.LegacyGateway) -> Paired needs { zlo.client.Wire } fails { PairError } {
+    let old = zlo.client.environments.trim_end_of(legacy.url.trim(), "/")
+    let trusted = try zlo.client.environments.check_transport(old)
+    if trusted is .Err(_) { fail .NoSecureRoute(zlo.client.environments.host_of(old)) }
+    let d = zlo.client.environment_calls.fetch_public_descriptor(old, DESCRIPTOR_MS) catch { f => fail reach_error(old, f) }
+    checked(d)?
+    let environment = entry(old, d, true)
+    if environment.routes.len() == 0 { fail .NoSecureRoute(d.label.clone()) }
+    Paired { environment, token: token_of(legacy.token)? }
+}

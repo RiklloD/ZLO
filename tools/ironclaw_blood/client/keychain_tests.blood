@@ -1,0 +1,74 @@
+namespace zlo.client.keychain
+
+priv fn token(raw: str) -> zlo.client.Token fails { zlo.client.Failure } { zlo.client.Token.new(raw)? }
+
+priv fn has(k: Keychain, id: str, raw: str) -> bool needs { std.sys.Fs } fails { zlo.client.Failure } {
+    let .Some(t) = k.get(id)? else { return false }
+    t.expose() == raw
+}
+
+test "a store gives back what it was given" {
+    provide { std.sys.MemFs } {
+        let k = Keychain.at("/h/.config")
+        assert k.path == "/h/.config/ZLO/device-tokens.json"
+        assert k.get("e")? is .None
+        k.set("e", token("icd_x_y")?)?
+        assert has(k, "e", "icd_x_y")?
+        k.delete("e")?
+        k.delete("e")?
+        assert k.get("e")? is .None
+    }
+}
+
+test "tokens round-trip in a private file" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.with_prefix("zlo-tokens")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let k = Keychain.at(dir.path())
+        k.set("env-a", token("icd_a")?)?
+        k.set("env-b", token("icd_b")?)?
+        k.delete("env-a")?
+        assert has(k, "env-b", "icd_b")? && k.get("env-a")? is .None
+        // Only this person reads the tokens.
+        assert std.sys.Fs.stat(k.path)?.mode & 511u16 == 384u16
+        // Written as the Rust app writes it, and nothing is left behind.
+        assert std.sys.Fs.read_text(k.path)? == "{\n  \"env-b\": \"icd_b\"\n}"
+        let names = [e.name.clone() for e in std.sys.Fs.list(std.path.parent(k.path)?)?]
+        assert names == [".device-tokens.lock", "device-tokens.json"]
+    }
+}
+
+test "concurrent writers never drop a token" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.with_prefix("zlo-tokens")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = Keychain.at(dir.path()).path
+        let ids: Vec<u64> = Vec.from_fn(16, { i => i })
+        // Each writer opens its own lock handle, as two processes would.
+        let wrote = std.tasks.par_map(ids, { i =>
+            let k = Keychain { path: path.clone() }
+            try { k.set("env-${i}", token("icd_${i}")?)?; true } catch { zlo.client.Failure { .. } => false }
+        })
+        assert wrote.all({ ok => ok })
+        assert read(path)?.len() == 16
+    }
+}
+
+test "a lock file that is a link is refused, and a damaged file quotes nothing" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.with_prefix("zlo-tokens")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let k = Keychain.at(dir.path())
+        std.sys.Fs.make_dir_all(std.path.parent(k.path)?)?
+        std.sys.write_text(k.path, "{\"e\":\"icd_SECRET\" oops")?
+        let got = try k.get("e")
+        let .Err(bad) = got else { assert false; return }
+        assert bad.message.starts_with("Keychain: token file ${k.path} unreadable") && !bad.message.contains("SECRET")
+        std.sys.Fs.remove(k.path)?
+        std.sys.Fs.symlink("/etc/hostname", std.path.join(dir.path(), "ZLO/.device-tokens.lock"))?
+        let t = token("t")?
+        let set = try k.set("e", t)
+        let .Err(linked) = set else { assert false; return }
+        assert linked.message.contains("is a symlink; not locking through it")
+    }
+}

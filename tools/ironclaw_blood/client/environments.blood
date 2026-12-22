@@ -62,7 +62,7 @@ pub fn Route.caption(r: Route) -> str {
 
 /// The order routes are tried in: tailnet and direct ones as saved, then SSH (a
 /// tunnel is opened only when nothing else answers).
-pub fn preferred_routes(routes: Vec<Route>) -> Vec<Route> {
+pub fn preferred_routes(routes: [Route]) -> Vec<Route> {
     let out = [r.clone() for r in routes if !(r.kind is .Ssh)]
     out.append_move([r.clone() for r in routes if r.kind is .Ssh])
     out
@@ -297,7 +297,7 @@ pub fn load_registry(path: str) -> Option<Registry> needs { std.sys.Fs } fails {
 pub fn save_registry(path: str, r: Registry) needs { std.sys.Fs } fails { zlo.client.Failure } {
     try {
         std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
-        std.sys.Fs.write_durable(path, r.to_json(), .Ordered)?
+        std.sys.Fs.write_durable(path, r.to_json(), .Stable)?
     } catch {
         std.sys.IoError { kind, .. } => fail zlo.client.Failure.config("ZLO could not save its list of computers: ${kind.message()}")
     }

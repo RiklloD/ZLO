@@ -1,0 +1,146 @@
+namespace zlo.client.tailnet
+
+/// Shaped like a real Mac's output.
+priv const STATUS: str = """
+    {
+      "Version": "1.104.1",
+      "BackendState": "Running",
+      "MagicDNSSuffix": "tailabc123.ts.net",
+      "CertDomains": ["loriks-macbook-pro.tailabc123.ts.net"],
+      "Self": {"DNSName": "loriks-macbook-pro.tailabc123.ts.net.", "HostName": "Loriks-MacBook-Pro",
+               "OS": "macOS", "Online": true, "UserID": 1, "TailscaleIPs": ["100.101.2.3"]},
+      "Peer": {
+        "nodekey:aa": {"DNSName": "studio.tailabc123.ts.net.", "HostName": "studio", "OS": "macOS", "Online": true, "UserID": 1},
+        "nodekey:bb": {"DNSName": "mini.tailabc123.ts.net.", "HostName": "mini", "OS": "linux", "Online": false, "UserID": 2},
+        "nodekey:cc": {"DNSName": "", "HostName": "phone", "OS": "iOS", "Online": true, "UserID": 1}
+      },
+      "User": {"1": {"LoginName": "you@example.com"}}
+    }
+    """
+
+priv const ZLO: str = "{\"environment_id\":\"e\",\"label\":\"Mac\",\"server_version\":\"1.2.0\",\"protocol_version\":1,\"pairing\":[\"tailnet_identity\"],\"tailnet_url\":null}"
+
+priv fn peer(name: str, online: bool) -> Peer {
+    Peer { dns_name: "$name.tailabc123.ts.net", host_name: name.clone(), online, addresses: [], os: "macOS", is_self_owner: true }
+}
+
+test "status lists peers with the trailing dot stripped" {
+    let snap = parse_snapshot(STATUS)?
+    let .Some(me) = snap.state.self_info() else { assert false; return }
+    assert me == TailnetSelfInfo {
+        dns_name: "loriks-macbook-pro.tailabc123.ts.net", host_name: "Loriks-MacBook-Pro", tailnet_name: "tailabc123.ts.net",
+        login_name: .Some("you@example.com"), ips: [std.sys.IpAddr.parse("100.101.2.3")?], https_ready: true, version: "1.104.1",
+    }
+    assert snap.peers == [Peer { os: "linux", is_self_owner: false, ..peer("mini", false) }, peer("studio", true)]
+    assert snap.peers[1].origin() == "https://studio.tailabc123.ts.net"
+}
+
+test "states that are not running classify cleanly" {
+    let stopped = "{\"BackendState\": \"Stopped\", \"Peer\": null}"
+    assert parse_snapshot(stopped)?.state == TailscaleState.Stopped { state: "Stopped" }
+    assert parse_status(stopped)? is .None
+    assert parse_snapshot("{\"BackendState\": \"NeedsLogin\"}")?.state is .NeedsLogin
+    assert parse_snapshot("{\"BackendState\": \"NeedsMachineAuth\"}")?.state is .NeedsLogin
+    assert parse_snapshot("{\"BackendState\": \"Starting\"}")?.state is .Starting
+    let .Some(none) = parse_status("{\"BackendState\": \"Running\"}")? else { assert false; return }
+    assert none.len() == 0
+    assert (try parse_status("not json")) is .Err(_)
+}
+
+test "the cli runs in cli mode" {
+    let cmd = command(FALLBACK_CLIS[0], ["status", "--json"])
+    assert cmd.args == ["TAILSCALE_BE_CLI=1", FALLBACK_CLIS[0].clone(), "status", "--json"]
+}
+
+test "the cli is found on path before the app" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d/bin")?
+        assert find_cli_in("", ["/d/Tailscale"]) is .None
+        std.sys.write_text("/d/Tailscale", "")?
+        assert (find_cli_in("", ["/d/Tailscale"]) ?? "") == "/d/Tailscale"
+        std.sys.write_text("/d/bin/tailscale", "")?
+        assert (find_cli_in("/nowhere:/d/bin", ["/d/Tailscale"]) ?? "") == "/d/bin/tailscale"
+    }
+}
+
+/// A CLI that prints `text` and exits with `code`.
+priv layer Cli(move text: str, code: u8): std.sys.Process {
+    fn run_status(_cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        std.sys.Output { status: .Code { code }, stdout: text.clone(), stderr: "" }
+    }
+    fn self_path() -> str fails { std.sys.IoError } { fail std.sys.io(.NotFound, "") }
+    fn pid() -> u32 { 1u32 }
+    fn kill(_pid: u64, _sig: i32) fails { std.os.Errno } { fail std.os.Errno { code: std.os.ESRCH } }
+    fn ignore_sigpipe() {}
+    fn exit(_code: u8) {}
+}
+
+priv fn state_of(text: str, code: u8) -> TailscaleState fails { std.sys.IoError } {
+    provide { std.sys.MemFs, Cli(text.clone(), code) } {
+        std.sys.Fs.make_dir_all("/bin")?
+        std.sys.write_text("/bin/tailscale", "")?
+        status_snapshot("/bin").state
+    }
+}
+
+test "a cli that is missing, silent or stopped says which" {
+    provide { std.sys.MemFs, Cli("", 0u8) } { assert status_snapshot("/bin").state is .NotInstalled }
+    assert state_of(STATUS, 0)?.is_running()
+    // A stopped Tailscale exits non-zero and still prints its state.
+    assert state_of("{\"BackendState\":\"NeedsLogin\"}", 1)? is .NeedsLogin
+    assert state_of("", 1)? == TailscaleState.Stopped { state: "Stopped" }
+    assert state_of("", 127)? == TailscaleState.Stopped { state: "Unavailable" }
+}
+
+test "every port remote enable picks is probed" {
+    let origins = peer_origins(peer("studio", true))
+    assert origins[0] == "https://studio.tailabc123.ts.net"
+    assert origins[1] == "https://studio.tailabc123.ts.net:8443"
+    assert origins.len() == SERVE_HTTPS_PORTS.len()
+}
+
+test "another program on 443 does not hide zlo on the next port" {
+    provide { zlo.client.scripted.Live } {
+        let other = zlo.client.scripted.server([zlo.client.scripted.route("", 200u16, "<!doctype html><html>T3 Code</html>")])
+        defer zlo.client.scripted.close(move other)
+        let mine = zlo.client.scripted.server([zlo.client.scripted.route("", 200u16, ZLO)])
+        defer zlo.client.scripted.close(move mine)
+        scope {
+            let ta = fork { zlo.client.scripted.run(other) }
+            defer zlo.client.scripted.stop(other, move ta)
+            let tb = fork { zlo.client.scripted.run(mine) }
+            defer zlo.client.scripted.stop(mine, move tb)
+            let url = zlo.client.scripted.url(mine)
+            let .Some((origin, d)) = first_answering([zlo.client.scripted.url(other), url.clone()]) else { assert false; return }
+            assert origin == url && d.label == "Mac"
+        }
+    }
+}
+
+test "a silent port does not delay the one that answers" {
+    provide { zlo.client.scripted.Live } {
+        // Accepts (its backlog does) and never answers.
+        let silent = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move silent)
+        let quiet = "http://127.0.0.1:${std.sys.Net.local_port(silent)?}"
+        let mine = zlo.client.scripted.server([zlo.client.scripted.route("", 200u16, ZLO)])
+        defer zlo.client.scripted.close(move mine)
+        scope {
+            let t = fork { zlo.client.scripted.run(mine) }
+            defer zlo.client.scripted.stop(mine, move t)
+            let url = zlo.client.scripted.url(mine)
+            let started = std.sys.Clock.now()
+            let .Some((origin, _)) = first_answering([quiet, url.clone()]) else { assert false; return }
+            assert origin == url
+            assert (std.sys.Clock.now() - started) / 1_000_000 < zlo.client.environment_calls.PROBE_MS / 2
+        }
+    }
+}
+
+test "offline peers are never probed" {
+    provide { zlo.client.scripted.Live } {
+        let peers = [peer("mini", false)]
+        let d = probe(peers)
+        assert d.peers == peers && d.found.len() == 0
+    }
+}

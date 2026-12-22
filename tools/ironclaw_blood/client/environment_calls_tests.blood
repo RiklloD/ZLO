@@ -1,0 +1,177 @@
+namespace zlo.client.environment_calls
+
+priv const PAIRED: str = "{\"environment_id\":\"0f6c2d0e-3b0a-4a51-9b7e-6b1c8f1f2a10\",\"device_id\":\"0123456789abcdef0123456789abcdef\",\"token\":\"icd_0123456789abcdef0123456789abcdef_s3cr3t\"}"
+
+priv fn me() -> zlo.client.environment_access.PairClient {
+    zlo.client.environment_access.PairClient { label: "Lorik's MacBook Air", os: "macOS", app_version: "0.1.0" }
+}
+
+test "the descriptor is read without a token" {
+    provide { zlo.client.scripted.Live } {
+        let s = zlo.client.scripted.server([zlo.client.scripted.route("", 200u16, "{\"environment_id\":\"e\",\"label\":\"Studio\",\"server_version\":\"0.41.0\",\"protocol_version\":1,\"pairing\":[\"one_time_code\"],\"tailnet_url\":null}")])
+        defer zlo.client.scripted.close(move s)
+        scope {
+            let t = fork { zlo.client.scripted.run(s) }
+            defer zlo.client.scripted.stop(s, move t)
+            assert fetch_descriptor(zlo.client.scripted.url(s), PROBE_MS)?.label == "Studio"
+            let seen = zlo.client.scripted.seen(s)
+            assert seen[0].line == "GET /.well-known/ironclaw/environment HTTP/1.1"
+            assert seen[0].auth is .None
+        }
+    }
+}
+
+test "a code is redeemed with the client description" {
+    provide { zlo.client.scripted.Live } {
+        let s = zlo.client.scripted.server([zlo.client.scripted.route("", 200u16, PAIRED)])
+        defer zlo.client.scripted.close(move s)
+        scope {
+            let t = fork { zlo.client.scripted.run(s) }
+            defer zlo.client.scripted.stop(s, move t)
+            let paired = redeem_code(zlo.client.scripted.url(s), "7KQ2-M9XD-4TRA", me())?
+            assert paired.token.starts_with("icd_")
+            let seen = zlo.client.scripted.seen(s)
+            assert seen[0].line == "POST /api/auth/pair HTTP/1.1"
+            // No token is sent to pair.
+            assert seen[0].auth is .None
+            assert seen[0].body == "{\"code\":\"7KQ2-M9XD-4TRA\",\"client\":{\"label\":\"Lorik's MacBook Air\",\"os\":\"macOS\",\"app_version\":\"0.1.0\"}}"
+        }
+    }
+}
+
+test "tailnet pairing refusals carry their code" {
+    provide { zlo.client.scripted.Live } {
+        let s = zlo.client.scripted.server([
+            zlo.client.scripted.script("/api/auth/pair/tailnet", [
+                (403u16, "{\"error\":\"not_owner\",\"message\":\"ask the owner\"}"),
+                (403u16, "{\"error\":\"tailnet_pairing_disabled\",\"message\":\"off\"}"),
+            ]),
+            zlo.client.scripted.route("/api/auth/pair", 400u16, "{\"error\":\"invalid_code\",\"message\":\"no\"}"),
+        ])
+        defer zlo.client.scripted.close(move s)
+        scope {
+            let t = fork { zlo.client.scripted.run(s) }
+            defer zlo.client.scripted.stop(s, move t)
+            let url = zlo.client.scripted.url(s)
+            let first = try pair_tailnet(url, me())
+            let second = try pair_tailnet(url, me())
+            let third = try redeem_code(url, "7KQ2-M9XD-4TRA", me())
+            assert first is .Err(f) && pairing_error(f) is .Some(.NotOwner)
+            assert second is .Err(f) && pairing_error(f) is .Some(.TailnetPairingDisabled)
+            assert third is .Err(f) && pairing_error(f) is .Some(.InvalidCode)
+            let seen = zlo.client.scripted.seen(s)
+            assert seen[0].line == "POST /api/auth/pair/tailnet HTTP/1.1"
+            assert !seen[0].body.contains("\"code\"")
+        }
+    }
+}
+
+test "operator calls send the device token" {
+    provide { zlo.client.scripted.Live } {
+        let s = zlo.client.scripted.server([zlo.client.scripted.route("", 200u16, "{\"devices\":[{\"device_id\":\"0123456789abcdef0123456789abcdef\",\"label\":\"Air\",\"os\":\"macOS\",\"app_version\":\"0.1.0\",\"paired_by\":\"one_time_code\",\"created_at\":\"2026-11-08T20:00:00Z\",\"last_seen_at\":null,\"revoked_at\":null,\"current\":true}]}")])
+        defer zlo.client.scripted.close(move s)
+        scope {
+            let t = fork { zlo.client.scripted.run(s) }
+            defer zlo.client.scripted.stop(s, move t)
+            let c = zlo.client.scripted.client(zlo.client.scripted.url(s))?
+            assert devices(c)?.devices[0].current
+            let seen = zlo.client.scripted.seen(s)
+            assert seen[0].line == "GET /api/auth/devices HTTP/1.1"
+            assert (seen[0].auth ?? "") == "Bearer icd_test"
+        }
+    }
+}
+
+test "revoke, issue and the link calls hit their routes" {
+    let summary = "{\"environment_id\":\"e\",\"label\":\"vps\",\"urls\":[],\"access\":\"operate\",\"linked_at\":\"2026-12-01T00:00:00Z\",\"expires_at\":\"2099-01-01T00:00:00Z\"}"
+    provide { zlo.client.scripted.Live } {
+        let s = zlo.client.scripted.server([
+            zlo.client.scripted.route("/pairing-codes", 200u16, "{\"code\":\"7KQ2-M9XD-4TRA\",\"expires_at\":\"2026-11-08T21:05:00Z\"}"),
+            zlo.client.scripted.route("/preference", 200u16, summary),
+            zlo.client.scripted.route("/label", 200u16, "{\"environment_id\":\"e\",\"label\":\"Den\"}"),
+            zlo.client.scripted.route("", 200u16, "{}"),
+        ])
+        defer zlo.client.scripted.close(move s)
+        scope {
+            let t = fork { zlo.client.scripted.run(s) }
+            defer zlo.client.scripted.stop(s, move t)
+            let c = zlo.client.scripted.client(zlo.client.scripted.url(s))?
+            assert issue_pairing_code(c)?.code == "7KQ2-M9XD-4TRA"
+            revoke_device(c, "0123456789abcdef0123456789abcdef")?
+            assert set_link_preference(c, "e 1", .LessOften)?.label == "vps"
+            forget_environment(c, "e 1")?
+            end_link_task(c, "e", "t-1")?
+            assert set_link_limits(c, "e", zlo.client.peer.PeerLinkLimitsChange { max_machine: .Some("any") })?.machines.len() == 0
+            assert rename_environment(c, "Den")?.label == "Den"
+            let seen = zlo.client.scripted.seen(s)
+            let lines = [x.line.clone() for x in seen]
+            assert lines == [
+                "POST /api/auth/pairing-codes HTTP/1.1",
+                "DELETE /api/auth/devices/0123456789abcdef0123456789abcdef HTTP/1.1",
+                "POST /api/peer-links/e%201/preference HTTP/1.1",
+                "DELETE /api/peer-links/e%201 HTTP/1.1",
+                "POST /api/peer-links/e/tasks HTTP/1.1",
+                "POST /api/peer-links/e/limits HTTP/1.1",
+                "PUT /api/auth/environment/label HTTP/1.1",
+            ]
+            assert seen[2].body == "{\"preference\":\"less_often\"}"
+            assert seen[4].body == "{\"task_id\":\"t-1\"}"
+            assert seen[5].body == "{\"max_machine\":\"any\"}"
+        }
+    }
+}
+
+test "plain http to another machine never leaves this computer" {
+    provide { zlo.client.scripted.Live } {
+        let r = try redeem_code("http://100.101.2.3:3000", "7KQ2-M9XD-4TRA", me())
+        assert r is .Err(f) && f.kind is .Config
+    }
+}
+
+/// A server that answers its one visitor with `reply` as it is.
+priv fn answer_raw(door: std.sync.Mutex<u16>, reply: str) needs { std.sys.Net } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 }) ?? return
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener) ?? return
+    door.with { mut p => p = port }
+    let conn = std.sys.Net.accept(listener) ?? return
+    defer std.sys.Net.close_quiet(move conn)
+    let got = std.bytes.Bytes.new()
+    let _ = try std.sys.Net.recv_upto(conn, mut got, 65536)
+    let _ = try std.sys.Net.send(conn, reply)
+}
+
+test "a redirect to another origin never carries the pairing code" {
+    provide { zlo.client.scripted.Live } {
+        let elsewhere = zlo.client.scripted.server([])
+        defer zlo.client.scripted.close(move elsewhere)
+        let door: std.sync.Mutex<u16> = std.sync.Mutex.new(0u16)
+        defer { let _ = std.sync.Mutex.into_inner(move door) }
+        scope {
+            let t = fork { zlo.client.scripted.run(elsewhere) }
+            defer zlo.client.scripted.stop(elsewhere, move t)
+            // Same loopback address, other port: another origin.
+            let reply = "HTTP/1.1 308 Permanent Redirect\r\nlocation: ${zlo.client.scripted.url(elsewhere)}/api/auth/pair\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+            let raw = fork { answer_raw(door, reply) }
+            defer std.tasks.Task.join_ok(move raw)
+            let port: u16 = 0
+            while port == 0 { std.tasks.sleep(std.time.millis(1))?; port = door.with({ mut p => p }) }
+            let r = try redeem_code("http://127.0.0.1:${port}", "7KQ2-M9XD-4TRA", me())
+            assert r is .Err(f) && f.status == 308u16
+            assert zlo.client.scripted.seen(elsewhere).len() == 0
+        }
+    }
+}
+
+test "an oversized descriptor is refused" {
+    provide { zlo.client.scripted.Live } {
+        let s = zlo.client.scripted.server([zlo.client.scripted.route("", 200u16, std.text.repeat("x", MAX_BODY + 1))])
+        defer zlo.client.scripted.close(move s)
+        scope {
+            let t = fork { zlo.client.scripted.run(s) }
+            defer zlo.client.scripted.stop(s, move t)
+            let r = try fetch_descriptor(zlo.client.scripted.url(s), 5_000)
+            assert r is .Err(f) && f.kind is .Decode
+        }
+    }
+}

@@ -1,0 +1,145 @@
+namespace zlo.client.pairing
+
+priv const WELL_KNOWN: str = "/.well-known/ironclaw/environment"
+priv const DESCRIPTOR: str = "{\"environment_id\":\"0f6c2d0e-3b0a-4a51-9b7e-6b1c8f1f2a10\",\"label\":\"Studio\",\"server_version\":\"0.41.0\",\"protocol_version\":1,\"pairing\":[\"one_time_code\",\"tailnet_identity\"],\"tailnet_url\":\"https://studio.tailabc123.ts.net\"}"
+priv const PAIRED: str = "{\"environment_id\":\"0f6c2d0e-3b0a-4a51-9b7e-6b1c8f1f2a10\",\"device_id\":\"0123456789abcdef0123456789abcdef\",\"token\":\"icd_0123456789abcdef0123456789abcdef_s3cr3t\"}"
+priv const OTHER: str = "{\"environment_id\":\"11111111-3b0a-4a51-9b7e-6b1c8f1f2a10\",\"device_id\":\"0123456789abcdef0123456789abcdef\",\"token\":\"icd_x_y\"}"
+priv const CODE: str = "7KQ2-M9XD-4TRA"
+
+priv fn me() -> zlo.client.environment_access.PairClient {
+    zlo.client.environment_access.PairClient { label: "Air", os: "macOS", app_version: "0.1.0" }
+}
+
+/// What a flow made of a computer that answers from `routes`.
+priv struct Outcome { url: str, paired: Option<Paired>, error: Option<PairError>, seen: Vec<zlo.client.scripted.Seen> }
+
+@derive(Copy)
+priv enum Flow { Code, Ssh, Tailnet, Legacy, Migrate }
+
+priv fn go(flow: Flow, url: str) -> Paired needs { zlo.client.Wire } fails { PairError } {
+    match flow {
+        .Code => with_code(url, CODE, me())?
+        .Ssh => {
+            let target = zlo.client.ssh.SshTarget { user: .Some("me"), host: "studio.local", port: 22u16 }
+            over_ssh(url, CODE, zlo.client.environments.Route.ssh(target, 3000), me())?
+        }
+        .Tailnet => by_tailnet(url, me())?
+        .Legacy => with_legacy_token(url, "master")?
+        .Migrate => migrate(zlo.client.environments.LegacyGateway { url: url.clone(), token: "master" })?
+    }
+}
+
+priv fn attempt(flow: Flow, url: str) -> (Option<Paired>, Option<PairError>) needs { zlo.client.Wire } {
+    try { (Option.Some(go(flow, url)?), Option<PairError>.None) } catch { e => (Option<Paired>.None, Option.Some(e)) }
+}
+
+priv fn run(flow: Flow, move routes: Vec<zlo.client.scripted.Route>) -> Outcome needs { zlo.client.Wire } {
+    let s = zlo.client.scripted.server(move routes)
+    defer zlo.client.scripted.close(move s)
+    scope {
+        let t = fork { zlo.client.scripted.run(s) }
+        defer zlo.client.scripted.stop(s, move t)
+        let url = zlo.client.scripted.url(s)
+        let (paired, error) = attempt(flow, url)
+        Outcome { url, paired, error, seen: zlo.client.scripted.seen(s) }
+    }
+}
+
+test "a code pairs and the tailnet url comes first" {
+    provide { zlo.client.scripted.Live } {
+        let o = run(.Code, [zlo.client.scripted.route(WELL_KNOWN, 200u16, DESCRIPTOR), zlo.client.scripted.route("/api/auth/pair", 200u16, PAIRED)])
+        let .Some(paired) = o.paired else { assert false; return }
+        assert paired.environment.label == "Studio" && !paired.environment.legacy_token
+        assert [r.url.clone() for r in paired.environment.routes] == ["https://studio.tailabc123.ts.net", o.url.clone()]
+        assert paired.token.expose().starts_with("icd_")
+        assert o.seen[0].line.contains(WELL_KNOWN)
+        assert o.seen[1].line.starts_with("POST /api/auth/pair ")
+    }
+}
+
+test "a code over ssh saves the ssh route never the tunnel" {
+    provide { zlo.client.scripted.Live } {
+        let o = run(.Ssh, [zlo.client.scripted.route(WELL_KNOWN, 200u16, DESCRIPTOR), zlo.client.scripted.route("/api/auth/pair", 200u16, PAIRED)])
+        let .Some(paired) = o.paired else { assert false; return }
+        let routes = paired.environment.routes
+        assert routes.len() == 2
+        assert routes[0].kind is .Tailnet && routes[1].kind is .Ssh
+        assert routes[1].url == "ssh://me@studio.local:22"
+    }
+}
+
+test "a token from another machine is refused" {
+    provide { zlo.client.scripted.Live } {
+        let o = run(.Code, [zlo.client.scripted.route(WELL_KNOWN, 200u16, DESCRIPTOR), zlo.client.scripted.route("/api/auth/pair", 200u16, OTHER)])
+        assert o.error is .Some(.Descriptor(.DifferentMachine { .. }))
+    }
+}
+
+test "a newer protocol is blocked before the code is spent" {
+    provide { zlo.client.scripted.Live } {
+        let newer = "{\"environment_id\":\"e\",\"label\":\"Studio\",\"server_version\":\"9\",\"protocol_version\":2,\"pairing\":[],\"tailnet_url\":null}"
+        let o = run(.Code, [zlo.client.scripted.route(WELL_KNOWN, 200u16, newer)])
+        let .Some(e) = o.error else { assert false; return }
+        assert e.message().contains("Update ZLO")
+        // The code was not sent.
+        assert o.seen.len() == 1
+    }
+}
+
+test "tailnet refusals become the code fallback lines" {
+    provide { zlo.client.scripted.Live } {
+        let refused = run(.Tailnet, [
+            zlo.client.scripted.route(WELL_KNOWN, 200u16, DESCRIPTOR),
+            zlo.client.scripted.route("/api/auth/pair/tailnet", 403u16, "{\"error\":\"not_owner\",\"message\":\"x\"}"),
+        ])
+        assert refused.error == Option.Some(PairError.NotOwner("Studio"))
+        let off = run(.Tailnet, [
+            zlo.client.scripted.route(WELL_KNOWN, 200u16, DESCRIPTOR),
+            zlo.client.scripted.route("/api/auth/pair/tailnet", 403u16, "{\"error\":\"tailnet_pairing_disabled\",\"message\":\"x\"}"),
+        ])
+        assert off.error == Option.Some(PairError.TailnetDisabled("Studio"))
+        // The normal listener has no such route.
+        let plain = run(.Tailnet, [zlo.client.scripted.route(WELL_KNOWN, 200u16, DESCRIPTOR)])
+        assert plain.error == Option.Some(PairError.TailnetDisabled("Studio"))
+        let ok = run(.Tailnet, [zlo.client.scripted.route(WELL_KNOWN, 200u16, DESCRIPTOR), zlo.client.scripted.route("/api/auth/pair/tailnet", 200u16, PAIRED)])
+        assert ok.paired is .Some(_)
+    }
+}
+
+test "a legacy link checks its token and is flagged" {
+    provide { zlo.client.scripted.Live } {
+        let ok = run(.Legacy, [
+            zlo.client.scripted.route(WELL_KNOWN, 200u16, DESCRIPTOR),
+            zlo.client.scripted.route("/api/webchat/v2/session", 200u16, "{\"tenant_id\":\"t\",\"user_id\":\"u\",\"features\":{}}"),
+        ])
+        let .Some(paired) = ok.paired else { assert false; return }
+        assert paired.environment.legacy_token && paired.token.expose() == "master"
+        assert (ok.seen[1].auth ?? "") == "Bearer master"
+        let bad = run(.Legacy, [
+            zlo.client.scripted.route(WELL_KNOWN, 200u16, DESCRIPTOR),
+            zlo.client.scripted.route("/api/webchat/v2/session", 401u16, "{\"error\":\"unauthorized\"}"),
+        ])
+        assert bad.error == Option.Some(PairError.TokenRefused)
+    }
+}
+
+test "migration keeps the token and needs a secure route" {
+    provide { zlo.client.scripted.Live } {
+        let o = run(.Migrate, [zlo.client.scripted.route(WELL_KNOWN, 200u16, DESCRIPTOR)])
+        let .Some(paired) = o.paired else { assert false; return }
+        assert paired.environment.legacy_token && paired.token.expose() == "master"
+        assert paired.environment.routes[0].url == "https://studio.tailabc123.ts.net"
+
+        // A backend without the descriptor needs an update.
+        assert run(.Migrate, []).error is .Some(.NotIronClaw(_))
+
+        // Unreachable: retried next launch.
+        let (_, away) = attempt(.Migrate, "http://127.0.0.1:9")
+        assert away is .Some(e) && e.is_transient()
+        // An old plain-http tailnet link: its descriptor could be swapped in
+        // transit, so the master token is not moved; pair again instead.
+        let (_, unsafe_link) = attempt(.Migrate, "http://100.101.2.3:3000")
+        assert unsafe_link is .Some(.NoSecureRoute(_))
+        assert unsafe_link is .Some(e) && !e.is_transient()
+    }
+}

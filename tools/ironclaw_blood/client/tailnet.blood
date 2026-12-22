@@ -1,0 +1,311 @@
+/// Finding ZLO on the person's tailnet: `tailscale status --json` lists this
+/// machine's Tailscale state and peers, and each online peer's descriptor is
+/// probed at `https://<MagicDNS name>[:port]/.well-known/ironclaw/environment` on
+/// every port `zlo remote enable` may pick (`SERVE_HTTPS_PORTS`): when another
+/// program already serves 443, ZLO sits on 8443.
+///
+/// On macOS the CLI may be the app's own binary or a Homebrew one that is not on a
+/// GUI app's minimal `PATH`. Tailscale missing or stopped is not a failure:
+/// discovery is simply empty, and `TailscaleState` explains why.
+namespace zlo.client.tailnet
+
+/// Paths checked when `tailscale` is not on `PATH`.
+priv const FALLBACK_CLIS: [str; 4] = [
+    "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+    "/opt/homebrew/bin/tailscale",
+    "/usr/local/bin/tailscale",
+    "/usr/bin/tailscale",
+]
+
+/// The Tailscale CLI at `cli` with `args`. `TAILSCALE_BE_CLI=1` makes the macOS
+/// app's binary act as the CLI when started from a GUI app: without it, it tries
+/// to open the Tailscale GUI, prints nothing and fails, and a running Tailscale
+/// reads as stopped. `env` adds it, so this needs no copy of the environment.
+pub fn command(cli: str, args: [str]) -> std.sys.Command {
+    let cmd = std.sys.command("/usr/bin/env")
+    cmd.args = ["TAILSCALE_BE_CLI=1", cli.clone()]
+    for a in args { cmd.args.push(a.clone()) }
+    cmd.stderr = .Null
+    cmd
+}
+
+/// This machine's Tailscale identity and capabilities when running.
+@derive(std.Eq)
+pub struct TailnetSelfInfo {
+    /// MagicDNS name without the trailing dot (`studio.tailabc123.ts.net`), empty
+    /// when MagicDNS is disabled.
+    pub dns_name: str
+    pub host_name: str
+    /// Tailnet DNS suffix (`tailabc123.ts.net`), empty when MagicDNS is off.
+    pub tailnet_name: str
+    /// Signed-in Tailscale login (`owner@example.com`), when reported.
+    pub login_name: Option<str>
+    /// This machine's tailnet IP addresses.
+    pub ips: Vec<std.sys.IpAddr>
+    /// Tailscale HTTPS certificates are enabled, which `tailscale serve
+    /// --https=...` requires.
+    pub https_ready: bool
+    pub version: str
+}
+
+/// Live state of Tailscale on this machine.
+@derive(std.Eq)
+pub enum TailscaleState {
+    /// No `tailscale` CLI found on `PATH` or in the usual places.
+    NotInstalled
+    /// Installed, but not signed in.
+    NeedsLogin
+    Starting
+    /// Stopped or in another state that is not running.
+    Stopped { state: str }
+    /// Running and connected to a tailnet.
+    Running(TailnetSelfInfo)
+}
+
+pub fn TailscaleState.is_running(s: TailscaleState) -> bool { s is .Running(_) }
+
+pub fn TailscaleState.self_info(s: TailscaleState) -> Option<TailnetSelfInfo> {
+    match s { .Running(info) => .Some(info.clone()), _ => .None }
+}
+
+/// What one `tailscale status --json` call said.
+@derive(std.Eq)
+pub struct TailnetSnapshot { pub state: TailscaleState, pub peers: Vec<Peer> }
+
+/// One machine on the tailnet.
+@derive(std.Eq)
+pub struct Peer {
+    /// MagicDNS name without the trailing dot.
+    pub dns_name: str
+    pub host_name: str
+    pub online: bool
+    /// Its tailnet addresses.
+    pub addresses: Vec<std.sys.IpAddr>
+    /// Reported OS (`macOS`, `linux`, `iOS`, `android`, `windows`, …).
+    pub os: str
+    /// It belongs to the same Tailscale user as this machine.
+    pub is_self_owner: bool
+}
+
+pub fn Peer.origin(p: Peer) -> str { "https://${p.dns_name}" }
+
+/// HTTPS ports `zlo remote enable` picks from, in its order (`AUTO_HTTPS_PORTS` in
+/// `crates/app/ironclaw_cli/src/commands/remote.rs`; keep the two lists the same).
+pub const SERVE_HTTPS_PORTS: [u16; 6] = [443, 8443, 10000, 8444, 9443, 3443]
+
+/// The addresses a peer's ZLO may answer at, in `SERVE_HTTPS_PORTS` order.
+pub fn peer_origins(p: Peer) -> Vec<str> {
+    [if port == 443u16 { p.origin() } else { "${p.origin()}:${port}" } for port in SERVE_HTTPS_PORTS]
+}
+
+/// An online peer that answered as a ZLO environment.
+@derive(std.Eq)
+pub struct Found {
+    pub peer: Peer
+    pub descriptor: zlo.client.environment_access.EnvironmentDescriptor
+    /// Where it answered (`https://studio.ts.net:8443` when another program holds
+    /// 443): pair and connect here.
+    pub origin: str
+}
+
+/// What discovery learned.
+@derive(std.Eq)
+pub struct Discovery {
+    /// Every peer, online or not (offline ones mark saved computers asleep).
+    pub peers: Vec<Peer> = []
+    pub found: Vec<Found> = []
+}
+
+@std.Json(rename_all: "PascalCase")
+@derive(std.Json)
+priv struct Status {
+    version: str = ""
+    backend_state: str = ""
+    @std.Json(rename: "MagicDNSSuffix")
+    magic_dns_suffix: str = ""
+    cert_domains: Option<Vec<str>>
+    @std.Json(rename: "Self")
+    self_node: Option<StatusPeer>
+    peer: Option<Map<str, StatusPeer>>
+    user: Option<Map<str, StatusUser>>
+}
+
+@std.Json(rename_all: "PascalCase")
+@derive(std.Json)
+priv struct StatusPeer {
+    @std.Json(rename: "DNSName")
+    dns_name: str = ""
+    host_name: str = ""
+    @std.Json(rename: "OS")
+    os: str = ""
+    online: bool = false
+    @std.Json(rename: "UserID")
+    user_id: Option<i64>
+    @std.Json(rename: "TailscaleIPs")
+    tailscale_ips: Option<Vec<str>>
+}
+
+@std.Json(rename_all: "PascalCase")
+@derive(std.Json)
+priv struct StatusUser { login_name: Option<str> }
+
+priv fn plain_name(dns: str) -> str { std.text.ascii_lower_str(zlo.client.environments.trim_end_of(dns, ".")) }
+
+priv fn addresses(raw: Option<Vec<str>>) -> Vec<std.sys.IpAddr> {
+    let out: Vec<std.sys.IpAddr> = []
+    let .Some(list) = raw else { return out }
+    for text in list { out.push(std.sys.IpAddr.parse(text) ?? continue) }
+    out
+}
+
+/// Reads a `tailscale status --json` document.
+pub fn parse_snapshot(json: str) -> TailnetSnapshot fails { std.json.Bad } {
+    let status = std.json.decode<Status>(json)?
+    let state: TailscaleState = match status.backend_state {
+        "Running" => .Running(self_info(status))
+        "NeedsLogin" | "NeedsMachineAuth" => .NeedsLogin
+        "Starting" => .Starting
+        "" => .Stopped { state: "Stopped" }
+        other => .Stopped { state: other.clone() }
+    }
+    let peers: Vec<Peer> = []
+    if !state.is_running() { return TailnetSnapshot { state, peers } }
+    let me: Option<i64> = match status.self_node { .Some(n) => n.user_id, .None => .None }
+    if status.peer is .Some(all) {
+        for p in all.values_view() {
+            let dns_name = plain_name(p.dns_name)
+            if dns_name.is_empty() { continue }
+            peers.push(Peer {
+                dns_name, host_name: p.host_name.clone(), online: p.online, addresses: addresses(p.tailscale_ips),
+                os: p.os.clone(), is_self_owner: me is .Some(_) && p.user_id == me,
+            })
+        }
+    }
+    peers.sort_by({ a, b => a.dns_name.cmp(b.dns_name) })
+    TailnetSnapshot { state, peers }
+}
+
+priv fn self_info(status: Status) -> TailnetSelfInfo {
+    let ready = false
+    if status.cert_domains is .Some(domains) {
+        for d in domains { if !d.trim().is_empty() { ready = true } }
+    }
+    let info = TailnetSelfInfo {
+        dns_name: "", host_name: "", tailnet_name: plain_name(status.magic_dns_suffix), login_name: .None,
+        ips: [], https_ready: ready, version: status.version.clone(),
+    }
+    let .Some(node) = status.self_node else { return info }
+    info.dns_name = plain_name(node.dns_name)
+    info.host_name = node.host_name.clone()
+    info.ips = addresses(node.tailscale_ips)
+    if node.user_id is .Some(id) && status.user is .Some(users) {
+        if users.lookup("${id}") is .Some(u) && u.login_name is .Some(name) {
+            if !name.is_empty() { info.login_name = .Some(name.clone()) }
+        }
+    }
+    info
+}
+
+/// The peers of a `tailscale status --json` document; nothing when Tailscale is
+/// not running.
+pub fn parse_status(json: str) -> Option<Vec<Peer>> fails { std.json.Bad } {
+    let snap = parse_snapshot(json)?
+    if snap.state.is_running() { .Some(snap.peers.clone()) } else { .None }
+}
+
+/// `tailscale` in the folders of `path` (the `PATH` read at startup), else where it
+/// usually is.
+pub fn find_cli(path: str) -> Option<str> needs { std.sys.Fs } { find_cli_in(path, FALLBACK_CLIS) }
+
+priv fn find_cli_in(path: str, fallbacks: [str]) -> Option<str> needs { std.sys.Fs } {
+    for dir in std.path.split_paths(path) {
+        if dir.is_empty() { continue }
+        let candidate = std.path.join(dir, "tailscale")
+        if is_file(candidate) { return .Some(candidate) }
+    }
+    for p in fallbacks { if is_file(p) { return .Some(p.clone()) } }
+    .None
+}
+
+/// Whether a file is at `path`, through links.
+priv fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    let st = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
+    st is .Ok(found) && found.kind is .File
+}
+
+priv fn stopped(state: str) -> TailnetSnapshot { TailnetSnapshot { state: .Stopped { state: state.clone() }, peers: [] } }
+
+/// Runs `tailscale status --json` and answers all it said, including why Tailscale
+/// is unavailable if it is not running. `path`: the `PATH` read at startup.
+/// Blocking.
+pub fn status_snapshot(path: str) -> TailnetSnapshot needs { std.sys.Fs, std.sys.Process } {
+    let cli = find_cli(path) ?? return TailnetSnapshot { state: .NotInstalled, peers: [] }
+    let ran = try std.sys.Process.run_status(command(cli, ["status", "--json"]))
+    let .Ok(out) = ran else { return stopped("Unavailable") }
+    // `env` answers 126 and 127 when the CLI could not be started.
+    if out.status is .Code { code } && (code == 126u8 || code == 127u8) { return stopped("Unavailable") }
+    // A stopped Tailscale exits non-zero but still prints its state.
+    parse_snapshot(out.stdout) catch { std.json.Bad { .. } => stopped("Stopped") }
+}
+
+/// The peers right now; nothing when Tailscale is missing, stopped, or its answer
+/// unreadable. Blocking.
+pub fn status_peers(path: str) -> Option<Vec<Peer>> needs { std.sys.Fs, std.sys.Process } {
+    let snap = status_snapshot(path)
+    if snap.state.is_running() { .Some(snap.peers.clone()) } else { .None }
+}
+
+/// Every address of every peer on this tailnet right now. Empty when Tailscale is
+/// off: learned plain-http routes are then skipped. Blocking.
+pub fn peer_addresses(path: str) -> Vec<std.sys.IpAddr> needs { std.sys.Fs, std.sys.Process } {
+    let out: Vec<std.sys.IpAddr> = []
+    for p in status_peers(path) ?? [] { for a in p.addresses { out.push(a) } }
+    out
+}
+
+/// Probes the online peers, eight at a time, each within
+/// `zlo.client.environment_calls.PROBE_MS`.
+pub fn probe(peers: [Peer]) -> Discovery needs { zlo.client.Wire } {
+    let online = [p.clone() for p in peers if p.online]
+    let found: Vec<Found> = []
+    let answers = Vec.new_linear<std.tasks.Task<Option<Found>, std.tasks.NoError>>()
+    scope(max_concurrency = 8) {
+        for i in 0..online.len() { answers.push_linear(fork { probe_one(online[i]) }) }
+        Vec.drain_with(move answers, { move t => if std.tasks.Task.join_ok(move t) is .Some(f) { found.push(f.clone()) } })
+    }
+    Discovery { peers: peers.to_vec(), found }
+}
+
+priv fn probe_one(p: Peer) -> Option<Found> needs { zlo.client.Wire } {
+    let (origin, descriptor) = first_answering(peer_origins(p))?
+    .Some(Found { peer: p.clone(), descriptor, origin })
+}
+
+/// Where a computer answered, and as what.
+priv struct Answer { origin: str, descriptor: zlo.client.environment_access.EnvironmentDescriptor }
+
+/// The first of `origins` to answer as a ZLO environment. All are asked at once
+/// and the rest are given up on the first answer, so a dead or filtered port never
+/// holds a peer for the whole probe time.
+pub fn first_answering(origins: [str]) -> Option<(str, zlo.client.environment_access.EnvironmentDescriptor)>
+    needs { zlo.client.Wire } {
+    let won: std.sync.Mutex<Option<Answer>> = std.sync.Mutex.new(.None)
+    let stop = std.tasks.CancelSource.new()
+    let token = stop.token()
+    let asked = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+    scope {
+        for origin in origins { asked.push_linear(fork { ask(origin, token, won) }) }
+        Vec.drain_with(move asked, { move t => std.tasks.Task.join_ok(move t) })
+    }
+    std.tasks.CancelSource.close(move stop)
+    let .Some(answer) = std.sync.Mutex.into_inner(move won) else { return .None }
+    .Some((answer.origin.clone(), answer.descriptor.clone()))
+}
+
+/// Asks one address and, when it is the first to answer, ends the others.
+priv fn ask(origin: str, stop: std.tasks.CancelToken, won: std.sync.Mutex<Option<Answer>>) needs { zlo.client.Wire } {
+    // A port without ZLO (or with another program) is simply skipped.
+    let descriptor = zlo.client.environment_calls.probe_descriptor(origin, stop) catch { zlo.client.Failure { .. } => return }
+    won.with { mut w => if w is .None { w = .Some(Answer { origin: origin.clone(), descriptor: descriptor.clone() }) } }
+    stop.cancel()
+}

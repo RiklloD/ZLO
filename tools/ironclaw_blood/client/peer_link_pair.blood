@@ -1,0 +1,141 @@
+/// Agents on two computers linked both ways, by the app that is signed in to both.
+///
+/// A peer link lets one computer's agents work on another. The app holds an
+/// operator session on this computer's backend and on the other's, so it can make
+/// the link in each direction without the person copying addresses and codes: for
+/// "A's agents work on B" it asks B for a one-time peer-link code and has A redeem
+/// it at B's own advertised address (its tailnet HTTPS name, with its real port).
+/// A direction that already holds a live link is left as it is: a working link is
+/// never replaced.
+namespace zlo.client.peer_link_pair
+
+/// A link with less than this left is linked again: a day.
+priv const RENEW_MARGIN_MS: i64 = 86_400_000
+
+/// One direction's outcome.
+@derive(std.Eq, std.Show)
+pub enum LinkState {
+    /// A live link was there already and was left as it is.
+    Kept
+    /// This pass made the link.
+    Linked
+    /// Not linked, and why.
+    Blocked(Blocker)
+}
+
+pub fn LinkState.is_linked(s: LinkState) -> bool { s is .Kept | .Linked }
+
+/// Why a direction could not be linked.
+@derive(std.Eq, std.Show)
+pub enum Blocker {
+    /// The computer that would hold the link runs a ZLO too old for linked
+    /// computers.
+    HolderNeedsUpdate
+    /// The computer it would link to runs one too old.
+    TargetNeedsUpdate
+    /// The computer it would link to advertises no https address the other can
+    /// reach: Tailscale access is off there.
+    TargetUnreachableAddress
+    /// The link was tried and failed: the backend's own words.
+    Failed(str)
+    /// No live link, and none was made: this pass only checked (the computer is
+    /// not the owner's own, or the person unlinked it).
+    NotLinked
+}
+
+/// Both directions, seen from the app: `here` is this computer's backend.
+@derive(std.Eq, std.Show)
+pub struct BothWays {
+    /// This computer's agents can work on the other one.
+    pub here_to_there: LinkState
+    /// The other computer's agents can work on this one.
+    pub there_to_here: LinkState
+}
+
+/// Makes sure each side holds a live link to the other. `access` is what a new
+/// link may do. Fails only when a side's descriptor cannot be read or both
+/// connections are the same computer.
+pub fn link_both_ways(here: zlo.client.Client, there: zlo.client.Client, access: zlo.client.environment_access.PeerLinkAccess)
+    -> BothWays needs { zlo.client.Wire } fails { zlo.client.Failure } { both_ways(here, there, .Some(access))? }
+
+/// What `link_both_ways` would find, making nothing: a direction without a live
+/// link is `Blocker.NotLinked`.
+pub fn check_both_ways(here: zlo.client.Client, there: zlo.client.Client) -> BothWays
+    needs { zlo.client.Wire } fails { zlo.client.Failure } { both_ways(here, there, .None)? }
+
+/// Whether the app's own session on `there` was paired by tailnet identity:
+/// `there` checked that this app runs as its owner's tailnet login. A code pairing
+/// (a friend's box, a VPS) or an unreadable device list is no.
+pub fn owner_paired(there: zlo.client.Client) -> bool needs { zlo.client.Wire } {
+    let list = zlo.client.environment_calls.devices(there) catch { zlo.client.Failure { .. } => return false }
+    let own = zlo.client.Maybe.Known(zlo.client.environment_access.DevicePairedBy.TailnetIdentity)
+    for d in list.devices {
+        if d.current && d.revoked_at is .None && d.paired_by == own { return true }
+    }
+    false
+}
+
+priv fn both_ways(here: zlo.client.Client, there: zlo.client.Client, access: Option<zlo.client.environment_access.PeerLinkAccess>)
+    -> BothWays needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let here_d = zlo.client.environment_calls.descriptor(here)?
+    let there_d = zlo.client.environment_calls.descriptor(there)?
+    if here_d.environment_id == there_d.environment_id {
+        fail zlo.client.Failure.config("both connections reach the same computer")
+    }
+    let now = zlo.client.Stamp { ms: std.time.wall_ns() / 1_000_000 }
+    BothWays { here_to_there: ensure(here, there, there_d, access, now), there_to_here: ensure(there, here, here_d, access, now) }
+}
+
+/// Whether `link` still works for a while.
+pub fn live(link: zlo.client.peer.PeerLinkSummary, now: zlo.client.Stamp) -> bool {
+    !link.revoked && link.expires_at.ms > now.ms + RENEW_MARGIN_MS
+}
+
+/// The https addresses a computer advertises for others: its tailnet name first
+/// (with its port), then any other https address.
+pub fn reachable_urls(d: zlo.client.environment_access.EnvironmentDescriptor) -> Vec<str> {
+    let all: Vec<str> = []
+    if d.tailnet_url is .Some(url) { all.push(url.clone()) }
+    for a in d.addresses { all.push(a.clone()) }
+    let urls: Vec<str> = []
+    for raw in all {
+        let url = zlo.client.environments.trim_end_of(raw.trim(), "/")
+        let https = std.text.ascii_lower_str(url).starts_with("https://")
+        if https && !urls.contains(url) { urls.push(url) }
+    }
+    urls
+}
+
+/// `holder` holds a live link to `target`, making one (when `access` is given) if
+/// it does not.
+priv fn ensure(
+    holder: zlo.client.Client,
+    target: zlo.client.Client,
+    target_d: zlo.client.environment_access.EnvironmentDescriptor,
+    access: Option<zlo.client.environment_access.PeerLinkAccess>,
+    now: zlo.client.Stamp,
+) -> LinkState needs { zlo.client.Wire } {
+    let list = zlo.client.environment_calls.peer_links(holder) catch {
+        f => return .Blocked(if f.is_not_found() { .HolderNeedsUpdate } else { .Failed(f.message.clone()) })
+    }
+    for link in list.links {
+        if link.environment_id == target_d.environment_id && live(link, now) { return .Kept }
+    }
+    let .Some(access) = access else { return .Blocked(.NotLinked) }
+    if !target_d.peer_links { return .Blocked(.TargetNeedsUpdate) }
+    let last: Blocker = .TargetUnreachableAddress
+    for url in reachable_urls(target_d) {
+        // A code is single use: one per attempt.
+        let request = zlo.client.environment_access.PairingCodeRequest { peer_link: .Some(access) }
+        let issued = zlo.client.environment_calls.issue_scoped_code(target, request) catch {
+            f => return .Blocked(if f.is_not_found() { .TargetNeedsUpdate } else { .Failed(f.message.clone()) })
+        }
+        let ask = zlo.client.peer.LinkEnvironmentRequest { url: url.clone(), pairing_code: issued.code.clone(), access }
+        let linked = try zlo.client.environment_calls.link_environment(holder, ask)
+        let .Err(f) = linked else { return .Linked }
+        if f.is_not_found() { return .Blocked(.HolderNeedsUpdate) }
+        // 502: the holder could not reach that address, so the next one is tried.
+        last = if f.status == 502u16 { .TargetUnreachableAddress } else { .Failed(f.message.clone()) }
+    }
+    .Blocked(last)
+}
