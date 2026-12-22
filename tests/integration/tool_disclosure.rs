@@ -92,10 +92,12 @@ async fn assert_deferred_bridge_flow(harness: &RebornIntegrationHarness) {
         .assert_model_tool_result_content_occurrences("get repository", 1)
         .await
         .expect("bounded search result reaches the next production model request");
+    // The search shows how its best match is called, the describe says it
+    // again in full: a model with the search's answer alone can go on.
     harness
-        .assert_model_tool_result_content_occurrences("additionalProperties", 1)
+        .assert_model_tool_result_content_occurrences("additionalProperties", 2)
         .await
-        .expect("describe schema reaches the next production model request");
+        .expect("both the search's and the describe's schema reach the model");
     harness
         .assert_tool_invoked("github.get_repo")
         .await
@@ -282,9 +284,9 @@ async fn discovery_batch_classifies_parallel_and_preserves_valid_siblings() {
         .await
         .expect("valid bounded search sibling reaches the next model request");
     harness
-        .assert_model_tool_result_content_occurrences("additionalProperties", 1)
+        .assert_model_tool_result_content_occurrences("additionalProperties", 2)
         .await
-        .expect("valid describe schema sibling reaches the next model request");
+        .expect("the search's and the valid describe's schema reach the next model request");
     harness
         .assert_model_tool_result_content_occurrences("tool_describe target is unknown", 1)
         .await
