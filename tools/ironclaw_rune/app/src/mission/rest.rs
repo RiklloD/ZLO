@@ -393,6 +393,12 @@ fn coming(s: &State, into: Sentence) -> Sentence {
     }
 }
 
+/// Nothing was ever asked of anybody here.
+fn untouched(s: &State) -> bool {
+    let mut profiles = s.mission.store.map.profiles.iter();
+    profiles.all(|p| p.projects.is_empty() && p.parked_projects.is_empty() && p.settled_count == 0)
+}
+
 /// The day in one sentence (two short ones when both matter).
 fn sentence(s: &State) -> (Sentence, Remedy) {
     let m = &s.mission;
@@ -471,6 +477,8 @@ fn sentence(s: &State) -> (Sentence, Remedy) {
     } else if quiet && crate::onboarding::mute(s) {
         let said = lead.plain("Your agents have nothing to think with yet.");
         return (said.tidy(), Remedy::Connect);
+    } else if quiet && untouched(s) {
+        lead.plain("All set. Ask Nova for the first thing.")
     } else if quiet {
         coming(s, lead.plain("All quiet. "))
     } else {

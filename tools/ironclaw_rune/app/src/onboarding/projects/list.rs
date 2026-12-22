@@ -15,8 +15,8 @@ use crate::state::State;
 
 use super::super::view::{StepView, step_shell};
 use super::{
-    SCAN_LIMIT_MESSAGE, Scan, group, listed, run_import, scan, selected, set_keys, short_age, skip,
-    skip_label, split_path,
+    SCAN_LIMIT_MESSAGE, Scan, group, listed, nothing_to_import, run_import, scan, selected,
+    set_keys, short_age, skip, skip_label, split_path,
 };
 
 pub(super) fn view(s: &State, k: &Kit) -> StepView {
@@ -55,7 +55,7 @@ pub(super) fn view(s: &State, k: &Kit) -> StepView {
     let mut body = step_shell(
         s,
         "Import your projects",
-        "Import projects and conversations from Claude Code and Codex on your selected computer.",
+        "What you did with Claude Code and Codex on this computer, with its conversations.",
     );
     let projects = listed(s);
     let pick = selected(s);
@@ -134,7 +134,7 @@ pub(super) fn view(s: &State, k: &Kit) -> StepView {
         Some(Scan::Ready(scan)) => {
             if projects.is_empty() {
                 list = list.child(
-                    text("No existing Claude Code or Codex projects found.")
+                    text("Claude Code and Codex have not worked on this computer yet.")
                         .font(sm())
                         .color(p.text_muted)
                         .py(8.),
@@ -186,15 +186,23 @@ pub(super) fn view(s: &State, k: &Kit) -> StepView {
             .key("projects-import")
             .press_scale(motion::press())
     };
-    StepView::new(body)
-        .action(skip_button(s, k, busy))
-        .action(import)
+    let step = StepView::new(body).action(skip_button(s, k, busy));
+    // With nothing to bring in, the one button there is ends setup.
+    if nothing_to_import(s) {
+        return step;
+    }
+    step.action(import)
 }
 
 fn skip_button(s: &State, k: &Kit, busy: bool) -> El {
+    let look = if nothing_to_import(s) {
+        Look::Primary
+    } else {
+        Look::Ghost
+    };
     button_sized(
         skip_label(s.onboarding.projects.scan.as_ref()),
-        Look::Ghost,
+        look,
         Size::Small,
     )
     .disabled(busy)

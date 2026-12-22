@@ -58,7 +58,7 @@ pub fn default_pick(projects: &[SessionImportProject]) -> BTreeSet<String> {
 /// loading, or a list that failed) it is "Do not import projects" and saves
 /// no folder: the person said no, and a CLI found later imports nothing.
 /// With nothing to decline (the list came back empty: no CLI found yet) or
-/// a gateway that cannot limit the import, it is "Continue" and saves
+/// a gateway that cannot limit the import, it is "Finish" and saves
 /// nothing, so a CLI found later still brings its sessions in.
 pub(super) fn skip_limit(scan: Option<&Scan>) -> Option<ProjectSelection> {
     match scan {
@@ -72,8 +72,13 @@ pub(super) fn skip_limit(scan: Option<&Scan>) -> Option<ProjectSelection> {
 pub(super) fn skip_label(scan: Option<&Scan>) -> &'static str {
     match skip_limit(scan) {
         Some(_) => "Do not import projects",
-        None => "Continue",
+        None => "Finish",
     }
+}
+
+/// Setup is at its last step, and there is nothing to pick there.
+pub(crate) fn nothing_to_import(s: &State) -> bool {
+    skip_limit(s.onboarding.projects.scan.as_ref()).is_none()
 }
 
 /// The limit "Import N projects" saves: every folder (also ones found later,
@@ -535,7 +540,7 @@ mod tests {
         assert_eq!(skip_limit(Some(&Scan::Failed("down".into()))), none);
         assert_eq!(skip_limit(Some(&Scan::Pending)), none);
         // The button says what it does.
-        assert_eq!(skip_label(Some(&ready(vec![]))), "Continue");
+        assert_eq!(skip_label(Some(&ready(vec![]))), "Finish");
         assert_eq!(skip_label(Some(&Scan::Pending)), "Do not import projects");
     }
 

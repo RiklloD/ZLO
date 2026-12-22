@@ -251,7 +251,11 @@ pub fn view(s: &State) -> El {
     };
     let lately = lately::view(s);
     let first = if groups.is_empty() && lately.is_none() {
-        let then = "Nothing is running either. Ask Nova for something.";
+        let then = if crate::onboarding::mute(s) {
+            "Nothing is running either. Your agents need an AI account first."
+        } else {
+            "Nothing is running either. Ask Nova for something."
+        };
         parts::empty(s, "Nothing waits on you", then)
     } else {
         parts::lead(

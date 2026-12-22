@@ -490,6 +490,11 @@ pub(crate) fn step(s: &State, k: &Kit, pad: f32) -> (El, Vec<El>) {
     view::step(s, k, pad, true)
 }
 
+/// The last step found nothing to bring in.
+pub(crate) fn nothing_to_import(s: &State) -> bool {
+    projects::nothing_to_import(s)
+}
+
 /// Nothing on this computer can run a turn, as far as it was asked: no agent
 /// signed in, no provider active.
 pub(crate) fn mute(s: &State) -> bool {

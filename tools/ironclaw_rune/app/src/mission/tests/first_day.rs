@@ -62,6 +62,21 @@ fn in_a_small_window_setup_covers_the_garden() {
     assert!(foot[1] + foot[3] <= 600.5, "{foot:?}");
 }
 
+/// Nothing was ever done with another agent here: there is nothing to pick,
+/// and one button, that ends setup.
+#[test]
+fn a_computer_with_no_history_is_not_asked_about_it() {
+    let mut rt = runtime(|s| {
+        super::super::nova_fixtures::first_day(s, setup::projects_none);
+    });
+    let says = super::super::rest::words(&rt.state);
+    assert_eq!(says, "Nothing to bring along: it starts here.");
+    assert!(!shown(&rt, "projects-import"));
+    rt.click("projects-skip");
+    land(&mut rt);
+    assert_eq!(rt.state.onboarding.decision, Decision::App);
+}
+
 /// In Classic it is the card it always was.
 #[test]
 fn classic_keeps_its_own_card() {
@@ -92,5 +107,8 @@ fn a_garden_where_nothing_can_think_says_so() {
         s.onboarding.agents.catalog = Some(Vec::new());
     });
     land(&mut rt);
-    assert!(says(&rt).starts_with("All quiet."), "one is connected");
+    assert_eq!(says(&rt), "All set. Ask Nova for the first thing.");
+    rt.click("mc-nova-write");
+    land(&mut rt);
+    assert!(rt.state.mission.bar.input.focused);
 }

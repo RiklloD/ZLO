@@ -491,7 +491,7 @@ fn connect_step(s: &State, k: &Kit) -> StepView {
     let mut body = step_shell(
         s,
         "Connect your computer",
-        "Choose the one your agents will work on. The rest is set up there.",
+        "Choose the one your agents will work on.",
     )
     .child(section(s, "computers", None, rows))
     .children(name_row(s, k))

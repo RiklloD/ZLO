@@ -177,8 +177,7 @@ fn build_wiki(s: &mut State) {
             match result {
                 Ok(done) if done.status.initialized => {
                     m.error = None;
-                    m.notice =
-                        Some("Wiki built. Your agents keep it under wiki/ in local memory.".into());
+                    m.notice = Some("The wiki is there. Your agents fill it as they learn.".into());
                     m.wiki = Some(done.status);
                 }
                 Ok(_) => m.error = Some("The wiki could not be read back; try again.".into()),
@@ -266,7 +265,7 @@ fn wiki_row(s: &State, k: &Kit, wiki: &MemoryWikiStatus) -> El {
     let (line, trailing) = if wiki.initialized {
         (
             format!(
-                "Built: {} page{} under wiki/ in local memory.",
+                "{} page{} so far, on this computer.",
                 wiki.pages,
                 if wiki.pages == 1 { "" } else { "s" }
             ),
@@ -274,8 +273,8 @@ fn wiki_row(s: &State, k: &Kit, wiki: &MemoryWikiStatus) -> El {
         )
     } else {
         (
-            "Agents build and keep a wiki on this computer: sources, people, projects \
-             and ideas as linked pages, with an index and a change log (Karpathy's LLM wiki)."
+            "Your agents keep a wiki on this computer: people, projects, sources and \
+             ideas, as linked pages you can read too."
                 .to_string(),
             button_sized("Build the wiki", Look::Secondary, Size::Small)
                 .disabled(m.busy)

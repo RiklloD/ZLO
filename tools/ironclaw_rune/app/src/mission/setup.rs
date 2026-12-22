@@ -26,6 +26,9 @@ pub(super) fn word(s: &State) -> &'static str {
         Step::Connect => "This is where your agents live. First, the computer they will work on.",
         Step::Agents => "Every planet here is an agent. This is what they think with.",
         Step::Memory => "What one of them learns should stay. This is where.",
+        Step::Projects if onboarding::nothing_to_import(s) => {
+            "Nothing to bring along: it starts here."
+        }
         Step::Projects => "And this is what you already have going.",
     }
 }

@@ -193,6 +193,15 @@ pub fn projects_long(s: &mut State) {
     }
 }
 
+/// No agent ever worked on this computer.
+pub fn projects_none(s: &mut State) {
+    base(s, Step::Projects);
+    s.onboarding.projects.scan = Some(Scan::Ready(SessionImportProjects {
+        projects: Vec::new(),
+        truncated: false,
+    }));
+}
+
 pub fn projects_loading(s: &mut State) {
     base(s, Step::Projects);
     s.onboarding.projects.scan = Some(Scan::Pending);
