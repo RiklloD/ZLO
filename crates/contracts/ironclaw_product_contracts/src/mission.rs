@@ -170,6 +170,9 @@ pub struct MapProfile {
     pub icon_revision: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub section: Option<String>,
+    /// What the profile is for ([`crate::profiles::ProfileSettings::about`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git_branch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -345,6 +348,28 @@ pub enum MissionPresentAction {
     OpenSheet,
     SurfaceDecision,
     ConfirmStart,
+    /// Open the work a profile has put away (`profile_id`).
+    OpenHistory,
+    /// Open one of the app's side places (`place`).
+    OpenPlace,
+    /// An action this build does not know (a newer gateway's): ignored.
+    #[serde(other)]
+    Unknown,
+}
+
+/// A place in the app beside the garden, for
+/// [`MissionPresentAction::OpenPlace`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MissionPlace {
+    Activity,
+    Agents,
+    Browser,
+    Routines,
+    Computers,
+    /// A place this build does not know (a newer gateway's): ignored.
+    #[serde(other)]
+    Unknown,
 }
 
 /// Proposed project start awaiting explicit human confirmation (when Nova
@@ -372,6 +397,9 @@ pub struct MissionPresentDirective {
     pub pending_start: Option<MissionPendingStart>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// With [`MissionPresentAction::OpenPlace`]: which one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<MissionPlace>,
 }
 
 /// One SSE frame on `mission.events`.
@@ -455,6 +483,9 @@ pub struct MissionSettleRequest {
     pub settle: bool,
 }
 
+/// Who asked for a project. Whoever it was, the project runs at its
+/// profile's own access mode: Nova starts work only on the person's own
+/// words, in their message or on the proposal they confirmed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MissionOrigin {
@@ -596,6 +627,7 @@ mod tests {
                 display_name: "ZLO".into(),
                 icon_revision: None,
                 section: Some("Work".into()),
+                about: Some("Builds ZLO itself".into()),
                 git_branch: Some("main".into()),
                 folder: Some("/Users/lorik/ironclaw".into()),
                 last_activity_at: Some(1_700_000_000_000),
@@ -666,6 +698,24 @@ mod tests {
         let json = serde_json::to_string(&map).expect("serialize MissionMap");
         let back: MissionMap = serde_json::from_str(&json).expect("deserialize MissionMap");
         assert_eq!(back, map);
+    }
+
+    /// A gateway newer than the app may ask for something the app cannot
+    /// do yet: the hint still reads, and nothing else on the stream is lost.
+    #[test]
+    fn a_directive_from_a_newer_gateway_still_reads() {
+        let hint: MissionHintEvent = serde_json::from_value(serde_json::json!({
+            "revision": 9, "kind": "present",
+            "present": {"action": "open_the_pod_bay_doors", "place": "airlock"}
+        }))
+        .expect("an unknown action is no error");
+        let present = hint.present.expect("a directive");
+        assert_eq!(present.action, MissionPresentAction::Unknown);
+        assert_eq!(present.place, Some(MissionPlace::Unknown));
+        let history: MissionPresentDirective =
+            serde_json::from_value(serde_json::json!({"action": "open_history"}))
+                .expect("a known action");
+        assert_eq!(history.action, MissionPresentAction::OpenHistory);
     }
 
     #[test]

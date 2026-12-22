@@ -459,6 +459,12 @@ pub fn present(s: &mut State, directive: &MissionPresentDirective, tx: &mut Tx) 
                 s.mission.queue.surfaced = Some(item.source_ref);
             }
         }
+        MissionPresentAction::OpenHistory => {
+            super::ledger::open(s, directive.profile_id.as_deref(), tx);
+        }
+        // The places are the left column's to open. What a newer gateway
+        // asks for and this app cannot do changes nothing.
+        MissionPresentAction::OpenPlace | MissionPresentAction::Unknown => {}
         MissionPresentAction::ConfirmStart => {
             if let Some(start) = &directive.pending_start {
                 s.mission.queue.confirm = Some(super::queue::Confirm {

@@ -230,6 +230,11 @@ pub struct TurnInput {
     /// read per turn so linking or unlinking shows on the next one; `None`
     /// while no other computer is linked.
     pub linked_machines: Option<String>,
+    /// The state of things on Nova's thread
+    /// ([`crate::mission_desk::MissionDesk::briefing`]), read for this turn:
+    /// a system note, so it neither stays in the conversation nor shows in
+    /// it. `None` on every other thread.
+    pub briefing: Option<String>,
 }
 
 /// What a turn's long-term memory hands the agent. The two halves travel

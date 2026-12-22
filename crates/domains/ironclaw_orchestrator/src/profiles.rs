@@ -9,19 +9,22 @@
 
 use ironclaw_host_api::ids::{CapabilityId, TenantId, ThreadId, UserId};
 use ironclaw_product_contracts::profiles::{
-    ApprovalMode, DEFAULT_PROFILE_ID, NOVA_PROFILE_ID, ProfileSettings,
+    ApprovalMode, DEFAULT_PROFILE_ID, MAX_ABOUT_CHARS, NOVA_PROFILE_ID, ProfileSettings,
 };
 
 /// System instructions for the built-in Nova overseeing profile.
 pub const NOVA_SYSTEM_PROMPT: &str = include_str!("../prompts/nova.md");
 
-/// Capability allowlist for Nova: strictly read-only mission inspection,
-/// navigation presentation, and guarded project start. Never approvals, shell,
-/// files, or connectors.
-pub const NOVA_ALLOWED_CAPABILITIES: [&str; 4] = [
+/// Capability allowlist for Nova: look at the work, hand it out, steer it,
+/// stop it, tidy it, schedule it and show it. Never approvals, shell, files,
+/// or connectors.
+pub const NOVA_ALLOWED_CAPABILITIES: [&str; 7] = [
     "builtin.mission_read",
-    "builtin.mission_read_answer",
     "builtin.mission_start",
+    "builtin.mission_tell",
+    "builtin.mission_stop",
+    "builtin.mission_tidy",
+    "builtin.mission_schedule",
     "builtin.mission_present",
 ];
 
@@ -175,6 +178,16 @@ pub fn validate_settings(settings: &ProfileSettings) -> Result<()> {
     {
         return Err(OrchestratorError::invalid(
             "section must be 1-40 characters with no outer spaces",
+        ));
+    }
+    if let Some(about) = settings.about.as_deref()
+        && (about.trim().is_empty()
+            || about.trim() != about
+            || about.contains(['\n', '\r'])
+            || about.chars().count() > MAX_ABOUT_CHARS)
+    {
+        return Err(OrchestratorError::invalid(
+            "about must be one line of 1-160 characters with no outer spaces",
         ));
     }
     if settings.soul.len() > MAX_SOUL_BYTES {
@@ -506,8 +519,9 @@ impl Store {
         {
             return Ok(false);
         }
-        // Nova-originated projects NEVER run with approvals off, whatever the
-        // target profile's mode (ARCHITECTURE.md §9.3 prompt-injection defense).
+        // Projects Nova started before it acted at the person's own access
+        // keep asking. A project it starts now runs on the person's word, at
+        // its profile's mode, like one they start themselves.
         if self.is_nova_origin(thread).await? {
             return Ok(false);
         }

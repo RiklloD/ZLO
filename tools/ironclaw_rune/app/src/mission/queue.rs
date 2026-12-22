@@ -265,8 +265,8 @@ pub fn enter(s: &mut State, tx: &mut Tx) -> bool {
     true
 }
 
-/// Start what Nova proposed, with the person's word. Approvals stay on: the
-/// gateway marks a Nova-started run as unattended whatever the profile says.
+/// Start what Nova proposed, with the person's word: it runs at its
+/// profile's own access, like a project they start themselves.
 pub fn confirm_start(s: &mut State, tx: &mut Tx) {
     let Some(confirm) = s.mission.queue.confirm.take() else {
         return;

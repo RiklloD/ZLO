@@ -1207,12 +1207,15 @@ impl ProductSurface for OrchestratedProductSurface {
                                 Err(error) => soft("profile default model", Err::<(), _>(error)),
                             }
                         }
-                        let effort = match self.engine.store().thread_effort(&id).await {
-                            Ok(effort) => effort,
-                            Err(error) => {
-                                soft("thread effort", Err::<(), _>(error));
-                                None
-                            }
+                        let effort = match &thread {
+                            Some(thread) => match self.engine.turn_effort(thread).await {
+                                Ok(effort) => effort,
+                                Err(error) => {
+                                    soft("thread effort", Err::<(), _>(error));
+                                    None
+                                }
+                            },
+                            None => None,
                         };
                         let model = match &thread {
                             Some(thread) => super::runtime::native_turn_model_on(

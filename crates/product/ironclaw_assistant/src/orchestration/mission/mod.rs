@@ -12,8 +12,9 @@
 //!   requests, failed goal checks, broken turns) joined with `orch_attention_marks`.
 //! - `forbids_preselect()` kinds (approval, cli_approval, sign_in, secret,
 //!   link_computer) NEVER carry `recommended = true` or `nova_suggestion`.
-//! - Projects started by Nova (`origin = Nova`) require confirmation unless
-//!   explicitly confirmed, and NEVER run with approvals off (`orch_mission_origins`).
+//! - Projects started by Nova (`origin = Nova`) need the person's word (their
+//!   own message, or the proposal they confirmed), and then run at their
+//!   profile's own access mode, like one the person starts.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -256,7 +257,7 @@ fn map_orch_error(error: OrchestratorError) -> ProductSurfaceError {
 mod actions;
 mod attention;
 
-pub(in crate::orchestration) use actions::{dispatch_command, dispatch_query};
+pub(in crate::orchestration) use actions::{dispatch_command, dispatch_query, name_project};
 use attention::collect_attention;
 
 fn compute_heat(
@@ -399,6 +400,7 @@ pub(in crate::orchestration) async fn mission_map(
                 display_name: prof.settings.display_name.clone(),
                 icon_revision,
                 section: prof.settings.section.clone(),
+                about: prof.settings.about.clone(),
                 git_branch,
                 folder,
                 last_activity_at: prof.last_used_at,

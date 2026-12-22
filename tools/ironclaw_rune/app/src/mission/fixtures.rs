@@ -99,6 +99,7 @@ pub fn profile(id: &str, name: &str, settled: u64, projects: Vec<MapProject>) ->
             .map(|i| NOW - DAY - i * 6 * 60 * MINUTE)
             .collect(),
         private_to_nova: false,
+        about: None,
         projects,
         parked_projects: Vec::new(),
     }

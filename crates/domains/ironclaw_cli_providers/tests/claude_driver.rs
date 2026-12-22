@@ -209,6 +209,7 @@ fn input() -> TurnInput {
         files: Vec::new(),
         work_dir: None,
         linked_machines: None,
+        briefing: None,
     }
 }
 
@@ -913,6 +914,7 @@ async fn a_closed_thread_runs_with_none_of_the_clis_own_tools() {
     for thread in [&nova, &ordinary] {
         let mut turn = input();
         turn.goal = Some("Ship it".into());
+        turn.briefing = Some("THREE THINGS WAIT".into());
         turn.profile = Some(TurnProfile {
             soul: "You are Nova.".into(),
             folder: None,
@@ -939,7 +941,12 @@ async fn a_closed_thread_runs_with_none_of_the_clis_own_tools() {
         closed.contains("--tools  --setting-sources  --mcp-config"),
         "{closed}"
     );
-    assert!(closed.contains("You are Nova."), "{closed}");
+    // Who she is and how things stand is the whole system prompt: she is no
+    // coding agent, and the state never enters the conversation.
+    assert!(closed.contains("--system-prompt You are Nova."), "{closed}");
+    assert!(closed.contains("THREE THINGS WAIT"), "{closed}");
+    assert!(!closed.contains("--append-system-prompt"), "{closed}");
+    assert!(!open.contains("THREE THINGS WAIT"), "{open}");
     assert!(!closed.contains("Subagents"), "{closed}");
     assert!(!closed.contains("--plugin-dir"), "{closed}");
     assert!(!open.contains("--tools"), "{open}");

@@ -43,6 +43,7 @@ fn directive(action: MissionPresentAction) -> MissionPresentDirective {
         nova_suggestion: None,
         pending_start: None,
         message: None,
+        place: None,
     }
 }
 

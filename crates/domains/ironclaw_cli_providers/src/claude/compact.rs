@@ -79,11 +79,10 @@ impl IdleCompactor {
         // all wait for the compaction process to finish before touching the
         // session.
         // silent-ok: a poisoned map only follows a panic elsewhere; nothing to cancel then
-        let pair = self
-            .slots
-            .lock()
-            .ok()
-            .and_then(|s| s.get(thread).map(|slot| (slot.cancel.clone(), slot.done.clone())));
+        let pair = self.slots.lock().ok().and_then(|s| {
+            s.get(thread)
+                .map(|slot| (slot.cancel.clone(), slot.done.clone()))
+        });
         let Some((cancel, mut done)) = pair else {
             return;
         };

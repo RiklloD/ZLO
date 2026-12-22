@@ -116,6 +116,9 @@ impl PeerReceiver {
         let action = input["action"].as_str().unwrap_or_default().to_string();
         match tool {
             "t3_capabilities" => engine.capabilities(&ctx).await,
+            crate::mission_desk::MISSION_PEER_TOOL => {
+                engine.answer_mission(&self.scope, caller, input).await
+            }
             "t3_task" => {
                 if action == "cancel" && !operate {
                     return refuse("stopping tasks");

@@ -461,11 +461,49 @@ pub(crate) async fn import_hermes(
 pub struct ProfileIdentityContextSource {
     inner: Arc<dyn HostIdentityContextSource>,
     engine: Arc<Engine>,
+    /// The state of things a run of Nova's thread started with: read once,
+    /// as a run's identity files are listed and then resolved by their text.
+    briefings: std::sync::Mutex<std::collections::HashMap<ThreadId, (String, Option<String>)>>,
 }
 
 impl ProfileIdentityContextSource {
     pub fn new(inner: Arc<dyn HostIdentityContextSource>, engine: Arc<Engine>) -> Self {
-        Self { inner, engine }
+        Self {
+            inner,
+            engine,
+            briefings: Default::default(),
+        }
+    }
+
+    /// The state of things for `run` of Nova's thread; `None` elsewhere.
+    async fn briefing(&self, run: &LoopRunContext) -> Option<String> {
+        let id = &run.thread_id;
+        let run_id = run.run_id.to_string();
+        let kept = |map: &std::collections::HashMap<ThreadId, (String, Option<String>)>| {
+            map.get(id)
+                .filter(|(of, _)| *of == run_id)
+                .map(|(_, briefing)| briefing.clone())
+        };
+        if let Some(briefing) = kept(&self.briefings.lock().unwrap_or_else(|e| e.into_inner())) {
+            return briefing;
+        }
+        let thread = match self.engine.store().thread(id).await {
+            Ok(thread) => thread?,
+            Err(error) => {
+                tracing::debug!(%error, "thread unreadable; turn runs without a briefing");
+                return None; // silent-ok: additive context, Nova can read it with her tool
+            }
+        };
+        let unattended = self
+            .engine
+            .unattended_runs()
+            .run_unattended(id, Some(&run_id));
+        let briefing = self.engine.mission_briefing(&thread, unattended).await;
+        self.briefings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.clone(), (run_id, briefing.clone()));
+        briefing
     }
 
     /// The thread's SOUL.md and its message ref, when it has one. The
@@ -473,14 +511,15 @@ impl ProfileIdentityContextSource {
     /// model sees it on every turn without a second identity file name.
     async fn soul(
         &self,
-        thread: &ThreadId,
+        run: &LoopRunContext,
     ) -> std::result::Result<
         Option<(IdentityFileName, LoopMessageRef, String)>,
         HostIdentityContextBuildError,
     > {
+        let thread = &run.thread_id;
         let store = self.engine.store();
-        let soul = match store.thread_profile(thread).await {
-            Ok(profile) => profile.map(|p| p.settings.soul),
+        let profile = match store.thread_profile(thread).await {
+            Ok(profile) => profile,
             Err(error) => {
                 tracing::debug!(%error, "profile lookup failed; turn runs without SOUL.md");
                 None // silent-ok: SYSTEM.md still applies; the soul is additive
@@ -493,13 +532,26 @@ impl ProfileIdentityContextSource {
                 None // silent-ok: the goal is additive context, the turn still runs
             }
         };
-        // Read per turn: a computer linked or unlinked shows on the next one.
-        let linked = self.engine.linked_machines_note().await;
-        let Some(content) = profile_context(
-            soul.as_deref(),
-            goal.map(|g| g.objective).as_deref(),
-            linked.as_deref(),
-        ) else {
+        let nova = profile
+            .as_ref()
+            .is_some_and(|p| p.profile_id.as_str() == NOVA_PROFILE_ID);
+        let soul = profile.map(|p| p.settings.soul);
+        let content = if nova {
+            // Who she is and how things stand: nothing about tools she does
+            // not have (as on a CLI, `closed_note`).
+            let briefing = self.briefing(run).await;
+            let parts: Vec<String> = soul.into_iter().chain(briefing).collect();
+            (!parts.is_empty()).then(|| parts.join("\n\n"))
+        } else {
+            // Read per turn: a computer linked or unlinked shows on the next one.
+            let linked = self.engine.linked_machines_note().await;
+            profile_context(
+                soul.as_deref(),
+                goal.map(|g| g.objective).as_deref(),
+                linked.as_deref(),
+            )
+        };
+        let Some(content) = content else {
             return Ok(None);
         };
         let name = IdentityFileName::new(SOUL_FILE)?;
@@ -539,7 +591,7 @@ impl HostIdentityContextSource for ProfileIdentityContextSource {
             .inner
             .load_identity_candidates(run_context, mode)
             .await?;
-        if let Some((name, message_ref, soul)) = self.soul(&run_context.thread_id).await? {
+        if let Some((name, message_ref, soul)) = self.soul(run_context).await? {
             candidates.push(HostIdentityContextCandidate::new_trusted(
                 name,
                 message_ref,
@@ -565,7 +617,7 @@ impl HostIdentityContextSource for ProfileIdentityContextSource {
             return Ok(Some(found));
         }
         Ok(self
-            .soul(&run_context.thread_id)
+            .soul(run_context)
             .await?
             .filter(|(_, r, _)| r == message_ref)
             .map(|(name, _, content)| HostIdentityMessageContent { name, content }))
@@ -893,6 +945,102 @@ mod tests {
                 && with_link.contains("- fedora (linux, x86_64): read_only access"),
             "{with_link}"
         );
+    }
+
+    /// Nova's prompt on IronClaw's loop is who she is and the state of
+    /// things: the same words for the whole run (an identity file is listed,
+    /// then found again by its text), new ones for the next, and none of the
+    /// rules for tools she does not have.
+    #[tokio::test]
+    async fn novas_loop_prompt_is_her_soul_and_the_state_of_this_run() {
+        use ironclaw_host_api::ids::{TenantId, UserId};
+        use ironclaw_loop_contracts::{
+            InMemoryRunProfileResolver, RunProfileResolutionRequest, RunProfileResolver,
+        };
+        use ironclaw_orchestrator::mission_desk::MissionDesk;
+        use ironclaw_orchestrator::model::ThreadRecord;
+        use ironclaw_turns::{TurnId, TurnRunId, TurnScope};
+
+        /// A state that differs at every reading.
+        #[derive(Default)]
+        struct Counting(std::sync::atomic::AtomicU64);
+
+        #[async_trait]
+        impl MissionDesk for Counting {
+            async fn briefing(&self, _: &ThreadRecord, unattended: bool) -> Option<String> {
+                let n = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Some(format!("reading {n}, unattended {unattended}"))
+            }
+            async fn answer(
+                &self,
+                _: &ThreadScope,
+                _: bool,
+                _: serde_json::Value,
+            ) -> Result<serde_json::Value> {
+                Err(OrchestratorError::invalid("not asked here"))
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(
+            libsql::Builder::new_local(dir.path().join("o.db"))
+                .build()
+                .await
+                .unwrap(),
+        );
+        let runtime =
+            Arc::new(ironclaw_libsql_runtime::LibSqlRuntime::new(Arc::clone(&db)).unwrap());
+        let engine = Engine::open_libsql(runtime, "ironclaw").await.unwrap();
+        engine.set_mission_desk(Arc::new(Counting::default()));
+        let scope = ThreadScope {
+            tenant_id: TenantId::new("t1").unwrap(),
+            user_id: UserId::new("u1").unwrap(),
+            agent_id: None,
+            project_id: None,
+        };
+        let thread = ThreadId::new("nova-thread").unwrap();
+        let store = engine.store();
+        store
+            .ensure_nova_profile(&ProfileOwner::from(&scope))
+            .await
+            .unwrap();
+        engine.ensure_thread(&thread, &scope, None).await.unwrap();
+        store
+            .set_thread_profile(
+                &thread,
+                &ironclaw_orchestrator::model::ProfileId::new(NOVA_PROFILE_ID).unwrap(),
+            )
+            .await
+            .unwrap();
+        let source = profile_identity_source(Arc::new(NoIdentityFiles), &engine);
+        for expected in ["reading 0, unattended false", "reading 1, unattended false"] {
+            let profile = InMemoryRunProfileResolver::default()
+                .resolve_run_profile(RunProfileResolutionRequest::interactive_default())
+                .await
+                .unwrap();
+            let run = LoopRunContext::new(
+                TurnScope::new(TenantId::new("t1").unwrap(), None, None, thread.clone()),
+                TurnId::new(),
+                TurnRunId::new(),
+                profile,
+            );
+            for _ in 0..2 {
+                let candidates = source
+                    .load_identity_candidates(&run, PromptMode::TextOnly)
+                    .await
+                    .unwrap();
+                let message_ref = candidates[0].message_ref.clone().unwrap();
+                let content = source
+                    .resolve_identity_message_content(&run, &message_ref)
+                    .await
+                    .unwrap()
+                    .expect("the file listed is the file found")
+                    .content;
+                assert!(content.starts_with("You are Nova"), "{content}");
+                assert!(content.ends_with(expected), "{content}");
+                assert!(!content.contains("t3_delegate"), "{content}");
+            }
+        }
     }
 
     /// One active `read_only` link to a Fedora box.

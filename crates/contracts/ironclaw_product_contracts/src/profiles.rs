@@ -20,6 +20,9 @@ pub const DEFAULT_PROFILE_ID: &str = "default";
 /// assistant). Hidden from map profile seats.
 pub const NOVA_PROFILE_ID: &str = "nova";
 
+/// Longest [`ProfileSettings::about`], in characters.
+pub const MAX_ABOUT_CHARS: usize = 160;
+
 /// Supermemory settings carried by a profile. Stored only; the Supermemory
 /// integration reads them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,6 +48,11 @@ pub struct ProfileSettings {
     /// unsectioned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub section: Option<String>,
+    /// What this profile is for, in one line of the person's words (at most
+    /// [`MAX_ABOUT_CHARS`]). Nova routes work by it and Mission Control
+    /// shows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
     /// SOUL.md text, added to the system prompt of every turn on the
     /// profile's threads. Empty means none.
     #[serde(default)]

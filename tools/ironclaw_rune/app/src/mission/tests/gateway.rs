@@ -50,6 +50,7 @@ fn nova_can_fly_the_camera_and_open_a_sheet() {
             nova_suggestion: None,
             pending_start: None,
             message: None,
+            place: None,
         };
         rt.update(move |s, tx| present(s, &to, tx));
         rt.frame(TICK);
@@ -70,6 +71,9 @@ fn nova_can_fly_the_camera_and_open_a_sheet() {
     );
     let (.., sheet) = show(MissionPresentAction::OpenSheet, None, Some("thesis-ch3"));
     assert_eq!(sheet.as_deref(), Some("thesis-ch3"));
+    // What a newer gateway asks for and this app does not know does nothing.
+    let (at, _, sheet) = show(MissionPresentAction::Unknown, Some("club"), None);
+    assert_eq!((at.as_str(), sheet.as_deref()), ("thesis", Some("thesis-ch3")));
     // A profile that is not here takes the person nowhere.
     let (at, ..) = show(MissionPresentAction::FlyToProfile, Some("gone"), None);
     assert_eq!(at, "thesis");
