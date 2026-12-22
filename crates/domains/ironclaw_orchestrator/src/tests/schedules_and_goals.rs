@@ -661,6 +661,7 @@ async fn model_picker_prefs_persist_deduplicated_and_ride_the_route_view() {
 
 #[tokio::test]
 async fn profile_defaults_must_name_an_offered_provider_and_model() {
+    use crate::profiles::{ProfileOwner, parse_profile_slug};
     use ironclaw_product_contracts::profiles::ProfileSettings;
     let h = harness().await;
     h.engine.register_runtime(Arc::new(FakeRuntime {
@@ -674,12 +675,31 @@ async fn profile_defaults_must_name_an_offered_provider_and_model() {
     };
     let check = |s: ProfileSettings| {
         let engine = h.engine.clone();
-        async move { engine.check_profile_defaults(&s, &scope()).await }
+        let id = parse_profile_slug("site").unwrap();
+        async move { engine.check_profile_defaults(&id, &s, &scope()).await }
     };
     assert!(check(defaults("cli", "m2")).await.is_ok());
     assert!(check(ProfileSettings::default()).await.is_ok());
     assert!(check(defaults("openai-codex", "m1")).await.is_err());
     assert!(check(defaults("cli", "m9")).await.is_err());
+
+    // Synced from a computer with a second account: its soul can still be
+    // edited here, and a default picked here must still exist here.
+    let synced = ProfileSettings {
+        display_name: "Site".into(),
+        ..defaults("cli-2", "m1")
+    };
+    let id = parse_profile_slug("site").unwrap();
+    let owner = ProfileOwner::from(&scope());
+    let store = h.engine.store();
+    store.create_profile(&owner, &id, &synced).await.unwrap();
+    let edited = ProfileSettings {
+        soul: "Be kind.".into(),
+        ..synced.clone()
+    };
+    assert!(check(edited).await.is_ok());
+    assert!(check(defaults("cli-3", "m1")).await.is_err());
+    assert!(check(defaults("cli-2", "m2")).await.is_err());
 }
 
 /// Review P2 (t3code #39413): a delegated `<model>-<level>` id is routed as

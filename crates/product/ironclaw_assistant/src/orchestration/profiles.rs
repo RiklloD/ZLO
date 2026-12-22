@@ -195,7 +195,7 @@ pub(crate) async fn write(
     let owner = ProfileOwner::from(scope);
     let id = parse_profile_slug(&request.profile_id)?;
     engine
-        .check_profile_defaults(&request.settings, scope)
+        .check_profile_defaults(&id, &request.settings, scope)
         .await?;
     let record = if create && request.fresh {
         engine

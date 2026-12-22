@@ -496,7 +496,10 @@ mod tests {
         assert_eq!(lead, "The search ran against six portals.");
         assert_eq!(more.as_deref(), Some("Two were new"));
         let (lead, more) = told("The run of 21.12. found 179 listings. 12 start in May. All good.");
-        assert_eq!(lead, "The run of 21.12. found 179 listings. 12 start in May.");
+        assert_eq!(
+            lead,
+            "The run of 21.12. found 179 listings. 12 start in May."
+        );
         assert_eq!(more.as_deref(), Some("All good."));
         assert_eq!(told("One thing."), ("One thing.".into(), None));
         assert_eq!(told(""), (String::new(), None));

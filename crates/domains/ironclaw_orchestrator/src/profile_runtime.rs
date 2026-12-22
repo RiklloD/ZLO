@@ -14,7 +14,7 @@ use crate::delegation::Target;
 use crate::engine::{CallContext, Engine, Result};
 use crate::error::OrchestratorError;
 use crate::model::*;
-use crate::profiles::ProfileRecord;
+use crate::profiles::{ProfileOwner, ProfileRecord};
 use crate::runtime::*;
 use ironclaw_product_contracts::profiles::ProfileSettings;
 
@@ -114,12 +114,23 @@ impl Engine {
 
     /// Reject defaults no runtime offers, so a saved profile never falls
     /// back to another model without a word. An empty catalog (no runtime
-    /// answered) checks nothing.
+    /// answered) checks nothing, and neither does a save that leaves the
+    /// defaults of `profile_id` as they are: they may name an account only a
+    /// linked computer has, which is no reason to refuse a new soul here.
     pub async fn check_profile_defaults(
         &self,
+        profile_id: &ProfileId,
         settings: &ProfileSettings,
         scope: &ThreadScope,
     ) -> Result<()> {
+        let owner = ProfileOwner::from(scope);
+        let kept = self.store.profile(&owner, profile_id, false).await?;
+        if kept.is_some_and(|p| {
+            p.settings.default_provider == settings.default_provider
+                && p.settings.default_model == settings.default_model
+        }) {
+            return Ok(());
+        }
         let Some(provider) = settings
             .default_provider
             .as_deref()
