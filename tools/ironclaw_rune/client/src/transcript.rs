@@ -507,13 +507,11 @@ fn preview_plan(capability: &str, kind: Option<&str>, preview: Option<&str>) -> 
 
 /// What a finished tool row says: what the output was when the backend
 /// described it, else what the call was. "json output" and "text output"
-/// name only the output's format, so the call's input reads instead.
+/// name only the output's format, so the call's input reads instead, or
+/// nothing.
 fn tool_detail(output: Option<String>, input: Option<String>) -> Option<String> {
     let generic = |o: &String| matches!(o.trim(), "json output" | "text output");
-    match output {
-        Some(o) if !generic(&o) || input.is_none() => Some(o),
-        _ => input,
-    }
+    output.filter(|o| !generic(o)).or(input)
 }
 
 /// Invocation prefix of a tool row read from a CLI agent's stored history

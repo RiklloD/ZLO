@@ -981,4 +981,21 @@ fn person_requests_read_as_what_they_ask() {
         step("t3_environment_link", ToolStatus::Running).as_deref(),
         Some("Asking to link a computer")
     );
+    // ZLO's own tools read as what they do, unless that did not happen.
+    for (title, status, says) in [
+        ("tool_search", ToolStatus::Completed, "Looked for a tool"),
+        (
+            "mcp__zlo__t3_delegate",
+            ToolStatus::Running,
+            "Handing over a task",
+        ),
+        (
+            "builtin.t3_delegate",
+            ToolStatus::Completed,
+            "Handed over a task",
+        ),
+        ("builtin.t3_delegate", ToolStatus::Declined, "Declined"),
+    ] {
+        assert_eq!(step(title, status).as_deref(), Some(says), "{title}");
+    }
 }

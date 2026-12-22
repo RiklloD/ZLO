@@ -921,6 +921,18 @@ fn leaf(row: &Row) -> Option<Leaf> {
                     running: *status == ToolStatus::Running,
                 });
             }
+            let undone = matches!(status, ToolStatus::Stopped | ToolStatus::Declined);
+            if let Some((icon, label)) = own_step(title).filter(|_| !undone) {
+                return Some(Leaf {
+                    icon,
+                    label: label.into(),
+                    detail: detail.as_deref().map(one_line).unwrap_or_default(),
+                    body: None,
+                    output: None,
+                    failed: *status == ToolStatus::Failed,
+                    running: *status == ToolStatus::Running,
+                });
+            }
             let kind = tool_kind(title);
             let (mcp, name) = tool_name(title);
             let is_mcp = !mcp.is_empty();
@@ -1190,6 +1202,21 @@ fn person_request(title: &str) -> Option<(&'static Icon, &'static str)> {
     }
 }
 
+/// ZLO's own tools whose names say little to a person, in words.
+fn own_step(title: &str) -> Option<(&'static Icon, &'static str)> {
+    let name = title.split_whitespace().next().unwrap_or(title);
+    let is = |tool: &str| name.ends_with(tool);
+    if is("tool_search") {
+        Some((&icons::SEARCH, "Looked for a tool"))
+    } else if is("tool_describe") || is("capability_info") {
+        Some((&icons::SEARCH, "Looked up a tool"))
+    } else if is("t3_delegate") {
+        Some((&icons::BOT, "Handed over a task"))
+    } else {
+        None
+    }
+}
+
 /// A step's line as it reads: its verb (present tense while it runs).
 #[cfg(test)]
 pub(crate) fn step_label(row: &Row) -> Option<String> {
@@ -1206,6 +1233,9 @@ fn present_tense(verb: &str) -> String {
     match verb {
         "Asked for a secret" => "Asking for a secret",
         "Asked to link a computer" => "Asking to link a computer",
+        "Looked for a tool" => "Looking for a tool",
+        "Looked up a tool" => "Looking up a tool",
+        "Handed over a task" => "Handing over a task",
         "Ran" => "Running",
         "Edited" => "Editing",
         "Read" => "Reading",

@@ -22,7 +22,7 @@ pub use dispatch::{
     RuntimeDispatcher, ToolResolver,
 };
 pub use error::{CapabilityInvocationError, ResumeContextMismatchKind};
-pub use host::CapabilityHost;
+pub use host::{CapabilityHost, add_capability_input_display_hint};
 pub use ironclaw_host_api::{
     authorized::Authorized,
     dispatch::{

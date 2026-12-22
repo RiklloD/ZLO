@@ -167,6 +167,10 @@ pub(crate) enum KeyAction {
     Swallow,
 }
 
+/// What the card's buttons say their keys are ([`KeyAction::Approve`]).
+pub(crate) const APPROVE_KEYS: &str = zlo_client::mac_or!("⌥⌘↵", "Ctrl+Alt+Enter");
+pub(crate) const ALWAYS_KEYS: &str = zlo_client::mac_or!("⌥⇧⌘↵", "Ctrl+Alt+Shift+Enter");
+
 /// The composer's own keys. `None` leaves the key to the field (and the
 /// `/` menu). Approval has its own chord (⌥ added), apart from every send
 /// and queue chord, and only with an open approval. A key repeat of a

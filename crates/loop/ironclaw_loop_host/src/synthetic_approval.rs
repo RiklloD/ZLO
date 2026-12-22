@@ -24,7 +24,10 @@ use ironclaw_approvals::{
 use ironclaw_authorization::{
     CapabilityLeaseError, CapabilityLeaseStatus, CapabilityLeaseStorePort,
 };
-use ironclaw_capabilities::{ReplayPayload, ReplayPayloadStoreError, ReplayPayloadStorePort};
+use ironclaw_capabilities::{
+    ReplayPayload, ReplayPayloadStoreError, ReplayPayloadStorePort,
+    add_capability_input_display_hint,
+};
 use ironclaw_host_api::{
     action::Action,
     approval::{ApprovalRequest, InvocationFingerprint},
@@ -324,6 +327,8 @@ impl SyntheticApprovalGate {
         let approval_request_id = ApprovalRequestId::new();
         let correlation_id = CorrelationId::new();
         let invocation_id = InvocationId::new();
+        let mut reason = (approval.reason)(input);
+        add_capability_input_display_hint(&mut reason, capability_id, input);
         let estimate = ResourceEstimate::default();
         let scope = Self::invocation_scope(run, fallback_user_id, invocation_id);
         let fingerprint = fingerprint(&scope, capability_id, &estimate, input)?;
@@ -356,7 +361,7 @@ impl SyntheticApprovalGate {
                         estimated_resources: estimate,
                     }),
                     invocation_fingerprint: Some(fingerprint),
-                    reason: (approval.reason)(input),
+                    reason,
                     reusable_scope: None,
                 },
             )

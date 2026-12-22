@@ -113,6 +113,9 @@ impl ApprovalAsk {
             "webfetch" | "web fetch" | "http" | "fetch" if shown => {
                 "Open this address?".to_string()
             }
+            "t3 delegate" | "spawn subagent" if shown => "Hand this task to a helper?".to_string(),
+            "t3 thread" if shown => "Send this to another thread?".to_string(),
+            "t3 schedule" | "trigger create" if shown => "Put this on a schedule?".to_string(),
             "" => "Go ahead?".to_string(),
             name => match from {
                 Some(from) => format!("Use {name} from {from}?"),
@@ -135,27 +138,42 @@ impl ApprovalAsk {
         {
             return Self::of_tool("http", Some(to.label));
         }
-        let exactly = request
+        let (label, exactly) = request
             .reason
             .split_once("\n\n")
             .and_then(|(_, hint)| hint.split_once(":\n"))
-            .map(|(_, exactly)| exactly.trim().to_string());
+            .map_or(("", None), |(label, exactly)| {
+                (label, Some(exactly.trim().to_string()))
+            });
         let tool = match request.action.as_ref() {
             Action::Dispatch { capability, .. } | Action::SpawnCapability { capability, .. } => {
                 capability.as_str()
             }
             _ => "",
         };
-        Self::of_tool(tool, exactly)
+        let mut ask = Self::of_tool(tool, exactly);
+        // "Task on Studio": it goes to another computer.
+        if let Some((_, on)) = label.split_once(" on ") {
+            ask.question = match ask.question.strip_suffix(" a helper?") {
+                Some(hand) => format!("{hand} {on}?"),
+                None => format!("{} on {on}?", ask.question.trim_end_matches('?')),
+            };
+        }
+        ask
     }
 
-    /// Question and answer in one line: "Run git push", "Change notes.md".
+    /// Question and answer in one line: "Run git push", "Change notes.md",
+    /// "Hand this task to Studio: Compare the rents".
     pub fn in_brief(&self) -> String {
         let first = self.exactly.as_deref().and_then(|e| e.lines().next());
-        let (Some(first), Some((verb, _))) = (first, self.question.split_once(" this ")) else {
+        let (Some(first), Some((verb, what))) = (first, self.question.split_once(" this ")) else {
             return self.question.clone();
         };
-        let line = format!("{verb} {}", first.trim());
+        let line = if what.contains(' ') {
+            format!("{}: {}", self.question.trim_end_matches('?'), first.trim())
+        } else {
+            format!("{verb} {}", first.trim())
+        };
         match line.char_indices().nth(Self::BRIEF_MAX_CHARS) {
             Some((at, _)) => format!("{}\u{2026}", line[..at].trim_end()),
             None => line,
@@ -349,6 +367,12 @@ mod tests {
             ),
             ("builtin.shell", None, "Use shell?", "Use shell?"),
             (
+                "builtin.t3_delegate",
+                Some("Compare the rents\n\nRead both lists."),
+                "Hand this task to a helper?",
+                "Hand this task to a helper: Compare the rents",
+            ),
+            (
                 "tracker.create_issue",
                 None,
                 "Use create issue from tracker?",
@@ -369,5 +393,28 @@ mod tests {
         }
         let long = ApprovalAsk::of_tool("Bash", Some("é".repeat(400)));
         assert!(long.in_brief().chars().count() <= 121);
+    }
+
+    #[test]
+    fn work_for_another_computer_names_it() {
+        let asked = |tool: &str, hint: &str| {
+            let request = serde_json::json!({
+                "id": uuid::Uuid::new_v4(), "correlation_id": uuid::Uuid::new_v4(),
+                "requested_by": {"type": "user", "id": "u"},
+                "action": {"type": "dispatch", "capability": tool, "estimated_resources": {}},
+                "reason": format!("asked\n\n{hint}"), "reusable_scope": null
+            });
+            ApprovalAsk::for_request(&serde_json::from_value(request).expect("a request"))
+        };
+        let there = asked("builtin.t3_delegate", "Task on Studio:\nCompare the rents");
+        assert_eq!(there.question, "Hand this task to Studio?");
+        assert_eq!(
+            there.in_brief(),
+            "Hand this task to Studio: Compare the rents"
+        );
+        let sent = asked("builtin.t3_thread", "Message on Studio:\nGo on.");
+        assert_eq!(sent.question, "Send this to another thread on Studio?");
+        let here = asked("builtin.shell", "Command:\nls on x");
+        assert_eq!(here.question, "Run this command?");
     }
 }

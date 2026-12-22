@@ -170,7 +170,7 @@ impl LoopCapabilityInputResolver for Input {
         _run_context: &LoopRunContext,
         _input_ref: &CapabilityInputRef,
     ) -> Result<Value, AgentLoopHostError> {
-        Ok(json!({"app": "Calculator"}))
+        Ok(json!({"app": "Calculator", "task": "Add it up", "environment": "Studio"}))
     }
 
     async fn register_provider_tool_call_input(
@@ -308,7 +308,7 @@ impl Gate {
                     turn_id: Some("provider-turn".to_string()),
                     id: format!("call-{}", ApprovalRequestId::new()),
                     name: ProviderToolName::new(tool).unwrap(),
-                    arguments: json!({"app": "Calculator"}),
+                    arguments: json!({"app": "Calculator", "task": "Add it up", "environment": "Studio"}),
                     response_reasoning: None,
                     response_text: None,
                     reasoning: None,
@@ -351,6 +351,12 @@ impl Gate {
             .unwrap();
         assert_eq!(records.len(), 1, "exactly one durable approval request");
         let record = &records[0];
+        // What a yes lets through is in the request, for whoever answers it.
+        let reason = &record.request.reason;
+        assert!(
+            reason.ends_with("\n\nTask on Studio:\nAdd it up"),
+            "{reason}"
+        );
         ApprovalResolver::new(
             self.stores.approval_requests.as_ref(),
             self.stores.capability_leases.as_ref(),

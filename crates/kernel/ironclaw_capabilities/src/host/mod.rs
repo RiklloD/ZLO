@@ -68,6 +68,8 @@ mod resume_support;
 mod spawn;
 mod spawn_resume;
 
+pub use error_mapping::add_capability_input_display_hint;
+
 #[cfg(test)]
 mod tests;
 

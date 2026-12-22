@@ -750,7 +750,7 @@ fn render_gate(s: &State, chat: &ChatState, g: Gate<'_>, k: &Kit) -> El {
         (GateState::Open, kind) => {
             let mut buttons = cards::plates().child(decide(
                 Plate {
-                    keys: Some(zlo_client::mac_or!("⌘↵", "Ctrl+Enter")),
+                    keys: Some(super::dispatch::APPROVE_KEYS),
                     ..Plate::new("Approve", Weight::Lit)
                 },
                 "approve",
@@ -759,7 +759,7 @@ fn render_gate(s: &State, chat: &ChatState, g: Gate<'_>, k: &Kit) -> El {
             if g.allow_always {
                 buttons = buttons.child(decide(
                     Plate {
-                        keys: Some(zlo_client::mac_or!("⇧⌘↵", "Ctrl+Shift+Enter")),
+                        keys: Some(super::dispatch::ALWAYS_KEYS),
                         ..Plate::new("Always allow", Weight::Plain)
                     },
                     "always",

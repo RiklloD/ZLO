@@ -111,27 +111,55 @@ pub(super) fn planner_error_kind(error: &PlannerError) -> &'static str {
 
 /// Append what the call would do to an approval's `reason`, under a label a
 /// reader takes it from (`ApprovalAsk::for_request`): the command, the file it
-/// changes, or the address. The approval outlives the live tool row, so this
-/// is where a person still finds it after a restart.
-pub(super) fn add_capability_input_display_hint(
+/// changes, the address, or the words it sends. The approval outlives the live
+/// tool row, so this is where a person still finds it after a restart. Every
+/// place that raises an approval for a call adds it.
+pub fn add_capability_input_display_hint(
     reason: &mut String,
     capability_id: &CapabilityId,
     input: &serde_json::Value,
 ) {
     let capability_id = capability_id.as_str();
     let field = |name: &str| input.get(name).and_then(serde_json::Value::as_str);
-    let (label, shown) = if capability_id == "shell" || capability_id.ends_with(".shell") {
+    let is_shell = capability_id == "shell" || capability_id.ends_with(".shell");
+    let (label, shown) = if is_shell {
         ("Command", field("command").map(shell_command_display_text))
     } else if let Some(path) = field("path") {
         ("File", workspace_path(path).map(shell_command_display_text))
+    } else if let Some(url) = field("url") {
+        ("Address", Some(shell_command_display_text(url)))
     } else {
-        ("Address", field("url").map(shell_command_display_text))
+        // Words meant for somebody: what they say is what a yes sends.
+        let words = [
+            ("Task", "task"),
+            ("Message", "message"),
+            ("Prompt", "prompt"),
+        ]
+        .into_iter()
+        .find_map(|(label, name)| Some((label, field(name)?)));
+        let Some((label, words)) = words else {
+            return;
+        };
+        let words = match field("title") {
+            Some(title) => format!("{title}\n\n{words}"),
+            None => words.to_string(),
+        };
+        (label, Some(shell_command_display_text(&words)))
     };
     let Some(shown) = shown.filter(|shown| !shown.text.is_empty()) else {
         return;
     };
     reason.push_str("\n\n");
     reason.push_str(label);
+    // Another computer than the one that asks.
+    if let Some(on) = field("environment").map(shell_command_display_text)
+        && !is_shell
+        && !on.text.is_empty()
+        && !on.text.contains([':', '\n'])
+    {
+        reason.push_str(" on ");
+        reason.push_str(&on.text);
+    }
     reason.push_str(":\n");
     reason.push_str(&shown.text);
     if shown.truncated {
@@ -445,5 +473,21 @@ mod tests {
         assert!(!hint("builtin.write_file", json!({"path": "/home/ana/.ssh/id"})).contains("ana"));
         assert_eq!(hint("builtin.read_file", json!({"path": "../x"})), "asked");
         assert_eq!(hint("github.create_issue", json!({"title": "t"})), "asked");
+        // Work handed over: what it is, and to which computer.
+        assert_eq!(
+            hint(
+                "builtin.t3_delegate",
+                json!({"task": "Read /home/ana/x and sum it up.", "title": "The sum",
+                       "environment": "Studio"})
+            ),
+            "asked\n\nTask on Studio:\nThe sum\n\nRead [redacted] and sum it up."
+        );
+        assert_eq!(
+            hint(
+                "builtin.t3_thread",
+                json!({"action": "send", "message": "Go on."})
+            ),
+            "asked\n\nMessage:\nGo on."
+        );
     }
 }
