@@ -38,12 +38,11 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs
     if !scene.is_empty() {
         s.fixture = true
         if !zlo.scenes.set(mut s, scene) { std.sys.Stdio.eprintln("no scene called $scene"); return 2 }
-        return zlo.app.run(mut s, .None, assets, shot)?
+        return zlo.app.run(mut s, assets, shot)?
     }
-    let client: Option<zlo.client.Client> = try { .Some(zlo.client.Client.new(zlo.client.Connection.discover()?)) } catch {
-        zlo.client.Failure { message, .. } => { s.conn = .Failed { message, retry_in: .None }; .None }
-    }
-    zlo.app.run(mut s, client, assets, shot)?
+    s.places = zlo.places.read()
+    s.link.label = if s.places.host.is_empty() { "This computer" } else { s.places.host.clone() }
+    zlo.app.run(mut s, assets, shot)?
 }
 
 pub fn main() -> u8 {

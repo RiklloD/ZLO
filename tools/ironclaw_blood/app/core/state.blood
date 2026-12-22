@@ -44,6 +44,8 @@ pub enum Act {
     /// Shows a file or folder in the system's file manager.
     Reveal { path: str }
     Copy { text: str }
+    /// Looks for the engine's address and key; the answer is `zlo.link.Msg.Found`.
+    Discover { turn: u64 }
     /// Reads the clipboard; the answer is `Msg.Pasted` for the same place.
     Paste { to: PasteTo }
     Minimise
@@ -77,6 +79,7 @@ pub struct State {
     pub conn: Conn = .Connecting
     pub page: Page = .Mission
     pub window: WindowFacts = WindowFacts {}
+    pub places: zlo.places.Places = zlo.places.Places {}
     /// The window's clock and the wall clock, as of this turn.
     pub now_ns: u64 = 0
     pub wall_ms: i64 = 0
@@ -144,6 +147,9 @@ pub fn State.forget(mut s: State, name: str) {
     }
 }
 
+/// Whether the timer called `name` is running.
+pub fn State.waits_for(s: State, name: str) -> bool { s.timers.any({ t => t.name == name }) }
+
 /// Changes preferences: the look follows at once and the changed keys are saved.
 pub fn State.save_prefs(mut s: State, before: Map<str, zlo.client.Json>) {
     s.l = s.prefs.look(s.system_dark, s.system_reduced)
@@ -198,6 +204,7 @@ pub struct Task { pub key: str, pub job: Job }
 
 pub enum Job {
     Link(zlo.link.Job)
+    Frame(zlo.frame.Job)
     Inbox(zlo.inbox.Job)
     Images(zlo.images.Job)
     Chat(zlo.chat.Job)
@@ -237,7 +244,11 @@ pub fn on(mut s: State, move msg: Msg) {
                 }
             }
         }
-        .Window { w, h, active } => { s.window.w = w; s.window.h = h; s.window.active = active }
+        .Window { w, h, active } => {
+            let turned = active != s.window.active
+            s.window.w = w; s.window.h = h; s.window.active = active
+            if turned { zlo.frame.on(mut s, .Front { on: active }) }
+        }
         .Pasted { to, text } => if to is .Composer { zlo.chat.on(mut s, .Compose(.Edit(.Insert { text }))) }
         .ShowTip => s.resting.shown = true
         .SaveFailed { what, why } => zlo.pop.tell(mut s, zlo.pop.Toast { text: "Couldn't save your $what", detail: why, tone: .Bad })
