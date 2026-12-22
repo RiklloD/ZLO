@@ -1,0 +1,71 @@
+/// Setting words: what a refusal is in plain ones, and small numbers as words.
+namespace zlo.mission.phrase
+
+/// Why something did not go through, as Nova says it: no codes, no field names, no "HTTP".
+pub fn refusal(f: zlo.client.Failure) -> str {
+    match f.kind {
+        .NotThere | .TooLate | .CutOff | .Cancelled => if f.message.ends_with("isn't answering.") { f.message.clone() } else { "ZLO's engine isn't answering." }
+        .NoToken => "ZLO's engine is still starting."
+        .Config | .Decode => "ZLO's engine and this app don't understand each other. One of them needs an update."
+        .Api => {
+            // Written for people already: the engine took the call and said no in words.
+            if f.status == 200u16 { return sentence(f.message) }
+            match f.status {
+                401u16 | 403u16 => "ZLO's engine no longer accepts this app. Connect to it again in Settings."
+                404u16 | 410u16 => "That isn't there any more."
+                409u16 => "Something else already settled that."
+                429u16 => "Too much at once. It needs a moment."
+                _ => if f.status >= 400u16 && f.status < 500u16 { "ZLO's engine turned it down." } else { "ZLO's engine ran into a problem." }
+            }
+        }
+    }
+}
+
+/// `f` as `computer`'s, a linked one: when it does not answer, that is said by its name.
+pub fn from_computer(move f: zlo.client.Failure, computer: str) -> zlo.client.Failure {
+    if is_unanswered(f) && !computer.is_empty() { zlo.client.Failure { message: "$computer isn't answering.", ..move f } } else { f }
+}
+
+/// Whether nothing answered at all.
+pub fn is_unanswered(f: zlo.client.Failure) -> bool { f.kind is .NotThere | .TooLate | .CutOff }
+
+/// Why the garden itself could not be read.
+pub fn unreadable(f: zlo.client.Failure) -> str {
+    if f.kind is .Api && f.status == 404u16 { "The engine running here is older than Mission Control. It needs an update." } else { refusal(f) }
+}
+
+/// Whether trying the same thing again could go better.
+pub fn worth_retrying(f: zlo.client.Failure) -> bool {
+    !(f.kind is .Api && (f.status == 200u16 || f.status == 401u16 || f.status == 403u16 || f.status == 404u16 || f.status == 409u16 || f.status == 410u16))
+}
+
+/// An error the chat already turned to text ("Missing field (x) (HTTP 400)"), in plain words. What
+/// was written for a person stays as it is.
+pub fn plain(error: str) -> str {
+    if error.contains("(HTTP ") {
+        return if error.contains("(HTTP 5") { "ZLO's engine ran into a problem." } else if error.contains("(HTTP 429") { "Too much at once. It needs a moment." } else { "ZLO's engine turned it down." }
+    }
+    if error.starts_with("ZLO could not read the answer") { return "ZLO's engine and this app don't understand each other. One of them needs an update." }
+    sentence(error)
+}
+
+/// `words` as a sentence: it starts with a capital and ends with a stop.
+pub fn sentence(words: str) -> str {
+    let out = capital(words.trim())
+    if out.is_empty() { return "That didn't go through." }
+    if !(out.ends_with(".") || out.ends_with("!") || out.ends_with("?") || out.ends_with("…")) { out.push(".") }
+    out
+}
+
+/// `words` with a capital first letter.
+pub fn capital(words: str) -> str {
+    if words.is_empty() { return "" }
+    let first = std.text.decode_char(words, 0)
+    "${std.text.upper(std.text.from_scalar(first.c))}${words[first.len..words.len()]}"
+}
+
+/// A small number as a word: "two results", not "2 results".
+pub fn count(n: u64) -> str {
+    let words: [str; 10] = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
+    if n < 10 { words[n].clone() } else { "$n" }
+}
