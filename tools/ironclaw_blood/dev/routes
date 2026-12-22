@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+"""Lists every gateway address in `client/`, for docs/internal/blood-desktop/gateway-contracts.md.
+
+    dev/routes            print the table
+    dev/routes --write    put it into the document, between its two marks
+"""
+import collections, pathlib, re, sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+DOC = ROOT.parent.parent / "docs/internal/blood-desktop/gateway-contracts.md"
+MARKS = ("<!-- routes: dev/routes --write -->", "<!-- end of routes -->")
+
+
+def tidy(text):
+    """An address as a person writes it: `${zlo.client.seg(thread_id)}` is `{thread_id}`."""
+    text = re.sub(r"\$\{(zlo\.client\.)?V2\}", "/api/webchat/v2", text)
+    text = re.sub(r"\$\{(?:zlo\.client\.)?seg\(([\w.]+)\)\}", lambda m: "{" + m[1].split(".")[-1] + "}", text)
+    text = re.sub(r"\$\{([\w.]+)[^}]*\}", lambda m: "{" + m[1].split(".")[-1] + "}", text)
+    return re.sub(r"\$(\w+)", r"{\1}", text)
+
+
+found = collections.defaultdict(set)
+for path in sorted((ROOT / "client").rglob("*.blood")):
+    if not path.is_file() or path.stem.endswith("_tests") or path.name == "package.blood":
+        continue
+    code = "\n".join(l for l in path.read_text().split("\n") if not l.lstrip().startswith("//"))
+    for m in re.finditer(r'"((?:\$\{(?:zlo\.client\.)?V2\}|/api/|/\.well-known/)(?:[^"\\$]|\$\{[^}]*\}|\$\w+)*)"', code):
+        address = tidy(m[1])
+        if address not in ("/api/webchat/v2",):
+            found[path.relative_to(ROOT / "client").with_suffix("").as_posix()].add(address)
+
+table = ["| Module | Addresses |", "|---|---|"]
+for module, addresses in sorted(found.items()):
+    table.append(f"| `{module}` | {'<br>'.join(f'`{a}`' for a in sorted(addresses))} |")
+table = "\n".join(table)
+if "--write" in sys.argv:
+    text = DOC.read_text()
+    before, rest = text.split(MARKS[0])
+    DOC.write_text(before + MARKS[0] + "\n" + table + "\n" + MARKS[1] + rest.split(MARKS[1])[1])
+else:
+    print(table)
