@@ -35,6 +35,10 @@ fn number(n: i32) -> f32 {
 }
 fn colour(n: i32) -> vec3<f32> { return rune_srgb_to_linear(texel(n) / 255.0); }
 
+// `x` in 0..1 to a high power. Close to nothing the powers of some GPUs
+// come out as anything at all, which is a bright speck on the sand.
+fn tight(x: f32, n: f32) -> f32 { return select(0.0, pow(max(x, 0.02), n), x > 0.02); }
+
 // ---- noise ----
 fn hash3(p: vec3<f32>) -> f32 {
     var q = fract(p * 0.1031);
@@ -75,7 +79,8 @@ fn lamp_at(p: vec3<f32>, n: vec3<f32>) -> f32 {
     let l = v / sqrt(max(d2, 1.0));
     let facing = saturate((dot(n, l) + 0.18) / 1.18);
     let reach = 270.0;
-    var e = facing / (1.0 + d2 / (reach * reach));
+    let plain = facing / (1.0 + d2 / (reach * reach));
+    var e = plain;
     // Nova looks at something: a wedge of the garden is lit more.
     let beam = u_rune.params[9];
     if (beam.z > 0.001) {
@@ -90,7 +95,9 @@ fn lamp_at(p: vec3<f32>, n: vec3<f32>) -> f32 {
         let r = length(p.xz - lamp.xz);
         e *= 1.0 + ripple.y * 0.34 * sin(r * 0.045 - ripple.x) * smoothstep(620.0, 40.0, r);
     }
-    return e;
+    // Never more than all of these together. (Mesa's software renderer gets
+    // the beam a thousand times too bright right on its axis.)
+    return min(e, plain * 2.7);
 }
 
 // A body, read where it is needed: kept in an array they would not fit a
@@ -169,7 +176,7 @@ fn inlay(s: Spoke, p: vec3<f32>, rad: f32, d: vec3<f32>, foot: f32, lamp_e: f32,
         // Work: light runs out along it, a comet at a time.
         if (s.kind > 1.5 && s.kind < 2.5) {
             let f = fract(s.along / 150.0 - u_rune.params[11].z);
-            lit = pow(f, 7.0) * smoothstep(1.0, 0.985, f);
+            lit = tight(f, 7.0) * smoothstep(1.0, 0.985, f);
         }
     }
     let m = metal(kind, light);
@@ -216,7 +223,7 @@ fn skin(kind: f32, seed: f32, tint: vec3<f32>, second: vec3<f32>, q: vec3<f32>, 
         s.slope = vec3<f32>(0.0, -sign(edge - 0.035) * 6.0 * at * (1.0 - at) * cap * 0.12, 0.0);
     } else if (kind < 3.5) {     // marble
         let v = abs(sin((q.x * 1.3 + q.y * 0.9 + cloud(q * 1.25 + o) * 2.6) * 2.0));
-        let vein = pow(1.0 - v, 3.5) * (0.35 + 0.65 * smoothstep(0.35, 0.7, noise3(q * 1.9 + o)));
+        let vein = tight(1.0 - v, 3.5) * (0.35 + 0.65 * smoothstep(0.35, 0.7, noise3(q * 1.9 + o)));
         s.col = mix(tint * tone, second, saturate(vein * 0.85 + 0.3 * smoothstep(0.5, 0.8, cloud(q * 1.1 + o))));
         s.gloss = 0.95;
     } else if (kind < 4.5) {     // strata: laid stone
@@ -322,7 +329,8 @@ fn lantern(eye: vec3<f32>, d: vec3<f32>, px: f32) -> Lantern {
     let facing = saturate(dot(n, v));
     let paper = 0.93 + 0.07 * noise3(q * vec3<f32>(24.0, 7.0, 24.0));
     // The bulb sits low inside: its warmth pools under the middle.
-    let bulb = exp(-pow((q.y + 0.12) * 1.25, 2.0));
+    let low = (q.y + 0.12) * 1.25;
+    let bulb = exp(-low * low);
     var glow = (0.34 + 0.92 * bulb * (0.42 + 0.58 * facing)) * paper;
     glow *= 1.0 - 0.13 * puff * sign(q.y + 0.15) - 0.34 * rib;
     glow *= 1.0 + ripple.y * 0.3 * sin(w * 1.7 - ripple.x * 1.5);
@@ -474,7 +482,7 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
         lit += clay * warm * lamp_e * sand * fall;
         // A low sheen where the raked lines catch the lantern.
         let rd = reflect(d, n);
-        let glint = pow(saturate(dot(rd, l)), 18.0) * lamp_shade * fall;
+        let glint = tight(saturate(dot(rd, l)), 18.0) * lamp_shade * fall;
         lit += warm * glint * power * mix(0.035, 0.05, light);
         let line = spoke(p, rad);
         let brass = inlay(line, p, rad, d, foot, lamp_e, key_shade, light);
@@ -592,7 +600,7 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
             var c = s.col * (warm * e_lamp * 1.65 + vec3<f32>(0.95, 0.98, 1.0) * kd * key + amb * shade + warm * bounce) + s.col * small * 1.5;
             // Glaze: a window of the room's softbox, and the lantern's spark.
             let r = reflect(d, n);
-            let fres = 0.04 + 0.96 * pow(1.0 - saturate(dot(n, v)), 5.0);
+            let fres = 0.04 + 0.96 * tight(1.0 - saturate(dot(n, v)), 5.0);
             let kx = normalize(cross(key_dir, up));
             let ky = cross(kx, key_dir);
             let kz = dot(r, key_dir);
@@ -600,7 +608,7 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
             let blur = mix(0.5, 0.05, s.gloss) + fine * 3.0;
             let box = smoothstep(0.34 + blur, 0.34 - blur, abs(w.x)) * smoothstep(0.24 + blur, 0.24 - blur, abs(w.y)) * step(0.05, kz);
             c += vec3<f32>(1.0, 0.99, 0.97) * box * (0.05 + fres * 0.8) * s.gloss * (0.4 + key) * mix(2.4, 1.6, light);
-            let hot = pow(saturate(dot(r, l)), mix(12.0, 90.0, s.gloss));
+            let hot = tight(saturate(dot(r, l)), mix(12.0, 90.0, s.gloss));
             c += warm * hot * power * (0.08 + 0.7 * fres) * s.gloss * mix(1.0, 0.35, light) / (1.0 + dot(lamp - p, lamp - p) / 160000.0);
             c += (warm * bounce * 0.8 + amb * 0.5) * fres * 0.6;
             // Porcelain with an answer in it is lit from inside.
