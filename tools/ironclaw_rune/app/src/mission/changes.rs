@@ -330,6 +330,8 @@ pub(super) fn view(s: &State, change: CodeChange, diff: &DiffState, cut: bool, k
             DiffView::new(diff_of, diff_of_mut)
                 .key("mc-change-diff")
                 .syntax_theme(crate::design::syntax_theme(&s.palette, k))
+                // Ink, not the kit's blue: a colour here would mean something.
+                .accent(s.palette.text, s.palette.bg)
                 .on_comment(point)
                 .build(s, k)
                 .grow(1.)

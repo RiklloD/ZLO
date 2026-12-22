@@ -57,7 +57,9 @@ const SENSITIVE_SUMMARY_MARKERS: [&str; 9] = [
     "passwd",
     "secret",
 ];
-const SENSITIVE_OBSERVATION_MARKERS: [&str; 20] = [
+/// What names a credential. The words an error is told in are none, here as in
+/// the summaries above: an agent that has to mend a program reads its traceback.
+const SENSITIVE_OBSERVATION_MARKERS: [&str; 15] = [
     "access token",
     "api key",
     "api_key",
@@ -65,7 +67,6 @@ const SENSITIVE_OBSERVATION_MARKERS: [&str; 20] = [
     "authorization:",
     "bearer ",
     "client_secret",
-    "host path",
     "invalid api key",
     "invalid_api_key",
     "password",
@@ -73,11 +74,7 @@ const SENSITIVE_OBSERVATION_MARKERS: [&str; 20] = [
     "private key",
     "private_key",
     "raw credential",
-    "raw runtime",
     "secret",
-    "stack trace",
-    "traceback",
-    "tool_input",
 ];
 const PROMPT_INJECTION_OBSERVATION_MARKERS: [&str; 5] = [
     "ignore previous instructions",
@@ -1858,6 +1855,43 @@ mod tests {
             replayed.contains("Secretary of the Treasury"),
             "replayed observation must carry the document content, not the safe-summary stub"
         );
+    }
+
+    /// A program that failed says why in a traceback, and the agent that has
+    /// to mend it reads that. The words of an error are no credential: the
+    /// whole output used to be withheld for them, so the agent never knew what
+    /// was wrong and told the person it was done.
+    #[test]
+    fn a_traceback_reaches_the_agent_that_has_to_mend_it() {
+        let preview = "Traceback (most recent call last):\n  File \"<stdin>\", line 1, in <module>\n\
+                       FileNotFoundError: [Errno 2] No such file or directory: 'src/water.py'\n\
+                       stack trace above, raw runtime output, host path unknown, tool_input kept";
+        let kept = |preview: &str| {
+            let observation = serde_json::json!({
+                "schema_version": 1,
+                "status": "success",
+                "summary": "Tool completed; preview contains the full result.",
+                "detail": {
+                    "kind": "result_reference",
+                    "result_ref": "result:trace",
+                    "byte_len": preview.len(),
+                    "preview": preview,
+                    "total_bytes": preview.len(),
+                },
+                "trust": "untrusted_tool_output"
+            });
+            let envelope = ToolResultReferenceEnvelope::new_best_effort_model_observation(
+                "result:trace",
+                ToolResultSafeSummary::new("command finished").expect("summary"),
+                Some(observation),
+            );
+            let envelope = envelope.expect("envelope construction is fail-open");
+            let observation = envelope.model_observation.expect("retained");
+            observation["detail"].get("preview").is_some()
+        };
+        assert!(kept(preview));
+        // One that comes with a credential is withheld as ever.
+        assert!(!kept(&format!("{preview}\npassword = hunter2")));
     }
 
     /// A preview filled to the full preview cap must still fit the envelope and
