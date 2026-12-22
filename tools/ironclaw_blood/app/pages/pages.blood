@@ -3,8 +3,6 @@ namespace zlo.pages
 
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
     match s.page {
-        .Chat => {}
-        .Draft => zlo.compose.draw(s, mut v, w, h)
         .Settings | .Appearance | .Threads | .Permissions | .Traces => zlo.general.draw(s, mut v, w, h)
         .Usage => zlo.usage.draw(s, mut v, w, h)
         .Notifications => zlo.notices.draw(s, mut v, w, h)
@@ -27,8 +25,6 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
 
 pub fn opened(mut s: zlo.State, page: zlo.Page) {
     match page {
-        .Chat => {}
-        .Draft => zlo.compose.opened(mut s, page)
         .Settings | .Appearance | .Threads | .Permissions | .Traces => zlo.general.opened(mut s, page)
         .Usage => zlo.usage.opened(mut s, page)
         .Notifications => zlo.notices.opened(mut s, page)
@@ -53,7 +49,6 @@ pub fn opened(mut s: zlo.State, page: zlo.Page) {
 pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
     let again = false
     if zlo.compose.settle(mut s, scene) { again = true }
-    if zlo.side.settle(mut s, scene) { again = true }
     if zlo.general.settle(mut s, scene) { again = true }
     if zlo.usage.settle(mut s, scene) { again = true }
     if zlo.notices.settle(mut s, scene) { again = true }

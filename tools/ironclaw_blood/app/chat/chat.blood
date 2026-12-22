@@ -145,7 +145,6 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
 }
 
 fn open(mut s: zlo.State, thread_id: str) {
-    s.page = .Chat
     if s.chat.thread_id == thread_id { return }
     s.chat.turn += 1
     s.chat.thread_id = thread_id.clone()

@@ -166,7 +166,6 @@ fn settle(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) {
     let .Some(lw) = r.take_slot(ix) else { return }
     defer r.restore_slot(ix, move lw)
     let again = zlo.pages.settle(mut s, lw.session.scene)
-    if s.page == .Chat && s.chat.feed.measure(lw.session.scene, zlo.chat.feed_id()) { again = true }
     if again { lw.session.invalidate() }
 }
 

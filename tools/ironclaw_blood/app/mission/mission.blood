@@ -36,6 +36,12 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
     zlo.pages.page(mut v, "mission", w) { mut v => zlo.pages.header(mut v, s.l, zlo.nav.label(s.page), "", { mut v => zlo.kit.gap_w(mut v, "none", 0.0) }) }
 }
 
+/// Its left bar, inside the window frame's sidebar.
+pub fn sidebar(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let _ = s.page
+    let _ = v.vp()
+}
+
 /// The lines of menu `m`; none for a popover that `body` draws.
 pub fn items(s: zlo.State, m: Menu) -> Vec<zlo.kit.Item> {
     let _ = s.page

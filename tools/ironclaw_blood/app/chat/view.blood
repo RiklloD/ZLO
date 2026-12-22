@@ -1,34 +1,24 @@
-/// Draws the open conversation: the transcript and the composer under it.
+/// Draws a conversation's transcript, for whatever pane shows it.
 namespace zlo.chat
 
-/// The transcript's reading column, centred in `w`.
+/// The reading column, centred in `w`.
 pub fn column(s: zlo.State, w: f32) -> f32 { std.num.min<f32>(s.prefs.conversation_width, std.num.max<f32>(w - 48.0, 240.0)) }
 
 pub const FEED: str = "feed"
 
-/// The transcript's own node, for the loop to read its heights.
-pub fn feed_id() -> ui.Id { ui.Id.root().child("window").child("page").child("main").child("panel").child("chat").child("scroll").child(FEED) }
-
-pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
-    let _ = h
+pub fn transcript(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
     let read = column(s, w)
     let side = std.num.max<f32>((w - read) * 0.5, 0.0)
-    v.col("chat", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: zlo.frame.BAND } }) { mut v =>
-        v.col("scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            zlo.kit.feed(mut v, FEED, s.chat.feed) { mut v, i =>
-                if i < s.chat.list.rows.len() {
-                    v.col("row", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: side, right: side, bottom: 16.0 } }) { mut v =>
-                        row(s, mut v, s.chat.list.rows[i], read)
-                    }
+    v.col("scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        zlo.kit.feed(mut v, FEED, s.chat.feed) { mut v, i =>
+            if i < s.chat.list.rows.len() {
+                v.col("row", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: side, right: side, bottom: 16.0 } }) { mut v =>
+                    row(s, mut v, s.chat.list.rows[i], read)
                 }
             }
         }
-        v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.Chat(.Scroll { dy })) } else { .Pass } }
-        v.col("dock", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: side, right: side, bottom: 16.0 } }) { mut v =>
-            if !s.chat.error.is_empty() { zlo.kit.para(mut v, s.l, "error", s.chat.error, s.l.sm().sized(13.0).tint(s.l.p.danger)) }
-            composer(s, mut v, read)
-        }
     }
+    v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.Chat(.Scroll { dy })) } else { .Pass } }
 }
 
 priv fn row(s: zlo.State, mut v: ui.View<zlo.Msg>, r: zlo.client.transcript.Row, w: f32) {
@@ -65,28 +55,5 @@ priv fn row(s: zlo.State, mut v: ui.View<zlo.Msg>, r: zlo.client.transcript.Row,
         .SteerNotice { text, .. } => zlo.kit.para(mut v, l, "steer", text, l.sm())
         .Command { title, .. } => zlo.kit.para(mut v, l, "command", title, l.sm())
         .Skills { .. } | .Delegated { .. } | .Plan { .. } | .Question { .. } | .Subagent { .. } => {}
-    }
-}
-
-/// The composer's own fill and rim.
-pub fn composer_plate(p: zlo.kit.Palette, focused: bool) -> ui.Style {
-    ui.Style { bg: .Some(p.card), border_w: 1.0, border: .Some(p.wash(p.bg, if focused { 0.24 } else { 0.19 }, if focused { 0.2 } else { 0.14 })), radius: 12.0, corners: .Squircle }
-}
-
-priv fn composer(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
-    let l = s.l
-    let p = l.p
-    let running = s.chat.t.is_running()
-    let empty = s.chat.composer.text.trim().is_empty()
-    v.col("composer", ui.Box { style: v.style(composer_plate(p, s.chat.composer.focused)), w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets { left: 14.0, top: 12.0, right: 13.0, bottom: 9.0 } }) { mut v =>
-        zlo.kit.editor(mut v, l, "text", s.chat.composer, zlo.kit.EditorLook { label: "Message", placeholder: "Ask anything…", width: w - 29.0, max_lines: 12 }, false, { move say => .Chat(.Compose(move say)) })
-        v.row("tools", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, gap: 6.0 }) { mut v =>
-            zlo.kit.push(mut v, "room")
-            if running && empty {
-                zlo.kit.button(mut v, l, "stop", zlo.kit.Button { variant: .Primary, size: .Small, ..zlo.kit.Button.glyph("Stop", zlo.kit.glyphs.SQUARE) }, .Chat(.Stop))
-            } else {
-                zlo.kit.button(mut v, l, "send", zlo.kit.Button { variant: if empty { .Secondary } else { .Primary }, size: .Small, disabled: empty, on: .Some(p.card), ..zlo.kit.Button.glyph("Send", zlo.kit.glyphs.ARROW_UP) }, .Chat(.Send))
-            }
-        }
     }
 }

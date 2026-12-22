@@ -2,15 +2,14 @@
 /// jobs in its own folder and namespace; this file only names them.
 namespace zlo
 
-/// Which page fills the main column.
+/// Which page fills the window: Mission Control, or a settings page opened from it.
 @derive(Copy, Eq, Hash, Show)
 pub enum Page {
-    Chat, Draft, Notifications, Automations, Files, Projects, Profiles, Extensions, Skills, Settings, Threads,
-    Appearance, Permissions, Traces, Voice, Providers, Operator, Usage, Memory, Keys, Hooks, Computers, Mission,
+    Mission, Notifications, Automations, Files, Projects, Profiles, Extensions, Skills, Settings, Threads,
+    Appearance, Permissions, Traces, Voice, Providers, Operator, Usage, Memory, Keys, Hooks, Computers,
 }
 
-/// Every page but these three is a settings page.
-pub fn Page.is_settings(p: Page) -> bool { !(p is .Chat | .Draft | .Mission) }
+pub fn Page.is_settings(p: Page) -> bool { !(p is .Mission) }
 
 @derive(Show)
 pub enum Conn {
@@ -62,7 +61,7 @@ pub enum Act {
 
 /// Where a paste goes.
 @derive(Copy, Eq, Show)
-pub enum PasteTo { Composer, Draft, Quick, Page }
+pub enum PasteTo { Composer, Page }
 
 pub struct State {
     pub prefs: zlo.prefs.Prefs
@@ -74,7 +73,7 @@ pub struct State {
     /// `<config>/ZLO/prefs.json`, empty when there is nowhere to keep it.
     pub prefs_path: str = ""
     pub conn: Conn = .Connecting
-    pub page: Page = .Chat
+    pub page: Page = .Mission
     pub window: WindowFacts = WindowFacts {}
     /// The window's clock and the wall clock, as of this turn.
     pub now_ns: u64 = 0
@@ -94,7 +93,6 @@ pub struct State {
     pub images: zlo.images.Images
     pub chat: zlo.chat.Chat
     pub compose: zlo.compose.Part = zlo.compose.Part {}
-    pub side: zlo.side.Part = zlo.side.Part {}
     pub general: zlo.general.Part = zlo.general.Part {}
     pub usage: zlo.usage.Part = zlo.usage.Part {}
     pub notices: zlo.notices.Part = zlo.notices.Part {}
@@ -175,7 +173,6 @@ pub enum Msg {
     Images(zlo.images.Msg)
     Chat(zlo.chat.Msg)
     Compose(zlo.compose.Msg)
-    Side(zlo.side.Msg)
     General(zlo.general.Msg)
     Usage(zlo.usage.Msg)
     Notices(zlo.notices.Msg)
@@ -207,7 +204,6 @@ pub enum Job {
     Images(zlo.images.Job)
     Chat(zlo.chat.Job)
     Compose(zlo.compose.Job)
-    Side(zlo.side.Job)
     General(zlo.general.Job)
     Usage(zlo.usage.Job)
     Notices(zlo.notices.Job)
@@ -254,7 +250,6 @@ pub fn on(mut s: State, move msg: Msg) {
         .Images(m) => zlo.images.on(mut s, move m)
         .Chat(m) => zlo.chat.on(mut s, move m)
         .Compose(m) => zlo.compose.on(mut s, move m)
-        .Side(m) => zlo.side.on(mut s, move m)
         .General(m) => zlo.general.on(mut s, move m)
         .Usage(m) => zlo.usage.on(mut s, move m)
         .Notices(m) => zlo.notices.on(mut s, move m)
