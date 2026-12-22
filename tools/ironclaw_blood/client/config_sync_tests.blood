@@ -1,0 +1,139 @@
+namespace zlo.client.config_sync
+
+test "a later choice of main computer wins, and roles follow it" {
+    let none = SyncPrimary {}
+    let a = SyncPrimary { environment_id: .Some("a"), set_at: 5 }
+    let b = SyncPrimary { environment_id: .Some("b"), set_at: 5 }
+    assert a.supersedes(none) && !none.supersedes(a) && !a.supersedes(a)
+    assert b.supersedes(a) && !a.supersedes(b)
+    // Choosing "no main computer" later is a choice too.
+    assert SyncPrimary.supersedes(SyncPrimary { set_at: 6 }, b)
+    assert none.role_of("a") is .Equal && a.role_of("a") is .Main && a.role_of("b") is .Mirror
+    assert a.is_valid() && none.is_valid()
+    assert !SyncPrimary.is_valid(SyncPrimary { environment_id: .Some("") })
+    assert !SyncPrimary.is_valid(SyncPrimary { environment_id: .Some("a\nb") })
+    assert std.json.encode(none) == "{\"set_at\":0}"
+}
+
+test "every domain reads back from its wire name" {
+    for d in DOMAINS {
+        assert ConfigSyncDomain.from_wire(d.text()) == Option.Some(d)
+        assert std.json.encode(d) == "\"${d.text()}\""
+    }
+    assert ConfigSyncDomain.from_wire("a_domain_from_the_future") is .None
+}
+
+priv const MANIFEST: str = "/config-sync/manifest"
+
+/// One pass between two scripted backends, and the memo it left.
+priv struct Pass { ended: Result<SyncOutcome, zlo.client.Failure>, memo: Option<(str, str)>, here: Vec<zlo.client.scripted.Seen>, there: Vec<zlo.client.scripted.Seen> }
+
+priv fn pass(move here: Vec<zlo.client.scripted.Route>, move there: Vec<zlo.client.scripted.Route>, stopped: bool) -> Pass
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let a = zlo.client.scripted.server(move here)
+    defer zlo.client.scripted.close(move a)
+    let b = zlo.client.scripted.server(move there)
+    defer zlo.client.scripted.close(move b)
+    let stop = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move stop)
+    let token = stop.token()
+    if stopped { token.cancel() }
+    scope {
+        let ta = fork { zlo.client.scripted.run(a) }
+        defer zlo.client.scripted.stop(a, move ta)
+        let tb = fork { zlo.client.scripted.run(b) }
+        defer zlo.client.scripted.stop(b, move tb)
+        let source = zlo.client.scripted.client(zlo.client.scripted.url(a))?
+        let target = zlo.client.scripted.client(zlo.client.scripted.url(b))?
+        let memo = zlo.client.config_sync_engine.SyncMemo.new()
+        memo.settle(.Config, "a", "b")
+        let ended = try sync_once(source, target, [], mut memo, token, false)
+        Pass { ended, memo: memo.get(.Config), here: zlo.client.scripted.seen(a), there: zlo.client.scripted.seen(b) }
+    }
+}
+
+priv fn holds(id: str, domains: str) -> Vec<zlo.client.scripted.Route> {
+    [
+        zlo.client.scripted.route(MANIFEST, 200u16, "{\"environment_id\":\"$id\",\"domains\":{$domains}}"),
+        zlo.client.scripted.route("/export", 200u16, "{\"outcome\":\"exported\",\"schema_version\":1,\"domains\":{\"prompts\":{\"kind\":\"prompts\",\"system_md\":\"from $id\"}}}"),
+        zlo.client.scripted.route("/apply", 200u16, "{\"outcome\":\"completed\",\"domains\":{\"prompts\":{\"status\":\"applied\",\"applied_count\":1}}}"),
+    ]
+}
+
+test "a backend without the routes is unsupported and the memo is kept" {
+    provide { zlo.client.scripted.Live } {
+        let old = [zlo.client.scripted.route(MANIFEST, 404u16, "{\"error\":\"not_found\"}")]
+        let source = pass(old.clone().to_vec(), holds("b", ""), false)?
+        assert source.ended == Result.Ok(SyncOutcome.Unsupported(.Source))
+        assert source.memo == Option.Some(("a", "b"))
+        let target = pass(holds("a", ""), old.to_vec(), false)?
+        assert target.ended == Result.Ok(SyncOutcome.Unsupported(.Target))
+        // A 404 after the manifests were read is a failure, not an old build.
+        let half = pass([zlo.client.scripted.route(MANIFEST, 200u16, "{\"environment_id\":\"a\",\"domains\":{\"prompts\":{\"hash\":\"1\"}}}")], holds("b", "\"prompts\":{\"hash\":\"2\"}"), false)?
+        assert half.ended is .Err(f) && f.is_not_found()
+        assert half.memo == Option.Some(("a", "b"))
+        // Any other manifest failure is the end's own.
+        let down = pass(holds("a", ""), [zlo.client.scripted.route(MANIFEST, 500u16, "{}")], false)?
+        assert down.ended is .Err(f) && f.status == 500u16
+    }
+}
+
+test "a pass ends up to date, applied or with what stopped it" {
+    provide { zlo.client.scripted.Live } {
+        let same = "\"prompts\":{\"hash\":\"1\"}"
+        assert pass(holds("a", same), holds("b", same), false)?.ended is .Ok(.UpToDate)
+        // The same installation at both ends: nothing to carry.
+        assert pass(holds("a", same), holds("a", "\"prompts\":{\"hash\":\"2\"}"), false)?.ended is .Ok(.UpToDate)
+
+        let moved = pass(holds("a", same), holds("b", "\"prompts\":{\"hash\":\"2\"}"), false)?
+        assert moved.ended is .Ok(.Applied(report)) && report.applied == [ConfigSyncDomain.Prompts]
+        // There, then back; the snapshot as it was made, without the export's tag.
+        let there = [s.body.clone() for s in moved.there if s.line.contains("/apply")]
+        assert there == ["{\"snapshot\":{\"schema_version\":1,\"domains\":{\"prompts\":{\"kind\":\"prompts\",\"system_md\":\"from a\"}}},\"domains\":[\"prompts\"]}"]
+        let back = [s.body.clone() for s in moved.here if s.line.contains("/apply")]
+        assert back == ["{\"snapshot\":{\"schema_version\":1,\"domains\":{\"prompts\":{\"kind\":\"prompts\",\"system_md\":\"from b\"}}},\"domains\":[\"prompts\"],\"merge_back\":true}"]
+
+        let stopped = pass(holds("a", same), holds("b", same), true)?
+        assert stopped.ended is .Err(f) && f.message.contains("stopped")
+        assert stopped.here.len() == 0
+
+        let picky = [
+            zlo.client.scripted.route(MANIFEST, 200u16, "{\"environment_id\":\"b\",\"domains\":{\"prompts\":{\"hash\":\"2\"}}}"),
+            zlo.client.scripted.route("/apply", 200u16, "{\"outcome\":\"rejected\",\"field\":\"schema_version\",\"reason\":\"too new\"}"),
+        ]
+        let refused = pass(holds("a", same), picky.to_vec(), false)?
+        assert refused.ended is .Err(f) && f.message == "configuration apply refused (schema_version): too new"
+    }
+}
+
+test "the main computer sends first, and two mirrors carry nothing" {
+    provide { zlo.client.scripted.Live } {
+        let with_main = [
+            zlo.client.scripted.route(MANIFEST, 200u16, "{\"environment_id\":\"b\",\"domains\":{\"prompts\":{\"hash\":\"2\"}},\"primary\":{\"environment_id\":\"b\",\"set_at\":9}}"),
+            zlo.client.scripted.route("/export", 200u16, "{\"domains\":{}}"),
+            zlo.client.scripted.route("/apply", 200u16, "{\"domains\":{\"prompts\":{\"status\":\"skipped_unchanged\"}},\"restart_required\":[\"budget\"]}"),
+        ]
+        let without = [
+            zlo.client.scripted.route(MANIFEST, 200u16, "{\"environment_id\":\"a\",\"domains\":{\"prompts\":{\"hash\":\"1\"}},\"primary\":{\"set_at\":0}}"),
+            zlo.client.scripted.route("/export", 200u16, "{\"domains\":{}}"),
+            zlo.client.scripted.route("/apply", 200u16, "{\"domains\":{\"prompts\":{\"status\":\"applied\"}},\"restart_required\":[\"providers\"]}"),
+        ]
+        let done = pass(without.to_vec(), with_main.to_vec(), false)?
+        assert done.ended is .Ok(.Applied(_))
+        let .Ok(.Applied(report)) = done.ended else { assert false; return }
+        // The restart notes stay with the side they are about.
+        assert report.restart_required == ["budget"] && report.restart_source == ["providers"]
+        // `here` is told of the later choice, then receives before it sends.
+        let applies = [s.body.clone() for s in done.here if s.line.contains("/apply")]
+        assert applies.len() == 2
+        assert applies[0].contains("\"source_environment_id\":\"b\"") && applies[0].contains("\"primary\":{\"environment_id\":\"b\",\"set_at\":9}")
+        assert !applies[1].contains("merge_back")
+        let theirs = [s.body.clone() for s in done.there if s.line.contains("/apply")]
+        assert theirs.len() == 1 && theirs[0].contains("\"merge_back\":true")
+
+        let far = "{\"environment_id\":\"ID\",\"domains\":{\"prompts\":{\"hash\":\"ID\"}},\"primary\":{\"environment_id\":\"c\",\"set_at\":9}}"
+        let mirrors = pass([zlo.client.scripted.route(MANIFEST, 200u16, far.replace("ID", "a"))], [zlo.client.scripted.route(MANIFEST, 200u16, far.replace("ID", "b"))], false)?
+        assert mirrors.ended is .Ok(.Applied(r)) && (r.through_main ?? "") == "c"
+        assert mirrors.here.len() == 1 && mirrors.there.len() == 1
+    }
+}

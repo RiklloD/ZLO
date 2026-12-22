@@ -1,0 +1,207 @@
+/// Configuration sync between two of the person's computers, carried by this
+/// client over the connections the app already holds, so neither backend gets a
+/// credential that can read the other.
+///
+/// Both computers are written: the app on each computer carries between its own
+/// backend and the others, and either may be running a pass at the same moment.
+/// Each backend keeps when every item last changed, and every domain settles a
+/// difference the same way on both sides (the later change wins), so a pass is
+/// idempotent and two carriers do not fight.
+///
+/// The pass itself is `zlo.client.config_sync_engine`. Snapshots go through as the
+/// JSON a backend made: what a domain holds and how it merges is the backends'
+/// business. A backend that predates the routes answers 404 (`Unsupported`).
+namespace zlo.client.config_sync
+
+/// Current snapshot schema version.
+pub const CONFIG_SYNC_SCHEMA_VERSION: u32 = 1
+/// Manifest feature: this backend sends and takes a skill larger than one page in
+/// parts. A carrier asks for parts only when both ends list it.
+pub const CONFIG_SYNC_FEATURE_SKILL_PARTS: str = "skills.parts"
+/// Longest environment id accepted as a main computer.
+pub const CONFIG_SYNC_MAX_ENVIRONMENT_ID_BYTES: u64 = 128
+
+/// One kind of settings that travels, in the order they are applied.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Ord, Show)
+pub enum ConfigSyncDomain {
+    /// Portable sections of `config.toml`.
+    Config
+    OrchestratorSettings
+    /// The `SYSTEM.md` prompt.
+    Prompts
+    /// The auto-approve switch and per-tool permission overrides.
+    Approvals
+    /// Agent profiles.
+    Profiles
+    /// The person's own skills, whole bundles.
+    Skills
+    /// Skill pins and the usage ledger.
+    SkillUsage
+    /// Local memory documents.
+    Memory
+    /// The person's own rules and skills files in the homes of the agent CLIs.
+    CliHome
+    /// The custom LLM provider catalog (never a key).
+    Providers
+    /// Provider and service API keys.
+    Keys
+    /// Schedules and routines, as definitions; a copy arrives paused.
+    Automations
+    /// The hosted MCP servers the person registered (never a token).
+    McpServers
+    /// Which catalog extensions are installed.
+    Extensions
+}
+
+/// Every domain in canonical (apply) order.
+pub const DOMAINS: [ConfigSyncDomain; 14] = [
+    .Config, .OrchestratorSettings, .Prompts, .Approvals, .Profiles, .Skills, .SkillUsage,
+    .Memory, .CliHome, .Providers, .Keys, .Automations, .McpServers, .Extensions,
+]
+
+/// Sent in pages of items, one domain per export, so a large domain never needs
+/// one oversized snapshot.
+pub fn ConfigSyncDomain.itemized(d: ConfigSyncDomain) -> bool { d is .Skills | .Memory | .CliHome }
+
+/// Keeps, per other computer, what the two last agreed on, and brings that record
+/// up to date on a pass over matching content: gone over once per session even
+/// when the two match.
+pub fn ConfigSyncDomain.keeps_peer_base(d: ConfigSyncDomain) -> bool { d is .Memory }
+
+/// The wire name.
+pub fn ConfigSyncDomain.text(d: ConfigSyncDomain) -> str {
+    match d {
+        .Config => "config"
+        .OrchestratorSettings => "orchestrator_settings"
+        .Prompts => "prompts"
+        .Approvals => "approvals"
+        .Profiles => "profiles"
+        .Skills => "skills"
+        .SkillUsage => "skill_usage"
+        .Memory => "memory"
+        .CliHome => "cli_home"
+        .Providers => "providers"
+        .Keys => "keys"
+        .Automations => "automations"
+        .McpServers => "mcp_servers"
+        .Extensions => "extensions"
+    }
+}
+
+pub fn ConfigSyncDomain.from_wire(raw: str) -> Option<ConfigSyncDomain> {
+    for d in DOMAINS { if d.text() == raw { return .Some(d) } }
+    .None
+}
+
+/// Which computer is the main one (the "source of truth" the others mirror),
+/// shared by every computer that syncs. No `environment_id`: there is none, and
+/// every pair settles a difference by the later change.
+///
+/// Each installation keeps its own copy; a pass hands the newer one (`supersedes`)
+/// to the side holding the older, so choosing it on any computer reaches them all.
+@derive(std.Json, std.Eq, std.Show)
+pub struct SyncPrimary {
+    @std.Json(omit_empty: true)
+    pub environment_id: Option<str> = .None
+    /// When it was chosen (ms since 1970); 0 when never.
+    pub set_at: i64 = 0
+}
+
+/// Chosen later than `other` (equal times: the larger id, the same on every
+/// computer).
+pub fn SyncPrimary.supersedes(p: SyncPrimary, other: SyncPrimary) -> bool {
+    if p.set_at != other.set_at { return p.set_at > other.set_at }
+    let .Some(mine) = p.environment_id else { return false }
+    let .Some(theirs) = other.environment_id else { return true }
+    mine > theirs
+}
+
+/// What `environment_id` is, as far as sync goes.
+pub fn SyncPrimary.role_of(p: SyncPrimary, environment_id: str) -> SyncRole {
+    let .Some(main) = p.environment_id else { return .Equal }
+    if main == environment_id { .Main } else { .Mirror }
+}
+
+/// Fit to keep: an id of sensible length with no control characters.
+pub fn SyncPrimary.is_valid(p: SyncPrimary) -> bool {
+    let .Some(id) = p.environment_id else { return true }
+    if id.is_empty() || id.len() > CONFIG_SYNC_MAX_ENVIRONMENT_ID_BYTES { return false }
+    for c in id.chars() { if c < 32 || (c >= 127 && c < 160) { return false } }
+    true
+}
+
+/// One computer's part in sync.
+@derive(Copy, Eq, Show)
+pub enum SyncRole {
+    /// No main computer: the later change wins.
+    Equal
+    /// The main computer: its version wins where both changed.
+    Main
+    /// Mirrors the main computer.
+    Mirror
+}
+
+/// How one pass ended.
+@derive(std.Eq, std.Show)
+pub enum SyncOutcome {
+    /// Nothing had to move.
+    UpToDate
+    /// What the passes over the differing domains did.
+    Applied(zlo.client.config_sync_engine.SyncReport)
+    /// That backend is older than configuration sync.
+    Unsupported(zlo.client.config_sync_engine.Side)
+}
+
+/// A backend's manifest. `fresh`: it reads every domain again instead of answering
+/// from a recent index (an older backend ignores it).
+pub fn manifest(c: zlo.client.Client, fresh: bool) -> zlo.client.config_sync_engine.SyncManifest
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.config_sync_engine.manifest_of(c, .Source, fresh) catch { e => fail failure_of(e) }
+}
+
+/// Names the main computer on this backend (`here`: its own environment id, from
+/// its manifest). Kept when chosen later than the one it holds; the next passes
+/// hand it to every other computer.
+pub fn choose_main(c: zlo.client.Client, here: str, primary: SyncPrimary)
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let reply = zlo.client.config_sync_engine.post_apply(c, zlo.client.config_sync_engine.primary_request(here, primary))?
+    if zlo.client.config_sync_engine.rejection(reply) is .Some(why) {
+        fail zlo.client.Failure.config("the main computer was not changed: ${why.reason}")
+    }
+}
+
+/// One pass between `source` (the app's own backend) and `target`, both ways.
+/// `memo` becomes the one to pass next time; it is left alone when the pass fails
+/// or a backend turns out to predate the routes. `stop`: fired to make the pass
+/// send nothing further (its computer's sync was switched off, or its connection
+/// went). `fresh`: both manifests are read afresh (a pass asked for by hand never
+/// sees a stale "Up to date").
+pub fn sync_once(
+    source: zlo.client.Client,
+    target: zlo.client.Client,
+    excluded: [ConfigSyncDomain],
+    mut memo: zlo.client.config_sync_engine.SyncMemo,
+    stop: std.tasks.CancelToken,
+    fresh: bool,
+) -> SyncOutcome needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let next = memo.clone()
+    let ended = try zlo.client.config_sync_engine.sync_pair(source, target, excluded, mut next, stop, fresh)
+    match ended {
+        .Ok(report) => {
+            memo = next.clone()
+            match report { .Some(r) => .Applied(r.clone()), .None => .UpToDate }
+        }
+        .Err(.Manifest { side, failure }) if failure.is_not_found() => .Unsupported(side)
+        .Err(e) => fail failure_of(e)
+    }
+}
+
+/// A pass's end as the failure a person reads.
+priv fn failure_of(e: zlo.client.config_sync_engine.PassError) -> zlo.client.Failure {
+    match e {
+        .Manifest { failure, .. } | .End(failure) => failure.clone()
+        .Protocol(words) => zlo.client.Failure.config(words)
+        .Stopped => zlo.client.Failure.config("configuration sync was stopped")
+    }
+}

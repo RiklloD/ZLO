@@ -1,0 +1,593 @@
+/// One configuration-sync pass between two backends, as
+/// `ironclaw_product_contracts::config_sync_engine` defines it for every carrier.
+///
+/// A pass: both manifests, then only the domains whose content hashes differ, in
+/// two legs, `here` to `other`, then back. Small domains travel together in one
+/// snapshot. An itemized domain (skills, memory, rules files) travels alone in
+/// pages: the receiver's index first, then the sender's pages with content only
+/// for what the receiver lacks; each later leg names the receiver by what its
+/// pages listed on the leg before, so an index is fetched once per domain.
+/// Itemized domains are carried side by side, a few at a time.
+///
+/// With a main computer chosen, a pass first hands the later choice to the side
+/// that holds an older one; then two computers that are both not the main one
+/// carry nothing between them (each mirrors the main computer instead), and a pass
+/// with the main computer at one end has it send first, so a mirror settles a
+/// clash with it before its own changes go back.
+///
+/// Snapshots pass through as JSON this file does not interpret, and replies are
+/// read leniently, so a newer backend still syncs the domains both know.
+namespace zlo.client.config_sync_engine
+
+/// Item keys and hashes named in one page request, in bytes: well under the export
+/// route's 1 MiB body limit however long the keys are.
+priv const HAVE_WINDOW_BYTES: u64 = 393_216
+
+/// The two ends of a pass: `Source` is the carrier's own backend.
+@derive(Copy, Eq, Show)
+pub enum Side { Source, Target }
+
+/// Why a pass stopped.
+@derive(std.Eq)
+pub enum PassError {
+    /// That end's manifest could not be read.
+    Manifest { side: Side, failure: zlo.client.Failure }
+    /// An end failed an export or an apply.
+    End(zlo.client.Failure)
+    /// An end answered, with something a pass cannot go on from.
+    Protocol(str)
+    /// The pass was told to stop.
+    Stopped
+}
+
+/// Domains that differ and stay that way by design (a side keeps items of its
+/// own): the pair of hashes a pass ended on without writing anything. The same
+/// pair seen again is not carried again.
+pub struct SyncMemo { priv settled: std.BTreeMap<zlo.client.config_sync.ConfigSyncDomain, (str, str)> }
+
+pub fn SyncMemo.new() -> SyncMemo { SyncMemo { settled: std.BTreeMap.new() } }
+
+pub fn SyncMemo.get(m: SyncMemo, d: zlo.client.config_sync.ConfigSyncDomain) -> Option<(str, str)> { m.settled.get_cloned(d) }
+
+pub fn SyncMemo.settle(mut m: SyncMemo, d: zlo.client.config_sync.ConfigSyncDomain, ours: str, theirs: str) {
+    m.settled.insert(d, (ours.clone(), theirs.clone()))
+}
+
+/// A domain the target left alone, and why.
+@derive(std.Eq, std.Show)
+pub struct Skipped { pub domain: zlo.client.config_sync.ConfigSyncDomain, pub reason: str }
+
+/// What a pass did.
+@derive(std.Eq, std.Show)
+pub struct SyncReport {
+    /// Domains in which something was written, on either end.
+    pub applied: Vec<zlo.client.config_sync.ConfigSyncDomain> = []
+    pub skipped: Vec<Skipped> = []
+    pub warnings: Vec<str> = []
+    /// Config sections that take effect after the target restarts.
+    pub restart_required: Vec<str> = []
+    /// The same, for the source (written by the second leg).
+    pub restart_source: Vec<str> = []
+    /// Nothing was carried: neither end is the main computer (this id), and each
+    /// syncs with it instead.
+    pub through_main: Option<str> = .None
+}
+
+/// A manifest as far as a pass reads it.
+pub struct SyncManifest {
+    pub environment_id: str
+    pub hashes: std.BTreeMap<zlo.client.config_sync.ConfigSyncDomain, str>
+    /// The main computer as that backend knows it; `None`: a backend that predates
+    /// main computers (it is never sent one).
+    pub primary: Option<zlo.client.config_sync.SyncPrimary> = .None
+    /// What the backend can do beyond the schema (empty from an older one).
+    pub features: Vec<str> = []
+}
+
+@derive(std.Json)
+priv struct Digest { hash: str }
+
+@derive(std.Json)
+priv struct RawManifest {
+    environment_id: str
+    domains: Map<str, Digest> = Map.new()
+    primary: Option<zlo.client.config_sync.SyncPrimary>
+    features: Vec<str> = []
+}
+
+/// Whether the backend sends and takes a large skill in parts.
+pub fn SyncManifest.skill_parts(m: SyncManifest) -> bool {
+    m.features.contains(zlo.client.config_sync.CONFIG_SYNC_FEATURE_SKILL_PARTS)
+}
+
+/// Domains this build does not know are dropped, not an error.
+pub fn SyncManifest.parse(text: str) -> SyncManifest fails { std.json.Bad } {
+    let raw = std.json.decode<RawManifest>(text)?
+    let hashes: std.BTreeMap<zlo.client.config_sync.ConfigSyncDomain, str> = std.BTreeMap.new()
+    raw.domains.for_each({ name, digest =>
+        if zlo.client.config_sync.ConfigSyncDomain.from_wire(name) is .Some(d) { hashes.insert(d, digest.hash.clone()) }
+    })
+    SyncManifest { environment_id: raw.environment_id.clone(), hashes, primary: raw.primary.clone(), features: raw.features.clone() }
+}
+
+/// The domains both backends list that need carrying: those whose content differs
+/// (minus `excluded` and those `memo` says are settled as they are), and a two-way
+/// itemized domain not yet gone over this session.
+pub fn differing(
+    source: SyncManifest,
+    target: SyncManifest,
+    excluded: [zlo.client.config_sync.ConfigSyncDomain],
+    memo: SyncMemo,
+) -> Vec<zlo.client.config_sync.ConfigSyncDomain> {
+    let out: Vec<zlo.client.config_sync.ConfigSyncDomain> = []
+    for d in zlo.client.config_sync.DOMAINS {
+        let ours = source.hashes.get_cloned(d) ?? continue
+        let theirs = target.hashes.get_cloned(d) ?? continue
+        let left_out = false
+        for x in excluded { if x == d { left_out = true } }
+        if left_out { continue }
+        // "Gone over" means this very pair of hashes was: a pair seen only before
+        // an interrupted pass does not count.
+        let seen = memo.get(d) == Option.Some((ours.clone(), theirs.clone()))
+        // A domain both sides write is gone over once per session even when it
+        // matches: each side then records what they agree on, which is what later
+        // tells an edit from a removal.
+        if (ours != theirs || d.keeps_peer_base()) && !seen { out.push(d) }
+    }
+    out
+}
+
+// ── replies ──────────────────────────────────────────────────────────────
+
+/// What a backend says when it turns a request down.
+pub struct Rejection { pub field: str, pub reason: str }
+
+/// The text under `key`, when it is text.
+priv fn text_at(c: std.json.Cursor, key: str) -> Option<str> { c.opt_str(key) ?? .None }
+
+/// `{"outcome":"rejected",…}` read out of a reply.
+pub fn rejection(reply: str) -> Option<Rejection> {
+    let c = std.json.Cursor.new(std.bytes.of_str(reply))
+    if (text_at(c, "outcome") ?? "") != "rejected" { return .None }
+    .Some(Rejection { field: text_at(c, "field") ?? "", reason: text_at(c, "reason") ?? "" })
+}
+
+priv fn accepted(what: str, reply: str) fails { PassError } {
+    let .Some(why) = rejection(reply) else { return }
+    fail .Protocol("configuration $what refused (${why.field}): ${why.reason}")
+}
+
+@derive(std.Json)
+priv struct RawOutcome {
+    status: str = ""
+    reason: Option<str>
+    applied_count: u64 = 0
+    warnings: Vec<str> = []
+}
+
+@derive(std.Json)
+priv struct RawReport {
+    domains: Map<str, RawOutcome> = Map.new()
+    restart_required: Vec<str> = []
+}
+
+/// What one or more applies did, gathered per domain.
+priv struct Tally {
+    report: SyncReport = SyncReport {}
+    /// Domains in which any apply wrote something.
+    wrote: Vec<zlo.client.config_sync.ConfigSyncDomain> = []
+    /// Domains an apply could not finish (a store error, a document that changed
+    /// under it, an item too large): never "settled", so the next check carries
+    /// them again.
+    unfinished: Vec<zlo.client.config_sync.ConfigSyncDomain> = []
+}
+
+priv fn push_new<T: std.Eq + std.Clone>(mut into: Vec<T>, from: Vec<T>) {
+    for one in from { if !into.contains(one) { into.push(one.clone()) } }
+}
+
+/// Another domain's tally folded into this one.
+priv fn tally_merge(mut t: Tally, other: Tally) {
+    push_new(mut t.wrote, other.wrote)
+    push_new(mut t.unfinished, other.unfinished)
+    push_new(mut t.report.skipped, other.report.skipped)
+    push_new(mut t.report.warnings, other.report.warnings)
+    push_new(mut t.report.restart_required, other.report.restart_required)
+    push_new(mut t.report.restart_source, other.report.restart_source)
+}
+
+/// `to_target`: the forward leg (restart notes are the target's); otherwise the
+/// second leg, which wrote the source.
+priv fn tally_add(mut t: Tally, raw: RawReport, to_target: bool) {
+    for d in zlo.client.config_sync.DOMAINS {
+        let .Some(o) = raw.domains.get_cloned(d.text()) else { continue }
+        let skipped = o.status == "skipped_with_reason"
+        if o.applied_count > 0 || o.status == "applied" { push_new(mut t.wrote, [d]) }
+        if skipped || o.warnings.len() > 0 { push_new(mut t.unfinished, [d]) }
+        if skipped { push_new(mut t.report.skipped, [Skipped { domain: d, reason: o.reason ?? "" }]) }
+        push_new(mut t.report.warnings, o.warnings)
+    }
+    if to_target {
+        push_new(mut t.report.restart_required, raw.restart_required)
+    } else {
+        push_new(mut t.report.restart_source, raw.restart_required)
+    }
+}
+
+/// The page of `d` inside a snapshot, as JSON.
+priv fn page(snapshot: str, d: zlo.client.config_sync.ConfigSyncDomain) -> Option<str> {
+    let root = std.json.Cursor.new(std.bytes.of_str(snapshot))
+    let .Some(domains) = root.get_field("domains") ?? .None else { return .None }
+    let .Some(found) = domains.get_field(d.text()) ?? .None else { return .None }
+    .Some(text_of(found.raw() ?? return .None))
+}
+
+/// Adds the item keys and hashes in one page of an itemized domain to `into`.
+priv fn list_into(mut into: std.BTreeMap<str, str>, snapshot: str, d: zlo.client.config_sync.ConfigSyncDomain) {
+    let .Some(text) = page(snapshot, d) else { return }
+    let p = std.json.Cursor.new(std.bytes.of_str(text))
+    let .Some(items) = p.get_field("items") ?? .None else { return }
+    loop {
+        let .Some(item) = items.next_elem() ?? .None else { return }
+        let key = text_at(item, "key") ?? continue
+        into.insert(key, text_at(item, "hash") ?? continue)
+    }
+}
+
+/// The cursor to continue from, nothing at the end. A cursor that is there and is
+/// not text cannot be followed, and one that does not move forward would loop
+/// forever or skip pages: the pass fails instead of passing for complete.
+priv fn next_after(snapshot: str, d: zlo.client.config_sync.ConfigSyncDomain, after: Option<str>) -> Option<str> fails { PassError } {
+    let .Some(text) = page(snapshot, d) else { return .None }
+    let p = std.json.Cursor.new(std.bytes.of_str(text))
+    let .Some(field) = p.get_field("next") ?? .None else { return .None }
+    let kind = field.kind() ?? std.json.Kind.Null
+    if kind is .Null { return .None }
+    let next = field.as_str() ?? fail .Protocol("configuration sync: a page cursor was not text")
+    if after is .Some(last) && next <= last { fail .Protocol("configuration sync: a page cursor did not advance") }
+    .Some(next)
+}
+
+/// The part of `have` after `after` that fits one request (as a JSON object), and
+/// the key it is complete up to when it had to be cut (nothing: it reaches the
+/// end).
+priv struct Window { json: str, keys: u64, until: Option<str> }
+
+priv fn have_window(have: std.BTreeMap<str, str>, after: Option<str>) -> Window {
+    let json = "{"
+    let keys: u64 = 0
+    let bytes: u64 = 0
+    let last = ""
+    let until: Option<str> = .None
+    have.for_each_range(match after { .Some(a) => .Excluded(a.clone()), .None => .Unbounded }, .Unbounded, { key, hash =>
+        if until is .None {
+            // As it will be sent: JSON may escape a key to several times its length.
+            let pair = "${std.json.encode(key)}:${std.json.encode(hash)}"
+            bytes += pair.len() + 1
+            if bytes > HAVE_WINDOW_BYTES && keys > 0 {
+                until = .Some(last.clone())
+            } else {
+                if keys > 0 { json.push(",") }
+                json.push(pair)
+                keys += 1
+                last = key.clone()
+            }
+        }
+    })
+    json.push("}")
+    Window { json, keys, until }
+}
+
+// ── the pass ─────────────────────────────────────────────────────────────
+
+/// What an itemized leg carries.
+@derive(Copy, Eq)
+priv enum Leg {
+    /// Content for what the receiver lacks.
+    Content
+    /// Keys and hashes only: nothing can be written, and each item both sides hold
+    /// alike is recorded by the receiver as agreed.
+    Confirm
+}
+
+/// The two ends of a running pass, each with its installation id.
+priv struct Pass {
+    here: zlo.client.Client
+    here_id: str
+    other: zlo.client.Client
+    other_id: str
+    /// The person stopped it.
+    stop: std.tasks.CancelToken
+    /// Another part of this pass failed.
+    broken: std.tasks.CancelToken
+    /// Both ends send and take a large skill in parts.
+    skill_parts: bool
+}
+
+/// A pass that was told to stop sends nothing further.
+priv fn live(stop: std.tasks.CancelToken) needs { std.tasks.Tasks } fails { PassError } {
+    if stop.is_cancelled() { fail .Stopped }
+}
+
+priv const ROUTES: str = "/api/webchat/v2/operator/config-sync"
+
+priv fn text_of(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
+
+/// `POST …/apply` as it is.
+pub fn post_apply(c: zlo.client.Client, body: str) -> str needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    text_of(c.call(.Post, "$ROUTES/apply", body)?)
+}
+
+/// One end's manifest, read and parsed. A failure names `side`.
+pub fn manifest_of(c: zlo.client.Client, side: Side, fresh: bool) -> SyncManifest needs { zlo.client.Wire } fails { PassError } {
+    let query = if fresh { "?fresh=true" } else { "" }
+    let bytes = c.call(.Get, "$ROUTES/manifest$query", "") catch { failure => fail .Manifest { side, failure } }
+    SyncManifest.parse(text_of(bytes)) catch { e => fail .Protocol("configuration sync manifest: ${e.format()}") }
+}
+
+/// A snapshot (or one page of an itemized domain), as the backend made it: handed
+/// to `apply` untouched.
+priv fn Pass.export(p: Pass, from: zlo.client.Client, request: str) -> str needs { zlo.client.Wire } fails { PassError } {
+    live(p.stop)?
+    live(p.broken)?
+    let reply = text_of(from.call(.Post, "$ROUTES/export", request) catch { f => fail .End(f) })
+    accepted("export", reply)?
+    reply
+}
+
+/// The snapshot without the export's own tag, which is not part of one.
+priv fn untagged(snapshot: str) -> str fails { std.json.Bad } {
+    let c = std.json.Cursor.new(std.bytes.of_str(snapshot))
+    let out = std.text.Builder.with_capacity(snapshot.len())
+    out.push_str("{")
+    let first = true
+    loop {
+        let .Some(f) = c.next_field()? else { break }
+        if f.key_eq("outcome") { continue }
+        if !first { out.push_str(",") }
+        first = false
+        out.push_str("${std.json.encode(f.key_str()?)}:")
+        out.push_utf8_lossy(f.value.raw()?)
+    }
+    out.push_str("}")
+    out.finish()
+}
+
+/// `to_other`: the forward leg; otherwise the leg back, which the receiver merges
+/// (`merge_back`).
+priv fn Pass.apply(
+    p: Pass,
+    to_other: bool,
+    snapshot: str,
+    domains: Vec<zlo.client.config_sync.ConfigSyncDomain>,
+    mut tally: Tally,
+) needs { zlo.client.Wire } fails { PassError } {
+    live(p.stop)?
+    live(p.broken)?
+    let bare = untagged(snapshot) catch { e => fail .Protocol("configuration snapshot: ${e.format()}") }
+    let back = if to_other { "" } else { ",\"merge_back\":true" }
+    let body = "{\"snapshot\":$bare,\"domains\":${std.json.encode(domains)}$back}"
+    let reply = post_apply(if to_other { p.other } else { p.here }, body) catch { f => fail .End(f) }
+    accepted("apply", reply)?
+    let report = std.json.decode<RawReport>(reply) catch { e => fail .Protocol("configuration apply reply: ${e.format()}") }
+    tally_add(mut tally, report, to_other)
+}
+
+/// The receiver's whole index of one itemized domain, in pages.
+priv fn Pass.index_of(p: Pass, to: zlo.client.Client, d: zlo.client.config_sync.ConfigSyncDomain) -> std.BTreeMap<str, str>
+    needs { zlo.client.Wire } fails { PassError } {
+    let have: std.BTreeMap<str, str> = std.BTreeMap.new()
+    let after: Option<str> = .None
+    loop {
+        let from = if after is .Some(a) { ",\"after\":${std.json.encode(a)}" } else { "" }
+        let index = p.export(to, "{\"domains\":[\"${d.text()}\"],\"index_only\":true$from}")?
+        list_into(mut have, index, d)
+        after = next_after(index, d, after)?
+        if after is .None { return have }
+    }
+}
+
+/// One itemized domain one way (`to_other`: from here to the other end): the
+/// sender's pages until there is no next one, each told what the receiver holds
+/// (`have`, fetched when not known) in the range it covers. Answers what the
+/// sender's pages listed: the sender's index, which names it as the next leg's
+/// receiver. An item a page left out is only sent again, never lost: each apply
+/// decides by its stamps.
+priv fn Pass.carry_items(
+    p: Pass,
+    to_other: bool,
+    d: zlo.client.config_sync.ConfigSyncDomain,
+    leg: Leg,
+    known: Option<std.BTreeMap<str, str>>,
+    mut tally: Tally,
+) -> std.BTreeMap<str, str> needs { zlo.client.Wire } fails { PassError } {
+    let to_id = if to_other { p.other_id.clone() } else { p.here_id.clone() }
+    let have = match known {
+        .Some(have) => have.clone()
+        .None => p.index_of(if to_other { p.other } else { p.here }, d)?
+    }
+    let sender: std.BTreeMap<str, str> = std.BTreeMap.new()
+    let after: Option<str> = .None
+    loop {
+        let window = have_window(have, after)
+        // The sender is told whom the page is for, so each item can say what the
+        // two last agreed on.
+        let request = "{\"domains\":[\"${d.text()}\"],\"have\":${window.json},\"peer\":${std.json.encode(to_id)}"
+        if leg is .Confirm {
+            request.push(",\"index_only\":true")
+        } else if d is .Skills && p.skill_parts {
+            request.push(",\"parts\":true")
+        }
+        if after is .Some(a) { request.push(",\"after\":${std.json.encode(a)}") }
+        if window.until is .Some(u) { request.push(",\"until\":${std.json.encode(u)}") }
+        request.push("}")
+        let snapshot = p.export(if to_other { p.here } else { p.other }, request)?
+        // Checked before the page is applied: a page whose cursor cannot be
+        // followed is not half of a pass.
+        let next = next_after(snapshot, d, after)?
+        list_into(mut sender, snapshot, d)
+        p.apply(to_other, snapshot, [d], mut tally)?
+        if next is .None { return sender }
+        after = next
+    }
+}
+
+/// One itemized domain both ways, and (for a domain that keeps a base, when
+/// something moved) the confirming round.
+priv fn Pass.carry_domain(p: Pass, d: zlo.client.config_sync.ConfigSyncDomain) -> Tally needs { zlo.client.Wire } fails { PassError } {
+    let tally = Tally {}
+    let ours = p.carry_items(true, d, .Content, .None, mut tally)?
+    let theirs = p.carry_items(false, d, .Content, .Some(ours), mut tally)?
+    // Something moved: one more round, of keys and hashes only, lets each side
+    // record what both now hold.
+    if d.keeps_peer_base() && tally.wrote.contains(d) {
+        let ours = p.carry_items(true, d, .Confirm, .Some(theirs), mut tally)?
+        let _ = p.carry_items(false, d, .Confirm, .Some(ours), mut tally)?
+    }
+    tally
+}
+
+/// The small domains, together: there, then back.
+priv fn Pass.carry_plain(p: Pass, plain: Vec<zlo.client.config_sync.ConfigSyncDomain>) -> Tally
+    needs { zlo.client.Wire } fails { PassError } {
+    let tally = Tally {}
+    if plain.len() == 0 { return tally }
+    let request = "{\"domains\":${std.json.encode(plain)}}"
+    let snapshot = p.export(p.here, request)?
+    p.apply(true, snapshot, plain, mut tally)?
+    // The second leg, after the first was applied: what the other end changed later
+    // comes back.
+    let back = p.export(p.other, request)?
+    p.apply(false, back, plain, mut tally)?
+    tally
+}
+
+/// One part of a pass, kept as a value; the first to fail stops the others.
+priv fn Pass.part(p: Pass, d: Option<zlo.client.config_sync.ConfigSyncDomain>, plain: Vec<zlo.client.config_sync.ConfigSyncDomain>)
+    -> Result<Tally, PassError> needs { zlo.client.Wire } {
+    let done = match d { .Some(d) => try p.carry_domain(d), .None => try p.carry_plain(plain) }
+    if done is .Err(_) { p.broken.cancel() }
+    done
+}
+
+/// The main computer for a pass: the later choice of the two ends, handed to the
+/// end that holds an older one (an end that predates main computers is sent
+/// nothing).
+priv fn settle_primary(
+    here: zlo.client.Client,
+    other: zlo.client.Client,
+    ours: SyncManifest,
+    theirs: SyncManifest,
+    stop: std.tasks.CancelToken,
+) -> zlo.client.config_sync.SyncPrimary needs { zlo.client.Wire } fails { PassError } {
+    let newest = zlo.client.config_sync.SyncPrimary {}
+    if ours.primary is .Some(p) && p.supersedes(newest) { newest = p.clone() }
+    if theirs.primary is .Some(p) && p.supersedes(newest) { newest = p.clone() }
+    // Each told as if by the other end, so it knows whom it heard it from.
+    if ours.primary is .Some(held) && newest.supersedes(held) { hand_primary(here, theirs.environment_id, newest, stop)? }
+    if theirs.primary is .Some(held) && newest.supersedes(held) { hand_primary(other, ours.environment_id, newest, stop)? }
+    newest
+}
+
+priv fn hand_primary(c: zlo.client.Client, from: str, primary: zlo.client.config_sync.SyncPrimary, stop: std.tasks.CancelToken)
+    needs { zlo.client.Wire } fails { PassError } {
+    live(stop)?
+    let reply = post_apply(c, primary_request(from, primary)) catch { f => fail .End(f) }
+    accepted("apply", reply)?
+}
+
+/// An apply that changes only the main computer: `primary`, with an empty snapshot
+/// from `from`.
+pub fn primary_request(from: str, primary: zlo.client.config_sync.SyncPrimary) -> str needs { std.sys.Clock } {
+    let now = std.json.encode(zlo.client.Stamp { ms: std.time.wall_ns() / 1_000_000 })
+    let version = zlo.client.config_sync.CONFIG_SYNC_SCHEMA_VERSION
+    "{\"snapshot\":{\"schema_version\":${version},\"source_environment_id\":${std.json.encode(from)},\"source_os\":\"\",\"generated_at\":$now,\"domains\":{}},\"domains\":[],\"primary\":${std.json.encode(primary)}}"
+}
+
+/// One pass between `here` (the carrier's own backend) and `other`, both ways.
+/// Answers what it did (nothing: nothing had to move); `memo` becomes the one to
+/// pass next time.
+pub fn sync_pair(
+    here: zlo.client.Client,
+    other: zlo.client.Client,
+    excluded: [zlo.client.config_sync.ConfigSyncDomain],
+    mut memo: SyncMemo,
+    stop: std.tasks.CancelToken,
+    fresh: bool,
+) -> Option<SyncReport> needs { zlo.client.Wire } fails { PassError } {
+    live(stop)?
+    let ours = manifest_of(here, .Source, fresh)?
+    let theirs = manifest_of(other, .Target, fresh)?
+    carry(here, other, ours, theirs, excluded, mut memo, stop)?
+}
+
+/// `sync_pair` from manifests already read: `ours` is `here`'s.
+pub fn carry(
+    here: zlo.client.Client,
+    other: zlo.client.Client,
+    ours: SyncManifest,
+    theirs: SyncManifest,
+    excluded: [zlo.client.config_sync.ConfigSyncDomain],
+    mut memo: SyncMemo,
+    stop: std.tasks.CancelToken,
+) -> Option<SyncReport> needs { zlo.client.Wire } fails { PassError } {
+    // The same installation on both ends (a tunnel back to this computer): there is
+    // nothing to carry.
+    if ours.environment_id == theirs.environment_id { return .None }
+    let main = settle_primary(here, other, ours, theirs, stop)?
+    let main_is_other = false
+    if main.environment_id is .Some(id) {
+        if id != ours.environment_id && id != theirs.environment_id { return .Some(SyncReport { through_main: .Some(id.clone()) }) }
+        // The main computer sends first: a mirror settles a clash with it before
+        // its own changes go back.
+        main_is_other = id == theirs.environment_id
+    }
+    let domains = differing(ours, theirs, excluded, memo)
+    if domains.len() == 0 { return .None }
+
+    let broken = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move broken)
+    let first = if main_is_other { theirs.environment_id.clone() } else { ours.environment_id.clone() }
+    let second = if main_is_other { ours.environment_id.clone() } else { theirs.environment_id.clone() }
+    let pass = Pass {
+        here: if main_is_other { other.clone() } else { here.clone() }, here_id: first,
+        other: if main_is_other { here.clone() } else { other.clone() }, other_id: second,
+        stop, broken: broken.token(), skill_parts: ours.skill_parts() && theirs.skill_parts(),
+    }
+    let plain = [d for d in domains if !d.itemized()]
+    let paged = [d for d in domains if d.itemized()]
+    // Each itemized domain is its own store on both sides: carried side by side, a
+    // few at a time and beside the small ones, reported in order.
+    let parts: Vec<Result<Tally, PassError>> = []
+    let running = Vec.new_linear<std.tasks.Task<Result<Tally, PassError>, std.tasks.NoError>>()
+    scope(max_concurrency = 4) {
+        running.push_linear(fork { pass.part(.None, plain) })
+        for i in 0..paged.len() { running.push_linear(fork { pass.part(.Some(paged[i]), []) }) }
+        Vec.drain_with(move running, { move t => parts.push(std.tasks.Task.join_ok(move t)) })
+    }
+    // The failure that ended the pass, not the parts it stopped.
+    for part in parts { if part is .Err(e) && !(e is .Stopped) { fail e.clone() } }
+    let tally = Tally {}
+    for part in parts {
+        match part { .Ok(t) => tally_merge(mut tally, t), .Err(e) => fail e.clone() }
+    }
+
+    for d in domains {
+        // Settled only when a pass ran clean and still wrote nothing: the
+        // difference is then one the backends keep on purpose.
+        if tally.wrote.contains(d) || tally.unfinished.contains(d) {
+            let _ = memo.settled.remove(d)
+        } else if ours.hashes.get_cloned(d) is .Some(a) && theirs.hashes.get_cloned(d) is .Some(b) {
+            memo.settle(d, a, b)
+        }
+    }
+    let report = tally.report.clone()
+    report.applied = [d for d in zlo.client.config_sync.DOMAINS if tally.wrote.contains(d)]
+    if main_is_other {
+        // The legs ran the other way round: restart notes back to the carrier's
+        // sides.
+        std.mem.swap(mut report.restart_required, mut report.restart_source)
+    }
+    let nothing = report.applied.len() == 0 && report.skipped.len() == 0 && report.warnings.len() == 0
+    if nothing { .None } else { .Some(report) }
+}
