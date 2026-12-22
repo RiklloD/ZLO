@@ -32,13 +32,13 @@ fn computer(profiles: usize, each: usize) -> Computer {
             let n = p * each + n;
             let mut one = project(
                 n,
-                if n % 3 == 0 {
+                if n.is_multiple_of(3) {
                     MapProjectState::Open
                 } else {
                     MapProjectState::CompleteUnread
                 },
             );
-            if n % 3 == 0 {
+            if n.is_multiple_of(3) {
                 one.working_since = Some(NOW - 60_000);
                 one.live_verb = Some("Running the whole test suite again".into());
             }
