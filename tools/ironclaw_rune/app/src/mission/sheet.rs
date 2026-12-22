@@ -588,18 +588,11 @@ fn brief(s: &State, f: &Facts, k: &Kit) -> El {
 }
 
 /// The field to answer or go on in: the thread's own composer.
-fn field(s: &State, asking: bool, working: bool) -> Option<El> {
+fn field(s: &State, hint: &'static str) -> Option<El> {
     if !hears(s) {
         return None;
     }
     let p = &s.palette;
-    let hint = if asking {
-        "Or answer in your own words"
-    } else if working {
-        "Tell it something"
-    } else {
-        "What next?"
-    };
     const SIZE: f32 = 14.;
     let line = crate::workspace::ui::plain_area_line(SIZE);
     let edit = crate::workspace::ui::grow_box(
@@ -771,13 +764,18 @@ pub(super) fn view(s: &State, k: &Kit) -> Option<Face> {
             ),
         );
     }
-    foot = foot
-        .children(field(
-            s,
-            ask::takes_words(s).is_some(),
-            matches!(sign, Sign::Working | Sign::Asks),
-        ))
-        .child(acts(s, sheet, &f));
+    let hint = match sign {
+        _ if ask::takes_words(s).is_some() => {
+            if ask::offers_answers(s) {
+                "Or answer in your own words"
+            } else {
+                "Your answer"
+            }
+        }
+        Sign::Working | Sign::Asks => "Tell it something",
+        _ => "What next?",
+    };
+    foot = foot.children(field(s, hint)).child(acts(s, sheet, &f));
     let content = col()
         .key("mc-sheet")
         .w_full()

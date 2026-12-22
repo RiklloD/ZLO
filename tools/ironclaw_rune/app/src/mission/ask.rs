@@ -55,6 +55,12 @@ pub(super) fn takes_words(s: &State) -> Option<String> {
     queue::takes_words(&first).then_some(first.source_ref)
 }
 
+/// Whether the open sheet's question comes with answers to press.
+pub(super) fn offers_answers(s: &State) -> bool {
+    let first = waiting(s).into_iter().next();
+    first.is_some_and(|stack| !queue::answers(s, &stack).is_empty())
+}
+
 /// One question with its answers. `numbered`: the number keys take them.
 fn question(s: &State, stack: &[AttentionItem], numbered: bool) -> El {
     let p = &s.palette;
@@ -105,6 +111,7 @@ fn question(s: &State, stack: &[AttentionItem], numbered: bool) -> El {
     } else {
         row().w_full().flex_wrap().gap(8.)
     };
+    let nothing = answers.is_empty() && stack.len() == 1;
     for (i, answer) in answers.into_iter().enumerate() {
         let n = (numbered && i < 9).then_some(i + 1);
         let about = about(answer.choice_id()).filter(|_| explained);
@@ -152,7 +159,7 @@ fn question(s: &State, stack: &[AttentionItem], numbered: bool) -> El {
         .role("group")
         .label(format!("Needs you: {ask}"))
         .child(said)
-        .child(offers);
+        .children((!nothing).then_some(offers));
     // Beside the answers, never in place of one.
     if !many && let Some(choice) = queue::suggestion(s, first) {
         block = block.child(

@@ -269,7 +269,9 @@ pub fn form_from_arguments(arguments: &Value) -> Option<QuestionForm> {
                 .into_iter()
                 .flatten()
                 .filter_map(|o| {
-                    let label = text(o, "label")?;
+                    // A weaker model names the choices and nothing more.
+                    let bare = o.as_str().map(str::trim).filter(|s| !s.is_empty());
+                    let label = bare.map(str::to_string).or_else(|| text(o, "label"))?;
                     let is_rec = o.get("recommended").and_then(Value::as_bool) == Some(true)
                         || recommended_label
                             .as_deref()
@@ -467,6 +469,24 @@ mod tests {
                 .contains("Anything else?: no")
         );
         assert_eq!(tool_output(&form, None)["answered"], false);
+    }
+
+    /// They were dropped, and the person read a question without its choices.
+    #[test]
+    fn choices_given_as_plain_words_are_choices() {
+        let form = form_from_arguments(&json!({"questions": [
+            {"question": "Which bed first?", "options": ["The front one", " The back one "],
+             "recommended": "the back one"}
+        ]}))
+        .unwrap();
+        let QuestionFieldKind::Choice { options, .. } = &form.fields[0].kind else {
+            panic!("a choice: {form:?}");
+        };
+        let shown: Vec<_> = options
+            .iter()
+            .map(|o| (o.label.as_str(), o.recommended))
+            .collect();
+        assert_eq!(shown, [("The front one", false), ("The back one", true)]);
     }
 
     #[test]
