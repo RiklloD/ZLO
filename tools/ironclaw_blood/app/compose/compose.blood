@@ -4,24 +4,27 @@ namespace zlo.compose
 /// What this area remembers. Lives in `State.compose`.
 pub struct Part {
     pub opened: bool = false
+    pub store: zlo.compose.drafts.Store = zlo.compose.drafts.Store {}
 }
 
-pub enum Msg { Opened }
+pub enum Msg { Opened, SaveDrafts }
 
-pub enum Job { None }
+pub enum Job { None, WriteDrafts { changes: Vec<zlo.compose.drafts.Change> } }
+
+fn scope(s: zlo.State) -> str { let _ = s; zlo.client.environments.THIS_MAC }
 
 /// The menus and popovers this area opens (`zlo.pop.What`).
 @derive(Eq, Show) pub enum Menu { None }
 
 pub fn on(mut s: zlo.State, move msg: Msg) {
-    match move msg { .Opened => s.compose.opened = true }
+    match move msg { .Opened => s.compose.opened = true, .SaveDrafts => {} }
 }
 
 /// Runs on a worker; answers with messages (`zlo.crew.tell`).
 pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
     let _ = c
     let _ = cancel
-    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) }, .WriteDrafts { .. } => {} }
 }
 
 /// One of its pages came to the front.
