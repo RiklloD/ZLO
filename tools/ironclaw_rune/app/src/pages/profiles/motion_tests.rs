@@ -157,9 +157,11 @@ fn copy_from_puts_another_profiles_soul_in_the_editor() {
 }
 
 /// With more profiles than the window is tall, the "Copy from…" menu
-/// stays inside the window and the wheel reaches its last profile.
+/// stays inside the window wherever its button was scrolled to, and the
+/// wheel reaches its last profile.
 #[test]
 fn a_long_copy_from_menu_scrolls() {
+    const TALL: f32 = 900.;
     let mut rt = runtime_sized(
         |s| {
             editor(s);
@@ -174,14 +176,42 @@ fn a_long_copy_from_menu_scrolls() {
                 more.profile_id = format!("extra-{n}");
                 items.push(more);
             }
-            s.pages.profiles.soul.replace_text("Be terse.");
-            super::pickers::toggle_menu(s, Menu::Soul);
+            // Long enough that the page scrolls on past the button.
+            let soul = &mut s.pages.profiles.soul;
+            soul.replace_text("Be terse.\n".repeat(60));
         },
-        (1280., 1100.),
+        (1280., TALL),
     );
     frames(&mut rt, 60);
+    // The person scrolls until the button shows at the window's foot, then
+    // on until it is well up: the menu opens above it, then under it.
+    let button = "profile-soul-import";
+    let mut opened = Vec::new();
+    for upto in [TALL - 40., 260.] {
+        rt.pointer_move(640., 500.);
+        for _ in 0..400 {
+            let [_, y, _, h] = rect(&rt, button);
+            if y + h <= upto {
+                break;
+            }
+            rt.wheel(640., 500., -8.);
+            frames(&mut rt, 4);
+        }
+        let [_, y, _, h] = rect(&rt, button);
+        assert!(y >= 0. && y + h <= upto, "scrolled to: {y}");
+        rt.click(button);
+        frames(&mut rt, 60);
+        let pop = rect(&rt, "profile-soul-import-pop");
+        assert!(pop[1] >= 0. && pop[1] + pop[3] <= TALL, "inside: {pop:?}");
+        opened.push(pop[1] < y);
+        if opened.len() < 2 {
+            // A press beside it puts it away.
+            rt.click("profile-soul-import-scrim");
+            frames(&mut rt, 60);
+        }
+    }
+    assert_eq!(opened, [true, false], "above at the foot, else under it");
     let pop = rect(&rt, "profile-soul-import-pop");
-    assert!(pop[1] >= 0. && pop[1] + pop[3] <= 1100., "inside: {pop:?}");
     let last = "soul-from-extra-29";
     let before = rect(&rt, last)[1];
     assert!(before >= pop[1] + pop[3], "the last row starts out of view");

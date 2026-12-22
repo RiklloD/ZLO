@@ -429,3 +429,40 @@ fn inbox_refresh_recovers_after_route_change() {
     }));
     assert!(gateway.requests_to(INBOX) >= 2);
 }
+
+/// The planet's Settings opens the editor before the list is read, and what
+/// the form does not show (or was not touched) is still there after a save.
+#[test]
+fn a_profile_opened_from_its_planet_keeps_what_the_form_does_not_edit() {
+    let mut there = info("thesis", "Thesis");
+    there.settings.about = Some("The thesis, chapter by chapter".into());
+    there.settings.private_to_nova = true;
+    let list = serde_json::json!({ "profiles": [there] }).to_string();
+    let gateway = Gateway::start(vec![Answer::ok("{}")]);
+    gateway.route("/profiles", Answer::ok(list));
+    let saved = serde_json::to_string(&there).expect("json");
+    gateway.route("/profiles/thesis", Answer::ok(saved));
+    let mut s = crate::chat::fixtures::test_state();
+    s.fixture = false;
+    s.conn = crate::state::Conn::Ready;
+    s.rt.backend = Some(gateway.backend());
+    let mut pump = Pump::install(&mut s);
+    crate::pages::profiles::edit(&mut s, "thesis".into());
+    super::refresh(&mut s);
+    let open = |s: &State| s.pages.profiles.selected.as_deref() == Some("thesis");
+    assert!(pump.until(&mut s, WAIT, open));
+    assert_eq!(
+        s.pages.profiles.about.text,
+        "The thesis, chapter by chapter"
+    );
+
+    s.pages.profiles.name.replace_text("Bachelor thesis");
+    super::save(&mut s);
+    assert!(pump.until(&mut s, WAIT, |s| !s.pages.profiles.saving));
+    let bodies = gateway.bodies_to("/profiles/thesis");
+    let body = bodies.last().expect("it was saved");
+    let sent: serde_json::Value = serde_json::from_str(body).expect("json");
+    assert_eq!(sent["display_name"], "Bachelor thesis");
+    assert_eq!(sent["about"], "The thesis, chapter by chapter");
+    assert_eq!(sent["private_to_nova"], true);
+}

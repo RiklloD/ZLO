@@ -46,6 +46,8 @@ pub(super) struct Picks {
     pub mcp: BTreeSet<String>,
     /// `None`: follow the global auto-approve setting.
     pub approval: Option<ApprovalMode>,
+    /// Nova sees that it works, and never what came of it.
+    pub private: bool,
 }
 
 impl Picks {
@@ -63,6 +65,7 @@ impl Picks {
             hidden_skills: s.hidden_skills.iter().cloned().collect(),
             mcp: set(s.enabled_mcp_servers.as_ref()),
             approval: s.approval_mode,
+            private: s.private_to_nova,
         }
     }
 
@@ -88,6 +91,7 @@ impl Picks {
         settings.default_model = self.model.clone();
         settings.working_folder = self.folder.clone();
         settings.approval_mode = self.approval;
+        settings.private_to_nova = self.private;
     }
 
     /// The approval mode and allowlists the person did not change since
@@ -103,6 +107,9 @@ impl Picks {
     ) {
         if self.approval == origin.approval {
             settings.approval_mode = current.approval_mode;
+        }
+        if self.private == origin.private {
+            settings.private_to_nova = current.private_to_nova;
         }
         if self.tools == origin.tools {
             settings.allowed_capabilities = current.allowed_capabilities.clone();
@@ -740,11 +747,13 @@ mod tests {
         let current = ProfileSettings {
             approval_mode: Some(ApprovalMode::FullAccess),
             allowed_capabilities: Some(vec![]),
+            private_to_nova: true,
             ..ProfileSettings::default()
         };
         picks.keep_untouched(&origin, &mut settings, &current);
         assert_eq!(settings.approval_mode, Some(ApprovalMode::FullAccess));
         assert_eq!(settings.allowed_capabilities, Some(vec![]));
         assert_eq!(settings.default_model.as_deref(), Some("m"));
+        assert!(settings.private_to_nova);
     }
 }

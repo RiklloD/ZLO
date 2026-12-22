@@ -49,10 +49,10 @@ pub fn view(s: &State, k: &Kit) -> El {
             setting_row(
                 p,
                 "Mission Control as home screen",
-                Some(
-                    "ZLO opens on the map of every profile's open work. The classic sidebar \
-                     and chat stay one shortcut away (⇧⌘U, or Classic in the map's titlebar).",
-                ),
+                Some(zlo_client::mac_or!(
+                    "ZLO opens on the map of every profile's open work. The classic sidebar and chat stay one shortcut away (⇧⌘U, or Classic in the map's titlebar).",
+                    "ZLO opens on the map of every profile's open work. The classic sidebar and chat stay one shortcut away (Ctrl+Shift+U, or Classic in the map's titlebar)."
+                )),
                 home.key("mission-home"),
             ),
             setting_row(

@@ -270,6 +270,18 @@ fn render_editor(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     ));
     general.push(keyed_setting_row(
         p,
+        "row-about",
+        "What it is for",
+        Some("One line. Nova picks who gets a job by it, and its planet says it."),
+        field(
+            &ps.about,
+            "Swiss taxes: how much, by when",
+            "profile-about",
+            |s| &mut s.pages.profiles.about,
+        ),
+    ));
+    general.push(keyed_setting_row(
+        p,
         "row-section",
         "Section",
         Some("A tab in the New thread picker. Pick one, or type a new name and press Return."),
@@ -292,6 +304,22 @@ fn render_editor(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
             picker(s, k, layer, Menu::Approval, pickers::approval_summary(ps)),
         ),
     ];
+    let private = keyed_setting_row(
+        p,
+        "row-private",
+        "Keep from Nova",
+        Some("Nova sees that it works, and never what it says or finds."),
+        switch(
+            k,
+            ps.picks.private,
+            false,
+            "Keep from Nova",
+            |s: &mut State| {
+                let private = &mut s.pages.profiles.picks.private;
+                *private = !*private;
+            },
+        ),
+    );
     let workspace = [
         folder_row(s, k),
         keyed_setting_row(
@@ -443,7 +471,7 @@ fn render_editor(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .child(group_header(p, "General", None).pt(16.0).key("g-general"))
         .child(rows_card(p, general).key("c-general"))
         .child(group_header(p, "Model and access", None).key("g-model"))
-        .child(rows_card(p, model).key("c-model"))
+        .child(rows_card(p, model.into_iter().chain([private])).key("c-model"))
         .child(group_header(p, "Workspace", None).key("g-workspace"))
         .child(rows_card(p, workspace).key("c-workspace"))
         .child(

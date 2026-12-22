@@ -25,12 +25,12 @@ use crate::pages::common::controls::{
 };
 use crate::pages::common::ts::{sm, sm_medium, title as page_title, xs, xs_semibold};
 use crate::pages::common::{
-    block_fill, empty_state, error_line, glyph, group_header, page_body, rows_card,
+    block_fill, empty_state, error_line, glyph, group_header, page_body, rows_card, switch,
 };
 use rune::{Color, Cursor, Cx, El, TextEdit, col, el, row};
 use rune_kit::{Badge, Kit, TextArea, TextInput};
 use zlo_client::orchestration::PickerPrefs;
-use zlo_client::profiles::{HermesImportResponse, ProfileInfo, ProfileSettings};
+use zlo_client::profiles::{HermesImportResponse, MAX_ABOUT_CHARS, ProfileInfo, ProfileSettings};
 
 use self::pickers::{Catalog, Menu, Picks};
 use crate::icons;
@@ -52,6 +52,8 @@ pub struct ProfilesState {
     /// The section, typed: an existing one is picked from the chips under
     /// it, a new name makes a new section on save.
     section: TextEdit,
+    /// What the profile is for, in one line.
+    about: TextEdit,
     soul: TextEdit,
     picks: Picks,
     /// The picks the form opened with, to tell edited fields apart.
@@ -73,6 +75,8 @@ pub struct ProfilesState {
     confirm_delete: bool,
     /// The detail view is showing (`selected` is `None` while creating).
     open: bool,
+    /// The profile to open in the editor once the list is read ([`edit`]).
+    wanted: Option<String>,
 }
 
 impl ProfilesState {
@@ -81,13 +85,17 @@ impl ProfilesState {
         self.items.iter().find(|p| p.profile_id == id)
     }
 
-    /// The settings to save. `base` keeps what this form does not edit.
+    /// The settings to save: `base` with what this form edits written over
+    /// it, so nothing the form does not show is lost.
     fn settings(&self, base: Option<&ProfileSettings>) -> ProfileSettings {
+        let about = self.about.text.split_whitespace().collect::<Vec<_>>();
+        let about: String = about.join(" ").chars().take(MAX_ABOUT_CHARS).collect();
         let mut settings = ProfileSettings {
             display_name: self.name.text.trim().to_string(),
             soul: self.soul.text.clone(),
             section: resolve_section(&self.section.text, &self.known_sections()),
-            ..ProfileSettings::default()
+            about: Some(about).filter(|line| !line.is_empty()),
+            ..base.cloned().unwrap_or_default()
         };
         self.picks.apply(&mut settings, base);
         settings
@@ -111,6 +119,8 @@ impl ProfilesState {
             .replace_text(s.map(|s| s.display_name.clone()).unwrap_or_default());
         self.section
             .replace_text(s.and_then(|s| s.section.clone()).unwrap_or_default());
+        self.about
+            .replace_text(s.and_then(|s| s.about.clone()).unwrap_or_default());
         self.soul
             .replace_text(s.map(|s| s.soul.clone()).unwrap_or_default());
     }
@@ -138,6 +148,13 @@ fn refresh(s: &mut State) {
                 Err(e) => ps.error = Some(e.to_string()),
             }
             ps.loaded = true;
+            if let Some(id) = ps.wanted.take() {
+                if ps.items.iter().any(|p| p.profile_id == id) {
+                    select(s, Some(id));
+                } else if ps.error.is_none() {
+                    ps.error = Some("That profile is not on this computer.".into());
+                }
+            }
         },
     );
 }
@@ -373,6 +390,17 @@ pub fn remember_saved(s: &mut State, saved: &ProfileInfo) {
     let ps = &mut s.pages.profiles;
     if !ps.items.iter().any(|p| p.profile_id == saved.profile_id) {
         ps.items.insert(0, saved.clone());
+    }
+}
+
+/// Open the editor on `id` (a planet's Settings in Mission Control), as soon
+/// as its settings are known.
+pub fn edit(s: &mut State, id: String) {
+    let ps = &mut s.pages.profiles;
+    if ps.items.iter().any(|p| p.profile_id == id) {
+        select(s, Some(id));
+    } else {
+        ps.wanted = Some(id);
     }
 }
 
