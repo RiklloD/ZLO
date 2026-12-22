@@ -791,8 +791,12 @@ mod tests {
 
     #[test]
     fn a_free_port_is_on_loopback() {
-        let port = free_local_port().unwrap();
-        assert_ne!(port, 0);
-        TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port))).unwrap();
+        // Another test's server may take the port in between.
+        let taken = (0..10).any(|_| {
+            let port = free_local_port().unwrap();
+            assert_ne!(port, 0);
+            TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port))).is_ok()
+        });
+        assert!(taken);
     }
 }
