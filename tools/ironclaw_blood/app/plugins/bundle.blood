@@ -1,0 +1,27 @@
+/// A tool bundle from this computer's disk.
+namespace zlo.plugins.bundle
+
+/// The gateway refuses larger ones; nothing is gained by reading more.
+priv const AT_MOST: u64 = 268_435_456
+
+/// The desktop's own dialog for one file: `zenity` (GNOME), `kdialog` (KDE), `osascript` on macOS;
+/// Blood brings none. Nothing when the person changed their mind; the words say why no dialog came.
+pub fn choose() -> Result<Option<str>, str> needs { std.sys.Process } {
+    let ways: Vec<Vec<str>> = if std.os.target() is .MacOs { [["osascript", "-e", "POSIX path of (choose file with prompt \"Import\")"]] }
+        else { [["zenity", "--file-selection", "--title=Import"], ["kdialog", "--title", "Import", "--getopenfilename"]] }
+    for argv in ways {
+        let out = std.sys.Process.run_status(std.sys.argv_command(argv)) catch { std.sys.IoError { .. } => continue }
+        if out.status is .Code { code: 0 } {
+            let path = out.stdout.replace("\n", "")
+            return .Ok(if path.is_empty() { .None } else { .Some(path) })
+        }
+        // 127: the program is missing. Anything else is the person closing the dialog.
+        if !(out.status is .Code { code: 127 }) { return .Ok(.None) }
+    }
+    .Err("No file dialog on this computer: install zenity or kdialog.")
+}
+
+pub fn read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { zlo.client.Failure } {
+    let bytes = std.sys.Fs.read_regular_bounded(path, AT_MOST) catch { std.sys.IoError { kind, .. } => fail zlo.client.Failure.config("cannot read the file: ${kind.message()}") }
+    (move bytes).into_vec()
+}

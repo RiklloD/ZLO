@@ -80,6 +80,8 @@ pub struct State {
     /// The window's clock and the wall clock, as of this turn.
     pub now_ns: u64 = 0
     pub wall_ms: i64 = 0
+    /// How far local time is ahead of UTC (`zlo.words.when`).
+    pub zone_ms: i64 = 0
     pub resting: Resting = Resting {}
     /// The control to give the keyboard to once this message is handled.
     pub focus: Option<ui.Id> = .None

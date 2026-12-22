@@ -1,9 +1,102 @@
-/// Made-up data for the pictures of `plugins`, the same as the Rune app's fixtures.
+/// Made-up data for the pictures of `plugins`, the same as the Rune app's fixtures and in the
+/// gateway's own shapes, so a change of its contract shows here. The Rune app's `plugin-panel`
+/// scenes show a tab of its older view, which this app does not have.
 namespace zlo.scenes.plugins
 
 /// Fills `s` with scene `name`; false when it is not one of this area's.
 pub fn set(mut s: zlo.State, name: str) -> bool {
-    let _ = s.page
-    let _ = name
-    false
+    match name {
+        "extensions" => extensions(mut s)
+        "plugin-list" => list(mut s, false)
+        "plugin-consent" | "plugin-consent-light" => { list(mut s, name.ends_with("-light")); zlo.plugins.detail.ask(mut s, "linear") }
+        "plugin-settings" | "plugin-settings-light" => settings(mut s, name.ends_with("-light"))
+        _ => return false
+    }
+    s.page = .Extensions
+    true
+}
+
+/// Nothing when it does not decode: the picture then shows what is missing.
+priv fn read<T: std.Json>(text: str) -> Option<T> { try { .Some(std.json.decode<T>(text)?) } catch { std.json.Bad { .. } => .None } }
+
+priv fn installed(mut s: zlo.State, text: str) {
+    s.plugins.loaded = true
+    s.plugins.host = zlo.pages.engine_host.EngineHost { base: "http://127.0.0.1:3000", name: "fedora" }
+    if read<zlo.client.extension.ExtensionList>(text) is .Some(x) { s.plugins.installed = x.extensions.clone() }
+}
+
+priv fn extensions(mut s: zlo.State) {
+    installed(mut s, r#"{"extensions":[
+        {"package_ref":{"kind":"extension","id":"telegram"},"display_name":"Telegram","runtime":"wasm","description":"Chat with IronClaw from Telegram","tools":["telegram_send"],"installation_state":"active","version":"0.4.1","surfaces":[{"kind":"channel","inbound":true,"outbound":true}]},
+        {"package_ref":{"kind":"extension","id":"linear"},"display_name":"Linear","runtime":"mcp","description":"Issues, projects and cycles from Linear","tools":["list_issues","create_issue","update_issue"],"installation_state":"setup_needed","surfaces":[{"kind":"tool"}]},
+        {"package_ref":{"kind":"extension","id":"github"},"display_name":"GitHub","runtime":"wasm","description":"Repositories, pull requests and issues","tools":["gh_pr_list"],"installation_state":"active","activation_error":"The token was rejected (401). Set it up again.","version":"1.2.0"}
+    ]}"#)
+    if read<zlo.client.extension.RebornExtensionRegistryResponse>(r#"{"entries":[
+        {"package_ref":{"kind":"extension","id":"slack"},"display_name":"Slack","runtime":"wasm","description":"Talk to IronClaw in Slack channels and DMs","installed":false},
+        {"package_ref":{"kind":"extension","id":"gmail"},"display_name":"Gmail","runtime":"first_party","description":"Read, search and draft email","installed":false}
+    ]}"#) is .Some(x) { s.plugins.catalog = x.entries.clone() }
+    s.plugins.notice = "Installed Linear. Add its key to finish."
+    // Open Computer Use in use, Cua Driver on offer.
+    if read<zlo.client.computer_use.ComputerUsePluginStatus>(r#"{"state":"installed","active":true,"restart_needed":false,"turned_off":false,"release":"engine-v0.8.0","source":"https://github.com/RiklloD/better-computer-use-plus","engine":"open-computer-use","engine_name":"Open Computer Use","engines":[
+        {"engine":"open-computer-use","name":"Open Computer Use","summary":"The ChatGPT-style engine, with verified writes and pinned windows.","release":"engine-v1.0.0","source":"https://github.com/RiklloD/open-computer-use","available":true,"installed":true,"version":"1.1.6"},
+        {"engine":"cua-driver","name":"Cua Driver","summary":"Works in the background without taking your focus; macOS, Windows and Linux.","release":"engine-v1.0.0","source":"https://github.com/RiklloD/cua-driver","available":true,"installed":false}
+    ]}"#) is .Some(x) { s.plugins.computer.status = .Some(x.clone()) }
+    if read<zlo.client.extension.RebornSetupExtensionResponse>(r#"{"package_ref":{"kind":"extension","id":"linear"},"phase":"setup_needed","message":"Paste a Linear API key to finish.","secrets":[{"name":"linear_api_key","provider":"linear","prompt":"Linear API key","optional":false,"provided":false,"setup":{"kind":"manual_token"}}],"fields":[{"name":"team","prompt":"Default team","optional":true,"placeholder":"ENG"}],"onboarding":{"setup_url":"https://linear.app/settings/api"}}"#) is .Some(view) {
+        s.plugins.setup = .Some(zlo.plugins.Setup { id: "linear", entries: zlo.plugins.entries_of(view), view: .Some(view.clone()) })
+    }
+    s.plugins.pairing = .Some(zlo.plugins.Pairing { id: "telegram", busy: false
+        status: read<zlo.client.extension.PairingStatus>(r#"{"connected":false,"pending":{"code":"QX7-42B","deep_link":"https://t.me/ironclaw_bot?start=QX7-42B","expires_at":"2026-11-07T12:30:00Z"}}"#) })
+    s.plugins.mcp = .Some(zlo.plugins.McpForm { name: "Sentry", endpoint: "https://mcp.sentry.dev/mcp", auth: 3 })
+}
+
+/// A plugin in each held state: Linear waits for consent, Sentry changed after it was allowed,
+/// Telegram runs.
+priv fn list(mut s: zlo.State, light: bool) {
+    s.prefs.scheme = if light { "light" } else { "dark" }
+    s.l = s.prefs.look(!light, false)
+    installed(mut s, r#"{"extensions":[
+        {"package_ref":{"kind":"extension","id":"linear"},"display_name":"Linear","runtime":"wasm","description":"Issues, projects and cycles from Linear","tools":["list_issues","create_issue","close_issue"],"installation_state":"consent_required","version":"0.3.0","consent":{"digest":"9f2c41e07ab3d55e1c0f","requests":[
+            {"kind":"tool","title":"Use 3 tools","detail":"It can list, create and close issues when the agent asks."},
+            {"kind":"network","title":"Reach api.linear.app","detail":"It sends requests to Linear and nowhere else."},
+            {"kind":"credential","title":"Use your Linear key","detail":"The backend adds the key to its requests; the plugin never sees it."},
+            {"kind":"ui_slot","title":"Add a tab and a badge","detail":"It shows a Linear tab beside chats and a badge on each session."},
+            {"kind":"setting","title":"Keep 4 settings","detail":"It stores its own options, which you can change in Settings."}
+        ]}},
+        {"package_ref":{"kind":"extension","id":"sentry"},"display_name":"Sentry","runtime":"mcp","description":"Errors and releases from Sentry","tools":["list_issues"],"installation_state":"tampered","version":"1.1.0","consent":{"digest":"07d1aa9e3b","requests":[
+            {"kind":"network","title":"Reach sentry.io and errors.example.net","detail":"The new version also talks to a second server."},
+            {"kind":"hook","title":"Watch every turn","detail":"It sees each turn as it ends."}
+        ]}},
+        {"package_ref":{"kind":"extension","id":"telegram"},"display_name":"Telegram","runtime":"wasm","description":"Chat with IronClaw from Telegram","tools":["telegram_send"],"installation_state":"active","version":"0.4.1","surfaces":[{"kind":"channel","inbound":true,"outbound":true}]}
+    ]}"#)
+    if read<zlo.client.plugins.SlotList>(r#"{"slots":[
+        {"extension_id":"linear","slot_id":"issues","slot":"panel.tab","title":"Linear","icon":"target"},
+        {"extension_id":"linear","slot_id":"state","slot":"sidebar.session_row.badge","title":"Linear issue","icon":null},
+        {"extension_id":"linear","slot_id":"about","slot":"settings.page","title":"Workspace","icon":null}
+    ]}"#) is .Some(x) { s.plugins.slots.set(x.slots) }
+}
+
+/// Linear's own page: settings of all four kinds, one save refused, and its own page under them.
+priv fn settings(mut s: zlo.State, light: bool) {
+    list(mut s, light)
+    if !s.plugins.installed.is_empty() { s.plugins.installed[0].installation_state = .Known(.Active) }
+    zlo.plugins.detail.on(mut s, .Open { id: "linear" })
+    if read<zlo.client.plugins.PluginSettings>(r#"{"settings":[
+        {"id":"notify","kind":"switch","label":"Comment when a chat closes an issue","description":"Adds a short note with a link back to the chat.","section":null,"options":[],"default":true,"value":null},
+        {"id":"link","kind":"switch","label":"Link issues named in a message","description":null,"section":null,"options":[],"default":false,"value":false},
+        {"id":"team","kind":"choice","label":"Default team","description":"Where new issues go.","section":"Issues","options":[{"value":"eng","label":"Engineering","description":null},{"value":"des","label":"Design","description":null},{"value":"ops","label":"Ops","description":null}],"default":"eng","value":"eng"},
+        {"id":"priority","kind":"choice","label":"Priority for new issues","description":null,"section":"Issues","options":[{"value":0,"label":"None","description":"Linear decides."},{"value":2,"label":"High","description":"Shows at the top of the team's queue."},{"value":3,"label":"Medium","description":null}],"default":0,"value":2},
+        {"id":"prefix","kind":"text","label":"Title prefix","description":"Put before every issue title the agent writes.","section":"Issues","options":[],"default":"","value":"[zlo]"},
+        {"id":"limit","kind":"number","label":"Issues in the tab","description":"How many the Linear tab lists.","section":"Issues","options":[],"default":10,"value":25}
+    ]}"#) is .Some(x) { zlo.plugins.detail.on(mut s, .Read { asked: s.plugins.turn, got: .Ok(x.clone()) }) }
+    // Typed past the plugin's limit and refused.
+    zlo.plugins.detail.on(mut s, .Type { id: "limit", text: "250" })
+    zlo.plugins.detail.on(mut s, .Stored { asked: s.plugins.turn, id: "limit", before: .None, typed: .Some("250"), got: .Err(zlo.client.Failure { kind: .Api, message: "Pick a number from 1 to 50. (HTTP 400)", status: 400u16 }) })
+    let tree = r#"{"tree":{"type":"col","gap":12,"children":[
+        {"type":"row","gap":8,"children":[{"type":"text","text":"Connected to Acme","style":"title"},{"type":"badge","text":"Healthy","tone":"success"}]},
+        {"type":"text","text":"Signed in as lorik@acme.dev. Issues sync every time a chat links one.","style":"caption"},
+        {"type":"list","items":[{"title":"Engineering","subtitle":"ENG · 214 open","trailing":{"type":"text","text":"Default","style":"caption"}},{"title":"Design","subtitle":"DES · 31 open"}]},
+        {"type":"row","gap":8,"children":[{"type":"button","label":"Sync now","action":"sync","style":"secondary"},{"type":"button","label":"Sign out","action":"sign_out","style":"ghost"}]}
+    ]}}"#
+    let reply = zlo.client.plugins.UiReply.from_json(tree) catch { zlo.client.Failure { .. } => return }
+    zlo.plugins.slots.on(mut s, .Drawn { extension_id: "linear", slot_id: "about", asked: s.plugins.slots.asked, reply })
 }

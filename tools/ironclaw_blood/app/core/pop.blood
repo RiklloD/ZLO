@@ -246,8 +246,8 @@ priv fn confirm(s: zlo.State, mut v: ui.View<zlo.Msg>, q: Confirm) {
         zlo.kit.para(mut v, s.l, "title", q.title, s.l.sm().semibold())
         if !q.words.is_empty() { zlo.kit.para(mut v, s.l, "words", q.words, s.l.sm().sized(13.0).tint(s.l.p.muted)) }
         v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End }) { mut v =>
-            zlo.kit.button(mut v, s.l, "no", zlo.kit.Button { label: q.no.clone(), on: .Some(s.l.p.overlay) }, .Pop(.Refused))
-            zlo.kit.button(mut v, s.l, "yes", zlo.kit.Button { label: q.yes.clone(), variant: if q.danger { .Danger } else { .Primary }, on: .Some(s.l.p.overlay) }, .Pop(.Confirmed))
+            zlo.kit.button(mut v, s.l, "no", zlo.kit.Button { label: q.no.clone(), on: .Some(zlo.kit.dialog_fill(s.l.p)) }, .Pop(.Refused))
+            zlo.kit.button(mut v, s.l, "yes", zlo.kit.Button { label: q.yes.clone(), variant: if q.danger { .Danger } else { .Primary }, on: .Some(zlo.kit.dialog_fill(s.l.p)) }, .Pop(.Confirmed))
         }
     }
 }
