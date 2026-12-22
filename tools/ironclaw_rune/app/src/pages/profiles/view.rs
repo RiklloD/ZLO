@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::design::motion;
+use crate::pages::common::controls::press_icon;
 use crate::pages::extensions::drill::{self, Level};
 
 /// The Profiles list ↔ a profile's detail drill-down.
@@ -82,16 +83,13 @@ fn render_row(s: &State, k: &Kit, p_info: &ProfileInfo) -> El {
         // Shown on hover: start a thread without opening the profile.
         .child(
             el().group_opacity(0.0, 1.0).child(
-                press_button(
+                press_icon(
                     k,
                     "profile-thread",
-                    "New thread",
-                    Look::Ghost,
-                    Some(&icons::PLUS),
-                    false,
+                    &icons::PLUS,
+                    "New thread on this profile",
                     move |s: &mut State| new_thread(s, thread_id.clone()),
                 )
-                .label("New thread on this profile")
                 .hover_alone(),
             ),
         )
@@ -130,7 +128,10 @@ fn folder_row(s: &State, k: &Kit) -> El {
     let shown = match (&ps.picks.folder, ps.selected_profile()) {
         (Some(folder), _) => folder.clone(),
         (None, Some(profile)) => format!("Default: {}", profile.effective_folder),
-        (None, None) => "Default: ~/.ironclaw/profiles/<id>".into(),
+        (None, None) => match ps.new_id() {
+            id if id.is_empty() => "Default: one of its own, by its name".into(),
+            id => format!("Default: ~/.ironclaw/profiles/{id}"),
+        },
     };
     let mut control = row().gap(4.0).center_y();
     if ps.picks.folder.is_some() {
@@ -245,29 +246,26 @@ fn render_editor(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         };
 
     let mut general = Vec::new();
+    general.push(keyed_setting_row(
+        p,
+        "row-name",
+        "Name",
+        None,
+        field(&ps.name, "e.g. Taxes", "profile-name", |s| {
+            &mut s.pages.profiles.name
+        }),
+    ));
     if creating {
         general.push(keyed_setting_row(
             p,
             "row-id",
-            "Id",
-            Some("Lowercase, used as the folder name. It cannot change later."),
-            field(
-                &ps.id,
-                "profile-id (lowercase, used as folder name)",
-                "profile-id",
-                |s| &mut s.pages.profiles.id,
-            ),
+            "Folder name",
+            Some("Made from the name. It cannot change later."),
+            field(&ps.id, &ps.new_id(), "profile-id", |s| {
+                &mut s.pages.profiles.id
+            }),
         ));
     }
-    general.push(keyed_setting_row(
-        p,
-        "row-name",
-        "Display name",
-        None,
-        field(&ps.name, "Display name", "profile-name", |s| {
-            &mut s.pages.profiles.name
-        }),
-    ));
     general.push(keyed_setting_row(
         p,
         "row-about",

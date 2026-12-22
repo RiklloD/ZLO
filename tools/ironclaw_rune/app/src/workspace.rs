@@ -675,6 +675,11 @@ pub fn title_of(s: &State, thread_id: &str) -> Option<String> {
     crate::titles::get(s, thread_id)
 }
 
+/// A free profile id made from `name`.
+pub fn profile_id_for(name: &str, taken: &[String]) -> String {
+    inbox::picker::profile_id_for(name, taken)
+}
+
 /// Fetch the titles of these threads if not known yet.
 pub fn titles_ensure(s: &mut State, thread_ids: impl IntoIterator<Item = String>) {
     crate::titles::ensure(s, thread_ids);

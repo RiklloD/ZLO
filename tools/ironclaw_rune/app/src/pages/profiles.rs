@@ -85,6 +85,17 @@ impl ProfilesState {
         self.items.iter().find(|p| p.profile_id == id)
     }
 
+    /// The id a new profile gets: the one typed, else its name's. Empty
+    /// while it has neither.
+    fn new_id(&self) -> String {
+        let (typed, name) = (self.id.text.trim(), self.name.text.trim());
+        if !typed.is_empty() || name.is_empty() {
+            return typed.to_string();
+        }
+        let taken: Vec<String> = self.items.iter().map(|p| p.profile_id.clone()).collect();
+        crate::workspace::profile_id_for(name, &taken)
+    }
+
     /// The settings to save: `base` with what this form edits written over
     /// it, so nothing the form does not show is lost.
     fn settings(&self, base: Option<&ProfileSettings>) -> ProfileSettings {
@@ -428,11 +439,9 @@ fn save(s: &mut State) {
     }
     let settings = ps.settings(ps.selected_profile().map(|p| &p.settings));
     let existing = ps.selected.clone();
-    let id = existing
-        .clone()
-        .unwrap_or_else(|| ps.id.text.trim().to_string());
-    if id.is_empty() || settings.display_name.is_empty() {
-        ps.error = Some("A profile needs an id and a display name.".into());
+    let id = existing.clone().unwrap_or_else(|| ps.new_id());
+    if settings.display_name.is_empty() {
+        ps.error = Some("Give it a name first.".into());
         return;
     }
     ps.saving = true;

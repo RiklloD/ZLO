@@ -190,10 +190,7 @@ fn containers(ps: &ProfilesState) -> Vec<(String, bool)> {
     if let Some(current) = &ps.picks.memory {
         used.insert(current.clone());
     }
-    let own = ps
-        .selected
-        .clone()
-        .unwrap_or_else(|| ps.id.text.trim().to_string());
+    let own = ps.selected.clone().unwrap_or_else(|| ps.new_id());
     let mut out: Vec<(String, bool)> = used.into_iter().map(|c| (c, false)).collect();
     if !own.is_empty() && !out.iter().any(|(c, _)| *c == own) {
         out.push((own, true));

@@ -113,7 +113,12 @@ fn a_saved_new_profile_is_in_the_picker_without_a_thread() {
         ],
     );
     super::select(&mut s, None);
-    s.pages.profiles.id.replace_text("thesis");
+    super::save(&mut s);
+    assert_eq!(
+        s.pages.profiles.error.as_deref(),
+        Some("Give it a name first.")
+    );
+    // Its id is its name's; nobody has to think of one.
     s.pages.profiles.name.replace_text("Thesis");
     s.pages.profiles.section.replace_text(" school ");
     super::save(&mut s);
@@ -127,6 +132,7 @@ fn a_saved_new_profile_is_in_the_picker_without_a_thread() {
         .collect();
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0]["section"], "School");
+    assert_eq!(sent[0]["profile_id"], "thesis");
     assert!(
         s.workspace
             .inbox
