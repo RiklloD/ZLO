@@ -4,12 +4,12 @@
 use std::collections::HashSet;
 use std::ops::Range;
 
-use rune::{Align, El, Link, LinkPaint, Span, Transition, Tx, row, text};
+use rune::{Align, El, Link, LinkPaint, Span, Transition, Tx, col, row, text};
 use zlo_client::mission::{AttentionKind, MapProfile, MapProjectState, MapTask, MapTaskState};
 
 use super::bar::{self, Address};
 use super::model::NodeId;
-use super::{nova, optics, phrase, queue, round, talk};
+use super::{nova, optics, phrase, queue, round, talk, words};
 use crate::state::State;
 
 /// An absence shorter than this is not one worth reporting on.
@@ -613,13 +613,29 @@ fn offers(s: &State, remedy: Remedy) -> El {
                     .on_press(move |s: &mut State, tx: &mut Tx| super::settle_all_read(s, &id, tx)),
             );
         }
+        let profiles = &m.store.map.profiles;
+        let past = profiles.iter().find(|p| p.profile_id == profile_id);
+        if past.is_some_and(|p| p.settled_count > 0) {
+            let id = profile_id.clone();
+            all.push(
+                nova::action(s, "mc-nova-history", "History".into(), "L").on_press(
+                    move |s: &mut State, tx: &mut Tx| super::ledger::open(s, Some(&id), tx),
+                ),
+            );
+        }
         all.push(
-            nova::action(s, "mc-nova-history", "History".into(), "L").on_press(
-                move |s: &mut State, tx: &mut Tx| super::ledger::open(s, Some(&profile_id), tx),
+            nova::action(s, "mc-nova-settings", "Settings".into(), "").on_press(
+                move |s: &mut State| {
+                    crate::workspace::show(s, crate::state::Page::Profiles);
+                    crate::pages::profiles::edit(s, profile_id.clone());
+                },
             ),
         );
+        all.truncate(4);
     }
-    all.truncate(3);
+    if m.focus.is_none() {
+        all.truncate(3);
+    }
     row()
         .key("mc-rest-offers")
         .gap(2.)
@@ -647,6 +663,109 @@ pub(super) fn height(s: &State, width: f32) -> f32 {
     phrase::lines(&words, &font, width) as f32 * font.line_height
 }
 
+/// The profile the person stands before, in its own terms: what it is for,
+/// then where it works and when it last did.
+fn introduction(s: &State) -> Option<(Option<String>, String)> {
+    let at = s.mission.focus.as_deref()?;
+    let mut profiles = s.mission.store.map.profiles.iter();
+    let profile = profiles.find(|p| p.profile_id == at)?;
+    let about = profile.about.as_deref().map(str::trim);
+    let about = about.filter(|line| !line.is_empty()).map(str::to_string);
+    let mut under = Vec::new();
+    if let Some(folder) = profile.folder.as_deref().and_then(workplace) {
+        under.push(match &profile.git_branch {
+            Some(branch) => format!("Works in {folder}, on {branch}."),
+            None => format!("Works in {folder}."),
+        });
+    }
+    let now = s.mission.now_ms();
+    let busy = s
+        .mission
+        .sky
+        .planet(at)
+        .is_some_and(|p| p.tally.working > 0);
+    if !busy {
+        match profile.last_activity_at {
+            Some(last) => under.push(format!("Last at work {}.", words::since_day(last, now))),
+            // A computer that does not answer may know better.
+            None if away(s) => {}
+            None => under.push("Nothing was asked of it yet.".to_string()),
+        }
+    }
+    let under = under.join(" ");
+    (about.is_some() || !under.is_empty()).then_some((about, under))
+}
+
+/// Whether a linked computer does not answer now.
+fn away(s: &State) -> bool {
+    let mut linked = crate::remote::peers::list(s).into_iter();
+    linked.any(|p| p.conn != crate::remote::peers::PeerConn::Ready)
+}
+
+/// A profile's folder as a person says it, unless it is only the one every
+/// profile without a folder gets.
+fn workplace(folder: &str) -> Option<String> {
+    /// A longer path is said by its last folder.
+    const PATH_MAX: usize = 40;
+    let path = std::path::Path::new(folder);
+    if path.parent().is_some_and(|p| p.ends_with("profiles")) {
+        return None;
+    }
+    let short = crate::chat::side::short_path(path);
+    if short.chars().count() <= PATH_MAX {
+        return Some(short);
+    }
+    let last = path.file_name()?.to_string_lossy();
+    Some(format!("the folder {last}"))
+}
+
+/// How tall [`introduce`]'s lines stand.
+pub(super) fn introduction_height(s: &State, width: f32) -> f32 {
+    let Some((about, _)) = introduction(s) else {
+        return 0.;
+    };
+    let font = optics::lead();
+    let about = about.map_or(0., |line| {
+        phrase::lines(&line, &font, width) as f32 * font.line_height + INTRO_GAP
+    });
+    about + optics::line().line_height
+}
+
+/// Between what a profile is for and where it works.
+const INTRO_GAP: f32 = 5.;
+
+fn introduce(s: &State, width: f32) -> Option<El> {
+    let p = &s.palette;
+    let (about, under) = introduction(s)?;
+    let font = optics::lead();
+    Some(
+        col()
+            .key("mc-intro")
+            .items_center()
+            .gap(INTRO_GAP)
+            .max_w(width)
+            .children(about.map(|line| {
+                let measure = phrase::balanced(&line, &font, width);
+                text(line)
+                    .key("mc-intro-about")
+                    .font(font)
+                    .color(p.text)
+                    .max_w(measure)
+                    .align(Align::Center)
+                    .wrap()
+            }))
+            .child(
+                text(under)
+                    .key("mc-intro-under")
+                    .font(optics::line())
+                    .color(p.text_muted)
+                    .max_w(width)
+                    .truncate(),
+            )
+            .transition(Transition::opacity()),
+    )
+}
+
 /// The resting caption, top line first. `passing` is a line that takes the
 /// sentence's place for a moment.
 pub(super) fn view(s: &State, width: f32, passing: Option<El>) -> Vec<El> {
@@ -658,7 +777,7 @@ pub(super) fn view(s: &State, width: f32, passing: Option<El>) -> Vec<El> {
     };
     let words = match (passing, pointed(s)) {
         (Some(passing), _) => Some(passing),
-        _ if !overview => None,
+        _ if !overview => introduce(s, width).map(|e| nova::settling(e, 0)),
         // One line in the sentence's place, whose room does not change: the
         // garden never moves under the pointer.
         (None, Some((at, line))) if remedy == Remedy::None => Some(

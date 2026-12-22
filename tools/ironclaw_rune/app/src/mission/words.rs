@@ -416,6 +416,23 @@ pub(super) fn brief(text: &str) -> String {
     clip(first, BRIEF_MAX)
 }
 
+/// The day something happened, as it follows "last at work": "today",
+/// "yesterday", "on Wednesday", "on 3 November".
+pub(super) fn since_day(at: i64, now: i64) -> String {
+    use chrono::{Datelike, Local, TimeZone};
+    let local = |ms: i64| Local.timestamp_millis_opt(ms).single();
+    let (Some(then), Some(today)) = (local(at), local(now)) else {
+        return "some time ago".into();
+    };
+    match (today.date_naive() - then.date_naive()).num_days() {
+        d if d <= 0 => "today".into(),
+        1 => "yesterday".into(),
+        d if d < 7 => then.format("on %A").to_string(),
+        _ if then.year() == today.year() => then.format("on %-d %B").to_string(),
+        _ => then.format("in %B %Y").to_string(),
+    }
+}
+
 /// The most a sentence said in large type runs to.
 const LEAD_MAX: usize = 190;
 

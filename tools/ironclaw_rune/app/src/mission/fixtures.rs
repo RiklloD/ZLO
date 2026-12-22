@@ -84,6 +84,19 @@ pub fn project(id: &str, title: &str, state: MapProjectState, tasks: Vec<MapTask
     }
 }
 
+/// What the profiles of the working day are for.
+fn about(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "zlo" => "Building ZLO itself: the desktop app, the map, the engine",
+        "mobile" => "The Android app that follows agents from the phone",
+        "club" => "The Tech Club: events, website, sponsors, members",
+        "research" => "Load forecasts for the grid, and whether they hold",
+        "thesis" => "The master's thesis on demand response, chapter by chapter",
+        "finance" => "Taxes and money owed: how much, to whom, by when",
+        _ => return None,
+    })
+}
+
 pub fn profile(id: &str, name: &str, settled: u64, projects: Vec<MapProject>) -> MapProfile {
     MapProfile {
         profile_id: id.into(),
@@ -99,7 +112,7 @@ pub fn profile(id: &str, name: &str, settled: u64, projects: Vec<MapProject>) ->
             .map(|i| NOW - DAY - i * 6 * 60 * MINUTE)
             .collect(),
         private_to_nova: false,
-        about: None,
+        about: about(id).map(str::to_string),
         projects,
         parked_projects: Vec::new(),
     }

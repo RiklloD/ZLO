@@ -133,7 +133,10 @@ pub(super) fn room(s: &State) -> f32 {
         Now::Still => 30.,
         Now::Telling => round::height(s, w) + FOOT + CLEAR,
         Now::Asking => asking::height(s, w) + FOOT + CLEAR,
-        Now::Resting if s.mission.focus.is_some() => 58.,
+        Now::Resting if s.mission.focus.is_some() => {
+            let intro = rest::introduction_height(s, w);
+            58. + if intro > 0. { intro + 8. } else { 0. }
+        }
         Now::Resting => rest::height(s, w) + 38. + FOOT + CLEAR,
     };
     // A passing line stands over all of these, except where it is the caption.

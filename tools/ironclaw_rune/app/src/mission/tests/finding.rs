@@ -22,6 +22,57 @@ fn members(rt: &Runtime<State>, section: &str) -> Vec<String> {
         .collect()
 }
 
+/// Up close a profile says what it is for and where it works, and its
+/// settings are one press away.
+#[test]
+fn a_planet_introduces_itself_and_its_settings_are_a_press_away() {
+    let said = |rt: &Runtime<State>, key: &str| {
+        let all = rt.elements();
+        let one = all.iter().find(|e| e.key.as_deref() == Some(key));
+        one.and_then(|e| e.text.clone()).unwrap_or_default()
+    };
+    let mut rt = runtime(|s| {
+        let mut map = fixtures::day();
+        map.attention.clear();
+        let mut quiet = fixtures::profile("tax", "Tax", 0, Vec::new());
+        quiet.about = Some("Swiss taxes: how much, by when".into());
+        quiet.folder = Some("/srv/a/rather/long/way/down/to/the/shelf/Tax 2026".into());
+        quiet.last_activity_at = None;
+        map.profiles.push(quiet);
+        fixtures::scene(s, map);
+        crate::mission::focus_profile(s, "tax");
+        s.mission.rig.still();
+    });
+    assert_eq!(
+        said(&rt, "mc-intro-about"),
+        "Swiss taxes: how much, by when"
+    );
+    assert_eq!(
+        said(&rt, "mc-intro-under"),
+        "Works in the folder Tax 2026. Nothing was asked of it yet."
+    );
+    assert!(!shown(&rt, "mc-nova-history"), "there is none yet");
+    let garden = rect(&rt, "mc-core-tax");
+    let intro = rect(&rt, "mc-intro");
+    assert!(
+        garden[1] + garden[3] < intro[1],
+        "it stands under the planet"
+    );
+
+    rt.click("mc-nova-settings");
+    assert_eq!(rt.state.page, crate::state::Page::Profiles);
+
+    // The folder every profile without one gets is no place to name.
+    let mut rt = runtime(fixtures::focused);
+    rt.update(|s, _| {
+        let profile = &mut s.mission.store.map.profiles[0];
+        profile.folder = Some("/home/me/.zlo/profiles/zlo".into());
+        s.mission.store.map.attention.clear();
+    });
+    land(&mut rt);
+    assert!(!said(&rt, "mc-intro-under").contains("Works in"));
+}
+
 #[test]
 fn a_section_narrows_a_crowded_garden_and_a_small_one_has_none() {
     let mut rt = runtime(fixtures::crowded);
