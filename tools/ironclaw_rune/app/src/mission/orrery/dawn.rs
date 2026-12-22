@@ -49,6 +49,14 @@ impl Dawn {
         self.out.is_some() || garden || self.lit < STEADY
     }
 
+    /// Without the way there: the lantern burns, and a garden stands.
+    pub(super) fn hurry(&mut self) {
+        self.lit = self.lit.max(STEADY);
+        if self.out.is_some() {
+            self.out = Some(f32::MAX);
+        }
+    }
+
     pub(super) fn over(&self) -> bool {
         self.out.is_some_and(|t| t > TRAVEL + ROUND + COMES + 0.2)
     }

@@ -339,9 +339,11 @@ impl Rig {
         self.dawn = Some(Dawn::default());
     }
 
-    /// No opening, or no more of it.
-    pub fn skip_dawn(&mut self) {
-        self.dawn = None;
+    /// Nobody wants to see it move: the opening is where it goes to.
+    pub fn hurry_dawn(&mut self) {
+        if let Some(dawn) = &mut self.dawn {
+            dawn.hurry();
+        }
     }
 
     /// The opening plays.

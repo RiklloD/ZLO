@@ -78,6 +78,7 @@ pub fn on_focus(s: &mut State, focused: bool, _tx: &mut Tx) {
 thread_local! {
     /// This view run's reduced motion, as [`apply_motion`] set it.
     static MOTION_REDUCED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static MOTION_UNWANTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// This view run's scroll thumb inks (rest, under the pointer) and
     /// whether the palette is light, as [`apply_motion`] set them.
     /// Whether this view run frosts its floating surfaces (`Prefs::frosted_menus`).
@@ -130,6 +131,8 @@ pub fn scroll_bar(viewport: El) -> El {
 pub fn apply_motion(s: &State, cx: &mut Cx<State>) {
     let reduced = battery::reduced(&s.prefs, &s.look.battery, cx.system_reduced_motion());
     MOTION_REDUCED.with(|m| m.set(reduced));
+    let unwanted = battery::unwanted(&s.prefs, cx.system_reduced_motion());
+    MOTION_UNWANTED.with(|m| m.set(unwanted));
     FROSTED.with(|f| f.set(s.prefs.frosted_menus));
     GLASSY.with(|g| {
         g.set(s.prefs.frosted_menus && !cx.system_reduced_transparency());
@@ -143,6 +146,12 @@ pub fn apply_motion(s: &State, cx: &mut Cx<State>) {
 /// may follow, or the battery saver ([`apply_motion`] sets it first).
 pub fn motion_reduced() -> bool {
     MOTION_REDUCED.with(std::cell::Cell::get)
+}
+
+/// Whether the person asked for no motion, here or in the system's settings:
+/// [`motion_reduced`] without the battery saver.
+pub fn motion_unwanted() -> bool {
+    MOTION_UNWANTED.with(std::cell::Cell::get)
 }
 
 /// The battery saver is engaged (window in the background or idle for

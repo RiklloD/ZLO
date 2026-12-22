@@ -85,10 +85,15 @@ impl BatterySaver {
 /// regardless; "System" follows the OS accessibility setting and the
 /// battery saver; "Off" lets only the battery saver decide.
 pub fn reduced(prefs: &Prefs, saver: &BatterySaver, system_reduced: bool) -> bool {
+    unwanted(prefs, system_reduced) || saver.saving()
+}
+
+/// Whether the person wants no motion, whatever the battery saver does.
+pub fn unwanted(prefs: &Prefs, system_reduced: bool) -> bool {
     match prefs.reduce_motion.as_str() {
         "on" => true,
-        "off" => saver.saving(),
-        _ => system_reduced || saver.saving(),
+        "off" => false,
+        _ => system_reduced,
     }
 }
 

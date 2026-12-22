@@ -212,7 +212,11 @@ pub(super) fn frame(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     }
     if crate::design::look::motion_reduced() {
         s.mission.rig.still();
-        s.mission.rig.skip_dawn();
+    }
+    // A window that opens behind another saves its battery later: the
+    // opening is short, and only the person's own setting does without it.
+    if crate::design::look::motion_unwanted() {
+        s.mission.rig.hurry_dawn();
     }
     let hushed = s.mission.rig.hushed();
     let p = &s.palette;

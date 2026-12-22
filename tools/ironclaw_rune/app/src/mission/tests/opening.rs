@@ -72,14 +72,37 @@ fn what_the_person_does_never_waits_for_the_opening() {
     assert_eq!(rt.state.mission.bar.input.text, "h");
 }
 
+/// A window's first frames come before it is in front, which is when the
+/// battery saver holds everything else still.
 #[test]
-fn with_reduced_motion_everything_is_there_at_once() {
+fn it_plays_in_a_window_that_is_not_in_front_yet() {
+    let mut rt = runtime(chrome_scenes::dawn_alone);
+    rt.update(|s, tx| crate::window_focus(s, false, tx));
+    frames(&mut rt, 300);
+    assert!(shown(&rt, "mc-first-light") && !shown(&rt, "loading"));
+    rt.update(|s, _| {
+        s.conn = Conn::Ready;
+        live::take(s, None, "Mac", true, fixtures::day_busy());
+    });
+    frames(&mut rt, 30);
+    assert!(!shown(&rt, "mc-caption"), "it is on its way");
+    land(&mut rt);
+    land(&mut rt);
+    assert!(shown(&rt, "mc-caption"));
+}
+
+#[test]
+fn with_reduced_motion_the_lantern_waits_lit_and_the_garden_is_there_at_once() {
     let mut rt = runtime(|s| {
-        chrome_scenes::dawn(s);
+        chrome_scenes::dawn_alone(s);
         s.prefs.reduce_motion = "on".into();
     });
-    rt.update(|s, _| s.mission.rig.first_light());
-    frames(&mut rt, 2);
+    assert!(shown(&rt, "mc-first-light"), "not another loading screen");
+    rt.update(|s, _| {
+        s.conn = Conn::Ready;
+        live::take(s, None, "Mac", true, fixtures::day_busy());
+    });
+    frames(&mut rt, 4);
     assert!(!super::super::opening(&rt.state));
     assert!(shown(&rt, "mc-caption"));
 }
