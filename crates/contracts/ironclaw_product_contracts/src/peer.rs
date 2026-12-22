@@ -56,10 +56,6 @@ pub fn peer_tool_path(tool: &str) -> String {
     PEER_TOOL_PATH.replace("{tool}", tool)
 }
 
-/// Header a peer call carries the calling agent's own access in; the
-/// receiving side only ever narrows the link's access with it.
-pub const PEER_MODE_LIMIT_HEADER: &str = "x-zlo-peer-mode-limit";
-
 /// Body of a [`PEER_TOOL_PATH`] call.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PeerToolRequest {

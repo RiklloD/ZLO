@@ -22,7 +22,7 @@ use std::fmt;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::descriptors::{ProductSurfaceCommandDescriptor, ProductView};
+use crate::descriptors::ProductSurfaceCommandDescriptor;
 use crate::profiles::ProfileSettings;
 
 /// Current snapshot schema version understood by this backend.
@@ -716,18 +716,13 @@ pub enum ConfigSyncApplyOutcome {
     Rejected { field: String, reason: String },
 }
 
+/// Reads the per-domain content digests of this backend
+/// ([`ConfigSyncManifestRequest`] to [`ConfigSyncManifest`]).
 pub const CONFIG_SYNC_MANIFEST_VIEW_ID: &str = "operator.config_sync.manifest";
-/// Read per-domain content digests for this backend.
-pub const CONFIG_SYNC_MANIFEST_VIEW: ProductView<ConfigSyncManifestRequest, ConfigSyncManifest> =
-    ProductView::unpaginated(CONFIG_SYNC_MANIFEST_VIEW_ID);
 
+/// Exports configuration domains as a [`ConfigSnapshotV1`]. Takes raw JSON,
+/// so an unknown domain name is a [`ConfigSyncExportOutcome::Rejected`].
 pub const CONFIG_SYNC_EXPORT_VIEW_ID: &str = "operator.config_sync.export";
-/// Export requested configuration domains as a [`ConfigSnapshotV1`].
-///
-/// Accepts raw JSON at the surface boundary so unknown domain names produce a
-/// structured [`ConfigSyncExportOutcome::Rejected`] reason.
-pub const CONFIG_SYNC_EXPORT_VIEW: ProductView<serde_json::Value, ConfigSyncExportOutcome> =
-    ProductView::unpaginated(CONFIG_SYNC_EXPORT_VIEW_ID);
 
 pub const CONFIG_SYNC_APPLY_COMMAND_ID: &str = "operator.config_sync.apply";
 /// Validate and atomically apply a [`ConfigSnapshotV1`] subset.

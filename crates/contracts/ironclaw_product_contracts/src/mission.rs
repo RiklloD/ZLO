@@ -608,10 +608,6 @@ pub const MISSION_PRESENT_COMMAND: ProductSurfaceCommandDescriptor<
 > = ProductSurfaceCommandDescriptor::new(MISSION_PRESENT_COMMAND_ID);
 
 pub const MISSION_READ_ANSWER_COMMAND_ID: &str = "mission.read_answer";
-pub const MISSION_READ_ANSWER_COMMAND: ProductSurfaceCommandDescriptor<
-    MissionReadAnswerRequest,
-    MissionReadAnswerResponse,
-> = ProductSurfaceCommandDescriptor::new(MISSION_READ_ANSWER_COMMAND_ID);
 
 #[cfg(test)]
 mod tests {
