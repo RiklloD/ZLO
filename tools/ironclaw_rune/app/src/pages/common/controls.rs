@@ -123,12 +123,12 @@ pub fn keyed_setting_row(
     description: Option<&str>,
     control: El,
 ) -> El {
-    let mut left =
-        col()
-            .grow(1.0)
-            .min_w(160.)
-            .gap(1.)
-            .child(sized_label(title, super::SM, 500., p.text));
+    let mut left = col()
+        .grow(1.0)
+        .flex_basis(150.)
+        .min_w(150.)
+        .gap(1.)
+        .child(sized_label(title, super::SM, 500., p.text));
     if let Some(d) = description {
         left = left.child(
             text(d)
@@ -143,7 +143,10 @@ pub fn keyed_setting_row(
         .min_h(60.)
         .px(16.)
         .py(12.)
-        .gap(16.)
+        // A wide control goes under its words where a narrow window has no
+        // room for both.
+        .flex_wrap()
+        .gaps(8., 16.)
         .center_y()
         .child(left)
         .child(col().shrink().child(control))

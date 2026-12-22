@@ -352,6 +352,9 @@ fn logo(s: &State, provider: &ProviderUsage, size: f32) -> El {
 /// The width of a provider row's name column.
 const NAME_W: f32 = 190.0;
 
+/// The least its limits are given beside it: with less they go under it.
+const WINDOWS_W: f32 = 300.0;
+
 /// One provider: logo, name, plan and freshness on the left, a grid of its
 /// limit windows on the right (or why there are none).
 fn provider_row(s: &State, k: &Kit, provider: &ProviderUsage, now: i64) -> El {
@@ -423,7 +426,7 @@ fn provider_row(s: &State, k: &Kit, provider: &ProviderUsage, now: i64) -> El {
             }
             grid = grid.child(line);
         }
-        el().grow(1.0).min_w(0.0).child(grid)
+        el().grow(1.0).flex_basis(WINDOWS_W).min_w(0.0).child(grid)
     } else {
         let why = provider
             .message
@@ -431,6 +434,7 @@ fn provider_row(s: &State, k: &Kit, provider: &ProviderUsage, now: i64) -> El {
             .or_else(|| status_text(provider.status).map(str::to_string))
             .unwrap_or_else(|| "No limits reported.".to_string());
         el().grow(1.0)
+            .flex_basis(WINDOWS_W)
             .min_w(0.0)
             .pl(28.0)
             .child(styled(why, sm(), p.text_faint).w_full().wrap())
@@ -441,6 +445,8 @@ fn provider_row(s: &State, k: &Kit, provider: &ProviderUsage, now: i64) -> El {
         .px(20.0)
         .pt(if live { 20.0 } else { 14.0 })
         .pb(if live { 16.0 } else { 14.0 })
+        .flex_wrap()
+        .gaps(14.0, 0.0)
         .items_start()
         .child(left)
         .child(right)

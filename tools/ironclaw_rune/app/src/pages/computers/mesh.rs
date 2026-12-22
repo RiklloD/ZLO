@@ -219,7 +219,7 @@ fn wire(p: &Palette, state: WireState) -> El {
     };
     let mut r = row()
         .grow(1.)
-        .min_w(24.)
+        .min_w(18.)
         .center_y()
         .a11y_hidden()
         .child(el().h(1.).grow(1.).fill(line_color));
@@ -247,6 +247,8 @@ fn map_node(
     };
     col()
         .w(148.)
+        .shrink()
+        .min_w(80.)
         .center_y()
         .gap(6.)
         .child(
@@ -572,7 +574,7 @@ pub(super) fn hero(s: &State, k: &Kit) -> El {
     // phones. Each thing is on the map once.
     let saved = remote::saved(s);
     let model = far_model(s);
-    let mut far = col().w(216.).gap(6.);
+    let mut far = col().w(216.).shrink().min_w(120.).gap(6.);
     let visible: Vec<&SavedEnvironment> = if matches!(step, NextStep::InstallTailscale) {
         saved
             .iter()

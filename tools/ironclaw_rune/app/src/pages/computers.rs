@@ -1184,8 +1184,11 @@ fn update_line(s: &State, k: &Kit, key: &str) -> Option<El> {
                 .gap(4.)
                 .child(styled(state.label(), xs(), ink).wrap())
                 .children(
-                    (*state == RowState::NotSetUp { can_enable: false })
-                        .then(|| styled(updates::ENABLE_COMMAND, MONO_XS, p.text)),
+                    (*state == RowState::NotSetUp { can_enable: false }).then(|| {
+                        styled(updates::ENABLE_COMMAND, MONO_XS, p.text)
+                            .wrap_anywhere()
+                            .selectable(true)
+                    }),
                 ),
         );
     if *state == (RowState::NotSetUp { can_enable: true }) {

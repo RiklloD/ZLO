@@ -46,9 +46,15 @@ pub fn para(s: impl Into<String>, size: f32, color: Color) -> El {
 /// page title, flush with the cards and text below it so every page keeps
 /// one left edge. A settings page's one-line summary
 /// (`workspace::settings_nav`) sits under its title.
+/// The least a page's title and line are given beside its actions.
+const HEADING_LEAST: f32 = 240.;
+
 pub fn header(p: &Palette, title: &str, actions: El) -> El {
+    // The words keep a readable measure: in a narrow window the actions go
+    // under them, instead of squeezing them to a word a line.
     let mut heading = col()
         .grow(1.0)
+        .flex_basis(HEADING_LEAST)
         .min_w(0.)
         .gap(4.)
         .child(label(title, XL, 500., p.text));
@@ -58,8 +64,9 @@ pub fn header(p: &Palette, title: &str, actions: El) -> El {
     row()
         .key("page-header")
         .w_full()
+        .flex_wrap()
         .justify_between()
-        .gap(16.)
+        .gaps(8., 16.)
         .pb(8.)
         .child(heading)
         .child(actions)
@@ -208,6 +215,7 @@ pub fn empty_state(p: &Palette, msg: impl Into<String>) -> El {
         .child(
             col()
                 .key("empty-words")
+                .w_full()
                 .min_w(0.)
                 .max_w(520.)
                 .child(para(msg, SM, p.text_muted).align(rune::Align::Center)),

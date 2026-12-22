@@ -204,6 +204,15 @@ pub fn kit(p: &Palette) -> Kit {
     if contrast(p.text, p.accent) < 3. {
         c.knob_on = p.on_accent();
     }
+    // On a light theme that is a black knob, whose depth reads as dirt on
+    // the pale track of a switch that is off: a white one, on and off.
+    if p.light {
+        let white = rgb(0xffffff);
+        c.knob = white;
+        if contrast(white, p.accent) >= 3. {
+            c.knob_on = white;
+        }
+    }
     // A night theme's layers (code blocks, wells) are its own warm card
     // steps; rune-kit would tint them with the text's chroma and lift the
     // darkest to its floor.
@@ -213,6 +222,12 @@ pub fn kit(p: &Palette) -> Kit {
         c.layer_03 = lift(p.surface_raised, 0.03);
         c.layer_04 = lift(p.surface_raised, 0.06);
     }
+    // A plain knob: rune-kit's depth gradient greys a black one, the knob of
+    // a checked switch on a pale accent, until it looks worn.
+    k.metrics.switch_look = Some(rune_kit::SwitchLook {
+        knob_depth: false,
+        ..rune_kit::SwitchLook::kit(&k)
+    });
     k.radius.sm = CONTROL_RADIUS;
     // rune-kit's components (buttons, inputs, menus, selects) follow
     // Appearance → UI font size with the app's own text; code stays put.

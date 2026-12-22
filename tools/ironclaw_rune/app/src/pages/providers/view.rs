@@ -284,7 +284,7 @@ fn render_provider(s: &State, k: &Kit, pv: &LlmProviderView) -> El {
         outlined_tag(p, Tone::Secondary, "No key needed")
     };
 
-    let mut actions = row().gap(4.).center_y();
+    let mut actions = row().shrink().min_w(0.).flex_wrap().gap(4.).center_y();
     if pv.can_list_models && usable {
         let provider = pv.clone();
         actions = actions.child(
@@ -412,7 +412,16 @@ fn render_provider(s: &State, k: &Kit, pv: &LlmProviderView) -> El {
                 .gap(12.)
                 .center_y()
                 .child(identity)
-                .child(row().gap(8.).center_y().child(status).child(actions)),
+                .child(
+                    row()
+                        .shrink()
+                        .min_w(0.)
+                        .flex_wrap()
+                        .gaps(4., 8.)
+                        .center_y()
+                        .child(status)
+                        .child(actions),
+                ),
         );
 
     if let Some(models) = ps.models.get(&pv.id) {

@@ -108,13 +108,15 @@ pub fn control(s: &State, k: &Kit, name: &str) -> Option<El> {
     Some(
         row()
             .w_full()
-            .gap(8.)
+            .flex_wrap()
+            .gaps(6., 8.)
             .center_y()
             .child(
                 text(summary(e))
                     .font(xs())
                     .color(p.text_muted)
                     .grow(1.)
+                    .flex_basis(180.)
                     .min_w(0.)
                     .wrap(),
             )

@@ -228,6 +228,10 @@ mod tests {
                     super::super::contrast(kit.c.bg_accent, kit.c.knob_on) >= 3.,
                     "{id}: checked switch knob"
                 );
+                if light {
+                    let off = super::super::contrast(kit.c.knob, p.bg);
+                    assert!(off < 2., "{id}: a dark knob on a switch that is off");
+                }
             }
         }
     }
