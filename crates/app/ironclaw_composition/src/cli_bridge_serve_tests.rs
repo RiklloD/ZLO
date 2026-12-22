@@ -74,7 +74,23 @@ async fn mcp_route_serves_tools_to_a_live_token_on_loopback_only() {
 
     let (status, body) = post(&router, [127, 0, 0, 1], &token, list.clone()).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 8);
+    let tools = body["result"]["tools"].as_array().unwrap();
+    let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "t3_capabilities",
+            "t3_delegate",
+            "t3_task",
+            "t3_thread",
+            "t3_queue",
+            "t3_schedule",
+            "t3_files",
+            "t3_request_secret",
+            "t3_environment_link",
+        ],
+        "an ordinary thread gets these, and none of Nova's mission_* tools"
+    );
     // A call runs as the token's thread.
     let call = serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
         "params": {"name": "t3_capabilities", "arguments": {}}});
