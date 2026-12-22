@@ -71,7 +71,7 @@ fn render_row(s: &State, k: &Kit, p_info: &ProfileInfo) -> El {
         .motion(motion::row_resort())
         .on_press(move |s: &mut State| select(s, Some(id.clone())))
         .press_scale(motion::press_card())
-        .child(avatar(&p_info.profile_id, &p_info.settings.display_name))
+        .child(badge(s, p_info))
         .child(
             col()
                 .grow(1.0)
@@ -531,7 +531,7 @@ fn render_detail_header(s: &State, k: &Kit) -> El {
         .press_scale(motion::press());
     let mut top = row().w_full().px(8.0).gap(12.0).center_y();
     if let Some(pi) = profile {
-        top = top.child(avatar(&pi.profile_id, &pi.settings.display_name));
+        top = top.child(badge(s, pi));
     }
     let mut titles = col()
         .grow(1.0)
@@ -569,46 +569,10 @@ fn render_detail_header(s: &State, k: &Kit) -> El {
         .child(top)
 }
 
-/// A profile's initials on a tint picked from its id, so each profile keeps
-/// its color across launches.
-fn avatar(id: &str, name: &str) -> El {
-    let hue = id
-        .bytes()
-        .fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)))
-        % 360;
-    let tint = hsl(hue as f32 / 360., 0.5, 0.6);
-    let initials: String = name
-        .split_whitespace()
-        .filter_map(|w| w.chars().next())
-        .take(2)
-        .flat_map(char::to_uppercase)
-        .collect();
-    row()
-        .w(30.0)
-        .h(30.0)
-        .radius(15.0)
-        .center()
-        .fill(tint.alpha(0.16))
-        .child(styled(initials, xs_semibold(), tint))
-        .a11y_hidden()
-}
-
-/// HSL (all 0..1) to an opaque colour.
-fn hsl(h: f32, s: f32, l: f32) -> Color {
-    let c = (1. - (2. * l - 1.).abs()) * s;
-    let hp = h * 6.;
-    let x = c * (1. - (hp % 2. - 1.).abs());
-    let (r, g, b) = match hp as u32 {
-        0 => (c, x, 0.),
-        1 => (x, c, 0.),
-        2 => (0., c, x),
-        3 => (0., x, c),
-        4 => (x, 0., c),
-        _ => (c, 0., x),
-    };
-    let m = l - c / 2.;
-    let byte = |v: f32| ((v + m).clamp(0., 1.) * 255.).round() as u32;
-    crate::design::rgb(byte(r) << 16 | byte(g) << 8 | byte(b))
+/// The profile's badge, as the thread list has it.
+fn badge(s: &State, profile: &ProfileInfo) -> El {
+    let name = &profile.settings.display_name;
+    crate::workspace::profile_badge(s, &profile.profile_id, name, 30.)
 }
 
 pub(super) fn import_summary(report: &HermesImportResponse) -> String {

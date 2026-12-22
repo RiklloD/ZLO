@@ -51,17 +51,24 @@ pub(in crate::workspace) fn profile_mark(
     profile_id: &str,
     name: &str,
 ) -> El {
+    mark(s, computer, profile_id, name, MARK_SIZE)
+}
+
+/// The same badge, `size` large, for a profile of the computer in use: one
+/// profile looks the same wherever it is listed.
+pub(crate) fn profile_badge(s: &State, profile_id: &str, name: &str, size: f32) -> El {
+    mark(s, &s.onboarding.computer.key(), profile_id, name, size)
+}
+
+fn mark(s: &State, computer: &str, profile_id: &str, name: &str, size: f32) -> El {
+    let logo = size * LOGO_SIZE / MARK_SIZE;
     match crate::workspace::profile_icons::image(s, computer, profile_id) {
-        Some(image) => el()
-            .size(MARK_SIZE, MARK_SIZE)
-            .center()
-            .a11y_hidden()
-            .child(
-                el().size(LOGO_SIZE, LOGO_SIZE)
-                    .clip_rounded(LOGO_SIZE * 0.25)
-                    .pixels_fit(image.pixels(), SurfaceFit::Fit),
-            ),
-        None => monogram(&s.palette, name),
+        Some(image) => el().size(size, size).center().a11y_hidden().child(
+            el().size(logo, logo)
+                .clip_rounded(logo * 0.25)
+                .pixels_fit(image.pixels(), SurfaceFit::Fit),
+        ),
+        None => monogram(&s.palette, name, size),
     }
 }
 
@@ -111,11 +118,11 @@ pub(in crate::workspace) fn imported_label(row: &InboxRow) -> Option<String> {
 
 /// t3code's monogram: the letters in their colour on a 14 % wash of it,
 /// corners at a quarter of the side.
-fn monogram(p: &Palette, name: &str) -> El {
+fn monogram(p: &Palette, name: &str, size: f32) -> El {
     let color = profile_color(p, name);
     row()
-        .size(MARK_SIZE, MARK_SIZE)
-        .radius(MARK_SIZE * 0.25)
+        .size(size, size)
+        .radius(size * 0.25)
         .fill(color.alpha(0.14))
         .center()
         .a11y_hidden()
@@ -124,7 +131,7 @@ fn monogram(p: &Palette, name: &str) -> El {
                 // t3code's 8.25 px letters are stretched to 12 of the 16 px;
                 // Rune draws glyphs unstretched, so a size whose two
                 // monospace advances span about the same width.
-                .font(TextStyle::new(12.5, 700.).mono())
+                .font(TextStyle::new(12.5 * size / MARK_SIZE, 700.).mono())
                 .color(color),
         )
 }

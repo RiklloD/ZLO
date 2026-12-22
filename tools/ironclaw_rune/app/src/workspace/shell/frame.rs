@@ -177,18 +177,27 @@ fn breadcrumb(s: &State, p: &Palette, cx: &mut Cx<State>, k: &Kit, layer: &mut V
     let crumbs = row()
         .key("breadcrumb")
         .min_w(0.0)
+        .shrink()
         .gap(6.)
         .center_y()
-        .child(t(parent, 13., p.text_muted))
+        // Before the actions at the other end, its home gives way first.
+        .child(
+            t(parent, 13., p.text_muted)
+                .truncate()
+                .min_w(40.)
+                .shrink_by(4.),
+        )
         .child(t("/", 13., p.text_faint))
         .child(
             // Keyed by its text: a new title the person caused (a thread
             // switch, a page) crossfades in place instead of snapping.
-            el().min_w(0.0).child(
+            row().min_w(0.0).shrink().child(
                 tw(leaf.clone(), 13., MEDIUM, p.text)
                     .key(format!("breadcrumb-leaf-{leaf}"))
                     .transition(rune::Transition::opacity())
-                    .truncate(),
+                    .truncate()
+                    .min_w(0.)
+                    .shrink(),
             ),
         );
     // A dock expanded over the conversation takes its titlebar too: the

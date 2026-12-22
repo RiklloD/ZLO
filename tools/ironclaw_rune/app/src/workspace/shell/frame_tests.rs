@@ -10,15 +10,14 @@ fn no_init() -> State {
 }
 
 fn runtime(fill: fn(&mut State)) -> Runtime<State> {
-    let app = App::new(AppSpec::new(
-        "ZLO test",
-        (1280., 820.),
-        no_init,
-        crate::view,
-    ));
+    sized((1280., 820.), fill)
+}
+
+fn sized(size: (f32, f32), fill: fn(&mut State)) -> Runtime<State> {
+    let app = App::new(AppSpec::new("ZLO test", size, no_init, crate::view));
     let mut s = State::new(crate::jobs::Rt::new(app.handle()));
     fill(&mut s);
-    let mut rt = Runtime::new(s, crate::view, (1280., 820.), Env::new(true, 1.));
+    let mut rt = Runtime::new(s, crate::view, size, Env::new(true, 1.));
     rt.frame(0.);
     rt.frame(1. / 60.);
     rt
@@ -44,6 +43,41 @@ fn the_sidebar_button_folds_the_pane_and_prefs_follow() {
     rt.pointer_up(x, y);
     frames(&mut rt, 30);
     assert!(rt.state.workspace.sidebar.is_open() && !rt.state.prefs.sidebar_hidden);
+}
+
+/// A long title ran under the buttons at the other end, and off the window.
+#[test]
+fn a_long_title_ends_before_the_buttons() {
+    for width in [1280., 760.] {
+        let mut rt = sized((width, 820.), |s| {
+            crate::workspace::fixtures::fixture_shell(s);
+            crate::chat::fixtures::chat(s);
+            s.page = crate::state::Page::Chat;
+            let id = s.chat.as_ref().map(|c| c.thread_id.clone());
+            let id = id.expect("a chat is open");
+            for profile in &mut s.workspace.inbox.list.profiles {
+                profile.display_name = "Neighbourhood Allotment and Orchard Restoration".into();
+            }
+            let mut row = s.workspace.inbox.list.rows[0].clone();
+            row.thread_id = id;
+            row.title = Some("Compare every single one of the legal insurances ".repeat(4));
+            s.workspace.inbox.list.rows.insert(0, row);
+        });
+        frames(&mut rt, 5);
+        let rect = |rt: &Runtime<State>, key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|e| e.key.as_deref().is_some_and(|k| k.starts_with(key)))
+                .map(|e| e.rect)
+                .unwrap_or_else(|| panic!("{key} shows"))
+        };
+        let leaf = rect(&rt, "breadcrumb-leaf-Compare");
+        let buttons = rect(&rt, "chat-titlebar-actions");
+        assert!(
+            leaf[0] + leaf[2] <= buttons[0] + 1. && leaf[2] > 60.,
+            "{leaf:?} before {buttons:?} at {width}"
+        );
+    }
 }
 
 /// Without a menu bar (Linux) the shortcut was the only way back.

@@ -23,11 +23,11 @@ use crate::design::kit::hover_wash;
 use crate::pages::common::controls::{
     Look, header_with, keyed_refresh, keyed_setting_row, press_button, styled,
 };
-use crate::pages::common::ts::{sm, sm_medium, title as page_title, xs, xs_semibold};
+use crate::pages::common::ts::{sm, sm_medium, title as page_title, xs};
 use crate::pages::common::{
     block_fill, empty_state, error_line, glyph, group_header, page_body, rows_card, switch,
 };
-use rune::{Color, Cursor, Cx, El, TextEdit, col, el, row};
+use rune::{Cursor, Cx, El, TextEdit, col, el, row};
 use rune_kit::{Badge, Kit, TextArea, TextInput};
 use zlo_client::orchestration::PickerPrefs;
 use zlo_client::profiles::{HermesImportResponse, MAX_ABOUT_CHARS, ProfileInfo, ProfileSettings};
