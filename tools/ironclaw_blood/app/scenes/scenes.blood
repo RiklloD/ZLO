@@ -30,6 +30,5 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
     if zlo.scenes.command.set(mut s, name) { return true }
     if zlo.scenes.welcome.set(mut s, name) { return true }
     if zlo.scenes.voice.set(mut s, name) { return true }
-    if name == "loading" { s.conn = .Connecting; return true }
     false
 }
