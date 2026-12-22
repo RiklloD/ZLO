@@ -104,8 +104,8 @@ enum Kind {
     Other,
 }
 
-/// A tool's name taken apart: `mcp__notion__search`, `cli.mcp.notion.search`
-/// and `notion.search` are all Notion's `search`.
+/// A tool's name taken apart: `mcp__acme__search`, `cli.mcp.acme.search` and
+/// `acme.search` are all Acme's `search`.
 struct Tool {
     from: Option<String>,
     words: Vec<String>,
@@ -145,10 +145,11 @@ impl Tool {
         if from.contains("cua") || from.contains("computer") || has(&["computer", "screenshot"]) {
             return Kind::Computer;
         }
-        if has(&["websearch"]) || (has(&["search"]) && (has(&["web"]) || from == "web-access")) {
+        let web = from.starts_with("web");
+        if has(&["websearch"]) || (has(&["search"]) && (has(&["web"]) || web)) {
             return Kind::Web;
         }
-        if has(&["webfetch", "fetch", "http"]) || (from == "web-access" && has(&["get"])) {
+        if has(&["webfetch", "fetch", "http"]) || (web && has(&["get"])) {
             return Kind::Page;
         }
         if !from.is_empty() {
@@ -217,7 +218,7 @@ fn host(url: String) -> String {
     host.strip_prefix("www.").unwrap_or(host).to_string()
 }
 
-/// "google_drive" → "Google Drive".
+/// "acme_drive" → "Acme Drive".
 fn proper_name(id: String) -> String {
     let words = id.split(['_', '-', ' ']).filter(|w| !w.is_empty());
     let words = words.map(|word| {

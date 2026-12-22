@@ -180,7 +180,7 @@ fn undo(s: &mut State, thread: &str, change: CodeChange, tx: &mut Tx) {
 /// Every place that tells of `thread`'s change says whether it was undone.
 pub(super) fn undone(s: &mut State, thread: &str, undone: bool, tx: &mut Tx) {
     tx.animated();
-    let mut say = |change: &mut Option<CodeChange>| {
+    let say = |change: &mut Option<CodeChange>| {
         if let Some(change) = change {
             change.undone = undone;
         }

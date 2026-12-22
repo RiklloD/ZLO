@@ -63,15 +63,29 @@ fn supervisor() -> &'static Arc<Supervisor> {
 
 /// Whether this app may start or restart a backend on this Mac. Off until
 /// the app decided (`remote::sync_local_backend`).
+#[cfg(not(test))]
 static ALLOWED: AtomicBool = AtomicBool::new(false);
+
+// Every test is an app of its own: one that connects says nothing about
+// whether another's may run a backend.
+#[cfg(test)]
+thread_local! {
+    static ALLOWED: AtomicBool = const { AtomicBool::new(false) };
+}
 
 /// Say whether this app may run the local backend.
 pub fn set_allowed(allowed: bool) {
+    #[cfg(not(test))]
     ALLOWED.store(allowed, Ordering::SeqCst);
+    #[cfg(test)]
+    ALLOWED.with(|a| a.store(allowed, Ordering::SeqCst));
 }
 
 pub fn allowed() -> bool {
-    ALLOWED.load(Ordering::SeqCst)
+    #[cfg(not(test))]
+    return ALLOWED.load(Ordering::SeqCst);
+    #[cfg(test)]
+    ALLOWED.with(|a| a.load(Ordering::SeqCst))
 }
 
 /// The supervisor runs (or is starting) a backend.
