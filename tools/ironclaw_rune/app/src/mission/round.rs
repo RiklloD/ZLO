@@ -153,7 +153,9 @@ pub(super) fn going(s: &State) -> bool {
 pub(super) fn place(s: &State) -> Option<(usize, usize)> {
     let round = s.mission.round.as_ref().filter(|r| !r.over)?;
     let there = |x: &&Stop| stands(s, x);
-    let n = round.stops.iter().filter(there).count();
+    // What came in meanwhile stands at the end of the line already.
+    let come = stops(s).iter().filter(|x| !round.stops.contains(x)).count();
+    let n = round.stops.iter().filter(there).count() + come;
     let before = round.stops.iter().take(round.at).filter(there).count();
     Some((before, n.max(before + 1)))
 }

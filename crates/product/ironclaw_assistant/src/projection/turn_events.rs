@@ -570,13 +570,14 @@ async fn approval_gate_prompt(
     let ask = lookup.ask.unwrap_or_else(|| ApprovalAsk {
         question: "It waits for your approval".to_string(),
         exactly: event.sanitized_reason.clone(),
+        change: None,
     });
     Ok(ProductOutboundPayload::GatePrompt(GatePromptView {
         turn_run_id: event.run_id,
         gate_ref: gate_ref_string,
         invocation_id: lookup.invocation_id,
+        body: ask.whole().unwrap_or_default(),
         headline: ask.question,
-        body: ask.exactly.unwrap_or_default(),
         allow_always: is_approval_gate_ref(gate_ref.as_str()),
         approval_context: lookup.context,
     }))

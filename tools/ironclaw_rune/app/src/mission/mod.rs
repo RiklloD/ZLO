@@ -42,6 +42,7 @@ pub mod demo;
 pub mod dense;
 pub mod desk;
 mod drawer;
+pub mod edit;
 pub mod fixtures;
 pub mod glaze;
 pub mod held;

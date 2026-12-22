@@ -112,6 +112,11 @@ pub fn time(s: &State, words: impl Into<String>) -> El {
 
 /// The line under a name: each part in its own ink, the last giving way.
 pub fn under(parts: Vec<(String, Color)>) -> El {
+    under_to(parts, 170.)
+}
+
+/// The same with every part but the last at most `most` wide.
+pub fn under_to(parts: Vec<(String, Color)>, most: f32) -> El {
     let last = parts.len().saturating_sub(1);
     let mut line = row().w_full().gap(8.);
     for (i, (words, ink)) in parts.into_iter().enumerate() {
@@ -120,7 +125,7 @@ pub fn under(parts: Vec<(String, Color)>) -> El {
         line = line.child(if i == last {
             part.shrink().min_w(0.)
         } else {
-            part.max_w(170.)
+            part.max_w(most)
         });
     }
     line

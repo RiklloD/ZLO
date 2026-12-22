@@ -76,6 +76,8 @@ pub fn approval_prompt_lookup_scope(
     }
 }
 
+const CHANGE_THIS: &str = "Change this file?";
+
 /// What an approval asks the person: the question, and exactly what a yes
 /// lets through. One wording for every surface that asks it (the thread, the
 /// overview, a notification), whoever runs the agent.
@@ -87,9 +89,22 @@ pub struct ApprovalAsk {
     /// it from the call. `None`: the call has nothing to show.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exactly: Option<String>,
+    /// What a file would lose ("- ") and gain ("+ "), line by line, redacted
+    /// and cut like `exactly`. For the person's own ZLO: it goes to no channel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<String>,
 }
 
 impl ApprovalAsk {
+    /// `exactly` with the change under it, for one text.
+    pub fn whole(&self) -> Option<String> {
+        let exactly = self.exactly.clone()?;
+        Some(match &self.change {
+            Some(change) => format!("{exactly}\n\n{change}"),
+            None => exactly,
+        })
+    }
+
     /// The ask for one call of `tool`: a capability id (`builtin.shell`) or
     /// a CLI's own tool name (`Bash`, `mcp__tracker__create_issue`).
     pub fn of_tool(tool: &str, exactly: Option<String>) -> Self {
@@ -105,7 +120,7 @@ impl ApprovalAsk {
             | "apply patch" | "file change"
                 if shown =>
             {
-                "Change this file?".to_string()
+                CHANGE_THIS.to_string()
             }
             "read file" | "read" if shown => "Read this file?".to_string(),
             "webfetch" | "web fetch" | "http" | "fetch" if shown => {
@@ -127,7 +142,18 @@ impl ApprovalAsk {
                 None => format!("Use {name}?"),
             },
         };
-        Self { question, exactly }
+        // A file's name, an empty line, and what would change in it.
+        let (exactly, change) = match exactly.as_deref().and_then(|e| e.split_once("\n\n")) {
+            Some((file, change)) if question == CHANGE_THIS => {
+                (Some(file.to_string()), Some(change.to_string()))
+            }
+            _ => (exactly, None),
+        };
+        Self {
+            question,
+            exactly,
+            change,
+        }
     }
 
     /// The ask behind a stored approval request. What the call would do is in
@@ -192,6 +218,10 @@ pub fn approval_prompt_context_for_request(
 ) -> Option<ApprovalPromptContextView> {
     let (tool_name, action, destination, details) =
         approval_action_context(request.action.as_ref())?;
+    let mut reason = request.reason.as_str();
+    if let Some(change) = ApprovalAsk::for_request(request).change {
+        reason = reason.strip_suffix(change.as_str()).unwrap_or(reason);
+    }
     ApprovalPromptContextView::new(
         tool_name,
         action,
@@ -200,7 +230,7 @@ pub fn approval_prompt_context_for_request(
             request.reusable_scope.is_some(),
         )
         .ok()?,
-        Some(request.reason.trim().to_string()).filter(|reason| !reason.is_empty()),
+        Some(reason.trim().to_string()).filter(|reason| !reason.is_empty()),
         destination,
         details,
     )
@@ -313,7 +343,7 @@ fn format_bytes(bytes: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::ApprovalAsk;
+    use super::{ApprovalAsk, ApprovalRequest, approval_prompt_context_for_request};
 
     /// A card said "Approval required" and asked to "resolve this gate":
     /// nobody could tell what they were agreeing to.
@@ -353,17 +383,35 @@ mod tests {
         }
     }
 
+    fn request(tool: &str, hint: &str) -> ApprovalRequest {
+        let request = serde_json::json!({
+            "id": uuid::Uuid::new_v4(), "correlation_id": uuid::Uuid::new_v4(),
+            "requested_by": {"type": "user", "id": "u"},
+            "action": {"type": "dispatch", "capability": tool, "estimated_resources": {}},
+            "reason": format!("asked\n\n{hint}"), "reusable_scope": null
+        });
+        serde_json::from_value(request).expect("a request")
+    }
+
+    /// The person sees what would happen to the file; a channel gets its name.
+    #[test]
+    fn a_change_stands_beside_the_files_name_and_goes_to_no_channel() {
+        let hint = "File:\nnotes/a.md\n\n- one\n+ two\n+ \n+ three";
+        let request = request("builtin.apply_patch", hint);
+        let ask = ApprovalAsk::for_request(&request);
+        assert_eq!(ask.exactly.as_deref(), Some("notes/a.md"));
+        assert_eq!(ask.change.as_deref(), Some("- one\n+ two\n+ \n+ three"));
+        assert_eq!(ask.whole().as_deref(), hint.strip_prefix("File:\n"));
+        let told = approval_prompt_context_for_request(&request).expect("a context");
+        assert_eq!(told.reason.as_deref(), Some("asked\n\nFile:\nnotes/a.md"));
+        // Of anything else nothing is taken apart: a command is one text.
+        let run = ApprovalAsk::of_tool("builtin.shell", Some("ls\n\n+ rm x".into()));
+        assert_eq!(run.exactly.as_deref(), Some("ls\n\n+ rm x"));
+    }
+
     #[test]
     fn work_for_another_computer_names_it() {
-        let asked = |tool: &str, hint: &str| {
-            let request = serde_json::json!({
-                "id": uuid::Uuid::new_v4(), "correlation_id": uuid::Uuid::new_v4(),
-                "requested_by": {"type": "user", "id": "u"},
-                "action": {"type": "dispatch", "capability": tool, "estimated_resources": {}},
-                "reason": format!("asked\n\n{hint}"), "reusable_scope": null
-            });
-            ApprovalAsk::for_request(&serde_json::from_value(request).expect("a request"))
-        };
+        let asked = |tool: &str, hint: &str| ApprovalAsk::for_request(&request(tool, hint));
         let there = asked("builtin.t3_delegate", "Task on Studio:\nCompare the rents");
         assert_eq!(there.question, "Hand this task to Studio?");
         assert_eq!(there.exactly.as_deref(), Some("Compare the rents"));

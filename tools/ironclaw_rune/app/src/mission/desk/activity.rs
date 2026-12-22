@@ -28,6 +28,13 @@ fn title(sign: Sign) -> &'static str {
     }
 }
 
+/// Whether whose it is can stand after `title` in `room` points: the title
+/// says more, and the ball before the row already has its planet's face.
+fn fits_beside(title: &str, room: f32) -> bool {
+    const SOME: f32 = 56.;
+    phrase::width(title, &optics::line()) + 8. + SOME <= room
+}
+
 /// The words of a row, by what kind of thing it is.
 fn said(s: &State, sign: Sign, thing: &Thing) -> El {
     let p = &s.palette;
@@ -35,12 +42,17 @@ fn said(s: &State, sign: Sign, thing: &Thing) -> El {
     let at = since.map(|x| parts::time(s, x));
     let muted = p.text_muted;
     let words = col().grow(1.).min_w(0.).gap(1.);
-    // What is asked is what matters; whose it is stands under it.
+    // What is asked is what matters; of what, and whose it is, stands
+    // under it.
     if sign == Sign::Asks {
         let asked = thing.said.clone().unwrap_or_else(|| thing.title.clone());
-        let mut under = vec![(thing.profile.clone(), muted)];
-        if asked != thing.title {
-            under.push((thing.title.clone(), p.text_faint));
+        let mut under = vec![(thing.title.clone(), muted)];
+        if asked == thing.title {
+            under.clear();
+        }
+        let room = super::width(s) - 2. * parts::GUTTER - BALL - parts::GAP;
+        if under.is_empty() || fits_beside(&thing.title, room) {
+            under.push((thing.profile.clone(), p.text_faint));
         }
         return words
             .child(
@@ -59,7 +71,7 @@ fn said(s: &State, sign: Sign, thing: &Thing) -> El {
                     )
                     .children(at),
             )
-            .child(parts::under(under));
+            .child(parts::under_to(under, room));
     }
     let ink = if sign == Sign::Working {
         p.text.mix(p.text_muted, 0.35)
@@ -315,4 +327,17 @@ pub fn view(s: &State) -> El {
         .min_h(0.)
         .child(parts::scroll("mc-now-scroll", list))
         .child(presence(s))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fits_beside;
+
+    /// "Neighbourhood Allotment…  Round t…": neither name could be read.
+    #[test]
+    fn whose_it_is_stands_beside_a_title_only_where_both_can_be_read() {
+        assert!(fits_beside("Water bills", 235.));
+        assert!(!fits_beside("Round the litres to one decimal", 235.));
+        assert!(fits_beside("Round the litres to one decimal", 420.));
+    }
 }

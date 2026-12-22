@@ -162,7 +162,7 @@ impl CliBridge {
                 tool_name: tool_name.to_string(),
                 subject: subject.map(|s| {
                     super::truncate_chars(
-                        &ironclaw_safety::sanitize_display_text(s),
+                        &ironclaw_safety::sanitize_display_text(&turn.here.told(s)),
                         super::TOOL_SUBJECT_MAX_CHARS,
                     )
                 }),

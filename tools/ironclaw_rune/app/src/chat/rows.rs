@@ -821,9 +821,15 @@ fn render_gate(s: &State, chat: &ChatState, g: Gate<'_>, k: &Kit) -> El {
     )
     .label(label)
     .child(told);
-    if let Some(body) = g.body {
+    // A file's name, and under it what would change in it.
+    let whole = g.body.as_deref().unwrap_or_default();
+    let (body, change) = match whole.split_once("\n\n") {
+        Some((file, change)) if g.headline == "Change this file?" => (file, Some(change)),
+        _ => (whole, None),
+    };
+    if !body.is_empty() {
         card = card.child(
-            text(body.clone())
+            text(body.to_string())
                 .font(flow::type_at(s, 12.5, 19., 400.).mono())
                 .color(p.text)
                 .wrap_anywhere()
@@ -835,6 +841,10 @@ fn render_gate(s: &State, chat: &ChatState, g: Gate<'_>, k: &Kit) -> El {
                 .radius(cards::RADIUS)
                 .fill(p.text.alpha(0.05)),
         );
+    }
+    if let Some(change) = change {
+        let most = crate::mission::edit::MANY;
+        card = card.child(crate::mission::edit::view(s, change, f32::MAX, most).w_full());
     }
     if let Some(actions_row) = actions_row {
         // Keyed by the gate's state: the buttons give way to the line in

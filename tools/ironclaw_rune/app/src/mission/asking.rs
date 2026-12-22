@@ -3,12 +3,12 @@
 //! does). An answer settles before the next question rises: its plate lights
 //! for a moment while the others step back.
 
-use rune::{Align, Color, Cursor, El, TextStyle, Tx, col, row, text};
+use rune::{Align, Color, Cursor, El, TextStyle, Tx, col, el, row, text};
 use zlo_client::mission::{AttentionItem, AttentionKind};
 
 use super::queue::{self, Answer, Signal};
 use super::words::span;
-use super::{bar, nova, optics, phrase, round, talk};
+use super::{bar, edit, nova, optics, phrase, round, talk};
 use crate::icons;
 use crate::state::State;
 
@@ -276,6 +276,22 @@ pub(super) fn unseen<'a>(s: &State, stack: &'a [AttentionItem]) -> Option<Vec<&'
     })
 }
 
+/// What a yes would do to the file it is about: nobody should allow a change
+/// they cannot see.
+pub(super) fn change<'a>(s: &State, stack: &'a [AttentionItem]) -> Option<&'a str> {
+    let first = stack.first().filter(|_| !together(s, stack))?;
+    first.approval.as_ref()?.change.as_deref()
+}
+
+/// The same under the question, and how many lines of it there is room for.
+fn slip<'a>(s: &State, x: &'a Up) -> Option<(&'a str, usize)> {
+    let Signal::Decision(stack) = &x.signal else {
+        return None;
+    };
+    let low = s.mission.size[1] < nova::LOW;
+    Some((change(s, stack)?, if low { edit::FEWER } else { edit::FEW }))
+}
+
 /// The question: large, and smaller when it is long or the window low.
 fn question(s: &State, x: &Up, width: f32) -> Set {
     let words = match &x.signal {
@@ -356,12 +372,24 @@ pub(super) fn heading(
     width: f32,
 ) -> El {
     let p = &s.palette;
+    // What it is about says more than a long name: that gives way first.
+    let room = width
+        - if of.is_some_and(|(_, n)| n > 1) {
+            122.
+        } else {
+            7.
+        };
+    let about_w = phrase::width(&about, &optics::line());
+    let who_w = (room - about_w).max(room * 0.32);
     let mut line = row()
         .h(FROM_H)
         .max_w(width)
         .gap(7.)
         .center()
-        .child(text(who).font(optics::word()).color(p.text).nowrap())
+        .child(
+            el().max_w(who_w)
+                .child(text(who).font(optics::word()).color(p.text).truncate()),
+        )
         .child(
             text(about)
                 .font(optics::line())
@@ -713,8 +741,18 @@ fn ask_lines(s: &State, x: &Up, width: f32) -> Vec<El> {
             2,
         ));
     }
+    if let Some((change, most)) = slip(s, x) {
+        out.push(nova::settling(
+            edit::view(s, change, width, most)
+                .key(format!("mc-ask-change-{id}"))
+                .mt(OVER_SLIP),
+            2,
+        ));
+    }
     out
 }
+
+const OVER_SLIP: f32 = 10.;
 
 /// What Nova asks, top line first.
 pub(super) fn view(s: &State, width: f32) -> Vec<El> {
@@ -773,7 +811,8 @@ pub(super) fn over_writing(s: &State, width: f32) -> Vec<El> {
 
 fn words_height(s: &State, x: &Up, width: f32) -> f32 {
     let why = why(s, x, width).map_or(0., |w| 5. + w.height());
-    FROM_H + question(s, x, width).height() + why
+    let slip = slip(s, x).map_or(0., |(change, most)| OVER_SLIP + edit::height(change, most));
+    FROM_H + question(s, x, width).height() + why + slip
 }
 
 /// How tall the question stands with its answers.
