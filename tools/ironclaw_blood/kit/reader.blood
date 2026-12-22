@@ -1,0 +1,177 @@
+/// Reading text that spans many blocks: selecting it with the pointer from one paragraph into
+/// another, copying it, and lighting what a search found. Whatever draws a block of text hands it
+/// to the `Reader`, which counts the blocks of a row, says what to colour in each, and, while a
+/// pointer event is being answered, finds the byte under the pointer.
+///
+/// A view cannot ask where its nodes lie, so the app keeps the `places` of the last layout
+/// (`places_of`, called from its loop) and hands them back while an event is under way.
+namespace zlo.kit
+
+/// A byte in a block of a row: rows count in the list, blocks in their row, both in the order
+/// they are drawn.
+@derive(Copy, Eq, Show)
+pub struct Mark { pub row: u64, pub block: u32, pub at: u32 }
+
+pub fn Mark.before(a: Mark, b: Mark) -> bool {
+    if a.row != b.row { a.row < b.row } else if a.block != b.block { a.block < b.block } else { a.at < b.at }
+}
+
+/// Bytes `from..to` of block `block`, found by a search.
+@derive(Copy, Eq, Show)
+pub struct Found { pub block: u32, pub from: u32, pub to: u32, pub current: bool = false }
+
+/// The byte under the pointer, and the word and the length of its block around it.
+@derive(Copy, Eq, Show)
+pub struct Touch { pub mark: Mark, pub word: (u32, u32), pub len: u32 }
+
+pub struct Reader {
+    /// False for text nobody selects: nothing is counted or coloured.
+    pub on: bool = false
+    /// The row being drawn; its caller sets it, and `block` back to 0.
+    pub row: u64 = 0
+    pub block: u32 = 0
+    pub from: Mark = Mark { row: 0, block: 0, at: 0 }
+    pub to: Mark = Mark { row: 0, block: 0, at: 0 }
+    pub fill: ui.Color
+    /// What the search found in the row being drawn.
+    pub found: Vec<Found> = []
+    pub found_fill: ui.Color
+    pub current_fill: ui.Color
+    /// The pointer, in the window, while its event is being answered.
+    pub point: Option<ui.canvas.Pt> = .None
+    pub places: Map<u64, ui.Rect> = Map.new()
+    pub touch: Option<Touch> = .None
+    priv away: f32 = 0.0
+}
+
+/// A reader for text outside any selection.
+pub fn Reader.off() -> Reader { Reader { fill: WHITE, found_fill: WHITE, current_fill: WHITE } }
+
+pub fn Reader.new(p: Palette) -> Reader {
+    Reader { on: true, fill: tint(p.bg, p.accent, 0.28), found_fill: tint(p.bg, p.accent, 0.25), current_fill: tint(p.bg, p.accent, 0.55) }
+}
+
+/// Starts row `row`, whose search hits are `found`.
+pub fn Reader.start(mut r: Reader, row: u64, move found: Vec<Found> = []) {
+    r.row = row
+    r.block = 0
+    r.found = move found
+}
+
+/// Takes the next block, drawn by node `id` with its text at `dx`, `dy` inside the node, and
+/// answers what to colour behind it.
+pub fn Reader.take<M>(mut r: Reader, mut v: ui.View<M>, id: ui.Id, spans: [Span], laid: Laid, dx: f32 = 0.0, dy: f32 = 0.0) -> Vec<Tinted> {
+    let out: Vec<Tinted> = []
+    if !r.on { return out }
+    let block = r.block
+    r.block += 1
+    let len: u64 = 0
+    for s in spans { len += s.text.len() }
+    let n = len.to_u32()
+    let (head, tail) = (Mark { row: r.row, block, at: 0 }, Mark { row: r.row, block, at: n })
+    if r.from.before(r.to) && r.from.before(tail) && head.before(r.to) {
+        out.push(Tinted { from: if r.from.before(head) { 0 } else { r.from.at }, to: if tail.before(r.to) { n } else { r.to.at }, fill: r.fill })
+    }
+    for f in r.found { if f.block == block { out.push(Tinted { from: f.from, to: f.to, fill: if f.current { r.current_fill } else { r.found_fill } }) } }
+    let .Some(pt) = r.point else { return out }
+    let .Some(at) = r.places.lookup(id.bits) else { return out }
+    let far = gap_to(pt.y, at.y, at.bottom()) * 1000.0 + gap_to(pt.x, at.x, at.right())
+    if r.touch is .Some(_) && far >= r.away { return out }
+    r.away = far
+    // Above a block is its start, below it its end.
+    let byte: u32 = if pt.y < at.y { 0 } else if pt.y >= at.bottom() { n } else { laid.hit(mut v, spans, pt.x - at.x - dx, pt.y - at.y - dy) }
+    let text = cut(spans, 0, n)
+    let (a, b) = if text.is_empty() { (0u64, 0u64) } else { ui.edit_run(text, 0, text.len(), std.num.min<u64>(byte.to_u64(), text.len())) }
+    r.touch = .Some(Touch { mark: Mark { row: r.row, block, at: byte }, word: (a.to_u32(), b.to_u32()), len: n })
+    out
+}
+
+priv fn gap_to(x: f32, from: f32, to: f32) -> f32 { if x < from { from - x } else if x > to { x - to } else { 0.0 } }
+
+/// Says what the block just closed reads as. It is painted, not laid out as text, so this is what
+/// a screen reader hears; and it is how `places_of` finds the block again.
+pub fn read_as<M>(mut v: ui.View<M>, spans: [Span]) {
+    let text = ""
+    for s in spans { text.push(s.text) }
+    v.describe(ui.READ_ONLY, text)
+}
+
+/// Where every block of text in `scene` lies now, by its id. The app's loop asks after a layout.
+pub fn places_of<M>(scene: ui.Scene<M>) -> Map<u64, ui.Rect> {
+    let out: Map<u64, ui.Rect> = Map.new()
+    let d = scene.slab.v.decl
+    let shown = scene.slab.shown
+    for m in d.marks {
+        if m.flags != ui.READ_ONLY { continue }
+        let i = m.node.to_u64()
+        if i >= d.id.len() || i >= shown.presented.len() || i >= shown.id.len() || shown.id[i] != d.id[i] { continue }
+        out.insert(d.id[i].bits, shown.presented[i])
+    }
+    out
+}
+
+/// Mixed text in a box of its own, `width` points wide, that can be selected. Answers its height.
+pub fn words<M>(mut v: ui.View<M>, key: str, l: Look, spans: [Span], width: f32, line_h: f32, code_fill: ui.Color, mut r: Reader) -> f32 {
+    let laid = lay(mut v, l, spans, width, line_h)
+    let h = laid.height()
+    let tints = r.take(mut v, v.scope_id().child(key), spans, laid)
+    v.col(key, ui.Box.fixed(width, h)) { mut v => laid.paint(mut v, spans, code_fill, tints) }
+    read_as(mut v, spans)
+    h
+}
+
+/// One block's text, and what stands between it and the next when copied.
+pub struct Passage { pub text: str, pub after: str = "\n\n" }
+
+/// The bytes of `pieces` between two marks of one row, as copied.
+pub fn copied(pieces: [Passage], from: Option<Mark>, to: Option<Mark>) -> str {
+    let out = ""
+    let gap = ""
+    for i in 0..pieces.len() {
+        let n = pieces[i].text.len()
+        let block = i.to_u32()
+        if from is .Some(m) && block < m.block { continue }
+        if to is .Some(m) && block > m.block { break }
+        let a: u64 = if from is .Some(m) && block == m.block { std.num.min<u64>(m.at.to_u64(), n) } else { 0 }
+        let b: u64 = if to is .Some(m) && block == m.block { std.num.min<u64>(m.at.to_u64(), n) } else { n }
+        if a < b {
+            out.push(gap)
+            out.push(pieces[i].text[a..b])
+            gap = ""
+        }
+        if !out.is_empty() { gap = pieces[i].after.clone() }
+    }
+    out
+}
+
+fn plain(runs: [Inline]) -> str {
+    let out = ""
+    for r in runs { out.push(r.text) }
+    out
+}
+
+/// The document's blocks as text, in the order `document` hands them to its reader.
+pub fn Doc.pieces(d: Doc) -> Vec<Passage> {
+    let out: Vec<Passage> = []
+    for i in 0..d.blocks.len() {
+        let b = d.blocks[i]
+        let list = b.depth > 0 && i + 1 < d.blocks.len() && d.blocks[i + 1].depth > 0
+        let after = if list { "\n" } else { "\n\n" }
+        match b.kind {
+            .Text { runs } | .Heading { runs, .. } => out.push(Passage { text: plain(runs), after })
+            .Code { text, .. } => out.push(Passage { text: text.clone(), after })
+            .Table { columns, rows } => {
+                for ci in 0..columns.len() { out.push(Passage { text: plain(columns[ci].head), after: if ci + 1 < columns.len() { "\t" } else { "\n" } }) }
+                for ri in 0..rows.len() {
+                    for ci in 0..columns.len() {
+                        let end = if ri + 1 < rows.len() { "\n" } else { "\n\n" }
+                        out.push(Passage { text: if ci < rows[ri].len() { plain(rows[ri][ci]) } else { "" }, after: if ci + 1 < columns.len() { "\t" } else { end } })
+                    }
+                }
+            }
+            .Image { src, alt } => out.push(Passage { text: if alt.is_empty() { src.clone() } else { alt.clone() }, after })
+            .Rule => {}
+        }
+    }
+    out
+}

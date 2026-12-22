@@ -1,0 +1,198 @@
+/// File paths in a finished reply become links. Agents often write the document they made as
+/// `` `/workspace/report.pdf` `` or a bare path; here such a path (inline code or plain text,
+/// outside fenced blocks and existing links) turns into `[report.pdf](/workspace/report.pdf)`.
+/// Only known document and media extensions count, and a path on this computer must exist: a
+/// view cannot look on the disk, so unknown ones are asked for and the reply is read again.
+namespace zlo.chat.links
+
+const EXTENSIONS: [str; 34] = [
+    "pdf", "doc", "docx", "rtf", "odt", "pages", "xls", "xlsx", "csv", "tsv", "ods", "numbers", "ppt", "pptx", "odp", "key", "md", "markdown",
+    "txt", "html", "htm", "json", "png", "jpg", "jpeg", "gif", "webp", "svg", "heic", "mp3", "wav", "m4a", "mp4", "mov",
+]
+
+/// What is known of the paths on this computer.
+pub struct Known {
+    pub home: str = ""
+    /// Whether the file is there.
+    pub there: Map<str, bool> = Map.new()
+    /// Paths met while reading that nobody has looked for yet.
+    pub ask: Vec<str> = []
+}
+
+pub fn link_paths(text: str, mut k: Known) -> str {
+    if !text.contains("/") { return text.clone() }
+    rewrite(text, mut k) ?? text.clone()
+}
+
+/// None when nothing changed.
+fn rewrite(text: str, mut k: Known) -> Option<str> {
+    let out = ""
+    let changed = false
+    let fence = ""
+    let from: u64 = 0
+    while from < text.len() {
+        let end = std.text.find_byte_from(text, from, { b => b == '\n' }) ?? text.len()
+        let line = text[from..std.num.min<u64>(end + 1, text.len())].clone()
+        from = end + 1
+        let head = line.trim_start()
+        let marker = if head.starts_with("```") { "```" } else if head.starts_with("~~~") { "~~~" } else { "" }
+        if fence.is_empty() && marker.is_empty() {
+            if link_line(line, mut k, mut out) { changed = true }
+            continue
+        }
+        if fence.is_empty() { fence = marker } else if marker == fence { fence = "" }
+        out.push(line)
+    }
+    if changed { .Some(out) } else { .None }
+}
+
+priv fn find_at(s: str, needle: str, from: u64) -> Option<u64> { try { .Some(std.text.find_from(s, needle, from)?) } catch { std.NotFound { .. } => .None } }
+
+priv fn is_lead(b: u8) -> bool { b == '(' || b == '"' || b == '\'' || b == '*' || b == '_' }
+priv fn is_trail(b: u8) -> bool { b == '.' || b == ',' || b == ';' || b == ':' || b == '!' || b == '?' || b == ')' || b == '"' || b == '\'' || b == '*' || b == '_' }
+
+priv fn link_line(line: str, mut k: Known, mut out: str) -> bool {
+    let changed = false
+    let at: u64 = 0
+    let n = line.len()
+    while at < n {
+        let b = line.byte(at)
+        // Inline code: link the whole span when it is a path.
+        if b == '`' {
+            let ticks = at
+            while ticks < n && line.byte(ticks) == '`' { ticks += 1 }
+            let mark = line[at..ticks].clone()
+            if find_at(line, mark, ticks) is .Some(close) {
+                let inner = line[ticks..close].trim()
+                match href_for(inner, mut k) {
+                    .Some(href) => { push_link(mut out, inner, href); changed = true }
+                    .None => out.push(line[at..close + mark.len()])
+                }
+                at = close + mark.len()
+                continue
+            }
+            out.push(mark)
+            at = ticks
+            continue
+        }
+        // An existing link `[..](..)` or autolink `<..>` stays as written.
+        if b == '[' || b == '<' {
+            let end: Option<u64> = if b == '<' { match find_at(line, ">", at) { .Some(i) => .Some(i + 1), .None => .None } } else {
+                match find_at(line, "](", at) { .Some(i) => match find_at(line, ")", i) { .Some(j) => .Some(j + 1), .None => .None }, .None => .None }
+            }
+            if end is .Some(to) { out.push(line[at..to]); at = to; continue }
+        }
+        if b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '[' || b == '<' {
+            out.push(line[at..at + 1])
+            at += 1
+            continue
+        }
+        // A plain word: set aside the punctuation around it, link the path.
+        let end = std.text.find_byte_from(line, at, { c => c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '`' || c == '<' }) ?? n
+        let (from, to) = (at, end)
+        while from < to && is_lead(line.byte(from)) { from += 1 }
+        while to > from && is_trail(line.byte(to - 1)) { to -= 1 }
+        let core = line[from..to].clone()
+        match href_for(core, mut k) {
+            .Some(href) => {
+                out.push(line[at..from])
+                push_link(mut out, core, href)
+                out.push(line[to..end])
+                changed = true
+            }
+            .None => out.push(line[at..end])
+        }
+        at = end
+    }
+    changed
+}
+
+/// The link target for a path an agent wrote, if it names a document.
+priv fn href_for(written: str, mut k: Known) -> Option<str> {
+    if written.is_empty() || written.contains("://") && !written.starts_with("file://") { return .None }
+    let path = if written.starts_with("file://") { written[7..].clone() } else { written.clone() }
+    if !path.contains("/") || path.contains("\n") || path.contains("[") || path.contains("]") || path.contains("*") { return .None }
+    let ext = std.text.ascii_lower_str(extension(path))
+    let known = false
+    for e in EXTENSIONS { if e == ext { known = true } }
+    if !known { return .None }
+    let full = if path.starts_with("~/") { if k.home.is_empty() { return .None }; "${k.home}/${path[2..]}" } else { path }
+    // An agent on ZLO's own loop writes its paths below these.
+    let theirs = full.starts_with("/workspace/") || full.starts_with("/project/")
+    if full.starts_with("/") && !theirs {
+        match k.there.lookup(full) {
+            .Some(there) => if !there { return .None }
+            .None => { if !k.ask.contains(full) { k.ask.push(full) }; return .None }
+        }
+    }
+    .Some(full.replace("%", "%25").replace(" ", "%20").replace("(", "%28").replace(")", "%29").replace("<", "%3C").replace(">", "%3E"))
+}
+
+/// "pdf" of "/a/b.pdf"; nothing for a dot file.
+fn extension(path: str) -> str {
+    let name = last_part(path)
+    let at = std.text.rfind(name, ".") catch { std.NotFound { .. } => return "" }
+    if at == 0 { "" } else { name[at + 1..].clone() }
+}
+
+pub fn last_part(path: str) -> str {
+    let at = std.text.rfind(path, "/") catch { std.NotFound { .. } => return path.clone() }
+    path[at + 1..].clone()
+}
+
+priv fn push_link(mut out: str, path: str, href: str) {
+    out.push("[")
+    for c in last_part(path).chars() {
+        if c == '[' || c == ']' || c == '*' || c == '_' || c == '\\' || c == '`' { out.push("\\") }
+        out.push_scalar(c)
+    }
+    out.push("](")
+    out.push(href)
+    out.push(")")
+}
+
+/// What a link in a reply points at.
+@derive(std.Eq, std.Show)
+pub enum Target {
+    /// A path as the conversation's agent has it: in its workspace (`/workspace/...`), or in the
+    /// folder it works in (`/project/...`). The gateway hands over its bytes.
+    Agent { path: str }
+    /// A file on this computer (coding agents write real paths).
+    Local { path: str }
+    Web { url: str }
+    Other { url: str }
+}
+
+/// Agents link their files as `/workspace/report.pdf` or `report.pdf`.
+pub fn target(given: str, home: str) -> Target {
+    let href = given.trim()
+    let lower = std.text.ascii_lower_str(href)
+    if lower.starts_with("http://") || lower.starts_with("https://") { return .Web { url: href } }
+    let plain = if lower.starts_with("file://") { href[7..].clone() } else { href }
+    if plain.contains(":") || plain.starts_with("#") || plain.is_empty() { return .Other { url: plain } }
+    let end = std.text.find_byte_from(plain, 0, { b => b == '#' || b == '?' }) ?? plain.len()
+    let rel = percent_decode(plain[..end].clone())
+    while rel.starts_with("./") { rel = rel[2..].clone() }
+    if rel.starts_with("/workspace/") || rel.starts_with("/project/") { return .Agent { path: rel } }
+    if rel.starts_with("/") { return .Local { path: rel } }
+    if rel.starts_with("~/") && !home.is_empty() { return .Local { path: "$home/${rel[2..]}" } }
+    .Agent { path: "/workspace/$rel" }
+}
+
+fn percent_decode(text: str) -> str {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == '%' && i + 2 < text.len() && std.text.is_ascii_hexdigit(text.byte(i + 1)) && std.text.is_ascii_hexdigit(text.byte(i + 2)) {
+            out.push(hex(text.byte(i + 1)) * 16 + hex(text.byte(i + 2)))
+            i += 3
+            continue
+        }
+        out.push(b)
+        i += 1
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn hex(b: u8) -> u8 { if b <= '9' { b - '0' } else { std.text.ascii_lower(b) - 'a' + 10 } }
