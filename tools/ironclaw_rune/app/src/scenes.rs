@@ -406,6 +406,8 @@ pub const SCENES: &[Scene] = &[
         crate::mission::fixtures::sheet_result,
     ),
     // Its chrome: the right panel, the sidebar, the sheets of odd days.
+    ("mission-dawn", crate::mission::chrome_scenes::dawn),
+    ("mission-dawn-alone", crate::mission::chrome_scenes::dawn_alone),
     ("mission-now", crate::mission::chrome_scenes::now),
     ("mission-now-quiet", crate::mission::chrome_scenes::now_quiet),
     ("mission-sidebar", crate::mission::chrome_scenes::sidebar),

@@ -1,7 +1,8 @@
 //! The launch intro: ZLO's wordmark assembling in the middle of the window
 //! while the gateway boots, then irising open onto the workspace.
 //!
-//! It plays once per launch (`main` arms it; [`Intro::default`] is spent, so
+//! It plays once per launch that opens on the classic view (Mission Control
+//! has an opening of its own, `mission/orrery/dawn.rs`; `main` arms this one; [`Intro::default`] is spent, so
 //! tests, headless scenes and later reconnects never see it):
 //!
 //! 1. **Converge** (0–0.55 s): sixty-four hairlines rush in from past the

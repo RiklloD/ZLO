@@ -36,6 +36,9 @@ pub struct Air {
     pub lean: [f32; 2],
     /// Thinking: where the rings of light are, and how strong.
     pub ripple: [f32; 2],
+    /// How far out the lantern's light has got, while the app opens; 0 once
+    /// it is everywhere.
+    pub front: f32,
     /// The room's soft light on the bodies.
     pub key: f32,
     /// The room's floor (linear), and how far the garden goes.
@@ -81,7 +84,7 @@ impl Scene {
             with(air.lamp, air.lamp_r),
             with(air.warm, air.power),
             [air.squash[0], air.squash[1], air.lean[0], air.lean[1]],
-            [air.ripple[0], air.ripple[1], 0., air.key],
+            [air.ripple[0], air.ripple[1], air.front, air.key],
             with(air.ground, air.garden),
             with(air.beam, air.foot),
             air.orbits,

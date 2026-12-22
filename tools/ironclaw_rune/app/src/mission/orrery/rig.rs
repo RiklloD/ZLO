@@ -15,6 +15,7 @@ use rune::{Color, Live, LiveShape};
 
 use super::super::model::NodeId;
 use super::super::sky::{Pebble, Planet, Sign};
+use super::dawn::Dawn;
 use super::glide::Glide;
 use super::scene::Scene;
 
@@ -195,6 +196,8 @@ pub struct Rig {
     pub(super) snap: bool,
     /// Lit already; if not, the next frame starts from the dark.
     pub(super) woken: bool,
+    /// The opening, while it plays.
+    pub(super) dawn: Option<Dawn>,
     pub(super) yaw: Glide,
     /// The hand has just left it: seconds since, until it has settled.
     pub(super) loose: Option<f32>,
@@ -258,6 +261,7 @@ impl Default for Rig {
             clock: None,
             snap: true,
             woken: true,
+            dawn: None,
             yaw: Glide::at(0.),
             loose: None,
             tilt: Glide::default(),
@@ -325,6 +329,29 @@ impl Rig {
     pub fn light_up(&mut self) {
         self.snap = true;
         self.woken = false;
+    }
+
+    /// The app opens: from the dark, the lantern first (`dawn.rs`).
+    pub fn first_light(&mut self) {
+        self.snap = true;
+        self.woken = true;
+        self.wake = Glide::at(1.);
+        self.dawn = Some(Dawn::default());
+    }
+
+    /// No opening, or no more of it.
+    pub fn skip_dawn(&mut self) {
+        self.dawn = None;
+    }
+
+    /// The opening plays.
+    pub fn opening(&self) -> bool {
+        self.dawn.is_some()
+    }
+
+    /// The opening plays, and it is too early for words.
+    pub fn hushed(&self) -> bool {
+        self.dawn.is_some_and(|d| d.hushed())
     }
 
     pub fn tag(&self, id: &NodeId) -> Option<&Tag> {

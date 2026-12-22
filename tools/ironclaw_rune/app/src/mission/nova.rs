@@ -378,6 +378,8 @@ pub fn view(s: &State, k: &Kit) -> Vec<El> {
         .items_center();
     let mut out = Vec::new();
     match now {
+        // The garden comes first (`orrery/dawn.rs`).
+        Now::Resting | Now::Asking | Now::Folded if m.rig.hushed() => return out,
         Now::Resting if resting => caption = caption.children(rest::view(s, w, toast)),
         _ => {
             caption = caption.children(toast);

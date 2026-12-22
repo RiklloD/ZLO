@@ -12,6 +12,21 @@ use crate::state::State;
 
 const MINUTE: i64 = 60_000;
 
+/// `mission-dawn`: the app opens on a working day.
+pub fn dawn(s: &mut State) {
+    scene(s, day_busy());
+    s.mission.rig.first_light();
+}
+
+/// `mission-dawn-alone`: the app opens and its gateway takes its time.
+pub fn dawn_alone(s: &mut State) {
+    let mut nobody = empty();
+    nobody.profiles.clear();
+    scene(s, nobody);
+    s.conn = crate::state::Conn::Connecting;
+    s.mission.rig.first_light();
+}
+
 /// `mission-now`: nothing selected, the column on what is going on.
 pub fn now(s: &mut State) {
     scene(s, day_busy());

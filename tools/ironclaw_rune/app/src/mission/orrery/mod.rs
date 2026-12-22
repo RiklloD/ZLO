@@ -7,6 +7,7 @@
 //! | `lens.rs` | the camera's maths, shared by the shader and the names |
 //! | `glide.rs` | one number on a spring |
 //! | `rig.rs` | what moves: the camera, the bodies, the places of the names |
+//! | `dawn.rs` | the opening at launch |
 //! | `flight.rs` | one frame of it: the springs and the camera |
 //! | `cast.rs` | what stands in the garden that frame |
 //! | `labels.rs` | which names have room to be read |
@@ -15,6 +16,7 @@
 //! | `orrery.wgsl` | the scene, per pixel |
 
 mod cast;
+mod dawn;
 mod flight;
 mod glide;
 mod labels;

@@ -6,7 +6,7 @@
 // params[0]  eye.xyz, focal          params[1]  right.xyz, centre.x
 // params[2]  up.xyz, centre.y        params[3]  ahead.xyz, light scheme
 // params[4]  lamp.xyz, lamp radius   params[5]  lamp colour.rgb, strength
-// params[6]  squash.xy, lean.xz      params[7]  ripple phase, ripple, stir, key
+// params[6]  squash.xy, lean.xz      params[7]  ripple phase, ripple, light's front, key
 // params[8]  ground.rgb, garden radius
 // params[9]  beam.xz (unit), beam strength, foot shade
 // params[10] four orbit radii        params[11] orbit strength, haze, flow, ring
@@ -95,6 +95,12 @@ fn lamp_at(p: vec3<f32>, n: vec3<f32>) -> f32 {
         let r = length(p.xz - lamp.xz);
         e *= 1.0 + ripple.y * 0.34 * sin(r * 0.045 - ripple.x) * smoothstep(620.0, 40.0, r);
     }
+    // The app opens: the light is on its way out, brightest where it is new.
+    if (ripple.z > 0.001) {
+        let r = length(p.xz - lamp.xz);
+        let crest = saturate(1.0 - abs(r - ripple.z * 0.6) / (40.0 + ripple.z * 0.3));
+        e *= (1.0 - smoothstep(ripple.z * 0.3, ripple.z, r)) * (1.0 + 0.7 * crest * crest);
+    }
     // Never more than all of these together. (Mesa's software renderer gets
     // the beam a thousand times too bright right on its axis.)
     return min(e, plain * 2.7);
@@ -166,12 +172,14 @@ fn inlay(s: Spoke, p: vec3<f32>, rad: f32, d: vec3<f32>, foot: f32, lamp_e: f32,
     var kind = 1.0;
     var lit = 0.0;
     var bright = 0.0;
+    let front = u_rune.params[7].z;
     if (s.kind > 0.5) {
         let w = length(vec2<f32>(foot, long * dot(flat_dir, s.across)));
         let thick = select(0.55, 0.85, s.kind > 1.5) + s.bright * 0.3;
         let half = max(thick, w * 0.6);
         let line = saturate((half - s.side) / w + 0.5) * thick / half
-            * smoothstep(57.0, 59.0, s.along) * (1.0 - smoothstep(s.end - 4.0, s.end, s.along)) * s.show;
+            * smoothstep(57.0, 59.0, s.along) * (1.0 - smoothstep(s.end - 4.0, s.end, s.along))
+            * select(1.0, 1.0 - smoothstep(front * 0.7, front * 0.86, s.along), front > 0.001) * s.show;
         if (line > a) { a = line; kind = s.kind; bright = s.bright; }
         // Work: light runs out along it, a comet at a time.
         if (s.kind > 1.5 && s.kind < 2.5) {
@@ -482,7 +490,9 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
         lit += clay * warm * lamp_e * sand * fall;
         // A low sheen where the raked lines catch the lantern.
         let rd = reflect(d, n);
-        let glint = tight(saturate(dot(rd, l)), 18.0) * lamp_shade * fall;
+        let front = u_rune.params[7].z;
+        let there = select(1.0, 1.0 - smoothstep(front * 0.3, front, rad), front > 0.001);
+        let glint = tight(saturate(dot(rd, l)), 18.0) * lamp_shade * fall * there;
         lit += warm * glint * power * mix(0.035, 0.05, light);
         let line = spoke(p, rad);
         let brass = inlay(line, p, rad, d, foot, lamp_e, key_shade, light);

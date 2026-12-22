@@ -256,7 +256,7 @@ fn read(
         tag.spot = 0;
         tag.fade = Glide::default();
     }
-    let mut set: Set = rig.set_out(look, &lens, true);
+    let mut set: Set = rig.set_out(look, &lens, 400., true);
     set.names.retain(|n| keep(&n.id, sign_of(sky, &n.id)));
     rig.name(look, set, 0., true);
     let mut out: Vec<String> = rig
@@ -330,7 +330,7 @@ fn nothing_that_has_stepped_back_takes_a_press() {
     let look = look(Some("p00"), PAGE);
     let mut rig = standing(&sky, &look);
     let lens = rig.pose(&sky, &look).lens();
-    let set = rig.set_out(&look, &lens, true);
+    let set = rig.set_out(&look, &lens, 400., true);
     let mut gone = 0;
     for id in rig.globes.keys() {
         let at = rig.globe_at(id).expect("placed").0;
@@ -446,7 +446,7 @@ fn what_a_frame_costs() {
             each.sort_by(f64::total_cmp);
             let bodies = {
                 let lens = rig.pose(&sky, &look).lens();
-                rig.set_out(&look, &lens, true).bodies
+                rig.set_out(&look, &lens, 400., true).bodies
             };
             let lens = rig.pose(&sky, &look).lens();
             let from = std::time::Instant::now();

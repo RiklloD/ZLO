@@ -75,6 +75,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let k = cached_kit(&p, s.palette_rev, s.prefs.ui_font_size, first_override);
     let mut layer: Vec<El> = Vec::new();
     let intro = s.intro.playing();
+    let dawn = crate::mission::opening(s);
     if intro {
         s.intro.reduced.set(cx.is_reduced_motion());
     }
@@ -86,11 +87,13 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         // it opens onto mounts only once the reveal starts.
         _ if s.intro.covers() => el(),
         Conn::Connecting if intro => el(),
+        // Mission Control opens by itself: its lantern is lit already.
+        Conn::Connecting if dawn => crate::mission::first_light(s),
         Conn::Connecting => loading(s, &p),
         Conn::Failed { message, retry_in } => failed(s, &p, &k, message, *retry_in),
         Conn::Ready => ready(s, &p, cx, &k, &mut layer),
     };
-    let body = if intro {
+    let body = if intro || dawn {
         body
     } else {
         body.transition(boot_swap())
@@ -112,7 +115,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     // The intro's stage is the whole window: no bar under it until it opens.
     let staging = intro && matches!(s.conn, Conn::Connecting);
     // The garden goes on to the window's edge: no strip cuts it off.
-    let garden = matches!(s.conn, Conn::Ready) && s.page == crate::state::Page::Mission;
+    let garden = dawn || matches!(s.conn, Conn::Ready) && s.page == crate::state::Page::Mission;
     if !s.prefs.status_bar_hidden && !staging && !garden {
         // Connected, on the panel's fill, so the bar is the same plane as
         // the panel above it rather than a darker strip of the shell; while

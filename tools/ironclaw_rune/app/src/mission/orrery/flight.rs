@@ -25,19 +25,27 @@ impl Rig {
         }
         let mut moving = self.pulled.is_some();
         moving |= self.wake.step(dt, WAKE, 0.002);
+        let hushed = self.hushed();
+        if let Some(dawn) = &mut self.dawn {
+            moving |= dawn.step(dt, !sky.planets.is_empty());
+            if dawn.over() {
+                self.dawn = None;
+            }
+        }
         moving |= self.follow(sky, look, dt, snap);
         moving |= self.populate(sky, look, dt, snap);
 
         let pose = self.pose(sky, look);
         let lens = pose.lens();
         self.front = self.foremost(sky, look, &lens);
-        let set = self.set_out(look, &lens, snap);
+        let set = self.set_out(look, &lens, sky.garden.max(300.), snap);
         self.write(sky, look, &lens, &set.bodies);
         self.tie(look, &set.links);
         let (fading, rebuild) = self.name(look, set, dt, snap);
         Stepped {
             moving: moving | fading,
-            rebuild,
+            // Nova may speak now.
+            rebuild: rebuild | (hushed && !self.hushed()),
         }
     }
 
@@ -410,7 +418,10 @@ impl Rig {
             yaw: self.yaw.x + self.sway[0].x,
             pitch,
             // Waking, the garden comes the last of its way to the person.
-            distance: distance * (1. - depth.min(0.) * 0.5) * mix(1.09, 1., self.wake.x),
+            distance: distance
+                * (1. - depth.min(0.) * 0.5)
+                * mix(1.09, 1., self.wake.x)
+                * (1. + 0.13 * self.dawn.map_or(0., |d| d.off())),
             focal: FOCAL,
             center,
         };

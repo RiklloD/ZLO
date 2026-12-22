@@ -15,6 +15,7 @@
 //! | `settling.rs` | work leaving the garden, and the way back |
 //! | `gateway.rs` | hints, Nova's hand on the screen, linked computers |
 //! | `finding.rs` | sections, the keyboard's walk, the command menu |
+//! | `opening.rs` | the app opens: the lantern, the planets, then the words |
 //! | `resting.rs` | no frames at rest, no view built in flight |
 //! | `sizes.rs` | none to sixty profiles, small to very large windows |
 
@@ -24,6 +25,7 @@ mod catching_up;
 mod desk;
 mod finding;
 mod gateway;
+mod opening;
 mod panels;
 mod pulling;
 mod resting;

@@ -94,7 +94,7 @@ pub use pane::toggle_history;
 use settling::{finish_settle, settle_due};
 pub use settling::{settle, settle_all_read, undo_settle};
 use stage::go_to_attention;
-pub use stage::view;
+pub use stage::{first_light, view};
 
 /// Below this width a side panel covers the garden.
 pub const NARROW_W: f32 = 860.;
@@ -471,6 +471,17 @@ pub fn open(s: &mut State) {
     } else {
         s.mission.rig.light_up();
     }
+}
+
+/// The app opens here: from the dark, Nova's lantern first.
+pub fn open_at_launch(s: &mut State) {
+    open(s);
+    s.mission.rig.first_light();
+}
+
+/// The opening plays, with or without a gateway yet.
+pub fn opening(s: &State) -> bool {
+    s.page == Page::Mission && s.mission.rig.opening()
 }
 
 /// The View menu's "Mission Control": there and back to the classic view.

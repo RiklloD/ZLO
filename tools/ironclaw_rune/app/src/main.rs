@@ -274,7 +274,8 @@ fn main() {
     let app = app.init(move || {
         let mut s = State::with_prefs(jobs::Rt::new(handle), prefs);
         // The launch intro plays once, here; reconnects never replay it.
-        if !rune::is_headless() {
+        // Mission Control has an opening of its own.
+        if !rune::is_headless() && !s.prefs.mission_home {
             s.intro = workspace::intro::Intro::launch();
         }
         if let Some(launch) = launch {
@@ -288,7 +289,7 @@ fn main() {
         // Mission control is the home screen unless the person turned that
         // off; a headless scene sets its own page.
         if s.prefs.mission_home && !rune::is_headless() {
-            mission::open(&mut s);
+            mission::open_at_launch(&mut s);
         }
         if !rune::is_headless() && !s.fixture {
             relaunch::watch(s.rt.handle.clone());

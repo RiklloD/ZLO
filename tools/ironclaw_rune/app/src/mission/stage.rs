@@ -9,7 +9,7 @@
 
 use std::time::Duration;
 
-use rune::{Cursor, Cx, El, GesturePhase, Phase, Tx, el};
+use rune::{Cursor, Cx, El, GesturePhase, Phase, Tx, el, row, text};
 use rune_kit::Kit;
 use rune_kit::shell::TOOLBAR_HEIGHT;
 use zlo_client::mission::AttentionItem;
@@ -212,7 +212,9 @@ pub(super) fn frame(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     }
     if crate::design::look::motion_reduced() {
         s.mission.rig.still();
+        s.mission.rig.skip_dawn();
     }
+    let hushed = s.mission.rig.hushed();
     let p = &s.palette;
     let [w, h] = s.mission.size;
     let edges = edges(s);
@@ -256,6 +258,10 @@ pub(super) fn frame(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     if stepped.moving {
         tx.wake_after(Duration::ZERO);
     }
+    if hushed && !s.mission.rig.hushed() {
+        // Nova's first words arrive as any others do.
+        tx.animated();
+    }
     if s.mission.hand.passing && !s.mission.rig.flying() {
         s.mission.hand.passing = false;
         changed = true;
@@ -269,16 +275,62 @@ pub(super) fn edges(s: &State) -> [f32; 2] {
     [0., s.mission.size[0] - panel_room(s)]
 }
 
+/// The garden alone, up under the titlebar to the window's edge.
+fn garden(s: &State) -> El {
+    el().key("mc-garden-bleed")
+        .pin(Some(0.), Some(-BAND), Some(0.), Some(0.))
+        .inert()
+        .child(s.mission.rig.view())
+}
+
+/// The window while the gateway starts: Nova's lantern, lit, where it will
+/// hang once there is a garden round it.
+pub fn first_light(s: &State) -> El {
+    let p = &s.palette;
+    let pane = &s.workspace.sidebar;
+    let page = el().key("mission").grow(1.).h_full().pt(BAND).child(
+        el().key("mc-first-light")
+            .w_full()
+            .h_full()
+            .on_layout(|s: &mut State, rect: [f32; 4]| resized(s, [rect[2], rect[3]]))
+            .child(garden(s))
+            .child(
+                row()
+                    .pin(Some(0.), None, Some(0.), Some(40.))
+                    .justify_center()
+                    .child(
+                        text("Waking ZLO")
+                            .key("mc-waking")
+                            .font(optics::line())
+                            .color(p.text_faint)
+                            .sequence(rune::Sequence::new(LATE)),
+                    ),
+            ),
+    );
+    let mut out = row().key("mc-opening").w_full().h_full().window_drag();
+    if pane.is_open() {
+        out = out.child(
+            el().w(pane.width())
+                .h_full()
+                .fill(p.surface)
+                .border_sides([0., 1., 0., 0.], p.border),
+        );
+    }
+    out.child(page)
+}
+
+/// A start that takes its time is explained, a quick one never is.
+const LATE: &[rune::Beat] = &[
+    rune::Beat::new(0.).opacity(0.),
+    rune::Beat::new(2.6).opacity(0.),
+    rune::Beat::new(3.2),
+];
+
 pub fn view(s: &State, cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El {
     // With no line to write on the garden has the keys: they never fall to
     // whichever button of the titlebar comes next.
     cx.no_focus_rescue();
     let m = &s.mission;
-    let garden = el()
-        .key("mc-garden-bleed")
-        .pin(Some(0.), Some(-BAND), Some(0.), Some(0.))
-        .inert()
-        .child(m.rig.view());
     let hands = el()
         .key("mc-viewport")
         .pin(Some(0.), Some(0.), Some(0.), Some(0.))
@@ -332,7 +384,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El 
         .w_full()
         .h_full()
         .on_layout(|s: &mut State, rect: [f32; 4]| resized(s, [rect[2], rect[3]]))
-        .child(garden)
+        .child(garden(s))
         .child(hands);
     if let Some(side) = pane::view(s, k) {
         page = page.child(side);

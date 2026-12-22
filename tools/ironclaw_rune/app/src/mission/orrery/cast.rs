@@ -82,7 +82,7 @@ const INLAY_MARKS: usize = 12;
 impl Rig {
     /// Every body where it is this frame, and every name that would like to
     /// be read.
-    pub(super) fn set_out(&mut self, look: &Look, lens: &Lens, snap: bool) -> Set {
+    pub(super) fn set_out(&mut self, look: &Look, lens: &Lens, garden: f32, snap: bool) -> Set {
         let mut set = Set {
             light: look.light,
             ..Set::default()
@@ -119,6 +119,7 @@ impl Rig {
         let middle = lens.see([0., 0., 0.]).map_or(1., |s| s.scale.max(0.01));
         let middle = mix(middle, 1., inside);
         let ids: Vec<String> = self.globes.keys().cloned().collect();
+        let dawn = self.dawn;
         for id in &ids {
             let Some((at, r)) = self.globe_at(id) else {
                 continue;
@@ -156,8 +157,11 @@ impl Rig {
                 globe.stays.snap();
             }
             // What goes round it comes and goes with it.
-            globe.seen = globe.show.x * globe.stays.x;
-            let drawn = r * mix(0.15, 1., ease(0.05, 0.75, globe.stays.x));
+            let (came, swell) = dawn.map_or((1., 1.), |d| {
+                d.came(at[0].hypot(at[2]), at[2].atan2(at[0]), garden)
+            });
+            globe.seen = globe.show.x * globe.stays.x * came;
+            let drawn = r * mix(0.15, 1., ease(0.05, 0.75, globe.stays.x)) * swell;
             let show = globe.seen;
             let globe = &self.globes[id];
             let (hue, much) = self.hues.get(id).copied().unwrap_or((0., 0.));
@@ -187,7 +191,8 @@ impl Rig {
                     Sign::Asks => Inlay::Asks,
                 },
                 // Up close the garden's other lines step back.
-                laid: show * mix(1., if mine { 0.8 } else { 0.3 }, inside),
+                // (At launch the light draws the line out ahead of it.)
+                laid: globe.show.x * globe.stays.x * mix(1., if mine { 0.8 } else { 0.3 }, inside),
                 bright: globe.held.x * (1. - inside),
                 ..Body::default()
             });
@@ -664,10 +669,12 @@ impl Rig {
                 warm: [1., 0.79, 0.54],
                 power: (if light { 0.9 } else { 1.05 })
                     * (1. + 0.12 * self.flare.x)
-                    * self.wake.x.max(0.),
+                    * self.wake.x.max(0.)
+                    * self.dawn.map_or(1., |d| d.power()),
                 squash: [1.08 - talk * 0.015, 0.92 + talk * 0.02],
                 lean: [look_at.cos() * lean, look_at.sin() * lean],
                 ripple: [self.phase, self.ripple.x],
+                front: self.dawn.map_or(0., |d| d.front(sky.garden.max(300.))),
                 key: if light { 0.85 } else { mix(0.34, 0.42, inside) },
                 ground: [look.ground.r, look.ground.g, look.ground.b],
                 garden: sky.garden.max(300.),
