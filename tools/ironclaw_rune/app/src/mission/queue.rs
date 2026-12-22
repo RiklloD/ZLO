@@ -202,6 +202,8 @@ pub fn answer(s: &mut State, source_ref: &str, choice_id: &str, tx: &mut Tx) {
             super::sheet::close(s);
             s.mission.signing_in = Some((item.source_ref.clone(), Instant::now()));
             super::open_thread(s, &item.thread_id);
+            // Its sheet may have read the thread already.
+            crate::chat::auth_gate::go_on(s, &item.thread_id);
         }
     }
 }

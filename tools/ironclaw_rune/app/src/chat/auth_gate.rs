@@ -78,6 +78,17 @@ pub(crate) fn pressed_page(s: &mut State, thread: &str) -> Option<String> {
     Some(url)
 }
 
+/// Open the page of the sign-in just pressed in Mission Control, if
+/// `thread` has it by now.
+pub(crate) fn go_on(s: &mut State, thread: &str) {
+    if let Some(url) = pressed_page(s, thread)
+        && !s.fixture
+        && let Err(e) = crate::system::open(&url)
+    {
+        tracing::warn!(error = %e, "couldn't open the sign-in page");
+    }
+}
+
 static EMPTY_SECRET: std::sync::LazyLock<TextEdit> =
     std::sync::LazyLock::new(|| TextEdit::new("").secure());
 

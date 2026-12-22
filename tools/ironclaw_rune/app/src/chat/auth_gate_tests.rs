@@ -387,3 +387,20 @@ fn a_bare_sign_in_names_its_service() {
     });
     assert_eq!(told, Some(("Sign in to Notion".to_string(), None)));
 }
+
+/// The sheet reads the thread before "Sign in" is pressed there: nothing
+/// new comes in afterwards to set the page going.
+#[test]
+fn a_sign_in_goes_on_from_a_thread_that_is_read_already() {
+    let mut rt = runtime();
+    assert!(rt.state.fixture, "opens no browser");
+    let mut item = crate::mission::fixtures::day().attention.remove(0);
+    item.kind = zlo_client::mission::AttentionKind::SignIn;
+    item.source_ref = "g-oauth".into();
+    item.thread_id = "t1".into();
+    rt.update(move |s, tx| {
+        s.mission.store.map.attention = vec![item];
+        crate::mission::queue::answer(s, "g-oauth", "open_sign_in", tx);
+    });
+    assert!(rt.state.mission.signing_in.is_none(), "its page was opened");
+}

@@ -19,7 +19,7 @@
 pub mod actions;
 pub mod approval_mode;
 mod approval_reason;
-mod auth_gate;
+pub(crate) mod auth_gate;
 mod cards;
 pub mod composer;
 pub mod computer;
@@ -924,11 +924,7 @@ pub(crate) fn refresh_rows(s: &mut State, id: &str, tx: &mut Tx) -> bool {
     if started {
         orchestration::refresh(s, id);
     }
-    if let Some(url) = auth_gate::pressed_page(s, id)
-        && let Err(e) = crate::system::open(&url)
-    {
-        tracing::warn!(error = %e, "couldn't open the sign-in page");
-    }
+    auth_gate::go_on(s, id);
     sync_items(s, id, tx)
 }
 

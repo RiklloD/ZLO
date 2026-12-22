@@ -2556,6 +2556,8 @@ fn tool_status(status: CapabilityActivityStatusView, error_kind: Option<&str>) -
 fn failed_status(error_kind: Option<&str>) -> ToolStatus {
     match error_kind {
         Some("gate_declined") => ToolStatus::Declined,
+        // It runs again once the person has signed in.
+        Some("auth_required") => ToolStatus::Stopped,
         _ => ToolStatus::Failed,
     }
 }
@@ -3789,6 +3791,10 @@ mod tests {
         assert_eq!(
             tool_status(CapabilityActivityStatusView::Failed, Some("gate_declined")),
             ToolStatus::Declined
+        );
+        assert_eq!(
+            tool_status(CapabilityActivityStatusView::Failed, Some("auth_required")),
+            ToolStatus::Stopped
         );
         assert_eq!(
             tool_status(CapabilityActivityStatusView::Failed, Some("network")),

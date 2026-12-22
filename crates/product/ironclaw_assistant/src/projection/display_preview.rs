@@ -539,7 +539,10 @@ fn failed_capability_display_preview(
     let summary = activity
         .error_kind
         .as_deref()
-        .map(|kind| format!("tool failed: {}", sanitize_text(kind)))
+        .map(|kind| match kind {
+            "auth_required" => "it needs you to sign in".to_string(),
+            kind => format!("tool failed: {}", sanitize_text(kind)),
+        })
         .unwrap_or_else(|| "tool failed".to_string());
     CapabilityDisplayPreviewView::new(CapabilityDisplayPreviewViewInput {
         timeline_message_id: None,

@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 
 use rune::{Cursor, El, col, row, text};
 use rune_kit::{Kit, TextInput};
+use zlo_client::approval_prompt::service_name;
+use zlo_client::product_wire::SettingsToolPermissionState;
 use zlo_client::wire::ToolPermission;
 
 use super::{STATES, roll, tool_words};
@@ -99,7 +101,7 @@ fn group_of(id: &str) -> (usize, String) {
             let word = name.split(['.', '_']).next().unwrap_or(name);
             by_word(word)
         }
-        Some((prefix, _)) => (GROUPS.len(), humanize(prefix)),
+        Some((prefix, _)) => (GROUPS.len(), service_name(prefix)),
         None => (usize::MAX, OTHER.to_string()),
     }
 }
@@ -337,12 +339,20 @@ fn tool_group(
     d
 }
 
+/// The place in [`STATES`] a tool's card shows as picked. The gateway sends
+/// what a tool may do now; where nobody set that for the tool itself, the
+/// pick is Default.
+fn picked(tool: &ToolPermission) -> usize {
+    let own = tool.locked || tool.has_override();
+    STATES
+        .iter()
+        .position(|(state, _)| own && *state == tool.state)
+        .unwrap_or(0)
+}
+
 fn tool_card(s: &State, k: &Kit, id: &str, tool: &ToolPermission) -> El {
     let p = &s.palette;
-    let selected = STATES
-        .iter()
-        .position(|(state, _)| *state == tool.state)
-        .unwrap_or(0);
+    let selected = picked(tool);
     let labels: Vec<&str> = STATES.iter().map(|(_, label)| *label).collect();
     let pick_id = id.to_string();
     let segments = segmented(
@@ -355,9 +365,14 @@ fn tool_card(s: &State, k: &Kit, id: &str, tool: &ToolPermission) -> El {
     let status = if tool.locked {
         "Locked"
     } else if tool.has_override() {
-        "Custom"
+        "Changed"
     } else {
-        "Follows switch"
+        // Default, and what that comes to now.
+        match tool.state {
+            SettingsToolPermissionState::AskEachTime => "Asks first",
+            SettingsToolPermissionState::Disabled => "Off",
+            _ => "Allowed",
+        }
     };
     col()
         .key(format!("tool-card-{id}"))
@@ -482,6 +497,7 @@ mod tests {
         assert_eq!(group_of("builtin.zzz_unknown").1, OTHER);
         assert_eq!(group_of("ironclaw.memory.search").1, "Memory and skills");
         assert_eq!(group_of("slack.send_message").1, "Slack");
+        assert_eq!(group_of("github.get_repo").1, "GitHub");
         assert_eq!(humanize("builtin.apply_patch"), "Edit files");
         assert_eq!(humanize("github.get_repo"), "Get repo");
         // What ZLO answers itself, by what it does.
@@ -489,5 +505,22 @@ mod tests {
         assert_eq!(group_of("builtin.t3_schedule").1, "Automations");
         assert_eq!(group_of("builtin.t3_files").1, "Files and documents");
         assert_eq!(humanize("builtin.t3_delegate"), "Hand over a task");
+    }
+
+    /// A tool nobody set showed "Allow" picked: what the switch makes of
+    /// it, not a choice of the person's.
+    #[test]
+    fn only_a_choice_shows_as_picked() {
+        let tool = |state, source: &str, locked| -> ToolPermission {
+            serde_json::from_value(serde_json::json!({
+                "name": "github.get_repo", "description": "", "state": state,
+                "default_state": "ask_each_time", "effective_source": source, "locked": locked,
+            }))
+            .expect("a tool")
+        };
+        let shown = |t: &ToolPermission| STATES[picked(t)].1;
+        assert_eq!(shown(&tool("always_allow", "global", false)), "Default");
+        assert_eq!(shown(&tool("always_allow", "override", false)), "Allow");
+        assert_eq!(shown(&tool("ask_each_time", "locked", true)), "Ask");
     }
 }
