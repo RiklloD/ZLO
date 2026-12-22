@@ -214,6 +214,7 @@ fn a_panel_scrolls_under_the_hand_and_the_garden_behind_it_stays() {
             goal_objective: None,
             outcome: Some("It is done.".into()),
             outcome_source: None,
+            made: Vec::new(),
             settled_at: fixtures::NOW - i * 3_600_000,
             last_activity_at: fixtures::NOW,
             task_count: 0,

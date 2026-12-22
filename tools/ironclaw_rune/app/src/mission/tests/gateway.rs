@@ -82,6 +82,7 @@ fn nova_can_fly_the_camera_and_open_a_sheet() {
             pending_start: None,
             message: None,
             place: None,
+            file: None,
         };
         rt.update(move |s, tx| present(s, &to, tx));
         rt.frame(TICK);
@@ -163,6 +164,7 @@ fn nova_can_bring_the_left_column_out_on_a_place() {
             serde_json::from_value(serde_json::json!({"action": "open_place"})).expect("one");
         let to = MissionPresentDirective {
             place: Some(place),
+            file: None,
             ..to
         };
         rt.update(move |s, tx| present(s, &to, tx));

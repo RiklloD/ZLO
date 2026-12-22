@@ -12,14 +12,14 @@
 
 use rune::{Cursor, El, Tx, col, el, row, text};
 use rune_kit::Kit;
-use zlo_client::mission::{MapProjectState, MapTaskState, MissionLedgerRow};
+use zlo_client::mission::{MadeFile, MapProjectState, MapTaskState, MissionLedgerRow};
 use zlo_client::orchestration::TaskStatus;
 use zlo_client::transcript::Row;
 
 use super::model::NodeId;
 use super::pane::{self, Face, GUTTER, WORD_PAD, word};
 use super::sky::{Sign, sign_of};
-use super::{afar, ask, ledger, live, optics, words};
+use super::{afar, ask, ledger, live, made, optics, words};
 use crate::state::{Page, State};
 
 /// The open sheet. The body it stands beside is `MissionState::selected`.
@@ -270,6 +270,8 @@ struct Facts {
     unread: bool,
     idle: bool,
     live_subagents: u32,
+    /// The documents its result hands over, and the thread that made them.
+    made: Option<(String, Vec<MadeFile>)>,
 }
 
 /// What the history said of settled work the map no longer lists.
@@ -286,6 +288,7 @@ fn past_facts(s: &State, past: &MissionLedgerRow) -> Facts {
         computer,
         outcome: past.outcome.as_deref().map(words::gist),
         goal: past.goal_objective.clone(),
+        made: (!past.made.is_empty()).then(|| (past.thread_id.clone(), past.made.clone())),
         ..Facts::default()
     }
 }
@@ -362,6 +365,14 @@ fn facts(s: &State, sheet: &Sheet) -> Option<Facts> {
                 .any(|t| t.state == MapTaskState::NewResult),
         idle: task.is_none() && project.state == MapProjectState::Parked && sign == Sign::Still,
         live_subagents: task.map_or(project.live_subagents, |t| t.live_subagents),
+        made: {
+            let id = match task {
+                Some(t) => NodeId::Task(t.thread_id.clone()),
+                None => NodeId::Project(project.project_id.clone()),
+            };
+            let made = made::of(s, &id).filter(|_| !working);
+            made.map(|(thread, made)| (thread.to_string(), made.to_vec()))
+        },
     })
 }
 
@@ -599,6 +610,9 @@ fn brief(s: &State, f: &Facts, k: &Kit) -> El {
                 .wrap(),
         );
         told = true;
+    }
+    if let Some((thread, made)) = &f.made {
+        story = story.children(made::slips(s, "mc-sheet", thread, made));
     }
     if told {
         body = body.child(story);

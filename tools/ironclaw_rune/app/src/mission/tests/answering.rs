@@ -44,6 +44,7 @@ fn directive(action: MissionPresentAction) -> MissionPresentDirective {
         pending_start: None,
         message: None,
         place: None,
+        file: None,
     }
 }
 

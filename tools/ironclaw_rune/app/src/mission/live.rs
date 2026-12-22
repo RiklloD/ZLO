@@ -562,6 +562,22 @@ pub fn present(s: &mut State, directive: &MissionPresentDirective, tx: &mut Tx) 
                 super::desk::show(s, place, tx);
             }
         }
+        MissionPresentAction::OpenFile => {
+            let (Some(thread), Some(path)) = (&directive.thread_id, &directive.file) else {
+                return;
+            };
+            // Only what the garden itself says was made there; of work put
+            // away, the history shows it.
+            let made = node_for(s, thread).and_then(|id| super::made::of(s, &id));
+            let file = made.and_then(|(_, made)| made.iter().find(|f| &f.path == path).cloned());
+            match file {
+                Some(file) => super::made::open(s, thread, &file, tx),
+                None => {
+                    let whose = directive.profile_id.as_deref();
+                    super::ledger::open_on(s, whose, thread, tx);
+                }
+            }
+        }
         // What a newer gateway asks for and this app cannot do changes
         // nothing.
         MissionPresentAction::Unknown
@@ -957,7 +973,7 @@ pub(super) fn asked_of(s: &State, request: &Request) -> Who {
 
 /// Run `f` on the computer `who` names; `done` lands on the UI thread and is
 /// dropped if that connection changed meanwhile.
-fn ask<F, Fut, T>(
+pub(super) fn ask<F, Fut, T>(
     s: &State,
     who: &Who,
     f: F,

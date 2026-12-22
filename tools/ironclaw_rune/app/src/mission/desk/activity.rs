@@ -13,7 +13,7 @@ use crate::design::motion;
 use crate::icons;
 use crate::mission::model::NodeId;
 use crate::mission::sky::Sign;
-use crate::mission::{optics, pane, phrase, words};
+use crate::mission::{made, optics, pane, phrase, words};
 use crate::state::State;
 
 /// The planet at a row's start.
@@ -99,17 +99,25 @@ fn said(s: &State, sign: Sign, thing: &Thing) -> El {
     );
     match (sign, &thing.said) {
         // A finding is read here, or enough of it to know.
-        (Sign::News | Sign::Broken, Some(found)) => words.child(
-            text(found.clone())
-                .font(optics::line())
-                .color(muted)
-                .w_full()
-                .wrap_anywhere()
-                .max_lines(2),
-        ),
+        (Sign::News | Sign::Broken, Some(found)) => words
+            .child(
+                text(found.clone())
+                    .font(optics::line())
+                    .color(muted)
+                    .w_full()
+                    .wrap_anywhere()
+                    .max_lines(2),
+            )
+            .children(slips(s, thing)),
         (_, Some(doing)) => words.child(parts::under(vec![(doing.clone(), muted)])),
         (_, None) => words.child(parts::under(vec![(thing.profile.clone(), muted)])),
     }
+}
+
+/// What it made, to be opened from here.
+fn slips(s: &State, thing: &Thing) -> Option<El> {
+    let (thread, made) = thing.made.as_ref()?;
+    made::slips(s, &format!("mc-now-{}", thing.id.key()), thread, made)
 }
 
 fn line(s: &State, sign: Sign, thing: Thing) -> El {

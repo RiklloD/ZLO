@@ -52,6 +52,7 @@ pub mod keys;
 pub mod ledger;
 mod listen;
 pub mod live;
+mod made;
 pub mod model;
 mod names;
 pub mod nova;

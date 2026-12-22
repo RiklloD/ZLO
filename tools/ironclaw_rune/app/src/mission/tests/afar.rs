@@ -209,6 +209,7 @@ fn history_is_every_computers_and_what_is_picked_from_it_is_asked_there() {
                 goal_objective: None,
                 outcome: None,
                 outcome_source: None,
+                made: Vec::new(),
                 settled_at: fixtures::NOW - hours * 3_600_000,
                 last_activity_at: 0,
                 task_count: 0,

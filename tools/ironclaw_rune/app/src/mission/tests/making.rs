@@ -1,0 +1,136 @@
+//! What agents made: a document a result hands over is opened from wherever
+//! the result is shown, on the computer it is on, and nothing else is.
+
+use rune::Key;
+use zlo_client::mission::{MissionPresentAction, MissionPresentDirective};
+
+use super::super::desk::{Place, scenes};
+use super::super::{fixtures, live, made, sheet};
+use super::*;
+
+const CHAPTER: &str = "/home/sam/Documents/Chapter 3.docx";
+const FIGURES: &str = "/home/sam/Documents/Figures 3.1 to 3.3.pdf";
+
+/// Which thread was asked for which file, so far.
+fn opened(rt: &Runtime<State>) -> Vec<(&str, &str)> {
+    let asked = rt.state.mission.desk.asked.iter();
+    asked
+        .filter_map(|(thread, x)| Some((thread.as_str(), x.strip_prefix("open ")?)))
+        .collect()
+}
+
+fn toast(rt: &Runtime<State>) -> String {
+    let toast = rt.state.mission.toast.as_ref();
+    toast.map(|t| t.text.clone()).unwrap_or_default()
+}
+
+#[test]
+fn a_document_opens_from_the_list_the_sheet_and_the_way_through() {
+    let from = Some(("thesis-ch3", CHAPTER));
+    let mut rt = sized((1280., 1200.), |s| scenes::day(s, Place::Activity));
+    let slip = "mc-now-project-thesis-ch3-made-0";
+    let slip = rt
+        .elements()
+        .iter()
+        .find(|e| e.path.ends_with("-made-0"))
+        .map_or(slip.to_string(), |e| {
+            e.path.rsplit('/').next().unwrap_or(slip).to_string()
+        });
+    rt.click(&slip);
+    land(&mut rt);
+    assert_eq!(opened(&rt).first().copied(), from);
+    assert_eq!(toast(&rt), "Opening Chapter 3.docx");
+    let m = &rt.state.mission;
+    assert!(
+        m.sheet.is_none() && m.focus.is_none(),
+        "only the file opened"
+    );
+
+    let mut rt = runtime(fixtures::sheet_result);
+    land(&mut rt);
+    rt.click("mc-sheet-made-1");
+    land(&mut rt);
+    assert_eq!(opened(&rt), [("thesis-ch3", FIGURES)]);
+    assert!(
+        rt.state.mission.sheet.is_some(),
+        "the person still reads it"
+    );
+
+    let mut rt = runtime(super::super::chrome_scenes::round);
+    land(&mut rt);
+    while !shown(&rt, "mc-round-end") {
+        if rt.state.mission.selected == Some(project("thesis-ch3")) {
+            typed(&mut rt, "o");
+        }
+        typed(&mut rt, " ");
+        land(&mut rt);
+    }
+    assert_eq!(opened(&rt), [("thesis-ch3", CHAPTER)]);
+}
+
+#[test]
+fn work_put_away_still_hands_over_what_it_made() {
+    let mut rt = runtime(|s| {
+        calm(s);
+        let mut row = fixtures::ledger_rows("zlo").remove(0);
+        row.thread_id = "old".into();
+        row.made = vec![fixtures::file("Notes.pdf")];
+        sheet::open_past(s, row, &mut rune::Tx::default());
+    });
+    land(&mut rt);
+    rt.click("mc-sheet-made-0");
+    assert_eq!(opened(&rt), [("old", "/home/sam/Documents/Notes.pdf")]);
+}
+
+#[test]
+fn a_file_on_a_computer_that_is_away_says_where_it_is() {
+    let mut rt = runtime(|s| {
+        calm(s);
+        let mut there = fixtures::empty();
+        let mut one = fixtures::project(
+            "afar",
+            "Afar",
+            zlo_client::mission::MapProjectState::CompleteUnread,
+            vec![],
+        );
+        one.made = vec![fixtures::file("Talk.pptx")];
+        there.profiles = vec![fixtures::profile("uni", "Uni", 0, vec![one])];
+        live::take(s, None, "Mac", true, fixtures::day());
+        live::stand_in(s, "studio", "Studio", true, there);
+    });
+    rt.update(|s, tx| {
+        let file = fixtures::file("Talk.pptx");
+        made::open(s, "afar", &file, tx);
+    });
+    assert_eq!(toast(&rt), "Talk.pptx is on Studio, which is away.");
+    assert!(opened(&rt).is_empty());
+}
+
+/// Nova opens a document by asking the app: it opens what the garden says was
+/// made there. Any other path, whoever sent it, only leads to the work.
+#[test]
+fn nova_opens_what_was_made_and_no_other_file() {
+    let mut rt = runtime(calm);
+    let mut ask = |thread: &str, file: &str| {
+        let to = MissionPresentDirective {
+            action: MissionPresentAction::OpenFile,
+            profile_id: Some("thesis".into()),
+            thread_id: Some(thread.into()),
+            attention_ref: None,
+            nova_suggestion: None,
+            pending_start: None,
+            message: None,
+            place: None,
+            file: Some(file.into()),
+        };
+        rt.update(move |s, tx| live::present(s, &to, tx));
+        rt.frame(TICK);
+        let history = rt.state.mission.ledger.is_some();
+        let n = opened(&rt).len();
+        key(&mut rt, Key::Escape);
+        (n, history)
+    };
+    assert_eq!(ask("thesis-ch3", FIGURES), (1, false));
+    assert_eq!(ask("thesis-ch3", "/etc/passwd.pdf"), (1, true));
+    assert_eq!(ask("gone", CHAPTER), (1, true));
+}

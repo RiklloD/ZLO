@@ -1,11 +1,11 @@
 //! What is going on everywhere, on every computer: what waits on the
 //! person, what broke, what has something new to read, what is running.
 
-use zlo_client::mission::{AttentionItem, AttentionKind, MapProjectState, MapTaskState};
+use zlo_client::mission::{AttentionItem, AttentionKind, MadeFile, MapProjectState, MapTaskState};
 
 use crate::mission::model::NodeId;
 use crate::mission::sky::Sign;
-use crate::mission::{queue, words};
+use crate::mission::{made, queue, words};
 use crate::state::State;
 
 /// One thing going on.
@@ -18,6 +18,8 @@ pub struct Thing {
     pub title: String,
     pub said: Option<String>,
     pub since: Option<i64>,
+    /// The documents it hands over, and the thread that made them.
+    pub made: Option<(String, Vec<MadeFile>)>,
     /// The question it stands for: a press goes to that one.
     pub ask: Option<AttentionItem>,
 }
@@ -53,6 +55,7 @@ pub fn groups(s: &State) -> Vec<(Sign, Vec<Thing>)> {
                 .map(|why| words::brief(&words::told(why).0))
                 .or_else(|| Some(queue::headline(s, &stack))),
             since: stack.iter().map(|a| a.raised_at).min(),
+            made: None,
             ask: Some(first.clone()),
         };
         if stopped { &mut broken } else { &mut asks }.push(thing);
@@ -68,17 +71,20 @@ pub fn groups(s: &State) -> Vec<(Sign, Vec<Thing>)> {
                 title: title.to_string(),
                 said,
                 since,
+                made: None,
                 ask: None,
+            };
+            let handed = |id: NodeId, thing: Thing| {
+                let made = made::of(s, &id).map(|(t, made)| (t.to_string(), made.to_vec()));
+                Thing { made, ..thing }
             };
             // A finished project speaks for its tasks.
             let finished = project.state == MapProjectState::CompleteUnread;
             if finished {
-                news.push(thing(
-                    NodeId::Project(project.project_id.clone()),
-                    &project.title,
-                    project.outcome.as_deref().map(words::brief),
-                    Some(project.last_activity_at),
-                ));
+                let id = NodeId::Project(project.project_id.clone());
+                let said = project.outcome.as_deref().map(words::brief);
+                let at = Some(project.last_activity_at);
+                news.push(handed(id.clone(), thing(id, &project.title, said, at)));
             }
             let working = project
                 .tasks
@@ -118,7 +124,8 @@ pub fn groups(s: &State) -> Vec<(Sign, Vec<Thing>)> {
                 match task.state {
                     MapTaskState::NeedsYou if !known(&asks) => asks.push(one(None)),
                     MapTaskState::NewResult if !finished => {
-                        news.push(one(words::task_line(map, task, now)));
+                        let id = NodeId::Task(task.thread_id.clone());
+                        news.push(handed(id, one(words::task_line(map, task, now))));
                     }
                     MapTaskState::Working if !known(&asks) && !known(&broken) => {
                         busy.push(one(words::task_line(map, task, now)))

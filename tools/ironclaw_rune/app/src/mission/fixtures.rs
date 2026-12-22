@@ -5,8 +5,8 @@
 use zlo_client::approval_prompt::ApprovalAsk;
 use zlo_client::inbox::InboxEngine;
 use zlo_client::mission::{
-    AttentionChoice, AttentionItem, AttentionKind, MapProfile, MapProject, MapProjectState,
-    MapTask, MapTaskState, MissionMap, MissionPendingStart, TaskHeat,
+    AttentionChoice, AttentionItem, AttentionKind, MadeFile, MapProfile, MapProject,
+    MapProjectState, MapTask, MapTaskState, MissionMap, MissionPendingStart, TaskHeat,
 };
 use zlo_client::transcript::Row;
 
@@ -35,6 +35,7 @@ pub fn task(id: &str, title: &str, state: MapTaskState) -> MapTask {
         limit_reset_at: None,
         outcome: None,
         outcome_source: None,
+        made: Vec::new(),
         live_verb: None,
         engine: engine(),
         runs_on: None,
@@ -53,6 +54,14 @@ fn verb(mut t: MapTask, verb: &str, subagents: u32) -> MapTask {
     t
 }
 
+/// A document an agent made.
+pub fn file(name: &str) -> MadeFile {
+    MadeFile {
+        name: name.into(),
+        path: format!("/home/sam/Documents/{name}"),
+    }
+}
+
 fn outcome(mut t: MapTask, text: &str) -> MapTask {
     t.outcome = Some(text.into());
     t
@@ -68,6 +77,7 @@ pub fn project(id: &str, title: &str, state: MapProjectState, tasks: Vec<MapTask
         state,
         outcome: None,
         outcome_source: None,
+        made: Vec::new(),
         live_verb: None,
         working_since: None,
         last_activity_at: NOW - 5 * MINUTE,
@@ -361,6 +371,7 @@ pub fn day() -> MissionMap {
         ],
     );
     chapter.outcome = Some("Chapter 3 is drafted at 4,100 words with three figures.".into());
+    chapter.made = vec![file("Chapter 3.docx"), file("Figures 3.1 to 3.3.pdf")];
     let thesis = profile("thesis", "Thesis", 3, vec![chapter]);
 
     let mut homelab = profile("homelab", "Homelab", 6, Vec::new());
@@ -661,6 +672,7 @@ pub fn ledger_rows(profile_id: &str) -> Vec<zlo_client::mission::MissionLedgerRo
             goal_objective: goal.map(str::to_string),
             outcome: Some(outcome.into()),
             outcome_source: None,
+            made: Vec::new(),
             settled_at: NOW - ago,
             last_activity_at: NOW - ago - 20 * MINUTE,
             task_count: tasks,

@@ -18,7 +18,7 @@ use zlo_client::mission::{
 
 use super::asking::{self, PLATE_H, Weight};
 use super::model::NodeId;
-use super::{bar, nova, optics, phrase, queue, sheet, stage, talk, words};
+use super::{bar, made, nova, optics, phrase, queue, sheet, stage, talk, words};
 use crate::chat::side::browser;
 use crate::state::State;
 
@@ -516,8 +516,22 @@ fn page(s: &State, id: &NodeId) -> Option<(String, String)> {
     Some((name, url))
 }
 
-/// Open that page (`O`).
+/// What there is to look at itself: the first document the result hands
+/// over, else the first page it points at.
+fn shown(s: &State, id: &NodeId) -> Option<String> {
+    let file = made::of(s, id).and_then(|(_, made)| made.first());
+    file.map(|f| made::short(&f.name))
+        .or_else(|| page(s, id).map(|(name, _)| name))
+}
+
+/// Open that (`O`).
 pub(super) fn look(s: &mut State, tx: &mut Tx) -> bool {
+    let made = telling(s).and_then(|id| made::of(s, id));
+    if let Some((thread, file)) = made.and_then(|(t, made)| Some((t.to_string(), made.first()?))) {
+        let file = file.clone();
+        made::open(s, &thread, &file, tx);
+        return true;
+    }
     let Some((_, url)) = telling(s).and_then(|id| page(s, id)) else {
         return false;
     };
@@ -678,7 +692,7 @@ pub(super) fn view(s: &State, width: f32) -> Vec<El> {
             Weight::Primary,
             next,
         ));
-        if let Some((name, _)) = page(s, id) {
+        if let Some(name) = shown(s, id) {
             let label = format!("Open {name}");
             plates = plates.child(act(s, "mc-round-look", label, "O", Weight::Plain, look));
         }

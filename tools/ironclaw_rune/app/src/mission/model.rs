@@ -334,6 +334,7 @@ impl Store {
             state: MapProjectState::Planning,
             outcome: None,
             outcome_source: None,
+            made: Vec::new(),
             live_verb: Some("Starting".into()),
             working_since: Some(now_ms),
             last_activity_at: now_ms,
