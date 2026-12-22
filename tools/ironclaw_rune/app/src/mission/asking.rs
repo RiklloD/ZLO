@@ -283,8 +283,8 @@ fn question(s: &State, x: &Up, width: f32) -> Set {
 fn why(s: &State, x: &Up, width: f32) -> Option<Set> {
     let words = match &x.signal {
         Signal::Start(confirm) => match &confirm.message {
-            Some(message) => format!("{message} Approvals stay on."),
-            None => "A new project. Approvals stay on.".to_string(),
+            Some(message) => message.clone(),
+            None => "A new project, at its profile's own access.".to_string(),
         },
         Signal::Decision(stack) => {
             let first = stack.first()?;
