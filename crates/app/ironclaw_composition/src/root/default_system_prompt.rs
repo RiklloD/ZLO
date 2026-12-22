@@ -184,12 +184,40 @@ impl DefaultSystemPromptIdentitySource {
     }
 }
 
+/// SHA-256 of each default ZLO has written before today's. A file that still
+/// holds one was never edited, so it is ours to bring up to date; when the
+/// default changes, the hash it had is added here.
+const EARLIER_DEFAULTS: &[&str] = &[
+    "162a740df3cfc71b2d1e3919e315d22de13f0a8d053a1df008ed82e408296f7a",
+    "3f8650433b6956cf81cd857198c64824f5b7f49b998abeb248858e07b9ac8ff6",
+];
+
+/// Write the default prompt where a person can edit it. What they edited
+/// stays theirs; one they never touched follows the app's.
 pub(crate) fn seed_default_system_prompt(
     storage_root: &Path,
     path: &Path,
 ) -> Result<(), DefaultSystemPromptError> {
+    seed_or_follow(storage_root, path, EARLIER_DEFAULTS)
+}
+
+fn seed_or_follow(
+    storage_root: &Path,
+    path: &Path,
+    earlier: &[&str],
+) -> Result<(), DefaultSystemPromptError> {
     if path.symlink_metadata().is_ok() {
-        validate_default_system_prompt(storage_root, path)?;
+        let content = read_default_system_prompt(storage_root, path)?;
+        let hash = ironclaw_common::hashing::sha256_hex(content.as_bytes());
+        if earlier.contains(&hash.as_str()) {
+            std::fs::write(path, DEFAULT_SYSTEM_PROMPT).map_err(|source| {
+                DefaultSystemPromptError::Io {
+                    path: path.to_path_buf(),
+                    source,
+                }
+            })?;
+            validate_default_system_prompt(storage_root, path)?;
+        }
         return Ok(());
     }
     if let Some(parent) = path.parent() {

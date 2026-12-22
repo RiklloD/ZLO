@@ -606,3 +606,34 @@ fn default_system_prompt_rejects_symlink() {
 
     assert!(error.to_string().contains("must not be a symlink"));
 }
+
+/// An install from August kept August's prompt for good: nobody had
+/// touched it, and nothing ever brought it up to date.
+#[test]
+fn a_default_nobody_edited_follows_the_apps_and_an_edited_one_stays() {
+    // When this fails you changed the default: put the hash it had into
+    // `EARLIER_DEFAULTS`, and the new one here.
+    let today = ironclaw_common::hashing::sha256_hex(DEFAULT_SYSTEM_PROMPT.as_bytes());
+    assert_eq!(
+        today,
+        "d424d8f7bbbf4ce94ad126a8cb3e913a44501246461926d260a0779ead77fc44"
+    );
+    assert!(!EARLIER_DEFAULTS.contains(&today.as_str()));
+
+    let august = "You are an agent.\n";
+    let hash = ironclaw_common::hashing::sha256_hex(august.as_bytes());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("default-system.md");
+    let seeded = |content: Option<&str>| {
+        match content {
+            Some(content) => std::fs::write(&path, content).unwrap(),
+            None => std::fs::remove_file(&path).unwrap(),
+        }
+        seed_or_follow(dir.path(), &path, &[&hash]).unwrap();
+        std::fs::read_to_string(&path).unwrap()
+    };
+    assert_eq!(seeded(Some(august)), DEFAULT_SYSTEM_PROMPT);
+    let mine = format!("{august}\nAlways answer in verse.\n");
+    assert_eq!(seeded(Some(&mine)), mine);
+    assert_eq!(seeded(None), DEFAULT_SYSTEM_PROMPT);
+}
