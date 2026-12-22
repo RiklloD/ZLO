@@ -95,7 +95,7 @@ test "a_stream_that_stops_carrying_frames_is_dead" {
         let c = zlo.client.loopback.client_of(listener)?
         let spec = zlo.client.StreamSpec { path: "/events", connection_id: "p", frame_silence_ms: 120 }
         scope {
-            let server = fork { zlo.client.loopback.serve_stalled(listener, "$OPEN$KEEP_ALIVE") }
+            let server = fork { zlo.client.loopback.serve_stalled(listener, "$OPEN$KEEP_ALIVE", 100) }
             let frames: u64 = 0
             let waits: u64 = 0
             let end = c.follow(spec, 1, std.tasks.scope_token(), { s =>
@@ -131,5 +131,38 @@ test "a_200_that_fails_at_once_backs_off" {
                 assert seen == [.Connecting, .Live, .Reconnecting { attempt: 1, delay_secs: 1 }]
             }
         }
+    }
+}
+
+/// How long a stream that carries only `comments` comments stays open when 150 ms
+/// of silence mean a dead connection, in milliseconds.
+priv fn open_for_ms(comments: u64) -> u64 needs { zlo.client.Wire } fails { std.sys.IoError, zlo.client.Failure } {
+    let listener = zlo.client.loopback.listen()?
+    defer std.sys.Net.close_quiet(move listener)
+    let c = zlo.client.loopback.client_of(listener)?
+    let spec = zlo.client.StreamSpec { path: "/events", connection_id: "p", activity_ms: 150 }
+    let live: u64 = 0
+    let ended: u64 = 0
+    scope {
+        let server = fork { zlo.client.loopback.serve_stalled(listener, OPEN, comments) }
+        let _ = c.follow(spec, 1, std.tasks.scope_token(), { s =>
+            if s is .Live { live = std.sys.Clock.now() }
+            if s is .Reconnecting { .. } { ended = std.sys.Clock.now() }
+            ended == 0
+        }, { _ => true })
+        let _ = std.tasks.Task.join_ok(move server)
+    }
+    (ended - live) / 1_000_000
+}
+
+/// Comments produce no event, but they prove the connection lives.
+test "comment_heartbeats_keep_an_idle_stream_alive" {
+    provide { zlo.client.loopback.Real } { assert open_for_ms(20)? >= 400 }
+}
+
+test "a_silent_transport_still_times_out" {
+    provide { zlo.client.loopback.Real } {
+        let ms = open_for_ms(0)?
+        assert ms >= 140 && ms < 2_000
     }
 }

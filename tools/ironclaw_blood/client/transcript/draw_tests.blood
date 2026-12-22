@@ -18,7 +18,7 @@ priv fn check_refresh(mut list: RowList, t: Transcript) -> Refreshed needs { std
 
 test "a real turn decodes and folds into its rows" {
     let t = Transcript.new()
-    let list = RowList {}
+    let list = RowList.new()
     let reloads: u64 = 0
     for data in zlo.client.captured.TURN_FRAMES {
         let applied = t.apply(zlo.client.wire.read_event(data)?, NOW)
@@ -39,9 +39,19 @@ test "a real turn decodes and folds into its rows" {
     assert t.turn_spans().len() == 1
 }
 
+test "a CLI's joined reply is not drawn again beside its parts" {
+    let t = Transcript.new()
+    load(mut t, "[${msg("m1", 1, "user", RUN, "go", ",'created_at':1000")},${msg("m2", 2, "assistant", RUN, "One.", ",'created_at':2000")},${msg("m3", 3, "assistant", RUN, "Two.", ",'created_at':3000")}]")?
+    feed(mut t, "[{'text':{'id':'text:$RUN:all','run_id':'$RUN','body':'One.\\n\\nTwo.','narration':true}}]")?
+    assert shape(t) == "user:go\nreply:One.\nreply:Two."
+    feed(mut t, "[{'text':{'id':'text:$RUN:all','run_id':'$RUN','body':'One.\\n\\nTwo.\\n\\nThree.','narration':false}}]")?
+    // Text that runs past what is stored is the bubble, below.
+    assert shape(t) == "user:go\nreply:One.\nreply:Two.\nreply:One.\n\nTwo.\n\nThree."
+}
+
 test "only the row that streams is rebuilt" {
     let t = Transcript.new()
-    let list = RowList {}
+    let list = RowList.new()
     load_turn(mut t, "")?
     status(mut t, "running")?
     tool(mut t, "completed")?
@@ -62,7 +72,7 @@ test "only the row that streams is rebuilt" {
 
 test "a row that moves keeps its content" {
     let t = Transcript.new()
-    let list = RowList {}
+    let list = RowList.new()
     load(mut t, "[${msg("m1", 1, "user", RUN, "go", ",'created_at':1000")},${msg("m2", 2, "assistant", RUN, "Done.", ",'created_at':2000")}]")?
     check_refresh(mut list, t)
     let reply = list.revs[1]
@@ -79,7 +89,7 @@ test "a row that moves keeps its content" {
 /// in its print, or the kept list would show something stale here.
 test "the kept list never goes stale" {
     let t = Transcript.new()
-    let list = RowList {}
+    let list = RowList.new()
     load(mut t, "[${msg("m1", 1, "user", RUN, "go", ",'created_at':${NOW - 100}")}]")?
     check_refresh(mut list, t)
     let steps: Vec<str> = [
@@ -150,4 +160,45 @@ test "the kept list never goes stale" {
     check_refresh(mut list, t)
     // Every kind of row took part.
     assert list.rows.len() > 15
+}
+
+/// 300 stored turns and a running one with 200 calls.
+priv fn long_thread() -> Transcript fails { std.json.Bad } {
+    let t = Transcript.new()
+    let body = std.text.repeat("A sentence of the answer. ", 80)
+    let messages: Vec<str> = []
+    for i in 0..300u64 {
+        messages.push(msg("u$i", i * 2 + 1, "user", "run-$i", "question $i", ",'created_at':${i * 1000 + 1}"))
+        messages.push(msg("a$i", i * 2 + 2, "assistant", "run-$i", "$i $body", ",'created_at':${i * 1000 + 500}"))
+    }
+    messages.push(msg("u", 700, "user", RUN, "go", ",'created_at':400000"))
+    load(mut t, "[${std.text.join(messages, ",")}]")?
+    status(mut t, "running")?
+    for i in 0..200u64 {
+        feed(mut t, "[{'text':{'id':'text:$RUN:$i','run_id':'$RUN','body':'Step $i, then the next one.','narration':true}},{'capability_activity':{'invocation_id':'c$i','turn_run_id':'$RUN','capability_id':'cli.bash','status':'completed','input_summary':'cat file-$i.md'}}]")?
+    }
+    t
+}
+
+/// A streamed frame moves its text into the transcript and rebuilds one row of a
+/// thousand: about 70 µs in a release build, most of it finding the order.
+test "a streamed frame costs little in a long thread" {
+    let t = long_thread()?
+    let list = RowList.new()
+    list.refresh(t)
+    assert list.rows.len() == 1001
+    let body = std.text.repeat("word ", 4000)
+    text_update(mut t, body, false, 9_999)?
+    list.refresh(t)
+    let frame = event("{'type':'projection_update','state':{'thread_id':'t1','items':[{'text':{'id':'text:$RUN:9999','run_id':'$RUN','body':'$body and more'}}]}}")?
+    let before = std.perf.heap_allocs()
+    t.apply(move frame, NOW)
+    assert std.perf.heap_allocs() - before <= 4
+    let did = list.refresh(t)
+    assert did == Refreshed { first: 1001, rebuilt: 1, changed: true }
+    assert std.perf.heap_allocs() - before <= 100
+    // Nothing new: nothing at all.
+    let idle = std.perf.heap_allocs()
+    list.refresh(t)
+    assert std.perf.heap_allocs() == idle
 }

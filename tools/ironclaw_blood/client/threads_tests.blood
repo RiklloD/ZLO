@@ -36,8 +36,8 @@ priv fn make_calls(c: zlo.client.Client) needs { zlo.client.Wire, std.test.Asser
     let threads = list_threads(c, 20, .Some("a b"))?
     assert threads.threads.is_empty() && (threads.next_cursor ?? "") == "n"
     delete_thread(c, "t/1")?
-    resolve_gate(c, "t", "r", "gate:auth:1", .Decline)?
-    let ack = send_words(c, "web-app", "t", "hello", "id-1")?
+    resolve_gate(c, GateAt { thread_id: "t", run_id: "r", gate_ref: "gate:auth:1" }, .Decline)?
+    let ack = send_words(c, "web-app", "t", Outgoing { id: "id-1", words: "hello" })?
     assert ack.landed() is .Started && (ack.run_id ?? "") == "r1"
     assert std.text.from_utf8_lossy(attachment_bytes(c, "t", "m", "f 1")?) == "bytes"
     assert thread_label(c, "t")? == "Water plants"

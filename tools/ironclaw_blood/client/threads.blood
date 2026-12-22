@@ -10,6 +10,14 @@ pub enum GateDecision {
     Decline
 }
 
+/// Where a gate or a question is: what an answer to it is sent to.
+@derive(std.Eq, std.Show)
+pub struct GateAt { pub thread_id: str, pub run_id: str, pub gate_ref: str }
+
+/// Words under the id the gateway takes once (a [[zlo.client.action_id]]).
+@derive(std.Eq)
+pub struct Outgoing { pub id: str, pub words: str }
+
 @derive(std.Json)
 priv struct ActionBody { client_action_id: str }
 
@@ -138,11 +146,11 @@ pub fn send_message_with_roots(
     submit(c, channel, submit_body(thread_id, content, move attachments, move mention_roots, zlo.client.action_id()))?
 }
 
-/// Sends `words` under `id` (a [[zlo.client.action_id]]), which the gateway takes
-/// once: words whose answer never came can be sent again without arriving twice.
-pub fn send_words(c: zlo.client.Client, channel: str, thread_id: str, words: str, id: str) -> zlo.client.wire.SubmitAck
+/// Sends words under an id of the caller's: words whose answer never came can be
+/// sent again without arriving twice.
+pub fn send_words(c: zlo.client.Client, channel: str, thread_id: str, out: Outgoing) -> zlo.client.wire.SubmitAck
     needs { zlo.client.Wire } fails { zlo.client.Failure } {
-    submit(c, channel, submit_body(thread_id, words, [], [], id))?
+    submit(c, channel, submit_body(thread_id, out.words, [], [], out.id))?
 }
 
 priv fn submit(c: zlo.client.Client, channel: str, body: SubmitBody) -> zlo.client.wire.SubmitAck
@@ -175,9 +183,9 @@ pub fn retry_run(c: zlo.client.Client, thread_id: str, run_id: str)
     c.act(.Post, "${run_path(thread_id, run_id)}/retry", action())?
 }
 
-pub fn resolve_gate(c: zlo.client.Client, thread_id: str, run_id: str, gate_ref: str, decision: GateDecision)
+pub fn resolve_gate(c: zlo.client.Client, gate: GateAt, decision: GateDecision)
     needs { zlo.client.Wire } fails { zlo.client.Failure } {
-    post_resolution(c, thread_id, run_id, gate_ref, decision_body(decision, zlo.client.action_id()))?
+    post_resolution(c, gate, decision_body(decision, zlo.client.action_id()))?
 }
 
 priv fn decision_body(decision: GateDecision, id: str) -> ResolveBody {
@@ -190,9 +198,9 @@ priv fn decision_body(decision: GateDecision, id: str) -> ResolveBody {
 /// Rejects a pending approval and says what to do instead ("no, do X instead").
 /// Still a decline; the backend checks and bounds the text and hands it to the
 /// agent as the rejected call's result.
-pub fn resolve_gate_with_feedback(c: zlo.client.Client, thread_id: str, run_id: str, gate_ref: str, feedback: str)
+pub fn resolve_gate_with_feedback(c: zlo.client.Client, gate: GateAt, feedback: str)
     needs { zlo.client.Wire } fails { zlo.client.Failure } {
-    post_resolution(c, thread_id, run_id, gate_ref, feedback_body(feedback, zlo.client.action_id()))?
+    post_resolution(c, gate, feedback_body(feedback, zlo.client.action_id()))?
 }
 
 priv fn feedback_body(feedback: str, id: str) -> ResolveBody {
@@ -203,11 +211,9 @@ priv fn feedback_body(feedback: str, id: str) -> ResolveBody {
 }
 
 /// Answers a question gate, or dismisses it when there is no `answer`.
-pub fn answer_question(
-    c: zlo.client.Client, thread_id: str, run_id: str, gate_ref: str,
-    move answer: Option<zlo.client.wire.QuestionAnswer>,
-) needs { zlo.client.Wire } fails { zlo.client.Failure } {
-    post_resolution(c, thread_id, run_id, gate_ref, answer_body(move answer, zlo.client.action_id()))?
+pub fn answer_question(c: zlo.client.Client, gate: GateAt, move answer: Option<zlo.client.wire.QuestionAnswer>)
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    post_resolution(c, gate, answer_body(move answer, zlo.client.action_id()))?
 }
 
 priv fn answer_body(move answer: Option<zlo.client.wire.QuestionAnswer>, id: str) -> ResolveBody {
@@ -215,9 +221,9 @@ priv fn answer_body(move answer: Option<zlo.client.wire.QuestionAnswer>, id: str
     ResolveBody { client_action_id: id.clone(), resolution: resolution.clone(), answer }
 }
 
-priv fn post_resolution(c: zlo.client.Client, thread_id: str, run_id: str, gate_ref: str, body: ResolveBody)
+priv fn post_resolution(c: zlo.client.Client, gate: GateAt, body: ResolveBody)
     needs { zlo.client.Wire } fails { zlo.client.Failure } {
-    let path = "${run_path(thread_id, run_id)}/gates/${zlo.client.seg(gate_ref)}/resolve"
+    let path = "${run_path(gate.thread_id, gate.run_id)}/gates/${zlo.client.seg(gate.gate_ref)}/resolve"
     c.act(.Post, path, std.json.encode(body))?
 }
 

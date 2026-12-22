@@ -29,8 +29,9 @@ priv enum Src {
 
 priv struct Slot { src: Src, steer: Option<SteerMark> = .None }
 
-/// The live items of one run, in the order they came.
-priv struct Group { run: Option<u64>, items: Vec<u64> }
+/// The live items of one run, in the order they came, and when the earliest of
+/// them happened.
+priv struct Group { run: Option<u64>, items: Vec<u64>, first_at: i64 }
 
 /// The reply that stands for a run's live text, if one does.
 @derive(Copy, Eq)
@@ -55,8 +56,10 @@ priv struct Order {
     /// Each run's last visible stored reply with text, and with or without.
     reply: Vec<Option<u64>> = []
     last_reply: Vec<Option<u64>> = []
-    /// Every stored reply of a run, for matching live copies.
-    replies: Vec<Vec<u64>> = []
+    /// Every stored reply of a run, for matching live copies: the first by run,
+    /// then the next by stored message.
+    first_reply: Vec<Option<u64>> = []
+    next_reply: Vec<Option<u64>> = []
     /// Each run's first plan update and its newest.
     plan_first: Vec<Option<u64>> = []
     plan_newest: Vec<Option<u64>> = []
@@ -91,9 +94,9 @@ priv fn survey(t: Transcript) -> Order {
         done: Vec.filled(n, false), split: Vec.filled(n, false), last_at: Vec.filled(n, .None),
         drawn: Vec.filled(t.live.len(), false), lent: Vec.filled(t.live.len(), false),
         said: Vec.filled(t.stored.len(), false), segment_end: Vec.filled(t.stored.len(), .None),
+        first_reply: Vec.filled(n, .None), next_reply: Vec.filled(t.stored.len(), .None),
     }
     o.run_of.reserve(t.live.len())
-    for _ in 0..n { o.replies.push([]) }
     for i in 0..t.live.len() {
         let e = t.live[i]
         // A frame without a run id (some tool activity arrives bare) belongs to
@@ -105,13 +108,14 @@ priv fn survey(t: Transcript) -> Order {
             match o.group_of[by_run(e.run, t)] {
                 .Some(at) => at
                 .None => {
-                    o.groups.push(Group { run: e.run, items: [] })
+                    o.groups.push(Group { run: e.run, items: [], first_at: e.at })
                     o.group_of[by_run(e.run, t)] = .Some(o.groups.len() - 1)
                     o.groups.len() - 1
                 }
             }
         }
         o.groups[g].items.push(i)
+        o.groups[g].first_at = std.num.min<i64>(o.groups[g].first_at, e.at)
         o.run_of.push(o.groups[g].run)
         if e.item is .Plan(plan) {
             if e.run is .Some(no) {
@@ -125,6 +129,7 @@ priv fn survey(t: Transcript) -> Order {
         }
     }
     let last_user: Vec<Option<u64>> = Vec.filled(n, .None)
+    let newest_reply: Vec<Option<u64>> = Vec.filled(n, .None)
     for i in 0..t.stored.len() {
         let s = t.stored[i]
         let .Some(no) = s.run else { continue }
@@ -134,7 +139,10 @@ priv fn survey(t: Transcript) -> Order {
             last_user[no] = .Some(i)
         }
         if s.role is .Assistant {
-            if s.msg.content.is_some() { o.replies[no].push(i) }
+            if s.msg.content.is_some() {
+                match newest_reply[no] { .Some(prev) => { o.next_reply[prev] = .Some(i) }, .None => { o.first_reply[no] = .Some(i) } }
+                newest_reply[no] = .Some(i)
+            }
             if s.visible {
                 o.last_reply[no] = .Some(i)
                 if s.msg.content.is_some() { o.reply[no] = .Some(i) }
@@ -255,7 +263,9 @@ priv fn order_user(t: Transcript, ix: u64, active: Option<u64>, mut o: Order) {
             // only seen late.
             let ended_earlier = starts && s.run != .Some(r) && active != .Some(r) && o.started[r]
                 && (o.split[r] || (is_over(t, r) && o.reply[r].is_none()))
-            let before = undrawn(t, o, g, if ended_earlier { .None } else { .Some(sent) })
+            // Most prompts are older than everything a long run did.
+            let any = ended_earlier || o.groups[g].first_at < sent
+            let before: Vec<u64> = if any { undrawn(t, o, g, if ended_earlier { .None } else { .Some(sent) }) } else { [] }
             if !before.is_empty() {
                 let reply: Reply = match o.reply[r] { .Some(at) => .At(at), .None => .Elsewhere }
                 order_work(t, before, reply, mut o)
@@ -408,9 +418,7 @@ priv fn order_rest(t: Transcript, mut o: Order) {
         // newer, so its last text is the live bubble. A leftover live copy of
         // one of them (a final frame, an item sent again) is not news.
         if o.split[r] {
-            rest.retain { i =>
-                !is_text(t.live[i]) || !o.replies[r].any({ at => body_of(t.live[i]) == reply_text(t, at) })
-            }
+            rest.retain { i => !is_text(t.live[i]) || !is_one_reply(t, o, r, body_of(t.live[i])) }
         }
         let reply: Reply = if o.split[r] {
             .Streaming
@@ -489,18 +497,31 @@ priv fn repeats_reply(t: Transcript, o: Order, i: u64, durable: Reply, bubble: O
     // reply, or all of them joined (a CLI's live text is cumulative over the
     // run).
     let .Some(no) = e.run else { return false }
-    let replies = o.replies[no]
-    if replies.len() < 2 { return false }
-    for at in replies { if body == reply_text(t, at) { return true } }
-    let from: u64 = 0
-    for k in 0..replies.len() {
-        if k > 0 {
-            if !std.text.matches_at(body, from, "\n\n") { return false }
-            from += 2
-        }
-        let part = reply_text(t, replies[k])
-        if !std.text.matches_at(body, from, part) { return false }
-        from += part.len()
+    let .Some(first) = o.first_reply[no] else { return false }
+    if o.next_reply[first].is_none() { return false }
+    is_one_reply(t, o, no, body) || is_all_replies(t, o, first, body)
+}
+
+/// Whether `body` is one of run `r`'s stored replies.
+priv fn is_one_reply(t: Transcript, o: Order, r: u64, body: str) -> bool {
+    let at = o.first_reply[r]
+    while at is .Some(k) {
+        if body == reply_text(t, k) { return true }
+        at = o.next_reply[k]
+    }
+    false
+}
+
+/// Whether `body` is every reply from `first` on, a blank line between them.
+priv fn is_all_replies(t: Transcript, o: Order, first: u64, body: str) -> bool {
+    let from = reply_text(t, first).len()
+    if !body.starts_with(reply_text(t, first)) { return false }
+    let at = o.next_reply[first]
+    while at is .Some(k) {
+        let part = reply_text(t, k)
+        if !std.text.matches_at(body, from, "\n\n") || !std.text.matches_at(body, from + 2, part) { return false }
+        from += 2 + part.len()
+        at = o.next_reply[k]
     }
     from == body.len()
 }
