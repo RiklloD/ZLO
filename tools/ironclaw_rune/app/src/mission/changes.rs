@@ -5,7 +5,7 @@
 
 use rune::{Cursor, El, TextStyle, Tx, col, icon, row, text};
 use rune_kit::Kit;
-use rune_kit::diff::{DiffMode, DiffState, DiffView, LineRange, Side};
+use rune_kit::diff::{DiffLook, DiffMode, DiffState, DiffView, LineRange, Side};
 use zlo_client::mission::{CodeChange, MapProject, MapProjectState};
 use zlo_client::repo_calls::GitDiffScope;
 
@@ -320,6 +320,11 @@ pub(super) fn view(s: &State, change: CodeChange, diff: &DiffState, cut: bool, k
     let mut head = col().w_full().px(inset).pt(4.).pb(10.).gap(8.);
     let nothing = notes.is_empty() && diff.files().len() < 2;
     head = head.children(notes).children(files(s, diff));
+    // Ink, not the kit's blue: a colour in the garden means something.
+    let (ink, paper) = (s.palette.text, s.palette.bg);
+    let look = DiffLook::from_kit(k)
+        .selected(ink.alpha(0.09), ink.alpha(0.14))
+        .accent(ink, paper);
     col()
         .key("mc-change")
         .w_full()
@@ -330,8 +335,7 @@ pub(super) fn view(s: &State, change: CodeChange, diff: &DiffState, cut: bool, k
             DiffView::new(diff_of, diff_of_mut)
                 .key("mc-change-diff")
                 .syntax_theme(crate::design::syntax_theme(&s.palette, k))
-                // Ink, not the kit's blue: a colour here would mean something.
-                .accent(s.palette.text, s.palette.bg)
+                .look(look)
                 .on_comment(point)
                 .build(s, k)
                 .grow(1.)
