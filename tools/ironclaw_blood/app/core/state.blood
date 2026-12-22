@@ -19,6 +19,8 @@ pub enum Conn {
     Ready
 }
 
+priv const FRAMED: bool = if std.os.macos() { false } else { true }
+
 /// What the window tells about itself.
 @derive(Copy)
 pub struct WindowFacts {
@@ -26,8 +28,14 @@ pub struct WindowFacts {
     pub h: f32 = 820.0
     pub active: bool = true
     pub maximised: bool = false
-    /// The app draws the title bar and edges itself.
-    pub framed: bool = true
+    pub full_screen: bool = false
+    /// The app draws the title bar and edges itself; macOS has them of its own.
+    pub framed: bool = FRAMED
+    /// Where it opens, when that is the app's to say.
+    pub at: Option<ui.app.Point> = .None
+    /// Where it stands, on a system that says so, and what `window.json` holds of it.
+    pub stands: Option<zlo.host.Frame> = .None
+    pub kept: Option<zlo.host.Frame> = .None
 }
 
 /// The control the pointer rests on, for its tooltip.
@@ -48,6 +56,8 @@ pub enum Act {
     Paste { to: PasteTo }
     Minimise
     ToggleMaximise
+    /// The title bar was clicked twice: the system knows what the person wants of that.
+    TitleTwice
     /// The pointer drags the window, or one of its edges (`zlo.host`'s numbering).
     MoveWindow
     ResizeWindow { edge: u32 }
@@ -140,6 +150,16 @@ pub fn State.forget(mut s: State, name: str) {
     while i < s.timers.len() {
         if s.timers[i].name == name { let _ = s.timers.swap_remove(i) catch { std.NotFound { .. } => return } } else { i += 1 }
     }
+}
+
+/// Takes on the system's dark or light and its wish for less motion. True when either changed.
+pub fn State.follow_system(mut s: State, f: zlo.host.Facts) -> bool {
+    let dark = f.dark ?? s.system_dark
+    if dark == s.system_dark && f.reduced == s.system_reduced { return false }
+    s.system_dark = dark
+    s.system_reduced = f.reduced
+    s.l = s.prefs.look(dark, f.reduced)
+    true
 }
 
 /// Changes preferences: the look follows at once and the changed keys are saved.

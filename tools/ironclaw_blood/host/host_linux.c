@@ -1,0 +1,29 @@
+// The window service on Linux, where the app draws its own title bar: `patches/0001-ui-linux-host.patch`
+// does the work. A desktop there has no menu bar to fill, and says nothing of dark and light yet.
+#include "window.h"
+
+uint64_t blood_linux_window_op(uint64_t host, uint64_t op);
+uint64_t blood_linux_app_id(const uint8_t *id, uint64_t len);
+
+uint64_t zlo_window_begin(const uint8_t *id, size_t id_len, const uint8_t *icon, size_t icon_len, int32_t wake) {
+  (void)icon; (void)icon_len; (void)wake; // the icon is the app menu entry's
+  return blood_linux_app_id(id, id_len);
+}
+
+uint64_t zlo_window_dress(uint64_t host) { (void)host; return 0; }
+
+uint64_t zlo_window_act(uint64_t host, uint64_t op) { return blood_linux_window_op(host, op == ACT_TITLE_TWICE ? ACT_MAXIMISE : op); }
+
+uint64_t zlo_window_facts(uint64_t host) {
+  enum { IS_MAXIMISED = 4 };
+  return FACT_FRAMED | (host && blood_linux_window_op(host, IS_MAXIMISED) ? FACT_MAXIMISED : 0);
+}
+
+uint64_t zlo_window_menu(const uint8_t *title, size_t title_len, const uint8_t *item, size_t item_len, uint32_t key, uint32_t mods) {
+  (void)title; (void)title_len; (void)item; (void)item_len; (void)key; (void)mods;
+  return 0;
+}
+
+// Where a window stands is the window manager's here.
+uint64_t zlo_window_frame(uint64_t host, float *out, size_t out_len) { (void)host; (void)out; (void)out_len; return 0; }
+uint64_t zlo_window_opening(const float *saved, size_t saved_len, float *out, size_t out_len) { (void)saved; (void)saved_len; (void)out; (void)out_len; return 0; }

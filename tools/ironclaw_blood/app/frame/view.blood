@@ -60,10 +60,11 @@ priv fn sidebar(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     v.col("list", ui.Box { w: .Fill, h: .Fill }) { mut v => if s.page.is_settings() { zlo.nav.draw(s, mut v) } else { zlo.mission.sidebar(s, mut v) } }
 }
 
-/// Makes the container just closed a handle for moving the window; a double click fills the screen.
+/// Makes the container just closed a handle for moving the window; a double click fills the screen,
+/// or does what else the person chose for it.
 priv fn grab(mut v: ui.View<zlo.Msg>) {
     v.on_input { move e => match e.kind {
-        .Down { button: .Left, clicks } => .Send(.Frame(if clicks >= 2 { .ToggleMaximise } else { .Drag }))
+        .Down { button: .Left, clicks } => .Send(.Frame(if clicks >= 2 { .TitleTwice } else { .Drag }))
         _ => .Pass
     } }
 }

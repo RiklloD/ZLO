@@ -2,7 +2,7 @@
 /// scene a picture of one screen made without touching anything outside it.
 namespace zlo
 
-fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs, zlo.host.Pipe, zlo.host.LinuxWindow, std.sys.Process, std.sys.Stdio } fails { std.os.Errno } {
+fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, zlo.client.keychain.Login, std.sys.Env, std.sys.Fs, zlo.host.Pipe, zlo.host.Window, std.sys.Process, std.sys.Stdio } fails { std.os.Errno } {
     let args = std.os.args()
     let scene = ""
     let snap = ""
@@ -25,8 +25,6 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs
         i += 1
     }
     let assets = zlo.app.assets()
-    // A name of its own, so the desktop never mistakes it for the Rune app beside it.
-    let _ = zlo.host.LinuxWindow.app_id(std.bytes.of_str("zlo-blood"))
     let dir = zlo.prefs.folder() ?? ""
     let prefs = if scene.is_empty() && !dir.is_empty() { zlo.prefs.load(dir) } else { zlo.prefs.Prefs { version: zlo.prefs.VERSION } }
     let s = State.new(move prefs, zlo.client.thread_stream.StreamLane.new())
@@ -42,11 +40,20 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs
     let client: Option<zlo.client.Client> = try { .Some(zlo.client.Client.new(zlo.client.Connection.discover()?)) } catch {
         zlo.client.Failure { message, .. } => { s.conn = .Failed { message, retry_in: .None }; .None }
     }
+    if shot is .None {
+        let _ = s.follow_system(zlo.host.facts(0))
+        s.window.kept = zlo.stand.load(dir)
+        if zlo.host.opening(s.window.kept) is .Some(f) {
+            s.window.at = .Some(ui.app.Point.new(f.x, f.y))
+            s.window.w = f.w
+            s.window.h = f.h
+        }
+    }
     zlo.app.run(mut s, client, assets, shot)?
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, zlo.host.Pipe, zlo.host.LinuxWindow, http.DnsLookup, zlo.tls.Native, zlo.tls.System } {
+    provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, zlo.client.keychain.Login, zlo.host.Pipe, zlo.host.Window, http.DnsLookup, zlo.tls.Native, zlo.tls.System } {
         start() ?? 3
     }
 }

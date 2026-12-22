@@ -1,0 +1,60 @@
+namespace zlo.stand
+
+fn state() -> zlo.State needs { std.sys.Random } {
+    let s = zlo.State.new(zlo.prefs.Prefs { version: zlo.prefs.VERSION }, zlo.client.thread_stream.StreamLane.new())
+    s.prefs_path = "/c/ZLO/prefs.json"
+    s
+}
+
+test "the window's frame is the Rune app's file, and a broken one is a first launch" {
+    provide { std.sys.MemFs } {
+        assert load("/c/ZLO") is .None
+        std.sys.Fs.make_dir_all("/c/ZLO")?
+        std.sys.write_text("/c/ZLO/window.json", "{\"x\":80.0,\"y\":45.5,\"w\":1200.0,\"h\":800.0,\"maximized\":false}")?
+        assert load("/c/ZLO") == .Some(zlo.host.Frame { x: 80.0, y: 45.5, w: 1200.0, h: 800.0 })
+        std.sys.write_text("/c/ZLO/window.json", "{\"x\":1")?
+        assert load("/c/ZLO") is .None
+        std.sys.write_text("/c/ZLO/window.json", "{\"x\":0,\"y\":0,\"w\":3,\"h\":3}")?
+        assert load("/c/ZLO") is .None
+    }
+}
+
+test "a moving window is written once, when it rests" {
+    provide { std.sys.Random.Live } {
+    let s = state()
+    let f = zlo.host.Frame { x: 10.0, y: 20.0, w: 900.0, h: 700.0 }
+    seen(mut s, .Some(f))
+    seen(mut s, .Some(zlo.host.Frame { x: 11.0, ..f }))
+    seen(mut s, .None)
+    assert s.jobs.is_empty() && s.timers.len() == 1
+    zlo.on(mut s, .Due { name: "window-rests" })
+    assert s.jobs.len() == 1 && s.window.kept == .Some(zlo.host.Frame { x: 11.0, ..f })
+    // Nothing moved since: nothing to write.
+    seen(mut s, .Some(zlo.host.Frame { x: 11.0, ..f }))
+    assert s.timers.is_empty()
+    }
+}
+
+test "full screen keeps the last windowed frame, and quitting writes it" {
+    provide { std.sys.MemFs, std.sys.Random.Live } {
+        let s = state()
+        let f = zlo.host.Frame { x: 10.0, y: 20.0, w: 900.0, h: 700.0 }
+        seen(mut s, .Some(f))
+        seen(mut s, .None)
+        save(s)
+        assert load("/c/ZLO") == .Some(f)
+    }
+}
+
+test "dark and light follow the system only where the person said so" {
+    provide { std.sys.Random.Live } {
+    let s = state()
+    let light = zlo.host.Facts { framed: false, maximised: false, full_screen: false, dark: .Some(false), reduced: false }
+    assert s.follow_system(light) && !s.l.p.light
+    assert !s.follow_system(light)
+    s.prefs.scheme = "system"
+    s.prefs.reduce_motion = "system"
+    assert s.follow_system(zlo.host.Facts { reduced: true, ..light }) && s.l.p.light && s.l.reduced
+    assert s.follow_system(zlo.host.Facts { dark: .Some(true), ..light }) && !s.l.p.light && !s.l.reduced
+    }
+}

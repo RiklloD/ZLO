@@ -1,51 +1,85 @@
 /// Device tokens, one per saved computer. On Linux they live in one JSON file only
 /// this person can read (`~/.config/ZLO/device-tokens.json`, mode 0600), next to
 /// `environments.json`, and the Rust app reads and writes the same file: both take
-/// the same lock, so neither drops the other's change. On macOS the Rust app uses
-/// the login Keychain, which this client cannot reach yet; every call says so.
+/// the same lock, so neither drops the other's change. On macOS they are items of the
+/// login Keychain under a name of this app's own (`keychain_mac.c`): the Rust app's are
+/// the Rust app's, and macOS would ask the person before letting another program read them.
 ///
-/// Calls block: run them off the UI thread. Tests use `std.sys.MemFs`.
+/// Calls block, and on macOS may wait for the person's answer: run them off the UI
+/// thread. Tests use a file (`Keychain.file`) and `std.sys.MemFs`.
 namespace zlo.client.keychain
 
-/// Keychain service name of ZLO's device tokens.
-pub const SERVICE: str = "ZLO"
+/// Keychain service name of this app's device tokens.
+pub const SERVICE: str = "ZLO Blood"
 /// Read and write for the owner only (0600).
 priv const OWNER_ONLY: u32 = 384
 /// The permission bits of everyone else (0077).
 priv const OTHERS: u16 = 63
 
-/// Where the tokens are kept.
-pub struct Keychain { pub path: str }
-
-/// The store in the settings folder `zlo.client.environments.config_dir` found.
-pub fn Keychain.at(config_dir: str) -> Keychain {
-    Keychain { path: std.path.join(config_dir, "ZLO/device-tokens.json") }
+/// The calls of `keychain_mac.c`. Below zero is the system's own status.
+pub shareable extern service Login {
+    fn get(service: [u8], account: [u8], mut out: [u8]) -> i64 = "zlo_keychain_get";
+    fn set(service: [u8], account: [u8], secret: [u8]) -> i64 = "zlo_keychain_set";
+    fn delete(service: [u8], account: [u8]) -> i64 = "zlo_keychain_delete";
+    fn words(status: i64, mut out: [u8]) -> i64 = "zlo_keychain_words";
 }
+
+/// `errSecItemNotFound`.
+priv const NOT_FOUND: i64 = -25300
+/// A device token is far shorter.
+priv const LONGEST: u64 = 8192
+
+/// Where the tokens are kept: in the file `path`, or in the login Keychain under `service`.
+pub struct Keychain { pub path: str = "", pub service: str = "" }
+
+/// The store of this system; `config_dir` is the settings folder
+/// `zlo.client.environments.config_dir` found.
+pub fn Keychain.at(config_dir: str) -> Keychain {
+    if std.os.macos() { Keychain { service: SERVICE.clone() } } else { Keychain.file(config_dir) }
+}
+
+/// A file whatever the system.
+pub fn Keychain.file(config_dir: str) -> Keychain { Keychain { path: std.path.join(config_dir, "ZLO/device-tokens.json") } }
 
 priv fn trouble(why: str) -> zlo.client.Failure { zlo.client.Failure.config("Keychain: $why") }
 
-priv fn supported() fails { zlo.client.Failure } {
-    if std.os.target() is .MacOs { fail trouble("this version of ZLO cannot use the macOS Keychain yet") }
+priv fn blank(n: u64) -> Vec<u8> { Vec.from_fn(n, { _ => 0u8 }) }
+
+priv fn refused(status: i64) -> zlo.client.Failure needs { Login } {
+    let out = blank(256)
+    let n = Login.words(status, mut out)
+    trouble(std.text.from_utf8_lossy(out[0..std.num.max<i64>(n, 0).to_u64()]))
 }
 
 /// The token saved for a computer; nothing when there is none.
 pub fn Keychain.get(k: Keychain, environment_id: str) -> Option<zlo.client.Token>
-    needs { std.sys.Fs } fails { zlo.client.Failure } {
-    supported()?
-    let raw = read(k.path)?.lookup(environment_id) ?? return .None
+    needs { std.sys.Fs, Login } fails { zlo.client.Failure } {
+    if k.service.is_empty() {
+        let raw = read(k.path)?.lookup(environment_id) ?? return .None
+        return .Some(zlo.client.Token.new(raw)?)
+    }
+    let out = blank(LONGEST)
+    let n = Login.get(std.bytes.of_str(k.service), std.bytes.of_str(environment_id), mut out)
+    if n == NOT_FOUND { return .None }
+    if n < 0 { fail refused(n) }
+    // What is there is not repeated: it is a secret, whatever it looks like.
+    out.truncate(n.to_u64())
+    let raw = std.text.from_utf8(out) catch { std.Malformed { .. } => fail trouble("saved token is not text") }
     .Some(zlo.client.Token.new(raw)?)
 }
 
 pub fn Keychain.set(k: Keychain, environment_id: str, token: zlo.client.Token)
-    needs { std.sys.Fs } fails { zlo.client.Failure } {
-    supported()?
-    update(k.path, { mut all => all.insert(environment_id.clone(), token.expose().to_owned()) })?
+    needs { std.sys.Fs, Login } fails { zlo.client.Failure } {
+    if k.service.is_empty() { return update(k.path, { mut all => all.insert(environment_id.clone(), token.expose().to_owned()) })? }
+    let n = Login.set(std.bytes.of_str(k.service), std.bytes.of_str(environment_id), std.bytes.of_str(token.expose()))
+    if n < 0 { fail refused(n) }
 }
 
 /// Deleting a missing token is fine.
-pub fn Keychain.delete(k: Keychain, environment_id: str) needs { std.sys.Fs } fails { zlo.client.Failure } {
-    supported()?
-    update(k.path, { mut all => let _ = all.shift_remove(environment_id) })?
+pub fn Keychain.delete(k: Keychain, environment_id: str) needs { std.sys.Fs, Login } fails { zlo.client.Failure } {
+    if k.service.is_empty() { return update(k.path, { mut all => let _ = all.shift_remove(environment_id) })? }
+    let n = Login.delete(std.bytes.of_str(k.service), std.bytes.of_str(environment_id))
+    if n < 0 && n != NOT_FOUND { fail refused(n) }
 }
 
 priv fn read(path: str) -> Map<str, str> needs { std.sys.Fs } fails { zlo.client.Failure } {

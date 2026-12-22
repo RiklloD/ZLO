@@ -6,7 +6,7 @@ priv const TIP_AFTER_NS: u64 = 500_000_000
 
 /// Runs the app in one window until it closes. Answers the exit code.
 pub fn run(mut s: zlo.State, client: Option<zlo.client.Client>, assets: str, shot: Option<Shot>) -> u8
-    needs { ui.WindowHost, zlo.client.Wire, std.sys.Fs, zlo.host.Pipe, zlo.host.LinuxWindow, std.sys.Process } fails { std.os.Errno } {
+    needs { ui.WindowHost, zlo.client.Wire, zlo.client.keychain.Login, std.sys.Fs, zlo.host.Pipe, zlo.host.Window, std.sys.Process } fails { std.os.Errno } {
     let r = if shot is .Some(_) { ui.app.Runner.open_headless<u8, zlo.Msg>(.Scale1x) } else { ui.app.Runner.open<u8, zlo.Msg>() }
     defer r.close()
     for (face, file) in zlo.kit.FACES { r.font(face, std.path.join(assets, file)) }
@@ -16,13 +16,17 @@ pub fn run(mut s: zlo.State, client: Option<zlo.client.Client>, assets: str, sho
     defer std.sync.Channel.close_drain(move orders) { move o => zlo.crew.Order.drop(move o) }
     let wake = zlo.host.Wake.open()?
     defer wake.close()
+    // A picture has a window of its own that no system knows.
+    let live = shot is .None
+    // A name of its own, so a Linux desktop never mistakes it for the Rune app beside it.
+    if live { let _ = zlo.host.Window.begin(std.bytes.of_str("zlo-blood"), std.bytes.of_str(std.path.join(assets, "icon.png")), wake.tx) }
     let code: u8 = 0
     scope {
         let crew = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0..zlo.crew.WORKERS { crew.push_linear(fork { zlo.crew.worker(orders, inbox, wake) }) }
         // Jobs that can be ended by name. A finished one stays until its name is used again.
-        let live = Vec.new_linear<Live>()
-        defer live.drain_with { move l => l.close() }
+        let named = Vec.new_linear<Live>()
+        defer named.drain_with { move l => l.close() }
         let turns: u64 = 0
         let quit = false
         if client is .Some(_) { zlo.on(mut s, .Link(.Try)) }
@@ -32,13 +36,14 @@ pub fn run(mut s: zlo.State, client: Option<zlo.client.Client>, assets: str, sho
             { mut s, move msg, mut c => step(mut s, move msg, mut c) }) {
             wake.drain()
             tick(mut s, r.now_ns())
+            if live { look_around(mut r, mut s) }
             while inbox.try_recv() is .Ok(m) {
                 let _ = r.send(mut s, 0, move m, { mut s, move msg, mut c => step(mut s, move msg, mut c) })
             }
             for act in move std.mem.take(mut s.acts) {
                 match move act {
                     .Quit => quit = true
-                    .Stop { key } => end(mut live, key)
+                    .Stop { key } => end(mut named, key)
                     other => perform(mut r, mut s, move other)
                 }
             }
@@ -48,8 +53,8 @@ pub fn run(mut s: zlo.State, client: Option<zlo.client.Client>, assets: str, sho
             for task in move std.mem.take(mut s.jobs) {
                 let own = std.tasks.CancelSource.new()
                 if !task.key.is_empty() {
-                    end(mut live, task.key)
-                    live.push_linear(Live { key: task.key.clone(), stop: own.share() })
+                    end(mut named, task.key)
+                    named.push_linear(Live { key: task.key.clone(), stop: own.share() })
                 }
                 let order = zlo.crew.Order.new(move task, client.clone(), move own)
                 match orders.try_send(move order) {
@@ -69,7 +74,8 @@ pub fn run(mut s: zlo.State, client: Option<zlo.client.Client>, assets: str, sho
                 }
             }
         }
-        for l in live { l.stop.cancel() }
+        for l in named { l.stop.cancel() }
+        zlo.stand.save(s)
         orders.close()
         crew.drain_with { move t => std.tasks.Task.join_ok(move t) }
     }
@@ -106,7 +112,7 @@ pub struct Shot { pub path: str, pub turns: u64 = 30 }
 
 fn declare(s: zlo.State, mut sh: ui.app.Shell<u8, zlo.Msg>, wake: zlo.host.Wake) {
     sh.window_with(0, "ZLO", ui.app.WindowSpec {
-        kind: .Standard { initial_size: ui.app.Size.new(s.window.w, s.window.h), min: .Some(ui.app.Size.new(720.0, 480.0)) }
+        kind: .Standard { initial_size: ui.app.Size.new(s.window.w, s.window.h), initial_origin: s.window.at, min: .Some(ui.app.Size.new(720.0, 480.0)) }
         theme: if s.l.p.light { .Light } else { .Dark }
         motion: if s.l.reduced { .Reduced } else { .Full }
         capacity: 4096
@@ -121,6 +127,21 @@ fn declare(s: zlo.State, mut sh: ui.app.Shell<u8, zlo.Msg>, wake: zlo.host.Wake)
 fn tick(mut s: zlo.State, now_ns: u64) needs { std.sys.Clock } {
     s.now_ns = now_ns
     if !(s.fixture && s.wall_ms != 0) { s.wall_ms = std.sys.Clock.wall().ns / 1_000_000 }
+}
+
+/// Hears what the system says of the window and of its own look. It rings the pipe when that changes.
+fn look_around(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) needs { zlo.host.Window } {
+    let host = r.window_handle(0)
+    if host == 0 { return }
+    let _ = zlo.host.Window.dress(host)
+    let f = zlo.host.facts(host)
+    let before = (s.window.framed, s.window.maximised, s.window.full_screen)
+    s.window.framed = f.framed
+    s.window.maximised = f.maximised
+    s.window.full_screen = f.full_screen
+    zlo.stand.seen(mut s, zlo.host.frame(host))
+    let turned = s.follow_system(f)
+    if turned || before != (f.framed, f.maximised, f.full_screen) { r.invalidate(0) }
 }
 
 /// Notes which control the pointer rests on, so its tooltip can follow after a pause.
@@ -161,7 +182,7 @@ fn settle(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) {
     if again { lw.session.invalidate() }
 }
 
-fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Act) needs { ui.WindowHost, zlo.host.LinuxWindow, std.sys.Process } {
+fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Act) needs { ui.WindowHost, zlo.host.Window, std.sys.Process } {
     let host = r.window_handle(0)
     match move act {
         .Copy { text } => { let _ = ui.engine.host_clipboard_write(host, text) }
@@ -170,10 +191,11 @@ fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Ac
         }
         .OpenUrl { url } => open(url)
         .Reveal { path } => open(path)
-        .Minimise => { let _ = zlo.host.LinuxWindow.window_op(host, 2) }
-        .ToggleMaximise => { let _ = zlo.host.LinuxWindow.window_op(host, 3) }
-        .MoveWindow => { let _ = zlo.host.LinuxWindow.window_op(host, 1) }
-        .ResizeWindow { edge } => { let _ = zlo.host.LinuxWindow.window_op(host, 0x100 | edge.to_u64()) }
+        .Minimise => { let _ = zlo.host.Window.act(host, zlo.host.MINIMISE) }
+        .ToggleMaximise => { let _ = zlo.host.Window.act(host, zlo.host.MAXIMISE) }
+        .TitleTwice => { let _ = zlo.host.Window.act(host, zlo.host.TITLE_TWICE) }
+        .MoveWindow => { let _ = zlo.host.Window.act(host, zlo.host.MOVE) }
+        .ResizeWindow { edge } => { let _ = zlo.host.Window.act(host, zlo.host.RESIZE | edge.to_u64()) }
         .Upload { key, picture } => {
             let id = ui.ImageId.none()
             let _ = r.with_window(0) { mut w => id = w.upload_image(picture.rgba, picture.w, picture.h) }

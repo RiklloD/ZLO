@@ -6,8 +6,15 @@ set -u; cd "$(dirname "$0")/.."
 scene=$1; size=${2:-1440x900}; out=build/snaps/$scene.png; ref=${ZLO_REF:-$HOME/.cache/zlo-ref}/rune/$scene.png
 mkdir -p build/snaps
 icd=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json; [ -e "$icd" ] && export VK_ICD_FILENAMES=$icd
-timeout 60 ./build/zlo --scene "$scene" --snap "$out" --size "$size" "${@:3}" || { echo "$scene failed ($?)"; exit 1; }
+# `timeout` is not part of macOS; perl's alarm outlives the exec on both.
+perl -e 'alarm shift; exec @ARGV' 60 ./build/zlo --scene "$scene" --snap "$out" --size "$size" "${@:3}" || { echo "$scene failed ($?)"; exit 1; }
 if [ -e "$ref" ] && [ "$size" = 1440x900 ]; then
-  magick "$ref" "$out" +append "build/snaps/$scene.both.png"
-  echo "$scene: $(magick compare -metric RMSE "$ref" "$out" null: 2>&1) -> build/snaps/$scene.both.png"
+  if [ "$(uname)" = Darwin ]; then
+    [ build/pictures -nt dev/pictures.m ] || clang -fobjc-arc -O2 dev/pictures.m -framework Foundation -framework CoreGraphics -framework ImageIO -o build/pictures || exit 1
+    far=$(build/pictures "$ref" "$out" "build/snaps/$scene.both.png")
+  else
+    magick "$ref" "$out" +append "build/snaps/$scene.both.png"
+    far=$(magick compare -metric RMSE "$ref" "$out" null: 2>&1)
+  fi
+  echo "$scene: $far -> build/snaps/$scene.both.png"
 else echo "$scene -> $out"; fi

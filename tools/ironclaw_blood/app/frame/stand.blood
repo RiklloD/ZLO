@@ -1,0 +1,48 @@
+/// Where the window stands, remembered between launches in the Rune app's `window.json` and in its
+/// form: from the top left of the first screen, y growing down. A first launch fills the screen
+/// but for the menu bar and the Dock. Full screen is not a frame to go back to. Only on a system
+/// that says where a window stands (macOS); elsewhere that is the window manager's.
+namespace zlo.stand
+
+/// How long the window must rest before it is written: a drag or a resize sends many changes.
+priv const QUIET_MS: u64 = 500
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct Kept { pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub maximized: bool = false }
+
+fn file(dir: str) -> str { std.path.join(dir, "window.json") }
+
+/// The frame it was left at; a file that is missing or broken is a first launch.
+pub fn load(dir: str) -> Option<zlo.host.Frame> needs { std.sys.Fs } {
+    if dir.is_empty() { return .None }
+    let k = std.json.decode<Kept>(std.sys.Fs.read_text(file(dir)) ?? "") catch { std.json.Bad { .. } => return .None }
+    if k.w < 100.0 || k.h < 100.0 { return .None }
+    .Some(zlo.host.Frame { x: k.x, y: k.y, w: k.w, h: k.h })
+}
+
+/// Called every turn with where the window is now.
+pub fn seen(mut s: zlo.State, now: Option<zlo.host.Frame>) {
+    if now is .None || now == s.window.stands { return }
+    s.window.stands = now
+    s.later("window-rests", QUIET_MS, .Frame(.Rested))
+}
+
+fn keys(f: zlo.host.Frame) -> Map<str, zlo.client.Json> {
+    std.json.decode<Map<str, zlo.client.Json>>(std.json.encode(Kept { x: f.x, y: f.y, w: f.w, h: f.h })) ?? Map.new()
+}
+
+pub fn rested(mut s: zlo.State) {
+    let .Some(f) = s.window.stands else { return }
+    if s.window.kept == s.window.stands || s.prefs_path.is_empty() { return }
+    s.window.kept = .Some(f)
+    let path = file(std.path.parent(s.prefs_path) ?? "")
+    s.run("window-frame", .SavePrefs { path, changes: keys(f), full: keys(f) })
+}
+
+/// Before the app ends, when no worker is left to do it.
+pub fn save(s: zlo.State) needs { std.sys.Fs } {
+    let .Some(f) = s.window.stands else { return }
+    if s.fixture || s.window.kept == s.window.stands || s.prefs_path.is_empty() { return }
+    // Best effort: the next launch opens where the window stood before.
+    zlo.prefs.patch(file(std.path.parent(s.prefs_path) ?? ""), keys(f), keys(f)) catch { std.sys.IoError { .. } => return }
+}

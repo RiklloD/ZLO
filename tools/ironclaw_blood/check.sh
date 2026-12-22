@@ -5,7 +5,7 @@
 # `blood` commands on one store cancel each other).
 set -uo pipefail
 cd "$(dirname "$0")"
-export PATH="$HOME/.local/blood:$PATH"
+export PATH="$HOME/.local/blood-0.0.19:$HOME/.local/blood:$PATH"
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 
@@ -18,8 +18,12 @@ part() { # name, command...
 }
 stores=.blood/check
 mkdir -p "$stores"
-lint() { ! blood lint app kit client tls host probe gallery --db "$stores/lint" 2>&1 | grep -E 'warning lint|error'; }
-tls() { blood build zlo.probe.main -o build/zlo-probe --db "$stores/probe" && dev/tls-check; }
+# (`blood lint` itself fails on advice too, which `pipefail` would mistake for a clean run.)
+lint() { local said; said=$(blood lint app kit client tls host probe gallery --db "$stores/lint" 2>&1); ! grep -E 'warning lint|error' <<<"$said"; }
+tls() {
+  blood build zlo.probe.main -o build/zlo-probe --db "$stores/probe" && dev/tls-check || return 1
+  [ "$(uname)" != Darwin ] || dev/keychain-check
+}
 part lint lint
 part client blood test client --db "$stores/client"
 part app blood test app --db "$stores/app"

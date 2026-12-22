@@ -26,7 +26,10 @@ pub enum Msg {
     Close
     Minimise
     ToggleMaximise
+    TitleTwice
     Drag
+    /// The window has rested where it stands: `window.json` hears of it.
+    Rested
     Edge { edge: u32 }
     ToggleSidebar
     SidebarDrag { ev: ui.DragEvent }
@@ -40,7 +43,9 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Close => s.acts.push(.Quit)
         .Minimise => s.acts.push(.Minimise)
         .ToggleMaximise => s.acts.push(.ToggleMaximise)
+        .TitleTwice => s.acts.push(.TitleTwice)
         .Drag => s.acts.push(.MoveWindow)
+        .Rested => zlo.stand.rested(mut s)
         .Edge { edge } => s.acts.push(.ResizeWindow { edge })
         .ToggleSidebar => {
             let before = s.prefs.keys()
