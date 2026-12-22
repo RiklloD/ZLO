@@ -204,6 +204,13 @@ pub(super) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key == Key::Escape {
         return super::dismiss(s);
     }
+    // What is being edited: a profile in Settings.
+    if Chord::parse("mod+s").is_ok_and(|c| c.matches_tx(ev, tx))
+        && crate::pages::profiles::save_open(s)
+    {
+        tx.animated();
+        return true;
+    }
     let aliased = ALIASES.iter().filter_map(|(title, chord)| {
         let (_, _, action) = BINDINGS.iter().find(|(t, _, _)| t == title)?;
         Some((*chord, *action))

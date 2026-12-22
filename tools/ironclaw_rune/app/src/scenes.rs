@@ -541,6 +541,10 @@ pub const SCENES: &[Scene] = &[
     }),
     ("profile-editor", profile_editor),
     ("profile-soul-copy", profile_soul_copy),
+    ("profile-unsaved", |s| {
+        page(s, Page::Profiles);
+        crate::pages::profiles::fixture_unsaved(s);
+    }),
     ("profile-menu", ws::fixture_profile_menu),
     ("profile-menu-search", ws::fixture_profile_menu_search),
     ("profile-menu-sections", ws::fixture_profile_menu_sections),

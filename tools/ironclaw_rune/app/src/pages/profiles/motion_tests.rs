@@ -61,18 +61,17 @@ fn a_profile_opens_from_the_right_and_back_returns_from_the_left() {
 }
 
 #[test]
-fn saved_slides_in_beside_the_buttons() {
-    // Tall enough to show the footer under the long SOUL.md (Rune lands
-    // motion off screen at once).
-    let mut rt = runtime_sized(editor, (1280., 3200.));
+fn the_save_bar_comes_in_with_the_first_edit() {
+    let mut rt = runtime(editor);
     frames(&mut rt, 60);
-    // The save's reply.
-    act(&mut rt, |s| s.pages.profiles.notice = Some("Saved.".into()));
+    assert!(rt.presented("profile-bar-row").is_none(), "nothing to save");
+    act(&mut rt, |s| s.pages.profiles.about.replace_text("Books"));
     frames(&mut rt, 2);
-    let mid = opacity(&rt, "profile-notice");
+    let mid = opacity(&rt, "profile-bar-row");
     assert!(mid > 0. && mid < 1., "it fades in: {mid}");
     frames(&mut rt, 60);
-    assert!((opacity(&rt, "profile-notice") - 1.).abs() < 1e-3);
+    assert!((opacity(&rt, "profile-bar-row") - 1.).abs() < 1e-3);
+    assert_at_rest(&mut rt, "the save bar");
 }
 
 #[test]
@@ -187,7 +186,8 @@ fn a_long_copy_from_menu_scrolls() {
     // on until it is well up: the menu opens above it, then under it.
     let button = "profile-soul-import";
     let mut opened = Vec::new();
-    for upto in [TALL - 40., 260.] {
+    // (An edited SOUL.md: the save bar stands under the page.)
+    for upto in [TALL - 110., 260.] {
         rt.pointer_move(640., 500.);
         for _ in 0..400 {
             let [_, y, _, h] = rect(&rt, button);

@@ -114,17 +114,15 @@ fn a_saved_new_profile_is_in_the_picker_without_a_thread() {
     );
     super::select(&mut s, None);
     super::save(&mut s);
-    assert_eq!(
-        s.pages.profiles.error.as_deref(),
-        Some("Give it a name first.")
-    );
+    let nameless = super::unsaved::Word::Problem("Give it a name first.".into());
+    assert_eq!(s.pages.profiles.word(), Some(&nameless));
     // Its id is its name's; nobody has to think of one.
     s.pages.profiles.name.replace_text("Thesis");
     s.pages.profiles.section.replace_text(" school ");
     super::save(&mut s);
 
     assert!(pump.until(&mut s, WAIT, |s| !s.pages.profiles.saving));
-    assert_eq!(s.pages.profiles.error, None);
+    assert_eq!(s.pages.profiles.word(), Some(&super::unsaved::Word::Saved));
     let sent: Vec<serde_json::Value> = gateway
         .bodies_to("/profiles")
         .iter()

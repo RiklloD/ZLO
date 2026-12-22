@@ -110,6 +110,14 @@ pub fn fixture_editor(s: &mut State) {
     select(s, Some("work".into()));
 }
 
+/// The editor holding edits, asking about them on the way out.
+pub fn fixture_unsaved(s: &mut State) {
+    fixture_editor(s);
+    let ps = &mut s.pages.profiles;
+    ps.name.replace_text("Workshop");
+    ps.say(Word::Leaving(Leave::List));
+}
+
 /// The editor with "Copy from…" open beside SOUL.md, its SOUL.md short so
 /// the menu is in view.
 pub fn fixture_soul_copy(s: &mut State) {

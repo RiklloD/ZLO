@@ -438,33 +438,17 @@ fn render_editor(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         });
     }
     footer = footer.child(el().grow(1.0));
-    if let Some(n) = &ps.notice {
-        // "Saved." slides in beside the buttons when the save lands.
-        footer = footer.child(
-            styled(n.clone(), xs(), p.text_muted)
-                .key("profile-notice")
-                .transition(notice_slide()),
-        );
-    }
-    footer = footer
-        .child(press_button(
+    if !creating {
+        footer = footer.child(press_button(
             k,
-            "profile-cancel",
-            if creating { "Cancel" } else { "Done" },
+            "profile-done",
+            "Done",
             Look::Ghost,
             None,
             false,
             back,
-        ))
-        .child(press_button(
-            k,
-            "profile-save",
-            if creating { "Create profile" } else { "Save" },
-            Look::Primary,
-            None,
-            busy,
-            save,
         ));
+    }
 
     col()
         .key("profile-editor")
@@ -498,14 +482,6 @@ fn render_editor(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         )
         .child(soul)
         .child(footer)
-}
-
-/// A footer notice arriving: a short slide from the right with a fade,
-/// leaving faster.
-fn notice_slide() -> rune::Transition {
-    rune::Transition::offset(8., 0.)
-        .combined(rune::Transition::opacity())
-        .springs(rune::SpringPair::with_exit_ratio(motion::slide(), 0.6))
 }
 
 /// The detail view's top: back link, name, and a New thread button.
@@ -609,7 +585,14 @@ pub(super) fn page(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
             b = b.child(el().key("profile-error").pt(12.0).child(error_line(p, e)));
         }
         let b = b.child(render_editor(s, k, layer));
-        return drill::page(DRILL, Level::Detail, page_body("profiles-page", b));
+        // The bar stands under the page, in view wherever it is scrolled.
+        let framed = col()
+            .w_full()
+            .h_full()
+            .min_h(0.0)
+            .child(page_body("profiles-page", b).grow(1.0).shrink())
+            .child(super::unsaved::bar(s, k));
+        return drill::page(DRILL, Level::Detail, framed);
     } else {
         let actions = row()
             .gap(4.0)

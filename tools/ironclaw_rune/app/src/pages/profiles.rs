@@ -15,9 +15,15 @@ mod pickers;
 mod refresh_tests;
 #[cfg(test)]
 mod section_tests;
+mod unsaved;
+#[cfg(test)]
+mod unsaved_tests;
 mod view;
 
-pub use fixtures::{fixture_editor, fixture_list, fixture_pickers, fixture_soul_copy};
+pub use fixtures::{
+    fixture_editor, fixture_list, fixture_pickers, fixture_soul_copy, fixture_unsaved,
+};
+pub use unsaved::save_open;
 
 use crate::design::kit::hover_wash;
 use crate::pages::common::controls::{
@@ -33,6 +39,7 @@ use zlo_client::orchestration::PickerPrefs;
 use zlo_client::profiles::{HermesImportResponse, MAX_ABOUT_CHARS, ProfileInfo, ProfileSettings};
 
 use self::pickers::{Catalog, Menu, Picks};
+use self::unsaved::{Leave, Word};
 use crate::icons;
 use crate::jobs;
 use crate::state::State;
@@ -58,6 +65,12 @@ pub struct ProfilesState {
     picks: Picks,
     /// The picks the form opened with, to tell edited fields apart.
     origin: Picks,
+    /// The settings the form opened with, and what it would have saved
+    /// then: anything else is an edit ([`unsaved`]).
+    base: Option<ProfileSettings>,
+    before: ProfileSettings,
+    /// What the bar says, and the settings it was said about.
+    said: Option<(Word, ProfileSettings)>,
     catalog: Catalog,
     picker_prefs: PickerPrefs,
     /// The open picker menu.
@@ -117,7 +130,10 @@ impl ProfilesState {
         sections(self.items.iter().map(|p| p.settings.section.as_deref()))
     }
 
+    /// The form as the selected profile is (blank while creating one).
     fn fill(&mut self) {
+        self.picks = Picks::of(self.selected_profile());
+        self.origin = self.picks.clone();
         let profile = self.selected_profile().cloned();
         let s = profile.as_ref().map(|p| &p.settings);
         self.id.replace_text(
@@ -134,6 +150,7 @@ impl ProfilesState {
             .replace_text(s.and_then(|s| s.about.clone()).unwrap_or_default());
         self.soul
             .replace_text(s.map(|s| s.soul.clone()).unwrap_or_default());
+        self.settled();
     }
 }
 
@@ -150,18 +167,24 @@ fn refresh(s: &mut State) {
         |c| async move { c.profiles().await },
         |s, result, _tx| {
             let ps = &mut s.pages.profiles;
+            let untouched = ps.open && !ps.changed();
             match result {
                 Ok(list) => {
                     ps.items = list.profiles;
                     ps.last_used = list.last_used_profile_id;
                     ps.error = None;
+                    // A form nobody has touched follows its profile.
+                    let now = ps.selected_profile().map(|p| &p.settings);
+                    if untouched && now.is_some() && now != ps.base.as_ref() {
+                        ps.fill();
+                    }
                 }
                 Err(e) => ps.error = Some(e.to_string()),
             }
             ps.loaded = true;
             if let Some(id) = ps.wanted.take() {
                 if ps.items.iter().any(|p| p.profile_id == id) {
-                    select(s, Some(id));
+                    unsaved::leave(s, Leave::Profile(id));
                 } else if ps.error.is_none() {
                     ps.error = Some("That profile is not on this computer.".into());
                 }
@@ -374,6 +397,7 @@ fn save_section(s: &mut State) {
     };
     let section = resolve_section(&ps.section.text, &ps.known_sections());
     ps.section.replace_text(section.clone().unwrap_or_default());
+    ps.section_settled();
     let saved = ps
         .selected_profile()
         .and_then(|p| p.settings.section.clone());
@@ -383,7 +407,6 @@ fn save_section(s: &mut State) {
     if let Some(row) = ps.items.iter_mut().find(|p| p.profile_id == id) {
         row.settings.section = section.clone();
     }
-    ps.notice = Some("Section saved.".into());
     set_section(s, id, section);
 }
 
@@ -409,7 +432,7 @@ pub fn remember_saved(s: &mut State, saved: &ProfileInfo) {
 pub fn edit(s: &mut State, id: String) {
     let ps = &mut s.pages.profiles;
     if ps.items.iter().any(|p| p.profile_id == id) {
-        select(s, Some(id));
+        unsaved::leave(s, Leave::Profile(id));
     } else {
         ps.wanted = Some(id);
     }
@@ -417,7 +440,7 @@ pub fn edit(s: &mut State, id: String) {
 
 /// Open the editor on a blank profile (the inbox's New profile button).
 pub fn new_profile(s: &mut State) {
-    select(s, None);
+    unsaved::leave(s, Leave::New);
 }
 
 fn select(s: &mut State, id: Option<String>) {
@@ -427,8 +450,7 @@ fn select(s: &mut State, id: Option<String>) {
     ps.confirm_delete = false;
     ps.notice = None;
     ps.menu = None;
-    ps.picks = Picks::of(ps.selected_profile());
-    ps.origin = ps.picks.clone();
+    ps.said = None;
     ps.fill();
 }
 
@@ -441,12 +463,17 @@ fn save(s: &mut State) {
     let existing = ps.selected.clone();
     let id = existing.clone().unwrap_or_else(|| ps.new_id());
     if settings.display_name.is_empty() {
-        ps.error = Some("Give it a name first.".into());
+        ps.say(Word::Problem("Give it a name first.".into()));
         return;
     }
     ps.saving = true;
     let generation = ps.mutation_gen.bump();
     let (picks, origin) = (ps.picks.clone(), ps.origin.clone());
+    let sent = ps.settings(ps.base.as_ref());
+    let leaving = match ps.word() {
+        Some(Word::Leaving(to)) => Some(to.clone()),
+        _ => None,
+    };
     jobs::run(
         s,
         "profiles",
@@ -487,11 +514,23 @@ fn save(s: &mut State) {
                         None => ps.items.insert(0, saved),
                     }
                     ps.error = None;
-                    select(s, Some(id));
-                    s.pages.profiles.notice = Some("Saved.".into());
+                    // Written while it was being saved: that stays, unsaved.
+                    if ps.selected.is_some() && ps.settings(ps.base.as_ref()) != sent {
+                        ps.said = None;
+                        ps.base = ps.selected_profile().map(|p| p.settings.clone());
+                        ps.before = sent;
+                        return approval_mode_changed(s);
+                    }
+                    match leaving {
+                        Some(to) => unsaved::go(s, to),
+                        None => {
+                            select(s, Some(id));
+                            unsaved::say_saved(s);
+                        }
+                    }
                     approval_mode_changed(s);
                 }
-                Err(e) => ps.error = Some(e.to_string()),
+                Err(e) => ps.say(Word::Problem(format!("Not saved. {e}"))),
             }
         },
     );
@@ -532,9 +571,12 @@ fn delete(s: &mut State) {
                         crate::workspace::ProfileChange::Deleted(&id),
                     );
                     s.pages.profiles.items.retain(|p| p.profile_id != id);
-                    back(s);
+                    unsaved::go(s, Leave::List);
                 }
-                Err(e) => s.pages.profiles.error = Some(e.to_string()),
+                Err(e) => s
+                    .pages
+                    .profiles
+                    .say(Word::Problem(format!("Not archived. {e}"))),
             }
         },
     );
@@ -587,12 +629,7 @@ fn import(s: &mut State) {
 /// Leave the detail view for the list.
 fn back(s: &mut State) {
     save_section(s);
-    let ps = &mut s.pages.profiles;
-    ps.open = false;
-    ps.selected = None;
-    ps.confirm_delete = false;
-    ps.menu = None;
-    ps.notice = None;
+    unsaved::leave(s, Leave::List);
 }
 
 pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>) -> El {
