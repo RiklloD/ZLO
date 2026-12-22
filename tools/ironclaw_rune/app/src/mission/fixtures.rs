@@ -797,6 +797,7 @@ pub(super) fn said(key: &str, text: &str) -> Row {
         pending: false,
         attachments: Vec::new(),
         steer: None,
+        scheduled: None,
     }
 }
 

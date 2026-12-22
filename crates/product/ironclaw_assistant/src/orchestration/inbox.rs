@@ -658,7 +658,13 @@ fn first_message_title(recent: &[TitleMessage]) -> Option<String> {
     recent
         .iter()
         .filter(|m| m.kind == TitleMessageKind::User)
-        .find_map(|m| exchange_text(m).and_then(clean_title))
+        .find_map(|m| exchange_text(m).and_then(title_of_message))
+}
+
+/// A thread's name from a message that opened it: an automation's own name,
+/// or the first words of what was typed.
+fn title_of_message(words: &str) -> Option<String> {
+    clean_title(ironclaw_orchestrator::schedules::run_title(words).unwrap_or(words))
 }
 
 /// Call a thread by the first words sent to it, until its first reply lets
@@ -675,7 +681,7 @@ pub(super) async fn name_from_first_words(
     let owner = ProfileOwner::from(scope);
     // A side chat's first message carries the conversation it came from.
     let typed = ironclaw_orchestrator::handoff::strip_context(words).unwrap_or(words);
-    let Some(title) = clean_title(typed) else {
+    let Some(title) = title_of_message(typed) else {
         return Ok(());
     };
     if store.inbox_title(&owner, thread).await?.is_some()

@@ -181,7 +181,7 @@ async fn schedule_fires_into_a_busy_thread_as_a_queued_item() {
     h.engine.tick().await;
     let started = h.rt.starts_on(&a);
     assert_eq!(started.len(), 1);
-    assert!(started[0].contains("[Scheduled: Mail]"));
+    assert_eq!(crate::schedules::run_title(&started[0]), Some("Mail"));
 
     let list = h
         .engine
@@ -241,7 +241,7 @@ async fn schedules_run_in_fresh_threads_and_on_webhooks() {
     let run_thread = tid(ran["runThreadId"].as_str().unwrap());
     assert_ne!(run_thread, a);
     let record = h.engine.store().thread(&run_thread).await.unwrap().unwrap();
-    assert_eq!(record.title.as_deref(), Some("⏰ Digest"));
+    assert_eq!(record.title.as_deref(), Some("Digest"));
     assert_eq!(record.scope, scope());
     assert!(h.engine.store().queue(&a, false).await.unwrap().is_empty());
     h.engine.tick().await;

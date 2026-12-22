@@ -28,6 +28,7 @@ fn user(key: &str, text: &str) -> Row {
         pending: false,
         attachments: Vec::new(),
         steer: None,
+        scheduled: None,
     }
 }
 
@@ -165,6 +166,7 @@ fn history() -> Vec<Row> {
             text: "Compare these two {{attachment:0}} and summarize.".into(),
             pending: false,
             steer: None,
+            scheduled: None,
             attachments: vec![
                 AttachmentChip {
                     message_id: Some("m3".into()),
@@ -389,6 +391,7 @@ pub fn steering(s: &mut State) {
                 continues,
                 continued_ms: ms,
             }),
+            scheduled: None,
         };
     let rows = vec![
         user("msg:1", "Port the queue panel to Rune."),

@@ -63,6 +63,7 @@ fn user(key: &str) -> Row {
         pending: false,
         attachments: Vec::new(),
         steer: None,
+        scheduled: None,
     }
 }
 
@@ -436,6 +437,7 @@ fn a_steer_splits_the_fold() {
             continued_ms: Some(90_000),
             ..SteerMark::default()
         }),
+        scheduled: None,
     };
     let rows = vec![
         user("p"),

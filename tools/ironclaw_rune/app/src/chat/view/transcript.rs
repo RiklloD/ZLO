@@ -491,9 +491,10 @@ fn user_version(chat: &ChatState, row_: &Row, look: u64) -> u64 {
         pending,
         attachments,
         steer,
+        scheduled,
     } = row_
     {
-        (key, text, pending).hash(&mut h);
+        (key, text, pending, scheduled).hash(&mut h);
         for a in attachments {
             (&a.message_id, &a.id, &a.filename, a.size, &a.local_path).hash(&mut h);
             chat.downloading.contains(&a.id).hash(&mut h);
@@ -718,6 +719,7 @@ mod tests {
             pending: false,
             attachments: Vec::new(),
             steer: steer.then(SteerMark::default),
+            scheduled: None,
         }))
     }
 

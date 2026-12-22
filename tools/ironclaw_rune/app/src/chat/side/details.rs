@@ -1091,10 +1091,11 @@ fn automations(c: &Ctx) -> Option<Section> {
                 .filter(|_| sch.enabled)
                 .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis)
                 .map(routines::until);
+            let when = crate::schedule_words::schedule(sch);
             let line = match (sch.enabled, next) {
-                (false, _) => format!("{} · paused", sch.describe),
-                (true, Some(n)) => format!("{} · next {n}", sch.describe),
-                (true, None) => sch.describe.clone(),
+                (false, _) => format!("{when} · paused"),
+                (true, Some(n)) => format!("{when} · next {n}"),
+                (true, None) => when,
             };
             let dot = match sch.last_outcome() {
                 zlo_client::schedules::LastOutcome::Never => p.text_faint,

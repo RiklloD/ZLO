@@ -476,13 +476,7 @@ pub fn spot_on_start(s: &mut State) {
 }
 
 pub(super) fn profile_name(s: &State, profile_id: &str) -> String {
-    s.mission
-        .store
-        .map
-        .profiles
-        .iter()
-        .find(|x| x.profile_id == profile_id)
-        .map_or_else(|| profile_id.to_string(), |x| x.display_name.clone())
+    super::profile_name(s, profile_id).unwrap_or_else(|| profile_id.to_string())
 }
 
 /// One answer Nova offers: what it says, what taking it does, and whether it

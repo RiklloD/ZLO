@@ -235,7 +235,7 @@ pub fn hosts_chat(s: &State) -> bool {
 }
 
 /// The name of a profile.
-fn profile_name(s: &State, profile_id: &str) -> Option<String> {
+pub(crate) fn profile_name(s: &State, profile_id: &str) -> Option<String> {
     let profiles = &s.mission.store.map.profiles;
     let found = profiles.iter().find(|p| p.profile_id == profile_id);
     found.map(|p| p.display_name.clone())

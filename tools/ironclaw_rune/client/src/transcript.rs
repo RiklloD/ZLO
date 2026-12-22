@@ -27,6 +27,7 @@ use ironclaw_product_contracts::outbound::{
 
 use crate::api::GateDecision;
 use crate::orchestration::MergedFork;
+use crate::schedules::scheduled_run;
 use crate::wire::{
     ATTACHMENTS_ONLY_CONTENT, CommandField, CommandOutcome, MessageKind, MessageStatus,
     StreamEvent, TimelineMessage, TimelinePage,
@@ -88,6 +89,8 @@ pub enum Row {
         /// Set when the message steered a turn already running (t3code's
         /// "Steer" marker), rather than starting one.
         steer: Option<SteerMark>,
+        /// The automation that sent it, by name: nobody typed it.
+        scheduled: Option<String>,
     },
     Assistant {
         key: String,
@@ -554,6 +557,14 @@ fn delegated_task(text: &str) -> Option<&str> {
     Some(text[at + TASK.len()..].trim_start())
 }
 
+/// The automation a message comes from, by name.
+fn scheduled_by(message: &TimelineMessage) -> Option<String> {
+    (message.kind == MessageKind::User)
+        .then(|| scheduled_run(message.content.as_deref()?))
+        .flatten()
+        .map(|(name, _)| name.to_string())
+}
+
 /// A message's text as a person reads it: without the attachments-only
 /// marker, the expanded @-mention context, a helper's instructions, and the
 /// context handoff the engine prepends to the first message sent after a
@@ -575,6 +586,11 @@ fn shown_text(message: &TimelineMessage) -> String {
         && let Some(task) = delegated_task(text)
     {
         return task.to_string();
+    }
+    if message.kind == MessageKind::User
+        && let Some((_, prompt)) = scheduled_run(text)
+    {
+        return prompt.to_string();
     }
     if message.kind != MessageKind::User
         || !(text.starts_with("Context handoff (") || text.starts_with("Merged context from fork"))
@@ -612,6 +628,7 @@ fn borrowed_rows(messages: &[TimelineMessage], prefix: &str, rows: &mut Vec<Row>
                 pending: false,
                 attachments: Vec::new(),
                 steer: None,
+                scheduled: scheduled_by(message),
             },
             MessageKind::Assistant if message.commentary => Row::Narration { key, text },
             MessageKind::Assistant => Row::Assistant {
@@ -630,8 +647,11 @@ pub fn thread_markdown(title: &str, messages: &[TimelineMessage]) -> String {
     let mut out = format!("# Thread: {title}\n");
     for m in messages.iter().filter(|m| m.is_visible()) {
         let who = match m.kind {
-            MessageKind::User => "User",
-            MessageKind::Assistant => "Assistant",
+            MessageKind::User => match scheduled_by(m) {
+                Some(name) => format!("Automation “{name}”"),
+                None => "User".to_string(),
+            },
+            MessageKind::Assistant => "Assistant".to_string(),
             _ => continue,
         };
         let text = shown_text(m);
@@ -2041,6 +2061,7 @@ impl Transcript {
                         pending: queued,
                         attachments,
                         steer,
+                        scheduled: scheduled_by(message),
                     });
                     if rejected {
                         rows.push(Row::SteerNotice {
@@ -2185,6 +2206,7 @@ impl Transcript {
                     waiting,
                     ..SteerMark::default()
                 }),
+                scheduled: None,
             });
         }
 
@@ -3153,6 +3175,30 @@ mod tests {
         // The result turn is no prompt of the person's (Outputs headings).
         let prompts: Vec<String> = t.prompts().into_iter().map(|p| p.text).collect();
         assert_eq!(prompts, ["review it"]);
+    }
+
+    /// A run an automation started shows what it asks, and says who sent it.
+    #[test]
+    fn an_automations_prompt_names_the_automation_and_reads_as_the_prompt() {
+        let sent = "[Scheduled: Water [front]]\n\nCheck the beds.\n\nThen say so.";
+        assert_eq!(
+            scheduled_run(sent),
+            Some(("Water [front]", "Check the beds.\n\nThen say so."))
+        );
+        assert_eq!(scheduled_run("[Scheduled: a talk] was moved"), None);
+
+        let typed = timeline(None).messages.remove(0);
+        let mut run = typed.clone();
+        run.content = Some(sent.into());
+        assert_eq!(scheduled_by(&typed), None);
+        let mut rows = Vec::new();
+        borrowed_rows(std::slice::from_ref(&run), "", &mut rows);
+        assert!(
+            matches!(&rows[..], [Row::User { text, scheduled: Some(by), .. }]
+                if text == "Check the beds.\n\nThen say so." && by == "Water [front]"),
+            "{rows:?}"
+        );
+        assert!(thread_markdown("t", &[run]).contains("## Automation “Water [front]”"));
     }
 
     /// A helper's thread opens on what it was asked, not on how to be one.

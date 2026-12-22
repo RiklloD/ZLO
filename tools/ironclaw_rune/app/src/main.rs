@@ -43,6 +43,7 @@ mod relaunch;
 mod remote;
 mod run_clock;
 mod scenes;
+mod schedule_words;
 mod service;
 mod snapshot;
 mod state;

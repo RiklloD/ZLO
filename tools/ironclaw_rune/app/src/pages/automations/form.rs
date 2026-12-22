@@ -95,7 +95,13 @@ pub(crate) const FORM_PICKER: Slot = Slot::Fixed(FixedSlot {
     },
 });
 
-/// "Mon 3 Nov, 09:00" in this Mac's zone.
+/// When the schedule being written would run, in words.
+fn said(preview: &SchedulePreview) -> String {
+    let spec = serde_json::from_value::<ScheduleSpec>(preview.schedule.clone()).ok(); // silent-ok: a spec with no words here is said as its computer says it
+    crate::schedule_words::spec(spec.as_ref(), &preview.describe)
+}
+
+/// "Mon 3 Nov, 09:00" in this computer's zone.
 fn local_time(ms: i64) -> String {
     DateTime::<Utc>::from_timestamp_millis(ms)
         .map(|at| {
@@ -601,16 +607,16 @@ pub fn render_form(
             .or_else(|| error(DraftField::Cron));
         let preview = match &form.preview {
             None => None,
-            Some(Ok(pv)) if pv.next_runs.is_empty() => Some(label(pv.describe.clone(), XS, 400., muted)),
+            Some(Ok(pv)) if pv.next_runs.is_empty() => Some(label(said(pv), XS, 400., muted)),
             Some(Ok(pv)) => Some(para(
                 format!(
-                    "{} — next: {}",
-                    pv.describe,
+                    "{}. Next: {}",
+                    said(pv),
                     pv.next_runs
                         .iter()
                         .map(|ms| local_time(*ms))
                         .collect::<Vec<_>>()
-                        .join(", ")
+                        .join(" · ")
                 ),
                 XS,
                 muted,

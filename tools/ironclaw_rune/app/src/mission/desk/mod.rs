@@ -32,7 +32,7 @@ mod parts;
 mod routines;
 pub mod scenes;
 mod tabs;
-mod timetable;
+pub mod timetable;
 #[cfg(test)]
 mod wire_tests;
 

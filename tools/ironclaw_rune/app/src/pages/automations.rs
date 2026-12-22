@@ -27,6 +27,7 @@ use super::common::{
 use crate::design::{kit, motion};
 use crate::icons;
 use crate::jobs;
+use crate::mission::desk::timetable;
 use crate::state::State;
 
 pub struct AutomationsState {
@@ -281,15 +282,19 @@ fn render_row(s: &State, k: &Kit, a: &RebornAutomationInfo) -> El {
 
     let mut facts: Vec<String> = vec![schedule_text(&a.source)];
     if let Some(next) = a.next_run_at.filter(|_| !paused) {
-        facts.push(format!("Next {}", jobs::when(next)));
+        let now = Utc::now().timestamp_millis();
+        facts.push(format!(
+            "Next run {}",
+            timetable::until(next.timestamp_millis(), now)
+        ));
     }
     if let Some(last) = a.last_run_at {
-        let status = match a.last_status {
-            Some(RebornAutomationRunStatus::Ok) => " (ok)",
-            Some(RebornAutomationRunStatus::Error) => " (failed)",
-            None => "",
+        let how = match a.last_status {
+            Some(RebornAutomationRunStatus::Ok) => "Went well",
+            Some(RebornAutomationRunStatus::Error) => "Failed",
+            None => "Ran",
         };
-        facts.push(format!("Last {}{status}", jobs::ago(last)));
+        facts.push(format!("{how} {}", jobs::ago(last)));
     }
 
     let hold = a.active_hold.as_ref().map(|h| match h.reason {
@@ -522,7 +527,7 @@ fn state_tag(p: &crate::design::Palette, state: RebornAutomationState) -> El {
 fn schedule_text(source: &RebornAutomationSource) -> String {
     match source {
         RebornAutomationSource::Schedule { cron, timezone } => {
-            format!("Schedule {cron} ({timezone})")
+            crate::schedule_words::cron(cron, timezone)
         }
         RebornAutomationSource::Once { at, timezone } => match at.parse::<DateTime<Utc>>() {
             Ok(at) => format!("Once, {}", jobs::when(at)),

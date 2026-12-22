@@ -229,6 +229,16 @@ async fn a_thread_goes_by_its_first_words_while_it_works() {
         .unwrap();
     let saved = engine.store().inbox_title(&owner, &side).await.unwrap();
     assert_eq!(saved.expect("a name").title, "Which one has a balcony?");
+
+    // An automation's thread goes by the automation, not by its marker.
+    let run = ThreadId::new("run").unwrap();
+    engine.ensure_thread(&run, &scope(), None).await.unwrap();
+    let sent = "[Scheduled: Evening watering]\n\nCheck the beds.";
+    super::inbox::name_from_first_words(&engine, &scope(), &run, sent)
+        .await
+        .unwrap();
+    let saved = engine.store().inbox_title(&owner, &run).await.unwrap();
+    assert_eq!(saved.expect("a name").title, "Evening watering");
 }
 
 /// One approval waiting on the thread it is asked for.

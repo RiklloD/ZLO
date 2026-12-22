@@ -8,10 +8,11 @@ use zlo_client::product_wire::{
     RebornAutomationInfo, RebornAutomationRecentRunStatus, RebornAutomationSource,
     RebornAutomationState,
 };
-use zlo_client::schedules::{LastOutcome, ScheduleInfo, ScheduleSpec};
+use zlo_client::schedules::{LastOutcome, ScheduleInfo};
 
 use crate::mission::sky::Sign;
 use crate::mission::words;
+use crate::schedule_words::{self, often};
 
 /// Which of the two kinds of routine a computer keeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -142,114 +143,59 @@ fn day(date: NaiveDate, this_year: i32) -> String {
     date.format(form).to_string()
 }
 
-fn weekday(n: u32) -> Option<&'static str> {
-    const DAYS: [&str; 7] = [
-        "Sundays",
-        "Mondays",
-        "Tuesdays",
-        "Wednesdays",
-        "Thursdays",
-        "Fridays",
-        "Saturdays",
-    ];
-    DAYS.get(n as usize % 7).copied()
-}
-
-/// How often a cron line runs, in words. `None` for one that takes more than
-/// a few to say.
-pub fn often(cron: &str) -> Option<String> {
-    let mut fields: Vec<&str> = cron.split_whitespace().collect();
-    // Some lines begin with seconds.
-    if fields.len() == 6 {
-        fields.remove(0);
-    }
-    let [minute, hour, date, month, days] = fields[..] else {
-        return None;
-    };
-    let every = |field: &str, one: &str, many: &str| {
-        let n: u32 = field.strip_prefix("*/")?.parse().ok()?;
-        Some(match n {
-            0 | 1 => format!("Every {one}"),
-            n => format!("Every {n} {many}"),
-        })
-    };
-    if month != "*" {
-        return None;
-    }
-    if date != "*" {
-        return (days == "*" && hour.parse::<u32>().is_ok())
-            .then(|| date.parse::<u32>().ok())
-            .flatten()
-            .map(|_| "Every month".into());
-    }
-    if days != "*" {
-        let one = days.parse::<u32>().ok().and_then(weekday);
-        return match days {
-            "1-5" | "MON-FRI" => Some("Weekdays".into()),
-            "0,6" | "6,0" | "6,7" => Some("Weekends".into()),
-            _ => one.map(str::to_string).or(Some("Some days".into())),
-        };
-    }
-    if hour == "*" {
-        return match minute {
-            "*" => Some("Every minute".into()),
-            m if m.parse::<u32>().is_ok() => Some("Every hour".into()),
-            m => every(m, "minute", "minutes"),
-        };
-    }
-    if hour.parse::<u32>().is_ok() {
-        return Some("Every day".into());
-    }
-    if hour.contains(',') {
-        let n = hour.split(',').count();
-        return Some(format!("{n} times a day"));
-    }
-    every(hour, "hour", "hours")
-}
-
 /// How often a schedule runs, from its spec, else as its computer says it.
 fn cadence(sch: &ScheduleInfo) -> String {
-    let said = match sch.spec() {
-        Some(ScheduleSpec::Interval { every_ms }) => {
-            let minutes = (every_ms / 60_000).max(1);
-            Some(match (minutes % 60, minutes) {
-                (0, 60) => "Every hour".to_string(),
-                (0, m) if m % 1440 == 0 && m > 1440 => format!("Every {} days", m / 1440),
-                (0, 1440) => "Every day".into(),
-                (0, m) => format!("Every {} hours", m / 60),
-                (_, 1) => "Every minute".into(),
-                (_, m) => format!("Every {m} minutes"),
-            })
-        }
-        Some(ScheduleSpec::FixedTime { weekdays, .. }) => {
-            let mut days = weekdays.clone();
-            days.sort_unstable();
-            days.dedup();
-            Some(match days.as_slice() {
-                [] | [0, 1, 2, 3, 4, 5, 6] => "Every day".to_string(),
-                [1, 2, 3, 4, 5] => "Weekdays".into(),
-                [0, 6] => "Weekends".into(),
-                [one] => weekday(u32::from(*one)).unwrap_or("Weekly").into(),
-                some => format!("{} days a week", some.len()),
-            })
-        }
-        Some(ScheduleSpec::Cron { expression, .. }) => often(&expression),
-        Some(ScheduleSpec::Webhook) => Some("On each call".into()),
-        None => None,
-    };
-    said.or_else(|| (!sch.describe.is_empty()).then(|| sch.describe.clone()))
+    sch.spec()
+        .and_then(|spec| schedule_words::of_spec(&spec))
+        .or_else(|| (!sch.describe.is_empty()).then(|| sch.describe.clone()))
         .unwrap_or_else(|| "On its own times".into())
 }
 
 /// "1 h ago": past the hour, the minutes say nothing any more.
-fn ago(ms: i64, now: i64) -> String {
+pub fn ago(ms: i64, now: i64) -> String {
     let past = now - ms;
+    if past < 60_000 {
+        return "just now".into();
+    }
     let round = if past > 3_600_000 {
         past - past % 3_600_000
     } else {
         past
     };
     format!("{} ago", words::span(now - round, now))
+}
+
+/// How a schedule's last run went. `status` is what its thread is doing now.
+pub fn last_run(
+    sch: &ScheduleInfo,
+    status: impl Fn(&str) -> Option<InboxStatus>,
+    now: i64,
+) -> Option<Last> {
+    let thread = sch
+        .last_run_thread_id
+        .clone()
+        .or_else(|| sch.last_run_at.map(|_| sch.thread_id.clone()));
+    let (said, sign) = match sch.last_outcome() {
+        LastOutcome::Never => return None,
+        LastOutcome::Failed(_) => (
+            match sch.last_run_at {
+                Some(at) => format!("Could not start {}", ago(at, now)),
+                None => "Could not start".into(),
+            },
+            Sign::Broken,
+        ),
+        LastOutcome::Queued(at) => match thread.as_deref().and_then(status) {
+            Some(InboxStatus::Working | InboxStatus::Background) => {
+                ("Running now".into(), Sign::Working)
+            }
+            Some(InboxStatus::NeedsInput) => ("Waiting on you".into(), Sign::Asks),
+            Some(InboxStatus::Failed | InboxStatus::Interrupted) => {
+                (format!("Failed {}", ago(at, now)), Sign::Broken)
+            }
+            _ => (format!("Ran {}", ago(at, now)), Sign::Still),
+        },
+    };
+    Some(Last { said, sign, thread })
 }
 
 /// A schedule as its computer lists it. `status` is what the thread of its
@@ -260,30 +206,6 @@ pub fn schedule(
     status: impl Fn(&str) -> Option<InboxStatus>,
     now: i64,
 ) -> Item {
-    let thread = sch
-        .last_run_thread_id
-        .clone()
-        .or_else(|| sch.last_run_at.map(|_| sch.thread_id.clone()));
-    let last = match sch.last_outcome() {
-        LastOutcome::Never => None,
-        LastOutcome::Failed(_) => Some((
-            match sch.last_run_at {
-                Some(at) => format!("Could not start {}", ago(at, now)),
-                None => "Could not start".into(),
-            },
-            Sign::Broken,
-        )),
-        LastOutcome::Queued(at) => Some(match thread.as_deref().and_then(status) {
-            Some(InboxStatus::Working | InboxStatus::Background) => {
-                ("Running now".into(), Sign::Working)
-            }
-            Some(InboxStatus::NeedsInput) => ("Waiting on you".into(), Sign::Asks),
-            Some(InboxStatus::Failed | InboxStatus::Interrupted) => {
-                (format!("Failed {}", ago(at, now)), Sign::Broken)
-            }
-            _ => (format!("Ran {}", ago(at, now)), Sign::Still),
-        }),
-    };
     Item {
         computer: computer.into(),
         kind: Kind::Schedule,
@@ -292,7 +214,7 @@ pub fn schedule(
         often: cadence(sch),
         next: sch.next_run_at.filter(|_| sch.enabled),
         paused: !sch.enabled,
-        last: last.map(|(said, sign)| Last { said, sign, thread }),
+        last: last_run(sch, status, now),
     }
 }
 
@@ -343,26 +265,6 @@ pub fn automation(computer: &str, info: &RebornAutomationInfo, now: i64) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_cron_line_is_said_in_a_few_words_or_not_at_all() {
-        for (cron, said) in [
-            ("0 8 * * *", Some("Every day")),
-            ("30 7 * * 1-5", Some("Weekdays")),
-            ("0 9 * * 1", Some("Mondays")),
-            ("0 9 * * 7", Some("Sundays")),
-            ("*/15 * * * *", Some("Every 15 minutes")),
-            ("0 */2 * * *", Some("Every 2 hours")),
-            ("5 * * * *", Some("Every hour")),
-            ("0 8,12,18 * * *", Some("3 times a day")),
-            ("0 0 9 * * 1", Some("Mondays")),
-            ("0 0 1 * *", Some("Every month")),
-            ("0 0 1 1 *", None),
-            ("nonsense", None),
-        ] {
-            assert_eq!(often(cron).as_deref(), said, "{cron}");
-        }
-    }
 
     #[test]
     fn what_is_next_is_said_by_how_far_off_it_is() {

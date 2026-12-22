@@ -14,13 +14,16 @@ use zlo_client::product_wire::{
     RebornAutomationInfo, RebornAutomationRecentRunStatus, RebornAutomationSource,
     RebornAutomationState,
 };
-use zlo_client::schedules::{LastOutcome, ScheduleInfo};
+use zlo_client::schedules::ScheduleInfo;
 
 use super::busy::{self, Busy};
 use super::ui::{self, sm, xs};
 use super::{bridge, side, side_mut};
 use crate::icons;
 use crate::jobs;
+use crate::mission::desk::timetable;
+use crate::mission::sky::Sign;
+use crate::schedule_words;
 use crate::state::State;
 
 #[derive(Default)]
@@ -66,7 +69,7 @@ pub(super) fn until(at: chrono::DateTime<Utc>) -> String {
 
 fn schedule(source: &RebornAutomationSource) -> String {
     match source {
-        RebornAutomationSource::Schedule { cron, timezone } => format!("{cron} ({timezone})"),
+        RebornAutomationSource::Schedule { cron, timezone } => schedule_words::cron(cron, timezone),
         RebornAutomationSource::Once { at, .. } => format!("Once at {at}"),
     }
 }
@@ -212,14 +215,11 @@ fn schedule_rows(s: &State, k: &Kit, state: &RoutinesState) -> Vec<El> {
                     move |s: &mut State| schedule_action(s, id.clone(), enabled),
                 )
             };
-            let last = sch
-                .last_run_at
-                .and_then(chrono::DateTime::<Utc>::from_timestamp_millis);
-            let thread = sch
-                .last_run_thread_id
-                .clone()
-                .unwrap_or_else(|| sch.thread_id.clone());
-            let failed = matches!(sch.last_outcome(), LastOutcome::Failed(_));
+            let last = timetable::last_run(
+                sch,
+                |thread| s.workspace.inbox.row(thread)?.status,
+                Utc::now().timestamp_millis(),
+            );
             let mut card = col()
                 .key(format!("schedule-{id}"))
                 .mx(8.)
@@ -256,30 +256,30 @@ fn schedule_rows(s: &State, k: &Kit, state: &RoutinesState) -> Vec<El> {
                         }),
                 )
                 .child(
-                    ui::line(format!("{status} · {}", sch.describe), xs(), p.text_faint).pl(22.),
+                    ui::line(
+                        format!("{status} · {}", schedule_words::schedule(sch)),
+                        xs(),
+                        p.text_faint,
+                    )
+                    .pl(22.),
                 );
             if let Some(last) = last {
+                let thread = last.thread.unwrap_or_else(|| sch.thread_id.clone());
                 card = card.child(
                     row()
                         .key(format!("schedule-last-{id}"))
                         .pl(22.)
                         .gap(4.)
                         .items_center()
-                        // Only queuing is known here; the run's thread has its result.
-                        .child(ui::dot(if failed { p.danger } else { p.text_faint }, 6.))
-                        .child(ui::line(
-                            format!(
-                                "{} {}",
-                                if failed {
-                                    "Last attempt failed"
-                                } else {
-                                    "Last queued"
-                                },
-                                jobs::ago(last)
-                            ),
-                            xs(),
-                            p.text_muted,
+                        .child(ui::dot(
+                            if last.sign == Sign::Broken {
+                                p.danger
+                            } else {
+                                p.text_faint
+                            },
+                            6.,
                         ))
+                        .child(ui::line(last.said, xs(), p.text_muted))
                         .child(icon(&icons::ARROW_RIGHT, 12.).color(p.text_muted))
                         .radius(5.)
                         .hover(p.hover)

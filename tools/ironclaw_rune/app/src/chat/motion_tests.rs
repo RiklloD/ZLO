@@ -316,6 +316,7 @@ fn many_prompts(s: &mut State) {
             pending: false,
             attachments: Vec::new(),
             steer: None,
+            scheduled: None,
         }));
         rows.push(Rc::new(Row::Assistant {
             key: format!("msg:a{i}"),

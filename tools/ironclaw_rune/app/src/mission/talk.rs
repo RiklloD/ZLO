@@ -526,7 +526,12 @@ fn line_naming(s: &State, answer: &str, id: &NodeId) -> String {
 /// One stretch of the conversation.
 enum Line {
     /// The person's words.
-    Said { key: String, words: String },
+    Said {
+        key: String,
+        words: String,
+        /// The automation that asked, by name; its prompt is in the thread.
+        by: Option<String>,
+    },
     /// Nova's.
     Told(Rc<Row>),
     /// A form, a card or a command's output: the chat draws those.
@@ -568,12 +573,14 @@ fn lines(s: &State) -> Vec<Line> {
                         key,
                         text,
                         attachments,
+                        scheduled,
                         ..
                     } => {
                         steps = false;
                         out.push(Line::Said {
                             key: key.clone(),
                             words: zlo_client::transcript::readable(text, attachments),
+                            by: scheduled.clone(),
                         });
                     }
                     Row::Assistant { text, .. } if text.trim().is_empty() => {}
@@ -628,6 +635,7 @@ fn lines(s: &State) -> Vec<Line> {
         out.push(Line::Said {
             key: "waiting".into(),
             words: words.clone(),
+            by: None,
         });
         busy = t.failed.is_none();
     }
@@ -687,7 +695,7 @@ impl Column {
             _ => 10.,
         };
         let body = match line {
-            Line::Said { words, .. } => text(words.clone())
+            Line::Said { words, by, .. } => text(by.as_ref().unwrap_or(words).clone())
                 .font(set_in(s, optics::name()))
                 .color(p.text_muted)
                 .wrap_anywhere()

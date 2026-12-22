@@ -18,6 +18,12 @@ use crate::orchestration::decode;
 pub const SIGNATURE_HEADER: &str = "x-zlo-signature";
 pub const SIGNATURE_PREFIX: &str = "sha256=";
 
+/// The automation's name and its prompt, from the message a run starts its
+/// thread with (`run_words` in the orchestrator's `schedules`).
+pub fn scheduled_run(message: &str) -> Option<(&str, &str)> {
+    message.strip_prefix("[Scheduled: ")?.split_once("]\n\n")
+}
+
 /// When a schedule fires; the backend's canonical `t3_schedule` spec.
 /// `timezone` `None` asks for the backend's local zone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

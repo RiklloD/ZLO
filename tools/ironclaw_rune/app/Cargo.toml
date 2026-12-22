@@ -29,6 +29,9 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 dirs = "7"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+# The person's own time zone, so a schedule names only another one. Already
+# in the tree through chrono.
+iana-time-zone = "0.1"
 qrcode = { version = "0.15", default-features = false }
 raw-window-handle = "0.6"
 

@@ -140,6 +140,26 @@ fn steer_marker(s: &State, key: &str, waiting: bool) -> El {
         )
 }
 
+/// The automation's name above the prompt it sent, so nobody takes it for
+/// something the person wrote.
+fn scheduled_marker(s: &State, key: &str, name: &str) -> El {
+    let p = &s.palette;
+    row()
+        .key(format!("{key}-scheduled"))
+        .gap(4.)
+        .center_y()
+        .role("note")
+        .label(format!("Sent by the automation {name}"))
+        .help("Sent by this automation")
+        .child(icon(&icons::CALENDAR_CLOCK, 12.).color(p.text_faint))
+        .child(
+            text(name.to_string())
+                .font(flow::type_at(s, 12., 16., 400.))
+                .color(p.text_faint)
+                .truncate(),
+        )
+}
+
 /// Show the check, then one timer when it should turn back. The revert is
 /// the result of the person's copy, so it pops back like the check came in
 /// (a timer's commit would otherwise land at once); a newer copy owns it.
@@ -172,6 +192,7 @@ pub(crate) fn render_row(s: &State, chat: &ChatState, row_: &Row, k: &Kit) -> El
             text: words,
             attachments,
             steer,
+            scheduled,
             ..
         } => {
             let parts = placed_parts(words);
@@ -202,6 +223,9 @@ pub(crate) fn render_row(s: &State, chat: &ChatState, row_: &Row, k: &Kit) -> El
             // t3code's marker above a steer; back-to-back steers show it once.
             if let Some(mark) = steer.as_ref().filter(|m| !m.continues) {
                 out = out.child(steer_marker(s, key, mark.waiting));
+            }
+            if let Some(name) = scheduled {
+                out = out.child(scheduled_marker(s, key, name));
             }
             if !words.is_empty() {
                 out = out.child(flow::user_pill(s, key, body, super::content_width(s)));

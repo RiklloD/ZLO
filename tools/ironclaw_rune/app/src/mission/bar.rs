@@ -11,6 +11,7 @@ use rune::{Key, KeyEvent, TextEdit, Tx};
 use zlo_client::mission::{MissionOrigin, MissionStartRequest};
 
 use super::live::{self, Request};
+use super::profile_name;
 use crate::state::State;
 
 /// Where a send goes.
@@ -74,16 +75,6 @@ impl BarState {
     pub fn commanding(&self) -> bool {
         self.input.focused || (!self.input.text.is_empty() && !self.dismissed)
     }
-}
-
-fn profile_name(s: &State, id: &str) -> Option<String> {
-    s.mission
-        .store
-        .map
-        .profiles
-        .iter()
-        .find(|p| p.profile_id == id)
-        .map(|p| p.display_name.clone())
 }
 
 /// Who the bar is addressed to right now.

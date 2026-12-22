@@ -484,6 +484,7 @@ mod tests {
             pending: false,
             attachments: Vec::new(),
             steer: None,
+            scheduled: None,
         }))
     }
 

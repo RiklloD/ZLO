@@ -95,6 +95,17 @@ const MAX_TITLE_CHARS: usize = 120;
 /// Due rows fired per tick; the rest wait for the next tick.
 const FIRES_PER_TICK: u32 = 32;
 
+/// The message a run of the schedule `title` starts its thread with.
+fn run_words(title: &str, prompt: &str) -> String {
+    format!("[Scheduled: {title}]\n\n{prompt}")
+}
+
+/// The schedule a message was sent by ([`run_words`]), by name.
+pub fn run_title(words: &str) -> Option<&str> {
+    let (title, _) = words.strip_prefix("[Scheduled: ")?.split_once("]\n\n")?;
+    Some(title)
+}
+
 /// Schedule grammar the host provides. Specs are the T3 trigger objects
 /// (`{type:'interval', everyMs}`, `{type:'fixed_time', timeOfDay, weekdays}`).
 pub trait SchedulePlanner: Send + Sync {
@@ -616,7 +627,7 @@ impl Engine {
         prompt: &str,
         now: Millis,
     ) -> Result<(QueueItemId, ThreadId)> {
-        let text = format!("[Scheduled: {}]\n\n{}", r.title, prompt);
+        let text = run_words(&r.title, prompt);
         // Its declared reads must still be reading tools of the engine
         // attached now: otherwise nothing is posted and the schedule says why.
         crate::schedule_reads::refuse_on_webhook(&r.spec, &r.computer_use_reads)?;
@@ -649,7 +660,8 @@ impl Engine {
             OrchestratorError::not_found("thread_not_found", "The schedule's thread is gone.")
         })?;
         let runtime = self.runtime(&origin.runtime_id)?;
-        let title = format!("⏰ {}", r.title);
+        // The thread's own `automation` mark says what started it.
+        let title = r.title.clone();
         let created = runtime
             .create_thread(crate::runtime::CreateThread {
                 scope: origin.scope.clone(),

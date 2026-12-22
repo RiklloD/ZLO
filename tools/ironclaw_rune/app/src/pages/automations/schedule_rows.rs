@@ -6,17 +6,19 @@
 use chrono::{DateTime, Utc};
 use rune::{Cursor, El, col, el, row, text};
 use rune_kit::{IconButtonVariant, Kit};
-use zlo_client::schedules::{LastOutcome, ScheduleInfo, ScheduleSecret, curl_example};
+use zlo_client::schedules::{ScheduleInfo, ScheduleSecret, curl_example};
 
 use super::{ScheduleAction, form, schedule_act, schedule_key};
 use crate::design::{kit, motion};
 use crate::icons;
 use crate::jobs;
+use crate::mission::desk::timetable;
 use crate::pages::common::{
     BASE, Btn, Tone, XS, actions, block_fill, button, button_xs, card, font, glyph, icon_button,
     label, tag,
 };
 use crate::pages::flash;
+use crate::schedule_words;
 use crate::state::State;
 
 const MASK: &str = "••••••••••••••••";
@@ -48,32 +50,19 @@ fn copy_key(id: &str, what: CopyWhat) -> String {
     format!("schedule-copy-{id}-{}", what.part())
 }
 
-pub(super) fn render_schedule(st: &State, k: &Kit, s: &ScheduleInfo) -> El {
-    let p = &st.palette;
-    let this = &st.pages.automations;
-    let id = s.id.clone();
-    let busy = this.busy.contains(&schedule_key(&id));
-    let confirming = this.confirm_delete_schedule.as_deref() == Some(id.as_str());
-
-    let mut facts: Vec<String> = vec![if s.describe.is_empty() {
-        s.schedule.to_string()
-    } else {
-        s.describe.clone()
-    }];
-    if let Some(next) = s.next_run_at.filter(|_| s.enabled).and_then(at) {
-        facts.push(format!("Next {}", jobs::when(next)));
+/// What a schedule's card says under its name: when it runs, how its last
+/// run went, and who does it.
+fn facts(st: &State, s: &ScheduleInfo, now: i64) -> Vec<String> {
+    let mut facts: Vec<String> = vec![schedule_words::schedule(s)];
+    if let Some(next) = s.next_run_at.filter(|_| s.enabled) {
+        facts.push(format!("Next run {}", timetable::until(next, now)));
     }
-    // The row knows when a run was queued, not how its turn ended:
-    // that is in the run's thread (one click away).
-    facts.push(match s.last_outcome() {
-        LastOutcome::Never => "Never run".into(),
-        LastOutcome::Queued(ms) => match at(ms) {
-            Some(last) => format!("Last queued {}", jobs::ago(last)),
-            None => "Last queued".into(),
-        },
-        LastOutcome::Failed(_) => "Last attempt failed".into(),
-    });
-    let profile = s.profile_id.clone().unwrap_or_else(|| "default".into());
+    facts.push(
+        timetable::last_run(s, |thread| st.workspace.inbox.row(thread)?.status, now)
+            .map_or_else(|| "Never run".into(), |last| last.said),
+    );
+    let profile = s.profile_id.as_deref().unwrap_or("default");
+    let profile = crate::mission::profile_name(st, profile).unwrap_or_else(|| profile.to_string());
     facts.push(match &s.model {
         Some(model) => format!(
             "{profile} · {}",
@@ -84,6 +73,16 @@ pub(super) fn render_schedule(st: &State, k: &Kit, s: &ScheduleInfo) -> El {
     if !s.bind_to_current_thread {
         facts.push("New thread each run".into());
     }
+    facts
+}
+
+pub(super) fn render_schedule(st: &State, k: &Kit, s: &ScheduleInfo) -> El {
+    let p = &st.palette;
+    let this = &st.pages.automations;
+    let id = s.id.clone();
+    let busy = this.busy.contains(&schedule_key(&id));
+    let confirming = this.confirm_delete_schedule.as_deref() == Some(id.as_str());
+
     // The thread of the last run, else the schedule's own thread.
     let open = s
         .last_run_thread_id
@@ -183,7 +182,7 @@ pub(super) fn render_schedule(st: &State, k: &Kit, s: &ScheduleInfo) -> El {
                 .cursor(Cursor::Pointer)
                 .on_press(super::open_thread(open))
                 .child(
-                    text(facts.join("  ·  "))
+                    text(facts(st, s, Utc::now().timestamp_millis()).join("  ·  "))
                         .font(font(XS, 400.))
                         .color(p.text_muted)
                         .wrap(),
@@ -446,4 +445,44 @@ fn copy_secret(s: &mut State, id: String, what: CopyWhat) {
             Err(e) => s.pages.automations.error = Some(e.to_string()),
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_card_says_when_it_runs_and_how_the_last_run_went() {
+        let mut st = crate::chat::fixtures::test_state();
+        let now = Utc::now().timestamp_millis();
+        let mut s: ScheduleInfo = serde_json::from_value(serde_json::json!({
+            "id": "sch", "title": "Evening watering", "prompt": "Check the beds.",
+            "schedule": {"type": "interval", "everyMs": 7_200_000}, "describe": "every 2 hours",
+            "enabled": true, "threadId": "t", "bindToCurrentThread": true,
+            "nextRunAt": now + 95 * 60_000, "lastRunAt": null, "lastError": null,
+            "profileId": "garden"
+        }))
+        .expect("a schedule");
+        assert_eq!(
+            facts(&st, &s, now),
+            [
+                "Every 2 hours",
+                "Next run in 1 h 35 min",
+                "Never run",
+                "garden"
+            ]
+        );
+
+        // The thread of the last run says how it is going.
+        s.last_run_at = Some(now - 5_000);
+        assert_eq!(facts(&st, &s, now)[2], "Ran just now");
+        st.workspace.inbox.list.rows = vec![
+            serde_json::from_value(serde_json::json!({
+                "thread_id": "t", "profile_id": "garden", "state": "working",
+                "status": "working", "last_activity_at": now
+            }))
+            .expect("a row"),
+        ];
+        assert_eq!(facts(&st, &s, now)[2], "Running now");
+    }
 }

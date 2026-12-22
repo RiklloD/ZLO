@@ -566,6 +566,7 @@ mod tests {
             pending: false,
             attachments: Vec::new(),
             steer: None,
+            scheduled: None,
         };
         let rows = shared(&[history, reply("one two thr", true).remove(0)]);
         let first = pacer.apply(&rows, true, t0, false);
