@@ -1,0 +1,498 @@
+/// Nova asks: who and what about, the question, why, and the answers, set straight on the
+/// sand (`queue.blood` decides what is asked and what an answer does). An answer settles
+/// before the next question rises: its plate lights for a moment while the others step back.
+namespace zlo.mission.asking
+
+/// How long an answered question stays, its answer lit.
+priv const HOLD_MS: u64 = 450
+pub const PLATE_H: f32 = 38.0
+priv const PLATE_GAP: f32 = 8.0
+priv const FROM_H: f32 = 26.0
+priv const OVER_PLATES: f32 = 16.0
+priv const OVER_SLIP: f32 = 10.0
+priv const OVER_FOOT: f32 = 8.0
+priv const FOOT_H: f32 = 28.0
+/// The most commands shown of a stack.
+priv const COMMANDS: u64 = 5
+
+/// A decision answered a moment ago.
+pub struct Held {
+    pub signal: zlo.mission.queue.Signal
+    pub answers: Vec<zlo.mission.queue.Answer>
+    /// The plate that was taken, by its key.
+    pub taken: str
+    /// The person's own words, when they were the answer.
+    pub words: Option<str> = .None
+    pub at: (u64, u64)
+}
+
+pub enum Msg {
+    Take { answer: zlo.mission.queue.Answer }
+    /// The writing line opens under the question.
+    Write { source_ref: str }
+    /// Where this comes from.
+    Open { source_ref: str }
+    /// "One by one", and back.
+    Through { source_ref: str }
+    Start
+    NotNow
+    /// The next question, or the one before.
+    Turn { forward: bool }
+    CatchUp
+    /// The answered question's moment is over.
+    Settle
+}
+
+priv fn msg(move m: Msg) -> zlo.Msg { .Mission(.Asking(move m)) }
+
+pub fn on(mut s: zlo.State, move m: Msg) {
+    match move m {
+        .Take { answer } => take(mut s, answer)
+        .Write { source_ref } => write(mut s, source_ref)
+        .Open { source_ref } => if zlo.mission.queue.find(s, source_ref) is .Some(item) { zlo.mission.go_to_attention(mut s, item) }
+        .Through { source_ref } => zlo.mission.queue.step_through(mut s, source_ref)
+        .Start => zlo.mission.queue.confirm_start(mut s)
+        .NotNow => s.mission.queue.confirm = .None
+        .Turn { forward } => if !zlo.mission.round.step(mut s, forward) { let _ = zlo.mission.queue.step(mut s, forward) }
+        .CatchUp => { let _ = zlo.mission.round.next(mut s) }
+        .Settle => {
+            s.mission.queue.held = .None
+            zlo.mission.round.tidy(mut s)
+        }
+    }
+}
+
+/// What is up: a question, its answers, and which of them was taken.
+struct Up {
+    signal: zlo.mission.queue.Signal
+    answers: Vec<zlo.mission.queue.Answer>
+    taken: Option<str> = .None
+    words: Option<str> = .None
+    /// Its place among what waits.
+    at: (u64, u64)
+}
+
+/// The question being answered in words. It stays up while that is written, whatever else
+/// comes to wait.
+priv fn up_to_write(s: zlo.State) -> Option<Up> {
+    let .Some(item) = zlo.mission.queue.writing(s) else { return .None }
+    let all = zlo.mission.queue.stacks(s)
+    for i in 0..all.len() {
+        for a in all[i] {
+            if a.source_ref == item.source_ref {
+                return .Some(Up {
+                    answers: zlo.mission.queue.answers(s, all[i]), signal: .Decision(all[i].clone()), at: zlo.mission.round.place(s) ?? (i, all.len())
+                })
+            }
+        }
+    }
+    .None
+}
+
+fn up(s: zlo.State) -> Option<Up> {
+    if s.mission.queue.held is .Some(h) {
+        return .Some(Up { signal: h.signal.clone(), answers: h.answers.clone(), taken: .Some(h.taken.clone()), words: h.words.clone(), at: h.at })
+    }
+    let all = zlo.mission.queue.asked(s)
+    let at = zlo.mission.queue.spot(s, all)
+    if at >= all.len() { return .None }
+    let answers: Vec<zlo.mission.queue.Answer> = match all[at] { .Decision(stack) => zlo.mission.queue.answers(s, stack), .Start(_) => [] }
+    // While the person catches up, its place on the way.
+    .Some(Up { signal: all[at].clone(), answers, at: zlo.mission.round.place(s) ?? (at, all.len()) })
+}
+
+/// Whether Nova has something to ask here.
+pub fn asking(s: zlo.State) -> bool { s.mission.queue.held is .Some(_) || zlo.mission.queue.spotlight(s) is .Some(_) }
+
+priv fn hold(mut s: zlo.State, was: Up, taken: str, move words: Option<str>) {
+    s.mission.queue.held = .Some(Held { signal: was.signal.clone(), answers: was.answers.clone(), taken: taken.clone(), words, at: was.at })
+    // A scene keeps the answered question as it is.
+    if !s.fixture { s.later("mission-asked", HOLD_MS, msg(.Settle)) }
+}
+
+/// Take one of the answers.
+pub fn take(mut s: zlo.State, answer: zlo.mission.queue.Answer) {
+    if zlo.mission.queue.too_soon(s) { return }
+    if zlo.mission.queue.settles(s, answer) { if up(s) is .Some(was) { hold(mut s, was, answer.key, .None) } }
+    zlo.mission.queue.take(mut s, answer)
+}
+
+/// Answer the question in the person's own words: the writing line opens under it.
+pub fn write(mut s: zlo.State, source_ref: str) {
+    zlo.mission.bar.put_aside(mut s)
+    s.mission.queue.writing = .Some(source_ref.clone())
+    zlo.mission.bar.focus(mut s, "")
+}
+
+/// The person's words are the answer.
+pub fn written(mut s: zlo.State, source_ref: str, words: str) {
+    let was = up_to_write(s)
+    zlo.mission.queue.answer_in_words(mut s, source_ref, words)
+    s.mission.queue.writing = .None
+    if was is .Some(x) { hold(mut s, x, write_key(source_ref), .Some(words.clone())) }
+}
+
+priv fn write_key(source_ref: str) -> str { "mc-q-$source_ref-write" }
+
+// ── what it says ─────────────────────────────────────────────────────────
+
+/// Exactly what a yes would let through: the command, the file, the address. An engine older
+/// than the field puts it in the question ("Run Bash: git push").
+fn exactly(item: zlo.client.mission.AttentionItem) -> Option<str> {
+    if item.approval is .Some(ask) { return ask.exactly.clone() }
+    if !(item.kind is .Known(.CliApproval)) { return .None }
+    let at = item.question.find(": ") catch { std.NotFound => return .None }
+    .Some(item.question[at + 2..].clone())
+}
+
+/// Whether a stack is answered as one.
+priv fn together(s: zlo.State, stack: [zlo.client.mission.AttentionItem]) -> bool {
+    stack.len() > 1 && s.mission.queue.stepping != .Some(stack[0].source_ref.clone())
+}
+
+/// What a stack asks, in words.
+pub fn asked(s: zlo.State, stack: [zlo.client.mission.AttentionItem]) -> str {
+    if stack.is_empty() { return "" }
+    let first = stack[0]
+    if together(s, stack) { return zlo.mission.phrase.all_of(first, stack.len()) }
+    if first.approval is .Some(ask) { return ask.question.clone() }
+    if exactly(first) is .Some(_) { return "Allow ${first.tool_name ?? "this"}?" }
+    zlo.mission.queue.headline(s, stack)
+}
+
+/// What an answer would let through, one by one: nobody should allow what they cannot see.
+pub fn unseen(s: zlo.State, stack: [zlo.client.mission.AttentionItem]) -> Option<Vec<str>> {
+    if stack.is_empty() { return .None }
+    let all = together(s, stack)
+    if !all && exactly(stack[0]) is .None { return .None }
+    let out: Vec<str> = []
+    for i in 0..stack.len() { if all || i == 0 { out.push(exactly(stack[i]) ?? stack[i].question.clone()) } }
+    .Some(out)
+}
+
+/// What a yes would do to the file it is about: nobody should allow a change they cannot see.
+pub fn change(s: zlo.State, stack: [zlo.client.mission.AttentionItem]) -> Option<str> {
+    if stack.is_empty() || together(s, stack) { return .None }
+    if stack[0].approval is .Some(ask) { ask.change.clone() } else { .None }
+}
+
+priv fn low(s: zlo.State) -> bool { s.mission.size.h < zlo.mission.nova.LOW }
+
+/// The same under the question, and how many lines of it there is room for.
+priv fn slip(s: zlo.State, x: Up) -> Option<(str, u64)> {
+    let .Decision(stack) = x.signal else { return .None }
+    let .Some(words) = change(s, stack) else { return .None }
+    .Some((words, if low(s) { zlo.mission.edit.FEWER } else { zlo.mission.edit.FEW }))
+}
+
+/// Words of the caption: their type, the width that breaks them evenly, and at most how many lines.
+struct Told { words: str, t: zlo.kit.Type, measure: f32, most: u64, lines: u64 }
+
+priv fn Told.height(t: Told) -> f32 { t.lines.to_f32() * t.t.line }
+
+priv fn set(words: str, t: zlo.kit.Type, width: f32, most: u64) -> Told {
+    Told { words: words.clone(), t, measure: zlo.mission.phrase.balanced(words, t.pt, width), most, lines: std.num.min<u64>(zlo.mission.phrase.lines(words, t.pt, width), most) }
+}
+
+/// Commands to be allowed, one to a line, exactly as they would run: the reading face joins
+/// "--" into a dash.
+priv fn commands(l: zlo.kit.Look, each: [str], width: f32) -> Told {
+    let shown = if each.len() > COMMANDS { COMMANDS - 1 } else { each.len() }
+    let words = std.text.join([each[i].clone() for i in 0..shown], "\n")
+    if each.len() > shown { words.push("\nand ${zlo.mission.phrase.count(each.len() - shown)} more") }
+    // The code face sets every letter 0.6 em wide.
+    let t = zlo.kit.Type { face: zlo.kit.MONO, scales: false, ..zlo.mission.optics.line(l) }
+    let across = std.num.max<f32>(width / (t.pt * 0.6), 1.0).to_u64()
+    let lines: u64 = 0
+    for line in words.lines() { lines += std.num.max<u64>((zlo.client.char_count(line) + across - 1) / across, 1) }
+    Told { words, t, measure: width, most: COMMANDS + 1, lines: std.num.min<u64>(lines, COMMANDS + 1) }
+}
+
+/// The question: large, and smaller when it is long or the window low.
+priv fn question(s: zlo.State, x: Up, width: f32) -> Told {
+    let words = match x.signal { .Start(c) => c.start.prompt.clone(), .Decision(stack) => asked(s, stack) }
+    let big = zlo.mission.optics.title(s.l)
+    let large = !low(s) && zlo.mission.phrase.lines(words, big.pt, width) <= 2
+    set(words, if large { big } else { zlo.mission.optics.lead(s.l) }, width, if low(s) { 2 } else { 4 })
+}
+
+priv fn why(s: zlo.State, x: Up, width: f32) -> Option<Told> {
+    let words = match x.signal {
+        .Start(c) => c.message ?? "A new project, at its profile's own access."
+        .Decision(stack) => {
+            if stack.is_empty() { return .None }
+            if unseen(s, stack) is .Some(each) { return .Some(commands(s.l, each, width)) }
+            let late = ""
+            for a in stack { if zlo.mission.queue.nudging(a) { late = "This has waited ${zlo.mission.words.span(stack[0].raised_at, s.mission.now_ms(s))}." } }
+            let said = stack[0].why ?? ""
+            if said.is_empty() && late.is_empty() { return .None }
+            if said.is_empty() { late } else if late.is_empty() { said } else { "$said $late" }
+        }
+    }
+    .Some(set(words, zlo.mission.optics.reading(s.l).tint(s.l.p.muted), width * 0.9, 2))
+}
+
+/// Who asks, and what about.
+priv fn from(s: zlo.State, x: zlo.mission.queue.Signal) -> (str, str) {
+    match x {
+        .Start(c) => ("Nova", "would like to start this in ${zlo.mission.queue.profile_name(s, c.start.profile_id)}")
+        .Decision(stack) => {
+            if stack.is_empty() { return ("", "") }
+            let a = stack[0]
+            (zlo.mission.queue.profile_name(s, a.profile_id), if a.subagent_title is .Some(sub) { "${a.project_title}, $sub" } else { a.project_title.clone() })
+        }
+    }
+}
+
+/// A caption's first line: whose it is and what it is about.
+pub fn heading(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, who: str, about: str, width: f32) {
+    let p = s.l.p
+    // What it is about says more than a long name: that gives way first.
+    let t = zlo.mission.optics.line(s.l).tint(p.muted)
+    let room = width - 7.0
+    let about_w = std.f32.ceil(v.measure_text(about, s.l.font(t))) + 1.0
+    let w = zlo.mission.optics.word(s.l)
+    let who_w = std.num.min<f32>(std.f32.ceil(v.measure_text(who, s.l.font(w))) + 1.0, std.num.max<f32>(room - about_w, room * 0.32))
+    v.row(key, ui.Box { style: v.style(zlo.mission.nova.rise(s.l)), w: .Hug, h: .Fixed { pt: FROM_H }, max_w: width, gap: 7.0, align: .Center, justify: .Center }) { mut v =>
+        v.row("who", ui.Box { w: .Fixed { pt: who_w }, h: .Hug }) { mut v => zlo.kit.line_fill(mut v, s.l, "t", who, w) }
+        v.row("about", ui.Box { w: .Fixed { pt: std.num.min<f32>(about_w, room - who_w) }, h: .Hug }) { mut v => zlo.kit.line_fill(mut v, s.l, "t", about, t) }
+    }
+}
+
+// ── the way through what waits ───────────────────────────────────────────
+
+/// How many things there are to catch up on, when it is more than what is asked: out in the
+/// garden the question would hide them.
+priv fn beyond(s: zlo.State) -> Option<u64> {
+    if s.mission.focus is .Some(_) || zlo.mission.round.going(s) { return .None }
+    let n = zlo.mission.round.waiting(s)
+    if n > zlo.mission.queue.asked(s).len() { .Some(n) } else { .None }
+}
+
+priv fn footed(s: zlo.State, at: Option<(u64, u64)>) -> bool { if at is .Some(x) { x.1 > 1 || beyond(s) is .Some(_) } else { false } }
+
+pub fn foot_height(s: zlo.State, at: Option<(u64, u64)>) -> f32 { if footed(s, at) { OVER_FOOT + FOOT_H } else { 0.0 } }
+
+priv fn turn(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, glyph: str, label: str, forward: bool) {
+    let p = s.l.p
+    let clear = ui.Color.clear()
+    v.stack(key, ui.Box.fixed(FOOT_H, FOOT_H)) { mut v =>
+        let lit = zlo.kit.tint(p.bg, p.text, 0.08)
+        v.button_box("hit", label, .Fill, .Fill, v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(lit), pressed_bg: .Some(lit), corners: .Circle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() }), msg(.Turn { forward }))
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => zlo.kit.icon(mut v, "i", glyph, 14.0, p.faint, .Some(p.text)) }
+        v.decorative()
+    }
+}
+
+/// The way through what waits, under the answers: a caption stands on its last line, so the
+/// arrows are where they were for the next press, however long the words above them are.
+pub fn foot(s: zlo.State, mut v: ui.View<zlo.Msg>, at: Option<(u64, u64)>) {
+    if !footed(s, at) { return }
+    let (ix, n) = at ?? (0, 0)
+    zlo.kit.gap_h(mut v, "over-foot", OVER_FOOT)
+    v.row("mc-ask-foot", ui.Box { style: v.style(zlo.mission.nova.rise(s.l)), w: .Hug, h: .Fixed { pt: FOOT_H }, gap: 6.0, align: .Center }) { mut v =>
+        if n > 1 {
+            let t = zlo.mission.optics.line(s.l).tint(s.l.p.faint).centered()
+            // As wide as it gets, so nothing moves while it counts.
+            let wide = std.f32.ceil(v.measure_text("$n of $n", s.l.font(t))) + 2.0
+            turn(s, mut v, "mc-ask-back", zlo.kit.glyphs.CHEVRON_LEFT, "The one before", false)
+            v.row("count", ui.Box { w: .Fixed { pt: wide }, h: .Hug }) { mut v => zlo.kit.line_fill(mut v, s.l, "t", "${ix + 1} of $n", t) }
+            turn(s, mut v, "mc-ask-on", zlo.kit.glyphs.CHEVRON_RIGHT, "The next one", true)
+        }
+        if beyond(s) is .Some(all) { zlo.mission.nova.action(s, mut v, "mc-ask-round", "Catch up on all ${zlo.mission.phrase.count(all)}", "Space", msg(.CatchUp)) }
+    }
+}
+
+// ── the answers ──────────────────────────────────────────────────────────
+
+/// How much an answer weighs. `Primary` is the agent's own recommendation: the light one.
+@derive(Copy, Eq, Show) pub enum Weight { Primary, Plain, Quiet }
+
+/// One answer as a plate on `on`: its number, its words, and with `about` what it would mean.
+/// The open sheet and Nova offer the same ones. `wide` fills the row it stands in.
+pub fn plate(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, n: Option<u64>, label: str, about: Option<str>, weight: Weight, on: ui.Color, max: f32, send: Option<zlo.Msg>, help: str = "", wide: bool = false, check: bool = false, dim: bool = false) {
+    let p = s.l.p
+    let clear = ui.Color.clear()
+    let (fill, over, ink, quiet) = match weight {
+        .Primary => (p.text, zlo.kit.mix(p.text, p.bg, 0.12), p.bg, zlo.kit.tint(p.text, p.bg, 0.62))
+        .Plain => (zlo.mission.optics.wash(p, on), zlo.mission.optics.wash_hover(p, on), p.text, p.muted)
+        .Quiet => (clear, zlo.mission.optics.wash(p, on), p.muted, p.faint)
+    }
+    let t = zlo.mission.optics.name(s.l).tint(ink)
+    let mark: str = if n is .Some(k) { "$k" } else { "" }
+    let small = zlo.kit.Type { line: 19.0, ..zlo.mission.optics.small(s.l) }.tint(quiet)
+    let lead: f32 = if mark.is_empty() { 0.0 } else { std.f32.ceil(v.measure_text(mark, s.l.font(small))) + 9.0 }
+    let tail: f32 = if check { 22.0 } else { 0.0 }
+    let natural = std.f32.ceil(v.measure_text(label, s.l.font(t))) + 1.0
+    let label_w = if wide { max - 28.0 - lead - tail } else { std.num.min<f32>(natural, max - 28.0 - lead - tail) }
+    let w = label_w + 28.0 + lead + tail
+    let said = if about is .Some(words) {
+        zlo.kit.set(mut v, s.l, [s.l.span(words, zlo.mission.optics.line(s.l).tint(quiet))], label_w, 18.0, 3)
+    } else { zlo.kit.Set { laid: zlo.kit.Laid { line_h: 18.0 } } }
+    let h = if about is .Some(_) { 20.0 + 19.0 + said.h } else { PLATE_H }
+    let faded = v.style(ui.Style { opacity: if dim { 0.22 } else { 1.0 } })
+    v.stack(key, ui.Box { style: faded, w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+        let st = ui.Style { bg: .Some(fill), hover_bg: .Some(over), pressed_bg: .Some(over), radius: 11.0, corners: .Squircle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit") }
+        if send is .Some(m) {
+            v.button_box("hit", label, .Fill, .Fill, v.style(st), m.clone())
+            zlo.kit.tip(mut v, help)
+        } else {
+            v.rect("hit", ui.Box { style: v.style(ui.Style { hover_bg: .None, pressed_bg: .None, ..st }), w: .Fill, h: .Fill })
+            v.describe(ui.DISABLED, label)
+        }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 9.0, align: if about is .Some(_) { .Start } else { .Center }, pad: ui.Insets { left: 14.0, right: 14.0, top: if about is .Some(_) { 10.0 } else { 0.0 } } }) { mut v =>
+            if !mark.is_empty() { zlo.kit.line(mut v, s.l, "n", mark, small) }
+            v.col("words", ui.Box { w: .Fixed { pt: label_w }, h: .Hug }) { mut v =>
+                zlo.kit.line_fill(mut v, s.l, "label", label, t)
+                if about is .Some(_) { said.draw(mut v, s.l, "about") }
+            }
+            if check { zlo.kit.icon(mut v, "check", zlo.kit.glyphs.CHECK, 13.0, p.bg) }
+        }
+        v.decorative()
+    }
+}
+
+/// What a plate is, before it is drawn: the caption's height needs only its words.
+struct Plate { key: str, n: Option<u64> = .None, label: str, weight: Weight = .Plain, help: str = "", act: Msg }
+
+priv fn plates(s: zlo.State, x: Up) -> Vec<Plate> {
+    let .Decision(stack) = x.signal else {
+        // No default here either: starting work is the person's click.
+        return [Plate { key: "mc-confirm-start", label: "Start it", act: .Start }, Plate { key: "mc-confirm-cancel", label: "Not now", weight: .Quiet, act: .NotNow }]
+    }
+    if stack.is_empty() { return [] }
+    let first = stack[0]
+    let numbered = zlo.mission.queue.numbered(stack)
+    let out: Vec<Plate> = []
+    for a in x.answers {
+        out.push(Plate {
+            key: a.key.clone(), n: if numbered { .Some(out.len() + 1) } else { .None }, label: a.label.clone()
+            // Allowing never looks likelier than refusing.
+            weight: if a.default { .Primary } else if a.quiet && numbered { .Quiet } else { .Plain }
+            help: a.more ?? "", act: .Take { answer: a.clone() }
+        })
+    }
+    if zlo.mission.queue.takes_words(first) {
+        let label = x.words ?? if out.is_empty() { "Write an answer" } else { "Something else" }
+        out.push(Plate { key: write_key(first.source_ref), n: .Some(out.len() + 1), label, weight: if out.is_empty() { .Plain } else { .Quiet }, act: .Write { source_ref: first.source_ref.clone() } })
+    }
+    if out.is_empty() { out.push(Plate { key: "mc-ask-open", label: "Open it", act: .Open { source_ref: first.source_ref.clone() } }) }
+    if stack.len() > 1 {
+        let stepping = s.mission.queue.stepping == .Some(first.source_ref.clone())
+        out.push(Plate { key: "mc-q-${first.source_ref}-step", label: if stepping { "Answer together" } else { "One by one" }, weight: .Quiet, act: .Through { source_ref: first.source_ref.clone() } })
+    }
+    out
+}
+
+/// How wide a plate comes out.
+priv fn plate_width(s: zlo.State, x: Plate, width: f32) -> f32 {
+    std.num.min<f32>(zlo.mission.phrase.width(x.label, zlo.mission.optics.name(s.l).pt) + 28.0 + if x.n is .Some(_) { 17.0 } else { 0.0 }, width)
+}
+
+/// The plates as rows: which stand on one line.
+priv fn rows(s: zlo.State, all: [Plate], width: f32) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = [[]]
+    let at: f32 = 0.0
+    for i in 0..all.len() {
+        let w = plate_width(s, all[i], width)
+        let next = if at > 0.0 { at + PLATE_GAP + w } else { w }
+        if next > width && at > 0.0 { out.push([i]); at = w } else { out[out.len() - 1].push(i); at = next }
+    }
+    out
+}
+
+priv fn plate_rows(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Up, width: f32) {
+    let all = plates(s, x)
+    let lines = rows(s, all, width)
+    v.col("mc-ask-plates-${x.signal.id()}", ui.Box { style: v.style(zlo.mission.nova.rise(s.l)), w: .Hug, h: .Hug, gap: PLATE_GAP, align: .Center }) { mut v =>
+        for li in 0..lines.len() {
+            v.row_at("line", li, ui.Box { w: .Hug, h: .Hug, gap: PLATE_GAP, align: .Center }) { mut v =>
+                for i in lines[li] {
+                    let a = all[i]
+                    if x.taken is .Some(taken) {
+                        // Answered: the one taken lights, the others step back.
+                        if a.key == taken { plate(s, mut v, a.key, .None, a.label, .None, .Primary, s.l.p.bg, width, .None, "", false, true) }
+                        else { plate(s, mut v, a.key, a.n, a.label, .None, a.weight, s.l.p.bg, width, .None, "", false, false, true) }
+                    } else { plate(s, mut v, a.key, a.n, a.label, .None, a.weight, s.l.p.bg, width, .Some(msg(a.act.clone())), a.help) }
+                }
+            }
+        }
+    }
+}
+
+/// Nova's own word on a question, beside the agent's.
+priv fn aside(s: zlo.State, x: Up) -> Option<str> {
+    let .Decision(stack) = x.signal else { return .None }
+    if stack.len() != 1 { return .None }
+    let .Some(choice) = zlo.mission.queue.suggestion(s, stack[0]) else { return .None }
+    .Some("Nova would pick ${choice.label}.")
+}
+
+priv fn told(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, t: Told) {
+    v.row(key, ui.Box { style: v.style(zlo.mission.nova.rise(s.l)), w: .Hug, h: .Hug }) { mut v => let _ = zlo.kit.told(mut v, s.l, "t", t.words, t.t.centered(), t.measure, t.most.to_u32()) }
+}
+
+/// The question and why, as the lines of a caption.
+priv fn ask_lines(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Up, width: f32) {
+    let id = x.signal.id()
+    let (who, about) = from(s, x.signal)
+    heading(s, mut v, "mc-ask-from-$id", who, about, width)
+    let q = question(s, x, width)
+    let source = match x.signal { .Decision(stack) => if stack.is_empty() || x.taken is .Some(_) { "" } else { stack[0].source_ref.clone() }, .Start(_) => "" }
+    if source.is_empty() { told(s, mut v, "mc-ask-$id", q) } else {
+        v.stack("mc-ask-$id", ui.Box { style: v.style(zlo.mission.nova.rise(s.l)), w: .Hug, h: .Hug }) { mut v =>
+            let _ = zlo.kit.told(mut v, s.l, "t", q.words, q.t.centered(), q.measure, q.most.to_u32())
+            v.decorative()
+            let clear = ui.Color.clear()
+            v.button_box("hit", q.words, .Fill, .Fill, v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() }), msg(.Open { source_ref: source.clone() }))
+            zlo.kit.tip(mut v, "Open where this comes from")
+        }
+    }
+    if why(s, x, width) is .Some(w) {
+        zlo.kit.gap_h(mut v, "over-why", 5.0)
+        told(s, mut v, "mc-ask-why-$id", w)
+    }
+    if slip(s, x) is .Some(change) {
+        zlo.kit.gap_h(mut v, "over-slip", OVER_SLIP)
+        zlo.mission.edit.view(mut v, s.l, "mc-ask-change-$id", change.0, width, change.1, s.l.p.bg)
+    }
+}
+
+/// What Nova asks, top line first, into a column centred on the page.
+pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, width: f32) {
+    let .Some(x) = up(s) else { return }
+    ask_lines(s, mut v, x, width)
+    zlo.kit.gap_h(mut v, "over-plates", OVER_PLATES)
+    plate_rows(s, mut v, x, width)
+    if aside(s, x) is .Some(words) {
+        zlo.kit.gap_h(mut v, "over-aside", 8.0)
+        zlo.kit.line(mut v, s.l, "mc-ask-aside-${x.signal.id()}", words, zlo.mission.optics.line(s.l).tint(s.l.p.muted))
+    }
+    foot(s, mut v, .Some(x.at))
+}
+
+/// The question alone, over the line it is being answered on.
+pub fn over_writing(s: zlo.State, mut v: ui.View<zlo.Msg>, width: f32) { if up_to_write(s) is .Some(x) { ask_lines(s, mut v, x, width) } }
+
+priv fn words_height(s: zlo.State, x: Up, width: f32) -> f32 {
+    let h = FROM_H + question(s, x, width).height()
+    if why(s, x, width) is .Some(w) { h += 5.0 + w.height() }
+    if slip(s, x) is .Some(change) { h += OVER_SLIP + zlo.mission.edit.height(change.0, change.1) }
+    h
+}
+
+/// How tall the question stands with its answers.
+pub fn height(s: zlo.State, width: f32) -> f32 {
+    let .Some(x) = up(s) else { return 0.0 }
+    let n = rows(s, plates(s, x), width).len().to_f32()
+    let own = if aside(s, x) is .Some(_) { 26.0 } else { 0.0 }
+    words_height(s, x, width) + OVER_PLATES + n * PLATE_H + (n - 1.0) * PLATE_GAP + own + foot_height(s, .Some(x.at))
+}
+
+/// The same without them.
+pub fn height_over_writing(s: zlo.State, width: f32) -> f32 { if up_to_write(s) is .Some(x) { words_height(s, x, width) } else { 0.0 } }
+
+/// Whether keys may answer now: nothing else has the person's attention.
+pub fn hears(s: zlo.State) -> bool {
+    !s.mission.bar.commanding() && !zlo.mission.talk.showing(s) && !zlo.mission.queue.folded(s) && !zlo.mission.round.speaks(s)
+}

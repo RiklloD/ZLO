@@ -1,0 +1,95 @@
+/// Words set to a measure: with the line height a design asks for, their lines centred or
+/// not, and cut with an ellipsis after so many of them. `Set.w` and `Set.h` are what they
+/// take, so what stands round them can be placed before anything is drawn.
+namespace zlo.kit
+
+pub struct Set {
+    pub spans: Vec<Span> = []
+    pub laid: Laid
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+    /// Words were left out at the end.
+    pub cut: bool = false
+}
+
+/// One style as a span.
+pub fn Look.span(l: Look, text: str, t: Type) -> Span {
+    Span { text: text.clone(), face: t.face, pt: if t.scales { l.rem(t.pt) } else { t.pt }, ink: t.ink }
+}
+
+/// Sets `spans` in at most `most` lines (0 for as many as it takes) no wider than `width`
+/// (0 for one line).
+pub fn set<M>(mut v: ui.View<M>, l: Look, move spans: Vec<Span>, width: f32, line_h: f32, most: u32 = 0, align: ui.TextAlign = .Left) -> Set {
+    let laid = lay(mut v, l, spans, width, line_h)
+    let was_cut = false
+    if most > 0 && laid.lines > most {
+        was_cut = true
+        // Everything up to the end of the last line, then less until the ellipsis fits.
+        let end: u32 = 0
+        for f in laid.frags { if f.line < most { end = f.at + (f.to - f.from) } }
+        for _ in 0..24 {
+            let less = shorten(spans, end)
+            laid = lay(mut v, l, less.0, width, line_h)
+            if laid.lines <= most || less.1 == 0 { spans = move less.0; break }
+            end = less.1
+        }
+    }
+    let w: f32 = 0.0
+    let ends: Vec<f32> = []
+    for _ in 0..laid.lines { ends.push(0.0) }
+    for f in laid.frags {
+        // Spaces that hang past a line's end do not count.
+        let text: view str = spans[f.span.to_u64()].text[f.from.to_u64()..f.to.to_u64()]
+        let keep = text.trim_end_view().len()
+        if keep == 0 { continue }
+        let fw = if keep == text.len() { f.w } else { v.measure_text(text[0..keep], ui.Font.sized(spans[f.span.to_u64()].pt, spans[f.span.to_u64()].face)) }
+        ends[f.line.to_u64()] = std.num.max<f32>(ends[f.line.to_u64()], f.x + fw)
+    }
+    for e in ends { w = std.num.max<f32>(w, e) }
+    if !(align is .Left) {
+        for i in 0..laid.frags.len() {
+            let f = laid.frags[i]
+            let room = w - ends[f.line.to_u64()]
+            laid.frags[i] = Frag { x: f.x + if align is .Center { room * 0.5 } else { room }, ..f }
+        }
+    }
+    Set { spans: move spans, w: std.f32.ceil(w), h: laid.height(), laid: move laid, cut: was_cut }
+}
+
+/// `spans` up to byte `end` without their last word there, and an ellipsis; with where that
+/// word began, to go on from when it is still too long.
+priv fn shorten(spans: [Span], end: u32) -> (Vec<Span>, u32) {
+    let out: Vec<Span> = []
+    let base: u32 = 0
+    for sp in spans {
+        let n = sp.text.len().to_u32()
+        if base < end {
+            let piece = sp.clone()
+            piece.text = cut(spans, base, std.num.min<u32>(base + n, end))
+            out.push(move piece)
+        }
+        base += n
+    }
+    if out.is_empty() { return (out, 0) }
+    let last = out.len() - 1
+    let words = out[last].text.trim_end()
+    let from = words.rfind(" ") ?? 0
+    let before = (end.to_u64() - out[last].text.len() + from).to_u32()
+    while words.ends_with(",") || words.ends_with(";") || words.ends_with(":") || words.ends_with(".") { words = words[0..words.len() - 1].clone() }
+    out[last].text = "$words…"
+    (out, before)
+}
+
+/// Draws it as a box of its own size.
+pub fn Set.draw<M>(s: Set, mut v: ui.View<M>, l: Look, key: str) {
+    v.col(key, ui.Box { w: .Fixed { pt: s.w }, h: .Fixed { pt: s.h } }) { mut v => s.laid.paint(mut v, s.spans, l.p.layer(2), []) }
+    v.describe(0, cut(s.spans, 0, 0xffff_ffff))
+}
+
+/// Words in one style, wrapped to `width` with the type's own line height and no more than
+/// `most` lines.
+pub fn told<M>(mut v: ui.View<M>, l: Look, key: str, text: str, t: Type, width: f32, most: u32 = 0) -> f32 {
+    let s = set(mut v, l, [l.span(text, t)], width, l.line_h(t), most, t.align)
+    s.draw(mut v, l, key)
+    s.h
+}

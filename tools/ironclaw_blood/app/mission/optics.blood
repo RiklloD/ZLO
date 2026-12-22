@@ -1,0 +1,49 @@
+/// What the page is made of besides the garden: one scale of type, the signal inks, and the
+/// pane everything read at length lies on. Every size, weight and line height of the page's
+/// chrome is one of the seven below.
+namespace zlo.mission.optics
+
+/// A pane's corner, a control's on it, and a field's.
+pub const PANEL_RADIUS: f32 = 18.0
+pub const CONTROL_RADIUS: f32 = 9.0
+
+priv fn of(l: zlo.kit.Look, pt: f32, face: u8, line: f32) -> zlo.kit.Type { zlo.kit.Type { pt, face, ink: l.p.text, line } }
+
+/// The one name a pane is about.
+pub fn title(l: zlo.kit.Look) -> zlo.kit.Type { of(l, 25.0, zlo.kit.SANS_SEMIBOLD, 30.0) }
+/// A question, or the one thing being done right now.
+pub fn lead(l: zlo.kit.Look) -> zlo.kit.Type { of(l, 18.0, zlo.kit.SANS_SEMIBOLD, 25.0) }
+/// What is read at length.
+pub fn reading(l: zlo.kit.Look) -> zlo.kit.Type { of(l, 15.0, zlo.kit.SANS, 23.0) }
+/// A name in a list.
+pub fn name(l: zlo.kit.Look) -> zlo.kit.Type { of(l, 14.0, zlo.kit.SANS_MEDIUM, 19.0) }
+/// What a name is, does or found: the line under it, a word to press.
+pub fn line(l: zlo.kit.Look) -> zlo.kit.Type { of(l, 13.0, zlo.kit.SANS, 18.0) }
+/// `line` for a word that is pressed.
+pub fn word(l: zlo.kit.Look) -> zlo.kit.Type { of(l, 13.0, zlo.kit.SANS_MEDIUM, 18.0) }
+/// A time, a key, a heading over a group.
+pub fn small(l: zlo.kit.Look) -> zlo.kit.Type { of(l, 12.0, zlo.kit.SANS, 16.0) }
+
+/// The signal pigments keep their meaning across themes.
+priv fn studio(p: zlo.kit.Palette) -> zlo.kit.ThemeSeed { zlo.kit.theme_for(if p.light { zlo.kit.DEFAULT_LIGHT_THEME } else { zlo.kit.DEFAULT_THEME }, p.light) }
+
+/// Red: broken, and nothing else.
+pub fn crimson(p: zlo.kit.Palette) -> ui.Color { zlo.kit.rgb(studio(p).danger) }
+/// Pale lime (dark), deep olive-lime (light): it waits on the person, and nothing else.
+pub fn orange(p: zlo.kit.Palette) -> ui.Color { zlo.kit.rgb(studio(p).warning) }
+
+/// The plain wash of a control on `on`, at rest and under the pointer.
+pub fn wash(p: zlo.kit.Palette, on: ui.Color) -> ui.Color { zlo.kit.tint(on, p.text, if p.light { 0.055 } else { 0.075 }) }
+pub fn wash_hover(p: zlo.kit.Palette, on: ui.Color) -> ui.Color { zlo.kit.tint(on, p.text, if p.light { 0.10 } else { 0.14 }) }
+
+/// What a pane laid over the garden is made of: smoked paper at night, vellum by day.
+pub fn glass_ink(p: zlo.kit.Palette) -> ui.Color {
+    if p.light { zlo.kit.tint(p.bg, zlo.kit.rgb(0xfffdf7), 0.65) } else { zlo.kit.tint(p.bg, zlo.kit.rgb(0x1f1a14), 0.45) }
+}
+
+/// A profile's planet as a ball `d` points across, lit from above like the ones in the garden.
+pub fn ball<M>(mut v: ui.View<M>, key: str, tint: ui.Color, d: f32) {
+    let st = ui.Style { gradient: .Some(ui.Gradient { from: zlo.kit.mix(tint, zlo.kit.WHITE, 0.25), to: zlo.kit.mix(tint, zlo.kit.BLACK, 0.45), vertical: true }), corners: .Circle }
+    v.rect(key, ui.Box { style: v.style(st), w: .Fixed { pt: d }, h: .Fixed { pt: d } })
+    v.decorative()
+}
