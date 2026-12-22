@@ -10,7 +10,7 @@ pub fn label(p: zlo.Page) -> str {
         .Settings => "General", .Appearance => "Appearance", .Voice => "Voice", .Notifications => "Notifications", .Providers => "Providers"
         .Profiles => "Profiles", .Threads => "Threads", .Memory => "Memory", .Skills => "Skills", .Extensions => "Plugins", .Hooks => "Hooks"
         .Permissions => "Permissions", .Keys => "Keys", .Automations => "Automations", .Files => "Files", .Computers => "Computers"
-        .Usage => "Usage", .Operator => "Operator", .Traces => "Traces", .Projects => "Projects", .Chat | .Draft | .Mission => ""
+        .Usage => "Usage", .Operator => "Operator", .Traces => "Traces", .Projects => "Projects", .Mission => "Mission control"
     }
 }
 

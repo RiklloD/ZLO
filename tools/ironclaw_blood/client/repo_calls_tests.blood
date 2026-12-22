@@ -39,8 +39,6 @@ test "an older backend reads as unsupported" {
             let c = zlo.client.scripted.client(zlo.client.scripted.url(s))?
             let status = try thread_git_status(c, "t1")
             assert status is .Err(f) && remote_unsupported(f)
-            let console = try thread_console(c, "t1", .None)
-            assert console is .Err(f) && remote_unsupported(f)
         }
     }
 }
@@ -49,7 +47,6 @@ test "correctable refusals keep their code" {
     provide { zlo.client.scripted.Live } {
         let s = zlo.client.scripted.server([
             zlo.client.scripted.route("/git", 200u16, "{\"ok\":false,\"error\":\"path_outside_repository\",\"message\":\"no\"}"),
-            zlo.client.scripted.route("/console", 200u16, "{\"ok\":false,\"error\":\"console_unavailable\",\"message\":\"no shell\"}"),
         ])
         defer zlo.client.scripted.close(move s)
         scope {
@@ -59,24 +56,6 @@ test "correctable refusals keep their code" {
             let discard = try thread_git_change(c, "t1", .Discard { path: "../x" })
             // A refusal is not an old backend.
             assert discard is .Err(f) && f.code == "path_outside_repository" && !remote_unsupported(f)
-            let start = try thread_console_control(c, "t1", .Start { command: "ls" })
-            assert start is .Err(f) && remote_unsupported(f)
-        }
-    }
-}
-
-test "the console polls after its cursor" {
-    provide { zlo.client.scripted.Live } {
-        let s = zlo.client.scripted.server([zlo.client.scripted.route("", 200u16, "{\"available\":true,\"running\":true,\"command\":\"ls\",\"lines\":[{\"seq\":4,\"kind\":\"out\",\"text\":\"a\"}],\"next\":4,\"dropped\":0}")])
-        defer zlo.client.scripted.close(move s)
-        scope {
-            let t = fork { zlo.client.scripted.run(s) }
-            defer zlo.client.scripted.stop(s, move t)
-            let c = zlo.client.scripted.client(zlo.client.scripted.url(s))?
-            let view = thread_console(c, "t1", .Some(3))?
-            assert view.next == 4
-            assert view.lines[0].kind is .Known(.Out)
-            assert zlo.client.scripted.seen(s)[0].line.contains("/console?after=3")
         }
     }
 }
@@ -84,8 +63,6 @@ test "the console polls after its cursor" {
 test "changes use the contract's tagged wire" {
     assert std.json.encode(zlo.client.thread_repo.ThreadGitAction.Checkpoint) == "{\"action\":\"checkpoint\"}"
     assert std.json.encode(zlo.client.thread_repo.ThreadGitAction.UndoResult { again: true }) == "{\"action\":\"undo_result\",\"again\":true}"
-    assert std.json.encode(zlo.client.thread_repo.ThreadConsoleAction.Clear) == "{\"action\":\"clear\"}"
-    assert std.json.encode(zlo.client.thread_repo.ThreadConsoleAction.Start { command: "ls" }) == "{\"action\":\"start\",\"command\":\"ls\"}"
     // The scope's word in the query is its word on the wire.
     let scopes: Vec<zlo.client.thread_repo.GitDiffScope> = [.Working, .Staged, .Unstaged, .Turn, .Result]
     for scope in scopes { assert std.json.encode(scope) == "\"${scope.text()}\"" }

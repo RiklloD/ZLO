@@ -1,26 +1,21 @@
-/// A thread's repository and console on the backend's machine
-/// (`/threads/{id}/git`, `/threads/{id}/console`), for when the backend runs on
-/// another computer: the Changes, History and Console tabs call these instead of git
-/// and a shell on this computer.
+/// A thread's repository on the backend's machine (`/threads/{id}/git`): what a result changed,
+/// undone or kept in one press (Mission Control's sheet).
 ///
 /// The backend picks the folder (the thread's own); nothing here sends a path except
-/// repository-relative file paths. An older backend has no such routes, and one
-/// without a host shell runs no console: `remote_unsupported` tells those apart from
-/// real failures.
+/// repository-relative file paths. An older backend has no such routes:
+/// `remote_unsupported` tells that apart from real failures.
 namespace zlo.client.repo_calls
 
 /// The backend cannot do this for a client: it predates the routes (404, 405), the
-/// token is not an operator's (403), or it runs no git/console for clients. The page
-/// keeps its "not available on <computer>" line.
+/// token is not an operator's (403), or it runs no git for clients.
 pub fn remote_unsupported(f: zlo.client.Failure) -> bool {
     if zlo.client.orchestration.is_refusal(f) {
-        return f.code == "git_unavailable" || f.code == "console_unavailable" || f.code == "command_streaming_unsupported"
+        return f.code == "git_unavailable"
     }
     f.kind is .Api && f.status is 403u16 | 404u16 | 405u16 | 501u16
 }
 
 priv fn git_path(thread_id: str) -> str { "${zlo.client.V2}/threads/${zlo.client.seg(thread_id)}/git" }
-priv fn console_path(thread_id: str) -> str { "${zlo.client.V2}/threads/${zlo.client.seg(thread_id)}/console" }
 
 priv fn ask<T: std.Json>(c: zlo.client.Client, path: str) -> T needs { zlo.client.Wire } fails { zlo.client.Failure } {
     zlo.client.orchestration.read<T>(c.call(.Get, path, "")?)?
@@ -38,31 +33,9 @@ pub fn thread_git_diff(c: zlo.client.Client, thread_id: str, scope: zlo.client.t
     ask(c, query)?
 }
 
-/// Recent commits of every branch, topo-ordered.
-pub fn thread_git_log(c: zlo.client.Client, thread_id: str, limit: u32) -> zlo.client.thread_repo.GitLogView
-    needs { zlo.client.Wire } fails { zlo.client.Failure } { ask(c, "${git_path(thread_id)}?view=log&limit=$limit")? }
-
-/// One commit's message and own changes.
-pub fn thread_git_commit(c: zlo.client.Client, thread_id: str, sha: str) -> zlo.client.thread_repo.GitCommitView
-    needs { zlo.client.Wire } fails { zlo.client.Failure } { ask(c, "${git_path(thread_id)}?view=commit&sha=${zlo.client.seg(sha)}")? }
-
 /// Stage, unstage, discard, checkpoint or undo the last turn; answers the status read
 /// back after the change.
 pub fn thread_git_change(c: zlo.client.Client, thread_id: str, action: zlo.client.thread_repo.ThreadGitAction)
     -> zlo.client.thread_repo.GitChangeResult needs { zlo.client.Wire } fails { zlo.client.Failure } {
     zlo.client.orchestration.read(c.call(.Post, git_path(thread_id), std.json.encode(action))?)?
-}
-
-/// The console's lines after `after` and its command's state.
-pub fn thread_console(c: zlo.client.Client, thread_id: str, after: Option<u64>) -> zlo.client.thread_repo.ThreadConsoleView
-    needs { zlo.client.Wire } fails { zlo.client.Failure } {
-    let path = console_path(thread_id)
-    if after is .Some(seq) { path.push("?after=$seq") }
-    ask(c, path)?
-}
-
-/// Start, stop or clear the console's command.
-pub fn thread_console_control(c: zlo.client.Client, thread_id: str, action: zlo.client.thread_repo.ThreadConsoleAction)
-    -> zlo.client.thread_repo.ThreadConsoleView needs { zlo.client.Wire } fails { zlo.client.Failure } {
-    zlo.client.orchestration.read(c.call(.Post, console_path(thread_id), std.json.encode(action))?)?
 }
