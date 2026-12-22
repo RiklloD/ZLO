@@ -1,5 +1,5 @@
-/// The window's own frame: title bar with its buttons, the sidebar and its drag edge, the
-/// breadcrumb, the status bar, and whatever page is open.
+/// The window's own frame: its buttons and edges, the bar at the left and its drag edge, the
+/// title over a settings page, the status bar, and whatever page is open.
 namespace zlo.frame
 
 pub const BAND: f32 = 48.0
@@ -15,6 +15,11 @@ pub struct Frame {
     pub sidebar_open: bool
     /// Width when the drag of the sidebar's edge began.
     pub drag_from: Option<f32> = .None
+    /// What is typed in the settings bar, and the setting a search opened a page for: the loop
+    /// scrolls to it once the page is laid out.
+    pub search: str = ""
+    pub seek: Option<str> = .None
+    pub status: zlo.status.Part = zlo.status.Part {}
 }
 
 pub fn Frame.of(p: zlo.prefs.Prefs) -> Frame {
@@ -32,7 +37,16 @@ pub enum Msg {
     SidebarDrag { ev: ui.DragEvent }
     ToggleStatusBar
     Show { page: zlo.Page }
+    /// Out of the settings, to the garden.
     Back
+    Search { text: str }
+    /// A page of the settings bar, at the setting it was found by.
+    Found { page: zlo.Page, setting: Option<str> }
+    /// Escape on a settings page: the search clears first, then the settings close.
+    Escape
+    /// The window came to the front, or went to the back.
+    Front { on: bool }
+    Status(zlo.status.Msg)
 }
 
 pub fn on(mut s: zlo.State, move msg: Msg) {
@@ -64,11 +78,34 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
             s.prefs.status_bar_hidden = !s.prefs.status_bar_hidden
             s.save_prefs(before)
         }
-        .Show { page } => {
-            s.page = page
-            s.over.pop = .None
-            zlo.pages.opened(mut s, page)
+        .Show { page } => show(mut s, page)
+        .Back => show(mut s, .Mission)
+        .Search { text } => s.frame.search = text
+        .Found { page, setting } => zlo.nav.open(mut s, page, setting)
+        .Escape => if !s.frame.search.is_empty() { s.frame.search = "" } else { show(mut s, .Mission) }
+        .Front { on } => if on {
+            zlo.link.look_now(mut s)
+            zlo.inbox.on(mut s, .Refresh)
+            zlo.link.poll_unread(mut s)
+            zlo.status.refresh(mut s)
         }
-        .Back => s.page = .Mission
+        .Status(m) => zlo.status.on(mut s, move m)
     }
+}
+
+/// Brings `page` to the front and lets it read itself. Every way to a page leads through here.
+pub fn show(mut s: zlo.State, page: zlo.Page) {
+    // Settings open on the whole list, never on an old search.
+    if page.is_settings() && !s.page.is_settings() { s.frame.search = "" }
+    s.page = page
+    s.frame.seek = .None
+    s.over.pop = .None
+    zlo.pages.opened(mut s, page)
+    zlo.status.refresh(mut s)
+}
+
+pub enum Job { Status(zlo.status.Job) }
+
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.client.Wire, zlo.host.Pipe } {
+    match move job { .Status(j) => if c is .Some(on) { zlo.status.run(j, on, msgs, wake) } }
 }

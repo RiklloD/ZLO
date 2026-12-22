@@ -1,9 +1,19 @@
-/// Made-up data for the pictures of `command`, the same as the Rune app's fixtures.
+/// Made-up data for the pictures of the frame, the settings bar and the command menu, the same
+/// as the Rune app's fixtures.
 namespace zlo.scenes.command
 
 /// Fills `s` with scene `name`; false when it is not one of this area's.
 pub fn set(mut s: zlo.State, name: str) -> bool {
-    let _ = s.page
-    let _ = name
-    false
+    s.link.label = "fedora"
+    match name {
+        "loading" => s.conn = .Connecting
+        "disconnected" => s.conn = .Failed {
+            message: "error sending request: connection refused\n\nIronClaw starts its service when the app opens. If this persists, run `zlo service install` once, then try again."
+            retry_in: .Some(10)
+        }
+        "settings-nav" => { s.page = .Appearance; s.link.unread = 3 }
+        "settings-search" => { s.page = .Appearance; s.frame.search = "work" }
+        _ => return false
+    }
+    true
 }

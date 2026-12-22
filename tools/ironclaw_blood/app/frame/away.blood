@@ -1,0 +1,73 @@
+/// The whole window while there is no engine to show anything of: still connecting, or why it
+/// could not and what to do.
+namespace zlo.frame
+
+/// How tall the wordmark stands beside its width: letters `h` high are `MARK_W * h` wide.
+priv const Z_W: f32 = 0.86
+priv const L_W: f32 = 0.66
+priv const O_W: f32 = 1.0
+priv const GAP: f32 = 0.24
+priv const WEIGHT: f32 = 0.15
+
+fn away(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
+    if s.conn is .Failed { message, retry_in } { failed(s, mut v, message, retry_in) } else { loading(s, mut v, w, h) }
+    // The bare window still moves by its top.
+    v.row("top", ui.Box { w: .Fill, h: .Fixed { pt: BAND } }) { mut v => v.space() }
+    grab(mut v)
+}
+
+priv fn spot(x: f32, y: f32, h: f32) -> ui.canvas.Pt { ui.canvas.Pt { x: x * h, y: y * h } }
+
+/// "ZLO." in strokes, `h` points tall, its full stop in the accent.
+priv fn wordmark(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, h: f32) {
+    let p = s.l.p
+    let k = WEIGHT * 0.5
+    let mark = Z_W + GAP + L_W + GAP + O_W
+    v.canvas_static(key, ui.Size { w: (mark + 0.12 + WEIGHT) * h, h }) { mut c =>
+        let st = ui.canvas.StrokeStyle { width: WEIGHT * h, ink: p.text, caps: ui.CAP_ROUND }
+        c.line(spot(k, k, h), spot(Z_W - k, k, h), st)
+        c.line(spot(Z_W - k, k, h), spot(k, 1.0 - k, h), st)
+        c.line(spot(k, 1.0 - k, h), spot(Z_W - k, 1.0 - k, h), st)
+        let l = Z_W + GAP
+        c.line(spot(l + k, k, h), spot(l + k, 1.0 - k, h), st)
+        c.line(spot(l + k, 1.0 - k, h), spot(l + L_W - k, 1.0 - k, h), st)
+        let o = l + L_W + GAP + O_W * 0.5
+        c.arc(spot(o, 0.5, h), (O_W * 0.5 - k) * h, 0.0, 6.2831855, st)
+        let dot = mark + 0.12
+        c.line(spot(dot, 1.0 - k, h), spot(dot + WEIGHT, 1.0 - k, h), ui.canvas.StrokeStyle { width: WEIGHT * h, ink: p.accent })
+    }
+    v.decorative()
+}
+
+/// Connecting: the wordmark, and words only when it takes a while.
+priv fn loading(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
+    let l = s.l
+    let tall = std.num.clamp<f32>(std.num.min<f32>(w, h) * 0.2, 72.0, 210.0) * 0.5
+    let mark = (Z_W + GAP + L_W + GAP + O_W) * tall
+    v.col("mark", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: (w - mark) * 0.5, top: (h - tall) * 0.5 } }) { mut v => wordmark(s, mut v, "m", tall) }
+    if s.fixture || s.now_ns.saturating_sub(s.link.since_ns) >= 700_000_000 {
+        v.row("words", ui.Box { w: .Fill, h: .Hug, justify: .Center, pad: ui.Insets { top: h * 0.5 + 56.0 } }) { mut v =>
+            zlo.kit.line(mut v, l, "t", "Connecting to ZLO", l.sm().tint(l.p.muted))
+        }
+    }
+}
+
+priv fn failed(s: zlo.State, mut v: ui.View<zlo.Msg>, message: str, retry_in: Option<u64>) {
+    let l = s.l
+    let p = l.p
+    let here = s.link.computer == zlo.peers.THIS
+    v.col("failed", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center, justify: .Center, pad: ui.Insets.all(32.0) }) { mut v =>
+        zlo.kit.line(mut v, l, "t", "Can't connect to ZLO", l.sm().semibold().sized(16.0))
+        v.col("why", ui.Box { w: .Fixed { pt: 520.0 }, h: .Hug }) { mut v => zlo.kit.para(mut v, l, "m", message, l.sm().tint(p.muted).centered()) }
+        if retry_in is .Some(left) { zlo.kit.line(mut v, l, "again", "Trying again in $left s", l.xs().tint(p.faint)) }
+        v.row("do", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            let b = zlo.kit.Button { label: "", on: .Some(p.surface) }
+            zlo.kit.button(mut v, l, "again", zlo.kit.Button { label: "Try again", variant: .Primary, ..b.clone() }, .Link(.Again))
+            // Its engine is down, and with it the triage inside the app: `zlo triage` in a terminal needs neither.
+            if here && !s.places.elsewhere {
+                zlo.kit.button(mut v, l, "triage", zlo.kit.Button { label: "Triage", icon: zlo.kit.glyphs.SQUARE_TERMINAL.clone(), tip: zlo.client.os_words.mac_or("Open Terminal with a coding agent that looks into what went wrong", "Open a terminal with a coding agent that looks into what went wrong"), ..b.clone() }, .Link(.Triage))
+            }
+            zlo.kit.button(mut v, l, "logs", zlo.kit.Button { label: "Logs", icon: zlo.kit.glyphs.FILE.clone(), tip: "Open the logs of the app and its engine in Console", ..b }, .Link(.Logs))
+        }
+    }
+}

@@ -1,0 +1,53 @@
+/// Titles of conversations for whatever names one: notices, Memory, Files. The inbox supplies
+/// them; one it does not list (older than its page) is asked for once.
+namespace zlo.titles
+
+/// Past this the oldest learnt go first.
+priv const MOST: u64 = 4_096
+
+pub struct Part { known: Map<str, str> = Map.new(), pending: Map<str, bool> = Map.new() }
+
+pub enum Msg { Got { thread_id: str, title: Option<str> } }
+
+pub enum Job { Get { thread_id: str } }
+
+pub fn get(s: zlo.State, thread_id: str) -> Option<str> { s.inbox.titles.known.lookup(thread_id) }
+
+fn Part.learn(mut p: Part, thread_id: str, title: str) {
+    p.known.insert(thread_id.clone(), title.clone())
+    while p.known.len() > MOST {
+        let first = ""
+        for k in p.known.keys_view() { first = k.clone(); break }
+        let _ = p.known.remove(first)
+    }
+}
+
+/// The titles the inbox just brought.
+pub fn learn_rows(mut s: zlo.State) {
+    for i in 0..s.inbox.rows.len() {
+        let (id, title) = (s.inbox.rows[i].thread_id.clone(), zlo.inbox.title_of(s.inbox.rows[i]))
+        s.inbox.titles.learn(id, title)
+    }
+}
+
+/// Asks for the titles of these that are not known yet.
+pub fn ensure(mut s: zlo.State, thread_ids: [str]) {
+    for id in thread_ids {
+        if s.inbox.titles.known.contains_str(id) || s.inbox.titles.pending.contains_str(id) { continue }
+        s.inbox.titles.pending.insert(id.clone(), true)
+        s.run("", .Inbox(.Title(.Get { thread_id: id.clone() })))
+    }
+}
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    let .Got { thread_id, title } = move msg
+    let _ = s.inbox.titles.pending.remove(thread_id)
+    // Without an answer "Conversation" stands in, and the next view asks again.
+    if title is .Some(t) { s.inbox.titles.learn(thread_id, t) }
+}
+
+pub fn run(job: Job, c: zlo.client.Client, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.client.Wire, zlo.host.Pipe } {
+    let .Get { thread_id } = job
+    let title: Option<str> = try { .Some(zlo.client.threads.thread_label(c, thread_id)?) } catch { zlo.client.Failure { .. } => .None }
+    let _ = zlo.crew.tell(msgs, wake, .Inbox(.Title(.Got { thread_id: thread_id.clone(), title })))
+}
