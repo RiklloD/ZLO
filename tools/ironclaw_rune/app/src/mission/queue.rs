@@ -200,10 +200,8 @@ pub fn answer(s: &mut State, source_ref: &str, choice_id: &str, tx: &mut Tx) {
         Act::Providers => crate::workspace::show(s, crate::state::Page::Providers),
         Act::SignIn => {
             super::sheet::close(s);
-            s.mission.signing_in = Some((item.source_ref.clone(), Instant::now()));
             super::open_thread(s, &item.thread_id);
-            // Its sheet may have read the thread already.
-            crate::chat::auth_gate::go_on(s, &item.thread_id);
+            crate::chat::auth_gate::sign_in(s, &item.thread_id, item.source_ref.clone());
         }
     }
 }

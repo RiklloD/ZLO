@@ -28,6 +28,8 @@ pub struct AuthCard {
     /// names it (a channel connection or a device link).
     pub extension_id: Option<String>,
     pub challenge: AuthChallenge,
+    /// When its link or code stops working (unix ms).
+    pub expires_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +80,14 @@ pub fn service_name(provider: &str) -> String {
 const SAYS_NOTHING: &str = "Authenticate to continue";
 
 impl AuthCard {
+    /// Whether the link still works for a person who follows it at `now_ms`:
+    /// signing in takes a moment, too.
+    pub fn works_at(&self, now_ms: i64) -> bool {
+        const TO_SIGN_IN_MS: i64 = 60_000;
+        self.expires_at
+            .is_none_or(|end| now_ms + TO_SIGN_IN_MS < end)
+    }
+
     /// The card's title and line in a person's words: which account it is,
     /// and nothing where the gateway has nothing to add.
     pub(super) fn told(&self, headline: String, body: Option<String>) -> (String, Option<String>) {
@@ -100,6 +110,7 @@ impl AuthCard {
             connection: view.connection.as_ref(),
             pairing: view.pairing.as_ref(),
             device_link: view.device_link.as_ref(),
+            expires_at: view.expires_at.map(|at| at.timestamp_millis()),
         })
     }
 
@@ -113,6 +124,7 @@ impl AuthCard {
             connection: view.connection.as_ref(),
             pairing: view.pairing.as_ref(),
             device_link: view.device_link.as_ref(),
+            expires_at: view.expires_at.map(|at| at.timestamp_millis()),
         })
     }
 
@@ -171,6 +183,7 @@ impl AuthCard {
                 .filter(|s| !s.is_empty()),
             extension_id,
             challenge,
+            expires_at: p.expires_at,
         }
     }
 }
@@ -183,6 +196,7 @@ struct Parts<'a> {
     connection: Option<&'a ConnectionPromptContext>,
     pairing: Option<&'a PairingPromptView>,
     device_link: Option<&'a DeviceLinkPromptView>,
+    expires_at: Option<i64>,
 }
 
 /// A link the app may hand to the browser: http(s) only, so a crafted

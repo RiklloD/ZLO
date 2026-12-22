@@ -50,8 +50,8 @@ pub(crate) struct AuthGate<'a> {
 /// have the link; later, the card in the thread is pressed instead.
 const PRESSED_FOR: std::time::Duration = std::time::Duration::from_secs(20);
 
-/// The page of the sign-in the person just pressed in Mission Control, once
-/// `thread`'s card has it. Given once.
+/// The page of the sign-in the person just pressed, here or in Mission
+/// Control, once `thread`'s card has one that still works. Given once.
 pub(crate) fn pressed_page(s: &mut State, thread: &str) -> Option<String> {
     let (wanted, since) = s.mission.signing_in.as_ref()?;
     if since.elapsed() > PRESSED_FOR {
@@ -59,8 +59,10 @@ pub(crate) fn pressed_page(s: &mut State, thread: &str) -> Option<String> {
         return None;
     }
     let wanted = wanted.clone();
+    let now = chrono::Utc::now().timestamp_millis();
     let url = chat_for(s, thread)?.rows.iter().find_map(|row| {
         let Row::Gate {
+            run_id,
             gate_ref,
             state: GateState::Open,
             auth: Some(auth),
@@ -69,8 +71,12 @@ pub(crate) fn pressed_page(s: &mut State, thread: &str) -> Option<String> {
         else {
             return None;
         };
+        // Mission Control has only the run once the first link ran out.
+        let asked = *gate_ref == wanted || *run_id == wanted;
         match &auth.challenge {
-            AuthChallenge::OAuth { url: Some(url) } if *gate_ref == wanted => Some(url.clone()),
+            AuthChallenge::OAuth { url: Some(url) } if asked && auth.works_at(now) => {
+                Some(url.clone())
+            }
             _ => None,
         }
     })?;
@@ -78,8 +84,17 @@ pub(crate) fn pressed_page(s: &mut State, thread: &str) -> Option<String> {
     Some(url)
 }
 
-/// Open the page of the sign-in just pressed in Mission Control, if
-/// `thread` has it by now.
+/// "Sign in" was pressed for `asked` (a gate, or its run): its page opens.
+/// A link that ran out while the card stood there is asked for anew first.
+pub(crate) fn sign_in(s: &mut State, thread: &str, asked: String) {
+    s.mission.signing_in = Some((asked, std::time::Instant::now()));
+    go_on(s, thread);
+    if s.mission.signing_in.is_some() && chat_for(s, thread).is_some() {
+        super::resubscribe(s, thread);
+    }
+}
+
+/// Open the page of the sign-in just pressed, if `thread` has it by now.
 pub(crate) fn go_on(s: &mut State, thread: &str) {
     if let Some(url) = pressed_page(s, thread)
         && !s.fixture
@@ -98,8 +113,14 @@ pub(crate) fn render_actions(s: &State, chat: &ChatState, g: &AuthGate<'_>, k: &
     let mut out = col().gap(12.).w_full();
     let mut buttons = cards::plates();
     match g.card.map(|c| &c.challenge) {
-        Some(AuthChallenge::OAuth { url: Some(url) }) => {
-            buttons = buttons.child(open_link(s, g.key, "signin", "Sign in", url));
+        Some(AuthChallenge::OAuth { url: Some(_) }) => {
+            let (thread, gate) = (chat.thread_id.clone(), g.gate_ref.to_string());
+            buttons = buttons.child(
+                Plate::new("Sign in", Weight::Lit)
+                    .build(s)
+                    .key(format!("{}-signin", g.key))
+                    .on_press(move |s: &mut State| sign_in(s, &thread, gate.clone())),
+            );
             out = out.child(note(
                 "Opens in your browser. This card clears once you finish there.".into(),
             ));

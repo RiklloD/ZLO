@@ -404,3 +404,29 @@ fn a_sign_in_goes_on_from_a_thread_that_is_read_already() {
     });
     assert!(rt.state.mission.signing_in.is_none(), "its page was opened");
 }
+
+/// A card left standing past its link's end used to send the person to log
+/// in for nothing.
+#[test]
+fn a_link_that_ran_out_is_not_followed() {
+    let mut rt = runtime();
+    let gate = |ends: &str| {
+        serde_json::json!([{ "gate": { "run_id": RUN, "gate_ref": "g-old",
+            "gate_kind": "auth", "headline": "Authentication required",
+            "body": "Authenticate to continue.", "allow_always": false,
+            "auth_context": { "challenge_kind": "oauth_url", "provider": "notion",
+                "authorization_url": "https://accounts.example/authorize",
+                "expires_at": ends } } }])
+    };
+    let pressed = |rt: &mut Runtime<State>, asked: &str| {
+        rt.state.mission.signing_in = Some((asked.into(), std::time::Instant::now()));
+        super::auth_gate::pressed_page(&mut rt.state, "t1").is_some()
+    };
+    apply_items(&mut rt, gate("2020-01-01T00:00:00Z"));
+    assert_eq!(gate_state(&rt, "g-old"), Some(GateState::Open));
+    assert!(!pressed(&mut rt, "g-old"));
+    // A new one comes, and the press goes on; the run names it as well.
+    apply_items(&mut rt, gate("2999-01-01T00:00:00Z"));
+    assert!(pressed(&mut rt, "g-old"));
+    assert!(pressed(&mut rt, RUN));
+}

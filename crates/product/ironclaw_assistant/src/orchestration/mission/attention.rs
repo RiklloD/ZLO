@@ -688,6 +688,11 @@ fn push_fallback_awaiting(
         return;
     }
     let mark = marks.get(&key);
+    // A sign-in whose first link ran out is still one press away.
+    let (choice, label) = match kind {
+        AttentionKind::SignIn => ("open_sign_in", "Sign in"),
+        _ => ("open_sheet", "Open"),
+    };
     items.push(AttentionItem {
         kind,
         source_ref,
@@ -701,8 +706,8 @@ fn push_fallback_awaiting(
         question: question.to_string(),
         why: None,
         choices: vec![AttentionChoice {
-            id: "open_sheet".into(),
-            label: "Open".into(),
+            id: choice.into(),
+            label: label.into(),
             description: None,
             recommended: false,
         }],
