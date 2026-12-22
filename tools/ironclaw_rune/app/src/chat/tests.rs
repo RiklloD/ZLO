@@ -203,6 +203,25 @@ fn summary_reads_like_t3codes() {
     };
     assert_eq!(summary(&thoughts(1)), "Thought");
     assert_eq!(summary(&thoughts(3)), "Thought (×3)");
+    // What never ran, or was cut off, is not counted as run.
+    let ended = |key: &str, status| {
+        let mut row = tool(key, "ironclaw.shell");
+        if let Row::Tool { status: was, .. } = &mut row {
+            *was = status;
+        }
+        row
+    };
+    let no = ended("n", ToolStatus::Declined);
+    assert_eq!(summary(std::slice::from_ref(&no)), "Declined 1 step");
+    let rows = [
+        tool("a", "ironclaw.shell"),
+        ended("s", ToolStatus::Stopped),
+        no,
+    ];
+    assert_eq!(
+        summary(&rows),
+        "Ran 1 command, stopped 1 step and declined 1 step"
+    );
 }
 
 #[test]

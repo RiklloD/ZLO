@@ -49,6 +49,10 @@ pub enum ToolStatus {
     Running,
     Completed,
     Failed,
+    /// Cut off before it finished: its run was stopped, or ended without it.
+    Stopped,
+    /// The person said no, so it never ran.
+    Declined,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -726,7 +730,8 @@ impl Transcript {
         );
         let status = match field("status").as_deref() {
             Some("completed") => ToolStatus::Completed,
-            Some("failed" | "killed") => ToolStatus::Failed,
+            Some("failed") => failed_status(field("error_kind").as_deref()),
+            Some("killed") => ToolStatus::Stopped,
             _ => ToolStatus::Running,
         };
         let detail = tool_detail(field("output_summary"), field("input_summary"));
@@ -1008,6 +1013,15 @@ impl Transcript {
             _ if self.settled.contains(run) => None,
             _ => Some(run),
         }
+    }
+
+    /// Whether `run` has ended, as the stream or the timeline said.
+    fn is_over(&self, run: &str) -> bool {
+        self.settled.contains(run)
+            || self
+                .runs
+                .get(run)
+                .is_some_and(|status| is_terminal(&status.status))
     }
 
     pub fn mark_stop_requested(&mut self, run: &str) {
@@ -1453,7 +1467,7 @@ impl Transcript {
             a.turn_run_id.map(|r| r.to_string()),
             title,
             detail,
-            tool_status(a.status),
+            tool_status(a.status, a.error_kind.as_deref()),
         );
     }
 
@@ -1481,7 +1495,7 @@ impl Transcript {
             p.turn_run_id.map(|r| r.to_string()),
             p.title.clone(),
             detail,
-            tool_status(p.status),
+            tool_status(p.status, p.error_kind.as_deref()),
         );
     }
 
@@ -2277,7 +2291,13 @@ impl Transcript {
                     key: key.to_string(),
                     title: title.clone(),
                     detail: detail.clone(),
-                    status: *status,
+                    // Nothing runs on once its run is over.
+                    status: match (status, entry.run.as_deref()) {
+                        (ToolStatus::Running, Some(run)) if self.is_over(run) => {
+                            ToolStatus::Stopped
+                        }
+                        _ => *status,
+                    },
                     reason: said_reason(),
                 },
                 Live::Skills(names) => Row::Skills {
@@ -2449,15 +2469,22 @@ impl Transcript {
     }
 }
 
-fn tool_status(status: CapabilityActivityStatusView) -> ToolStatus {
+fn tool_status(status: CapabilityActivityStatusView, error_kind: Option<&str>) -> ToolStatus {
     match status {
         CapabilityActivityStatusView::Started | CapabilityActivityStatusView::Running => {
             ToolStatus::Running
         }
         CapabilityActivityStatusView::Completed => ToolStatus::Completed,
-        CapabilityActivityStatusView::Failed | CapabilityActivityStatusView::Killed => {
-            ToolStatus::Failed
-        }
+        CapabilityActivityStatusView::Failed => failed_status(error_kind),
+        CapabilityActivityStatusView::Killed => ToolStatus::Stopped,
+    }
+}
+
+/// What a call that did not succeed came to: a "no" is not a failure.
+fn failed_status(error_kind: Option<&str>) -> ToolStatus {
+    match error_kind {
+        Some("gate_declined") => ToolStatus::Declined,
+        _ => ToolStatus::Failed,
     }
 }
 
@@ -3624,6 +3651,35 @@ mod tests {
                 ..
             }
         )));
+    }
+
+    /// A call its run ended without is not still running, and one the person
+    /// said no to did not fail.
+    #[test]
+    fn a_call_cut_off_or_declined_says_so() {
+        let shown = |t: &Transcript| {
+            t.rows()
+                .iter()
+                .find_map(|r| match r {
+                    Row::Tool { status, .. } => Some(*status),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let mut t = Transcript::default();
+        t.apply(status("running"));
+        t.apply(tool("running"));
+        assert_eq!(shown(&t), ToolStatus::Running);
+        t.apply(status("cancelled"));
+        assert_eq!(shown(&t), ToolStatus::Stopped);
+        assert_eq!(
+            tool_status(CapabilityActivityStatusView::Failed, Some("gate_declined")),
+            ToolStatus::Declined
+        );
+        assert_eq!(
+            tool_status(CapabilityActivityStatusView::Failed, Some("network")),
+            ToolStatus::Failed
+        );
     }
 
     #[test]

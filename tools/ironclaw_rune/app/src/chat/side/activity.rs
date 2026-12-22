@@ -45,7 +45,16 @@ struct Turn<'a> {
     steps: Vec<&'a Row>,
 }
 
+/// The turns that took steps, newest first.
 fn turns(rows: &[std::rc::Rc<Row>]) -> Vec<Turn<'_>> {
+    let mut out = every_turn(rows);
+    out.retain(|t| !t.steps.is_empty());
+    out.reverse();
+    out
+}
+
+/// Every turn, oldest first.
+fn every_turn(rows: &[std::rc::Rc<Row>]) -> Vec<Turn<'_>> {
     let mut out: Vec<Turn> = Vec::new();
     for row in rows {
         let row: &Row = row;
@@ -74,8 +83,6 @@ fn turns(rows: &[std::rc::Rc<Row>]) -> Vec<Turn<'_>> {
             _ => {}
         }
     }
-    out.retain(|t| !t.steps.is_empty());
-    out.reverse();
     out
 }
 
@@ -119,15 +126,16 @@ pub(super) fn status(s: &State) -> (String, super::Tone) {
         return (format!("Needs you · {waiting}"), Tone::Warn);
     }
     let rows = bridge::rows(s);
-    let turns = turns(rows);
+    let last = every_turn(rows).pop();
     let steps = |n| crate::remote::everything::count(n, "step");
     if bridge::running(s) {
-        let n = turns.first().map_or(0, |t| t.steps.len());
+        let n = last.map_or(0, |t| t.steps.len());
         return (format!("Working · {}", steps(n)), Tone::Live);
     }
-    match turns.first() {
+    // An answer that took no step leaves the ones before it to the list.
+    match last.filter(|turn| !turn.steps.is_empty()) {
         None => ("Idle".into(), Tone::Quiet),
-        Some(turn) => match failed_steps(turn) {
+        Some(turn) => match failed_steps(&turn) {
             0 => (
                 format!("Last turn · {}", steps(turn.steps.len())),
                 Tone::Good,
@@ -358,12 +366,20 @@ fn step_row(s: &State, row_: &Row) -> El {
                 }
                 ToolStatus::Completed => mark(&icons::CHECK, p.success),
                 ToolStatus::Failed => mark(&icons::CIRCLE_X, p.danger),
+                ToolStatus::Stopped => mark(&icons::SQUARE, p.text_faint),
+                ToolStatus::Declined => mark(&icons::BAN, p.text_faint),
             };
             let detail = match (reason, detail) {
                 (Some(r), Some(d)) => Some(format!("{r}\n\n{d}")),
                 (r, d) => r.clone().or(d.clone()),
             };
-            (key, mark, crate::chat::flow::tool_words(title), detail)
+            let words = crate::chat::flow::tool_words(title);
+            let words = match status {
+                ToolStatus::Stopped => format!("{words}, stopped"),
+                ToolStatus::Declined => format!("{words}, declined"),
+                _ => words,
+            };
+            (key, mark, words, detail)
         }
         Row::Gate {
             key,
@@ -374,7 +390,9 @@ fn step_row(s: &State, row_: &Row) -> El {
             let (i, color, verb) = match state {
                 GateState::Open => (&icons::TRIANGLE_ALERT, p.warning, "Waiting"),
                 GateState::Resolving(_) => (&icons::LOADER, p.text_muted, "Answering"),
-                GateState::Closed(Some(GateDecision::Decline)) => (&icons::BAN, p.danger, "Denied"),
+                GateState::Closed(Some(GateDecision::Decline)) => {
+                    (&icons::BAN, p.text_faint, "Declined")
+                }
                 GateState::Closed(Some(_)) => (&icons::CIRCLE_CHECK, p.success, "Approved"),
                 GateState::Closed(None) => (&icons::CIRCLE_CHECK, p.text_faint, "Answered"),
             };
@@ -503,6 +521,29 @@ mod tests {
         assert_eq!(t.len(), 3);
         assert_eq!(t[0].prompt, "c");
         assert_eq!(t[2].prompt, "");
+    }
+
+    /// The header speaks of the turn that was last, not of an older one that
+    /// happened to use tools; a "no" and a stop are not failures.
+    #[test]
+    fn the_header_is_about_the_last_turn_and_a_no_is_not_a_failure() {
+        let call = |status| Row::Tool {
+            key: "k".into(),
+            title: "builtin.shell".into(),
+            detail: None,
+            status,
+            reason: None,
+        };
+        let rows = shared(&[
+            user("a"),
+            call(ToolStatus::Declined),
+            call(ToolStatus::Stopped),
+            user("b"),
+        ]);
+        let every = every_turn(&rows);
+        assert_eq!(failed_steps(&every[0]), 0);
+        assert!(every[1].prompt == "b" && every[1].steps.is_empty());
+        assert_eq!(turns(&rows).len(), 1);
     }
 
     /// A delegate call drawn as its subagent row stays a step of its turn

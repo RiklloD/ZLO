@@ -405,7 +405,10 @@ fn fold_turn(
                         !matches!(
                             **r,
                             Row::Tool {
-                                status: ToolStatus::Running | ToolStatus::Failed,
+                                status: ToolStatus::Running
+                                    | ToolStatus::Failed
+                                    | ToolStatus::Stopped
+                                    | ToolStatus::Declined,
                                 ..
                             }
                         )
@@ -617,6 +620,10 @@ struct Tally {
     counts: [usize; 6],
     first: [usize; 6],
     thoughts: usize,
+    /// Calls that were cut off, and calls the person said no to: neither
+    /// did what its kind says.
+    stopped: usize,
+    declined: usize,
     others: usize,
     /// The one kind of tool call in the group: `None` before any call,
     /// `Some(None)` once two kinds mixed.
@@ -630,6 +637,8 @@ fn tally<R: Borrow<Row>>(rows: &[R]) -> Tally {
         counts: [0; 6],
         first: [usize::MAX; 6],
         thoughts: 0,
+        stopped: 0,
+        declined: 0,
         others: 0,
         kind: None,
         all_thinking: true,
@@ -639,16 +648,22 @@ fn tally<R: Borrow<Row>>(rows: &[R]) -> Tally {
         t.all_thinking &= matches!(row, Row::Thinking { .. });
         match row {
             Row::Thinking { .. } => t.thoughts += 1,
-            Row::Tool { title, .. } => {
+            Row::Tool { title, status, .. } => {
                 let kind = tool_kind(title);
                 t.kind = match t.kind {
                     None => Some(Some(kind)),
                     Some(Some(k)) if k == kind => Some(Some(k)),
                     _ => Some(None),
                 };
-                let kind = kind as usize;
-                t.counts[kind] += 1;
-                t.first[kind] = t.first[kind].min(ix);
+                match status {
+                    ToolStatus::Stopped => t.stopped += 1,
+                    ToolStatus::Declined => t.declined += 1,
+                    _ => {
+                        let kind = kind as usize;
+                        t.counts[kind] += 1;
+                        t.first[kind] = t.first[kind].min(ix);
+                    }
+                }
             }
             // A run's restated status is not a step.
             Row::WorkSummary { .. } => {}
@@ -669,7 +684,8 @@ pub(crate) fn summary<R: Borrow<Row>>(rows: &[R]) -> String {
 
 fn summary_of(t: &Tally) -> String {
     let (counts, first, thoughts, others) = (&t.counts, &t.first, t.thoughts, t.others);
-    if counts.iter().all(|n| *n == 0) && others == 0 {
+    let undone = [("Stopped", t.stopped), ("Declined", t.declined)];
+    if counts.iter().all(|n| *n == 0) && others == 0 && undone.iter().all(|(_, n)| *n == 0) {
         return match thoughts {
             0 => String::new(),
             1 => "Thought".into(),
@@ -713,6 +729,11 @@ fn summary_of(t: &Tally) -> String {
             "{verb} {}",
             plural(rest, what, &format!("{what}s"))
         ));
+    }
+    for (verb, n) in undone {
+        if n > 0 {
+            parts.push(format!("{verb} {}", plural(n, "step", "steps")));
+        }
     }
     let lowered: Vec<String> = parts
         .iter()
@@ -904,6 +925,8 @@ fn leaf(row: &Row) -> Option<Leaf> {
             let (mcp, name) = tool_name(title);
             let is_mcp = !mcp.is_empty();
             let verb = match kind {
+                _ if *status == ToolStatus::Stopped => "Stopped".into(),
+                _ if *status == ToolStatus::Declined => "Declined".into(),
                 _ if is_mcp => mcp,
                 ToolKind::Command => "Ran".into(),
                 ToolKind::Edit => "Edited".into(),
@@ -986,15 +1009,14 @@ fn leaf(row: &Row) -> Option<Leaf> {
             reason,
             ..
         } => {
-            let (icon, verdict, declined): (&'static Icon, &str, bool) = match decision {
+            // A "no" is an answer, never drawn as something broken.
+            let (icon, verdict): (&'static Icon, &str) = match decision {
                 Some(GateDecision::Approve { always: true }) => {
-                    (&icons::CIRCLE_CHECK, "Always allowed", false)
+                    (&icons::CIRCLE_CHECK, "Always allowed")
                 }
-                Some(GateDecision::Approve { always: false }) => {
-                    (&icons::CIRCLE_CHECK, "Approved", false)
-                }
-                Some(GateDecision::Decline) => (&icons::CIRCLE_X, "Declined", true),
-                None => (&icons::CHECK, "Answered", false),
+                Some(GateDecision::Approve { always: false }) => (&icons::CIRCLE_CHECK, "Approved"),
+                Some(GateDecision::Decline) => (&icons::BAN, "Declined"),
+                None => (&icons::CHECK, "Answered"),
             };
             let text = body.clone().unwrap_or_else(|| headline.clone());
             Leaf {
@@ -1006,7 +1028,7 @@ fn leaf(row: &Row) -> Option<Leaf> {
                     (text.len() > 90).then_some(text),
                 ),
                 output: None,
-                failed: declined,
+                failed: false,
                 running: false,
             }
         }
