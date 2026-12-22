@@ -1,0 +1,200 @@
+/// The remote-access routes: the public descriptor, redeeming a pairing code or a
+/// tailnet identity for a device token, and the operator's pairing codes, device
+/// list, peer links and agent requests.
+///
+/// The public calls take an address, not a `Client`: there is no token yet. Every
+/// address passes `zlo.client.environments.check_transport` first, and a redirect
+/// is never followed, so a code only ever reaches the computer it was typed for.
+namespace zlo.client.environment_calls
+
+/// Discovery probes give each peer this long.
+pub const PROBE_MS: u64 = 1_500
+priv const CALL_MS: u64 = 15_000
+/// Largest answer the public calls read: discovery reads them from peers that are
+/// not trusted yet, and real ones are a few hundred bytes.
+priv const MAX_BODY: u64 = 65_536
+
+priv fn origin_of(url: str) -> str fails { zlo.client.Failure } {
+    zlo.client.environments.check_transport(url) catch { e => fail zlo.client.Failure.config(e.message()) }
+}
+
+/// One request without a key, answered within `timeout_ms`.
+priv fn public_call<T: std.Json>(url: str, body: str, timeout_ms: u64, cancel: Option<std.tasks.CancelToken>) -> T
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let limits = http.ClientTimeout {
+        connect_ms: std.num.min<u64>(timeout_ms, 5_000), headers_ms: timeout_ms, total_ms: timeout_ms, idle_ms: timeout_ms,
+    }
+    let bare = if body.is_empty() { http.ClientRequest.get(url) } else { http.ClientRequest.with_json_body(http.ClientRequest.post(url), body) }
+    let req = try {
+        bare.with_header("Accept", "application/json")?.with_header("User-Agent", "zlo-blood/0.1.0")?
+    } catch { _ => fail zlo.client.Failure.config("the request to $url cannot be made") }
+    let ready = req.with_timeout(limits).with_max_response_bytes(MAX_BODY)
+    let stream = try {
+        match cancel {
+            .Some(token) => http.HttpStream.open_with_cancel(ready, zlo.client.stream_config(), token)?
+            .None => http.HttpStream.open(ready, zlo.client.stream_config())?
+        }
+    } catch { e => fail zlo.client.Failure.from_client(e) }
+    defer http.HttpStream.close(move stream)
+    let status = stream.status()
+    let bytes = stream.read_all_bytes() catch { e => fail zlo.client.Failure.from_client(e) }
+    if status < 200u16 || status >= 300u16 {
+        fail zlo.client.Failure.from_status(status, std.text.from_utf8_lossy(bytes))
+    }
+    zlo.client.decode<T>(bytes)?
+}
+
+/// `GET /.well-known/ironclaw/environment`, within `timeout_ms`.
+pub fn fetch_descriptor(url: str, timeout_ms: u64) -> zlo.client.environment_access.EnvironmentDescriptor
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    descriptor_at(origin_of(url)?, timeout_ms, .None)?
+}
+
+/// The same, given up as soon as `cancel` fires.
+pub fn probe_descriptor(url: str, cancel: std.tasks.CancelToken) -> zlo.client.environment_access.EnvironmentDescriptor
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    descriptor_at(origin_of(url)?, PROBE_MS, .Some(cancel))?
+}
+
+priv fn descriptor_at(origin: str, timeout_ms: u64, cancel: Option<std.tasks.CancelToken>)
+    -> zlo.client.environment_access.EnvironmentDescriptor needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    public_call("$origin${zlo.client.environment_access.ENVIRONMENT_DESCRIPTOR_PATH}", "", timeout_ms, cancel)?
+}
+
+/// The descriptor at an old saved address, which may be plain http over the
+/// tailnet. Only for the one-time `gateway.json` move: the request is public and
+/// carries no secret, and nothing is saved at a route that fails the transport
+/// rule.
+pub fn fetch_public_descriptor(url: str, timeout_ms: u64) -> zlo.client.environment_access.EnvironmentDescriptor
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let url = zlo.client.environments.trim_end_of(url.trim(), "/")
+    let scheme = std.text.ascii_lower_str(url)
+    if !scheme.starts_with("http://") && !scheme.starts_with("https://") {
+        fail zlo.client.Failure.config("not a web address: $url")
+    }
+    descriptor_at(url, timeout_ms, .None)?
+}
+
+/// `POST /api/auth/pair`: a one-time code for a device token.
+pub fn redeem_code(url: str, code: str, client: zlo.client.environment_access.PairClient)
+    -> zlo.client.environment_access.PairedDevice needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let body = zlo.client.environment_access.PairRequest { code: code.clone(), client: client.clone() }
+    public_call("${origin_of(url)?}${zlo.client.environment_access.PAIR_PATH}", std.json.encode(body), CALL_MS, .None)?
+}
+
+/// `POST /api/auth/pair/tailnet`: one click for the owner's tailnet login.
+pub fn pair_tailnet(url: str, client: zlo.client.environment_access.PairClient)
+    -> zlo.client.environment_access.PairedDevice needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let body = zlo.client.environment_access.TailnetPairRequest { client: client.clone() }
+    public_call("${origin_of(url)?}${zlo.client.environment_access.PAIR_TAILNET_PATH}", std.json.encode(body), CALL_MS, .None)?
+}
+
+/// The pairing error code of a failed call, if it carries one.
+pub fn pairing_error(f: zlo.client.Failure) -> Option<zlo.client.environment_access.PairingErrorCode> {
+    match f.code {
+        "invalid_code" => .Some(.InvalidCode)
+        "not_owner" => .Some(.NotOwner)
+        "tailnet_pairing_disabled" => .Some(.TailnetPairingDisabled)
+        _ => .None
+    }
+}
+
+// ── calls with a key ─────────────────────────────────────────────────────
+
+/// `PUT /api/auth/environment/label` (operator): gives the computer this backend
+/// runs on a new name. The answer is the name as saved.
+pub fn rename_environment(c: zlo.client.Client, label: str) -> zlo.client.environment_access.RenamedEnvironment
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let body = zlo.client.environment_access.RenameEnvironmentRequest { label: label.clone() }
+    zlo.client.decode(c.call(.Put, zlo.client.environment_access.ENVIRONMENT_LABEL_PATH, std.json.encode(body))?)?
+}
+
+/// The descriptor on this connection: what the computer says about itself.
+pub fn descriptor(c: zlo.client.Client) -> zlo.client.environment_access.EnvironmentDescriptor
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get(zlo.client.environment_access.ENVIRONMENT_DESCRIPTOR_PATH)?
+}
+
+/// `POST /api/auth/pairing-codes` (operator): a code for a device with every
+/// scope.
+pub fn issue_pairing_code(c: zlo.client.Client) -> zlo.client.environment_access.PairingCodeIssued
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    issue_scoped_code(c, zlo.client.environment_access.PairingCodeRequest {})?
+}
+
+/// The same with scopes, or for a peer link.
+pub fn issue_scoped_code(c: zlo.client.Client, request: zlo.client.environment_access.PairingCodeRequest)
+    -> zlo.client.environment_access.PairingCodeIssued needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.post(zlo.client.environment_access.PAIRING_CODES_PATH, request)?
+}
+
+/// `GET /api/peer/v1/resources`: this computer's CPU, memory and disk right now.
+pub fn resources(c: zlo.client.Client) -> zlo.client.peer.EnvironmentResources
+    needs { zlo.client.Wire } fails { zlo.client.Failure } { c.get(zlo.client.peer.PEER_RESOURCES_PATH)? }
+
+/// `GET /api/peer-links`: the computers this one is linked to.
+pub fn peer_links(c: zlo.client.Client) -> zlo.client.peer.PeerLinkList
+    needs { zlo.client.Wire } fails { zlo.client.Failure } { c.get(zlo.client.peer.PEER_LINKS_PATH)? }
+
+/// `POST /api/peer-links`: links another computer with its peer-link code.
+pub fn link_environment(c: zlo.client.Client, request: zlo.client.peer.LinkEnvironmentRequest)
+    -> zlo.client.peer.PeerLinkSummary needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.post(zlo.client.peer.PEER_LINKS_PATH, request)?
+}
+
+priv fn link_path(environment_id: str) -> str { "${zlo.client.peer.PEER_LINKS_PATH}/${zlo.client.seg(environment_id)}" }
+
+/// `DELETE /api/peer-links/{environment_id}`.
+pub fn forget_environment(c: zlo.client.Client, environment_id: str)
+    needs { zlo.client.Wire } fails { zlo.client.Failure } { c.act(.Delete, link_path(environment_id), "")? }
+
+/// `POST /api/peer-links/{environment_id}/preference`.
+pub fn set_link_preference(c: zlo.client.Client, environment_id: str, preference: zlo.client.peer.BalancePreference)
+    -> zlo.client.peer.PeerLinkSummary needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.post("${link_path(environment_id)}/preference", zlo.client.peer.PeerLinkPreferenceRequest { preference })?
+}
+
+/// `GET /api/peer-links/{environment_id}/tasks`: what a linked computer runs for
+/// this one, and the machines it keeps between tasks. A computer that keeps no
+/// such list answers a refusal; an older backend here answers not found.
+pub fn link_tasks(c: zlo.client.Client, environment_id: str) -> zlo.client.peer.PeerLinkTaskList
+    needs { zlo.client.Wire } fails { zlo.client.Failure } { c.get("${link_path(environment_id)}/tasks")? }
+
+/// `POST /api/peer-links/{environment_id}/tasks`: ends one of them (stops a task,
+/// or gives up a kept machine).
+pub fn end_link_task(c: zlo.client.Client, environment_id: str, task_id: str)
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let body = std.json.encode(zlo.client.peer.PeerLinkTaskEnd { task_id: task_id.clone() })
+    c.act(.Post, "${link_path(environment_id)}/tasks", body)?
+}
+
+/// `GET /api/peer-links/{environment_id}/limits`: the largest machine and spend
+/// cap a linked computer allows this one's work.
+pub fn link_limits(c: zlo.client.Client, environment_id: str) -> zlo.client.peer.PeerLinkLimits
+    needs { zlo.client.Wire } fails { zlo.client.Failure } { c.get("${link_path(environment_id)}/limits")? }
+
+/// `POST /api/peer-links/{environment_id}/limits`: changes them (`max_machine =
+/// "any"`, `cap_usd = 0` lift a limit).
+pub fn set_link_limits(c: zlo.client.Client, environment_id: str, change: zlo.client.peer.PeerLinkLimitsChange)
+    -> zlo.client.peer.PeerLinkLimits needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.post("${link_path(environment_id)}/limits", change)?
+}
+
+/// `GET /api/agent-requests`: secrets and links agents wait for.
+pub fn agent_requests(c: zlo.client.Client) -> zlo.client.peer.AgentRequestList
+    needs { zlo.client.Wire } fails { zlo.client.Failure } { c.get(zlo.client.peer.AGENT_REQUESTS_PATH)? }
+
+/// `POST /api/agent-requests/{request_id}`.
+pub fn answer_agent_request(c: zlo.client.Client, request_id: str, answer: zlo.client.peer.AgentRequestAnswer)
+    -> zlo.client.peer.AgentRequestView needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.post("${zlo.client.peer.AGENT_REQUESTS_PATH}/${zlo.client.seg(request_id)}", answer)?
+}
+
+/// `GET /api/auth/devices` (operator).
+pub fn devices(c: zlo.client.Client) -> zlo.client.environment_access.DeviceList
+    needs { zlo.client.Wire } fails { zlo.client.Failure } { c.get(zlo.client.environment_access.DEVICES_PATH)? }
+
+/// `DELETE /api/auth/devices/{device_id}` (operator, idempotent).
+pub fn revoke_device(c: zlo.client.Client, device_id: str) needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.act(.Delete, "${zlo.client.environment_access.DEVICES_PATH}/${zlo.client.seg(device_id)}", "")?
+}

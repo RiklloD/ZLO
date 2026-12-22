@@ -1,0 +1,342 @@
+/// Remote access to one ZLO installation (an "environment"), as its gateway
+/// speaks it: the public descriptor a client reads before pairing, one-time
+/// pairing codes, and the per-device tokens they turn into. The wire types of
+/// `ironclaw_product_contracts::environment_access`, without the parts only a
+/// gateway uses (its service trait, grants and store errors).
+namespace zlo.client.environment_access
+
+/// The public descriptor.
+pub const ENVIRONMENT_DESCRIPTOR_PATH: str = "/.well-known/ironclaw/environment"
+/// Issues a one-time pairing code (operator).
+pub const PAIRING_CODES_PATH: str = "/api/auth/pairing-codes"
+/// Redeems a pairing code for a device token (public).
+pub const PAIR_PATH: str = "/api/auth/pair"
+/// Pairs by tailnet identity (public, identity listener only).
+pub const PAIR_TAILNET_PATH: str = "/api/auth/pair/tailnet"
+/// Lists paired devices; `/{device_id}` revokes one (operator).
+pub const DEVICES_PATH: str = "/api/auth/devices"
+/// Renames this installation (operator, `PUT`).
+pub const ENVIRONMENT_LABEL_PATH: str = "/api/auth/environment/label"
+/// How long a peer-link grant stays valid after its last use.
+pub const PEER_LINK_TTL_DAYS: i64 = 30
+/// A peer-link grant used this long after its last renewal is renewed.
+pub const PEER_LINK_RENEW_AFTER_HOURS: i64 = 24
+
+/// The remote-access protocol this build speaks. A client and a backend connect
+/// only when both report the same value.
+pub const ENVIRONMENT_PROTOCOL_VERSION: u32 = 1
+
+/// Prefix of every device token (`icd_<device_id>_<secret>`).
+pub const DEVICE_TOKEN_PREFIX: str = "icd_"
+
+/// `GET /.well-known/ironclaw/environment`. Public, so it carries only what a
+/// client needs to recognize the machine and decide how to pair.
+@derive(std.Json, std.Eq)
+pub struct EnvironmentDescriptor {
+    /// Permanent id of this installation (a UUID), independent of address.
+    pub environment_id: str
+    /// Display name, the host name unless the owner renamed it.
+    pub label: str
+    pub server_version: str
+    pub protocol_version: u32
+    /// How a new device may pair right now.
+    pub pairing: zlo.client.Items<PairingMethod>
+    /// The `tailscale serve` HTTPS URL while remote access is enabled.
+    pub tailnet_url: Option<str>
+    /// Full commit hash the backend was built from, when the build knew it.
+    pub build_commit: Option<str>
+    /// `POST /api/operator/update` can run there.
+    pub self_update: bool = false
+    /// Addresses it is reachable on besides `tailnet_url`. Hints only: a client
+    /// uses one after its descriptor reports this environment's id.
+    pub addresses: Vec<str> = []
+    /// It answers peer-link calls from another environment.
+    pub peer_links: bool = false
+    /// What it runs on; absent from older backends.
+    @std.Json(flatten: true)
+    pub device: zlo.client.peer.DeviceFacts
+}
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum PairingMethod {
+    /// A one-time code issued by the owner.
+    OneTimeCode
+    /// One click for the owner's own tailnet login.
+    TailnetIdentity
+}
+
+/// `POST /api/auth/pairing-codes` response. No `Show`: the code is a secret.
+@derive(std.Json, std.Eq)
+pub struct PairingCodeIssued {
+    /// `XXXX-XXXX-XXXX`, Crockford base32, single use.
+    pub code: str
+    pub expires_at: zlo.client.Stamp
+    /// What the device that redeems this code may do.
+    pub scopes: zlo.client.Items<DeviceScope> = DeviceScope.items()
+    /// `Some` when the code pairs another environment as a peer link.
+    pub peer_link: Option<zlo.client.Maybe<PeerLinkAccess>>
+}
+
+/// One thing a paired device may do.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Ord, Show)
+pub enum DeviceScope {
+    /// Read threads, runs, projects and the inbox.
+    OrchestrationRead
+    /// Start, message, steer and stop threads; answer questions and approvals.
+    OrchestrationOperate
+    /// Run commands in a thread's console.
+    TerminalOperate
+    /// Browse and read host files.
+    FilesystemRead
+    /// Edit host files.
+    FilesystemWrite
+    /// Change settings, profiles, extensions, providers and secrets.
+    SettingsManage
+    /// Issue pairing codes, list and revoke devices, manage peer links.
+    AccessManage
+    /// Operator maintenance: updates, service control, diagnostics, logs.
+    EnvironmentManage
+}
+
+/// Every scope (the default for a pairing without a scope list).
+pub fn DeviceScope.all() -> Vec<DeviceScope> {
+    [
+        .OrchestrationRead, .OrchestrationOperate, .TerminalOperate, .FilesystemRead,
+        .FilesystemWrite, .SettingsManage, .AccessManage, .EnvironmentManage,
+    ]
+}
+
+priv fn DeviceScope.items() -> zlo.client.Items<DeviceScope> { zlo.client.Items { list: DeviceScope.all() } }
+
+/// The `area:verb` form.
+pub fn DeviceScope.text(s: DeviceScope) -> str {
+    match s {
+        .OrchestrationRead => "orchestration:read"
+        .OrchestrationOperate => "orchestration:operate"
+        .TerminalOperate => "terminal:operate"
+        .FilesystemRead => "filesystem:read"
+        .FilesystemWrite => "filesystem:write"
+        .SettingsManage => "settings:manage"
+        .AccessManage => "access:manage"
+        .EnvironmentManage => "environment:manage"
+    }
+}
+
+/// Reads the `area:verb` form (`orchestration:read`) or the snake form.
+pub fn DeviceScope.parse(raw: str) -> Option<DeviceScope> {
+    let want = raw.trim().replace(":", "_")
+    for s in DeviceScope.all() {
+        if s.text().replace(":", "_") == want { return .Some(s) }
+    }
+    .None
+}
+
+/// Scopes in a stable order without duplicates; an empty list stays empty.
+pub fn DeviceScope.normalize(scopes: [DeviceScope]) -> Vec<DeviceScope> {
+    let out = scopes.to_vec()
+    out.sort()
+    out.dedup()
+    out
+}
+
+/// The most another environment's agents may do here through a peer link.
+/// Ordered: `ReadOnly < Operate < Full`.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Ord, Show)
+pub enum PeerLinkAccess {
+    /// Read capabilities, tasks and threads the link started.
+    ReadOnly
+    /// Also start, message and stop threads, fenced to those the link started.
+    Operate
+    /// Everything this machine's own agents can do.
+    Full
+}
+
+pub fn PeerLinkAccess.text(a: PeerLinkAccess) -> str {
+    match a { .ReadOnly => "read_only", .Operate => "operate", .Full => "full" }
+}
+
+pub fn PeerLinkAccess.parse(raw: str) -> Option<PeerLinkAccess> {
+    match raw.trim() {
+        "read_only" | "read-only" | "readonly" | "read" => .Some(.ReadOnly)
+        "operate" | "supervised" | "auto" => .Some(.Operate)
+        "full" | "full_access" | "full-access" => .Some(.Full)
+        _ => .None
+    }
+}
+
+/// The device scopes a peer-link grant carries outside the peer route: only a
+/// full link reaches the ordinary API.
+pub fn PeerLinkAccess.device_scopes(a: PeerLinkAccess) -> Vec<DeviceScope> {
+    match a { .Full => DeviceScope.all(), .ReadOnly | .Operate => [] }
+}
+
+/// `POST /api/auth/pairing-codes` body.
+@derive(std.Json, std.Eq)
+pub struct PairingCodeRequest {
+    /// What the paired device may do. `None` is every scope.
+    pub scopes: Option<Vec<DeviceScope>> = .None
+    /// Pair another environment as a peer link with this access.
+    pub peer_link: Option<PeerLinkAccess> = .None
+}
+
+/// The scopes a device redeeming this code gets.
+pub fn PairingCodeRequest.effective_scopes(r: PairingCodeRequest) -> Vec<DeviceScope> {
+    if r.peer_link is .Some(access) { return access.device_scopes() }
+    match r.scopes { .Some(scopes) => DeviceScope.normalize(scopes), .None => DeviceScope.all() }
+}
+
+/// What a pairing device says about itself; shown in the device list.
+@derive(std.Json, std.Eq)
+pub struct PairClient {
+    pub label: str
+    pub os: str
+    pub app_version: str
+    /// The pairing app's own environment id, when it runs a backend: that
+    /// backend's app then knows this device as a computer it can pair back with.
+    @std.Json(omit_empty: true)
+    pub environment_id: Option<str> = .None
+}
+
+/// `POST /api/auth/pair` body. No `Show`: the code is a secret.
+@derive(std.Json, std.Eq)
+pub struct PairRequest { pub code: str, pub client: PairClient }
+
+/// `POST /api/auth/pair/tailnet` body.
+@derive(std.Json, std.Eq)
+pub struct TailnetPairRequest { pub client: PairClient }
+
+/// Response of both pair routes: the device token, shown exactly once. No
+/// `Show`.
+@derive(std.Json, std.Eq)
+pub struct PairedDevice {
+    pub environment_id: str
+    pub device_id: str
+    /// `icd_<device_id>_<secret>`; the backend keeps only its SHA-256.
+    pub token: str
+}
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum DevicePairedBy { OneTimeCode, TailnetIdentity }
+
+/// One row of `GET /api/auth/devices`. Revoked devices stay listed.
+@derive(std.Json, std.Eq)
+pub struct DeviceSummary {
+    pub device_id: str
+    pub label: str
+    pub os: str = ""
+    pub app_version: str = ""
+    pub paired_by: zlo.client.Maybe<DevicePairedBy>
+    pub created_at: zlo.client.Stamp
+    pub last_seen_at: Option<zlo.client.Stamp>
+    pub revoked_at: Option<zlo.client.Stamp>
+    /// The device whose token made this request.
+    pub current: bool = false
+    /// Records from before scopes have every scope.
+    pub scopes: zlo.client.Items<DeviceScope> = DeviceScope.items()
+    /// `Some` when the device is another environment's peer link.
+    pub peer_link: Option<zlo.client.Maybe<PeerLinkAccess>>
+    /// When the grant stops working; `None` never expires.
+    pub expires_at: Option<zlo.client.Stamp>
+    /// The environment id the device said it runs (`PairClient.environment_id`).
+    pub environment_id: Option<str>
+}
+
+@derive(std.Json, std.Eq)
+pub struct DeviceList { pub devices: Vec<DeviceSummary> = [] }
+
+/// The `error` code of a failed pairing call.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum PairingErrorCode {
+    /// Unknown, expired, already used, or malformed code (one answer for all).
+    InvalidCode
+    /// The tailnet login is not one of the owner's.
+    NotOwner
+    /// One-click tailnet pairing is turned off on this machine.
+    TailnetPairingDisabled
+}
+
+/// Crockford base32 as pairing codes use it (no I, L, O, U).
+pub const PAIRING_CODE_ALPHABET: str = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+/// Characters in a pairing code, without the display dashes.
+pub const PAIRING_CODE_LEN: u64 = 12
+
+/// A typed pairing code without dashes and spaces, in capitals: exactly
+/// `PAIRING_CODE_LEN` Crockford characters, or nothing.
+pub fn normalize_pairing_code(raw: str) -> Option<str> {
+    let out = ""
+    for b in std.bytes.of_str(raw) {
+        if b == '-' || b == ' ' { continue }
+        let upper = std.text.ascii_upper(b)
+        if upper >= 128 || out.len() == PAIRING_CODE_LEN { return .None }
+        if std.bytes.find_byte(std.bytes.of_str(PAIRING_CODE_ALPHABET), 0, 32, upper) == 32 { return .None }
+        out.push_byte(upper)
+    }
+    if out.len() == PAIRING_CODE_LEN { .Some(out) } else { .None }
+}
+
+/// A canonical 12-character code as `XXXX-XXXX-XXXX`.
+pub fn display_pairing_code(canonical: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    for c in canonical.chars() {
+        if at > 0 && at % 4 == 0 { out.push("-") }
+        out.push_char(c)
+        at += 1
+    }
+    out
+}
+
+/// Id of one paired device: 32 lowercase hex characters.
+@derive(std.Eq, std.Show)
+pub struct DeviceId { priv raw: str }
+
+priv fn is_lower_hex(b: u8) -> bool { (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') }
+
+pub fn DeviceId.new(raw: str) -> Option<DeviceId> {
+    if raw.len() != 32 { return .None }
+    for b in std.bytes.of_str(raw) {
+        if !is_lower_hex(b) { return .None }
+    }
+    .Some(DeviceId { raw: raw.clone() })
+}
+
+pub fn DeviceId.text(id: DeviceId) -> view str from { id } { id.raw }
+
+/// The device id a well-formed `icd_<device_id>_<secret>` token names. Says
+/// nothing about whether the token is valid.
+pub fn DeviceId.from_device_token(token: str) -> Option<DeviceId> {
+    let rest = token.strip_prefix(DEVICE_TOKEN_PREFIX) ?? return .None
+    let at = rest.find("_") ?? return .None
+    if at + 1 == rest.len() { return .None }
+    DeviceId.new(rest[..at].clone())
+}
+
+/// Permanent id of one installation: a lowercase hyphenated UUID.
+@derive(std.Eq, std.Show)
+pub struct EnvironmentId { priv raw: str }
+
+pub fn EnvironmentId.new(raw: str) -> Option<EnvironmentId> {
+    if raw.len() != 36 { return .None }
+    for i in 0..36u64 {
+        let b = raw.byte(i)
+        let ok = if i == 8 || i == 13 || i == 18 || i == 23 { b == '-' } else { is_lower_hex(b) }
+        if !ok { return .None }
+    }
+    .Some(EnvironmentId { raw: raw.clone() })
+}
+
+pub fn EnvironmentId.text(id: EnvironmentId) -> view str from { id } { id.raw }
+
+/// Body of `PUT /api/auth/environment/label`: the name the owner gives this
+/// computer (trimmed; at most 128 characters are kept).
+@derive(std.Json, std.Eq)
+pub struct RenameEnvironmentRequest { pub label: str }
+
+/// Its answer: the name as saved.
+@derive(std.Json, std.Eq)
+pub struct RenamedEnvironment { pub environment_id: str, pub label: str }

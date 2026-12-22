@@ -1,0 +1,182 @@
+namespace zlo.client.ssh
+
+priv fn ran(code: u8, stdout: str, stderr: str) -> std.sys.Output {
+    std.sys.Output { status: .Code { code }, stdout: stdout.clone(), stderr: stderr.clone() }
+}
+
+/// A computer that answers `ssh` runs in order (the last answer repeated) and
+/// keeps the remote commands it was given.
+priv service Remote { fn commands() -> Vec<str>; }
+
+priv struct Told { answers: Vec<std.sys.Output>, commands: Vec<str> }
+
+priv fn told(move answers: Vec<std.sys.Output>) -> std.sync.Shared<std.sync.Mutex<Told>> {
+    std.sync.Shared.new_mutex(Told { answers: move answers, commands: [] })
+}
+
+priv layer Remote.Scripted(move answers: Vec<std.sys.Output>): std.sys.Process, Remote {
+    let state: std.sync.Shared<std.sync.Mutex<Told>> = told(move answers)
+
+    fn commands() -> Vec<str> { state.with_mutex { mut t => t.commands.clone() } }
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        if cmd.program != SSH { fail std.sys.io(.NotFound, cmd.program) }
+        let answer: Option<std.sys.Output> = state.with_mutex { mut t =>
+            let n = std.num.min<u64>(t.commands.len(), t.answers.len().saturating_sub(1))
+            t.commands.push(cmd.args[cmd.args.len() - 1].clone())
+            t.answers.get_cloned(n)
+        }
+        answer ?? fail std.sys.io(.NotFound, SSH)
+    }
+    fn self_path() -> str fails { std.sys.IoError } { fail std.sys.io(.NotFound, "") }
+    fn pid() -> u32 { 1u32 }
+    fn kill(_pid: u64, _sig: i32) fails { std.os.Errno } { fail std.os.Errno { code: std.os.ESRCH } }
+    fn ignore_sigpipe() {}
+    fn exit(_code: u8) {}
+}
+
+const PAIR: str = "{\"code\":\"7KQ2-M9XD-4TRA\",\"expires_at\":\"2026-11-08T21:05:00Z\",\"link\":\"http://127.0.0.1:3000/pair#code=7KQ2-M9XD-4TRA\"}"
+
+test "targets parse and anything shell-like is refused" {
+    assert parse_target(" me@Studio.local ")? == SshTarget { user: .Some("me"), host: "studio.local", port: 22 }
+    assert parse_target("me@box:2222")?.port == 2222u16
+    assert parse_target("box")?.user is .None
+    let v6 = parse_target("me@[::1]:2200")?
+    assert v6.host == "::1" && v6.to_url() == "ssh://me@[::1]:2200"
+    assert parse_target("first.last@10.0.0.4")?.destination() == "first.last@10.0.0.4"
+    for bad in [
+        "", "me@", "@host", "-oProxyCommand=x", "me@-oProxyCommand=x", "-me@host", "me@host:0", "me@host:99999",
+        "me@host:22x", "me@ho st", "me @host", "me@host;rm", "me@host&&x", r"me@$(id)", "me@`id`", "me@host|x",
+        "me'@host", "me\"@host", "me@host>x", "me@ho\nst", "me@[nothex]:22", "me@.hidden", "a@b@c", "me@host:",
+    ] {
+        assert (try parse_target(bad)) is .Err(.BadTarget)
+    }
+    let t = parse_target("me@box:2222")?
+    assert SshTarget.from_url(t.to_url())? == t
+    assert (try SshTarget.from_url("https://box")) is .Err(.BadTarget)
+}
+
+test "the pair invocation is a list with the destination after the options" {
+    let args = pair_args(parse_target("me@box:2222")?, REMOTE_PAIR_COMMANDS[0])
+    assert args == ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-a", "-x", "-p", "2222", "-T", "--", "me@box", "zlo pair --json"]
+}
+
+test "the tunnel forwards loopback to loopback and exits on failure" {
+    let args = tunnel_args(parse_target("me@box")?, 49152, 3005)
+    assert args == [
+        "-N", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-a", "-x", "-p", "22",
+        "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3",
+        "-L", "127.0.0.1:49152:127.0.0.1:3005", "--", "me@box",
+    ]
+    assert tunnel_origin(49152) == "http://127.0.0.1:49152"
+}
+
+test "scripts hold no single quote" {
+    for script in [REMOTE_START_SCRIPT, REMOTE_STOP_SCRIPT, REMOTE_INSTALL_SCRIPT] {
+        assert !script.contains("'")
+    }
+}
+
+test "pair json is read past a banner" {
+    let out = "Welcome to Studio\n{\"code\":\"7kq2-m9xd-4tra\",\"expires_at\":\"2026-11-08T21:05:00Z\",\"link\":\"http://127.0.0.1:3005/pair#code=7KQ2-M9XD-4TRA\"}\n"
+    assert parse_pair_output(out) == Option.Some(RemoteCode { code: "7KQ2-M9XD-4TRA", backend_port: .Some(3005) })
+    let tailnet = "{\"code\":\"7KQ2M9XD4TRA\",\"expires_at\":\"2026-11-08T21:05:00Z\",\"link\":\"https://studio.tailabc123.ts.net/pair#code=7KQ2-M9XD-4TRA\"}"
+    assert parse_pair_output(tailnet) == Option.Some(RemoteCode { code: "7KQ2-M9XD-4TRA", backend_port: .None })
+    assert parse_pair_output("not json") is .None
+    assert parse_pair_output("{\"code\":\"short\",\"expires_at\":\"x\"}") is .None
+}
+
+test "pair json is read as the cli prints it" {
+    // `zlo pair --json` prints one key per line.
+    let out = "Last login: Sun Nov  8 on ttys001\n{ banner braces }\n${std.json.format_pretty(PAIR.replace("3000", "3005"))?}\n"
+    assert parse_pair_output(out) == Option.Some(RemoteCode { code: "7KQ2-M9XD-4TRA", backend_port: .Some(3005) })
+}
+
+test "the installed binary is tried when zlo is not on path" {
+    provide { Remote.Scripted([ran(127, "", "zsh:1: command not found: zlo"), ran(0, PAIR, "")]) } {
+        assert remote_pair_code(parse_target("me@box")?)?.code == "7KQ2-M9XD-4TRA"
+        assert Remote.commands() == [REMOTE_PAIR_COMMANDS[0].clone(), REMOTE_PAIR_COMMANDS[1].clone()]
+    }
+}
+
+test "an older remote still pairs through its ironclaw command" {
+    let none = ran(127, "", "zsh:1: command not found")
+    provide { Remote.Scripted([none.clone(), none.clone(), none.clone(), ran(0, PAIR, "")]) } {
+        assert remote_pair_code(parse_target("me@box")?)?.code == "7KQ2-M9XD-4TRA"
+        assert Remote.commands()[3] == "~/.ironclaw/bin/ironclaw pair --json"
+    }
+    provide { Remote.Scripted([none.clone()]) } {
+        let .Err(e) = try remote_pair_code(parse_target("me@box") ?? return) else { assert false; return }
+        assert e == SshError.NotInstalled("box")
+        assert e.message() == "ZLO isn't installed on box"
+    }
+}
+
+priv fn pair_error(answer: std.sys.Output) -> SshError {
+    let t = SshTarget { user: .Some("me"), host: "box", port: 22u16 }
+    provide { Remote.Scripted([answer.clone()]) } {
+        try { let _ = remote_pair_code(t)?; SshError.BadTarget } catch { e => e }
+    }
+}
+
+test "ssh failures are named in plain words" {
+    assert pair_error(ran(255, "", "me@box: Permission denied (publickey,password).")).message()
+        == "Set up an SSH key for me@box first (ZLO never asks for a password)."
+    assert pair_error(ran(255, "", "Host key verification failed.")) is .UnknownHostKey { .. }
+    assert pair_error(ran(255, "", "ssh: Could not resolve hostname box: nodename nor servname")) == SshError.Unreachable("box")
+    assert pair_error(ran(1, "", "Error: backend not reachable")).message()
+        == "ZLO on box didn't make a pairing code: Error: backend not reachable"
+    let silent = pair_error(ran(3, "", ""))
+    assert silent.message() == "ZLO on box didn't make a pairing code: it exited with Some(3). Is `zlo serve` running there?"
+    assert backend_not_running(silent)
+    provide { Remote.Scripted([]) } {
+        assert (try remote_pair_code(parse_target("me@box") ?? return)) is .Err(.NoSsh(_))
+    }
+    assert SshError.TunnelFailed("box").message() == "Couldn't open a tunnel to box"
+}
+
+test "starting, stopping and installing a backend read the script's answer" {
+    let t = parse_target("me@box")?
+    provide { Remote.Scripted([ran(0, "started\n", ""), ran(0, "running\n", ""), ran(127, "", ""), ran(255, "", "Connection refused")]) } {
+        assert start_backend(t)? is .Now
+        assert start_backend(t)? is .AlreadyRunning
+        assert (try start_backend(t)) == Result.Err(SshError.NotInstalled("box"))
+        assert (try start_backend(t)) == Result.Err(SshError.Unreachable("box"))
+        assert Remote.commands()[0].starts_with("sh -c 'Z=\"\"; for c in zlo ")
+    }
+    provide { Remote.Scripted([ran(0, "", ""), ran(127, "", "")]) } {
+        assert install_backend(t)?
+        assert !install_backend(t)?
+    }
+    provide { Remote.Scripted([ran(0, "stopped\n", "")]) } { stop_launched_backend(t)? }
+}
+
+/// A child that is not `ssh`, to check how a tunnel's end is read.
+priv fn shell(script: str) -> std.sys.Command {
+    let cmd = std.sys.command("/bin/sh")
+    cmd.args = ["-c", script.clone()]
+    cmd
+}
+
+test "a tunnel that ends early says why, and one that never listens is ended" {
+    provide { std.sys.SystemProcess, std.sys.Net.Live, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let t = parse_target("me@box")?
+        let port = free_local_port()?
+        assert port != 0u16
+        let refused = spawn(shell("echo 'me@box: Permission denied (publickey).' >&2; exit 255"))?
+        let ended = try { std.sys.IoChild.abort(wait_ready(move refused, t, port, 5_000)?); Option<SshError>.None } catch { e => Option.Some(e) }
+        assert ended == Option.Some(SshError.AuthFailed("me@box"))
+        let deaf = spawn(shell("exec sleep 30"))?
+        let late = try { std.sys.IoChild.abort(wait_ready(move deaf, t, port, 300)?); Option<SshError>.None } catch { e => Option.Some(e) }
+        assert late == Option.Some(SshError.TunnelFailed("box"))
+    }
+}
+
+test "a tunnel is ready once its port answers" {
+    provide { std.sys.SystemProcess, std.sys.Net.Live, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let door = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer std.sys.Net.close_quiet(move door)
+        let child = spawn(shell("exec sleep 30"))?
+        let live = wait_ready(move child, parse_target("me@box")?, std.sys.Net.local_port(door)?, 5_000)?
+        std.sys.IoChild.abort(move live)
+    }
+}

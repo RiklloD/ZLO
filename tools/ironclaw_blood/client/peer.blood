@@ -1,0 +1,344 @@
+/// Several environments working together: peer links (one environment's agents
+/// acting on another), the requests an agent raises for the person (a secret, a
+/// machine to link), and the resource reading load balancing picks a machine by.
+/// The wire types of `ironclaw_product_contracts::peer`, without the parts only
+/// gateways use between themselves.
+namespace zlo.client.peer
+
+/// CPU and memory headroom, for load balancing.
+pub const PEER_RESOURCES_PATH: str = "/api/peer/v1/resources"
+/// The environments this one links to; `/{environment_id}` forgets one, and
+/// `/preference`, `/tasks` and `/limits` under it read and set the rest.
+pub const PEER_LINKS_PATH: str = "/api/peer-links"
+/// Requests agents raised for the person; `/{request_id}` answers one.
+pub const AGENT_REQUESTS_PATH: str = "/api/agent-requests"
+
+/// CPU and memory headroom of one machine.
+@derive(std.Json, std.Eq)
+pub struct EnvironmentResources {
+    pub cpu_count: u32 = 0u32
+    /// 1-minute load average (0 where the platform reports none).
+    pub load_1m: f64 = 0.0
+    pub memory_total_bytes: u64 = 0
+    pub memory_available_bytes: u64 = 0
+    /// Turns running on this machine right now.
+    pub active_turns: u32 = 0u32
+    /// Share of CPU time in use across every core since the reading before
+    /// (0.0..=1.0). `None` where the platform reports none.
+    pub cpu_usage: Option<f64> = .None
+    /// The volume that holds the home folder (0 when it could not be read).
+    pub disk_total_bytes: u64 = 0
+    pub disk_available_bytes: u64 = 0
+    /// The hottest CPU die sensor, in °C.
+    pub cpu_temperature_c: Option<f64> = .None
+}
+
+/// 0.0 (idle) .. 1.0+ (saturated): the busier of CPU and memory.
+pub fn EnvironmentResources.pressure(r: EnvironmentResources) -> f64 {
+    let cpu = if r.cpu_count == 0u32 { 0.0 } else { r.load_1m / r.cpu_count.to_f64() }
+    let memory = if r.memory_total_bytes == 0 {
+        0.0
+    } else {
+        1.0 - r.memory_available_bytes.to_f64() / r.memory_total_bytes.to_f64()
+    }
+    if cpu > memory { cpu } else { memory }
+}
+
+/// Too busy to take new work automatically.
+pub fn EnvironmentResources.is_full(r: EnvironmentResources) -> bool { r.pressure() >= 0.95 }
+
+/// How much automatic selection should favor a machine.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum BalancePreference {
+    /// Favor it while it has headroom.
+    Prefer
+    Normal
+    /// Reduce its share.
+    LessOften
+    /// Never pick it automatically.
+    ManualOnly
+}
+
+pub fn BalancePreference.parse(raw: str) -> Option<BalancePreference> {
+    match raw.trim() {
+        "prefer" => .Some(.Prefer)
+        "normal" => .Some(.Normal)
+        "less_often" | "less-often" => .Some(.LessOften)
+        "manual_only" | "manual-only" | "manual" => .Some(.ManualOnly)
+        _ => .None
+    }
+}
+
+/// Multiplier on pressure when ranking machines (lower wins).
+pub fn BalancePreference.weight(p: BalancePreference) -> Option<f64> {
+    match p { .Prefer => .Some(0.6), .Normal => .Some(1.0), .LessOften => .Some(1.6), .ManualOnly => .None }
+}
+
+/// What kind of computer an environment runs on. Every field may be missing
+/// (older builds send none).
+@derive(std.Json, std.Eq, std.Show)
+pub struct DeviceFacts {
+    /// `macos`, `linux`, ...
+    @std.Json(omit_empty: true)
+    pub os: Option<str> = .None
+    /// `aarch64`, `x86_64`, ...
+    @std.Json(omit_empty: true)
+    pub arch: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub hostname: Option<str> = .None
+}
+
+/// One environment this one links to.
+@derive(std.Json, std.Eq)
+pub struct PeerLinkSummary {
+    pub environment_id: str
+    pub label: str
+    /// Addresses to reach it, tried in order.
+    pub urls: Vec<str>
+    pub access: zlo.client.Maybe<zlo.client.environment_access.PeerLinkAccess>
+    pub linked_at: zlo.client.Stamp
+    pub expires_at: zlo.client.Stamp
+    pub preference: zlo.client.Maybe<BalancePreference> = .Known(.Normal)
+    /// The last call failed with a revoked or expired link.
+    pub revoked: bool = false
+    /// What it runs on, as its descriptor said when it was linked.
+    @std.Json(flatten: true)
+    pub device: DeviceFacts
+}
+
+/// One thing running on (or kept by) a linked environment for this one: a task
+/// under way, or a machine it keeps between tasks (a session). Every field but
+/// the id may be missing.
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, std.Eq)
+pub struct PeerLinkTask {
+    pub task_id: str
+    /// `task` or `session`.
+    pub kind: str = ""
+    pub title: str = ""
+    /// What it is doing, in the other environment's words.
+    pub label: str = ""
+    pub state: str = ""
+    pub repo: Option<str>
+    pub branch: Option<str>
+    pub machine_label: Option<str>
+    /// Why it got that size ("picked by the agent", "capped at large…").
+    pub machine_why: Option<str>
+    /// What it has cost so far, and per minute right now.
+    @std.Json(rename: "costUSD", alias: "costUsd")
+    pub cost_usd: Option<f64>
+    pub usd_per_minute: Option<f64>
+    pub live: bool = false
+}
+
+/// `GET /api/peer-links/{environment_id}/tasks` response.
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, std.Eq)
+pub struct PeerLinkTaskList {
+    pub items: Vec<PeerLinkTask> = []
+    /// What this link's work cost in the environment's own window.
+    @std.Json(rename: "spentUSD", alias: "spentUsd")
+    pub spent_usd: Option<f64>
+}
+
+/// The limits as the other environment reports them.
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, std.Eq)
+pub struct PeerLinkLimits {
+    /// The largest machine its tasks may get; none: any size.
+    pub max_machine: Option<str>
+    pub max_machine_label: Option<str>
+    /// Most its tasks may cost per window; none: no cap.
+    @std.Json(rename: "capUSD", alias: "capUsd")
+    pub cap_usd: Option<f64>
+    @std.Json(rename: "spentUSD", alias: "spentUsd")
+    pub spent_usd: Option<f64>
+    /// The sizes there are, smallest first.
+    pub machines: Vec<str> = []
+}
+
+/// `POST /api/peer-links/{environment_id}/limits` body: what to change.
+/// `max_machine = "any"` and `cap_usd = 0` lift a limit; absent: unchanged.
+@derive(std.Json, std.Eq)
+pub struct PeerLinkLimitsChange {
+    @std.Json(omit_empty: true)
+    pub max_machine: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub cap_usd: Option<f64> = .None
+}
+
+/// `POST /api/peer-links/{environment_id}/tasks` body: end one of them.
+@derive(std.Json, std.Eq)
+pub struct PeerLinkTaskEnd { pub task_id: str }
+
+@derive(std.Json, std.Eq)
+pub struct PeerLinkList { pub links: Vec<PeerLinkSummary> = [] }
+
+/// `POST /api/peer-links` body: redeem a pairing code from the other environment
+/// as a peer link. No `Show`: the code is a secret.
+@derive(std.Json, std.Eq)
+pub struct LinkEnvironmentRequest {
+    /// https, Tailscale, or loopback address of the other environment.
+    pub url: str
+    pub pairing_code: str
+    /// Must match what the code was issued for.
+    pub access: zlo.client.environment_access.PeerLinkAccess
+}
+
+/// `POST /api/peer-links/{environment_id}/preference` body.
+@derive(std.Json, Copy, std.Eq)
+pub struct PeerLinkPreferenceRequest { pub preference: BalancePreference }
+
+// ── agent requests ──────────────────────────────────────────────────────
+
+/// How an answered secret reaches the agent.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum SecretDelivery {
+    /// A one-use `secretRef` the agent passes to a tool that accepts one; the
+    /// agent never sees the value.
+    SecretRef
+    /// An owner-only file the agent's commands read; deleted after 24 hours.
+    File
+}
+
+pub fn SecretDelivery.parse(raw: str) -> Option<SecretDelivery> {
+    match raw.trim() {
+        "secretRef" | "secret_ref" | "ref" => .Some(.SecretRef)
+        "file" => .Some(.File)
+        _ => .None
+    }
+}
+
+/// What an agent is waiting for.
+@std.Json(tag: "kind", rename_all: "snake_case")
+@derive(std.Json, std.Eq)
+pub enum AgentRequestKind {
+    /// A secret, typed into a private card instead of the chat.
+    Secret {
+        label: str
+        reason: str
+        url: Option<str> = .None
+        placeholder: Option<str> = .None
+        delivery: SecretDelivery
+        /// Several values that belong together (an email and a password), one
+        /// input each. Empty: one value, labelled by `label`.
+        @std.Json(omit_empty: true)
+        fields: Vec<SecretField> = []
+    }
+    /// Link another machine ("delegate this to my vps").
+    EnvironmentLink {
+        /// The person's words for the machine.
+        hint: Option<str> = .None
+        /// A known machine's id, when the agent named one.
+        environment_id: Option<str> = .None
+        /// An address the person gave the agent. Needs a pasted code.
+        url: Option<str> = .None
+        /// The access the agent asked for; the person may lower it.
+        access: Option<zlo.client.environment_access.PeerLinkAccess> = .None
+    }
+}
+
+/// One input of a several-value secret request.
+@derive(std.Json, std.Eq)
+pub struct SecretField {
+    /// Key of the value in the answer and the delivery (`[A-Za-z0-9_-]`).
+    pub name: str
+    pub label: str
+    pub placeholder: Option<str> = .None
+    /// Masked while typed; `false` shows the value (an email, a username).
+    pub secret: bool = true
+}
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum AgentRequestStatus { Pending, Answered, Declined, Cancelled, TimedOut }
+
+pub fn AgentRequestStatus.text(s: AgentRequestStatus) -> str {
+    match s {
+        .Pending => "pending"
+        .Answered => "answered"
+        .Declined => "declined"
+        .Cancelled => "cancelled"
+        .TimedOut => "timed_out"
+    }
+}
+
+/// One request, as clients list it. Never carries a secret value.
+@derive(std.Eq)
+pub struct AgentRequestView {
+    pub request_id: str
+    pub thread_id: str
+    pub thread_title: Option<str> = .None
+    pub status: zlo.client.Maybe<AgentRequestStatus>
+    pub created_at: i64 = 0
+    pub expires_at: i64 = 0
+    pub kind: AgentRequestKind
+}
+
+/// The view's own fields; the request's kind sits beside them in one object.
+@derive(std.Json)
+priv struct ViewHead {
+    request_id: str
+    thread_id: str
+    thread_title: Option<str>
+    status: zlo.client.Maybe<AgentRequestStatus>
+    created_at: i64 = 0
+    expires_at: i64 = 0
+}
+
+/// By hand: a derived `flatten` takes structs, not a tagged enum.
+impl std.Json for AgentRequestView {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let head = ViewHead {
+            request_id: x.request_id.clone(), thread_id: x.thread_id.clone(), thread_title: x.thread_title.clone(),
+            status: x.status.clone(), created_at: x.created_at, expires_at: x.expires_at,
+        }
+        let a = std.json.encode(head)
+        let b = std.json.encode(x.kind)
+        std.json.put_raw_or_null(mut out, mut at, "${a[..a.len() - 1]},${b[1..]}")
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let from = at
+        let head: ViewHead = std.Json.from_json_at(bytes, mut at, depth)?
+        let again = from
+        let kind: AgentRequestKind = std.Json.from_json_at(bytes, mut again, depth)?
+        AgentRequestView {
+            request_id: head.request_id, thread_id: head.thread_id, thread_title: head.thread_title,
+            status: head.status, created_at: head.created_at, expires_at: head.expires_at, kind,
+        }
+    }
+    fn absent() -> Self fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "an agent request", found: .Missing }
+    }
+}
+
+/// `GET /api/agent-requests` response. A request of a kind this version does not
+/// know is left out.
+@derive(std.Json, std.Eq)
+pub struct AgentRequestList { pub requests: zlo.client.Items<AgentRequestView> = zlo.client.Items {} }
+
+/// `POST /api/agent-requests/{request_id}` body. No `Show`: it carries secrets.
+@std.Json(tag: "action", rename_all: "snake_case")
+@derive(std.Json, std.Eq)
+pub enum AgentRequestAnswer {
+    /// The value itself, or a secret reference (`op://vault/item/field`) read
+    /// once now. A request with `fields` is answered with `values`, one per
+    /// field name, instead.
+    Secret {
+        value: str = ""
+        @std.Json(omit_empty: true)
+        values: Map<str, str> = Map.new()
+    }
+    /// An already-linked machine by id, or a new link from a pairing code at
+    /// `url`.
+    Link {
+        environment_id: Option<str> = .None
+        url: Option<str> = .None
+        pairing_code: Option<str> = .None
+        access: zlo.client.environment_access.PeerLinkAccess
+    }
+    Decline
+}

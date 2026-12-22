@@ -1,0 +1,174 @@
+namespace zlo.client.config_sync_engine
+
+priv fn manifest(id: str, hashes: [(zlo.client.config_sync.ConfigSyncDomain, str)]) -> SyncManifest {
+    let m = SyncManifest { environment_id: id.clone(), hashes: std.BTreeMap.new() }
+    for (d, hash) in hashes { m.hashes.insert(d, hash.clone()) }
+    m
+}
+
+priv fn memo(d: zlo.client.config_sync.ConfigSyncDomain, ours: str, theirs: str) -> SyncMemo {
+    let m = SyncMemo.new()
+    m.settle(d, ours, theirs)
+    m
+}
+
+test "only domains both know that differ and are not excluded or settled travel" {
+    let ours = manifest("a", [(.Config, "1"), (.Profiles, "2"), (.Prompts, "3"), (.Approvals, "4")])
+    // The target has no approvals domain (an older build), matches on prompts, and
+    // differs on config and profiles.
+    let theirs = manifest("b", [(.Config, "9"), (.Profiles, "8"), (.Prompts, "3")])
+    let none = SyncMemo.new()
+    assert differing(ours, theirs, [], none) == [zlo.client.config_sync.ConfigSyncDomain.Config, .Profiles]
+    assert differing(ours, theirs, [.Profiles], none) == [zlo.client.config_sync.ConfigSyncDomain.Config]
+    // Profiles differ by design (the target keeps one of its own): the same pair is
+    // not carried again, a changed side is.
+    assert differing(ours, theirs, [], memo(.Profiles, "2", "8")) == [zlo.client.config_sync.ConfigSyncDomain.Config]
+    assert differing(ours, theirs, [], memo(.Profiles, "1", "8")).len() == 2
+    // Memory matches, and is still gone over once: until it has an entry in the
+    // memo.
+    let ours_m = manifest("a", [(.Memory, "m")])
+    let theirs_m = manifest("b", [(.Memory, "m")])
+    assert differing(ours_m, theirs_m, [], none).len() == 1
+    assert differing(ours_m, theirs_m, [], memo(.Memory, "m", "m")).len() == 0
+    // A memo from before an interrupted pass names other hashes.
+    assert differing(ours_m, theirs_m, [], memo(.Memory, "old", "old")).len() == 1
+}
+
+test "a tally keeps what was written, skipped and needs a restart" {
+    let forward = std.json.decode<RawReport>("{\"schema_version\":1,\"target_environment_id\":\"b\",\"domains\":{\"config\":{\"status\":\"applied\",\"applied_count\":1,\"skipped_count\":0},\"prompts\":{\"status\":\"skipped_unchanged\",\"applied_count\":0,\"skipped_count\":1},\"profiles\":{\"status\":\"skipped_with_reason\",\"reason\":\"not enabled\",\"applied_count\":0,\"skipped_count\":0},\"a_domain_from_the_future\":{\"status\":\"applied\",\"applied_count\":3}},\"restart_required\":[\"budget\"]}")?
+    let back = std.json.decode<RawReport>("{\"domains\":{\"memory\":{\"status\":\"applied\",\"applied_count\":2,\"skipped_count\":0,\"warnings\":[\"notes/plan.md changed on both computers\"]}},\"restart_required\":[\"providers\"]}")?
+    let tally = Tally {}
+    tally_add(mut tally, forward, true)
+    let other = Tally {}
+    tally_add(mut other, back, false)
+    tally_merge(mut tally, other)
+    assert tally.wrote == [zlo.client.config_sync.ConfigSyncDomain.Config, .Memory]
+    assert tally.report.skipped == [Skipped { domain: .Profiles, reason: "not enabled" }]
+    assert tally.report.restart_required == ["budget"]
+    // The second leg wrote the source: its restart note is the source's.
+    assert tally.report.restart_source == ["providers"]
+    assert tally.report.warnings.len() == 1
+}
+
+test "a failed or warned domain is unfinished so it is carried again" {
+    let report = std.json.decode<RawReport>("{\"domains\":{\"memory\":{\"status\":\"skipped_unchanged\",\"applied_count\":0,\"warnings\":[\"MEMORY.md changed while syncing; it is taken next time\"]},\"skills\":{\"status\":\"skipped_with_reason\",\"reason\":\"store is down\",\"applied_count\":0},\"prompts\":{\"status\":\"skipped_unchanged\",\"applied_count\":0}}}")?
+    let tally = Tally {}
+    tally_add(mut tally, report, true)
+    assert tally.wrote.len() == 0
+    assert tally.unfinished == [zlo.client.config_sync.ConfigSyncDomain.Skills, .Memory]
+}
+
+test "a long receiver index is named in windows that fit a request" {
+    let have: std.BTreeMap<str, str> = std.BTreeMap.new()
+    let filler = std.text.repeat("x", 400)
+    for n in 0..3_000u64 { have.insert("notes/${10_000 + n}-$filler", "sha256:h") }
+    let after: Option<str> = .None
+    let keys: u64 = 0
+    let windows: u64 = 0
+    loop {
+        let w = have_window(have, after)
+        assert w.json.len() <= HAVE_WINDOW_BYTES + 1024
+        let read = std.json.decode<Map<str, str>>(w.json)?
+        assert read.len() == w.keys && w.keys > 0
+        keys += w.keys
+        windows += 1
+        // The window is complete up to `until`, where the next begins.
+        if w.until is .Some(last) { assert read.contains_str(last) }
+        after = w.until.clone()
+        if after is .None { break }
+    }
+    assert keys == 3_000 && windows > 1
+    // A short index is one window with no cut.
+    let small: std.BTreeMap<str, str> = std.BTreeMap.new()
+    small.insert("a", "h")
+    let one = have_window(small, .None)
+    assert one.json == "{\"a\":\"h\"}" && one.until is .None
+    assert have_window(small, .Some("a")).json == "{}"
+}
+
+test "keys that json escapes are weighed as sent" {
+    // Each control character is six bytes on the wire.
+    let have: std.BTreeMap<str, str> = std.BTreeMap.new()
+    let filler = std.text.repeat("\u{1}", 300)
+    for n in 0..2_000u64 { have.insert("${10_000 + n}$filler", "h") }
+    let w = have_window(have, .None)
+    assert w.until is .Some(_)
+    assert w.json.len() <= HAVE_WINDOW_BYTES + 4096
+}
+
+priv fn next_of(next: str, after: Option<str>) -> Result<Option<str>, PassError> {
+    try next_after("{\"domains\":{\"memory\":{\"next\":$next}}}", .Memory, after)
+}
+
+test "a cursor that is not text or does not advance fails the pass" {
+    assert (try next_after("{\"domains\":{\"memory\":{\"items\":[]}}}", .Memory, .Some("b"))) is .Ok(.None)
+    assert next_of("null", .Some("b")) is .Ok(.None)
+    assert next_of("\"c\"", .Some("b")) == Result.Ok(Option.Some("c"))
+    assert next_of("\"a\"", .None) == Result.Ok(Option.Some("a"))
+    assert next_of("\"b\"", .Some("b")) is .Err(_)
+    assert next_of("\"a\"", .Some("b")) is .Err(_)
+    // A cursor that is not text is an error, not the end.
+    assert next_of("7", .None) is .Err(_)
+}
+
+test "a part cursor advances past its key and before the next" {
+    // As a backend cuts them: key, separator, zero-padded part number; past the
+    // last part, `~`.
+    let part = "\"deploy\\u0001000000\""
+    assert next_of(part, .Some("cut")) == Result.Ok(Option.Some("deploy\u{1}000000"))
+    assert next_of("\"deploy\\u0001000001\"", .Some("deploy\u{1}000000")) is .Ok(_)
+    assert next_of("\"deploy\\u0001000010\"", .Some("deploy\u{1}000009")) is .Ok(_)
+    assert next_of("\"deploy\\u0001~\"", .Some("deploy\u{1}000999")) is .Ok(_)
+    assert next_of("\"deploy-b\"", .Some("deploy\u{1}~")) is .Ok(_)
+    assert next_of("\"deploy\"", .Some("deploy\u{1}000000")) is .Err(_)
+}
+
+test "a rejection is an error with its reason" {
+    let r = try accepted("apply", "{\"outcome\":\"rejected\",\"field\":\"schema_version\",\"reason\":\"too new\"}")
+    assert r is .Err(.Protocol(said)) && said.contains("too new")
+    assert (try accepted("export", "{\"outcome\":\"exported\"}")) is .Ok(_)
+}
+
+priv fn recorder(id: str, features: str) -> Vec<zlo.client.scripted.Route> {
+    [
+        zlo.client.scripted.route("/manifest", 200u16, "{\"schema_version\":1,\"environment_id\":\"$id\",\"os\":\"test\",\"domains\":{\"skills\":{\"hash\":\"$id\",\"item_count\":1}}$features}"),
+        zlo.client.scripted.route("/export", 200u16, "{\"domains\":{\"skills\":{\"hash\":\"$id\",\"items\":[]}}}"),
+        zlo.client.scripted.route("/apply", 200u16, "{\"domains\":{}}"),
+    ]
+}
+
+/// Whether each content export asked for parts.
+priv fn asked_for_parts(seen: Vec<zlo.client.scripted.Seen>) -> Vec<bool> {
+    [s.body.contains("\"parts\":true") for s in seen if s.line.contains("/export") && !s.body.contains("index_only")]
+}
+
+test "skills are asked for in parts only when both ends can take them" {
+    provide { zlo.client.scripted.Live } {
+        let parts = ",\"features\":[\"skills.parts\"]"
+        for (here, there, expected) in [(true, true, true), (true, false, false), (false, true, false)] {
+            let a = zlo.client.scripted.server(recorder("a", if here { parts } else { "" }))
+            defer zlo.client.scripted.close(move a)
+            let b = zlo.client.scripted.server(recorder("b", if there { parts } else { "" }))
+            defer zlo.client.scripted.close(move b)
+            let stop = std.tasks.CancelSource.new()
+            defer std.tasks.CancelSource.close(move stop)
+            scope {
+                let ta = fork { zlo.client.scripted.run(a) }
+                defer zlo.client.scripted.stop(a, move ta)
+                let tb = fork { zlo.client.scripted.run(b) }
+                defer zlo.client.scripted.stop(b, move tb)
+                let memo = SyncMemo.new()
+                let ca = zlo.client.scripted.client(zlo.client.scripted.url(a))?
+                let cb = zlo.client.scripted.client(zlo.client.scripted.url(b))?
+                let ended = try sync_pair(ca, cb, [], mut memo, stop.token(), false)
+                assert ended is .Ok(.None)
+                // Settled: the same pair of hashes is not carried again.
+                assert memo.get(.Skills) == Option.Some(("a", "b"))
+                assert asked_for_parts(zlo.client.scripted.seen(a)) == [expected]
+                assert asked_for_parts(zlo.client.scripted.seen(b)) == [expected]
+            }
+        }
+        // A manifest from an older backend, with no features, still reads.
+        assert !SyncManifest.parse("{\"environment_id\":\"x\",\"domains\":{}}")?.skill_parts()
+    }
+}

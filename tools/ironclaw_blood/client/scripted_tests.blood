@@ -1,0 +1,152 @@
+/// A tiny loopback HTTP/1.1 server for the client's tests (the Rust client's
+/// `test_http.rs`): one request per connection, answered from a script. A test
+/// runs it for the length of a scope:
+///
+///     let s = zlo.client.scripted.server([zlo.client.scripted.route("/a", 200u16, "{}")])
+///     defer zlo.client.scripted.close(move s)
+///     scope {
+///         let t = fork { zlo.client.scripted.run(s) }
+///         defer zlo.client.scripted.stop(s, move t)
+///         let url = zlo.client.scripted.url(s)
+///         ... zlo.client.scripted.seen(s) ...
+///     }
+///
+/// The script is a bare `Mutex`, not a struct around one: only the former may be
+/// borrowed by a fork.
+namespace zlo.client.scripted
+
+/// What the server saw: the request line, the Authorization header, the body.
+pub struct Seen { pub line: str, pub auth: Option<str>, pub body: str }
+
+/// Requests whose line contains `on` get `answers` in order, the last repeated.
+pub struct Route { pub on: str, pub answers: Vec<(u16, str)> }
+
+pub struct Script { routes: Vec<Route>, hits: Vec<u64>, seen: Vec<Seen>, port: u16 = 0u16, over: bool = false }
+
+/// The live services a call needs, on loopback and without TLS.
+pub bundle Live = {
+    std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.tasks.PoolTasks,
+    http.LiteralLookup, http.TlsNone,
+}
+
+pub fn route(on: str, status: u16, body: str) -> Route {
+    Route { on: on.clone(), answers: [(status, body.clone())] }
+}
+
+pub fn script(on: str, move answers: Vec<(u16, str)>) -> Route { Route { on: on.clone(), answers: move answers } }
+
+/// Answers from `routes`, the first whose text the request line contains; 404
+/// when none does.
+pub fn server(move routes: Vec<Route>) -> std.sync.Mutex<Script> {
+    let hits: Vec<u64> = Vec.filled(routes.len(), 0)
+    std.sync.Mutex.new(Script { routes: move routes, hits, seen: [] })
+}
+
+pub fn url(s: std.sync.Mutex<Script>) -> str needs { std.tasks.Tasks } { "http://127.0.0.1:${port(s)}" }
+
+/// The port, once the worker listens.
+priv fn port(s: std.sync.Mutex<Script>) -> u16 needs { std.tasks.Tasks } {
+    loop {
+        let port = s.with { mut x => x.port }
+        if port != 0u16 { return port }
+        std.tasks.sleep(std.time.millis(1)) ?? return 0u16
+    }
+}
+
+/// What arrived so far.
+pub fn seen(s: std.sync.Mutex<Script>) -> Vec<Seen> { s.with { mut x => x.seen.clone() } }
+
+pub fn close(move s: std.sync.Mutex<Script>) { let _ = std.sync.Mutex.into_inner(move s) }
+
+/// Ends `run` (the next connection finds the flag) and joins its worker.
+pub fn stop(s: std.sync.Mutex<Script>, move worker: std.tasks.Task<(), std.tasks.NoError>) needs { std.sys.Net, std.tasks.Tasks } {
+    let at = std.sys.SocketAddr.localhost(port(s))
+    s.with { mut x => x.over = true }
+    let woken = try std.sys.Net.connect(at, .None)
+    match move woken {
+        .Ok(wake) => std.sys.Net.close_quiet(move wake)
+        .Err(_) => {}
+    }
+    std.tasks.Task.join_ok(move worker)
+}
+
+pub fn run(s: std.sync.Mutex<Script>) needs { std.sys.Net } {
+    let door = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 32 }) ?? return
+    defer std.sys.Net.close_quiet(move door)
+    let port = std.sys.Net.local_port(door) ?? return
+    s.with { mut x => x.port = port }
+    loop {
+        let conn = std.sys.Net.accept(door) ?? return
+        defer std.sys.Net.close_quiet(move conn)
+        if s.with({ mut x => x.over }) { return }
+        // A client that went away mid-request only ends its own connection.
+        let _ = try answer(conn, s)
+    }
+}
+
+priv fn answer(conn: std.os.Fd, s: std.sync.Mutex<Script>) needs { std.sys.Net } fails { std.sys.IoError } {
+    let got = std.bytes.Bytes.new()
+    let head_end: u64 = 0
+    loop {
+        let n = std.sys.Net.recv_upto(conn, mut got, 65536)?
+        head_end = std.bytes.find(got.view_of(), 0, got.len(), "\r\n\r\n")
+        if head_end < got.len() || n == 0 { break }
+    }
+    let head = std.text.from_utf8_lossy(got.view_range(0, head_end))
+    let auth: Option<str> = .None
+    let want: u64 = 0
+    let line = ""
+    for text in head.lines() {
+        if line.is_empty() { line = text.clone() }
+        let at = text.find(":") ?? continue
+        let name = text[..at].lower()
+        let value = text[at + 1..].trim()
+        if name == "authorization" { auth = .Some(value.clone()) }
+        if name == "content-length" { want = std.text.parse_u64(value) ?? 0 }
+    }
+    while got.len() < head_end + 4 + want {
+        if std.sys.Net.recv_upto(conn, mut got, 65536)? == 0 { break }
+    }
+    let from = std.num.min<u64>(head_end + 4, got.len())
+    let body = std.text.from_utf8_lossy(got.view_range(from, got.len()))
+    let (status, text) = s.with { mut x =>
+        x.seen.push(Seen { line: line.clone(), auth: auth.clone(), body: body.clone() })
+        let reply: (u16, str) = (404u16, "{}")
+        for i in 0..x.routes.len() {
+            if !line.contains(x.routes[i].on) { continue }
+            let last = x.routes[i].answers.len() - 1
+            reply = x.routes[i].answers[std.num.min<u64>(x.hits[i], last)].clone()
+            x.hits[i] += 1
+            break
+        }
+        reply
+    }
+    let reason = if status < 300u16 { "OK" } else { "ERR" }
+    std.sys.Net.send(conn, "HTTP/1.1 ${status} $reason\r\ncontent-type: application/json\r\ncontent-length: ${text.len()}\r\nconnection: close\r\n\r\n")?
+    std.sys.Net.send(conn, text)?
+}
+
+pub fn client(url: str) -> zlo.client.Client fails { zlo.client.Failure } {
+    let token = zlo.client.Token.new("icd_test")?
+    zlo.client.Client.new(zlo.client.Connection { base_url: url.clone(), token, token_source: "test" })
+}
+
+test "the scripted server answers in order and records what it saw" {
+    provide { Live } {
+        let s = server([script("/a", [(200u16, "{\"x\":1}"), (500u16, "{}")])])
+        defer close(move s)
+        scope {
+            let t = fork { run(s) }
+            defer stop(s, move t)
+            let c = client(url(s))?
+            assert std.text.from_utf8_lossy(c.call(.Get, "/a?b=1", "")?) == "{\"x\":1}"
+            let status = try { let _ = c.call(.Post, "/a", "{\"y\":2}")?; 0u16 } catch { zlo.client.Failure { status, .. } => status }
+            assert status == 500u16
+            let seen = seen(s)
+            assert seen.len() == 2
+            assert seen[0].line == "GET /a?b=1 HTTP/1.1"
+            assert (seen[0].auth ?? "") == "Bearer icd_test"
+            assert seen[1].body == "{\"y\":2}"
+        }
+    }
+}

@@ -1,0 +1,125 @@
+/// Device tokens, one per saved computer. On Linux they live in one JSON file only
+/// this person can read (`~/.config/ZLO/device-tokens.json`, mode 0600), next to
+/// `environments.json`, and the Rust app reads and writes the same file: both take
+/// the same lock, so neither drops the other's change. On macOS the Rust app uses
+/// the login Keychain, which this client cannot reach yet; every call says so.
+///
+/// Calls block: run them off the UI thread. Tests use `std.sys.MemFs`.
+namespace zlo.client.keychain
+
+/// Keychain service name of ZLO's device tokens.
+pub const SERVICE: str = "ZLO"
+/// Read and write for the owner only (0600).
+priv const OWNER_ONLY: u32 = 384
+/// The permission bits of everyone else (0077).
+priv const OTHERS: u16 = 63
+
+/// Where the tokens are kept.
+pub struct Keychain { pub path: str }
+
+/// The store in the settings folder `zlo.client.environments.config_dir` found.
+pub fn Keychain.at(config_dir: str) -> Keychain {
+    Keychain { path: std.path.join(config_dir, "ZLO/device-tokens.json") }
+}
+
+priv fn trouble(why: str) -> zlo.client.Failure { zlo.client.Failure.config("Keychain: $why") }
+
+priv fn supported() fails { zlo.client.Failure } {
+    if std.os.target() is .MacOs { fail trouble("this version of ZLO cannot use the macOS Keychain yet") }
+}
+
+/// The token saved for a computer; nothing when there is none.
+pub fn Keychain.get(k: Keychain, environment_id: str) -> Option<zlo.client.Token>
+    needs { std.sys.Fs } fails { zlo.client.Failure } {
+    supported()?
+    let raw = read(k.path)?.lookup(environment_id) ?? return .None
+    .Some(zlo.client.Token.new(raw)?)
+}
+
+pub fn Keychain.set(k: Keychain, environment_id: str, token: zlo.client.Token)
+    needs { std.sys.Fs } fails { zlo.client.Failure } {
+    supported()?
+    update(k.path, { mut all => all.insert(environment_id.clone(), token.expose().to_owned()) })?
+}
+
+/// Deleting a missing token is fine.
+pub fn Keychain.delete(k: Keychain, environment_id: str) needs { std.sys.Fs } fails { zlo.client.Failure } {
+    supported()?
+    update(k.path, { mut all => let _ = all.shift_remove(environment_id) })?
+}
+
+priv fn read(path: str) -> Map<str, str> needs { std.sys.Fs } fails { zlo.client.Failure } {
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind: std.sys.IoKind.NotFound, .. } => return Map.new()
+        std.sys.IoError { kind, .. } => fail trouble("token file $path: ${kind.message()}")
+        std.Malformed { .. } => fail trouble("token file $path unreadable: it is not text")
+    }
+    // What a parser found is not repeated: it could quote a token.
+    std.json.decode<Map<str, str>>(text) catch { std.json.Bad { at, .. } => fail trouble("token file $path unreadable at byte ${at}") }
+}
+
+priv struct Step { what: str, why: str }
+
+priv fn step(what: str, e: std.sys.IoError) -> Step { Step { what: what.clone(), why: e.kind.message() } }
+
+/// Reads, changes and writes back the file under an exclusive lock on a sibling
+/// lock file, held across the whole read, change and rename, so two processes
+/// never drop each other's change. The new content goes to a temporary file made
+/// anew at mode 0600 (never through an existing file or link), then renamed over
+/// the old one, so a crash never leaves half a file.
+priv fn update(path: str, change: (mut Map<str, str>) -> ()) needs { std.sys.Fs } fails { zlo.client.Failure } {
+    let dir = std.path.parent(path) ?? fail trouble("token file $path has no folder")
+    let made = try std.sys.Fs.make_dir_all(dir)
+    if made is .Err(e) { fail trouble("token file $path (folder): ${e.kind.message()}") }
+    let lock = open_lock(dir) catch { Step { what, why } => fail trouble("token file $path ($what): $why") }
+    // Closing the file ends the lock.
+    defer std.sys.Fs.close_quiet(move lock)
+    let all = read(path)?
+    change(mut all)
+    replace(dir, path, std.json.encode_pretty(all)) catch { Step { what, why } => fail trouble("token file $path ($what): $why") }
+}
+
+/// The exclusive lock on `dir/.device-tokens.lock`, the Rust app's. A lock file
+/// that is a symlink is refused.
+priv fn open_lock(dir: str) -> std.os.Fd needs { std.sys.Fs } fails { Step } {
+    let path = std.path.join(dir, ".device-tokens.lock")
+    let found = try std.sys.Fs.lstat(path)
+    if found is .Ok(st) && st.kind is .Symlink {
+        fail Step { what: "lock", why: "$path is a symlink; not locking through it" }
+    }
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNoFollow, OWNER_ONLY) catch { e => fail step("lock", e) }
+    let locked = try std.sys.Fs.lock(fd, .Exclusive)
+    if locked is .Err(e) {
+        let failed = step("lock", e)
+        std.sys.Fs.close_quiet(move fd)
+        fail failed
+    }
+    fd
+}
+
+priv fn replace(dir: str, path: str, text: str) needs { std.sys.Fs } fails { Step } {
+    let (pid, _) = std.sys.Fs.temp_seed(".device-tokens")
+    let tmp = std.path.join(dir, ".device-tokens.${pid}.tmp")
+    // A temporary file left by a crashed run of this pid; the lock is ours.
+    let gone = try std.sys.Fs.remove(tmp)
+    if gone is .Err(e) && !(e.kind is .NotFound) { fail step("stale temp file", e) }
+    let placed = try {
+        write_private(tmp, text)?
+        std.sys.Fs.rename(tmp, path)?
+    }
+    if placed is .Err(e) {
+        // Best effort: it is our own temporary file.
+        let _ = try std.sys.Fs.remove(tmp)
+        fail step("write", e)
+    }
+}
+
+/// Writes `text` to a new file nobody else can read, all the way to the disk.
+priv fn write_private(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, OWNER_ONLY)?
+    defer std.sys.Fs.close_quiet(move fd)
+    // A file system that ignores the mode must not get the tokens.
+    if std.sys.Fs.stat_fd(fd)?.mode & OTHERS != 0u16 { fail std.sys.io(.Denied, path) }
+    std.sys.Fs.write_all(fd, text)?
+    std.sys.Fs.sync(fd, .Stable)?
+}

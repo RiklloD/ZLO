@@ -1,0 +1,435 @@
+/// The SSH route (for people without Tailscale): the computer's backend stays on
+/// its loopback, and ZLO reaches it through the person's own SSH key with the
+/// system `ssh`.
+///
+/// - Pairing: `ssh user@host zlo pair --json` (then `~/.zlo/bin/zlo`, where
+///   installs put it, then the pre-ZLO `ironclaw` names for computers that have
+///   not updated yet) prints a one-time code; it is redeemed through the tunnel
+///   like any other code.
+/// - The tunnel: `ssh -N -L 127.0.0.1:<free port>:127.0.0.1:<backend port>
+///   user@host`, and the client talks to `http://127.0.0.1:<free port>`.
+///
+/// Every invocation is `BatchMode=yes` (no password or passphrase prompt, no
+/// unknown host key accepted) and its arguments are a list, never a shell string:
+/// the user and host typed into ZLO are checked by `parse_target` and passed as
+/// one argument after `--`. The only text the remote shell sees is fixed here.
+///
+/// Programs run through `std.sys.Process`, so a test provides its own.
+namespace zlo.client.ssh
+
+/// The system client (never one found on `PATH`).
+pub const SSH: str = "/usr/bin/ssh"
+/// `zlo serve`'s default port, on the computer's loopback.
+pub const DEFAULT_BACKEND_PORT: u16 = 3000
+priv const DEFAULT_SSH_PORT: u16 = 22
+priv const CONNECT_TIMEOUT_SECS: u32 = 8
+/// How long a new tunnel gets to start listening.
+pub const TUNNEL_READY_MS: u64 = 15_000
+
+/// What runs on the computer to make a pairing code, in order: on `PATH`, then
+/// where the installer puts it (a non-interactive SSH session often has no
+/// `~/.zlo/bin` on its `PATH`), then the same two under the pre-ZLO `ironclaw`
+/// name, for a computer that has not updated yet.
+pub const REMOTE_PAIR_COMMANDS: [str; 4] = [
+    "zlo pair --json",
+    "~/.zlo/bin/zlo pair --json",
+    "ironclaw pair --json",
+    "~/.ironclaw/bin/ironclaw pair --json",
+]
+
+/// Start `zlo serve` on the computer, detached, when ZLO launched none that still
+/// runs. The pid file is the launcher's ownership mark: only a server ZLO started
+/// is ever stopped by it. Exit 127: not installed.
+pub const REMOTE_START_SCRIPT: str = r#"Z=""; for c in zlo "$HOME/.zlo/bin/zlo" ironclaw "$HOME/.ironclaw/bin/ironclaw"; do if command -v "$c" >/dev/null 2>&1; then Z="$c"; break; fi; done; [ -n "$Z" ] || exit 127; R="$HOME/.zlo/run"; mkdir -p "$R"; P="$R/zlo-launched.pid"; if [ -f "$P" ] && kill -0 "$(cat "$P")" 2>/dev/null; then echo running; exit 0; fi; nohup "$Z" serve >"$R/serve.log" 2>&1 </dev/null & echo $! >"$P"; echo started"#
+
+/// Stop the server `REMOTE_START_SCRIPT` launched; one ZLO found running (a
+/// service, a terminal) is left alone.
+pub const REMOTE_STOP_SCRIPT: str = r#"P="$HOME/.zlo/run/zlo-launched.pid"; [ -f "$P" ] || exit 0; kill "$(cat "$P")" 2>/dev/null; rm -f "$P"; echo stopped"#
+
+/// Build and install `zlo` into `~/.zlo/bin` from source, in the background
+/// (cargo must be there). Exit 127: no cargo.
+pub const REMOTE_INSTALL_SCRIPT: str = r#"C=""; for c in cargo "$HOME/.cargo/bin/cargo"; do if command -v "$c" >/dev/null 2>&1; then C="$c"; break; fi; done; [ -n "$C" ] || exit 127; R="$HOME/.zlo/run"; mkdir -p "$R"; nohup "$C" install --locked --git https://github.com/RiklloD/ZLO ironclaw --bin zlo --root "$HOME/.zlo" >"$R/install.log" 2>&1 </dev/null & echo started"#
+
+// ── targets ──────────────────────────────────────────────────────────────
+
+/// `user@host[:port]`, checked.
+@derive(std.Eq, std.Show)
+pub struct SshTarget {
+    pub user: Option<str>
+    /// No brackets, also for IPv6.
+    pub host: str
+    pub port: u16
+}
+
+/// What `ssh` is given as its destination: `user@host`, or `host`.
+pub fn SshTarget.destination(t: SshTarget) -> str {
+    match t.user { .Some(user) => "$user@${t.host}", .None => t.host.clone() }
+}
+
+/// `ssh://user@host:22`, as saved in `environments.json`.
+pub fn SshTarget.to_url(t: SshTarget) -> str {
+    let host = if t.host.contains(":") { "[${t.host}]" } else { t.host.clone() }
+    match t.user { .Some(user) => "ssh://$user@$host:${t.port}", .None => "ssh://$host:${t.port}" }
+}
+
+pub fn SshTarget.from_url(url: str) -> SshTarget fails { SshError } {
+    let rest = url.trim().strip_prefix("ssh://") ?? fail .BadTarget
+    parse_target(zlo.client.environments.trim_end_of(rest, "/"))?
+}
+
+/// Why an SSH step did not work.
+@derive(std.Eq, std.Show)
+pub enum SshError {
+    BadTarget
+    AuthFailed(str)
+    UnknownHostKey { host: str, destination: str }
+    Unreachable(str)
+    NotInstalled(str)
+    PairFailed { host: str, line: str }
+    TunnelFailed(str)
+    NoSsh(str)
+}
+
+/// The words a person reads.
+pub fn SshError.message(e: SshError) -> str {
+    match e {
+        .BadTarget => "Type the computer as user@host, or user@host:port for another SSH port."
+        .AuthFailed(who) => "Set up an SSH key for $who first (ZLO never asks for a password)."
+        .UnknownHostKey { host, destination } => {
+            let this = zlo.client.os_words.THIS_COMPUTER_UPPER
+            let terminal = zlo.client.os_words.A_TERMINAL
+            "$this doesn't know $host's SSH key yet. Run `ssh $destination` once in $terminal to trust it, then try again."
+        }
+        .Unreachable(host) => "Couldn't reach $host over SSH. Check the address and that it is awake."
+        .NotInstalled(host) => "ZLO isn't installed on $host"
+        .PairFailed { host, line } => "ZLO on $host didn't make a pairing code: $line"
+        .TunnelFailed(host) => "Couldn't open a tunnel to $host"
+        .NoSsh(why) => "ZLO couldn't run ssh: $why"
+    }
+}
+
+priv fn plain_name(s: str) -> bool {
+    for b in std.bytes.of_str(s) {
+        if !(std.text.is_ascii_alnum(b) || b == '.' || b == '-' || b == '_') { return false }
+    }
+    true
+}
+
+priv fn user_ok(user: str) -> bool {
+    !user.is_empty() && user.len() <= 64 && !user.starts_with("-") && plain_name(user)
+}
+
+priv fn host_ok(host: str) -> bool {
+    !host.is_empty() && host.len() <= 253 && !host.starts_with("-") && !host.starts_with(".") && plain_name(host)
+}
+
+priv fn port_number(text: str) -> u16 fails { SshError } {
+    for b in std.bytes.of_str(text) {
+        if !std.text.is_ascii_digit(b) { fail .BadTarget }
+    }
+    let n = std.text.parse_u64(text) ?? 0
+    if n == 0 || n > 65_535 { fail .BadTarget }
+    n.to_u16()
+}
+
+/// `user@host[:port]` (IPv6 as `user@[::1]:22`). Anything that could be read as
+/// an option or by a shell (whitespace, a leading `-`, `;`, `$`, quotes, …) is
+/// refused.
+pub fn parse_target(raw: str) -> SshTarget fails { SshError } {
+    let raw = raw.trim()
+    if raw.is_empty() { fail .BadTarget }
+    let user: Option<str> = .None
+    let rest = raw.clone()
+    if raw.contains("@") {
+        let at = raw.rfind("@") ?? 0
+        let name = raw[..at].clone()
+        if !user_ok(name) { fail .BadTarget }
+        rest = raw[at + 1..].clone()
+        user = .Some(name)
+    }
+    let host = rest.clone()
+    let port = DEFAULT_SSH_PORT
+    if rest.starts_with("[") {
+        let end = rest.find("]") ?? fail .BadTarget
+        host = rest[1..end].clone()
+        let _ = std.sys.Ipv6Addr.parse(host) ?? fail .BadTarget
+        let after = rest[end + 1..].clone()
+        if !after.is_empty() {
+            if !after.starts_with(":") { fail .BadTarget }
+            port = port_number(after[1..])?
+        }
+    } else {
+        if rest.contains(":") {
+            let at = rest.find(":") ?? 0
+            host = rest[..at].clone()
+            port = port_number(rest[at + 1..])?
+        }
+        if !host_ok(host) { fail .BadTarget }
+    }
+    SshTarget { user, host: std.text.ascii_lower_str(host), port }
+}
+
+// ── arguments ────────────────────────────────────────────────────────────
+
+priv fn common_args(t: SshTarget) -> Vec<str> {
+    // No agent or X11 forwarding to the computer, ever.
+    ["-o", "BatchMode=yes", "-o", "ConnectTimeout=${CONNECT_TIMEOUT_SECS}", "-a", "-x", "-p", "${t.port}"]
+}
+
+/// `ssh … -- user@host <remote command>`.
+pub fn pair_args(t: SshTarget, remote_command: str) -> Vec<str> {
+    let args = common_args(t)
+    args.push("-T")
+    args.push("--")
+    args.push(t.destination())
+    args.push(remote_command.clone())
+    args
+}
+
+/// `ssh … -- user@host sh -c '<script>'`: the script runs under `sh` whatever the
+/// login shell is. A script must hold no single quote; the ones here have none.
+pub fn script_args(t: SshTarget, script: str) -> Vec<str> {
+    pair_args(t, "sh -c '$script'")
+}
+
+/// `ssh -N -L 127.0.0.1:<local>:127.0.0.1:<remote> … -- user@host`.
+pub fn tunnel_args(t: SshTarget, local_port: u16, remote_port: u16) -> Vec<str> {
+    let args: Vec<str> = ["-N"]
+    args.append_move(common_args(t))
+    // A dead link is noticed in under a minute and the tunnel restarts.
+    for option in ["ExitOnForwardFailure=yes", "ServerAliveInterval=15", "ServerAliveCountMax=3"] {
+        args.push("-o")
+        args.push(option.clone())
+    }
+    args.push("-L")
+    args.push("127.0.0.1:${local_port}:127.0.0.1:${remote_port}")
+    args.push("--")
+    args.push(t.destination())
+    args
+}
+
+// ── runs ─────────────────────────────────────────────────────────────────
+
+/// A finished `ssh` run.
+pub struct Ran {
+    /// `None` when killed by a signal.
+    pub code: Option<i32>
+    pub stdout: str = ""
+    pub stderr: str = ""
+}
+
+/// Runs the system `ssh` to completion (stdin closed: nothing can prompt).
+/// Blocking.
+pub fn run_ssh(args: Vec<str>) -> Ran needs { std.sys.Process } fails { SshError } {
+    let cmd = std.sys.command(SSH)
+    cmd.args = args.clone()
+    let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { kind, .. } => fail .NoSsh(kind.message()) }
+    let code: Option<i32> = match out.status { .Code { code } => .Some(code.to_i32()), .Signal { .. } | .Unknown => .None }
+    Ran { code, stdout: out.stdout.clone(), stderr: out.stderr.clone() }
+}
+
+/// What `start_backend` found.
+@derive(Copy, Eq, Show)
+pub enum Started {
+    /// ZLO launched it now.
+    Now
+    /// One ZLO launched earlier still runs.
+    AlreadyRunning
+}
+
+/// An `ssh` failure by what it printed, else that the computer was not reached.
+priv fn ssh_failure(t: SshTarget, stderr: str) -> SshError {
+    classify_ssh_failure(t, stderr) ?? SshError.Unreachable(t.host.clone())
+}
+
+/// Starts the computer's backend over SSH. Blocking.
+pub fn start_backend(t: SshTarget) -> Started needs { std.sys.Process } fails { SshError } {
+    let ran = run_ssh(script_args(t, REMOTE_START_SCRIPT))?
+    match ran.code {
+        .Some(0) => if ran.stdout.contains("running") { .AlreadyRunning } else { .Now }
+        .Some(127) => fail .NotInstalled(t.host.clone())
+        .Some(255) => fail ssh_failure(t, ran.stderr)
+        _ => fail .PairFailed { host: t.host.clone(), line: "starting `zlo serve` failed: ${last_line(ran.stderr)}" }
+    }
+}
+
+/// Stops a backend ZLO launched there. Blocking.
+pub fn stop_launched_backend(t: SshTarget) needs { std.sys.Process } fails { SshError } {
+    let ran = run_ssh(script_args(t, REMOTE_STOP_SCRIPT))?
+    if !(ran.code is .Some(0)) { fail ssh_failure(t, ran.stderr) }
+}
+
+/// Starts building `zlo` on the computer; the build runs on there. False when it
+/// has no cargo. Blocking.
+pub fn install_backend(t: SshTarget) -> bool needs { std.sys.Process } fails { SshError } {
+    let ran = run_ssh(script_args(t, REMOTE_INSTALL_SCRIPT))?
+    match ran.code {
+        .Some(0) => true
+        .Some(127) => false
+        _ => fail ssh_failure(t, ran.stderr)
+    }
+}
+
+/// A pairing failed because nothing answers on the computer yet.
+pub fn backend_not_running(e: SshError) -> bool {
+    match e {
+        .PairFailed { line, .. } => line.contains("Is `zlo serve` running") || line.contains("could not reach")
+        _ => false
+    }
+}
+
+// ── a pairing code from the computer ─────────────────────────────────────
+
+/// What `zlo pair --json` printed. No `Show`: the code is a secret.
+@derive(std.Eq)
+pub struct RemoteCode {
+    /// `XXXX-XXXX-XXXX`.
+    pub code: str
+    /// The backend's port on the computer, when its link names its own loopback
+    /// listener; `None`: `DEFAULT_BACKEND_PORT`.
+    pub backend_port: Option<u16>
+}
+
+@derive(std.Json)
+priv struct PairJson { code: str, expires_at: str, link: str = "" }
+
+/// The JSON object `pair --json` prints, compact or pretty. A login banner before
+/// it does no harm: the last line that opens an object and parses from there to
+/// the end wins.
+pub fn parse_pair_output(stdout: str) -> Option<RemoteCode> {
+    let starts: Vec<u64> = []
+    let line_from: u64 = 0
+    while line_from < stdout.len() {
+        let end = stdout.find_from("\n", line_from) ?? stdout.len()
+        let line = stdout[line_from..end].clone()
+        let indent = line.len() - line.trim_start().len()
+        if line[indent..].starts_with("{") { starts.push(line_from + indent) }
+        line_from = end + 1
+    }
+    starts.reverse()
+    for from in starts {
+        let json = std.json.decode<PairJson>(stdout[from..].trim()) catch { std.json.Bad { .. } => continue }
+        let code = zlo.client.environments.normalize_code(json.code) ?? return .None
+        return .Some(RemoteCode { code, backend_port: loopback_port(json.link) })
+    }
+    .None
+}
+
+/// `http://127.0.0.1:3005/pair#…` answers 3005; any other host nothing.
+priv fn loopback_port(link: str) -> Option<u16> {
+    if !zlo.client.environments.is_loopback(zlo.client.environments.host_of(link)) { return .None }
+    zlo.client.environments.port_of(link)
+}
+
+priv fn last_line(text: str) -> str {
+    let lines = text.lines()
+    lines.reverse()
+    for line in lines {
+        let line = line.trim()
+        if !line.is_empty() { return line }
+    }
+    ""
+}
+
+priv fn says_any(text: str, words: [str]) -> bool {
+    for w in words { if text.contains(w) { return true } }
+    false
+}
+
+/// An `ssh` failure of its own (exit 255, or the tunnel ending early), by what it
+/// printed.
+pub fn classify_ssh_failure(t: SshTarget, stderr: str) -> Option<SshError> {
+    let text = std.text.ascii_lower_str(stderr)
+    if says_any(text, ["permission denied", "too many authentication failures"]) {
+        return .Some(.AuthFailed(t.destination()))
+    }
+    if says_any(text, ["host key verification failed", "no matching host key", "remote host identification has changed"]) {
+        return .Some(.UnknownHostKey { host: t.host.clone(), destination: t.destination() })
+    }
+    let away = [
+        "could not resolve hostname", "connection refused", "timed out", "no route to host",
+        "network is unreachable", "connection closed", "connection reset",
+    ]
+    if says_any(text, away) { return .Some(.Unreachable(t.host.clone())) }
+    .None
+}
+
+priv fn not_found(ran: Ran) -> bool {
+    if ran.code is .Some(127) { return true }
+    !(ran.code is .Some(0)) && says_any(std.text.ascii_lower_str(ran.stderr), ["command not found", "no such file"])
+}
+
+/// Gets a pairing code from the computer. Blocking.
+pub fn remote_pair_code(t: SshTarget) -> RemoteCode needs { std.sys.Process } fails { SshError } {
+    for command in REMOTE_PAIR_COMMANDS {
+        let ran = run_ssh(pair_args(t, command))?
+        if ran.code is .Some(0) {
+            return parse_pair_output(ran.stdout) ?? fail .PairFailed {
+                host: t.host.clone(), line: "it answered in an unexpected way. Update ZLO there.",
+            }
+        }
+        if ran.code is .Some(255) { fail ssh_failure(t, ran.stderr) }
+        if not_found(ran) { continue }
+        let line = last_line(ran.stderr)
+        if line.contains("unrecognized subcommand") {
+            line = "this ZLO has no `pair` command yet. Update ZLO there."
+        } else if line.is_empty() {
+            let code = match ran.code { .Some(n) => "Some(${n})", .None => "None" }
+            line = "it exited with $code. Is `zlo serve` running there?"
+        }
+        fail .PairFailed { host: t.host.clone(), line }
+    }
+    fail .NotInstalled(t.host.clone())
+}
+
+// ── the tunnel ───────────────────────────────────────────────────────────
+
+/// A loopback port nothing listens on right now.
+pub fn free_local_port() -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
+    let door = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 1 })?
+    defer std.sys.Net.close_quiet(move door)
+    std.sys.Net.local_port(door)?
+}
+
+/// Starts a tunnel process; `wait_ready` says when it listens. The owner ends it
+/// with `std.sys.IoChild.abort`.
+pub fn spawn_tunnel(t: SshTarget, local_port: u16, remote_port: u16) -> std.sys.IoChild
+    needs { std.sys.Process } fails { SshError } {
+    let cmd = std.sys.command(SSH)
+    cmd.args = tunnel_args(t, local_port, remote_port)
+    spawn(cmd)?
+}
+
+priv fn spawn(cmd: std.sys.Command) -> std.sys.IoChild needs { std.sys.Process } fails { SshError } {
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Capture, own_group: false, reset_sigpipe: true }
+    std.sys.spawn_io(cmd, options) catch { std.sys.IoError { kind, .. } => fail .NoSsh(kind.message()) }
+}
+
+/// Waits until the tunnel listens on `local_port` and hands it back. A tunnel
+/// that exits or does not listen in time is ended and reported by what `ssh`
+/// printed.
+pub fn wait_ready(move child: std.sys.IoChild, t: SshTarget, local_port: u16, timeout_ms: u64) -> std.sys.IoChild
+    needs { std.sys.Process, std.sys.Net, std.sys.Clock, std.tasks.Tasks } fails { SshError } {
+    let deadline = std.sys.Clock.now() + timeout_ms * 1_000_000
+    let at = std.sys.SocketAddr.localhost(local_port)
+    loop {
+        let state = try child.try_wait()
+        if state is .Ok(.Some(_)) {
+            let out = std.sys.IoChild.close(move child) catch { std.sys.IoError { .. } => fail .TunnelFailed(t.host.clone()) }
+            fail classify_ssh_failure(t, out.stderr) ?? SshError.TunnelFailed(t.host.clone())
+        }
+        if state is .Err(_) { break }
+        let tried = try std.sys.Net.connect(at, .Some(std.os.Timespec { sec: 0, nsec: 300_000_000 }))
+        match move tried {
+            .Ok(fd) => { std.sys.Net.close_quiet(move fd); return child }
+            .Err(_) => {}
+        }
+        if std.sys.Clock.now() >= deadline { break }
+        std.tasks.sleep(std.time.millis(150)) catch { std.tasks.Cancelled { .. } => break }
+    }
+    std.sys.IoChild.abort(move child)
+    fail .TunnelFailed(t.host.clone())
+}
+
+/// The origin the client uses through a tunnel on `local_port`.
+pub fn tunnel_origin(local_port: u16) -> str { "http://127.0.0.1:${local_port}" }

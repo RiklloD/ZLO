@@ -1,0 +1,153 @@
+namespace zlo.client.peer_link_pair
+
+priv const WELL_KNOWN: str = "/.well-known/ironclaw/environment"
+priv const MAC: str = "{\"environment_id\":\"env-mac\",\"label\":\"Mac\",\"server_version\":\"1\",\"protocol_version\":1,\"pairing\":[\"one_time_code\",\"tailnet_identity\"],\"tailnet_url\":\"https://mac.tail1.ts.net:8443\",\"peer_links\":true}"
+priv const MAC_NO_TAILNET: str = "{\"environment_id\":\"env-mac\",\"label\":\"Mac\",\"server_version\":\"1\",\"protocol_version\":1,\"pairing\":[\"one_time_code\"],\"tailnet_url\":null,\"addresses\":[\"http://192.168.1.4:3000\"],\"peer_links\":true}"
+priv const FEDORA: str = "{\"environment_id\":\"env-fedora\",\"label\":\"Fedora\",\"server_version\":\"1\",\"protocol_version\":1,\"pairing\":[\"tailnet_identity\"],\"tailnet_url\":\"https://fedora.tail1.ts.net\",\"peer_links\":true}"
+priv const NO_LINKS: str = "{\"links\":[]}"
+priv const CODE: str = "{\"code\":\"7KQ2-M9XD-4TRA\",\"expires_at\":\"2099-01-01T00:00:00Z\",\"scopes\":[],\"peer_link\":\"operate\"}"
+priv const GONE: str = "{\"error\":\"not_found\"}"
+priv const FAR: str = "2099-01-01T00:00:00Z"
+
+priv fn link(env: str, expires: str) -> str {
+    "{\"environment_id\":\"$env\",\"label\":\"x\",\"urls\":[\"https://x\"],\"access\":\"operate\",\"linked_at\":\"2026-01-01T00:00:00Z\",\"expires_at\":\"$expires\",\"preference\":\"normal\",\"revoked\":false}"
+}
+
+priv fn links(env: str, expires: str) -> str { "{\"links\":[${link(env, expires)}]}" }
+
+/// What both computers were asked, and what came of it.
+priv struct Outcome { both: BothWays, mac: Vec<zlo.client.scripted.Seen>, fedora: Vec<zlo.client.scripted.Seen> }
+
+priv fn run(move mac: Vec<zlo.client.scripted.Route>, move fedora: Vec<zlo.client.scripted.Route>, check: bool) -> Outcome
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let a = zlo.client.scripted.server(move mac)
+    defer zlo.client.scripted.close(move a)
+    let b = zlo.client.scripted.server(move fedora)
+    defer zlo.client.scripted.close(move b)
+    scope {
+        let ta = fork { zlo.client.scripted.run(a) }
+        defer zlo.client.scripted.stop(a, move ta)
+        let tb = fork { zlo.client.scripted.run(b) }
+        defer zlo.client.scripted.stop(b, move tb)
+        let here = zlo.client.scripted.client(zlo.client.scripted.url(a))?
+        let there = zlo.client.scripted.client(zlo.client.scripted.url(b))?
+        let both = if check { check_both_ways(here, there)? } else { link_both_ways(here, there, .Operate)? }
+        Outcome { both, mac: zlo.client.scripted.seen(a), fedora: zlo.client.scripted.seen(b) }
+    }
+}
+
+priv fn posts(seen: Vec<zlo.client.scripted.Seen>, path: str) -> Vec<str> {
+    [s.body.clone() for s in seen if s.line.starts_with("POST $path")]
+}
+
+priv fn side(descriptor: str, move answers: Vec<(u16, str)>) -> Vec<zlo.client.scripted.Route> {
+    [
+        zlo.client.scripted.route(WELL_KNOWN, 200u16, descriptor),
+        zlo.client.scripted.script("/api/peer-links", move answers),
+        zlo.client.scripted.route("/api/auth/pairing-codes", 200u16, CODE),
+    ]
+}
+
+test "both directions are linked at each other's tailnet address" {
+    provide { zlo.client.scripted.Live } {
+        let o = run(
+            side(MAC, [(200u16, NO_LINKS), (200u16, link("env-fedora", FAR))]),
+            side(FEDORA, [(200u16, NO_LINKS), (200u16, link("env-mac", FAR))]), false)?
+        assert o.both == BothWays { here_to_there: .Linked, there_to_here: .Linked }
+        assert o.both.here_to_there.is_linked()
+        assert posts(o.mac, "/api/peer-links") == ["{\"url\":\"https://fedora.tail1.ts.net\",\"pairing_code\":\"7KQ2-M9XD-4TRA\",\"access\":\"operate\"}"]
+        // The Mac's tailnet address keeps its port.
+        assert posts(o.fedora, "/api/peer-links")[0].contains("\"url\":\"https://mac.tail1.ts.net:8443\"")
+        // Each code was made for a peer link, not a device.
+        assert posts(o.fedora, "/api/auth/pairing-codes")[0].contains("\"peer_link\":\"operate\"")
+    }
+}
+
+test "a working link is never replaced" {
+    provide { zlo.client.scripted.Live } {
+        let soon = std.time.format_rfc3339(std.time.Timestamp { ns: std.time.wall_ns() + 7_200_000_000_000 })
+        let o = run(side(MAC, [(200u16, links("env-fedora", FAR))]), side(FEDORA, [(200u16, links("env-mac", soon)), (200u16, link("env-mac", FAR))]), false)?
+        assert o.both.here_to_there is .Kept
+        // Renewed before it lapses.
+        assert o.both.there_to_here is .Linked
+        assert posts(o.mac, "/api/peer-links").len() == 0
+    }
+}
+
+test "a side without tailscale access blocks only its direction" {
+    provide { zlo.client.scripted.Live } {
+        let o = run(side(MAC_NO_TAILNET, [(200u16, NO_LINKS), (200u16, link("env-fedora", FAR))]), side(FEDORA, [(200u16, NO_LINKS)]), false)?
+        assert o.both.here_to_there is .Linked
+        assert o.both.there_to_here is .Blocked(.TargetUnreachableAddress)
+        assert posts(o.fedora, "/api/peer-links").len() == 0
+    }
+}
+
+test "an older backend is named" {
+    provide { zlo.client.scripted.Live } {
+        let o = run(
+            [zlo.client.scripted.route(WELL_KNOWN, 200u16, MAC), zlo.client.scripted.route("/api/peer-links", 404u16, GONE)],
+            [
+                zlo.client.scripted.route(WELL_KNOWN, 200u16, FEDORA),
+                zlo.client.scripted.route("/api/peer-links", 200u16, NO_LINKS),
+                zlo.client.scripted.route("/api/auth/pairing-codes", 404u16, GONE),
+            ], false)?
+        assert o.both.here_to_there is .Blocked(.HolderNeedsUpdate)
+        // Making the other direction asks the Mac for a code, which it has no route for.
+        assert o.both.there_to_here is .Blocked(.TargetNeedsUpdate)
+    }
+}
+
+test "a holder that cannot reach an address says so in its own terms" {
+    provide { zlo.client.scripted.Live } {
+        let o = run(side(MAC, [(200u16, NO_LINKS), (502u16, "{\"error\":\"peer_unreachable\"}")]), side(FEDORA, [(200u16, NO_LINKS), (422u16, "{\"message\":\"Linking is off here\"}")]), false)?
+        assert o.both.here_to_there is .Blocked(.TargetUnreachableAddress)
+        assert o.both.there_to_here is .Blocked(.Failed(words)) && words.contains("Linking is off here")
+    }
+}
+
+test "a check never makes a link" {
+    provide { zlo.client.scripted.Live } {
+        let o = run(side(MAC, [(200u16, links("env-fedora", FAR))]), side(FEDORA, [(200u16, NO_LINKS)]), true)?
+        assert o.both == BothWays { here_to_there: .Kept, there_to_here: .Blocked(.NotLinked) }
+        for s in o.mac { assert !s.line.starts_with("POST") }
+        for s in o.fedora { assert !s.line.starts_with("POST") }
+    }
+}
+
+test "two connections to one computer are not a pair" {
+    provide { zlo.client.scripted.Live } {
+        let r = try run(side(MAC, [(200u16, NO_LINKS)]), side(MAC, [(200u16, NO_LINKS)]), true)
+        assert r is .Err(f) && f.message == "both connections reach the same computer"
+    }
+}
+
+priv fn owner(status: u16, body: str) -> bool needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let s = zlo.client.scripted.server([zlo.client.scripted.route("/api/auth/devices", status, body)])
+    defer zlo.client.scripted.close(move s)
+    scope {
+        let t = fork { zlo.client.scripted.run(s) }
+        defer zlo.client.scripted.stop(s, move t)
+        owner_paired(zlo.client.scripted.client(zlo.client.scripted.url(s))?)
+    }
+}
+
+priv fn device(by: str, current: bool) -> str {
+    "{\"devices\":[{\"device_id\":\"${std.text.repeat("d", 32)}\",\"label\":\"Mac\",\"os\":\"macOS\",\"app_version\":\"1\",\"paired_by\":\"$by\",\"created_at\":\"2026-01-01T00:00:00Z\",\"last_seen_at\":null,\"revoked_at\":null,\"current\":$current}]}"
+}
+
+test "owner paired reads how this app paired there" {
+    provide { zlo.client.scripted.Live } {
+        assert owner(200, device("tailnet_identity", true))?
+        assert !owner(200, device("one_time_code", true))?
+        assert !owner(200, device("tailnet_identity", false))?
+        assert !owner(403, "{\"error\":\"forbidden\"}")?
+    }
+}
+
+test "only https addresses are offered, tailnet first" {
+    provide { zlo.client.scripted.Live } {
+        let d = std.json.decode<zlo.client.environment_access.EnvironmentDescriptor>("{\"environment_id\":\"e\",\"label\":\"x\",\"server_version\":\"1\",\"protocol_version\":1,\"pairing\":[],\"tailnet_url\":\"https://a.ts.net:8443/\",\"addresses\":[\"http://100.64.0.2:3000\",\"https://a.ts.net:8443\",\"https://lan.example\"],\"peer_links\":true}")?
+        assert reachable_urls(d) == ["https://a.ts.net:8443", "https://lan.example"]
+    }
+}
