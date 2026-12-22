@@ -76,6 +76,8 @@ pub struct State {
     pub fixture: bool = false
     /// `<config>/ZLO/prefs.json`, empty when there is nowhere to keep it.
     pub prefs_path: str = ""
+    /// The folder of fonts and pictures the app came with.
+    pub assets: str = ""
     pub conn: Conn = .Connecting
     pub page: Page = .Mission
     pub window: WindowFacts = WindowFacts {}

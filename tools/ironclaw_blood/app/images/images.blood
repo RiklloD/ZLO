@@ -33,8 +33,8 @@ pub enum Msg {
 /// `most` bounds the longer side, in pixels.
 pub enum Job { Decode { key: str, source: Source, most: u64 } }
 
-/// Loads `source` as `key` unless that is there or on its way.
-pub fn want(mut s: zlo.State, key: str, move source: Source, most: u64 = 1600) {
+/// Loads `source` as `key` unless that is there or on its way. `own` for a picture the app came with.
+pub fn want(mut s: zlo.State, key: str, move source: Source, most: u64 = 1600, own: bool = false) {
     if s.images.slots.contains_str(key) { return }
     s.images.slots.insert(key.clone(), .Loading)
     s.images.order.push(key.clone())
@@ -42,7 +42,9 @@ pub fn want(mut s: zlo.State, key: str, move source: Source, most: u64 = 1600) {
         let old = s.images.order[0].clone()
         forget(mut s, old)
     }
-    s.run("", .Images(.Decode { key: key.clone(), source, most }))
+    let job: Job = .Decode { key: key.clone(), source, most }
+    // The app's own pictures show in made-up scenes too.
+    if own { s.jobs.push(zlo.Task { key: "", job: .Images(move job) }) } else { s.run("", .Images(move job)) }
 }
 
 /// Puts a picture the app painted itself on the card. It stays until `forget`.
