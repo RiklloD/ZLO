@@ -1,0 +1,62 @@
+namespace zlo.client.peer
+
+test "device facts are additive on a link" {
+    let head = "{\"environment_id\":\"e\",\"label\":\"vps\",\"urls\":[],\"access\":\"operate\",\"linked_at\":\"2026-12-01T00:00:00Z\",\"expires_at\":\"2099-01-01T00:00:00Z\""
+    let old = std.json.decode<PeerLinkSummary>("$head}")?
+    assert old.device == DeviceFacts {}
+    assert old.preference == zlo.client.Maybe.Known(BalancePreference.Normal)
+    let new = std.json.decode<PeerLinkSummary>("$head,\"os\":\"linux\",\"arch\":\"x86_64\"}")?
+    assert (new.device.os ?? "") == "linux"
+    assert std.json.encode(new).contains("\"arch\":\"x86_64\"")
+}
+
+test "pressure takes the busier resource" {
+    let r = EnvironmentResources { cpu_count: 8u32, load_1m: 2.0, memory_total_bytes: 100, memory_available_bytes: 20, active_turns: 1u32 }
+    let off = r.pressure() - 0.8
+    assert off < 0.000000001 && off > -0.000000001
+    assert !r.is_full()
+}
+
+test "resources from an older backend still read" {
+    let r = std.json.decode<EnvironmentResources>("{\"cpu_count\":8,\"load_1m\":2.0,\"memory_total_bytes\":100,\"memory_available_bytes\":20,\"active_turns\":1}")?
+    assert r.cpu_usage is .None && r.disk_total_bytes == 0 && r.disk_available_bytes == 0 && r.cpu_temperature_c is .None
+}
+
+test "request views flatten their kind" {
+    let view = AgentRequestView {
+        request_id: "r1", thread_id: "t1", status: .Known(.Pending), created_at: 1, expires_at: 2,
+        kind: .Secret { label: "GitHub token", reason: "push", delivery: .File },
+    }
+    let json = std.json.encode(view)
+    assert json.contains("\"kind\":\"secret\"") && json.contains("\"delivery\":\"file\"")
+    // One value stays the old shape.
+    assert !json.contains("\"fields\"")
+    assert std.json.decode<AgentRequestView>(json)? == view
+}
+
+test "a request of a kind this version does not know leaves the others" {
+    let list = std.json.decode<AgentRequestList>("{\"requests\":[{\"request_id\":\"a\",\"thread_id\":\"t\",\"status\":\"pending\",\"created_at\":1,\"expires_at\":2,\"kind\":\"retina_scan\"},{\"request_id\":\"b\",\"thread_id\":\"t\",\"status\":\"pending\",\"created_at\":1,\"expires_at\":2,\"kind\":\"environment_link\",\"hint\":\"my vps\"}]}")?
+    assert list.requests.list.len() == 1
+    assert list.requests.list[0].kind == AgentRequestKind.EnvironmentLink { hint: .Some("my vps") }
+}
+
+test "secret fields default to masked and old answers still read" {
+    let field = std.json.decode<SecretField>("{\"name\":\"pw\",\"label\":\"Password\"}")?
+    assert field.secret
+    let old = std.json.decode<AgentRequestAnswer>("{\"action\":\"secret\",\"value\":\"x\"}")?
+    let .Secret { value, values } = old else { assert false; return }
+    assert value == "x" && values.len() == 0
+}
+
+test "answers are written the way the gateway reads them" {
+    assert std.json.encode(AgentRequestAnswer.Decline) == "{\"action\":\"decline\"}"
+    let link = AgentRequestAnswer.Link { url: .Some("https://vps.tail.ts.net"), pairing_code: .Some("C"), access: .Operate }
+    assert std.json.encode(link) == "{\"action\":\"link\",\"environment_id\":null,\"url\":\"https://vps.tail.ts.net\",\"pairing_code\":\"C\",\"access\":\"operate\"}"
+    let change = PeerLinkLimitsChange { cap_usd: .Some(0.0) }
+    assert std.json.encode(change).starts_with("{\"cap_usd\":0")
+}
+
+test "costs read under both spellings" {
+    let task = std.json.decode<PeerLinkTaskList>("{\"items\":[{\"taskId\":\"a\",\"costUSD\":1.5},{\"taskId\":\"b\",\"costUsd\":2.5}],\"spentUsd\":4}")?
+    assert (task.items[0].cost_usd ?? 0.0) == 1.5 && (task.items[1].cost_usd ?? 0.0) == 2.5 && (task.spent_usd ?? 0.0) == 4.0
+}

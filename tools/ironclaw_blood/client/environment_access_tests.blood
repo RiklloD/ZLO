@@ -1,0 +1,76 @@
+namespace zlo.client.environment_access
+
+const ID: str = "0f6c2d0e-3b0a-4a51-9b7e-6b1c8f1f2a10"
+
+test "descriptor matches the wire contract" {
+    let json = "{\"environment_id\":\"$ID\",\"label\":\"Studio\",\"server_version\":\"0.41.0\",\"protocol_version\":1,\"pairing\":[\"one_time_code\",\"tailnet_identity\"],\"tailnet_url\":\"https://studio.tailabc123.ts.net\",\"build_commit\":\"94172fa26\",\"self_update\":true,\"addresses\":[\"http://100.101.102.103:3000\"],\"peer_links\":true}"
+    let d = std.json.decode<EnvironmentDescriptor>(json)?
+    assert d.pairing.list.len() == 2
+    assert d.pairing.list[0] == PairingMethod.OneTimeCode && d.pairing.list[1] == PairingMethod.TailnetIdentity
+    assert std.json.encode(d) == json
+}
+
+test "descriptors from backends before self update still parse" {
+    let d = std.json.decode<EnvironmentDescriptor>("{\"environment_id\":\"$ID\",\"label\":\"Studio\",\"server_version\":\"0.41.0\",\"protocol_version\":1,\"pairing\":[\"one_time_code\"],\"tailnet_url\":null}")?
+    assert d.build_commit is .None && !d.self_update && d.addresses.len() == 0 && !d.peer_links
+    assert d.device == zlo.client.peer.DeviceFacts {}
+}
+
+test "a real descriptor with a pairing method of the future reads" {
+    let d = std.json.decode<EnvironmentDescriptor>("{\"environment_id\":\"$ID\",\"label\":\"fedora\",\"server_version\":\"1.2.0\",\"protocol_version\":1,\"pairing\":[\"one_time_code\",\"passkey\"],\"tailnet_url\":null,\"build_commit\":null,\"self_update\":false,\"addresses\":[],\"peer_links\":true,\"os\":\"linux\",\"arch\":\"x86_64\",\"hostname\":\"fedora\"}")?
+    assert d.pairing.list.len() == 1
+    assert (d.device.os ?? "") == "linux" && (d.device.hostname ?? "") == "fedora"
+}
+
+test "scopes parse both spellings and peer links narrow them" {
+    assert DeviceScope.parse("orchestration:read") == Option.Some(DeviceScope.OrchestrationRead)
+    assert DeviceScope.parse("filesystem_write") == Option.Some(DeviceScope.FilesystemWrite)
+    assert DeviceScope.parse("root") is .None
+    let operate = PairingCodeRequest { scopes: .Some(DeviceScope.all()), peer_link: .Some(.Operate) }
+    assert operate.effective_scopes().len() == 0
+    assert PairingCodeRequest.effective_scopes(PairingCodeRequest {}) == DeviceScope.all()
+    assert PeerLinkAccess.ReadOnly < PeerLinkAccess.Operate && PeerLinkAccess.Operate < PeerLinkAccess.Full
+    assert DeviceScope.normalize([.FilesystemWrite, .OrchestrationRead, .FilesystemWrite]) == [DeviceScope.OrchestrationRead, DeviceScope.FilesystemWrite]
+}
+
+test "device rows from before scopes keep every scope" {
+    let row = std.json.decode<DeviceSummary>("{\"device_id\":\"0123456789abcdef0123456789abcdef\",\"label\":\"Air\",\"os\":\"macOS\",\"app_version\":\"0.1.0\",\"paired_by\":\"one_time_code\",\"created_at\":\"2026-11-08T10:00:00Z\",\"last_seen_at\":null,\"revoked_at\":null,\"current\":false}")?
+    assert row.scopes.list == DeviceScope.all()
+    assert row.peer_link is .None
+}
+
+test "error codes are snake case" {
+    assert std.json.encode(PairingErrorCode.TailnetPairingDisabled) == "\"tailnet_pairing_disabled\""
+}
+
+test "a pairing code request writes what the gateway reads" {
+    assert std.json.encode(PairingCodeRequest {}) == "{\"scopes\":null,\"peer_link\":null}"
+    assert std.json.encode(PairingCodeRequest { peer_link: .Some(.ReadOnly) }) == "{\"scopes\":null,\"peer_link\":\"read_only\"}"
+    let me = PairClient { label: "Air", os: "macOS", app_version: "0.1.0" }
+    assert std.json.encode(PairRequest { code: "C", client: me }) == "{\"code\":\"C\",\"client\":{\"label\":\"Air\",\"os\":\"macOS\",\"app_version\":\"0.1.0\"}}"
+}
+
+test "pairing codes normalize case and dashes" {
+    assert (normalize_pairing_code("7kq2-m9xd-4tra") ?? "") == "7KQ2M9XD4TRA"
+    assert (normalize_pairing_code("7KQ2M9XD4TRA") ?? "") == "7KQ2M9XD4TRA"
+    assert display_pairing_code("7KQ2M9XD4TRA") == "7KQ2-M9XD-4TRA"
+    for bad in ["", "7KQ2-M9XD-4TR", "7KQ2-M9XD-4TRAX", "7KQ2-M9XD-4TRI", "ÄKQ2M9XD4TRA"] {
+        assert normalize_pairing_code(bad) is .None
+    }
+}
+
+test "device ids come from well-formed tokens only" {
+    let id = "0123456789abcdef0123456789abcdef"
+    let .Some(got) = DeviceId.from_device_token("icd_${id}_c2VjcmV0") else { assert false; return }
+    assert got.text() == id
+    assert DeviceId.from_device_token("icd_${id}_") is .None
+    assert DeviceId.from_device_token("icd_ABC_secret") is .None
+    assert DeviceId.from_device_token("master-token") is .None
+    assert DeviceId.new("XYZ") is .None
+}
+
+test "environment ids are lowercase uuids" {
+    assert EnvironmentId.new(ID) is .Some(_)
+    assert EnvironmentId.new("0F6C2D0E-3B0A-4A51-9B7E-6B1C8F1F2A10") is .None
+    assert EnvironmentId.new("studio") is .None
+}

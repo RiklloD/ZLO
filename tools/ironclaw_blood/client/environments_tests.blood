@@ -1,0 +1,272 @@
+namespace zlo.client.environments
+
+priv fn descriptor(id: str, protocol: u32, tailnet: Option<str>) -> zlo.client.environment_access.EnvironmentDescriptor {
+    zlo.client.environment_access.EnvironmentDescriptor {
+        environment_id: id.clone(), label: "Studio", server_version: "0.41.0", protocol_version: protocol,
+        pairing: zlo.client.Items { list: [.OneTimeCode] }, tailnet_url: tailnet.clone(), build_commit: .None,
+        device: zlo.client.peer.DeviceFacts {},
+    }
+}
+
+priv fn saved(id: str, url: str) -> SavedEnvironment {
+    SavedEnvironment { environment_id: id.clone(), label: "Fedora", routes: [Route.for_origin(url)] }
+}
+
+priv fn transport(url: str) -> Result<str, TransportError> { try check_transport(url) }
+
+priv fn pairing(raw: str) -> Result<PairingInput, PairingInputError> { try parse_pairing_input(raw) }
+
+/// The same JSON whatever the spacing.
+priv fn compact(json: str) -> str { std.json.encode(std.json.decode<std.json.Value>(json) ?? std.json.Value.Null) }
+
+test "a reinstalled computer replaces its old entry" {
+    let r = Registry {}
+    r.upsert(saved("env-old", "https://fedora.tail1.ts.net"))
+    r.upsert(saved("env-studio", "https://studio.tail1.ts.net"))
+    r.active = .Environment("env-old")
+
+    // Another backend on the same machine (another port) is another computer:
+    // both stay, and the live one's token is never dropped.
+    let other_port = saved("env-dev", "https://fedora.tail1.ts.net:8443")
+    assert r.same_host(other_port) is .None
+    let both = r.clone()
+    assert both.upsert_replacing(other_port) is .None
+    assert both.environments.len() == 3
+
+    // Same name and port (default `:443` written out, trailing dot, other case)
+    // is the same backend reinstalled.
+    let fresh = saved("env-new", "https://FEDORA.tail1.ts.net.:443")
+    let .Some(twin) = r.same_host(fresh) else { assert false; return }
+    assert twin.environment_id == "env-old"
+    assert (r.upsert_replacing(fresh) ?? "") == "env-old"
+    // In place, no duplicate.
+    assert [e.environment_id.clone() for e in r.environments] == ["env-new", "env-studio"]
+    assert r.active == Active.Environment("env-new")
+
+    // A re-pair of the same computer refreshes it; another computer is added.
+    assert r.upsert_replacing(saved("env-new", "https://fedora.tail1.ts.net")) is .None
+    assert r.upsert_replacing(saved("env-box", "https://box.tail1.ts.net")) is .None
+    assert r.environments.len() == 3
+    // A computer known only by a learned address is never matched by name.
+    let learned = saved("env-lan", "https://box.tail1.ts.net")
+    learned.routes[0].learned = true
+    assert r.same_host(learned) is .None
+}
+
+test "the transport rule allows https anywhere and http only to loopback" {
+    assert transport("https://studio.tailabc123.ts.net/") == Result.Ok("https://studio.tailabc123.ts.net")
+    assert transport("HTTPS://box.example:8443/pair?x#y") == Result.Ok("https://box.example:8443")
+    for ok in ["http://127.0.0.1:3000", "http://localhost:3000", "http://[::1]:3000"] {
+        assert transport(ok) is .Ok(_)
+    }
+    // Nothing but this computer over plain http, Tailscale addresses included.
+    for bad in ["http://100.101.2.3:3000", "http://studio.tail1234.ts.net:3000", "http://192.168.1.4:3000"] {
+        assert transport(bad) is .Err(.PlainHttp)
+    }
+    assert transport("ftp://x") is .Err(.NotAUrl)
+    assert transport("studio:3000") is .Err(.NotAUrl)
+    assert transport("https://user@evil") is .Err(.BadHost)
+    assert transport("https://") is .Err(.BadHost)
+    assert transport("https://a b") is .Err(.BadHost)
+}
+
+test "a learned plain-http address needs a peer of this tailnet" {
+    let peer = std.sys.IpAddr.parse("100.101.2.3")?
+    assert (try check_learned_transport("http://100.101.2.3:3000/", [peer])) == Result.Ok("http://100.101.2.3:3000")
+    assert (try check_learned_transport("http://100.101.2.4:3000", [peer])) is .Err(.PlainHttp)
+    // In the peer list but outside Tailscale's range.
+    let lan = std.sys.IpAddr.parse("192.168.1.4")?
+    assert (try check_learned_transport("http://192.168.1.4:3000", [lan])) is .Err(.PlainHttp)
+    assert (try check_learned_transport("https://box.example", [])) == Result.Ok("https://box.example")
+    assert is_tailnet("fd7a:115c:a1e0::5") && !is_tailnet("fd7a:115c:a1e1::5") && !is_tailnet("100.128.0.1")
+}
+
+test "learned routes follow the computer and never touch saved ones" {
+    let r = Registry {}
+    let env = saved("e", "https://box.example")
+    env.routes.push(Route { kind: .Ssh, url: "ssh://me@box:22" })
+    r.upsert(env)
+    let now = ["https://box.example", "http://100.64.0.2:3000", "http://192.168.1.4:3000", "https://box.tail1.ts.net/"]
+    assert r.learn_routes("e", now)
+    let urls = [x.url.clone() for x in r.environments[0].routes]
+    assert urls == ["https://box.example", "http://100.64.0.2:3000", "https://box.tail1.ts.net", "ssh://me@box:22"]
+    assert !r.learn_routes("e", now)
+    assert !r.learn_routes("nobody", now)
+    assert r.learn_routes("e", [])
+    assert r.environments[0].routes.len() == 2
+}
+
+test "pairing links codes and legacy tokens parse" {
+    let code = "7KQ2-M9XD-4TRA"
+    assert pairing(" https://studio.tailabc123.ts.net/pair#code=7kq2-m9xd-4tra ")
+        == Result.Ok(PairingInput.Code { origin: .Some("https://studio.tailabc123.ts.net"), code: code.clone() })
+    assert pairing("7kq2m9xd4tra") == Result.Ok(PairingInput.Code { origin: .None, code: code.clone() })
+    assert pairing("7KQ2 M9XD 4TRA") == Result.Ok(PairingInput.Code { origin: .None, code: code.clone() })
+    assert pairing("https://box.example#token=t0k") == Result.Ok(PairingInput.LegacyToken { origin: "https://box.example", token: "t0k" })
+    assert pairing("http://127.0.0.1:3000#a=b&token=t") == Result.Ok(PairingInput.LegacyToken { origin: "http://127.0.0.1:3000", token: "t" })
+    // An old plain-http tailnet link is refused now.
+    assert pairing("http://100.101.2.3:3000#token=abc") is .Err(.Transport(.PlainHttp))
+    assert pairing("https://box.example/pair") is .Err(.NoCode)
+    assert pairing("https://box.example/pair#code=short") is .Err(.BadCode)
+    assert pairing("ABC") is .Err(.BadCode)
+    assert pairing("studio.local:3000") is .Err(.Unrecognized)
+    assert pairing("") is .Err(.Unrecognized)
+    assert pairing_link("https://box.example/", code) == "https://box.example/pair#code=$code"
+}
+
+test "the descriptor check names the machine and the side to update" {
+    let ours = zlo.client.environment_access.ENVIRONMENT_PROTOCOL_VERSION
+    let d = descriptor("env-1", ours, .None)
+    assert (try check_descriptor(d, .Some(saved("env-1", "https://x")))) is .Ok(_)
+    assert (try check_descriptor(d, .None)) is .Ok(_)
+    let other = try check_descriptor(d, .Some(saved("env-2", "https://x")))
+    let .Err(problem) = other else { assert false; return }
+    assert problem.message() == "This address reaches a different machine (Studio), not Fedora."
+    assert (try check_descriptor(descriptor("env-1", ours + 1, .None), .None)) is .Err(.UpdateApp { .. })
+    let older = try check_descriptor(descriptor("env-1", ours - 1, .None), .None)
+    let .Err(old) = older else { assert false; return }
+    assert old.message().contains("Update ZLO on Studio")
+}
+
+test "the registry round-trips the contract shape without secrets" {
+    let json = "{\"run_local_backend\":false,\"active\":\"env-1\",\"environments\":[{\"environment_id\":\"env-1\",\"label\":\"Studio\",\"routes\":[{\"kind\":\"tailnet\",\"url\":\"https://studio.tailabc123.ts.net\"},{\"kind\":\"direct\",\"url\":\"https://studio.example\"}]}]}"
+    let r = Registry.from_json(json)?
+    assert !r.run_local_backend && !r.runs_local_backend()
+    assert r.active == Active.Environment("env-1")
+    assert r.environments[0].routes[0].kind is .Tailnet
+    assert compact(r.to_json()) == json
+
+    let empty = Registry.from_json("{}")?
+    assert empty == Registry {}
+    assert empty.runs_local_backend()
+    assert Registry.runs_local_backend(Registry { active: .Environment("env-1") })
+    assert Registry.from_json("{\"active\":\"this-mac\"}")?.active is .ThisMac
+}
+
+test "the file is byte for byte what the Rust app writes" {
+    let r = Registry { active: .Environment("e") }
+    let env = saved("e", "https://studio.tailabc123.ts.net")
+    env.routes.push(Route { kind: .Direct, url: "https://lan.example", learned: true })
+    env.routes.push(Route { kind: .Ssh, url: "ssh://me@box:2222", remote_port: .Some(3005) })
+    env.legacy_token = true
+    r.upsert(env)
+    // `serde_json::to_vec_pretty` of the same registry.
+    let want = """
+        {
+          "run_local_backend": true,
+          "active": "e",
+          "environments": [
+            {
+              "environment_id": "e",
+              "label": "Fedora",
+              "routes": [
+                {
+                  "kind": "tailnet",
+                  "url": "https://studio.tailabc123.ts.net"
+                },
+                {
+                  "kind": "direct",
+                  "learned": true,
+                  "url": "https://lan.example"
+                },
+                {
+                  "kind": "ssh",
+                  "url": "ssh://me@box:2222",
+                  "remote_port": 3005
+                }
+              ],
+              "legacy_token": true
+            }
+          ]
+        }
+        """
+    assert r.to_json() == want.trim()
+    assert Registry.from_json(want)? == r
+    assert Registry.to_json(Registry {}) == "{\n  \"run_local_backend\": true,\n  \"active\": \"this-mac\",\n  \"environments\": []\n}"
+}
+
+test "the registry file distinguishes missing from unreadable" {
+    provide { std.sys.MemFs } {
+        let path = registry_file("/h/.config")
+        assert path == "/h/.config/ZLO/environments.json"
+        assert load_registry(path)? is .None
+        std.sys.Fs.make_dir_all("/h/.config/ZLO")?
+        std.sys.write_text(path, "{not json")?
+        let .Err(bad) = try load_registry(path) else { assert false; return }
+        assert bad.message.starts_with("ZLO could not read its list of computers ($path): ")
+        save_registry(path, Registry {})?
+        assert load_registry(path)? == Option.Some(Registry {})
+    }
+}
+
+test "removing the active computer hands over to this one" {
+    let r = Registry {}
+    r.upsert(SavedEnvironment { environment_id: "a", label: "A", routes: [] })
+    r.upsert(SavedEnvironment { environment_id: "a", label: "A2", routes: [], legacy_token: true })
+    assert r.environments.len() == 1 && r.environments[0].label == "A2"
+    r.active = .Environment("a")
+    r.remove("a")
+    assert r.active is .ThisMac && r.environments.len() == 0
+}
+
+test "migrated routes prefer the tailnet url and drop plain http" {
+    let d = descriptor("e", 1, .Some("https://studio.tailabc123.ts.net"))
+    assert routes_for("http://100.101.2.3:3000", d) == [Route { kind: .Tailnet, url: "https://studio.tailabc123.ts.net" }]
+    let none = descriptor("e", 1, .None)
+    assert routes_for("http://100.101.2.3:3000", none).len() == 0
+    assert routes_for("https://box.example", none) == [Route { kind: .Direct, url: "https://box.example" }]
+}
+
+test "the legacy file is read" {
+    provide { std.sys.MemFs } {
+        let path = legacy_file("/h/.config")
+        assert load_legacy(path)? is .None
+        std.sys.Fs.make_dir_all("/h/.config/ZLO")?
+        std.sys.write_text(path, "{\"url\":\"http://100.1.2.3:3000\",\"token\":\"SECRET\"}")?
+        let .Some(legacy) = load_legacy(path)? else { assert false; return }
+        assert legacy.url == "http://100.1.2.3:3000"
+        // A file that does not parse never quotes its token.
+        std.sys.write_text(path, "{\"url\":\"x\",\"token\":\"SECRET\"")?
+        let .Err(bad) = try load_legacy(path) else { assert false; return }
+        assert !bad.message.contains("SECRET")
+    }
+}
+
+test "an ssh route round-trips and old files still read" {
+    // A file written before SSH routes: no `remote_port` anywhere.
+    let old = Registry.from_json("{\"run_local_backend\":true,\"active\":\"this-mac\",\"environments\":[{\"environment_id\":\"e\",\"label\":\"Studio\",\"routes\":[{\"kind\":\"tailnet\",\"url\":\"https://studio.tailabc123.ts.net\"}]}]}")?
+    assert old.environments[0].routes[0].remote_port is .None
+    assert !old.to_json().contains("remote_port")
+
+    let json = "{\"run_local_backend\":true,\"active\":\"e\",\"environments\":[{\"environment_id\":\"e\",\"label\":\"Studio\",\"routes\":[{\"kind\":\"ssh\",\"url\":\"ssh://me@studio.local:22\"},{\"kind\":\"ssh\",\"url\":\"ssh://me@box:2222\",\"remote_port\":3005}]}]}"
+    let r = Registry.from_json(json)?
+    let routes = r.environments[0].routes
+    assert routes[0].kind is .Ssh
+    assert routes[1].remote_port is .Some(3005)
+    assert routes[0].caption() == "me@studio.local · SSH"
+    assert compact(r.to_json()) == json
+
+    let target = zlo.client.ssh.parse_target("me@box:2222")?
+    assert Route.ssh(target, 3000) == Route { kind: .Ssh, url: "ssh://me@box:2222" }
+    assert Route.ssh(target, 3005).remote_port is .Some(3005)
+}
+
+test "ssh routes are tried last" {
+    let ssh = Route { kind: .Ssh, url: "ssh://me@studio:22" }
+    let order = [r.kind for r in preferred_routes([ssh, Route.for_origin("https://studio.tailabc123.ts.net"), Route.for_origin("https://studio.example")])]
+    assert order == [RouteKind.Tailnet, RouteKind.Direct, RouteKind.Ssh]
+    assert preferred_routes([]).len() == 0
+}
+
+test "the settings folder is XDG's when absolute, else under home" {
+    provide { std.sys.Env.Test } {
+        assert config_dir() is .None
+        std.sys.Env.TestControl.set("HOME", "/h")
+        std.sys.Env.TestControl.set("XDG_CONFIG_HOME", "relative")
+        if !std.os.macos() {
+            assert (config_dir() ?? "") == "/h/.config"
+            std.sys.Env.TestControl.set("XDG_CONFIG_HOME", "/x")
+            assert (config_dir() ?? "") == "/x"
+        }
+    }
+}

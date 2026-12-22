@@ -1,0 +1,555 @@
+/// The computers ZLO can connect to, as saved on this one, and the rules every
+/// address and pairing link passes.
+///
+/// `environments.json` (`~/.config/ZLO/`, on macOS `~/Library/Application
+/// Support/ZLO/`) is the Rust app's own file and both apps may be used on one
+/// profile: `{run_local_backend, active, environments: [{environment_id, label,
+/// routes: [{kind, url, remote_port?}]}]}`, never a secret (`kind` is `tailnet`,
+/// `direct` or `ssh`). Device tokens live in `zlo.client.keychain`.
+///
+/// Transport rule, one function for links, saved routes and
+/// `IRONCLAW_DESKTOP_URL` (`check_transport`): https with normal certificate
+/// checks, or plain http to this computer only.
+namespace zlo.client.environments
+
+/// `active` when this computer's own backend is the one in use.
+pub const THIS_MAC: str = "this-mac"
+
+/// How a route reaches its computer.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum RouteKind {
+    /// The `tailscale serve` HTTPS name (`https://studio.tailabc123.ts.net`).
+    Tailnet
+    /// Any other https origin, or this computer's loopback.
+    Direct
+    /// An SSH tunnel to the computer's loopback backend (`ssh://user@host:22`;
+    /// `zlo.client.ssh`). Tried after the others.
+    Ssh
+}
+
+@derive(std.Eq, std.Show)
+pub struct Route {
+    pub kind: RouteKind
+    /// Origin without a trailing slash; `ssh://user@host:port` for `Ssh`.
+    pub url: str
+    /// SSH only: the backend's loopback port on the computer, when not
+    /// `zlo.client.ssh.DEFAULT_BACKEND_PORT`.
+    pub remote_port: Option<u16> = .None
+    /// Learned from the computer's descriptor (`addresses`) while connected, not
+    /// saved by the person: it follows what the computer reports.
+    pub learned: bool = false
+}
+
+/// A route for an origin that already passed `check_transport`.
+pub fn Route.for_origin(origin: str) -> Route {
+    let host = std.text.ascii_lower_str(trim_end_of(host_of(origin), "."))
+    Route { kind: if host.ends_with(".ts.net") { .Tailnet } else { .Direct }, url: origin.clone() }
+}
+
+/// An SSH route (its target already passed `zlo.client.ssh.parse_target`).
+pub fn Route.ssh(target: zlo.client.ssh.SshTarget, remote_port: u16) -> Route {
+    let port: Option<u16> = if remote_port == zlo.client.ssh.DEFAULT_BACKEND_PORT { .None } else { .Some(remote_port) }
+    Route { kind: .Ssh, url: target.to_url(), remote_port: port }
+}
+
+/// What a person reads for this route: the host, or `user@host · SSH`.
+pub fn Route.caption(r: Route) -> str {
+    if !(r.kind is .Ssh) { return host_of(r.url) }
+    let target = zlo.client.ssh.SshTarget.from_url(r.url) ?? return "SSH"
+    "${target.destination()} · SSH"
+}
+
+/// The order routes are tried in: tailnet and direct ones as saved, then SSH (a
+/// tunnel is opened only when nothing else answers).
+pub fn preferred_routes(routes: Vec<Route>) -> Vec<Route> {
+    let out = [r.clone() for r in routes if !(r.kind is .Ssh)]
+    out.append_move([r.clone() for r in routes if r.kind is .Ssh])
+    out
+}
+
+/// One saved computer. No secrets: its token is in the token store under its
+/// `environment_id`.
+@derive(std.Eq, std.Show)
+pub struct SavedEnvironment {
+    pub environment_id: str
+    pub label: str
+    /// In preference order.
+    pub routes: Vec<Route>
+    /// The token store holds a migrated master token (an old `#token=` link), not
+    /// a device token: re-pair for one.
+    pub legacy_token: bool = false
+}
+
+/// Which computer ZLO works on.
+@derive(std.Eq, std.Show)
+pub enum Active { ThisMac, Environment(str) }
+
+priv fn Active.from_wire(raw: str) -> Active {
+    let id = raw.trim()
+    if id.is_empty() || id == THIS_MAC { .ThisMac } else { .Environment(id) }
+}
+
+priv fn Active.to_wire(a: Active) -> str { match a { .ThisMac => THIS_MAC.clone(), .Environment(id) => id.clone() } }
+
+/// `environments.json`.
+@derive(std.Eq, std.Show)
+pub struct Registry {
+    pub run_local_backend: bool = true
+    pub active: Active = .ThisMac
+    pub environments: Vec<SavedEnvironment> = []
+}
+
+// The file's own shape. A `false` flag is left out, as the Rust app does, which
+// `omit_empty` can only do for an `Option`.
+
+@derive(std.Json)
+priv struct FileRoute {
+    kind: RouteKind
+    @std.Json(omit_empty: true)
+    learned: Option<bool>
+    url: str
+    @std.Json(omit_empty: true)
+    remote_port: Option<u16>
+}
+
+@derive(std.Json)
+priv struct FileEnvironment {
+    environment_id: str
+    label: str
+    routes: Vec<FileRoute>
+    @std.Json(omit_empty: true)
+    legacy_token: Option<bool>
+}
+
+@derive(std.Json)
+priv struct RegistryFile {
+    run_local_backend: bool = true
+    active: str = ""
+    environments: Vec<FileEnvironment> = []
+}
+
+priv fn flag(on: bool) -> Option<bool> { if on { .Some(true) } else { .None } }
+
+pub fn Registry.to_json(r: Registry) -> str {
+    let environments = [FileEnvironment {
+        environment_id: e.environment_id.clone(),
+        label: e.label.clone(),
+        routes: [FileRoute { kind: x.kind, learned: flag(x.learned), url: x.url.clone(), remote_port: x.remote_port } for x in e.routes],
+        legacy_token: flag(e.legacy_token),
+    } for e in r.environments]
+    std.json.encode_pretty(RegistryFile { run_local_backend: r.run_local_backend, active: r.active.to_wire(), environments })
+}
+
+pub fn Registry.from_json(text: str) -> Registry fails { std.json.Bad } {
+    let file = std.json.decode<RegistryFile>(text)?
+    let environments = [SavedEnvironment {
+        environment_id: e.environment_id.clone(),
+        label: e.label.clone(),
+        routes: [Route { kind: x.kind, learned: x.learned ?? false, url: x.url.clone(), remote_port: x.remote_port } for x in e.routes],
+        legacy_token: e.legacy_token ?? false,
+    } for e in file.environments]
+    environments.dedup_by({ a, b => a.environment_id == b.environment_id })
+    // An active id with no entry is a problem the connect screen shows (never a
+    // silent switch), so it stays as written.
+    Registry { run_local_backend: file.run_local_backend, active: Active.from_wire(file.active), environments }
+}
+
+pub fn Registry.get(r: Registry, environment_id: str) -> Option<SavedEnvironment> {
+    for e in r.environments {
+        if e.environment_id == environment_id { return .Some(e.clone()) }
+    }
+    .None
+}
+
+priv fn Registry.place_of(r: Registry, environment_id: str) -> Option<u64> {
+    r.environments.find_index({ e => e.environment_id == environment_id })
+}
+
+/// Another saved computer reached at the same MagicDNS origin (name and port) as
+/// `env`: the same backend under a new environment id (ZLO reinstalled there, so
+/// it made a new identity). Two backends on one machine (`:443` and `:8443`, dev
+/// and installed) are different computers and never match.
+pub fn Registry.same_host(r: Registry, env: SavedEnvironment) -> Option<SavedEnvironment> {
+    let origin = tailnet_origin(env) ?? return .None
+    for e in r.environments {
+        if e.environment_id == env.environment_id { continue }
+        if tailnet_origin(e) is .Some(theirs) && theirs == origin { return .Some(e.clone()) }
+    }
+    .None
+}
+
+/// `upsert`, replacing a saved computer at the same MagicDNS name instead of
+/// keeping a dead duplicate next to the new one. The focus follows. Answers the
+/// replaced computer's id (its token is the caller's to delete).
+pub fn Registry.upsert_replacing(mut r: Registry, env: SavedEnvironment) -> Option<str> {
+    let known = r.place_of(env.environment_id) is .Some(_)
+    let twin: Option<SavedEnvironment> = if known { .None } else { r.same_host(env) }
+    let .Some(old) = twin else { r.upsert(env); return .None }
+    // Keep its place in the list.
+    if r.place_of(old.environment_id) is .Some(at) { r.environments[at] = env.clone() }
+    if r.active == Active.Environment(old.environment_id.clone()) { r.active = .Environment(env.environment_id.clone()) }
+    .Some(old.environment_id.clone())
+}
+
+/// Adds or replaces by id (a re-pair refreshes label and routes).
+pub fn Registry.upsert(mut r: Registry, env: SavedEnvironment) {
+    match r.place_of(env.environment_id) {
+        .Some(at) => r.environments[at] = env.clone()
+        .None => r.environments.push(env.clone())
+    }
+}
+
+/// Replaces `environment_id`'s learned routes with `addresses` (what its
+/// descriptor reports now). Saved routes are never touched; a learned route that
+/// duplicates one is skipped; each must pass the transport rule. Learned routes
+/// sit after the person's tailnet and direct ones and before SSH. Answers whether
+/// anything changed.
+pub fn Registry.learn_routes(mut r: Registry, environment_id: str, addresses: [str]) -> bool {
+    let at = r.place_of(environment_id) ?? return false
+    let old = r.environments[at].routes.clone()
+    let learned: Vec<Route> = []
+    for raw in addresses {
+        // Plain-http tailnet addresses are kept; each connect checks them with
+        // `check_learned_transport` against the live peer list.
+        let checked = try check_transport(raw)
+        let origin = match checked {
+            .Ok(origin) => origin.clone()
+            .Err(.PlainHttp) => {
+                if !is_tailnet(host_of(raw)) { continue }
+                trim_end_of(raw.trim(), "/")
+            }
+            .Err(_) => continue
+        }
+        let known = false
+        for x in old { if !x.learned && x.url == origin { known = true } }
+        for x in learned { if x.url == origin { known = true } }
+        if known { continue }
+        let route = Route.for_origin(origin)
+        route.learned = true
+        learned.push(route)
+    }
+    if [x.clone() for x in old if x.learned] == learned { return false }
+    let routes = [x.clone() for x in old if !x.learned && !(x.kind is .Ssh)]
+    routes.append_move(learned)
+    routes.append_move([x.clone() for x in old if !x.learned && x.kind is .Ssh])
+    r.environments[at].routes = routes
+    true
+}
+
+/// Drops a computer; an active one hands over to this one.
+pub fn Registry.remove(mut r: Registry, environment_id: str) {
+    r.environments.retain({ e => e.environment_id != environment_id })
+    if r.active == Active.Environment(environment_id.clone()) { r.active = .ThisMac }
+}
+
+/// Whether ZLO should run (start, restart) the backend on this computer. Decided
+/// by the "Run IronClaw on this Mac" switch alone: the backend here stays up as a
+/// peer even while another computer has the focus.
+pub fn Registry.runs_local_backend(r: Registry) -> bool { r.run_local_backend }
+
+// ── files ────────────────────────────────────────────────────────────────
+
+/// The person's settings folder: `$XDG_CONFIG_HOME` when it is absolute, else
+/// `~/.config`; on macOS `~/Library/Application Support`. Read it once at startup.
+pub fn config_dir() -> Option<str> needs { std.sys.Env } {
+    let home = std.sys.Env.var_non_empty("HOME")
+    if std.os.target() is .MacOs {
+        let home = home ?? return .None
+        return .Some(std.path.join(home, "Library/Application Support"))
+    }
+    if std.sys.Env.var_non_empty("XDG_CONFIG_HOME") is .Some(dir) {
+        if dir.starts_with("/") { return .Some(dir.clone()) }
+    }
+    let home = home ?? return .None
+    .Some(std.path.join(home, ".config"))
+}
+
+pub fn registry_file(config_dir: str) -> str { std.path.join(config_dir, "ZLO/environments.json") }
+
+/// The old single-computer file (url + master token), migrated once.
+pub fn legacy_file(config_dir: str) -> str { std.path.join(config_dir, "ZLO/gateway.json") }
+
+priv fn unreadable(what: str, path: str, why: str) -> zlo.client.Failure {
+    zlo.client.Failure.config("ZLO could not read $what ($path): $why")
+}
+
+/// The text at `path`; nothing when there is no such file.
+priv fn read_if_there(path: str, what: str) -> Option<str> needs { std.sys.Fs } fails { zlo.client.Failure } {
+    try { .Some(std.sys.Fs.read_text(path)?) } catch {
+        std.sys.IoError { kind: std.sys.IoKind.NotFound, .. } => .None
+        std.sys.IoError { kind, .. } => fail unreadable(what, path, kind.message())
+        std.Malformed { .. } => fail unreadable(what, path, "it is not text")
+    }
+}
+
+/// Reads the registry. A missing file is nothing (the default, this computer); an
+/// unreadable one is a failure the caller shows.
+pub fn load_registry(path: str) -> Option<Registry> needs { std.sys.Fs } fails { zlo.client.Failure } {
+    let what = "its list of computers"
+    let text = read_if_there(path, what)? ?? return .None
+    let registry = Registry.from_json(text) catch { e => fail unreadable(what, path, e.format()) }
+    .Some(registry)
+}
+
+/// Writes the registry: a temporary file beside it, synced and renamed over the
+/// old one, so a crash never leaves half a list.
+pub fn save_registry(path: str, r: Registry) needs { std.sys.Fs } fails { zlo.client.Failure } {
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+        std.sys.Fs.write_durable(path, r.to_json(), .Ordered)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail zlo.client.Failure.config("ZLO could not save its list of computers: ${kind.message()}")
+    }
+}
+
+/// The old `gateway.json`. No `Show`: it holds a master token.
+@derive(std.Json, std.Eq)
+pub struct LegacyGateway { pub url: str, pub token: str }
+
+/// Nothing when there is nothing to migrate.
+pub fn load_legacy(path: str) -> Option<LegacyGateway> needs { std.sys.Fs } fails { zlo.client.Failure } {
+    let what = "the paired computer"
+    let text = read_if_there(path, what)? ?? return .None
+    let legacy = std.json.decode<LegacyGateway>(text) catch { e => fail unreadable(what, path, e.format()) }
+    .Some(legacy)
+}
+
+/// The routes a migrated or legacy-linked computer gets: its `tailscale serve`
+/// URL first, then the old address if it still passes the transport rule. Empty
+/// when neither does.
+pub fn routes_for(old_origin: str, d: zlo.client.environment_access.EnvironmentDescriptor) -> Vec<Route> {
+    let routes: Vec<Route> = []
+    if d.tailnet_url is .Some(tailnet) {
+        if (try check_transport(tailnet)) is .Ok(origin) { routes.push(Route { kind: .Tailnet, url: origin.clone() }) }
+    }
+    if (try check_transport(old_origin)) is .Ok(origin) {
+        if routes.len() == 0 || routes[0].url != origin { routes.push(Route.for_origin(origin)) }
+    }
+    routes
+}
+
+// ── transport rule ───────────────────────────────────────────────────────
+
+@derive(Copy, Eq, Show)
+pub enum TransportError { NotAUrl, BadHost, PlainHttp }
+
+/// The words a person reads.
+pub fn TransportError.message(e: TransportError) -> str {
+    match e {
+        .NotAUrl => "Paste the whole address, starting with https://."
+        .BadHost => "The address is not a computer's address."
+        .PlainHttp => {
+            let this = zlo.client.os_words.THIS_COMPUTER
+            "Plain http is allowed only to $this. Use the computer's https address (its Tailscale name), or a pairing code."
+        }
+    }
+}
+
+/// The one transport rule: `https://` anywhere, `http://` only to loopback. (A
+/// learned plain-http tailnet route passes `check_learned_transport` instead.)
+/// Answers the origin: `scheme://authority`, lowercase scheme, no path.
+pub fn check_transport(url: str) -> str fails { TransportError } {
+    let url = url.trim()
+    let mark = url.find("://") ?? fail .NotAUrl
+    let scheme = std.text.ascii_lower_str(url[..mark].clone())
+    if scheme != "http" && scheme != "https" { fail .NotAUrl }
+    let authority = authority_of(url)
+    if authority.is_empty() || authority.contains("@") || has_whitespace(authority) || host_of(authority).is_empty() {
+        fail .BadHost
+    }
+    if scheme == "http" && !is_loopback(host_of(authority)) { fail .PlainHttp }
+    "$scheme://$authority"
+}
+
+/// A learned route's transport: `check_transport`, or plain http to an address in
+/// Tailscale's range that this computer's tailnet lists as a peer right now. The
+/// range alone proves nothing (other CGNAT VPNs share it); the peer list does,
+/// and WireGuard encrypts that hop.
+pub fn check_learned_transport(url: str, tailnet_peers: [std.sys.IpAddr]) -> str fails { TransportError } {
+    let checked = try check_transport(url)
+    match checked {
+        .Ok(origin) => origin.clone()
+        .Err(.PlainHttp) => {
+            let host = host_of(url)
+            let ip = std.sys.IpAddr.parse(host) ?? fail .PlainHttp
+            if !is_tailnet(host) { fail .PlainHttp }
+            for peer in tailnet_peers {
+                if peer == ip { return "http://${authority_of(url)}" }
+            }
+            fail .PlainHttp
+        }
+        .Err(other) => fail other
+    }
+}
+
+/// A Tailscale address: 100.64.0.0/10, or fd7a:115c:a1e0::/48.
+pub fn is_tailnet(host: str) -> bool {
+    let ip = std.sys.IpAddr.parse(host) ?? return false
+    match ip {
+        .V4(v4) => { let o = v4.octets(); o[0] == 100 && o[1] >= 64 && o[1] < 128 }
+        .V6(v6) => { let o = v6.octets(); o[0] == 0xfd && o[1] == 0x7a && o[2] == 0x11 && o[3] == 0x5c && o[4] == 0xa1 && o[5] == 0xe0 }
+    }
+}
+
+pub fn is_loopback(host: str) -> bool {
+    if std.text.ascii_lower_str(host) == "localhost" { return true }
+    let ip = std.sys.IpAddr.parse(host) ?? return false
+    match ip { .V4(v4) => v4.octets()[0] == 127, .V6(v6) => v6 == std.sys.Ipv6Addr.LOCALHOST }
+}
+
+/// The MagicDNS origin a saved computer is reached by (a tailnet route the person
+/// saved, not a learned one) as `host:port`: lowercase, without a trailing `.`,
+/// the scheme's default port written out.
+pub fn tailnet_origin(env: SavedEnvironment) -> Option<str> {
+    let at = env.routes.find_index({ r => r.kind is .Tailnet && !r.learned })?
+    let url = env.routes[at].url.clone()
+    let host = std.text.ascii_lower_str(trim_end_of(host_of(url), "."))
+    if host.is_empty() { return .None }
+    let plain = std.text.ascii_lower_str(url).starts_with("http://")
+    let port = port_of(url) ?? if plain { 80u16 } else { 443u16 }
+    .Some("$host:${port}")
+}
+
+/// `https://studio.ts.net:8443/x` answers `studio.ts.net:8443`.
+priv fn authority_of(url: str) -> str {
+    let rest = after(url, "://") ?? url.clone()
+    let end = std.text.find_byte_from(rest, 0, { b => b == '/' || b == '?' || b == '#' }) ?? rest.len()
+    rest[..end].clone()
+}
+
+/// What follows the first `mark` in `s`.
+priv fn after(s: str, mark: str) -> Option<str> {
+    let at = s.find(mark) ?? return .None
+    .Some(s[at + mark.len()..].clone())
+}
+
+/// The port an address names; nothing when it names none.
+pub fn port_of(url: str) -> Option<u16> {
+    let authority = authority_of(url)
+    let after = if authority.starts_with("[") {
+        let end = authority.find("]") ?? return .None
+        authority[end + 1..].clone()
+    } else {
+        let colon = authority.find(":") ?? return .None
+        authority[colon..].clone()
+    }
+    let n = std.text.parse_u64(after.trim_start().strip_prefix(":") ?? return .None) ?? return .None
+    if n > 65_535 { .None } else { .Some(n.to_u16()) }
+}
+
+/// `https://studio.ts.net:8443/x` answers `studio.ts.net`.
+pub fn host_of(url: str) -> str {
+    let authority = authority_of(url)
+    if authority.starts_with("[") {
+        let end = authority.find("]") ?? authority.len()
+        return authority[1..end].clone()
+    }
+    let end = authority.find(":") ?? authority.len()
+    authority[..end].clone()
+}
+
+/// `s` without the `cut`s at its end.
+pub fn trim_end_of(s: str, cut: str) -> str {
+    let end = s.len()
+    while end >= cut.len() && s[..end].ends_with(cut) { end -= cut.len() }
+    s[..end].clone()
+}
+
+priv fn has_whitespace(s: str) -> bool {
+    for c in s.chars() { if std.text.is_whitespace(c) { return true } }
+    false
+}
+
+// ── pairing input ────────────────────────────────────────────────────────
+
+/// What a person pasted into "Add a computer". No `Show`: it holds a secret.
+@derive(std.Eq)
+pub enum PairingInput {
+    /// `https://host/pair#code=…` (`origin` set) or a bare code.
+    Code { origin: Option<str>, code: str }
+    /// The legacy `…#token=` link: a master token.
+    LegacyToken { origin: str, token: str }
+}
+
+@derive(Copy, Eq, Show)
+pub enum PairingInputError { Unrecognized, BadCode, NoCode, Transport(TransportError) }
+
+/// The words a person reads.
+pub fn PairingInputError.message(e: PairingInputError) -> str {
+    match e {
+        .Unrecognized => "Paste a pairing link (https://…/pair#code=…) or a code like 7KQ2-M9XD-4TRA."
+        .BadCode => "A pairing code has 12 letters and digits, like 7KQ2-M9XD-4TRA."
+        .NoCode => "The link has no code. It ends in #code=…"
+        .Transport(t) => t.message()
+    }
+}
+
+/// Reads a pasted link or code. A link's origin passes `check_transport`.
+pub fn parse_pairing_input(raw: str) -> PairingInput fails { PairingInputError } {
+    let raw = raw.trim()
+    if raw.is_empty() { fail .Unrecognized }
+    if !raw.contains("://") {
+        if normalize_code(raw) is .Some(code) { return .Code { origin: .None, code: code.clone() } }
+        if raw.contains("/") || raw.contains("#") || raw.contains(".") || raw.contains(":") { fail .Unrecognized }
+        fail .BadCode
+    }
+    let origin = check_transport(raw) catch { e => fail .Transport(e) }
+    let fragment = after(raw, "#") ?? ""
+    if fragment_field(fragment, "code=") is .Some(typed) {
+        return .Code { origin: .Some(origin), code: normalize_code(typed) ?? fail .BadCode }
+    }
+    if fragment_field(fragment, "token=") is .Some(token) { return .LegacyToken { origin, token: token.clone() } }
+    fail .NoCode
+}
+
+priv fn fragment_field(fragment: str, name: str) -> Option<str> {
+    for part in fragment.split("&") {
+        if !part.starts_with(name) { continue }
+        let value = part[name.len()..].trim()
+        return if value.is_empty() { .None } else { .Some(value) }
+    }
+    .None
+}
+
+/// Any case, with or without dashes or spaces, as `XXXX-XXXX-XXXX`.
+pub fn normalize_code(raw: str) -> Option<str> {
+    let code = zlo.client.environment_access.normalize_pairing_code(raw)?
+    .Some(zlo.client.environment_access.display_pairing_code(code))
+}
+
+/// The link a pairing code is shared as.
+pub fn pairing_link(origin: str, code: str) -> str { "${trim_end_of(origin, "/")}/pair#code=$code" }
+
+// ── descriptor check ─────────────────────────────────────────────────────
+
+/// Why a descriptor blocks the connection.
+@derive(std.Eq, std.Show)
+pub enum DescriptorProblem {
+    DifferentMachine { expected: str, found: str }
+    UpdateApp { label: str }
+    UpdateBackend { label: str }
+}
+
+/// The words a person reads.
+pub fn DescriptorProblem.message(p: DescriptorProblem) -> str {
+    match p {
+        .DifferentMachine { expected, found } => "This address reaches a different machine ($found), not $expected."
+        .UpdateApp { label } => "$label runs a newer ZLO than this one understands. Update ZLO here."
+        .UpdateBackend { label } => "ZLO on $label is older than this one. Update ZLO on $label."
+    }
+}
+
+/// Every connect: the id must match the saved computer's (when there is one) and
+/// the protocol must be ours.
+pub fn check_descriptor(d: zlo.client.environment_access.EnvironmentDescriptor, expected: Option<SavedEnvironment>)
+    fails { DescriptorProblem } {
+    if expected is .Some(saved) {
+        if d.environment_id != saved.environment_id {
+            fail .DifferentMachine { expected: saved.label.clone(), found: d.label.clone() }
+        }
+    }
+    let ours = zlo.client.environment_access.ENVIRONMENT_PROTOCOL_VERSION
+    if d.protocol_version > ours { fail .UpdateApp { label: d.label.clone() } }
+    if d.protocol_version < ours { fail .UpdateBackend { label: d.label.clone() } }
+}
