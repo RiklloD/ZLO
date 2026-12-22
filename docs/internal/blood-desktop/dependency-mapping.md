@@ -1,0 +1,36 @@
+# What stands in place of the Rust crates
+
+| Rune app uses | Blood app uses | Note |
+|---|---|---|
+| `rune`, `rune-kit` (UI, Markdown, mermaid, math) | Blood's `ui` 0.0.19 (patched), `md`, and `zlo.kit` | Linux: X11 and Wayland over wgpu-native; macOS: Metal |
+| `rune-knobs` (tuning panel) | see `inventory/settings.md` | |
+| `rune-notify` | the system's own notification command or bus | |
+| `rune-update` | see `inventory/inbox-and-frame.md` | |
+| `reqwest` with `rustls` | Blood's `http` + `zlo.tls` | TLS is the operating system's library, not Blood's own, which calls itself unaudited |
+| `eventsource-stream` | Blood's `http` SSE reader | Refuses lines above 1 MiB; the app then reads the timeline |
+| `serde`, `serde_json` | `std.Json` derive | Fields that may be missing need a declared default |
+| `ironclaw_product_contracts`, `ironclaw_host_api`, `ironclaw_extension_contracts` | wire types in `client/*.blood` | Ported by hand, checked by decoding real answers: a contract change no longer fails the build here |
+| `ironclaw_config` | `client/connection.blood` | Same rules for finding the data folder; it only reads, and never migrates |
+| `tokio`, `futures` | `std.tasks` on threads | 24 fixed workers, channels, cancel sources |
+| `chrono`, `iana-time-zone` | `Stamp` (milliseconds), `std.time` | |
+| `image`, `qrcode` | Blood's `image`, `svg`; QR in `app/computers/` | |
+| `toml` | Blood's `toml` | Reads the gateway's `config.toml`, never writes it |
+| `uuid`, `base64`, `dirs` | `std` | |
+
+## Exceptions: native code
+
+The app is Blood throughout. Native code outside Blood's own `ui` host is limited to what the language or its
+library cannot do, and is written down here:
+
+| What | Where | Why |
+|---|---|---|
+| TLS shim, C | `tls/tls_shim.c` | An audited TLS library is a hard requirement. Seven functions; it can only make verified connections |
+| A pipe and `fcntl` | `host/host.blood` | Wakes the window from a worker |
+| Window host changes, C | `patches/0001-ui-linux-host.patch` | Moving, resizing and naming a window that draws its own title bar |
+
+Not used: the Rust client through FFI, hidden Rust processes, web views, Electron, Tauri.
+
+## Build-time tools
+
+clang and lld (Blood's linker step), the Blood compiler, and on Linux wgpu-native v29.0.1.1. All versions are
+pinned in `bootstrap.sh`, with checksums for what it downloads.
