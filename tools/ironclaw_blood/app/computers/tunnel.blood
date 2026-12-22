@@ -26,9 +26,9 @@ pub enum Msg { Opened { key: str, got: Result<u16, zlo.client.ssh.SshError> } }
 pub fn key(target: zlo.client.ssh.SshTarget, remote_port: u16) -> str { "${target.to_url()} -> ${remote_port}" }
 
 /// The tunnels in `all` that nothing needs any more, for `keep` the ones connections go through.
-pub fn unneeded(all: [Tunnel], keep: [str]) -> Vec<str> { [t.key.clone() for t in all if t.holds == 0 && !keep.contains(t.key)] }
+pub fn unneeded(all: [Tunnel], keep: [str]) -> Vec<str> { [t.key.clone() for t in all if t.holds == 0 && !keep.any({ k => k == t.key })] }
 
-fn tell(msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, key: str, got: Result<u16, zlo.client.ssh.SshError>) -> bool needs { zlo.host.Pipe } {
+fn tell(msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, key: str, move got: Result<u16, zlo.client.ssh.SshError>) -> bool needs { zlo.host.Pipe } {
     zlo.crew.tell(msgs, wake, .Computers(.Tunnel(.Opened { key: key.clone(), got })))
 }
 

@@ -12,6 +12,8 @@ priv const DAY_MS: i64 = 86_400_000
 /// A one-time code made here for another computer to redeem. No `Show`.
 pub struct Code { pub code: str, pub access: zlo.client.environment_access.PeerLinkAccess, pub expires_ms: i64 }
 
+@derive(Eq) pub struct Ending { pub id: str = "", pub task: str = "" }
+
 pub struct Part {
     pub links: Option<Result<Vec<zlo.client.peer.PeerLinkSummary>, str>> = .None
     pub loading: bool = false
@@ -33,7 +35,7 @@ pub struct Part {
     /// The spend caps as typed.
     pub caps: Map<str, str> = Map.new()
     /// The computer and the task being ended.
-    pub ending: (str, str) = ("", "")
+    pub ending: Ending = Ending {}
 }
 
 pub enum Msg {
@@ -80,7 +82,7 @@ fn next_preference(p: zlo.client.peer.BalancePreference) -> zlo.client.peer.Bala
 
 /// The next largest machine after `now`: any, the smallest, ... the largest, any.
 pub fn next_machine(now: Option<str>, machines: [str]) -> str {
-    let at = if now is .Some(m) { machines.find_index({ x => x == m }) } else { .None }
+    let at: Option<u64> = if now is .Some(m) { machines.find_index({ x => x == m }) } else { .None }
     let next = if at is .Some(i) { i + 1 } else { 0 }
     if next < machines.len() { machines[next].clone() } else { "any" }
 }
@@ -233,13 +235,13 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Limits { generation, id, limits } => if generation == live { if limits is .Some(l) { set_limits(mut s, id, l) } else { let _ = s.computers.linked.limits.shift_remove(id) } }
         .LimitsSet { generation, id, got } => if generation == live { match got { .Ok(l) => set_limits(mut s, id, l), .Err(f) => s.computers.linked.error = f.message.clone() } }
         .End { id, task } => {
-            if !s.computers.linked.ending.1.is_empty() { return }
-            s.computers.linked.ending = (id.clone(), task.clone())
+            if !s.computers.linked.ending.task.is_empty() { return }
+            s.computers.linked.ending = Ending { id: id.clone(), task: task.clone() }
             go(mut s, { generation, client => .End { generation, client: client.clone(), id: id.clone(), task: task.clone() } })
         }
         .Ended { generation, id, why } => {
             if generation != live { return }
-            s.computers.linked.ending = ("", "")
+            s.computers.linked.ending = Ending {}
             if !why.is_empty() { s.computers.linked.error = why }
             load_tasks(mut s, id)
         }

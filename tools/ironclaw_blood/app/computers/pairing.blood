@@ -203,7 +203,7 @@ fn busy(s: zlo.State) -> bool { !s.computers.pair.busy.is_empty() }
 /// "Pair": a pasted link or code.
 fn submit(mut s: zlo.State) {
     if busy(s) { return }
-    let input = zlo.client.environments.parse_pairing_input(s.computers.pair.input) catch { e => s.computers.pair.error = e.message(); return }
+    let input = zlo.client.environments.parse_pairing_input(s.computers.pair.input) catch { e => { s.computers.pair.error = e.message(); return } }
     match input {
         .Code { origin: .Some(origin), code } => pair(mut s, origin, .Switch, .Code { origin: origin.clone(), code })
         .Code { origin: .None, code } => {
@@ -265,7 +265,7 @@ pub fn paired(mut s: zlo.State, move got: Result<zlo.client.environments.SavedEn
     if replaced is .Some(old) { zlo.computers.forget(mut s, old) }
     zlo.computers.save(mut s)
     if !(after is .Back) { zlo.computers.offer.undismiss(mut s, id) }
-    s.computers.problems.remove_quiet(id)
+    let _ = s.computers.problems.shift_remove(id)
     // Paired anew: a refused token may be replaced quietly once more.
     s.computers.repaired.retain { k => k != id }
     if !(after is .Switch) && !was_in_use {
@@ -367,7 +367,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Submit => submit(mut s)
         .SubmitSsh => {
             if busy(s) { return }
-            let target = zlo.client.ssh.parse_target(s.computers.pair.ssh_input) catch { e => s.computers.pair.error = e.message(); return }
+            let target = zlo.client.ssh.parse_target(s.computers.pair.ssh_input) catch { e => { s.computers.pair.error = e.message(); return } }
             s.computers.pair.busy = target.destination()
             s.computers.pair.after = .Switch
             s.computers.pair.error = ""
@@ -464,7 +464,7 @@ fn access_done(mut s: zlo.State, on: bool, got: Result<Option<Enabled>, str>) {
                     .None => "Remote access is on."
                 }
             }
-            if restart && !zlo.engine.restart(mut s) {
+            if restart && !zlo.computers.engine_restart(mut s) {
                 s.computers.pair.access.note = zlo.client.os_words.mac_or("Restart ZLO's backend on this Mac to finish (it was not started by ZLO).", "Restart ZLO's backend on this computer to finish (it was not started by ZLO).")
             }
             s.later("computers-look", if restart { 1_000 } else { 0 }, .Computers(.Pair(.Look { on, left: 3 })))

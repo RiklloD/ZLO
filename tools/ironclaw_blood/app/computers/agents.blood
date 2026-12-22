@@ -37,7 +37,7 @@ pub struct Row {
     pub phase: Phase = .Pending
     pub running: bool = false
     /// The connections it was last checked on: this computer's and that one's.
-    on: (u64, u64) = (0, 0)
+    on: zlo.computers.Ends = zlo.computers.Ends {}
     due: bool = false
     asked: bool = false
     failures: u64 = 0
@@ -46,9 +46,9 @@ pub struct Row {
 
 pub struct Part { pub rows: Map<str, Row> = Map.new() }
 
-pub enum Msg { Link { key: str }, Checked { key: str, on: (u64, u64), got: Result<zlo.client.peer_link_pair.BothWays, zlo.client.Failure> } }
+pub enum Msg { Link { key: str }, Checked { key: str, on: zlo.computers.Ends, got: Result<zlo.client.peer_link_pair.BothWays, zlo.client.Failure> } }
 
-pub enum Job { Check { key: str, on: (u64, u64), here: zlo.client.Client, there: zlo.client.Client, make: Make } }
+pub enum Job { Check { key: str, on: zlo.computers.Ends, here: zlo.client.Client, there: zlo.client.Client, make: Make } }
 
 /// The person removed the link with `key`, or the computer: never linked again on its own.
 pub fn unlinked(mut s: zlo.State, key: str) {
@@ -69,7 +69,7 @@ pub fn forgotten(mut s: zlo.State, gone: str) {
 pub fn front(mut s: zlo.State) {
     for key in s.computers.agents.rows.keys() {
         let r = s.computers.agents.rows.lookup(key) ?? continue
-        if !r.running && blocked(r.phase) && r.retry_ms <= s.wall_ms { s.computers.agents.rows.insert(key, Row { due: true, ..r }) }
+        if !r.running && blocked(r.phase) && r.retry_ms <= s.wall_ms { s.computers.agents.rows.insert(key.clone(), Row { due: true, ..r.clone() }) }
     }
     sync(mut s)
 }
@@ -84,7 +84,7 @@ pub fn sync(mut s: zlo.State) {
     let mine = lines[at].generation
     for l in lines {
         if l.key == zlo.peers.THIS { continue }
-        let on = (mine, l.generation)
+        let on = zlo.computers.Ends { here: mine, there: l.generation }
         let row = s.computers.agents.rows.lookup(l.key) ?? Row {}
         // A connection was replaced: what was learned on the old one is checked again.
         if row.on != on { row.running = false; row.phase = .Pending }

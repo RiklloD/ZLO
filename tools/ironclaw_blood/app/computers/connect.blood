@@ -71,7 +71,7 @@ pub struct Ask {
 /// Whether nothing answered at all, as against an answer nobody likes.
 pub fn no_answer(f: zlo.client.Failure) -> bool { f.kind is .NotThere | .TooLate | .CutOff }
 
-fn give_up(problem: Problem) -> Outcome { .Failed { problem, repaired: false } }
+fn give_up(move problem: Problem) -> Outcome { .Failed { problem, repaired: false } }
 
 pub fn environment(a: Ask) -> Outcome needs { zlo.crew.Hands, std.sys.Fs } {
     let label = a.env.label
@@ -103,7 +103,7 @@ pub fn environment(a: Ask) -> Outcome needs { zlo.crew.Hands, std.sys.Fs } {
             } else { "$label is not on your tailnet right now. Check that it is awake and that Tailscale is on there." })
         }
     }
-    let knock = race(doors, .Some(a.env))
+    let knock = race(doors, .Some(a.env.clone()))
     if knock.won is .Some(w) { return enter(a, token, w.origin, w.descriptor, w.rank, "") }
     // The least preferred failure speaks, as when they were tried in order.
     let worst: Option<u64> = .None
@@ -140,7 +140,7 @@ fn through(a: Ask, token: zlo.client.Token, route: zlo.client.environments.Route
 }
 
 fn entering(a: Ask, token: zlo.client.Token, origin: str, d: zlo.client.environment_access.EnvironmentDescriptor, rank: u64, tunnel: str) -> Outcome needs { zlo.crew.Hands, std.sys.Fs } {
-    zlo.client.environments.check_descriptor(d, .Some(a.env)) catch { e => return give_up(.Blocked(e.message())) }
+    zlo.client.environments.check_descriptor(d, .Some(a.env.clone())) catch { e => return give_up(.Blocked(e.message())) }
     enter(a, token, origin, d, rank, tunnel)
 }
 
@@ -150,14 +150,14 @@ pub fn client_at(origin: str, token: zlo.client.Token) -> zlo.client.Client {
 }
 
 fn enter(a: Ask, token: zlo.client.Token, origin: str, d: zlo.client.environment_access.EnvironmentDescriptor, rank: u64, tunnel: str) -> Outcome needs { zlo.crew.Hands, std.sys.Fs } {
-    let first = read(client_at(origin, token), .Some(d))
+    let first = read(client_at(origin, token), .Some(d.clone()))
     let refused: zlo.client.Failure = match move first { .Ok(r) => return .Reached(Reached { rank, tunnel: tunnel.clone(), ..move r }), .Err(f) => f }
     let one_click = d.pairing.list.contains(.TailnetIdentity)
     if refused.status == 401u16 && one_click && a.repair is .Some(me) {
         // The answer must come from the same computer.
         let again = try zlo.client.pairing.by_tailnet(origin, me)
         if move again is .Ok(p) && p.environment.environment_id == a.env.environment_id && (try a.tokens.set(a.env.environment_id, p.token)) is .Ok(_) {
-            match (move read(client_at(origin, p.token), .Some(d))) {
+            match (move read(client_at(origin, p.token), .Some(d.clone()))) {
                 .Ok(r) => return .Reached(Reached { rank, tunnel: tunnel.clone(), repaired: true, ..move r })
                 .Err(f) => return .Failed { problem: problem_of(a.env.label, f), repaired: true }
             }
@@ -245,7 +245,7 @@ pub fn race(doors: [Door], expected: Option<zlo.client.environments.SavedEnviron
     let token = stop.token()
     let asked = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
     scope {
-        for d in doors { asked.push_linear(fork { ask(d, expected, token, ended) }) }
+        for i in 0..doors.len() { asked.push_linear(fork { ask(doors[i], expected, token, ended) }) }
         Vec.drain_with(move asked, { move t => std.tasks.Task.join_ok(move t) })
     }
     std.tasks.CancelSource.close(move stop)
@@ -253,7 +253,7 @@ pub fn race(doors: [Door], expected: Option<zlo.client.environments.SavedEnviron
 }
 
 priv fn ask(d: Door, expected: Option<zlo.client.environments.SavedEnvironment>, stop: std.tasks.CancelToken, ended: std.sync.Mutex<Knock>) needs { zlo.client.Wire } {
-    let got = try zlo.client.environment_calls.descriptor_of(d.origin, DESCRIPTOR_MS, stop)
+    let got = try zlo.client.environment_calls.descriptor_of(d.origin, DESCRIPTOR_MS, .Some(stop))
     let why: zlo.client.Failure = match got {
         .Err(f) => f.clone()
         .Ok(found) => match (try zlo.client.environments.check_descriptor(found, expected)) {
@@ -278,8 +278,8 @@ pub fn better(env: zlo.client.environments.SavedEnvironment, tokens: zlo.client.
     for i in 0..std.num.min<u64>(rank, routes.len()) {
         let r = routes[i]
         if r.kind is .Ssh { continue }
-        let origin = (if r.learned { zlo.client.environments.check_learned_transport(r.url, peers) } else { zlo.client.environments.check_transport(r.url) }) catch { _ => continue }
-        let knock = race([Door { rank: i, origin: origin.clone() }], .Some(env))
+        let origin: str = try { if r.learned { zlo.client.environments.check_learned_transport(r.url, peers)? } else { zlo.client.environments.check_transport(r.url)? } } catch { _ => continue }
+        let knock = race([Door { rank: i, origin: origin.clone() }], .Some(env.clone()))
         if knock.won is .None { continue }
         if (try client_at(origin, token).get<zlo.client.wire.SessionInfo>("${zlo.client.V2}/session")) is .Ok(_) { return true }
     }

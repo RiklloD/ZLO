@@ -108,7 +108,7 @@ pub fn open_linked(mut s: zlo.State, key: str, label: str, thread: str) -> Optio
 
 priv fn move_to(mut s: zlo.State, key: str) {
     if ready(s, key) || s.fixture { return }
-    s.computers.problems.remove_quiet(key)
+    let _ = s.computers.problems.shift_remove(key)
     if hand_over(mut s, key) { return }
     if s.conn is .Ready && s.computers.focus.key == key {
         // Back to the one still in use: the switch under way is off.
@@ -120,6 +120,19 @@ priv fn move_to(mut s: zlo.State, key: str) {
     adopt_pick(mut s, key)
     s.link.attempt = 0
     s.link.since_ns = std.num.max<u64>(s.now_ns, 1)
+    zlo.link.on(mut s, .Again)
+}
+
+/// On to `key` where the computer in use is gone: removed, or its engine stopped. Nothing of it
+/// is kept.
+pub fn leave_for(mut s: zlo.State, key: str) {
+    s.computers.navigation += 1
+    s.computers.open_there = .None
+    s.computers.focus.client = .None
+    if hand_over(mut s, key) { return }
+    s.conn = .Connecting
+    adopt_pick(mut s, key)
+    s.link.attempt = 0
     zlo.link.on(mut s, .Again)
 }
 
@@ -221,7 +234,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
 /// What the computer in use says about itself, read after its engine answered.
 pub fn described(mut s: zlo.State, d: zlo.client.environment_access.EnvironmentDescriptor) {
     if !remote(s) { s.computers.here_name = d.label.clone() }
-    zlo.computers.learn(mut s, s.computers.focus.key.clone(), .Some(d))
+    zlo.computers.learn(mut s, s.computers.focus.key.clone(), .Some(d.clone()))
     s.computers.focus.descriptor = .Some(d.clone())
     s.computers.focus.label = d.label.clone()
     name_link(mut s)
@@ -298,7 +311,7 @@ fn land(mut s: zlo.State, key: str, move r: zlo.computers.connect.Reached, mode:
     let zlo.computers.connect.Reached { client, descriptor, rank, tunnel, session, inbox, unread, .. } = move r
     let name = if descriptor is .Some(d) { d.label.clone() } else { zlo.computers.peers.label_of(s, key) }
     if key == zlo.peers.THIS && descriptor is .Some(d) { s.computers.here_name = d.label.clone() }
-    s.computers.problems.remove_quiet(key)
+    let _ = s.computers.problems.shift_remove(key)
     let saved = s.computers.registry.active
     let picked = key_of(saved) != key || s.computers.legacy_active
     s.computers.registry.active = active_of(key)
@@ -312,7 +325,7 @@ fn land(mut s: zlo.State, key: str, move r: zlo.computers.connect.Reached, mode:
     s.forget("connect")
     name_link(mut s)
     s.link.address = zlo.client.environments.host_of(client.base_url())
-    s.acts.push(.Use { client: move client, anew: moved })
+    s.acts.push(.Use { client: move client })
     if mode is .Refresh { zlo.link.heard(mut s); zlo.inbox.follow(mut s); zlo.computers.route_changed(mut s) }
     else {
         zlo.link.connected(mut s, zlo.link.Opened { session: move session, inbox: move inbox, label: name })
@@ -351,14 +364,14 @@ pub fn name_link(mut s: zlo.State) {
 }
 
 /// What belongs to one computer goes when another comes into use: the same id there is another
-/// thread. Jobs and timers of the old one end with it (`Act.Use`).
+/// thread. Jobs and timers of the old one end with it.
 fn reset(mut s: zlo.State) {
+    s.acts.push(.Leave)
     s.over.pop = .None
     s.over.confirm = .None
     s.jobs.retain { t => !zlo.crew.tied(t.job) }
     s.timers.retain { t => !tied(t.msg) }
-    zlo.chat.close(mut s)
-    s.chat = zlo.chat.Chat.new(zlo.client.thread_stream.StreamLane.new())
+    zlo.chat.forget_computer(mut s)
     s.compose = zlo.compose.Part {}
     s.usage = zlo.usage.Part {}
     s.notices = zlo.notices.Part {}

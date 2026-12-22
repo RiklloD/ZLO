@@ -128,7 +128,7 @@ pub fn sync(mut s: zlo.State) {
         let was = old.find_index({ p => p.key == key })
         if was is .Some(i) {
             let p = old.remove(i) ?? continue
-            p.label = label
+            p.label = label.clone()
             if asleep && !(p.conn is .Ready) {
                 if !(p.conn is .Asleep) { p.conn = .Asleep; p.waiting = false; p.generation = next_generation(mut s) }
             } else if !asleep && p.conn is .Asleep {
@@ -138,7 +138,7 @@ pub fn sync(mut s: zlo.State) {
             }
             next.push(p)
         } else {
-            next.push(Peer { key: key.clone(), label, conn: if asleep { .Asleep } else { .Connecting }, generation: next_generation(mut s) })
+            next.push(Peer { key: key.clone(), label: label.clone(), conn: if asleep { .Asleep } else { .Connecting }, generation: next_generation(mut s) })
             if !asleep { start.push(key.clone()) }
         }
     }
@@ -261,7 +261,7 @@ fn reached(mut s: zlo.State, key: str, move r: zlo.computers.connect.Reached) {
     zlo.computers.learn(mut s, key, r.descriptor)
     let label = if r.descriptor is .Some(d) && key != zlo.peers.THIS { d.label.clone() } else { s.computers.peers[i].label.clone() }
     let generation = s.computers.peers[i].generation
-    s.computers.problems.remove_quiet(key)
+    let _ = s.computers.problems.shift_remove(key)
     let client = r.client.clone()
     s.computers.peers[i] = Peer {
         key: key.clone(), label, conn: .Ready, client: .Some(client.clone()), session: .Some(r.session.clone()), inbox: .Some(r.inbox.clone())

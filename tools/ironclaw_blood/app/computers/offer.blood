@@ -64,7 +64,7 @@ fn candidates(s: zlo.State) -> Vec<Offer> {
 /// computer's devices are read, never one dismissed or being paired back.
 pub fn current(s: zlo.State) -> Option<Offer> {
     if s.page is .Computers || s.computers.offer.checking { return .None }
-    for o in candidates(s) { if !s.prefs.tailnet_offer_dismissed.contains(o.id) && s.computers.offer.backing != o.id { return .Some(o) } }
+    for o in candidates(s) { if !s.prefs.tailnet_offer_dismissed.contains(o.id) && s.computers.offer.backing != o.id { return .Some(o.clone()) } }
     .None
 }
 
@@ -85,7 +85,7 @@ pub fn pair_back_target(s: zlo.State, devices: [zlo.client.environment_access.De
         if s.prefs.tailnet_offer_dismissed.contains(o.id) || s.computers.offer.back_off.any({ b => b.key == o.id && b.retry_ms > s.wall_ms }) { continue }
         for d in devices {
             let live = d.peer_link is .None && d.revoked_at is .None && !(d.expires_at is .Some(at) && at.ms <= s.wall_ms)
-            if live && vouches(d) && d.environment_id == .Some(o.id.clone()) { return .Some(o) }
+            if live && vouches(d) && d.environment_id == .Some(o.id.clone()) { return .Some(o.clone()) }
         }
     }
     .None

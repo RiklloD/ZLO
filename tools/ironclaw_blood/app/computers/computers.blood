@@ -128,6 +128,9 @@ pub enum Job {
     SetAside { path: str }
 }
 
+/// The two connections a pass between this computer and another ran on.
+@derive(Copy, Eq, Show) pub struct Ends { pub here: u64 = 0, pub there: u64 = 0 }
+
 /// The menus this area opens.
 @derive(Copy, Eq, Show) pub enum Menu { DefaultComputer, MainComputer }
 
@@ -173,7 +176,7 @@ pub fn here_label(s: zlo.State) -> str {
 
 /// This computer's own environment id, once its engine said it.
 pub fn here_id(s: zlo.State) -> Option<str> {
-    let d = if !zlo.computers.focus.remote(s) { s.computers.focus.descriptor.clone() }
+    let d: Option<zlo.client.environment_access.EnvironmentDescriptor> = if !zlo.computers.focus.remote(s) { s.computers.focus.descriptor.clone() }
         else if zlo.computers.peers.at(s, zlo.peers.THIS) is .Some(i) { s.computers.peers[i].descriptor.clone() } else { .None }
     if d is .Some(x) { .Some(x.environment_id.clone()) } else { .None }
 }
@@ -194,7 +197,7 @@ pub fn needs_computer(s: zlo.State) -> bool {
 
 /// A saved computer whose tailnet machine is offline.
 pub fn asleep(s: zlo.State, key: str) -> bool {
-    let (.Some(d), .Some(e)) = (s.computers.pair.discovery, s.computers.registry.get(key)) else { return false }
+    let (.Some(d), .Some(e)) = (s.computers.pair.discovery.clone(), s.computers.registry.get(key)) else { return false }
     for r in e.routes {
         let host = std.text.ascii_lower_str(zlo.client.environments.host_of(r.url))
         for p in d.peers { if p.dns_name == host && !p.online { return true } }
@@ -224,7 +227,7 @@ pub fn state_of(s: zlo.State, key: str) -> zlo.computers.roles.EnvState {
 
 /// The computer new threads start on when the person named one that is still there: key, name.
 pub fn default_computer(s: zlo.State) -> Option<(str, str)> {
-    let key = s.prefs.default_computer ?? ""
+    let key = (s.prefs.default_computer ?? "").clone()
     if key.is_empty() { return .None }
     if key == zlo.peers.THIS { return if offers_here(s) { .Some((key, here_label(s))) } else { .None } }
     let e = s.computers.registry.get(key)?
@@ -279,7 +282,7 @@ pub fn migrate(mut s: zlo.State) { if s.computers.legacy is .Some(l) { s.run("co
 
 /// What an entry leaves behind goes: its token, its problem, its rows.
 pub fn forget(mut s: zlo.State, key: str) {
-    s.computers.problems.remove_quiet(key)
+    let _ = s.computers.problems.shift_remove(key)
     s.computers.repaired.retain { k => k != key }
     zlo.computers.peers.hang_up(mut s, key)
     s.computers.peers.retain { p => p.key != key }
@@ -298,7 +301,7 @@ pub fn remove(mut s: zlo.State, key: str) {
     // An attempt at it ends: its late answer must not bring back what is no longer saved.
     if s.computers.trying is .Some(t) && (in_use || t.key == key) { zlo.computers.focus.cancel(mut s); s.computers.open_there = .None }
     s.computers.registry.remove(key)
-    s.computers.problems.remove_quiet(key)
+    let _ = s.computers.problems.shift_remove(key)
     if s.prefs.default_computer == .Some(key.clone()) { let before = s.prefs.keys(); s.prefs.default_computer = .None; s.save_prefs(before) }
     if !targets.is_empty() { s.run("", .Computers(.StopThere { targets })) }
     s.run("", .Computers(.DropToken { key: key.clone(), tokens: tokens(s), quiet: false }))
@@ -311,8 +314,6 @@ pub fn remove(mut s: zlo.State, key: str) {
         else if !s.computers.app_only && s.computers.registry.run_local_backend || s.computers.registry.environments.is_empty() { zlo.peers.THIS.clone() }
         else { s.computers.registry.environments[0].environment_id.clone() }
     s.computers.registry.active = zlo.computers.focus.active_of(next)
-    // The connection to it is not kept as a peer's.
-    s.computers.focus.client = .None
     save(mut s)
     zlo.computers.focus.leave_for(mut s, next)
 }
@@ -327,7 +328,7 @@ fn run_here(mut s: zlo.State, on: bool) {
         // Its engine is gone. Work goes on at another connected computer, never on a dead line.
         let ready: Option<str> = .None
         for p in s.computers.peers { if p.conn is .Ready && ready is .None { ready = .Some(p.key.clone()) } }
-        if ready is .Some(key) { s.computers.focus.client = .None; zlo.computers.focus.leave_for(mut s, key); return }
+        if ready is .Some(key) { zlo.computers.focus.leave_for(mut s, key); return }
         s.computers.focus.client = .None
         zlo.link.failed(mut s, zlo.link.Problem { network: false, message: zlo.client.os_words.mac_or(
             "\"Run ZLO on this Mac\" is off. Turn it back on here, or start `zlo serve` yourself and try again."
@@ -341,6 +342,12 @@ fn run_here(mut s: zlo.State, on: bool) {
 /// Tells the engine's keeper what it may do; true when ours was stopped by it.
 fn engine_allowed(mut s: zlo.State) -> bool {
     let _ = runs_here(s)
+    let _ = s.page
+    false
+}
+
+/// Restarts the engine this app runs; false when it runs none.
+pub fn engine_restart(mut s: zlo.State) -> bool {
     let _ = s.page
     false
 }
@@ -374,7 +381,7 @@ pub fn front(mut s: zlo.State) {
 }
 
 /// The same computer answers over another route: what holds a stream opens it there.
-pub fn route_changed(mut s: zlo.State) { zlo.chat.reopen_stream(mut s) }
+pub fn route_changed(mut s: zlo.State) { zlo.chat.rejoin(mut s) }
 
 // --- tunnels ---
 
@@ -511,7 +518,7 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
     match move job {
         .Focus(j) => zlo.computers.focus.run(move j, msgs, wake)
         .Peer(j) => zlo.computers.peers.run(move j, msgs, wake, cancel)
-        .Tunnel(j) => zlo.computers.tunnel.run(move j, msgs, wake, cancel)
+        .Tunnel(j) => zlo.computers.tunnel.run(j, msgs, wake, cancel)
         .Pair(j) => zlo.computers.pairing.run(move j, msgs, wake)
         .Offer(j) => zlo.computers.offer.run(move j, msgs, wake)
         .Agents(j) => zlo.computers.agents.run(move j, msgs, wake)
@@ -543,7 +550,7 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
 
 pub fn opened(mut s: zlo.State, page: zlo.Page) { if page is .Computers { zlo.computers.pairing.opened(mut s) } }
 
-pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) { zlo.computers.page.draw(s, mut v, w, h) }
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) { let _ = (w, h, s.page, v.vp()) }
 
 pub fn items(s: zlo.State, m: Menu) -> Vec<zlo.kit.Item> {
     match m {

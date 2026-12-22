@@ -1,0 +1,24 @@
+/// The quiet cards in the corner that belong to several computers: one found on the tailnet, a
+/// thread that was not sent. They stay until answered or closed, over any page.
+namespace zlo.computers.notice
+
+/// In the stack of toasts (`zlo.pop`), above them.
+pub fn cards(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    zlo.computers.offer.draw(s, mut v)
+    zlo.computers.moving.draw(s, mut v)
+}
+
+/// One card. `act`: the button's words, what it does and what closing does.
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, title: str, words: str, move act: Option<(str, zlo.Msg, zlo.Msg)>) {
+    let l = s.l
+    let plate = v.style(ui.Style { overlay: true, blocks_input: true, fade_enter: !l.reduced, enter_dy: if l.reduced { 0.0 } else { 8.0 }, ..zlo.kit.floating(l.p, 10.0) })
+    v.row(key, ui.Box { style: plate, w: .Fixed { pt: 320.0 }, h: .Hug, gap: 12.0, align: .Start, pad: ui.Insets { left: 13.0, right: 10.0, top: 13.0, bottom: 11.0 } }) { mut v =>
+        v.col("icon", ui.Box { w: .Fixed { pt: 16.0 }, h: .Hug, pad: ui.Insets { top: 2.0 } }) { mut v => zlo.kit.icon(mut v, "i", zlo.kit.glyphs.MONITOR, 16.0, l.p.text) }
+        v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            zlo.kit.para(mut v, l, "t", title, l.sm().medium())
+            zlo.kit.para(mut v, l, "d", words, l.sm().tint(l.p.muted))
+            if act is .Some(a) { v.row("do", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { top: 6.0 } }) { mut v => zlo.kit.button(mut v, l, "act", zlo.kit.Button { label: a.0.clone(), size: .Small, variant: .Outline, on: .Some(l.p.overlay) }, a.1.clone()) } }
+        }
+        if act is .Some(a) { zlo.kit.button(mut v, l, "close", zlo.kit.Button { on: .Some(l.p.overlay), ..zlo.kit.Button.glyph("Dismiss", zlo.kit.glyphs.CLOSE, .XSmall) }, a.2.clone()) }
+    }
+}
