@@ -18,8 +18,8 @@ use zlo_client::notification_inbox::{
     ProductNotification, ProductNotificationAction, ProductNotificationKind,
 };
 
-// Built everywhere so its helpers' tests run on macOS too; only other
-// platforms post through it.
+// Posts through `rune-notify`, which macOS does not build.
+#[cfg(not(target_os = "macos"))]
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
