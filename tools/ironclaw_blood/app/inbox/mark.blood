@@ -1,0 +1,125 @@
+/// The badge of a profile: the logo of its folder when it has one (`zlo.logos`), else two
+/// letters in a monospace face on a light wash of their colour. The colour is one of
+/// Tailwind's 18 named hues, chosen from the name, so a profile looks the same everywhere.
+namespace zlo.mark
+
+/// The badge's side where rows list profiles.
+pub const SIZE: f32 = 21.0
+
+@derive(Copy) priv struct Hue { l: f32, c: f32, h: f32 }
+
+/// Tailwind v4's 18 named colours as OKLCH: the -600 shade for light, the -400 for dark.
+priv const COLORS: [(Hue, Hue); 18] = [
+    (Hue { l: 0.446, c: 0.030, h: 256.802 }, Hue { l: 0.707, c: 0.022, h: 261.325 }), // gray
+    (Hue { l: 0.577, c: 0.245, h: 27.325 }, Hue { l: 0.704, c: 0.191, h: 22.216 }), // red
+    (Hue { l: 0.646, c: 0.222, h: 41.116 }, Hue { l: 0.750, c: 0.183, h: 55.934 }), // orange
+    (Hue { l: 0.666, c: 0.179, h: 58.318 }, Hue { l: 0.828, c: 0.189, h: 84.429 }), // amber
+    (Hue { l: 0.681, c: 0.162, h: 75.834 }, Hue { l: 0.852, c: 0.199, h: 91.936 }), // yellow
+    (Hue { l: 0.648, c: 0.200, h: 131.684 }, Hue { l: 0.841, c: 0.238, h: 128.850 }), // lime
+    (Hue { l: 0.627, c: 0.194, h: 149.214 }, Hue { l: 0.792, c: 0.209, h: 151.711 }), // green
+    (Hue { l: 0.596, c: 0.145, h: 163.225 }, Hue { l: 0.765, c: 0.177, h: 163.223 }), // emerald
+    (Hue { l: 0.600, c: 0.118, h: 184.704 }, Hue { l: 0.777, c: 0.152, h: 181.912 }), // teal
+    (Hue { l: 0.609, c: 0.126, h: 221.723 }, Hue { l: 0.789, c: 0.154, h: 211.530 }), // cyan
+    (Hue { l: 0.588, c: 0.158, h: 241.966 }, Hue { l: 0.746, c: 0.160, h: 232.661 }), // sky
+    (Hue { l: 0.546, c: 0.245, h: 262.881 }, Hue { l: 0.707, c: 0.165, h: 254.624 }), // blue
+    (Hue { l: 0.511, c: 0.262, h: 276.966 }, Hue { l: 0.673, c: 0.182, h: 276.935 }), // indigo
+    (Hue { l: 0.541, c: 0.281, h: 293.009 }, Hue { l: 0.702, c: 0.183, h: 293.541 }), // violet
+    (Hue { l: 0.558, c: 0.288, h: 302.321 }, Hue { l: 0.714, c: 0.203, h: 305.504 }), // purple
+    (Hue { l: 0.591, c: 0.293, h: 322.896 }, Hue { l: 0.740, c: 0.238, h: 322.160 }), // fuchsia
+    (Hue { l: 0.592, c: 0.249, h: 0.584 }, Hue { l: 0.718, c: 0.202, h: 349.761 }), // pink
+    (Hue { l: 0.586, c: 0.253, h: 17.585 }, Hue { l: 0.712, c: 0.194, h: 13.428 }), // rose
+]
+
+/// The badge of a profile of the computer in use, `size` large, on `under`.
+pub fn badge(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, profile_id: str, name: str, size: f32, under: ui.Color) {
+    badge_at(s, mut v, key, s.link.computer, profile_id, name, size, under)
+}
+
+pub fn badge_at(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, computer: str, profile_id: str, name: str, size: f32, under: ui.Color) {
+    if zlo.logos.get(s, computer, profile_id) is .Some((id, w, h)) {
+        // A logo draws a little smaller than the letters' plate.
+        let side = std.f32.round(size * 18.0 / 21.0)
+        let long = std.num.max<u64>(w, h).to_f32()
+        let clip = v.style(ui.Style { radius: side * 0.25, clip_children: true })
+        v.row(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center }) { mut v =>
+            v.row("clip", ui.Box { style: clip, w: .Fixed { pt: side }, h: .Fixed { pt: side }, align: .Center, justify: .Center }) { mut v =>
+                v.image("logo", ui.Size { w: side * w.to_f32() / long, h: side * h.to_f32() / long }, id)
+            }
+        }
+        v.decorative()
+        return
+    }
+    let ink = color(s.l.p, name)
+    let plate = v.style(ui.Style { bg: .Some(zlo.kit.tint(under, ink, 0.14)), radius: size * 0.25 })
+    v.row(key, ui.Box { style: plate, w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center }) { mut v =>
+        zlo.kit.line(mut v, s.l, "t", initials(name), zlo.kit.Type { pt: 12.5 * size / SIZE, face: zlo.kit.MONO_SEMIBOLD, ink, line: std.f32.round(size * 0.8), scales: false })
+    }
+    v.decorative()
+}
+
+pub fn color(p: zlo.kit.Palette, name: str) -> ui.Color {
+    let (light, dark) = COLORS[color_index(name)]
+    let c = if p.light { light } else { dark }
+    zlo.kit.oklch(c.l, c.c, c.h)
+}
+
+/// The colour a name picks, as its hue in degrees and how much of it there is (0 for the one
+/// grey, 1 for the rest): what Mission Control's planets are glazed with.
+pub fn hue(name: str) -> (f32, f32) {
+    let ix = color_index(name)
+    (COLORS[ix].1.h, if ix == 0 { 0.0 } else { 1.0 })
+}
+
+fn color_index(name: str) -> u64 {
+    let folded = std.text.lower(narrow(name).trim())
+    if folded.is_empty() { folded = "project" }
+    let h: u64 = 0
+    for c in std.text.chars(folded) { h = (h * 31 + c.to_u64()) % COLORS.len() }
+    h
+}
+
+/// Fullwidth letters and the ideographic space as their plain forms: the part of Unicode's
+/// NFKC folding that names of folders meet.
+fn narrow(name: str) -> str {
+    let out = ""
+    for c in std.text.chars(name) {
+        if c >= 0xFF01 && c <= 0xFF5E { std.text.push_scalar(mut out, c - 0xFEE0) }
+        else if c == 0x3000 || c == 0xA0 { out.push(" ") }
+        else { std.text.push_scalar(mut out, c) }
+    }
+    out
+}
+
+/// Two letters for a profile: the first letter of the first word, then the first digit after it
+/// in that word, else the last word's first letter, else the first word's last letter ("Web2" is
+/// "W2", "Business analytics" is "BA", "Luft" is "LT"). One Han, kana or Hangul character stands
+/// alone; no letters at all is "PR".
+pub fn initials(name: str) -> str {
+    let words: Vec<Vec<std.text.Char>> = []
+    let at: Vec<std.text.Char> = []
+    for c in std.text.chars(narrow(name)) {
+        if std.text.is_alphanumeric(c) { at.push(c) } else if !at.is_empty() { words.push(std.mem.take(mut at)) }
+    }
+    if !at.is_empty() { words.push(move at) }
+    if words.is_empty() { return "PR" }
+    let first = words[0].clone()
+    let lead = first[0]
+    if is_cjk(lead) { return std.text.from_scalar(lead) }
+    let second: Option<std.text.Char> = .None
+    for i in 1..first.len() { if second.is_none() && first[i] >= '0' && first[i] <= '9' { second = .Some(first[i]) } }
+    let b = second ?? if words.len() > 1 { words[words.len() - 1][0] } else { first[first.len() - 1] }
+    let both = std.text.upper("${std.text.from_scalar(lead)}${std.text.from_scalar(b)}")
+    // Some letters grow when raised ("ß" is "SS").
+    both[0..zlo.client.words.char_start(both, 2) ?? both.len()].clone()
+}
+
+priv const CJK: [(u32, u32); 17] = [
+    (0x2E80, 0x2FDF), (0x3005, 0x3007), (0x3021, 0x3029), (0x3038, 0x303B), (0x3040, 0x30FF), (0x3130, 0x318F), (0x31F0, 0x31FF), (0x3400, 0x4DBF), (0x4E00, 0x9FFF)
+    (0xA960, 0xA97F), (0xAC00, 0xD7FF), (0xF900, 0xFAFF), (0xFF66, 0xFF9F), (0xFFA0, 0xFFDC), (0x1100, 0x11FF), (0x1B000, 0x1B16F), (0x20000, 0x3134F)
+]
+
+/// Han, kana or Hangul.
+fn is_cjk(c: u32) -> bool {
+    for (from, to) in CJK { if c >= from && c <= to { return true } }
+    false
+}
