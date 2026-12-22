@@ -54,7 +54,7 @@ use crate::state::{Page, State};
 
 mod activity;
 pub(crate) mod agents;
-mod bridge;
+pub(crate) mod bridge;
 pub(crate) mod browser;
 mod busy;
 mod changes;

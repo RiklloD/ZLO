@@ -116,3 +116,40 @@ fn a_working_row_shows_dots_not_a_label() {
         assert!(w < 24., "three dots, no label: {w}px wide");
     }
 }
+
+fn first_thread(rt: &mut Runtime<State>, state: InboxState) {
+    rt.update(move |s, tx| {
+        tx.animated();
+        let rows = &mut s.workspace.inbox.list.rows;
+        if let Some(r) = rows.iter_mut().find(|r| r.thread_id == "t-long-0") {
+            r.state = state;
+        }
+    });
+    for _ in 0..40 {
+        rt.frame(1. / 60.);
+    }
+}
+
+/// Answering the first thread sends it to the Working shelf at the bottom
+/// and back a second later: the list must not go down there after it.
+#[test]
+fn a_list_at_its_top_stays_there_when_the_first_thread_leaves_and_returns() {
+    let mut rt = runtime(crate::workspace::fixtures::fixture_inbox_long);
+    rt.frame(1. / 60.);
+    let at = |rt: &Runtime<State>| rt.scroll_offset_f64(super::SCROLL).map(|o| o.1);
+    let shows = |rt: &Runtime<State>| top(rt, "row-this-mac:t-long-0").is_some();
+    assert_eq!(at(&rt), Some(0.));
+    first_thread(&mut rt, InboxState::Working);
+    assert_eq!(at(&rt), Some(0.));
+    first_thread(&mut rt, InboxState::Inbox);
+    assert_eq!(at(&rt), Some(0.));
+    assert!(shows(&rt), "it is back where it was");
+
+    // Further down, what is being read stays under the eyes.
+    rt.update(|_, tx| tx.scroll_to_instant(super::SCROLL, 0., 500.));
+    rt.frame(1. / 60.);
+    let read = top(&rt, "row-this-mac:t-long-6");
+    assert!(read.is_some());
+    first_thread(&mut rt, InboxState::Working);
+    assert_eq!(top(&rt, "row-this-mac:t-long-6"), read);
+}

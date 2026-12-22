@@ -10,7 +10,7 @@ use std::time::Duration;
 use rune::{El, col, row};
 use rune_kit::{HoverCard, Kit, Placement};
 use zlo_client::environments::THIS_MAC;
-use zlo_client::inbox::{InboxRow, InboxStatus};
+use zlo_client::inbox::{InboxEngine, InboxRow, InboxStatus};
 
 use crate::design::Palette;
 use crate::icons;
@@ -138,6 +138,20 @@ pub(super) fn computer(s: &State, entry: &Entry<'_>) -> (&'static rune::Icon, St
     (glyph, name)
 }
 
+/// What drives a row besides ZLO itself: its CLI or its provider, by name.
+/// ZLO's own loop on a model says nothing the model does not.
+fn driver(engine: &InboxEngine) -> Option<String> {
+    let id = match engine.runtime_id.as_str() {
+        crate::chat::model_picker::NATIVE => engine.provider.as_deref()?,
+        runtime => runtime,
+    };
+    use crate::pages::providers::catalog;
+    (!id.is_empty()).then(|| {
+        let cli = catalog::known_cli(id).map(|cli| cli.name.to_string());
+        cli.unwrap_or_else(|| catalog::display_name(id))
+    })
+}
+
 /// The engine ids a row's own logo is looked up by: provider, then runtime.
 pub(super) fn engine_ids(row: &InboxRow) -> Vec<&str> {
     row.engines
@@ -145,7 +159,7 @@ pub(super) fn engine_ids(row: &InboxRow) -> Vec<&str> {
         .map(|e| {
             [
                 e.provider.as_deref(),
-                Some(e.runtime_id.as_str()),
+                Some(e.runtime_id.as_str()).filter(|id| *id != crate::chat::model_picker::NATIVE),
                 e.model.as_deref(),
             ]
             .into_iter()
@@ -261,15 +275,15 @@ fn lines(s: &State, entry: &Entry<'_>) -> Vec<El> {
             .model
             .as_deref()
             .map(crate::chat::model_picker::pretty_model);
-        let label = match model {
-            Some(m) => format!("{m} · {}", engine.runtime_id),
-            None => engine.runtime_id.clone(),
-        };
-        out.push(line(
-            p,
-            crate::design::brands::provider_logo(s, &ids, 12.).opacity(0.75),
-            label,
-        ));
+        let label = [model, driver(engine)].into_iter().flatten();
+        let label = label.collect::<Vec<_>>().join(" · ");
+        if !label.is_empty() {
+            out.push(line(
+                p,
+                crate::design::brands::provider_logo(s, &ids, 12.).opacity(0.75),
+                label,
+            ));
+        }
     }
     if let Some(parent) = &row_data.parent_thread_id {
         let title = parent_title(s, entry, parent);
@@ -318,4 +332,31 @@ fn lines(s: &State, entry: &Entry<'_>) -> Vec<El> {
 fn parent_title(s: &State, entry: &Entry<'_>, parent: &str) -> Option<String> {
     let id = RowId::new(entry.id.computer.clone(), parent);
     merged::find_row(s, &id).map(|r| title_of(r).to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_drives_a_thread_is_named_as_the_person_knows_it() {
+        let row = |engine: serde_json::Value| -> InboxRow {
+            serde_json::from_value(serde_json::json!({
+                "thread_id": "t", "profile_id": "p", "state": "inbox",
+                "last_activity_at": 0, "engines": [engine],
+            }))
+            .expect("row")
+        };
+        let cli = row(serde_json::json!({ "runtime_id": "claude-cli", "model": "opus" }));
+        assert_eq!(driver(&cli.engines[0]).as_deref(), Some("Claude Code"));
+        assert_eq!(engine_ids(&cli), ["claude-cli", "opus"]);
+        // ZLO's own loop is not a thing to name, nor its letter to draw.
+        let own = row(serde_json::json!({ "runtime_id": "ironclaw", "model": "qwen3" }));
+        assert_eq!(driver(&own.engines[0]), None);
+        assert_eq!(engine_ids(&own), ["qwen3"]);
+        let routed = row(serde_json::json!({
+            "runtime_id": "ironclaw", "provider": "openrouter", "model": "qwen3"
+        }));
+        assert_eq!(driver(&routed.engines[0]).as_deref(), Some("OpenRouter"));
+    }
 }

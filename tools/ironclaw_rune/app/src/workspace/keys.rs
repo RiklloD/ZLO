@@ -229,7 +229,35 @@ pub(super) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
     }
-    false
+    types_into_message(s, ev)
+}
+
+/// Letters nothing else took go into the message: there is one thing to
+/// write in a thread, wherever the last press landed. A space alone is not
+/// writing.
+fn types_into_message(s: &mut State, ev: &KeyEvent) -> bool {
+    let Key::Text(typed) = &ev.key else {
+        return false;
+    };
+    let writes = typed.chars().any(|c| !c.is_whitespace() && !c.is_control());
+    if ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || !writes || s.workspace.command.is_some() {
+        return false;
+    }
+    match s.page {
+        crate::state::Page::Chat if s.chat.is_some() => {
+            crate::chat::side::bridge::composer_insert(s, typed);
+            true
+        }
+        crate::state::Page::Draft => {
+            let Some(draft) = s.workspace.draft.as_mut() else {
+                return false;
+            };
+            draft.input.focused = true;
+            draft.input.insert(typed);
+            true
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -254,6 +282,35 @@ mod tests {
             crate::workspace::asked_color_motion(&tx),
             "the palette morphs"
         );
+    }
+
+    /// Rune hands `on_key` what no focused field took.
+    #[test]
+    fn letters_nothing_took_go_into_the_message() {
+        let mut s = crate::chat::fixtures::test_state();
+        crate::chat::fixtures::chat(&mut s);
+        let press = |s: &mut State, key: Key, mods: rune::Mods| {
+            on_key(s, &KeyEvent { key, mods }, &mut Tx::default())
+        };
+        let plain = rune::Mods::default();
+        let message = |s: &State| {
+            let c = s.chat.as_ref().unwrap();
+            (c.composer.text.clone(), c.composer.focused)
+        };
+        s.chat.as_mut().unwrap().composer.focused = false;
+        assert!(!press(&mut s, Key::Text(" ".into()), plain));
+        assert_eq!(message(&s), (String::new(), false));
+        assert!(press(&mut s, Key::Text("h".into()), plain));
+        assert_eq!(message(&s), ("h".into(), true));
+
+        // Not under the command menu, and not on another page.
+        s.chat.as_mut().unwrap().composer.focused = false;
+        command::toggle(&mut s);
+        assert!(!press(&mut s, Key::Text("i".into()), plain));
+        command::toggle(&mut s);
+        s.page = crate::state::Page::Usage;
+        assert!(!press(&mut s, Key::Text("i".into()), plain));
+        assert_eq!(message(&s), ("h".into(), false));
     }
 
     #[test]

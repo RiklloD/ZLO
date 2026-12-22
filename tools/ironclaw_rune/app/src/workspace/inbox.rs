@@ -109,6 +109,8 @@ pub struct Inbox {
     pub cmd_held: bool,
     /// The spacer that seats the shelves at the sidebar's bottom.
     pub(super) shelf_gap: view::list::ShelfGap,
+    /// The list is scrolled off its top (written by the viewport itself).
+    pub(super) scrolled: std::rc::Rc<std::cell::Cell<bool>>,
     /// Prompts sent from this window whose run the inbox has not listed as
     /// working yet, with when they were sent. The read after a send can
     /// land before the backend marks the run; without this the card read
@@ -187,6 +189,7 @@ impl Inbox {
             revealed: None,
             cmd_held: false,
             shelf_gap: view::list::ShelfGap::default(),
+            scrolled: std::rc::Rc::default(),
             sent: BTreeMap::new(),
         }
     }

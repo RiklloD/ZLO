@@ -338,7 +338,13 @@ pub(super) fn list(s: &State, k: &Kit) -> El {
         kit: k.clone(),
     });
     let keys = ctx.clone();
-    let viewport = col()
+    // Scrolled down, what is read stays under the eyes whatever comes or
+    // goes above it. At the top the top is what is read: a thread that
+    // leaves it (its answer sent, it works for a second) must not take the
+    // list along.
+    let scrolled = Rc::clone(&inbox.scrolled);
+    let at_top = !scrolled.get();
+    let mut viewport = col()
         .key(SCROLL)
         .w_full()
         .grow(1.0)
@@ -346,6 +352,7 @@ pub(super) fn list(s: &State, k: &Kit) -> El {
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
+        .on_scroll_offset(move |at: rune::ScrollPos| scrolled.set(at.offset[1] > 1.))
         .on_layout_tx(|s: &mut State, r: [f32; 4], tx: &mut rune::Tx| {
             if !ShelfGap::viewport(s, r[3]) {
                 tx.live_only();
@@ -370,6 +377,9 @@ pub(super) fn list(s: &State, k: &Kit) -> El {
                     move |s: &State, i| ctx.build(s, i),
                 ),
         );
+    if at_top {
+        viewport = viewport.no_scroll_anchor();
+    }
     crate::design::look::scroll_bar(viewport)
 }
 
