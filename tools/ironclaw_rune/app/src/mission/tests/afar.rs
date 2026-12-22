@@ -419,7 +419,7 @@ fn what_starts_can_be_given_a_computer() {
     rt.update(move |s, tx| {
         super::super::live::on_hint(s, &who, &hint, tx);
     });
-    rt.update(|s, tx| super::super::queue::confirm_start(s, tx));
+    rt.update(super::super::queue::confirm_start);
     let last = begun(&rt).pop().expect("sent");
     assert_eq!((last.0, last.2.as_str()), (there, "Rotate the logs"));
 

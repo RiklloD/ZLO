@@ -695,6 +695,7 @@ mod tests {
                     state: MapProjectState::Open,
                     outcome: Some("Trimmed boot sequence by 640 ms.".into()),
                     outcome_source: Some(OutcomeSource::TaskModel),
+                    made: Vec::new(),
                     live_verb: Some("Running cargo test".into()),
                     working_since: Some(1_700_000_000_000),
                     last_activity_at: 1_700_000_005_000,
