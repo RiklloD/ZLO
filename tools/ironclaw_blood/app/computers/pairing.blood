@@ -335,7 +335,7 @@ pub fn show_code(mut s: zlo.State, code: str, expires_ms: i64, link: str, scope:
     let qr = ""
     if !link.is_empty() && zlo.computers.qr.picture(link) is .Some(p) {
         qr = "pairing-qr-${s.computers.pair.codes}"
-        zlo.images.put(mut s, qr, zlo.images.Picture { w: p.w, h: p.h, rgba: p.rgba.clone() })
+        zlo.images.keep(mut s, qr, zlo.images.Picture { w: p.w, h: p.h, rgba: p.rgba.clone() })
     }
     s.computers.pair.issued = .Some(Issued { code: code.clone(), expires_ms, link: link.clone(), scope, qr })
 }

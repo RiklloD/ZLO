@@ -69,7 +69,12 @@ def main() -> None:
     fb.setupGlyphOrder(order)
     fb.setupCharacterMap(cmap)
     fb.setupGlyf(glyphs)
-    fb.setupHorizontalMetrics({g: (EM, 0) for g in order})
+    # The left bearing is where the ink begins: a renderer moves a glyph by the difference, and
+    # with 0 every icon narrower than its square would stand at the square's left side.
+    outlines = fb.font["glyf"]
+    for g in order:
+        outlines[g].recalcBounds(outlines)
+    fb.setupHorizontalMetrics({g: (EM, getattr(outlines[g], "xMin", 0)) for g in order})
     fb.setupHorizontalHeader(ascent=EM, descent=0)
     fb.setupNameTable({"familyName": "ZLO Icons", "styleName": "Regular"})
     fb.setupOS2(sTypoAscender=EM, sTypoDescender=0, sTypoLineGap=0, usWinAscent=EM, usWinDescent=0, sCapHeight=EM)

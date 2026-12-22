@@ -1,0 +1,11 @@
+namespace zlo.desktop
+
+test "the portal's words come to dark and less motion" {
+    assert dark_of("color-scheme (<<uint32 1>>,)") == .Some(true)
+    assert dark_of("/org/freedesktop/portal/desktop: org.freedesktop.portal.Settings.SettingChanged ('org.freedesktop.appearance', 'color-scheme', <uint32 0>)") == .Some(false)
+    assert dark_of("SettingChanged ('org.gnome.desktop.interface', 'gtk-theme', <'Adwaita'>)") is .None
+    assert reduced_of("SettingChanged ('org.gnome.desktop.interface', 'enable-animations', <false>)") == .Some(true)
+    assert reduced_of("enable-animations (<<true>>,)") == .Some(false)
+    assert reduced_of("reduced-motion (<<uint32 1>>,)") == .Some(true)
+    assert dark_of("") is .None
+}

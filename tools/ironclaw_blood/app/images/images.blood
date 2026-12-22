@@ -47,10 +47,9 @@ pub fn want(mut s: zlo.State, key: str, move source: Source, most: u64 = 1600, o
     if own { s.jobs.push(zlo.Task { key: "", job: .Images(move job) }) } else { s.run("", .Images(move job)) }
 }
 
-/// Shows a picture made here (a QR code) as `key`, without a worker.
-pub fn put(mut s: zlo.State, key: str, move picture: Picture) {
+/// Puts a picture the app painted itself on the card. It stays until `forget`.
+pub fn keep(mut s: zlo.State, key: str, move picture: Picture) {
     s.images.slots.insert(key.clone(), .Loading)
-    s.images.order.push(key.clone())
     s.acts.push(.Upload { key: key.clone(), picture })
 }
 

@@ -2,11 +2,11 @@
 /// could not and what to do.
 namespace zlo.frame
 
-/// How tall the wordmark stands beside its width: letters `h` high are `MARK_W * h` wide.
-priv const Z_W: f32 = 0.86
-priv const L_W: f32 = 0.66
+/// The wordmark's letters, the room between them and their stroke, in heights of a letter.
+priv const Z_W: f32 = 0.74
+priv const L_W: f32 = 0.56
 priv const O_W: f32 = 1.0
-priv const GAP: f32 = 0.24
+priv const GAP: f32 = 0.2
 priv const WEIGHT: f32 = 0.15
 
 fn away(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {

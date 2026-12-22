@@ -1,0 +1,15 @@
+/// The shortcuts that work wherever the person is. A page's and the garden's own are declared
+/// where those are drawn. `cmd` is the command key of macOS and Ctrl elsewhere.
+namespace zlo.keys
+
+pub fn bind(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let cmd = ui.Mods { cmd: true }
+    let shift = ui.Mods { cmd: true, shift: true }
+    v.key(.Char { ch: 'q' }, cmd, .Quit)
+    if !(s.conn is .Ready) { return }
+    v.key(.Char { ch: 'b' }, cmd, .Frame(.ToggleSidebar))
+    v.key(.Char { ch: 'k' }, cmd, .Command(.Toggle))
+    v.key(.Char { ch: 's' }, shift, .Frame(.ToggleStatusBar))
+    v.key(.Char { ch: 'y' }, shift, .Frame(.ToggleScheme))
+    if s.page.is_settings() { v.key(.Escape, ui.Mods {}, .Frame(.Escape)) }
+}

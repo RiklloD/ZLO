@@ -1,0 +1,38 @@
+namespace zlo.paper
+
+test "the texture follows night themes unless set" {
+    let p = zlo.prefs.Prefs {}
+    assert p.paper == "auto"
+    assert enabled(p, true) && !enabled(p, false)
+    p.paper = "on"
+    assert enabled(p, false)
+    p.paper = "off"
+    assert !enabled(p, true)
+}
+
+/// Faint enough to keep text crisp, present everywhere, light and dark in balance (it adds
+/// texture, not tone) and even: no block of the tile is brighter than another, so there is no
+/// pattern to see.
+test "the grain is faint, balanced and even" {
+    for light in [false, true] {
+        let (sum, most, covered): (f32, f32, u64) = (0.0, 0.0, 0)
+        for by in 0u64..8 {
+            for bx in 0u64..8 {
+                let block: f32 = 0.0
+                for y in 0u64..32 {
+                    for x in 0u64..32 {
+                        let g = grain(bx * 32 + x, by * 32 + y, light)
+                        block += g
+                        most = std.num.max<f32>(most, g.abs())
+                        if g != 0.0 { covered += 1 }
+                    }
+                }
+                assert (block / 1024.0).abs() < 0.006
+                sum += block
+            }
+        }
+        assert most <= 0.111
+        assert covered * 10 > 256 * 256 * 9
+        assert (sum / 65536.0).abs() < 0.002
+    }
+}

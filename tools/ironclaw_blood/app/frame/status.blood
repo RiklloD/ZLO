@@ -12,8 +12,8 @@ pub enum Msg { Due, Report { report: Option<zlo.client.usage.UsageReport> } }
 
 pub enum Job { Report }
 
-/// Whether the strip is on screen.
-pub fn shown(s: zlo.State) -> bool { !s.prefs.status_bar_hidden && s.page != .Mission }
+/// Whether the strip is on screen: under the settings, and where a connection failed.
+pub fn shown(s: zlo.State) -> bool { !s.prefs.status_bar_hidden && (s.conn is .Failed { .. } || s.conn is .Ready && s.page != .Mission) }
 
 /// The strip came on screen, or the engine answers again.
 pub fn refresh(mut s: zlo.State) {
@@ -64,7 +64,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
         .Ready => if silent is .Some(w) { (p.muted, w.clone()) } else { (p.faint, "Connected · ${s.link.label}") }
     }
     let t = s.l.xs().tint(p.faint)
-    v.row("status", ui.Box { style: v.style(ui.Style { bg: .Some(under) }), w: .Fill, h: .Fixed { pt: zlo.frame.STATUS }, gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+    v.row("status", ui.Box { style: v.style(ui.Style { bg: .Some(under) }), w: .Fill, h: .Fixed { pt: zlo.frame.STATUS }, gap: 5.0, align: .Center, pad: ui.Insets { left: 9.0, right: 12.0 } }) { mut v =>
         zlo.kit.status_dot(mut v, "dot", dot, s.conn is .Connecting || silent is .Some(_))
         zlo.kit.line(mut v, s.l, "words", words, t)
         zlo.kit.tip(mut v, s.link.address)
@@ -73,7 +73,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
             let ink = if w.used_percent >= 90.0 { p.danger } else if w.used_percent >= 70.0 { p.warning } else { p.faint }
             let rest = if w.resets_at is .Some(at) && countdown(at, s.wall_ms) is .Some(c) { " · $c" } else { "" }
             let said = "$label ${std.text.fmt_f64_fixed(w.used_percent, 0)}% ${w.label}$rest"
-            v.row("usage", ui.Box { w: .Hug, h: .Fill, gap: 4.0, align: .Center }) { mut v =>
+            v.row("usage", ui.Box { w: .Hug, h: .Fill, gap: 1.0, align: .Center }) { mut v =>
                 zlo.kit.status_dot(mut v, "level", ink, false)
                 zlo.kit.line(mut v, s.l, "said", said, t.lit(p.text))
             }
