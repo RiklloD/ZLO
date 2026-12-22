@@ -112,7 +112,12 @@ pub fn view(s: &State) -> El {
                     .key(format!("mc-desk-name-{}", place.id()))
                     .font(optics::word())
                     .color(p.text)
-                    .transition(motion::fade()),
+                    // It fades in where it settles; the one before it is
+                    // gone at once, before the next glyph glides over it.
+                    .transition(
+                        rune::Transition::opacity()
+                            .springs(rune::SpringPair::new(motion::pill(), rune::Spring::NONE)),
+                    ),
             );
         }
         line = line.child(tab);

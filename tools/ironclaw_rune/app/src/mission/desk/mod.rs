@@ -31,6 +31,8 @@ mod routines;
 pub mod scenes;
 mod tabs;
 mod timetable;
+#[cfg(test)]
+mod wire_tests;
 
 use std::future::Future;
 use std::time::Instant;

@@ -86,7 +86,7 @@ async fn end(c: Client, id: String, parent: Option<String>) -> Result<(), Client
     Ok(())
 }
 
-fn stop(s: &mut State, computer: &str, agent: &Agent, tx: &mut Tx) {
+pub(super) fn stop(s: &mut State, computer: &str, agent: &Agent, tx: &mut Tx) {
     tx.animated();
     let stops = &mut s.mission.desk.stops;
     if stops.armed.as_ref() != Some(&agent.id) {
