@@ -35,6 +35,8 @@ pub struct Part {
     /// This app may start, restart and stop an engine here.
     pub allowed: bool = false
     pub phase: Phase = .Idle
+    /// This process's number, for the waiter that opens the window again after an update.
+    pub pid: u32 = 0
     /// Wakes the worker that waits for the engine when the app closes.
     pub bell: Option<zlo.host.Wake> = .None
     /// The last ask was a start, not a stop.

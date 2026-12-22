@@ -25,6 +25,8 @@ pub fn run(mut s: zlo.State, client: Option<zlo.client.Client>, assets: str, sho
         defer live.drain_with { move l => l.close() }
         let turns: u64 = 0
         let quit = false
+        // The system, not the person, ends the app.
+        let told = false
         if client is .Some(_) { zlo.on(mut s, .Link(.Try)) }
         while !quit && r.next(mut s,
             { s, mut sh => declare(s, mut sh, wake) },
@@ -38,6 +40,7 @@ pub fn run(mut s: zlo.State, client: Option<zlo.client.Client>, assets: str, sho
             for act in move std.mem.take(mut s.acts) {
                 match move act {
                     .Quit => quit = true
+                    .Terminate => { quit = true; told = true }
                     .Stop { key } => end(mut live, key)
                     other => perform(mut r, mut s, move other)
                 }
@@ -168,8 +171,8 @@ fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Ac
         .Paste { to } => {
             if ui.engine.host_clipboard_read(host) is .Some(text) { zlo.on(mut s, .Pasted { to, text }); r.invalidate(0) }
         }
-        .OpenUrl { url } => open(url)
-        .Reveal { path } => open(path)
+        .OpenUrl { url } => s.run("", .Engine(.Open { target: url }))
+        .Reveal { path } => s.run("", .Engine(.Reveal { path }))
         .Minimise => { let _ = zlo.host.LinuxWindow.window_op(host, 2) }
         .ToggleMaximise => { let _ = zlo.host.LinuxWindow.window_op(host, 3) }
         .MoveWindow => { let _ = zlo.host.LinuxWindow.window_op(host, 1) }
@@ -181,16 +184,9 @@ fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Ac
             r.invalidate(0)
         }
         .DropImage { id } => { let _ = r.with_window(0) { mut w => w.release_image(id) } }
-        .Stop { .. } | .Quit => {}
+        .Raise => { let _ = zlo.host.LinuxWindow.window_op(host, 4) }
+        .Stop { .. } | .Quit | .Terminate => {}
     }
-}
-
-/// Opens an address or a file with whatever the person uses for it.
-fn open(what: str) needs { std.sys.Process } {
-    let opener = if std.os.target() is .MacOs { "open" } else { "xdg-open" }
-    let cmd = std.sys.command(opener)
-    std.sys.arg(mut cmd, what)
-    let _ = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return }
 }
 
 /// The folder of fonts and pictures: `ZLO_ASSETS`, else beside the program (as installed, or

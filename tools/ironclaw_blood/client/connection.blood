@@ -124,7 +124,7 @@ pub fn own_gateway(home: str, env: [str]) -> (str, bool) needs { std.sys.Fs } fa
     let path = std.path.join(home, "config.toml")
     let text = if is_there(path) { std.sys.Fs.read_text(path) catch { _ => fail Failure.config("cannot read $path") } } else { "" }
     let config = parse_webui(text, path)?
-    let names = if config.token_var.is_empty() { ["ZLO_WEBUI_TOKEN", "IRONCLAW_REBORN_WEBUI_TOKEN"] } else { [config.token_var.clone()] }
+    let names: Vec<str> = if config.token_var.is_empty() { ["ZLO_WEBUI_TOKEN", "IRONCLAW_REBORN_WEBUI_TOKEN"] } else { [config.token_var.clone()] }
     let known = is_there(std.path.join(home, "webui-token"))
     for e in env { for n in names { if e.starts_with("$n=") && !e[n.len() + 1..].trim().is_empty() { known = true } } }
     ("http://${config.host}:${config.port}", known)

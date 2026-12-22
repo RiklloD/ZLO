@@ -60,3 +60,6 @@ pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
     let _ = scene.focused()
     false
 }
+
+pub fn agents_open(s: zlo.State) -> bool { s.welcome.opened && false }
+pub fn agents_changed(mut s: zlo.State, notice: str) { let _ = notice; s.welcome.opened = s.welcome.opened }

@@ -1,0 +1,146 @@
+/// An install replaced this window's program while it runs (the installer in a terminal, "Update
+/// all" from another computer): the window would go on running the old build for as long as it
+/// stays open. A notice says so, counts down and reopens the window on the new one; "Later" puts
+/// it off. The Rune app's `relaunch.rs`.
+///
+/// Whether the program was replaced is looked at when the window comes to the front, whenever the
+/// engine is connected to, and while an update of this app's own ran; nothing wakes for it.
+namespace zlo.relaunch
+
+pub const REOPEN_SECS: u64 = 5
+/// After "Later", how long before the notice comes back.
+pub const ASK_AGAIN_MS: i64 = 1_800_000
+
+pub struct Notice {
+    /// Seconds until the window reopens, while the notice shows.
+    pub left: Option<u64> = .None
+    /// No notice before this moment (wall clock, ms).
+    later_until: i64 = 0
+}
+
+pub enum Msg {
+    /// Look whether the program was replaced.
+    Look
+    Replaced { by: str }
+    /// A second of the notice has passed.
+    Count
+    Now
+    Later
+    Armed { ok: bool }
+}
+
+pub enum Job {
+    Look { exe: str, app_dir: str }
+    /// Leaves a waiter behind that opens `exe` once this window is gone.
+    Arm { pid: u32, exe: str }
+}
+
+/// Whether a notice starts now: none shows, no update of this window's own is going (that one
+/// reopens it itself), and "Later" has run out.
+fn due(n: Notice, own_run: bool, now_ms: i64) -> bool { !own_run && n.left is .None && now_ms >= n.later_until }
+
+/// The folder the installer puts this app in: a build in a checkout never reopens itself.
+fn app_dir(f: zlo.finding.Facts) -> str {
+    let exe = installed_path(f.exe)
+    if exe.contains("/zlo/blood/") || exe.contains("/zlo/app/") { std.path.parent(exe) ?? "" } else { "" }
+}
+
+/// Linux names a running program that was replaced `<path> (deleted)`.
+fn installed_path(exe: str) -> str { exe.strip_suffix(" (deleted)") ?? exe }
+
+pub fn look(mut s: zlo.State) {
+    let dir = app_dir(s.engine.facts)
+    if s.fixture || std.os.target() is .MacOs || dir.is_empty() || s.engine.reopen.left is .Some(_) { return }
+    s.run("", .Engine(.Reopen(.Look { exe: installed_path(s.engine.facts.exe), app_dir: dir })))
+}
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Look => look(mut s)
+        .Replaced { by } => {
+            if !due(s.engine.reopen, false, s.wall_ms) { return }
+            s.engine.facts.exe = by
+            s.engine.reopen.left = .Some(REOPEN_SECS)
+            s.later("reopen", 1_000, .Engine(.Reopen(.Count)))
+        }
+        .Count => if s.engine.reopen.left is .Some(n) {
+            if n <= 1 { on(mut s, .Now) } else {
+                s.engine.reopen.left = .Some(n - 1)
+                s.later("reopen", 1_000, .Engine(.Reopen(.Count)))
+            }
+        }
+        .Now => {
+            s.forget("reopen")
+            s.engine.reopen.left = .None
+            s.run("", .Engine(.Reopen(.Arm { pid: s.engine.pid, exe: s.engine.facts.exe.clone() })))
+        }
+        .Later => {
+            s.forget("reopen")
+            s.engine.reopen = Notice { left: .None, later_until: s.wall_ms + ASK_AGAIN_MS }
+        }
+        // Without a waiter the window stays: closing it would open nothing.
+        .Armed { ok } => if ok { zlo.on(mut s, .Quit) } else { s.engine.reopen = Notice { left: .None, later_until: s.wall_ms + ASK_AGAIN_MS } }
+    }
+}
+
+/// The program that waits for `pid` to end and then opens `exe`: under `systemd-run` where the
+/// session has it, so it is no part of this window's own unit, which ends with it. The number and
+/// the path are arguments, never written into the script.
+pub fn waiter(pid: u32, exe: str, systemd: bool, unit: str) -> Vec<str> {
+    let d = r"$"
+    let out: Vec<str> = if systemd { ["systemd-run", "--user", "--collect", "--quiet", "--unit=$unit"] } else { [] }
+    for a in ["/bin/sh", "-c", "while kill -0 \"${d}1\" 2>/dev/null; do sleep 0.2; done; exec \"${d}2\"", "zlo-relaunch", "$pid", exe.clone()] { out.push(a.clone()) }
+    out
+}
+
+/// Whether the file at `exe` is another one than this process runs: the two have different numbers
+/// on disk, however the installer swapped them.
+fn replaced(exe: str) -> bool needs { std.sys.Fs } {
+    // Opened, not looked up: the name leads to the running file even when it is gone from its folder.
+    let fd = std.sys.Fs.open("/proc/self/exe", .Read) catch { std.sys.IoError { .. } => return false }
+    let mine: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat_fd(fd)?) } catch { std.sys.IoError { .. } => .None }
+    std.sys.Fs.close_quiet(move fd)
+    let .Some(own) = mine else { return false }
+    let there = std.sys.Fs.stat(exe) catch { std.sys.IoError { .. } => return false }
+    there.kind is .File && (there.inode != own.inode || there.dev != own.dev)
+}
+
+pub fn run(move job: Job, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.crew.Hands, std.sys.Fs } {
+    match move job {
+        .Look { exe, app_dir } => if replaced(exe) && zlo.client.is_there(app_dir) { let _ = zlo.crew.tell(msgs, wake, .Engine(.Reopen(.Replaced { by: exe }))) }
+        .Arm { pid, exe } => {
+            let systemd = zlo.client.is_there("/run/systemd/system")
+            let ok = arm(waiter(pid, exe, systemd, "zlo-relaunch-${std.sys.Clock.wall().ns / 1_000_000_000}"))
+            let _ = zlo.crew.tell(msgs, wake, .Engine(.Reopen(.Armed { ok })))
+        }
+    }
+}
+
+fn arm(argv: Vec<str>) -> bool needs { std.sys.Process } {
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }
+    let child = std.sys.spawn_io(std.sys.argv_command(argv), options) catch { std.sys.IoError { .. } => return false }
+    zlo.system.let_go(move child)
+    true
+}
+
+/// The notice, over the page in the corner.
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let .Some(left) = s.engine.reopen.left else { return }
+    let l = s.l
+    let p = l.p
+    let layer = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.col("reopen", ui.Box { style: layer, w: .Fill, h: .Fill, align: .End, justify: .End, pad: ui.Insets { right: 16.0, bottom: 40.0 } }) { mut v =>
+        let plate = v.style(ui.Style { overlay: true, blocks_input: true, fade_enter: !l.reduced, enter_dy: if l.reduced { 0.0 } else { 8.0 }, ..zlo.kit.floating(p, 12.0) })
+        v.row("toast", ui.Box { style: plate, w: .Fixed { pt: 360.0 }, h: .Hug, gap: 10.0, pad: ui.Insets.xy(14.0, 11.0) }) { mut v =>
+            zlo.kit.icon(mut v, "i", zlo.kit.glyphs.REFRESH_CW, 16.0, p.muted)
+            v.col("words", ui.Box { gap: 2.0 }) { mut v =>
+                zlo.kit.line_fill(mut v, l, "t", "ZLO was updated", l.sm().sized(13.0).medium())
+                zlo.kit.para(mut v, l, "d", "Reopening on the new version in ${left}s.", l.xs())
+                v.row("do", ui.Box { h: .Hug, gap: 8.0, pad: ui.Insets { top: 6.0 } }) { mut v =>
+                    zlo.kit.button(mut v, l, "now", zlo.kit.Button { label: "Reopen now", variant: .Primary, size: .XSmall, on: .Some(p.overlay) }, .Engine(.Reopen(.Now)))
+                    zlo.kit.button(mut v, l, "later", zlo.kit.Button { label: "Later", size: .XSmall, on: .Some(p.overlay) }, .Engine(.Reopen(.Later)))
+                }
+            }
+        }
+    }
+}

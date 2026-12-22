@@ -62,6 +62,7 @@ fn run(move job: zlo.Job, client: Option<zlo.client.Client>, msgs: std.sync.Chan
         .Mission(j) => zlo.mission.run(move j, client, msgs, wake, cancel)
         .Command(j) => zlo.command.run(move j, client, msgs, wake, cancel)
         .Welcome(j) => zlo.welcome.run(move j, client, msgs, wake, cancel)
+        .Engine(j) => zlo.engine.run(move j, client, msgs, wake, cancel)
         .Voice(j) => zlo.voice.run(move j, client, msgs, wake, cancel)
         .SavePrefs { changes, full, path } => {
             zlo.prefs.patch(path, changes, full) catch {

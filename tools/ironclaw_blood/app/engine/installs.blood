@@ -1,0 +1,538 @@
+/// Installing a coding agent from the app: Settings, Providers, CLI agents and setup's "Connect
+/// your agents" both press Install here. The Rune app's `cli_install.rs`.
+///
+/// The installer (the catalogue's fixed command, never anything typed) runs in this computer's
+/// login shell with no terminal, its last lines shown under the row. A stop is a request: SIGTERM
+/// and then SIGKILL for its whole process group, and the row stays busy until it is gone. Once it
+/// ends well the engine is asked to look again for agents, so the new one turns up without cutting
+/// any running thread; only when the engine answers without it does the row offer a restart.
+///
+/// An agent of another computer is installed there: the row shows the command to run on it, and
+/// `watch` notices it once that engine finds it. The same watch notices an install made in the
+/// person's own terminal.
+namespace zlo.installs
+
+/// How long an installer may run, and how long a stopped one gets before it is killed.
+priv const LIMIT_MS: u64 = 600_000
+priv const GRACE_MS: u64 = 3_000
+/// Output may go on this long after the installer ended (something it started holds its pipe).
+priv const PIPE_GRACE_MS: u64 = 1_000
+/// Lines of output kept for the row, and characters of one.
+priv const TAIL_LINES: u64 = 3
+priv const LINE_CHARS: u64 = 160
+priv const TAIL_EVERY_NS: u64 = 250_000_000
+/// Looks after a clean install before the engine is given up on.
+priv const RESCAN_TRIES: u64 = 3
+priv const RESCAN_AGAIN_MS: u64 = 1_000
+/// How long a restarted engine gets to come back and list the agent.
+priv const RESTART_WAIT_MS: u64 = 45_000
+priv const RESTART_POLL_MS: u64 = 1_000
+/// How often an open list of agents asks the engine to look again.
+priv const WATCH_MS: u64 = 4_000
+/// How long the login shell gets to say where a program is.
+priv const LOOKUP_NS: u64 = 5_000_000_000
+
+@derive(Eq, Show)
+pub enum Phase {
+    /// The installer is running.
+    Running
+    /// A stop was asked; the installer is not gone yet.
+    Stopping
+    /// It ended well; the engine is looking for the agent.
+    Finding
+    /// It stopped, or the agent was not found after it.
+    Failed { why: str }
+    /// Installed, and only a restart of the engine puts it to use: the person decides when, as a
+    /// restart stops the threads running now.
+    NeedsRestart { why: str }
+}
+
+/// The attempt still owns its row: no second installer may start.
+pub fn Phase.busy(p: Phase) -> bool { p is .Running | .Stopping | .Finding }
+
+pub struct Install {
+    pub runtime: str
+    pub phase: Phase
+    /// The installer's last lines, oldest first.
+    pub tail: Vec<str> = []
+    turn: u64 = 0
+    /// Its process group, once it runs.
+    group: u32 = 0
+}
+
+/// Which list of agents is on screen.
+@derive(Copy, Eq, Show) pub enum List { Providers, Setup }
+
+pub struct Installs {
+    pub all: Vec<Install> = []
+    /// What the engine last said it can run threads on; nothing until it was asked.
+    pub catalog: Option<Vec<zlo.client.orchestration.RouteProvider>> = .None
+    /// The last thing worth saying about it: "Codex CLI is installed. Sign in to use it."
+    pub notice: str = ""
+    next: u64 = 0
+    watching: Option<List> = .None
+    /// A restart asked for here may still be coming back until then: it is not offered again.
+    restart_until_ns: u64 = 0
+    /// Restarts the person put aside: the watch does not ask for them again until one happens.
+    put_aside: Vec<str> = []
+}
+
+pub enum Exit { Good, Failed { why: str }, Stopped, TooLong }
+
+pub enum Msg {
+    Install { runtime: str }
+    Cancel { runtime: str }
+    Dismiss { runtime: str }
+    Restart
+    Began { turn: u64, group: u32 }
+    Tail { turn: u64, lines: Vec<str> }
+    Done { turn: u64, exit: Exit }
+    /// Whether the program is on the login shell's PATH, after an install made in a terminal.
+    Looked { turn: u64, there: bool }
+    Rescan { turn: u64, attempt: u64 }
+    Rescanned { turn: u64, attempt: u64, got: Result<zlo.client.orchestration.ProviderCatalog, zlo.client.Failure> }
+    /// The engine restarts: ask whether it is back with the agent.
+    AskRestarted { turn: u64, until_ns: u64 }
+    Restarted { turn: u64, until_ns: u64, got: Result<zlo.client.orchestration.ProviderCatalog, zlo.client.Failure> }
+    RestartOver
+    Watch
+    Watched { got: Result<zlo.client.orchestration.ProviderCatalog, zlo.client.Failure> }
+}
+
+pub enum Job {
+    Run { turn: u64, command: str }
+    /// Ends a process group: SIGTERM, and SIGKILL when it does not go in time.
+    EndGroup { group: u32 }
+    Lookup { turn: u64, binary: str, shell: str }
+    Rescan { turn: u64, attempt: u64 }
+    Ask { turn: u64, until_ns: u64 }
+    Watch
+    /// The first look at an agent's terminal sessions, due since it was found.
+    Import
+}
+
+// --- what the screens read ---
+
+pub fn Installs.get(all: Installs, runtime: str) -> Option<Install> {
+    for i in all.all { if i.runtime == runtime { return .Some(i.clone()) } }
+    .None
+}
+
+priv fn Installs.at(all: Installs, turn: u64) -> Option<u64> { all.all.find_index({ i => i.turn == turn }) }
+
+priv fn Installs.drop_of(mut all: Installs, runtime: str) { all.all.retain { i => i.runtime != runtime } }
+
+/// The engine in use runs on this computer: not another one, and reached over loopback.
+pub fn on_this_computer(s: zlo.State) -> bool {
+    if s.fixture { return true }
+    let host = zlo.client.environments.host_of(s.link.address)
+    host.is_empty() || zlo.client.environments.is_loopback(host)
+}
+
+/// Whether the app can run `known`'s installer here.
+pub fn can_install(s: zlo.State, known: zlo.providers.catalog.KnownCli) -> bool { !known.install.is_empty() && on_this_computer(s) }
+
+/// A restart asked for here may still be coming back.
+pub fn restarting(s: zlo.State) -> bool { s.now_ns < s.engine.installs.restart_until_ns }
+
+// --- asking ---
+
+fn enter(mut s: zlo.State, runtime: str, move phase: Phase) -> u64 {
+    s.engine.installs.next += 1
+    let turn = s.engine.installs.next
+    s.engine.installs.drop_of(runtime)
+    s.engine.installs.all.push(Install { runtime: runtime.clone(), phase, turn })
+    turn
+}
+
+fn busy(s: zlo.State, runtime: str) -> bool { s.engine.installs.get(runtime) is .Some(i) && i.phase.busy() }
+
+/// Runs `runtime`'s installer.
+pub fn start(mut s: zlo.State, runtime: str) {
+    let .Some(known) = zlo.providers.catalog.known_cli(runtime) else { return }
+    if !can_install(s, known) || busy(s, runtime) { return }
+    begin(mut s, runtime, known.install)
+}
+
+/// Runs `command` as `runtime`'s installer.
+fn begin(mut s: zlo.State, runtime: str, command: str) {
+    let turn = enter(mut s, runtime, .Running)
+    s.run("install-$turn", .Engine(.Install(.Run { turn, command: command.clone() })))
+}
+
+/// Stops `runtime`'s installer; its row comes back once the process is gone.
+pub fn cancel(mut s: zlo.State, runtime: str) {
+    let .Some(i) = s.engine.installs.get(runtime) else { return }
+    match i.phase {
+        .Running => {
+            phase(mut s, i.turn, .Stopping)
+            if i.group > 0 { s.run("end-${i.turn}", .Engine(.Install(.EndGroup { group: i.group }))) }
+        }
+        .Stopping => {}
+        .Finding | .Failed { .. } | .NeedsRestart { .. } => s.engine.installs.drop_of(runtime)
+    }
+}
+
+/// Closes a failed install's message, or a restart the person does not want now.
+pub fn dismiss(mut s: zlo.State, runtime: str) {
+    let .Some(i) = s.engine.installs.get(runtime) else { return }
+    match i.phase {
+        .Failed { .. } => s.engine.installs.drop_of(runtime)
+        .NeedsRestart { .. } => { s.engine.installs.drop_of(runtime); s.engine.installs.put_aside.push(runtime.clone()) }
+        _ => {}
+    }
+}
+
+/// An install made in a terminal is looked for like one made here: when the program is there, the
+/// engine looks again. A closed terminal with nothing installed changes nothing.
+pub fn after_terminal(mut s: zlo.State, runtime: str) {
+    let .Some(known) = zlo.providers.catalog.known_cli(runtime) else { return }
+    // Another computer's terminal: nothing here can tell whether it ran.
+    if busy(s, runtime) || s.fixture || !on_this_computer(s) { return }
+    let turn = enter(mut s, runtime, .Finding)
+    s.run("", .Engine(.Install(.Lookup { turn, binary: known.binary.clone(), shell: s.engine.facts.shell.clone() })))
+}
+
+/// The app moved to another computer: what was being installed here is stopped (its rescan would
+/// reach the other engine), and what was being looked for is forgotten.
+pub fn computer_switched(mut s: zlo.State) {
+    s.engine.installs.restart_until_ns = 0
+    s.engine.installs.put_aside.clear()
+    s.engine.installs.catalog = .None
+    for i in s.engine.installs.all.clone() { if i.phase is .Running { cancel(mut s, i.runtime) } }
+    s.engine.installs.all.retain { i => i.phase is .Running | .Stopping }
+}
+
+/// The person pressed Restart: this computer's engine restarts once, and every agent that waits
+/// for it is looked for as it comes back.
+pub fn restart_now(mut s: zlo.State) {
+    if restarting(s) || !on_this_computer(s) { return }
+    let waiting = [i.clone() for i in s.engine.installs.all if i.phase is .NeedsRestart { .. }]
+    if !zlo.engine.restart(mut s) {
+        for i in waiting { phase(mut s, i.turn, .Failed { why: "${zlo.providers.catalog.cli_name(i.runtime)} is installed. This app did not start the backend, so restart it yourself." }) }
+        return
+    }
+    note_restart(mut s)
+    let until_ns = s.now_ns + RESTART_WAIT_MS * 1_000_000
+    for i in waiting {
+        phase(mut s, i.turn, .Finding)
+        s.later("restarted-${i.turn}", RESTART_POLL_MS, .Engine(.Install(.AskRestarted { turn: i.turn, until_ns })))
+    }
+}
+
+/// The engine was just restarted from the app: it is not offered again while it comes back.
+pub fn note_restart(mut s: zlo.State) {
+    s.engine.installs.restart_until_ns = s.now_ns + RESTART_WAIT_MS * 1_000_000
+    s.engine.installs.put_aside.clear()
+    s.later("restart-over", RESTART_WAIT_MS, .Engine(.Install(.RestartOver)))
+}
+
+/// While a list of agents is open with one not found, the engine is asked now and then to look
+/// again, so an install made anywhere turns up by itself. Ends when the list closes, everything is
+/// found, or the engine cannot look again.
+pub fn watch(mut s: zlo.State, list: List) {
+    if s.fixture { return }
+    s.engine.installs.watching = .Some(list)
+    s.later("agents-watch", WATCH_MS, .Engine(.Install(.Watch)))
+}
+
+fn is_open(s: zlo.State, list: List) -> bool {
+    match list { .Providers => s.page is .Providers, .Setup => zlo.welcome.agents_open(s) }
+}
+
+// --- what happens ---
+
+fn phase(mut s: zlo.State, turn: u64, move to: Phase) {
+    if s.engine.installs.at(turn) is .Some(i) { s.engine.installs.all[i].phase = to }
+}
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Install { runtime } => start(mut s, runtime)
+        .Cancel { runtime } => cancel(mut s, runtime)
+        .Dismiss { runtime } => dismiss(mut s, runtime)
+        .Restart => restart_now(mut s)
+        .Began { turn, group } => if s.engine.installs.at(turn) is .Some(i) {
+            s.engine.installs.all[i].group = group
+            // Cancel was pressed before it was known by number.
+            if s.engine.installs.all[i].phase is .Stopping { s.run("end-$turn", .Engine(.Install(.EndGroup { group }))) }
+        }
+        .Tail { turn, lines } => if s.engine.installs.at(turn) is .Some(i) { if s.engine.installs.all[i].phase is .Running { s.engine.installs.all[i].tail = lines } }
+        .Done { turn, exit } => done(mut s, turn, move exit)
+        .Looked { turn, there } => if s.engine.installs.at(turn) is .Some(i) {
+            if there { look(mut s, turn, 1) } else { let r = s.engine.installs.all[i].runtime.clone(); s.engine.installs.drop_of(r) }
+        }
+        .Rescan { turn, attempt } => if s.engine.installs.at(turn) is .Some(_) { look(mut s, turn, attempt) }
+        .Rescanned { turn, attempt, got } => rescanned(mut s, turn, attempt, move got)
+        .AskRestarted { turn, until_ns } => if s.engine.installs.at(turn) is .Some(_) { s.run("", .Engine(.Install(.Ask { turn, until_ns }))) }
+        .Restarted { turn, until_ns, got } => restarted(mut s, turn, until_ns, move got)
+        .RestartOver => s.engine.installs.restart_until_ns = 0
+        .Watch => tick(mut s)
+        .Watched { got } => watched(mut s, move got)
+    }
+}
+
+priv fn done(mut s: zlo.State, turn: u64, move exit: Exit) {
+    s.stop("end-$turn")
+    let .Some(i) = s.engine.installs.at(turn) else { return }
+    let runtime = s.engine.installs.all[i].runtime.clone()
+    if s.engine.installs.all[i].phase is .Stopping { s.engine.installs.drop_of(runtime); return }
+    if !(s.engine.installs.all[i].phase is .Running) { return }
+    match move exit {
+        .Stopped => s.engine.installs.drop_of(runtime)
+        .Good => { phase(mut s, turn, .Finding); look(mut s, turn, 1) }
+        .Failed { why } => phase(mut s, turn, .Failed { why })
+        .TooLong => {
+            let where = zlo.client.os_words.mac_or("Terminal", "a terminal")
+            phase(mut s, turn, .Failed { why: "The installer ran for 10 minutes without finishing, so it was stopped. Run it in $where instead." })
+        }
+    }
+}
+
+fn look(mut s: zlo.State, turn: u64, attempt: u64) { s.run("", .Engine(.Install(.Rescan { turn, attempt }))) }
+
+/// An engine that answers without the agent, or cannot look again, needs a restart; one that does
+/// not answer is asked again, and never restarted for it.
+priv fn rescanned(mut s: zlo.State, turn: u64, attempt: u64, move got: Result<zlo.client.orchestration.ProviderCatalog, zlo.client.Failure>) {
+    let .Some(i) = s.engine.installs.at(turn) else { return }
+    let runtime = s.engine.installs.all[i].runtime.clone()
+    match move got {
+        .Ok(all) => {
+            let found = is_listed(all.providers, runtime)
+            let flagged = all.restart_needed.contains(runtime)
+            s.engine.installs.catalog = .Some(all.providers.clone())
+            if found { installed(mut s, runtime) } else { needs_restart(mut s, turn, runtime, flagged) }
+        }
+        .Err(f) => {
+            if f.is_not_found() { needs_restart(mut s, turn, runtime, false) }
+            else if attempt < RESCAN_TRIES { s.later("rescan-$turn", RESCAN_AGAIN_MS, .Engine(.Install(.Rescan { turn, attempt: attempt + 1 }))) }
+            else { phase(mut s, turn, .Failed { why: "${zlo.providers.catalog.cli_name(runtime)} is installed, but ZLO's backend did not answer (${f.message}). It shows up here once ZLO finds it." }) }
+        }
+    }
+}
+
+fn is_listed(all: [zlo.client.orchestration.RouteProvider], runtime: str) -> bool {
+    zlo.providers.catalog.known_cli(runtime) is .Some(k) && zlo.providers.catalog.listed(all, k)
+}
+
+priv fn needs_restart(mut s: zlo.State, turn: u64, runtime: str, flagged: bool) {
+    let name = zlo.providers.catalog.cli_name(runtime)
+    let why = if !on_this_computer(s) { "$name is installed. Restart ZLO's backend on that computer so it finds it." }
+        else if flagged { "$name is installed. Restart ZLO's backend to switch to it; threads running now stop." }
+        else { "$name is installed, but ZLO does not see it yet. Restart ZLO's backend to look again; threads running now stop." }
+    phase(mut s, turn, .NeedsRestart { why })
+}
+
+priv fn restarted(mut s: zlo.State, turn: u64, until_ns: u64, move got: Result<zlo.client.orchestration.ProviderCatalog, zlo.client.Failure>) {
+    let .Some(i) = s.engine.installs.at(turn) else { return }
+    let runtime = s.engine.installs.all[i].runtime.clone()
+    // An error here is an engine still coming back.
+    if move got is .Ok(all) {
+        let found = is_listed(all.providers, runtime)
+        s.engine.installs.catalog = .Some(all.providers.clone())
+        if found { s.engine.installs.restart_until_ns = 0; installed(mut s, runtime); return }
+    }
+    if s.now_ns < until_ns {
+        s.later("restarted-$turn", RESTART_POLL_MS, .Engine(.Install(.AskRestarted { turn, until_ns })))
+        return
+    }
+    s.engine.installs.restart_until_ns = 0
+    let binary = if zlo.providers.catalog.known_cli(runtime) is .Some(k) { k.binary.clone() } else { runtime.clone() }
+    phase(mut s, turn, .Failed { why: "${zlo.providers.catalog.cli_name(runtime)} installed, but ZLO cannot find `$binary`. Open a new terminal, check `$binary --version` runs, then restart ZLO's backend." })
+}
+
+/// The agent is listed: its row turns into the found agent's row, and both screens say so.
+priv fn installed(mut s: zlo.State, runtime: str) {
+    // Its terminal sessions were never read.
+    s.run("", .Engine(.Install(.Import)))
+    // Only the installer's own end releases a row it still runs under.
+    if s.engine.installs.get(runtime) is .Some(i) && i.phase is .Running | .Stopping { return }
+    s.engine.installs.drop_of(runtime)
+    let ready = false
+    if s.engine.installs.catalog is .Some(all) && zlo.providers.catalog.known_cli(runtime) is .Some(k) {
+        for r in all { if r.authenticated && k.owns(r) && !(k.legacy_runtime && r.launch is .Some(.Known(.Legacy))) { ready = true } }
+    }
+    let name = zlo.providers.catalog.cli_name(runtime)
+    let notice = if ready { "$name is installed and ready." } else { "$name is installed. Sign in to use it." }
+    s.engine.installs.notice = notice.clone()
+    zlo.welcome.agents_changed(mut s, notice)
+}
+
+fn missing_any(all: [zlo.client.orchestration.RouteProvider]) -> bool {
+    for k in zlo.providers.catalog.known_clis() { if !k.install.is_empty() && !zlo.providers.catalog.listed(all, k) { return true } }
+    false
+}
+
+fn listed_now(all: [zlo.client.orchestration.RouteProvider]) -> Vec<str> { [k.runtime.clone() for k in zlo.providers.catalog.known_clis() if zlo.providers.catalog.listed(all, k)] }
+
+priv fn tick(mut s: zlo.State) {
+    let .Some(list) = s.engine.installs.watching else { return }
+    if !is_open(s, list) { s.engine.installs.watching = .None; return }
+    if s.engine.installs.catalog is .Some(all) && !missing_any(all) { s.engine.installs.watching = .None; return }
+    // An install from the app looks for its agent itself.
+    if s.engine.installs.all.any({ i => i.phase.busy() }) { watch(mut s, list) } else { s.run("agents-watch", .Engine(.Install(.Watch))) }
+}
+
+priv fn watched(mut s: zlo.State, move got: Result<zlo.client.orchestration.ProviderCatalog, zlo.client.Failure>) {
+    let .Some(list) = s.engine.installs.watching else { return }
+    match move got {
+        .Ok(all) => {
+            let had: Option<Vec<str>> = if s.engine.installs.catalog is .Some(old) { .Some(listed_now(old)) } else { .None }
+            s.engine.installs.catalog = .Some(all.providers.clone())
+            // The first answer is the catalogue itself; it lands without a notice.
+            if had is .Some(before) {
+                for runtime in listed_now(all.providers) { if !before.contains(runtime) { installed(mut s, runtime) } }
+                // Installed elsewhere over a runtime only a restart replaces: its row asks. A
+                // failure since is older news; an install in progress owns its row.
+                for k in zlo.providers.catalog.known_clis() {
+                    let free = !(s.engine.installs.get(k.runtime) is .Some(i) && !(i.phase is .Failed { .. }))
+                    if all.restart_needed.contains(k.runtime) && free && !s.engine.installs.put_aside.contains(k.runtime) {
+                        let turn = enter(mut s, k.runtime, .Finding)
+                        needs_restart(mut s, turn, k.runtime, true)
+                    }
+                }
+            }
+            watch(mut s, list)
+        }
+        // An older engine cannot look again: nothing to watch with. A failed look is made again.
+        .Err(f) => if f.is_not_found() { s.engine.installs.watching = .None } else { watch(mut s, list) }
+    }
+}
+
+// --- on a worker ---
+
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
+    match move job {
+        .Run { turn, command } => {
+            let exit = install(command, LIMIT_MS, cancel, { group => say(msgs, wake, .Began { turn, group }) }, { lines => say(msgs, wake, .Tail { turn, lines: [l.clone() for l in lines] }) })
+            say(msgs, wake, .Done { turn, exit })
+        }
+        .EndGroup { group } => {
+            signal_group(group, "-TERM")
+            if !cancel.wait_timeout(GRACE_MS * 1_000_000) { signal_group(group, "-KILL") }
+        }
+        .Lookup { turn, binary, shell } => say(msgs, wake, .Looked { turn, there: on_login_path(binary, zlo.system.login_shell(shell)) })
+        .Rescan { turn, attempt } => say(msgs, wake, .Rescanned { turn, attempt, got: rescan(c) })
+        .Ask { turn, until_ns } => {
+            let got: Result<zlo.client.orchestration.ProviderCatalog, zlo.client.Failure> = match c {
+                .Some(on) => try { .Ok(zlo.client.orchestration.providers(on)?) } catch { f => .Err(f) }
+                .None => .Err(nobody())
+            }
+            say(msgs, wake, .Restarted { turn, until_ns, got })
+        }
+        .Watch => say(msgs, wake, .Watched { got: rescan(c) })
+        .Import => if c is .Some(on) { zlo.client.inbox.session_import_tick(on, .Launch) catch { zlo.client.Failure { .. } => return } }
+    }
+}
+
+fn say(msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, move msg: Msg) needs { zlo.host.Pipe } { let _ = zlo.crew.tell(msgs, wake, .Engine(.Install(msg))) }
+
+fn nobody() -> zlo.client.Failure { zlo.client.Failure { message: "ZLO is not connected", ..zlo.client.Failure.of_kind(.NotThere) } }
+
+fn rescan(c: Option<zlo.client.Client>) -> Result<zlo.client.orchestration.ProviderCatalog, zlo.client.Failure> needs { zlo.client.Wire } {
+    match c {
+        .Some(on) => try { .Ok(zlo.client.orchestration.rescan_providers(on)?) } catch { f => .Err(f) }
+        .None => .Err(nobody())
+    }
+}
+
+/// Runs `command` in the login shell, in a process group of its own, and stays with it to the end.
+/// `cancel` (the app closes) kills the group at once; the person's own Cancel is `EndGroup`.
+pub fn install(command: str, limit_ms: u64, cancel: std.tasks.CancelToken, began: |u32| -> (), tail: |[str]| -> ()) -> Exit needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    if cancel.is_cancelled() { return .Stopped }
+    let shell = zlo.system.script_shell()
+    // A download error must not read as a clean install.
+    let cmd = std.sys.argv_command([shell.program.clone(), "-lc", "${shell.pipefail}$command"])
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true }
+    let child = std.sys.spawn_io(cmd, options) catch { std.sys.IoError { kind, .. } => return .Failed { why: "Could not start the installer: ${kind.message()}" } }
+    let group = child.pid()
+    began(group)
+    let timer = std.time.Timer.start()
+    let held = std.bytes.Bytes.new()
+    let lines: Vec<str> = []
+    let (dirty, open) = (false, true)
+    let shown_ms: u64 = 0
+    let ended: Option<(std.sys.Exit, u64)> = .None
+    let late: Option<u64> = .None
+    loop {
+        if cancel.is_cancelled() { std.sys.IoChild.abort(move child); return .Stopped }
+        if open {
+            let n: u64 = child.read_stdout_within(mut held, TAIL_EVERY_NS) catch { std.sys.IoError { kind, .. } => if kind is .TimedOut { 1 } else { 0 } }
+            if n == 0 { open = false }
+            if take_lines(mut held, mut lines, !open) { dirty = true }
+        } else { let _ = cancel.wait_timeout(50_000_000) }
+        let now = timer.elapsed_ms()
+        if ended is .None { let out = child.try_wait() catch { std.sys.IoError { .. } => .None }; if out is .Some(e) { ended = .Some((e, now)) } }
+        if late is .None && now > limit_ms { signal_group(group, "-TERM"); late = .Some(now) }
+        if dirty && (now >= shown_ms + 250 || !open) { dirty = false; shown_ms = now; tail(lines) }
+        if late is .Some(at) && (ended is .Some(_) && !open || now > at + GRACE_MS) { std.sys.IoChild.abort(move child); return .TooLong }
+        if ended is .Some(e) {
+            let (exit, at) = e
+            if !open || now > at + PIPE_GRACE_MS {
+                // What of the group lives on past the installer goes with it.
+                std.sys.IoChild.abort(move child)
+                return outcome(exit, lines)
+            }
+        }
+    }
+}
+
+fn outcome(exit: std.sys.Exit, lines: [str]) -> Exit {
+    let why = match exit {
+        .Code { code } => if code == 0 { return .Good } else { "The installer stopped with exit code $code." }
+        _ => "The installer was stopped."
+    }
+    .Failed { why: if lines.is_empty() { why } else { "$why ${lines[lines.len() - 1]}" } }
+}
+
+/// Moves whole lines (at the end also the last, open one) out of `held`; true when one was shown.
+priv fn take_lines(mut held: std.bytes.Bytes, mut lines: Vec<str>, all: bool) -> bool {
+    let end = held.len()
+    if !all { while end > 0 && held.byte(end - 1) != '\n' { end -= 1 } }
+    if end == 0 { return false }
+    let text = std.text.from_utf8_lossy(held.view_range(0, end))
+    // What is left may stop in the middle of a letter, so it stays as bytes.
+    let rest = std.bytes.Bytes.new()
+    for i in end..held.len() { rest.push_byte(held.byte(i)) }
+    held = move rest
+    let any = false
+    for p in text.split("\n") {
+        if clean_line(p) is .Some(l) {
+            any = true
+            if lines.len() >= TAIL_LINES { let _ = lines.remove(0) catch { std.NotFound { .. } => "" } }
+            lines.push(l)
+        }
+    }
+    any
+}
+
+/// One output line as the row shows it: the last state of a progress bar, without a terminal's
+/// codes, trimmed and cut.
+pub fn clean_line(raw: str) -> Option<str> {
+    let frame = ""
+    for f in raw.split("\r") { if !f.trim().is_empty() { frame = f.clone() } }
+    let plain = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(zlo.keeper.strip_ansi(frame)) { if b >= 32 && b != 127 { plain.push_byte(b) } }
+    let all = plain.into_str_lossy()
+    let t = all.trim()
+    if t.is_empty() { return .None }
+    if std.text.char_count(t) <= LINE_CHARS { return .Some(t.clone()) }
+    let cut: u64 = 0
+    for _ in 0..LINE_CHARS - 1 { cut += std.text.scalar_len(t.byte(cut)) }
+    .Some("${t[..cut]}…")
+}
+
+pub fn signal_group(group: u32, signal: str) needs { std.sys.Process } {
+    let _ = std.sys.Process.run_status(std.sys.argv_command(["/bin/kill", signal.clone(), "--", "-$group"])) catch { std.sys.IoError { .. } => return }
+}
+
+/// The program is on the login shell's PATH, where installers put it. A shell that takes too long
+/// counts as not having it.
+fn on_login_path(binary: str, shell: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.argv_command([shell.clone(), "-lc", "command -v $binary"])
+    cmd.stdout = .Null
+    cmd.stderr = .Null
+    std.sys.timeout(mut cmd, LOOKUP_NS)
+    let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return false }
+    out.status is .Code { code: 0 }
+}
