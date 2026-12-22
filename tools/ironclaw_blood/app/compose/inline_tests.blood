@@ -1,0 +1,66 @@
+namespace zlo.compose.inline_tests
+
+priv fn file(key: str, name: str) -> zlo.client.attachments.StagedFile {
+    zlo.client.attachments.StagedFile { key: key.clone(), filename: name.clone(), mime_type: "text/plain", size: 1, body: .Bytes { data: std.bytes.of_str("x") } }
+}
+
+test "chips become anchors and pruned files go" {
+    let edit = zlo.kit.Editor.of("see ")
+    let files: Vec<zlo.client.attachments.StagedFile> = []
+    zlo.compose.inline.place(mut edit, mut files, [file("1", "a.txt")])
+    let _ = edit.apply(.Insert { text: "and " })
+    zlo.compose.inline.place(mut edit, mut files, [file("2", "b.txt")])
+    let sent = zlo.compose.inline.outgoing(zlo.compose.inline.held(edit, files))
+    assert sent.text == "see ${zlo.client.anchors.attachment_anchor(0)} and ${zlo.client.anchors.attachment_anchor(1)}"
+    assert sent.files.len() == 2
+    edit.drop_pill("2")
+    zlo.compose.inline.prune(edit.pills, mut files)
+    assert files.len() == 1
+    assert files[0].filename == "a.txt"
+}
+
+test "a picture's text half goes with it and has no chip" {
+    let edit = zlo.kit.Editor.of("")
+    let files: Vec<zlo.client.attachments.StagedFile> = []
+    zlo.compose.inline.place(mut edit, mut files, [file("1", "x.snapshot.jpg"), file("2", "x.snapshot.txt")])
+    assert edit.pills.len() == 1
+    zlo.compose.inline.prune(edit.pills, mut files)
+    assert files.len() == 2
+    let sent = zlo.compose.inline.outgoing(zlo.compose.inline.held(edit, files))
+    assert sent.text == zlo.client.anchors.attachment_anchor(0)
+    assert sent.files.len() == 2
+    edit.drop_pill("1")
+    zlo.compose.inline.prune(edit.pills, mut files)
+    assert files.is_empty()
+}
+
+test "a chip whose file is gone sends its name" {
+    let h = zlo.compose.inline.Held { text: "read a.txt now", pills: [zlo.kit.Pill { from: 5, to: 10, id: "9" }] }
+    assert zlo.compose.inline.outgoing(h).text == "read a.txt now"
+}
+
+test "a failed send never drops its words" {
+    let edit = zlo.kit.Editor.of("")
+    let files: Vec<zlo.client.attachments.StagedFile> = []
+    assert !zlo.compose.inline.put_back(mut edit, mut files, zlo.compose.inline.Held { text: "first try" })
+    assert edit.text == "first try"
+    let since = zlo.kit.Editor.of("typed since")
+    assert zlo.compose.inline.put_back(mut since, mut files, zlo.compose.inline.Held { text: "first try" })
+    assert since.text == "typed since\n\nfirst try"
+}
+
+test "joined drafts keep both sets of chips on their words" {
+    let a = zlo.compose.inline.Held { text: "see a.txt\n", pills: [zlo.kit.Pill { from: 4, to: 9, id: "1" }], files: [file("1", "a.txt")] }
+    let b = zlo.compose.inline.Held { text: "b.txt too", pills: [zlo.kit.Pill { from: 0, to: 5, id: "2" }], files: [file("2", "b.txt")] }
+    let j = zlo.compose.inline.join(a, b)
+    assert j.text == "see a.txt\n\nb.txt too"
+    assert j.pills.len() == 2 && j.files.len() == 2
+    assert j.text[j.pills[1].from.to_u64()..j.pills[1].to.to_u64()] == "b.txt"
+}
+
+test "a sent message's mentions come back as chips" {
+    let h = zlo.compose.inline.restored("look at [@menu.rs](${zlo.client.mention.MentionUri.File { path: "/p/menu.rs", line_range: .None }.to_uri()}) now")
+    assert h.text == "look at @menu.rs now"
+    assert h.pills.len() == 1
+    assert zlo.client.mentions.token_mention(h.pills[0].id).is_some()
+}

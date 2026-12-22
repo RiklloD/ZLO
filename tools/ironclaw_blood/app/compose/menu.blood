@@ -1,0 +1,331 @@
+/// The `/` and `@` menu over the composer: what it offers, its highlight, its keys and its look.
+///
+/// `@` lists mentions first (lines picked in the changes, files, folders, recent threads,
+/// profiles), then tools and skills; a picked mention becomes a chip. The files come from one
+/// listing of the thread's project folder, made and ranked by a worker: the menu shows its last
+/// ranking until the next one lands.
+namespace zlo.compose.menu
+
+pub struct Menu {
+    pub ix: u64 = 0
+    /// The draft the menu was closed for with Esc; typing opens it again.
+    pub dismissed: Option<str> = .None
+    /// Whose files `@` shows: a listing of another folder that lands later is not taken.
+    pub source: Option<Source> = .None
+    /// The query typed last, ranked once its listing is there.
+    pub want: Option<str> = .None
+    pub ranked: Option<zlo.client.mentions.RankedPaths> = .None
+    /// Lines picked in the changes, offered as an `@` selection.
+    pub selection: Option<zlo.client.mentions.Picked> = .None
+}
+
+/// Where a thread's files are listed: a folder of this computer, or the thread's workspace on the
+/// computer in use, which lists it itself.
+@derive(Eq, Show) pub enum Source { Folder { path: str }, Workspace { scope: str, thread: str } }
+
+/// What every composer shares: the commands, skills and tools, and the listings.
+pub struct Lists {
+    pub sources: zlo.client.commands.MenuSources = zlo.client.commands.MenuSources {}
+    pub asked: bool = false
+    listed: Vec<Listed> = []
+}
+
+/// One listing. Its paths are with the worker while they are ranked: a big folder is not copied.
+struct Listed {
+    source: Source
+    at_ms: i64 = 0
+    /// Names it for a ranking; none until it was read.
+    listing: Option<zlo.client.mentions.Listing> = .None
+    paths: Option<zlo.client.file_index.FileIndex> = .None
+    reading: bool = false
+}
+
+/// A listing older than this is read again on the next `@`.
+priv const FRESH_MS: i64 = 20_000
+priv const MOST_LISTED: u64 = 16
+
+pub enum Msg {
+    Loaded { sources: Result<zlo.client.commands.MenuSources, zlo.client.Failure> }
+    /// Nothing when the folder could not be listed: an older engine has no such route.
+    Listing { source: Source, paths: Option<zlo.client.file_index.FileIndex> }
+    Ranked { source: Source, paths: zlo.client.file_index.FileIndex, ranked: zlo.client.mentions.RankedPaths }
+    Pick { thread: str, ix: u64 }
+}
+
+pub enum Job {
+    Load
+    List { source: Source }
+    Rank { source: Source, paths: zlo.client.file_index.FileIndex, query: str }
+}
+
+/// Reads the commands, skills and tools, once.
+fn load(mut s: zlo.State) {
+    if s.compose.lists.asked { return }
+    s.compose.lists.asked = true
+    s.run("", .Compose(.Menu(.Load)))
+}
+
+/// Skills or tools changed: they are read again.
+pub fn changed(mut s: zlo.State) { if s.compose.lists.asked { s.run("", .Compose(.Menu(.Load))) } }
+
+// ── what it shows ────────────────────────────────────────────────────────
+
+priv fn mentions(s: zlo.State, b: zlo.compose.Box, query: str) -> Vec<zlo.client.commands.MentionRow> {
+    let listing: Option<zlo.client.mentions.Listing> = .None
+    if b.menu.source is .Some(from) { for l in s.compose.lists.listed { if l.source == from { listing = l.listing.clone() } } }
+    let threads: Vec<zlo.client.mentions.ThreadEntry> = []
+    for r in s.inbox.rows {
+        let title = r.title ?? ""
+        if !title.trim().is_empty() { threads.push(zlo.client.mentions.ThreadEntry { thread_id: r.thread_id.clone(), title: title.clone(), last_activity_at: r.last_activity_at }) }
+    }
+    let profiles = [zlo.client.mentions.ProfileEntry { profile_id: p.profile_id.clone(), display_name: p.display_name.clone(), folder: p.folder.clone() } for p in s.inbox.profiles]
+    let cx = zlo.client.mentions.MentionContext { listing, ranked: b.menu.ranked.clone(), selection: b.menu.selection.clone(), current_thread: .Some(b.thread.clone()), home: s.compose.home.clone() }
+    [zlo.client.commands.MentionRow { uri: e.uri.to_uri(), label: e.label.clone(), detail: e.detail.clone(), section: e.kind.section() } for e in zlo.client.mentions.mention_matches(query, cx, threads, profiles)]
+}
+
+/// The entries for the draft as it is, none while the menu is closed.
+fn entries(s: zlo.State, b: zlo.compose.Box) -> Vec<zlo.client.commands.MenuItem> {
+    if zlo.client.commands.trigger_token(b.edit.text) is .None { return [] }
+    if b.menu.dismissed is .Some(old) && old == b.edit.text { return [] }
+    zlo.client.commands.menu_matches_with(b.edit.text, s.compose.lists.sources, { query => mentions(s, b, query) })
+}
+
+/// The `@` word being typed, lowercase as the menu matches it.
+priv fn at_query(draft: str) -> Option<str> {
+    let t = zlo.client.commands.trigger_token(draft) ?? return .None
+    let word = t.token.strip_prefix("@") ?? return .None
+    .Some(word.lower().trim())
+}
+
+// ── its keys ─────────────────────────────────────────────────────────────
+
+@derive(Copy, Eq) enum Key { Up, Down, Tab, Enter, Escape }
+
+/// Arrows move the highlight, Tab fills in the highlighted entry, Enter picks it, Esc closes the
+/// menu. False when it is closed.
+fn key(mut s: zlo.State, thread: str, k: Key) -> bool {
+    let .Some(i) = zlo.compose.at(s, thread) else { return false }
+    let all = entries(s, s.compose.boxes[i])
+    let n = all.len()
+    if n == 0 { return false }
+    let at = std.num.min<u64>(s.compose.boxes[i].menu.ix, n - 1)
+    match k {
+        .Up => s.compose.boxes[i].menu.ix = (at + n - 1) % n
+        .Down => s.compose.boxes[i].menu.ix = (at + 1) % n
+        .Tab => {
+            if all[at] is .Mention { .. } { pick(mut s, thread, at) }
+            else if zlo.client.commands.tab_complete(s.compose.boxes[i].edit.text, all, at) is .Some(text) { retype(mut s, thread, i, text) }
+        }
+        .Enter => pick(mut s, thread, at)
+        .Escape => s.compose.boxes[i].menu.dismissed = .Some(s.compose.boxes[i].edit.text.clone())
+    }
+    true
+}
+
+/// The words before the trigger stay, chips and all.
+priv fn retype(mut s: zlo.State, thread: str, i: u64, text: str) {
+    let old = s.compose.boxes[i].edit.text.clone()
+    let start = if zlo.client.commands.trigger_token(old) is .Some(t) { t.start } else { old.len() }
+    s.compose.boxes[i].edit.replace(start.to_u32(), old.len().to_u32(), text[start..].clone())
+    zlo.compose.changed(mut s, thread)
+}
+
+/// Entry `ix`: a mention becomes a chip, a skill or tool its word, a command runs or waits for
+/// what it needs.
+fn pick(mut s: zlo.State, thread: str, ix: u64) {
+    let .Some(i) = zlo.compose.at(s, thread) else { return }
+    let all = entries(s, s.compose.boxes[i])
+    if ix >= all.len() { return }
+    match all[ix] {
+        .Command { info } => {
+            let words = info.takes_arguments()
+            s.compose.boxes[i].edit.set(if words { "/${info.name} " } else { "/${info.name}" })
+            if words { zlo.compose.changed(mut s, thread) } else { zlo.compose.send.send(mut s, thread, false) }
+        }
+        .Mention { row } => {
+            let uri = zlo.client.mention.MentionUri.parse(row.uri) ?? return
+            let draft = s.compose.boxes[i].edit.text.clone()
+            let start = if zlo.client.commands.trigger_token(draft) is .Some(t) { t.start } else { draft.len() }
+            let icon = zlo.compose.inline.kind_icon(zlo.compose.inline.kind_of(uri))
+            s.compose.boxes[i].edit.put_pill(start.to_u32(), draft.len().to_u32(), zlo.client.mentions.chip_text(row.label), zlo.client.mentions.token_id(uri), icon)
+            zlo.compose.changed(mut s, thread)
+        }
+        item => retype(mut s, thread, i, zlo.client.commands.complete_mention(s.compose.boxes[i].edit.text, item))
+    }
+    zlo.compose.focus(mut s, thread)
+}
+
+// ── the files ────────────────────────────────────────────────────────────
+
+/// The draft changed: the highlight goes back to the top, and an `@` word is looked up.
+fn typed(mut s: zlo.State, thread: str) {
+    let .Some(i) = zlo.compose.at(s, thread) else { return }
+    s.compose.boxes[i].menu.ix = 0
+    let query = at_query(s.compose.boxes[i].edit.text)
+    s.compose.boxes[i].menu.want = query.clone()
+    if query.is_none() { return }
+    let from = zlo.compose.files.source(s, thread)
+    if s.compose.boxes[i].menu.source != from { s.compose.boxes[i].menu.ranked = .None; s.compose.boxes[i].menu.source = from.clone() }
+    let .Some(source) = from else { return }
+    let n = slot(mut s, source)
+    let l = s.compose.lists.listed[n]
+    if !l.reading && (l.listing.is_none() || s.wall_ms - l.at_ms > FRESH_MS) {
+        s.compose.lists.listed[n].reading = true
+        s.run("", .Compose(.Menu(.List { source: source.clone() })))
+    }
+    rank(mut s, source)
+}
+
+priv fn slot(mut s: zlo.State, source: Source) -> u64 {
+    if s.compose.lists.listed.find_index({ l => l.source == source }) is .Some(n) { return n }
+    if s.compose.lists.listed.len() >= MOST_LISTED {
+        let _ = s.compose.lists.listed.remove(0) catch { std.NotFound { .. } => return 0 }
+    }
+    s.compose.lists.listed.push(Listed { source: source.clone() })
+    s.compose.lists.listed.len() - 1
+}
+
+/// Ranks the listing of `source` for the first composer that wants another word than it has.
+priv fn rank(mut s: zlo.State, source: Source) {
+    let .Some(n) = s.compose.lists.listed.find_index({ l => l.source == source }) else { return }
+    let .Some(listing) = s.compose.lists.listed[n].listing else { return }
+    let query: Option<str> = .None
+    for b in s.compose.boxes {
+        if b.menu.source != .Some(source.clone()) { continue }
+        let .Some(want) = b.menu.want else { continue }
+        let done = b.menu.ranked is .Some(r) && r.is_for(listing, want)
+        if !done { query = .Some(want.clone()); break }
+    }
+    let .Some(word) = query else { return }
+    // Away with the worker: its answer asks again.
+    let taken = std.mem.replace(mut s.compose.lists.listed[n].paths, .None)
+    if move taken is .Some(paths) { s.run("", .Compose(.Menu(.Rank { source: source.clone(), paths: move paths, query: word }))) }
+}
+
+/// A ranking is taken by the composers that still show its listing and its word.
+fn accept(mut m: Menu, source: Source, ranked: zlo.client.mentions.RankedPaths) -> bool {
+    if m.source != .Some(source.clone()) || m.want != .Some(ranked.query.clone()) { return false }
+    m.ranked = .Some(ranked.clone())
+    true
+}
+
+fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Loaded { sources } => match move sources {
+            .Ok(all) => s.compose.lists.sources = move all
+            // Without them every `/` line goes as a message; the next opened thread asks again.
+            .Err(_) => s.compose.lists.asked = false
+        }
+        .Listing { source, paths } => {
+            let .Some(n) = s.compose.lists.listed.find_index({ l => l.source == source }) else { return }
+            s.compose.lists.listed[n].reading = false
+            let .Some(index) = move paths else { return }
+            s.compose.lists.listed[n].at_ms = s.wall_ms
+            s.compose.lists.listed[n].listing = .Some(zlo.client.mentions.Listing.of(index))
+            s.compose.lists.listed[n].paths = .Some(move index)
+            rank(mut s, source)
+        }
+        .Ranked { source, paths, ranked } => {
+            if s.compose.lists.listed.find_index({ l => l.source == source }) is .Some(n) {
+                // A newer listing may have landed meanwhile.
+                if s.compose.lists.listed[n].paths.is_none() { s.compose.lists.listed[n].paths = .Some(move paths) }
+            }
+            for i in 0..s.compose.boxes.len() { let _ = accept(mut s.compose.boxes[i].menu, source, ranked) }
+            rank(mut s, source)
+        }
+        .Pick { thread, ix } => pick(mut s, thread, ix)
+    }
+}
+
+fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.crew.Hands, std.sys.Fs } {
+    match move job {
+        .Load => if c is .Some(on) {
+            let sources: Result<zlo.client.commands.MenuSources, zlo.client.Failure> = try { .Ok(read(on)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Compose(.Menu(.Loaded { sources })))
+        }
+        .List { source } => {
+            let paths: Option<zlo.client.file_index.FileIndex> = match source {
+                .Folder { path } => .Some(zlo.client.file_index.FileIndex.build(path))
+                .Workspace { thread, .. } => if c is .Some(on) { try { .Some(there(on, thread)?) } catch { zlo.client.Failure { .. } => .None } } else { .None }
+            }
+            let _ = zlo.crew.tell(msgs, wake, .Compose(.Menu(.Listing { source, paths })))
+        }
+        .Rank { source, paths, query } => {
+            let ranked = zlo.client.mentions.rank_paths(paths, query)
+            let _ = zlo.crew.tell(msgs, wake, .Compose(.Menu(.Ranked { source, paths, ranked })))
+        }
+    }
+}
+
+/// The workspace of `thread` as the engine there lists it.
+priv fn there(c: zlo.client.Client, thread: str) -> zlo.client.file_index.FileIndex needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let got = zlo.client.pages.thread_file_index(c, thread)?
+    zlo.client.file_index.FileIndex.from_listing(got.root, [e.path.clone() for e in got.entries if e.kind is .Known(.File)], !got.complete)
+}
+
+/// Skills and tools only add to the menu: one that cannot be read leaves its section empty.
+priv fn read(c: zlo.client.Client) -> zlo.client.commands.MenuSources needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let commands = [zlo.client.commands.RebornProductCommandInfo { name: x.name.clone(), title: x.title.clone(), description: x.description.clone(), usage: x.usage.clone() } for x in zlo.client.threads.list_commands(c)?.commands]
+    let skills: Vec<zlo.client.commands.MenuItem> = []
+    let known = try zlo.client.settings.skills(c)
+    if known is .Ok(all) { for x in all.skills { skills.push(.Skill { name: x.name.clone(), description: x.description.clone() }) } }
+    let extensions: Vec<zlo.client.commands.MenuItem> = []
+    let installed = try zlo.client.settings.extensions(c)
+    if installed is .Ok(all) { for x in all.extensions { if !x.tools.is_empty() && x.activation_error.is_none() { extensions.push(.Extension { name: x.package_ref.id.clone(), description: x.display_name.clone() }) } } }
+    zlo.client.commands.MenuSources { commands, skills, extensions }
+}
+
+// ── its look ─────────────────────────────────────────────────────────────
+
+/// The menu hangs over the composer, as wide as it.
+priv const GAP: f32 = 6.0
+priv const MOST_H: f32 = 280.0
+priv const ROW: f32 = 28.0
+
+/// What the menu wants to be tall.
+fn height(all: Vec<zlo.client.commands.MenuItem>) -> f32 {
+    let h = 8.0 + all.len().to_f32() * ROW
+    if mixed(all) { for i in 0..all.len() { if i == 0 || all[i - 1].section() != all[i].section() { h += ROW } } }
+    std.num.min<f32>(h, MOST_H)
+}
+
+/// Sections get headings once there is more than one.
+priv fn mixed(all: Vec<zlo.client.commands.MenuItem>) -> bool {
+    for i in 1..all.len() { if all[i - 1].section() != all[i].section() { return true } }
+    false
+}
+
+/// The menu over the card of `b`. The keyboard stays in the field; a press elsewhere leaves the
+/// menu open and Esc closes it.
+fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box, all: Vec<zlo.client.commands.MenuItem>) {
+    let l = s.l
+    let p = l.p
+    let h = height(all)
+    let spot = zlo.kit.beside(b.spot, .Above, false, GAP, b.spot.w, h, v.vp())
+    let lit = std.num.min<u64>(b.menu.ix, all.len() - 1)
+    let heads = mixed(all)
+    let layer = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.col("suggest", ui.Box { style: layer, w: .Fill, h: .Fill, pad: ui.Insets { left: spot.x, top: spot.y } }) { mut v =>
+        let st = v.style(ui.Style { overlay: true, blocks_input: true, clip_children: true, ..zlo.kit.floating(p, 10.0) })
+        v.col("sheet", ui.Box { style: st, w: .Fixed { pt: spot.w }, h: .Fixed { pt: spot.h } }) { mut v =>
+            v.scroll("lines", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(4.0) }) { mut v =>
+                for ix in 0..all.len() {
+                    let i = all[ix]
+                    if heads && (ix == 0 || all[ix - 1].section() != i.section()) {
+                        v.row("h$ix", ui.Box { h: .Fixed { pt: ROW }, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => zlo.kit.line_fill(mut v, l, "t", i.section(), l.sm().sized(13.0).tint(zlo.kit.tint(p.overlay, p.text, 0.4))) }
+                    }
+                    let r = zlo.kit.Row { label: "${i.label()} ${i.description()}", active: ix == lit, h: ROW, radius: zlo.kit.CONTROL_RADIUS, on: .Some(p.overlay) }
+                    zlo.kit.row(mut v, l, "i$ix", r, .Compose(.Menu(.Pick { thread: b.thread.clone(), ix }))) { mut v =>
+                        if i is .Mention { row } { zlo.kit.icon(mut v, "g", zlo.compose.inline.kind_icon(kind_named(row.section)), 12.0, p.muted) }
+                        zlo.kit.line(mut v, l, "t", i.label(), l.sm().sized(13.0))
+                        zlo.kit.line_fill(mut v, l, "d", i.description(), l.sm().sized(13.0).tint(p.muted))
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn kind_named(section: str) -> zlo.client.mentions.MentionKind {
+    match section { "Files" => .File, "Folders" => .Folder, "Threads" => .Thread, "Profiles" => .Profile, _ => .Changes }
+}
