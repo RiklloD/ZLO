@@ -128,6 +128,20 @@ fn what_a_planet_cannot_carry_is_one_press_away() {
     assert!(m.drawer.is_none());
     let open = m.sheet.as_ref().and_then(|x| x.thread.as_deref());
     assert_eq!(open, Some(more[0].as_str()));
+    // Open, it comes out of the fold, however quiet it is, and the camera
+    // is at it; put down again, it folds with the others.
+    let out = |rt: &Runtime<State>| {
+        let m = &rt.state.mission;
+        let planet = m.sky.planet("zlo").expect("there");
+        assert_eq!(planet.moons.len(), super::super::sky::MAX_MOONS);
+        m.sky.moon(&more[0]).is_some()
+    };
+    assert!(out(&rt));
+    remap(&mut rt, |_| {});
+    assert!(out(&rt) && rt.state.mission.selected == Some(project(&more[0])));
+    key(&mut rt, Key::Escape);
+    remap(&mut rt, |_| {});
+    assert!(!out(&rt));
 }
 
 /// Two fingers down on the middle of `over`, moved by `dy` a frame, let go.

@@ -20,6 +20,7 @@ fn placed_with(map: &MissionMap, back: &[&str]) -> Sky {
             slots: &none,
             dials: &none,
             back: &back,
+            open: None,
         },
     )
 }
@@ -117,6 +118,7 @@ fn a_profile_keeps_its_bearing_when_its_work_changes() {
             slots: &before.slots,
             dials: &before.dials,
             back: &Default::default(),
+            open: None,
         },
     );
     for (a, b) in before.planets.iter().zip(&after.planets) {

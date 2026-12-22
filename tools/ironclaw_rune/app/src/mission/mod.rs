@@ -271,6 +271,10 @@ pub fn show_section(s: &mut State, section: Option<String>) {
 
 /// Place everything again and store any seat, slot or glaze just taken.
 fn relayout(s: &mut State) {
+    let sheet = s.mission.sheet.as_ref();
+    let open = sheet
+        .and_then(|x| s.mission.store.locate(x.thread.as_deref()?))
+        .map(|(_, project)| project.project_id.clone());
     let sky = sky::place(
         &s.mission.store.map,
         &Kept {
@@ -278,6 +282,7 @@ fn relayout(s: &mut State) {
             slots: &s.prefs.mission_slots,
             dials: &s.prefs.mission_dials,
             back: &s.mission.back,
+            open: open.as_deref(),
         },
     );
     let mut seats = s.prefs.mission_seats.clone();
@@ -710,6 +715,10 @@ pub fn open_node(s: &mut State, id: &NodeId, tx: &mut Tx) {
     s.mission.hover = None;
     s.mission.rest.read = false;
     sheet::open(s, &thread, title, tx);
+    // Out of the fold of a crowded planet, for as long as it is open.
+    if !all_nodes(&s.mission.sky).contains(id) {
+        relayout(s);
+    }
     // Opening a project (or one of its tasks) is what reads it.
     mark_read(s, &project_id);
     let now = s.mission.now_ms();
