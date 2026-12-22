@@ -268,6 +268,14 @@ mod tests {
         let picked = |rt: &Runtime<State>| rt.state.workspace.inbox.snooze_pick.expect("picked");
         assert_eq!(picked(&rt).date, day);
 
+        // Early in the day, or the knob may stand (by the time it is now)
+        // just where the press lands, and is held instead.
+        rt.state.workspace.inbox.snooze_pick = Some(Pick {
+            date: day,
+            minutes: 6 * 60,
+        });
+        rt.update(|_, tx| tx.animated());
+        step(&mut rt);
         let (track, _) = rt.presented("snooze-time").expect("slider drawn");
         let y = track[1] + track[3] / 2.;
         rt.pointer_move(track[0] + track[2] / 2., y);
