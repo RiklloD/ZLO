@@ -93,10 +93,6 @@ pub(super) fn view(s: &State) -> Option<El> {
         .radius(optics::PANEL_RADIUS)
         .role("group")
         .label(format!("More in {name}"))
-        .on_wheel(|_: &mut State, _: rune::WheelEvent, tx: &mut Tx| {
-            tx.live_only();
-            true
-        })
         .on_press(|_: &mut State| {})
         .child(
             row()

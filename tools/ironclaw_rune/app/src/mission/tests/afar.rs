@@ -129,3 +129,71 @@ fn a_computer_that_is_away_is_not_asked_and_a_failed_read_says_where_it_is() {
     assert!(!afar::reading(&rt.state) && !afar::read_once(&rt.state));
     assert!(afar::rows(&rt.state).is_empty());
 }
+
+/// Both computers' settled work is one history. One that has older work left
+/// to tell is listed only as far down as it has told, and what is opened or
+/// put back from the list is asked of the computer that holds it.
+#[test]
+fn history_is_every_computers_and_what_is_picked_from_it_is_asked_there() {
+    use super::super::ledger;
+    use zlo_client::mission::{MissionLedgerPage, MissionLedgerRow};
+    let mut rt = runtime(calm);
+    rt.update(|s, _| super::super::live::take(s, None, "Mac", true, fixtures::day()));
+    linked(&mut rt, true);
+    rt.update(|s, tx| ledger::open(s, None, tx));
+    let asked: Vec<_> = sent(&rt)
+        .iter()
+        .filter_map(|r| match r {
+            Request::Ledger { on, asked, .. } => Some((on.clone(), *asked)),
+            _ => None,
+        })
+        .collect();
+    let [(None, number), (Some(there), _)] = asked.as_slice() else {
+        panic!("both are asked: {asked:?}");
+    };
+    let (number, there) = (*number, Some(there.clone()));
+    let page = |rows: &[(&str, i64)], next: Option<&str>| MissionLedgerPage {
+        rows: rows
+            .iter()
+            .map(|(id, hours)| MissionLedgerRow {
+                thread_id: (*id).into(),
+                profile_id: "zlo".into(),
+                title: format!("Settled {id}"),
+                goal_objective: None,
+                outcome: None,
+                outcome_source: None,
+                settled_at: fixtures::NOW - hours * 3_600_000,
+                last_activity_at: 0,
+                task_count: 0,
+            })
+            .collect(),
+        next_cursor: next.map(Into::into),
+        total_count: 9,
+    };
+    let here = page(&[("a", 1), ("c", 3), ("e", 5)], None);
+    let far = page(&[("b", 2), ("d", 4)], Some("2"));
+    let on = there.clone();
+    rt.update(move |s, _| {
+        ledger::landed(s, &None, number, false, Ok(here));
+        ledger::landed(s, &on, number, false, Ok(far));
+    });
+    let listed = |rt: &Runtime<State>| -> String {
+        let ledger = rt.state.mission.ledger.as_ref().expect("open");
+        ledger.rows.iter().map(|r| r.thread_id.as_str()).collect()
+    };
+    assert_eq!(listed(&rt), "abcd", "e may not be the next one");
+    let older = page(&[("f", 6)], None);
+    rt.update(move |s, _| ledger::landed(s, &there, number, true, Ok(older)));
+    assert_eq!(listed(&rt), "abcdef");
+
+    land(&mut rt);
+    rt.click("mc-ledger-b-open");
+    land(&mut rt);
+    assert!(rt.state.chat.is_none(), "it is no chat of this computer");
+    assert!(afar::reading(&rt.state), "its computer is asked for it");
+    rt.click("mc-sheet-reopen");
+    let back = sent(&rt).last().expect("sent").clone();
+    assert!(matches!(back, Request::Settle(_)));
+    let to = super::super::live::asked_of(&rt.state, &back);
+    assert!(to.is_some(), "and put back there");
+}

@@ -296,13 +296,13 @@ fn actions(s: &State) -> El {
                 .color(p.text_muted)
                 .group_color(p.text),
         ));
-    let ledger = m.ledger.is_some();
+    let ledger = pane::history(s);
     let label = if ledger {
         zlo_client::mac_or!("Hide history  ⌘J", "Hide history  Ctrl+J")
     } else {
         zlo_client::mac_or!("Show history  ⌘J", "Show history  Ctrl+J")
     };
-    let work = pane::whose(s).map(|_| {
+    let work = (!m.store.map.profiles.is_empty()).then(|| {
         toggle(s, "mc-work-toggle", label, ledger, true).on_press(|s: &mut State, tx: &mut Tx| {
             tx.animated();
             pane::toggle_history(s);

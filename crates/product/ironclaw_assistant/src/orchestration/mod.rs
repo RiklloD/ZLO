@@ -25,6 +25,8 @@ mod mentions;
 mod mentions_surface_tests;
 pub(crate) mod mission;
 #[cfg(test)]
+mod mission_reading_tests;
+#[cfg(test)]
 mod mission_tests;
 mod nova_bridge;
 mod nova_tools;

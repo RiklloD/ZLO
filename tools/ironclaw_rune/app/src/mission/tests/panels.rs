@@ -1,8 +1,8 @@
 //! What lies beside the garden: the sheet, the ledger, the drawer. Each
 //! opens on its own thing and `Esc` closes one of them at a time.
 
-use rune::Key;
-use zlo_client::mission::{MissionLedgerPage, MissionSettleRequest};
+use rune::{GesturePhase, Key, WheelEvent};
+use zlo_client::mission::{MissionLedgerPage, MissionLedgerRow, MissionSettleRequest};
 
 use super::super::live::Request;
 use super::super::{fixtures, ledger};
@@ -33,10 +33,10 @@ fn a_profiles_ledger_reads_searches_and_puts_work_back() {
     typed(&mut rt, "l");
     land(&mut rt);
     assert!(shown(&rt, "mc-ledger"));
-    let Some(Request::Ledger { request, asked }) = sent(&rt).last().cloned() else {
+    let Some(Request::Ledger { request, asked, .. }) = sent(&rt).last().cloned() else {
         panic!("no page was asked for");
     };
-    assert_eq!(request.profile_id, "zlo");
+    assert_eq!(request.profile_id.as_deref(), Some("zlo"));
     assert!(request.cursor.is_none() && request.query.is_none());
     let rows = |rt: &Runtime<State>| rt.state.mission.ledger.as_ref().map(|l| l.rows.len());
     let full = rows(&rt).expect("open");
@@ -49,7 +49,7 @@ fn a_profiles_ledger_reads_searches_and_puts_work_back() {
             next_cursor: None,
             total_count: 0,
         };
-        ledger::landed(s, "zlo", asked - 1, false, Ok(page));
+        ledger::landed(s, &None, asked - 1, false, Ok(page));
     });
     assert_eq!(rows(&rt), Some(full));
 
@@ -126,4 +126,134 @@ fn what_a_planet_cannot_carry_is_one_press_away() {
     assert!(m.drawer.is_none());
     let open = m.sheet.as_ref().and_then(|x| x.thread.as_deref());
     assert_eq!(open, Some(more[0].as_str()));
+}
+
+/// Two fingers down on the middle of `over`, moved by `dy` a frame, let go.
+fn read_on(rt: &mut Runtime<State>, over: &str, dy: f32) {
+    let at = middle(rt, over);
+    rt.pointer_move(at.0, at.1);
+    let mut send = |dy: f32, phase| {
+        let mut e = WheelEvent::new(0., dy).at(at.0, at.1).phase(phase);
+        e.precise = true;
+        rt.wheel_event(e);
+        rt.frame(TICK);
+    };
+    send(0., GesturePhase::Began);
+    for _ in 0..12 {
+        send(dy, GesturePhase::Moved);
+    }
+    send(0., GesturePhase::Ended);
+    land(rt);
+}
+
+/// What lies on a panel scrolls under the hand, to its end and no further:
+/// the garden behind it never takes the gesture.
+#[test]
+fn a_panel_scrolls_under_the_hand_and_the_garden_behind_it_stays() {
+    let long = |s: &mut State| {
+        let said = "One more paragraph of what it found, long enough to fill a line.\n\n";
+        fixtures::scene(s, fixtures::day());
+        fixtures::sheet_on(
+            s,
+            project("thesis-ch3"),
+            vec![
+                fixtures::said("msg:1", "Draft chapter 3."),
+                fixtures::answered("msg:2", &said.repeat(60)),
+            ],
+        );
+    };
+    let check = |mut rt: Runtime<State>, panel: &str, list: &str, down: bool| {
+        land(&mut rt);
+        let (from, selected) = (
+            focus(&rt).map(String::from),
+            rt.state.mission.selected.clone(),
+        );
+        let offset = |rt: &Runtime<State>| rt.scroll_offset_f64(list).map(|o| o.1);
+        let before = offset(&rt).unwrap_or_else(|| panic!("{list} scrolls"));
+        // A transcript rests at its end: it is read back up.
+        let by = if down { -30. } else { 30. };
+        read_on(&mut rt, panel, by);
+        let after = offset(&rt).expect("still there");
+        assert!((after - before).abs() > 100., "{list}: {before} to {after}");
+        for _ in 0..12 {
+            read_on(&mut rt, panel, by);
+        }
+        assert_eq!(focus(&rt), from.as_deref(), "{list}: the camera stays");
+        assert_eq!(rt.state.mission.selected, selected);
+    };
+    check(runtime(long), "mc-pane", "mc-sheet-scroll", true);
+    let work = move |s: &mut State| {
+        long(s);
+        s.mission.sheet.as_mut().expect("open").work = true;
+    };
+    check(runtime(work), "mc-pane", "transcript:thesis-ch3", false);
+
+    let mut rt = runtime(fixtures::focused);
+    typed(&mut rt, "l");
+    rt.update(|s, _| {
+        let row = |i: i64| MissionLedgerRow {
+            thread_id: format!("old-{i}"),
+            profile_id: "zlo".into(),
+            title: format!("Settled project {i}"),
+            goal_objective: None,
+            outcome: Some("It is done.".into()),
+            outcome_source: None,
+            settled_at: fixtures::NOW - i * 3_600_000,
+            last_activity_at: fixtures::NOW,
+            task_count: 0,
+        };
+        s.mission.ledger.as_mut().expect("open").rows = (0..60).map(row).collect();
+    });
+    check(rt, "mc-pane", "mc-ledger-scroll", true);
+}
+
+/// Out in the garden the titlebar's history is everybody's, and nobody is
+/// flown to. What is opened from it lies over the list, and closing that
+/// comes back to it.
+#[test]
+fn history_in_the_garden_is_everybodys_and_waits_behind_what_is_opened() {
+    let mut rt = runtime(calm);
+    rt.click("mc-work-toggle");
+    land(&mut rt);
+    assert_eq!(focus(&rt), None, "the camera stays out");
+    let whose = |rt: &Runtime<State>| {
+        let ledger = rt.state.mission.ledger.as_ref().expect("open");
+        let mut ids: Vec<_> = ledger.rows.iter().map(|r| r.profile_id.clone()).collect();
+        let newest_first = ledger
+            .rows
+            .is_sorted_by_key(|r| std::cmp::Reverse(r.settled_at));
+        assert!(newest_first, "one list, by time");
+        ids.sort();
+        ids.dedup();
+        (ledger.profile_id.clone(), ids)
+    };
+    let (of, ids) = whose(&rt);
+    assert!(of.is_none() && ids.len() > 2, "{ids:?}");
+
+    rt.click("mc-ledger-zlo-settled-1-open");
+    land(&mut rt);
+    let m = &rt.state.mission;
+    let open = m.sheet.as_ref().and_then(|x| x.thread.as_deref());
+    assert_eq!(open, Some("zlo-settled-1"));
+    assert!(shown(&rt, "mc-sheet-reopen"), "it can come back from here");
+    assert!(shown(&rt, "mc-place-profile"), "it says whose it was");
+    key(&mut rt, Key::Escape);
+    land(&mut rt);
+    assert!(shown(&rt, "mc-ledger") && !shown(&rt, "mc-sheet"));
+    rt.click("mc-work-toggle");
+    land(&mut rt);
+    assert!(rt.state.mission.ledger.is_none());
+
+    // At a planet it is that planet's, with everybody's a press away.
+    let mut rt = runtime(fixtures::focused);
+    rt.click("mc-work-toggle");
+    land(&mut rt);
+    assert_eq!(whose(&rt), (Some("zlo".into()), vec!["zlo".into()]));
+    rt.click("mc-ledger-all");
+    land(&mut rt);
+    assert!(whose(&rt).1.len() > 2);
+    assert_eq!(focus(&rt), Some("zlo"));
+    rt.click("mc-ledger-one");
+    land(&mut rt);
+    assert_eq!(whose(&rt).0.as_deref(), Some("zlo"));
 }

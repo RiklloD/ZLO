@@ -496,6 +496,12 @@ pub(in crate::orchestration) async fn mission_map(
                     .finished_at
                     .or_else(|| child_thread.and_then(|t| t.facts.last_ended_at));
                 let child_visited = child_rec.and_then(|r| r.visited_at).unwrap_or(epoch);
+                // One without a thread here (it ran on another computer) has
+                // nothing to visit: it is read when its project is.
+                let child_visited = match child_thread {
+                    Some(_) => child_visited,
+                    None => child_visited.max(rec.and_then(|r| r.visited_at).unwrap_or(epoch)),
+                };
                 let child_unread = child_ended.is_some_and(|e| e > child_visited);
 
                 let task_state = if child_needs_you {
@@ -669,7 +675,8 @@ pub(in crate::orchestration) async fn mission_map(
     })
 }
 
-/// Paginated, searchable settled history for one profile (`mission.ledger`).
+/// Paginated, searchable settled history (`mission.ledger`), of one profile or
+/// of all of them.
 pub(in crate::orchestration) async fn mission_ledger(
     engine: &Engine,
     caller: &ProductSurfaceCaller,
@@ -721,7 +728,12 @@ pub(in crate::orchestration) async fn mission_ledger(
             .profile_id
             .as_ref()
             .map_or(DEFAULT_PROFILE_ID, |p| p.as_str());
-        if profile_id != request.profile_id {
+        if profile_id == NOVA_PROFILE_ID
+            || request
+                .profile_id
+                .as_deref()
+                .is_some_and(|only| only != profile_id)
+        {
             continue;
         }
         let rec = records.get(tid);

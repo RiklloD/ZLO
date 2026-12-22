@@ -317,6 +317,8 @@ pub const SCENES: &[Scene] = &[
     ("mission-dense-overview", crate::mission::dense::overview),
     ("mission-empty", crate::mission::fixtures::first_run),
     ("mission-ledger", crate::mission::fixtures::ledger),
+    ("mission-ledger-all", crate::mission::fixtures::ledger_all),
+    ("mission-ledger-past", crate::mission::fixtures::ledger_past),
     ("mission-hover", crate::mission::demo::hover),
     ("mission-light", |s| {
         crate::mission::fixtures::overview(s);

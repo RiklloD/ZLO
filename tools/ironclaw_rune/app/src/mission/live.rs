@@ -16,7 +16,7 @@
 //!   (`model::merge`): the same profile is one seat, remote work carries its
 //!   `runs_on`, and a computer that went away keeps its last nodes, dimmed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
 use ironclaw_host_api::agent_plan::{QuestionAnswer, QuestionValue};
@@ -57,8 +57,10 @@ pub enum Request {
     NovaThread,
     /// A message to Nova (its thread is made first if need be).
     NovaMessage(String),
-    /// A page of a profile's settled work; `asked` numbers the query.
+    /// A page of the settled work one computer holds; `asked` numbers the
+    /// query.
     Ledger {
+        on: Who,
         request: MissionLedgerRequest,
         asked: u64,
     },
@@ -164,7 +166,7 @@ impl Source {
 }
 
 /// `None` is the computer in use; `Some(key)` a linked one.
-type Who = Option<String>;
+pub(super) type Who = Option<String>;
 
 #[derive(Default)]
 pub struct Live {
@@ -172,6 +174,9 @@ pub struct Live {
     /// Why this computer's map cannot be read, in plain words, once a second
     /// try has failed too.
     pub(super) trouble: Option<String>,
+    /// Threads seen on a linked computer that the map does not list (settled
+    /// ones), and which computer that is.
+    elsewhere: HashMap<String, String>,
     /// What the sources were last reconciled against.
     synced: Option<u64>,
     /// Every request, in order (tests read it; a fixture sends nothing).
@@ -193,10 +198,7 @@ fn source_of<'a>(s: &'a mut State, who: &Who) -> &'a mut Source {
 /// Beside another window, or watched with the hands off, it is as live as
 /// under them: that is what it is for, and Nova may be about to show a place.
 fn listening(s: &State) -> bool {
-    s.page == Page::Mission
-        && !s.fixture
-        && matches!(s.conn, Conn::Ready)
-        && s.rt.backend.is_some()
+    s.page == Page::Mission && !s.fixture && matches!(s.conn, Conn::Ready) && s.rt.backend.is_some()
 }
 
 /// The least time between two reads of one computer's map, longer while
@@ -627,19 +629,60 @@ fn remerge(s: &mut State) {
 }
 
 /// The linked computer a thread runs on, when it is not this one.
-fn runs_on(s: &State, thread_id: &str) -> Who {
+pub(super) fn runs_on(s: &State, thread_id: &str) -> Who {
     let store = &s.mission.store;
-    let env = match store.task(thread_id) {
-        Some(task) => task.runs_on.as_ref(),
-        None => store
-            .locate(thread_id)
-            .and_then(|(_, project)| project.runs_on.as_ref()),
-    }?;
-    s.mission
-        .live
-        .sources
-        .contains_key(&Some(env.environment_id.clone()))
-        .then(|| env.environment_id.clone())
+    let sources = &s.mission.live.sources;
+    let known = |key: &String| {
+        sources
+            .contains_key(&Some(key.clone()))
+            .then(|| key.clone())
+    };
+    if let Some(task) = store.task(thread_id) {
+        return known(&task.runs_on.as_ref()?.environment_id);
+    }
+    if let Some((_, project)) = store.locate(thread_id) {
+        return known(&project.runs_on.as_ref()?.environment_id);
+    }
+    known(s.mission.live.elsewhere.get(thread_id)?)
+}
+
+/// Threads read from `who`'s history: what is asked of them goes there.
+pub(super) fn remember(s: &mut State, who: &Who, threads: Vec<String>) {
+    let elsewhere = &mut s.mission.live.elsewhere;
+    for thread in threads {
+        match who {
+            Some(key) => elsewhere.insert(thread, key.clone()),
+            None => elsewhere.remove(&thread),
+        };
+    }
+}
+
+/// What the linked computer `key` is called.
+pub(super) fn label(s: &State, key: &str) -> Option<String> {
+    let source = s.mission.live.sources.get(&Some(key.to_string()))?;
+    Some(source.label.clone())
+}
+
+/// The computers to ask for something every one of them has a part of.
+pub(super) fn answering(s: &State) -> Vec<Who> {
+    let linked = s.mission.live.sources.iter();
+    std::iter::once(None)
+        .chain(
+            linked
+                .filter(|(who, x)| who.is_some() && !x.gone && !x.unsupported)
+                .map(|(who, _)| who.clone()),
+        )
+        .collect()
+}
+
+/// The linked computers that do not answer now, by name: "fedora and Studio".
+pub(super) fn missing(s: &State) -> Option<String> {
+    let linked = s.mission.live.sources.iter();
+    let names: Vec<&str> = linked
+        .filter(|(who, x)| who.is_some() && x.gone && !x.label.is_empty())
+        .map(|(_, x)| x.label.as_str())
+        .collect();
+    (!names.is_empty()).then(|| names.join(" and "))
 }
 
 /// Whether `thread_id` runs on a linked computer that answers now.
@@ -664,6 +707,32 @@ pub(super) fn read_thread(s: &State, thread_id: String, asked: u64) {
     );
 }
 
+/// Look `query` up in every computer's history, for the command menu.
+pub(super) fn search_history(s: &State, query: String, asked: u64) {
+    for who in answering(s) {
+        let request = MissionLedgerRequest {
+            profile_id: None,
+            query: Some(query.clone()),
+            cursor: None,
+            limit: Some(12),
+        };
+        let from = who.clone();
+        ask(
+            s,
+            &who,
+            move |c| async move { c.mission_ledger(&request).await },
+            move |s, result, _| match result {
+                Ok(page) => {
+                    let threads = page.rows.iter().map(|r| r.thread_id.clone()).collect();
+                    remember(s, &from, threads);
+                    super::command::found_there(s, asked, page.rows);
+                }
+                Err(e) => tracing::debug!(error = %e, "history not searched"),
+            },
+        );
+    }
+}
+
 /// How many messages of a linked computer's thread its sheet reads.
 const LAST_TURNS: u32 = 200;
 
@@ -676,14 +745,14 @@ pub(super) fn asked_of(s: &State, request: &Request) -> Who {
         runs_on(s, &item.root_thread_id)
     };
     match request {
+        Request::Ledger { on, .. } => on.clone(),
         Request::DeclineAgentAsk { request_id } => of(&|a| &a.source_ref == request_id),
         Request::MarkAttention(mark) => of(&|a| a.source_ref == mark.source_ref),
         other => {
             let thread = other.thread()?;
-            if store.locate(thread).is_some() {
-                runs_on(s, thread)
-            } else {
-                of(&|a| a.thread_id == thread)
+            match runs_on(s, thread) {
+                None if store.locate(thread).is_none() => of(&|a| a.thread_id == thread),
+                on => on,
             }
         }
     }
@@ -841,17 +910,17 @@ pub fn send(s: &mut State, request: Request) {
             );
         }
         Request::Ledger {
+            on,
             request,
             asked: number,
         } => {
-            let profile_id = request.profile_id.clone();
             let more = request.cursor.is_some();
             ask(
                 s,
-                &None,
+                &who,
                 move |c| async move { c.mission_ledger(&request).await },
                 move |s, result: Result<MissionLedgerPage, ClientError>, _| {
-                    super::ledger::landed(s, &profile_id, number, more, result);
+                    super::ledger::landed(s, &on, number, more, result);
                 },
             );
         }
@@ -1016,7 +1085,8 @@ mod tests {
     /// hears what happens; on another page nothing is held.
     #[test]
     fn the_line_is_open_while_the_page_shows() {
-        let gateway = crate::test_gateway::Gateway::start(vec![crate::test_gateway::Answer::fail()]);
+        let gateway =
+            crate::test_gateway::Gateway::start(vec![crate::test_gateway::Answer::fail()]);
         let mut s = crate::chat::fixtures::test_state();
         s.fixture = false;
         s.conn = Conn::Ready;

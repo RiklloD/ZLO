@@ -451,7 +451,7 @@ fn the_sheet_never_lets_a_key_allow_something() {
     let mut rt = runtime(nova_fixtures::rest);
     rt.update(move |s, tx| {
         fixtures::scene(s, only(item.clone()));
-        super::sheet::open(s, &thread, "Release".into(), true, tx);
+        super::sheet::open(s, &thread, "Release".into(), tx);
     });
     run(&mut rt, 1.);
     let sheet = rt.state.mission.sheet.clone();

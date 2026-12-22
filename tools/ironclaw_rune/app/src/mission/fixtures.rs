@@ -890,13 +890,34 @@ pub fn nova(s: &mut State) {
     s.mission.rig.still();
 }
 
+/// `mission-ledger-all`: everybody's history, opened out in the garden.
+pub fn ledger_all(s: &mut State) {
+    scene(s, day());
+    super::ledger::open(s, None, &mut rune::Tx::default());
+    s.mission.rig.still();
+}
+
+/// `mission-ledger-past`: something settled, opened from it.
+pub fn ledger_past(s: &mut State) {
+    ledger_all(s);
+    let row = s
+        .mission
+        .ledger
+        .as_ref()
+        .and_then(|l| l.rows.first())
+        .cloned();
+    if let Some(row) = row {
+        super::sheet::open_past(s, row, &mut rune::Tx::default());
+    }
+}
+
 /// `mission-ledger`: a profile's settled history, and the toast of a
 /// project that settled a moment ago.
 pub fn ledger(s: &mut State) {
     scene(s, day());
     let mut tx = rune::Tx::default();
     super::focus_profile(s, "zlo");
-    super::ledger::open(s, "zlo", &mut tx);
+    super::ledger::open(s, Some("zlo"), &mut tx);
     s.mission.toast = Some(super::Toast {
         text: "Settled 'Fix the reconnect band flicker'".into(),
         undo: true,

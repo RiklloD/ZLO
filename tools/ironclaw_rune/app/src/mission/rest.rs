@@ -582,7 +582,7 @@ fn offers(s: &State, remedy: Remedy) -> El {
         }
         all.push(
             nova::action(s, "mc-nova-history", "History".into(), "L").on_press(
-                move |s: &mut State, tx: &mut Tx| super::ledger::open(s, &profile_id, tx),
+                move |s: &mut State, tx: &mut Tx| super::ledger::open(s, Some(&profile_id), tx),
             ),
         );
     }

@@ -61,25 +61,22 @@ pub fn toggle_side(s: &mut State) {
     }
 }
 
-/// Whose settled work the history toggle opens: the planet the person is at,
-/// else the one they face.
-pub(super) fn whose(s: &State) -> Option<String> {
-    let m = &s.mission;
-    m.focus
-        .clone()
-        .or_else(|| m.rig.front().map(String::from))
-        .or_else(|| {
-            let first = super::index::order(s).into_iter().next();
-            first.map(|x| x.profile_id.clone())
-        })
+/// Whether the history is what stands on the pane.
+pub(super) fn history(s: &State) -> bool {
+    s.mission.ledger.is_some() && s.mission.sheet.is_none()
 }
 
-/// The titlebar's other toggle: the history comes, or goes.
+/// The titlebar's other toggle: the history comes, or goes. It is that of
+/// the planet the person is at, and everybody's when they are at none.
 pub fn toggle_history(s: &mut State) {
-    if s.mission.ledger.take().is_none()
-        && let Some(profile_id) = whose(s)
-    {
-        ledger::open(s, &profile_id, &mut Tx::default());
+    if history(s) {
+        s.mission.ledger = None;
+    } else if s.mission.ledger.is_some() {
+        // Behind the sheet that was opened from it.
+        sheet::close(s);
+    } else {
+        let at = s.mission.focus.clone();
+        ledger::open(s, at.as_deref(), &mut Tx::default());
     }
 }
 
@@ -149,11 +146,9 @@ pub fn view(s: &State, k: &Kit) -> Option<El> {
         .role("group")
         .preserve_focus_on_press(false)
         .transition(transition)
-        // The garden under it hears nothing that happens on the pane.
-        .on_wheel(|_: &mut State, _: rune::WheelEvent, tx: &mut Tx| {
-            tx.live_only();
-            true
-        })
+        // The garden under it hears nothing that happens on the pane. A
+        // wheel is left alone: a handler here would take it before the
+        // lists on the pane could scroll, and the garden is no ancestor.
         .on_press(|_: &mut State| {})
         .child(plate)
         .child(words);
@@ -213,7 +208,7 @@ pub(super) fn close(s: &State, key: &str) -> El {
     sign_button(s, key, &crate::icons::CLOSE, "Close  Esc").on_press(
         |s: &mut State, tx: &mut Tx| {
             tx.animated();
-            if s.mission.ledger.take().is_none() && !sheet::close(s) {
+            if !sheet::close(s) && s.mission.ledger.take().is_none() {
                 s.mission.now = false;
             }
         },

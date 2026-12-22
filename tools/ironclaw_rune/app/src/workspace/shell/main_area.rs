@@ -15,9 +15,10 @@ use crate::state::{Page, State};
 /// Whether the open chat is mounted in the main area: on its own page and,
 /// hidden, under the settings pages, so coming back finds it where it was. The
 /// new-thread screen unmounts it: its composer flies to the chat's on the first
-/// send.
+/// send. So does Mission Control while it shows that thread itself: one chat
+/// drawn twice would scroll and measure as two.
 pub(super) fn chat_shown(s: &State) -> bool {
-    s.chat.is_some() && s.page != Page::Draft
+    s.chat.is_some() && s.page != Page::Draft && !crate::mission::hosts_chat(s)
 }
 
 /// The page or thread entrance: a fade while rising; the page it replaces

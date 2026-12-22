@@ -113,12 +113,23 @@ pub fn ledger_rows_for(profile_id: &str) -> Vec<MissionLedgerRow> {
         .collect()
 }
 
-/// The fixture gateway's answer to a ledger query: the profile's rows whose
-/// title, goal or outcome holds every word asked for.
-pub fn ledger_page(profile_id: &str, query: &str) -> MissionLedgerPage {
+/// The profiles of the demo that have something settled.
+const SETTLED: [&str; 7] = [
+    "zlo", "mobile", "research", "thesis", "club", "finance", "homelab",
+];
+
+/// The fixture gateway's answer to a ledger query: the rows of the profile
+/// (or of all of them) whose title, goal or outcome holds every word asked
+/// for.
+pub fn ledger_page(profile_id: Option<&str>, query: &str) -> MissionLedgerPage {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-    let rows: Vec<MissionLedgerRow> = ledger_rows_for(profile_id)
+    let whose = match profile_id {
+        Some(only) => vec![only],
+        None => SETTLED.to_vec(),
+    };
+    let mut rows: Vec<MissionLedgerRow> = whose
         .into_iter()
+        .flat_map(ledger_rows_for)
         .filter(|row| {
             let text = format!(
                 "{} {} {}",
@@ -130,6 +141,7 @@ pub fn ledger_page(profile_id: &str, query: &str) -> MissionLedgerPage {
             words.iter().all(|w| text.contains(w))
         })
         .collect();
+    rows.sort_by_key(|r| std::cmp::Reverse(r.settled_at));
     MissionLedgerPage {
         total_count: rows.len() as u64,
         next_cursor: None,

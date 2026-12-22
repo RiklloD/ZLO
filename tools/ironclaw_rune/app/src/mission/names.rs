@@ -47,7 +47,7 @@ pub(super) fn press(s: &mut State, id: &NodeId, tx: &mut Tx) {
                 super::close_panels(s);
             } else {
                 // Its own history is what is left to look at up close.
-                super::ledger::open(s, profile_id, tx);
+                super::ledger::open(s, Some(profile_id), tx);
             }
         }
         other => super::open_node(s, other, tx),

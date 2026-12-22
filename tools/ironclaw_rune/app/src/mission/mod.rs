@@ -136,6 +136,8 @@ pub struct MissionState {
     pub rest: rest::Rest,
     /// The open sheet.
     pub sheet: Option<sheet::Sheet>,
+    /// The thread this page last made the open chat ([`hosts_chat`]).
+    hosted: Option<String>,
     /// What is being written in the sheet's field.
     pub reply: rune::TextEdit,
     pub ledger: Option<ledger::Ledger>,
@@ -172,6 +174,8 @@ pub struct Found {
     pub query: String,
     pub rows: Vec<zlo_client::mission::MissionLedgerRow>,
     pub(super) asked: u64,
+    /// The newest search something was taken from.
+    taken: u64,
 }
 
 impl MissionState {
@@ -199,6 +203,15 @@ pub(super) fn ambient(s: &State) -> bool {
 /// no panel, or when it covers the garden in a narrow window.
 fn panel_room(s: &State) -> f32 {
     pane::room(s)
+}
+
+/// Whether the open chat is one this page opened: it shows it itself (in a
+/// sheet, or as Nova's conversation) until the person goes to the chat page.
+pub fn hosts_chat(s: &State) -> bool {
+    s.page == Page::Mission
+        && s.chat
+            .as_ref()
+            .is_some_and(|c| s.mission.hosted.as_ref() == Some(&c.thread_id))
 }
 
 /// The name of a profile.
@@ -332,7 +345,10 @@ pub fn set_map(s: &mut State, map: MissionMap) {
     let m = &mut s.mission;
     let sky = &m.sky;
     m.hover.take_if(|id| !all_nodes(sky).contains(id));
-    m.ledger.take_if(|l| sky.planet(&l.profile_id).is_none());
+    m.ledger.take_if(|l| {
+        let whose = l.profile_id.as_ref();
+        whose.is_some_and(|id| sky.planet(id).is_none())
+    });
     if let Some(id) = &m.selected
         && !all_nodes(&m.sky).contains(id)
     {
@@ -510,11 +526,10 @@ pub fn focus_profile(s: &mut State, profile_id: &str) {
     s.mission.rest.read = false;
     s.mission.bar.picked = None;
     // Another profile's ledger does not follow the camera.
-    if s.mission
-        .ledger
-        .as_ref()
-        .is_some_and(|l| l.profile_id != profile_id)
-    {
+    if s.mission.ledger.as_ref().is_some_and(|l| {
+        let whose = l.profile_id.as_ref();
+        whose.is_some_and(|id| id != profile_id)
+    }) {
         s.mission.ledger = None;
     }
     s.mission.cursor = Some(NodeId::Profile(profile_id.to_string()));
@@ -550,7 +565,7 @@ pub fn back(s: &mut State) -> bool {
     if s.mission.drawer.take().is_some() {
         return true;
     }
-    if s.mission.ledger.take().is_some() || sheet::close(s) || s.mission.selected.take().is_some() {
+    if sheet::close(s) || s.mission.ledger.take().is_some() || s.mission.selected.take().is_some() {
         stage::hand_over(s);
         return true;
     }
@@ -592,13 +607,13 @@ pub fn open_node(s: &mut State, id: &NodeId, tx: &mut Tx) {
     else {
         return;
     };
-    let (title, runs_on) = match s.mission.store.task(&thread) {
-        Some(task) => (task.title.clone(), task.runs_on.clone()),
+    let title = match s.mission.store.task(&thread) {
+        Some(task) => task.title.clone(),
         None => s
             .mission
             .store
             .project(&project_id)
-            .map(|p| (p.title.clone(), p.runs_on.clone()))
+            .map(|p| p.title.clone())
             .unwrap_or_default(),
     };
     // Its sheet has a field of its own.
@@ -608,7 +623,7 @@ pub fn open_node(s: &mut State, id: &NodeId, tx: &mut Tx) {
     s.mission.cursor = Some(id.clone());
     s.mission.hover = None;
     s.mission.rest.read = false;
-    sheet::open(s, &thread, title, runs_on.is_some(), tx);
+    sheet::open(s, &thread, title, tx);
     // Opening a project (or one of its tasks) is what reads it.
     mark_read(s, &project_id);
     let now = s.mission.now_ms();
@@ -641,21 +656,24 @@ pub fn open_thread(s: &mut State, thread_id: &str) {
     // Work on a linked computer opens there: the app moves to that computer
     // and opens the thread on it, as a click in its sidebar would. Asking
     // this computer's gateway for it is a 404: the thread is not here.
-    let env = match s.mission.store.task(thread_id) {
+    let store = &s.mission.store;
+    let env = match store.task(thread_id) {
         Some(task) => task.runs_on.clone(),
-        None => s
-            .mission
-            .store
+        None => store
             .locate(thread_id)
             .and_then(|(_, project)| project.runs_on.clone()),
     };
-    if let Some(env) = env {
-        let opened = crate::remote::peers::open_linked_thread(
-            s,
-            &env.environment_id,
-            &env.label,
-            thread_id.to_string(),
-        );
+    // Settled work is on no map: where its history was read is where it is.
+    let there = match env {
+        Some(env) => Some((env.environment_id, env.label)),
+        None => live::runs_on(s, thread_id).map(|key| {
+            let label = live::label(s, &key).unwrap_or_default();
+            (key, label)
+        }),
+    };
+    if let Some((key, label)) = there {
+        let opened =
+            crate::remote::peers::open_linked_thread(s, &key, &label, thread_id.to_string());
         if let Err(why) = opened {
             let mut tx = Tx::default();
             notice(s, why, &mut tx);

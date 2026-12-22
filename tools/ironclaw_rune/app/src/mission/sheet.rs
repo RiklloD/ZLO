@@ -12,14 +12,14 @@
 
 use rune::{Cursor, El, Tx, col, el, row, text};
 use rune_kit::Kit;
-use zlo_client::mission::{MapProjectState, MapTaskState};
+use zlo_client::mission::{MapProjectState, MapTaskState, MissionLedgerRow};
 use zlo_client::orchestration::TaskStatus;
 use zlo_client::transcript::Row;
 
 use super::model::NodeId;
 use super::pane::{self, Face, GUTTER, WORD_PAD, word};
 use super::sky::{Sign, sign_of};
-use super::{afar, ask, optics, words};
+use super::{afar, ask, ledger, live, optics, words};
 use crate::state::{Page, State};
 
 /// The open sheet. The body it stands beside is `MissionState::selected`.
@@ -30,6 +30,8 @@ pub struct Sheet {
     pub title: String,
     /// "Show the work": the whole transcript instead of the brief.
     pub work: bool,
+    /// It was read from the history: what the map no longer says of it.
+    pub past: Option<MissionLedgerRow>,
 }
 
 /// Make the thread's chat the open one without leaving the garden.
@@ -38,24 +40,41 @@ pub(super) fn host(s: &mut State, thread_id: &str) {
         crate::workspace::open_thread(s, thread_id.to_string());
     }
     s.page = Page::Mission;
+    s.mission.hosted = Some(thread_id.to_string());
     if let Some(c) = s.chat.as_mut() {
         c.composer.focused = false;
     }
 }
 
-/// Open a thread's sheet. `remote`: it runs on a linked computer, which is
-/// asked for its last turns.
-pub fn open(s: &mut State, thread_id: &str, title: String, remote: bool, tx: &mut Tx) {
+/// Open a thread's sheet. One on a linked computer asks it for its last
+/// turns.
+pub fn open(s: &mut State, thread_id: &str, title: String, tx: &mut Tx) {
     tx.animated();
-    leave_draft(s);
     s.mission.ledger = None;
+    show(s, thread_id, title, None);
+}
+
+/// Open the sheet of settled work. The history it was picked from stays
+/// behind it, where the person was in it.
+pub fn open_past(s: &mut State, past: MissionLedgerRow, tx: &mut Tx) {
+    tx.animated();
+    if let Some(ledger) = s.mission.ledger.as_mut() {
+        ledger.query.focused = false;
+    }
+    let (thread_id, title) = (past.thread_id.clone(), past.title.clone());
+    show(s, &thread_id, title, Some(past));
+}
+
+fn show(s: &mut State, thread_id: &str, title: String, past: Option<MissionLedgerRow>) {
+    leave_draft(s);
     s.mission.drawer = None;
     s.mission.sheet = Some(Sheet {
         thread: Some(thread_id.to_string()),
         title,
         work: false,
+        past,
     });
-    if remote {
+    if live::runs_on(s, thread_id).is_some() {
         afar::open(s, thread_id);
     } else {
         host(s, thread_id);
@@ -203,9 +222,30 @@ struct Facts {
     live_subagents: u32,
 }
 
-fn facts(s: &State, thread: &str) -> Option<Facts> {
+/// What the history said of settled work the map no longer lists.
+fn past_facts(s: &State, past: &MissionLedgerRow) -> Facts {
+    let ago = words::span(past.settled_at, s.mission.now_ms());
+    let computer = live::runs_on(s, &past.thread_id).and_then(|key| live::label(s, &key));
+    Facts {
+        profile_id: past.profile_id.clone(),
+        standing: Some(words::Standing {
+            said: format!("Put away {ago} ago"),
+            sign: Sign::Still,
+        }),
+        also: computer.iter().map(|name| format!("on {name}")).collect(),
+        computer,
+        outcome: past.outcome.as_deref().map(words::gist),
+        goal: past.goal_objective.clone(),
+        ..Facts::default()
+    }
+}
+
+fn facts(s: &State, sheet: &Sheet) -> Option<Facts> {
     let store = &s.mission.store;
-    let (profile, project) = store.locate(thread)?;
+    let thread = sheet.thread.as_deref()?;
+    let Some((profile, project)) = store.locate(thread) else {
+        return sheet.past.as_ref().map(|past| past_facts(s, past));
+    };
     let task = store.task(thread);
     let now = s.mission.now_ms();
     let asked: Vec<_> = store
@@ -603,6 +643,17 @@ fn acts(s: &State, sheet: &Sheet, f: &Facts) -> El {
     line = line
         .child(word(s, "mc-sheet-full", &full).on_press(open_full))
         .child(el().grow(1.));
+    // Put away: it comes back to the garden, and is open there.
+    if f.project_id.is_empty()
+        && let Some(past) = &sheet.past
+    {
+        let id = past.thread_id.clone();
+        return line.child(
+            word(s, "mc-sheet-reopen", "Reopen")
+                .help("Put it back in the garden")
+                .on_press(move |s: &mut State, tx: &mut Tx| ledger::reopen(s, &id, tx)),
+        );
+    }
     if f.project_id.is_empty() {
         return line;
     }
@@ -638,7 +689,7 @@ fn acts(s: &State, sheet: &Sheet, f: &Facts) -> El {
 pub(super) fn view(s: &State, k: &Kit) -> Option<Face> {
     let sheet = s.mission.sheet.as_ref()?;
     let thread = sheet.thread.as_deref().unwrap_or_default();
-    let f = facts(s, thread).unwrap_or_default();
+    let f = facts(s, sheet).unwrap_or_default();
     let transcript = sheet.work.then(|| chat(s)).flatten();
     let sign = f.standing.as_ref().map(|x| x.sign).unwrap_or_default();
     let tall = transcript.is_some() || pane::covers(s);

@@ -107,7 +107,7 @@ impl ProductSurface for FakeInner {
     }
 }
 
-fn caller() -> ProductSurfaceCaller {
+pub(super) fn caller() -> ProductSurfaceCaller {
     ProductSurfaceCaller::new(
         TenantId::new("t1").unwrap(),
         UserId::new("u1").unwrap(),
@@ -155,7 +155,7 @@ pub(super) async fn setup() -> (
     (dir, db, engine, catalog, hints, surface)
 }
 
-async fn query_map(surface: &OrchestratedProductSurface) -> MissionMap {
+pub(super) async fn query_map(surface: &OrchestratedProductSurface) -> MissionMap {
     let page = surface
         // safety: test read via ProductSurface::query
         .query(
@@ -496,7 +496,7 @@ async fn per_project_read_settle_undo_and_ledger_search() {
             ProductSurfaceQueryRequest {
                 view_id: MISSION_LEDGER_VIEW_ID.to_string(),
                 input: serde_json::to_value(MissionLedgerRequest {
-                    profile_id: "zlo".into(),
+                    profile_id: Some("zlo".into()),
                     query: Some("latency".into()),
                     cursor: None,
                     limit: Some(10),

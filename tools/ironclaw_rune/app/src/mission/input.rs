@@ -252,7 +252,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
             "l" if s.mission.focus.is_some() && s.mission.sheet.is_none() => {
                 if let Some(profile_id) = s.mission.focus.clone() {
-                    ledger::open(s, &profile_id, tx);
+                    ledger::open(s, Some(&profile_id), tx);
                 }
                 true
             }

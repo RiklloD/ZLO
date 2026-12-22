@@ -362,7 +362,7 @@ pub(super) async fn run_nova_tool(
                     return json!({ "ok": false, "error": "profile_id is required for ledger mode" });
                 };
                 let req = MissionLedgerRequest {
-                    profile_id: profile_id.to_string(),
+                    profile_id: Some(profile_id.to_string()),
                     query: input
                         .get("query")
                         .and_then(Value::as_str)

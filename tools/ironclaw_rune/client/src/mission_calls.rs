@@ -23,23 +23,25 @@ impl Client {
         document(self.get(&format!("{V2}/mission/attention")).await?)
     }
 
-    /// Paginated, searchable settled project history for one profile.
+    /// Paginated, searchable settled project history, of one profile or all.
     pub async fn mission_ledger(
         &self,
         req: &MissionLedgerRequest,
     ) -> Result<MissionLedgerPage, ClientError> {
-        let mut path = format!("{V2}/mission/ledger?profile_id={}", seg(&req.profile_id));
+        let mut asked: Vec<String> = Vec::new();
+        if let Some(profile_id) = req.profile_id.as_deref() {
+            asked.push(format!("profile_id={}", seg(profile_id)));
+        }
         if let Some(q) = req.query.as_deref().filter(|s| !s.trim().is_empty()) {
-            path.push_str("&query=");
-            path.push_str(&seg(q));
+            asked.push(format!("query={}", seg(q)));
         }
         if let Some(cursor) = req.cursor.as_deref() {
-            path.push_str("&cursor=");
-            path.push_str(&seg(cursor));
+            asked.push(format!("cursor={}", seg(cursor)));
         }
         if let Some(limit) = req.limit {
-            path.push_str(&format!("&limit={limit}"));
+            asked.push(format!("limit={limit}"));
         }
+        let path = format!("{V2}/mission/ledger?{}", asked.join("&"));
         document(self.get(&path).await?)
     }
 

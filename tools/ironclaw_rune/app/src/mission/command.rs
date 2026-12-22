@@ -2,6 +2,7 @@
 //! work its search finds, each profile's glaze, and acting on any.
 
 use rune::Tx;
+use zlo_client::mission::MissionLedgerRow;
 
 use super::glaze;
 use super::{close_panels, open, open_project, relayout, sheet};
@@ -90,8 +91,8 @@ pub fn set_glaze(s: &mut State, profile_id: &str, glaze: usize) {
     relayout(s);
 }
 
-/// The command menu's search changed: look the words up in every profile's
-/// ledger (one gateway job, a few rows per profile).
+/// The command menu's search changed: look the words up in the history of
+/// every profile, on every computer.
 pub fn command_search(s: &mut State, query: &str) {
     let query = query.trim().to_string();
     let found = &mut s.mission.found;
@@ -105,44 +106,30 @@ pub fn command_search(s: &mut State, query: &str) {
         return;
     }
     let asked = found.asked;
-    let profiles: Vec<String> = s
-        .mission
-        .store
-        .map
-        .profiles
-        .iter()
-        .take(24)
-        .map(|p| p.profile_id.clone())
-        .collect();
-    crate::jobs::run(
-        s,
-        "mission",
-        move |c| async move {
-            let mut rows = Vec::new();
-            for profile_id in profiles {
-                let request = zlo_client::mission::MissionLedgerRequest {
-                    profile_id,
-                    query: Some(query.clone()),
-                    cursor: None,
-                    limit: Some(4),
-                };
-                match c.mission_ledger(&request).await {
-                    Ok(page) => rows.extend(page.rows),
-                    Err(e) => tracing::debug!(error = %e, "ledger search failed"),
-                }
-            }
-            Ok(rows)
-        },
-        move |s, result, _| {
-            let found = &mut s.mission.found;
-            if found.asked == asked
-                && let Ok(rows) = result
-            {
-                found.rows = rows;
-            }
-        },
-    );
+    super::live::search_history(s, query, asked);
 }
+
+/// Settled work one more computer found for search number `asked`.
+pub(super) fn found_there(s: &mut State, asked: u64, rows: Vec<MissionLedgerRow>) {
+    let found = &mut s.mission.found;
+    if found.asked != asked {
+        return;
+    }
+    // The first to answer clears what the search before had found.
+    if std::mem::replace(&mut found.taken, asked) != asked {
+        found.rows.clear();
+    }
+    for row in rows {
+        if found.rows.iter().all(|r| r.thread_id != row.thread_id) {
+            found.rows.push(row);
+        }
+    }
+    found.rows.sort_by_key(|r| std::cmp::Reverse(r.settled_at));
+    found.rows.truncate(FOUND_MAX);
+}
+
+/// Settled projects the command menu lists at most.
+const FOUND_MAX: usize = 24;
 
 /// Open a project or settled thread picked in the command menu: on the map
 /// when it is there, else its sheet alone.
@@ -167,14 +154,11 @@ pub fn open_from_command(s: &mut State, thread_id: &str, tx: &mut Tx) {
         open_project(s, &project_id, tx);
         return;
     }
-    let title = s
-        .mission
-        .found
-        .rows
-        .iter()
-        .find(|r| r.thread_id == thread_id)
-        .map(|r| r.title.clone())
-        .unwrap_or_default();
+    let rows = &s.mission.found.rows;
+    let past = rows.iter().find(|r| r.thread_id == thread_id).cloned();
     close_panels(s);
-    sheet::open(s, thread_id, title, false, tx);
+    match past {
+        Some(past) => sheet::open_past(s, past, tx),
+        None => sheet::open(s, thread_id, String::new(), tx),
+    }
 }
