@@ -1,0 +1,289 @@
+/// The files and folders the `@` menu offers: one listing per project folder.
+///
+/// A listing is a bounded walk in this process that honors `.gitignore` files and
+/// `.git/info/exclude`, skips hidden and build folders, never follows a symlink and
+/// never starts `git` (a checkout's config can make git run its own programs). Ignore
+/// files are read only when they are small regular files, opened without blocking, so
+/// a FIFO cannot hang the walk, and the walk stops at a deadline. Listings are cached
+/// per folder and rebuilt in the background once stale (`IndexCache`).
+namespace zlo.client.file_index
+
+/// Paths one listing holds; a bigger tree is cut (and says so).
+priv const INDEX_LIMIT: u64 = 100_000
+/// A listing stops here and says it was cut.
+priv const WALK_DEADLINE_MS: u64 = 5_000
+/// Largest ignore file read.
+priv const IGNORE_FILE_LIMIT: u64 = 262_144
+/// A listing older than this is rebuilt on the next `@`.
+priv const INDEX_TTL_MS: u64 = 20_000
+priv const MAX_CACHED_INDEXES: u64 = 16
+
+/// Folders a walk never enters.
+priv const HEAVY_DIRS: [str; 7] = ["node_modules", "target", ".git", "dist", "build", ".venv", "__pycache__"]
+
+/// The files and folders under a project folder, relative to it.
+@derive(std.Eq, std.Show)
+pub struct FileIndex {
+    pub root: str
+    pub files: Vec<str> = []
+    pub dirs: Vec<str> = []
+    /// The listing was cut.
+    pub truncated: bool = false
+    /// Names what the listing holds, so a ranking names the listing it ranked: two
+    /// listings share it only when they hold the same paths.
+    pub generation: u64 = 0
+}
+
+/// List the folder `root`. Blocking: run it on a worker.
+pub fn FileIndex.build(root: str) -> FileIndex needs { std.sys.Fs, std.sys.Clock } {
+    let walked = walk(root, usual(), { _ => {} })
+    FileIndex.from_listing(root, walked.files, walked.truncated)
+}
+
+/// A listing someone else walked: `files` relative to `root` (a remote backend's
+/// thread workspace, `/workspace`, whose mentions it resolves).
+pub fn FileIndex.from_listing(root: str, files: Vec<str>, truncated: bool) -> FileIndex {
+    let sorted = files.clone()
+    sorted.sort_unstable()
+    sorted.dedup()
+    let dirs: Vec<str> = []
+    let print = std.hash.Xxh64.new(if truncated { 1 } else { 0 })
+    print.update(root)
+    for f in sorted {
+        // A line break cannot blur two names: it is escaped by the length before it.
+        print.update("\n${f.len()}:")
+        print.update(f)
+        // In sorted order a folder's files follow each other, so only the folders the
+        // last path did not have are new.
+        let at: u64 = 0
+        loop {
+            let slash = std.text.find_from(f, "/", at) ?? break
+            let folder = f[..slash]
+            if dirs.is_empty() || dirs[dirs.len() - 1] != folder { dirs.push(folder.clone()) }
+            at = slash + 1
+        }
+    }
+    dirs.sort_unstable()
+    dirs.dedup()
+    FileIndex { root: root.clone(), files: sorted, dirs, truncated, generation: print.finish() }
+}
+
+// ── the cache ────────────────────────────────────────────────────────────
+
+/// Listings by key (a folder on this computer, or a remote backend's thread
+/// workspace), with their age.
+pub struct IndexCache<K> { entries: Vec<Entry<K>> = [], building: Vec<K> = [] }
+
+priv struct Entry<K> { key: K, at: u64, index: FileIndex }
+
+priv fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+/// Whether a rebuild of `key`'s listing should start now: there is none or it is
+/// stale, and nobody is building it. The caller then builds it and calls `put` or
+/// `abandon`.
+pub fn IndexCache.wants<K: std.Eq + std.Clone>(mut c: IndexCache<K>, key: K) -> bool needs { std.sys.Clock } {
+    if at_key(c, key) is .Some(i) && now_ms() - c.entries[i].at <= INDEX_TTL_MS { return false }
+    if c.building.contains(key) { return false }
+    c.building.push(key.clone())
+    true
+}
+
+/// What `body` makes of the cached listing, possibly a stale one; None when there is
+/// none.
+pub fn IndexCache.with<K: std.Eq + std.Clone, R>(c: IndexCache<K>, key: K, body: |FileIndex| -> R) -> Option<R> {
+    let .Some(i) = at_key(c, key) else { return .None }
+    .Some(body(c.entries[i].index))
+}
+
+/// Store `index` as `key`'s listing.
+pub fn IndexCache.put<K: std.Eq + std.Clone>(mut c: IndexCache<K>, key: K, move index: FileIndex) needs { std.sys.Clock } {
+    c.abandon(key)
+    let at = now_ms()
+    if at_key(c, key) is .Some(i) {
+        c.entries[i].at = at
+        c.entries[i].index = move index
+        return
+    }
+    if c.entries.len() >= MAX_CACHED_INDEXES {
+        let oldest: u64 = 0
+        for i in 1..c.entries.len() { if c.entries[i].at < c.entries[oldest].at { oldest = i } }
+        let _ = try c.entries.remove(oldest)
+    }
+    c.entries.push(Entry { key: key.clone(), at, index: move index })
+}
+
+/// A rebuild failed or was dropped: allow the next one.
+pub fn IndexCache.abandon<K: std.Eq + std.Clone>(mut c: IndexCache<K>, key: K) { c.building.retain({ k => k != key }) }
+
+priv fn at_key<K: std.Eq + std.Clone>(c: IndexCache<K>, key: K) -> Option<u64> {
+    for i in 0..c.entries.len() { if c.entries[i].key == key { return .Some(i) } }
+    .None
+}
+
+// ── the walk ─────────────────────────────────────────────────────────────
+
+/// Bounds of one listing walk, checked at every entry.
+@derive(Copy)
+priv struct WalkLimits {
+    /// On the clock, in milliseconds.
+    deadline: u64
+    /// Folder entries read in all, listed or not.
+    max_visited: u64 = 400_000
+    /// Folder levels entered below the root.
+    max_depth: u64 = 32
+}
+
+priv fn usual() -> WalkLimits needs { std.sys.Clock } { WalkLimits { deadline: now_ms() + WALK_DEADLINE_MS } }
+
+priv struct Walked { files: Vec<str>, truncated: bool }
+
+priv struct Walker {
+    limits: WalkLimits
+    visited: u64 = 0
+    files: Vec<str> = []
+    truncated: bool = false
+    /// The ignore files of the folders the walk is in, outermost first, each with the
+    /// length of its folder's path (and the slash after it).
+    rules: Vec<Rules> = []
+}
+
+priv struct Rules { base: u64, file: zlo.client.gitignore.Gitignore }
+
+/// The path a folder's entries are reached through while the folder is held open.
+priv struct Place {
+    path: str
+    /// The path goes through `dir`'s own descriptor, so it cannot be led elsewhere.
+    pinned: bool
+}
+
+/// On Linux a folder's entries are reached through `/proc/self/fd/<descriptor>`: each
+/// step then starts at the open folder, as `openat` does, and never at a name that may
+/// have been swapped since. Elsewhere through its path; `unmoved` then tells whether it
+/// still names the open folder.
+priv fn place_of(dir: std.os.Fd, path: str) -> Place needs { std.sys.Fs } {
+    if std.os.linux() && std.sys.Fs.native_fd(dir) is .Some(_) {
+        let through = "/proc/self/fd/${dir.borrow().raw_fd()}"
+        if std.sys.Fs.exists(through) ?? false { return Place { path: through, pinned: true } }
+    }
+    Place { path: path.clone(), pinned: false }
+}
+
+priv fn unmoved(dir: std.os.Fd, place: Place) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if place.pinned { return true }
+    std.sys.Fs.lstat(place.path)?.file_id() == std.sys.Fs.stat_fd(dir)?.file_id()
+}
+
+/// Opens the folder `name` in `place`, never through a symlink.
+priv fn open_in(place: Place, name: str) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.open("${place.path}/$name", .ReadNonBlockNoFollow)?
+}
+
+/// The listing of `root`: files not ignored, relative to it, and whether a bound cut
+/// it. Folders are walked depth first, each held open while it is listed, and a symlink
+/// is never listed or entered: a folder swapped for one mid-walk is refused.
+/// `before_enter` runs just before a subfolder (named relative to the root) is opened.
+priv fn walk(root: str, limits: WalkLimits, before_enter: |str| -> ()) -> Walked needs { std.sys.Fs, std.sys.Clock } {
+    let w = Walker { limits }
+    // A folder that cannot be opened has an empty listing.
+    try { walk_root(mut w, root, before_enter)? } catch { std.sys.IoError { .. } => {} }
+    Walked { files: w.files.clone(), truncated: w.truncated }
+}
+
+priv fn walk_root(mut w: Walker, root: str, before_enter: |str| -> ())
+    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    // The root is the folder the person picked; below it nothing is followed.
+    let picked = std.sys.Fs.resolve(root)?
+    let dir = std.sys.Fs.open(picked, .ReadNonBlock)?
+    defer std.sys.Fs.close_quiet(move dir)
+    let place = place_of(dir, picked)
+    if exclude_rules(place) is .Some(file) { w.rules.push(Rules { base: 0, file }) }
+    visit(mut w, dir, place, "", 0, before_enter)
+}
+
+/// Whether a bound is hit; marks the walk cut when so.
+priv fn spent(mut w: Walker) -> bool needs { std.sys.Clock } {
+    if w.visited >= w.limits.max_visited || w.files.len() >= INDEX_LIMIT || now_ms() >= w.limits.deadline { w.truncated = true }
+    w.truncated
+}
+
+/// Lists the folder open as `dir`; `at` is its path below the root with a slash at the
+/// end, empty for the root itself.
+priv fn visit(mut w: Walker, dir: std.os.Fd, place: Place, at: str, level: u64, before_enter: |str| -> ())
+    needs { std.sys.Fs, std.sys.Clock } {
+    if spent(mut w) { return }
+    let held = w.rules.len()
+    if ignore_rules_at(place, ".gitignore") is .Some(file) { w.rules.push(Rules { base: at.len(), file }) }
+    // An unreadable folder is left out of the listing.
+    try { visit_entries(mut w, dir, place, at, level, before_enter)? } catch { std.sys.IoError { .. } => {} }
+    w.rules.truncate(held)
+}
+
+priv fn visit_entries(mut w: Walker, dir: std.os.Fd, place: Place, at: str, level: u64, before_enter: |str| -> ())
+    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let entries = std.sys.Fs.list(place.path)?
+    if !unmoved(dir, place)? { return }
+    for entry in entries {
+        if spent(mut w) { return }
+        w.visited += 1
+        let path = "$at${entry.name}"
+        match entry.kind {
+            .Dir => {
+                let skipped = entry.name.starts_with(".") || HEAVY_DIRS.any({ heavy => heavy == entry.name })
+                if skipped || ignored(w, path, true) { continue }
+                if level + 1 > w.limits.max_depth {
+                    w.truncated = true
+                    continue
+                }
+                before_enter(path)
+                // Swapped for a symlink since it was read: refused here.
+                try { enter(mut w, place, entry.name, "$path/", level + 1, before_enter)? } catch { std.sys.IoError { .. } => {} }
+            }
+            .File => { if !ignored(w, path, false) { w.files.push(path) } }
+            // Symlinks, devices, FIFOs, sockets.
+            .Symlink | .Other => {}
+        }
+    }
+}
+
+/// Opens the subfolder `name` and lists it.
+priv fn enter(mut w: Walker, parent: Place, name: str, at: str, level: u64, before_enter: |str| -> ())
+    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let dir = open_in(parent, name)?
+    defer std.sys.Fs.close_quiet(move dir)
+    visit(mut w, dir, place_of(dir, "${parent.path}/$name"), at, level, before_enter)
+}
+
+/// Whether the deepest ignore file that speaks about `path` ignores it.
+priv fn ignored(w: Walker, path: str, is_dir: bool) -> bool {
+    let at = w.rules.len()
+    while at > 0 {
+        at -= 1
+        match w.rules[at].file.verdict(path[w.rules[at].base..], is_dir) {
+            .Ignored => { return true }
+            .Kept => { return false }
+            .Silent => {}
+        }
+    }
+    false
+}
+
+/// `.git/info/exclude` of the root, no step of it through a symlink.
+priv fn exclude_rules(root: Place) -> Option<zlo.client.gitignore.Gitignore> needs { std.sys.Fs } {
+    try {
+        let git = open_in(root, ".git")?
+        defer std.sys.Fs.close_quiet(move git)
+        let git_place = place_of(git, "${root.path}/.git")
+        let info = open_in(git_place, "info")?
+        defer std.sys.Fs.close_quiet(move info)
+        ignore_rules_at(place_of(info, "${git_place.path}/info"), "exclude")
+    } catch { std.sys.IoError { .. } => .None }
+}
+
+/// The rules of the ignore file `name` in `place`. Read only when it is a small regular
+/// file, opened no-follow and non-blocking (a FIFO is refused instead of waited for).
+priv fn ignore_rules_at(place: Place, name: str) -> Option<zlo.client.gitignore.Gitignore> needs { std.sys.Fs } {
+    try {
+        let data = std.sys.Fs.read_regular_bounded_nofollow("${place.path}/$name", IGNORE_FILE_LIMIT)?
+        .Some(zlo.client.gitignore.Gitignore.parse(data.to_str()?))
+    } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }
+}
