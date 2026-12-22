@@ -1,6 +1,7 @@
 //! The right panel: one pane of glass over the garden, and the few pieces
 //! everything on it is made of. What it shows is the sheet of what is open
-//! (`sheet.rs`), else a planet's settled work (`ledger.rs`).
+//! (`sheet.rs`), else a planet's settled work (`ledger.rs`), else, on the
+//! first day, setting ZLO up (`setup.rs`).
 //!
 //! The pane itself slides in from the window's edge and stays while what it
 //! shows changes: only the words change, and the glass takes their height.
@@ -9,7 +10,7 @@ use rune::{Cursor, Effect, El, Icon, Transition, Tx, Vec2, col, el, row, text};
 use rune_kit::Kit;
 
 use super::model::NodeId;
-use super::{ledger, optics, sheet};
+use super::{ledger, optics, setup, sheet};
 use crate::state::State;
 
 /// The column the type hangs from.
@@ -24,6 +25,8 @@ pub fn width(s: &State) -> f32 {
     let w = s.mission.size[0];
     if covers(s) {
         w
+    } else if setup::in_front(s) {
+        (w * 0.5).clamp(468., 580.)
     } else {
         (w * 0.355).clamp(400., 540.)
     }
@@ -37,7 +40,7 @@ pub fn covers(s: &State) -> bool {
 /// Whether anything is on the right.
 pub fn open(s: &State) -> bool {
     let m = &s.mission;
-    m.sheet.is_some() || m.ledger.is_some()
+    m.sheet.is_some() || m.ledger.is_some() || setup::here(s)
 }
 
 /// The room the pane takes from the garden's right.
@@ -84,7 +87,9 @@ pub(super) struct Face {
 }
 
 pub fn view(s: &State, k: &Kit) -> Option<El> {
-    let face = sheet::view(s, k).or_else(|| ledger::view(s))?;
+    let face = sheet::view(s, k)
+        .or_else(|| ledger::view(s))
+        .or_else(|| setup::view(s, k))?;
     let p = &s.palette;
     let cover = covers(s);
     let tall = tallest(s);

@@ -5,7 +5,7 @@ use rune::Tx;
 use zlo_client::mission::{MapProjectState, MapTaskState, MissionMap};
 use zlo_client::transcript::Row;
 
-use super::fixtures::{answered, day, day_busy, said, scene};
+use super::fixtures::{answered, day, day_busy, profile, said, scene};
 use super::model::NodeId;
 use super::{asking, bar, live, queue, rest, talk};
 use crate::state::State;
@@ -247,6 +247,26 @@ pub fn rest_point(s: &mut State) {
 /// `mission-rest-still`: nothing going on.
 pub fn rest_still(s: &mut State) {
     with(s, still());
+}
+
+/// `mission-first-day-…`: ZLO set up in a garden with nothing in it yet.
+pub fn first_day(s: &mut State, step: fn(&mut State)) {
+    step(s);
+    let map = MissionMap {
+        profiles: vec![profile("default", "Default", 0, Vec::new())],
+        ..MissionMap::default()
+    };
+    with(s, map);
+}
+
+/// `mission-mute`: setup put off, and no account to think with.
+pub fn mute(s: &mut State) {
+    first_day(s, crate::onboarding::fixtures::agents);
+    s.onboarding.decision = crate::onboarding::Decision::App;
+    s.onboarding.agents.catalog = Some(Vec::new());
+    if let Some(llm) = s.pages.providers.llm.as_mut() {
+        llm.active = None;
+    }
 }
 
 /// `mission-rest-next`: nothing goes on, and something is to run later.

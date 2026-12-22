@@ -207,6 +207,10 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.mods.cmd || ev.mods.ctrl || ev.mods.alt {
         return false;
     }
+    // Setup's fields and buttons have theirs.
+    if super::setup::in_front(s) && !s.mission.bar.input.focused {
+        return false;
+    }
     // A field has the keys (the bar, the ledger's search, the chat inside
     // "Show the work"): only `Esc` is the map's.
     let m = &s.mission;

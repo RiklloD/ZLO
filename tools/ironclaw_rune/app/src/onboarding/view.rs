@@ -71,7 +71,7 @@ pub(super) fn step_transition(direction: i8) -> Transition {
     .springs(SpringPair::new(STEP_IN, STEP_OUT))
 }
 
-pub(super) fn close(s: &mut State) {
+pub(crate) fn close(s: &mut State) {
     if s.onboarding.projects.importing || s.remote.page.busy.is_some() {
         return;
     }
@@ -84,10 +84,10 @@ pub(super) fn close(s: &mut State) {
     );
 }
 
-/// The wizard: the stepper on top and the step's actions at the bottom stay
-/// put while the step's body scrolls between them, and the card never
-/// outgrows the window (it shrinks to it, [`EDGE_Y`] in from each edge).
-pub fn wizard(s: &State, k: &Kit, layer: &mut Vec<El>) {
+/// The step the person is at, on its own viewport `pad` in from the sides,
+/// and what it offers to do next. `soft`: its words fade where they run on,
+/// for a frame without lines of its own.
+pub(super) fn step(s: &State, k: &Kit, pad: f32, soft: bool) -> (El, Vec<El>) {
     let p = &s.palette;
     let o = &s.onboarding;
     let step = match o.step {
@@ -100,7 +100,7 @@ pub fn wizard(s: &State, k: &Kit, layer: &mut Vec<El>) {
         .key(format!("onboarding-step-body-{:?}", o.step))
         .w_full()
         .child(step.body);
-    let mut content = col().w_full().px(PAD_X).pt(20.).pb(24.).child(body);
+    let mut content = col().w_full().px(pad).pt(20.).pb(24.).child(body);
     if let Some(e) = &o.finish_error {
         content = content.child(
             text(format!("Could not finish setup. {e}"))
@@ -131,6 +131,30 @@ pub fn wizard(s: &State, k: &Kit, layer: &mut Vec<El>) {
         // two don't read as one muddle.
         .enter_delay(STEP_HANDOFF)
         .child(content);
+    let scroll = if soft {
+        scroll.scroll_edge_fade(28.)
+    } else {
+        scroll
+    };
+    // Between the stepper and the footer, and nowhere else: the body fading
+    // out keeps its old, maybe taller, rect, and this clip keeps it off the
+    // footer and the header.
+    let viewport = col()
+        .key("onboarding-viewport")
+        .w_full()
+        .shrink()
+        .min_h(0.)
+        .clip_corners([0.; 4])
+        .child(scroll);
+    (viewport, step.actions)
+}
+
+/// The wizard: the stepper on top and the step's actions at the bottom stay
+/// put while the step's body scrolls between them, and the card never
+/// outgrows the window (it shrinks to it, [`EDGE_Y`] in from each edge).
+pub fn wizard(s: &State, k: &Kit, layer: &mut Vec<El>) {
+    let p = &s.palette;
+    let (steps, actions) = step(s, k, PAD_X, false);
     let panel = col()
         .key("onboarding-dialog")
         .role("dialog")
@@ -153,20 +177,9 @@ pub fn wizard(s: &State, k: &Kit, layer: &mut Vec<El>) {
         .clip_rounded(crate::design::PANEL_RADIUS)
         .child(header(s, k))
         .child(rule(p))
-        .child(
-            // Between the stepper and the footer, and nowhere else: the body
-            // fading out keeps its old, maybe taller, rect, and this clip
-            // keeps it off the footer and the header.
-            col()
-                .key("onboarding-viewport")
-                .w_full()
-                .shrink()
-                .min_h(0.)
-                .clip_corners([0.; 4])
-                .child(scroll),
-        )
+        .child(steps)
         .child(rule(p))
-        .child(footer(step.actions))
+        .child(footer(actions))
         .token_motion(k.motion.overlay)
         .transition(motion::pop(8.))
         .modal(false, close);
@@ -478,7 +491,7 @@ fn connect_step(s: &State, k: &Kit) -> StepView {
     let mut body = step_shell(
         s,
         "Connect your computer",
-        "Choose the computer with your code. We'll set up agents and projects on it.",
+        "Choose the one your agents will work on. The rest is set up there.",
     )
     .child(section(s, "computers", None, rows))
     .children(name_row(s, k))

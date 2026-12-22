@@ -222,6 +222,9 @@ pub fn decide(s: &mut State) {
     if decision == Decision::Wizard {
         s.onboarding.shown_at = Some(std::time::Instant::now());
         tracing::debug!("first run: setup opens");
+    } else if !persist && s.workspace.inbox.list.rows.is_empty() {
+        // Set up, and nothing was ever done: perhaps nothing can.
+        agents::look(s);
     }
 }
 
@@ -250,7 +253,8 @@ pub fn agents_catalog_changed(s: &mut State, notice: String) {
 }
 
 pub fn wizard_shown(s: &State) -> bool {
-    s.onboarding.decision == Decision::Wizard && matches!(s.page, Page::Chat | Page::Draft)
+    let home = matches!(s.page, Page::Mission | Page::Chat | Page::Draft);
+    s.onboarding.decision == Decision::Wizard && home
 }
 
 /// Setup switched computers: what it learned about the old one is gone.
@@ -356,6 +360,8 @@ pub fn go_to(s: &mut State, step: Step) {
 pub fn window_focus(s: &mut State, focused: bool) {
     if focused && wizard_shown(s) && s.onboarding.step == Step::Agents {
         agents::refresh(s);
+    } else if focused && s.page == Page::Mission && mute(s) {
+        agents::look(s);
     }
 }
 
@@ -475,9 +481,25 @@ fn show_toast(s: &mut State, title: String, description: Option<String>, warning
     }
 }
 
-/// The wizard over the home screen and the note after it, into `layer`.
+pub(crate) use stepper::steps as stepper;
+pub(crate) use view::close;
+
+/// The step the person is at and what it offers to do next, for where setup
+/// has no card of its own: the garden's pane (`mission/setup.rs`).
+pub(crate) fn step(s: &State, k: &Kit, pad: f32) -> (El, Vec<El>) {
+    view::step(s, k, pad, true)
+}
+
+/// Nothing on this computer can run a turn, as far as it was asked: no agent
+/// signed in, no provider active.
+pub(crate) fn mute(s: &State) -> bool {
+    agents::nothing_can_answer(s)
+}
+
+/// The wizard over the home screen and the note after it, into `layer`. In
+/// the garden it stands on the garden's own pane.
 pub fn view(s: &State, k: &Kit, layer: &mut Vec<El>) {
-    if wizard_shown(s) {
+    if wizard_shown(s) && s.page != Page::Mission {
         view::wizard(s, k, layer);
     }
     if let Some(toast) = &s.onboarding.toast {

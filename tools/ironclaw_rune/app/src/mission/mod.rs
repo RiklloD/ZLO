@@ -64,6 +64,7 @@ pub mod queue;
 mod rest;
 mod round;
 mod settling;
+mod setup;
 pub mod sheet;
 pub mod sky;
 mod stage;

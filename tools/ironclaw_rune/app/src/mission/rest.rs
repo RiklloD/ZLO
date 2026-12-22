@@ -198,6 +198,8 @@ enum Remedy {
     None,
     Reread,
     NewProfile,
+    /// No agent signed in, no provider: nothing can answer.
+    Connect,
     /// Nothing can be done until the garden is known.
     Wait,
 }
@@ -406,6 +408,9 @@ fn sentence(s: &State) -> (Sentence, Remedy) {
     if !m.loaded {
         return (say().plain("One moment."), Remedy::Wait);
     }
+    if super::setup::here(s) {
+        return (say().plain(super::setup::word(s)), Remedy::Wait);
+    }
     if m.store.map.profiles.is_empty() {
         return (
             say().plain("No profiles yet. Make one and give it something to do."),
@@ -463,6 +468,9 @@ fn sentence(s: &State) -> (Sentence, Remedy) {
         news(s, lead, &unread)
     } else if !broke.is_empty() {
         at_work(s, lead)
+    } else if quiet && crate::onboarding::mute(s) {
+        let said = lead.plain("Your agents have nothing to think with yet.");
+        return (said.tidy(), Remedy::Connect);
     } else if quiet {
         coming(s, lead.plain("All quiet. "))
     } else {
@@ -550,6 +558,10 @@ fn offers(s: &State, remedy: Remedy) -> El {
                     crate::pages::profiles::new_profile(s);
                 },
             ),
+        ),
+        Remedy::Connect => all.push(
+            nova::action(s, "mc-nova-connect", "Connect an AI account".into(), "")
+                .on_press(|s: &mut State| crate::workspace::show(s, crate::state::Page::Providers)),
         ),
         Remedy::None => {}
     }

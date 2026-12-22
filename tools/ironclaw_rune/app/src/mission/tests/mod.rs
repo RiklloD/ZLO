@@ -16,6 +16,7 @@
 //! | `keys.rs` | the sheet of keys, and that each of them works |
 //! | `gateway.rs` | hints, Nova's hand on the screen, linked computers |
 //! | `finding.rs` | sections, the keyboard's walk, the command menu |
+//! | `first_day.rs` | setting ZLO up in the garden, and a garden nothing can answer in |
 //! | `opening.rs` | the app opens: the lantern, the planets, then the words |
 //! | `telling.rs` | system notifications while the window is in the back |
 //! | `resting.rs` | no frames at rest, no view built in flight |
@@ -26,6 +27,7 @@ mod answering;
 mod catching_up;
 mod desk;
 mod finding;
+mod first_day;
 mod gateway;
 mod keys;
 mod opening;

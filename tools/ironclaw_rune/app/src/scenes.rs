@@ -5,9 +5,9 @@
 //! is needed. Keep fixture builders in the owning module
 //! (e.g. `chat::fixtures`) and list them here, one line each, sorted.
 
+use crate::design::gallery;
 use crate::mission::desk::{Place, scenes as desk};
 use crate::mission::nova_fixtures;
-use crate::design::gallery;
 use crate::state::{Conn, Page, State};
 use crate::workspace::fixtures as ws;
 
@@ -374,6 +374,26 @@ pub const SCENES: &[Scene] = &[
     ("mission-rest-point", nova_fixtures::rest_point),
     ("mission-rest-still", nova_fixtures::rest_still),
     ("mission-rest-next", nova_fixtures::rest_next),
+    ("mission-first-day", |s| {
+        nova_fixtures::first_day(s, crate::onboarding::fixtures::connect);
+    }),
+    ("mission-first-day-light", |s| {
+        nova_fixtures::first_day(s, crate::onboarding::fixtures::connect);
+        light_theme(s);
+    }),
+    ("mission-first-day-agents", |s| {
+        nova_fixtures::first_day(s, crate::onboarding::fixtures::agents);
+    }),
+    ("mission-first-day-providers", |s| {
+        nova_fixtures::first_day(s, crate::onboarding::fixtures::providers);
+    }),
+    ("mission-first-day-memory", |s| {
+        nova_fixtures::first_day(s, crate::onboarding::fixtures::memory);
+    }),
+    ("mission-first-day-projects", |s| {
+        nova_fixtures::first_day(s, crate::onboarding::fixtures::projects);
+    }),
+    ("mission-mute", nova_fixtures::mute),
     ("mission-morning", crate::mission::desk::scenes::morning),
     ("mission-rest-away", nova_fixtures::rest_away),
     ("mission-rest-offline", nova_fixtures::rest_offline),
@@ -419,12 +439,24 @@ pub const SCENES: &[Scene] = &[
     ),
     // Its chrome: the right panel, the sidebar, the sheets of odd days.
     ("mission-dawn", crate::mission::chrome_scenes::dawn),
-    ("mission-dawn-alone", crate::mission::chrome_scenes::dawn_alone),
+    (
+        "mission-dawn-alone",
+        crate::mission::chrome_scenes::dawn_alone,
+    ),
     ("mission-now", crate::mission::chrome_scenes::now),
-    ("mission-now-quiet", crate::mission::chrome_scenes::now_quiet),
+    (
+        "mission-now-quiet",
+        crate::mission::chrome_scenes::now_quiet,
+    ),
     ("mission-sidebar", crate::mission::chrome_scenes::sidebar),
-    ("mission-sidebar-many", crate::mission::chrome_scenes::sidebar_many),
-    ("mission-sidebar-peek", crate::mission::chrome_scenes::sidebar_peek),
+    (
+        "mission-sidebar-many",
+        crate::mission::chrome_scenes::sidebar_many,
+    ),
+    (
+        "mission-sidebar-peek",
+        crate::mission::chrome_scenes::sidebar_peek,
+    ),
     // The left column: a working day in each of its places, a first day, the
     // others out of reach, and what its foot opens.
     ("mission-desk-activity", |s| desk::day(s, Place::Activity)),
@@ -433,20 +465,42 @@ pub const SCENES: &[Scene] = &[
     ("mission-desk-browser-page", desk::page),
     ("mission-desk-routines", |s| desk::day(s, Place::Routines)),
     ("mission-desk-computers", |s| desk::day(s, Place::Computers)),
-    ("mission-desk-agents-wide", |s| desk::wide(s, Place::Agents, 460.)),
-    ("mission-desk-computers-wide", |s| desk::wide(s, Place::Computers, 460.)),
-    ("mission-desk-computers-slim", |s| desk::wide(s, Place::Computers, 220.)),
-    ("mission-desk-routines-slim", |s| desk::wide(s, Place::Routines, 220.)),
+    ("mission-desk-agents-wide", |s| {
+        desk::wide(s, Place::Agents, 460.)
+    }),
+    ("mission-desk-computers-wide", |s| {
+        desk::wide(s, Place::Computers, 460.)
+    }),
+    ("mission-desk-computers-slim", |s| {
+        desk::wide(s, Place::Computers, 220.)
+    }),
+    ("mission-desk-routines-slim", |s| {
+        desk::wide(s, Place::Routines, 220.)
+    }),
     ("mission-desk-bell", desk::bell),
     ("mission-desk-usage", desk::limits),
-    ("mission-desk-activity-bare", |s| desk::bare(s, Place::Activity)),
+    ("mission-desk-activity-bare", |s| {
+        desk::bare(s, Place::Activity)
+    }),
     ("mission-desk-agents-bare", |s| desk::bare(s, Place::Agents)),
-    ("mission-desk-browser-bare", |s| desk::bare(s, Place::Browser)),
-    ("mission-desk-routines-bare", |s| desk::bare(s, Place::Routines)),
-    ("mission-desk-computers-bare", |s| desk::bare(s, Place::Computers)),
-    ("mission-desk-agents-alone", |s| desk::alone(s, Place::Agents)),
-    ("mission-desk-routines-alone", |s| desk::alone(s, Place::Routines)),
-    ("mission-desk-computers-alone", |s| desk::alone(s, Place::Computers)),
+    ("mission-desk-browser-bare", |s| {
+        desk::bare(s, Place::Browser)
+    }),
+    ("mission-desk-routines-bare", |s| {
+        desk::bare(s, Place::Routines)
+    }),
+    ("mission-desk-computers-bare", |s| {
+        desk::bare(s, Place::Computers)
+    }),
+    ("mission-desk-agents-alone", |s| {
+        desk::alone(s, Place::Agents)
+    }),
+    ("mission-desk-routines-alone", |s| {
+        desk::alone(s, Place::Routines)
+    }),
+    ("mission-desk-computers-alone", |s| {
+        desk::alone(s, Place::Computers)
+    }),
     ("mission-desk-activity-light", |s| {
         desk::day(s, Place::Activity);
         light_theme(s);
@@ -482,8 +536,14 @@ pub const SCENES: &[Scene] = &[
     ("mission-work", crate::mission::chrome_scenes::work),
     ("mission-plain", crate::mission::chrome_scenes::plain),
     ("mission-round", crate::mission::chrome_scenes::round),
-    ("mission-round-ask", crate::mission::chrome_scenes::round_ask),
-    ("mission-round-end", crate::mission::chrome_scenes::round_end),
+    (
+        "mission-round-ask",
+        crate::mission::chrome_scenes::round_ask,
+    ),
+    (
+        "mission-round-end",
+        crate::mission::chrome_scenes::round_end,
+    ),
     ("mission-one", crate::mission::chrome_scenes::one),
     ("mission-none", crate::mission::chrome_scenes::none),
     ("mission-light-now", |s| {

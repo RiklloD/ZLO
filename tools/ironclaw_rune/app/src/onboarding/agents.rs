@@ -261,6 +261,14 @@ pub fn refresh(s: &mut State) {
     request_catalog(s, false);
 }
 
+/// Ask what could run a turn here: the agents and the providers.
+pub(super) fn look(s: &mut State) {
+    request_catalog(s, true);
+    if !s.fixture {
+        crate::pages::providers::refresh(s);
+    }
+}
+
 /// Ask the gateway which CLIs it found; `shown` when it answers something
 /// the person just did (entered the step, closed the Terminal panel), so
 /// the answer animates. One request at a time: asked while one is out, it
@@ -509,7 +517,7 @@ pub fn view(s: &State, k: &Kit) -> StepView {
     let mut body = step_shell(
         s,
         "Connect your agents",
-        "Choose an agent to start coding. You can add more later.",
+        "Sign in to the one you have. You can add more later.",
     )
     .child(section(s, "agents-computer", Some(&computer.label()), rows));
     if let Some(t) = &a.terminal {
@@ -565,7 +573,7 @@ pub fn view(s: &State, k: &Kit) -> StepView {
 /// Both lists are in and nothing can run a turn: no agent signed in, no
 /// provider active. Setup still lets the person go on (they may set one
 /// up later in Settings), but says so here rather than at the first send.
-fn nothing_can_answer(s: &State) -> bool {
+pub(super) fn nothing_can_answer(s: &State) -> bool {
     let a = &s.onboarding.agents;
     // Only a catalog the computer actually sent counts: after a failed
     // check, a signed-in agent may just not have been seen.

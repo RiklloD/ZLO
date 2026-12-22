@@ -229,7 +229,7 @@ fn supermemory_row(s: &State, k: &Kit, key: &ServiceKeyStatus) -> El {
                 col().grow(1.).min_w(0.).child(
                     input(&m.input)
                         .secure()
-                        .placeholder("Paste your Supermemory API key")
+                        .placeholder("Paste a key")
                         .label("Supermemory API key")
                         .on_edit(|s: &mut State| &mut s.onboarding.memory.input)
                         .on_submit(|s: &mut State, _| save_key(s))
