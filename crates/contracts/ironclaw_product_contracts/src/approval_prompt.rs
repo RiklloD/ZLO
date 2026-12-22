@@ -116,6 +116,9 @@ impl ApprovalAsk {
             "t3 delegate" | "spawn subagent" if shown => "Hand this task to a helper?".to_string(),
             "t3 thread" if shown => "Send this to another thread?".to_string(),
             "t3 schedule" | "trigger create" if shown => "Put this on a schedule?".to_string(),
+            "t3 delegate" | "spawn subagent" => "Hand a task to a helper?".to_string(),
+            "t3 thread" => "Write to another thread?".to_string(),
+            "t3 schedule" | "trigger create" => "Make a schedule?".to_string(),
             "" => "Go ahead?".to_string(),
             name => match from {
                 Some(from) => format!("Use {name} from {from}?"),
@@ -366,6 +369,12 @@ mod tests {
                 "Open https://zlo.ch",
             ),
             ("builtin.shell", None, "Use shell?", "Use shell?"),
+            (
+                "builtin.t3_delegate",
+                None,
+                "Hand a task to a helper?",
+                "Hand a task to a helper?",
+            ),
             (
                 "builtin.t3_delegate",
                 Some("Compare the rents\n\nRead both lists."),
