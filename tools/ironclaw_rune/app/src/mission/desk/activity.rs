@@ -7,6 +7,7 @@ use rune::{Cursor, El, Tx, col, el, row, text};
 use zlo_client::mission::MissionPresenceMode;
 
 use super::going::{self, Thing};
+use super::lately;
 use super::parts::{self, APART, GUTTER, HANG};
 use crate::design::motion;
 use crate::icons;
@@ -248,7 +249,8 @@ pub fn view(s: &State) -> El {
         Some((Sign::Asks, things)) => things.len(),
         _ => 0,
     };
-    let first = if groups.is_empty() {
+    let lately = lately::view(s);
+    let first = if groups.is_empty() && lately.is_none() {
         let then = "Nothing is running either. Ask Nova for something.";
         parts::empty(s, "Nothing waits on you", then)
     } else {
@@ -288,6 +290,7 @@ pub fn view(s: &State) -> El {
                 .child(parts::rows(things.into_iter().map(|x| line(s, sign, x)))),
         );
     }
+    list = list.children(lately);
     col()
         .key("mc-now")
         .w_full()

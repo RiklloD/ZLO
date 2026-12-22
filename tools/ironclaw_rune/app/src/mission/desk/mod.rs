@@ -7,6 +7,7 @@
 //! | `tabs.rs`, `foot.rs` | picking a place; update, bell, usage, settings |
 //! | `parts.rs` | the few pieces every place is made of |
 //! | `going.rs`, `activity.rs` | what is going on everywhere, how to be reached |
+//! | `lately.rs` | what came of the last things done |
 //! | `crew.rs`, `agents.rs` | who is at work on which computer, and stopping one |
 //! | `browser.rs` | an address, the page itself, the links of recent work |
 //! | `routines.rs`, `timetable.rs` | what is scheduled, when, and how it went |
@@ -25,6 +26,7 @@ mod computers;
 mod crew;
 mod foot;
 mod going;
+mod lately;
 mod limits;
 mod parts;
 mod routines;
@@ -136,6 +138,7 @@ pub struct Desk {
     pub over: Option<Over>,
     browser: browser::Browser,
     routines: routines::Routines,
+    lately: lately::Lately,
     stops: agents::Stops,
     /// The computer whose address and version are shown.
     opened: Option<String>,
@@ -285,7 +288,7 @@ fn load(s: &mut State) {
             crate::pages::notifications::refresh(s);
         }
         (Some(Over::Usage), _) => crate::pages::usage::refresh(s, false),
-        (None, Place::Activity) => {}
+        (None, Place::Activity) => lately::load(s),
         (None, Place::Agents) => {
             crate::workspace::refresh_inbox(s);
             crate::remote::peers::refresh(s);
@@ -304,10 +307,17 @@ pub(super) fn minute(s: &mut State) {
     }
 }
 
-/// The map was read: what was due has begun, and has a next time.
+/// The map was read: what was due has begun, and has a next time; what was
+/// put away is told as that.
 pub(super) fn went_on(s: &mut State) {
-    if !s.fixture && routines::due(s) {
+    if s.fixture {
+        return;
+    }
+    if routines::due(s) {
         routines::load(s);
+    }
+    if on(s, Place::Activity) && lately::old(s) {
+        lately::load(s);
     }
 }
 

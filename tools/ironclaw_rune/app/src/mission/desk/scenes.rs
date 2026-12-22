@@ -305,6 +305,22 @@ fn decoded<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> Vec<T> {
     })
 }
 
+/// `mission-morning`: nothing goes on. What came of the last days' work, and
+/// what runs next.
+pub fn morning(s: &mut State) {
+    crate::mission::nova_fixtures::rest_next(s);
+    settled(s);
+    dock(s, Place::Activity);
+}
+
+/// What was put away on the fixture's first computer.
+pub fn settled(s: &mut State) {
+    let mut rows = crate::mission::demo::ledger_page(None, "").rows;
+    rows.truncate(12);
+    let settled = &mut s.mission.desk.lately.settled;
+    settled.insert(THIS_MAC.into(), rows);
+}
+
 /// What the fixture's two computers run by themselves.
 pub fn routines(s: &mut State) {
     let schedule = |id: &str, title: &str, spec, next: i64, last: i64, thread: &str| {

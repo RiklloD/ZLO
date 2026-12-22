@@ -445,3 +445,48 @@ fn a_resting_column_asks_for_no_frames() {
         assert!(!rt.animating(), "{shown:?}");
     }
 }
+
+/// Nothing goes on, and the person still sees what came of the last work:
+/// one line for each project, whether it is in the garden or put away.
+#[test]
+fn a_quiet_morning_says_what_came_of_the_last_work() {
+    let mut rt = sized((1280., 1200.), scenes::morning);
+    assert!(says(&rt, "Nothing waits on you") && says(&rt, "Lately"));
+    assert!(!says(
+        &rt,
+        "Nothing is running either. Ask Nova for something."
+    ));
+    let lately = |rt: &Runtime<State>| -> Vec<String> {
+        let rows = rt.elements().into_iter().filter(|e| !e.exiting);
+        let keys = rows.filter_map(|e| e.key);
+        keys.filter_map(|k| k.strip_prefix("mc-lately-").map(str::to_string))
+            .collect()
+    };
+    let all = lately(&rt);
+    assert!((3..=6).contains(&all.len()), "{all:?}");
+    let projects: Vec<Option<String>> = all
+        .iter()
+        .map(|thread| {
+            let place = rt.state.mission.store.locate(thread);
+            place.map(|(_, project)| project.project_id.clone())
+        })
+        .collect();
+    let here: Vec<_> = projects.iter().flatten().collect();
+    let mut once = here.clone();
+    once.dedup();
+    assert_eq!(here, once, "a project is said once");
+
+    // One that was put away opens as history does, over the garden.
+    let past = all[projects.iter().position(Option::is_none).expect("one")].clone();
+    press(&mut rt, &format!("mc-lately-{past}"));
+    let sheet = rt.state.mission.sheet.as_ref().expect("its sheet");
+    assert_eq!(sheet.thread.as_deref(), Some(past.as_str()));
+    assert!(sheet.past.is_some() && rt.state.page == Page::Mission);
+    key(&mut rt, Key::Escape);
+    assert!(rt.state.mission.sheet.is_none());
+
+    // One in the garden is gone to there.
+    let there = all[projects.iter().position(Option::is_some).expect("one")].clone();
+    press(&mut rt, &format!("mc-lately-{there}"));
+    assert!(focus(&rt).is_some() && rt.state.mission.selected.is_some());
+}

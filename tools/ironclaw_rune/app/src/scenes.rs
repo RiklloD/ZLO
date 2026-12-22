@@ -369,6 +369,7 @@ pub const SCENES: &[Scene] = &[
     ("mission-rest-point", nova_fixtures::rest_point),
     ("mission-rest-still", nova_fixtures::rest_still),
     ("mission-rest-next", nova_fixtures::rest_next),
+    ("mission-morning", crate::mission::desk::scenes::morning),
     ("mission-rest-away", nova_fixtures::rest_away),
     ("mission-rest-offline", nova_fixtures::rest_offline),
     ("mission-rest-empty", nova_fixtures::rest_empty),

@@ -165,3 +165,32 @@ fn routines_are_read_once_for_the_quiet_garden_and_anew_in_view() {
     poll(&mut s, &mut Tx::default());
     assert!(pump.until(&mut s, SOON, |_| gateway.requests_to("/schedules") == 3));
 }
+
+/// What was put away lately is read when Activity comes into view, and
+/// again once something more was put away.
+#[test]
+fn settled_work_is_read_with_activity_and_after_the_next_is_put_away() {
+    let gateway = Gateway::start(vec![Answer::ok("{}")]);
+    gateway.route(
+        "/mission/ledger",
+        Answer::ok(
+            r#"{"rows": [{"thread_id": "t9", "profile_id": "default", "title": "Port the ledger",
+                "outcome": "It reads and searches.", "settled_at": 5, "last_activity_at": 4}],
+                "total_count": 1}"#,
+        ),
+    );
+    let mut s = connected(&gateway);
+    let mut pump = Pump::install(&mut s);
+    for _ in 0..3 {
+        poll(&mut s, &mut Tx::default());
+    }
+    let read = |s: &State| s.mission.desk.lately.settled.values().flatten().count() == 1;
+    assert!(pump.until(&mut s, SOON, read), "{:?}", gateway.paths());
+    assert_eq!(gateway.requests_to("/mission/ledger"), 1);
+
+    let mut map = crate::mission::fixtures::day();
+    map.profiles[0].settled_count += 1;
+    crate::mission::set_map(&mut s, map);
+    let again = |_: &State| gateway.requests_to("/mission/ledger") == 2;
+    assert!(pump.until(&mut s, SOON, again));
+}
