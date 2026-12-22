@@ -168,6 +168,21 @@ impl Store {
         Ok(count.is_some())
     }
 
+    /// Threads that finished or broke off something and have no outcome at
+    /// all, the latest first: what ended before outcomes were written.
+    pub async fn threads_without_outcome(&self, limit: u32) -> Result<Vec<ThreadId>> {
+        self.rows(
+            "SELECT u.thread_id FROM orch_turns u \
+             JOIN orch_threads t ON t.thread_id = u.thread_id \
+             WHERE u.status IN ('completed', 'failed', 'interrupted') \
+               AND NOT EXISTS (SELECT 1 FROM orch_outcomes o WHERE o.thread_id = u.thread_id) \
+             GROUP BY u.thread_id ORDER BY MAX(u.ended_at) DESC LIMIT ?1",
+            vec![Value::Integer(i64::from(limit))],
+            |r| Ok(ThreadId::new(Cols::new(r).text()?)?),
+        )
+        .await
+    }
+
     /// Batch read of the latest outcome for every thread owned by `owner`.
     pub async fn latest_outcomes_for_owner(
         &self,

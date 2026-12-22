@@ -9,6 +9,10 @@
 //! 3. Fallback chain: `task_model` -> delegated child's own `summary`
 //!    (`OutcomeSource::ChildResult`) -> first 240 chars of the final answer
 //!    cut at a sentence boundary (`OutcomeSource::Excerpt`).
+//!
+//! What ended before any of this was written gets its line once, some time
+//! after a start ([`OutcomeGenerator::fill_in`]): from the thread's own final
+//! answer, with no model asked, so a long history costs nothing.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex, PoisonError, Weak};
@@ -80,6 +84,23 @@ fn build_outcome_prompt(ask: Option<&str>, answer: &str) -> String {
     out
 }
 
+/// The most old threads one start writes a line for.
+const FILL_IN_MAX: u32 = 2_000;
+/// Between two of them.
+const FILL_IN_PAUSE: std::time::Duration = std::time::Duration::from_millis(40);
+/// How long after a start the old ones wait: a person who opens the app has
+/// the computer to themselves first.
+const FILL_IN_AFTER: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Who puts a finished turn in a line.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Writer {
+    /// The background task model, else its answer's own first sentences.
+    Model,
+    /// The answer's own first sentences.
+    Excerpt,
+}
+
 pub(super) struct OutcomeGenerator {
     engine: Weak<Engine>,
     surface: Weak<dyn ProductSurface>,
@@ -117,7 +138,7 @@ impl OutcomeGenerator {
         let generator = Arc::clone(self);
         tokio::spawn(async move {
             loop {
-                match generator.generate_if_needed(&thread).await {
+                match generator.generate_if_needed(&thread, Writer::Model).await {
                     Ok(true) => {
                         if let Some(hints) = &generator.mission_hints {
                             hints.notify_kind(
@@ -145,7 +166,60 @@ impl OutcomeGenerator {
         });
     }
 
-    async fn generate_if_needed(&self, thread: &ThreadRecord) -> Result<bool, ProductSurfaceError> {
+    /// Write the missing line of every thread that ended without one, the
+    /// latest first, a few at a time so nobody waits for it. Returns how many
+    /// were written.
+    pub(super) async fn fill_in(&self) -> usize {
+        let Some(engine) = self.engine.upgrade() else {
+            return 0;
+        };
+        let ids = match engine.store().threads_without_outcome(FILL_IN_MAX).await {
+            Ok(ids) => ids,
+            Err(error) => {
+                tracing::debug!(%error, "threads without an outcome not listed");
+                return 0;
+            }
+        };
+        let mut written = 0;
+        // One word to each person's clients, once all is there.
+        let mut owners = Vec::new();
+        for id in ids {
+            let thread = match engine.store().thread(&id).await {
+                Ok(Some(thread)) => thread,
+                Ok(None) => continue,
+                Err(error) => {
+                    tracing::debug!(%error, thread_id = %id, "thread not read for its outcome");
+                    continue;
+                }
+            };
+            match self.generate_if_needed(&thread, Writer::Excerpt).await {
+                Ok(true) => {
+                    written += 1;
+                    let owner = (thread.scope.tenant_id, thread.scope.user_id);
+                    if !owners.contains(&owner) {
+                        owners.push(owner);
+                    }
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::debug!(?error, thread_id = %id, "old outcome not written");
+                }
+            }
+            tokio::time::sleep(FILL_IN_PAUSE).await;
+        }
+        if let Some(hints) = &self.mission_hints {
+            for (tenant, user) in owners {
+                hints.notify_kind(tenant, Some(user), MissionHintKind::Outcome, None);
+            }
+        }
+        written
+    }
+
+    async fn generate_if_needed(
+        &self,
+        thread: &ThreadRecord,
+        writer: Writer,
+    ) -> Result<bool, ProductSurfaceError> {
         let (Some(engine), Some(surface)) = (self.engine.upgrade(), self.surface.upgrade()) else {
             return Ok(false);
         };
@@ -167,6 +241,12 @@ impl OutcomeGenerator {
             return Ok(false);
         }
 
+        // An old line is as old as its turn.
+        let created_at = match writer {
+            Writer::Model => now_ms(),
+            Writer::Excerpt => turn.ended_at,
+        };
+
         // Failed or interrupted turns write an Error outcome directly so broken
         // nodes explain why they stopped without opening the transcript.
         if turn.status == "failed" || turn.status == "interrupted" {
@@ -185,7 +265,7 @@ impl OutcomeGenerator {
                 run_id: run_key,
                 text: reason.to_string(),
                 source: OutcomeSource::Error,
-                created_at: now_ms(),
+                created_at,
             };
             return store
                 .record_outcome(&record)
@@ -207,7 +287,9 @@ impl OutcomeGenerator {
         let (ask, answer) = read_ask_and_final_answer(surface.as_ref(), &caller, id).await;
 
         // 1. Try cheap task model (`BackgroundTask::Outcomes`).
-        if let Some(answer_text) = answer.as_deref().filter(|s| !s.trim().is_empty()) {
+        if writer == Writer::Model
+            && let Some(answer_text) = answer.as_deref().filter(|s| !s.trim().is_empty())
+        {
             let completion = TaskCompletionRequest {
                 task: BackgroundTask::Outcomes,
                 system: OUTCOME_SYSTEM_PROMPT.to_string(),
@@ -237,7 +319,7 @@ impl OutcomeGenerator {
                     run_id: run_key,
                     text: model_text,
                     source: OutcomeSource::TaskModel,
-                    created_at: now_ms(),
+                    created_at,
                 };
                 return store
                     .record_outcome(&record)
@@ -258,7 +340,7 @@ impl OutcomeGenerator {
                 run_id: run_key,
                 text: summary,
                 source: OutcomeSource::ChildResult,
-                created_at: now_ms(),
+                created_at,
             };
             return store
                 .record_outcome(&record)
@@ -276,7 +358,7 @@ impl OutcomeGenerator {
                 run_id: run_key,
                 text: excerpt,
                 source: OutcomeSource::Excerpt,
-                created_at: now_ms(),
+                created_at,
             };
             return store
                 .record_outcome(&record)
@@ -357,5 +439,13 @@ pub(super) fn outcomes_on_completion(
         mission_hints,
     ));
     engine.add_turn_listener(Arc::new(OutcomeOnCompletion(Arc::clone(&generator))));
+    let old = Arc::clone(&generator);
+    tokio::spawn(async move {
+        tokio::time::sleep(FILL_IN_AFTER).await;
+        let written = old.fill_in().await;
+        if written > 0 {
+            tracing::debug!(written, "old threads have an outcome now");
+        }
+    });
     generator
 }

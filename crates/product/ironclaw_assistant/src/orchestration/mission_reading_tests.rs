@@ -1,13 +1,22 @@
 //! Catching up: what reading a project clears, and history across profiles.
 
+use std::sync::Arc;
+
+use async_trait::async_trait;
 use ironclaw_host_api::ids::ThreadId;
 use ironclaw_orchestrator::inbox::SavedTitle;
-use ironclaw_orchestrator::model::{ProfileId, now_ms};
+use ironclaw_orchestrator::model::{ProfileId, TurnLogId, TurnLogRecord, TurnState, now_ms};
 use ironclaw_orchestrator::profiles::ProfileOwner;
+use ironclaw_orchestrator::runtime::TurnEndStatus;
 use ironclaw_product_contracts::inbox::InboxAction;
 use ironclaw_product_contracts::mission::*;
 use ironclaw_product_contracts::profiles::ProfileSettings;
-use ironclaw_product_contracts::surface::{ProductSurface, ProductSurfaceQueryRequest};
+use ironclaw_product_contracts::surface::{
+    ProductSurface, ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceInvokeRequest,
+    ProductSurfaceInvokeResponse, ProductSurfaceQueryPage, ProductSurfaceQueryRequest,
+    ProductSurfaceStreamRequest, ProductSurfaceStreamResponse,
+};
+use serde_json::json;
 
 use super::mission_tests::{caller, invoke_cmd, query_map, scope, setup};
 
@@ -160,4 +169,97 @@ async fn history_without_a_profile_is_every_profiles() {
             .all(|p| p.projects.is_empty() && p.parked_projects.is_empty())
     );
     assert_eq!(map.profiles.iter().map(|p| p.settled_count).sum::<u64>(), 2);
+}
+
+/// Transcripts to read, and nobody to ask for a summary.
+struct Transcripts;
+
+#[async_trait]
+impl ProductSurface for Transcripts {
+    async fn invoke(
+        &self,
+        _caller: ProductSurfaceCaller,
+        request: ProductSurfaceInvokeRequest,
+    ) -> Result<ProductSurfaceInvokeResponse, ProductSurfaceError> {
+        panic!("an old thread cost a call: {}", request.operation_id);
+    }
+
+    async fn query(
+        &self,
+        _caller: ProductSurfaceCaller,
+        request: ProductSurfaceQueryRequest,
+    ) -> Result<ProductSurfaceQueryPage, ProductSurfaceError> {
+        let thread = request.input["thread_id"].as_str().unwrap_or_default();
+        Ok(ProductSurfaceQueryPage {
+            items: vec![json!({ "messages": [
+                { "kind": "user", "content": "How did it go?" },
+                { "kind": "assistant", "content": format!("The work of {thread} is done.") }
+            ] })],
+            next_cursor: None,
+        })
+    }
+
+    async fn stream_events(
+        &self,
+        _caller: ProductSurfaceCaller,
+        _request: ProductSurfaceStreamRequest,
+    ) -> Result<ProductSurfaceStreamResponse, ProductSurfaceError> {
+        Err(ProductSurfaceError::not_found())
+    }
+}
+
+/// What ended before results were put in a line gets one after a start, from
+/// its own last answer: the history then says what came of it.
+#[tokio::test]
+async fn old_work_gets_its_line_once_and_no_model_is_asked() {
+    let (_dir, _db, engine, _catalog, hints, surface) = setup().await;
+    let store = engine.store();
+    let owner = ProfileOwner::from(&scope());
+    let now = now_ms();
+    for (id, status, error) in [
+        ("old", TurnEndStatus::Completed, None),
+        ("fell", TurnEndStatus::Failed, Some("The disk was full.")),
+        ("stopped", TurnEndStatus::Cancelled, None),
+    ] {
+        let id = ThreadId::new(id).unwrap();
+        engine.ensure_thread(&id, &scope(), None).await.unwrap();
+        let record = TurnLogRecord {
+            id: TurnLogId::generate(),
+            thread_id: id.clone(),
+            run_id: Some(format!("run-{id}")),
+            status,
+            error: error.map(str::to_string),
+            started_at: Some(now - 90_000),
+            ended_at: now - 60_000,
+            usage: None,
+        };
+        store.end_turn(&record, TurnState::Idle).await.unwrap();
+        store
+            .inbox_mark(&owner, &id, InboxAction::Settle, None, now)
+            .await
+            .unwrap();
+    }
+
+    let transcripts: Arc<dyn ProductSurface> = Arc::new(Transcripts);
+    let writer = super::outcomes::outcomes_on_completion(&engine, &transcripts, Some(hints));
+    assert_eq!(writer.fill_in().await, 2, "one that was stopped has none");
+    assert_eq!(writer.fill_in().await, 0, "written once");
+
+    let request = ProductSurfaceQueryRequest {
+        view_id: MISSION_LEDGER_VIEW_ID.to_string(),
+        input: json!({}),
+        cursor: None,
+        limit: None,
+    };
+    let page = surface.query(caller(), request).await.unwrap();
+    let page: MissionLedgerPage = serde_json::from_value(page.items[0].clone()).unwrap();
+    let said = |id: &str| {
+        let row = page.rows.iter().find(|r| r.thread_id == id);
+        row.and_then(|r| r.outcome.clone())
+    };
+    assert_eq!(said("old").as_deref(), Some("The work of old is done."));
+    assert_eq!(said("fell").as_deref(), Some("The disk was full."));
+    let old = ThreadId::new("old").unwrap();
+    let line = store.latest_outcome(&old).await.unwrap().unwrap();
+    assert_eq!(line.created_at, now - 60_000, "it is as old as its turn");
 }
