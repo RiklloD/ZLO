@@ -637,6 +637,18 @@ async fn a_late_reply_from_a_remote_child_reaches_the_caller() {
     let task = here.engine.store().task(&id).await.unwrap().unwrap();
     assert_eq!(task.status, crate::model::TaskStatus::Completed, "{task:?}");
     assert!(task.result.as_deref().unwrap().contains("first answer"));
+    // What ran it there is told when known, and left out when not.
+    let told = |provider: Option<&str>, model: Option<&str>| {
+        let mut task = task.clone();
+        task.provider = provider.map(Into::into);
+        task.model = model.map(Into::into);
+        (task.started_at, task.finished_at) = (Some(0), Some(4_000));
+        crate::wakes::result_turn_text(&[task])
+    };
+    let head = format!("task {}, ", task.id);
+    assert!(told(Some("claude"), Some("opus")).contains(&format!("{head}claude / opus, 4s")));
+    assert!(told(None, Some("opus")).contains(&format!("{head}opus, 4s")));
+    assert!(told(None, None).contains(&format!("{head}4s")));
 
     let sent = here
         .engine

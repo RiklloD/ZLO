@@ -177,12 +177,16 @@ pub(crate) fn result_turn_text(tasks: &[TaskRecord]) -> String {
                 - t.started_at.unwrap_or(t.created_at))
                 / 1000;
             let head = format!(
-                "[T3 delegated task {}] \"{}\" — task {}, {} / {}, {}s, child thread {}",
+                "[T3 delegated task {}] \"{}\" — task {}, {}{}s, child thread {}",
                 t.status,
                 t.title,
                 t.id,
-                t.provider.as_deref().unwrap_or("?"),
-                t.model.as_deref().unwrap_or("?"),
+                // Another computer does not say what ran it.
+                match (&t.provider, &t.model) {
+                    (Some(provider), Some(model)) => format!("{provider} / {model}, "),
+                    (Some(one), None) | (None, Some(one)) => format!("{one}, "),
+                    (None, None) => String::new(),
+                },
                 secs,
                 t.child_thread.as_ref().map_or("-", |c| c.as_str()),
             );
