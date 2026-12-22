@@ -1,6 +1,6 @@
-/// Setting words: how wide a line of Nova's type comes out, the width that breaks it well,
-/// and what a refusal is in plain words.
-namespace zlo.mission.phrase
+/// Measuring Nova's words before anything is drawn: how wide a line of her type comes out,
+/// the width that breaks it well, and what several approvals ask together.
+namespace zlo.mission.measure
 
 /// Host Grotesk's advances in hundredths of an em, from space to `~`. Every weight shares
 /// them (the static instances keep one set of widths).
@@ -61,50 +61,6 @@ pub fn balanced(words: str, pt: f32, measure: f32) -> f32 {
     std.num.min<f32>(high * 1.025, measure)
 }
 
-priv const DISAGREE: str = "ZLO's engine and this app don't understand each other. One of them needs an update."
-priv const TROUBLE: str = "ZLO's engine ran into a problem."
-priv const TURNED_DOWN: str = "ZLO's engine turned it down."
-priv const TOO_MUCH: str = "Too much at once. It needs a moment."
-
-/// Why something did not go through, as Nova says it: no codes, no field names, no "HTTP".
-pub fn refusal(f: zlo.client.Failure) -> str {
-    match f.kind {
-        // A linked computer that is away is named in the words already.
-        .NotThere | .TooLate | .CutOff | .Cancelled => if f.message.starts_with("ZLO's engine") || f.message.starts_with("The request") { "ZLO's engine isn't answering." } else { sentence(f.message) }
-        .NoToken => "ZLO's engine is still starting."
-        .Config | .Decode => DISAGREE.clone()
-        // These are written for people already.
-        .Api => if f.status == 200u16 || f.status == 0u16 { sentence(f.message) }
-            else if f.status == 401u16 || f.status == 403u16 { "ZLO's engine no longer accepts this app. Connect to it again in Settings." }
-            else if f.status == 404u16 || f.status == 410u16 { "That isn't there any more." }
-            else if f.status == 409u16 { "Something else already settled that." }
-            else if f.status == 429u16 { TOO_MUCH.clone() }
-            else if f.status >= 400u16 && f.status < 500u16 { TURNED_DOWN.clone() }
-            else { TROUBLE.clone() }
-    }
-}
-
-/// Why the garden itself could not be read.
-pub fn unreadable(f: zlo.client.Failure) -> str {
-    if f.is_not_found() { "The engine running here is older than Mission Control. It needs an update." } else { refusal(f) }
-}
-
-/// Whether trying the same thing again could go better.
-pub fn worth_retrying(f: zlo.client.Failure) -> bool {
-    if !(f.kind is .Api) { return true }
-    !(f.status == 200u16 || f.status == 401u16 || f.status == 403u16 || f.status == 404u16 || f.status == 409u16 || f.status == 410u16)
-}
-
-/// An error the chat already turned to text ("Missing field (x) (HTTP 400)"), in plain words.
-/// What was written for a person stays as it is.
-pub fn plain(error: str) -> str {
-    if error.contains("(HTTP ") {
-        return if error.contains("(HTTP 5") { TROUBLE.clone() } else if error.contains("(HTTP 429") { TOO_MUCH.clone() } else { TURNED_DOWN.clone() }
-    }
-    if error.starts_with("ZLO could not read the answer") { return DISAGREE.clone() }
-    sentence(error)
-}
-
 /// Why an answer of Nova's stopped. The engine writes these for a thread with a model picker;
 /// Nova has none.
 pub fn stopped(error: str) -> str {
@@ -112,27 +68,12 @@ pub fn stopped(error: str) -> str {
         return "I can't answer yet: no AI account that works for me is signed in on this computer."
     }
     if error.trim().is_empty() || error == "It stopped before it was done." { return "My answer stopped before it was done." }
-    plain(error)
-}
-
-/// `words` as a sentence: it starts with a capital and ends with a stop.
-fn sentence(words: str) -> str {
-    let out = capital(words.trim())
-    if out.is_empty() { return "That didn't go through." }
-    if !(out.ends_with(".") || out.ends_with("!") || out.ends_with("?") || out.ends_with("…")) { out.push(".") }
-    out
-}
-
-/// `words` with a capital first letter.
-pub fn capital(words: str) -> str {
-    if words.is_empty() { return "" }
-    let end = std.text.next_grapheme(words, 0)
-    "${std.text.upper(words[0..end])}${words[end..]}"
+    zlo.mission.phrase.plain(error)
 }
 
 /// What `n` approvals like `first` ask together: "Run these three commands?".
 pub fn all_of(first: zlo.client.mission.AttentionItem, n: u64) -> str {
-    let many = count(n)
+    let many = zlo.mission.phrase.count(n)
     let .Some(ask) = first.approval else {
         let tool = first.tool_name ?? "this"
         return "Allow $tool $many times?"
@@ -143,10 +84,4 @@ pub fn all_of(first: zlo.client.mission.AttentionItem, n: u64) -> str {
     let verb = one[0..at].clone()
     let thing = one[at + 6..].clone()
     if thing == "address" { "$verb these $many addresses?" } else { "$verb these $many ${thing}s?" }
-}
-
-/// A small number as a word: "two results", not "2 results".
-pub fn count(n: u64) -> str {
-    let words: [str; 10] = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
-    if n < words.len() { words[n].clone() } else { "$n" }
 }

@@ -154,7 +154,7 @@ priv fn together(s: zlo.State, stack: [zlo.client.mission.AttentionItem]) -> boo
 pub fn asked(s: zlo.State, stack: [zlo.client.mission.AttentionItem]) -> str {
     if stack.is_empty() { return "" }
     let first = stack[0]
-    if together(s, stack) { return zlo.mission.phrase.all_of(first, stack.len()) }
+    if together(s, stack) { return zlo.mission.measure.all_of(first, stack.len()) }
     if first.approval is .Some(ask) { return ask.question.clone() }
     if exactly(first) is .Some(_) { return "Allow ${first.tool_name ?? "this"}?" }
     zlo.mission.queue.headline(s, stack)
@@ -191,7 +191,7 @@ struct Told { words: str, t: zlo.kit.Type, measure: f32, most: u64, lines: u64 }
 priv fn Told.height(t: Told) -> f32 { t.lines.to_f32() * t.t.line }
 
 priv fn set(words: str, t: zlo.kit.Type, width: f32, most: u64) -> Told {
-    Told { words: words.clone(), t, measure: zlo.mission.phrase.balanced(words, t.pt, width), most, lines: std.num.min<u64>(zlo.mission.phrase.lines(words, t.pt, width), most) }
+    Told { words: words.clone(), t, measure: zlo.mission.measure.balanced(words, t.pt, width), most, lines: std.num.min<u64>(zlo.mission.measure.lines(words, t.pt, width), most) }
 }
 
 /// Commands to be allowed, one to a line, exactly as they would run: the reading face joins
@@ -201,7 +201,7 @@ priv fn commands(l: zlo.kit.Look, each: [str], width: f32) -> Told {
     let words = std.text.join([each[i].clone() for i in 0..shown], "\n")
     if each.len() > shown { words.push("\nand ${zlo.mission.phrase.count(each.len() - shown)} more") }
     // The code face sets every letter 0.6 em wide.
-    let t = zlo.kit.Type { face: zlo.kit.MONO, scales: false, ..zlo.mission.optics.line(l) }
+    let t = zlo.kit.Type { face: zlo.kit.MONO, scales: false, ..zlo.mission.optics.line(l.p) }
     let across = std.num.max<f32>(width / (t.pt * 0.6), 1.0).to_u64()
     let lines: u64 = 0
     for line in words.lines() { lines += std.num.max<u64>((zlo.client.char_count(line) + across - 1) / across, 1) }
@@ -211,9 +211,9 @@ priv fn commands(l: zlo.kit.Look, each: [str], width: f32) -> Told {
 /// The question: large, and smaller when it is long or the window low.
 priv fn question(s: zlo.State, x: Up, width: f32) -> Told {
     let words = match x.signal { .Start(c) => c.start.prompt.clone(), .Decision(stack) => asked(s, stack) }
-    let big = zlo.mission.optics.title(s.l)
-    let large = !low(s) && zlo.mission.phrase.lines(words, big.pt, width) <= 2
-    set(words, if large { big } else { zlo.mission.optics.lead(s.l) }, width, if low(s) { 2 } else { 4 })
+    let big = zlo.mission.optics.title(s.l.p)
+    let large = !low(s) && zlo.mission.measure.lines(words, big.pt, width) <= 2
+    set(words, if large { big } else { zlo.mission.optics.lead(s.l.p) }, width, if low(s) { 2 } else { 4 })
 }
 
 priv fn why(s: zlo.State, x: Up, width: f32) -> Option<Told> {
@@ -229,7 +229,7 @@ priv fn why(s: zlo.State, x: Up, width: f32) -> Option<Told> {
             if said.is_empty() { late } else if late.is_empty() { said } else { "$said $late" }
         }
     }
-    .Some(set(words, zlo.mission.optics.reading(s.l).tint(s.l.p.muted), width * 0.9, 2))
+    .Some(set(words, zlo.mission.optics.reading(s.l.p).tint(s.l.p.muted), width * 0.9, 2))
 }
 
 /// Who asks, and what about.
@@ -248,10 +248,10 @@ priv fn from(s: zlo.State, x: zlo.mission.queue.Signal) -> (str, str) {
 pub fn heading(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, who: str, about: str, width: f32) {
     let p = s.l.p
     // What it is about says more than a long name: that gives way first.
-    let t = zlo.mission.optics.line(s.l).tint(p.muted)
+    let t = zlo.mission.optics.line(s.l.p).tint(p.muted)
     let room = width - 7.0
     let about_w = std.f32.ceil(v.measure_text(about, s.l.font(t))) + 1.0
-    let w = zlo.mission.optics.word(s.l)
+    let w = zlo.mission.optics.word(s.l.p)
     let who_w = std.num.min<f32>(std.f32.ceil(v.measure_text(who, s.l.font(w))) + 1.0, std.num.max<f32>(room - about_w, room * 0.32))
     v.row(key, ui.Box { style: v.style(zlo.mission.nova.rise(s.l)), w: .Hug, h: .Fixed { pt: FROM_H }, max_w: width, gap: 7.0, align: .Center, justify: .Center }) { mut v =>
         v.row("who", ui.Box { w: .Fixed { pt: who_w }, h: .Hug }) { mut v => zlo.kit.line_fill(mut v, s.l, "t", who, w) }
@@ -292,7 +292,7 @@ pub fn foot(s: zlo.State, mut v: ui.View<zlo.Msg>, at: Option<(u64, u64)>) {
     zlo.kit.gap_h(mut v, "over-foot", OVER_FOOT)
     v.row("mc-ask-foot", ui.Box { style: v.style(zlo.mission.nova.rise(s.l)), w: .Hug, h: .Fixed { pt: FOOT_H }, gap: 6.0, align: .Center }) { mut v =>
         if n > 1 {
-            let t = zlo.mission.optics.line(s.l).tint(s.l.p.faint).centered()
+            let t = zlo.mission.optics.line(s.l.p).tint(s.l.p.faint).centered()
             // As wide as it gets, so nothing moves while it counts.
             let wide = std.f32.ceil(v.measure_text("$n of $n", s.l.font(t))) + 2.0
             turn(s, mut v, "mc-ask-back", zlo.kit.glyphs.CHEVRON_LEFT, "The one before", false)
@@ -315,19 +315,19 @@ pub fn plate(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, n: Option<u64>, la
     let clear = ui.Color.clear()
     let (fill, over, ink, quiet) = match weight {
         .Primary => (p.text, zlo.kit.mix(p.text, p.bg, 0.12), p.bg, zlo.kit.tint(p.text, p.bg, 0.62))
-        .Plain => (zlo.mission.optics.wash(p, on), zlo.mission.optics.wash_hover(p, on), p.text, p.muted)
-        .Quiet => (clear, zlo.mission.optics.wash(p, on), p.muted, p.faint)
+        .Plain => (zlo.mission.optics.wash(p).on(on), zlo.mission.optics.wash_hover(p).on(on), p.text, p.muted)
+        .Quiet => (clear, zlo.mission.optics.wash(p).on(on), p.muted, p.faint)
     }
-    let t = zlo.mission.optics.name(s.l).tint(ink)
+    let t = zlo.mission.optics.name(s.l.p).tint(ink)
     let mark: str = if n is .Some(k) { "$k" } else { "" }
-    let small = zlo.kit.Type { line: 19.0, ..zlo.mission.optics.small(s.l) }.tint(quiet)
+    let small = zlo.kit.Type { line: 19.0, ..zlo.mission.optics.small(s.l.p) }.tint(quiet)
     let lead: f32 = if mark.is_empty() { 0.0 } else { std.f32.ceil(v.measure_text(mark, s.l.font(small))) + 9.0 }
     let tail: f32 = if check { 22.0 } else { 0.0 }
     let natural = std.f32.ceil(v.measure_text(label, s.l.font(t))) + 1.0
     let label_w = if wide { max - 28.0 - lead - tail } else { std.num.min<f32>(natural, max - 28.0 - lead - tail) }
     let w = label_w + 28.0 + lead + tail
     let said = if about is .Some(words) {
-        zlo.kit.set(mut v, s.l, [s.l.span(words, zlo.mission.optics.line(s.l).tint(quiet))], label_w, 18.0, 3)
+        zlo.kit.set(mut v, s.l, [s.l.span(words, zlo.mission.optics.line(s.l.p).tint(quiet))], label_w, 18.0, 3)
     } else { zlo.kit.Set { laid: zlo.kit.Laid { line_h: 18.0 } } }
     let h = if about is .Some(_) { 20.0 + 19.0 + said.h } else { PLATE_H }
     let faded = v.style(ui.Style { opacity: if dim { 0.22 } else { 1.0 } })
@@ -386,7 +386,7 @@ priv fn plates(s: zlo.State, x: Up) -> Vec<Plate> {
 
 /// How wide a plate comes out.
 priv fn plate_width(s: zlo.State, x: Plate, width: f32) -> f32 {
-    std.num.min<f32>(zlo.mission.phrase.width(x.label, zlo.mission.optics.name(s.l).pt) + 28.0 + if x.n is .Some(_) { 17.0 } else { 0.0 }, width)
+    std.num.min<f32>(zlo.mission.measure.width(x.label, zlo.mission.optics.name(s.l.p).pt) + 28.0 + if x.n is .Some(_) { 17.0 } else { 0.0 }, width)
 }
 
 /// The plates as rows: which stand on one line.
@@ -466,7 +466,7 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, width: f32) {
     plate_rows(s, mut v, x, width)
     if aside(s, x) is .Some(words) {
         zlo.kit.gap_h(mut v, "over-aside", 8.0)
-        zlo.kit.line(mut v, s.l, "mc-ask-aside-${x.signal.id()}", words, zlo.mission.optics.line(s.l).tint(s.l.p.muted))
+        zlo.kit.line(mut v, s.l, "mc-ask-aside-${x.signal.id()}", words, zlo.mission.optics.line(s.l.p).tint(s.l.p.muted))
     }
     foot(s, mut v, .Some(x.at))
 }

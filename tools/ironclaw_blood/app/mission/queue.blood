@@ -471,5 +471,5 @@ pub fn step_through(mut s: zlo.State, first_ref: str) {
 pub fn headline(s: zlo.State, stack: [zlo.client.mission.AttentionItem]) -> str {
     if stack.is_empty() { return "" }
     let stepping = s.mission.queue.stepping == .Some(stack[0].source_ref.clone())
-    if stack.len() > 1 && !stepping { zlo.mission.phrase.all_of(stack[0], stack.len()) } else { stack[0].question.clone() }
+    if stack.len() > 1 && !stepping { zlo.mission.measure.all_of(stack[0], stack.len()) } else { stack[0].question.clone() }
 }
