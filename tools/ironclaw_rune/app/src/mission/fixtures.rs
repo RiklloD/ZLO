@@ -537,6 +537,7 @@ pub fn day_busy() -> MissionMap {
             approval: Some(ApprovalAsk {
                 question: "Run this command?".into(),
                 exactly: Some((*command).into()),
+                change: None,
             }),
         });
     }

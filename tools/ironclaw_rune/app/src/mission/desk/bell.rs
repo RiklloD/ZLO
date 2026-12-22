@@ -85,7 +85,7 @@ fn line(s: &State, entry: Entry<'_>) -> El {
                         ))
                         .child(parts::time(
                             s,
-                            words::span(entry.item.created_at.timestamp_millis(), now),
+                            words::since(entry.item.created_at.timestamp_millis(), now),
                         )),
                 )
                 .child(parts::under(under)),

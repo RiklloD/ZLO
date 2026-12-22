@@ -16,6 +16,7 @@ repository root, then the Rust file you are porting, whole.
 | `client/` | `zlo.client` | The gateway client: discovery, calls, event streams, wire types, the transcript reducer. Nothing about windows. | `http`, `toml`, `std` |
 | `kit/` | `zlo.kit` | The design system: palette, type, icons, controls, rich text, Markdown. Nothing about ZLO's data. | `ui` |
 | `host/` | `zlo.host` | The few native calls ZLO makes itself (FFI). | `ui` |
+| `tls/` | `zlo.tls` | `http.Tls` over the system's own TLS library (a small C shim), for computers reached by https. `dev/tls-check` proves what it refuses. | `http` |
 | `app/` | `zlo` | State, messages, screens, the window and the job crew. | all of the above |
 | `gallery/` | `zlo.gallery` | Every control in one window, to check by eye (`--snap OUT.png`, `--page text`). | `zlo.kit` |
 | `probe/` | `zlo.probe` | A command-line check of the client against a running gateway. | `zlo.client` |
@@ -76,7 +77,8 @@ for the whole workspace, so keep the tree loading at all times. Never run
 | `DateTime<Utc>` | `Stamp` (milliseconds) |
 | `serde_json::Value` | `Json` (its text); read with `.read<T>()` or `std.json.Cursor` |
 
-Unknown object keys are skipped, as serde does.
+Unknown object keys are skipped, as serde does. `omit_empty` is refused on a `bool`; an enum variant with
+positional fields encodes as `{"0": ..}`, unlike serde; an `std.Json` impl written by hand also needs `from_json_at`.
 
 ## App conventions
 
@@ -143,9 +145,9 @@ when you have driven it live against an isolated backend. Say what does not matc
 - `let` is mutable; there is no `let mut`. Parameters are read-only borrows
   unless `mut` or `move`; the call site repeats `mut x` or `move x`.
 - `str` owns, a slice `s[a..b]` or a returned borrow is a view: `.clone()` makes
-  it owned. "view_escapes" nearly always means a missing `.clone()`. There is no
-  `.to_owned()` on `str`.
-- No `+` on text: interpolate `"$a ${b.c}"`. A literal dollar is `r"$"`.
+  it owned. "view_escapes" nearly always means a missing `.clone()`. A function that
+  returns `view str` gives a view, and `.clone()` of that is a view still: use `.to_owned()` there.
+- No `+` on text: interpolate `"$a ${b.c}"`. A literal dollar is `$$` (or `r"$"`); `\$` is a syntax error.
 - No `as`: `x.to_u64()`, `.to_f32()`, `.to_i64()`. Arithmetic traps on overflow;
   use `.saturating_sub(..)`, `.wrapping_add(..)`.
 - Closures cannot be stored or returned, only passed. Behaviour that waits is an
@@ -172,6 +174,14 @@ when you have driven it live against an isolated backend. Say what does not matc
 - An enum of errors is matched by variant (`image.Error.Malformed`), a struct of one by `Failure { message, .. }`;
   `catch { f => .Err(f) }` keeps a whole one.
 - Two `blood` commands on one store cancel each other; give a second one `--db DIR`.
+  `blood check` beside `blood test` can also refuse the test run as "superseded".
+- One closure cannot be used inside two closure arguments of one call. `match try f(c) { .. }` needs
+  parentheses: `match (try f(c)) { .. }`. A catch-all `catch` arm takes no guard. Ordinary functions take no
+  labelled arguments. `xs.append_move(move ys)` joins two `Vec`s.
+- A function that forks cannot take a closure that uses `http.Tls`; `?` is refused inside `scope` while a task lives.
+- `assert v[1].field == [..]` on a `Vec` a closure changes hits a compiler error (`BorrowedDef`): clone the field first.
+- `HttpStream` ignores the request's `with_max_response_bytes` (set `StreamConfig.max_body_bytes`), and the client
+  refuses a 204 that carries a content-length. `Fs.stat` does not follow links: `Fs.resolve` first.
 - Look things up offline: `blood map --sig 'std.text.*'`, `blood show --docs NAME`,
   `blood guide list`. Blood's own source, tests and packages at the pinned
   commit are the best examples: clone `https://github.com/anomalyco/blood` at

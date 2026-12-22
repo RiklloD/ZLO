@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""Checks `zlo.tls` against real TLS servers: every certificate that must be
+refused is refused, for the right reason, and a good one carries data whole.
+
+    blood build zlo.probe.main -o build/zlo-probe && dev/tls-check
+
+It makes a certificate authority of its own in a temporary folder and trusts it
+for the probe only (SSL_CERT_FILE); the system's trust store is not touched.
+Needs the `openssl` command and Python's `ssl`.
+"""
+import os, pathlib, warnings, socket, ssl, subprocess, sys, tempfile, threading, time
+
+warnings.simplefilter("ignore", DeprecationWarning)  # old TLS is offered on purpose
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+PROBE = ROOT / "build" / "zlo-probe"
+BIG = bytes((i * 31 + 17) % 251 for i in range(3_000_000))
+
+
+def check_sum(data):
+    n = 0
+    for b in data:
+        n = (n * 31 + b) % 1_000_000_007
+    return n
+
+
+def run(*args, cwd):
+    subprocess.run(args, cwd=cwd, check=True, capture_output=True)
+
+
+def make_certificates(d):
+    def ca(name):
+        run("openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+            "-keyout", f"{name}.key", "-out", f"{name}.pem", "-days", "30", "-subj", f"/CN={name}",
+            "-addext", "keyUsage=critical,keyCertSign", cwd=d)
+
+    def leaf(name, issuer, san, *dates):
+        run("openssl", "req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+            "-keyout", f"{name}.key", "-out", f"{name}.csr", "-subj", f"/CN={name}", cwd=d)
+        (d / f"{name}.ext").write_text(f"subjectAltName={san}\nextendedKeyUsage=serverAuth\n")
+        run("openssl", "x509", "-req", "-in", f"{name}.csr", "-CA", f"{issuer}.pem", "-CAkey", f"{issuer}.key",
+            "-out", f"{name}.pem", "-extfile", f"{name}.ext", *(dates or ("-days", "20")), cwd=d)
+
+    ca("trusted")
+    ca("stranger")
+    leaf("good", "trusted", "DNS:localhost,IP:127.0.0.1")
+    leaf("other", "trusted", "DNS:office.example,IP:10.0.0.9")
+    leaf("unknown", "stranger", "DNS:localhost,IP:127.0.0.1")
+    leaf("expired", "trusted", "DNS:localhost,IP:127.0.0.1", "-not_before", "20200101000000Z", "-not_after", "20200201000000Z")
+    leaf("early", "trusted", "DNS:localhost,IP:127.0.0.1", "-not_before", "20900101000000Z", "-not_after", "20910101000000Z")
+
+
+def serve(d, cert, answer, tls_max=None, plain=False):
+    """One small server; `answer(conn)` speaks after the request was read."""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1
+    if tls_max:
+        ctx.set_ciphers("ALL:@SECLEVEL=0")
+        ctx.maximum_version = tls_max
+    ctx.load_cert_chain(d / f"{cert}.pem", d / f"{cert}.key")
+    listener = socket.create_server(("127.0.0.1", 0))
+
+    def one(raw):
+        try:
+            conn = raw if plain else ctx.wrap_socket(raw, server_side=True)
+            seen = b""
+            while b"\r\n\r\n" not in seen:
+                more = conn.recv(4096)
+                if not more:
+                    return
+                seen += more
+            answer(conn)
+        except (OSError, ssl.SSLError):
+            pass
+        finally:
+            raw.close()
+
+    def loop():
+        while True:
+            raw, _ = listener.accept()
+            threading.Thread(target=one, args=(raw,), daemon=True).start()
+
+    threading.Thread(target=loop, daemon=True).start()
+    return listener.getsockname()[1]
+
+
+def ok(body):
+    def answer(conn):
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(body) + body)
+        conn.unwrap()
+    return answer
+
+
+def slow(conn):
+    conn.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+    for i in range(6):
+        time.sleep(0.15)  # past one waiting slice each time
+        conn.sendall(b"5\r\npart%d\r\n" % i)
+    conn.sendall(b"0\r\n\r\n")
+    conn.unwrap()
+
+
+def cut(conn):
+    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nonly this")
+    # No goodbye: the socket just goes away.
+
+
+def main():
+    if not PROBE.exists():
+        sys.exit("build it first: blood build zlo.probe.main -o build/zlo-probe")
+    with tempfile.TemporaryDirectory(prefix="zlo-tls-") as tmp:
+        d = pathlib.Path(tmp)
+        make_certificates(d)
+        parts = b"".join(b"part%d" % i for i in range(6))
+        hello = serve(d, "good", ok(b"hello"))
+        cases = [
+            ("a good certificate, by name", f"https://localhost:{hello}/", f"200 5 bytes sum {check_sum(b'hello')}"),
+            ("a good certificate, by address", f"https://127.0.0.1:{hello}/", f"200 5 bytes sum {check_sum(b'hello')}"),
+            ("three megabytes arrive whole", f"https://localhost:{serve(d, 'good', ok(BIG))}/", f"200 {len(BIG)} bytes sum {check_sum(BIG)}"),
+            ("a slow answer in pieces", f"https://localhost:{serve(d, 'good', slow)}/", f"200 {len(parts)} bytes sum {check_sum(parts)}"),
+            ("TLS 1.2", f"https://localhost:{serve(d, 'good', ok(b'hello'), ssl.TLSVersion.TLSv1_2)}/", "200 5 bytes"),
+            ("an answer that is cut off", f"https://localhost:{serve(d, 'good', cut)}/", "!"),
+            ("a certificate for another name", f"https://localhost:{serve(d, 'other', ok(b'no'))}/", "!hostname mismatch"),
+            ("a certificate for another address", f"https://127.0.0.1:{serve(d, 'other', ok(b'no'))}/", "!hostname mismatch"),
+            ("an unknown authority", f"https://localhost:{serve(d, 'unknown', ok(b'no'))}/", "!unknown CA"),
+            ("a self-signed certificate", f"https://localhost:{serve(d, 'stranger', ok(b'no'))}/", "!unknown CA"),
+            ("an expired certificate", f"https://localhost:{serve(d, 'expired', ok(b'no'))}/", "!expired certificate"),
+            ("a certificate not valid yet", f"https://localhost:{serve(d, 'early', ok(b'no'))}/", "!expired certificate"),
+            ("TLS 1.1 only", f"https://localhost:{serve(d, 'good', ok(b'no'), ssl.TLSVersion.TLSv1_1)}/", "!protocol version"),
+            ("no TLS at all", f"https://localhost:{serve(d, 'good', ok(b'no'), plain=True)}/", "!"),
+        ]
+        env = {**os.environ, "SSL_CERT_FILE": str(d / "trusted.pem"), "SSL_CERT_DIR": str(d / "none")}
+        # Every case is independent, so they run beside each other.
+        runs = [(what, want, subprocess.Popen([PROBE, "--get", url], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
+                for what, url, want in cases]
+        bad = 0
+        for what, want, p in runs:
+            out, err = p.communicate(timeout=50)
+            if want.startswith("!"):
+                good = p.returncode == 1 and want[1:] in err and "200" not in out
+            else:
+                good = p.returncode == 0 and want in out
+            bad += not good
+            print(("ok    " if good else "WRONG ") + f"{what}: {(out + err).strip()[:170]}")
+        print("all as they should be" if not bad else f"{bad} wrong")
+        sys.exit(bool(bad))
+
+
+main()

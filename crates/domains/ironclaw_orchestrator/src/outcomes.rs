@@ -81,7 +81,8 @@ fn parse_source(raw: &str) -> Result<OutcomeSource> {
 /// Normalize whitespace and bound plain text cleanly to at most `max_chars`
 /// Unicode scalar values, preferring a sentence boundary when truncating.
 /// A heading a model put over its sentences is left out: on one line it ran
-/// into the first of them ("What I found The spring readings are…").
+/// into the first of them ("What I found The spring readings are…"). A link
+/// to a file is told by its words: the file itself is kept beside the line.
 pub fn bound_outcome_text(raw: &str, max_chars: usize) -> Option<String> {
     let heading = |line: &str| line.trim_start().starts_with('#');
     let only_headings = raw
@@ -92,9 +93,8 @@ pub fn bound_outcome_text(raw: &str, max_chars: usize) -> Option<String> {
         .filter(|line| only_headings || !heading(line))
         .flat_map(str::split_whitespace)
         .collect::<Vec<_>>()
-        .join(" ")
-        .trim()
-        .to_string();
+        .join(" ");
+    let collapsed = files_by_name(&collapsed).trim().to_string();
     if collapsed.is_empty() || max_chars == 0 {
         return None;
     }
@@ -105,8 +105,15 @@ pub fn bound_outcome_text(raw: &str, max_chars: usize) -> Option<String> {
     let prefix: String = collapsed.chars().take(max_chars).collect();
     // Prefer ending on a sentence boundary within the second half of the budget.
     let min_sentence_pos = max_chars / 2;
+    let ends = |at: usize| {
+        // "4.2 GB" and "notes.md" go on after their dot.
+        let after = collapsed.get(at..).unwrap_or_default();
+        let after = after.trim_start_matches(['*', '"', '\'', ')', '\u{201d}', '\u{bb}']);
+        after.is_empty() || after.starts_with(char::is_whitespace)
+    };
     if let Some((byte_idx, ch)) = prefix.char_indices().rev().find(|(idx, c)| {
         matches!(c, '.' | '!' | '?')
+            && ends(idx + 1)
             && prefix
                 .get(..*idx)
                 .is_some_and(|head| head.chars().count() >= min_sentence_pos)
@@ -126,9 +133,42 @@ pub fn bound_outcome_text(raw: &str, max_chars: usize) -> Option<String> {
                 .get(..pos)
                 .filter(|head| head.chars().count() >= budget / 2)
         })
-        .unwrap_or(shortened.as_str())
+        .unwrap_or(shortened.as_str());
+    // Half a link is no word.
+    let link = trimmed
+        .rfind('[')
+        .filter(|at| !trimmed[*at..].contains(')'));
+    let trimmed = link
+        .and_then(|at| trimmed.get(..at))
+        .filter(|head| !head.trim().is_empty())
+        .unwrap_or(trimmed)
+        .trim_end()
         .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | ':'));
     Some(format!("{trimmed}…"))
+}
+
+/// `[words](where)` as its words, but for a page: that is opened from here.
+fn files_by_name(text: &str) -> String {
+    let (mut out, mut rest) = (String::with_capacity(text.len()), text);
+    while let Some((before, link)) = rest.split_once('[') {
+        out.push_str(before);
+        let whole = link.split_once("](").and_then(|(words, after)| {
+            let (to, after) = after.split_once(')')?;
+            (!words.contains('[')).then_some((words, to, after))
+        });
+        match whole {
+            Some((words, to, after)) if !to.contains("://") => {
+                out.push_str(words);
+                rest = after;
+            }
+            _ => {
+                out.push('[');
+                rest = link;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 fn read_outcome(r: &libsql::Row) -> Result<OutcomeRecord> {
@@ -339,6 +379,29 @@ mod tests {
         let two_sentences = "First sentence finishes cleanly right here. Second sentence keeps going well past the limit with extra words.";
         let cut = bound_outcome_text(two_sentences, 60).unwrap();
         assert_eq!(cut, "First sentence finishes cleanly right here.");
+
+        // A dot inside a number or a name ends nothing, and a link to a file
+        // is told by its words: "All three are in [Three quiet flats."
+        let flats = "Two are near the station. All three are in \
+                     [Three quiet flats.md](/workspace/Three%20quiet%20flats.md), 4.2 pages.";
+        assert_eq!(
+            bound_outcome_text(flats, 280).as_deref(),
+            Some("Two are near the station. All three are in Three quiet flats.md, 4.2 pages.")
+        );
+        assert_eq!(
+            bound_outcome_text(flats, 48).as_deref(),
+            Some("Two are near the station.")
+        );
+        assert_eq!(
+            bound_outcome_text("It freed 4.2 GB on the disk", 12).as_deref(),
+            Some("It freed\u{2026}")
+        );
+        let page = "The page is up, see [the preview](https://example.test/a/b) for it";
+        assert_eq!(bound_outcome_text(page, 280).as_deref(), Some(page));
+        assert_eq!(
+            bound_outcome_text(page, 34).as_deref(),
+            Some("The page is up, see\u{2026}")
+        );
 
         // Emoji/CJK multi-byte safety: never panics or splits code points.
         let emoji = "🚀 ".repeat(120);

@@ -167,12 +167,19 @@ pub fn settings(c: zlo.client.Client, extension_id: str) -> PluginSettings needs
 }
 
 /// Saves one setting; a refusal carries the plugin's own sentence
-/// (`plain_reason`).
+/// (`plain_reason` reads it).
 pub fn put_setting(c: zlo.client.Client, extension_id: str, setting_id: str, value: zlo.client.Json) -> PluginSetting
     needs { zlo.client.Wire } fails { zlo.client.Failure } {
     let path = "${zlo.client.V2}/extensions/${zlo.client.seg(extension_id)}/settings/${zlo.client.seg(setting_id)}"
     let text = send_plain(c, .Put, path, std.json.encode(SettingValue { value: value.clone() }))?
     zlo.client.decode(std.bytes.of_str(text))?
+}
+
+/// What to show inline for a failed plugin call: the reason alone, without the
+/// HTTP status the log keeps.
+pub fn plain_reason(f: zlo.client.Failure) -> str {
+    let status = " (HTTP ${f.status})"
+    if f.message.ends_with(status) { f.message[0..f.message.len() - status.len()].clone() } else { f.message.clone() }
 }
 
 /// Allows what the plugin asks for, at the digest the person reviewed.

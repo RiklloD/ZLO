@@ -540,10 +540,9 @@ impl MissionHintTurnCompletedListener {
     pub fn new(bus: Arc<MissionHintBus>) -> Self {
         Self { bus }
     }
-}
 
-impl TurnCompletedListener for MissionHintTurnCompletedListener {
-    fn turn_completed(&self, thread: &ThreadRecord) {
+    /// However it ended, the thread rests now.
+    fn turn_ended(&self, thread: &ThreadRecord) {
         let id = thread.thread_id.as_str().to_string();
         self.bus.clear_live_verb(&id);
         self.bus.notify_kind(
@@ -552,6 +551,16 @@ impl TurnCompletedListener for MissionHintTurnCompletedListener {
             MissionHintKind::Structure,
             Some(id),
         );
+    }
+}
+
+impl TurnCompletedListener for MissionHintTurnCompletedListener {
+    fn turn_completed(&self, thread: &ThreadRecord) {
+        self.turn_ended(thread);
+    }
+
+    fn turn_stopped(&self, thread: &ThreadRecord) {
+        self.turn_ended(thread);
     }
 
     fn busy(&self, _thread_id: &ironclaw_host_api::ids::ThreadId) -> bool {

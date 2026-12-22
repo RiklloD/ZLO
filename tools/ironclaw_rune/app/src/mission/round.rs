@@ -153,7 +153,9 @@ pub(super) fn going(s: &State) -> bool {
 pub(super) fn place(s: &State) -> Option<(usize, usize)> {
     let round = s.mission.round.as_ref().filter(|r| !r.over)?;
     let there = |x: &&Stop| stands(s, x);
-    let n = round.stops.iter().filter(there).count();
+    // What came in meanwhile stands at the end of the line already.
+    let come = stops(s).iter().filter(|x| !round.stops.contains(x)).count();
+    let n = round.stops.iter().filter(there).count() + come;
     let before = round.stops.iter().take(round.at).filter(there).count();
     Some((before, n.max(before + 1)))
 }
@@ -652,7 +654,8 @@ pub(super) fn height(s: &State, width: f32) -> f32 {
         OVER_MORE + n as f32 * reading.line_height
     });
     let from = if told.who.is_empty() { 0. } else { FROM_H };
-    picture + from + lead + more + OVER_PLATES + PLATE_H
+    let foot = asking::foot_height(s, place(s));
+    picture + from + lead + more + OVER_PLATES + PLATE_H + foot
 }
 
 /// One thing to do about it: a plate, and the key that does the same.
@@ -691,7 +694,7 @@ pub(super) fn view(s: &State, width: f32) -> Vec<El> {
         out.extend(picture.map(|x| nova::settling(x.mb(UNDER_PICTURE), 0)));
     }
     if !told.who.is_empty() {
-        let line = asking::heading(s, told.who, told.about, place(s), width);
+        let line = asking::heading(s, told.who, told.about, width);
         out.push(nova::settling(line.key(format!("mc-round-from-{at}")), 0));
     }
     let font = face(s, &told.lead, width);
@@ -792,6 +795,7 @@ pub(super) fn view(s: &State, width: f32) -> Vec<El> {
         ));
     }
     out.push(nova::settling(plates, 3));
+    out.extend(asking::foot(s, place(s)).map(|foot| nova::settling(foot, 5)));
     out
 }
 

@@ -206,11 +206,16 @@ fn tally(map: &MissionMap, profile: &MapProfile) -> Tally {
     let asked = mine().filter(|a| a.kind != AttentionKind::Broken).count() as u32;
     t.asks = asked.max(count(MapTaskState::NeedsYou));
     t.broken = mine().filter(|a| a.kind == AttentionKind::Broken).count() as u32;
-    // A lead at work with tasks of its own is one thing at work, not two.
+    // A lead at work with tasks of its own is one thing at work, not two; and
+    // one that waits for a word still runs, but works on nothing.
+    let waits = |p: &MapProject| {
+        mine().any(|a| a.kind != AttentionKind::Broken && a.thread_id == p.lead_thread_id)
+    };
     t.working = count(MapTaskState::Working)
         + of(&|p| {
             (p.working_since.is_some() || p.state == MapProjectState::Planning)
                 && p.tasks.is_empty()
+                && !waits(p)
         });
     t.news = of(&|p| {
         p.state == MapProjectState::CompleteUnread

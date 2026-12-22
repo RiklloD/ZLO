@@ -257,6 +257,10 @@ impl InboxHintTurnCompletedListener {
 }
 
 impl TurnCompletedListener for InboxHintTurnCompletedListener {
+    fn turn_stopped(&self, thread: &ThreadRecord) {
+        self.turn_completed(thread);
+    }
+
     fn turn_completed(&self, thread: &ThreadRecord) {
         self.bus.notify(
             thread.scope.tenant_id.clone(),

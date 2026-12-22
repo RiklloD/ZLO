@@ -3,12 +3,12 @@
 //! does). An answer settles before the next question rises: its plate lights
 //! for a moment while the others step back.
 
-use rune::{Align, Color, Cursor, El, TextStyle, Tx, col, row, text};
+use rune::{Align, Color, Cursor, El, TextStyle, Tx, col, el, row, text};
 use zlo_client::mission::{AttentionItem, AttentionKind};
 
 use super::queue::{self, Answer, Signal};
 use super::words::span;
-use super::{bar, nova, optics, phrase, round, talk};
+use super::{bar, edit, nova, optics, phrase, round, talk};
 use crate::icons;
 use crate::state::State;
 
@@ -276,6 +276,22 @@ pub(super) fn unseen<'a>(s: &State, stack: &'a [AttentionItem]) -> Option<Vec<&'
     })
 }
 
+/// What a yes would do to the file it is about: nobody should allow a change
+/// they cannot see.
+pub(super) fn change<'a>(s: &State, stack: &'a [AttentionItem]) -> Option<&'a str> {
+    let first = stack.first().filter(|_| !together(s, stack))?;
+    first.approval.as_ref()?.change.as_deref()
+}
+
+/// The same under the question, and how many lines of it there is room for.
+fn slip<'a>(s: &State, x: &'a Up) -> Option<(&'a str, usize)> {
+    let Signal::Decision(stack) = &x.signal else {
+        return None;
+    };
+    let low = s.mission.size[1] < nova::LOW;
+    Some((change(s, stack)?, if low { edit::FEWER } else { edit::FEW }))
+}
+
 /// The question: large, and smaller when it is long or the window low.
 fn question(s: &State, x: &Up, width: f32) -> Set {
     let words = match &x.signal {
@@ -343,75 +359,115 @@ fn from(s: &State, signal: &Signal) -> (String, String) {
 
 fn from_line(s: &State, x: &Up, width: f32) -> El {
     let (who, about) = from(s, &x.signal);
-    heading(s, who, about, Some(x.of), width)
+    heading(s, who, about, width)
 }
 
-/// A caption's first line: whose it is, what it is about, and where it
-/// stands among the others, with the way to the next and back.
-pub(super) fn heading(
-    s: &State,
-    who: String,
-    about: String,
-    of: Option<(usize, usize)>,
-    width: f32,
-) -> El {
+/// A caption's first line: whose it is and what it is about.
+pub(super) fn heading(s: &State, who: String, about: String, width: f32) -> El {
     let p = &s.palette;
-    let mut line = row()
+    // What it is about says more than a long name: that gives way first.
+    let room = width - 7.;
+    let about_w = phrase::width(&about, &optics::line());
+    let who_w = (room - about_w).max(room * 0.32);
+    row()
         .h(FROM_H)
         .max_w(width)
         .gap(7.)
         .center()
-        .child(text(who).font(optics::word()).color(p.text).nowrap())
+        .child(
+            el().max_w(who_w)
+                .child(text(who).font(optics::word()).color(p.text).truncate()),
+        )
         .child(
             text(about)
                 .font(optics::line())
                 .color(p.text_muted)
                 .truncate(),
-        );
-    if let Some((at, n)) = of.filter(|(_, n)| *n > 1) {
-        let turn = |forward: bool| {
-            let (key, glyph, label) = if forward {
-                ("mc-ask-on", &icons::CHEVRON_RIGHT, "The next one")
-            } else {
-                ("mc-ask-back", &icons::CHEVRON_LEFT, "The one before")
-            };
-            row()
-                .key(key)
-                .size(24., 24.)
-                .center()
-                .radius(12.)
-                .hover_group()
-                .hover_fill(p.text.alpha(0.08))
-                .press_scale(crate::design::motion::press())
-                .role("button")
-                .cursor(Cursor::Pointer)
-                .label(label)
-                .child(
-                    rune::icon(glyph, 13.)
-                        .color(p.text_faint)
-                        .group_color(p.text),
-                )
-                .on_press(move |s: &mut State, tx: &mut Tx| {
-                    if !round::step(s, forward, tx) {
-                        queue::step(s, forward, tx);
-                    }
-                })
+        )
+}
+
+const OVER_FOOT: f32 = 8.;
+const FOOT_H: f32 = 28.;
+
+/// Whether a caption has a foot under its answers.
+fn footed(s: &State, of: (usize, usize)) -> bool {
+    of.1 > 1 || beyond(s).is_some()
+}
+
+pub(super) fn foot_height(s: &State, of: Option<(usize, usize)>) -> f32 {
+    match of.filter(|of| footed(s, *of)) {
+        Some(_) => OVER_FOOT + FOOT_H,
+        None => 0.,
+    }
+}
+
+/// The way through what waits, under the answers: a caption stands on its
+/// last line, so the arrows are where they were for the next press, however
+/// long the words above them are.
+pub(super) fn foot(s: &State, of: Option<(usize, usize)>) -> Option<El> {
+    let (at, n) = of.filter(|of| footed(s, *of))?;
+    let p = &s.palette;
+    let turn = |forward: bool| {
+        let (key, glyph, label) = if forward {
+            ("mc-ask-on", &icons::CHEVRON_RIGHT, "The next one")
+        } else {
+            ("mc-ask-back", &icons::CHEVRON_LEFT, "The one before")
         };
-        line = line.child(
-            row()
-                .ml(5.)
-                .center_y()
-                .child(turn(false))
-                .child(
-                    text(format!("{} of {n}", at + 1))
+        row()
+            .key(key)
+            .size(FOOT_H, FOOT_H)
+            .center()
+            .radius(FOOT_H / 2.)
+            .hover_group()
+            .hover_fill(p.text.alpha(0.08))
+            .press_scale(crate::design::motion::press())
+            .role("button")
+            .cursor(Cursor::Pointer)
+            .label(label)
+            .child(
+                rune::icon(glyph, 14.)
+                    .color(p.text_faint)
+                    .group_color(p.text),
+            )
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                if !round::step(s, forward, tx) {
+                    queue::step(s, forward, tx);
+                }
+            })
+    };
+    let count = |at: usize| format!("{at} of {n}");
+    // As wide as it gets, so nothing moves while it counts.
+    let wide = phrase::width(&count(n), &optics::line()).ceil() + 2.;
+    let pager = (n > 1).then(|| {
+        row()
+            .center_y()
+            .child(turn(false))
+            .child(
+                row().w(wide).center().child(
+                    text(count(at + 1))
                         .font(optics::line())
                         .color(p.text_faint)
                         .nowrap(),
-                )
-                .child(turn(true)),
-        );
-    }
-    line
+                ),
+            )
+            .child(turn(true))
+    });
+    let round = beyond(s).map(|n| {
+        let label = format!("Catch up on all {}", phrase::count(n));
+        nova::action(s, "mc-ask-round", label, "Space").on_press(|s: &mut State, tx: &mut Tx| {
+            round::next(s, tx);
+        })
+    });
+    Some(
+        row()
+            .key("mc-ask-foot")
+            .h(FOOT_H)
+            .mt(OVER_FOOT)
+            .gap(6.)
+            .center()
+            .children(pager)
+            .children(round),
+    )
 }
 
 /// How much an answer weighs.
@@ -713,8 +769,18 @@ fn ask_lines(s: &State, x: &Up, width: f32) -> Vec<El> {
             2,
         ));
     }
+    if let Some((change, most)) = slip(s, x) {
+        out.push(nova::settling(
+            edit::view(s, change, width, most)
+                .key(format!("mc-ask-change-{id}"))
+                .mt(OVER_SLIP),
+            2,
+        ));
+    }
     out
 }
+
+const OVER_SLIP: f32 = 10.;
 
 /// What Nova asks, top line first.
 pub(super) fn view(s: &State, width: f32) -> Vec<El> {
@@ -740,19 +806,9 @@ pub(super) fn view(s: &State, width: f32) -> Vec<El> {
             4,
         ));
     }
-    if let Some(n) = beyond(s) {
-        let label = format!("Catch up on all {}", phrase::count(n));
-        let go = nova::action(s, "mc-ask-round", label, "Space")
-            .mt(OVER_ROUND)
-            .on_press(|s: &mut State, tx: &mut Tx| {
-                round::next(s, tx);
-            });
-        out.push(nova::settling(go, 5));
-    }
+    out.extend(foot(s, Some(x.of)).map(|foot| nova::settling(foot, 5)));
     out
 }
-
-const OVER_ROUND: f32 = 8.;
 
 /// How many things there are to catch up on, when it is more than what is
 /// asked: out in the garden the question would hide them.
@@ -773,7 +829,8 @@ pub(super) fn over_writing(s: &State, width: f32) -> Vec<El> {
 
 fn words_height(s: &State, x: &Up, width: f32) -> f32 {
     let why = why(s, x, width).map_or(0., |w| 5. + w.height());
-    FROM_H + question(s, x, width).height() + why
+    let slip = slip(s, x).map_or(0., |(change, most)| OVER_SLIP + edit::height(change, most));
+    FROM_H + question(s, x, width).height() + why + slip
 }
 
 /// How tall the question stands with its answers.
@@ -781,8 +838,8 @@ pub(super) fn height(s: &State, width: f32) -> f32 {
     let Some(x) = up(s) else { return 0. };
     let n = rows(&plates(s, &x), width) as f32;
     let aside = if aside(s, &x).is_some() { 26. } else { 0. };
-    let round = beyond(s).map_or(0., |_| OVER_ROUND + 28.);
-    words_height(s, &x, width) + OVER_PLATES + n * PLATE_H + (n - 1.) * PLATE_GAP + aside + round
+    let foot = foot_height(s, Some(x.of));
+    words_height(s, &x, width) + OVER_PLATES + n * PLATE_H + (n - 1.) * PLATE_GAP + aside + foot
 }
 
 /// The same without them.
