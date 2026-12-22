@@ -168,7 +168,6 @@ pub fn runs_on(s: zlo.State, id: str) -> Vec<str> {
 
 fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.mission.desk.timetable.Item, on: str) {
     let p = s.l.p
-    let ground = zlo.mission.desk.parts.ground(s)
     let time = zlo.mission.desk.timetable.at(s.zone, x, s.wall_ms)
     let said: Vec<zlo.mission.desk.parts.Said> = [zlo.mission.desk.parts.Said { words: x.often.clone(), ink: p.muted }]
     let spoken = "${x.name}, ${x.often}"
@@ -186,12 +185,12 @@ fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.mission.desk.timetable.Ite
             if busy(s, x) is .Some(act) {
                 zlo.mission.desk.parts.under(s, mut v, [zlo.mission.desk.parts.Said { words: match act { .Run => "Starting", .Pause => "Pausing", .Resume => "Waking it" }, ink: p.muted }])
             } else {
-                v.stack("under", ui.Box { h: .Hug }) { mut v =>
+                v.stack("under", ui.Box { h: .Fixed { pt: s.l.line_h(zlo.mission.optics.line(p)) } }) { mut v =>
                     v.col("rest", ui.Box { style: v.style(zlo.mission.desk.parts.on_hover(s, false)), h: .Hug }) { mut v => zlo.mission.desk.parts.under(s, mut v, said) }
                     // At the end: the middle of a row opens it.
                     v.row("acts", ui.Box { style: v.style(zlo.mission.desk.parts.on_hover(s, true)), w: .Fill, h: .Fill, align: .Center, justify: .End }) { mut v =>
-                        zlo.mission.pane.word(s, mut v, zlo.mission.pane.Word { key: "run", label: "Run now", send: msg(.Act { item: x.clone(), act: .Run }) }, ground)
-                        zlo.mission.pane.word(s, mut v, if x.paused { zlo.mission.pane.Word { key: "resume", label: "Resume", send: msg(.Act { item: x.clone(), act: .Resume }) } } else { zlo.mission.pane.Word { key: "pause", label: "Pause", send: msg(.Act { item: x.clone(), act: .Pause }) } }, ground)
+                        zlo.mission.desk.parts.act(s, mut v, "run", "Run now", msg(.Act { item: x.clone(), act: .Run }))
+                        if x.paused { zlo.mission.desk.parts.act(s, mut v, "resume", "Resume", msg(.Act { item: x.clone(), act: .Resume })) } else { zlo.mission.desk.parts.act(s, mut v, "pause", "Pause", msg(.Act { item: x.clone(), act: .Pause })) }
                     }
                 }
             }

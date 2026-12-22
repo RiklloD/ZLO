@@ -59,8 +59,8 @@ fn said(s: zlo.State, mut v: ui.View<zlo.Msg>, sign: zlo.mission.sky.Sign, x: zl
     zlo.mission.desk.parts.first(s, mut v, x.title, if sign is .Working { zlo.kit.mix(p.text, p.muted, 0.35) } else { p.text }) { mut v =>
         if sign is .News {
             // Read it without opening it.
-            v.stack("end", ui.Box { w: .Hug, h: .Fixed { pt: 19.0 }, min_w: 18.0 }) { mut v =>
-                v.row("time", ui.Box { style: v.style(zlo.mission.desk.parts.on_hover(s, false)), w: .Hug, h: .Fill, min_w: 18.0, justify: .End }) { mut v => zlo.mission.desk.parts.time(s, mut v, at) }
+            v.stack("end", ui.Box { w: .Fixed { pt: zlo.mission.desk.parts.time_width(s, mut v, at) }, h: .Fixed { pt: 19.0 } }) { mut v =>
+                v.row("time", ui.Box { style: v.style(zlo.mission.desk.parts.on_hover(s, false)), w: .Fill, h: .Fill, justify: .End }) { mut v => zlo.mission.desk.parts.time(s, mut v, at) }
                 v.row("read", ui.Box { style: v.style(zlo.mission.desk.parts.on_hover(s, true)), w: .Fill, h: .Fill, align: .Center, justify: .End }) { mut v =>
                     zlo.mission.pane.sign_button(s, mut v, "mark", zlo.kit.glyphs.CHECK, "Mark read", zlo.mission.desk.parts.ground(s), msg(.MarkRead { project_id: x.project_id.clone() }))
                 }

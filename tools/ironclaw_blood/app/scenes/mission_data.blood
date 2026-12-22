@@ -1,0 +1,288 @@
+/// Made-up maps for the pictures and tests of Mission Control, the Rune app's own: a believable day across
+/// seven profiles, an empty first run, a crowd, and twenty profiles at every ceiling. The clock is fixed, so
+/// a picture comes out the same every time.
+namespace zlo.scenes.data
+
+/// The pictures' "now" (2025-12-17 19:33 UTC).
+pub const NOW: i64 = 1_766_000_000_000
+pub const MINUTE: i64 = 60_000
+pub const HOUR: i64 = 3_600_000
+pub const DAY: i64 = 86_400_000
+
+fn engine() -> zlo.client.inbox.InboxEngine { zlo.client.inbox.InboxEngine { runtime_id: "claude-cli", provider: .Some("anthropic"), model: .Some("claude-opus-5-5") } }
+
+pub fn task(id: str, title: str, state: zlo.client.mission.MapTaskState) -> zlo.client.mission.MapTask {
+    zlo.client.mission.MapTask {
+        thread_id: id.clone(), title: title.clone(), state: .Known(state), working_since: if state is .Working { .Some(NOW - 7 * MINUTE) } else { .None }
+        last_activity_at: NOW - 3 * MINUTE, engine: engine(), activity_seq: 1
+    }
+}
+
+/// A task at work on something, with `subagents` helpers.
+pub fn verb(id: str, title: str, doing: str, subagents: u32) -> zlo.client.mission.MapTask {
+    zlo.client.mission.MapTask { live_verb: .Some(doing.clone()), live_subagents: subagents, total_subagents: subagents, ..task(id, title, .Working) }
+}
+
+/// A task with something to say.
+pub fn outcome(id: str, title: str, state: zlo.client.mission.MapTaskState, text: str) -> zlo.client.mission.MapTask {
+    zlo.client.mission.MapTask { outcome: .Some(text.clone()), ..task(id, title, state) }
+}
+
+/// A document an agent made.
+pub fn file(name: str) -> zlo.client.mission.MadeFile { zlo.client.mission.MadeFile { name: name.clone(), path: "/home/sam/Documents/$name" } }
+
+pub fn project(id: str, title: str, state: zlo.client.mission.MapProjectState, move tasks: Vec<zlo.client.mission.MapTask>) -> zlo.client.mission.MapProject {
+    zlo.client.mission.MapProject { project_id: id.clone(), lead_thread_id: id.clone(), title: title.clone(), state: .Known(state), last_activity_at: NOW - 5 * MINUTE, engine: engine(), activity_seq: 1, tasks }
+}
+
+/// What the profiles of the working day are for.
+fn about(id: str) -> Option<str> {
+    match id {
+        "zlo" => .Some("Building ZLO itself: the desktop app, the map, the engine")
+        "mobile" => .Some("The Android app that follows agents from the phone")
+        "club" => .Some("The Tech Club: events, website, sponsors, members")
+        "research" => .Some("Load forecasts for the grid, and whether they hold")
+        "thesis" => .Some("The master's thesis on demand response, chapter by chapter")
+        "finance" => .Some("Taxes and money owed: how much, to whom, by when")
+        _ => .None
+    }
+}
+
+pub fn profile(id: str, name: str, settled: u64, move projects: Vec<zlo.client.mission.MapProject>) -> zlo.client.mission.MapProfile {
+    let notches: Vec<i64> = [NOW - DAY - i.to_i64() * 6 * HOUR for i in 0..std.num.min<u64>(settled, 18)]
+    zlo.client.mission.MapProfile {
+        profile_id: id.clone(), display_name: name.clone(), about: about(id), last_activity_at: .Some(NOW - 5 * MINUTE), settled_count: settled
+        last_settled_at: if settled > 0 { .Some(NOW - DAY) } else { .None }, recent_settled_notches: notches, projects
+    }
+}
+
+/// Where a question comes from, and what it is on.
+pub struct Asked { pub source: str, pub profile: str, pub root: str, pub thread: str, pub project_title: str, pub task_title: str }
+
+pub fn question(of: Asked, ask: str, why: str, choices: [str; 2], waited: i64) -> zlo.client.mission.AttentionItem {
+    zlo.client.mission.AttentionItem {
+        kind: .Known(.Question), source_ref: of.source.clone(), thread_id: of.thread.clone(), root_thread_id: of.root.clone(), profile_id: of.profile.clone()
+        project_title: of.project_title.clone(), task_title: .Some(of.task_title.clone()), question: ask.clone(), why: .Some(why.clone())
+        choices: [zlo.client.mission.AttentionChoice { id: "c0", label: choices[0].clone(), recommended: true }, zlo.client.mission.AttentionChoice { id: "c1", label: choices[1].clone() }]
+        raised_at: NOW - waited, blocks: 2, question_field_id: .Some("q1"), question_open: true
+    }
+}
+
+/// A task that stopped on an error, as the engine lists it when it is the person's to look at.
+pub fn stop(profile: str, root: str, project_title: str, t: zlo.client.mission.MapTask) -> zlo.client.mission.AttentionItem {
+    zlo.client.mission.AttentionItem {
+        kind: .Known(.Broken), source_ref: "broken:${t.thread_id}", thread_id: t.thread_id.clone(), root_thread_id: root.clone(), profile_id: profile.clone()
+        project_title: project_title.clone(), task_title: .Some(t.title.clone()), question: "It stopped before it was done", why: t.outcome.clone()
+        choices: [zlo.client.mission.AttentionChoice { id: "continue", label: "Retry", recommended: true }, zlo.client.mission.AttentionChoice { id: "open_sheet", label: "Inspect" }]
+        raised_at: t.last_activity_at
+    }
+}
+
+pub fn map(move profiles: Vec<zlo.client.mission.MapProfile>, move attention: Vec<zlo.client.mission.AttentionItem>) -> zlo.client.mission.MissionMap {
+    zlo.client.mission.MissionMap { revision: 1, profiles, attention }
+}
+
+/// A working day: seven profiles, two decisions waiting, unread results, a planning project, a runaway task,
+/// parked work and two quiet profiles.
+pub fn day() -> zlo.client.mission.MissionMap {
+    let zlo = profile("zlo", "ZLO", 9, [
+        project("zlo-start", "Cut cold start under 1.5 s", .Open, [
+            outcome("zlo-trace", "Trace startup", .Done, "Cold start is 2.8 s. 1.1 s of it is the skill index rebuilt on every launch.")
+            outcome("zlo-bench", "Benchmark two cache strategies", .Done, "A warm index on disk gets to 1.9 s. Lazy loading gets to 1.4 s.")
+            task("zlo-build", "Choose the release build", .NeedsYou)
+            task("zlo-verify", "Verify the rollout", .Queued)
+            task("zlo-writeup", "Write up the result", .Queued)
+        ])
+        project("zlo-map", "Mission control map", .Open, [verb("zlo-layout", "Map layout engine", "Running cargo test", 2), verb("zlo-feed", "Live event feed", "Reading 3 files", 1)])
+        zlo.client.mission.MapProject { live_verb: .Some("Working out the tasks"), working_since: .Some(NOW - 2 * MINUTE), ..project("zlo-ledger", "Port the settled ledger", .Planning, []) }
+    ])
+    zlo.parked_projects = [project("zlo-old-1", "Try the frosted sidebar", .Parked, []), project("zlo-old-2", "Benchmark the Linux build", .Parked, [])]
+    let mobile = profile("mobile", "ZLO Mobile", 4, [
+        project("mob-rel", "Android 0.7 release", .Open, [
+            outcome("mob-pair", "Pairing over the tailnet", .NewResult, "Pairing works both ways on two phones. The APK is 14.2 MB.")
+            verb("mob-push", "Push notifications", "Editing FcmService.kt", 1)
+            task("mob-sign", "Sign and publish", .Queued)
+        ])
+    ])
+    let club = profile("club", "Tech Club", 5, [
+        project("club-page", "Spring launch page", .Open, [
+            task("club-portraits", "Update board portraits", .Done)
+            outcome("club-mobile", "Mobile layout", .NewResult, "All six portraits fit at 360 px. The preview is up.")
+            task("club-event", "List the undated event", .NeedsYou)
+            task("club-publish", "Publish the preview", .Queued)
+        ])
+        project("club-sponsors", "Sponsor outreach", .Open, [verb("club-drafts", "Draft 12 first emails", "Writing draft 8 of 12", 2)])
+    ])
+    let backtest = zlo.client.mission.MapTask {
+        heat: .Some(zlo.client.mission.TaskHeat { tool_calls: 412, cost_usd_cents: .Some(960), reason: "It has rerun the same backtest 31 times." }), working_since: .Some(NOW - 96 * MINUTE)
+        ..verb("res-backtest", "Backtest 12 months", "Running backtest.py", 6)
+    }
+    let research = profile("research", "Research", 2, [
+        project("res-forecast", "Validate the load forecast", .Open, [task("res-clean", "Clean the meter readings", .Done), verb("res-coverage", "Check coverage", "Reading march.parquet", 1), backtest])
+    ])
+    let chapter = zlo.client.mission.MapProject {
+        outcome: .Some("Chapter 3 is drafted at 4,100 words with three figures."), made: [file("Chapter 3.docx"), file("Figures 3.1 to 3.3.pdf")]
+        ..project("thesis-ch3", "Chapter 3 draft", .CompleteUnread, [
+            task("thesis-outline", "Outline", .Done)
+            outcome("thesis-related", "Related work", .NewResult, "22 papers summarised, 9 worth citing. The draft is 1,400 words.")
+            task("thesis-figures", "Figures", .Done)
+        ])
+    }
+    let thesis = profile("thesis", "Thesis", 3, [chapter])
+    let homelab = zlo.client.mission.MapProfile { last_activity_at: .Some(NOW - 3 * DAY), ..profile("homelab", "Homelab", 6, []) }
+    let finance = zlo.client.mission.MapProfile { last_activity_at: .Some(NOW - 20 * DAY), last_settled_at: .Some(NOW - 20 * DAY), recent_settled_notches: [], ..profile("finance", "Finance", 3, []) }
+    map([zlo, mobile, club, research, thesis, homelab, finance], [
+        question(Asked { source: "ask-event", profile: "club", root: "club-page", thread: "club-event", project_title: "Spring launch page", task_title: "List the undated event" }, "Show the event without a date?",
+            "The venue is confirmed, the date is not. I would mark it Planned so the page is not empty.", ["Mark it Planned", "Keep it hidden"], 41 * MINUTE)
+        question(Asked { source: "ask-build", profile: "zlo", root: "zlo-start", thread: "zlo-build", project_title: "Cut cold start under 1.5 s", task_title: "Choose the release build" }, "Ship the compact sidebar build?",
+            "Compact passed all 18 checks. The wide build clips under 900 pt. Two tasks are waiting on this.", ["Ship compact", "Hold both"], 14 * MINUTE)
+    ])
+}
+
+fn fresh(id: str, name: str) -> zlo.client.mission.MapProfile { zlo.client.mission.MapProfile { last_activity_at: .None, ..profile(id, name, 0, []) } }
+
+/// A first run: the profiles exist and nothing has ever been asked.
+pub fn empty() -> zlo.client.mission.MissionMap { map([fresh("zlo", "ZLO"), fresh("personal", "Personal"), fresh("research", "Research")], []) }
+
+fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// `count` profiles in three sections, every one past every ceiling: ten open projects, nine tasks each, six
+/// subagents on a task, thirty settled.
+pub fn many(count: u64) -> zlo.client.mission.MissionMap {
+    let states: [zlo.client.mission.MapTaskState; 9] = [.Done, .Done, .Working, .Queued, .NewResult, .Done, .Working, .Queued, .Done]
+    let sections: [str; 3] = ["Work", "Study", "Home"]
+    let profiles: Vec<zlo.client.mission.MapProfile> = []
+    for n in 0..count {
+        let id = "p${two(n)}"
+        let projects: Vec<zlo.client.mission.MapProject> = []
+        for j in 0u64..10 {
+            let tasks: Vec<zlo.client.mission.MapTask> = []
+            for t in 0u64..9 {
+                tasks.push(zlo.client.mission.MapTask { last_activity_at: NOW - (t.to_i64() + 1) * MINUTE, live_subagents: if states[t] is .Working { 6 } else { 0 }, ..task("$id-j$j-t$t", "Task ${t + 1}", states[t]) })
+            }
+            projects.push(zlo.client.mission.MapProject { last_activity_at: NOW - (j.to_i64() + 1) * 10 * MINUTE, ..project("$id-j$j", "Project ${j + 1}", .Open, move tasks) })
+        }
+        profiles.push(zlo.client.mission.MapProfile { section: .Some(sections[n % 3].clone()), ..profile(id, "Profile ${n + 1}", 30, move projects) })
+    }
+    map(move profiles, [])
+}
+
+/// The working day with a stack on top: three shell approvals from one project, which are asked as one.
+pub fn day_busy() -> zlo.client.mission.MissionMap {
+    let out = day()
+    let commands: [str; 3] = ["python backtest.py --year 2024", "python backtest.py --year 2025", "python plot.py"]
+    for n in 0u64..3 {
+        out.attention.push(zlo.client.mission.AttentionItem {
+            kind: .Known(.CliApproval), source_ref: "gate-bash-$n", thread_id: "res-backtest", root_thread_id: "res-forecast", profile_id: "research"
+            project_title: "Validate the load forecast", task_title: .Some("Backtest 12 months"), tool_name: .Some("Bash"), question: "Run ${commands[n]}"
+            choices: [zlo.client.mission.AttentionChoice { id: "allow", label: "Approve" }, zlo.client.mission.AttentionChoice { id: "deny", label: "Decline" }]
+            raised_at: NOW - (3 - n.to_i64()) * MINUTE, run_id: .Some("run-backtest"), approval: .Some(zlo.client.mission.ApprovalAsk { question: "Run this command?", exactly: .Some(commands[n].clone()) })
+        })
+    }
+    out
+}
+
+fn week(id: str, n: u64, j: u64, title: str, state: zlo.client.mission.MapProjectState, tasks: Vec<zlo.client.mission.MapTaskState>) -> zlo.client.mission.MapProject {
+    let all: Vec<zlo.client.mission.MapTask> = []
+    for t in 0..tasks.len() { all.push(zlo.client.mission.MapTask { live_subagents: if tasks[t] is .Working { ((t + n) % 3).to_u32() } else { 0 }, ..task("$id-j$j-t$t", "Step ${t + 1}", tasks[t]) }) }
+    zlo.client.mission.MapProject { last_activity_at: NOW - (j.to_i64() + 1) * 9 * MINUTE, ..project("$id-j$j", title, state, move all) }
+}
+
+/// Twenty profiles in three sections as a real week leaves them: some busy, some waiting on the person, some
+/// with new results, some quiet.
+pub fn crowd() -> zlo.client.mission.MissionMap {
+    let names: [(str, str); 20] = [
+        ("ZLO", "Work"), ("Thesis", "Study"), ("Homelab", "Home"), ("ZLO Mobile", "Work"), ("Research", "Study"), ("Finance", "Home"), ("Website", "Work"), ("Tech Club", "Study")
+        ("Travel", "Home"), ("Infrastructure", "Work"), ("Statistics", "Study"), ("Garden", "Home"), ("Billing", "Work"), ("Reading list", "Study"), ("Recipes", "Home")
+        ("Support", "Work"), ("Seminar", "Study"), ("Photos", "Home"), ("Hiring", "Work"), ("Language", "Study")
+    ]
+    let attention: Vec<zlo.client.mission.AttentionItem> = []
+    let profiles: Vec<zlo.client.mission.MapProfile> = []
+    for n in 0u64..20 {
+        let id = "c${two(n)}"
+        // Five kinds of week, in turn.
+        let settled: u64 = match n % 5 { 0 => 14, 1 => 6, 2 => 9, 3 => 22, _ => 3 }
+        let projects: Vec<zlo.client.mission.MapProject> = match n % 5 {
+            0 => [week(id, n, 0, "Ship the release", .Open, [.Done, .Working, .Working, .Queued]), week(id, n, 1, "Fix the flaky test", .Open, [.Done, .NeedsYou, .Queued]), week(id, n, 2, "Draft the changelog", .CompleteUnread, [.Done, .NewResult])]
+            1 => [week(id, n, 0, "Chapter draft", .Open, [.Done, .Done, .Working]), week(id, n, 1, "Collect sources", .CompleteRead, [.Done, .Done])]
+            2 => []
+            3 => [week(id, n, 0, "Weekly review", .CompleteUnread, [.NewResult, .Done, .Done]), week(id, n, 1, "Plan next week", .Planning, []), week(id, n, 2, "Clean the backlog", .Open, [.Working, .Queued, .Queued, .Queued]), week(id, n, 3, "Answer the open threads", .Open, [.Limited, .Done])]
+            _ => [week(id, n, 0, "Look into the idea", .Open, [.Working])]
+        }
+        for p in projects {
+            for t in p.tasks {
+                if !(t.state is .Known(.NeedsYou)) { continue }
+                attention.push(question(Asked { source: "ask-${t.thread_id}", profile: id.clone(), root: p.project_id.clone(), thread: t.thread_id.clone(), project_title: p.title.clone(), task_title: t.title.clone() }
+                    "Skip the test on CI for now?", "It fails one run in twelve on a timing check. I would quarantine it and open an issue.", ["Quarantine it", "Keep it failing"], (n.to_i64() + 3) * MINUTE))
+            }
+        }
+        let one = zlo.client.mission.MapProfile { section: .Some(names[n].1.clone()), ..profile(id, names[n].0, settled, move projects) }
+        if n % 5 == 2 {
+            // Quiet: nothing open, the last thing settled a while ago.
+            let ago = if n == 17 { 20 * DAY } else { 2 * DAY }
+            one.last_activity_at = .Some(NOW - ago)
+            one.last_settled_at = .Some(NOW - ago)
+            if n == 17 { one.recent_settled_notches.clear() }
+        }
+        profiles.push(move one)
+    }
+    map(move profiles, move attention)
+}
+
+// --- settled history ---
+
+fn settled(profile_id: str, n: u64, ago: i64, title: str, goal: str, said: str, tasks: u32) -> zlo.client.mission.MissionLedgerRow {
+    zlo.client.mission.MissionLedgerRow {
+        thread_id: "$profile_id-settled-$n", profile_id: profile_id.clone(), title: title.clone(), goal_objective: if goal.is_empty() { .None } else { .Some(goal.clone()) }
+        outcome: .Some(said.clone()), settled_at: NOW - ago, last_activity_at: NOW - ago - 20 * MINUTE, task_count: tasks
+    }
+}
+
+/// A profile's settled work, newest first.
+pub fn ledger_rows(id: str) -> Vec<zlo.client.mission.MissionLedgerRow> {
+    match id {
+        "zlo" => [
+            settled(id, 1, 50 * MINUTE, "Fix the reconnect band flicker", "", "The band is gone for good. Streams retry quietly and the lanes keep their state.", 2)
+            settled(id, 2, 3 * HOUR, "Move the update button to the footer", "Download first, then restart to install", "The footer shows the download and a restart button. A race on quit is fixed. All 14 checks pass.", 4)
+            settled(id, 3, DAY + 2 * HOUR, "Trace the 16 s restart", "Restart in under 2 s", "Restart takes 1.1 s now. 850 ms before exec is still unexplained.", 3)
+            settled(id, 4, DAY + 5 * HOUR, "Port the secret card", "", "The card asks for a key in the transcript and takes several fields.", 1)
+            settled(id, 5, 3 * DAY, "Usage limits panel", "One panel, one row per provider", "One panel with a row per provider and big figures. Antigravity shows Gemini's two windows.", 5)
+            settled(id, 6, 3 * DAY + 4 * HOUR, "Linux build check", "", "The app builds, tests and renders on Fedora. linux-check.sh guards it before each merge.", 2)
+        ]
+        "mobile" => [
+            settled(id, 1, 20 * HOUR, "Ship Android 0.6", "Move a thread between computers", "0.6.0 is released. Threads move between computers and keep their place.", 5)
+            settled(id, 2, 52 * HOUR, "Fix the pairing code screen", "", "The code no longer clips on small phones. Checked on three screen sizes.", 2)
+        ]
+        "club" => [
+            settled(id, 1, 6 * HOUR, "Book the room for the spring meetup", "", "Room 2.14 is booked for 14 March, 18:00 to 21:00. The confirmation is in the shared folder.", 1)
+            settled(id, 2, 30 * HOUR, "Draft the sponsor emails", "One email per sponsor, ready to send", "12 emails are drafted, one per sponsor, each with last year's numbers.", 3)
+        ]
+        "research" => [
+            settled(id, 1, 4 * HOUR, "Collect the 2025 meter readings", "One clean file per month", "12 monthly files are in data/2025. March has 41 missing hours, listed in the notes.", 4)
+            settled(id, 2, 28 * HOUR, "Compare three forecast models", "", "The gradient model wins on 9 of 12 months. The table is in results/models.md.", 3)
+            settled(id, 3, 75 * HOUR, "Read the load forecasting survey", "", "Summarised in 600 words. Four papers are worth reading in full.", 1)
+        ]
+        "thesis" => [
+            settled(id, 1, 26 * HOUR, "Outline chapter 3", "", "The outline has 11 sections and the three figures placed.", 2)
+            settled(id, 2, 98 * HOUR, "Fix the bibliography", "Every citation resolves", "All 84 citations resolve. Six duplicates are merged.", 2)
+        ]
+        "homelab" => [settled(id, 1, 47 * HOUR, "Move backups to the new disk", "", "Backups run nightly to the new disk. The first full copy took 3 h 10 m.", 2)]
+        _ => []
+    }
+}
+
+/// The scenes' answer to a history query: the rows of the profile (or of all of them) whose title, goal or
+/// outcome holds every word asked for.
+pub fn ledger_page(profile_id: Option<str>, query: str) -> zlo.client.mission.MissionLedgerPage {
+    let words = std.text.lower(query).split_whitespace()
+    let whose: Vec<str> = if profile_id is .Some(only) { [only.clone()] } else { ["zlo", "mobile", "research", "thesis", "club", "finance", "homelab"] }
+    let rows: Vec<zlo.client.mission.MissionLedgerRow> = []
+    for id in whose {
+        for r in move ledger_rows(id) {
+            let text = std.text.lower("${r.title} ${r.goal_objective ?? ""} ${r.outcome ?? ""}")
+            if words.all({ w => text.contains(w) }) { rows.push(r) }
+        }
+    }
+    rows.sort_by { a, b => b.settled_at.cmp(a.settled_at) }
+    zlo.client.mission.MissionLedgerPage { total_count: rows.len(), rows }
+}

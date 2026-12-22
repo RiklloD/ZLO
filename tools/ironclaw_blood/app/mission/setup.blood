@@ -1,0 +1,31 @@
+/// The first evening: setting ZLO up on the pane beside the garden it is for.
+namespace zlo.mission.setup
+
+pub struct Part {}
+
+pub enum Msg { None }
+
+pub enum Job { None }
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    let _ = s.page
+    match move msg { .None => {} }
+}
+
+/// On a worker; `c` is the computer in use. Answers with messages (`zlo.crew.tell`).
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
+    let _ = c
+    let _ = cancel
+    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+}
+
+/// Setup is on.
+pub fn here(s: zlo.State) -> bool {
+    let _ = s.page
+    false
+}
+
+/// It is what stands on the pane, and nothing opened over it.
+pub fn in_front(s: zlo.State) -> bool {
+    here(s) && !zlo.mission.sheet.shown(s) && !zlo.mission.ledger.shown(s)
+}

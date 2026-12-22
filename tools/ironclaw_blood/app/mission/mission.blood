@@ -1,67 +1,388 @@
-/// Mission Control: the garden of agents, its desk of panels, and Nova.
+/// Mission Control: every profile, its open projects and their tasks as one lit garden, and Nova's
+/// words under it. The app's home.
+///
+/// | File | Job |
+/// |---|---|
+/// | `mission` | what the page is about: a map taken in, going places, reading and keeping |
+/// | `route` | names every part's state, messages, jobs and menus once |
+/// | `model` | the store: the last map, local changes, escalation, several computers as one |
+/// | `sky` | pure placement: which planet, moon and pebble stands where |
+/// | `orrery/` | the 3D scene, its one camera and everything that moves |
+/// | `stage`, `names`, `titlebar`, `input`, `keys` | the page and the hands on it |
+/// | `live`, `peers`, `kept` | the engines: reads, the hint stream, every change, linked computers |
+/// | `bar`, `index`, `settling`, `command` | what is said and to whom, the keyboard's way round, work leaving |
+/// | `words`, `phrase`, `optics`, `glaze` | how things are said, and what they look like |
+/// | `desk/`, `pane`, `sheet`, `reader`, `ledger`, `nova`, `rest`, `asking`, `talk`, ... | the bar on the left, the pane on the right, Nova |
+///
+/// A map arrives through `set_map` and stream hints through `apply_hint`, both fed by `live`.
 namespace zlo.mission
 
-/// What this area remembers. Lives in `State.mission`.
-pub struct Part {
-    pub opened: bool = false
-    pub store: zlo.mission.model.Store = zlo.mission.model.Store {}
-    pub hover: Option<zlo.mission.model.NodeId> = .None
-    pub desk: zlo.mission.desk.Part = zlo.mission.desk.Part {}
+/// Past this many profiles the title bar offers the sections.
+pub const SECTIONS_FROM: u64 = 8
+/// How long a passing line stays.
+pub const TOAST_MS: u64 = 8_000
+
+/// One passing line of Nova's: what just settled (with the way back), or what an engine refused.
+pub struct Toast {
+    pub text: str
+    pub undo: bool = false
+    /// What was refused, to try again. Such a line stays until it is read.
+    pub retry: Option<zlo.mission.live.Request> = .None
 }
 
-pub enum Msg { Opened, Desk(zlo.mission.desk.Msg), Held(zlo.mission.held.Msg) }
-
-pub enum Job { Desk(zlo.mission.desk.Job) }
-
-/// The menus and popovers this area opens (`zlo.pop.What`).
-@derive(Eq, Show) pub enum Menu { None }
-
-pub fn on(mut s: zlo.State, move msg: Msg) {
-    match move msg { .Opened => s.mission.opened = true, .Desk(m) => zlo.mission.desk.on(mut s, move m), .Held(_) => {} }
+/// Settled projects matching the command menu's search, across profiles.
+pub struct Found {
+    pub query: str = ""
+    pub rows: Vec<zlo.client.mission.MissionLedgerRow> = []
+    pub asked: u64 = 0
+    /// The newest search something was taken from.
+    pub taken: u64 = 0
 }
 
-/// Runs on a worker; answers with messages (`zlo.crew.tell`).
-pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
-    match move job { .Desk(j) => zlo.mission.desk.run(move j, c, msgs, wake, cancel) }
+/// An id the engine takes once, however often what it names is sent: this launch's own, in the shape of a
+/// UUID, counted up.
+pub fn next_action(mut s: zlo.State) -> str {
+    s.mission.actions += 1
+    let seed = if s.mission.seed.len() == 36 { s.mission.seed.clone() } else { "00000000-0000-4000-8000-000000000000" }
+    "${seed[0..24]}${std.text.fmt_hex_u64(s.mission.actions, 12)}"
 }
 
-/// One of its pages came to the front.
-pub fn opened(mut s: zlo.State, page: zlo.Page) {
-    let _ = page
-    on(mut s, .Opened)
+/// The name of a profile.
+pub fn profile_name(s: zlo.State, profile_id: str) -> Option<str> {
+    if s.mission.store.profile(profile_id) is .Some(f) { .Some(f.display_name.clone()) } else { .None }
 }
 
-/// Draws the page that is open, in a main area `w` by `h`.
-pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
-    let _ = h
-    zlo.pages.page(mut v, "mission", w) { mut v => zlo.pages.header(mut v, s.l, zlo.nav.label(s.page), "", { mut v => zlo.kit.gap_w(mut v, "none", 0.0) }) }
+/// The planet a named thing belongs to.
+pub fn home(s: zlo.State, id: zlo.mission.model.NodeId) -> Option<str> {
+    match id {
+        .Profile(x) => .Some(x.clone())
+        .Project(x) => if s.mission.store.find(x) is .Some(at) { .Some(s.mission.store.map.profiles[at.profile].profile_id.clone()) } else { .None }
+        .Task(x) => s.mission.store.home_of(x)
+        .More(_) => .None
+    }
 }
 
-/// Its left bar, inside the window frame's sidebar.
-pub fn sidebar(s: zlo.State, mut v: ui.View<zlo.Msg>) { zlo.mission.desk.draw(s, mut v) }
+/// Whether anything may move by itself: the window is in front and motion is not reduced.
+pub fn lively(s: zlo.State) -> bool { s.window.active && !s.l.reduced }
 
-/// The lines of menu `m`; none for a popover that `body` draws.
-pub fn items(s: zlo.State, m: Menu) -> Vec<zlo.kit.Item> {
-    let _ = s.page
-    match m { .None => [] }
+/// Whether the map may breathe: `lively`, and the map is the real one (a picture is a still, unless it asks
+/// to move).
+pub fn ambient(s: zlo.State) -> bool { lively(s) && (!s.fixture || s.mission.demo_motion) }
+
+/// Whether a profile is in view under the section filter.
+pub fn in_section(s: zlo.State, index: u64) -> bool {
+    let .Some(section) = s.mission.section else { return true }
+    index < s.mission.store.map.profiles.len() && s.mission.store.map.profiles[index].section == .Some(section.clone())
 }
 
-pub fn picked(mut s: zlo.State, m: Menu, ix: u64) {
-    let _ = s.page
-    let _ = ix
-    match m { .None => {} }
+/// Narrows the garden to one section, or shows it all.
+pub fn show_section(mut s: zlo.State, section: Option<str>) {
+    s.mission.section = section.clone()
+    close_panels(mut s)
+    s.mission.focus = .None
 }
 
-pub fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Menu) {
-    let _ = s.page
-    let _ = v.vp()
-    match m { .None => {} }
+/// Places everything again and stores any seat, slot or glaze just taken.
+pub fn relayout(mut s: zlo.State) {
+    let open: Option<str> = .None
+    if zlo.mission.sheet.thread(s) is .Some(thread) { if s.mission.store.project_of(thread) is .Some(p) { open = .Some(p.project_id.clone()) } }
+    let kept = zlo.mission.sky.Kept { seats: s.prefs.mission_seats.clone(), slots: s.prefs.mission_slots.clone(), dials: s.prefs.mission_dials.clone(), back: s.mission.back.clone(), open }
+    let sky = zlo.mission.sky.place(s.mission.store.map, kept)
+    let before = s.prefs.keys()
+    let moved = false
+    for k in sky.seats.keys_view() { if s.prefs.mission_seats.lookup(k) != sky.seats.lookup(k) { s.prefs.mission_seats.insert(k.clone(), sky.seats.lookup(k) ?? 0); moved = true } }
+    for k in sky.dials.keys_view() { if s.prefs.mission_dials.lookup(k) != sky.dials.lookup(k) { s.prefs.mission_dials.insert(k.clone(), sky.dials.lookup(k) ?? 0); moved = true } }
+    // A slot is kept while its project is on the map in any form.
+    for k in s.prefs.mission_slots.keys() { if !sky.slots.contains(k) && s.mission.store.find(k) is .None { let _ = s.prefs.mission_slots.remove(k); moved = true } }
+    for k in sky.slots.keys_view() { if s.prefs.mission_slots.lookup(k) != sky.slots.lookup(k) { s.prefs.mission_slots.insert(k.clone(), sky.slots.lookup(k) ?? 0); moved = true } }
+    if moved { s.save_prefs(before) }
+    let worn: Vec<zlo.mission.orrery.Worn> = []
+    for p in sky.planets {
+        let f = s.mission.store.map.profiles[p.index]
+        let (hue, much) = zlo.mission.optics.profile_hue(f.display_name)
+        // The line under a name is set smaller than the name.
+        let said: u64 = 0
+        for w in zlo.mission.words.under(p.tally, f) { said += zlo.client.words.char_count(w.words) + 3 }
+        worn.push(zlo.mission.orrery.Worn { hue, much, said: said.saturating_sub(3) * 5 / 6 })
+    }
+    s.mission.rig.wear(sky.planets, worn)
+    s.mission.rig.tagged(sky.nodes())
+    s.mission.sky = move sky
 }
 
-/// After every turn: reads heights back into its long lists (`zlo.kit.Feed.measure`). True to draw again.
-pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
-    let _ = scene.focused()
-    zlo.mission.desk.poll(mut s)
+/// What the open sheet is about, where the camera is at its planet.
+fn open_on(s: zlo.State) -> Option<zlo.mission.model.NodeId> {
+    let .Some(thread) = zlo.mission.sheet.thread(s) else { return .None }
+    if s.mission.focus != s.mission.store.home_of(thread) || s.mission.focus is .None { return .None }
+    zlo.mission.live.node_for(s, thread)
 }
 
-pub fn profile_name(s: zlo.State, profile_id: str) -> Option<str> { if s.mission.store.profile(profile_id) is .Some(f) { .Some(f.display_name.clone()) } else { .None } }
+/// Takes a map from the engine (or a scene). What entered, moved or left travels there in the garden; the
+/// first one just stands.
+pub fn set_map(mut s: zlo.State, move map: zlo.client.mission.MissionMap) {
+    let asked = zlo.mission.queue.spotlight(s)
+    s.mission.store.replace(move map)
+    zlo.mission.queue.arrived(mut s, asked)
+    zlo.mission.desk.went_on(mut s)
+    relayout(mut s)
+    // What came back from the history with "Keep" is kept as it lands: its pin was sent with the reopen, and
+    // this draws it before the engine's next map says so.
+    for id in s.mission.keep_on_return.items_view().to_vec() {
+        let .Some(at) = s.mission.store.find(id) else { continue }
+        let _ = s.mission.keep_on_return.remove(id)
+        if !s.mission.store.map.profiles[at.profile].projects[at.project].keep { let _ = s.mission.store.toggle_keep(id) }
+    }
+    if !s.mission.loaded { s.mission.loaded = true; s.mission.rig.still() }
+    // What was focused or open may be gone.
+    if s.mission.focus is .Some(id) {
+        if s.mission.sky.planet(id) is .None {
+            s.mission.focus = .None
+            s.mission.selected = .None
+            s.mission.drawer = .None
+            let _ = zlo.mission.sheet.close(mut s)
+        }
+    }
+    if s.mission.hover is .Some(id) { if !s.mission.sky.has(id) { s.mission.hover = .None } }
+    if zlo.mission.ledger.whose(s) is .Some(id) { if s.mission.sky.planet(id) is .None { let _ = zlo.mission.ledger.close(mut s) } }
+    if s.mission.selected is .Some(id) { if !s.mission.sky.has(id) { s.mission.selected = .None } }
+    // Between two turns a project can be off the map for a moment: back on it, the camera is with it again
+    // while its sheet is open.
+    if s.mission.selected is .None && open_on(s) is .Some(id) { if s.mission.sky.has(id) { s.mission.selected = .Some(id) } }
+    // Answered elsewhere: nothing stays walked to or suggested for it.
+    if s.mission.walked is .Some(r) { if s.mission.store.attention_at(r) is .None { s.mission.walked = .None } }
+    zlo.mission.queue.tidy(mut s)
+    // Nor is an answer that did not get through still worth trying.
+    let stale = false
+    if s.mission.toast is .Some(t) { if t.retry is .Some(q) { if q.answers() is .Some(r) { stale = s.mission.store.attention_at(r) is .None } } }
+    if stale { s.mission.toast = .None }
+    if s.mission.queue.writing is .Some(gone) {
+        let gone = gone.clone()
+        if s.mission.store.attention_at(gone) is .None && zlo.mission.bar.let_go(mut s, gone) { notice(mut s, "That was answered elsewhere. Your words are kept.") }
+    }
+    zlo.mission.round.tidy(mut s)
+}
+
+/// A project was just asked of `profile_id`: a planning moon stands in its place until the engine lists the
+/// real one.
+pub fn began(mut s: zlo.State, profile_id: str, words: str) {
+    let lines = words.lines()
+    let first = if lines.is_empty() { words.clone() } else { lines[0].clone() }
+    let title = first[0..zlo.client.words.char_start(first, 80) ?? first.len()].clone()
+    let _ = s.mission.store.add_planning(profile_id, title, s.wall_ms)
+    relayout(mut s)
+}
+
+/// Has Nova say what was refused, and offers to try it again.
+pub fn refused(mut s: zlo.State, text: str, move again: Option<zlo.mission.live.Request>) {
+    zlo.mission.herald.undone(mut s, text)
+    if again is .Some(_) { s.forget("mission-toast"); s.mission.toast = .Some(Toast { text: text.clone(), retry: again }) } else { notice(mut s, text) }
+}
+
+/// Has Nova say one passing line.
+pub fn notice(mut s: zlo.State, text: str) { pass(mut s, Toast { text: text.clone() }) }
+
+/// Shows a passing line, which leaves by itself.
+pub fn pass(mut s: zlo.State, move t: Toast) {
+    s.mission.toast = .Some(move t)
+    if !s.fixture { s.later("mission-toast", TOAST_MS, .Mission(.ToastGone)) }
+}
+
+/// `thread_id` reported: a light goes from its planet to Nova.
+pub fn pulse_for(mut s: zlo.State, thread_id: str) {
+    if !ambient(s) { return }
+    if s.mission.store.home_of(thread_id) is .Some(id) { s.mission.rig.report(id) }
+}
+
+/// Takes a stream hint. True: the map must be read again.
+pub fn apply_hint(mut s: zlo.State, hint: zlo.client.mission.MissionHintEvent) -> bool {
+    let again = s.mission.store.apply_hint(hint)
+    if hint.live_verb is .Some(verb) { pulse_for(mut s, verb.thread_id) }
+    again
+}
+
+/// Stands the camera at a planet. One the section hides opens the garden again: nobody is taken to where
+/// there is nothing to see.
+fn stand_at(mut s: zlo.State, profile_id: str) {
+    s.mission.rig.drop_pull()
+    let index: Option<u64> = if s.mission.sky.planet(profile_id) is .Some(p) { .Some(p.index) } else { .None }
+    if index is .Some(ix) { if !in_section(s, ix) { s.mission.section = .None } }
+    s.mission.focus = .Some(profile_id.clone())
+}
+
+/// Goes to a planet: the camera dives in and its moons come out.
+pub fn focus_profile(mut s: zlo.State, profile_id: str) {
+    if s.mission.sky.planet(profile_id) is .None { return }
+    let _ = zlo.mission.reader.close(mut s)
+    let _ = zlo.mission.sheet.close(mut s)
+    zlo.mission.round.dropped(mut s)
+    stand_at(mut s, profile_id)
+    s.mission.selected = .None
+    s.mission.drawer = .None
+    s.mission.hover = .None
+    zlo.mission.rest.moved(mut s, false)
+    s.mission.bar.picked = .None
+    // Another profile's history does not follow the camera.
+    if zlo.mission.ledger.whose(s) is .Some(id) { if id != profile_id { let _ = zlo.mission.ledger.close(mut s) } }
+    s.mission.cursor = .Some(.Profile(profile_id.clone()))
+}
+
+/// Closes the sheet, the history and any drawer. Nothing about a run changes.
+pub fn close_panels(mut s: zlo.State) {
+    let _ = zlo.mission.reader.close(mut s)
+    let _ = zlo.mission.sheet.close(mut s)
+    let _ = zlo.mission.ledger.close(mut s)
+    s.mission.drawer = .None
+    s.mission.selected = .None
+}
+
+/// Back to all profiles.
+pub fn overview(mut s: zlo.State) {
+    s.mission.rig.drop_pull()
+    zlo.mission.round.dropped(mut s)
+    close_panels(mut s)
+    let _ = zlo.mission.talk.close(mut s)
+    s.mission.focus = .None
+    s.mission.hover = .None
+    zlo.mission.talk.unfold(mut s)
+    zlo.mission.rest.moved(mut s, true)
+}
+
+/// One level out: a drawer, the history or the sheet closes, then the profile lets go. False when there was
+/// nothing to back out of.
+pub fn back(mut s: zlo.State) -> bool {
+    if zlo.mission.nova.hush(mut s) { return true }
+    if zlo.mission.reader.close(mut s) { zlo.mission.round.resume(mut s); return true }
+    if zlo.mission.round.going(s) {
+        // What was opened from it closes to it; then it ends.
+        if zlo.mission.ledger.close(mut s) || zlo.mission.sheet.close(mut s) { zlo.mission.round.resume(mut s); return true }
+        return zlo.mission.round.end(mut s)
+    }
+    if s.mission.drawer is .Some(_) { s.mission.drawer = .None; return true }
+    if zlo.mission.sheet.close(mut s) || zlo.mission.ledger.close(mut s) || s.mission.selected is .Some(_) {
+        s.mission.selected = .None
+        s.mission.rig.drop_pull()
+        return true
+    }
+    if s.mission.focus is .Some(_) { overview(mut s); return true }
+    false
+}
+
+/// The thread a node stands for.
+pub fn thread_of(s: zlo.State, id: zlo.mission.model.NodeId) -> Option<str> {
+    match id {
+        .Task(thread) => .Some(thread.clone())
+        .Project(project) => if s.mission.store.project(project) is .Some(p) { .Some(p.lead_thread_id.clone()) } else { .None }
+        _ => .None
+    }
+}
+
+/// A press on a project or task: the camera goes to its moon, its sheet opens beside it, and the project
+/// counts as read. Reading is per project: nothing else in the profile is marked.
+pub fn open_node(mut s: zlo.State, id: zlo.mission.model.NodeId) {
+    let .Some(thread) = thread_of(s, id) else { return }
+    // A project just asked for has no thread yet.
+    if thread.starts_with("starting:") { return }
+    let .Some(at) = s.mission.store.locate(thread) else { return }
+    let profile_id = s.mission.store.map.profiles[at.profile].profile_id.clone()
+    let project_id = s.mission.store.map.profiles[at.profile].projects[at.project].project_id.clone()
+    let title = if s.mission.store.task(thread) is .Some(t) { t.title.clone() } else { s.mission.store.map.profiles[at.profile].projects[at.project].title.clone() }
+    // Its sheet has a field of its own.
+    zlo.mission.bar.put_answer_away(mut s)
+    stand_at(mut s, profile_id)
+    s.mission.selected = .Some(id.clone())
+    s.mission.cursor = .Some(id.clone())
+    s.mission.hover = .None
+    zlo.mission.rest.moved(mut s, false)
+    zlo.mission.sheet.open(mut s, thread, title)
+    // Out of the fold of a crowded planet, for as long as it is open.
+    if !s.mission.sky.has(id) { relayout(mut s) }
+    // Opening a project (or one of its tasks) is what reads it.
+    mark_read(mut s, project_id)
+    let seen: Vec<str> = []
+    for a in s.mission.store.map.attention { if a.seen_at is .None && (a.thread_id == thread || a.root_thread_id == thread) { seen.push(a.source_ref.clone()) } }
+    for r in seen { see(mut s, r) }
+}
+
+/// Opens a project by id, on the map or inside a "+ n more" node.
+pub fn open_project(mut s: zlo.State, project_id: str) { open_node(mut s, .Project(project_id.clone())) }
+
+/// Marks an attention item seen, here and on its engine.
+pub fn see(mut s: zlo.State, source_ref: str) {
+    let now = s.wall_ms
+    if s.mission.store.mark_seen(source_ref, now) is .Some(r) { zlo.mission.live.send(mut s, .MarkAttention(r)) }
+}
+
+/// Opens the node an attention item sits on. It becomes the decision `Enter` answers (where the rules allow
+/// a default at all).
+pub fn go_to_attention(mut s: zlo.State, source_ref: str) {
+    let .Some(ix) = s.mission.store.attention_at(source_ref) else { return }
+    let (thread, root, profile) = (s.mission.store.map.attention[ix].thread_id.clone(), s.mission.store.map.attention[ix].root_thread_id.clone(), s.mission.store.map.attention[ix].profile_id.clone())
+    let id: zlo.mission.model.NodeId = if s.mission.store.task(thread) is .Some(_) { .Task(thread) } else { .Project(root.clone()) }
+    if thread_of(s, id) is .Some(_) && s.mission.store.locate(root) is .Some(_) { open_node(mut s, id) } else { focus_profile(mut s, profile) }
+    s.mission.walked = .Some(source_ref.clone())
+    // Nova looks where the person went.
+    zlo.mission.queue.spot_on(mut s, source_ref)
+    see(mut s, source_ref)
+}
+
+/// The person read one project (its sheet, or "Mark read"). Never a whole profile at once.
+pub fn mark_read(mut s: zlo.State, project_id: str) {
+    let now = s.wall_ms
+    if s.mission.store.mark_read(project_id, now) is .Some(r) { zlo.mission.live.send(mut s, .MarkRead(r)); relayout(mut s) }
+}
+
+/// "Keep" a project on the map, or let it go: here at once, and pinned on its engine so it holds across
+/// restarts and every other surface.
+pub fn toggle_keep(mut s: zlo.State, project_id: str) {
+    let .Some(keep) = s.mission.store.toggle_keep(project_id) else { return }
+    let .Some(at) = s.mission.store.find(project_id) else { return }
+    zlo.mission.live.send(mut s, .Keep { thread_id: s.mission.store.map.profiles[at.profile].projects[at.project].lead_thread_id.clone(), keep })
+}
+
+/// How far an item left unseen goes to reach the person.
+pub fn presence(s: zlo.State) -> zlo.client.mission.MissionPresenceMode { s.prefs.mission_presence.read<zlo.client.mission.MissionPresenceMode>() ?? .Here }
+
+/// The app shows the garden: from the dark, Nova's lantern first.
+pub fn start(mut s: zlo.State) {
+    relayout(mut s)
+    s.mission.rig.first_light()
+}
+
+/// Back from a settings page: the garden is as it was left.
+pub fn returned(mut s: zlo.State) {
+    relayout(mut s)
+    s.mission.rig.still()
+}
+
+/// After every turn: what is due, once. One wake at the next deadline; none when nothing is. True when
+/// something must be drawn again.
+pub fn poll(mut s: zlo.State) -> bool {
+    let changed = zlo.mission.live.sync(mut s)
+    zlo.mission.herald.poll(mut s)
+    if s.fixture || !(s.page is .Mission) { return changed }
+    let now = s.wall_ms
+    let mode = presence(s)
+    // Escalation needs no window focus: it is what brings the person back.
+    for r in move s.mission.store.escalate(now, mode) { zlo.mission.live.send(mut s, .MarkAttention(r)); changed = true }
+    let next: Option<i64> = s.mission.store.next_escalation(mode)
+    // Read work settles by itself once its hours are up. Unread work is never in this list.
+    loop {
+        let .Some(due) = s.mission.store.next_auto_settle(s.prefs.mission_settle_hours) else { break }
+        let (id, at) = due
+        if at > now { next = .Some(std.num.min<i64>(next ?? at, at)); break }
+        if !zlo.mission.settling.settle_due(mut s, id) { break }
+        changed = true
+    }
+    // The times under the names of what works, while they can be read.
+    if lively(s) && (s.mission.focus is .Some(_) || zlo.mission.desk.appears(s)) {
+        let minute = now / 60_000
+        if minute != s.mission.minute { s.mission.minute = minute; zlo.mission.desk.minute(mut s); changed = true }
+        let turn = (minute + 1) * 60_000
+        next = .Some(std.num.min<i64>(next ?? turn, turn))
+    }
+    if next != s.mission.wake_at {
+        s.mission.wake_at = next
+        if next is .Some(at) { s.later("mission-due", (at - now + 20).to_u64(), .Mission(.Due)) } else { s.forget("mission-due") }
+    }
+    changed
+}

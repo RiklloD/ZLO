@@ -231,7 +231,7 @@ fn nth(f: zlo.client.mission.MapProfile, j: u64) -> view zlo.client.mission.MapP
 /// Whether the `j`th rests with the idle ones.
 fn is_parked(f: zlo.client.mission.MapProfile, j: u64) -> bool { j >= f.projects.len() || zlo.mission.model.project_state(f.projects[j]) is .Parked }
 
-priv struct Candidate { at: u64, sign: Sign, resting: bool, kept: bool }
+@derive(Copy) priv struct Candidate { at: u64, sign: Sign, resting: bool, kept: bool }
 
 fn moons(map: zlo.client.mission.MissionMap, f: zlo.client.mission.MapProfile, slots: Map<str, u64>, kept: Kept) -> (Vec<Moon>, Vec<str>) {
     let order: Vec<Candidate> = []
@@ -243,7 +243,8 @@ fn moons(map: zlo.client.mission.MissionMap, f: zlo.client.mission.MapProfile, s
     // Past the most a planet carries, the quietest and oldest fold: never one the person keeps,
     // or just asked back. What is being worked on now comes before the results of before.
     order.sort_by { a, b =>
-        let (p, q) = (nth(f, a.at), nth(f, b.at))
+        let p = nth(f, a.at)
+        let q = nth(f, b.at)
         a.resting.cmp(b.resting).then(a.sign.calls().cmp(b.sign.calls())).then(b.kept.cmp(a.kept))
             .then(q.last_activity_at.cmp(p.last_activity_at)).then(std.text.cmp(p.project_id, q.project_id))
     }
@@ -263,7 +264,8 @@ fn moons(map: zlo.client.mission.MissionMap, f: zlo.client.mission.MapProfile, s
     // Every moon has a bearing of its own, whichever ring it is on, so no line and no name lies
     // on another.
     on.sort_by { a, b =>
-        let (p, q) = (nth(f, order[a.0].at), nth(f, order[b.0].at))
+        let p = nth(f, order[a.0].at)
+        let q = nth(f, order[b.0].at)
         (slots.lookup(p.project_id) ?? std.u64.MAX).cmp(slots.lookup(q.project_id) ?? std.u64.MAX).then(std.text.cmp(p.project_id, q.project_id))
     }
     let out: Vec<Moon> = []
@@ -375,7 +377,7 @@ pub fn place(map: zlo.client.mission.MissionMap, kept: Kept) -> Sky {
 }
 
 /// By section, the ones without one first.
-fn section_order(map: zlo.client.mission.MissionMap, a: u64, b: u64) -> Ordering {
+pub fn section_order(map: zlo.client.mission.MissionMap, a: u64, b: u64) -> Ordering {
     match (map.profiles[a].section, map.profiles[b].section) {
         (.None, .None) => .Equal
         (.None, .Some(_)) => .Less

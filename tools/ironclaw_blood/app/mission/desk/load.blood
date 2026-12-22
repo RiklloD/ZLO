@@ -27,6 +27,8 @@ pub struct Load {
     pub cpu: Vec<f32> = []
     /// When the read in flight was asked for; 0 when none is.
     pub asked_ns: u64 = 0
+    /// A picture's: it never ages.
+    pub still: bool = false
     /// It refused the last read.
     pub failed: bool = false
 }
@@ -104,7 +106,7 @@ pub fn percent(share: f64) -> str { "${std.text.fmt_f64_fixed_ties_even(share * 
 /// Whether to ask a computer (again): not while a read is on its way.
 pub fn Load.due(l: Load, now_ns: u64) -> bool { l.asked_ns == 0 || now_ns.saturating_sub(l.asked_ns) >= LOST_NS }
 
-fn Load.fresh(l: Load, now_ns: u64) -> bool { l.latest is .Some(_) && now_ns.saturating_sub(l.at_ns) < FRESH_NS }
+fn Load.fresh(l: Load, now_ns: u64) -> bool { l.latest is .Some(_) && (l.still || now_ns.saturating_sub(l.at_ns) < FRESH_NS) }
 
 /// A computer answered.
 pub fn Load.land(mut l: Load, move r: zlo.client.peer.EnvironmentResources, now_ns: u64) {

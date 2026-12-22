@@ -1,0 +1,105 @@
+/// The open thread on the right pane: its brief, its question, its conversation.
+namespace zlo.mission.sheet
+
+pub struct Part {}
+
+pub enum Msg { None }
+
+pub enum Job { None }
+
+@derive(Eq, Show) pub enum Menu { None }
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    let _ = s.page
+    match move msg { .None => {} }
+}
+
+/// On a worker; `c` is the computer in use. Answers with messages (`zlo.crew.tell`).
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
+    let _ = c
+    let _ = cancel
+    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+}
+
+pub fn items(s: zlo.State, m: Menu) -> Vec<zlo.kit.Item> {
+    let _ = s.page
+    match m { .None => [] }
+}
+
+pub fn picked(mut s: zlo.State, m: Menu, ix: u64) {
+    let _ = s.page
+    let _ = ix
+    match m { .None => {} }
+}
+
+pub fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Menu) {
+    let _ = s.page
+    let _ = v.vp()
+    match m { .None => {} }
+}
+
+/// The open thread; none when no sheet is open, or it is something settled without one.
+pub fn thread(s: zlo.State) -> Option<str> {
+    let _ = s.page
+    .None
+}
+
+/// A sheet is open.
+pub fn shown(s: zlo.State) -> bool {
+    let _ = s.page
+    false
+}
+
+/// The name of what it shows.
+pub fn title(s: zlo.State) -> str {
+    let _ = s.page
+    ""
+}
+
+/// Opens the sheet of `thread_id`.
+pub fn open(mut s: zlo.State, thread_id: str, title: str) {
+    let _ = s.page
+    let _ = thread_id
+    let _ = title
+}
+
+/// "Open full thread": the pane widens to the whole conversation of `thread_id`.
+pub fn widen(mut s: zlo.State, thread_id: str) {
+    let _ = s.page
+    let _ = thread_id
+}
+
+/// Opens something settled, from the history or the command menu.
+pub fn open_past(mut s: zlo.State, past: zlo.client.mission.MissionLedgerRow) {
+    let _ = s.page
+    let _ = past.settled_at
+}
+
+/// False when none was open.
+pub fn close(mut s: zlo.State) -> bool {
+    let _ = s.page
+    false
+}
+
+/// Its field has the keys.
+pub fn writing(s: zlo.State) -> bool {
+    let _ = s.page
+    false
+}
+
+/// Puts the caret in its field, with `typed` as its first characters. False when there is no field.
+pub fn write(mut s: zlo.State, typed: str) -> bool {
+    let _ = s.page
+    let _ = typed
+    false
+}
+
+/// Hands its keys back.
+pub fn rest(mut s: zlo.State) {
+    let _ = s.page
+}
+
+/// The person did something while it was open: what came in meanwhile counts as seen.
+pub fn beheld(mut s: zlo.State) {
+    let _ = s.page
+}

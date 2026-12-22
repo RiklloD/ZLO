@@ -74,7 +74,8 @@ fn window(s: zlo.State, mut v: ui.View<zlo.Msg>, w: zlo.client.usage.UsageWindow
     let used = std.num.clamp<f64>(w.used_percent, 0.0, 100.0)
     let near = used >= NEAR
     let long = room * used.to_f32() / 100.0
-    v.col_at("mc-limit", ix, ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
+    // The tick stands 3 points over the bar and under it, in the room between the lines.
+    v.col_at("mc-limit", ix, ui.Box { h: .Hug, gap: 3.0 }) { mut v =>
         v.row("first", ui.Box { h: .Hug, align: .End }) { mut v =>
             v.col("label", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { bottom: 2.0 } }) { mut v => zlo.kit.line_fill(mut v, s.l, "t", w.label, zlo.mission.optics.line(p).tint(p.muted)) }
             zlo.kit.line(mut v, s.l, "used", "${std.text.fmt_f64_fixed_ties_even(used, 0)}%", zlo.mission.optics.lead(p).tint(if near { p.text } else { zlo.kit.mix(p.text, p.muted, 0.4) }))

@@ -1,0 +1,33 @@
+/// The decision Nova asks at the foot of the garden.
+namespace zlo.mission.asking
+
+pub struct Part {}
+
+pub enum Msg { None }
+
+pub enum Job { None }
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    let _ = s.page
+    match move msg { .None => {} }
+}
+
+/// On a worker; `c` is the computer in use. Answers with messages (`zlo.crew.tell`).
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
+    let _ = c
+    let _ = cancel
+    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+}
+
+/// Looks after an answer still in view, after every turn. True when something must be drawn again.
+pub fn poll(mut s: zlo.State) -> bool {
+    let _ = s.page
+    false
+}
+
+/// The question `source_ref`, answered in the person's own words.
+pub fn written(mut s: zlo.State, source_ref: str, words: str) {
+    let _ = s.page
+    let _ = source_ref
+    let _ = words
+}

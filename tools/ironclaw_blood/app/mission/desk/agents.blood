@@ -111,8 +111,8 @@ fn end_of(s: zlo.State, mut v: ui.View<zlo.Msg>, computer: str, a: zlo.mission.d
         return
     }
     if s.mission.desk.stops.told.contains(a.id) { return }
-    v.stack("end", ui.Box { w: .Hug, h: .Fixed { pt: 19.0 }, min_w: 18.0 }) { mut v =>
-        v.row("time", ui.Box { style: v.style(zlo.mission.desk.parts.on_hover(s, false)), w: .Hug, h: .Fill, min_w: 18.0, justify: .End }) { mut v => zlo.mission.desk.parts.time(s, mut v, since(s, a)) }
+    v.stack("end", ui.Box { w: .Fixed { pt: zlo.mission.desk.parts.time_width(s, mut v, since(s, a)) }, h: .Fixed { pt: 19.0 } }) { mut v =>
+        v.row("time", ui.Box { style: v.style(zlo.mission.desk.parts.on_hover(s, false)), w: .Fill, h: .Fill, justify: .End }) { mut v => zlo.mission.desk.parts.time(s, mut v, since(s, a)) }
         v.row("stop", ui.Box { style: v.style(zlo.mission.desk.parts.on_hover(s, true)), w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { right: -6.0 } }) { mut v =>
             zlo.mission.pane.sign_button(s, mut v, "stop", zlo.kit.glyphs.CIRCLE_STOP, "Stop it", on, send)
         }

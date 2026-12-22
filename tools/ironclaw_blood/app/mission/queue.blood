@@ -1,0 +1,91 @@
+/// What needs the person: which decisions there are, which one is up, and what each answer does.
+namespace zlo.mission.queue
+
+pub struct Part {
+    /// Nova's suggested choice per question (by source ref).
+    pub suggested: Map<str, str> = Map.new()
+    /// The item Nova asked to bring forward: its card is first.
+    pub surfaced: Option<str> = .None
+    /// The question (its source ref) being answered in the person's own words: the writing line is its answer.
+    pub writing: Option<str> = .None
+    pub confirm: Option<Confirm> = .None
+}
+
+pub enum Msg { None }
+
+pub enum Job { None }
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    let _ = s.page
+    match move msg { .None => {} }
+}
+
+/// On a worker; `c` is the computer in use. Answers with messages (`zlo.crew.tell`).
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
+    let _ = c
+    let _ = cancel
+    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+}
+
+/// A project Nova wants to start, waiting for the person's word.
+@derive(std.Eq)
+pub struct Confirm { pub start: zlo.client.mission.MissionPendingStart, pub message: Option<str> = .None }
+
+/// The question being answered in the person's own words, while it still waits.
+pub fn writing(s: zlo.State) -> Option<str> {
+    let .Some(source_ref) = s.mission.queue.writing else { return .None }
+    if s.mission.store.attention_at(source_ref) is .Some(_) { .Some(source_ref.clone()) } else { .None }
+}
+
+/// Nova proposes a start: only the person's yes begins it.
+pub fn propose(mut s: zlo.State, start: zlo.client.mission.MissionPendingStart, message: Option<str>) {
+    s.mission.queue.confirm = .Some(Confirm { start: start.clone(), message: message.clone() })
+}
+
+/// Brings `source_ref` forward, with Nova's `suggestion` when the rules allow one.
+pub fn surface(mut s: zlo.State, source_ref: str, suggestion: Option<str>) {
+    if suggestion is .Some(choice) { s.mission.queue.suggested.insert(source_ref.clone(), choice.clone()) } else { let _ = s.mission.queue.suggested.remove(source_ref) }
+    s.mission.queue.surfaced = .Some(source_ref.clone())
+}
+
+/// A new map is in: nothing stays surfaced or suggested for what was answered elsewhere.
+pub fn tidy(mut s: zlo.State) {
+    if s.mission.queue.surfaced is .Some(r) { if s.mission.store.attention_at(r) is .None { s.mission.queue.surfaced = .None } }
+    for r in s.mission.queue.suggested.keys() { if s.mission.store.attention_at(r) is .None { let _ = s.mission.queue.suggested.remove(r) } }
+}
+
+/// What Nova asks now, by its id; compared before and after a map (`arrived`).
+pub fn spotlight(s: zlo.State) -> str {
+    let _ = s.page
+    ""
+}
+
+/// A new map is in; `was` is what Nova asked before it.
+pub fn arrived(mut s: zlo.State, was: str) {
+    let _ = s.page
+    let _ = was
+}
+
+/// A panel has the person's attention: Nova keeps still.
+pub fn folded(s: zlo.State) -> bool {
+    zlo.mission.pane.open(s)
+}
+
+/// Nova looks where the person went.
+pub fn spot_on(mut s: zlo.State, source_ref: str) {
+    let _ = s.page
+    let _ = source_ref
+}
+
+/// `Enter`: the recommended answer of the decision the person walked to, where the rules allow one.
+pub fn enter(mut s: zlo.State) -> bool {
+    let _ = s.page
+    false
+}
+
+/// A number key while Nova asks. False when it is the garden's.
+pub fn take_number(mut s: zlo.State, n: u64) -> bool {
+    let _ = s.page
+    let _ = n
+    false
+}

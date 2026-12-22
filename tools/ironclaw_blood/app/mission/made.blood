@@ -1,0 +1,34 @@
+/// The documents an agent made.
+namespace zlo.mission.made
+
+pub struct Part {}
+
+pub enum Msg { None }
+
+pub enum Job { None }
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    let _ = s.page
+    match move msg { .None => {} }
+}
+
+/// On a worker; `c` is the computer in use. Answers with messages (`zlo.crew.tell`).
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
+    let _ = c
+    let _ = cancel
+    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+}
+
+/// The document `path`, when the garden itself says `thread_id` made it.
+pub fn named(s: zlo.State, thread_id: str, path: str) -> Option<zlo.client.mission.MadeFile> {
+    if s.mission.store.task(thread_id) is .Some(t) { return t.made.find({ f => f.path == path }) }
+    if s.mission.store.project_of(thread_id) is .Some(p) { return p.made.find({ f => f.path == path }) }
+    .None
+}
+
+/// Opens a document of `thread_id`.
+pub fn open(mut s: zlo.State, thread_id: str, file: zlo.client.mission.MadeFile) {
+    let _ = s.page
+    let _ = thread_id
+    let _ = file.name
+}

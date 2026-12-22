@@ -1,0 +1,57 @@
+/// A document being read on the right pane, over whatever else it shows.
+namespace zlo.mission.reader
+
+pub struct Part {}
+
+pub enum Msg { None }
+
+pub enum Job { None }
+
+@derive(Eq, Show) pub enum Menu { None }
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    let _ = s.page
+    match move msg { .None => {} }
+}
+
+/// On a worker; `c` is the computer in use. Answers with messages (`zlo.crew.tell`).
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
+    let _ = c
+    let _ = cancel
+    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+}
+
+pub fn items(s: zlo.State, m: Menu) -> Vec<zlo.kit.Item> {
+    let _ = s.page
+    match m { .None => [] }
+}
+
+pub fn picked(mut s: zlo.State, m: Menu, ix: u64) {
+    let _ = s.page
+    let _ = ix
+    match m { .None => {} }
+}
+
+pub fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Menu) {
+    let _ = s.page
+    let _ = v.vp()
+    match m { .None => {} }
+}
+
+/// Something is being read.
+pub fn shown(s: zlo.State) -> bool {
+    let _ = s.page
+    false
+}
+
+/// It has columns that stand side by side: the pane is wider.
+pub fn wide(s: zlo.State) -> bool {
+    let _ = s.page
+    false
+}
+
+/// False when nothing was read.
+pub fn close(mut s: zlo.State) -> bool {
+    let _ = s.page
+    false
+}

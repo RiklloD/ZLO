@@ -1,0 +1,95 @@
+/// Catching up: one way through everything that happened.
+namespace zlo.mission.round
+
+pub struct Part {}
+
+pub enum Msg { None }
+
+pub enum Job { None }
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    let _ = s.page
+    match move msg { .None => {} }
+}
+
+/// On a worker; `c` is the computer in use. Answers with messages (`zlo.crew.tell`).
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
+    let _ = c
+    let _ = cancel
+    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+}
+
+/// The person is on it.
+pub fn going(s: zlo.State) -> bool {
+    let _ = s.page
+    false
+}
+
+/// Sets out on it (`Space`, or Nova).
+pub fn set_out(mut s: zlo.State) {
+    let _ = s.page
+}
+
+/// The next thing on the way. False when there is none.
+pub fn next(mut s: zlo.State) -> bool {
+    let _ = s.page
+    false
+}
+
+/// One step on or back.
+pub fn step(mut s: zlo.State, forward: bool) -> bool {
+    let _ = s.page
+    let _ = forward
+    false
+}
+
+/// Ends it. False when there was none.
+pub fn end(mut s: zlo.State) -> bool {
+    let _ = s.page
+    false
+}
+
+/// What was opened from it closed: it goes on.
+pub fn resume(mut s: zlo.State) {
+    let _ = s.page
+}
+
+/// The person went somewhere else: it is over, without a flight back.
+pub fn dropped(mut s: zlo.State) {
+    let _ = s.page
+}
+
+/// A new map is in: what is gone leaves the way.
+pub fn tidy(mut s: zlo.State) {
+    let _ = s.page
+}
+
+/// It has the keys `Left`, `Right`, `Enter`, `/`, `e` and `o` now.
+pub fn hears(s: zlo.State) -> bool {
+    let _ = s.page
+    false
+}
+
+/// Opens what it is at, whole.
+pub fn open(mut s: zlo.State) -> bool {
+    let _ = s.page
+    false
+}
+
+/// Replies to what it is at.
+pub fn reply(mut s: zlo.State) -> bool {
+    let _ = s.page
+    false
+}
+
+/// Puts away what it is at.
+pub fn put_away(mut s: zlo.State) -> bool {
+    let _ = s.page
+    false
+}
+
+/// Opens the page what it is at points to.
+pub fn look(mut s: zlo.State) -> bool {
+    let _ = s.page
+    false
+}
