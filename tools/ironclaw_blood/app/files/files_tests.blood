@@ -1,0 +1,38 @@
+namespace zlo.files
+
+test "a long file is cut between characters" {
+    let long = std.text.repeat("é", MOST_CHARS + 3)
+    let (shown, cut) = clip(long)
+    assert cut
+    assert zlo.client.words.char_count(shown) == MOST_CHARS
+}
+
+test "only a folder of memory named by a thread is a thread's" {
+    assert is_thread_folder(.Memory, "threads/t1")
+    assert !is_thread_folder(.Memory, "threads/t1/x")
+    assert !is_thread_folder(.Workspace, "threads/t1")
+}
+
+fn entry(name: str, kind: zlo.client.pages.ProjectFsEntryKind) -> zlo.client.pages.ProjectFsEntry {
+    zlo.client.pages.ProjectFsEntry { name: name.clone(), path: name.clone(), kind: .Known(kind) }
+}
+
+test "folders come first and names sort whatever their case" {
+    let sorted = in_order([entry("b.md", .File), entry("Zoo", .Directory), entry("A.md", .File), entry("art", .Directory)])
+    assert std.text.join([e.name.clone() for e in sorted], " ") == "art Zoo A.md b.md"
+}
+
+test "a late listing of a folder that was left is dropped" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.State.new(zlo.prefs.Prefs {}, zlo.client.thread_stream.StreamLane.new())
+        s.files.started = true
+        on(mut s, .Go { mount: .Workspace, path: "src" })
+        on(mut s, .Listed { mount: .Workspace, path: "", got: .Ok([entry("old", .File)]) })
+        assert s.files.entries.is_empty()
+        on(mut s, .Listed { mount: .Workspace, path: "src", got: .Ok([entry("new", .File)]) })
+        assert s.files.entries.len() == 1
+        on(mut s, .Pick { ix: 0 })
+        let picked = s.files.selected.clone()
+        assert picked == "new"
+    }
+}

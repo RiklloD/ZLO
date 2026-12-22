@@ -1,0 +1,196 @@
+/// Operator, Logs: the engine's log, which it keeps in memory, newest line first, by level and
+/// target, with older lines on request.
+namespace zlo.operator.logs
+
+pub struct Part {
+    pub entries: Vec<zlo.client.operator.RebornLogEntry> = []
+    pub next_cursor: Option<str> = .None
+    pub source: str = ""
+    pub level: Option<zlo.client.operator.RebornLogLevel> = .None
+    /// Only this run's lines.
+    pub run: str = ""
+    pub target: str = ""
+    /// Goes up with every read, so a slower, older answer is dropped.
+    pub turn: u64 = 0
+    pub loading: bool = false
+    pub loaded: bool = false
+    pub error: str = ""
+    /// The page's rows: its head, a row for each line, and the button for older ones.
+    pub feed: zlo.kit.Feed = zlo.kit.Feed.from_top()
+    pub marked: Marked = Marked {}
+}
+
+/// The line whose words are being selected, by its id.
+pub struct Marked { pub id: str = "", pub text: zlo.kit.Editor = zlo.kit.Editor.of("") }
+
+pub enum Msg {
+    /// The newest lines, or the ones after `cursor`.
+    Load { cursor: Option<str> }
+    Read { turn: u64, older: bool, got: Result<zlo.client.operator.RebornOperatorCommandPlaneResponse, zlo.client.Failure> }
+    Level { level: Option<zlo.client.operator.RebornLogLevel> }
+    Target { text: str }
+    AllRuns
+    Scroll { dy: f32 }
+    Line { id: str, say: zlo.kit.EditorSay }
+}
+
+pub enum Job { Read { turn: u64, older: bool, query: zlo.client.operator.RebornOperatorLogsQuery } }
+
+priv const PAGE: u32 = 100
+priv const LEVELS: [(Option<zlo.client.operator.RebornLogLevel>, str); 6] = [
+    (.None, "All"), (.Some(.Error), "Error"), (.Some(.Warn), "Warn"), (.Some(.Info), "Info"), (.Some(.Debug), "Debug"), (.Some(.Trace), "Trace")
+]
+
+fn query(p: Part, cursor: Option<str>) -> zlo.client.operator.RebornOperatorLogsQuery {
+    zlo.client.operator.RebornOperatorLogsQuery {
+        limit: .Some(PAGE), cursor: cursor.clone(), level: p.level, target: zlo.client.words.worded(p.target.trim()), run_id: zlo.client.words.worded(p.run)
+    }
+}
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Load { cursor } => {
+            s.operator.logs.turn += 1
+            s.operator.logs.loading = true
+            let job: Job = .Read { turn: s.operator.logs.turn, older: cursor.is_some(), query: query(s.operator.logs, cursor) }
+            s.run("operator-logs", .Operator(.Logs(move job)))
+        }
+        .Read { turn, older, got } => {
+            if turn != s.operator.logs.turn { return }
+            s.operator.logs.loading = false
+            s.operator.logs.loaded = true
+            match move got {
+                .Ok(r) => match r.logs {
+                    .Some(page) => {
+                        if !older { s.operator.logs.entries = [] }
+                        for e in page.entries { s.operator.logs.entries.push(e.clone()) }
+                        s.operator.logs.next_cursor = page.next_cursor.clone()
+                        s.operator.logs.source = page.source.clone()
+                        s.operator.logs.error = ""
+                        s.operator.logs.sync()
+                    }
+                    .None => s.operator.logs.error = r.message.clone()
+                }
+                .Err(f) => s.operator.logs.error = f.message.clone()
+            }
+        }
+        .Level { level } => { s.operator.logs.level = level; on(mut s, .Load { cursor: .None }) }
+        .Target { text } => s.operator.logs.target = text
+        .AllRuns => { s.operator.logs.run = ""; on(mut s, .Load { cursor: .None }) }
+        .Scroll { dy } => s.operator.logs.feed.scroll(dy)
+        .Line { id, say } => {
+            let text = ""
+            for e in s.operator.logs.entries { if e.id == id { text = e.message.clone() } }
+            mark(mut s.operator.logs.marked, mut s.acts, id, text, move say)
+        }
+    }
+}
+
+/// Selecting and copying in the line `id`, which says `text`.
+pub fn mark(mut m: Marked, mut acts: Vec<zlo.Act>, id: str, text: str, move say: zlo.kit.EditorSay) {
+    if say is .Edit(.Focus { on: false }) { if m.id == id { m = Marked {} }; return }
+    if m.id != id { m = Marked { id: id.clone(), text: zlo.pages.reading.of(text) } }
+    zlo.pages.reading.apply(mut m.text, mut acts, move say)
+}
+
+pub fn Part.sync(mut p: Part) {
+    let keys: Vec<str> = ["head"]
+    for e in p.entries { keys.push("log-${e.id}") }
+    if p.next_cursor.is_some() { keys.push("older") }
+    p.feed.sync(keys)
+}
+
+pub fn run(move job: Job, c: zlo.client.Client, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.client.Wire, zlo.host.Pipe } {
+    let .Read { turn, older, query } = move job
+    let got: Result<zlo.client.operator.RebornOperatorCommandPlaneResponse, zlo.client.Failure> = try { .Ok(zlo.client.operator.logs(c, query)?) } catch { f => .Err(f) }
+    let _ = zlo.crew.tell(msgs, wake, .Operator(.Logs(.Read { turn, older, got })))
+}
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
+    let l = s.l
+    let o = s.operator.logs
+    let side = std.num.max<f32>((w - zlo.pages.column(w)) * 0.5, 0.0)
+    let last = o.feed.keys.len()
+    v.col("operator", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: zlo.frame.BAND } }) { mut v =>
+        zlo.kit.feed(mut v, "rows", o.feed) { mut v, i =>
+            v.col("row", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: side, top: if i == 0 { 28.0 } else { 0.0 }, right: side, bottom: if i + 1 == last { 48.0 } else { 0.0 } } }) { mut v =>
+                if i == 0 { head(s, mut v, w) }
+                else if i <= o.entries.len() { line(mut v, l, o.entries[i - 1], o.marked, s.zone_ms, zlo.pages.column(w), { id, move say => .Operator(.Logs(.Line { id: id.clone(), say })) }) }
+                else if o.next_cursor is .Some(cursor) {
+                    v.row("older", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { top: 8.0 } }) { mut v =>
+                        zlo.pages.button(mut v, l, "b", zlo.pages.Press { label: "Load older", look: .Ghost, loading: o.loading, on: .Some(l.p.bg) }, .Operator(.Logs(.Load { cursor: .Some(cursor.clone()) })))
+                    }
+                }
+            }
+        }
+    }
+    v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.Operator(.Logs(.Scroll { dy }))) } else { .Pass } }
+}
+
+/// The page's head and what narrows the log.
+fn head(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
+    let l = s.l
+    let o = s.operator.logs
+    zlo.operator.top(s, mut v, w)
+    v.col("panel", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { bottom: 8.0 } }) { mut v =>
+        zlo.pages.error(mut v, l, o.error)
+        v.row("narrow", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            v.row("levels", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
+                for (level, name) in LEVELS { zlo.pages.button(mut v, l, "l-$name", zlo.pages.Press { small: true, ..zlo.pages.press.choice(name, level == o.level, l.p.bg) }, .Operator(.Logs(.Level { level }))) }
+            }
+            zlo.kit.plain.input(mut v, l, "target", zlo.kit.plain.Input { hint: "Target contains, e.g. ironclaw_llm (Enter)" }, o.target, .Some(.Operator(.Logs(.Load { cursor: .None }))), { move text => .Operator(.Logs(.Target { text })) })
+        }
+        if !o.run.is_empty() {
+            v.row("run", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                zlo.kit.line(mut v, l, "t", "Run ${short_id(o.run)}…", l.xs())
+                zlo.pages.button(mut v, l, "all", zlo.pages.Press { label: "All runs", look: .Ghost, small: true, on: .Some(l.p.bg) }, .Operator(.Logs(.AllRuns)))
+            }
+        }
+        if !o.source.is_empty() { zlo.pages.muted(mut v, l, "source", "Newest first. Source: ${o.source}. The ring is in memory and starts empty when the gateway restarts.") }
+        if !o.loaded { zlo.kit.spinner(mut v, "loading", 16.0, l.p.muted) }
+        if o.loaded && o.entries.is_empty() && o.error.is_empty() { zlo.pages.empty(mut v, l, "No log lines match.") }
+    }
+}
+
+pub fn short_id(id: str) -> str { if zlo.client.words.char_start(id, 8) is .Some(at) { id[0..at].clone() } else { id.clone() } }
+
+/// "12:02:03.120", in local time.
+pub fn clock(ms: i64, zone_ms: i64, thousandths: bool) -> str {
+    let t = std.time.format_civil(std.time.utc(std.time.Timestamp { ns: (ms + zone_ms) * 1_000_000 }), "%H:%M:%S")
+    if !thousandths { return t }
+    let rest = ((ms % 1_000 + 1_000) % 1_000).to_u64()
+    "$t.${if rest < 10 { "00" } else if rest < 100 { "0" } else { "" }}$rest"
+}
+
+/// One line of a log, `w` wide. The inspector lists a thread's the same way.
+pub fn line(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, e: zlo.client.operator.RebornLogEntry, marked: Marked, zone_ms: i64, w: f32, send: |str, move zlo.kit.EditorSay| -> zlo.Msg) {
+    let p = l.p
+    let (name, ink) = match e.level.known() {
+        .Some(.Error) => ("ERROR", p.danger)
+        .Some(.Warn) => ("WARN", p.warning)
+        .Some(.Info) => ("INFO", p.text)
+        .Some(.Debug) => ("DEBUG", p.muted)
+        .Some(.Trace) => ("TRACE", p.muted)
+        .None => ("LOG", p.muted)
+    }
+    let mono = zlo.kit.Type { pt: 12.0, ..l.mono() }
+    v.col("log-${e.id}", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.col("in", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
+            v.row("about", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                zlo.kit.line(mut v, l, "at", clock(e.timestamp.ms, zone_ms, true), mono.tint(p.muted))
+                v.row("level", ui.Box { w: .Fixed { pt: 44.0 }, h: .Hug }) { mut v => zlo.kit.line(mut v, l, "t", name, mono.tint(ink)) }
+                zlo.kit.line_fill(mut v, l, "target", e.target, mono.tint(p.muted))
+            }
+            let mine = marked.id == e.id
+            let still = if mine { zlo.kit.Editor.of("") } else { zlo.pages.reading.of(e.message) }
+            zlo.pages.reading.draw(mut v, l, "said", if mine { marked.text } else { still }, "Log line", w, zlo.pages.reading.ALL, p.bg, { move say => send(e.id, move say) }, .Some(ink))
+        }
+        zlo.kit.hairline(mut v, "rule", p.border.on(p.bg))
+    }
+}
+
+/// Reads the rows' heights back after a layout. True to draw again.
+pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
+    let id = ui.Id.root().child("window").child("page").child("main").child("panel").child("operator").child("rows")
+    s.operator.logs.feed.measure(scene, id)
+}

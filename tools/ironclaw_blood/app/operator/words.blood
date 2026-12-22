@@ -1,0 +1,56 @@
+/// The engine's readiness checks in the person's words. The engine speaks to whoever hosts ZLO for
+/// others: on a computer of one's own its "dev-only profile" is the normal way to run, and no fault.
+namespace zlo.operator.words
+
+/// One line of the readiness card.
+@derive(std.Eq, std.Show)
+pub struct Line {
+    pub id: str
+    pub name: str
+    pub says: str
+    pub fix: str
+    pub state: zlo.client.operator.RebornOperatorStatusState
+}
+
+/// What a part is for, and what it says while it is well.
+fn part(id: str) -> Option<(str, str)> {
+    .Some(match id {
+        "runtime" => ("Agents", "Threads can run here.")
+        "storage" => ("Saved work", "Threads, settings and history are kept.")
+        "secrets" => ("Keys and sign-ins", "They can be stored and used.")
+        "provider_model" => ("Models", "Threads can call a model.")
+        "webui" => ("This app's connection", "Apps and phones can connect.")
+        "trigger_poller" => ("Schedules", "Automations start on time.")
+        "channels" => ("Channels", "")
+        "extensions" => ("Plugins", "")
+        _ => return .None
+    })
+}
+
+priv const DEV_ONLY: str = "reason=dev-only-profile"
+
+/// A check of a kind this version does not know is worth a look, not an alarm.
+fn state_of(c: zlo.client.operator.RebornOperatorStatusCheck) -> zlo.client.operator.RebornOperatorStatusState { c.status.known() ?? .Degraded }
+
+/// The checks worth reading, and how they are together.
+pub fn lines(checks: [zlo.client.operator.RebornOperatorStatusCheck]) -> (zlo.client.operator.RebornOperatorStatusState, Vec<Line>) {
+    // ZLO runs for one person, on their own computer.
+    let personal = checks.any({ c => c.summary.contains(DEV_ONLY) })
+    let out: Vec<Line> = []
+    for c in checks {
+        let is = state_of(c)
+        // Nothing looks after these yet: no news about this computer.
+        if is is .Unsupported || personal && c.summary.contains(DEV_ONLY) { continue }
+        // Kept for one person, not hosted: that is all "degraded" says.
+        let state: zlo.client.operator.RebornOperatorStatusState = if personal && c.id == "runtime" && is is .Degraded { .Ready } else { is }
+        let known = part(c.id)
+        let (name, well): (str, str) = if known is .Some(k) { (k.0.clone(), k.1.clone()) } else { (c.id.replace("_", " "), "") }
+        let ready = state is .Ready
+        out.push(Line { id: c.id.clone(), name, says: if ready && !well.is_empty() { well } else { c.summary.clone() }, fix: if ready { "" } else { (c.remediation ?? "").clone() }, state })
+    }
+    let overall: zlo.client.operator.RebornOperatorStatusState = .Ready
+    for l in out { if rank(l.state) > rank(overall) { overall = l.state } }
+    (overall, out)
+}
+
+fn rank(s: zlo.client.operator.RebornOperatorStatusState) -> u8 { match s { .Blocked => 3, .NotConfigured => 2, .Degraded => 1, .Ready | .Unsupported => 0 } }

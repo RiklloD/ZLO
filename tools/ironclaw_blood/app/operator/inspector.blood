@@ -1,0 +1,315 @@
+/// Operator, Inspector: pick a conversation and one of its runs, then see its model calls, tools,
+/// activity, token counts, the exact prompt and the thread's log lines. "Follow live" reads the run
+/// again whenever the engine says it changed. The engine keeps this in memory for a few recent runs.
+namespace zlo.operator.inspector
+
+pub struct Part {
+    pub threads: Vec<zlo.client.wire.ThreadSummary> = []
+    pub loaded: bool = false
+    pub thread: str = ""
+    pub runs: Vec<Run> = []
+    pub run: str = ""
+    pub snapshot: Snapshot = .Reading
+    pub prompt: Prompt = .Hidden
+    pub tool: Option<Tool> = .None
+    pub logs: Option<Vec<zlo.client.operator.RebornLogEntry>> = .None
+    pub marked: zlo.operator.logs.Marked = zlo.operator.logs.Marked {}
+    /// A snapshot is being read, and another was asked for meanwhile.
+    pub fetching: bool = false
+    pub dirty: bool = false
+    pub live: bool = false
+    pub live_note: str = ""
+    /// Goes up with every stream started or ended, so the last words of an ended one are dropped.
+    pub turn: u64 = 0
+    pub error: str = ""
+}
+
+@derive(std.Eq, std.Show)
+pub struct Run { pub id: str, pub at: Option<zlo.client.Stamp> }
+
+/// `Gone`: the engine kept nothing for this run.
+pub enum Snapshot { Reading, Gone, Here(zlo.client.inspector.DiagnosticSnapshot) }
+
+pub enum Prompt { Hidden, Failed { why: str }, Gone, Here { about: zlo.client.inspector.PromptDiagnostic, text: zlo.kit.Editor } }
+
+/// One tool's details, read when it is opened.
+pub struct Tool { pub id: str, pub detail: Detail }
+
+pub enum Detail { Reading, Gone, Failed { why: str }, Here { parts: Vec<(str, zlo.kit.Editor)> } }
+
+pub enum Msg {
+    Threads(Result<zlo.client.wire.ThreadPage, zlo.client.Failure>)
+    PickThread { id: str }
+    Runs { thread: str, got: Result<Vec<Run>, zlo.client.Failure> }
+    Logs { thread: str, got: Result<Vec<zlo.client.operator.RebornLogEntry>, zlo.client.Failure> }
+    PickRun { id: str }
+    Snapshot { thread: str, run: str, got: Result<Option<zlo.client.inspector.DiagnosticSnapshot>, zlo.client.Failure> }
+    ShowPrompt
+    Prompt { run: str, got: Result<Option<zlo.client.inspector.PromptDiagnostic>, zlo.client.Failure> }
+    ToggleTool { id: str }
+    Tool { run: str, id: str, got: Result<Option<zlo.client.inspector.ToolExecutionDiagnostic>, zlo.client.Failure> }
+    Live { on: bool }
+    Signal { turn: u64, is: Signal }
+    OpenThread
+    Line { id: str, say: zlo.kit.EditorSay }
+    PromptText(zlo.kit.EditorSay)
+    ToolText { ix: u64, say: zlo.kit.EditorSay }
+}
+
+pub enum Signal { Status(zlo.client.StreamStatus), Changed, Ended(zlo.client.StreamEnd) }
+
+pub enum Job {
+    Threads
+    Runs { thread: str }
+    Logs { thread: str }
+    Snapshot { thread: str, run: str }
+    Prompt { thread: str, run: str }
+    Tool { thread: str, run: str, id: str }
+    Follow { turn: u64, thread: str, run: str }
+}
+
+/// The note while the stream follows the run.
+pub const FOLLOWING: str = "Following live"
+
+priv const THREADS: u64 = 30
+priv const TIMELINE: u64 = 200
+priv const THREAD_LOGS: u32 = 50
+
+fn ask(mut s: zlo.State, key: str, move job: Job) { s.run(key, .Operator(.Inspector(move job))) }
+
+pub fn refresh(mut s: zlo.State) {
+    ask(mut s, "inspector-threads", .Threads)
+    if !s.operator.inspector.thread.is_empty() { read_thread(mut s) }
+    fetch(mut s)
+}
+
+priv fn read_thread(mut s: zlo.State) {
+    let thread = s.operator.inspector.thread.clone()
+    ask(mut s, "inspector-runs", .Runs { thread })
+    ask(mut s, "inspector-logs", .Logs { thread: s.operator.inspector.thread.clone() })
+}
+
+/// Ends the stream, which frees its place at the engine.
+fn stop(mut s: zlo.State) {
+    s.operator.inspector.live = false
+    s.operator.inspector.live_note = ""
+    s.operator.inspector.turn += 1
+    s.stop("inspector-live")
+}
+
+fn clear_run(mut s: zlo.State) {
+    s.operator.inspector.snapshot = .Reading
+    s.operator.inspector.prompt = .Hidden
+    s.operator.inspector.tool = .None
+}
+
+fn pick(mut s: zlo.State, run: str) {
+    stop(mut s)
+    s.operator.inspector.run = run.clone()
+    clear_run(mut s)
+    fetch(mut s)
+}
+
+/// Reads the run, one read at a time; what changes during one is read after it.
+fn fetch(mut s: zlo.State) {
+    let (thread, run) = (s.operator.inspector.thread.clone(), s.operator.inspector.run.clone())
+    if thread.is_empty() || run.is_empty() { return }
+    if s.operator.inspector.fetching { s.operator.inspector.dirty = true; return }
+    s.operator.inspector.fetching = true
+    ask(mut s, "", .Snapshot { thread, run })
+}
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Threads(got) => match move got {
+            .Ok(page) => { s.operator.inspector.threads = page.threads.clone(); s.operator.inspector.loaded = true }
+            .Err(f) => s.operator.inspector.error = f.message.clone()
+        }
+        .PickThread { id } => {
+            stop(mut s)
+            s.operator.inspector.thread = id
+            s.operator.inspector.run = ""
+            s.operator.inspector.runs = []
+            s.operator.inspector.logs = .None
+            clear_run(mut s)
+            read_thread(mut s)
+        }
+        .Runs { thread, got } => {
+            if thread != s.operator.inspector.thread { return }
+            match move got {
+                .Ok(runs) => {
+                    s.operator.inspector.runs = move runs
+                    if s.operator.inspector.run.is_empty() && !s.operator.inspector.runs.is_empty() {
+                        let first = s.operator.inspector.runs[0].id.clone()
+                        pick(mut s, first)
+                    }
+                }
+                .Err(f) => s.operator.inspector.error = f.message.clone()
+            }
+        }
+        .Logs { thread, got } => {
+            if thread != s.operator.inspector.thread { return }
+            match move got { .Ok(lines) => s.operator.inspector.logs = .Some(move lines), .Err(f) => s.operator.inspector.error = f.message.clone() }
+        }
+        .PickRun { id } => pick(mut s, id)
+        .Snapshot { thread, run, got } => {
+            s.operator.inspector.fetching = false
+            if thread == s.operator.inspector.thread && run == s.operator.inspector.run {
+                match move got {
+                    .Ok(found) => { s.operator.inspector.snapshot = if move found is .Some(x) { .Here(move x) } else { .Gone }; s.operator.inspector.error = "" }
+                    .Err(f) => s.operator.inspector.error = f.message.clone()
+                }
+            }
+            if s.operator.inspector.dirty { s.operator.inspector.dirty = false; fetch(mut s) }
+        }
+        .ShowPrompt => {
+            let (thread, run) = (s.operator.inspector.thread.clone(), s.operator.inspector.run.clone())
+            ask(mut s, "inspector-prompt", .Prompt { thread, run })
+        }
+        .Prompt { run, got } => {
+            if run != s.operator.inspector.run { return }
+            s.operator.inspector.prompt = match move got {
+                .Ok(.Some(about)) => { let text = zlo.pages.reading.of(about.reconstructed_prompt.content); .Here { about, text } }
+                .Ok(.None) => .Gone
+                .Err(f) => .Failed { why: f.message.clone() }
+            }
+        }
+        .ToggleTool { id } => {
+            if s.operator.inspector.tool is .Some(t) && t.id == id { s.operator.inspector.tool = .None; return }
+            s.operator.inspector.tool = .Some(Tool { id: id.clone(), detail: .Reading })
+            let (thread, run) = (s.operator.inspector.thread.clone(), s.operator.inspector.run.clone())
+            ask(mut s, "inspector-tool", .Tool { thread, run, id })
+        }
+        .Tool { run, id, got } => {
+            let open = s.operator.inspector.tool is .Some(t) && t.id == id
+            if !open || run != s.operator.inspector.run { return }
+            let detail: Detail = match move got {
+                .Ok(.Some(x)) => .Here { parts: parts_of(x) }
+                .Ok(.None) => .Gone
+                .Err(f) => .Failed { why: f.message.clone() }
+            }
+            s.operator.inspector.tool = .Some(Tool { id, detail })
+        }
+        .Live { on: wanted } => {
+            stop(mut s)
+            if !wanted { return }
+            let (thread, run) = (s.operator.inspector.thread.clone(), s.operator.inspector.run.clone())
+            if thread.is_empty() || run.is_empty() { return }
+            s.operator.inspector.live = true
+            s.operator.inspector.live_note = "Connecting"
+            let turn = s.operator.inspector.turn
+            ask(mut s, "inspector-live", .Follow { turn, thread, run })
+        }
+        .Signal { turn, is } => {
+            if !s.operator.inspector.live || turn != s.operator.inspector.turn { return }
+            match move is {
+                .Status(st) => {
+                    let back = st is .Live
+                    s.operator.inspector.live_note = if back { FOLLOWING.clone() } else { "Connecting" }
+                    // What changed before the stream was there is read now.
+                    if back { fetch(mut s) }
+                }
+                .Changed => fetch(mut s)
+                .Ended(end) => {
+                    s.operator.inspector.live = false
+                    s.operator.inspector.live_note = match end {
+                        .Superseded => ""
+                        .Unsupported => "Live updates stopped: this engine has no live updates"
+                        .Closed(why) => if why.is_empty() { "" } else { "Live updates stopped: $why" }
+                    }
+                }
+            }
+        }
+        .OpenThread => { let id = s.operator.inspector.thread.clone(); zlo.pages.leave.to_thread(mut s, id) }
+        .Line { id, say } => {
+            let text = ""
+            if s.operator.inspector.logs is .Some(lines) { for e in lines { if e.id == id { text = e.message.clone() } } }
+            zlo.operator.logs.mark(mut s.operator.inspector.marked, mut s.acts, id, text, move say)
+        }
+        .PromptText(say) => {
+            let taken = std.mem.replace(mut s.operator.inspector.prompt, .Hidden)
+            match move taken {
+                .Here { about, text } => {
+                    let e = move text
+                    zlo.pages.reading.apply(mut e, mut s.acts, move say)
+                    s.operator.inspector.prompt = .Here { about, text: move e }
+                }
+                other => s.operator.inspector.prompt = move other
+            }
+        }
+        .ToolText { ix, say } => {
+            let taken = std.mem.replace(mut s.operator.inspector.tool, .None)
+            let .Some(t) = move taken else { return }
+            let Tool { id, detail } = move t
+            match move detail {
+                .Here { parts } => {
+                    let all = move parts
+                    if ix < all.len() { zlo.pages.reading.apply(mut all[ix].1, mut s.acts, move say) }
+                    s.operator.inspector.tool = .Some(Tool { id, detail: .Here { parts: move all } })
+                }
+                other => s.operator.inspector.tool = .Some(Tool { id, detail: move other })
+            }
+        }
+    }
+}
+
+fn parts_of(x: zlo.client.inspector.ToolExecutionDiagnostic) -> Vec<(str, zlo.kit.Editor)> {
+    let out: Vec<(str, zlo.kit.Editor)> = []
+    if x.arguments is .Some(a) { out.push(("Arguments", zlo.pages.reading.of(a.content))) }
+    if x.result is .Some(r) { out.push((if r.truncated { "Result (cut)" } else { "Result" }, zlo.pages.reading.of(r.content))) }
+    if x.failure_summary is .Some(f) { out.push(("Failure", zlo.pages.reading.of(f.content))) }
+    out
+}
+
+/// Each run once, newest first, with the first time it is seen at.
+fn runs_of(messages: [(Option<str>, Option<zlo.client.Stamp>)]) -> Vec<Run> {
+    let out: Vec<Run> = []
+    for (id, at) in messages {
+        let .Some(run) = id else { continue }
+        let seen = false
+        for i in 0..out.len() { if out[i].id == run { seen = true; if out[i].at.is_none() { out[i].at = at } } }
+        if !seen { out.push(Run { id: run.clone(), at }) }
+    }
+    [out[out.len() - 1 - i].clone() for i in 0..out.len()]
+}
+
+fn named(page: zlo.client.wire.TimelinePage) -> Vec<(Option<str>, Option<zlo.client.Stamp>)> { [(m.turn_run_id.clone(), m.created_at) for m in page.messages] }
+
+pub fn run(move job: Job, c: zlo.client.Client, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.client.Wire, zlo.host.Pipe } {
+    match move job {
+        .Threads => {
+            let got: Result<zlo.client.wire.ThreadPage, zlo.client.Failure> = try { .Ok(zlo.client.threads.list_threads(c, THREADS, .None)?) } catch { f => .Err(f) }
+            tell(msgs, wake, .Threads(move got))
+        }
+        // The runs are those the thread's messages name.
+        .Runs { thread } => {
+            let got: Result<Vec<Run>, zlo.client.Failure> = try { .Ok(runs_of(named(zlo.client.threads.timeline(c, thread, TIMELINE)?))) } catch { f => .Err(f) }
+            tell(msgs, wake, .Runs { thread, got })
+        }
+        .Logs { thread } => {
+            let q = zlo.client.operator.RebornOperatorLogsQuery { limit: .Some(THREAD_LOGS), thread_id: .Some(thread.clone()) }
+            let got: Result<Vec<zlo.client.operator.RebornLogEntry>, zlo.client.Failure> = try { .Ok(zlo.client.operator.thread_logs(c, q)?.entries.clone()) } catch { f => .Err(f) }
+            tell(msgs, wake, .Logs { thread, got })
+        }
+        .Snapshot { thread, run: id } => {
+            let got: Result<Option<zlo.client.inspector.DiagnosticSnapshot>, zlo.client.Failure> = try { .Ok(zlo.client.inspector.snapshot(c, thread, id)?) } catch { f => .Err(f) }
+            tell(msgs, wake, .Snapshot { thread, run: id, got })
+        }
+        .Prompt { thread, run: id } => {
+            let got: Result<Option<zlo.client.inspector.PromptDiagnostic>, zlo.client.Failure> = try { .Ok(zlo.client.inspector.prompt(c, thread, id)?) } catch { f => .Err(f) }
+            tell(msgs, wake, .Prompt { run: id, got })
+        }
+        .Tool { thread, run: of, id } => {
+            let got: Result<Option<zlo.client.inspector.ToolExecutionDiagnostic>, zlo.client.Failure> = try { .Ok(zlo.client.inspector.tool(c, thread, of, id)?) } catch { f => .Err(f) }
+            tell(msgs, wake, .Tool { run: of, id, got })
+        }
+        .Follow { turn, thread, run: id } => {
+            let end = zlo.client.inspector.follow(c, thread, id, cancel,
+                { st => zlo.crew.tell(msgs, wake, .Operator(.Inspector(.Signal { turn, is: .Status(st) }))) },
+                { => zlo.crew.tell(msgs, wake, .Operator(.Inspector(.Signal { turn, is: .Changed }))) })
+            tell(msgs, wake, .Signal { turn, is: .Ended(end) })
+        }
+    }
+}
+
+fn tell(msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, move msg: Msg) needs { zlo.host.Pipe } { let _ = zlo.crew.tell(msgs, wake, .Operator(.Inspector(move msg))) }

@@ -1,39 +1,167 @@
-/// The Projects page.
+/// Projects: list, create, archive, restore and delete. Shown only where the gateway offers them.
 namespace zlo.projects
 
 /// What this area remembers. Lives in `State.projects`.
 pub struct Part {
-    pub opened: bool = false
+    pub items: Vec<zlo.client.pages.RebornProjectInfo> = []
+    pub show_archived: bool = false
+    pub name: str = ""
+    pub about: zlo.kit.Editor = zlo.kit.Editor.of("")
+    pub creating: bool = false
+    pub loaded: bool = false
+    pub error: str = ""
+    pub confirm_delete: str = ""
 }
 
-pub enum Msg { Opened }
+pub enum Msg {
+    Refresh
+    Read(Result<zlo.client.pages.RebornListProjectsResponse, zlo.client.Failure>)
+    Name { text: str }
+    About(zlo.kit.EditorSay)
+    Paste { text: str }
+    Create
+    Created(Result<zlo.client.pages.RebornProjectResponse, zlo.client.Failure>)
+    ShowArchived
+    SetState { id: str, state: zlo.client.pages.RebornProjectState }
+    Changed(Result<zlo.client.pages.RebornProjectResponse, zlo.client.Failure>)
+    AskDelete { id: str }
+    Delete { id: str }
+    Deleted { id: str, why: Option<str> }
+}
 
-pub enum Job { None }
+pub enum Job {
+    Read
+    Create { name: str, about: str }
+    SetState { id: str, state: zlo.client.pages.RebornProjectState }
+    Delete { id: str }
+}
 
 /// The menus and popovers this area opens (`zlo.pop.What`).
 @derive(Eq, Show) pub enum Menu { None }
 
 pub fn on(mut s: zlo.State, move msg: Msg) {
-    match move msg { .Opened => s.projects.opened = true }
+    match move msg {
+        .Refresh => s.run("projects", .Projects(.Read))
+        .Read(got) => {
+            match move got {
+                .Ok(page) => { s.projects.items = page.projects.clone(); s.projects.error = "" }
+                .Err(f) => s.projects.error = f.message.clone()
+            }
+            s.projects.loaded = true
+        }
+        .Name { text } => s.projects.name = text
+        .About(say) => zlo.pages.note.apply(mut s.projects.about, mut s.acts, mut s.focus, zlo.pages.place.of("projects", ["new-project", "foot", "create", "hit"]), move say)
+        .Paste { text } => on(mut s, .About(.Edit(.Insert { text })))
+        .Create => {
+            let name = s.projects.name.trim().clone()
+            if name.is_empty() || s.projects.creating { return }
+            s.projects.creating = true
+            s.run("", .Projects(.Create { name, about: s.projects.about.text.trim() }))
+        }
+        .Created(got) => {
+            s.projects.creating = false
+            match move got {
+                // Emptied only now that the gateway has it, so a failure keeps the words.
+                .Ok(r) => {
+                    s.projects.items.insert(0, r.project.clone()) catch { std.NotFound { .. } => {} }
+                    s.projects.error = ""
+                    s.projects.name = ""
+                    s.projects.about.clear()
+                }
+                .Err(f) => s.projects.error = f.message.clone()
+            }
+        }
+        .ShowArchived => s.projects.show_archived = !s.projects.show_archived
+        .SetState { id, state } => s.run("", .Projects(.SetState { id, state }))
+        .Changed(got) => match move got {
+            .Ok(r) => for i in 0..s.projects.items.len() { if s.projects.items[i].project_id == r.project.project_id { s.projects.items[i] = r.project.clone() } }
+            .Err(f) => s.projects.error = f.message.clone()
+        }
+        .AskDelete { id } => s.projects.confirm_delete = id
+        .Delete { id } => { s.projects.confirm_delete = ""; s.run("", .Projects(.Delete { id })) }
+        .Deleted { id, why } => if move why is .Some(words) { s.projects.error = words } else { s.projects.items.retain { p => p.project_id != id } }
+    }
 }
 
 /// Runs on a worker; answers with messages (`zlo.crew.tell`).
 pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
-    let _ = c
     let _ = cancel
-    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+    let .Some(client) = c else { return }
+    match move job {
+        .Read => {
+            let got: Result<zlo.client.pages.RebornListProjectsResponse, zlo.client.Failure> = try { .Ok(zlo.client.pages.list_projects(client)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Projects(.Read(move got)))
+        }
+        .Create { name, about } => {
+            let got: Result<zlo.client.pages.RebornProjectResponse, zlo.client.Failure> = try { .Ok(zlo.client.pages.create_project(client, name, about)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Projects(.Created(move got)))
+        }
+        .SetState { id, state } => {
+            let got: Result<zlo.client.pages.RebornProjectResponse, zlo.client.Failure> = try { .Ok(zlo.client.pages.set_project_state(client, id, state)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Projects(.Changed(move got)))
+        }
+        .Delete { id } => {
+            let why: Option<str> = try { zlo.client.pages.delete_project(client, id)?; .None } catch { zlo.client.Failure { message, .. } => .Some(message) }
+            let _ = zlo.crew.tell(msgs, wake, .Projects(.Deleted { id, why }))
+        }
+    }
 }
 
 /// One of its pages came to the front.
 pub fn opened(mut s: zlo.State, page: zlo.Page) {
     let _ = page
-    on(mut s, .Opened)
+    on(mut s, .Refresh)
 }
+
+fn is_archived(x: zlo.client.pages.RebornProjectInfo) -> bool { x.state.known() is .Some(.Archived) }
+
+fn plate(l: zlo.kit.Look) -> ui.Color { zlo.pages.card_fill(l.p, l.p.bg) }
 
 /// Draws the page that is open, in a main area `w` by `h`.
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
     let _ = h
-    zlo.pages.page(mut v, "projects", w) { mut v => zlo.pages.header(mut v, s.l, zlo.nav.label(s.page), "", { mut v => zlo.kit.gap_w(mut v, "none", 0.0) }) }
+    let l = s.l
+    let p = s.projects
+    let archived: u64 = 0
+    for x in p.items { if is_archived(x) { archived += 1 } }
+    let room = zlo.pages.column(w) - 24.0
+    zlo.pages.page(mut v, "projects", w) { mut v =>
+        zlo.pages.header(mut v, l, "Projects", "") { mut v =>
+            if archived > 0 { zlo.pages.button(mut v, l, "archived", zlo.pages.Press { label: if p.show_archived { "Hide archived" } else { "Show archived ($archived)" }, look: .Ghost, on: .Some(l.p.bg) }, .Projects(.ShowArchived)) }
+            zlo.pages.refresh(mut v, l, false, .Projects(.Refresh))
+        }
+        zlo.pages.error(mut v, l, p.error)
+        zlo.pages.card(mut v, l, "new-project", l.p.bg) { mut v =>
+            zlo.kit.line_fill(mut v, l, "t", "New project", l.sm().semibold())
+            zlo.kit.plain.input(mut v, l, "name", zlo.kit.plain.Input { hint: "Project name", on: .Some(plate(l)) }, p.name, .Some(.Projects(.Create)), { move text => .Projects(.Name { text }) })
+            zlo.pages.note.draw(mut v, l, "about", p.about, zlo.pages.note.Note { label: "What is it for?", hint: "What is it for? (optional)", w: room, min: 1, max: 4, mono: false, on: .Some(plate(l)) }, { move say => .Projects(.About(move say)) })
+            v.row("foot", ui.Box { w: .Fill, h: .Hug, justify: .End }) { mut v => zlo.pages.button(mut v, l, "create", zlo.pages.Press { label: "Create", look: .Primary, loading: p.creating }, .Projects(.Create)) }
+        }
+        let shown: Vec<u64> = []
+        for i in 0..p.items.len() { if p.show_archived || !is_archived(p.items[i]) { shown.push(i) } }
+        if p.loaded && shown.is_empty() { zlo.pages.empty(mut v, l, "No projects yet.") }
+        v.col("projects", ui.Box { w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets { top: 16.0 } }) { mut v => for i in shown { project(s, mut v, p.items[i]) } }
+    }
+}
+
+fn project(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.client.pages.RebornProjectInfo) {
+    let l = s.l
+    let gone = is_archived(x)
+    zlo.pages.card(mut v, l, "project-${x.project_id}", l.p.bg) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            zlo.kit.icon(mut v, "g", zlo.kit.glyphs.FOLDER_OPEN, 16.0, l.p.text)
+            zlo.kit.line_fill(mut v, l, "name", x.name, l.sm().sized(16.0).semibold())
+            if gone { zlo.pages.tag(mut v, l, "archived", "Archived", .Quiet, .Some(plate(l))) }
+            v.row("does", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                zlo.pages.icon_button(mut v, l, "state", if gone { zlo.kit.glyphs.UNDO_2 } else { zlo.kit.glyphs.INBOX }, if gone { "Restore" } else { "Archive" },
+                    .Projects(.SetState { id: x.project_id.clone(), state: if gone { .Active } else { .Archived } }), false, false, .Some(plate(l)))
+                if s.projects.confirm_delete == x.project_id { zlo.pages.button(mut v, l, "sure", zlo.pages.Press { label: "Delete?", look: .Danger, on: .Some(plate(l)) }, .Projects(.Delete { id: x.project_id.clone() })) }
+                else { zlo.pages.icon_button(mut v, l, "delete", zlo.kit.glyphs.TRASH_2, "Delete project", .Projects(.AskDelete { id: x.project_id.clone() }), false, false, .Some(plate(l))) }
+            }
+        }
+        if !x.description.trim().is_empty() { zlo.kit.para(mut v, l, "about", x.description, l.sm()) }
+        zlo.kit.line_fill(mut v, l, "made", "Created ${zlo.words.when(x.created_at.ms, s.zone_ms)}", l.xs())
+    }
 }
 
 /// The lines of menu `m`; none for a popover that `body` draws.

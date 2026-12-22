@@ -64,6 +64,7 @@ pub enum Msg {
     CopyShown
     Curl { id: str }
     OpenThread { id: str }
+    Paste { text: str }
     Form(zlo.automation_form.Msg)
 }
 
@@ -191,6 +192,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .CopyShown => s.automations.copied = ""
         .Curl { id } => if s.automations.show_curl.contains_str(id) { let _ = s.automations.show_curl.remove(id) } else { s.automations.show_curl.insert(id, true) }
         .OpenThread { id } => zlo.pages.leave.to_thread(mut s, id)
+        .Paste { text } => zlo.automation_form.paste(mut s, text)
         .Form(m) => zlo.automation_form.on(mut s, move m)
     }
 }

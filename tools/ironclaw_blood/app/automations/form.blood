@@ -192,6 +192,14 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
     }
 }
 
+/// Text from the clipboard, for the box that has the keyboard.
+pub fn paste(mut s: zlo.State, text: str) {
+    let .Some(f) = s.automations.form else { return }
+    // A name is one line.
+    let msg: Msg = if f.name.focused { .Name(.Edit(.Insert { text: zlo.client.words.one_line(text) })) } else { .Prompt(.Edit(.Insert { text: text.clone() })) }
+    on(mut s, move msg)
+}
+
 fn close(mut s: zlo.State) {
     s.automations.form = .None
     s.stop("automations-choices")

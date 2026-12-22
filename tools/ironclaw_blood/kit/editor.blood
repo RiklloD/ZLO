@@ -312,6 +312,10 @@ pub struct EditorLook {
     pub on: Option<ui.Color> = .None
     /// The placeholder's ink.
     pub ghost: Option<ui.Color> = .None
+    /// The text's ink; the interface's own when not said.
+    pub ink: Option<ui.Color> = .None
+    /// Text to read: the keyboard's place in it is not drawn.
+    pub still: bool = false
 }
 
 /// What the view reports: an edit, or a key the app answers itself.
@@ -336,7 +340,7 @@ pub fn editor<M>(mut v: ui.View<M>, l: Look, key: str, e: Editor, k: EditorLook,
     let (a, b) = e.span()
     let shown = if e.composing.is_empty() { e.text.clone() } else { "${e.text[0..a.to_u64()]}${e.composing}${e.text[b.to_u64()..]}" }
     let under = k.on ?? p.bg
-    let spans = pieces(e, move shown, face, pt, p.text)
+    let spans = pieces(e, move shown, face, pt, k.ink ?? p.text)
     let laid = lay(mut v, l, spans, k.width, line_h)
     let rows = std.num.clamp<u32>(laid.lines, k.min_lines, k.max_lines)
     let h = rows.to_f32() * line_h
@@ -355,7 +359,7 @@ pub fn editor<M>(mut v: ui.View<M>, l: Look, key: str, e: Editor, k: EditorLook,
             }
             let tints: Vec<Tinted> = if a != b { [Tinted { from: a, to: b, fill: tint(under, p.accent, 0.28) }] } else { [] }
             laid.paint(mut v, spans, p.hover.on(under), tints, 0.0, dy)
-            if e.focused && !k.disabled {
+            if e.focused && !k.disabled && !k.still {
                 let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(std.num.min<f32>(x, k.width - 1.5), dy + line.to_f32() * line_h + (line_h - pt * 1.3) * 0.5, 1.5, pt * 1.3), fill: p.text })
             }
         }
