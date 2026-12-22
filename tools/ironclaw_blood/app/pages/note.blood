@@ -1,0 +1,39 @@
+/// The pages' editor for longer text in the mono face: memory documents, SKILL.md.
+namespace zlo.pages.note
+
+pub struct Note {
+    /// Its accessible name.
+    pub label: str
+    /// How wide the whole box is, and between how many lines it grows with its text.
+    pub w: f32
+    pub min: u32 = 10
+    pub max: u32 = 36
+    pub on: Option<ui.Color> = .None
+}
+
+/// The box; give the keyboard to `key`/`text`.
+pub fn draw(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, e: zlo.kit.Editor, n: Note, send: |move zlo.kit.EditorSay| -> zlo.Msg) {
+    let p = l.p
+    let rim = if e.focused { p.focus() } else { zlo.kit.tint(n.on ?? zlo.pages.block_fill(p), p.text, 0.055) }
+    let st = v.style(ui.Style { bg: .Some(p.bg), border_w: 1.0, border: .Some(rim), radius: 6.0, corners: .Squircle })
+    v.col(key, ui.Box { style: st, w: .Fixed { pt: n.w }, h: .Hug, pad: ui.Insets.all(8.0) }) { mut v =>
+        let look = zlo.kit.EditorLook { label: n.label.clone(), width: n.w - 18.0, min_lines: n.min, max_lines: n.max, pt: 13.0, line_h: 17.5, mono: true, on: .Some(p.bg) }
+        zlo.kit.editor(mut v, l, "text", e, look, false, send)
+        v.describe(0, n.label)
+    }
+}
+
+/// Applies what the box reports; what only the window can do goes to `acts`. Tab moves on to
+/// `next`, as in every other field.
+pub fn apply(mut e: zlo.kit.Editor, mut acts: Vec<zlo.Act>, mut focus: Option<ui.Id>, next: ui.Id, move say: zlo.kit.EditorSay) {
+    match move say {
+        .Edit(edit) => match e.apply(move edit) {
+            .Copy { text } => acts.push(.Copy { text })
+            .Paste => acts.push(.Paste { to: .Page })
+            .Changed | .Nothing => {}
+        }
+        .Enter { .. } => { let _ = e.apply(.Insert { text: "\n" }) }
+        .Tab { .. } => focus = .Some(next)
+        .Escape | .Leave { .. } => {}
+    }
+}
