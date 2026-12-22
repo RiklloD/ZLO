@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""xdrive OUT.png BIN [--size WxH] [--env K=V]... [--args "..."] [--keep] -- STEP...
+Runs BIN in its own off-screen X server (software Vulkan) and performs steps:
+  sleep:S  move:X,Y  click:X,Y  rclick:X,Y  dbl:X,Y  down:X,Y  up:X,Y  type:TEXT  key:KEYSYM
+  wheel:N (N>0 down)  shot:FILE
+Prints the program's stderr/stdout tail."""
+import os, subprocess, sys, time, random
+a=sys.argv[1:]; out=a.pop(0); binp=os.path.abspath(a.pop(0))
+size="1440x900"; env=dict(os.environ); args=[]; steps=[]; keep=False
+while a:
+    x=a.pop(0)
+    if x=="--size": size=a.pop(0)
+    elif x=="--env": k,v=a.pop(0).split("=",1); env[k]=v
+    elif x=="--args": args=a.pop(0).split()
+    elif x=="--keep": keep=True
+    elif x=="--": steps=a; break
+W,H=size.split("x")
+d=random.randint(100,900)
+xv=subprocess.Popen(["Xvfb",f":{d}","-screen","0",f"{W}x{H}x24","-nolisten","tcp"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+env.update(DISPLAY=f":{d}",VK_ICD_FILENAMES="/usr/share/vulkan/icd.d/lvp_icd.x86_64.json"); env.pop("WAYLAND_DISPLAY",None)
+for _ in range(50):
+    if os.path.exists(f"/tmp/.X11-unix/X{d}"): break
+    time.sleep(.05)
+wm=subprocess.Popen(["openbox"],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL) if env.get("XD_WM") else None
+log=open(out+".log","w")
+p=subprocess.Popen([binp]+args,env=env,stdout=log,stderr=log)
+def x(*c): subprocess.run(["xdotool",*map(str,c)],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+def shot(f): subprocess.run(["magick","import","-window","root",f],env=env)
+time.sleep(float(env.get("XD_BOOT","1.5")))
+x("search","--sync","--onlyvisible","--name",".","windowfocus")
+for s in steps:
+    k,_,v=s.partition(":")
+    if k=="sleep": time.sleep(float(v))
+    elif k in("move","click","rclick","dbl","down","up"):
+        X,Y=v.split(","); x("mousemove",X,Y); time.sleep(.06)
+        if k=="click": x("click",1)
+        if k=="rclick": x("click",3)
+        if k=="dbl": x("click","--repeat",2,"--delay",80,1)
+        if k=="down": x("mousedown",1)
+        if k=="up": x("mouseup",1)
+    elif k=="type": x("type","--delay",12,v)
+    elif k=="key": x("key",v)
+    elif k=="wheel":
+        n=int(v); x("click","--repeat",abs(n),"--delay",20,5 if n>0 else 4)
+    elif k=="shot": time.sleep(.35); shot(v)
+    time.sleep(.12)
+time.sleep(.5); shot(out)
+rc=p.poll()
+p.terminate()
+try: p.wait(3)
+except Exception: p.kill()
+if wm: wm.terminate()
+xv.terminate(); log.close()
+print("exit",rc if rc is not None else "running"); print(open(out+".log").read()[-1500:])

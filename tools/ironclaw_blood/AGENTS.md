@@ -80,15 +80,63 @@ Unknown object keys are skipped, as serde does.
 
 ## App conventions
 
-- One `State`, one `Msg`, one `Job` (`app/`): `draw(s, v)` declares the window
-  from the state, `on(mut s, msg, cmds)` is the only place that changes it, and
-  whatever takes time is a `Job` value pushed onto `s.jobs`. A worker runs it and
-  answers with a `Msg`.
-- An answer may arrive after the person moved on: every answer carries what it
-  was asked for (thread id, generation), and `on` compares before it writes.
-- Workers may use only thread-safe services: `Wire` and `std.sys.Fs`. Reading
-  the environment (`std.sys.Env`) is not one; do it at startup.
+One `State` (`app/core/state.blood`), one `Msg`, one `Job`. `zlo.frame.draw(s, v)` declares
+the window from the state; `zlo.on(mut s, msg)` is the only place that changes it; whatever
+takes time is a `Job` a worker runs (`app/core/crew.blood`), answering with messages.
+
+Each area is a folder and a namespace (`app/memory/`, `zlo.memory`) that is already wired in.
+Fill it; you rarely need to touch a shared file. An area has:
+
+| Piece | What it is |
+|---|---|
+| `Part` | what it remembers, as `s.memory` |
+| `Msg`, `on(mut s, msg)` | everything that can happen in it; send with `.Memory(.Saved { .. })` |
+| `Job`, `run(job, c, msgs, wake, cancel)` | work off the main thread; answer with `zlo.crew.tell(msgs, wake, msg)` |
+| `opened(mut s, page)` | one of its pages came to the front: read, or read again |
+| `draw(s, mut v, w, h)` | its page, in a main area `w` by `h` points under the title bar |
+| `Menu`, `items`, `picked`, `body` | its menus and popovers |
+| `settle(mut s, scene)` | reads heights back into its long lists |
+
+- **Asking for things.** `s.run(key, .Memory(.Load))` gives a job to the crew; a non-empty `key`
+  ends an older job of that name, and `s.stop(key)` ends it for good. `s.later(name, ms, msg)` sends
+  a message after a while (the same name replaces it; `s.forget(name)`). `s.acts.push(.Copy { text })`,
+  `.OpenUrl`, `.Paste { to }` ... do what only the window can. `s.focus = .Some(id)` moves the keyboard.
+- **Late answers.** The person may have moved on: every answer carries what it was asked for (an id, a
+  `turn` counter), and `on` compares before it writes.
+- **Menus.** `.Pop(.Toggle { pop: zlo.pop.Pop { what: .Memory(.Row { id }), from: v.scope_id().child("more").child("hit") } })`
+  opens a menu under the button keyed `more`; `items` lists its lines, `picked` answers one, `body` draws a
+  popover that is more than a menu. `zlo.pop.ask` confirms, `zlo.pop.tell` shows a notice.
+- **Pages** are built from `zlo.pages` (`page`, `header`, `group`, `rows`, `setting`, `rule`, `empty`,
+  `error`, `refresh`): the Rune app's `pages/common.rs`.
+- **Text.** `zlo.kit.line` is one line cut with an ellipsis, `line_fill` takes the room left, `para` wraps,
+  `lay` + `Laid.paint` mixes styles, `document` draws Markdown (keep the parsed `Doc` in the state).
+  Type starts at `l.sm()` (14) or `l.xs()` (12, muted): `l.sm().sized(13.0).medium().tint(p.muted)`.
+- **Fields.** `zlo.kit.field` for one line (the text is a `str` in your `Part`), `zlo.kit.editor` for more.
+- **Colour.** Never draw a translucent colour over a surface: compose it (`Wash.on(surface)`,
+  `tint(surface, ink, alpha)`), and tell a control what it lies on (`Button.on`). Blood blends in linear
+  light, where the design's alphas come out wrong.
+- **Pictures.** `zlo.images.want` while handling a message, `zlo.images.get` while drawing.
+- **Icons** are named after `assets/icons/*.svg` in capitals (`trash-2.svg` is `zlo.kit.glyphs.TRASH_2`);
+  add an SVG and run `assets/make_icons.py` for a new one.
+- **Long lists** go through `zlo.kit.Feed`, so only rows near the window are drawn.
+- **Preferences**: change `s.prefs`, then `s.save_prefs(before)` with `let before = s.prefs.keys()` taken first.
+- Workers may use only thread-safe services: `Wire`, `Fs`, `Process`, `Pipe`. The environment
+  (`std.sys.Env`) is read at startup, on the main thread.
 - Nothing wakes the app on a standing timer. Ask for one wake at the next deadline.
+- Nothing decorative may move a layout: loops are strokes with a `Drift` (`kit/loops.blood`).
+
+### Looking at your work
+
+```sh
+blood build zlo.main -o build/zlo          # 8 s
+dev/snap memory                            # a picture of scene `memory`, beside the Rune app's
+dev/live /tmp/x.png 0 -- sleep:.8 click:150,220 type:hi key:Return shot:/tmp/y.png
+```
+
+Scenes live in `app/scenes/` (one file per area, called from `scenes.blood`) and carry the Rune app's
+scene names and the same made-up data (`app/src/**/fixtures.rs`), so the two pictures can be laid side by
+side. A screen is done when its picture matches the reference in layout, wording, colour and state, and
+when you have driven it live against an isolated backend. Say what does not match.
 
 ## Blood, as it really behaves (0.0.19)
 
@@ -119,6 +167,11 @@ Unknown object keys are skipped, as serde does.
   `.lookup(k)` clones. `xs.sort_by { (a, b) => a.n.cmp(b.n) }`.
 - `defer` runs on every way out except a trap. Linear values (`Task`, `Channel`,
   `HttpStream`) must be consumed exactly once.
+- `??` binds loosest: `(x ?? "") == y`. An enum payload cannot be changed in place; take the value out
+  (`std.mem.replace`), change it, put it back. A struct with `priv` fields needs a `new` outside its namespace.
+- An enum of errors is matched by variant (`image.Error.Malformed`), a struct of one by `Failure { message, .. }`;
+  `catch { f => .Err(f) }` keeps a whole one.
+- Two `blood` commands on one store cancel each other; give a second one `--db DIR`.
 - Look things up offline: `blood map --sig 'std.text.*'`, `blood show --docs NAME`,
   `blood guide list`. Blood's own source, tests and packages at the pinned
   commit are the best examples: clone `https://github.com/anomalyco/blood` at
@@ -128,7 +181,8 @@ Unknown object keys are skipped, as serde does.
 
 Never test against the person's own ZLO (`~/.zlo`, port 3000). An isolated one
 with a scripted model runs with the helpers in `~/.cache/zlo-ref/tools`
-on the machine this was built on (`refback start`, `api GET /inbox`), or with
+on the machine this was built on (`refback start 3`, `N=3 api GET /inbox`; use a number of
+your own, and `refback stop 3` when done), or with
 `../ironclaw_rune/dev/second-backend.sh` anywhere:
 
 ```sh
