@@ -177,6 +177,7 @@ fn turn(s: &mut State, forward: bool, tx: &mut Tx) -> bool {
 ///   project back, `mod+n` opens Nova.
 /// - `?` lays all of these over the garden (`keys.rs`).
 pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    sheet::beheld(s, tx);
     // Over the garden lies the sheet of keys: whatever is pressed puts it
     // down, and does what it says there.
     if s.mission.keys {
@@ -335,9 +336,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 fn only_closes(key: &Key) -> bool {
     match key {
         Key::Escape | Key::Enter => true,
-        Key::Text(t) => {
-            matches!(t.as_str(), "?" | "e") || t.chars().all(|c| c.is_ascii_digit())
-        }
+        Key::Text(t) => matches!(t.as_str(), "?" | "e") || t.chars().all(|c| c.is_ascii_digit()),
         _ => false,
     }
 }

@@ -147,6 +147,9 @@ pub struct MissionState {
     round: Option<round::Round>,
     /// The open sheet.
     pub sheet: Option<sheet::Sheet>,
+    /// Where the pointer last was on the right panel, to tell a move of the
+    /// person's from the panel changing under a resting one.
+    pane_pointer: Option<(f32, f32)>,
     /// The thread this page last made the open chat ([`hosts_chat`]).
     hosted: Option<String>,
     /// What is being written in the sheet's field.

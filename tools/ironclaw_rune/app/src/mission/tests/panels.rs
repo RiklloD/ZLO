@@ -2,7 +2,9 @@
 //! opens on its own thing and `Esc` closes one of them at a time.
 
 use rune::{GesturePhase, Key, WheelEvent};
-use zlo_client::mission::{MissionLedgerPage, MissionLedgerRow, MissionSettleRequest};
+use zlo_client::mission::{
+    MapProjectState, MissionLedgerPage, MissionLedgerRow, MissionSettleRequest,
+};
 
 use super::super::live::Request;
 use super::super::{fixtures, ledger};
@@ -256,4 +258,47 @@ fn history_in_the_garden_is_everybodys_and_waits_behind_what_is_opened() {
     rt.click("mc-ledger-one");
     land(&mut rt);
     assert_eq!(whose(&rt).0.as_deref(), Some("zlo"));
+}
+
+/// An answer came in on the open sheet, in front of the person, and stayed
+/// "New to read" until they pressed "Mark read".
+#[test]
+fn an_answer_on_the_open_sheet_is_read_when_the_person_moves() {
+    let mut rt = runtime(fixtures::sheet_decision);
+    let id = {
+        let sheet = rt.state.mission.sheet.as_ref().expect("a sheet");
+        let thread = sheet.thread.clone().expect("a thread");
+        let (_, project) = rt.state.mission.store.locate(&thread).expect("mapped");
+        project.project_id.clone()
+    };
+    let now = rt.state.mission.now_ms();
+    let lands = |rt: &mut Runtime<State>, ago: i64| {
+        let id = id.clone();
+        remap(rt, move |map| {
+            map.attention.clear();
+            for profile in &mut map.profiles {
+                for p in profile.projects.iter_mut().filter(|p| p.project_id == id) {
+                    p.state = MapProjectState::CompleteUnread;
+                    p.last_ended_at = Some(now - ago);
+                }
+            }
+        });
+        land(rt);
+    };
+    let state = |rt: &Runtime<State>| rt.state.mission.store.project(&id).map(|p| p.state);
+    // It is just in: a hand already moving has read nothing yet.
+    lands(&mut rt, 100);
+    let [x, y, ..] = rect(&rt, "mc-pane");
+    let (x, y) = (x + 90., y + 24.);
+    rt.pointer_move(x, y);
+    rt.frame(TICK);
+    assert_eq!(state(&rt), Some(MapProjectState::CompleteUnread));
+    // It has stood there, and nobody moved: still new.
+    lands(&mut rt, 60_000);
+    frames(&mut rt, 120);
+    assert_eq!(state(&rt), Some(MapProjectState::CompleteUnread));
+    rt.pointer_move(x + 3., y);
+    rt.frame(TICK);
+    assert_eq!(state(&rt), Some(MapProjectState::CompleteRead));
+    assert!(sent(&rt).iter().any(|r| matches!(r, Request::MarkRead(_))));
 }

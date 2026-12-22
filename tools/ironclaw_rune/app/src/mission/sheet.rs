@@ -54,6 +54,34 @@ pub fn open(s: &mut State, thread_id: &str, title: String, tx: &mut Tx) {
     show(s, thread_id, title, None);
 }
 
+/// How long an answer stands on the pane before a move counts as reading it:
+/// a hand already on its way when it came in has read nothing.
+const LANDED_MS: i64 = 1_500;
+
+/// The person moves, with an answer on the pane that came in while it was
+/// open: they are looking at it, so it is read. Nothing of this happens by
+/// itself: an answer that comes in at an empty desk stays new. The walk
+/// through what is new reads each of its stops itself.
+pub(super) fn beheld(s: &mut State, tx: &mut Tx) -> bool {
+    if s.mission.round.is_some() {
+        return false;
+    }
+    let Some(thread) = s.mission.sheet.as_ref().and_then(|x| x.thread.as_deref()) else {
+        return false;
+    };
+    let Some((_, project)) = s.mission.store.locate(thread) else {
+        return false;
+    };
+    let landed = project.last_ended_at.unwrap_or(project.last_activity_at);
+    if project.state != MapProjectState::CompleteUnread || s.mission.now_ms() - landed < LANDED_MS {
+        return false;
+    }
+    let id = project.project_id.clone();
+    tx.animated();
+    super::mark_read(s, &id);
+    true
+}
+
 /// Open the sheet of settled work. The history it was picked from stays
 /// behind it, where the person was in it.
 pub fn open_past(s: &mut State, past: MissionLedgerRow, tx: &mut Tx) {

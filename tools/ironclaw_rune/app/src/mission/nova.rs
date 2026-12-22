@@ -123,8 +123,10 @@ pub(super) fn room(s: &State) -> f32 {
     // A low window gives the words less so the garden stays one.
     let most = h * 0.42;
     let caption = match now(s) {
-        // The column's top is faded: the garden's near rim may stand there.
-        Now::Talking => return talk_height(s) - if talk::has_words(s) { 48. } else { 0. },
+        // The first of the column's faded top is as good as bare: the garden's
+        // near rim may stand there, and no more, or the oldest words show
+        // through the name of the planet in front.
+        Now::Talking => return talk_height(s) - if talk::has_words(s) { 14. } else { 0. },
         Now::Listening => listen::height(s, w) + WRITING_FOOT + CLEAR,
         Now::Answering => {
             asking::height_over_writing(s, w) + listen::height(s, w) + WRITING_FOOT + CLEAR + 12.

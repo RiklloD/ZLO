@@ -136,6 +136,15 @@ pub fn view(s: &State, k: &Kit) -> Option<El> {
         // wheel is left alone: a handler here would take it before the
         // lists on the pane could scroll, and the garden is no ancestor.
         .on_press(|_: &mut State| {})
+        .on_pointer_move_local(|s: &mut State, e: rune::PointerEvent, tx: &mut Tx| {
+            // A resting pointer is told again when what is under it changes,
+            // such as by the answer coming in: that is nobody's move.
+            let moved = s.mission.pane_pointer.replace((e.x, e.y));
+            let moved = moved.is_some_and(|was| was != (e.x, e.y));
+            if !moved || !sheet::beheld(s, tx) {
+                tx.live_only();
+            }
+        })
         .child(plate)
         .child(words);
     Some(if cover {

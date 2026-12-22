@@ -67,7 +67,9 @@ pub fn composer(s: &State, chat: &ChatState, k: &Kit) -> Option<El> {
 /// one ([`subagent_row`]).
 pub fn tail(s: &State, chat: &ChatState, k: &Kit) -> Option<El> {
     let requests = crate::pages::agent_requests::cards(s, k, Some(chat.thread_id.as_str()));
-    let goal = (!chat.goals.editing())
+    // In the garden the goal is the title right above.
+    let named = s.page == crate::state::Page::Mission;
+    let goal = (!chat.goals.editing() && !named)
         .then(|| crate::chat::goals::view(s, chat, k))
         .flatten();
     if requests.is_empty() && goal.is_none() {
