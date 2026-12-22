@@ -9,7 +9,7 @@ use rune::{Cursor, El, col, row, text};
 use rune_kit::{Kit, TextInput};
 use zlo_client::wire::ToolPermission;
 
-use super::{STATES, roll};
+use super::{STATES, roll, tool_words};
 use crate::design::kit::{Turn, chevron};
 use crate::design::{Palette, motion};
 use crate::pages::common::{
@@ -44,7 +44,7 @@ const GROUPS: &[(&str, &[&str])] = &[
         ],
     ),
     ("Memory and skills", &["memory", "skill", "supermemory"]),
-    ("Extensions", &["extension", "ironhub", "mcp"]),
+    ("Plugins", &["extension", "ironhub", "mcp"]),
     (
         "Automations",
         &["trigger", "automation", "schedule", "routine"],
@@ -104,25 +104,10 @@ fn group_of(id: &str) -> (usize, String) {
     }
 }
 
-/// A tool whose own name says nothing to a person.
-fn plain_name(id: &str) -> Option<&'static str> {
-    Some(match id.strip_prefix("builtin.")? {
-        "t3_capabilities" => "See who can help",
-        "t3_delegate" => "Hand over a task",
-        "t3_task" => "Follow handed-over tasks",
-        "t3_thread" => "Work with other threads",
-        "t3_queue" => "Queue messages",
-        "t3_schedule" => "Schedules",
-        "t3_files" => "Files on other computers",
-        "t3_request_secret" => "Ask for a secret",
-        "t3_environment_link" => "Link a computer",
-        _ => return None,
-    })
-}
-
-/// `builtin.apply_patch` → "Apply patch".
+/// `builtin.apply_patch` → "Edit files"; a plugin's `github.get_repo` →
+/// "Get repo".
 fn humanize(id: &str) -> String {
-    if let Some(name) = plain_name(id) {
+    if let Some((name, _)) = tool_words::of(id) {
         return name.into();
     }
     let name = id
@@ -134,6 +119,11 @@ fn humanize(id: &str) -> String {
         Some(first) => first.to_uppercase().chain(chars).collect(),
         None => name,
     }
+}
+
+/// What a tool does, in one line.
+fn line_of(tool: &ToolPermission) -> &str {
+    tool_words::of(&tool.name).map_or(tool.description.as_str(), |(_, line)| line)
 }
 
 fn hover_wash(p: &Palette) -> rune::Color {
@@ -195,7 +185,7 @@ pub fn per_tool(s: &State, k: &Kit) -> El {
         let matches = query.is_empty()
             || id.to_lowercase().contains(&query)
             || humanize(id).to_lowercase().contains(&query)
-            || tool.description.to_lowercase().contains(&query);
+            || line_of(tool).to_lowercase().contains(&query);
         if matches && (!changed_only || tool.has_override()) {
             groups.entry(group_of(id)).or_default().push(entry);
         }
@@ -388,7 +378,7 @@ fn tool_card(s: &State, k: &Kit, id: &str, tool: &ToolPermission) -> El {
         .child(label(humanize(&tool.name), SM, 500., p.text).truncate())
         .child(
             col().h(34.).child(
-                text(tool.description.clone())
+                text(line_of(tool).to_string())
                     .font(crate::pages::common::font(XS, 400.))
                     .color(p.text_muted)
                     .wrap()
@@ -488,11 +478,12 @@ mod tests {
     #[test]
     fn tools_land_in_named_groups() {
         assert_eq!(group_of("builtin.apply_patch").1, "Files and documents");
-        assert_eq!(group_of("builtin.extension_install").1, "Extensions");
+        assert_eq!(group_of("builtin.extension_install").1, "Plugins");
         assert_eq!(group_of("builtin.zzz_unknown").1, OTHER);
         assert_eq!(group_of("ironclaw.memory.search").1, "Memory and skills");
         assert_eq!(group_of("slack.send_message").1, "Slack");
-        assert_eq!(humanize("builtin.apply_patch"), "Apply patch");
+        assert_eq!(humanize("builtin.apply_patch"), "Edit files");
+        assert_eq!(humanize("github.get_repo"), "Get repo");
         // What ZLO answers itself, by what it does.
         assert_eq!(group_of("builtin.t3_delegate").1, "Threads and projects");
         assert_eq!(group_of("builtin.t3_schedule").1, "Automations");

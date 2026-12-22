@@ -15,6 +15,7 @@ mod motion_tests;
 mod select_tests;
 pub mod session_import;
 mod snapshots;
+mod tool_words;
 mod tools;
 mod traces;
 mod worktrees;
