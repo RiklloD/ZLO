@@ -686,4 +686,3 @@ fn push_fallback_awaiting(
         question_open: false,
     });
 }
-

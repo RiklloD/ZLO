@@ -794,7 +794,10 @@ impl Garden<'_> {
             return self.show(here, shown).await;
         }
         match args.show {
-            Show::CatchUp => self.show(here, directive(MissionPresentAction::CatchUp)).await,
+            Show::CatchUp => {
+                self.show(here, directive(MissionPresentAction::CatchUp))
+                    .await
+            }
             // Everybody's.
             Show::History if given(args.profile.clone()).is_none() => {
                 self.show(here, directive(MissionPresentAction::OpenHistory))

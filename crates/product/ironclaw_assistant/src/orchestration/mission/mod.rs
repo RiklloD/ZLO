@@ -112,12 +112,36 @@ fn heads_a_project(thread: &InboxThread, index: &ThreadIndex<'_>) -> bool {
         && index.depth_of.get(tid).copied().unwrap_or(0) == 0
 }
 
+/// A thread somebody opened and never wrote in: it ran nothing, sent nobody,
+/// and has no name (and, for the caller to know, no goal and no outcome). It
+/// is no work, in the garden or in the
+/// history.
+fn is_blank(thread: &InboxThread, index: &ThreadIndex<'_>, record: Option<&InboxRecord>) -> bool {
+    let facts = &thread.facts;
+    let named = |title: Option<&str>| title.is_some_and(|t| !t.trim().is_empty());
+    let ran = facts.running
+        || facts.live_children
+        || facts.awaiting_elsewhere
+        || facts.failed
+        || facts.interrupted
+        || facts.stopped
+        || facts.last_ended_at.is_some()
+        || facts.working_since.is_some()
+        || facts.limit_reset_at.is_some();
+    !ran && !named(thread.title.as_deref())
+        && !named(record.and_then(|r| r.title.as_deref()))
+        && record.and_then(|r| r.pinned_at).is_none()
+        && !index.heads.contains_key(thread.thread_id.as_str())
+}
+
 struct ThreadIndex<'a> {
     by_id: HashMap<&'a str, &'a InboxThread>,
     parent_of: HashMap<&'a str, &'a str>,
     root_of: HashMap<&'a str, &'a str>,
     depth_of: HashMap<&'a str, u32>,
     task_edge_by_child: HashMap<&'a str, &'a MissionTaskEdge>,
+    /// Who has sent work to somebody, and the first thing they sent.
+    heads: HashMap<&'a str, &'a MissionTaskEdge>,
     freed: &'a Freed,
 }
 
@@ -129,7 +153,12 @@ impl<'a> ThreadIndex<'a> {
         let mut root_of = HashMap::new();
         let mut depth_of = HashMap::new();
         let mut task_edge_by_child = HashMap::new();
+        let mut heads: HashMap<&'a str, &'a MissionTaskEdge> = HashMap::new();
         for edge in tasks {
+            let first = heads.entry(edge.parent_thread.as_str()).or_insert(edge);
+            if edge.created_at < first.created_at {
+                *first = edge;
+            }
             if let Some(child) = &edge.child_thread {
                 let c = child.as_str();
                 parent_of.insert(c, edge.parent_thread.as_str());
@@ -144,6 +173,7 @@ impl<'a> ThreadIndex<'a> {
             root_of,
             depth_of,
             task_edge_by_child,
+            heads,
             freed,
         }
     }
@@ -184,6 +214,12 @@ impl<'a> ThreadIndex<'a> {
             && !title.trim().is_empty()
         {
             return title.to_string();
+        }
+        // Nobody named it: the first thing it had done says what it is.
+        if let Some(first) = self.heads.get(thread_id)
+            && !first.title.trim().is_empty()
+        {
+            return first.title.clone();
         }
         "Untitled project".to_string()
     }
@@ -439,6 +475,10 @@ pub(in crate::orchestration) async fn mission_map(
 
         let (inbox_state, inbox_status) = classify(&thread.facts, rec, epoch, now);
         let has_attention = attention_roots.contains(tid) || attention_threads.contains(tid);
+        let said = goals.contains_key(tid) || outcomes.contains_key(tid);
+        if !has_attention && !said && is_blank(thread, &index, rec) {
+            continue;
+        }
         let keep = rec.and_then(|r| r.pinned_at).is_some();
 
         // Update profile latest activity timestamp.
@@ -743,7 +783,8 @@ pub(in crate::orchestration) async fn mission_ledger(
             continue;
         }
         let (state, _) = classify(&thread.facts, rec, epoch, now);
-        if state != InboxState::Settled {
+        let said = goals.contains_key(tid) || outcomes.contains_key(tid);
+        if state != InboxState::Settled || (!said && is_blank(thread, &index, rec)) {
             continue;
         }
         let title = index.title_of(tid, &records);

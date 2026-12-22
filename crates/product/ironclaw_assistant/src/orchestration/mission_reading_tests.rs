@@ -1,6 +1,7 @@
 //! Catching up: what reading a project clears, and history across profiles.
 
 use ironclaw_host_api::ids::ThreadId;
+use ironclaw_orchestrator::inbox::SavedTitle;
 use ironclaw_orchestrator::model::{ProfileId, now_ms};
 use ironclaw_orchestrator::profiles::ProfileOwner;
 use ironclaw_product_contracts::inbox::InboxAction;
@@ -62,6 +63,7 @@ async fn reading_a_project_reads_its_tasks_that_have_no_thread_here() {
     let project = &map.profiles.iter().find(|p| !p.projects.is_empty());
     let project = &project.expect("a project").projects[0];
     assert_eq!(project.state, MapProjectState::CompleteRead);
+    assert_eq!(project.title, "Here", "unnamed, it is called by its first task");
 
     // What such a task brings later is news again.
     db.connect()
@@ -95,6 +97,20 @@ async fn history_without_a_profile_is_every_profiles() {
         let tid = ThreadId::new(format!("settled-{name}")).unwrap();
         engine.ensure_thread(&tid, &scope(), None).await.unwrap();
         store.set_thread_profile(&tid, &pid).await.unwrap();
+        let named = SavedTitle {
+            title: format!("The {name} work"),
+            replies: None,
+        };
+        let set = store.inbox_set_title(&owner, &tid, &named, None, now);
+        set.await.unwrap();
+        // Opened, never written in, and put away: no work to look back on.
+        let blank = ThreadId::new(format!("blank-{name}")).unwrap();
+        engine.ensure_thread(&blank, &scope(), None).await.unwrap();
+        store.set_thread_profile(&blank, &pid).await.unwrap();
+        store
+            .inbox_mark(&owner, &blank, InboxAction::Settle, None, now + 9_000)
+            .await
+            .unwrap();
         let at = now + 5_000 + i as i64;
         store
             .inbox_mark(&owner, &tid, InboxAction::Settle, None, at)
@@ -130,4 +146,15 @@ async fn history_without_a_profile_is_every_profiles() {
     let thesis = ("thesis".to_string(), "settled-thesis".to_string());
     assert_eq!(ledger(None).await, [thesis, zlo.clone()]);
     assert_eq!(ledger(Some("zlo")).await, [zlo]);
+
+    // Nor does one stand in the garden, or count as put away.
+    let blank = ThreadId::new("blank-open").unwrap();
+    engine.ensure_thread(&blank, &scope(), None).await.unwrap();
+    let map = query_map(&surface).await;
+    assert!(
+        map.profiles
+            .iter()
+            .all(|p| p.projects.is_empty() && p.parked_projects.is_empty())
+    );
+    assert_eq!(map.profiles.iter().map(|p| p.settled_count).sum::<u64>(), 2);
 }
