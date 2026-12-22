@@ -1,0 +1,45 @@
+/// Small text helpers the client modules share: counting and cutting by
+/// character, and folding whitespace, as Rust's `chars` and `split_whitespace`
+/// do in the Rune client.
+namespace zlo.client.words
+
+/// Characters (Unicode scalar values) in `s`.
+pub fn char_count(s: str) -> u64 {
+    let n: u64 = 0
+    let bytes: [u8] = s
+    for b in bytes { if b & 0xC0 != 0x80 { n += 1 } }
+    n
+}
+
+/// The byte where character `nth` (from 0) starts, or nothing when `s` has no
+/// more than `nth`.
+pub fn char_start(s: str, nth: u64) -> Option<u64> {
+    let bytes: [u8] = s
+    // Every character is at most four bytes and at least one.
+    if nth >= bytes.len { return .None }
+    let seen: u64 = 0
+    for i in 0..bytes.len {
+        if bytes[i] & 0xC0 != 0x80 {
+            if seen == nth { return .Some(i) }
+            seen += 1
+        }
+    }
+    .None
+}
+
+/// `s` as one line: runs of whitespace become one space, none at the ends.
+pub fn one_line(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let bytes: [u8] = s
+    let gap = false
+    for b in bytes {
+        if std.text.is_ascii_space(b) || b == 11 {
+            gap = true
+            continue
+        }
+        if gap && out.len() > 0 { out.push_byte(' ') }
+        gap = false
+        out.push_byte(b)
+    }
+    out.to_str() ?? ""
+}

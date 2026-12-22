@@ -1,0 +1,114 @@
+namespace zlo.client.wire
+
+priv fn js(s: str) -> str { s.replace("'", "\"") }
+
+priv fn ack(v: str) -> SubmitAck fails { std.json.Bad } { std.json.decode<SubmitAck>(js(v))? }
+
+test "the_typed_delivery_decides_where_a_send_went" {
+    let steered = ack("{'outcome':'deferred_busy','delivery':'steered','steer_id':'s1','notice':'Queued is not read'}")?
+    assert steered.landed() == Landed.Steered { waiting: false }
+    let waiting = ack("{'outcome':'deferred_busy','delivery':'steered','waiting_for_turn':true,'queued_id':'q1'}")?
+    assert waiting.landed() == Landed.Steered { waiting: true }
+    // The notice text never decides it.
+    let queued = ack("{'outcome':'deferred_busy','delivery':'queued','notice':'Sent to the running turn'}")?
+    assert queued.landed() is .Queued
+    assert ack("{'outcome':'submitted','delivery':'started'}")?.landed() is .Started
+    assert ack("{'outcome':'submitted','delivery':'restarted'}")?.landed() is .Started
+    assert ack("{'outcome':'rejected_busy'}")?.landed() is .Refused
+    // A delivery of a newer gateway falls back to the outcome.
+    assert ack("{'outcome':'submitted','delivery':'teleported'}")?.landed() is .Started
+    assert ack("{'outcome':'deferred_busy','delivery':'teleported'}")?.landed() is .Unconfirmed
+}
+
+test "an_older_gateway_is_read_by_outcome_alone" {
+    let old = ack("{'outcome':'deferred_busy','notice':'Queued: it runs when the current turn ends'}")?
+    assert old.landed() is .Unconfirmed
+    assert ack("{'outcome':'submitted'}")?.landed() is .Started
+}
+
+test "an unknown projection item does not lose the frame" {
+    let frame = js("{'cursor':'c','type':'projection_update','state':{'thread_id':'t1','items':[{'from_the_future':{'x':1}},{'text':{'id':'a','run_id':null,'body':'hi'}},{'gate':{'run_id':'r','gate_kind':'novel','gate_ref':'g','headline':'h'}},{'run_status':{'run_id':'r','status':'running'}}]}}")
+    let .ProjectionUpdate { state } = read_event(frame)? else { fail std.Malformed { at: 0 } }
+    assert state.thread_id == "t1"
+    assert state.items.list.len() == 2
+    assert state.items.list[0] is .Text { body: "hi", narration: false, finalized: false, .. }
+    assert state.items.list[1] is .RunStatus { status: "running", .. }
+}
+
+test "a frame type of a newer gateway is unknown and a broken known one is a failure" {
+    assert read_event(js("{'type':'hologram','x':[1]}"))? is .Unknown
+    assert read_event(js("{'type':'keep_alive','cursor':'c'}"))? is .KeepAlive
+    assert read_event(js("{'cursor':'c','type':'cancelled','response':{'any':1}}"))? is .Cancelled
+    assert (try read_event(js("{'type':'projection_update'}"))) is .Err(_)
+    assert (try read_event("not json")) is .Err(_)
+    // A sign-in prompt this version cannot read is not a broken frame.
+    assert read_event(js("{'type':'auth_required','prompt':{'odd':1}}"))? is .AuthRequired { prompt: .Unknown { .. } }
+}
+
+test "projection items with their own payload read flat" {
+    let frame = js("{'type':'projection_snapshot','state':{'thread_id':'t','items':[{'capability_activity':{'invocation_id':'i','turn_run_id':'r','thread_id':'t','capability_id':'builtin.shell','status':'completed','provider':'builtin','runtime':'first_party','process_id':null,'output_bytes':79,'error_kind':null,'input_summary':'command: echo hi','updated_at':'2026-12-22T21:01:17.873905329Z'}},{'gate':{'run_id':'r','gate_kind':'auth','gate_ref':'g','headline':'Sign in','auth_context':{'challenge_kind':'oauth_url','provider':'google'}}},{'cli_detail':{'id':'d','kind':'turn_diff','body':'x','truncated':true}}]}}")
+    let .ProjectionSnapshot { state } = read_event(frame)? else { fail std.Malformed { at: 0 } }
+    let .CapabilityActivity { activity } = state.items.list[0] else { fail std.Malformed { at: 1 } }
+    assert activity.capability_id == "builtin.shell" && activity.status is .Completed
+    assert (activity.provider ?? "") == "builtin" && (activity.output_bytes ?? 0) == 79
+    let .Gate { gate } = state.items.list[1] else { fail std.Malformed { at: 2 } }
+    assert gate.gate_kind is .Auth
+    let .Some(auth) = gate.auth_context else { fail std.Malformed { at: 3 } }
+    assert auth.challenge_kind is .Some(.OAuthUrl)
+    assert state.items.list[2] is .CliDetail { kind: .TurnDiff, truncated: true, .. }
+}
+
+test "a plan reads every spelling of a step's status" {
+    let plan = std.json.decode<AgentPlan>(js("{'entries':[{'content':'a','status':'done'},{'content':'b','status':'inProgress','priority':'high'},{'content':'c','status':'pending'}],'updated_at':'2026-11-03T10:00:00Z'}"))?
+    let (done, all) = plan.progress()
+    assert done == 1 && all == 3
+    assert plan.current() is .Some(1)
+    assert !plan.is_complete()
+    assert (try std.json.decode<PlanEntryStatus>("\"later\"")) is .Err(_)
+}
+
+test "an answer is checked against its form" {
+    let form = std.json.decode<QuestionForm>(js("{'fields':[{'id':'q','label':'Go?','required':true,'kind':{'type':'choice','options':[{'label':'Yes'},{'label':'No'}]}},{'id':'n','label':'How many?','kind':{'type':'number','integer':true,'minimum':1,'maximum':5}},{'id':'t','label':'Why?','kind':{'type':'text','max_length':3}},{'id':'b','label':'Sure?','kind':{'type':'boolean'}}]}"))?
+    let answer = QuestionAnswer {}
+    assert (form.check_answer(answer) ?? "") == "question `q` needs an answer"
+    answer.values.insert("q", .Choices(["Yes"]))
+    assert form.check_answer(answer) is .None
+    answer.values.insert("q", .Choices(["Maybe"]))
+    assert (form.check_answer(answer) ?? "") == "the answer to `q` does not fit the question: not one of the options"
+    answer.values.insert("q", .Choices(["Yes", "No"]))
+    assert (form.check_answer(answer) ?? "").ends_with("only one may be picked")
+    answer.values.insert("q", .Choices(["No"]))
+    answer.values.insert("n", .Number("2.5"))
+    assert (form.check_answer(answer) ?? "").ends_with("not a whole number")
+    answer.values.insert("n", .Number("6"))
+    assert (form.check_answer(answer) ?? "").ends_with("out of range")
+    answer.values.insert("n", .Number("5"))
+    answer.values.insert("t", .Text("élan"))
+    assert (form.check_answer(answer) ?? "").ends_with("wrong length")
+    answer.values.insert("t", .Text("oui"))
+    answer.values.insert("b", .Text("yes"))
+    assert (form.check_answer(answer) ?? "").ends_with("wrong kind of answer")
+    answer.values.insert("b", .Bool(true))
+    assert form.check_answer(answer) is .None
+    assert std.json.encode(answer) == js("{'values':{'q':['No'],'n':5,'t':'oui','b':true}}")
+    let back = std.json.decode<QuestionAnswer>(std.json.encode(answer))?
+    assert back.values.get_view("n") is .Some(.Number("5"))
+    answer.values.insert("zzz", .Bool(false))
+    assert (form.check_answer(answer) ?? "") == "`zzz` is not a question in this form"
+}
+
+test "an automation's thread names its trigger" {
+    let t = std.json.decode<ThreadSummary>("{\"thread_id\":\"t\",\"title\":\"  \",\"metadata_json\":\"{\\\"source\\\":\\\"automation_trigger\\\",\\\"trigger_id\\\":\\\"tr-1\\\"}\"}")?
+    assert (t.automation_trigger_id() ?? "") == "tr-1"
+    assert t.display_title() == "New conversation"
+    let plain = std.json.decode<ThreadSummary>("{\"thread_id\":\"t\",\"title\":\" Plan \",\"metadata_json\":\"{\\\"client_action_id\\\":\\\"a2\\\"}\"}")?
+    assert plain.automation_trigger_id() is .None
+    assert plain.display_title() == "Plan"
+}
+
+test "installed extensions keep unknown states and surfaces apart" {
+    let list = std.json.decode<ExtensionList>(js("{'extensions':[{'package_ref':{'kind':'extension','id':'slack'},'display_name':'Slack','installation_state':'active','surfaces':[{'kind':'tool'},{'kind':'hologram'},{'kind':'channel','inbound':true,'outbound':true}]},{'package_ref':{'kind':'mcp','id':'x'},'display_name':'X','installation_state':'new_state'}]}"))?
+    assert list.extensions[0].is_channel() && list.extensions[0].id() == "slack"
+    assert list.extensions[0].surfaces.list.len() == 2
+    assert !list.extensions[1].is_channel() && list.extensions[1].installation_state.known() is .None
+}
