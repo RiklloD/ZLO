@@ -1,0 +1,32 @@
+/// Live Mission Control hints (`GET /api/webchat/v2/mission/events`): what
+/// changed, with a rising revision, so the app applies live verbs itself and
+/// reads the map again when its structure or the queue changed, or a revision
+/// is missing. They follow the reconnect rules of every stream.
+namespace zlo.client.mission_stream
+
+/// Silence longer than this is a dead connection.
+priv const ACTIVITY_MS: u64 = 75_000
+
+/// The hint in a frame, when it is one this version can read.
+priv fn hint_of(f: zlo.client.Frame) -> Option<zlo.client.mission.MissionHintEvent> {
+    if f.event != "mission_hint" && !f.event.is_empty() { return .None }
+    try { .Some(std.json.decode<zlo.client.mission.MissionHintEvent>(f.data)?) } catch { std.json.Bad { .. } => .None }
+}
+
+/// Follows the hints until `cancel` fires, the engine ends them for good, or a
+/// callback answers false. `.Unsupported` means an older engine without the
+/// route. Run it on a task of its own.
+pub fn follow(
+    c: zlo.client.Client,
+    cancel: std.tasks.CancelToken,
+    status: zlo.client.StreamStatus -> bool,
+    hint: zlo.client.mission.MissionHintEvent -> bool,
+) -> zlo.client.StreamEnd needs { zlo.client.Wire } {
+    let spec = zlo.client.StreamSpec {
+        path: "${zlo.client.V2}/mission/events",
+        connection_id: "desktop-mission-${zlo.client.action_id().replace("-", "")}",
+        activity_ms: ACTIVITY_MS,
+        optional: true,
+    }
+    c.follow(spec, 1, cancel, status, { f => if hint_of(f) is .Some(ev) { hint(ev) } else { true } })
+}

@@ -1,0 +1,542 @@
+/// The inbox and thread goals. The engine joins and classifies the rows, so the
+/// sidebar renders one answer. An engine without the inbox route (an older one)
+/// answers 404; `list` then falls back to the plain thread list, every row in
+/// the main list.
+///
+/// A goal is one persisted objective per thread, shown above the composer.
+namespace zlo.client.inbox
+
+/// One page of the old list for the fallback.
+priv const FALLBACK_THREADS: u64 = 100
+/// The profile every thread without one belongs to.
+pub const DEFAULT_PROFILE_ID: str = "default"
+/// The inbox's `kind` field (and event name) on its event stream.
+pub const INBOX_CHANGED_EVENT_KIND: str = "inbox_changed"
+
+/// The section a row belongs to (snoozed, settled, pinned, working, inbox, in
+/// that precedence).
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum InboxState { Pinned, Inbox, Working, Snoozed, Settled }
+
+/// What the row asks of the person, most urgent first.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum InboxStatus {
+    /// A running turn waits on the person: a tool approval, a sign-in, or a
+    /// question the agent asked through one.
+    NeedsInput
+    Working
+    /// The thread is idle while delegated children run.
+    Background
+    /// The provider's usage limit stopped it; resumes at `limit_reset_at`.
+    Limited
+    /// A crash or quit cut a turn; Continue finishes it.
+    Interrupted
+    Failed
+    /// Paused after Stop.
+    Stopped
+    /// A snooze ended (or woke early) and the person has not looked yet.
+    Woke
+    /// A turn finished since the person last opened the thread.
+    Done
+}
+
+/// One engine that ran in the thread: the parent's own or a child's.
+@derive(std.Json, std.Eq, std.Show)
+pub struct InboxEngine {
+    pub runtime_id: str
+    pub provider: Option<str> = .None
+    pub model: Option<str> = .None
+}
+
+/// The app an imported session ran in.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum ImportedApp {
+    @std.Json(rename: "t3_code") T3Code
+    /// The agent's own CLI in a terminal.
+    Terminal
+    /// The agent's desktop app.
+    Desktop
+    /// An editor extension.
+    Editor
+    /// Another app built on the agent's SDK.
+    Sdk
+    /// The file names no app.
+    Unknown
+}
+
+@derive(std.Json, std.Eq)
+pub struct InboxRow {
+    pub thread_id: str
+    pub title: Option<str> = .None
+    pub profile_id: str
+    pub state: zlo.client.Maybe<InboxState>
+    pub status: Option<zlo.client.Maybe<InboxStatus>> = .None
+    /// Parent first, then children in the order they were delegated.
+    pub engines: Vec<InboxEngine> = []
+    /// Unix ms of the latest activity: the row's recency.
+    pub last_activity_at: i64
+    pub snooze_until: Option<i64> = .None
+    pub settled_at: Option<i64> = .None
+    pub limit_reset_at: Option<i64> = .None
+    /// Unix ms the running turn started; set only while it runs.
+    pub working_since: Option<i64> = .None
+    /// The thread a delegated child was created from.
+    pub parent_thread_id: Option<str> = .None
+    /// Started by an automation (not the person).
+    pub automation: bool = false
+    /// A generated title is being written; poll until it lands.
+    pub title_pending: bool = false
+    /// Imported from a terminal session: the source id.
+    pub imported: Option<str> = .None
+    /// The app an imported session ran in, once the import has read it.
+    pub imported_app: Option<zlo.client.Maybe<ImportedApp>> = .None
+    /// The git branch of the thread's own worktree, while its folder exists.
+    pub worktree_branch: Option<str> = .None
+    /// The thread this one is a side chat of. Such a row stays out of the inbox
+    /// list; search still finds it.
+    pub side_chat_of: Option<str> = .None
+    /// The thread was continued on another computer. Such a row stays out of
+    /// the inbox list (it is settled too); it can still be opened.
+    pub moved_to: Option<InboxMovedTo> = .None
+}
+
+/// Where a thread was continued.
+@derive(std.Json, std.Eq, std.Show)
+pub struct InboxMovedTo {
+    pub environment_id: str
+    pub label: str
+    pub thread_id: str
+    pub moved_at: i64
+}
+
+/// A profile as the inbox shows it: badge, branch, picker order.
+@derive(std.Json, std.Eq, std.Show)
+pub struct InboxProfile {
+    pub profile_id: str
+    pub display_name: str
+    pub git_branch: Option<str> = .None
+    pub last_used_at: Option<i64> = .None
+    /// The folder the profile's threads work in, for the picker's location line.
+    pub folder: Option<str> = .None
+    /// Set when the folder has its own logo: a token that changes with the
+    /// file, so the app fetches the icon again. Absent: draw the letters.
+    pub icon_revision: Option<str> = .None
+    /// The profile's section, for the picker's tabs.
+    pub section: Option<str> = .None
+}
+
+@derive(std.Json, std.Eq)
+pub struct InboxListResponse {
+    /// Pinned by pin time, snoozed by wake time, settled newest first,
+    /// everything else by recency.
+    pub rows: Vec<InboxRow> = []
+    /// Most recently used first (the New thread picker order).
+    pub profiles: Vec<InboxProfile> = []
+    pub last_used_profile_id: Option<str> = .None
+}
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum InboxAction {
+    Pin
+    Unpin
+    /// Until `until` (unix ms).
+    Snooze
+    Wake
+    Settle
+    Unsettle
+    /// The person opened the thread: clears Done and Woke.
+    Visit
+    /// The thread is a side chat of `side_chat_of`. An older engine refuses it.
+    MarkSideChat
+    UnmarkSideChat
+}
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum GoalStatus { Active, Paused, Done }
+
+@derive(std.Json, std.Eq)
+pub struct GoalRecord {
+    pub objective: str
+    pub status: zlo.client.Maybe<GoalStatus>
+    pub updated_at: i64
+    /// The shell command that verifies the goal, when it has one.
+    pub check: Option<GoalCheckRecord> = .None
+}
+
+/// A command that verifies a goal (`/goal <text> --check "<cmd>"`): it runs in
+/// the thread's folder after each completed turn; exit 0 meets the goal.
+@derive(std.Json, std.Eq, std.Show)
+pub struct GoalCheckSpec {
+    pub command: str
+    /// Failed runs before the check stops and asks the person (default 5).
+    @std.Json(omit_empty: true) pub max_attempts: Option<u32> = .None
+    /// Per-run time limit in seconds (default 120, at most 600).
+    @std.Json(omit_empty: true) pub timeout_secs: Option<u64> = .None
+}
+
+/// Where a goal's check stands.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum GoalCheckStatus {
+    NotRun
+    /// A turn finished (or "Run check now"); runs once the thread is idle.
+    Pending
+    /// The thread asks first and this command was never approved.
+    AwaitingApproval
+    Running
+    /// Exited 0: the goal is met.
+    Passed
+    /// Exited non-zero; the failure went back to the agent as a follow-up.
+    Failed
+    /// Out of attempts, refused, or unable to run: the person decides.
+    NeedsYou
+    /// The person stopped automatic retries.
+    Stopped
+}
+
+@derive(std.Json, std.Eq)
+pub struct GoalCheckRecord {
+    /// Bumped on every change to the check. "Run check now" names the revision
+    /// the person saw, so it never approves a command they did not.
+    pub revision: u64 = 0
+    pub command: str
+    pub max_attempts: u32
+    pub timeout_secs: u64
+    pub status: zlo.client.Maybe<GoalCheckStatus>
+    /// Failed runs since the check was set (or restarted).
+    pub attempts: u32
+    pub exit_code: Option<i64> = .None
+    /// The bounded tail of the last run's output, or why it could not run.
+    pub output_tail: Option<str> = .None
+    /// Unix ms the last run ended.
+    pub ran_at: Option<i64> = .None
+}
+
+/// A person's action on a goal's check (the strip's buttons).
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum GoalCheckAction {
+    /// Run it now. Counts as approval of the command on an Ask-first thread.
+    RunNow
+    StopRetrying
+}
+
+@derive(std.Json, std.Eq)
+pub struct ThreadGoalResponse {
+    pub thread_id: str
+    /// Nothing when the thread has no goal (or it was cleared).
+    pub goal: Option<GoalRecord> = .None
+}
+
+/// Sent on the inbox's event stream whenever the list or the unread
+/// notifications may have changed; it carries no content.
+@derive(std.Json, std.Eq, std.Show)
+pub struct InboxChangedEvent {
+    pub kind: str
+    pub thread_ids: Vec<str> = []
+}
+
+// --- terminal session import ---
+
+/// Why an import run started. `Launch` runs only when the person never ran one;
+/// `Background` only with `background` on and the last run old enough.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum ImportTrigger { Manual, Launch, Background }
+
+/// Which folders new imports come from.
+@derive(std.Eq, std.Show)
+pub enum ProjectSelection {
+    /// Every folder (the default).
+    All
+    /// These folders only; empty imports nothing new.
+    Only(Vec<str>)
+}
+
+/// `"all"` or `{"only": [..]}`: serde's newtype variant, which the derive
+/// writes as an object.
+impl std.Json for ProjectSelection {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let text = match x {
+            .All => "\"all\""
+            .Only(folders) => "{\"only\":${std.json.encode(folders)}}"
+        }
+        std.json.put_raw_or_null(mut out, mut at, text)
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let raw: zlo.client.Json = std.Json.from_json_at(bytes, mut at, depth)?
+        if raw.text == "\"all\"" { return .All }
+        let only = std.json.decode<OnlyFolders>(raw.text)?
+        .Only(only.only)
+    }
+    fn absent() -> Self fails { std.json.Bad } { .All }
+}
+
+@derive(std.Json)
+priv struct OnlyFolders { only: Vec<str> }
+
+/// What one run did with one source's sessions.
+@derive(std.Json, Copy, Eq, Show)
+pub struct SessionImportCounts {
+    /// Session files looked at.
+    pub found: u32 = 0
+    /// New threads.
+    pub imported: u32 = 0
+    /// Imported sessions that grew; their new messages were added.
+    pub updated: u32 = 0
+    pub unchanged: u32 = 0
+    /// Started by this app, empty, a subagent's, or a deleted thread.
+    pub skipped: u32 = 0
+    /// Unreadable.
+    pub failed: u32 = 0
+    /// Left for the next run: this run reached its time or size limit.
+    pub deferred: u32 = 0
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct SessionImportSource {
+    pub source: str
+    pub label: str
+    pub enabled: bool
+    /// The CLI runtime its threads run on is installed; others are not scanned.
+    pub available: bool
+    /// The last run's counts, when it scanned this source.
+    pub counts: Option<SessionImportCounts> = .None
+}
+
+@derive(std.Json, std.Eq)
+pub struct SessionImportStatus {
+    pub sources: Vec<SessionImportSource>
+    pub background: bool
+    pub running: bool = false
+    /// This request started the run that is `running`. False with `running`:
+    /// another run was going on, with the settings from before.
+    pub started: bool = false
+    pub last_run_at: Option<i64> = .None
+    pub last_trigger: Option<zlo.client.Maybe<ImportTrigger>> = .None
+    /// The last run failed before it finished.
+    pub last_error: Option<str> = .None
+    /// The folders new imports are limited to; nothing: every folder.
+    pub projects: Option<Vec<str>> = .None
+}
+
+/// A folder's git checkout, for grouping folders of one repository.
+@derive(std.Json, std.Eq, std.Show)
+pub struct SessionImportGit {
+    /// `owner/name` from the `origin` remote.
+    pub repository: Option<str> = .None
+    /// The remote without scheme, user and `.git`: clones share it.
+    pub remote_key: Option<str> = .None
+}
+
+/// One folder terminal sessions ran in.
+@derive(std.Json, std.Eq, std.Show)
+pub struct SessionImportProject {
+    /// The folder, as the sessions recorded it.
+    pub path: str
+    /// Its last path component.
+    pub title: str
+    /// Source ids with sessions here, in `SessionImportStatus.sources` order.
+    pub sources: Vec<str>
+    /// Sessions found here (an estimate: empty ones are counted too).
+    pub thread_count: u32
+    /// Unix ms of the newest session file's last write.
+    pub last_active_at: Option<i64> = .None
+    /// Nothing: not a git checkout (or no longer on disk).
+    pub git: Option<SessionImportGit> = .None
+    /// Already imported from here before.
+    pub imported: bool = false
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct SessionImportProjects {
+    pub projects: Vec<SessionImportProject> = []
+    /// The scan hit its limit: some folders may be missing.
+    pub truncated: bool = false
+}
+
+/// Settings to change (what is left out keeps its value), then a run when `run`
+/// is set.
+@derive(std.Json, std.Eq)
+pub struct SessionImportRequest {
+    @std.Json(omit_empty: true) pub sources: Map<str, bool> = Map.new()
+    @std.Json(omit_empty: true) pub background: Option<bool> = .None
+    @std.Json(omit_empty: true) pub projects: Option<ProjectSelection> = .None
+    @std.Json(omit_empty: true) pub run: Option<ImportTrigger> = .None
+}
+
+// --- task models ---
+
+/// A provider from the catalog and one of its models, or a coding-agent CLI (by
+/// runtime id) and one of its models.
+@derive(std.Json, std.Eq, std.Show)
+pub struct TaskModelChoice {
+    pub provider_id: str
+    pub model: str
+    /// The CLI's reasoning effort; nothing keeps the CLI's default.
+    @std.Json(omit_empty: true) pub effort: Option<str> = .None
+}
+
+/// Every background task's model; nothing turns the task off.
+@derive(std.Json, std.Eq, std.Show)
+pub struct TaskModels {
+    @std.Json(omit_empty: true) pub thread_titles: Option<TaskModelChoice> = .None
+    @std.Json(omit_empty: true) pub outcomes: Option<TaskModelChoice> = .None
+}
+
+// --- the calls ---
+
+/// The rows of the plain thread list, for an engine without the inbox route.
+@derive(std.Json)
+priv struct OldPage { threads: Vec<OldThread> }
+
+@derive(std.Json)
+priv struct OldThread {
+    thread_id: str
+    title: Option<str> = .None
+    created_at: Option<zlo.client.Stamp> = .None
+    updated_at: Option<zlo.client.Stamp> = .None
+}
+
+/// An old list's page as inbox rows, every one in the main list.
+priv fn rows_of(page: OldPage) -> InboxListResponse {
+    let rows: Vec<InboxRow> = []
+    for t in page.threads {
+        let at = t.updated_at ?? (t.created_at ?? zlo.client.Stamp {})
+        rows.push(InboxRow {
+            thread_id: t.thread_id.clone(),
+            title: t.title.clone(),
+            profile_id: DEFAULT_PROFILE_ID,
+            state: .Known(.Inbox),
+            engines: [InboxEngine { runtime_id: "ironclaw" }],
+            last_activity_at: at.ms,
+        })
+    }
+    InboxListResponse { rows }
+}
+
+pub fn list(c: zlo.client.Client) -> InboxListResponse needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.get_document<InboxListResponse>(c, "${zlo.client.V2}/inbox") catch {
+        f => {
+            if !f.is_not_found() { fail f.clone() }
+            rows_of(c.get<OldPage>("${zlo.client.V2}/threads?limit=${FALLBACK_THREADS}")?)
+        }
+    }
+}
+
+@derive(std.Json, Copy)
+priv struct MutateBody { action: InboxAction, until: Option<i64> }
+
+/// Pin, snooze (`until` unix ms), settle, visit… Answers with the list.
+pub fn mutate(c: zlo.client.Client, thread_id: str, action: InboxAction, until: Option<i64> = .None) -> InboxListResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.post_document(c, "${zlo.client.V2}/inbox/${zlo.client.seg(thread_id)}", MutateBody { action, until })?
+}
+
+@derive(std.Json)
+priv struct SideChatBody { action: InboxAction, side_chat_of: Option<str> }
+
+/// Records on the engine that `thread_id` is a side chat of `parent` (nothing:
+/// not one any more), so every client keeps it out of the inbox. False: the
+/// engine is too old to know side chats, nothing was recorded.
+pub fn side_chat(c: zlo.client.Client, thread_id: str, parent: Option<str>) -> bool
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let action: InboxAction = if parent is .Some(_) { .MarkSideChat } else { .UnmarkSideChat }
+    let path = "${zlo.client.V2}/inbox/${zlo.client.seg(thread_id)}"
+    try {
+        let _: InboxListResponse = zlo.client.post_document(c, path, SideChatBody { action, side_chat_of: parent.clone() })?
+        true
+    } catch {
+        f => {
+            if f.status != 400 && f.status != 422 { fail f.clone() }
+            false
+        }
+    }
+}
+
+/// Terminal session import: settings, last run, and whether one runs.
+pub fn session_import_status(c: zlo.client.Client) -> SessionImportStatus needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.get_document(c, "${zlo.client.V2}/session-imports")?
+}
+
+/// The folders terminal sessions ran in (first-run setup). Imports nothing; an
+/// older engine answers 404.
+pub fn session_import_projects(c: zlo.client.Client) -> SessionImportProjects needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.get_document(c, "${zlo.client.V2}/session-imports/projects")?
+}
+
+/// Changes import settings and/or starts a run (`run`). Answers the status the
+/// engine stored; `running` is set while a run goes on.
+pub fn session_import(c: zlo.client.Client, request: SessionImportRequest) -> SessionImportStatus
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.post_document(c, "${zlo.client.V2}/session-imports", request)?
+}
+
+/// Starts an import run for `trigger` (the engine skips it when not due). An
+/// older engine without the route has nothing to do.
+pub fn session_import_tick(c: zlo.client.Client, trigger: ImportTrigger) needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    try { let _ = session_import(c, SessionImportRequest { run: .Some(trigger) })? } catch {
+        f => if !f.is_not_found() { fail f.clone() }
+    }
+}
+
+pub fn task_models(c: zlo.client.Client) -> TaskModels needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.get_document(c, "${zlo.client.V2}/llm/task-models")?
+}
+
+/// Replaces the whole set.
+pub fn set_task_models(c: zlo.client.Client, models: TaskModels) -> TaskModels needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.post_document(c, "${zlo.client.V2}/llm/task-models", models)?
+}
+
+priv fn goal_path(thread_id: str) -> str { "${zlo.client.V2}/threads/${zlo.client.seg(thread_id)}/goal" }
+
+pub fn thread_goal(c: zlo.client.Client, thread_id: str) -> ThreadGoalResponse needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.get_document(c, goal_path(thread_id))?
+}
+
+@derive(std.Json)
+priv struct GoalBody { objective: Option<str>, status: Option<GoalStatus> }
+
+/// Neither an objective nor a status clears the goal.
+pub fn set_thread_goal(c: zlo.client.Client, thread_id: str, objective: Option<str>, status: Option<GoalStatus>) -> ThreadGoalResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.post_document(c, goal_path(thread_id), GoalBody { objective: objective.clone(), status })?
+}
+
+@derive(std.Json)
+priv struct GoalCheckBody {
+    objective: Option<str>
+    @std.Json(omit_empty: true) check: Option<GoalCheckSpec>
+    @std.Json(omit_empty: true) clear_check: Option<bool>
+}
+
+priv fn check_body(objective: Option<str>, check: Option<GoalCheckSpec>) -> GoalCheckBody {
+    GoalCheckBody { objective: objective.clone(), check: check.clone(), clear_check: if check is .None { .Some(true) } else { .None } }
+}
+
+/// Sets the goal and its check in one write (`/goal <text> --check`). Without
+/// an objective the current goal stays and only the check is set; without a
+/// check it is removed.
+pub fn set_thread_goal_check(c: zlo.client.Client, thread_id: str, objective: Option<str>, check: Option<GoalCheckSpec>) -> ThreadGoalResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.post_document(c, goal_path(thread_id), check_body(objective, check))?
+}
+
+@derive(std.Json, Copy)
+priv struct GoalCheckActionBody { check_action: GoalCheckAction, check_revision: u64 }
+
+/// "Run check now" / "Stop retrying" on the goal strip. `revision` is the check
+/// the person saw; "Run check now" approves only that one.
+pub fn goal_check_action(c: zlo.client.Client, thread_id: str, action: GoalCheckAction, revision: u64) -> ThreadGoalResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.post_document(c, goal_path(thread_id), GoalCheckActionBody { check_action: action, check_revision: revision })?
+}

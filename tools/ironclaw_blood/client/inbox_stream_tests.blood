@@ -1,0 +1,43 @@
+namespace zlo.client.inbox_stream
+
+test "parses inbox changed hint from sse stream" {
+    provide { zlo.client.fake.Loopback } {
+        let c = zlo.client.fake.client()?
+        let port = std.sync.Channel.new<u16>(1)
+        let cancel = std.tasks.CancelSource.new()
+        let body = ": connected\n\nevent: other\ndata: {\"kind\":\"other\"}\n\nevent: inbox_changed\ndata: {\"kind\":\"inbox_changed\",\"thread_ids\":[\"t-1\"]}\n\n"
+        let seen = scope {
+            let t = fork { zlo.client.fake.run(port, [zlo.client.fake.Route { path: "/inbox/events", status: 200, body: body.clone(), content_type: "text/event-stream" }]) }
+            c.conn.base_url = zlo.client.fake.ready(port)
+            let live = false
+            let ids: Vec<str> = []
+            let end = follow(c, cancel.token(), { st => if st is .Live { live = true }; true }, { ev => ids = ev.thread_ids.clone(); false })
+            assert live && ids == ["t-1"] && end is .Superseded
+            zlo.client.fake.stop(c)
+            std.tasks.Task.join_ok(move t)
+        }
+        std.tasks.CancelSource.close(move cancel)
+        std.sync.Channel.release(move port)
+        assert seen.len() == 1 && seen[0].line.starts_with("GET /api/webchat/v2/inbox/events?connection_id=desktop-inbox-")
+        assert seen[0].line.contains("&connection_generation=1 ")
+    }
+}
+
+test "not found reports unsupported and stops without retrying" {
+    provide { zlo.client.fake.Loopback } {
+        let c = zlo.client.fake.client()?
+        let port = std.sync.Channel.new<u16>(1)
+        let cancel = std.tasks.CancelSource.new()
+        let seen = scope {
+            let t = fork { zlo.client.fake.run(port, []) }
+            c.conn.base_url = zlo.client.fake.ready(port)
+            let end = follow(c, cancel.token(), { _ => true }, { _ => true })
+            assert end is .Unsupported
+            zlo.client.fake.stop(c)
+            std.tasks.Task.join_ok(move t)
+        }
+        std.tasks.CancelSource.close(move cancel)
+        std.sync.Channel.release(move port)
+        assert seen.len() == 1
+    }
+}

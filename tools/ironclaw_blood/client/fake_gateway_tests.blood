@@ -1,0 +1,118 @@
+/// A loopback gateway for the tests of the calls (the Rune client's
+/// `test_http.rs`): one request per connection, each answered by the first route
+/// whose path its request line contains, 404 when none does.
+///
+/// A test runs it beside its calls. The calls stay in the test's own body: a
+/// function that forks may not take them as a closure, because `http.Tls` is
+/// not a service a worker may use.
+///
+/// ```blood
+/// let c = client()?
+/// let port = std.sync.Channel.new<u16>(1)
+/// let seen = scope {
+///     let t = fork { run(port, [route("/inbox", 200, "{}")]) }
+///     c.conn.base_url = ready(port)
+///     ..calls..
+///     stop(c)
+///     std.tasks.Task.join_ok(move t)
+/// }
+/// std.sync.Channel.release(move port)
+/// ```
+namespace zlo.client.fake
+
+/// The real sockets a test of a call runs on.
+pub bundle Loopback = { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.TlsNone }
+
+pub struct Route { pub path: str, pub status: u16, pub body: str, pub content_type: str = "application/json" }
+
+/// What the gateway saw: method and path, the Authorization header, the body.
+@derive(std.Eq, std.Show)
+pub struct Seen { pub line: str, pub auth: str, pub body: str }
+
+pub fn route(path: str, status: u16, body: str) -> Route {
+    Route { path: path.clone(), status, body: body.clone() }
+}
+
+/// A client for the gateway; its address is set once that listens.
+pub fn client() -> zlo.client.Client fails { zlo.client.Failure } {
+    let token = zlo.client.Token.new("icd_dev_tok")?
+    zlo.client.Client.new(zlo.client.Connection { base_url: "http://127.0.0.1:9", token: move token, token_source: "test" })
+}
+
+/// The gateway's address, once it listens.
+pub fn ready(port: std.sync.Channel<u16>) -> str { "http://127.0.0.1:${port.recv() ?? 9}" }
+
+priv const LAST: str = "GET /quit HTTP/1.1"
+
+/// Ends `run`.
+pub fn stop(c: zlo.client.Client) needs { zlo.client.Wire } { let _ = c.call(.Get, "/quit", "") ?? [] }
+
+/// Answers `routes` until `stop`, and answers what it saw. It tells its port
+/// through `port` and opens its own socket, which a fork cannot be given.
+pub fn run(port: std.sync.Channel<u16>, routes: Vec<Route>) -> Vec<Seen> needs { std.sys.Net } {
+    defer std.sync.Channel.close(port)
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 16 }) ?? return []
+    defer std.sys.Net.close_quiet(move listener)
+    let _ = port.try_send(std.sys.Net.local_port(listener) ?? 0)
+    let all: Vec<Seen> = []
+    loop {
+        let peer = std.sys.Net.accept(listener) ?? return all
+        let seen = read_request(peer)
+        std.sys.Net.send(peer, std.bytes.of_str(answer_to(seen.line, routes))) ?? ()
+        std.sys.Net.close_quiet(move peer)
+        if seen.line == LAST { return all }
+        all.push(seen)
+    }
+}
+
+priv fn answer_to(line: str, routes: Vec<Route>) -> str {
+    let r = route("", 404, "{}")
+    for x in routes {
+        if line.contains(x.path) { r = x.clone(); break }
+    }
+    "HTTP/1.1 ${r.status} OK\r\ncontent-type: ${r.content_type}\r\ncontent-length: ${r.body.len()}\r\nconnection: close\r\n\r\n${r.body}"
+}
+
+/// One request, whole: its head, and as much body as its `content-length` says.
+priv fn read_request(peer: std.os.Fd) -> Seen needs { std.sys.Net } {
+    let got = std.bytes.Bytes.new()
+    loop {
+        let n = std.sys.Net.recv_upto(peer, mut got, 65_536) ?? 0
+        let text = std.text.from_utf8_lossy(got)
+        let head_end = text.find("\r\n\r\n") ?? text.len()
+        let head = text[0..head_end].clone()
+        let from = std.num.min<u64>(head_end + 4, text.len())
+        let want = std.num.parse_u64(header_of(head, "content-length")) ?? 0
+        if n > 0 && (head_end == text.len() || got.len() - from < want) { continue }
+        let line = head.lines().get(0) ?? ""
+        return Seen { line, auth: header_of(head, "authorization"), body: text[from..].clone() }
+    }
+}
+
+priv fn header_of(head: str, name: str) -> str {
+    for l in head.lines() {
+        let at = l.find(":") ?? 0
+        if at > 0 && std.text.eq_ignore_ascii_case(l[0..at], name) { return l[at + 1..].trim().clone() }
+    }
+    ""
+}
+
+test "the fake gateway answers by route and tells what it saw" {
+    provide { Loopback } {
+        let c = client()?
+        let port = std.sync.Channel.new<u16>(1)
+        let seen = scope {
+            let t = fork { run(port, [route("/known", 200, "{\"a\":1}")]) }
+            c.conn.base_url = ready(port)
+            assert std.text.from_utf8_lossy(c.call(.Post, "/known", "{\"x\":\"é\"}") ?? []) == "{\"a\":1}"
+            let missing = try { let _ = c.call(.Get, "/other", "")?; false } catch { f => f.is_not_found() }
+            assert missing
+            stop(c)
+            std.tasks.Task.join_ok(move t)
+        }
+        std.sync.Channel.release(move port)
+        assert seen.len() == 2
+        assert seen[0].line == "POST /known HTTP/1.1" && seen[0].auth == "Bearer icd_dev_tok" && seen[0].body == "{\"x\":\"é\"}"
+        assert seen[1].line == "GET /other HTTP/1.1" && seen[1].body == ""
+    }
+}
