@@ -1,17 +1,77 @@
-/// Which page draws the main column, and what happens when one opens.
+/// Which area draws the main column, and which one hears that a page opened.
 namespace zlo.pages
 
-/// Draws settings page `s.page` in a main area `w` by `h`.
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
-    let _ = h
     match s.page {
-        // Areas add their page here.
-        _ => page(mut v, "blank", w) { mut v => header(mut v, s.l, zlo.nav.label(s.page), "", { mut v => zlo.kit.gap_w(mut v, "none", 0.0) }) }
+        .Chat => {}
+        .Draft => zlo.compose.draw(s, mut v, w, h)
+        .Settings | .Appearance | .Threads | .Permissions | .Traces => zlo.general.draw(s, mut v, w, h)
+        .Usage => zlo.usage.draw(s, mut v, w, h)
+        .Notifications => zlo.notices.draw(s, mut v, w, h)
+        .Providers => zlo.providers.draw(s, mut v, w, h)
+        .Keys => zlo.keyring.draw(s, mut v, w, h)
+        .Hooks => zlo.hooks.draw(s, mut v, w, h)
+        .Memory => zlo.memory.draw(s, mut v, w, h)
+        .Skills => zlo.skills.draw(s, mut v, w, h)
+        .Extensions => zlo.plugins.draw(s, mut v, w, h)
+        .Profiles => zlo.profiles.draw(s, mut v, w, h)
+        .Automations => zlo.automations.draw(s, mut v, w, h)
+        .Files => zlo.files.draw(s, mut v, w, h)
+        .Projects => zlo.projects.draw(s, mut v, w, h)
+        .Operator => zlo.operator.draw(s, mut v, w, h)
+        .Computers => zlo.computers.draw(s, mut v, w, h)
+        .Mission => zlo.mission.draw(s, mut v, w, h)
+        .Voice => zlo.voice.draw(s, mut v, w, h)
     }
 }
 
-/// A page was opened: it reads what it shows, or reads it again.
 pub fn opened(mut s: zlo.State, page: zlo.Page) {
-    let _ = s.page
-    let _ = page
+    match page {
+        .Chat => {}
+        .Draft => zlo.compose.opened(mut s, page)
+        .Settings | .Appearance | .Threads | .Permissions | .Traces => zlo.general.opened(mut s, page)
+        .Usage => zlo.usage.opened(mut s, page)
+        .Notifications => zlo.notices.opened(mut s, page)
+        .Providers => zlo.providers.opened(mut s, page)
+        .Keys => zlo.keyring.opened(mut s, page)
+        .Hooks => zlo.hooks.opened(mut s, page)
+        .Memory => zlo.memory.opened(mut s, page)
+        .Skills => zlo.skills.opened(mut s, page)
+        .Extensions => zlo.plugins.opened(mut s, page)
+        .Profiles => zlo.profiles.opened(mut s, page)
+        .Automations => zlo.automations.opened(mut s, page)
+        .Files => zlo.files.opened(mut s, page)
+        .Projects => zlo.projects.opened(mut s, page)
+        .Operator => zlo.operator.opened(mut s, page)
+        .Computers => zlo.computers.opened(mut s, page)
+        .Mission => zlo.mission.opened(mut s, page)
+        .Voice => zlo.voice.opened(mut s, page)
+    }
+}
+
+/// After every turn, for areas with long lists. True when something must be drawn again.
+pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
+    let again = false
+    if zlo.compose.settle(mut s, scene) { again = true }
+    if zlo.side.settle(mut s, scene) { again = true }
+    if zlo.general.settle(mut s, scene) { again = true }
+    if zlo.usage.settle(mut s, scene) { again = true }
+    if zlo.notices.settle(mut s, scene) { again = true }
+    if zlo.providers.settle(mut s, scene) { again = true }
+    if zlo.keyring.settle(mut s, scene) { again = true }
+    if zlo.hooks.settle(mut s, scene) { again = true }
+    if zlo.memory.settle(mut s, scene) { again = true }
+    if zlo.skills.settle(mut s, scene) { again = true }
+    if zlo.plugins.settle(mut s, scene) { again = true }
+    if zlo.profiles.settle(mut s, scene) { again = true }
+    if zlo.automations.settle(mut s, scene) { again = true }
+    if zlo.files.settle(mut s, scene) { again = true }
+    if zlo.projects.settle(mut s, scene) { again = true }
+    if zlo.operator.settle(mut s, scene) { again = true }
+    if zlo.computers.settle(mut s, scene) { again = true }
+    if zlo.mission.settle(mut s, scene) { again = true }
+    if zlo.command.settle(mut s, scene) { again = true }
+    if zlo.welcome.settle(mut s, scene) { again = true }
+    if zlo.voice.settle(mut s, scene) { again = true }
+    again
 }

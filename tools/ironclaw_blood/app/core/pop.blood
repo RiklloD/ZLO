@@ -8,6 +8,27 @@ namespace zlo.pop
 pub enum What {
     /// The right-click menu of a conversation.
     Thread { thread_id: str }
+    Compose(zlo.compose.Menu)
+    Side(zlo.side.Menu)
+    General(zlo.general.Menu)
+    Usage(zlo.usage.Menu)
+    Notices(zlo.notices.Menu)
+    Providers(zlo.providers.Menu)
+    Keyring(zlo.keyring.Menu)
+    Hooks(zlo.hooks.Menu)
+    Memory(zlo.memory.Menu)
+    Skills(zlo.skills.Menu)
+    Plugins(zlo.plugins.Menu)
+    Profiles(zlo.profiles.Menu)
+    Automations(zlo.automations.Menu)
+    Files(zlo.files.Menu)
+    Projects(zlo.projects.Menu)
+    Operator(zlo.operator.Menu)
+    Computers(zlo.computers.Menu)
+    Mission(zlo.mission.Menu)
+    Command(zlo.command.Menu)
+    Welcome(zlo.welcome.Menu)
+    Voice(zlo.voice.Menu)
 }
 
 /// The open menu, and the control it hangs from.
@@ -85,20 +106,83 @@ pub fn tell(mut s: zlo.State, move t: Toast) {
 fn items(s: zlo.State, what: What) -> Vec<zlo.kit.Item> {
     match what {
         .Thread { thread_id } => zlo.inbox.menu(s, thread_id)
+        .Compose(m) => zlo.compose.items(s, m)
+        .Side(m) => zlo.side.items(s, m)
+        .General(m) => zlo.general.items(s, m)
+        .Usage(m) => zlo.usage.items(s, m)
+        .Notices(m) => zlo.notices.items(s, m)
+        .Providers(m) => zlo.providers.items(s, m)
+        .Keyring(m) => zlo.keyring.items(s, m)
+        .Hooks(m) => zlo.hooks.items(s, m)
+        .Memory(m) => zlo.memory.items(s, m)
+        .Skills(m) => zlo.skills.items(s, m)
+        .Plugins(m) => zlo.plugins.items(s, m)
+        .Profiles(m) => zlo.profiles.items(s, m)
+        .Automations(m) => zlo.automations.items(s, m)
+        .Files(m) => zlo.files.items(s, m)
+        .Projects(m) => zlo.projects.items(s, m)
+        .Operator(m) => zlo.operator.items(s, m)
+        .Computers(m) => zlo.computers.items(s, m)
+        .Mission(m) => zlo.mission.items(s, m)
+        .Command(m) => zlo.command.items(s, m)
+        .Welcome(m) => zlo.welcome.items(s, m)
+        .Voice(m) => zlo.voice.items(s, m)
     }
 }
 
 fn picked(mut s: zlo.State, what: What, ix: u64) {
     match what {
         .Thread { thread_id } => zlo.inbox.menu_pick(mut s, thread_id, ix)
+        .Compose(m) => zlo.compose.picked(mut s, m, ix)
+        .Side(m) => zlo.side.picked(mut s, m, ix)
+        .General(m) => zlo.general.picked(mut s, m, ix)
+        .Usage(m) => zlo.usage.picked(mut s, m, ix)
+        .Notices(m) => zlo.notices.picked(mut s, m, ix)
+        .Providers(m) => zlo.providers.picked(mut s, m, ix)
+        .Keyring(m) => zlo.keyring.picked(mut s, m, ix)
+        .Hooks(m) => zlo.hooks.picked(mut s, m, ix)
+        .Memory(m) => zlo.memory.picked(mut s, m, ix)
+        .Skills(m) => zlo.skills.picked(mut s, m, ix)
+        .Plugins(m) => zlo.plugins.picked(mut s, m, ix)
+        .Profiles(m) => zlo.profiles.picked(mut s, m, ix)
+        .Automations(m) => zlo.automations.picked(mut s, m, ix)
+        .Files(m) => zlo.files.picked(mut s, m, ix)
+        .Projects(m) => zlo.projects.picked(mut s, m, ix)
+        .Operator(m) => zlo.operator.picked(mut s, m, ix)
+        .Computers(m) => zlo.computers.picked(mut s, m, ix)
+        .Mission(m) => zlo.mission.picked(mut s, m, ix)
+        .Command(m) => zlo.command.picked(mut s, m, ix)
+        .Welcome(m) => zlo.welcome.picked(mut s, m, ix)
+        .Voice(m) => zlo.voice.picked(mut s, m, ix)
     }
 }
 
 /// Draws a popover that is more than a menu.
 fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, what: What) {
-    let _ = s
-    let _ = v.vp()
-    match what { .Thread { .. } => {} }
+    match what {
+        .Thread { .. } => {}
+        .Compose(m) => zlo.compose.body(s, mut v, m)
+        .Side(m) => zlo.side.body(s, mut v, m)
+        .General(m) => zlo.general.body(s, mut v, m)
+        .Usage(m) => zlo.usage.body(s, mut v, m)
+        .Notices(m) => zlo.notices.body(s, mut v, m)
+        .Providers(m) => zlo.providers.body(s, mut v, m)
+        .Keyring(m) => zlo.keyring.body(s, mut v, m)
+        .Hooks(m) => zlo.hooks.body(s, mut v, m)
+        .Memory(m) => zlo.memory.body(s, mut v, m)
+        .Skills(m) => zlo.skills.body(s, mut v, m)
+        .Plugins(m) => zlo.plugins.body(s, mut v, m)
+        .Profiles(m) => zlo.profiles.body(s, mut v, m)
+        .Automations(m) => zlo.automations.body(s, mut v, m)
+        .Files(m) => zlo.files.body(s, mut v, m)
+        .Projects(m) => zlo.projects.body(s, mut v, m)
+        .Operator(m) => zlo.operator.body(s, mut v, m)
+        .Computers(m) => zlo.computers.body(s, mut v, m)
+        .Mission(m) => zlo.mission.body(s, mut v, m)
+        .Command(m) => zlo.command.body(s, mut v, m)
+        .Welcome(m) => zlo.welcome.body(s, mut v, m)
+        .Voice(m) => zlo.voice.body(s, mut v, m)
+    }
 }
 
 pub fn on(mut s: zlo.State, move msg: Msg) {

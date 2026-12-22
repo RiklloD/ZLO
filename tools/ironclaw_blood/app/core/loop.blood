@@ -35,11 +35,11 @@ pub fn run(mut s: zlo.State, client: Option<zlo.client.Client>, assets: str, sho
             while inbox.try_recv() is .Ok(m) {
                 let _ = r.send(mut s, 0, move m, { mut s, move msg, mut c => step(mut s, move msg, mut c) })
             }
-            for act in std.mem.take(mut s.acts) {
-                match act {
+            for act in move std.mem.take(mut s.acts) {
+                match move act {
                     .Quit => quit = true
                     .Stop { key } => end(mut live, key)
-                    _ => perform(mut r, mut s, act)
+                    other => perform(mut r, mut s, move other)
                 }
             }
             rest(mut r, mut s)
@@ -157,12 +157,14 @@ fn settle(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) {
     let .Some(ix) = r.find_slot(0) else { return }
     let .Some(lw) = r.take_slot(ix) else { return }
     defer r.restore_slot(ix, move lw)
-    if s.page == .Chat && s.chat.feed.measure(lw.session.scene, zlo.chat.feed_id()) { lw.session.invalidate() }
+    let again = zlo.pages.settle(mut s, lw.session.scene)
+    if s.page == .Chat && s.chat.feed.measure(lw.session.scene, zlo.chat.feed_id()) { again = true }
+    if again { lw.session.invalidate() }
 }
 
-fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, act: zlo.Act) needs { ui.WindowHost, zlo.host.LinuxWindow, std.sys.Process } {
+fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Act) needs { ui.WindowHost, zlo.host.LinuxWindow, std.sys.Process } {
     let host = r.window_handle(0)
-    match act {
+    match move act {
         .Copy { text } => { let _ = ui.engine.host_clipboard_write(host, text) }
         .Paste { to } => {
             if ui.engine.host_clipboard_read(host) is .Some(text) { zlo.on(mut s, .Pasted { to, text }); r.invalidate(0) }
@@ -173,6 +175,13 @@ fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, act: zlo.Act) ne
         .ToggleMaximise => { let _ = zlo.host.LinuxWindow.window_op(host, 3) }
         .MoveWindow => { let _ = zlo.host.LinuxWindow.window_op(host, 1) }
         .ResizeWindow { edge } => { let _ = zlo.host.LinuxWindow.window_op(host, 0x100 | edge.to_u64()) }
+        .Upload { key, picture } => {
+            let id = ui.ImageId.none()
+            let _ = r.with_window(0) { mut w => id = w.upload_image(picture.rgba, picture.w, picture.h) }
+            zlo.on(mut s, .Images(.Uploaded { key, id, w: picture.w, h: picture.h }))
+            r.invalidate(0)
+        }
+        .DropImage { id } => { let _ = r.with_window(0) { mut w => w.release_image(id) } }
         .Stop { .. } | .Quit => {}
     }
 }

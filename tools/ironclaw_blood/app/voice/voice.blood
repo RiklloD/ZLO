@@ -1,0 +1,62 @@
+/// The Voice page, dictation and spoken replies.
+namespace zlo.voice
+
+/// What this area remembers. Lives in `State.voice`.
+pub struct Part {
+    pub opened: bool = false
+}
+
+pub enum Msg { Opened }
+
+pub enum Job { None }
+
+/// The menus and popovers this area opens (`zlo.pop.What`).
+@derive(Eq, Show) pub enum Menu { None }
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg { .Opened => s.voice.opened = true }
+}
+
+/// Runs on a worker; answers with messages (`zlo.crew.tell`).
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
+    let _ = c
+    let _ = cancel
+    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+}
+
+/// One of its pages came to the front.
+pub fn opened(mut s: zlo.State, page: zlo.Page) {
+    let _ = page
+    on(mut s, .Opened)
+}
+
+/// Draws the page that is open, in a main area `w` by `h`.
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
+    let _ = h
+    zlo.pages.page(mut v, "voice", w) { mut v => zlo.pages.header(mut v, s.l, zlo.nav.label(s.page), "", { mut v => zlo.kit.gap_w(mut v, "none", 0.0) }) }
+}
+
+/// The lines of menu `m`; none for a popover that `body` draws.
+pub fn items(s: zlo.State, m: Menu) -> Vec<zlo.kit.Item> {
+    let _ = s.page
+    match m { .None => [] }
+}
+
+pub fn picked(mut s: zlo.State, m: Menu, ix: u64) {
+    let _ = s.page
+    let _ = ix
+    match m { .None => {} }
+}
+
+pub fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Menu) {
+    let _ = s.page
+    let _ = v.vp()
+    match m { .None => {} }
+}
+
+/// After every turn: reads heights back into its long lists (`zlo.kit.Feed.measure`). True to draw again.
+pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
+    let _ = s.page
+    let _ = scene.focused()
+    false
+}

@@ -9,6 +9,14 @@ Lock {
       path: "pkg/ansi"
     }
     LockedDep {
+      name: "color"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      commit: "2d107f137191b2c89b36998034017627a48fbf34"
+      hash: "blake3:cd96123c71c45a6918a9c776d73d48a75cae1024bd964741fdf65d6d545ee6c4"
+      path: "pkg/color"
+    }
+    LockedDep {
       name: "http"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
@@ -18,6 +26,15 @@ Lock {
       path: "pkg/http"
       deps: ["schedule", "tls", "tls.io"]
       caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    }
+    LockedDep {
+      name: "image"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.19"
+      commit: "2d107f137191b2c89b36998034017627a48fbf34"
+      hash: "blake3:8bbd11cf72a1f4dae27dc1684b514d5a66e6db7beefcf4b3d622576faa857f55"
+      path: "pkg/image"
     }
     LockedDep {
       name: "md"
@@ -37,6 +54,16 @@ Lock {
       hash: "blake3:55e17b3475c7b70dd1545d79f9794cc14362ebdd2c1f3b3d2cac5577b8d0fa9a"
       path: "pkg/schedule"
       caps: [.Clock]
+    }
+    LockedDep {
+      name: "svg"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.19"
+      commit: "2d107f137191b2c89b36998034017627a48fbf34"
+      hash: "blake3:0957e1b7e21ff4b02e9d01485edd5165c80f0b04afbee4403f34e578e99c644d"
+      path: "pkg/svg"
+      deps: ["color", "xml"]
     }
     LockedDep {
       name: "syntax"
@@ -74,6 +101,14 @@ Lock {
       commit: "2d107f137191b2c89b36998034017627a48fbf34"
       hash: "blake3:f0aad1925d648c788bafea66f2ae4b56634b457c288f2f325191b99ee2632921"
       path: "pkg/toml"
+    }
+    LockedDep {
+      name: "xml"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      commit: "2d107f137191b2c89b36998034017627a48fbf34"
+      hash: "blake3:b86796b6f9c655dae5ee65b8ef511ff425570598eddcc361360a1bfda1f9eab5"
+      path: "pkg/xml"
     }
   ]
 }

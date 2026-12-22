@@ -102,7 +102,7 @@ priv fn main_area(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
                 zlo.kit.line(mut v, s.l, "m", message, s.l.sm().tint(s.l.p.muted))
             }
         }
-        .Ready => if s.page.is_settings() { zlo.pages.draw(s, mut v, w, h) } else if s.page == .Chat && (s.fixture || !s.chat.thread_id.is_empty()) { zlo.chat.draw(s, mut v, w, h) }
+        .Ready => if s.page == .Chat { if s.fixture || !s.chat.thread_id.is_empty() { zlo.chat.draw(s, mut v, w, h) } } else { zlo.pages.draw(s, mut v, w, h) }
     }
 }
 

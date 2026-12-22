@@ -41,7 +41,29 @@ fn run(move job: zlo.Job, client: Option<zlo.client.Client>, msgs: std.sync.Chan
     match move job {
         .Link(j) => if client is .Some(c) { let _ = tell(msgs, wake, zlo.link.run(j, c)) }
         .Inbox(j) => if client is .Some(c) { zlo.inbox.run(j, c, msgs, wake, cancel) }
+        .Images(j) => zlo.images.run(move j, client, msgs, wake)
         .Chat(j) => if client is .Some(c) { zlo.chat.run(move j, c, msgs, wake, cancel) }
+        .Compose(j) => zlo.compose.run(move j, client, msgs, wake, cancel)
+        .Side(j) => zlo.side.run(move j, client, msgs, wake, cancel)
+        .General(j) => zlo.general.run(move j, client, msgs, wake, cancel)
+        .Usage(j) => zlo.usage.run(move j, client, msgs, wake, cancel)
+        .Notices(j) => zlo.notices.run(move j, client, msgs, wake, cancel)
+        .Providers(j) => zlo.providers.run(move j, client, msgs, wake, cancel)
+        .Keyring(j) => zlo.keyring.run(move j, client, msgs, wake, cancel)
+        .Hooks(j) => zlo.hooks.run(move j, client, msgs, wake, cancel)
+        .Memory(j) => zlo.memory.run(move j, client, msgs, wake, cancel)
+        .Skills(j) => zlo.skills.run(move j, client, msgs, wake, cancel)
+        .Plugins(j) => zlo.plugins.run(move j, client, msgs, wake, cancel)
+        .Profiles(j) => zlo.profiles.run(move j, client, msgs, wake, cancel)
+        .Automations(j) => zlo.automations.run(move j, client, msgs, wake, cancel)
+        .Files(j) => zlo.files.run(move j, client, msgs, wake, cancel)
+        .Projects(j) => zlo.projects.run(move j, client, msgs, wake, cancel)
+        .Operator(j) => zlo.operator.run(move j, client, msgs, wake, cancel)
+        .Computers(j) => zlo.computers.run(move j, client, msgs, wake, cancel)
+        .Mission(j) => zlo.mission.run(move j, client, msgs, wake, cancel)
+        .Command(j) => zlo.command.run(move j, client, msgs, wake, cancel)
+        .Welcome(j) => zlo.welcome.run(move j, client, msgs, wake, cancel)
+        .Voice(j) => zlo.voice.run(move j, client, msgs, wake, cancel)
         .SavePrefs { changes, full, path } => {
             zlo.prefs.patch(path, changes, full) catch {
                 std.sys.IoError { .. } => { let _ = tell(msgs, wake, .SaveFailed { what: "preferences", why: "the file could not be written" }) }

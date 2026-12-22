@@ -40,7 +40,6 @@ pub struct Timer { pub name: str, pub at_ns: u64, pub msg: Msg }
 
 /// Something only the window or the system can do, asked for by a message handler and done
 /// by the loop right after it.
-@derive(Show)
 pub enum Act {
     OpenUrl { url: str }
     /// Shows a file or folder in the system's file manager.
@@ -55,6 +54,9 @@ pub enum Act {
     ResizeWindow { edge: u32 }
     /// Ends a stream or a job that can be stopped, by the key it was started with.
     Stop { key: str }
+    /// Puts a decoded picture on the graphics card, or takes one off it (`zlo.images`).
+    Upload { key: str, picture: zlo.images.Picture }
+    DropImage { id: ui.ImageId }
     Quit
 }
 
@@ -85,7 +87,29 @@ pub struct State {
     pub frame: zlo.frame.Frame
     pub link: zlo.link.Link = zlo.link.Link {}
     pub inbox: zlo.inbox.Inbox = zlo.inbox.Inbox {}
+    pub images: zlo.images.Images
     pub chat: zlo.chat.Chat
+    pub compose: zlo.compose.Part = zlo.compose.Part {}
+    pub side: zlo.side.Part = zlo.side.Part {}
+    pub general: zlo.general.Part = zlo.general.Part {}
+    pub usage: zlo.usage.Part = zlo.usage.Part {}
+    pub notices: zlo.notices.Part = zlo.notices.Part {}
+    pub providers: zlo.providers.Part = zlo.providers.Part {}
+    pub keyring: zlo.keyring.Part = zlo.keyring.Part {}
+    pub hooks: zlo.hooks.Part = zlo.hooks.Part {}
+    pub memory: zlo.memory.Part = zlo.memory.Part {}
+    pub skills: zlo.skills.Part = zlo.skills.Part {}
+    pub plugins: zlo.plugins.Part = zlo.plugins.Part {}
+    pub profiles: zlo.profiles.Part = zlo.profiles.Part {}
+    pub automations: zlo.automations.Part = zlo.automations.Part {}
+    pub files: zlo.files.Part = zlo.files.Part {}
+    pub projects: zlo.projects.Part = zlo.projects.Part {}
+    pub operator: zlo.operator.Part = zlo.operator.Part {}
+    pub computers: zlo.computers.Part = zlo.computers.Part {}
+    pub mission: zlo.mission.Part = zlo.mission.Part {}
+    pub command: zlo.command.Part = zlo.command.Part {}
+    pub welcome: zlo.welcome.Part = zlo.welcome.Part {}
+    pub voice: zlo.voice.Part = zlo.voice.Part {}
 
     // Drained by the loop after every turn.
     pub jobs: Vec<Task> = []
@@ -96,7 +120,7 @@ pub struct State {
 pub fn State.new(move prefs: zlo.prefs.Prefs, move lane: zlo.client.thread_stream.StreamLane) -> State {
     let l = prefs.look(true, false)
     let frame = zlo.frame.Frame.of(prefs)
-    State { prefs: move prefs, l, frame, chat: zlo.chat.Chat.new(move lane) }
+    State { prefs: move prefs, l, frame, images: zlo.images.Images.new(), chat: zlo.chat.Chat.new(move lane) }
 }
 
 /// Gives a job to the crew. `key` names it, so `stop` (or another job of that name) ends it.
@@ -144,7 +168,29 @@ pub enum Msg {
     Frame(zlo.frame.Msg)
     Link(zlo.link.Msg)
     Inbox(zlo.inbox.Msg)
+    Images(zlo.images.Msg)
     Chat(zlo.chat.Msg)
+    Compose(zlo.compose.Msg)
+    Side(zlo.side.Msg)
+    General(zlo.general.Msg)
+    Usage(zlo.usage.Msg)
+    Notices(zlo.notices.Msg)
+    Providers(zlo.providers.Msg)
+    Keyring(zlo.keyring.Msg)
+    Hooks(zlo.hooks.Msg)
+    Memory(zlo.memory.Msg)
+    Skills(zlo.skills.Msg)
+    Plugins(zlo.plugins.Msg)
+    Profiles(zlo.profiles.Msg)
+    Automations(zlo.automations.Msg)
+    Files(zlo.files.Msg)
+    Projects(zlo.projects.Msg)
+    Operator(zlo.operator.Msg)
+    Computers(zlo.computers.Msg)
+    Mission(zlo.mission.Msg)
+    Command(zlo.command.Msg)
+    Welcome(zlo.welcome.Msg)
+    Voice(zlo.voice.Msg)
     Quit
 }
 
@@ -154,7 +200,29 @@ pub struct Task { pub key: str, pub job: Job }
 pub enum Job {
     Link(zlo.link.Job)
     Inbox(zlo.inbox.Job)
+    Images(zlo.images.Job)
     Chat(zlo.chat.Job)
+    Compose(zlo.compose.Job)
+    Side(zlo.side.Job)
+    General(zlo.general.Job)
+    Usage(zlo.usage.Job)
+    Notices(zlo.notices.Job)
+    Providers(zlo.providers.Job)
+    Keyring(zlo.keyring.Job)
+    Hooks(zlo.hooks.Job)
+    Memory(zlo.memory.Job)
+    Skills(zlo.skills.Job)
+    Plugins(zlo.plugins.Job)
+    Profiles(zlo.profiles.Job)
+    Automations(zlo.automations.Job)
+    Files(zlo.files.Job)
+    Projects(zlo.projects.Job)
+    Operator(zlo.operator.Job)
+    Computers(zlo.computers.Job)
+    Mission(zlo.mission.Job)
+    Command(zlo.command.Job)
+    Welcome(zlo.welcome.Job)
+    Voice(zlo.voice.Job)
     SavePrefs { path: str, changes: Map<str, zlo.client.Json>, full: Map<str, zlo.client.Json> }
 }
 
@@ -179,7 +247,29 @@ pub fn on(mut s: State, move msg: Msg) {
         .Frame(m) => zlo.frame.on(mut s, move m)
         .Link(m) => zlo.link.on(mut s, move m)
         .Inbox(m) => zlo.inbox.on(mut s, move m)
+        .Images(m) => zlo.images.on(mut s, move m)
         .Chat(m) => zlo.chat.on(mut s, move m)
+        .Compose(m) => zlo.compose.on(mut s, move m)
+        .Side(m) => zlo.side.on(mut s, move m)
+        .General(m) => zlo.general.on(mut s, move m)
+        .Usage(m) => zlo.usage.on(mut s, move m)
+        .Notices(m) => zlo.notices.on(mut s, move m)
+        .Providers(m) => zlo.providers.on(mut s, move m)
+        .Keyring(m) => zlo.keyring.on(mut s, move m)
+        .Hooks(m) => zlo.hooks.on(mut s, move m)
+        .Memory(m) => zlo.memory.on(mut s, move m)
+        .Skills(m) => zlo.skills.on(mut s, move m)
+        .Plugins(m) => zlo.plugins.on(mut s, move m)
+        .Profiles(m) => zlo.profiles.on(mut s, move m)
+        .Automations(m) => zlo.automations.on(mut s, move m)
+        .Files(m) => zlo.files.on(mut s, move m)
+        .Projects(m) => zlo.projects.on(mut s, move m)
+        .Operator(m) => zlo.operator.on(mut s, move m)
+        .Computers(m) => zlo.computers.on(mut s, move m)
+        .Mission(m) => zlo.mission.on(mut s, move m)
+        .Command(m) => zlo.command.on(mut s, move m)
+        .Welcome(m) => zlo.welcome.on(mut s, move m)
+        .Voice(m) => zlo.voice.on(mut s, move m)
         .Quit => s.acts.push(.Quit)
     }
 }

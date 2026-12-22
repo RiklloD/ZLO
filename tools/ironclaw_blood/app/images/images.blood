@@ -1,0 +1,103 @@
+/// Pictures on the graphics card: decoded by a worker, uploaded by the loop, found by key.
+/// Ask for one while handling a message (`want`), draw it with `ui.View.image` once `get`
+/// answers. A few hundred fit; the ones asked for longest ago make room.
+namespace zlo.images
+
+/// Blood's renderer holds 256 pictures.
+priv const MOST: u64 = 200
+
+pub enum Source {
+    File { path: str }
+    Bytes { data: Vec<u8> }
+    /// SVG text drawn at `w` by `h` pixels.
+    Svg { text: str, w: u64, h: u64 }
+    /// A file of a message, from the gateway.
+    Attachment { thread_id: str, message_id: str, id: str }
+}
+
+/// Straight RGBA, `w * h * 4` bytes.
+pub struct Picture { pub w: u64, pub h: u64, pub rgba: Vec<u8> }
+
+@derive(Copy, Eq) pub enum Slot { Loading, Ready { id: ui.ImageId, w: u64, h: u64 }, Failed }
+
+pub struct Images { slots: Map<str, Slot>, order: Vec<str> }
+
+pub fn Images.new() -> Images { Images { slots: Map.new(), order: [] } }
+
+pub enum Msg {
+    Decoded { key: str, got: Option<Picture> }
+    /// The loop put it on the card.
+    Uploaded { key: str, id: ui.ImageId, w: u64, h: u64 }
+}
+
+/// `most` bounds the longer side, in pixels.
+pub enum Job { Decode { key: str, source: Source, most: u64 } }
+
+/// Loads `source` as `key` unless that is there or on its way.
+pub fn want(mut s: zlo.State, key: str, move source: Source, most: u64 = 1600) {
+    if s.images.slots.contains_str(key) { return }
+    s.images.slots.insert(key.clone(), .Loading)
+    s.images.order.push(key.clone())
+    while s.images.order.len() > MOST {
+        let old = s.images.order[0].clone()
+        forget(mut s, old)
+    }
+    s.run("", .Images(.Decode { key: key.clone(), source, most }))
+}
+
+/// Frees `key`, so asking again loads it anew.
+pub fn forget(mut s: zlo.State, key: str) {
+    if s.images.slots.lookup_str(key) is .Some(.Ready { id, .. }) { s.acts.push(.DropImage { id }) }
+    let _ = s.images.slots.remove(key)
+    s.images.order.retain { k => k != key }
+}
+
+pub fn get(s: zlo.State, key: str) -> Option<(ui.ImageId, u64, u64)> {
+    if s.images.slots.lookup_str(key) is .Some(.Ready { id, w, h }) { .Some((id, w, h)) } else { .None }
+}
+
+/// Whether it could not be loaded, so something else is shown.
+pub fn failed(s: zlo.State, key: str) -> bool { s.images.slots.lookup_str(key) is .Some(.Failed) }
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Decoded { key, got } => {
+            if !s.images.slots.contains_str(key) { return }
+            match move got {
+                .Some(picture) => s.acts.push(.Upload { key, picture })
+                .None => s.images.slots.insert(key, .Failed)
+            }
+        }
+        .Uploaded { key, id, w, h } => {
+            if s.images.slots.contains_str(key) { s.images.slots.insert(key, if id.is_none() { .Failed } else { .Ready { id, w, h } }) }
+            else { s.acts.push(.DropImage { id }) }
+        }
+    }
+}
+
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.crew.Hands, std.sys.Fs } {
+    let .Decode { key, source, most } = move job
+    let got: Option<Picture> = match move source {
+        .File { path } => read(std.sys.Fs.read(path) ?? [], most)
+        .Bytes { data } => read(data, most)
+        .Svg { text, w, h } => draw_svg(text, w, h)
+        .Attachment { thread_id, message_id, id } => if c is .Some(on) { read(zlo.client.threads.attachment_bytes(on, thread_id, message_id, id) ?? [], most) } else { .None }
+    }
+    let _ = zlo.crew.tell(msgs, wake, .Images(.Decoded { key, got }))
+}
+
+/// PNG, JPEG, GIF, WebP or BMP, made smaller where it is larger than it can be shown.
+pub fn read(bytes: [u8], most: u64) -> Option<Picture> {
+    if bytes.is_empty() { return .None }
+    let img = image.decode(bytes, image.Caps {}) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => return .None }
+    let (w, h) = (img.w.to_u64(), img.h.to_u64())
+    let long = std.num.max<u64>(w, h)
+    if long <= most { return .Some(Picture { w, h, rgba: move img.pixels }) }
+    let small = image.resize(img, std.num.max<u64>(w * most / long, 1).to_u32(), std.num.max<u64>(h * most / long, 1).to_u32()) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => return .None }
+    .Some(Picture { w: small.w.to_u64(), h: small.h.to_u64(), rgba: move small.pixels })
+}
+
+pub fn draw_svg(text: str, w: u64, h: u64) -> Option<Picture> {
+    let made = svg.render(text, w, h) catch { _ => return .None }
+    .Some(Picture { w: made.width, h: made.height, rgba: move made.pixels })
+}

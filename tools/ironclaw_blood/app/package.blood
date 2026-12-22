@@ -6,6 +6,8 @@ Package {
     entry: "zlo.main"
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+        Dep { name: "image", source: .Blood },
+        Dep { name: "svg", source: .Blood },
         Dep { name: "ui", allow_ffi: true },
         Dep { name: "ui.app", allow_ffi: true },
         Dep { name: "ui.tokens" },
