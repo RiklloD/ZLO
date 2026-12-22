@@ -134,3 +134,33 @@ fn nova_opens_what_was_made_and_no_other_file() {
     assert_eq!(ask("thesis-ch3", "/etc/passwd.pdf"), (1, true));
     assert_eq!(ask("gone", CHAPTER), (1, true));
 }
+
+/// "Where is that report?": its name, typed in the command menu, opens it,
+/// also when the work it came from is put away.
+#[test]
+fn a_document_is_found_by_its_name_in_the_command_menu() {
+    use super::super::{command_entries, open_from_command};
+    let mut rt = runtime(|s| {
+        calm(s);
+        let mut row = fixtures::ledger_rows("zlo").remove(0);
+        row.made = vec![fixtures::file("Notes.pdf")];
+        s.mission.found.rows = vec![row];
+    });
+    let files = |s: &State| {
+        let all = command_entries(s).into_iter();
+        all.filter(|(id, ..)| id.starts_with(super::super::FILE))
+            .collect::<Vec<_>>()
+    };
+    assert!(files(&rt.state).is_empty(), "nothing is looked for yet");
+    rt.state.mission.found.query = "cha".into();
+    let found = files(&rt.state);
+    let names: Vec<_> = found.iter().map(|(_, name, _)| name.as_str()).collect();
+    let all = ["Chapter 3.docx", "Figures 3.1 to 3.3.pdf", "Notes.pdf"];
+    assert_eq!(names, all);
+    assert_eq!(found[0].2, "Open it · Thesis, Chapter 3 draft");
+    for (id, ..) in found {
+        rt.update(move |s, tx| open_from_command(s, &id, tx));
+    }
+    let paths: Vec<_> = opened(&rt).iter().map(|(_, path)| *path).collect();
+    assert_eq!(paths, [CHAPTER, FIGURES, "/home/sam/Documents/Notes.pdf"]);
+}

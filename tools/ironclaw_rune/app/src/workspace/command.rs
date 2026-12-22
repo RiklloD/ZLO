@@ -521,9 +521,14 @@ fn entries(s: &State) -> Vec<Entry> {
     }
     // Mission Control's projects, and the settled work its search found.
     for (thread_id, title, hint) in mapped {
+        let file = thread_id.starts_with(crate::mission::FILE);
         out.push(Entry::new(
             Cmd::Project(thread_id),
-            &icons::TARGET,
+            if file {
+                &icons::FILE_TEXT
+            } else {
+                &icons::TARGET
+            },
             title,
             hint,
         ));

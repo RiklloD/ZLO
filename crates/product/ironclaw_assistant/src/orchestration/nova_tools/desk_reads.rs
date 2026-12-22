@@ -232,7 +232,7 @@ impl Call<'_> {
                     profile_id: profile.profile_id.clone(),
                     title: p.title.clone(),
                     outcome: p.outcome.clone(),
-                    made: p.handed_over().to_vec(),
+                    made: p.handed_over().map_or_else(Vec::new, |(_, made)| made.to_vec()),
                     put_away_at: None,
                     last_opened_at: opened(&p.project_id),
                     last_active_at: p.last_activity_at,

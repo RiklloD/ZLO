@@ -2,7 +2,7 @@
 //! work its search finds, each profile's glaze, and acting on any.
 
 use rune::Tx;
-use zlo_client::mission::MissionLedgerRow;
+use zlo_client::mission::{MadeFile, MissionLedgerRow};
 
 use super::sky::{self, Sign};
 use super::{close_panels, open, open_project, relayout, sheet};
@@ -12,6 +12,8 @@ use crate::state::{Page, State};
 /// The prefix of the command menu's glaze entries (they travel in the
 /// thread-id slot): `mc-dial:<glaze index>:<profile id>`.
 const GLAZE: &str = "mc-dial:";
+/// The same for a document an agent made: `mc-file:<which>:<its thread>`.
+pub const FILE: &str = "mc-file:";
 
 /// The glaze a profile's planet wears.
 fn glaze_of(s: &State, profile_id: &str) -> usize {
@@ -37,8 +39,8 @@ fn standing(s: &State, sign: Sign, at_ms: i64) -> String {
 }
 
 /// What the command menu lists from the map: every project on it, what
-/// matters most first, then the settled work its search found, then each
-/// profile's planet (the next glaze; the focused profile lists all ten).
+/// matters most first, then the settled work its search found, the documents
+/// of both once something is typed, then each profile's planet (the next glaze; the focused profile lists all ten).
 /// `(id, title, hint)`.
 pub fn command_entries(s: &State) -> Vec<(String, String, String)> {
     let map = &s.mission.store.map;
@@ -61,6 +63,41 @@ pub fn command_entries(s: &State) -> Vec<(String, String, String)> {
         };
         (rank, std::cmp::Reverse(project.last_activity_at))
     });
+    let name = |id: &str| {
+        map.profiles
+            .iter()
+            .find(|p| p.profile_id == id)
+            .map_or_else(|| id.to_string(), |p| p.display_name.clone())
+    };
+    let mut files = Vec::new();
+    if !s.mission.found.query.is_empty() {
+        let mut add = |thread: &str, made: &[MadeFile], whose: &str, title: &str| {
+            files.extend(made.iter().enumerate().map(|(i, file)| {
+                let id = format!("{FILE}{i}:{thread}");
+                (id, file.name.clone(), format!("Open it · {whose}, {title}"))
+            }));
+        };
+        for (profile, project, _) in &projects {
+            let whose = &profile.display_name;
+            add(
+                &project.lead_thread_id,
+                &project.made,
+                whose,
+                &project.title,
+            );
+            for task in &project.tasks {
+                add(&task.thread_id, &task.made, whose, &task.title);
+            }
+        }
+        for row in &s.mission.found.rows {
+            add(
+                &row.thread_id,
+                &row.made,
+                &name(&row.profile_id),
+                &row.title,
+            );
+        }
+    }
     let mut out: Vec<(String, String, String)> = projects
         .into_iter()
         .map(|(profile, project, sign)| {
@@ -72,12 +109,6 @@ pub fn command_entries(s: &State) -> Vec<(String, String, String)> {
             )
         })
         .collect();
-    let name = |id: &str| {
-        map.profiles
-            .iter()
-            .find(|p| p.profile_id == id)
-            .map_or_else(|| id.to_string(), |p| p.display_name.clone())
-    };
     out.extend(s.mission.found.rows.iter().map(|row| {
         (
             row.thread_id.clone(),
@@ -89,6 +120,7 @@ pub fn command_entries(s: &State) -> Vec<(String, String, String)> {
             ),
         )
     }));
+    out.extend(files);
     for profile in &map.profiles {
         let id = &profile.profile_id;
         let now = glaze_of(s, id);
@@ -178,6 +210,26 @@ pub fn open_from_command(s: &mut State, thread_id: &str, tx: &mut Tx) {
             && let Some(glaze) = index.parse().ok().filter(|i| *i < glaze::NAMES.len())
         {
             set_glaze(s, profile_id, glaze);
+        }
+        return;
+    }
+    if let Some((index, thread)) = thread_id
+        .strip_prefix(FILE)
+        .and_then(|rest| rest.split_once(':'))
+    {
+        let store = &s.mission.store;
+        let made = match (store.task(thread), store.project(thread)) {
+            (Some(task), _) => Some(&task.made),
+            (_, Some(project)) => Some(&project.made),
+            _ => {
+                let mut rows = s.mission.found.rows.iter();
+                rows.find(|r| r.thread_id == thread).map(|r| &r.made)
+            }
+        };
+        let index: Option<usize> = index.parse().ok(); // silent-ok: this menu wrote it
+        let file = made.and_then(|made| made.get(index?)).cloned();
+        if let Some(file) = file {
+            super::made::open(s, thread, &file, tx);
         }
         return;
     }

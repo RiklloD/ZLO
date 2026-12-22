@@ -313,9 +313,8 @@ impl Page<'_> {
                         if let Some(outcome) = outcome_of(project) {
                             text.push_str(&format!(": {}", line(outcome, chars)));
                         }
-                        let made = file_names(project.handed_over());
-                        if !made.is_empty() {
-                            text.push_str(&format!(" (made {made})"));
+                        if let Some((_, made)) = project.handed_over() {
+                            text.push_str(&format!(" (made {})", file_names(made)));
                         }
                         parts.finished.push((-at, text));
                     } else if project.state == MapProjectState::CompleteRead {

@@ -93,7 +93,7 @@ use model::{NodeId, Store};
 use orrery::Rig;
 use sky::{Kept, Sky};
 
-pub use command::{ago, command_entries, command_search, open_from_command};
+pub use command::{FILE, ago, command_entries, command_search, open_from_command};
 pub use desk::{
     native_settles_at, native_wanted, shows_computers, toggle_activity, view as sidebar_view,
 };

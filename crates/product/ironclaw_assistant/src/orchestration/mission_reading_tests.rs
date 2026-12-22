@@ -352,11 +352,8 @@ async fn what_a_result_made_is_on_the_map_and_in_the_history() {
     let made = |id: &str| {
         let mut projects = map.profiles.iter().flat_map(|p| &p.projects);
         let project = projects.find(|p| p.project_id == id).unwrap();
-        project
-            .handed_over()
-            .iter()
-            .map(|f| f.path.clone())
-            .collect::<Vec<_>>()
+        let made = project.handed_over().map_or(&[][..], |(_, made)| made);
+        made.iter().map(|f| f.path.clone()).collect::<Vec<_>>()
     };
     let path = report.display().to_string();
     assert_eq!(made("fresh"), [path.clone()]);

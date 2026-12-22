@@ -1019,10 +1019,11 @@ impl Garden<'_> {
             ));
         }
         let view: ProjectView = self.ask(computer, NovaOp::Project { project }).await?;
-        let made = match &view.project {
-            Some(p) if view.made.is_empty() => p.handed_over(),
-            _ => view.made.as_slice(),
-        };
+        let own = Some((view.thread_id.as_str(), view.made.as_slice()));
+        let (thread, made) = own
+            .filter(|(_, made)| !made.is_empty())
+            .or_else(|| view.project.as_ref()?.handed_over())
+            .unwrap_or_default();
         let Some(first) = made.first() else {
             return Err(Refusal::new(
                 "nothing_made",
@@ -1046,7 +1047,7 @@ impl Garden<'_> {
         };
         let shown = MissionPresentDirective {
             profile_id: Some(view.profile_id.clone()),
-            thread_id: Some(view.thread_id.clone()),
+            thread_id: Some(thread.to_string()),
             file: Some(file.path.clone()),
             ..directive(MissionPresentAction::OpenFile)
         };
