@@ -1,39 +1,311 @@
-/// The Keys page.
+/// Keys: every key ZLO holds, in one place. Those of built-in services are added, replaced and
+/// removed here, or taken from the copy Hermes holds; a plugin's key is set up on the Plugins page
+/// and a model provider's on Providers. A value goes up once and never comes back: the page only
+/// knows whether one is stored.
 namespace zlo.keyring
 
 /// What this area remembers. Lives in `State.keyring`.
 pub struct Part {
-    pub opened: bool = false
+    pub keys: Option<Vec<zlo.client.key.ServiceKeyStatus>> = .None
+    /// The key whose editor is open.
+    pub editing: str = ""
+    pub input: zlo.kit.secret.Secret = zlo.kit.secret.Secret.new()
+    /// The key a request is running for.
+    pub busy: str = ""
+    pub confirm_remove: str = ""
+    pub error: str = ""
+    pub notice: str = ""
 }
 
-pub enum Msg { Opened }
+pub enum Msg {
+    /// Reads this page again, with the plugins and the providers it lists.
+    Refresh
+    Read(Result<zlo.client.key.ServiceKeysListResponse, zlo.client.Failure>)
+    Edit { id: str }
+    CloseEditor
+    Typed { change: ui.FieldChange }
+    Save
+    Import { id: str }
+    /// The first press asks, the second removes.
+    Remove { id: str }
+    Stored { label: str, got: Result<zlo.client.key.ServiceKeySetResponse, zlo.client.Failure> }
+    Removed { label: str, got: Result<zlo.client.key.ServiceKeyRemoveResponse, zlo.client.Failure> }
+    GetKey { url: str }
+    /// To the plugin's own card.
+    SetUp { id: str }
+}
 
-pub enum Job { None }
+pub enum Job {
+    Read
+    Set { id: str, label: str, value: str }
+    Import { id: str, label: str }
+    Remove { id: str, label: str }
+}
 
 /// The menus and popovers this area opens (`zlo.pop.What`).
 @derive(Eq, Show) pub enum Menu { None }
 
 pub fn on(mut s: zlo.State, move msg: Msg) {
-    match move msg { .Opened => s.keyring.opened = true }
+    match move msg {
+        .Refresh => opened(mut s, .Keys)
+        .Read(got) => match move got {
+            .Ok(list) => { s.keyring.keys = .Some(list.keys.clone()); s.keyring.error = "" }
+            .Err(f) => s.keyring.error = describe_error(f, "")
+        }
+        .Edit { id } => {
+            s.keyring.input.clear()
+            s.focus = .Some(place(id, "input"))
+            s.keyring.editing = id
+            s.keyring.confirm_remove = ""
+        }
+        .CloseEditor => { s.keyring.editing = ""; s.keyring.input.clear() }
+        .Typed { change } => s.keyring.input.apply(change)
+        .Save => save(mut s)
+        .Import { id } => {
+            let label = label_of(s, id)
+            s.keyring.busy = id.clone()
+            s.run("keys-$id", .Keyring(.Import { id, label }))
+        }
+        .Remove { id } => {
+            if s.keyring.confirm_remove != id { s.keyring.confirm_remove = id; return }
+            let label = label_of(s, id)
+            s.keyring.busy = id.clone()
+            s.keyring.confirm_remove = ""
+            s.run("keys-$id", .Keyring(.Remove { id, label }))
+        }
+        .Stored { label, got } => {
+            s.keyring.busy = ""
+            match move got {
+                .Ok(r) => {
+                    // An import leaves an open editor of another key alone.
+                    if s.keyring.editing == r.id { s.keyring.editing = "" }
+                    s.keyring.error = ""
+                    s.keyring.notice = describe_set(label, r)
+                    changed(mut s)
+                }
+                .Err(f) => s.keyring.error = describe_error(f, label)
+            }
+        }
+        .Removed { label, got } => {
+            s.keyring.busy = ""
+            match move got {
+                .Ok(r) => if r.stored { s.keyring.error = "$label key is still stored; try again." } else {
+                    s.keyring.error = ""
+                    s.keyring.notice = "$label key removed."
+                    changed(mut s)
+                }
+                .Err(f) => s.keyring.error = describe_error(f, label)
+            }
+        }
+        .GetKey { url } => s.acts.push(.OpenUrl { url })
+        .SetUp { id } => {
+            zlo.on(mut s, .Frame(.Show { page: .Extensions }))
+            zlo.plugins.on(mut s, .OpenSetup { id })
+        }
+    }
+}
+
+/// The request owns the key from here on; the field forgets it.
+fn save(mut s: zlo.State) {
+    let id = s.keyring.editing.clone()
+    if id.is_empty() || !s.keyring.busy.is_empty() || s.keyring.input.is_empty() { return }
+    let label = label_of(s, id)
+    s.keyring.busy = id.clone()
+    s.run("keys-$id", .Keyring(.Set { id, label, value: s.keyring.input.take() }))
+}
+
+/// A stored key changed: this page and the Memory page read it again.
+fn changed(mut s: zlo.State) {
+    s.run("keys", .Keyring(.Read))
+    zlo.memory.on(mut s, .KeyChanged)
+}
+
+fn label_of(s: zlo.State, id: str) -> str {
+    if s.keyring.keys is .Some(keys) { for k in keys { if k.id == id { return k.label.clone() } } }
+    "The service"
+}
+
+/// Where a control of key `id`'s row is, to give it the keyboard.
+fn place(id: str, control: str) -> ui.Id {
+    ui.Id.root().child("window").child("page").child("main").child("panel").child("keys").child("scroll").child("column").child("services").child("key-$id").child("editor").child(control).child("in")
 }
 
 /// Runs on a worker; answers with messages (`zlo.crew.tell`).
 pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
-    let _ = c
     let _ = cancel
-    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+    let .Some(client) = c else { return }
+    match move job {
+        .Read => {
+            let got: Result<zlo.client.key.ServiceKeysListResponse, zlo.client.Failure> = try { .Ok(zlo.client.key.list(client)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Keyring(.Read(move got)))
+        }
+        .Set { id, label, value } => {
+            let got: Result<zlo.client.key.ServiceKeySetResponse, zlo.client.Failure> = try { .Ok(zlo.client.key.set(client, id, value)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Keyring(.Stored { label, got: move got }))
+        }
+        .Import { id, label } => {
+            let got: Result<zlo.client.key.ServiceKeySetResponse, zlo.client.Failure> = try { .Ok(zlo.client.key.import(client, id)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Keyring(.Stored { label, got: move got }))
+        }
+        .Remove { id, label } => {
+            let got: Result<zlo.client.key.ServiceKeyRemoveResponse, zlo.client.Failure> = try { .Ok(zlo.client.key.remove(client, id)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Keyring(.Removed { label, got: move got }))
+        }
+    }
 }
 
 /// One of its pages came to the front.
 pub fn opened(mut s: zlo.State, page: zlo.Page) {
     let _ = page
-    on(mut s, .Opened)
+    s.run("keys", .Keyring(.Read))
+    zlo.plugins.on(mut s, .Refresh)
+    zlo.providers.on(mut s, .Refresh)
+}
+
+/// The line for a stored key.
+pub fn describe_set(label: str, r: zlo.client.key.ServiceKeySetResponse) -> str {
+    let from = if r.source is .Some(source) { " from $source" } else { "" }
+    if !r.stored { return "$label: the key did not save. Try again." }
+    match r.check.known() {
+        .Some(.Verified) => "$label key saved$from and working."
+        .Some(.Unverified) => "$label key saved$from, but $label could not be reached to test it. It will be used once it answers."
+        _ => "$label key saved$from."
+    }
+}
+
+/// The line for a failed key call: a refused key says so, anything else keeps the engine's words.
+pub fn describe_error(f: zlo.client.Failure, label: str) -> str {
+    if f.kind is .Api && f.field == "value" {
+        return match f.code {
+            "blank" => "Paste a key first."
+            "too_long" => "That is too long to be a key."
+            "invalid_control_character" => "A key has no spaces or line breaks; check what was pasted."
+            _ => "$label refused this key. Check it and paste it again."
+        }
+    }
+    if f.status == 503u16 { return "$label could not be reached to test the key, so it was not saved. Try again in a moment." }
+    if f.status == 403u16 { return "Only this computer's operator can change keys." }
+    f.message.clone()
+}
+
+/// An installed plugin that takes a key or a sign-in; a channel pairs instead.
+fn keyed(e: zlo.client.extension.InstalledExtension) -> bool {
+    if e.is_channel() { return false }
+    if e.onboarding is .Some(_) { return true }
+    for surface in e.surfaces.list { if surface is .Auth { return true } }
+    false
 }
 
 /// Draws the page that is open, in a main area `w` by `h`.
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
     let _ = h
-    zlo.pages.page(mut v, "keyring", w) { mut v => zlo.pages.header(mut v, s.l, zlo.nav.label(s.page), "", { mut v => zlo.kit.gap_w(mut v, "none", 0.0) }) }
+    let l = s.l
+    let k = s.keyring
+    zlo.pages.page(mut v, "keys", w) { mut v =>
+        zlo.pages.header(mut v, l, "Keys", "", { mut v => zlo.kit.plain.glyph(mut v, l, "refresh", zlo.kit.glyphs.REFRESH_CW, "Refresh", .Keyring(.Refresh)) })
+        zlo.pages.error(mut v, l, k.error)
+        zlo.pages.notice(mut v, l, k.notice, l.p.success)
+        zlo.kit.plain.section(mut v, l, "Services", 0.0)
+        match k.keys {
+            .None => zlo.kit.spinner(mut v, "loading", 16.0, l.p.muted)
+            .Some(keys) => if keys.is_empty() { zlo.pages.empty(mut v, l, "There are no service keys on this computer.") } else {
+                zlo.pages.rows(mut v, l, "services") { mut v =>
+                    for i in 0..keys.len() {
+                        if i > 0 { zlo.pages.rule(mut v, l, "rule-$i") }
+                        service(s, mut v, keys[i], zlo.pages.column(w) - 34.0)
+                    }
+                }
+            }
+        }
+        zlo.kit.plain.section(mut v, l, "Plugins", 20.0)
+        let plugins: Vec<u64> = []
+        for i in 0..s.plugins.installed.len() { if keyed(s.plugins.installed[i]) { plugins.push(i) } }
+        if plugins.is_empty() { zlo.pages.muted(mut v, l, "no-plugins", "No installed plugin takes a key. Add plugins on the Plugins page.") } else {
+            zlo.pages.rows(mut v, l, "plugins") { mut v =>
+                for n in 0..plugins.len() {
+                    if n > 0 { zlo.pages.rule(mut v, l, "rule-$n") }
+                    plugin(mut v, l, s.plugins.installed[plugins[n]])
+                }
+            }
+        }
+        zlo.kit.plain.section(mut v, l, "Model providers", 20.0)
+        let held: Vec<str> = []
+        if s.providers.llm is .Some(llm) { for p in llm.providers { if p.api_key_set { held.push(p.id.clone()) } } }
+        if held.is_empty() { zlo.pages.muted(mut v, l, "no-providers", "No provider API key is stored. Sign in or add one on Providers.") } else {
+            zlo.pages.rows(mut v, l, "providers") { mut v =>
+                for n in 0..held.len() {
+                    if n > 0 { zlo.pages.rule(mut v, l, "rule-$n") }
+                    v.row("provider-${held[n]}", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Center, pad: ui.Insets.xy(16.0, 12.0) }) { mut v =>
+                        zlo.kit.line_fill(mut v, l, "name", zlo.providers.catalog.display_name(held[n]), l.sm().medium())
+                        zlo.pages.tag(mut v, l, "state", "Stored", .Success, .Some(zlo.pages.block_fill(l.p)))
+                        zlo.pages.button(mut v, l, "manage", zlo.pages.Press { label: "Manage", look: .Ghost }, .Frame(.Show { page: .Providers }))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A built-in service's key: what it is for, whether it is stored, and what can be done with it.
+priv fn service(s: zlo.State, mut v: ui.View<zlo.Msg>, key: zlo.client.key.ServiceKeyStatus, room: f32) {
+    let l = s.l
+    let busy = s.keyring.busy == key.id
+    v.col("key-${key.id}", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 16.0, pad: ui.Insets.xy(16.0, 12.0) }) { mut v =>
+            v.col("info", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                zlo.kit.line_fill(mut v, l, "name", key.label, l.sm().medium())
+                zlo.pages.muted(mut v, l, "purpose", key.purpose)
+                if key.import_from is .Some(source) { zlo.pages.muted(mut v, l, "found", if key.stored { "$source holds a different key." } else { "Found in $source." }) }
+            }
+            if busy { zlo.kit.spinner(mut v, "busy", 16.0, l.p.muted) } else {
+                zlo.pages.tag(mut v, l, "state", if key.stored { "Stored" } else { "Not set" }, if key.stored { .Success } else { .Quiet }, .Some(zlo.pages.block_fill(l.p)))
+            }
+        }
+        let all: Vec<zlo.pages.Press> = []
+        let does: Vec<Msg> = []
+        let found = key.import_from is .Some(_)
+        if found {
+            all.push(zlo.pages.Press { label: if key.stored { "Use Hermes' key" } else { "Use it" }, look: .Primary, disabled: busy })
+            does.push(.Import { id: key.id.clone() })
+        }
+        all.push(zlo.pages.Press { label: if key.stored { "Replace" } else { "Add key" }, look: if key.stored || found { .Secondary } else { .Primary }, disabled: busy })
+        does.push(.Edit { id: key.id.clone() })
+        if key.stored {
+            let sure = s.keyring.confirm_remove == key.id
+            all.push(zlo.pages.Press { label: if sure { "Remove now" } else { "Remove" }, look: if sure { .Danger } else { .Ghost }, disabled: busy })
+            does.push(.Remove { id: key.id.clone() })
+        }
+        if key.docs_url is .Some(url) {
+            all.push(zlo.pages.Press { label: "Get a key", look: .Ghost })
+            does.push(.GetKey { url: url.clone() })
+        }
+        v.col("does", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 16.0, right: 16.0, bottom: 12.0 } }) { mut v =>
+            zlo.pages.press.line(mut v, l, "line", all, room, 8.0, { i => .Keyring(does[i].clone()) })
+        }
+        if s.keyring.editing == key.id { editor(s, mut v, key, busy) }
+    }
+}
+
+priv fn editor(s: zlo.State, mut v: ui.View<zlo.Msg>, key: zlo.client.key.ServiceKeyStatus, busy: bool) {
+    let l = s.l
+    v.row("editor", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { left: 16.0, right: 16.0, bottom: 12.0 }, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v =>
+        let f = zlo.kit.plain.Input { hint: "Paste your ${key.label} API key", name: "API key", on: .Some(zlo.pages.block_fill(l.p)) }
+        zlo.kit.secret.field(mut v, l, "input", f, s.keyring.input, .Some(.Keyring(.Save)), { move change => .Keyring(.Typed { change }) })
+        zlo.pages.button(mut v, l, "save", zlo.pages.Press { label: "Save", look: .Primary, disabled: busy }, .Keyring(.Save))
+        zlo.pages.button(mut v, l, "cancel", zlo.pages.Press { label: "Cancel", look: .Ghost }, .Keyring(.CloseEditor))
+    }
+}
+
+priv fn plugin(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, e: zlo.client.extension.InstalledExtension) {
+    let ready = e.installation_state.known() is .Some(.Active)
+    v.row("plugin-${e.id()}", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Center, pad: ui.Insets.xy(16.0, 12.0) }) { mut v =>
+        v.col("info", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            zlo.kit.line_fill(mut v, l, "name", e.display_name, l.sm().medium())
+            zlo.pages.muted(mut v, l, "words", if ready { "Connected." } else { "Needs a key or a sign-in." })
+        }
+        zlo.pages.tag(mut v, l, "state", if ready { "Ready" } else { "Set up" }, if ready { .Success } else { .Warning }, .Some(zlo.pages.block_fill(l.p)))
+        zlo.pages.button(mut v, l, "setup", zlo.pages.Press { label: if ready { "Change" } else { "Set up" } }, .Keyring(.SetUp { id: e.package_ref.id.clone() }))
+    }
 }
 
 /// The lines of menu `m`; none for a popover that `body` draws.
