@@ -27,9 +27,14 @@ pub fn width(s: &State) -> f32 {
         w
     } else if setup::in_front(s) {
         (w * 0.5).clamp(468., 580.)
-    } else if s.mission.reading.is_some() {
-        // A page is read at a page's width.
-        (w * 0.48).clamp(440., 700.)
+    } else if let Some(reading) = &s.mission.reading {
+        if reading.is_wide() {
+            // Columns stand side by side.
+            (w * 0.6).clamp(440., 960.)
+        } else {
+            // A page is read at a page's width.
+            (w * 0.48).clamp(440., 700.)
+        }
     } else {
         (w * 0.355).clamp(400., 540.)
     }

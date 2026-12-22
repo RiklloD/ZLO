@@ -29,6 +29,13 @@ enum Page {
     Failed(String),
 }
 
+impl Reading {
+    /// It takes more room than prose does.
+    pub(super) fn is_wide(&self) -> bool {
+        is_table(&self.file.name)
+    }
+}
+
 fn is_one_of(name: &str, kinds: &[&str]) -> bool {
     let ext = name.rsplit_once('.').map_or("", |(_, ext)| ext);
     kinds.iter().any(|kind| kind.eq_ignore_ascii_case(ext))
