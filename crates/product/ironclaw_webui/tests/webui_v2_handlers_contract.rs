@@ -6353,13 +6353,13 @@ async fn skill_content_and_mutations_use_product_surface() {
             ),
         ]
     );
+    let actions: std::collections::HashSet<_> =
+        invoke_calls.iter().map(|call| call.2.as_uuid()).collect();
     assert_eq!(
-        invoke_calls[0].2, invoke_calls[1].2,
-        "identical ProductSurface requests should reuse the same durable replay key"
-    );
-    assert_ne!(
-        invoke_calls[0].2, invoke_calls[2].2,
-        "changed generic ProductSurface requests should also receive fresh activity ids"
+        actions.len(),
+        invoke_calls.len(),
+        "a request that names no action is one of its own: the replay store would answer a \
+         repeated one with its first result and do nothing"
     );
 }
 
@@ -7049,6 +7049,7 @@ async fn setup_extension_invokes_product_surface_capability() {
 
     services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
     let retry_response = router
+        .clone()
         .oneshot(
             Request::builder()
                 .method(Method::POST)
@@ -7086,6 +7087,40 @@ async fn setup_extension_invokes_product_surface_capability() {
     assert_eq!(
         invoke_calls[0].2, invoke_calls[1].2,
         "the setup client action id must survive response-lost retries as the ProductSurface activity id"
+    );
+
+    // The same setup sent again later is a new action (connecting again
+    // with the same key after a disconnect), and so is every request that
+    // does not name its action: neither is answered with an old result.
+    for (uri, body) in [
+        (
+            "/api/webchat/v2/extensions/telegram/setup",
+            r#"{"client_action_id":"setup-telegram-again","action":"begin"}"#,
+        ),
+        ("/api/webchat/v2/settings/tools", r#"{"enabled":false}"#),
+        ("/api/webchat/v2/settings/tools", r#"{"enabled":false}"#),
+    ] {
+        services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
+        let _answer = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(uri)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .expect("request"),
+            )
+            .await
+            .expect("oneshot");
+    }
+    let calls = services.invoke_calls.lock().expect("lock").clone();
+    let actions: std::collections::HashSet<_> =
+        calls[1..].iter().map(|call| call.2.as_uuid()).collect();
+    assert_eq!(
+        (calls.len(), actions.len()),
+        (5, 4),
+        "each is an action of its own"
     );
     let queries = services.view_queries.lock().expect("lock");
     assert!(
@@ -9705,8 +9740,16 @@ async fn cli_update_routes_are_operator_only_and_carry_only_the_agent() {
     for (method, uri, body) in [
         (Method::GET, "/api/webchat/v2/cli-updates", ""),
         (Method::POST, "/api/webchat/v2/cli-updates/check", ""),
-        (Method::POST, "/api/webchat/v2/cli-updates/start", r#"{"agent":"codex"}"#),
-        (Method::POST, "/api/webchat/v2/cli-updates/cancel", r#"{"agent":"codex"}"#),
+        (
+            Method::POST,
+            "/api/webchat/v2/cli-updates/start",
+            r#"{"agent":"codex"}"#,
+        ),
+        (
+            Method::POST,
+            "/api/webchat/v2/cli-updates/cancel",
+            r#"{"agent":"codex"}"#,
+        ),
     ] {
         let mut request = Request::builder().method(method).uri(uri);
         if !body.is_empty() {

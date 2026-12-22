@@ -209,7 +209,6 @@ use ironclaw_product_contracts::workspace_views::{
 use ironclaw_product_contracts::workspace_views::{
     PROJECT_FS_INDEX_VIEW, RebornProjectFsIndexRequest, RebornProjectFsIndexResponse,
 };
-use secrecy::ExposeSecret;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -3223,16 +3222,22 @@ pub async fn setup_extension(
     let input_object = input
         .as_object_mut()
         .ok_or_else(|| ProductSurfaceError::internal_from("setup request did not encode object"))?;
-    input_object.remove("client_action_id");
     input_object.insert(
         "extension_id".to_string(),
         serde_json::Value::String(package_ref.id.as_str().to_string()),
     );
-    let resolution = invoke_product_capability(
+    // The action's name makes its identity; the capability does not take it.
+    let activity_id =
+        product_capability_activity_id(&caller, EXTENSION_SETUP_SUBMIT_CAPABILITY, &input)?;
+    if let Some(fields) = input.as_object_mut() {
+        fields.remove("client_action_id");
+    }
+    let resolution = invoke_product_capability_with_activity_id(
         state.services(),
         caller.clone(),
         EXTENSION_SETUP_SUBMIT_CAPABILITY,
         input,
+        activity_id,
     )
     .await?;
     extension_lifecycle_mutation_succeeded(resolution)?;
@@ -3433,11 +3438,24 @@ fn product_capability_activity_id(
     product_surface_activity_id(caller, capability_id.as_str(), input)
 }
 
+/// Which action of the caller this is. A product capability that completed
+/// answers the same identity with its first result and does nothing again,
+/// so every request is an action of its own: made from the input alone, the
+/// second "switch it off", or saving a text that was saved before, would be
+/// told "done" and change nothing. Only a client that names its action
+/// (`client_action_id` in the input) keeps one identity across its retries.
 fn product_surface_activity_id(
     caller: &ProductSurfaceCaller,
     operation_id: &str,
     input: &serde_json::Value,
 ) -> Result<ActivityId, ProductSurfaceError> {
+    let named = input
+        .get("client_action_id")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|id| !id.trim().is_empty());
+    if !named {
+        return Ok(ActivityId::new());
+    }
     let input_bytes = serde_json::to_vec(input).map_err(ProductSurfaceError::internal_from)?;
     let mut seed = Vec::new();
     for segment in [
@@ -3487,47 +3505,6 @@ fn extension_lifecycle_activity_id(
     ] {
         seed.extend_from_slice(&(segment.len() as u64).to_be_bytes());
         seed.extend_from_slice(segment.as_bytes());
-    }
-    Ok(ActivityId::from_uuid(Uuid::new_v5(
-        &Uuid::NAMESPACE_OID,
-        &seed,
-    )))
-}
-
-fn llm_provider_upsert_activity_id(
-    caller: &ProductSurfaceCaller,
-    request: &UpsertLlmProviderRequest,
-) -> Result<ActivityId, ProductSurfaceError> {
-    let capability_id = LLM_PROVIDER_UPSERT_CAPABILITY.capability_id()?;
-    let mut seed = Vec::new();
-    for segment in [
-        "webui-product-capability",
-        caller.tenant_id.as_str(),
-        caller.user_id.as_str(),
-        caller.agent_id.as_ref().map(|id| id.as_str()).unwrap_or(""),
-        caller
-            .project_id
-            .as_ref()
-            .map(|id| id.as_str())
-            .unwrap_or(""),
-        capability_id.as_str(),
-        request.id.as_str(),
-        request.name.as_deref().unwrap_or(""),
-        request.adapter.as_str(),
-        request.base_url.as_deref().unwrap_or(""),
-        request.default_model.as_deref().unwrap_or(""),
-        if request.set_active { "active" } else { "" },
-        request.model.as_deref().unwrap_or(""),
-    ] {
-        seed.extend_from_slice(&(segment.len() as u64).to_be_bytes());
-        seed.extend_from_slice(segment.as_bytes());
-    }
-    if let Some(api_key) = request.api_key.as_ref() {
-        let secret = api_key.expose_secret().as_bytes();
-        seed.extend_from_slice(&(secret.len() as u64).to_be_bytes());
-        seed.extend_from_slice(secret);
-    } else {
-        seed.extend_from_slice(&0_u64.to_be_bytes());
     }
     Ok(ActivityId::from_uuid(Uuid::new_v5(
         &Uuid::NAMESPACE_OID,
@@ -4417,11 +4394,11 @@ pub async fn upsert_llm_provider(
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<LlmConfigSnapshot>, WebUiV2HttpError> {
     require_operator_webui_config(capabilities)?;
-    let request: UpsertLlmProviderRequest = product_surface_input(body.clone())?;
-    let activity_id = llm_provider_upsert_activity_id(&caller, &request)?;
+    // Checked here, so a malformed body is the caller's mistake.
+    product_surface_input::<UpsertLlmProviderRequest>(body.clone())?;
     let surface = state.bind_services(caller.clone());
     let resolution = LLM_PROVIDER_UPSERT_CAPABILITY
-        .invoke_on(&surface, body, activity_id)
+        .invoke_on(&surface, body, ActivityId::new())
         .await?;
     capability_resolution_succeeded(resolution, "llm config")?;
     let response = query_llm_config_snapshot(state.services(), caller).await?;

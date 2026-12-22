@@ -1472,6 +1472,38 @@ async fn webui_operator_diagnostics_route_exposes_composed_readiness_evidence() 
         );
     }
 
+    // Asked for again, a thing is done again. The answer to the first
+    // "switch it off" was given to every later one, and it stayed on.
+    for enabled in [false, true, false, true, false] {
+        let said = ask("POST", TOOLS, serde_json::json!({"enabled": enabled})).await;
+        assert_eq!(said["entry"]["value"], enabled, "auto-approve: {said}");
+    }
+    const SKILLS: &str = "/api/webchat/v2/skills";
+    let one = format!("{SKILLS}/deploy");
+    let text = |word: &str| format!("---\nname: deploy\ndescription: d\n---\n# {word}\n");
+    let holds = |name: &'static str| {
+        let all = ask("GET", SKILLS, serde_json::Value::Null);
+        async move {
+            all.await["skills"]
+                .as_array()
+                .expect("skills")
+                .iter()
+                .any(|skill| skill["name"] == name)
+        }
+    };
+    for round in 0..2 {
+        let new = serde_json::json!({"name": "deploy", "content": text("one")});
+        ask("POST", &format!("{SKILLS}/install"), new).await;
+        for word in ["two", "one", "two"] {
+            ask("PUT", &one, serde_json::json!({"content": text(word)})).await;
+            let kept = ask("GET", &one, serde_json::Value::Null).await;
+            assert_eq!(kept["content"], text(word), "round {round}");
+        }
+        assert!(holds("deploy").await, "round {round}: not installed");
+        ask("DELETE", &one, serde_json::Value::Null).await;
+        assert!(!holds("deploy").await, "round {round}: not removed");
+    }
+
     runtime.shutdown().await.expect("runtime shutdown");
 }
 
