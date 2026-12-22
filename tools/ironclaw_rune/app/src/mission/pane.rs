@@ -1,6 +1,6 @@
 //! The right panel: one pane of glass over the garden, and the few pieces
-//! everything on it is made of. What it shows is the sheet of what is open
-//! (`sheet.rs`), else a planet's settled work (`ledger.rs`), else, on the
+//! everything on it is made of. What it shows is a document being read
+//! (`reader.rs`), else the sheet of what is open (`sheet.rs`), else a planet's settled work (`ledger.rs`), else, on the
 //! first day, setting ZLO up (`setup.rs`).
 //!
 //! The pane itself slides in from the window's edge and stays while what it
@@ -10,7 +10,7 @@ use rune::{Cursor, Effect, El, Icon, Transition, Tx, Vec2, col, el, row, text};
 use rune_kit::Kit;
 
 use super::model::NodeId;
-use super::{ledger, optics, setup, sheet};
+use super::{ledger, optics, reader, setup, sheet};
 use crate::state::State;
 
 /// The column the type hangs from.
@@ -27,6 +27,9 @@ pub fn width(s: &State) -> f32 {
         w
     } else if setup::in_front(s) {
         (w * 0.5).clamp(468., 580.)
+    } else if s.mission.reading.is_some() {
+        // A page is read at a page's width.
+        (w * 0.48).clamp(440., 700.)
     } else {
         (w * 0.355).clamp(400., 540.)
     }
@@ -40,7 +43,7 @@ pub fn covers(s: &State) -> bool {
 /// Whether anything is on the right.
 pub fn open(s: &State) -> bool {
     let m = &s.mission;
-    m.sheet.is_some() || m.ledger.is_some() || setup::here(s)
+    m.reading.is_some() || m.sheet.is_some() || m.ledger.is_some() || setup::here(s)
 }
 
 /// The room the pane takes from the garden's right.
@@ -54,7 +57,8 @@ pub fn room(s: &State) -> f32 {
 
 /// Whether the history is what stands on the pane.
 pub(super) fn history(s: &State) -> bool {
-    s.mission.ledger.is_some() && s.mission.sheet.is_none()
+    let m = &s.mission;
+    m.ledger.is_some() && m.sheet.is_none() && m.reading.is_none()
 }
 
 /// The titlebar's other toggle: the history comes, or goes. It is that of
@@ -63,7 +67,8 @@ pub fn toggle_history(s: &mut State) {
     if history(s) {
         s.mission.ledger = None;
     } else if s.mission.ledger.is_some() {
-        // Behind the sheet that was opened from it.
+        // Behind what was opened from it.
+        reader::close(s);
         sheet::close(s);
     } else {
         let at = s.mission.focus.clone();
@@ -87,7 +92,8 @@ pub(super) struct Face {
 }
 
 pub fn view(s: &State, k: &Kit) -> Option<El> {
-    let face = sheet::view(s, k)
+    let face = reader::view(s, k)
+        .or_else(|| sheet::view(s, k))
         .or_else(|| ledger::view(s))
         .or_else(|| setup::view(s, k))?;
     let p = &s.palette;
@@ -208,7 +214,7 @@ pub(super) fn close(s: &State, key: &str) -> El {
     sign_button(s, key, &crate::icons::CLOSE, "Close  Esc").on_press(
         |s: &mut State, tx: &mut Tx| {
             tx.animated();
-            if !sheet::close(s) {
+            if !reader::close(s) && !sheet::close(s) {
                 s.mission.ledger = None;
             }
             super::round::resume(s, tx);

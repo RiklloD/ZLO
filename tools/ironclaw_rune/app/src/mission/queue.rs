@@ -376,7 +376,7 @@ impl Signal {
 /// else waits folds to Nova's count so the panel and the map keep their room.
 pub fn folded(s: &State) -> bool {
     let m = &s.mission;
-    m.sheet.is_some() || m.ledger.is_some()
+    m.sheet.is_some() || m.ledger.is_some() || m.reading.is_some()
 }
 
 /// Everything Nova could ask, first to last: its own proposed start,

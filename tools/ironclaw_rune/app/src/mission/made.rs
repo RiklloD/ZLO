@@ -9,10 +9,10 @@ use zlo_client::ClientError;
 use zlo_client::mission::{MadeFile, MapProject};
 
 use super::model::NodeId;
-use super::{live, notice, optics};
+use super::{live, notice, optics, reader};
 use crate::chat::downloads;
 use crate::icons;
-use crate::state::State;
+use crate::state::{Page, State};
 
 /// How much of a name stands on a button.
 const ON_A_BUTTON: usize = 26;
@@ -97,8 +97,20 @@ pub(super) fn slips(s: &State, key: &str, thread: &str, made: &[MadeFile]) -> Op
     Some(row().w_full().flex_wrap().pt(6.).gap(4.).children(slips))
 }
 
-/// Open `file`, which `thread` made.
+/// Open `file`, which `thread` made: what is written to be read, here; any
+/// other in the app the person has for it.
 pub(super) fn open(s: &mut State, thread: &str, file: &MadeFile, tx: &mut Tx) {
+    // With ZLO in the back its own page would be seen by nobody.
+    let here = reader::takes(file) && s.page == Page::Mission && s.workspace.window_active;
+    if here && (live::runs_on(s, thread).is_none() || live::reaches(s, thread)) {
+        reader::open(s, thread, file, tx);
+    } else {
+        open_in_app(s, thread, file, tx);
+    }
+}
+
+/// Open `file` in the app the person has for it.
+pub(super) fn open_in_app(s: &mut State, thread: &str, file: &MadeFile, tx: &mut Tx) {
     let who = live::runs_on(s, thread);
     let name = short(&file.name);
     if who.is_some() && !live::reaches(s, thread) {

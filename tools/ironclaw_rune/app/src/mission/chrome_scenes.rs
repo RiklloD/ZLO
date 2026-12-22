@@ -165,6 +165,36 @@ fn with_chart(s: &mut State) {
     super::pictures::put(s, "thesis-ch3", &file, size, rgba);
 }
 
+/// What a made-up agent wrote after a walk through the beds.
+pub const NOTES: &str = "# Field notes, week 51\n\nThe frost came on Tuesday night. What was \
+covered held; the open rows did not.\n\n## What to do first\n\n1. **Lift the leeks** in bed 4 before the \
+ground closes again.\n2. Double the fleece over the lamb's lettuce.\n3. Empty the rain barrels: two of them \
+have started to bulge.\n\n## The readings\n\n| Bed | Lowest | Covered |\n|---|---|---|\n| 2 | \u{2212}1.5 \u{b0}C | yes |\n\
+| 4 | \u{2212}4.0 \u{b0}C | no |\n| 7 | \u{2212}2.1 \u{b0}C | yes |\n\n> Bed 4 is the one to plan for next year: it lies \
+lowest, and cold air runs down to it.\n\nThe sensor in bed 7 lost six hours on Wednesday. Its battery is at \
+11 %, so change it with the next visit.";
+
+/// The day whose chapter comes with notes to read.
+pub fn with_notes(s: &mut State) {
+    super::fixtures::sheet_result(s);
+    let mut map = s.mission.store.map.clone();
+    for project in map.profiles.iter_mut().flat_map(|p| &mut p.projects) {
+        if project.project_id == "thesis-ch3" {
+            project.made = vec![super::fixtures::file("Field notes.md")];
+        }
+    }
+    super::set_map(s, map);
+}
+
+/// `mission-read`: a document an agent wrote, set as a page.
+pub fn read(s: &mut State) {
+    with_notes(s);
+    let file = super::fixtures::file("Field notes.md");
+    super::reader::open(s, "thesis-ch3", &file, &mut rune::Tx::default());
+    super::reader::say(s, NOTES);
+    s.mission.rig.still();
+}
+
 /// `mission-round-picture`: catching up shows the chart itself.
 pub fn round_picture(s: &mut State) {
     with_chart(s);

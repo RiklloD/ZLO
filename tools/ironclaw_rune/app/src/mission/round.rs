@@ -13,7 +13,8 @@
 
 use rune::{Align, El, TextStyle, Tx, row, text};
 use zlo_client::mission::{
-    AttentionKind, MAX_OUTCOME_CHARS, MadeFile, MapProfile, MapProject, MapProjectState, MapTaskState,
+    AttentionKind, MAX_OUTCOME_CHARS, MadeFile, MapProfile, MapProject, MapProjectState,
+    MapTaskState,
 };
 
 use super::asking::{self, PLATE_H, Weight};
@@ -315,6 +316,7 @@ fn stand(s: &mut State, tx: &mut Tx) {
     let Some(profile_id) = project_of(s, &id).map(|(x, _)| x.profile_id.clone()) else {
         return;
     };
+    super::reader::close(s);
     sheet::close(s);
     s.mission.ledger = None;
     s.mission.drawer = None;
@@ -336,7 +338,8 @@ pub(super) fn tidy(s: &mut State, tx: &mut Tx) -> bool {
     let gone = here(s).is_some_and(|stop| !stands(s, stop));
     // An answer just given stays up for its moment, and a sheet being read
     // is not pulled away.
-    if !gone || s.mission.queue.held.is_some() || s.mission.sheet.is_some() {
+    let reads = s.mission.sheet.is_some() || s.mission.reading.is_some();
+    if !gone || s.mission.queue.held.is_some() || reads {
         return false;
     }
     step(s, true, tx)

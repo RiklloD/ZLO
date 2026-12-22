@@ -159,6 +159,7 @@ pub fn open(s: &mut State, profile_id: Option<&str>, tx: &mut Tx) {
     {
         return;
     }
+    super::reader::close(s);
     super::sheet::close(s);
     s.mission.drawer = None;
     s.mission.selected = None;

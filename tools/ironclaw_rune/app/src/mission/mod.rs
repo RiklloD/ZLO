@@ -63,6 +63,7 @@ mod pane;
 mod phrase;
 pub mod pictures;
 pub mod queue;
+pub mod reader;
 mod rest;
 mod round;
 mod settling;
@@ -132,6 +133,8 @@ pub struct MissionState {
     pub signing_in: Option<(String, Instant)>,
     /// The message that waited for its computer and is on its way now.
     pub held_going: Option<String>,
+    /// The document being read, over whatever else the pane shows.
+    pub reading: Option<reader::Reading>,
     /// The pictures agents made, read to be shown with their results.
     pub pictures: pictures::Pictures,
     /// Where everything belongs, and what is on its way there.
@@ -604,6 +607,7 @@ pub fn focus_profile(s: &mut State, profile_id: &str) {
     if s.mission.sky.planet(profile_id).is_none() {
         return;
     }
+    reader::close(s);
     sheet::close(s);
     round::dropped(s);
     stand_at(s, profile_id);
@@ -624,6 +628,7 @@ pub fn focus_profile(s: &mut State, profile_id: &str) {
 
 /// Close the sheet, the ledger and any drawer. Nothing about a run changes.
 pub fn close_panels(s: &mut State) {
+    reader::close(s);
     sheet::close(s);
     s.mission.ledger = None;
     s.mission.drawer = None;
@@ -648,6 +653,10 @@ pub fn overview(s: &mut State) {
 /// profile lets go. `false` when there was nothing to back out of.
 pub fn back(s: &mut State, tx: &mut Tx) -> bool {
     if nova::hush(s) {
+        return true;
+    }
+    if reader::close(s) {
+        round::resume(s, tx);
         return true;
     }
     if round::going(s) {

@@ -202,3 +202,57 @@ fn a_picture_that_was_made_is_shown_with_its_result() {
     land(&mut rt);
     assert!(shown(&rt, "mc-sheet-picture") && shown(&rt, "mc-sheet-made-0"));
 }
+
+/// What an agent wrote to be read is read here, set as a page, over what was
+/// open; closed, that is there again. An editor would show its marks.
+#[test]
+fn a_written_document_is_read_in_the_garden() {
+    use super::super::chrome_scenes::{NOTES, with_notes};
+    use super::super::reader;
+    let mut rt = sized((1280., 900.), with_notes);
+    land(&mut rt);
+    rt.click("mc-sheet-made-0");
+    rt.update(|s, _| reader::say(s, NOTES));
+    land(&mut rt);
+    assert!(shown(&rt, "mc-read") && !shown(&rt, "mc-sheet"));
+    assert!(opened(&rt).is_empty(), "no other app has it");
+    rt.click("mc-read-app");
+    let notes = "/home/sam/Documents/Field notes.md";
+    assert_eq!(opened(&rt), [("thesis-ch3", notes)], "unless asked to");
+    key(&mut rt, Key::Escape);
+    land(&mut rt);
+    assert!(!shown(&rt, "mc-read") && shown(&rt, "mc-sheet"));
+
+    // On the way through: read, and back to where the way was.
+    let mut rt = sized((1280., 900.), |s| {
+        with_notes(s);
+        sheet::close(s);
+        s.mission.store.map.attention.clear();
+        let mut map = s.mission.store.map.clone();
+        for project in map.profiles.iter_mut().flat_map(|p| &mut p.projects) {
+            if project.project_id == "thesis-ch3" {
+                project.state = zlo_client::mission::MapProjectState::CompleteUnread;
+            }
+        }
+        super::super::set_map(s, map);
+        super::super::round::next(s, &mut rune::Tx::default());
+    });
+    land(&mut rt);
+    let there = Some(project("thesis-ch3"));
+    while rt.state.mission.selected != there {
+        assert!(!shown(&rt, "mc-round-end"), "it is on the way");
+        typed(&mut rt, " ");
+        land(&mut rt);
+    }
+    typed(&mut rt, "o");
+    land(&mut rt);
+    assert!(shown(&rt, "mc-read"));
+    key(&mut rt, Key::Escape);
+    land(&mut rt);
+    assert!(!shown(&rt, "mc-read") && shown(&rt, "mc-round-acts"));
+    assert_eq!(rt.state.mission.selected, there);
+    typed(&mut rt, "o");
+    typed(&mut rt, " ");
+    land(&mut rt);
+    assert!(!shown(&rt, "mc-read") && rt.state.mission.selected != there);
+}

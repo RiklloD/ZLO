@@ -95,6 +95,7 @@ pub fn open_past(s: &mut State, past: MissionLedgerRow, tx: &mut Tx) {
 
 fn show(s: &mut State, thread_id: &str, title: String, past: Option<MissionLedgerRow>) {
     leave_draft(s);
+    super::reader::close(s);
     s.mission.drawer = None;
     s.mission.sheet = Some(Sheet {
         thread: Some(thread_id.to_string()),
