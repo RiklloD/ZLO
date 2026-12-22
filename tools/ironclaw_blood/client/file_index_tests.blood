@@ -81,7 +81,7 @@ test "a folder swapped for a symlink is not followed" {
             if entering == "child" && (try sh(dir, "mv repo/child moved && ln -s ../outside repo/child")) is .Ok(_) { swaps += 1 }
         })
         assert swaps == 1
-        assert walked.files.is_empty()
+        assert walked.files.is_empty() && walked.unread == 1
     }
 }
 

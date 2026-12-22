@@ -352,7 +352,7 @@ priv struct ControlBody { action: str, @std.Json(omit_empty: true) viewer: Optio
 @derive(std.Json)
 priv struct ControlAnswer { ok: bool = false, error: Option<str> = .None, session: Option<SessionHead> = .None }
 @std.Json(rename_all: "camelCase")
-@derive(std.Json)
+@derive(std.Json, Copy)
 priv struct SessionHead { read_only: Option<bool> = .None }
 
 /// Turn the thread's read-only mode on or off; whether it is read-only now, by the

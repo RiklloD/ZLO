@@ -85,7 +85,7 @@ pub struct RebornListMembersResponse { pub members: Vec<RebornProjectMemberInfo>
 pub struct RebornAddMemberRequest { pub user_id: str, pub role: RebornProjectRole }
 
 /// Changes a member's role. The route names the project and the person.
-@derive(std.Json, std.Eq)
+@derive(std.Json, Copy, std.Eq)
 pub struct RebornUpdateMemberRoleRequest { pub role: RebornProjectRole }
 
 // ── files ────────────────────────────────────────────────────────────────

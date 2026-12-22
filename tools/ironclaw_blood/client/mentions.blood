@@ -230,9 +230,14 @@ pub fn rank(query: str, paths: [str], limit: u64) -> Vec<str> {
             p
         }
         if best.len() == limit && (limit == 0 || !ahead(paths, points, i, best[limit - 1])) { continue }
-        let at = best.len()
-        while at > 0 && ahead(paths, points, i, best[at - 1]) { at -= 1 }
-        let _ = try best.insert(at, Hit { score: points, tie: 0, at: i })
+        // From the end up to its place, past the ones it beats.
+        best.push(Hit { score: points, tie: 0, at: i })
+        let at = best.len() - 1
+        while at > 0 && ahead(paths, points, i, best[at - 1]) {
+            best[at] = best[at - 1]
+            at -= 1
+        }
+        best[at] = Hit { score: points, tie: 0, at: i }
         best.truncate(limit)
     }
     [paths[h.at].clone() for h in best]
@@ -299,16 +304,15 @@ priv fn name_bonus(query: Prepared, candidate: str, name_start: u64) -> i32 {
     let want = query.text.len()
     if want > length { return 0i32 }
     for at in 0..length - want + 1 {
-        let same = true
-        for i in 0..want {
-            if std.text.ascii_lower(candidate.byte(name_start + at + i)) != query.text.byte(i) {
-                same = false
-                break
-            }
-        }
-        if same { return if at > 0 { 200i32 } else if want == length { 1_000i32 } else { 400i32 } }
+        if holds_at(candidate, name_start + at, query.text) { return if at > 0 { 200i32 } else if want == length { 1_000i32 } else { 400i32 } }
     }
     0i32
+}
+
+/// Whether the lowercase `want` stands at byte `at` of `text`, in any case.
+priv fn holds_at(text: str, at: u64, want: str) -> bool {
+    for i in 0..want.len() { if std.text.ascii_lower(text.byte(at + i)) != want.byte(i) { return false } }
+    true
 }
 
 /// Greedy in-order match of `query` (lowercase) in `text` from byte `from` on.

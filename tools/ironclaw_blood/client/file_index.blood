@@ -105,9 +105,11 @@ pub fn IndexCache.put<K: std.Eq + std.Clone>(mut c: IndexCache<K>, key: K, move 
         return
     }
     if c.entries.len() >= MAX_CACHED_INDEXES {
-        let oldest: u64 = 0
-        for i in 1..c.entries.len() { if c.entries[i].at < c.entries[oldest].at { oldest = i } }
-        let _ = try c.entries.remove(oldest)
+        let last = c.entries.len() - 1
+        let oldest = last
+        for i in 0..last { if c.entries[i].at < c.entries[oldest].at { oldest = i } }
+        c.entries.swap(oldest, last)
+        c.entries.truncate(last)
     }
     c.entries.push(Entry { key: key.clone(), at, index: move index })
 }
@@ -135,13 +137,15 @@ priv struct WalkLimits {
 
 priv fn usual() -> WalkLimits needs { std.sys.Clock } { WalkLimits { deadline: now_ms() + WALK_DEADLINE_MS } }
 
-priv struct Walked { files: Vec<str>, truncated: bool }
+/// `unread`: folders left out because they could not be opened or read.
+priv struct Walked { files: Vec<str>, truncated: bool, unread: u64 }
 
 priv struct Walker {
     limits: WalkLimits
     visited: u64 = 0
     files: Vec<str> = []
     truncated: bool = false
+    unread: u64 = 0
     /// The ignore files of the folders the walk is in, outermost first, each with the
     /// length of its folder's path (and the slash after it).
     rules: Vec<Rules> = []
@@ -185,8 +189,8 @@ priv fn open_in(place: Place, name: str) -> std.os.Fd needs { std.sys.Fs } fails
 priv fn walk(root: str, limits: WalkLimits, before_enter: |str| -> ()) -> Walked needs { std.sys.Fs, std.sys.Clock } {
     let w = Walker { limits }
     // A folder that cannot be opened has an empty listing.
-    try { walk_root(mut w, root, before_enter)? } catch { std.sys.IoError { .. } => {} }
-    Walked { files: w.files.clone(), truncated: w.truncated }
+    try { walk_root(mut w, root, before_enter)? } catch { std.sys.IoError { .. } => { w.unread += 1 } }
+    Walked { files: w.files.clone(), truncated: w.truncated, unread: w.unread }
 }
 
 priv fn walk_root(mut w: Walker, root: str, before_enter: |str| -> ())
@@ -214,7 +218,7 @@ priv fn visit(mut w: Walker, dir: std.os.Fd, place: Place, at: str, level: u64, 
     let held = w.rules.len()
     if ignore_rules_at(place, ".gitignore") is .Some(file) { w.rules.push(Rules { base: at.len(), file }) }
     // An unreadable folder is left out of the listing.
-    try { visit_entries(mut w, dir, place, at, level, before_enter)? } catch { std.sys.IoError { .. } => {} }
+    try { visit_entries(mut w, dir, place, at, level, before_enter)? } catch { std.sys.IoError { .. } => { w.unread += 1 } }
     w.rules.truncate(held)
 }
 
@@ -236,7 +240,7 @@ priv fn visit_entries(mut w: Walker, dir: std.os.Fd, place: Place, at: str, leve
                 }
                 before_enter(path)
                 // Swapped for a symlink since it was read: refused here.
-                try { enter(mut w, place, entry.name, "$path/", level + 1, before_enter)? } catch { std.sys.IoError { .. } => {} }
+                try { enter(mut w, place, entry.name, "$path/", level + 1, before_enter)? } catch { std.sys.IoError { .. } => { w.unread += 1 } }
             }
             .File => { if !ignored(w, path, false) { w.files.push(path) } }
             // Symlinks, devices, FIFOs, sockets.

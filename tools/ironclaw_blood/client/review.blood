@@ -56,7 +56,7 @@ pub fn parse(text: str) -> Review {
         let last = findings.len() - 1
         if findings[last].body.is_empty() { findings[last].body = words } else { findings[last].body.push("\n$words") }
     }
-    for i in 0..findings.len() { findings[i].body = findings[i].body.trim_end() }
+    for f in mut findings { f.body = f.body.trim_end() }
     Review { summary: std.text.join(summary, "\n").trim(), findings }
 }
 

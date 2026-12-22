@@ -136,15 +136,15 @@ priv fn port_number(text: str) -> u16 fails { SshError } {
 /// an option or by a shell (whitespace, a leading `-`, `;`, `$`, quotes, …) is
 /// refused.
 pub fn parse_target(raw: str) -> SshTarget fails { SshError } {
-    let raw = raw.trim()
-    if raw.is_empty() { fail .BadTarget }
+    let text = raw.trim()
+    if text.is_empty() { fail .BadTarget }
     let user: Option<str> = .None
-    let rest = raw.clone()
-    if raw.contains("@") {
-        let at = raw.rfind("@") ?? 0
-        let name = raw[..at].clone()
+    let rest = text.clone()
+    if text.contains("@") {
+        let at = text.rfind("@") ?? 0
+        let name = text[..at].clone()
         if !user_ok(name) { fail .BadTarget }
-        rest = raw[at + 1..].clone()
+        rest = text[at + 1..].clone()
         user = .Some(name)
     }
     let host = rest.clone()
