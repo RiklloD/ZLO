@@ -281,8 +281,37 @@ fn visit(mut s: zlo.State, key: str, thread: str, title: str) {
 /// How wide the column is.
 pub fn width(s: zlo.State) -> f32 { if s.frame.sidebar_open { s.frame.sidebar_w } else { s.frame.sidebar_w - OFF } }
 
+/// The bar folded away, brought out over the garden: a pane of glass off the window's edges, `open`
+/// of the way in, in a window `h` high. `body` draws the bar.
+@inline
+pub fn peek(s: zlo.State, mut v: ui.View<zlo.Msg>, open: f32, h: f32, body: |mut ui.View<zlo.Msg>| -> ()) {
+    let p = s.l.p
+    let ink = zlo.mission.optics.glass_ink(p)
+    let edge = if p.light { zlo.kit.tint(ink, zlo.kit.rgb(0x4a4238), 0.16) } else { zlo.kit.tint(ink, zlo.kit.rgb(0xffe9cc), 0.10) }
+    let glass = v.style(ui.Style {
+        bg: .Some(ink), border_w: 1.0, border: .Some(edge), radius: zlo.mission.optics.PANEL_RADIUS, corners: .Squircle
+        shadow_blur: 70.0, shadow_dy: 28.0, shadow_alpha: if p.light { 0.20 } else { 0.55 }
+    })
+    // Not an overlay: the window's own buttons stand on it.
+    let sheet = v.style(ui.Style { opacity: open, blocks_input: true })
+    let w = s.frame.sidebar_w
+    v.stack("peek", ui.Box { style: sheet, w: .Fixed { pt: std.f32.round(w * open) }, h: .Fixed { pt: h } }) { mut v =>
+        v.row("at", ui.Box { w: .Fixed { pt: w }, h: .Fill, justify: .End, pad: ui.Insets { left: OFF, top: OFF, bottom: OFF } }) { mut v =>
+            v.rect("glass", ui.Box { style: glass, w: .Fill, h: .Fill })
+            // What the pointer meets where the bar is bare, so it stays out there.
+            v.on_click(.Wake)
+            v.decorative()
+        }
+        v.col("in", ui.Box { w: .Fixed { pt: w }, h: .Fill, pad: ui.Insets { bottom: OFF } }) { mut v => body(mut v) }
+    }
+}
+
 /// Draws it, inside the window frame's sidebar.
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    v.row("mc-desk-at", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: if s.frame.sidebar_open { 0.0 } else { OFF } } }) { mut v => column(s, mut v) }
+}
+
+fn column(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     v.col("mc-desk", ui.Box { w: .Fixed { pt: width(s) }, h: .Fill }) { mut v =>
         zlo.mission.desk.tabs.draw(s, mut v)
         let at = place(s)

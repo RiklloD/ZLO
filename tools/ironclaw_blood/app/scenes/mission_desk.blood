@@ -195,10 +195,10 @@ fn wide(mut s: zlo.State, place: zlo.mission.desk.Place, width: f32) {
 
 /// Fills `s` with scene `name`; false when it is not one of these. `-light` at the end is the same by day.
 pub fn set(mut s: zlo.State, name: str) -> bool {
-    if name.starts_with("mission-desk-") && name.ends_with("-light") {
+    if name == "mission-light-sidebar-peek" || name.starts_with("mission-desk-") && name.ends_with("-light") {
         s.prefs.scheme = "light"
         s.l = s.prefs.look(false, s.system_reduced)
-        return set(mut s, name[0..name.len() - 6].clone())
+        return set(mut s, if name.ends_with("-light") { name[0..name.len() - 6].clone() } else { "mission-sidebar-peek" })
     }
     match name {
         "mission-desk-activity" => day(mut s, .Activity)
@@ -220,6 +220,8 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
         "mission-desk-agents-alone" => alone(mut s, .Agents)
         "mission-desk-routines-alone" => alone(mut s, .Routines)
         "mission-desk-computers-alone" => alone(mut s, .Computers)
+        "mission-sidebar-many" => { zlo.scenes.mission.scene(mut s, zlo.scenes.data.crowd()); dock(mut s, .Activity) }
+        "mission-sidebar-peek" => { zlo.scenes.mission.scene(mut s, zlo.scenes.data.day_busy()); s.prefs.mission_place = "activity"; s.frame.peeking = true }
         _ => return false
     }
     true
