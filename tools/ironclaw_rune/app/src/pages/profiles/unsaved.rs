@@ -11,7 +11,7 @@ use crate::design::motion;
 use crate::icons;
 use crate::pages::common::controls::{Look, floating, press_button, styled};
 use crate::pages::common::ts::{sm, sm_medium};
-use crate::pages::common::{PAGE_MAX_WIDTH, error_line, glyph};
+use crate::pages::common::{PAGE_MAX_WIDTH, glyph};
 use crate::state::{Page, State};
 
 /// How long "Saved" stays after a save.
@@ -116,7 +116,11 @@ pub fn stay(s: &mut State) -> bool {
 pub(super) fn go(s: &mut State, to: Leave) {
     match to {
         Leave::Profile(id) => select(s, Some(id)),
-        Leave::New => select(s, None),
+        Leave::New => {
+            select(s, None);
+            // Its name is what is written first.
+            s.pages.profiles.name.focused = true;
+        }
         Leave::List => close(s),
         Leave::Page(page) => {
             close(s);
@@ -192,7 +196,9 @@ pub(super) fn bar(s: &State, k: &Kit) -> El {
         name
     };
     let says: El = match word {
-        Some(Word::Problem(problem)) => error_line(p, problem).key("profile-problem"),
+        Some(Word::Problem(problem)) => styled(problem.clone(), sm(), p.danger)
+            .wrap()
+            .key("profile-problem"),
         Some(Word::Leaving(_)) => {
             let line = format!("Save your changes to {whose} first?");
             styled(line, sm_medium(), p.text)

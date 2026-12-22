@@ -464,6 +464,7 @@ fn save(s: &mut State) {
     let id = existing.clone().unwrap_or_else(|| ps.new_id());
     if settings.display_name.is_empty() {
         ps.say(Word::Problem("Give it a name first.".into()));
+        ps.name.focused = true;
         return;
     }
     ps.saving = true;

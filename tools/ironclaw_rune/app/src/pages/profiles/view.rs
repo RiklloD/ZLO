@@ -234,16 +234,23 @@ fn render_editor(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     let ps = &s.pages.profiles;
     let profile = ps.selected_profile();
     let creating = ps.selected.is_none();
-    let field =
-        |edit: &TextEdit, placeholder: &str, key: &str, access: fn(&mut State) -> &mut TextEdit| {
-            TextInput::new(edit)
-                .width(Some(CONTROL_WIDTH))
-                .placeholder(placeholder)
-                .label(placeholder)
-                .on_edit(access)
-                .build(k)
-                .key(key.to_string())
-        };
+    // Enter in a field saves, as Ctrl+S does.
+    let field = |edit: &TextEdit,
+                 (label, placeholder): (&str, &str),
+                 key: &str,
+                 access: fn(&mut State) -> &mut TextEdit| {
+        TextInput::new(edit)
+            .width(Some(CONTROL_WIDTH))
+            .placeholder(placeholder)
+            .label(label)
+            .on_edit(access)
+            .on_submit(|s: &mut State, tx: &mut rune::Tx| {
+                tx.animated();
+                super::save_open(s);
+            })
+            .build(k)
+            .key(key.to_string())
+    };
 
     let mut general = Vec::new();
     general.push(keyed_setting_row(
@@ -251,7 +258,7 @@ fn render_editor(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         "row-name",
         "Name",
         None,
-        field(&ps.name, "e.g. Taxes", "profile-name", |s| {
+        field(&ps.name, ("Name", "e.g. Taxes"), "profile-name", |s| {
             &mut s.pages.profiles.name
         }),
     ));
@@ -261,7 +268,7 @@ fn render_editor(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
             "row-id",
             "Folder name",
             Some("Made from the name. It cannot change later."),
-            field(&ps.id, &ps.new_id(), "profile-id", |s| {
+            field(&ps.id, ("Folder name", &ps.new_id()), "profile-id", |s| {
                 &mut s.pages.profiles.id
             }),
         ));
@@ -273,7 +280,7 @@ fn render_editor(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         Some("One line. Nova picks who gets a job by it, and its planet says it."),
         field(
             &ps.about,
-            "Swiss taxes: how much, by when",
+            ("What it is for", "Swiss taxes: how much, by when"),
             "profile-about",
             |s| &mut s.pages.profiles.about,
         ),

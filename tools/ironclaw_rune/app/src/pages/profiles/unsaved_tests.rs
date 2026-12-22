@@ -128,6 +128,26 @@ fn the_bar_stands_under_the_page_in_view() {
     assert!(bar[1] + bar[3] <= 820.5, "{bar:?}");
 }
 
+/// A new profile is written name first, and asked for by name.
+#[test]
+fn a_new_profile_starts_at_its_name() {
+    let mut rt = runtime(editor);
+    act(&mut rt, super::new_profile);
+    assert!(rt.state.pages.profiles.name.focused);
+    act(&mut rt, |s| s.pages.profiles.name.focused = false);
+    frames(&mut rt, 60);
+    click(&mut rt, "profile-save");
+    let ps = &rt.state.pages.profiles;
+    assert!(matches!(ps.word(), Some(Word::Problem(_))) && ps.name.focused);
+    // The reason stands level with the buttons beside it.
+    let middle = |key: &str| {
+        let r = rect(&rt, key);
+        r[1] + r[3] / 2.
+    };
+    let (why, press) = (middle("profile-problem"), middle("profile-save"));
+    assert!((why - press).abs() < 1., "{why} beside {press}");
+}
+
 fn live(answer: Answer) -> (State, Pump, Gateway) {
     let mut s = crate::chat::fixtures::test_state();
     editor(&mut s);
