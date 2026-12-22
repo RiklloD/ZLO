@@ -244,6 +244,21 @@ impl BuiltinCapabilityPolicy {
         Ok(builtin_one_shot_lease_approval(constraints))
     }
 
+    /// One-shot terms for an approved call of a tool the host answers itself
+    /// (`approval_defaults.host_tool`): the lease says the person agreed to
+    /// this call and lets nothing else through.
+    pub(crate) fn host_tool_lease_approval(&self) -> LeaseApproval {
+        let none = MountView::default();
+        builtin_one_shot_lease_approval(constraint_terms(
+            &self.approval_defaults.host_tool,
+            &none,
+            &none,
+            &none,
+            &none,
+            None,
+        ))
+    }
+
     pub(crate) fn approval_gate_effects(&self) -> RuntimeProfileApprovalGateEffectSets {
         RuntimeProfileApprovalGateEffectSets::new(
             self.approval_gates.ask_writes.clone(),
@@ -296,6 +311,8 @@ pub(crate) struct BuiltinApprovalDefaultsPolicy {
     pub(crate) spawn_capability: BuiltinConstraintPolicy,
     /// Lease terms for an approved `computer_use.*` action.
     pub(crate) computer_use: BuiltinConstraintPolicy,
+    /// Lease terms for an approved call of a tool the host answers itself.
+    pub(crate) host_tool: BuiltinConstraintPolicy,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -459,6 +476,10 @@ fn validate_policy(policy: &BuiltinCapabilityPolicy) -> Result<(), BuiltinCapabi
     validate_effects(
         "approval_defaults.computer_use effects",
         &policy.approval_defaults.computer_use.effects,
+    )?;
+    validate_effects(
+        "approval_defaults.host_tool effects",
+        &policy.approval_defaults.host_tool.effects,
     )?;
     if policy.grants.is_empty() {
         return Err(BuiltinCapabilityPolicyError::EmptyGrants);

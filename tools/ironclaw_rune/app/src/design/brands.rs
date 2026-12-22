@@ -19,7 +19,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use rune::{Color, El, Image, ImageCache, SurfaceFit, el, row, text};
+use rune::{Color, El, Image, ImageCache, SurfaceFit, el, icon, row, text};
 
 use crate::state::State;
 
@@ -315,6 +315,10 @@ fn logo_in(s: &State, ids: &[&str], size: f32, ink: Option<Color>) -> El {
             .pixels_fit(image.pixels(), SurfaceFit::Fit),
         // Still decoding, or none there is.
         _ if found.is_some() => el().size(size, size).a11y_hidden(),
+        // Another computer does it, with an engine of its own choosing.
+        _ if named(ids) == "peer" => icon(&crate::icons::SERVER, size)
+            .color(ink.unwrap_or(p.text_muted))
+            .a11y_hidden(),
         _ => monogram(s, named(ids), size, ink),
     }
 }

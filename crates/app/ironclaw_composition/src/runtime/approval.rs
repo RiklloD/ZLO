@@ -82,11 +82,24 @@ impl PolicyApprovalLeaseTermsProvider {
             })
     }
 
+    /// A tool the host answers itself behind its own approval gate
+    /// (`SyntheticCapability`), and no package's.
+    fn is_host_tool(&self, action: BuiltinApprovalPolicyAction<'_>) -> bool {
+        let id = action.capability_id();
+        !action.is_spawn_capability()
+            && (id.as_str().starts_with("builtin.")
+                || id.as_str() == ironclaw_supermemory::SUPERMEMORY_WRITE_CAPABILITY_ID)
+            && self.registry.get_capability(id).is_none()
+    }
+
     async fn extension_lease_terms_for(
         &self,
         gate: &ApprovalGateRecord,
         action: BuiltinApprovalPolicyAction<'_>,
     ) -> Result<LeaseApproval, ProductSurfaceFailure> {
+        if self.is_host_tool(action) {
+            return Ok(self.policy.host_tool_lease_approval());
+        }
         let terms = self
             .extension_lease_terms_for_active_capability(gate, action)
             .await?;
@@ -255,6 +268,10 @@ impl ApprovalLeaseTermsProvider for PolicyApprovalLeaseTermsProvider {
                     return Err(lease_terms_unavailable());
                 }
             }
+        }
+        // Their own gate reads the stored policy (`SyntheticApprovalGate`).
+        if self.is_host_tool(action) {
+            return Ok(());
         }
         if self
             .active_extension_persistent_approval_allowed(action)

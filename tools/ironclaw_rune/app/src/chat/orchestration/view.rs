@@ -295,6 +295,14 @@ fn text_chip(p: &Palette, key: String, i: &'static Icon, label: impl Into<String
         .child(txt(label, XS, p.text_muted))
 }
 
+/// The computer that sent this task over a link: such a task hangs under the
+/// link's hidden thread, and its title begins with who sent it.
+fn handed_over_by(task: &TaskView) -> Option<&str> {
+    task.parent_thread_id.strip_prefix("peer-link-")?;
+    let (computer, _) = task.title.strip_prefix("From ")?.split_once(": ")?;
+    Some(computer)
+}
+
 fn strip(s: &State, chat: &ChatState, k: &Kit) -> Option<El> {
     let o = &chat.orchestration;
     let id = chat.thread_id.clone();
@@ -307,13 +315,22 @@ fn strip(s: &State, chat: &ChatState, k: &Kit) -> Option<El> {
 
     if let Some(task) = delegation(&chat.thread_id) {
         let parent = task.parent_thread_id.clone();
-        chips.push(link_chip(
-            p,
-            "strip-parent",
-            &icons::BOT,
-            format!("Delegated from {}", title_of(&parent)),
-            parent,
-        ));
+        chips.push(match handed_over_by(&task) {
+            // The thread it came from is on that computer.
+            Some(computer) => text_chip(
+                p,
+                "strip-parent".into(),
+                &icons::NETWORK,
+                format!("Handed over by {computer}"),
+            ),
+            None => link_chip(
+                p,
+                "strip-parent",
+                &icons::BOT,
+                format!("Delegated from {}", title_of(&parent)),
+                parent,
+            ),
+        });
         if task.status == TaskStatus::Waiting
             && let Some(at) = task.limit_reset_at
         {
@@ -503,25 +520,24 @@ pub fn subagent_row(
         .child(subagent_avatar(s, task))
         .child(middle)
         .child(right);
-    let open: Option<OpenRow> =
-        match (task.child_thread_id.clone(), task.remote_thread()) {
-            (Some(child), _) => Some(Box::new(move |s: &mut State| {
-                crate::workspace::open_thread(s, child.clone())
-            })),
-            // A child on a linked computer: its thread there.
-            (None, Some((env, label, thread))) => {
-                let (env, label, thread) = (env.to_string(), label.to_string(), thread.to_string());
-                let here = chat.thread_id.clone();
-                Some(Box::new(move |s: &mut State| {
-                    if let Err(hint) =
-                        crate::remote::peers::open_linked_thread(s, &env, &label, thread.clone())
-                    {
-                        crate::chat::report_error(s, &here, hint);
-                    }
-                }))
-            }
-            (None, None) => None,
-        };
+    let open: Option<OpenRow> = match (task.child_thread_id.clone(), task.remote_thread()) {
+        (Some(child), _) => Some(Box::new(move |s: &mut State| {
+            crate::workspace::open_thread(s, child.clone())
+        })),
+        // A child on a linked computer: its thread there.
+        (None, Some((env, label, thread))) => {
+            let (env, label, thread) = (env.to_string(), label.to_string(), thread.to_string());
+            let here = chat.thread_id.clone();
+            Some(Box::new(move |s: &mut State| {
+                if let Err(hint) =
+                    crate::remote::peers::open_linked_thread(s, &env, &label, thread.clone())
+                {
+                    crate::chat::report_error(s, &here, hint);
+                }
+            }))
+        }
+        (None, None) => None,
+    };
     if let Some(open) = open {
         line = line
             .child(ico(&icons::CHEVRON_RIGHT, ICON_XS, p.text_faint).group_color(p.text_muted))
@@ -657,6 +673,21 @@ mod tests {
     fn item(kind: &str) -> QueueItem {
         serde_json::from_value(serde_json::json!({"id": "q", "text": "hi", "kind": kind}))
             .expect("item decodes")
+    }
+
+    #[test]
+    fn a_task_from_another_computer_names_that_computer() {
+        let task = |parent: &str, title: &str| -> TaskView {
+            serde_json::from_value(serde_json::json!({
+                "taskId": "t", "parentThreadId": parent, "title": title,
+                "status": "running", "workState": "running", "createdAt": 0
+            }))
+            .expect("task decodes")
+        };
+        let there = task("peer-link-dev-1", "From Studio: Compare: the rents");
+        assert_eq!(handed_over_by(&there), Some("Studio"));
+        // A title that only sounds like it, under a thread of this computer.
+        assert_eq!(handed_over_by(&task("thread-1", "From Studio: x")), None);
     }
 
     #[test]

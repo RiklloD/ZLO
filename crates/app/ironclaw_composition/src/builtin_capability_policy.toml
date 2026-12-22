@@ -112,6 +112,15 @@ effects = ["dispatch_capability", "external_write"]
 mounts = "ambient"
 network = "default"
 
+# The same for the other tools the host answers itself (`builtin.t3_*`,
+# `builtin.skill_activate`, `builtin.project_create`, ...): approval-gated
+# synthetic capabilities with no grant of their own. Approving one of them
+# failed with 503 as well. The call is all it lets through.
+[approval_defaults.host_tool]
+effects = ["dispatch_capability"]
+mounts = "ambient"
+network = "default"
+
 [[grants]]
 capability = "builtin.echo"
 effects = ["dispatch_capability", "read_filesystem", "write_filesystem"]

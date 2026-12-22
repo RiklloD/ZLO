@@ -273,6 +273,62 @@ async fn notification_channels_set_allows_persistent_approval() {
         .expect("notification channels set should allow persistent approval");
 }
 
+/// Regression: every tool the host answers itself asked for approval and
+/// then could not be approved (503, no lease terms) or always allowed (400).
+#[tokio::test]
+async fn every_tool_the_host_answers_itself_can_be_approved() {
+    let terms_provider = PolicyApprovalLeaseTermsProvider::new(
+        Arc::new(builtin_capability_policy().expect("policy parses")),
+        Arc::new(ExtensionRegistry::new()),
+        WorkspaceMountPolicy::Shared(MountView::default()),
+        MountView::default(),
+        MountView::default(),
+        ExtensionCapabilitySurfaceSource::default(),
+    );
+    let gate = |id: &str| {
+        approval_gate_record(
+            ApprovalRequestId::new(),
+            Principal::Extension(ExtensionId::new("builtin").expect("caller id")),
+            Action::Dispatch {
+                capability: CapabilityId::new(id).expect("capability id"),
+                estimated_resources: ResourceEstimate::default(),
+            },
+        )
+    };
+    let tools = ironclaw_orchestrator::tools::TOOLS
+        .iter()
+        .map(|tool| format!("builtin.{}", tool.name));
+    let others = [
+        ironclaw_loop_host::SKILL_ACTIVATE_CAPABILITY_ID,
+        ironclaw_assistant::PROJECT_CREATE_CAPABILITY_ID,
+        ironclaw_supermemory::SUPERMEMORY_WRITE_CAPABILITY_ID,
+    ];
+    for id in tools.chain(others.map(str::to_string)) {
+        let gate = gate(&id);
+        let terms = terms_provider
+            .lease_terms_for(&gate)
+            .await
+            .unwrap_or_else(|error| panic!("{id} cannot be approved: {error:?}"));
+        assert_eq!(terms.constraints.max_invocations, Some(1), "{id}");
+        assert_eq!(
+            terms.constraints.allowed_effects,
+            [EffectKind::DispatchCapability],
+            "{id}"
+        );
+        terms_provider
+            .persistent_approval_allowed(&gate)
+            .await
+            .unwrap_or_else(|error| panic!("{id} cannot be always allowed: {error:?}"));
+    }
+    // Somebody else's tool still needs its own package's terms.
+    assert!(
+        terms_provider
+            .lease_terms_for(&gate("vendor.unknown_tool"))
+            .await
+            .is_err()
+    );
+}
+
 /// Regression: "Always allow" on a computer-use gate answered 400 because
 /// `computer_use.*` is neither a registry capability nor an extension
 /// surface, so persistent approval fell through to "unsupported".

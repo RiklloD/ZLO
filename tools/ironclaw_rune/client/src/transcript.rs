@@ -541,9 +541,23 @@ fn is_delegated_result(text: &str) -> bool {
     text.starts_with("Delegated work finished.")
 }
 
+/// The task in the brief a helper starts from (`Engine::brief` in the
+/// orchestrator). How to behave as a helper is for the agent.
+fn delegated_task(text: &str) -> Option<&str> {
+    const TASK: &str = "\nTask:\n";
+    if !text.starts_with("You are a delegated child agent (") {
+        return None;
+    }
+    // The parent's conversation, when it came along, may hold a task too.
+    let after = text.rfind("[End of context handoff]").unwrap_or(0);
+    let at = after + text[after..].find(TASK)?;
+    Some(text[at + TASK.len()..].trim_start())
+}
+
 /// A message's text as a person reads it: without the attachments-only
-/// marker, the expanded @-mention context, and the context handoff the engine prepends to the first
-/// message sent after a fork or provider switch (`{context}\n\n---\n\n{typed}`).
+/// marker, the expanded @-mention context, a helper's instructions, and the
+/// context handoff the engine prepends to the first message sent after a
+/// fork or provider switch (`{context}\n\n---\n\n{typed}`).
 fn shown_text(message: &TimelineMessage) -> String {
     let text = message
         .content
@@ -557,6 +571,11 @@ fn shown_text(message: &TimelineMessage) -> String {
         std::borrow::Cow::Borrowed(text)
     };
     let text = text.as_ref();
+    if message.kind == MessageKind::User
+        && let Some(task) = delegated_task(text)
+    {
+        return task.to_string();
+    }
     if message.kind != MessageKind::User
         || !(text.starts_with("Context handoff (") || text.starts_with("Merged context from fork"))
     {
@@ -3134,6 +3153,24 @@ mod tests {
         // The result turn is no prompt of the person's (Outputs headings).
         let prompts: Vec<String> = t.prompts().into_iter().map(|p| p.text).collect();
         assert_eq!(prompts, ["review it"]);
+    }
+
+    /// A helper's thread opens on what it was asked, not on how to be one.
+    #[test]
+    fn a_helpers_brief_reads_as_its_task() {
+        let brief = |context: &str, task: &str| {
+            format!(
+                "You are a delegated child agent (T3 orchestrator task task_1, role: general) \
+                 working for a parent agent in the thread \"Linked from Studio\". Work \
+                 autonomously.\nDo the work yourself.\n\n{context}Task:\n{task}"
+            )
+        };
+        let task = "Compare the rents.\n\nTask:\nis a word in it.";
+        assert_eq!(delegated_task(&brief("", task)), Some(task));
+        let talk =
+            "Context handoff (delegation).\nTask:\nan older one\n[End of context handoff]\n\n";
+        assert_eq!(delegated_task(&brief(talk, task)), Some(task));
+        assert_eq!(delegated_task("You are right.\nTask:\nx"), None);
     }
 
     /// A CLI thread's stored calls show when it is opened again: named by
