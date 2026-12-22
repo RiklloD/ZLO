@@ -87,6 +87,11 @@ impl RuntimeModule for ConfigSyncModule {
         if let Some(routes) = runtime.native_model_routes() {
             config_handler = config_handler.with_provider_routes(routes);
         }
+        let host_tools = ironclaw_assistant::host_operator_tools(true).map_err(|error| {
+            RebornBuildError::InvalidConfig {
+                reason: format!("a host tool's id is invalid: {error}"),
+            }
+        })?;
         let mut service = ConfigSyncService::new(
             Arc::new(runtime.environment_access_store()),
             home.path().display().to_string(),
@@ -106,7 +111,7 @@ impl RuntimeModule for ConfigSyncModule {
             runtime.persistent_approval_policies.clone(),
             Arc::new(ActiveRegistryOperatorToolCatalog::new(
                 runtime.shared_extension_registry.clone(),
-                Vec::new(),
+                host_tools,
                 Some(runtime.extension_management.clone()),
             )),
         )))

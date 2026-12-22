@@ -32,10 +32,7 @@ use crate::{
     RebornBuildError, RebornReadiness, RebornReadinessDiagnostic, RebornReadinessDiagnosticStatus,
     RebornRuntime, support::fs::MountScopedFilesystemReader,
 };
-use ironclaw_assistant::{
-    RebornOutboundPreferencesService, notification_channels_set_operator_tool_info,
-    outbound_delivery_synthetic_provider,
-};
+use ironclaw_assistant::{RebornOutboundPreferencesService, host_operator_tools};
 use ironclaw_config::RebornBootConfig;
 use ironclaw_extension_manager::ExtensionHostLifecycleProductService;
 use ironclaw_extension_manager::admin_configuration::AdminConfigurationViewProvider;
@@ -186,29 +183,17 @@ pub(crate) fn build_product_surface_with_channel_connection(
             dyn ironclaw_approvals::PersistentApprovalPolicyStorePort,
         > = persistent_approval_policies.clone();
         let tool_registry = runtime.shared_extension_registry.clone();
-        let synthetic_operator_tools = if outbound_delivery_target_providers.is_empty() {
-            Vec::new()
-        } else {
-            let provider = outbound_delivery_synthetic_provider().map_err(|error| {
-                RebornBuildError::InvalidConfig {
-                    reason: format!("outbound delivery synthetic provider id is invalid: {error}"),
-                }
+        let host_tools = host_operator_tools(!outbound_delivery_target_providers.is_empty())
+            .map_err(|error| RebornBuildError::InvalidConfig {
+                reason: format!("a host tool's id is invalid: {error}"),
             })?;
-            vec![
-                notification_channels_set_operator_tool_info(provider).map_err(|error| {
-                    RebornBuildError::InvalidConfig {
-                        reason: format!("notification channels operator tool is invalid: {error}"),
-                    }
-                })?,
-            ]
-        };
         api = api.with_operator_approval_config(
             tool_permission_overrides,
             auto_approve_settings,
             persistent_approval_policies,
             Arc::new(ActiveRegistryOperatorToolCatalog::new(
                 tool_registry,
-                synthetic_operator_tools,
+                host_tools,
                 Some(runtime.extension_management.clone()),
             )),
         );

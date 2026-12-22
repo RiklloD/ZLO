@@ -31,6 +31,7 @@ const GROUPS: &[(&str, &[&str])] = &[
             "document",
             "attach",
             "file",
+            "files",
             "html",
             "structured",
             "edit",
@@ -51,7 +52,18 @@ const GROUPS: &[(&str, &[&str])] = &[
     (
         "Threads and projects",
         &[
-            "project", "thread", "spawn", "profile", "result", "task", "subagent",
+            "project",
+            "thread",
+            "spawn",
+            "profile",
+            "result",
+            "task",
+            "subagent",
+            "delegate",
+            "capabilities",
+            "queue",
+            "environment",
+            "request",
         ],
     ),
     (
@@ -78,6 +90,7 @@ fn group_of(id: &str) -> (usize, String) {
     };
     match id.split_once('.') {
         Some(("builtin", name)) => {
+            let name = name.strip_prefix("t3_").unwrap_or(name);
             let word = name.split('_').next().unwrap_or(name);
             by_word(word)
         }
@@ -91,8 +104,27 @@ fn group_of(id: &str) -> (usize, String) {
     }
 }
 
+/// A tool whose own name says nothing to a person.
+fn plain_name(id: &str) -> Option<&'static str> {
+    Some(match id.strip_prefix("builtin.")? {
+        "t3_capabilities" => "See who can help",
+        "t3_delegate" => "Hand over a task",
+        "t3_task" => "Follow handed-over tasks",
+        "t3_thread" => "Work with other threads",
+        "t3_queue" => "Queue messages",
+        "t3_schedule" => "Schedules",
+        "t3_files" => "Files on other computers",
+        "t3_request_secret" => "Ask for a secret",
+        "t3_environment_link" => "Link a computer",
+        _ => return None,
+    })
+}
+
 /// `builtin.apply_patch` → "Apply patch".
 fn humanize(id: &str) -> String {
+    if let Some(name) = plain_name(id) {
+        return name.into();
+    }
     let name = id
         .rsplit_once('.')
         .map_or(id, |(_, n)| n)
@@ -162,6 +194,7 @@ pub fn per_tool(s: &State, k: &Kit) -> El {
         let (id, tool) = entry;
         let matches = query.is_empty()
             || id.to_lowercase().contains(&query)
+            || humanize(id).to_lowercase().contains(&query)
             || tool.description.to_lowercase().contains(&query);
         if matches && (!changed_only || tool.has_override()) {
             groups.entry(group_of(id)).or_default().push(entry);
@@ -460,5 +493,10 @@ mod tests {
         assert_eq!(group_of("ironclaw.memory.search").1, "Memory and skills");
         assert_eq!(group_of("slack.send_message").1, "Slack");
         assert_eq!(humanize("builtin.apply_patch"), "Apply patch");
+        // What ZLO answers itself, by what it does.
+        assert_eq!(group_of("builtin.t3_delegate").1, "Threads and projects");
+        assert_eq!(group_of("builtin.t3_schedule").1, "Automations");
+        assert_eq!(group_of("builtin.t3_files").1, "Files and documents");
+        assert_eq!(humanize("builtin.t3_delegate"), "Hand over a task");
     }
 }

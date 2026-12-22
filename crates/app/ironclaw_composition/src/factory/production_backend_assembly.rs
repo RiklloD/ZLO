@@ -1261,24 +1261,14 @@ pub(super) async fn build_backend_production(
         dyn ironclaw_approvals::PersistentApprovalPolicyStorePort,
     > = Arc::clone(&stores.persistent_approval_policies)
         as Arc<dyn ironclaw_approvals::PersistentApprovalPolicyStorePort>;
-    let operator_synthetic_tools = {
-        let provider = outbound_delivery_synthetic_provider().map_err(|error| {
-            RebornBuildError::InvalidConfig {
-                reason: format!("outbound delivery synthetic provider id is invalid: {error}"),
-            }
+    let operator_host_tools =
+        host_operator_tools(true).map_err(|error| RebornBuildError::InvalidConfig {
+            reason: format!("a host tool's id is invalid: {error}"),
         })?;
-        vec![
-            notification_channels_set_operator_tool_info(provider).map_err(|error| {
-                RebornBuildError::InvalidConfig {
-                    reason: format!("notification channels operator tool is invalid: {error}"),
-                }
-            })?,
-        ]
-    };
     let operator_tool_catalog: Arc<dyn RebornOperatorToolCatalog> =
         Arc::new(ActiveRegistryOperatorToolCatalog::new(
             services.shared_extension_registry(),
-            operator_synthetic_tools,
+            operator_host_tools,
             Some(Arc::clone(&extension_management)),
         ));
     insert_operator_config_handler(

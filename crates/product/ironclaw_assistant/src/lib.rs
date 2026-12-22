@@ -55,6 +55,7 @@ mod filesystem_ledger;
 mod gate_state;
 pub mod history_search;
 pub mod hooks_page;
+mod host_tools;
 mod in_memory_ledger;
 mod inbound_turn;
 pub mod inbox_hints;
@@ -309,6 +310,7 @@ pub use run_delivery::{
 // Adapter, projection, and event DTOs are re-exported from
 // `ironclaw_host_api::product_adapter` above so product terminals consume a
 // single product service.
+pub use host_tools::host_operator_tools;
 pub use reborn_services::run_artifact::timings::{
     RunArtifactIterationTiming, RunArtifactTimingTotals, RunArtifactTimings, RunArtifactToolTiming,
 };

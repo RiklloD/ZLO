@@ -53,10 +53,7 @@ use ironclaw_approvals::{
 };
 use ironclaw_assistant::{
     ChannelConnectionRequirement, ExtensionAccountSetupRegistry,
-    ProductAuthTurnGateResumeDispatcher,
-};
-use ironclaw_assistant::{
-    notification_channels_set_operator_tool_info, outbound_delivery_synthetic_provider,
+    ProductAuthTurnGateResumeDispatcher, host_operator_tools,
 };
 use ironclaw_auth::RebornProductAuthServicePorts;
 use ironclaw_auth::product_auth::durable::{

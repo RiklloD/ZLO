@@ -1397,6 +1397,7 @@ async fn webui_operator_diagnostics_route_exposes_composed_readiness_evidence() 
     }));
 
     let response = router
+        .clone()
         .oneshot(
             Request::builder()
                 .method("GET")
@@ -1434,6 +1435,42 @@ async fn webui_operator_diagnostics_route_exposes_composed_readiness_evidence() 
                 && diagnostic["key"] == "readiness_composition_profile"),
         "diagnostics route should expose readiness-derived doctor diagnostics: {json}"
     );
+
+    // The tools ZLO answers itself are no package's. An "Always allow" for
+    // one could not be found in the settings, nor taken back.
+    const TOOLS: &str = "/api/webchat/v2/settings/tools";
+    let one = format!("{TOOLS}/builtin.t3_delegate");
+    let ask = |method: &str, uri: &str, body: serde_json::Value| {
+        let request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("request");
+        let router = router.clone();
+        async move {
+            let response = router.oneshot(request).await.expect("route response");
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = to_bytes(response.into_body(), 1024 * 1024)
+                .await
+                .expect("body bytes");
+            serde_json::from_slice::<serde_json::Value>(&body).expect("settings json")
+        }
+    };
+    for (state, source) in [("always_allow", "override"), ("default", "global")] {
+        ask("POST", &one, serde_json::json!({"state": state})).await;
+        let all = ask("GET", TOOLS, serde_json::Value::Null).await;
+        let entry = all["entries"]
+            .as_array()
+            .expect("entries")
+            .iter()
+            .find(|entry| entry["key"] == "tool.builtin.t3_delegate")
+            .unwrap_or_else(|| panic!("handing a task over is in the settings: {all}"));
+        assert_eq!(
+            entry["value"]["effective_source"], source,
+            "{state}: {entry}"
+        );
+    }
 
     runtime.shutdown().await.expect("runtime shutdown");
 }
