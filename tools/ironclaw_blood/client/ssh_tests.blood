@@ -34,7 +34,7 @@ priv layer Remote.Scripted(move answers: Vec<std.sys.Output>): std.sys.Process, 
     fn exit(_code: u8) {}
 }
 
-const PAIR: str = "{\"code\":\"7KQ2-M9XD-4TRA\",\"expires_at\":\"2026-11-08T21:05:00Z\",\"link\":\"http://127.0.0.1:3000/pair#code=7KQ2-M9XD-4TRA\"}"
+priv const PAIR: str = "{\"code\":\"7KQ2-M9XD-4TRA\",\"expires_at\":\"2026-11-08T21:05:00Z\",\"link\":\"http://127.0.0.1:3000/pair#code=7KQ2-M9XD-4TRA\"}"
 
 test "targets parse and anything shell-like is refused" {
     assert parse_target(" me@Studio.local ")? == SshTarget { user: .Some("me"), host: "studio.local", port: 22 }

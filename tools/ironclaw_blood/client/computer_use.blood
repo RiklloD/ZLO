@@ -1,0 +1,374 @@
+/// Computer use's live view: which windows the agent drives in each of the person's
+/// threads (with its cursor, status and typing), one window's picture, and Stop / take
+/// over / hand back / read-only; and whether computer use can run on the backend's
+/// machine, with the plugin that brings its engine.
+namespace zlo.client.computer_use
+
+// ── readiness ────────────────────────────────────────────────────────────
+
+/// Whether computer use can run on the backend's machine, as that machine sees it: the
+/// engine, and the two macOS permissions it needs, granted to the process that drives
+/// it. A remote ZLO shows this instead of checking its own computer.
+@derive(std.Json, std.Eq)
+pub struct ComputerUseReadiness {
+    pub platform: zlo.client.Maybe<ComputerUsePlatform>
+    pub engine: zlo.client.Maybe<ComputerUseEngineState>
+    pub accessibility: zlo.client.Maybe<ComputerUsePermissionState>
+    pub screen_recording: zlo.client.Maybe<ComputerUsePermissionState>
+    /// On Linux: the desktop session the engine would see. Absent elsewhere (and from
+    /// older backends, which never checked it).
+    pub linux: Option<ComputerUseLinuxDesktop> = .None
+}
+
+/// A Linux desktop session as computer use sees it.
+@derive(std.Json, std.Eq)
+pub struct ComputerUseLinuxDesktop {
+    pub display_server: zlo.client.Maybe<ComputerUseDisplayServer>
+    /// The desktop is GNOME.
+    pub gnome: bool = false
+    /// GNOME Shell on Wayland hides window geometry from other programs; the engine
+    /// reads it through a Shell extension it ships.
+    pub wayland_helper: zlo.client.Maybe<ComputerUseWaylandHelper>
+}
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum ComputerUseDisplayServer {
+    Wayland
+    X11
+    /// No display in the backend's environment: a headless or SSH session.
+    None
+}
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum ComputerUseWaylandHelper {
+    /// Not GNOME on Wayland, or the engine ships no helper.
+    NotNeeded
+    /// Installed and loaded by GNOME Shell (or loaded state unknowable).
+    Active
+    /// Installed, but GNOME Shell has not loaded it: log out and back in.
+    NotLoaded
+    Missing
+    /// GNOME Shell 50 or newer, which the helper refuses to run on for session safety: no
+    /// install or login makes it load.
+    Unsupported
+}
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum ComputerUsePlatform {
+    Macos
+    Linux
+    Windows
+    /// No computer-use engine exists for this operating system.
+    Unsupported
+}
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum ComputerUseEngineState {
+    /// Configured and its executable is on disk.
+    Present
+    /// No engine bundled or configured.
+    Missing
+    /// Turned off (`COMPUTER_USE_ENABLED=false`).
+    Disabled
+}
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum ComputerUsePermissionState {
+    Granted
+    Missing
+    /// The host could not tell (not checked, or no way to check here).
+    Unknown
+    /// Not a question on this platform.
+    NotApplicable
+}
+
+priv fn permitted(p: zlo.client.Maybe<ComputerUsePermissionState>) -> bool { p is .Known(.Granted) || p is .Known(.NotApplicable) }
+
+/// The engine is present and, on macOS, both permissions are granted; on Linux, there
+/// is a desktop session and any helper it needs is loaded. An answer this version does
+/// not know is not ready.
+pub fn ComputerUseReadiness.ready(r: ComputerUseReadiness) -> bool {
+    if r.platform is .Known(.Unsupported) || r.platform is .Unknown { .. } { return false }
+    if !(r.engine is .Known(.Present)) || !permitted(r.accessibility) || !permitted(r.screen_recording) { return false }
+    if r.linux is .Some(desktop) { desktop.ready() } else { true }
+}
+
+pub fn ComputerUseLinuxDesktop.ready(d: ComputerUseLinuxDesktop) -> bool {
+    let shown = d.display_server is .Known(server) && server != .None
+    shown && (d.wayland_helper is .Known(.NotNeeded) || d.wayland_helper is .Known(.Active))
+}
+
+/// What the person can do about a Linux desktop that is not ready, in words for them;
+/// None when nothing on the desktop side is missing.
+pub fn ComputerUseReadiness.linux_guidance(r: ComputerUseReadiness) -> Option<str> {
+    let .Some(desktop) = r.linux else { return .None }
+    if desktop.display_server is .Known(.None) {
+        return .Some("no desktop session: start ZLO from a logged-in desktop (Wayland or X11) so the engine can see windows")
+    }
+    match desktop.wayland_helper {
+        .Known(.Missing) => .Some("install the GNOME Wayland helper (install the Computer Use plugin again), then log out and back in")
+        .Known(.NotLoaded) => .Some("the GNOME Wayland helper is installed but not loaded: log out and back in (or enable winrects@cua in Extensions)")
+        .Known(.Unsupported) => .Some("Cua Driver needs a GNOME Wayland helper that refuses GNOME 50+ for session safety, so logging out and back in will not enable it — switch to the Open Computer Use engine in Settings → Plugins")
+        .Known(.NotNeeded) | .Known(.Active) | .Unknown { .. } => .None
+    }
+}
+
+// ── the plugin ───────────────────────────────────────────────────────────
+
+/// Where the backend's computer-use engine comes from, as its disk shows now.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum ComputerUsePluginState {
+    /// Shipped inside the app bundle or named by `COMPUTER_USE_ENGINE_DIR`: not
+    /// installed, switched or removed from here.
+    BuiltIn
+    /// A Computer Use plugin's engine is installed and attached.
+    Installed
+    /// Neither: Install downloads an engine's pinned release.
+    NotInstalled
+    /// No computer-use engine exists for this operating system.
+    Unsupported
+}
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum ComputerUsePluginAction { Install, Remove }
+
+/// One engine ZLO offers as a Computer Use plugin.
+@derive(std.Json, std.Eq)
+pub struct ComputerUseEngineOffer {
+    /// The engine id (`open-computer-use`, `cua-driver`).
+    pub engine: str
+    pub name: str = ""
+    pub summary: str = ""
+    /// The release an install downloads (its git tag).
+    pub release: str = ""
+    /// The git repository the release comes from.
+    pub source: str = ""
+    /// It ships a package for this backend's operating system and CPU.
+    pub available: bool = false
+    /// It is the engine installed on this backend.
+    pub installed: bool = false
+    /// The version running, when it is the attached engine.
+    pub version: Option<str> = .None
+    /// The attached engine came from an older release than the one offered: Install again
+    /// to update.
+    pub update_available: bool = false
+}
+
+/// The Computer Use plugins on the backend's machine. `active` is whether an engine is
+/// attached now; installing, switching and removing take effect at once, so
+/// `restart_needed` is always false (kept for older clients).
+@derive(std.Json, std.Eq)
+pub struct ComputerUsePluginStatus {
+    pub state: zlo.client.Maybe<ComputerUsePluginState>
+    pub active: bool = false
+    pub restart_needed: bool = false
+    /// `COMPUTER_USE_ENABLED=false`: installing changes nothing until it is unset.
+    pub turned_off: bool = false
+    /// The install or removal running now in the background.
+    pub busy: Option<zlo.client.Maybe<ComputerUsePluginAction>> = .None
+    /// The engine that install is for.
+    pub busy_engine: Option<str> = .None
+    /// Why the last install or removal failed, for the person.
+    pub last_error: Option<str> = .None
+    /// The release of the attached engine (else the default engine's).
+    pub release: str = ""
+    /// The git repository that release comes from.
+    pub source: str = ""
+    /// The attached engine's id and name.
+    pub engine: Option<str> = .None
+    pub engine_name: Option<str> = .None
+    /// Every engine on offer, in the order to list them.
+    pub engines: Vec<ComputerUseEngineOffer> = []
+}
+
+/// The plugin answer: its status, and why an action failed.
+@derive(std.Json, std.Eq)
+pub struct ComputerUsePluginAnswer {
+    @std.Json(flatten: true) pub status: ComputerUsePluginStatus
+    pub error: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct PluginBody { action: ComputerUsePluginAction, @std.Json(omit_empty: true) engine: Option<str> }
+
+// ── the live view ────────────────────────────────────────────────────────
+
+@derive(std.Json, std.Eq)
+pub struct ComputerState {
+    pub enabled: bool = false
+    /// A computer-use engine is installed (whether or not the live view is on). None from
+    /// a gateway that predates the field.
+    pub attached: Option<bool> = .None
+    /// The gateway's clock, Unix ms.
+    pub now: i64 = 0
+    pub sessions: Vec<ComputerSession> = []
+    /// The caller's threads set to read-only, with or without a session.
+    pub read_only_threads: Vec<str> = []
+    /// Every thread is read-only (the backend cannot read its setting and fails closed).
+    pub read_only_everywhere: bool = false
+}
+
+/// Thread `thread_id` is read-only, by the backend's own answer.
+pub fn ComputerState.read_only(s: ComputerState, thread_id: str) -> bool {
+    s.read_only_everywhere || s.read_only_threads.contains(thread_id)
+        || s.sessions.any({ x => x.thread_id == thread_id && x.read_only })
+}
+
+@derive(std.Json, std.Eq)
+pub struct ComputerSession {
+    pub thread_id: str
+    pub apps: Vec<ComputerApp> = []
+    pub inflight: u32 = 0u32
+    pub label: str = ""
+    pub status: Option<str> = .None
+    pub ok: Option<bool> = .None
+    pub pointer: Option<ComputerPointer> = .None
+    pub typing: Option<ComputerTyping> = .None
+    pub last_activity: i64 = 0
+    pub ended: bool = false
+    pub last_failure: Option<ComputerFailure> = .None
+    pub human_has_control: bool = false
+    pub stopping: bool = false
+    /// The person set this thread to read-only: the agent may read the screen but not act
+    /// on it.
+    pub read_only: bool = false
+    pub watchable: bool = false
+}
+
+@derive(std.Json, std.Eq)
+pub struct ComputerApp {
+    pub pid: i64
+    pub window_id: u32
+    pub app: str = ""
+    pub title: str = ""
+    pub width: Option<u32> = .None
+    pub height: Option<u32> = .None
+    pub capture: ComputerCapture = ComputerCapture {}
+}
+
+@derive(std.Json, std.Eq)
+pub struct ComputerCapture {
+    pub method: Option<str> = .None
+    pub error: Option<str> = .None
+    /// Seconds since the window's last picture.
+    pub frame_age: Option<f64> = .None
+}
+
+@derive(std.Json, std.Eq)
+pub struct ComputerPointer {
+    pub kind: str
+    pub x: f64
+    pub y: f64
+    pub to_x: Option<f64> = .None
+    pub to_y: Option<f64> = .None
+    pub window_id: u32
+    pub seq: u64
+    /// Unix ms.
+    pub at: i64
+}
+
+@derive(std.Json, std.Eq)
+pub struct ComputerTyping { pub text: str, pub at: i64, pub window_id: Option<u32> = .None }
+
+@derive(std.Json, std.Eq)
+pub struct ComputerFailure { pub label: str }
+
+/// One window picture: JPEG bytes and their pixel size.
+@derive(std.Eq)
+pub struct ComputerFrame { pub seq: u64, pub jpeg: Vec<u8>, pub width: u32, pub height: u32 }
+
+/// The frame route's answer.
+@derive(std.Eq)
+pub enum FrameAnswer {
+    Frame(ComputerFrame)
+    /// Nothing newer yet.
+    Unchanged
+    /// No picture: `ended`, `human_has_control` or `capture_failed`, plus the capture
+    /// error when there is one.
+    Refused { code: str, detail: Option<str> = .None }
+}
+
+@derive(Copy, Eq, Show)
+pub enum ComputerControl { Stop, TakeOver, HandBack }
+
+priv fn control_text(a: ComputerControl) -> str { match a { .Stop => "stop", .TakeOver => "take_over", .HandBack => "hand_back" } }
+
+// ── calls ────────────────────────────────────────────────────────────────
+
+priv fn thread_path(thread_id: str) -> str { "${zlo.client.V2}/threads/${zlo.client.seg(thread_id)}/computer-use" }
+
+/// Every computer-use session of the signed-in person. `viewer` keeps this viewer's take
+/// over alive.
+pub fn computer_state(c: zlo.client.Client, viewer: str) -> ComputerState
+    needs { zlo.client.Wire } fails { zlo.client.Failure } { c.get("${zlo.client.V2}/computer-use?viewer=${zlo.client.seg(viewer)}")? }
+
+/// The backend machine's computer-use readiness (operator only): its engine and the macOS
+/// permissions of the process that drives it.
+pub fn computer_readiness(c: zlo.client.Client) -> ComputerUseReadiness
+    needs { zlo.client.Wire } fails { zlo.client.Failure } { c.get("${zlo.client.V2}/computer-use/readiness")? }
+
+/// The Computer Use plugin on the backend's machine (operator only).
+pub fn computer_plugin(c: zlo.client.Client) -> ComputerUsePluginAnswer
+    needs { zlo.client.Wire } fails { zlo.client.Failure } { c.get("${zlo.client.V2}/computer-use/plugin")? }
+
+/// Install (switching to `engine`, or the default engine when there is none) or remove
+/// the Computer Use plugin's engine on the backend's machine (operator only). A failed
+/// action still answers, with `error`.
+pub fn computer_plugin_action(c: zlo.client.Client, action: ComputerUsePluginAction, engine: Option<str>) -> ComputerUsePluginAnswer
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.post("${zlo.client.V2}/computer-use/plugin", PluginBody { action, engine: engine.clone() })?
+}
+
+@derive(std.Json)
+priv struct FrameBody { ok: bool = false, code: Option<str> = .None, detail: Option<str> = .None, frame: Option<Picture> = .None }
+@derive(std.Json)
+priv struct Picture { seq: u64 = 0, data: str = "", width: u32 = 0u32, height: u32 = 0u32 }
+
+/// The newest picture of `window_id` after `after_seq`; the gateway waits up to a second
+/// for one.
+pub fn computer_frame(c: zlo.client.Client, thread_id: str, window_id: u32, width: u32, fps: f64, after_seq: Option<u64>) -> FrameAnswer
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let path = "${thread_path(thread_id)}/frame?window_id=$window_id&width=$width&fps=$fps"
+    if after_seq is .Some(seq) { path.push("&after_seq=$seq") }
+    let answer: FrameBody = c.get(path)?
+    if !answer.ok { return .Refused { code: answer.code ?? "unavailable", detail: answer.detail.clone() } }
+    let .Some(picture) = answer.frame else { return .Unchanged }
+    let jpeg = std.enc.base64_decode_vec(picture.data, .Standard) catch {
+        _ => fail zlo.client.Failure.decode("the picture is no base64")
+    }
+    .Frame(ComputerFrame { seq: picture.seq, jpeg, width: picture.width, height: picture.height })
+}
+
+@derive(std.Json)
+priv struct ControlBody { action: str, @std.Json(omit_empty: true) viewer: Option<str> = .None }
+
+@derive(std.Json)
+priv struct ControlAnswer { ok: bool = false, error: Option<str> = .None, session: Option<SessionHead> = .None }
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, Copy)
+priv struct SessionHead { read_only: Option<bool> = .None }
+
+/// Turn the thread's read-only mode on or off; whether it is read-only now, by the
+/// backend's answer. A refusal (the setting could not be saved) keeps its sentence.
+pub fn computer_set_read_only(c: zlo.client.Client, thread_id: str, on: bool) -> bool
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let answer: ControlAnswer = c.post(thread_path(thread_id), ControlBody { action: if on { "read_only_on" } else { "read_only_off" } })?
+    if !answer.ok {
+        fail zlo.client.orchestration.refused("read_only", answer.error ?? "The read-only setting could not be changed.")
+    }
+    let .Some(session) = answer.session else { return on }
+    session.read_only ?? on
+}
+
+/// Stop, take over or hand back; the gateway's own document.
+pub fn computer_control(c: zlo.client.Client, thread_id: str, action: ComputerControl, viewer: str) -> zlo.client.Json
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.post(thread_path(thread_id), ControlBody { action: control_text(action), viewer: .Some(viewer.clone()) })?
+}

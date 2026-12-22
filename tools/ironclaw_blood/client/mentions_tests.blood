@@ -1,0 +1,159 @@
+namespace zlo.client.mentions
+
+priv fn index(files: Vec<str>) -> zlo.client.file_index.FileIndex {
+    zlo.client.file_index.FileIndex.from_listing("/repo", files, false)
+}
+
+/// The menu for `query` with `i` in view, ranked at once.
+priv fn menu(i: zlo.client.file_index.FileIndex, query: str, threads: Vec<ThreadEntry>, profiles: Vec<ProfileEntry>) -> Vec<MentionEntry> {
+    let ctx = MentionContext {
+        listing: .Some(Listing.of(i)), ranked: .Some(rank_paths(i, query)), current_thread: .Some("t2"), home: "/home/me",
+    }
+    mention_matches(query, ctx, threads, profiles)
+}
+
+test "ranking prefers file names, word starts and runs" {
+    let paths: Vec<str> = [
+        "src/chat/menu.rs", "src/main.rs", "docs/menus/overview.md", "src/workspace/draft.rs",
+        "app/src/chat/model_picker.rs", "Cargo.toml",
+    ]
+    assert rank("menu", paths, 3)[0] == "src/chat/menu.rs"
+    assert rank("main", paths, 1) == ["src/main.rs"]
+    assert rank("mp", paths, 1) == ["app/src/chat/model_picker.rs"]
+    assert rank("cargo", paths, 1) == ["Cargo.toml"]
+    assert rank("wsdraft", paths, 1) == ["src/workspace/draft.rs"]
+    assert rank("zzz", paths, 5).is_empty()
+    // No query: shallow, short paths first.
+    assert rank("", paths, 1) == ["Cargo.toml"]
+    assert rank("", paths, 0).is_empty()
+    assert (fuzzy_score("menu", "menu.rs") ?? 0i32) > (fuzzy_score("menu", "src/m/e/n/u.rs") ?? 0i32)
+}
+
+test "scores are the Rust app's" {
+    // Worked out by hand from the rules: 10 a letter, 15 a word start, 20 a run, less a
+    // gap; 300 inside the name, its bonus, less a quarter of the length.
+    assert fuzzy_score("menu", "menu.rs") == .Some(10i32 * 4 + 15 + 60 + 300 + 400 - 1)
+    assert fuzzy_score("rs", "src/a.rs") == .Some(20i32 + 15 + 20 + 300 + 200 - 2)
+    assert fuzzy_score("sa", "src/a.rs") == .Some(20i32 + 30 - 3 - 2)
+    assert fuzzy_score("", "x") == .Some(0i32)
+}
+
+test "same-named paths are told apart by their parents" {
+    assert disambiguate(["app/chat/mod.rs", "app/side/mod.rs", "app/main.rs"]) == ["chat/mod.rs", "side/mod.rs", "main.rs"]
+    assert disambiguate(["a/x/lib.rs", "b/x/lib.rs"]) == ["a/x/lib.rs", "b/x/lib.rs"]
+    assert disambiguate(["lib.rs", "src/lib.rs"]) == ["lib.rs", "src/lib.rs"]
+    assert disambiguate([]).is_empty()
+}
+
+test "the menu offers its sections in order" {
+    let i = index(["src/chat/mod.rs", "src/side/mod.rs", "README.md"])
+    let threads: Vec<ThreadEntry> = [
+        ThreadEntry { thread_id: "t1", title: "Fix the mod loader", last_activity_at: 1 },
+        ThreadEntry { thread_id: "t2", title: "Current", last_activity_at: 2 },
+    ]
+    let profiles: Vec<ProfileEntry> = [
+        ProfileEntry { profile_id: "research", display_name: "Research", folder: .Some("/srv/research") },
+        ProfileEntry { profile_id: "modding", display_name: "Game modding" },
+        ProfileEntry { profile_id: "notes", display_name: " ", folder: .Some("/home/me/notes") },
+    ]
+    let rows = menu(i, "mod", threads, profiles)
+    assert [r.kind for r in rows] == [MentionKind.File, .File, .Thread, .Profile]
+    assert [r.label.clone() for r in rows] == ["chat/mod.rs", "side/mod.rs", "Fix the mod loader", "Game modding"]
+    assert rows[0].uri == .File { path: "/repo/src/chat/mod.rs" }
+    assert rows[0].detail == "src/chat"
+    assert rows[3].uri == .Profile { id: "modding" }
+    // Found by id too, and the folder is the muted column.
+    let research = menu(i, "resea", threads, profiles)
+    assert research.len() == 1
+    assert research[0].label == "Research" && research[0].detail == "/srv/research"
+    let notes = menu(i, "notes", threads, profiles)
+    assert notes[0].label == "notes" && notes[0].detail == "~/notes"
+    // A profile chip sends its link, which needs no mention root.
+    let sent = outgoing(research[0].uri, chip_text(research[0].label))
+    assert sent == "[@Research](zlo://profile/research)"
+    assert !needs_root(sent)
+    let all = menu(i, "", threads, profiles)
+    // The git diff is not offered: producing it means running git.
+    assert !all.any({ r => r.uri is .GitDiff { .. } })
+    assert all.any({ r => r.label == "src/" })
+    assert !all.any({ r => r.label == "Current" })
+}
+
+test "newer threads come first, and lists are cut without a query" {
+    let threads: Vec<ThreadEntry> = []
+    let profiles: Vec<ProfileEntry> = []
+    for n in 0..7u64 {
+        threads.push(ThreadEntry { thread_id: "t$n", title: "Task $n", last_activity_at: n.to_i64() })
+        profiles.push(ProfileEntry { profile_id: "p$n", display_name: "Person $n" })
+    }
+    let all = mention_matches("", MentionContext {}, threads, profiles)
+    assert [r.label.clone() for r in all if r.kind == .Thread] == ["Task 6", "Task 5", "Task 4", "Task 3", "Task 2"]
+    assert all.filter({ r => r.kind == .Profile }).len() == 5
+    // A query shows every matching profile, in the list's order.
+    let asked = mention_matches("person", MentionContext {}, threads, profiles)
+    assert asked.len() == 7 && asked[0].label == "Person 0"
+}
+
+test "picked lines in Changes are offered by name or as a selection" {
+    let ctx = MentionContext {
+        listing: .Some(Listing { root: "/repo", generation: 1 }),
+        selection: .Some(Picked { path: "/repo/src/a.rs", range: zlo.client.mention.LineRange { start: 3, end: 9 } }),
+    }
+    for query in ["", "sel", "a.rs"] {
+        let rows = mention_matches(query, ctx, [], [])
+        assert rows.len() == 1 && rows[0].kind == .Changes
+        assert rows[0].label == "a.rs:3-9" && rows[0].detail == "Selected lines in Changes"
+    }
+    assert mention_matches("zzz", ctx, [], []).is_empty()
+}
+
+test "chips round-trip through the sent text" {
+    let uri = zlo.client.mention.MentionUri.File { path: "/repo/src/a b.rs", line_range: zlo.client.mention.LineRange.new(3, 4) }
+    assert token_mention(token_id(uri)) == .Some(uri.clone())
+    assert token_mention("skill:x") is .None && token_mention("mention:nope") is .None
+    let sent = "look at ${outgoing(uri, chip_text("a b.rs"))} now"
+    assert needs_root(sent)
+    let restored = restore("$sent${zlo.client.mention.MENTION_CONTEXT_OPEN}X${zlo.client.mention.MENTION_CONTEXT_CLOSE}")
+    assert restored.text == "look at @a b.rs now"
+    assert restored.chips.len() == 1
+    let chip = restored.chips[0]
+    assert restored.text[chip.start..chip.end] == "@a b.rs"
+    assert token_mention(chip.id) == .Some(uri.clone())
+    assert outgoing(.Skill { name: "rev" }, "@rev") == "/rev"
+    assert outgoing(.Extension { name: "github" }, "@github") == "@github"
+    assert !needs_root("see [@t](zlo://thread/t1)")
+    assert chip_text(" two\nlines ") == "@two lines"
+}
+
+test "rankings are keyed to their listing and query" {
+    let a = index(["src/menu.rs", "src/main.rs"])
+    let b = index(["src/menu.rs", "src/main.rs", "new.rs"])
+    let ranked = rank_paths(a, " menu ")
+    assert ranked.is_for(Listing.of(a), "menu")
+    assert !ranked.is_for(Listing.of(a), "main")
+    assert !ranked.is_for(Listing.of(b), "menu")
+    assert ranked.files[0] == "src/menu.rs"
+    // A ranking of another listing contributes no rows.
+    assert mention_matches("menu", MentionContext { listing: .Some(Listing.of(b)), ranked: .Some(ranked.clone()) }, [], []).is_empty()
+    assert mention_matches("menu", MentionContext { listing: .Some(Listing.of(b)) }, [], []).is_empty()
+    assert mention_matches("menu", MentionContext { listing: .Some(Listing.of(a)), ranked: .Some(ranked.clone()) }, [], [])[0].label == "menu.rs"
+}
+
+test "scoring matches mixed case and unicode" {
+    assert fuzzy_score("READ", "docs/Readme.md") is .Some(_)
+    assert fuzzy_score("über", "src/Über.rs") is .Some(_)
+    assert fuzzy_score("über", "src/uber.rs") is .None
+    assert (fuzzy_score("rdm", "README.md") ?? 0i32) > (fuzzy_score("rdm", "src/r/d/m.txt") ?? 0i32)
+    assert fuzzy_score("two words", "two-words.md") is .Some(_)
+}
+
+test "a large listing is ranked quickly" {
+    let files: Vec<str> = []
+    for n in 0..100_000u64 { files.push("crates/family/package_$n/src/module_${n % 97}/file.rs") }
+    let i = index(files)
+    provide { std.sys.Clock.Live } {
+        let started = std.sys.Clock.now()
+        assert rank_paths(i, "module file").files.len() == FILE_ROWS
+        assert (std.sys.Clock.now() - started) / 1_000_000 < 2_000
+    }
+}
