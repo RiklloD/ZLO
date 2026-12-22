@@ -1,0 +1,135 @@
+/// A table an agent wrote (`.csv`, `.tsv`), as the Markdown the reader sets: rows and columns
+/// to be read, not commas. Which mark parts its cells is found from its first line, and
+/// columns of numbers stand to the right.
+namespace zlo.mission.tables
+
+/// What is set of one: more is for the app that calculates.
+const ROWS: u64 = 300
+priv const COLS: u64 = 24
+
+/// `text` as a Markdown table, and whether there is more than it holds.
+pub fn markdown(text: str) -> (str, bool) {
+    let body = if text.starts_with("\u{feff}") { text[3..].clone() } else { text.clone() }
+    let (rows, more) = cells(body, mark(body))
+    let cols: u64 = 0
+    for r in rows { cols = std.num.max<u64>(cols, r.len()) }
+    if cols > COLS { more = true; cols = COLS }
+    if rows.is_empty() || cols == 0 { return ("", false) }
+    let out = line(rows[0], cols)
+    let sides: Vec<str> = []
+    for n in 0..cols {
+        let said = false
+        let numbers = true
+        for i in 1..rows.len() {
+            if n >= rows[i].len() || rows[i][n].trim().is_empty() { continue }
+            said = true
+            if !is_number(rows[i][n]) { numbers = false }
+        }
+        sides.push(if said && numbers { "---:" } else { "---" })
+    }
+    out.push("| ${std.text.join(sides, " | ")} |\n")
+    for i in 1..rows.len() { out.push(line(rows[i], cols)) }
+    (out, more)
+}
+
+priv fn line(row: [str], cols: u64) -> str {
+    let cells: Vec<str> = []
+    for n in 0..cols { cells.push(if n < row.len() { plain(row[n]) } else { "" }) }
+    "| ${std.text.join(cells, " | ")} |\n"
+}
+
+/// What parts the cells: the mark the first line has most of. Of two that are there as often,
+/// the first is kept.
+priv fn mark(text: str) -> u8 {
+    let end = text.find("\n") ?? text.len()
+    let first: view str = text[0..end]
+    let best: u8 = ','
+    let most = first.count(",")
+    if first.count("\t") > most { best = '\t'; most = first.count("\t") }
+    if first.count(";") > most { best = ';' }
+    best
+}
+
+/// The cells of its rows, and whether rows were left out. Quoted ones may hold the mark, a
+/// line's end, and a quote written twice.
+priv fn cells(text: str, mark: u8) -> (Vec<Vec<str>>, bool) {
+    let rows: Vec<Vec<str>> = []
+    let row: Vec<str> = []
+    let cell = ""
+    let quoted = false
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == '"' && quoted && i + 1 < text.len() && text.byte(i + 1) == '"' { cell.push("\""); i += 2; continue }
+        if b == '"' && quoted { quoted = false; i += 1; continue }
+        if b == '"' && cell.trim().is_empty() { cell = ""; quoted = true; i += 1; continue }
+        if b == '\r' && !quoted { i += 1; continue }
+        if b == '\n' && !quoted {
+            row.push(std.mem.take(mut cell))
+            let done = std.mem.take(mut row)
+            if holds(done) {
+                if rows.len() > ROWS { return (rows, true) }
+                rows.push(move done)
+            }
+            i += 1
+            continue
+        }
+        if b == mark && !quoted { row.push(std.mem.take(mut cell)); i += 1; continue }
+        let end = i + 1
+        while end < text.len() && !text.is_char_boundary(end) { end += 1 }
+        cell.push(text[i..end])
+        i = end
+    }
+    row.push(move cell)
+    if holds(row) {
+        if rows.len() > ROWS { return (rows, true) }
+        rows.push(move row)
+    }
+    (rows, false)
+}
+
+priv fn holds(row: [str]) -> bool {
+    for c in row { if !c.trim().is_empty() { return true } }
+    false
+}
+
+/// A cell's own words: nothing in them is Markdown, and they are one line.
+priv fn plain(cell: str) -> str {
+    let words: Vec<str> = []
+    for word in cell.split_whitespace() {
+        let address = word.starts_with("http://") || word.starts_with("https://")
+        let out = ""
+        for c in word.chars() {
+            let one = std.text.from_scalar(c)
+            // A bracket is left alone: with a stroke before it, it would begin a formula.
+            if c == '|' || (!address && "\\`*_~]<>#&$!{}^=:".contains(one)) { out.push("\\") }
+            out.push(one)
+        }
+        words.push(move out)
+    }
+    std.text.join(words, " ")
+}
+
+/// "1,204.50", "-3 %", "€ 12" and "0.4 kg" are numbers; "2025-12-22" and "Bed 4" are not.
+fn is_number(cell: str) -> bool {
+    let trimmed = cell.trim()
+    let at: u64 = 0
+    while at < trimmed.len() {
+        let next = std.text.next_grapheme(trimmed, at)
+        if !"+-\u{2212}€$£ ".contains(trimmed[at..next]) { break }
+        at = next
+    }
+    if at >= trimmed.len() || trimmed.byte(at) < '0' || trimmed.byte(at) > '9' { return false }
+    while at < trimmed.len() {
+        let next = std.text.next_grapheme(trimmed, at)
+        if !"0123456789.,'\u{a0}\u{202f}".contains(trimmed[at..next]) { break }
+        at = next
+    }
+    let unit = trimmed[at..].trim()
+    let n: u64 = 0
+    for c in unit.chars() {
+        if c >= '0' && c <= '9' { return false }
+        n += 1
+    }
+    n <= 3
+}
