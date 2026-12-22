@@ -1,0 +1,281 @@
+/// Subagents inline, where they were launched: each delegated task of the thread
+/// becomes a `Subagent` row in the turn that started it.
+///
+/// A `t3_delegate` call's result names the task it started (`taskId`, in the
+/// loop's stored preview or a CLI's tool output), and that call's tool row gives
+/// way to the task's subagent row, so the launch shows once. A call whose result
+/// this view never saw pairs with its run's remaining tasks in order; a call
+/// whose result named no task (a refusal) keeps its row. A task with no call left
+/// goes at the end of its turn's work, above the answer and before any steer sent
+/// after it; a task from before runs were recorded goes to the turn whose prompt
+/// came last before it; one older than the loaded history waits until that
+/// history loads.
+///
+/// Tasks come from the orchestration poll ([[Transcript.set_tasks]]), so the rows
+/// are rebuilt from stored data after a restart and follow the child's status and
+/// newest words as the poll brings them.
+namespace zlo.client.transcript
+
+/// What a CLI or the loop names the delegate call: `t3_delegate`,
+/// `builtin.t3_delegate`, `mcp__ironclaw__t3_delegate`, ….
+priv fn is_delegate_call(title: str) -> bool { zlo.client.words.trim(title).ends_with("t3_delegate") }
+
+/// The task id a delegate call's result names, in a JSON body or a CLI's escaped
+/// copy of one: `"taskId":"task_…"`.
+priv fn task_id_in(text: str) -> Option<str> {
+    let bytes: [u8] = text
+    let from = (text.find("taskId") ?? return .None) + 6
+    while from < bytes.len && (bytes[from] == '\\' || bytes[from] == '"' || bytes[from] == ':' || bytes[from] == ' ') {
+        from += 1
+    }
+    let to = from
+    while to < bytes.len && (std.text.is_ascii_alnum(bytes[to]) || bytes[to] == '_' || bytes[to] == '-') { to += 1 }
+    if to == from { .None } else { .Some(text[from..to].clone()) }
+}
+
+/// The row key of a task's subagent row.
+pub fn subagent_key(task_id: str) -> str { "subagent:$task_id" }
+
+/// The thread's delegated tasks, as the orchestration poll read them. Answers
+/// whether anything a row shows changed.
+pub fn Transcript.set_tasks(mut t: Transcript, move tasks: Vec<TaskView>) -> bool {
+    let next = move tasks
+    next.sort_by { a, b =>
+        let by_time = a.created_at.cmp(b.created_at)
+        if by_time is .Equal { a.task_id.cmp(b.task_id) } else { by_time }
+    }
+    if next == t.tasks { return false }
+    let revs: Vec<u64> = []
+    for task in next {
+        let old = t.tasks.find_index { o => o.task_id == task.task_id }
+        let kept: Option<u64> = .None
+        if old is .Some(i) { if t.tasks[i] == task { kept = .Some(t.task_revs[i]) } }
+        revs.push(kept ?? fresh_rev(mut t))
+    }
+    t.tasks = move next
+    t.task_revs = move revs
+    touch(mut t)
+    true
+}
+
+/// A tool's result reached this view: for a delegate call, note the task it
+/// names (or that it named none).
+priv fn note_delegate_result(mut t: Transcript, key: str, capability: str, text: Option<str>) {
+    if text is .Some(body) { note_delegate_text(mut t, key, capability, body) }
+}
+
+priv fn note_delegate_output(mut t: Transcript, key: str, body: str) { note_delegate_text(mut t, key, "", body) }
+
+priv fn note_delegate_text(mut t: Transcript, key: str, capability: str, body: str) {
+    let delegate = is_delegate_call(capability)
+    if !delegate {
+        if entry_at(t, key) is .Some(at) {
+            delegate = match t.live[at].item { .Tool { title, .. } => is_delegate_call(title), _ => false }
+        }
+    }
+    if !delegate { return }
+    t.delegate_results.insert(key.clone(), task_id_in(body))
+    touch(mut t)
+}
+
+/// Delegate calls this view saw finish. When the count grows while a run works, a
+/// task was just started: the app reads the tasks then, not at its next poll, so
+/// the subagent row takes the call's place at once.
+pub fn Transcript.settled_delegate_calls(t: Transcript) -> u64 {
+    let n: u64 = 0
+    for e in t.live {
+        if e.item is .Tool { title, status: .Completed, .. } { if is_delegate_call(title) { n += 1 } }
+    }
+    n
+}
+
+/// A drawn delegate call: its slot, its live item, its run, and what its result
+/// named.
+priv struct Call { slot: u64, ix: u64, run: Option<u64>, seen: bool, task: Option<str>, taken: bool }
+
+/// Puts every task's slot where it belongs.
+priv fn place_subagents(t: Transcript, mut o: Order) {
+    if t.tasks.is_empty() { return }
+    let calls: Vec<Call> = []
+    for i in 0..o.slots.len() {
+        let .Work { ix, .. } = o.slots[i].src else { continue }
+        let .Tool { title, status, .. } = t.live[ix].item else { continue }
+        if !is_delegate_call(title) { continue }
+        let key = t.live[ix].key
+        let seen = t.delegate_results.contains_str(key)
+        // A failed call whose result this view never saw started nothing it can
+        // show.
+        if !seen && status is .Failed { continue }
+        let task: Option<str> = t.delegate_results.lookup_str(key) ?? .None
+        calls.push(Call { slot: i, ix, run: o.run_of[ix], seen, task, taken: false })
+    }
+    calls.sort_by { a, b => a.ix.cmp(b.ix) }
+    // The call that names a task takes it.
+    let place: Vec<Option<u64>> = Vec.filled(t.tasks.len(), .None)
+    for k in 0..t.tasks.len() {
+        let at = calls.find_index({ c => !c.taken && (c.task ?? "") == t.tasks[k].task_id }) ?? continue
+        calls[at].taken = true
+        place[k] = .Some(calls[at].slot)
+    }
+    // A call whose result this view never saw: its run's next task.
+    for k in 0..t.tasks.len() {
+        if place[k].is_some() { continue }
+        let .Some(id) = t.tasks[k].parent_run_id else { continue }
+        let .Some(no) = known_run(t, id) else { continue }
+        let at = calls.find_index({ c => !c.taken && !c.seen && c.run == .Some(no) }) ?? continue
+        calls[at].taken = true
+        place[k] = .Some(calls[at].slot)
+    }
+    for k in 0..place.len() { if place[k] is .Some(at) { o.slots[at] = Slot { src: .Task(k) } } }
+    for k in 0..t.tasks.len() {
+        if place[k].is_some() { continue }
+        let at = match anchor_of(t, o, t.tasks[k]) {
+            .Turn(prompt) => turn_end(t, o.slots, prompt, t.tasks[k].created_at)
+            .End => o.slots.len()
+            .Unloaded => continue
+        }
+        let slot = Slot { src: .Task(k) }
+        o.slots.insert(at, slot) catch { NotFound { .. } => o.slots.push(slot) }
+    }
+}
+
+/// Where a task's row goes.
+@derive(Copy)
+priv enum Anchor {
+    /// In the turn stored message `ix` starts.
+    Turn(u64)
+    /// After everything shown (its turn's prompt is not among the rows).
+    End
+    /// Nowhere yet: it belongs to history older than what is loaded.
+    Unloaded
+}
+
+/// Where `task` goes when no call row takes it.
+priv fn anchor_of(t: Transcript, o: Order, task: TaskView) -> Anchor {
+    let prompt: Option<u64> = .None
+    let oldest: Option<i64> = .None
+    for i in 0..t.stored.len() {
+        let s = t.stored[i]
+        if s.at is .Some(at) { oldest = .Some(std.num.min<i64>(oldest ?? at, at)) }
+        if !(s.role is .User) || !o.said[i] || s.msg.status is .Known(.Queued) | .Known(.RejectedBusy) { continue }
+        if task.parent_run_id is .Some(run) {
+            if prompt.is_none() && (s.msg.turn_run_id ?? "") == run { prompt = .Some(i) }
+        } else if (s.at ?? std.i64.MAX) <= task.created_at {
+            // From before runs were recorded: the last prompt sent before it.
+            prompt = .Some(i)
+        }
+    }
+    if prompt is .Some(i) { return .Turn(i) }
+    if task.created_at < (oldest ?? task.created_at) { .Unloaded } else { .End }
+}
+
+/// Where a task with no call row goes in the turn stored message `prompt`
+/// starts: after the work, above the answer, and before any steer sent after the
+/// task started.
+priv fn turn_end(t: Transcript, slots: Vec<Slot>, prompt: u64, created_at: i64) -> u64 {
+    let start = slots.find_index({ s => s.src is .Said { ix, .. } && ix == prompt }) ?? return slots.len()
+    let end = start + 1
+    while end < slots.len() {
+        if is_turn_start(t, slots[end]) { break }
+        if slots[end].steer.is_some() {
+            if slots[end].src is .Said { ix, .. } { if (t.stored[ix].at ?? created_at) > created_at { break } }
+        }
+        end += 1
+    }
+    let i = end
+    while i > start + 1 {
+        i -= 1
+        if is_answer(t, slots[i]) { return i }
+    }
+    end
+}
+
+/// A prompt's row, or the engine's result turn.
+priv fn is_turn_start(t: Transcript, slot: Slot) -> bool {
+    match slot.src {
+        .Said { ix, .. } => t.stored[ix].role is .User && slot.steer.is_none()
+        .Sending(_) => slot.steer.is_none()
+        .Prefix(i) => t.prefix[i] is .User { .. }
+        .Merged { merge, ix } => t.merges[merge].rows[ix] is .User { .. }
+        _ => false
+    }
+}
+
+/// A reply's row, stored or streaming.
+priv fn is_answer(t: Transcript, slot: Slot) -> bool {
+    match slot.src {
+        .Said { ix, .. } => t.stored[ix].role is .Assistant && !t.stored[ix].msg.commentary
+        .Work { bubble, .. } => bubble
+        .Prefix(i) => t.prefix[i] is .Assistant { .. }
+        .Merged { merge, ix } => t.merges[merge].rows[ix] is .Assistant { .. }
+        _ => false
+    }
+}
+
+/// The server's placeholder when a child ends without output; the status already
+/// says it.
+priv const GENERIC_END: str = "child task ended with status"
+
+/// How long a subagent's preview line gets: one truncated line's worth.
+pub const PREVIEW_CHARS: u64 = 240
+
+/// A subagent row's second line: why it failed, what it found once finished, else
+/// what it is saying or doing now.
+pub fn subagent_preview(task: TaskView) -> Option<str> {
+    let raw: Option<str> = match task.status {
+        .Known(.Failed) | .Known(.Interrupted) => if task.error.is_some() { task.error.clone() } else { task.summary.clone() }
+        .Known(.Starting) | .Known(.Running) | .Known(.Waiting) | .Known(.WaitingChildren) => match task.progress {
+            .Some(p) => {
+                let said = zlo.client.words.some_words(p.latest_output)
+                if said.is_some() { said } else { p.last_tool.clone() }
+            }
+            .None => .None
+        }
+        _ => task.summary.clone()
+    }
+    let .Some(text) = raw else { return .None }
+    let line = plain_line(text, PREVIEW_CHARS)
+    if line.is_empty() || std.text.ascii_lower_str(line).starts_with(GENERIC_END) { .None } else { .Some(line) }
+}
+
+/// Markdown as one plain line of at most `max` characters: link targets, code
+/// ticks and list bullets dropped, whitespace collapsed. Reads only as much of
+/// `text` as the line can show.
+pub fn plain_line(text: str, max: u64) -> str {
+    // Markup and runs of whitespace collapse, so a few times the line's length
+    // always fills it.
+    let head = text[..zlo.client.words.char_start(text, max * 4) ?? text.len()]
+    let plain = ""
+    let at: u64 = 0
+    while (try head.find_from("[", at)).ok() is .Some(open) {
+        plain.push(head[at..open])
+        at = open + 1
+        if link_at(head, open) is .Some((label_end, next)) {
+            plain.push(head[open + 1..label_end])
+            at = next
+        } else {
+            plain.push("[")
+        }
+    }
+    plain.push(head[at..])
+    let bare = ""
+    for raw in plain.lines() {
+        let line = zlo.client.words.trim(raw)
+        let from: u64 = if line.starts_with("- ") || line.starts_with("* ") { 2 } else { 0 }
+        bare.push(line[from..])
+        bare.push("\n")
+    }
+    let line = zlo.client.words.one_line(bare).replace("`", "")
+    if zlo.client.words.char_count(line) <= max { return line }
+    let cut = zlo.client.words.char_start(line, max) ?? line.len()
+    "${zlo.client.words.trim(line[..cut])}…"
+}
+
+/// For the `[` at `open`: where its label ends and where the text after the link
+/// starts, when it opens `[label](target)`.
+priv fn link_at(s: str, open: u64) -> Option<(u64, u64)> {
+    let label_end = s.find_from("](", open + 1) ?? return .None
+    if (s.find_from("[", open + 1) ?? label_end) < label_end { return .None }
+    let close = s.find_from(")", label_end + 2) ?? return .None
+    .Some((label_end, close + 1))
+}

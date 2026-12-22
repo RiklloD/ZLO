@@ -1,0 +1,132 @@
+/// A stored message's text as a person reads it, and threads as Markdown.
+namespace zlo.client.transcript
+
+/// A user row's text with each attachment anchor replaced by the file's name:
+/// for places that show plain text (the outline, ↑ to edit).
+pub fn readable(text: str, chips: Vec<AttachmentChip>) -> str {
+    let out = ""
+    for part in zlo.client.anchors.anchored_parts(text) {
+        match part {
+            .Text(run) => out.push(run)
+            .Attachment(ix) => if ix < chips.len() { out.push(chips[ix].filename) }
+        }
+    }
+    out
+}
+
+/// The engine's result-delivery turn (`result_turn_text` in the orchestrator).
+priv fn is_delegated_result(text: str) -> bool { text.starts_with("Delegated work finished.") }
+
+priv const HANDOFF_END: str = "[End of context handoff]"
+priv const MERGE_END: str = "[End of merged fork context]"
+
+/// The task in the brief a helper starts from (`Engine::brief` in the
+/// orchestrator). How to behave as a helper is for the agent.
+priv fn delegated_task(text: str) -> Option<str> {
+    if !text.starts_with("You are a delegated child agent (") { return .None }
+    // The parent's conversation, when it came along, may hold a task too.
+    let after = text.rfind(HANDOFF_END) ?? 0
+    let at = text.find_from("\nTask:\n", after) ?? return .None
+    .Some(trim_start(text[at + 7..]).to_owned())
+}
+
+priv fn trim_start(s: str) -> view str {
+    let kept = zlo.client.words.trim(s)
+    if kept.len() == 0 { return s[s.len()..] }
+    // The kept part starts where the leading whitespace ends.
+    s[s.find(kept) ?? 0..]
+}
+
+/// The automation a message comes from, by name.
+priv fn scheduled_by(m: zlo.client.wire.TimelineMessage) -> Option<str> {
+    if !m.is_user() { return .None }
+    let .Some(text) = m.content else { return .None }
+    match zlo.client.schedule_text.scheduled_run(text) { .Some((name, _)) => .Some(name.clone()), .None => .None }
+}
+
+/// A message's text as a person reads it: without the attachments-only marker,
+/// the expanded @-mention context, a helper's instructions, and the context
+/// handoff the engine prepends to the first message sent after a fork or a
+/// provider switch (`{context}\n\n---\n\n{typed}`).
+priv fn shown_text(m: zlo.client.wire.TimelineMessage) -> str {
+    let content: str = m.content ?? ""
+    if content == zlo.client.wire.ATTACHMENTS_ONLY_CONTENT { return "" }
+    if !m.is_user() { return content.clone() }
+    // The context the backend expanded from @-mentions is for the agent.
+    let text = zlo.client.mention_text.strip_mention_context(content)
+    if delegated_task(text) is .Some(task) { return task.clone() }
+    if zlo.client.schedule_text.scheduled_run(text) is .Some((_, prompt)) { return prompt.clone() }
+    if !text.starts_with("Context handoff (") && !text.starts_with("Merged context from fork") { return text }
+    let end: u64 = 0
+    for mark in [HANDOFF_END, MERGE_END] {
+        if (try text.rfind(mark)).ok() is .Some(at) { end = std.num.max<u64>(end, at + mark.len()) }
+    }
+    if end == 0 { return text }
+    while std.text.matches_at(text, end, "\n") { end += 1 }
+    while std.text.matches_at(text, end, "---") { end += 3 }
+    trim_start(text[end..]).to_owned()
+}
+
+/// Rows for messages shown from another thread (a fork's source, a merged
+/// fork), keyed under `prefix` so they carry no fork action.
+priv fn borrowed_rows(messages: Vec<zlo.client.wire.TimelineMessage>, prefix: str, mut rows: Vec<Row>) {
+    for m in messages {
+        if !m.is_visible() { continue }
+        let text = shown_text(m)
+        if zlo.client.words.is_blank(text) || (m.is_user() && is_delegated_result(text)) { continue }
+        let key = "$prefix${m.message_id}"
+        if m.is_user() {
+            rows.push(.User { key, text, pending: false, attachments: [], steer: .None, scheduled: scheduled_by(m) })
+        } else if !m.is_assistant() {
+            rows.push(.System { key, text })
+        } else if m.commentary {
+            rows.push(.Narration { key, text })
+        } else {
+            rows.push(.Assistant { key, text, streaming: false })
+        }
+    }
+}
+
+/// A thread as Markdown, for handing it to another thread to read: prompts and
+/// answers in order, oldest first.
+pub fn thread_markdown(title: str, messages: Vec<zlo.client.wire.TimelineMessage>) -> str {
+    let out = "# Thread: $title\n"
+    for m in messages {
+        if !m.is_visible() || !(m.is_user() || m.is_assistant()) { continue }
+        let who: str = if !m.is_user() {
+            "Assistant"
+        } else {
+            match scheduled_by(m) { .Some(name) => "Automation “$name”", .None => "User" }
+        }
+        let text = shown_text(m)
+        if !zlo.client.words.is_blank(text) { out.push("\n## $who\n\n${zlo.client.words.trim(text)}\n") }
+    }
+    out
+}
+
+/// Why a turn stopped, as a sentence.
+priv fn failure_words(why: Option<str>) -> str {
+    let given: str = why ?? ""
+    let reason = zlo.client.words.trim(given)
+    let words = if reason.len() == 0 { capitalized("It stopped before it was done") } else { capitalized(reason) }
+    for end in [".", "!", "?", ":", ")"] { if words.ends_with(end) { return words } }
+    if !words.contains("\n") { words.push(".") }
+    words
+}
+
+/// The engine's words for a turn no AI account could do
+/// (`ironclaw_host_api::failure::summary`: `model_not_configured` and
+/// `model_credentials_unavailable`), and what ZLO of before 2026-12-22 said.
+priv const NEEDS_ACCOUNT: [str; 4] = [
+    "This thread has no model yet. Pick one, or set one for the profile, and try again. If there is none to pick, add a provider in Settings.",
+    "The model's provider refused the sign-in. Check its key and address under Providers in Settings, then try again.",
+    "no model is configured",
+    "credentials or provider",
+]
+
+/// Whether a turn stopped because no AI account could do it: what is to be done
+/// about it is on Settings > Providers.
+pub fn needs_account(why: str) -> bool {
+    for words in NEEDS_ACCOUNT { if why.contains(words) { return true } }
+    false
+}

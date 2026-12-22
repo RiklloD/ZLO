@@ -1,0 +1,427 @@
+/// Read-only views of the gateway's answers: only the fields the app renders.
+/// Keys this version does not know are skipped, and an enum the gateway may
+/// extend is a `Maybe`, so a newer gateway never breaks decoding.
+///
+/// Live frames and what they carry are in `wire_events.blood`; plans and
+/// question forms in `wire_plan.blood`.
+namespace zlo.client.wire
+
+/// `GET /session`.
+@derive(std.Json)
+pub struct SessionInfo {
+    pub tenant_id: str
+    pub user_id: str
+    pub session_channel_extension_id: Option<str>
+    pub capabilities: zlo.client.Json = zlo.client.Json {}
+    pub features: zlo.client.Json = zlo.client.Json {}
+    pub attachments: AttachmentLimits = AttachmentLimits {}
+}
+
+/// `session.attachments`: what the composer may attach. The server checks
+/// every upload again; these limits only fail fast in the window. The defaults
+/// mirror `MAX_INLINE_*` in `ironclaw_assistant`, for an older gateway.
+@derive(std.Json, std.Eq)
+pub struct AttachmentLimits {
+    /// MIME types and `.ext` suffixes, each MIME followed by its extensions.
+    pub accept: Vec<str> = []
+    pub max_count: u64 = 10
+    pub max_file_bytes: u64 = 10_485_760
+    pub max_total_bytes: u64 = 10_485_760
+}
+
+/// One landed attachment on a timeline message (`AttachmentRef`).
+@derive(std.Json, std.Eq, std.Show)
+pub struct AttachmentView {
+    pub id: str
+    pub mime_type: str = ""
+    pub filename: Option<str>
+    pub size_bytes: Option<u64>
+    /// Set once the bytes landed; without it there is nothing to download.
+    pub storage_key: Option<str>
+}
+
+/// One `SessionThreadRecord`, as rendered in the thread list.
+@derive(std.Json, std.Eq)
+pub struct ThreadSummary {
+    pub thread_id: str
+    pub title: Option<str>
+    pub created_at: Option<zlo.client.Stamp>
+    pub updated_at: Option<zlo.client.Stamp>
+    /// JSON text; automation runs carry `{"source":"automation_trigger","trigger_id":..}`.
+    pub metadata_json: Option<str>
+}
+
+@derive(std.Json)
+priv struct ThreadMetadata {
+    source: zlo.client.Maybe<str> = .Unknown { json: "null" }
+    trigger_id: zlo.client.Maybe<str> = .Unknown { json: "null" }
+}
+
+/// The automation that started this thread, if one did.
+pub fn ThreadSummary.automation_trigger_id(t: ThreadSummary) -> Option<str> {
+    let text = t.metadata_json?
+    let meta = try { std.json.decode<ThreadMetadata>(text)? } catch { std.json.Bad { .. } => return .None }
+    if (meta.source.known() ?? "") != "automation_trigger" { return .None }
+    meta.trigger_id.known()
+}
+
+/// The thread's own title, when it has one.
+pub fn ThreadSummary.own_title(t: ThreadSummary) -> Option<str> {
+    let title = t.title?.trim()
+    if title.is_empty() { .None } else { .Some(title) }
+}
+
+pub fn ThreadSummary.display_title(t: ThreadSummary) -> str {
+    t.own_title() ?? "New conversation"
+}
+
+/// `GET /threads`.
+@derive(std.Json)
+pub struct ThreadPage {
+    pub threads: Vec<ThreadSummary>
+    pub next_cursor: Option<str>
+}
+
+/// `POST /threads`.
+@derive(std.Json)
+pub struct CreatedThread { pub thread: ThreadSummary }
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum MessageKind {
+    User
+    Assistant
+    System
+    Summary
+    CheckpointReference
+    ToolResultReference
+    CapabilityDisplayPreview
+}
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum MessageStatus {
+    Accepted
+    Queued
+    Submitted
+    RejectedBusy
+    DeferredBusy
+    Draft
+    Finalized
+    Interrupted
+    Superseded
+    Redacted
+}
+
+/// One durable `ThreadMessageRecord`.
+@derive(std.Json, std.Eq)
+pub struct TimelineMessage {
+    pub message_id: str
+    pub sequence: u64
+    pub kind: zlo.client.Maybe<MessageKind>
+    pub status: zlo.client.Maybe<MessageStatus>
+    pub created_at: Option<zlo.client.Stamp>
+    pub turn_run_id: Option<str>
+    pub content: Option<str>
+    pub attachments: Vec<AttachmentView> = []
+    /// Set on a user row that steered its run (the engine's steer ledger, CLI
+    /// threads): drives "Steer · waiting to be read".
+    pub steer: Option<SteerAnnotation>
+    /// On a run's last row: steers a Stop left unread ("Steer delivery not
+    /// confirmed").
+    pub steer_notices: Vec<SteerNoticeView> = []
+    /// The steer this row is (CLI threads), when the engine knows it.
+    pub steer_id: Option<str>
+    /// An assistant row the run moved on from (text before a tool call or a
+    /// later reply): commentary, drawn subdued and folded into the turn's work.
+    /// Absent on older gateways and on final answers.
+    pub commentary: bool = false
+}
+
+/// Steer annotations of one message, keyed by its id, beside the page's
+/// messages (`RebornTimelineSteerMark`).
+@derive(std.Json, std.Eq)
+pub struct TimelineSteerMark {
+    pub message_id: str
+    pub steer: Option<SteerAnnotation>
+    pub notices: Vec<SteerNoticeView> = []
+}
+
+/// A steer's read state on its timeline row.
+@derive(std.Json, std.Eq)
+pub struct SteerAnnotation {
+    pub id: str = ""
+    /// `pending`, `read`, `dropped` or `unconfirmed`.
+    pub state: str = ""
+    pub waiting_to_be_read: bool = false
+}
+
+/// A steer the agent never confirmed reading before Stop.
+@derive(std.Json, std.Eq)
+pub struct SteerNoticeView {
+    pub steer_id: str = ""
+    pub title: str = ""
+    /// The steer's own words.
+    pub text: str = ""
+    /// The notice as a sentence, with the words quoted.
+    pub content: str = ""
+}
+
+/// Content the clients send for a message that is only attachments.
+pub const ATTACHMENTS_ONLY_CONTENT: str = "__ironclaw_attachments_only_v1__"
+
+/// Rows a person reads in the transcript. Tool-result references and
+/// checkpoints are bookkeeping; superseded rows were replaced.
+pub fn TimelineMessage.is_visible(m: TimelineMessage) -> bool {
+    if !(m.kind is .Known(.User) | .Known(.Assistant) | .Known(.System)) { return false }
+    if m.status is .Known(.Superseded) { return false }
+    if !m.attachments.is_empty() { return true }
+    match m.content { .Some(c) => !c.trim_view().is_empty(), .None => false }
+}
+
+pub fn TimelineMessage.is_user(m: TimelineMessage) -> bool { m.kind is .Known(.User) }
+
+pub fn TimelineMessage.is_assistant(m: TimelineMessage) -> bool { m.kind is .Known(.Assistant) }
+
+/// When it was stored, in milliseconds.
+pub fn TimelineMessage.at(m: TimelineMessage) -> Option<i64> {
+    match m.created_at { .Some(t) => .Some(t.ms), .None => .None }
+}
+
+/// `GET /threads/{id}/timeline`.
+@derive(std.Json)
+pub struct TimelinePage {
+    pub thread: ThreadSummary
+    pub messages: Vec<TimelineMessage>
+    pub next_cursor: Option<str>
+    /// Steer marks for this page's messages (the typed form of each row's
+    /// `steer` and `steer_notices`).
+    pub steer_marks: Vec<TimelineSteerMark> = []
+}
+
+/// `POST /channels/{ext}/messages` (`RebornSubmitTurnResponse`).
+@derive(std.Json, std.Eq)
+pub struct SubmitAck {
+    pub outcome: Option<str>
+    pub thread_id: Option<str>
+    pub run_id: Option<str>
+    pub status: Option<str>
+    pub notice: Option<str>
+    /// The run a busy answer refers to (steered into, or queued behind).
+    pub active_run_id: Option<str>
+    /// What the message became. Absent from servers older than the field.
+    pub delivery: Option<zlo.client.Maybe<SubmitDelivery>>
+    /// The steer's ledger id, keying its "waiting to be read" state.
+    pub steer_id: Option<str>
+    /// The queue item holding it (a queued message, or a steer waiting for the
+    /// turn to take input).
+    pub queued_id: Option<str>
+    /// A steer the turn could not take yet: it goes in once the turn can, or
+    /// runs as the next turn if this one ends first.
+    pub waiting_for_turn: bool = false
+}
+
+/// What a submitted message became (`RebornSubmitDelivery`).
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum SubmitDelivery { Started, Steered, Queued, Restarted }
+
+/// How a send landed, read from the ack's typed fields.
+@derive(Copy, Eq, Show)
+pub enum Landed {
+    /// A new turn runs it (`restarted` counts: the turn started over with it).
+    Started
+    /// Part of the running turn. `waiting`: the turn takes it once it can.
+    Steered { waiting: bool }
+    /// In the thread's queue for a later turn.
+    Queued
+    /// The running turn refused it; nothing was kept.
+    Refused
+    /// An older gateway's `deferred_busy` without `delivery`: steered or
+    /// queued, unknown until the timeline or the queue reads it back.
+    Unconfirmed
+}
+
+/// Where the message went. An older gateway without `delivery` is read by
+/// outcome alone; its `deferred_busy` stays unresolved until read back.
+pub fn SubmitAck.landed(a: SubmitAck) -> Landed {
+    let outcome: str = a.outcome ?? ""
+    if outcome == "rejected_busy" { return .Refused }
+    match a.delivery {
+        .Some(.Known(.Steered)) => .Steered { waiting: a.waiting_for_turn }
+        .Some(.Known(.Queued)) => .Queued
+        .Some(.Known(.Started)) | .Some(.Known(.Restarted)) => .Started
+        .Some(.Unknown { .. }) | .None => if outcome == "deferred_busy" { .Unconfirmed } else { .Started }
+    }
+}
+
+/// `GET /extensions`.
+@derive(std.Json)
+pub struct ExtensionList { pub extensions: Vec<InstalledExtension> }
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum LifecyclePackageKind { Extension, Skill, Mcp, Wasm }
+
+@derive(std.Json, std.Eq)
+pub struct LifecyclePackageRef { pub kind: LifecyclePackageKind, pub id: str }
+
+/// An installed extension's lifecycle state, plugin states included.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum PluginState {
+    Uninstalled
+    SetupNeeded
+    Active
+    /// Installed, but nothing runs until the person allows what it asks for.
+    ConsentRequired
+    /// The package changed after it was allowed (its digest no longer matches
+    /// the one consent was pinned to).
+    Tampered
+}
+
+/// What a plugin asks for, pinned to the package digest it was read from.
+@derive(std.Json, std.Eq)
+pub struct Consent {
+    pub digest: str
+    pub requests: Vec<ConsentRequest> = []
+}
+
+@derive(std.Json, std.Eq)
+pub struct ConsentRequest {
+    pub kind: zlo.client.Maybe<RequestKind>
+    pub title: str
+    pub detail: str = ""
+}
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum RequestKind { Tool, Network, Credential, Hook, UiSlot, Setting, Service }
+
+@derive(std.Json, std.Eq)
+pub struct ExtensionOnboardingPayload {
+    pub credential_instructions: Option<str>
+    pub setup_url: Option<str>
+    pub credential_next_step: Option<str>
+}
+
+/// How a chat account is connected to a channel.
+@derive(std.Json, std.Eq)
+pub struct ChannelConnectionRequirement {
+    pub channel: str
+    pub display_name: str
+    pub strategy: str
+    pub instructions: str
+    pub input_placeholder: str
+    pub submit_label: str
+    pub error_message: str
+}
+
+/// One capability surface an extension declares.
+@std.Json(tag: "kind", rename_all: "snake_case")
+@derive(std.Json, std.Eq)
+pub enum ExtensionSurface {
+    Tool
+    Auth
+    Channel {
+        inbound: bool
+        outbound: bool
+        resolved_account_id: Option<str>
+        binding_source: Option<str>
+        connection: Option<ChannelConnectionRequirement>
+    }
+}
+
+@derive(std.Json)
+pub struct InstalledExtension {
+    pub package_ref: LifecyclePackageRef
+    pub display_name: str
+    pub runtime: str = ""
+    pub description: str = ""
+    pub tools: Vec<str> = []
+    pub installation_state: zlo.client.Maybe<PluginState>
+    /// What the plugin asks for, when it waits for consent or changed after it
+    /// (older backends send none).
+    pub consent: Option<Consent>
+    pub activation_error: Option<str>
+    pub version: Option<str>
+    pub onboarding: Option<ExtensionOnboardingPayload>
+    pub surfaces: zlo.client.Items<ExtensionSurface> = zlo.client.Items {}
+}
+
+/// Channels connect by pairing a chat account rather than by a form.
+pub fn InstalledExtension.is_channel(e: InstalledExtension) -> bool {
+    for s in e.surfaces.list { if s is .Channel { .. } { return true } }
+    false
+}
+
+pub fn InstalledExtension.id(e: InstalledExtension) -> view str from { e } { e.package_ref.id }
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum ToolPermissionState { Default, AlwaysAllow, AskEachTime, Disabled }
+
+/// The `value` of a `tool.<capability>` entry from `GET /settings/tools`.
+@derive(std.Json, std.Eq)
+pub struct ToolPermission {
+    pub name: str
+    pub description: str = ""
+    pub state: ToolPermissionState
+    pub default_state: Option<ToolPermissionState>
+    pub locked: bool = false
+    /// `override` when this tool has its own setting; otherwise the state
+    /// follows the global auto-approve switch (`global`) or a hard floor.
+    pub effective_source: Option<str>
+}
+
+pub fn ToolPermission.has_override(p: ToolPermission) -> bool { (p.effective_source ?? "") == "override" }
+
+/// `GET /commands`: the slash commands this person may run, in registry order.
+@derive(std.Json)
+pub struct CommandList { pub commands: Vec<CommandInfo> }
+
+@derive(std.Json, std.Eq)
+pub struct CommandInfo { pub name: str, pub title: str, pub description: str, pub usage: str }
+
+/// `POST /threads/{id}/commands`. Exactly one of `result` and `rejection` is set.
+@derive(std.Json)
+pub struct CommandOutcome {
+    pub command: str = ""
+    pub result: Option<CommandResult>
+    pub rejection: Option<CommandRejection>
+    pub effect: Option<zlo.client.Maybe<CommandEffect>>
+}
+
+@derive(std.Json, std.Eq)
+pub struct CommandResult {
+    pub title: str
+    pub fields: Vec<CommandField> = []
+    pub lines: Vec<str> = []
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct CommandField { pub label: str, pub value: str }
+
+@derive(std.Json, std.Eq)
+pub struct CommandRejection { pub message: str }
+
+/// Client-side effect of a command.
+@std.Json(tag: "type", rename_all: "snake_case")
+@derive(std.Json, std.Eq)
+pub enum CommandEffect { OpenThread { thread_id: str } }
+
+/// A minted channel pairing code (`/extensions/{id}/pairing/mint`). No `Show`:
+/// the code is a secret.
+@derive(std.Json, std.Eq)
+pub struct PairingCode {
+    pub code: str
+    pub deep_link: Option<str>
+    pub expires_at: zlo.client.Stamp
+}
+
+@derive(std.Json, std.Eq)
+pub struct PairingStatus { pub connected: bool, pub pending: Option<PairingCode> }
+
+/// `POST /extensions/register-hosted-mcp`.
+@derive(std.Json, std.Eq)
+pub struct HostedMcpRegistered { pub message: str, pub package_ref: LifecyclePackageRef }

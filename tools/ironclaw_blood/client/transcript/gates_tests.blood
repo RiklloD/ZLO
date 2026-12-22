@@ -1,0 +1,417 @@
+/// Approvals, sign-ins, questions and plans.
+namespace zlo.client.transcript
+
+priv const AUTH_A: str = "gate:auth:a"
+priv const AUTH_B: str = "gate:auth:b"
+
+priv const APPROVE: zlo.client.threads.GateDecision = zlo.client.threads.GateDecision.Approve { always: false }
+
+/// The state of `run`'s gate row for `gate_ref`.
+priv fn gate_of(t: Transcript, run: str, gate: str) -> Option<GateState> {
+    for r in t.rows() {
+        if r is .Gate { run_id, gate_ref, state, .. } { if run_id == run && gate_ref == gate { return .Some(state) } }
+    }
+    .None
+}
+
+priv fn question_of(t: Transcript, gate: str) -> Option<QuestionState> {
+    for r in t.rows() { if r is .Question { gate_ref, state, .. } { if gate_ref == gate { return .Some(state) } } }
+    .None
+}
+
+priv fn question(gate: str, closed: bool) -> str {
+    "{'question':{'run_id':'$RUN','gate_ref':'$gate','closed':$closed,'form':{'fields':[{'id':'q','label':'Go?','required':true,'kind':{'type':'choice','options':[{'label':'Yes'}]}}]}}}"
+}
+
+priv fn cli_gate(gate: str, closed: bool) -> str {
+    "{'gate':{'run_id':'$RUN','gate_kind':'approval','gate_ref':'$gate','headline':'Allow Bash?','closed':$closed}}"
+}
+
+priv const RUNNING: str = "{'run_status':{'run_id':'6f1c1c0e-0000-4000-8000-000000000001','status':'running'}}"
+
+/// One park as the gateway sends it: the run's blocked status and its gate in one
+/// projection frame.
+priv fn park(mut t: Transcript, run: str, gate: str) -> Applied fails { std.json.Bad } {
+    feed(mut t, "[{'run_status':{'run_id':'$run','status':'blocked_auth'}},{'gate':{'run_id':'$run','gate_kind':'auth','gate_ref':'$gate','headline':'Connect','auth_context':{'challenge_kind':'manual_token','provider':'github'}}}]")?
+}
+
+/// A late copy of a gate item alone (a replayed frame), with no park.
+priv fn late_copy(mut t: Transcript, run: str, gate: str) -> Applied fails { std.json.Bad } {
+    feed(mut t, "[{'gate':{'run_id':'$run','gate_kind':'auth','gate_ref':'$gate','headline':'Connect'}}]")?
+}
+
+priv fn plan_item(id: str, at: str, first: str, second: str) -> str {
+    "[{'plan':{'id':'$id','run_id':'$RUN','plan':{'entries':[{'content':'step 0','status':'$first'},{'content':'step 1','status':'$second'}],'updated_at':'$at'}}}]"
+}
+
+test "a_runs_plan_updates_fold_into_one_row_at_the_first_update" {
+    let t = Transcript.new()
+    status(mut t, "running")?
+    feed(mut t, plan_item("plan:1", "2026-11-03T10:00:00Z", "in_progress", "pending"))?
+    feed(mut t, plan_item("plan:2", "2026-11-03T10:05:00Z", "completed", "in_progress"))?
+    tool(mut t, "completed")?
+    feed(mut t, plan_item("plan:3", "2026-11-03T10:09:00Z", "completed", "completed"))?
+    // One Tasks row per run: where the first update landed, with the newest plan.
+    assert shape(t) == "plan:2/2\ntool:ironclaw.shell:ls"
+    assert keys_of(t)[0] == "plan:1"
+}
+
+test "a_reopened_native_thread_reads_its_plan_from_the_stored_preview" {
+    let plan = std.json.encode(js("{'entries':[{'content':'Look','status':'completed'},{'content':'Fix','status':'in_progress'}],'updated_at':'2026-11-03T10:00:00Z'}"))
+    let preview = "{\"invocation_id\":\"i9\",\"capability_id\":\"builtin.plan_update\",\"status\":\"completed\",\"title\":\"plan_update\",\"output_kind\":\"agent_plan\",\"output_preview\":$plan}"
+    let t = Transcript.new()
+    load(mut t, "[${msg("m1", 1, "user", RUN, "fix it", "")},{'message_id':'p1','sequence':2,'kind':'capability_display_preview','status':'finalized','turn_run_id':'$RUN','content':${std.json.encode(preview)}}]")?
+    // No raw tool row for a plan update.
+    assert shape(t) == "user:fix it\nplan:1/2"
+    // The live activity of an update draws nothing; a failed one keeps its row.
+    let live = Transcript.new()
+    let call = "'invocation_id':'i9','turn_run_id':'$RUN','capability_id':'builtin.plan_update','updated_at':'2026-11-03T10:00:00Z'"
+    feed(mut live, "[{'capability_activity':{$call,'status':'completed'}}]")?
+    assert live.rows().is_empty()
+    feed(mut live, "[{'capability_activity':{$call,'status':'failed'}}]")?
+    assert shape(live) == "tool:builtin.plan_update:-"
+}
+
+// Review finding 3: closing one form closes that form only.
+test "closing_one_question_leaves_the_others_and_an_approval_open" {
+    let t = Transcript.new()
+    status(mut t, "running")?
+    feed(mut t, "[${question("gate:question-a", false)},${question("gate:question-b", false)},${cli_gate("gate:cli-1", false)}]")?
+    t.mark_question_sending("gate:question-a", true)
+    feed(mut t, "[${question("gate:question-a", true)}]")?
+    assert question_of(t, "gate:question-a") is .Some(.Closed(.Some(true)))
+    assert question_of(t, "gate:question-b") is .Some(.Open)
+    // The approval still asks.
+    assert gate_of(t, RUN, "gate:cli-1") is .Some(.Open)
+}
+
+/// Finding 8: a CLI gate the backend closed without an answer here (a steer
+/// declined it, it timed out) closes that card only.
+test "a_closed_cli_gate_closes_that_card_only" {
+    let t = Transcript.new()
+    status(mut t, "running")?
+    feed(mut t, "[${cli_gate("gate:cli-1", false)},${cli_gate("gate:cli-2", false)}]")?
+    feed(mut t, "[${cli_gate("gate:cli-1", true)}]")?
+    assert gate_of(t, RUN, "gate:cli-1") is .Some(.Closed(.None))
+    assert gate_of(t, RUN, "gate:cli-2") is .Some(.Open)
+}
+
+test "a_question_is_a_form_until_answered_and_the_run_moves_on" {
+    let t = Transcript.new()
+    status(mut t, "running")?
+    let gate = "gate:question-1"
+    feed(mut t, "[${question(gate, false)}]")?
+    let .Question { form, .. } = t.rows()[0] else { fail std.Malformed { at: 0 } }
+    assert form.fields[0].label == "Go?"
+    assert question_of(t, gate) is .Some(.Open)
+    t.mark_question_sending(gate, true)
+    assert question_of(t, gate) is .Some(.Sending(true))
+    // A run status names no form; only its own close does.
+    status(mut t, "running")?
+    assert question_of(t, gate) is .Some(.Sending(true))
+    t.clear_question_sending(gate)
+    assert question_of(t, gate) is .Some(.Open)
+    t.mark_question_sending(gate, true)
+    feed(mut t, "[${question(gate, true)}]")?
+    assert question_of(t, gate) is .Some(.Closed(.Some(true)))
+    // A close never reopens.
+    feed(mut t, "[${question(gate, false)}]")?
+    status(mut t, "completed")?
+    assert question_of(t, gate) is .Some(.Closed(.Some(true)))
+}
+
+test "a native question closes when its run moves on" {
+    let t = Transcript.new()
+    feed(mut t, "[{'run_status':{'run_id':'$RUN','status':'blocked_question'}},${question("gate:ask", false)}]")?
+    assert question_of(t, "gate:ask") is .Some(.Open)
+    status(mut t, "running")?
+    assert question_of(t, "gate:ask") is .Some(.Closed(.None))
+}
+
+test "gate_closes_when_run_moves_on" {
+    let t = Transcript.new()
+    feed(mut t, "[{'gate':{'run_id':'$RUN','gate_kind':'approval','gate_ref':'g1','headline':'Run shell?','allow_always':true}}]")?
+    assert t.rows()[0] is .Gate { state: .Open, allow_always: true, .. }
+    t.mark_gate_resolving("g1", APPROVE)
+    assert gate_of(t, RUN, "g1") == .Some(.Resolving(APPROVE))
+    t.clear_gate_resolving("g1")
+    assert gate_of(t, RUN, "g1") is .Some(.Open)
+    t.mark_gate_resolving("g1", APPROVE)
+    status(mut t, "running")?
+    assert gate_of(t, RUN, "g1") == .Some(.Closed(.Some(APPROVE)))
+}
+
+test "a gate says why the agent asked" {
+    let t = Transcript.new()
+    status(mut t, "running")?
+    text_update(mut t, "I need to look at the logs.", true, 1)?
+    let gate = "'run_id':'$RUN','gate_kind':'approval','headline':'Run zsh?'"
+    feed(mut t, "[{'gate':{$gate,'gate_ref':'g1'}},{'gate':{$gate,'gate_ref':'g2','reason':'  to  read  '}},{'gate':{$gate,'gate_ref':'gate:cli-9'}}]")?
+    let rows = t.rows()
+    assert rows[1] is .Gate { reason: .Some("I need to look at the logs."), .. }
+    assert rows[2] is .Gate { reason: .Some("to read"), .. }
+    // The CLI bridge already tied each call to what was said before it.
+    assert rows[3] is .Gate { reason: .None, .. }
+}
+
+// Sign-in gates and fix-it lines.
+
+priv fn auth_gate(context: str) -> str {
+    "[{'gate':{'run_id':'$RUN','gate_kind':'auth','gate_ref':'gate:auth:1','headline':'Connect Gmail','body':'Sign in to continue.','auth_context':$context}}]"
+}
+
+/// The challenge of the first gate row.
+priv fn card_of(t: Transcript) -> AuthCard fails { std.Malformed } {
+    for r in t.rows() { if r is .Gate { auth: .Some(card), .. } { return card.clone() } }
+    fail std.Malformed { at: 0 }
+}
+
+priv fn card_for(context: str) -> AuthCard fails { std.Malformed, std.json.Bad } {
+    let t = Transcript.new()
+    feed(mut t, auth_gate(context))?
+    card_of(t)?
+}
+
+/// The `auth_required` frame is the only one carrying the sign-in link; it used
+/// to be dropped, leaving a card that could only say "use the browser".
+test "the_auth_required_frame_opens_a_sign_in_card_with_its_link" {
+    let t = Transcript.new()
+    let applied = t.apply(event("{'cursor':'c1','type':'auth_required','prompt':{'turn_run_id':'$RUN','auth_request_ref':'gate:auth:1','headline':'Connect Gmail','body':'Sign in to continue.','challenge_kind':'oauth_url','provider':'google','authorization_url':'https://accounts.example/o/oauth2/auth?state=s1'}}")?, NOW)
+    assert applied.changed
+    let row = t.rows()[0].clone()
+    assert row is .Gate { kind: .Auth, gate_ref: "gate:auth:1", state: .Open, body: .Some("Sign in to continue."), .. }
+    let card = card_of(t)?
+    assert words(card.provider) == "google"
+    assert card.challenge == AuthChallenge.OAuth { url: .Some("https://accounts.example/o/oauth2/auth?state=s1") }
+}
+
+/// The live `gate` frame names no kind. It used to stamp every gate an approval,
+/// turning a sign-in into Approve/Decline buttons.
+test "a_live_gate_frame_keeps_the_sign_in_kind_and_its_challenge" {
+    let t = Transcript.new()
+    feed(mut t, auth_gate("{'challenge_kind':'oauth_url','provider':'google','authorization_url':'https://accounts.example/auth'}"))?
+    t.apply(event("{'cursor':'c2','type':'gate','prompt':{'turn_run_id':'$RUN','gate_ref':'gate:auth:1','headline':'Connect Gmail','body':'Sign in to continue.'}}")?, NOW)
+    assert t.rows().len() == 1
+    assert t.rows()[0] is .Gate { kind: .Auth, .. }
+    assert card_of(t)?.challenge is .OAuth { url: .Some(_) }
+    // A gate the projection never described is still an approval.
+    t.apply(event("{'cursor':'c3','type':'gate','prompt':{'turn_run_id':'$RUN','gate_ref':'g-approve','headline':'Run shell?','body':''}}")?, NOW)
+    assert t.rows()[1] is .Gate { gate_ref: "g-approve", kind: .Approval, auth: .None, body: .None, .. }
+}
+
+test "each_challenge_kind_reaches_the_card" {
+    let token = card_for("{'challenge_kind':'manual_token','provider':'github','account_label':'GitHub PAT','connection':{'channel':'github','input_placeholder':'ghp_…','submit_label':'Save token'}}")?
+    assert words(token.provider) == "github" && words(token.account_label) == "GitHub PAT"
+    assert words(token.extension_id) == "github"
+    assert token.challenge == AuthChallenge.ManualToken { placeholder: .Some("ghp_…"), submit_label: .Some("Save token") }
+
+    let pairing = card_for("{'challenge_kind':'pairing','pairing':{'channel':'telegram','display_name':'Telegram','instructions':'Send /start 7KQ2 to the bot.','code':'7KQ2','deep_link':'https://t.me/zlo_bot?start=7KQ2','expires_at':'2026-12-04T12:00:00Z'}}")?
+    assert words(pairing.extension_id) == "telegram"
+    assert pairing.challenge == AuthChallenge.Pairing {
+        code: "7KQ2", instructions: "Send /start 7KQ2 to the bot.", deep_link: .Some("https://t.me/zlo_bot?start=7KQ2"),
+    }
+
+    let link = card_for("{'challenge_kind':'device_link','device_link':{'provider':'signal','display_name':'Signal','step':'display','instructions':'Scan this from your phone.','qr_payload':'sgnl://linkdevice?uuid=SECRET','code':'ABCD-1234','expires_at':'2026-12-04T12:00:00Z','revision':1,'poll_interval_ms':2000,'extension_id':'signal'}}")?
+    assert words(link.extension_id) == "signal"
+    assert link.challenge == AuthChallenge.DeviceLink {
+        instructions: "Scan this from your phone.", code: .Some("ABCD-1234"), in_browser: false,
+    }
+
+    // What production sends for a scan step: the payload and no code. The card
+    // cannot show the code to scan, so it hands off to the browser. The payload
+    // (the vendor's login token) has no field to land in.
+    let scan = card_for("{'challenge_kind':'device_link','device_link':{'provider':'signal','display_name':'Signal','step':'display','display_kind':'qr_code','instructions':'Open Signal on your device and scan or open this to link it.','qr_payload':'sgnl://linkdevice?uuid=SECRET','expires_at':'2026-12-04T12:00:00Z','revision':1,'poll_interval_ms':2000,'extension_id':'signal'}}")?
+    assert scan.challenge is .DeviceLink { code: .None, in_browser: true, .. }
+
+    // A link the browser should not open is dropped, not offered.
+    let file = card_for("{'challenge_kind':'oauth_url','authorization_url':'file:///etc/passwd'}")?
+    assert file.challenge == AuthChallenge.OAuth { url: .None }
+}
+
+/// A later projection frame without the challenge (an older gateway's snapshot)
+/// keeps the one the live frame gave.
+test "a_snapshot_without_the_challenge_keeps_the_live_one" {
+    let t = Transcript.new()
+    t.apply(event("{'cursor':'c1','type':'auth_required','prompt':{'turn_run_id':'$RUN','auth_request_ref':'gate:auth:1','headline':'Connect','body':'','challenge_kind':'manual_token','provider':'github'}}")?, NOW)
+    feed(mut t, "[{'gate':{'run_id':'$RUN','gate_kind':'auth','gate_ref':'gate:auth:1','headline':'Connect'}}]")?
+    assert card_of(t)?.challenge is .ManualToken { .. }
+}
+
+test "a sign-in card reads in a person's words and knows when its link dies" {
+    let t = Transcript.new()
+    feed(mut t, "[{'gate':{'run_id':'$RUN','gate_kind':'auth','gate_ref':'g','headline':'Authentication required','body':'Authenticate to continue.','auth_context':{'challenge_kind':'oauth_url','provider':'github','expires_at':1000000}}}]")?
+    assert t.rows()[0] is .Gate { headline: "Sign in to GitHub", body: .None, .. }
+    let card = card_of(t)?
+    assert card.works_at(900_000) && !card.works_at(950_000)
+}
+
+/// A run that resumes from sign-in A and parks on sign-in B: A's card stays
+/// closed (it used to reopen on B's `blocked` status, and a token pasted into it
+/// stored a credential while B stayed parked), and a late copy of A's item does
+/// not reopen it either.
+test "a_resolved_sign_in_stays_closed_when_the_run_parks_on_the_next" {
+    let t = Transcript.new()
+    park(mut t, RUN, AUTH_A)?
+    assert gate_of(t, RUN, AUTH_A) is .Some(.Open) && t.gate_open(RUN, AUTH_A)
+    run_status(mut t, RUN, "running")?
+    park(mut t, RUN, AUTH_B)?
+    assert gate_of(t, RUN, AUTH_A) is .Some(.Closed(.None))
+    assert gate_of(t, RUN, AUTH_B) is .Some(.Open)
+    // A stale card takes no token.
+    assert !t.gate_open(RUN, AUTH_A) && t.gate_open(RUN, AUTH_B)
+    assert !t.gate_open(RUN, "gate:auth:unknown")
+    // Another run's gate is not this one.
+    assert !t.gate_open(RUN2, AUTH_B)
+    late_copy(mut t, RUN, AUTH_A)?
+    assert gate_of(t, RUN, AUTH_A) is .Some(.Closed(.None))
+}
+
+/// The gateway reuses a gate ref for the same capability and credential, even
+/// when the same run resumes and parks again. Each park is a fresh card: the
+/// first attempt's answer does not stick to it, and it takes a token. A late copy
+/// of the old park (no new blocked status) stays shut.
+test "the_same_run_parking_again_on_the_same_ref_opens_a_fresh_card" {
+    let t = Transcript.new()
+    park(mut t, RUN, AUTH_A)?
+    t.mark_gate_resolving(AUTH_A, APPROVE)
+    run_status(mut t, RUN, "running")?
+    assert gate_of(t, RUN, AUTH_A) == .Some(.Closed(.Some(APPROVE)))
+    late_copy(mut t, RUN, AUTH_A)?
+    // A replayed copy is not a park.
+    assert !t.gate_open(RUN, AUTH_A)
+    park(mut t, RUN, AUTH_A)?
+    assert gate_of(t, RUN, AUTH_A) is .Some(.Open) && t.gate_open(RUN, AUTH_A)
+    run_status(mut t, RUN, "running")?
+    late_copy(mut t, RUN, AUTH_A)?
+    assert gate_of(t, RUN, AUTH_A) is .Some(.Closed(.None))
+}
+
+/// A later run parked on the same ref gets its own open card; the earlier run's
+/// stays closed where it was, and a late copy of the old run's park does not take
+/// the new card over.
+test "a_later_run_on_the_same_ref_opens_its_own_card" {
+    let t = Transcript.new()
+    park(mut t, RUN, AUTH_A)?
+    t.mark_gate_resolving(AUTH_A, .Decline)
+    run_status(mut t, RUN, "running")?
+    run_status(mut t, RUN, "completed")?
+    park(mut t, RUN2, AUTH_A)?
+    assert gate_of(t, RUN2, AUTH_A) is .Some(.Open)
+    assert gate_of(t, RUN, AUTH_A) is .Some(.Closed(_))
+    assert t.gate_open(RUN2, AUTH_A) && !t.gate_open(RUN, AUTH_A)
+    late_copy(mut t, RUN, AUTH_A)?
+    // The old run's copy leaves the new card alone.
+    assert t.gate_open(RUN2, AUTH_A) && !t.gate_open(RUN, AUTH_A)
+}
+
+/// A coding-agent CLI run never reports a blocked status: every snapshot is
+/// `running` followed by the gates still open. Those stay open.
+test "a_cli_snapshot_keeps_its_open_gates_open" {
+    let t = Transcript.new()
+    for _ in 0..2u64 { feed(mut t, "[$RUNNING,${cli_gate("gate:cli-1", false)}]")? }
+    assert gate_of(t, RUN, "gate:cli-1") is .Some(.Open) && t.gate_open(RUN, "gate:cli-1")
+    // Answered here: the bridge's `running` after it closes it.
+    t.mark_gate_resolving("gate:cli-1", APPROVE)
+    status(mut t, "running")?
+    assert gate_of(t, RUN, "gate:cli-1") == .Some(.Closed(.Some(APPROVE)))
+}
+
+/// Two CLI approvals wait at once and the person answers one. The bridge closes
+/// only that gate but then reports a run-wide `running`: the other stays
+/// actionable (it used to close with it). It closes once a snapshot (the set of
+/// gates still open) leaves it out, or the run ends.
+test "answering_one_cli_approval_leaves_the_others_open" {
+    let t = Transcript.new()
+    feed(mut t, "[$RUNNING,${cli_gate("gate:cli-1", false)},${cli_gate("gate:cli-2", false)}]")?
+    t.mark_gate_resolving("gate:cli-1", APPROVE)
+    status(mut t, "running")?
+    assert !t.gate_open(RUN, "gate:cli-1")
+    assert gate_of(t, RUN, "gate:cli-2") is .Some(.Open) && t.gate_open(RUN, "gate:cli-2")
+    // Answered elsewhere: a lone run-wide status says nothing about which.
+    status(mut t, "running")?
+    assert t.gate_open(RUN, "gate:cli-2")
+    // A snapshot that no longer lists it is the closure.
+    feed(mut t, "[$RUNNING,{'text':{'id':'text:$RUN:0','run_id':'$RUN','body':'Working.','narration':false}}]")?
+    assert !t.gate_open(RUN, "gate:cli-2")
+    assert gate_of(t, RUN, "gate:cli-2") is .Some(.Closed(.None))
+}
+
+/// The card's park identity: a fresh park of the same ref is a new one, even when
+/// the resume and the new park land in one batch of frames with nothing read in
+/// between (what a paste field is tied to).
+test "a_re_park_in_one_batch_is_a_new_park" {
+    let t = Transcript.new()
+    park(mut t, RUN, AUTH_A)?
+    let first = t.gate_park(RUN, AUTH_A)
+    assert first.is_some()
+    run_status(mut t, RUN, "running")?
+    park(mut t, RUN, AUTH_A)?
+    let second = t.gate_park(RUN, AUTH_A)
+    assert second.is_some() && first != second && t.gate_open(RUN, AUTH_A)
+    // A copy is the same park.
+    late_copy(mut t, RUN, AUTH_A)?
+    assert t.gate_park(RUN, AUTH_A) == second
+    // Closed: no open park.
+    run_status(mut t, RUN, "running")?
+    assert t.gate_park(RUN, AUTH_A) is .None
+}
+
+test "a gate that arrives before its run's blocked status is that park's" {
+    let t = Transcript.new()
+    run_status(mut t, RUN, "running")?
+    late_copy(mut t, RUN, AUTH_A)?
+    run_status(mut t, RUN, "blocked_auth")?
+    assert t.gate_open(RUN, AUTH_A)
+    assert (t.gate_park(RUN, AUTH_A) ?? 0) > 0
+}
+
+priv fn remedy(id: str, seq: u64, trust: str) -> str {
+    msg(id, seq, "tool_result_reference", RUN, inner("{'version':1,'result_ref':'result:r1','safe_summary':'failed','model_observation':{'schema_version':1,'status':'error','summary':'The call failed.','detail':{'kind':'generic_failure','failure_kind':'operation_failed','detail':'Connect Gmail in Settings, then try again.'},'trust':'$trust'}}"), "")
+}
+
+/// A failed call, its remedy, and the reply after it; `more` is more messages.
+priv fn load_failed_call(mut t: Transcript, trust: str, more: str) fails { std.json.Bad } {
+    let call = inner("{'invocation_id':'c1','capability_id':'gmail.send','status':'failed','title':'gmail.send','output_summary':'Gmail is not connected'}")
+    load(mut t, "[${msg("m1", 1, "user", RUN, "mail Bo", "")},${msg("m2", 2, "capability_display_preview", RUN, call, "")},${remedy("m3", 3, trust)},${msg("m4", 4, "assistant", RUN, "Gmail needs connecting first.", "")}$more]")?
+}
+
+priv fn failed_activity(inv: str, extension: str) -> str {
+    "[{'capability_activity':{'invocation_id':'$inv','turn_run_id':'$RUN','thread_id':'t1','capability_id':'$extension.send','status':'failed','provider':'$extension','updated_at':'2026-12-04T10:00:00Z'}}]"
+}
+
+/// A failed call's host-authored remedy shows as a fix-it line right after the
+/// call, pointing at the extension the call went to.
+test "a_host_authored_remedy_becomes_a_fix_it_line_after_its_call" {
+    let t = Transcript.new()
+    feed(mut t, failed_activity("c1", "gmail"))?
+    load_failed_call(mut t, "host_authored", "")?
+    let want = "user:mail Bo\ntool:gmail.send:Gmail is not connected\nfix:Connect Gmail in Settings, then try again.:gmail\nreply:Gmail needs connecting first."
+    assert shape(t) == want
+    assert t.rows()[2] is .FixIt { key: "fix:m3", .. }
+    // Reloading the timeline keeps one line, not two.
+    load_failed_call(mut t, "host_authored", "")?
+    assert shape(t) == want
+}
+
+/// Without the live activity the extension is unknown: the line still shows, with
+/// nothing to link to. Untrusted error text never does.
+test "a_remedy_without_a_known_extension_or_trust" {
+    let t = Transcript.new()
+    load_failed_call(mut t, "host_authored", "")?
+    assert count_rows(t, "fix:Connect Gmail in Settings, then try again.:-") == 1
+    let other = Transcript.new()
+    load_failed_call(mut other, "untrusted_tool_output", "")?
+    assert count_rows(other, "fix:") == 0
+}
+
+/// Two connectors fail in one run and only the first left a stored preview: the
+/// stored result names no invocation, so no remedy can be tied to one plugin for
+/// sure, and neither line offers a plugin button (the second used to borrow the
+/// first's, opening the wrong plugin).
+test "a_remedy_never_points_at_a_plugin_it_cannot_be_sure_of" {
+    let t = Transcript.new()
+    feed(mut t, failed_activity("c1", "gmail"))?
+    feed(mut t, failed_activity("c9", "slack"))?
+    load_failed_call(mut t, "host_authored", ",${remedy("m5", 5, "host_authored")}")?
+    assert count_rows(t, "fix:Connect Gmail in Settings, then try again.:-") == 2
+}

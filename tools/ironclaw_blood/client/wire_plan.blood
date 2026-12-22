@@ -1,0 +1,239 @@
+/// An agent's working plan and the questions it asks the person
+/// (`ironclaw_host_api::agent_plan`).
+namespace zlo.client.wire
+
+/// The `output_kind` of a tool preview whose body is an [[AgentPlan]].
+pub const AGENT_PLAN_OUTPUT_KIND: str = "agent_plan"
+/// How the gate ref of a question asked by a coding-agent CLI begins; several
+/// of them can wait in one run.
+pub const QUESTION_GATE_REF_PREFIX: str = "gate:question-"
+/// Longest text in one answer, in characters.
+pub const ANSWER_TEXT_MAX_CHARS: u64 = 8_000
+/// Largest whole answer, as JSON.
+pub const QUESTION_ANSWER_MAX_BYTES: u64 = 65_536
+
+@derive(Copy, Eq, Show)
+pub enum PlanEntryStatus { Pending, InProgress, Completed }
+
+/// By hand because agents spell these their own way, as the contract's serde
+/// aliases allow.
+impl std.Json for PlanEntryStatus {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let word = match x { .Pending => "pending", .InProgress => "in_progress", .Completed => "completed" }
+        std.json.put_str(mut out, mut at, word)
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, _depth: u64) -> Self fails { std.json.Bad } {
+        let from = std.json.skip_ws(bytes, at)
+        let word = std.json.get_str(bytes, mut at)?
+        if word == "pending" { return .Pending }
+        for known in ["in_progress", "inProgress", "in-progress", "active"] { if word == known { return .InProgress } }
+        for known in ["completed", "done", "complete"] { if word == known { return .Completed } }
+        fail std.json.Bad { at: from, field: .None, expected: "a plan step's status", found: .Str }
+    }
+    fn absent() -> Self fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "a plan step's status", found: .Missing }
+    }
+}
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum PlanEntryPriority { High, Medium, Low }
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct PlanEntry {
+    pub content: str
+    pub status: PlanEntryStatus
+    pub priority: Option<PlanEntryPriority>
+    /// The step in the present tense ("Running tests").
+    pub active_form: Option<str>
+}
+
+/// The agent's whole plan as of its latest update.
+@derive(std.Json, std.Eq, std.Show)
+pub struct AgentPlan {
+    pub entries: Vec<PlanEntry>
+    pub explanation: Option<str>
+    pub updated_at: zlo.client.Stamp
+}
+
+/// Steps done, and steps in all.
+pub fn AgentPlan.progress(p: AgentPlan) -> (u64, u64) {
+    let done: u64 = 0
+    for e in p.entries { if e.status is .Completed { done += 1 } }
+    (done, p.entries.len())
+}
+
+/// Where the step the agent is on stands in `entries`.
+pub fn AgentPlan.current(p: AgentPlan) -> Option<u64> { p.entries.find_index { e => e.status is .InProgress } }
+
+pub fn AgentPlan.is_complete(p: AgentPlan) -> bool {
+    let (done, all) = p.progress()
+    all > 0 && done == all
+}
+
+/// Structured questions the run waits on, drawn as one form.
+@derive(std.Json, std.Eq, std.Show)
+pub struct QuestionForm {
+    pub source: Option<str>
+    pub message: Option<str>
+    pub fields: Vec<QuestionField>
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct QuestionField {
+    pub id: str
+    pub label: str
+    pub header: Option<str>
+    pub description: Option<str>
+    pub required: bool = false
+    pub kind: QuestionFieldKind
+}
+
+@std.Json(tag: "type", rename_all: "snake_case")
+@derive(std.Json, std.Eq, std.Show)
+pub enum QuestionFieldKind {
+    Choice {
+        options: Vec<QuestionOption>
+        multi: bool = false
+        allow_other: bool = false
+        min_items: Option<u64>
+        max_items: Option<u64>
+    }
+    Text {
+        multiline: bool = false
+        default: Option<str>
+        min_length: Option<u64>
+        max_length: Option<u64>
+    }
+    /// Bounds as the JSON number they came as.
+    Number { integer: bool = false, minimum: Option<zlo.client.Json>, maximum: Option<zlo.client.Json> }
+    Boolean { default: Option<bool> }
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct QuestionOption {
+    pub label: str
+    pub description: Option<str>
+    /// What the asker wants back for this option, when it is not the label.
+    pub value: Option<str>
+    pub recommended: bool = false
+}
+
+/// One answer: `true`, a number, a text or the picked options' labels, as is.
+@derive(std.Eq, std.Show)
+pub enum QuestionValue {
+    Bool(bool)
+    /// The number as typed, one JSON number.
+    Number(str)
+    Text(str)
+    Choices(Vec<str>)
+}
+
+impl std.Json for QuestionValue {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Bool(b) => std.Json.to_json(b, mut out, mut at)
+            .Number(n) => std.json.put_raw_or_null(mut out, mut at, n)
+            .Text(t) => std.json.put_str(mut out, mut at, t)
+            .Choices(c) => std.Json.to_json(c, mut out, mut at)
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let from = std.json.skip_ws(bytes, at)
+        let first: u8 = if from < bytes.len { bytes[from] } else { ' ' }
+        if first == '"' { return .Text(std.json.get_str(bytes, mut at)?) }
+        if first == '[' {
+            let picked: Vec<str> = std.Json.from_json_at(bytes, mut at, depth)?
+            return .Choices(picked)
+        }
+        if first == 't' || first == 'f' {
+            let b: bool = std.Json.from_json_at(bytes, mut at, depth)?
+            return .Bool(b)
+        }
+        let n: zlo.client.Json = std.Json.from_json_at(bytes, mut at, depth)?
+        if n.read<f64>() is .None {
+            fail std.json.Bad { at: from, field: .None, expected: "an answer", found: .Missing }
+        }
+        .Number(n.text)
+    }
+    fn absent() -> Self fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "an answer", found: .Missing }
+    }
+}
+
+/// The person's answers, by field id.
+@derive(std.Json)
+pub struct QuestionAnswer { pub values: std.Map<str, QuestionValue> = std.Map.new() }
+
+/// Why `answer` does not fit the form, in words; nothing when it does. The
+/// gateway checks the same again.
+pub fn QuestionForm.check_answer(form: QuestionForm, answer: QuestionAnswer) -> Option<str> {
+    if std.json.encode(answer).len() > QUESTION_ANSWER_MAX_BYTES { return .Some("the form or answer is too large") }
+    for id in answer.values.keys_view() {
+        if form.fields.find_index({ f => f.id == id }) is .None { return .Some("`$id` is not a question in this form") }
+    }
+    for field in form.fields {
+        match answer.values.get_view(field.id) {
+            .Some(value) => {
+                if misfit(field, value) is .Some(why) {
+                    return .Some("the answer to `${field.id}` does not fit the question: $why")
+                }
+            }
+            .None => if field.required { return .Some("question `${field.id}` needs an answer") }
+        }
+    }
+    .None
+}
+
+priv fn misfit(field: QuestionField, value: QuestionValue) -> Option<str> {
+    match field.kind {
+        .Choice { options, multi, allow_other, min_items, max_items } => match value {
+            .Choices(picked) => {
+                let count = picked.len()
+                if count == 0 && field.required { return .Some("nothing picked") }
+                if count > 1 && !multi { return .Some("only one may be picked") }
+                let most: u64 = if !multi { 1 } else if allow_other { options.len() + 1 } else { options.len() }
+                if count > most { return .Some("too many picks") }
+                if count < (min_items ?? 0) || count > (max_items ?? std.u64.MAX) { return .Some("wrong number of picks") }
+                let others: u64 = 0
+                for i in 0..count {
+                    if zlo.client.words.char_count(picked[i]) > ANSWER_TEXT_MAX_CHARS { return .Some("answer too long") }
+                    for j in 0..i { if picked[j] == picked[i] { return .Some("picked twice") } }
+                    if options.find_index({ o => o.label == picked[i] }) is .None {
+                        others += 1
+                        if !allow_other { return .Some("not one of the options") }
+                        if others > 1 { return .Some("only one Other answer") }
+                    }
+                }
+                .None
+            }
+            _ => .Some("wrong kind of answer")
+        }
+        .Text { min_length, max_length, .. } => match value {
+            .Text(text) => {
+                if field.required && text.trim_view().is_empty() { return .Some("empty") }
+                let len = zlo.client.words.char_count(text)
+                if len > ANSWER_TEXT_MAX_CHARS { return .Some("answer too long") }
+                // An optional field left empty is not held to its bounds.
+                if len > 0 && (len < (min_length ?? 0) || len > (max_length ?? std.u64.MAX)) { return .Some("wrong length") }
+                .None
+            }
+            _ => .Some("wrong kind of answer")
+        }
+        .Number { integer, minimum, maximum } => match value {
+            .Number(text) => {
+                let n = zlo.client.Json { text: text.clone() }
+                let whole = n.read<i64>().is_some() || n.read<u64>().is_some()
+                if integer && !whole { return .Some("not a whole number") }
+                let v: f64 = n.read<f64>() ?? return .Some("wrong kind of answer")
+                if minimum is .Some(m) { if v < (m.read<f64>() ?? v) { return .Some("out of range") } }
+                if maximum is .Some(m) { if v > (m.read<f64>() ?? v) { return .Some("out of range") } }
+                .None
+            }
+            _ => .Some("wrong kind of answer")
+        }
+        .Boolean { .. } => if value is .Bool(_) { .None } else { .Some("wrong kind of answer") }
+    }
+}

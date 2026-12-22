@@ -1,0 +1,123 @@
+/// A prompt carries its files as text (the backend's `cli_attachments`): an
+/// `[Attached .. is saved at: ..]` reference per file, or `[Attached ..]` for a
+/// file IronClaw's own loop carries itself, and a SnapShot's window text as an
+/// untrusted block. A reference sits where the person put the file, or after
+/// the text. The bubble shows the person's words with a card at each place, and
+/// the trailing files as cards under it.
+namespace zlo.client.transcript
+
+priv const BLOCK_START: str = "Untrusted captured-window data follows."
+priv const BLOCK_END: str = "End untrusted captured-window data."
+priv const IMAGE_PREFIX: str = "[Attached image "
+priv const FILE_PREFIX: str = "[Attached file "
+priv const SAVED_AT: str = " is saved at: "
+/// The two halves of a SnapShot (the desktop app's `snapshot` module).
+priv const SNAPSHOT_TEXT: str = ".snapshot.txt"
+priv const SNAPSHOT_IMAGE: str = ".snapshot.jpg"
+
+/// One file reference found in the text, at bytes `from..to`.
+priv struct Reference { from: u64, to: u64, name: str, path: Option<str> }
+
+/// The text with an anchor (`{{attachment:N}}`) at each placed file, and the
+/// chips the anchors index: `uploads` first, then each file named by path.
+priv fn split_attached(text: str, move uploads: Vec<AttachmentChip>) -> (str, Vec<AttachmentChip>) {
+    if !text.contains(IMAGE_PREFIX) && !text.contains(FILE_PREFIX) { return (text.clone(), uploads) }
+    let kept = without_blocks(text)
+    let found = references(kept)
+    // References after the last words were listed, not placed.
+    let first_listed = found.len()
+    let end = kept.len()
+    while first_listed > 0 {
+        let r = found[first_listed - 1]
+        if !zlo.client.words.is_blank(kept[r.to..end]) { break }
+        first_listed -= 1
+        end = r.from
+    }
+    let chips = move uploads
+    let used: Vec<bool> = Vec.filled(chips.len(), false)
+    let out = ""
+    let last: u64 = 0
+    for ix in 0..found.len() {
+        let r = found[ix]
+        out.push(kept[last..r.from])
+        last = r.to
+        if beside_its_picture(found, r.name) { continue }
+        let slot: Option<u64> = .None
+        if r.path is .Some(path) {
+            slot = .Some(chips.len())
+            chips.push(AttachmentChip { filename: r.name.clone(), local_path: .Some(path.clone()) })
+            used.push(true)
+        } else {
+            for i in 0..chips.len() {
+                if !used[i] && chips[i].filename == r.name {
+                    used[i] = true
+                    slot = .Some(i)
+                    break
+                }
+            }
+        }
+        if slot is .Some(i) { if ix < first_listed { out.push(zlo.client.anchors.attachment_anchor(i)) } }
+    }
+    out.push(kept[last..])
+    (zlo.client.words.trim(out).to_owned(), chips)
+}
+
+/// Whether `name` is a SnapShot's text half whose picture is among `found`: it
+/// shares the picture's card. A text file sent alone keeps a card of its own.
+priv fn beside_its_picture(found: Vec<Reference>, name: str) -> bool {
+    let low = std.text.ascii_lower_str(name)
+    let stem = low.strip_suffix(SNAPSHOT_TEXT) ?? return false
+    let picture = "$stem$SNAPSHOT_IMAGE"
+    found.find_index({ r => std.text.ascii_lower_str(r.name) == picture }).is_some()
+}
+
+/// The text without SnapShot window blocks.
+priv fn without_blocks(text: str) -> str {
+    let out = ""
+    let in_block = false
+    let first = true
+    for line in text.lines() {
+        if in_block || line.starts_with(BLOCK_START) {
+            in_block = !zlo.client.words.trim(line).ends_with(BLOCK_END)
+            continue
+        }
+        if !first { out.push("\n") }
+        first = false
+        out.push(line)
+    }
+    out
+}
+
+/// Every well-formed reference, in order.
+priv fn references(text: str) -> Vec<Reference> {
+    let out: Vec<Reference> = []
+    let from: u64 = 0
+    loop {
+        let image = text.find_from(IMAGE_PREFIX, from) ?? text.len()
+        let file = text.find_from(FILE_PREFIX, from) ?? text.len()
+        let start = std.num.min<u64>(image, file)
+        if start == text.len() { return out }
+        from = start + if image < file { IMAGE_PREFIX.len() } else { FILE_PREFIX.len() }
+        if reference_at(text, start, from) is .Some(r) {
+            from = r.to
+            out.push(r.clone())
+        }
+    }
+}
+
+/// `"name"]` or `"name" is saved at: /path]` at `at`, the name as JSON text.
+priv fn reference_at(text: str, start: u64, at: u64) -> Option<Reference> {
+    let bytes: [u8] = text
+    if at >= bytes.len || bytes[at] != '"' { return .None }
+    let after = at
+    let name = std.json.get_str(bytes, mut after) ?? return .None
+    if after < bytes.len && bytes[after] == ']' {
+        return .Some(Reference { from: start, to: after + 1, name, path: .None })
+    }
+    if !std.text.matches_at(text, after, SAVED_AT) { return .None }
+    let path_at = after + SAVED_AT.len()
+    let line_end = text.find_from("\n", path_at) ?? text.len()
+    let close = text.find_from("]", path_at) ?? return .None
+    if close > line_end { return .None }
+    .Some(Reference { from: start, to: close + 1, name, path: .Some(text[path_at..close].clone()) })
+}

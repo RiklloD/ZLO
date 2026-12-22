@@ -1,0 +1,189 @@
+/// The rows a chat view renders.
+namespace zlo.client.transcript
+
+@derive(Copy, Eq, Show)
+pub enum ToolStatus {
+    Running
+    Completed
+    Failed
+    /// Cut off before it finished: its run was stopped, or ended without it.
+    Stopped
+    /// The person said no, so it never ran.
+    Declined
+}
+
+@derive(Copy, Eq, Show)
+pub enum GateState {
+    Open
+    /// The person answered; waiting for the projection to confirm.
+    Resolving(zlo.client.threads.GateDecision)
+    /// The run moved on. The decision is known only when it was made in this
+    /// view: the projection does not carry it, so a reloaded gate has none.
+    Closed(Option<zlo.client.threads.GateDecision>)
+}
+
+/// Where a question form stands.
+@derive(Copy, Eq, Show)
+pub enum QuestionState {
+    Open
+    /// Sent from this view (`true`: answered, `false`: dismissed); waiting for
+    /// the stream to confirm.
+    Sending(bool)
+    /// The run moved on. How it ended is known only when it was sent here.
+    Closed(Option<bool>)
+}
+
+/// One row, under a key that stays the same while the row lives. No `Show`: a
+/// sign-in card may hold a pairing code.
+@derive(std.Eq)
+pub enum Row {
+    User {
+        key: str
+        /// The person's words, with `{{attachment:N}}` where they placed
+        /// `attachments[N]` (see [[readable]]).
+        text: str
+        pending: bool
+        attachments: Vec<AttachmentChip>
+        /// Set when the message steered a turn already running, rather than
+        /// starting one.
+        steer: Option<SteerMark>
+        /// The automation that sent it, by name: nobody typed it.
+        scheduled: Option<str>
+    }
+    Assistant { key: str, text: str, streaming: bool }
+    System { key: str, text: str }
+    Thinking { key: str, text: str }
+    Narration { key: str, text: str }
+    Tool {
+        key: str
+        title: str
+        detail: Option<str>
+        status: ToolStatus
+        /// Why it ran: what the model said before the call.
+        reason: Option<str>
+    }
+    Skills { key: str, names: Vec<str> }
+    WorkSummary { key: str, text: str }
+    /// Where the engine handed finished delegated tasks to this thread: a
+    /// user-kind message the person never typed. Marks where the next turn's
+    /// work starts and is never drawn; the results show on the subagent rows.
+    Delegated { key: str }
+    Gate {
+        key: str
+        run_id: str
+        gate_ref: str
+        kind: zlo.client.wire.ProductGateKind
+        headline: str
+        body: Option<str>
+        allow_always: bool
+        state: GateState
+        /// Why the agent asked.
+        reason: Option<str>
+        /// What a sign-in gate asks for: a link, a paste field or a code.
+        auth: Option<AuthCard>
+    }
+    /// A failed call's host-authored setup remedy ("connect Gmail first"), with
+    /// the extension it is about when that is certain.
+    FixIt { key: str, run_id: str, text: str, extension: Option<str> }
+    RunNotice { key: str, run_id: str, text: str, failed: bool, retryable: bool }
+    /// A steer the agent did not confirm reading before Stop: not sent again,
+    /// so the person decides.
+    SteerNotice {
+        key: str
+        title: str
+        /// The notice sentence, with the steer's words.
+        text: str
+        /// The steer's own words, to put back in the composer.
+        words: str
+    }
+    /// A slash command's answer. Local to this view: the gateway does not store
+    /// command results in the timeline.
+    Command {
+        key: str
+        input: str
+        title: str
+        fields: Vec<zlo.client.wire.CommandField>
+        lines: Vec<str>
+        failed: bool
+    }
+    /// The run's plan: one row where its first update landed, with the newest.
+    Plan { key: str, plan: zlo.client.wire.AgentPlan }
+    /// A question the run waits on, drawn as a form.
+    Question { key: str, run_id: str, gate_ref: str, form: zlo.client.wire.QuestionForm, state: QuestionState }
+    /// A delegated task, where its turn launched it: it takes the place of the
+    /// `t3_delegate` call that started it.
+    Subagent {
+        key: str
+        task: TaskView
+        /// Its one-line preview, worked out once.
+        preview: Option<str>
+    }
+}
+
+/// A steer's marker on its row.
+@derive(Copy, Eq, Show)
+pub struct SteerMark {
+    /// The agent has not read it yet ("Steer · waiting to be read").
+    pub waiting: bool = false
+    /// The row above is a steer too: the label shows once for the run.
+    pub continues: bool = false
+    /// How long the turn kept working after it, once the turn has ended; none
+    /// while it runs.
+    pub continued_ms: Option<i64> = .None
+}
+
+/// A file on a user message. `message_id` is set once the gateway stored the
+/// bytes, which is when the file can be opened; `local_path` is the backend's
+/// copy of a file named in the prompt, opened straight from disk.
+@derive(std.Eq, std.Show)
+pub struct AttachmentChip {
+    pub message_id: Option<str> = .None
+    pub id: str = ""
+    pub filename: str
+    pub size: Option<u64> = .None
+    pub local_path: Option<str> = .None
+}
+
+pub fn Row.key(r: Row) -> view str from { r } {
+    match r {
+        .User { key, .. } => key
+        .Assistant { key, .. } => key
+        .System { key, .. } => key
+        .Thinking { key, .. } => key
+        .Narration { key, .. } => key
+        .Tool { key, .. } => key
+        .Skills { key, .. } => key
+        .WorkSummary { key, .. } => key
+        .Delegated { key } => key
+        .Gate { key, .. } => key
+        .FixIt { key, .. } => key
+        .RunNotice { key, .. } => key
+        .SteerNotice { key, .. } => key
+        .Command { key, .. } => key
+        .Plan { key, .. } => key
+        .Question { key, .. } => key
+        .Subagent { key, .. } => key
+    }
+}
+
+/// A prompt that started a turn ([[Transcript.prompts]]).
+@derive(std.Eq, std.Show)
+pub struct Prompt { pub message_id: str, pub text: str, pub sent_ms: i64 }
+
+@derive(Copy, Eq, Show)
+pub enum RunEnd { Completed, Failed, Cancelled }
+
+/// What the app should do after applying a frame.
+@derive(Copy, Eq, Show)
+pub struct Applied {
+    /// Something a view shows may have changed ([[Transcript.rev]] moved).
+    pub changed: bool = false
+    /// A run settled: read the timeline again so the durable reply lands.
+    pub reload_timeline: bool = false
+    /// Set once per run, on the frame that first settled it.
+    pub run_ended: Option<RunEnd> = .None
+}
+
+/// A bounded live body; `truncated` when the agent's text was cut.
+@derive(std.Eq, std.Show)
+pub struct CliBody { pub run: Option<str>, pub body: str, pub truncated: bool }

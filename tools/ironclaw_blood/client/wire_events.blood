@@ -1,0 +1,296 @@
+/// One live thread event (`WebChatV2EventFrame`: `{cursor, type, ..payload}`)
+/// and what it carries: the projection items of
+/// `ironclaw_product_contracts::outbound` and the sign-in prompt of
+/// `ironclaw_extension_contracts::auth_prompt`.
+///
+/// The frame's `cursor` is not kept: a stream resumes with the SSE id, and
+/// nothing reads the copy in the body.
+namespace zlo.client.wire
+
+@std.Json(tag: "type", rename_all: "snake_case")
+@derive(std.Json)
+pub enum StreamEvent {
+    Accepted { ack: SubmitAck }
+    Running { progress: ProgressUpdateView }
+    CapabilityProgress { progress: ProgressUpdateView }
+    CapabilityActivity { activity: CapabilityActivityView }
+    CapabilityDisplayPreview { preview: CapabilityDisplayPreviewView }
+    Gate { prompt: GatePromptView }
+    /// The one frame with a sign-in's link, paste field or code; one this
+    /// version cannot read is no error, the projection's gate still shows.
+    AuthRequired { prompt: zlo.client.Maybe<AuthPromptView> }
+    FinalReply { reply: FinalReplyView }
+    Cancelled
+    Failed
+    ProjectionSnapshot { state: ProductProjectionState }
+    ProjectionUpdate { state: ProductProjectionState }
+    KeepAlive
+    /// A kind this version does not know.
+    Unknown
+}
+
+priv const KNOWN_EVENTS: [str; 13] = [
+    "accepted", "running", "capability_progress", "capability_activity", "capability_display_preview", "gate",
+    "auth_required", "final_reply", "cancelled", "failed", "projection_snapshot", "projection_update", "keep_alive",
+]
+
+/// Reads one frame's JSON. An event type of a newer gateway is `Unknown`; a
+/// known one that does not hold what it must is a failure.
+pub fn read_event(data: str) -> StreamEvent fails { std.json.Bad } {
+    let kind = std.json.Cursor.new(data).field("type")?.as_str()?
+    for known in KNOWN_EVENTS { if kind == known { return std.json.decode<StreamEvent>(data)? } }
+    .Unknown
+}
+
+@derive(std.Json)
+pub struct ProgressUpdateView { pub turn_run_id: str }
+
+@derive(std.Json)
+pub struct FinalReplyView { pub turn_run_id: str, pub text: str }
+
+/// One thread's live state: a frame holds only the items that changed. Items
+/// this version cannot read are dropped and the rest of the frame counts.
+@derive(std.Json)
+pub struct ProductProjectionState {
+    pub thread_id: str
+    pub items: zlo.client.Items<ProductProjectionItem>
+}
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json)
+pub enum ProductProjectionItem {
+    Text {
+        id: str
+        run_id: Option<str>
+        body: str
+        /// True only when `id` names the stored transcript row.
+        finalized: bool = false
+        /// The loop went on past the model call that made this text ("Let me
+        /// check the workspace." before a tool call): progress narration, not
+        /// the answer.
+        narration: bool = false
+    }
+    Thinking { id: str, run_id: Option<str>, body: str }
+    CapabilityActivity { @std.Json(flatten: true) activity: CapabilityActivityView }
+    WorkSummary { id: str, run_id: str, body: str }
+    RunStatus {
+        run_id: str
+        status: str
+        /// An opaque category; `failure_summary` is the one for people.
+        failure_category: Option<str>
+        failure_summary: Option<str>
+        /// For a failed run: whether it can be tried again from a checkpoint.
+        retryable: Option<bool>
+    }
+    Gate { @std.Json(flatten: true) gate: ProjectedGate }
+    SkillActivation { id: str, run_id: str, skill_names: Vec<str> }
+    /// Something a coding-agent CLI reported beside its turn (live command
+    /// output, the turn's diff, a review). Live-only and bounded.
+    CliDetail {
+        id: str
+        run_id: Option<str>
+        kind: CliDetailKind
+        /// The tool row a `tool_output` belongs to.
+        invocation_id: Option<str>
+        body: str
+        truncated: bool = false
+    }
+    /// The agent's whole plan as of its latest update.
+    Plan { id: str, run_id: Option<str>, plan: AgentPlan }
+    /// A form the run waits on. Several can wait in one run, so one closes by
+    /// its own `gate_ref`.
+    Question { run_id: str, gate_ref: str, form: QuestionForm, closed: bool = false }
+}
+
+@derive(std.Json)
+pub struct ProjectedGate {
+    pub run_id: str
+    pub gate_kind: ProductGateKind
+    pub gate_ref: str
+    pub invocation_id: Option<str>
+    pub headline: str
+    pub body: Option<str>
+    pub allow_always: bool = false
+    /// Why the agent wants this, in its own words.
+    pub reason: Option<str>
+    pub auth_context: Option<AuthPromptContextView>
+    /// This one gate closed (answered, declined, timed out) while its run goes
+    /// on. Only a coding-agent CLI's approvals say so; native gates close by park.
+    pub closed: bool = false
+}
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum ProductGateKind { Approval, Auth, Resource, Generic }
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum CliDetailKind {
+    /// The latest tail of a running command's output.
+    ToolOutput
+    /// The turn's unified diff so far.
+    TurnDiff
+    /// A finished code review's findings.
+    Review
+}
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum CapabilityActivityStatusView { Started, Running, Completed, Failed, Killed }
+
+@derive(std.Json)
+pub struct CapabilityActivityView {
+    pub invocation_id: str
+    pub turn_run_id: Option<str>
+    pub thread_id: Option<str>
+    pub capability_id: str
+    pub status: CapabilityActivityStatusView
+    /// The extension the call went to.
+    pub provider: Option<str>
+    pub runtime: Option<str>
+    pub process_id: Option<str>
+    pub output_bytes: Option<u64>
+    pub error_kind: Option<str>
+    pub error_detail: Option<str>
+    pub subtitle: Option<str>
+    pub input_summary: Option<str>
+    pub updated_at: Option<zlo.client.Stamp>
+    pub activity_order: Option<u64>
+}
+
+@derive(std.Json)
+pub struct CapabilityDisplayPreviewView {
+    pub timeline_message_id: Option<str>
+    pub invocation_id: str
+    pub turn_run_id: Option<str>
+    pub thread_id: Option<str>
+    pub capability_id: str
+    pub status: CapabilityActivityStatusView
+    pub error_kind: Option<str>
+    pub title: str
+    pub subtitle: Option<str>
+    pub input_summary: Option<str>
+    pub output_summary: Option<str>
+    pub output_preview: Option<str>
+    pub output_kind: Option<str>
+    pub output_bytes: Option<u64>
+    pub result_ref: Option<str>
+    pub truncated: bool = false
+    pub updated_at: Option<zlo.client.Stamp>
+    pub activity_order: Option<u64>
+}
+
+@derive(std.Json)
+pub struct GatePromptView {
+    pub turn_run_id: str
+    pub gate_ref: str
+    pub invocation_id: Option<str>
+    pub headline: str
+    pub body: str
+    pub allow_always: bool = false
+    pub approval_context: Option<ApprovalPromptContextView>
+}
+
+/// What an approval is about, part by part.
+@derive(std.Json, std.Eq)
+pub struct ApprovalPromptContextView {
+    pub tool_name: str
+    pub action: ApprovalPromptActionView
+    pub scope: ApprovalPromptScopeView
+    pub reason: Option<str>
+    pub destination: Option<ApprovalPromptDestinationView>
+    pub details: Vec<ApprovalPromptDetailView> = []
+}
+
+@derive(std.Json, std.Eq)
+pub struct ApprovalPromptActionView {
+    pub label: str
+    /// The network method, for a request.
+    pub method: Option<str>
+}
+
+@derive(std.Json, std.Eq)
+pub struct ApprovalPromptScopeView { pub label: str, pub reusable: bool }
+
+@derive(std.Json, std.Eq)
+pub struct ApprovalPromptDestinationView { pub label: str, pub url: Option<str>, pub domain: Option<str> }
+
+@derive(std.Json, std.Eq)
+pub struct ApprovalPromptDetailView { pub label: str, pub value: str }
+
+/// What kind of sign-in a gate asks for.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum AuthPromptChallengeKind {
+    /// Sign in from the browser; the link is absent when this install has none.
+    @std.Json(rename: "oauth_url") OAuthUrl
+    /// Paste a token or key.
+    ManualToken
+    /// Carry a host-issued code to the other side.
+    Pairing
+    /// A vendor's own "link a device" steps.
+    DeviceLink
+    /// Account choice, setup or reauthorize.
+    Other
+}
+
+@derive(std.Json)
+pub struct ConnectionPromptContext {
+    pub channel: str
+    pub strategy: Option<str>
+    pub instructions: Option<str>
+    pub input_placeholder: Option<str>
+    pub submit_label: Option<str>
+    pub error_message: Option<str>
+}
+
+@derive(std.Json)
+pub struct PairingPromptView {
+    pub channel: str
+    pub display_name: str
+    pub instructions: str
+    pub code: str
+    pub deep_link: Option<str>
+    pub expires_at: Option<zlo.client.Stamp>
+}
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum DeviceLinkStepKind { Display, AwaitingVendor, InputRequired, Completed, Failed }
+
+/// One step of a device link. Its `qr_payload` is the vendor's login token, so
+/// it is not read at all.
+@derive(std.Json)
+pub struct DeviceLinkPromptView {
+    pub provider: str
+    pub display_name: str
+    pub step: DeviceLinkStepKind
+    pub instructions: str
+    pub code: Option<str>
+    pub extension_id: Option<str>
+}
+
+/// The projection gate's challenge.
+@derive(std.Json)
+pub struct AuthPromptContextView {
+    pub challenge_kind: Option<AuthPromptChallengeKind>
+    /// Short provider id (`google`, `github`).
+    pub provider: Option<str>
+    pub account_label: Option<str>
+    pub authorization_url: Option<str>
+    pub expires_at: Option<zlo.client.Stamp>
+    pub connection: Option<ConnectionPromptContext>
+    pub pairing: Option<PairingPromptView>
+    pub device_link: Option<DeviceLinkPromptView>
+}
+
+/// The live `auth_required` prompt: a gate's words and its challenge.
+@derive(std.Json)
+pub struct AuthPromptView {
+    pub turn_run_id: str
+    pub auth_request_ref: str
+    pub invocation_id: Option<str>
+    pub headline: str
+    pub body: str
+    @std.Json(flatten: true) pub challenge: AuthPromptContextView
+}

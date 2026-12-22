@@ -1,0 +1,12 @@
+/// The message an automation's run starts its thread with (`run_words` in the
+/// orchestrator's `schedules`): what the transcript needs of it.
+namespace zlo.client.schedule_text
+
+/// The automation's name and its prompt, when `message` is one.
+pub fn scheduled_run(message: str) -> Option<(str, str)> {
+    let rest = message.strip_prefix("[Scheduled: ") ?? return .None
+    let at = rest.find("]\n\n") ?? return .None
+    let name = rest[..at].clone()
+    let prompt = rest[at + 3..].clone()
+    .Some((name, prompt))
+}

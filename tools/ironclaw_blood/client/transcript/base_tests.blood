@@ -1,0 +1,94 @@
+/// What the transcript's test files share: fixtures as JSON with `'` for `"`,
+/// and rows as one line each.
+namespace zlo.client.transcript
+
+priv const RUN: str = "6f1c1c0e-0000-4000-8000-000000000001"
+/// The clock of a view, past every stored time in these fixtures.
+priv const NOW: i64 = 1_800_000_000_000
+
+priv fn js(s: str) -> str { s.replace("'", "\"") }
+
+priv fn event(json: str) -> zlo.client.wire.StreamEvent fails { std.json.Bad } { zlo.client.wire.read_event(js(json))? }
+
+/// One update frame with `items`, a JSON list.
+priv fn items(list: str) -> zlo.client.wire.StreamEvent fails { std.json.Bad } {
+    event("{'cursor':'c','type':'projection_update','state':{'thread_id':'t1','items':$list}}")?
+}
+
+priv fn feed(mut t: Transcript, list: str) -> Applied fails { std.json.Bad } { t.apply(items(list)?, NOW) }
+
+priv fn feed_at(mut t: Transcript, list: str, now_ms: i64) -> Applied fails { std.json.Bad } { t.apply(items(list)?, now_ms) }
+
+priv fn status(mut t: Transcript, s: str) -> Applied fails { std.json.Bad } { run_status(mut t, RUN, s)? }
+
+priv fn run_status(mut t: Transcript, run: str, s: str) -> Applied fails { std.json.Bad } {
+    feed(mut t, "[{'run_status':{'run_id':'$run','status':'$s'}}]")?
+}
+
+priv fn text_update(mut t: Transcript, body: str, narration: bool, call: u64) -> Applied fails { std.json.Bad } {
+    feed(mut t, "[{'text':{'id':'text:$RUN:$call','run_id':'$RUN','body':'$body','narration':$narration}}]")?
+}
+
+priv fn tool(mut t: Transcript, s: str) -> Applied fails { std.json.Bad } {
+    feed(mut t, "[{'capability_activity':{'invocation_id':'6f1c1c0e-0000-4000-8000-0000000000aa','turn_run_id':'$RUN','capability_id':'ironclaw.shell','status':'$s','input_summary':'ls','updated_at':'2026-10-28T00:00:00Z'}}]")?
+}
+
+priv fn page(messages: str) -> zlo.client.wire.TimelinePage fails { std.json.Bad } {
+    std.json.decode<zlo.client.wire.TimelinePage>(js("{'thread':{'thread_id':'t1'},'messages':$messages}"))?
+}
+
+priv fn load(mut t: Transcript, messages: str) fails { std.json.Bad } { t.set_timeline(page(messages)?, NOW) }
+
+/// One prompt and, when given, the reply to it.
+priv fn load_turn(mut t: Transcript, reply: str) fails { std.json.Bad } {
+    let prompt = "{'message_id':'m1','sequence':1,'kind':'user','status':'accepted','turn_run_id':'$RUN','content':'hi'}"
+    if reply.is_empty() { return load(mut t, "[$prompt]")? }
+    load(mut t, "[$prompt,{'message_id':'m2','sequence':2,'kind':'assistant','status':'finalized','turn_run_id':'$RUN','content':'$reply'}]")?
+}
+
+priv fn words(o: Option<str>) -> str { o.clone() ?? "-" }
+
+/// A row as one line: what it is and what it says.
+priv fn line_of(r: Row) -> str {
+    match r {
+        .User { text, .. } => "user:$text"
+        .Assistant { text, .. } => "reply:$text"
+        .System { text, .. } => "system:$text"
+        .Thinking { text, .. } => "thinking:$text"
+        .Narration { text, .. } => "narration:$text"
+        .Tool { title, detail, .. } => "tool:$title:${words(detail)}"
+        .Skills { names, .. } => "skills:${std.text.join(names, ",")}"
+        .WorkSummary { text, .. } => "work:$text"
+        .Delegated { .. } => "result"
+        .Gate { gate_ref, .. } => "gate:$gate_ref"
+        .FixIt { text, extension, .. } => "fix:$text:${words(extension)}"
+        .RunNotice { text, .. } => "notice:$text"
+        .SteerNotice { title, words, .. } => "steer-notice:$title:$words"
+        .Command { input, .. } => "command:$input"
+        .Plan { plan, .. } => "plan:${plan.progress().0}/${plan.progress().1}"
+        .Question { gate_ref, .. } => "question:$gate_ref"
+        .Subagent { task, .. } => "subagent:${task.task_id}"
+    }
+}
+
+/// The transcript's rows, one per line, each as [[line_of]] says.
+priv fn shape(t: Transcript) -> str {
+    let out: Vec<str> = []
+    for r in t.rows() { out.push(line_of(r)) }
+    std.text.join(out, "\n")
+}
+
+priv fn keys_of(t: Transcript) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in t.rows() { out.push(r.key().to_owned()) }
+    out
+}
+
+/// Where the first row that starts with `start` stands in [[shape]].
+priv fn row_at(t: Transcript, start: str) -> Option<u64> { t.rows().find_index { r => line_of(r).starts_with(start) } }
+
+priv fn count_rows(t: Transcript, start: str) -> u64 {
+    let n: u64 = 0
+    for r in t.rows() { if line_of(r).starts_with(start) { n += 1 } }
+    n
+}

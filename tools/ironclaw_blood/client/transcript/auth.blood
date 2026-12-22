@@ -1,0 +1,143 @@
+/// What a sign-in gate asks for, read from the gateway's auth challenge.
+///
+/// The challenge arrives two ways: the projection's gate item carries it as
+/// `auth_context`, and the live `auth_required` frame carries the whole prompt.
+/// Both reduce to one [[AuthCard]], chosen by `challenge_kind` (never by
+/// provider name), so the card can offer the right action: a browser sign-in
+/// link, a paste field, or a code to carry to the other side.
+///
+/// A device link's scannable payload is the vendor's login token; the wire type
+/// does not read it, so it never reaches a row.
+namespace zlo.client.transcript
+
+/// A sign-in gate's challenge, as the card draws it.
+@derive(std.Eq)
+pub struct AuthCard {
+    /// Credential-authority namespace (`google`, `github`): what a pasted token
+    /// is stored under. Never used to route the window.
+    pub provider: Option<str>
+    /// The account being connected ("work@example.com", "GitHub PAT").
+    pub account_label: Option<str>
+    /// The installed extension this sign-in belongs to, when the challenge
+    /// names it (a channel connection or a device link).
+    pub extension_id: Option<str>
+    pub challenge: AuthChallenge
+    /// When its link or code stops working, in milliseconds.
+    pub expires_at: Option<i64>
+}
+
+@derive(std.Eq)
+pub enum AuthChallenge {
+    /// Sign in from the browser. There is no `url` when this install cannot
+    /// offer a link (no OAuth client or callback configured).
+    OAuth { url: Option<str> }
+    /// Paste a token or key; it goes to the gateway, never into a row.
+    ManualToken { placeholder: Option<str>, submit_label: Option<str> }
+    /// Carry a host-issued code to the other side (`/start CODE`).
+    Pairing { code: str, instructions: str, deep_link: Option<str> }
+    /// A vendor's own "link a device" steps.
+    DeviceLink {
+        instructions: str
+        code: Option<str>
+        /// The step needs what this card cannot show: a code to scan or a value
+        /// to type. The WebUI's card for the same gate draws it, so this one
+        /// hands off to the browser.
+        in_browser: bool
+    }
+    /// Account choice, setup or reauthorize: the generic card.
+    Other
+}
+
+/// The name people know a sign-in's service by: `github` is GitHub.
+pub fn service_name(provider: str) -> str {
+    if provider == "github" { return "GitHub" }
+    if provider == "nearai" { return "NEAR AI" }
+    capitalized(zlo.client.words.trim(provider.replace("_", " ").replace("-", " ")))
+}
+
+/// `s` with its first letter in upper case.
+priv fn capitalized(s: str) -> str {
+    let cut = zlo.client.words.char_start(s, 1) ?? s.len()
+    let out = std.text.upper(s[..cut])
+    out.push(s[cut..])
+    out
+}
+
+/// What the gateway says of a sign-in it knows nothing more about.
+priv const SAYS_NOTHING: str = "Authenticate to continue"
+
+/// Whether the link still works for a person who follows it at `now_ms`:
+/// signing in takes a moment, too.
+pub fn AuthCard.works_at(c: AuthCard, now_ms: i64) -> bool {
+    match c.expires_at { .Some(end) => now_ms + 60_000 < end, .None => true }
+}
+
+/// The card's title and line in a person's words: which account it is, and
+/// nothing where the gateway has nothing to add.
+priv fn told(card: AuthCard, move headline: str, move body: Option<str>) -> (str, Option<str>) {
+    let title = move headline
+    if title == "Authentication required" {
+        if card.provider is .Some(provider) { title = "Sign in to ${service_name(provider)}" }
+    }
+    let says = match body { .Some(b) => !b.starts_with(SAYS_NOTHING), .None => false }
+    (title, if says { move body } else { .None })
+}
+
+/// The card for a challenge, from either frame that carries one.
+priv fn auth_card(view: zlo.client.wire.AuthPromptContextView) -> AuthCard {
+    let challenge: AuthChallenge = match view.challenge_kind {
+        .Some(.OAuthUrl) => .OAuth { url: web_link(view.authorization_url) }
+        .Some(.ManualToken) => match view.connection {
+            .Some(c) => .ManualToken {
+                placeholder: zlo.client.words.some_words(c.input_placeholder),
+                submit_label: zlo.client.words.some_words(c.submit_label),
+            }
+            .None => .ManualToken { placeholder: .None, submit_label: .None }
+        }
+        .Some(.Pairing) => match view.pairing {
+            .Some(p) => .Pairing {
+                code: p.code.clone(),
+                instructions: p.instructions.clone(),
+                deep_link: web_link(p.deep_link),
+            }
+            .None => .Other
+        }
+        .Some(.DeviceLink) => match view.device_link {
+            .Some(link) => {
+                let code = zlo.client.words.some_words(link.code)
+                let in_browser = code.is_none() && link.step is .Display | .InputRequired
+                .DeviceLink { instructions: link.instructions.clone(), code, in_browser }
+            }
+            .None => .Other
+        }
+        .Some(.Other) | .None => .Other
+    }
+    let extension_id: Option<str> = .None
+    if view.connection is .Some(c) { extension_id = .Some(c.channel.clone()) }
+    if view.pairing is .Some(p) { extension_id = .Some(p.channel.clone()) }
+    if view.device_link is .Some(d) {
+        if d.extension_id is .Some(id) { extension_id = .Some(id.clone()) }
+    }
+    AuthCard {
+        provider: some_text(view.provider),
+        account_label: some_text(view.account_label),
+        extension_id: zlo.client.words.some_words(extension_id),
+        challenge,
+        expires_at: match view.expires_at { .Some(at) => .Some(at.ms), .None => .None },
+    }
+}
+
+priv fn some_text(o: Option<str>) -> Option<str> {
+    match o { .Some(s) => if s.is_empty() { .None } else { .Some(s.clone()) }, .None => .None }
+}
+
+/// A link the app may hand to the browser: http(s) only, so a crafted
+/// challenge can never make the app open a file or a custom scheme.
+priv fn web_link(raw: Option<str>) -> Option<str> {
+    let .Some(text) = raw else { return .None }
+    let url = zlo.client.words.trim(text)
+    let start = url[..url.floor_char_boundary(8)].clone()
+    if !std.text.eq_ignore_ascii_case(start, "https://") && (std.text.find_fold_from(start, "http://", 0) ?? 1) != 0 { return .None }
+    for c in url.chars() { if std.text.is_whitespace(c) { return .None } }
+    .Some(url.to_owned())
+}

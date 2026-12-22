@@ -1,0 +1,499 @@
+/// Stored messages, sends the timeline does not show yet, and local notes.
+namespace zlo.client.transcript
+
+/// The native agent's checklist capability: its result is a plan, drawn as the
+/// run's Tasks line rather than a tool row.
+pub const PLAN_UPDATE_CAPABILITY: str = "builtin.plan_update"
+
+/// Key prefix of the rows a fork shows from its source thread.
+pub const PREFIX_KEY: str = "src:"
+
+/// A stored tool preview (`capability_display_preview` content), as far as a
+/// tool card reads it.
+@derive(std.Json)
+priv struct StoredPreview {
+    invocation_id: Option<str>
+    capability_id: Option<str>
+    status: Option<str>
+    error_kind: Option<str>
+    title: Option<str>
+    input_summary: Option<str>
+    output_summary: Option<str>
+    output_preview: Option<str>
+    output_kind: Option<str>
+}
+
+/// The plan a `builtin.plan_update` preview carries, if it is one. A torn one
+/// falls back to a tool row.
+priv fn preview_plan(capability: str, kind: Option<str>, preview: Option<str>) -> Option<zlo.client.wire.AgentPlan> {
+    if capability != PLAN_UPDATE_CAPABILITY || (kind ?? "") != zlo.client.wire.AGENT_PLAN_OUTPUT_KIND { return .None }
+    let .Some(text) = preview else { return .None }
+    try { .Some(std.json.decode<zlo.client.wire.AgentPlan>(text)?) } catch { std.json.Bad { .. } => .None }
+}
+
+/// What a finished tool row says: what the output was when the backend
+/// described it, else what the call was. "json output" and "text output" name
+/// only the output's format, so the call's input reads instead, or nothing.
+priv fn tool_detail(output: Option<str>, input: Option<str>) -> Option<str> {
+    if output is .Some(o) {
+        let said = zlo.client.words.trim(o)
+        if said != "json output" && said != "text output" { return .Some(o.clone()) }
+    }
+    input.clone()
+}
+
+/// What a call that did not succeed came to: a "no" is not a failure.
+priv fn failed_status(error_kind: Option<str>) -> ToolStatus {
+    let kind: str = error_kind ?? ""
+    if kind == "gate_declined" { return .Declined }
+    // It runs again once the person has signed in.
+    if kind == "auth_required" { .Stopped } else { .Failed }
+}
+
+/// Replaces the stored part of the transcript with a freshly read page.
+pub fn Transcript.set_timeline(mut t: Transcript, move page: zlo.client.wire.TimelinePage, now_ms: i64) {
+    let zlo.client.wire.TimelinePage { messages, steer_marks, .. } = move page
+    // The typed marks win over the rows' own fields.
+    for mark in steer_marks {
+        let at = messages.find_index({ m => m.message_id == mark.message_id }) ?? continue
+        if mark.steer.is_some() { messages[at].steer = mark.steer.clone() }
+        if !mark.notices.is_empty() { messages[at].steer_notices = mark.notices.clone() }
+    }
+    messages.sort_by { a, b => a.sequence.cmp(b.sequence) }
+    // The backend renumbers a steer when the model reads it; show it when it
+    // was sent instead, if every row carries its send time.
+    if messages.all({ m => m.created_at.is_some() }) {
+        messages.sort_by { a, b => (a.at() ?? 0).cmp(b.at() ?? 0) }
+    }
+    for m in messages { if m.kind is .Known(.CapabilityDisplayPreview) { seed_tool(mut t, m, now_ms) } }
+    for m in messages { if m.kind is .Known(.ToolResultReference) { seed_fix(mut t, m, now_ms) } }
+
+    let before = std.mem.take(mut t.stored)
+    let was: std.Map<str, u64> = std.Map.with_capacity(before.len())
+    for i in 0..before.len() { was.insert(before[i].msg.message_id.clone(), i) }
+    t.stored.reserve(messages.len())
+    for m in move messages { t.stored.push(stored_of(mut t, move m)) }
+    reconcile_pending(mut t)
+    // A message that did not change keeps its revision, so its row stays.
+    let changed = before.len() != t.stored.len()
+    for i in 0..t.stored.len() {
+        t.stored[i].key = key_for(t, t.stored[i].msg.message_id)
+        let old = was.lookup_str(t.stored[i].msg.message_id)
+        if old is .Some(o) {
+            if before[o].key == t.stored[i].key && before[o].msg == t.stored[i].msg {
+                t.stored[i].rev = before[o].rev
+                if o != i { changed = true }
+                continue
+            }
+        }
+        t.stored[i].rev = fresh_rev(mut t)
+        changed = true
+    }
+    if changed { touch(mut t) }
+}
+
+priv fn stored_of(mut t: Transcript, move m: zlo.client.wire.TimelineMessage) -> Stored {
+    let role: Role = match m.kind {
+        .Known(.User) => .User
+        .Known(.Assistant) => .Assistant
+        .Known(.System) => .System
+        _ => .Hidden
+    }
+    let run = run_no_of(mut t, m.turn_run_id)
+    let s = Stored {
+        role, run, at: m.at(), visible: m.is_visible(), shown: .None, placed: .None, chips: [], scheduled: .None,
+        delegated: false, key: "", rev: 0, msg: move m,
+    }
+    if role is .Hidden || !s.visible { return s }
+    let shown = shown_text(s.msg)
+    if role is .User {
+        s.delegated = is_delegated_result(shown)
+        s.scheduled = scheduled_by(s.msg)
+        let uploads: Vec<AttachmentChip> = []
+        for a in s.msg.attachments {
+            uploads.push(AttachmentChip {
+                message_id: if a.storage_key.is_some() { .Some(s.msg.message_id.clone()) } else { .None },
+                id: a.id.clone(),
+                filename: a.filename.clone() ?? "attachment",
+                size: a.size_bytes,
+            })
+        }
+        let (placed, chips) = split_attached(shown, move uploads)
+        s.chips = move chips
+        if placed != shown { s.placed = .Some(placed) }
+    }
+    let raw: str = s.msg.content ?? ""
+    if raw != shown { s.shown = .Some(shown) }
+    s
+}
+
+/// A stored message as a person reads it.
+priv fn words_of(s: Stored) -> view str from { s } {
+    if s.shown is .Some(text) { return text }
+    match s.msg.content { .Some(text) => text, .None => "" }
+}
+
+/// The same, with an anchor at each file placed in it.
+priv fn placed_words(s: Stored) -> view str from { s } {
+    match s.placed { .Some(text) => text, .None => words_of(s) }
+}
+
+/// A stored tool preview becomes a tool card, unless the live stream already
+/// drew it.
+priv fn seed_tool(mut t: Transcript, m: zlo.client.wire.TimelineMessage, now_ms: i64) {
+    let .Some(content) = m.content else { return }
+    let v = try { std.json.decode<StoredPreview>(content)? } catch { std.json.Bad { .. } => return }
+    let .Some(named) = v.invocation_id else { return }
+    let invocation = named.clone()
+    let run = run_no_of(mut t, m.turn_run_id)
+    // A stored CLI call is keyed by its row (unique across a stitched thread's
+    // segments), and gives way to the live rows of its run.
+    if invocation.starts_with("j:") {
+        for e in t.live { if e.item is .Tool { .. } && !e.journal && e.run.is_some() && e.run == run { return } }
+        invocation = "j:${m.message_id}"
+    }
+    let capability: str = v.capability_id ?? ""
+    if preview_plan(capability, v.output_kind, v.output_preview) is .Some(plan) {
+        let at = place(mut t, "plan:$invocation", run, .Plan(plan.clone()), now_ms)
+        set_entry_time(mut t, at, m.at())
+        return
+    }
+    let key = "tool:$invocation"
+    note_delegate_result(mut t, key, capability, v.output_preview)
+    let word: str = v.status ?? ""
+    let status: ToolStatus = if word == "completed" {
+        .Completed
+    } else if word == "failed" {
+        failed_status(v.error_kind)
+    } else if word == "killed" {
+        .Stopped
+    } else {
+        .Running
+    }
+    let detail = tool_detail(v.output_summary, v.input_summary)
+    // A card the stream drew keeps its place; the stored row settles it when
+    // the stream missed the completion. The stream may have brought it late: it
+    // ran no later than it was stored.
+    if entry_at(t, key) is .Some(at) {
+        if m.at() is .Some(ms) { set_entry_time(mut t, at, .Some(std.num.min<i64>(t.live[at].at, ms))) }
+        if status is .Running { return }
+        let .Tool { title, detail: old_detail, status: old_status } = t.live[at].item else { return }
+        if old_status == status && (detail.is_none() || old_detail == detail) { return }
+        let settled = Live.Tool {
+            title: title.clone(),
+            detail: if detail.is_some() { move detail } else { old_detail.clone() },
+            status,
+        }
+        t.live[at].item = move settled
+        t.live[at].rev = fresh_rev(mut t)
+        touch(mut t)
+        return
+    }
+    let title = v.title.clone() ?? (v.capability_id.clone() ?? "tool")
+    let at = place_tool(mut t, invocation, run, title, move detail, status, now_ms)
+    set_entry_time(mut t, at, m.at())
+}
+
+/// A stored tool result carrying a host-authored setup remedy becomes a fix-it
+/// line among its run's work (after the calls already drawn).
+///
+/// The stored result names no invocation, so which call it answers is never
+/// certain. The line points at a plugin only when it cannot be the wrong one:
+/// every failed call of the run went to the same, known extension. Otherwise it
+/// shows the remedy without a button.
+priv fn seed_fix(mut t: Transcript, m: zlo.client.wire.TimelineMessage, now_ms: i64) {
+    let .Some(content) = m.content else { return }
+    let text = host_remediation(content) ?? return
+    let run = run_no_of(mut t, m.turn_run_id)
+    let extension: Option<str> = .None
+    let first = true
+    for e in t.live {
+        if e.run != run || !(e.item is .Tool { status: .Failed, .. }) { continue }
+        let went_to = t.tool_extensions.lookup_str(e.key)
+        if first {
+            extension = went_to
+            first = false
+        } else if went_to != extension {
+            extension = .None
+            break
+        }
+    }
+    let at = place(mut t, "fix:${m.message_id}", run, .FixIt { text, extension }, now_ms)
+    set_entry_time(mut t, at, m.at())
+}
+
+/// The fork's source conversation, shown above this thread's own messages.
+pub fn Transcript.set_prefix(mut t: Transcript, messages: Vec<zlo.client.wire.TimelineMessage>) {
+    let rows: Vec<Row> = []
+    borrowed_rows(messages, PREFIX_KEY, mut rows)
+    if messages.find_index({ m => m.is_visible() }).is_some() {
+        rows.push(.System { key: "${PREFIX_KEY}divider", text: "Forked here" })
+    }
+    if rows == t.prefix { return }
+    t.prefix = move rows
+    t.borrowed_rev += 1
+    touch(mut t)
+}
+
+/// Hides stored messages older than `cutoff_ms`: for an embedded native-fork
+/// side chat whose parent conversation is already visible beside it.
+pub fn Transcript.set_hide_before_ms(mut t: Transcript, cutoff_ms: Option<i64>) {
+    if t.hide_before_ms == cutoff_ms { return }
+    t.hide_before_ms = cutoff_ms
+    touch(mut t)
+}
+
+/// The forks merged back into this thread, in the order they arrived.
+pub fn Transcript.set_merges(mut t: Transcript, merges: Vec<MergedFork>) {
+    let next: Vec<Merge> = []
+    for m in merges {
+        let key = "${PREFIX_KEY}merge:${m.at}:"
+        let rows: Vec<Row> = [.System { key: "${key}head", text: "Merged back from ${m.title}" }]
+        borrowed_rows(m.messages, key, mut rows)
+        if m.pending { rows.push(.System { key: "${key}tail", text: "Goes along with your next message" }) }
+        next.push(Merge { at: m.at, rows })
+    }
+    let same = next.len() == t.merges.len()
+    for i in 0..next.len() { same = same && t.merges[i].at == next[i].at && t.merges[i].rows == next[i].rows }
+    if same { return }
+    t.merges = move next
+    t.borrowed_rev += 1
+    touch(mut t)
+}
+
+/// Drops each optimistic message once its server copy is in the timeline.
+/// Accepting a send is not enough: a CLI runtime writes the person's message
+/// into history later, and the bubble must not vanish meanwhile.
+priv fn reconcile_pending(mut t: Transcript) {
+    if t.pending.is_empty() { return }
+    let claimed: Vec<bool> = Vec.filled(t.stored.len(), false)
+    let waiting = std.mem.take(mut t.pending)
+    for p in move waiting {
+        if stand_in(t, p, claimed) is .Some(ix) {
+            claimed[ix] = true
+            t.sent_keys.insert(t.stored[ix].msg.message_id.clone(), pending_key(p.id))
+            touch(mut t)
+            continue
+        }
+        // Its run ended and the timeline has no row of it: the notice or the
+        // queue stands for it.
+        let run_ended = match p.run { .Some(no) => t.runs[no].settled, .None => false }
+        if p.steer_id.is_some() && run_ended {
+            touch(mut t)
+            continue
+        }
+        t.pending.push(move p)
+    }
+}
+
+/// The stored message that is the server's copy of `p`.
+priv fn stand_in(t: Transcript, p: PendingUser, claimed: Vec<bool>) -> Option<u64> {
+    // The engine's steer id names its row outright, and only it: a steer never
+    // claims another message's row.
+    if p.steer_id is .Some(id) {
+        for i in 0..t.stored.len() {
+            let m = t.stored[i].msg
+            if claimed[i] { continue }
+            if m.message_id == id || (m.steer_id ?? "") == id { return .Some(i) }
+            if m.steer is .Some(s) { if s.id == id { return .Some(i) } }
+        }
+        return .None
+    }
+    let typed = zlo.client.words.trim(p.text)
+    let any: Option<u64> = .None
+    for i in 0..t.stored.len() {
+        let s = t.stored[i]
+        if !(s.role is .User) || claimed[i] { continue }
+        if p.after is .Some(after) { if s.msg.sequence <= after { continue } }
+        // A steer's row is its alone: no other message stands for it. A steer
+        // an engine that names no steers took is known by its words.
+        if p.steer.is_none() && (s.msg.steer_id.is_some() || s.msg.steer.is_some()) { continue }
+        let content: str = s.msg.content ?? ""
+        if is_delegated_result(content) { continue }
+        // Prefer the copy with the same text.
+        if zlo.client.words.trim(shown_text(s.msg)) == typed { return .Some(i) }
+        if typed.len() == 0 && content == zlo.client.wire.ATTACHMENTS_ONLY_CONTENT { return .Some(i) }
+        if any.is_none() { any = .Some(i) }
+    }
+    // Once accepted, any newer message of the person stands for it: the gateway
+    // may reword.
+    if p.acked && p.steer.is_none() { any } else { .None }
+}
+
+priv fn pending_key(id: u64) -> str { "pending:$id" }
+
+/// Shows a message at once while the send is in flight, `files` being the names
+/// of what goes with it. The id names it in the calls below; its row key stays
+/// when the server copy takes over, so it is unique across views too, unless
+/// two of them send in the same millisecond.
+pub fn Transcript.push_pending_user(mut t: Transcript, text: str, files: Vec<str>, now_ms: i64) -> u64 {
+    let id = std.num.max<u64>(t.last_pending + 1, now_ms.to_u64().wrapping_mul(1000))
+    t.last_pending = id
+    let chips: Vec<AttachmentChip> = []
+    for i in 0..files.len() { chips.push(AttachmentChip { id: "$i", filename: files[i].clone() }) }
+    let after: Option<u64> = .None
+    for s in t.stored { after = .Some(std.num.max<u64>(after ?? 0, s.msg.sequence)) }
+    t.pending.push(PendingUser {
+        id, steer_id: .None, text: text.clone(), acked: false, chips, after, steer: .None, sent_ms: now_ms, run: .None,
+    })
+    touch(mut t)
+    id
+}
+
+priv fn pending_at(t: Transcript, id: u64) -> Option<u64> { t.pending.find_index { p => p.id == id } }
+
+/// Notes the engine's id for pending message `id` (the ack's `steer_id`).
+pub fn Transcript.set_pending_steer_id(mut t: Transcript, id: u64, steer_id: Option<str>) {
+    let at = pending_at(t, id) ?? return
+    t.pending[at].steer_id = steer_id.clone()
+    t.pending[at].run = t.latest_run
+}
+
+/// Marks pending message `id` as a steer of the running turn (`Some(waiting)`),
+/// or as the start of its own turn.
+pub fn Transcript.set_pending_steer(mut t: Transcript, id: u64, steer: Option<bool>) {
+    let at = pending_at(t, id) ?? return
+    t.pending[at].steer = steer
+    touch(mut t)
+}
+
+/// The gateway accepted pending message `id`.
+pub fn Transcript.ack_pending_user(mut t: Transcript, id: u64) {
+    let at = pending_at(t, id) ?? return
+    t.pending[at].acked = true
+    touch(mut t)
+}
+
+/// Pending message `id` was not sent after all.
+pub fn Transcript.drop_pending_user(mut t: Transcript, id: u64) {
+    t.pending.retain { p => p.id != id }
+    touch(mut t)
+}
+
+/// The row key of stored message `message_id`.
+pub fn Transcript.key_of_message(t: Transcript, message_id: str) -> str { key_for(t, message_id) }
+
+priv fn key_for(t: Transcript, message_id: str) -> str { t.sent_keys.lookup_str(message_id) ?? "msg:$message_id" }
+
+/// Shows a slash command and its answer in the transcript.
+pub fn Transcript.push_command(mut t: Transcript, input: str, outcome: zlo.client.wire.CommandOutcome) {
+    if outcome.result is .Some(r) {
+        push_note(mut t, input, r.title, r.fields.clone(), r.lines.clone(), false)
+    } else if outcome.rejection is .Some(r) {
+        push_note(mut t, input, "", [], [r.message.clone()], true)
+    } else {
+        push_note(mut t, input, "", [], [], false)
+    }
+}
+
+/// Shows a slash command that got no answer, and why.
+pub fn Transcript.push_command_failure(mut t: Transcript, input: str, message: str) {
+    push_note(mut t, input, "", [], [message.clone()], true)
+}
+
+priv fn push_note(
+    mut t: Transcript, input: str, title: str, move fields: Vec<zlo.client.wire.CommandField>, move lines: Vec<str>,
+    failed: bool,
+) {
+    t.tick += 1
+    let after: u64 = 0
+    for s in t.stored { if s.visible { after = std.num.max<u64>(after, s.msg.sequence) } }
+    let row = Row.Command {
+        key: "cmd:${t.tick}", input: input.clone(), title: title.clone(), fields, lines, failed,
+    }
+    t.notes.push(Note { after, row })
+    touch(mut t)
+}
+
+/// When the newest stored prompt of the person's was sent.
+pub fn Transcript.last_prompt_sent_ms(t: Transcript) -> Option<i64> {
+    let i = t.stored.len()
+    while i > 0 {
+        i -= 1
+        if t.stored[i].role is .User { return t.stored[i].at }
+    }
+    .None
+}
+
+/// The prompts that started the stored turns, oldest first. A run's later
+/// messages are steers and are left out, as are prompts with no stored time and
+/// the engine's own result turns.
+pub fn Transcript.prompts(t: Transcript) -> Vec<Prompt> {
+    let started: Vec<bool> = Vec.filled(t.runs.len(), false)
+    let out: Vec<Prompt> = []
+    for s in t.stored {
+        if !(s.role is .User) || !s.visible || s.delegated { continue }
+        if s.run is .Some(no) {
+            if started[no] { continue }
+            started[no] = true
+        }
+        if s.at is .Some(sent_ms) {
+            out.push(Prompt { message_id: s.msg.message_id.clone(), text: words_of(s).to_owned(), sent_ms })
+        }
+    }
+    out
+}
+
+/// How long each settled turn worked, by its prompt row's key: from the prompt
+/// to the run's last row, stored or live. The running turn has no length yet
+/// and is left out.
+pub fn Transcript.turn_spans(t: Transcript) -> std.Map<str, i64> {
+    // Stored times are the runtime's own; a live entry's is when this view
+    // first saw it (late for a replayed frame), so it only stands in for a run
+    // with no stored time past its prompt.
+    let stored: Vec<Option<i64>> = Vec.filled(t.runs.len(), .None)
+    let seen: Vec<Option<i64>> = Vec.filled(t.runs.len(), .None)
+    for s in t.stored {
+        if s.run is .Some(no) { if s.at is .Some(at) { stored[no] = .Some(std.num.max<i64>(stored[no] ?? at, at)) } }
+    }
+    for e in t.live {
+        // Not a stored call's: its time, if it has one, is stored.
+        if e.journal { continue }
+        if e.run is .Some(no) { seen[no] = .Some(std.num.max<i64>(seen[no] ?? e.at, e.at)) }
+    }
+    let active = active_no(t)
+    let started: Vec<bool> = Vec.filled(t.runs.len(), false)
+    let spans: std.Map<str, i64> = std.Map.new()
+    for s in t.stored {
+        if !(s.role is .User) || !s.visible { continue }
+        let .Some(no) = s.run else { continue }
+        // A run's later messages of the person's are steers: the turn is timed
+        // from the prompt that started it.
+        let steer = started[no]
+        started[no] = true
+        if steer || active == .Some(no) { continue }
+        let .Some(sent) = s.at else { continue }
+        let end = if (stored[no] ?? sent) > sent { stored[no] } else { seen[no] }
+        if (end ?? sent) > sent { spans.insert(s.key.clone(), (end ?? sent) - sent) }
+    }
+    spans
+}
+
+/// Whether the running turn's prompt is among the rows: one sent from this
+/// view, or the newest stored message of the person's belongs to the run (or
+/// has no run yet). False while a run started elsewhere waits for its prompt to
+/// load, so the turn before it is not taken for the live one. Any stored
+/// message of the run counts, not just the newest: a CLI steer is stored under
+/// the steer's own id.
+pub fn Transcript.shows_running_prompt(t: Transcript) -> bool {
+    let .Some(active) = active_no(t) else { return true }
+    if t.pending.find_index({ p => p.steer.is_none() }).is_some() { return true }
+    let newest = true
+    let i = t.stored.len()
+    while i > 0 {
+        i -= 1
+        let s = t.stored[i]
+        if !(s.role is .User) || !s.visible { continue }
+        if newest && s.run.is_none() { return true }
+        newest = false
+        if s.run == .Some(active) { return true }
+    }
+    newest
+}
+
+/// The text of stored message `message_id`, for finding the row it draws as
+/// when that row kept the key of the live text it replaced.
+pub fn Transcript.message_text(t: Transcript, message_id: str) -> Option<str> {
+    for s in t.stored { if s.msg.message_id == message_id { return s.msg.content.clone() } }
+    .None
+}
