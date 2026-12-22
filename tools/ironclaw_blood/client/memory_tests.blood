@@ -1,0 +1,56 @@
+namespace zlo.client.memory
+
+test "params are skipped when empty and encoded when set" {
+    let url = "/x"
+    push_param(mut url, "profile_id", .None)
+    push_param(mut url, "container", .Some(""))
+    assert url == "/x"
+    push_param(mut url, "profile_id", .Some("work"))
+    push_param(mut url, "container", .Some("a b"))
+    assert url == "/x?profile_id=work&container=a%20b"
+}
+
+test "documents and searches decode as the engine sends them" {
+    let t = std.json.decode<MemoryTreeResponse>(r#"{"available":true,"documents":[{"kind":"note","path":"threads/a.md"},{"kind":"daily_log","path":"daily/2026-11-03.md"},{"kind":"dream","path":"x"}]}"#)?
+    assert t.available && t.documents[1].kind.known() == .Some(.DailyLog) && t.documents[2].kind.known() is .None
+    let w = std.json.decode<MemoryWriteResponse>(r##"{"outcome":"written","document":{"path":"notes/a.md","kind":"note","content":"# Hi","content_hash":"sha256:22","word_count":2,"provenance":{"version_count":0}}}"##)?
+    assert w.outcome.known() == .Some(.Written) && w.document is .Some(d) && d.content_hash == "sha256:22" && d.provenance.last_changed_by is .None
+    assert std.json.decode<MemoryWriteResponse>(r#"{"outcome":"conflict"}"#)?.outcome.known() == .Some(.Conflict)
+    let s = std.json.decode<MemorySearchResponse>(r#"{"hits":[{"path":"notes/a.md","score":0.9838709831237793,"snippet":"readings"}],"query":"readings"}"#)?
+    assert s.hits[0].score > 0.98 && s.hits[0].path == "notes/a.md"
+}
+
+test "supermemory and hooks decode as the engine sends them" {
+    let s = std.json.decode<SupermemoryStatus>(r#"{"active":false,"auto_capture":true,"auto_recall":true,"available":true,"binding":{"origin":"default","primary_container":"ironclaw","read_containers":[]},"key_configured":false}"#)?
+    assert s.binding is .Some(b) && b.origin.known() == .Some(.Default) && !s.key_configured
+    let h = std.json.decode<HookCatalog>(r#"{"framework_enabled":false,"hooks":[{"enabled":false,"id":"memory.scheduled_ops.after_turn","name":"Memory upkeep","note":"Off.","owner":"ironclaw_assistant","points":["after_turn"],"source":"builtin","trust_class":"self_authored"}],"third_party_enabled":false,"toggle_supported":false}"#)?
+    assert h.hooks[0].source.known() == .Some(.Builtin) && h.hooks[0].trust_class.known() == .Some(.SelfAuthored) && h.hooks[0].points == ["after_turn"]
+}
+
+test "the memory calls hit their routes" {
+    provide { zlo.client.fake.Loopback } {
+        let c = zlo.client.fake.client()?
+        let port = std.sync.Channel.new<u16>(1)
+        let seen = scope {
+            let t = fork { zlo.client.fake.run(port, [
+                zlo.client.fake.route("/documents/archive ", 200, r#"{"outcome":"archived","archived_path":"archive/a"}"#),
+                zlo.client.fake.route("/supermemory/documents/delete ", 200, r#"{"id":"d","verified":true}"#),
+                zlo.client.fake.route("/supermemory/documents?", 200, r#"{"container":"c","documents":[],"page":2}"#),
+                zlo.client.fake.route("/memories/forget ", 200, r#"{"id":"m","forgotten":true}"#),
+                zlo.client.fake.route("POST /api/webchat/v2/memory/documents ", 200, r#"{"outcome":"conflict"}"#),
+            ]) }
+            c.conn.base_url = zlo.client.fake.ready(port)
+            assert (try write(c, "a.md", "x", .None)).is_ok() && (try write(c, "a.md", "x", .Some("h"))).is_ok()
+            assert (try archive(c, "a.md", "h")).ok() is .Some(r) && r.outcome.known() == .Some(.Archived)
+            assert (try supermemory_documents(c, .Some("work"), .None, 2)).is_ok()
+            assert (try supermemory_delete_document(c, .None, "d")).is_ok()
+            assert (try supermemory_forget(c, .Some("work"), "c", "m")).ok() is .Some(r) && r.forgotten
+            zlo.client.fake.stop(c)
+            std.tasks.Task.join_ok(move t)
+        }
+        std.sync.Channel.release(move port)
+        assert seen[0].body == r#"{"path":"a.md","content":"x"}"# && seen[1].body == r#"{"path":"a.md","content":"x","expected_content_hash":"h"}"#
+        assert seen[3].line == "GET /api/webchat/v2/memory/supermemory/documents?page=2&profile_id=work HTTP/1.1"
+        assert seen[4].body == r#"{"id":"d"}"# && seen[5].body == r#"{"profile_id":"work","container":"c","id":"m"}"#
+    }
+}

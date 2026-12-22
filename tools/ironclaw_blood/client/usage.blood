@@ -1,0 +1,327 @@
+/// Usage: subscription windows, what the coding CLIs spent, and one thread's
+/// context and speed.
+namespace zlo.client.usage
+
+// --- subscription windows ---
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum UsageStatus {
+    Ok
+    /// Not logged in, or no key stored, on that computer.
+    NotConfigured
+    /// The CLI that owns the token has to refresh it.
+    Unauthorized
+    /// The last good windows (if any) are kept.
+    RateLimited
+    Error
+}
+
+/// One limit window, e.g. a 5-hour session or a monthly quota.
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, std.Eq, std.Show)
+pub struct UsageWindow {
+    /// `five_hour`, `seven_day`, `tokens`, …
+    pub id: str
+    pub label: str
+    /// 0 to 100.
+    pub used_percent: f64
+    pub resets_at: Option<i64> = .None
+    pub window_minutes: Option<u32> = .None
+}
+
+/// One provider account: its windows, or why there are none.
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, std.Eq)
+pub struct ProviderUsage {
+    pub provider: str
+    pub label: str
+    pub status: zlo.client.Maybe<UsageStatus>
+    /// Why, when `status` is not `Ok`.
+    pub message: Option<str> = .None
+    pub windows: Vec<UsageWindow> = []
+    pub fetched_at: Option<i64> = .None
+    /// As the provider names it (`max`, `pro`, `plus`).
+    pub plan: Option<str> = .None
+    /// One more line about the account, e.g. spare reset credits.
+    pub detail: Option<str> = .None
+}
+
+@derive(std.Json, std.Eq)
+pub struct UsageReport { pub providers: Vec<ProviderUsage> }
+
+// --- what the CLIs spent ---
+
+/// Cached and cache-creation input are apart from uncached input (the three add
+/// up); reasoning is part of the output.
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, Copy, Eq, Show)
+pub struct UsageTokenTotals {
+    pub uncached_input_tokens: u64 = 0
+    pub cached_input_tokens: u64 = 0
+    pub cache_creation_tokens: u64 = 0
+    pub output_tokens: u64 = 0
+    pub reasoning_tokens: u64 = 0
+}
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum UsageCostSource { ProviderReported, ModelPriced, Unpriced }
+
+/// One day of one provider's model.
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, std.Eq)
+pub struct UsageBucket {
+    /// `YYYY-MM-DD`, in that computer's zone.
+    pub day: str
+    pub provider: str
+    pub model: str
+    pub totals: UsageTokenTotals
+    /// At list prices, or what the CLI reported when it did.
+    pub cost_usd: f64
+    /// What the cached input saved.
+    pub cache_savings_usd: f64
+    pub cost_source: zlo.client.Maybe<UsageCostSource>
+    pub records: u32
+    pub unpriced_records: u32
+    pub sessions: u32
+}
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum UsageSourceStatus {
+    Ok
+    /// No transcripts on that computer.
+    Missing
+    /// Some files could not be read.
+    Partial
+    Failed
+}
+
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, std.Eq)
+pub struct UsageHistorySource {
+    pub provider: str
+    pub label: str
+    pub status: zlo.client.Maybe<UsageSourceStatus>
+    pub scanned_files: u32
+    /// Of the whole period; the buckets' counts overlap across days.
+    pub distinct_sessions: u32
+    pub message: Option<str> = .None
+}
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum UsagePricingStatus { Fresh, Cached, Unavailable }
+
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, std.Eq)
+pub struct UsagePricing {
+    pub status: zlo.client.Maybe<UsagePricingStatus>
+    pub fetched_at: Option<i64> = .None
+    pub known_models: u32
+}
+
+/// One `/compact` a Claude CLI thread ran while it was idle.
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, std.Eq, std.Show)
+pub struct UsageCompaction {
+    pub at: i64
+    /// The account it ran on (`claude-cli`, `claude-cli-2`).
+    pub provider: str
+    pub thread_id: str
+    pub model: Option<str> = .None
+    /// Context before and after, when the CLI said.
+    pub tokens_before: Option<u64> = .None
+    pub tokens_after: Option<u64> = .None
+    /// The CLI's own estimate, at API prices.
+    pub cost_usd: f64 = 0.0
+    pub input_tokens: u64 = 0
+    pub cache_read_tokens: u64 = 0
+    pub cache_creation_tokens: u64 = 0
+    pub output_tokens: u64 = 0
+    pub ok: bool
+    pub error: Option<str> = .None
+}
+
+/// What the coding CLIs on that computer spent, read from their own transcripts.
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, std.Eq)
+pub struct UsageHistory {
+    pub since_day: str
+    pub until_day: str
+    pub read_at: i64
+    pub scan_ms: u64
+    pub buckets: Vec<UsageBucket> = []
+    pub sources: Vec<UsageHistorySource> = []
+    pub pricing: UsagePricing
+    /// Newest first.
+    pub compactions: Vec<UsageCompaction> = []
+}
+
+// --- one thread ---
+
+/// A thread's latest context use, speed and cache hits. Every number may be
+/// missing: a runtime may not say, or no turn has ended yet.
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, std.Eq, std.Show)
+pub struct ThreadTelemetry {
+    pub thread_id: str
+    pub runtime_id: str = ""
+    pub provider: Option<str> = .None
+    pub model: Option<str> = .None
+    pub context_used: Option<u64> = .None
+    pub context_max: Option<u64> = .None
+    pub context_pct: Option<f64> = .None
+    pub tps: Option<f64> = .None
+    pub cache_hit_rate: Option<f64> = .None
+    pub updated_at: Option<i64> = .None
+}
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Ord, Show)
+pub enum ContextCategory {
+    /// The base system prompt and the profile's SOUL.
+    SystemPrompt
+    /// Skills, delegation, reply visuals, AGENTS.md.
+    Instructions
+    ToolDefinitions
+    UserMessages
+    AssistantMessages
+    ToolResults
+    CompactionSummaries
+    Attachments
+    /// Counted by the provider and by nothing above (a CLI's own system prompt
+    /// and tools).
+    Unattributed
+}
+
+@derive(std.Json, std.Eq)
+pub struct ContextCategoryUsage {
+    pub category: zlo.client.Maybe<ContextCategory>
+    pub tokens: u64
+}
+
+@std.Json(tag: "kind", rename_all: "snake_case")
+@derive(std.Json, std.Eq, std.Show)
+pub enum ContextToolOwner {
+    Builtin
+    Mcp { name: str }
+    Extension { name: str }
+}
+
+@derive(std.Json, std.Eq)
+pub struct ContextToolOwnerUsage {
+    pub owner: zlo.client.Maybe<ContextToolOwner>
+    pub tokens: u64
+    pub tools: u32
+}
+
+/// Where `used` comes from: the provider's own count, or an estimate.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum ContextSource { Provider, Estimated }
+
+/// The meter's state: a warning from 80 % of the window, exceeded from 100 %.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum ContextLevel { Normal, Warning, Exceeded }
+
+/// `Normal` when the window is unknown.
+pub fn ContextLevel.of(used: u64, max: Option<u64>) -> ContextLevel {
+    let window = max ?? 0
+    if window == 0 { return .Normal }
+    if used >= window { return .Exceeded }
+    if used.to_f64() >= window.to_f64() * 0.8 { .Warning } else { .Normal }
+}
+
+/// What fills a thread's context window. The categories always add up to
+/// `used`.
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, std.Eq)
+pub struct ThreadContextReport {
+    pub thread_id: str
+    pub runtime_id: str
+    pub used: u64
+    pub max: Option<u64> = .None
+    pub level: zlo.client.Maybe<ContextLevel>
+    pub source: zlo.client.Maybe<ContextSource>
+    pub categories: Vec<ContextCategoryUsage>
+    /// Tool definitions by who brings them, largest first.
+    pub tool_owners: Vec<ContextToolOwnerUsage>
+    /// The message that compacts this thread, when its runtime has one.
+    pub compact_prompt: Option<str> = .None
+    /// The runtime compacts by itself near the limit.
+    pub auto_compacts: bool
+    pub updated_at: Option<i64> = .None
+}
+
+// --- the calls ---
+
+pub fn report(c: zlo.client.Client) -> UsageReport needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get("${zlo.client.V2}/usage")?
+}
+
+/// The last `days` days, today included.
+pub fn history(c: zlo.client.Client, days: u32) -> UsageHistory needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get("${zlo.client.V2}/usage/history?days=${days}")?
+}
+
+/// `GET path`, or nothing when the engine has no such route (an older one) or
+/// knows nothing about the thread yet.
+priv fn get_known<T: std.Json>(c: zlo.client.Client, path: str) -> Option<T> needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    try { .Some(c.get<T>(path)?) } catch {
+        f => {
+            if !f.is_not_found() { fail f.clone() }
+            .None
+        }
+    }
+}
+
+pub fn thread_telemetry(c: zlo.client.Client, thread_id: str) -> Option<ThreadTelemetry>
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    get_known(c, "${zlo.client.V2}/threads/${zlo.client.seg(thread_id)}/telemetry")?
+}
+
+pub fn thread_context(c: zlo.client.Client, thread_id: str) -> Option<ThreadContextReport>
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    get_known(c, "${zlo.client.V2}/threads/${zlo.client.seg(thread_id)}/context")?
+}
+
+@std.Json(rename_all: "camelCase")
+@derive(std.Json)
+priv struct IdleCompactView { idle_compact: zlo.client.Json = zlo.client.Json {} }
+
+@derive(std.Json)
+priv struct Threads { threads: Vec<ThreadId> }
+
+@derive(std.Json)
+priv struct ThreadId { thread_id: str }
+
+@derive(std.Json, Copy)
+priv struct IdleCompactBody { idle_compact: bool }
+
+/// Whether idle Claude CLI threads compact themselves.
+pub fn idle_compact(c: zlo.client.Client) -> bool needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get<IdleCompactView>("${zlo.client.V2}/providers")?.idle_compact.read<bool>() ?? false
+}
+
+/// Switches that; answers what is stored. The setting is saved through the route
+/// of one of the person's threads, so it needs one the engine knows.
+pub fn set_idle_compact(c: zlo.client.Client, enabled: bool) -> bool needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let page = c.get<Threads>("${zlo.client.V2}/threads?limit=20")?
+    for t in page.threads {
+        let path = "${zlo.client.V2}/threads/${zlo.client.seg(t.thread_id)}/route"
+        // Only a thread the engine does not know moves on to the next one.
+        let stored: Option<bool> = try {
+            c.post<IdleCompactBody, IdleCompactView>(path, IdleCompactBody { idle_compact: enabled })?.idle_compact.read<bool>()
+        } catch {
+            f => {
+                if !f.is_not_found() { fail f.clone() }
+                .None
+            }
+        }
+        if stored is .Some(now) { return now }
+    }
+    fail zlo.client.Failure.config("Start a chat first: the setting is saved through one of your threads.")
+}

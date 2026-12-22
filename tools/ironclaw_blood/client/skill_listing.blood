@@ -1,0 +1,86 @@
+/// How each skill is listed to the models, and its pin. Read leniently: the
+/// Skills page shows this beside the skills themselves, so a listing from a
+/// newer or older engine loses only what cannot be read, never the page.
+namespace zlo.client.skill_listing
+
+/// How a skill is listed to the model; also the listing a pin forces.
+@derive(Copy, Eq, Show)
+pub enum RebornSkillListingState {
+    /// Name and description.
+    Full
+    NameOnly
+    Off
+}
+
+/// By hand for one reason: a pin was once sent as `always_full`.
+impl std.Json for RebornSkillListingState {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        std.json.put_str(mut out, mut at, match x { .Full => "full", .NameOnly => "name_only", .Off => "off" })
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let from = at
+        let word: str = std.Json.from_json_at(bytes, mut at, depth)?
+        match word {
+            "full" | "always_full" => .Full
+            "name_only" => .NameOnly
+            "off" => .Off
+            _ => fail std.json.Bad { at: from, field: .None, expected: "a skill listing", found: .Str }
+        }
+    }
+    fn absent() -> Self fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "a skill listing", found: .Missing }
+    }
+}
+
+/// One skill across every source that offered it.
+@derive(std.Json, std.Eq, std.Show)
+pub struct RebornSkillListingEntry {
+    pub name: str
+    /// Uses across every source.
+    pub uses: u64 = 0
+    /// Unix ms; nothing when never used.
+    pub last_used_ms: Option<u64> = .None
+    pub listing: RebornSkillListingState
+    pub pin: Option<RebornSkillListingState> = .None
+    /// `harness` (ZLO's own agent loop) or `cli:<runtime id>`.
+    pub sources: Vec<str> = []
+}
+
+@derive(std.Eq, std.Show)
+pub struct RebornSkillListingResponse {
+    /// False when this engine does not manage listings: every skill is listed in
+    /// full, and pins cannot be set.
+    pub managed: bool = false
+    pub skills: Vec<RebornSkillListingEntry> = []
+}
+
+@derive(std.Json)
+priv struct RawListing { managed: zlo.client.Json = zlo.client.Json {}, skills: zlo.client.Json = zlo.client.Json {} }
+
+/// The listing as far as this version reads it. A skill it cannot read (no name,
+/// or a listing or pin it does not know) is left out on its own. Without a
+/// readable `managed` the engine is taken not to manage listings.
+priv fn lenient_listing(raw: RawListing) -> RebornSkillListingResponse {
+    let skills = raw.skills.read<zlo.client.Items<RebornSkillListingEntry>>() ?? zlo.client.Items {}
+    RebornSkillListingResponse { managed: raw.managed.read<bool>() ?? false, skills: skills.list }
+}
+
+/// How each skill is listed to the models, by which source, with its uses and
+/// pin.
+pub fn read(c: zlo.client.Client) -> RebornSkillListingResponse needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    lenient_listing(c.get<RawListing>("${zlo.client.V2}/skill-listing")?)
+}
+
+@derive(std.Json, Copy)
+priv struct PinBody { pin: Option<RebornSkillListingState> }
+
+/// Pins how one skill is listed (nothing: back to automatic); answers with the
+/// listing as stored.
+pub fn set_pin(c: zlo.client.Client, name: str, pin: Option<RebornSkillListingState>) -> RebornSkillListingResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let raw: RawListing = zlo.client.put_json(c, "${zlo.client.V2}/skill-listing/${zlo.client.seg(name)}/pin", PinBody { pin })?
+    lenient_listing(raw)
+}

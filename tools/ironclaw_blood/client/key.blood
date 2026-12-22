@@ -1,0 +1,101 @@
+/// Settings, Keys: the keys the engine's own services need (operator only), and
+/// the local knowledge wiki. A key goes up when it is set and never comes back.
+namespace zlo.client.key
+
+/// Whether a stored key was proven to work.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum ServiceKeyCheck {
+    /// The service accepted it.
+    Verified
+    /// The service could not be reached; the key is stored untested.
+    Unverified
+    /// Nothing can check this key.
+    NotChecked
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct ServiceKeyStatus {
+    pub id: str
+    pub label: str
+    /// What turns on once the key is stored.
+    pub purpose: str
+    pub docs_url: Option<str> = .None
+    pub stored: bool
+    /// Another agent tool on that computer holds a copy ("Hermes (10
+    /// profiles)"), and none, or another one, is stored here.
+    pub import_from: Option<str> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct ServiceKeysListResponse { pub keys: Vec<ServiceKeyStatus> }
+
+/// Holds a key: it has no `Show`.
+@derive(std.Json)
+priv struct ServiceKeySetRequest { id: str, value: str }
+
+@derive(std.Json)
+priv struct ServiceKeyIdRequest { id: str }
+
+@derive(std.Json, std.Eq)
+pub struct ServiceKeySetResponse {
+    pub id: str
+    /// Read back after the write.
+    pub stored: bool
+    pub check: zlo.client.Maybe<ServiceKeyCheck>
+    /// Where an imported key came from.
+    pub source: Option<str> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct ServiceKeyRemoveResponse {
+    pub id: str
+    /// Read back after the delete.
+    pub stored: bool
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct MemoryWikiStatus {
+    /// Local memory holds documents, so a wiki can live there.
+    pub available: bool
+    /// `wiki/SCHEMA.md`, `wiki/index.md` and `wiki/log.md` all exist.
+    pub initialized: bool
+    pub pages: u64
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct MemoryWikiInitResponse {
+    pub created: Vec<str>
+    /// There before; left untouched.
+    pub kept: Vec<str>
+    pub status: MemoryWikiStatus
+}
+
+pub fn list(c: zlo.client.Client) -> ServiceKeysListResponse needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get("${zlo.client.V2}/keys")?
+}
+
+/// The service checks the key before it is stored; a rejected one is a failure
+/// about `value`.
+pub fn set(c: zlo.client.Client, id: str, value: str) -> ServiceKeySetResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.post("${zlo.client.V2}/keys", ServiceKeySetRequest { id: id.clone(), value: value.clone() })?
+}
+
+/// Stores the copy another agent tool (Hermes) holds.
+pub fn import(c: zlo.client.Client, id: str) -> ServiceKeySetResponse needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.post("${zlo.client.V2}/keys/import", ServiceKeyIdRequest { id: id.clone() })?
+}
+
+pub fn remove(c: zlo.client.Client, id: str) -> ServiceKeyRemoveResponse needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.post("${zlo.client.V2}/keys/remove", ServiceKeyIdRequest { id: id.clone() })?
+}
+
+pub fn memory_wiki_status(c: zlo.client.Client) -> MemoryWikiStatus needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get("${zlo.client.V2}/memory/wiki")?
+}
+
+/// Writes the wiki's first pages; it never overwrites one.
+pub fn memory_wiki_init(c: zlo.client.Client) -> MemoryWikiInitResponse needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.post("${zlo.client.V2}/memory/wiki/init", zlo.client.NoInput {})?
+}

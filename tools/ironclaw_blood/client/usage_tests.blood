@@ -1,0 +1,54 @@
+namespace zlo.client.usage
+
+test "context reports decode the gateway shape" {
+    let r = std.json.decode<ThreadContextReport>(r#"{"threadId":"t1","runtimeId":"claude-cli","used":170000,"max":200000,"level":"warning","source":"provider","categories":[{"category":"system_prompt","tokens":20000},{"category":"tool_definitions","tokens":50000},{"category":"unattributed","tokens":100000}],"toolOwners":[{"owner":{"kind":"mcp","name":"ironclaw"},"tokens":50000,"tools":6},{"owner":{"kind":"builtin"},"tokens":3433,"tools":14}],"compactPrompt":"/compact","autoCompacts":true,"updatedAt":5}"#)?
+    assert r.level.known() == .Some(.Warning) && r.source.known() == .Some(.Provider)
+    assert r.tool_owners[0].owner.known() == .Some(.Mcp { name: "ironclaw" }) && r.tool_owners[1].owner.known() == .Some(.Builtin)
+    let sum: u64 = 0
+    for x in r.categories { sum += x.tokens }
+    assert sum == r.used && r.compact_prompt == .Some("/compact")
+}
+
+test "telemetry tolerates nulls and missing fields" {
+    let t = std.json.decode<ThreadTelemetry>(r#"{"threadId":"t1","runtimeId":"claude_cli","provider":null,"contextUsed":51200,"contextMax":200000,"contextPct":25.6,"tps":null,"newField":1}"#)?
+    assert t.context_used == .Some(51_200) && t.tps is .None && t.cache_hit_rate is .None
+    let real = std.json.decode<ThreadTelemetry>(r#"{"cacheHitRate":0.0,"contextMax":128000,"contextPct":7.56796875,"contextUsed":9687,"model":"stand-in","provider":null,"runtimeId":"ironclaw","threadId":"t","tps":727.2727272727273,"updatedAt":1797973497704}"#)?
+    assert real.context_pct == .Some(7.56796875) && real.updated_at == .Some(1_797_973_497_704)
+}
+
+test "the report and the history decode as the engine sends them" {
+    let r = std.json.decode<UsageReport>(r#"{"providers":[{"label":"Claude CLI","message":"Not logged in on this computer.","provider":"claude_cli","status":"not_configured","windows":[]},{"label":"Codex","provider":"codex","status":"ok","plan":"plus","windows":[{"id":"five_hour","label":"5 hours","usedPercent":41,"resetsAt":1797973497704,"windowMinutes":300}]}]}"#)?
+    assert r.providers[0].status.known() == .Some(.NotConfigured) && r.providers[1].windows[0].used_percent == 41.0
+    let h = std.json.decode<UsageHistory>(r#"{"buckets":[{"day":"2026-12-22","provider":"codex","model":"m","totals":{"uncachedInputTokens":1,"cachedInputTokens":2,"cacheCreationTokens":3,"outputTokens":4,"reasoningTokens":1},"costUsd":0.5,"cacheSavingsUsd":0,"costSource":"model_priced","records":1,"unpricedRecords":0,"sessions":1}],"compactions":[{"at":1,"provider":"claude-cli","threadId":"t","ok":true}],"pricing":{"fetchedAt":1797974083673,"knownModels":6725,"status":"fresh"},"readAt":1797974084996,"scanMs":1322,"sinceDay":"2026-11-23","sources":[{"distinctSessions":0,"label":"Codex","message":"No transcripts on this machine.","provider":"codex","scannedFiles":0,"status":"missing"}],"untilDay":"2026-12-22"}"#)?
+    assert h.buckets[0].totals.cached_input_tokens == 2 && h.buckets[0].cost_source.known() == .Some(.ModelPriced)
+    assert h.sources[0].status.known() == .Some(.Missing) && h.pricing.known_models == 6725 && h.compactions[0].cost_usd == 0.0
+}
+
+test "the meter warns at four fifths of a known window" {
+    assert ContextLevel.of(79, .Some(100)) == .Normal && ContextLevel.of(80, .Some(100)) == .Warning && ContextLevel.of(100, .Some(100)) == .Exceeded
+    assert ContextLevel.of(5, .None) == .Normal && ContextLevel.of(5, .Some(0)) == .Normal
+}
+
+test "an unknown thread has no numbers, and idle compaction finds a thread that takes it" {
+    provide { zlo.client.fake.Loopback } {
+        let c = zlo.client.fake.client()?
+        let port = std.sync.Channel.new<u16>(1)
+        let seen = scope {
+            let t = fork { zlo.client.fake.run(port, [
+                zlo.client.fake.route("/threads?limit=20 ", 200, r#"{"threads":[{"thread_id":"old"},{"thread_id":"new"}]}"#),
+                zlo.client.fake.route("/threads/new/route ", 200, r#"{"idleCompact":true}"#),
+                zlo.client.fake.route("/providers ", 200, r#"{"idleCompact":"soon","providers":[]}"#),
+                zlo.client.fake.route("/threads/broken/context ", 500, "{}"),
+            ]) }
+            c.conn.base_url = zlo.client.fake.ready(port)
+            assert (try thread_telemetry(c, "t")).ok() is .Some(none) && none is .None
+            assert (try thread_context(c, "broken")).err() is .Some(f) && f.status == 500
+            assert !(idle_compact(c) ?? true) && (set_idle_compact(c, true) ?? false)
+            zlo.client.fake.stop(c)
+            std.tasks.Task.join_ok(move t)
+        }
+        std.sync.Channel.release(move port)
+        assert [s.line.clone() for s in seen][4..6].clone() == ["POST /api/webchat/v2/threads/old/route HTTP/1.1", "POST /api/webchat/v2/threads/new/route HTTP/1.1"]
+        assert seen[5].body == r#"{"idle_compact":true}"#
+    }
+}
