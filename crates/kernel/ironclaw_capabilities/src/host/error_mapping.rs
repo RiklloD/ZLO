@@ -126,7 +126,7 @@ pub fn add_capability_input_display_hint(
         ("Command", field("command").map(shell_command_display_text))
     } else if let Some(path) = field("path") {
         ("File", workspace_path(path).map(shell_command_display_text))
-    } else if let Some(url) = field("url") {
+    } else if let Some(url) = field("url").or_else(|| field("endpoint")) {
         ("Address", Some(shell_command_display_text(url)))
     } else {
         // Words meant for somebody: what they say is what a yes sends.
@@ -137,12 +137,23 @@ pub fn add_capability_input_display_hint(
         ]
         .into_iter()
         .find_map(|(label, name)| Some((label, field(name)?)));
-        let Some((label, words)) = words else {
-            return;
+        // Failing those, the name of the thing it is about.
+        let named = || {
+            [
+                ("Plugin", "extension_id"),
+                ("Title", "title"),
+                ("Subject", "subject"),
+                ("Name", "name"),
+            ]
+            .into_iter()
+            .find_map(|(label, name)| Some((label, field(name)?.to_string())))
         };
-        let words = match field("title") {
-            Some(title) => format!("{title}\n\n{words}"),
-            None => words.to_string(),
+        let words = words.map(|(label, words)| match field("title") {
+            Some(title) => (label, format!("{title}\n\n{words}")),
+            None => (label, words.to_string()),
+        });
+        let Some((label, words)) = words.or_else(named) else {
+            return;
         };
         (label, Some(shell_command_display_text(&words)))
     };
@@ -472,7 +483,24 @@ mod tests {
         // A host path stays out of a stored text; a climb out of the folder too.
         assert!(!hint("builtin.write_file", json!({"path": "/home/ana/.ssh/id"})).contains("ana"));
         assert_eq!(hint("builtin.read_file", json!({"path": "../x"})), "asked");
-        assert_eq!(hint("github.create_issue", json!({"title": "t"})), "asked");
+        assert_eq!(
+            hint(
+                "github.create_issue",
+                json!({"title": "The door", "repo": "house"})
+            ),
+            "asked\n\nTitle:\nThe door"
+        );
+        assert_eq!(
+            hint(
+                "builtin.extension_install",
+                json!({"extension_id": "notion"})
+            ),
+            "asked\n\nPlugin:\nnotion"
+        );
+        assert_eq!(
+            hint("builtin.trigger_remove", json!({"trigger_id": "7"})),
+            "asked"
+        );
         // Work handed over: what it is, and to which computer.
         assert_eq!(
             hint(
