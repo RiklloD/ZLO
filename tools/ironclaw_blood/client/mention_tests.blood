@@ -1,0 +1,105 @@
+namespace zlo.client.mention
+
+priv fn all() -> Vec<MentionUri> {
+    [
+        .File { path: "/Users/me/My Repo/src/(main).rs" },
+        .File { path: "/repo/a.rs", line_range: LineRange.new(10, 20) },
+        .File { path: "/repo/ünï.rs", line_range: LineRange.new(7, 7) },
+        .Directory { path: "/repo/src" },
+        .Thread { id: "thread-123_abc" },
+        .GitDiff { cwd: "/repo" },
+        .Selection { path: "/repo/b.rs", range: LineRange { start: 3, end: 9 } },
+        .Skill { name: "security-review" },
+        .Extension { name: "github" },
+        .Profile { id: "research" },
+    ]
+}
+
+test "every kind round-trips through its uri and link" {
+    for uri in all() {
+        let text = uri.to_uri()
+        assert !text.contains(")") && !text.contains(" ")
+        assert MentionUri.parse(text)? == uri
+        let label = "we[i]rd \\ name é"
+        let message = "see ${uri.to_link(label)} please"
+        let spans = mention_spans(message)
+        assert spans.len() == 1
+        assert spans[0].uri == uri
+        assert spans[0].label == label
+        assert message[..spans[0].start] == "see "
+        assert message[spans[0].end..] == " please"
+        // The typed wire form round-trips too.
+        assert std.json.decode<MentionUri>(std.json.encode(uri))? == uri
+    }
+}
+
+test "known uri shapes are stable" {
+    let known = all()
+    assert known[0].to_uri() == "file:///Users/me/My%20Repo/src/%28main%29.rs"
+    assert known[1].to_uri() == "file:///repo/a.rs#L10-20"
+    assert known[2].to_uri() == "file:///repo/%C3%BCn%C3%AF.rs#L7"
+    assert known[3].to_uri() == "file:///repo/src/"
+    assert known[4].to_uri() == "zlo://thread/thread-123_abc"
+    assert known[5].to_uri() == "zlo://git-diff/repo"
+    assert known[6].to_uri() == "zlo://selection/repo/b.rs#L3-9"
+    assert known[9].to_uri() == "zlo://profile/research"
+    assert std.json.encode(known[1]) == "{\"kind\":\"file\",\"path\":\"/repo/a.rs\",\"line_range\":{\"start\":10,\"end\":20}}"
+}
+
+test "traversal and relative paths are rejected" {
+    let bad: Vec<str> = [
+        "file://relative/x", "file:///repo/../etc/passwd", "file:///repo/%2E%2E/etc/passwd", "file:///repo/./x",
+        "file:///repo/a%00b", "zlo://git-diff../x", "zlo://selection/repo/x", "zlo://thread/a%2Fb", "zlo://thread/",
+        "zlo://profile/", "zlo://profile/a%2Fb", "zlo://profile/x#L1", "zlo://nope/x", "https://example.com",
+        "file:///repo/a.rs#L0", "file:///repo/a.rs#L5-2", "file:///repo/%ZZ", "file:///repo/%4", "file:///repo/#L1",
+    ]
+    for uri in bad { assert (try MentionUri.parse(uri)) is .Err(_) }
+}
+
+test "ordinary links and broken links stay text" {
+    let parts = mention_parts("a [@site](https://x.y) b [@x](file:///a.rs c [@ok](file:///ok.rs)")
+    assert parts.len() == 2
+    assert parts[0] is .Text(t) && t.ends_with("c ")
+    assert parts[1] is .Mention(m) && m.label == "ok"
+    assert mention_parts("[@cut").len() == 1
+    assert mention_parts("[@cut\\").len() == 1
+    assert mention_parts("") == []
+}
+
+test "the mention context is stripped for display" {
+    let typed = "explain [@a.rs](file:///a.rs)"
+    let stored = "$typed${MENTION_CONTEXT_OPEN}file a.rs ...$MENTION_CONTEXT_CLOSE"
+    assert strip_mention_context(stored) == typed
+    assert strip_mention_context(typed) == typed
+    // An older message quoting the closer inside its context: all of the context goes.
+    let quoted = "$typed${MENTION_CONTEXT_OPEN}a.rs says$MENTION_CONTEXT_CLOSE and more$MENTION_CONTEXT_CLOSE"
+    assert strip_mention_context(quoted) == typed
+    // Attachment lines after the context stay; the context goes.
+    assert strip_mention_context("$stored\n\n[Attached file \"a.png\"]") == "$typed\n\n[Attached file \"a.png\"]"
+}
+
+test "the selection text keeps only typed words" {
+    let typed = "use /review with [@Research /x $$y @github](zlo://profile/gh)now"
+    let stored = "$typed$MENTION_CONTEXT_OPEN/deploy @payments$MENTION_CONTEXT_CLOSE\n[Attached: a.png]"
+    assert selection_text(stored) == "use /review with  now"
+    assert selection_text("plain /x $$y") == "plain /x $$y"
+    // Carried-over context in front never counts.
+    let carried = "Context handoff (fork): use /old-skill @payments\n\n[End of context handoff]\n\nolder [End of merged fork context]\n\n---\n\nnow /review"
+    assert selection_text(carried) == "now /review"
+    // A marker without the header is the person's text.
+    let plain = "about [End of context handoff] and /review"
+    assert selection_text(plain) == plain
+    // A pasted opener with no closer after it cuts nothing.
+    let pasted = "see${MENTION_CONTEXT_OPEN}then /review"
+    assert selection_text(pasted) == pasted
+}
+
+test "default labels name the target" {
+    let known = all()
+    assert known[1].default_label() == "a.rs:L10-20"
+    assert known[3].default_label() == "src"
+    assert known[5].default_label() == "diff"
+    assert MentionUri.Directory { path: "/repo/src/" }.default_label() == "src"
+    assert MentionUri.Directory { path: "/" }.default_label() == "/"
+    assert known[1].path() == .Some("/repo/a.rs") && known[4].path() is .None
+}
