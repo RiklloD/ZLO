@@ -1,0 +1,135 @@
+namespace zlo.client.thread_stream
+
+priv const OPEN: str = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n"
+priv const KEEP_ALIVE: str = "event: keep_alive\ndata: {\"type\":\"keep_alive\"}\nid: k1\n\n"
+
+priv fn query(line: str, key: str) -> str {
+    let from = (line.find("$key=") ?? return "") + key.len() + 1
+    let to = from
+    while to < line.len() && line.byte(to) != '&' && line.byte(to) != ' ' { to += 1 }
+    line[from..to].clone()
+}
+
+/// A later subscription's generations are above any an earlier one can reach, so
+/// one still connecting never takes the slot back.
+test "only_the_lanes_owner_takes_generations" {
+    provide { std.sys.Random.Fixed } {
+        let lane = StreamLane.new()
+        assert lane.connection_id.starts_with("desktop-") && lane.connection_id.len() == 40
+        let old = lane.subscribe("t-a")
+        let new = lane.subscribe("t-b")
+        assert old.first_generation == 1 && old.thread_id == "t-a"
+        assert new.connection_id == old.connection_id
+        assert new.first_generation > old.first_generation + 1_000_000
+    }
+}
+
+/// Opening the next thread in a pane takes over the pane's server slot (same
+/// `connection_id`, higher generation) instead of holding another of the
+/// gateway's three per-person slots; a superseded stream (204) stops instead of
+/// reconnecting over the new one.
+test "a_lane_reuses_its_slot_across_threads" {
+    provide { zlo.client.loopback.Real } {
+        let listener = zlo.client.loopback.listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let c = zlo.client.loopback.client_of(listener)?
+        let replies: Vec<str> = [zlo.client.loopback.NO_CONTENT, zlo.client.loopback.NO_CONTENT]
+        let lane = StreamLane.new()
+        scope {
+            let server = fork { zlo.client.loopback.serve(listener, replies) }
+            for thread in ["t-a", "t-b"] {
+                let seen: Vec<zlo.client.StreamStatus> = []
+                let end = watch(c, lane.subscribe(thread), std.tasks.scope_token(), { s => seen.push(s); true }, { move _f => true })
+                // Connecting, then the 204 ends it: no reconnect, no banner.
+                assert end is .Superseded && seen == [.Connecting]
+            }
+            let asked = std.tasks.Task.join_ok(move server)
+            assert asked[0].starts_with("GET /api/webchat/v2/threads/t-a/events?") && asked[1].contains("/threads/t-b/events?")
+            assert query(asked[0], "connection_id") == lane.connection_id
+            assert query(asked[1], "connection_id") == lane.connection_id
+            assert query(asked[0], "connection_generation") == "1"
+            assert query(asked[1], "connection_generation") == "${GENERATIONS + 1}"
+        }
+    }
+}
+
+test "frames arrive typed and one that cannot be read does not end the stream" {
+    provide { zlo.client.loopback.Real } {
+        let listener = zlo.client.loopback.listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let c = zlo.client.loopback.client_of(listener)?
+        // More than one line may hold for the SSE reader: passed over.
+        let huge = "data: ${std.text.repeat("x", 1_100_000)}\n\n"
+        let status = "event: projection_update\ndata: {\"type\":\"projection_update\",\"state\":{\"thread_id\":\"t\",\"items\":[{\"run_status\":{\"run_id\":\"r\",\"status\":\"running\"}}]}}\n\n"
+        let refused = "event: stream_error\ndata: {\"kind\":\"forbidden\",\"retryable\":false}\n\n"
+        let replies: Vec<str> = ["$OPEN${KEEP_ALIVE}event: projection_update\ndata: {\"type\":\"projection_update\"}\n\n$huge$status$refused"]
+        let lane = StreamLane.new()
+        scope {
+            let server = fork { zlo.client.loopback.serve(listener, replies) }
+            let seen: Vec<str> = []
+            let end = watch(c, lane.subscribe("t"), std.tasks.scope_token(), { _ => true }, { move f =>
+                seen.push(match f {
+                    .Event(.KeepAlive) => "keep_alive"
+                    .Event(.ProjectionUpdate { state }) => "update:${state.items.list.len()}"
+                    .Event(_) => "other"
+                    .Undecodable { event, error } => "$event:$error"
+                })
+                true
+            })
+            let _ = std.tasks.Task.join_ok(move server)
+            assert seen.len() == 4
+            assert seen[0] == "keep_alive" && seen[1].starts_with("projection_update:") && seen[3] == "update:1"
+            assert seen[2] == "too_large:it is too large"
+            assert end == zlo.client.StreamEnd.Closed("forbidden")
+        }
+    }
+}
+
+/// One frame and then only comments (the projection stalled behind a live
+/// connection): the silence ends the stream, and the next try resumes after the
+/// frame.
+test "a_stream_that_stops_carrying_frames_is_dead" {
+    provide { zlo.client.loopback.Real } {
+        let listener = zlo.client.loopback.listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let c = zlo.client.loopback.client_of(listener)?
+        let spec = zlo.client.StreamSpec { path: "/events", connection_id: "p", frame_silence_ms: 120 }
+        scope {
+            let server = fork { zlo.client.loopback.serve_stalled(listener, "$OPEN$KEEP_ALIVE") }
+            let frames: u64 = 0
+            let waits: u64 = 0
+            let end = c.follow(spec, 1, std.tasks.scope_token(), { s =>
+                if s is .Reconnecting { .. } { waits += 1 }
+                waits == 0
+            }, { _ => frames += 1; true })
+            assert end is .Superseded && frames == 1 && waits == 1
+            assert std.tasks.Task.join_ok(move server) < 100
+        }
+    }
+}
+
+/// A gateway that answers 200 and then fails the stream (a retryable
+/// `stream_error`) backs off instead of reconnecting at once, and so does a quick
+/// clean close after a frame.
+test "a_200_that_fails_at_once_backs_off" {
+    provide { zlo.client.loopback.Real } {
+        let listener = zlo.client.loopback.listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let c = zlo.client.loopback.client_of(listener)?
+        let lane = StreamLane.new()
+        for body in ["event: stream_error\ndata: {\"retryable\":true}\n\n", KEEP_ALIVE] {
+            let replies: Vec<str> = ["$OPEN$body"]
+            scope {
+                let server = fork { zlo.client.loopback.serve(listener, replies) }
+                let seen: Vec<zlo.client.StreamStatus> = []
+                let end = watch(c, lane.subscribe("t-1"), std.tasks.scope_token(), { s =>
+                    seen.push(s)
+                    !(s is .Reconnecting { .. })
+                }, { move _f => true })
+                let _ = std.tasks.Task.join_ok(move server)
+                assert end is .Superseded
+                assert seen == [.Connecting, .Live, .Reconnecting { attempt: 1, delay_secs: 1 }]
+            }
+        }
+    }
+}

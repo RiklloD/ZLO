@@ -27,7 +27,6 @@ priv enum Src {
     Task(u64)
 }
 
-@derive(Copy, Eq)
 priv struct Slot { src: Src, steer: Option<SteerMark> = .None }
 
 /// The live items of one run, in the order they came.
@@ -162,8 +161,7 @@ priv fn order_rows(t: Transcript) -> Vec<Slot> {
             owe(s, ix, mut owed)
             continue
         }
-        o.slots.append_copy(owed)
-        owed.clear()
+        o.slots.append_move(std.mem.take(mut owed))
         owe(s, ix, mut owed)
         while note < t.notes.len() && t.notes[note].after < s.msg.sequence {
             o.slots.push(Slot { src: .Noted(note) })
@@ -183,7 +181,7 @@ priv fn order_rows(t: Transcript) -> Vec<Slot> {
             _ => push_said(ix, .None, .None, mut o)
         }
     }
-    o.slots.append_copy(owed)
+    o.slots.append_move(move owed)
     for m in merge..t.merges.len() { push_merge(t, m, mut o) }
     for i in note..t.notes.len() { o.slots.push(Slot { src: .Noted(i) }) }
     order_pending(t, active, mut o)
