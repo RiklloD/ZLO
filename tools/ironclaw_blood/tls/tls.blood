@@ -1,0 +1,169 @@
+/// `http.Tls` over the system's own TLS library: see `package.blood` and `tls_shim.c`.
+namespace zlo.tls
+
+/// The shim's calls. An answer below zero is one of the `*_` codes below.
+pub shareable extern service Native {
+    fn open(fd: i32, name: [u8], timeout_ms: u64, mut err: [u8]) -> i64 = "zlo_tls_open";
+    fn handshake(conn: u64, wait_ms: i64, mut err: [u8]) -> i64 = "zlo_tls_handshake";
+    fn read(conn: u64, mut into: [u8], wait_ms: i64, mut err: [u8]) -> i64 = "zlo_tls_read";
+    fn write(conn: u64, data: [u8], wait_ms: i64, mut err: [u8]) -> i64 = "zlo_tls_write";
+    fn name(conn: u64, mut out: [u8]) -> i64 = "zlo_tls_name";
+    fn close(conn: u64) = "zlo_tls_close";
+    fn release(conn: u64) = "zlo_tls_release";
+}
+
+priv const WAITED: i64 = -1
+/// How long one wait lasts before it looks whether its work was called off.
+priv const SLICE_MS: u64 = 100
+priv const PIECE: u64 = 16_384
+priv const ERR: u64 = 160
+priv const NAME: u64 = 255
+
+priv fn kind_of(code: i64) -> http.TlsErrorKind {
+    if code == -2 { return .Closed }
+    if code == -3 { return .Handshake }
+    if code == -5 { return .UnknownCa }
+    if code == -6 { return .BadCert }
+    if code == -7 { return .HostnameMismatch }
+    if code == -8 { return .Expired }
+    if code == -9 { return .Disabled }
+    .Protocol
+}
+
+/// The text the shim left in `err`, up to its zero byte.
+priv fn words_of(err: [u8]) -> str {
+    let end: u64 = 0
+    while end < err.len() && err[end] != 0u8 { end += 1 }
+    std.text.from_utf8_lossy(err[0..end])
+}
+
+priv fn refused(code: i64, url: str, err: [u8]) -> http.ClientError {
+    .Request { method: .Get, url: url.clone(), kind: .Tls { kind: kind_of(code), detail: words_of(err) } }
+}
+
+priv fn stranger() -> http.ClientError {
+    .Request { method: .Get, url: "", kind: .Tls { kind: .Protocol, detail: "this connection belongs to another TLS provider" } }
+}
+
+priv fn called_off() -> http.ClientError { .Request { method: .Get, url: "", kind: .Cancelled } }
+
+priv fn blank(n: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity_u8(n)
+    for _ in 0..n { out.push(0u8) }
+    out
+}
+
+/// The shim's handle of `s`, when `s` is this provider's.
+priv fn handle_of(cap: http.TlsMintCap, s: http.TlsStream) -> u64 fails { http.ClientError } {
+    let .Some(at) = http.TlsStream.parts(cap, s) else { fail stranger() }
+    let (slot, gen) = at
+    (gen.to_u64() << 32) | slot.to_u64()
+}
+
+/// When to stop waiting, on the steady clock in nanoseconds.
+priv fn until(timeout_ns: Option<u64>) -> Option<u64> needs { std.sys.Clock } {
+    if timeout_ns is .Some(ns) { .Some(std.sys.Clock.now().saturating_add(ns)) } else { .None }
+}
+
+/// The next wait in milliseconds, at most a slice; `None` when the time is up.
+priv fn slice(until: Option<u64>) -> Option<i64> needs { std.sys.Clock } {
+    let .Some(end) = until else { return .Some(SLICE_MS.to_i64()) }
+    let now = std.sys.Clock.now()
+    if now >= end { return .None }
+    // Rounded up: half a millisecond left is a wait, not a spin.
+    .Some(std.num.min<u64>((end - now + 999_999) / 1_000_000, SLICE_MS).to_i64())
+}
+
+priv fn begin(cap: http.TlsMintCap, raw_fd: u64, config: http.TlsConnectConfig) -> http.TlsStream needs { Native } fails { http.ClientError } {
+    let err = blank(ERR)
+    if raw_fd > 0x7fff_ffffu64 { fail refused(-3, config.server_name, err) }
+    let conn = Native.open(raw_fd.to_i32(), std.bytes.of_str(config.server_name), config.timeout_ms, mut err)
+    if conn < 0 { fail refused(conn, config.server_name, err) }
+    let raw = conn.to_u64()
+    http.TlsStream.mint(cap, (raw & 0xffff_ffffu64).to_u32(), (raw >> 32).to_u32())
+}
+
+/// The shim keeps the handshake's own deadline, so no wait here outlasts it.
+priv fn shake(conn: u64, timeout_ns: Option<u64>) -> Option<http.TlsAlpn> needs { Native, std.sys.Clock } fails { http.ClientError } {
+    let err = blank(ERR)
+    let end = until(timeout_ns)
+    loop {
+        if std.tasks.scope_cancelled() { fail called_off() }
+        let .Some(ms) = slice(end) else { return .None }
+        let r = Native.handshake(conn, ms, mut err)
+        if r > 0 { return .Some(.Http11) }
+        if r != WAITED { fail refused(r, "", err) }
+    }
+}
+
+/// TLS by the operating system's library. Certificates are checked against the system's trust
+/// store and the server's name, always.
+pub layer System: http.Tls needs { Native, std.sys.Clock } {
+    let cap: http.TlsMintCap = http.TlsIssuer.next()
+
+    fn connect(fd_raw_or_token: u64, config: http.TlsConnectConfig) -> http.TlsOpened fails { http.ClientError } {
+        let stream = begin(cap, fd_raw_or_token, config)?
+        let conn = handle_of(cap, stream) ?? 0
+        let made: Result<Option<http.TlsAlpn>, http.ClientError> = try { .Ok(shake(conn, .None)?) } catch { e => .Err(e) }
+        if made is .Ok(.Some(alpn)) { return http.TlsOpened { stream, alpn } }
+        // The socket of a connection that was never made stays the caller's.
+        let _ = http.TlsStream.unpack(cap, move stream)
+        Native.release(conn)
+        if made is .Err(e) { fail e }
+        fail called_off()
+    }
+
+    fn connect_start(fd_raw_or_token: u64, config: http.TlsConnectConfig) -> http.TlsStream fails { http.ClientError } {
+        begin(cap, fd_raw_or_token, config)?
+    }
+
+    fn handshake_within(s: http.TlsStream, timeout_ns: Option<u64>) -> Option<http.TlsAlpn> fails { http.ClientError } {
+        shake(handle_of(cap, s)?, timeout_ns)?
+    }
+
+    fn read_within(s: http.TlsStream, max_bytes: u64, timeout_ns: Option<u64>) -> Option<Vec<u8>> fails { http.ClientError } {
+        let conn = handle_of(cap, s)?
+        if max_bytes == 0 { return .Some([]) }
+        let err = blank(ERR)
+        let buf = blank(std.num.min<u64>(max_bytes, PIECE))
+        let end = until(timeout_ns)
+        loop {
+            if std.tasks.scope_cancelled() { fail called_off() }
+            let .Some(ms) = slice(end) else { return .None }
+            let r = Native.read(conn, mut buf, ms, mut err)
+            if r >= 0 {
+                buf.truncate(r.to_u64())
+                return .Some(buf)
+            }
+            if r != WAITED { fail refused(r, "", err) }
+        }
+    }
+
+    fn write_some_within(s: http.TlsStream, data: [u8], timeout_ns: Option<u64>) -> Option<u64> fails { http.ClientError } {
+        let conn = handle_of(cap, s)?
+        if data.len() == 0 { return .Some(0) }
+        let err = blank(ERR)
+        let end = until(timeout_ns)
+        loop {
+            if std.tasks.scope_cancelled() { fail called_off() }
+            let .Some(ms) = slice(end) else { return .None }
+            let r = Native.write(conn, data, ms, mut err)
+            if r >= 0 { return .Some(r.to_u64()) }
+            if r != WAITED { fail refused(r, "", err) }
+        }
+    }
+
+    fn peer_info(s: http.TlsStream) -> http.TlsPeerInfo fails { http.ClientError } {
+        let conn = handle_of(cap, s)?
+        let out = blank(NAME)
+        let n = Native.name(conn, mut out)
+        if n < 0 { fail refused(n, "", blank(1)) }
+        http.TlsPeerInfo { server_name: std.text.from_utf8_lossy(out[0..n.to_u64()]), alpn: .Http11 }
+    }
+
+    fn close(move s: http.TlsStream) {
+        let .Some(at) = http.TlsStream.unpack(cap, move s) else { return }
+        let (slot, gen) = at
+        Native.close((gen.to_u64() << 32) | slot.to_u64())
+    }
+}

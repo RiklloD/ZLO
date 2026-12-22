@@ -13,7 +13,7 @@ use ironclaw_host_api::{
     resource::ResourceScope,
 };
 use ironclaw_runtime_policy::PlannerError;
-use ironclaw_safety::shell_command_display_text;
+use ironclaw_safety::{file_change_display_text, shell_command_display_text};
 use tracing::{debug, warn};
 
 use crate::helpers::{CapabilityInvocationStateTransition, capability_lease_error_kind};
@@ -111,7 +111,7 @@ pub(super) fn planner_error_kind(error: &PlannerError) -> &'static str {
 
 /// Append what the call would do to an approval's `reason`, under a label a
 /// reader takes it from (`ApprovalAsk::for_request`): the command, the file it
-/// changes, the address, or the words it sends. The approval outlives the live
+/// changes and how, the address, or the words it sends. The approval outlives the live
 /// tool row, so this is where a person still finds it after a restart. Every
 /// place that raises an approval for a call adds it.
 pub fn add_capability_input_display_hint(
@@ -175,6 +175,14 @@ pub fn add_capability_input_display_hint(
     reason.push_str(&shown.text);
     if shown.truncated {
         reason.push_str("\n[truncated]");
+    }
+    // After an empty line, as `ApprovalAsk::of_tool` reads it.
+    if let Some(change) = field("path")
+        .filter(|path| !is_shell && !path.contains('\n'))
+        .and_then(|path| file_change_display_text(path, input))
+    {
+        reason.push_str("\n\n");
+        reason.push_str(&change);
     }
 }
 
@@ -471,7 +479,18 @@ mod tests {
                 "builtin.write_file",
                 json!({"path": "/workspace/notes/a.md", "content": "x"})
             ),
+            "asked\n\nFile:\nnotes/a.md\n\n+ x"
+        );
+        assert_eq!(
+            hint("builtin.read_file", json!({"path": "notes/a.md"})),
             "asked\n\nFile:\nnotes/a.md"
+        );
+        assert_eq!(
+            hint(
+                "builtin.write_file",
+                json!({"path": "app/.env", "content": "KEY=1"})
+            ),
+            "asked\n\nFile:\napp/.env"
         );
         assert_eq!(
             hint(

@@ -40,6 +40,17 @@ pub fn span(since_ms: i64, now_ms: i64) -> String {
     }
 }
 
+/// The same at a row's end, where its name wants the room: "now", "14 min",
+/// "5 h".
+pub fn since(since_ms: i64, now_ms: i64) -> String {
+    let minutes = now_ms.saturating_sub(since_ms) / 60_000;
+    match minutes {
+        ..=0 => "now".into(),
+        60..1440 => format!("{} h", minutes / 60),
+        _ => span(since_ms, now_ms),
+    }
+}
+
 /// How a task or project stands, in one plain line, and what that means.
 /// `raised` is when it began to wait on the person.
 pub struct Standing {
@@ -510,6 +521,14 @@ mod tests {
 
     const RESULT: &str = "## Zurich flats\n\nThe search ran against **six** portals.\n\n\
         | Listing | Rent |\n|---|---|\n| Wiedikon | 3,480 |\n\n- Two were `new`";
+
+    #[test]
+    fn how_long_ago_leaves_room_for_the_name() {
+        let ago = |minutes: i64| since(0, minutes * 60_000);
+        assert_eq!([0, 14, 65, 300].map(ago), ["now", "14 min", "1 h", "5 h"]);
+        assert_eq!(ago(3 * 24 * 60), span(0, 3 * 24 * 3_600_000));
+        assert_eq!(since(60_000, 0), "now", "a clock that runs ahead");
+    }
 
     #[test]
     fn a_result_is_said_in_one_plain_line() {

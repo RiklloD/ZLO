@@ -133,7 +133,8 @@ pub fn orchestrate(
     ));
     if let Some(bridge) = &cli_bridge {
         let store = engine.store().clone();
-        crate::doing::follow_cli_turns(bridge, store, Arc::clone(&mission_hints));
+        let (mission, inbox) = (Arc::clone(&mission_hints), Arc::clone(&inbox_hints));
+        crate::doing::follow_cli_turns(bridge, store, mission, inbox);
     }
     engine.start(std::time::Duration::from_secs(2));
     let surface: Arc<dyn ProductSurface> = Arc::new(

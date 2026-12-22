@@ -11,8 +11,10 @@ use ironclaw_cli_providers::bridge::{CliBridge, LiveEvent, ToolState};
 use ironclaw_extension_contracts::reply::{ReplyActivityState, ReplyDocument};
 use ironclaw_host_api::ids::{TenantId, ThreadId, UserId};
 use ironclaw_orchestrator::store::Store;
+use ironclaw_product_contracts::mission::MissionHintKind;
 use tokio::sync::broadcast::error::RecvError;
 
+use crate::inbox_hints::InboxHintBus;
 use crate::mission_hints::MissionHintBus;
 
 const THINKING: &str = "Thinking";
@@ -192,7 +194,8 @@ fn field(about: &str, label: &str) -> Option<String> {
         None => about.lines().find(|line| !line.trim().is_empty())?,
     };
     let value = value.trim();
-    (!value.is_empty() && !value.contains("REDACTED")).then(|| value.to_string())
+    let withheld = value.to_lowercase().contains("[redacted");
+    (!value.is_empty() && !withheld).then(|| value.to_string())
 }
 
 /// A command without the folder it starts in: `cd app && cargo test`.
@@ -229,9 +232,28 @@ fn proper_name(id: String) -> String {
     words.collect::<Vec<_>>().join(" ")
 }
 
-/// Tell `hints` what the coding agents behind `bridge` are doing, for as long
-/// as the bridge lives.
-pub(crate) fn follow_cli_turns(bridge: &CliBridge, store: Store, hints: Arc<MissionHintBus>) {
+/// What the lists of work have to say anew when `event` happens: that a turn
+/// began, or that somebody is asked for a word (or no longer). How one ended
+/// comes from the engine, once that is written down.
+fn news(event: &LiveEvent) -> Option<MissionHintKind> {
+    match event {
+        LiveEvent::Started { .. } => Some(MissionHintKind::Structure),
+        LiveEvent::GateOpened { .. }
+        | LiveEvent::GateClosed { .. }
+        | LiveEvent::QuestionOpened { .. }
+        | LiveEvent::QuestionClosed { .. } => Some(MissionHintKind::Attention),
+        _ => None,
+    }
+}
+
+/// Tell `hints` and `inbox` what the coding agents behind `bridge` are doing,
+/// for as long as the bridge lives.
+pub(crate) fn follow_cli_turns(
+    bridge: &CliBridge,
+    store: Store,
+    hints: Arc<MissionHintBus>,
+    inbox: Arc<InboxHintBus>,
+) {
     let mut events = bridge.subscribe();
     tokio::spawn(async move {
         let mut owners: HashMap<ThreadId, (TenantId, UserId)> = HashMap::new();
@@ -246,14 +268,11 @@ pub(crate) fn follow_cli_turns(bridge: &CliBridge, store: Store, hints: Arc<Miss
                 hints.clear_live_verb(thread.as_str());
                 continue;
             }
-            let Some(words) = of_event(&event) else {
-                continue;
-            };
             let thread = event.thread();
-            if hints
-                .live_verb(thread.as_str())
-                .is_some_and(|(held, _)| held == words)
-            {
+            let news = news(&event);
+            let held = hints.live_verb(thread.as_str()).map(|(held, _)| held);
+            let words = of_event(&event).filter(|words| held.as_ref() != Some(words));
+            if news.is_none() && words.is_none() {
                 continue;
             }
             if !owners.contains_key(thread) {
@@ -270,9 +289,16 @@ pub(crate) fn follow_cli_turns(bridge: &CliBridge, store: Store, hints: Arc<Miss
                 }
                 owners.insert(thread.clone(), (scope.tenant_id, scope.user_id));
             }
-            if let Some((tenant, user)) = owners.get(thread) {
-                let (tenant, user) = (tenant.clone(), Some(user.clone()));
-                hints.notify_activity(tenant, user, thread.as_str().to_string(), words);
+            let Some((tenant, user)) = owners.get(thread) else {
+                continue;
+            };
+            let id = thread.as_str().to_string();
+            if let Some(words) = words {
+                hints.notify_activity(tenant.clone(), Some(user.clone()), id.clone(), words);
+            }
+            if let Some(kind) = news {
+                hints.notify_kind(tenant.clone(), Some(user.clone()), kind, Some(id.clone()));
+                inbox.notify(tenant.clone(), Some(user.clone()), Some(id));
             }
         }
     });

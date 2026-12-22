@@ -66,6 +66,8 @@ pub enum Act {
     Open,
     /// It needs an AI account first: Settings > Providers opens.
     Providers,
+    /// Another model may do it: its thread opens with the choice of one.
+    Model,
     /// Its page to sign in on opens in the browser, by way of its thread,
     /// which says when that is done.
     SignIn,
@@ -74,6 +76,8 @@ pub enum Act {
 /// A choice of this window's own, offered where an account is what is
 /// missing ([`Act::Providers`]).
 const PROVIDERS: &str = "open_providers";
+/// The same where the model is what failed ([`Act::Model`]).
+const MODEL: &str = "another_model";
 
 /// The command a choice stands for, from the item's kind and the choice's
 /// id as the gateway names them.
@@ -116,6 +120,7 @@ pub fn act(item: &AttentionItem, choice_id: &str) -> Act {
             }
         }
         (AttentionKind::Broken, PROVIDERS) => Act::Providers,
+        (AttentionKind::Broken, MODEL) => Act::Model,
         (AttentionKind::SignIn, "open_sign_in") => Act::SignIn,
         (AttentionKind::Broken, "continue") => Act::Send(Request::Continue {
             thread_id: item.thread_id.clone(),
@@ -198,6 +203,11 @@ pub fn answer(s: &mut State, source_ref: &str, choice_id: &str, tx: &mut Tx) {
         }
         Act::Open => super::go_to_attention(s, &item, tx),
         Act::Providers => crate::workspace::show(s, crate::state::Page::Providers),
+        Act::Model => {
+            super::sheet::close(s);
+            super::open_thread(s, &item.thread_id);
+            crate::chat::model_picker::ask(s, &item.thread_id);
+        }
         Act::SignIn => {
             super::sheet::close(s);
             super::open_thread(s, &item.thread_id);
@@ -525,14 +535,19 @@ pub fn answers(s: &State, stack: &[AttentionItem]) -> Vec<Answer> {
     let many = stack.len() > 1 && !stepping;
     let default = (!many).then(|| enter_choice(first)).flatten();
     let refs: Vec<String> = stack.iter().map(|a| a.source_ref.clone()).collect();
-    let account = first.kind == AttentionKind::Broken
-        && first
-            .why
-            .as_deref()
-            .is_some_and(zlo_client::transcript::needs_account);
-    let accounts = account.then(|| AttentionChoice {
-        id: PROVIDERS.into(),
-        label: "Open Providers".into(),
+    let why = first.why.as_deref();
+    let why = why.filter(|_| first.kind == AttentionKind::Broken);
+    let way = why.and_then(|why| {
+        use zlo_client::transcript::{needs_account, wants_another_model};
+        if needs_account(why) {
+            Some((PROVIDERS, "Open Providers"))
+        } else {
+            (!many && wants_another_model(why)).then_some((MODEL, "Another model"))
+        }
+    });
+    let way = way.map(|(id, label)| AttentionChoice {
+        id: id.into(),
+        label: label.into(),
         description: None,
         recommended: false,
     });
@@ -540,11 +555,11 @@ pub fn answers(s: &State, stack: &[AttentionItem]) -> Vec<Answer> {
     let looks = |c: &&AttentionChoice| c.id == "open_sheet";
     let tries = first.choices.iter().filter(|c| !looks(c));
     tries
-        .chain(&accounts)
+        .chain(&way)
         .chain(first.choices.iter().filter(looks))
         .map(|choice| Answer {
             key: format!("mc-q-{}-{}", first.source_ref, choice.id),
-            label: if many {
+            label: if many && choice.id != PROVIDERS {
                 format!("{} all", choice.label)
             } else {
                 choice.label.clone()
@@ -561,7 +576,7 @@ pub fn answers(s: &State, stack: &[AttentionItem]) -> Vec<Answer> {
             default: default.is_some_and(|d| d.id == choice.id),
             quiet: matches!(
                 choice.id.as_str(),
-                "deny" | "decline" | "open_sheet" | PROVIDERS
+                "deny" | "decline" | "open_sheet" | PROVIDERS | MODEL
             ),
         })
         .collect()
@@ -585,7 +600,12 @@ pub(super) fn settles(s: &State, answer: &Answer) -> bool {
 /// Whether taking `answer` goes to another page.
 pub(super) fn leaves(s: &State, answer: &Answer) -> bool {
     let mut items = answer.refs.iter().filter_map(|r| find(s, r));
-    items.any(|item| matches!(act(&item, &answer.choice), Act::Providers | Act::SignIn))
+    items.any(|item| {
+        matches!(
+            act(&item, &answer.choice),
+            Act::Providers | Act::Model | Act::SignIn
+        )
+    })
 }
 
 /// Whether a stack's answers have numbers: only where a default could be

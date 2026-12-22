@@ -223,6 +223,35 @@ pub fn ask_approval(s: &mut State) {
     s.mission.rig.still();
 }
 
+/// `mission-ask-change`: an edit, with what it would do to the file.
+pub fn ask_change(s: &mut State) {
+    let mut map = asking();
+    let mut up = None;
+    for item in &mut map.attention {
+        if item.source_ref == "gate-bash-0" {
+            item.tool_name = Some("Edit".into());
+            item.question = "Change src/water.py".into();
+            item.approval = Some(zlo_client::approval_prompt::ApprovalAsk {
+                question: "Change this file?".into(),
+                exactly: Some("src/water.py".into()),
+                change: Some(
+                    "-     return sum(beds) * rate\n+     litres = sum(beds) * rate\n\
+                     +     # A wet day needs no water, and never less than none.\n\
+                     +     return round(max(litres, 0.0), 1)"
+                        .into(),
+                ),
+            });
+            up = Some(item.clone());
+        }
+    }
+    map.attention
+        .retain(|a| !a.source_ref.starts_with("gate-bash"));
+    map.attention.extend(up);
+    scene(s, map);
+    queue::spot_on(s, "gate-bash-0");
+    s.mission.rig.still();
+}
+
 /// `mission-ask-write`: the question answered in the person's own words.
 pub fn ask_write(s: &mut State) {
     scene(s, asking());

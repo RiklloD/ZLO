@@ -7,7 +7,7 @@ use ironclaw_host_api::ids::ThreadId;
 use ironclaw_orchestrator::inbox::SavedTitle;
 use ironclaw_orchestrator::model::{ProfileId, TurnLogId, TurnLogRecord, TurnState, now_ms};
 use ironclaw_orchestrator::profiles::ProfileOwner;
-use ironclaw_orchestrator::runtime::TurnEndStatus;
+use ironclaw_orchestrator::runtime::{TurnEndStatus, TurnEventSink, TurnOutcome};
 use ironclaw_product_contracts::inbox::InboxAction;
 use ironclaw_product_contracts::mission::*;
 use ironclaw_product_contracts::profiles::ProfileSettings;
@@ -286,6 +286,47 @@ async fn old_work_gets_its_line_once_and_no_model_is_asked() {
     let old = ThreadId::new("old").unwrap();
     let line = store.latest_outcome(&old).await.unwrap().unwrap();
     assert_eq!(line.created_at, now - 60_000, "it is as old as its turn");
+}
+
+/// "Stopped" said why only after ZLO had been started again: nobody was told
+/// of a turn that did not finish.
+#[tokio::test]
+async fn why_a_turn_stopped_is_there_as_soon_as_it_stops() {
+    let (_dir, _db, engine, _catalog, hints, _surface) = setup().await;
+    let transcripts: Arc<dyn ProductSurface> = Arc::new(Transcripts::default());
+    let _writer = super::outcomes::outcomes_on_completion(
+        &engine,
+        &transcripts,
+        Arc::new(super::NoWorkspaceFolders),
+        Some(hints),
+    );
+    let letter = ThreadId::new("letter").unwrap();
+    engine.ensure_thread(&letter, &scope(), None).await.unwrap();
+    let store = engine.store();
+    let run = Some("r1");
+    store
+        .set_turn_running(&letter, run, now_ms())
+        .await
+        .unwrap();
+    let failed = TurnOutcome::ended(TurnEndStatus::Failed, Some("The disk was full.".into()));
+    engine
+        .turn_finished(&letter, run.map(String::from), failed, now_ms())
+        .await;
+    let written = async {
+        loop {
+            if let Some(line) = store.latest_outcome(&letter).await.unwrap() {
+                return line;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    let line = tokio::time::timeout(std::time::Duration::from_secs(5), written)
+        .await
+        .expect("the reason is written at once");
+    assert_eq!(
+        (line.source, line.text.as_str()),
+        (OutcomeSource::Error, "The disk was full.")
+    );
 }
 
 /// `/workspace` is this folder, and `/project`.

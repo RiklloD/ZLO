@@ -569,3 +569,93 @@ pub(crate) fn admin_record(
         metadata: std::collections::BTreeMap::new(),
     }
 }
+
+/// Requests put together a field at a time.
+pub(crate) trait SetupFields: Sized {
+    fn set_provider_id(self, provider_id: impl Into<String>) -> Self;
+    fn set_adapter(self, adapter: impl Into<String>) -> Self;
+    fn set_base_url(self, base_url: impl Into<String>) -> Self;
+    fn set_model(self, model: impl Into<String>) -> Self;
+    fn set_api_key(self, api_key: SecretString) -> Self;
+    fn set_profile_id(self, profile_id: impl Into<String>) -> Self;
+    fn set_webui_access_token(self, webui_access_token: SecretString) -> Self;
+}
+
+impl SetupFields for RebornOperatorSetupRequest {
+    fn set_provider_id(mut self, provider_id: impl Into<String>) -> Self {
+        self.provider_id = Some(provider_id.into());
+        self
+    }
+
+    fn set_adapter(mut self, adapter: impl Into<String>) -> Self {
+        self.adapter = Some(adapter.into());
+        self
+    }
+
+    fn set_base_url(mut self, base_url: impl Into<String>) -> Self {
+        self.base_url = Some(base_url.into());
+        self
+    }
+
+    fn set_model(mut self, model: impl Into<String>) -> Self {
+        self.model = Some(model.into());
+        self
+    }
+
+    fn set_api_key(mut self, api_key: SecretString) -> Self {
+        self.api_key = Some(api_key);
+        self
+    }
+
+    fn set_profile_id(mut self, profile_id: impl Into<String>) -> Self {
+        self.profile_id = Some(profile_id.into());
+        self
+    }
+
+    fn set_webui_access_token(mut self, webui_access_token: SecretString) -> Self {
+        self.webui_access_token = Some(webui_access_token);
+        self
+    }
+}
+
+/// Requests put together a field at a time.
+pub(crate) trait AutomationsFields: Sized {
+    fn set_limit(self, limit: u32) -> Self;
+    fn set_run_limit(self, run_limit: u32) -> Self;
+    fn set_include_completed(self, include_completed: bool) -> Self;
+}
+
+impl AutomationsFields for ProductListAutomationsRequest {
+    fn set_limit(mut self, limit: u32) -> Self {
+        self.limit = Some(limit);
+        self
+    }
+
+    fn set_run_limit(mut self, run_limit: u32) -> Self {
+        self.run_limit = Some(run_limit);
+        self
+    }
+
+    fn set_include_completed(mut self, include_completed: bool) -> Self {
+        self.include_completed = include_completed;
+        self
+    }
+}
+
+/// Requests put together a field at a time.
+pub(crate) trait ThreadsFields: Sized {
+    fn set_candidate_thread_id(self, candidate_thread_id: impl Into<String>) -> Self;
+    fn set_needs_approval(self, needs_approval: bool) -> Self;
+}
+
+impl ThreadsFields for ProductListThreadsRequest {
+    fn set_candidate_thread_id(mut self, candidate_thread_id: impl Into<String>) -> Self {
+        self.candidate_thread_id = Some(candidate_thread_id.into());
+        self
+    }
+
+    fn set_needs_approval(mut self, needs_approval: bool) -> Self {
+        self.needs_approval = needs_approval;
+        self
+    }
+}

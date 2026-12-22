@@ -1,0 +1,23 @@
+/// `http.Tls` over the operating system's own TLS library, for computers reached by https.
+/// Blood's own TLS says of itself that it is unaudited, so ZLO does not use it for a person's
+/// data. `tls_shim.c` is the whole native surface: OpenSSL (3 or 4, loaded at run time, so a
+/// build needs none of its files) on Linux, Secure Transport on macOS.
+Package {
+    name: "zlo.tls"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+    ]
+    ffi: Ffi {
+        symbols: ["zlo_tls_open", "zlo_tls_handshake", "zlo_tls_read", "zlo_tls_write", "zlo_tls_name", "zlo_tls_close", "zlo_tls_release"]
+        linux: Link {
+            c_sources: ["tls_shim.c"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2"]
+        }
+        macos: Link {
+            c_sources: ["tls_shim.c"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2", "-Wno-deprecated-declarations"]
+            frameworks: ["Security", "CoreFoundation"]
+        }
+    }
+}

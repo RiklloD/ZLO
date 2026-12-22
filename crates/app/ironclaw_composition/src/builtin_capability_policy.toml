@@ -90,6 +90,13 @@ exempt_capabilities = [
     # explicit settings toggle. Its handler repeats actor/scope matching and
     # writes only the in-process learned-skill selector flag.
     "builtin.skill_auto_activate_learned_set",
+    # Tools that touch nothing: the agent's own list of steps, which the person
+    # is shown, and the clock. They read and write no file, reach no network,
+    # start no process and hold no secret. A profile set to "Ask first" asked
+    # "Use plan update?" before the work had begun. (`builtin.json` reads
+    # files too, so it asks.)
+    "builtin.plan_update",
+    "builtin.time",
 ]
 
 [approval_defaults.spawn_capability]
