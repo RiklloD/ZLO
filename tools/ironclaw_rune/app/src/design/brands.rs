@@ -19,7 +19,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use rune::{Color, El, Image, ImageCache, SurfaceFit, el};
+use rune::{Color, El, Image, ImageCache, SurfaceFit, el, row, text};
 
 use crate::state::State;
 
@@ -313,8 +313,29 @@ fn logo_in(s: &State, ids: &[&str], size: f32, ink: Option<Color>) -> El {
             .size(size, size)
             .a11y_hidden()
             .pixels_fit(image.pixels(), SurfaceFit::Fit),
-        _ => el().size(size, size).a11y_hidden(),
+        // Still decoding, or none there is.
+        _ if found.is_some() => el().size(size, size).a11y_hidden(),
+        _ => monogram(s, ids.first().copied().unwrap_or_default(), size, ink),
     }
+}
+
+/// A provider without a logo: its first letter on a quiet plate, so no row
+/// starts with a gap.
+fn monogram(s: &State, id: &str, size: f32, ink: Option<Color>) -> El {
+    let p = &s.palette;
+    let name = crate::pages::providers::catalog::display_name(id);
+    let letter: String = name.chars().take(1).collect();
+    row()
+        .size(size, size)
+        .center()
+        .radius(size * 0.3)
+        .fill(p.text.alpha(0.10))
+        .a11y_hidden()
+        .child(
+            text(letter)
+                .font(rune::TextStyle::new((size * 0.56).round(), 600.).lh(size))
+                .color(ink.unwrap_or(p.text_muted)),
+        )
 }
 
 /// Decode `ids`' logos now, for a headless fixture that snaps one frame.

@@ -219,7 +219,7 @@ fn not_found(s: &State, k: &Kit, known: &'static KnownCli) -> (El, Option<El>, O
                 if restarting {
                     "Restarting…"
                 } else {
-                    "Restart IronClaw"
+                    "Restart ZLO's backend"
                 },
                 Look::Outline,
             )
@@ -420,7 +420,7 @@ pub(super) fn render_cli(s: &State, k: &Kit) -> El {
     if ps.runtimes.is_none() {
         c = c.child(muted(
             p,
-            "Start one thread to let IronClaw report which CLI agents it found.",
+            "Start one thread to let ZLO report which CLI agents it found.",
         ));
     }
     c.children(rows)

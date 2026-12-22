@@ -170,6 +170,26 @@ impl Client {
         self.post(&format!("{V2}/llm/providers"), &body).await
     }
 
+    /// Save the address of a model server of the person's own, and run on
+    /// `model` there.
+    pub async fn use_model_server(
+        &self,
+        p: &LlmProviderView,
+        address: &str,
+        model: &str,
+    ) -> Result<LlmConfigSnapshot, ClientError> {
+        let body = json!({
+            "id": p.id,
+            "client_action_id": client_action_id(),
+            "adapter": p.adapter,
+            "base_url": address,
+            "default_model": model,
+            "set_active": true,
+            "model": model,
+        });
+        self.post(&format!("{V2}/llm/providers"), &body).await
+    }
+
     // --- extensions ---
 
     pub async fn extensions(&self) -> Result<ExtensionList, ClientError> {

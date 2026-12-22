@@ -320,6 +320,16 @@ fn render_provider(s: &State, k: &Kit, pv: &LlmProviderView) -> El {
                 .press_scale(motion::press()),
         );
     }
+    if kind_of(&pv.id) == Kind::Local {
+        let provider = pv.clone();
+        actions = actions.child(
+            button_sized("Address", Look::Ghost, Size::Small)
+                .on_press(move |s: &mut State| super::server::open(s, provider.clone()))
+                .build(k)
+                .key(format!("address-{ix}"))
+                .press_scale(motion::press()),
+        );
+    }
     if pv.accepts_api_key {
         let id = pv.id.clone();
         actions = actions.child(
@@ -504,7 +514,7 @@ fn render_provider(s: &State, k: &Kit, pv: &LlmProviderView) -> El {
                 .child(col().w_full().gap(6.).child(muted(
                     p,
                     if login.code.is_empty() {
-                        "Finish signing in on the ChatGPT page that just opened. Allow IronClaw to use your plan."
+                        "Finish signing in on the ChatGPT page that just opened. Allow it to use your plan."
                     } else {
                         "Enter this code on the ChatGPT page that just opened:"
                     },
@@ -542,6 +552,9 @@ fn render_provider(s: &State, k: &Kit, pv: &LlmProviderView) -> El {
     }
     if let Some(route) = catalog_row(ps, pv) {
         card = card.child(render_picker_models(s, k, route));
+    }
+    if let Some(server) = super::server::view(s, k, &pv.id) {
+        card = card.child(server);
     }
     if editing {
         let provider = pv.clone();
@@ -862,7 +875,7 @@ fn render_tile(s: &State, pv: &LlmProviderView) -> El {
         .hover(p.hover)
         .hover_motion(motion::hover(), motion::hover())
         .cursor(rune::Cursor::Pointer)
-        .on_press(move |s: &mut State| super::open_tile(s, &provider))
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| super::open_tile(s, &provider, tx))
         .press_scale(motion::press_card())
         .child(
             row()

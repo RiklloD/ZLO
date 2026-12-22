@@ -19,6 +19,7 @@ mod cli;
 pub mod fixtures;
 #[cfg(test)]
 pub(crate) mod motion_tests;
+pub mod server;
 mod view;
 
 use std::collections::HashMap;
@@ -89,6 +90,8 @@ pub struct ProvidersState {
     /// Connection test results by provider id (`None` while running).
     pub probes: HashMap<String, Option<(bool, String)>>,
     pub confirm_delete: Option<String>,
+    /// The open address field of a server of the person's own.
+    pub server: Option<server::Editor>,
     pub codex: Option<CodexLogin>,
     pub tab: Tab,
     pub search: TextEdit,
@@ -131,6 +134,7 @@ impl Default for ProvidersState {
             key_input: TextEdit::new("").secure(),
             probes: HashMap::new(),
             confirm_delete: None,
+            server: None,
             codex: None,
             tab: Tab::Accounts,
             search: TextEdit::new(""),
@@ -753,18 +757,26 @@ fn connected(llm: &LlmConfigSnapshot) -> Vec<(usize, &LlmProviderView)> {
     rows
 }
 
-fn open_tile(s: &mut State, provider: &LlmProviderView) {
+fn open_tile(s: &mut State, provider: &LlmProviderView, tx: &mut rune::Tx) {
     let p = st(s);
+    p.server = None;
     if p.adding.as_deref() == Some(provider.id.as_str()) {
         p.adding = None;
         p.key_editor = None;
     } else {
         p.adding = Some(provider.id.clone());
         p.key_editor = None;
-        // An API-key provider's only step is the key: open it right away.
-        if kind_of(&provider.id) == Kind::ApiKey && provider.accepts_api_key {
-            open_key_editor(s, provider.id.clone());
+        // Its first step is open right away: a server's address, an API
+        // key. The card stands over all the tiles, so a tile further down
+        // brings it into view.
+        match kind_of(&provider.id) {
+            Kind::Local => server::open(s, provider.clone()),
+            Kind::ApiKey if provider.accepts_api_key => {
+                open_key_editor(s, provider.id.clone());
+            }
+            Kind::ApiKey | Kind::Account => {}
         }
+        tx.scroll_into_view(format!("provider-{}", provider.id));
     }
 }
 
