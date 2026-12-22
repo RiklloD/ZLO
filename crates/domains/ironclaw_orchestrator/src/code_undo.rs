@@ -23,10 +23,14 @@ use crate::store::{Store, s};
 
 type Result<T> = std::result::Result<T, OrchestratorError>;
 
-const UNDONE_NOTE: &str = "[Note from ZLO: the person took back what your last result changed in \
-     the code. The files are as they were before it. Do not put it back unless they ask.]";
-const AGAIN_NOTE: &str = "[Note from ZLO: the person put back what your last result changed in the \
-     code, after taking it back. The files are as you left them.]";
+// Written like every context the engine puts before a person's words
+// (`crate::handoff::strip_context`), so nobody is shown it as theirs.
+const UNDONE_NOTE: &str = "Context handoff (what the person did since).\nThe person took back what \
+     your last result changed in the code. The files are as they were before it. Do not put it back \
+     unless they ask.\n\n[End of context handoff]";
+const AGAIN_NOTE: &str = "Context handoff (what the person did since).\nThe person put back what \
+     your last result changed in the code, after taking it back. The files are as you left them.\
+     \n\n[End of context handoff]";
 
 impl Repo<'_> {
     /// Apply `patch` to the files, backwards if `reverse`: all of it, or

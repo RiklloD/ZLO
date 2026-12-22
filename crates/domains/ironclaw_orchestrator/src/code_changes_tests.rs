@@ -192,6 +192,9 @@ async fn what_a_result_changed_is_taken_back_and_put_back() {
         note.contains("took back what your last result changed"),
         "{note}"
     );
+    let sent = format!("{note}{}Numbers, please.", crate::handoff::HANDOFF_SEP);
+    let shown = crate::handoff::strip_context(&sent);
+    assert_eq!(shown, Some("Numbers, please."), "not shown as their words");
     undo(&f, &f.thread, true).await.unwrap();
     assert!(told().await.unwrap().contains("put back"));
 }
