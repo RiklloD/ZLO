@@ -80,6 +80,10 @@ pub fn Failure.from_status(status: u16, text: str) -> Failure {
         if b.field is .Some(field) {
             if field.len() > 0 { words.push(" ($field)") }
         }
+    } else if text.len() <= 200 && !text.starts_with("{") && !text.starts_with("<") {
+        // A route's own refusal can be a plain sentence ("unknown field `x`"); a
+        // proxy's page is none.
+        words = text.trim()
     }
     if words.is_empty() { words = status_words(status) }
     // A bare reason such as `not_found` reads as words.

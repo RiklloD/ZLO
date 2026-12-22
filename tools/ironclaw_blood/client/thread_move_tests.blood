@@ -1,0 +1,147 @@
+namespace zlo.client.thread_move
+
+priv fn from() -> MoveEnd { MoveEnd { environment_id: "env-studio", label: "Studio" } }
+priv fn to() -> MoveEnd { MoveEnd { environment_id: "env-laptop", label: "Laptop" } }
+
+priv const PAGE: str = "{\"header\":{\"source_thread_id\":\"t1\",\"runtime_id\":\"ironclaw\",\"handoff\":\"Context handoff (x).\",\"rows\":1},\"first_row\":0,\"rows\":[{\"kind\":\"user\",\"content\":\"hi\"}]}"
+priv const FIRST_OF_TWO: str = "{\"header\":{\"source_thread_id\":\"t1\",\"runtime_id\":\"ironclaw\",\"handoff\":\"Context handoff (x).\",\"rows\":2},\"first_row\":0,\"rows\":[{\"kind\":\"user\",\"content\":\"hi\"}],\"next_part\":1}"
+/// The target's providers: the thread's engine there, signed out.
+priv const SIGNED_OUT: str = "{\"providers\":[{\"provider\":\"nearai\",\"name\":\"NEAR AI\",\"runtime\":\"ironclaw\",\"authenticated\":false}]}"
+priv const BUSY: str = "{\"error\":\"rate_limited\",\"kind\":\"rate_limited\",\"retryable\":true}"
+
+/// A move between two scripted computers: how it ended and what each was asked.
+priv struct Ran { moved: Result<Moved, zlo.client.Failure>, source: Vec<zlo.client.scripted.Seen>, target: Vec<zlo.client.scripted.Seen> }
+
+priv fn ran(move source: Vec<zlo.client.scripted.Route>, move target: Vec<zlo.client.scripted.Route>) -> Ran
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let a = zlo.client.scripted.server(move source)
+    defer zlo.client.scripted.close(move a)
+    let b = zlo.client.scripted.server(move target)
+    defer zlo.client.scripted.close(move b)
+    scope {
+        let ta = fork { zlo.client.scripted.run(a) }
+        defer zlo.client.scripted.stop(a, move ta)
+        let tb = fork { zlo.client.scripted.run(b) }
+        defer zlo.client.scripted.stop(b, move tb)
+        let here = zlo.client.scripted.client(zlo.client.scripted.url(a))?
+        let there = zlo.client.scripted.client(zlo.client.scripted.url(b))?
+        let moved = try move_thread(here, there, "t1", from(), to())
+        Ran { moved, source: zlo.client.scripted.seen(a), target: zlo.client.scripted.seen(b) }
+    }
+}
+
+test "a thread is read from one computer, posted to the other and marked" {
+    provide { zlo.client.scripted.Live } {
+        let r = ran(
+            [zlo.client.scripted.route("/move/export", 200u16, PAGE), zlo.client.scripted.route("/move/done", 200u16, "{\"ok\":true}")],
+            [zlo.client.scripted.route("/providers", 200u16, SIGNED_OUT), zlo.client.scripted.route("", 200u16, "{\"thread_id\":\"t9\",\"notes\":[\"The folder ~/x is not on this computer\"]}")])?
+        let moved = r.moved?
+        assert moved.thread_id == "t9"
+        // The target's note, then the carrier's: NEAR AI is signed out there.
+        assert moved.notes.len() == 2
+        assert moved.notes[1].contains("NEAR AI is not signed in on Laptop")
+        assert r.target[0].line.starts_with("GET /api/webchat/v2/providers")
+        assert r.target[1].line.starts_with("POST /api/webchat/v2/thread-arrivals")
+        let posted = std.json.decode<ThreadMoveImportRequest>(r.target[1].body)?
+        assert posted.from_label == "Studio" && posted.done
+        assert posted.rows[0].text.contains("\"content\":\"hi\"")
+        // The note lands in the thread there, after its rows.
+        assert posted.rows[1].text.contains("\"kind\":\"system\"") && posted.rows[1].text.contains("not signed in on Laptop")
+        assert r.source[1].line.starts_with("POST /api/webchat/v2/threads/t1/move/done")
+        assert r.source[1].body == "{\"to_environment_id\":\"env-laptop\",\"to_label\":\"Laptop\",\"to_thread_id\":\"t9\"}"
+    }
+}
+
+test "the first header goes with every part and a busy computer is waited for" {
+    provide { zlo.client.scripted.Live } {
+        let r = ran(
+            [
+                zlo.client.scripted.script("/move/export", [(200u16, FIRST_OF_TWO), (429u16, BUSY), (200u16, "{\"first_row\":1,\"rows\":[{\"kind\":\"assistant\",\"content\":\"yo\"}]}")]),
+                zlo.client.scripted.script("/move/done", [(429u16, BUSY), (200u16, "{\"ok\":true}")]),
+            ],
+            [
+                zlo.client.scripted.route("/providers", 200u16, "{}"),
+                zlo.client.scripted.script("", [(200u16, "{\"thread_id\":\"t9\"}"), (429u16, BUSY), (200u16, "{\"thread_id\":\"t9\"}")]),
+            ])?
+        assert r.moved is .Ok(m) && m.thread_id == "t9"
+        let posted: Vec<ThreadMoveImportRequest> = []
+        for s in r.target { if s.line.starts_with("POST") { posted.push(std.json.decode<ThreadMoveImportRequest>(s.body)?) } }
+        // the second part was posted again
+        assert posted.len() == 3
+        assert posted[2].header.source_thread_id == "t1"
+        assert posted[2].first_row == 1 && posted[2].done && !posted[0].done
+        assert r.source.filter({ s => s.line.contains("/move/done") }).len() == 2
+    }
+}
+
+test "a running thread is refused before anything reaches the target" {
+    provide { zlo.client.scripted.Live } {
+        let r = ran(
+            [zlo.client.scripted.route("", 200u16, "{\"ok\":false,\"error\":\"thread_running\",\"message\":\"This thread is still working. Send it once the turn ends.\"}")],
+            [zlo.client.scripted.route("", 200u16, "{}")])?
+        assert r.moved is .Err(f) && zlo.client.orchestration.is_refusal(f) && f.code == "thread_running"
+        assert r.target.is_empty()
+        // a send that never started holds nothing
+        assert r.source.len() == 1
+    }
+}
+
+test "a send that stops part way releases the source" {
+    // At once, not after the hold lapses.
+    provide { zlo.client.scripted.Live } {
+        let r = ran(
+            [zlo.client.scripted.script("/move/export", [(200u16, FIRST_OF_TWO), (200u16, "{}")])],
+            [zlo.client.scripted.route("/providers", 200u16, "{}"), zlo.client.scripted.route("", 200u16, "{\"ok\":false,\"error\":\"move_file_damaged\",\"message\":\"n.txt arrived damaged.\"}")])?
+        assert r.moved is .Err(f) && f.code == "move_file_damaged"
+        // part 0, then that it did not land
+        assert r.source.len() == 2
+        assert r.source[1].body == "{\"part\":4294967294}"
+    }
+}
+
+test "a last part nobody answered leaves the source to the abort alone" {
+    provide { zlo.client.scripted.Live } {
+        let r = ran(
+            [zlo.client.scripted.script("/move/export", [(200u16, PAGE), (200u16, "{}")])],
+            [zlo.client.scripted.route("/providers", 200u16, "{}"), zlo.client.scripted.route("", 500u16, "{}")])?
+        assert r.moved is .Err(_)
+        assert r.source[1].body == "{\"part\":4294967295}"
+    }
+}
+
+test "an older target that refuses a newer field still receives the thread" {
+    provide { zlo.client.scripted.Live } {
+        let page = "{\"header\":{\"source_thread_id\":\"t1\",\"runtime_id\":\"ironclaw\",\"handoff\":\"Context handoff (x).\",\"rows\":1,\"workspace\":{\"remote\":\"https://example.invalid/repo.git\",\"branch\":\"main\",\"head\":\"abc\"}},\"first_row\":0,\"rows\":[{\"kind\":\"user\",\"content\":\"hi\"}],\"next_part\":null}"
+        let r = ran(
+            [zlo.client.scripted.route("/move/export", 200u16, page), zlo.client.scripted.route("/move/done", 200u16, "{\"ok\":true}")],
+            [
+                zlo.client.scripted.route("/providers", 200u16, "{}"),
+                zlo.client.scripted.script("/thread-arrivals", [
+                    (422u16, "Failed to deserialize the JSON body into the target type: unknown field `workspace`"),
+                    (200u16, "{\"thread_id\":\"t-arrived\",\"already_here\":false,\"notes\":[]}"),
+                ]),
+            ])?
+        assert r.moved is .Ok(m) && m.thread_id == "t-arrived"
+        let arrivals = r.target.filter({ s => s.line.contains("/thread-arrivals") })
+        assert arrivals.len() == 2
+        assert arrivals[0].body.contains("\"workspace\":{\"remote\"")
+        assert !arrivals[1].body.contains("workspace")
+    }
+}
+
+test "a field the target took once is never left out, and a gone file goes nowhere" {
+    let all = CompatStrip { workspace: true, sha256: true, walked: true }
+    let s = CompatStrip {}
+    assert !widen(mut s, "unknown field `workspace`", all, CompatStrip { workspace: true })
+    // No name in the answer: every newer field goes.
+    assert widen(mut s, "unknown field", all, CompatStrip {})
+    assert s == all
+    // nothing more to leave out
+    assert !widen(mut s, "unknown field", all, CompatStrip {})
+    let header = ThreadMoveHeader { source_thread_id: "t", runtime_id: "ironclaw", handoff: "", rows: 0 }
+    let file = ThreadMoveFile { name: "n", path: "/n", data: "", sha256: .Some("gone"), walked: .Some(true) }
+    let whole = ThreadMoveImportRequest { from_environment_id: "e", from_label: "l", header, file: .Some(file) }
+    assert strip(s, whole).file is .None
+    let kept = strip(CompatStrip { walked: true }, whole)
+    assert kept.file is .Some(f) && f.walked is .None && f.sha256 == .Some("gone")
+}

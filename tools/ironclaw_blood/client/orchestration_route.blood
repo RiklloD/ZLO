@@ -1,0 +1,199 @@
+/// The provider and model a thread runs on, every provider it can switch to, and
+/// what the model picker hides and pins. One namespace with `orchestration.blood`.
+namespace zlo.client.orchestration
+
+/// The agent program behind a CLI runtime row.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum CatalogLaunch {
+    /// The vendor's own CLI: its sign-in command signs it in.
+    Native
+    /// A standalone runtime another app installed: it has no sign-in command;
+    /// installing the vendor's CLI is the way to sign in.
+    Legacy
+}
+
+/// One provider a thread can switch to.
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, std.Eq)
+pub struct RouteProvider {
+    pub provider: str = ""
+    pub name: str = ""
+    pub runtime: str = ""
+    pub authenticated: bool = false
+    pub models: Vec<str> = []
+    /// Reasoning efforts of the provider's default model; empty: none.
+    pub efforts: Vec<str> = []
+    /// Each listed model's own efforts; a model missing here takes `efforts`.
+    pub model_efforts: Efforts = Efforts {}
+    /// The vendor behind a runtime row: its logo stands for the row.
+    pub brand: Option<str> = .None
+    /// Which agent program a CLI runtime found, when it can be one of several.
+    pub launch: Option<zlo.client.Maybe<CatalogLaunch>> = .None
+    /// A thread on this provider can run in its own git worktree; `None` from a
+    /// gateway that does not say.
+    pub worktrees: Option<bool> = .None
+}
+
+/// A model's name to its reasoning efforts.
+@std.Json(transparent)
+@derive(std.Json)
+pub struct Efforts { pub by_model: Map<str, Vec<str>> = Map.new() }
+
+impl std.Eq for Efforts {
+    fn eq(a: Self, b: Self) -> bool {
+        if a.by_model.len() != b.by_model.len() { return false }
+        for name in a.by_model.keys_view() { if a.by_model.get_cloned_str(name) != b.by_model.get_cloned_str(name) { return false } }
+        true
+    }
+}
+
+/// Signed out on a runtime that has no sign-in command of its own.
+pub fn RouteProvider.needs_native_cli(p: RouteProvider) -> bool { !p.authenticated && p.launch is .Some(.Known(.Legacy)) }
+
+/// Signed out, and the gateway did not say which program it found (an older one
+/// sends no `launch`; a newer one may send a kind this client does not know): for
+/// a CLI that can be found through a legacy runtime, its sign-in may not exist.
+pub fn RouteProvider.launch_unknown(p: RouteProvider) -> bool { !p.authenticated && !(p.launch is .Some(.Known(_))) }
+
+/// The efforts `model` takes; `"default"` is the provider's default.
+pub fn RouteProvider.efforts_for(p: RouteProvider, model: str) -> Vec<str> { p.model_efforts.by_model.get_cloned_str(model) ?? p.efforts.clone() }
+
+/// One model of one provider in the picker preferences.
+@derive(std.Json, std.Eq, std.Show)
+pub struct PickerModel { pub provider: str, pub model: str }
+
+/// What the model picker hides and pins (backend settings).
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, std.Eq, std.Show)
+pub struct PickerPrefs {
+    pub hidden_providers: Vec<str> = []
+    pub hidden_models: Vec<PickerModel> = []
+    pub favorites: Vec<PickerModel> = []
+}
+
+priv fn pick(provider: str, model: str) -> PickerModel { PickerModel { provider: provider.clone(), model: model.clone() } }
+
+/// Puts `item` in `list` (once) or takes it out: applying it twice, or to a fresher
+/// copy, gives the same result.
+priv fn set_in<T: std.Eq>(mut list: Vec<T>, move item: T, on: bool) {
+    let has = list.contains(item)
+    if on && !has { list.push(move item) } else if !on && has { list.retain({ x => x != item }) }
+}
+
+pub fn PickerPrefs.provider_hidden(p: PickerPrefs, provider: str) -> bool { p.hidden_providers.contains(provider) }
+pub fn PickerPrefs.model_hidden(p: PickerPrefs, provider: str, model: str) -> bool { p.hidden_models.contains(pick(provider, model)) }
+pub fn PickerPrefs.favorite(p: PickerPrefs, provider: str, model: str) -> bool { p.favorites.contains(pick(provider, model)) }
+
+pub fn PickerPrefs.toggle_provider(mut p: PickerPrefs, provider: str) { p.set_provider_hidden(provider, !p.provider_hidden(provider)) }
+pub fn PickerPrefs.toggle_model(mut p: PickerPrefs, provider: str, model: str) {
+    p.set_model_hidden(provider, model, !p.model_hidden(provider, model))
+}
+pub fn PickerPrefs.toggle_favorite(mut p: PickerPrefs, provider: str, model: str) {
+    p.set_favorite(provider, model, !p.favorite(provider, model))
+}
+
+/// Removes a provider from ZLO (`true`) or brings it back. A removed provider is
+/// out of the model picker entirely.
+pub fn PickerPrefs.set_provider_hidden(mut p: PickerPrefs, provider: str, hidden: bool) { set_in(mut p.hidden_providers, provider.clone(), hidden) }
+pub fn PickerPrefs.set_model_hidden(mut p: PickerPrefs, provider: str, model: str, hidden: bool) {
+    set_in(mut p.hidden_models, pick(provider, model), hidden)
+}
+pub fn PickerPrefs.set_favorite(mut p: PickerPrefs, provider: str, model: str, on: bool) { set_in(mut p.favorites, pick(provider, model), on) }
+
+/// A thread's provider and model, and its alternatives.
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, std.Eq)
+pub struct ThreadRoute {
+    pub thread_id: str = ""
+    pub runtime: str = ""
+    pub provider: Option<str> = .None
+    pub model: Option<str> = .None
+    /// The thread's reasoning effort; `None`: the provider's default.
+    pub effort: Option<str> = .None
+    /// No user turn yet: any switch stays in this thread.
+    pub fresh: bool = false
+    pub providers: Vec<RouteProvider> = []
+    /// The person's picker preferences (the same for every thread).
+    pub picker: PickerPrefs = PickerPrefs {}
+}
+
+/// Every provider a thread can run on, and the picker preferences.
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, std.Eq)
+pub struct ProviderCatalog {
+    pub providers: Vec<RouteProvider> = []
+    pub picker: PickerPrefs = PickerPrefs {}
+    /// A rescan's runtime ids that a program installed since would replace once the
+    /// backend restarts.
+    pub restart_needed: Vec<str> = []
+}
+
+/// Where a route switch left the conversation.
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, std.Eq)
+pub struct RouteChange {
+    /// `in_place`, `rebound` or `forked`.
+    pub moved: str = ""
+    /// Set when the switch continued in a new thread.
+    pub fork_thread_id: Option<str> = .None
+    pub provider: Option<str> = .None
+    pub model: Option<str> = .None
+    pub effort: Option<str> = .None
+}
+
+/// The thread route's provider lists without a thread.
+pub fn providers(c: zlo.client.Client) -> ProviderCatalog
+    needs { zlo.client.Wire } fails { zlo.client.Failure } { ask(c, "${zlo.client.V2}/providers")? }
+
+/// Asks the backend to look again for coding-agent CLIs installed since it started;
+/// answers the catalog after it. An older backend answers 404: restarting it is the
+/// only way then.
+pub fn rescan_providers(c: zlo.client.Client) -> ProviderCatalog
+    needs { zlo.client.Wire } fails { zlo.client.Failure } { read(c.call(.Post, "${zlo.client.V2}/providers/rescan", "")?)? }
+
+pub fn thread_route(c: zlo.client.Client, thread_id: str) -> ThreadRoute
+    needs { zlo.client.Wire } fails { zlo.client.Failure } { ask(c, thread_path(thread_id, "/route"))? }
+
+@derive(std.Json)
+priv struct RouteBody {
+    @std.Json(omit_empty: true) provider: Option<str> = .None
+    @std.Json(omit_empty: true) model: Option<str> = .None
+    @std.Json(omit_empty: true) effort: Option<str> = .None
+    @std.Json(omit_empty: true) picker: Option<PickerPrefs> = .None
+}
+
+/// Model `default` clears the pick (ZLO's own loop only). The switch keeps `effort`
+/// only; none returns to the provider's default.
+pub fn set_thread_route(c: zlo.client.Client, thread_id: str, provider: str, model: str, effort: Option<str>) -> RouteChange
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    tell(c, thread_path(thread_id, "/route"), RouteBody { provider: .Some(provider.clone()), model: .Some(model.clone()), effort: effort.clone() })?
+}
+
+/// Sets the reasoning effort alone; `default` clears it.
+pub fn set_thread_effort(c: zlo.client.Client, thread_id: str, effort: str) -> RouteChange
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    tell(c, thread_path(thread_id, "/route"), RouteBody { effort: .Some(effort.clone()) })?
+}
+
+/// Re-reads the picker preferences, applies `edit`, and saves them. The chat's
+/// picker and Settings each hold a copy; saving a copy read before the other view
+/// changed it would undo that change (a removed provider coming back), so every
+/// edit starts from the gateway's. The gateway takes the whole document with no
+/// version to check, so edits run one at a time under `turn`: the app keeps one
+/// such lock and passes it to every edit.
+pub fn edit_model_picker(c: zlo.client.Client, turn: std.sync.Mutex<()>, thread_id: str, edit: (mut PickerPrefs) -> ()) -> PickerPrefs
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    turn.with_try({ mut _ =>
+        let prefs = providers(c)?.picker
+        edit(mut prefs)
+        set_model_picker(c, thread_id, prefs)?
+        prefs
+    })
+}
+
+/// Replaces the picker preferences, through any of the person's threads.
+pub fn set_model_picker(c: zlo.client.Client, thread_id: str, prefs: PickerPrefs)
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let _: zlo.client.Json = tell(c, thread_path(thread_id, "/route"), RouteBody { picker: .Some(prefs.clone()) })?
+}
