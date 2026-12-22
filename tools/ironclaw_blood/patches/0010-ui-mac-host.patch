@@ -1,0 +1,87 @@
+diff --git a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
+index d01d51e..6ee6777 100644
+--- a/pkg/ui/mac/shell_mac.m
++++ b/pkg/ui/mac/shell_mac.m
+@@ -1322,6 +1322,7 @@ static void apply_overlay_cursor_rects(NSView *view, uint64_t handle) {
+ 
+ @implementation UiOverlayMetalView
+ - (CALayer *)makeBackingLayer { return [CAMetalLayer layer]; }
++- (BOOL)mouseDownCanMoveWindow { return NO; }
+ - (BOOL)isFlipped { return YES; }
+ - (BOOL)wantsUpdateLayer { return YES; }
+ - (NSView *)hitTest:(NSPoint)point {
+@@ -1364,6 +1365,9 @@ @interface UiMetalView : NSView <NSTextInputClient> {
+ 
+ @implementation UiMetalView
+ - (CALayer *)makeBackingLayer { return [CAMetalLayer layer]; }
++// Under the transparent title bar lie the app's own controls: only what the app says moves the
++// window (-[NSWindow performWindowDragWithEvent:]), not every press up there.
++- (BOOL)mouseDownCanMoveWindow { return NO; }
+ - (BOOL)isFlipped { return YES; }
+ - (BOOL)wantsUpdateLayer { return YES; }
+ - (BOOL)acceptsFirstResponder { return YES; }
+@@ -1897,6 +1901,8 @@ - (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:
+                 woke = inbox_push(s, ev);
+             }
+         }
++        // A window the person closed was only put away: a click in the Dock brings it back.
++        if (!flag) blood_ui_set_visible(ctx.handle, 1u);
+         if (woke) post_wakeup_event();
+     }
+     return YES;
+@@ -2961,7 +2967,7 @@ static uint64_t blood_ui_poll_impl(
+                             if (dst->metal_view && !sibling_drag) {
+                                 dst->pointer_on_sibling = false;
+                                 NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
+-                                inbox_push(dst, (HostEvent){ .kind = 3u, .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
++                                inbox_push(dst, (HostEvent){ .kind = 3u, .mods = translate_mods(e.modifierFlags), .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
+                             }
+                             // Forward standard-window motion to AppKit (matching LeftMouseDown/Up and
+                             // RightMouse*) so native resize-edge tracking, titlebar hover, and cursor
+@@ -3037,7 +3043,7 @@ static uint64_t blood_ui_poll_impl(
+                             // drag that ended somewhere else.
+                             if (dst->metal_view) {
+                                 NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
+-                                inbox_push(dst, (HostEvent){ .kind = 5u, .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
++                                inbox_push(dst, (HostEvent){ .kind = 5u, .mods = translate_mods(e.modifierFlags), .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
+                                 if (!NSPointInRect(pt, dst->metal_view.bounds)) {
+                                     inbox_push(dst, (HostEvent){ .kind = 3u, .a = -16, .b = -16, .t_ns = ts });
+                                 } else {
+@@ -3065,7 +3071,7 @@ static uint64_t blood_ui_poll_impl(
+                             if (dst->metal_view) {
+                                 dst->pointer_on_sibling = false;
+                                 NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
+-                                inbox_push(dst, (HostEvent){ .kind = 3u, .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
++                                inbox_push(dst, (HostEvent){ .kind = 3u, .mods = translate_mods(e.modifierFlags), .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
+                             }
+                             bool precise = e.hasPreciseScrollingDeltas;
+                             // 640.0 (40 pt * 16) for discrete wheel steps (40 pt per notch at 1/16 pt fixed-point).
+@@ -3078,8 +3084,26 @@ static uint64_t blood_ui_poll_impl(
+                                 .t_ns = ts,
+                             });
+                         }
+-                    } else if (t == NSEventTypeRightMouseDown || t == NSEventTypeRightMouseUp || t == NSEventTypeRightMouseDragged) {
+-                        bool over_overlay = overlay_active && shell_hit_view(dst, e.locationInWindow) == dst->overlay_metal_view;
++                    } else if (t == NSEventTypeRightMouseDown || t == NSEventTypeRightMouseUp || t == NSEventTypeRightMouseDragged
++                               || t == NSEventTypeOtherMouseDown || t == NSEventTypeOtherMouseUp || t == NSEventTypeOtherMouseDragged) {
++                        NSView *hit_v = shell_hit_view(dst, e.locationInWindow);
++                        bool over_overlay = overlay_active && hit_v == dst->overlay_metal_view;
++                        // The right and the middle button, as `button_from_mods` in ../window/core.blood reads
++                        // them. A release always arrives, wherever the pointer has gone since.
++                        bool down = t == NSEventTypeRightMouseDown || t == NSEventTypeOtherMouseDown;
++                        bool up = t == NSEventTypeRightMouseUp || t == NSEventTypeOtherMouseUp;
++                        bool right = t == NSEventTypeRightMouseDown || t == NSEventTypeRightMouseUp || t == NSEventTypeRightMouseDragged;
++                        uint32_t button = right ? (1u << 16) : e.buttonNumber == 2 ? (2u << 16) : 0u;
++                        if (button != 0u && dst->metal_view && (up || over_overlay || hit_v == dst->metal_view)) {
++                            NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
++                            inbox_push(dst, (HostEvent){
++                                .kind = down ? 4u : up ? 5u : 3u,
++                                .mods = translate_mods(e.modifierFlags) | (down || up ? button : 0u),
++                                .a = (int32_t)lround(pt.x * inv_ui * 16.0),
++                                .b = (int32_t)lround(pt.y * inv_ui * 16.0),
++                                .t_ns = ts,
++                            });
++                        }
+                         if (!over_overlay) {
+                             end_shell_borrow(dst);
+                             dst = NULL;

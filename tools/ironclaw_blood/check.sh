@@ -22,7 +22,7 @@ mkdir -p "$stores"
 lint() { local said; said=$(blood lint app kit client tls host probe gallery --db "$stores/lint" 2>&1); ! grep -E 'warning lint|error' <<<"$said"; }
 tls() {
   blood build zlo.probe.main -o build/zlo-probe --db "$stores/probe" && dev/tls-check || return 1
-  [ "$(uname)" != Darwin ] || dev/keychain-check
+  [ "$(uname)" != Darwin ] || { dev/keychain-check && dev/host-check | grep -v '^\['; }
 }
 part lint lint
 part client blood test client --db "$stores/client"
