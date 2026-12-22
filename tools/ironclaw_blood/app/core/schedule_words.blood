@@ -1,0 +1,148 @@
+/// When a schedule runs, in plain words: "Weekdays at 09:00", "Every 2 hours". Every list of
+/// automations says it the same way.
+namespace zlo.schedule_words
+
+const DAYS: [str; 7] = ["Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays"]
+const NAMED: [str; 7] = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
+
+/// A cron line's fields, without the seconds some begin with.
+fn fields(cron: str) -> Vec<str> {
+    let all: Vec<str> = [w.clone() for w in cron.split_whitespace()]
+    if all.len() == 6 { let _ = all.try_remove(0) }
+    all
+}
+
+fn number(s: str) -> Option<u64> { try { .Some(std.num.parse_u32(s)?.to_u64()) } catch { std.Malformed { .. } | std.Overflow { .. } => .None } }
+
+fn every(field: str, one: str, many: str) -> Option<str> {
+    if !field.starts_with("*/") { return .None }
+    let .Some(n) = number(field[2..].clone()) else { return .None }
+    .Some(if n <= 1 { "Every $one" } else { "Every $n $many" })
+}
+
+fn weekday(day: str) -> Option<str> {
+    if number(day) is .Some(n) { return .Some(DAYS[n % 7].clone()) }
+    let low = std.text.ascii_lower_str(day)
+    for i in 0u64..7 { if NAMED[i] == low { return .Some(DAYS[i].clone()) } }
+    .None
+}
+
+/// How often a cron line runs, in words; nothing for one that takes more than a few to say.
+pub fn cron(line: str) -> Option<str> {
+    let f = fields(line)
+    if f.len() != 5 { return .None }
+    let (minute, hour, date, month, days) = (f[0].clone(), f[1].clone(), f[2].clone(), f[3].clone(), f[4].clone())
+    if month != "*" { return .None }
+    if date != "*" { return if days == "*" && number(hour) is .Some(_) && number(date) is .Some(_) { .Some("Every month") } else { .None } }
+    if days != "*" {
+        return match days {
+            "1-5" | "MON-FRI" => .Some("Weekdays")
+            "0,6" | "6,0" | "6,7" | "SAT,SUN" | "SUN,SAT" => .Some("Weekends")
+            _ => .Some(weekday(days) ?? "Some days")
+        }
+    }
+    if hour == "*" {
+        if minute == "*" { return .Some("Every minute") }
+        if number(minute) is .Some(_) { return .Some("Every hour") }
+        return every(minute, "minute", "minutes")
+    }
+    if number(hour) is .Some(_) { return .Some("Every day") }
+    if hour.contains(",") { return .Some("${hour.split(",").len()} times a day") }
+    every(hour, "hour", "hours")
+}
+
+/// The one time of day a cron line runs at, if it has one.
+fn cron_time(line: str) -> Option<str> {
+    let f = fields(line)
+    if f.len() != 5 { return .None }
+    let (.Some(m), .Some(h)) = (number(f[0]), number(f[1])) else { return .None }
+    if m < 60 && h < 24 { .Some("${two(h)}:${two(m)}") } else { .None }
+}
+
+fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// How often a schedule runs, without the time of day.
+pub fn of_spec(spec: zlo.client.schedules.ScheduleSpec) -> Option<str> {
+    match spec {
+        .Interval { every_ms } => {
+            let m = std.num.max<i64>(every_ms / 60_000, 1)
+            .Some(if m == 60 { "Every hour" }
+                else if m == 1440 { "Every day" }
+                else if m % 1440 == 0 { "Every ${m / 1440} days" }
+                else if m % 60 == 0 { "Every ${m / 60} hours" }
+                else if m == 1 { "Every minute" }
+                else { "Every $m minutes" })
+        }
+        .FixedTime { weekdays, .. } => {
+            let on = sorted([d.to_u64() for d in weekdays])
+            .Some(if on.is_empty() || on.len() == 7 { "Every day" }
+                else if on == [1, 2, 3, 4, 5] { "Weekdays" }
+                else if on == [0, 6] { "Weekends" }
+                else if on.len() == 1 { if on[0] < 7 { DAYS[on[0]].clone() } else { "Weekly" } }
+                else { "${on.len()} days a week" })
+        }
+        .Cron { expression, .. } => cron(expression)
+        .Webhook => .Some("On each call")
+    }
+}
+
+fn sorted(all: Vec<u64>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for x in all { if !out.contains(x) { out.push(x) } }
+    out.sort()
+    out
+}
+
+/// "New York time", for a zone the person is not in; nothing in their own.
+fn zone(name: Option<str>, here: str) -> Option<str> {
+    let .Some(given) = name else { return .None }
+    let there = plain(given)
+    if there == plain(here) { return .None }
+    if there == "UTC" { return .Some(there) }
+    let at = there.rfind("/") catch { std.NotFound { .. } => return .Some("${there.replace("_", " ")} time") }
+    .Some("${there[at + 1..].clone().replace("_", " ")} time")
+}
+
+fn plain(z: str) -> str { match z { "Etc/UTC" | "Etc/GMT" | "GMT" | "Etc/UCT" | "UCT" | "Zulu" => "UTC", _ => z.clone() } }
+
+fn at_a_time(often: str, time: Option<str>, away: Option<str>) -> str {
+    let .Some(t) = time else { return often.clone() }
+    if away is .Some(z) { "$often at $t, $z" } else { "$often at $t" }
+}
+
+/// "Mon, Wed and Fri", the week starting on Monday.
+fn short_days(days: Vec<u64>) -> str {
+    let short: [str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    let on: Vec<str> = [short[d].clone() for d in sorted([(d + 6) % 7 for d in days])]
+    if on.is_empty() { return "Every day" }
+    if on.len() == 1 { return on[0].clone() }
+    let last = on[on.len() - 1].clone()
+    on.truncate(on.len() - 1)
+    "${std.text.join(on, ", ")} and $last"
+}
+
+/// A schedule with its time of day, as read by a person whose clock is in `here`.
+pub fn at_home(spec: zlo.client.schedules.ScheduleSpec, here: str) -> Option<str> {
+    let .Some(often) = of_spec(spec) else { return .None }
+    match spec {
+        .FixedTime { time_of_day, weekdays, timezone } => {
+            // With room for the time there is room for the days too.
+            let said = if weekdays.len() > 1 && often.ends_with("days a week") { short_days([d.to_u64() for d in weekdays]) } else { often }
+            .Some(at_a_time(said, .Some(time_of_day.clone()), zone(timezone, here)))
+        }
+        .Cron { expression, timezone } => .Some(at_a_time(often, cron_time(expression), zone(timezone, here)))
+        _ => .Some(often)
+    }
+}
+
+/// When a schedule runs, with its time of day; `said` is how its computer puts one this app has no
+/// words for.
+pub fn say(spec: Option<zlo.client.schedules.ScheduleSpec>, said: str, here: str) -> str {
+    if spec is .Some(x) { if at_home(x, here) is .Some(words) { return words } }
+    if said.is_empty() { "On its own times" } else { zlo.mission.phrase.capital(said) }
+}
+
+/// When a routine kept as a cron line runs.
+pub fn say_cron(line: str, timezone: str, here: str) -> str {
+    say(.Some(.Cron { expression: line.clone(), timezone: .Some(timezone.clone()) }), "On its own times ($line)", here)
+}
