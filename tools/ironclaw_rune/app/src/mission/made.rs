@@ -6,7 +6,7 @@ use std::path::Path;
 
 use rune::{Cursor, El, Icon, Tx, icon, row, text};
 use zlo_client::ClientError;
-use zlo_client::mission::{MadeFile, MapProject};
+use zlo_client::mission::{MadeFile, MapProject, MapProjectState};
 
 use super::model::NodeId;
 use super::{live, notice, optics, reader};
@@ -98,8 +98,16 @@ pub(super) fn slips(s: &State, key: &str, thread: &str, made: &[MadeFile]) -> Op
 }
 
 /// Open `file`, which `thread` made: what is written to be read, here; any
-/// other in the app the person has for it.
+/// other in the app the person has for it. Who opens what a result made has
+/// taken the result in, as who opens its sheet has.
 pub(super) fn open(s: &mut State, thread: &str, file: &MadeFile, tx: &mut Tx) {
+    let of_a_result = s.mission.store.locate(thread).filter(|(_, project)| {
+        // The way through what is new reads each of its stops itself.
+        s.mission.round.is_none() && project.state == MapProjectState::CompleteUnread
+    });
+    if let Some(project) = of_a_result.map(|(_, project)| project.project_id.clone()) {
+        super::mark_read(s, &project);
+    }
     // With ZLO in the back its own page would be seen by nobody.
     let here = reader::takes(file) && s.page == Page::Mission && s.workspace.window_active;
     if here && (live::runs_on(s, thread).is_none() || live::reaches(s, thread)) {

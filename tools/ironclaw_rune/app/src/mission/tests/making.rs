@@ -40,6 +40,9 @@ fn a_document_opens_from_the_list_the_sheet_and_the_way_through() {
     land(&mut rt);
     assert_eq!(opened(&rt).first().copied(), from);
     assert_eq!(toast(&rt), "Opening Chapter 3.docx");
+    let chapter = rt.state.mission.store.project("thesis-ch3");
+    let read = zlo_client::mission::MapProjectState::CompleteRead;
+    assert_eq!(chapter.map(|p| p.state), Some(read), "it was taken in");
     let m = &rt.state.mission;
     assert!(
         m.sheet.is_none() && m.focus.is_none(),
