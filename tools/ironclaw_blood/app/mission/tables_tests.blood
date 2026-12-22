@@ -1,0 +1,41 @@
+namespace zlo.mission.tables
+
+test "a table is rows and columns whatever parts its cells" {
+    let want = "| Bed | Lowest |\n| --- | ---: |\n| North, back | -4.5 |\n| 7 a | 3 |\n"
+    for text in ["Bed,Lowest\n\"North, back\",-4.5\n7 a,3\n", "\u{feff}Bed;Lowest\r\n\"North, back\";-4.5\r\n7 a;3", "Bed\tLowest\nNorth, back\t-4.5\n\n7 a\t3\n"] {
+        let (table, more) = markdown(text)
+        assert table == want
+        assert !more
+    }
+    let (none, more) = markdown("")
+    assert none == "" && !more
+}
+
+test "a cell says what is in it and no more" {
+    let (table, _) = markdown("a,b\n\"She (Ada) said \"\"yes | no\"\"\nthen *left*\",https://a.b/c_d\n")
+    let rows = table.lines()
+    assert rows[rows.len() - 1] == "| She (Ada) said \"yes \\| no\" then \\*left\\* | https://a.b/c_d |"
+    // A short row is filled up, a long one makes room.
+    let (wide, _) = markdown("a,b\n1\n1,2,3\n")
+    for l in wide.lines() { assert l.count("|") == 4 }
+}
+
+test "the start of a long one is enough" {
+    let long = ""
+    for n in 0..2000 { long.push("$n,x\n") }
+    let (table, more) = markdown(long)
+    assert more && table.lines().len() == ROWS + 2
+    let exact = ""
+    for n in 0..ROWS + 1 { exact.push("$n,x\n") }
+    let (_, over) = markdown(exact)
+    assert !over
+    let wide = "1"
+    for _ in 0..59 { wide.push(",1") }
+    let (_, cut) = markdown(wide)
+    assert cut
+}
+
+test "numbers are told from dates and names" {
+    for yes in ["3", "1,204.50", "-3 %", "\u{20ac} 12", "0.4 kg", "12\u{b0}C"] { assert is_number(yes) }
+    for no in ["2025-12-22", "Bed 4", "7 beds in all", "", "-", "4x4"] { assert !is_number(no) }
+}
