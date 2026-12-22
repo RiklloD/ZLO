@@ -284,6 +284,21 @@ mod tests {
         );
     }
 
+    /// Escape puts the filter panel away and keeps what it filters by.
+    #[test]
+    fn escape_closes_the_filters() {
+        let mut s = crate::chat::fixtures::test_state();
+        s.workspace.inbox.filters_open = true;
+        s.workspace.inbox.imported_only = true;
+        let escape = KeyEvent {
+            key: Key::Escape,
+            mods: rune::Mods::default(),
+        };
+        assert!(on_key(&mut s, &escape, &mut Tx::default()));
+        assert!(!s.workspace.inbox.filters_open && s.workspace.inbox.imported_only);
+        assert!(!on_key(&mut s, &escape, &mut Tx::default()));
+    }
+
     /// Rune hands `on_key` what no focused field took.
     #[test]
     fn letters_nothing_took_go_into_the_message() {

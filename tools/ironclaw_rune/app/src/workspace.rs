@@ -491,6 +491,11 @@ fn dismiss(s: &mut State) -> bool {
         back_to_threads(s);
         return true;
     }
+    // The panel over the thread list closes; what it filters by stays.
+    if s.workspace.inbox.filters_open && s.page != crate::state::Page::Mission {
+        s.workspace.inbox.filters_open = false;
+        return true;
+    }
     false
 }
 
