@@ -479,6 +479,13 @@ pub(in crate::orchestration) async fn present(
     mut directive: MissionPresentDirective,
     mission_hints: &MissionHintBus,
 ) -> Result<MissionAck, ProductSurfaceError> {
+    // Only an open app can keep words.
+    if directive.action == MissionPresentAction::HoldWords && !mission_hints.is_watched() {
+        return Err(ProductSurfaceError::validation(
+            "action",
+            ProductSurfaceValidationCode::InvalidValue,
+        ));
+    }
     if directive.nova_suggestion.is_some()
         && let Some(ref attn_ref) = directive.attention_ref
     {

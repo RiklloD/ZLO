@@ -9,6 +9,7 @@
 //! started by hand only reads.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use async_trait::async_trait;
 use ironclaw_host_api::ids::ThreadId;
@@ -18,7 +19,7 @@ use serde_json::Value;
 
 use crate::engine::{Engine, Result};
 use crate::error::OrchestratorError;
-use crate::model::{ThreadRecord, ThreadScope};
+use crate::model::{Millis, ThreadRecord, ThreadScope, now_ms};
 use crate::peer::{caller_key, peer_error};
 
 /// The peer tool carrying one Mission Control request.
@@ -38,7 +39,14 @@ pub trait MissionDesk: Send + Sync {
 
     /// One request from Nova on a linked computer, already fenced.
     async fn answer(&self, scope: &ThreadScope, unattended: bool, input: Value) -> Result<Value>;
+
+    /// See how things are on the linked computers and remember it, so one
+    /// that goes away is still known as it last was.
+    async fn look_around(&self) {}
 }
+
+/// How often the linked computers are looked at with nobody asking.
+const LOOK_AROUND_MS: Millis = 5 * 60 * 1000;
 
 impl Engine {
     /// Plug in Mission Control (first call wins).
@@ -48,6 +56,20 @@ impl Engine {
             reason = "first call wins by contract; a later wiring is ignored"
         )]
         let _ = self.mission_desk.set(desk);
+    }
+
+    /// [`MissionDesk::look_around`], from time to time and beside the tick.
+    pub(crate) fn look_around_when_due(&self) {
+        let (Some(desk), true) = (self.mission_desk.get(), self.peer_links.get().is_some()) else {
+            return;
+        };
+        let now = now_ms();
+        if now - self.looked_around.load(Ordering::Relaxed) < LOOK_AROUND_MS {
+            return;
+        }
+        self.looked_around.store(now, Ordering::Relaxed);
+        let desk = Arc::clone(desk);
+        tokio::spawn(async move { desk.look_around().await });
     }
 
     /// [`MissionDesk::briefing`] for `thread`.

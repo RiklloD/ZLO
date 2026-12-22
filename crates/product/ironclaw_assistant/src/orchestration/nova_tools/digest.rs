@@ -17,7 +17,7 @@ use ironclaw_product_contracts::surface::ProductSurfaceCaller;
 
 use super::NovaSurfaceHandle;
 use super::desk::{is_gate, projects};
-use super::garden::{Computer, Garden, View};
+use super::garden::{Computer, Garden, Sight, View};
 use super::words::{ago, decision_ref, kind_word, line, span};
 
 /// How long the page may get on an ordinary turn, and when it is asked for
@@ -71,6 +71,7 @@ pub(super) async fn briefing(
 }
 
 /// What one page is made from.
+#[derive(Clone, Copy)]
 pub(super) struct Page<'a> {
     pub computers: &'a [Computer],
     /// Only this profile.
@@ -135,7 +136,11 @@ impl Page<'_> {
             );
         }
         self.write_computers(&mut out);
-        let parts = self.parts(chars);
+        let (away, near): (Vec<&Computer>, Vec<&Computer>) = self
+            .computers
+            .iter()
+            .partition(|c| c.away_since().is_some());
+        let parts = self.parts(&near, chars);
         let section = |out: &mut String, name: &str, mut list: Vec<Row>| {
             if list.is_empty() {
                 return;
@@ -169,6 +174,9 @@ impl Page<'_> {
         if quiet {
             out.push_str("\nNothing waits, broke, finished or runs.\n");
         }
+        for computer in away {
+            self.write_away(&mut out, computer, rows, chars);
+        }
         out.push_str(&format!(
             "\nREAD, STILL OUT: {}. IDLE OR STOPPED: {}. PUT AWAY: {}.\n",
             parts.read, parts.idle, parts.put_away
@@ -183,8 +191,12 @@ impl Page<'_> {
         for computer in self.computers {
             let mut said: Vec<String> = Vec::new();
             match &computer.view {
-                View::Seen(state, kept) => {
-                    if let Some(at) = kept {
+                View::Seen(_, Sight::Away(at)) => said.push(format!(
+                    "away, last heard of {}; its work as it was then is below",
+                    ago(*at, self.now)
+                )),
+                View::Seen(state, sight) => {
+                    if let Sight::Slow(at) = sight {
                         said.push(format!(
                             "slow to answer, shown as it was {}",
                             ago(*at, self.now)
@@ -192,7 +204,7 @@ impl Page<'_> {
                     }
                     let working = projects(&state.map).filter(|(_, p)| is_working(p)).count();
                     said.push(format!("{working} working"));
-                    if let Some(load) = state.load.filter(|_| kept.is_none()) {
+                    if let Some(load) = state.load.filter(|_| *sight == Sight::Now) {
                         said.push(format!("load {load}%"));
                     }
                 }
@@ -207,9 +219,46 @@ impl Page<'_> {
         }
     }
 
-    fn parts(&self, chars: usize) -> Parts {
+    /// The work of a computer that is away, apart from what is so now.
+    fn write_away(&self, out: &mut String, computer: &Computer, rows: usize, chars: usize) {
+        let Some(at) = computer.away_since() else {
+            return;
+        };
+        // What was running then is told from then.
+        let then = Page { now: at, ..*self };
+        let was = self.parts(&[computer], chars);
+        let running = then.parts(&[computer], chars).working;
+        let mut list: Vec<(&str, Row)> = Vec::new();
+        for (word, mut of) in [
+            ("waits for the person", was.waits),
+            ("broke", was.broke),
+            ("finished, not looked at yet", was.finished),
+            ("was working", running),
+        ] {
+            of.sort_by_key(|(key, _)| *key);
+            list.extend(of.into_iter().map(|row| (word, row)));
+        }
+        out.push_str(&format!(
+            "\nON {}, AS IT WAS {} (it is away: nothing there can be answered, stopped or \
+             started until it is back; what you tell a project there waits for it)\n",
+            line(&computer.label, 40).to_uppercase(),
+            ago(at, self.now).to_uppercase()
+        ));
+        if list.is_empty() {
+            out.push_str("Nothing waited, broke, finished or ran.\n");
+        }
+        let more = list.len().saturating_sub(rows);
+        for (word, (_, text)) in list.into_iter().take(rows) {
+            out.push_str(&format!("- {word}: {text}\n"));
+        }
+        if more > 0 {
+            out.push_str(&format!("- and {more} more\n"));
+        }
+    }
+
+    fn parts(&self, computers: &[&Computer], chars: usize) -> Parts {
         let mut parts = Parts::default();
-        for computer in self.computers {
+        for computer in computers {
             let Some(state) = computer.state() else {
                 continue;
             };

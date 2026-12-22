@@ -61,7 +61,7 @@ fn computer(profiles: usize, each: usize) -> Computer {
                 purposes,
                 load: Some(12),
             }),
-            None,
+            Sight::Now,
         ),
     }
 }

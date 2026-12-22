@@ -4,8 +4,11 @@
 //! gateway takes an id once, so words whose reply got lost on the way do not
 //! arrive twice. Until they are gone the person can take them back.
 
+use std::hash::{Hash, Hasher};
+
 use rune::{Cursor, El, Tx, col, row, text};
 use serde::{Deserialize, Serialize};
+use zlo_client::mission::MissionPresentDirective;
 
 use super::live::{self, Request, Who};
 use super::optics;
@@ -63,6 +66,23 @@ pub(super) fn keep(s: &mut State, id: String, thread: &str, text: String) {
             text,
         })
     });
+}
+
+/// Words Nova was asked to leave for a project whose computer is away. Every
+/// open app hears of them: the same id lets them arrive once.
+pub(super) fn leave(s: &mut State, revision: u64, directive: &MissionPresentDirective) {
+    let (Some(thread), Some(text)) = (&directive.thread_id, &directive.message) else {
+        return;
+    };
+    let mut hasher = std::hash::DefaultHasher::new();
+    (revision, thread, text).hash(&mut hasher);
+    let id = format!("nova-{:016x}", hasher.finish());
+    keep(s, id, thread, text.clone());
+    // It came back in the meantime.
+    if live::reaches(s, thread) {
+        let who = live::runs_on(s, thread);
+        go_out(s, &who);
+    }
 }
 
 /// `who` answers: the first message that waits for it goes out, and the next

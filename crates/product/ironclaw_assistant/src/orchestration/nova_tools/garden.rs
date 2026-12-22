@@ -1,9 +1,10 @@
 //! Every computer's Mission Control as Nova sees it: this one and each linked
 //! one that answers, asked at once and never waited for long.
 //!
-//! A linked computer that is slow shows as it last was, with its age; one
-//! that does not answer, has no full link or runs an older ZLO is named, so
-//! Nova can say its work is not in view. References carry the computer
+//! A linked computer that is slow or away shows as it last was, with its age
+//! ([`super::kept`]); one nothing is known of, without a full link or with an
+//! older ZLO is named, so Nova can say its work is not in view. References
+//! carry the computer
 //! (`3f2a9c1e@mac`), so a request goes where its project is without Nova
 //! thinking about it.
 
@@ -21,14 +22,16 @@ use serde_json::Value;
 
 use super::NovaSurfaceHandle;
 use super::desk::{Call, NovaOp, NovaState, projects};
-use super::words::{names_thread, slug, thread_ref};
+use super::words::{ago, names_thread, slug, thread_ref};
 
 /// How long a linked computer may take before what is known of it is used.
 const STATE_WAIT: Duration = Duration::from_millis(1_200);
 /// How long a request that does something may take there.
 const ACT_WAIT: Duration = Duration::from_secs(25);
 /// How old a remembered state may be shown.
-const KEPT_MS: Millis = 30 * 60 * 1000;
+const KEPT_MS: Millis = 14 * 24 * 60 * 60 * 1000;
+/// A computer that answered this lately is slow, not away.
+const SLOW_MS: Millis = 10 * 60 * 1000;
 /// How old one may be for finding what a reference names: Nova's own turn
 /// just read it.
 const RECENT_MS: Millis = 30 * 1000;
@@ -38,10 +41,20 @@ const SILENT_MS: Millis = 30 * 1000;
 /// What is known of one computer now.
 #[derive(Debug, Clone)]
 pub(super) enum View {
-    /// Read just now, or `Some(at)`: remembered from then, as it is slow.
-    Seen(Box<NovaState>, Option<Millis>),
+    Seen(Box<NovaState>, Sight),
     /// Not in view, and why.
     Unseen(&'static str),
+}
+
+/// How a computer's work was seen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Sight {
+    /// Read just now.
+    Now,
+    /// It is slow: this is from then.
+    Slow(Millis),
+    /// It does not answer (asleep, off, out of reach): this is from then.
+    Away(Millis),
 }
 
 #[derive(Debug, Clone)]
@@ -60,6 +73,27 @@ impl Computer {
             View::Seen(state, _) => Some(state),
             View::Unseen(_) => None,
         }
+    }
+
+    /// When it was last heard of, if it is away and its work then is known.
+    pub(super) fn away_since(&self) -> Option<Millis> {
+        match &self.view {
+            View::Seen(_, Sight::Away(at)) => Some(*at),
+            _ => None,
+        }
+    }
+
+    /// Why nothing can be done there now.
+    pub(super) fn out_of_reach(&self) -> Option<Refusal> {
+        let at = self.away_since()?;
+        Some(Refusal::new(
+            AWAY,
+            format!(
+                "{} is away, last heard of {}: this did not reach it.",
+                self.label,
+                ago(at, now_ms())
+            ),
+        ))
     }
 
     /// `3f2a9c1e`, or `3f2a9c1e@mac`.
@@ -84,6 +118,9 @@ impl Computer {
             || self.environment_id.as_deref() == Some(name)
     }
 }
+
+/// The refusal of a request to a computer that does not answer.
+pub(super) const AWAY: &str = "peer_unreachable";
 
 /// What a request that could not be made or was refused says to Nova.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -177,23 +214,33 @@ impl Garden<'_> {
             environment_id: None,
             label: label.unwrap_or_else(|| "this computer".to_string()),
             at: String::new(),
-            view: View::Seen(Box::new(decode(here?)?), None),
+            view: View::Seen(Box::new(decode(here?)?), Sight::Now),
         };
         Ok(std::iter::once(here).chain(there).collect())
     }
 
     async fn look_there(&self, environment_id: &str, recent: Millis) -> View {
-        let known = self.handle.remembered(environment_id);
+        let memory = self.handle.memory();
+        let known = memory.of(self.engine, environment_id).await;
         let now = now_ms();
+        let gone = self.engine.answered_lately(environment_id) == Some(false);
         if let Some((state, at)) = &known.state
             && now - at < recent
+            && !gone
         {
-            return View::Seen(state.clone(), None);
+            return View::Seen(state.clone(), Sight::Now);
         }
-        let silent = known.silent_at.is_some_and(|at| now - at < SILENT_MS)
-            || self.engine.answered_lately(environment_id) == Some(false);
+        let silent = gone || known.silent_at.is_some_and(|at| now - at < SILENT_MS);
         let kept = || match known.state {
-            Some((state, at)) if now - at <= KEPT_MS => View::Seen(state, Some(at)),
+            Some((state, at)) if now - at <= KEPT_MS => {
+                let gone = self.engine.answered_lately(environment_id) == Some(false);
+                let sight = if gone || now - at > SLOW_MS {
+                    Sight::Away(at)
+                } else {
+                    Sight::Slow(at)
+                };
+                View::Seen(state, sight)
+            }
             _ => View::Unseen("not answering, so its work is not shown"),
         };
         // It just did not answer: do not wait on it again so soon.
@@ -201,17 +248,16 @@ impl Garden<'_> {
             return kept();
         }
         // The read goes on past the wait and is remembered for the next turn.
-        let (engine, memory) = (Arc::clone(self.engine), self.handle.memory());
+        let (engine, kept_in) = (Arc::clone(self.engine), memory.clone());
         let (thread, environment) = (self.thread.clone(), environment_id.to_string());
         let unattended = self.unattended;
         let read = tokio::spawn(async move {
-            let state = ask(&engine, &thread, &environment, unattended, NovaOp::State).await?;
-            let state: Box<NovaState> = Box::new(decode(state)?);
-            memory.keep(&environment, state.clone());
+            let state = read_state(&engine, &thread, &environment, unattended).await?;
+            kept_in.keep(&environment, state.clone());
             Ok::<_, Refusal>(state)
         });
         match tokio::time::timeout(STATE_WAIT, read).await {
-            Ok(Ok(Ok(state))) => View::Seen(state, None),
+            Ok(Ok(Ok(state))) => View::Seen(state, Sight::Now),
             Ok(Ok(Err(refusal))) => match refusal.code.as_str() {
                 "too_old" => View::Unseen("its ZLO is older, so its work is not shown"),
                 "peer_refused" => View::Unseen(
@@ -224,7 +270,7 @@ impl Garden<'_> {
                 kept()
             }
             Err(_elapsed) => {
-                self.handle.memory().was_silent(environment_id);
+                memory.was_silent(environment_id);
                 kept()
             }
         }
@@ -250,6 +296,9 @@ impl Garden<'_> {
         let Some(environment_id) = &computer.environment_id else {
             return decode(self.here(op).await?);
         };
+        if let Some(refusal) = computer.out_of_reach() {
+            return Err(refusal);
+        }
         let asked = ask(
             self.engine,
             &self.thread,
@@ -376,8 +425,12 @@ impl Garden<'_> {
                 )),
             };
         }
-        computers
+        // One that is away only when no other has it.
+        let (away, near): (Vec<_>, Vec<_>) = computers
             .iter()
+            .partition(|c: &&Computer| c.away_since().is_some());
+        near.into_iter()
+            .chain(away)
             .find_map(|c| has(c).map(|id| (c, id)))
             .ok_or_else(|| {
                 let mut known: Vec<&str> = computers
@@ -418,6 +471,17 @@ fn about(label: &str, mut refusal: Refusal) -> Refusal {
         refusal.message = format!("On {label}: {}", refusal.message);
     }
     refusal
+}
+
+/// How things are on one linked computer.
+pub(super) async fn read_state(
+    engine: &Engine,
+    thread: &ThreadId,
+    environment_id: &str,
+    unattended: bool,
+) -> Result<Box<NovaState>, Refusal> {
+    let state = ask(engine, thread, environment_id, unattended, NovaOp::State).await?;
+    Ok(Box::new(decode(state)?))
 }
 
 /// One request to a linked computer, its refusals told apart.

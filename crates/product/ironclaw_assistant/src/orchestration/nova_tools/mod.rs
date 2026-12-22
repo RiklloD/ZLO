@@ -7,6 +7,7 @@
 //! - [`desk`]: a request carried out where the work is, here or for a linked
 //!   computer's Nova. The boundaries live there.
 //! - [`digest`]: the state of things put before each message.
+//! - [`kept`]: how each linked computer last was, for when it is away.
 //!
 //! Boundaries:
 //! - Offered only to the thread of the built-in `nova` profile.
@@ -22,11 +23,11 @@ mod desk_changes;
 mod desk_reads;
 mod digest;
 mod garden;
+mod kept;
 mod routines;
 mod tools;
 mod words;
 
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex, PoisonError, Weak};
 
 use async_trait::async_trait;
@@ -42,13 +43,14 @@ use ironclaw_loop_host::{
     SyntheticCapabilityEffect, SyntheticCapabilityHandler, SyntheticCapabilityInvocation,
 };
 use ironclaw_orchestrator::engine::Engine;
-use ironclaw_orchestrator::model::{Millis, ThreadRecord, now_ms};
+use ironclaw_orchestrator::model::ThreadRecord;
 use ironclaw_product_contracts::surface::{ProductSurface, ProductSurfaceCaller};
 use serde_json::{Value, json};
 
-use self::desk::{Desk, NovaState};
+use self::desk::Desk;
 use self::garden::Garden;
 pub(super) use self::garden::Refusal;
+use self::kept::Memory;
 
 pub const MISSION_READ_TOOL: &str = "mission_read";
 pub const MISSION_START_TOOL: &str = "mission_start";
@@ -60,37 +62,6 @@ pub const MISSION_PRESENT_TOOL: &str = "mission_present";
 
 fn nova_capability_id(tool_name: &str) -> String {
     format!("builtin.{tool_name}")
-}
-
-/// What each linked computer last showed, for a turn it is too slow for,
-/// and when it last left Nova waiting.
-#[derive(Clone, Default)]
-struct Memory(Arc<StdMutex<HashMap<String, Remembered>>>);
-
-#[derive(Clone, Default)]
-struct Remembered {
-    state: Option<(Box<NovaState>, Millis)>,
-    silent_at: Option<Millis>,
-}
-
-impl Memory {
-    fn change(&self, environment_id: &str, change: impl FnOnce(&mut Remembered)) {
-        let mut map = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        change(map.entry(environment_id.to_string()).or_default());
-    }
-
-    fn keep(&self, environment_id: &str, state: Box<NovaState>) {
-        self.change(environment_id, |known| {
-            *known = Remembered {
-                state: Some((state, now_ms())),
-                silent_at: None,
-            };
-        });
-    }
-
-    fn was_silent(&self, environment_id: &str) {
-        self.change(environment_id, |known| known.silent_at = Some(now_ms()));
-    }
 }
 
 /// Weak handle binding the composed `ProductSurface` into Nova's tools
@@ -118,13 +89,8 @@ impl NovaSurfaceHandle {
             .and_then(Weak::upgrade)
     }
 
-    fn memory(&self) -> Memory {
-        self.memory.clone()
-    }
-
-    fn remembered(&self, environment_id: &str) -> Remembered {
-        let memory = self.memory.0.lock().unwrap_or_else(PoisonError::into_inner);
-        memory.get(environment_id).cloned().unwrap_or_default()
+    fn memory(&self) -> &Memory {
+        &self.memory
     }
 }
 
@@ -174,7 +140,7 @@ pub(super) fn nova_tool_specs() -> [(&'static str, &'static str, Value); 7] {
         ),
         (
             MISSION_TELL_TOOL,
-            "Send words to a project or task that exists: they steer it while it works and go on with it when it is over, put away or not.",
+            "Send words to a project or task that exists: they steer it while it works and go on with it when it is over, put away or not. When its computer is away they wait and go out once it is back.",
             json!({
                 "type": "object",
                 "properties": {

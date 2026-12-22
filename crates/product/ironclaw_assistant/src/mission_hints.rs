@@ -130,6 +130,11 @@ impl MissionHintBus {
         self.verbs().remove(thread_id);
     }
 
+    /// Whether an app listens.
+    pub fn is_watched(&self) -> bool {
+        self.sender.receiver_count() > 0
+    }
+
     fn send_raw(&self, hint: RawMissionHint) {
         #[expect(
             clippy::let_underscore_must_use,

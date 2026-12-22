@@ -144,6 +144,8 @@ pub struct Engine {
     pub(crate) peer_links: OnceLock<Arc<dyn ironclaw_product_contracts::peer::PeerLinkService>>,
     /// Mission Control (`crate::mission_desk`), plugged in by the host.
     pub(crate) mission_desk: OnceLock<Arc<dyn crate::mission_desk::MissionDesk>>,
+    /// When the desk last looked at the linked computers unasked.
+    pub(crate) looked_around: std::sync::atomic::AtomicI64,
     /// Which linked environments answered lately (`crate::linked_machines`).
     pub(crate) peer_liveness: crate::linked_machines::Liveness,
     /// Where answered secrets go (`crate::agent_requests`), plugged in by the host.
@@ -228,6 +230,7 @@ impl Engine {
             booted: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
             mission_desk: OnceLock::new(),
+            looked_around: Default::default(),
             schedule_planner: OnceLock::new(),
             declared_read_check: OnceLock::new(),
             webhook_base: OnceLock::new(),
@@ -472,6 +475,7 @@ impl Engine {
         failed |= !log_step("goal checks", self.run_goal_checks().await);
         failed |= !log_step("remote tasks", self.follow_remote_tasks().await);
         failed |= !log_step("agent requests", self.expire_agent_requests().await);
+        self.look_around_when_due();
         failed
     }
 

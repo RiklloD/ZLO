@@ -360,6 +360,8 @@ pub enum MissionPresentAction {
     CatchUp,
     /// Open one of the app's side places (`place`).
     OpenPlace,
+    /// Keep `message` for `thread_id` until the computer it is on answers.
+    HoldWords,
     /// An action this build does not know (a newer gateway's): ignored.
     #[serde(other)]
     Unknown,

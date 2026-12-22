@@ -447,7 +447,15 @@ pub fn on_hint(s: &mut State, who: &Who, hint: &MissionHintEvent, tx: &mut Tx) -
     if hint.kind == MissionHintKind::Present
         && let Some(directive) = &hint.present
     {
-        present(s, directive, tx);
+        if directive.action == MissionPresentAction::HoldWords {
+            // Nova of the computer in use, not of every linked one: each
+            // keeps the words she was asked to leave herself.
+            if who.is_none() {
+                super::held::leave(s, hint.revision, directive);
+            }
+        } else {
+            present(s, directive, tx);
+        }
         changed = true;
     }
     if refetch {
@@ -543,7 +551,7 @@ pub fn present(s: &mut State, directive: &MissionPresentDirective, tx: &mut Tx) 
         }
         // What a newer gateway asks for and this app cannot do changes
         // nothing.
-        MissionPresentAction::Unknown => {}
+        MissionPresentAction::Unknown | MissionPresentAction::HoldWords => {}
         MissionPresentAction::ConfirmStart => {
             if let Some(start) = &directive.pending_start {
                 s.mission.queue.confirm = Some(super::queue::Confirm {

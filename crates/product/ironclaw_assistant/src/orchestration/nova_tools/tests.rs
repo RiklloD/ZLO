@@ -3,11 +3,12 @@
 //! boundaries (`super::desk`).
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use ironclaw_host_api::ids::TenantId;
 use ironclaw_orchestrator::cli_approvals::CliApprovalRecord;
-use ironclaw_orchestrator::model::{ProfileId, ThreadScope, TurnLogRecord, TurnState};
+use ironclaw_orchestrator::mission_desk::MissionDesk;
+use ironclaw_orchestrator::model::{ProfileId, ThreadScope, TurnLogRecord, TurnState, now_ms};
 use ironclaw_orchestrator::outcomes::OutcomeRecord;
 use ironclaw_orchestrator::peer::PeerReceiver;
 use ironclaw_orchestrator::profiles::ProfileOwner;
@@ -117,6 +118,7 @@ struct House {
     surface: Arc<dyn ProductSurface>,
     nova: ThreadId,
     runs: AtomicU64,
+    hints: Arc<crate::mission_hints::MissionHintBus>,
 }
 
 async fn house() -> House {
@@ -129,13 +131,14 @@ async fn house() -> House {
     let engine = Engine::open_libsql(Arc::new(rt), "ironclaw").await.unwrap();
     engine.set_schedule_planner(Arc::new(RoutineSchedulePlanner::local()));
     let inner = Arc::new(Inner::default());
+    let hints = Arc::new(crate::mission_hints::MissionHintBus::new());
     let surface: Arc<dyn ProductSurface> = Arc::new(
         OrchestratedProductSurface::new(
             Arc::clone(&inner) as Arc<dyn ProductSurface>,
             Arc::clone(&engine),
             None,
         )
-        .with_mission_hints(Arc::new(crate::mission_hints::MissionHintBus::new()))
+        .with_mission_hints(Arc::clone(&hints))
         .with_mission_gate_sources(MissionGateSources::default()),
     );
     let handle = Arc::new(NovaSurfaceHandle::new());
@@ -149,6 +152,7 @@ async fn house() -> House {
         surface,
         nova: tid("unset"),
         runs: AtomicU64::new(0),
+        hints,
     };
     let nova: MissionNovaThreadResponse = serde_json::from_value(
         house
@@ -358,6 +362,8 @@ struct Links {
     old: bool,
     wait: std::time::Duration,
     calls: AtomicU64,
+    /// The Mac went to sleep.
+    gone: AtomicBool,
 }
 
 fn link(id: &str, label: &str, access: PeerLinkAccess) -> PeerLinkSummary {
@@ -401,6 +407,9 @@ impl PeerLinkService for Links {
         request: PeerToolRequest,
     ) -> Result<Value, PeerLinkError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        if environment_id == MAC && self.gone.load(Ordering::SeqCst) {
+            return Err(PeerLinkError::Unreachable(environment_id.into()));
+        }
         let mac = self.mac.as_ref().filter(|_| environment_id == MAC);
         let Some(mac) = mac else {
             // Silent, not refusing: the caller's own patience ends it.
@@ -432,6 +441,7 @@ async fn two(access: PeerLinkAccess, old: bool) -> (House, House, Arc<Links>) {
         old,
         wait: std::time::Duration::ZERO,
         calls: AtomicU64::new(0),
+        gone: AtomicBool::new(false),
     });
     here.engine
         .set_peer_links(Arc::clone(&links) as Arc<dyn PeerLinkService>);
@@ -530,6 +540,7 @@ async fn a_slow_computer_shows_as_it_last_was() {
         old: false,
         wait: std::time::Duration::from_millis(1_500),
         calls: AtomicU64::new(0),
+        gone: AtomicBool::new(false),
     }));
     let first = here.briefing(false).await;
     assert!(
@@ -544,6 +555,110 @@ async fn a_slow_computer_shows_as_it_last_was() {
         "{second}"
     );
     assert!(second.contains("Thesis chapter 3 [3f2a9c1e@loriks-mac]"));
+}
+
+/// A computer that went to sleep is still known as it last was, over a
+/// restart of this ZLO too, and told apart from what is so now.
+#[tokio::test]
+async fn a_computer_that_is_away_is_known_as_it_last_was() {
+    let (here, there, links) = two(PeerLinkAccess::Full, false).await;
+    there.project(SLIDES, "uni", "Slides for Thursday").await;
+    there.works(SLIDES).await;
+    // Nobody spoke to Nova while it was there: the engine looked by itself.
+    let desk = Desk {
+        engine: Arc::downgrade(&here.engine),
+        handle: Arc::clone(&here.handle),
+    };
+    desk.look_around().await;
+    links.gone.store(true, Ordering::SeqCst);
+
+    // ZLO starts again.
+    let here = House {
+        handle: Arc::new(NovaSurfaceHandle::new()),
+        ..here
+    };
+    here.handle.bind(&here.surface);
+    let nova = here.engine.store().thread(&here.nova).await.unwrap();
+    digest::briefing(&here.engine, &here.handle, nova.as_ref().unwrap(), false).await;
+    let state = here.said(MISSION_READ_TOOL, json!({"what": "state"})).await;
+    for part in [
+        "- Lorik’s Mac: away, last heard of",
+        "FINISHED, NOT LOOKED AT YET, newest first (1)",
+        "ON LORIK’S MAC, AS IT WAS",
+        "- finished, not looked at yet: Uni · Thesis chapter 3 [3f2a9c1e@loriks-mac]",
+        "- was working: Uni · Slides for Thursday [48e0c5d6@loriks-mac]",
+    ] {
+        assert!(state.contains(part), "{part} in {state}");
+    }
+    assert!(!state.contains("WORKING NOW"), "{state}");
+
+    let read = here
+        .said(
+            MISSION_READ_TOOL,
+            json!({"what": "project", "project": "3f2a9c1e@loriks-mac"}),
+        )
+        .await;
+    assert!(read.starts_with("Lorik’s Mac is away"), "{read}");
+    assert!(read.contains("Section 3.2 repeats"), "{read}");
+    let shown = json!({"show": "project", "project": "48e0c5d6@loriks-mac"});
+    assert_eq!(here.said(MISSION_PRESENT_TOOL, shown).await, "Shown.");
+
+    // Nothing begins or stops there, and a profile both have is used here.
+    let calls = links.calls.load(Ordering::SeqCst);
+    let named = json!({"profile": "music", "goal": "x", "prompt": "y"});
+    let refusal = here.refused(MISSION_START_TOOL, named).await;
+    assert!(
+        refusal.message.starts_with("Lorik’s Mac is away"),
+        "{refusal:?}"
+    );
+    let refusal = here
+        .refused(MISSION_STOP_TOOL, json!({"project": "48e0c5d6@loriks-mac"}))
+        .await;
+    assert_eq!(refusal.code, "peer_unreachable");
+    assert_eq!(links.calls.load(Ordering::SeqCst), calls, "not waited for");
+}
+
+/// Words for a project on a computer that is away wait in the open app. A
+/// run the person did not start, a project that waits for them, or no app to
+/// keep the words: then nothing is left and nothing is claimed.
+#[tokio::test]
+async fn words_for_a_computer_that_is_away_wait_in_the_app() {
+    let (here, there, links) = two(PeerLinkAccess::Full, false).await;
+    there.project(SLIDES, "uni", "Slides for Thursday").await;
+    there.waits(SLIDES, "rm -r out").await;
+    here.briefing(false).await;
+    links.gone.store(true, Ordering::SeqCst);
+    let tell = |project: &str| json!({"project": project, "message": "Use the new figure."});
+    let thesis = tell("3f2a9c1e@loriks-mac");
+
+    let refusal = here.refused(MISSION_TELL_TOOL, thesis.clone()).await;
+    assert!(refusal.message.starts_with("Not sent"), "{refusal:?}");
+
+    let app = here.hints.subscribe_for_caller(&House::caller());
+    let said = here.said(MISSION_TELL_TOOL, thesis.clone()).await;
+    assert!(said.contains("go out by themselves"), "{said}");
+    let heard = tokio::time::timeout(std::time::Duration::from_secs(5), app.next())
+        .await
+        .unwrap();
+    let event = format!("{heard:?}");
+    for part in ["hold_words", THESIS, "Use the new figure."] {
+        assert!(event.contains(part), "{part} in {event}");
+    }
+
+    let refusal = here
+        .refused(MISSION_TELL_TOOL, tell("48e0c5d6@loriks-mac"))
+        .await;
+    assert_eq!(refusal.code, "waits_for_the_person");
+    let refusal = here.run(MISSION_TELL_TOOL, thesis, true).await;
+    assert!(refusal.is_err(), "{refusal:?}");
+    // Nor over the link, dressed up as something to show.
+    let dressed = json!({"op": "present", "directive": {
+        "action": "hold_words", "thread_id": THESIS, "message": "x"}});
+    let desk = Desk {
+        engine: Arc::downgrade(&there.engine),
+        handle: Arc::clone(&there.handle),
+    };
+    assert!(desk.answer(&scope(), true, dressed).await.is_err());
 }
 
 /// A profile kept from Nova gives up its name and nothing else, on either

@@ -15,7 +15,8 @@ use super::desk::{
     TidyAction, TidyAll, Told, is_gate,
 };
 use super::digest::{FULL_BYTES, Page, is_working, name_of, page};
-use super::garden::{Computer, Garden, Refusal, View};
+use super::garden::{AWAY, Computer, Garden, Refusal, View};
+use super::kept;
 use super::routines::{RoutineAction, RoutineChange, RoutineList, RoutineRow};
 use super::words::{ago, decision_ref, kind_word, line, quote, span};
 use super::{
@@ -37,6 +38,16 @@ fn arguments<T: DeserializeOwned>(input: &Value) -> Result<T, Refusal> {
 
 fn missing(what: &str) -> Refusal {
     Refusal::new("invalid_arguments", format!("This needs {what}."))
+}
+
+fn unknown_there(computer: &Computer) -> Refusal {
+    Refusal::new(
+        AWAY,
+        format!(
+            "{} is away, and no such project was out there when it was last heard of.",
+            computer.label
+        ),
+    )
 }
 
 /// A given word, unless it is blank.
@@ -100,6 +111,16 @@ impl Garden<'_> {
             What::Project => {
                 let reference = given(args.project).ok_or_else(|| missing("project"))?;
                 let (computer, project) = self.find(&computers, &reference)?;
+                if let (Some(at), Some(state)) = (computer.away_since(), computer.state()) {
+                    let view =
+                        kept::project(state, &project).ok_or_else(|| unknown_there(computer))?;
+                    return Ok(format!(
+                        "{} is away; this is how it was {}.\n{}",
+                        line(&computer.label, 40),
+                        ago(at, now),
+                        project_text(computer, &view, at)
+                    ));
+                }
                 let view: ProjectView = self.ask(computer, NovaOp::Project { project }).await?;
                 Ok(project_text(computer, &view, now))
             }
@@ -399,22 +420,79 @@ impl Garden<'_> {
         let message = given(Some(args.message)).ok_or_else(|| missing("a message"))?;
         let computers = self.recall().await?;
         let (computer, project) = self.find(&computers, &args.project)?;
-        let told: Told = self
-            .ask(
+        let sent = self
+            .ask::<Told>(
                 computer,
                 NovaOp::Tell {
-                    project,
-                    message,
+                    project: project.clone(),
+                    message: message.clone(),
                     after: args.when == When::After,
                 },
             )
-            .await?;
+            .await;
+        let told = match sent {
+            Err(refusal) if refusal.code == AWAY && !self.unattended => {
+                return self.hold(&computers, computer, &project, message).await;
+            }
+            sent => sent?,
+        };
         Ok(match told.how {
             Delivered::Started => "Delivered. It was idle and is working on it now.",
             Delivered::Steered => "Delivered. It is working and reads this at its next step.",
             Delivered::Queued => "Left for it: it gets this once its current turn is over.",
         }
         .to_string())
+    }
+
+    /// Its computer is away: the words wait in the person's app, in line with
+    /// their own, and go out when it is back.
+    async fn hold(
+        &self,
+        computers: &[Computer],
+        computer: &Computer,
+        project: &str,
+        message: String,
+    ) -> Said {
+        let (Some(here), Some(state)) = (computers.first(), computer.state()) else {
+            return Err(Refusal::new(
+                AWAY,
+                format!("{} is away and did not get this.", computer.label),
+            ));
+        };
+        let found = kept::found(state, project).ok_or_else(|| unknown_there(computer))?;
+        let mut waits = state.map.attention.iter();
+        if waits.any(|a| a.thread_id == found.thread_id && is_gate(a.kind)) {
+            return Err(Refusal::new(
+                "waits_for_the_person",
+                format!(
+                    "Not sent. {} is away, and that project waits there for the person's own \
+                     answer: words reach it only once they gave it.",
+                    computer.label
+                ),
+            ));
+        }
+        let directive = MissionPresentDirective {
+            profile_id: Some(found.profile_id),
+            thread_id: Some(found.thread_id),
+            message: Some(message),
+            ..directive(MissionPresentAction::HoldWords)
+        };
+        let kept = self.ask::<MissionAck>(here, NovaOp::Present { directive });
+        if let Err(refusal) = kept.await {
+            tracing::debug!(why = %refusal.message, "words for an away computer not kept");
+            return Err(Refusal::new(
+                AWAY,
+                format!(
+                    "Not sent: {} is away, and ZLO's window is not open to keep the words for it.",
+                    computer.label
+                ),
+            ));
+        }
+        Ok(format!(
+            "{} is away. The words wait for it and go out by themselves as soon as it is back; \
+             until then the person can take them back.",
+            computer.label
+        ))
     }
 
     async fn stop(&self, args: StopArgs) -> Said {
@@ -825,7 +903,13 @@ impl Garden<'_> {
             _ => {
                 let reference = given(args.project).ok_or_else(|| missing("a project"))?;
                 let (computer, project) = self.find(&computers, &reference)?;
-                let found: Found = self.ask(computer, NovaOp::Locate { project }).await?;
+                let found: Found =
+                    match computer.state().filter(|_| computer.away_since().is_some()) {
+                        Some(state) => {
+                            kept::found(state, &project).ok_or_else(|| unknown_there(computer))?
+                        }
+                        None => self.ask(computer, NovaOp::Locate { project }).await?,
+                    };
                 let action = match (found.put_away, args.open) {
                     // It is in no garden any more: its profile's history.
                     (true, _) => MissionPresentAction::OpenHistory,

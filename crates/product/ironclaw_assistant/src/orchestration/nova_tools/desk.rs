@@ -76,16 +76,17 @@ impl NovaOp {
     /// Reading, showing and proposing: what a run the person did not start
     /// may do. (An unattended start only proposes, `Desk::start`.)
     fn is_open_to_all(&self) -> bool {
-        matches!(
-            self,
+        match self {
             Self::State
-                | Self::Locate { .. }
-                | Self::Project { .. }
-                | Self::Search(_)
-                | Self::Routines
-                | Self::Start { .. }
-                | Self::Present { .. }
-        )
+            | Self::Locate { .. }
+            | Self::Project { .. }
+            | Self::Search(_)
+            | Self::Routines
+            | Self::Start { .. } => true,
+            // Words kept for later are words sent.
+            Self::Present { directive } => directive.action != MissionPresentAction::HoldWords,
+            Self::Tell { .. } | Self::Stop { .. } | Self::Tidy(_) | Self::Routine(_) => false,
+        }
     }
 }
 
@@ -306,6 +307,12 @@ impl MissionDesk for Desk {
     async fn briefing(&self, thread: &ThreadRecord, unattended: bool) -> Option<String> {
         let engine = self.engine.upgrade()?;
         super::digest::briefing(&engine, &self.handle, thread, unattended).await
+    }
+
+    async fn look_around(&self) {
+        if let Some(engine) = self.engine.upgrade() {
+            super::kept::look_around(&engine, self.handle.memory()).await;
+        }
     }
 
     async fn answer(&self, scope: &ThreadScope, unattended: bool, input: Value) -> Result<Value> {

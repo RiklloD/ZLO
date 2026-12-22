@@ -431,6 +431,14 @@ impl Store {
         .await
     }
 
+    pub async fn set_meta(&self, key: &str, value: &str) -> Result<()> {
+        self.tx(vec![(
+            "INSERT OR REPLACE INTO orch_meta (key, value) VALUES (?1, ?2)".into(),
+            vec![s(key), s(value)],
+        )])
+        .await
+    }
+
     // ── settings ────────────────────────────────────────────────────────
 
     pub async fn settings(&self) -> Result<Settings> {

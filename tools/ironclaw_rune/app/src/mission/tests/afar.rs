@@ -2,6 +2,7 @@
 
 use rune::Key;
 use zlo_client::ClientError;
+use zlo_client::mission::MissionHintEvent;
 use zlo_client::transcript::Row;
 use zlo_client::wire::{SubmitAck, TimelinePage};
 
@@ -295,4 +296,42 @@ fn waiting_words_can_be_taken_back_and_outlast_a_restart() {
     land(&mut rt);
     assert!(waiting_words(&rt).is_empty());
     assert_eq!(rt.state.mission.reply.text, "Never mind");
+}
+
+/// Nova leaves words for it the same way. Another computer's Nova leaves
+/// hers in her own app, and words heard of twice wait once.
+#[test]
+fn words_nova_leaves_wait_in_the_same_line() {
+    let mut rt = opened(false);
+    let hint: MissionHintEvent = serde_json::from_value(serde_json::json!({
+        "revision": 7, "kind": "present", "thread_ids": [THREAD],
+        "present": {"action": "hold_words", "thread_id": THREAD, "message": "Time it cold too"}
+    }))
+    .expect("a hint");
+    let mac = super::super::live::runs_on(&rt.state, THREAD);
+    assert!(mac.is_some());
+    for who in [mac, None, None] {
+        let hint = hint.clone();
+        rt.update(move |s, tx| {
+            super::super::live::on_hint(s, &who, &hint, tx);
+        });
+    }
+    land(&mut rt);
+    assert_eq!(waiting_words(&rt), ["Time it cold too"]);
+    assert!(shown(&rt, "mc-held") && out(&rt).is_empty());
+
+    linked(&mut rt, true);
+    assert_eq!(out(&rt).len(), 1);
+    let id = out(&rt)[0].0.clone();
+    let who = Some(rt.state.prefs.mission_held[0].computer.clone());
+    rt.update(move |s, _| held::went(s, &who, &id, Some(true)));
+    // It is there: what is left now goes out at once.
+    let later = MissionHintEvent {
+        revision: 8,
+        ..hint
+    };
+    rt.update(move |s, tx| {
+        super::super::live::on_hint(s, &None, &later, tx);
+    });
+    assert_eq!(out(&rt).len(), 2);
 }
