@@ -4,8 +4,9 @@
 //! Two-way, and nothing an agent wrote is lost. Each side remembers, per
 //! other computer, the content it last agreed on for every document (the
 //! base, [`MemorySyncBaseStore`]). With it a document changed on one side
-//! only moves to the other; one removed here stays removed; and one changed
-//! on both sides is settled once: when one text continues the other the
+//! only moves to the other; one removed here stays removed, and is archived
+//! on the other side too as long as that still holds the very text the two
+//! agreed on (an edited one stays there); and one changed on both sides is settled once: when one text continues the other the
 //! longer wins, otherwise the source's text takes the path and the
 //! receiver's is kept beside it under `sync-conflicts/`. The return leg
 //! never replaces what the receiver changed.
@@ -13,7 +14,7 @@
 //! Search indexes and embeddings are rebuilt by the provider on write and
 //! are not carried.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -22,7 +23,8 @@ use ironclaw_product_contracts::config_sync::{
     ConfigSyncDomain, ConfigSyncDomainDigest, ConfigSyncDomainPayload,
 };
 use ironclaw_product_contracts::memory_page::{
-    MAX_MEMORY_PATH_BYTES, MemoryDocumentsSource, MemoryPageWriteOutcome, MemoryWriteRequest,
+    MAX_MEMORY_PATH_BYTES, MemoryArchiveOutcome, MemoryArchiveRequest, MemoryDocumentsSource,
+    MemoryPageWriteOutcome, MemoryWriteRequest,
 };
 use ironclaw_product_contracts::surface::{ProductSurfaceCaller, ProductSurfaceError};
 
@@ -92,15 +94,28 @@ struct Held {
     token: String,
 }
 
-type Index = BTreeMap<String, Held>;
+/// The documents here, as far as sync is concerned.
+#[derive(Debug, Clone, Default)]
+struct Index {
+    /// What travels, by path: every document that is not one computer's own.
+    held: BTreeMap<String, Held>,
+    /// The paths documents were removed from: the provider keeps a removed
+    /// one at `archive/<when>/<path>`, whatever its text was by then.
+    archived: BTreeSet<String>,
+}
 
-/// What travels: every document that is not one computer's own, by digest.
-fn hashes(index: &Index) -> BTreeMap<String, String> {
-    index
-        .iter()
-        .filter(|(path, _)| !local_only(path))
-        .map(|(path, held)| (path.clone(), held.hash.clone()))
-        .collect()
+impl Index {
+    fn hashes(&self) -> BTreeMap<String, String> {
+        self.held
+            .iter()
+            .map(|(path, held)| (path.clone(), held.hash.clone()))
+            .collect()
+    }
+
+    /// Whether `path` was removed on this computer and is not back.
+    fn removed(&self, path: &str) -> bool {
+        !self.held.contains_key(path) && self.archived.contains(path)
+    }
 }
 
 pub struct MemoryDomainHandler {
@@ -138,7 +153,7 @@ impl MemoryDomainHandler {
         *self.cached.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
-    /// Every document here: path to content digest.
+    /// Every document here. Only those that travel are read.
     async fn index(
         &self,
         caller: &ProductSurfaceCaller,
@@ -156,11 +171,21 @@ impl MemoryDomainHandler {
         {
             return Ok(index.clone());
         }
-        let mut index = Index::new();
+        let mut index = Index::default();
         for entry in self.documents.tree(caller).await.map_err(store_error)? {
+            if let Some((_, path)) = entry
+                .path
+                .strip_prefix(ARCHIVE_ROOT)
+                .and_then(|rest| rest.split_once('/'))
+            {
+                index.archived.insert(path.to_string());
+            }
+            if local_only(&entry.path) {
+                continue;
+            }
             match self.documents.read(caller, &entry.path).await {
                 Ok(document) => {
-                    index.insert(
+                    index.held.insert(
                         entry.path,
                         Held {
                             hash: items::sha256(document.content.as_bytes()),
@@ -210,7 +235,7 @@ impl MemoryDomainHandler {
     async fn keep_aside(
         &self,
         caller: &ProductSurfaceCaller,
-        held: &Index,
+        held: &BTreeMap<String, Held>,
         path: &str,
         hash: &str,
         text: &str,
@@ -266,17 +291,6 @@ fn conflict_path(path: &str, held_hash: &str, slot: usize) -> Option<String> {
     };
     let out = format!("{CONFLICTS_ROOT}/{folder}/{path}");
     (out.len() <= MAX_MEMORY_PATH_BYTES).then_some(out)
-}
-
-/// Whether `path` was archived on this computer: the provider keeps a
-/// removed document at `archive/<when>/<path>`, whatever its text was by
-/// then.
-fn archived_here(held: &Index, path: &str) -> bool {
-    held.keys().any(|at| {
-        at.strip_prefix(ARCHIVE_ROOT)
-            .and_then(|rest| rest.split_once('/'))
-            .is_some_and(|(_, archived)| archived == path)
-    })
 }
 
 /// What to do with one incoming document.
@@ -341,7 +355,7 @@ impl ConfigSyncDomainHandler for MemoryDomainHandler {
         &self,
         ctx: &ConfigSyncContext,
     ) -> Result<ConfigSyncDomainDigest, ConfigSyncError> {
-        let index = hashes(&self.index(&ctx.caller, ctx.fresh).await?);
+        let index = self.index(&ctx.caller, ctx.fresh).await?.hashes();
         Ok(ConfigSyncDomainDigest {
             hash: items::domain_hash(&index),
             updated_at: None,
@@ -354,8 +368,20 @@ impl ConfigSyncDomainHandler for MemoryDomainHandler {
         ctx: &ConfigSyncContext,
     ) -> Result<ConfigSyncDomainPayload, ConfigSyncError> {
         // A later page of the same pass reads the index the first one made.
-        let index = hashes(&self.index(&ctx.caller, ctx.page.after.is_none()).await?);
-        let page = items::page(&index, &ctx.page, |path| {
+        let here = self.index(&ctx.caller, ctx.page.after.is_none()).await?;
+        let index = here.hashes();
+        // What this side last agreed on with the computer the page is for.
+        let base = match ctx.page.peer.as_deref() {
+            Some(peer) => self.base.load(&ctx.caller, peer).await?,
+            None => BTreeMap::new(),
+        };
+        // A document the two agreed on and that was removed here since is
+        // named too, without content.
+        let mut listed = index.clone();
+        for path in base.keys().filter(|path| here.removed(path)) {
+            listed.insert(path.clone(), items::REMOVED.to_string());
+        }
+        let mut page = items::page(&listed, &ctx.page, |path| {
             let documents = Arc::clone(&self.documents);
             let caller = ctx.caller.clone();
             let listed = index.get(&path).cloned();
@@ -378,14 +404,9 @@ impl ConfigSyncDomainHandler for MemoryDomainHandler {
             }
         })
         .await?;
-        let mut page = page;
-        // What this side last agreed on with the computer the page is
-        // for, item by item.
-        if let Some(peer) = ctx.page.peer.as_deref() {
-            let base = self.base.load(&ctx.caller, peer).await?;
-            for item in &mut page.items {
-                item.base = base.get(&item.key).cloned();
-            }
+        page.hash = items::domain_hash(&index);
+        for item in &mut page.items {
+            item.base = base.get(&item.key).cloned();
         }
         Ok(ConfigSyncDomainPayload::Memory(page))
     }
@@ -443,7 +464,8 @@ impl ConfigSyncDomainHandler for MemoryDomainHandler {
             ));
         };
         let caller = &ctx.caller;
-        let held = self.index(caller, true).await?;
+        let here = self.index(caller, true).await?;
+        let held = &here.held;
         let base = self.base.load(caller, peer).await?;
         // What this pass and the other computer now agree on.
         let mut agreed: BTreeMap<String, BaseChange> = BTreeMap::new();
@@ -475,6 +497,43 @@ impl ConfigSyncDomainHandler for MemoryDomainHandler {
                 .and_then(|mut files| files.pop())
                 .and_then(|(_, bytes)| String::from_utf8(bytes).ok());
             let mine = held.get(path);
+            // Both computers let go of it: whatever is at that path later is
+            // a document of its own.
+            let settled = |hash: Option<&String>| hash.is_some_and(|h| h == items::REMOVED);
+            if item.hash == items::REMOVED {
+                match mine {
+                    // Gone on both.
+                    None if !settled(base.get(path)) => agree(path, items::REMOVED),
+                    // The very text the two agreed on, untouched since.
+                    Some(mine)
+                        if item.base.as_ref() == Some(&mine.hash) && !settled(base.get(path)) =>
+                    {
+                        let request = MemoryArchiveRequest {
+                            path: path.to_string(),
+                            expected_content_hash: mine.token.clone(),
+                        };
+                        match self.documents.archive(caller, request).await {
+                            Ok(done) if done.outcome == MemoryArchiveOutcome::Archived => {
+                                agree(path, items::REMOVED);
+                                applied += 1;
+                                continue;
+                            }
+                            Ok(_) => warnings.push(format!(
+                                "{path} changed while syncing; it is looked at again next time"
+                            )),
+                            Err(error) => {
+                                tracing::debug!(%path, %error, "config sync: memory document not archived");
+                                warnings.push(format!(
+                                    "{path} was removed on the other computer and could not be removed here: {error}"
+                                ));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                skipped += 1;
+                continue;
+            }
             let mut todo = step(
                 &item.hash,
                 mine.map(|held| &held.hash),
@@ -493,11 +552,14 @@ impl ConfigSyncDomainHandler for MemoryDomainHandler {
                 skipped += 1;
                 continue;
             };
-            // Archived here: it was removed on this computer (whatever its
-            // text was by then, and whatever was agreed before) and stays
-            // removed, even when the other side has edited it since.
-            if todo == Step::Create && archived_here(&held, path) {
-                agree(path, &item.hash);
+            // Removed on this computer, whatever its text was by then: it
+            // stays removed, even when the other side has edited it since.
+            // Nothing is agreed on, so the removal never reaches that edit.
+            if todo == Step::Create
+                && here.removed(path)
+                && !settled(base.get(path))
+                && !settled(item.base.as_ref())
+            {
                 skipped += 1;
                 continue;
             }
@@ -527,7 +589,7 @@ impl ConfigSyncDomainHandler for MemoryDomainHandler {
                     // This computer's text is confirmed kept before the
                     // document is touched.
                     match self
-                        .keep_aside(caller, &held, path, &mine.hash, &existing)
+                        .keep_aside(caller, held, path, &mine.hash, &existing)
                         .await
                     {
                         Some(aside) => {

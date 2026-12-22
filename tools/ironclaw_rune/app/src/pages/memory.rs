@@ -17,7 +17,7 @@ mod motion_tests;
 mod supermemory;
 
 use crate::pages::common::controls::{
-    Look, header_with, keyed_refresh, press_button, press_icon, styled,
+    Look, header_with, keyed_refresh, press_button, press_icon, removed_there_line, styled,
 };
 use crate::pages::common::ts::{body_semibold, sm, sm_medium, xs};
 use crate::pages::common::{block_fill, empty_state, error_line, page_body};
@@ -58,7 +58,7 @@ pub struct MemoryState {
     /// Source of `Open::generation`; also tags open requests so only the
     /// latest one is shown.
     next_generation: u64,
-    confirm_archive: bool,
+    pub confirm_archive: bool,
     search: TextEdit,
     hits: Option<Vec<MemorySearchHit>>,
     new_path: TextEdit,
@@ -860,6 +860,9 @@ fn render_open(s: &State, k: &Kit) -> Option<El> {
                 )
                 .child(actions),
         );
+    if m.confirm_archive && open.editor.is_none() && !archived {
+        card = card.children(removed_there_line(s));
+    }
     if open.conflict {
         card = card.child(
             styled(

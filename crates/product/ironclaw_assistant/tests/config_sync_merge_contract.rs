@@ -36,9 +36,9 @@ use ironclaw_product_contracts::environment_access::{
     PairingCodeRequest,
 };
 use ironclaw_product_contracts::memory_page::{
-    MemoryArchiveRequest, MemoryArchiveResponse, MemoryDocument, MemoryDocumentEntry,
-    MemoryDocumentsSource, MemoryPageWriteOutcome, MemoryProvenance, MemorySearchHit,
-    MemoryWriteRequest, MemoryWriteResponse, memory_document_kind,
+    MemoryArchiveOutcome, MemoryArchiveRequest, MemoryArchiveResponse, MemoryDocument,
+    MemoryDocumentEntry, MemoryDocumentsSource, MemoryPageWriteOutcome, MemoryProvenance,
+    MemorySearchHit, MemoryWriteRequest, MemoryWriteResponse, memory_document_kind,
 };
 use ironclaw_product_contracts::surface::{ProductSurfaceCaller, ProductSurfaceError};
 use ironclaw_skills::usage::{
@@ -181,9 +181,25 @@ impl MemoryDocumentsSource for Documents {
     async fn archive(
         &self,
         _: &ProductSurfaceCaller,
-        _: MemoryArchiveRequest,
+        request: MemoryArchiveRequest,
     ) -> Result<MemoryArchiveResponse, ProductSurfaceError> {
-        Err(ProductSurfaceError::not_found())
+        let held = self
+            .get(&request.path)
+            .ok_or_else(ProductSurfaceError::not_found)?;
+        let token = Self::document(&request.path, held.clone()).content_hash;
+        if token != request.expected_content_hash {
+            return Ok(MemoryArchiveResponse {
+                outcome: MemoryArchiveOutcome::Conflict,
+                archived_path: None,
+            });
+        }
+        let archived_path = format!("archive/20261222T120000Z/{}", request.path);
+        self.remove(&request.path);
+        self.set(&archived_path, &held);
+        Ok(MemoryArchiveResponse {
+            outcome: MemoryArchiveOutcome::Archived,
+            archived_path: Some(archived_path),
+        })
     }
 }
 
@@ -1396,6 +1412,51 @@ async fn a_document_archived_after_it_was_agreed_stays_archived_when_the_other_s
     assert!(sync(&mac, &boxed, MEMORY).await.is_empty());
     assert_eq!(boxed.documents.get("notes/a.md"), None, "resurrected");
     assert_eq!(mac.documents.get("notes/a.md").as_deref(), Some("v1\n"));
+}
+
+/// What a person removes from memory, the agents on the other computer stop
+/// remembering too: it goes to the archive there, with its text. Written
+/// again later, on either computer, it is a document like any other.
+#[tokio::test]
+async fn a_document_removed_on_one_computer_is_archived_on_the_other() {
+    let (mac, boxed) = (host(MAC), host(BOX));
+    let archived = "archive/20261222T120000Z/notes/a.md";
+    let remove = |host: &Host| {
+        let text = host.documents.get("notes/a.md").expect("held");
+        host.documents.remove("notes/a.md");
+        host.documents.set(archived, &text);
+    };
+    mac.documents.set("notes/a.md", "v0\n");
+    mac.documents.set("notes/b.md", "kept\n");
+    assert!(sync(&mac, &boxed, MEMORY).await.is_empty());
+    remove(&mac);
+    for _ in 0..2 {
+        assert!(sync(&mac, &boxed, MEMORY).await.is_empty());
+        assert_eq!(mac.documents.get("notes/a.md"), None, "it came back");
+        assert_eq!(boxed.documents.get("notes/a.md"), None, "it stayed there");
+        assert_eq!(boxed.documents.get(archived).as_deref(), Some("v0\n"));
+        assert_eq!(boxed.documents.get("notes/b.md").as_deref(), Some("kept\n"));
+    }
+
+    // The very same text again, on the computer it was archived on for us.
+    boxed.documents.set("notes/a.md", "v0\n");
+    for _ in 0..2 {
+        assert!(sync(&mac, &boxed, MEMORY).await.is_empty());
+        for host in [&mac, &boxed] {
+            let text = host.documents.get("notes/a.md");
+            assert_eq!(text.as_deref(), Some("v0\n"), "{}", host.id);
+        }
+    }
+
+    // Removed on the one, edited on the other: the edit stays where it is,
+    // however often the two meet.
+    remove(&boxed);
+    mac.documents.set("notes/a.md", "v1\n");
+    for _ in 0..3 {
+        assert!(sync(&mac, &boxed, MEMORY).await.is_empty());
+        assert_eq!(mac.documents.get("notes/a.md").as_deref(), Some("v1\n"));
+        assert_eq!(boxed.documents.get("notes/a.md"), None);
+    }
 }
 
 #[tokio::test]

@@ -170,6 +170,13 @@ pub const SCENES: &[Scene] = &[
     ("automations", |s| {
         page_with(s, Page::Automations, crate::pages::automations::fixture)
     }),
+    // Asked whether to delete the first one, with Studio linked.
+    ("automations-remove", |s| {
+        crate::pages::computers::fixtures::synced(s, false);
+        page_with(s, Page::Automations, crate::pages::automations::fixture);
+        let first = s.pages.automations.items.first();
+        s.pages.automations.confirm_delete = first.map(|a| a.automation_id.to_string());
+    }),
     ("chat", crate::chat::fixtures::chat),
     ("chat-offload", crate::chat::fixtures::offload),
     ("chat-plugin-offload", crate::chat::fixtures::plugin_offload),
@@ -317,6 +324,7 @@ pub const SCENES: &[Scene] = &[
     ("look-wallpaper-scene", gallery::fixture_wallpaper_scene),
     ("memory", memory),
     ("memory-draft", memory_draft),
+    ("memory-remove", memory_remove),
     ("memory-supermemory", memory_supermemory),
     // Mission control: the map at its distances, empty and crowded.
     ("mission-dense", crate::mission::dense::focused),
@@ -1021,6 +1029,13 @@ fn memory(s: &mut State) {
 fn memory_draft(s: &mut State) {
     page(s, Page::Memory);
     crate::pages::memory::fixture_draft(s);
+}
+
+/// Memory, Local: asked whether to remove the document, with Studio linked.
+fn memory_remove(s: &mut State) {
+    crate::pages::computers::fixtures::synced(s, false);
+    memory(s);
+    s.pages.memory.confirm_archive = true;
 }
 
 /// Memory, Supermemory: a profile's container, hits and documents.

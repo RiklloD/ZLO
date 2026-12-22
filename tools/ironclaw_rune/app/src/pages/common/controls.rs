@@ -110,6 +110,18 @@ pub fn header_with(p: &Palette, title: &str, actions: Vec<El>) -> El {
     header(p, title, row().gap(8.).center_y().children(actions))
 }
 
+/// Under a removal being confirmed: the other computers it reaches, when
+/// any shares its settings with the one in use.
+pub fn removed_there_line(s: &State) -> Option<El> {
+    let line = crate::remote::config_sync::removed_there_too(s)?;
+    Some(
+        styled(line, ts::xs(), s.palette.text_muted)
+            .wrap()
+            .key("removed-there-too")
+            .transition(crate::design::motion::reveal()),
+    )
+}
+
 /// A section label.
 pub fn section_title(p: &Palette, title: &str, top: f32) -> El {
     styled(title, ts::body_semibold(), p.text).pt(top).pb(8.)

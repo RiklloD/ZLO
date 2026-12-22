@@ -20,6 +20,7 @@ use zlo_client::product_wire::{
 };
 use zlo_client::schedules::{ComputerUseReads, ScheduleInfo, ScheduleSecret};
 
+use super::common::controls::removed_there_line;
 use super::common::{
     Btn, Tone, XS, actions, button, button_xs, card, empty_state, error_line, glyph, header,
     icon_button, label, notice_line, page_body, refresh_button, tag,
@@ -467,6 +468,9 @@ fn render_row(s: &State, k: &Kit, a: &RebornAutomationInfo) -> El {
                 .child(actions(buttons)),
         )
         .child(facts_el);
+    if confirming {
+        c = c.children(removed_there_line(s));
+    }
     if let Some(hold) = hold {
         c = c.child(
             row()
