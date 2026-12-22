@@ -191,16 +191,16 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
             v.on_key(.Enter, ui.Mods {}, .Frame(.Found { page: first.entry.page, setting: first.setting }))
         }
     }
-    v.scroll("nav", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: zlo.frame.INSET, right: zlo.frame.INSET + 1.0, bottom: 8.0 } }) { mut v =>
+    v.scroll("nav", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: zlo.frame.INSET, top: 10.0, right: zlo.frame.INSET + 1.0, bottom: 8.0 } }) { mut v =>
         if found.is_empty() {
             v.col("none", ui.Box { pad: ui.Insets.all(8.0) }) { mut v => zlo.kit.para(mut v, s.l, "t", "No setting matches \u{201c}$query\u{201d}.", s.l.sm().tint(p.muted)) }
         }
         for (name, hits) in found {
-            v.row("h-$name", ui.Box { h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets { left: 8.0 } }) { mut v => zlo.kit.line(mut v, s.l, "t", name, s.l.xs()) }
+            v.row("h-$name", ui.Box { h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets { left: 8.0 } }) { mut v => zlo.kit.line(mut v, s.l, "t", name, s.l.xs().medium()) }
             for hit in hits { page_row(s, mut v, hit) }
         }
     }
-    v.row("foot", ui.Box { h: .Hug, pad: ui.Insets.all(8.0) }) { mut v =>
+    v.row("foot", ui.Box { h: .Hug, pad: ui.Insets { left: 11.0, top: 9.0, bottom: 7.0 } }) { mut v =>
         zlo.kit.button(mut v, s.l, "back", zlo.kit.Button { label: "Back", icon: zlo.kit.glyphs.ARROW_LEFT.clone(), variant: .Ghost, size: .XSmall, on: .Some(p.surface) }, .Frame(.Back))
     }
 }
@@ -212,7 +212,7 @@ priv fn page_row(s: zlo.State, mut v: ui.View<zlo.Msg>, hit: Hit) {
     let ink = if on { p.text } else { p.muted }
     let h: f32 = if hit.setting.is_some() { 44.0 } else { 34.0 }
     v.col("p-${e.label}", ui.Box { h: .Hug, pad: ui.Insets { bottom: 2.0 } }) { mut v =>
-        zlo.kit.row(mut v, s.l, "row", zlo.kit.Row { label: e.label.clone(), active: on, h }, .Frame(.Found { page: e.page, setting: hit.setting.clone() })) { mut v =>
+        zlo.kit.row(mut v, s.l, "row", zlo.kit.Row { label: e.label.clone(), active: on, h, gap: 6.0 }, .Frame(.Found { page: e.page, setting: hit.setting.clone() })) { mut v =>
             zlo.kit.icon(mut v, "i", e.icon, 16.0, if on { p.accent } else { p.muted })
             v.col("words", ui.Box { gap: 1.0 }) { mut v =>
                 zlo.kit.line_fill(mut v, s.l, "t", e.label, s.l.sm().tint(ink).lit(p.text))

@@ -39,6 +39,8 @@ pub struct Link {
     pub since_ns: u64 = 0
     /// The gateway's address without its scheme, for the status bar.
     pub address: str = ""
+    /// The same with it, for the browser.
+    pub url: str = ""
     pub silence: Option<Silence> = .None
     /// The inbox's event stream is open: the unread count needs no poll.
     pub streaming: bool = false
@@ -88,6 +90,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Found { turn, address, problem } => {
             if turn != s.link.turn { return }
             s.link.address = zlo.client.environments.host_of(address)
+            s.link.url = address
             match move problem { .Some(p) => failed(mut s, move p), .None => s.run("connect", .Link(.Open { turn })) }
         }
         .Count => if s.conn is .Failed { message, retry_in: .Some(left) } {

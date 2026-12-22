@@ -120,6 +120,8 @@ pub struct Row {
     pub gap: f32 = 8.0
     pub radius: f32 = ROW_RADIUS
     pub on: Option<ui.Color> = .None
+    /// The fill of an active row, where the list's own is not the usual wash.
+    pub lit: Option<ui.Color> = .None
     /// A wash at rest (an unsent draft).
     pub rest: Option<ui.Color> = .None
     pub tip: str = ""
@@ -132,7 +134,7 @@ pub fn row<M>(mut v: ui.View<M>, l: Look, key: str, r: Row, move msg: M, body: |
     let p = l.p
     let on = r.on ?? p.surface
     let id = v.scope_id().child(key).child("hit")
-    let bg = if r.active { p.selected(on) } else { r.rest ?? ui.Color.clear() }
+    let bg = if r.active { r.lit ?? p.selected(on) } else { r.rest ?? ui.Color.clear() }
     let over = if r.active { bg } else { p.hovered(on) }
     v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: r.h } }) { mut v =>
         if r.disabled {

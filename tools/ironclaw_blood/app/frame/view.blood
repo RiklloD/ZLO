@@ -19,6 +19,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     // Without an engine there is nothing to lay a frame around: the whole window says so.
     let ready = s.conn is .Ready
     v.stack("window", ui.Box { style: shell, w: .Fill, h: .Fill }) { mut v =>
+        zlo.keys.bind(s, mut v)
         v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             if !ready { v.stack("away", ui.Box { w: .Fill, h: .Fill }) { mut v => away(s, mut v, s.window.w, s.window.h - foot) } }
             else { v.row("main", ui.Box { w: .Fill, h: .Fill }) { mut v =>
@@ -53,6 +54,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
 
 /// What floats over the page.
 priv fn layers(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    zlo.command.layer(s, mut v)
     zlo.pop.draw(s, mut v)
     if s.resting.shown { zlo.kit.tooltip(mut v, s.l, s.resting.id, s.resting.at) }
 }
@@ -182,7 +184,19 @@ priv fn sidebar_edge(s: zlo.State, mut v: ui.View<zlo.Msg>, side: f32) {
     }
 }
 
-/// Invisible grips along the window's sides and corners.
+/// Invisible grips along the window's sides and corners: where each lies among the rows, and the
+/// edge it drags (`zlo.host.window_op`'s numbering).
+priv const GRIPS: [(str, str, u32); 8] = [("n", "nw", 5), ("n", "n", 1), ("n", "ne", 9), ("m", "w", 4), ("m", "e", 8), ("s", "sw", 6), ("s", "s", 2), ("s", "se", 10)]
+
+/// What the pointer looks like over a part of the frame that is no button: the edge of the
+/// window it would drag, or the bar's.
+pub fn edge_at(id: ui.Id) -> Option<u32> {
+    let window = ui.Id.root().child("window")
+    for (row, grip, edge) in GRIPS { if window.child("edges").child(row).child(grip) == id { return .Some(edge) } }
+    if window.child("handle").child("h") == id { return .Some(8) }
+    .None
+}
+
 priv fn edges(mut v: ui.View<zlo.Msg>) {
     v.col("edges", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.row("n", ui.Box { w: .Fill, h: .Hug }) { mut v => grip(mut v, "nw", 12.0, 4.0, 5); grip(mut v, "n", 0.0, 4.0, 1); grip(mut v, "ne", 12.0, 4.0, 9) }
