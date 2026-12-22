@@ -39,7 +39,7 @@ pub struct Subscription {
 /// Takes the lane for `thread_id`. Every generation of this subscription is
 /// higher than any the earlier ones can reach, so one of those that is still
 /// connecting can never take the slot back: the gateway answers it 204 and it
-/// ends.
+/// ends. Cancel the one before all the same; it may be mid-stream.
 pub fn StreamLane.subscribe(mut lane: StreamLane, thread_id: str) -> Subscription {
     let first_generation = lane.claims * GENERATIONS + 1
     lane.claims += 1

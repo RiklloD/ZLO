@@ -61,23 +61,25 @@ pub fn read_request(peer: std.os.Fd) -> str needs { std.sys.Net } fails { std.sy
     }
 }
 
-/// Sends `first`, then only SSE comments, one every 20 ms, until the client hangs
-/// up or 100 are out. Answers how many it sent.
-pub fn serve_stalled(listener: std.os.Fd, first: str) -> u64 needs { std.sys.Net, std.tasks.Tasks } {
+/// Sends `first`, then `comments` SSE comments, one every 20 ms, then nothing
+/// until the client hangs up. Answers how many comments it sent.
+pub fn serve_stalled(listener: std.os.Fd, first: str, comments: u64) -> u64 needs { std.sys.Net, std.tasks.Tasks } {
     let sent: u64 = 0
     try {
         let peer = std.sys.Net.accept(listener)?
         defer std.sys.Net.close_quiet(move peer)
         let _ = read_request(peer)?
         std.sys.Net.send(peer, first)?
-        while sent < 100 {
+        while sent < comments {
             std.tasks.sleep(std.time.millis(20))?
             std.sys.Net.send(peer, ": keep-alive\n\n")?
             sent += 1
         }
+        let rest = std.bytes.Bytes.new()
+        while std.sys.Net.recv_upto(peer, mut rest, 4096)? > 0 {}
     } catch {
-        std.sys.IoError { .. } => {}
-        std.tasks.Cancelled { .. } => {}
+        std.sys.IoError { .. } => return sent
+        std.tasks.Cancelled { .. } => return sent
     }
     sent
 }
