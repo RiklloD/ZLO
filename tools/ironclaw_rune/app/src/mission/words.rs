@@ -7,7 +7,7 @@
 
 use rune::Color;
 use zlo_client::mission::{
-    MapProfile, MapProject, MapProjectState, MapTask, MapTaskState, MissionMap,
+    MapEnvironment, MapProfile, MapProject, MapProjectState, MapTask, MapTaskState, MissionMap,
 };
 
 use super::optics;
@@ -52,6 +52,7 @@ pub fn task_standing(task: &MapTask, raised: Option<i64>, now: i64) -> Standing 
     let sign = Sign::of_task(task.state);
     let last = task.last_activity_at;
     let said = match task.state {
+        MapTaskState::Queued if away(&task.runs_on) => heard_of(last, now),
         MapTaskState::Queued => "Not started yet".to_string(),
         MapTaskState::Working => for_since("Working", task.working_since, now),
         MapTaskState::NeedsYou => for_since("Waiting on you", raised, now),
@@ -82,9 +83,19 @@ pub fn project_standing(
             format!("Finished {} ago", span(last, now))
         }
         (_, MapProjectState::Parked) => format!("Idle for {}", span(last, now)),
+        _ if away(&project.runs_on) => heard_of(last, now),
         _ => "Nothing is running".into(),
     };
     Standing { said, sign }
+}
+
+fn away(on: &Option<MapEnvironment>) -> bool {
+    on.as_ref().is_some_and(|e| !e.reachable)
+}
+
+/// What can be said of work that was going on where nobody answers.
+fn heard_of(last: i64, now: i64) -> String {
+    format!("Last heard of {} ago", span(last, now))
 }
 
 fn for_since(what: &str, since: Option<i64>, now: i64) -> String {
@@ -94,7 +105,14 @@ fn for_since(what: &str, since: Option<i64>, now: i64) -> String {
     }
 }
 
-pub fn task_state_label(state: MapTaskState) -> &'static str {
+pub fn task_label(task: &MapTask) -> &'static str {
+    match task.state {
+        MapTaskState::Queued if away(&task.runs_on) => "Away",
+        state => task_state_label(state),
+    }
+}
+
+fn task_state_label(state: MapTaskState) -> &'static str {
     match state {
         MapTaskState::Queued => "Queued",
         MapTaskState::Working => "Working",
@@ -187,7 +205,7 @@ pub fn task_line(map: &MissionMap, task: &MapTask, now: i64) -> Option<String> {
         MapTaskState::Limited | MapTaskState::Broken => Some(task_state_label(task.state).into()),
         MapTaskState::Queued | MapTaskState::Done => None,
     };
-    on(line, task.runs_on.as_ref().map(|e| e.label.as_str()))
+    on(line, task.runs_on.as_ref())
 }
 
 /// The line under a project's name.
@@ -240,14 +258,16 @@ pub fn project_line(
                 .filter(|x| !x.is_empty()),
         },
     };
-    on(line, project.runs_on.as_ref().map(|e| e.label.as_str()))
+    on(line, project.runs_on.as_ref())
 }
 
-/// Work on a linked computer says where it runs.
-fn on(line: Option<String>, computer: Option<&str>) -> Option<String> {
+/// Work on a linked computer says where it runs, and before anything else
+/// that the computer is away: what is known of it is from before.
+fn on(line: Option<String>, computer: Option<&MapEnvironment>) -> Option<String> {
     match (line, computer) {
-        (Some(line), Some(c)) => Some(format!("{line} · on {c}")),
-        (None, Some(c)) => Some(format!("On {c}")),
+        (_, Some(c)) if !c.reachable => Some(format!("{} is away", c.label)),
+        (Some(line), Some(c)) => Some(format!("{line} · on {}", c.label)),
+        (None, Some(c)) => Some(format!("On {}", c.label)),
         (line, None) => line,
     }
 }

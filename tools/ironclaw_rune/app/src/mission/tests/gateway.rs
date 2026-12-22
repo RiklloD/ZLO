@@ -468,3 +468,23 @@ fn work_handed_over_stands_once_under_who_asked_for_it() {
     };
     assert!(!stands(true) && stands(false));
 }
+
+/// A laptop asleep since yesterday was "working for 18 h".
+#[test]
+fn work_on_a_computer_that_is_away_claims_nothing_of_now() {
+    use super::super::words;
+    let mut rt = runtime(calm);
+    rt.update(|s, _| take(s, None, "Mac", true, fixtures::empty()));
+    linked(&mut rt, false);
+    let m = &rt.state.mission;
+    let project = m.store.project("box-bench").expect("kept");
+    let sign = super::super::sky::sign_of(&m.store.map, project);
+    assert_eq!(sign, super::super::sky::Sign::Still);
+    let line = words::project_line(&m.store.map, project, sign, fixtures::NOW);
+    assert_eq!(line.as_deref(), Some("Fedora is away"));
+    let said = words::project_standing(project, sign, None, fixtures::NOW).said;
+    assert!(said.starts_with("Last heard of"), "{said}");
+    assert_eq!(words::task_label(&project.tasks[0]), "Away");
+    let moon = m.sky.moon("box-bench").map(|(_, moon)| moon.away);
+    assert_eq!(moon, Some(true));
+}

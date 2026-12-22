@@ -441,7 +441,7 @@ fn hands(s: &State, thread: &str, f: &Facts) -> Option<El> {
     {
         rows.extend(project.tasks.iter().map(|t| {
             let id = NodeId::Task(t.thread_id.clone());
-            let label = words::task_state_label(t.state);
+            let label = words::task_label(t);
             hand(s, t.title.clone(), label, Sign::of_task(t.state))
                 .key(format!("mc-sheet-task-{}", t.thread_id))
                 .role("button")

@@ -124,6 +124,8 @@ pub struct Moon {
     /// Round its planet, 0 towards the person once the planet is entered.
     pub angle: f32,
     pub parked: bool,
+    /// On a computer that is away.
+    pub away: bool,
     pub letters: usize,
     pub pebbles: Vec<Pebble>,
 }
@@ -360,6 +362,7 @@ fn moons(
                 ring,
                 angle: round(n, i),
                 parked,
+                away: project.runs_on.as_ref().is_some_and(|e| !e.reachable),
                 letters: project.title.chars().count(),
                 pebbles: tasks
                     .into_iter()

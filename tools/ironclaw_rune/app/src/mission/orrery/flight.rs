@@ -316,6 +316,7 @@ impl Rig {
                         held: Glide::default(),
                         sign: m.sign,
                         parked: m.parked,
+                        away: m.away,
                         letters: m.letters,
                         pebbles: Vec::new(),
                     });
@@ -342,6 +343,7 @@ impl Rig {
                 };
                 sat.sign = m.sign;
                 sat.parked = m.parked;
+                sat.away = m.away;
                 sat.letters = m.letters;
                 if near {
                     sat.pebbles.clone_from(&m.pebbles);

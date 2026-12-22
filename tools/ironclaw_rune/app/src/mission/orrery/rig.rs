@@ -182,6 +182,8 @@ pub(super) struct Satellite {
     pub(super) held: Glide,
     pub(super) sign: Sign,
     pub(super) parked: bool,
+    /// On a computer that is away: a pale one, that says nothing new.
+    pub(super) away: bool,
     pub(super) letters: usize,
     pub(super) pebbles: Vec<Pebble>,
 }

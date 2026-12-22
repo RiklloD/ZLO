@@ -565,6 +565,9 @@ pub fn merge(local: &MissionMap, peers: &[(MapEnvironment, &MissionMap)]) -> Mis
                 };
                 on(&mut project.runs_on);
                 project.tasks.iter_mut().for_each(|t| on(&mut t.runs_on));
+                if !env.reachable {
+                    quieten(project);
+                }
             }
             match out
                 .profiles
@@ -609,6 +612,22 @@ pub fn merge(local: &MissionMap, peers: &[(MapEnvironment, &MissionMap)]) -> Mis
     }
     fold_handed_over(&mut out);
     out
+}
+
+/// A computer that is away tells nothing of now: what was at work or waited
+/// when it was last heard of is neither here.
+fn quieten(project: &mut MapProject) {
+    project.working_since = None;
+    project.live_verb = None;
+    if project.state == MapProjectState::Planning {
+        project.state = MapProjectState::Open;
+    }
+    for task in &mut project.tasks {
+        task.live_verb = None;
+        if matches!(task.state, MapTaskState::Working | MapTaskState::NeedsYou) {
+            task.state = MapTaskState::Queued;
+        }
+    }
 }
 
 /// Work one computer's agent handed to another is that agent's task, not a

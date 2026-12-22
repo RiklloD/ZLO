@@ -397,6 +397,15 @@ impl Rig {
                 ..Body::default()
             };
             match sat.sign {
+                _ if sat.away => {
+                    // Nearly the sand it stands over.
+                    body.matter = Matter::Clay;
+                    body.tint = if light {
+                        [0.8, 0.77, 0.73]
+                    } else {
+                        [0.27, 0.25, 0.23]
+                    };
+                }
                 Sign::Asks | Sign::Broken => {
                     body.matter = Matter::Lamp;
                     // Up close a little of it goes a long way.
