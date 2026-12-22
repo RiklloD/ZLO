@@ -252,6 +252,16 @@ test "a fork shows its source up to where it was cut" {
     }
 }
 
+test "a fork without a title is named by its first line" {
+    assert first_line("## Goal\n\nTell the user a fun fact.") == "Tell the user a fun fact."
+    assert first_line("Plan my trip") == "Plan my trip"
+    assert first_line("## A heading that says enough") == "A heading that says enough"
+    assert first_line("  \n") == "" && first_line(ATTACHMENTS_ONLY_CONTENT) == ""
+    let long = ""
+    for _ in 0..100u64 { long.push("é") }
+    assert first_line(long).ends_with("…") && std.text.char_count(first_line(long)) == 61
+}
+
 test "a merged fork carries its own messages and a name" {
     provide { zlo.client.scripted.Live } {
         let s = zlo.client.scripted.server([

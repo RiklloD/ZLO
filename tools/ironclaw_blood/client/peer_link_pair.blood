@@ -121,16 +121,16 @@ priv fn ensure(
     for link in list.links {
         if link.environment_id == target_d.environment_id && live(link, now) { return .Kept }
     }
-    let .Some(access) = access else { return .Blocked(.NotLinked) }
+    let .Some(grant) = access else { return .Blocked(.NotLinked) }
     if !target_d.peer_links { return .Blocked(.TargetNeedsUpdate) }
     let last: Blocker = .TargetUnreachableAddress
     for url in reachable_urls(target_d) {
         // A code is single use: one per attempt.
-        let request = zlo.client.environment_access.PairingCodeRequest { peer_link: .Some(access) }
+        let request = zlo.client.environment_access.PairingCodeRequest { peer_link: .Some(grant) }
         let issued = zlo.client.environment_calls.issue_scoped_code(target, request) catch {
             f => return .Blocked(if f.is_not_found() { .TargetNeedsUpdate } else { .Failed(f.message.clone()) })
         }
-        let ask = zlo.client.peer.LinkEnvironmentRequest { url: url.clone(), pairing_code: issued.code.clone(), access }
+        let ask = zlo.client.peer.LinkEnvironmentRequest { url: url.clone(), pairing_code: issued.code.clone(), access: grant }
         let linked = try zlo.client.environment_calls.link_environment(holder, ask)
         let .Err(f) = linked else { return .Linked }
         if f.is_not_found() { return .Blocked(.HolderNeedsUpdate) }
