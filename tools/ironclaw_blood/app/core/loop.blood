@@ -27,6 +27,8 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
         defer live.drain_with { move l => l.close() }
         let turns: u64 = 0
         let quit = false
+        // The wait for the engine and the timers count from now, not from the clock's zero.
+        tick(mut s, r.now_ns())
         if !s.fixture { zlo.on(mut s, .Link(.Try)) }
         while !quit && r.next(mut s,
             { s, mut sh => declare(s, mut sh, wake) },

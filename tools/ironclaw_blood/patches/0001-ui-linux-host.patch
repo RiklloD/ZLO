@@ -182,6 +182,24 @@ index 32490e5..15e91f8 100644
  UI_LINUX_INTERNAL void     x11_set_title(LinuxShell *s);
  UI_LINUX_INTERNAL uint64_t fill_x11_display(LinuxShell *s, bool at_pointer, UiDisplayMetrics *out);
  
+diff --git a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
+index ce6091b..e6538d1 100644
+--- a/pkg/ui/linux/text_linux.c
++++ b/pkg/ui/linux/text_linux.c
+@@ -498,7 +498,12 @@ static void emit_wrapped(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const
+             }
+             uint32_t end = i, next = i;
+             if (i < n && brk != UINT32_MAX && brk > start) { end = brk; next = brk + 1; }
+-            emit_range(t, em, f, fb, start, end, box_x, base);
++            // The line's own width (`w` also counts what moved to the next line).
++            float lw = 0.0f;
++            for (uint32_t k = start; k < end; k++) lw += t->shaped[k].adv;
++            float ox = box_x;
++            if (lw < box_w && (tr->align & 0x03u) != 0u) ox += (box_w - lw) * ((tr->align & 0x03u) == 1u ? 0.5f : 1.0f);
++            emit_range(t, em, f, fb, start, end, ox, base);
+             lines++;
+             base += pitch;
+             start = next;
 diff --git a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
 index 13b292b..be0a8ab 100644
 --- a/pkg/ui/linux/wayland_linux.c
