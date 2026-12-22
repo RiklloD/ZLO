@@ -1,0 +1,116 @@
+namespace zlo.client.computer_use
+
+priv fn readiness(linux: str) -> ComputerUseReadiness fails { std.json.Bad } {
+    std.json.decode<ComputerUseReadiness>("{\"platform\":\"linux\",\"engine\":\"present\",\"accessibility\":\"not_applicable\",\"screen_recording\":\"not_applicable\"$linux}")?
+}
+
+priv fn desktop(server: str, helper: str) -> str { ",\"linux\":{\"display_server\":\"$server\",\"gnome\":true,\"wayland_helper\":\"$helper\"}" }
+
+test "a machine is ready with its engine, its permissions and a desktop" {
+    assert readiness("")?.ready()
+    assert readiness(desktop("wayland", "active"))?.ready() && readiness(desktop("x11", "not_needed"))?.ready()
+    for helper in ["not_loaded", "missing", "unsupported", "one_from_the_future"] {
+        assert !readiness(desktop("wayland", helper))?.ready()
+    }
+    assert !readiness(desktop("none", "not_needed"))?.ready()
+    let mac = std.json.decode<ComputerUseReadiness>("{\"platform\":\"macos\",\"engine\":\"present\",\"accessibility\":\"granted\",\"screen_recording\":\"missing\"}")?
+    assert !mac.ready() && mac.linux_guidance() is .None
+    let none = std.json.decode<ComputerUseReadiness>("{\"platform\":\"unsupported\",\"engine\":\"present\",\"accessibility\":\"granted\",\"screen_recording\":\"granted\"}")?
+    assert !none.ready()
+}
+
+test "a Linux desktop says what is missing" {
+    assert readiness(desktop("wayland", "active"))?.linux_guidance() is .None
+    assert readiness(desktop("none", "missing"))?.linux_guidance() is .Some(w) && w.starts_with("no desktop session")
+    assert readiness(desktop("wayland", "missing"))?.linux_guidance() is .Some(w) && w.starts_with("install the GNOME Wayland helper")
+    assert readiness(desktop("wayland", "not_loaded"))?.linux_guidance() is .Some(w) && w.contains("log out and back in")
+    assert readiness(desktop("wayland", "unsupported"))?.linux_guidance() is .Some(w) && w.contains("Open Computer Use engine")
+}
+
+test "the plugin answers its status and an action's failure" {
+    provide { zlo.client.scripted.Live } {
+        let status = "\"state\":\"not_installed\",\"active\":false,\"turned_off\":false,\"release\":\"v1\",\"source\":\"https://example.invalid\",\"engines\":[{\"engine\":\"cua-driver\",\"name\":\"Cua Driver\",\"available\":true}]"
+        let s = zlo.client.scripted.server([
+            zlo.client.scripted.route("GET", 200u16, "{$status,\"busy\":\"install\"}"),
+            zlo.client.scripted.route("POST", 200u16, "{$status,\"ok\":false,\"error\":\"No package for this computer.\"}"),
+        ])
+        defer zlo.client.scripted.close(move s)
+        scope {
+            let t = fork { zlo.client.scripted.run(s) }
+            defer zlo.client.scripted.stop(s, move t)
+            let c = zlo.client.scripted.client(zlo.client.scripted.url(s))?
+            let now = computer_plugin(c)?
+            assert now.status.state is .Known(.NotInstalled) && now.error is .None
+            assert now.status.busy is .Some(.Known(.Install))
+            assert now.status.engines[0].name == "Cua Driver"
+            assert computer_plugin_action(c, .Install, .Some("cua-driver"))?.error == .Some("No package for this computer.")
+            let _ = computer_plugin_action(c, .Remove, .None)?
+            let seen = zlo.client.scripted.seen(s)
+            assert seen[1].body == "{\"action\":\"install\",\"engine\":\"cua-driver\"}"
+            assert seen[2].body == "{\"action\":\"remove\"}"
+        }
+    }
+}
+
+test "a thread is read-only by any of the backend's answers" {
+    let state = std.json.decode<ComputerState>("{\"enabled\":true,\"now\":5,\"read_only_threads\":[\"a\"],\"sessions\":[{\"thread_id\":\"b\",\"read_only\":true,\"apps\":[{\"pid\":7,\"window_id\":9,\"capture\":{\"frame_age\":0.5}}],\"pointer\":{\"kind\":\"click\",\"x\":1.5,\"y\":2,\"window_id\":9,\"seq\":3,\"at\":4}},{\"thread_id\":\"c\"}]}")?
+    assert state.read_only("a") && state.read_only("b") && !state.read_only("c") && !state.read_only("d")
+    assert state.attached is .None
+    assert state.sessions[0].apps[0].capture.frame_age == .Some(0.5)
+    assert state.sessions[0].pointer is .Some(p) && p.x == 1.5 && p.seq == 3
+    let closed = std.json.decode<ComputerState>("{\"read_only_everywhere\":true}")?
+    assert closed.read_only("anything")
+}
+
+test "a frame is a picture, nothing newer, or a refusal" {
+    provide { zlo.client.scripted.Live } {
+        let s = zlo.client.scripted.server([zlo.client.scripted.script("", [
+            (200u16, "{\"ok\":true,\"frame\":{\"seq\":4,\"mimeType\":\"image/jpeg\",\"data\":\"/9j/\",\"width\":640,\"height\":400,\"ageMs\":12}}"),
+            (200u16, "{\"ok\":true,\"frame\":null}"),
+            (200u16, "{\"ok\":false,\"code\":\"capture_failed\",\"detail\":\"no permission\"}"),
+            (200u16, "{\"ok\":false}"),
+            (200u16, "{\"ok\":true,\"frame\":{\"seq\":4,\"data\":\"***\"}}"),
+        ])])
+        defer zlo.client.scripted.close(move s)
+        scope {
+            let t = fork { zlo.client.scripted.run(s) }
+            defer zlo.client.scripted.stop(s, move t)
+            let c = zlo.client.scripted.client(zlo.client.scripted.url(s))?
+            let first = computer_frame(c, "t 1", 9u32, 640u32, 2.5, .None)?
+            assert first is .Frame(f) && f.seq == 4 && f.width == 640u32 && f.jpeg == [255u8, 216u8, 255u8]
+            assert computer_frame(c, "t 1", 9u32, 640u32, 2.0, .Some(4))? is .Unchanged
+            assert computer_frame(c, "t", 9u32, 640u32, 2.0, .None)? == .Refused { code: "capture_failed", detail: .Some("no permission") }
+            assert computer_frame(c, "t", 9u32, 640u32, 2.0, .None)? == .Refused { code: "unavailable" }
+            let bad = try computer_frame(c, "t", 9u32, 640u32, 2.0, .None)
+            assert bad is .Err(f) && f.kind is .Decode
+            let seen = zlo.client.scripted.seen(s)
+            assert seen[0].line == "GET /api/webchat/v2/threads/t%201/computer-use/frame?window_id=9&width=640&fps=2.5 HTTP/1.1"
+            assert seen[1].line.ends_with("&after_seq=4 HTTP/1.1")
+        }
+    }
+}
+
+test "read-only follows the backend's answer, and a refusal keeps its sentence" {
+    provide { zlo.client.scripted.Live } {
+        let s = zlo.client.scripted.server([zlo.client.scripted.script("", [
+            (200u16, "{\"ok\":true,\"session\":{\"readOnly\":true}}"),
+            (200u16, "{\"ok\":true}"),
+            (200u16, "{\"ok\":false,\"error\":\"The disk is full.\"}"),
+            (200u16, "{\"ok\":true}"),
+        ])])
+        defer zlo.client.scripted.close(move s)
+        scope {
+            let t = fork { zlo.client.scripted.run(s) }
+            defer zlo.client.scripted.stop(s, move t)
+            let c = zlo.client.scripted.client(zlo.client.scripted.url(s))?
+            assert computer_set_read_only(c, "t", false)?
+            assert !computer_set_read_only(c, "t", false)?
+            let r = try computer_set_read_only(c, "t", true)
+            assert r is .Err(f) && zlo.client.orchestration.is_refusal(f) && f.message == "The disk is full."
+            let _ = computer_control(c, "t", .TakeOver, "v1")?
+            let seen = zlo.client.scripted.seen(s)
+            assert seen[2].body == "{\"action\":\"read_only_on\"}"
+            assert seen[3].body == "{\"action\":\"take_over\",\"viewer\":\"v1\"}"
+        }
+    }
+}

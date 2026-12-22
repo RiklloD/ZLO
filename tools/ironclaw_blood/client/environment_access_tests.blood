@@ -1,6 +1,6 @@
 namespace zlo.client.environment_access
 
-const ID: str = "0f6c2d0e-3b0a-4a51-9b7e-6b1c8f1f2a10"
+priv const ID: str = "0f6c2d0e-3b0a-4a51-9b7e-6b1c8f1f2a10"
 
 test "descriptor matches the wire contract" {
     let json = "{\"environment_id\":\"$ID\",\"label\":\"Studio\",\"server_version\":\"0.41.0\",\"protocol_version\":1,\"pairing\":[\"one_time_code\",\"tailnet_identity\"],\"tailnet_url\":\"https://studio.tailabc123.ts.net\",\"build_commit\":\"94172fa26\",\"self_update\":true,\"addresses\":[\"http://100.101.102.103:3000\"],\"peer_links\":true}"

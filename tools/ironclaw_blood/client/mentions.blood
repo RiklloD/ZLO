@@ -1,27 +1,13 @@
-/// The `@` menu's mention sources (files, folders, threads, profiles, lines picked in the
-/// Changes tab) and the composer's mention chips.
+/// The `@` menu's mention sources (files, folders, threads, profiles, a Changes-tab
+/// selection) and the composer's mention chips.
 ///
-/// A mention travels as a Markdown link (`zlo.client.mention`): the composer shows it as one
-/// chip, sends it as `[@label](uri)`, and folds a sent message's links back into chips for
-/// edit and resend. The gateway expands them at send time inside the folder the message
-/// names as its mention root.
-///
-/// Files come from one bounded listing per project folder, made on a worker: it honours
-/// `.gitignore` and `.git/info/exclude`, skips hidden and build folders, follows no symlink
-/// and starts no `git`.
+/// Mentions travel as Markdown links (`zlo.client.mention`): the composer shows each as
+/// an atomic chip, sends it as `[@label](uri)`, and turns a sent message's links back
+/// into chips for edit and resend. The gateway expands them at send time inside the
+/// project folder the message names as its mention root. Files come from
+/// `zlo.client.file_index`.
 namespace zlo.client.mentions
 
-/// Paths one listing holds; a bigger tree is cut (and says so).
-priv const INDEX_LIMIT: u64 = 100_000
-priv const VISIT_LIMIT: u64 = 400_000
-priv const DEPTH_LIMIT: u64 = 32
-/// A listing stops here and says it was cut.
-priv const WALK_NS: i64 = 5_000_000_000
-priv const IGNORE_FILE_LIMIT: u64 = 262_144
-/// A listing older than this is rebuilt on the next `@`.
-pub const INDEX_TTL_MS: i64 = 20_000
-/// Folders a walk never enters.
-priv const HEAVY_DIRS: [str; 7] = ["node_modules", "target", ".git", "dist", "build", ".venv", "__pycache__"]
 /// Rows per section.
 priv const FILE_ROWS: u64 = 8
 priv const FOLDER_ROWS: u64 = 4
@@ -29,85 +15,7 @@ priv const THREAD_ROWS: u64 = 5
 /// Profile rows when nothing is typed yet; a query shows every match.
 priv const PROFILE_ROWS: u64 = 5
 
-/// The files and folders under a project folder, relative to it.
-@derive(std.Eq)
-pub struct FileIndex {
-    pub root: str = ""
-    pub files: Vec<str> = []
-    pub dirs: Vec<str> = []
-    /// The listing stopped at a bound.
-    pub truncated: bool = false
-    /// Unique per listing, so a ranking names the listing it ranked. The app hands them out.
-    pub generation: u64 = 0
-}
-
-/// Lists `root`. Slow on a big tree: a worker's job.
-pub fn FileIndex.build(root: str, generation: u64) -> FileIndex needs { std.sys.Fs, std.sys.Clock } {
-    let walk = Walk { root: root.clone(), until: std.sys.Clock.wall().ns + WALK_NS }
-    let rules: Vec<zlo.client.ignore_rules.Rules> = []
-    if rules_at(std.path.join(root, ".git/info/exclude"), "") is .Some(r) { rules.push(r.clone()) }
-    walk.visit("", rules, 0)
-    FileIndex.from_listing(root, move walk.files, walk.truncated, generation)
-}
-
-/// A listing someone else walked: `files` relative to `root` (a thread's workspace on
-/// another computer, `/workspace`, whose mentions that computer resolves).
-pub fn FileIndex.from_listing(root: str, move files: Vec<str>, truncated: bool, generation: u64) -> FileIndex {
-    files.sort()
-    files.dedup()
-    let seen: Set<str> = Set.new()
-    for f in files {
-        let at: u64 = 0
-        while (try f.find_from("/", at)).ok() is .Some(slash) {
-            let _ = seen.insert(f[0..slash].clone())
-            at = slash + 1
-        }
-    }
-    let dirs: Vec<str> = [d.clone() for d in seen.items_view()]
-    dirs.sort()
-    FileIndex { root: root.clone(), files, dirs, truncated, generation }
-}
-
-priv struct Walk { root: str, until: i64, visited: u64 = 0, files: Vec<str> = [], truncated: bool = false }
-
-priv fn Walk.spent(mut w: Walk) -> bool needs { std.sys.Clock } {
-    if w.visited >= VISIT_LIMIT || w.files.len() >= INDEX_LIMIT || std.sys.Clock.wall().ns >= w.until { w.truncated = true }
-    w.truncated
-}
-
-/// Folder `dir`, relative to the root.
-priv fn Walk.visit(mut w: Walk, dir: str, rules: Vec<zlo.client.ignore_rules.Rules>, level: u64) needs { std.sys.Fs, std.sys.Clock } {
-    if w.spent() { return }
-    let full = if dir.is_empty() { w.root.clone() } else { std.path.join(w.root, dir) }
-    let mine = rules.clone()
-    if rules_at(std.path.join(full, ".gitignore"), dir) is .Some(r) { mine.push(r.clone()) }
-    // A folder that cannot be read is left out of the listing.
-    let entries = std.sys.Fs.list(full) catch { std.sys.IoError { .. } => return }
-    for e in entries {
-        w.visited += 1
-        if w.visited % 256 == 0 && w.spent() { return }
-        if w.files.len() >= INDEX_LIMIT { w.truncated = true; return }
-        let path = if dir.is_empty() { e.name.clone() } else { "$dir/${e.name}" }
-        match e.kind {
-            .Dir => {
-                if e.name.starts_with(".") || HEAVY_DIRS.any({ d => d == e.name }) || zlo.client.ignore_rules.ignored(mine, path, true) { continue }
-                if level + 1 > DEPTH_LIMIT { w.truncated = true; continue }
-                w.visit(path, mine, level + 1)
-            }
-            .File => if !zlo.client.ignore_rules.ignored(mine, path, false) { w.files.push(move path) }
-            _ => {}
-        }
-    }
-}
-
-/// The rules of the ignore file at `path`, when it is a small regular file and no link.
-priv fn rules_at(path: str, base: str) -> Option<zlo.client.ignore_rules.Rules> needs { std.sys.Fs } {
-    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, IGNORE_FILE_LIMIT) catch { std.sys.IoError { .. } => return .None }
-    let rules = zlo.client.ignore_rules.parse(std.text.from_utf8_lossy(bytes), base)
-    if rules.is_empty() { .None } else { .Some(rules) }
-}
-
-/// A thread the menu can offer, from the inbox list.
+/// A thread the `@` menu can offer, from the inbox list.
 @derive(std.Eq, std.Show)
 pub struct ThreadEntry {
     pub thread_id: str
@@ -116,7 +24,8 @@ pub struct ThreadEntry {
     pub last_activity_at: i64
 }
 
-/// A profile the menu can offer. Mentioning one asks the agent to hand work to it.
+/// A profile the `@` menu can offer, from the inbox list. Mentioning one asks the agent
+/// to hand work to it (the backend explains how).
 @derive(std.Eq, std.Show)
 pub struct ProfileEntry {
     pub profile_id: str
@@ -125,188 +34,403 @@ pub struct ProfileEntry {
     pub folder: Option<str> = .None
 }
 
-@derive(Copy, Eq, Show) pub enum MentionKind { Changes, File, Folder, Thread, Profile }
+/// Which `@` section an entry sits in.
+@derive(Copy, Eq, Show)
+pub enum MentionKind { Changes, File, Folder, Thread, Profile }
 
 pub fn MentionKind.section(k: MentionKind) -> str {
     match k { .Changes => "Changes", .File => "Files", .Folder => "Folders", .Thread => "Threads", .Profile => "Profiles" }
 }
 
-/// Lines picked in the Changes tab: absolute path and range.
+/// One `@` row: the mention it inserts, its chip label, and the muted column (parent
+/// folder, thread age, …).
 @derive(std.Eq, std.Show)
-pub struct Picked { pub path: str, pub range: zlo.client.mention.LineRange }
+pub struct MentionEntry {
+    pub uri: zlo.client.mention.MentionUri
+    pub label: str
+    pub detail: str
+    pub kind: MentionKind
+}
 
-/// What the menu can see for this composer.
+/// Lines picked in the Changes tab.
+@derive(std.Eq, std.Show)
+pub struct Picked {
+    /// Absolute.
+    pub path: str
+    pub range: zlo.client.mention.LineRange
+}
+
+/// What the `@` menu can see for this composer, besides the lists themselves.
+@derive(std.Eq, std.Show)
 pub struct MentionContext {
-    pub index: Option<FileIndex> = .None
-    /// The latest ranking of `index`, possibly of an earlier query while the one typed now
-    /// is ranked. Without one there are no file or folder rows.
+    /// The folder listing in view: its `root` and `generation`. None offers no files,
+    /// folders or selection.
+    pub listing: Option<Listing> = .None
+    /// The latest ranking, made on a worker with `rank_paths`, possibly of an earlier
+    /// query while the current one is ranked. None, or one of another listing: no file or
+    /// folder rows yet.
     pub ranked: Option<RankedPaths> = .None
-    pub threads: Vec<ThreadEntry> = []
-    /// Most recently used first.
-    pub profiles: Vec<ProfileEntry> = []
     pub selection: Option<Picked> = .None
     /// The thread the composer belongs to, left out of Threads.
     pub current_thread: Option<str> = .None
-    /// The person's home folder, for short paths.
+    /// The person's home folder, shown as `~`; empty when unknown.
     pub home: str = ""
 }
 
-priv fn row(uri: zlo.client.mention.MentionUri, label: str, detail: str, kind: MentionKind) -> zlo.client.commands.MentionRow {
-    zlo.client.commands.MentionRow { uri: uri.to_uri(), label: label.clone(), detail: detail.clone(), section: kind.section() }
+/// Names one folder listing without holding its paths.
+@derive(std.Eq, std.Show)
+pub struct Listing { pub root: str, pub generation: u64 }
+
+pub fn Listing.of(index: zlo.client.file_index.FileIndex) -> Listing {
+    Listing { root: index.root.clone(), generation: index.generation }
 }
 
-/// The rows for `raw`, section by section.
-pub fn mention_matches(raw: str, ctx: MentionContext) -> Vec<zlo.client.commands.MentionRow> {
-    let query = raw.trim().clone()
-    let out: Vec<zlo.client.commands.MentionRow> = []
-    if ctx.index is .Some(index) {
-        if ctx.selection is .Some(picked) {
-            let name = last_part(picked.path)
-            if query.is_empty() || fuzzy_score(query, "selection").is_some() || fuzzy_score(query, name).is_some() {
-                let r = picked.range
-                out.push(row(.Selection { path: picked.path.clone(), range: r }, "$name:${r.start}-${r.end}", "Selected lines in Changes", .Changes))
-            }
-        }
-        if ctx.ranked is .Some(ranked) && ranked.generation == index.generation {
-            let labels = disambiguate(ranked.files)
-            for i in 0..ranked.files.len() {
-                let rel = ranked.files[i]
-                out.push(row(.File { path: join(index.root, rel) }, labels[i], parent(rel), .File))
-            }
-            let names = disambiguate(ranked.dirs)
-            for i in 0..ranked.dirs.len() {
-                let rel = ranked.dirs[i]
-                out.push(row(.Directory { path: join(index.root, rel) }, "${names[i]}/", parent(rel), .Folder))
-            }
-        }
+/// `@` rows for `query`, section by section. `profiles` come most recently used first.
+pub fn mention_matches(query: str, ctx: MentionContext, threads: [ThreadEntry], profiles: [ProfileEntry]) -> Vec<MentionEntry> {
+    let out: Vec<MentionEntry> = []
+    let asked = query.trim()
+    let prepared = prepare(asked)
+    if ctx.listing is .Some(listing) {
+        if ctx.selection is .Some(s) && selection_row(prepared, s) is .Some(row) { out.push(row.clone()) }
+        if ctx.ranked is .Some(ranked) && ranked.generation == listing.generation { path_rows(mut out, listing.root, ranked) }
     }
-    let threads: Vec<(i64, i64, u64)> = []
-    for i in 0..ctx.threads.len() {
-        let t = ctx.threads[i]
-        if ctx.current_thread is .Some(id) && id == t.thread_id { continue }
-        let s = if query.is_empty() { 0 } else { fuzzy_score(query, t.title) ?? continue }
-        threads.push((s, t.last_activity_at, i))
-    }
-    threads.sort_by({ a, b => if a.0 != b.0 { b.0.cmp(a.0) } else { b.1.cmp(a.1) } })
-    for n in 0..std.num.min<u64>(threads.len(), THREAD_ROWS) {
-        let t = ctx.threads[threads[n].2]
-        out.push(row(.Thread { id: t.thread_id.clone() }, t.title, "Thread", .Thread))
-    }
-    let profiles: Vec<(i64, u64)> = []
-    for i in 0..ctx.profiles.len() {
-        let p = ctx.profiles[i]
-        if query.is_empty() { profiles.push((0, i)); continue }
-        let by_name = fuzzy_score(query, p.display_name)
-        let by_id = fuzzy_score(query, p.profile_id)
-        if by_name is .None && by_id is .None { continue }
-        profiles.push((std.num.max<i64>(by_name ?? std.i64.MIN, by_id ?? std.i64.MIN), i))
-    }
-    // Best match first; ties keep the list's recency order.
-    profiles.sort_by({ a, b => if a.0 != b.0 { b.0.cmp(a.0) } else { a.1.cmp(b.1) } })
-    let most = if query.is_empty() { std.num.min<u64>(profiles.len(), PROFILE_ROWS) } else { profiles.len() }
-    for n in 0..most {
-        let p = ctx.profiles[profiles[n].1]
-        let detail = if p.folder is .Some(f) { home_relative(f, ctx.home) } else { "Profile" }
-        let name = p.display_name.trim().clone()
-        out.push(row(.Profile { id: p.profile_id.clone() }, if name.is_empty() { p.profile_id } else { name }, detail, .Profile))
-    }
+    thread_rows(mut out, prepared, ctx.current_thread, threads)
+    profile_rows(mut out, prepared, ctx.home, profiles)
     out
 }
 
-/// `/home/me/x` as `~/x`, for a short second column.
-pub fn home_relative(path: str, home: str) -> str {
-    if home.is_empty() { return path.clone() }
-    if path == home { return "~" }
-    if path.starts_with("$home/") { "~${path[home.len()..]}" } else { path.clone() }
+priv fn selection_row(query: Prepared, s: Picked) -> Option<MentionEntry> {
+    let name = last_part(s.path)
+    if score(query, "selection") is .None && score(query, name) is .None { return .None }
+    .Some(MentionEntry {
+        uri: .Selection { path: s.path.clone(), range: s.range }, label: "$name:${s.range.start}-${s.range.end}",
+        detail: "Selected lines in Changes", kind: .Changes,
+    })
+}
+
+priv fn path_rows(mut out: Vec<MentionEntry>, root: str, ranked: RankedPaths) {
+    let labels = disambiguate(ranked.files)
+    for i in 0..ranked.files.len() {
+        let rel = ranked.files[i]
+        out.push(MentionEntry { uri: .File { path: join(root, rel) }, label: labels[i].clone(), detail: parent(rel), kind: .File })
+    }
+    let folders = disambiguate(ranked.dirs)
+    for i in 0..ranked.dirs.len() {
+        let rel = ranked.dirs[i]
+        out.push(MentionEntry { uri: .Directory { path: join(root, rel) }, label: "${folders[i]}/", detail: parent(rel), kind: .Folder })
+    }
+}
+
+/// A row's place: its score, then what breaks a tie, then where it stands in its list.
+@derive(Copy)
+priv struct Hit { score: i32, tie: i64, at: u64 }
+
+/// Best first.
+priv fn best_first(mut hits: Vec<Hit>) {
+    hits.sort_by({ a, b =>
+        if a.score != b.score { b.score.cmp(a.score) } else if a.tie != b.tie { b.tie.cmp(a.tie) } else { a.at.cmp(b.at) }
+    })
+}
+
+priv fn thread_rows(mut out: Vec<MentionEntry>, query: Prepared, current: Option<str>, threads: [ThreadEntry]) {
+    let hits: Vec<Hit> = []
+    for i in 0..threads.len {
+        if current is .Some(id) && id == threads[i].thread_id { continue }
+        let .Some(points) = score_all(query, threads[i].title) else { continue }
+        hits.push(Hit { score: points, tie: threads[i].last_activity_at, at: i })
+    }
+    best_first(mut hits)
+    hits.truncate(THREAD_ROWS)
+    for h in hits {
+        out.push(MentionEntry {
+            uri: .Thread { id: threads[h.at].thread_id.clone() }, label: threads[h.at].title.clone(), detail: "Thread", kind: .Thread,
+        })
+    }
+}
+
+priv fn profile_rows(mut out: Vec<MentionEntry>, query: Prepared, home: str, profiles: [ProfileEntry]) {
+    let hits: Vec<Hit> = []
+    for i in 0..profiles.len {
+        let by_name = score_all(query, profiles[i].display_name)
+        let by_id = score_all(query, profiles[i].profile_id)
+        let .Some(points) = better(by_name, by_id) else { continue }
+        // Ties keep the list's order, the most recently used first.
+        hits.push(Hit { score: points, tie: 0, at: i })
+    }
+    best_first(mut hits)
+    if query.chars.is_empty() { hits.truncate(PROFILE_ROWS) }
+    for h in hits {
+        let detail = if profiles[h.at].folder is .Some(folder) { home_relative(folder, home) } else { "Profile" }
+        out.push(MentionEntry {
+            uri: .Profile { id: profiles[h.at].profile_id.clone() }, label: profile_label(profiles[h.at]), detail, kind: .Profile,
+        })
+    }
+}
+
+/// Without a query every row counts the same.
+priv fn score_all(query: Prepared, text: str) -> Option<i32> { if query.chars.is_empty() { .Some(0i32) } else { score(query, text) } }
+
+priv fn better(a: Option<i32>, b: Option<i32>) -> Option<i32> {
+    let .Some(x) = a else { return b }
+    let .Some(y) = b else { return a }
+    .Some(if x > y { x } else { y })
+}
+
+priv fn profile_label(p: ProfileEntry) -> str {
+    let name = p.display_name.trim()
+    if name.is_empty() { p.profile_id.clone() } else { name }
+}
+
+/// `/Users/me/x` as `~/x`, for a short detail column.
+priv fn home_relative(path: str, home: str) -> str {
+    let base = home.strip_suffix("/") ?? home.clone()
+    if base.is_empty() { return path.clone() }
+    if path == base { return "~" }
+    let rest = path.strip_prefix("$base/") ?? return path.clone()
+    "~/$rest"
+}
+
+priv fn join(root: str, rel: str) -> str { "${root.strip_suffix("/") ?? root.clone()}/$rel" }
+
+priv fn parent(rel: str) -> str {
+    let slash = rel.rfind("/") ?? return ""
+    rel[..slash].clone()
 }
 
 priv fn last_part(path: str) -> str {
-    let pair = path.rsplit_once("/") ?? return path.clone()
-    pair.after.clone()
+    let slash = path.rfind("/") ?? return path.clone()
+    path[slash + 1..].clone()
 }
 
-priv fn join(root: str, rel: str) -> str {
-    let end = root.len()
-    while end > 0 && root.byte(end - 1) == '/' { end -= 1 }
-    "${root[0..end]}/$rel"
+// ── ranking ──────────────────────────────────────────────────────────────
+
+/// A query prepared once for scoring many candidates: lowercase, no spaces.
+pub struct Prepared { chars: Vec<u32>, text: str, ascii: bool }
+
+pub fn prepare(query: str) -> Prepared {
+    let text = ""
+    for c in std.text.chars(query) { if !std.text.is_whitespace(c) { std.text.push_char(mut text, c) } }
+    text = std.text.lower(text)
+    let chars: Vec<u32> = []
+    for c in std.text.chars(text) { chars.push(scalar(c)) }
+    Prepared { chars, ascii: std.text.is_ascii(text), text }
 }
 
-priv fn parent(rel: str) -> str {
-    let pair = rel.rsplit_once("/") ?? return ""
-    pair.before.clone()
-}
-
-/// The fuzzy score of `query` against a path (higher is better); nothing when its letters
-/// are not all there in order.
-pub fn fuzzy_score(query: str, candidate: str) -> Option<i64> { zlo.client.commands.score(zlo.client.commands.prepare(query), candidate) }
-
-/// The best `limit` of `paths` for `query`. An empty query keeps the shallowest, shortest.
-pub fn rank(query: str, paths: Vec<str>, limit: u64) -> Vec<str> {
-    let wanted = zlo.client.commands.prepare(query)
-    let empty = query.trim().is_empty()
-    let scored: Vec<(i64, u64)> = []
-    for i in 0..paths.len() {
-        let s = if empty {
-            0 - std.text.count(paths[i], "/").to_i64() * 100 - paths[i].len().to_i64()
-        } else { zlo.client.commands.score(wanted, paths[i]) ?? continue }
-        scored.push((s, i))
+/// The best `limit` of `paths` for `query`. An empty query keeps the shallowest,
+/// shortest paths.
+pub fn rank(query: str, paths: [str], limit: u64) -> Vec<str> {
+    let prepared = prepare(query)
+    // The best so far, best first: `limit` is a handful, a listing 100,000 paths.
+    let best: Vec<Hit> = []
+    for i in 0..paths.len {
+        let points: i32 = if prepared.chars.is_empty() {
+            0i32 - depth(paths[i]) * 100i32 - paths[i].len().to_i32()
+        } else {
+            let .Some(p) = score(prepared, paths[i]) else { continue }
+            p
+        }
+        if best.len() == limit && (limit == 0 || !ahead(paths, points, i, best[limit - 1])) { continue }
+        // From the end up to its place, past the ones it beats.
+        best.push(Hit { score: points, tie: 0, at: i })
+        let at = best.len() - 1
+        while at > 0 && ahead(paths, points, i, best[at - 1]) {
+            best[at] = best[at - 1]
+            at -= 1
+        }
+        best[at] = Hit { score: points, tie: 0, at: i }
+        best.truncate(limit)
     }
-    scored.sort_by({ a, b => if a.0 != b.0 { b.0.cmp(a.0) } else { paths[a.1].cmp(paths[b.1]) } })
-    [paths[scored[n].1].clone() for n in 0..std.num.min<u64>(limit, scored.len())]
+    [paths[h.at].clone() for h in best]
 }
 
-/// The file and folder rows of one query against one listing. Ranking a large listing is the
-/// menu's one costly step, so a worker does it and the result is kept for its listing.
+/// Whether path `i` with `points` comes before `other`: the higher score, then the path
+/// that sorts first.
+priv fn ahead(paths: [str], points: i32, i: u64, other: Hit) -> bool {
+    if points != other.score { points > other.score } else { paths[i] < paths[other.at] }
+}
+
+priv fn depth(path: str) -> i32 {
+    let n = 0i32
+    for b in std.bytes.of_str(path) { if b == '/' { n += 1i32 } }
+    n
+}
+
+/// The file and folder rows of one `@` query against one listing. Ranking a large
+/// listing is the menu's one costly step, so the app runs it on a worker and keeps the
+/// result for its listing and query.
 @derive(std.Eq, std.Show)
 pub struct RankedPaths { pub generation: u64, pub query: str, pub files: Vec<str>, pub dirs: Vec<str> }
 
-pub fn RankedPaths.is_for(r: RankedPaths, index: FileIndex, query: str) -> bool { r.generation == index.generation && r.query == query.trim() }
-
-pub fn rank_paths(index: FileIndex, raw: str) -> RankedPaths {
-    let query = raw.trim().clone()
-    RankedPaths { generation: index.generation, query: query.clone(), files: rank(query, index.files, FILE_ROWS), dirs: rank(query, index.dirs, FOLDER_ROWS) }
+/// Whether this is the ranking of `query` against `listing`.
+pub fn RankedPaths.is_for(r: RankedPaths, listing: Listing, query: str) -> bool {
+    r.generation == listing.generation && r.query == query.trim()
 }
 
-/// Short labels for `paths`: the last part, and as many parents as it takes to tell
-/// same-named paths apart.
-pub fn disambiguate(paths: Vec<str>) -> Vec<str> {
-    let parts: Vec<Vec<str>> = [p.split("/") for p in paths]
-    let depth: Vec<u64> = [1 for _ in paths]
-    loop {
-        let labels: Vec<str> = [tail(parts[i], depth[i]) for i in 0..paths.len()]
-        let grew = false
-        for i in 0..paths.len() {
-            let clash = false
-            for j in 0..paths.len() { if j != i && labels[j] == labels[i] { clash = true } }
-            if clash && depth[i] < parts[i].len() { depth[i] += 1; grew = true }
-        }
-        if !grew { break labels }
+/// Rank `index` for `query`. Blocking: run it on a worker.
+pub fn rank_paths(index: zlo.client.file_index.FileIndex, query: str) -> RankedPaths {
+    RankedPaths {
+        generation: index.generation, query: query.trim(),
+        files: rank(query, index.files, FILE_ROWS), dirs: rank(query, index.dirs, FOLDER_ROWS),
     }
 }
 
-priv fn tail(parts: Vec<str>, n: u64) -> str {
-    let from = parts.len().saturating_sub(n)
-    std.text.join([parts[i].clone() for i in from..parts.len()], "/")
+/// Fuzzy score of `query` against a path (higher is better), None when its characters do
+/// not all appear in order. A match inside the file name beats one spread over folders;
+/// word starts and runs score extra.
+pub fn fuzzy_score(query: str, candidate: str) -> Option<i32> { score(prepare(query), candidate) }
+
+/// `fuzzy_score` for a prepared query; allocates nothing for ASCII names.
+pub fn score(query: Prepared, candidate: str) -> Option<i32> {
+    if query.chars.is_empty() { return .Some(0i32) }
+    let name_start = candidate.len()
+    while name_start > 0 && candidate.byte(name_start - 1) != '/' { name_start -= 1 }
+    let anywhere = subsequence(query.chars, candidate, 0)
+    // What is not in order in the whole path is not in its name either.
+    if anywhere is .None { return .None }
+    let in_name = subsequence(query.chars, candidate, name_start)
+    let best = better(if in_name is .Some(s) { .Some(s + 300i32) } else { .None }, anywhere) ?? 0i32
+    .Some(best + name_bonus(query, candidate, name_start) - (candidate.len() / 4).to_i32())
+}
+
+/// For a file name that is, starts with or holds the query as it stands.
+priv fn name_bonus(query: Prepared, candidate: str, name_start: u64) -> i32 {
+    let length = candidate.len() - name_start
+    if !query.ascii || !std.text.is_ascii(candidate) {
+        let name = std.text.lower(candidate[name_start..])
+        if name == query.text { return 1_000i32 }
+        if name.starts_with(query.text) { return 400i32 }
+        return if name.contains(query.text) { 200i32 } else { 0i32 }
+    }
+    let want = query.text.len()
+    if want > length { return 0i32 }
+    for at in 0..length - want + 1 {
+        if holds_at(candidate, name_start + at, query.text) { return if at > 0 { 200i32 } else if want == length { 1_000i32 } else { 400i32 } }
+    }
+    0i32
+}
+
+/// Whether the lowercase `want` stands at byte `at` of `text`, in any case.
+priv fn holds_at(text: str, at: u64, want: str) -> bool {
+    for i in 0..want.len() { if std.text.ascii_lower(text.byte(at + i)) != want.byte(i) { return false } }
+    true
+}
+
+/// Greedy in-order match of `query` (lowercase) in `text` from byte `from` on.
+priv fn subsequence(query: Vec<u32>, text: str, from: u64) -> Option<i32> {
+    let points = 0i32
+    let found: u64 = 0
+    // Characters read, and where among them the last match was.
+    let i: u64 = 0
+    let last: u64 = 0
+    let before: u32 = 0u32
+    let at = from
+    while at < text.len() && found < query.len() {
+        let c: u32 = text.byte(at).to_u32()
+        let width: u64 = 1
+        if c >= 128u32 {
+            let d = std.text.decode_char_bounded(text, at, text.len())
+            c = scalar(d.c)
+            width = d.len
+        }
+        if lower_is(c, query[found]) {
+            points += 10i32
+            if i == 0 || starts_word(before, c) { points += 15i32 }
+            if found > 0 {
+                let gap = i - last - 1
+                points += if gap == 0 { 20i32 } else if gap < 10 { 0i32 - gap.to_i32() } else { -10i32 }
+            }
+            last = i
+            found += 1
+        }
+        before = c
+        at += width
+        i += 1
+    }
+    if found == query.len() { .Some(points) } else { .None }
+}
+
+/// The character as a plain number.
+priv fn scalar(c: std.text.Char) -> u32 { c }
+
+priv fn lower_is(c: u32, want: u32) -> bool {
+    if c < 128u32 { return c == want || (is_upper(c) && c + 32u32 == want) }
+    std.text.lower(std.text.from_scalar(c)) == std.text.from_scalar(want)
+}
+
+/// Whether `c` after `before` begins a word: past a separator, or a capital after a
+/// small letter.
+priv fn starts_word(before: u32, c: u32) -> bool {
+    if before == '/' || before == '_' || before == '-' || before == '.' || before == ' ' || before == ':' { return true }
+    is_upper(c) && is_lower(before)
+}
+
+priv fn is_upper(c: u32) -> bool {
+    if c < 128u32 { return c >= 'A' && c <= 'Z' }
+    let s = std.text.from_scalar(c)
+    std.text.lower(s) != s
+}
+
+priv fn is_lower(c: u32) -> bool {
+    if c < 128u32 { return c >= 'a' && c <= 'z' }
+    let s = std.text.from_scalar(c)
+    std.text.upper(s) != s && std.text.lower(s) == s
+}
+
+/// Short labels for `paths`: the last component, plus as many parent components as it
+/// takes to tell same-named paths apart.
+pub fn disambiguate(paths: [str]) -> Vec<str> {
+    let taken: Vec<u64> = Vec.filled(paths.len, 1)
+    loop {
+        let labels: Vec<str> = []
+        for i in 0..paths.len { labels.push(ending(paths[i], taken[i])) }
+        let grew = false
+        for i in 0..paths.len {
+            let clash = false
+            for j in 0..paths.len { if j != i && labels[j] == labels[i] { clash = true } }
+            if clash && taken[i] < depth(paths[i]).to_u64() + 1 {
+                taken[i] += 1
+                grew = true
+            }
+        }
+        if !grew { return labels }
+    }
+}
+
+/// The last `parts` components of `path`.
+priv fn ending(path: str, parts: u64) -> str {
+    let left = parts
+    let at = path.len()
+    while at > 0 {
+        if path.byte(at - 1) == '/' {
+            left -= 1
+            if left == 0 { break }
+        }
+        at -= 1
+    }
+    path[at..].clone()
 }
 
 // ── chips ────────────────────────────────────────────────────────────────
 
-/// What a composer pill's id begins with when it stands for a mention.
+/// Prefix of a composer token that stands for a mention.
 priv const TOKEN_PREFIX: str = "mention:"
 
-pub fn token_id(uri: str) -> str { "$TOKEN_PREFIX$uri" }
+/// The composer token id for `uri`.
+pub fn token_id(uri: zlo.client.mention.MentionUri) -> str { "$TOKEN_PREFIX${uri.to_uri()}" }
 
-/// The mention a composer pill stands for, if it is one.
+/// The mention a composer token stands for, if it is one.
 pub fn token_mention(id: str) -> Option<zlo.client.mention.MentionUri> {
     let uri = id.strip_prefix(TOKEN_PREFIX) ?? return .None
-    (try zlo.client.mention.MentionUri.parse(uri)).ok()
+    .Some(zlo.client.mention.MentionUri.parse(uri) ?? return .None)
 }
 
-/// The chip's text for a label: `@label`, one line.
+/// The chip text for a label: `@label`, one line.
 pub fn chip_text(label: str) -> str {
-    let one = ""
-    for c in label.chars() { if zlo.client.mention.is_control(c) { one.push(" ") } else { one.push_char(c) } }
-    "@${one.trim()}"
+    let line = ""
+    for c in std.text.chars(label) {
+        if zlo.client.mention.is_control(c) { line.push(" ") } else { std.text.push_char(mut line, c) }
+    }
+    "@${line.trim()}"
 }
 
 /// What a chip sends: the Markdown link, or the `/skill` and `@tool` words the backend
@@ -319,44 +443,35 @@ pub fn outgoing(uri: zlo.client.mention.MentionUri, chip: str) -> str {
     }
 }
 
-/// Which section a mention belongs to, for its chip's icon.
-pub fn kind_of(uri: zlo.client.mention.MentionUri) -> MentionKind {
-    match uri {
-        .File { .. } => .File
-        .Directory { .. } => .Folder
-        .Thread { .. } => .Thread
-        .Profile { .. } => .Profile
-        .GitDiff { .. } | .Selection { .. } | .Skill { .. } | .Extension { .. } => .Changes
-    }
-}
-
-/// A chip to put back into the composer: its bytes in the plain text, and its pill id.
+/// A chip to restore into the composer: its place in the plain text (in bytes), token id
+/// and chip text.
 @derive(std.Eq, std.Show)
-pub struct RestoredChip { pub from: u64, pub to: u64, pub id: str }
+pub struct RestoredChip { pub start: u64, pub end: u64, pub id: str, pub text: str }
 
+/// A sent message ready to edit.
 @derive(std.Eq, std.Show)
 pub struct Restored { pub text: str, pub chips: Vec<RestoredChip> }
 
-/// A sent message's text with each mention link folded back into its chip.
-pub fn restore(stored: str) -> Restored {
-    let out = ""
-    let chips: Vec<RestoredChip> = []
-    for part in zlo.client.mention.mention_parts(zlo.client.mention.strip_mention_context(stored)) {
+/// A sent message's text with each mention link folded back to its chip, for edit and
+/// resend.
+pub fn restore(text: str) -> Restored {
+    let out = Restored { text: "", chips: [] }
+    for part in zlo.client.mention.mention_parts(zlo.client.mention.strip_mention_context(text)) {
         match part {
-            .Text(t) => out.push(t)
+            .Text(t) => out.text.push(t)
             .Mention(span) => {
-                let from = out.len()
-                out.push(chip_text(span.label))
-                chips.push(RestoredChip { from, to: out.len(), id: token_id(span.uri.to_uri()) })
+                let chip = chip_text(span.label)
+                let start = out.text.len()
+                out.text.push(chip)
+                out.chips.push(RestoredChip { start, end: out.text.len(), id: token_id(span.uri), text: chip })
             }
         }
     }
-    Restored { text: out, chips }
+    out
 }
 
-/// Whether `text` holds a mention that reads the disk, and so needs the project folder as
-/// its mention root.
+/// Whether `text` holds a mention that reads the disk (and so needs the project folder as
+/// its mention root).
 pub fn needs_root(text: str) -> bool {
-    for s in zlo.client.mention.mention_spans(text) { if s.uri.path().is_some() { return true } }
-    false
+    zlo.client.mention.mention_spans(text).any({ s => s.uri.path() is .Some(_) })
 }

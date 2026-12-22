@@ -6,6 +6,24 @@ the reference: behaviour, wording and look come from there. When the two
 differ, the Rune app is right unless `docs/internal/blood-desktop/known-gaps.md`
 says otherwise.
 
+## What this app is
+
+**Only the new ZLO: Mission Control and everything reached from it** (the user's decision of
+2026-12-22). The Rune app still has a second, older view called Classic. Nothing of it is here:
+
+- no sidebar with a list of conversations, no chat page, no panes beside a chat (git, console, project,
+  history, outputs, side chats), no new-thread screen, no switch between two views (`mission::classic`,
+  `toggle`, ⇧⌘U, the title bar's "Classic", the `mission_home` preference);
+- the app always opens on the garden. Its left bar is the desk, its right pane shows a thread's sheet, the
+  history or Nova; settings pages open from it and lead back to it;
+- "Open full thread", which left for Classic, widens the right pane to the whole conversation with its full
+  composer; Esc or the same button narrows it again.
+
+What Mission Control itself uses of the older modules (the transcript's rows, the composer, the model picker,
+computer use, the browser tab) is ported for it, as a part of its panes. Before porting a Rust function, check
+with `rg` that `mission/`, `onboarding/`, `pages/` or `remote/` reach it. A setting or a client call that only
+Classic uses is left out; a value of the shared `prefs.json` that is left out stays in the file untouched.
+
 Read first: this file, then `docs/internal/blood-desktop/README.md` at the
 repository root, then the Rust file you are porting, whole.
 

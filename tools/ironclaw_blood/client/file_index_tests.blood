@@ -1,0 +1,172 @@
+namespace zlo.client.file_index
+
+/// Runs `script` in `dir`, for the files a test needs there.
+priv fn sh(dir: str, script: str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("/bin/sh")
+    cmd.args = ["-ec", "cd \"$$1\" && $script", "sh", dir.clone()]
+    let out = std.sys.Process.run_status(cmd)?
+    let done = out.status is .Code { code } && code == 0
+    if !done { fail std.sys.IoError { kind: .Invalid, path: dir.clone() } }
+}
+
+test "listings follow the ignore files" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let tmp = std.test.TempDir.with_prefix("zlo-index")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        sh(dir, "mkdir -p src node_modules/x && touch src/a.rs node_modules/x/i.js .hidden")?
+        let walked = FileIndex.build(dir)
+        assert walked.files == [".hidden", "src/a.rs"]
+        assert walked.dirs == ["src"]
+        assert !walked.truncated
+
+        // `.gitignore` files and `.git/info/exclude` hold, nested ones too, with
+        // negation; no git process is involved.
+        sh(dir, "mkdir -p .git/info && echo local.txt >.git/info/exclude && printf 'ignored.txt\\n*.log\\n' >.gitignore && echo '!keep.log' >src/.gitignore && touch ignored.txt local.txt x.log src/keep.log src/local.txt")?
+        let listed = FileIndex.build(dir)
+        assert listed.files == [".gitignore", ".hidden", "src/.gitignore", "src/a.rs", "src/keep.log"]
+    }
+}
+
+test "a nested ignore file speaks about its own folder only" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let tmp = std.test.TempDir.with_prefix("zlo-index")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        sh(tmp.path(), "mkdir -p a/deep b && echo '/x.txt' >a/.gitignore && touch a/x.txt a/deep/x.txt b/x.txt x.txt")?
+        assert FileIndex.build(tmp.path()).files == ["a/.gitignore", "a/deep/x.txt", "b/x.txt", "x.txt"]
+    }
+}
+
+test "listing a hostile checkout runs nothing" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let tmp = std.test.TempDir.with_prefix("zlo-index")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        // A file monitor of the repository's own choosing: git would start it.
+        sh(tmp.path(), "mkdir -p repo/.git && printf '#!/bin/sh\\ntouch %s/PWNED\\n' \"$$1\" >evil.sh && chmod 755 evil.sh && printf '[core]\\n\\tfsmonitor = %s/evil.sh\\n' \"$$1\" >repo/.git/config && echo one >repo/a.txt")?
+        assert FileIndex.build(tmp.join("repo")?).files == ["a.txt"]
+        assert (try std.sys.Fs.lstat(tmp.join("PWNED")?)) is .Err(_)
+    }
+}
+
+test "a FIFO in place of an ignore file never hangs the listing" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let tmp = std.test.TempDir.with_prefix("zlo-index")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        sh(tmp.path(), "mkdir -p .git/info src && touch src/a.rs && mkfifo .gitignore .git/info/exclude src/.gitignore")?
+        let started = now_ms()
+        assert FileIndex.build(tmp.path()).files == ["src/a.rs"]
+        assert now_ms() - started < WALK_DEADLINE_MS
+    }
+}
+
+test "an ignore file that is a symlink, too large or no text is not read" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let tmp = std.test.TempDir.with_prefix("zlo-index")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        sh(tmp.path(), "echo a.txt >rules && mkdir -p l b t && ln -s ../rules l/.gitignore && (echo a.txt; head -c 300000 /dev/zero | tr '\\0' '#') >b/.gitignore && printf 'a.txt\\n\\377\\n' >t/.gitignore && touch l/a.txt b/a.txt t/a.txt")?
+        let files = FileIndex.build(tmp.path()).files
+        assert files.contains("l/a.txt") && files.contains("b/a.txt") && files.contains("t/a.txt")
+    }
+}
+
+test "a folder swapped for a symlink is not followed" {
+    // Between being read and being entered; the walk's hook makes it certain.
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let tmp = std.test.TempDir.with_prefix("zlo-index")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        sh(dir, "mkdir -p repo/child outside && touch repo/child/inner.txt outside/OUTSIDE")?
+        let swaps: u64 = 0
+        let walked = walk("$dir/repo", usual(), { entering =>
+            if entering == "child" && (try sh(dir, "mv repo/child moved && ln -s ../outside repo/child")) is .Ok(_) { swaps += 1 }
+        })
+        assert swaps == 1
+        assert walked.files.is_empty() && walked.unread == 1
+    }
+}
+
+test "a folder above the walk swapped for a symlink leads it nowhere else" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let tmp = std.test.TempDir.with_prefix("zlo-index")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        sh(dir, "mkdir -p repo/a/b outside/b && touch repo/a/b/inner.txt outside/b/OUTSIDE")?
+        let swaps: u64 = 0
+        let walked = walk("$dir/repo", usual(), { entering =>
+            if entering == "a/b" && (try sh(dir, "mv repo/a moved && ln -s ../outside repo/a")) is .Ok(_) { swaps += 1 }
+        })
+        assert swaps == 1
+        assert !walked.files.any({ f => f.contains("OUTSIDE") })
+        // Linux still lists the folder it holds open.
+        if std.os.linux() { assert walked.files == ["a/b/inner.txt"] }
+    }
+}
+
+test "walks are bounded per entry and skip symlinks" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let tmp = std.test.TempDir.with_prefix("zlo-index")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        sh(tmp.path(), "mkdir many linked && (cd many && seq -f 'f%.0f' 0 9999 | xargs touch) && mkdir -p deep/d/d/d/d/d && touch deep/d/d/d/d/d/bottom.txt secret && ln -s ../secret linked/pointer.txt && touch linked/plain.txt")?
+        let many = tmp.join("many")?
+        let late = walk(many, WalkLimits { deadline: now_ms() }, { _ => {} })
+        assert late.truncated && late.files.len() < 10_000
+        let few = walk(many, WalkLimits { max_visited: 100, ..usual() }, { _ => {} })
+        assert few.truncated && few.files.len() == 100
+        let all = walk(many, usual(), { _ => {} })
+        assert !all.truncated && all.files.len() == 10_000
+        let shallow = walk(tmp.join("deep")?, WalkLimits { max_depth: 2, ..usual() }, { _ => {} })
+        assert shallow.truncated && shallow.files.is_empty()
+        assert walk(tmp.join("linked")?, usual(), { _ => {} }).files == ["plain.txt"]
+    }
+}
+
+test "a folder that is not there has an empty listing" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let none = FileIndex.build("/no/such/folder")
+        assert none.files.is_empty() && !none.truncated
+    }
+}
+
+test "a listing names every folder once and is known by what it holds" {
+    let a = FileIndex.from_listing("/repo", ["src/chat/mod.rs", "src/side/mod.rs", "README.md", "src/main.rs", "README.md"], false)
+    assert a.files == ["README.md", "src/chat/mod.rs", "src/main.rs", "src/side/mod.rs"]
+    assert a.dirs == ["src", "src/chat", "src/side"]
+    let same = FileIndex.from_listing("/repo", a.files, false)
+    assert same.generation == a.generation
+    assert FileIndex.from_listing("/repo", a.files, true).generation != a.generation
+    assert FileIndex.from_listing("/other", a.files, false).generation != a.generation
+    assert FileIndex.from_listing("/repo", ["README.md"], false).generation != a.generation
+}
+
+test "the cache rebuilds when stale, one build at a time" {
+    provide { std.sys.Clock.Test } {
+        let cache: IndexCache<str> = IndexCache {}
+        let listing = FileIndex.from_listing("/repo", ["a.rs"], false)
+        assert cache.wants("/repo")
+        assert !cache.wants("/repo")
+        assert cache.with("/repo", { i => i.files.len() }) is .None
+        cache.put("/repo", listing.clone())
+        assert cache.with("/repo", { i => i.files.len() }) == .Some(1)
+        assert !cache.wants("/repo")
+        // Stale: still shown while the next one is built.
+        std.sys.Clock.Test.advance(std.time.millis(21_000))
+        assert cache.wants("/repo") && !cache.wants("/repo")
+        assert cache.with("/repo", { i => i.files.len() }) == .Some(1)
+        // A build that failed lets the next one start.
+        cache.abandon("/repo")
+        assert cache.wants("/repo")
+    }
+}
+
+test "the cache drops its oldest listing" {
+    provide { std.sys.Clock.Test } {
+        let cache: IndexCache<str> = IndexCache {}
+        for i in 0..MAX_CACHED_INDEXES + 1 {
+            cache.put("/$i", FileIndex.from_listing("/$i", ["a"], false))
+            std.sys.Clock.Test.advance(std.time.millis(5))
+        }
+        assert cache.with("/0", { _ => true }) is .None
+        assert cache.with("/1", { _ => true }) is .Some(_)
+        assert cache.entries.len() == MAX_CACHED_INDEXES
+    }
+}
