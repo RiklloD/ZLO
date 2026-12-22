@@ -70,9 +70,15 @@ pub fn render_waiting(s: &State) -> El {
 }
 
 /// The thinking line that closes the live turn: a breathing glyph and
-/// "Thinking" ("Stopping" once Stop was pressed).
-pub fn render_pending(s: &State, stopping: bool, _k: &Kit) -> El {
+/// "Thinking", "Writing" under words that still grow ("Stopping" once Stop
+/// was pressed).
+pub fn render_pending(s: &State, stopping: bool, writing: bool, _k: &Kit) -> El {
     let p = &s.palette;
+    let doing = match (stopping, writing) {
+        (true, _) => "Stopping",
+        (false, true) => "Writing",
+        (false, false) => "Thinking",
+    };
     let font = type_at(s, 13., 20., 400.);
     row()
         .key("thinking")
@@ -92,16 +98,9 @@ pub fn render_pending(s: &State, stopping: bool, _k: &Kit) -> El {
                     p.text_muted,
                 )),
         )
-        .child(
-            text(if stopping { "Stopping" } else { "Thinking" })
-                .font(font)
-                .color(p.text_muted)
-                .cycle(crate::design::kit::loops::breathe(
-                    1.6,
-                    0.,
-                    &crate::design::kit::loops::BREATH_55,
-                )),
-        )
+        .child(text(doing).font(font).color(p.text_muted).cycle(
+            crate::design::kit::loops::breathe(1.6, 0., &crate::design::kit::loops::BREATH_55),
+        ))
         .mt(SPACE_SM / 4.)
 }
 

@@ -176,7 +176,9 @@ impl Rows {
             Item::TurnFold {
                 key, label, open, ..
             } => flow::render_turn_fold(s, id, key, label, *open),
-            Item::Pending { stopping } => super::super::pending::render_pending(s, *stopping, k),
+            Item::Pending { stopping, writing } => {
+                super::super::pending::render_pending(s, *stopping, *writing, k)
+            }
             Item::Tail => super::super::orchestration::tail(s, chat, k).unwrap_or_else(el),
             Item::Reserve => el().h(self.reserve_h),
         };

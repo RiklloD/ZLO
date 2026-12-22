@@ -267,8 +267,20 @@ fn settled_gates_fold_into_the_work_and_open_ones_do_not() {
     let items = fold(&[said("s")], true, false, true, true);
     assert!(matches!(
         items[items.len() - 3..],
-        [Item::Pending { .. }, Item::Tail, Item::Reserve]
+        [
+            Item::Pending { writing: false, .. },
+            Item::Tail,
+            Item::Reserve
+        ]
     ));
+    // Words that still grow are being written, not thought about.
+    let mut growing = answer("a");
+    if let Row::Assistant { streaming, .. } = &mut growing {
+        *streaming = true;
+    }
+    let items = fold(&[user("p"), growing], true, false, false, false);
+    let last = items.last();
+    assert!(matches!(last, Some(Item::Pending { writing: true, .. })));
 }
 
 /// The auto-battler turn that drew every commentary line twice: settled,

@@ -6,7 +6,8 @@
 //! opening to the steps. A run's task list ("Tasks 4/6 · …") is its own
 //! line between the groups, opening to every step. While a run is live,
 //! "Working for …" sits under its prompt, the trailing group's line follows
-//! the newest step and a "Thinking" line closes the turn otherwise. Once the run settles,
+//! the newest step and a "Thinking" line ("Writing" under words that are
+//! still growing) closes the turn otherwise. Once the run settles,
 //! everything before the answer folds under "Worked for …" (the work after
 //! a steer under "Continued for …"). Sizes are at a 16 px base that the
 //! font-size setting scales ([`ui`]).
@@ -113,6 +114,8 @@ pub enum Item {
     },
     Pending {
         stopping: bool,
+        /// The words over it are still being written.
+        writing: bool,
     },
     /// Live subagents, the goal and queued turns, after the newest content.
     Tail,
@@ -304,7 +307,9 @@ pub fn fold<R: FoldRow>(
     let shown =
         working == Some(true) || matches!(items.last(), Some(Item::Activity { live: true, .. }));
     if stopping || (live && !shown) {
-        items.push(Item::Pending { stopping });
+        let last = items.last().and_then(Item::row);
+        let writing = matches!(last, Some(Row::Assistant { streaming, .. }) if *streaming);
+        items.push(Item::Pending { stopping, writing });
     }
     if tail {
         items.push(Item::Tail);
