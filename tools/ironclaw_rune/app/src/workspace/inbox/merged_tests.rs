@@ -324,6 +324,15 @@ fn asleep_peer_shows_quiet_foot_line_that_opens_computers_settings() {
         "no computer tags while only one computer is connected"
     );
 
+    // One that was looked for in vain is not merely connecting.
+    let studio = peers::list(&rt.state)[0].computer.clone();
+    let away = peers::Peer::fixture(studio, PeerConn::Connecting).unanswered(2);
+    rt.update(move |s, _| s.remote.peers.insert_fixture(away));
+    assert_eq!(
+        peer_status_line(&rt.state).as_deref(),
+        Some("Studio isn't answering")
+    );
+
     click_key(&mut rt, "sidebar-peer-status");
     assert_eq!(rt.state.page, Page::Computers);
 }

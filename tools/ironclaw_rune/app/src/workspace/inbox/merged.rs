@@ -458,6 +458,7 @@ pub(in crate::workspace) fn peer_status_line(s: &State) -> Option<String> {
             match &peer.conn {
                 PeerConn::Ready => None,
                 PeerConn::Asleep => Some(format!("{label} is asleep")),
+                PeerConn::Connecting if peer.silent() => Some(format!("{label} isn't answering")),
                 PeerConn::Connecting => Some(format!("Connecting to {label}…")),
                 PeerConn::Failed(_) => Some(format!("{label} isn't connected")),
             }

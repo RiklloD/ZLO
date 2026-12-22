@@ -16,9 +16,9 @@ use crate::state::State;
 
 /// Unread notifications page size (matches `workspace::ALERT_PAGE`).
 const ALERT_PAGE: u32 = 20;
-/// Unreachable retry backoff in seconds, capped at 60 s (matches
-/// `workspace::CONNECT_RETRY` plus the 60 s cap).
-const RETRY_BACKOFF: [u64; 6] = [1, 2, 5, 10, 30, 60];
+/// Unreachable retry backoff in seconds: a computer that wakes is back within
+/// half a minute, whenever the window is in use.
+const RETRY_BACKOFF: [u64; 6] = [1, 2, 5, 10, 20, 30];
 
 fn peer_target(s: &State, key: &str) -> Option<(Target, bool)> {
     if key == THIS_MAC {

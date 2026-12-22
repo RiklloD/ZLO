@@ -621,6 +621,21 @@ fn a_linked_subagent_thread_opens_only_on_an_added_computer() {
         open_linked_thread(&mut s, "env-fedora", "fedora", "child-1".into()),
         Ok(())
     );
+    // Out of reach: the press says so instead of doing nothing.
+    let mut away = state();
+    away.remote
+        .registry
+        .upsert(saved_env("env-fedora", "fedora", "http://127.0.0.1:1"));
+    let peer = Peer::fixture(
+        Computer::remote("env-fedora", "fedora"),
+        PeerConn::Connecting,
+    );
+    away.remote.peers.insert_fixture(peer.unanswered(2));
+    assert_eq!(
+        open_linked_thread(&mut away, "env-fedora", "fedora", "child-1".into()),
+        Err("fedora isn't answering. This opens once it is back.".into())
+    );
+    assert_eq!(away.remote.pending_thread, None);
 }
 
 /// An open inbox stream stretches a peer's fallback poll to a minute; a

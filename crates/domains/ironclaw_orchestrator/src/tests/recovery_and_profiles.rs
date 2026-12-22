@@ -111,6 +111,46 @@ async fn restart_cut_turns_continue_once_idle() {
     );
 }
 
+/// A runtime that takes up its own runs again may finish the one a clean quit
+/// cut before anybody could stop it. Then nothing is interrupted: no Continue
+/// is asked for, and whoever handed the work over gets its result.
+#[tokio::test]
+async fn a_cut_turn_that_finishes_anyway_is_done() {
+    let h = harness().await;
+    let task = json!({"task": "measure the hedges"});
+    let task = h
+        .engine
+        .delegate(&ctx("p"), serde_json::from_value(task).unwrap())
+        .await
+        .unwrap();
+    let (id, child) = (
+        task["taskId"].as_str().unwrap(),
+        tid(task["childThreadId"].as_str().unwrap()),
+    );
+    let run = Some("r9".to_string());
+    h.engine.turn_started(&child, run.clone(), now_ms()).await;
+    assert_eq!(h.engine.prepare_for_shutdown().await.unwrap(), 1);
+    let hold = h.engine.store().hold(&child).await.unwrap();
+    assert_eq!(hold, Some(HoldReason::Interrupted));
+
+    let reopened = open_engine(&h.db).await;
+    reopened.register_runtime(h.rt.clone());
+    // Another run's end says nothing about the one that was cut.
+    let ended = || TurnOutcome::ended(TurnEndStatus::Completed, None);
+    reopened
+        .turn_finished(&child, Some("older".into()), ended(), now_ms())
+        .await;
+    assert_eq!(reopened.store().hold(&child).await.unwrap(), hold);
+    reopened
+        .store()
+        .set_turn_running(&child, Some("r9"), now_ms())
+        .await
+        .unwrap();
+    reopened.turn_finished(&child, run, ended(), now_ms()).await;
+    assert_eq!(reopened.store().hold(&child).await.unwrap(), None);
+    assert_eq!(task_status(&reopened, id).await, TaskStatus::Completed);
+}
+
 /// A question asked before a clean quit (every update is one) is answered
 /// after it: the parked run is not cut, so nothing says it was interrupted
 /// and its resumption is followed instead of stopped.

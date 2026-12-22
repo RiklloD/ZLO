@@ -7,7 +7,7 @@ use rune::Tx;
 
 use super::io;
 use super::{Peer, PeerConn, active_of_key, peer_needs_poll, peer_poll_period, prune_sent};
-use crate::remote::PendingThread;
+use crate::remote::{EnvState, PendingThread};
 use crate::remote::connect::{self, Mode};
 use crate::state::{Conn, State};
 
@@ -65,8 +65,9 @@ fn move_focus(s: &mut State, key: &str) {
 
 /// Open `thread_id` on the linked computer `environment_id` (a subagent
 /// running there). `Err` with a hint for the person when that computer is
-/// not added in this app: the link between the backends does not make it
-/// one the app can open.
+/// not added in this app (the link between the backends does not make it
+/// one the app can open), or is out of reach now: a press that does nothing
+/// says nothing.
 pub fn open_linked_thread(
     s: &mut State,
     environment_id: &str,
@@ -85,8 +86,19 @@ pub fn open_linked_thread(
              Settings → Computers to open its thread."
         ));
     }
-    focus_thread(s, environment_id, thread_id);
-    Ok(())
+    match crate::remote::state_of(s, environment_id) {
+        EnvState::Asleep => Err(format!(
+            "{label} is asleep. This opens once it is awake again."
+        )),
+        EnvState::Silent => Err(format!(
+            "{label} isn't answering. This opens once it is back."
+        )),
+        EnvState::Blocked(why) => Err(why),
+        EnvState::Connected | EnvState::Connecting | EnvState::Saved => {
+            focus_thread(s, environment_id, thread_id);
+            Ok(())
+        }
+    }
 }
 
 /// Focus `key`, then open `thread_id` once the focus has landed (in the
