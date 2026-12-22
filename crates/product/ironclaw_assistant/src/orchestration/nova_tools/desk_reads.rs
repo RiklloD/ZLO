@@ -210,6 +210,12 @@ impl Call<'_> {
         let private = private_profiles(&map);
         let records = self.engine.store().inbox_records(&self.owner()).await?;
         let opened = |id: &str| records.get(id).and_then(|r| r.visited_at);
+        let threads = self.engine.store().inbox_threads(&self.owner()).await?;
+        let unrun: HashSet<&str> = threads
+            .iter()
+            .filter(|t| !t.facts.running && t.facts.last_ended_at.is_none())
+            .map(|t| t.thread_id.as_str())
+            .collect();
         let mut all: Vec<(SearchRow, String)> = projects(&map)
             .map(|(profile, p)| {
                 let tasks = p.tasks.iter().map(|t| t.title.as_str());
@@ -226,6 +232,7 @@ impl Call<'_> {
                     put_away_at: None,
                     last_opened_at: opened(&p.project_id),
                     last_active_at: p.last_activity_at,
+                    never_ran: unrun.contains(p.project_id.as_str()),
                 };
                 (row, hay)
             })
@@ -243,6 +250,7 @@ impl Call<'_> {
             all.extend(page.rows.into_iter().map(|r| {
                 let row = SearchRow {
                     last_opened_at: opened(&r.thread_id),
+                    never_ran: unrun.contains(r.thread_id.as_str()),
                     thread_id: r.thread_id,
                     profile_id: r.profile_id,
                     title: r.title,

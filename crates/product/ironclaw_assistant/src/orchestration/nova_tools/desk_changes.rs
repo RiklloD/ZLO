@@ -27,8 +27,12 @@ use crate::reborn_services::{CANCEL_RUN_COMMAND_ID, SUBMIT_TURN_COMMAND_ID};
 /// A stopped project idle this long counts as seen.
 const LONG_IDLE_MS: Millis = 48 * 60 * 60 * 1000;
 
-/// Whether its last result was seen, for a project that is over.
+/// Whether its last result was seen, for a project that is over. One that
+/// never ran (a routine waiting for its first time) has none.
 fn was_read(project: &MapProject, now: Millis) -> bool {
+    if project.last_ended_at.is_none() {
+        return false;
+    }
     match project.state {
         MapProjectState::CompleteRead => true,
         MapProjectState::Parked => {

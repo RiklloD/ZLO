@@ -182,8 +182,7 @@ struct TurnPlan<'a> {
     /// The session's working directory; `--resume` finds it only there.
     dir: PathBuf,
     goal: Option<&'a str>,
-    /// The turn's host-authored note: the long-term memory's guidance and
-    /// the linked computers, or on a `closed` thread the state of things.
+    /// The turn's host-authored note ([`crate::thread_guidance`]).
     memory: Option<&'a str>,
     /// The recalled memories, fenced: the head of the user message only.
     recalled: Option<&'a str>,
@@ -198,9 +197,7 @@ struct TurnPlan<'a> {
 }
 
 impl TurnPlan<'_> {
-    /// After the CLI's own system prompt: SOUL.md, the delegation and
-    /// visuals notes and the goal. A `closed` thread's agent is no coding
-    /// agent: its note is the whole system prompt.
+    /// SOUL.md, the notes and the goal ([`crate::system_note_flag`]).
     fn system_note(&self) -> crate::context_meter::Notes {
         if self.closed {
             return crate::closed_note(self.profile, self.memory);
@@ -507,12 +504,7 @@ impl ClaudeCliRuntime {
             cmd.arg("--autocompact").arg(tokens.to_string());
         }
         if let Some(note) = plan.system_note().text() {
-            cmd.arg(if plan.closed {
-                "--system-prompt"
-            } else {
-                "--append-system-prompt"
-            });
-            cmd.arg(note);
+            cmd.arg(crate::system_note_flag(plan.closed)).arg(note);
         }
         // The profile's skills load as a plugin, so they are native skills.
         if !plan.closed
@@ -1236,11 +1228,7 @@ impl TurnRuntime for ClaudeCliRuntime {
             };
         }
         let recalled = crate::recalled_block(&input);
-        let guidance = if thread.host_tools_only() {
-            input.briefing.clone()
-        } else {
-            crate::turn_guidance(&input)
-        };
+        let guidance = crate::thread_guidance(&thread, &input);
         let run_id = self
             .spawn_turn(
                 claim,

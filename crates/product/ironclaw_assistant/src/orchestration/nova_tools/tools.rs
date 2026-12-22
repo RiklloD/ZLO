@@ -171,12 +171,16 @@ impl Garden<'_> {
             let opened = row.last_opened_at.map_or("never opened".to_string(), |at| {
                 format!("last opened {}", ago(at, now))
             });
+            let worked = if row.never_ran {
+                "has not run yet".to_string()
+            } else {
+                format!("last worked {}", ago(row.last_active_at, now))
+            };
             out.push_str(&format!(
-                "\n- {} · {} [{}], {place}, last worked {}, {opened}",
+                "\n- {} · {} [{}], {place}, {worked}, {opened}",
                 line(name, 40),
                 line(&row.title, 80),
                 computer.reference(&row.thread_id),
-                ago(row.last_active_at, now),
             ));
             if let Some(outcome) = &row.outcome {
                 out.push_str(&format!(": {}", line(outcome, 160)));

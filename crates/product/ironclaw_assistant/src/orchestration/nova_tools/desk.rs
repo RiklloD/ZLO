@@ -202,6 +202,9 @@ pub(super) struct SearchRow {
     #[serde(default)]
     pub last_opened_at: Option<Millis>,
     pub last_active_at: Millis,
+    /// It was made and has not run yet.
+    #[serde(default)]
+    pub never_ran: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

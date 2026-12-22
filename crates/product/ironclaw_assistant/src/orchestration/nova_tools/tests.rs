@@ -911,6 +911,21 @@ async fn a_routine_is_made_paused_and_removed() {
         .0
         .to_string();
     assert!(reference.ends_with("@loriks-mac"), "{reference}");
+    // Its project has not run: nothing about it is finished or read yet.
+    let tidied = here
+        .said(
+            MISSION_TIDY_TOOL,
+            json!({"action": "put_away", "all": "finished", "profile": "music"}),
+        )
+        .await;
+    assert!(tidied.starts_with("Put away: nothing fits"), "{tidied}");
+    let found = here
+        .said(
+            MISSION_READ_TOOL,
+            json!({"what": "search", "query": "playlist"}),
+        )
+        .await;
+    assert!(found.contains("out, has not run yet"), "{found}");
     let list = here
         .said(MISSION_SCHEDULE_TOOL, json!({"action": "list"}))
         .await;

@@ -44,7 +44,8 @@ use ironclaw_host_api::ids::ThreadId;
 use ironclaw_host_api::reply_visuals::REPLY_VISUALS_PROMPT;
 use ironclaw_host_api::tool_failures::TOOL_FAILURE_PROMPT;
 use ironclaw_orchestrator::engine::{DiscoveryReport, Engine};
-use ironclaw_orchestrator::runtime::{TurnEventSink, TurnProfile};
+use ironclaw_orchestrator::model::ThreadRecord;
+use ironclaw_orchestrator::runtime::{TurnEventSink, TurnInput, TurnProfile};
 use ironclaw_orchestrator::tools::DELEGATION_PROMPT;
 
 use crate::context_meter::Notes;
@@ -73,6 +74,26 @@ pub const BUILTIN_SUBAGENT_TOOLS: [&str; 6] = [
 /// Whether `tool` is one of [`BUILTIN_SUBAGENT_TOOLS`].
 pub fn is_builtin_subagent_tool(tool: &str) -> bool {
     BUILTIN_SUBAGENT_TOOLS.contains(&tool)
+}
+
+/// The Claude CLI's flag for ZLO's system note: beside its own system
+/// prompt, or instead of it for an agent with only ZLO's tools, which is no
+/// coding agent.
+pub(crate) fn system_note_flag(closed: bool) -> &'static str {
+    if closed {
+        "--system-prompt"
+    } else {
+        "--append-system-prompt"
+    }
+}
+
+/// The host-authored note of `thread`'s turn: the state of things for an
+/// agent with only ZLO's tools, else [`turn_guidance`].
+pub(crate) fn thread_guidance(thread: &ThreadRecord, input: &TurnInput) -> Option<String> {
+    if thread.host_tools_only() {
+        return input.briefing.clone();
+    }
+    turn_guidance(input)
 }
 
 /// What a CLI agent with a system prompt flag gets there: the profile's
@@ -122,14 +143,14 @@ pub(crate) fn goal_notes(goal: Option<&str>) -> Notes {
 }
 
 /// [`turn_notes`] for a turn's input: the goal and the memory's guidance.
-pub(crate) fn input_notes(input: &ironclaw_orchestrator::runtime::TurnInput) -> Notes {
+pub(crate) fn input_notes(input: &TurnInput) -> Notes {
     turn_notes(input.goal.as_deref(), turn_guidance(input).as_deref())
 }
 
 /// The host-authored notes beside a turn's goal: the memory's guidance,
 /// then the linked computers (`TurnInput::linked_machines`, read per turn
 /// so a link made or dropped mid-session shows on the next turn).
-pub(crate) fn turn_guidance(input: &ironclaw_orchestrator::runtime::TurnInput) -> Option<String> {
+pub(crate) fn turn_guidance(input: &TurnInput) -> Option<String> {
     join_notes([
         memory_guidance(input).map(str::to_string),
         input.linked_machines.clone(),
@@ -137,7 +158,7 @@ pub(crate) fn turn_guidance(input: &ironclaw_orchestrator::runtime::TurnInput) -
 }
 
 /// The host-authored half of a turn's memory (a note beside the goal).
-pub(crate) fn memory_guidance(input: &ironclaw_orchestrator::runtime::TurnInput) -> Option<&str> {
+pub(crate) fn memory_guidance(input: &TurnInput) -> Option<&str> {
     input.memory.as_ref().map(|memory| memory.guidance.as_str())
 }
 
