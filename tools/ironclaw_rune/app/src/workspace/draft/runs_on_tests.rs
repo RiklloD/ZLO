@@ -1109,6 +1109,11 @@ fn machine_settings_name_their_computer_and_switch_it_explicitly() {
     assert!(shown(&rt, "target-studio"), "and offers the other one");
     click_key(&mut rt, "target-studio");
     assert_eq!(rt.state.onboarding.computer.key(), "studio");
+    let after = crate::pages::target::targets(&rt.state);
+    let keys = |all: &[crate::pages::target::Target]| -> Vec<String> {
+        all.iter().map(|t| t.key.clone()).collect()
+    };
+    assert_eq!(keys(&after), keys(&targets), "picking one moves none");
     assert_eq!(
         rt.state.page,
         Page::Extensions,

@@ -10,6 +10,7 @@
 use rune::{El, row};
 use rune_kit::Kit;
 use zlo_client::computer_use::ComputerUsePlatform;
+use zlo_client::environments::THIS_MAC;
 
 use super::common::{Tone, XS, choice, label, pressable, tag};
 use crate::remote::peers;
@@ -60,9 +61,10 @@ pub struct Target {
     pub ready: bool,
 }
 
-/// The computers, the focused one (whose settings show) first.
+/// The computers, this one first and the others as they were added: the
+/// order stays when another is picked, so nothing moves under the pointer.
 pub fn targets(s: &State) -> Vec<Target> {
-    peers::usable(s)
+    let mut out: Vec<Target> = peers::usable(s)
         .into_iter()
         .enumerate()
         .map(|(at, choice)| {
@@ -82,7 +84,13 @@ pub fn targets(s: &State) -> Vec<Target> {
                 ready: choice.ready,
             }
         })
-        .collect()
+        .collect();
+    let saved = crate::remote::saved(s);
+    out.sort_by_key(|target| {
+        let place = saved.iter().position(|e| e.environment_id == target.key);
+        (target.key != THIS_MAC, place)
+    });
+    out
 }
 
 /// The banner's words: "Settings for Fedora".
@@ -103,7 +111,7 @@ pub fn banner(s: &State, k: &Kit, page: Page) -> Option<El> {
         .gap(8.)
         .center_y()
         .child(label(heading(s), XS, 600., p.text).single_line());
-    if let Some(os) = all.first().and_then(|t| t.os) {
+    if let Some(os) = all.iter().find(|t| t.focused).and_then(|t| t.os) {
         line = line.child(tag(p, os, Tone::Secondary));
     }
     // Several computers: switch here, explicitly, rather than by opening a

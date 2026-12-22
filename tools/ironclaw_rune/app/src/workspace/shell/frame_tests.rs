@@ -46,6 +46,25 @@ fn the_sidebar_button_folds_the_pane_and_prefs_follow() {
     assert!(rt.state.workspace.sidebar.is_open() && !rt.state.prefs.sidebar_hidden);
 }
 
+/// Without a menu bar (Linux) the shortcut was the only way back.
+#[test]
+fn classic_has_a_way_back_to_mission_control_at_any_width() {
+    let mut rt = runtime(crate::workspace::fixtures::fixture_shell);
+    for width in [crate::design::SIDEBAR_WIDTH, 220.] {
+        rt.update(move |s, _| {
+            s.page = crate::state::Page::Chat;
+            s.workspace.sidebar = rune_kit::shell::PaneState::new(width);
+        });
+        frames(&mut rt, 30);
+        let (x, y) = rt.find("to-mission-control").expect("the way back shows");
+        assert!(x < width, "inside the sidebar: {x}");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        frames(&mut rt, 2);
+        assert_eq!(rt.state.page, crate::state::Page::Mission);
+    }
+}
+
 #[test]
 fn dragging_the_grip_resizes_and_saves_the_width_on_release() {
     let mut rt = runtime(crate::workspace::fixtures::fixture_shell);

@@ -39,6 +39,45 @@ fn swap(dx: f32) -> rune::Transition {
         ))
 }
 
+/// The narrowest sidebar with room for the words "Mission control" beside
+/// the window's name.
+const WORDS_FIT: f32 = 284.;
+
+/// The way back to Mission control, where its own titlebar says "Classic".
+fn to_the_garden(s: &State, p: &Palette) -> El {
+    let words = s.workspace.sidebar.width() >= WORDS_FIT;
+    row()
+        .key("to-mission-control")
+        .h(28.)
+        .px(if words { 9. } else { 6. })
+        .center_y()
+        .radius(design::panels::TOGGLE_RADIUS)
+        .hover_fill(p.hover)
+        .hover_group()
+        .press_scale(design::motion::press())
+        .role("button")
+        .cursor(Cursor::Pointer)
+        .label("Mission control")
+        .help(zlo_client::mac_or!(
+            "Every agent at a glance  ⇧⌘U",
+            "Every agent at a glance  Ctrl+Shift+U"
+        ))
+        .on_press(|s: &mut State, tx: &mut rune::Tx| {
+            tx.animated();
+            crate::mission::toggle(s)
+        })
+        .child(if words {
+            rune::text("Mission control")
+                .font(rune::TextStyle::new(13., 500.).lh(18.))
+                .color(p.text_muted)
+                .group_color(p.text)
+        } else {
+            rune::icon(&icons::ORBIT, 16.)
+                .color(p.text_muted)
+                .group_color(p.text)
+        })
+}
+
 /// The settings nav's side inset (`Sidebar::inset`).
 const NAV_INSET: f32 = 8.;
 /// The gap rune-kit's `SidebarSection` leaves between its header and rows.
@@ -97,7 +136,9 @@ pub(super) fn sidebar(
             SM,
             SEMIBOLD,
             p.text,
-        ));
+        ))
+        .children((!settings).then(|| el().grow(1.)))
+        .children((!settings).then(|| to_the_garden(s, p)));
     let mut pane = el().key("sidebar").w_full().h_full();
     let surface = el()
         .key("sidebar-surface")
