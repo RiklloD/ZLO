@@ -77,7 +77,6 @@ pub fn project_standing(
     let said = match (sign, project.state) {
         (Sign::Asks, _) => for_since("Waiting on you", raised, now),
         (Sign::Broken, _) => format!("Stopped on an error {} ago", span(last, now)),
-        (Sign::Working, MapProjectState::Planning) => for_since("Planning", since, now),
         (Sign::Working, _) => for_since("Working", since, now),
         (Sign::News, _) | (_, MapProjectState::CompleteRead | MapProjectState::CompleteUnread) => {
             format!("Finished {} ago", span(last, now))
@@ -186,9 +185,25 @@ fn asked_of(map: &MissionMap, thread_id: &str) -> Option<String> {
         .filter(|q| !q.is_empty())
 }
 
+/// What an agent is doing right now, as it is said: a command keeps its
+/// stars and quotes, which are no Markdown.
+pub(super) fn doing(verb: &str) -> String {
+    clip(verb.trim().to_string(), BRIEF_MAX)
+}
+
+/// The live words of a project: its own agent's, else its busiest task's.
+pub(super) fn live_verb(project: &MapProject) -> Option<&String> {
+    project.live_verb.as_ref().or_else(|| {
+        let tasks = project.tasks.iter();
+        let working = tasks.filter(|t| t.state == MapTaskState::Working);
+        let busiest = working.max_by_key(|t| t.activity_seq)?;
+        busiest.live_verb.as_ref()
+    })
+}
+
 fn working(verb: Option<&String>, since: Option<i64>, now: i64) -> String {
     match (verb, since) {
-        (Some(verb), _) => brief(verb),
+        (Some(verb), _) => doing(verb),
         (None, Some(since)) => format!("Working, {}", elapsed(since, now)),
         (None, None) => "Working".into(),
     }
@@ -231,23 +246,11 @@ pub fn project_line(
             .filter(|x| !x.is_empty())
             .or(Some("New result".into())),
         Sign::Working => {
-            let verb = project.live_verb.as_ref().or_else(|| {
-                project
-                    .tasks
-                    .iter()
-                    .filter(|t| t.state == MapTaskState::Working)
-                    .max_by_key(|t| t.activity_seq)?
-                    .live_verb
-                    .as_ref()
-            });
+            let verb = live_verb(project);
             let since = project
                 .working_since
                 .or_else(|| project.tasks.iter().filter_map(|t| t.working_since).min());
-            if project.state == MapProjectState::Planning {
-                Some("Planning".into())
-            } else {
-                Some(working(verb, since, now))
-            }
+            Some(working(verb, since, now))
         }
         Sign::Still => match project.state {
             MapProjectState::Parked => Some("Idle".into()),

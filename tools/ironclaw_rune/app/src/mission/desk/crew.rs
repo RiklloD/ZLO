@@ -87,7 +87,7 @@ fn of_row(s: &State, row: &InboxRow, depth: usize, sign: Sign) -> Agent {
         Sign::Working if row.status == Some(InboxStatus::Background) => {
             Some("Waiting for its helpers".into())
         }
-        Sign::Working => verb.map(words::brief),
+        Sign::Working => verb.map(words::doing),
         _ => None,
     };
     Agent {
@@ -125,7 +125,7 @@ fn on_the_map(s: &State) -> Vec<(Option<&MapEnvironment>, Agent)> {
                         parent: None,
                         depth: 0,
                         engine: engine(Some(&project.engine)),
-                        doing: project.live_verb.as_deref().map(words::brief),
+                        doing: project.live_verb.as_deref().map(words::doing),
                         since: project.working_since,
                         sign: Sign::Working,
                     },
@@ -149,7 +149,7 @@ fn on_the_map(s: &State) -> Vec<(Option<&MapEnvironment>, Agent)> {
                         engine: engine(Some(&task.engine)),
                         doing: match sign {
                             Sign::Asks => asked.map(|a| words::brief(&a.question)),
-                            _ => task.live_verb.as_deref().map(words::brief),
+                            _ => task.live_verb.as_deref().map(words::doing),
                         },
                         since: match sign {
                             Sign::Asks => asked.map(|a| a.raised_at),

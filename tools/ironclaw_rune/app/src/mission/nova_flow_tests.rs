@@ -640,6 +640,29 @@ fn at_rest_nova_says_what_is_true() {
     assert_eq!(says(|s| s.mission = Default::default()), "One moment.");
 }
 
+/// A planet pointed at says what its agent is at, and what it is doing now.
+#[test]
+fn a_planet_pointed_at_says_what_it_does_right_now() {
+    let with = |verb: Option<&str>| {
+        says(|s| {
+            let mut map = nova_fixtures::still();
+            let mut p = fixtures::project("t1", "Port the ledger", MapProjectState::Open, vec![]);
+            p.working_since = Some(fixtures::NOW);
+            p.live_verb = verb.map(String::from);
+            map.profiles[0].projects = vec![p];
+            let at = map.profiles[0].profile_id.clone();
+            fixtures::scene(s, map);
+            s.mission.hover = Some(NodeId::Profile(at));
+        })
+    };
+    let said = with(Some("Running ls **/*.md"));
+    assert_eq!(
+        said,
+        "ZLO is working on Port the ledger. Running ls **/*.md."
+    );
+    assert_eq!(with(None), "ZLO is working on Port the ledger.");
+}
+
 #[test]
 fn a_title_too_long_to_say_is_told_by_its_place() {
     let with = |titles: &'static [(usize, &'static str)]| {

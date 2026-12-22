@@ -1,0 +1,296 @@
+//! What a working agent is doing at this moment, in the few words its moon
+//! in Mission Control carries: "Running cargo test", "Reading flow.rs",
+//! "Writing to you". ZLO's own agents are read from the reply as it is
+//! published, coding agents from their live turn ([`follow_cli_turns`]);
+//! both are told to the [`MissionHintBus`], which keeps them in memory only.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use ironclaw_cli_providers::bridge::{CliBridge, LiveEvent, ToolState};
+use ironclaw_extension_contracts::reply::{ReplyActivityState, ReplyDocument};
+use ironclaw_host_api::ids::{TenantId, ThreadId, UserId};
+use ironclaw_orchestrator::store::Store;
+use tokio::sync::broadcast::error::RecvError;
+
+use crate::mission_hints::MissionHintBus;
+
+const THINKING: &str = "Thinking";
+const WRITING: &str = "Writing to you";
+const WORKING: &str = "Working";
+/// Threads whose owner is remembered; past it the list starts anew.
+const OWNERS_KEPT: usize = 512;
+
+/// What the agent behind `document` is doing; `None` where the document does
+/// not say (between two steps, waiting, done), so the last words stand.
+pub(crate) fn of_reply(document: &ReplyDocument) -> Option<String> {
+    if document.phase.is_terminal() || document.attention.is_some() || document.answer.finalized {
+        return None;
+    }
+    let running = document
+        .activities
+        .iter()
+        .rev()
+        .find(|a| matches!(a.state, ReplyActivityState::Started));
+    if let Some(activity) = running {
+        let detail = activity.detail.as_ref().map(|d| d.as_str());
+        return Some(with_tool(activity.title.as_str(), detail));
+    }
+    if !document.answer.text.as_str().trim().is_empty() {
+        return Some(WRITING.into());
+    }
+    document.reasoning_open.then(|| THINKING.into())
+}
+
+/// A tool call in words. `about` is what it is about: a command, a path, a
+/// query, or ZLO's own `label: value` lines.
+pub(crate) fn with_tool(name: &str, about: Option<&str>) -> String {
+    let tool = Tool::of(name);
+    let said = |label: &str| about.and_then(|about| field(about, label));
+    let one = |doing: &str, what: Option<String>, else_: &str| match what {
+        Some(what) => format!("{doing} {what}"),
+        None => else_.to_string(),
+    };
+    match tool.kind() {
+        Kind::Command => one("Running", said("command").map(command), "Running a command"),
+        Kind::Write => one("Writing", said("path").map(file_name), "Writing a file"),
+        Kind::Edit => one("Editing", said("path").map(file_name), "Editing a file"),
+        Kind::Read => one("Reading", said("path").map(file_name), "Reading a file"),
+        Kind::List => one(
+            "Looking through",
+            said("path").map(file_name),
+            "Looking through files",
+        ),
+        Kind::Find => one("Looking for", said("pattern"), "Looking through files"),
+        Kind::Web => one("Searching the web for", said("query"), "Searching the web"),
+        Kind::Page => one("Reading", said("url").map(host), "Reading a web page"),
+        Kind::Plan => "Planning its steps".into(),
+        Kind::Hand => "Handing over a task".into(),
+        Kind::Look => "Looking for a tool".into(),
+        Kind::Ask => "Asking you something".into(),
+        Kind::Skill => "Reading a skill".into(),
+        Kind::Recall => "Looking in its memory".into(),
+        Kind::Remember => "Writing to its memory".into(),
+        Kind::Browser => "Using the browser".into(),
+        Kind::Computer => "Using the computer".into(),
+        Kind::Picture => "Making a picture".into(),
+        Kind::Other => match tool.from.map(proper_name) {
+            Some(from) => format!("Using {from}"),
+            None => WORKING.into(),
+        },
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Command,
+    Write,
+    Edit,
+    Read,
+    List,
+    Find,
+    Web,
+    Page,
+    Plan,
+    Hand,
+    Look,
+    Ask,
+    Skill,
+    Recall,
+    Remember,
+    Browser,
+    Computer,
+    Picture,
+    Other,
+}
+
+/// A tool's name taken apart: `mcp__notion__search`, `cli.mcp.notion.search`
+/// and `notion.search` are all Notion's `search`.
+struct Tool {
+    from: Option<String>,
+    words: Vec<String>,
+}
+
+impl Tool {
+    fn of(name: &str) -> Self {
+        let name = name.to_lowercase().replace("__", ".");
+        let mut parts: Vec<&str> = name.split('.').filter(|p| !p.is_empty()).collect();
+        while parts.len() > 1 && matches!(parts[0], "cli" | "builtin" | "ironclaw" | "mcp" | "zlo")
+        {
+            parts.remove(0);
+        }
+        let from = (parts.len() > 1).then(|| parts[0].to_string());
+        let words = parts.last().map_or(Vec::new(), |last| {
+            let words = last.split(|c: char| !c.is_ascii_alphanumeric());
+            words
+                .filter(|w| !w.is_empty())
+                .map(str::to_string)
+                .collect()
+        });
+        Self { from, words }
+    }
+
+    fn kind(&self) -> Kind {
+        let has = |list: &[&str]| self.words.iter().any(|w| list.contains(&w.as_str()));
+        let from = self.from.as_deref().unwrap_or_default();
+        if from == "memory" {
+            return match has(&["write", "delete", "add", "save"]) {
+                true => Kind::Remember,
+                false => Kind::Recall,
+            };
+        }
+        if from.contains("browser") || from.contains("playwright") || has(&["browser"]) {
+            return Kind::Browser;
+        }
+        if from.contains("cua") || from.contains("computer") || has(&["computer", "screenshot"]) {
+            return Kind::Computer;
+        }
+        if has(&["websearch"]) || (has(&["search"]) && (has(&["web"]) || from == "web-access")) {
+            return Kind::Web;
+        }
+        if has(&["webfetch", "fetch", "http"]) || (from == "web-access" && has(&["get"])) {
+            return Kind::Page;
+        }
+        if !from.is_empty() {
+            return Kind::Other;
+        }
+        // The narrower names first: `todo_write` writes no file, and
+        // `tool_search` looks through none.
+        match () {
+            () if has(&["todo", "todowrite", "plan"]) => Kind::Plan,
+            () if has(&["delegate", "task", "agent", "subagent", "spawn"]) => Kind::Hand,
+            () if has(&["tool", "toolsearch", "capability", "capabilities"]) => Kind::Look,
+            () if has(&["ask", "askuserquestion", "question"]) => Kind::Ask,
+            () if has(&["skill", "skills"]) => Kind::Skill,
+            () if has(&["image", "imagegen"]) && has(&["generate", "gen", "create", "edit"]) => {
+                Kind::Picture
+            }
+            () if has(&["bash", "shell", "exec", "command", "terminal", "run"]) => Kind::Command,
+            () if has(&["write", "create"]) => Kind::Write,
+            () if has(&["edit", "multiedit", "notebookedit", "patch", "replace"]) => Kind::Edit,
+            () if has(&["list", "ls", "dir"]) => Kind::List,
+            () if has(&["grep", "glob", "find", "search"]) => Kind::Find,
+            () if has(&["read", "view", "cat", "open"]) => Kind::Read,
+            () => Kind::Other,
+        }
+    }
+}
+
+/// The value of `label` in ZLO's `label: value` lines, or a coding agent's
+/// subject, which is only the value. What was withheld is not said.
+fn field(about: &str, label: &str) -> Option<String> {
+    let line = about
+        .lines()
+        .find_map(|line| line.strip_prefix(label)?.strip_prefix(": "));
+    let labelled = ["command", "path", "pattern", "query", "url", "method"]
+        .iter()
+        .any(|label| about.starts_with(&format!("{label}: ")));
+    let value = match line {
+        Some(value) => value,
+        None if labelled => return None,
+        None => about.lines().find(|line| !line.trim().is_empty())?,
+    };
+    let value = value.trim();
+    (!value.is_empty() && !value.contains("REDACTED")).then(|| value.to_string())
+}
+
+/// A command without the folder it starts in: `cd app && cargo test`.
+fn command(line: String) -> String {
+    let rest = line.strip_prefix("cd ").and_then(|l| l.split_once("&& "));
+    match rest {
+        Some((_, rest)) if !rest.trim().is_empty() => rest.trim().to_string(),
+        _ => line,
+    }
+}
+
+fn file_name(path: String) -> String {
+    let last = path.trim_end_matches('/').rsplit(['/', '\\']).next();
+    match last {
+        Some(last) if !last.is_empty() => last.to_string(),
+        _ => path,
+    }
+}
+
+fn host(url: String) -> String {
+    let rest = url.split_once("://").map_or(url.as_str(), |(_, rest)| rest);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    host.strip_prefix("www.").unwrap_or(host).to_string()
+}
+
+/// "google_drive" → "Google Drive".
+fn proper_name(id: String) -> String {
+    let words = id.split(['_', '-', ' ']).filter(|w| !w.is_empty());
+    let words = words.map(|word| {
+        let mut chars = word.chars();
+        let first = chars.next().into_iter().flat_map(char::to_uppercase);
+        first.chain(chars).collect::<String>()
+    });
+    words.collect::<Vec<_>>().join(" ")
+}
+
+/// Tell `hints` what the coding agents behind `bridge` are doing, for as long
+/// as the bridge lives.
+pub(crate) fn follow_cli_turns(bridge: &CliBridge, store: Store, hints: Arc<MissionHintBus>) {
+    let mut events = bridge.subscribe();
+    tokio::spawn(async move {
+        let mut owners: HashMap<ThreadId, (TenantId, UserId)> = HashMap::new();
+        loop {
+            let event = match events.recv().await {
+                Ok(event) => event,
+                // Only what it does now matters; what was missed is over.
+                Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Closed) => return,
+            };
+            if let LiveEvent::Ended { thread, .. } = &event {
+                hints.clear_live_verb(thread.as_str());
+                continue;
+            }
+            let Some(words) = of_event(&event) else {
+                continue;
+            };
+            let thread = event.thread();
+            if hints
+                .live_verb(thread.as_str())
+                .is_some_and(|(held, _)| held == words)
+            {
+                continue;
+            }
+            if !owners.contains_key(thread) {
+                let scope = match store.thread(thread).await {
+                    Ok(Some(record)) => record.scope,
+                    Ok(None) => continue,
+                    Err(error) => {
+                        tracing::debug!(%error, "whose turn this is could not be read");
+                        continue;
+                    }
+                };
+                if owners.len() >= OWNERS_KEPT {
+                    owners.clear();
+                }
+                owners.insert(thread.clone(), (scope.tenant_id, scope.user_id));
+            }
+            if let Some((tenant, user)) = owners.get(thread) {
+                let (tenant, user) = (tenant.clone(), Some(user.clone()));
+                hints.notify_activity(tenant, user, thread.as_str().to_string(), words);
+            }
+        }
+    });
+}
+
+fn of_event(event: &LiveEvent) -> Option<String> {
+    Some(match event {
+        LiveEvent::Started { .. } | LiveEvent::Thinking { .. } => THINKING.into(),
+        LiveEvent::Text { .. } => WRITING.into(),
+        LiveEvent::Tool { tool, .. } if tool.state == ToolState::Running => {
+            with_tool(&tool.tool_name, tool.subject.as_deref())
+        }
+        LiveEvent::GateOpened { .. } => "Waiting for approval".into(),
+        LiveEvent::QuestionOpened { .. } => "Waiting for your answer".into(),
+        LiveEvent::GateClosed { .. } | LiveEvent::QuestionClosed { .. } => WORKING.into(),
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+#[path = "doing_tests.rs"]
+mod tests;

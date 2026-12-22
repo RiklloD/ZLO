@@ -50,6 +50,7 @@ mod fakes;
 // base dependency; concrete libSQL/Postgres implementations remain gated.
 mod cli_supermemory;
 mod delivery_coordinator;
+mod doing;
 pub mod extension_settings_page;
 mod filesystem_ledger;
 mod gate_state;

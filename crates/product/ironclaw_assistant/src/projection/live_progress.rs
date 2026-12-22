@@ -44,6 +44,8 @@ pub struct LiveProjectionPublisher {
     // stay monotonic across progress, skill, and other projection updates.
     next_sequence: Arc<AtomicU64>,
     no_active_subscriber_logged: AtomicBool,
+    /// Where what each agent is doing is told to Mission Control.
+    mission_hints: Arc<crate::mission_hints::MissionHintBus>,
 }
 
 impl std::fmt::Debug for LiveProjectionPublisher {
@@ -66,12 +68,14 @@ impl LiveProjectionPublisher {
         update_source: Arc<InMemoryProjectionUpdateSource>,
         actor_user_id: UserId,
         next_sequence: Arc<AtomicU64>,
+        mission_hints: Arc<crate::mission_hints::MissionHintBus>,
     ) -> Self {
         Self {
             update_source,
             actor_user_id,
             next_sequence,
             no_active_subscriber_logged: AtomicBool::new(false),
+            mission_hints,
         }
     }
 
@@ -491,6 +495,12 @@ impl LiveProjectionPublisher {
         let owner = Some(&target.actor.user_id);
         let scope = &target.scope;
         let run_id = target.run_id;
+        if let Some(doing) = crate::doing::of_reply(document) {
+            let thread = scope.thread_id.as_str().to_string();
+            let (tenant, user) = (scope.tenant_id.clone(), owner.cloned());
+            self.mission_hints
+                .notify_activity(tenant, user, thread, doing);
+        }
 
         // Closed segments publish once with their final text; the open tail
         // republishes (under its stable per-segment id, so the browser

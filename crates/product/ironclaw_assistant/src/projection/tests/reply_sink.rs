@@ -151,6 +151,11 @@ async fn projection_reply_sink_publishes_each_facet_as_the_live_items_the_browse
         .checkpoint
         .clone()
         .expect("a checkpoint after the first apply");
+    let doing = || {
+        let hints = fixture.services.mission_hints();
+        hints.live_verb(fixture.scope.thread_id.as_str()).unwrap().0
+    };
+    assert_eq!(doing(), "Using Acme", "its moon says what it is doing");
 
     let (items, _) = fixture.drain_items(None).await;
     assert!(
@@ -212,6 +217,7 @@ async fn projection_reply_sink_publishes_each_facet_as_the_live_items_the_browse
         .await
         .unwrap();
     assert!(report.outcome.is_applied());
+    assert_eq!(doing(), "Writing to you");
 
     // The product stream retains the latest value per stable identity, so a
     // drain shows the current state of every facet: the activity card now

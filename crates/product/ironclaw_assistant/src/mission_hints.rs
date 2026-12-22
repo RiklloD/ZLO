@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
-use std::time::{Duration, Instant as StdInstant};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use ironclaw_host_api::ids::{TenantId, UserId};
@@ -39,7 +39,10 @@ const MAX_VERB_CHARS: usize = 96;
 struct LiveVerbEntry {
     verb: String,
     activity_seq: u64,
-    emitted_at: StdInstant,
+    emitted_at: Instant,
+    /// The newest words came too soon after the last that were sent, and go
+    /// out when their second is over.
+    held_back: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -177,8 +180,8 @@ impl MissionHintBus {
         )
     }
 
-    /// Record an in-memory live verb for `thread_id` and emit an `Activity`
-    /// hint rate-limited to at most once per second per thread.
+    /// Record what `thread_id` is doing, in memory, and tell the apps: at
+    /// most once a second per thread, the newest words always arriving.
     pub fn notify_activity(
         &self,
         tenant_id: TenantId,
@@ -190,8 +193,8 @@ impl MissionHintBus {
         if clean.is_empty() {
             return;
         }
-        let now = StdInstant::now();
-        let (should_emit, activity_seq) = {
+        let now = Instant::now();
+        let wait = {
             let mut map = self.verbs();
             if map.len() >= MAX_LIVE_VERBS && !map.contains_key(&thread_id) {
                 // Evict oldest entry so cache stays strictly bounded.
@@ -204,32 +207,52 @@ impl MissionHintBus {
                 }
             }
             match map.get_mut(&thread_id) {
+                Some(entry) if entry.verb == clean => return,
                 Some(entry) => {
-                    entry.verb = clean.clone();
+                    entry.verb = clean;
                     entry.activity_seq = entry.activity_seq.saturating_add(1);
-                    if now.duration_since(entry.emitted_at) >= ACTIVITY_RATE_LIMIT {
-                        entry.emitted_at = now;
-                        (true, entry.activity_seq)
-                    } else {
-                        (false, entry.activity_seq)
+                    if entry.held_back {
+                        return;
                     }
+                    let since = now.duration_since(entry.emitted_at);
+                    entry.held_back = since < ACTIVITY_RATE_LIMIT;
+                    ACTIVITY_RATE_LIMIT.saturating_sub(since)
                 }
                 None => {
-                    map.insert(
-                        thread_id.clone(),
-                        LiveVerbEntry {
-                            verb: clean.clone(),
-                            activity_seq: 1,
-                            emitted_at: now,
-                        },
-                    );
-                    (true, 1)
+                    let entry = LiveVerbEntry {
+                        verb: clean,
+                        activity_seq: 1,
+                        emitted_at: now,
+                        held_back: false,
+                    };
+                    map.insert(thread_id.clone(), entry);
+                    Duration::ZERO
                 }
             }
         };
-        if !should_emit {
-            return;
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) if !wait.is_zero() => {
+                let bus = self.clone();
+                runtime.spawn(async move {
+                    tokio::time::sleep(wait).await;
+                    bus.send_activity(tenant_id, user_id, thread_id);
+                });
+            }
+            _ => self.send_activity(tenant_id, user_id, thread_id),
         }
+    }
+
+    /// Send the words held for `thread_id`; nothing once its turn is over.
+    fn send_activity(&self, tenant_id: TenantId, user_id: Option<UserId>, thread_id: String) {
+        let (verb, activity_seq) = {
+            let mut map = self.verbs();
+            let Some(entry) = map.get_mut(&thread_id) else {
+                return;
+            };
+            entry.held_back = false;
+            entry.emitted_at = Instant::now();
+            (entry.verb.clone(), entry.activity_seq)
+        };
         let revision = self.next_revision();
         self.send_raw(RawMissionHint {
             tenant_id,
@@ -239,7 +262,7 @@ impl MissionHintBus {
             thread_id: Some(thread_id.clone()),
             live_verb: Some(MissionLiveVerb {
                 thread_id,
-                verb: clean,
+                verb,
                 activity_seq,
             }),
             present: None,
@@ -282,7 +305,7 @@ impl MissionHintBus {
                     tenant_id.clone(),
                     user_id.clone(),
                     thread_id.clone(),
-                    "Starting turn",
+                    "Starting",
                 );
                 self.notify_kind(
                     tenant_id,
@@ -292,12 +315,13 @@ impl MissionHintBus {
                 );
             }
             TurnEventKind::RunnerClaimed | TurnEventKind::Resumed => {
-                self.notify_activity(
-                    tenant_id.clone(),
-                    user_id.clone(),
-                    thread_id.clone(),
-                    "Working",
-                );
+                // A turn begins with the model; one let go on, with the step
+                // it was held at.
+                let verb = match event.kind {
+                    TurnEventKind::Resumed => "Working",
+                    _ => "Thinking",
+                };
+                self.notify_activity(tenant_id.clone(), user_id.clone(), thread_id.clone(), verb);
                 self.notify_kind(
                     tenant_id,
                     user_id,
@@ -520,31 +544,42 @@ impl TurnCompletedListener for MissionHintTurnCompletedListener {
 mod tests {
     use super::*;
 
-    #[test]
-    fn activity_verbs_are_rate_limited_and_cleared_cleanly() {
+    #[tokio::test(start_paused = true)]
+    async fn what_a_thread_does_is_told_once_a_second_and_the_newest_words_arrive() {
         let bus = MissionHintBus::new();
-        let tenant = TenantId::new("t1").unwrap();
-        let user = UserId::new("u1").unwrap();
-        let start_rev = bus.revision();
+        let mut told = bus.sender.subscribe();
+        let does = |verb: &str| {
+            let tenant = TenantId::new("t1").unwrap();
+            let user = UserId::new("u1").unwrap();
+            bus.notify_activity(tenant, Some(user), "th-1".into(), verb);
+        };
+        let mut next = async |within: Duration| {
+            let hint = tokio::time::timeout(within, told.recv()).await;
+            hint.ok().map(|hint| {
+                let verb = hint.unwrap().live_verb.unwrap();
+                (verb.verb, verb.activity_seq)
+            })
+        };
+        let soon = Duration::from_millis(100);
 
-        bus.notify_activity(
-            tenant.clone(),
-            Some(user.clone()),
-            "th-1".into(),
-            "Running cargo test",
-        );
-        assert_eq!(bus.revision(), start_rev + 1);
-        assert_eq!(
-            bus.live_verb("th-1"),
-            Some(("Running cargo test".into(), 1))
-        );
+        does("Running cargo test");
+        assert_eq!(next(soon).await, Some(("Running cargo test".into(), 1)));
+        // The same words again are no news.
+        does("Running cargo test");
+        does("Reading one.md");
+        does("Reading two.md");
+        assert_eq!(bus.live_verb("th-1"), Some(("Reading two.md".into(), 3)));
+        assert_eq!(next(soon).await, None, "a second has not gone by");
+        let two = Some(("Reading two.md".into(), 3));
+        assert_eq!(next(ACTIVITY_RATE_LIMIT).await, two);
+        assert_eq!(next(ACTIVITY_RATE_LIMIT * 2).await, None);
 
-        // Immediate second update bumps local verb & seq without emitting a second hint.
-        bus.notify_activity(tenant, Some(user), "th-1".into(), "Reading 3 files");
-        assert_eq!(bus.revision(), start_rev + 1);
-        assert_eq!(bus.live_verb("th-1"), Some(("Reading 3 files".into(), 2)));
-
+        // Words held back when the turn ends are not told any more.
+        does("Reading three.md");
+        assert_eq!(next(soon).await, Some(("Reading three.md".into(), 4)));
+        does("Reading four.md");
         bus.clear_live_verb("th-1");
+        assert_eq!(next(ACTIVITY_RATE_LIMIT * 2).await, None);
         assert_eq!(bus.live_verb("th-1"), None);
     }
 }

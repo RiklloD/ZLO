@@ -205,6 +205,7 @@ impl RebornProjectionServices {
             Arc::clone(&self.live_updates),
             actor_user_id,
             Arc::clone(&self.live_sequence),
+            Arc::clone(&self.mission_hints),
         ))
     }
 

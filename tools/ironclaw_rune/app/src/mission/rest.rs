@@ -352,19 +352,24 @@ fn pointed(s: &State) -> Option<(String, Sentence)> {
         say.plain(&format!("{n} results are ready to read in {name}."))
     } else {
         let profile = m.store.map.profiles.iter().find(|p| &p.profile_id == at)?;
-        let titles: Vec<&str> = profile
-            .projects
-            .iter()
-            .filter(|p| p.working_since.is_some() || p.tasks.iter().any(working))
-            .map(|p| p.title.as_str())
+        let projects = profile.projects.iter();
+        let busy = projects.filter(|p| p.working_since.is_some() || p.tasks.iter().any(working));
+        let busy: Vec<(&str, Option<String>)> = busy
+            .map(|p| {
+                (
+                    p.title.as_str(),
+                    words::live_verb(p).map(|v| words::doing(v)),
+                )
+            })
             .collect();
-        say.plain(&match titles.as_slice() {
+        say.plain(&match busy.as_slice() {
             [] if profile.projects.is_empty() && profile.settled_count == 0 => {
                 format!("{name} has nothing to do yet.")
             }
             [] => format!("Nothing is running in {name}."),
-            [one] => format!("{name} is working on {one}."),
-            [one, rest @ ..] => {
+            [(one, Some(doing))] => format!("{name} is working on {one}. {doing}."),
+            [(one, None)] => format!("{name} is working on {one}."),
+            [(one, _), rest @ ..] => {
                 format!(
                     "{name} is working on {one} and {} more.",
                     phrase::count(rest.len())
@@ -832,5 +837,5 @@ pub(super) fn view(s: &State, width: f32, passing: Option<El>) -> Vec<El> {
 /// The sentence as plain words (tests).
 #[cfg(test)]
 pub(super) fn words(s: &State) -> String {
-    sentence(s).0.words
+    pointed(s).map_or_else(|| sentence(s).0.words, |(_, line)| line.words)
 }

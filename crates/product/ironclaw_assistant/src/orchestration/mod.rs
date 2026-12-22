@@ -131,6 +131,10 @@ pub fn orchestrate(
     engine.add_turn_listener(Arc::new(
         crate::mission_hints::MissionHintTurnCompletedListener::new(Arc::clone(&mission_hints)),
     ));
+    if let Some(bridge) = &cli_bridge {
+        let store = engine.store().clone();
+        crate::doing::follow_cli_turns(bridge, store, Arc::clone(&mission_hints));
+    }
     engine.start(std::time::Duration::from_secs(2));
     let surface: Arc<dyn ProductSurface> = Arc::new(
         OrchestratedProductSurface::new(inner, Arc::clone(engine), cli_bridge)

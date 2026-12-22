@@ -1,0 +1,147 @@
+use super::*;
+use ironclaw_cli_providers::bridge::GateAnswer;
+use ironclaw_orchestrator::engine::Engine;
+use ironclaw_orchestrator::model::{RuntimeId, ThreadRecord, ThreadScope};
+
+#[test]
+fn a_step_is_said_in_plain_words() {
+    let said = [
+        (
+            "builtin.shell",
+            Some("command: cd app && cargo test --lib"),
+            "Running cargo test --lib",
+        ),
+        (
+            "cli.bash",
+            Some("npm run build\nnpm test"),
+            "Running npm run build",
+        ),
+        ("Bash", None, "Running a command"),
+        (
+            "builtin.read_file",
+            Some("path: /workspace/src/flow.rs\noffset: 40"),
+            "Reading flow.rs",
+        ),
+        ("Read", Some("src/flow.rs"), "Reading flow.rs"),
+        (
+            "builtin.read_file",
+            Some("path: [REDACTED_HOST_PATH]"),
+            "Reading a file",
+        ),
+        (
+            "builtin.write_file",
+            Some("path: /project/After.md\ncontent_bytes: 8"),
+            "Writing After.md",
+        ),
+        (
+            "builtin.apply_patch",
+            Some("path: notes.md"),
+            "Editing notes.md",
+        ),
+        ("MultiEdit", Some("src/app.rs"), "Editing app.rs"),
+        (
+            "builtin.list_dir",
+            Some("path: /project/docs/"),
+            "Looking through docs",
+        ),
+        (
+            "builtin.grep",
+            Some("pattern: TODO\npath: src"),
+            "Looking for TODO",
+        ),
+        ("Glob", Some("**/*.md"), "Looking for **/*.md"),
+        (
+            "WebSearch",
+            Some("tide tables 2027"),
+            "Searching the web for tide tables 2027",
+        ),
+        (
+            "web-access.search",
+            Some("query: tide tables"),
+            "Searching the web for tide tables",
+        ),
+        (
+            "WebFetch",
+            Some("https://www.example.com/a?b=c"),
+            "Reading example.com",
+        ),
+        (
+            "builtin.http",
+            Some("method: GET\nurl: https://example.com/a"),
+            "Reading example.com",
+        ),
+        ("TodoWrite", None, "Planning its steps"),
+        ("builtin.plan_update", None, "Planning its steps"),
+        ("t3_delegate", None, "Handing over a task"),
+        ("mcp__zlo__t3_delegate", None, "Handing over a task"),
+        ("Task", Some("Read the tests"), "Handing over a task"),
+        ("tool_search", Some("query: calendar"), "Looking for a tool"),
+        (
+            "ironclaw.memory.search",
+            Some("query: boats"),
+            "Looking in its memory",
+        ),
+        ("ironclaw.memory.write", None, "Writing to its memory"),
+        ("mcp__playwright__browser_click", None, "Using the browser"),
+        (
+            "mcp__claude_notion__search",
+            Some("query: boats"),
+            "Using Claude Notion",
+        ),
+        ("gmail.send_message", None, "Using Gmail"),
+        ("somethingelse", None, "Working"),
+    ];
+    for (tool, about, words) in said {
+        assert_eq!(with_tool(tool, about), words, "{tool}");
+    }
+}
+
+/// Wait until the bus says `words` of `thread`.
+async fn says(hints: &MissionHintBus, thread: &ThreadId, words: Option<&str>) {
+    let held = async {
+        while hints.live_verb(thread.as_str()).map(|(verb, _)| verb) != words.map(String::from) {
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+    };
+    let told = tokio::time::timeout(std::time::Duration::from_secs(5), held).await;
+    let now = hints.live_verb(thread.as_str());
+    assert!(told.is_ok(), "expected {words:?}, it says {now:?}");
+}
+
+#[tokio::test]
+async fn what_a_coding_agent_does_reaches_its_moon() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = libsql::Builder::new_local(dir.path().join("o.db"));
+    let db = Arc::new(db.build().await.unwrap());
+    let runtime = Arc::new(ironclaw_libsql_runtime::LibSqlRuntime::new(db).unwrap());
+    let engine = Engine::open_libsql(runtime, "ironclaw").await.unwrap();
+    let thread = ThreadId::new("coding").unwrap();
+    let scope = ThreadScope {
+        tenant_id: TenantId::new("t").unwrap(),
+        user_id: UserId::new("u").unwrap(),
+        agent_id: None,
+        project_id: None,
+    };
+    let record = ThreadRecord::new(thread.clone(), scope, RuntimeId::new("claude-cli").unwrap());
+    engine.store().ensure_thread(&record).await.unwrap();
+    let bridge = CliBridge::new(std::time::Duration::from_secs(10));
+    let hints = Arc::new(MissionHintBus::new());
+    follow_cli_turns(&bridge, engine.store().clone(), Arc::clone(&hints));
+
+    let run = uuid::Uuid::new_v4().to_string();
+    bridge.turn_started(&thread, &run);
+    says(&hints, &thread, Some("Thinking")).await;
+    bridge.text_delta(&thread, &run, "Let me look.", true);
+    says(&hints, &thread, Some("Writing to you")).await;
+    let input = serde_json::json!({"command": "cargo test"});
+    let asked = bridge.request_approval(&thread, &run, "Bash", &input);
+    let answered = async {
+        says(&hints, &thread, Some("Waiting for approval")).await;
+        let gate = bridge.snapshot(&thread).unwrap().gates.remove(0);
+        bridge.resolve_gate(&thread, &gate.gate_ref, GateAnswer::Approve);
+        says(&hints, &thread, Some("Running cargo test")).await;
+    };
+    tokio::join!(asked, answered);
+    bridge.turn_ended(&thread, &run, "completed", None);
+    says(&hints, &thread, None).await;
+}
