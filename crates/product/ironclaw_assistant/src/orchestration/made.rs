@@ -165,20 +165,24 @@ fn named(answer: &str) -> Vec<String> {
 }
 
 impl Places {
-    fn lead(&self, name: &str) -> Option<PathBuf> {
+    /// Where `name` leads, the likeliest place first: a bare one is in the
+    /// agent's folder, or in its workspace.
+    fn lead(&self, name: &str) -> Vec<PathBuf> {
+        let within = |root: &Option<PathBuf>, rest: &str| root.as_ref().map(|r| r.join(rest));
         if let Some(rest) = name.strip_prefix("~/") {
-            return Some(self.home.as_ref()?.join(rest));
+            return within(&self.home, rest).into_iter().collect();
         }
         if let Some(rest) = name.strip_prefix(WORKSPACE_ALIAS)
             && let Some(rest) = rest.strip_prefix('/')
         {
-            return Some(self.workspace.as_ref()?.join(rest));
+            return within(&self.workspace, rest).into_iter().collect();
         }
         if name.starts_with('/') {
-            return Some(PathBuf::from(name));
+            return vec![PathBuf::from(name)];
         }
         let name = name.strip_prefix("./").unwrap_or(name);
-        Some(self.folder.as_ref()?.join(name))
+        let roots = [&self.folder, &self.workspace].into_iter();
+        roots.filter_map(|root| within(root, name)).collect()
     }
 
     /// Whether the agent may hand over `path`, a real one.
@@ -196,12 +200,12 @@ impl Places {
     pub(super) fn made_in(&self, answer: &str, since: Millis) -> Vec<MadeFile> {
         let mut made: Vec<(usize, MadeFile)> = Vec::new();
         for name in named(answer) {
-            let (Some(rank), Some(lead)) = (rank(&name), self.lead(&name)) else {
+            let Some(rank) = rank(&name) else { continue };
+            // One file under two names is one document, and a name that leads
+            // nowhere is none.
+            let mut leads = self.lead(&name).into_iter();
+            let Some(path) = leads.find_map(|lead| lead.canonicalize().ok()) else {
                 continue;
-            };
-            // One file under two names is one document.
-            let Ok(path) = lead.canonicalize() else {
-                continue; // silent-ok: a name that leads nowhere is no document
             };
             let Ok(meta) = path.metadata() else { continue }; // silent-ok: as above
             let written = meta.modified().ok().and_then(|at| {
@@ -404,8 +408,12 @@ mod tests {
              /workspace/chart.png and notes.md",
             root.display()
         );
-        let made = kept.made_in(&answer, since).into_iter();
-        let made: Vec<String> = made.map(|m| m.name).collect();
-        assert_eq!(made, ["chart.png", "notes.md"]);
+        let made = |answer: &str| -> Vec<String> {
+            let made = kept.made_in(answer, since).into_iter();
+            made.map(|m| m.name).collect()
+        };
+        assert_eq!(made(&answer), ["chart.png", "notes.md"]);
+        // A bare name is one of its folder's, or of the workspace's.
+        assert_eq!(made("It is in `chart.png`."), ["chart.png"]);
     }
 }

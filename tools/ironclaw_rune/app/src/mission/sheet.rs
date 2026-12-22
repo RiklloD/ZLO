@@ -141,6 +141,20 @@ pub(crate) fn open_beside(s: &mut State) -> bool {
     here
 }
 
+/// Open the document called `name`, if the open sheet's result hands one
+/// over.
+pub(crate) fn open_made(s: &mut State, name: &str, tx: &mut Tx) -> bool {
+    let sheet = s.mission.sheet.as_ref();
+    let Some((thread, made)) = sheet.and_then(|x| facts(s, x)?.made) else {
+        return false;
+    };
+    let Some(file) = made.into_iter().find(|f| f.name == name) else {
+        return false;
+    };
+    made::open(s, &thread, &file, tx);
+    true
+}
+
 /// The open sheet's own chat, when this computer holds it.
 fn chat(s: &State) -> Option<&crate::chat::ChatState> {
     let thread = s.mission.sheet.as_ref()?.thread.as_deref()?;

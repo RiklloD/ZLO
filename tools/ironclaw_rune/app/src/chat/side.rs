@@ -909,6 +909,16 @@ pub fn changes_selection(s: &State) -> Option<(PathBuf, zlo_client::mentions::Li
 pub fn open_link(s: &mut State, href: &str, external: bool, tx: &mut Tx) {
     let target = link_target(href);
     let garden = s.page == Page::Mission;
+    // What the answer hands over opens where the person is.
+    let name = match &target {
+        Link::File(path) => Path::new(path).file_name(),
+        Link::Local(path) => path.file_name(),
+        _ => None,
+    };
+    let name = name.map(|n| n.to_string_lossy().into_owned());
+    if garden && name.is_some_and(|name| crate::mission::sheet::open_made(s, &name, tx)) {
+        return;
+    }
     if garden
         && matches!(target, Link::File(_) | Link::Local(_))
         && !crate::mission::sheet::open_beside(s)
