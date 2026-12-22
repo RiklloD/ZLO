@@ -1,0 +1,432 @@
+/// How the garden says things: a state, a time, a profile's day, and a result in one plain line.
+///
+/// Agents write results as Markdown: a heading, a paragraph, a table, a list. A name has one line
+/// under it, so it says the first thing the result states in plain words and leaves the document
+/// to the thread.
+namespace zlo.mission.words
+
+priv const MINUTE: i64 = 60_000
+
+fn minutes_since(since_ms: i64, now_ms: i64) -> i64 { std.num.max<i64>(now_ms.saturating_sub(since_ms) / MINUTE, 0) }
+
+/// "4m", "2h 5m": how long something has run.
+pub fn elapsed(since_ms: i64, now_ms: i64) -> str {
+    let m = minutes_since(since_ms, now_ms)
+    if m == 0 { "under a minute" } else if m < 60 { "${m}m" } else if m % 60 == 0 { "${m / 60}h" } else { "${m / 60}h ${m % 60}m" }
+}
+
+/// "14 min", "1 h 36 min", "3 days": how long something has gone on, said in a sentence or at a
+/// row's end.
+pub fn span(since_ms: i64, now_ms: i64) -> str {
+    let all = minutes_since(since_ms, now_ms)
+    let (d, h, m) = (all / 1440, all / 60, all % 60)
+    if d > 1 { return "$d days" }
+    if d == 1 { return "a day" }
+    if h == 0 { return if m == 0 { "under a minute" } else { "$m min" } }
+    if m == 0 || h >= 6 { "$h h" } else { "$h h $m min" }
+}
+
+/// The same at a row's end, where its name wants the room: "now", "14 min", "5 h".
+pub fn since(since_ms: i64, now_ms: i64) -> str {
+    let m = minutes_since(since_ms, now_ms)
+    if m <= 0 { "now" } else if m >= 60 && m < 1440 { "${m / 60} h" } else { span(since_ms, now_ms) }
+}
+
+/// How a task or project stands, in one plain line, and what that means.
+pub struct Standing { pub said: str, pub sign: zlo.mission.sky.Sign }
+
+/// How a task stands. `raised` is when it began to wait on the person.
+pub fn task_standing(t: zlo.client.mission.MapTask, raised: Option<i64>, now: i64) -> Standing {
+    let state = zlo.mission.model.task_state(t)
+    let last = t.last_activity_at
+    let said = match state {
+        .Queued => if away(t.runs_on) { heard_of(last, now) } else { "Not started yet" }
+        .Working => for_since("Working", t.working_since, now)
+        .NeedsYou => for_since("Waiting on you", raised, now)
+        .Limited => "Waiting for the provider"
+        .NewResult | .Done => "Finished ${span(last, now)} ago"
+        .Broken => "Stopped on an error ${span(last, now)} ago"
+    }
+    Standing { said, sign: zlo.mission.sky.Sign.of_task(state) }
+}
+
+fn first_start(p: zlo.client.mission.MapProject) -> Option<i64> {
+    if p.working_since is .Some(_) { return p.working_since }
+    let best: Option<i64> = .None
+    for t in p.tasks { if t.working_since is .Some(at) { best = .Some(std.num.min<i64>(best ?? at, at)) } }
+    best
+}
+
+/// How a project stands; `sign` is what its moon says.
+pub fn project_standing(p: zlo.client.mission.MapProject, sign: zlo.mission.sky.Sign, raised: Option<i64>, now: i64) -> Standing {
+    let last = p.last_activity_at
+    let state = zlo.mission.model.project_state(p)
+    let said = match sign {
+        .Asks => for_since("Waiting on you", raised, now)
+        .Broken => "Stopped on an error ${span(last, now)} ago"
+        .Working => for_since("Working", first_start(p), now)
+        .News => "Finished ${span(last, now)} ago"
+        .Still => match state {
+            .CompleteRead | .CompleteUnread => "Finished ${span(last, now)} ago"
+            .Parked => "Idle for ${span(last, now)}"
+            _ => if away(p.runs_on) { heard_of(last, now) } else { "Nothing is running" }
+        }
+    }
+    Standing { said, sign }
+}
+
+fn away(on: Option<zlo.client.mission.MapEnvironment>) -> bool { if on is .Some(e) { !e.reachable } else { false } }
+
+/// What can be said of work that was going on where nobody answers.
+fn heard_of(last: i64, now: i64) -> str { "Last heard of ${span(last, now)} ago" }
+
+fn for_since(what: str, since: Option<i64>, now: i64) -> str { if since is .Some(at) { "$what for ${span(at, now)}" } else { what.clone() } }
+
+pub fn task_label(t: zlo.client.mission.MapTask) -> str {
+    let state = zlo.mission.model.task_state(t)
+    if state is .Queued && away(t.runs_on) { "Away" } else { task_state_label(state) }
+}
+
+fn task_state_label(state: zlo.client.mission.MapTaskState) -> str {
+    match state {
+        .Queued => "Queued"
+        .Working => "Working"
+        .NeedsYou => "Waiting on you"
+        .Limited => "Waiting for the provider"
+        .NewResult => "New result"
+        .Done => "Done"
+        .Broken => "Stopped on an error"
+    }
+}
+
+/// The ink a sign is written in: lime waits on the person, red is broken, the rest is plain.
+pub fn sign_ink(p: zlo.kit.Palette, sign: zlo.mission.sky.Sign) -> ui.Color {
+    match sign {
+        .Asks => zlo.mission.optics.orange(p)
+        .Broken => zlo.mission.optics.crimson(p)
+        .News => p.text
+        .Working | .Still => p.muted
+    }
+}
+
+/// Words, and what they mean.
+@derive(std.Eq, std.Show)
+pub struct Said { pub words: str, pub sign: zlo.mission.sky.Sign }
+
+/// What a profile's day comes to, strongest first: "2 wait on you", "1 stopped", "3 working",
+/// "1 new", "2 idle".
+pub fn status(t: zlo.mission.sky.Tally, f: zlo.client.mission.MapProfile) -> Vec<Said> {
+    let out: Vec<Said> = []
+    if t.asks == 1 { out.push(Said { words: "1 waits on you", sign: .Asks }) }
+    if t.asks > 1 { out.push(Said { words: "${t.asks} wait on you", sign: .Asks }) }
+    if t.broken > 0 { out.push(Said { words: "${t.broken} stopped", sign: .Broken }) }
+    if t.news > 0 { out.push(Said { words: "${t.news} new", sign: .News }) }
+    if t.working > 0 { out.push(Said { words: "${t.working} working", sign: .Working }) }
+    if t.idle > 0 { out.push(Said { words: "${t.idle} idle", sign: .Still }) }
+    if out.is_empty() { out.push(Said { words: if !f.projects.is_empty() { "All read" } else if f.settled_count == 0 { "No goal yet" } else { "Quiet" }, sign: .Still }) }
+    out
+}
+
+/// The line under a planet's name: at most two things it has to say, and nothing at all when it is
+/// quiet.
+pub fn under(t: zlo.mission.sky.Tally, f: zlo.client.mission.MapProfile) -> Vec<Said> {
+    if t.sign() is .Still { return [] }
+    let out = status(t, f)
+    out.retain { x => !(x.sign is .Still) }
+    out.truncate(std.num.min<u64>(out.len(), 2))
+    out
+}
+
+/// What an agent is doing right now, as it is said: a command keeps its stars and quotes, which are
+/// no Markdown.
+pub fn doing(verb: str) -> str { clip(verb.trim(), BRIEF_MAX) }
+
+/// The live words of a project: its own agent's, else its busiest task's.
+pub fn live_verb(p: zlo.client.mission.MapProject) -> Option<str> {
+    if p.live_verb is .Some(v) { return .Some(v.clone()) }
+    let best: Option<u64> = .None
+    for i in 0..p.tasks.len() {
+        if !(p.tasks[i].state is .Known(.Working)) { continue }
+        let busier = if best is .Some(b) { p.tasks[i].activity_seq >= p.tasks[b].activity_seq } else { true }
+        if busier { best = .Some(i) }
+    }
+    if best is .Some(b) { p.tasks[b].live_verb.clone() } else { .None }
+}
+
+fn working(verb: Option<str>, since: Option<i64>, now: i64) -> str {
+    if verb is .Some(v) { return doing(v) }
+    if since is .Some(at) { "Working, ${elapsed(at, now)}" } else { "Working" }
+}
+
+fn filled(words: str) -> Option<str> { if words.is_empty() { .None } else { .Some(words.clone()) } }
+
+/// The line under a task's name: what it asks, does or found.
+pub fn task_line(map: zlo.client.mission.MissionMap, t: zlo.client.mission.MapTask, now: i64) -> Option<str> {
+    let state = zlo.mission.model.task_state(t)
+    let line: Option<str> = match state {
+        .Working => .Some(working(t.live_verb, t.working_since, now))
+        .NeedsYou => {
+            let asked = "Waiting on you"
+            for a in map.attention { if a.thread_id == t.thread_id { let q = brief(a.question); if !q.is_empty() { asked = q }; break } }
+            .Some(asked)
+        }
+        .NewResult => if t.outcome is .Some(o) { filled(brief(o)) } else { .None }
+        .Limited | .Broken => .Some(task_state_label(state))
+        .Queued | .Done => .None
+    }
+    on(move line, t.runs_on)
+}
+
+/// The line under a project's name.
+pub fn project_line(map: zlo.client.mission.MissionMap, p: zlo.client.mission.MapProject, sign: zlo.mission.sky.Sign, now: i64) -> Option<str> {
+    let line: Option<str> = match sign {
+        .Asks => {
+            let asked = "Waiting on you"
+            for a in map.attention { if a.root_thread_id == p.project_id { let q = brief(a.question); if !q.is_empty() { asked = q }; break } }
+            .Some(asked)
+        }
+        .Broken => .Some("Stopped on an error")
+        .News => {
+            let said = if p.outcome is .Some(o) { brief(o) } else { "" }
+            .Some(if said.is_empty() { "New result" } else { said })
+        }
+        .Working => .Some(working(live_verb(p), first_start(p), now))
+        .Still => if zlo.mission.model.project_state(p) is .Parked { .Some("Idle") } else if p.outcome is .Some(o) { filled(brief(o)) } else { .None }
+    }
+    on(move line, p.runs_on)
+}
+
+/// Work on a linked computer says where it runs, and before anything else that the computer is
+/// away: what is known of it is from before.
+fn on(move line: Option<str>, computer: Option<zlo.client.mission.MapEnvironment>) -> Option<str> {
+    let .Some(c) = computer else { return line }
+    if !c.reachable { return .Some("${c.label} is away") }
+    if line is .Some(words) { .Some("$words · on ${c.label}") } else { .Some("On ${c.label}") }
+}
+
+// --- a result as plain words ---
+
+/// The most characters a one-line result takes before it ends in "…".
+pub const BRIEF_MAX: u64 = 120
+/// The most characters the few lines under a hovered name take.
+pub const GIST_MAX: u64 = 220
+/// The most a sentence said in large type runs to.
+priv const LEAD_MAX: u64 = 190
+
+/// What a Markdown line is to the map.
+priv enum Line {
+    /// Prose, or a list item's words.
+    Words(str)
+    /// A heading's words: used only when the result states nothing else.
+    Heading(str)
+    /// A table row, a rule, a code fence, or nothing.
+    Skip
+}
+
+/// A letter or a digit; past ASCII, anything that is no mark or space.
+fn is_word_char(c: u32) -> bool {
+    if c < 0x80 { return std.text.is_ascii_alnum(c.to_u8()) }
+    !(c >= 0x2000 && c < 0x2070) && !std.text.is_whitespace(std.text.Char(c)) && c != 0xB7 && c != 0xAB && c != 0xBB && !(c >= 0x2500 && c < 0x2580)
+}
+
+fn is_upper(c: u32) -> bool {
+    if c < 0x80 { return std.text.is_ascii_upper(c.to_u8()) }
+    let one = std.text.from_scalar(c)
+    std.text.lower(one) != one
+}
+
+/// Whether the text from `at` on starts with a space and a capital.
+fn starts_sentence(s: str, at: u64) -> bool {
+    if at >= s.len() || s.byte(at) != ' ' || at + 1 >= s.len() { return false }
+    is_upper(std.text.decode_char(s, at + 1).c)
+}
+
+fn classify(raw: str) -> Line {
+    let line = raw.trim()
+    if line.is_empty() || line.starts_with("```") || line.starts_with("|") { return .Skip }
+    // A rule or a table's dashes: no letters or digits in it.
+    let some = false
+    for c in line.chars() { if is_word_char(c) { some = true; break } }
+    if !some { return .Skip }
+    let marks: u64 = 0
+    while marks < line.len() && line.byte(marks) == '#' { marks += 1 }
+    if marks > 0 && line[marks..line.len()].starts_with(" ") { return .Heading(line[marks..line.len()].trim()) }
+    while line.starts_with("> ") { line = line[2..line.len()].clone() }
+    for mark in ["- ", "* ", "+ "] { if line.starts_with(mark) { line = line[2..line.len()].clone(); break } }
+    .Words(line.trim())
+}
+
+/// `line` without the marks Markdown wraps words in, its spaces collapsed. A link is said by its
+/// words or its site, and a file by its name.
+fn plain(line: str) -> str {
+    // What the engine takes out of a path of its own computer.
+    let bare = named(unlinked(line.replace("[REDACTED_HOST_PATH]", "…"))).replace("*", "").replace("`", "")
+    let words: Vec<str> = []
+    for w in bare.split_whitespace() { words.push(address(below_roots(w))) }
+    std.text.join(words, " ")
+}
+
+/// A path without the root an agent on ZLO's own loop has it under: its workspace, or the folder its
+/// conversation works in.
+fn below_roots(word: str) -> str {
+    for root in ["/workspace/", "/project/"] { if word.starts_with(root) { return word[root.len()..word.len()].clone() } }
+    word.clone()
+}
+
+/// A path in backticks as the name it ends in, which may hold spaces.
+fn named(line: str) -> str {
+    let parts = line.split("`")
+    for i in 0..parts.len() {
+        if i % 2 == 0 || !(parts[i].starts_with("/") || parts[i].starts_with("~/")) { continue }
+        let end = after_last(parts[i].clone(), "/")
+        if end.contains(".") { parts[i] = end }
+    }
+    std.text.join(parts, "`")
+}
+
+fn after_last(s: str, sep: str) -> str {
+    let at = std.text.rfind(s, sep) catch { NotFound => return s.clone() }
+    s[at + sep.len()..s.len()].clone()
+}
+
+/// `[words](where)` as its words. A picture is no words at all.
+fn unlinked(line: str) -> str {
+    let out = ""
+    let rest = line.clone()
+    loop {
+        let open = rest.find("[") catch { NotFound => break }
+        let before = rest[0..open].clone()
+        let link = rest[open + 1..rest.len()].clone()
+        let mid: u64 = link.find("](") ?? link.len()
+        let end: u64 = if mid < link.len() { std.text.find_from(link, ")", mid + 2) ?? link.len() } else { link.len() }
+        let whole = end < link.len() && !link[0..mid].contains("[") && !link[0..mid].contains("]")
+        if !whole {
+            out.push(before)
+            out.push("[")
+            rest = link
+            continue
+        }
+        if before.ends_with("!") {
+            out.push(before[0..before.len() - 1])
+        } else {
+            out.push(before)
+            out.push(link[0..mid])
+        }
+        rest = link[end + 1..link.len()].clone()
+    }
+    out.push(rest)
+    out
+}
+
+/// A web address as its site, a long path as the file it ends in; the marks around it stay, and any
+/// other word is itself.
+fn address(word: str) -> str {
+    let core = std.text.trim_matches(word, "()<>\"'\u{201c}\u{201d},;:.!?")
+    let short = ""
+    if core.starts_with("https://") || core.starts_with("http://") {
+        let site = core[(core.find("//") ?? 0) + 2..core.len()].clone()
+        let to = site.len()
+        for i in 0..site.len() { if site.byte(i) == '/' || site.byte(i) == '?' || site.byte(i) == '#' { to = i; break } }
+        short = site[0..to].clone()
+        if short.starts_with("www.") { short = short[4..short.len()].clone() }
+    } else if (core.starts_with("/") || core.starts_with("~/")) && std.text.count(core, "/") > 2 {
+        let end = core.len()
+        while end > 0 && core.byte(end - 1) == '/' { end -= 1 }
+        short = after_last(core[0..end].clone(), "/").clone()
+    } else { return word.clone() }
+    let at = word.find(core) catch { NotFound => return word.clone() }
+    "${word[0..at]}$short${word[at + core.len()..word.len()]}"
+}
+
+fn is_stop(b: u8) -> bool { b == '.' || b == '!' || b == '?' }
+
+/// `words` in at most `max` characters: the whole sentences that fit, or, when not even one does, up
+/// to a word's end with "…" after the cut.
+pub fn clip(words: str, max: u64) -> str {
+    let to = zlo.client.words.char_start(words, max) ?? words.len()
+    if to == words.len() { return words.clone() }
+    let cut = words[0..to].clone()
+    let i = cut.len()
+    while i > max / 4 + 1 {
+        // Not the dot of "21.12.", of "e.g. two" or of "No. 3".
+        if is_stop(cut.byte(i - 1)) && starts_sentence(cut, i) { return cut[0..i].clone() }
+        i -= 1
+    }
+    let end = std.text.rfind(cut, " ") ?? cut.len()
+    if end <= max / 2 { end = cut.len() }
+    while end > 0 && (cut.byte(end - 1) == ',' || cut.byte(end - 1) == ';' || cut.byte(end - 1) == ':' || cut.byte(end - 1) == '.') { end -= 1 }
+    "${cut[0..end]}…"
+}
+
+/// A line up to a heading that was run into it. (A long answer comes with its line breaks gone, and
+/// where such a heading ends nobody can tell.)
+fn before_heading(line: str) -> str {
+    let from: u64 = 0
+    loop {
+        let at = std.text.find_from(line, " #", from) catch { NotFound => return line.clone() }
+        let before = line[0..at].clone()
+        let mark: u64 = at + 1
+        while mark < line.len() && line.byte(mark) == '#' { mark += 1 }
+        // One alone may be anything ("C # too"), unless a sentence ended.
+        let sure = mark > at + 2 || before.ends_with(".") || before.ends_with("!") || before.ends_with("?") || before.ends_with(":")
+        if sure && mark < line.len() && line.byte(mark) == ' ' && !before.trim().is_empty() { return before }
+        from = at + 2
+    }
+    line.clone()
+}
+
+/// The lines of `text` that state something, headings only when nothing else does.
+fn stated(text: str) -> Vec<str> {
+    let words: Vec<str> = []
+    let heading = ""
+    for raw in text.lines() {
+        match classify(before_heading(raw)) {
+            .Words(w) => { let said = plain(w); if !said.is_empty() { words.push(said) } }
+            .Heading(h) => if heading.is_empty() { heading = plain(h) }
+            .Skip => {}
+        }
+    }
+    if words.is_empty() && !heading.is_empty() { words.push(heading) }
+    words
+}
+
+/// One line of plain words for `text`: the first thing it states.
+pub fn brief(text: str) -> str {
+    let all = stated(text)
+    if all.is_empty() { "" } else { clip(all[0], BRIEF_MAX) }
+}
+
+/// The day something happened, as it follows "last at work": "today", "yesterday", "on Wednesday",
+/// "on 3 November". `zone_s` is how far the person's clock is ahead of the world's, in seconds.
+pub fn since_day(at: i64, now: i64, zone_s: i64) -> str {
+    let (then_day, today_day) = (day_of(at, zone_s), day_of(now, zone_s))
+    let d = today_day - then_day
+    if d <= 0 { return "today" }
+    if d == 1 { return "yesterday" }
+    let (then, today) = (std.time.civil_from_days(then_day), std.time.civil_from_days(today_day))
+    if d < 7 { return "on ${std.time.weekday_long(std.time.weekday(then))}" }
+    if then.year == today.year { "on ${then.day.to_u64()} ${std.time.month_long(then.month)}" } else { "in ${std.time.month_long(then.month)} ${then.year}" }
+}
+
+/// The day `ms` falls on where the person is, counted from 1970.
+pub fn day_of(ms: i64, zone_s: i64) -> i64 {
+    let s = ms / 1000 + zone_s
+    if s >= 0 { s / 86_400 } else { (s - 86_399) / 86_400 }
+}
+
+/// `text` told aloud: its first sentence, and what follows it.
+pub fn told(text: str) -> (str, Option<str>) {
+    let all = std.text.join(stated(text), " ")
+    for i in 13u64..std.num.max<u64>(all.len(), 13) {
+        // Not the dot of "21.12.", of "e.g. two" or of "No. 3".
+        if is_stop(all.byte(i - 1)) && starts_sentence(all, i) {
+            let rest = clip(all[i..all.len()].trim(), GIST_MAX)
+            return (clip(all[0..i].clone(), LEAD_MAX), filled(rest))
+        }
+    }
+    (clip(all, LEAD_MAX), .None)
+}
+
+/// A short paragraph of plain words for `text`: what it states, run together, for the lines under a
+/// hovered name and a sheet's headline.
+pub fn gist(text: str) -> str { clip(std.text.join(stated(text), " "), GIST_MAX) }

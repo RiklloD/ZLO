@@ -1,0 +1,63 @@
+/// What the page is made of besides the garden: one scale of type, the signal inks, and the pane of
+/// smoked glass everything read at length lies on. Every size, weight and line height of the page's
+/// chrome is one of the seven below.
+namespace zlo.mission.optics
+
+/// A pane's corner, and a control's on it.
+pub const PANEL_RADIUS: f32 = 18.0
+pub const CONTROL_RADIUS: f32 = 9.0
+
+fn set(ink: ui.Color, pt: f32, face: u8, line: f32) -> zlo.kit.Type { zlo.kit.Type { pt, face, ink, line } }
+
+/// The one name a pane is about.
+pub fn title(p: zlo.kit.Palette) -> zlo.kit.Type { set(p.text, 25.0, zlo.kit.SANS_SEMIBOLD, 30.0) }
+/// A question, or the one thing being done right now.
+pub fn lead(p: zlo.kit.Palette) -> zlo.kit.Type { set(p.text, 18.0, zlo.kit.SANS_SEMIBOLD, 25.0) }
+/// What is read at length.
+pub fn reading(p: zlo.kit.Palette) -> zlo.kit.Type { set(p.text, 15.0, zlo.kit.SANS, 23.0) }
+/// A name in a list.
+pub fn name(p: zlo.kit.Palette) -> zlo.kit.Type { set(p.text, 14.0, zlo.kit.SANS_MEDIUM, 19.0) }
+/// What a name is, does or found: the line under it, a word to press.
+pub fn line(p: zlo.kit.Palette) -> zlo.kit.Type { set(p.text, 13.0, zlo.kit.SANS, 18.0) }
+/// `line` for a word that is pressed.
+pub fn word(p: zlo.kit.Palette) -> zlo.kit.Type { set(p.text, 13.0, zlo.kit.SANS_MEDIUM, 18.0) }
+/// A time, a key, a heading over a group.
+pub fn small(p: zlo.kit.Palette) -> zlo.kit.Type { set(p.text, 12.0, zlo.kit.SANS, 16.0) }
+
+/// The signal pigments keep their meaning across editor themes: ZLO's own, whatever the theme.
+fn studio(p: zlo.kit.Palette) -> zlo.kit.ThemeSeed { zlo.kit.theme_for(if p.light { zlo.kit.DEFAULT_LIGHT_THEME } else { zlo.kit.DEFAULT_THEME }, p.light) }
+
+/// Red: broken, and nothing else.
+pub fn crimson(p: zlo.kit.Palette) -> ui.Color { zlo.kit.rgb(studio(p).danger) }
+/// Pale lime by night, deep olive-lime by day: it waits on the person, and nothing else.
+pub fn orange(p: zlo.kit.Palette) -> ui.Color { zlo.kit.rgb(studio(p).warning) }
+
+/// The plain wash of a control on glass, at rest and under the pointer.
+pub fn wash(p: zlo.kit.Palette) -> zlo.kit.Wash { zlo.kit.Wash { ink: p.text, alpha: if p.light { 0.055 } else { 0.075 } } }
+pub fn wash_hover(p: zlo.kit.Palette) -> zlo.kit.Wash { zlo.kit.Wash { ink: p.text, alpha: if p.light { 0.10 } else { 0.14 } } }
+
+/// The colour of the glass itself, with nothing behind it.
+pub fn glass_ink(p: zlo.kit.Palette) -> ui.Color {
+    if p.light { zlo.kit.mix(p.bg, zlo.kit.rgb(0xfffdf7), 0.65) } else { zlo.kit.mix(p.bg, zlo.kit.rgb(0x1f1a14), 0.45) }
+}
+
+/// The hues a profile's name can pick, in degrees; the first is the one grey. The same table as the
+/// inbox's marks.
+priv const HUES: [f32; 18] = [261.325, 22.216, 55.934, 84.429, 91.936, 128.850, 151.711, 163.223, 181.912, 211.530, 232.661, 254.624, 276.935, 293.541, 305.504, 322.160, 349.761, 13.428]
+
+/// The colour a profile's name picks, as its hue in radians and how much of it there is (0 for the
+/// one grey, 1 for the rest): what the planets are glazed with.
+pub fn profile_hue(display_name: str) -> (f32, f32) {
+    let key = std.text.lower(display_name.trim())
+    if key.is_empty() { key = "project" }
+    let h: u32 = 0
+    for c in key.chars() { h = (h * 31 + c) % 18 }
+    let ix = h.to_u64()
+    (HUES[ix] * 0.017453292, if ix == 0 { 0.0 } else { 1.0 })
+}
+
+/// The colour of a planet as a flat mark elsewhere in the page.
+pub fn tint(hue: f32, much: f32) -> ui.Color {
+    let c = 0.09 * much + 0.008
+    zlo.kit.from_oklab(zlo.kit.Oklab { l: 0.62, a: c * std.f32.cos(hue), b: c * std.f32.sin(hue) }, 1.0)
+}
