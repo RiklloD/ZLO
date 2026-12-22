@@ -2,7 +2,7 @@ schema_version = "reborn.extension_manifest.v3"
 id = "gmail"
 name = "Gmail"
 version = "0.2.0"
-description = "First-party Gmail capabilities for Reborn."
+description = "Read, send, draft, answer and trash mail in Gmail."
 trust = "first_party_requested"
 
 [runtime]

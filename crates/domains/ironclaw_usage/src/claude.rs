@@ -236,7 +236,7 @@ impl ClaudeAccount {
     async fn fetch_endpoint(&self, egress: &dyn NetworkHttpEgress, now_ms: i64) -> Fetched {
         let token = match self.token(now_ms).await {
             Ok(Some(token)) => token,
-            Ok(None) => return Fetched::NotConfigured("Not logged in on this Mac.".to_string()),
+            Ok(None) => return Fetched::NotConfigured("Not logged in on this computer.".to_string()),
             Err(reason) => return Fetched::Error(reason),
         };
         if token.expires_at.is_some_and(|at| at <= now_ms) {

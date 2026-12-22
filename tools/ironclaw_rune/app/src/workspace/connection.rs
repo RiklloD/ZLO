@@ -277,7 +277,7 @@ pub(super) fn friendly_unreachable(message: &str, runs_local: bool) -> String {
         )
     } else {
         format!(
-            "{message}\n\n\"Run agents on {THIS_COMPUTER}\" is off in Settings → Computers, so ZLO does not start it. \
+            "{message}\n\n\"Run ZLO on {THIS_COMPUTER}\" is off in Settings → Computers, so ZLO does not start it. \
              Start `zlo serve` yourself, turn the switch on, or pick another computer."
         )
     }

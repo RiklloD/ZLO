@@ -200,9 +200,18 @@ pub fn empty_state(p: &Palette, msg: impl Into<String>) -> El {
     row()
         .transition(motion::fade())
         .w_full()
+        .px(24.)
         .py(48.)
         .justify_center()
-        .child(para(msg, SM, p.text_muted).align(rune::Align::Center))
+        // Held to a line's width: a long one wraps instead of running off
+        // both sides of the page.
+        .child(
+            col()
+                .key("empty-words")
+                .min_w(0.)
+                .max_w(520.)
+                .child(para(msg, SM, p.text_muted).align(rune::Align::Center)),
+        )
 }
 
 /// A request's error in danger red. It wipes open from its top and fades

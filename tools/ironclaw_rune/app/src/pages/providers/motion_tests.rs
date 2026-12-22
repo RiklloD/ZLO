@@ -194,3 +194,22 @@ pub(crate) fn frames_over(rt: &mut Runtime<State>, secs: f64) -> usize {
     }
     frames
 }
+
+/// Automations' empty line ran off both sides of the page, cut at each end.
+#[test]
+fn a_long_empty_line_wraps_inside_the_page() {
+    let mut rt = runtime_sized(crate::pages::hooks::fixture_hooks, (980., 700.));
+    rt.update(|s, _| {
+        s.page = crate::state::Page::Automations;
+        s.pages.automations = Default::default();
+        s.pages.automations.loaded = true;
+    });
+    frames(&mut rt, 60);
+    let page = rect(&rt, "automations-empty");
+    let words = rect(&rt, "empty-words");
+    assert!(
+        words[0] >= page[0] && words[0] + words[2] <= page[0] + page[2],
+        "{words:?}"
+    );
+    assert!(words[3] > 30., "on more than one line: {words:?}");
+}

@@ -281,8 +281,8 @@ fn failed(s: &State, p: &Palette, k: &Kit, message: &str, retry_in: Option<u64>)
             )
             .children(local_off.then(|| {
                 rune_kit::Button::new(zlo_client::mac_or!(
-                    "Run agents on this Mac",
-                    "Run agents on this computer"
+                    "Run ZLO on this Mac",
+                    "Run ZLO on this computer"
                 ))
                 .icon(&icons::MONITOR)
                 .help(zlo_client::mac_or!(

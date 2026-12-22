@@ -10,8 +10,7 @@ use rune_kit::Kit;
 use zlo_client::ClientError;
 use zlo_client::product_wire::{
     RebornOperatorCommandPlaneResponse, RebornOperatorServiceLifecycleAction,
-    RebornOperatorStatusCheck, RebornOperatorStatusState, RebornServiceLifecycleResponse,
-    RebornServiceLifecycleState,
+    RebornOperatorStatusState, RebornServiceLifecycleResponse, RebornServiceLifecycleState,
 };
 
 use super::{confirm_row, diagnostic_row, notice_line, section_title};
@@ -125,6 +124,7 @@ fn render_readiness(s: &State, k: &Kit) -> El {
             None => spinner(k),
         };
     };
+    let (overall, lines) = super::words::lines(&report.checks);
     card(p)
         .key("readiness")
         .child(
@@ -133,13 +133,13 @@ fn render_readiness(s: &State, k: &Kit) -> El {
                 .gap(8.)
                 .center_y()
                 .child(text("Overall").font(body_semibold()).color(p.text).grow(1.))
-                .child(state_tag(s, report.overall))
+                .child(state_tag(s, overall))
                 .child(muted(
                     p,
                     format!("checked {}", jobs::ago(report.generated_at)),
                 )),
         )
-        .children(report.checks.iter().map(|c| check_row(s, c)))
+        .children(lines.iter().map(|line| check_row(s, line)))
 }
 
 fn render_service(s: &State, k: &Kit) -> El {
@@ -166,7 +166,7 @@ fn render_service(s: &State, k: &Kit) -> El {
                     .grow(1.)
                     .min_w(0.)
                     .child(text("Backend service").font(body_semibold()).color(p.text))
-                    .child(muted(p, format!("Gateway answering at {base_url}"))),
+                    .child(muted(p, format!("Answers at {base_url}"))),
             )
             .child(outlined_tag(p, Tone::Success, "Running"))
             .child(
@@ -185,20 +185,21 @@ fn render_service(s: &State, k: &Kit) -> El {
             ),
     );
     if let Some(svc) = &panel.service {
+        // It answers, so it runs; stopped is only what the system's own
+        // service list says, when ZLO or a terminal started it.
         let mut reported = col().w_full().gap(2.).child(muted(
             p,
-            format!(
-                "Service manager reports: {} ({})",
-                service_label(svc.state),
-                svc.message
-            ),
+            match svc.state {
+                RebornServiceLifecycleState::Stopped | RebornServiceLifecycleState::Unknown => {
+                    "Started by ZLO or from a terminal, not by the system.".to_string()
+                }
+                state => format!(
+                    "The system's service list says: {} ({})",
+                    service_label(state),
+                    svc.message
+                ),
+            },
         ));
-        if svc.state != RebornServiceLifecycleState::Running {
-            reported = reported.child(muted(
-                p,
-                "This gateway is answering, so it runs, probably outside the service manager (`zlo serve` in a terminal).",
-            ));
-        }
         if let Some(r) = &svc.remediation {
             reported = reported.child(muted(p, r.clone()));
         }
@@ -272,15 +273,15 @@ fn render_diagnostics(s: &State, k: &Kit) -> El {
     c
 }
 
-fn check_row(s: &State, c: &RebornOperatorStatusCheck) -> El {
+fn check_row(s: &State, c: &super::words::Line) -> El {
     let p = &s.palette;
     let mut info = col()
         .grow(1.)
         .min_w(0.)
         .gap(2.)
-        .child(text(c.id.replace('_', " ")).font(sm_medium()).color(p.text))
-        .child(muted(p, c.summary.clone()));
-    if let Some(r) = &c.remediation {
+        .child(text(c.name.clone()).font(sm_medium()).color(p.text))
+        .child(muted(p, c.says.clone()));
+    if let Some(r) = &c.fix {
         info = info.child(muted(p, r.clone()));
     }
     col()
@@ -294,7 +295,7 @@ fn check_row(s: &State, c: &RebornOperatorStatusCheck) -> El {
                 .items_start()
                 .py(4.)
                 .child(info)
-                .child(state_tag(s, c.status)),
+                .child(state_tag(s, c.state)),
         )
 }
 

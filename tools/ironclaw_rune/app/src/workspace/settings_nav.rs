@@ -268,7 +268,10 @@ pub const GROUPS: &[(&str, &[NavPage])] = &[
                 page: Page::Permissions,
                 icon: &i::CIRCLE_CHECK,
                 label: "Permissions",
-                blurb: "What tools may do without asking, and which folders ZLO may use.",
+                blurb: zlo_client::mac_or!(
+                    "What tools may do without asking, and which folders ZLO may use.",
+                    "What tools may do without asking."
+                ),
                 finds: &[
                     "Approve tools automatically",
                     "Auto-approve",
@@ -334,7 +337,7 @@ pub const GROUPS: &[(&str, &[NavPage])] = &[
                 ),
                 finds: &[
                     zlo_client::mac_or!("This Mac", "This computer"),
-                    zlo_client::mac_or!("Run agents on this Mac", "Run agents on this computer"),
+                    zlo_client::mac_or!("Run ZLO on this Mac", "Run ZLO on this computer"),
                     zlo_client::mac_or!(
                         "Let my other devices use this Mac",
                         "Let my other devices use this computer"

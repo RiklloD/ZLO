@@ -1102,7 +1102,7 @@ pub(crate) fn updates_card(s: &State, k: &Kit) -> El {
             crate::workspace::shell::update_everything::open,
         ));
     }
-    let mut card_el = col().w_full().padding(16.).gap(10.).child(
+    let card_el = col().w_full().padding(16.).gap(10.).child(
         row()
             .w_full()
             .gap(12.)
@@ -1110,12 +1110,6 @@ pub(crate) fn updates_card(s: &State, k: &Kit) -> El {
             .child(muted(p, note).grow(1.))
             .child(row().gap(6.).center_y().children(buttons)),
     );
-    if u.rows
-        .values()
-        .any(|r| *r == RowState::NotSetUp { can_enable: false })
-    {
-        card_el = card_el.child(styled(updates::ENABLE_HINT, MONO_XS, p.text_muted).wrap());
-    }
     let mut machines: Vec<(String, String)> = Vec::new();
     if !s.remote.app_only {
         machines.push((THIS_MAC.to_string(), crate::system::this_computer_label()));
@@ -1183,7 +1177,17 @@ fn update_line(s: &State, k: &Kit, key: &str) -> Option<El> {
         .px(16.)
         .pb(12.)
         .key(format!("update-{key}"))
-        .child(styled(state.label(), xs(), ink).wrap().grow(1.).min_w(0.));
+        .child(
+            col()
+                .grow(1.)
+                .min_w(0.)
+                .gap(4.)
+                .child(styled(state.label(), xs(), ink).wrap())
+                .children(
+                    (*state == RowState::NotSetUp { can_enable: false })
+                        .then(|| styled(updates::ENABLE_COMMAND, MONO_XS, p.text)),
+                ),
+        );
     if *state == (RowState::NotSetUp { can_enable: true }) {
         let key = key.to_string();
         line = line.child(press_button(

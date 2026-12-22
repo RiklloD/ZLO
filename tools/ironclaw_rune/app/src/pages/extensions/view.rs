@@ -523,9 +523,13 @@ fn render_installed(s: &State, k: &Kit, ix: usize, e: &InstalledExtension) -> El
         .child(head)
         .child(
             text(format!(
-                "{} · {} tools{}",
-                e.runtime,
-                e.tools.len(),
+                "{}{}{}",
+                if e.runtime == "mcp" {
+                    "MCP server · "
+                } else {
+                    ""
+                },
+                crate::remote::everything::count(e.tools.len(), "tool"),
                 e.version
                     .as_deref()
                     .map(|v| format!(" · v{v}"))
@@ -588,7 +592,11 @@ fn render_catalog(s: &State, k: &Kit, ix: usize, entry: &RebornExtensionRegistry
                                 .wrap(),
                         ),
                 )
-                .child(outlined_tag(p, Tone::Secondary, entry.runtime.clone()))
+                // How the others run is ZLO's business, not the person's.
+                .children(
+                    (entry.runtime == "mcp")
+                        .then(|| outlined_tag(p, Tone::Secondary, "MCP server")),
+                )
                 .child(
                     loading(
                         button_sized("Install", Look::Outline, Size::Small)

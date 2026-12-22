@@ -775,9 +775,9 @@ pub fn set_run_local(s: &mut State, on: bool) {
         s.remote.tag = super::ConnTag::default();
         s.conn = crate::state::Conn::Failed {
             message: zlo_client::mac_or!(
-                "\"Run agents on this Mac\" is off. Turn it back on here, \
+                "\"Run ZLO on this Mac\" is off. Turn it back on here, \
                       or start `zlo serve` yourself and try again.",
-                "\"Run agents on this computer\" is off. Turn it back on here, \
+                "\"Run ZLO on this computer\" is off. Turn it back on here, \
                       or start `zlo serve` yourself and try again."
             )
             .into(),

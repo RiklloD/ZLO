@@ -67,7 +67,7 @@ pub const POLL: Duration = Duration::from_secs(60);
 
 /// How to turn self-update on, for a computer ZLO cannot turn it on for
 /// (it was not built from a source checkout that is still there).
-pub const ENABLE_HINT: &str = "Where \"Turn on\" is not offered, run on that computer:  zlo update enable --repo /path/to/checkout";
+pub const ENABLE_COMMAND: &str = "zlo update enable --repo ~/ZLO";
 
 /// What one computer's row says about updates.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -171,7 +171,8 @@ impl RowState {
             ),
             Self::NotSetUp { can_enable: true } => "Updates are off".into(),
             Self::NotSetUp { can_enable: false } => {
-                "Updates are off (run `zlo update enable` there)".into()
+                "Updates are off. To turn them on, run this on it, with the folder its code is in."
+                    .into()
             }
             Self::Downloading(step) => format!("Downloading… {step}"),
             Self::Downloaded(_) => "Update downloaded · restart to install".into(),

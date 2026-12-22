@@ -40,10 +40,10 @@ pub fn hook_catalog(
         points: vec!["after_turn".to_string()],
         enabled: memory_upkeep_wired,
         note: Some(if memory_upkeep_wired {
-            "Runs the memory provider's curation pass every few completed turns.".to_string()
+            "Tidies what ZLO remembers every few finished turns.".to_string()
         } else {
-            "Off: the bound memory provider declares no upkeep pass, or \
-             [memory].curation_interval_turns is not set."
+            "Off: this memory keeps itself tidy without it, or `curation_interval_turns` \
+             under [memory] in the config is not set."
                 .to_string()
         }),
     }];

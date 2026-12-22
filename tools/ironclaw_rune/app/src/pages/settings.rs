@@ -344,12 +344,12 @@ fn render_thread_details(s: &State, k: &Kit) -> El {
             )
         })
         .collect();
-    let reset = button_xs("Reset to default", Btn::Outline)
+    let reset = button_xs("Reset", Btn::Outline)
         .disabled(v.is_default())
         .on_press(|s: &mut State| s.update_prefs(|p| p.thread_details_items.clear()))
         .build(k)
         .key("thread-details-reset");
-    rows.push(setting_row(p, "Reset to default", None, reset));
+    rows.push(setting_row(p, "Back to what ZLO shows at first", None, reset));
     rows_card(p, rows)
 }
 

@@ -31,10 +31,41 @@ fn source_label(source: HookSource) -> &'static str {
 
 fn trust_label(trust: HookTrustClassView) -> &'static str {
     match trust {
-        HookTrustClassView::Builtin => "builtin trust",
+        HookTrustClassView::Builtin => "part of ZLO",
         HookTrustClassView::Trusted => "trusted",
-        HookTrustClassView::Installed => "installed (restricted)",
-        HookTrustClassView::SelfAuthored => "self-authored (observe only)",
+        HookTrustClassView::Installed => "restricted",
+        HookTrustClassView::SelfAuthored => "only watches",
+    }
+}
+
+/// When it runs: `after_turn` → "after each turn".
+fn moments(points: &[String]) -> String {
+    points
+        .iter()
+        .map(|point| {
+            let words = point.replace(['_', '.'], " ").replace("capability", "tool");
+            match words.split_once(' ') {
+                Some((when @ ("before" | "after"), what)) => format!("{when} each {what}"),
+                _ => words,
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Whether hooks run at all, and where that is set: ZLO's backend reads it
+/// as it starts, so this page only tells.
+fn switches(on: bool, others: bool) -> &'static str {
+    match (on, others) {
+        (false, _) => {
+            "Hooks from plugins and skills are off. To turn them on, start ZLO's backend with \
+             HOOKS_ENABLED=true and HOOKS_THIRD_PARTY_ENABLED=true."
+        }
+        (true, false) => {
+            "Trusted hooks run. To run those of plugins too, start ZLO's backend with \
+             HOOKS_THIRD_PARTY_ENABLED=true."
+        }
+        (true, true) => "Hooks run, those of plugins too.",
     }
 }
 
@@ -64,25 +95,22 @@ pub fn refresh(s: &mut State) {
 fn render_hook(s: &State, k: &Kit, hook: &HookCatalogEntry) -> El {
     let p = &s.palette;
     let _ = k;
-    let meta = format!(
-        "{} · {} · {}{}",
-        source_label(hook.source),
-        trust_label(hook.trust_class),
-        if hook.points.is_empty() {
-            "no hook point".to_string()
-        } else {
-            hook.points.join(", ")
-        },
-        hook.owner
-            .as_deref()
-            .map(|owner| format!(" · {owner}"))
-            .unwrap_or_default()
-    );
+    // ZLO's own say once that they are its own; another's says whose it is.
+    let mut meta = match hook.trust_class {
+        HookTrustClassView::Builtin => vec!["Part of ZLO".to_string()],
+        trust => vec![source_label(hook.source).into(), trust_label(trust).into()],
+    };
+    if hook.source != HookSource::Builtin {
+        meta.extend(hook.owner.clone());
+    }
+    if !hook.points.is_empty() {
+        meta.push(format!("runs {}", moments(&hook.points)));
+    }
+    let meta = meta.join(" · ");
     let mut info = col()
         .grow(1.)
         .min_w(0.)
         .child(text(hook.name.clone()).font(sm_medium()).color(p.text))
-        .child(text(hook.id.clone()).font(xs()).color(p.text_muted))
         .child(text(meta).font(xs()).color(p.text_muted).wrap());
     if let Some(note) = &hook.note {
         info = info.child(text(note.clone()).font(xs()).color(p.text_muted).wrap());
@@ -116,13 +144,10 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El
     let content = match &h.catalog {
         None => spinner(k).key("hooks-loading").transition(motion::fade()),
         Some(catalog) => {
-            let on_off = |b: bool| if b { "on" } else { "off" };
             let mut c = col().w_full().child(
-                text(format!(
-                    "Hook framework {} (HOOKS_ENABLED); third-party hooks {} \
-                     (HOOKS_THIRD_PARTY_ENABLED). Read-only: these switches are boot settings.",
-                    on_off(catalog.framework_enabled),
-                    on_off(catalog.third_party_enabled),
+                text(switches(
+                    catalog.framework_enabled,
+                    catalog.third_party_enabled,
                 ))
                 .font(sm())
                 .color(p.text_muted)

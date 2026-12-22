@@ -68,15 +68,23 @@ const OTHER: &str = "Other built-in tools";
 /// Sort key and title of a tool's group: built-in groups in `GROUPS` order,
 /// then extensions by name, then the rest.
 fn group_of(id: &str) -> (usize, String) {
+    let by_word = |word: &str| {
+        GROUPS
+            .iter()
+            .position(|(_, words)| words.contains(&word))
+            .map_or((usize::MAX, OTHER.to_string()), |ix| {
+                (ix, GROUPS[ix].0.to_string())
+            })
+    };
     match id.split_once('.') {
         Some(("builtin", name)) => {
             let word = name.split('_').next().unwrap_or(name);
-            GROUPS
-                .iter()
-                .position(|(_, words)| words.contains(&word))
-                .map_or((usize::MAX, OTHER.to_string()), |ix| {
-                    (ix, GROUPS[ix].0.to_string())
-                })
+            by_word(word)
+        }
+        // ZLO's own, under its internal name: `ironclaw.memory.search`.
+        Some(("ironclaw", name)) => {
+            let word = name.split(['.', '_']).next().unwrap_or(name);
+            by_word(word)
         }
         Some((prefix, _)) => (GROUPS.len(), humanize(prefix)),
         None => (usize::MAX, OTHER.to_string()),
@@ -449,6 +457,7 @@ mod tests {
         assert_eq!(group_of("builtin.apply_patch").1, "Files and documents");
         assert_eq!(group_of("builtin.extension_install").1, "Extensions");
         assert_eq!(group_of("builtin.zzz_unknown").1, OTHER);
+        assert_eq!(group_of("ironclaw.memory.search").1, "Memory and skills");
         assert_eq!(group_of("slack.send_message").1, "Slack");
         assert_eq!(humanize("builtin.apply_patch"), "Apply patch");
     }

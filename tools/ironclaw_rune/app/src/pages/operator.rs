@@ -16,6 +16,7 @@ mod logs;
 mod motion_tests;
 mod setup;
 mod status;
+mod words;
 
 use crate::pages::common::controls::{header_with, muted, refresh_icon};
 use crate::pages::common::ts::{body_semibold, sm};

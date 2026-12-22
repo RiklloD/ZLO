@@ -213,7 +213,7 @@ fn wiki_card(s: &State, k: &Kit) -> Option<El> {
         (
             "Knowledge wiki",
             format!(
-                "{} page{} under wiki/. Agents keep it current (Karpathy's LLM wiki):                  they file sources, update entity and concept pages, and log every change.",
+                "{} page{} under wiki/. Agents keep it current (Karpathy's LLM wiki): they file sources, update entity and concept pages, and log every change.",
                 wiki.pages,
                 if wiki.pages == 1 { "" } else { "s" }
             ),
@@ -221,7 +221,7 @@ fn wiki_card(s: &State, k: &Kit) -> Option<El> {
     } else {
         (
             "Knowledge wiki (not built yet)",
-            "Build a wiki in local memory that your agents maintain: sources, people,              projects and ideas as linked pages, with an index and a log."
+            "Build a wiki in local memory that your agents maintain: sources, people, projects and ideas as linked pages, with an index and a log."
                 .to_string(),
         )
     };
