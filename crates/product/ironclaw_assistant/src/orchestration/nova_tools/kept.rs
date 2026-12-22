@@ -3,7 +3,7 @@
 //! starts while it is off, Nova still knows its work as it last was, and
 //! which project words left for it are meant for.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use std::time::Duration;
 
@@ -11,15 +11,18 @@ use ironclaw_host_api::ids::ThreadId;
 use ironclaw_orchestrator::engine::Engine;
 use ironclaw_orchestrator::model::{Millis, now_ms};
 use ironclaw_product_contracts::environment_access::PeerLinkAccess;
-use serde::{Deserialize, Serialize};
+use serde::de::DeserializeOwned;
 use tokio::sync::OnceCell;
 
 use super::desk::{Found, NovaState, ProjectView, holds, projects};
 use super::garden::read_state;
 use super::words::names_thread;
 
-/// Where it is kept over a restart (`Store::meta`).
-const KEY: &str = "mission_seen";
+/// Where the maps are kept over a restart (`Store::meta`): written when one
+/// changed, as they are long.
+const MAPS: &str = "mission_seen";
+/// When each computer last answered, written at every look.
+const TIMES: &str = "mission_seen_at";
 /// How long one computer may take when nobody waits for it.
 const LOOK_WAIT: Duration = Duration::from_secs(20);
 
@@ -28,6 +31,8 @@ pub(super) struct Memory {
     known: Arc<StdMutex<HashMap<String, Remembered>>>,
     /// What the last run of ZLO kept has been read.
     read: Arc<OnceCell<()>>,
+    /// The maps as they are on disk.
+    written: Arc<StdMutex<String>>,
 }
 
 #[derive(Clone, Default)]
@@ -35,12 +40,6 @@ pub(super) struct Remembered {
     pub state: Option<(Box<NovaState>, Millis)>,
     /// When it last left Nova waiting.
     pub silent_at: Option<Millis>,
-}
-
-#[derive(Serialize, Deserialize)]
-struct Page {
-    at: Millis,
-    state: Box<NovaState>,
 }
 
 impl Memory {
@@ -71,49 +70,76 @@ impl Memory {
     }
 
     async fn load(&self, engine: &Engine) {
-        let raw = match engine.store().meta(KEY).await {
-            Ok(raw) => raw.unwrap_or_default(),
-            Err(error) => {
-                tracing::debug!(%error, "what linked computers last showed is unreadable");
-                return;
+        let maps: HashMap<String, Box<NovaState>> = read_kept(engine, MAPS).await;
+        let times: HashMap<String, Millis> = read_kept(engine, TIMES).await;
+        for (environment_id, state) in maps {
+            if let Some(at) = times.get(&environment_id) {
+                self.change(&environment_id, |known| {
+                    known.state.get_or_insert((state, *at));
+                });
             }
-        };
-        if raw.is_empty() {
-            return;
-        }
-        match serde_json::from_str::<HashMap<String, Page>>(&raw) {
-            Ok(pages) => {
-                for (environment_id, page) in pages {
-                    self.change(&environment_id, |known| {
-                        known.state.get_or_insert((page.state, page.at));
-                    });
-                }
-            }
-            // An older ZLO's: the next look replaces it.
-            Err(error) => tracing::debug!(%error, "kept maps not understood"),
         }
     }
 
     /// Keep what is known of `linked`, and forget every other computer.
     async fn save(&self, engine: &Engine, linked: &[String]) {
-        let pages: HashMap<String, Page> = {
+        let (maps, times) = {
             let mut map = self.known.lock().unwrap_or_else(PoisonError::into_inner);
             map.retain(|id, _| linked.contains(id));
-            map.iter()
-                .filter_map(|(id, known)| {
-                    let (state, at) = known.state.clone()?;
-                    Some((id.clone(), Page { at, state }))
-                })
-                .collect()
+            let kept = map
+                .iter()
+                .filter_map(|(id, known)| Some((id, known.state.as_ref()?)));
+            // Sorted, so the same maps read the same.
+            let maps: BTreeMap<&String, &NovaState> = kept
+                .clone()
+                .map(|(id, (state, _))| (id, &**state))
+                .collect();
+            let times: BTreeMap<&String, Millis> = kept.map(|(id, (_, at))| (id, *at)).collect();
+            (serde_json::to_string(&maps), serde_json::to_string(&times))
         };
-        let kept = match serde_json::to_string(&pages) {
-            Ok(raw) => engine.store().set_meta(KEY, &raw).await,
-            Err(error) => Err(error.into()),
+        let (maps, times) = match (maps, times) {
+            (Ok(maps), Ok(times)) => (maps, times),
+            (Err(error), _) | (_, Err(error)) => {
+                tracing::debug!(%error, "what linked computers show did not encode");
+                return;
+            }
         };
-        if let Err(error) = kept {
+        let changed = *self.written.lock().unwrap_or_else(PoisonError::into_inner) != maps;
+        let mut wrote = Ok(());
+        if changed {
+            wrote = engine.store().set_meta(MAPS, &maps).await;
+        }
+        if wrote.is_ok() {
+            *self.written.lock().unwrap_or_else(PoisonError::into_inner) = maps;
+            wrote = engine.store().set_meta(TIMES, &times).await;
+        }
+        if let Err(error) = wrote {
             tracing::debug!(%error, "what linked computers show was not kept");
         }
     }
+}
+
+/// What is kept under `key`; nothing when it is not there, or an older ZLO's
+/// that the next look replaces.
+async fn read_kept<T: DeserializeOwned + Default>(engine: &Engine, key: &str) -> T {
+    match engine.store().meta(key).await {
+        Ok(Some(raw)) => serde_json::from_str(&raw).unwrap_or_else(|error| {
+            tracing::debug!(%error, key, "what linked computers last showed is not understood");
+            T::default()
+        }),
+        Ok(None) => T::default(),
+        Err(error) => {
+            tracing::debug!(%error, key, "what linked computers last showed is unreadable");
+            T::default()
+        }
+    }
+}
+
+/// A map without what changes by the second, which is no news.
+fn settled(mut state: Box<NovaState>) -> Box<NovaState> {
+    state.map.revision = 0;
+    state.load = None;
+    state
 }
 
 /// Look at every linked computer that lets Nova see its work, and keep it.
@@ -138,7 +164,7 @@ pub(super) async fn look_around(engine: &Arc<Engine>, memory: &Memory) {
             let read = read_state(engine, &thread, id, true);
             match tokio::time::timeout(LOOK_WAIT, read).await {
                 Ok(Ok(state)) => {
-                    memory.keep(id, state);
+                    memory.keep(id, settled(state));
                     true
                 }
                 Ok(Err(_)) | Err(_) => false,

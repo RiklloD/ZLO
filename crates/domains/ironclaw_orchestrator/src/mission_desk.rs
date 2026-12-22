@@ -46,7 +46,7 @@ pub trait MissionDesk: Send + Sync {
 }
 
 /// How often the linked computers are looked at with nobody asking.
-const LOOK_AROUND_MS: Millis = 5 * 60 * 1000;
+const LOOK_AROUND_MS: Millis = 2 * 60 * 1000;
 
 impl Engine {
     /// Plug in Mission Control (first call wins).
