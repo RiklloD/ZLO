@@ -560,7 +560,7 @@ fn anchors(setting: &str) -> [String; 2] {
 pub fn open(s: &mut State, page: Page, setting: Option<&str>, tx: &mut Tx) {
     super::show(s, page);
     for way in setting.into_iter().flat_map(anchors) {
-        tx.scroll_into_view(way);
+        tx.scroll_center(way);
     }
 }
 
