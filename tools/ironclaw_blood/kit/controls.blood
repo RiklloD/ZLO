@@ -215,3 +215,13 @@ pub fn activity_line<M>(mut v: ui.View<M>, l: Look, key: str, glyph: str, title:
         }
     }
 }
+
+/// Points right while folded and down while open.
+pub fn chevron<M>(mut v: ui.View<M>, key: str, open: bool, size: f32, ink: ui.Color) { icon(mut v, key, if open { glyphs.CHEVRON_DOWN } else { glyphs.CHEVRON_RIGHT }, size, ink) }
+
+/// Whether `text` holds `wanted`, whatever their case.
+pub fn has_fold(text: str, wanted: str) -> bool {
+    if wanted.is_empty() { return true }
+    let _ = std.text.find_fold_from(text, wanted, 0) catch { std.NotFound => return false }
+    true
+}

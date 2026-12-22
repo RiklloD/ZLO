@@ -25,6 +25,7 @@ pub fn run(mut s: zlo.State, client: Option<zlo.client.Client>, assets: str, sho
         defer live.drain_with { move l => l.close() }
         let turns: u64 = 0
         let quit = false
+        if !s.fixture { zlo.on(mut s, .General(.Started)) }
         if client is .Some(_) { zlo.on(mut s, .Link(.Try)) }
         while !quit && r.next(mut s,
             { s, mut sh => declare(s, mut sh, wake) },
@@ -120,7 +121,14 @@ fn declare(s: zlo.State, mut sh: ui.app.Shell<u8, zlo.Msg>, wake: zlo.host.Wake)
 
 fn tick(mut s: zlo.State, now_ns: u64) needs { std.sys.Clock } {
     s.now_ns = now_ns
-    if !(s.fixture && s.wall_ms != 0) { s.wall_ms = std.sys.Clock.wall().ns / 1_000_000 }
+    if !(s.fixture && s.wall_ms != 0) {
+        let before = s.wall_ms
+        s.wall_ms = std.sys.Clock.wall().ns / 1_000_000
+        // The zone changes with the seasons and on a journey: asked for once a quarter of an hour.
+        if before == 0 || s.wall_ms / 900_000 != before / 900_000 {
+            s.zone_ms = (std.sys.Clock.zone_offset(std.time.Timestamp { ns: s.wall_ms * 1_000_000 }) ?? 0) * 1_000
+        }
+    }
 }
 
 /// Notes which control the pointer rests on, so its tooltip can follow after a pause.

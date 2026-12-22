@@ -1,0 +1,11 @@
+namespace zlo.traces
+
+test "credit and link formatting" {
+    assert credit(-0.0) == "0.00"
+    assert credit(4.5) == "4.50"
+    assert signed_credit(-0.0) == "+0.00"
+    assert signed_credit(-1.5) == "-1.50"
+    assert is_web_url("HTTPS://traces.example/login?code=x")
+    assert !is_web_url("javascript:alert(1)")
+    assert !is_web_url("file:///etc/passwd")
+}
