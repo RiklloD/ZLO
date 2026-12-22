@@ -130,3 +130,13 @@ pub fn needs_account(why: str) -> bool {
     for words in NEEDS_ACCOUNT { if why.contains(words) { return true } }
     false
 }
+
+/// The engine's own sentences end so, and those of coding agents.
+priv const OTHER_MODEL: [str; 3] = ["choose another model", "choose a model", "pick another model"]
+
+/// Whether what is said of a turn that stopped sends the person to another model.
+pub fn wants_another_model(why: str) -> bool {
+    let low = std.text.lower(why)
+    for way in OTHER_MODEL { if low.contains(way) { return true } }
+    false
+}
