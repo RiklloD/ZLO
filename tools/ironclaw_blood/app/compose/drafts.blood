@@ -1,26 +1,18 @@
-/// Unsent drafts: one for each thread and one for the new-thread screen, kept until the
-/// message is sent or the box is emptied. They live on this computer only, one JSON file each
-/// under `<config>/ZLO/drafts/`, the files the Rune app reads and writes. Memory follows every
+/// Unsent drafts, one for each thread, kept until the message is sent or the box is emptied.
+/// They live on this computer only, one JSON file each under `<config>/ZLO/drafts/`, the files
+/// the Rune app reads and writes; one that is not a thread's of ours (the Rune app's
+/// new-thread screen keeps `new`) is never written or removed here. Memory follows every
 /// edit; the disk write waits 300 ms after the last one, one write at a time so that a draft
 /// that was sent cannot come back, and quitting writes whatever is still waiting. File chips
 /// come back with their files: a path is read again on send, a pasted picture is kept inline.
 namespace zlo.compose.drafts
 
-/// The new-thread screen's draft. Thread ids never collide with it.
-pub const NEW_THREAD: str = "new"
-
 priv const SAVE_AFTER_MS: u64 = 300
-
-pub struct Draft {
-    pub held: zlo.compose.inline.Held = zlo.compose.inline.Held {}
-    /// The new-thread screen's chosen profile.
-    pub profile: Option<str> = .None
-}
 
 pub struct Store {
     /// Where the files are; empty in pictures, which keep nothing.
     pub dir: str = ""
-    priv all: Map<str, Draft> = Map.new()
+    priv all: Map<str, zlo.compose.inline.Held> = Map.new()
     /// Changed since they were last handed to the writer.
     priv dirty: Vec<str> = []
     /// With the writer now.
@@ -29,12 +21,12 @@ pub struct Store {
 }
 
 /// One file to write, or to remove when there is no draft.
-pub struct Change { pub key: str, pub path: str, pub draft: Option<Draft> }
+pub struct Change { pub key: str, pub path: str, pub draft: Option<zlo.compose.inline.Held> }
 
 // ── on disk ──────────────────────────────────────────────────────────────
 
 @derive(std.Json)
-priv struct Saved { key: str, text: str, tokens: Vec<SavedToken> = [], files: Vec<SavedFile> = [], profile: Option<str> = .None }
+priv struct Saved { key: str, text: str, tokens: Vec<SavedToken> = [], files: Vec<SavedFile> = [] }
 
 @derive(std.Json)
 priv struct SavedToken { start: u64, end: u64, id: str, text: str = "", label: str = "" }
@@ -53,8 +45,7 @@ pub fn file_name(key: str) -> str {
 }
 
 /// A draft as its file says it. The Rune app numbers its files, so ours are numbered here.
-pub fn encode(key: str, d: Draft) -> str {
-    let h = d.held
+pub fn encode(key: str, h: zlo.compose.inline.Held) -> str {
     let tokens: Vec<SavedToken> = []
     for p in h.pills {
         let id = p.id.clone()
@@ -71,12 +62,12 @@ pub fn encode(key: str, d: Draft) -> str {
         }
         files.push(SavedFile { key: i + 1, filename: f.filename.clone(), mime_type: f.mime_type.clone(), size: f.size, path, data })
     }
-    std.json.encode(Saved { key: key.clone(), text: h.text.clone(), tokens, files, profile: d.profile.clone() })
+    std.json.encode(Saved { key: key.clone(), text: h.text.clone(), tokens, files })
 }
 
 /// The key and draft of a file; nothing for one that cannot be read. A chip past the text, or
 /// off a character, is dropped.
-pub fn decode(text: str) -> Option<(str, Draft)> {
+pub fn decode(text: str) -> Option<(str, zlo.compose.inline.Held)> {
     let saved = std.json.decode<Saved>(text) catch { std.json.Bad { .. } => return .None }
     let files: Vec<zlo.client.attachments.StagedFile> = []
     for f in saved.files {
@@ -89,7 +80,7 @@ pub fn decode(text: str) -> Option<(str, Draft)> {
     let pills = [zlo.kit.Pill { from: t.start.to_u32(), to: t.end.to_u32(), id: t.id.clone() } for t in saved.tokens
         if t.start < t.end && t.end <= n && saved.text.is_char_boundary(t.start) && saved.text.is_char_boundary(t.end)]
     pills.sort_by({ a, b => a.from.cmp(b.from) })
-    .Some((saved.key.clone(), Draft { held: zlo.compose.inline.Held { text: saved.text.clone(), pills, files }, profile: saved.profile.clone() }))
+    .Some((saved.key.clone(), zlo.compose.inline.Held { text: saved.text.clone(), pills, files }))
 }
 
 /// Reads the saved drafts of `<config>/ZLO`; once, before the first frame. A file that cannot
@@ -128,16 +119,6 @@ pub fn Store.at(dir: str) -> Store { Store { dir: dir.clone() } }
 
 pub fn Store.has(s: Store, key: str) -> bool { s.all.contains_str(key) }
 
-/// A picture's draft: in memory, never written.
-pub fn Store.insert_fixture(mut s: Store, key: str, move d: Draft) { s.all.insert(key.clone(), move d) }
-
-/// The first line of a draft and its profile, for the sidebar's card.
-pub fn Store.preview(s: Store, key: str) -> Option<(str, Option<str>)> {
-    let .Some(d) = s.all.get_view(key) else { return .None }
-    for line in d.held.text.split("\n") { if !line.trim().is_empty() { return .Some((line.trim().clone(), d.profile.clone())) } }
-    .Some(("New thread", d.profile.clone()))
-}
-
 /// The keys of drafts that begin with `prefix`, in order.
 pub fn Store.keys(s: Store, prefix: str) -> Vec<str> {
     let out: Vec<str> = []
@@ -148,20 +129,20 @@ pub fn Store.keys(s: Store, prefix: str) -> Vec<str> {
 
 /// The saved draft, ready for a composer: its files get fresh keys and its chips point at
 /// them. A chip that stands for nothing goes, with its words.
-pub fn Store.restore(mut s: Store, key: str) -> Option<Draft> {
+pub fn Store.restore(mut s: Store, key: str) -> Option<zlo.compose.inline.Held> {
     let .Some(d) = s.all.lookup(key) else { return .None }
     let keys: Map<str, str> = Map.new()
     let files: Vec<zlo.client.attachments.StagedFile> = []
-    for f in d.held.files {
+    for f in d.files {
         let fresh = s.fresh()
         keys.insert(f.key.clone(), fresh.clone())
         files.push(zlo.client.attachments.StagedFile { key: fresh, ..f.clone() })
     }
-    let old = d.held.text
+    let old = d.text
     let text = ""
     let pills: Vec<zlo.kit.Pill> = []
     let last: u64 = 0
-    for p in d.held.pills {
+    for p in d.pills {
         let (from, to) = (p.from.to_u64(), p.to.to_u64())
         if from < last { continue }
         text.push(old[last..from])
@@ -173,26 +154,26 @@ pub fn Store.restore(mut s: Store, key: str) -> Option<Draft> {
         pills.push(zlo.kit.Pill { from: at, to: text.len().to_u32(), id })
     }
     text.push(old[last..])
-    .Some(Draft { held: zlo.compose.inline.Held { text, pills, files }, profile: d.profile.clone() })
+    .Some(zlo.compose.inline.Held { text, pills, files })
 }
 
 priv fn same_file(x: zlo.client.attachments.StagedFile, y: zlo.client.attachments.StagedFile) -> bool { x.key == y.key && x.size == y.size && x.is_upload() == y.is_upload() }
 
-priv fn same(a: Draft, b: Draft) -> bool {
-    if a.held.text != b.held.text || a.profile != b.profile || a.held.pills.len() != b.held.pills.len() || a.held.files.len() != b.held.files.len() { return false }
-    for i in 0..a.held.pills.len() {
-        if a.held.pills[i] != b.held.pills[i] { return false }
+priv fn same(a: zlo.compose.inline.Held, b: zlo.compose.inline.Held) -> bool {
+    if a.text != b.text || a.pills.len() != b.pills.len() || a.files.len() != b.files.len() { return false }
+    for i in 0..a.pills.len() {
+        if a.pills[i] != b.pills[i] { return false }
     }
     // Files count too: one read for another computer keeps its key and is bytes now.
-    for i in 0..a.held.files.len() {
-        if !same_file(a.held.files[i], b.held.files[i]) { return false }
+    for i in 0..a.files.len() {
+        if !same_file(a.files[i], b.files[i]) { return false }
     }
     true
 }
 
 /// Notes a draft; an empty one deletes it. True when there is something to save.
-pub fn Store.record(mut s: Store, key: str, move d: Draft) -> bool {
-    if d.held.is_empty() {
+pub fn Store.record(mut s: Store, key: str, move d: zlo.compose.inline.Held) -> bool {
+    if d.is_empty() {
         if s.all.remove(key) is .None { return false }
     } else {
         if s.all.get_view(key) is .Some(old) && same(old, d) { return false }
@@ -237,12 +218,12 @@ pub fn Store.flush(mut s: Store) -> u64 needs { std.sys.Fs } {
 fn key_of(s: zlo.State, key: str) -> str { scoped(zlo.compose.scope(s), key) }
 
 /// Notes `key`'s draft on the computer in use; it is saved once typing pauses.
-fn record(mut s: zlo.State, key: str, move d: Draft) {
+fn record(mut s: zlo.State, key: str, move d: zlo.compose.inline.Held) {
     let k = key_of(s, key)
     if s.compose.store.record(k, move d) { s.later("drafts", SAVE_AFTER_MS, .Compose(.SaveDrafts)) }
 }
 
-fn remove(mut s: zlo.State, key: str) { record(mut s, key, Draft {}) }
+fn remove(mut s: zlo.State, key: str) { record(mut s, key, zlo.compose.inline.Held {}) }
 
 /// Hands the changed drafts to the writer.
 fn save(mut s: zlo.State) {

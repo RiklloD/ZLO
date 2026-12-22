@@ -47,8 +47,9 @@ fn run_gone(mut s: zlo.State, thread: str, run: str) { if is_here(s, thread) && 
 
 fn set_tasks(mut s: zlo.State, thread: str, tasks: Vec<zlo.client.orchestration.TaskView>) {
     if !is_here(s, thread) { return }
-    let same = [zlo.client.transcript.TaskView { task_id: t.task_id.clone() } for t in tasks]
-    let _ = same
+    // The transcript reads the same document, only fewer of its fields.
+    let seen = std.json.decode<Vec<zlo.client.transcript.TaskView>>(std.json.encode(tasks)) ?? []
+    if s.chat.t.set_tasks(move seen) { zlo.chat.refresh(mut s) }
 }
 
 /// A slash command's answer, as a row.
@@ -87,3 +88,21 @@ fn last_words(s: zlo.State, thread: str) -> Option<str> {
     }
     .None
 }
+
+/// Answers an approval: its card says so at once.
+fn answer(mut s: zlo.State, thread: str, a: Approval, decision: zlo.client.threads.GateDecision) {
+    if !is_here(s, thread) { return }
+    s.chat.t.mark_gate_resolving(a.gate, decision)
+    zlo.chat.refresh(mut s)
+    s.run("", .Compose(.Send(.Answer { at: zlo.client.threads.GateAt { thread_id: thread.clone(), run_id: a.run.clone(), gate_ref: a.gate.clone() }, decision })))
+}
+
+/// The answer did not arrive: the card gets its buttons back.
+fn answer_failed(mut s: zlo.State, thread: str, gate: str) {
+    if !is_here(s, thread) { return }
+    s.chat.t.clear_gate_resolving(gate)
+    zlo.chat.refresh(mut s)
+}
+
+/// Shows another thread in this one's place.
+fn go(mut s: zlo.State, thread: str) { zlo.chat.on(mut s, .Open { thread_id: thread.clone() }) }

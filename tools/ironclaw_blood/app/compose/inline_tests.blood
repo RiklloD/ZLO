@@ -14,7 +14,7 @@ test "chips become anchors and pruned files go" {
     assert sent.text == "see ${zlo.client.anchors.attachment_anchor(0)} and ${zlo.client.anchors.attachment_anchor(1)}"
     assert sent.files.len() == 2
     edit.drop_pill("2")
-    zlo.compose.inline.prune(edit, mut files)
+    zlo.compose.inline.prune(edit.pills, mut files)
     assert files.len() == 1
     assert files[0].filename == "a.txt"
 }
@@ -24,13 +24,13 @@ test "a picture's text half goes with it and has no chip" {
     let files: Vec<zlo.client.attachments.StagedFile> = []
     zlo.compose.inline.place(mut edit, mut files, [file("1", "x.snapshot.jpg"), file("2", "x.snapshot.txt")])
     assert edit.pills.len() == 1
-    zlo.compose.inline.prune(edit, mut files)
+    zlo.compose.inline.prune(edit.pills, mut files)
     assert files.len() == 2
     let sent = zlo.compose.inline.outgoing(zlo.compose.inline.held(edit, files))
     assert sent.text == zlo.client.anchors.attachment_anchor(0)
     assert sent.files.len() == 2
     edit.drop_pill("1")
-    zlo.compose.inline.prune(edit, mut files)
+    zlo.compose.inline.prune(edit.pills, mut files)
     assert files.is_empty()
 }
 

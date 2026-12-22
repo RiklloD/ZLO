@@ -1,4 +1,5 @@
-/// The open conversation: its transcript, its live stream and what is being written to it.
+/// The open conversation: its transcript and its live stream. What is written to it is the
+/// composer's (`zlo.compose`).
 namespace zlo.chat
 
 /// A reply's text, read as Markdown once per change.
@@ -19,13 +20,10 @@ pub struct Chat {
     pub loaded: bool = false
     pub error: str = ""
     pub live: zlo.client.StreamStatus = .Connecting
-    pub composer: zlo.kit.Editor
-    /// A message is on its way; the composer holds the next one.
-    pub sending: u64 = 0
 }
 
 pub fn Chat.new(move lane: zlo.client.thread_stream.StreamLane) -> Chat {
-    Chat { t: zlo.client.transcript.Transcript.new(), feed: zlo.kit.Feed.new(), lane, composer: zlo.kit.Editor.of("") }
+    Chat { t: zlo.client.transcript.Transcript.new(), feed: zlo.kit.Feed.new(), lane }
 }
 
 pub enum Msg {
@@ -34,12 +32,6 @@ pub enum Msg {
     Status { turn: u64, status: zlo.client.StreamStatus }
     Frame { turn: u64, frame: zlo.client.thread_stream.ThreadFrame }
     Ended { turn: u64, end: zlo.client.StreamEnd }
-    Compose(zlo.kit.EditorSay)
-    Send
-    /// `pending` is the row that shows the message until the gateway has it.
-    Sent { turn: u64, pending: u64, text: str, ack: Result<zlo.client.wire.SubmitAck, zlo.client.Failure> }
-    Stop
-    Stopped { turn: u64, run: str, why: Option<str> }
     Scroll { dy: f32 }
     ToEnd
     Doc(zlo.kit.DocSay)
@@ -48,8 +40,6 @@ pub enum Msg {
 pub enum Job {
     Load { turn: u64, thread_id: str }
     Watch { turn: u64, sub: zlo.client.thread_stream.Subscription }
-    Send { turn: u64, thread_id: str, channel: str, pending: u64, text: str }
-    Stop { turn: u64, thread_id: str, run: str }
 }
 
 /// How many stored messages an opened conversation reads.
@@ -89,52 +79,6 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
             }
         }
         .Ended { turn, end } => if turn == s.chat.turn && end is .Closed(why) { s.chat.error = why.clone() }
-        .Compose(say) => match move say {
-            .Edit(edit) => match s.chat.composer.apply(move edit) {
-                .Copy { text } => s.acts.push(.Copy { text })
-                .Paste => s.acts.push(.Paste { to: .Composer })
-                .Changed | .Nothing => {}
-            }
-            .Enter { shift, .. } => if shift { let _ = s.chat.composer.apply(.Insert { text: "\n" }) } else { on(mut s, .Send) }
-            .Escape => if s.chat.t.is_running() { on(mut s, .Stop) }
-            .Tab { .. } | .Leave { .. } => {}
-        }
-        .Send => {
-            let text = s.chat.composer.text.trim().clone()
-            if text.is_empty() || s.chat.thread_id.is_empty() { return }
-            let channel = if s.link.session is .Some(i) { (i.session_channel_extension_id ?? "web-app").clone() } else { return }
-            let pending = s.chat.t.push_pending_user(text, [], s.wall_ms)
-            s.chat.composer.clear()
-            s.chat.sending += 1
-            s.chat.feed.to_end()
-            refresh(mut s)
-            s.run("", .Chat(.Send { turn: s.chat.turn, thread_id: s.chat.thread_id.clone(), channel, pending, text }))
-        }
-        .Sent { turn, pending, text, ack } => {
-            if turn != s.chat.turn { return }
-            s.chat.sending = s.chat.sending.saturating_sub(1)
-            match move ack {
-                .Ok(_) => s.chat.t.ack_pending_user(pending)
-                .Err(f) => {
-                    // The words go back to the person rather than away.
-                    s.chat.t.drop_pending_user(pending)
-                    if s.chat.composer.text.is_empty() { s.chat.composer.set(text) }
-                    s.chat.error = f.message.clone()
-                }
-            }
-            refresh(mut s)
-        }
-        .Stop => {
-            let .Some(run) = s.chat.t.active_run() else { return }
-            s.chat.t.mark_stop_requested(run)
-            refresh(mut s)
-            s.run("", .Chat(.Stop { turn: s.chat.turn, thread_id: s.chat.thread_id.clone(), run }))
-        }
-        .Stopped { turn, why, .. } => if turn == s.chat.turn && why is .Some(words) {
-            s.chat.t.clear_stop_requested()
-            s.chat.error = words.clone()
-            refresh(mut s)
-        }
         .Scroll { dy } => s.chat.feed.scroll(dy)
         .ToEnd => s.chat.feed.to_end()
         .Doc(say) => match move say {
@@ -199,14 +143,6 @@ pub fn run(move job: Job, c: zlo.client.Client, msgs: std.sync.Channel<zlo.Msg>,
                 { status => zlo.crew.tell(msgs, wake, .Chat(.Status { turn, status })) },
                 { move frame => zlo.crew.tell(msgs, wake, .Chat(.Frame { turn, frame })) })
             let _ = zlo.crew.tell(msgs, wake, .Chat(.Ended { turn, end }))
-        }
-        .Send { turn, thread_id, channel, pending, text } => {
-            let ack: Result<zlo.client.wire.SubmitAck, zlo.client.Failure> = try { .Ok(zlo.client.threads.send_message(c, channel, thread_id, text, [])?) } catch { f => .Err(f) }
-            let _ = zlo.crew.tell(msgs, wake, .Chat(.Sent { turn, pending, text, ack }))
-        }
-        .Stop { turn, thread_id, run } => {
-            let why: Option<str> = try { zlo.client.threads.cancel_run(c, thread_id, run)?; .None } catch { zlo.client.Failure { message, .. } => .Some(message) }
-            let _ = zlo.crew.tell(msgs, wake, .Chat(.Stopped { turn, run, why }))
         }
     }
 }

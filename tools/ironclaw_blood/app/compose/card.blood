@@ -1,0 +1,159 @@
+/// Draws the composer: what is wrong, what is queued, the card with its field and controls, and
+/// the menu that hangs over it.
+namespace zlo.compose.card
+
+pub const RADIUS: f32 = 12.0
+/// Either side of the column, and under it.
+priv const EDGE: f32 = 16.0
+priv const PAD: f32 = 14.0
+
+/// The reading column a composer keeps to, in a pane `w` wide.
+pub fn column(s: zlo.State, w: f32) -> f32 { std.num.min<f32>(std.num.clamp<f32>(s.prefs.conversation_width, 480.0, 1200.0), std.num.max<f32>(w - 2.0 * EDGE, 160.0)) }
+
+/// How a card is found again on screen, and its field in it.
+fn name(thread: str) -> str { "composer:$thread" }
+fn field_id(card: ui.Id) -> ui.Id { card.child("text").child("field") }
+
+/// The composer's fill and rim: the theme's card, one opaque step off the panel. The model
+/// picker's sheet wears the same.
+pub fn plate(p: zlo.kit.Palette, focused: bool) -> ui.Style {
+    ui.Style { bg: .Some(p.card), border_w: 1.0, border: .Some((if focused { p.border_strong } else { p.border }).on(p.card)), radius: RADIUS, corners: .Squircle }
+}
+
+/// Everything that stands under a thread's transcript, in a pane `w` wide.
+fn dock(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32) {
+    let .Some(i) = zlo.compose.at(s, thread) else { return }
+    let b = s.compose.boxes[i]
+    let read = column(s, w)
+    let side = std.num.max<f32>((w - read) * 0.5, 0.0)
+    v.col("composer", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: side, right: side, bottom: EDGE } }) { mut v =>
+        if !b.error.is_empty() { zlo.kit.para(mut v, s.l, "error", b.error, zlo.kit.Type { line: 19.0, ..s.l.sm().sized(13.0).tint(s.l.p.danger) }) }
+        zlo.compose.panel.draw(s, mut v, b, read)
+        zlo.kit.gap_h(mut v, "over", 8.0)
+        card(s, mut v, b, read)
+    }
+}
+
+priv fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box, w: f32) {
+    let l = s.l
+    let p = l.p
+    let inner = w - 2.0 * PAD
+    let thread = b.thread
+    let look = zlo.kit.EditorLook {
+        label: "Message", placeholder: "Ask anything…", width: inner, max_lines: 8, line_h: 22.75, on: .Some(p.card), ghost: .Some(p.faint)
+    }
+    let menu = !zlo.compose.menu.entries(s, b).is_empty()
+    let st = v.style(ui.Style { shadow_blur: 16.0, shadow_dy: 4.0, shadow_alpha: if p.light { 0.06 } else { 0.28 }, ..plate(p, b.edit.focused) })
+    v.col("card", ui.Box { style: st, w: .Fixed { pt: w }, h: .Hug, gap: 6.0, pad: ui.Insets { left: PAD, right: PAD, top: 12.0, bottom: 8.0 } }) { mut v =>
+        thumbs(s, mut v, b)
+        v.col("text", ui.Box { w: .Fill, h: .Hug, min_h: 24.0 }) { mut v =>
+            zlo.kit.editor(mut v, l, "field", b.edit, look, menu, { move say => .Compose(.Say { thread: thread.clone(), say }) })
+        }
+        v.row("tools", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 4.0 }) { mut v =>
+            v.row("pills", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 4.0 }) { mut v => zlo.kit.gap_w(mut v, "none", 0.0) }
+            v.row("actions", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+                bare(s, mut v, "attach", "Attach files", zlo.kit.glyphs.PAPERCLIP, .Compose(.Files(.Pick { thread: thread.clone() })))
+                sends(s, mut v, b)
+            }
+        }
+    }
+    v.describe(0, name(thread))
+}
+
+/// Staged pictures over the text, each with a cross to take it out.
+priv fn thumbs(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box) {
+    let shown = [f.clone() for f in b.files if zlo.compose.inline.is_picture(f)]
+    if shown.is_empty() { return }
+    let p = s.l.p
+    v.row("thumbs", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { bottom: 6.0 } }) { mut v =>
+        for f in shown {
+            v.stack("t-${f.key}", ui.Box.fixed(TILE, TILE)) { mut v =>
+                let st = v.style(ui.Style { bg: .Some(p.hover.on(p.card)), border_w: 1.0, border: .Some(p.border_strong.on(p.card)), radius: 10.0, corners: .Squircle, clip_children: true })
+                v.col("tile", ui.Box { style: st, w: .Fill, h: .Fill }) { mut v =>
+                    if zlo.images.get(s, zlo.compose.files.thumb_key(f.key)) is .Some(got) { picture(mut v, got.0, got.1, got.2) }
+                }
+                let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), radius: 10.0 })
+                if f.body is .Path { path } { v.button_box("open", "Open ${f.filename}", .Fill, .Fill, clear, .Compose(.Files(.Show { path: path.clone() }))); zlo.kit.tip(mut v, f.filename) }
+                v.row("corner", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets { top: 3.0, right: 3.0 } }) { mut v =>
+                    v.stack("x", ui.Box.fixed(18.0, 18.0)) { mut v =>
+                        let dot = v.style(ui.Style { bg: .Some(zlo.kit.tint(p.card, zlo.kit.BLACK, 0.6)), font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), corners: .Circle })
+                        v.button_box("hit", "Remove", .Fill, .Fill, dot, .Compose(.Files(.Remove { thread: b.thread.clone(), key: f.key.clone() })))
+                        zlo.kit.tip(mut v, "Remove")
+                        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => zlo.kit.icon(mut v, "i", zlo.kit.glyphs.CLOSE, 10.0, zlo.kit.WHITE) }
+                        v.decorative()
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv const TILE: f32 = 56.0
+
+/// Fills the tile, cut at its longer side.
+priv fn picture(mut v: ui.View<zlo.Msg>, id: ui.ImageId, w: u64, h: u64) {
+    let (pw, ph) = (std.num.max<f32>(w.to_f32(), 1.0), std.num.max<f32>(h.to_f32(), 1.0))
+    let by = TILE / std.num.min<f32>(pw, ph)
+    v.col("mid", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => v.image("p", ui.Size { w: pw * by, h: ph * by }, id) }
+}
+
+/// A 28 point tile with soft corners, washed under the pointer.
+fn bare(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, label: str, glyph: str, move msg: zlo.Msg, tip: str = "") {
+    let p = s.l.p
+    let wash = p.wash(p.card, 0.10, 0.08)
+    v.stack(key, ui.Box.fixed(28.0, 28.0)) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(wash), pressed_bg: .Some(p.wash(p.card, 0.14, 0.11)), radius: 7.0, corners: .Squircle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() })
+        v.button_box("hit", label, .Fill, .Fill, st, move msg)
+        zlo.kit.tip(mut v, if tip.is_empty() { label } else { tip })
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => zlo.kit.icon(mut v, "i", glyph, 14.0, p.muted, .Some(p.text)) }
+        v.decorative()
+    }
+}
+
+/// Send and Stop: the text colour as a plate when ready, a quiet wash when there is nothing to do.
+priv fn solid(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, label: str, tip: str, glyph: str, ready: bool, press: |bool| -> zlo.Msg) {
+    let p = s.l.p
+    let idle = p.wash(p.card, 0.10, 0.08)
+    let fill = if ready { p.text } else { idle }
+    let ink = if ready { p.bg } else { p.faint }
+    v.stack(key, ui.Box.fixed(28.0, 28.0)) { mut v =>
+        let st = v.style(ui.Style {
+            bg: .Some(fill), hover_bg: .Some(if ready { zlo.kit.tint(fill, p.bg, 0.15) } else { fill }), pressed_bg: .Some(if ready { zlo.kit.tint(fill, p.bg, 0.22) } else { p.wash(p.card, 0.14, 0.11) })
+            radius: 7.0, corners: .Squircle, animate: !s.l.reduced, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero()
+        })
+        v.button_box("hit", label, .Fill, .Fill, st, press(false))
+        zlo.kit.tip(mut v, tip)
+        // A press with Ctrl held does the other thing; the button itself does not tell.
+        v.on_input { move e => if e.kind is .Down { button: .Left, .. } && e.mods.cmd { .Send(press(true)) } else { .Pass } }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => zlo.kit.icon(mut v, "i", glyph, 14.0, ink) }
+        v.decorative()
+    }
+}
+
+/// Send, and while a turn runs Stop beside it. With nothing written while a turn runs only Stop
+/// shows; with the queue held after Stop and nothing written, Send is Resume thread.
+priv fn sends(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box) {
+    let thread = b.thread
+    let running = zlo.compose.running(s, thread).is_some()
+    let ready = !b.files.is_empty() || !b.edit.text.trim().is_empty()
+    let editing = b.queue.editing.is_some()
+    let can_steer = !b.queue.doc.compacting
+    let follow = s.prefs.follow()
+    let resume = !running && !ready && !editing && b.queue.doc.held && !b.queue.doc.items.is_empty()
+    let look = zlo.compose.dispatch.send_look(zlo.compose.dispatch.resolve(running, false, follow, can_steer), follow, can_steer, editing, resume)
+    if !running || ready || editing {
+        solid(s, mut v, "send", look.label, look.help, look.icon, ready || resume, { other => .Compose(.Press { thread: thread.clone(), resume, other }) })
+    }
+    if running { solid(s, mut v, "stop", "Stop", "Stop", zlo.kit.glyphs.SQUARE, !ready, { _ => .Compose(.Stop { thread: thread.clone() }) }) }
+}
+
+// ── the menu over it ─────────────────────────────────────────────────────
+
+/// What hangs over the composers, drawn above the page.
+fn over(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    for b in s.compose.boxes {
+        if !b.edit.focused || b.spot.w <= 0.0 { continue }
+        let all = zlo.compose.menu.entries(s, b)
+        if !all.is_empty() { zlo.compose.menu.draw(s, mut v, b, all) }
+    }
+}

@@ -36,7 +36,10 @@ priv fn is_companion(file: zlo.client.attachments.StagedFile, all: Vec<zlo.clien
     false
 }
 
-/// A picture's own name on its chip: the app it shows is not known here, its file name is.
+/// A staged file shown as a small picture over the text.
+fn is_picture(f: zlo.client.attachments.StagedFile) -> bool { f.mime_type.starts_with("image/") }
+
+/// What a chip is drawn with: a mention's kind, a window's frame, or the plain file.
 pub fn icon_of(id: str, files: Vec<zlo.client.attachments.StagedFile>) -> str {
     if zlo.client.mentions.token_mention(id) is .Some(uri) { return kind_icon(kind_of(uri)) }
     for f in files { if f.key == id && f.filename.ends_with(SNAP_IMAGE) { return zlo.kit.glyphs.FRAME.clone() } }
@@ -74,9 +77,9 @@ pub fn place(mut edit: zlo.kit.Editor, mut files: Vec<zlo.client.attachments.Sta
 }
 
 /// Drops the staged files whose chip is gone (a picture's text half goes with it).
-pub fn prune(edit: zlo.kit.Editor, mut files: Vec<zlo.client.attachments.StagedFile>) {
-    let live = [f.clone() for f in files if edit.pills.any({ p => p.id == f.key })]
-    let kept = [f.clone() for f in files if edit.pills.any({ p => p.id == f.key }) || is_companion(f, live)]
+pub fn prune(pills: Vec<zlo.kit.Pill>, mut files: Vec<zlo.client.attachments.StagedFile>) {
+    let live = [f.clone() for f in files if pills.any({ p => p.id == f.key })]
+    let kept = [f.clone() for f in files if pills.any({ p => p.id == f.key }) || is_companion(f, live)]
     if kept.len() != files.len() { files = move kept }
 }
 

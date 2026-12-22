@@ -194,3 +194,17 @@ pub fn described<M>(v: ui.View<M>, id: ui.Id) -> str {
     }
     ""
 }
+
+/// The node that `describe` gave the value `words` to, in the frame on screen. A view cannot
+/// tell the app where it put itself; it can carry a name to be found by after the layout.
+pub fn find_described<M>(scene: ui.Scene<M>, words: str) -> Option<ui.Id> {
+    let d = scene.slab.v.decl
+    for m in d.marks {
+        if m.value_len.to_u64() != words.len() { continue }
+        let at = m.value_at.to_u64()
+        if std.text.from_utf8_lossy(d.bytes[at..at + words.len()]) != words { continue }
+        let node = m.node.to_u64()
+        return if node < scene.slab.shown.id.len() { .Some(scene.slab.shown.id[node]) } else { .None }
+    }
+    .None
+}
