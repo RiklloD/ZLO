@@ -605,6 +605,7 @@ async fn per_project_read_settle_undo_and_ledger_search() {
     for (id, text) in [
         ("p-a", "Cut startup latency by 640 ms."),
         ("p-b", "Fixed tailnet reconnection race."),
+        ("p-c", "Measured latency, then went on elsewhere."),
     ] {
         let tid = ThreadId::new(id).unwrap();
         engine.ensure_thread(&tid, &scope(), None).await.unwrap();
@@ -619,8 +620,18 @@ async fn per_project_read_settle_undo_and_ledger_search() {
             })
             .await
             .unwrap();
-        // Settle p-a directly for ledger check.
-        if id == "p-a" {
+        // Settle p-a directly for ledger check; p-c is settled here because
+        // it goes on on another computer, whose history has it.
+        if id == "p-c" {
+            let to = ironclaw_product_contracts::inbox::InboxMovedTo {
+                environment_id: "studio".into(),
+                label: "Studio".into(),
+                thread_id: "p-c".into(),
+                moved_at: now,
+            };
+            store.mark_moved(&tid, &to).await.unwrap();
+        }
+        if id != "p-b" {
             store
                 .inbox_mark(&owner, &tid, InboxAction::Settle, None, now + 5_000)
                 .await

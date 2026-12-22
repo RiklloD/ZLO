@@ -745,6 +745,7 @@ pub(in crate::orchestration) async fn mission_ledger(
         .latest_outcomes_for_owner(&owner)
         .await
         .map_err(map_orch_error)?;
+    let moved = store.thread_moves(&owner).await.map_err(map_orch_error)?;
     let (tasks, freed) = without_hidden_parents(tasks);
     let index = ThreadIndex::build(&threads, &tasks, &freed);
 
@@ -781,7 +782,8 @@ pub(in crate::orchestration) async fn mission_ledger(
             continue;
         }
         let rec = records.get(tid);
-        if rec.and_then(|r| r.side_chat_of.as_ref()).is_some() {
+        // What went on elsewhere is in the history of the computer it is on.
+        if rec.and_then(|r| r.side_chat_of.as_ref()).is_some() || moved.contains_key(tid) {
             continue;
         }
         let (state, _) = classify(&thread.facts, rec, epoch, now);
