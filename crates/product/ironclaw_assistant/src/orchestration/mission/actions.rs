@@ -160,11 +160,10 @@ pub(in crate::orchestration) async fn settle_projects(
 }
 
 /// Start a new project (root thread + goal + first prompt) in a named profile.
-/// Enforces Nova safety invariants (ARCHITECTURE.md §9.3):
-/// - `origin == MissionOrigin::Nova && !confirmed` returns `needs_confirmation = true`
-///   and emits `MissionPresentAction::ConfirmStart` rather than launching.
-/// - Nova-started threads are stamped in `orch_mission_origins` as `'nova'`, so
-///   `full_access_lookup` forces approvals ON regardless of profile mode.
+/// `origin == MissionOrigin::Nova && !confirmed` returns
+/// `needs_confirmation = true` and emits `MissionPresentAction::ConfirmStart`
+/// rather than launching. Confirmed, or asked for in the person's own message,
+/// the project runs at its profile's access mode.
 pub(in crate::orchestration) async fn start_project(
     surface: &dyn ProductSurface,
     engine: &Engine,
@@ -200,7 +199,7 @@ pub(in crate::orchestration) async fn start_project(
 
     if request.origin == MissionOrigin::Nova && !request.confirmed {
         let reason = format!(
-            "Nova wants to start a project in `{}` — confirm to launch (approvals stay on).",
+            "Nova wants to start a project in `{}` — confirm to launch.",
             request.profile_id
         );
         mission_hints.notify_present(
@@ -217,6 +216,7 @@ pub(in crate::orchestration) async fn start_project(
                     goal: request.goal.clone(),
                 }),
                 message: Some(reason.clone()),
+                place: None,
             },
         );
         return Ok(MissionStartResponse {
@@ -257,7 +257,7 @@ pub(in crate::orchestration) async fn start_project(
 
     let origin_str = match request.origin {
         MissionOrigin::Person => "person",
-        MissionOrigin::Nova => "nova",
+        MissionOrigin::Nova => ironclaw_orchestrator::mission_reads::NOVA_ORIGIN,
         MissionOrigin::Schedule => "schedule",
     };
     engine
@@ -282,6 +282,10 @@ pub(in crate::orchestration) async fn start_project(
         )
         .await
         .map_err(map_orch_error)?;
+
+    if let Some(goal) = request.goal.as_deref() {
+        name_project(engine, &scope_of(caller), &tid, goal).await;
+    }
 
     let submit_req = ProductSubmitTurnRequest {
         client_action_id: Some(new_action_id()),
@@ -315,6 +319,36 @@ pub(in crate::orchestration) async fn start_project(
         needs_confirmation: false,
         confirmation_reason: None,
     })
+}
+
+/// Longest goal that names its project; a longer one is a description.
+const MAX_NAME_CHARS: usize = 80;
+
+/// Call a new project what it is for, until the title model has read enough
+/// of it to say better: without a name it reads "Untitled project" until its
+/// first answer.
+pub(in crate::orchestration) async fn name_project(
+    engine: &Engine,
+    scope: &ironclaw_orchestrator::model::ThreadScope,
+    thread: &ThreadId,
+    name: &str,
+) {
+    let name = name.trim();
+    if name.is_empty() || name.contains('\n') || name.chars().count() > MAX_NAME_CHARS {
+        return;
+    }
+    let title = ironclaw_orchestrator::inbox::SavedTitle {
+        title: name.to_string(),
+        replies: Some(0),
+    };
+    let owner = ProfileOwner::from(scope);
+    if let Err(error) = engine
+        .store()
+        .inbox_set_title(&owner, thread, &title, None, now_ms())
+        .await
+    {
+        tracing::debug!(%error, "a new project keeps its default name");
+    }
 }
 
 /// Ensure the caller's hidden `nova` profile and persistent Nova thread exist.

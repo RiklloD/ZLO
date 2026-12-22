@@ -101,6 +101,7 @@ async fn one_turn(rt: &dyn TurnRuntime, recorder: &Recorder) {
             files: Vec::new(),
             work_dir: None,
             linked_machines: None,
+            briefing: None,
         },
     )
     .await
@@ -296,6 +297,7 @@ async fn antigravity_live_sees_the_zlo_mcp_tools() {
             files: Vec::new(),
             work_dir: None,
             linked_machines: None,
+            briefing: None,
         },
     )
     .await
@@ -382,6 +384,7 @@ async fn antigravity_live_steer() {
             files: Vec::new(),
             work_dir: None,
             linked_machines: None,
+            briefing: None,
         },
     )
     .await
@@ -500,6 +503,7 @@ async fn claude_live_turn_with_tasks_and_a_steer() {
             files: Vec::new(),
             work_dir: None,
             linked_machines: None,
+            briefing: None,
         },
     )
     .await

@@ -68,7 +68,8 @@ pub struct LatestTurnInfo {
     pub error: Option<String>,
 }
 
-/// Record marking a thread as started by Nova (so approvals stay ON).
+/// Who started a project's thread. Only [`NOVA_ASKS_ORIGIN`] rows change
+/// anything: they keep asking for every approval.
 pub(crate) const MISSION_ORIGINS_SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS orch_mission_origins (
   thread_id TEXT PRIMARY KEY,
@@ -76,6 +77,13 @@ CREATE TABLE IF NOT EXISTS orch_mission_origins (
   created_at INTEGER NOT NULL
 );
 "#;
+
+/// Origin of the projects an earlier version started for Nova: they were
+/// promised to ask for every approval, and still do.
+pub const NOVA_ASKS_ORIGIN: &str = "nova";
+/// Origin of a project Nova starts on the person's word: it runs at its
+/// profile's own access mode.
+pub const NOVA_ORIGIN: &str = "nova_asked";
 
 fn parse_awaiting_kind(raw: &str) -> Result<AwaitingKind> {
     match raw {
@@ -134,7 +142,8 @@ fn parse_task_status(raw: &str) -> Result<TaskStatus> {
 }
 
 impl Store {
-    /// Record how a thread was started (`person`, `nova`, `schedule`).
+    /// Record how a thread was started (`person`, [`NOVA_ORIGIN`],
+    /// `schedule`).
     pub async fn set_mission_origin(
         &self,
         thread: &ThreadId,
@@ -150,13 +159,13 @@ impl Store {
         Ok(())
     }
 
-    /// Whether `thread` was started by Nova (forces approvals ON regardless of
-    /// profile `FullAccess` mode, per ARCHITECTURE.md §9.3).
+    /// Whether `thread` is one of the projects an earlier version started for
+    /// Nova with approvals forced on ([`NOVA_ASKS_ORIGIN`]).
     pub async fn is_nova_origin(&self, thread: &ThreadId) -> Result<bool> {
         let hit: Option<i64> = self
             .row(
-                "SELECT 1 FROM orch_mission_origins WHERE thread_id = ?1 AND origin = 'nova' LIMIT 1",
-                vec![s(thread.as_str())],
+                "SELECT 1 FROM orch_mission_origins WHERE thread_id = ?1 AND origin = ?2 LIMIT 1",
+                vec![s(thread.as_str()), s(NOVA_ASKS_ORIGIN)],
                 |r| Cols::new(r).int(),
             )
             .await?;

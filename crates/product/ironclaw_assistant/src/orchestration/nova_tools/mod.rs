@@ -1,0 +1,426 @@
+//! Nova's tools (`mission_*`), as synthetic capabilities on IronClaw's own
+//! loop. A CLI agent running Nova gets the same ones over the bridge
+//! (`nova_bridge`).
+//!
+//! - [`tools`]: what each tool does with its arguments, and its answer.
+//! - [`garden`]: every computer's work, and which one a reference is on.
+//! - [`desk`]: a request carried out where the work is, here or for a linked
+//!   computer's Nova. The boundaries live there.
+//! - [`digest`]: the state of things put before each message.
+//!
+//! Boundaries:
+//! - Offered only to the thread of the built-in `nova` profile.
+//! - Nothing here approves, signs in, answers a secret or resolves a gate.
+//! - What agents wrote is marked as a report once per block, and a profile
+//!   with `private_to_nova` gives up none of it.
+//! - A run the person did not start reads, shows and proposes. What the
+//!   person asks for in their own message runs as if they had done it
+//!   themselves, at the target profile's own access mode.
+
+mod desk;
+mod desk_changes;
+mod desk_reads;
+mod digest;
+mod garden;
+mod routines;
+mod tools;
+mod words;
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex as StdMutex, PoisonError, Weak};
+
+use async_trait::async_trait;
+use ironclaw_host_api::{
+    ids::{InvocationId, ThreadId, UserId},
+    resolution::Resolution,
+};
+use ironclaw_loop_contracts::{
+    AgentLoopHostError, AgentLoopHostErrorKind, CapabilityProgress, resolution,
+};
+use ironclaw_loop_host::{
+    CapabilityResultWrite, DurablePersistence, SyntheticCapability, SyntheticCapabilityDescriptor,
+    SyntheticCapabilityEffect, SyntheticCapabilityHandler, SyntheticCapabilityInvocation,
+};
+use ironclaw_orchestrator::engine::Engine;
+use ironclaw_orchestrator::model::{Millis, ThreadRecord, now_ms};
+use ironclaw_product_contracts::surface::{ProductSurface, ProductSurfaceCaller};
+use serde_json::{Value, json};
+
+use self::desk::{Desk, NovaState};
+use self::garden::Garden;
+pub(super) use self::garden::Refusal;
+
+pub const MISSION_READ_TOOL: &str = "mission_read";
+pub const MISSION_START_TOOL: &str = "mission_start";
+pub const MISSION_TELL_TOOL: &str = "mission_tell";
+pub const MISSION_STOP_TOOL: &str = "mission_stop";
+pub const MISSION_TIDY_TOOL: &str = "mission_tidy";
+pub const MISSION_SCHEDULE_TOOL: &str = "mission_schedule";
+pub const MISSION_PRESENT_TOOL: &str = "mission_present";
+
+fn nova_capability_id(tool_name: &str) -> String {
+    format!("builtin.{tool_name}")
+}
+
+/// What each linked computer last showed, for a turn it is too slow for,
+/// and when it last left Nova waiting.
+#[derive(Clone, Default)]
+struct Memory(Arc<StdMutex<HashMap<String, Remembered>>>);
+
+#[derive(Clone, Default)]
+struct Remembered {
+    state: Option<(Box<NovaState>, Millis)>,
+    silent_at: Option<Millis>,
+}
+
+impl Memory {
+    fn change(&self, environment_id: &str, change: impl FnOnce(&mut Remembered)) {
+        let mut map = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        change(map.entry(environment_id.to_string()).or_default());
+    }
+
+    fn keep(&self, environment_id: &str, state: Box<NovaState>) {
+        self.change(environment_id, |known| {
+            *known = Remembered {
+                state: Some((state, now_ms())),
+                silent_at: None,
+            };
+        });
+    }
+
+    fn was_silent(&self, environment_id: &str) {
+        self.change(environment_id, |known| known.silent_at = Some(now_ms()));
+    }
+}
+
+/// Weak handle binding the composed `ProductSurface` into Nova's tools
+/// without creating an `Arc` cycle.
+#[derive(Default)]
+pub struct NovaSurfaceHandle {
+    slot: StdMutex<Option<Weak<dyn ProductSurface>>>,
+    memory: Memory,
+}
+
+impl NovaSurfaceHandle {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn bind(&self, surface: &Arc<dyn ProductSurface>) {
+        *self.slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::downgrade(surface));
+    }
+
+    pub fn upgrade(&self) -> Option<Arc<dyn ProductSurface>> {
+        self.slot
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .and_then(Weak::upgrade)
+    }
+
+    fn memory(&self) -> Memory {
+        self.memory.clone()
+    }
+
+    fn remembered(&self, environment_id: &str) -> Remembered {
+        let memory = self.memory.0.lock().unwrap_or_else(PoisonError::into_inner);
+        memory.get(environment_id).cloned().unwrap_or_default()
+    }
+}
+
+/// Give the engine Mission Control: the state of things before each of
+/// Nova's messages, and the requests of Nova on linked computers.
+pub(super) fn open_desk(engine: &Arc<Engine>, handle: &Arc<NovaSurfaceHandle>) {
+    engine.set_mission_desk(Arc::new(Desk {
+        engine: Arc::downgrade(engine),
+        handle: Arc::clone(handle),
+    }));
+}
+
+/// Each tool's name, description and input schema.
+pub(super) fn nova_tool_specs() -> [(&'static str, &'static str, Value); 7] {
+    let reference = "Its reference, as in the state of things: 3f2a9c1e or 3f2a9c1e@mac.";
+    [
+        (
+            MISSION_READ_TOOL,
+            "Look something up beyond the state of things you already have. what=project: one project in detail (goal, tasks, last answer). what=search: find projects by words, time or profile, on every computer, put away or not, with when each was last opened. what=state: the state of things again, or one profile's in full.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "what": {"type": "string", "enum": ["project", "search", "state"]},
+                    "project": {"type": "string", "description": format!("what=project. {reference}")},
+                    "query": {"type": "string", "description": "what=search: a word or two from titles, goals or results, in the language they are likely in."},
+                    "since": {"type": "string", "description": "what=search: only work active since then: 24h, 7d, yesterday or 2026-12-20."},
+                    "profile": {"type": "string", "description": "what=search or state: only this profile (its id)."}
+                },
+                "required": ["what"],
+                "additionalProperties": false
+            }),
+        ),
+        (
+            MISSION_START_TOOL,
+            "Start a new project in a profile. It begins at once, with that profile's own tools and access.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "profile": {"type": "string", "description": "Profile id."},
+                    "goal": {"type": "string", "description": "The project's name: what will be true when it is done, under 60 characters."},
+                    "prompt": {"type": "string", "description": "The brief. The agent sees only this, so it must stand alone."},
+                    "computer": {"type": "string", "description": "Leave out unless the person named one, or what it needs is on one alone."}
+                },
+                "required": ["profile", "goal", "prompt"],
+                "additionalProperties": false
+            }),
+        ),
+        (
+            MISSION_TELL_TOOL,
+            "Send words to a project or task that exists: they steer it while it works and go on with it when it is over, put away or not.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "project": {"type": "string", "description": reference},
+                    "message": {"type": "string", "description": "What to tell it, complete in itself."},
+                    "when": {"type": "string", "enum": ["now", "after"], "description": "now (default), or after: once its current turn is over."}
+                },
+                "required": ["project", "message"],
+                "additionalProperties": false
+            }),
+        ),
+        (
+            MISSION_STOP_TOOL,
+            "Stop a project or task that is working. Its work so far is kept, and mission_tell goes on with it.",
+            json!({
+                "type": "object",
+                "properties": {"project": {"type": "string", "description": reference}},
+                "required": ["project"],
+                "additionalProperties": false
+            }),
+        ),
+        (
+            MISSION_TIDY_TOOL,
+            "Tidy the garden: mark projects read, put them away, bring them back, keep them out for good, or let them go again. Name projects, or say all: read (everything already looked at) or finished (everything over, looked at or not). Work that runs or waits for the person stays out.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["mark_read", "put_away", "bring_back", "keep", "unkeep"]},
+                    "projects": {"type": "array", "items": {"type": "string"}, "description": "References."},
+                    "all": {"type": "string", "enum": ["read", "finished"], "description": "With mark_read or put_away, instead of projects."},
+                    "profile": {"type": "string", "description": "With all: only this profile (its id)."}
+                },
+                "required": ["action"],
+                "additionalProperties": false
+            }),
+        ),
+        (
+            MISSION_SCHEDULE_TOOL,
+            "Routines: work a profile does by itself, again and again, at set times. list them, create one, pause, resume, run_now or remove one.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["list", "create", "pause", "resume", "run_now", "remove"]},
+                    "routine": {"type": "string", "description": "pause, resume, run_now, remove: its reference from list."},
+                    "profile": {"type": "string", "description": "create: who does it (id). list: only this profile."},
+                    "title": {"type": "string", "description": "create: its name, under 60 characters."},
+                    "prompt": {"type": "string", "description": "create: the brief for every run, complete in itself."},
+                    "at": {"type": "string", "description": "create: time of day, HH:MM, 24 h, local time."},
+                    "days": {"type": "array", "items": {"type": "string", "enum": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]}, "description": "create, with at: leave out for every day."},
+                    "every_minutes": {"type": "integer", "minimum": 1, "description": "create, instead of at."},
+                    "cron": {"type": "string", "description": "create, instead of at, for anything else: 0 9 1 * * is the 1st of each month at 9."},
+                    "computer": {"type": "string", "description": "create: leave out unless the person named one."}
+                },
+                "required": ["action"],
+                "additionalProperties": false
+            }),
+        ),
+        (
+            MISSION_PRESENT_TOOL,
+            "Take the person's screen somewhere: a project, a profile, a decision that waits for them, a profile's put-away work (history), or a place in the app.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "show": {"type": "string", "enum": ["project", "profile", "decision", "history", "activity", "agents", "browser", "routines", "computers"]},
+                    "project": {"type": "string", "description": format!("show=project. {reference}")},
+                    "open": {"type": "boolean", "description": "show=project: also open it to read."},
+                    "profile": {"type": "string", "description": "show=profile or history: its id."},
+                    "decision": {"type": "string", "description": "show=decision: its reference, like !7c1e02."},
+                    "suggestion": {"type": "string", "description": "show=decision, for a question only: the choice you would make."}
+                },
+                "required": ["show"],
+                "additionalProperties": false
+            }),
+        ),
+    ]
+}
+
+/// Build Nova's capabilities for a run on the `nova` profile.
+pub fn nova_capabilities(
+    engine: Arc<Engine>,
+    surface_handle: Arc<NovaSurfaceHandle>,
+    fallback_user_id: UserId,
+    unattended: bool,
+) -> Result<Vec<SyntheticCapability>, AgentLoopHostError> {
+    nova_tool_specs()
+        .into_iter()
+        .map(|(name, desc, schema)| {
+            Ok(SyntheticCapability::new(
+                SyntheticCapabilityDescriptor::new(
+                    &nova_capability_id(name),
+                    name,
+                    desc,
+                    schema,
+                    // Nothing here opens an approval card: what changes
+                    // something runs only on the person's own message
+                    // (`desk`), through the operations their clicks use.
+                    SyntheticCapabilityEffect::ReadOnly,
+                )?,
+                Arc::new(NovaToolHandler {
+                    name,
+                    engine: Arc::clone(&engine),
+                    surface_handle: Arc::clone(&surface_handle),
+                    fallback_user_id: fallback_user_id.clone(),
+                    unattended,
+                }),
+            ))
+        })
+        .collect()
+}
+
+struct NovaToolHandler {
+    name: &'static str,
+    engine: Arc<Engine>,
+    surface_handle: Arc<NovaSurfaceHandle>,
+    fallback_user_id: UserId,
+    unattended: bool,
+}
+
+#[async_trait]
+impl SyntheticCapabilityHandler for NovaToolHandler {
+    fn validate_provider_arguments(&self, arguments: &Value) -> Result<(), AgentLoopHostError> {
+        if arguments.is_object() || arguments.is_null() {
+            Ok(())
+        } else {
+            Err(AgentLoopHostError::new(
+                AgentLoopHostErrorKind::InvalidInvocation,
+                "mission tool arguments must be a JSON object",
+            ))
+        }
+    }
+
+    async fn invoke(
+        &self,
+        invocation: SyntheticCapabilityInvocation,
+    ) -> Result<Resolution, AgentLoopHostError> {
+        let run = &invocation.run_context;
+        let caller = ProductSurfaceCaller::new(
+            run.scope.tenant_id.clone(),
+            run.acting_user_id(&self.fallback_user_id),
+            run.scope.agent_id.clone(),
+            run.scope.project_id.clone(),
+        );
+        // Defense in depth: the calling thread is checked, not assumed.
+        let said = if is_nova_thread(&self.engine, &run.thread_id).await {
+            run_nova_tool(
+                &self.engine,
+                &self.surface_handle,
+                run.thread_id.clone(),
+                caller,
+                (self.name, &invocation.input),
+                self.unattended,
+            )
+            .await
+        } else {
+            Err(Refusal::new("not_nova", "Only Nova has the mission tools."))
+        };
+        let (output, summary) = match said {
+            Ok(text) => (json!({"result": text}), format!("{} done", self.name)),
+            Err(refusal) => (
+                json!({"ok": false, "error": refusal.code, "message": refusal.message}),
+                format!("{} failed: {}", self.name, refusal.message),
+            ),
+        };
+        let write = invocation
+            .result_writer
+            .write_capability_result(CapabilityResultWrite {
+                run_context: &invocation.run_context,
+                input_ref: invocation
+                    .request
+                    .approval_resume
+                    .as_ref()
+                    .map_or(&invocation.request.input_ref, |resume| &resume.input_ref),
+                invocation_id: InvocationId::from_uuid(invocation.request.activity_id.as_uuid()),
+                capability_id: &invocation.request.capability_id,
+                display_preview: None,
+                output,
+                durable_persistence: DurablePersistence::Persist,
+            })
+            .await?;
+
+        Ok(resolution::completed(
+            write.result_ref,
+            summary,
+            CapabilityProgress::MadeProgress,
+            false,
+            write.byte_len,
+            write.output_digest,
+            write.model_observation,
+        ))
+    }
+}
+
+/// Run one of Nova's tools as `caller`, who the calling code has checked is
+/// on Nova's thread (`thread`). `unattended`: the run did not come from the
+/// person's own message, so it may read, show and propose, nothing else.
+pub(super) async fn run_nova_tool(
+    engine: &Arc<Engine>,
+    handle: &NovaSurfaceHandle,
+    thread: ThreadId,
+    caller: ProductSurfaceCaller,
+    (name, input): (&str, &Value),
+    unattended: bool,
+) -> Result<String, Refusal> {
+    Garden {
+        engine,
+        handle,
+        thread,
+        caller,
+        unattended,
+    }
+    .run(name, input)
+    .await
+}
+
+async fn is_nova_thread(engine: &Engine, thread_id: &ThreadId) -> bool {
+    match engine.store().thread(thread_id).await {
+        Ok(thread) => thread.as_ref().is_some_and(ThreadRecord::host_tools_only),
+        Err(error) => {
+            tracing::debug!(%error, "thread unreadable; it gets no mission tools");
+            false
+        }
+    }
+}
+
+/// Build the synthetic capabilities for an orchestrated thread: Nova's scoped
+/// `mission_*` set when `thread_id` belongs to the Nova profile, or the
+/// ordinary `t3_*` orchestrator set otherwise.
+pub async fn orchestrator_or_nova_capabilities(
+    engine: Arc<Engine>,
+    nova_surface: Option<&Arc<NovaSurfaceHandle>>,
+    thread_id: &ThreadId,
+    fallback_user_id: UserId,
+    unattended: bool,
+) -> Result<Vec<SyntheticCapability>, AgentLoopHostError> {
+    if is_nova_thread(&engine, thread_id).await {
+        match nova_surface {
+            Some(surface) => {
+                nova_capabilities(engine, Arc::clone(surface), fallback_user_id, unattended)
+            }
+            None => Ok(Vec::new()),
+        }
+    } else {
+        super::tools::orchestrator_capabilities(engine, fallback_user_id, unattended)
+    }
+}
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod tests;

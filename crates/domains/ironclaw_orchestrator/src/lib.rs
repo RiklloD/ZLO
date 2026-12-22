@@ -41,6 +41,7 @@ pub mod history_sources;
 pub mod inbox;
 mod linked_machines;
 mod migrate;
+pub mod mission_desk;
 pub mod mission_reads;
 pub mod model;
 pub mod operator_vault;

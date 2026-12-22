@@ -142,6 +142,8 @@ pub struct Engine {
     pub(crate) consoles: crate::console::Consoles,
     /// Linked environments (`crate::peer`), plugged in by the host.
     pub(crate) peer_links: OnceLock<Arc<dyn ironclaw_product_contracts::peer::PeerLinkService>>,
+    /// Mission Control (`crate::mission_desk`), plugged in by the host.
+    pub(crate) mission_desk: OnceLock<Arc<dyn crate::mission_desk::MissionDesk>>,
     /// Which linked environments answered lately (`crate::linked_machines`).
     pub(crate) peer_liveness: crate::linked_machines::Liveness,
     /// Where answered secrets go (`crate::agent_requests`), plugged in by the host.
@@ -225,6 +227,7 @@ impl Engine {
             started: AtomicBool::new(false),
             booted: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
+            mission_desk: OnceLock::new(),
             schedule_planner: OnceLock::new(),
             declared_read_check: OnceLock::new(),
             webhook_base: OnceLock::new(),
@@ -710,6 +713,10 @@ impl Engine {
         } else {
             None
         };
+        let theirs =
+            origin == TurnOrigin::UserPrompt || (origin == TurnOrigin::QueueDrain && remember);
+        // Read before the lock too: it asks the linked computers.
+        let briefing = self.briefing_for(thread_id, unattended || !theirs).await;
         let _guard = self.dispatch.lock().await;
         if respect_hold && self.store.hold(thread_id).await?.is_some() {
             return Ok(false);
@@ -735,10 +742,8 @@ impl Engine {
         }
         self.refuse_open_tools(&thread, &thread.runtime_id)?;
         let runtime = self.runtime(&thread.runtime_id)?;
-        // Nova starts work on the person's own word only: what the engine or
-        // another agent sent it runs as if nobody were there.
-        let theirs =
-            origin == TurnOrigin::UserPrompt || (origin == TurnOrigin::QueueDrain && remember);
+        // Nova acts on the person's own word only: what the engine or another
+        // agent sent it runs as if nobody were there.
         let unattended = unattended || (thread.host_tools_only() && !theirs);
         let work_dir = self.thread_work_dir(thread_id).await?;
         // A runtime that ignores `work_dir` would edit the original checkout.
@@ -780,7 +785,7 @@ impl Engine {
                 None => text,
             }
         };
-        let effort = self.store.thread_effort(thread_id).await?;
+        let effort = self.turn_effort(&thread).await?;
         // Marked before the runtime starts it: its first tool call can never
         // come before the mark.
         let starting =
@@ -806,6 +811,7 @@ impl Engine {
                     files,
                     work_dir,
                     linked_machines: self.linked_machines_note().await,
+                    briefing: briefing.filter(|_| !maintenance),
                 },
             )
             .await;
@@ -849,6 +855,18 @@ impl Engine {
             tracing::debug!(%error, "scaffolding run origin not recorded");
         }
         Ok(true)
+    }
+
+    /// The state of things for a turn of Nova's thread that could start now.
+    async fn briefing_for(&self, thread_id: &ThreadId, unattended: bool) -> Option<String> {
+        let thread = match self.store.thread(thread_id).await {
+            Ok(thread) => thread.filter(|t| t.host_tools_only() && !t.is_running())?,
+            Err(error) => {
+                tracing::debug!(%error, "briefing skipped: thread unreadable");
+                return None; // silent-ok: the turn's own admission reads the thread again
+            }
+        };
+        self.mission_briefing(&thread, unattended).await
     }
 
     /// [`crate::turn_memory::TurnMemoryHooks::recall`] for a thread that

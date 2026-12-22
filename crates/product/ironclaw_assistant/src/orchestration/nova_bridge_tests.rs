@@ -116,17 +116,33 @@ impl TurnRuntime for Loop {
     }
 }
 
-/// Nova's session has its four tools and no way to anything else on the
+/// `(isError, text)` of one call: Nova's tools answer in plain words.
+async fn said(route: &Route, name: &str, arguments: serde_json::Value) -> (bool, String) {
+    let answer = route
+        .send(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": name, "arguments": arguments}}))
+        .await;
+    let result = &answer["result"];
+    (
+        result["isError"].as_bool().unwrap(),
+        result["content"][0]["text"].as_str().unwrap().to_string(),
+    )
+}
+
+/// Nova's session has her own tools and no way to anything else on the
 /// route: not the orchestrator's, not another provider's.
 #[tokio::test]
-async fn novas_session_has_its_four_tools_and_nothing_else() {
+async fn novas_session_has_her_tools_and_nothing_else() {
     let rig = rig().await;
     assert_eq!(
         rig.nova.names().await,
         [
             "mission_read",
-            "mission_read_answer",
             "mission_start",
+            "mission_tell",
+            "mission_stop",
+            "mission_tidy",
+            "mission_schedule",
             "mission_present"
         ]
     );
@@ -138,16 +154,10 @@ async fn novas_session_has_its_four_tools_and_nothing_else() {
             .await;
         assert_eq!(answer["error"]["code"], json!(-32602), "{name}: {answer}");
     }
-    let (failed, read) = rig.nova.call("mission_read", json!({"mode": "map"})).await;
+    let (failed, read) = said(&rig.nova, "mission_read", json!({"what": "state"})).await;
     assert!(!failed, "{read}");
-    assert!(
-        read["map"]["profiles"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|p| p["profile_id"] == json!("prod")),
-        "{read}"
-    );
+    assert!(read.starts_with("<state_of_things>"), "{read}");
+    assert!(read.contains("Prod (prod)"), "{read}");
 }
 
 /// Every other thread keeps the route it had, and never reaches Nova's
@@ -161,7 +171,10 @@ async fn no_other_thread_reaches_novas_tools() {
         !names.iter().any(|n| n.starts_with("mission_")),
         "{names:?}"
     );
-    let (failed, refused) = rig.other.call("mission_read", json!({"mode": "map"})).await;
+    let (failed, refused) = rig
+        .other
+        .call("mission_read", json!({"what": "state"}))
+        .await;
     assert!(failed, "{refused}");
     assert_eq!(refused["error"], json!("not_nova"));
 }
@@ -170,7 +183,7 @@ async fn no_other_thread_reaches_novas_tools() {
 /// started by hand only proposes it.
 #[tokio::test]
 async fn nova_starts_work_only_in_a_run_the_person_started() {
-    let start = json!({"profile_id": "prod", "prompt": "Deploy hotfix"});
+    let start = json!({"profile": "prod", "goal": "Hotfix out", "prompt": "Deploy hotfix"});
     for (author, asks_first) in [
         (Author::User, false),
         (Author::Schedule, true),
@@ -186,18 +199,13 @@ async fn nova_starts_work_only_in_a_run_the_person_started() {
             .await
             .unwrap();
         engine.tick().await;
-        let (failed, said) = rig.nova.call("mission_start", start.clone()).await;
-        assert!(!failed, "{author:?}: {said}");
-        let result = &said["result"];
-        assert_eq!(
-            result["needs_confirmation"],
-            json!(asks_first),
-            "{author:?}: {said}"
-        );
-        assert_eq!(
-            result["thread_id"].is_null(),
-            asks_first,
-            "{author:?}: {said}"
-        );
+        let (failed, text) = said(&rig.nova, "mission_start", start.clone()).await;
+        assert!(!failed, "{author:?}: {text}");
+        let expected = if asks_first {
+            "Proposed, not started"
+        } else {
+            "Started on "
+        };
+        assert!(text.starts_with(expected), "{author:?}: {text}");
     }
 }

@@ -345,6 +345,7 @@ async fn mission_attention_joins_native_questions_and_cli_approvals_with_safety_
             nova_suggestion: Some("allow".into()),
             pending_start: None,
             message: None,
+            place: None,
         },
     )
     .await;
@@ -360,7 +361,7 @@ async fn mission_attention_joins_native_questions_and_cli_approvals_with_safety_
 }
 
 #[tokio::test]
-async fn nova_start_requires_confirmation_and_forces_approvals_on() {
+async fn a_nova_start_waits_for_the_persons_word_then_runs_at_the_profiles_access() {
     let (_dir, _db, engine, _catalog, _hints, surface) = setup().await;
     let store = engine.store();
     let owner = ProfileOwner::from(&scope());
@@ -395,7 +396,7 @@ async fn nova_start_requires_confirmation_and_forces_approvals_on() {
     assert!(unconfirmed.needs_confirmation);
     assert!(unconfirmed.thread_id.is_none());
 
-    // Confirmed Nova start launches, but approvals stay forced ON despite FullAccess profile.
+    // Confirmed, it runs like a project the person starts: at the profile's own mode.
     let confirmed: MissionStartResponse = invoke_cmd(
         &surface,
         MISSION_START_COMMAND_ID,
@@ -411,8 +412,8 @@ async fn nova_start_requires_confirmation_and_forces_approvals_on() {
     assert!(!confirmed.needs_confirmation);
     let tid = ThreadId::new(confirmed.thread_id.unwrap()).unwrap();
     assert!(
-        !store.thread_full_access(&tid).await,
-        "Nova-started project must never run with approvals off"
+        store.thread_full_access(&tid).await,
+        "the person confirmed it: the profile's own access mode applies"
     );
 
     // Ensure Nova profile & persistent thread stay hidden from map profile seats.

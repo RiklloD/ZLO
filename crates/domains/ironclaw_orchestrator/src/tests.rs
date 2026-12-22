@@ -44,6 +44,8 @@ pub(crate) struct FakeRuntime {
     pub(crate) session: Arc<tokio::sync::Mutex<()>>,
     /// Each started turn's recalled memory (`TurnInput::memory`).
     pub(crate) memories: Mutex<Vec<Option<RecalledMemory>>>,
+    /// Each started turn's effort and briefing.
+    pub(crate) given: Mutex<Vec<(Option<String>, Option<String>)>>,
     /// Runs turns in a worktree (`supports_work_dir`).
     pub(crate) work_dir: bool,
     /// The folder its agents work in by default (`default_work_dir`).
@@ -172,6 +174,10 @@ impl TurnRuntime for FakeRuntime {
             .unwrap()
             .push((t.thread_id.clone(), input.text.clone()));
         self.memories.lock().unwrap().push(input.memory.clone());
+        self.given
+            .lock()
+            .unwrap()
+            .push((input.effort.clone(), input.briefing.clone()));
         let mut history = self.history.lock().unwrap();
         history
             .entry(t.thread_id.clone())
@@ -349,6 +355,7 @@ async fn task_status(engine: &Engine, id: &str) -> TaskStatus {
 }
 
 mod delegation_and_queue;
+mod nova_turns;
 mod providers_and_worktrees;
 mod recovery_and_profiles;
 mod schedule_desktop;

@@ -1,12 +1,11 @@
-//! Nova's four tools for a CLI agent (Claude Code), over the bridge's MCP
-//! route.
+//! Nova's tools for a CLI agent (Claude Code), over the bridge's MCP route.
 //!
 //! On a computer whose own model provider is not signed in, Nova runs on the
 //! coding-agent CLI the person uses. The boundaries are the loop's
 //! (`nova_tools`): the tools exist only on Nova's thread, that thread has no
 //! others (`ThreadRecord::host_tools_only` closes both the CLI's own and the
-//! rest of this route), and a run the person did not start may propose work
-//! but not start it.
+//! rest of this route), and a run the person did not start may look, show and
+//! propose work but change nothing.
 
 use std::sync::{Arc, Weak};
 
@@ -18,8 +17,8 @@ use ironclaw_orchestrator::model::ThreadRecord;
 use ironclaw_product_contracts::surface::ProductSurfaceCaller;
 use serde_json::{Value, json};
 
-use super::cli_manager_bridge::{tool_answer, tool_error};
-use super::nova_tools::{NovaSurfaceHandle, nova_tool_specs, run_nova_tool};
+use super::cli_manager_bridge::tool_error;
+use super::nova_tools::{NovaSurfaceHandle, nova_tool_specs, open_desk, run_nova_tool};
 
 struct NovaBridgeTools {
     engine: Weak<Engine>,
@@ -36,6 +35,7 @@ pub fn register_host_bridge_tools(
     super::cli_manager_bridge::register_cli_manager_bridge_tool(bridge, engine);
     super::environments_bridge::register_environments_bridge_tool(bridge, engine);
     register_nova_bridge_tools(bridge, engine, nova);
+    open_desk(engine, nova);
 }
 
 /// Offer Nova's tools to the CLI session of Nova's thread, and to no other.
@@ -81,8 +81,9 @@ impl BridgeToolProvider for NovaBridgeTools {
         true
     }
 
-    /// They read, move the person's view, or start a project whose own work
-    /// asks before it acts: nothing here waits for an approval.
+    /// They read, show, or do what the person just asked for, by the
+    /// operations the person's own clicks use: nothing here waits for an
+    /// approval.
     async fn call_approval(&self, _grant: &SessionGrant, _name: &str) -> BridgeCallApproval {
         BridgeCallApproval::Allow
     }
@@ -129,9 +130,21 @@ impl NovaBridgeTools {
             scope.agent_id.clone(),
             scope.project_id.clone(),
         );
-        let output = run_nova_tool(&self.surface, &caller, name, arguments, unattended).await;
-        let failed = output.get("ok") == Some(&Value::Bool(false));
-        tool_answer(&output, failed)
+        let said = run_nova_tool(
+            &engine,
+            &self.surface,
+            thread.thread_id.clone(),
+            caller,
+            (name, arguments),
+            unattended,
+        )
+        .await;
+        // Plain text, not a JSON document: it is only ever read by a model.
+        let (text, failed) = match said {
+            Ok(text) => (text, false),
+            Err(refusal) => (refusal.message, true),
+        };
+        json!({"content": [{"type": "text", "text": text}], "isError": failed})
     }
 }
 

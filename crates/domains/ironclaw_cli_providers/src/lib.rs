@@ -89,10 +89,13 @@ pub(crate) fn system_note(
 }
 
 /// [`system_note`] for an agent with only the tools ZLO offers it
-/// (`ThreadRecord::host_tools_only`): who it is, and nothing about tools,
-/// memories or computers it cannot use.
-pub(crate) fn closed_note(profile: Option<&TurnProfile>) -> Notes {
-    Notes::default().system_prompt(soul(profile))
+/// (`ThreadRecord::host_tools_only`): who it is and the state of things for
+/// this turn (`TurnInput::briefing`), and nothing about tools, memories or
+/// computers it cannot use.
+pub(crate) fn closed_note(profile: Option<&TurnProfile>, briefing: Option<&str>) -> Notes {
+    Notes::default()
+        .system_prompt(soul(profile))
+        .instructions(briefing.map(str::to_string))
 }
 
 /// The profile's SOUL.md, when it has one.
