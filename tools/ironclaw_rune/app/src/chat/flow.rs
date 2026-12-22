@@ -775,6 +775,16 @@ fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// A tool in a list of steps: "builtin.shell" → "Shell".
+pub(super) fn tool_words(title: &str) -> String {
+    let (_, words) = tool_name(title);
+    let mut chars = words.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => title.to_string(),
+    }
+}
+
 /// "ironclaw.shell" → "Shell"; "mcp.yab-browser.open" → "yab-browser · open".
 fn tool_name(title: &str) -> (String, String) {
     let (name, rest) = title.split_once(' ').unwrap_or((title, ""));

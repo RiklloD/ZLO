@@ -56,6 +56,8 @@ pub struct Talk {
     pub fold: Option<Fold>,
     /// The person closed the conversation before the answer came.
     pub owed: bool,
+    /// When the person last said something to Nova.
+    pub asked_at: Option<i64>,
     /// The name Nova last said, worked out once per piece of answer.
     reading: RefCell<Option<(u64, Option<NodeId>)>>,
 }
@@ -186,7 +188,9 @@ pub(super) fn unreachable(s: &mut State, why: String, tx: &mut Tx) {
 /// Say `words` to Nova.
 pub fn say(s: &mut State, words: String, tx: &mut Tx) {
     tx.scroll_to_bottom("mc-talk-scroll");
+    let now = s.mission.now_ms();
     let t = &mut s.mission.talk;
+    t.asked_at = Some(now);
     t.open = true;
     t.owed = false;
     t.failed = None;
@@ -196,6 +200,14 @@ pub fn say(s: &mut State, words: String, tx: &mut Tx) {
         None => words,
     });
     pass_on(s, tx);
+}
+
+/// Stop Nova in the middle of an answer.
+pub(super) fn stop(s: &mut State, tx: &mut Tx) {
+    tx.animated();
+    if let Some(id) = s.mission.store.map.nova_thread_id.clone() {
+        crate::chat::actions::stop(s, &id, tx);
+    }
 }
 
 fn pass_on(s: &mut State, tx: &mut Tx) {

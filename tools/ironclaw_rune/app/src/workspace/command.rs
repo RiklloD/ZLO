@@ -479,6 +479,7 @@ fn entries(s: &State) -> Vec<Entry> {
     }
     let mut rows: Vec<_> = list.rows.iter().collect();
     rows.sort_by_key(|r| std::cmp::Reverse(r.last_activity_at));
+    let nova = s.mission.store.map.nova_thread_id.as_deref();
     for r in rows {
         let profile = list
             .profiles
@@ -489,7 +490,11 @@ fn entries(s: &State) -> Vec<Entry> {
             cmd: Cmd::Thread(r.thread_id.clone()),
             icon: &icons::INBOX,
             title: row_title(r).to_string(),
-            hint: profile.unwrap_or_else(|| "Thread".into()),
+            hint: match profile {
+                Some(profile) => profile,
+                None if nova == Some(r.thread_id.as_str()) => "Nova".into(),
+                None => "Thread".into(),
+            },
             hit: None,
             profile: None,
         });

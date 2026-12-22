@@ -149,14 +149,8 @@ fn keys(s: &State, width: f32) -> El {
         line = line
             .child(nova::action(s, "mc-bar-submit", "Send".into(), ENTER).on_press(bar::submit));
     } else if talk::showing(s) && nova::thinking(s) {
-        line = line.child(nova::action(s, "mc-talk-stop", "Stop".into(), "").on_press(
-            |s: &mut State, tx: &mut Tx| {
-                tx.animated();
-                if let Some(id) = s.mission.store.map.nova_thread_id.clone() {
-                    crate::chat::actions::stop(s, &id, tx);
-                }
-            },
-        ));
+        line = line
+            .child(nova::action(s, "mc-talk-stop", "Stop".into(), "").on_press(talk::stop));
     }
     let back = if talk::showing(s) { "Close" } else { "Back" };
     line.child(

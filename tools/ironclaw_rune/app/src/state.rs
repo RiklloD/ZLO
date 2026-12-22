@@ -124,6 +124,8 @@ pub struct State {
     pub stream_lanes: crate::chat::StreamLanes,
     /// Mission control's map (`mission`).
     pub mission: crate::mission::MissionState,
+    /// The open menu the system could not draw (`menus`).
+    pub menu: Option<rune::PopupMenuRequest>,
 }
 
 impl State {
@@ -180,6 +182,7 @@ impl State {
             agy_login: Default::default(),
             stream_lanes: Default::default(),
             mission: Default::default(),
+            menu: None,
         }
     }
 

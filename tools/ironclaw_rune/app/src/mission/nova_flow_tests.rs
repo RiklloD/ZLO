@@ -253,6 +253,14 @@ fn an_answer_that_comes_after_closing_is_what_the_garden_says() {
     });
     run(&mut rt, 1.);
     assert_eq!(rest::words(&rt.state), "Nova is thinking it over.");
+    // A model that hangs kept saying just that, with no way to end it.
+    rt.update(|s, _| {
+        let now = s.mission.now_ms();
+        s.mission.talk.asked_at = Some(now - 3 * 60_000);
+    });
+    run(&mut rt, 1.);
+    assert_eq!(rest::words(&rt.state), "Nova has been thinking for 3 min.");
+    assert!(rt.presented("mc-nova-stop").is_some(), "and can be stopped");
 }
 
 #[test]

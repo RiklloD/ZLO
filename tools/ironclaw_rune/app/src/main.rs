@@ -31,6 +31,7 @@ mod jobs;
 mod login_item;
 mod login_path;
 mod logs;
+mod menus;
 mod mission;
 mod native_view;
 mod onboarding;
@@ -256,6 +257,8 @@ fn main() {
         // ⌘ held alone shows the sidebar's ⌘N badges.
         .modifier_keys()
         .on_focus(window_focus)
+        // Only where the system has no menus of its own (Linux).
+        .on_popup_menu(menus::asked)
         // The energy meter's frame counts: one atomic add per frame.
         .on_frame_encoded(energy::frame)
         .on_close(workspace::on_close)

@@ -120,13 +120,7 @@ pub(super) fn status(s: &State) -> (String, super::Tone) {
     }
     let rows = bridge::rows(s);
     let turns = turns(rows);
-    let steps = |n: usize| {
-        if n == 1 {
-            "1 step".to_string()
-        } else {
-            format!("{n} steps")
-        }
-    };
+    let steps = |n| crate::remote::everything::count(n, "step");
     if bridge::running(s) {
         let n = turns.first().map_or(0, |t| t.steps.len());
         return (format!("Working · {}", steps(n)), Tone::Live);
@@ -210,8 +204,11 @@ pub(super) fn view(s: &State, k: &Kit) -> El {
             turn.prompt.lines().next().unwrap_or_default().to_string()
         };
         let summary = match failed {
-            0 => format!("{} steps", turn.steps.len()),
-            n => format!("{} steps · {n} failed", turn.steps.len()),
+            0 => crate::remote::everything::count(turn.steps.len(), "step"),
+            n => format!(
+                "{} · {n} failed",
+                crate::remote::everything::count(turn.steps.len(), "step")
+            ),
         };
         let key = if turn.key.is_empty() {
             "activity-turn-earlier".to_string()
@@ -366,7 +363,7 @@ fn step_row(s: &State, row_: &Row) -> El {
                 (Some(r), Some(d)) => Some(format!("{r}\n\n{d}")),
                 (r, d) => r.clone().or(d.clone()),
             };
-            (key, mark, title.clone(), detail)
+            (key, mark, crate::chat::flow::tool_words(title), detail)
         }
         Row::Gate {
             key,

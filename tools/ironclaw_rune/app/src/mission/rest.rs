@@ -421,8 +421,14 @@ fn sentence(s: &State) -> (Sentence, Remedy) {
     }
     if m.talk.owed {
         if nova::thinking(s) {
-            let s = say().way("Nova", Way::Talk).plain(" is thinking it over.");
-            return (s, Remedy::None);
+            // A model that hangs is waited for minutes: say how long it is.
+            let now = m.now_ms();
+            let long = m.talk.asked_at.filter(|at| now - at >= 60_000);
+            let words = match long {
+                Some(at) => format!(" has been thinking for {}.", words::span(at, now)),
+                None => " is thinking it over.".to_string(),
+            };
+            return (say().way("Nova", Way::Talk).plain(&words), Remedy::None);
         }
         if let Some(answer) = talk::last_answer(s) {
             return (say().way(&answer, Way::Talk), Remedy::None);
@@ -563,6 +569,9 @@ fn offers(s: &State, remedy: Remedy) -> El {
                 }
             },
         ));
+    }
+    if m.focus.is_none() && m.talk.owed && nova::thinking(s) {
+        all.push(nova::action(s, "mc-nova-stop", "Stop".into(), "").on_press(talk::stop));
     }
     let waiting = if m.focus.is_none() {
         round::waiting(s)

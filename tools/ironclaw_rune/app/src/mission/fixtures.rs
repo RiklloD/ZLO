@@ -173,7 +173,7 @@ pub(super) fn stop(
     let mut item = question(
         ids,
         titles,
-        ("Turn failed before finishing", ""),
+        ("It stopped before it was done", ""),
         ["Retry", "Inspect"],
         0,
     );

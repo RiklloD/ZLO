@@ -158,6 +158,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     update_everything::outcome_toast(s, &k, &mut layer);
     tailnet_offer::toast(s, &k, &mut layer);
     thread_move::toast(s, &k, &mut layer);
+    crate::menus::view(s, &k, &mut layer);
     // First-run setup over the home screen, whatever the connection does
     // (it switches computers itself).
     if !s.intro.covers() {
