@@ -27,7 +27,7 @@ enum IronHubSubcommand {
     List(IronHubListCommand),
     /// Show one IronHub catalog entry.
     Info(IronHubInfoCommand),
-    /// Install an IronHub tool or skill into Reborn state.
+    /// Install an IronHub tool or skill.
     Install(IronHubInstallCommand),
 }
 

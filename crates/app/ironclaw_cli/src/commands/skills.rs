@@ -14,7 +14,7 @@ pub(crate) struct SkillsCommand {
 
 #[derive(Debug, Subcommand)]
 enum SkillsSubcommand {
-    /// List configured Reborn skills.
+    /// List the skills agents have.
     List(SkillsListCommand),
 }
 
@@ -60,7 +60,7 @@ impl SkillsListCommand {
             return Ok(());
         }
 
-        println!("IronClaw Reborn skills");
+        println!("ZLO skills");
         println!("configured: {}", skills.len());
         println!("source: standalone");
 

@@ -19,7 +19,7 @@ use prompts::{LlmCredentialPromptError, StdinPromptSource};
 
 const ONBOARDING_MARKER_FILE: &str = ".onboard-completed.json";
 
-/// Initialize the standalone Reborn home and first-run setup marker.
+/// Set up ZLO's folder for the first run.
 #[derive(Debug, Args)]
 pub(crate) struct OnboardCommand {
     /// Overwrite generated config.toml, providers.json, and the completion marker.
@@ -95,7 +95,7 @@ impl OnboardCommand {
             llm_configured,
         )?;
 
-        println!("IronClaw Reborn onboarding");
+        println!("ZLO onboarding");
         println!("reborn_home: {}", home.path().display());
         println!("home_source: {}", home.source_label());
         println!("{}", outcome.config.display_line());
@@ -267,7 +267,7 @@ fn print_dry_run(
     force: bool,
     import_history: bool,
 ) -> anyhow::Result<()> {
-    println!("IronClaw Reborn onboarding dry run");
+    println!("ZLO onboarding dry run");
     println!("reborn_home: {}", home.path().display());
     println!("home_source: {}", home.source_label());
     println!("would_ensure: {}", home.path().display());

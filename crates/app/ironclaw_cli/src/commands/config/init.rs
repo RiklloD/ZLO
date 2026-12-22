@@ -152,7 +152,7 @@ fn preflight_targets<const N: usize>(targets: [(&Path, &'static str); N]) -> any
 /// Build the commented stub TOML with the current API version baked in.
 fn config_stub() -> String {
     format!(
-        r#"# IronClaw Reborn boot configuration.
+        r#"# ZLO boot configuration.
 #
 # Layout:
 #   - This file (config.toml) carries the SELECTION layer:

@@ -226,7 +226,7 @@ fn driver_check(name: &str, status: &RebornRuntimeComponentStatus) -> DoctorChec
 
 impl Renderable for DoctorDto {
     fn render_text_to(&self, w: &mut impl Write) -> std::io::Result<()> {
-        writeln!(w, "IronClaw Reborn doctor")?;
+        writeln!(w, "ZLO doctor")?;
         writeln!(w)?;
         let mut current_category: Option<CheckCategory> = None;
         for check in &self.checks {

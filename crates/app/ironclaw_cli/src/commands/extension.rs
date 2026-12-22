@@ -29,7 +29,7 @@ pub(crate) struct ExtensionCommand {
 
 #[derive(Debug, Subcommand)]
 enum ExtensionSubcommand {
-    /// Search local Reborn extension packages.
+    /// Search the local plugins.
     Search(ExtensionSearchCommand),
     /// Scaffold a new plugin package where local packages are discovered.
     New(ExtensionNewCommand),
@@ -37,7 +37,7 @@ enum ExtensionSubcommand {
     Install(ExtensionInstallCommand),
     /// Grant consent to a plugin for the digest you reviewed, then activate it.
     Grant(ExtensionGrantCommand),
-    /// Remove an installed local Reborn extension package.
+    /// Remove an installed local plugin.
     Remove(ExtensionPackageCommand),
 }
 

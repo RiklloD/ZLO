@@ -188,7 +188,7 @@ pub(super) fn convert_component_status(status: &RebornRuntimeComponentStatus) ->
 
 impl Renderable for StatusDto {
     fn render_text_to(&self, w: &mut impl Write) -> std::io::Result<()> {
-        writeln!(w, "IronClaw Reborn status")?;
+        writeln!(w, "ZLO status")?;
         writeln!(w)?;
         kv(w, "version", &self.version)?;
         kv(w, "reborn_home", &self.reborn_home.display().to_string())?;

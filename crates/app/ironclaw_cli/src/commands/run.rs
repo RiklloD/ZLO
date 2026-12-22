@@ -4,7 +4,7 @@ use ironclaw_composition::reborn_runtime_readiness_snapshot;
 use crate::context::RebornCliContext;
 use crate::runtime::RuntimeInputOptions;
 
-/// Start the standalone Reborn runtime. Sends `--message` if provided
+/// Start the runtime once. Sends `--message` if provided
 /// (single-shot mode), otherwise drops into a stdin REPL.
 #[derive(Debug, Args)]
 pub(crate) struct RunCommand {
@@ -13,9 +13,8 @@ pub(crate) struct RunCommand {
     #[arg(short = 'm', long = "message")]
     message: Option<String>,
 
-    /// Print the substrate readiness snapshot and exit without starting
-    /// the agent. Preserves the legacy `run` diagnostic shape so existing
-    /// smoke tests keep passing.
+    /// Print what the runtime has ready and exit, without starting the
+    /// agent.
     #[arg(long = "dry-run")]
     dry_run: bool,
 
@@ -52,7 +51,7 @@ fn run_dry(context: RebornCliContext) -> anyhow::Result<()> {
     let readiness = reborn_runtime_readiness_snapshot();
     let driver_registry_initialized =
         readiness.text_only_driver.is_initialized() && readiness.planned_driver.is_initialized();
-    println!("IronClaw Reborn runtime readiness snapshot");
+    println!("ZLO runtime readiness");
     println!("binary: ironclaw");
     println!("version: {}", env!("CARGO_PKG_VERSION"));
     println!("reborn_home: {}", config.home().path().display());

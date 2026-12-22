@@ -378,7 +378,7 @@ fn is_help_command(text: &str) -> bool {
 }
 
 fn print_repl_help() {
-    eprintln!("Reborn REPL commands:");
+    eprintln!("ZLO commands:");
     eprintln!("  /help  Show this help");
     eprintln!("  /exit  Exit the REPL");
     eprintln!("  /quit  Exit the REPL");

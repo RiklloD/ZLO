@@ -12,10 +12,10 @@ pub(crate) struct ConfigCommand {
 
 #[derive(Debug, Subcommand)]
 enum ConfigSubcommand {
-    /// Show resolved Reborn configuration paths without creating state.
+    /// Show where ZLO's settings are, creating nothing.
     Path(ConfigPathCommand),
     /// Write a commented stub `config.toml` and `providers.json` into
-    /// the Reborn home directory. Refuses to clobber unless --force.
+    /// ZLO's folder. Refuses to clobber unless --force.
     Init(init::ConfigInitCommand),
     /// List all configuration keys and their values.
     List(ConfigListCommand),
@@ -89,7 +89,7 @@ impl ConfigPathCommand {
             }
         };
 
-        println!("IronClaw Reborn config path");
+        println!("ZLO config path");
         println!("reborn_home: {}", report.home_path().display());
         println!("home_source: {}", report.home_source_label());
         println!("profile: {}", profile);

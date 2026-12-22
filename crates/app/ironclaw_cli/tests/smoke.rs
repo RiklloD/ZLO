@@ -1503,7 +1503,7 @@ fn profile_list_shows_supported_profiles_without_reborn_home() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("IronClaw Reborn profiles"),
+        stdout.contains("ZLO profiles"),
         "stdout: {stdout}"
     );
     assert!(stdout.contains("local-dev (default)"), "stdout: {stdout}");
@@ -1607,7 +1607,7 @@ fn skills_list_reports_reborn_skill_data() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("IronClaw Reborn skills"),
+        stdout.contains("ZLO skills"),
         "stdout: {stdout}"
     );
     assert!(stdout.contains("configured:"), "stdout: {stdout}");
@@ -1781,7 +1781,7 @@ fn models_list_reports_reborn_provider_catalog_without_v1_state() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("IronClaw Reborn LLM providers"),
+        stdout.contains("ZLO model providers"),
         "stdout: {stdout}"
     );
     assert!(stdout.contains("providers_file:"), "stdout: {stdout}");
@@ -2174,7 +2174,7 @@ fn config_path_reports_reborn_home_without_touching_v1_state() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("IronClaw Reborn config path"),
+        stdout.contains("ZLO config path"),
         "stdout: {stdout}"
     );
     assert!(
@@ -3969,7 +3969,7 @@ fn run_reports_runtime_readiness_snapshot_without_touching_v1_state() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("IronClaw Reborn runtime readiness snapshot"),
+        stdout.contains("ZLO runtime readiness"),
         "stdout: {stdout}"
     );
     assert!(
@@ -4048,7 +4048,7 @@ fn doctor_uses_reborn_home_override_without_touching_v1_state() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("IronClaw Reborn doctor"),
+        stdout.contains("ZLO doctor"),
         "stdout: {stdout}"
     );
     assert!(
@@ -4427,7 +4427,7 @@ fn doctor_bundle_does_not_migrate_a_legacy_home() {
 }
 
 #[test]
-fn repl_help_mentions_composed_runtime() {
+fn repl_help_says_what_it_is() {
     let output = reborn_command()
         .arg("repl")
         .arg("--help")
@@ -4441,7 +4441,7 @@ fn repl_help_mentions_composed_runtime() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("composed Reborn CLI REPL"),
+        stdout.contains("Talk to the agent in this terminal"),
         "stdout: {stdout}"
     );
 }
@@ -4688,7 +4688,7 @@ fn repl_help_command_prints_repl_commands_and_exits_on_exit() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("Reborn REPL commands:"), "stderr: {stderr}");
+    assert!(stderr.contains("ZLO commands:"), "stderr: {stderr}");
     assert!(stderr.contains("/exit"), "stderr: {stderr}");
     assert!(stderr.contains("/quit"), "stderr: {stderr}");
 }
@@ -4724,7 +4724,7 @@ fn run_help_command_prints_repl_commands_and_exits_on_quit() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.is_empty(), "stdout should stay reply-only: {stdout}");
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("Reborn REPL commands:"), "stderr: {stderr}");
+    assert!(stderr.contains("ZLO commands:"), "stderr: {stderr}");
     assert!(stderr.contains("/exit"), "stderr: {stderr}");
     assert!(stderr.contains("/quit"), "stderr: {stderr}");
 }
@@ -5498,7 +5498,7 @@ fn onboard_bootstraps_reborn_home_without_touching_v1_state() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("IronClaw Reborn onboarding"),
+        stdout.contains("ZLO onboarding"),
         "stdout: {stdout}"
     );
     assert!(stdout.contains("v1_state: not-used"), "stdout: {stdout}");
@@ -7125,7 +7125,7 @@ fn status_prints_env_token_note_instead_of_login_link_when_env_token_is_set() {
         .env("HOME", &home)
         .env("ZLO_HOME", &reborn_home)
         .env(
-            "IRONCLAW_REBORN_WEBUI_TOKEN",
+            "ZLO_WEBUI_TOKEN",
             "reborn-smoke-test-status-env-token-0123456789abcdef",
         )
         .output()
@@ -7184,7 +7184,7 @@ fn onboard_dry_run_is_read_only() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("IronClaw Reborn onboarding dry run"),
+        stdout.contains("ZLO onboarding dry run"),
         "stdout: {stdout}"
     );
     assert!(
@@ -7566,7 +7566,7 @@ fn status_reports_reborn_home_without_touching_v1_state() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("IronClaw Reborn status"),
+        stdout.contains("ZLO status"),
         "stdout: {stdout}"
     );
     assert!(
@@ -7678,7 +7678,7 @@ fn config_list_reports_entries_without_creating_state() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("IronClaw Reborn config"),
+        stdout.contains("ZLO config"),
         "stdout: {stdout}"
     );
     assert!(stdout.contains("api_version"), "stdout: {stdout}");

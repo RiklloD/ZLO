@@ -97,7 +97,7 @@ impl ironclaw_product_contracts::admin_users::AdminApiTokenMinter for SignedSess
 
 #[derive(Debug, Default, Args)]
 pub(crate) struct ServeCommand {
-    /// Host interface for the Reborn WebChat v2 HTTP listener.
+    /// Address the backend listens on.
     /// Overrides `[webui].listen_host` from the boot config file.
     /// Default (when neither is set) is `127.0.0.1`.
     //
@@ -110,7 +110,7 @@ pub(crate) struct ServeCommand {
     #[arg(long)]
     host: Option<IpAddr>,
 
-    /// Port for the Reborn WebChat v2 HTTP listener. `0` lets the
+    /// Port the backend listens on. `0` lets the
     /// kernel pick a free port (useful for tests). Overrides
     /// `[webui].listen_port` from the boot config file. Default
     /// (when neither is set) is 3000.

@@ -133,7 +133,7 @@ fn status_json_round_trips() {
 #[test]
 fn status_render_text_contains_all_fields() {
     let text = render_to_string(&sample_status());
-    assert!(text.contains("IronClaw Reborn status"));
+    assert!(text.contains("ZLO status"));
     assert!(text.contains("version:"));
     assert!(text.contains("0.1.0"));
     assert!(text.contains("reborn_home:"));
@@ -241,7 +241,7 @@ fn config_list_json_round_trips() {
 #[test]
 fn config_list_render_text_covers_entries() {
     let text = render_to_string(&sample_config_list());
-    assert!(text.contains("IronClaw Reborn config"));
+    assert!(text.contains("ZLO config"));
     assert!(text.contains("config.toml"));
     assert!(text.contains("boot.profile"));
     assert!(text.contains("standalone"));

@@ -13,13 +13,13 @@ pub(crate) struct ModelsCommand {
 
 #[derive(Debug, Subcommand)]
 enum ModelsSubcommand {
-    /// List Reborn LLM providers, or show one provider.
+    /// List the model providers, or show one.
     List(ModelsListCommand),
-    /// Show Reborn model route status.
+    /// Show which model runs.
     Status(ModelsStatusCommand),
-    /// Set the default Reborn model for the active provider.
+    /// Set the default model for the active provider.
     Set(ModelsSetCommand),
-    /// Set the default Reborn LLM provider.
+    /// Set the default model provider.
     SetProvider(ModelsSetProviderCommand),
 }
 
@@ -125,7 +125,7 @@ impl ModelsSetProviderCommand {
 }
 
 fn print_provider_list(list: &RebornProviderList, verbose: bool) {
-    println!("IronClaw Reborn LLM providers");
+    println!("ZLO model providers");
     println!("config_file: {}", list.config_file.display());
     println!("providers_file: {}", list.providers_file.display());
     match list.providers.iter().find(|provider| provider.active) {
@@ -223,7 +223,7 @@ fn print_provider_detail(list: &RebornProviderList) {
 }
 
 fn print_status(status: &RebornProviderStatus) {
-    println!("IronClaw Reborn model status");
+    println!("ZLO model status");
     println!("config_file: {}", status.config_file.display());
     println!("providers_file: {}", status.providers_file.display());
     match status.default.as_ref() {

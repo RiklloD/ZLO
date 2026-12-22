@@ -3,7 +3,7 @@ use clap::Args;
 use crate::context::RebornCliContext;
 use crate::runtime::RuntimeInputOptions;
 
-/// Start an interactive Reborn CLI session backed by the composed runtime.
+/// Talk to the agent in this terminal.
 #[derive(Debug, Args)]
 pub(crate) struct ReplCommand {
     /// Confirm trusted-laptop host filesystem access for the unrestricted standalone profile.

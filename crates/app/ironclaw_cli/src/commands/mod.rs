@@ -37,17 +37,17 @@ pub(crate) mod webui_auth;
 pub(crate) enum Command {
     /// Generate shell completion scripts.
     Completion(completion::CompletionCommand),
-    /// Inspect Reborn configuration paths without creating state.
+    /// Show where ZLO's settings are, and what is set.
     Config(config::ConfigCommand),
     /// List or revoke devices paired with the running backend.
     Devices(devices::DevicesCommand),
-    /// Check Reborn binary configuration without creating state.
+    /// Check this installation without changing anything.
     Doctor(doctor::DoctorCommand),
     /// Link your other machines so agents here can work there.
     Environment(environment::EnvironmentCommand),
     /// Write this computer's ZLO setup to one encrypted file for another computer.
     Export(export::ExportCommand),
-    /// Manage local Reborn extension lifecycle.
+    /// Search, install and remove local plugins.
     Extension(extension::ExtensionCommand),
     /// Restore a setup written by `zlo export` on this computer.
     Import(import::ImportCommand),
@@ -59,29 +59,28 @@ pub(crate) enum Command {
     Mcp(mcp::McpCommand),
     /// Maintain native memory (re-embed chunks for the configured embedding model).
     Memory(memory::MemoryCommand),
-    /// Inspect Reborn model slots and route status.
+    /// List model providers and choose the default model.
     Models(models::ModelsCommand),
-    /// Initialize the standalone Reborn home and first-run setup marker.
+    /// Set up ZLO's folder for the first run.
     Onboard(onboard::OnboardCommand),
     /// Issue a one-time code to pair another device with this backend.
     Pair(pair::PairCommand),
-    /// Inspect supported Reborn boot profiles.
+    /// List the boot profiles this build supports.
     Profile(profile::ProfileCommand),
     /// Reach this backend from your other machines over your tailnet.
     Remote(remote::RemoteCommand),
-    /// Start the composed Reborn CLI REPL.
+    /// Talk to the agent in this terminal.
     Repl(repl::ReplCommand),
-    /// Initialize the minimal Reborn runtime shell and exit.
+    /// Start the runtime once, or send one message with `--message`.
     Run(run::RunCommand),
-    /// Start the Reborn WebUI service.
+    /// Start the backend the app and the browser talk to.
     Serve(serve::ServeCommand),
-    /// Install/start/stop/status/uninstall the standalone Reborn binary
-    /// as an OS-native service (launchd on macOS, systemd on Linux). The
-    /// installed unit runs `serve`.
+    /// Keep the backend running as a service of this computer (launchd on
+    /// macOS, systemd on Linux): install, start, stop, status, uninstall.
     Service(service::ServiceCommand),
-    /// Inspect configured Reborn skills.
+    /// List the skills agents have.
     Skills(skills::SkillsCommand),
-    /// Show Reborn runtime status snapshot.
+    /// Show whether ZLO is ready, and with what.
     Status(status::StatusCommand),
     /// Manage trace contributions to TraceCommons.
     Traces(Box<traces::TracesCommand>),
