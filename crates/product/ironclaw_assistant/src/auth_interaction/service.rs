@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use ironclaw_auth::{
-    AuthChallenge, AuthFlowId, AuthFlowManager, AuthFlowStatus, AuthProductError,
+    AuthChallenge, AuthFlowId, AuthFlowManager, AuthFlowStatus, AuthProductError, AuthProviderId,
     CredentialAccountId, CredentialSelectionInput,
 };
 use ironclaw_host_api::turn::{TurnActor, TurnGateRef, TurnRunId, TurnScope, TurnStatus};
@@ -46,6 +46,17 @@ pub trait AuthInteractionService: Send + Sync {
         &self,
         request: ListPendingAuthInteractionsRequest,
     ) -> Result<ListPendingAuthInteractionsResponse, ProductSurfaceFailure>;
+
+    /// The service `run_id` waits for a sign-in to, also once the link it
+    /// was given has run out and [`Self::list_pending`] leaves it out: what
+    /// is asked of the person does not lose its name overnight.
+    async fn awaited_provider(
+        &self,
+        _request: ListPendingAuthInteractionsRequest,
+        _run_id: TurnRunId,
+    ) -> Result<Option<AuthProviderId>, ProductSurfaceFailure> {
+        Ok(None)
+    }
 
     async fn resolve(
         &self,
@@ -398,6 +409,19 @@ impl AuthInteractionService for DefaultAuthInteractionService {
         Ok(ListPendingAuthInteractionsResponse {
             auth_interactions: auth,
         })
+    }
+
+    async fn awaited_provider(
+        &self,
+        request: ListPendingAuthInteractionsRequest,
+        run_id: TurnRunId,
+    ) -> Result<Option<AuthProviderId>, ProductSurfaceFailure> {
+        let scope = AuthInteractionScope::from_turn(&request.scope, &request.actor);
+        let gates = self.read_model.auth_gates(&scope).await?;
+        let mine = gates
+            .iter()
+            .find(|gate| gate.scope() == &scope && gate.run_id() == run_id);
+        Ok(mine.map(|gate| gate.provider().clone()))
     }
 
     async fn resolve(

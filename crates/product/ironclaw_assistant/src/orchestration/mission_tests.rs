@@ -361,6 +361,64 @@ async fn mission_attention_says_what_a_native_approval_lets_through() {
     assert_eq!(ask.exactly.as_deref(), Some("rm -rf ./old"));
 }
 
+/// A sign-in whose link has run out, for one run.
+struct RunOut(TurnRunId);
+
+#[async_trait::async_trait]
+impl crate::AuthInteractionService for RunOut {
+    async fn list_pending(
+        &self,
+        _: crate::ListPendingAuthInteractionsRequest,
+    ) -> Result<crate::ListPendingAuthInteractionsResponse, crate::ProductSurfaceFailure> {
+        Ok(crate::ListPendingAuthInteractionsResponse {
+            auth_interactions: Vec::new(),
+        })
+    }
+
+    async fn awaited_provider(
+        &self,
+        _: crate::ListPendingAuthInteractionsRequest,
+        run_id: TurnRunId,
+    ) -> Result<Option<ironclaw_auth::AuthProviderId>, crate::ProductSurfaceFailure> {
+        let provider = ironclaw_auth::AuthProviderId::new("notion").unwrap();
+        Ok((run_id == self.0).then_some(provider))
+    }
+
+    async fn resolve(
+        &self,
+        _: crate::ResolveAuthInteractionRequest,
+    ) -> Result<crate::ResolveAuthInteractionResponse, crate::ProductSurfaceFailure> {
+        unreachable!("the overview only reads")
+    }
+}
+
+/// The link of a sign-in holds for ten minutes, the person comes back in the
+/// morning: "It needs you to sign in" did not say to what.
+#[tokio::test]
+async fn a_sign_in_that_waited_overnight_still_says_to_what() {
+    let (_dir, _db, engine, _catalog, _hints, surface) = setup().await;
+    let run_id = TurnRunId::new();
+    let surface = surface.with_mission_gate_sources(MissionGateSources {
+        auth: Some(Arc::new(RunOut(run_id))),
+        ..MissionGateSources::default()
+    });
+    let mut asked = Vec::new();
+    for (name, run) in [("known", run_id), ("unknown", TurnRunId::new())] {
+        let thread = ThreadId::new(name).unwrap();
+        engine.ensure_thread(&thread, &scope(), None).await.unwrap();
+        let store = engine.store();
+        store
+            .set_awaiting(&thread, Some(&run.to_string()), AwaitingKind::Auth, 1)
+            .await
+            .unwrap();
+        let map = query_map(&surface).await;
+        let item = map.attention.iter().find(|a| a.thread_id == name).unwrap();
+        assert_eq!(item.choices[0].id, "open_sign_in");
+        asked.push(item.question.clone());
+    }
+    assert_eq!(asked, ["Sign in to Notion", "It needs you to sign in"]);
+}
+
 #[tokio::test]
 async fn mission_attention_joins_native_questions_and_cli_approvals_with_safety_rules() {
     let (_dir, _db, engine, catalog, _hints, surface) = setup().await;

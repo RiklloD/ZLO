@@ -240,8 +240,8 @@ impl Page<'_> {
             list.extend(of.into_iter().map(|row| (word, row)));
         }
         out.push_str(&format!(
-            "\nON {}, AS IT WAS {} (it is away: nothing there can be answered, stopped or \
-             started until it is back; what you tell a project there waits for it)\n",
+            "\nON {}, AS IT WAS {} (it is away: nothing there can be answered or \
+             stopped until it is back; what you tell a project there, or start there, waits for it)\n",
             line(&computer.label, 40).to_uppercase(),
             ago(at, self.now).to_uppercase()
         ));

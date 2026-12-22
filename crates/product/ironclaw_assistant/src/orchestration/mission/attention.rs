@@ -296,13 +296,18 @@ pub(super) async fn collect_attention(
                     }
                 }
                 if !found_auth {
+                    let service = awaited_service(gate_sources, caller, row).await;
+                    let ask = match &service {
+                        Some(service) => format!("Sign in to {}", capital(service)),
+                        None => "It needs you to sign in".to_string(),
+                    };
                     push_fallback_awaiting(
                         &mut items,
                         &mut seen_keys,
                         &marks,
                         row,
                         AttentionKind::SignIn,
-                        "It needs you to sign in",
+                        (&ask, service),
                         &root_id,
                         &profile_id,
                         &project_title,
@@ -382,7 +387,7 @@ pub(super) async fn collect_attention(
                         &marks,
                         row,
                         AttentionKind::Question,
-                        "It has a question for you",
+                        ("It has a question for you", None),
                         &root_id,
                         &profile_id,
                         &project_title,
@@ -670,7 +675,7 @@ fn push_fallback_awaiting(
     marks: &HashMap<(AttentionKind, String), ironclaw_orchestrator::attention_marks::AttentionMark>,
     row: &AwaitingRow,
     kind: AttentionKind,
-    question: &str,
+    (question, tool_name): (&str, Option<String>),
     root_id: &str,
     profile_id: &str,
     project_title: &str,
@@ -702,7 +707,7 @@ fn push_fallback_awaiting(
         project_title: project_title.to_string(),
         task_title,
         subagent_title,
-        tool_name: None,
+        tool_name,
         question: question.to_string(),
         why: None,
         choices: vec![AttentionChoice {
@@ -721,6 +726,30 @@ fn push_fallback_awaiting(
         question_open: false,
         approval: None,
     });
+}
+
+/// The service a run waits for a sign-in to once its link has run out.
+async fn awaited_service(
+    sources: &MissionGateSources,
+    caller: &ProductSurfaceCaller,
+    row: &AwaitingRow,
+) -> Option<String> {
+    let run = uuid::Uuid::parse_str(row.run_id.as_deref()?).ok()?;
+    let request = ListPendingAuthInteractionsRequest {
+        scope: caller_turn_scope(caller, &row.thread_id),
+        actor: TurnActor::new(caller.user_id.clone()),
+    };
+    let asked = sources.auth.as_ref()?;
+    match asked
+        .awaited_provider(request, TurnRunId::from_uuid(run))
+        .await
+    {
+        Ok(provider) => provider.map(|p| p.as_str().to_string()),
+        Err(error) => {
+            tracing::debug!(%error, "could not read what a run waits to sign in to");
+            None
+        }
+    }
 }
 
 /// A service's id as a name: with a capital.

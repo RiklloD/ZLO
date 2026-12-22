@@ -316,6 +316,10 @@ impl AuthGateRecord {
         self.flow.status
     }
 
+    pub(super) fn provider(&self) -> &ironclaw_auth::AuthProviderId {
+        &self.flow.provider
+    }
+
     pub(super) fn to_view(&self, now: Timestamp) -> Option<PendingAuthInteractionView> {
         // A2a · Honor `expires_at` in the projection (RFC 6819 §5.1.5.3). A
         // non-terminal flow whose TTL has passed is not a live interaction, even

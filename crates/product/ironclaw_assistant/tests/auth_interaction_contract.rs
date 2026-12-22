@@ -594,16 +594,18 @@ async fn list_pending_auth_omits_flow_past_its_expiry() {
     );
     // Abandoned popup: still `AwaitingUser` in storage, but past its deadline
     // and never swept. The projection must treat it as not-live.
+    let expired_run = TurnRunId::new();
     let mut expired = auth_flow(
         AuthFlowStatus::AwaitingUser,
         &scope,
         &actor,
-        TurnRunId::new(),
+        expired_run,
         &expired_gate,
         None,
         setup_challenge(),
     );
     expired.expires_at = now - Duration::minutes(1);
+    let expired_provider = expired.provider.as_str().to_string();
 
     let service = service(
         live.clone(),
@@ -612,8 +614,9 @@ async fn list_pending_auth_omits_flow_past_its_expiry() {
         live_gate.clone(),
     );
 
+    let asked = ListPendingAuthInteractionsRequest { scope, actor };
     let response = service
-        .list_pending(ListPendingAuthInteractionsRequest { scope, actor })
+        .list_pending(asked.clone())
         .await
         .expect("list pending auth");
 
@@ -622,6 +625,15 @@ async fn list_pending_auth_omits_flow_past_its_expiry() {
         response.auth_interactions[0].auth_request_ref.as_str(),
         live_gate.as_str()
     );
+
+    // What the run waits for keeps its name all the same.
+    let provider = service.awaited_provider(asked.clone(), expired_run).await;
+    assert_eq!(
+        provider.expect("read").map(|p| p.as_str().to_string()),
+        Some(expired_provider)
+    );
+    let other = service.awaited_provider(asked, TurnRunId::new()).await;
+    assert_eq!(other.expect("read"), None);
 }
 
 #[tokio::test]
