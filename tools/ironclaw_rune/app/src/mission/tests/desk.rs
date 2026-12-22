@@ -213,6 +213,9 @@ fn a_stopped_thread_says_why_in_its_row() {
 #[test]
 fn how_to_be_reached_is_picked_in_words() {
     let mut rt = on(Place::Activity);
+    // Behind the bell: it is changed once in a while, and read never.
+    assert!(!shown(&rt, "mc-reach-My phone"));
+    press(&mut rt, "mc-desk-bell");
     for (words, mode) in [
         ("My phone", MissionPresenceMode::Away),
         ("Stay quiet", MissionPresenceMode::Quiet),

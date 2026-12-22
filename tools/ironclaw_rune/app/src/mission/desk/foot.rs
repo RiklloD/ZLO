@@ -3,6 +3,7 @@
 //! column; the settings are a page, and its Back comes back here.
 
 use rune::{Cursor, El, Icon, Tx, el, row};
+use zlo_client::mission::MissionPresenceMode;
 
 use super::{Over, toggle_over};
 use crate::design::motion;
@@ -45,14 +46,21 @@ pub fn view(s: &State) -> El {
     let p = &s.palette;
     let over = s.mission.desk.over;
     let unread = s.workspace.unread;
+    // Told to stay quiet, the bell shows it.
+    let quiet = s.prefs.mission_presence == MissionPresenceMode::Quiet;
     let bell = match unread {
+        0 if quiet => "Notifications, quiet for now".to_string(),
         0 => "Notifications".to_string(),
         n => format!("Notifications, {n} new"),
     };
     let mut bell = button(
         s,
         "mc-desk-bell",
-        &icons::BELL,
+        if quiet {
+            &icons::BELL_OFF
+        } else {
+            &icons::BELL
+        },
         &bell,
         over == Some(Over::Bell),
     )

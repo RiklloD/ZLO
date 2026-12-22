@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::ops::Range;
 
-use rune::{Align, El, Link, LinkPaint, Span, Transition, Tx, col, row, text};
+use rune::{Align, El, Link, LinkPaint, Span, Transition, Tx, col, el, row, text};
 use zlo_client::mission::{AttentionKind, MapProfile, MapProjectState, MapTask, MapTaskState};
 
 use super::bar::{self, Address};
@@ -889,20 +889,17 @@ fn next_step(s: &State, of: Option<(String, String)>, step: String) -> El {
         .label(spoken)
         .child(sign)
         .children(of.map(|(_, name)| {
-            text(name)
-                .font(optics::word())
-                .color(p.text)
-                .max_w(180.)
-                .truncate()
+            el().max_w(180.)
+                .child(text(name).font(optics::word()).color(p.text).truncate())
         }))
         .child(
-            text(step)
-                .font(optics::line())
-                .color(p.text_muted)
-                .group_color(p.text)
-                .shrink()
-                .min_w(0.)
-                .truncate(),
+            el().shrink().min_w(0.).child(
+                text(step)
+                    .font(optics::line())
+                    .color(p.text_muted)
+                    .group_color(p.text)
+                    .truncate(),
+            ),
         )
         .child(
             super::pane::sign_button(

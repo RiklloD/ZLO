@@ -1,14 +1,12 @@
 //! Activity: everything going on, strongest first. What waits on the person
 //! is said as its question, what is new as what was found, what runs as what
-//! it does this second. A press flies to where it is. At its foot, how the
-//! person wants to hear of what waits.
+//! it does this second. A press flies to where it is.
 
-use rune::{Cursor, El, Tx, col, el, row, text};
-use zlo_client::mission::MissionPresenceMode;
+use rune::{El, Tx, col, el, row, text};
 
 use super::going::{self, Thing};
 use super::lately;
-use super::parts::{self, APART, GUTTER, HANG};
+use super::parts::{self, APART};
 use crate::design::motion;
 use crate::icons;
 use crate::mission::model::NodeId;
@@ -174,96 +172,6 @@ fn line(s: &State, sign: Sign, thing: Thing) -> El {
         .child(words)
 }
 
-/// How the person hears of what waits on them, in words.
-const WAYS: [(MissionPresenceMode, &str, &str); 3] = [
-    (
-        MissionPresenceMode::Here,
-        "Tell me here",
-        "Nova says it, then this computer notifies you",
-    ),
-    (
-        MissionPresenceMode::Away,
-        "My phone",
-        "It goes to your phone",
-    ),
-    (
-        MissionPresenceMode::Quiet,
-        "Stay quiet",
-        "It only shows in the garden",
-    ),
-];
-
-fn presence(s: &State) -> El {
-    const H: f32 = 30.;
-    let p = &s.palette;
-    let now = s.prefs.mission_presence;
-    let wide = |label: &str| phrase::width(label, &optics::word()).ceil() + 1.;
-    // A slim column keeps the words whole and draws them together.
-    let all: f32 = WAYS.iter().map(|(_, label, _)| wide(label)).sum();
-    let room = super::width(s) - 2. * (GUTTER - HANG);
-    let beside = ((room - all) / 6.).clamp(1., HANG);
-    let mut at = 0.;
-    let mut wash = el();
-    let mut line = row().w_full().h(H);
-    for (mode, label, help) in WAYS {
-        let on = mode == now;
-        let w = wide(label) + 2. * beside;
-        if on {
-            wash = el()
-                .key("mc-reach-wash")
-                .pin(Some(at), Some(0.), None, None)
-                .size(w, H)
-                .radius(optics::CONTROL_RADIUS)
-                .fill(optics::wash(p))
-                .inert()
-                .a11y_hidden()
-                .motion(motion::pill());
-        }
-        at += w;
-        line = line.child(
-            row()
-                .key(format!("mc-reach-{label}"))
-                .w(w)
-                .h(H)
-                .center()
-                .hover_group()
-                .role("radio")
-                .cursor(Cursor::Pointer)
-                .label(format!("{label}: {help}"))
-                .help(help)
-                .on_press(move |s: &mut State, tx: &mut Tx| {
-                    tx.animated();
-                    motion::tick(tx);
-                    super::keep(s, |p| p.mission_presence = mode);
-                })
-                .child(
-                    text(label)
-                        .font(optics::word())
-                        .color(if on { p.text } else { p.text_muted })
-                        .group_color(p.text),
-                ),
-        );
-    }
-    col()
-        .key("mc-reach")
-        .w_full()
-        .pt(10.)
-        .pb(6.)
-        .gap(4.)
-        .role("radiogroup")
-        .label("When something waits on you")
-        .child(
-            text("When something waits on you")
-                .font(optics::small())
-                .color(p.text_faint)
-                .px(GUTTER),
-        )
-        .child(
-            el().px(GUTTER - HANG)
-                .child(el().w_full().h(H).child(wash).child(line)),
-        )
-}
-
 pub fn view(s: &State) -> El {
     let p = &s.palette;
     let groups = going::groups(s);
@@ -326,7 +234,6 @@ pub fn view(s: &State) -> El {
         .h_full()
         .min_h(0.)
         .child(parts::scroll("mc-now-scroll", list))
-        .child(presence(s))
 }
 
 #[cfg(test)]
