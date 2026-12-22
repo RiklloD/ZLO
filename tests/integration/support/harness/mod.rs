@@ -873,6 +873,15 @@ impl HostRuntimeCapabilityHarness {
         } else {
             ironclaw_composition::local_filesystem_build_input(service_label, storage_root)
         };
+        // Skills on disk are brought into the running tenant's tree only, so a
+        // harness with skills of its own runs as the tenant they are written for.
+        let local_runtime_identity = match (local_runtime_identity, &skill_activation_tenant) {
+            (None, Some(tenant)) if !user_skill_fixtures.is_empty() => {
+                let agent = AgentId::new(ironclaw_host_api::resource::LOCAL_DEFAULT_AGENT_ID)?;
+                Some((tenant.clone(), agent))
+            }
+            (given, _) => given,
+        };
         if let Some((tenant_id, agent_id)) = &local_runtime_identity {
             input = input.with_local_runtime_identity(tenant_id.clone(), agent_id.clone());
         }
