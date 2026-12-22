@@ -1,0 +1,128 @@
+/// Usage, opened in the column: each plan, how much of each of its limits is used, and when that
+/// resets. A tick on the bar stands where even spending would be by now.
+namespace zlo.mission.desk.limits
+
+/// A limit this far used is worth a look.
+const NEAR: f64 = 80.0
+const BAR: f32 = 3.0
+/// A report younger than this is not read again unless the person asks.
+const FRESH_MS: i64 = 60_000
+
+pub struct Part {
+    pub report: Option<zlo.client.usage.UsageReport> = .None
+    pub error: str = ""
+    read_ms: i64 = 0
+}
+
+pub enum Msg {
+    Again
+    Read { got: Result<zlo.client.usage.UsageReport, zlo.client.Failure> }
+}
+
+pub enum Job { Read }
+
+fn msg(move m: Msg) -> zlo.Msg { .Mission(.Desk(.Limits(move m))) }
+
+pub fn on(mut s: zlo.State, move m: Msg) {
+    match move m {
+        .Again => load(mut s, true)
+        .Read { got } => match move got {
+            .Ok(r) => { s.mission.desk.limits.report = .Some(r); s.mission.desk.limits.error = "" }
+            .Err(f) => s.mission.desk.limits.error = f.message.clone()
+        }
+    }
+}
+
+pub fn load(mut s: zlo.State, force: bool) {
+    if !force && s.wall_ms - s.mission.desk.limits.read_ms < FRESH_MS { return }
+    s.mission.desk.limits.read_ms = s.wall_ms
+    s.run("desk-usage", .Mission(.Desk(.Limits(.Read))))
+}
+
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.client.Wire, zlo.host.Pipe } {
+    match move job {
+        .Read => {
+            let .Some(to) = c else { return }
+            let got: Result<zlo.client.usage.UsageReport, zlo.client.Failure> = try { .Ok(zlo.client.usage.report(to)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, msg(.Read { got }))
+        }
+    }
+}
+
+/// The share of a window that has gone by.
+pub fn gone(w: zlo.client.usage.UsageWindow, now: i64) -> Option<f64> {
+    let (.Some(minutes), .Some(resets)) = (w.window_minutes, w.resets_at) else { return .None }
+    let length = minutes.to_i64() * 60_000
+    if length <= 0 { return .None }
+    .Some(1.0 - std.num.clamp<f64>((resets - now).to_f64() / length.to_f64(), 0.0, 1.0))
+}
+
+/// "Resets in 2 h 14 min", after what is worth a warning.
+pub fn until(w: zlo.client.usage.UsageWindow, now: i64) -> Option<str> {
+    let .Some(at) = w.resets_at else { return .None }
+    let resets = if at > now { "resets in ${zlo.mission.words.span(now, at)}" } else { "resetting now" }
+    if w.used_percent >= 99.5 { return .Some("Used up, $resets") }
+    if w.used_percent >= 90.0 { return .Some("Almost used up, $resets") }
+    if gone(w, now) is .Some(g) && w.used_percent > g * 100.0 + 5.0 { return .Some("Going fast, $resets") }
+    .Some(zlo.mission.phrase.capital(resets))
+}
+
+fn window(s: zlo.State, mut v: ui.View<zlo.Msg>, w: zlo.client.usage.UsageWindow, ix: u64) {
+    let p = s.l.p
+    let on = zlo.mission.desk.parts.ground(s)
+    let room = zlo.mission.desk.parts.room(s)
+    let used = std.num.clamp<f64>(w.used_percent, 0.0, 100.0)
+    let near = used >= NEAR
+    let long = room * used.to_f32() / 100.0
+    v.col_at("mc-limit", ix, ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
+        v.row("first", ui.Box { h: .Hug, align: .End }) { mut v =>
+            v.col("label", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { bottom: 2.0 } }) { mut v => zlo.kit.line_fill(mut v, s.l, "t", w.label, zlo.mission.optics.line(p).tint(p.muted)) }
+            zlo.kit.line(mut v, s.l, "used", "${std.text.fmt_f64_fixed_ties_even(used, 0)}%", zlo.mission.optics.lead(p).tint(if near { p.text } else { zlo.kit.mix(p.text, p.muted, 0.4) }))
+        }
+        v.stack("bar", ui.Box { h: .Fixed { pt: BAR + 6.0 } }) { mut v =>
+            v.col("ground", ui.Box { h: .Fill, justify: .Center }) { mut v => v.rect("g", ui.Box { style: v.style(ui.Style { bg: .Some(zlo.mission.optics.wash(p).on(on)), radius: BAR / 2.0 }), h: .Fixed { pt: BAR } }) }
+            let fill = v.spring("fill", if used > 0.0 { std.num.max<f32>(long, BAR) } else { 0.0 }, ui.motion.SETTLE)
+            if fill > 0.2 { v.col("fill", ui.Box { h: .Fill, justify: .Center }) { mut v => v.rect("f", ui.Box { style: v.style(ui.Style { bg: .Some(if near { p.text } else { zlo.kit.tint(on, p.text, 0.5) }), radius: BAR / 2.0 }), w: .Fixed { pt: fill }, h: .Fixed { pt: BAR } }) } }
+            if gone(w, s.wall_ms) is .Some(g) { v.row("gone", ui.Box { h: .Fill, pad: ui.Insets { left: room * g.to_f32() } }) { mut v => v.rect("tick", ui.Box { style: v.style(ui.Style { bg: .Some(p.faint), radius: 1.0 }), w: .Fixed { pt: 1.5 }, h: .Fill }) } }
+        }
+        v.describe(0, "${w.label}: ${std.text.fmt_f64_fixed_ties_even(used, 0)}% used")
+        if until(w, s.wall_ms) is .Some(words) { zlo.kit.line_fill(mut v, s.l, "until", words, zlo.mission.optics.small(p).tint(p.faint)) }
+    }
+}
+
+fn plan(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.client.usage.ProviderUsage, ix: u64) {
+    let p = s.l.p
+    v.col_at("mc-plan", ix, ui.Box { h: .Hug, gap: 16.0, pad: ui.Insets.xy(zlo.mission.desk.parts.GUTTER, 0.0) }) { mut v =>
+        v.row("name", ui.Box { h: .Hug, gap: 9.0, align: .Center }) { mut v =>
+            zlo.brands.logo(s, mut v, "logo", [x.provider.clone()], 16.0, zlo.mission.desk.parts.ground(s), .Some(p.muted))
+            zlo.kit.line(mut v, s.l, "label", x.label, zlo.mission.optics.name(p))
+            if x.plan is .Some(plan) { zlo.kit.line(mut v, s.l, "plan", zlo.mission.phrase.capital(plan), zlo.mission.optics.line(p).tint(p.faint)) }
+        }
+        for i in 0..x.windows.len() { window(s, mut v, x.windows[i], i) }
+    }
+}
+
+/// Why a provider says nothing, when the person can do something about it.
+pub fn silent(x: zlo.client.usage.ProviderUsage) -> str {
+    match x.status.known() {
+        .Some(.Unauthorized) => "${x.label} wants you to sign in again."
+        .Some(.RateLimited) => "${x.label} is not answering for a while."
+        .Some(.Error) => "${x.label} could not be read."
+        _ => ""
+    }
+}
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let u = s.mission.desk.limits
+    let plans: Vec<zlo.client.usage.ProviderUsage> = if u.report is .Some(r) { r.providers.clone() } else { [] }
+    zlo.mission.desk.bell.head(s, mut v, "Usage") { mut v => zlo.mission.pane.sign_button(s, mut v, "mc-usage-again", zlo.kit.glyphs.REFRESH_CW, "Read it again", zlo.mission.desk.parts.ground(s), msg(.Again)) }
+    zlo.mission.desk.parts.scroll(mut v, "mc-usage-scroll", 28.0) { mut v =>
+        if !plans.any({ x => !x.windows.is_empty() }) {
+            zlo.mission.desk.parts.note(s, mut v, "none", if !u.error.is_empty() { zlo.mission.phrase.plain(u.error) } else if u.report is .None { "Reading your plans" } else { "None of your plans says how much of it is used." })
+        }
+        for i in 0..plans.len() { if !plans[i].windows.is_empty() { plan(s, mut v, plans[i], i) } }
+        let quiet: Vec<str> = [silent(x) for x in plans if x.windows.is_empty() && !silent(x).is_empty()]
+        if !quiet.is_empty() { v.col("silent", ui.Box { h: .Hug, gap: 4.0 }) { mut v => for i in 0..quiet.len() { zlo.mission.desk.parts.aside(s, mut v, "s$i", quiet[i]) } } }
+        zlo.mission.desk.bell.whole(s, mut v, "mc-usage-page", "Cost and tokens", .Usage)
+    }
+}

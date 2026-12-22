@@ -32,7 +32,7 @@ pub struct Load {
 }
 
 /// What each computer last said.
-pub struct Loads { pub all: Vec<Load> = [], pub polling: bool = false }
+pub struct Loads { pub all: Vec<Load> = [], pub polling: bool = false, none: Vec<f32> = [] }
 
 /// Where `key`'s readings are, made when there are none.
 pub fn Loads.of(mut a: Loads, key: str) -> u64 {
@@ -158,4 +158,10 @@ pub fn Reading.pressed(r: Reading) -> Vec<str> {
     for x in all { if x.0 is .Critical { out.push(x.1.clone()) } }
     for x in all { if x.0 is .High { out.push(x.1.clone()) } }
     out
+}
+
+/// The processor of `key` over the last two minutes, oldest first.
+pub fn Loads.strip(a: Loads, key: str) -> view Vec<f32> from { a } {
+    if a.at(key) is .Some(i) { return a.all[i].cpu }
+    a.none
 }

@@ -11,7 +11,7 @@ pub const DAY: i64 = 86_400_000
 pub struct Shift { pub from_ms: i64, pub offset_s: i64 }
 
 pub struct Zone {
-    priv shifts: Vec<Shift> = []
+    pub shifts: Vec<Shift> = []
     /// Its name in the time zone database ("Europe/Zurich"); empty when the system does not say.
     pub name: str = ""
 }

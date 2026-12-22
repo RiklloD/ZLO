@@ -1,0 +1,166 @@
+/// Lately: what came of the last things done, one line for each project, under everything that goes
+/// on. It is what a person coming back in the morning wants to know when nothing waits: read already
+/// or put away, the work is still said.
+namespace zlo.mission.desk.lately
+
+const BALL: f32 = 14.0
+/// How many are listed, and how many of each computer's settled work are asked for to find them.
+const SHOWN: u64 = 6
+const PAGE: u32 = 12
+/// How far back lately goes.
+const SPAN_MS: i64 = 691_200_000
+
+/// The newest settled work of one computer.
+pub struct Settled { pub key: str, pub rows: Vec<zlo.client.mission.MissionLedgerRow> = [] }
+
+pub struct Part {
+    pub settled: Vec<Settled> = []
+    /// How much was settled when it was read.
+    count: Option<u64> = .None
+}
+
+/// Where a line leads: a thing in the garden, or something settled.
+@derive(std.Eq) pub enum Way { Node(zlo.mission.model.NodeId), Past(zlo.client.mission.MissionLedgerRow) }
+
+/// One thing that was done.
+pub struct Done {
+    pub thread: str
+    pub profile_id: str
+    pub title: str
+    pub said: str
+    pub broke: bool = false
+    pub at: i64
+    /// The documents its result hands over.
+    pub made: Vec<zlo.client.mission.MadeFile> = []
+    /// What it changed in the code.
+    pub changed: Option<zlo.client.mission.CodeChange> = .None
+    pub way: Way
+}
+
+pub enum Msg {
+    Read { key: str, rows: Vec<zlo.client.mission.MissionLedgerRow> }
+    Open { way: Way }
+}
+
+pub enum Job { Read { on: Option<zlo.client.Client>, key: str } }
+
+fn msg(move m: Msg) -> zlo.Msg { .Mission(.Desk(.Lately(move m))) }
+
+pub fn on(mut s: zlo.State, move m: Msg) {
+    match move m {
+        .Read { key, rows } => {
+            let threads: Vec<str> = [r.thread_id.clone() for r in rows]
+            let who = if key == s.link.computer { "" } else { key.clone() }
+            zlo.mission.live.remember(mut s, who, threads)
+            match s.mission.desk.lately.settled.find_index({ x => x.key == key }) {
+                .Some(i) => s.mission.desk.lately.settled[i].rows = move rows
+                .None => s.mission.desk.lately.settled.push(Settled { key, rows })
+            }
+        }
+        .Open { way } => match move way { .Node(id) => zlo.mission.open_node(mut s, id), .Past(row) => zlo.mission.sheet.open_past(mut s, row) }
+    }
+}
+
+fn settled_in_all(s: zlo.State) -> u64 {
+    let n: u64 = 0
+    for f in s.mission.store.map.profiles { n += f.settled_count }
+    n
+}
+
+/// Reads every connected computer's newest settled work.
+pub fn load(mut s: zlo.State) {
+    s.mission.desk.lately.count = .Some(settled_in_all(s))
+    let keys: Vec<str> = [m.key.clone() for m in zlo.mission.desk.fleet.all(s) if m.answers()]
+    s.mission.desk.lately.settled.retain { x => keys.contains(x.key) }
+    for key in keys { s.run("desk-lately-$key", .Mission(.Desk(.Lately(.Read { on: zlo.peers.client(s, key), key: key.clone() })))) }
+}
+
+/// Something was settled since the list was read.
+pub fn is_old(s: zlo.State) -> bool { if s.mission.desk.lately.count is .Some(n) { n != settled_in_all(s) } else { false } }
+
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.client.Wire, zlo.host.Pipe } {
+    match move job {
+        .Read { on, key } => {
+            let .Some(to) = zlo.mission.desk.fleet.via(on, c) else { return }
+            // One that cannot be read leaves what is in the garden listed.
+            let page = zlo.client.mission.ledger(to, zlo.client.mission.MissionLedgerRequest { limit: .Some(PAGE) }) catch { zlo.client.Failure { .. } => return }
+            let _ = zlo.crew.tell(msgs, wake, msg(.Read { key, rows: page.rows.clone() }))
+        }
+    }
+}
+
+fn is_error(src: Option<zlo.client.Maybe<zlo.client.mission.OutcomeSource>>) -> bool { src is .Some(.Known(.Error)) }
+
+/// What was done lately, the newest first: the newest result of each project, where it left a word
+/// about itself.
+pub fn all(s: zlo.State) -> Vec<Done> {
+    let out: Vec<Done> = []
+    for f in s.mission.store.map.profiles {
+        for p in f.projects {
+            let best: Option<Done> = .None
+            // One with something new is listed above, as that.
+            if p.state is .Known(.CompleteRead) {
+                let said = zlo.mission.words.gist(p.outcome ?? "")
+                if !said.is_empty() {
+                    best = .Some(Done { thread: p.lead_thread_id.clone(), profile_id: f.profile_id.clone(), title: p.title.clone(), said, broke: is_error(p.outcome_source), at: p.last_ended_at ?? p.last_activity_at, made: p.made.clone(), changed: p.changed, way: .Node(.Project(p.project_id.clone())) })
+                }
+            }
+            for t in p.tasks {
+                if !(t.state is .Known(.Done)) { continue }
+                let said = zlo.mission.words.gist(t.outcome ?? "")
+                if said.is_empty() || best is .Some(b) && b.at > t.last_activity_at { continue }
+                best = .Some(Done { thread: t.thread_id.clone(), profile_id: f.profile_id.clone(), title: t.title.clone(), said, broke: is_error(t.outcome_source), at: t.last_activity_at, made: t.made.clone(), changed: t.changed, way: .Node(.Task(t.thread_id.clone())) })
+            }
+            if move best is .Some(d) { out.push(move d) }
+        }
+    }
+    for x in s.mission.desk.lately.settled {
+        for r in x.rows {
+            let said = zlo.mission.words.gist(r.outcome ?? "")
+            if said.is_empty() || out.any({ d => d.thread == r.thread_id }) { continue }
+            out.push(Done { thread: r.thread_id.clone(), profile_id: r.profile_id.clone(), title: r.title.clone(), said, broke: is_error(r.outcome_source), at: r.last_activity_at, made: r.made.clone(), changed: r.changed, way: .Past(r.clone()) })
+        }
+    }
+    let now = s.wall_ms
+    out.retain { d => now - d.at < SPAN_MS }
+    out.sort_by { a, b =>
+        let by = b.at.cmp(a.at)
+        if by is .Equal { std.text.cmp(a.thread, b.thread) } else { by }
+    }
+    out.truncate(std.num.min<u64>(out.len(), SHOWN))
+    out
+}
+
+/// "07:26" today, else "Yesterday", "Sunday".
+pub fn when(z: zlo.local.Zone, at: i64, now: i64) -> str {
+    let days = z.day(now) - z.day(at)
+    if days == 0 { return z.say(at, "%H:%M") }
+    if days == 1 { return "Yesterday" }
+    let d = z.date(at)
+    if days < 7 { std.time.weekday_long(std.time.weekday(d)) } else { "${d.day.to_u64()} ${std.time.month_short(d.month)}" }
+}
+
+fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, d: Done) {
+    let p = s.l.p
+    let at = when(s.zone, d.at, s.wall_ms)
+    let whose = zlo.mission.profile_name(s, d.profile_id) ?? ""
+    let w = zlo.mission.desk.parts.room(s) - BALL - zlo.mission.desk.parts.GAP
+    zlo.mission.desk.parts.pressed(s, mut v, "mc-lately-${d.thread}", zlo.mission.desk.parts.Press { spoken: "${d.title}, $whose, $at, ${d.said}", send: msg(.Open { way: d.way.clone() }), lit: zlo.mission.desk.parts.is_open(s, d.thread) }) { mut v =>
+        zlo.mission.desk.parts.planet(s, mut v, d.profile_id, BALL)
+        zlo.mission.desk.parts.said(mut v) { mut v =>
+            zlo.mission.desk.parts.first(s, mut v, d.title, zlo.kit.mix(p.text, p.muted, 0.35)) { mut v => zlo.mission.desk.parts.time(s, mut v, at) }
+            zlo.mission.desk.parts.found(s, mut v, d.said, if d.broke { zlo.mission.optics.crimson(p) } else { p.muted }, w, 3)
+            let by: Option<zlo.mission.changes.By> = if d.changed is .Some(c) { .Some(zlo.mission.changes.By { thread: d.thread.clone(), change: c }) } else { .None }
+            zlo.mission.made.slips(s, mut v, "mc-lately-${d.thread}", d.thread, d.made, by, w, zlo.mission.desk.parts.ground(s))
+        }
+    }
+}
+
+/// The group, when there is anything to say.
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, all: [Done]) {
+    if all.is_empty() { return }
+    v.col("mc-lately", ui.Box { h: .Hug, gap: 3.0 }) { mut v =>
+        zlo.mission.desk.parts.heading(s, mut v, "Lately", s.l.p.faint)
+        zlo.mission.desk.parts.rows(mut v) { mut v => for d in all { line(s, mut v, d) } }
+    }
+}

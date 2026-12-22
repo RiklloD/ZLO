@@ -1,0 +1,43 @@
+/// Stands in for what the mission and pane branches bring, so the desk can be compiled and looked at
+/// before they land. Goes with the merge.
+namespace zlo.mission
+
+pub fn open_node(mut s: zlo.State, id: zlo.mission.model.NodeId) { let _ = id.key(); s.mission.hover = .None }
+pub fn go_to_attention(mut s: zlo.State, source_ref: str) { let _ = source_ref; s.mission.hover = .None }
+pub fn mark_read(mut s: zlo.State, project_id: str) { let _ = s.mission.store.mark_read(project_id, s.wall_ms) }
+pub fn focus_profile(mut s: zlo.State, profile_id: str) { s.mission.hover = .Some(.Profile(profile_id.clone())) }
+pub fn notice(mut s: zlo.State, text: str) { zlo.pop.tell(mut s, zlo.pop.Toast { text: text.clone() }) }
+
+namespace zlo.mission.sheet
+pub fn thread(s: zlo.State) -> Option<str> { let _ = s.page; .None }
+pub fn open(mut s: zlo.State, thread_id: str, title: str) { let _ = thread_id; let _ = title; s.mission.hover = .None }
+pub fn open_past(mut s: zlo.State, past: zlo.client.mission.MissionLedgerRow) { let _ = past.title; s.mission.hover = .None }
+
+namespace zlo.mission.live
+pub fn answering(s: zlo.State) -> Vec<str> { let _ = s.page; [""] }
+pub fn remember(mut s: zlo.State, who: str, threads: Vec<str>) { let _ = who; let _ = threads.len(); let _ = s.page }
+pub fn refetch(mut s: zlo.State) { let _ = s.page }
+
+namespace zlo.mission.made
+pub struct By { pub thread: str, pub files: Vec<zlo.client.mission.MadeFile> }
+pub fn of(s: zlo.State, id: zlo.mission.model.NodeId) -> Option<By> { let _ = s.page; let _ = id.key(); .None }
+pub fn slips(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, thread: str, made: [zlo.client.mission.MadeFile], changed: Option<zlo.mission.changes.By>, w: f32, on: ui.Color) {
+    let _ = s.page; let _ = v.vp(); let _ = key; let _ = thread; let _ = made.len(); let _ = changed is .None; let _ = w; let _ = on.r
+}
+
+namespace zlo.mission.changes
+pub struct By { pub thread: str, pub change: zlo.client.mission.CodeChange }
+pub fn by_node(s: zlo.State, id: zlo.mission.model.NodeId) -> Option<By> { let _ = s.page; let _ = id.key(); .None }
+
+namespace zlo.mission.queue
+pub fn stacks(s: zlo.State) -> Vec<Vec<zlo.client.mission.AttentionItem>> {
+    let items = s.mission.store.map.attention
+    [[items[i].clone() for i in st.items] for st in zlo.mission.model.stacks(items)]
+}
+pub fn headline(s: zlo.State, stack: [zlo.client.mission.AttentionItem]) -> str { let _ = s.page; stack[0].question.clone() }
+
+namespace zlo.mission.held
+pub enum Msg { TakeBack { id: str } }
+pub struct Later { pub id: str, pub profile_id: str, pub goal: str, pub profile: str, pub when: str, pub going: bool }
+pub fn starts(s: zlo.State) -> Vec<Later> { let _ = s.page; [] }
+pub fn count(s: zlo.State, computer: str) -> (u64, u64) { let _ = s.page; let _ = computer; (0, 0) }

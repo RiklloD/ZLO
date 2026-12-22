@@ -4,24 +4,25 @@ namespace zlo.mission
 /// What this area remembers. Lives in `State.mission`.
 pub struct Part {
     pub opened: bool = false
+    pub store: zlo.mission.model.Store = zlo.mission.model.Store {}
+    pub hover: Option<zlo.mission.model.NodeId> = .None
+    pub desk: zlo.mission.desk.Part = zlo.mission.desk.Part {}
 }
 
-pub enum Msg { Opened }
+pub enum Msg { Opened, Desk(zlo.mission.desk.Msg), Held(zlo.mission.held.Msg) }
 
-pub enum Job { None }
+pub enum Job { Desk(zlo.mission.desk.Job) }
 
 /// The menus and popovers this area opens (`zlo.pop.What`).
 @derive(Eq, Show) pub enum Menu { None }
 
 pub fn on(mut s: zlo.State, move msg: Msg) {
-    match move msg { .Opened => s.mission.opened = true }
+    match move msg { .Opened => s.mission.opened = true, .Desk(m) => zlo.mission.desk.on(mut s, move m), .Held(_) => {} }
 }
 
 /// Runs on a worker; answers with messages (`zlo.crew.tell`).
 pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
-    let _ = c
-    let _ = cancel
-    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+    match move job { .Desk(j) => zlo.mission.desk.run(move j, c, msgs, wake, cancel) }
 }
 
 /// One of its pages came to the front.
@@ -37,10 +38,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
 }
 
 /// Its left bar, inside the window frame's sidebar.
-pub fn sidebar(s: zlo.State, mut v: ui.View<zlo.Msg>) {
-    let _ = s.page
-    let _ = v.vp()
-}
+pub fn sidebar(s: zlo.State, mut v: ui.View<zlo.Msg>) { zlo.mission.desk.draw(s, mut v) }
 
 /// The lines of menu `m`; none for a popover that `body` draws.
 pub fn items(s: zlo.State, m: Menu) -> Vec<zlo.kit.Item> {
@@ -62,7 +60,8 @@ pub fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Menu) {
 
 /// After every turn: reads heights back into its long lists (`zlo.kit.Feed.measure`). True to draw again.
 pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
-    let _ = s.page
     let _ = scene.focused()
-    false
+    zlo.mission.desk.poll(mut s)
 }
+
+pub fn profile_name(s: zlo.State, profile_id: str) -> Option<str> { if s.mission.store.profile(profile_id) is .Some(f) { .Some(f.display_name.clone()) } else { .None } }

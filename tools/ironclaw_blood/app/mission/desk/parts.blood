@@ -1,0 +1,159 @@
+/// The few pieces every place on the desk is made of: a leading sentence, a heading over a group, a
+/// row that is pressed, and one quiet sentence where there is nothing to list.
+namespace zlo.mission.desk.parts
+
+/// The line the type hangs from.
+pub const GUTTER: f32 = 18.0
+/// How far a row's wash reaches past its words.
+pub const HANG: f32 = 9.0
+/// Between a row's sign and its words.
+pub const GAP: f32 = 11.0
+/// Between two groups.
+pub const APART: f32 = 24.0
+
+/// What the column lies on.
+pub fn ground(s: zlo.State) -> ui.Color { if s.frame.sidebar_open { s.l.p.surface } else { zlo.mission.optics.glass_ink(s.l.p) } }
+
+/// The room between the gutters.
+pub fn room(s: zlo.State) -> f32 { zlo.mission.desk.width(s) - 2.0 * GUTTER }
+
+/// Words on the column's line, wrapped, no more than `most` lines (0 for as many as it takes).
+fn words(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, text: str, t: zlo.kit.Type, most: u32 = 0) {
+    v.row(key, ui.Box { h: .Hug, pad: ui.Insets.xy(GUTTER, 0.0) }) { mut v => let _ = zlo.kit.told(mut v, s.l, "t", text, t, room(s), most) }
+}
+
+/// What a place says first, at reading distance.
+pub fn lead(s: zlo.State, mut v: ui.View<zlo.Msg>, text: str, ink: Option<ui.Color> = .None) {
+    words(s, mut v, "mc-desk-lead", text, zlo.mission.optics.lead(s.l.p).tint(ink ?? s.l.p.text))
+}
+
+/// The one sentence a place says when it has nothing to list.
+pub fn note(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, text: str) { words(s, mut v, key, text, zlo.mission.optics.reading(s.l.p).tint(s.l.p.muted)) }
+
+/// A quiet line under everything.
+pub fn aside(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, text: str) { words(s, mut v, key, text, zlo.mission.optics.line(s.l.p).tint(s.l.p.faint)) }
+
+/// A place with nothing in it: how things stand, and what would change that.
+pub fn empty(s: zlo.State, mut v: ui.View<zlo.Msg>, how: str, then: str) {
+    v.col("empty", ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
+        lead(s, mut v, how)
+        note(s, mut v, "then", then)
+    }
+}
+
+/// A name over a group.
+pub fn heading(s: zlo.State, mut v: ui.View<zlo.Msg>, text: str, ink: ui.Color) {
+    v.row("heading", ui.Box { h: .Hug, pad: ui.Insets.xy(GUTTER, 0.0) }) { mut v => zlo.kit.line_fill(mut v, s.l, "t", text, zlo.mission.optics.word(s.l.p).tint(ink)) }
+}
+
+/// A group's rows, set so that their words stand on the column's line.
+@inline
+pub fn rows(mut v: ui.View<zlo.Msg>, body: |mut ui.View<zlo.Msg>| -> ()) {
+    v.col("rows", ui.Box { h: .Hug, pad: ui.Insets.xy(GUTTER - HANG, 0.0) }) { mut v => body(mut v) }
+}
+
+pub struct Press {
+    /// What it is and says, for a screen reader.
+    pub spoken: str
+    pub send: zlo.Msg
+    pub tip: str = ""
+    /// Its sheet is open: the row says so.
+    pub lit: bool = false
+    pub above: f32 = 7.0
+    /// How far its words are set in, past `HANG`.
+    pub set_in: f32 = 0.0
+}
+
+/// A row that is pressed: its wash hangs past the words, which stay on the column's line.
+@inline
+pub fn pressed(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, x: Press, body: |mut ui.View<zlo.Msg>| -> ()) {
+    let p = s.l.p
+    let wash = zlo.mission.optics.wash(p).on(ground(s))
+    v.stack(key, ui.Box { h: .Hug, style: v.style(ui.Style { fade_enter: !s.l.reduced, animate: !s.l.reduced }) }) { mut v =>
+        v.button_box("hit", x.spoken, .Fill, .Fill, v.style(ui.Style {
+            bg: .Some(if x.lit { wash } else { ui.Color.clear() }), hover_bg: .Some(wash), pressed_bg: .Some(wash), radius: zlo.mission.optics.CONTROL_RADIUS + 1.0, corners: .Squircle
+            font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit")
+        }), x.send.clone())
+        zlo.kit.tip(mut v, x.tip)
+        v.row("body", ui.Box { h: .Hug, gap: GAP, pad: ui.Insets { left: HANG + x.set_in, right: HANG, top: x.above, bottom: x.above } }) { mut v => body(mut v) }
+    }
+}
+
+/// Whether the sheet of `thread` is open beside the garden.
+pub fn is_open(s: zlo.State, thread: str) -> bool { if zlo.mission.sheet.thread(s) is .Some(t) { t == thread } else { false } }
+
+/// Room above a sign `high` points tall, so it stands on the middle of its name's first line.
+pub fn drop(s: zlo.State, high: f32) -> f32 { std.num.max<f32>((s.l.line_h(zlo.mission.optics.name(s.l.p)) - high) / 2.0, 0.0) }
+
+/// A sign at a row's start.
+pub fn sign(s: zlo.State, mut v: ui.View<zlo.Msg>, glyph: str, size: f32, ink: ui.Color) {
+    v.col("sign", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { top: drop(s, size) } }) { mut v => zlo.kit.icon(mut v, "i", glyph, size, ink) }
+}
+
+/// The logo of an engine at a row's start, in one plain ink: on the desk colour says how things
+/// stand, not whose they are. A plain sign when it is not known.
+pub fn engine(s: zlo.State, mut v: ui.View<zlo.Msg>, ids: [str], size: f32, faded: bool = false) {
+    let ink = if faded { zlo.kit.tint(ground(s), s.l.p.muted, 0.6) } else { s.l.p.muted }
+    v.col("engine", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { top: drop(s, size) } }) { mut v =>
+        if ids.is_empty() { zlo.kit.icon(mut v, "i", zlo.kit.glyphs.BOT, size, ink) } else { zlo.brands.logo(s, mut v, "i", ids, size, ground(s), .Some(ink)) }
+    }
+}
+
+/// A planet at a row's start.
+pub fn planet(s: zlo.State, mut v: ui.View<zlo.Msg>, profile_id: str, size: f32) {
+    v.col("planet", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { top: drop(s, size) } }) { mut v => zlo.mission.pane.ball(s, mut v, "ball", profile_id, size) }
+}
+
+/// The words of a row, under each other.
+@inline
+pub fn said(mut v: ui.View<zlo.Msg>, body: |mut ui.View<zlo.Msg>| -> ()) { v.col("said", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v => body(mut v) } }
+
+/// A row's first line: its name, which takes what the rest leaves it, and what stands at its end.
+@inline
+pub fn first(s: zlo.State, mut v: ui.View<zlo.Msg>, name: str, ink: ui.Color, end: |mut ui.View<zlo.Msg>| -> ()) {
+    v.row("first", ui.Box { h: .Hug, gap: 10.0 }) { mut v =>
+        zlo.kit.line_fill(mut v, s.l, "name", name, zlo.mission.optics.name(s.l.p).tint(ink))
+        end(mut v)
+    }
+}
+
+/// A time at the end of a row's first line.
+pub fn time(s: zlo.State, mut v: ui.View<zlo.Msg>, text: str) {
+    if !text.is_empty() { zlo.kit.line(mut v, s.l, "time", text, zlo.kit.Type { line: 19.0, ..zlo.mission.optics.small(s.l.p) }.tint(s.l.p.faint)) }
+}
+
+/// Words and their ink.
+pub struct Said { pub words: str, pub ink: ui.Color }
+
+/// The line under a name: each part in its own ink, the last giving way. Every part but the last is
+/// at most `most` wide.
+pub fn under(s: zlo.State, mut v: ui.View<zlo.Msg>, parts: [Said], most: f32 = 170.0) {
+    let t = zlo.mission.optics.line(s.l.p)
+    v.row("under", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+        for i in 0..parts.len() {
+            if i + 1 == parts.len() { zlo.kit.line_fill(mut v, s.l, "last", parts[i].words, t.tint(parts[i].ink)) }
+            else {
+                let w = std.num.min<f32>(std.f32.ceil(v.measure_text(parts[i].words, s.l.font(t))) + 0.5, most)
+                v.row_at("part", i, ui.Box { w: .Fixed { pt: w }, h: .Hug }) { mut v => zlo.kit.line_fill(mut v, s.l, "t", parts[i].words, t.tint(parts[i].ink)) }
+            }
+        }
+    }
+}
+
+/// Words under a name that may take a few lines, `w` wide.
+pub fn found(s: zlo.State, mut v: ui.View<zlo.Msg>, text: str, ink: ui.Color, w: f32, most: u32) {
+    let _ = zlo.kit.told(mut v, s.l, "found", text, zlo.mission.optics.line(s.l.p).tint(ink), w, most)
+}
+
+/// The rest of the column, which scrolls; its groups stand `gap` apart.
+@inline
+pub fn scroll(mut v: ui.View<zlo.Msg>, key: str, gap: f32, body: |mut ui.View<zlo.Msg>| -> ()) {
+    v.scroll(key, ui.Box { w: .Fill, h: .Fill, gap, pad: ui.Insets { top: 18.0, bottom: 24.0 } }) { mut v => body(mut v) }
+}
+
+/// What the pointer over the row brings, in place of what stands there at rest: shown and hidden by
+/// opacity, so nothing moves.
+pub fn on_hover(s: zlo.State, shows: bool) -> ui.Style {
+    let _ = s.page
+    if shows { ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), pressed_opacity: .Some(1.0), inherit_hover: true } } else { ui.Style { opacity: 1.0, hover_opacity: .Some(0.0), pressed_opacity: .Some(0.0), inherit_hover: true } }
+}

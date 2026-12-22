@@ -80,6 +80,8 @@ pub struct State {
     pub page: Page = .Mission
     pub window: WindowFacts = WindowFacts {}
     pub places: zlo.places.Places = zlo.places.Places {}
+    /// The person's own clock, for saying times.
+    pub zone: zlo.local.Zone = zlo.local.Zone {}
     /// The window's clock and the wall clock, as of this turn.
     pub now_ns: u64 = 0
     pub wall_ms: i64 = 0
