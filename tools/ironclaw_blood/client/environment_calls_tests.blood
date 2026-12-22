@@ -141,6 +141,15 @@ priv fn answer_raw(door: std.sync.Mutex<u16>, reply: str) needs { std.sys.Net } 
     let _ = try std.sys.Net.send(conn, reply)
 }
 
+/// The port behind `door`, once its worker listens.
+priv fn opened(door: std.sync.Mutex<u16>) -> u16 needs { std.tasks.Tasks } {
+    loop {
+        let port = door.with({ mut p => p })
+        if port != 0u16 { return port }
+        std.tasks.sleep(std.time.millis(1)) ?? return 0u16
+    }
+}
+
 test "a redirect to another origin never carries the pairing code" {
     provide { zlo.client.scripted.Live } {
         let elsewhere = zlo.client.scripted.server([])
@@ -154,9 +163,7 @@ test "a redirect to another origin never carries the pairing code" {
             let reply = "HTTP/1.1 308 Permanent Redirect\r\nlocation: ${zlo.client.scripted.url(elsewhere)}/api/auth/pair\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
             let raw = fork { answer_raw(door, reply) }
             defer std.tasks.Task.join_ok(move raw)
-            let port: u16 = 0
-            while port == 0 { std.tasks.sleep(std.time.millis(1))?; port = door.with({ mut p => p }) }
-            let r = try redeem_code("http://127.0.0.1:${port}", "7KQ2-M9XD-4TRA", me())
+            let r = try redeem_code("http://127.0.0.1:${opened(door)}", "7KQ2-M9XD-4TRA", me())
             assert r is .Err(f) && f.status == 308u16
             assert zlo.client.scripted.seen(elsewhere).len() == 0
         }

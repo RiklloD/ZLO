@@ -148,7 +148,7 @@ pub struct Moved {
 
 // ── calls ────────────────────────────────────────────────────────────────
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 priv struct PartBody { part: u32 }
 @derive(std.Json)
 priv struct DoneBody { to_environment_id: str, to_label: str, to_thread_id: str }

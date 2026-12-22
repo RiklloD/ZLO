@@ -1,0 +1,369 @@
+/// The rules of one ignore file (`.gitignore`, `.git/info/exclude`) and what they say
+/// about a path, as the `ignore` crate the Rust app uses reads them: a line that is no
+/// valid pattern is skipped, the last rule that matches decides, `{a,b}` is a choice.
+///
+/// A checkout's ignore file is untrusted: matching runs all alternatives side by side,
+/// so its time is bounded by pattern length times path length and no pattern can make
+/// it blow up.
+namespace zlo.client.gitignore
+
+/// What a set of rules says about a path.
+@derive(Copy, Eq, Show)
+pub enum Verdict { Silent, Ignored, Kept }
+
+/// The rules of one ignore file; paths are matched relative to its folder.
+pub struct Gitignore { rules: Vec<Rule> }
+
+priv struct Rule {
+    /// `!pattern`: a match keeps the path.
+    keep: bool
+    /// `pattern/`: folders only.
+    only_dir: bool
+    pattern: Pattern
+}
+
+/// Most rules are a plain name or an ending; those need no matcher.
+priv enum Pattern {
+    /// `target`: the last part of the path.
+    Name(str)
+    /// `*.log`: how the last part ends.
+    Ending(str)
+    /// `/src/gen`: the whole path.
+    Whole(str)
+    Steps(Program)
+}
+
+priv struct Program {
+    steps: Vec<Step>
+    sets: Vec<Vec<Span>>
+    /// What every match ends with, looked at first.
+    tail: str
+}
+
+/// One step of a pattern; each either takes one byte of the path or none.
+@derive(Copy, Eq, Show)
+priv enum Step {
+    Byte(u8)
+    /// `?`: any byte but `/`.
+    Any
+    /// `[a-z]`: a byte of `sets[n]`, never `/`.
+    Set(u64)
+    /// `*`: any run without `/`.
+    Star
+    /// Any run at all.
+    Deep
+    /// Goes on with the next step, or with the one this many further.
+    Jump(u64)
+}
+
+/// A class's byte range; `not` turns the whole class around.
+@derive(Copy, Eq, Show)
+priv struct Span { from: u8, to: u8, not: bool }
+
+/// Longer patterns match no path a system can hold.
+priv const MAX_PATTERN: u64 = 4_096
+/// Most plain patterns one line's `{a,b}` choices stand for.
+priv const MAX_CHOICES: u64 = 256
+
+pub fn Gitignore.parse(text: str) -> Gitignore {
+    let g = Gitignore { rules: [] }
+    for line in std.text.lines(text) { add_line(mut g, line) }
+    g
+}
+
+/// What the rules say about `path`, relative to the file's folder.
+pub fn Gitignore.verdict(g: Gitignore, path: str, is_dir: bool) -> Verdict {
+    let at = g.rules.len()
+    while at > 0 {
+        at -= 1
+        if g.rules[at].only_dir && !is_dir { continue }
+        if matches(g.rules[at].pattern, path) { return if g.rules[at].keep { .Kept } else { .Ignored } }
+    }
+    .Silent
+}
+
+priv fn add_line(mut g: Gitignore, raw: str) {
+    if raw.starts_with("#") { return }
+    // A space at the end counts only when escaped.
+    let line = if raw.ends_with("\\ ") { raw.clone() } else { raw.trim_end() }
+    if line.is_empty() || line.len() > MAX_PATTERN { return }
+    let keep = false
+    let from_base = false
+    if line.starts_with("\\!") || line.starts_with("\\#") {
+        line = line[1..].clone()
+    } else {
+        if line.starts_with("!") {
+            keep = true
+            line = line[1..].clone()
+        }
+        if line.starts_with("/") {
+            from_base = true
+            line = line[1..].clone()
+        }
+    }
+    let only_dir = line.ends_with("/")
+    if only_dir {
+        line = line[..line.len() - 1].clone()
+        if line.ends_with("\\") { line = line[..line.len() - 1].clone() }
+    }
+    // Without a slash the pattern holds at every depth.
+    if !from_base && !line.contains("/") && line != "**" { line = "**/$line" }
+    // `x/**` is everything inside x, not x itself.
+    if line.ends_with("/**") { line = "$line/*" }
+    let .Some(choices) = expand(line) else { return }
+    let patterns: Vec<Pattern> = []
+    for choice in choices {
+        let .Some(p) = compile(choice) else { return }
+        patterns.push(p.clone())
+    }
+    for p in patterns { g.rules.push(Rule { keep, only_dir, pattern: p.clone() }) }
+}
+
+// ── reading a pattern ────────────────────────────────────────────────────
+
+/// The plain patterns behind a line's `{a,b}` choices; None when a brace has no
+/// partner.
+priv fn expand(line: str) -> Option<Vec<str>> {
+    let done: Vec<str> = []
+    let open: Vec<str> = [line.clone()]
+    while !open.is_empty() {
+        let p = open.pop() ?? break
+        if done.len() + open.len() >= MAX_CHOICES { return .None }
+        let .Some(brace) = first_choice(p) else {
+            done.push(p.clone())
+            continue
+        }
+        if brace.parts.is_empty() { return .None }
+        let head = p[..brace.start]
+        let tail = p[brace.end..]
+        let any = brace.parts.any({ part => !part.is_empty() })
+        for part in brace.parts {
+            // An empty choice stands for nothing, unless there is no other.
+            if part.is_empty() && any { continue }
+            open.push("$head$part$tail")
+            if !any { break }
+        }
+    }
+    .Some(done)
+}
+
+/// The first `{…}` of a pattern: where it stands and what it offers. No parts: it is
+/// not closed, or a `}` was never opened.
+priv struct Choice { start: u64, end: u64, parts: Vec<str> }
+
+priv fn first_choice(p: str) -> Option<Choice> {
+    let parts: Vec<str> = []
+    let depth: u64 = 0
+    let start: u64 = 0
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < p.len() {
+        let b = p.byte(i)
+        if b == '\\' {
+            i += 2
+            continue
+        }
+        if b == '[' {
+            i = class_end(p, i) ?? return .None
+            continue
+        }
+        if b == '{' {
+            if depth == 0 {
+                start = i
+                from = i + 1
+            }
+            depth += 1
+        } else if b == '}' && depth == 0 {
+            return .Some(Choice { start: i, end: i + 1, parts: [] })
+        } else if b == ',' && depth == 1 {
+            parts.push(p[from..i].clone())
+            from = i + 1
+        } else if b == '}' {
+            depth -= 1
+            if depth == 0 {
+                parts.push(p[from..i].clone())
+                return .Some(Choice { start, end: i + 1, parts })
+            }
+        }
+        i += 1
+    }
+    if depth > 0 { .Some(Choice { start, end: start + 1, parts: [] }) } else { .None }
+}
+
+/// Past the `]` that closes the class opened at `at`.
+priv fn class_end(p: str, at: u64) -> Option<u64> {
+    let i = at + 1
+    if i < p.len() && (p.byte(i) == '!' || p.byte(i) == '^') { i += 1 }
+    // A bracket right at the start is one of the class.
+    i += 1
+    while i < p.len() {
+        if p.byte(i) == ']' { return .Some(i + 1) }
+        i += 1
+    }
+    .None
+}
+
+priv fn compile(p: str) -> Option<Pattern> {
+    let steps: Vec<Step> = []
+    let sets: Vec<Vec<Span>> = []
+    let i: u64 = 0
+    // Whether the steps so far end with `**/`, which a second one adds nothing to.
+    let deep = false
+    while i < p.len() {
+        let b = p.byte(i)
+        let was_deep = deep
+        deep = false
+        if b == '\\' {
+            if i + 1 >= p.len() { return .None }
+            steps.push(.Byte(p.byte(i + 1)))
+            i += 2
+        } else if b == '?' {
+            steps.push(.Any)
+            i += 1
+        } else if b == '[' {
+            let end = class_end(p, i) ?? return .None
+            let set = class(p, i + 1, end - 1) ?? return .None
+            steps.push(.Set(sets.len()))
+            sets.push(set)
+            i = end
+        } else if b == '*' && i + 1 < p.len() && p.byte(i + 1) == '*' {
+            let whole = i == 0 || p.byte(i - 1) == '/'
+            let after = i + 2
+            if whole && after == p.len() {
+                steps.push(.Deep)
+                i = after
+            } else if whole && p.byte(after) == '/' {
+                if !was_deep {
+                    steps.push(.Jump(3))
+                    steps.push(.Deep)
+                    steps.push(.Byte('/'))
+                }
+                deep = true
+                i = after + 1
+            } else {
+                steps.push(.Star)
+                i = after
+            }
+        } else if b == '*' {
+            steps.push(.Star)
+            i += 1
+        } else {
+            // `/` before `**/` stays, so `a/**/b` is `a/b` and `a/…/b`.
+            steps.push(.Byte(b))
+            i += 1
+        }
+    }
+    .Some(simplest(steps, sets))
+}
+
+/// A class's ranges between `from` and `end`; None when one runs backwards.
+priv fn class(p: str, from: u64, end: u64) -> Option<Vec<Span>> {
+    let i = from
+    let not = i < end && (p.byte(i) == '!' || p.byte(i) == '^')
+    if not { i += 1 }
+    let out: Vec<Span> = []
+    let ranging = false
+    while i < end {
+        let b = p.byte(i)
+        if b == '-' && !out.is_empty() && !ranging {
+            ranging = true
+        } else if ranging {
+            let last = out.len() - 1
+            if out[last].from > b { return .None }
+            out[last].to = b
+            ranging = false
+        } else {
+            out.push(Span { from: b, to: b, not })
+        }
+        i += 1
+    }
+    if ranging { out.push(Span { from: '-', to: '-', not }) }
+    .Some(out)
+}
+
+/// The cheapest pattern that means `steps`.
+priv fn simplest(steps: Vec<Step>, sets: Vec<Vec<Span>>) -> Pattern {
+    let tail_from = steps.len()
+    while tail_from > 0 && steps[tail_from - 1] is .Byte(_) { tail_from -= 1 }
+    let tail = literal(steps, tail_from)
+    if tail_from == 0 { return .Whole(tail) }
+    let anywhere = steps.len() >= 3 && steps[0] == .Jump(3)
+    // The `/` that ends `**/` is a byte of its own.
+    if anywhere && tail_from == 2 {
+        let name = literal(steps, 3)
+        if !name.contains("/") { return .Name(name) }
+    }
+    if anywhere && tail_from == 4 && steps[3] is .Star && !tail.contains("/") { return .Ending(tail) }
+    .Steps(Program { steps: steps.clone(), sets: sets.clone(), tail: if anywhere && tail_from == 2 { literal(steps, 3) } else { tail } })
+}
+
+/// The bytes from `from` on; empty when they are no text by themselves.
+priv fn literal(steps: Vec<Step>, from: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(steps.len())
+    for i in from..steps.len() { if steps[i] is .Byte(b) { out.push_byte(b) } }
+    out.to_str() ?? ""
+}
+
+// ── matching ─────────────────────────────────────────────────────────────
+
+priv fn matches(p: Pattern, path: str) -> bool {
+    match p {
+        .Name(name) => path.ends_with(name) && (path.len() == name.len() || path.byte(path.len() - name.len() - 1) == '/')
+        .Ending(end) => path.ends_with(end)
+        .Whole(whole) => path == whole
+        .Steps(program) => path.ends_with(program.tail) && runs(program, path)
+    }
+}
+
+/// Every step the match can stand at, moved on byte by byte.
+priv fn runs(p: Program, path: str) -> bool {
+    let count = p.steps.len()
+    let now: Vec<bool> = Vec.filled(count + 1, false)
+    let next: Vec<bool> = Vec.filled(count + 1, false)
+    now[0] = true
+    settle(p.steps, mut now)
+    for b in std.bytes.of_str(path) {
+        let alive = false
+        for at in 0..count {
+            if !now[at] { continue }
+            let to = match p.steps[at] {
+                .Byte(want) => if want == b { at + 1 } else { continue }
+                .Any => if b != '/' { at + 1 } else { continue }
+                .Set(n) => if b != '/' && in_set(p.sets[n], b) { at + 1 } else { continue }
+                .Star => if b != '/' { at } else { continue }
+                .Deep => at
+                .Jump(_) => continue
+            }
+            next[to] = true
+            alive = true
+        }
+        if !alive { return false }
+        settle(p.steps, mut next)
+        for at in 0..count + 1 {
+            now[at] = next[at]
+            next[at] = false
+        }
+    }
+    now[count]
+}
+
+/// Adds the steps reached without taking a byte; they only ever lie further on.
+priv fn settle(steps: Vec<Step>, mut on: Vec<bool>) {
+    for at in 0..steps.len() {
+        if !on[at] { continue }
+        match steps[at] {
+            .Star | .Deep => { on[at + 1] = true }
+            .Jump(over) => {
+                on[at + 1] = true
+                on[at + over] = true
+            }
+            .Byte(_) | .Any | .Set(_) => {}
+        }
+    }
+}
+
+priv fn in_set(set: Vec<Span>, b: u8) -> bool {
+    let hit = set.any({ s => b >= s.from && b <= s.to })
+    if set.is_empty() { return false }
+    hit != set[0].not
+}

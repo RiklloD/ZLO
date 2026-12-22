@@ -87,4 +87,7 @@ if [ "$(cat vendor/.stamp 2>/dev/null || true)" != "$stamp" ]; then
     -e '/Batch { name: "tests"/d' {} +
   echo "$stamp" > vendor/.stamp
 fi
+# The plain dependencies, at the versions and hashes in package.lock. Only a
+# machine that has not built ZLO before downloads anything.
+"$BLOOD" pkg fetch >/dev/null || die "the packages in package.lock could not be fetched"
 echo "ready: $("$BLOOD" --version)"

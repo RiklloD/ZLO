@@ -67,12 +67,12 @@ priv fn descriptor_at(origin: str, timeout_ms: u64, cancel: Option<std.tasks.Can
 /// rule.
 pub fn fetch_public_descriptor(url: str, timeout_ms: u64) -> zlo.client.environment_access.EnvironmentDescriptor
     needs { zlo.client.Wire } fails { zlo.client.Failure } {
-    let url = zlo.client.environments.trim_end_of(url.trim(), "/")
-    let scheme = std.text.ascii_lower_str(url)
+    let origin = zlo.client.environments.trim_end_of(url.trim(), "/")
+    let scheme = std.text.ascii_lower_str(origin)
     if !scheme.starts_with("http://") && !scheme.starts_with("https://") {
-        fail zlo.client.Failure.config("not a web address: $url")
+        fail zlo.client.Failure.config("not a web address: $origin")
     }
-    descriptor_at(url, timeout_ms, .None)?
+    descriptor_at(origin, timeout_ms, .None)?
 }
 
 /// `POST /api/auth/pair`: a one-time code for a device token.

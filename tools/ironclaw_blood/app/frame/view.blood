@@ -54,10 +54,10 @@ priv fn layers(s: zlo.State, mut v: ui.View<zlo.Msg>) {
 
 priv fn sidebar(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     v.row("title", ui.Box { w: .Fill, h: .Fixed { pt: BAND }, align: .Center, pad: ui.Insets { left: PAST_CLUSTER, right: 8.0 } }) { mut v =>
-        zlo.kit.line_fill(mut v, s.l, "name", if s.page.is_settings() { "Settings" } else { "ZLO" }, s.l.sm().semibold())
+        zlo.kit.line_fill(mut v, s.l, "name", if s.page.is_settings() { "Settings" } else { "" }, s.l.sm().semibold())
     }
     grab(mut v)
-    v.col("list", ui.Box { w: .Fill, h: .Fill }) { mut v => if s.page.is_settings() { zlo.nav.draw(s, mut v) } else { zlo.inbox.draw(s, mut v); footer(s, mut v) } }
+    v.col("list", ui.Box { w: .Fill, h: .Fill }) { mut v => if s.page.is_settings() { zlo.nav.draw(s, mut v) } else { zlo.mission.sidebar(s, mut v) } }
 }
 
 /// Makes the container just closed a handle for moving the window; a double click fills the screen.
@@ -68,23 +68,16 @@ priv fn grab(mut v: ui.View<zlo.Msg>) {
     } }
 }
 
+/// Over a settings page: where the person is. Mission Control has a title bar of its own.
 priv fn crumbs(s: zlo.State, mut v: ui.View<zlo.Msg>, side: f32) {
     if s.page == .Mission { return }
     let p = s.l.p
-    let (parent, leaf) = match s.page {
-        .Chat => match s.inbox.find(s.chat.thread_id) {
-            .Some(ix) => (s.inbox.profile_name(s.inbox.rows[ix].profile_id), zlo.inbox.title_of(s.inbox.rows[ix]))
-            .None => ("Default", "New conversation")
-        }
-        .Draft => ("Default", "New thread")
-        _ => ("Settings", zlo.nav.label(s.page))
-    }
     let left = std.num.max<f32>(12.0, PAST_CLUSTER - side)
     v.row("band", ui.Box { w: .Fill, h: .Fixed { pt: BAND }, gap: 6.0, align: .Center, pad: ui.Insets { left, right: 12.0 } }) { mut v =>
         let t = s.l.sm().sized(13.0)
-        zlo.kit.line(mut v, s.l, "parent", parent, t.tint(p.muted))
+        zlo.kit.line(mut v, s.l, "parent", "Settings", t.tint(p.muted))
         zlo.kit.line(mut v, s.l, "slash", "/", t.tint(p.faint))
-        zlo.kit.line_fill(mut v, s.l, "leaf", leaf, t.medium())
+        zlo.kit.line_fill(mut v, s.l, "leaf", zlo.nav.label(s.page), t.medium())
     }
     grab(mut v)
 }
@@ -102,19 +95,7 @@ priv fn main_area(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
                 zlo.kit.line(mut v, s.l, "m", message, s.l.sm().tint(s.l.p.muted))
             }
         }
-        .Ready => if s.page == .Chat { if s.fixture || !s.chat.thread_id.is_empty() { zlo.chat.draw(s, mut v, w, h) } } else { zlo.pages.draw(s, mut v, w, h) }
-    }
-}
-
-/// Under the list: notifications, usage and settings.
-priv fn footer(s: zlo.State, mut v: ui.View<zlo.Msg>) {
-    v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center, pad: ui.Insets.all(8.0) }) { mut v =>
-        zlo.kit.push(mut v, "room")
-        for (page, glyph, label) in [(zlo.Page.Notifications, zlo.kit.glyphs.BELL, "Notifications"), (zlo.Page.Usage, zlo.kit.glyphs.CHART_PIE, "Usage"), (zlo.Page.Settings, zlo.kit.glyphs.SETTINGS, "Settings")] {
-            v.col(label, ui.Box { w: .Hug, h: .Hug }) { mut v =>
-                zlo.kit.button(mut v, s.l, "b", zlo.kit.Button { on: .Some(s.l.p.surface), size: .Medium, ..zlo.kit.Button.glyph(label, glyph) }, .Frame(.Show { page }))
-            }
-        }
+        .Ready => zlo.pages.draw(s, mut v, w, h)
     }
 }
 

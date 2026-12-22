@@ -23,7 +23,10 @@ for _ in range(50):
     time.sleep(.05)
 wm=subprocess.Popen(["openbox"],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL) if env.get("XD_WM") else None
 log=open(out+".log","w")
-p=subprocess.Popen([binp]+args,env=env,stdout=log,stderr=log)
+try: p=subprocess.Popen([binp]+args,env=env,stdout=log,stderr=log)
+except OSError as e:
+    if wm: wm.terminate()
+    xv.terminate(); sys.exit(f"cannot start {binp}: {e}")
 def x(*c): subprocess.run(["xdotool",*map(str,c)],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
 def shot(f): subprocess.run(["magick","import","-window","root",f],env=env)
 time.sleep(float(env.get("XD_BOOT","1.5")))
