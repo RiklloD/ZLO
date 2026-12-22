@@ -1,0 +1,16 @@
+/// Screens filled with made-up data, for pictures and tests: `zlo --scene NAME --snap OUT.png`.
+/// Names match the Rune app's (`--scene`), so two pictures of one name can be compared.
+namespace zlo.scenes
+
+/// Fills `s` with scene `name`; false when there is none.
+pub fn set(mut s: zlo.State, name: str) -> bool {
+    s.conn = .Ready
+    match name {
+        "loading" => s.conn = .Connecting
+        "chat" => { s.page = .Chat; s.prefs.status_bar_hidden = true }
+        "settings" => s.page = .Settings
+        "appearance" => s.page = .Appearance
+        _ => return false
+    }
+    true
+}

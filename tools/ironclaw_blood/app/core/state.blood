@@ -1,0 +1,162 @@
+/// The app's one state and one message type. Each area keeps its own part, messages and
+/// jobs in its own folder and namespace; this file only names them.
+namespace zlo
+
+/// Which page fills the main column.
+@derive(Copy, Eq, Hash, Show)
+pub enum Page {
+    Chat, Draft, Notifications, Automations, Files, Projects, Profiles, Extensions, Skills, Settings, Threads,
+    Appearance, Permissions, Traces, Voice, Providers, Operator, Usage, Memory, Keys, Hooks, Computers, Mission,
+}
+
+/// Every page but these three is a settings page.
+pub fn Page.is_settings(p: Page) -> bool { !(p is .Chat | .Draft | .Mission) }
+
+@derive(Show)
+pub enum Conn {
+    Connecting
+    /// `retry_in` counts down to the next try, in seconds.
+    Failed { message: str, retry_in: Option<u64> }
+    Ready
+}
+
+/// What the window tells about itself.
+@derive(Copy)
+pub struct WindowFacts {
+    pub w: f32 = 1280.0
+    pub h: f32 = 820.0
+    pub active: bool = true
+    pub maximised: bool = false
+    /// The app draws the title bar and edges itself.
+    pub framed: bool = true
+}
+
+/// The control the pointer rests on, for its tooltip.
+@derive(Copy)
+pub struct Resting { pub id: ui.Id = ui.Id.none(), pub since_ns: u64 = 0, pub at: ui.Rect = ui.Rect.zero(), pub shown: bool = false }
+
+/// A message to come back at a time. `Msg.Due` finds it by name, so asking again replaces it.
+pub struct Timer { pub name: str, pub at_ns: u64, pub msg: Msg }
+
+/// Something only the window or the system can do, asked for by a message handler and done
+/// by the loop right after it.
+@derive(Show)
+pub enum Act {
+    OpenUrl { url: str }
+    /// Shows a file or folder in the system's file manager.
+    Reveal { path: str }
+    Copy { text: str }
+    /// Reads the clipboard; the answer is `Msg.Pasted` for the same place.
+    Paste { to: PasteTo }
+    Minimise
+    ToggleMaximise
+    /// The pointer drags the window, or one of its edges (`zlo.host`'s numbering).
+    MoveWindow
+    ResizeWindow { edge: u32 }
+    /// Ends a stream or a job that can be stopped, by the key it was started with.
+    Stop { key: str }
+    Quit
+}
+
+/// Where a paste goes.
+@derive(Copy, Eq, Show)
+pub enum PasteTo { Composer, Draft, Quick, Page }
+
+pub struct State {
+    pub prefs: zlo.prefs.Prefs
+    pub l: zlo.kit.Look
+    pub system_dark: bool = true
+    pub system_reduced: bool = false
+    /// Set in pictures and tests: nothing outside the app is touched.
+    pub fixture: bool = false
+    /// `<config>/ZLO/prefs.json`, empty when there is nowhere to keep it.
+    pub prefs_path: str = ""
+    pub conn: Conn = .Connecting
+    pub page: Page = .Chat
+    pub window: WindowFacts = WindowFacts {}
+    /// The window's clock and the wall clock, as of this turn.
+    pub now_ns: u64 = 0
+    pub wall_ms: i64 = 0
+    pub resting: Resting = Resting {}
+    /// The control to give the keyboard to once this message is handled.
+    pub focus: Option<ui.Id> = .None
+
+    pub frame: zlo.frame.Frame
+
+    // Drained by the loop after every turn.
+    pub jobs: Vec<Task> = []
+    pub acts: Vec<Act> = []
+    pub timers: Vec<Timer> = []
+}
+
+pub fn State.new(move prefs: zlo.prefs.Prefs) -> State {
+    let l = prefs.look(true, false)
+    let frame = zlo.frame.Frame.of(prefs)
+    State { prefs: move prefs, l, frame }
+}
+
+/// Asks for `msg` once `after_ms` have passed. The same name replaces an earlier ask.
+pub fn State.later(mut s: State, name: str, after_ms: u64, move msg: Msg) {
+    s.forget(name)
+    s.timers.push(Timer { name: name.clone(), at_ns: s.now_ns + after_ms * 1_000_000, msg })
+}
+
+pub fn State.forget(mut s: State, name: str) {
+    let i: u64 = 0
+    while i < s.timers.len() {
+        if s.timers[i].name == name { let _ = s.timers.swap_remove(i) catch { std.NotFound { .. } => return } } else { i += 1 }
+    }
+}
+
+/// Changes preferences: the look follows at once and the changed keys are saved.
+pub fn State.save_prefs(mut s: State, before: Map<str, zlo.client.Json>) {
+    s.l = s.prefs.look(s.system_dark, s.system_reduced)
+    let now = s.prefs.keys()
+    let changes = zlo.prefs.changed(before, now)
+    if s.fixture || changes.is_empty() || s.prefs_path.is_empty() { return }
+    s.jobs.push(Task { key: "", job: .SavePrefs { path: s.prefs_path.clone(), changes, full: now } })
+}
+
+pub enum Msg {
+    /// A worker or a timer woke the window; there is nothing to do yet.
+    Wake
+    /// The timer called `name` is due.
+    Due { name: str }
+    Window { w: f32, h: f32, active: bool }
+    Pasted { to: PasteTo, text: str }
+    /// The pointer has rested on a control long enough for its tooltip.
+    ShowTip
+    /// A save of a small file failed; it is tried again.
+    SaveFailed { what: str, why: str }
+    Frame(zlo.frame.Msg)
+    Quit
+}
+
+/// Work for a worker. `key` lets `Act.Stop` end it; empty when it cannot be stopped.
+pub struct Task { pub key: str, pub job: Job }
+
+pub enum Job {
+    SavePrefs { path: str, changes: Map<str, zlo.client.Json>, full: Map<str, zlo.client.Json> }
+}
+
+/// The only place the state changes.
+pub fn on(mut s: State, move msg: Msg) {
+    match move msg {
+        .Wake => {}
+        .Due { name } => {
+            for i in 0..s.timers.len() {
+                if s.timers[i].name == name {
+                    let Timer { msg: then, .. } = s.timers.swap_remove(i) catch { std.NotFound { .. } => return }
+                    on(mut s, move then)
+                    return
+                }
+            }
+        }
+        .Window { w, h, active } => { s.window.w = w; s.window.h = h; s.window.active = active }
+        .Pasted { .. } => {}
+        .ShowTip => s.resting.shown = true
+        .SaveFailed { .. } => {}
+        .Frame(m) => zlo.frame.on(mut s, move m)
+        .Quit => s.acts.push(.Quit)
+    }
+}

@@ -1,0 +1,173 @@
+/// Local preferences, kept in the file the Rune app uses (`<config>/ZLO/prefs.json`,
+/// version 6), so both apps look and behave alike. A save writes only the keys this app
+/// changed over whatever the file holds now, so neither app undoes the other's changes or
+/// drops keys it does not know.
+namespace zlo.prefs
+
+@std.Json(tag: "kind", rename_all: "snake_case")
+@derive(std.Json, Eq, Show)
+pub enum Wallpaper {
+    None
+    Aurora
+    Scene { name: str }
+    Image { path: str }
+    /// A folder of pictures, one after the other.
+    Folder { path: str }
+}
+
+/// What Enter does while the agent works: slip the message into the run, or keep it for after.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum FollowUps { Steer, Queue }
+
+pub const VERSION: u32 = 6
+
+@derive(std.Json)
+pub struct Prefs {
+    pub version: u32 = 0
+    /// Theme for the dark side and for the light side; `scheme` is `light`, `dark` or `system`.
+    pub theme: str = "ironclaw"
+    pub light_theme: str = "ironclaw-light"
+    pub scheme: str = "dark"
+    /// An accent preset over the theme's own, empty for the theme's.
+    pub accent: str = ""
+    /// `system`, `on` or `off`.
+    pub reduce_motion: str = "system"
+    /// 0 keeps the design's 16 point base.
+    pub ui_font_size: f32 = 0.0
+    pub conversation_width: f32 = 800.0
+    pub wallpaper: zlo.client.Maybe<Wallpaper> = .Known(.None)
+    pub wallpaper_effect: str = "dither"
+    pub wallpaper_area: str = "window"
+    pub wallpaper_opacity: f32 = 0.2
+    pub wallpaper_fit: str = "cover"
+    pub wallpaper_interval: u32 = 0
+    pub paper: str = "auto"
+    pub translucent: bool = false
+    pub frosted_menus: bool = true
+    pub status_bar_hidden: bool = false
+    /// Provider and model, newest first.
+    pub recent_models: Vec<Vec<str>> = []
+    pub provider_order: Vec<str> = []
+    /// 0 for the design's width.
+    pub sidebar_width: f32 = 0.0
+    pub sidebar_hidden: bool = false
+    pub side_open: bool = false
+    pub side_width: f32 = 0.0
+    pub side_tab: str = ""
+    pub work_open: bool = false
+    pub work_width: f32 = 0.0
+    pub work_tab: str = ""
+    pub side_chats: Map<str, Vec<str>> = Map.new()
+    pub project_folders: Map<str, str> = Map.new()
+    pub last_project: Option<str> = .None
+    pub follow_ups: zlo.client.Maybe<FollowUps> = .Known(.Steer)
+    pub thread_details_items: Map<str, bool> = Map.new()
+    pub open_in_editor: str = ""
+    pub thread_worktrees: bool = false
+    pub signal_matrix_picker: bool = false
+    pub spellcheck: bool = true
+    pub tuning: Map<str, f32> = Map.new()
+    pub default_computer: Option<str> = .None
+    pub config_sync_off: Vec<str> = []
+    pub tailnet_offer_dismissed: Vec<str> = []
+    pub agent_links_declined: Vec<str> = []
+    pub pinned_profiles: Vec<str> = []
+    pub output_pins: Map<str, Vec<str>> = Map.new()
+    pub profile_sections: Vec<str> = []
+    pub mission_seats: Map<str, u64> = Map.new()
+    pub mission_slots: Map<str, u64> = Map.new()
+    /// Read by Mission Control alone (`mission/held.rs`).
+    pub mission_held: zlo.client.Json = zlo.client.Json { text: "[]" }
+    pub mission_dials: Map<str, u64> = Map.new()
+    pub mission_sizes: Map<str, u8> = Map.new()
+    pub mission_home: bool = true
+    pub mission_settle_hours: u32 = 4
+    pub mission_park_hours: u32 = 48
+    pub mission_presence: zlo.client.Json = zlo.client.Json { text: "\"auto\"" }
+    pub mission_place: str = ""
+}
+
+pub fn Prefs.follow(p: Prefs) -> FollowUps { p.follow_ups.known() ?? .Steer }
+pub fn Prefs.paper_of(p: Prefs) -> Wallpaper { p.wallpaper.known() ?? .None }
+
+/// Moves a file written by an older version forward, as the Rune app does.
+pub fn Prefs.migrate(mut p: Prefs) {
+    let picture = p.paper_of()
+    if p.version < 3 {
+        p.theme = zlo.kit.DEFAULT_THEME.clone()
+        p.light_theme = zlo.kit.DEFAULT_LIGHT_THEME.clone()
+        p.accent = ""
+        if !(picture is .Image { .. }) { p.wallpaper = .Known(.None) }
+    }
+    if p.version < 6 && picture is .Scene { .. } | .Aurora { p.wallpaper = .Known(.None) }
+    if p.version < 5 && p.conversation_width == 720.0 { p.conversation_width = 800.0 }
+    p.version = VERSION
+}
+
+pub fn Prefs.palette(p: Prefs, system_dark: bool) -> zlo.kit.Palette {
+    let dark = p.dark(system_dark)
+    zlo.kit.Palette.from_seed(zlo.kit.theme_for(if dark { p.theme } else { p.light_theme }, !dark)).with_accent(p.accent)
+}
+
+pub fn Prefs.dark(p: Prefs, system_dark: bool) -> bool { if p.scheme == "light" { false } else if p.scheme == "system" { system_dark } else { true } }
+
+pub fn Prefs.look(p: Prefs, system_dark: bool, system_reduced: bool) -> zlo.kit.Look {
+    zlo.kit.Look {
+        p: p.palette(system_dark)
+        scale: if p.ui_font_size > 0.0 { p.ui_font_size / 16.0 } else { 1.0 }
+        reduced: if p.reduce_motion == "on" { true } else if p.reduce_motion == "off" { false } else { system_reduced }
+    }
+}
+
+
+/// The preferences as the file holds them, key by key.
+pub fn Prefs.keys(p: Prefs) -> Map<str, zlo.client.Json> { std.json.decode<Map<str, zlo.client.Json>>(std.json.encode(p)) ?? Map.new() }
+
+/// The keys of `now` that differ from `before`.
+pub fn changed(before: Map<str, zlo.client.Json>, now: Map<str, zlo.client.Json>) -> Map<str, zlo.client.Json> {
+    let out: Map<str, zlo.client.Json> = Map.new()
+    for k in now.keys_view() {
+        let text = (now.lookup(k) ?? zlo.client.Json {}).text
+        let same = before.get_view(k) is .Some(old) && old.text == text
+        if !same { out.insert(k.clone(), zlo.client.Json { text }) }
+    }
+    out
+}
+
+/// `<config>/ZLO/prefs.json`. Folders of older names are the Rune app's to move.
+pub fn folder() -> Option<str> needs { std.sys.Env } {
+    let base = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    let home = zlo.client.home_dir()
+    let root = if std.os.target() is .MacOs { std.path.join(home, "Library/Application Support") }
+        else if base.starts_with("/") { base } else { std.path.join(home, ".config") }
+    if home.is_empty() && base.is_empty() { .None } else { .Some(std.path.join(root, "ZLO")) }
+}
+
+/// Reads the file; one that is missing or broken is all defaults, and stays as it is until
+/// something is changed.
+pub fn load(dir: str) -> Prefs needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(std.path.join(dir, "prefs.json")) ?? ""
+    let p = std.json.decode<Prefs>(text) ?? Prefs { version: VERSION }
+    p.migrate()
+    p
+}
+
+/// Makes `dir` and whatever is missing above it.
+pub fn make_folders(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let missing: Vec<str> = []
+    let at = dir.clone()
+    while at.len() > 1 && !(std.sys.Fs.exists(at) ?? false) {
+        missing.push(at.clone())
+        at = std.path.parent(at) ?? "/"
+    }
+    while !missing.is_empty() { std.sys.Fs.create_dir(missing.pop() ?? "/")? }
+}
+
+/// Writes `changes` over what the file holds now, or `full` where there is none to read.
+pub fn patch(path: str, changes: Map<str, zlo.client.Json>, full: Map<str, zlo.client.Json>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let now = std.json.decode<Map<str, zlo.client.Json>>(std.sys.Fs.read_text(path) ?? "") ?? full.clone()
+    for k in changes.keys_view() { now.insert(k.clone(), changes.lookup(k) ?? zlo.client.Json {}) }
+    make_folders(std.path.parent(path) ?? "/")?
+    std.sys.Fs.write_atomic(path, std.json.encode(now))?
+}

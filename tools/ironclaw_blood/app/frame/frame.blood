@@ -1,0 +1,70 @@
+/// The window's own frame: title bar with its buttons, the sidebar and its drag edge, the
+/// breadcrumb, the status bar, and whatever page is open.
+namespace zlo.frame
+
+pub const BAND: f32 = 48.0
+pub const SIDEBAR: f32 = 296.0
+pub const SIDEBAR_MIN: f32 = 220.0
+pub const SIDEBAR_MAX: f32 = 520.0
+/// Room for the three window buttons.
+pub const LIGHTS: f32 = 86.0
+pub const STATUS: f32 = 24.0
+
+pub struct Frame {
+    pub sidebar_w: f32
+    pub sidebar_open: bool
+    /// Width when the drag of the sidebar's edge began.
+    pub drag_from: Option<f32> = .None
+}
+
+pub fn Frame.of(p: zlo.prefs.Prefs) -> Frame {
+    let w = if p.sidebar_width > 0.0 { p.sidebar_width } else { SIDEBAR }
+    Frame { sidebar_w: std.num.clamp<f32>(w, SIDEBAR_MIN, SIDEBAR_MAX), sidebar_open: !p.sidebar_hidden }
+}
+
+pub enum Msg {
+    Close
+    Minimise
+    ToggleMaximise
+    Drag
+    Edge { edge: u32 }
+    ToggleSidebar
+    SidebarDrag { ev: ui.DragEvent }
+    ToggleStatusBar
+    Show { page: zlo.Page }
+    Back
+}
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Close => s.acts.push(.Quit)
+        .Minimise => s.acts.push(.Minimise)
+        .ToggleMaximise => s.acts.push(.ToggleMaximise)
+        .Drag => s.acts.push(.MoveWindow)
+        .Edge { edge } => s.acts.push(.ResizeWindow { edge })
+        .ToggleSidebar => {
+            let before = s.prefs.keys()
+            s.frame.sidebar_open = !s.frame.sidebar_open
+            s.prefs.sidebar_hidden = !s.frame.sidebar_open
+            s.save_prefs(before)
+        }
+        .SidebarDrag { ev } => {
+            let from = s.frame.drag_from ?? s.frame.sidebar_w
+            s.frame.drag_from = .Some(from)
+            s.frame.sidebar_w = std.num.clamp<f32>(from + ev.dx, SIDEBAR_MIN, SIDEBAR_MAX)
+            if ev.kind is .End | .Cancel {
+                s.frame.drag_from = .None
+                let before = s.prefs.keys()
+                s.prefs.sidebar_width = s.frame.sidebar_w
+                s.save_prefs(before)
+            }
+        }
+        .ToggleStatusBar => {
+            let before = s.prefs.keys()
+            s.prefs.status_bar_hidden = !s.prefs.status_bar_hidden
+            s.save_prefs(before)
+        }
+        .Show { page } => s.page = page
+        .Back => s.page = .Chat
+    }
+}

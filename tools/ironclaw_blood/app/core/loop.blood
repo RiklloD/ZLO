@@ -1,0 +1,142 @@
+/// The turn loop: draws, hands work to the crew, and does what only the window can.
+namespace zlo.app
+
+/// The pointer rests this long on a control before its words show.
+priv const TIP_AFTER_NS: u64 = 500_000_000
+
+/// Runs the app in one window until it closes. Answers the exit code.
+pub fn run(mut s: zlo.State, client: Option<zlo.client.Client>, assets: str, shot: Option<Shot>) -> u8
+    needs { ui.WindowHost, zlo.client.Wire, std.sys.Fs, zlo.host.Pipe, zlo.host.LinuxWindow, std.sys.Process } fails { std.os.Errno } {
+    let r = if shot is .Some(_) { ui.app.Runner.open_headless<u8, zlo.Msg>(.Scale1x) } else { ui.app.Runner.open<u8, zlo.Msg>() }
+    defer r.close()
+    for (face, file) in zlo.kit.FACES { r.font(face, std.path.join(assets, file)) }
+    let inbox = std.sync.Channel.new<zlo.Msg>(0)
+    defer std.sync.Channel.release(move inbox)
+    let orders = std.sync.Channel.new<zlo.crew.Order>(0)
+    defer std.sync.Channel.close_drain(move orders) { move o => zlo.crew.Order.drop(move o) }
+    let stop = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move stop)
+    let wake = zlo.host.Wake.open()?
+    defer wake.close()
+    let code: u8 = 0
+    scope {
+        let crew = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..zlo.crew.WORKERS { crew.push_linear(fork { zlo.crew.worker(orders, inbox, wake) }) }
+        let turns: u64 = 0
+        let quit = false
+        while !quit && r.next(mut s,
+            { s, mut sh => declare(s, mut sh, wake) },
+            { _id, s, mut v => zlo.frame.draw(s, mut v) },
+            { mut s, move msg, mut c => step(mut s, move msg, mut c) }) {
+            wake.drain()
+            tick(mut s, r.now_ns())
+            while inbox.try_recv() is .Ok(m) {
+                let _ = r.send(mut s, 0, move m, { mut s, move msg, mut c => step(mut s, move msg, mut c) })
+            }
+            for act in std.mem.take(mut s.acts) { if act is .Quit { quit = true } else { perform(mut r, mut s, act) } }
+            rest(mut r, mut s)
+            for task in move std.mem.take(mut s.jobs) {
+                let order = zlo.crew.Order.new(move task, client.clone(), stop.share())
+                match orders.try_send(move order) {
+                    .Ok(_) => {}
+                    .Err(.Full { item }) => zlo.crew.Order.drop(move item)
+                    .Err(.Closed { item }) => zlo.crew.Order.drop(move item)
+                }
+            }
+            turns += 1
+            if shot is .Some(k) {
+                r.wake_now()
+                if turns >= k.turns {
+                    let ok = false
+                    let _ = r.with_window(0) { mut w => ok = w.screenshot(k.path) }
+                    if !ok { code = 1 }
+                    quit = true
+                }
+            }
+        }
+        stop.cancel()
+        orders.close()
+        crew.drain_with { move t => std.tasks.Task.join_ok(move t) }
+    }
+    code
+}
+
+/// Handles one message, then moves the keyboard where the handler asked.
+fn step(mut s: zlo.State, move msg: zlo.Msg, mut c: ui.Cmds<zlo.Msg>) {
+    zlo.on(mut s, move msg)
+    if s.focus is .Some(id) { c.focus(id); s.focus = .None }
+}
+
+/// A picture to take once the window has settled.
+pub struct Shot { pub path: str, pub turns: u64 = 30 }
+
+fn declare(s: zlo.State, mut sh: ui.app.Shell<u8, zlo.Msg>, wake: zlo.host.Wake) {
+    sh.window_with(0, "ZLO", ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.app.Size.new(s.window.w, s.window.h), min: .Some(ui.app.Size.new(720.0, 480.0)) }
+        theme: if s.l.p.light { .Light } else { .Dark }
+        motion: if s.l.reduced { .Reduced } else { .Full }
+        capacity: 4096
+    })
+    sh.on_change { info => .Window { w: info.w, h: info.h, active: info.focused } }
+    sh.fd(wake.rx, .Wake)
+    for t in s.timers { sh.at(t.name, t.at_ns, .Due { name: t.name.clone() }) }
+    let still = s.resting
+    if !still.id.is_none() && !still.shown { sh.at("tip", still.since_ns + TIP_AFTER_NS, .ShowTip) }
+}
+
+fn tick(mut s: zlo.State, now_ns: u64) needs { std.sys.Clock } {
+    s.now_ns = now_ns
+    s.wall_ms = std.sys.Clock.wall().ns / 1_000_000
+}
+
+/// Notes which control the pointer rests on, so its tooltip can follow after a pause.
+fn rest(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) {
+    let .Some(ix) = r.find_slot(0) else { return }
+    let .Some(lw) = r.take_slot(ix) else { return }
+    defer r.restore_slot(ix, move lw)
+    let id = if lw.session.scene.pressed().is_none() { lw.session.scene.hovered() } else { ui.Id.none() }
+    if id == s.resting.id { return }
+    let at = lw.session.scene.rect_of(id) ?? ui.Rect.zero()
+    let had = s.resting.shown
+    // Moving from one shown tooltip to the next control shows that one at once.
+    s.resting = zlo.Resting { id, since_ns: s.now_ns, at, shown: had && !id.is_none() }
+    if had { lw.session.invalidate() }
+}
+
+fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, act: zlo.Act) needs { ui.WindowHost, zlo.host.LinuxWindow, std.sys.Process } {
+    let host = r.window_handle(0)
+    match act {
+        .Copy { text } => { let _ = ui.engine.host_clipboard_write(host, text) }
+        .Paste { to } => {
+            if ui.engine.host_clipboard_read(host) is .Some(text) { zlo.on(mut s, .Pasted { to, text }); r.invalidate(0) }
+        }
+        .OpenUrl { url } => open(url)
+        .Reveal { path } => open(path)
+        .Minimise => { let _ = zlo.host.LinuxWindow.window_op(host, 2) }
+        .ToggleMaximise => { let _ = zlo.host.LinuxWindow.window_op(host, 3) }
+        .MoveWindow => { let _ = zlo.host.LinuxWindow.window_op(host, 1) }
+        .ResizeWindow { edge } => { let _ = zlo.host.LinuxWindow.window_op(host, 0x100 | edge.to_u64()) }
+        .Stop { .. } | .Quit => {}
+    }
+}
+
+/// Opens an address or a file with whatever the person uses for it.
+fn open(what: str) needs { std.sys.Process } {
+    let opener = if std.os.target() is .MacOs { "open" } else { "xdg-open" }
+    let cmd = std.sys.command(opener)
+    std.sys.arg(mut cmd, what)
+    let _ = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return }
+}
+
+/// The folder of fonts and pictures: `ZLO_ASSETS`, else beside the program (as installed, or
+/// as built in this repository).
+pub fn assets() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let given = std.sys.Env.var("ZLO_ASSETS") ?? ""
+    if !given.is_empty() { return given }
+    let here = std.path.parent(std.sys.Process.self_path() ?? "") ?? "."
+    for rel in ["assets", "../share/zlo-blood/assets", "../assets", "../Resources/assets"] {
+        let dir = std.path.normalize(std.path.join(here, rel))
+        if zlo.client.is_there(std.path.join(dir, "fonts/ZLOIcons.ttf")) { return dir }
+    }
+    "assets"
+}

@@ -1,96 +1,50 @@
+/// `zlo [--scene NAME] [--snap OUT.png] [--size WxH] [--turns N]`: the app, or with a
+/// scene a picture of one screen made without touching anything outside it.
 namespace zlo
 
-@derive(Eq, Show) pub enum Msg { Wake, Load, Loaded { n: u64, text: str }, Tick }
-pub struct State { n: u64 = 0, text: str = "idle", asked: Vec<u64> = [] }
-
-
-fn draw(s: State, mut v: ui.View<Msg>) {
-    v.col("root", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
-        v.button("add", "Load ${s.n}", .Load)
-        v.text("t", s.text, ui.StyleId.none())
-    }
-}
-
-fn on(mut s: State, move msg: Msg) {
-    match move msg {
-        .Load => s.asked.push(s.n)
-        .Loaded { n, text } => { s.n = n; s.text = text }
-        .Wake => {}
-        .Tick => {}
-    }
-}
-
-fn work(c: zlo.client.Client, n: u64) -> Msg needs { zlo.client.Wire } {
-    try {
-        let b = c.call(.Get, "/api/webchat/v2/inbox", "")?
-        .Loaded { n: n + 1, text: "inbox ${b.len()} bytes" }
-    } catch { zlo.client.Failure { message, .. } => .Loaded { n: n + 1, text: message } }
-}
-
-const WORKERS: u64 = 24
-
-linear struct Order { n: u64, client: zlo.client.Client, cancel: std.tasks.CancelSource }
-
-fn Order.drop(move o: Order) {
-    let Order { cancel, .. } = move o
-    std.tasks.CancelSource.close(move cancel)
-}
-
-fn worker(jobs: std.sync.Channel<Order>, out: std.sync.Channel<Msg>, wake: zlo.host.Wake)
-    needs { zlo.client.Wire, zlo.host.Pipe } {
-    loop {
-        let job = jobs.recv() catch { _ => return }
-        let Order { n, client, cancel } = move job
-        defer std.tasks.CancelSource.close(move cancel)
-        let m = work(client, n)
-        let _ = out.try_send(move m)
-        wake.ring()
-    }
-}
-
-fn run() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs, zlo.host.Pipe } fails { std.os.Errno } {
-    let r = ui.app.Runner.open<u8, Msg>()
-    defer r.close()
-    let s = State {}
-    let conn = zlo.client.Connection.discover() catch { _ => return 4 }
-    let client = zlo.client.Client.new(move conn)
-    let inbox = std.sync.Channel.new<Msg>(0)
-    defer std.sync.Channel.release(move inbox)
-    let jobs = std.sync.Channel.new<Order>(0)
-    defer std.sync.Channel.close_drain(move jobs) { move o => Order.drop(move o) }
-    let stop = std.tasks.CancelSource.new()
-    defer std.tasks.CancelSource.close(move stop)
-    let wake = zlo.host.Wake.open()?
-    defer wake.close()
-    scope {
-        let crew = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for _ in 0..WORKERS { crew.push_linear(fork { worker(jobs, inbox, wake) }) }
-        while r.next(mut s,
-            { _s, mut sh => sh.window(0, "ZLO", 500.0, 300.0); sh.fd(wake.rx, .Wake) },
-            { _id, s, mut v => draw(s, mut v) },
-            { mut s, move msg, mut _c => on(mut s, move msg) }) {
-            wake.drain()
-            while inbox.try_recv() is .Ok(m) {
-                let _ = r.send(mut s, 0, move m, { mut s, move msg, mut _c => on(mut s, move msg) })
+fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs, zlo.host.Pipe, zlo.host.LinuxWindow, std.sys.Process, std.sys.Stdio } fails { std.os.Errno } {
+    let args = std.os.args()
+    let scene = ""
+    let snap = ""
+    let (w, h): (f32, f32) = (1280.0, 820.0)
+    let turns: u64 = 30
+    let i: u64 = 0
+    while i < args.len() {
+        let next = if i + 1 < args.len() { args[i + 1].clone() } else { "" }
+        match args[i] {
+            "--scene" => { scene = next; i += 1 }
+            "--snap" => { snap = next; i += 1 }
+            "--turns" => { turns = std.num.parse_u64(next) ?? 30; i += 1 }
+            "--size" => {
+                let parts = next.split("x")
+                if parts.len() == 2 { w = std.num.parse_f32(parts[0]) ?? w; h = std.num.parse_f32(parts[1]) ?? h }
+                i += 1
             }
-            let todo = std.mem.take(mut s.asked)
-            for n in todo {
-                match jobs.try_send(Order { n, client: client.clone(), cancel: stop.share() }) {
-                    .Ok(_) => {}
-                    .Err(.Full { item }) => Order.drop(move item)
-                    .Err(.Closed { item }) => Order.drop(move item)
-                }
-            }
+            _ => {}
         }
-        stop.cancel()
-        jobs.close()
-        crew.drain_with { move t => std.tasks.Task.join_ok(move t) }
+        i += 1
     }
-    0
+    let assets = zlo.app.assets()
+    let dir = zlo.prefs.folder() ?? ""
+    let prefs = if scene.is_empty() && !dir.is_empty() { zlo.prefs.load(dir) } else { zlo.prefs.Prefs { version: zlo.prefs.VERSION } }
+    let s = State.new(move prefs)
+    s.prefs_path = if dir.is_empty() { "" } else { std.path.join(dir, "prefs.json") }
+    s.window.w = w
+    s.window.h = h
+    let shot: Option<zlo.app.Shot> = if snap.is_empty() { .None } else { .Some(zlo.app.Shot { path: snap, turns }) }
+    if !scene.is_empty() {
+        s.fixture = true
+        if !zlo.scenes.set(mut s, scene) { std.sys.Stdio.eprintln("no scene called $scene"); return 2 }
+        return zlo.app.run(mut s, .None, assets, shot)?
+    }
+    let client: Option<zlo.client.Client> = try { .Some(zlo.client.Client.new(zlo.client.Connection.discover()?)) } catch {
+        zlo.client.Failure { message, .. } => { s.conn = .Failed { message, retry_in: .None }; .None }
+    }
+    zlo.app.run(mut s, client, assets, shot)?
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, zlo.host.Pipe, http.DnsLookup, http.TlsNone } {
-        run() ?? 3
+    provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, zlo.host.Pipe, zlo.host.LinuxWindow, http.DnsLookup, http.TlsNone } {
+        start() ?? 3
     }
 }

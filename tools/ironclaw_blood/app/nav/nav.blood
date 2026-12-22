@@ -1,0 +1,48 @@
+/// The settings sidebar: its groups and pages.
+namespace zlo.nav
+
+pub struct Entry { pub page: zlo.Page, pub icon: str, pub label: str }
+
+pub struct Group { pub name: str, pub pages: Vec<Entry> }
+
+pub fn label(p: zlo.Page) -> str {
+    match p {
+        .Settings => "General", .Appearance => "Appearance", .Voice => "Voice", .Notifications => "Notifications", .Providers => "Providers"
+        .Profiles => "Profiles", .Threads => "Threads", .Memory => "Memory", .Skills => "Skills", .Extensions => "Plugins", .Hooks => "Hooks"
+        .Permissions => "Permissions", .Keys => "Keys", .Automations => "Automations", .Files => "Files", .Computers => "Computers"
+        .Usage => "Usage", .Operator => "Operator", .Traces => "Traces", .Projects => "Projects", .Chat | .Draft | .Mission => ""
+    }
+}
+
+priv fn entry(page: zlo.Page, icon: str) -> Entry { Entry { page, icon: icon.clone(), label: label(page) } }
+
+pub fn groups() -> Vec<Group> {
+    [
+        Group { name: "App", pages: [entry(.Settings, zlo.kit.glyphs.SETTINGS), entry(.Appearance, zlo.kit.glyphs.PALETTE), entry(.Voice, zlo.kit.glyphs.MIC), entry(.Notifications, zlo.kit.glyphs.BELL)] },
+        Group { name: "Agent", pages: [entry(.Providers, zlo.kit.glyphs.BOT), entry(.Profiles, zlo.kit.glyphs.USER), entry(.Threads, zlo.kit.glyphs.MESSAGES_SQUARE), entry(.Memory, zlo.kit.glyphs.FILE_TEXT)] },
+        Group { name: "Capabilities", pages: [entry(.Skills, zlo.kit.glyphs.BOOK_OPEN), entry(.Extensions, zlo.kit.glyphs.PUZZLE), entry(.Hooks, zlo.kit.glyphs.REPLACE)] },
+        Group { name: "Security", pages: [entry(.Permissions, zlo.kit.glyphs.CIRCLE_CHECK), entry(.Keys, zlo.kit.glyphs.KEY_ROUND)] },
+        Group { name: "Work", pages: [entry(.Automations, zlo.kit.glyphs.CALENDAR), entry(.Files, zlo.kit.glyphs.FOLDER)] },
+        Group { name: "System", pages: [entry(.Computers, zlo.kit.glyphs.MONITOR)] },
+    ]
+}
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let p = s.l.p
+    v.scroll("nav", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: zlo.frame.INSET, top: 36.0, right: zlo.frame.INSET + 1.0, bottom: 8.0 } }) { mut v =>
+        for g in groups() {
+            v.row("h-${g.name}", ui.Box { h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets { left: 8.0 } }) { mut v => zlo.kit.line(mut v, s.l, "t", g.name, s.l.xs()) }
+            for e in g.pages {
+                let on = e.page == s.page
+                zlo.kit.row(mut v, s.l, e.label, zlo.kit.Row { label: e.label.clone(), active: on }, .Frame(.Show { page: e.page })) { mut v =>
+                    zlo.kit.icon(mut v, "i", e.icon, 16.0, if on { p.accent } else { p.muted })
+                    zlo.kit.line_fill(mut v, s.l, "t", e.label, s.l.sm().tint(if on { p.text } else { p.muted }).lit(p.text))
+                }
+                zlo.kit.gap_h(mut v, "g-${e.label}", 2.0)
+            }
+        }
+    }
+    v.row("foot", ui.Box { h: .Hug, pad: ui.Insets.all(8.0) }) { mut v =>
+        zlo.kit.button(mut v, s.l, "back", zlo.kit.Button { label: "Back", icon: zlo.kit.glyphs.ARROW_LEFT.clone(), variant: .Ghost, size: .XSmall }, .Frame(.Back))
+    }
+}

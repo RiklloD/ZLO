@@ -1,0 +1,49 @@
+/// The workers: everything that takes time runs here and answers with messages. The crew is
+/// fixed, so a burst of work never makes a burst of threads.
+namespace zlo.crew
+
+/// Enough for every open stream (chats, inboxes of several computers, Mission Control) and
+/// the calls beside them.
+pub const WORKERS: u64 = 24
+
+/// What a job may use: the services that are safe on any thread.
+pub bundle Hands = { zlo.client.Wire, zlo.host.Pipe, std.sys.Process }
+
+/// One job on its way to a worker. `cancel` ends it early, from the loop.
+pub linear struct Order { pub task: zlo.Task, pub client: Option<zlo.client.Client>, pub cancel: std.tasks.CancelSource }
+
+pub fn Order.drop(move o: Order) {
+    let Order { cancel, .. } = move o
+    std.tasks.CancelSource.close(move cancel)
+}
+
+pub fn Order.new(move task: zlo.Task, move client: Option<zlo.client.Client>, move cancel: std.tasks.CancelSource) -> Order {
+    Order { task, client, cancel }
+}
+
+/// Hands `msg` to the window. False once the window is gone.
+pub fn tell(msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, move msg: zlo.Msg) -> bool needs { zlo.host.Pipe } {
+    let sent = msgs.try_send(move msg) is .Ok(_)
+    wake.ring()
+    sent
+}
+
+pub fn worker(orders: std.sync.Channel<Order>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { Hands, std.sys.Fs } {
+    loop {
+        let order = orders.recv() catch { _ => return }
+        let Order { task, client, cancel } = move order
+        defer std.tasks.CancelSource.close(move cancel)
+        run(move task.job, client, msgs, wake)
+    }
+}
+
+fn run(move job: zlo.Job, client: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { Hands, std.sys.Fs } {
+    let _ = client
+    match move job {
+        .SavePrefs { changes, full, path } => {
+            zlo.prefs.patch(path, changes, full) catch {
+                std.sys.IoError { .. } => { let _ = tell(msgs, wake, .SaveFailed { what: "preferences", why: "the file could not be written" }) }
+            }
+        }
+    }
+}

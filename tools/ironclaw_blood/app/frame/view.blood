@@ -1,0 +1,203 @@
+/// Draws the window: `zlo.frame.draw` is the app's whole view.
+namespace zlo.frame
+
+/// Rows reach the sidebar's sides by this much.
+pub const INSET: f32 = 8.0
+priv const TOGGLE: f32 = 28.0
+/// Where the breadcrumb starts when the sidebar is folded away.
+pub const PAST_CLUSTER: f32 = LIGHTS + TOGGLE + 10.0
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let p = s.l.p
+    let rounded = s.window.framed && !s.window.maximised
+    let radius: f32 = if rounded { 12.0 } else { 0.0 }
+    let open = v.spring("sidebar", if s.frame.sidebar_open { 1.0 } else { 0.0 }, ui.motion.SNAP)
+    let side = std.f32.round(s.frame.sidebar_w * open)
+    let status = !s.prefs.status_bar_hidden && s.page != .Mission
+    let foot: f32 = if status { STATUS } else { 0.0 }
+    let shell = v.style(ui.Style { bg: .Some(p.surface), radius, clip_children: true })
+    v.stack("window", ui.Box { style: shell, w: .Fill, h: .Fill }) { mut v =>
+        v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row("main", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                if side > 0.0 {
+                    let clip = v.style(ui.Style { clip_children: true })
+                    v.row("side", ui.Box { style: clip, w: .Fixed { pt: side }, h: .Fill }) { mut v =>
+                        v.col("in", ui.Box { w: .Fixed { pt: s.frame.sidebar_w }, h: .Fill }) { mut v => sidebar(s, mut v) }
+                    }
+                }
+                let panel = v.style(ui.Style { bg: .Some(p.bg) })
+                v.stack("panel", ui.Box { style: panel, w: .Fill, h: .Fill }) { mut v =>
+                    main_area(s, mut v, s.window.w - side, s.window.h - foot)
+                    crumbs(s, mut v, side)
+                }
+            }
+            if status { status_bar(s, mut v) }
+        }
+        if side > 0.0 { sidebar_edge(s, mut v, side) }
+        window_buttons(s, mut v)
+        sidebar_toggle(s, mut v)
+        if rounded {
+            let line = v.style(ui.Style { border_w: 1.0, border: .Some(p.text.with_alpha(0.045)), radius: 12.0 })
+            v.rect("line", ui.Box { style: line, w: .Fill, h: .Fill })
+            v.decorative()
+            edges(mut v)
+        }
+        layers(s, mut v)
+    }
+}
+
+/// What floats over the page.
+priv fn layers(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    if s.resting.shown { zlo.kit.tooltip(mut v, s.l, s.resting.id, s.resting.at) }
+}
+
+priv fn sidebar(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let p = s.l.p
+    v.row("title", ui.Box { w: .Fill, h: .Fixed { pt: BAND }, align: .Center, pad: ui.Insets { left: PAST_CLUSTER, right: 8.0 } }) { mut v =>
+        zlo.kit.line_fill(mut v, s.l, "name", if s.page.is_settings() { "Settings" } else { "ZLO" }, s.l.sm().semibold())
+    }
+    grab(mut v)
+    v.col("list", ui.Box { w: .Fill, h: .Fill }) { mut v => if s.page.is_settings() { zlo.nav.draw(s, mut v) } }
+    let _ = p
+}
+
+/// Makes the container just closed a handle for moving the window; a double click fills the screen.
+priv fn grab(mut v: ui.View<zlo.Msg>) {
+    v.on_input { move e => match e.kind {
+        .Down { button: .Left, clicks } => .Send(.Frame(if clicks >= 2 { .ToggleMaximise } else { .Drag }))
+        _ => .Pass
+    } }
+}
+
+priv fn crumbs(s: zlo.State, mut v: ui.View<zlo.Msg>, side: f32) {
+    if s.page == .Mission { return }
+    let p = s.l.p
+    let (parent, leaf) = match s.page {
+        .Chat => ("Default", "New conversation")
+        .Draft => ("Default", "New thread")
+        _ => ("Settings", zlo.nav.label(s.page))
+    }
+    let left = std.num.max<f32>(12.0, PAST_CLUSTER - side)
+    v.row("band", ui.Box { w: .Fill, h: .Fixed { pt: BAND }, gap: 6.0, align: .Center, pad: ui.Insets { left, right: 12.0 } }) { mut v =>
+        let t = s.l.sm().sized(13.0)
+        zlo.kit.line(mut v, s.l, "parent", parent, t.tint(p.muted))
+        zlo.kit.line(mut v, s.l, "slash", "/", t.tint(p.faint))
+        zlo.kit.line_fill(mut v, s.l, "leaf", leaf, t.medium())
+    }
+    grab(mut v)
+}
+
+priv fn main_area(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
+    let _ = w
+    let _ = h
+    match s.conn {
+        .Connecting => {
+            v.col("loading", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                zlo.kit.line(mut v, s.l, "t", "Connecting to ZLO", s.l.sm().tint(s.l.p.muted))
+            }
+        }
+        .Failed { message, .. } => {
+            v.col("failed", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center, justify: .Center }) { mut v =>
+                zlo.kit.line(mut v, s.l, "t", "Can't connect to ZLO", s.l.sm().semibold().sized(16.0))
+                zlo.kit.line(mut v, s.l, "m", message, s.l.sm().tint(s.l.p.muted))
+            }
+        }
+        .Ready => {}
+    }
+}
+
+priv fn status_bar(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let p = s.l.p
+    let st = v.style(ui.Style { bg: .Some(p.bg) })
+    v.row("status", ui.Box { style: st, w: .Fill, h: .Fixed { pt: STATUS }, gap: 5.0, align: .Center, pad: ui.Insets { left: 9.0, right: 12.0 } }) { mut v =>
+        let (dot, words) = match s.conn {
+            .Connecting => (p.warning, "Connecting")
+            .Failed { .. } => (p.danger, "Disconnected")
+            .Ready => (p.faint, "Connected")
+        }
+        zlo.kit.status_dot(mut v, "dot", dot, s.conn is .Connecting)
+        zlo.kit.line(mut v, s.l, "words", words, s.l.xs().tint(p.faint))
+    }
+}
+
+priv fn window_buttons(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    if !s.window.framed { return }
+    v.row("buttons", ui.Box { w: .Hug, h: .Fixed { pt: BAND }, align: .Center, pad: ui.Insets { left: 12.0 } }) { mut v =>
+        light(s, mut v, "close", "Close", zlo.kit.glyphs.CLOSE, .Close)
+        light(s, mut v, "minimise", "Minimise", zlo.kit.glyphs.MINUS, .Minimise)
+        light(s, mut v, "maximise", "Maximise", zlo.kit.glyphs.MAXIMIZE, .ToggleMaximise)
+    }
+}
+
+priv fn light(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, label: str, sign: str, move msg: Msg) {
+    let p = s.l.p
+    let clear = ui.Color.clear()
+    v.stack(key, ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: BAND } }) { mut v =>
+        v.button_box("hit", label, .Fill, .Fill, v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() }), .Frame(move msg))
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            let dot = v.style(ui.Style {
+                bg: .Some(zlo.kit.tint(p.surface, p.text, if s.window.active { 0.2 } else { 0.1 })), hover_bg: .Some(zlo.kit.tint(p.surface, p.text, 0.42)), corners: .Circle, inherit_hover: true
+            })
+            v.row("dot", ui.Box { style: dot, w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 12.0 }, align: .Center, justify: .Center }) { mut v =>
+                zlo.kit.icon(mut v, "sign", sign, 8.0, clear, .Some(p.bg))
+            }
+        }
+        v.decorative()
+    }
+}
+
+priv fn sidebar_toggle(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let p = s.l.p
+    let open = s.frame.sidebar_open
+    v.row("toggle", ui.Box { w: .Hug, h: .Fixed { pt: BAND }, align: .Center, pad: ui.Insets { left: LIGHTS } }) { mut v =>
+        v.stack("b", ui.Box.fixed(TOGGLE, TOGGLE)) { mut v =>
+            let wash = p.wash(p.surface, 0.09, 0.07)
+            v.button_box("hit", if open { "Hide sidebar" } else { "Show sidebar" }, .Fill, .Fill, v.style(ui.Style {
+                bg: .Some(ui.Color.clear()), hover_bg: .Some(wash), pressed_bg: .Some(wash), radius: 7.0, corners: .Squircle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero()
+            }), .Frame(.ToggleSidebar))
+            zlo.kit.tip(mut v, if open { "Hide sidebar" } else { "Show sidebar" })
+            v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => pane_glyph(mut v, "g", open, false, 17.0, p.muted, p.text) }
+            v.decorative()
+        }
+    }
+}
+
+/// A window with a pane at its left (or right) edge, wide while it is open.
+pub fn pane_glyph(mut v: ui.View<zlo.Msg>, key: str, open: bool, right: bool, size: f32, ink: ui.Color, lit: ui.Color) {
+    let u = size / 24.0
+    let box = v.style(ui.Style { border_w: 1.75 * u, border: .Some(ink), hover_border: .Some(lit), radius: 4.875 * u, inherit_hover: true })
+    v.row(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center }) { mut v =>
+        v.row("frame", ui.Box { style: box, w: .Fixed { pt: 19.75 * u }, h: .Fixed { pt: 17.75 * u }, align: .Center, justify: if right { .End } else { .Start }, pad: ui.Insets.xy(4.0 * u, 0.0) }) { mut v =>
+            let pane = v.style(ui.Style { bg: .Some(ink), hover_bg: .Some(lit), radius: 0.875 * u, inherit_hover: true })
+            v.rect("pane", ui.Box { style: pane, w: .Fixed { pt: v.spring(key, if open { 5.5 } else { 1.75 }, ui.motion.GLIDE) * u }, h: .Fixed { pt: 9.0 * u } })
+        }
+    }
+}
+
+/// The sidebar's right edge: a hairline, and a handle over it to drag.
+priv fn sidebar_edge(s: zlo.State, mut v: ui.View<zlo.Msg>, side: f32) {
+    let p = s.l.p
+    let line = v.style(ui.Style { bg: .Some(if s.frame.drag_from is .Some(_) { zlo.kit.tint(p.surface, p.accent, 0.6) } else { p.border.on(p.surface) }) })
+    v.col("hairline", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: side - 1.0 } }) { mut v => v.rect("l", ui.Box { style: line, w: .Fixed { pt: 1.0 }, h: .Fill }) }
+    v.decorative()
+    v.col("handle", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: side - 4.0, top: BAND } }) { mut v =>
+        let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+        v.rect("h", ui.Box { style: clear, w: .Fixed { pt: 8.0 }, h: .Fill })
+        v.on_drag { ev => .Some(.Frame(.SidebarDrag { ev })) }
+    }
+}
+
+/// Invisible grips along the window's sides and corners.
+priv fn edges(mut v: ui.View<zlo.Msg>) {
+    v.col("edges", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.row("n", ui.Box { w: .Fill, h: .Hug }) { mut v => grip(mut v, "nw", 12.0, 4.0, 5); grip(mut v, "n", 0.0, 4.0, 1); grip(mut v, "ne", 12.0, 4.0, 9) }
+        v.row("m", ui.Box { w: .Fill, h: .Fill }) { mut v => grip(mut v, "w", 4.0, 0.0, 4); v.space(); grip(mut v, "e", 4.0, 0.0, 8) }
+        v.row("s", ui.Box { w: .Fill, h: .Hug }) { mut v => grip(mut v, "sw", 12.0, 4.0, 6); grip(mut v, "s", 0.0, 4.0, 2); grip(mut v, "se", 12.0, 4.0, 10) }
+    }
+}
+
+priv fn grip(mut v: ui.View<zlo.Msg>, key: str, w: f32, h: f32, edge: u32) {
+    let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    v.rect(key, ui.Box { style: clear, w: if w > 0.0 { .Fixed { pt: w } } else { .Fill }, h: if h > 0.0 { .Fixed { pt: h } } else { .Fill } })
+    v.on_input { move e => if e.kind is .Down { button: .Left, .. } { .Send(.Frame(.Edge { edge })) } else { .Pass } }
+}
