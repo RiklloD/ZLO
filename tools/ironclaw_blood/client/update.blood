@@ -1,0 +1,202 @@
+/// "Update all machines": the operator's self-update routes. None takes a body;
+/// an engine runs only what its own `[update]` config names.
+///
+/// An update runs in one go (`start`), or in two steps: `download` builds the
+/// new version while the running one goes on, `install` swaps it in later and
+/// restarts.
+namespace zlo.client.update
+
+pub const OPERATOR_UPDATE_PATH: str = "/api/operator/update"
+/// A check fetches over the network on the engine's side.
+priv const CHECK_MS: u64 = 150_000
+priv const CALL_MS: u64 = 20_000
+
+/// Why an update call did not answer a status.
+@derive(std.Eq, std.Show)
+pub enum UpdateCallError {
+    /// No answer at all (asleep, restarting, offline).
+    Unreachable { why: str }
+    /// `[update]` is not set up there; the engine's message says how.
+    NotSetUp { message: str }
+    /// An update is already running there.
+    Running
+    /// The check was refused (a changed checkout, a failed fetch).
+    Refused { message: str }
+    /// That engine is from before self-update, or cannot do it in two steps.
+    TooOld
+    Unauthorized
+    Other { message: str }
+}
+
+pub fn UpdateCallError.words(e: UpdateCallError) -> str {
+    match e {
+        .Unreachable { why } => "not reachable: $why"
+        .NotSetUp { message } | .Refused { message } | .Other { message } => message.clone()
+        .Running => "an update is already running"
+        .TooOld => "ZLO there is too old to update itself"
+        .Unauthorized => "the saved token was rejected; pair it again"
+    }
+}
+
+/// A full git commit hash (40 or 64 lowercase hex characters): the only thing an
+/// update route is told, and only to compare.
+@derive(std.Eq, std.Show)
+pub struct UpdateCommit { priv raw: str }
+
+/// Nothing when `raw` is not a full commit hash.
+pub fn UpdateCommit.of(raw: str) -> Option<UpdateCommit> {
+    if raw.len() != 40 && raw.len() != 64 { return .None }
+    for b in std.bytes.of_str(raw) {
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return .None }
+    }
+    .Some(UpdateCommit { raw: raw.clone() })
+}
+
+pub fn UpdateCommit.as_str(c: UpdateCommit) -> view str from { c } { c.raw }
+
+/// How this installation updates itself.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum UpdateMethod {
+    /// Brings a local source checkout forward, builds and installs it.
+    Source
+    /// Not set up: updates are refused.
+    None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct BuildInfo {
+    pub version: str
+    /// Full commit hash, when the build knew it.
+    pub commit: Option<str> = .None
+}
+
+/// What the last check found.
+@derive(std.Json, std.Eq, std.Show)
+pub struct AvailableUpdate {
+    pub commit: str
+    /// Commits between the running build and `commit`.
+    pub behind: u32
+    /// Newest first.
+    pub subjects: Vec<str>
+    pub checked_at: zlo.client.Stamp
+}
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum UpdateRunState { Idle, Running, Succeeded, Failed }
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum UpdateJob {
+    /// All in one go; an older engine runs only this.
+    Update
+    Download
+    Install
+}
+
+/// A build that is downloaded and waits to be installed.
+@derive(std.Json, std.Eq, std.Show)
+pub struct StagedUpdate {
+    pub commit: str
+    pub staged_at: zlo.client.Stamp
+}
+
+/// The last (or current) job. The engine keeps it on disk, so it reads the same
+/// after it restarted itself.
+@derive(std.Json, std.Eq)
+pub struct UpdateRun {
+    pub state: zlo.client.Maybe<UpdateRunState>
+    /// Names this job from start to end. Absent from older engines (go by the
+    /// start time).
+    pub id: Option<str> = .None
+    pub job: zlo.client.Maybe<UpdateJob> = .Known(.Update)
+    pub started_at: Option<zlo.client.Stamp> = .None
+    pub finished_at: Option<zlo.client.Stamp> = .None
+    /// The step in progress, or the outcome.
+    pub message: Option<str> = .None
+    /// The end of the job's log.
+    pub log_tail: str = ""
+}
+
+@derive(std.Json, std.Eq)
+pub struct UpdateStatus {
+    pub method: zlo.client.Maybe<UpdateMethod>
+    pub current: BuildInfo
+    /// Nothing until a check ran, or when it found nothing newer.
+    pub available: Option<AvailableUpdate> = .None
+    pub last_run: UpdateRun
+    /// Self-update is off, and `enable` can turn it on.
+    pub can_enable: bool = false
+    /// A downloaded build that waits for `install`.
+    pub staged: Option<StagedUpdate> = .None
+    /// Commits in the running build that the update source does not have: it was
+    /// built from local work, so nothing is offered until that is published.
+    pub local_changes: u32 = 0
+}
+
+@derive(std.Json)
+priv struct ErrorBody { error: Option<str> = .None, message: Option<str> = .None }
+
+priv fn classify(status: u16, text: str) -> UpdateCallError {
+    let body = std.json.decode<ErrorBody>(text) ?? ErrorBody {}
+    let message = body.message ?? "HTTP ${status}"
+    if status == 401 { return .Unauthorized }
+    if status == 404 || status == 405 { return .TooOld }
+    match body.error ?? "" {
+        // It can update, just not in two steps: the same path as an engine from
+        // before the download route.
+        "download_unsupported" => .TooOld
+        "not_configured" => .NotSetUp { message }
+        "update_running" => .Running
+        "check_failed" | "no_checkout" | "nothing_staged" | "staged_changed" => .Refused { message }
+        // A proxy, or an engine in the middle of its restart.
+        _ => if status >= 502 && status <= 504 { .Unreachable { why: message } } else { .Other { message } }
+    }
+}
+
+priv fn update_call(c: zlo.client.Client, method: http.Method, path: str, timeout_ms: u64) -> UpdateStatus
+    needs { zlo.client.Wire } fails { UpdateCallError } {
+    let a = zlo.client.send_once(c, method, path, "", timeout_ms) catch {
+        f => fail if f.kind is .Decode | .Config { UpdateCallError.Other { message: f.message.clone() } } else { UpdateCallError.Unreachable { why: f.message.clone() } }
+    }
+    if a.status < 200u16 || a.status >= 300u16 { fail classify(a.status, std.text.from_utf8_lossy(a.body)) }
+    std.json.decode_bytes<UpdateStatus>(a.body) catch { e => fail UpdateCallError.Other { message: e.format() } }
+}
+
+/// What is known; the engine asks nobody.
+pub fn status(c: zlo.client.Client) -> UpdateStatus needs { zlo.client.Wire } fails { UpdateCallError } {
+    update_call(c, .Get, OPERATOR_UPDATE_PATH, CALL_MS)?
+}
+
+/// The engine fetches its branch.
+pub fn check(c: zlo.client.Client) -> UpdateStatus needs { zlo.client.Wire } fails { UpdateCallError } {
+    update_call(c, .Post, "$OPERATOR_UPDATE_PATH/check", CHECK_MS)?
+}
+
+/// Turns self-update on, from the checkout that engine was built from.
+pub fn enable(c: zlo.client.Client) -> UpdateStatus needs { zlo.client.Wire } fails { UpdateCallError } {
+    update_call(c, .Post, "$OPERATOR_UPDATE_PATH/enable", CALL_MS)?
+}
+
+pub fn disable(c: zlo.client.Client) -> UpdateStatus needs { zlo.client.Wire } fails { UpdateCallError } {
+    update_call(c, .Post, "$OPERATOR_UPDATE_PATH/disable", CALL_MS)?
+}
+
+/// Starts building the new version without installing it.
+pub fn download(c: zlo.client.Client) -> UpdateStatus needs { zlo.client.Wire } fails { UpdateCallError } {
+    update_call(c, .Post, "$OPERATOR_UPDATE_PATH/download", CALL_MS)?
+}
+
+/// Starts installing the downloaded build, and restarts. `expect` is the commit
+/// the person confirmed; the engine refuses to install another.
+pub fn install(c: zlo.client.Client, expect: Option<UpdateCommit>) -> UpdateStatus needs { zlo.client.Wire } fails { UpdateCallError } {
+    let path = "$OPERATOR_UPDATE_PATH/install"
+    if expect is .Some(commit) { path.push("?expect=${commit.raw}") }
+    update_call(c, .Post, path, CALL_MS)?
+}
+
+/// Starts the update, all in one go.
+pub fn start(c: zlo.client.Client) -> UpdateStatus needs { zlo.client.Wire } fails { UpdateCallError } {
+    update_call(c, .Post, OPERATOR_UPDATE_PATH, CALL_MS)?
+}

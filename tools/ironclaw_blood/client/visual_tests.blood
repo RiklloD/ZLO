@@ -1,0 +1,51 @@
+namespace zlo.client.visual
+
+test "prose, visuals and other fences come apart" {
+    let text = "Sales grew.\n\n```visual\n{\"type\":\"bar\",\"x\":[\"Q1\",2024],\"series\":[{\"values\":[1,2]}]}\n```\n\n```rust\n```visual\n```\nDone."
+    let parts = split(text, false)
+    assert parts.len() == 3
+    assert parts[0] == .Text { text: "Sales grew.\n\n" }
+    assert parts[1] is .Drawn { visual } && visual.body == .Bar { x: ["Q1", "2024"], series: Series { name: "Series 1", values: [1.0, 2.0] } }
+    // A visual fence inside another code block stays code.
+    assert parts[2] is .Text { text: rest } && rest.contains("```visual") && rest.ends_with("Done.")
+    assert split("no fence", true) == [Segment.Text { text: "no fence" }]
+}
+
+test "an open block waits while it streams, then says what is wrong" {
+    let text = "Here:\n```visual\n{\"type\":\"line\",\"x\":[\"a\",\"b\"],\"series\":[{\"values\":[1]}]}"
+    assert split(text, true)[1] == .Pending
+    assert split(text, false)[1] is .Invalid { error, source } && error == "series 1 has 1 values, \"x\" has 2" && source.starts_with("{\"type\"")
+}
+
+test "values carry their unit" {
+    assert exact(1234567.891, .Some("$$")) == "$$1,234,567.89"
+    assert exact(-0.5, .Some("%")) == "-0.5%"
+    assert exact(-1234.0, .Some("€")) == "-€1,234"
+    assert exact(0.0, .None) == "0" && exact(-0.001, .None) == "0" && exact(999.999, .Some(" ")) == "1,000"
+    assert compact(12_000.0, .Some("ms")) == "12k ms"
+    assert compact(2_500_000.0, .Some("€")) == "€2.5M"
+    assert compact(-3_200_000_000.0, .Some("$$")) == "-$$3.2B" && compact(9_999.0, .None) == "9,999"
+}
+
+priv fn why(source: str) -> str { if (try parse(source)).err() is .Some(e) { e.message.clone() } else { "" } }
+
+test "a spec that does not hold says why" {
+    assert why("{").starts_with("not valid JSON: ")
+    assert why(r#"{"type":"donut"}"#) == "unknown type \"donut\"; use bar, line, area, pie, table or stats"
+    assert why(r#"{"type":"line","series":[{"values":[]}]}"#) == "\"x\" needs 1 to 500 labels"
+    assert why(r#"{"type":"line","x":["a"]}"#) == "a chart takes 1 to 6 series"
+    assert why(r#"{"type":"bar","x":["a"],"series":[{"values":[1]},{"values":[2]}]}"#) == "a bar chart takes one series; use \"line\" to compare several"
+    assert why(r#"{"type":"pie","x":["a"],"series":[{"values":[-1]}]}"#) == "pie values can't be negative"
+    assert why(r#"{"type":"table"}"#) == "a table needs 1 to 12 columns"
+    assert why(r#"{"type":"table","columns":["a","b"],"rows":[["1","2"],["1"]]}"#) == "row 2 has 1 cells, there are 2 columns"
+    assert why(r#"{"type":"stats"}"#) == "stats takes 1 to 8 items"
+}
+
+test "tables and stats read every kind of cell" {
+    let t = parse(r#"{"type":"table","title":" ","unit":"ms","columns":["a",2],"rows":[[1.5,null],[true,"x"]]}"#)?
+    assert t.title is .None && t.unit == .Some("ms")
+    assert t.body == .Table { columns: ["a", "2"], rows: [["1.5", ""], ["true", "x"]] }
+    let s = parse(r#"{"type":"stats","items":[{"label":"Cost","value":12,"delta":"−3%"},{"label":"Users","value":"9k","delta":"+1","good":false},{"label":"n","value":0,"delta":null}]}"#)?
+    assert s.body is .Stats { stats }
+        && stats[0].delta_good() == .Some(false) && stats[1].delta_good() == .Some(false) && stats[2].delta_good() is .None && stats[0].value == "12"
+}

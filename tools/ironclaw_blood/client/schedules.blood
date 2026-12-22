@@ -1,0 +1,430 @@
+/// Schedules, made by an agent or on the Automations page: list, preview,
+/// create, update, delete, run now, and a webhook's signing secret, which is
+/// revealed only when the person asks.
+///
+/// What a person can put right (a bad cron, an unsafe prompt) is a `Failure`
+/// with the engine's message.
+namespace zlo.client.schedules
+
+/// The header the page's webhook schedules are signed with.
+pub const SIGNATURE_HEADER: str = "x-zlo-signature"
+pub const SIGNATURE_PREFIX: str = "sha256="
+
+@derive(std.Eq, std.Show)
+pub struct ScheduledRun { pub title: str, pub prompt: str }
+
+/// The automation's name and its prompt, from the message a run starts its
+/// thread with.
+pub fn scheduled_run(message: str) -> Option<ScheduledRun> {
+    if !message.starts_with("[Scheduled: ") { return .None }
+    let rest = message["[Scheduled: ".len()..]
+    let at = rest.find("]\n\n") ?? return .None
+    .Some(ScheduledRun { title: rest[0..at].clone(), prompt: rest[at + 3..].clone() })
+}
+
+/// When a schedule fires. No `timezone` asks for the engine's local zone.
+@std.Json(tag: "type", rename_all: "snake_case")
+@derive(std.Json, std.Eq, std.Show)
+pub enum ScheduleSpec {
+    Interval { @std.Json(rename: "everyMs") every_ms: i64 }
+    FixedTime {
+        /// `HH:MM`, 24 h.
+        @std.Json(rename: "timeOfDay") time_of_day: str,
+        /// 0 is Sunday, 6 is Saturday; none is every day.
+        @std.Json(omit_empty: true) weekdays: Vec<u8>,
+        @std.Json(omit_empty: true) timezone: Option<str>,
+    }
+    Cron { expression: str, @std.Json(omit_empty: true) timezone: Option<str> }
+    Webhook
+}
+
+pub fn ScheduleSpec.timezone(s: ScheduleSpec) -> Option<str> {
+    match s {
+        .FixedTime { timezone, .. } => timezone.clone()
+        .Cron { timezone, .. } => timezone.clone()
+        _ => .None
+    }
+}
+
+pub fn ScheduleSpec.is_webhook(s: ScheduleSpec) -> bool { s is .Webhook }
+
+/// The form's choices.
+@derive(Copy, Eq, Show)
+pub enum Preset {
+    /// Every day at a time.
+    Daily
+    /// Monday to Friday at a time.
+    Weekdays
+    /// On picked days at a time.
+    Weekly
+    /// Every N hours (decimals allowed: 0.5 is 30 minutes).
+    EveryHours
+    /// A raw 5-field cron expression.
+    Cron
+}
+
+pub fn Preset.all() -> Vec<Preset> { [.Daily, .Weekdays, .Weekly, .EveryHours, .Cron] }
+
+pub fn Preset.label(p: Preset) -> str {
+    match p {
+        .Daily => "Every day"
+        .Weekdays => "Weekdays"
+        .Weekly => "Weekly"
+        .EveryHours => "Every N hours"
+        .Cron => "Cron"
+    }
+}
+
+/// Which field of the form an error belongs to.
+@derive(Copy, Eq, Show)
+pub enum DraftField { Time, Days, Hours, Cron }
+
+@derive(std.Eq, std.Show)
+pub struct DraftError { pub field: DraftField, pub message: str }
+
+/// The schedule part of the form as typed. No `timezone` is the engine's local
+/// zone. Only the shape is checked here; the engine's preview decides about
+/// crons and zones.
+@derive(std.Eq, std.Show)
+pub struct ScheduleDraft {
+    pub preset: Preset = .Weekdays
+    pub time: str = "09:00"
+    /// 0 is Sunday, 6 is Saturday.
+    pub days: Vec<u8> = [1]
+    pub hours: str = "4"
+    pub cron: str = "0 9 * * MON-FRI"
+    pub timezone: Option<str> = .None
+}
+
+priv fn time_of_day(raw: str) -> str fails { DraftError } {
+    let wrong = DraftError { field: .Time, message: "Use a 24-hour time like 09:00." }
+    let colon = raw.find(":") ?? fail wrong.clone()
+    let h = std.num.parse_u32(raw[0..colon].trim()) ?? fail wrong.clone()
+    let m = std.num.parse_u32(raw[colon + 1..].trim()) ?? fail wrong.clone()
+    if h > 23 || m > 59 { fail wrong.clone() }
+    "${two(h)}:${two(m)}"
+}
+
+priv fn two(n: u32) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+priv fn picked_days(days: Vec<u8>) -> Vec<u8> fails { DraftError } {
+    let picked: Vec<u8> = [d for d in 0u8..7u8 if days.contains(d)]
+    if picked.is_empty() { fail DraftError { field: .Days, message: "Pick at least one day." } }
+    picked
+}
+
+pub fn ScheduleDraft.to_spec(d: ScheduleDraft) -> ScheduleSpec fails { DraftError } {
+    let zone = (d.timezone.clone() ?? "").trim().clone()
+    let timezone: Option<str> = if zone.is_empty() { .None } else { .Some(zone) }
+    match d.preset {
+        .Daily => .FixedTime { time_of_day: time_of_day(d.time)?, weekdays: [], timezone }
+        .Weekdays => .FixedTime { time_of_day: time_of_day(d.time)?, weekdays: [1, 2, 3, 4, 5], timezone }
+        .Weekly => {
+            let weekdays = picked_days(d.days)?
+            .FixedTime { time_of_day: time_of_day(d.time)?, weekdays, timezone }
+        }
+        .EveryHours => {
+            let hours = std.num.parse_f64(d.hours.trim()) ?? 0.0
+            // The second comparison is false for a NaN too.
+            if !(hours * 60.0 >= 1.0 && hours <= 24.0 * 366.0) {
+                fail DraftError { field: .Hours, message: "Use a number of hours (at least 1 minute)." }
+            }
+            .Interval { every_ms: std.f64.round(hours * 3_600_000.0).to_i64() }
+        }
+        .Cron => {
+            let expression = std.text.join(d.cron.split_whitespace(), " ")
+            if expression.is_empty() { fail DraftError { field: .Cron, message: "Enter a cron expression." } }
+            .Cron { expression, timezone }
+        }
+    }
+}
+
+/// The form for a schedule by the clock; nothing for a webhook.
+pub fn ScheduleDraft.from_spec(spec: ScheduleSpec) -> Option<ScheduleDraft> {
+    match spec {
+        .FixedTime { time_of_day, weekdays, timezone } => {
+            let d = ScheduleDraft { preset: .Weekly, time: time_of_day.clone(), timezone: timezone.clone() }
+            if weekdays.is_empty() { d.preset = .Daily } else { d.days = weekdays.clone() }
+            if weekdays == [1u8, 2, 3, 4, 5] { d.preset = .Weekdays }
+            .Some(d)
+        }
+        .Interval { every_ms } => {
+            let hours = ""
+            std.text.push_f64_trimmed(mut hours, every_ms.to_f64() / 3_600_000.0, 4)
+            .Some(ScheduleDraft { preset: .EveryHours, hours })
+        }
+        .Cron { expression, timezone } => .Some(ScheduleDraft { preset: .Cron, cron: expression.clone(), timezone: timezone.clone() })
+        .Webhook => .None
+    }
+}
+
+/// How a request with the webhook's token was last answered.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum DeliveryStatus { Accepted, Unauthorized, Paused, Rejected, Failed }
+
+@derive(std.Json, std.Eq)
+pub struct Delivery {
+    pub status: zlo.client.Maybe<DeliveryStatus>
+    pub at: Option<zlo.client.Stamp> = .None
+}
+
+pub fn Delivery.label(d: Delivery) -> str {
+    match d.status {
+        .Known(.Accepted) => "accepted"
+        .Known(.Unauthorized) => "bad signature"
+        .Known(.Paused) => "refused (paused)"
+        .Known(.Rejected) => "refused by the safety scan"
+        .Known(.Failed) => "failed"
+        .Unknown { .. } => "unknown"
+    }
+}
+
+pub fn Delivery.ok(d: Delivery) -> bool { d.status is .Known(.Accepted) }
+
+/// A webhook's signature check, without its secret.
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, std.Eq, std.Show)
+pub struct SignatureInfo {
+    pub header: str
+    pub prefix: str = ""
+    pub encoding: str = ""
+    pub has_secret: bool = false
+}
+
+/// One schedule as the list shows it.
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, std.Eq)
+pub struct ScheduleInfo {
+    pub id: str
+    pub title: str
+    pub prompt: str
+    /// Kept as it came: a kind this version does not know still lists.
+    pub schedule: zlo.client.Json
+    pub describe: str = ""
+    pub enabled: bool
+    pub thread_id: str
+    pub bind_to_current_thread: bool = true
+    pub next_run_at: Option<zlo.client.Stamp> = .None
+    pub last_run_at: Option<zlo.client.Stamp> = .None
+    pub run_count: i64 = 0
+    pub last_error: Option<str> = .None
+    pub last_run_thread_id: Option<str> = .None
+    pub last_delivery: Option<Delivery> = .None
+    pub webhook_url_masked: Option<str> = .None
+    pub signature: Option<SignatureInfo> = .None
+    pub profile_id: Option<str> = .None
+    pub provider: Option<str> = .None
+    pub model: Option<str> = .None
+    /// The computer-use tools its runs may read the screen with while nobody
+    /// watches (`computer_use.<engine>.<tool>`).
+    pub computer_use_reads: Vec<str> = []
+}
+
+/// Nothing for a kind this version does not know.
+pub fn ScheduleInfo.spec(s: ScheduleInfo) -> Option<ScheduleSpec> { s.schedule.read<ScheduleSpec>() }
+
+pub fn ScheduleInfo.is_webhook(s: ScheduleInfo) -> bool { s.spec() is .Some(spec) && spec.is_webhook() }
+
+/// What a row can say about its latest run. The engine records when a run was
+/// queued into its thread, and failures to queue one; how the turn ended is in
+/// the run's thread.
+@derive(std.Eq, std.Show)
+pub enum LastOutcome {
+    Never
+    Queued { at: zlo.client.Stamp }
+    /// No run could be queued (a bad schedule, the thread gone).
+    Failed { error: str }
+}
+
+pub fn ScheduleInfo.last_outcome(s: ScheduleInfo) -> LastOutcome {
+    if s.last_error is .Some(error) { return .Failed { error: error.clone() } }
+    if s.last_run_at is .Some(at) { return .Queued { at } }
+    .Never
+}
+
+/// What "Allow reading the screen" declares now: the computer-use engine
+/// attached there and its reading tools.
+@derive(std.Json, std.Eq, std.Show)
+pub struct ComputerUseReads { pub engine: str, pub reads: Vec<str> }
+
+/// The schedules, and what a schedule may read of the screen now.
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, std.Eq)
+pub struct ScheduleList {
+    pub schedules: Vec<ScheduleInfo>
+    pub computer_use: Option<ComputerUseReads> = .None
+}
+
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, std.Eq)
+pub struct SchedulePreview {
+    pub schedule: zlo.client.Json
+    pub describe: str
+    pub next_runs: Vec<zlo.client.Stamp>
+}
+
+/// A webhook's whole URL and signing secret. Neither has a `Show`.
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, std.Eq)
+pub struct ScheduleSecret {
+    pub webhook_url: Option<str> = .None
+    pub signature: Option<RevealedSignature> = .None
+}
+
+@derive(std.Json, std.Eq)
+pub struct RevealedSignature {
+    pub header: str
+    pub prefix: str = ""
+    pub encoding: str = ""
+    pub secret: str
+}
+
+/// What the form saves.
+@derive(std.Eq, std.Show)
+pub struct ScheduleWrite {
+    pub title: str
+    pub prompt: str
+    pub schedule: ScheduleSpec
+    /// `false`: each run starts a new thread on the schedule's profile and model.
+    pub bind_to_current_thread: bool
+    pub enabled: bool
+    /// On a webhook: `true` signs requests (the engine makes the secret),
+    /// `false` drops the check, nothing keeps what is stored.
+    pub signed: Option<bool> = .None
+    /// The reading tools its runs may use (none clears them); nothing keeps what
+    /// is stored.
+    pub computer_use_reads: Option<Vec<str>> = .None
+}
+
+@derive(std.Json)
+priv struct NewSignature { header: str, prefix: str, encoding: str, generate: bool }
+
+/// `signature` is written as an object, as `null` (drop it), or not at all.
+@derive(std.Json)
+priv struct WriteBody {
+    title: str
+    prompt: str
+    schedule: ScheduleSpec
+    bind_to_current_thread: bool
+    enabled: bool
+    @std.Json(omit_empty: true) signature: Option<zlo.client.Json> = .None
+    @std.Json(omit_empty: true) computer_use_reads: Option<Vec<str>> = .None
+    @std.Json(omit_empty: true) thread_id: Option<str> = .None
+    @std.Json(omit_empty: true) client_request_id: Option<str> = .None
+}
+
+priv fn body_of(w: ScheduleWrite) -> WriteBody {
+    let signature: Option<zlo.client.Json> = if !w.schedule.is_webhook() { .Some(zlo.client.Json {}) } else {
+        match w.signed {
+            .Some(true) => {
+                let made = NewSignature { header: SIGNATURE_HEADER, prefix: SIGNATURE_PREFIX, encoding: "hex", generate: true }
+                .Some(zlo.client.Json { text: std.json.encode(made) })
+            }
+            .Some(false) => .Some(zlo.client.Json {})
+            .None => .None
+        }
+    }
+    WriteBody {
+        title: w.title.clone(),
+        prompt: w.prompt.clone(),
+        schedule: w.schedule.clone(),
+        bind_to_current_thread: w.bind_to_current_thread,
+        enabled: w.enabled,
+        signature,
+        computer_use_reads: w.computer_use_reads.clone(),
+    }
+}
+
+/// One POSIX shell word for `value`, whatever it holds. Header names, prefixes
+/// and secrets can come from a schedule a model made, so nothing is pasted raw.
+priv fn sh(value: str) -> str { "'${value.replace("'", "'\\''")}'" }
+
+/// A request to copy that signs its body the way the webhook checks it. Without
+/// `url` or a revealed `signature` it reads `$ZLO_WEBHOOK_URL` and
+/// `$ZLO_WEBHOOK_SECRET`.
+pub fn curl_example(url: Option<str>, signature: Option<RevealedSignature>, signed: bool) -> str {
+    let body = sh(r#"{"event":"test","message":"hello from curl"}"#)
+    let to = if url is .Some(u) { sh(u) } else { "\"$$ZLO_WEBHOOK_URL\"" }
+    let start = "curl -X POST $to \\\n  -H 'Content-Type: application/json' \\\n"
+    if !signed { return "$start  -d $body" }
+    let header = "$SIGNATURE_HEADER: $SIGNATURE_PREFIX"
+    let secret = "\"$$ZLO_WEBHOOK_SECRET\""
+    let digest = "openssl dgst -sha256 -hmac \"$$SECRET\" -hex | sed 's/^.* //'"
+    if signature is .Some(s) {
+        header = "${s.header}: ${s.prefix}"
+        secret = sh(s.secret)
+        if s.encoding == "base64" { digest = "openssl dgst -sha256 -hmac \"$$SECRET\" -binary | base64" }
+    }
+    "SECRET=$secret\nBODY=$body\nSIG=$$(printf '%s' \"$$BODY\" | $digest)\n$start  -H ${sh(header)}\"$$SIG\" \\\n  -d \"$$BODY\""
+}
+
+@derive(std.Json)
+priv struct ScheduleDoc { schedule: ScheduleInfo }
+
+@derive(std.Json)
+priv struct PreviewBody { schedule: ScheduleSpec, @std.Json(omit_empty: true) prompt: Option<str> = .None }
+
+@derive(std.Json, Copy)
+priv struct EnabledBody { enabled: bool }
+
+@std.Json(rename_all: "camelCase")
+@derive(std.Json)
+priv struct RunDoc { run_thread_id: Option<str> = .None }
+
+priv fn base() -> str { "${zlo.client.V2}/schedules" }
+priv fn one(id: str) -> str { "${base()}/${zlo.client.seg(id)}" }
+
+pub fn list(c: zlo.client.Client) -> ScheduleList needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.get_document<ScheduleList>(c, base())?
+}
+
+/// Checks `schedule` (and `prompt`), and answers when it fires next.
+pub fn preview(c: zlo.client.Client, schedule: ScheduleSpec, prompt: Option<str> = .None) -> SchedulePreview needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let body = PreviewBody { schedule: schedule.clone(), prompt: prompt.clone() }
+    zlo.client.post_document<PreviewBody, SchedulePreview>(c, "${base()}/preview", body)?
+}
+
+/// A new schedule on `thread_id`, one of the person's own threads.
+pub fn create(c: zlo.client.Client, thread_id: str, write: ScheduleWrite) -> ScheduleInfo needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let body = create_body(thread_id, write, zlo.client.action_id())
+    zlo.client.post_document<WriteBody, ScheduleDoc>(c, base(), body)?.schedule.clone()
+}
+
+priv fn create_body(thread_id: str, write: ScheduleWrite, request_id: str) -> WriteBody {
+    let body = body_of(write)
+    body.thread_id = .Some(thread_id.clone())
+    body.client_request_id = .Some(request_id.clone())
+    // A new webhook has no check to drop.
+    if write.schedule.is_webhook() && write.signed != .Some(true) { body.signature = .None }
+    body
+}
+
+pub fn update(c: zlo.client.Client, id: str, write: ScheduleWrite) -> ScheduleInfo needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.post_document<WriteBody, ScheduleDoc>(c, one(id), body_of(write))?.schedule.clone()
+}
+
+/// Pauses or resumes, and touches nothing else.
+pub fn set_enabled(c: zlo.client.Client, id: str, enabled: bool) -> ScheduleInfo needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.post_document<EnabledBody, ScheduleDoc>(c, one(id), EnabledBody { enabled })?.schedule.clone()
+}
+
+pub fn delete(c: zlo.client.Client, id: str) needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let bytes = c.call(.Delete, one(id), "")?
+    let _ = zlo.client.document<zlo.client.Json>(bytes)?
+}
+
+/// Runs it once now; answers the thread the run was posted into.
+pub fn run(c: zlo.client.Client, id: str) -> Option<str> needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.post_document<zlo.client.NoInput, RunDoc>(c, "${one(id)}/run", zlo.client.NoInput {})?.run_thread_id.clone()
+}
+
+/// A new signing secret; the URL stays. Reveal it to read it.
+pub fn rotate_secret(c: zlo.client.Client, id: str) -> ScheduleInfo needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.post_document<zlo.client.NoInput, ScheduleDoc>(c, "${one(id)}/rotate-secret", zlo.client.NoInput {})?.schedule.clone()
+}
+
+/// The webhook's whole URL and secret. Only when the person asks to see them.
+pub fn reveal_secret(c: zlo.client.Client, id: str) -> ScheduleSecret needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.get_document<ScheduleSecret>(c, "${one(id)}/secret")?
+}

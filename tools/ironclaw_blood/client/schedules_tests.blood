@@ -1,0 +1,207 @@
+namespace zlo.client.schedules
+
+priv fn enc<T: std.Json>(x: T) -> str { std.json.encode(x) }
+
+test "specs match the engine's wire" {
+    let weekdays = ScheduleSpec.FixedTime { time_of_day: "09:00", weekdays: [1, 2, 3, 4, 5], timezone: .Some("Europe/Zurich") }
+    assert enc(weekdays) == r#"{"type":"fixed_time","timeOfDay":"09:00","weekdays":[1,2,3,4,5],"timezone":"Europe/Zurich"}"#
+    assert enc(ScheduleSpec.FixedTime { time_of_day: "09:00", weekdays: [], timezone: .None }) == r#"{"type":"fixed_time","timeOfDay":"09:00"}"#
+    assert enc(ScheduleSpec.Interval { every_ms: 7_200_000 }) == r#"{"type":"interval","everyMs":7200000}"#
+    assert enc(ScheduleSpec.Webhook) == r#"{"type":"webhook"}"#
+    let cron = std.json.decode<ScheduleSpec>(r#"{"type":"cron","expression":"0 9 * * 1-5","timezone":"UTC"}"#)?
+    assert cron.timezone() == .Some("UTC")
+    assert std.json.decode<ScheduleSpec>(r#"{"type":"fixed_time","timeOfDay":"08:30"}"#)? == .FixedTime { time_of_day: "08:30", weekdays: [], timezone: .None }
+}
+
+priv fn wrong(d: ScheduleDraft) -> Option<DraftField> { if (try d.to_spec()).err() is .Some(e) { .Some(e.field) } else { .None } }
+
+test "presets build specs and come back from them" {
+    let draft = ScheduleDraft { preset: .Weekly, time: "7:5", days: [5, 1, 5], timezone: .Some("Europe/Zurich") }
+    let spec = draft.to_spec()?
+    assert spec == .FixedTime { time_of_day: "07:05", weekdays: [1, 5], timezone: .Some("Europe/Zurich") }
+    assert ScheduleDraft.from_spec(spec) is .Some(back) && back.preset is .Weekly && back.days == [1u8, 5]
+
+    draft.days = []
+    assert wrong(draft) == .Some(.Days)
+    draft.preset = .Daily
+    draft.time = "25:00"
+    assert wrong(draft) == .Some(.Time)
+    draft.time = "09:00"
+    assert draft.to_spec()? is .FixedTime { weekdays, .. } && weekdays.is_empty()
+    draft.preset = .Weekdays
+    assert ScheduleDraft.from_spec(draft.to_spec()?) is .Some(d) && d.preset is .Weekdays
+
+    draft.preset = .EveryHours
+    draft.hours = "1.5"
+    let every = draft.to_spec()?
+    assert every == .Interval { every_ms: 5_400_000 }
+    assert ScheduleDraft.from_spec(every) is .Some(e) && e.hours == "1.5"
+    assert ScheduleDraft.from_spec(.Interval { every_ms: 14_400_000 }) is .Some(four) && four.hours == "4"
+    for bad in ["0", "", "x", "nan", "inf", "9000", "-1"] {
+        draft.hours = bad.clone()
+        assert wrong(draft) == .Some(.Hours)
+    }
+
+    draft.preset = .Cron
+    draft.cron = "  0  9 * *   1-5 "
+    assert draft.to_spec()? == .Cron { expression: "0 9 * * 1-5", timezone: .Some("Europe/Zurich") }
+    draft.cron = " "
+    assert wrong(draft) == .Some(.Cron)
+    assert ScheduleDraft.from_spec(.Webhook) is .None
+}
+
+test "list rows decode and keep unknown specs" {
+    let l = std.json.decode<ScheduleList>(r#"{"ok":true,"computerUse":null,"schedules":[
+        {"id":"s1","title":"Hook","prompt":"p","schedule":{"type":"webhook"},"describe":"on each webhook request","enabled":true,"threadId":"t1",
+         "bindToCurrentThread":true,"nextRunAt":null,"lastRunAt":5,"runCount":1,"lastError":null,"createdAt":1,"lastRunThreadId":"t1",
+         "lastDelivery":{"status":"unauthorized","at":9},"webhookUrlMasked":"http://x/api/orchestrator/webhooks/s1.••••",
+         "signature":{"header":"x-zlo-signature","encoding":"hex","prefix":"sha256=","hasSecret":true},"profileId":"work","provider":null,"model":null},
+        {"id":"s2","title":"Odd","prompt":"p","schedule":{"type":"lunar"},"enabled":false,"threadId":"t2","nextRunAt":null,"lastRunAt":null,"lastError":"boom","createdAt":1}
+    ]}"#)?
+    let hook = l.schedules[0].clone()
+    assert hook.is_webhook() && hook.spec() == .Some(.Webhook)
+    assert hook.last_delivery is .Some(d) && d.label() == "bad signature" && !d.ok()
+    assert hook.signature is .Some(s) && s.has_secret
+    let odd = l.schedules[1].clone()
+    assert odd.spec() is .None && !odd.is_webhook() && odd.bind_to_current_thread
+    let refused = (try zlo.client.document<ScheduleList>(std.bytes.of_str(r#"{"ok":false,"error":"invalid","message":"bad cron"}"#))).err()
+    assert refused is .Some(f) && f.code == "invalid" && f.message == "bad cron"
+}
+
+priv fn write(schedule: ScheduleSpec, signed: Option<bool>) -> ScheduleWrite {
+    ScheduleWrite { title: "Chats", prompt: "Summarize {{body}}", schedule: schedule.clone(), bind_to_current_thread: false, enabled: true, signed }
+}
+
+// The list carries what "Allow reading the screen" would declare, each row its
+// stored reads; a write sends reads only when it sets them.
+test "screen reads travel on the list, and on a write only when set" {
+    let l = std.json.decode<ScheduleList>(r#"{"ok":true,"computerUse":{"engine":"cua-driver","reads":["computer_use.cua-driver.get_window_state"]},
+        "schedules":[{"id":"s1","title":"Chats","prompt":"p","schedule":{"type":"interval","everyMs":3600000},"enabled":true,"threadId":"t1",
+        "nextRunAt":null,"lastRunAt":null,"lastError":null,"computerUseReads":["computer_use.cua-driver.get_window_state"]}]}"#)?
+    assert l.computer_use is .Some(offer) && offer.engine == "cua-driver" && l.schedules[0].computer_use_reads == offer.reads
+    assert std.json.decode<ScheduleList>(r#"{"ok":true,"schedules":[]}"#)?.computer_use is .None
+
+    let w = write(.Interval { every_ms: 3_600_000 }, .None)
+    assert !enc(body_of(w)).contains("computer_use_reads")
+    w.computer_use_reads = .Some(["a.b"])
+    assert enc(body_of(w)).contains(r#""computer_use_reads":["a.b"]"#)
+    w.computer_use_reads = .Some([])
+    assert enc(body_of(w)).contains(r#""computer_use_reads":[]"#)
+}
+
+test "a write asks for a generated secret and never carries one" {
+    let made = r#""signature":{"header":"x-zlo-signature","prefix":"sha256=","encoding":"hex","generate":true}"#
+    let signed = write(.Webhook, .Some(true))
+    assert enc(body_of(signed)).contains(made) && enc(create_body("t1", signed, "r1")).contains(made)
+    assert !enc(body_of(write(.Webhook, .None))).contains("signature")
+    assert enc(body_of(write(.Webhook, .Some(false)))).contains(r#""signature":null"#)
+    assert enc(body_of(write(.Interval { every_ms: 3_600_000 }, .Some(true)))).contains(r#""signature":null"#)
+    // A new webhook has no check to drop.
+    let fresh = enc(create_body("t1", write(.Webhook, .Some(false)), "r1"))
+    assert !fresh.contains("signature") && fresh.contains(r#""thread_id":"t1","client_request_id":"r1""#)
+}
+
+// `script` in `sh`, where curl prints each argument as `<arg>` and openssl
+// writes its key as `KEY<key>` to stderr. Answers what it wrote to both.
+priv fn run_stubbed(script: str) -> (str, str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let stubs = r#"ZLO_WEBHOOK_URL=http://env/url
+ZLO_WEBHOOK_SECRET=env-secret
+curl() { for a in "$@"; do printf '<%s>\n' "$a"; done; }
+openssl() { cat >/dev/null; printf 'KEY<%s>\n' "$4" >&2; echo '(stdin)= deadbeef'; }
+"#
+    let cmd = std.sys.command("/bin/sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, "$stubs$script")
+    let out = std.sys.run_bytes(cmd, 65_536)?
+    (std.text.from_utf8_lossy(out.stdout), std.text.from_utf8_lossy(out.stderr))
+}
+
+test "curl examples quote hostile values, so nothing runs on paste" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.Host } {
+        let sig = RevealedSignature {
+            header: "x-sig$$(echo PWNED-HEADER >&2)",
+            prefix: "`echo PWNED-PREFIX >&2`",
+            encoding: "hex",
+            secret: "k'; echo PWNED-SECRET >&2; '\n$$(echo PWNED-NL >&2)",
+        }
+        let url = "http://h/x'$$(echo PWNED-URL >&2)'"
+        let (stdout, stderr) = run_stubbed(curl_example(.Some(url.clone()), .Some(sig.clone()), true))?
+        for l in stderr.lines() { assert !l.starts_with("PWNED") }
+        assert stdout.contains("<$url>")
+        assert stdout.contains("<x-sig$$(echo PWNED-HEADER >&2): `echo PWNED-PREFIX >&2`deadbeef>")
+        assert stderr.contains("KEY<${sig.secret}>")
+
+        // Not revealed: the URL and the secret come from the environment.
+        let (stdout2, stderr2) = run_stubbed(curl_example(.None, .None, true))?
+        assert stdout2.contains("<http://env/url>") && stdout2.contains("<x-zlo-signature: sha256=deadbeef>")
+        assert stderr2.contains("KEY<env-secret>")
+        let (stdout3, _) = run_stubbed(curl_example(.Some(url.clone()), .None, false))?
+        assert stdout3.contains("<$url>")
+    }
+}
+
+test "curl examples sign the body" {
+    let sig = RevealedSignature { header: "x-zlo-signature", prefix: "sha256=", encoding: "hex", secret: "s3cr3t" }
+    let shown = curl_example(.Some("http://127.0.0.1:1/h"), .Some(sig.clone()), true)
+    assert shown.contains("SECRET='s3cr3t'") && shown.contains("-hmac \"$$SECRET\" -hex")
+    assert shown.contains("-H 'x-zlo-signature: sha256='\"$$SIG\"")
+    sig.encoding = "base64"
+    assert curl_example(.None, .Some(sig), true).contains("-binary | base64")
+    let masked = curl_example(.Some("http://127.0.0.1:1/h"), .None, true)
+    assert masked.contains("$$ZLO_WEBHOOK_SECRET") && !masked.contains("s3cr3t")
+    let plain = curl_example(.Some("u"), .None, false)
+    assert plain == "curl -X POST 'u' \\\n  -H 'Content-Type: application/json' \\\n  -d '{\"event\":\"test\",\"message\":\"hello from curl\"}'"
+}
+
+// The row only knows the run was queued; a turn that later fails or is stopped
+// leaves it as it is.
+test "the last run reads as queued, never as done" {
+    let row = std.json.decode<ScheduleInfo>(r#"{"id":"s1","title":"t","prompt":"p","schedule":{"type":"webhook"},"enabled":true,"threadId":"t1","nextRunAt":null,"lastRunAt":5,"lastError":null}"#)?
+    assert row.last_outcome() == .Queued { at: zlo.client.Stamp { ms: 5 } }
+    row.last_error = .Some("thread_not_found")
+    assert row.last_outcome() == .Failed { error: "thread_not_found" }
+    row.last_run_at = .None
+    row.last_error = .None
+    assert row.last_outcome() == .Never
+}
+
+test "a run's first message names its automation" {
+    assert scheduled_run("[Scheduled: Morning [x]]\n\nRead the news]\n\nnow") == .Some(ScheduledRun { title: "Morning [x]", prompt: "Read the news]\n\nnow" })
+    assert scheduled_run("[Scheduled: Morning] go") is .None && scheduled_run("hello") is .None
+}
+
+test "each call goes to its route" {
+    let row = r#"{"ok":true,"schedule":{"id":"s1","title":"t","prompt":"p","schedule":{"type":"webhook"},"enabled":true,"threadId":"t1","nextRunAt":null,"lastRunAt":null,"lastError":null}}"#
+    provide { zlo.client.fake.Loopback } {
+        let c = zlo.client.fake.client()?
+        let port = std.sync.Channel.new<u16>(1)
+        let seen = scope {
+            let t = fork { zlo.client.fake.run(port, [
+                zlo.client.fake.route("GET /api/webchat/v2/schedules ", 200, r#"{"ok":true,"schedules":[]}"#),
+                zlo.client.fake.route("/schedules/preview ", 200, r#"{"ok":true,"schedule":{"type":"webhook"},"describe":"soon","nextRuns":[1,2]}"#),
+                zlo.client.fake.route("/schedules/a%2Fb/run ", 200, r#"{"ok":true,"runThreadId":"t9"}"#),
+                zlo.client.fake.route("/secret ", 200, r#"{"ok":true,"webhookUrl":"http://x/hook.token","signature":{"header":"h","secret":"k"}}"#),
+                zlo.client.fake.route("DELETE /api/webchat/v2/schedules/a%2Fb ", 200, r#"{"ok":false,"error":"not_found","message":"No such schedule."}"#),
+                zlo.client.fake.route("/schedules", 200, row.clone()),
+            ]) }
+            c.conn.base_url = zlo.client.fake.ready(port)
+            assert (try list(c)).ok() is .Some(l) && l.schedules.is_empty()
+            assert (try preview(c, .Interval { every_ms: 60_000 }, .Some("p"))).ok() is .Some(p) && p.next_runs.len() == 2
+            assert (try create(c, "t1", write(.Webhook, .Some(true)))).ok() is .Some(made) && made.id == "s1"
+            assert (try set_enabled(c, "a/b", false)).is_ok()
+            assert (try run(c, "a/b")).ok() == .Some(.Some("t9"))
+            assert (try rotate_secret(c, "a/b")).is_ok()
+            assert (try reveal_secret(c, "a/b")).ok() is .Some(s) && s.webhook_url == .Some("http://x/hook.token")
+            assert (try delete(c, "a/b")).err() is .Some(f) && f.code == "not_found"
+            assert (try update(c, "a/b", write(.Webhook, .None))).is_ok()
+            zlo.client.fake.stop(c)
+            std.tasks.Task.join_ok(move t)
+        }
+        std.sync.Channel.release(move port)
+        assert seen[1].body == r#"{"schedule":{"type":"interval","everyMs":60000},"prompt":"p"}"#
+        assert seen[3].line == "POST /api/webchat/v2/schedules/a%2Fb HTTP/1.1" && seen[3].body == r#"{"enabled":false}"#
+        assert seen[5].line == "POST /api/webchat/v2/schedules/a%2Fb/rotate-secret HTTP/1.1" && seen[5].body == "{}"
+        assert seen[7].line == "DELETE /api/webchat/v2/schedules/a%2Fb HTTP/1.1" && seen[7].body == ""
+    }
+}
