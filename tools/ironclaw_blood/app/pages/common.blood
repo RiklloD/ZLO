@@ -1,0 +1,82 @@
+/// What every settings page is built from, with the Rune app's `pages/common.rs` measures.
+namespace zlo.pages
+
+pub const MAX_WIDTH: f32 = 760.0
+/// Space left and right of a page's column when the window is narrow.
+pub const SIDE: f32 = 40.0
+
+/// How wide a page's column is when the main area is `w` wide.
+pub fn column(w: f32) -> f32 { std.num.min<f32>(MAX_WIDTH, std.num.max<f32>(w - 2.0 * SIDE, 200.0)) }
+
+/// The scrolling page: `content` in a centred column under the title bar.
+@inline
+pub fn page(mut v: ui.View<zlo.Msg>, key: str, w: f32, content: |mut ui.View<zlo.Msg>| -> ()) {
+    let side = std.num.max<f32>((w - column(w)) * 0.5, 0.0)
+    v.col(key, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: zlo.frame.BAND } }) { mut v =>
+        v.scroll("scroll", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: side, top: 28.0, right: side, bottom: 48.0 } }) { mut v => content(mut v) }
+    }
+}
+
+/// The page's title and its line about what is here, with buttons at the right.
+@inline
+pub fn header(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, title: str, blurb: str, actions: |mut ui.View<zlo.Msg>| -> ()) {
+    v.row("page-header", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Center, pad: ui.Insets { bottom: 8.0 } }) { mut v =>
+        v.col("words", ui.Box { gap: 4.0 }) { mut v =>
+            zlo.kit.line_fill(mut v, l, "title", title, l.sm().sized(20.0).medium())
+            if !blurb.is_empty() { zlo.kit.para(mut v, l, "blurb", blurb, l.sm().tint(l.p.muted)) }
+        }
+        v.row("actions", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v => actions(mut v) }
+    }
+}
+
+/// A group's heading and its note.
+pub fn group(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, title: str, note: str = "") {
+    v.col("group-$title", ui.Box { h: .Hug, gap: 2.0, pad: ui.Insets { top: 32.0, bottom: 8.0 } }) { mut v =>
+        zlo.kit.line_fill(mut v, l, "t", title, zlo.kit.Type { line: 22.0, ..l.sm().sized(16.0).semibold() })
+        if !note.is_empty() { zlo.kit.para(mut v, l, "n", note, l.xs()) }
+    }
+}
+
+/// The fill of a card of rows.
+pub fn block_fill(p: zlo.kit.Palette) -> ui.Color { p.wash(p.bg, 0.045, 0.045) }
+
+/// Setting rows on one sheet. Put `rule` between two of them.
+@inline
+pub fn rows(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, body: |mut ui.View<zlo.Msg>| -> ()) {
+    v.col(key, ui.Box { style: v.style(ui.Style { bg: .Some(block_fill(l.p)), radius: 12.0, corners: .Squircle, clip_children: true }), h: .Hug }) { mut v => body(mut v) }
+}
+
+pub fn rule(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str) {
+    v.col(key, ui.Box { h: .Fixed { pt: 1.0 }, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+        zlo.kit.hairline(mut v, "r", zlo.kit.tint(block_fill(l.p), l.p.line_ink(), l.p.border.alpha * 0.6))
+    }
+}
+
+/// One setting: what it is, what it does, and its control at the right.
+@inline
+pub fn setting(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, title: str, words: str, control: |mut ui.View<zlo.Msg>| -> ()) {
+    v.row("setting-$title", ui.Box { h: .Hug, gap: 16.0, align: .Center, pad: ui.Insets.xy(16.0, 11.0) }) { mut v =>
+        v.col("words", ui.Box { gap: 3.0 }) { mut v =>
+            zlo.kit.line_fill(mut v, l, "t", title, l.sm().medium())
+            if !words.is_empty() { zlo.kit.para(mut v, l, "d", words, l.xs()) }
+        }
+        v.row("control", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v => control(mut v) }
+    }
+}
+
+pub fn empty(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, words: str) {
+    v.col("empty", ui.Box { h: .Hug, pad: ui.Insets.xy(24.0, 48.0), align: .Center }) { mut v =>
+        zlo.kit.para(mut v, l, "t", words, l.sm().tint(l.p.muted).centered())
+    }
+}
+
+/// Why something on the page failed.
+pub fn error(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, words: str) {
+    if words.is_empty() { return }
+    v.col("page-error", ui.Box { h: .Hug, pad: ui.Insets { bottom: 12.0 } }) { mut v => zlo.kit.para(mut v, l, "t", words, l.sm().tint(l.p.danger)) }
+}
+
+/// The button that reads the page again; it breathes while it does.
+pub fn refresh(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, busy: bool, move msg: zlo.Msg) {
+    zlo.kit.button(mut v, l, "refresh", zlo.kit.Button { loading: busy, ..zlo.kit.Button.glyph("Refresh", zlo.kit.glyphs.REFRESH_CW) }, move msg)
+}

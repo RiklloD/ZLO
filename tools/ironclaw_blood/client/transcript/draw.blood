@@ -204,6 +204,9 @@ pub struct RowList {
     priv last_rev: u64 = 0
 }
 
+/// An empty list, for a transcript just opened.
+pub fn RowList.new() -> RowList { RowList {} }
+
 /// What [[RowList.refresh]] did.
 @derive(Copy, Eq, Show)
 pub struct Refreshed {

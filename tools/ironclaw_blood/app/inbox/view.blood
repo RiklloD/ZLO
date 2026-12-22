@@ -32,6 +32,7 @@ priv fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, r: zlo.client.inbox.InboxRow
             zlo.kit.line_fill(mut v, s.l, "title", title_of(r), s.l.sm().sized(15.0).medium().tint(p.text))
         }
     }
+    v.on_input { move e => if e.kind is .Down { button: .Right, .. } { .Send(.Inbox(.Menu { thread_id: r.thread_id.clone(), x: e.rect.x + e.x, y: e.rect.y + e.y })) } else { .Pass } }
 }
 
 /// Whether `text` holds what is searched for, whatever its case.

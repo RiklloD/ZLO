@@ -48,11 +48,11 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
 
 /// What floats over the page.
 priv fn layers(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    zlo.pop.draw(s, mut v)
     if s.resting.shown { zlo.kit.tooltip(mut v, s.l, s.resting.id, s.resting.at) }
 }
 
 priv fn sidebar(s: zlo.State, mut v: ui.View<zlo.Msg>) {
-    let p = s.l.p
     v.row("title", ui.Box { w: .Fill, h: .Fixed { pt: BAND }, align: .Center, pad: ui.Insets { left: PAST_CLUSTER, right: 8.0 } }) { mut v =>
         zlo.kit.line_fill(mut v, s.l, "name", if s.page.is_settings() { "Settings" } else { "ZLO" }, s.l.sm().semibold())
     }
@@ -102,7 +102,7 @@ priv fn main_area(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
                 zlo.kit.line(mut v, s.l, "m", message, s.l.sm().tint(s.l.p.muted))
             }
         }
-        .Ready => if s.page == .Chat && (s.fixture || !s.chat.thread_id.is_empty()) { zlo.chat.draw(s, mut v, w, h) }
+        .Ready => if s.page.is_settings() { zlo.pages.draw(s, mut v, w, h) } else if s.page == .Chat && (s.fixture || !s.chat.thread_id.is_empty()) { zlo.chat.draw(s, mut v, w, h) }
     }
 }
 

@@ -1,0 +1,17 @@
+/// Which page draws the main column, and what happens when one opens.
+namespace zlo.pages
+
+/// Draws settings page `s.page` in a main area `w` by `h`.
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
+    let _ = h
+    match s.page {
+        // Areas add their page here.
+        _ => page(mut v, "blank", w) { mut v => header(mut v, s.l, zlo.nav.label(s.page), "", { mut v => zlo.kit.gap_w(mut v, "none", 0.0) }) }
+    }
+}
+
+/// A page was opened: it reads what it shows, or reads it again.
+pub fn opened(mut s: zlo.State, page: zlo.Page) {
+    let _ = s.page
+    let _ = page
+}

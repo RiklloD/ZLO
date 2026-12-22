@@ -44,6 +44,7 @@ pub fn run(mut s: zlo.State, client: Option<zlo.client.Client>, assets: str, sho
             }
             rest(mut r, mut s)
             settle(mut r, mut s)
+            place(mut r, mut s)
             for task in move std.mem.take(mut s.jobs) {
                 let own = std.tasks.CancelSource.new()
                 if !task.key.is_empty() {
@@ -134,6 +135,21 @@ fn rest(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) {
     // Moving from one shown tooltip to the next control shows that one at once.
     s.resting = zlo.Resting { id, since_ns: s.now_ns, at, shown: had && !id.is_none() }
     if had { lw.session.invalidate() }
+}
+
+/// Finds where the control is that a menu was opened from, so the menu can hang there.
+fn place(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) {
+    let from = if s.over.pop is .Some(p) && !p.placed { p.from } else { return }
+    let .Some(ix) = r.find_slot(0) else { return }
+    let .Some(lw) = r.take_slot(ix) else { return }
+    defer r.restore_slot(ix, move lw)
+    let found: Option<ui.Rect> = if from.is_none() { .None } else { lw.session.scene.rect_of(from) }
+    let taken = std.mem.replace(mut s.over.pop, .None)
+    if move taken is .Some(p) {
+        let at = found ?? p.at
+        s.over.pop = .Some(zlo.pop.Pop { at, placed: true, ..move p })
+    }
+    lw.session.invalidate()
 }
 
 /// Long lists learn their rows' heights from the layout just made.

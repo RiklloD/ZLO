@@ -2,3 +2,4 @@
 /.blood/
 /build/
 *.o
+.blood/

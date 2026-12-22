@@ -21,9 +21,20 @@ pub enum Msg {
     Changed { thread_ids: Vec<str> }
     Stream { status: zlo.client.StreamStatus }
     Search { text: str }
+    /// Asks for the menu of a conversation, at a point in the window.
+    Menu { thread_id: str, x: f32, y: f32 }
+    Mark { thread_id: str, action: zlo.client.inbox.InboxAction }
+    /// Deletes for good; asked for only after the person confirmed.
+    Delete { thread_id: str }
+    Deleted { thread_id: str, why: Option<str> }
 }
 
-pub enum Job { List, Follow }
+pub enum Job {
+    List
+    Follow
+    Mark { thread_id: str, action: zlo.client.inbox.InboxAction }
+    Delete { thread_id: str }
+}
 
 /// Starts reading and following the list; called once the gateway answered.
 pub fn start(mut s: zlo.State) {
@@ -56,6 +67,42 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         // Whatever changed while the stream was down is read when it is back.
         .Stream { status } => if status is .Live && s.inbox.loaded { on(mut s, .Refresh) }
         .Search { text } => s.inbox.search = move text
+        .Menu { thread_id, x, y } => zlo.pop.open(mut s, zlo.pop.Pop { what: .Thread { thread_id }, at: zlo.kit.at_point(x, y) })
+        .Mark { thread_id, action } => s.run("", .Inbox(.Mark { thread_id, action }))
+        .Delete { thread_id } => s.run("", .Inbox(.Delete { thread_id }))
+        .Deleted { thread_id, why } => match move why {
+            .Some(words) => zlo.pop.tell(mut s, zlo.pop.Toast { text: "Couldn't delete the conversation", detail: words, tone: .Bad })
+            .None => {
+                s.inbox.rows.retain { r => r.thread_id != thread_id }
+                if s.chat.thread_id == thread_id { zlo.chat.close(mut s) }
+            }
+        }
+    }
+}
+
+/// The lines of a conversation's menu; `menu_pick` answers them in the same order.
+pub fn menu(s: zlo.State, thread_id: str) -> Vec<zlo.kit.Item> {
+    let .Some(ix) = s.inbox.find(thread_id) else { return [] }
+    let state = s.inbox.rows[ix].state.known()
+    [
+        zlo.kit.Item.new(if state is .Some(.Pinned) { "Unpin" } else { "Pin" }, zlo.kit.glyphs.PIN)
+        zlo.kit.Item.new(if state is .Some(.Settled) { "Un-settle" } else { "Settle" }, zlo.kit.glyphs.CHECK)
+        zlo.kit.Item.rule()
+        zlo.kit.Item { danger: true, ..zlo.kit.Item.new("Delete", zlo.kit.glyphs.TRASH_2) }
+    ]
+}
+
+pub fn menu_pick(mut s: zlo.State, thread_id: str, ix: u64) {
+    let .Some(at) = s.inbox.find(thread_id) else { return }
+    let state = s.inbox.rows[at].state.known()
+    match ix {
+        0 => on(mut s, .Mark { thread_id: thread_id.clone(), action: if state is .Some(.Pinned) { .Unpin } else { .Pin } })
+        1 => on(mut s, .Mark { thread_id: thread_id.clone(), action: if state is .Some(.Settled) { .Unsettle } else { .Settle } })
+        3 => zlo.pop.ask(mut s, zlo.pop.Confirm {
+            title: "Delete \"${title_of(s.inbox.rows[at])}\"?", words: "The conversation leaves the inbox and can't be opened again."
+            yes: "Delete", then: .Inbox(.Delete { thread_id: thread_id.clone() })
+        })
+        _ => {}
     }
 }
 
@@ -64,6 +111,14 @@ pub fn run(job: Job, c: zlo.client.Client, msgs: std.sync.Channel<zlo.Msg>, wake
         .List => {
             let got: Result<zlo.client.inbox.InboxListResponse, zlo.client.Failure> = try { .Ok(zlo.client.inbox.list(c)?) } catch { f => .Err(f) }
             let _ = zlo.crew.tell(msgs, wake, .Inbox(.Listed(move got)))
+        }
+        .Mark { thread_id, action } => {
+            let got: Result<zlo.client.inbox.InboxListResponse, zlo.client.Failure> = try { .Ok(zlo.client.inbox.mutate(c, thread_id, action)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Inbox(.Listed(move got)))
+        }
+        .Delete { thread_id } => {
+            let why: Option<str> = try { zlo.client.threads.delete_thread(c, thread_id)?; .None } catch { zlo.client.Failure { message, .. } => .Some(message) }
+            let _ = zlo.crew.tell(msgs, wake, .Inbox(.Deleted { thread_id: thread_id.clone(), why }))
         }
         .Follow => {
             let _ = zlo.client.inbox_stream.follow(c, cancel,

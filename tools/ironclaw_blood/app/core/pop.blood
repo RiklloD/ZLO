@@ -1,0 +1,191 @@
+/// What lies over the page and belongs to no single screen: the one open menu or popover, the
+/// confirm dialog, and the notices in the corner.
+namespace zlo.pop
+
+/// Which menu or popover is open. Each area adds its own; `items`, `pick` and `body` below
+/// hand it back to that area.
+@derive(Eq, Show)
+pub enum What {
+    /// The right-click menu of a conversation.
+    Thread { thread_id: str }
+}
+
+/// The open menu, and the control it hangs from.
+pub struct Pop {
+    pub what: What
+    /// The control it opened from; the loop looks up where that is before the menu is drawn.
+    pub from: ui.Id = ui.Id.none()
+    pub at: ui.Rect = ui.Rect.zero()
+    pub placed: bool = false
+    /// The line the arrow keys are on.
+    pub lit: Option<u64> = .None
+    pub side: zlo.kit.Side4 = .Below
+    /// Lined up with the control's end instead of its start.
+    pub at_end: bool = false
+    pub w: f32 = 220.0
+    /// For a popover drawn by `body`: how tall it may want to be.
+    pub h: f32 = 0.0
+}
+
+/// A question that must be answered before something happens that cannot be undone.
+pub struct Confirm {
+    pub title: str
+    pub words: str = ""
+    pub yes: str
+    pub no: str = "Cancel"
+    pub danger: bool = true
+    pub then: zlo.Msg
+}
+
+@derive(Copy, Eq, Show) pub enum Tone { Plain, Good, Bad }
+
+/// A notice in the corner. It leaves by itself unless `stays`.
+pub struct Toast { pub id: u64 = 0, pub text: str, pub detail: str = "", pub tone: Tone = .Plain, pub stays: bool = false, pub act: Option<(str, zlo.Msg)> = .None }
+
+pub struct Over {
+    pub pop: Option<Pop> = .None
+    pub confirm: Option<Confirm> = .None
+    pub toasts: Vec<Toast> = []
+    pub toast_id: u64 = 0
+}
+
+pub enum Msg {
+    Close
+    /// The arrow keys, Enter, and a press on line `ix`.
+    Step { down: bool }
+    Enter
+    Pick { ix: u64 }
+    /// The pointer pressed a control that opens `pop`; pressing it again closes it.
+    Toggle { pop: Pop }
+    Confirmed
+    Refused
+    ToastAct { id: u64 }
+    ToastGone { id: u64 }
+}
+
+priv const TOAST_MS: u64 = 5_000
+
+/// Opens `pop` under the control `from`.
+pub fn open(mut s: zlo.State, move pop: Pop) { s.over.pop = .Some(move pop) }
+
+pub fn close(mut s: zlo.State) { s.over.pop = .None }
+
+pub fn ask(mut s: zlo.State, move q: Confirm) { s.over.confirm = .Some(move q) }
+
+/// Shows a notice, newest at the bottom.
+pub fn tell(mut s: zlo.State, move t: Toast) {
+    s.over.toast_id += 1
+    let id = s.over.toast_id
+    let stays = t.stays
+    s.over.toasts.push(Toast { id, ..move t })
+    if !stays { s.later("toast-$id", TOAST_MS, .Pop(.ToastGone { id })) }
+}
+
+/// The lines of a menu, or nothing for a popover that draws itself.
+fn items(s: zlo.State, what: What) -> Vec<zlo.kit.Item> {
+    match what {
+        .Thread { thread_id } => zlo.inbox.menu(s, thread_id)
+    }
+}
+
+fn picked(mut s: zlo.State, what: What, ix: u64) {
+    match what {
+        .Thread { thread_id } => zlo.inbox.menu_pick(mut s, thread_id, ix)
+    }
+}
+
+/// Draws a popover that is more than a menu.
+fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, what: What) {
+    let _ = s
+    let _ = v.vp()
+    match what { .Thread { .. } => {} }
+}
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Close => s.over.pop = .None
+        .Step { down } => {
+            let lit = if s.over.pop is .Some(p) { zlo.kit.menu_step(items(s, p.what), p.lit, down) } else { return }
+            let taken = std.mem.replace(mut s.over.pop, .None)
+            if move taken is .Some(p) { s.over.pop = .Some(Pop { lit, ..move p }) }
+        }
+        .Enter => {
+            let at: Option<u64> = if s.over.pop is .Some(p) { p.lit } else { .None }
+            if at is .Some(ix) { on(mut s, .Pick { ix }) }
+        }
+        .Pick { ix } => {
+            let taken = std.mem.replace(mut s.over.pop, .None)
+            if move taken is .Some(p) { picked(mut s, p.what, ix) }
+        }
+        .Toggle { pop } => {
+            let same = if s.over.pop is .Some(p) { p.what == pop.what } else { false }
+            s.over.pop = if same { .None } else { .Some(move pop) }
+        }
+        .Confirmed => {
+            let taken = std.mem.replace(mut s.over.confirm, .None)
+            if move taken is .Some(q) {
+                let Confirm { then, .. } = move q
+                zlo.on(mut s, move then)
+            }
+        }
+        .Refused => s.over.confirm = .None
+        .ToastAct { id } => {
+            let act: Option<zlo.Msg> = .None
+            for t in s.over.toasts { if t.id == id && t.act is .Some(a) { act = .Some(a.1.clone()) } }
+            on(mut s, .ToastGone { id })
+            if move act is .Some(m) { zlo.on(mut s, move m) }
+        }
+        .ToastGone { id } => s.over.toasts.retain { t => t.id != id }
+    }
+}
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    if s.over.pop is .Some(p) { if p.placed { popped(s, mut v, p) } }
+    if s.over.confirm is .Some(q) { confirm(s, mut v, q) }
+    if !s.over.toasts.is_empty() { toasts(s, mut v) }
+}
+
+priv fn popped(s: zlo.State, mut v: ui.View<zlo.Msg>, p: Pop) {
+    let lines = items(s, p.what)
+    let menu = !lines.is_empty()
+    let want = if menu { zlo.kit.menu_height(lines) } else { p.h }
+    let spot = zlo.kit.beside(p.at, p.side, p.at_end, 4.0, p.w, want, v.vp())
+    zlo.kit.popover(mut v, s.l, "pop", spot, .Pop(.Close)) { mut v =>
+        if menu {
+            v.key(.Down, ui.Mods {}, .Pop(.Step { down: true }))
+            v.key(.Up, ui.Mods {}, .Pop(.Step { down: false }))
+            v.key(.Enter, ui.Mods {}, .Pop(.Enter))
+            zlo.kit.menu_items(mut v, s.l, lines, p.lit, { ix => .Pop(.Pick { ix }) })
+        } else { body(s, mut v, p.what) }
+    }
+}
+
+priv fn confirm(s: zlo.State, mut v: ui.View<zlo.Msg>, q: Confirm) {
+    zlo.kit.dialog(mut v, s.l, "confirm", 400.0, .Pop(.Refused)) { mut v =>
+        v.key(.Enter, ui.Mods {}, .Pop(.Confirmed))
+        zlo.kit.para(mut v, s.l, "title", q.title, s.l.sm().semibold())
+        if !q.words.is_empty() { zlo.kit.para(mut v, s.l, "words", q.words, s.l.sm().sized(13.0).tint(s.l.p.muted)) }
+        v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End }) { mut v =>
+            zlo.kit.button(mut v, s.l, "no", zlo.kit.Button { label: q.no.clone(), on: .Some(s.l.p.overlay) }, .Pop(.Refused))
+            zlo.kit.button(mut v, s.l, "yes", zlo.kit.Button { label: q.yes.clone(), variant: if q.danger { .Danger } else { .Primary }, on: .Some(s.l.p.overlay) }, .Pop(.Confirmed))
+        }
+    }
+}
+
+priv fn toasts(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let l = s.l
+    let layer = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.col("toasts", ui.Box { style: layer, w: .Fill, h: .Fill, gap: 8.0, align: .End, justify: .End, pad: ui.Insets { right: 16.0, bottom: 40.0 } }) { mut v =>
+        for t in s.over.toasts {
+            let plate = v.style(ui.Style { overlay: true, blocks_input: true, fade_enter: !l.reduced, enter_dy: if l.reduced { 0.0 } else { 8.0 }, ..zlo.kit.floating(l.p, 12.0) })
+            v.row("toast-${t.id}", ui.Box { style: plate, w: .Fixed { pt: 360.0 }, h: .Hug, gap: 10.0, align: .Center, pad: ui.Insets.xy(14.0, 11.0) }) { mut v =>
+                v.col("words", ui.Box { gap: 2.0 }) { mut v =>
+                    zlo.kit.para(mut v, l, "t", t.text, l.sm().sized(13.0).medium().tint(if t.tone is .Bad { l.p.danger } else { l.p.text }))
+                    if !t.detail.is_empty() { zlo.kit.para(mut v, l, "d", t.detail, l.xs()) }
+                }
+                if t.act is .Some(a) { zlo.kit.button(mut v, l, "act", zlo.kit.Button { label: a.0.clone(), size: .XSmall, on: .Some(l.p.overlay) }, .Pop(.ToastAct { id: t.id })) }
+                zlo.kit.button(mut v, l, "close", zlo.kit.Button { on: .Some(l.p.overlay), ..zlo.kit.Button.glyph("Dismiss", zlo.kit.glyphs.CLOSE, .XSmall) }, .Pop(.ToastGone { id: t.id }))
+            }
+        }
+    }
+}

@@ -64,7 +64,11 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
             s.prefs.status_bar_hidden = !s.prefs.status_bar_hidden
             s.save_prefs(before)
         }
-        .Show { page } => s.page = page
+        .Show { page } => {
+            s.page = page
+            s.over.pop = .None
+            zlo.pages.opened(mut s, page)
+        }
         .Back => s.page = .Chat
     }
 }

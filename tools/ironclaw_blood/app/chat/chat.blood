@@ -161,6 +161,14 @@ fn open(mut s: zlo.State, thread_id: str) {
     reload(mut s)
 }
 
+/// Leaves the open conversation: its stream ends and nothing is shown.
+pub fn close(mut s: zlo.State) {
+    s.chat.turn += 1
+    s.chat.thread_id = ""
+    s.stop("chat-stream")
+    s.stop("chat-load")
+}
+
 /// Reads the stored messages again; the live ones stay where they are.
 fn reload(mut s: zlo.State) {
     s.run("chat-load", .Chat(.Load { turn: s.chat.turn, thread_id: s.chat.thread_id.clone() }))
