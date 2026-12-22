@@ -10,13 +10,14 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use ironclaw_loop_contracts::LoopRunContext;
-use ironclaw_loop_host::{SkillBundleSourceError, SkillRunFilter};
+use ironclaw_loop_host::{HiddenSkills, SkillBundleSourceError, SkillRunFilter};
 use ironclaw_orchestrator::engine::Engine;
 use ironclaw_orchestrator::error::OrchestratorError;
 use ironclaw_orchestrator::profiles::ProfileRecord;
 use ironclaw_orchestrator::runtime::{
     ProfileContextSource, ProfileSkillEntry, ProfileSkills, RuntimeError, TurnProfile,
 };
+use ironclaw_product_contracts::profiles::NOVA_PROFILE_ID;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -239,7 +240,7 @@ impl SkillRunFilter for ProfileSkillFilter {
     async fn hidden_skills(
         &self,
         run_context: &LoopRunContext,
-    ) -> Result<Vec<String>, SkillBundleSourceError> {
+    ) -> Result<HiddenSkills, SkillBundleSourceError> {
         // Fail closed: an unreadable profile must not show what it hides.
         let profile = self
             .engine
@@ -250,9 +251,15 @@ impl SkillRunFilter for ProfileSkillFilter {
                 tracing::debug!(%error, "profile lookup failed; skills unavailable this turn");
                 SkillBundleSourceError::SourceUnavailable
             })?;
-        Ok(profile
-            .map(|p| p.settings.hidden_skills)
-            .unwrap_or_default())
+        Ok(match profile {
+            // Nova has no tool to use one with; work that needs a skill goes
+            // to a profile.
+            Some(profile) if profile.profile_id.as_str() == NOVA_PROFILE_ID => HiddenSkills::All,
+            Some(profile) => {
+                HiddenSkills::Named(profile.settings.hidden_skills.into_iter().collect())
+            }
+            None => HiddenSkills::Named(HashSet::new()),
+        })
     }
 }
 

@@ -164,7 +164,7 @@ pub use skill_activation::{
 };
 pub use skill_bundle_context_source::SkillBundleContextSource;
 pub use skill_bundle_source::{
-    SkillBundleDescriptor, SkillBundleId, SkillBundleProvenance, SkillBundleSource,
+    HiddenSkills, SkillBundleDescriptor, SkillBundleId, SkillBundleProvenance, SkillBundleSource,
     SkillBundleSourceError, SkillFilePath, SkillRunFilter, SkillSourceKind,
     sort_skill_bundle_descriptors,
 };
@@ -210,6 +210,7 @@ pub use system_prompt_assets::{
     BENCHMARKING_MODE_PROTOCOL_PROMPT, DEFAULT_SYSTEM_PROMPT, PROGRESS_UPDATES_PROTOCOL_PROMPT,
     SCHEDULED_TRIGGER_MODE_PROTOCOL_PROMPT, SELF_KNOWLEDGE_PROTOCOL_PROMPT,
     TOOL_DISCLOSURE_PROTOCOL_PROMPT,
+    with_present_name,
 };
 pub use thread_resolving_model_gateway::{
     ThreadResolvingLoopModelGateway, ThreadResolvingLoopModelGatewayParts,

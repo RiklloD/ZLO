@@ -139,7 +139,9 @@ impl PromptsDomainHandler {
         let mut hints = BTreeMap::new();
         if let Some(text) = system_md {
             items.insert(ITEM.to_string(), serde_json::Value::String(text.clone()));
-            if text.trim() == ironclaw_loop_host::DEFAULT_SYSTEM_PROMPT.trim() {
+            if ironclaw_loop_host::with_present_name(text.clone()).trim()
+                == ironclaw_loop_host::DEFAULT_SYSTEM_PROMPT.trim()
+            {
                 hints.insert(ITEM.to_string(), stamps::STOCK);
             } else if let Some(at) = updated_at {
                 hints.insert(ITEM.to_string(), at.timestamp_millis());

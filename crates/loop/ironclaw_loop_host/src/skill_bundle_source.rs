@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use async_trait::async_trait;
 use ironclaw_loop_contracts::{LoopRunContext, SkillVisibility};
 use ironclaw_skills::{SkillTrust, validate_skill_name};
@@ -5,15 +7,33 @@ use thiserror::Error;
 
 const SKILL_MD_FILE: &str = "SKILL.md";
 
-/// Host policy that hides named skills from one run (a thread profile's
-/// hidden skills). A hidden skill is neither listed nor readable.
+/// The skills one run does not see.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HiddenSkills {
+    /// These, by name (none when empty).
+    Named(HashSet<String>),
+    /// Every skill: an agent without the tools they are used with.
+    All,
+}
+
+impl HiddenSkills {
+    pub fn hides(&self, name: &str) -> bool {
+        match self {
+            Self::Named(names) => names.contains(name),
+            Self::All => true,
+        }
+    }
+}
+
+/// Host policy that hides skills from one run (a thread profile's hidden
+/// skills). A hidden skill is neither listed nor readable.
 #[async_trait]
 pub trait SkillRunFilter: Send + Sync {
-    /// Skill names `run_context` must not see. Errors fail closed.
+    /// The skills `run_context` must not see. Errors fail closed.
     async fn hidden_skills(
         &self,
         run_context: &LoopRunContext,
-    ) -> Result<Vec<String>, SkillBundleSourceError>;
+    ) -> Result<HiddenSkills, SkillBundleSourceError>;
 }
 
 /// Host-owned source of portable skill bundles.

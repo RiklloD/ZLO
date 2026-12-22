@@ -16,7 +16,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use tracing::warn;
 
 use crate::{
-    SkillBundleDescriptor, SkillBundleId, SkillBundleProvenance, SkillBundleSource,
+    HiddenSkills, SkillBundleDescriptor, SkillBundleId, SkillBundleProvenance, SkillBundleSource,
     SkillBundleSourceError, SkillFilePath, SkillRunFilter, SkillSourceKind,
     sort_skill_bundle_descriptors,
 };
@@ -198,14 +198,10 @@ where
     async fn hidden_for_run(
         &self,
         run_context: &LoopRunContext,
-    ) -> Result<HashSet<String>, SkillBundleSourceError> {
+    ) -> Result<HiddenSkills, SkillBundleSourceError> {
         match self.run_filter.get() {
-            Some(filter) => Ok(filter
-                .hidden_skills(run_context)
-                .await?
-                .into_iter()
-                .collect()),
-            None => Ok(HashSet::new()),
+            Some(filter) => filter.hidden_skills(run_context).await,
+            None => Ok(HiddenSkills::Named(HashSet::new())),
         }
     }
 
@@ -217,7 +213,7 @@ where
         if self
             .hidden_for_run(run_context)
             .await?
-            .contains(bundle_id.name())
+            .hides(bundle_id.name())
         {
             return Err(SkillBundleSourceError::BundleNotFound);
         }
@@ -471,9 +467,7 @@ where
                 .await?;
         }
         let hidden = self.hidden_for_run(run_context).await?;
-        if !hidden.is_empty() {
-            descriptors.retain(|d| !hidden.contains(d.id().name()));
-        }
+        descriptors.retain(|d| !hidden.hides(d.id().name()));
         sort_skill_bundle_descriptors(&mut descriptors);
         Ok(descriptors)
     }
@@ -1067,15 +1061,15 @@ mod tests {
         assert_eq!(bytes, b"policy text");
     }
 
-    struct HideNamed(&'static str);
+    struct Hide(HiddenSkills);
 
     #[async_trait]
-    impl SkillRunFilter for HideNamed {
+    impl SkillRunFilter for Hide {
         async fn hidden_skills(
             &self,
             _run_context: &LoopRunContext,
-        ) -> Result<Vec<String>, SkillBundleSourceError> {
-            Ok(vec![self.0.to_string()])
+        ) -> Result<HiddenSkills, SkillBundleSourceError> {
+            Ok(self.0.clone())
         }
     }
 
@@ -1092,7 +1086,9 @@ mod tests {
             )
             .await;
         }
-        source.set_run_filter(Arc::new(HideNamed("thesis")));
+        source.set_run_filter(Arc::new(Hide(HiddenSkills::Named(
+            ["thesis".to_string()].into(),
+        ))));
         let run = run_context().await;
 
         let listed: Vec<String> = source
@@ -1112,6 +1108,21 @@ mod tests {
         assert_eq!(read, Err(SkillBundleSourceError::BundleNotFound));
         let files = source.list_skill_bundle_files(&run, &hidden).await;
         assert_eq!(files, Err(SkillBundleSourceError::BundleNotFound));
+    }
+
+    /// An agent with none of a skill's tools is shown none of them.
+    #[tokio::test]
+    async fn filesystem_source_can_hide_every_skill() {
+        let (root, source) = mounted_source();
+        write_root(
+            &root,
+            "/tenants/tenant-a/users/user-a/skills/thesis/SKILL.md",
+            skill_md("thesis", "thesis"),
+        )
+        .await;
+        source.set_run_filter(Arc::new(Hide(HiddenSkills::All)));
+        let listed = source.list_skill_bundles(&run_context().await).await;
+        assert_eq!(listed.unwrap(), []);
     }
 
     #[tokio::test]

@@ -512,10 +512,7 @@ impl ProfileIdentityContextSource {
     async fn soul(
         &self,
         run: &LoopRunContext,
-    ) -> std::result::Result<
-        Option<(IdentityFileName, LoopMessageRef, String)>,
-        HostIdentityContextBuildError,
-    > {
+    ) -> std::result::Result<Option<OwnPrompt>, HostIdentityContextBuildError> {
         let thread = &run.thread_id;
         let store = self.engine.store();
         let profile = match store.thread_profile(thread).await {
@@ -557,8 +554,22 @@ impl ProfileIdentityContextSource {
         let name = IdentityFileName::new(SOUL_FILE)?;
         let message_ref = identity_message_ref(&name, &content)
             .map_err(|_error| HostIdentityContextBuildError::Internal)?;
-        Ok(Some((name, message_ref, content)))
+        Ok(Some(OwnPrompt {
+            name,
+            message_ref,
+            content,
+            whole: nova,
+        }))
     }
+}
+
+/// What a thread's profile adds to its turns' prompt.
+struct OwnPrompt {
+    name: IdentityFileName,
+    message_ref: LoopMessageRef,
+    content: String,
+    /// It stands alone: the runtime's shared prompt is left out.
+    whole: bool,
 }
 
 /// SOUL.md as the turn sees it: the profile soul, the orchestrator's
@@ -587,11 +598,23 @@ impl HostIdentityContextSource for ProfileIdentityContextSource {
         run_context: &LoopRunContext,
         mode: PromptMode,
     ) -> std::result::Result<Vec<HostIdentityContextCandidate>, HostIdentityContextBuildError> {
-        let mut candidates = self
-            .inner
-            .load_identity_candidates(run_context, mode)
-            .await?;
-        if let Some((name, message_ref, soul)) = self.soul(run_context).await? {
+        let own = self.soul(run_context).await?;
+        // Nova's prompt is whole. The shared one is for agents with tools: it
+        // speaks of files, memories and progress notes, against hers.
+        let mut candidates = if own.as_ref().is_some_and(|own| own.whole) {
+            Vec::new()
+        } else {
+            self.inner
+                .load_identity_candidates(run_context, mode)
+                .await?
+        };
+        if let Some(OwnPrompt {
+            name,
+            message_ref,
+            content: soul,
+            ..
+        }) = own
+        {
             candidates.push(HostIdentityContextCandidate::new_trusted(
                 name,
                 message_ref,
@@ -619,8 +642,11 @@ impl HostIdentityContextSource for ProfileIdentityContextSource {
         Ok(self
             .soul(run_context)
             .await?
-            .filter(|(_, r, _)| r == message_ref)
-            .map(|(name, _, content)| HostIdentityMessageContent { name, content }))
+            .filter(|own| own.message_ref == *message_ref)
+            .map(|own| HostIdentityMessageContent {
+                name: own.name,
+                content: own.content,
+            }))
     }
 }
 
@@ -860,6 +886,40 @@ mod tests {
         }
     }
 
+    /// The runtime's `SYSTEM.md`: what every other agent starts from.
+    struct SharedPrompt;
+
+    #[async_trait]
+    impl HostIdentityContextSource for SharedPrompt {
+        async fn load_identity_candidates(
+            &self,
+            _run_context: &LoopRunContext,
+            _mode: PromptMode,
+        ) -> std::result::Result<Vec<HostIdentityContextCandidate>, HostIdentityContextBuildError>
+        {
+            let name = IdentityFileName::new("SYSTEM.md")?;
+            let text = "Write one sentence before your first tool call.";
+            let message_ref = identity_message_ref(&name, text)
+                .map_err(|_error| HostIdentityContextBuildError::Internal)?;
+            Ok(vec![HostIdentityContextCandidate::new_trusted(
+                name,
+                message_ref,
+                "identity file SYSTEM.md available".into(),
+                IdentityApplicability::Always,
+                text.len(),
+            )])
+        }
+
+        async fn resolve_identity_message_content(
+            &self,
+            _run_context: &LoopRunContext,
+            _message_ref: &LoopMessageRef,
+        ) -> std::result::Result<Option<HostIdentityMessageContent>, HostIdentityContextBuildError>
+        {
+            Ok(None)
+        }
+    }
+
     /// The turn's identity context always carries the orchestrator's
     /// subagent rules, carries the active goal, and drops the goal once done.
     #[tokio::test]
@@ -950,7 +1010,8 @@ mod tests {
     /// Nova's prompt on IronClaw's loop is who she is and the state of
     /// things: the same words for the whole run (an identity file is listed,
     /// then found again by its text), new ones for the next, and none of the
-    /// rules for tools she does not have.
+    /// rules for tools she does not have. On an API or local model she used to
+    /// get every other agent's prompt first, which told her the opposite.
     #[tokio::test]
     async fn novas_loop_prompt_is_her_soul_and_the_state_of_this_run() {
         use ironclaw_host_api::ids::{TenantId, UserId};
@@ -1012,7 +1073,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let source = profile_identity_source(Arc::new(NoIdentityFiles), &engine);
+        let source = profile_identity_source(Arc::new(SharedPrompt), &engine);
         for expected in ["reading 0, unattended false", "reading 1, unattended false"] {
             let profile = InMemoryRunProfileResolver::default()
                 .resolve_run_profile(RunProfileResolutionRequest::interactive_default())
@@ -1029,6 +1090,7 @@ mod tests {
                     .load_identity_candidates(&run, PromptMode::TextOnly)
                     .await
                     .unwrap();
+                assert_eq!(candidates.len(), 1, "her own words, and no others");
                 let message_ref = candidates[0].message_ref.clone().unwrap();
                 let content = source
                     .resolve_identity_message_content(&run, &message_ref)

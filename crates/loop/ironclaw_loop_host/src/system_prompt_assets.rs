@@ -21,6 +21,21 @@
 /// time instead, so existing installs get it too.
 pub const DEFAULT_SYSTEM_PROMPT: &str = include_str!("../prompts/default_system.md");
 
+/// How the seed opened before the app was called ZLO.
+const FORMER_OPENING: &str = "You are IronClaw Agent, a secure autonomous assistant.";
+
+/// A `SYSTEM.md` seeded under the app's former name, under its present one.
+/// Only the seeded opening is replaced: what a person wrote is theirs.
+pub fn with_present_name(content: String) -> String {
+    match (
+        content.strip_prefix(FORMER_OPENING),
+        DEFAULT_SYSTEM_PROMPT.split_once('\n'),
+    ) {
+        (Some(rest), Some((opening, _))) => format!("{opening}{rest}"),
+        _ => content,
+    }
+}
+
 /// Progressive tool-disclosure protocol, appended to the system prompt only
 /// when disclosure is active (bridged mode).
 ///
@@ -72,6 +87,18 @@ pub const SCHEDULED_TRIGGER_MODE_PROTOCOL_PROMPT: &str =
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An install from before the rename still said "You are IronClaw Agent".
+    #[test]
+    fn a_seeded_prompt_takes_the_present_name_and_an_own_one_stays() {
+        let former = with_present_name(DEFAULT_SYSTEM_PROMPT.to_string());
+        assert_eq!(former, DEFAULT_SYSTEM_PROMPT);
+        let (_, rest) = DEFAULT_SYSTEM_PROMPT.split_once('\n').unwrap();
+        let old = format!("{FORMER_OPENING}\n{rest}");
+        assert_eq!(with_present_name(old), DEFAULT_SYSTEM_PROMPT);
+        let own = "You are my IronClaw Agent.\n".to_string();
+        assert_eq!(with_present_name(own.clone()), own);
+    }
 
     /// No asset may be empty — an empty `include_str!` target is how a
     /// mis-pointed path shows up, and it would silently drop a whole section

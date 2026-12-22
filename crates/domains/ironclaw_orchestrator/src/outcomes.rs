@@ -66,9 +66,17 @@ fn parse_source(raw: &str) -> Result<OutcomeSource> {
 
 /// Normalize whitespace and bound plain text cleanly to at most `max_chars`
 /// Unicode scalar values, preferring a sentence boundary when truncating.
+/// A heading a model put over its sentences is left out: on one line it ran
+/// into the first of them ("What I found The spring readings are…").
 pub fn bound_outcome_text(raw: &str, max_chars: usize) -> Option<String> {
+    let heading = |line: &str| line.trim_start().starts_with('#');
+    let only_headings = raw
+        .lines()
+        .all(|line| line.trim().is_empty() || heading(line));
     let collapsed = raw
-        .split_whitespace()
+        .lines()
+        .filter(|line| only_headings || !heading(line))
+        .flat_map(str::split_whitespace)
         .collect::<Vec<_>>()
         .join(" ")
         .trim()
@@ -219,6 +227,13 @@ mod tests {
         assert_eq!(bound_outcome_text("   \n\t  ", 280), None);
         let short = "Trimmed boot latency by 640 ms. Ready to merge.";
         assert_eq!(bound_outcome_text(short, 280).as_deref(), Some(short));
+
+        let headed = "## What I found\n\nThe readings are complete.\nMarch misses a day.";
+        assert_eq!(
+            bound_outcome_text(headed, 280).as_deref(),
+            Some("The readings are complete. March misses a day.")
+        );
+        assert_eq!(bound_outcome_text("# Done", 280).as_deref(), Some("# Done"));
 
         let two_sentences = "First sentence finishes cleanly right here. Second sentence keeps going well past the limit with extra words.";
         let cut = bound_outcome_text(two_sentences, 60).unwrap();

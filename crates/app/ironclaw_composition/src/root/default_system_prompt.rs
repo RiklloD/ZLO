@@ -21,7 +21,7 @@ use ironclaw_loop_host::{
     HostIdentityContextCandidate, HostIdentityContextSource, HostIdentityMessageContent,
     IdentityApplicability, IdentityFileName, PROGRESS_UPDATES_PROTOCOL_PROMPT,
     SCHEDULED_TRIGGER_MODE_PROTOCOL_PROMPT, SELF_KNOWLEDGE_PROTOCOL_PROMPT,
-    TOOL_DISCLOSURE_PROTOCOL_PROMPT, identity_message_ref,
+    TOOL_DISCLOSURE_PROTOCOL_PROMPT, identity_message_ref, with_present_name,
 };
 use ironclaw_turns::LoopMessageRef;
 
@@ -117,7 +117,10 @@ impl DefaultSystemPromptIdentitySource {
         // Append in memory (not to the seeded, user-editable file) so these
         // sections are system invariants independent of user edits to SYSTEM.md
         // — and so existing installs get them, not just freshly seeded ones.
-        let mut content = read_default_system_prompt(&self.storage_root, &self.prompt_path)?;
+        let mut content = with_present_name(read_default_system_prompt(
+            &self.storage_root,
+            &self.prompt_path,
+        )?);
         append_section(&mut content, SELF_KNOWLEDGE_PROTOCOL_PROMPT);
         append_section(&mut content, PROGRESS_UPDATES_PROTOCOL_PROMPT);
         append_section(&mut content, TOOL_FAILURE_PROMPT);
