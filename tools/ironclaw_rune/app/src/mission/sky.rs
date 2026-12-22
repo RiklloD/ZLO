@@ -111,7 +111,7 @@ pub struct Planet {
     pub letters: usize,
     pub tally: Tally,
     pub moons: Vec<Moon>,
-    /// Projects past [`MAX_MOONS`], idle ones first.
+    /// Projects past [`MAX_MOONS`]: read and idle ones, then old results.
     pub more: Vec<String>,
 }
 
@@ -310,11 +310,19 @@ fn moons(
         )
         .collect();
     // Past the most a planet carries, the quietest and oldest fold: never
-    // one the person keeps, or just asked back.
+    // one the person keeps, or just asked back. What is being worked on now
+    // comes before the results of before.
+    let calls = |sign: Sign| match sign {
+        Sign::Asks => 0,
+        Sign::Broken => 1,
+        Sign::Working => 2,
+        Sign::News => 3,
+        Sign::Still => 4,
+    };
     all.sort_by_key(|(p, parked, sign)| {
         (
             *parked && *sign == Sign::Still,
-            std::cmp::Reverse(*sign),
+            calls(*sign),
             !p.keep && !kept.back.contains(&p.project_id),
             std::cmp::Reverse(p.last_activity_at),
             p.project_id.clone(),

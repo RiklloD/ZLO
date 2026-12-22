@@ -185,6 +185,26 @@ fn a_crowded_planet_folds_its_quietest_and_never_what_asks() {
     assert_eq!(sky.moon("asks").expect("shown").1.sign, Sign::Asks);
 }
 
+/// Fourteen unread results stood round a planet, and the one thing its agent
+/// was at that moment working on was folded away behind them.
+#[test]
+fn what_is_worked_on_now_stands_before_old_results() {
+    let results = (0..20).map(|i| {
+        let state = MapProjectState::CompleteUnread;
+        project(&format!("p{i:02}"), "P", state, vec![])
+    });
+    let mut projects: Vec<_> = results.collect();
+    let mut now = project("now", "Now", MapProjectState::Open, vec![]);
+    now.working_since = Some(1);
+    now.last_activity_at -= 3_600_000;
+    projects.push(now);
+    let sky = placed(&MissionMap {
+        profiles: vec![profile("p", "P", 0, projects)],
+        ..MissionMap::default()
+    });
+    assert_eq!(sky.moon("now").expect("shown").1.sign, Sign::Working);
+}
+
 /// Reopened from the history of a crowded planet, it went straight into the
 /// fold: the person had brought it back and could not see it.
 #[test]
