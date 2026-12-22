@@ -477,7 +477,20 @@ fn entries(s: &State) -> Vec<Entry> {
             out.push(e);
         }
     }
+    // Each thing is listed once: from Mission Control as the map has it,
+    // elsewhere as the thread it is.
+    let garden = s.page == Page::Mission;
+    let mut mapped = if typed || garden {
+        crate::mission::command_entries(s)
+    } else {
+        Vec::new()
+    };
     let mut rows: Vec<_> = list.rows.iter().collect();
+    if garden {
+        rows.retain(|r| mapped.iter().all(|(id, ..)| *id != r.thread_id));
+    } else {
+        mapped.retain(|(id, ..)| rows.iter().all(|r| *id != r.thread_id));
+    }
     rows.sort_by_key(|r| std::cmp::Reverse(r.last_activity_at));
     let nova = s.mission.store.map.nova_thread_id.as_deref();
     for r in rows {
@@ -491,7 +504,10 @@ fn entries(s: &State) -> Vec<Entry> {
             icon: &icons::INBOX,
             title: row_title(r).to_string(),
             hint: match profile {
-                Some(profile) => profile,
+                Some(profile) => {
+                    let ago = crate::mission::ago(s, r.last_activity_at);
+                    format!("{ago} · {profile}")
+                }
                 None if nova == Some(r.thread_id.as_str()) => "Nova".into(),
                 None => "Thread".into(),
             },
@@ -500,15 +516,13 @@ fn entries(s: &State) -> Vec<Entry> {
         });
     }
     // Mission Control's projects, and the settled work its search found.
-    if typed || s.page == Page::Mission {
-        for (thread_id, title, hint) in crate::mission::command_entries(s) {
-            out.push(Entry::new(
-                Cmd::Project(thread_id),
-                &icons::TARGET,
-                title,
-                hint,
-            ));
-        }
+    for (thread_id, title, hint) in mapped {
+        out.push(Entry::new(
+            Cmd::Project(thread_id),
+            &icons::TARGET,
+            title,
+            hint,
+        ));
     }
     for (page, icon, label) in super::settings_pages(s) {
         out.push(Entry {
@@ -1242,6 +1256,40 @@ mod tests {
         ];
         s.workspace.inbox.list.last_used_profile_id = Some("b".into());
         s
+    }
+
+    /// A project of the map is a thread too: it is listed once, as what the
+    /// page it is searched from is about.
+    #[test]
+    fn a_project_and_its_thread_are_one_line() {
+        let mut s = crate::chat::fixtures::test_state();
+        crate::mission::fixtures::live(&mut s);
+        let id = "club-sponsors";
+        s.workspace.inbox.list.rows = vec![
+            serde_json::from_value(serde_json::json!({
+                "thread_id": id, "profile_id": "club", "title": "Sponsor letters",
+                "state": "inbox", "last_activity_at": 0,
+            }))
+            .expect("row"),
+        ];
+        let listed = |s: &State| -> Vec<bool> {
+            let of = |e: &Entry| match &e.cmd {
+                Cmd::Thread(t) if t == id => Some(false),
+                Cmd::Project(t) if t == id => Some(true),
+                _ => None,
+            };
+            entries(s).iter().filter_map(of).collect()
+        };
+        s.page = Page::Mission;
+        open(&mut s, Mode::Root);
+        assert_eq!(listed(&s), [true]);
+        s.page = Page::Chat;
+        s.workspace.command = None;
+        open(&mut s, Mode::Root);
+        if let Some(menu) = s.workspace.command.as_mut() {
+            menu.input.replace_text("sponsor");
+        }
+        assert_eq!(listed(&s), [false]);
     }
 
     fn esc(s: &mut State) {

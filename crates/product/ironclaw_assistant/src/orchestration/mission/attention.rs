@@ -350,7 +350,7 @@ pub(super) async fn collect_attention(
                         &marks,
                         row,
                         AttentionKind::Question,
-                        "Agent has a question for you",
+                        "It has a question for you",
                         &root_id,
                         &profile_id,
                         &project_title,

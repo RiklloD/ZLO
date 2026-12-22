@@ -81,6 +81,21 @@ fn each_place_opens_by_its_glyph_and_by_its_key_and_is_kept() {
     assert_eq!(rt.state.page, Page::Mission);
 }
 
+/// The hand learns where a glyph is: picking one must not move the others.
+#[test]
+fn the_glyphs_keep_their_places_whichever_is_picked() {
+    let mut rt = on(Place::Activity);
+    let places = |rt: &Runtime<State>| {
+        Place::ALL.map(|p| rect(rt, &format!("mc-desk-{}", p.id())).map(f32::round))
+    };
+    let first = places(&rt);
+    for place in Place::ALL {
+        press(&mut rt, &format!("mc-desk-{}", place.id()));
+        assert_eq!(places(&rt), first, "{}", place.name());
+        assert!(says(&rt, place.name()));
+    }
+}
+
 #[test]
 fn a_key_brings_the_folded_column_out_and_the_panels_key_puts_it_away() {
     let mut rt = runtime(|s| {
@@ -178,6 +193,24 @@ fn a_project_that_waits_on_the_person_is_not_also_at_work() {
         .filter(|e| e.key.as_deref() == Some("mc-now-mc-p-mob-rel"))
         .count();
     assert_eq!(rows, 1);
+}
+
+#[test]
+fn a_stopped_thread_says_why_in_its_row() {
+    let mut rt = on(Place::Activity);
+    remap(&mut rt, |map| {
+        let mut stopped = approval("stopped");
+        stopped.kind = AttentionKind::Broken;
+        stopped.question = "It stopped before it was done".into();
+        stopped.why = Some("OpenRouter is out of credit. Add some, then retry.".into());
+        map.attention = vec![stopped];
+    });
+    land(&mut rt);
+    assert!(says(
+        &rt,
+        "OpenRouter is out of credit. Add some, then retry."
+    ));
+    assert!(!says(&rt, "It stopped before it was done"));
 }
 
 #[test]

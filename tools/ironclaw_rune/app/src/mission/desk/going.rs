@@ -44,7 +44,13 @@ pub fn groups(s: &State) -> Vec<(Sign, Vec<Thing>)> {
                 .task_title
                 .clone()
                 .unwrap_or_else(|| first.project_title.clone()),
-            said: Some(queue::headline(s, &stack)),
+            // Why it stopped is what tells one from the next.
+            said: first
+                .why
+                .as_deref()
+                .filter(|why| stopped && !why.trim().is_empty())
+                .map(words::brief)
+                .or_else(|| Some(queue::headline(s, &stack))),
             since: stack.iter().map(|a| a.raised_at).min(),
             ask: Some(first.clone()),
         };

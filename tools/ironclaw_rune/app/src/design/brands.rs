@@ -315,8 +315,16 @@ fn logo_in(s: &State, ids: &[&str], size: f32, ink: Option<Color>) -> El {
             .pixels_fit(image.pixels(), SurfaceFit::Fit),
         // Still decoding, or none there is.
         _ if found.is_some() => el().size(size, size).a11y_hidden(),
-        _ => monogram(s, ids.first().copied().unwrap_or_default(), size, ink),
+        _ => monogram(s, named(ids), size, ink),
     }
+}
+
+/// The id whose letter stands in for a logo: what drives the thing beside
+/// ZLO, whose own loop goes by an internal name nobody should read.
+fn named<'a>(ids: &[&'a str]) -> &'a str {
+    let own = crate::chat::model_picker::NATIVE;
+    let mut told = ids.iter().filter(|id| !id.is_empty() && **id != own);
+    told.next().copied().unwrap_or("zlo")
 }
 
 /// A provider without a logo: its first letter on a quiet plate, so no row
@@ -376,6 +384,9 @@ mod tests {
         assert!(logo_for("api_gateway").is_none());
         // The native runtime has no logo; its model names the vendor.
         assert!(logo_for("ironclaw").is_none());
+        // ZLO's own loop is drawn by its model's letter, never by its own.
+        assert_eq!(named(&["", "ironclaw", "stand-in"]), "stand-in");
+        assert_eq!(named(&["ironclaw"]), "zlo");
         for (model, file) in [
             ("gpt-6.2-sol", "openai.svg"),
             ("openai/o3", "openai.svg"),

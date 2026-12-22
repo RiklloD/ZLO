@@ -203,6 +203,11 @@ fn the_command_menu_lists_every_project_and_opens_what_is_picked() {
             );
         }
     }
+    // What matters most is first, and each says how it stands.
+    let of = |id: &str| entries.iter().position(|(entry, ..)| entry == id);
+    assert!(entries[0].2.starts_with("Waits on you"), "{:?}", entries[0]);
+    assert!(of("thesis-ch3") < of("club-sponsors"));
+
     rt.update(|s, tx| open_from_command(s, "club-sponsors", tx));
     assert_eq!(focus(&rt), Some("club"));
     assert_eq!(rt.state.mission.selected, Some(project("club-sponsors")));

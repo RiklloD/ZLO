@@ -59,7 +59,7 @@ fn up_to_write(s: &State) -> Option<Up> {
         signal: Signal::Decision(stack),
         taken: None,
         words: None,
-        of: (at, n),
+        of: round::place(s).unwrap_or((at, n)),
     })
 }
 

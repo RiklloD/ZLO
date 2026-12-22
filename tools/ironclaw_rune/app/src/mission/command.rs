@@ -4,8 +4,9 @@
 use rune::Tx;
 use zlo_client::mission::MissionLedgerRow;
 
-use super::glaze;
+use super::sky::{self, Sign};
 use super::{close_panels, open, open_project, relayout, sheet};
+use super::{glaze, words};
 use crate::state::{Page, State};
 
 /// The prefix of the command menu's glaze entries (they travel in the
@@ -17,27 +18,58 @@ fn glaze_of(s: &State, profile_id: &str) -> usize {
     s.mission.sky.planet(profile_id).map_or(0, |p| p.dial)
 }
 
-/// What the command menu lists from the map: every project on it, then the
-/// settled work its search found, then each profile's planet (the
-/// next glaze; the focused profile lists all ten). `(id, title, hint)`.
+/// How long ago something was, as the command menu tells like-named things
+/// apart.
+pub fn ago(s: &State, at_ms: i64) -> String {
+    format!("{} ago", words::span(at_ms, s.mission.now_ms()))
+}
+
+/// How a project stands, in as few words as tell it from the next.
+fn standing(s: &State, sign: Sign, at_ms: i64) -> String {
+    let ago = ago(s, at_ms);
+    match sign {
+        Sign::Asks => "Waits on you".into(),
+        Sign::Broken => format!("Stopped {ago}"),
+        Sign::News => format!("New {ago}"),
+        Sign::Working => "Working".into(),
+        Sign::Still => ago,
+    }
+}
+
+/// What the command menu lists from the map: every project on it, what
+/// matters most first, then the settled work its search found, then each
+/// profile's planet (the next glaze; the focused profile lists all ten).
+/// `(id, title, hint)`.
 pub fn command_entries(s: &State) -> Vec<(String, String, String)> {
     let map = &s.mission.store.map;
-    let mut out: Vec<(String, String, String)> = map
+    let mut projects: Vec<_> = map
         .profiles
         .iter()
         .flat_map(|profile| {
-            profile
-                .projects
-                .iter()
-                .chain(&profile.parked_projects)
-                .filter(|p| !p.project_id.starts_with("starting:"))
-                .map(|project| {
-                    (
-                        project.lead_thread_id.clone(),
-                        project.title.clone(),
-                        format!("Project · {}", profile.display_name),
-                    )
-                })
+            let all = profile.projects.iter().chain(&profile.parked_projects);
+            all.map(move |project| (profile, project, sky::sign_of(map, project)))
+        })
+        .filter(|(_, p, _)| !p.project_id.starts_with("starting:"))
+        .collect();
+    projects.sort_by_key(|(_, project, sign)| {
+        let rank = match sign {
+            Sign::Asks => 0,
+            Sign::Broken => 1,
+            Sign::News => 2,
+            Sign::Working => 3,
+            Sign::Still => 4,
+        };
+        (rank, std::cmp::Reverse(project.last_activity_at))
+    });
+    let mut out: Vec<(String, String, String)> = projects
+        .into_iter()
+        .map(|(profile, project, sign)| {
+            let standing = standing(s, sign, project.last_activity_at);
+            (
+                project.lead_thread_id.clone(),
+                project.title.clone(),
+                format!("{standing} · {}", profile.display_name),
+            )
         })
         .collect();
     let name = |id: &str| {
@@ -50,7 +82,11 @@ pub fn command_entries(s: &State) -> Vec<(String, String, String)> {
         (
             row.thread_id.clone(),
             row.title.clone(),
-            format!("Settled · {}", name(&row.profile_id)),
+            format!(
+                "Settled {} · {}",
+                ago(s, row.settled_at),
+                name(&row.profile_id)
+            ),
         )
     }));
     for profile in &map.profiles {

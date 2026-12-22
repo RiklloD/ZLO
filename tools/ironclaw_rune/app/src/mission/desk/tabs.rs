@@ -1,5 +1,6 @@
-//! Picking a place: five glyphs, the picked one named. One wash lies behind
-//! the picked one and glides to the next.
+//! Picking a place: five glyphs that keep their places, and the picked one's
+//! name at the row's end. One wash lies behind the picked glyph and glides to
+//! the next.
 
 use rune::{Cursor, El, Tx, el, row, text};
 use zlo_client::mission::AttentionKind;
@@ -13,17 +14,25 @@ const H: f32 = 34.;
 const GLYPH: f32 = 17.;
 /// From the column's edge to the first glyph's button.
 const INSET: f32 = 10.;
-/// A button with only its glyph, at its widest and its narrowest.
+/// A button, at its widest and at the narrowest that leaves room for a name.
 const WIDEST: f32 = 40.;
-const NARROWEST: f32 = 19.;
-/// Beside the picked glyph and past its name.
-const SIDE: f32 = 12.;
-const BESIDE: f32 = 8.;
+const NARROWEST: f32 = 30.;
+/// Between the last glyph and the name.
+const BESIDE: f32 = 14.;
 
-/// How wide the picked button is.
-fn named(place: Place) -> f32 {
-    let name = phrase::width(place.name(), &optics::word()).ceil();
-    SIDE + GLYPH + BESIDE + name + SIDE + 2.
+/// How wide each glyph's button is, and whether the picked one is named
+/// beside them. The room for a name is the longest one's, so nothing moves
+/// from one place to the next: a glyph is where the hand last found it.
+fn slots(room: f32) -> (f32, bool) {
+    let name = |place: &Place| phrase::width(place.name(), &optics::word()).ceil() + 1.;
+    let longest = Place::ALL.iter().map(name).fold(0., f32::max);
+    let n = Place::ALL.len() as f32;
+    let beside = (room - longest - BESIDE) / n;
+    if beside >= NARROWEST {
+        (beside.min(WIDEST).floor(), true)
+    } else {
+        ((room / n).min(WIDEST).floor(), false)
+    }
 }
 
 /// The key that goes to `place`, as its tooltip says it.
@@ -39,23 +48,19 @@ fn chord(place: Place) -> String {
 pub fn view(s: &State) -> El {
     let p = &s.palette;
     let picked = s.mission.desk.over.is_none().then(|| Place::of(s));
-    let room = super::width(s) - 2. * INSET;
-    let widest = picked.map_or(0., named);
-    let bare = ((room - widest) / 4.).clamp(NARROWEST, WIDEST);
+    let (w, named) = slots(super::width(s) - 2. * INSET);
     let waits = {
         let asked = &s.mission.store.map.attention;
         asked.iter().any(|a| a.kind != AttentionKind::Broken)
     };
-    let mut at = 0.;
     let mut wash = None;
     let mut line = row().key("mc-desk-tabs").w_full().h(H);
-    for place in Place::ALL {
+    for (n, place) in Place::ALL.into_iter().enumerate() {
         let on = picked == Some(place);
-        let w = if on { widest } else { bare };
         if on {
             wash = Some(
                 el().key("mc-desk-wash")
-                    .pin(Some(at), Some(0.), None, None)
+                    .pin(Some(n as f32 * w), Some(0.), None, None)
                     .size(w, H)
                     .radius(H / 2.)
                     .fill(optics::wash_hover(p))
@@ -65,11 +70,9 @@ pub fn view(s: &State) -> El {
                     .transition(rune::Transition::opacity()),
             );
         }
-        at += w;
         let mut glyph = el()
             .key(format!("mc-desk-glyph-{}", place.id()))
             .size(GLYPH, GLYPH)
-            .motion(motion::pill())
             .child(
                 rune::icon(place.glyph(), GLYPH)
                     .color(if on { p.text } else { p.text_muted })
@@ -86,41 +89,44 @@ pub fn view(s: &State) -> El {
                     .transition(motion::glyph_pop()),
             );
         }
-        let mut tab = row()
-            .key(format!("mc-desk-{}", place.id()))
-            .w(w)
-            .h(H)
-            .pl(if on { SIDE } else { (w - GLYPH) / 2. })
-            .gap(BESIDE)
-            .center_y()
-            .radius(H / 2.)
-            .motion(motion::pill())
-            .hover_group()
-            .press_scale(motion::press())
-            .role("button")
-            .cursor(Cursor::Pointer)
-            .label(place.name())
-            .help(chord(place))
-            .on_press(move |s: &mut State, tx: &mut Tx| {
-                motion::tick(tx);
-                super::pick(s, place, tx);
-            })
-            .child(glyph);
-        if on {
-            tab = tab.child(
-                text(place.name())
-                    .key(format!("mc-desk-name-{}", place.id()))
-                    .font(optics::word())
-                    .color(p.text)
-                    // It fades in where it settles; the one before it is
-                    // gone at once, before the next glyph glides over it.
-                    .transition(
-                        rune::Transition::opacity()
-                            .springs(rune::SpringPair::new(motion::pill(), rune::Spring::NONE)),
-                    ),
-            );
-        }
-        line = line.child(tab);
+        line = line.child(
+            row()
+                .key(format!("mc-desk-{}", place.id()))
+                .w(w)
+                .h(H)
+                .center()
+                .radius(H / 2.)
+                .hover_group()
+                .press_scale(motion::press())
+                .role("button")
+                .cursor(Cursor::Pointer)
+                .label(place.name())
+                .help(chord(place))
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    motion::tick(tx);
+                    super::pick(s, place, tx);
+                })
+                .child(glyph),
+        );
+    }
+    if let Some(place) = picked.filter(|_| named) {
+        line = line.child(
+            row()
+                .key(format!("mc-desk-name-{}", place.id()))
+                .grow(1.)
+                .h(H)
+                .justify_end()
+                .center_y()
+                // Its end is the edge everything under it keeps to.
+                .pr(super::parts::GUTTER - INSET)
+                .inert()
+                .a11y_hidden()
+                .transition(
+                    rune::Transition::opacity()
+                        .springs(rune::SpringPair::new(motion::pill(), rune::Spring::NONE)),
+                )
+                .child(text(place.name()).font(optics::word()).color(p.text_muted)),
+        );
     }
     // The wash first: the glyphs stand on it.
     let mut all = el().w_full().h(H);
