@@ -624,7 +624,8 @@ impl Engine {
                 m.text = typed.to_string();
             }
         }
-        let title = thread.title.clone().unwrap_or_else(|| "thread".into());
+        let named = self.name_of(thread).await;
+        let title = named.clone().unwrap_or_else(|| "thread".into());
         let route = format!(
             "{} / {}",
             thread.provider.as_deref().unwrap_or("default provider"),
@@ -654,7 +655,7 @@ impl Engine {
         let workspace = self.peer_workspace(thread).await;
         Ok(ThreadMoveHeader {
             source_thread_id: thread.thread_id.as_str().to_string(),
-            title: thread.title.clone(),
+            title: named,
             profile_id: profile.as_ref().map(|p| p.profile_id.as_str().to_string()),
             profile_name: profile.as_ref().map(|p| p.settings.display_name.clone()),
             runtime_id: thread.runtime_id.as_str().to_string(),
@@ -889,6 +890,17 @@ impl Engine {
                 .await?;
         }
         let now = now_ms();
+        // It keeps its name: the next words sent to it are not its first.
+        if let Some(title) = header.title.clone() {
+            let kept = crate::inbox::SavedTitle {
+                title,
+                replies: Some(0),
+            };
+            let owner = crate::profiles::ProfileOwner::from(scope);
+            self.store
+                .inbox_set_title(&owner, &record.thread_id, &kept, None, now)
+                .await?;
+        }
         let transfer = TransferRecord {
             id: TransferId::generate(),
             kind: TransferKind::Arrival,
@@ -1178,5 +1190,10 @@ mod tests {
                 .contains("Session files and attachments from that computer were transferred here"),
             "{handoff}"
         );
+        // Its name is settled here: the next words sent to it do not rename it.
+        let owner = crate::profiles::ProfileOwner::from(&scope());
+        let named = h.engine.store().inbox_title(&owner, &arrived.thread_id);
+        let named = named.await.unwrap().unwrap();
+        assert_eq!((named.title.as_str(), named.replies), ("Flats", Some(0)));
     }
 }

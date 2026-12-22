@@ -673,7 +673,9 @@ pub(super) async fn name_from_first_words(
 ) -> Result<(), OrchestratorError> {
     let store = engine.store();
     let owner = ProfileOwner::from(scope);
-    let Some(title) = clean_title(words) else {
+    // A side chat's first message carries the conversation it came from.
+    let typed = ironclaw_orchestrator::handoff::strip_context(words).unwrap_or(words);
+    let Some(title) = clean_title(typed) else {
         return Ok(());
     };
     if store.inbox_title(&owner, thread).await?.is_some()

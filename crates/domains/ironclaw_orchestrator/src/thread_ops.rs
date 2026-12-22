@@ -467,6 +467,20 @@ impl Engine {
     /// A fresh thread seeded with a bounded digest of `source` instead of a
     /// branch of its session: the "new thread from summary" a full context
     /// window offers.
+    /// What the person knows `thread` by: the name it was given (by them, the
+    /// title model or its first words), else the one it was made with.
+    pub(crate) async fn name_of(&self, thread: &ThreadRecord) -> Option<String> {
+        let owner = crate::profiles::ProfileOwner::from(&thread.scope);
+        match self.store.inbox_title(&owner, &thread.thread_id).await {
+            Ok(Some(saved)) => Some(saved.title),
+            Ok(None) => thread.title.clone(),
+            Err(error) => {
+                tracing::debug!(%error, thread = %thread.thread_id, "saved name unreadable");
+                thread.title.clone()
+            }
+        }
+    }
+
     pub async fn fork_from_summary(
         &self,
         ctx: &CallContext,
@@ -534,7 +548,10 @@ impl Engine {
             None => self.store.thread_effort(&source.thread_id).await?,
         };
         let runtime = self.runtime(&runtime_id)?;
-        let source_title = source.title.clone().unwrap_or_else(|| "thread".into());
+        let source_title = self
+            .name_of(source)
+            .await
+            .unwrap_or_else(|| "thread".into());
         let name = match title.map(str::trim).filter(|t| !t.is_empty()) {
             Some(t) => t.to_string(),
             None if summary => format!("{source_title} (from summary)"),
@@ -709,7 +726,7 @@ impl Engine {
             _ => 0,
         }
         .min(cut);
-        let fork_title = fork.title.clone().unwrap_or_else(|| "fork".into());
+        let fork_title = self.name_of(fork).await.unwrap_or_else(|| "fork".into());
         let text = handoff::delta_context(
             &messages[..cut],
             &fork_title,

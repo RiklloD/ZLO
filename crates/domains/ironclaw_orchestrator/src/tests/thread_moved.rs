@@ -51,7 +51,24 @@ async fn a_moved_thread_takes_nothing_more() {
         )
         .await
         .unwrap();
-    assert!(h.engine.move_header(&record().await).await.is_ok());
+    // It goes by the name the person knows it by, there too.
+    let name = crate::inbox::SavedTitle {
+        title: "Cheap flats".into(),
+        replies: None,
+    };
+    let owner = crate::profiles::ProfileOwner::from(&scope());
+    h.engine
+        .store()
+        .inbox_set_title(&owner, &t, &name, None, 1)
+        .await
+        .unwrap();
+    let header = h.engine.move_header(&record().await).await.unwrap();
+    assert_eq!(header.title.as_deref(), Some("Cheap flats"));
+    assert!(
+        header.handoff.contains("\"Cheap flats\""),
+        "{}",
+        header.handoff
+    );
 
     // A subagent's result still waiting for the thread when it leaves.
     h.engine

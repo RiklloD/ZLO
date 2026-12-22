@@ -1863,7 +1863,7 @@ impl Transcript {
             if merge.pending {
                 rows.push(Row::System {
                     key: format!("{key}tail"),
-                    text: "Goes to the model with your next message".into(),
+                    text: "Goes along with your next message".into(),
                 });
             }
         };

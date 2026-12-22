@@ -218,6 +218,17 @@ async fn a_thread_goes_by_its_first_words_while_it_works() {
     let saved = saved.expect("a name");
     assert_eq!(saved.title, "Find the cheapest flat");
     assert_eq!(saved.replies, None, "the first reply still names it");
+
+    // A side chat goes by its own first words, not by what it was handed.
+    let side = ThreadId::new("side").unwrap();
+    engine.ensure_thread(&side, &scope(), None).await.unwrap();
+    let handed = "Context handoff (fork). Source thread: \"mine\" (mine).\n\n[user]\nFind\n\n\
+                  [End of context handoff]\n\n---\n\nWhich one has a balcony?";
+    super::inbox::name_from_first_words(&engine, &scope(), &side, handed)
+        .await
+        .unwrap();
+    let saved = engine.store().inbox_title(&owner, &side).await.unwrap();
+    assert_eq!(saved.expect("a name").title, "Which one has a balcony?");
 }
 
 /// One approval waiting on the thread it is asked for.
