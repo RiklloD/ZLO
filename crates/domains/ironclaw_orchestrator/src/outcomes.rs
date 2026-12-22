@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use ironclaw_host_api::ids::ThreadId;
-use ironclaw_product_contracts::mission::{MAX_OUTCOME_CHARS, MadeFile, OutcomeSource};
+use ironclaw_product_contracts::mission::{CodeChange, MAX_OUTCOME_CHARS, MadeFile, OutcomeSource};
 use libsql::Value;
 
 use crate::error::OrchestratorError;
@@ -45,7 +45,17 @@ pub struct OutcomeRecord {
     /// The documents its answer hands over; none when nobody has looked for
     /// them, as in a row from before they were kept.
     pub made: Option<Vec<MadeFile>>,
+    /// What its turn changed in the code it works on. Read only: it is kept
+    /// by `crate::code_changes`.
+    pub changed: Option<CodeChange>,
 }
+
+/// The columns [`read_outcome`] reads, of an outcome `o` and of what its
+/// turn changed, `c`.
+const COLUMNS: &str = "o.thread_id, o.run_id, o.text, o.source, o.created_at, o.made, \
+     c.files, c.added, c.removed, c.mixed";
+const FROM: &str = "FROM orch_outcomes o LEFT JOIN orch_code_changes c \
+     ON c.thread_id = o.thread_id AND c.run_id = o.run_id";
 
 fn source_str(source: OutcomeSource) -> &'static str {
     match source {
@@ -135,7 +145,20 @@ fn read_outcome(r: &libsql::Row) -> Result<OutcomeRecord> {
             })?),
             None => None,
         },
+        changed: match (c.oint()?, c.oint()?, c.oint()?, c.oint()?) {
+            (Some(files), Some(added), Some(removed), Some(mixed)) => Some(CodeChange {
+                files: count(files),
+                added: count(added),
+                removed: count(removed),
+                mixed: mixed != 0,
+            }),
+            _ => None,
+        },
     })
+}
+
+fn count(stored: i64) -> u32 {
+    u32::try_from(stored).unwrap_or(u32::MAX)
 }
 
 fn made_json(made: &[MadeFile]) -> Result<String> {
@@ -200,8 +223,7 @@ impl Store {
     pub async fn made_by(&self, thread: &ThreadId) -> Result<Vec<MadeFile>> {
         let rows = self
             .rows(
-                "SELECT thread_id, run_id, text, source, created_at, made \
-                 FROM orch_outcomes WHERE thread_id = ?1 AND made IS NOT NULL",
+                &format!("SELECT {COLUMNS} {FROM} WHERE o.thread_id = ?1 AND o.made IS NOT NULL"),
                 vec![s(thread.as_str())],
                 read_outcome,
             )
@@ -231,9 +253,10 @@ impl Store {
     /// Latest recorded outcome for one thread.
     pub async fn latest_outcome(&self, thread: &ThreadId) -> Result<Option<OutcomeRecord>> {
         self.row(
-            "SELECT thread_id, run_id, text, source, created_at, made \
-             FROM orch_outcomes WHERE thread_id = ?1 \
-             ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            &format!(
+                "SELECT {COLUMNS} {FROM} WHERE o.thread_id = ?1 \
+                 ORDER BY o.created_at DESC, o.rowid DESC LIMIT 1"
+            ),
             vec![s(thread.as_str())],
             read_outcome,
         )
@@ -274,11 +297,12 @@ impl Store {
     ) -> Result<HashMap<String, OutcomeRecord>> {
         let rows = self
             .rows(
-                "SELECT o.thread_id, o.run_id, o.text, o.source, o.created_at, o.made \
-                 FROM orch_outcomes o \
-                 JOIN orch_threads t ON t.thread_id = o.thread_id \
-                 WHERE t.tenant_id = ?1 AND t.user_id = ?2 \
-                 ORDER BY o.created_at DESC, o.rowid DESC",
+                &format!(
+                    "SELECT {COLUMNS} {FROM} \
+                     JOIN orch_threads t ON t.thread_id = o.thread_id \
+                     WHERE t.tenant_id = ?1 AND t.user_id = ?2 \
+                     ORDER BY o.created_at DESC, o.rowid DESC"
+                ),
                 vec![s(owner.tenant_id.as_str()), s(owner.user_id.as_str())],
                 read_outcome,
             )
@@ -334,6 +358,7 @@ mod tests {
             source: OutcomeSource::TaskModel,
             created_at: 1_000,
             made: None,
+            changed: None,
         };
         assert!(store.record_outcome(&first).await.unwrap());
         // Duplicate write for the same (thread_id, run_id) is ignored.
@@ -355,6 +380,7 @@ mod tests {
             source: OutcomeSource::Error,
             created_at: 2_000,
             made: None,
+            changed: None,
         };
         assert!(store.record_outcome(&failed).await.unwrap());
         let latest = store.latest_outcome(&thread).await.unwrap().unwrap();
@@ -375,6 +401,7 @@ mod tests {
             source,
             created_at: at,
             made,
+            changed: None,
         };
         let slides = vec![MadeFile {
             name: "Slides, final.pdf".into(),

@@ -276,7 +276,25 @@ impl House {
                 source: OutcomeSource::TaskModel,
                 created_at: now,
                 made: None,
+                changed: None,
             })
+            .await
+            .unwrap();
+    }
+
+    /// The turn of the last answer of `id` changed code.
+    async fn changed(&self, id: &str, mixed: bool) {
+        let store = self.engine.store();
+        let latest = store.latest_outcome(&tid(id)).await.unwrap().unwrap();
+        let change = CodeChange {
+            files: 6,
+            added: 120,
+            removed: 40,
+            mixed,
+        };
+        let patch = Default::default();
+        store
+            .keep_change(&tid(id), &latest.run_id, change, &patch, now_ms())
             .await
             .unwrap();
     }
@@ -1265,12 +1283,18 @@ async fn a_document_a_project_made_is_opened_by_its_name() {
     let state = here.briefing(false).await;
     assert!(state.contains("(made Three flats.pdf)"), "{state}");
     assert!(state.contains("(made Chapter 3.docx)"), "{state}");
+    // What it changed in code is told the same way.
+    here.changed(FLATS, true).await;
+    let changed = "changed 6 files, 120 lines added and 40 removed";
+    let state = here.briefing(false).await;
+    assert!(state.contains(&format!("({changed})")), "{state}");
     let read = json!({"what": "project", "project": "97fe1a5b"});
     let read = here.said(MISSION_READ_TOOL, read).await;
     assert!(
         read.contains("- Three flats.pdf, at /home/sam/Three flats.pdf"),
         "{read}"
     );
+    assert!(read.contains(&format!("It {changed}. Another")), "{read}");
     let found = json!({"what": "search", "query": "docx"});
     let found = here.said(MISSION_READ_TOOL, found).await;
     assert!(found.contains("Thesis chapter 3"), "{found}");

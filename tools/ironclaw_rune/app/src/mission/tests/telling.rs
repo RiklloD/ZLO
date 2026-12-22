@@ -125,13 +125,20 @@ fn what_is_let_happen_is_read_in_full_first() {
 /// opens the report. ZLO comes forward only with what it shows itself.
 #[test]
 fn a_document_opens_from_the_notification_of_its_result() {
-    let press = |name: &'static str, forward: bool| {
+    let press = |name: Option<&'static str>, label: &str, forward: bool| {
         let mut rt = away();
-        next(&mut rt, |map| {
+        next(&mut rt, move |map| {
             done(map, "club-sponsors", Some("The list has twelve names."));
             let mut projects = map.profiles.iter_mut().flat_map(|p| &mut p.projects);
             let project = projects.find(|p| p.project_id == "club-sponsors");
-            project.expect("on the map").made = vec![fixtures::file(name)];
+            let project = project.expect("on the map");
+            project.made = name.map(fixtures::file).into_iter().collect();
+            project.changed = Some(zlo_client::mission::CodeChange {
+                files: 3,
+                added: 24,
+                removed: 7,
+                mixed: false,
+            });
         });
         let [post] = posted(&rt) else {
             panic!("one notification: {:?}", posted(&rt));
@@ -139,7 +146,7 @@ fn a_document_opens_from_the_notification_of_its_result() {
         let [open] = post.buttons.as_slice() else {
             panic!("one button: {:?}", post.buttons);
         };
-        assert_eq!(open.label, format!("Open {name}"));
+        assert_eq!(open.label, label);
         let (tag, button) = (post.tag.clone(), open.id.clone());
         rt.update(move |s, tx| {
             // Whichever page was left open.
@@ -150,15 +157,17 @@ fn a_document_opens_from_the_notification_of_its_result() {
         });
         rt
     };
-    let rt = press("Sponsors.png", true);
+    let rt = press(Some("Sponsors.png"), "Open Sponsors.png", true);
     assert!(crate::chat::viewer::holds(
         &rt.state,
         "/home/sam/Documents/Sponsors.png"
     ));
-    let rt = press("Sponsors.csv", true);
+    let rt = press(Some("Sponsors.csv"), "Open Sponsors.csv", true);
+    assert!(rt.state.mission.reading.is_some());
+    let rt = press(None, "See what changed", true);
     assert!(rt.state.mission.reading.is_some());
 
-    let rt = press("Sponsors.xlsx", false);
+    let rt = press(Some("Sponsors.xlsx"), "Open Sponsors.xlsx", false);
     let asked = rt.state.mission.desk.asked.last();
     let file = "open /home/sam/Documents/Sponsors.xlsx".to_string();
     assert_eq!(asked, Some(&("club-sponsors".to_string(), file)));

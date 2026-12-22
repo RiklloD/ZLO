@@ -195,6 +195,44 @@ pub fn read(s: &mut State) {
     s.mission.rig.still();
 }
 
+/// What an agent did to the code, as the engine keeps it.
+pub(super) const CHANGE: &str = include_str!("change.patch");
+
+/// The day whose chapter is a piece of code.
+pub fn with_change(s: &mut State) {
+    super::fixtures::sheet_result(s);
+    let mut map = s.mission.store.map.clone();
+    for project in map.profiles.iter_mut().flat_map(|p| &mut p.projects) {
+        if project.project_id == "thesis-ch3" {
+            project.made.clear();
+            project.changed = Some(zlo_client::mission::CodeChange {
+                files: 3,
+                added: 24,
+                removed: 7,
+                mixed: false,
+            });
+        }
+    }
+    super::set_map(s, map);
+}
+
+/// `mission-change`: what changed in the code, on the pane.
+pub fn change(s: &mut State) {
+    with_change(s);
+    let changed = s
+        .mission
+        .store
+        .project("thesis-ch3")
+        .and_then(|p| p.changed);
+    if let Some(changed) = changed {
+        super::changes::open(s, "thesis-ch3", changed, &mut rune::Tx::default());
+    }
+    if let Some(reading) = &mut s.mission.reading {
+        reading.page = super::changes::page_of(CHANGE, false);
+    }
+    s.mission.rig.still();
+}
+
 /// `mission-table`: a table one wrote, as rows and columns.
 pub fn table(s: &mut State) {
     with_notes(s);

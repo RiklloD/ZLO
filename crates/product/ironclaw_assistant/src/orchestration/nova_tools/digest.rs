@@ -18,7 +18,7 @@ use ironclaw_product_contracts::surface::ProductSurfaceCaller;
 use super::NovaSurfaceHandle;
 use super::desk::{is_gate, projects};
 use super::garden::{Computer, Garden, Sight, View};
-use super::words::{ago, decision_ref, file_names, kind_word, line, span};
+use super::words::{ago, changed_code, decision_ref, file_names, kind_word, line, span};
 use crate::orchestration::made::handed_over;
 
 /// How long the page may get on an ordinary turn, and when it is asked for
@@ -316,6 +316,9 @@ impl Page<'_> {
                         }
                         if let Some((_, made)) = handed_over(project) {
                             text.push_str(&format!(" (made {})", file_names(made)));
+                        }
+                        if let Some(change) = project.changed {
+                            text.push_str(&format!(" ({})", changed_code(change)));
                         }
                         parts.finished.push((-at, text));
                     } else if project.state == MapProjectState::CompleteRead {

@@ -138,6 +138,8 @@ pub struct Engine {
     extra_turn_listeners: StdMutex<Vec<Arc<dyn TurnCompletedListener>>>,
     /// Last-turn checkpoints of thread repositories (`crate::repo`).
     pub(crate) git_checkpoints: crate::repo::Checkpoints,
+    /// The code running turns work on (`crate::code_changes`).
+    pub(crate) code_watch: crate::code_changes::CodeWatches,
     /// Operator consoles of threads (`crate::console`).
     pub(crate) consoles: crate::console::Consoles,
     /// Linked environments (`crate::peer`), plugged in by the host.
@@ -249,6 +251,7 @@ impl Engine {
             checkout_locks: StdMutex::new(HashMap::new()),
             extra_turn_listeners: StdMutex::new(Vec::new()),
             git_checkpoints: StdMutex::new(HashMap::new()),
+            code_watch: Default::default(),
             consoles: Default::default(),
             peer_links: OnceLock::new(),
             peer_liveness: Default::default(),
@@ -1238,6 +1241,7 @@ impl TurnEventSink for Engine {
                 }
                 return Ok(());
             }
+            self.watch_code(&thread, at);
             self.mark_running(&thread, run_id.as_deref(), at, false)
                 .await?;
             if let Some(task) = self.store.task_for_child(thread_id).await? {
@@ -1342,6 +1346,7 @@ impl TurnEventSink for Engine {
                 error: outcome.error.clone(),
             };
             self.store.end_turn(&log, state).await?;
+            self.settle_code(&thread, run_id.clone().unwrap_or_else(|| log_id.as_str().to_string()), at);
             self.turn_ends_in_flight.paused_for_test().await;
             // Unread steers go back to the queue once the end is recorded:
             // a failed recovery stays retryable (the tick, the next send)

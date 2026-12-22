@@ -610,6 +610,7 @@ pub(in crate::orchestration) async fn mission_map(
                         .map(|o| o.source)
                         .or_else(|| edge.summary.as_ref().map(|_| OutcomeSource::ChildResult)),
                     made: made_of(outcome),
+                    changed: outcome.and_then(|o| o.changed),
                     live_verb: if child_working { live_verb } else { None },
                     engine: InboxEngine {
                         runtime_id: edge.runtime_id.clone(),
@@ -683,6 +684,7 @@ pub(in crate::orchestration) async fn mission_map(
             outcome: outcome.map(in_words),
             outcome_source: outcome.map(|o| o.source),
             made: made_of(outcome),
+            changed: outcome.and_then(|o| o.changed),
             live_verb: if thread.facts.running {
                 live_verb
             } else {
@@ -828,6 +830,7 @@ pub(in crate::orchestration) async fn mission_ledger(
             outcome: outcome.map(in_words),
             outcome_source: outcome.map(|o| o.source),
             made: made_of(outcome),
+            changed: outcome.and_then(|o| o.changed),
             settled_at: rec
                 .and_then(|r| r.settled_at)
                 .unwrap_or(thread.facts.last_activity_at),

@@ -2,7 +2,7 @@
 //! short references she passes back.
 
 use ironclaw_orchestrator::model::Millis;
-use ironclaw_product_contracts::mission::{AttentionKind, MadeFile};
+use ironclaw_product_contracts::mission::{AttentionKind, CodeChange, MadeFile};
 use sha2::{Digest, Sha256};
 
 const MINUTE: Millis = 60_000;
@@ -13,6 +13,18 @@ const DAY: Millis = 24 * HOUR;
 pub(super) fn file_names(files: &[MadeFile]) -> String {
     let each = files.iter().map(|f| line(&f.name, 80));
     each.collect::<Vec<_>>().join(", ")
+}
+
+/// "changed 6 files, 120 lines added and 40 removed".
+pub(super) fn changed_code(change: CodeChange) -> String {
+    let CodeChange {
+        files,
+        added,
+        removed,
+        ..
+    } = change;
+    let s = if files == 1 { "" } else { "s" };
+    format!("changed {files} file{s}, {added} lines added and {removed} removed")
 }
 
 /// `text` as one line of at most `max` characters. Angle and square brackets

@@ -116,8 +116,12 @@ fn said(s: &State, sign: Sign, thing: &Thing) -> El {
 
 /// What it made, to be opened from here.
 fn slips(s: &State, thing: &Thing) -> Option<El> {
-    let (thread, made) = thing.made.as_ref()?;
-    made::slips(s, &format!("mc-now-{}", thing.id.key()), thread, made)
+    let key = format!("mc-now-{}", thing.id.key());
+    let changed = thing.changed.as_ref().map(|(by, c)| (by.as_str(), *c));
+    match &thing.made {
+        Some((thread, made)) => made::slips(s, &key, thread, made, changed),
+        None => made::slips(s, &key, "", &[], changed),
+    }
 }
 
 fn line(s: &State, sign: Sign, thing: Thing) -> El {

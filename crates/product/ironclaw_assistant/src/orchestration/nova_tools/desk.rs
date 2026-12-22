@@ -182,6 +182,9 @@ pub(super) struct ProjectView {
     /// The documents its last answer hands over.
     #[serde(default)]
     pub made: Vec<MadeFile>,
+    /// What its last turn changed in the code it works on.
+    #[serde(default)]
+    pub changed: Option<CodeChange>,
     #[serde(default)]
     pub answer: Option<String>,
     #[serde(default)]

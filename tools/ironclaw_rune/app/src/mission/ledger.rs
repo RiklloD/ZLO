@@ -433,7 +433,9 @@ fn ledger_row(s: &State, entry: &MissionLedgerRow, everybody: bool) -> El {
         ),
         None => words.children(said.map(|said| told(said).w_full().wrap_anywhere().max_lines(2))),
     };
-    words = words.children(super::made::slips(s, &key, &entry.thread_id, &entry.made));
+    let changed = entry.changed.map(|c| (entry.thread_id.as_str(), c));
+    let slips = super::made::slips(s, &key, &entry.thread_id, &entry.made, changed);
+    words = words.children(slips);
     let mut line = row()
         .key(format!("{key}-open"))
         .w_full()

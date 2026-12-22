@@ -200,7 +200,7 @@ impl TurnRuntime for HomeRuntime {
     }
 }
 
-fn sh(dir: &Path, line: &str) -> String {
+pub(crate) fn sh(dir: &Path, line: &str) -> String {
     let out = std::process::Command::new("sh")
         .arg("-c")
         .arg(line)
@@ -215,9 +215,9 @@ fn sh(dir: &Path, line: &str) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-const GIT: &str = "git -c user.name=t -c user.email=t@example.com";
+pub(crate) const GIT: &str = "git -c user.name=t -c user.email=t@example.com";
 
-fn scope() -> ThreadScope {
+pub(crate) fn scope() -> ThreadScope {
     ThreadScope {
         tenant_id: TenantId::new("t1").unwrap(),
         user_id: UserId::new("u1").unwrap(),
@@ -226,16 +226,16 @@ fn scope() -> ThreadScope {
     }
 }
 
-struct Fixture {
+pub(crate) struct Fixture {
     _dir: tempfile::TempDir,
-    engine: Arc<Engine>,
-    repo: PathBuf,
-    thread: ThreadRecord,
+    pub(crate) engine: Arc<Engine>,
+    pub(crate) repo: PathBuf,
+    pub(crate) thread: ThreadRecord,
 }
 
 /// A repository with one commit; the thread works in it. The console is
 /// on when `console`.
-async fn fixture(console: bool) -> Fixture {
+pub(crate) async fn fixture(console: bool) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let repo = dir.path().join("project");
     std::fs::create_dir_all(&repo).unwrap();
@@ -1218,6 +1218,11 @@ async fn a_running_cloud_task_takes_messages_and_an_asking_link_waits_to_land() 
         )
         .await;
     let calls = cloud.calls.lock().unwrap();
-    let launch = &calls.iter().rev().find(|(t, _)| t == "t3_delegate").unwrap().1;
+    let launch = &calls
+        .iter()
+        .rev()
+        .find(|(t, _)| t == "t3_delegate")
+        .unwrap()
+        .1;
     assert_eq!(launch["machine"], "xlarge", "{launch}");
 }

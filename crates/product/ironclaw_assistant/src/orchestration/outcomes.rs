@@ -370,6 +370,8 @@ impl OutcomeGenerator {
         {
             return Ok(false);
         }
+        // What it changed is told with the line, not some time after it.
+        engine.code_settled(id).await;
 
         // An old line is as old as its turn.
         let created_at = match writer {
@@ -397,6 +399,7 @@ impl OutcomeGenerator {
                 source: OutcomeSource::Error,
                 created_at,
                 made: Some(Vec::new()),
+                changed: None,
             };
             return store
                 .record_outcome(&record)
@@ -450,6 +453,7 @@ impl OutcomeGenerator {
                     source: OutcomeSource::TaskModel,
                     created_at,
                     made,
+                    changed: None,
                 };
                 return store
                     .record_outcome(&record)
@@ -472,6 +476,7 @@ impl OutcomeGenerator {
                 source: OutcomeSource::ChildResult,
                 created_at,
                 made,
+                changed: None,
             };
             return store
                 .record_outcome(&record)
@@ -491,6 +496,7 @@ impl OutcomeGenerator {
                 source: OutcomeSource::Excerpt,
                 created_at,
                 made,
+                changed: None,
             };
             return store
                 .record_outcome(&record)

@@ -57,6 +57,8 @@ pub enum GitDiffScope {
     /// What changed since the thread's last checkpoint (see
     /// [`ThreadGitAction::Checkpoint`]), plus the files created since.
     Turn,
+    /// What the turn of the thread's latest result changed, kept with it.
+    Result,
 }
 
 /// One read of the thread's repository.
@@ -154,7 +156,7 @@ pub struct GitStatusView {
     pub checkpoint: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitPatchView {
     pub patch: String,
     /// Cut at [`GIT_PATCH_MAX_BYTES`], or new files past

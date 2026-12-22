@@ -328,9 +328,23 @@ async fn what_a_result_made_is_on_the_map_and_in_the_history() {
         source: OutcomeSource::TaskModel,
         created_at: now,
         made,
+        changed: None,
     };
     for record in [line("before", None), line("bare", Some(Vec::new()))] {
         assert!(store.record_outcome(&record).await.unwrap());
+    }
+
+    // What a turn changed in the code belongs to its own result.
+    let change = CodeChange {
+        files: 6,
+        added: 120,
+        removed: 40,
+        mixed: false,
+    };
+    for (id, run) in [("fresh", "run-fresh"), ("bare", "an older run")] {
+        let (id, patch) = (ThreadId::new(id).unwrap(), Default::default());
+        let kept = store.keep_change(&id, run, change, &patch, now).await;
+        assert!(kept.unwrap());
     }
 
     let report = dir.path().canonicalize().unwrap().join("Yearly report.pdf");
@@ -360,6 +374,11 @@ async fn what_a_result_made_is_on_the_map_and_in_the_history() {
         assert_eq!(made(id).as_slice(), std::slice::from_ref(&path));
     }
     assert_eq!(made("bare"), Vec::<String>::new());
+    let changed = |id: &str| {
+        let mut projects = map.profiles.iter().flat_map(|p| &p.projects);
+        projects.find(|p| p.project_id == id).unwrap().changed
+    };
+    assert_eq!((changed("fresh"), changed("bare")), (Some(change), None));
 
     // An app on another computer reads it from here: this one, of a thread of
     // its own, and no other file.
@@ -411,4 +430,5 @@ async fn what_a_result_made_is_on_the_map_and_in_the_history() {
     let page: MissionLedgerPage = serde_json::from_value(page.items[0].clone()).unwrap();
     assert_eq!(page.rows.len(), 1, "found by the name of its file");
     assert_eq!(page.rows[0].made[0].name, "Yearly report.pdf");
+    assert_eq!(page.rows[0].changed, Some(change));
 }

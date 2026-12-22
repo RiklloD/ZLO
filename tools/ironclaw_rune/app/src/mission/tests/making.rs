@@ -309,3 +309,76 @@ fn a_written_document_is_read_in_the_garden() {
     land(&mut rt);
     assert!(!shown(&rt, "mc-read") && rt.state.mission.selected != there);
 }
+
+/// What was done to the code is seen, not only told: how much of it stands
+/// under the result, and a press or the key shows every line.
+#[test]
+fn what_changed_in_the_code_is_a_press_away() {
+    use super::super::changes;
+    use super::super::chrome_scenes::{CHANGE, with_change};
+    let mut rt = sized((1280., 900.), with_change);
+    land(&mut rt);
+    rt.click("mc-sheet-changed");
+    rt.update(|s, _| {
+        if let Some(reading) = &mut s.mission.reading {
+            reading.page = changes::page_of(CHANGE, false);
+        }
+    });
+    land(&mut rt);
+    assert!(shown(&rt, "mc-change-diff") && !shown(&rt, "mc-sheet"));
+    assert!(shown(&rt, "mc-change-file-2"), "each file is named");
+    rt.click("mc-change-file-2");
+    land(&mut rt);
+    // What is wrong with it is said right there, at the line it is about.
+    rt.update(|s, tx| {
+        use rune_kit::diff::{LineRange, LineRef, Side};
+        let side = Side::New;
+        let line = LineRange::line(2, LineRef { side, line: 5 });
+        changes::point(s, line, tx);
+    });
+    typed(&mut rt, "name it.");
+    land(&mut rt);
+    assert!(shown(&rt, "mc-read") && shown(&rt, "mc-sheet-field"));
+    let about =
+        "In `tests/cold_start.rs`, line 5 (`let home = fixture::home_with(10_000);`): name it.";
+    assert_eq!(rt.state.mission.reply.text.to_string(), about);
+    rt.click("mc-sheet-send");
+    let said = rt.state.mission.live.sent.iter().any(|r| {
+        matches!(r, live::Request::Message { thread_id, text, .. } if thread_id == "thesis-ch3" && text == about)
+    });
+    assert!(said, "{:?}", rt.state.mission.live.sent);
+    land(&mut rt);
+    assert!(
+        !shown(&rt, "mc-read") && shown(&rt, "mc-sheet"),
+        "it is on it"
+    );
+
+    // On the way through what is new, where nothing else is handed over.
+    let mut rt = sized((1280., 900.), |s| {
+        with_change(s);
+        sheet::close(s);
+        s.mission.store.map.attention.clear();
+        let mut map = s.mission.store.map.clone();
+        for project in map.profiles.iter_mut().flat_map(|p| &mut p.projects) {
+            if project.project_id == "thesis-ch3" {
+                project.state = zlo_client::mission::MapProjectState::CompleteUnread;
+            }
+        }
+        super::super::set_map(s, map);
+        super::super::round::next(s, &mut rune::Tx::default());
+    });
+    land(&mut rt);
+    let there = Some(project("thesis-ch3"));
+    while rt.state.mission.selected != there {
+        assert!(!shown(&rt, "mc-round-end"), "it is on the way");
+        typed(&mut rt, " ");
+        land(&mut rt);
+    }
+    assert!(shown(&rt, "mc-round-look"));
+    typed(&mut rt, "o");
+    land(&mut rt);
+    assert!(shown(&rt, "mc-read") && opened(&rt).is_empty());
+    typed(&mut rt, " ");
+    land(&mut rt);
+    assert!(!shown(&rt, "mc-read") && rt.state.mission.selected != there);
+}

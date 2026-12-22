@@ -106,6 +106,7 @@ pub fn ledger_rows_for(profile_id: &str) -> Vec<MissionLedgerRow> {
                 outcome: Some((*outcome).into()),
                 outcome_source: None,
                 made: Vec::new(),
+                changed: None,
                 settled_at: NOW - hours * HOUR,
                 last_activity_at: NOW - hours * HOUR - 20 * MINUTE,
                 task_count: *tasks,

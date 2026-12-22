@@ -19,7 +19,8 @@ use crate::store::{Result, SCHEMA, Store, s};
 /// 1: the first versioned schema (adds the `orch_queue_seq` and `orch_queue_position` indexes).
 /// 2: Mission Control tables (`orch_outcomes`, `orch_attention_marks`, `orch_mission_origins`).
 /// 3: the documents a turn handed over (`orch_outcomes.made`).
-pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 3;
+/// 4: what a turn changed in the code it works on (`orch_code_changes`).
+pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 4;
 
 const SCHEMA_VERSION_KEY: &str = "schema_version";
 
@@ -92,6 +93,7 @@ impl Store {
                 crate::child_settle::CHILD_SETTLES_SCHEMA,
                 crate::thread_moves::THREAD_MOVES_SCHEMA,
                 crate::outcomes::OUTCOMES_SCHEMA,
+                crate::code_changes::CODE_CHANGES_SCHEMA,
                 crate::attention_marks::ATTENTION_MARKS_SCHEMA,
                 crate::mission_reads::MISSION_ORIGINS_SCHEMA,
             ] {
@@ -128,8 +130,8 @@ mod tests {
     /// SHA-256 over every `orch_*` object of a new database. A change here is
     /// a schema change: bump [`CURRENT_SCHEMA_VERSION`], then update this.
     const SCHEMA_FINGERPRINT: (i64, &str) = (
-        3,
-        "69ad8e5dbc83e4c3fb30b243af28688ed1e58ea73ca30c3f14bca9aa1bbec17d",
+        4,
+        "bc71ab8b66a7e1a34c8ceb4662d987bf7ad03b3d0578f9ef05abdb4d11e8dfec",
     );
 
     const QUEUE_INDEXES: [&str; 3] = ["orch_queue_position", "orch_queue_seq", "orch_queue_thread"];

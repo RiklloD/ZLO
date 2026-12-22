@@ -227,6 +227,10 @@ pub(super) fn project(state: &NovaState, given: &str) -> Option<ProjectView> {
             Some(task) => task.made.clone(),
             None => project.made.clone(),
         },
+        changed: match task {
+            Some(task) => task.changed,
+            None => project.changed,
+        },
         project: Some(project.clone()),
         thread_id: found.thread_id,
         profile_id: found.profile_id,

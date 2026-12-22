@@ -90,7 +90,7 @@ fn repo_paths(raw: &[String]) -> Result<Vec<String>> {
 }
 
 /// A patch from a capped capture: whole lines only.
-fn patch_of(out: &crate::worktree::git::Captured) -> (String, bool) {
+pub(crate) fn patch_of(out: &crate::worktree::git::Captured) -> (String, bool) {
     let text = out.text();
     if !out.truncated {
         return (text, false);
@@ -162,13 +162,13 @@ fn to_value<T: serde::Serialize>(value: &T) -> Result<Value> {
 }
 
 /// One thread's repository on this machine.
-struct Repo<'a> {
-    git: Git<'a>,
-    root: PathBuf,
+pub(crate) struct Repo<'a> {
+    pub(crate) git: Git<'a>,
+    pub(crate) root: PathBuf,
 }
 
 impl Repo<'_> {
-    async fn small(&self, args: &[&str]) -> Result<String> {
+    pub(crate) async fn small(&self, args: &[&str]) -> Result<String> {
         Ok(self.git.capture_ok(&self.root, args, SMALL).await?.text())
     }
 
@@ -242,7 +242,7 @@ impl Repo<'_> {
         Ok((changes, truncated))
     }
 
-    async fn untracked(&self) -> Result<(HashSet<String>, bool)> {
+    pub(crate) async fn untracked(&self) -> Result<(HashSet<String>, bool)> {
         let out = self
             .git
             .capture_ok(
@@ -264,9 +264,23 @@ impl Repo<'_> {
             .capture_ok(&self.root, base, GIT_PATCH_MAX_BYTES)
             .await?;
         let (mut patch, mut truncated) = patch_of(&out);
-        truncated |= new.len() > GIT_UNTRACKED_DIFF_MAX;
+        let room = GIT_PATCH_MAX_BYTES.saturating_sub(patch.len());
+        let fresh = self.new_files_patch(new, room).await?;
+        patch.push_str(&fresh.patch);
+        truncated |= fresh.truncated;
+        Ok(GitPatchView { patch, truncated })
+    }
+
+    /// New files as patches against nothing, `most` bytes of them.
+    pub(crate) async fn new_files_patch(
+        &self,
+        new: &[String],
+        most: usize,
+    ) -> Result<GitPatchView> {
+        let mut patch = String::new();
+        let mut truncated = new.len() > GIT_UNTRACKED_DIFF_MAX;
         for path in new.iter().take(GIT_UNTRACKED_DIFF_MAX) {
-            let room = GIT_PATCH_MAX_BYTES.saturating_sub(patch.len());
+            let room = most.saturating_sub(patch.len());
             if room == 0 {
                 truncated = true;
                 break;
@@ -360,6 +374,12 @@ impl Repo<'_> {
                     .collect();
                 created.sort();
                 created
+            }
+            // Answered from the store, before there is a repository to ask.
+            GitDiffScope::Result => {
+                return Err(OrchestratorError::invalid(
+                    "a result's change is kept with it, not read from the folder",
+                ));
             }
         };
         if let Some(path) = path {
@@ -597,7 +617,7 @@ impl Repo<'_> {
 
 impl Engine {
     /// The repository `thread` works in, with the hardened git runner.
-    async fn thread_repo(&self, thread: &ThreadRecord) -> Result<Repo<'_>> {
+    pub(crate) async fn thread_repo(&self, thread: &ThreadRecord) -> Result<Repo<'_>> {
         let host = self.worktree_host.get().ok_or_else(|| {
             OrchestratorError::request(
                 "git_unavailable",
@@ -648,6 +668,20 @@ impl Engine {
 
     /// One read of `thread`'s repository (the caller checked ownership).
     pub async fn thread_git(&self, thread: &ThreadRecord, read: ThreadGitRead) -> Result<Value> {
+        if let ThreadGitRead::Diff {
+            scope: GitDiffScope::Result,
+            path,
+        } = &read
+        {
+            // Kept with the result: its folder may be gone by now.
+            if path.is_some() {
+                return Err(OrchestratorError::invalid(
+                    "a result's change is read as a whole",
+                ));
+            }
+            let kept = self.store().change_of_result(&thread.thread_id).await?;
+            return to_value(&kept.unwrap_or_default());
+        }
         let repo = self.thread_repo(thread).await?;
         let cp = self.checkpoint_of(&thread.thread_id, &repo.root)?;
         match read {

@@ -34,6 +34,7 @@ fn strip_private(map: &mut MissionMap) {
             project.goal = None;
             project.outcome = None;
             project.made.clear();
+            project.changed = None;
             project.live_verb = None;
             project.worktree_branch = None;
             project.tasks.clear();
@@ -203,6 +204,7 @@ impl Call<'_> {
             last_active_at: facts.map_or(0, |f| f.last_activity_at),
             project,
             outcome: answer.outcome,
+            changed: latest.as_ref().and_then(|o| o.changed),
             made: latest.and_then(|o| o.made).unwrap_or_default(),
             answer: answer.answer,
             truncated: answer.truncated,

@@ -8,10 +8,10 @@ use std::path::{Path, PathBuf};
 
 use rune::{Cursor, El, Icon, Tx, icon, row, text};
 use zlo_client::ClientError;
-use zlo_client::mission::{MadeFile, MapProject, MapProjectState};
+use zlo_client::mission::{CodeChange, MadeFile, MapProject, MapProjectState};
 
 use super::model::NodeId;
-use super::{live, notice, optics, phrase, pictures, reader};
+use super::{changes, live, notice, optics, phrase, pictures, reader};
 use crate::chat::{downloads, viewer};
 use crate::icons;
 use crate::state::{Page, State};
@@ -63,12 +63,21 @@ fn glyph(name: &str) -> &'static Icon {
     }
 }
 
-/// The documents under what is said of a result, each a press of its own.
-pub(super) fn slips(s: &State, key: &str, thread: &str, made: &[MadeFile]) -> Option<El> {
-    if made.is_empty() {
+/// What a result hands over, under what is said of it, each a press of its
+/// own: what it changed in the code, by the thread that did, and its
+/// documents.
+pub(super) fn slips(
+    s: &State,
+    key: &str,
+    thread: &str,
+    made: &[MadeFile],
+    changed: Option<(&str, CodeChange)>,
+) -> Option<El> {
+    if made.is_empty() && changed.is_none() {
         return None;
     }
     let p = &s.palette;
+    let change = changed.map(|(by, change)| changes::slip(s, key, by, change));
     let slips = made.iter().enumerate().map(|(i, file)| {
         let (thread, file) = (thread.to_string(), file.clone());
         row()
@@ -95,7 +104,9 @@ pub(super) fn slips(s: &State, key: &str, thread: &str, made: &[MadeFile]) -> Op
             .on_press(move |s: &mut State, tx: &mut Tx| open(s, &thread, &file, tx))
     });
     // Each as wide as its name, and no wider than the room there is.
-    let slips = slips.map(|slip| slip.shrink().min_w(0.));
+    let slips = change
+        .into_iter()
+        .chain(slips.map(|slip| slip.shrink().min_w(0.)));
     Some(row().w_full().flex_wrap().pt(6.).gap(4.).children(slips))
 }
 

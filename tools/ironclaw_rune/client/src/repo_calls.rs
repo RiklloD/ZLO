@@ -40,6 +40,7 @@ fn scope_str(scope: GitDiffScope) -> &'static str {
         GitDiffScope::Staged => "staged",
         GitDiffScope::Unstaged => "unstaged",
         GitDiffScope::Turn => "turn",
+        GitDiffScope::Result => "result",
     }
 }
 

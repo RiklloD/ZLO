@@ -8,14 +8,15 @@ use std::collections::{BTreeMap, HashSet};
 use chrono::{DateTime, Local, TimeZone};
 use rune::{El, Tx, col, row, text};
 use zlo_client::mission::{
-    MadeFile, MapProjectState, MapTaskState, MissionLedgerRequest, MissionLedgerRow, OutcomeSource,
+    CodeChange, MadeFile, MapProjectState, MapTaskState, MissionLedgerRequest, MissionLedgerRow,
+    OutcomeSource,
 };
 
 use super::parts;
 use crate::chat::side::machines;
 use crate::design::motion;
 use crate::mission::model::NodeId;
-use crate::mission::{made, optics, pane, words};
+use crate::mission::{changes, made, optics, pane, words};
 use crate::remote::EnvState;
 use crate::state::State;
 
@@ -56,6 +57,8 @@ pub struct Done {
     pub at: i64,
     /// The documents its result hands over.
     pub made: Vec<MadeFile>,
+    /// What it changed in the code.
+    pub changed: Option<CodeChange>,
     pub way: Way,
 }
 
@@ -120,8 +123,10 @@ pub fn all(s: &State) -> Vec<Done> {
                 if !said.is_empty() {
                     // Its own, so that a press asks the thread that made it.
                     let made = made::of(s, &id).filter(|(by, _)| *by == thread);
+                    let changed = changes::of(s, &id).filter(|(by, _)| *by == thread);
                     done.push(Done {
                         made: made.map_or_else(Vec::new, |(_, made)| made.to_vec()),
+                        changed: changed.map(|(_, c)| c),
                         thread: thread.to_string(),
                         profile_id: profile.profile_id.clone(),
                         title: title.to_string(),
@@ -172,6 +177,7 @@ pub fn all(s: &State) -> Vec<Done> {
             broke: row.outcome_source == Some(OutcomeSource::Error),
             at: row.last_activity_at,
             made: row.made.clone(),
+            changed: row.changed,
             way: Way::Past(Box::new(row.clone())),
         });
     }
@@ -238,6 +244,7 @@ fn line(s: &State, done: Done) -> El {
             &format!("mc-lately-{}", done.thread),
             &done.thread,
             &done.made,
+            done.changed.map(|c| (done.thread.as_str(), c)),
         ));
     let way = done.way;
     parts::thread_row(

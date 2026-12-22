@@ -35,6 +35,7 @@ mod afar;
 mod ask;
 mod asking;
 pub mod bar;
+mod changes;
 pub mod chrome_scenes;
 mod command;
 pub mod demo;

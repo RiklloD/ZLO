@@ -12,7 +12,7 @@
 
 use rune::{Cursor, El, Tx, col, el, row, text};
 use rune_kit::Kit;
-use zlo_client::mission::{MadeFile, MapProjectState, MapTaskState, MissionLedgerRow};
+use zlo_client::mission::{CodeChange, MadeFile, MapProjectState, MapTaskState, MissionLedgerRow};
 use zlo_client::orchestration::TaskStatus;
 use zlo_client::transcript::Row;
 
@@ -52,6 +52,24 @@ pub fn open(s: &mut State, thread_id: &str, title: String, tx: &mut Tx) {
     tx.animated();
     s.mission.ledger = None;
     show(s, thread_id, title, None);
+}
+
+/// Have `thread_id`'s sheet stand behind what is about to be read of it:
+/// its field is what the person answers in. `false` when it is there already,
+/// or the map does not list the thread.
+pub(super) fn bring(s: &mut State, thread_id: &str) -> bool {
+    let sheet = s.mission.sheet.as_ref().and_then(|x| x.thread.as_deref());
+    if sheet == Some(thread_id) {
+        return false;
+    }
+    let store = &s.mission.store;
+    let title = match (store.task(thread_id), store.locate(thread_id)) {
+        (Some(task), _) => task.title.clone(),
+        (None, Some((_, project))) => project.title.clone(),
+        (None, None) => return false,
+    };
+    show(s, thread_id, title, None);
+    true
 }
 
 /// How long an answer stands on the pane before a move counts as reading it:
@@ -158,6 +176,19 @@ pub(super) fn handed(s: &State) -> Option<(&str, &[MadeFile])> {
     made::of(s, &id)
 }
 
+/// What the open sheet's result changed in the code, and the thread that did.
+fn changed(s: &State) -> Option<(&str, CodeChange)> {
+    let sheet = s.mission.sheet.as_ref()?;
+    let thread = sheet.thread.as_deref()?;
+    let store = &s.mission.store;
+    let id = match (store.task(thread), store.locate(thread)) {
+        (Some(_), _) => NodeId::Task(thread.to_string()),
+        (None, Some((_, project))) => NodeId::Project(project.project_id.clone()),
+        (None, None) => return Some((thread, sheet.past.as_ref()?.changed?)),
+    };
+    super::changes::of(s, &id)
+}
+
 /// Open the document called `name`, if the open sheet's result hands one
 /// over.
 pub(crate) fn open_made(s: &mut State, name: &str, tx: &mut Tx) -> bool {
@@ -253,6 +284,7 @@ fn say(s: &mut State, tx: &mut Tx) {
     }
     s.mission.reply.replace_text("");
     leave_draft(s);
+    super::reader::answered(s);
     // Its question takes words: they are the answer, not a message beside it.
     if let Some(source_ref) = ask::takes_words(s) {
         tx.animated();
@@ -634,7 +666,9 @@ fn brief(s: &State, f: &Facts, k: &Kit) -> El {
         );
         told = true;
     }
-    if let Some((thread, made)) = handed(s).filter(|_| f.doing.is_none()) {
+    let (made, changed) = (handed(s), changed(s));
+    if f.doing.is_none() && (made.is_some() || changed.is_some()) {
+        let (thread, made) = made.unwrap_or_default();
         let room = [pane::width(s) - 2. * GUTTER, PICTURE_H];
         story = story.children(super::pictures::view(
             s,
@@ -643,7 +677,7 @@ fn brief(s: &State, f: &Facts, k: &Kit) -> El {
             made,
             room,
         ));
-        story = story.children(made::slips(s, "mc-sheet", thread, made));
+        story = story.children(made::slips(s, "mc-sheet", thread, made, changed));
     }
     if told {
         body = body.child(story);
@@ -653,7 +687,7 @@ fn brief(s: &State, f: &Facts, k: &Kit) -> El {
 }
 
 /// The field to answer or go on in: the thread's own composer.
-fn field(s: &State, hint: &str) -> Option<El> {
+pub(super) fn field(s: &State, hint: &str) -> Option<El> {
     if !hears(s) {
         return None;
     }

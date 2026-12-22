@@ -713,6 +713,7 @@ async fn per_project_read_settle_undo_and_ledger_search() {
                 source: OutcomeSource::TaskModel,
                 created_at: now,
                 made: None,
+                changed: None,
             })
             .await
             .unwrap();

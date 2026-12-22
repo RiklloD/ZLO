@@ -18,14 +18,14 @@ use std::time::{Duration, Instant};
 
 use rune::Tx;
 use zlo_client::mission::{
-    AttentionItem, AttentionKind, MadeFile, MapProject, MapProjectState, MapTaskState, MissionMap,
-    MissionPresenceMode,
+    AttentionItem, AttentionKind, CodeChange, MadeFile, MapProject, MapProjectState, MapTaskState,
+    MissionMap, MissionPresenceMode,
 };
 use zlo_client::notification_inbox::{ProductNotification, ProductNotificationKind};
 
 use super::live::{self, Who};
 use super::model::NodeId;
-use super::{made, phrase, queue, words};
+use super::{changes, made, phrase, queue, words};
 use crate::alerts::{Button, Post};
 use crate::state::{Page, State};
 
@@ -44,10 +44,20 @@ const SAYABLE: usize = 40;
 const KEPT: usize = 64;
 /// What came in this shortly before the person turned away was not taken in.
 const GLIMPSED: Duration = Duration::from_secs(4);
-/// The button that opens a document.
+/// The button that opens a document, or shows what changed in the code.
 const OPEN: &str = "open";
 /// What every tag of this file starts with.
 const TAG: &str = "garden:";
+
+/// Thread, title, line, time, first document and change of a result.
+type Newest<'a> = (
+    &'a str,
+    &'a str,
+    Option<&'a str>,
+    i64,
+    Option<&'a MadeFile>,
+    Option<CodeChange>,
+);
 
 /// One thing to tell.
 #[derive(Clone, Debug)]
@@ -64,6 +74,8 @@ struct News {
     answers: Vec<(String, String)>,
     /// The first document a result hands over: a button opens it.
     made: Option<MadeFile>,
+    /// Else what it changed in the code: the button shows that.
+    changed: Option<CodeChange>,
 }
 
 /// A result whose line is not written yet.
@@ -189,12 +201,14 @@ fn ask(who: &Who, name: &str, item: &AttentionItem) -> News {
         answers: answers(item, whole),
         item: Some(item.clone()),
         made: None,
+        changed: None,
     }
 }
 
 /// The newest result of a finished project: its lead's, or that of a task
-/// that ended after it. Its thread, title, line, time and first document.
-fn newest(project: &MapProject) -> (&str, &str, Option<&str>, i64, Option<&MadeFile>) {
+/// that ended after it. Its thread, title, line, time, first document and
+/// what it changed in the code.
+fn newest(project: &MapProject) -> Newest<'_> {
     let ended = project.last_ended_at.unwrap_or(0);
     let late = project
         .tasks
@@ -208,6 +222,7 @@ fn newest(project: &MapProject) -> (&str, &str, Option<&str>, i64, Option<&MadeF
             t.outcome.as_deref(),
             t.last_activity_at,
             t.made.first(),
+            t.changed,
         ),
         None => (
             &project.lead_thread_id,
@@ -215,6 +230,7 @@ fn newest(project: &MapProject) -> (&str, &str, Option<&str>, i64, Option<&MadeF
             project.outcome.as_deref(),
             ended,
             project.made.first(),
+            project.changed,
         ),
     }
 }
@@ -233,7 +249,7 @@ fn all(who: &Who, map: &MissionMap) -> Vec<(String, News)> {
     let done = map.profiles.iter().flat_map(|profile| {
         let new = |p: &&MapProject| p.state == MapProjectState::CompleteUnread;
         profile.projects.iter().filter(new).map(|project| {
-            let (thread, title, line, at, made) = newest(project);
+            let (thread, title, line, at, made, changed) = newest(project);
             let news = News {
                 who: who.clone(),
                 name: profile.display_name.clone(),
@@ -243,6 +259,7 @@ fn all(who: &Who, map: &MissionMap) -> Vec<(String, News)> {
                 item: None,
                 answers: Vec::new(),
                 made: made.cloned(),
+                changed,
             };
             (format!("{thread}@{at}"), news)
         })
@@ -523,9 +540,14 @@ fn tell(s: &mut State, news: Vec<News>) {
             id: n.to_string(),
             label: label.clone(),
         });
-        let file = one.made.as_ref().map(|file| Button {
+        let shows = match (&one.made, one.changed) {
+            (Some(file), _) => Some(format!("Open {}", made::short(&file.name))),
+            (None, Some(_)) => Some("See what changed".into()),
+            (None, None) => None,
+        };
+        let file = shows.map(|label| Button {
             id: OPEN.into(),
-            label: format!("Open {}", made::short(&file.name)),
+            label,
         });
         let buttons = buttons.chain(file).collect();
         let (title, body) = (one.title.clone(), one.body.clone());
@@ -634,6 +656,16 @@ pub(crate) fn answered(s: &mut State, tag: &str, button: &str, tx: &mut Tx) -> b
     let Some(Target::One(news)) = target(s, tag) else {
         return false;
     };
+    if button == OPEN
+        && news.made.is_none()
+        && let Some(change) = news.changed
+    {
+        if s.page != Page::Mission {
+            super::open(s);
+        }
+        changes::open(s, &news.thread, change, tx);
+        return true;
+    }
     if let Some(file) = news.made.as_ref().filter(|_| button == OPEN) {
         let here = made::shown_here(file);
         if here && s.page != Page::Mission {

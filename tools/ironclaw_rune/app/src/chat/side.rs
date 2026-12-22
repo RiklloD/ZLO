@@ -73,7 +73,7 @@ mod project;
 mod remote_repo;
 mod routines;
 mod session;
-mod ui;
+pub(crate) mod ui;
 
 pub mod fixtures;
 

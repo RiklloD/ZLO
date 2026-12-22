@@ -18,7 +18,7 @@ use super::digest::{FULL_BYTES, Page, is_working, name_of, page};
 use super::garden::{AWAY, Computer, Garden, Refusal, View};
 use super::kept;
 use super::routines::{RoutineAction, RoutineChange, RoutineList, RoutineRow};
-use super::words::{ago, decision_ref, file_names, kind_word, line, quote, span};
+use super::words::{ago, changed_code, decision_ref, file_names, kind_word, line, quote, span};
 use super::{
     MISSION_PRESENT_TOOL, MISSION_READ_TOOL, MISSION_SCHEDULE_TOOL, MISSION_START_TOOL,
     MISSION_STOP_TOOL, MISSION_TELL_TOOL, MISSION_TIDY_TOOL,
@@ -292,6 +292,14 @@ fn project_text(computer: &Computer, view: &ProjectView, now: Millis) -> String 
             if let Some(said) = task.outcome.as_ref().or(task.live_verb.as_ref()) {
                 out.push_str(&format!(": {}", line(said, 160)));
             }
+        }
+    }
+    if let Some(changed) = view.changed {
+        out.push_str(&format!("\nIt {}.", changed_code(changed)));
+        if changed.mixed {
+            out.push_str(
+                " Another worked in the same folder meanwhile: some of it may be that one's.",
+            );
         }
     }
     if !view.made.is_empty() {

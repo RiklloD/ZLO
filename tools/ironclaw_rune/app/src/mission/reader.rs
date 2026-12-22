@@ -1,15 +1,16 @@
 //! Reading what an agent wrote: a Markdown or text file it handed over, or a
 //! table, set as a page on the pane, over whatever was open there. What it
 //! wrote for a person to read is not handed to an editor that shows its marks.
+//! What it changed in the code stands on the same page (`changes.rs`).
 
 use std::path::{Path, PathBuf};
 
 use rune::{El, TextStyle, Tx, col, el, memo, row, text};
 use rune_kit::{Kit, Markdown};
-use zlo_client::mission::MadeFile;
+use zlo_client::mission::{CodeChange, MadeFile};
 
 use super::pane::{self, Face, GUTTER, WORD_PAD, word};
-use super::{made, optics, tables};
+use super::{changes, made, optics, sheet, tables};
 use crate::chat::flow;
 use crate::state::State;
 
@@ -18,21 +19,54 @@ const MOST: usize = 256 * 1024;
 
 pub struct Reading {
     thread: String,
-    file: MadeFile,
-    page: Page,
+    subject: Subject,
+    pub(super) page: Page,
+    /// Its project's sheet was brought along for the field to answer in, and
+    /// goes with it.
+    brought: bool,
 }
 
-enum Page {
+/// What is being read.
+#[derive(Clone, PartialEq)]
+pub(super) enum Subject {
+    File(MadeFile),
+    /// What the thread's last turn changed in the code.
+    Change(CodeChange),
+}
+
+impl Subject {
+    fn name(&self) -> String {
+        match self {
+            Self::File(file) => file.name.clone(),
+            Self::Change(change) => changes::title(*change),
+        }
+    }
+
+    /// Stays with it, and so does what is built from it.
+    fn key(&self, thread: &str) -> String {
+        match self {
+            Self::File(file) => file.path.clone(),
+            Self::Change(_) => format!("change-{thread}"),
+        }
+    }
+}
+
+pub(super) enum Page {
     Loading,
     /// The words, and whether there are more than these.
     Read(String, bool),
+    /// The change, and whether there is more of it.
+    Change(Box<rune_kit::diff::DiffState>, bool),
     Failed(String),
 }
 
 impl Reading {
     /// It takes more room than prose does.
     pub(super) fn is_wide(&self) -> bool {
-        is_table(&self.file.name)
+        match &self.subject {
+            Subject::File(file) => is_table(&file.name),
+            Subject::Change(_) => true,
+        }
     }
 }
 
@@ -50,40 +84,57 @@ pub(super) fn takes(file: &MadeFile) -> bool {
     is_table(&file.name) || is_one_of(&file.name, &["md", "markdown", "txt"])
 }
 
-/// Open `file`, which `thread` made, over what the pane shows.
-pub(super) fn open(s: &mut State, thread: &str, file: &MadeFile, tx: &mut Tx) {
+/// Put `subject`, from `thread`, on the pane, over what it shows: [`land`]
+/// brings the words of it.
+pub(super) fn show(s: &mut State, thread: &str, subject: Subject, tx: &mut Tx) {
     tx.animated();
     s.mission.toast = None;
     s.mission.drawer = None;
     super::bar::rest(s);
+    close(s);
+    let brought = sheet::bring(s, thread);
     s.mission.reading = Some(Reading {
         thread: thread.to_string(),
-        file: file.clone(),
+        subject,
         page: Page::Loading,
+        brought,
     });
+}
+
+/// Open `file`, which `thread` made.
+pub(super) fn open(s: &mut State, thread: &str, file: &MadeFile, tx: &mut Tx) {
+    show(s, thread, Subject::File(file.clone()), tx);
     if s.fixture {
         return;
     }
     if let Some(path) = made::at(s, thread, file) {
-        return read(s, file.clone(), path);
+        return read(s, thread, file.clone(), path);
     }
-    let of = file.clone();
+    let (from, of) = (thread.to_string(), file.clone());
     made::fetch(s, thread, file, move |s, got, tx| match got {
-        Ok(path) => read(s, of, path),
-        Err(why) => land(s, &of, Page::Failed(why), tx),
+        Ok(path) => read(s, &from, of, path),
+        Err(why) => land(s, &from, &Subject::File(of), Page::Failed(why), tx),
     });
 }
 
-fn read(s: &State, file: MadeFile, path: PathBuf) {
+fn read(s: &State, thread: &str, file: MadeFile, path: PathBuf) {
+    let (thread, subject) = (thread.to_string(), Subject::File(file));
     crate::jobs::blocking(
         s,
         move || words_of(&path),
-        move |s, page, tx| land(s, &file, page, tx),
+        move |s, words, tx| {
+            let page = match words {
+                Ok((words, more)) => Page::Read(words, more),
+                Err(why) => Page::Failed(why),
+            };
+            land(s, &thread, &subject, page, tx);
+        },
     );
 }
 
-/// The start of a text file. Blocking.
-fn words_of(path: &Path) -> Page {
+/// The start of a text file, and whether there is more; else why not.
+/// Blocking.
+fn words_of(path: &Path) -> Result<(String, bool), String> {
     use std::io::Read as _;
     let mut bytes = Vec::new();
     let table = is_table(&path.to_string_lossy());
@@ -91,10 +142,10 @@ fn words_of(path: &Path) -> Page {
         .and_then(|f| f.take(MOST as u64 + 1).read_to_end(&mut bytes).map(|_| ()));
     match got {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            Page::Failed("It is not there any more.".into())
+            Err("It is not there any more.".into())
         }
-        Err(e) => Page::Failed(format!("It could not be read: {e}.")),
-        Ok(()) if bytes.contains(&0) => Page::Failed("It holds no text.".into()),
+        Err(e) => Err(format!("It could not be read: {e}.")),
+        Ok(()) if bytes.contains(&0) => Err("It holds no text.".into()),
         Ok(()) => {
             let more = bytes.len() > MOST;
             bytes.truncate(MOST);
@@ -106,15 +157,17 @@ fn words_of(path: &Path) -> Page {
                 let whole = words.rfind('\n').filter(|_| more);
                 let words = whole.map_or(words, |end| &words[..end]); // safety: at an ASCII mark
                 let (table, left_out) = tables::markdown(words);
-                return Page::Read(table, more || left_out);
+                return Ok((table, more || left_out));
             }
-            Page::Read(words.to_string(), more)
+            Ok((words.to_string(), more))
         }
     }
 }
 
-fn land(s: &mut State, file: &MadeFile, page: Page, tx: &mut Tx) {
-    if let Some(reading) = s.mission.reading.as_mut().filter(|r| &r.file == file) {
+/// `page` is what `subject` holds, if it is still what is read.
+pub(super) fn land(s: &mut State, thread: &str, subject: &Subject, page: Page, tx: &mut Tx) {
+    let here = |r: &&mut Reading| r.thread == thread && &r.subject == subject;
+    if let Some(reading) = s.mission.reading.as_mut().filter(here) {
         tx.animated();
         reading.page = page;
     }
@@ -129,7 +182,22 @@ pub(super) fn say(s: &mut State, words: &str) {
 
 /// Put it away: what it lay over is there again.
 pub(super) fn close(s: &mut State) -> bool {
-    s.mission.reading.take().is_some()
+    let Some(reading) = s.mission.reading.take() else {
+        return false;
+    };
+    if reading.brought {
+        // The garden stays where it was when this was opened.
+        let selected = s.mission.selected.take();
+        sheet::close(s);
+        s.mission.selected = selected;
+    }
+    true
+}
+
+/// Words about it were sent: its project's sheet comes forward and shows
+/// what is made of them.
+pub(super) fn answered(s: &mut State) {
+    s.mission.reading = None;
 }
 
 /// The type of a page: read at length, under headings that can be found
@@ -176,9 +244,11 @@ fn page(s: &State, reading: &Reading, k: &Kit) -> El {
         Page::Loading => note("Opening it.".into()),
         Page::Failed(why) => note(why.clone()),
         Page::Read(words, _) if words.trim().is_empty() => note("Nothing is written in it.".into()),
+        // Set by itself, as high as the pane.
+        Page::Change(..) => el(),
         Page::Read(words, more) => {
-            let plain = is_one_of(&reading.file.name, &["txt"]);
-            let key = format!("mc-read-{}", reading.file.path);
+            let plain = is_one_of(&reading.subject.name(), &["txt"]);
+            let key = format!("mc-read-{}", reading.subject.key(&reading.thread));
             let width = pane::width(s).to_bits();
             let size = s.prefs.ui_font_size.to_bits();
             let version = (words.as_str(), s.palette_rev, size, width);
@@ -222,7 +292,7 @@ pub(super) fn view(s: &State, k: &Kit) -> Option<Face> {
         }
         None => el(),
     };
-    let tall = pane::covers(s) || matches!(reading.page, Page::Read(..));
+    let tall = pane::covers(s) || matches!(reading.page, Page::Read(..) | Page::Change(..));
     let head = col()
         .key("mc-read-head")
         .w_full()
@@ -233,44 +303,65 @@ pub(super) fn view(s: &State, k: &Kit) -> Option<Face> {
         .gap(12.)
         .child(pane::head(place, pane::close(s, "mc-read-close")))
         .child(
-            text(reading.file.name.clone())
+            text(reading.subject.name())
                 .key("mc-read-name")
                 .font(optics::line())
                 .color(p.text_muted)
                 .w_full()
                 .truncate(),
         );
-    let body = col()
-        .key("mc-read-body")
-        .w_full()
-        .px(GUTTER)
-        .pt(10.)
-        .pb(28.)
-        .child(page(s, reading, k));
-    let body = pane::scroll("mc-read-scroll", body);
-    let body = if tall { body.grow(1.) } else { body };
-    let (thread, file) = (reading.thread.clone(), reading.file.clone());
-    let foot =
-        row()
+    let body = match (&reading.page, &reading.subject) {
+        (Page::Change(diff, cut), Subject::Change(change)) => {
+            changes::view(s, *change, diff, *cut, k)
+        }
+        _ => {
+            let body = col()
+                .key("mc-read-body")
+                .w_full()
+                .px(GUTTER)
+                .pt(10.)
+                .pb(28.)
+                .child(page(s, reading, k));
+            let body = pane::scroll("mc-read-scroll", body);
+            if tall { body.grow(1.) } else { body }
+        }
+    };
+    let foot = match &reading.subject {
+        Subject::File(file) => {
+            let (thread, file) = (reading.thread.clone(), file.clone());
+            Some(word(s, "mc-read-app", "Open in its app").on_press(
+                move |s: &mut State, tx: &mut Tx| made::open_in_app(s, &thread, &file, tx),
+            ))
+        }
+        Subject::Change(_) => None,
+    };
+    // What is wrong with it is said where it is seen.
+    let behind = s.mission.sheet.as_ref().and_then(|x| x.thread.as_deref());
+    let field = (behind == Some(reading.thread.as_str()))
+        .then(|| sheet::field(s, "What should be different?"))
+        .flatten();
+    let foot = (field.is_some() || foot.is_some()).then(|| {
+        col()
             .key("mc-read-foot")
             .w_full()
-            .px(GUTTER - WORD_PAD)
-            .pt(4.)
-            .pb(12.)
-            .child(word(s, "mc-read-app", "Open in its app").on_press(
-                move |s: &mut State, tx: &mut Tx| made::open_in_app(s, &thread, &file, tx),
-            ));
+            .px(GUTTER)
+            .pt(10.)
+            .pb(if foot.is_some() { 12. } else { 16. })
+            .gap(8.)
+            .children(field)
+            .children(foot.map(|word| row().mx(-WORD_PAD).child(word)))
+    });
     let content = col()
         .key("mc-read")
         .w_full()
         .shrink()
         .min_h(0.)
-        .label(format!("Reading {}", reading.file.name))
+        .label(format!("Reading {}", reading.subject.name()))
         .child(head)
         .child(body)
-        .child(foot);
+        .children(foot);
     Some(Face {
-        key: format!("read-{}", reading.file.path),
+        key: format!("read-{}", reading.subject.key(&reading.thread)),
         tall,
         body: if tall { content.h_full() } else { content },
     })
@@ -288,21 +379,18 @@ mod tests {
             std::fs::write(&path, bytes).expect("written");
             words_of(&path)
         };
-        assert!(matches!(put("a.md", b"# Beds"), Page::Read(w, false) if w == "# Beds"));
+        assert!(matches!(put("a.md", b"# Beds"), Ok((w, false)) if w == "# Beds"));
         let long = "\u{e9}".repeat(MOST);
-        let Page::Read(words, true) = put("long.md", long.as_bytes()) else {
+        let Ok((words, true)) = put("long.md", long.as_bytes()) else {
             panic!("the start of it");
         };
         assert!(words.len() <= MOST && words.chars().all(|c| c == '\u{e9}'));
         let row = "1234,5678\n".repeat(MOST / 8);
-        let Page::Read(table, true) = put("long.csv", row.as_bytes()) else {
+        let Ok((table, true)) = put("long.csv", row.as_bytes()) else {
             panic!("the start of it");
         };
         assert!(table.lines().skip(2).all(|l| l == "| 1234 | 5678 |"));
-        assert!(matches!(put("b.txt", b"a\0b"), Page::Failed(_)));
-        assert!(matches!(
-            words_of(&dir.path().join("gone.md")),
-            Page::Failed(_)
-        ));
+        assert!(matches!(put("b.txt", b"a\0b"), Err(_)));
+        assert!(matches!(words_of(&dir.path().join("gone.md")), Err(_)));
     }
 }

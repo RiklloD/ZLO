@@ -1,11 +1,13 @@
 //! What is going on everywhere, on every computer: what waits on the
 //! person, what broke, what has something new to read, what is running.
 
-use zlo_client::mission::{AttentionItem, AttentionKind, MadeFile, MapProjectState, MapTaskState};
+use zlo_client::mission::{
+    AttentionItem, AttentionKind, CodeChange, MadeFile, MapProjectState, MapTaskState,
+};
 
 use crate::mission::model::NodeId;
 use crate::mission::sky::Sign;
-use crate::mission::{made, queue, words};
+use crate::mission::{changes, made, queue, words};
 use crate::state::State;
 
 /// One thing going on.
@@ -20,6 +22,8 @@ pub struct Thing {
     pub since: Option<i64>,
     /// The documents it hands over, and the thread that made them.
     pub made: Option<(String, Vec<MadeFile>)>,
+    /// What it changed in the code, and the thread that did.
+    pub changed: Option<(String, CodeChange)>,
     /// The question it stands for: a press goes to that one.
     pub ask: Option<AttentionItem>,
 }
@@ -56,6 +60,7 @@ pub fn groups(s: &State) -> Vec<(Sign, Vec<Thing>)> {
                 .or_else(|| Some(queue::headline(s, &stack))),
             since: stack.iter().map(|a| a.raised_at).min(),
             made: None,
+            changed: None,
             ask: Some(first.clone()),
         };
         if stopped { &mut broken } else { &mut asks }.push(thing);
@@ -72,11 +77,17 @@ pub fn groups(s: &State) -> Vec<(Sign, Vec<Thing>)> {
                 said,
                 since,
                 made: None,
+                changed: None,
                 ask: None,
             };
             let handed = |id: NodeId, thing: Thing| {
                 let made = made::of(s, &id).map(|(t, made)| (t.to_string(), made.to_vec()));
-                Thing { made, ..thing }
+                let changed = changes::of(s, &id).map(|(t, c)| (t.to_string(), c));
+                Thing {
+                    made,
+                    changed,
+                    ..thing
+                }
             };
             // A finished project speaks for its tasks.
             let finished = project.state == MapProjectState::CompleteUnread;

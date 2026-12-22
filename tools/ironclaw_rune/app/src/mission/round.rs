@@ -19,7 +19,7 @@ use zlo_client::mission::{
 
 use super::asking::{self, PLATE_H, Weight};
 use super::model::NodeId;
-use super::{bar, made, nova, optics, phrase, pictures, queue, sheet, stage, talk, words};
+use super::{bar, changes, made, nova, optics, phrase, pictures, queue, sheet, stage, talk, words};
 use crate::chat::side::browser;
 use crate::state::State;
 
@@ -520,11 +520,13 @@ fn page(s: &State, id: &NodeId) -> Option<(String, String)> {
 }
 
 /// What there is to look at itself: the first document the result hands
-/// over, else the first page it points at.
+/// over, else the first page it points at, else what it changed in the code.
 fn shown(s: &State, id: &NodeId) -> Option<String> {
     let file = made::of(s, id).and_then(|(_, made)| made.first());
     file.map(|f| made::short(&f.name))
         .or_else(|| page(s, id).map(|(name, _)| name))
+        .map(|name| format!("Open {name}"))
+        .or_else(|| changes::of(s, id).map(|_| "See what changed".into()))
 }
 
 /// Open that (`O`).
@@ -535,10 +537,15 @@ pub(super) fn look(s: &mut State, tx: &mut Tx) -> bool {
         made::open(s, &thread, &file, tx);
         return true;
     }
-    let Some((_, url)) = telling(s).and_then(|id| page(s, id)) else {
+    if let Some((_, url)) = telling(s).and_then(|id| page(s, id)) {
+        super::desk::open_page(s, url, tx);
+        return true;
+    }
+    let change = telling(s).and_then(|id| changes::of(s, id));
+    let Some((thread, change)) = change.map(|(t, c)| (t.to_string(), c)) else {
         return false;
     };
-    super::desk::open_page(s, url, tx);
+    changes::open(s, &thread, change, tx);
     true
 }
 
@@ -734,8 +741,7 @@ pub(super) fn view(s: &State, width: f32) -> Vec<El> {
             Weight::Primary,
             next,
         ));
-        if let Some(name) = shown(s, id) {
-            let label = format!("Open {name}");
+        if let Some(label) = shown(s, id) {
             plates = plates.child(act(s, "mc-round-look", label, "O", Weight::Plain, look));
         }
         plates = plates

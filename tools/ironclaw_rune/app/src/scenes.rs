@@ -558,6 +558,15 @@ pub const SCENES: &[Scene] = &[
     ("mission-round", crate::mission::chrome_scenes::round),
     ("mission-look", crate::mission::chrome_scenes::look),
     ("mission-table", crate::mission::chrome_scenes::table),
+    ("mission-change", crate::mission::chrome_scenes::change),
+    ("mission-change-light", |s| {
+        crate::mission::chrome_scenes::change(s);
+        light_theme(s);
+    }),
+    (
+        "mission-changed",
+        crate::mission::chrome_scenes::with_change,
+    ),
     ("mission-read", crate::mission::chrome_scenes::read),
     ("mission-read-light", |s| {
         crate::mission::chrome_scenes::read(s);
