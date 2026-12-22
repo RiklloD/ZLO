@@ -217,6 +217,35 @@ fn nothing_is_said_in_front_of_the_garden_or_when_asked_to_be_quiet() {
 }
 
 #[test]
+fn what_came_in_as_the_person_turned_away_is_told() {
+    let leave = |rt: &mut Runtime<State>| {
+        rt.update(|s, tx| crate::workspace::window_focus(s, false, tx));
+        rt.frame(TICK);
+    };
+    let mut rt = away();
+    rt.state.workspace.window_active = true;
+    next(&mut rt, |map| map.attention = vec![undated()]);
+    assert!(posted(&rt).is_empty(), "it is in front of them");
+    leave(&mut rt);
+    assert_eq!(posted(&rt).len(), 1);
+    // Once is enough.
+    rt.state.workspace.window_active = true;
+    leave(&mut rt);
+    assert_eq!(posted(&rt).len(), 1);
+
+    // What they answered before they went is over.
+    let mut rt = away();
+    rt.state.workspace.window_active = true;
+    next(&mut rt, |map| map.attention = vec![undated()]);
+    rt.update(|s, _| {
+        let asked = undated().source_ref;
+        s.mission.store.drop_attention(&asked);
+    });
+    leave(&mut rt);
+    assert!(posted(&rt).is_empty());
+}
+
+#[test]
 fn an_answer_that_did_not_get_through_is_said_where_the_person_is() {
     let mut rt = away();
     rt.update(|s, _| {

@@ -218,6 +218,16 @@ pub(super) fn put_aside(s: &mut State) {
     }
 }
 
+/// The line goes away with what is on it, unless an answer is being written
+/// there: something else has a line of its own now.
+pub(super) fn rest(s: &mut State) {
+    if s.mission.queue.writing.is_none() {
+        s.mission.bar.input.focused = false;
+        s.mission.bar.choosing = false;
+        s.mission.bar.dismissed = true;
+    }
+}
+
 /// The answer was given or given up: the draft is back, tucked away.
 fn take_back(s: &mut State) {
     let bar = &mut s.mission.bar;

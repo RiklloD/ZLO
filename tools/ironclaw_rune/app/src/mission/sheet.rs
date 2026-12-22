@@ -102,6 +102,9 @@ fn show(s: &mut State, thread_id: &str, title: String, past: Option<MissionLedge
         work: false,
         past,
     });
+    // The sheet has a line of its own: the one at the foot of the garden,
+    // open for something else, is put away with what is on it.
+    super::bar::rest(s);
     if live::runs_on(s, thread_id).is_some() {
         afar::open(s, thread_id);
     } else {

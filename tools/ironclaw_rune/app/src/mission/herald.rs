@@ -41,6 +41,8 @@ const LABEL_MAX: usize = 26;
 const SAYABLE: usize = 40;
 /// Notifications that can still be pressed.
 const KEPT: usize = 64;
+/// What came in this shortly before the person turned away was not taken in.
+const GLIMPSED: Duration = Duration::from_secs(4);
 /// What every tag of this file starts with.
 const TAG: &str = "garden:";
 
@@ -93,6 +95,8 @@ pub struct Herald {
     /// stands when it is done is about the run before.
     before: HashMap<String, Option<String>>,
     unwritten: Vec<Unwritten>,
+    /// What came in before the person's eyes, and when.
+    glimpsed: Vec<(Instant, String, News)>,
     notices: Vec<Notice>,
     targets: Vec<(String, Target)>,
     count: u64,
@@ -111,6 +115,7 @@ pub(super) fn rested(s: &mut State) {
     let h = &mut s.mission.herald;
     h.known.clear();
     h.unwritten.clear();
+    h.glimpsed.clear();
 }
 
 /// A name and what follows it, or the name alone when that is too long.
@@ -275,9 +280,14 @@ pub(super) fn heard(s: &mut State, who: &Who, tx: &mut Tx) {
     let waited = |h: &[Unwritten], id: &str| h.iter().any(|u| u.whose == whose && u.id == id);
     let mut ready = Vec::new();
     let mut unwritten = Vec::new();
+    h.glimpsed.retain(|(at, ..)| at.elapsed() < GLIMPSED);
     for (id, news) in found {
         let fresh = known.insert(id.clone());
         let was_waiting = waited(&h.unwritten, &id);
+        if front && fresh {
+            h.glimpsed.push((Instant::now(), id, news));
+            continue;
+        }
         if front || !(fresh || was_waiting) {
             continue;
         }
@@ -301,6 +311,41 @@ pub(super) fn heard(s: &mut State, who: &Who, tx: &mut Tx) {
     h.unwritten.append(&mut unwritten);
     h.before.extend(working);
     tell(s, ready);
+}
+
+/// The person turned away: what came in the moment before, and still stands,
+/// is told as if they had been gone already.
+pub(crate) fn turned_away(s: &mut State) {
+    let glimpsed = std::mem::take(&mut s.mission.herald.glimpsed);
+    let mut ready = Vec::new();
+    for (at, id, news) in glimpsed {
+        let Some(map) = live::map_of(s, &news.who) else {
+            continue;
+        };
+        // As the map has it now: a result's line may be written meanwhile.
+        let now = all(&news.who, map).into_iter().find(|(i, _)| *i == id);
+        if let Some((_, news)) = now
+            && at.elapsed() < GLIMPSED
+            && stands(s, &news)
+        {
+            ready.push(news);
+        }
+    }
+    tell(s, ready);
+}
+
+/// Whether the person has neither answered nor read it.
+fn stands(s: &State, news: &News) -> bool {
+    let store = &s.mission.store;
+    match &news.item {
+        Some(item) => {
+            let mut all = store.map.attention.iter();
+            all.any(|a| a.source_ref == item.source_ref)
+        }
+        None => store
+            .locate(&news.thread)
+            .is_some_and(|(_, project)| project.state == MapProjectState::CompleteUnread),
+    }
 }
 
 /// Whether a result's line is there, and about this run.

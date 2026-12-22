@@ -32,6 +32,8 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "a52e8c7dd19d16324fb24
 # ships it, so motion can be tuned in the installed app.
 rune-knobs = { git = "https://github.com/anomalyco/rune", rev = "a52e8c7dd19d16324fb24881d7748cc143f124d5", features = ["panel"] }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "a52e8c7dd19d16324fb24881d7748cc143f124d5", features = ["markdown", "mermaid", "math"] }
+# System notifications on Linux; macOS has its own (`alerts/macos.rs`).
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "a52e8c7dd19d16324fb24881d7748cc143f124d5" }
 # Restart to install (`install_app.sh`): the new build's own `zlo --apply-update`
 # waits for the old ZLO to quit, swaps the bundles in one rename, starts the
 # new one and puts the old one back if it never draws a frame. Only the macOS

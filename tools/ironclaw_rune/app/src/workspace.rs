@@ -600,6 +600,9 @@ pub fn open_run_logs(s: &mut State, run: String) {
 /// `App::on_focus`: the window became key or lost it.
 pub fn window_focus(s: &mut State, focused: bool, tx: &mut Tx) {
     s.workspace.window_active = focused;
+    if !focused && s.page == Page::Mission {
+        crate::mission::herald::turned_away(s);
+    }
     // Key watchers rest in the back without Accessibility (`voice::ptt`).
     if !s.fixture {
         crate::voice::window_focus(focused);

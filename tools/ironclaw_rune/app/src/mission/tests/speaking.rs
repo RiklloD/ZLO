@@ -164,3 +164,21 @@ fn classic_does_not_take_novas_thread_for_a_chat() {
     assert_ne!(hosted(&rt.state).as_deref(), Some("nova"));
     assert_ne!(rt.state.page, crate::state::Page::Mission);
 }
+
+/// One place to write at a time: a sheet has its own line, and coming back
+/// to the conversation the words begun there are still on its line.
+#[test]
+fn a_sheet_opened_from_the_conversation_is_the_only_place_to_write() {
+    let mut rt = runtime(calm);
+    typed(&mut rt, "/");
+    typed(&mut rt, "And then");
+    assert!(rt.state.mission.bar.input.focused);
+    rt.update(|s, tx| super::super::open_node(s, &project("club-sponsors"), tx));
+    land(&mut rt);
+    assert!(rt.state.mission.sheet.is_some());
+    assert!(!rt.state.mission.bar.input.focused);
+    assert!(!shown(&rt, "mc-bar-input"), "no second line under the sheet");
+    key(&mut rt, Key::Escape);
+    land(&mut rt);
+    assert_eq!(rt.state.mission.bar.input.text, "And then");
+}
