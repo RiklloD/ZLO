@@ -773,8 +773,12 @@ impl Transcript {
         };
         let detail = tool_detail(field("output_summary"), field("input_summary"));
         // A card the stream drew keeps its place; the stored row settles it
-        // when the stream missed the completion.
+        // when the stream missed the completion. The stream may have brought
+        // it late: it ran no later than it was stored.
         if let Some(entry) = self.live.get_mut(&key) {
+            if let Some(at) = m.created_at {
+                entry.at = entry.at.min(at.timestamp_millis());
+            }
             if let Live::Tool {
                 detail: old_detail,
                 status: old_status,
@@ -1934,10 +1938,6 @@ impl Transcript {
                 continue;
             }
             let key = self.key_of_message(&message.message_id);
-            if message.kind == MessageKind::User && is_delegated_result(&text) {
-                rows.push(Row::Delegated { key });
-                continue;
-            }
             match message.kind {
                 MessageKind::User => {
                     let uploads = message
@@ -2004,11 +2004,12 @@ impl Transcript {
                                 .is_some_and(|m| m != r && !started_runs.contains(m));
                             let over = self.settled.contains(r)
                                 || self.runs.get(r).is_some_and(|s| is_terminal(&s.status));
+                            // One already drawn up to its answer is over too:
+                            // what is left of it was only seen late.
                             let ended_earlier = starts_other_run
-                                && over
                                 && active != Some(r)
                                 && started_runs.contains(r)
-                                && !durable_reply_runs.contains(r);
+                                && (split.contains(run) || over && !durable_reply_runs.contains(r));
                             let before: Vec<&str> = keys
                                 .iter()
                                 .copied()
@@ -2026,9 +2027,14 @@ impl Transcript {
                             }
                         }
                     }
+                    let run = message.turn_run_id.as_deref();
+                    if is_delegated_result(&text) {
+                        started_runs.extend(run);
+                        rows.push(Row::Delegated { key });
+                        continue;
+                    }
                     let queued = message.status == MessageStatus::Queued;
                     let rejected = message.status == MessageStatus::RejectedBusy;
-                    let run = message.turn_run_id.as_deref();
                     // A run's later message of the person's is a steer; the
                     // native loop marks only unread ones (`queued`), so a
                     // read one is known by its run. Not one that the turn

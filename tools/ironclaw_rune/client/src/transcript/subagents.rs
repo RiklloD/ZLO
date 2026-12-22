@@ -451,6 +451,62 @@ mod tests {
         ]));
     }
 
+    /// The stream can bring a quick call after its turn's answer is stored.
+    /// It stood under everything, below the answers of later turns too.
+    #[test]
+    fn a_call_seen_after_its_turns_answer_still_stands_above_it() {
+        let call = |status: &str| {
+            let body = json!({
+                "version": 1, "invocation_id": "1", "capability_id": "builtin.t3_delegate",
+                "status": status, "output_preview": "{\"taskId\":\"a\"}",
+            });
+            message(
+                "p1",
+                2,
+                "capability_display_preview",
+                "run-1",
+                1_400,
+                &body.to_string(),
+            )
+        };
+        for stored in [true, false] {
+            let mut t = Transcript::default();
+            // Stamped with the clock: long after every stored row here.
+            t.upsert_tool(
+                "1".into(),
+                Some("run-1".into()),
+                "t3_delegate".into(),
+                None,
+                ToolStatus::Completed,
+            );
+            let mut messages = vec![
+                message("u1", 1, "user", "run-1", 1_000, "Hand it over"),
+                message("a1", 3, "assistant", "run-1", 1_500, "Handed over."),
+                message(
+                    "d1",
+                    4,
+                    "user",
+                    "run-2",
+                    9_000,
+                    "Delegated work finished. Use it.",
+                ),
+                message("a2", 5, "assistant", "run-2", 9_500, "It is done."),
+            ];
+            if stored {
+                messages.insert(1, call("completed"));
+            }
+            t.set_timeline(page(messages));
+            t.set_tasks(vec![task("a", Some("run-1"), 1_300, "completed")]);
+            let want = if stored {
+                vec!["msg:u1", "subagent:a", "msg:a1", "msg:d1", "msg:a2"]
+            } else {
+                // When it ran is not known: with its own turn all the same.
+                vec!["msg:u1", "msg:a1", "subagent:a", "msg:d1", "msg:a2"]
+            };
+            assert_eq!(keys(&t.rows()), want, "stored: {stored}");
+        }
+    }
+
     #[test]
     fn a_task_without_a_call_goes_above_its_turns_answer_and_old_tasks_find_their_turn() {
         let mut t = Transcript::default();
