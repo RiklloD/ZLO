@@ -54,6 +54,15 @@ fn pressed(r: &Reading<'_>) -> Vec<String> {
     out.into_iter().map(|(_, words)| words).collect()
 }
 
+/// The person's words that wait for it.
+fn held(s: &State, key: &str) -> Option<String> {
+    match crate::mission::held::count(s, key) {
+        0 => None,
+        1 => Some("Your message goes out".into()),
+        n => Some(format!("Your {n} messages go out")),
+    }
+}
+
 /// The one sentence for how it is.
 fn sentence(s: &State, m: &Machine<'_>, reading: Option<&Reading<'_>>) -> String {
     if let Some(reading) = reading {
@@ -71,8 +80,14 @@ fn sentence(s: &State, m: &Machine<'_>, reading: Option<&Reading<'_>>) -> String
         }
         EnvState::Connected => "Asking how it is".into(),
         EnvState::Connecting => "Connecting".into(),
-        EnvState::Silent => "It isn't answering. It goes on here as soon as it is back.".into(),
-        EnvState::Asleep => "Asleep. It is back here as soon as it wakes.".into(),
+        EnvState::Silent => match held(s, &m.key) {
+            Some(what) => format!("It isn't answering. {what} as soon as it is back."),
+            None => "It isn't answering. It goes on here as soon as it is back.".into(),
+        },
+        EnvState::Asleep => match held(s, &m.key) {
+            Some(what) => format!("Asleep. {what} as soon as it wakes."),
+            None => "Asleep. It is back here as soon as it wakes.".into(),
+        },
         EnvState::Saved => "Not connected yet".into(),
         EnvState::Blocked(_) => machines::why(m).unwrap_or_else(|| "Not connected".into()),
     }

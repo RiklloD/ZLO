@@ -101,6 +101,8 @@ pub enum Request {
     },
     /// A message into a thread from the bar.
     Message {
+        /// The gateway takes one id once, however often it is sent.
+        id: String,
         thread_id: String,
         text: String,
     },
@@ -215,7 +217,9 @@ fn source_of<'a>(s: &'a mut State, who: &Who) -> &'a mut Source {
 /// what happens (`herald.rs`).
 fn listening(s: &State) -> bool {
     let told = s.prefs.mission_home && !crate::workspace::window_active(s);
-    (s.page == Page::Mission || told)
+    // Words that wait for a computer need to hear it come back.
+    let holds = !s.prefs.mission_held.is_empty();
+    (s.page == Page::Mission || told || holds)
         && !s.fixture
         && matches!(s.conn, Conn::Ready)
         && s.rt.backend.is_some()
@@ -620,6 +624,7 @@ fn fetch(s: &mut State, who: &Who) {
                 super::herald::heard(s, &from, tx);
                 remerge(s);
                 pay(s, &from);
+                super::held::go_out(s, &from);
                 if from.is_some() {
                     super::afar::read(s);
                 }
@@ -1156,18 +1161,34 @@ pub fn send(s: &mut State, request: Request) {
                 settled(s, asked, result, tx);
             },
         ),
-        Request::Message { thread_id, text } => ask(
-            s,
-            &who,
-            move |c| async move {
-                c.send_message(&channel, &thread_id, &text, Vec::new())
-                    .await
-            },
-            move |s, result, tx| {
-                super::afar::sent(s, asked.thread().unwrap_or_default(), result.as_ref().ok());
-                settled(s, asked, result, tx);
-            },
-        ),
+        Request::Message {
+            id,
+            thread_id,
+            text,
+        } => {
+            let there = who.clone();
+            let (sent_as, words) = (id.clone(), text.clone());
+            ask(
+                s,
+                &who,
+                move |c| async move { c.send_words(&channel, &thread_id, &text, id).await },
+                move |s, result, tx| {
+                    let thread = asked.thread().unwrap_or_default().to_string();
+                    super::afar::sent(s, &thread, result.as_ref().ok());
+                    let unanswered = result.as_ref().is_err_and(ClientError::is_unanswered);
+                    let arrived = (!unanswered).then_some(result.is_ok());
+                    if unanswered && there.is_some() {
+                        // Its computer went away: the words wait for it.
+                        tx.animated();
+                        super::held::keep(s, sent_as.clone(), &thread, words);
+                        super::held::went(s, &there, &sent_as, None);
+                        return;
+                    }
+                    super::held::went(s, &there, &sent_as, arrived);
+                    settled(s, asked, result, tx);
+                },
+            );
+        }
     }
 }
 
@@ -1196,6 +1217,7 @@ pub fn take(s: &mut State, who: Who, label: &str, reachable: bool, map: MissionM
     remerge(s);
     if reachable {
         pay(s, &who);
+        super::held::go_out(s, &who);
     }
 }
 

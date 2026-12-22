@@ -349,12 +349,19 @@ pub fn submit(s: &mut State, tx: &mut Tx) {
             );
         }
         Address::Task { thread_id, title } => {
+            let id = zlo_client::client_action_id();
+            if let Some(name) = super::held::waits_for(s, &thread_id) {
+                super::held::keep(s, id, &thread_id, words);
+                super::say(s, format!("{title} hears it when {name} is back."), tx);
+                return;
+            }
             super::say(s, format!("{title} has your words."), tx);
             // Its chat is the sheet's: the message takes the chat's own
             // path (a steer while a turn runs, queued or a new turn if not).
             let open = s.chat.as_ref().is_some_and(|c| c.thread_id == thread_id);
             #[cfg(test)]
             s.mission.live.sent.push(Request::Message {
+                id: String::new(),
                 thread_id: thread_id.clone(),
                 text: words.clone(),
             });
@@ -364,6 +371,7 @@ pub fn submit(s: &mut State, tx: &mut Tx) {
                 live::send(
                     s,
                     Request::Message {
+                        id,
                         thread_id,
                         text: words,
                     },

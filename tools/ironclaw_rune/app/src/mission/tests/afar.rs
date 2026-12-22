@@ -5,7 +5,7 @@ use zlo_client::ClientError;
 use zlo_client::transcript::Row;
 use zlo_client::wire::{SubmitAck, TimelinePage};
 
-use super::super::afar;
+use super::super::{afar, held};
 use super::gateway::linked;
 use super::*;
 
@@ -69,11 +69,13 @@ fn a_linked_computers_answer_is_read_and_answered_in_its_sheet() {
     typed(&mut rt, "And cold?");
     key(&mut rt, Key::Enter);
     rt.frame(TICK);
-    let request = Request::Message {
-        thread_id: THREAD.into(),
-        text: "And cold?".into(),
+    let Some(Request::Message {
+        thread_id, text, ..
+    }) = sent(&rt).last()
+    else {
+        panic!("its words went out");
     };
-    assert_eq!(sent(&rt).last(), Some(&request));
+    assert_eq!((thread_id.as_str(), text.as_str()), (THREAD, "And cold?"));
     assert_eq!(last(&rt), ("And cold?".into(), false));
     assert!(rt.state.mission.sheet.is_some(), "the sheet stays");
 
@@ -119,7 +121,7 @@ fn what_is_not_sent_there_waits_for_the_next_visit() {
 #[test]
 fn a_computer_that_is_away_is_not_asked_and_a_failed_read_says_where_it_is() {
     let rt = opened(false);
-    assert!(!afar::reading(&rt.state) && !shown(&rt, "mc-sheet-field"));
+    assert!(!afar::reading(&rt.state));
 
     let mut rt = opened(true);
     assert!(shown(&rt, "mc-sheet-field"));
@@ -222,4 +224,75 @@ fn history_is_every_computers_and_what_is_picked_from_it_is_asked_there() {
     assert!(matches!(back, Request::Settle(_)));
     let to = super::super::live::asked_of(&rt.state, &back);
     assert!(to.is_some(), "and put back there");
+}
+
+/// The messages for the other computer that went out: id and words.
+fn out(rt: &Runtime<State>) -> Vec<(String, String)> {
+    let messages = sent(rt).iter().filter_map(|r| match r {
+        Request::Message { id, text, .. } => Some((id.clone(), text.clone())),
+        _ => None,
+    });
+    messages.collect()
+}
+
+fn waiting_words(rt: &Runtime<State>) -> Vec<&str> {
+    let held = &rt.state.prefs.mission_held;
+    held.iter().map(|h| h.text.as_str()).collect()
+}
+
+/// A laptop that sleeps used to take no words at all. They wait here, go out
+/// one after the other when it is back, and each only once.
+#[test]
+fn words_for_a_computer_that_is_away_wait_for_it() {
+    let mut rt = opened(false);
+    for words in ["Time it cold too", "And say which disk"] {
+        typed(&mut rt, words);
+        key(&mut rt, Key::Enter);
+    }
+    land(&mut rt);
+    assert_eq!(
+        waiting_words(&rt),
+        ["Time it cold too", "And say which disk"]
+    );
+    assert!(out(&rt).is_empty(), "nobody is there to hear it");
+    assert!(shown(&rt, "mc-held") && rt.state.mission.reply.text.is_empty());
+
+    // It answers again: the first goes, the second once that arrived.
+    linked(&mut rt, true);
+    let went = out(&rt);
+    assert_eq!(went.len(), 1);
+    assert_eq!(went[0].1, "Time it cold too");
+    let who = Some(rt.state.prefs.mission_held[0].computer.clone());
+    // Gone again before it said so: the same words, under the same id.
+    let (id, there) = (went[0].0.clone(), who.clone());
+    rt.update(move |s, _| held::went(s, &there, &id, None));
+    assert_eq!(waiting_words(&rt).len(), 2);
+    linked(&mut rt, true);
+    assert_eq!(out(&rt)[1], went[0], "the gateway takes an id once");
+
+    let (id, there) = (went[0].0.clone(), who.clone());
+    rt.update(move |s, _| held::went(s, &there, &id, Some(true)));
+    assert_eq!(out(&rt)[2].1, "And say which disk");
+    let id = out(&rt)[2].0.clone();
+    rt.update(move |s, _| held::went(s, &who, &id, Some(true)));
+    land(&mut rt);
+    assert!(waiting_words(&rt).is_empty() && !shown(&rt, "mc-held"));
+}
+
+#[test]
+fn waiting_words_can_be_taken_back_and_outlast_a_restart() {
+    let mut rt = opened(false);
+    typed(&mut rt, "Never mind");
+    key(&mut rt, Key::Enter);
+    land(&mut rt);
+    let kept = serde_json::to_value(&rt.state.prefs).expect("prefs");
+    let read: crate::design::prefs::Prefs = serde_json::from_value(kept).expect("read again");
+    assert_eq!(read.mission_held, rt.state.prefs.mission_held);
+    assert_eq!(read.mission_held.len(), 1);
+
+    let id = rt.state.prefs.mission_held[0].id.clone();
+    rt.click(&format!("mc-held-back-{id}"));
+    land(&mut rt);
+    assert!(waiting_words(&rt).is_empty());
+    assert_eq!(rt.state.mission.reply.text, "Never mind");
 }

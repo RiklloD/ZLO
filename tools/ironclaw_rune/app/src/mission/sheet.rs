@@ -140,7 +140,16 @@ fn chat(s: &State) -> Option<&crate::chat::ChatState> {
 
 /// Whether the open sheet's thread can be written to.
 fn hears(s: &State) -> bool {
-    chat(s).is_some() || afar::reachable(s)
+    chat(s).is_some() || afar::reachable(s) || away(s).is_some()
+}
+
+/// The computer the open sheet's thread is on, by name, while it is away:
+/// what is written to it now waits for it. Not an answer: whether it is
+/// still asked for is not known until then.
+fn away(s: &State) -> Option<String> {
+    let thread = s.mission.sheet.as_ref()?.thread.as_deref()?;
+    let name = super::held::waits_for(s, thread)?;
+    (chat(s).is_none() && ask::takes_words(s).is_none()).then_some(name)
 }
 
 /// Put the keys in the open sheet's field, with `typed` as its next
@@ -219,6 +228,7 @@ fn say(s: &mut State, tx: &mut Tx) {
     #[cfg(test)]
     if let Some(thread_id) = s.chat.as_ref().map(|c| c.thread_id.clone()) {
         s.mission.live.sent.push(super::live::Request::Message {
+            id: String::new(),
             thread_id,
             text: words.clone(),
         });
@@ -585,10 +595,11 @@ fn brief(s: &State, f: &Facts, k: &Kit) -> El {
         body = body.child(story);
     }
     body.children(hands(s, thread, f))
+        .children(super::held::view(s, thread))
 }
 
 /// The field to answer or go on in: the thread's own composer.
-fn field(s: &State, hint: &'static str) -> Option<El> {
+fn field(s: &State, hint: &str) -> Option<El> {
     if !hears(s) {
         return None;
     }
@@ -775,6 +786,8 @@ pub(super) fn view(s: &State, k: &Kit) -> Option<Face> {
         Sign::Working | Sign::Asks => "Tell it something",
         _ => "What next?",
     };
+    let later = away(s).map(|name| format!("Tell it when {name} is back"));
+    let hint = later.as_deref().unwrap_or(hint);
     foot = foot.children(field(s, hint)).child(acts(s, sheet, &f));
     let content = col()
         .key("mc-sheet")

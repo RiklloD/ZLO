@@ -139,12 +139,21 @@ pub(super) fn say(s: &mut State, words: String) {
         return;
     };
     s.mission.afar.drafts.remove(&thread_id);
+    let id = zlo_client::client_action_id();
+    if !live::reaches(s, &thread_id) {
+        return super::held::keep(s, id, &thread_id, words);
+    }
     if let Some(told) = s.mission.afar.told.as_mut() {
         told.said = Some(told.transcript.push_pending_user(&words, &[]));
         told.fold();
     }
     let text = words;
-    live::send(s, live::Request::Message { thread_id, text });
+    let request = live::Request::Message {
+        id,
+        thread_id,
+        text,
+    };
+    live::send(s, request);
 }
 
 /// Its computer took the words, or did not: then they stand there no more

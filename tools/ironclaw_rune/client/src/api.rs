@@ -112,10 +112,7 @@ const MAX_RATE_LIMIT_RETRIES: usize = 6;
 
 /// Parse HTTP `Retry-After` (delta-seconds) clamped to a bounded wait, or fall
 /// back to a small exponential backoff.
-pub(crate) fn retry_after_delay(
-    headers: &reqwest::header::HeaderMap,
-    attempt: usize,
-) -> Duration {
+pub(crate) fn retry_after_delay(headers: &reqwest::header::HeaderMap, attempt: usize) -> Duration {
     if let Some(raw) = headers
         .get(reqwest::header::RETRY_AFTER)
         .and_then(|v| v.to_str().ok())
@@ -172,7 +169,8 @@ impl Client {
         &self,
         req: RequestBuilder,
     ) -> Result<T, ClientError> {
-        let resp = Self::send_retrying(req.header(reqwest::header::ACCEPT, "application/json")).await?;
+        let resp =
+            Self::send_retrying(req.header(reqwest::header::ACCEPT, "application/json")).await?;
         let status = resp.status();
         let bytes = resp.bytes().await?;
         if !status.is_success() {
@@ -309,6 +307,33 @@ impl Client {
         attachments: Vec<ProductInboundAttachment>,
         mention_roots: Vec<String>,
     ) -> Result<SubmitAck, ClientError> {
+        let id = client_action_id();
+        self.submit(channel, thread_id, content, attachments, mention_roots, id)
+            .await
+    }
+
+    /// Send `words` under `id`, which the gateway takes once: words whose
+    /// answer never came can be sent again without arriving twice.
+    pub async fn send_words(
+        &self,
+        channel: &str,
+        thread_id: &str,
+        words: &str,
+        id: String,
+    ) -> Result<SubmitAck, ClientError> {
+        self.submit(channel, thread_id, words, Vec::new(), Vec::new(), id)
+            .await
+    }
+
+    async fn submit(
+        &self,
+        channel: &str,
+        thread_id: &str,
+        content: &str,
+        attachments: Vec<ProductInboundAttachment>,
+        mention_roots: Vec<String>,
+        id: String,
+    ) -> Result<SubmitAck, ClientError> {
         // The gateway wants content; an attachments-only send uses the same
         // placeholder as the web UI, which both clients hide again.
         let content = if content.trim().is_empty() && !attachments.is_empty() {
@@ -317,7 +342,7 @@ impl Client {
             content
         };
         let body = ProductSubmitTurnRequest {
-            client_action_id: Some(client_action_id()),
+            client_action_id: Some(id),
             thread_id: Some(thread_id.to_string()),
             content: Some(content.to_string()),
             attachments,

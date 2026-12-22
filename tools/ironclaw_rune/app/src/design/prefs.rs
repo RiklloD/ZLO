@@ -161,6 +161,8 @@ pub struct Prefs {
     /// Mission control: each open project's angle slot on its profile's
     /// ring (project id → slot), kept until the project settles.
     pub mission_slots: std::collections::HashMap<String, usize>,
+    /// Mission control: words that wait for a computer that is away.
+    pub mission_held: Vec<crate::mission::held::Held>,
     /// Mission control: each profile's dial (profile id → one of the ten
     /// dial shapes), taken once and changed only by the person.
     pub mission_dials: std::collections::HashMap<String, usize>,
@@ -229,6 +231,7 @@ impl Default for Prefs {
             profile_sections: Vec::new(),
             mission_seats: Default::default(),
             mission_slots: Default::default(),
+            mission_held: Vec::new(),
             mission_dials: Default::default(),
             mission_sizes: Default::default(),
             mission_home: true,

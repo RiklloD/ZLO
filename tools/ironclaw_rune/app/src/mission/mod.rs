@@ -43,6 +43,7 @@ pub mod desk;
 mod drawer;
 pub mod fixtures;
 pub mod glaze;
+pub mod held;
 pub(crate) mod herald;
 mod index;
 mod input;
@@ -125,6 +126,8 @@ pub struct MissionState {
     /// The sign-in just pressed: its page opens once its thread has the
     /// link.
     pub signing_in: Option<(String, Instant)>,
+    /// The message that waited for its computer and is on its way now.
+    pub held_going: Option<String>,
     /// Where everything belongs, and what is on its way there.
     pub sky: Sky,
     pub rig: Rig,

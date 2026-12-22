@@ -123,7 +123,7 @@ fn typing_with_a_sheet_open_writes_to_it_and_esc_steps_back_one_place_at_a_time(
     assert!(
         rt.state.mission.live.sent.iter().any(|r| matches!(
             r,
-            Request::Message { thread_id, text } if thread_id == "thesis-ch3" && text == "And now?"
+            Request::Message { thread_id, text, .. } if thread_id == "thesis-ch3" && text == "And now?"
         )),
         "{:?}",
         rt.state.mission.live.sent
