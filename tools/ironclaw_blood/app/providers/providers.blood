@@ -3,10 +3,10 @@ namespace zlo.providers
 
 /// What this area remembers. Lives in `State.providers`.
 pub struct Part {
-    pub opened: bool = false
+    pub llm: Option<zlo.client.operator_llm.LlmConfigSnapshot> = .None
 }
 
-pub enum Msg { Opened }
+pub enum Msg { Refresh }
 
 pub enum Job { None }
 
@@ -14,7 +14,7 @@ pub enum Job { None }
 @derive(Eq, Show) pub enum Menu { None }
 
 pub fn on(mut s: zlo.State, move msg: Msg) {
-    match move msg { .Opened => s.providers.opened = true }
+    match move msg { .Refresh => { let _ = s.page } }
 }
 
 /// Runs on a worker; answers with messages (`zlo.crew.tell`).
@@ -27,7 +27,7 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
 /// One of its pages came to the front.
 pub fn opened(mut s: zlo.State, page: zlo.Page) {
     let _ = page
-    on(mut s, .Opened)
+    on(mut s, .Refresh)
 }
 
 /// Draws the page that is open, in a main area `w` by `h`.

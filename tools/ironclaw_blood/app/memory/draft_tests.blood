@@ -1,0 +1,65 @@
+namespace zlo.memory.draft
+
+fn doc(path: str, content: str) -> zlo.client.memory.MemoryDocument {
+    zlo.client.memory.MemoryDocument {
+        path: path.clone(), kind: .Known(.Note), content: content.clone(), content_hash: "hash-$content", word_count: 1, provenance: zlo.client.memory.MemoryProvenance {}
+    }
+}
+
+fn editing(path: str, content: str, generation: u64) -> Option<Open> {
+    .Some(Open { editor: .Some(zlo.kit.Editor.of("editor")), ..Open.of(doc(path, content), generation) })
+}
+
+fn ticket(path: str, generation: u64) -> Ticket { Ticket { path: path.clone(), generation } }
+
+/// Save A, then open and edit B: A's late conflict must not swap B's document for A's (a later
+/// "Save anyway" would write B's text into A).
+test "a late conflict for another document leaves the current draft alone" {
+    let open = editing("b.md", "b text", 2)
+    let generation: u64 = 2
+    let effect = apply_save(mut open, ticket("a.md", 1), .Conflict(.Some(doc("a.md", "a newer"))), mut generation)
+    let .Some(draft) = move open else { assert false; return }
+    assert draft.document.path == "b.md"
+    assert draft.document.content == "b text"
+    assert !draft.conflict
+    assert draft.editor is .Some(_)
+    assert effect is .Error(text) && text.contains("a.md")
+}
+
+test "a late success for another document keeps the current editor" {
+    let open = editing("b.md", "b text", 2)
+    let generation: u64 = 2
+    let effect = apply_save(mut open, ticket("a.md", 1), .Written(doc("a.md", "a saved")), mut generation)
+    let .Some(draft) = move open else { assert false; return }
+    assert draft.document.path == "b.md"
+    assert draft.editor is .Some(_)
+    assert effect == Effect.Notice("Saved a.md.")
+}
+
+/// Same path, opened again since the save: still not the answer's draft.
+test "a late reply for an older generation of the same path is ignored" {
+    let open = editing("a.md", "re-edited", 3)
+    let generation: u64 = 3
+    let _ = apply_save(mut open, ticket("a.md", 1), .Conflict(.Some(doc("a.md", "stored"))), mut generation)
+    let .Some(draft) = move open else { assert false; return }
+    assert draft.document.content == "re-edited"
+    assert !draft.conflict
+}
+
+test "own replies update the draft" {
+    let open = editing("a.md", "mine", 1)
+    let generation: u64 = 1
+    let _ = apply_save(mut open, ticket("a.md", 1), .Conflict(.Some(doc("a.md", "theirs"))), mut generation)
+    assert open is .Some(o) && o.conflict && o.document.content == "theirs" && o.editor is .Some(_)
+    let _ = apply_save(mut open, ticket("a.md", 1), .Written(doc("a.md", "mine")), mut generation)
+    assert open is .Some(o) && !o.conflict && o.editor is .None && o.generation == 2
+}
+
+test "an archive closes only its own draft" {
+    let other = editing("b.md", "b", 2)
+    apply_archived(mut other, ticket("a.md", 1))
+    assert other is .Some(_)
+    let own = editing("a.md", "a", 1)
+    apply_archived(mut own, ticket("a.md", 1))
+    assert own is .None
+}

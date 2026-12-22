@@ -6,7 +6,7 @@ pub struct Part {
     pub opened: bool = false
 }
 
-pub enum Msg { Opened }
+pub enum Msg { Opened, KeyChanged }
 
 pub enum Job { None }
 
@@ -14,7 +14,7 @@ pub enum Job { None }
 @derive(Eq, Show) pub enum Menu { None }
 
 pub fn on(mut s: zlo.State, move msg: Msg) {
-    match move msg { .Opened => s.memory.opened = true }
+    match move msg { .Opened => s.memory.opened = true, .KeyChanged => {} }
 }
 
 /// Runs on a worker; answers with messages (`zlo.crew.tell`).
