@@ -1,0 +1,666 @@
+/// Typed calls to the orchestrator routes: delegated tasks of a thread, its
+/// durable queue, lineage, fork and merge-back, its worktree, the provider and
+/// model it runs on, and work sent to a linked computer.
+///
+/// The gateway forwards the engine's camelCase documents; unknown fields are
+/// ignored and every optional one defaults, so an engine that adds fields never
+/// breaks the app. A correctable failure is HTTP 200 with `ok: false`; it comes
+/// back as a `Failure` with the engine's own words and code (`is_refusal`).
+///
+/// Transcript rows and message attachments pass through as `Json`: their types
+/// belong to the transcript and the composer.
+namespace zlo.client.orchestration
+
+// ── answers ──────────────────────────────────────────────────────────────
+
+@derive(std.Json)
+priv struct Head { ok: zlo.client.Json = zlo.client.Json {}, error: zlo.client.Json = zlo.client.Json {}, message: zlo.client.Json = zlo.client.Json {} }
+
+/// The engine turned a request down (HTTP 200, `ok: false`): its reason as a code
+/// and in words.
+pub fn refused(code: str, message: str) -> zlo.client.Failure {
+    zlo.client.Failure { kind: .Api, message: message.clone(), status: 200u16, code: code.clone() }
+}
+
+/// Whether the engine answered and turned the request down with a reason a person
+/// can act on.
+pub fn is_refusal(f: zlo.client.Failure) -> bool { f.kind is .Api && f.status == 200u16 }
+
+/// `ok: false` as a refusal, anything else as `T`.
+pub fn read<T: std.Json>(bytes: [u8]) -> T fails { zlo.client.Failure } {
+    // A document that is no object has no head, and `T` says what is wrong with it.
+    let head: Option<Head> = try { .Some(std.json.decode_bytes<Head>(bytes)?) } catch { std.json.Bad { .. } => .None }
+    if head is .Some(h) && h.ok.text == "false" {
+        let code = h.error.read<str>() ?? "refused"
+        let words = h.message.read<str>() ?? code.replace("_", " ")
+        fail refused(code, words)
+    }
+    zlo.client.decode<T>(bytes)?
+}
+
+priv fn ask<T: std.Json>(c: zlo.client.Client, path: str) -> T needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    read<T>(c.call(.Get, path, "")?)?
+}
+
+priv fn tell<B: std.Json, T: std.Json>(c: zlo.client.Client, path: str, body: B) -> T
+    needs { zlo.client.Wire } fails { zlo.client.Failure } { read<T>(c.call(.Post, path, std.json.encode(body))?)? }
+
+/// A thread's route, `rest` after its id.
+priv fn thread_path(thread_id: str, rest: str) -> str { "${zlo.client.V2}/threads/${zlo.client.seg(thread_id)}$rest" }
+
+// ── tasks ────────────────────────────────────────────────────────────────
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum TaskStatus { Starting, Running, Waiting, WaitingChildren, Completed, Failed, Cancelled, Interrupted }
+
+pub fn TaskStatus.is_live(s: TaskStatus) -> bool { s is .Starting | .Running | .Waiting | .WaitingChildren }
+
+pub fn TaskStatus.label(s: TaskStatus) -> str {
+    match s {
+        .Starting => "Starting"
+        .Running => "Running"
+        .Waiting => "Waiting for usage limit"
+        .WaitingChildren => "Waiting for its subagents"
+        .Completed => "Done"
+        .Failed => "Failed"
+        .Cancelled => "Cancelled"
+        .Interrupted => "Interrupted"
+    }
+}
+
+/// One delegated child task.
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, std.Eq)
+pub struct TaskView {
+    pub task_id: str
+    pub title: str = ""
+    pub status: zlo.client.Maybe<TaskStatus>
+    pub runtime: str = ""
+    pub provider: Option<str> = .None
+    pub model: Option<str> = .None
+    pub parent_thread_id: str = ""
+    pub child_thread_id: Option<str> = .None
+    /// Unix milliseconds, here and below.
+    pub created_at: i64 = 0
+    pub started_at: Option<i64> = .None
+    pub finished_at: Option<i64> = .None
+    pub summary: Option<str> = .None
+    pub error: Option<str> = .None
+    pub limit_reset_at: Option<i64> = .None
+    pub cancel_requested: bool = false
+    pub pending_children: u32 = 0u32
+    /// The parent's run that launched it: its transcript draws the subagent there.
+    pub parent_run_id: Option<str> = .None
+    /// What a live child is doing, read from its transcript.
+    pub progress: Option<TaskProgress> = .None
+    /// `working`, `waiting_for_input`, `waiting_for_limit_reset` or
+    /// `result_available`.
+    pub work_state: Option<str> = .None
+    /// What a live child waits on the person for (`approval`, `auth`, `question`),
+    /// here or on the computer it runs on.
+    pub awaiting: Option<str> = .None
+    /// That wait in words ("waiting for approval on vps").
+    pub awaiting_message: Option<str> = .None
+    /// The linked computer the child runs on, when it is not this one.
+    pub environment: Option<str> = .None
+    pub environment_id: Option<str> = .None
+    /// The child's thread and task there.
+    pub remote_thread_id: Option<str> = .None
+    pub remote_task_id: Option<str> = .None
+}
+
+/// A live child's progress. Only what the subagent row shows: the per-poll
+/// counters stay out, so an idle child's row does not change every poll.
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, std.Eq)
+pub struct TaskProgress {
+    pub last_tool: Option<str> = .None
+    /// The child's newest words, as one plain line.
+    pub latest_output: Option<str> = .None
+}
+
+pub fn TaskView.is_live(t: TaskView) -> bool { t.status is .Known(s) && s.is_live() }
+
+/// The status in words; "Unknown" for one this version does not know.
+pub fn TaskView.status_label(t: TaskView) -> str { match t.status { .Known(s) => s.label(), .Unknown { .. } => "Unknown" } }
+
+/// A thread on another computer.
+@derive(std.Eq, std.Show)
+pub struct RemoteThread { pub environment_id: str, pub environment: str, pub thread_id: str }
+
+/// Where the child runs when that is another computer.
+pub fn TaskView.remote_thread(t: TaskView) -> Option<RemoteThread> {
+    let .Some(environment_id) = t.environment_id else { return .None }
+    let .Some(thread_id) = t.remote_thread_id else { return .None }
+    let environment = t.environment.clone() ?? "the other computer"
+    .Some(RemoteThread { environment_id: environment_id.clone(), environment, thread_id: thread_id.clone() })
+}
+
+/// "model" or "provider · model", whichever the engine knows.
+pub fn TaskView.engine_label(t: TaskView) -> str {
+    let .Some(provider) = t.provider else { return t.model.clone() ?? t.runtime.clone() }
+    let .Some(model) = t.model else { return provider.clone() }
+    "$provider · $model"
+}
+
+@derive(std.Json, std.Eq)
+pub struct ThreadTasks { pub tasks: Vec<TaskView> = [] }
+
+/// Delegated child tasks of a thread, live and finished.
+pub fn thread_tasks(c: zlo.client.Client, thread_id: str) -> ThreadTasks
+    needs { zlo.client.Wire } fails { zlo.client.Failure } { ask(c, thread_path(thread_id, "/tasks"))? }
+
+/// One task. Reading a finished result acknowledges its delivery.
+pub fn task(c: zlo.client.Client, task_id: str) -> TaskView
+    needs { zlo.client.Wire } fails { zlo.client.Failure } { ask(c, "${zlo.client.V2}/tasks/${zlo.client.seg(task_id)}")? }
+
+@derive(std.Json)
+priv struct CancelBody { reason: str }
+
+/// Stops a child task and everything it delegated.
+pub fn cancel_task(c: zlo.client.Client, task_id: str) -> TaskView
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    tell(c, "${zlo.client.V2}/tasks/${zlo.client.seg(task_id)}/cancel", CancelBody { reason: "cancelled from ZLO" })?
+}
+
+// ── the queue ────────────────────────────────────────────────────────────
+
+/// Why a thread's queue is held.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum HoldReason {
+    /// The person pressed Stop.
+    Stopped
+    Cancelled
+    /// Held by hand from the queue panel.
+    User
+    /// The app quit mid-turn; Continue (release) resumes the cut turn.
+    Interrupted
+}
+
+/// What a queue item is.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum QueueItemKind {
+    /// A message queued for a later turn.
+    Message
+    /// A steer the agent never read, queued again ahead of newer messages.
+    RecoveredSteer
+    /// A steer waiting for the running turn to take input.
+    DeferredSteer
+}
+
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, std.Eq)
+pub struct QueueItem {
+    pub id: str
+    pub text: str = ""
+    /// Fractional, so a reorder never renumbers the queue.
+    pub position: f64 = 0.0
+    pub status: str = ""
+    pub created_at: i64 = 0
+    pub kind: zlo.client.Maybe<QueueItemKind> = .Known(.Message)
+    /// A deferred steer's target run.
+    pub steer_run: Option<str> = .None
+}
+
+/// Taken by a delivery in flight: not editable, removable or sendable until it
+/// settles.
+pub fn QueueItem.is_sending(q: QueueItem) -> bool { q.status == "sending" }
+
+/// The queue document every queue route answers with.
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, std.Eq)
+pub struct QueueDoc {
+    pub held: bool = false
+    pub hold_reason: Option<zlo.client.Maybe<HoldReason>> = .None
+    pub items: Vec<QueueItem> = []
+    /// Set on `Add`.
+    pub queued_id: Option<str> = .None
+    /// The thread's runtime; anything but `ironclaw` has no run stream.
+    pub runtime: Option<str> = .None
+    pub running: bool = false
+    pub active_run_id: Option<str> = .None
+    /// The running turn is a context compaction: follow-ups queue.
+    pub compacting: bool = false
+    /// What `SendNow` did: `steered`, `started`, `waiting_for_turn` or `restarted`.
+    pub delivery: Option<str> = .None
+}
+
+/// The running turn of a thread off ZLO's own loop (a profile on a CLI provider).
+/// Those turns are seen by polling, not through the stream.
+pub fn QueueDoc.external_run(q: QueueDoc) -> Option<str> {
+    let runtime = q.runtime.clone() ?? "ironclaw"
+    if runtime == "ironclaw" || !q.running { return .None }
+    .Some(q.active_run_id.clone() ?? "")
+}
+
+/// A queue mutation. `attachments` are gateway attachments as JSON
+/// (`ProductInboundAttachment`): the backend lands them beside the thread and the
+/// queued text names them. `mention_roots`: the folders granted for the text's
+/// file @-mentions, as on a send.
+@derive(std.Eq)
+pub enum QueueAction {
+    Add { text: str, attachments: Vec<zlo.client.Json> = [], mention_roots: Vec<str> = [] }
+    Edit { item_id: str, text: str, attachments: Vec<zlo.client.Json> = [], mention_roots: Vec<str> = [] }
+    /// Steer the item into the running turn, or start it on an idle thread (a held
+    /// queue stays held). Atomic on the backend: an item the queue already took
+    /// answers `not_queued`.
+    SendNow(str)
+    Remove(str)
+    /// Move `item_id` before `before_id`, or to the end when there is none.
+    Reorder { item_id: str, before_id: Option<str> = .None }
+    Clear
+    Hold
+    /// Also the Continue of an interrupted thread.
+    Release
+}
+
+@derive(std.Json)
+priv struct QueueBody {
+    action: str
+    @std.Json(omit_empty: true) item_id: Option<str> = .None
+    @std.Json(omit_empty: true) before_id: Option<str> = .None
+    @std.Json(omit_empty: true) text: Option<str> = .None
+    @std.Json(omit_empty: true) attachments: Vec<zlo.client.Json> = []
+    @std.Json(omit_empty: true) mention_roots: Vec<str> = []
+}
+
+priv fn queue_body(a: QueueAction) -> QueueBody {
+    match a {
+        .Add { text, attachments, mention_roots } =>
+            QueueBody { action: "add", text: .Some(text.clone()), attachments: attachments.clone(), mention_roots: mention_roots.clone() }
+        .Edit { item_id, text, attachments, mention_roots } => QueueBody {
+            action: "edit", item_id: .Some(item_id.clone()), text: .Some(text.clone()),
+            attachments: attachments.clone(), mention_roots: mention_roots.clone(),
+        }
+        .SendNow(id) => QueueBody { action: "send_now", item_id: .Some(id.clone()) }
+        .Remove(id) => QueueBody { action: "remove", item_id: .Some(id.clone()) }
+        .Reorder { item_id, before_id } => QueueBody { action: "reorder", item_id: .Some(item_id.clone()), before_id: before_id.clone() }
+        .Clear => QueueBody { action: "clear" }
+        .Hold => QueueBody { action: "hold" }
+        .Release => QueueBody { action: "release" }
+    }
+}
+
+pub fn thread_queue(c: zlo.client.Client, thread_id: str) -> QueueDoc
+    needs { zlo.client.Wire } fails { zlo.client.Failure } { ask(c, thread_path(thread_id, "/queue"))? }
+
+pub fn mutate_queue(c: zlo.client.Client, thread_id: str, action: QueueAction) -> QueueDoc
+    needs { zlo.client.Wire } fails { zlo.client.Failure } { tell(c, thread_path(thread_id, "/queue"), queue_body(action))? }
+
+// ── lineage ──────────────────────────────────────────────────────────────
+
+/// One transfer record (fork, merge-back, ...).
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, std.Eq)
+pub struct Transfer {
+    pub id: str
+    pub kind: str = ""
+    pub source_thread: str
+    pub target_thread: Option<str> = .None
+    /// For a fork: `{run, messages}`, `messages` being how many of the source's
+    /// history messages it was cut after.
+    pub source_point: zlo.client.Json = zlo.client.Json {}
+    /// For a merge-back: `{messages}`, where the fork's own work starts.
+    pub base_point: zlo.client.Json = zlo.client.Json {}
+    pub strategy: str = ""
+    pub status: str = ""
+    pub created_at: i64 = 0
+}
+
+@std.Json(rename_all: "camelCase")
+@derive(std.Json)
+priv struct Point { messages: zlo.client.Json = zlo.client.Json {}, copied_visible: zlo.client.Json = zlo.client.Json {} }
+
+/// How many history messages a transfer's point counts.
+priv fn messages_at(point: zlo.client.Json, fallback: u64) -> u64 {
+    let .Some(p) = point.read<Point>() else { return fallback }
+    p.messages.read<u64>() ?? fallback
+}
+
+/// Whether this fork natively branched the source session (its own timeline
+/// already carries the parent's history).
+pub fn Transfer.is_native_fork(t: Transfer) -> bool {
+    if t.strategy == "native_fork" { return true }
+    let .Some(p) = t.source_point.read<Point>() else { return false }
+    (p.copied_visible.read<u64>() ?? 0) > 0
+}
+
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, std.Eq)
+pub struct Lineage {
+    /// The task that created this thread, when it is a delegated child.
+    pub delegated_from: Option<TaskView> = .None
+    /// The fork transfer that created this thread; its `source_thread` is the
+    /// thread it was forked from.
+    pub forked_from: Option<Transfer> = .None
+    pub forks: Vec<Transfer> = []
+    pub merges_in: Vec<Transfer> = []
+    pub merges_out: Vec<Transfer> = []
+}
+
+pub fn thread_lineage(c: zlo.client.Client, thread_id: str) -> Lineage
+    needs { zlo.client.Wire } fails { zlo.client.Failure } { ask(c, thread_path(thread_id, "/lineage"))? }
+
+/// What of a timeline the lineage calls read; each row goes on as it came.
+@derive(std.Json)
+priv struct Timeline { messages: Vec<zlo.client.Json> = [], thread: Titled = Titled {} }
+@derive(std.Json)
+priv struct Titled { title: Option<str> = .None }
+@derive(std.Json)
+priv struct RowHead { sequence: u64, kind: str, content: Option<str> }
+priv struct Row { sequence: u64, checkpoint: bool, raw: zlo.client.Json }
+
+/// A thread's newest 500 messages in order.
+priv fn rows_of(c: zlo.client.Client, thread_id: str) -> Vec<Row> needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let page: Timeline = c.get(thread_path(thread_id, "/timeline?limit=500"))?
+    let rows: Vec<Row> = []
+    for raw in page.messages {
+        let h = std.json.decode<RowHead>(raw.text) catch { e => fail zlo.client.Failure.decode(e.format()) }
+        rows.push(Row { sequence: h.sequence, checkpoint: h.kind == "checkpoint_reference", raw: raw.clone() })
+    }
+    rows.sort_by({ a, b => a.sequence.cmp(b.sequence) })
+    rows
+}
+
+/// What a fork shows above its own messages: the source thread's timeline up to
+/// the fork point, and that source's own source when it was a fork too (oldest
+/// first, at most 8 forks deep). Each is a `TimelineMessage` as JSON.
+pub fn fork_prefix(c: zlo.client.Client, thread_id: str) -> Vec<zlo.client.Json>
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let prefix: Vec<zlo.client.Json> = []
+    let thread = thread_id.clone()
+    for _ in 0..8u64 {
+        let .Some(from) = thread_lineage(c, thread)?.forked_from else { break }
+        let cut = messages_at(from.source_point, std.u64.MAX)
+        let above: Vec<zlo.client.Json> = []
+        // The cut counts the engine's history, which skips checkpoints.
+        let seen: u64 = 0
+        for row in rows_of(c, from.source_thread)? {
+            if !row.checkpoint { seen += 1 }
+            if seen > cut { break }
+            above.push(row.raw.clone())
+        }
+        above.append_move(prefix)
+        prefix = above
+        thread = from.source_thread.clone()
+    }
+    prefix
+}
+
+/// A fork merged back into a thread.
+@derive(std.Eq)
+pub struct MergedFork {
+    pub title: str
+    pub at: i64
+    /// Not sent to the model yet: it rides on the next message.
+    pub pending: bool
+    /// The fork messages the merge carried, each a `TimelineMessage` as JSON.
+    pub messages: Vec<zlo.client.Json>
+}
+
+/// The forks merged back into this thread, oldest first.
+pub fn merged_in(c: zlo.client.Client, thread_id: str) -> Vec<MergedFork>
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let out: Vec<MergedFork> = []
+    for merge in thread_lineage(c, thread_id)?.merges_in {
+        let base = messages_at(merge.base_point, 0)
+        let cut = messages_at(merge.source_point, std.u64.MAX)
+        let messages: Vec<zlo.client.Json> = []
+        // Both points count the engine's history, which skips checkpoints.
+        let seen: u64 = 0
+        for row in rows_of(c, merge.source_thread)? {
+            if row.checkpoint { continue }
+            seen += 1
+            if seen > base && seen <= cut { messages.push(row.raw.clone()) }
+        }
+        // The label is cosmetic.
+        let title = label_of(c, merge.source_thread) ?? "a fork"
+        out.push(MergedFork { title, at: merge.created_at, pending: merge.status == "pending", messages })
+    }
+    out.sort_by({ a, b => a.at.cmp(b.at) })
+    out
+}
+
+/// A readable name for a thread: its title, else the first line of its first
+/// message.
+priv fn label_of(c: zlo.client.Client, thread_id: str) -> str needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let page: Timeline = c.get(thread_path(thread_id, "/timeline?limit=50")) catch {
+        f => if f.is_not_found() { return "Deleted conversation" } else { fail f }
+    }
+    let title = page.thread.title ?? ""
+    if !title.trim().is_empty() { return title.trim() }
+    for raw in page.messages {
+        let .Some(h) = raw.read<RowHead>() else { continue }
+        if h.kind != "user" { continue }
+        for line in std.text.lines(h.content ?? "") { if !line.trim().is_empty() { return line.trim() } }
+    }
+    "Conversation"
+}
+
+/// Fork options; all default to the engine's choice.
+@derive(std.Json, std.Eq)
+pub struct ForkOptions {
+    /// 1-based run to fork after; the latest when absent.
+    @std.Json(omit_empty: true) pub run: Option<u32> = .None
+    @std.Json(omit_empty: true) pub title: Option<str> = .None
+    @std.Json(omit_empty: true) pub provider: Option<str> = .None
+    @std.Json(omit_empty: true) pub model: Option<str> = .None
+    /// `true` seeds the fork with a digest of the conversation (a fresh context)
+    /// instead of branching the session.
+    @std.Json(omit_empty: true) pub summary: Option<bool> = .None
+}
+
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, std.Eq)
+pub struct Forked { pub fork_thread_id: str, pub title: str = "" }
+
+pub fn fork_thread(c: zlo.client.Client, thread_id: str, options: ForkOptions) -> Forked
+    needs { zlo.client.Wire } fails { zlo.client.Failure } { tell(c, thread_path(thread_id, "/fork"), options)? }
+
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, std.Eq)
+pub struct MergedBack { pub target_thread_id: Option<str> = .None, pub delivery: str = "", pub note: Option<str> = .None }
+
+@derive(std.Json)
+priv struct MergeBackBody { @std.Json(omit_empty: true) target_thread_id: Option<str> }
+
+/// Merges a fork back; the target defaults to the thread it came from.
+pub fn merge_back(c: zlo.client.Client, fork_thread_id: str, target_thread_id: Option<str>) -> MergedBack
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    tell(c, thread_path(fork_thread_id, "/merge-back"), MergeBackBody { target_thread_id: target_thread_id.clone() })?
+}
+
+// ── the worktree ─────────────────────────────────────────────────────────
+
+/// A thread's git worktree. The live fields are present only while the folder
+/// exists.
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, std.Eq)
+pub struct WorktreeView {
+    pub path: str = ""
+    pub branch: str = ""
+    pub base_commit: str = ""
+    pub source_dir: str = ""
+    /// `active`, `kept`, `merged` or `removed`.
+    pub state: str = ""
+    pub exists: bool = false
+    pub ahead: Option<u64> = .None
+    pub behind: Option<u64> = .None
+    pub dirty_count: Option<u64> = .None
+    pub setup_log: Option<str> = .None
+}
+
+/// The thread works in it now.
+pub fn WorktreeView.bound(w: WorktreeView) -> bool { w.exists && w.state != "removed" }
+
+@derive(std.Json, std.Eq)
+pub struct WorktreeMergeResult { pub merged: bool = false, pub branch: str = "", pub commits: u64 = 0, pub message: str = "" }
+
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, std.Eq)
+pub struct WorktreeRemoveResult { pub branch_kept: bool = false, pub message: str = "" }
+
+@derive(std.Json)
+priv struct WorktreeBody {
+    action: str
+    @std.Json(omit_empty: true) source_dir: Option<str> = .None
+    @std.Json(omit_empty: true) strategy: Option<str> = .None
+    @std.Json(omit_empty: true) on_conflict: Option<str> = .None
+}
+
+/// The thread's worktree; nothing when it has none.
+pub fn thread_worktree(c: zlo.client.Client, thread_id: str) -> Option<WorktreeView>
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let view: WorktreeView = tell(c, thread_path(thread_id, "/worktree"), WorktreeBody { action: "status" }) catch {
+        f => if is_refusal(f) && f.code == "no_worktree" { return .None } else { fail f }
+    }
+    .Some(view)
+}
+
+@derive(std.Json)
+priv struct Cleaned { cleaned: bool = false }
+
+/// Removes the thread's worktree and branch only while they hold no work (no
+/// uncommitted changes, no commits). Whether it was removed.
+pub fn clean_thread_worktree(c: zlo.client.Client, thread_id: str) -> bool
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let done: Cleaned = tell(c, thread_path(thread_id, "/worktree"), WorktreeBody { action: "clean" })?
+    done.cleaned
+}
+
+/// Starts the thread in a new git worktree made from `source_dir` (default: the
+/// thread's working folder). Only committed work is in it.
+pub fn start_thread_worktree(c: zlo.client.Client, thread_id: str, source_dir: Option<str>) -> WorktreeView
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    tell(c, thread_path(thread_id, "/worktree"), WorktreeBody { action: "create", source_dir: source_dir.clone() })?
+}
+
+/// Merges the thread's worktree branch into the checkout it came from (`strategy`:
+/// merge, squash or cherry_pick; `on_conflict`: abort or leave). Nothing is ever
+/// forced or committed on the person's behalf.
+pub fn merge_thread_worktree(c: zlo.client.Client, thread_id: str, strategy: Option<str>, on_conflict: Option<str>)
+    -> WorktreeMergeResult needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let body = WorktreeBody { action: "merge", strategy: strategy.clone(), on_conflict: on_conflict.clone() }
+    tell(c, thread_path(thread_id, "/worktree"), body)?
+}
+
+/// Removes the thread's worktree folder; refused when dirty, and unmerged commits
+/// keep their branch and archive ref.
+pub fn remove_thread_worktree(c: zlo.client.Client, thread_id: str) -> WorktreeRemoveResult
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    tell(c, thread_path(thread_id, "/worktree"), WorktreeBody { action: "remove" })?
+}
+
+// ── work for a linked computer ───────────────────────────────────────────
+
+/// The task that follows a thread sent to a linked environment.
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, std.Eq)
+pub struct Offloaded {
+    pub task_id: str
+    /// The environment's label, as the backend resolved it.
+    pub environment: Option<str> = .None
+    /// The thread's task there was still running: what was typed went to it, and no
+    /// new task was started.
+    pub steered: bool = false
+}
+
+/// One attached file as it travels with an offloaded thread.
+@derive(std.Json, std.Eq)
+pub struct OffloadFile {
+    pub name: str
+    /// base64
+    pub data: str
+}
+
+pub fn OffloadFile.from_bytes(name: str, bytes: [u8]) -> OffloadFile {
+    OffloadFile { name: name.clone(), data: std.enc.base64_str(bytes, .Standard) }
+}
+
+/// A file on this computer. One that cannot be read is a failure naming it (it would
+/// silently be missing on the other computer otherwise).
+pub fn OffloadFile.from_path(name: str, path: str) -> OffloadFile needs { std.sys.Fs } fails { zlo.client.Failure } {
+    let bytes = std.sys.Fs.read(path) catch {
+        std.sys.IoError { kind, .. } => fail zlo.client.Failure.config("could not read $name: ${kind.message()}")
+    }
+    OffloadFile.from_bytes(name, bytes)
+}
+
+@derive(std.Json)
+priv struct OffloadBody {
+    environment: str
+    @std.Json(omit_empty: true) task: Option<str>
+    @std.Json(omit_empty: true) attachments: Vec<OffloadFile>
+}
+
+/// Sends a thread to a linked environment as one task: its conversation and folder
+/// go along, `task` says what to do there (none continues the work). A refusal (no
+/// such link, the environment's own reason) is `is_refusal`; a backend without the
+/// route answers not found.
+pub fn offload_thread(c: zlo.client.Client, thread_id: str, environment: str, task: Option<str>, files: Vec<OffloadFile>) -> Offloaded
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let words = (task ?? "").trim()
+    let body = OffloadBody { environment: environment.clone(), task: if words.is_empty() { .None } else { .Some(words) }, attachments: files.clone() }
+    tell(c, thread_path(thread_id, "/offload"), body)?
+}
+
+// ── runtime-native actions ───────────────────────────────────────────────
+
+/// What a code review looks at.
+@std.Json(tag: "type", rename_all: "snake_case")
+@derive(std.Json, std.Eq, std.Show)
+pub enum ReviewTarget {
+    /// Staged, unstaged and untracked changes.
+    UncommittedChanges
+    /// The current branch against `branch` (its merge base).
+    BaseBranch { branch: str }
+    /// One commit; `title` is a label for the person.
+    Commit { sha: str, @std.Json(omit_empty: true) title: Option<str> = .None }
+    /// Free-form review instructions.
+    Custom { instructions: str }
+}
+
+/// A runtime-native thread operation. A review names the repository the client is
+/// showing (an absolute path): the runtime refuses with `WorkspaceMismatch` unless
+/// it is the root the thread's session works in, so a review never inspects another
+/// checkout.
+@std.Json(tag: "action", rename_all: "snake_case")
+@derive(std.Json, std.Eq, std.Show)
+pub enum ThreadAction {
+    /// Review code as a turn of the thread; findings are its reply.
+    Review { target: ReviewTarget, repo: str }
+    /// Summarize the session's context now.
+    Compact
+}
+
+pub fn ThreadAction.label(a: ThreadAction) -> str { match a { .Review { .. } => "review", .Compact => "compact" } }
+
+/// Why a runtime refused a `ThreadAction` without doing anything.
+@std.Json(tag: "reason", rename_all: "snake_case")
+@derive(std.Json, std.Eq, std.Show)
+pub enum ThreadActionRefusal {
+    /// The session works in another repository than the client named.
+    WorkspaceMismatch { runtime_root: str }
+}
+
+/// How a `ThreadAction` went.
+@std.Json(tag: "status", rename_all: "snake_case")
+@derive(std.Json, std.Eq)
+pub enum ThreadActionOutcome {
+    /// The action runs as a turn (`review`); it streams like one.
+    Started { run_id: Option<str> = .None }
+    /// A turn or another action holds the session; nothing was done.
+    Busy
+    /// Finished; `note` is a short line for the person.
+    Done { note: str }
+    /// Refused before anything changed.
+    Refused { refusal: zlo.client.Maybe<ThreadActionRefusal> }
+}
+
+/// A runtime-native thread operation: a Codex review (runs as a turn) or
+/// compaction. A runtime without it answers a refusal.
+pub fn thread_action(c: zlo.client.Client, thread_id: str, action: ThreadAction) -> ThreadActionOutcome
+    needs { zlo.client.Wire } fails { zlo.client.Failure } { tell(c, thread_path(thread_id, "/action"), action)? }

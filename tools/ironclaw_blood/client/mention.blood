@@ -1,0 +1,386 @@
+/// Rich `@`-mentions in a user message.
+///
+/// A mention is a Markdown link whose label starts with `@` and whose target is a
+/// `MentionUri`: `[@main.rs](file:///repo/src/main.rs#L10-20)`,
+/// `[@Fix login](zlo://thread/<id>)`, `[@Research](zlo://profile/research)`. Being
+/// plain text, it survives storage, edit and resend unchanged, and any client
+/// re-parses it into a chip. The backend expands each mention at send time (file
+/// contents, folder tree, thread summary, git diff, how to hand work to a profile)
+/// and appends the result after `MENTION_CONTEXT_OPEN`, so the stored message keeps
+/// the typed text first and a client shows only that part (`strip_mention_context`).
+namespace zlo.client.mention
+
+/// Inclusive, 1-based line range.
+@derive(std.Json, Copy, std.Eq, std.Show)
+pub struct LineRange { pub start: u32, pub end: u32 }
+
+/// None unless `1 <= start <= end`.
+pub fn LineRange.new(start: u32, end: u32) -> Option<LineRange> {
+    if start >= 1u32 && start <= end { .Some(LineRange { start, end }) } else { .None }
+}
+
+priv fn fragment(r: LineRange) -> str { if r.start == r.end { "L${r.start}" } else { "L${r.start}-${r.end}" } }
+
+priv fn parse_fragment(text: str) -> LineRange fails { MentionUriError } {
+    let body = text.strip_prefix("L") ?? fail MentionUriError.BadLineRange
+    let start = body.clone()
+    let end = body.clone()
+    if body.contains("-") {
+        let pair = body.split_once("-") ?? fail MentionUriError.BadLineRange
+        start = pair.before.clone()
+        end = pair.after.strip_prefix("L") ?? pair.after.clone()
+    }
+    LineRange.new(line(start)?, line(end)?) ?? fail MentionUriError.BadLineRange
+}
+
+priv fn line(text: str) -> u32 fails { MentionUriError } {
+    let n = std.text.parse_u64(text) ?? fail MentionUriError.BadLineRange
+    if n > 4_294_967_295 { fail MentionUriError.BadLineRange }
+    n.to_u32()
+}
+
+/// What a mention points at. Paths are absolute host paths on the machine running
+/// the gateway; the backend only expands those inside the roots the sender grants
+/// for the message.
+@std.Json(tag: "kind", rename_all: "snake_case")
+@derive(std.Json, std.Eq, std.Show)
+pub enum MentionUri {
+    File { path: str, @std.Json(omit_empty: true) line_range: Option<LineRange> = .None }
+    Directory { path: str }
+    Thread { id: str }
+    /// The uncommitted changes of the repository at `cwd`.
+    GitDiff { cwd: str }
+    /// Lines picked in the Changes tab.
+    Selection { path: str, range: LineRange }
+    Skill { name: str }
+    Extension { name: str }
+    /// Another ZLO profile (its slug id): the user wants the agent to use it, which
+    /// means starting the work there as a subagent.
+    Profile { id: str }
+}
+
+@derive(Copy, Eq, Show)
+pub enum MentionUriError { UnknownScheme, BadPath, BadLineRange, BadTarget, BadEncoding }
+
+pub fn MentionUriError.message(e: MentionUriError) -> str {
+    match e {
+        .UnknownScheme => "unknown mention scheme"
+        .BadPath => "mention path must be absolute with no `.` or `..` segments"
+        .BadLineRange => "mention line range is malformed"
+        .BadTarget => "mention target is empty or malformed"
+        .BadEncoding => "mention percent-encoding is malformed"
+    }
+}
+
+priv const FILE_SCHEME: str = "file://"
+priv const ZLO_SCHEME: str = "zlo://"
+
+/// The link target, percent-encoded so it never holds `)` or spaces.
+pub fn MentionUri.to_uri(m: MentionUri) -> str {
+    match m {
+        .File { path, line_range } => {
+            let anchor = if line_range is .Some(r) { "#${fragment(r)}" } else { "" }
+            "file://${encode(path, true)}$anchor"
+        }
+        .Directory { path } => "file://${encode(without_end_slashes(path), true)}/"
+        .Thread { id } => "zlo://thread/${encode(id, false)}"
+        .GitDiff { cwd } => "zlo://git-diff${encode(cwd, true)}"
+        .Selection { path, range } => "zlo://selection${encode(path, true)}#${fragment(range)}"
+        .Skill { name } => "zlo://skill/${encode(name, false)}"
+        .Extension { name } => "zlo://extension/${encode(name, false)}"
+        .Profile { id } => "zlo://profile/${encode(id, false)}"
+    }
+}
+
+/// Inverse of `to_uri`.
+pub fn MentionUri.parse(uri: str) -> MentionUri fails { MentionUriError } {
+    let body = uri.clone()
+    let anchor: Option<str> = .None
+    if uri.contains("#") {
+        let pair = uri.split_once("#") ?? fail MentionUriError.BadTarget
+        body = pair.before.clone()
+        anchor = .Some(pair.after.clone())
+    }
+    if body.starts_with(FILE_SCHEME) {
+        let rest = body.strip_prefix(FILE_SCHEME) ?? fail MentionUriError.UnknownScheme
+        if rest.len() > 1 && rest.ends_with("/") {
+            if anchor is .Some(_) { fail MentionUriError.BadTarget }
+            return .Directory { path: decode_path(rest.strip_suffix("/") ?? rest.clone())? }
+        }
+        let line_range: Option<LineRange> = if anchor is .Some(a) { .Some(parse_fragment(a)?) } else { .None }
+        return .File { path: decode_path(rest)?, line_range }
+    }
+    let rest = body.strip_prefix(ZLO_SCHEME) ?? fail MentionUriError.UnknownScheme
+    if rest.starts_with("selection") {
+        let .Some(a) = anchor else { fail MentionUriError.BadLineRange }
+        let range = parse_fragment(a)?
+        return .Selection { path: decode_path(rest.strip_prefix("selection") ?? "")?, range }
+    }
+    // Only a selection and a file name lines.
+    let found = whole_target(rest)?
+    if anchor is .Some(_) { fail MentionUriError.BadTarget }
+    found
+}
+
+priv fn whole_target(rest: str) -> MentionUri fails { MentionUriError } {
+    if rest.starts_with("git-diff") { return .GitDiff { cwd: decode_path(rest.strip_prefix("git-diff") ?? "")? } }
+    let pair = rest.split_once("/") ?? fail MentionUriError.UnknownScheme
+    match pair.before {
+        "thread" => .Thread { id: decode_segment(pair.after)? }
+        "skill" => .Skill { name: decode_segment(pair.after)? }
+        "extension" => .Extension { name: decode_segment(pair.after)? }
+        "profile" => .Profile { id: decode_segment(pair.after)? }
+        _ => fail MentionUriError.UnknownScheme
+    }
+}
+
+/// The host path this mention reads, if any.
+pub fn MentionUri.path(m: MentionUri) -> Option<str> {
+    match m {
+        .File { path, .. } => .Some(path.clone())
+        .Directory { path } => .Some(path.clone())
+        .Selection { path, .. } => .Some(path.clone())
+        .GitDiff { cwd } => .Some(cwd.clone())
+        .Thread { .. } | .Skill { .. } | .Extension { .. } | .Profile { .. } => .None
+    }
+}
+
+/// The short name a chip shows when a link carries no label.
+pub fn MentionUri.default_label(m: MentionUri) -> str {
+    match m {
+        .File { path, line_range } => if line_range is .Some(r) { "${last_part(path)}:${fragment(r)}" } else { last_part(path) }
+        .Selection { path, range } => "${last_part(path)}:${fragment(range)}"
+        .Directory { path } => last_part(path)
+        .Thread { id } => id.clone()
+        .Profile { id } => id.clone()
+        .GitDiff { .. } => "diff"
+        .Skill { name } => name.clone()
+        .Extension { name } => name.clone()
+    }
+}
+
+priv fn last_part(path: str) -> str {
+    let trimmed = without_end_slashes(path)
+    let pair = trimmed.rsplit_once("/") ?? return if trimmed.is_empty() { path.clone() } else { trimmed }
+    if pair.after.is_empty() { path.clone() } else { pair.after.clone() }
+}
+
+priv fn without_end_slashes(path: str) -> str {
+    let end = path.len()
+    while end > 0 && path.byte(end - 1) == '/' { end -= 1 }
+    path[..end].clone()
+}
+
+/// The mention as a Markdown link: `[@label](uri)`.
+pub fn MentionUri.to_link(m: MentionUri, label: str) -> str { "[@${escape_label(label)}](${m.to_uri()})" }
+
+/// One mention link found in a message.
+@derive(std.Eq, std.Show)
+pub struct MentionSpan {
+    /// Where the whole `[@label](uri)` sits in the text, in bytes.
+    pub start: u64
+    pub end: u64
+    /// The label without its leading `@`, unescaped.
+    pub label: str
+    pub uri: MentionUri
+}
+
+/// One run of a message: plain text, or a mention.
+@derive(std.Eq, std.Show)
+pub enum MentionPart { Text(str), Mention(MentionSpan) }
+
+/// Every mention link in `text`, in order. Links whose target is not a `MentionUri`
+/// (an ordinary `[@x](https://…)`) are left as text.
+pub fn mention_spans(text: str) -> Vec<MentionSpan> {
+    let out: Vec<MentionSpan> = []
+    let from: u64 = 0
+    loop {
+        let start = std.text.find_from(text, "[@", from) ?? break
+        from = start + 2
+        if parse_link(text, start) is .Some(span) {
+            from = span.end
+            out.push(span.clone())
+        }
+    }
+    out
+}
+
+/// `text` split into plain runs and mentions.
+pub fn mention_parts(text: str) -> Vec<MentionPart> {
+    let parts: Vec<MentionPart> = []
+    let last: u64 = 0
+    for span in mention_spans(text) {
+        if span.start > last { parts.push(.Text(text[last..span.start].clone())) }
+        last = span.end
+        parts.push(.Mention(span.clone()))
+    }
+    if last < text.len() { parts.push(.Text(text[last..].clone())) }
+    parts
+}
+
+/// Separates the typed message from the context the backend expanded from its
+/// mentions. Model-readable on purpose: the agent sees the same text.
+pub const MENTION_CONTEXT_OPEN: str = "\n\n---\nMentioned context (expanded by ZLO from the @-mentions above):\n"
+/// Ends the expanded mention context.
+pub const MENTION_CONTEXT_CLOSE: str = "\n[End of mentioned context]"
+
+/// How context the backend carries in front of a message begins (a fork's or a
+/// provider switch's handoff, a merged fork).
+pub const CARRIED_CONTEXT_PREFIXES: [str; 2] = ["Context handoff (", "Merged context from fork"]
+/// How carried context ends; what follows the last one was typed. The backend defuses
+/// these in any other text it puts in a message.
+pub const CARRIED_CONTEXT_ENDS: [str; 2] = ["[End of context handoff]", "[End of merged fork context]"]
+
+/// `text` after the context carried in front of it, when it begins with some: what
+/// follows the last closing marker, past the `---` rule.
+priv fn after_carried_context(text: str) -> str {
+    if !CARRIED_CONTEXT_PREFIXES.any({ p => text.starts_with(p) }) { return text.clone() }
+    let from: Option<u64> = .None
+    for end in CARRIED_CONTEXT_ENDS {
+        let at = text.rfind(end) ?? continue
+        if at + end.len() > (from ?? 0) { from = .Some(at + end.len()) }
+    }
+    let .Some(at) = from else { return text.clone() }
+    let start = at
+    while start < text.len() && text.byte(start) == '\n' { start += 1 }
+    while text[start..].starts_with("---") { start += 3 }
+    std.text.trim_start(text[start..])
+}
+
+/// What the user typed, for picking skills and tools: the text after any carried-over
+/// context and before the first expanded-context opener that a closer follows (so
+/// neither context, nor anything appended after it such as attachment notes, ever
+/// counts), with each remaining mention link replaced by a space. Skill and extension
+/// chips already travel as `/name` and `@name` words; any other chip's label is not a
+/// request, and the space keeps it from joining the words beside it.
+pub fn selection_text(text: str) -> str {
+    let typed = after_carried_context(text)
+    let whole = typed.find(MENTION_CONTEXT_OPEN) ?? typed.len()
+    let closed = whole < typed.len() && typed[whole..].contains(MENTION_CONTEXT_CLOSE)
+    let out = ""
+    for part in mention_parts(if closed { typed[..whole].clone() } else { typed.clone() }) {
+        match part { .Text(t) => out.push(t), .Mention(_) => out.push(" ") }
+    }
+    out
+}
+
+/// Where a stretch of a text starts and ends, in bytes.
+@derive(Copy, std.Eq, std.Show)
+pub struct Stretch { pub start: u64, pub end: u64 }
+
+/// The expanded context in a stored message, opener through closer, from the last
+/// opener: to the end when the message ends with the closer (whatever the context
+/// quotes, as older messages may), else to the first closer after it, which attachment
+/// lines the backend adds may follow.
+pub fn mention_context_range(text: str) -> Option<Stretch> {
+    let open = text.rfind(MENTION_CONTEXT_OPEN) ?? return .None
+    if text.ends_with(MENTION_CONTEXT_CLOSE) { return .Some(Stretch { start: open, end: text.len() }) }
+    let close = std.text.find_from(text, MENTION_CONTEXT_CLOSE, open) ?? return .None
+    .Some(Stretch { start: open, end: close + MENTION_CONTEXT_CLOSE.len() })
+}
+
+/// A stored message without the expanded mention context: what was typed, and any
+/// attachment lines after the context.
+pub fn strip_mention_context(text: str) -> str {
+    let .Some(r) = mention_context_range(text) else { return text.clone() }
+    "${text[..r.start]}${text[r.end..]}"
+}
+
+/// The link starting at `start`, where `[@` stands.
+priv fn parse_link(text: str, start: u64) -> Option<MentionSpan> {
+    let label = std.bytes.Bytes.with_capacity(32)
+    let at = start + 2
+    // Only ASCII bytes steer the walk, so characters of more bytes pass whole.
+    loop {
+        if at >= text.len() { return .None }
+        let b = text.byte(at)
+        if b == ']' { break }
+        if b == '\n' { return .None }
+        if b == '\\' {
+            at += 1
+            if at >= text.len() { return .None }
+        }
+        label.push_byte(text.byte(at))
+        at += 1
+    }
+    if at + 1 >= text.len() || text.byte(at + 1) != '(' { return .None }
+    let close = std.text.find_from(text, ")", at + 2) ?? return .None
+    let uri = MentionUri.parse(text[at + 2..close]) ?? return .None
+    .Some(MentionSpan { start, end: close + 1, label: label.to_str() ?? return .None, uri })
+}
+
+priv fn escape_label(label: str) -> str {
+    let out = ""
+    for c in std.text.chars(label) {
+        if c == '\\' || c == '[' || c == ']' { out.push("\\") }
+        // A label is one line: control characters would break the link.
+        if is_control(c) { out.push(" ") } else { std.text.push_char(mut out, c) }
+    }
+    out
+}
+
+/// Unicode's control characters (Cc).
+pub fn is_control(c: std.text.Char) -> bool { c < 32 || (c >= 127 && c < 160) }
+
+priv fn keep(b: u8, slash: bool) -> bool {
+    std.text.is_ascii_alnum(b) || b == '-' || b == '.' || b == '_' || b == '~' || (slash && b == '/')
+}
+
+priv const HEX: str = "0123456789ABCDEF"
+
+priv fn encode(value: str, slash: bool) -> str {
+    let out = std.bytes.Bytes.with_capacity(value.len())
+    for b in std.bytes.of_str(value) {
+        if keep(b, slash) {
+            out.push_byte(b)
+        } else {
+            out.push_byte('%')
+            out.push_byte(HEX.byte((b >> 4).to_u64()))
+            out.push_byte(HEX.byte((b & 15).to_u64()))
+        }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn decode(value: str) -> str fails { MentionUriError } {
+    let out = std.bytes.Bytes.with_capacity(value.len())
+    let i: u64 = 0
+    while i < value.len() {
+        let b = value.byte(i)
+        if b == '%' {
+            if i + 2 >= value.len() { fail MentionUriError.BadEncoding }
+            out.push_byte(nibble(value.byte(i + 1))? * 16 + nibble(value.byte(i + 2))?)
+            i += 3
+        } else if keep(b, true) {
+            out.push_byte(b)
+            i += 1
+        } else {
+            // Only `to_uri`'s output parses: a raw space, bracket or quote means this
+            // is not a mention target.
+            fail MentionUriError.BadEncoding
+        }
+    }
+    out.to_str() ?? fail MentionUriError.BadEncoding
+}
+
+priv fn nibble(b: u8) -> u8 fails { MentionUriError } {
+    if b >= '0' && b <= '9' { return b - '0' }
+    let low = std.text.ascii_lower(b)
+    if low >= 'a' && low <= 'f' { return low - 'a' + 10 }
+    fail MentionUriError.BadEncoding
+}
+
+priv fn decode_segment(value: str) -> str fails { MentionUriError } {
+    let decoded = decode(value)?
+    if decoded.is_empty() || decoded.contains("/") { fail MentionUriError.BadTarget }
+    for c in std.text.chars(decoded) { if is_control(c) { fail MentionUriError.BadTarget } }
+    decoded
+}
+
+/// An absolute path with no `.`/`..` segments and no NUL.
+priv fn decode_path(value: str) -> str fails { MentionUriError } {
+    let decoded = decode(value)?
+    if !decoded.starts_with("/") || decoded.contains("\u{0}") { fail MentionUriError.BadPath }
+    for part in std.text.split(decoded, "/") { if part == "." || part == ".." { fail MentionUriError.BadPath } }
+    decoded
+}

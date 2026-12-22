@@ -1,0 +1,378 @@
+/// "Continue on another computer", carried by this client: the source's export
+/// read part by part over the source's connection and posted to the target over
+/// the target's, as configuration sync carries settings. The backends never talk to
+/// each other. Once the target holds the whole thread the source is told where it
+/// went, and keeps every row.
+///
+/// The source pages its thread out (the header on part 0, transcript rows, then one
+/// carried file per part); the target takes each page with that header, idempotent
+/// on the source computer and thread.
+///
+/// Before anything lands the carrier asks the target which providers are signed in
+/// there: a thread whose provider is not gets a note in its timeline there (and in
+/// `Moved.notes`). A send that stops tells the source so the thread is free there
+/// again at once, unless the target may hold it.
+namespace zlo.client.thread_move
+
+/// Most rows one import request carries.
+pub const THREAD_MOVE_MAX_ROWS_PER_PART: u64 = 2_000
+/// Most bytes of one carried row (its JSON).
+pub const THREAD_MOVE_MAX_ROW_BYTES: u64 = 262_144
+/// Most bytes of the base64 data of one carried file.
+pub const THREAD_MOVE_MAX_FILE_BASE64: u64 = 3_145_728
+
+/// Asked for as an export `part`: the send stopped (the target refused a part, the
+/// carrier gave up), so the source drops the frozen plan and lets the thread take
+/// turns again. An older source answers it as a part it does not have.
+pub const THREAD_MOVE_ABORT_PART: u32 = 4_294_967_295u32
+
+/// Asked for as an export `part`: the send stopped, and the carrier knows the target
+/// does not hold the thread (it was never reached, it refused, or the last part was
+/// never posted). The source is free again even though it handed out its last part,
+/// which `THREAD_MOVE_ABORT_PART` alone leaves held: a short thread is one part, so
+/// a target asleep locked it here.
+pub const THREAD_MOVE_NOT_LANDED_PART: u32 = 4_294_967_294u32
+
+/// Most parts one thread is read in (rows pages plus chunked attachments/files).
+priv const MAX_PARTS: u32 = 2048u32
+
+/// What a thread is, apart from its rows: everything the target needs to recreate
+/// it.
+@derive(std.Json, std.Eq)
+pub struct ThreadMoveHeader {
+    pub source_thread_id: str
+    @std.Json(omit_empty: true) pub title: Option<str> = .None
+    /// The profile's id (its slug) and name on the source.
+    @std.Json(omit_empty: true) pub profile_id: Option<str> = .None
+    @std.Json(omit_empty: true) pub profile_name: Option<str> = .None
+    /// The engine the thread ran on (an orchestrator runtime id).
+    pub runtime_id: str
+    @std.Json(omit_empty: true) pub provider: Option<str> = .None
+    @std.Json(omit_empty: true) pub model: Option<str> = .None
+    @std.Json(omit_empty: true) pub effort: Option<str> = .None
+    /// The folder it worked in, home-relative (`$HOME/...` or `~/...`) where it was
+    /// under the source's home.
+    @std.Json(omit_empty: true) pub folder: Option<str> = .None
+    /// The conversation so far as the first turn on the target reads it.
+    pub handoff: str
+    /// Transcript rows the export holds.
+    pub rows: u64
+    /// Attachments that travel, one per file part.
+    @std.Json(omit_empty: true) pub files: Vec<str> = []
+    /// Attachments too large to carry or no longer on the source.
+    @std.Json(omit_empty: true) pub left_behind: Vec<str> = []
+    /// The folder's git state when it is a repository (origin, branch, base commit),
+    /// so the target can set up the same branch and changes in a worktree. Its
+    /// binary patch travels as a carried file.
+    @std.Json(omit_empty: true) pub workspace: Option<zlo.client.Json> = .None
+}
+
+/// One attachment or session file, named in the rows by its source path. Large
+/// files travel in chunks (`offset` / `more`); older peers omit those fields and
+/// send the whole file in one part.
+@derive(std.Json, std.Eq)
+pub struct ThreadMoveFile {
+    pub name: str
+    /// The text the rows name it by on the source: its path, or for an upload the
+    /// source's loop kept, a `zlo-upload:` reference.
+    pub path: str
+    /// Its bytes, base64 (or one chunk when `offset` / `more` are set).
+    pub data: str
+    /// Relative landing path for session/profile documents and carried folders.
+    /// None lands under the thread's attachments.
+    @std.Json(omit_empty: true) pub target_rel_path: Option<str> = .None
+    /// Byte offset of this chunk within the file. Absent on the wire for a first
+    /// chunk: an older target refuses fields it does not know.
+    @std.Json(omit_empty: true) pub offset: Option<u64> = .None
+    /// `true` when more chunks of this same file follow; absent on the wire
+    /// otherwise.
+    @std.Json(omit_empty: true) pub more: Option<bool> = .None
+    /// SHA-256 (lowercase hex) of the whole file, on every chunk: the target checks
+    /// the landed file against it before any row names it.
+    @std.Json(omit_empty: true) pub sha256: Option<str> = .None
+    /// `true` for a file only picked up by walking a session folder (no row names
+    /// it): one that changed or went while it was sent is left behind instead of
+    /// refusing the move. Absent on the wire otherwise.
+    @std.Json(omit_empty: true) pub walked: Option<bool> = .None
+}
+
+@derive(std.Json, std.Eq)
+pub struct ThreadMoveExportPage {
+    /// On part 0 only: the carrier keeps it and sends it with every part.
+    @std.Json(omit_empty: true) pub header: Option<ThreadMoveHeader> = .None
+    /// Position of `rows[0]` in the whole transcript.
+    pub first_row: u64 = 0
+    /// Timeline rows, oldest first.
+    @std.Json(omit_empty: true) pub rows: Vec<zlo.client.Json> = []
+    @std.Json(omit_empty: true) pub file: Option<ThreadMoveFile> = .None
+    /// None: this was the last part.
+    @std.Json(omit_empty: true) pub next_part: Option<u32> = .None
+}
+
+@derive(std.Json, std.Eq)
+pub struct ThreadMoveImportRequest {
+    /// The source computer (its environment id) and its name as the owner knows it.
+    pub from_environment_id: str
+    pub from_label: str
+    pub header: ThreadMoveHeader
+    pub first_row: u64 = 0
+    @std.Json(omit_empty: true) pub rows: Vec<zlo.client.Json> = []
+    @std.Json(omit_empty: true) pub file: Option<ThreadMoveFile> = .None
+    /// The last part: the thread is whole here.
+    pub done: bool = false
+}
+
+@derive(std.Json, std.Eq)
+pub struct ThreadMoveImportResponse {
+    pub thread_id: str
+    /// The thread was already carried here whole; nothing was written.
+    pub already_here: bool = false
+    /// What did not come across as it was ("The folder … is not on this computer").
+    @std.Json(omit_empty: true) pub notes: Vec<str> = []
+}
+
+/// One computer as the carrier names it.
+@derive(std.Eq, std.Show)
+pub struct MoveEnd { pub environment_id: str, pub label: str }
+
+/// What a move did.
+@derive(std.Eq, std.Show)
+pub struct Moved {
+    /// The thread's id on the target.
+    pub thread_id: str
+    /// The target already held it whole: this send wrote nothing there.
+    pub already_here: bool
+    /// What did not come across as it was.
+    pub notes: Vec<str>
+}
+
+// ── calls ────────────────────────────────────────────────────────────────
+
+@derive(std.Json)
+priv struct PartBody { part: u32 }
+@derive(std.Json)
+priv struct DoneBody { to_environment_id: str, to_label: str, to_thread_id: str }
+
+priv fn send<B: std.Json, T: std.Json>(c: zlo.client.Client, path: str, body: B) -> T
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.orchestration.read<T>(c.call(.Post, "${zlo.client.V2}$path", std.json.encode(body))?)?
+}
+
+/// One part of a thread for another computer. A running thread is refused.
+pub fn move_export(c: zlo.client.Client, thread_id: str, part: u32) -> ThreadMoveExportPage
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    send(c, "/threads/${zlo.client.seg(thread_id)}/move/export", PartBody { part })?
+}
+
+/// One part of a thread arriving here.
+pub fn move_import(c: zlo.client.Client, request: ThreadMoveImportRequest) -> ThreadMoveImportResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } { send(c, "/thread-arrivals", request)? }
+
+/// The thread now continues on `to` as `to_thread_id`: marked moved and settled
+/// here.
+pub fn move_done(c: zlo.client.Client, thread_id: str, to: MoveEnd, to_thread_id: str)
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let body = DoneBody { to_environment_id: to.environment_id.clone(), to_label: to.label.clone(), to_thread_id: to_thread_id.clone() }
+    let _: zlo.client.Json = send(c, "/threads/${zlo.client.seg(thread_id)}/move/done", body)?
+}
+
+// ── the move ─────────────────────────────────────────────────────────────
+
+/// Where a send stopped.
+@derive(Copy, Eq, Show)
+priv enum Stopped {
+    /// Before part 0 was served: the source holds nothing for it.
+    Unstarted
+    /// The target does not have the thread.
+    NotLanded
+    /// The last part went out and nobody said what became of it.
+    Unknown
+}
+
+/// Why a send stopped, and where.
+priv struct Halted { why: zlo.client.Failure, at: Stopped }
+
+/// Carry `thread_id` from `source` (the computer `from`) to `target` (the computer
+/// `to`), then mark it moved on the source. The header comes on part 0 and goes with
+/// every part. Sending a thread the target already holds whole stops after the first
+/// part and still marks the source, so a send cut short before its last step can be
+/// finished; one cut short earlier starts over on the target from part 0.
+pub fn move_thread(source: zlo.client.Client, target: zlo.client.Client, thread_id: str, from: MoveEnd, to: MoveEnd) -> Moved
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let moved = carry(source, target, thread_id, from, to) catch {
+        Halted { why, at } => {
+            release(source, thread_id, at)
+            fail why
+        }
+    }
+    move_done(source, thread_id, to, moved.thread_id) catch {
+        f => fail zlo.client.Failure.config(
+            "Thread landed on ${to.label}, but marking the copy here failed (${f.message}). Send again to finish.")
+    }
+    moved
+}
+
+/// Tells the source a send stopped, so the thread is free there. Best effort: the
+/// hold also lapses on its own.
+priv fn release(source: zlo.client.Client, thread_id: str, at: Stopped) needs { zlo.client.Wire } {
+    // An older source knows only the abort.
+    let parts: Vec<u32> = match at {
+        .Unstarted => []
+        .NotLanded => [THREAD_MOVE_NOT_LANDED_PART, THREAD_MOVE_ABORT_PART]
+        .Unknown => [THREAD_MOVE_ABORT_PART]
+    }
+    for part in parts { if (try move_export(source, thread_id, part)) is .Ok(_) { return } }
+}
+
+/// The note a thread gets when its provider is set up on the target but signed in
+/// nowhere there. (One not set up there at all the target notes itself, as it moves
+/// the thread to its default engine.)
+pub fn readiness_note(catalog: zlo.client.orchestration.ProviderCatalog, header: ThreadMoveHeader, to_label: str) -> Option<str> {
+    let on_runtime = catalog.providers.filter({ p => p.runtime == header.runtime_id })
+    let same = on_runtime.filter({ p => header.provider == .Some(p.provider.clone()) })
+    let candidates = if same.is_empty() { on_runtime } else { same }
+    if candidates.is_empty() || candidates.any({ p => p.authenticated }) { return .None }
+    .Some("${candidates[0].name} is not signed in on $to_label. Sign in there before this thread's next turn.")
+}
+
+/// Whether the target, asked to finish, did nothing of the kind: it was never
+/// reached, or it refused.
+priv fn not_taken(f: zlo.client.Failure) -> bool {
+    match f.kind {
+        .Config | .NoToken | .NotThere => true
+        .Api => zlo.client.orchestration.is_refusal(f) || (f.status >= 400u16 && f.status < 500u16)
+        .TooLate | .CutOff | .Cancelled | .Decode => false
+    }
+}
+
+@derive(std.Json)
+priv struct NoteRow { kind: str, content: str }
+
+/// Every part, source to target; a failure says where it stopped.
+priv fn carry(source: zlo.client.Client, target: zlo.client.Client, thread_id: str, from: MoveEnd, to: MoveEnd) -> Moved
+    needs { zlo.client.Wire } fails { Halted } {
+    let part = 0u32
+    let header: Option<ThreadMoveHeader> = .None
+    let readiness: Option<str> = .None
+    let moved: Option<Moved> = .None
+    let compat = CompatStrip {}
+    let accepted = CompatStrip {}
+    loop {
+        let before: Stopped = if header is .Some(_) { .NotLanded } else { .Unstarted }
+        let page = move_export(source, thread_id, part) catch { why => fail Halted { why, at: before } }
+        if page.header is .Some(first) {
+            // Best effort: an older target or a failed read leaves no note.
+            let catalog = try zlo.client.orchestration.providers(target)
+            readiness = match catalog {
+                .Ok(catalog) => readiness_note(catalog, first, to.label)
+                .Err(_) => .None
+            }
+            header = .Some(first.clone())
+        }
+        let .Some(head) = header else {
+            fail Halted { why: zlo.client.Failure.decode("the first part had no header"), at: .Unstarted }
+        }
+        let rows = page.rows.clone()
+        let done = page.next_part is .None
+        if done && rows.len() < THREAD_MOVE_MAX_ROWS_PER_PART && readiness is .Some(note) {
+            rows.push(zlo.client.Json { text: std.json.encode(NoteRow { kind: "system", content: note.clone() }) })
+        }
+        let request = ThreadMoveImportRequest {
+            from_environment_id: from.environment_id.clone(), from_label: from.label.clone(), header: head.clone(),
+            first_row: page.first_row, rows, file: page.file.clone(), done,
+        }
+        let answer = post_part(target, request, mut compat, mut accepted)?
+        let first = moved.clone() ?? Moved { thread_id: answer.thread_id.clone(), already_here: answer.already_here, notes: answer.notes.clone() }
+        if answer.thread_id != first.thread_id {
+            fail Halted { why: zlo.client.Failure.decode("the other computer answered with a different thread"), at: .Unknown }
+        }
+        moved = .Some(first)
+        let .Some(next) = page.next_part else { break }
+        if answer.already_here { break }
+        if next >= MAX_PARTS {
+            fail Halted { why: zlo.client.Failure.decode("this thread has too many parts"), at: .NotLanded }
+        }
+        part = next
+    }
+    let .Some(whole) = moved else { fail Halted { why: zlo.client.Failure.decode("nothing was carried"), at: .NotLanded } }
+    if readiness is .Some(note) { whole.notes.push(note.clone()) }
+    whole
+}
+
+/// Posts one part; an older target that does not know a newer field gets the part
+/// again without it.
+priv fn post_part(target: zlo.client.Client, whole: ThreadMoveImportRequest, mut compat: CompatStrip, mut accepted: CompatStrip)
+    -> ThreadMoveImportResponse needs { zlo.client.Wire } fails { Halted } {
+    let request = strip(compat, whole)
+    loop {
+        let carried = present(request)
+        let answered = try move_import(target, request)
+        match answered {
+            .Ok(answer) => {
+                record(mut accepted, carried)
+                return answer
+            }
+            .Err(f) => {
+                let words = std.text.ascii_lower_str(f.message)
+                let unknown = (f.status == 400u16 || f.status == 422u16) && words.contains("unknown field")
+                if !unknown || !widen(mut compat, words, carried, accepted) {
+                    fail Halted { why: f, at: if request.done && !not_taken(f) { .Unknown } else { .NotLanded } }
+                }
+                request = strip(compat, request)
+            }
+        }
+    }
+}
+
+// ── older targets ────────────────────────────────────────────────────────
+
+/// The fields newer than some targets: which are left out, or present, or accepted.
+@derive(Copy, Eq, Show)
+priv struct CompatStrip { workspace: bool = false, sha256: bool = false, walked: bool = false }
+
+priv fn present(r: ThreadMoveImportRequest) -> CompatStrip {
+    CompatStrip {
+        workspace: r.header.workspace is .Some(_),
+        sha256: r.file is .Some(f) && f.sha256 is .Some(_),
+        walked: r.file is .Some(f) && f.walked == .Some(true),
+    }
+}
+
+priv fn record(mut a: CompatStrip, carried: CompatStrip) {
+    a.workspace = a.workspace || carried.workspace
+    a.sha256 = a.sha256 || carried.sha256
+    a.walked = a.walked || carried.walked
+}
+
+/// Leaves out the field `words` (lowercase) says the target does not know, or every
+/// newer field when it names none of them; never one the target already accepted.
+/// Whether anything more is left out than before.
+priv fn widen(mut s: CompatStrip, words: str, carried: CompatStrip, accepted: CompatStrip) -> bool {
+    let before = s
+    let workspace = words.contains("workspace")
+    let sha256 = words.contains("sha256")
+    let walked = words.contains("walked")
+    let unnamed = !(workspace || sha256 || walked)
+    if (workspace || unnamed) && carried.workspace && !accepted.workspace { s.workspace = true }
+    if (sha256 || unnamed) && carried.sha256 && !accepted.sha256 { s.sha256 = true }
+    if (walked || unnamed) && carried.walked && !accepted.walked { s.walked = true }
+    s != before
+}
+
+/// The request without the fields the target does not know.
+priv fn strip(s: CompatStrip, r: ThreadMoveImportRequest) -> ThreadMoveImportRequest {
+    let out = r.clone()
+    if s.workspace { out.header.workspace = .None }
+    let .Some(file) = r.file else { return out }
+    // Never forward the `gone` sentinel of a walked file when the target cannot read
+    // `sha256` to discard it.
+    if s.sha256 && file.sha256 == .Some("gone") {
+        out.file = .None
+        return out
+    }
+    let kept = file.clone()
+    if s.sha256 { kept.sha256 = .None }
+    if s.walked { kept.walked = .None }
+    out.file = .Some(kept)
+    out
+}

@@ -1,0 +1,284 @@
+namespace zlo.client.orchestration
+
+priv fn wire(a: QueueAction) -> str { std.json.encode(queue_body(a)) }
+
+priv fn row(n: u64, kind: str) -> str { "{\"sequence\":$n,\"kind\":\"$kind\",\"content\":\"m$n\"}" }
+
+/// `T` from an answer that must decode.
+priv fn told<T: std.Json>(json: str) -> T fails { zlo.client.Failure } { read<T>(json)? }
+
+test "the picker's setters are idempotent" {
+    // A change applied again to a fresher copy never flips it back as a toggle would.
+    let p = PickerPrefs {}
+    p.set_provider_hidden("muse-code", true)
+    p.set_provider_hidden("muse-code", true)
+    assert p.hidden_providers == ["muse-code"]
+    p.set_model_hidden("glm", "glm-5", true)
+    p.set_model_hidden("glm", "glm-5", true)
+    assert p.model_hidden("glm", "glm-5") && p.hidden_models.len() == 1
+    p.set_model_hidden("glm", "glm-5", false)
+    p.set_model_hidden("glm", "glm-5", false)
+    assert p.hidden_models.is_empty()
+    p.set_favorite("codex", "gpt-6.2-sol", true)
+    p.set_provider_hidden("muse-code", false)
+    assert p.favorite("codex", "gpt-6.2-sol") && p.hidden_providers.is_empty()
+    p.toggle_favorite("codex", "gpt-6.2-sol")
+    assert !p.favorite("codex", "gpt-6.2-sol")
+}
+
+test "sending a thread away posts the computer and the typed task" {
+    provide { zlo.client.scripted.Live } {
+        let s = zlo.client.scripted.server([zlo.client.scripted.route("", 200u16, "{\"taskId\":\"task_1\",\"status\":\"running\",\"environment\":\"Verpin cloud\"}")])
+        defer zlo.client.scripted.close(move s)
+        scope {
+            let t = fork { zlo.client.scripted.run(s) }
+            defer zlo.client.scripted.stop(s, move t)
+            let c = zlo.client.scripted.client(zlo.client.scripted.url(s))?
+            let sent = offload_thread(c, "t 1", "env-1", .Some("  run the tests "), [])?
+            assert sent.task_id == "task_1"
+            assert sent.environment == .Some("Verpin cloud")
+            assert !sent.steered
+            let seen = zlo.client.scripted.seen(s)
+            assert seen[0].line == "POST /api/webchat/v2/threads/t%201/offload HTTP/1.1"
+            assert seen[0].body == "{\"environment\":\"env-1\",\"task\":\"run the tests\"}"
+        }
+    }
+}
+
+test "an empty task is left out and a refusal keeps its sentence" {
+    provide { zlo.client.scripted.Live } {
+        let s = zlo.client.scripted.server([zlo.client.scripted.route("", 200u16, "{\"ok\":false,\"error\":\"refused\",\"message\":\"Out of credits: add credits on the Credits page.\"}")])
+        defer zlo.client.scripted.close(move s)
+        scope {
+            let t = fork { zlo.client.scripted.run(s) }
+            defer zlo.client.scripted.stop(s, move t)
+            let c = zlo.client.scripted.client(zlo.client.scripted.url(s))?
+            let r = try offload_thread(c, "t1", "env-1", .Some("  "), [])
+            assert r is .Err(f) && is_refusal(f) && f.message.starts_with("Out of credits")
+            assert zlo.client.scripted.seen(s)[0].body == "{\"environment\":\"env-1\"}"
+        }
+    }
+}
+
+test "attached files travel and a steer is told apart" {
+    provide { zlo.client.scripted.Live } {
+        let s = zlo.client.scripted.server([zlo.client.scripted.route("", 200u16, "{\"taskId\":\"task_1\",\"status\":\"running\",\"steered\":true}")])
+        defer zlo.client.scripted.close(move s)
+        scope {
+            let t = fork { zlo.client.scripted.run(s) }
+            defer zlo.client.scripted.stop(s, move t)
+            let c = zlo.client.scripted.client(zlo.client.scripted.url(s))?
+            let file = OffloadFile.from_bytes("notes.txt", "hello")
+            assert offload_thread(c, "t1", "env-1", .Some("use the notes"), [file])?.steered
+            assert zlo.client.scripted.seen(s)[0].body.contains("\"attachments\":[{\"name\":\"notes.txt\",\"data\":\"aGVsbG8=\"}]")
+        }
+    }
+}
+
+test "a file that cannot be read is named, not dropped" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write_durable("/a.txt", "hi", .Stable)?
+        assert OffloadFile.from_path("a.txt", "/a.txt")?.data == "aGk="
+        let r = try OffloadFile.from_path("gone.txt", "/gone.txt")
+        assert r is .Err(f) && f.message.starts_with("could not read gone.txt: ")
+    }
+}
+
+test "a transfer knows a native fork" {
+    let named: Transfer = told("{\"id\":\"x\",\"sourceThread\":\"p\",\"strategy\":\"native_fork\"}")?
+    assert named.is_native_fork()
+    // An older lineage row only counts the copied messages.
+    let counted: Transfer = told("{\"id\":\"x\",\"sourceThread\":\"p\",\"sourcePoint\":{\"copiedVisible\":4}}")?
+    assert counted.is_native_fork()
+    let plain: Transfer = told("{\"id\":\"x\",\"sourceThread\":\"p\",\"strategy\":\"portable_context\",\"sourcePoint\":{\"copiedVisible\":0}}")?
+    assert !plain.is_native_fork()
+}
+
+test "a task reads its anchor and progress, and older engines default" {
+    let task: TaskView = told("{\"taskId\":\"task-1\",\"status\":\"running\",\"parentRunId\":\"run-9\",\"progress\":{\"running\":true,\"toolCount\":3,\"lastTool\":\"Read(a)\",\"latestOutput\":\"Reading a\",\"silentSeconds\":4}}")?
+    assert task.parent_run_id == .Some("run-9")
+    assert task.progress == .Some(TaskProgress { last_tool: .Some("Read(a)"), latest_output: .Some("Reading a") })
+    let older: TaskView = told("{\"taskId\":\"task-0\",\"status\":\"completed\"}")?
+    assert older.parent_run_id is .None
+    assert older.progress is .None
+    let newer: TaskView = told("{\"taskId\":\"task-0\",\"status\":\"dreaming\"}")?
+    assert newer.status_label() == "Unknown" && !newer.is_live()
+}
+
+test "a worktree reads the engine's document and a missing one is refused" {
+    let view: WorktreeView = told("{\"threadId\":\"t\",\"path\":\"/w/fix-1\",\"branch\":\"zlo/fix-1\",\"baseCommit\":\"abc1234\",\"state\":\"kept\",\"exists\":true,\"ahead\":2,\"behind\":0,\"dirtyCount\":1,\"repoRoot\":\"/r\",\"sourceDir\":\"/r\",\"createdAt\":1}")?
+    assert view.bound()
+    assert view.branch == "zlo/fix-1"
+    assert view.ahead == .Some(2)
+    let removed: WorktreeView = told("{\"state\":\"removed\",\"exists\":false}")?
+    assert !removed.bound()
+    let missing = try told<WorktreeView>("{\"ok\":false,\"error\":\"no_worktree\",\"message\":\"none\"}")
+    assert missing is .Err(f) && is_refusal(f) && f.code == "no_worktree"
+}
+
+test "a thread without a worktree has none, and every other refusal is told" {
+    provide { zlo.client.scripted.Live } {
+        let s = zlo.client.scripted.server([zlo.client.scripted.script("", [
+            (200u16, "{\"ok\":false,\"error\":\"no_worktree\",\"message\":\"none\"}"),
+            (200u16, "{\"ok\":false,\"error\":\"dirty_worktree\"}"),
+            (200u16, "{\"cleaned\":true}"),
+        ])])
+        defer zlo.client.scripted.close(move s)
+        scope {
+            let t = fork { zlo.client.scripted.run(s) }
+            defer zlo.client.scripted.stop(s, move t)
+            let c = zlo.client.scripted.client(zlo.client.scripted.url(s))?
+            assert thread_worktree(c, "t")? is .None
+            // A refusal without words says its code in words.
+            let r = try remove_thread_worktree(c, "t")
+            assert r is .Err(f) && f.message == "dirty worktree"
+            assert clean_thread_worktree(c, "t")?
+            let seen = zlo.client.scripted.seen(s)
+            assert seen[0].body == "{\"action\":\"status\"}"
+            assert seen[1].body == "{\"action\":\"remove\"}"
+            assert seen[2].body == "{\"action\":\"clean\"}"
+        }
+    }
+}
+
+test "a model takes its own efforts or the provider's" {
+    let provider: RouteProvider = told("{\"provider\":\"anthropic\",\"name\":\"Anthropic\",\"runtime\":\"ironclaw\",\"authenticated\":true,\"models\":[\"claude-opus-5-5\",\"claude-3-5-haiku\"],\"efforts\":[],\"modelEfforts\":{\"claude-opus-5-5\":[\"low\",\"max\"],\"claude-3-5-haiku\":[]}}")?
+    assert provider.efforts_for("claude-opus-5-5") == ["low", "max"]
+    assert provider.efforts_for("claude-3-5-haiku").is_empty()
+    assert provider.efforts_for("default").is_empty()
+    let older: RouteProvider = told("{\"provider\":\"codex\",\"efforts\":[\"low\"]}")?
+    assert older.efforts_for("gpt-6-sol") == ["low"]
+}
+
+test "refusals and the engine's documents decode" {
+    let refused = try told<QueueDoc>("{\"ok\":false,\"error\":\"not_queued\",\"message\":\"Already sent.\"}")
+    assert refused is .Err(f) && f.code == "not_queued" && f.message == "Already sent."
+
+    let queue: QueueDoc = told("{\"ok\":true,\"threadId\":\"t\",\"held\":true,\"holdReason\":\"interrupted\",\"items\":[{\"id\":\"q1\",\"text\":\"next\",\"position\":1.5,\"status\":\"pending\",\"createdAt\":1,\"updatedAt\":1,\"createdBy\":\"user\"}],\"queuedId\":\"q1\"}")?
+    assert queue.hold_reason is .Some(.Known(.Interrupted))
+    assert queue.items.len() == 1
+    assert queue.items[0].kind is .Known(.Message)
+
+    let tasks: ThreadTasks = told("{\"threadId\":\"t\",\"tasks\":[{\"taskId\":\"k\",\"title\":\"Research\",\"role\":\"worker\",\"status\":\"waiting_children\",\"workState\":\"working\",\"runtime\":\"ironclaw\",\"provider\":null,\"model\":\"glm-5\",\"parentThreadId\":\"t\",\"childThreadId\":\"c\",\"depth\":1,\"createdAt\":5,\"startedAt\":6,\"finishedAt\":null,\"durationSeconds\":1.5,\"progress\":{\"x\":1},\"usage\":null,\"summary\":null,\"error\":null,\"delivery\":\"pending\",\"limitResetAt\":null,\"cancelRequested\":false,\"pendingChildren\":2,\"brandNewField\":true}]}")?
+    let here = tasks.tasks[0]
+    assert here.is_live()
+    assert here.status_label() == "Waiting for its subagents"
+    assert here.engine_label() == "glm-5"
+    assert here.pending_children == 2u32
+    assert here.remote_thread() is .None
+
+    // A child on a linked computer, waiting on the person there.
+    let far: ThreadTasks = told("{\"threadId\":\"t\",\"tasks\":[{\"taskId\":\"r\",\"title\":\"Build\",\"status\":\"running\",\"runtime\":\"peer\",\"parentThreadId\":\"t\",\"childThreadId\":null,\"createdAt\":5,\"workState\":\"waiting_for_input\",\"awaiting\":\"approval\",\"awaitingMessage\":\"waiting for approval on vps\",\"environment\":\"vps\",\"environmentId\":\"env-1\",\"remoteThreadId\":\"child-9\",\"remoteTaskId\":\"task-9\"}]}")?
+    let there = far.tasks[0]
+    assert there.remote_thread() == .Some(RemoteThread { environment_id: "env-1", environment: "vps", thread_id: "child-9" })
+    assert there.awaiting == .Some("approval")
+    assert there.awaiting_message == .Some("waiting for approval on vps")
+}
+
+test "queue changes reach the wire" {
+    assert wire(.Reorder { item_id: "q2", before_id: .Some("q1") }) == "{\"action\":\"reorder\",\"item_id\":\"q2\",\"before_id\":\"q1\"}"
+    assert wire(.SendNow("q1")) == "{\"action\":\"send_now\",\"item_id\":\"q1\"}"
+    let file = zlo.client.Json { text: "{\"mime_type\":\"text/plain\",\"filename\":\"a.txt\",\"data_base64\":\"aGk=\"}" }
+    assert wire(.Add { text: "read it", attachments: [file], mention_roots: ["/repo"] })
+        == "{\"action\":\"add\",\"text\":\"read it\",\"attachments\":[{\"mime_type\":\"text/plain\",\"filename\":\"a.txt\",\"data_base64\":\"aGk=\"}],\"mention_roots\":[\"/repo\"]}"
+    assert wire(.Add { text: "words" }) == "{\"action\":\"add\",\"text\":\"words\"}"
+    let doc: QueueDoc = told("{\"compacting\":true,\"delivery\":\"started\",\"items\":[{\"id\":\"q\",\"text\":\"t\",\"status\":\"sending\"}]}")?
+    assert doc.compacting && doc.items[0].is_sending()
+}
+
+test "a run off ZLO's own loop is known by its runtime" {
+    let own: QueueDoc = told("{\"runtime\":\"ironclaw\",\"running\":true,\"activeRunId\":\"r\"}")?
+    assert own.external_run() is .None
+    let cli: QueueDoc = told("{\"runtime\":\"codex\",\"running\":true,\"activeRunId\":\"r\"}")?
+    assert cli.external_run() == .Some("r")
+    let idle: QueueDoc = told("{\"runtime\":\"codex\"}")?
+    assert idle.external_run() is .None
+}
+
+test "providers carry the launch kind" {
+    let legacy: RouteProvider = told("{\"provider\":\"antigravity\",\"runtime\":\"antigravity\",\"authenticated\":false,\"launch\":\"legacy\"}")?
+    assert legacy.launch is .Some(.Known(.Legacy))
+    assert legacy.needs_native_cli()
+    let native: RouteProvider = told("{\"provider\":\"antigravity\",\"launch\":\"native\"}")?
+    assert !native.needs_native_cli()
+    let unknown: RouteProvider = told("{\"provider\":\"x\",\"launch\":\"something-new\"}")?
+    assert unknown.launch is .Some(.Unknown { .. })
+    let none: RouteProvider = told("{\"provider\":\"x\"}")?
+    assert none.launch is .None
+    // An older gateway sends no launch kind: not known either way.
+    assert none.launch_unknown() && unknown.launch_unknown()
+    assert !native.launch_unknown() && !legacy.launch_unknown()
+    let signed_in = RouteProvider { authenticated: true, ..none }
+    assert !signed_in.launch_unknown()
+}
+
+test "a picker edit starts from the gateway's copy" {
+    provide { zlo.client.scripted.Live } {
+        let s = zlo.client.scripted.server([
+            zlo.client.scripted.route("/providers", 200u16, "{\"providers\":[],\"picker\":{\"hiddenProviders\":[\"glm\"]}}"),
+            zlo.client.scripted.route("/route", 200u16, "{\"ok\":true}"),
+        ])
+        defer zlo.client.scripted.close(move s)
+        let turn = std.sync.Mutex.new(())
+        defer { let _ = std.sync.Mutex.into_inner(move turn) }
+        scope {
+            let t = fork { zlo.client.scripted.run(s) }
+            defer zlo.client.scripted.stop(s, move t)
+            let c = zlo.client.scripted.client(zlo.client.scripted.url(s))?
+            let saved = edit_model_picker(c, turn, "t", { mut p => p.set_provider_hidden("codex", true) })?
+            assert saved.hidden_providers == ["glm", "codex"]
+            assert zlo.client.scripted.seen(s)[1].body == "{\"picker\":{\"hiddenProviders\":[\"glm\",\"codex\"],\"hiddenModels\":[],\"favorites\":[]}}"
+        }
+    }
+}
+
+test "a fork shows its source up to where it was cut" {
+    provide { zlo.client.scripted.Live } {
+        let s = zlo.client.scripted.server([
+            zlo.client.scripted.route("/threads/fork/lineage", 200u16, "{\"forkedFrom\":{\"id\":\"x\",\"sourceThread\":\"src\",\"sourcePoint\":{\"messages\":2}}}"),
+            zlo.client.scripted.route("/threads/src/lineage", 200u16, "{}"),
+            // Out of order, with a checkpoint the engine does not count.
+            zlo.client.scripted.route("/threads/src/timeline", 200u16, "{\"messages\":[${row(4, "user")},${row(1, "user")},${row(2, "checkpoint_reference")},${row(3, "assistant")}]}"),
+        ])
+        defer zlo.client.scripted.close(move s)
+        scope {
+            let t = fork { zlo.client.scripted.run(s) }
+            defer zlo.client.scripted.stop(s, move t)
+            let c = zlo.client.scripted.client(zlo.client.scripted.url(s))?
+            let rows = fork_prefix(c, "fork")?
+            assert rows.len() == 3
+            assert rows[0].text.contains("m1") && rows[2].text.contains("m3")
+        }
+    }
+}
+
+test "a merged fork carries its own messages and a name" {
+    provide { zlo.client.scripted.Live } {
+        let s = zlo.client.scripted.server([
+            zlo.client.scripted.route("/threads/t/lineage", 200u16, "{\"mergesIn\":[{\"id\":\"m\",\"sourceThread\":\"f\",\"basePoint\":{\"messages\":1},\"sourcePoint\":{\"messages\":2},\"status\":\"pending\",\"createdAt\":9}]}"),
+            zlo.client.scripted.route("/threads/f/timeline", 200u16, "{\"messages\":[{\"sequence\":1,\"kind\":\"user\",\"content\":\"\\n Try another way\"},{\"sequence\":2,\"kind\":\"assistant\",\"content\":\"done\"},{\"sequence\":3,\"kind\":\"user\",\"content\":\"later\"}]}"),
+        ])
+        defer zlo.client.scripted.close(move s)
+        scope {
+            let t = fork { zlo.client.scripted.run(s) }
+            defer zlo.client.scripted.stop(s, move t)
+            let c = zlo.client.scripted.client(zlo.client.scripted.url(s))?
+            let merged = merged_in(c, "t")?
+            assert merged.len() == 1
+            assert merged[0].title == "Try another way"
+            assert merged[0].pending && merged[0].at == 9i64
+            assert merged[0].messages.len() == 1 && merged[0].messages[0].text.contains("done")
+        }
+    }
+}
+
+test "a thread action and its outcome have the contract's shape" {
+    let review = ThreadAction.Review { target: .Commit { sha: "abc" }, repo: "/r" }
+    assert std.json.encode(review) == "{\"action\":\"review\",\"target\":{\"type\":\"commit\",\"sha\":\"abc\"},\"repo\":\"/r\"}"
+    assert review.label() == "review"
+    assert std.json.encode(ThreadAction.Compact) == "{\"action\":\"compact\"}"
+    let started: ThreadActionOutcome = told("{\"status\":\"started\",\"run_id\":\"r1\"}")?
+    assert started == .Started { run_id: .Some("r1") }
+    let elsewhere: ThreadActionOutcome = told("{\"status\":\"refused\",\"refusal\":{\"reason\":\"workspace_mismatch\",\"runtime_root\":\"/other\"}}")?
+    assert elsewhere is .Refused { refusal: .Known(.WorkspaceMismatch { runtime_root }) } && runtime_root == "/other"
+}
