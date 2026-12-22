@@ -24,7 +24,7 @@ thread_local! {
     static PAGE: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
-pub(super) fn page() -> Option<String> {
+pub(crate) fn page() -> Option<String> {
     PAGE.with(|p| p.borrow().clone())
 }
 

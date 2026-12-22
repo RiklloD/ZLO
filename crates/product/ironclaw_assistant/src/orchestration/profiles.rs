@@ -464,7 +464,14 @@ pub struct ProfileIdentityContextSource {
     /// The state of things a run of Nova's thread started with: read once,
     /// as a run's identity files are listed and then resolved by their text.
     briefings: std::sync::Mutex<std::collections::HashMap<ThreadId, (String, Option<String>)>>,
+    /// The prompts listed last, newest at the end. Between listing and
+    /// resolving one, a linked computer may come or go and the person may
+    /// change the soul or the goal; the run still gets what it was listed.
+    listed: std::sync::Mutex<std::collections::VecDeque<(LoopMessageRef, OwnPrompt)>>,
 }
+
+/// More than run at once; a prompt beyond it is written anew.
+const LISTED_PROMPTS: usize = 128;
 
 impl ProfileIdentityContextSource {
     pub fn new(inner: Arc<dyn HostIdentityContextSource>, engine: Arc<Engine>) -> Self {
@@ -472,7 +479,26 @@ impl ProfileIdentityContextSource {
             inner,
             engine,
             briefings: Default::default(),
+            listed: Default::default(),
         }
+    }
+
+    fn keep_listed(&self, own: &OwnPrompt) {
+        let mut listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
+        // The ref is made of the text, so the same one says the same.
+        listed.retain(|(of, _)| *of != own.message_ref);
+        if listed.len() >= LISTED_PROMPTS {
+            listed.pop_front();
+        }
+        listed.push_back((own.message_ref.clone(), own.clone()));
+    }
+
+    fn listed(&self, message_ref: &LoopMessageRef) -> Option<OwnPrompt> {
+        let listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
+        let mut newest = listed.iter().rev();
+        newest
+            .find(|(of, _)| of == message_ref)
+            .map(|(_, own)| own.clone())
     }
 
     /// The state of things for `run` of Nova's thread; `None` elsewhere.
@@ -564,6 +590,7 @@ impl ProfileIdentityContextSource {
 }
 
 /// What a thread's profile adds to its turns' prompt.
+#[derive(Clone)]
 struct OwnPrompt {
     name: IdentityFileName,
     message_ref: LoopMessageRef,
@@ -599,6 +626,9 @@ impl HostIdentityContextSource for ProfileIdentityContextSource {
         mode: PromptMode,
     ) -> std::result::Result<Vec<HostIdentityContextCandidate>, HostIdentityContextBuildError> {
         let own = self.soul(run_context).await?;
+        if let Some(own) = &own {
+            self.keep_listed(own);
+        }
         // Nova's prompt is whole. The shared one is for agents with tools: it
         // speaks of files, memories and progress notes, against hers.
         let mut candidates = if own.as_ref().is_some_and(|own| own.whole) {
@@ -639,14 +669,18 @@ impl HostIdentityContextSource for ProfileIdentityContextSource {
         {
             return Ok(Some(found));
         }
-        Ok(self
-            .soul(run_context)
-            .await?
-            .filter(|own| own.message_ref == *message_ref)
-            .map(|own| HostIdentityMessageContent {
-                name: own.name,
-                content: own.content,
-            }))
+        let own = match self.listed(message_ref) {
+            Some(own) => Some(own),
+            // Listed before a restart: as it reads now, if that is the same.
+            None => self
+                .soul(run_context)
+                .await?
+                .filter(|own| own.message_ref == *message_ref),
+        };
+        Ok(own.map(|own| HostIdentityMessageContent {
+            name: own.name,
+            content: own.content,
+        }))
     }
 }
 
@@ -1005,6 +1039,24 @@ mod tests {
                 && with_link.contains("- fedora (linux, x86_64): read_only access"),
             "{with_link}"
         );
+
+        // What changes once it is listed is for the next turn: this one gets
+        // what it was listed, where it used to fail whole.
+        let candidates = source.load_identity_candidates(&run, PromptMode::TextOnly);
+        let candidates = candidates.await.unwrap();
+        let listed = candidates[0].message_ref.clone().unwrap();
+        engine
+            .store()
+            .set_goal(&thread, Some("Ship stage 6"), None, 3)
+            .await
+            .unwrap();
+        let given = source
+            .resolve_identity_message_content(&run, &listed)
+            .await
+            .unwrap()
+            .expect("what was listed");
+        assert_eq!(given.content, with_link);
+        assert!(context().await.unwrap().contains("Ship stage 6"));
     }
 
     /// Nova's prompt on IronClaw's loop is who she is and the state of

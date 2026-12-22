@@ -915,7 +915,7 @@ pub fn open_link(s: &mut State, href: &str, external: bool, tx: &mut Tx) {
     {
         return;
     }
-    let external = external;
+    let external = external || garden;
     match target {
         Link::File(path) => {
             show(s, Tab::Outputs);
