@@ -4,6 +4,7 @@ Workspace {
     members: [
         "app",
         "client",
+        "gallery",
         "host",
         "kit",
         "probe",

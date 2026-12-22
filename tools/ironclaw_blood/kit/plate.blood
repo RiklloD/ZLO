@@ -1,0 +1,74 @@
+/// Painted surfaces, from the Rune app's `design/kit.rs`: what a raised control,
+/// a card or a floating sheet is made of. Every wash is composed onto the
+/// surface it lies on, so a plate takes the colour behind it.
+namespace zlo.kit
+
+pub const WHITE: ui.Color = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+pub const BLACK: ui.Color = ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
+
+/// The ink a line or wash of the scheme is made of.
+pub fn Palette.line_ink(p: Palette) -> ui.Color { if p.light { BLACK } else { WHITE } }
+
+/// `on` with a black or white wash over it.
+pub fn Palette.wash(p: Palette, on: ui.Color, dark: f32, light: f32) -> ui.Color {
+    tint(on, p.line_ink(), if p.light { light } else { dark })
+}
+
+/// The selected row, a row under the pointer, and a row holding an unsent draft.
+pub fn Palette.selected(p: Palette, on: ui.Color) -> ui.Color { p.wash(on, 0.07, 0.055) }
+pub fn Palette.hovered(p: Palette, on: ui.Color) -> ui.Color { p.wash(on, 0.04, 0.035) }
+pub fn Palette.draft(p: Palette, on: ui.Color) -> ui.Color { tint(on, p.accent, if p.light { 0.07 } else { 0.09 }) }
+
+/// Hairlines on `on`.
+pub fn Palette.rule(p: Palette, on: ui.Color) -> ui.Color { p.border.on(on) }
+pub fn Palette.rule_strong(p: Palette, on: ui.Color) -> ui.Color { p.border_strong.on(on) }
+
+/// The neutral raised plate (secondary buttons, chips, cards) on `on`; `lit` is
+/// how raised it reads at rest, 0 to 1.
+pub fn neutral(p: Palette, on: ui.Color, lit: f32, radius: f32) -> ui.Style {
+    if p.light {
+        return ui.Style {
+            bg: .Some(p.card), hover_bg: .Some(tint(p.card, p.surface, 0.35)), pressed_bg: .Some(tint(p.card, BLACK, 0.05))
+            border_w: 1.0, border: .Some(tint(on, BLACK, 0.07)), radius, corners: .Squircle
+            shadow_blur: 8.0, shadow_dy: 2.0, shadow_alpha: 0.05 * lit
+        }
+    }
+    let rest = tint(on, WHITE, 0.045 + 0.0325 * lit)
+    ui.Style {
+        bg: .Some(rest), hover_bg: .Some(tint(rest, WHITE, 0.03)), pressed_bg: .Some(tint(rest, WHITE, 0.08))
+        border_w: 1.0, border: .Some(tint(on, WHITE, 0.07 + 0.05 * lit)), radius, corners: .Squircle
+        shadow_blur: 3.0, shadow_dy: 1.0, shadow_alpha: 0.25 * lit
+    }
+}
+
+/// The primary plate: the text colour, flat. The accent marks state, not actions.
+pub fn primary(p: Palette, radius: f32) -> ui.Style {
+    let over = if p.light { WHITE } else { BLACK }
+    ui.Style {
+        bg: .Some(p.text), hover_bg: .Some(tint(p.text, over, 0.12)), pressed_bg: .Some(tint(p.text, over, 0.18))
+        radius, corners: .Squircle
+    }
+}
+
+/// Popovers, menus and dialogs.
+pub fn floating(p: Palette, radius: f32) -> ui.Style {
+    ui.Style {
+        bg: .Some(p.overlay), border_w: 1.0
+        border: .Some(if p.light { tint(p.overlay, BLACK, 0.08) } else { tint(p.overlay, WHITE, 0.09) })
+        radius, corners: .Squircle, shadow_blur: 32.0, shadow_dy: 12.0, shadow_alpha: if p.light { 0.12 } else { 0.45 }
+    }
+}
+
+/// A card laid on `on`: approval prompts, run notices, settings groups. Lit
+/// from above; a plate that reacts to the pointer stays flat, because a
+/// gradient hides its hover fill.
+pub fn card_plate(p: Palette, on: ui.Color, radius: f32) -> ui.Style {
+    let s = neutral(p, on, 0.5, radius)
+    let lit: Option<ui.Gradient> = if p.light { .None } else {
+        .Some(ui.Gradient { from: tint(on, WHITE, 0.0725), to: tint(on, WHITE, 0.05), vertical: true })
+    }
+    ui.Style { hover_bg: .None, pressed_bg: .None, gradient: lit, ..s }
+}
+
+/// What lies under the content of a plate made by `neutral`.
+pub fn Palette.under_card(p: Palette, on: ui.Color) -> ui.Color { if p.light { p.card } else { tint(on, WHITE, 0.061) } }

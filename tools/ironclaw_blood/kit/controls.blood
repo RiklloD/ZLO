@@ -1,0 +1,210 @@
+/// Switches, checkboxes, segmented controls, fields, selects, badges and bars.
+namespace zlo.kit
+
+/// A capsule switch, 44 by 20.
+pub fn switch<M>(mut v: ui.View<M>, l: Look, key: str, label: str, on: bool, move msg: M, disabled: bool = false, under: Option<ui.Color> = .None) {
+    let p = l.p
+    let back = under ?? p.bg
+    let track = if on { p.accent } else { tint(back, p.line_ink(), if p.light { 0.13 } else { 0.11 }) }
+    let knob = if p.light { WHITE } else if on { if contrast(p.text, p.accent) < 3.0 { p.on_accent() } else { p.text } } else { tint(back, p.text, 0.55) }
+    let at = v.spring(key, if on { 1.0 } else { 0.0 }, ui.motion.SWIFT)
+    let dim = v.style(ui.Style { opacity: if disabled { 0.45 } else { 1.0 } })
+    let id = v.scope_id().child(key).child("hit")
+    v.stack(key, ui.Box { style: dim, w: .Fixed { pt: 44.0 }, h: .Fixed { pt: 20.0 } }) { mut v =>
+        let st = v.style(ui.Style {
+            bg: .Some(track), hover_bg: .Some(track), pressed_bg: .Some(track), corners: .Capsule, animate: !l.reduced
+            font: ui.Font.sized(0.0, SANS), pad: ui.Insets.zero(), focus_for: id
+        })
+        if disabled {
+            let _ = move msg
+            v.rect("hit", ui.Box { style: st, w: .Fill, h: .Fill })
+            v.describe(ui.DISABLED, label)
+        } else {
+            v.button_box("hit", label, .Fill, .Fill, st, move msg)
+            v.describe_switch(on)
+        }
+        v.row("rail", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(2.0, 0.0) }) { mut v =>
+            gap_w(mut v, "lead", 14.0 * at)
+            let k = v.style(ui.Style { bg: .Some(knob), corners: .Capsule, shadow_blur: 2.0, shadow_dy: 1.0, shadow_alpha: if p.light { 0.18 } else { 0.0 } })
+            v.rect("knob", ui.Box { style: k, w: .Fixed { pt: 26.0 }, h: .Fixed { pt: 16.0 } })
+        }
+        v.decorative()
+    }
+}
+
+/// A 16 point check box; `body` names it beside the box.
+pub fn checkbox<M>(mut v: ui.View<M>, l: Look, key: str, label: str, on: bool, move msg: M, under: Option<ui.Color> = .None) {
+    let p = l.p
+    let back = under ?? p.bg
+    let id = v.scope_id().child(key).child("hit")
+    v.stack(key, ui.Box.fixed(16.0, 16.0)) { mut v =>
+        let st = v.style(ui.Style {
+            bg: .Some(if on { p.accent } else { ui.Color.clear() }), hover_bg: .Some(if on { p.accent } else { p.hover.on(back) })
+            border_w: 1.0, border: .Some(if on { p.accent } else { p.border_strong.on(back) }), radius: 5.0, corners: .Squircle
+            font: ui.Font.sized(0.0, SANS), pad: ui.Insets.zero(), focus_for: id
+        })
+        v.button_box("hit", label, .Fill, .Fill, st, move msg)
+        v.describe(if on { ui.CHECKED } else { 0 }, "")
+        if on {
+            v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => icon(mut v, "c", glyphs.CHECK, 12.0, p.on_accent()) }
+            v.decorative()
+        }
+    }
+}
+
+priv const SEG_MIN: f32 = 54.0
+
+/// One segment's width: its text and 7 points either side, never under 54.
+fn segment_width(text_w: f32) -> f32 { std.f32.ceil(std.num.max<f32>(text_w + 14.0, SEG_MIN)) }
+
+/// A choice of a few, whose knob glides to the picked one.
+pub fn segmented<M>(mut v: ui.View<M>, l: Look, key: str, labels: [str], picked: u64, disabled: bool, pick: |u64| -> M, under: Option<ui.Color> = .None) {
+    let p = l.p
+    let back = p.hovered(under ?? p.bg)
+    let t = Type { pt: XS, ink: p.muted }
+    let widths: Vec<f32> = []
+    let left: f32 = 0.0
+    let total: f32 = 0.0
+    for i in 0..labels.len() {
+        let w = segment_width(v.measure_text(labels[i], l.font(t)))
+        if i < picked { left += w }
+        total += w
+        widths.push(w)
+    }
+    let at = v.spring(key, left, ui.motion.LEAD)
+    let knob_w = v.spring("$key-w", if picked < widths.len() { widths[picked] } else { 0.0 }, ui.motion.LEAD)
+    let st = v.style(ui.Style { bg: .Some(back), radius: 8.0, corners: .Squircle, opacity: if disabled { 0.5 } else { 1.0 } })
+    v.stack(key, ui.Box { style: st, w: .Fixed { pt: total + 4.0 }, h: .Fixed { pt: 28.0 } }) { mut v =>
+        v.row("rail", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(2.0, 0.0) }) { mut v =>
+            gap_w(mut v, "lead", at)
+            let k = v.style(ui.Style {
+                bg: .Some(if p.light { p.raised } else { tint(back, WHITE, 0.12) }), radius: 6.0, corners: .Squircle
+                shadow_blur: 2.0, shadow_dy: 1.0, shadow_alpha: if p.light { 0.05 } else { 0.0 }
+            })
+            v.rect("knob", ui.Box { style: k, w: .Fixed { pt: knob_w }, h: .Fixed { pt: 24.0 } })
+        }
+        v.decorative()
+        v.row("segs", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(2.0, 0.0) }) { mut v =>
+            for i in 0..labels.len() {
+                let on = i == picked
+                let s = v.style(ui.Style {
+                    font: ui.Font.aligned(l.rem(XS), SANS, .Center), color: .Some(if on { p.text } else { p.muted }), hover_color: .Some(p.text)
+                    bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), radius: 6.0, pad: ui.Insets.zero()
+                })
+                if disabled {
+                    v.text_box("s$i", labels[i], .Fixed { pt: widths[i] }, .Fixed { pt: l.line_h(t) }, s)
+                } else {
+                    v.button_box("s$i", labels[i], .Fixed { pt: widths[i] }, .Fixed { pt: 24.0 }, s, pick(i))
+                    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                }
+            }
+        }
+    }
+}
+
+/// A small pill of text: `Linux`, `Beta`, a count.
+pub fn badge<M>(mut v: ui.View<M>, l: Look, key: str, text: str, ink: ui.Color, fill: ui.Color) {
+    let st = v.style(ui.Style { bg: .Some(fill), radius: 6.0, corners: .Squircle })
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Hug, align: .Center, pad: ui.Insets.xy(6.0, 2.0) }) { mut v => line(mut v, l, "t", text, l.xs().tint(ink)) }
+}
+
+/// The closed face of a select: its value and a chevron. `open` is drawn by the overlay it opens.
+pub fn select<M>(mut v: ui.View<M>, l: Look, key: str, label: str, value: str, open: bool, w: ui.Sizing, move msg: M, disabled: bool = false) {
+    let p = l.p
+    let t = l.sm().sized(13.0)
+    let id = v.scope_id().child(key).child("hit")
+    let dim = v.style(ui.Style { opacity: if disabled { 0.45 } else { 1.0 } })
+    v.stack(key, ui.Box { style: dim, w, h: .Fixed { pt: 28.0 } }) { mut v =>
+        let rest = if open { p.layer(1) } else { p.bg }
+        let st = v.style(ui.Style {
+            bg: .Some(rest), hover_bg: .Some(p.layer(1)), pressed_bg: .Some(p.layer(2)), border_w: 1.0, border: .Some(p.layer(2)), hover_border: .Some(p.edge())
+            radius: 7.0, corners: .Squircle, font: ui.Font.sized(0.0, SANS), pad: ui.Insets.zero(), focus_for: id
+        })
+        if disabled {
+            let _ = move msg
+            v.rect("hit", ui.Box { style: st, w: .Fill, h: .Fill })
+            v.describe(ui.DISABLED, value)
+        } else {
+            v.button_box("hit", label, .Fill, .Fill, st, move msg)
+            v.describe(if open { ui.EXPANDED } else { 0 }, value)
+        }
+        v.row("face", ui.Box { w, h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets { left: 9.0, right: 11.0 } }) { mut v =>
+            if w is .Hug { line(mut v, l, "v", value, t) } else { line_fill(mut v, l, "v", value, t) }
+            icon(mut v, "c", if open { glyphs.CHEVRON_UP } else { glyphs.CHEVRON_DOWN }, 12.0, p.muted)
+        }
+        v.decorative()
+    }
+}
+
+pub struct Field {
+    /// Its accessible name, and what it says while empty.
+    pub label: str
+    pub h: f32 = 34.0
+    pub mono: bool = false
+    pub w: ui.Sizing = .Fill
+    pub icon: str = ""
+    /// Show dots instead of what is typed.
+    pub secret: bool = false
+    pub invalid: bool = false
+    /// Drawn on a surface of its own (a search row): no box around it.
+    pub bare: bool = false
+}
+
+/// A single-line text field over a plain text in the app's state.
+pub fn field<M>(mut v: ui.View<M>, l: Look, key: str, f: Field, value: str, send: |move str| -> M) {
+    let p = l.p
+    let pt = if f.mono { l.code_pt } else { l.rem(13.0) }
+    let ink = if value.is_empty() { p.faint } else { p.text }
+    let font = ui.Font.sized(pt, if f.mono { MONO } else { SANS })
+    let left: f32 = if f.icon.is_empty() { 0.0 } else { 26.0 }
+    v.stack(key, ui.Box { w: f.w, h: .Fixed { pt: f.h } }) { mut v =>
+        let st = if f.bare {
+            v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(ink), caret_ink: .Some(p.text), font, pad: ui.Insets { left, right: 0.0 } })
+        } else {
+            v.style(ui.Style {
+                bg: .Some(p.bg), hover_bg: .Some(p.bg), pressed_bg: .Some(p.bg), border_w: 1.0
+                border: .Some(if f.invalid { p.danger } else { p.layer(3) }), pressed_border: .Some(if f.invalid { p.danger } else { p.focus() })
+                radius: 7.0, corners: .Squircle, color: .Some(ink), caret_ink: .Some(p.text), font, pad: ui.Insets { left: left + 9.0, right: 9.0 }
+            })
+        }
+        v.field("in", f.label, value, ui.FieldSpec { h: .Fill, style: st, font: .Some(font) }, send)
+        if !f.icon.is_empty() {
+            v.row("lead", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: if f.bare { 0.0 } else { 9.0 } } }) { mut v => icon(mut v, "i", f.icon, 16.0, p.muted) }
+            v.decorative()
+        }
+    }
+}
+
+/// A bar filled to `part` of its width.
+pub fn progress<M>(mut v: ui.View<M>, l: Look, key: str, part: f32, h: f32, ink: ui.Color, under: ui.Color) {
+    let track = v.style(ui.Style { bg: .Some(l.p.wash(under, 0.09, 0.08)), corners: .Capsule, clip_children: true })
+    v.grid(key, ui.Box { style: track, h: .Fixed { pt: h } }, [.Fr { n: std.num.clamp<f32>(part, 0.0001, 1.0) }, .Fr { n: std.num.clamp<f32>(1.0 - part, 0.0001, 1.0) }]) { mut v =>
+        let fill = v.style(ui.Style { bg: .Some(ink), corners: .Capsule })
+        v.rect("fill", ui.Box { style: fill, h: .Fixed { pt: h } })
+        gap_h(mut v, "rest", h)
+    }
+}
+
+/// A sheet of rows on the panel: settings groups, approval prompts.
+pub fn card<M>(mut v: ui.View<M>, l: Look, key: str, pad: ui.Insets, gap: f32, body: |mut ui.View<M>| -> ()) {
+    let st = v.style(card_plate(l.p, l.p.bg, 12.0))
+    v.col(key, ui.Box { style: st, gap, pad }) { mut v => body(mut v) }
+}
+
+/// One line of run activity: an icon in a tile, a title, and the detail folded to three lines.
+pub fn activity_line<M>(mut v: ui.View<M>, l: Look, key: str, glyph: str, title: str, detail: str, under: ui.Color) {
+    let p = l.p
+    v.row(key, ui.Box { gap: 8.0 }) { mut v =>
+        let tile = v.style(ui.Style { bg: .Some(p.hover.on(under)), border_w: 1.0, border: .Some(p.border.on(under)), radius: 6.0, corners: .Squircle })
+        v.row("tile", ui.Box { style: tile, w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center }) { mut v => icon(mut v, "i", glyph, 12.0, p.muted) }
+        v.col("lines", ui.Box { gap: 2.0, pad: ui.Insets { top: 3.0 } }) { mut v =>
+            line_fill(mut v, l, "title", title, l.xs().medium().tint(p.text))
+            if !detail.is_empty() {
+                let t = l.xs()
+                let st = l.type_style(mut v, t)
+                let words = std.text.join([w.clone() for w in detail.split_whitespace()], " ")
+                v.text_box("detail", words, .Fill, .Hug, st)
+            }
+        }
+    }
+}

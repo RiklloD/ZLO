@@ -1,0 +1,119 @@
+/// `zlo-gallery [--light] [--theme ID] [--snap OUT.png] [--assets DIR]`
+namespace zlo.gallery
+
+@derive(Copy, Eq, Show) pub enum Msg { Press, Toggle, Pick { ix: u64 } }
+
+pub struct State { pub l: zlo.kit.Look, pub n: u64 = 0, pub on: bool = true, pub pick: u64 = 1 }
+
+const CHIPS: [str; 3] = ["All", "Running", "Needs you"]
+const ROWS: [str; 3] = ["Fix the flaky scheduler test", "A thread whose title is far too long to fit in the sidebar", "Draft"]
+
+fn buttons(s: State, mut v: ui.View<Msg>) {
+    let l = s.l
+    let kinds: [(str, zlo.kit.Variant); 5] = [("Primary", .Primary), ("Secondary", .Secondary), ("Outline", .Outline), ("Ghost", .Ghost), ("Danger", .Danger)]
+    for size in [zlo.kit.Size.XSmall, zlo.kit.Size.Small, zlo.kit.Size.Medium, zlo.kit.Size.Large] {
+        v.row("size-$size", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            for (name, variant) in kinds {
+                zlo.kit.button(mut v, l, name, zlo.kit.Button { label: name.clone(), variant, size }, .Press)
+            }
+            zlo.kit.button(mut v, l, "i", zlo.kit.Button { label: "New thread", icon: zlo.kit.glyphs.SQUARE_PEN.clone(), size }, .Press)
+            zlo.kit.button(mut v, l, "g", zlo.kit.Button.glyph("Copy", zlo.kit.glyphs.COPY, size), .Press)
+            zlo.kit.button(mut v, l, "d", zlo.kit.Button { label: "Disabled", disabled: true, size }, .Press)
+            zlo.kit.button(mut v, l, "b", zlo.kit.Button { label: "Saving", loading: true, size }, .Press)
+        }
+    }
+}
+
+fn icons(s: State, mut v: ui.View<Msg>) {
+    let l = s.l
+    for r in 0u64..5 {
+        v.row_ix(r, ui.Box { gap: 14.0, align: .Center }) { mut v =>
+            for c in 0u64..32 {
+                let at = r * 32 + c
+                if at < zlo.kit.glyphs.ALL.len() {
+                    zlo.kit.icon(mut v, "g$c", zlo.kit.glyphs.ALL[at], 20.0, l.p.text)
+                }
+            }
+        }
+    }
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let l = s.l
+    let p = l.p
+    let bg = v.style(ui.Style { bg: .Some(p.bg), pad: ui.Insets.all(28.0) })
+    v.col("root", ui.Box { style: bg, h: .Fill, gap: 14.0 }) { mut v =>
+        zlo.kit.line(mut v, l, "title", "Controls, pressed ${s.n} times", l.sm().semibold().sized(20.0))
+        buttons(s, mut v)
+        v.row("mid", ui.Box { gap: 16.0, align: .Center }) { mut v =>
+            for i in 0..CHIPS.len() { zlo.kit.chip(mut v, l, CHIPS[i], CHIPS[i], i == s.pick, .Pick { ix: i }) }
+            zlo.kit.keycap(mut v, l, "k", "Ctrl+K", p.bg)
+            zlo.kit.pulse_dots(mut v, "p", p.text)
+            zlo.kit.gradient_spinner(mut v, "gs", 3.0)
+            zlo.kit.spinner(mut v, "sp", 18.0, p.text)
+            zlo.kit.status_dot(mut v, "sd", p.success, true)
+        }
+        let rows = v.style(ui.Style { bg: .Some(p.surface), pad: ui.Insets.all(8.0), radius: 12.0 })
+        v.col("rows", ui.Box { style: rows, w: .Fixed { pt: 296.0 }, gap: 2.0 }) { mut v =>
+            for i in 0..ROWS.len() {
+                let name = ROWS[i]
+                let on = i == s.pick
+                zlo.kit.row(mut v, l, "row$i", zlo.kit.Row { label: name.clone(), active: on }, .Pick { ix: i }) { mut v =>
+                    let (ink, lit) = zlo.kit.row_ink(p, p.surface, on)
+                    zlo.kit.icon(mut v, "i", zlo.kit.glyphs.MESSAGES_SQUARE, 14.0, p.muted, .Some(p.text))
+                    zlo.kit.line_fill(mut v, l, "t", name, l.sm().tint(ink).lit(lit))
+                    zlo.kit.line(mut v, l, "age", "3m", l.xs().tint(p.faint))
+                }
+            }
+        }
+        icons(s, mut v)
+    }
+}
+
+fn on(mut s: State, msg: Msg) {
+    match msg { .Press => s.n += 1, .Toggle => s.on = !s.on, .Pick { ix } => s.pick = ix }
+}
+
+fn run() -> u8 needs { ui.WindowHost, std.sys.Env } {
+    let args = std.os.args()
+    let theme = ""
+    let light = false
+    let snap = ""
+    let assets = "assets"
+    let i: u64 = 0
+    while i < args.len() {
+        let next = if i + 1 < args.len() { args[i + 1].clone() } else { "" }
+        match args[i] {
+            "--theme" => { theme = next; i += 1 }
+            "--light" => light = true
+            "--snap" => { snap = next; i += 1 }
+            "--assets" => { assets = next; i += 1 }
+            _ => {}
+        }
+        i += 1
+    }
+    let r = if snap.is_empty() { ui.app.Runner.open<u8, Msg>() } else { ui.app.Runner.open_headless<u8, Msg>(.Scale1x) }
+    defer r.close()
+    for (face, file) in zlo.kit.FACES { r.font(face, "$assets/$file") }
+    let s = State { l: zlo.kit.Look { p: zlo.kit.Palette.from_seed(zlo.kit.theme_for(theme, light)) } }
+    let turns: u64 = 0
+    while r.next(mut s,
+        { _s, mut sh => sh.window(0, "ZLO kit", 1440.0, 900.0) },
+        { _id, s, mut v => draw(s, mut v) },
+        { mut s, move msg, mut _c => on(mut s, msg) }) {
+        turns += 1
+        if !snap.is_empty() {
+            r.wake_now()
+            if turns > 20 {
+                let ok = false
+                let _ = r.with_window(0) { mut w => ok = w.screenshot(snap) }
+                return if ok { 0 } else { 1 }
+            }
+        }
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.Host } { run() }
+}

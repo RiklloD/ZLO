@@ -1,0 +1,13 @@
+/// A picture of every control of `zlo.kit` in one window, to check it by eye
+/// against the Rune app's gallery scene.
+Package {
+    name: "zlo.gallery"
+    caps: [.Fs, .Env, .Clock, .Stdio, .Process]
+    entry: "zlo.gallery.main"
+    deps: [
+        Dep { name: "ui", allow_ffi: true },
+        Dep { name: "ui.app", allow_ffi: true },
+        Dep { name: "ui.tokens" },
+        Dep { name: "zlo.kit" },
+    ]
+}

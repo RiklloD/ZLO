@@ -1,0 +1,28 @@
+diff --git a/pkg/ui/canvas.blood b/pkg/ui/canvas.blood
+index f34b267..8315989 100644
+--- a/pkg/ui/canvas.blood
++++ b/pkg/ui/canvas.blood
+@@ -199,8 +199,8 @@ pub enum Drift {
+     Spin { rad_per_s: f32 }
+     /// The window grows from `s0` to `s1` and starts over every `period_ns`: a ring filling, a line drawing on.
+     Fill { period_ns: u64 }
+-    /// The ink's opacity breathes from 1 down to `low` and back every `period_ns`.
+-    Breathe { period_ns: u64, low: f32 }
++    /// The ink's opacity breathes from 1 down to `low` and back every `period_ns`, `phase_ns` behind the clock.
++    Breathe { period_ns: u64, low: f32, phase_ns: u64 = 0u64 }
+ }
+ 
+ /// How a stroke is drawn: its width, its ink, the visible window of its arc length (`s0`..`s1`,
+@@ -842,9 +842,10 @@ pub fn drifted(st: ui.engine.StrokeInst, d: ui.canvas.Drift, t_ns: u64) -> ui.en
+                 ui.engine.StrokeInst { ctrl: std.simd.f32x4.from_array([c[0u64], c[1u64], c[2u64] + by, c[3u64] + by]), ..st }
+             }
+         }
+-        ui.canvas.Drift.Breathe { period_ns, low } => {
++        ui.canvas.Drift.Breathe { period_ns, low, phase_ns } => {
+             let lo: f32 = ui.clamp01(low)
+-            let wave: f32 = 0.5 + 0.5 * std.f32.cos(cycle(t_ns, period_ns) * ui.motion.TAU)
++            let behind: u64 = if period_ns == 0u64 { 0u64 } else { period_ns - phase_ns % period_ns }
++            let wave: f32 = 0.5 + 0.5 * std.f32.cos(cycle(t_ns.wrapping_add(behind), period_ns) * ui.motion.TAU)
+             scale_alpha(st, lo + (1.0 - lo) * wave)
+         }
+     }

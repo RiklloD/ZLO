@@ -1,0 +1,253 @@
+/// Paint tokens. Every colour derives from a theme's eleven seeds in OKLab, as in
+/// the Rune app's `design/mod.rs`.
+///
+/// Rune blends translucent colours in encoded sRGB; Blood's renderer blends in
+/// linear light, where the same alpha over a dark surface comes out far brighter.
+/// So a translucent token is never drawn as such: `Palette.over(surface, wash)`
+/// gives the solid colour it makes on the surface it lies on.
+namespace zlo.kit
+
+/// A colour laid over a surface at an opacity.
+@derive(Copy)
+pub struct Wash { pub ink: ui.Color, pub alpha: f32 }
+
+@derive(Copy)
+pub struct Palette {
+    pub light: bool
+    /// A theme for a dark room (`ThemeSeed.night`).
+    pub night: bool
+    /// Main content panel, the deepest plane.
+    pub bg: ui.Color
+    /// Shell and sidebar, one step up from `bg`.
+    pub surface: ui.Color
+    /// Opaque pills and chips.
+    pub raised: ui.Color
+    pub card: ui.Color
+    pub overlay: ui.Color
+    pub hover: Wash
+    pub active: Wash
+    pub border: Wash
+    pub border_strong: Wash
+    pub text: ui.Color
+    pub muted: ui.Color
+    pub faint: ui.Color
+    /// Label colour on solid status fills.
+    pub on_solid: ui.Color
+    pub accent: ui.Color
+    pub accent_strong: ui.Color
+    pub accent_wash: Wash
+    pub danger: ui.Color
+    pub warning: ui.Color
+    pub success: ui.Color
+}
+
+pub fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+
+/// `wash` as it looks on `surface`.
+pub fn Wash.on(w: Wash, surface: ui.Color) -> ui.Color { ui.Color.over_srgb(surface, w.ink, w.alpha) }
+
+/// `ink` at `alpha` over `surface`, blended as the design's numbers were chosen.
+pub fn tint(surface: ui.Color, ink: ui.Color, alpha: f32) -> ui.Color { ui.Color.over_srgb(surface, ink, alpha) }
+
+@derive(Copy) pub struct Oklab { pub l: f32, pub a: f32, pub b: f32 }
+
+pub fn to_oklab(c: ui.Color) -> Oklab {
+    let l = std.f32.cbrt(0.4122214708 * c.r + 0.5363325363 * c.g + 0.0514459929 * c.b)
+    let m = std.f32.cbrt(0.2119034982 * c.r + 0.6806995451 * c.g + 0.1073969566 * c.b)
+    let s = std.f32.cbrt(0.0883024619 * c.r + 0.2817188376 * c.g + 0.6299787005 * c.b)
+    Oklab {
+        l: 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s
+        a: 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s
+        b: 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s
+    }
+}
+
+pub fn from_oklab(o: Oklab, alpha: f32) -> ui.Color {
+    let l = o.l + 0.3963377774 * o.a + 0.2158037573 * o.b
+    let m = o.l - 0.1055613458 * o.a - 0.0638541728 * o.b
+    let s = o.l - 0.0894841775 * o.a - 1.2914855480 * o.b
+    let (l3, m3, s3) = (l * l * l, m * m * m, s * s * s)
+    ui.Color {
+        r: ui.clamp01(4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3)
+        g: ui.clamp01(-1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3)
+        b: ui.clamp01(-0.0041960863 * l3 - 0.7034186147 * m3 + 1.7076147010 * s3)
+        a: alpha
+    }
+}
+
+/// Lightness `l`, chroma `c`, hue `h` in degrees.
+pub fn oklch(l: f32, c: f32, h: f32) -> ui.Color {
+    let rad = h * 0.017453292
+    from_oklab(Oklab { l, a: c * std.f32.cos(rad), b: c * std.f32.sin(rad) }, 1.0)
+}
+
+/// Lighter by `by` of OKLab lightness (0..1).
+pub fn lift(c: ui.Color, by: f32) -> ui.Color {
+    let o = to_oklab(c)
+    from_oklab(Oklab { l: std.num.min<f32>(o.l + by, 1.0), ..o }, c.a)
+}
+
+pub fn scale_lightness(c: ui.Color, k: f32) -> ui.Color {
+    let o = to_oklab(c)
+    from_oklab(Oklab { l: o.l * k, ..o }, c.a)
+}
+
+pub fn luminance(c: ui.Color) -> f32 { 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b }
+
+/// WCAG contrast ratio of two opaque colours.
+pub fn contrast(a: ui.Color, b: ui.Color) -> f32 {
+    let (x, y) = (luminance(a), luminance(b))
+    (std.num.max<f32>(x, y) + 0.05) / (std.num.min<f32>(x, y) + 0.05)
+}
+
+/// Dark ink or white on a fill, whichever reads better on it.
+pub fn on_fill(fill: ui.Color) -> ui.Color {
+    let ink = rgb(0x0f0f10)
+    let white = rgb(0xffffff)
+    if contrast(fill, ink) >= contrast(fill, white) { ink } else { white }
+}
+
+pub fn Palette.from_seed(t: ThemeSeed) -> Palette {
+    let accent = rgb(t.accent)
+    let strong = scale_lightness(accent, 0.85)
+    let text = rgb(t.text)
+    let light = t.is_light()
+    // Lines are ink on light paper and light on dark glass.
+    let line = if light { rgb(0x000000) } else { rgb(0xffffff) }
+    let card = rgb(t.card)
+    Palette {
+        light
+        night: t.night()
+        bg: rgb(t.bg)
+        surface: rgb(t.shell)
+        raised: rgb(t.raised)
+        card
+        overlay: if light { card } else { lift(card, 0.035) }
+        hover: Wash { ink: text, alpha: if light { 0.055 } else { 0.07 } }
+        active: Wash { ink: text, alpha: if light { 0.085 } else { 0.11 } }
+        border: Wash { ink: line, alpha: 0.10 }
+        border_strong: Wash { ink: line, alpha: if light { 0.16 } else { 0.15 } }
+        text
+        muted: rgb(t.muted)
+        faint: rgb(t.faint)
+        on_solid: card
+        accent
+        accent_strong: strong
+        accent_wash: Wash { ink: strong, alpha: if light { 0.12 } else { 0.18 } }
+        danger: rgb(t.danger)
+        warning: rgb(t.warning)
+        success: rgb(t.success)
+    }
+}
+
+/// Label colour on an accent fill.
+pub fn Palette.on_accent(p: Palette) -> ui.Color { on_fill(p.accent) }
+
+/// Lays accent preset `id` over the theme's own; an unknown id changes nothing.
+pub fn Palette.with_accent(p: Palette, id: str) -> Palette {
+    for a in ACCENTS {
+        if a.id == id {
+            let accent = rgb(if p.light { a.on_light } else { a.on_dark })
+            let strong = scale_lightness(accent, 0.85)
+            return Palette { accent, accent_strong: strong, accent_wash: Wash { ink: strong, alpha: if p.light { 0.12 } else { 0.18 } }, ..p }
+        }
+    }
+    p
+}
+
+/// `a` moved `t` of the way to `b` in OKLab.
+pub fn mix(a: ui.Color, b: ui.Color, t: f32) -> ui.Color {
+    let (x, y) = (to_oklab(a), to_oklab(b))
+    from_oklab(Oklab { l: x.l + (y.l - x.l) * t, a: x.a + (y.a - x.a) * t, b: x.b + (y.b - x.b) * t }, 1.0)
+}
+
+/// The base plane `by` OKLab lightness nearer the text, in the theme's own tint:
+/// what rune-kit builds its layers, field edges and wells from.
+pub fn Palette.step(p: Palette, by: f32) -> ui.Color {
+    let (bg, fg) = (to_oklab(p.bg), to_oklab(p.text))
+    let cb = bg.a * bg.a + bg.b * bg.b
+    let cf = fg.a * fg.a + fg.b * fg.b
+    let tint = if cb >= cf { bg } else { fg }
+    let base = if p.light { bg.l } else { std.num.max<f32>(bg.l, 0.145) }
+    let l = if p.light { base - by } else { base + by }
+    from_oklab(Oklab { l: ui.clamp01(l), a: tint.a, b: tint.b }, 1.0)
+}
+
+/// Rune-kit's layers 1 to 4: wells, code blocks, chips, pressed wells.
+pub fn Palette.layer(p: Palette, n: u64) -> ui.Color {
+    if p.night {
+        return match n {
+            0 | 1 => p.card
+            2 => p.raised
+            3 => lift(p.raised, 0.03)
+            _ => lift(p.raised, 0.06)
+        }
+    }
+    let dark: [f32; 4] = [0.04, 0.07, 0.10, 0.13]
+    let light: [f32; 4] = [0.02, 0.045, 0.065, 0.10]
+    let ix = if n == 0 { 0 } else if n > 4 { 3 } else { n - 1 }
+    p.step(if p.light { light[ix] } else { dark[ix] })
+}
+
+/// The edge of fields and wells.
+pub fn Palette.edge(p: Palette) -> ui.Color { p.step(0.12) }
+
+/// The keyboard focus ring.
+pub fn Palette.focus(p: Palette) -> ui.Color { oklch(if p.light { 0.58 } else { 0.70 }, 0.15, 264.0) }
+
+/// The information colour, which no theme sets.
+pub fn Palette.info(p: Palette) -> ui.Color { oklch(if p.light { 0.52 } else { 0.76 }, 0.12, 250.0) }
+
+/// `c` moved away from `surface` until it reads at `floor` to one.
+pub fn legible(c: ui.Color, surface: ui.Color, floor: f32) -> ui.Color {
+    let out = c
+    let up = luminance(surface) < 0.18
+    for _ in 0..40 {
+        if contrast(out, surface) >= floor { return out }
+        let o = to_oklab(out)
+        out = from_oklab(Oklab { l: ui.clamp01(if up { o.l + 0.02 } else { o.l - 0.02 }), ..o }, 1.0)
+    }
+    out
+}
+
+/// Code colours by meaning, from the palette (rune-kit's syntax theme).
+@derive(Copy, Eq, Hash, Show)
+pub enum CodeTone {
+    Plain, Keyword, Text, Number, Type, Function, Property, Comment, Punctuation, Inserted, Deleted,
+    Heading, Link, Operator, Regex, Attribute, Variable,
+}
+
+priv fn Palette.code_hue(p: Palette, l: f32, chroma: f32, cool: f32, warm: f32) -> ui.Color {
+    legible(oklch(l, chroma, if p.night { warm } else { cool }), p.bg, 4.5)
+}
+
+/// One lightness and chroma for every hue, so contrast follows the theme.
+pub fn Palette.code(p: Palette, tone: CodeTone) -> ui.Color {
+    let text_l = to_oklab(p.text).l
+    let (l, chroma): (f32, f32) = if p.night {
+        (text_l - 0.07, 0.065)
+    } else if p.light {
+        (std.num.clamp<f32>(text_l + 0.3, 0.38, 0.52), 0.12)
+    } else {
+        (std.num.clamp<f32>(text_l - 0.16, 0.62, 0.84), 0.1)
+    }
+    // Two hues each: a night theme keeps every one warm.
+    match tone {
+        .Plain | .Variable => p.text
+        .Keyword => p.code_hue(l, chroma, 305.0, 32.0)
+        .Text => p.code_hue(l, chroma, 145.0, 118.0)
+        .Number => p.code_hue(l, chroma, 60.0, 72.0)
+        .Type => p.code_hue(l, chroma, 195.0, 95.0)
+        .Function => p.code_hue(l, chroma, 255.0, 55.0)
+        .Property => p.code_hue(l, chroma, 15.0, 42.0)
+        .Heading => p.code_hue(l, chroma, 335.0, 32.0)
+        .Link => p.code_hue(l, chroma, 225.0, 72.0)
+        .Regex => p.code_hue(l, chroma, 170.0, 105.0)
+        .Attribute => p.code_hue(l, chroma, 40.0, 62.0)
+        .Comment => legible(mix(p.muted, p.faint, 0.4), p.bg, 4.5)
+        .Punctuation => p.muted
+        .Operator => mix(p.muted, p.text, 0.5)
+        .Inserted => p.success
+        .Deleted => p.danger
+    }
+}

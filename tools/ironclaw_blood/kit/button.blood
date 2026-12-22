@@ -1,0 +1,174 @@
+/// Buttons, rows and chips. Each is one hit area with its content laid over it,
+/// so a control has one name, one focus ring and one hover, whatever it shows.
+namespace zlo.kit
+
+@derive(Copy, Eq, Show)
+pub enum Variant { Primary, Secondary, Ghost, Outline, Danger }
+
+@derive(Copy, Eq, Show)
+pub enum Size { XSmall, Small, Medium, Large }
+
+pub fn Size.height(s: Size) -> f32 { match s { .XSmall => 24.0, .Small => 30.0, .Medium => 34.0, .Large => 38.0 } }
+pub fn Size.pad(s: Size) -> f32 { match s { .XSmall => 7.0, .Small => 9.0, .Medium | .Large => 12.0 } }
+pub fn Size.glyph(s: Size) -> f32 { match s { .XSmall => 12.0, .Small => 14.0, .Medium => 16.0, .Large => 20.0 } }
+
+pub struct Button {
+    /// What it says, and its accessible name.
+    pub label: str
+    pub icon: str = ""
+    /// After the label (a menu's chevron).
+    pub trail: str = ""
+    pub variant: Variant = .Secondary
+    pub size: Size = .Small
+    /// Show the icon alone; `label` still names it.
+    pub icon_only: bool = false
+    pub selected: bool = false
+    pub disabled: bool = false
+    pub loading: bool = false
+    /// Shown after the pointer rests on it. An icon alone shows its label.
+    pub tip: str = ""
+    /// Fill the width of its container.
+    pub wide: bool = false
+    /// The surface it lies on.
+    pub on: Option<ui.Color> = .None
+}
+
+/// A glyph alone at `size`, named `label`.
+pub fn Button.glyph(label: str, icon: str, size: Size = .Small) -> Button {
+    Button { label: label.clone(), icon: icon.clone(), icon_only: true, variant: .Ghost, size }
+}
+
+/// The text drawn for `tip` when the pointer rests on control `id`; kept in the
+/// frame's own description of the control, so a tooltip costs nothing until shown.
+pub fn tip<M>(mut v: ui.View<M>, text: str) { if !text.is_empty() { v.describe(0, text) } }
+
+pub fn button<M>(mut v: ui.View<M>, l: Look, key: str, b: Button, move msg: M) {
+    let p = l.p
+    let on = b.on ?? p.bg
+    let h = b.size.height()
+    let inert = b.disabled || b.loading
+    let (ink, lit) = match b.variant {
+        .Primary => (p.bg, p.bg)
+        .Danger => (p.danger, p.danger)
+        _ => (if b.selected { p.text } else { p.muted }, p.text)
+    }
+    let plate = match b.variant {
+        .Primary => primary(p, CONTROL_RADIUS)
+        .Secondary => {
+            let s = neutral(p, on, 0.6, CONTROL_RADIUS)
+            if b.selected { ui.Style { border: .Some(tint(on, p.accent, 0.6)), ..s } } else { s }
+        }
+        .Outline => ui.Style {
+            bg: if b.selected { .Some(p.active.on(on)) } else { .Some(ui.Color.clear()) }
+            hover_bg: .Some(p.hover.on(on)), pressed_bg: .Some(p.active.on(on))
+            border_w: 1.0, border: .Some(if b.selected { p.accent } else { p.border_strong.on(on) })
+            radius: CONTROL_RADIUS, corners: .Squircle
+        }
+        .Ghost => ui.Style {
+            bg: if b.selected { .Some(p.active.on(on)) } else { .Some(ui.Color.clear()) }
+            hover_bg: .Some(p.hover.on(on)), pressed_bg: .Some(p.active.on(on)), radius: CONTROL_RADIUS, corners: .Squircle
+        }
+        .Danger => ui.Style {
+            bg: .Some(tint(on, p.danger, 0.10)), hover_bg: .Some(tint(on, p.danger, 0.17)), pressed_bg: .Some(tint(on, p.danger, 0.22))
+            border_w: 1.0, border: .Some(tint(on, p.danger, 0.30)), radius: CONTROL_RADIUS, corners: .Squircle
+        }
+    }
+    let id = v.scope_id().child(key).child("hit")
+    let hint = if b.tip.is_empty() && b.icon_only { b.label } else { b.tip }
+    let width: ui.Sizing = if b.wide { .Fill } else if b.icon_only { .Fixed { pt: h } } else { .Hug }
+    let faded = v.style(ui.Style { opacity: if b.disabled { 0.45 } else { 1.0 } })
+    v.stack(key, ui.Box { style: faded, w: width, h: .Fixed { pt: h } }) { mut v =>
+        if inert {
+            let _ = move msg
+            let st = v.style(ui.Style { hover_bg: .None, pressed_bg: .None, ..plate })
+            v.rect("hit", ui.Box { style: st, w: .Fill, h: .Fill })
+            v.describe(ui.DISABLED, b.label)
+        } else {
+            let st = v.style(ui.Style { font: ui.Font.sized(0.0, SANS), pad: ui.Insets.zero(), focus_for: id, ..plate })
+            v.button_box("hit", b.label, .Fill, .Fill, st, move msg)
+            tip(mut v, hint)
+        }
+        let pad = if b.icon_only { 0.0 } else { b.size.pad() }
+        let inner = ui.Box { w: width, h: .Fill, gap: 6.0, align: .Center, justify: .Center, pad: ui.Insets.xy(pad, 0.0) }
+        v.row("face", inner) { mut v =>
+            if b.loading {
+                pulse_dots(mut v, "busy", ink)
+            } else if !b.icon.is_empty() {
+                icon(mut v, "icon", b.icon, b.size.glyph(), ink, .Some(lit))
+            }
+            if !b.icon_only {
+                let t = Type { pt: if b.size is .Large | .Medium { SM } else { XS }, face: SANS_MEDIUM, ink, hover: .Some(lit) }
+                line(mut v, l, "label", b.label, t)
+            }
+            if !b.trail.is_empty() { icon(mut v, "trail", b.trail, 12.0, ink, .Some(lit)) }
+        }
+        v.decorative()
+    }
+}
+
+/// How a row's text is inked: at rest, and under the pointer.
+pub fn row_ink(p: Palette, on: ui.Color, active: bool) -> (ui.Color, ui.Color) {
+    if active { (p.text, p.text) } else { (tint(on, p.text, 0.8), p.text) }
+}
+
+pub struct Row {
+    /// Its accessible name.
+    pub label: str
+    pub active: bool = false
+    pub h: f32 = ROW_H
+    pub pad: f32 = 8.0
+    pub gap: f32 = 8.0
+    pub radius: f32 = ROW_RADIUS
+    pub on: Option<ui.Color> = .None
+    /// A wash at rest (an unsent draft).
+    pub rest: Option<ui.Color> = .None
+    pub tip: str = ""
+    pub disabled: bool = false
+}
+
+/// A list row: its wash marks the selection and the pointer, `body` fills it.
+pub fn row<M>(mut v: ui.View<M>, l: Look, key: str, r: Row, move msg: M, body: |mut ui.View<M>| -> ()) {
+    let p = l.p
+    let on = r.on ?? p.surface
+    let id = v.scope_id().child(key).child("hit")
+    let bg = if r.active { p.selected(on) } else { r.rest ?? ui.Color.clear() }
+    let over = if r.active { bg } else { p.hovered(on) }
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: r.h } }) { mut v =>
+        if r.disabled {
+            let _ = move msg
+            let st = v.style(ui.Style { bg: .Some(bg), radius: r.radius, corners: .Squircle })
+            v.rect("hit", ui.Box { style: st, w: .Fill, h: .Fill })
+            v.describe(ui.DISABLED, r.label)
+        } else {
+            let st = v.style(ui.Style {
+                bg: .Some(bg), hover_bg: .Some(over), pressed_bg: .Some(p.selected(on)), radius: r.radius, corners: .Squircle
+                font: ui.Font.sized(0.0, SANS), pad: ui.Insets.zero(), focus_for: id
+            })
+            v.button_box("hit", r.label, .Fill, .Fill, st, move msg)
+            tip(mut v, r.tip)
+        }
+        v.row("body", ui.Box { w: .Fill, h: .Fill, gap: r.gap, align: .Center, pad: ui.Insets.xy(r.pad, 0.0) }) { mut v => body(mut v) }
+    }
+}
+
+/// A toggle chip: filters and tags.
+pub fn chip<M>(mut v: ui.View<M>, l: Look, key: str, label: str, on: bool, move msg: M) {
+    let p = l.p
+    let t = Type { pt: XS, ink: if on { p.text } else { p.muted }, hover: .Some(p.text) }
+    let st = v.style(ui.Style {
+        font: l.font(t), color: .Some(t.ink), hover_color: .Some(p.text), pressed_color: .Some(p.text)
+        bg: .Some(if on { p.accent_wash.on(p.bg) } else { ui.Color.clear() }), hover_bg: .Some(p.hover.on(p.bg)), pressed_bg: .Some(p.active.on(p.bg))
+        border_w: 1.0, border: .Some(if on { tint(p.bg, p.accent, 0.8) } else { p.border.on(p.bg) })
+        corners: .Capsule, pad: ui.Insets.xy(8.0, 2.0), focus_for: v.scope_id().child(key)
+    })
+    v.button_box(key, label, .Hug, .Fixed { pt: l.line_h(t) + 6.0 }, st, move msg)
+    v.describe(if on { ui.SELECTED } else { 0 }, "")
+}
+
+/// A key cap: `⌘K`.
+pub fn keycap<M>(mut v: ui.View<M>, l: Look, key: str, text: str, on: ui.Color) {
+    let p = l.p
+    let st = v.style(ui.Style { bg: .Some(p.hover.on(on)), border_w: 1.0, border: .Some(p.border_strong.on(on)), radius: 4.0, pad: ui.Insets.xy(5.0, 1.0) })
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Hug, align: .Center }) { mut v => line(mut v, l, "t", text, l.xs()) }
+    v.decorative()
+}

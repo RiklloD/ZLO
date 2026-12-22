@@ -1,0 +1,68 @@
+/// Indicators that move while something runs. Each is drawn with strokes whose
+/// motion the renderer works out from the clock, so nothing rebuilds the view.
+namespace zlo.kit
+
+priv const S: u64 = 1_000_000_000
+
+/// A dot `d` points across, breathing down to `low` every `period_ns`.
+priv fn dot(mut c: ui.canvas.Ctx, x: f32, y: f32, d: f32, ink: ui.Color, drift: ui.canvas.Drift) {
+    c.line(ui.canvas.Pt { x: x + d * 0.5 - 0.01, y: y + d * 0.5 }, ui.canvas.Pt { x: x + d * 0.5 + 0.01, y: y + d * 0.5 },
+        ui.canvas.StrokeStyle { width: d, ink, caps: ui.CAP_ROUND, drift })
+}
+
+/// Three dots breathing in sequence: at work.
+pub fn pulse_dots<M>(mut v: ui.View<M>, key: str, ink: ui.Color) {
+    v.canvas_static(key, ui.Size { w: 21.0, h: 5.0 }) { mut c =>
+        for i in 0..3 {
+            dot(mut c, 8.0 * i.to_f32(), 0.0, 5.0, ink, .Breathe { period_ns: 1_200_000_000, low: 0.25, phase_ns: i * 216_000_000 })
+        }
+    }
+    v.decorative()
+}
+
+/// The run mark: a grid of nine dots tinted by row, a wave of light climbing it.
+pub fn gradient_spinner<M>(mut v: ui.View<M>, key: str, cell: f32) {
+    let step = cell * 1.5
+    let side = step * 2.0 + cell
+    let tints: [u32; 3] = [0xB6D3EF, 0xEDB185, 0xF888A0]
+    v.canvas_static(key, ui.Size { w: side, h: side }) { mut c =>
+        for r in 0u64..3 {
+            for q in 0u64..3 {
+                let across: u64 = if q == 1 { 0 } else { 1 }
+                let d = 2 - r + across
+                dot(mut c, step * q.to_f32(), step * r.to_f32(), cell, rgb(tints[r]),
+                    .Breathe { period_ns: 750_000_000, low: 0.1, phase_ns: 750_000_000 - d * 187_500_000 })
+            }
+        }
+    }
+    v.decorative()
+}
+
+/// The busy spinner: twelve rounded squares, each on its own period.
+pub fn spinner<M>(mut v: ui.View<M>, key: str, size: f32, ink: ui.Color) {
+    let u = size / 15.0
+    v.canvas_static(key, ui.Size { w: size, h: size }) { mut c =>
+        for i in 0u64..16 {
+            if i == 0 || i == 3 || i == 12 || i == 15 { continue }
+            let inner = i == 5 || i == 6 || i == 9 || i == 10
+            let period = S + (i * 37 % 101) * 10_000_000
+            let phase = (i * 53 % 101) * 15_000_000
+            let x = (i % 4).to_f32() * 4.0 * u
+            let y = (i / 4).to_f32() * 4.0 * u + 1.5 * u
+            c.line(ui.canvas.Pt { x, y }, ui.canvas.Pt { x: x + 3.0 * u, y }, ui.canvas.StrokeStyle {
+                width: 3.0 * u, ink: if inner { ink } else { ink.with_alpha(ink.a * 0.35) }
+                drift: .Breathe { period_ns: period, low: if inner { 0.4 } else { 0.43 }, phase_ns: phase }
+            })
+        }
+    }
+    v.decorative()
+}
+
+/// A status dot; a live one pulses a halo.
+pub fn status_dot<M>(mut v: ui.View<M>, key: str, ink: ui.Color, live: bool) {
+    v.canvas_static(key, ui.Size { w: 12.0, h: 12.0 }) { mut c =>
+        if live { dot(mut c, 0.0, 0.0, 12.0, ink.with_alpha(0.3), .Breathe { period_ns: 1_800_000_000, low: 0.0 }) }
+        dot(mut c, 3.0, 3.0, 6.0, ink, .Still)
+    }
+    v.decorative()
+}

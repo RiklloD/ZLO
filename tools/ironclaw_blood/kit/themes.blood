@@ -1,0 +1,80 @@
+/// Theme presets, the same as the Rune app's `design/themes.rs`: ZLO's own pair,
+/// a short list of Zeron's themes (MIT) and popular editor palettes, flat themes
+/// taken from textured gradients, and Lamplight for a dark room.
+/// `Palette.from_seed` derives every other token from these eleven colours.
+namespace zlo.kit
+
+pub struct ThemeSeed {
+    pub id: str
+    pub name: str
+    pub bg: u32
+    pub shell: u32
+    pub raised: u32
+    pub card: u32
+    pub text: u32
+    pub muted: u32
+    pub faint: u32
+    pub accent: u32
+    pub danger: u32
+    pub warning: u32
+    pub success: u32
+}
+
+pub const DEFAULT_THEME: str = "ironclaw"
+pub const DEFAULT_LIGHT_THEME: str = "ironclaw-light"
+
+pub const THEMES: [ThemeSeed; 23] = [
+    ThemeSeed { id: "ironclaw", name: "ZLO", bg: 0x0f0f0f, shell: 0x161615, raised: 0x242321, card: 0x1a1a19, text: 0xf2f2f0, muted: 0x9e9a94, faint: 0x75706a, accent: 0xdafa9c, danger: 0xe86f5b, warning: 0xdafa9c, success: 0xded8d0 },
+    ThemeSeed { id: "ironclaw-light", name: "ZLO Light", bg: 0xf5f4f0, shell: 0xefede7, raised: 0xe3e0d8, card: 0xfcfbf8, text: 0x141413, muted: 0x524f49, faint: 0x6f6a61, accent: 0x3d5c06, danger: 0xb03025, warning: 0x3d5c06, success: 0x504a43 },
+    ThemeSeed { id: "zeron-dark", name: "Zeron Dark", bg: 0x111113, shell: 0x080808, raised: 0x2c2c30, card: 0x18181b, text: 0xe8e8ea, muted: 0xa9a9ae, faint: 0x85858a, accent: 0x8b7cf6, danger: 0xf87171, warning: 0xfacc15, success: 0x34d399 },
+    ThemeSeed { id: "catppuccin-mocha", name: "Catppuccin Mocha", bg: 0x1e1e2e, shell: 0x181825, raised: 0x313244, card: 0x242436, text: 0xcdd6f4, muted: 0xa6adc8, faint: 0x9399b2, accent: 0xcba6f7, danger: 0xf38ba8, warning: 0xf9e2af, success: 0xa6e3a1 },
+    ThemeSeed { id: "tokyo-night", name: "Tokyo Night", bg: 0x1a1b26, shell: 0x16161e, raised: 0x292e42, card: 0x1f2335, text: 0xc0caf5, muted: 0x9aa5ce, faint: 0x7f87ad, accent: 0x7aa2f7, danger: 0xf7768e, warning: 0xe0af68, success: 0x9ece6a },
+    ThemeSeed { id: "rose-pine", name: "Rosé Pine", bg: 0x191724, shell: 0x14121d, raised: 0x26233a, card: 0x1f1d2e, text: 0xe0def4, muted: 0x908caa, faint: 0x6e6a86, accent: 0xc4a7e7, danger: 0xeb6f92, warning: 0xf6c177, success: 0x9ccfd8 },
+    ThemeSeed { id: "kanagawa-wave", name: "Kanagawa Wave", bg: 0x1f1f28, shell: 0x16161d, raised: 0x363646, card: 0x2a2a37, text: 0xdcd7ba, muted: 0xc8c093, faint: 0x727169, accent: 0x7e9cd8, danger: 0xe46876, warning: 0xe6c384, success: 0x98bb6c },
+    ThemeSeed { id: "nord", name: "Nord", bg: 0x2e3440, shell: 0x292e39, raised: 0x434c5e, card: 0x3b4252, text: 0xd8dee9, muted: 0xaeb6c4, faint: 0x7f899b, accent: 0x88c0d0, danger: 0xbf616a, warning: 0xebcb8b, success: 0xa3be8c },
+    ThemeSeed { id: "cedar-smoke", name: "Cedar Smoke", bg: 0x1e1a17, shell: 0x1e1a17, raised: 0x312a24, card: 0x26211c, text: 0xcfc6ba, muted: 0xa09487, faint: 0x746b61, accent: 0xcfc6ba, danger: 0xd9826f, warning: 0xd6b06c, success: 0xa3b78c },
+    ThemeSeed { id: "moon-haze", name: "Moon Haze", bg: 0x232836, shell: 0x232836, raised: 0x343a48, card: 0x2a2f3e, text: 0xe2d8c7, muted: 0xa19d98, faint: 0x747984, accent: 0xe2d8c7, danger: 0xe38c8c, warning: 0xe2bf8a, success: 0xa3c4a4 },
+    ThemeSeed { id: "lantern-dusk", name: "Lantern Dusk", bg: 0x28344f, shell: 0x28344f, raised: 0x3f465f, card: 0x323b56, text: 0xe6ddd6, muted: 0xa4a8b3, faint: 0x7f8694, accent: 0xc1ac9a, danger: 0xeb8e8b, warning: 0xe6bd7e, success: 0xa2c6a8 },
+    ThemeSeed { id: "tottori-dunes", name: "Tottori Dunes", bg: 0x1a2b4a, shell: 0x1a2b4a, raised: 0x293e5e, card: 0x203353, text: 0xd8d9d6, muted: 0xb2b4af, faint: 0x6e7e92, accent: 0xcca371, danger: 0xec8576, warning: 0xe8bf5e, success: 0x94c79f },
+    ThemeSeed { id: "autumn-ridge", name: "Autumn Ridge", bg: 0x24160f, shell: 0x24160f, raised: 0x392519, card: 0x2d1d14, text: 0xf6e3cc, muted: 0xb39169, faint: 0x82664a, accent: 0xd38d5c, danger: 0xef7e6c, warning: 0xeac08c, success: 0xafc58b },
+    ThemeSeed { id: "red-horizon", name: "Red Horizon", bg: 0x0c0b0c, shell: 0x0c0b0c, raised: 0x1e1a1a, card: 0x141112, text: 0xc2c6cd, muted: 0x92959a, faint: 0x626467, accent: 0xd7585e, danger: 0xff7f63, warning: 0xf2c36d, success: 0x8fd1a1 },
+    ThemeSeed { id: "lamplight", name: "Lamplight", bg: 0x191512, shell: 0x191512, raised: 0x2c2620, card: 0x211c18, text: 0xc9baa0, muted: 0x9a8b76, faint: 0x76695a, accent: 0xc99b66, danger: 0xd98f7a, warning: 0xcdae6e, success: 0xa6b083 },
+    ThemeSeed { id: "zeron-light", name: "Zeron Light", bg: 0xffffff, shell: 0xf3f3f5, raised: 0xededf0, card: 0xffffff, text: 0x303035, muted: 0x62626a, faint: 0x797981, accent: 0x5b43e8, danger: 0xdc2626, warning: 0xa16207, success: 0x15803d },
+    ThemeSeed { id: "catppuccin-latte", name: "Catppuccin Latte", bg: 0xeff1f5, shell: 0xe6e9ef, raised: 0xdce0e8, card: 0xf7f8fa, text: 0x4c4f69, muted: 0x5c5f77, faint: 0x6c6f85, accent: 0x8839ef, danger: 0xd20f39, warning: 0xdf8e1d, success: 0x40a02b },
+    ThemeSeed { id: "rose-pine-dawn", name: "Rosé Pine Dawn", bg: 0xfaf4ed, shell: 0xf2e9e1, raised: 0xdfdad9, card: 0xfffaf3, text: 0x575279, muted: 0x797593, faint: 0x9893a5, accent: 0x907aa9, danger: 0xb4637a, warning: 0xea9d34, success: 0x56949f },
+    ThemeSeed { id: "github-light", name: "GitHub Light", bg: 0xffffff, shell: 0xf6f8fa, raised: 0xd0d7de, card: 0xffffff, text: 0x1f2328, muted: 0x656d76, faint: 0x818b98, accent: 0x0969da, danger: 0xcf222e, warning: 0x9a6700, success: 0x1a7f37 },
+    ThemeSeed { id: "flexoki-light", name: "Flexoki Light", bg: 0xfffcf0, shell: 0xf2f0e5, raised: 0xe6e4d9, card: 0xfffef8, text: 0x100f0f, muted: 0x6f6e69, faint: 0x878580, accent: 0x24837b, danger: 0xaf3029, warning: 0xad8301, success: 0x66800b },
+    ThemeSeed { id: "moss-light", name: "Moss Light", bg: 0xf0f2eb, shell: 0xdfe3d3, raised: 0xd0d7c4, card: 0xf9f9f6, text: 0x090d0a, muted: 0x586458, faint: 0x70856f, accent: 0x5d765d, danger: 0xa94135, warning: 0x885a00, success: 0x357038 },
+    ThemeSeed { id: "fuji-morning", name: "Fuji Morning", bg: 0xfaf6f2, shell: 0xf4eae2, raised: 0xf0dace, card: 0xfdfbf9, text: 0x1f293e, muted: 0x536488, faint: 0x7987a3, accent: 0x3e5079, danger: 0xb5443d, warning: 0x945f05, success: 0x397652 },
+    ThemeSeed { id: "snow-country", name: "Snow Country", bg: 0xeceef1, shell: 0xd6dadf, raised: 0xc7cdd4, card: 0xf7f8f9, text: 0x252a32, muted: 0x585f6a, faint: 0x767b84, accent: 0x252a32, danger: 0xb03027, warning: 0x845500, success: 0x236b3f },
+]
+
+/// An accent the person can lay over any theme: its colour on dark and on light.
+pub struct Accent { pub id: str, pub name: str, pub on_dark: u32, pub on_light: u32 }
+
+pub const ACCENTS: [Accent; 7] = [
+    Accent { id: "zeron", name: "Violet", on_dark: 0x8b7cf6, on_light: 0x5b43e8 },
+    Accent { id: "orange", name: "Orange", on_dark: 0xfb923c, on_light: 0xc2410c },
+    Accent { id: "amber", name: "Amber", on_dark: 0xfbbf24, on_light: 0xa16207 },
+    Accent { id: "green", name: "Green", on_dark: 0x4ade80, on_light: 0x15803d },
+    Accent { id: "cyan", name: "Cyan", on_dark: 0x22d3ee, on_light: 0x0e7490 },
+    Accent { id: "blue", name: "Blue", on_dark: 0x60a5fa, on_light: 0x2563eb },
+    Accent { id: "pink", name: "Pink", on_dark: 0xf472b6, on_light: 0xbe185d },
+]
+
+/// A theme for a dark room: warm syntax colours, and the paper grain by default.
+pub fn ThemeSeed.night(t: ThemeSeed) -> bool { t.id == "lamplight" }
+
+pub fn ThemeSeed.is_light(t: ThemeSeed) -> bool {
+    let c = ui.rgb_bytes(t.bg)
+    (c[0].to_u32() * 299 + c[1].to_u32() * 587 + c[2].to_u32() * 114) / 1000 > 128
+}
+
+/// The theme for one side of the scheme. An id from an older list, or one of the
+/// wrong brightness, falls back to ZLO's own.
+pub fn theme_for(id: str, light: bool) -> ThemeSeed {
+    for t in THEMES { if t.id == id && t.is_light() == light { return t.clone() } }
+    let own = if light { DEFAULT_LIGHT_THEME } else { DEFAULT_THEME }
+    for t in THEMES { if t.id == own { return t.clone() } }
+    THEMES[0].clone()
+}

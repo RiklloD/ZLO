@@ -1,0 +1,370 @@
+/// Every icon and provider logo as a character of `ZLO Icons`. Made by
+/// `assets/make_icons.py` from `assets/icons` and `assets/logos`; do not edit.
+namespace zlo.kit.glyphs
+
+pub const ACTIVITY: str = ""
+pub const ALARM_CLOCK: str = ""
+pub const ARROW_LEFT_RIGHT: str = ""
+pub const ARROW_LEFT: str = ""
+pub const ARROW_RIGHT: str = ""
+pub const ARROW_UP_RIGHT: str = ""
+pub const ARROW_UP: str = ""
+pub const AUDIO_LINES: str = ""
+pub const BAN: str = ""
+pub const BELL: str = ""
+pub const BOOK_OPEN: str = ""
+pub const BOT: str = ""
+pub const CALENDAR_CLOCK: str = ""
+pub const CALENDAR: str = ""
+pub const CHART_PIE: str = ""
+pub const CHECK: str = ""
+pub const CHEVRON_DOWN: str = ""
+pub const CHEVRON_LEFT: str = ""
+pub const CHEVRON_RIGHT: str = ""
+pub const CHEVRON_UP: str = ""
+pub const CIRCLE_ALERT: str = ""
+pub const CIRCLE_CHECK: str = ""
+pub const CIRCLE_PAUSE: str = ""
+pub const CIRCLE_STOP: str = ""
+pub const CIRCLE_USER: str = ""
+pub const CIRCLE_X: str = ""
+pub const CLOSE: str = ""
+pub const CLOUD: str = ""
+pub const CODE: str = ""
+pub const COPY: str = ""
+pub const CORNER_LEFT_UP: str = ""
+pub const CORNER_UP_RIGHT: str = ""
+pub const DASH: str = ""
+pub const DOWNLOAD: str = ""
+pub const ELLIPSIS: str = ""
+pub const EXTERNAL_LINK: str = ""
+pub const EYE_OFF: str = ""
+pub const EYE: str = ""
+pub const FILE_CODE: str = ""
+pub const FILE_DIFF: str = ""
+pub const FILE_TEXT: str = ""
+pub const FILE: str = ""
+pub const FOLDER_GIT_2: str = ""
+pub const FOLDER_GIT: str = ""
+pub const FOLDER_OPEN: str = ""
+pub const FOLDER_PLUS: str = ""
+pub const FOLDER_TREE: str = ""
+pub const FOLDER: str = ""
+pub const FRAME: str = ""
+pub const GIT_BRANCH_PLUS: str = ""
+pub const GIT_BRANCH: str = ""
+pub const GIT_COMMIT_HORIZONTAL: str = ""
+pub const GIT_COMPARE: str = ""
+pub const GIT_FORK: str = ""
+pub const GIT_PULL_REQUEST: str = ""
+pub const GLOBE: str = ""
+pub const IMAGE: str = ""
+pub const INBOX: str = ""
+pub const INFO: str = ""
+pub const KEY_ROUND: str = ""
+pub const KEYBOARD: str = ""
+pub const LAPTOP: str = ""
+pub const LAYOUT_DASHBOARD: str = ""
+pub const LAYOUT_GRID: str = ""
+pub const LIST_FILTER: str = ""
+pub const LIST_PLUS: str = ""
+pub const LOADER_CIRCLE: str = ""
+pub const LOADER: str = ""
+pub const MAXIMIZE: str = ""
+pub const MESSAGE_SQUARE_PLUS: str = ""
+pub const MESSAGES_SQUARE: str = ""
+pub const MIC: str = ""
+pub const MINIMIZE: str = ""
+pub const MINUS: str = ""
+pub const MONITOR: str = ""
+pub const MOON: str = ""
+pub const NETWORK: str = ""
+pub const ORBIT: str = ""
+pub const PALETTE: str = ""
+pub const PANEL_BOTTOM: str = ""
+pub const PAPERCLIP: str = ""
+pub const PAUSE: str = ""
+pub const PENCIL: str = ""
+pub const PIN_OFF: str = ""
+pub const PIN: str = ""
+pub const PLAY: str = ""
+pub const PLUS: str = ""
+pub const PUZZLE: str = ""
+pub const QR_CODE: str = ""
+pub const REDO_2: str = ""
+pub const REFRESH_CW: str = ""
+pub const REPLACE: str = ""
+pub const SEARCH: str = ""
+pub const SERVER: str = ""
+pub const SETTINGS_2: str = ""
+pub const SETTINGS: str = ""
+pub const SHIELD_CHECK: str = ""
+pub const SLIDERS_HORIZONTAL: str = ""
+pub const SMARTPHONE: str = ""
+pub const SPARKLES: str = ""
+pub const SQUARE_PEN: str = ""
+pub const SQUARE_TERMINAL: str = ""
+pub const SQUARE: str = ""
+pub const STAR_FILL: str = ""
+pub const STAR: str = ""
+pub const SUN: str = ""
+pub const TARGET: str = ""
+pub const TRASH_2: str = ""
+pub const TRIANGLE_ALERT: str = ""
+pub const UNDO_2: str = ""
+pub const UNDO: str = ""
+pub const UPLOAD: str = ""
+pub const USER_ROUND: str = ""
+pub const USER: str = ""
+pub const VOLUME_2: str = ""
+pub const VOLUME_OFF: str = ""
+pub const ZAP: str = ""
+pub const LOGO_ARCEE: str = ""
+pub const LOGO_AWS: str = ""
+pub const LOGO_CEREBRAS: str = ""
+pub const LOGO_CLAUDE: str = ""
+pub const LOGO_CLOUDFLARE: str = ""
+pub const LOGO_CODEX: str = ""
+pub const LOGO_CURSOR: str = ""
+pub const LOGO_DEEPINFRA: str = ""
+pub const LOGO_DEEPSEEK: str = ""
+pub const LOGO_FIREWORKS: str = ""
+pub const LOGO_GEMINI: str = ""
+pub const LOGO_GITHUBCOPILOT: str = ""
+pub const LOGO_GROK: str = ""
+pub const LOGO_GROQ: str = ""
+pub const LOGO_HUGGINGFACE: str = ""
+pub const LOGO_INCEPTION: str = ""
+pub const LOGO_KILOCODE: str = ""
+pub const LOGO_KIMI: str = ""
+pub const LOGO_LMSTUDIO: str = ""
+pub const LOGO_META: str = ""
+pub const LOGO_MINIMAX: str = ""
+pub const LOGO_MISTRAL: str = ""
+pub const LOGO_MUSE: str = ""
+pub const LOGO_NEBIUS: str = ""
+pub const LOGO_NOVITA: str = ""
+pub const LOGO_NVIDIA: str = ""
+pub const LOGO_OLLAMA: str = ""
+pub const LOGO_OPENAI: str = ""
+pub const LOGO_OPENCODE: str = ""
+pub const LOGO_OPENROUTER: str = ""
+pub const LOGO_PI: str = ""
+pub const LOGO_QWEN: str = ""
+pub const LOGO_SAMBANOVA: str = ""
+pub const LOGO_STEPFUN: str = ""
+pub const LOGO_TOGETHER: str = ""
+pub const LOGO_UPSTAGE: str = ""
+pub const LOGO_VENICE: str = ""
+pub const LOGO_VERCEL: str = ""
+pub const LOGO_XAI: str = ""
+pub const LOGO_YANDEX: str = ""
+pub const LOGO_ZAI: str = ""
+
+/// The logo of `assets/logos/<name>.svg`, or an empty text.
+pub fn logo(name: str) -> str {
+    if name == "arcee" { return LOGO_ARCEE }
+    if name == "aws" { return LOGO_AWS }
+    if name == "cerebras" { return LOGO_CEREBRAS }
+    if name == "claude" { return LOGO_CLAUDE }
+    if name == "cloudflare" { return LOGO_CLOUDFLARE }
+    if name == "codex" { return LOGO_CODEX }
+    if name == "cursor" { return LOGO_CURSOR }
+    if name == "deepinfra" { return LOGO_DEEPINFRA }
+    if name == "deepseek" { return LOGO_DEEPSEEK }
+    if name == "fireworks" { return LOGO_FIREWORKS }
+    if name == "gemini" { return LOGO_GEMINI }
+    if name == "githubcopilot" { return LOGO_GITHUBCOPILOT }
+    if name == "grok" { return LOGO_GROK }
+    if name == "groq" { return LOGO_GROQ }
+    if name == "huggingface" { return LOGO_HUGGINGFACE }
+    if name == "inception" { return LOGO_INCEPTION }
+    if name == "kilocode" { return LOGO_KILOCODE }
+    if name == "kimi" { return LOGO_KIMI }
+    if name == "lmstudio" { return LOGO_LMSTUDIO }
+    if name == "meta" { return LOGO_META }
+    if name == "minimax" { return LOGO_MINIMAX }
+    if name == "mistral" { return LOGO_MISTRAL }
+    if name == "muse" { return LOGO_MUSE }
+    if name == "nebius" { return LOGO_NEBIUS }
+    if name == "novita" { return LOGO_NOVITA }
+    if name == "nvidia" { return LOGO_NVIDIA }
+    if name == "ollama" { return LOGO_OLLAMA }
+    if name == "openai" { return LOGO_OPENAI }
+    if name == "opencode" { return LOGO_OPENCODE }
+    if name == "openrouter" { return LOGO_OPENROUTER }
+    if name == "pi" { return LOGO_PI }
+    if name == "qwen" { return LOGO_QWEN }
+    if name == "sambanova" { return LOGO_SAMBANOVA }
+    if name == "stepfun" { return LOGO_STEPFUN }
+    if name == "together" { return LOGO_TOGETHER }
+    if name == "upstage" { return LOGO_UPSTAGE }
+    if name == "venice" { return LOGO_VENICE }
+    if name == "vercel" { return LOGO_VERCEL }
+    if name == "xai" { return LOGO_XAI }
+    if name == "yandex" { return LOGO_YANDEX }
+    if name == "zai" { return LOGO_ZAI }
+    ""
+}
+
+/// Every glyph in order, for the gallery.
+pub const ALL: [str; 158] = [
+    ACTIVITY,
+    ALARM_CLOCK,
+    ARROW_LEFT_RIGHT,
+    ARROW_LEFT,
+    ARROW_RIGHT,
+    ARROW_UP_RIGHT,
+    ARROW_UP,
+    AUDIO_LINES,
+    BAN,
+    BELL,
+    BOOK_OPEN,
+    BOT,
+    CALENDAR_CLOCK,
+    CALENDAR,
+    CHART_PIE,
+    CHECK,
+    CHEVRON_DOWN,
+    CHEVRON_LEFT,
+    CHEVRON_RIGHT,
+    CHEVRON_UP,
+    CIRCLE_ALERT,
+    CIRCLE_CHECK,
+    CIRCLE_PAUSE,
+    CIRCLE_STOP,
+    CIRCLE_USER,
+    CIRCLE_X,
+    CLOSE,
+    CLOUD,
+    CODE,
+    COPY,
+    CORNER_LEFT_UP,
+    CORNER_UP_RIGHT,
+    DASH,
+    DOWNLOAD,
+    ELLIPSIS,
+    EXTERNAL_LINK,
+    EYE_OFF,
+    EYE,
+    FILE_CODE,
+    FILE_DIFF,
+    FILE_TEXT,
+    FILE,
+    FOLDER_GIT_2,
+    FOLDER_GIT,
+    FOLDER_OPEN,
+    FOLDER_PLUS,
+    FOLDER_TREE,
+    FOLDER,
+    FRAME,
+    GIT_BRANCH_PLUS,
+    GIT_BRANCH,
+    GIT_COMMIT_HORIZONTAL,
+    GIT_COMPARE,
+    GIT_FORK,
+    GIT_PULL_REQUEST,
+    GLOBE,
+    IMAGE,
+    INBOX,
+    INFO,
+    KEY_ROUND,
+    KEYBOARD,
+    LAPTOP,
+    LAYOUT_DASHBOARD,
+    LAYOUT_GRID,
+    LIST_FILTER,
+    LIST_PLUS,
+    LOADER_CIRCLE,
+    LOADER,
+    MAXIMIZE,
+    MESSAGE_SQUARE_PLUS,
+    MESSAGES_SQUARE,
+    MIC,
+    MINIMIZE,
+    MINUS,
+    MONITOR,
+    MOON,
+    NETWORK,
+    ORBIT,
+    PALETTE,
+    PANEL_BOTTOM,
+    PAPERCLIP,
+    PAUSE,
+    PENCIL,
+    PIN_OFF,
+    PIN,
+    PLAY,
+    PLUS,
+    PUZZLE,
+    QR_CODE,
+    REDO_2,
+    REFRESH_CW,
+    REPLACE,
+    SEARCH,
+    SERVER,
+    SETTINGS_2,
+    SETTINGS,
+    SHIELD_CHECK,
+    SLIDERS_HORIZONTAL,
+    SMARTPHONE,
+    SPARKLES,
+    SQUARE_PEN,
+    SQUARE_TERMINAL,
+    SQUARE,
+    STAR_FILL,
+    STAR,
+    SUN,
+    TARGET,
+    TRASH_2,
+    TRIANGLE_ALERT,
+    UNDO_2,
+    UNDO,
+    UPLOAD,
+    USER_ROUND,
+    USER,
+    VOLUME_2,
+    VOLUME_OFF,
+    ZAP,
+    LOGO_ARCEE,
+    LOGO_AWS,
+    LOGO_CEREBRAS,
+    LOGO_CLAUDE,
+    LOGO_CLOUDFLARE,
+    LOGO_CODEX,
+    LOGO_CURSOR,
+    LOGO_DEEPINFRA,
+    LOGO_DEEPSEEK,
+    LOGO_FIREWORKS,
+    LOGO_GEMINI,
+    LOGO_GITHUBCOPILOT,
+    LOGO_GROK,
+    LOGO_GROQ,
+    LOGO_HUGGINGFACE,
+    LOGO_INCEPTION,
+    LOGO_KILOCODE,
+    LOGO_KIMI,
+    LOGO_LMSTUDIO,
+    LOGO_META,
+    LOGO_MINIMAX,
+    LOGO_MISTRAL,
+    LOGO_MUSE,
+    LOGO_NEBIUS,
+    LOGO_NOVITA,
+    LOGO_NVIDIA,
+    LOGO_OLLAMA,
+    LOGO_OPENAI,
+    LOGO_OPENCODE,
+    LOGO_OPENROUTER,
+    LOGO_PI,
+    LOGO_QWEN,
+    LOGO_SAMBANOVA,
+    LOGO_STEPFUN,
+    LOGO_TOGETHER,
+    LOGO_UPSTAGE,
+    LOGO_VENICE,
+    LOGO_VERCEL,
+    LOGO_XAI,
+    LOGO_YANDEX,
+    LOGO_ZAI,
+]
