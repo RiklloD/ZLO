@@ -60,7 +60,7 @@ pub fn encode(key: str, d: Draft) -> str {
         let id = p.id.clone()
         for i in 0..h.files.len() { if h.files[i].key == p.id { id = "${i + 1}" } }
         let shown = h.text[p.from.to_u64()..p.to.to_u64()].clone()
-        tokens.push(SavedToken { start: p.from.to_u64(), end: p.to.to_u64(), id, text: shown, label: shown })
+        tokens.push(SavedToken { start: p.from.to_u64(), end: p.to.to_u64(), id, text: shown.clone(), label: shown })
     }
     let files: Vec<SavedFile> = []
     for i in 0..h.files.len() {
@@ -112,7 +112,7 @@ pub fn write(c: Change) needs { std.sys.Fs } fails { std.sys.IoError } {
         std.sys.Fs.write_atomic(c.path, std.bytes.of_str(encode(c.key, d)))?
         return
     }
-    std.sys.Fs.remove_file(c.path) catch { e => if !(e.kind is .NotFound) { fail e } }
+    std.sys.Fs.remove(c.path) catch { e => if !(e.kind is .NotFound) { fail e } }
 }
 
 // ── in memory ────────────────────────────────────────────────────────────
@@ -123,7 +123,10 @@ pub fn scoped(scope: str, key: str) -> str { if scope == zlo.client.environments
 /// A key for a file staged now, unlike any other in this run.
 pub fn Store.fresh(mut s: Store) -> str { s.next += 1; "file-${s.next}" }
 
-pub fn Store.has(s: Store, key: str) -> bool { s.all.contains_key(key) }
+/// An empty store over a folder.
+pub fn Store.at(dir: str) -> Store { Store { dir: dir.clone() } }
+
+pub fn Store.has(s: Store, key: str) -> bool { s.all.contains_str(key) }
 
 /// A picture's draft: in memory, never written.
 pub fn Store.insert_fixture(mut s: Store, key: str, move d: Draft) { s.all.insert(key.clone(), move d) }
@@ -173,16 +176,16 @@ pub fn Store.restore(mut s: Store, key: str) -> Option<Draft> {
     .Some(Draft { held: zlo.compose.inline.Held { text, pills, files }, profile: d.profile.clone() })
 }
 
+priv fn same_file(x: zlo.client.attachments.StagedFile, y: zlo.client.attachments.StagedFile) -> bool { x.key == y.key && x.size == y.size && x.is_upload() == y.is_upload() }
+
 priv fn same(a: Draft, b: Draft) -> bool {
     if a.held.text != b.held.text || a.profile != b.profile || a.held.pills.len() != b.held.pills.len() || a.held.files.len() != b.held.files.len() { return false }
     for i in 0..a.held.pills.len() {
-        let (x, y) = (a.held.pills[i], b.held.pills[i])
-        if x.from != y.from || x.to != y.to || x.id != y.id { return false }
+        if a.held.pills[i] != b.held.pills[i] { return false }
     }
     // Files count too: one read for another computer keeps its key and is bytes now.
     for i in 0..a.held.files.len() {
-        let (x, y) = (a.held.files[i], b.held.files[i])
-        if x.key != y.key || x.size != y.size || x.is_upload() != y.is_upload() { return false }
+        if !same_file(a.held.files[i], b.held.files[i]) { return false }
     }
     true
 }
@@ -219,13 +222,14 @@ pub fn Store.written(mut s: Store, failed: Vec<str>) {
 pub fn Store.is_dirty(s: Store) -> bool { !s.dirty.is_empty() }
 
 /// Writes everything that may not be on disk yet: the app is quitting and its writer is gone.
-pub fn Store.flush(mut s: Store) needs { std.sys.Fs } {
-    if s.dir.is_empty() { return }
+/// Answers how many drafts could not be written.
+pub fn Store.flush(mut s: Store) -> u64 needs { std.sys.Fs } {
+    if s.dir.is_empty() { return 0 }
     let keys = std.mem.take(mut s.dirty)
     for k in s.out { if !keys.any({ d => d == k }) { keys.push(k.clone()) } }
-    for c in s.changes(keys) {
-        write(c) catch { e => std.Log.warn("a draft was not saved: ${e.kind.message()}") }
-    }
+    let lost: u64 = 0
+    for c in s.changes(keys) { write(c) catch { std.sys.IoError { .. } => lost += 1 } }
+    lost
 }
 
 // ── for the rest of the area ─────────────────────────────────────────────

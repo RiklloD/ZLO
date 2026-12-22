@@ -29,9 +29,9 @@ test "the file is the Rune app's own" {
 }
 
 test "a chip whose file is not there goes with its words, a mention stays" {
-    let store = zlo.compose.drafts.Store {}
+    let store = zlo.compose.drafts.Store.at("")
     let uri = zlo.client.mentions.token_id(.Thread { id: "t9" })
-    let d = zlo.compose.drafts.Draft { held: zlo.compose.inline.Held { text: "see [gone] and @x end", pills: [zlo.kit.Pill { from: 4, to: 10, id: "7" }, zlo.kit.Pill { from: 15, to: 17, id: uri }] }, profile: .Some("p") }
+    let d = zlo.compose.drafts.Draft { held: zlo.compose.inline.Held { text: "see [gone] and @x end", pills: [zlo.kit.Pill { from: 4, to: 10, id: "7" }, zlo.kit.Pill { from: 15, to: 17, id: uri.clone() }] }, profile: .Some("p") }
     store.insert_fixture("t1", d)
     let .Some(out) = store.restore("t1") else { assert false; return }
     assert out.held.text == "see  and @x end"
@@ -50,8 +50,11 @@ test "a sent draft is not brought back by an earlier save" {
 
 fn sent() needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     let tmp = std.test.TempDir.with_prefix("zlo-drafts")?
-    let dir = std.test.TempDir.path(tmp).clone()
     defer std.test.TempDir.close_quiet(move tmp)
+    saves(std.test.TempDir.path(tmp).clone())?
+}
+
+fn saves(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let store = zlo.compose.drafts.load(dir)
     assert store.record("t1", text("draft"))
     let first = store.due()
@@ -70,14 +73,14 @@ fn sent() needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     assert back.record("t2", text("kept longer"))
     let _ = back.due()
     assert back.record("t3", text("last words"))
-    back.flush()
+    assert back.flush() == 0
     let again = zlo.compose.drafts.load(dir)
     assert again.preview("t2") == .Some(("kept longer", .None))
     assert again.has("t3")
 }
 
 test "the same draft again saves nothing" {
-    let store = zlo.compose.drafts.Store { dir: "/nowhere" }
+    let store = zlo.compose.drafts.Store.at("/nowhere")
     assert store.record("t1", text("a"))
     assert !store.record("t1", text("a"))
     assert !store.record("t2", text("  "))
