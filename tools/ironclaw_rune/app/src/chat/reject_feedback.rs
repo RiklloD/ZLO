@@ -1,14 +1,14 @@
-//! "No, do X instead": rejecting an approval with a reason. The card's "Reject
-//! with feedback…" opens a one-line field under it; Enter sends the decline
+//! "No, do X instead": rejecting an approval with a reason. The card's
+//! "Decline and say why" opens a line under its answers; Enter sends the decline
 //! with the text, Esc closes the field and the card keeps asking. Plain Decline
 //! stays one click on the card. The backend bounds the text and hands it to the
 //! agent as the rejected call's result, so the agent adapts instead of
 //! stopping; it never turns the decline into an approval.
 
-use rune::{El, KeyEvent, TextEdit, Tx, el, row};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
+use rune::{El, KeyEvent, TextEdit, Tx};
 use zlo_client::GateDecision;
 
+use super::cards::{self, Plate, Weight};
 use super::{ChatState, actions, chat_for, orphan_edit, set_error};
 use crate::jobs;
 use crate::state::State;
@@ -97,70 +97,51 @@ fn reject_edit<'a>(s: &'a mut State, thread: &str) -> &'a mut TextEdit {
     }
 }
 
-/// The card's "Reject with feedback…" button.
-pub(crate) fn reject_button(
+/// The card's "Decline and say why".
+pub(super) fn reject_button(
+    s: &State,
     chat: &ChatState,
     key: &str,
     run_id: &str,
     gate_ref: &str,
-    k: &Kit,
 ) -> El {
     let (run, gate, thread) = (
         run_id.to_string(),
         gate_ref.to_string(),
         chat.thread_id.clone(),
     );
-    Button::new("Reject with feedback…")
-        .variant(ButtonVariant::Ghost)
-        .control_size(ControlSize::Regular)
-        .on_press(move |s: &mut State| start_reject(s, &thread, run.clone(), gate.clone()))
-        .build(k)
+    Plate::new("Decline and say why", Weight::Quiet)
+        .build(s)
         .key(format!("{key}-reject"))
+        .on_press(move |s: &mut State| start_reject(s, &thread, run.clone(), gate.clone()))
 }
 
-/// The field under a card, when it is open for `gate_ref`.
-pub(crate) fn render_reject_editor(chat: &ChatState, gate_ref: &str, k: &Kit) -> Option<El> {
+/// The line under the card's answers, while it is open for `gate_ref`.
+pub(super) fn render_reject_editor(s: &State, chat: &ChatState, gate_ref: &str) -> Option<El> {
     let editor = chat.reject.as_ref().filter(|e| e.gate_ref == gate_ref)?;
-    let (edit_thread, key_thread, submit_thread, cancel_thread) = (
-        chat.thread_id.clone(),
-        chat.thread_id.clone(),
-        chat.thread_id.clone(),
-        chat.thread_id.clone(),
-    );
+    let thread = || chat.thread_id.clone();
+    let (edit_thread, key_thread, enter_thread, send_thread) =
+        (thread(), thread(), thread(), thread());
+    let field = cards::writing(s, &editor.input, "What should it do instead?")
+        .key(format!("{gate_ref}-reject-input"))
+        .label("What should it do instead?")
+        .on_edit(rune::edit_access(move |s: &mut State| {
+            reject_edit(s, &edit_thread)
+        }))
+        // Esc closes the field before the input sees it.
+        .on_key(move |s: &mut State, ev: &KeyEvent, _tx: &mut Tx| {
+            if ev.key == rune::Key::Escape {
+                cancel_reject(s, &key_thread);
+                return true;
+            }
+            false
+        })
+        .on_submit(move |s: &mut State, tx: &mut Tx| submit_reject(s, &enter_thread, tx));
+    let send = (!editor.input.text.trim().is_empty())
+        .then_some(move |s: &mut State, tx: &mut Tx| submit_reject(s, &send_thread, tx));
     Some(
-        row()
+        cards::line(s, &format!("{gate_ref}-reject"), field, send)
             .key(format!("{gate_ref}-reject-editor"))
-            .gap(8.)
-            .pt(4.)
-            .center_y()
-            .transition(super::flow::rise(4.))
-            .child(
-                el().grow(1.).min_w(0.).child(
-                    TextInput::new(&editor.input)
-                        .placeholder("No — do this instead… (Enter to send, Esc to cancel)")
-                        .width(None)
-                        .on_edit(move |s: &mut State| reject_edit(s, &edit_thread))
-                        // Esc closes the field before the input sees it.
-                        .on_key(move |s: &mut State, ev: &KeyEvent, _tx: &mut Tx| {
-                            if ev.key == rune::Key::Escape {
-                                cancel_reject(s, &key_thread);
-                                return true;
-                            }
-                            false
-                        })
-                        .on_submit(move |s: &mut State, tx: &mut Tx| {
-                            submit_reject(s, &submit_thread, tx)
-                        })
-                        .build(k),
-                ),
-            )
-            .child(
-                Button::new("Cancel")
-                    .variant(ButtonVariant::Ghost)
-                    .control_size(ControlSize::Regular)
-                    .on_press(move |s: &mut State| cancel_reject(s, &cancel_thread))
-                    .build(k)
-                    .key(format!("{gate_ref}-reject-cancel")),
-            ),
+            .transition(super::flow::rise(4.)),
     )
 }

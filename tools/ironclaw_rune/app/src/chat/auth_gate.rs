@@ -1,18 +1,19 @@
 //! A sign-in gate's actions, by what the challenge asks for: "Sign in"
 //! opens the authorization link in the browser; a paste field sends a token
 //! through the gateway's product-auth route; a pairing or device-link code
-//! shows with its instructions. Every sign-in card has Cancel, which declines
+//! shows with its instructions. Every sign-in card has "Not now", which declines
 //! the gate (the gateway denies the sign-in and the run goes on without it).
 //!
 //! A pasted token lives in the secure field until it is sent, then in one
 //! request body; it is never logged, kept, or drawn.
 
 use rune::{El, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
+use rune_kit::{Kit, TextInput};
 use zlo_client::GateDecision;
 use zlo_client::auth_calls::{PastedSecret, TokenGate};
 use zlo_client::transcript::{AuthCard, AuthChallenge};
 
+use super::cards::{self, Plate, Weight};
 use super::{ChatState, actions, chat_for, flow, set_error};
 use crate::jobs;
 use crate::state::State;
@@ -50,20 +51,12 @@ static EMPTY_SECRET: std::sync::LazyLock<TextEdit> =
 
 /// The open sign-in card's actions: its challenge's own, then Cancel.
 pub(crate) fn render_actions(s: &State, chat: &ChatState, g: &AuthGate<'_>, k: &Kit) -> El {
-    let p = &s.palette;
-    let small = flow::type_at(s, 12., 16., 400.);
-    let note = |words: String| {
-        text(words)
-            .font(small)
-            .color(p.text_muted)
-            .wrap()
-            .selectable(true)
-    };
-    let mut out = col().gap(8.).w_full();
-    let mut buttons = row().gap(8.).flex_wrap().center_y();
+    let note = |words: String| cards::about(s, words);
+    let mut out = col().gap(12.).w_full();
+    let mut buttons = cards::plates();
     match g.card.map(|c| &c.challenge) {
         Some(AuthChallenge::OAuth { url: Some(url) }) => {
-            buttons = buttons.child(open_link(k, g.key, "signin", "Sign in", url));
+            buttons = buttons.child(open_link(s, g.key, "signin", "Sign in", url));
             out = out.child(note(
                 "Opens in your browser. This card clears once you finish there.".into(),
             ));
@@ -80,6 +73,7 @@ pub(crate) fn render_actions(s: &State, chat: &ChatState, g: &AuthGate<'_>, k: &
         }) => match g.card.and_then(|c| c.provider.as_deref()) {
             Some(provider) => {
                 out = out.child(token_field(
+                    s,
                     chat,
                     g,
                     provider,
@@ -104,7 +98,7 @@ pub(crate) fn render_actions(s: &State, chat: &ChatState, g: &AuthGate<'_>, k: &
                 .child(note(instructions.clone()))
                 .child(code_line(s, g.key, code));
             if let Some(link) = deep_link {
-                buttons = buttons.child(open_link(k, g.key, "pair", "Open link", link));
+                buttons = buttons.child(open_link(s, g.key, "pair", "Open link", link));
             }
         }
         Some(AuthChallenge::DeviceLink {
@@ -119,7 +113,7 @@ pub(crate) fn render_actions(s: &State, chat: &ChatState, g: &AuthGate<'_>, k: &
             // The code to scan (or the value to type) shows on the WebUI's
             // card for this same gate; this app never holds the payload.
             if *in_browser {
-                buttons = buttons.child(show_in_browser(k, g.key, &chat.thread_id));
+                buttons = buttons.child(show_in_browser(s, g.key, &chat.thread_id));
             }
         }
         Some(AuthChallenge::Other) | None => {
@@ -134,41 +128,37 @@ pub(crate) fn render_actions(s: &State, chat: &ChatState, g: &AuthGate<'_>, k: &
         g.gate_ref.to_string(),
     );
     buttons = buttons.child(
-        Button::new("Cancel")
-            .variant(ButtonVariant::Ghost)
-            .control_size(ControlSize::Regular)
-            .help("Decline this sign-in; the agent goes on without it")
+        Plate::new("Not now", Weight::Plain)
+            .build(s)
+            .key(format!("{}-cancel", g.key))
+            .help("The agent goes on without this sign-in")
             .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                 cancel(s, &thread, run.clone(), gate.clone(), tx)
-            })
-            .build(k)
-            .key(format!("{}-cancel", g.key)),
+            }),
     );
     out.child(buttons)
 }
 
 /// A button that hands an http(s) link (already checked by the client) to
 /// the browser.
-fn open_link(k: &Kit, key: &str, suffix: &str, label: &str, url: &str) -> El {
+fn open_link(s: &State, key: &str, suffix: &str, label: &str, url: &str) -> El {
     let url = url.to_string();
-    Button::new(label.to_string())
-        .variant(ButtonVariant::Contrast)
-        .control_size(ControlSize::Regular)
+    Plate::new(label, Weight::Lit)
+        .build(s)
+        .key(format!("{key}-{suffix}"))
         .on_press(move |_: &mut State| {
             if let Err(e) = crate::system::open(&url) {
                 tracing::warn!(error = %e, "couldn't open the sign-in link");
             }
         })
-        .build(k)
-        .key(format!("{key}-{suffix}"))
 }
 
 /// Open this thread in the WebUI, whose card for the gate draws the code.
-fn show_in_browser(k: &Kit, key: &str, thread: &str) -> El {
+fn show_in_browser(s: &State, key: &str, thread: &str) -> El {
     let thread = thread.to_string();
-    Button::new("Show the code in the browser")
-        .variant(ButtonVariant::Contrast)
-        .control_size(ControlSize::Regular)
+    Plate::new("Show the code in the browser", Weight::Lit)
+        .build(s)
+        .key(format!("{key}-browser"))
         .on_press(move |s: &mut State, tx: &mut rune::Tx| {
             let Some(backend) = &s.rt.backend else {
                 return;
@@ -178,8 +168,6 @@ fn show_in_browser(k: &Kit, key: &str, thread: &str) -> El {
                 tracing::warn!(error = %e, "couldn't open the thread in the web UI");
             }
         })
-        .build(k)
-        .key(format!("{key}-browser"))
 }
 
 /// A code to carry to the other side, selectable and in the mono face.
@@ -195,6 +183,7 @@ fn code_line(s: &State, key: &str, code: &str) -> El {
 
 /// The secure paste field and its send button.
 fn token_field(
+    s: &State,
     chat: &ChatState,
     g: &AuthGate<'_>,
     provider: &str,
@@ -232,6 +221,7 @@ fn token_field(
                 TextInput::new(edit)
                     .placeholder(placeholder.unwrap_or("Paste the token or key"))
                     .width(None)
+                    .height(34.)
                     .on_edit(move |s: &mut State| {
                         token_edit(s, &edit_thread, &edit_run, &edit_gate)
                     })
@@ -240,12 +230,10 @@ fn token_field(
             ),
         )
         .child(
-            Button::new(submit_label.unwrap_or("Connect").to_string())
-                .variant(ButtonVariant::Contrast)
-                .control_size(ControlSize::Regular)
-                .on_press(move |s: &mut State, tx: &mut rune::Tx| submit(s, press.clone(), tx))
-                .build(k)
-                .key(format!("{}-token-send", g.key)),
+            Plate::new(submit_label.unwrap_or("Connect"), Weight::Lit)
+                .build(s)
+                .key(format!("{}-token-send", g.key))
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| submit(s, press.clone(), tx)),
         )
 }
 

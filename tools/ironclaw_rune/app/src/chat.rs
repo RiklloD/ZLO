@@ -20,6 +20,7 @@ pub mod actions;
 pub mod approval_mode;
 mod approval_reason;
 mod auth_gate;
+mod cards;
 pub mod composer;
 pub mod computer;
 mod dispatch;
@@ -211,7 +212,7 @@ pub struct ChatState {
     /// How long each settled turn worked, by its prompt's row key
     /// (`Transcript::turn_spans`): the "Worked for" of its fold.
     pub(crate) spans: Rc<HashMap<String, i64>>,
-    /// The open "Reject with feedback…" field under an approval card.
+    /// The open "Decline and say why" line under an approval card.
     pub(crate) reject: Option<reject_feedback::RejectEditor>,
     /// The paste field under a manual-token sign-in card.
     pub(crate) auth_token: Option<auth_gate::TokenEditor>,

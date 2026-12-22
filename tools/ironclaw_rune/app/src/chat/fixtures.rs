@@ -14,9 +14,7 @@ use zlo_client::GateDecision;
 use zlo_client::commands::MenuSources;
 use zlo_client::contract::ProductGateKind;
 use zlo_client::product_wire::RebornProductCommandInfo;
-use zlo_client::transcript::{
-    AttachmentChip, GateState, QuestionState, Row, SteerMark, ToolStatus,
-};
+use zlo_client::transcript::{AttachmentChip, GateState, Row, SteerMark, ToolStatus};
 
 use super::{ChatState, flow, question_form};
 use crate::state::{Conn, Page, State};
@@ -620,63 +618,115 @@ pub fn gate(s: &mut State) {
     shell_with(s, rows, true);
 }
 
+/// The thread as the gateway sends it while `form` waits for its answers.
+fn asking(s: &mut State, form: &QuestionForm) {
+    const RUN: &str = "6f1c1c0e-0000-4000-8000-0000000000a3";
+    let mut t = zlo_client::transcript::Transcript::default();
+    let page = serde_json::json!({ "thread": { "thread_id": THREAD }, "messages": [
+        { "message_id": "m1", "sequence": 1, "kind": "user", "status": "accepted",
+          "turn_run_id": RUN, "content": "Set up the store for the local profile." },
+    ]});
+    if let Ok(page) = serde_json::from_value(page) {
+        t.set_timeline(page);
+    }
+    let frame = serde_json::json!({ "cursor": "c", "type": "projection_update",
+        "state": { "thread_id": THREAD, "items": [
+            { "run_status": { "run_id": RUN, "status": "running" } },
+            { "question": { "run_id": RUN, "gate_ref": "q1", "form": form } },
+        ] } });
+    if let Ok(frame) = serde_json::from_value::<zlo_client::wire::StreamFrame>(frame) {
+        t.apply(frame.event);
+    }
+    shell_with(s, t.rows(), true);
+    if let Some(c) = s.chat.as_mut() {
+        c.transcript = t;
+    }
+}
+
 /// A question form: a choice with Other, yes/no and a number.
 pub fn question(s: &mut State) {
-    let mut rows = history();
-    rows.truncate(2);
-    rows.push(Row::Question {
-        key: "q:1".into(),
-        run_id: "run-2".into(),
-        gate_ref: "q1".into(),
-        form: QuestionForm {
-            source: Some("Claude".into()),
-            message: Some("Before I set up the store, two choices:".into()),
-            fields: vec![
-                QuestionField {
-                    id: "db".into(),
-                    label: "Which database?".into(),
-                    header: Some("Storage".into()),
-                    description: Some("The local profile uses libSQL by default.".into()),
-                    required: true,
-                    kind: QuestionFieldKind::Choice {
-                        options: vec![
-                            QuestionOption::new("PostgreSQL"),
-                            QuestionOption::new("libSQL"),
-                            QuestionOption::new("Both"),
-                        ],
-                        multi: false,
-                        allow_other: true,
-                        min_items: None,
-                        max_items: None,
-                    },
+    let form = QuestionForm {
+        source: Some("Claude".into()),
+        message: Some("Before I set up the store, two choices:".into()),
+        fields: vec![
+            QuestionField {
+                id: "db".into(),
+                label: "Which database?".into(),
+                header: Some("Storage".into()),
+                description: Some("The local profile uses libSQL by default.".into()),
+                required: true,
+                kind: QuestionFieldKind::Choice {
+                    options: vec![
+                        QuestionOption::new("PostgreSQL"),
+                        QuestionOption::new("libSQL"),
+                        QuestionOption::new("Both"),
+                    ],
+                    multi: false,
+                    allow_other: true,
+                    min_items: None,
+                    max_items: None,
                 },
-                QuestionField {
-                    id: "seed".into(),
-                    label: "Seed demo data?".into(),
-                    header: None,
-                    description: None,
-                    required: false,
-                    kind: QuestionFieldKind::Boolean {
-                        default: Some(true),
-                    },
+            },
+            QuestionField {
+                id: "seed".into(),
+                label: "Seed demo data?".into(),
+                header: None,
+                description: None,
+                required: false,
+                kind: QuestionFieldKind::Boolean {
+                    default: Some(true),
                 },
-                QuestionField {
-                    id: "n".into(),
-                    label: "Connection pool size".into(),
-                    header: None,
-                    description: None,
-                    required: false,
-                    kind: QuestionFieldKind::Number {
-                        integer: true,
-                        minimum: Some(1.into()),
-                        maximum: None,
-                    },
+            },
+            QuestionField {
+                id: "n".into(),
+                label: "Connection pool size".into(),
+                header: None,
+                description: None,
+                required: false,
+                kind: QuestionFieldKind::Number {
+                    integer: true,
+                    minimum: Some(1.into()),
+                    maximum: None,
                 },
-            ],
-        },
-        state: QuestionState::Open,
-    });
-    shell_with(s, rows, true);
+            },
+        ],
+    };
+    asking(s, &form);
+}
+
+/// One question with one answer, as an agent usually asks: a press takes it.
+pub fn ask(s: &mut State) {
+    let option = |label: &str, about: Option<&str>, recommended: bool| QuestionOption {
+        description: about.map(str::to_string),
+        recommended,
+        ..QuestionOption::new(label)
+    };
+    let form = QuestionForm {
+        source: None,
+        message: None,
+        fields: vec![QuestionField {
+            id: "store".into(),
+            label: "Which database should the local profile use?".into(),
+            header: Some("Storage".into()),
+            description: Some("Both pass the store tests. It can be changed later.".into()),
+            required: true,
+            kind: QuestionFieldKind::Choice {
+                options: vec![
+                    option("libSQL", Some("One file, nothing to install."), true),
+                    option(
+                        "PostgreSQL",
+                        Some("A server to run, and room to grow."),
+                        false,
+                    ),
+                ],
+                multi: false,
+                allow_other: true,
+                min_items: None,
+                max_items: None,
+            },
+        }],
+    };
+    asking(s, &form);
 }
 
 /// The `/` menu open over the composer.

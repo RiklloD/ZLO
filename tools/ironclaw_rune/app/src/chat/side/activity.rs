@@ -332,7 +332,7 @@ fn waiting_card(s: &State, k: &Kit, row_: &Row) -> El {
         ui::line("Answer it in the conversation.", xs(), p.text_faint)
     });
     // "No, do X instead", answered right here when opened from here.
-    if approval && let Some(editor) = bridge::reject_editor(s, k, gate_ref) {
+    if approval && let Some(editor) = bridge::reject_editor(s, gate_ref) {
         card = card.child(editor);
     }
     card

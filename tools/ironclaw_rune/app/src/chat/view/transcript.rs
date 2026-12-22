@@ -166,7 +166,8 @@ impl Rows {
                 &self.outputs,
                 k,
             ),
-            Item::Working => super::super::pending::render_working(
+            Item::Working { waits: true } => super::super::pending::render_waiting(s),
+            Item::Working { waits: false } => super::super::pending::render_working(
                 s,
                 chat.transcript.is_stopping(),
                 chat.run_started,
@@ -570,7 +571,7 @@ pub(super) fn answers(items: &[Item]) -> Vec<Option<Answer>> {
             // The working line right under a prompt marks its turn live; at
             // the end of the list (the run's prompt not loaded yet) it leaves
             // the turn above settled, as the fold does.
-            None if matches!(item, Item::Working)
+            None if matches!(item, Item::Working { .. })
                 && ix.checked_sub(1).is_some_and(|p| {
                     matches!(items[p].row(), Some(Row::User { steer: None, .. }))
                 }) =>
@@ -791,7 +792,7 @@ mod tests {
         let mut live = settled.clone();
         live.extend([
             user("p2", false),
-            Item::Working,
+            Item::Working { waits: false },
             reply("p2-look"),
             work("w3"),
             reply("p2-mid"),
@@ -799,13 +800,13 @@ mod tests {
         assert_eq!(forks(&live), [fork("p1-answer", 1)]);
         assert!(!bars(&live).iter().any(|k| k.starts_with("p2")));
         // Stopped, its last reply is the answer.
-        live.retain(|i| !matches!(i, Item::Working));
+        live.retain(|i| !matches!(i, Item::Working { .. }));
         assert_eq!(forks(&live), [fork("p1-answer", 1), fork("p2-mid", 2)]);
 
         // A run whose prompt has not loaded: the working line sits at the
         // end, and the turn above keeps its fork.
         let mut early = settled.clone();
-        early.push(Item::Working);
+        early.push(Item::Working { waits: false });
         assert_eq!(forks(&early), [fork("p1-answer", 1)]);
     }
 
@@ -816,10 +817,15 @@ mod tests {
     fn a_steer_stays_inside_its_runs_fork() {
         let base = vec![user("p1", false), reply("p1-answer"), user("p2", false)];
         let mut running = base.clone();
-        running.extend([Item::Working, reply("p2-suite"), user("s", true), work("w")]);
+        running.extend([
+            Item::Working { waits: false },
+            reply("p2-suite"),
+            user("s", true),
+            work("w"),
+        ]);
         assert_eq!(forks(&running), [fork("p1-answer", 1)]);
 
-        running.retain(|i| !matches!(i, Item::Working));
+        running.retain(|i| !matches!(i, Item::Working { .. }));
         assert_eq!(forks(&running), [fork("p1-answer", 1), fork("p2-suite", 3)]);
 
         running.push(reply("s-answer"));

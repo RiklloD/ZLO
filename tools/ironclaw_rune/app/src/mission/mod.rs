@@ -327,7 +327,9 @@ fn all_nodes(sky: &Sky) -> Vec<NodeId> {
 /// Take a map from the backend (or a fixture). What entered, moved or left
 /// travels there in the garden (`Rig::frame`); the first one just stands.
 pub fn set_map(s: &mut State, map: MissionMap) {
+    let asked = queue::spotlight(s);
     s.mission.store.replace(map);
+    queue::arrived(s, asked);
     desk::went_on(s);
     relayout(s);
     // What came back from the ledger with "Keep" is kept as it lands.

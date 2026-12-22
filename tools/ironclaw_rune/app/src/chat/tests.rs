@@ -92,7 +92,8 @@ fn shape(items: &[Item]) -> Vec<String> {
             Item::Activity { rows, live, .. } => {
                 format!("act:{}{}", rows[0].key(), if *live { ":live" } else { "" })
             }
-            Item::Working => "working".into(),
+            Item::Working { waits: true } => "waiting".into(),
+            Item::Working { .. } => "working".into(),
             Item::Pending { .. } => "pending".into(),
             other => other.key().to_string(),
         })
@@ -158,14 +159,14 @@ fn settled_gates_fold_into_the_work_and_open_ones_do_not() {
     ];
     assert_eq!(fold(&rows, false, false, false, false).len(), 1);
     let rows = vec![tool("a", "ironclaw.shell"), gate(GateState::Open)];
-    // The group, the open card, then (no prompt in view) the working and
-    // thinking lines.
+    // The group, the open card, then (no prompt in view) that it waits: the
+    // run is not thinking while the person has not answered.
     assert_eq!(
         shape(&fold(&rows, true, false, false, false)),
-        ["act:a", "g", "working", "pending"]
+        ["act:a", "g", "waiting"]
     );
-    // The tail follows the working line and stays above the reserve.
-    let items = fold(&rows, true, false, true, true);
+    // The tail follows the thinking line and stays above the reserve.
+    let items = fold(&[said("s")], true, false, true, true);
     assert!(matches!(
         items[items.len() - 3..],
         [Item::Pending { .. }, Item::Tail, Item::Reserve]

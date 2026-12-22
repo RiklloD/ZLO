@@ -3,7 +3,6 @@
 //! (`s.chat`), so the side pane's files call only these.
 
 use rune::El;
-use rune_kit::Kit;
 use zlo_client::GateDecision;
 use zlo_client::orchestration::{Lineage, TaskView};
 use zlo_client::transcript::{CliBody, Row};
@@ -54,8 +53,8 @@ pub fn start_reject(s: &mut State, run_id: String, gate_ref: String) {
 }
 
 /// The reject editor under a gate card, when it was opened for `gate_ref`.
-pub fn reject_editor(s: &State, k: &Kit, gate_ref: &str) -> Option<El> {
-    chat::reject_feedback::render_reject_editor(open(s)?, gate_ref, k)
+pub fn reject_editor(s: &State, gate_ref: &str) -> Option<El> {
+    chat::reject_feedback::render_reject_editor(s, open(s)?, gate_ref)
 }
 
 /// Show an error in the open chat's error strip.

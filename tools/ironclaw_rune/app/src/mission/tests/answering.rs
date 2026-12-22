@@ -262,3 +262,35 @@ fn looking_through_what_waits_answers_and_marks_nothing() {
     assert!(sent(&rt).is_empty());
     assert_eq!(focus(&rt), None, "Nova only looked");
 }
+
+#[test]
+fn an_agent_that_waits_comes_before_one_that_stopped() {
+    let mut stopped = approval("stopped");
+    stopped.kind = AttentionKind::Broken;
+    stopped.thread_id = "mob-rel".into();
+    stopped.task_title = None;
+    stopped.choices[0].id = "continue".into();
+    stopped.choices[0].label = "Retry".into();
+    // It has been left unseen for a while, too.
+    stopped.nudged_at = Some(fixtures::NOW - 1_000);
+    let mut rt = runtime(waiting(vec![stopped]));
+    let up = |rt: &Runtime<State>| match queue::spotlight(&rt.state) {
+        Some(queue::Signal::Decision(stack)) => stack[0].source_ref.clone(),
+        other => panic!("nothing asked: {other:?}"),
+    };
+    assert_eq!(up(&rt), "stopped");
+
+    // A question comes up in its place just as the person presses "1": the
+    // key was meant for the other one, so nothing is answered.
+    let question = questions().remove(0);
+    let asked = question.source_ref.clone();
+    remap(&mut rt, move |map| map.attention.push(question));
+    assert_eq!(up(&rt), asked);
+    typed(&mut rt, "1");
+    assert!(waits(&rt, &asked) && waits(&rt, "stopped"));
+
+    // Once it has been there to see, the key answers it.
+    rt.state.mission.queue.risen = None;
+    typed(&mut rt, "1");
+    assert!(!waits(&rt, &asked) && waits(&rt, "stopped"));
+}

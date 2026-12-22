@@ -16,6 +16,7 @@
 //! an answer path of its own, so the first answer wins everywhere.
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use ironclaw_host_api::agent_plan::QuestionValue;
 use rune::Tx;
@@ -51,6 +52,9 @@ pub struct QueueState {
     pub writing: Option<String>,
     /// The decision answered a moment ago, still in view with its answer lit.
     pub held: Option<super::asking::Held>,
+    /// When something new last took the place of what was asked: for a
+    /// moment no answer is taken ([`too_soon`]).
+    pub risen: Option<Instant>,
 }
 
 /// What a press on a choice does.
@@ -292,8 +296,9 @@ pub fn confirm_start(s: &mut State, tx: &mut Tx) {
     );
 }
 
-/// The stacks to draw, first to last: what Nova surfaced, what was left
-/// unseen past its wait, then the gateway's order (blocking first).
+/// The stacks to draw, first to last: what Nova surfaced, then what an agent
+/// waits for before what has stopped; in each, what was left unseen past its
+/// wait and then the gateway's order (blocking first).
 pub fn stacks(s: &State) -> Vec<Vec<AttentionItem>> {
     let items = &s.mission.store.map.attention;
     let mut out: Vec<Vec<AttentionItem>> = model::stacks(items)
@@ -305,8 +310,9 @@ pub fn stacks(s: &State) -> Vec<Vec<AttentionItem>> {
         let front = stack
             .iter()
             .any(|a| Some(a.source_ref.as_str()) == surfaced);
+        let stopped = stack.iter().all(|a| a.kind == AttentionKind::Broken);
         let nudged = stack.iter().any(nudging);
-        (!front, !nudged)
+        (!front, stopped, !nudged)
     });
     out
 }
@@ -404,6 +410,26 @@ pub fn spotlight(s: &State) -> Option<Signal> {
     let all = asked(s);
     let at = spot(s, &all);
     all.into_iter().nth(at)
+}
+
+/// How long a question that pushed another aside takes no answer.
+const NOTICED: Duration = Duration::from_millis(900);
+
+/// A new map is in: when it brought something that stands where the person
+/// was reading, an answer already on its way was meant for the other one.
+pub(super) fn arrived(s: &mut State, was: Option<Signal>) {
+    let Some(was) = was else { return };
+    let all = asked(s);
+    let now = all.get(spot(s, &all)).map(Signal::id);
+    if now != Some(was.id()) && all.iter().any(|x| x.id() == was.id()) {
+        s.mission.queue.risen = Some(Instant::now());
+    }
+}
+
+/// Whether what is asked came up a moment ago in another question's place.
+pub(super) fn too_soon(s: &State) -> bool {
+    let risen = s.mission.queue.risen;
+    risen.is_some_and(|at| at.elapsed() < NOTICED)
 }
 
 /// Turn the spotlight to the next signal (or the one before), round and

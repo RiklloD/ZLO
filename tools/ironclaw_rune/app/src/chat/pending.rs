@@ -51,6 +51,24 @@ pub fn render_working(s: &State, stopping: bool, since: Option<Instant>, clock: 
         .child(el().w_full().h(1.).mt(4.).fill(p.border))
 }
 
+/// The working row while the run waits on the person's answer to an open
+/// card: no time runs, because nothing else does.
+pub fn render_waiting(s: &State) -> El {
+    let p = &s.palette;
+    col()
+        .key("waiting")
+        .w_full()
+        .transition(rise(4.))
+        .child(
+            row().h(24.).center_y().px(2.).child(
+                text("Waiting on you")
+                    .font(type_at(s, 13., 20., 500.))
+                    .color(p.warning),
+            ),
+        )
+        .child(el().w_full().h(1.).mt(4.).fill(p.border))
+}
+
 /// The thinking line that closes the live turn: a breathing glyph and
 /// "Thinking" ("Stopping" once Stop was pressed).
 pub fn render_pending(s: &State, stopping: bool, _k: &Kit) -> El {

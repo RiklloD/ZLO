@@ -96,8 +96,11 @@ pub enum Item {
         live: bool,
     },
     /// The live turn's line under its prompt: "Working for 1m 3s"
-    /// (t3code's working row).
-    Working,
+    /// (t3code's working row), or that it waits on the person: `waits`, while
+    /// a question or an approval of the turn is open.
+    Working {
+        waits: bool,
+    },
     /// A settled turn's work, or the work after one of its steers, folded
     /// under one line: "Worked for 31m 12s" (t3code's turn fold). The
     /// answer stays below it. `hidden` lists the rows it holds while shut,
@@ -151,7 +154,7 @@ impl Item {
         match self {
             Item::Row(row) => row.key(),
             Item::Activity { key, .. } | Item::TurnFold { key, .. } => key,
-            Item::Working => "\u{0}working",
+            Item::Working { .. } => "\u{0}working",
             Item::Pending { .. } => "\u{0}pending",
             Item::Tail => "\u{0}tail",
             Item::Reserve => "\u{0}reserve",
@@ -262,14 +265,16 @@ pub fn fold<R: FoldRow>(
     if live && let Some(Item::Activity { live, .. }) = grouped.last_mut() {
         *live = true;
     }
-    let working = live || stopping;
+    let working = (live || stopping).then(|| !stopping && grouped.iter().any(waits));
     let mut items = fold_turns(grouped, working, ctx);
     // The delegated-result marker only tells the fold where a turn's
     // subagents end: the results read on the subagent rows.
     items.retain(|i| !matches!(i.row(), Some(Row::Delegated { .. })));
     // The thinking line closes the live turn, unless its trailing group
-    // already shows the step at work.
-    if stopping || (live && !matches!(items.last(), Some(Item::Activity { live: true, .. }))) {
+    // already shows the step at work, or an open card says what it waits for.
+    let shown =
+        working == Some(true) || matches!(items.last(), Some(Item::Activity { live: true, .. }));
+    if stopping || (live && !shown) {
         items.push(Item::Pending { stopping });
     }
     if tail {
@@ -281,10 +286,27 @@ pub fn fold<R: FoldRow>(
     items
 }
 
+/// Whether `item` is a card the run cannot go on without.
+fn waits(item: &Item) -> bool {
+    matches!(
+        item.row(),
+        Some(
+            Row::Question {
+                state: QuestionState::Open,
+                ..
+            } | Row::Gate {
+                state: GateState::Open,
+                ..
+            }
+        )
+    )
+}
+
 /// Split `items` into turns at each prompt: the live (newest) turn gets its
 /// working line, every settled turn folds its work. A run whose prompt has
-/// not loaded yet gets its working line at the end.
-fn fold_turns(items: Vec<Item>, working: bool, ctx: &Folding) -> Vec<Item> {
+/// not loaded yet gets its working line at the end. `working`: a run is in
+/// flight, and whether it waits on the person.
+fn fold_turns(items: Vec<Item>, working: Option<bool>, ctx: &Folding) -> Vec<Item> {
     let starts: Vec<usize> = items
         .iter()
         .enumerate()
@@ -292,9 +314,7 @@ fn fold_turns(items: Vec<Item>, working: bool, ctx: &Folding) -> Vec<Item> {
         .collect();
     let Some(&first) = starts.first() else {
         let mut items = items;
-        if working {
-            items.push(Item::Working);
-        }
+        items.extend(working.map(|waits| Item::Working { waits }));
         return items;
     };
     let mut out = Vec::with_capacity(items.len() + starts.len() + 1);
@@ -304,15 +324,15 @@ fn fold_turns(items: Vec<Item>, working: bool, ctx: &Folding) -> Vec<Item> {
         let prompt = &items[start];
         out.push(prompt.clone());
         let body = &items[start + 1..end];
-        if working && ctx.prompt_shown && n + 1 == starts.len() {
-            out.push(Item::Working);
+        if let Some(waits) = working.filter(|_| ctx.prompt_shown && n + 1 == starts.len()) {
+            out.push(Item::Working { waits });
             out.extend_from_slice(body);
         } else {
             fold_turn(prompt.key(), body, ctx.spans, ctx.toggles, &mut out);
         }
     }
-    if working && !ctx.prompt_shown {
-        out.push(Item::Working);
+    if !ctx.prompt_shown {
+        out.extend(working.map(|waits| Item::Working { waits }));
     }
     out
 }
@@ -475,8 +495,8 @@ pub fn top_gap(prev: Option<&Item>, item: &Item) -> f32 {
         (_, Item::Tail) => SPACE_LG,
         // The working line and a turn's fold sit close under the prompt;
         // their hairline gets room below.
-        (_, Item::Working | Item::TurnFold { .. }) => SPACE_SM,
-        (Some(Item::Working | Item::TurnFold { .. }), _) => SPACE_MD,
+        (_, Item::Working { .. } | Item::TurnFold { .. }) => SPACE_SM,
+        (Some(Item::Working { .. } | Item::TurnFold { .. }), _) => SPACE_MD,
         // Work lines, the task list among them, stack like one list
         // (t3code's work log).
         (Some(a), b) if is_work_line(a) && is_work_line(b) => 2.,

@@ -194,6 +194,11 @@ pub const SCENES: &[Scene] = &[
     }),
     ("chat-menu", crate::chat::fixtures::menu),
     ("chat-question", crate::chat::fixtures::question),
+    ("chat-question-one", crate::chat::fixtures::ask),
+    ("chat-question-one-light", |s| {
+        crate::chat::fixtures::ask(s);
+        light_theme(s);
+    }),
     ("chat-running", crate::chat::fixtures::running),
     ("chat-cli-turn", crate::chat::fixtures::cli_turn_settled),
     ("chat-cli-turn-open", crate::chat::fixtures::cli_turn_open),

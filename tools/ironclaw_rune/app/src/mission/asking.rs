@@ -111,6 +111,9 @@ fn hold(s: &mut State, was: Up, taken: String, words: Option<String>, tx: &mut T
 
 /// Take one of the answers.
 pub(super) fn take(s: &mut State, answer: &Answer, tx: &mut Tx) {
+    if queue::too_soon(s) {
+        return;
+    }
     tx.animated();
     if queue::settles(s, answer)
         && let Some(was) = up(s)
@@ -782,8 +785,5 @@ pub(super) fn height_over_writing(s: &State, width: f32) -> f32 {
 
 /// Whether keys may answer now: nothing else has the person's attention.
 pub(super) fn hears(s: &State) -> bool {
-    !s.mission.bar.commanding()
-        && !talk::showing(s)
-        && !queue::folded(s)
-        && !round::speaks(s)
+    !s.mission.bar.commanding() && !talk::showing(s) && !queue::folded(s) && !round::speaks(s)
 }

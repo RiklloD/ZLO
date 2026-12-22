@@ -1,21 +1,24 @@
 //! Question forms: an agent's structured question drawn as a card the person
 //! fills in, instead of a raw tool row. One form shape covers every source
 //! (Claude's `AskUserQuestion`, Codex's `requestUserInput`, MCP elicitation,
-//! Antigravity's questions): choices as chips (one or several, plus "Other"
-//! where allowed), text and number inputs, yes/no. Submit sends the answers
-//! through the gate route; Dismiss tells the agent the person declined. Both
-//! wait for the stream to close the form, like an approval.
+//! Antigravity's questions): answers to press, a line for the person's own
+//! words where they are allowed, text and number inputs, yes/no. A single
+//! question is answered by the press or the line itself; several are sent
+//! together. The answers go through the gate route; "Skip" tells the agent
+//! the person declined. Both wait for the stream to close the form, like an
+//! approval.
 
 use std::collections::HashMap;
 
 use ironclaw_host_api::agent_plan::{
     QuestionAnswer, QuestionField, QuestionFieldKind, QuestionForm, QuestionValue,
 };
-use rune::{El, TextEdit, Tx, col, icon, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
+use rune::{El, TextEdit, Tx, col, row, text};
+use rune_kit::Kit;
 use zlo_client::transcript::{QuestionState, Row};
 
-use super::{ChatState, chat_for, flow, glyphs, orphan_edit, set_error};
+use super::cards::{self, Plate, Weight};
+use super::{ChatState, chat_for, flow, orphan_edit, set_error};
 use crate::jobs;
 use crate::state::State;
 
@@ -226,17 +229,65 @@ fn send_question(
     );
 }
 
-/// An option chip: picking it fills it on the slide spring instead of the
-/// plate cutting in, and it sinks a little while pressed.
-fn option_chip(s: &State, chip: El) -> El {
-    chip.motion(crate::design::styles::Style::of(&s.prefs).slide)
-        .press_scale(crate::design::motion::press())
+/// Whether one press or one line answers the whole form: a single question
+/// that takes a single answer. It needs no picking first and no "Send" after.
+fn at_once(form: &QuestionForm) -> bool {
+    matches!(
+        form.fields.as_slice(),
+        [field] if !matches!(field.kind, QuestionFieldKind::Choice { multi: true, .. })
+    )
 }
 
-fn small_button(label: &str, variant: ButtonVariant) -> Button {
-    Button::new(label.to_string())
-        .variant(variant)
-        .control_size(ControlSize::Regular)
+/// The one answer a press gives, in place of anything typed.
+#[derive(Clone)]
+enum Pick {
+    Label(String),
+    Bool(bool),
+}
+
+/// Take `pick` on `field`: the whole answer where one press is enough, else
+/// a pick to send with the rest.
+fn take(s: &mut State, at: &At, field: &QuestionField, pick: &Pick, tx: &mut Tx) {
+    if !at.once {
+        match pick {
+            Pick::Label(label) => toggle_pick(s, &at.thread, &at.gate, field, label),
+            Pick::Bool(value) => set_bool(s, &at.thread, &at.gate, &field.id, *value),
+        }
+        return;
+    }
+    if let Some(draft) = chat_for(s, &at.thread).and_then(|c| c.questions.by_gate.get_mut(&at.gate))
+    {
+        draft.error = None;
+        if let Some(input) = draft.inputs.get_mut(&field.id) {
+            *input = TextEdit::new(String::new());
+        }
+        match pick {
+            Pick::Label(label) => {
+                draft.picks.insert(field.id.clone(), vec![label.clone()]);
+            }
+            Pick::Bool(value) => {
+                draft.bools.insert(field.id.clone(), *value);
+            }
+        }
+    }
+    at.send(s, true, tx);
+}
+
+/// Which form of which thread, for the handlers of its card.
+#[derive(Clone)]
+struct At {
+    thread: String,
+    run: String,
+    gate: String,
+    form: std::rc::Rc<QuestionForm>,
+    once: bool,
+}
+
+impl At {
+    fn send(&self, s: &mut State, answer: bool, tx: &mut Tx) {
+        let (run, gate) = (self.run.clone(), self.gate.clone());
+        send_question(s, &self.thread, run, gate, &self.form, answer, tx);
+    }
 }
 
 /// The card for an open (or sending) question. Settled ones fold into their
@@ -255,118 +306,79 @@ pub(crate) fn render_question(
     let p = &s.palette;
     let open = state == QuestionState::Open;
     let draft = chat.questions.by_gate.get(gate_ref);
-    let body = flow::type_at(s, 13., 19., 400.);
-    let mut card = col()
-        .key(format!("{key}-card"))
-        .role("group")
+    let at = At {
+        thread: chat.thread_id.clone(),
+        run: run_id.to_string(),
+        gate: gate_ref.to_string(),
+        form: std::rc::Rc::new(form.clone()),
+        once: at_once(form),
+    };
+    let mut card = cards::frame(s, format!("{key}-card"), open)
         .label("Question from the agent")
-        .w_full()
-        .gap(12.)
-        .padding(12.)
-        .radius(12.)
-        .border(
-            1.,
-            if open {
-                p.warning.alpha(0.45)
-            } else {
-                p.text.alpha(0.08)
-            },
-        )
-        .fill(p.text.alpha(0.035))
-        // Answering turns the rim and glyph quiet on the slide spring.
-        .motion(crate::design::styles::Style::of(&s.prefs).slide)
-        .transition(flow::rise(8.))
-        .child(
-            row()
-                .gap(8.)
-                .center_y()
-                .child(icon(&glyphs::CIRCLE_QUESTION_MARK, 14.).color(if open {
-                    p.warning
-                } else {
-                    p.text_muted
-                }))
-                .child(
-                    text(match &form.source {
-                        Some(source) => format!("{source} asks"),
-                        None => "The agent asks".to_string(),
-                    })
-                    .font(flow::type_at(s, 13., 19., 500.))
-                    .color(p.text_muted),
-                ),
+        .gap(18.);
+    // Who asks, when it is not the agent itself.
+    if let Some(source) = &form.source {
+        card = card.child(
+            text(format!("{source} asks"))
+                .font(flow::type_at(s, 12., 16., 500.))
+                .color(p.text_muted)
+                .mb(-10.),
         );
+    }
     if let Some(message) = &form.message {
         card = card.child(
             text(message.clone())
-                .font(body)
+                .font(flow::type_at(s, 14., 21., 400.))
                 .color(p.text)
                 .wrap()
                 .selectable(true),
         );
     }
     for (ix, field) in form.fields.iter().enumerate() {
-        card = card.child(render_field(
-            s, chat, key, ix, gate_ref, field, draft, open, k,
-        ));
+        card = card.child(render_field(s, key, ix, &at, field, draft, open));
     }
     if let Some(error) = draft.and_then(|d| d.error.clone()) {
         card = card.child(
             text(error)
                 .key(format!("{key}-error"))
-                .font(flow::type_at(s, 12., 16., 400.))
+                .font(flow::type_at(s, 12.5, 18., 400.))
                 .color(p.danger)
+                .wrap()
                 .transition(crate::design::motion::reveal()),
         );
     }
-    let thread = chat.thread_id.clone();
     let actions = match state {
         QuestionState::Open => {
-            let (run, gate) = (run_id.to_string(), gate_ref.to_string());
-            let (run2, gate2, thread2) = (run.clone(), gate.clone(), thread.clone());
-            let (form1, form2) = (form.clone(), form.clone());
-            row()
-                .gap(8.)
+            let (answer, skip) = (at.clone(), at.clone());
+            cards::plates()
+                .children((!at.once).then(|| {
+                    Plate::new("Send answers", Weight::Lit)
+                        .build(s)
+                        .key(format!("{key}-submit"))
+                        .on_press(move |s: &mut State, tx: &mut Tx| answer.send(s, true, tx))
+                }))
                 .child(
-                    small_button("Submit", ButtonVariant::Contrast)
-                        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
-                            send_question(s, &thread, run.clone(), gate.clone(), &form1, true, tx)
-                        })
-                        .build(k)
-                        .key(format!("{key}-submit")),
-                )
-                .child(
-                    small_button("Dismiss", ButtonVariant::Ghost)
-                        .help("The agent reads that you declined to answer")
-                        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
-                            send_question(
-                                s,
-                                &thread2,
-                                run2.clone(),
-                                gate2.clone(),
-                                &form2,
-                                false,
-                                tx,
-                            )
-                        })
-                        .build(k)
-                        .key(format!("{key}-dismiss")),
+                    Plate::new("Skip", Weight::Quiet)
+                        .build(s)
+                        .key(format!("{key}-dismiss"))
+                        .help("The agent goes on without an answer")
+                        // Alone, its word stands on the card's edge.
+                        .ml(if at.once { -13. } else { 0. })
+                        .on_press(move |s: &mut State, tx: &mut Tx| skip.send(s, false, tx)),
                 )
         }
-        QuestionState::Sending(answered) => row()
-            .gap(8.)
-            .center_y()
-            .child(crate::design::kit::Spinner::new().size(12.).build(k))
-            .child(
-                text(if answered {
-                    "Answer sent, waiting for the agent"
-                } else {
-                    "Dismissed, waiting for the agent"
-                })
-                .font(flow::type_at(s, 12., 16., 400.))
-                .color(p.text_muted),
-            ),
+        QuestionState::Sending(answered) => cards::taken(
+            s,
+            if answered {
+                "Answered. It goes on in a moment."
+            } else {
+                "Skipped. It goes on in a moment."
+            },
+            k,
+        ),
         QuestionState::Closed(_) => rune::el(),
     };
-    // Keyed by state: the buttons give way to the "waiting" line in place.
+    // Keyed by state: the buttons give way to the line in place.
     let phase = match state {
         QuestionState::Open => "open",
         QuestionState::Sending(_) => "sending",
@@ -375,143 +387,156 @@ pub(crate) fn render_question(
     card.child(
         actions
             .key(format!("{key}-actions-{phase}"))
+            .mt(-8.)
             .transition(rune::Transition::blur_replace()),
     )
 }
 
-#[allow(clippy::too_many_arguments)] // arch-exempt: too_many_args, one row of a form card, as in the GPUI app
 fn render_field(
     s: &State,
-    chat: &ChatState,
     key: &str,
     ix: usize,
-    gate_ref: &str,
+    at: &At,
     field: &QuestionField,
     draft: Option<&Draft>,
     open: bool,
-    k: &Kit,
 ) -> El {
     let p = &s.palette;
-    let small = flow::type_at(s, 12., 16., 400.);
-    let mut column = col().key(format!("{key}-f{ix}")).gap(6.);
-    let mut title = row().gap(8.).center_y();
-    if let Some(header) = &field.header {
-        title = title.child(
+    let several = at.form.fields.len() > 1;
+    let mut ask = col().gap(3.);
+    if several && let Some(header) = &field.header {
+        ask = ask.child(
             text(header.clone())
-                .font(flow::type_at(s, 11., 14., 500.))
-                .color(p.text_muted)
-                .px(6.)
-                .py(1.)
-                .radius(4.)
-                .fill(p.hover),
+                .font(flow::type_at(s, 12., 16., 400.))
+                .color(p.text_faint),
         );
     }
-    let label = if field.required {
-        format!("{} *", field.label)
-    } else {
-        field.label.clone()
-    };
-    title = title.child(
-        text(label)
-            .font(flow::type_at(s, 13., 19., 400.))
-            .color(p.text)
-            .wrap(),
-    );
-    column = column.child(title);
+    // The question is what the card is for: it is set to be read first.
+    let mut label = field.label.clone();
+    let mut spans = Vec::new();
+    if several && !field.required {
+        let from = label.len();
+        label.push_str("  Optional");
+        spans.push(rune::Span::new(from, label.len()).color(p.text_faint));
+    }
+    ask = ask.child(cards::asked(s, label).spans(spans));
     if let Some(description) = &field.description {
-        column = column.child(
-            text(description.clone())
-                .font(small)
-                .color(p.text_muted)
-                .wrap(),
-        );
+        ask = ask.child(cards::about(s, description.clone()));
     }
-    let thread = chat.thread_id.clone();
+    let mut column = col().key(format!("{key}-f{ix}")).gap(11.).child(ask);
+    // What is there to press: each answer, what it means, and whether it is
+    // picked.
+    let mut plates: Vec<(Pick, String, Option<String>, bool)> = Vec::new();
     match &field.kind {
-        QuestionFieldKind::Choice { options, multi, .. } => {
-            let picked = draft
-                .and_then(|d| d.picks.get(&field.id))
-                .cloned()
-                .unwrap_or_default();
-            let mut chips = row().flex_wrap().gap(6.);
-            for (o, option) in options.iter().enumerate() {
-                let selected = picked.contains(&option.label);
-                let (gate, field_c, label, thread) = (
-                    gate_ref.to_string(),
-                    field.clone(),
+        QuestionFieldKind::Choice { options, .. } => {
+            let picked = draft.and_then(|d| d.picks.get(&field.id));
+            for option in options {
+                let on = picked.is_some_and(|x| x.contains(&option.label));
+                // Before a press answers, what the agent would take is lit.
+                let advised = at.once && open && option.recommended;
+                let about = option.description.clone();
+                plates.push((
+                    Pick::Label(option.label.clone()),
                     option.label.clone(),
-                    thread.clone(),
-                );
-                let mut chip = small_button(
-                    &option.label,
-                    if selected {
-                        ButtonVariant::Neutral
-                    } else {
-                        ButtonVariant::GhostMuted
-                    },
-                )
-                .disabled(!open)
-                .on_press(move |s: &mut State| toggle_pick(s, &thread, &gate, &field_c, &label));
-                if let Some(description) = &option.description
-                    && !description.trim().is_empty()
-                {
-                    chip = chip.help(description.clone());
-                }
-                chips = chips.child(option_chip(s, chip.build(k)).key(format!("{key}-f{ix}-o{o}")));
-            }
-            column = column.child(chips);
-            if *multi {
-                column = column.child(text("Pick any that apply").font(small).color(p.text_muted));
+                    about.filter(|d| !d.trim().is_empty()),
+                    on || advised,
+                ));
             }
         }
         QuestionFieldKind::Boolean { default } => {
-            let value = draft
-                .and_then(|d| d.bools.get(&field.id).copied())
-                .or(*default);
-            let mut choices = row().gap(6.);
+            let picked = draft.and_then(|d| d.bools.get(&field.id).copied());
+            let value = picked.or(default.filter(|_| !at.once));
             for (label, choice) in [("Yes", true), ("No", false)] {
-                let (gate, id, thread) = (gate_ref.to_string(), field.id.clone(), thread.clone());
-                let chosen = value == Some(choice);
-                choices = choices.child(
-                    option_chip(
-                        s,
-                        small_button(
-                            label,
-                            if chosen {
-                                ButtonVariant::Neutral
-                            } else {
-                                ButtonVariant::GhostMuted
-                            },
-                        )
-                        .disabled(!open)
-                        .on_press(move |s: &mut State| set_bool(s, &thread, &gate, &id, choice))
-                        .build(k),
-                    )
-                    .key(format!("{key}-f{ix}-{label}")),
-                );
+                plates.push((
+                    Pick::Bool(choice),
+                    label.into(),
+                    None,
+                    value == Some(choice),
+                ));
             }
-            column = column.child(choices);
         }
         QuestionFieldKind::Text { .. } | QuestionFieldKind::Number { .. } => {}
     }
-    if let Some(input) = draft.and_then(|d| d.inputs.get(&field.id)) {
-        let placeholder = match field.kind {
-            QuestionFieldKind::Choice { .. } => "Other…",
-            QuestionFieldKind::Number { .. } => "A number",
-            _ => "Your answer",
+    let choices = !plates.is_empty();
+    if choices {
+        // Answers that explain themselves stand under each other.
+        let mut list = if plates.iter().any(|(_, _, about, _)| about.is_some()) {
+            col().w_full().gap(6.)
+        } else {
+            row().w_full().flex_wrap().gap(8.)
         };
-        let (gate, id) = (gate_ref.to_string(), field.id.clone());
-        column = column.child(
-            TextInput::new(input)
-                .placeholder(placeholder)
-                .width(None)
-                .disabled(!open)
-                .on_edit(move |s: &mut State| input_edit(s, &thread, &gate, &id))
-                .build(k)
-                .key(format!("{key}-f{ix}-input")),
-        );
+        for (n, (pick, label, about, lit)) in plates.into_iter().enumerate() {
+            let weight = if lit { Weight::Lit } else { Weight::Plain };
+            let mut one = Plate {
+                about: about.as_deref(),
+                dim: !open && !lit,
+                ..Plate::new(&label, weight)
+            }
+            .build(s)
+            .key(format!("{key}-f{ix}-o{n}"));
+            if open {
+                let (at, field) = (at.clone(), field.clone());
+                one = one.on_press(move |s: &mut State, tx: &mut Tx| {
+                    take(s, &at, &field, &pick, tx);
+                });
+            }
+            list = list.child(one);
+        }
+        column = column.child(list);
+        if matches!(field.kind, QuestionFieldKind::Choice { multi: true, .. }) {
+            column = column.child(
+                text("Pick any that apply")
+                    .font(flow::type_at(s, 12., 16., 400.))
+                    .color(p.text_faint),
+            );
+        }
+    }
+    if let Some(input) = draft.and_then(|d| d.inputs.get(&field.id)) {
+        // Once a press has answered, the empty line has nothing more to say.
+        if open || !input.text.trim().is_empty() {
+            column = column.child(own_words(s, key, ix, at, field, input, open, choices));
+        }
     }
     column
+}
+
+/// The line for an answer in the person's own words.
+#[allow(clippy::too_many_arguments)] // arch-exempt: too_many_args, one row of a form card
+fn own_words(
+    s: &State,
+    key: &str,
+    ix: usize,
+    at: &At,
+    field: &QuestionField,
+    input: &TextEdit,
+    open: bool,
+    choices: bool,
+) -> El {
+    let hint = match field.kind {
+        QuestionFieldKind::Number { .. } => "A number",
+        _ if choices => "Or answer in your own words",
+        _ => "Your answer",
+    };
+    let (thread, gate, id) = (at.thread.clone(), at.gate.clone(), field.id.clone());
+    let mut edit = cards::writing(s, input, hint)
+        .key(format!("{key}-f{ix}-input"))
+        .label(field.label.clone())
+        .on_edit(rune::edit_access(move |s: &mut State| {
+            input_edit(s, &thread, &gate, &id)
+        }));
+    if !open {
+        edit = edit.inert();
+    } else if at.once {
+        let at = at.clone();
+        edit = edit.on_submit(move |s: &mut State, tx: &mut Tx| at.send(s, true, tx));
+    }
+    // Several answers are sent together, by the card's own button.
+    let ready = at.once && open && !input.text.trim().is_empty();
+    let send = ready.then(|| {
+        let at = at.clone();
+        move |s: &mut State, tx: &mut Tx| at.send(s, true, tx)
+    });
+    cards::line(s, &format!("{key}-f{ix}"), edit, send)
 }
 
 #[cfg(test)]
@@ -599,5 +624,92 @@ mod tests {
             ("n".to_string(), "three".to_string()),
         ]);
         assert!(answer_of(&form, &none, &no_bools, &bad).is_err());
+    }
+
+    fn drawn(scene: fn(&mut State)) -> rune::Runtime<State> {
+        let mut s = super::super::fixtures::test_state();
+        scene(&mut s);
+        let env = rune::Env::new(true, 1.);
+        let mut rt = rune::Runtime::new(s, crate::view, (1280., 1100.), env);
+        settle(&mut rt);
+        rt
+    }
+
+    fn settle(rt: &mut rune::Runtime<State>) {
+        for _ in 0..40 {
+            rt.frame(1. / 60.);
+        }
+    }
+
+    fn press(rt: &mut rune::Runtime<State>, key: &str) {
+        rt.click(key);
+        settle(rt);
+    }
+
+    fn key(rt: &mut rune::Runtime<State>, key: rune::Key) {
+        rt.key(rune::KeyEvent {
+            key,
+            mods: rune::Mods::default(),
+        });
+        settle(rt);
+    }
+
+    fn state(rt: &rune::Runtime<State>) -> QuestionState {
+        let rows = &rt.state.chat.as_ref().unwrap().rows;
+        let state = |row: &std::rc::Rc<Row>| match &**row {
+            Row::Question { state, .. } => Some(*state),
+            _ => None,
+        };
+        rows.iter().find_map(state).unwrap()
+    }
+
+    fn draft(rt: &rune::Runtime<State>) -> &Draft {
+        &rt.state.chat.as_ref().unwrap().questions.by_gate["q1"]
+    }
+
+    fn says(rt: &rune::Runtime<State>, what: &str) -> bool {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.text.as_deref() == Some(what))
+    }
+
+    #[test]
+    fn one_question_is_answered_by_the_press_or_the_line_itself() {
+        let mut rt = drawn(super::super::fixtures::ask);
+        // It waits, so it is not said to be thinking, and nothing else is to
+        // be pressed after an answer.
+        assert!(says(&rt, "Waiting on you") && !says(&rt, "Thinking"));
+        assert!(!says(&rt, "Send answers"));
+        press(&mut rt, "question:q1-f0-o1");
+        assert_eq!(state(&rt), QuestionState::Sending(true));
+        assert_eq!(draft(&rt).picks["store"], ["PostgreSQL"]);
+
+        // In their own words, by the keyboard.
+        let mut rt = drawn(super::super::fixtures::ask);
+        press(&mut rt, "question:q1-f0-input");
+        key(&mut rt, rune::Key::Text("DuckDB".into()));
+        assert_eq!(state(&rt), QuestionState::Open);
+        key(&mut rt, rune::Key::Enter);
+        assert_eq!(state(&rt), QuestionState::Sending(true));
+        assert_eq!(draft(&rt).inputs["store"].text, "DuckDB");
+
+        // Or not at all.
+        let mut rt = drawn(super::super::fixtures::ask);
+        press(&mut rt, "question:q1-dismiss");
+        assert_eq!(state(&rt), QuestionState::Sending(false));
+    }
+
+    #[test]
+    fn several_questions_are_sent_together() {
+        let mut rt = drawn(super::super::fixtures::question);
+        press(&mut rt, "question:q1-f0-o1");
+        assert_eq!(state(&rt), QuestionState::Open, "a press only picks");
+        press(&mut rt, "question:q1-f0-o1");
+        press(&mut rt, "question:q1-submit");
+        assert!(draft(&rt).error.is_some(), "the database is still open");
+        press(&mut rt, "question:q1-f0-o0");
+        press(&mut rt, "question:q1-submit");
+        assert_eq!(state(&rt), QuestionState::Sending(true));
+        assert_eq!(draft(&rt).picks["db"], ["PostgreSQL"]);
     }
 }

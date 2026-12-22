@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use rune::{Color, El, Icon, PopupItem, PopupMenu, Tx, col, el, icon, row, text};
+use rune::{El, Icon, PopupItem, PopupMenu, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit};
 use zlo_client::GateDecision;
 use zlo_client::contract::ProductGateKind;
@@ -13,6 +13,7 @@ use zlo_client::inbound_requests::{AnchoredPart, anchored_parts};
 use zlo_client::mentions::{self as mention, MentionPart, MentionSpan, MentionUri};
 use zlo_client::transcript::{AttachmentChip, GateState, Row, ToolStatus};
 
+use super::cards::{self, Plate, Weight};
 use super::composer::{attachment_card, sent_subtitle};
 use super::{
     ChatState, actions, approval_reason, auth_gate, chat_for, fix_it, flow, inline_files, menu,
@@ -286,34 +287,23 @@ pub(crate) fn render_row(s: &State, chat: &ChatState, row_: &Row, k: &Kit) -> El
             state,
             reason,
             auth,
-        } => {
-            let card = render_gate(
-                s,
-                chat,
-                Gate {
-                    key,
-                    run_id,
-                    gate_ref,
-                    kind: *kind,
-                    headline,
-                    body,
-                    allow_always: *allow_always,
-                    state: *state,
-                    reason: reason.as_deref(),
-                    auth: auth.as_deref(),
-                },
-                k,
-            );
-            // An approval card, and under it its "Reject with feedback…"
-            // field while open. One keyed column either way: wrapping the
-            // card only while the field shows re-parented it, so the card
-            // entered again and the field's exit was cut.
-            let mut gate = col().key(format!("{key}-gatebox")).w_full().child(card);
-            if let Some(editor) = reject_feedback::render_reject_editor(chat, gate_ref, k) {
-                gate = gate.child(editor);
-            }
-            gate
-        }
+        } => render_gate(
+            s,
+            chat,
+            Gate {
+                key,
+                run_id,
+                gate_ref,
+                kind: *kind,
+                headline,
+                body,
+                allow_always: *allow_always,
+                state: *state,
+                reason: reason.as_deref(),
+                auth: auth.as_deref(),
+            },
+            k,
+        ),
         Row::FixIt {
             key,
             text: words,
@@ -695,48 +685,35 @@ struct Gate<'a> {
     auth: Option<&'a zlo_client::transcript::AuthCard>,
 }
 
-/// Zeron's chip language: a hairline card with an icon tile, a quiet label
-/// and the request. An open approval is the one thing waiting on the person,
-/// so its rim warms toward the warning color. A settled gate folds into its
-/// activity group (see `flow`); this only draws gates that still ask or are
-/// being answered.
+/// An approval or a sign-in (`cards`): what it wants to do, letter for
+/// letter where it is a command, why, and the answers. A settled gate folds
+/// into its activity group (see `flow`); this only draws gates that still ask
+/// or are being answered.
 fn render_gate(s: &State, chat: &ChatState, g: Gate<'_>, k: &Kit) -> El {
     let p = &s.palette;
     let thread = chat.thread_id.clone();
-    let decide = |label: &str, suffix: &str, decision: GateDecision, variant: ButtonVariant| {
+    let decide = |plate: Plate, suffix: &str, decision: GateDecision| {
         let (run, gate, thread) = (g.run_id.to_string(), g.gate_ref.to_string(), thread.clone());
-        Button::new(label.to_string())
-            .variant(variant)
-            .control_size(ControlSize::Regular)
-            .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+        plate.build(s).key(format!("{}-{suffix}", g.key)).on_press(
+            move |s: &mut State, tx: &mut rune::Tx| {
                 actions::resolve_gate(s, &thread, run.clone(), gate.clone(), decision, tx)
-            })
-            .build(k)
-            .key(format!("{}-{suffix}", g.key))
+            },
+        )
     };
-    let small = flow::type_at(s, 12., 16., 400.);
     let actions_row = match (g.state, g.kind) {
         (GateState::Closed(_), _) => None,
-        (GateState::Resolving(decision), _) => Some(
-            row()
-                .gap(8.)
-                .center_y()
-                .child(crate::design::kit::Spinner::new().size(12.).build(k))
-                .child(
-                    text(match (g.kind, decision) {
-                        (ProductGateKind::Auth, GateDecision::Decline) => {
-                            "Sign-in cancelled, waiting for ZLO to confirm"
-                        }
-                        (ProductGateKind::Auth, GateDecision::Approve { .. }) => {
-                            "Connecting, waiting for ZLO to confirm"
-                        }
-                        (_, GateDecision::Decline) => "Declined, waiting for ZLO to confirm",
-                        (_, GateDecision::Approve { .. }) => "Approved, waiting for ZLO to confirm",
-                    })
-                    .font(small)
-                    .color(p.text_muted),
-                ),
-        ),
+        (GateState::Resolving(decision), _) => Some(cards::taken(
+            s,
+            match (g.kind, decision) {
+                (ProductGateKind::Auth, GateDecision::Decline) => {
+                    "Not signing in. It goes on in a moment."
+                }
+                (ProductGateKind::Auth, GateDecision::Approve { .. }) => "Connecting.",
+                (_, GateDecision::Decline) => "Declined. It goes on in a moment.",
+                (_, GateDecision::Approve { .. }) => "Approved. It goes on in a moment.",
+            },
+            k,
+        )),
         // A sign-in: its challenge's own action (link, paste field, code)
         // and Cancel; the gate clears when the sign-in finishes.
         (GateState::Open, ProductGateKind::Auth) => Some(auth_gate::render_actions(
@@ -751,42 +728,37 @@ fn render_gate(s: &State, chat: &ChatState, g: Gate<'_>, k: &Kit) -> El {
             k,
         )),
         (GateState::Open, kind) => {
-            let mut buttons = row().gap(8.).flex_wrap().child(decide(
-                zlo_client::mac_or!("Approve  ⌘↵", "Approve  Ctrl+Enter"),
+            let mut buttons = cards::plates().child(decide(
+                Plate {
+                    keys: Some(zlo_client::mac_or!("⌘↵", "Ctrl+Enter")),
+                    ..Plate::new("Approve", Weight::Lit)
+                },
                 "approve",
                 GateDecision::Approve { always: false },
-                ButtonVariant::Contrast,
             ));
             if g.allow_always {
                 buttons = buttons.child(decide(
-                    zlo_client::mac_or!("Always allow  ⇧⌘↵", "Always allow  Ctrl+Shift+Enter"),
+                    Plate {
+                        keys: Some(zlo_client::mac_or!("⇧⌘↵", "Ctrl+Shift+Enter")),
+                        ..Plate::new("Always allow", Weight::Plain)
+                    },
                     "always",
                     GateDecision::Approve { always: true },
-                    ButtonVariant::Neutral,
                 ));
             }
             buttons = buttons.child(decide(
-                "Decline",
+                Plate::new("Decline", Weight::Plain),
                 "decline",
                 GateDecision::Decline,
-                ButtonVariant::Ghost,
             ));
             // "No, do X instead" explains a rejected tool call; other gate
             // kinds have no call to explain.
             if matches!(kind, ProductGateKind::Approval) {
                 buttons = buttons.child(reject_feedback::reject_button(
-                    chat, g.key, g.run_id, g.gate_ref, k,
+                    s, chat, g.key, g.run_id, g.gate_ref,
                 ));
             }
             Some(buttons)
-        }
-    };
-    let open = matches!(g.state, GateState::Open);
-    let ink = |a: f32| {
-        if p.light {
-            Color::BLACK.alpha(a)
-        } else {
-            Color::WHITE.alpha(a)
         }
     };
     let label = match g.kind {
@@ -794,74 +766,35 @@ fn render_gate(s: &State, chat: &ChatState, g: Gate<'_>, k: &Kit) -> El {
         ProductGateKind::Approval => "Approval",
         _ => "Question",
     };
-    let line12 = flow::type_at(s, 12., 18., 400.);
-    let mut card = col()
-        .key(format!("{}-gate", g.key))
-        .w_full()
-        .gap(8.)
-        .padding(10.)
-        .radius(12.)
-        .border(
-            1.,
-            if open {
-                p.warning.alpha(0.45)
-            } else {
-                ink(0.08)
-            },
-        )
-        .fill(ink(0.045))
-        // Approving or declining turns the rim and the warning glyph quiet
-        // on the slide spring rather than at once.
-        .motion(crate::design::styles::Style::of(&s.prefs).slide)
-        .transition(flow::rise(8.))
-        .child(
-            row()
-                .gap(8.)
-                .center_y()
-                .child(
-                    row()
-                        .size(20., 20.)
-                        .radius(6.)
-                        .fill(ink(0.09))
-                        .center()
-                        .child(icon(&icons::TRIANGLE_ALERT, 12.).color(if open {
-                            p.warning
-                        } else {
-                            p.text_muted
-                        })),
-                )
-                .child(
-                    text(label)
-                        .font(flow::type_at(s, 12., 18., 500.))
-                        .color(p.text_muted),
-                )
-                .child(
-                    text(g.headline.to_string())
-                        .font(line12)
-                        .color(p.text.alpha(0.9))
-                        .wrap()
-                        .selectable(true)
-                        .grow(1.)
-                        .min_w(0.),
-                ),
-        );
+    let mut told = col().gap(3.).child(cards::asked(s, g.headline.to_string()));
+    if let Some(reason) = approval_reason::shown(g.reason) {
+        told = told.child(cards::about(s, reason.to_string()));
+    }
+    let mut card = cards::frame(
+        s,
+        format!("{}-gate", g.key),
+        matches!(g.state, GateState::Open),
+    )
+    .label(label)
+    .child(told);
     if let Some(body) = g.body {
         card = card.child(
             text(body.clone())
-                .font(flow::type_at(s, 11.5, 17., 400.).mono())
-                .color(p.text_muted)
-                .wrap()
-                .max_lines(9)
+                .font(flow::type_at(s, 12.5, 19., 400.).mono())
+                .color(p.text)
+                .wrap_anywhere()
+                .max_lines(12)
                 .selectable(true)
-                .pl(28.),
+                .w_full()
+                .px(13.)
+                .py(9.)
+                .radius(cards::RADIUS)
+                .fill(p.text.alpha(0.05)),
         );
     }
-    if let Some(line) = approval_reason::gate_line(s, g.reason) {
-        card = card.child(line);
-    }
     if let Some(actions_row) = actions_row {
-        // Keyed by the gate's state: the buttons give way to the "waiting
-        // to confirm" line as one replacing the other in place.
+        // Keyed by the gate's state: the buttons give way to the line in
+        // place.
         let phase = match g.state {
             GateState::Open => "open",
             GateState::Resolving(_) => "resolving",
@@ -869,12 +802,12 @@ fn render_gate(s: &State, chat: &ChatState, g: Gate<'_>, k: &Kit) -> El {
         };
         card = card.child(
             el().key(format!("{}-actions-{phase}", g.key))
-                .pl(28.)
+                .w_full()
                 .transition(rune::Transition::blur_replace())
                 .child(actions_row),
         );
     }
-    card
+    card.children(reject_feedback::render_reject_editor(s, chat, g.gate_ref))
 }
 
 /// The inline marker where a thread switched provider:

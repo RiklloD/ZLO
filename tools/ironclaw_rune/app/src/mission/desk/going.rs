@@ -77,7 +77,11 @@ pub fn groups(s: &State) -> Vec<(Sign, Vec<Thing>)> {
                 .tasks
                 .iter()
                 .any(|t| t.state == MapTaskState::Working);
+            // One that waits on the person is said there, not here too.
+            let itself = NodeId::Project(project.project_id.clone());
+            let waits = asks.iter().chain(&broken).any(|x: &Thing| x.id == itself);
             if !working
+                && !waits
                 && (project.working_since.is_some() || project.state == MapProjectState::Planning)
             {
                 busy.push(thing(

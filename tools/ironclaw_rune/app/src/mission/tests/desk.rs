@@ -3,7 +3,7 @@
 
 use rune::Key;
 use zlo_client::environments::THIS_MAC;
-use zlo_client::mission::MissionPresenceMode;
+use zlo_client::mission::{MapProjectState, MissionPresenceMode};
 
 use super::super::desk::scenes::{self, FEDORA};
 use super::super::desk::{Over, Place};
@@ -150,6 +150,34 @@ fn activity_says_what_waits_first_and_a_row_goes_to_its_place() {
         sent(&rt)
     );
     assert_eq!(rt.state.mission.selected, Some(task("zlo-layout")));
+}
+
+#[test]
+fn a_project_that_waits_on_the_person_is_not_also_at_work() {
+    let mut rt = on(Place::Activity);
+    remap(&mut rt, |map| {
+        // Its own run asks: it goes on counting as running until answered.
+        let project = map
+            .profiles
+            .iter_mut()
+            .flat_map(|p| &mut p.projects)
+            .find(|p| p.project_id == "mob-rel")
+            .expect("the release");
+        project.tasks.clear();
+        project.state = MapProjectState::Planning;
+        project.working_since = Some(fixtures::NOW - 60_000);
+        let mut ask = approval("own");
+        ask.thread_id = "mob-rel".into();
+        ask.task_title = None;
+        map.attention = vec![ask];
+    });
+    land(&mut rt);
+    let rows = rt
+        .elements()
+        .iter()
+        .filter(|e| e.key.as_deref() == Some("mc-now-mc-p-mob-rel"))
+        .count();
+    assert_eq!(rows, 1);
 }
 
 #[test]
