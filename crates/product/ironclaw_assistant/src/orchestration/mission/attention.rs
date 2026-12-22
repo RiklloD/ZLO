@@ -578,7 +578,7 @@ pub(super) async fn collect_attention(
         let (root_id, project_title, task_title, subagent_title) = index.lineage(tid, records);
         let mark = marks.get(&key);
         let is_interrupted = status == Some(InboxStatus::Interrupted);
-        let why = outcomes.get(tid).map(|o| o.text.clone());
+        let why = outcomes.get(tid).map(super::super::outcomes::in_words);
         items.push(AttentionItem {
             kind: AttentionKind::Broken,
             source_ref,

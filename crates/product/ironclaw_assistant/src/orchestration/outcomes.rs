@@ -17,6 +17,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex, PoisonError, Weak};
 
+use ironclaw_host_api::failure::summary::reborn_failure_summary_for_category;
 use ironclaw_host_api::ids::{ActivityId, ThreadId};
 use ironclaw_orchestrator::engine::{Engine, TurnCompletedListener};
 use ironclaw_orchestrator::model::{ThreadRecord, now_ms};
@@ -99,6 +100,37 @@ enum Writer {
     Model,
     /// The answer's own first sentences.
     Excerpt,
+}
+
+/// What `outcome` says to a person. A turn that broke off may have left no
+/// more than the name of its failure (`model_not_configured`), or that name
+/// before the reason (`usage_limit: the weekly limit is reached`).
+pub(super) fn in_words(outcome: &OutcomeRecord) -> String {
+    let text = outcome.text.trim();
+    if outcome.source != OutcomeSource::Error {
+        return text.to_string();
+    }
+    let (name, reason) = text.split_once(':').unwrap_or((text, ""));
+    let named = name.contains('_')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    if !named {
+        return text.to_string();
+    }
+    let reason = reason.trim();
+    let mut letters = reason.chars();
+    match letters.next() {
+        None => reborn_failure_summary_for_category(Some(name)).to_string(),
+        Some(first) => {
+            let stop = if reason.ends_with(['.', '!', '?']) {
+                ""
+            } else {
+                "."
+            };
+            format!("{}{}{stop}", first.to_uppercase(), letters.as_str())
+        }
+    }
 }
 
 pub(super) struct OutcomeGenerator {

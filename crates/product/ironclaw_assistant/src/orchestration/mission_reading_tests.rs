@@ -219,6 +219,12 @@ async fn old_work_gets_its_line_once_and_no_model_is_asked() {
     for (id, status, error) in [
         ("old", TurnEndStatus::Completed, None),
         ("fell", TurnEndStatus::Failed, Some("The disk was full.")),
+        ("unset", TurnEndStatus::Failed, Some("model_not_configured")),
+        (
+            "spent",
+            TurnEndStatus::Failed,
+            Some("usage_limit: the weekly limit is reached"),
+        ),
         ("stopped", TurnEndStatus::Cancelled, None),
     ] {
         let id = ThreadId::new(id).unwrap();
@@ -242,7 +248,7 @@ async fn old_work_gets_its_line_once_and_no_model_is_asked() {
 
     let transcripts: Arc<dyn ProductSurface> = Arc::new(Transcripts);
     let writer = super::outcomes::outcomes_on_completion(&engine, &transcripts, Some(hints));
-    assert_eq!(writer.fill_in().await, 2, "one that was stopped has none");
+    assert_eq!(writer.fill_in().await, 4, "one that was stopped has none");
     assert_eq!(writer.fill_in().await, 0, "written once");
 
     let request = ProductSurfaceQueryRequest {
@@ -259,6 +265,15 @@ async fn old_work_gets_its_line_once_and_no_model_is_asked() {
     };
     assert_eq!(said("old").as_deref(), Some("The work of old is done."));
     assert_eq!(said("fell").as_deref(), Some("The disk was full."));
+    let unset = said("unset").unwrap_or_default();
+    assert!(
+        unset.starts_with("The run failed because no model is configured"),
+        "a name for programs is not said: {unset}"
+    );
+    assert_eq!(
+        said("spent").as_deref(),
+        Some("The weekly limit is reached.")
+    );
     let old = ThreadId::new("old").unwrap();
     let line = store.latest_outcome(&old).await.unwrap().unwrap();
     assert_eq!(line.created_at, now - 60_000, "it is as old as its turn");

@@ -19,7 +19,7 @@ use ironclaw_product_contracts::surface::{
     ProductSurfaceValidationCode,
 };
 
-use super::super::outcomes::read_ask_and_final_answer;
+use super::super::outcomes::{in_words, read_ask_and_final_answer};
 use super::super::profiles::ProfileHome;
 use super::super::surface::scope_of;
 use super::{MissionGateSources, map_orch_error, mission_map};
@@ -447,7 +447,7 @@ pub(in crate::orchestration) async fn read_answer(
         .latest_outcome(&tid)
         .await
         .map_err(map_orch_error)?
-        .map(|o| o.text);
+        .map(|o| in_words(&o));
     let (_, raw_answer) = read_ask_and_final_answer(surface, caller, &tid).await;
     let (answer, truncated) = match raw_answer {
         Some(text) => {

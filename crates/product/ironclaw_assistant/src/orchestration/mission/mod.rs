@@ -37,6 +37,7 @@ use ironclaw_product_contracts::surface::{
 use ironclaw_turns::ExternalToolCatalog;
 
 use super::inbox::is_hidden_parent;
+use super::outcomes::in_words;
 use super::profiles::{self, ProfileHome};
 use super::surface::scope_of;
 use crate::approval_interaction::ApprovalInteractionService;
@@ -594,7 +595,7 @@ pub(in crate::orchestration) async fn mission_map(
                         .limit_reset_at
                         .or_else(|| child_thread.and_then(|t| t.facts.limit_reset_at)),
                     outcome: outcome
-                        .map(|o| o.text.clone())
+                        .map(in_words)
                         .or_else(|| edge.summary.clone()),
                     outcome_source: outcome
                         .map(|o| o.source)
@@ -665,7 +666,7 @@ pub(in crate::orchestration) async fn mission_map(
             goal: goals.get(tid).cloned(),
             keep,
             state: project_state,
-            outcome: outcome.map(|o| o.text.clone()),
+            outcome: outcome.map(in_words),
             outcome_source: outcome.map(|o| o.source),
             live_verb: if thread.facts.running {
                 live_verb
@@ -795,7 +796,7 @@ pub(in crate::orchestration) async fn mission_ledger(
             let matches_goal = goal_objective
                 .as_deref()
                 .is_some_and(|g| g.to_lowercase().contains(q));
-            let matches_outcome = outcome.is_some_and(|o| o.text.to_lowercase().contains(q));
+            let matches_outcome = outcome.is_some_and(|o| in_words(o).to_lowercase().contains(q));
             if !matches_title && !matches_goal && !matches_outcome {
                 continue;
             }
@@ -805,7 +806,7 @@ pub(in crate::orchestration) async fn mission_ledger(
             profile_id: profile_id.to_string(),
             title,
             goal_objective,
-            outcome: outcome.map(|o| o.text.clone()),
+            outcome: outcome.map(in_words),
             outcome_source: outcome.map(|o| o.source),
             settled_at: rec
                 .and_then(|r| r.settled_at)
