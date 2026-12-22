@@ -15,6 +15,8 @@ pub struct Frame {
     pub sidebar_open: bool
     /// Width when the drag of the sidebar's edge began.
     pub drag_from: Option<f32> = .None
+    /// Where the title bar was pressed, until the pointer travels from there or lets go.
+    pub grabbed: Option<(f32, f32)> = .None
     /// What is typed in the settings bar, and the setting a search opened a page for: the loop
     /// scrolls to it once the page is laid out.
     pub search: str = ""
@@ -31,6 +33,7 @@ pub enum Msg {
     Close
     Minimise
     ToggleMaximise
+    Grab { at: Option<(f32, f32)> }
     Drag
     Edge { edge: u32 }
     ToggleSidebar
@@ -57,7 +60,8 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Close => zlo.on(mut s, .Quit)
         .Minimise => s.acts.push(.Minimise)
         .ToggleMaximise => s.acts.push(.ToggleMaximise)
-        .Drag => s.acts.push(.MoveWindow)
+        .Grab { at } => s.frame.grabbed = at
+        .Drag => { s.frame.grabbed = .None; s.acts.push(.MoveWindow) }
         .Edge { edge } => s.acts.push(.ResizeWindow { edge })
         .ToggleSidebar => {
             let before = s.prefs.keys()
