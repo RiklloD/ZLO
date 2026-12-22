@@ -1,0 +1,124 @@
+/// Paced text, stepped with a made-up clock: the tests of the Rune app's `chat/pace.rs`.
+namespace zlo.chat.pace_tests
+
+const MS: u64 = 1_000_000
+const TEN: str = "one two three four five six seven eight nine ten"
+
+fn reply(text: str, streaming: bool = true) -> zlo.client.transcript.Row { .Assistant { key: "a", text: text.clone(), streaming } }
+fn thought(text: str) -> zlo.client.transcript.Row { .Thinking { key: "t", text: text.clone() } }
+
+/// How much of row `r` the reader sees.
+fn seen(p: zlo.chat.pace.Pacer, r: zlo.client.transcript.Row) -> str {
+    let all = match r { .Assistant { text, .. } | .Thinking { text, .. } => text.clone(), _ => "" }
+    match p.cut(r.key()) { .Some(n) => all[..n].clone(), .None => all }
+}
+
+test "a tracked row steps at the caller's earliest due time" {
+    let pacer = zlo.chat.pace.Pacer.new()
+    let r = reply("word ".repeat(200))
+    let rows: Vec<zlo.client.transcript.Row> = [r.clone()]
+    pacer.apply(rows, true, 0, false)
+    pacer.apply(rows, true, 20 * MS, false)
+    let first = seen(pacer, r).len()
+    let next = pacer.apply(rows, true, 20 * MS + 12_700_000, false)
+    assert next.behind && seen(pacer, r).len() > first
+}
+
+test "a burst is revealed word by word, then settles" {
+    let pacer = zlo.chat.pace.Pacer.new()
+    let r = reply(TEN)
+    let rows: Vec<zlo.client.transcript.Row> = [r.clone()]
+    assert pacer.apply(rows, true, 0, false).behind
+    assert seen(pacer, r) == ""
+    pacer.apply(rows, true, 60 * MS, false)
+    let mid = seen(pacer, r)
+    assert !mid.is_empty() && mid.len() < 48
+    assert TEN[mid.len()..].starts_with(" ")
+    let done: Vec<zlo.client.transcript.Row> = [reply(TEN, false)]
+    let t: u64 = 60 * MS
+    for _ in 0..100 { t += 33 * MS; if !pacer.apply(done, false, t, false).behind { break } }
+    assert !pacer.apply(done, false, t + 33 * MS, false).behind
+    assert pacer.cut("a") is .None
+}
+
+test "history is never paced" {
+    let pacer = zlo.chat.pace.Pacer.new()
+    let rows: Vec<zlo.client.transcript.Row> = [reply("an old answer", false)]
+    assert !pacer.apply(rows, false, 0, false).behind
+    assert pacer.cut("a") is .None
+}
+
+test "a steady stream shows each word within a few frames" {
+    // A hundred tokens a second, stepped once per 60 Hz frame for two seconds.
+    let pacer = zlo.chat.pace.Pacer.new()
+    let target = ""
+    let arrived: Vec<u64> = []
+    let (next, worst, shown, words): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    let t: u64 = 0
+    while t < 2_000 * MS {
+        while next <= t {
+            let word = "w${words % 10} "
+            for _ in 0..word.len() { arrived.push(next) }
+            target.push(word)
+            words += 1
+            next += 10 * MS
+        }
+        let r = reply(target)
+        let rows: Vec<zlo.client.transcript.Row> = [r.clone()]
+        pacer.apply(rows, true, t, false)
+        let now = seen(pacer, r).len()
+        for i in shown..now { worst = std.num.max<u64>(worst, t - arrived[i]) }
+        shown = std.num.max<u64>(shown, now)
+        t += 16_667_000
+    }
+    assert worst <= 200 * MS
+    assert shown > 400
+}
+
+test "the thought being written is paced like the answer" {
+    let pacer = zlo.chat.pace.Pacer.new()
+    let r = thought(TEN)
+    let rows: Vec<zlo.client.transcript.Row> = [r.clone()]
+    assert pacer.apply(rows, true, 0, false).behind
+    assert seen(pacer, r) == ""
+    pacer.apply(rows, true, 40 * MS, false)
+    let mid = seen(pacer, r)
+    assert !mid.is_empty() && mid.len() < 48
+    // The thought ends (a tool row follows): it finishes its reveal, then shows as it is.
+    rows.push(.System { key: "s", text: "next" })
+    let t: u64 = 40 * MS
+    for _ in 0..100 { t += 16 * MS; if !pacer.apply(rows, true, t, false).behind { break } }
+    assert !pacer.apply(rows, true, t + 16 * MS, false).behind
+    assert pacer.cut("t") is .None
+}
+
+test "a finished thought is never revealed again" {
+    let pacer = zlo.chat.pace.Pacer.new()
+    let rows: Vec<zlo.client.transcript.Row> = [thought("an old thought"), .System { key: "s", text: "after" }]
+    assert !pacer.apply(rows, true, 0, false).behind && pacer.cut("t") is .None
+    // Nor when no run is live, even as the last row.
+    let done: Vec<zlo.client.transcript.Row> = [thought("done")]
+    assert !pacer.apply(done, false, 0, false).behind && pacer.cut("t") is .None
+}
+
+test "coming back from the background paces only what is new" {
+    let pacer = zlo.chat.pace.Pacer.new()
+    let early: Vec<zlo.client.transcript.Row> = [reply(TEN)]
+    pacer.apply(early, true, 0, false)
+    assert !pacer.apply(early, true, 0, true).behind
+    assert pacer.cut("a") is .None
+    // Back in front: what already showed stays; only new words pace in.
+    let r = reply("$TEN eleven twelve thirteen fourteen")
+    let rows: Vec<zlo.client.transcript.Row> = [r.clone()]
+    assert pacer.apply(rows, true, 16 * MS, false).behind
+    assert seen(pacer, r).starts_with(TEN)
+}
+
+test "a step that reveals nothing reports no change" {
+    let pacer = zlo.chat.pace.Pacer.new()
+    let rows: Vec<zlo.client.transcript.Row> = [reply("one two thr")]
+    assert pacer.apply(rows, true, 0, false).changed
+    let still = false
+    for i in 1..20 { if !pacer.apply(rows, true, i * 16 * MS, false).changed { still = true; break } }
+    assert still
+}
