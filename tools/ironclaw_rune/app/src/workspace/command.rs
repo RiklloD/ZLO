@@ -486,6 +486,10 @@ fn entries(s: &State) -> Vec<Entry> {
         Vec::new()
     };
     let mut rows: Vec<_> = list.rows.iter().collect();
+    // What went on elsewhere is listed from there, not as the copy it left.
+    rows.retain(|r| {
+        r.moved_to.is_none() || mapped.iter().all(|(_, title, _)| *title != row_title(r))
+    });
     if garden {
         rows.retain(|r| mapped.iter().all(|(id, ..)| *id != r.thread_id));
     } else {
@@ -1207,27 +1211,75 @@ fn entry_row(s: &State, ix: usize, e: &Entry, on: bool) -> El {
         )
 }
 
-/// Subsequence match: every query character in order. Higher is better: a
-/// prefix or word-start hit beats a scattered one, and runs of adjacent
-/// characters beat gaps.
+/// How well `text` answers `query`, both in lower case; `None` when it does
+/// not. The words as typed come first, at the start of a word before inside
+/// one. Then what was only begun or mistyped: the first letters of words
+/// ("ntg": New thread in Garden), or one with a letter left out ("setings").
+/// Letters that merely occur somewhere in that order are no match.
 pub(super) fn score(query: &str, text: &str) -> Option<i32> {
     if let Some(at) = text.find(query) {
         let word = at == 0 || !text[..at].ends_with(char::is_alphanumeric);
         return Some(1_000 - at as i32 + if word { 500 } else { 0 });
     }
-    let mut score = 0;
-    let mut last: Option<usize> = None;
-    let mut chars = text.char_indices();
-    for q in query.chars() {
-        let (at, _) = chars.by_ref().find(|(_, c)| *c == q)?;
-        score += match last {
-            Some(prev) if at == prev + 1 => 8,
-            _ if at == 0 || !text[..at].ends_with(char::is_alphanumeric) => 6,
-            _ => 1,
-        };
-        last = Some(at);
+    // Several words each count, in whatever order they come to mind.
+    let mut words = query.split_whitespace().peekable();
+    let first = words.next()?;
+    if words.peek().is_some() {
+        let (mut sum, mut n) = (score(first, text)?, 1);
+        for word in words {
+            sum += score(word, text)?;
+            n += 1;
+        }
+        return Some(sum / n - 1);
     }
-    Some(score - text.len() as i32 / 8)
+    /// A letter next to the one before it, one that starts a word, and the
+    /// one leap inside a word.
+    const NEXT: i32 = 8;
+    const START: i32 = 6;
+    const LEAP: i32 = 1;
+    let text: Vec<char> = text.chars().collect();
+    let starts =
+        |at: usize| text[at].is_alphanumeric() && (at == 0 || !text[at - 1].is_alphanumeric());
+    let better = |a: Option<i32>, b: Option<i32>| a.max(b);
+    // The best way to match the query so far that ends on each letter,
+    // without a leap and with one.
+    let mut ends: Vec<[Option<i32>; 2]> = Vec::new();
+    for (nth, q) in first.chars().enumerate() {
+        let mut now = vec![[None; 2]; text.len()];
+        // The best that ended before this letter, and in this same word.
+        let (mut before, mut word) = ([None; 2], None);
+        for at in 0..text.len() {
+            if !text[at].is_alphanumeric() {
+                word = None;
+            }
+            if text[at] == q {
+                if nth == 0 {
+                    now[at][0] = starts(at).then_some(START);
+                } else {
+                    for leaps in 0..2 {
+                        let next = at.checked_sub(1).and_then(|i| ends[i][leaps]);
+                        let mut best = next.map(|s| s + NEXT);
+                        if starts(at) {
+                            best = better(best, before[leaps].map(|s: i32| s + START));
+                        }
+                        if leaps == 1 {
+                            best = better(best, word.map(|s: i32| s + LEAP));
+                        }
+                        now[at][leaps] = best;
+                    }
+                }
+            }
+            if nth > 0 {
+                for leaps in 0..2 {
+                    before[leaps] = better(before[leaps], ends[at][leaps]);
+                }
+                word = better(word, ends[at][0]);
+            }
+        }
+        ends = now;
+    }
+    let best = ends.into_iter().flatten().flatten().max()?;
+    Some(best - text.len() as i32 / 8)
 }
 
 #[cfg(test)]
@@ -1511,5 +1563,28 @@ mod tests {
         let c = score(q, "permissions route order").unwrap_or_default();
         assert!(a > b && b > c, "{a} {b} {c}");
         assert!(score("xyz", "profiles").is_none());
+    }
+
+    #[test]
+    fn letters_strewn_over_a_line_are_no_match() {
+        for line in [
+            "read the bank statement",
+            "import from hermes",
+            "let my other devices use this computer",
+            "please clear out the old build folder now",
+        ] {
+            assert_eq!(score("theme", line), None, "{line}");
+        }
+        for (typed, line) in [
+            ("ntg", "new thread in garden notes"),
+            ("setings", "settings"),
+            ("stbar", "toggle status bar"),
+            ("prfile", "new profile"),
+            ("darktheme", "dark theme"),
+            ("théâtre", "le théâtre"),
+            ("hedge cut", "when to cut the hedge"),
+        ] {
+            assert!(score(typed, line).is_some(), "{typed} in {line}");
+        }
     }
 }
