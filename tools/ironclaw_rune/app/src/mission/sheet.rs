@@ -685,12 +685,18 @@ fn acts(s: &State, sheet: &Sheet, f: &Facts) -> El {
     if f.project_id.is_empty()
         && let Some(past) = &sheet.past
     {
-        let id = past.thread_id.clone();
-        return line.child(
-            word(s, "mc-sheet-reopen", "Reopen")
-                .help("Put it back in the garden")
-                .on_press(move |s: &mut State, tx: &mut Tx| ledger::reopen(s, &id, tx)),
-        );
+        let (keep, id) = (past.thread_id.clone(), past.thread_id.clone());
+        return line
+            .child(
+                word(s, "mc-sheet-keep", "Keep")
+                    .help("Put it back in the garden, and keep it there")
+                    .on_press(move |s: &mut State, tx: &mut Tx| ledger::keep(s, &keep, tx)),
+            )
+            .child(
+                word(s, "mc-sheet-reopen", "Reopen")
+                    .help("Put it back in the garden")
+                    .on_press(move |s: &mut State, tx: &mut Tx| ledger::reopen(s, &id, tx)),
+            );
     }
     if f.project_id.is_empty() {
         return line;

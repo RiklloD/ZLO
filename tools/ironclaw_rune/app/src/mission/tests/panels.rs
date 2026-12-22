@@ -246,6 +246,22 @@ fn history_in_the_garden_is_everybodys_and_waits_behind_what_is_opened() {
     land(&mut rt);
     assert!(rt.state.mission.ledger.is_none());
 
+    // Kept from there: it comes back, and stays.
+    rt.click("mc-work-toggle");
+    land(&mut rt);
+    rt.click("mc-ledger-zlo-settled-1-open");
+    land(&mut rt);
+    rt.click("mc-sheet-keep");
+    let keep = Request::Keep {
+        thread_id: "zlo-settled-1".into(),
+        keep: true,
+    };
+    let back = Request::Settle(MissionSettleRequest {
+        thread_ids: vec!["zlo-settled-1".into()],
+        settle: false,
+    });
+    assert!(sent(&rt).ends_with(&[back, keep]), "{:?}", sent(&rt));
+
     // At a planet it is that planet's, with everybody's a press away.
     let mut rt = runtime(fixtures::focused);
     rt.click("mc-work-toggle");

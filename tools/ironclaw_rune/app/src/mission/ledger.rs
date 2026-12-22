@@ -342,6 +342,19 @@ pub(super) fn reopen(s: &mut State, thread_id: &str, tx: &mut Tx) {
     );
 }
 
+/// Back into the garden, to stay there until the person settles it.
+pub(super) fn keep(s: &mut State, thread_id: &str, tx: &mut Tx) {
+    s.mission.keep_on_return.insert(thread_id.to_string());
+    reopen(s, thread_id, tx);
+    live::send(
+        s,
+        Request::Keep {
+            thread_id: thread_id.to_string(),
+            keep: true,
+        },
+    );
+}
+
 /// The time of day something settled.
 fn clock(ms: i64) -> String {
     use chrono::{Local, TimeZone};
@@ -353,15 +366,11 @@ fn clock(ms: i64) -> String {
 }
 
 /// Room at the end of a row's first line: the time, or what can be done.
-const END_W: f32 = 118.;
+const END_W: f32 = 62.;
 
 fn ledger_row(s: &State, entry: &MissionLedgerRow, everybody: bool) -> El {
     let p = &s.palette;
-    let (open, back, keep) = (
-        entry.clone(),
-        entry.thread_id.clone(),
-        entry.thread_id.clone(),
-    );
+    let (open, back) = (entry.clone(), entry.thread_id.clone());
     let key = format!("mc-ledger-{}", entry.thread_id);
     let profile = everybody.then(|| super::profile_name(s, &entry.profile_id));
     let profile = profile.flatten();
@@ -377,21 +386,6 @@ fn ledger_row(s: &State, entry: &MissionLedgerRow, everybody: bool) -> El {
             word(s, &format!("{key}-reopen"), "Reopen")
                 .help("Put it back in the garden")
                 .on_press(move |s: &mut State, tx: &mut Tx| reopen(s, &back, tx)),
-        )
-        .child(
-            word(s, &format!("{key}-keep"), "Keep")
-                .help("Put it back, and keep it there")
-                .on_press(move |s: &mut State, tx: &mut Tx| {
-                    s.mission.keep_on_return.insert(keep.clone());
-                    reopen(s, &keep, tx);
-                    live::send(
-                        s,
-                        Request::Keep {
-                            thread_id: keep.clone(),
-                            keep: true,
-                        },
-                    );
-                }),
         );
     let end = row()
         .key(format!("{key}-end"))
