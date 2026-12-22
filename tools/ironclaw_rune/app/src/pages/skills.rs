@@ -21,6 +21,7 @@ use crate::design::kit::mono_editor;
 use crate::design::motion;
 use crate::icons;
 use crate::jobs;
+use crate::remote::config_sync;
 use crate::state::State;
 
 /// One catalog hit. Catalog rows are untyped JSON on the wire.
@@ -395,6 +396,16 @@ fn render_skill(s: &State, k: &Kit, x: &RebornSkillInfo) -> El {
         .motion(motion::row_resort())
         .transition(motion::reveal())
         .child(head);
+    if confirming && let Some(line) = config_sync::removed_there_too(s) {
+        c = c.child(
+            text(line)
+                .font(xs())
+                .color(p.text_muted)
+                .wrap()
+                .key(format!("removed-there-{}", x.name))
+                .transition(motion::reveal()),
+        );
+    }
     if let Some(line) = listing::control(s, k, &x.name) {
         c = c.child(line);
     }

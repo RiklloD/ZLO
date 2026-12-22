@@ -441,3 +441,32 @@ fn a_pass_on_a_replaced_connection_is_stopped_and_its_reply_dropped() {
     );
     assert!(s.remote.config_sync.rows["env-b"].running.is_none());
 }
+
+#[test]
+fn a_removal_names_the_computers_it_reaches() {
+    let mut s = crate::chat::fixtures::test_state();
+    assert_eq!(removed_there_too(&s), None, "no other computer");
+    crate::pages::computers::fixtures::synced(&mut s, false);
+    assert_eq!(
+        removed_there_too(&s).as_deref(),
+        Some("It goes from Studio too, which keeps a copy.")
+    );
+    // Working on Studio, it goes from this computer.
+    let studio = saved_named(&s, "Studio");
+    s.onboarding.computer = Computer::remote(&studio, "Studio");
+    let here = crate::system::this_computer_label();
+    assert_eq!(
+        removed_there_too(&s),
+        Some(format!("It goes from {here} too, which keeps a copy."))
+    );
+    s.prefs.config_sync_off.push(studio);
+    assert_eq!(removed_there_too(&s), None, "sync with it is off");
+}
+
+fn saved_named(s: &State, label: &str) -> String {
+    crate::remote::saved(s)
+        .iter()
+        .find(|env| env.label == label)
+        .map(|env| env.environment_id.clone())
+        .expect("saved")
+}

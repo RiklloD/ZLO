@@ -1,4 +1,4 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
 
 use ironclaw_filesystem::{DiskFilesystem, FilesystemError, RootFilesystem};
 use ironclaw_host_api::{
@@ -16,7 +16,8 @@ use crate::{
     SkillUpdateRequest, SkillUpdateResult, install_skill, list_skills,
     management::{
         SKILL_FILE_NAME, SkillBundleSnapshot, USER_SKILLS_ROOT, capture_skill_bundle,
-        replace_skill_bundle, restore_skill_bundle, user_skills_mark,
+        remove_skill_keeping, replace_skill_bundle, restore_skill_bundle, user_skill_folders,
+        user_skills_mark,
     },
     read_skill_content, remove_skill, search_skills, update_skill,
 };
@@ -171,6 +172,30 @@ impl ScopedSkillManagementPort {
     ) -> Result<Option<String>, ScopedSkillManagementError> {
         let context = self.context_for_scope(scope)?;
         Ok(user_skills_mark(&context).await?)
+    }
+
+    /// The name of every folder among the person's own skills, whether or
+    /// not a skill can be read from it. An error, never an empty answer,
+    /// when that cannot be told: a name that is missing is really gone.
+    pub async fn folder_names_for_scope(
+        &self,
+        scope: ResourceScope,
+    ) -> Result<BTreeSet<String>, ScopedSkillManagementError> {
+        let context = self.context_for_scope(scope)?;
+        Ok(user_skill_folders(&context).await?)
+    }
+
+    /// [`Self::remove_for_scope`], handing the skill's bundle to `keeper`
+    /// first (configuration sync's removal). When it cannot be kept,
+    /// nothing is removed.
+    pub async fn remove_keeping_for_scope(
+        &self,
+        scope: ResourceScope,
+        name: &str,
+        keeper: &dyn crate::ReplacedBundleKeeper,
+    ) -> Result<SkillRemoveResult, ScopedSkillManagementError> {
+        let context = self.context_for_scope(scope)?;
+        Ok(remove_skill_keeping(&context, SkillRemoveRequest { name }, Some(keeper)).await?)
     }
 
     /// Every file of one of the person's skills, by its path inside the

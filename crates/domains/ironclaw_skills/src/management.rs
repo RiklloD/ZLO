@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     sync::{Arc, LazyLock, Mutex, Weak},
 };
 
@@ -680,6 +680,16 @@ pub async fn remove_skill(
     context: &SkillManagementContext,
     request: SkillRemoveRequest<'_>,
 ) -> Result<SkillRemoveResult, SkillManagementError> {
+    remove_skill_keeping(context, request, None).await
+}
+
+/// [`remove_skill`], handing the bundle to `keeper` first, under the same
+/// lock. When it cannot be kept, nothing is removed.
+pub(crate) async fn remove_skill_keeping(
+    context: &SkillManagementContext,
+    request: SkillRemoveRequest<'_>,
+    keeper: Option<&dyn ReplacedBundleKeeper>,
+) -> Result<SkillRemoveResult, SkillManagementError> {
     tracing::debug!("skill remove started");
     if !validate_skill_name(request.name) {
         tracing::debug!("skill remove rejected invalid name");
@@ -700,6 +710,9 @@ pub async fn remove_skill(
         return Err(SkillManagementError::new(
             SkillManagementErrorKind::NotFound,
         ));
+    }
+    if let Some(keeper) = keeper {
+        install_bundle::keep_whole(context, request.name, keeper).await?;
     }
     // The intent of an unfinished replacement goes first: left behind, it
     // would claim whatever folder is next made under this name.
@@ -913,6 +926,20 @@ pub(super) async fn user_skills_mark(
         .subtree_mark(&context.scope, &root)
         .await
         .map_err(filesystem_error)
+}
+
+/// The name of everything kept under the person's own skills, readable as a
+/// skill or not. Unlike a listing it fails when the root cannot be read, so
+/// a name that is not here is really gone.
+pub(super) async fn user_skill_folders(
+    context: &SkillManagementContext,
+) -> Result<BTreeSet<String>, SkillManagementError> {
+    let root = skill_root(USER_SKILLS_ROOT)?;
+    match context.filesystem.list_dir(&context.scope, &root).await {
+        Ok(entries) => Ok(entries.into_iter().map(|entry| entry.name).collect()),
+        Err(FilesystemError::NotFound { .. }) => Ok(BTreeSet::new()),
+        Err(error) => Err(filesystem_error(error)),
+    }
 }
 
 fn skill_root(scoped_root: &str) -> Result<ScopedPath, SkillManagementError> {

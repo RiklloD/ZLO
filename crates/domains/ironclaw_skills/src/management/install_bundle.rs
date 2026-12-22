@@ -57,11 +57,12 @@ struct OwnedSkillBundleFile {
     contents: Vec<u8>,
 }
 
-/// Takes a skill's bundle for keeping just before it is replaced.
+/// Takes a skill's bundle for keeping just before it is replaced or
+/// removed.
 #[async_trait::async_trait]
 pub trait ReplacedBundleKeeper: Send + Sync {
     /// Keep `files`, the bundle of `skill_name` as it is now. `Err`: it
-    /// could not be kept, and the skill is then not replaced.
+    /// could not be kept, and the skill then stays as it is.
     async fn keep(&self, skill_name: &str, files: &[(String, Vec<u8>)]) -> Result<(), String>;
 }
 
@@ -108,6 +109,22 @@ pub(crate) async fn capture_skill_bundle(
     let mutation_lock = skill_mutation_lock(skill_name);
     let _mutation_guard = mutation_lock.lock().await;
     capture_unlocked(context, skill_name).await
+}
+
+/// Hands the whole bundle of `skill_name` to `keeper`. The caller holds the
+/// skill's mutation lock.
+pub(super) async fn keep_whole(
+    context: &SkillManagementContext,
+    skill_name: &str,
+    keeper: &dyn ReplacedBundleKeeper,
+) -> Result<(), SkillManagementError> {
+    let files = capture_unlocked(context, skill_name).await?.into_files();
+    keeper.keep(skill_name, &files).await.map_err(|why| {
+        SkillManagementError::with_reason(
+            SkillManagementErrorKind::Conflict,
+            format!("the skill here could not be kept before removing it: {why}"),
+        )
+    })
 }
 
 /// [`capture_skill_bundle`] for a caller that already holds the skill's

@@ -19,10 +19,11 @@
 //! moved on" from "only I changed it".
 //!
 //! Removal travels only for domains where removing is a plain value (a
-//! config section, an override, a pin, a provider, a key): there the record
-//! keeps a removed item as a dated removal. Elsewhere (profiles, skills,
-//! rules files) an item missing here is forgotten and comes back from the
-//! other computer.
+//! config section, an override, a pin, a provider, a key) and for skills:
+//! there the record keeps a removed item as a dated removal. A skill's also
+//! says which content was removed, and never beats another version of it
+//! ([`Ledger::decide_removal`]). Elsewhere (profiles, rules files) an item
+//! missing here is forgotten and comes back from the other computer.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -45,6 +46,20 @@ struct Entry {
     /// record from before this was kept).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     base: Option<i64>,
+    /// Removed: the digest of what was removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    was: Option<String>,
+}
+
+/// What an item in the record that is not among those held now means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Missing {
+    /// It was removed here: kept as a dated removal, which travels.
+    Removed,
+    /// Removal does not travel for it: the record forgets it.
+    Forgotten,
+    /// It is here and could not be listed: the record stays as it was.
+    Unlisted,
 }
 
 impl Entry {
@@ -122,11 +137,35 @@ pub fn hashes(
 }
 
 impl Ledger {
+    /// Where the record is. Skills are each person's own, and one missing
+    /// here is a removal that travels: the record names whose they are, so
+    /// one person's skills are never taken for another's removed ones.
+    fn record(ctx: &ConfigSyncContext, domain: ConfigSyncDomain) -> Vec<String> {
+        match domain {
+            ConfigSyncDomain::Skills => vec![
+                "stamps-of".to_string(),
+                ctx.caller.tenant_id.as_str().to_string(),
+                ctx.caller.user_id.as_str().to_string(),
+                domain.as_str().to_string(),
+            ],
+            _ => vec!["stamps".to_string(), domain.as_str().to_string()],
+        }
+    }
+
     pub async fn load(
         ctx: &ConfigSyncContext,
         domain: ConfigSyncDomain,
     ) -> Result<Self, ConfigSyncError> {
-        let bytes = ctx.notes.read(&["stamps", domain.as_str()]).await?;
+        let own = Self::record(ctx, domain);
+        let own: Vec<&str> = own.iter().map(String::as_str).collect();
+        let bytes = match ctx.notes.read(&own).await? {
+            Some(bytes) => Some(bytes),
+            // Written before a person's skills had a record of their own.
+            None if domain == ConfigSyncDomain::Skills => {
+                ctx.notes.read(&["stamps", domain.as_str()]).await?
+            }
+            None => None,
+        };
         let (entries, fresh) = match bytes {
             Some(bytes) => (
                 serde_json::from_slice(&bytes)
@@ -167,6 +206,22 @@ impl Ledger {
         hints: &BTreeMap<String, i64>,
         removals: bool,
     ) {
+        let missing = if removals {
+            Missing::Removed
+        } else {
+            Missing::Forgotten
+        };
+        self.observe_each(held, hints, |_| missing);
+    }
+
+    /// [`Self::observe`], `missing` saying of each recorded item that is
+    /// not held what that means.
+    pub fn observe_each(
+        &mut self,
+        held: &BTreeMap<String, String>,
+        hints: &BTreeMap<String, i64>,
+        missing: impl Fn(&str) -> Missing,
+    ) {
         let now = now_ms();
         for (key, hash) in held {
             let prior = self.entries.get(key);
@@ -194,6 +249,7 @@ impl Ledger {
                     at,
                     agreed: false,
                     base,
+                    was: None,
                 },
             );
             self.dirty = true;
@@ -205,15 +261,19 @@ impl Ledger {
             .map(|(key, _)| key.clone())
             .collect();
         for key in gone {
-            if removals {
-                if let Some(entry) = self.entries.get_mut(&key) {
-                    entry.base = entry.agreed_at();
-                    entry.at = now.max(entry.at + 1);
-                    entry.hash = None;
-                    entry.agreed = false;
+            match missing(&key) {
+                Missing::Removed => {
+                    if let Some(entry) = self.entries.get_mut(&key) {
+                        entry.base = entry.agreed_at();
+                        entry.at = now.max(entry.at + 1);
+                        entry.was = entry.hash.take();
+                        entry.agreed = false;
+                    }
                 }
-            } else {
-                self.entries.remove(&key);
+                Missing::Forgotten => {
+                    self.entries.remove(&key);
+                }
+                Missing::Unlisted => continue,
             }
             self.dirty = true;
         }
@@ -300,6 +360,7 @@ impl Ledger {
             at,
             agreed: false,
             base: None,
+            was: None,
         });
         if !entry.agreed || entry.at < at {
             entry.agreed = true;
@@ -318,9 +379,75 @@ impl Ledger {
                 at,
                 agreed: true,
                 base: None,
+                was: None,
             },
         );
         self.dirty = true;
+    }
+
+    /// The items removed here, as far as the record goes back.
+    pub fn removed(&self) -> impl Iterator<Item = &str> {
+        self.entries
+            .iter()
+            .filter(|(_, e)| e.hash.is_none())
+            .map(|(key, _)| key.as_str())
+    }
+
+    /// The digest of what was removed under `key`.
+    pub fn removed_content(&self, key: &str) -> Option<&str> {
+        self.entries.get(key)?.was.as_deref()
+    }
+
+    /// Judge one incoming removal of `key`, which had the content `was` on
+    /// the sender and went at `at`. It is taken only from a computer that
+    /// still holds exactly that content and did not put it there since. Any
+    /// other version here outlives it, and goes back to the sender, unless
+    /// the sender is the main computer.
+    pub fn decide_removal(
+        &mut self,
+        key: &str,
+        local: Option<&str>,
+        was: Option<&str>,
+        at: i64,
+    ) -> Decision {
+        let Some(local) = local else {
+            self.agree(key, None, at);
+            if let Some(entry) = self.entries.get_mut(key)
+                && entry.hash.is_none()
+                && entry.was.is_none()
+            {
+                entry.was = was.map(str::to_string);
+            }
+            return Decision::Same;
+        };
+        let own_at = self.entries.get(key).map_or(0, |e| e.at);
+        if was == Some(local) {
+            return if at > own_at {
+                Decision::Take { own_edit: false }
+            } else {
+                Decision::Keep
+            };
+        }
+        if self.authority == Authority::Theirs {
+            return Decision::Take { own_edit: true };
+        }
+        if let Some(entry) = self.entries.get_mut(key)
+            && entry.at <= at
+        {
+            entry.base = entry.agreed_at();
+            entry.at = at.saturating_add(1);
+            entry.agreed = false;
+            self.dirty = true;
+        }
+        Decision::Keep
+    }
+
+    /// The incoming removal of `key` was carried out; `was`: what it held.
+    pub fn took_removal(&mut self, key: &str, was: &str, at: i64) {
+        self.took(key, None, at);
+        if let Some(entry) = self.entries.get_mut(key) {
+            entry.was = Some(was.to_string());
+        }
     }
 
     /// The receiver could not take `key` after all (it keeps its own for a
@@ -345,9 +472,9 @@ impl Ledger {
                 domain: self.domain,
                 source,
             })?;
-        ctx.notes
-            .write(&["stamps", self.domain.as_str()], &bytes)
-            .await?;
+        let own = Self::record(ctx, self.domain);
+        let own: Vec<&str> = own.iter().map(String::as_str).collect();
+        ctx.notes.write(&own, &bytes).await?;
         self.dirty = false;
         self.fresh = false;
         Ok(())
@@ -450,6 +577,49 @@ mod tests {
             .iter()
             .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
             .collect()
+    }
+
+    #[test]
+    fn a_removal_takes_only_the_very_content_that_was_removed() {
+        let here = |at: i64, authority: Authority| {
+            let mut ledger = ledger();
+            ledger.authority = authority;
+            ledger.took("x", Some("one"), at);
+            ledger
+        };
+        let take = Decision::Take { own_edit: false };
+        for authority in [Authority::Equal, Authority::Ours, Authority::Theirs] {
+            // The same content, removed there later than it came here.
+            let mut held = here(10, authority);
+            assert_eq!(held.decide_removal("x", Some("one"), Some("one"), 20), take);
+            held.took_removal("x", "one", 20);
+            assert_eq!(held.removed().collect::<Vec<_>>(), ["x"]);
+            assert_eq!(held.removed_content("x"), Some("one"));
+            // Put here again since: that removal is over.
+            let mut again = here(30, authority);
+            let judged = again.decide_removal("x", Some("one"), Some("one"), 20);
+            assert_eq!(judged, Decision::Keep);
+            // Not here at all: the removal is noted, to be passed on.
+            let mut never = ledger();
+            never.authority = authority;
+            let judged = never.decide_removal("x", None, Some("one"), 20);
+            assert_eq!(judged, Decision::Same);
+            assert_eq!(never.removed_content("x"), Some("one"));
+        }
+        // Another version here outlives it and is now the later change; so
+        // does one whose sender cannot say what it removed.
+        for was in [Some("one"), None] {
+            let mut edited = here(10, Authority::Equal);
+            let judged = edited.decide_removal("x", Some("two"), was, 20);
+            assert_eq!(judged, Decision::Keep);
+            assert_eq!(edited.stamp("x"), Some(21));
+        }
+        // The main computer's removal wins over an edit here, which is kept
+        // as a copy; an edit on the main computer outlives a mirror's.
+        let judged = here(10, Authority::Theirs).decide_removal("x", Some("two"), Some("one"), 20);
+        assert_eq!(judged, Decision::Take { own_edit: true });
+        let judged = here(10, Authority::Ours).decide_removal("x", Some("two"), Some("one"), 20);
+        assert_eq!(judged, Decision::Keep);
     }
 
     #[test]

@@ -45,6 +45,12 @@ const PART_CURSOR: char = '\u{1}';
 /// after it. Sorts after every part number.
 const PARTS_DONE: &str = "~";
 
+/// Stands where an item's digest would be when the sender no longer holds
+/// it (skills): no content comes with it, and its `base` is the digest of
+/// what was removed. A backend that predates it sees an item it is not
+/// given and leaves it.
+pub const REMOVED: &str = "removed";
+
 /// An item's files: path inside the item, and bytes.
 pub type Files = Vec<(String, Vec<u8>)>;
 
@@ -642,7 +648,9 @@ where
             out.next = consumed.clone();
             break;
         }
-        if resuming.is_some() || !(request.index_only || request.have.get(key) == Some(hash)) {
+        let named_only =
+            request.index_only || hash == REMOVED || request.have.get(key) == Some(hash);
+        if resuming.is_some() || !named_only {
             let Some(files) = load(key.clone()).await? else {
                 // Gone or changed since it was listed: said, so the pass
                 // is not taken for a clean one.

@@ -23,10 +23,12 @@ use ironclaw_filesystem::{
     FaultInjecting, FilesystemOperation, InMemoryBackend, RootFilesystem as _,
 };
 use ironclaw_host_api::ids::{InvocationId, TenantId, UserId};
+use ironclaw_host_api::path::VirtualPath;
 use ironclaw_host_api::resource::ResourceScope;
 use ironclaw_product_contracts::config_sync::{
     CONFIG_SYNC_SCHEMA_VERSION, ConfigSnapshotV1, ConfigSyncApplyReport, ConfigSyncApplyRequest,
-    ConfigSyncDomain, ConfigSyncDomainPayload, ConfigSyncExportRequest, SyncPrimary,
+    ConfigSyncDomain, ConfigSyncDomainPayload, ConfigSyncExportRequest, ConfigSyncManifest,
+    SyncPrimary,
 };
 use ironclaw_product_contracts::environment_access::{
     DeviceGrant, DeviceId, DeviceList, EnvironmentAccessError, EnvironmentAccessService,
@@ -279,6 +281,8 @@ pub(super) struct Host {
     /// What the skill store keeps, as written below the store.
     skill_files: Arc<InMemoryBackend>,
     notes: Arc<dyn SyncNotes>,
+    /// What the sync records keep, as written.
+    note_files: Arc<InMemoryBackend>,
     pub(super) service: ConfigSyncService,
 }
 
@@ -290,7 +294,8 @@ pub(super) fn host(id: &'static str) -> Host {
         UserId::new("alice").expect("user"),
         skill_files.clone(),
     );
-    let notes: Arc<dyn SyncNotes> = Arc::new(SettingsNotes::new(Arc::new(InMemoryBackend::new())));
+    let note_files = Arc::new(InMemoryBackend::new());
+    let notes: Arc<dyn SyncNotes> = Arc::new(SettingsNotes::new(note_files.clone()));
     let service = ConfigSyncService::new(
         Arc::new(Identity(id)),
         "/data",
@@ -317,6 +322,7 @@ pub(super) fn host(id: &'static str) -> Host {
         skills,
         skill_files,
         notes,
+        note_files,
         service,
     }
 }
@@ -772,6 +778,172 @@ async fn an_unchanged_skill_is_not_read_again_and_an_edit_shows_at_once() {
         .await
         .expect("edit");
     assert_ne!(digest().await.hash, first.hash, "the edit was missed");
+}
+
+/// What the app does every 40 seconds while two computers are linked.
+async fn look(host: &Host) {
+    host.service
+        .manifest(caller(), false)
+        .await
+        .expect("manifest");
+}
+
+async fn install(host: &Host, content: &str) {
+    host.skills
+        .install_for_scope(scope(), None, content)
+        .await
+        .expect("install");
+}
+
+async fn has_skill(host: &Host, name: &str) -> bool {
+    host.skills
+        .read_content_for_scope(scope(), name)
+        .await
+        .is_ok()
+}
+
+/// The same skill was on both computers before they ever carried one.
+/// Removed on one, it goes from the other as well, which keeps a copy, and
+/// it does not come back. Installed again later, it reaches both.
+#[tokio::test]
+async fn a_skill_removed_on_one_computer_goes_from_the_other_and_stays_gone() {
+    let (mac, boxed) = (host(MAC), host(BOX));
+    for one in [&mac, &boxed] {
+        install(one, DEPLOY).await;
+        look(one).await;
+    }
+    mac.skills
+        .remove_for_scope(scope(), "deploy")
+        .await
+        .expect("remove");
+    for _ in 0..2 {
+        assert!(
+            sync(&mac, &boxed, ConfigSyncDomain::Skills)
+                .await
+                .is_empty()
+        );
+        assert!(!has_skill(&mac, "deploy").await, "it came back");
+        assert!(!has_skill(&boxed, "deploy").await, "it stayed there");
+    }
+    let manifests = [&mac, &boxed].map(|h| h.service.manifest(caller(), false));
+    let [ours, theirs] = futures::future::join_all(manifests)
+        .await
+        .try_into()
+        .expect("two");
+    let hash = |m: Result<ConfigSyncManifest, ConfigSyncError>| {
+        m.expect("manifest").domains[&ConfigSyncDomain::Skills]
+            .hash
+            .clone()
+    };
+    assert_eq!(hash(ours), hash(theirs), "nothing is left to carry");
+    let kept = boxed
+        .note_files
+        .list_dir(
+            &VirtualPath::new("/system/settings/config-sync/skill-backups/tenant-a/alice/deploy")
+                .expect("path"),
+        )
+        .await
+        .expect("a copy is kept");
+    assert_eq!(kept.len(), 1);
+
+    install(&boxed, DEPLOY).await;
+    assert!(
+        sync(&mac, &boxed, ConfigSyncDomain::Skills)
+            .await
+            .is_empty()
+    );
+    assert!(has_skill(&mac, "deploy").await && has_skill(&boxed, "deploy").await);
+}
+
+/// The other computer changed the skill meanwhile: the removal does not
+/// take that work away, and the changed skill is back on both.
+#[tokio::test]
+async fn a_skill_edited_on_the_other_computer_outlives_its_removal() {
+    let (mac, boxed) = (host(MAC), host(BOX));
+    install(&mac, DEPLOY).await;
+    assert!(
+        sync(&mac, &boxed, ConfigSyncDomain::Skills)
+            .await
+            .is_empty()
+    );
+    let edited = format!("{DEPLOY}\nAnd tag it.\n");
+    boxed
+        .skills
+        .update_for_scope(scope(), "deploy", &edited)
+        .await
+        .expect("edit");
+    look(&boxed).await;
+    mac.skills
+        .remove_for_scope(scope(), "deploy")
+        .await
+        .expect("remove");
+    look(&mac).await;
+    assert!(
+        sync(&mac, &boxed, ConfigSyncDomain::Skills)
+            .await
+            .is_empty()
+    );
+    for one in [&mac, &boxed] {
+        assert_eq!(skill_text(one, "deploy").await, edited, "{}", one.id);
+    }
+}
+
+/// A skill is only taken for removed when its folder is gone, and only by
+/// the person whose it was: one that starts to hold a key, and one of
+/// somebody else on the same installation, are left alone.
+#[tokio::test]
+async fn a_skill_that_cannot_be_carried_any_more_is_not_taken_for_removed() {
+    let (mac, boxed) = (host(MAC), host(BOX));
+    install(&mac, DEPLOY).await;
+    assert!(
+        sync(&mac, &boxed, ConfigSyncDomain::Skills)
+            .await
+            .is_empty()
+    );
+    mac.skills
+        .replace_bundle_for_scope(
+            scope(),
+            "deploy",
+            vec![
+                ("SKILL.md".to_string(), DEPLOY.as_bytes().to_vec()),
+                (
+                    "deploy.pem".to_string(),
+                    b"-----BEGIN PRIVATE KEY-----\n".to_vec(),
+                ),
+            ],
+        )
+        .await
+        .expect("a key beside it");
+    look(&mac).await;
+    sync(&mac, &boxed, ConfigSyncDomain::Skills).await;
+    assert!(has_skill(&boxed, "deploy").await, "taken for removed");
+
+    let bob = ProductSurfaceCaller::new(
+        TenantId::new("tenant-a").expect("tenant"),
+        UserId::new("bob").expect("user"),
+        None,
+        None,
+    );
+    let page = boxed
+        .service
+        .export(
+            bob,
+            ConfigSyncExportRequest {
+                domains: vec![ConfigSyncDomain::Skills],
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("bob's page");
+    let Some(ConfigSyncDomainPayload::Skills(page)) = page.domains.get(&ConfigSyncDomain::Skills)
+    else {
+        panic!("no skills page");
+    };
+    assert!(
+        page.items.is_empty(),
+        "alice's skill was listed for bob: {:?}",
+        page.items
+    );
 }
 
 /// Tell `host` (as if from `from`) that `main` is the main computer,

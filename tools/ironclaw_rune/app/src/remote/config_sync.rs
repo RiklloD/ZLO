@@ -581,6 +581,33 @@ pub fn computer_label(s: &State, environment_id: &str) -> String {
         .unwrap_or_else(|| "a computer not saved here".into())
 }
 
+/// What removing something that syncs does elsewhere, said while the person
+/// is asked to confirm it. `None`: no other computer shares its settings
+/// with the one in use.
+pub fn removed_there_too(s: &State) -> Option<String> {
+    let used = s.onboarding.computer.key();
+    let rows = &s.remote.config_sync.rows;
+    if !rows.keys().any(|key| enabled(s, key)) {
+        return None;
+    }
+    let mut names: Vec<String> = super::saved(s)
+        .iter()
+        .filter(|env| env.environment_id != used)
+        .filter(|env| rows.contains_key(&env.environment_id) && enabled(s, &env.environment_id))
+        .map(|env| env.label.clone())
+        .collect();
+    if used != THIS_MAC {
+        names.insert(0, crate::system::this_computer_label());
+    }
+    let (which, keeps) = match names.as_slice() {
+        [] => return None,
+        [one] => (one.clone(), "keeps"),
+        [one, two] => (format!("{one} and {two}"), "keep"),
+        [one, rest @ ..] => (format!("{one} and {} others", rest.len()), "keep"),
+    };
+    Some(format!("It goes from {which} too, which {keeps} a copy."))
+}
+
 fn domain_name(domain: zlo_client::config_sync::ConfigSyncDomain) -> String {
     serde_json::to_value(domain)
         .ok()

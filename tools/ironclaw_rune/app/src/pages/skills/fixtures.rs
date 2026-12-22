@@ -21,6 +21,8 @@ fn skill(name: &str, description: &str, source: &str, editable: bool) -> serde_j
 }
 
 pub fn skills(s: &mut State) {
+    // Studio shares this computer's settings: a removal reaches it.
+    crate::pages::computers::fixtures::synced(s, false);
     s.fixture = true;
     s.conn = Conn::Ready;
     s.page = Page::Skills;

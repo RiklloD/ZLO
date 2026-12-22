@@ -3,9 +3,12 @@
 //!
 //! Both ways: a skill that differs is replaced as a whole by the side whose
 //! copy changed last (`stamps`), the replaced bundle kept in the sync notes;
-//! one the receiver lacks is created. A skill removed on one computer comes
-//! back from the other (removal does not travel). System skills ship with
-//! the build and are never carried.
+//! one the receiver lacks is created. A skill removed on one computer is
+//! removed on the other too, its bundle kept there the same way, as long as
+//! the other still holds that very version: an edited one stays, and comes
+//! back. Only a skill whose folder is gone counts as removed, never one that
+//! could not be read. System skills ship with the build and are never
+//! carried.
 //!
 //! A skill too large for one page travels in parts, one page each, when
 //! both ends can (`skills.parts` in their manifests): the parts are held
@@ -24,7 +27,7 @@ use ironclaw_product_contracts::config_sync::{
 };
 use ironclaw_skills::{ManagedSkillSource, ScopedSkillManagementError, ScopedSkillManagementPort};
 
-use super::stamps::{Decision, Ledger};
+use super::stamps::{Decision, Ledger, Missing};
 use super::{
     ConfigSyncContext, ConfigSyncDomainHandler, ConfigSyncError, DomainApplyResult, items,
 };
@@ -142,6 +145,10 @@ pub struct SkillsDomainHandler {
     /// reading every bundle. Export and apply always read afresh (and
     /// refresh it).
     cached: Mutex<Option<Cached>>,
+    /// Held while the record of the skills (`stamps`) is read and written,
+    /// for a whole page: a look at the skills in the middle of a pass would
+    /// take what the pass wrote for the person's own edits.
+    recording: tokio::sync::Mutex<()>,
     /// Skills arriving here in parts.
     arriving: Mutex<Arriving>,
     /// The large bundle being sent in parts (when read, caller, name), so
@@ -159,6 +166,7 @@ impl SkillsDomainHandler {
             notes,
             index_ttl: super::memory::INDEX_TTL,
             cached: Mutex::new(None),
+            recording: tokio::sync::Mutex::new(()),
             arriving: Mutex::new(Arriving::default()),
             sending: Mutex::new(None),
         }
@@ -178,13 +186,49 @@ impl SkillsDomainHandler {
         )
     }
 
-    /// [`Self::index`] for `ctx`'s caller; `fresh: false` answers from the
-    /// last read while no skill changed.
+    fn forget_index(&self) {
+        *self.cached.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// The record brought up to date with `held`. The caller holds
+    /// `recording`.
+    async fn observed(
+        &self,
+        ctx: &ConfigSyncContext,
+        held: &BTreeMap<String, String>,
+    ) -> Result<Ledger, ConfigSyncError> {
+        let scope = caller_skill_scope(ctx.caller.clone());
+        let folders = match self.skills.folder_names_for_scope(scope).await {
+            Ok(folders) => Some(folders),
+            Err(error) => {
+                tracing::debug!(%error, "config sync: cannot tell which skills are gone");
+                None
+            }
+        };
+        let mut ledger = Ledger::load(ctx, DOMAIN).await?;
+        ledger.observe_each(held, &BTreeMap::new(), |name| match &folders {
+            Some(folders) if !folders.contains(name) => Missing::Removed,
+            _ => Missing::Unlisted,
+        });
+        Ok(ledger)
+    }
+
+    async fn note(
+        &self,
+        ctx: &ConfigSyncContext,
+        held: &BTreeMap<String, String>,
+    ) -> Result<(), ConfigSyncError> {
+        self.observed(ctx, held).await?.save(ctx).await
+    }
+
+    /// [`Self::index`] for `ctx`'s caller, and whether the skills were read
+    /// for it; `fresh: false` answers from the last read while no skill
+    /// changed.
     async fn index_for(
         &self,
         ctx: &ConfigSyncContext,
         fresh: bool,
-    ) -> Result<Index, ConfigSyncError> {
+    ) -> Result<(Index, bool), ConfigSyncError> {
         let who = Self::who(ctx);
         let scope = caller_skill_scope(ctx.caller.clone());
         // Taken before the bundles are read: a skill written meanwhile
@@ -204,7 +248,7 @@ impl SkillsDomainHandler {
                 .as_ref()
             && cached.holds(&who, mark.as_deref(), self.index_ttl)
         {
-            return Ok(cached.index.clone());
+            return Ok((cached.index.clone(), false));
         }
         let index = self.index(&scope).await?;
         *self.cached.lock().unwrap_or_else(PoisonError::into_inner) = Some(Cached {
@@ -213,7 +257,7 @@ impl SkillsDomainHandler {
             mark,
             index: index.clone(),
         });
-        Ok(index)
+        Ok((index, true))
     }
 
     /// The person's skills here: name to bundle digest, and the skills
@@ -260,9 +304,9 @@ impl SkillsDomainHandler {
     }
 }
 
-/// Copies a skill's bundle to the sync records just before it is replaced:
-/// the source's bundle takes its place whole, files only this one had
-/// included. Create-only, named by the bundle's own digest, so the same
+/// Copies a skill's bundle to the sync records just before it is replaced
+/// or removed: the source's bundle takes its place whole, files only this
+/// one had included. Create-only, named by the bundle's own digest, so the same
 /// bundle is kept once.
 struct KeepInNotes<'a> {
     notes: &'a dyn super::notes::SyncNotes,
@@ -325,7 +369,24 @@ impl ConfigSyncDomainHandler for SkillsDomainHandler {
         &self,
         ctx: &ConfigSyncContext,
     ) -> Result<ConfigSyncDomainDigest, ConfigSyncError> {
-        let (index, held_back) = self.index_for(ctx, ctx.fresh).await?;
+        let recording = self.recording.try_lock().ok();
+        let ((index, held_back), read) = self.index_for(ctx, ctx.fresh).await?;
+        // The skills changed: said in the record now, so a skill removed
+        // before the next pass is known to have been here. While a pass is
+        // at work the next check looks again.
+        if read {
+            let noted = recording.is_some()
+                && match self.note(ctx, &index).await {
+                    Ok(()) => true,
+                    Err(error) => {
+                        tracing::debug!(%error, "config sync: skills not noted");
+                        false
+                    }
+                };
+            if !noted {
+                self.forget_index();
+            }
+        }
         Ok(ConfigSyncDomainDigest {
             hash: items::domain_hash_with_notes(&index, &held_back),
             updated_at: None,
@@ -338,10 +399,20 @@ impl ConfigSyncDomainHandler for SkillsDomainHandler {
         ctx: &ConfigSyncContext,
     ) -> Result<ConfigSyncDomainPayload, ConfigSyncError> {
         let scope = caller_skill_scope(ctx.caller.clone());
-        let (index, held_back) = self.index_for(ctx, ctx.page.after.is_none()).await?;
+        let _recording = self.recording.lock().await;
+        let ((index, held_back), _) = self.index_for(ctx, ctx.page.after.is_none()).await?;
+        let mut ledger = self.observed(ctx, &index).await?;
+        ledger.save(ctx).await?;
+        // What was removed here is listed too, by name only.
+        let mut listed = index.clone();
+        for name in ledger.removed() {
+            listed
+                .entry(name.to_string())
+                .or_insert_with(|| items::REMOVED.to_string());
+        }
         let who = Self::who(ctx);
         let (who, sending) = (&who, &self.sending);
-        let mut page = items::page(&index, &ctx.page, |name| {
+        let mut page = items::page(&listed, &ctx.page, |name| {
             let skills = Arc::clone(&self.skills);
             let scope = scope.clone();
             // A later page of a skill sent in parts cuts from the reading
@@ -372,10 +443,12 @@ impl ConfigSyncDomainHandler for SkillsDomainHandler {
             }
         })
         .await?;
-        let mut ledger = Ledger::observed(ctx, DOMAIN, &index, &BTreeMap::new(), false).await?;
-        ledger.save(ctx).await?;
+        page.hash = items::domain_hash(&index);
         for item in &mut page.items {
             item.stamp = ledger.stamp(&item.key);
+            if item.hash == items::REMOVED {
+                item.base = ledger.removed_content(&item.key).map(str::to_string);
+            }
         }
         // Said once, with the first page.
         if ctx.page.after.is_none() {
@@ -446,8 +519,15 @@ impl ConfigSyncDomainHandler for SkillsDomainHandler {
             result.outcome.warnings = warnings;
             return Ok(result);
         }
-        let (held, kept_here) = self.index_for(ctx, true).await?;
-        let mut ledger = Ledger::observed(ctx, DOMAIN, &held, &BTreeMap::new(), false).await?;
+        let _recording = self.recording.lock().await;
+        let ((held, kept_here), _) = self.index_for(ctx, true).await?;
+        let mut ledger = self.observed(ctx, &held).await?;
+        // This computer's skill of that name holds a secret of its own:
+        // replacing or removing the bundle would delete it.
+        let holds_a_secret = |name: &str| {
+            let prefix = format!("{name} (");
+            kept_here.iter().any(|note| note.starts_with(&prefix))
+        };
         let mut applied = 0u64;
         for (item, arrival) in page.items.iter().zip(arrivals) {
             if !whole(&arrival) {
@@ -459,6 +539,42 @@ impl ConfigSyncDomainHandler for SkillsDomainHandler {
             };
             let at = item.stamp.unwrap_or(0);
             let local = held.get(&item.key).map(String::as_str);
+            if item.hash == items::REMOVED {
+                if holds_a_secret(&item.key) {
+                    skipped += 1;
+                    continue;
+                }
+                let was = item.base.as_deref();
+                let (Decision::Take { .. }, Some(local)) =
+                    (ledger.decide_removal(&item.key, local, was, at), local)
+                else {
+                    skipped += 1;
+                    continue;
+                };
+                let keeper = KeepInNotes {
+                    notes: self.notes.as_ref(),
+                    ctx,
+                };
+                match self
+                    .skills
+                    .remove_keeping_for_scope(scope.clone(), &item.key, &keeper)
+                    .await
+                {
+                    Ok(_) => {
+                        ledger.took_removal(&item.key, local, at);
+                        applied += 1;
+                    }
+                    Err(error) => {
+                        tracing::debug!(skill = %item.key, %error, "config sync: skill not removed");
+                        warnings.push(format!(
+                            "skill {} was not removed: {error}; it was removed on the other computer",
+                            item.key
+                        ));
+                        skipped += 1;
+                    }
+                }
+                continue;
+            }
             // Taken only when the other side's copy is the later one (the
             // bundle it replaces is kept either way, by the store's keeper).
             if !matches!(
@@ -484,10 +600,7 @@ impl ConfigSyncDomainHandler for SkillsDomainHandler {
                 skipped += 1;
                 continue;
             }
-            // This computer's skill of that name holds a secret of its
-            // own: replacing the bundle would delete it.
-            let prefix = format!("{} (", item.key);
-            if kept_here.iter().any(|note| note.starts_with(&prefix)) {
+            if holds_a_secret(&item.key) {
                 warnings.push(format!(
                     "skill {} was not synced: the one here holds a key or a secret",
                     item.key
@@ -517,7 +630,7 @@ impl ConfigSyncDomainHandler for SkillsDomainHandler {
         }
         ledger.save(ctx).await?;
         if applied > 0 {
-            *self.cached.lock().unwrap_or_else(PoisonError::into_inner) = None;
+            self.forget_index();
         }
         let mut result = if applied == 0 {
             DomainApplyResult::unchanged(skipped)
