@@ -7,14 +7,16 @@ fn when(t: zlo.client.orchestration.TaskView, now_ms: i64, zone_s: i64) -> str {
     let at = if t.is_live() { t.started_at ?? t.created_at } else { t.finished_at ?? 0 }
     // An engine that sent no time has none to show.
     if at <= 0 { return "" }
-    let day = { ms: i64 => (ms / 1000 + zone_s) / 86_400 }
     let secs = (at / 1000 + zone_s) % 86_400
     let clock = "${two(secs / 3600)}:${two(secs % 3600 / 60)}"
-    if day(at) == day(now_ms) { return clock }
+    if day(at, zone_s) == day(now_ms, zone_s) { return clock }
     // 1970 began on a Thursday.
     let names: [str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"]
-    "${names[(day(at) % 7).to_u64()]} $clock"
+    "${names[(day(at, zone_s) % 7).to_u64()]} $clock"
 }
+
+/// Days since 1970, where the clock is `zone_s` ahead.
+priv fn day(ms: i64, zone_s: i64) -> i64 { (ms / 1000 + zone_s) / 86_400 }
 
 priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
 
@@ -73,7 +75,7 @@ priv fn avatar(s: zlo.State, mut v: ui.View<zlo.Msg>, t: zlo.client.orchestratio
     v.stack("avatar", ui.Box.fixed(24.0, 24.0)) { mut v =>
         let ring = v.style(ui.Style { border_w: 1.0, border: .Some(p.border.on(on)), corners: .Circle })
         v.row("tile", ui.Box { style: ring, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-            if ids.is_empty() { zlo.kit.icon(mut v, "bot", zlo.kit.glyphs.BOT, 14.0, p.muted) } else { zlo.providers.brands.logo(s, mut v, "logo", ids, 14.0, on) }
+            if ids.is_empty() { zlo.kit.icon(mut v, "bot", zlo.kit.glyphs.BOT, 14.0, p.muted) } else { zlo.brands.logo(s, mut v, "logo", ids, 14.0, on) }
         }
         v.col("mark", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 15.0, top: 15.0 } }) { mut v =>
             v.stack("dot", ui.Box.fixed(9.0, 9.0)) { mut v =>
@@ -101,6 +103,8 @@ fn handed_over_by(t: zlo.client.orchestration.TaskView) -> str {
     if end < 5 { "" } else { t.title[5..end].clone() }
 }
 
+priv fn work(no: u64, move m: zlo.chat.work.Say) -> zlo.Msg { .Chat(.At { no, say: .Work(move m) }) }
+
 priv fn note(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, sign: str, words: str) {
     v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, gap: 4.0, align: .Center }) { mut v =>
         zlo.kit.icon(mut v, "i", sign, 12.0, s.l.p.muted)
@@ -119,17 +123,16 @@ pub fn strip(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, on: ui.Color) {
     let c = s.chat.talks[i]
     let no = c.no
     let w = c.work
-    let work = { m: zlo.chat.work.Say => zlo.Msg.Chat(.At { no, say: .Work(m.clone()) }) }
     v.row("strip", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
         if w.lineage.delegated_from is .Some(t) {
             let by = handed_over_by(t)
             if !by.is_empty() { note(s, mut v, "parent", zlo.kit.glyphs.NETWORK, "Handed over by $by") }
-            else { link(s, mut v, "parent", zlo.kit.glyphs.BOT, "Delegated from ${title_of(s, t.parent_thread_id)}", work(.Go { thread_id: t.parent_thread_id.clone() }), on) }
+            else { link(s, mut v, "parent", zlo.kit.glyphs.BOT, "Delegated from ${title_of(s, t.parent_thread_id)}", work(no, .Go { thread_id: t.parent_thread_id.clone() }), on) }
             if t.status is .Known(.Waiting) && t.limit_reset_at is .Some(at) { note(s, mut v, "parent-limit", zlo.kit.glyphs.PAUSE, "Usage limit, resumes ${zlo.chat.work.countdown(at, s.wall_ms)}") }
         }
         if w.lineage.forked_from is .Some(from) {
-            link(s, mut v, "fork", zlo.kit.glyphs.COPY, "Forked from ${title_of(s, from.source_thread)}", work(.Go { thread_id: from.source_thread.clone() }), on)
-            zlo.kit.button(mut v, l, "merge", zlo.kit.Button { label: "Merge back", icon: zlo.kit.glyphs.UNDO_2, variant: .Ghost, size: .XSmall, disabled: w.busy, tip: "Send what happened here back to the original thread", on: .Some(on) }, work(.MergeBack))
+            link(s, mut v, "fork", zlo.kit.glyphs.COPY, "Forked from ${title_of(s, from.source_thread)}", work(no, .Go { thread_id: from.source_thread.clone() }), on)
+            zlo.kit.button(mut v, l, "merge", zlo.kit.Button { label: "Merge back", icon: zlo.kit.glyphs.UNDO_2, variant: .Ghost, size: .XSmall, disabled: w.busy, tip: "Send what happened here back to the original thread", on: .Some(on) }, work(no, .MergeBack))
         }
         // The earliest limit reset among waiting children.
         let soonest: Option<i64> = .None
@@ -142,7 +145,7 @@ pub fn strip(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, on: ui.Color) {
             zlo.kit.button(mut v, l, "release", zlo.kit.Button {
                 label: go, icon: zlo.kit.glyphs.PLAY, variant: if cut { .Primary } else { .Ghost }, size: .XSmall, disabled: w.busy, on: .Some(on)
                 tip: if cut { "Finish the cut turn, then run the queued follow-ups" } else { "Let queued follow-ups run again" }
-            }, work(.Queue { action: .Release }))
+            }, work(no, .Queue { action: .Release }))
         }
         if !w.note.is_empty() { note(s, mut v, "note", zlo.kit.glyphs.CIRCLE_CHECK, w.note) }
     }

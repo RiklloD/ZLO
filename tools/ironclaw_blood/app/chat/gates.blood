@@ -167,7 +167,10 @@ pub fn on(mut s: zlo.State, i: u64, move say: Say) {
 /// Changes the draft of question `gate_ref`, if it still stands.
 @inline
 priv fn change(mut s: zlo.State, i: u64, gate_ref: str, f: |mut zlo.chat.questions.Draft| -> ()) {
-    if s.chat.talks[i].drafts.index_of_str_opt(gate_ref) is .Some(at) { s.chat.talks[i].drafts.with_value_mut(at, f) }
+    if !s.chat.talks[i].drafts.contains(gate_ref) { return }
+    let d = s.chat.talks[i].drafts.take_or(gate_ref, zlo.chat.questions.Draft {})
+    f(mut d)
+    s.chat.talks[i].drafts.insert(gate_ref.clone(), move d)
 }
 
 fn form_of(s: zlo.State, i: u64, gate_ref: str) -> Option<zlo.client.wire.QuestionForm> {

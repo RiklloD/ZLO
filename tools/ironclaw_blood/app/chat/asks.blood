@@ -50,7 +50,7 @@ pub fn refresh(mut s: zlo.State) {
 
 pub fn on(mut s: zlo.State, move say: Say) {
     match move say {
-        .Listed { list } => if move list is .Ok(l) { take(mut s, l.requests.items.clone()) }
+        .Listed { list } => if move list is .Ok(l) { take(mut s, l.requests.list.clone()) }
         .Links { links } => { s.chat.asks.links = move links; s.chat.asks.links_read = true }
         .Poll => {
             // Nobody watches a window in the back; coming to the front reads at once.
@@ -109,12 +109,12 @@ priv fn save(mut s: zlo.State, id: str) {
     let fields: Vec<(str, str, bool)> = []
     for r in s.chat.asks.requests { if r.request_id == id && r.kind is .Secret { fields: all, .. } { for f in all { fields.push((f.name.clone(), f.label.clone(), f.secret)) } } }
     if fields.is_empty() {
-        if empty(s.chat.asks, id, true) { s.chat.asks.errors.insert(id, "Type or paste the value first."); return }
+        if empty(s.chat.asks, id, true) { s.chat.asks.errors.insert(id.clone(), "Type or paste the value first."); return }
         answer(mut s, id, .Secret { value: give(mut s.chat.asks, id, true) })
         return
     }
     for (name, label, secret) in fields {
-        if empty(s.chat.asks, input_key(id, name), secret) { s.chat.asks.errors.insert(id, "Fill in $label."); return }
+        if empty(s.chat.asks, input_key(id, name), secret) { s.chat.asks.errors.insert(id.clone(), "Fill in $label."); return }
     }
     let values: Map<str, str> = Map.new()
     for (name, _, secret) in fields { values.insert(name.clone(), give(mut s.chat.asks, input_key(id, name), secret)) }
@@ -162,13 +162,19 @@ pub fn run(move job: Job, c: zlo.client.Client, msgs: std.sync.Channel<zlo.Msg>,
 /// `https://accounts.google.com/o/oauth2?x` → `accounts.google.com`.
 pub fn link_host(url: str) -> str {
     let rest = url.clone()
-    if (try { Option.Some(url.find("://")?) } catch { std.NotFound { .. } => Option.None }) is .Some(at) { rest = url[at + 3..].clone() }
+    if after(url, "://") is .Some(at) { rest = url[at..].clone() }
     let end = std.text.find_byte_from(rest, 0, { b => b == '/' || b == '?' || b == '#' }) ?? rest.len()
     let host = rest[..end].clone()
-    if (try { Option.Some(host.rfind("@")?) } catch { std.NotFound { .. } => Option.None }) is .Some(at) { host = host[at + 1..].clone() }
+    while after(host, "@") is .Some(at) { host = host[at..].clone() }
     if host.starts_with("[") {
         let close = std.text.find_byte_from(host, 0, { b => b == ']' }) ?? host.len()
         host = host[1..close].clone()
     } else { host = host[..std.text.find_byte_from(host, 0, { b => b == ':' }) ?? host.len()].clone() }
     if host.is_empty() { url.clone() } else { host }
+}
+
+/// Where the text behind the first `mark` starts.
+priv fn after(text: str, mark: str) -> Option<u64> {
+    let at = text.find(mark) catch { std.NotFound { .. } => return .None }
+    .Some(at + mark.len())
 }

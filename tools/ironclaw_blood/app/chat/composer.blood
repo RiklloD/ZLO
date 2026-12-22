@@ -22,7 +22,7 @@ pub fn on(mut s: zlo.State, i: u64, move say: Say) {
         .Send => {
             let text = s.chat.talks[i].composer.text.trim()
             if text.is_empty() { return }
-            let channel = if s.link.session is .Some(x) { x.session_channel_extension_id ?? "web-app" } else { "web-app" }
+            let channel = if s.link.session is .Some(x) { (x.session_channel_extension_id ?? "web-app").clone() } else { "web-app" }
             let thread_id = s.chat.talks[i].thread_id.clone()
             let row = zlo.chat.show_sent(mut s, thread_id, text, [], s.chat.talks[i].running() is .Some(_))
             s.chat.talks[i].composer.clear()
@@ -40,7 +40,7 @@ pub fn on(mut s: zlo.State, i: u64, move say: Say) {
                 .Err(f) => {
                     zlo.chat.settle_sent(mut s, thread_id, row, .Gone, .None)
                     let under = put_back(mut s, i, text)
-                    zlo.chat.fail(mut s, i, f)
+                    zlo.chat.failed(mut s, i, f)
                     if under { s.chat.talks[i].error.push(" The unsent message is back in the composer, below what you typed.") }
                 }
             }

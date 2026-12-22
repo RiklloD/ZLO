@@ -91,11 +91,14 @@ priv fn buttons(s: zlo.State, mut v: ui.View<zlo.Msg>, id: str, busy: bool) {
 /// One input, masked unless the field may be seen. Enter saves the card.
 priv fn input(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, id: str, field: str, label: str, placeholder: Option<str>, masked: bool) {
     let name = zlo.chat.asks.input_key(id, field)
-    let look = zlo.kit.plain.Input { hint: placeholder ?? "Value, or a 1Password reference (op://vault/item/field)", name: label.clone(), on: .Some(s.l.p.raised) }
+    let look = zlo.kit.plain.Input { hint: (placeholder ?? "Value, or a 1Password reference (op://vault/item/field)").clone(), name: label.clone(), on: .Some(s.l.p.raised) }
     let save = asks(.Save { id: id.clone() })
     if !masked { zlo.kit.plain.input(mut v, s.l, key, look, s.chat.asks.plain.lookup(name) ?? "", .Some(save), { move t => asks(.Plain { key: name.clone(), text: t }) }); return }
-    let change = { move c => asks(.Secret { key: name.clone(), change: c }) }
-    if s.chat.asks.secrets.get_view(name) is .Some(f) { zlo.kit.secret.field(mut v, s.l, key, look, f, .Some(save), change) } else { zlo.kit.secret.field(mut v, s.l, key, look, zlo.kit.secret.Secret.new(), .Some(save), change) }
+    if s.chat.asks.secrets.get_view(name) is .Some(f) { masked_field(s, mut v, key, look, f, name, save) } else { masked_field(s, mut v, key, look, zlo.kit.secret.Secret.new(), name, save) }
+}
+
+priv fn masked_field(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, look: zlo.kit.plain.Input, f: zlo.kit.secret.Secret, name: str, save: zlo.Msg) {
+    zlo.kit.secret.field(mut v, s.l, key, look, f, .Some(save.clone()), { move c => asks(.Secret { key: name.clone(), change: c }) })
 }
 
 priv fn link(s: zlo.State, mut v: ui.View<zlo.Msg>, r: zlo.client.peer.AgentRequestView, from: bool, w: f32, on: ui.Color) {
@@ -122,7 +125,7 @@ priv fn link(s: zlo.State, mut v: ui.View<zlo.Msg>, r: zlo.client.peer.AgentRequ
         }
         v.row("new", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
             let (address, code) = (zlo.chat.asks.input_key(id, "url"), zlo.chat.asks.input_key(id, "code"))
-            zlo.kit.plain.input(mut v, l, "url", zlo.kit.plain.Input { hint: url ?? "https://vps.tailnet.ts.net", name: "Address", on: .Some(p.surface) }, s.chat.asks.plain.lookup(address) ?? "", .None, { move t => asks(.Plain { key: address.clone(), text: t }) })
+            zlo.kit.plain.input(mut v, l, "url", zlo.kit.plain.Input { hint: (url ?? "https://vps.tailnet.ts.net").clone(), name: "Address", on: .Some(p.surface) }, s.chat.asks.plain.lookup(address) ?? "", .None, { move t => asks(.Plain { key: address.clone(), text: t }) })
             zlo.kit.plain.input(mut v, l, "code", zlo.kit.plain.Input { hint: "7KQ2-M9XD-4TRA", name: "Link code", w: .Fixed { pt: 150.0 }, on: .Some(p.surface) }, s.chat.asks.plain.lookup(code) ?? "", .None, { move t => asks(.Plain { key: code.clone(), text: t }) })
             zlo.kit.plain.button(mut v, l, "go", zlo.kit.plain.Push { loading: busy, on: .Some(p.surface), ..zlo.kit.plain.Push.new("Link", .Primary) }, asks(.LinkNew { id: id.clone() }))
         }

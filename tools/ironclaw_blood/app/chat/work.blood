@@ -88,12 +88,12 @@ pub fn on(mut s: zlo.State, i: u64, move say: Say) {
                 for k in 0..s.chat.talks[i].work.tasks.len() { if s.chat.talks[i].work.tasks[k].task_id == view.task_id { s.chat.talks[i].work.tasks[k] = view.clone() } }
                 show_tasks(mut s, i)
             }
-            .Err(f) => zlo.chat.fail(mut s, i, f)
+            .Err(f) => zlo.chat.failed(mut s, i, f)
         }
         .Fork { run } => if !s.chat.talks[i].work.busy { s.chat.talks[i].work.busy = true; ask(mut s, i, .Fork { run }) }
         .Forked { fork } => {
             s.chat.talks[i].work.busy = false
-            match move fork { .Ok(f) => zlo.chat.go_to(mut s, f.fork_thread_id), .Err(f) => zlo.chat.fail(mut s, i, f) }
+            match move fork { .Ok(f) => zlo.chat.go_to(mut s, f.fork_thread_id), .Err(f) => zlo.chat.failed(mut s, i, f) }
         }
         .MergeBack => if !s.chat.talks[i].work.busy {
             s.chat.talks[i].work.busy = true
@@ -108,7 +108,7 @@ pub fn on(mut s: zlo.State, i: u64, move say: Say) {
                     s.chat.talks[i].work.lineage_loaded = false
                     refresh(mut s, i)
                 }
-                .Err(f) => zlo.chat.fail(mut s, i, f)
+                .Err(f) => zlo.chat.failed(mut s, i, f)
             }
         }
         .Queue { action } => if !s.chat.talks[i].work.busy {
@@ -118,7 +118,7 @@ pub fn on(mut s: zlo.State, i: u64, move say: Say) {
         }
         .Queued { queue } => {
             s.chat.talks[i].work.busy = false
-            match move queue { .Ok(q) => s.chat.talks[i].work.queue = move q, .Err(f) => zlo.chat.fail(mut s, i, f) }
+            match move queue { .Ok(q) => s.chat.talks[i].work.queue = move q, .Err(f) => zlo.chat.failed(mut s, i, f) }
             ensure_poll(mut s, i)
         }
         .Go { thread_id } => zlo.chat.go_to(mut s, thread_id)
@@ -177,7 +177,7 @@ fn needs_poll(s: zlo.State, i: u64) -> bool {
     if c.running() is .Some(_) { return true }
     for t in c.work.tasks { if t.is_live() { return true } }
     // The inbox knows of a parent that is idle while its subagents run.
-    if s.inbox.find(c.thread_id) is .Some(r) { s.inbox.rows[r].status is .Known(.Working | .Background | .NeedsInput) } else { false }
+    if s.inbox.find(c.thread_id) is .Some(r) { s.inbox.rows[r].status is .Some(.Known(.Working | .Background | .NeedsInput)) } else { false }
 }
 
 /// Starts the slow poll if something moves. It ends by itself.

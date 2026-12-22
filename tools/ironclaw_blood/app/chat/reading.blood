@@ -30,7 +30,8 @@ pub enum Say {
     Menu { key: str, at: ui.Rect }
     /// Puts item `key` at the top.
     Goto { key: str }
-    Find
+    /// Opens the search bar, whose field is `field`.
+    Find { field: ui.Id }
     FindText { text: str }
     FindStep { forward: bool }
     FindClose
@@ -113,14 +114,17 @@ pub fn on(mut s: zlo.State, i: u64, move say: Say) {
         .CopyDone => s.chat.talks[i].copied = ""
         .Menu { key, at } => zlo.pop.open(mut s, zlo.pop.Pop { what: .Chat(.Message { no, key }), at, w: 180.0 })
         .Goto { key } => { s.chat.talks[i].climb = .None; s.chat.talks[i].feed.show(key) }
-        .Find => if s.chat.talks[i].find is .None { s.chat.talks[i].find = .Some(zlo.chat.find.Find {}) }
+        .Find { field } => {
+            if s.chat.talks[i].find is .None { s.chat.talks[i].find = .Some(zlo.chat.find.Find {}) }
+            s.focus = .Some(field)
+        }
         .FindText { text } => {
             change(mut s, i) { mut f => f.text = text.clone() }
             s.chat.talks[i].search()
             show_match(mut s, i)
         }
         .FindStep { forward } => {
-            change(mut s, i) { mut f => f.step(forward) }
+            change(mut s, i) { mut f => let _ = f.step(forward) }
             show_match(mut s, i)
         }
         .FindClose => s.chat.talks[i].find = .None
@@ -146,7 +150,7 @@ priv fn show_match(mut s: zlo.State, i: u64) {
     let c = s.chat.talks[i]
     let (top, h, room) = (c.feed.row_top(at), c.feed.row_height(at), c.feed.room())
     // A row that is in view already only needs its match looked at.
-    if top + h < 0.0 || top > room { s.chat.talks[i].feed.show_at(key, room * 0.3) }
+    if top + h < 0.0 || top > room { let _ = s.chat.talks[i].feed.show_at(key, room * 0.3) }
     s.chat.talks[i].seek = 3
 }
 
@@ -183,7 +187,8 @@ pub fn try_reveal(mut s: zlo.State, i: u64) {
                 return
             }
             s.chat.talks[i].reveal = ""
-            s.chat.talks[i].feed.show_at(key, s.chat.talks[i].feed.room() * 0.3)
+            let y = s.chat.talks[i].feed.room() * 0.3
+            let _ = s.chat.talks[i].feed.show_at(key, y)
         }
         .None => {
             if !s.chat.talks[i].loaded { return }

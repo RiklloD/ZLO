@@ -13,8 +13,9 @@ pub fn passages(c: Talk, i: u64) -> Vec<zlo.kit.Passage> {
     }
 }
 
+priv fn one(t: str) -> zlo.kit.Passage { zlo.kit.Passage { text: t.clone() } }
+
 priv fn row_passages(c: Talk, ix: u64) -> Vec<zlo.kit.Passage> {
-    let one = { t: str => zlo.kit.Passage { text: t.clone() } }
     match c.list.rows[ix] {
         .User { text, attachments, .. } => if text.is_empty() { [] } else { [one(zlo.chat.rows.plain(zlo.chat.rows.bits(text, attachments)))] }
         .Assistant { key, .. } | .Narration { key, .. } => if c.read.get_view(key) is .Some(r) { zlo.chat.reply.passages(r.parts) } else { [] }

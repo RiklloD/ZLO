@@ -113,6 +113,11 @@ priv fn bubble(s: zlo.State, mut v: ui.View<zlo.Msg>, no: u64, parts: [Bit], chi
     zlo.kit.read_as(mut v, spans)
 }
 
+priv fn is_in(all: [str], id: str) -> bool {
+    for x in all { if x == id { return true } }
+    false
+}
+
 priv fn opens(chip: zlo.client.transcript.AttachmentChip) -> bool { chip.local_path is .Some(_) || chip.message_id is .Some(_) }
 
 /// The files under a message, in rows from the right.
@@ -126,7 +131,7 @@ priv fn files(s: zlo.State, mut v: ui.View<zlo.Msg>, no: u64, fetching: [str], c
             x += cw + 4.0
             end += 1
         }
-        v.row("files$k", ui.Box { w: .Hug, h: .Hug, gap: 4.0 }) { mut v => for n in k..end { file(s, mut v, no, "f$n", chips[which[n]], fetching.contains(chips[which[n]].id), w, on) } }
+        v.row("files$k", ui.Box { w: .Hug, h: .Hug, gap: 4.0 }) { mut v => for n in k..end { file(s, mut v, no, "f$n", chips[which[n]], is_in(fetching, chips[which[n]].id), w, on) } }
         k = end
     }
 }

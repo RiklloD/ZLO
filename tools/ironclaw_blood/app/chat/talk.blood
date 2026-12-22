@@ -150,33 +150,38 @@ pub fn Talk.refold(mut c: Talk, now: Now, since: Option<i64>, tail: bool, mut kn
     }
     let run = c.running()
     let stopping = c.t.is_stopping()
-    c.clock(run, stopping, since, now.ms)
+    c.clock(run.clone(), stopping, since, now.ms)
     let step = c.pacer.apply(c.list.rows, run is .Some(_), now.ns, now.still)
     c.pacing = step.behind
     for i in 0..c.list.rows.len() {
-        let (key, text, streaming) = match c.list.rows[i] {
-            .Assistant { key, text, streaming } => (key, text, streaming)
-            .Narration { key, text } => (key, text, false)
-            _ => continue
-        }
-        let upto = c.pacer.cut(key) ?? text.len()
         let rev = c.list.revs[i]
-        if c.read.get_view(key) is .Some(p) && p.rev == rev && p.shown == upto { continue }
-        // Half a reply is no place to look for files.
-        let parts = zlo.chat.reply.read(text[..upto].clone(), streaming || upto < text.len(), mut known)
-        c.read.insert(key.clone(), zlo.chat.reply.Parsed { rev, shown: upto, parts })
+        match c.list.rows[i] {
+            .Assistant { key, text, streaming } => reread(mut c.read, key, text, streaming, c.pacer.cut(key), rev, mut known)
+            .Narration { key, text } => reread(mut c.read, key, text, false, c.pacer.cut(key), rev, mut known)
+            _ => {}
+        }
     }
     c.items = zlo.chat.flow.fold(c.list.rows, zlo.chat.flow.Reading {
         live: run is .Some(_), stopping, tail, reserve: c.reserve, prompt_shown: c.t.shows_running_prompt()
     }, c.spans, c.toggles)
     c.answers = zlo.chat.flow.answers(c.list.rows, c.items)
-    c.feed.sync([i.key().to_owned() for i in c.items])
+    let keys: Vec<str> = [i.key().to_owned() for i in c.items]
+    c.feed.sync(keys)
     c.search()
+}
+
+/// Reads `text` again when it, or how much of it shows, changed.
+priv fn reread(mut read: Map<str, zlo.chat.reply.Parsed>, key: str, text: str, streaming: bool, cut: Option<u64>, rev: u64, mut known: zlo.chat.links.Known) {
+    let upto = std.num.min<u64>(cut ?? text.len(), text.len())
+    if read.get_view(key) is .Some(p) { if p.rev == rev && p.shown == upto { return } }
+    // Half a reply is no place to look for files.
+    let parts = zlo.chat.reply.read(text[..upto].clone(), streaming || upto < text.len(), mut known)
+    read.insert(key.clone(), zlo.chat.reply.Parsed { rev, shown: upto, parts })
 }
 
 /// When the live run began: the backend's own word for it wins, then what this view saw, then
 /// when its prompt went out.
-priv fn Talk.clock(mut c: Talk, run: Option<str>, stopping: bool, since: Option<i64>, now_ms: i64) {
+priv fn Talk.clock(mut c: Talk, move run: Option<str>, stopping: bool, since: Option<i64>, now_ms: i64) {
     if run is .None && !stopping { c.run_at = .None; c.run_id = .None; return }
     if since is .Some(_) { c.run_at = since; c.run_id = run; return }
     if c.run_at is .Some(_) && (c.run_id == run || c.run_id is .None || run is .None) {

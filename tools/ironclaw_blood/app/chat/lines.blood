@@ -171,21 +171,22 @@ fn head(c: zlo.chat.Talk, rows: [u64], steps: [u64], live: bool) -> (str, str, b
     (sign, words, false)
 }
 
+priv fn face(s: zlo.State, mut v: ui.View<zlo.Msg>, st: Step, ink: ui.Color, on: ui.Color) {
+    glyph(s, mut v, st.leaf.glyph, st.leaf.running, ink, on)
+    v.row("words", ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+        zlo.kit.line(mut v, s.l, "l", st.leaf.label, label(ink))
+        if !st.leaf.detail.is_empty() { zlo.kit.line_fill(mut v, s.l, "d", st.leaf.detail, label(if st.leaf.failed { s.l.p.danger } else { s.l.p.faint })) }
+    }
+}
+
 /// One step: its glyph, verb and subject on one line, then its opened text.
 fn step(s: zlo.State, mut v: ui.View<zlo.Msg>, no: u64, st: Step, w: f32, on: ui.Color, mut r: zlo.kit.Reader) {
     let l = s.l
     let p = l.p
     let ink = if st.leaf.failed { p.danger } else { p.muted }
     let name = if st.leaf.detail.is_empty() { st.leaf.label.clone() } else { "${st.leaf.label} ${st.leaf.detail}" }
-    let face = { mut v =>
-        glyph(s, mut v, st.leaf.glyph, st.leaf.running, ink, on)
-        v.row("words", ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
-            zlo.kit.line(mut v, l, "l", st.leaf.label, label(ink))
-            if !st.leaf.detail.is_empty() { zlo.kit.line_fill(mut v, l, "d", st.leaf.detail, label(if st.leaf.failed { p.danger } else { p.faint })) }
-        }
-    }
-    if st.can { press(s, mut v, "leaf", name, ROW, .Some(p.hover.on(on)), st.opened, .Chat(.At { no, say: .Toggle { key: "leaf:${st.key}", open: !st.opened } }), face) }
-    else { v.row("leaf", ui.Box { w: .Fill, h: .Fixed { pt: ROW }, gap: GAP, align: .Center }) { mut v => face(mut v) } }
+    if st.can { press(s, mut v, "leaf", name, ROW, .Some(p.hover.on(on)), st.opened, .Chat(.At { no, say: .Toggle { key: "leaf:${st.key}", open: !st.opened } })) { mut v => face(s, mut v, st, ink, on) } }
+    else { v.row("leaf", ui.Box { w: .Fill, h: .Fixed { pt: ROW }, gap: GAP, align: .Center }) { mut v => face(s, mut v, st, ink, on) } }
     if !st.opened || !st.can { return }
     v.col("detail", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: HANG, bottom: 8.0 } }) { mut v =>
         if !st.leaf.body.is_empty() { let _ = zlo.kit.words(mut v, l, "body", st.leaf.body, zlo.kit.Type { pt: 12.0, ink: p.muted, line: 18.0 }, w - HANG, mut r, 20) }

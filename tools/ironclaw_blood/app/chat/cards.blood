@@ -86,13 +86,12 @@ pub fn plates(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, on: ui.Color, w: 
 priv fn plate(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, on: ui.Color, b: Plate, w: f32, tall: bool) {
     let l = s.l
     let p = l.p
-    let wash = { a: f32 => zlo.kit.tint(on, p.text, a) }
     let (rest, over, ink, quiet) = match b.weight {
         .Lit => (p.text, zlo.kit.tint(p.text, p.bg, 0.12), p.bg, zlo.kit.tint(p.text, p.bg, 0.62))
-        .Plain => (wash(0.08), wash(0.13), p.text, p.muted)
-        .Quiet => (ui.Color.clear(), wash(0.08), p.muted, p.faint)
+        .Plain => (zlo.kit.tint(on, p.text, 0.08), zlo.kit.tint(on, p.text, 0.13), p.text, p.muted)
+        .Quiet => (ui.Color.clear(), zlo.kit.tint(on, p.text, 0.08), p.muted, p.faint)
     }
-    let meaning = if b.about.is_empty() { .None } else { Option.Some(zlo.kit.lay(mut v, l, [zlo.kit.Span { text: b.about.clone(), pt: l.rem(12.5), ink: quiet }], w - 26.0, l.rem(18.0))) }
+    let meaning: Option<zlo.kit.Laid> = if b.about.is_empty() { .None } else { .Some(zlo.kit.lay(mut v, l, [zlo.kit.Span { text: b.about.clone(), pt: l.rem(12.5), ink: quiet }], w - 26.0, l.rem(18.0))) }
     let h = if tall { l.rem(19.0) + 16.0 + if meaning is .Some(m) { m.height() } else { 0.0 } } else { std.num.max<f32>(PLATE, l.rem(19.0) + 12.0) }
     let id = v.scope_id().child(key).child("hit")
     let dim = v.style(ui.Style { opacity: if b.dim { 0.4 } else { 1.0 } })
@@ -144,7 +143,7 @@ pub fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, on: ui.Color, e: zl
     let row_h = l.rem(18.0)
     v.row(key, ui.Box { style: st, w: .Fixed { pt: w }, h: .Hug, gap: 8.0, align: .End, pad: ui.Insets { left: 13.0, top: 6.0, right: 6.0, bottom: 6.0 } }) { mut v =>
         v.col("in", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, std.num.max<f32>((SEND - row_h) * 0.5, 0.0)) }) { mut v =>
-            zlo.kit.editor(mut v, l, "text", e, zlo.kit.EditorLook { label: hint, placeholder: hint, width: w - 19.0 - 8.0 - SEND, max_lines: 6, pt: 13.5, line_h: 18.0, disabled: off }, false, say)
+            zlo.kit.editor(mut v, l, "text", e, zlo.kit.EditorLook { label: hint.clone(), placeholder: hint.clone(), width: w - 19.0 - 8.0 - SEND, max_lines: 6, pt: 13.5, line_h: 18.0, disabled: off }, false, say)
         }
         if move send is .Some(m) {
             v.stack("send", ui.Box.fixed(SEND, SEND)) { mut v =>

@@ -10,10 +10,12 @@ fn always_keys() -> str { if std.os.target() is .MacOs { "⌥⇧⌘↵" } else {
 /// A card's text split into what is asked for and, where a file is to be written, what would
 /// change in it.
 fn parts_of(headline: str, body: Option<str>) -> (str, str) {
-    let whole = body ?? ""
+    let whole = (body ?? "").clone()
     if !headline.ends_with(" this file?") { return (whole, "") }
     let at = whole.find("\n\n") catch { std.NotFound { .. } => return (whole, "") }
-    (whole[..at].clone(), whole[at + 2..].clone())
+    let asked = whole[..at].clone()
+    let change = whole[at + 2..].clone()
+    (asked, change)
 }
 
 pub fn passages(headline: str, body: Option<str>, reason: Option<str>) -> Vec<zlo.kit.Passage> {
@@ -56,10 +58,9 @@ pub fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, row: zlo.client.trans
                 (false, .Approve { .. }) => "Approved. It goes on in a moment."
             })
             .Open => if kind is .Auth { sign_in(s, mut v, i, run_id, gate_ref, auth, room, under, mut r) } else {
-                let decide = { d: zlo.client.threads.GateDecision => zlo.Msg.Chat(.At { no, say: .Gate(.Decide { run: run_id.clone(), gate_ref: gate_ref.clone(), decision: d }) }) }
-                let all: Vec<zlo.chat.cards.Plate> = [zlo.chat.cards.Plate { label: "Approve", weight: .Lit, keys: approve_keys(), msg: decide(.Approve { always: false }) }]
-                if allow_always { all.push(zlo.chat.cards.Plate { label: "Always allow", keys: always_keys(), msg: decide(.Approve { always: true }) }) }
-                all.push(zlo.chat.cards.Plate { label: "Decline", msg: decide(.Decline) })
+                let all: Vec<zlo.chat.cards.Plate> = [zlo.chat.cards.Plate { label: "Approve", weight: .Lit, keys: approve_keys(), msg: decide(no, run_id, gate_ref, .Approve { always: false }) }]
+                if allow_always { all.push(zlo.chat.cards.Plate { label: "Always allow", keys: always_keys(), msg: decide(no, run_id, gate_ref, .Approve { always: true }) }) }
+                all.push(zlo.chat.cards.Plate { label: "Decline", msg: decide(no, run_id, gate_ref, .Decline) })
                 // "No, do X instead" explains a rejected call; other gates have no call to explain.
                 if kind is .Approval {
                     let field = zlo.chat.cards.line_id(v.scope_id(), "why-line")
@@ -78,6 +79,9 @@ pub fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, row: zlo.client.trans
     v.describe(0, if kind is .Auth { "Sign-in" } else if kind is .Approval { "Approval" } else { "Question" })
 }
 
+priv fn gate(no: u64, move m: zlo.chat.gates.Say) -> zlo.Msg { .Chat(.At { no, say: .Gate(move m) }) }
+priv fn decide(no: u64, run: str, gate_ref: str, decision: zlo.client.threads.GateDecision) -> zlo.Msg { gate(no, .Decide { run: run.clone(), gate_ref: gate_ref.clone(), decision }) }
+
 /// A sign-in by what its challenge asks for, and "Not now", which declines it: the run goes on
 /// without.
 priv fn sign_in(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, run: str, gate_ref: str, auth: Option<zlo.client.transcript.AuthCard>, w: f32, on: ui.Color, mut r: zlo.kit.Reader) {
@@ -85,7 +89,6 @@ priv fn sign_in(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, run: str, gate_re
     let p = l.p
     let c = s.chat.talks[i]
     let no = c.no
-    let gate = { m: zlo.chat.gates.Say => zlo.Msg.Chat(.At { no, say: .Gate(m.clone()) }) }
     let buttons: Vec<zlo.chat.cards.Plate> = []
     let note = ""
     let code = ""
@@ -94,27 +97,27 @@ priv fn sign_in(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, run: str, gate_re
         .None => note = "Finish this sign-in from the browser (sidebar, Open in browser)."
         .Some(card) => match card.challenge {
             .OAuth { url } => if url is .Some(_) {
-                buttons.push(zlo.chat.cards.Plate { label: "Sign in", weight: .Lit, msg: gate(.SignIn { gate_ref: gate_ref.clone() }) })
+                buttons.push(zlo.chat.cards.Plate { label: "Sign in", weight: .Lit, msg: gate(no, .SignIn { gate_ref: gate_ref.clone() }) })
                 note = "Opens in your browser. This card clears once you finish there."
             } else { note = "This install can't offer a sign-in link. Set the extension up in Settings, or cancel." }
             .ManualToken { placeholder, submit_label } => if card.provider is .Some(_) {
-                token = .Some((placeholder ?? "Paste the token or key", submit_label ?? "Connect", card.account_label.clone()))
+                token = .Some(((placeholder ?? "Paste the token or key").clone(), (submit_label ?? "Connect").clone(), card.account_label.clone()))
             } else { note = "This sign-in doesn't say where the token goes. Set the extension up in Settings, or cancel." }
             .Pairing { code: given, instructions, deep_link } => {
                 note = instructions.clone()
                 code = given.clone()
-                if deep_link is .Some(link) { buttons.push(zlo.chat.cards.Plate { label: "Open link", weight: .Lit, msg: gate(.Open { url: link.clone() }) }) }
+                if deep_link is .Some(link) { buttons.push(zlo.chat.cards.Plate { label: "Open link", weight: .Lit, msg: gate(no, .Open { url: link.clone() }) }) }
             }
             .DeviceLink { instructions, code: given, in_browser } => {
                 note = instructions.clone()
-                code = given ?? ""
+                code = (given ?? "").clone()
                 // The code to scan shows on the web UI's card for this same gate; this app never holds it.
-                if in_browser { buttons.push(zlo.chat.cards.Plate { label: "Show the code in the browser", weight: .Lit, msg: gate(.InBrowser) }) }
+                if in_browser { buttons.push(zlo.chat.cards.Plate { label: "Show the code in the browser", weight: .Lit, msg: gate(no, .InBrowser) }) }
             }
             .Other => note = "Finish this sign-in from the browser (sidebar, Open in browser)."
         }
     }
-    buttons.push(zlo.chat.cards.Plate { label: "Not now", tip: "The agent goes on without this sign-in", msg: gate(.PasteDrop { run: run.clone(), gate_ref: gate_ref.clone() }) })
+    buttons.push(zlo.chat.cards.Plate { label: "Not now", tip: "The agent goes on without this sign-in", msg: gate(no, .PasteDrop { run: run.clone(), gate_ref: gate_ref.clone() }) })
     v.col("sign", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
         let off = zlo.kit.Reader.off()
         if !note.is_empty() { let _ = zlo.kit.words(mut v, l, "note", note, zlo.chat.cards.about(p), w, mut off) }
@@ -123,15 +126,14 @@ priv fn sign_in(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, run: str, gate_re
             let (hint, send, account) = t
             let to = zlo.client.auth.TokenGate {
                 thread_id: c.thread_id.clone(), run_id: run.clone(), gate_ref: gate_ref.clone(), account_label: account
-                provider: if auth is .Some(card) { card.provider ?? "" } else { "" }
+                provider: if auth is .Some(card) { (card.provider ?? "").clone() } else { "" }
             }
             v.row("token", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                 let input = zlo.kit.plain.Input { hint, on: .Some(on) }
-                let change = { move ch => gate(.Paste { run: run.clone(), gate_ref: gate_ref.clone(), change: ch }) }
                 if c.gates.token is .Some(e) && e.run == run && e.gate_ref == gate_ref {
-                    zlo.kit.secret.field(mut v, l, "in", input, e.input, .Some(gate(.PasteSend { gate: to.clone() })), change)
-                } else { zlo.kit.secret.field(mut v, l, "in", input, zlo.kit.secret.Secret.new(), .None, change) }
-                v.col("go", ui.Box { w: .Hug, h: .Hug }) { mut v => zlo.chat.cards.plates(s, mut v, "p", on, 140.0, [zlo.chat.cards.Plate { label: send, weight: .Lit, msg: gate(.PasteSend { gate: to }) }]) }
+                    zlo.kit.secret.field(mut v, l, "in", input, e.input, .Some(gate(no, .PasteSend { gate: to.clone() })), { move ch => gate(no, .Paste { run: run.clone(), gate_ref: gate_ref.clone(), change: ch }) })
+                } else { zlo.kit.secret.field(mut v, l, "in", input, zlo.kit.secret.Secret.new(), .None, { move ch => gate(no, .Paste { run: run.clone(), gate_ref: gate_ref.clone(), change: ch }) }) }
+                v.col("go", ui.Box { w: .Hug, h: .Hug }) { mut v => zlo.chat.cards.plates(s, mut v, "p", on, 140.0, [zlo.chat.cards.Plate { label: send, weight: .Lit, msg: gate(no, .PasteSend { gate: to }) }]) }
             }
         }
         zlo.chat.cards.plates(s, mut v, "answers", on, w, buttons)
