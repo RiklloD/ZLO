@@ -30,6 +30,7 @@ pub mod attention_marks;
 mod child_settle;
 pub mod cli_approvals;
 mod code_changes;
+mod code_undo;
 mod console;
 pub mod context_report;
 pub mod delegation;

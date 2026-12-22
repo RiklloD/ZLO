@@ -7,11 +7,11 @@ use rune::{Cursor, El, TextStyle, Tx, col, icon, row, text};
 use rune_kit::Kit;
 use rune_kit::diff::{DiffLook, DiffMode, DiffState, DiffView, LineRange, Side};
 use zlo_client::mission::{CodeChange, MapProject, MapProjectState};
-use zlo_client::repo_calls::GitDiffScope;
+use zlo_client::repo_calls::{GitDiffScope, ThreadGitAction};
 
 use super::model::NodeId;
 use super::reader::{self, Page, Subject};
-use super::{live, notice, optics};
+use super::{live, notice, optics, phrase};
 use crate::chat::side::ui;
 use crate::icons;
 use crate::state::State;
@@ -60,13 +60,18 @@ fn thousands(n: u32) -> String {
     out
 }
 
-/// "6 files changed", and "+120 −40".
+/// "6 files changed", and "+120 −40", or that it was undone since.
 fn words(change: CodeChange) -> (String, String) {
     let files = match change.files {
         1 => "1 file changed".to_string(),
         n => format!("{} files changed", thousands(n)),
     };
-    (files, lines(change.added, change.removed))
+    let since = if change.undone {
+        "undone".to_string()
+    } else {
+        lines(change.added, change.removed)
+    };
+    (files, since)
 }
 
 fn lines(added: u32, removed: u32) -> String {
@@ -146,6 +151,77 @@ pub(super) fn open(s: &mut State, thread: &str, change: CodeChange, tx: &mut Tx)
     );
 }
 
+/// Take back what `thread` changed, or put it back: where the work is, all of
+/// it or nothing. The page says how it is now.
+fn undo(s: &mut State, thread: &str, change: CodeChange, tx: &mut Tx) {
+    let who = live::runs_on(s, thread);
+    let (asked, thread) = (thread.to_string(), thread.to_string());
+    let again = change.undone;
+    if s.fixture {
+        return undone(s, &thread, !again, tx);
+    }
+    live::ask(
+        s,
+        &who,
+        move |c| async move {
+            let action = ThreadGitAction::UndoResult { again };
+            c.thread_git_change(&asked, &action).await
+        },
+        move |s, got, tx| match got {
+            Ok(done) => {
+                undone(s, &thread, !again, tx);
+                notice(s, done.note.unwrap_or_default(), tx);
+            }
+            Err(error) => notice(s, phrase::refusal(&error), tx),
+        },
+    );
+}
+
+/// Every place that tells of `thread`'s change says whether it was undone.
+pub(super) fn undone(s: &mut State, thread: &str, undone: bool, tx: &mut Tx) {
+    tx.animated();
+    let mut say = |change: &mut Option<CodeChange>| {
+        if let Some(change) = change {
+            change.undone = undone;
+        }
+    };
+    let m = &mut s.mission;
+    let all = m.store.map.profiles.iter_mut();
+    for project in all.flat_map(|p| p.projects.iter_mut().chain(&mut p.parked_projects)) {
+        if project.lead_thread_id == thread {
+            say(&mut project.changed);
+        }
+        let tasks = project.tasks.iter_mut();
+        tasks
+            .filter(|t| t.thread_id == thread)
+            .for_each(|t| say(&mut t.changed));
+    }
+    let rows = m.ledger.iter_mut().flat_map(|l| &mut l.rows);
+    rows.filter(|r| r.thread_id == thread)
+        .for_each(|r| say(&mut r.changed));
+    if let Some(reading) = m.reading.as_mut().filter(|r| r.thread == thread)
+        && let Subject::Change(change) = &mut reading.subject
+    {
+        change.undone = undone;
+    }
+}
+
+/// What can be done about the change that is read. Of a long one only the
+/// start was kept: nothing to take back.
+pub(super) fn act(s: &State, thread: &str, change: CodeChange) -> Option<El> {
+    let whole = matches!(&s.mission.reading.as_ref()?.page, Page::Change(_, false));
+    let words = if change.undone {
+        "Put it back"
+    } else {
+        "Undo this change"
+    };
+    let thread = thread.to_string();
+    whole.then(|| {
+        super::pane::word(s, "mc-change-undo", words)
+            .on_press(move |s: &mut State, tx: &mut Tx| undo(s, &thread, change, tx))
+    })
+}
+
 /// A patch as it is read.
 pub(super) fn page_of(patch: &str, cut: bool) -> Page {
     let mut diff = DiffState::new(rune_kit::diff::parse(patch));
@@ -212,7 +288,8 @@ pub(super) fn point(s: &mut State, range: LineRange, tx: &mut Tx) {
 /// What stands where a document has its name.
 pub(super) fn title(change: CodeChange) -> String {
     let (files, lines) = words(change);
-    format!("{files}  {lines}").trim_end().to_string()
+    let between = if change.undone { ", " } else { "  " };
+    format!("{files}{between}{lines}").trim_end().to_string()
 }
 
 /// What to know before reading it.
@@ -226,6 +303,11 @@ fn notes(s: &State, change: CodeChange, cut: bool) -> Vec<El> {
             .wrap()
     };
     let mut out = Vec::new();
+    if change.undone {
+        out.push(note(
+            "You took this back. The files are as they were before it.",
+        ));
+    }
     if change.mixed {
         out.push(note(
             "Another agent worked in this folder at the same time. Some of this may be its work.",
@@ -338,6 +420,8 @@ pub(super) fn view(s: &State, change: CodeChange, diff: &DiffState, cut: bool, k
                 .look(look)
                 .on_comment(point)
                 .build(s, k)
+                // What is no more is read as such.
+                .opacity(if change.undone { 0.5 } else { 1. })
                 .grow(1.)
                 .min_h(0.),
         )
@@ -394,12 +478,19 @@ mod tests {
                 added,
                 removed,
                 mixed,
+                undone: false,
             })
         };
         assert_eq!(say(6, 120, 40), "6 files changed  +120 \u{2212}40");
         assert_eq!(say(1, 1_204, 0), "1 file changed  +1,204");
         assert_eq!(say(1_000, 0, 12), "1,000 files changed  \u{2212}12");
         assert_eq!(say(2, 0, 0), "2 files changed");
+        let undone = CodeChange {
+            files: 2,
+            undone: true,
+            ..CodeChange::default()
+        };
+        assert_eq!(title(undone), "2 files changed, undone");
         assert_eq!(thousands(1_234_567), "1,234,567");
     }
 }

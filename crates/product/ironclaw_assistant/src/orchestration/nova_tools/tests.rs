@@ -291,6 +291,7 @@ impl House {
             added: 120,
             removed: 40,
             mixed,
+            undone: false,
         };
         let patch = ironclaw_product_contracts::thread_repo::GitPatchView {
             patch: "diff --git a/src/parser.rs b/src/parser.rs\n@@ -1 +1 @@\n-stop();\n+skip();\n"

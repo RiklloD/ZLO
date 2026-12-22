@@ -8,7 +8,8 @@
 //! touched while the agent begins), and the new files that were there. When
 //! the turn ends, what differs is written down as a patch. It is kept with
 //! the turn, so it can still be read once the folder has gone on, the branch
-//! was merged or the worktree is gone. Rows are never deleted.
+//! was merged or the worktree is gone. Rows are never deleted; a change the person
+//! takes back (`crate::code_undo`) stays, and says so.
 //!
 //! Commits that were only fetched, merged fast-forward or checked out during
 //! the turn are not its work: the comparison then starts at the newest commit
@@ -53,6 +54,7 @@ CREATE TABLE IF NOT EXISTS orch_code_changes (
   created_at INTEGER NOT NULL,
   cut INTEGER NOT NULL,
   patch TEXT NOT NULL,
+  undone_at INTEGER,
   PRIMARY KEY (thread_id, run_id)
 );
 "#;
@@ -261,6 +263,7 @@ impl Repo<'_> {
             added,
             removed,
             mixed: base.mixed,
+            undone: false,
         };
         Ok(Some((change, GitPatchView { patch, truncated })))
     }
@@ -379,6 +382,13 @@ impl Engine {
                 watch.settling.remove(&thread.thread_id);
             }
         });
+    }
+
+    /// Whether a turn is at work in the repository at `root`.
+    pub(crate) fn is_worked_in(&self, root: &Path) -> bool {
+        let watch = self.code_watch();
+        let mut turns = watch.turns.values();
+        turns.any(|turn| matches!(turn, Watched::Known(base) if base.root == root))
     }
 
     /// Wait until what the last turn of `thread` changed is written down,

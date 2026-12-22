@@ -345,6 +345,7 @@ async fn what_a_result_made_is_on_the_map_and_in_the_history() {
         added: 120,
         removed: 40,
         mixed: false,
+        undone: false,
     };
     for (id, run) in [("fresh", "run-fresh"), ("bare", "an older run")] {
         let (id, patch) = (ThreadId::new(id).unwrap(), Default::default());

@@ -756,6 +756,9 @@ impl Engine {
                 ));
             }
             ThreadGitAction::KeepTurn {} => self.set_checkpoint(id, None)?,
+            ThreadGitAction::UndoResult { again } => {
+                note = Some(self.undo_result(thread, &repo, again).await?);
+            }
         }
         let cp = self.checkpoint_of(id, &repo.root)?;
         to_value(&GitChangeResult {

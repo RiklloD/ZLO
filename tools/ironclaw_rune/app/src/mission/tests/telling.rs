@@ -138,6 +138,7 @@ fn a_document_opens_from_the_notification_of_its_result() {
                 added: 24,
                 removed: 7,
                 mixed: false,
+                undone: false,
             });
         });
         let [post] = posted(&rt) else {

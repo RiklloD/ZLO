@@ -1,7 +1,7 @@
 //! A thread's repository and console on the backend's machine, for a client
 //! on another computer (ZLO remote environments, phase 7): git status,
-//! diffs, history, stage/unstage/discard and the last turn's undo, plus one
-//! console command at a time in the thread's folder.
+//! diffs, history, stage/unstage/discard and undo, plus one console command
+//! at a time in the thread's folder.
 //!
 //! Operator-only. The repository is always the one the thread works in on
 //! the backend (its worktree, its profile's folder, or its runtime's
@@ -21,8 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::descriptors::{ProductSurfaceCommandDescriptor, ProductView};
 
-/// Bytes of patch text one diff or commit view returns; the rest is cut at
-/// a line boundary and `truncated` is set.
+/// Bytes of patch text one view returns, cut at a line boundary.
 pub const GIT_PATCH_MAX_BYTES: usize = 2 * 1024 * 1024;
 /// Changed paths one status view lists.
 pub const GIT_STATUS_MAX_ENTRIES: usize = 2_000;
@@ -114,6 +113,11 @@ pub enum ThreadGitAction {
     UndoTurn {},
     /// Forget the checkpoint (the last turn's changes are kept).
     KeepTurn {},
+    /// Take back what the latest result changed ([`GitDiffScope::Result`]),
+    /// or put it back `again`: all of it, or nothing.
+    UndoResult {
+        again: bool,
+    },
 }
 
 /// Unknown fields are refused by the flattened enum.
@@ -209,8 +213,7 @@ pub struct ThreadConsoleQuery {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ThreadConsoleAction {
-    /// Run `command` with `sh -c` in the thread's folder. Refused while
-    /// another command of the thread runs.
+    /// Run `command` with `sh -c` in the thread's folder, one at a time.
     Start { command: String },
     /// Kill the running command and everything it started.
     Cancel {},

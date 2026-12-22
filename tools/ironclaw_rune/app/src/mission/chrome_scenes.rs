@@ -210,6 +210,7 @@ pub fn with_change(s: &mut State) {
                 added: 24,
                 removed: 7,
                 mixed: false,
+                undone: false,
             });
         }
     }
@@ -231,6 +232,11 @@ pub fn change(s: &mut State) {
         reading.page = super::changes::page_of(CHANGE, false);
     }
     s.mission.rig.still();
+}
+
+/// `mission-change-undone`: the same, taken back.
+pub fn undone(s: &mut State) {
+    super::changes::undone(s, "thesis-ch3", true, &mut rune::Tx::default());
 }
 
 /// `mission-table`: a table one wrote, as rows and columns.

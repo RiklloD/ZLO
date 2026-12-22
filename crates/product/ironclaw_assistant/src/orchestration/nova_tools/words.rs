@@ -15,16 +15,23 @@ pub(super) fn file_names(files: &[MadeFile]) -> String {
     each.collect::<Vec<_>>().join(", ")
 }
 
-/// "changed 6 files, 120 lines added and 40 removed".
+/// "changed 6 files, 120 lines added and 40 removed", and whether that is
+/// still so.
 pub(super) fn changed_code(change: CodeChange) -> String {
     let CodeChange {
         files,
         added,
         removed,
+        undone,
         ..
     } = change;
     let s = if files == 1 { "" } else { "s" };
-    format!("changed {files} file{s}, {added} lines added and {removed} removed")
+    let since = if undone {
+        "; the person took that back since"
+    } else {
+        ""
+    };
+    format!("changed {files} file{s}, {added} lines added and {removed} removed{since}")
 }
 
 /// `text` as one line of at most `max` characters. Angle and square brackets

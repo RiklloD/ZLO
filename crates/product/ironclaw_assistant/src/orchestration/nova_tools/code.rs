@@ -232,6 +232,7 @@ rename from old name.md\nrename to docs/new name.md\ndiff --git a/.env b/.env\nn
                 added: 3,
                 removed: 1,
                 mixed: false,
+                undone: false,
             },
         }
     }

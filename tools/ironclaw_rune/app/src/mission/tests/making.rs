@@ -170,12 +170,44 @@ fn nova_opens_what_a_result_changed() {
                 added: 1,
                 removed: 1,
                 mixed: false,
+                undone: false,
             });
         }
     });
     assert_eq!(changed(&mut rt, "thesis-ch3"), (true, false));
     let mut rt = runtime(calm);
     assert_eq!(changed(&mut rt, "thesis-ch3"), (false, true));
+}
+
+/// Read and not wanted: one press takes a change back, one puts it back, and
+/// every place that tells of it says how it is.
+#[test]
+fn a_change_that_is_read_is_undone_and_put_back() {
+    let says = |rt: &Runtime<State>, words: &str| {
+        let all = rt.elements();
+        all.iter()
+            .any(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.contains(words)))
+    };
+    let mut rt = runtime(super::super::chrome_scenes::change);
+    assert!(says(&rt, "Undo this change") && !says(&rt, "undone"));
+    rt.click("mc-change-undo");
+    land(&mut rt);
+    assert!(says(&rt, "undone") && says(&rt, "You took this back."));
+    assert!(says(&rt, "Put it back") && !says(&rt, "Undo this change"));
+    let reading = rt.state.mission.reading.as_ref().expect("still read");
+    let thread = reading.thread.clone();
+    let told = |rt: &Runtime<State>| {
+        let store = &rt.state.mission.store;
+        let project = store.locate(&thread).map(|(_, project)| project.clone());
+        let project = project.expect("on the map");
+        let own = (project.lead_thread_id == thread).then_some(project.changed);
+        let task = project.tasks.iter().find(|t| t.thread_id == thread);
+        own.or(task.map(|t| t.changed)).flatten().expect("a change")
+    };
+    assert!(told(&rt).undone);
+    rt.click("mc-change-undo");
+    land(&mut rt);
+    assert!(!told(&rt).undone && says(&rt, "Undo this change"));
 }
 
 /// "Where is that report?": its name, typed in the command menu, opens it,

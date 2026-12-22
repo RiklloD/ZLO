@@ -89,15 +89,17 @@ pub struct MadeFile {
 
 /// What a finished turn changed in the code it works on; the change itself is
 /// read as `GitDiffScope::Result` of its thread.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct CodeChange {
     pub files: u32,
     pub added: u32,
     pub removed: u32,
-    /// Another turn worked in the same folder meanwhile: some of it may be
-    /// that one's.
+    /// Another turn worked in the same folder meanwhile: some may be its.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mixed: bool,
+    /// The person took it back since.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub undone: bool,
 }
 
 /// Static warning indicator when a running turn crosses a tool-call or spend
@@ -708,6 +710,7 @@ mod tests {
                         added: 120,
                         removed: 40,
                         mixed: false,
+                        undone: false,
                     }),
                     live_verb: Some("Running cargo test".into()),
                     working_since: Some(1_700_000_000_000),

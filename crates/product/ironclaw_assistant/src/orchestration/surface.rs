@@ -1107,6 +1107,14 @@ impl ProductSurface for OrchestratedProductSurface {
             super::repo_surface::command(&self.engine, &caller, &operation, request.input.clone())
                 .await
         {
+            let input = &request.input;
+            if input.get("action").and_then(Value::as_str) == Some("undo_result") {
+                // The garden says of a change that it was taken back.
+                let thread = input.get("thread_id").and_then(Value::as_str);
+                let thread = thread.map(str::to_string);
+                self.mission_hints
+                    .notify_caller(&caller, MissionHintKind::Outcome, thread);
+            }
             return Ok(ProductSurfaceInvokeResponse { output: output? });
         }
         if let Some(output) = self

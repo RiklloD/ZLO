@@ -32,6 +32,8 @@ secrecy = { workspace = true }
 hmac = { workspace = true }
 sha2 = { workspace = true }
 subtle = { workspace = true }
+# `code_undo`: the change git is given to take back, readable by its owner only.
+tempfile = { workspace = true }
 thiserror = { workspace = true }
 # `.zlo/worktree.toml`, the project's worktree setup commands.
 toml = { workspace = true }
@@ -44,7 +46,6 @@ uuid = { workspace = true, features = ["v4"] }
 libc = { workspace = true }
 
 [dev-dependencies]
-tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "process", "fs"] }
 
 [lints]

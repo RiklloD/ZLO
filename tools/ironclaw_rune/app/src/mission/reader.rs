@@ -18,8 +18,8 @@ use crate::state::State;
 const MOST: usize = 256 * 1024;
 
 pub struct Reading {
-    thread: String,
-    subject: Subject,
+    pub(super) thread: String,
+    pub(super) subject: Subject,
     pub(super) page: Page,
     /// Its project's sheet was brought along for the field to answer in, and
     /// goes with it.
@@ -333,7 +333,7 @@ pub(super) fn view(s: &State, k: &Kit) -> Option<Face> {
                 move |s: &mut State, tx: &mut Tx| made::open_in_app(s, &thread, &file, tx),
             ))
         }
-        Subject::Change(_) => None,
+        Subject::Change(change) => changes::act(s, &reading.thread, *change),
     };
     // What is wrong with it is said where it is seen.
     let behind = s.mission.sheet.as_ref().and_then(|x| x.thread.as_deref());

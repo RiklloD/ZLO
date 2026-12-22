@@ -53,7 +53,7 @@ pub struct OutcomeRecord {
 /// The columns [`read_outcome`] reads, of an outcome `o` and of what its
 /// turn changed, `c`.
 const COLUMNS: &str = "o.thread_id, o.run_id, o.text, o.source, o.created_at, o.made, \
-     c.files, c.added, c.removed, c.mixed";
+     c.files, c.added, c.removed, c.mixed, c.undone_at";
 const FROM: &str = "FROM orch_outcomes o LEFT JOIN orch_code_changes c \
      ON c.thread_id = o.thread_id AND c.run_id = o.run_id";
 
@@ -145,12 +145,13 @@ fn read_outcome(r: &libsql::Row) -> Result<OutcomeRecord> {
             })?),
             None => None,
         },
-        changed: match (c.oint()?, c.oint()?, c.oint()?, c.oint()?) {
-            (Some(files), Some(added), Some(removed), Some(mixed)) => Some(CodeChange {
+        changed: match (c.oint()?, c.oint()?, c.oint()?, c.oint()?, c.oint()?) {
+            (Some(files), Some(added), Some(removed), Some(mixed), undone_at) => Some(CodeChange {
                 files: count(files),
                 added: count(added),
                 removed: count(removed),
                 mixed: mixed != 0,
+                undone: undone_at.is_some(),
             }),
             _ => None,
         },
