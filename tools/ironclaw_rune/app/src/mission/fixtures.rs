@@ -116,6 +116,7 @@ pub fn profile(id: &str, name: &str, settled: u64, projects: Vec<MapProject>) ->
         display_name: name.into(),
         icon_revision: None,
         section: None,
+        standing: None,
         git_branch: None,
         folder: None,
         last_activity_at: Some(NOW - 5 * MINUTE),

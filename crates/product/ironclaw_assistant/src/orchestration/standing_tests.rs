@@ -1,0 +1,160 @@
+//! Where a profile stands: what the note is written from, and where it shows.
+
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use ironclaw_host_api::ids::ThreadId;
+use ironclaw_orchestrator::model::{ProfileId, now_ms};
+use ironclaw_orchestrator::outcomes::OutcomeRecord;
+use ironclaw_orchestrator::profiles::ProfileOwner;
+use ironclaw_product_contracts::mission::OutcomeSource;
+use ironclaw_product_contracts::profiles::ProfileSettings;
+use ironclaw_product_contracts::surface::{
+    ProductSurface, ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceInvokeRequest,
+    ProductSurfaceInvokeResponse, ProductSurfaceQueryPage, ProductSurfaceQueryRequest,
+    ProductSurfaceStreamRequest, ProductSurfaceStreamResponse,
+};
+use ironclaw_product_contracts::task_models::{TASK_COMPLETE_COMMAND_ID, TaskCompletionRequest};
+use serde_json::json;
+
+use super::mission_tests::{query_map, scope, setup};
+use super::standing::Standings;
+use super::surface::OrchestratedProductSurface;
+
+/// The surface with a background model that answers `answer`.
+struct WithModel {
+    inner: Arc<OrchestratedProductSurface>,
+    answer: Mutex<Option<String>>,
+    asked: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl ProductSurface for WithModel {
+    async fn invoke(
+        &self,
+        caller: ProductSurfaceCaller,
+        request: ProductSurfaceInvokeRequest,
+    ) -> Result<ProductSurfaceInvokeResponse, ProductSurfaceError> {
+        if request.operation_id.as_str() != TASK_COMPLETE_COMMAND_ID {
+            return self.inner.invoke(caller, request).await;
+        }
+        let ask: TaskCompletionRequest = serde_json::from_value(request.input).unwrap();
+        self.asked.lock().unwrap().push(ask.prompt);
+        let text = self.answer.lock().unwrap().clone();
+        Ok(ProductSurfaceInvokeResponse {
+            output: json!({ "text": text }),
+        })
+    }
+
+    async fn query(
+        &self,
+        caller: ProductSurfaceCaller,
+        request: ProductSurfaceQueryRequest,
+    ) -> Result<ProductSurfaceQueryPage, ProductSurfaceError> {
+        self.inner.query(caller, request).await
+    }
+
+    async fn stream_events(
+        &self,
+        caller: ProductSurfaceCaller,
+        request: ProductSurfaceStreamRequest,
+    ) -> Result<ProductSurfaceStreamResponse, ProductSurfaceError> {
+        self.inner.stream_events(caller, request).await
+    }
+}
+
+#[tokio::test]
+async fn a_profile_says_where_it_stands_from_what_came_of_its_work() {
+    let (_dir, _db, engine, _catalog, hints, surface) = setup().await;
+    let store = engine.store();
+    let owner = ProfileOwner::from(&scope());
+    let thesis = ProfileId::new("thesis").unwrap();
+    let settings = ProfileSettings {
+        display_name: "Thesis".into(),
+        about: Some("Energy in older buildings".into()),
+        ..ProfileSettings::default()
+    };
+    store
+        .create_profile(&owner, &thesis, &settings)
+        .await
+        .unwrap();
+    for (id, text) in [("draft", "Chapter 3 is drafted."), ("data", "")] {
+        let id = ThreadId::new(id).unwrap();
+        engine.ensure_thread(&id, &scope(), None).await.unwrap();
+        store.set_thread_profile(&id, &thesis).await.unwrap();
+        if text.is_empty() {
+            store
+                .set_turn_running(&id, Some("r2"), now_ms())
+                .await
+                .unwrap();
+            continue;
+        }
+        let outcome = OutcomeRecord {
+            thread_id: id,
+            run_id: "r1".into(),
+            text: text.into(),
+            source: OutcomeSource::TaskModel,
+            created_at: now_ms(),
+            made: None,
+            changed: None,
+        };
+        assert!(store.record_outcome(&outcome).await.unwrap());
+    }
+
+    let surface = Arc::new(surface);
+    let model = Arc::new(WithModel {
+        inner: Arc::clone(&surface),
+        answer: Mutex::new(None),
+        asked: Mutex::default(),
+    });
+    let shared: Arc<dyn ProductSurface> = model.clone();
+    let notes = Standings::new(
+        Arc::downgrade(&engine),
+        Arc::downgrade(&shared),
+        Some(hints),
+    );
+    // No model for it: nothing is said, and nothing made up.
+    assert!(!notes.write(&owner, &thesis).await.unwrap());
+    assert_eq!(
+        query_map(&surface)
+            .await
+            .profiles
+            .iter()
+            .filter(|p| p.standing.is_some())
+            .count(),
+        0
+    );
+
+    let answer = "Stands: Chapter 3 is drafted; the data is being checked.\nNext: Draw the figures";
+    *model.answer.lock().unwrap() = Some(answer.into());
+    assert_eq!(notes.fill_in().await, 1);
+    let asked = model.asked.lock().unwrap().last().cloned().unwrap();
+    for part in [
+        "Thesis: Energy in older buildings",
+        "Chapter 3 is drafted.",
+        "Under way now",
+    ] {
+        assert!(asked.contains(part), "{part} in {asked}");
+    }
+    let map = query_map(&surface).await;
+    let seat = map
+        .profiles
+        .iter()
+        .find(|p| p.profile_id == "thesis")
+        .unwrap();
+    let stands = seat.standing.clone().unwrap();
+    assert_eq!(
+        stands.text,
+        "Chapter 3 is drafted; the data is being checked."
+    );
+    assert_eq!(stands.next, ["Draw the figures"]);
+    assert_eq!(notes.fill_in().await, 0, "it is not behind any more");
+
+    // The note before is what the next one starts from.
+    assert!(notes.write(&owner, &thesis).await.unwrap());
+    let asked = model.asked.lock().unwrap().last().cloned().unwrap();
+    assert!(
+        asked.contains("<note_before") && asked.contains("being checked."),
+        "{asked}"
+    );
+}

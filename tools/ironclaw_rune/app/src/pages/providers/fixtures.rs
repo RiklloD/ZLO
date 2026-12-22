@@ -127,11 +127,7 @@ fn base(s: &mut State) {
             model: "claude-haiku-5-5".into(),
             effort: None,
         }),
-        outcomes: Some(TaskModelChoice {
-            provider_id: "anthropic".into(),
-            model: "claude-haiku-5-5".into(),
-            effort: None,
-        }),
+        ..Default::default()
     });
     p.catalog_thread = Some("t1".into());
     p.picker = Some(PickerPrefs::default());

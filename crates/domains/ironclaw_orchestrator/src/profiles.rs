@@ -77,7 +77,7 @@ const MAX_ENTRY_BYTES: usize = 200;
 const MAX_TEXT_BYTES: usize = 4096;
 
 /// Profiles belong to a user, across that user's agents and projects.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ProfileOwner {
     pub tenant_id: TenantId,
     pub user_id: UserId,

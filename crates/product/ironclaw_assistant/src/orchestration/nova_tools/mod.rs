@@ -23,12 +23,12 @@ mod code;
 mod desk;
 mod desk_changes;
 mod desk_reads;
-mod digest;
+pub(super) mod digest;
 mod garden;
 mod kept;
 mod routines;
 mod tools;
-mod words;
+pub(super) mod words;
 
 use std::sync::{Arc, Mutex as StdMutex, PoisonError, Weak};
 

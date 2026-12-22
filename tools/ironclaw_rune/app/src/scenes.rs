@@ -391,6 +391,8 @@ pub const SCENES: &[Scene] = &[
         light_theme(s);
     }),
     ("mission-rest-point", nova_fixtures::rest_point),
+    ("mission-stands", nova_fixtures::stands),
+    ("mission-stands-point", nova_fixtures::stands_point),
     ("mission-rest-still", nova_fixtures::rest_still),
     ("mission-rest-next", nova_fixtures::rest_next),
     ("mission-first-day", |s| {

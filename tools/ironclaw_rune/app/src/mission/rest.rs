@@ -366,7 +366,10 @@ fn pointed(s: &State) -> Option<(String, Sentence)> {
             [] if profile.projects.is_empty() && profile.settled_count == 0 => {
                 format!("{name} has nothing to do yet.")
             }
-            [] => format!("Nothing is running in {name}."),
+            [] => match &profile.standing {
+                Some(standing) => format!("{name}: {}", words::told(&standing.text).0),
+                None => format!("Nothing is running in {name}."),
+            },
             [(one, Some(doing))] => format!("{name} is working on {one}. {doing}."),
             [(one, None)] => format!("{name} is working on {one}."),
             [(one, _), rest @ ..] => {
@@ -705,12 +708,36 @@ pub(super) fn height(s: &State, width: f32) -> f32 {
     phrase::lines(&words, &font, width) as f32 * font.line_height
 }
 
-/// The profile the person stands before, in its own terms: what it is for,
-/// then where it works and when it last did.
-fn introduction(s: &State) -> Option<(Option<String>, String)> {
+/// What is said of the profile the person stands before.
+struct Intro {
+    /// Where it stands, else what it is for.
+    lead: Option<String>,
+    under: String,
+    /// What could come next: a press writes it on the line, to be sent.
+    next: Vec<String>,
+}
+
+/// The profile the person stands before, in its own terms: where it stands
+/// and what could come next, else what it is for, where it works and when it
+/// last did.
+fn introduction(s: &State) -> Option<Intro> {
     let at = s.mission.focus.as_deref()?;
     let mut profiles = s.mission.store.map.profiles.iter();
     let profile = profiles.find(|p| p.profile_id == at)?;
+    let now = s.mission.now_ms();
+    if let Some(standing) = &profile.standing {
+        let known = |step: &String| {
+            let mut all = profile.projects.iter();
+            all.any(|p| p.title.eq_ignore_ascii_case(step))
+        };
+        let most = if s.mission.size[1] < nova::LOW { 1 } else { 3 };
+        let next = standing.next.iter().filter(|step| !known(step));
+        return Some(Intro {
+            lead: Some(standing.text.clone()),
+            under: format!("Written {}.", words::while_ago(standing.written_at, now)),
+            next: next.take(most).cloned().collect(),
+        });
+    }
     let about = profile.about.as_deref().map(str::trim);
     let about = about.filter(|line| !line.is_empty()).map(str::to_string);
     let mut under = Vec::new();
@@ -720,7 +747,6 @@ fn introduction(s: &State) -> Option<(Option<String>, String)> {
             None => format!("Works in {folder}."),
         });
     }
-    let now = s.mission.now_ms();
     let busy = s
         .mission
         .sky
@@ -735,7 +761,11 @@ fn introduction(s: &State) -> Option<(Option<String>, String)> {
         }
     }
     let under = under.join(" ");
-    (about.is_some() || !under.is_empty()).then_some((about, under))
+    (about.is_some() || !under.is_empty()).then_some(Intro {
+        lead: about,
+        under,
+        next: Vec::new(),
+    })
 }
 
 /// Whether a linked computer does not answer now.
@@ -766,30 +796,42 @@ fn workplace(folder: &str) -> Option<String> {
 
 /// How tall [`introduce`]'s lines stand.
 pub(super) fn introduction_height(s: &State, width: f32) -> f32 {
-    let Some((about, _)) = introduction(s) else {
+    let Some(intro) = introduction(s) else {
         return 0.;
     };
     let font = optics::lead();
-    let about = about.map_or(0., |line| {
+    let lead = intro.lead.map_or(0., |line| {
         phrase::lines(&line, &font, width) as f32 * font.line_height + INTRO_GAP
     });
-    about + optics::line().line_height
+    let next = match intro.next.len() {
+        0 => 0.,
+        n => INTRO_GAP + n as f32 * STEP_H,
+    };
+    lead + optics::line().line_height + next
 }
 
-/// Between what a profile is for and where it works.
+/// Between where a profile stands and what is under it.
 const INTRO_GAP: f32 = 5.;
+const STEP_H: f32 = 28.;
 
 fn introduce(s: &State, width: f32) -> Option<El> {
     let p = &s.palette;
-    let (about, under) = introduction(s)?;
+    let intro = introduction(s)?;
     let font = optics::lead();
+    let steps = (!intro.next.is_empty()).then(|| {
+        // One under the other from the same edge.
+        col()
+            .items_start()
+            .max_w(width)
+            .children(intro.next.into_iter().map(|step| next_step(s, step)))
+    });
     Some(
         col()
             .key("mc-intro")
             .items_center()
             .gap(INTRO_GAP)
             .max_w(width)
-            .children(about.map(|line| {
+            .children(intro.lead.map(|line| {
                 let measure = phrase::balanced(&line, &font, width);
                 text(line)
                     .key("mc-intro-about")
@@ -800,15 +842,60 @@ fn introduce(s: &State, width: f32) -> Option<El> {
                     .wrap()
             }))
             .child(
-                text(under)
+                text(intro.under)
                     .key("mc-intro-under")
                     .font(optics::line())
                     .color(p.text_muted)
                     .max_w(width)
                     .truncate(),
             )
+            .children(steps)
             .transition(Transition::opacity()),
     )
+}
+
+/// One thing that could come next. A press writes it on the line, addressed
+/// to this profile: `Enter` gives it, and the person may say it better first.
+fn next_step(s: &State, step: String) -> El {
+    let p = &s.palette;
+    let words = step.clone();
+    row()
+        .key(format!("mc-next-{step}"))
+        .h(STEP_H)
+        .px(10.)
+        .gap(7.)
+        .center_y()
+        .radius(optics::CONTROL_RADIUS)
+        .hover_group()
+        .hover_fill(optics::wash(p))
+        .press_scale(crate::design::motion::press())
+        .role("button")
+        .cursor(rune::Cursor::Pointer)
+        .label(format!("Give it this: {step}"))
+        .child(
+            rune::icon(&crate::icons::PLUS, 13.)
+                .color(p.text_faint)
+                .group_color(p.text),
+        )
+        .child(
+            text(step)
+                .font(optics::word())
+                .color(p.text_muted)
+                .group_color(p.text)
+                .truncate(),
+        )
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            tx.animated();
+            let line = &mut s.mission.bar.input;
+            if line.text.trim().is_empty() {
+                line.replace_text(&words);
+                bar::focus(s, "");
+            } else {
+                // What is being written stays, with this after it.
+                let more = format!("\n{words}");
+                bar::focus(s, &more);
+            }
+        })
 }
 
 /// The resting caption, top line first. `passing` is a line that takes the

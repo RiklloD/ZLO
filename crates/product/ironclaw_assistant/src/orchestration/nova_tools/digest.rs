@@ -402,6 +402,8 @@ impl Page<'_> {
         struct Seat {
             name: String,
             purpose: Option<String>,
+            /// Where it stands, and since when.
+            stands: Option<(Millis, String)>,
             private: bool,
             on: Vec<String>,
             open: usize,
@@ -425,6 +427,7 @@ impl Page<'_> {
                     Seat {
                         name: line(&p.display_name, 40),
                         purpose: None,
+                        stands: None,
                         private: false,
                         on: Vec::new(),
                         open: 0,
@@ -437,6 +440,9 @@ impl Page<'_> {
                     .take()
                     .or_else(|| state.purposes.get(&p.profile_id).cloned());
                 seat.private |= p.private_to_nova;
+                let stands = p.standing.as_ref();
+                let stands = stands.map(|x| (x.written_at, x.text.clone()));
+                seat.stands = seat.stands.take().max(stands);
                 seat.on.push(line(&computer.label, 40));
                 seat.open += p.projects.len();
                 let opened = p.projects.iter().chain(&p.parked_projects);
@@ -480,6 +486,9 @@ impl Page<'_> {
             }
             if seat.private {
                 text.push_str(" Private: its work is not shown to you.");
+            } else if let Some((at, stands)) = &seat.stands {
+                let when = ago(*at, self.now);
+                text.push_str(&format!(" Where it stood {when}: {}", line(stands, chars)));
             }
             if seat.open > 0 {
                 text.push_str(&format!(" {} out", seat.open));
@@ -499,7 +508,7 @@ impl Page<'_> {
     }
 }
 
-pub(super) fn is_working(project: &MapProject) -> bool {
+pub(in crate::orchestration) fn is_working(project: &MapProject) -> bool {
     matches!(
         project.state,
         MapProjectState::Open | MapProjectState::Planning

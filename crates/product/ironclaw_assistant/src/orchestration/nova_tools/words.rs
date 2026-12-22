@@ -94,7 +94,7 @@ pub(super) fn span(ms: Millis) -> String {
 }
 
 /// [`span`] since `at`, as `… ago`.
-pub(super) fn ago(at: Millis, now: Millis) -> String {
+pub(in crate::orchestration) fn ago(at: Millis, now: Millis) -> String {
     format!("{} ago", span(now - at))
 }
 

@@ -21,7 +21,8 @@ use crate::store::{Result, SCHEMA, Store, s};
 /// 3: the documents a turn handed over (`orch_outcomes.made`).
 /// 4: what a turn changed in the code it works on (`orch_code_changes`).
 /// 5: when the person took it back (`undone_at`).
-pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 5;
+/// 6: where each profile stands (`orch_standings`).
+pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 6;
 
 const SCHEMA_VERSION_KEY: &str = "schema_version";
 
@@ -97,6 +98,7 @@ impl Store {
                 crate::code_changes::CODE_CHANGES_SCHEMA,
                 crate::attention_marks::ATTENTION_MARKS_SCHEMA,
                 crate::mission_reads::MISSION_ORIGINS_SCHEMA,
+                crate::standing::STANDINGS_SCHEMA,
             ] {
                 conn.execute_batch(schema).await?;
             }
@@ -132,8 +134,8 @@ mod tests {
     /// SHA-256 over every `orch_*` object of a new database. A change here is
     /// a schema change: bump [`CURRENT_SCHEMA_VERSION`], then update this.
     const SCHEMA_FINGERPRINT: (i64, &str) = (
-        5,
-        "61c5b9e20d5642161b751d055b9407bdd9432b7a84c733f2a19f0aa4d1787fea",
+        6,
+        "490654299193c980dd4b58b4a546a9df6dae45c4fb1fb9f21998a8c40b5f5c44",
     );
 
     const QUEUE_INDEXES: [&str; 3] = ["orch_queue_position", "orch_queue_seq", "orch_queue_thread"];

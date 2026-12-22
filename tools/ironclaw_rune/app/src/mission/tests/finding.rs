@@ -4,7 +4,9 @@
 use rune::Key;
 use zlo_client::mission::MapTaskState;
 
-use super::super::{command_entries, dense, fixtures, open_from_command, show_section, words};
+use super::super::{
+    command_entries, dense, fixtures, nova_fixtures, open_from_command, show_section, words,
+};
 use super::*;
 
 fn hidden(rt: &Runtime<State>, id: &str) -> bool {
@@ -20,6 +22,42 @@ fn members(rt: &Runtime<State>, section: &str) -> Vec<String> {
         .filter(of)
         .map(|p| p.profile_id.clone())
         .collect()
+}
+
+/// Back at a profile after days, the person reads where it stands, and gives
+/// it what could come next without thinking up the words.
+#[test]
+fn a_planet_says_where_it_stands_and_takes_the_next_step_from_there() {
+    let mut rt = runtime(nova_fixtures::stands);
+    land(&mut rt);
+    let text = |rt: &Runtime<State>, key: &str| {
+        let all = rt.elements();
+        let one = all.iter().find(|e| e.key.as_deref() == Some(key));
+        one.and_then(|e| e.text.clone()).unwrap_or_default()
+    };
+    assert!(text(&rt, "mc-intro-about").starts_with("Chapter 3 is drafted"));
+    assert_eq!(text(&rt, "mc-intro-under"), "Written 25 min ago.");
+    let step = "Draw the three figures of the method chapter";
+    rt.click(&format!("mc-next-{step}"));
+    let bar = &rt.state.mission.bar;
+    assert!(bar.input.focused, "it can be said better first");
+    assert_eq!(bar.input.text, step);
+    let to = crate::mission::bar::address(&rt.state);
+    assert!(matches!(to, crate::mission::bar::Address::Profile { id, .. } if id == "thesis"));
+    // Put aside, a word on the line is not lost to another press.
+    rt.update(|s, _| crate::mission::bar::rest(s));
+    land(&mut rt);
+    rt.click("mc-next-Ask the supervisor for a date in February");
+    let line = &rt.state.mission.bar.input.text;
+    assert_eq!(line.lines().count(), 2, "{line}");
+
+    // Passing over a quiet planet says the same in a line.
+    let rt = runtime(nova_fixtures::stands_point);
+    let said = crate::mission::rest::words(&rt.state);
+    assert!(
+        said.starts_with("Homelab: Backups run every night"),
+        "{said}"
+    );
 }
 
 /// Up close a profile says what it is for and where it works, and its

@@ -423,6 +423,21 @@ pub(in crate::orchestration) async fn mission_map(
         }
     }
 
+    let mut standings: HashMap<String, ProfileStanding> = store
+        .standings(&owner)
+        .await
+        .map_err(map_orch_error)?
+        .into_iter()
+        .map(|note| {
+            let standing = ProfileStanding {
+                text: note.text,
+                next: note.next,
+                written_at: note.written_at,
+            };
+            (note.profile_id.as_str().to_string(), standing)
+        })
+        .collect();
+
     // Prepare profile buckets.
     let mut profile_map: HashMap<String, MapProfile> = HashMap::new();
     for prof in &profiles_list {
@@ -446,6 +461,7 @@ pub(in crate::orchestration) async fn mission_map(
                 icon_revision,
                 section: prof.settings.section.clone(),
                 about: prof.settings.about.clone(),
+                standing: standings.remove(prof.profile_id.as_str()),
                 git_branch,
                 folder,
                 last_activity_at: prof.last_used_at,

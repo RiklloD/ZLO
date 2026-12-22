@@ -46,6 +46,9 @@ mod runtime;
 mod schedule_surface_tests;
 mod schedules;
 mod session_import;
+mod standing;
+#[cfg(test)]
+mod standing_tests;
 mod stitched;
 mod store_skill_files;
 mod surface;

@@ -77,6 +77,7 @@ pub mod schedules;
 pub mod segments;
 pub mod session_imports;
 mod standin_route;
+pub mod standing;
 #[cfg(test)]
 mod steer_tests;
 pub mod steers;

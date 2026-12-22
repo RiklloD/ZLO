@@ -51,6 +51,15 @@ pub fn since(since_ms: i64, now_ms: i64) -> String {
     }
 }
 
+/// How long ago, inside a sentence: "a moment ago", "14 min ago", "yesterday".
+pub fn while_ago(at: i64, now: i64) -> String {
+    match now.saturating_sub(at) / 60_000 {
+        ..=1 => "a moment ago".into(),
+        minutes @ 2..360 => format!("{} ago", span(now - minutes * 60_000, now)),
+        _ => since_day(at, now),
+    }
+}
+
 /// How a task or project stands, in one plain line, and what that means.
 /// `raised` is when it began to wait on the person.
 pub struct Standing {

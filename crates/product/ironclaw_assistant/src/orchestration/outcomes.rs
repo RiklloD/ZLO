@@ -38,6 +38,7 @@ use serde::Deserialize;
 
 use super::made::Places;
 use super::runtime::IRONCLAW_RUNTIME_ID;
+use super::standing::Standings;
 use super::workspace::WorkspaceFolders;
 use crate::mission_hints::MissionHintBus;
 use crate::reborn_services::TIMELINE_VIEW;
@@ -155,6 +156,8 @@ pub(super) struct OutcomeGenerator {
     workspace: Arc<dyn WorkspaceFolders>,
     running: StdMutex<HashMap<ThreadId, bool>>,
     mission_hints: Option<Arc<MissionHintBus>>,
+    /// Told of everything that ended with a word on it.
+    standings: Arc<Standings>,
 }
 
 impl OutcomeGenerator {
@@ -164,9 +167,12 @@ impl OutcomeGenerator {
         workspace: Arc<dyn WorkspaceFolders>,
         mission_hints: Option<Arc<MissionHintBus>>,
     ) -> Self {
+        let hints = mission_hints.clone();
+        let standings = Standings::new(engine.clone(), surface.clone(), hints);
         Self {
             engine,
             surface,
+            standings,
             workspace,
             running: StdMutex::new(HashMap::new()),
             mission_hints,
@@ -191,6 +197,7 @@ impl OutcomeGenerator {
             loop {
                 match generator.generate_if_needed(&thread, Writer::Model).await {
                     Ok(true) => {
+                        generator.standings.ended(&thread);
                         if let Some(hints) = &generator.mission_hints {
                             hints.notify_kind(
                                 thread.scope.tenant_id.clone(),
@@ -600,6 +607,8 @@ pub(super) fn outcomes_on_completion(
         if written + found > 0 {
             tracing::debug!(written, found, "old threads have an outcome now");
         }
+        let notes = old.standings.fill_in().await;
+        tracing::debug!(notes, "profiles say where they stand");
     });
     generator
 }
