@@ -1,0 +1,345 @@
+/// Making and changing a schedule: its name, prompt, profile and model, when it runs (presets or
+/// a cron line, with the next runs told by the engine), the time zone, where its results go and
+/// the signature of a webhook. Making one starts a thread on the chosen profile and model and
+/// binds the schedule to it.
+namespace zlo.automation_form
+
+@derive(Copy, Eq, Show)
+pub enum Zone {
+    /// The engine's own zone: this computer's.
+    Local
+    Utc
+    Other
+}
+
+pub struct Form {
+    /// Nothing for a new schedule.
+    pub editing: Option<zlo.client.schedules.ScheduleInfo> = .None
+    pub name: zlo.kit.Editor
+    pub prompt: zlo.kit.Editor
+    pub time: str
+    pub hours: str
+    pub cron: str
+    pub zone_name: str = ""
+    pub webhook: bool = false
+    pub preset: zlo.client.schedules.Preset
+    pub days: Vec<u8>
+    pub zone: Zone = .Local
+    /// What it can run on. Empty until read.
+    pub profiles: Vec<zlo.client.profile.ProfileInfo> = []
+    pub profile: str = "default"
+    pub catalog: zlo.client.orchestration.ProviderCatalog = zlo.client.orchestration.ProviderCatalog {}
+    /// The model picked by hand (`model` empty for the provider's own); nothing keeps the profile's.
+    pub pick: Option<(str, str)> = .None
+    pub rail: str = ""
+    pub search: str = ""
+    /// Each run starts a new thread instead of going on in one.
+    pub fresh_thread: bool = false
+    pub signed: bool = true
+    pub enabled: bool = true
+    /// The runs may use the attached engine's reading tools. Off unless the person turns it on.
+    pub read_screen: bool = false
+    /// The person switched that in this form. Only then does a save send reads: left alone, what
+    /// is stored stays, and is never pointed at another engine.
+    pub read_screen_touched: bool = false
+    pub preview: Option<Result<zlo.client.schedules.SchedulePreview, str>> = .None
+    pub error_prompt: str = ""
+    pub error_schedule: Option<zlo.client.schedules.DraftError> = .None
+    pub error_save: str = ""
+    pub saving: bool = false
+    /// Goes up with every opened form and every edit, so an answer to an older one is dropped.
+    pub turn: u64 = 0
+    pub asked: u64 = 0
+}
+
+pub struct Choices { pub profiles: Vec<zlo.client.profile.ProfileInfo>, pub last_used: Option<str>, pub catalog: zlo.client.orchestration.ProviderCatalog }
+
+pub enum Msg {
+    Open { editing: Option<zlo.client.schedules.ScheduleInfo> }
+    Close
+    Read { turn: u64, got: Result<Choices, zlo.client.Failure> }
+    Name(zlo.kit.EditorSay)
+    Prompt(zlo.kit.EditorSay)
+    Time { text: str }
+    Hours { text: str }
+    Cron { text: str }
+    ZoneName { text: str }
+    Webhook { on: bool }
+    Preset { preset: zlo.client.schedules.Preset }
+    Day { day: u8 }
+    InZone { zone: Zone }
+    Profile { id: str }
+    Model(zlo.model_menu.Say)
+    Fresh { on: bool }
+    Signed
+    Enabled
+    ReadScreen
+    Previewed { turn: u64, asked: u64, got: Result<zlo.client.schedules.SchedulePreview, str> }
+    Save
+    Saved { turn: u64, why: Option<str> }
+}
+
+pub enum Job {
+    Read { turn: u64 }
+    Preview { turn: u64, asked: u64, spec: zlo.client.schedules.ScheduleSpec }
+    /// A new schedule runs on `profile`, with `pick` instead of its model.
+    Save { turn: u64, editing: Option<str>, write: zlo.client.schedules.ScheduleWrite, profile: str, pick: Option<(str, str)> }
+}
+
+/// Why a webhook automation's switch is off, and its save refused while on.
+pub const WEBHOOK_NO_SCREEN: str = "A webhook automation cannot read the screen: its prompt carries text from outside (the request that starts it). Turn off Allow reading the screen, or use a timed schedule."
+
+pub fn Form.new(editing: Option<zlo.client.schedules.ScheduleInfo>) -> Form {
+    let spec: Option<zlo.client.schedules.ScheduleSpec> = if editing is .Some(e) { e.spec() } else { .None }
+    let known: Option<zlo.client.schedules.ScheduleDraft> = if spec is .Some(x) { zlo.client.schedules.ScheduleDraft.from_spec(x) } else { .None }
+    let d = known ?? zlo.client.schedules.ScheduleDraft {}
+    let zone_name = d.timezone ?? ""
+    let f = Form {
+        editing: editing.clone(), name: zlo.kit.Editor.of(""), prompt: zlo.kit.Editor.of("")
+        time: d.time.clone(), hours: d.hours.clone(), cron: d.cron.clone(), preset: d.preset, days: d.days.clone()
+        webhook: spec is .Some(.Webhook)
+        zone: if d.timezone.is_none() { .Local } else if zone_name == "UTC" { .Utc } else { .Other }
+        zone_name: if zone_name == "UTC" { "" } else { zone_name.clone() }
+    }
+    if editing is .Some(e) {
+        f.name = zlo.kit.Editor.of(e.title)
+        f.prompt = zlo.kit.Editor.of(e.prompt)
+        f.profile = (e.profile_id ?? "default").clone()
+        f.fresh_thread = !e.bind_to_current_thread
+        f.signed = zlo.automations.is_signed(e)
+        f.enabled = e.enabled
+        f.read_screen = !e.computer_use_reads.is_empty()
+    }
+    f
+}
+
+pub fn Form.draft(f: Form) -> zlo.client.schedules.ScheduleDraft {
+    zlo.client.schedules.ScheduleDraft {
+        preset: f.preset, time: f.time.trim(), days: f.days.clone(), hours: f.hours.trim(), cron: f.cron.trim()
+        timezone: match f.zone { .Local => .None, .Utc => .Some("UTC"), .Other => .Some(f.zone_name.trim()) }
+    }
+}
+
+/// What the form describes, or the field that is wrong.
+pub fn Form.spec(f: Form) -> zlo.client.schedules.ScheduleSpec fails { zlo.client.schedules.DraftError } {
+    if f.webhook { .Webhook } else { f.draft().to_spec()? }
+}
+
+fn Form.stored_reads(f: Form) -> Vec<str> { if f.editing is .Some(e) { e.computer_use_reads.clone() } else { [] } }
+
+/// The engine that stored reads name when it is not the one attached now: the runs cannot read
+/// until the switch goes off and on again, which declares the attached engine's tools.
+pub fn Form.stale_engine(f: Form, offer: Option<zlo.client.schedules.ComputerUseReads>) -> Option<str> {
+    if !f.read_screen || f.read_screen_touched { return .None }
+    zlo.automation_screen.stale_engine(f.stored_reads(), offer)
+}
+
+/// The reads to declare: the attached engine's when the person turned the switch on in this form,
+/// none when they turned stored ones off, nothing to leave what is stored.
+pub fn Form.reads(f: Form, offer: Option<zlo.client.schedules.ComputerUseReads>) -> Option<Vec<str>> {
+    if !f.read_screen_touched { return .None }
+    // Without an engine what is stored stays; its next run says why it cannot read.
+    if f.read_screen { return if offer is .Some(o) { .Some(o.reads.clone()) } else { .None } }
+    if f.stored_reads().is_empty() { .None } else { .Some([]) }
+}
+
+pub fn Form.write(f: Form, spec: zlo.client.schedules.ScheduleSpec, offer: Option<zlo.client.schedules.ComputerUseReads>) -> zlo.client.schedules.ScheduleWrite {
+    let was_signed = f.editing is .Some(e) && zlo.automations.is_signed(e)
+    // An edit keeps the stored secret unless signing was switched.
+    let same = f.editing.is_some() && f.signed == was_signed
+    zlo.client.schedules.ScheduleWrite {
+        title: f.name.text.trim(), prompt: f.prompt.text.trim(), schedule: spec.clone(), bind_to_current_thread: !f.fresh_thread, enabled: f.enabled
+        signed: if !spec.is_webhook() || same { .None } else { .Some(f.signed) }
+        computer_use_reads: f.reads(offer)
+    }
+}
+
+/// The profile it will run on, once they are read.
+pub fn Form.chosen(f: Form) -> Option<zlo.client.profile.ProfileInfo> {
+    for p in f.profiles { if p.profile_id == f.profile { return .Some(p.clone()) } }
+    .None
+}
+
+/// Opens the form on `editing`, or empty.
+fn open(mut s: zlo.State, editing: Option<zlo.client.schedules.ScheduleInfo>) {
+    let f = Form.new(editing)
+    s.over.pop = .None
+    f.turn = s.now_ns
+    let turn = f.turn
+    f.name.focused = true
+    s.focus = .Some(place("Name", "name"))
+    s.automations.form = .Some(move f)
+    if editing.is_none() { s.run("automations-choices", .Automations(.Form(.Read { turn }))) }
+    changed(mut s)
+}
+
+/// Where a text of the open form is, to give it the keyboard.
+fn place(row: str, key: str) -> ui.Id { zlo.pages.place.of("automations", ["form", "form-$row", "control", key.clone(), "text"]) }
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Open { editing } => open(mut s, editing)
+        .Close => close(mut s)
+        .Save => save(mut s)
+        other => {
+            let taken = std.mem.replace(mut s.automations.form, .None)
+            let .Some(f) = move taken else { return }
+            let what = change(mut s, mut f, move other)
+            if what is .Gone { close(mut s); zlo.automations.on(mut s, .Refresh); return }
+            s.automations.form = .Some(move f)
+            if what is .Schedule { changed(mut s) }
+        }
+    }
+}
+
+fn close(mut s: zlo.State) {
+    s.automations.form = .None
+    s.stop("automations-choices")
+    s.stop("automations-preview")
+}
+
+/// What a change means for the rest: nothing, the schedule is to be checked again, or the form is done.
+@derive(Copy, Eq, Show) enum Then { Nothing, Schedule, Gone }
+
+fn change(mut s: zlo.State, mut f: Form, move msg: Msg) -> Then {
+    match move msg {
+        .Open { .. } | .Close | .Save => {}
+        .Read { turn, got } => {
+            if turn != f.turn { return .Nothing }
+            match move got {
+                .Ok(c) => {
+                    let Choices { profiles, last_used, catalog } = move c
+                    if last_used is .Some(id) && profiles.any({ p => p.profile_id == id }) { f.profile = id }
+                    f.profiles = move profiles
+                    f.catalog = move catalog
+                    f.catalog.providers.retain { p => p.authenticated && !f.catalog.picker.provider_hidden(p.provider) }
+                    zlo.brands.ready(mut s)
+                }
+                .Err(why) => f.error_save = why.message.clone()
+            }
+        }
+        // One line: Enter does nothing, Tab goes on.
+        .Name(say) => if !(say is .Enter { .. }) { zlo.pages.note.apply(mut f.name, mut s.acts, mut s.focus, place("Prompt", "prompt"), move say) }
+        .Prompt(say) => {
+            f.error_prompt = ""
+            zlo.pages.note.apply(mut f.prompt, mut s.acts, mut s.focus, zlo.pages.place.of("automations", ["form", "form-Trigger", "control", "kind", "segs", "s0"]), move say)
+        }
+        .Time { text } => { f.time = text; return .Schedule }
+        .Hours { text } => { f.hours = text; return .Schedule }
+        .Cron { text } => { f.cron = text; return .Schedule }
+        .ZoneName { text } => { f.zone_name = text; return .Schedule }
+        .Webhook { on: hook } => { f.webhook = hook; return .Schedule }
+        .Preset { preset } => { f.preset = preset; return .Schedule }
+        .Day { day } => {
+            if f.days.contains(day) { f.days.retain { d => d != day } } else { f.days.push(day) }
+            return .Schedule
+        }
+        .InZone { zone } => { f.zone = zone; return .Schedule }
+        .Profile { id } => f.profile = id
+        .Model(say) => match move say {
+            .Rail { provider } => f.rail = provider
+            .Search { text } => f.search = text
+            .Pick { provider, model } => {
+                f.pick = if provider is .Some(p) { .Some((p.clone(), (model ?? "").clone())) } else { .None }
+                s.over.pop = .None
+            }
+        }
+        .Fresh { on: fresh } => f.fresh_thread = fresh
+        .Signed => f.signed = !f.signed
+        .Enabled => f.enabled = !f.enabled
+        .ReadScreen => { f.read_screen = !f.read_screen; f.read_screen_touched = true }
+        .Previewed { turn, asked, got } => if turn == f.turn && asked == f.asked { f.preview = .Some(move got) }
+        .Saved { turn, why } => {
+            if turn != f.turn { return .Nothing }
+            let .Some(words) = why else { return .Gone }
+            f.saving = false
+            f.error_save = words
+        }
+    }
+    .Nothing
+}
+
+/// Checks the schedule and asks the engine for the next runs.
+fn changed(mut s: zlo.State) {
+    let taken = std.mem.replace(mut s.automations.form, .None)
+    let .Some(f) = move taken else { return }
+    f.asked += 1
+    f.error_schedule = .None
+    let spec: Option<zlo.client.schedules.ScheduleSpec> = try { .Some(f.spec()?) } catch { e => { f.error_schedule = .Some(e); f.preview = .None; .None } }
+    if spec is .Some(x) { s.run("automations-preview", .Automations(.Form(.Preview { turn: f.turn, asked: f.asked, spec: x.clone() }))) }
+    s.automations.form = .Some(move f)
+}
+
+fn save(mut s: zlo.State) {
+    let taken = std.mem.replace(mut s.automations.form, .None)
+    let .Some(f) = move taken else { return }
+    if !f.saving { send(mut s, mut f) }
+    s.automations.form = .Some(move f)
+}
+
+fn send(mut s: zlo.State, mut f: Form) {
+    let spec = f.spec() catch { e => { f.error_schedule = .Some(e); return } }
+    if f.preview is .Some(.Err(words)) { f.error_save = words.clone(); return }
+    if spec.is_webhook() && f.read_screen { f.error_save = WEBHOOK_NO_SCREEN.clone(); return }
+    let write = f.write(spec, s.automations.computer_use)
+    if write.prompt.is_empty() { f.error_prompt = "Say what it should do."; return }
+    f.error_save = ""
+    f.saving = true
+    let editing: Option<str> = if f.editing is .Some(e) { .Some(e.id.clone()) } else { .None }
+    s.run("", .Automations(.Form(.Save { turn: f.turn, editing, write, profile: f.profile.clone(), pick: route_of(f) })))
+}
+
+/// The picked provider and model; a provider alone runs its first model.
+fn route_of(f: Form) -> Option<(str, str)> {
+    let .Some((provider, model)) = f.pick else { return .None }
+    if !model.is_empty() { return .Some((provider.clone(), model.clone())) }
+    for p in f.catalog.providers { if p.provider == provider && !p.models.is_empty() { return .Some((provider.clone(), p.models[0].clone())) } }
+    .None
+}
+
+pub fn run(move job: Job, c: zlo.client.Client, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.crew.Hands } {
+    match move job {
+        .Read { turn } => {
+            let got: Result<Choices, zlo.client.Failure> = try { .Ok(choices(c)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Automations(.Form(.Read { turn, got })))
+        }
+        .Preview { turn, asked, spec } => {
+            let got: Result<zlo.client.schedules.SchedulePreview, str> = try { .Ok(zlo.client.schedules.preview(c, spec)?) } catch { zlo.client.Failure { message, .. } => .Err(message) }
+            let _ = zlo.crew.tell(msgs, wake, .Automations(.Form(.Previewed { turn, asked, got })))
+        }
+        .Save { turn, editing, write, profile, pick } => {
+            let why: Option<str> = try { store(c, editing, write, profile, pick)?; .None } catch { zlo.client.Failure { message, .. } => .Some(message) }
+            let _ = zlo.crew.tell(msgs, wake, .Automations(.Form(.Saved { turn, why })))
+        }
+    }
+}
+
+fn choices(c: zlo.client.Client) -> Choices needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let list = zlo.client.profile.list(c) catch {
+        // A gateway without profiles: the default one only.
+        f => { if !f.is_not_found() { fail f.clone() }; zlo.client.profile.ProfileListResponse { profiles: [] } }
+    }
+    let catalog = zlo.client.orchestration.providers(c) catch {
+        // Without a catalog there is no model to pick; the profile's own runs.
+        f => { if !f.is_not_found() { fail f.clone() }; zlo.client.orchestration.ProviderCatalog {} }
+    }
+    let zlo.client.profile.ProfileListResponse { profiles, last_used_profile_id } = move list
+    Choices { profiles: move profiles, last_used: last_used_profile_id, catalog }
+}
+
+/// Checks the prompt first, so a refusal leaves no thread behind.
+fn store(c: zlo.client.Client, editing: Option<str>, write: zlo.client.schedules.ScheduleWrite, profile: str, pick: Option<(str, str)>) needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let _ = zlo.client.schedules.preview(c, write.schedule, .Some(write.prompt.clone()))?
+    if editing is .Some(id) { let _ = zlo.client.schedules.update(c, id, write)?; return }
+    let thread = home_thread(c, profile, pick)?
+    let _ = zlo.client.schedules.create(c, thread, write)?
+}
+
+/// A thread on `profile` (and the picked model) for a new schedule's runs.
+fn home_thread(c: zlo.client.Client, profile: str, pick: Option<(str, str)>) -> str needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let made: Option<zlo.client.profile.ProfileThreadCreateResponse> = try { .Some(zlo.client.profile.create_thread(c, profile)?) } catch { f => { if !f.is_not_found() { fail f.clone() }; .None } }
+    let id = if made is .Some(m) { m.thread_id.clone() } else { zlo.client.threads.create_thread(c)?.thread.thread_id.clone() }
+    let .Some((provider, model)) = pick else { return id }
+    let change = zlo.client.orchestration.set_thread_route(c, id, provider, model, .None)?
+    (change.fork_thread_id ?? id).clone()
+}

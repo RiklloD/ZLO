@@ -1,93 +1,160 @@
-/// What the gateway knows of every conversation: read once, then again whenever it says that
-/// may have changed. Mission Control shows it; there is no list of it on screen.
+/// The conversations as the engine lists them (`GET /inbox`): titles, profiles, what is pinned,
+/// settled or at work. Nothing here is drawn; Mission Control, the command menu and the frame
+/// read it, and send marks through it.
+///
+/// Reading is driven by events: on connect, when the engine's stream says something changed,
+/// when the window comes to the front, after a run or a mark. Without the stream a slow poll
+/// follows a row that works, only with the window in front. An idle inbox asks for nothing.
 namespace zlo.inbox
+
+/// Period of the poll while a row works and no stream tells.
+priv const POLL_MS: u64 = 5_000
+/// How long the list is read on after a run ends: its title is written a few seconds later.
+priv const TITLE_SETTLE_MS: i64 = 20_000
 
 pub struct Inbox {
     pub rows: Vec<zlo.client.inbox.InboxRow> = []
     pub profiles: Vec<zlo.client.inbox.InboxProfile> = []
+    pub last_used: Option<str> = .None
+    /// The other computers in use (`zlo.peers`).
+    pub peers: Vec<zlo.peers.Peer> = []
+    pub logos: zlo.logos.Part = zlo.logos.Part {}
+    pub titles: zlo.titles.Part = zlo.titles.Part {}
     pub loaded: bool = false
     /// Why the last read failed.
     pub error: str = ""
+    /// Goes up with every change to a profile made here, so a read that left before one does
+    /// not bring the old profiles back.
+    pub epoch: u64 = 0
+    title_until: i64 = 0
     /// A read is under way, and another was asked for meanwhile.
-    pub reading: bool = false
-    pub again: bool = false
+    reading: bool = false
+    again: bool = false
 }
 
 pub enum Msg {
     Refresh
-    Listed(Result<zlo.client.inbox.InboxListResponse, zlo.client.Failure>)
-    /// The gateway's event stream says the list may have changed.
+    Listed { epoch: u64, got: Result<zlo.client.inbox.InboxListResponse, zlo.client.Failure> }
+    /// The engine's event stream says the list may have changed.
     Changed { thread_ids: Vec<str> }
     Stream { status: zlo.client.StreamStatus }
     Mark { thread_id: str, action: zlo.client.inbox.InboxAction }
-    /// Deletes for good; asked for only after the person confirmed.
-    Delete { thread_id: str }
-    Deleted { thread_id: str, why: Option<str> }
+    Marked { epoch: u64, got: Result<zlo.client.inbox.InboxListResponse, zlo.client.Failure> }
+    Logo(zlo.logos.Msg)
+    Title(zlo.titles.Msg)
+    PollDue
 }
 
 pub enum Job {
-    List
+    List { epoch: u64 }
     Follow
-    Mark { thread_id: str, action: zlo.client.inbox.InboxAction }
-    Delete { thread_id: str }
+    Mark { thread_id: str, action: zlo.client.inbox.InboxAction, epoch: u64 }
+    Logo(zlo.logos.Job)
+    Title(zlo.titles.Job)
 }
 
-/// Starts reading and following the list; called once the gateway answered.
-pub fn start(mut s: zlo.State) {
-    on(mut s, .Refresh)
+/// The engine answered with its first list: takes it and follows the changes from here on.
+pub fn start(mut s: zlo.State, move list: zlo.client.inbox.InboxListResponse) {
+    s.inbox.reading = false
+    s.inbox.again = false
+    apply(mut s, move list, s.inbox.epoch)
     s.run("inbox-stream", .Inbox(.Follow))
 }
 
 pub fn on(mut s: zlo.State, move msg: Msg) {
     match move msg {
         .Refresh => {
+            if s.fixture || !(s.conn is .Ready) { return }
             if s.inbox.reading { s.inbox.again = true; return }
             s.inbox.reading = true
-            s.run("", .Inbox(.List))
+            s.run("", .Inbox(.List { epoch: s.inbox.epoch }))
         }
-        .Listed(got) => {
+        .Listed { epoch, got } => {
             s.inbox.reading = false
             match move got {
-                .Ok(list) => {
-                    let zlo.client.inbox.InboxListResponse { rows, profiles, .. } = move list
-                    s.inbox.rows = move rows
-                    s.inbox.profiles = move profiles
-                    s.inbox.loaded = true
-                    s.inbox.error = ""
-                }
-                .Err(f) => s.inbox.error = f.message.clone()
+                .Ok(list) => { apply(mut s, move list, epoch); zlo.link.heard(mut s) }
+                // The list keeps its last state; the next event reads again.
+                .Err(f) => { s.inbox.error = f.message.clone(); zlo.link.listen(mut s, f) }
             }
             if s.inbox.again { s.inbox.again = false; on(mut s, .Refresh) }
         }
-        .Changed { .. } => on(mut s, .Refresh)
-        // Whatever changed while the stream was down is read when it is back.
-        .Stream { status } => if status is .Live && s.inbox.loaded { on(mut s, .Refresh) }
-        .Mark { thread_id, action } => s.run("", .Inbox(.Mark { thread_id, action }))
-        .Delete { thread_id } => s.run("", .Inbox(.Delete { thread_id }))
-        .Deleted { thread_id, why } => match move why {
-            .Some(words) => zlo.pop.tell(mut s, zlo.pop.Toast { text: "Couldn't delete the conversation", detail: words, tone: .Bad })
-            .None => {
-                s.inbox.rows.retain { r => r.thread_id != thread_id }
-                if s.chat.thread_id == thread_id { zlo.chat.close(mut s) }
+        .Changed { .. } => { on(mut s, .Refresh); zlo.link.refresh_unread(mut s) }
+        .Stream { status } => {
+            let live = status is .Live
+            zlo.link.stream_changed(mut s, live)
+            // Whatever changed while the stream was down is read when it is back.
+            if live { on(mut s, .Refresh); zlo.link.refresh_unread(mut s) } else { poll(mut s) }
+        }
+        .Mark { thread_id, action } => s.run("", .Inbox(.Mark { thread_id, action, epoch: s.inbox.epoch }))
+        .Marked { epoch, got } => match move got {
+            .Ok(list) => apply(mut s, move list, epoch)
+            // An older engine has no marks; the row stays as it was. Anything else is said.
+            .Err(f) => if !f.is_not_found() {
+                zlo.pop.tell(mut s, zlo.pop.Toast { text: "Couldn't change the conversation", detail: f.message.clone(), tone: .Bad })
             }
         }
+        .Logo(m) => zlo.logos.on(mut s, move m)
+        .Title(m) => zlo.titles.on(mut s, move m)
+        .PollDue => { on(mut s, .Refresh); poll(mut s) }
     }
 }
 
-pub fn run(job: Job, c: zlo.client.Client, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.client.Wire, zlo.host.Pipe } {
-    match job {
-        .List => {
+/// Takes a fresh list. `epoch` is the count of profile changes when it was asked for.
+fn apply(mut s: zlo.State, move list: zlo.client.inbox.InboxListResponse, epoch: u64) {
+    let zlo.client.inbox.InboxListResponse { rows, profiles, last_used_profile_id } = move list
+    s.inbox.rows = move rows
+    if epoch == s.inbox.epoch {
+        s.inbox.profiles = move profiles
+        s.inbox.last_used = last_used_profile_id
+    }
+    s.inbox.loaded = true
+    s.inbox.error = ""
+    zlo.titles.learn_rows(mut s)
+    zlo.logos.sync(mut s)
+    poll(mut s)
+}
+
+/// A run of `thread_id` ended. One that was watched to its end is seen, so it is not news.
+pub fn run_ended(mut s: zlo.State, thread_id: str, failed: bool, watched: bool) {
+    if !failed { s.inbox.title_until = s.wall_ms + TITLE_SETTLE_MS }
+    if s.window.active && watched { on(mut s, .Mark { thread_id: thread_id.clone(), action: .Visit }) } else { on(mut s, .Refresh) }
+    poll(mut s)
+}
+
+/// Whether the list has to be asked for again by itself. `streaming`: the engine tells.
+fn needs_poll(i: Inbox, streaming: bool, now: i64) -> bool {
+    if now < i.title_until { return true }
+    for r in i.rows { if r.title_pending || !streaming && status_of(r) is .Some(.Working) | .Some(.Background) | .Some(.NeedsInput) { return true } }
+    false
+}
+
+priv fn poll(mut s: zlo.State) {
+    // In the back nobody watches; coming to the front reads the list, which starts this again.
+    if s.window.active && needs_poll(s.inbox, s.link.streaming, s.wall_ms) { s.later("inbox-poll", POLL_MS, .Inbox(.PollDue)) } else { s.forget("inbox-poll") }
+}
+
+/// What the engine says a row does.
+pub fn status_of(r: zlo.client.inbox.InboxRow) -> Option<zlo.client.inbox.InboxStatus> { if r.status is .Some(m) { m.known() } else { .None } }
+
+/// Conversations at work on the computer in use: what restarting it would interrupt.
+pub fn Inbox.running(i: Inbox) -> u64 {
+    let n: u64 = 0
+    for r in i.rows { if status_of(r) is .Some(.Working) | .Some(.Background) { n += 1 } }
+    n
+}
+
+pub fn run(move job: Job, c: zlo.client.Client, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.client.Wire, zlo.host.Pipe } {
+    match move job {
+        .List { epoch } => {
             let got: Result<zlo.client.inbox.InboxListResponse, zlo.client.Failure> = try { .Ok(zlo.client.inbox.list(c)?) } catch { f => .Err(f) }
-            let _ = zlo.crew.tell(msgs, wake, .Inbox(.Listed(move got)))
+            let _ = zlo.crew.tell(msgs, wake, .Inbox(.Listed { epoch, got }))
         }
-        .Mark { thread_id, action } => {
+        .Mark { thread_id, action, epoch } => {
             let got: Result<zlo.client.inbox.InboxListResponse, zlo.client.Failure> = try { .Ok(zlo.client.inbox.mutate(c, thread_id, action)?) } catch { f => .Err(f) }
-            let _ = zlo.crew.tell(msgs, wake, .Inbox(.Listed(move got)))
+            let _ = zlo.crew.tell(msgs, wake, .Inbox(.Marked { epoch, got }))
         }
-        .Delete { thread_id } => {
-            let why: Option<str> = try { zlo.client.threads.delete_thread(c, thread_id)?; .None } catch { zlo.client.Failure { message, .. } => .Some(message) }
-            let _ = zlo.crew.tell(msgs, wake, .Inbox(.Deleted { thread_id: thread_id.clone(), why }))
-        }
+        .Logo(j) => zlo.logos.run(move j, c, msgs, wake)
+        .Title(j) => zlo.titles.run(j, c, msgs, wake)
         .Follow => {
             let _ = zlo.client.inbox_stream.follow(c, cancel,
                 { status => zlo.crew.tell(msgs, wake, .Inbox(.Stream { status })) },
@@ -98,8 +165,25 @@ pub fn run(job: Job, c: zlo.client.Client, msgs: std.sync.Channel<zlo.Msg>, wake
 
 /// A row's title, or what stands in for one.
 pub fn title_of(r: zlo.client.inbox.InboxRow) -> str {
-    let t = r.title ?? ""
-    if t.trim().is_empty() { "New conversation" } else { t.clone() }
+    let t = zlo.client.words.trim(r.title ?? "").to_owned()
+    if t.is_empty() { "New conversation" } else { strip_model(t, r.engines) }
+}
+
+/// A model switch copies a conversation as "<title> (<model>)". Lists name the profile, never
+/// the model, so that ending goes.
+priv fn strip_model(title: str, engines: [zlo.client.inbox.InboxEngine]) -> str {
+    if !title.ends_with(")") { return title.clone() }
+    let at: Option<u64> = .None
+    for i in 0..title.len() - 1 { if title.byte(i) == ' ' && title.byte(i + 1) == '(' { at = .Some(i) } }
+    let .Some(cut) = at else { return title.clone() }
+    let inner = title[cut + 2..title.len() - 1].clone()
+    let named = false
+    for e in engines { for m in [(e.model ?? "").clone(), (e.provider ?? "").clone()] { if !m.is_empty() && std.text.ascii_lower_str(m) == std.text.ascii_lower_str(inner) { named = true } } }
+    let digit = false
+    for b in std.bytes.of_str(inner) { if b >= '0' && b <= '9' { digit = true } }
+    let model_like = !inner.contains(" ") && inner.contains("-") && digit
+    let head = title[0..cut].trim().clone()
+    if (named || model_like) && !head.is_empty() { head } else { title.clone() }
 }
 
 /// Where a conversation is in `rows`.
@@ -108,7 +192,34 @@ pub fn Inbox.find(i: Inbox, thread_id: str) -> Option<u64> {
     .None
 }
 
+pub const DEFAULT_PROFILE: str = "default"
+
 pub fn Inbox.profile_name(i: Inbox, id: str) -> str {
     for p in i.profiles { if p.profile_id == id { return p.display_name.clone() } }
-    if id == "default" || id.is_empty() { "Default" } else { id.clone() }
+    if id == DEFAULT_PROFILE || id.is_empty() { "Default" } else { id.clone() }
 }
+
+/// A profile was saved in Settings: whoever lists profiles knows it at once, and a read brings
+/// order, branch and last use in line.
+pub fn profile_saved(mut s: zlo.State, p: zlo.client.profile.ProfileInfo) {
+    let row = profile_row(p)
+    let known = false
+    for i in 0..s.inbox.profiles.len() { if s.inbox.profiles[i].profile_id == row.profile_id { s.inbox.profiles[i] = row.clone(); known = true } }
+    if !known { s.inbox.profiles.push(row) }
+    profiles_changed(mut s)
+}
+
+fn profile_row(p: zlo.client.profile.ProfileInfo) -> zlo.client.inbox.InboxProfile {
+    zlo.client.inbox.InboxProfile {
+        profile_id: p.profile_id.clone(), display_name: p.settings.display_name.clone(), git_branch: p.git_branch.clone()
+        last_used_at: p.last_used_at, folder: .Some(p.effective_folder.clone()), section: p.settings.section.clone()
+    }
+}
+
+pub fn profile_gone(mut s: zlo.State, id: str) {
+    s.inbox.profiles.retain { p => p.profile_id != id }
+    if s.inbox.last_used == .Some(id.clone()) { s.inbox.last_used = .None }
+    profiles_changed(mut s)
+}
+
+pub fn profiles_changed(mut s: zlo.State) { s.inbox.epoch += 1; on(mut s, .Refresh) }

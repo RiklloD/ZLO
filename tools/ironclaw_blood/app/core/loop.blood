@@ -5,8 +5,10 @@ namespace zlo.app
 priv const TIP_AFTER_NS: u64 = 500_000_000
 
 /// Runs the app in one window until it closes. Answers the exit code.
-pub fn run(mut s: zlo.State, client: Option<zlo.client.Client>, assets: str, shot: Option<Shot>) -> u8
-    needs { ui.WindowHost, zlo.client.Wire, std.sys.Fs, zlo.host.Pipe, zlo.host.LinuxWindow, std.sys.Process } fails { std.os.Errno } {
+pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
+    needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs, zlo.host.Pipe, zlo.host.LinuxWindow, std.sys.Process } fails { std.os.Errno } {
+    // The connection to the engine in use; a try to connect finds it anew (`Act.Discover`).
+    let client: Option<zlo.client.Client> = .None
     let r = if shot is .Some(_) { ui.app.Runner.open_headless<u8, zlo.Msg>(.Scale1x) } else { ui.app.Runner.open<u8, zlo.Msg>() }
     defer r.close()
     for (face, file) in zlo.kit.FACES { r.font(face, std.path.join(assets, file)) }
@@ -25,7 +27,7 @@ pub fn run(mut s: zlo.State, client: Option<zlo.client.Client>, assets: str, sho
         defer live.drain_with { move l => l.close() }
         let turns: u64 = 0
         let quit = false
-        if client is .Some(_) { zlo.on(mut s, .Link(.Try)) }
+        if !s.fixture { zlo.on(mut s, .Link(.Try)) }
         while !quit && r.next(mut s,
             { s, mut sh => declare(s, mut sh, wake) },
             { _id, s, mut v => zlo.frame.draw(s, mut v) },
@@ -39,6 +41,15 @@ pub fn run(mut s: zlo.State, client: Option<zlo.client.Client>, assets: str, sho
                 match move act {
                     .Quit => quit = true
                     .Stop { key } => end(mut live, key)
+                    // Here and not in `perform`: only this thread reads the environment, and the
+                    // key the engine writes on its first start may be new since the last try.
+                    .Discover { turn } => {
+                        let found: Result<zlo.client.Client, zlo.client.Failure> = try { .Ok(zlo.client.Client.new(zlo.client.Connection.discover()?)) } catch { f => .Err(f) }
+                        match move found {
+                            .Ok(c) => { let address = c.base_url().to_owned(); client = .Some(move c); zlo.on(mut s, .Link(.Found { turn, address, problem: .None })) }
+                            .Err(f) => zlo.on(mut s, .Link(.Found { turn, address: "", problem: .Some(zlo.link.problem(f, s.link.runs_engine)) }))
+                        }
+                    }
                     other => perform(mut r, mut s, move other)
                 }
             }
@@ -120,7 +131,14 @@ fn declare(s: zlo.State, mut sh: ui.app.Shell<u8, zlo.Msg>, wake: zlo.host.Wake)
 
 fn tick(mut s: zlo.State, now_ns: u64) needs { std.sys.Clock } {
     s.now_ns = now_ns
-    if !(s.fixture && s.wall_ms != 0) { s.wall_ms = std.sys.Clock.wall().ns / 1_000_000 }
+    if !(s.fixture && s.wall_ms != 0) {
+        let before = s.wall_ms
+        s.wall_ms = std.sys.Clock.wall().ns / 1_000_000
+        // The zone changes with the seasons and on a journey: asked for once a quarter of an hour.
+        if before == 0 || s.wall_ms / 900_000 != before / 900_000 {
+            s.zone_ms = (std.sys.Clock.zone_offset(std.time.Timestamp { ns: s.wall_ms * 1_000_000 }) ?? 0) * 1_000
+        }
+    }
 }
 
 /// Notes which control the pointer rests on, so its tooltip can follow after a pause.
@@ -181,7 +199,7 @@ fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Ac
             r.invalidate(0)
         }
         .DropImage { id } => { let _ = r.with_window(0) { mut w => w.release_image(id) } }
-        .Stop { .. } | .Quit => {}
+        .Stop { .. } | .Discover { .. } | .Quit => {}
     }
 }
 

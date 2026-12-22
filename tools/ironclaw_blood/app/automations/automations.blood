@@ -29,8 +29,8 @@ pub struct Part {
     /// The copy button whose check shows (`copy_key`).
     pub copied: str = ""
     pub zone: zlo.timetable.Zone = zlo.timetable.Zone {}
-    /// The computers a schedule kept here runs on instead, by schedule.
-    pub elsewhere: Map<str, Vec<str>> = Map.new()
+    /// The schedules that are switched on on each of the other computers.
+    pub elsewhere: Vec<(str, Vec<str>)> = []
 }
 
 @derive(Copy, Eq, Show) pub enum Act { RunNow, Pause, Resume, Delete, RotateSecret }

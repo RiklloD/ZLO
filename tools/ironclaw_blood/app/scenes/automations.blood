@@ -1,9 +1,79 @@
 /// Made-up data for the pictures of `automations`, the same as the Rune app's fixtures.
 namespace zlo.scenes.automations
 
+/// 22 December 2026, 21:53 in Zurich: when the Rune app's pictures were taken.
+pub const NOW: i64 = 1_797_972_780_000
+priv const HOUR: i64 = 3_600_000
+priv const DAY: i64 = 86_400_000
+
+/// The clock of a picture that shows times.
+pub fn clock(mut s: zlo.State) {
+    s.wall_ms = NOW
+    s.zone_ms = HOUR
+    s.automations.zone = zlo.timetable.Zone { name: "Europe/Zurich", base: HOUR }
+}
+
 /// Fills `s` with scene `name`; false when it is not one of this area's.
 pub fn set(mut s: zlo.State, name: str) -> bool {
-    let _ = s.page
-    let _ = name
-    false
+    match name {
+        "automations" => page(mut s)
+        "automations-remove" => { page(mut s); s.automations.confirm_delete = "a1" }
+        "automation-form" => {
+            page(mut s)
+            zlo.automations.on(mut s, .Form(.Open { editing: .None }))
+            let taken = std.mem.replace(mut s.automations.form, .None)
+            let .Some(f) = move taken else { return false }
+            f.name = zlo.kit.Editor.of("Morning inbox digest")
+            f.prompt = zlo.kit.Editor.of("Summarize my inbox: what needs an answer today, what can wait.")
+            f.profiles = [profile("default", "Default"), profile("work", "Work")]
+            f.preview = .Some(.Ok(zlo.client.schedules.SchedulePreview { schedule: zlo.client.Json {}, describe: "Weekdays at 09:00", next_runs: [] }))
+            s.automations.form = .Some(move f)
+            s.focus = .None
+        }
+        _ => return false
+    }
+    true
+}
+
+pub fn profile(id: str, name: str) -> zlo.client.profile.ProfileInfo {
+    zlo.client.profile.ProfileInfo {
+        profile_id: id.clone(), settings: zlo.client.profile.ProfileSettings { display_name: name.clone(), soul: "You are $name. Work carefully, explain briefly." }
+        is_default: id == "default", effective_folder: "~/.ironclaw/profiles/$id", thread_count: 0, created_at: NOW - 30 * DAY, updated_at: NOW - DAY
+    }
+}
+
+priv fn stamp(ms: i64) -> zlo.client.Stamp { zlo.client.Stamp { ms } }
+
+priv fn page(mut s: zlo.State) {
+    clock(mut s)
+    s.page = .Automations
+    s.automations.loaded = true
+    s.automations.schedules = [
+        zlo.client.schedules.ScheduleInfo {
+            id: "sch_1", title: "Morning inbox digest", prompt: "Summarize my inbox.", schedule: zlo.client.Json { text: r#"{"type":"fixed_time","timeOfDay":"09:00","weekdays":[1,2,3,4,5]}"# }
+            describe: "Weekdays at 09:00", enabled: true, thread_id: "t1", next_run_at: .Some(stamp(NOW + 14 * HOUR)), last_run_at: .Some(stamp(NOW - 10 * HOUR))
+            profile_id: .Some("default"), model: .Some("anthropic/claude-sonnet-4-5")
+        }
+        zlo.client.schedules.ScheduleInfo {
+            id: "sch_2", title: "Deploy hook", prompt: "Check the deploy: {{body}}", schedule: zlo.client.Json { text: r#"{"type":"webhook"}"# }, describe: "On webhook", enabled: false
+            thread_id: "t2", bind_to_current_thread: false, webhook_url_masked: .Some("http://127.0.0.1:3000/hooks/••••a91c")
+            signature: .Some(zlo.client.schedules.SignatureInfo { header: "x-zlo-signature", prefix: "sha256=", encoding: "hex", has_secret: true })
+            last_delivery: .Some(zlo.client.schedules.Delivery { status: .Known(.Accepted), at: .Some(stamp(NOW - 42 * 60_000)) })
+        }
+    ]
+    s.automations.items = [
+        zlo.client.pages.RebornAutomationInfo {
+            automation_id: "a1", name: "Weekly dependency check", source: .Known(.Schedule { cron: "0 8 * * MON", timezone: "Europe/Zurich" }), state: .Known(.Active)
+            next_run_at: .Some(stamp(NOW + 2 * DAY)), last_run_at: .Some(stamp(NOW - 5 * DAY)), last_status: .Some(.Known(.Ok))
+            recent_runs: [
+                zlo.client.pages.RebornAutomationRecentRunInfo { thread_id: .Some("t1"), status: .Known(.Ok), submitted_at: stamp(NOW - 5 * DAY) }
+                zlo.client.pages.RebornAutomationRecentRunInfo { status: .Known(.Error), submitted_at: stamp(NOW - 12 * DAY) }
+            ]
+            active_hold: .Some(zlo.client.pages.RebornAutomationActiveHold { reason: .Known(.Approval) }), computer_use_reads: ["computer_use.cua-driver.get_window_state"]
+        }
+        zlo.client.pages.RebornAutomationInfo {
+            automation_id: "a2", name: "Remind me about the review", source: .Known(.Once { at: std.time.format_rfc3339(std.time.Timestamp { ns: (NOW + 3 * HOUR) * 1_000_000 }), timezone: "UTC" })
+            state: .Known(.Paused)
+        }
+    ]
 }
