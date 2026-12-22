@@ -1,0 +1,299 @@
+/// Git for the coding tabs, run on this computer with the system `git`: the app reads the
+/// project folder itself. Everything here blocks, so workers call it. Shapes follow the Rune
+/// app's `chat/side/git.rs`: porcelain v1 status, unified patches for the diff viewer, a
+/// topo-ordered log for the graph, and a checkpoint per turn made with `git stash create`, which
+/// records the working tree as a commit without touching it.
+namespace zlo.side.git
+
+/// Patches past this many bytes are cut, so a vendored tree cannot stall the viewer.
+priv const DIFF_LIMIT: u64 = 4_194_304
+/// Untracked files are diffed one by one; past this many, they are listed but not expanded.
+priv const UNTRACKED_DIFF_MAX: u64 = 60
+
+/// What git said when it refused, or why it could not run.
+@derive(std.Eq, std.Show)
+pub struct Refused { pub why: str }
+
+/// The tools live wherever the person's `PATH` has them; a push that needs a password fails
+/// fast instead of waiting on a prompt nobody can see.
+priv fn command(dir: str, args: [str]) -> std.sys.Command {
+    let all: Vec<str> = ["GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "git"]
+    for a in args { all.push(a.clone()) }
+    std.sys.Command { args: all, cwd: dir.clone(), ..std.sys.command("/usr/bin/env") }
+}
+
+/// What it printed when it succeeded; its complaint (or exit code) otherwise.
+priv fn git(dir: str, args: [str]) -> str needs { std.sys.Process } fails { Refused } {
+    let out = std.sys.Process.run_status(command(dir, args)) catch { std.sys.IoError { kind, .. } => fail Refused { why: "Couldn't run git: ${kind.message()}" } }
+    if out.status is .Code { code: 0 } { return out.stdout.clone() }
+    let said = out.stderr.trim()
+    if !said.is_empty() { fail Refused { why: said } }
+    let how = match out.status { .Code { code } => "exit status: $code", .Signal { number } => "signal: $number", .Unknown => "unknown" }
+    fail Refused { why: "git ${std.text.join([a.clone() for a in args], " ")} failed ($how)" }
+}
+
+/// What it printed whatever the exit code: `diff --no-index` exits 1 when files differ.
+priv fn git_any(dir: str, args: [str]) -> str needs { std.sys.Process } {
+    let out = std.sys.Process.run_status(command(dir, args)) catch { std.sys.IoError { .. } => return "" }
+    out.stdout.clone()
+}
+
+priv fn works(dir: str, args: [str]) -> bool needs { std.sys.Process } { try { let _ = git(dir, args)?; true } catch { Refused { .. } => false } }
+
+/// The repository's top folder, or a refusal when `dir` is not in one.
+pub fn root(dir: str) -> str needs { std.sys.Process } fails { Refused } { git(dir, ["rev-parse", "--show-toplevel"])?.trim() }
+
+@derive(std.Eq, std.Show)
+pub struct Branch {
+    pub name: str = ""
+    pub upstream: Option<str> = .None
+    pub ahead: u64 = 0
+    pub behind: u64 = 0
+}
+
+pub fn branch(dir: str) -> Branch needs { std.sys.Process } {
+    // A fresh repository has no commit yet: rev-parse fails, but HEAD still names its branch.
+    let name = (git(dir, ["rev-parse", "--abbrev-ref", "HEAD"]) ?? git(dir, ["symbolic-ref", "--short", "HEAD"]) ?? "HEAD").trim()
+    let up = (git(dir, ["rev-parse", "--abbrev-ref", "@{upstream}"]) ?? "").trim()
+    if up.is_empty() { return Branch { name } }
+    let counts = (git(dir, ["rev-list", "--left-right", "--count", "@{upstream}...HEAD"]) ?? "").split_whitespace()
+    let (behind, ahead): (u64, u64) = if counts.len() == 2 { (std.num.parse_u64(counts[0]) ?? 0, std.num.parse_u64(counts[1]) ?? 0) } else { (0, 0) }
+    Branch { name, upstream: .Some(up), ahead, behind }
+}
+
+/// One changed path. `index` and `worktree` are porcelain's X and Y.
+@derive(std.Eq, std.Show)
+pub struct Change { pub path: str, pub from: Option<str> = .None, pub index: u8, pub worktree: u8 }
+
+pub fn Change.untracked(c: Change) -> bool { c.index == '?' }
+pub fn Change.staged(c: Change) -> bool { c.index != ' ' && c.index != '?' && c.index != '!' }
+pub fn Change.unstaged(c: Change) -> bool { c.untracked() || c.worktree != ' ' && c.worktree != '!' }
+
+/// The letter the list shows: the more telling of the two columns.
+pub fn Change.letter(c: Change) -> u8 {
+    if c.index == '?' { 'U' } else if c.index == 'U' || c.worktree == 'U' { '!' } else if c.worktree == ' ' { c.index } else { c.worktree }
+}
+
+pub fn status(dir: str) -> Vec<Change> needs { std.sys.Process } fails { Refused } { parse_status(git(dir, ["status", "--porcelain=v1", "-z", "-uall"])?) }
+
+/// Porcelain v1 with `-z`: `XY path\0`, renames followed by `from\0`.
+pub fn parse_status(out: str) -> Vec<Change> {
+    let changes: Vec<Change> = []
+    let parts = [p.clone() for p in out.split("\0") if !p.is_empty()]
+    let i: u64 = 0
+    while i < parts.len() {
+        let e = parts[i]
+        i += 1
+        if e.len() < 2 { continue }
+        let (index, worktree) = (e.byte(0), e.byte(1))
+        let from: Option<str> = .None
+        if (index == 'R' || index == 'C') && i < parts.len() { from = .Some(parts[i].clone()); i += 1 }
+        changes.push(Change { path: if e.len() > 3 { e[3..].clone() } else { "" }, from, index, worktree })
+    }
+    changes
+}
+
+/// Paths `git status` reports as ignored, for the tree to hide or dim.
+pub fn ignored(dir: str) -> Set<str> needs { std.sys.Process } {
+    let out: Set<str> = Set.new()
+    for e in (git(dir, ["status", "--porcelain=v1", "-z", "--ignored"]) ?? "").split("\0") {
+        if e.starts_with("!! ") { let _ = out.insert(e[3..].trim_matches("/").clone()) }
+    }
+    out
+}
+
+/// Ends a long patch on a whole line, so its reader sees no half hunk line.
+fn cap(move patch: str) -> str {
+    if patch.len() <= DIFF_LIMIT { return patch }
+    let cut = patch.floor_char_boundary(DIFF_LIMIT)
+    let end = patch[0..cut].rfind("\n") ?? cut
+    patch[0..std.num.min<u64>(end + 1, cut)].clone()
+}
+
+/// New files as patches against nothing, so they show in the viewer too.
+priv fn untracked_patches(dir: str, paths: [str]) -> str needs { std.sys.Process } {
+    let out = ""
+    for i in 0..std.num.min<u64>(paths.len(), UNTRACKED_DIFF_MAX) {
+        out.push(git_any(dir, ["diff", "--no-color", "--no-ext-diff", "--no-index", "--", "/dev/null", paths[i].clone()]))
+    }
+    out
+}
+
+/// Everything not committed: staged and unstaged against HEAD, plus new files. A repository
+/// without commits compares against the empty index.
+pub fn working_diff(dir: str, changes: [Change]) -> str needs { std.sys.Process } fails { Refused } {
+    let patch = git(dir, ["diff", "HEAD", "--no-color", "--no-ext-diff", "-M"]) ?? git(dir, ["diff", "--no-color", "--no-ext-diff", "-M"])?
+    let new: Vec<str> = [c.path.clone() for c in changes if c.untracked()]
+    patch.push(untracked_patches(dir, new))
+    cap(patch)
+}
+
+priv fn with(args: [str], paths: [str]) -> Vec<str> {
+    let all = [a.clone() for a in args]
+    for p in paths { all.push(p.clone()) }
+    all
+}
+
+pub fn stage(dir: str, paths: [str]) needs { std.sys.Process } fails { Refused } { let _ = git(dir, with(["add", "-A", "--"], paths))? }
+
+pub fn unstage(dir: str, paths: [str]) needs { std.sys.Process } fails { Refused } {
+    // No HEAD yet: `restore --staged` has nothing to restore from.
+    let _ = git(dir, with(["restore", "--staged", "--"], paths)) ?? git(dir, with(["rm", "--cached", "-q", "-r", "--"], paths))?
+}
+
+/// Drops a file's changes, staged and unstaged. A new file is deleted.
+pub fn discard(dir: str, c: Change) needs { std.sys.Process, std.sys.Fs } fails { Refused } {
+    if c.untracked() || c.index == 'A' {
+        let _ = works(dir, ["rm", "--cached", "-q", "--ignore-unmatch", "--", c.path.clone()])
+        std.sys.Fs.remove(std.path.join(dir, c.path)) catch {
+            std.sys.IoError { kind, .. } => if !(kind is .NotFound) { fail Refused { why: "Couldn't delete ${c.path}: ${kind.message()}" } }
+        }
+        return
+    }
+    let _ = git(dir, ["restore", "--source=HEAD", "--staged", "--worktree", "--", c.path.clone()])?
+}
+
+/// Commits the staged files, or every change when nothing is staged. Answers its short name.
+pub fn commit(dir: str, message: str) -> str needs { std.sys.Process } fails { Refused } {
+    let staged = false
+    for c in status(dir)? { if c.staged() { staged = true } }
+    if !staged { let _ = git(dir, ["add", "-A"])? }
+    let _ = git(dir, ["commit", "-q", "-m", message.clone()])?
+    git(dir, ["rev-parse", "--short", "HEAD"])?.trim()
+}
+
+/// Pushes, setting the upstream on a branch's first push.
+pub fn push(dir: str) needs { std.sys.Process } fails { Refused } {
+    let known = works(dir, ["rev-parse", "--abbrev-ref", "@{upstream}"])
+    let _ = if known { git(dir, ["push", "-q"])? } else { git(dir, ["push", "-q", "-u", "origin", "HEAD"])? }
+}
+
+pub fn pull(dir: str) needs { std.sys.Process } fails { Refused } { let _ = git(dir, ["pull", "-q", "--ff-only"])? }
+
+/// Makes `dir` a repository (the details card's "Initialize Git").
+pub fn init(dir: str) needs { std.sys.Process } fails { Refused } { let _ = git(dir, ["init", "-q"])? }
+
+/// The pull request of the checked-out branch, as GitHub's `gh` reports it.
+@derive(std.Json, std.Eq, std.Show)
+pub struct PullRequest {
+    pub number: u64
+    pub title: str = ""
+    /// `OPEN`, `CLOSED` or `MERGED`.
+    pub state: str = ""
+    pub url: str = ""
+    @std.Json(rename: "isDraft") pub draft: bool = false
+}
+
+pub fn PullRequest.state_label(p: PullRequest) -> str {
+    match p.state { "MERGED" => "Merged", "CLOSED" => "Closed", _ => if p.draft { "Draft" } else { "Open" } }
+}
+
+/// Where `gh` may live: an app started from the desktop may get no shell `PATH`.
+priv const GH: [str; 3] = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "gh"]
+
+/// The branch's pull request; none without `gh`, a GitHub remote, a sign-in or a pull request.
+/// Never prompts.
+pub fn pull_request(dir: str) -> Option<PullRequest> needs { std.sys.Process, std.sys.Fs } {
+    let gh = "gh"
+    for g in GH { if g.starts_with("/") && (std.sys.Fs.exists(g) ?? false) { gh = g.clone() } }
+    let args: Vec<str> = ["GH_PROMPT_DISABLED=1", "GIT_TERMINAL_PROMPT=0", gh, "pr", "view", "--json", "number,title,state,url,isDraft"]
+    let out = std.sys.Process.run_status(std.sys.Command { args, cwd: dir.clone(), ..std.sys.command("/usr/bin/env") }) catch { std.sys.IoError { .. } => return .None }
+    // No pull request for this branch is the common answer.
+    if !(out.status is .Code { code: 0 }) { return .None }
+    try { .Some(std.json.decode<PullRequest>(out.stdout)?) } catch { std.json.Bad { .. } => .None }
+}
+
+/// One commit of the history graph.
+@derive(std.Eq, std.Show)
+pub struct Commit {
+    pub sha: str
+    pub parents: Vec<str> = []
+    pub author: str = ""
+    /// Unix seconds.
+    pub time: i64 = 0
+    pub refs: Vec<str> = []
+    pub subject: str = ""
+}
+
+pub fn Commit.short(c: Commit) -> str { if c.sha.len() > 7 { c.sha[0..7].clone() } else { c.sha.clone() } }
+
+pub fn log(dir: str, limit: u64) -> Vec<Commit> needs { std.sys.Process } fails { Refused } {
+    parse_log(git(dir, ["log", "--all", "--topo-order", "-n$limit", "--format=%H%x1f%P%x1f%an%x1f%at%x1f%D%x1f%s%x1e"])?)
+}
+
+/// Records end with 0x1e, their fields with 0x1f.
+pub fn parse_log(out: str) -> Vec<Commit> {
+    let commits: Vec<Commit> = []
+    for rec in out.split("\u{1e}") {
+        let f = rec.trim_matches("\n").split("\u{1f}")
+        if f.len() < 5 || f[0].trim().is_empty() { continue }
+        let refs = [r.strip_prefix("HEAD -> ") ?? r.clone() for r in f[4].split(", ") if !r.is_empty()]
+        commits.push(Commit {
+            sha: f[0].trim(), parents: f[1].split_whitespace(), author: f[2].clone(), time: std.num.parse_i64(f[3]) ?? 0, refs
+            subject: if f.len() > 5 { f[5].trim_end() } else { "" }
+        })
+    }
+    commits
+}
+
+/// One commit's own changes; a merge shows what it brought to its first parent.
+pub fn show(dir: str, sha: str) -> str needs { std.sys.Process } fails { Refused } {
+    cap(git(dir, ["show", "--format=", "--no-color", "--no-ext-diff", "-M", "--diff-merges=first-parent", sha.clone()])
+        ?? git(dir, ["show", "--format=", "--no-color", "--no-ext-diff", sha.clone()])?)
+}
+
+/// The full message of a commit, for the detail header.
+pub fn message(dir: str, sha: str) -> str needs { std.sys.Process } fails { Refused } { git(dir, ["show", "-s", "--format=%B", sha.clone()])?.trim() }
+
+/// The working tree as it stood when a turn began.
+@derive(std.Eq)
+pub struct Checkpoint {
+    /// A commit whose tree is the working tree at the time (or HEAD when clean).
+    pub tree: str
+    /// Untracked files then, so files the turn created can be told apart.
+    pub untracked: Vec<str> = []
+}
+
+pub fn checkpoint(dir: str) -> Checkpoint needs { std.sys.Process } fails { Refused } {
+    let stash = git(dir, ["stash", "create"])?.trim()
+    let tree = if stash.is_empty() { git(dir, ["rev-parse", "HEAD"])?.trim() } else { stash }
+    Checkpoint { tree, untracked: untracked(dir) }
+}
+
+priv fn untracked(dir: str) -> Vec<str> needs { std.sys.Process } {
+    [p.clone() for p in (git(dir, ["ls-files", "--others", "--exclude-standard", "-z"]) ?? "").split("\0") if !p.is_empty()]
+}
+
+/// Files the turn created: untracked now, not untracked before.
+priv fn created(dir: str, cp: Checkpoint) -> Vec<str> needs { std.sys.Process } {
+    let new = [p.clone() for p in untracked(dir) if !cp.untracked.contains(p)]
+    new.sort()
+    new
+}
+
+/// What changed since the checkpoint: tracked files against its tree, plus the files the turn
+/// created.
+pub fn turn_diff(dir: str, cp: Checkpoint) -> str needs { std.sys.Process } fails { Refused } {
+    let patch = git(dir, ["diff", "--no-color", "--no-ext-diff", "-M", cp.tree.clone()])?
+    patch.push(untracked_patches(dir, created(dir, cp)))
+    cap(patch)
+}
+
+/// Puts every file the turn touched back as it was at the checkpoint. Answers how many.
+pub fn undo_turn(dir: str, cp: Checkpoint) -> u64 needs { std.sys.Process, std.sys.Fs } fails { Refused } {
+    let count: u64 = 0
+    for path in git(dir, ["diff", "--name-only", "-z", cp.tree.clone()])?.split("\0") {
+        if path.is_empty() { continue }
+        if works(dir, ["cat-file", "-e", "${cp.tree}:$path"]) {
+            let _ = git(dir, ["restore", "--source", cp.tree.clone(), "--worktree", "--", path.clone()])?
+        } else {
+            let _ = works(dir, ["rm", "--cached", "-q", "--ignore-unmatch", "--", path.clone()])
+            let _ = remove(dir, path)
+        }
+        count += 1
+    }
+    for path in created(dir, cp) { if remove(dir, path) { count += 1 } }
+    count
+}
+
+priv fn remove(dir: str, path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.remove(std.path.join(dir, path))?; true } catch { std.sys.IoError { .. } => false } }
