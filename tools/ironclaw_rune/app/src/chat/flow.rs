@@ -262,6 +262,35 @@ pub fn fold<R: FoldRow>(
             grouped.push(Item::Row(row.shared()));
         }
     }
+    // A call that waits for a yes has not run, and its card shows it.
+    for ix in 1..grouped.len() {
+        let asked = matches!(
+            grouped[ix].row(),
+            Some(Row::Gate {
+                state: GateState::Open,
+                ..
+            })
+        );
+        if asked && let Item::Activity { rows, .. } = &mut grouped[ix - 1] {
+            Rc::make_mut(rows).retain(|row| {
+                !matches!(
+                    **row,
+                    Row::Tool {
+                        status: ToolStatus::Running,
+                        ..
+                    }
+                )
+            });
+        }
+    }
+    // A run restating its status, with no step beside it, has nothing to say:
+    // it drew as an icon with no words. The live turn reads "Thinking".
+    grouped.retain(|item| {
+        let Item::Activity { rows, .. } = item else {
+            return true;
+        };
+        !rows.iter().all(|r| matches!(**r, Row::WorkSummary { .. }))
+    });
     if live && let Some(Item::Activity { live, .. }) = grouped.last_mut() {
         *live = true;
     }
@@ -394,7 +423,10 @@ fn fold_turn(
     let mut segment_start = 0;
     let mut label = spans.get(prompt_key).map_or_else(
         || "Worked".to_string(),
-        |ms| format!("Worked for {}", duration(*ms)),
+        |ms| match duration(*ms) {
+            none if none == "0s" => "Worked for a moment".to_string(),
+            time => format!("Worked for {time}"),
+        },
     );
     let mut fold_key = format!("fold-{prompt_key}");
     for ix in 0..=body.len() {

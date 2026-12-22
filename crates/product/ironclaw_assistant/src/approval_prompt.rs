@@ -5,7 +5,7 @@ use ironclaw_approvals::ApprovalStoreError;
 use ironclaw_host_api::ids::{InvocationId, UserId};
 use ironclaw_host_api::turn::{TurnGateRef, TurnScope};
 use ironclaw_product_contracts::approval_prompt::{
-    approval_prompt_context_for_request, approval_prompt_lookup_scope,
+    ApprovalAsk, approval_prompt_context_for_request, approval_prompt_lookup_scope,
     approval_request_id_from_gate_ref,
 };
 use ironclaw_product_contracts::outbound::ApprovalPromptContextView;
@@ -15,6 +15,8 @@ use thiserror::Error;
 pub struct ApprovalPromptLookup {
     pub context: Option<ApprovalPromptContextView>,
     pub invocation_id: Option<InvocationId>,
+    /// What the person is asked, in words.
+    pub ask: Option<ApprovalAsk>,
 }
 
 #[derive(Debug, Error)]
@@ -40,6 +42,7 @@ pub async fn approval_prompt_lookup(
         Ok(Some(record)) => Ok(ApprovalPromptLookup {
             context: approval_prompt_context_for_request(&record.request),
             invocation_id: Some(record.scope.invocation_id),
+            ask: Some(ApprovalAsk::for_request(&record.request)),
         }),
         Ok(None) => Ok(ApprovalPromptLookup::default()),
         Err(source) => Err(ApprovalPromptLookupError { source }),

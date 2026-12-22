@@ -177,7 +177,7 @@ fn approval(source: &str) -> AttentionItem {
         task_title: Some("Push notifications".into()),
         subagent_title: None,
         tool_name: Some("shell".into()),
-        question: "Run `git push --force` in ~/zlo-mobile".into(),
+        question: "Run git push --force".into(),
         why: None,
         choices: vec![
             choice("approve_once", "Approve once"),
@@ -192,6 +192,10 @@ fn approval(source: &str) -> AttentionItem {
         run_id: Some("run-push".into()),
         question_field_id: None,
         question_open: false,
+        approval: Some(zlo_client::approval_prompt::ApprovalAsk {
+            question: "Run this command?".into(),
+            exactly: Some("git push --force".into()),
+        }),
     }
 }
 

@@ -3,6 +3,7 @@
 
 use rune::TextStyle;
 use zlo_client::ClientError;
+use zlo_client::mission::AttentionItem;
 
 /// Host Grotesk's advances in hundredths of an em, from space to `~`. Every
 /// weight shares them (the static instances keep one set of widths).
@@ -188,6 +189,22 @@ pub(super) fn capital(words: &str) -> String {
         .next()
         .map(|first| first.to_uppercase().chain(chars).collect())
         .unwrap_or_default()
+}
+
+/// What `n` approvals like `first` ask together: "Run these three
+/// commands?".
+pub(super) fn all_of(first: &AttentionItem, n: usize) -> String {
+    let n = count(n);
+    let Some(ask) = &first.approval else {
+        let tool = first.tool_name.as_deref().unwrap_or("this");
+        return format!("Allow {tool} {n} times?");
+    };
+    let one = ask.question.trim_end_matches('?');
+    match one.split_once(" this ") {
+        Some((verb, "address")) => format!("{verb} these {n} addresses?"),
+        Some((verb, thing)) => format!("{verb} these {n} {thing}s?"),
+        None => format!("{one} {n} times?"),
+    }
 }
 
 /// A small number as a word: "two results", not "2 results".

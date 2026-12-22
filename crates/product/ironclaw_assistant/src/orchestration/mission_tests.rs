@@ -151,6 +151,7 @@ pub(super) async fn setup() -> (
                 approvals: None,
                 auth: None,
                 external_tools: Some(Arc::clone(&catalog) as Arc<dyn ExternalToolCatalog>),
+                approval_requests: None,
             });
     (dir, db, engine, catalog, hints, surface)
 }
@@ -189,6 +190,147 @@ pub(super) async fn invoke_cmd<Req: serde::Serialize, Resp: serde::de::Deseriali
         .await
         .unwrap();
     serde_json::from_value(resp.output).unwrap()
+}
+
+/// A thread the person starts was "Untitled project" on the overview for as
+/// long as its first turn ran: it goes by their first words until a reply
+/// lets the title model name it, and later words leave that name alone.
+#[tokio::test]
+async fn a_thread_goes_by_its_first_words_while_it_works() {
+    let (_dir, _db, engine, _catalog, _hints, surface) = setup().await;
+    let thread = ThreadId::new("mine").unwrap();
+    engine.ensure_thread(&thread, &scope(), None).await.unwrap();
+    for words in ["Find the cheapest flat\nin Wiedikon", "and hurry up"] {
+        let _: serde_json::Value = invoke_cmd(
+            &surface,
+            SUBMIT_TURN_COMMAND_ID,
+            ProductSubmitTurnRequest {
+                client_action_id: Some(words.len().to_string()),
+                thread_id: Some(thread.to_string()),
+                content: Some(words.into()),
+                ..Default::default()
+            },
+        )
+        .await;
+    }
+    let owner = ProfileOwner::from(&scope());
+    let saved = engine.store().inbox_title(&owner, &thread).await.unwrap();
+    let saved = saved.expect("a name");
+    assert_eq!(saved.title, "Find the cheapest flat");
+    assert_eq!(saved.replies, None, "the first reply still names it");
+}
+
+/// One approval waiting on the thread it is asked for.
+struct OnePending(crate::approval_interaction::PendingApprovalInteractionView);
+
+#[async_trait::async_trait]
+impl crate::approval_interaction::ApprovalInteractionService for OnePending {
+    async fn list_pending(
+        &self,
+        request: crate::approval_interaction::ListPendingApprovalsRequest,
+    ) -> Result<
+        crate::approval_interaction::ListPendingApprovalsResponse,
+        crate::ProductSurfaceFailure,
+    > {
+        assert_eq!(request.scope.thread_id, self.0.scope.thread_id);
+        Ok(crate::approval_interaction::ListPendingApprovalsResponse {
+            approvals: vec![self.0.clone()],
+        })
+    }
+
+    async fn resolve(
+        &self,
+        _: crate::approval_interaction::ResolveApprovalInteractionRequest,
+    ) -> Result<
+        crate::approval_interaction::ResolveApprovalInteractionResponse,
+        crate::ProductSurfaceFailure,
+    > {
+        unreachable!("the overview only reads")
+    }
+}
+
+/// An approval of ZLO's own agent said "Approval required" on the overview,
+/// with nothing about what would run: it says the command, as a CLI's does.
+#[tokio::test]
+async fn mission_attention_says_what_a_native_approval_lets_through() {
+    use ironclaw_host_api::action::Action;
+    use ironclaw_host_api::approval::ApprovalRequest;
+    use ironclaw_host_api::ids::{ApprovalRequestId, CorrelationId, InvocationId};
+    use ironclaw_host_api::resource::ResourceEstimate;
+    use ironclaw_host_api::scope::Principal;
+
+    let (_dir, _db, engine, _catalog, _hints, surface) = setup().await;
+    let caller = caller();
+    let thread = ThreadId::new("native-1").unwrap();
+    engine.ensure_thread(&thread, &scope(), None).await.unwrap();
+    let (run_id, id) = (TurnRunId::new(), ApprovalRequestId::new());
+    let turn_scope = ironclaw_host_api::turn::TurnScope::new_with_owner(
+        caller.tenant_id.clone(),
+        caller.agent_id.clone(),
+        caller.project_id.clone(),
+        thread.clone(),
+        Some(caller.user_id.clone()),
+    );
+    let actor = ironclaw_host_api::turn::TurnActor::new(caller.user_id.clone());
+    let asked =
+        crate::approval_interaction::ApprovalInteractionScope::from_turn(&turn_scope, &actor);
+    let shell = CapabilityId::new("builtin.shell").unwrap();
+    let requests = Arc::new(ironclaw_approvals::in_memory_backed_approval_request_store());
+    let mut resource_scope = asked.to_resource_scope();
+    resource_scope.invocation_id = InvocationId::new();
+    ironclaw_approvals::ApprovalRequestStorePort::save_pending(
+        requests.as_ref(),
+        resource_scope,
+        ApprovalRequest {
+            id,
+            correlation_id: CorrelationId::new(),
+            requested_by: Principal::User(caller.user_id.clone()),
+            action: Box::new(Action::Dispatch {
+                capability: shell.clone(),
+                estimated_resources: ResourceEstimate::default(),
+            }),
+            invocation_fingerprint: None,
+            reason: "approval required for Dispatch of builtin.shell\n\nCommand:\nrm -rf ./old"
+                .into(),
+            reusable_scope: None,
+        },
+    )
+    .await
+    .unwrap();
+    let pending = crate::approval_interaction::PendingApprovalInteractionView {
+        scope: asked,
+        run_id,
+        gate_ref: crate::approval_interaction::approval_gate_ref(id).unwrap(),
+        approval_request_id: id,
+        summary: "Approval required".into(),
+        action: crate::approval_interaction::ApprovalInteractionActionView::Dispatch {
+            capability_id: shell,
+        },
+    };
+    let surface = surface.with_mission_gate_sources(MissionGateSources {
+        approvals: Some(Arc::new(OnePending(pending))),
+        approval_requests: Some(requests),
+        ..MissionGateSources::default()
+    });
+    engine
+        .store()
+        .set_awaiting(
+            &thread,
+            Some(&run_id.to_string()),
+            AwaitingKind::Approval,
+            now_ms(),
+        )
+        .await
+        .unwrap();
+
+    let map = query_map(&surface).await;
+    let [item] = map.attention.as_slice() else {
+        panic!("one approval waits: {:?}", map.attention);
+    };
+    assert_eq!(item.question, "Run rm -rf ./old");
+    let ask = item.approval.as_ref().expect("what it asks");
+    assert_eq!(ask.question, "Run this command?");
+    assert_eq!(ask.exactly.as_deref(), Some("rm -rf ./old"));
 }
 
 #[tokio::test]
@@ -300,6 +442,10 @@ async fn mission_attention_joins_native_questions_and_cli_approvals_with_safety_
     // Approvals NEVER preselect any choice.
     assert!(ap.choices.iter().all(|c| !c.recommended));
     assert_eq!(ap.tool_name.as_deref(), Some("Bash"));
+    assert_eq!(ap.question, "Run git push origin main");
+    let ask = ap.approval.as_ref().expect("what it asks");
+    assert_eq!(ask.question, "Run this command?");
+    assert_eq!(ask.exactly.as_deref(), Some("git push origin main"));
 
     // Marking attention seen persists `seen_at`.
     let _: MissionAck = invoke_cmd(

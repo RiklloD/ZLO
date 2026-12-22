@@ -164,6 +164,10 @@ fn approvals_of_one_tool_are_answered_together_or_one_by_one() {
     let mut rt = runtime(waiting(stack.clone()));
     assert_eq!(queue::stacks(&rt.state).len(), 1, "one thing to look at");
     assert!(!shown(&rt, "mc-q-g1-approve_once"));
+    assert_eq!(
+        queue::headline(&rt.state, &queue::stacks(&rt.state)[0]),
+        "Run these three commands?"
+    );
     rt.click("mc-q-g0-approve_once");
     assert_eq!(gates(&rt), ["g0", "g1", "g2"], "one press for the stack");
 

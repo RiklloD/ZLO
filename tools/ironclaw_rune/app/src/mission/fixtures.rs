@@ -2,6 +2,7 @@
 //! across seven profiles, an empty first run, and twenty profiles at every
 //! ceiling. The clock is fixed, so a scene renders the same every time.
 
+use zlo_client::approval_prompt::ApprovalAsk;
 use zlo_client::inbox::InboxEngine;
 use zlo_client::mission::{
     AttentionChoice, AttentionItem, AttentionKind, MapProfile, MapProject, MapProjectState,
@@ -158,6 +159,7 @@ fn question(
         run_id: None,
         question_field_id: Some("q1".into()),
         question_open: true,
+        approval: None,
     }
 }
 
@@ -500,7 +502,7 @@ pub fn day_busy() -> MissionMap {
             task_title: Some("Backtest 12 months".into()),
             subagent_title: None,
             tool_name: Some("Bash".into()),
-            question: format!("Run Bash: {command}"),
+            question: format!("Run {command}"),
             why: None,
             choices: ["allow", "deny"]
                 .iter()
@@ -519,6 +521,10 @@ pub fn day_busy() -> MissionMap {
             run_id: Some("run-backtest".into()),
             question_field_id: None,
             question_open: false,
+            approval: Some(ApprovalAsk {
+                question: "Run this command?".into(),
+                exactly: Some((*command).into()),
+            }),
         });
     }
     map

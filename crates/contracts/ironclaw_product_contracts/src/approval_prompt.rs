@@ -24,6 +24,7 @@ use ironclaw_host_api::approval::ApprovalRequest;
 use ironclaw_host_api::ids::{ApprovalRequestId, InvocationId, UserId};
 use ironclaw_host_api::resource::ResourceScope;
 use ironclaw_host_api::turn::{TurnGateRef, TurnScope};
+use serde::{Deserialize, Serialize};
 
 use crate::outbound::{
     ApprovalPromptActionView, ApprovalPromptContextView, ApprovalPromptDestinationView,
@@ -72,6 +73,112 @@ pub fn approval_prompt_lookup_scope(
         mission_id: None,
         thread_id: Some(turn_scope.thread_id.clone()),
         invocation_id: InvocationId::new(),
+    }
+}
+
+/// What an approval asks the person: the question, and exactly what a yes
+/// lets through. One wording for every surface that asks it (the thread, the
+/// overview, a notification), whoever runs the agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalAsk {
+    /// "Run this command?"
+    pub question: String,
+    /// The command, the file, the address: display-redacted by whoever read
+    /// it from the call. `None`: the call has nothing to show.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exactly: Option<String>,
+}
+
+impl ApprovalAsk {
+    /// Characters of [`Self::in_brief`]: one line wherever it is read.
+    const BRIEF_MAX_CHARS: usize = 120;
+
+    /// The ask for one call of `tool`: a capability id (`builtin.shell`) or
+    /// a CLI's own tool name (`Bash`, `mcp__github__create_issue`).
+    pub fn of_tool(tool: &str, exactly: Option<String>) -> Self {
+        let exactly = exactly.filter(|e| !e.trim().is_empty());
+        let shown = exactly.is_some();
+        let (from, name) = tool_words(tool);
+        let question = match name.as_str() {
+            "shell" | "bash" | "exec" | "exec command" | "run command" | "local shell" if shown => {
+                "Run this command?".to_string()
+            }
+            "write file" | "write" | "edit" | "multiedit" | "multi edit" | "notebookedit"
+            | "apply patch" | "file change"
+                if shown =>
+            {
+                "Change this file?".to_string()
+            }
+            "read file" | "read" if shown => "Read this file?".to_string(),
+            "webfetch" | "web fetch" | "http" | "fetch" if shown => {
+                "Open this address?".to_string()
+            }
+            "" => "Go ahead?".to_string(),
+            name => match from {
+                Some(from) => format!("Use {name} from {from}?"),
+                None => format!("Use {name}?"),
+            },
+        };
+        Self { question, exactly }
+    }
+
+    /// The ask behind a stored approval request. What the call would do is in
+    /// its reason, under a label the kernel's display hint wrote
+    /// ("Command:", "File:", "Address:").
+    pub fn for_request(request: &ApprovalRequest) -> Self {
+        if let Action::Network {
+            target,
+            method,
+            estimated_bytes: _,
+        } = request.action.as_ref()
+            && let Some(to) = network_destination(method, target.scheme, &target.host, target.port)
+        {
+            return Self::of_tool("http", Some(to.label));
+        }
+        let exactly = request
+            .reason
+            .split_once("\n\n")
+            .and_then(|(_, hint)| hint.split_once(":\n"))
+            .map(|(_, exactly)| exactly.trim().to_string());
+        let tool = match request.action.as_ref() {
+            Action::Dispatch { capability, .. } | Action::SpawnCapability { capability, .. } => {
+                capability.as_str()
+            }
+            _ => "",
+        };
+        Self::of_tool(tool, exactly)
+    }
+
+    /// Question and answer in one line: "Run git push", "Change notes.md".
+    pub fn in_brief(&self) -> String {
+        let first = self.exactly.as_deref().and_then(|e| e.lines().next());
+        let (Some(first), Some((verb, _))) = (first, self.question.split_once(" this ")) else {
+            return self.question.clone();
+        };
+        let line = format!("{verb} {}", first.trim());
+        match line.char_indices().nth(Self::BRIEF_MAX_CHARS) {
+            Some((at, _)) => format!("{}\u{2026}", line[..at].trim_end()),
+            None => line,
+        }
+    }
+}
+
+/// A tool's name in words, and who it is from when that is not ZLO or the
+/// CLI itself: `github.create_issue` is ("github", "create issue").
+fn tool_words(tool: &str) -> (Option<String>, String) {
+    let words = |s: &str| s.replace(['_', '-'], " ").trim().to_lowercase();
+    if let Some((from, name)) = tool.strip_prefix("mcp__").and_then(|t| t.split_once("__")) {
+        return (Some(words(from)), words(name));
+    }
+    match tool.split_once('.') {
+        Some(("builtin" | "ironclaw", name)) => {
+            (None, words(name.rsplit('.').next().unwrap_or(name)))
+        }
+        Some((from, name)) => (
+            Some(words(from)),
+            words(name.rsplit('.').next().unwrap_or(name)),
+        ),
+        None => (None, words(tool)),
     }
 }
 
@@ -205,5 +312,62 @@ fn non_empty_string(value: &str) -> Option<String> {
         None
     } else {
         Some(trimmed.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ApprovalAsk;
+
+    /// A card said "Approval required" and asked to "resolve this gate":
+    /// nobody could tell what they were agreeing to.
+    #[test]
+    fn an_approval_asks_in_words_and_shows_what_it_lets_through() {
+        let ask = |tool: &str, exactly: Option<&str>| {
+            let ask = ApprovalAsk::of_tool(tool, exactly.map(str::to_string));
+            (ask.question.clone(), ask.in_brief())
+        };
+        for (tool, exactly, question, brief) in [
+            (
+                "builtin.shell",
+                Some("git push"),
+                "Run this command?",
+                "Run git push",
+            ),
+            ("Bash", Some("ls\nrm x"), "Run this command?", "Run ls"),
+            (
+                "builtin.write_file",
+                Some("notes.md"),
+                "Change this file?",
+                "Change notes.md",
+            ),
+            (
+                "WebFetch",
+                Some("https://zlo.ch"),
+                "Open this address?",
+                "Open https://zlo.ch",
+            ),
+            ("builtin.shell", None, "Use shell?", "Use shell?"),
+            (
+                "github.create_issue",
+                None,
+                "Use create issue from github?",
+                "Use create issue from github?",
+            ),
+            (
+                "mcp__yab-browser__open_tab",
+                Some("{}"),
+                "Use open tab from yab browser?",
+                "Use open tab from yab browser?",
+            ),
+        ] {
+            assert_eq!(
+                ask(tool, exactly),
+                (question.into(), brief.into()),
+                "{tool}"
+            );
+        }
+        let long = ApprovalAsk::of_tool("Bash", Some("é".repeat(400)));
+        assert!(long.in_brief().chars().count() <= 121);
     }
 }

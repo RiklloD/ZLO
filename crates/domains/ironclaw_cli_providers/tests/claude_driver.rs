@@ -845,12 +845,16 @@ async fn stop_kills_the_process_group_and_reports_cancelled() {
         .unwrap()
         .trim()
         .to_string();
-    let alive = std::process::Command::new("kill")
-        .args(["-0", &grandchild])
-        .status()
-        .unwrap()
-        .success();
-    assert!(!alive, "tool subprocess {grandchild} survived Stop");
+    // Killed already; its number stays until init collects it.
+    wait_for(|| {
+        let alive = std::process::Command::new("kill")
+            .args(["-0", &grandchild])
+            .status()
+            .unwrap()
+            .success();
+        !alive
+    })
+    .await;
 }
 
 /// Speaks the control side: acks the hook registration, takes the prompt,

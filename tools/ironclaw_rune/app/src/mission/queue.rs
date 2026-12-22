@@ -614,12 +614,7 @@ pub(super) fn headline(s: &State, stack: &[AttentionItem]) -> String {
     };
     let stepping = s.mission.queue.stepping.as_deref() == Some(first.source_ref.as_str());
     if stack.len() > 1 && !stepping {
-        let tool = first.tool_name.clone().unwrap_or_else(|| "tool".into());
-        format!(
-            "{} {tool} approvals in {}",
-            stack.len(),
-            first.project_title
-        )
+        super::phrase::all_of(first, stack.len())
     } else {
         first.question.clone()
     }

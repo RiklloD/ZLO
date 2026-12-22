@@ -61,6 +61,9 @@ pub struct MissionGateSources {
     pub approvals: Option<Arc<dyn ApprovalInteractionService>>,
     pub auth: Option<Arc<dyn AuthInteractionService>>,
     pub external_tools: Option<Arc<dyn ExternalToolCatalog>>,
+    /// The stored requests behind `approvals`: what each one asks, and
+    /// exactly what a yes lets through.
+    pub approval_requests: Option<Arc<dyn ironclaw_approvals::ApprovalRequestStorePort>>,
 }
 
 /// The task tree without hidden parents: a link's and an outside agent's
@@ -594,9 +597,7 @@ pub(in crate::orchestration) async fn mission_map(
                     limit_reset_at: edge
                         .limit_reset_at
                         .or_else(|| child_thread.and_then(|t| t.facts.limit_reset_at)),
-                    outcome: outcome
-                        .map(in_words)
-                        .or_else(|| edge.summary.clone()),
+                    outcome: outcome.map(in_words).or_else(|| edge.summary.clone()),
                     outcome_source: outcome
                         .map(|o| o.source)
                         .or_else(|| edge.summary.as_ref().map(|_| OutcomeSource::ChildResult)),

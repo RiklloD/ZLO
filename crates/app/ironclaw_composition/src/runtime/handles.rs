@@ -478,6 +478,14 @@ impl RebornRuntime {
         self.approval_interaction_service.clone()
     }
 
+    /// The requests behind the pending approvals, for the surfaces that say
+    /// what each one asks.
+    pub(crate) fn stored_approval_requests(
+        &self,
+    ) -> Option<Arc<dyn ironclaw_approvals::ApprovalRequestStorePort>> {
+        self.projection_services.approval_requests()
+    }
+
     pub(crate) fn webui_auth_interaction_service(&self) -> Arc<dyn AuthInteractionService> {
         self.auth_interaction_service.clone()
     }

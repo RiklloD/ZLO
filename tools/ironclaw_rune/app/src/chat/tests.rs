@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use zlo_client::transcript::SteerMark;
 
-use super::flow::{Item, summary};
+use super::flow::{self, Item, summary};
 
 fn tool(key: &str, title: &str) -> Row {
     Row::Tool {
@@ -98,6 +98,75 @@ fn shape(items: &[Item]) -> Vec<String> {
             other => other.key().to_string(),
         })
         .collect()
+}
+
+/// "Ran command: rm -rf …" stood above the card that asked whether to.
+#[test]
+fn a_call_waiting_for_a_yes_is_not_shown_as_run() {
+    let waiting = Row::Tool {
+        key: "b".into(),
+        title: "ironclaw.shell".into(),
+        detail: Some("rm -rf ./old".into()),
+        status: ToolStatus::Running,
+        reason: None,
+    };
+    let gate = |state| Row::Gate {
+        key: "g".into(),
+        run_id: "r".into(),
+        gate_ref: "gate:approval-1".into(),
+        kind: zlo_client::contract::ProductGateKind::Approval,
+        headline: "Run this command?".into(),
+        body: Some("rm -rf ./old".into()),
+        allow_always: true,
+        state,
+        reason: None,
+        auth: None,
+    };
+    let (spans, toggles) = (Default::default(), Default::default());
+    let ctx = flow::Folding {
+        spans: &spans,
+        toggles: &toggles,
+        prompt_shown: true,
+    };
+    let fold = |rows: &[Row]| shape(&flow::fold(rows, true, false, false, false, &ctx));
+    let rows = [
+        user("p"),
+        tool("a", "ironclaw.shell"),
+        waiting.clone(),
+        gate(GateState::Open),
+    ];
+    let Item::Activity { rows: steps, .. } =
+        flow::fold(&rows, true, false, false, false, &ctx).remove(2)
+    else {
+        panic!("the step before it stays");
+    };
+    assert_eq!(steps.len(), 1);
+    let rows = [user("p"), waiting, gate(GateState::Open)];
+    assert_eq!(fold(&rows), ["p", "waiting", "g"]);
+}
+
+/// After a steer the run only restated its status: an icon with no words
+/// stood where "Thinking" belongs.
+#[test]
+fn a_restated_status_alone_is_no_step() {
+    let status = Row::WorkSummary {
+        key: "s".into(),
+        text: "Running".into(),
+    };
+    let ctx = |spans, toggles| flow::Folding {
+        spans,
+        toggles,
+        prompt_shown: true,
+    };
+    let (spans, toggles) = (Default::default(), Default::default());
+    let ctx = ctx(&spans, &toggles);
+    let fold = |rows: &[Row]| shape(&flow::fold(rows, true, false, false, false, &ctx));
+    assert_eq!(
+        fold(&[user("p"), status.clone()]),
+        ["p", "working", "pending"]
+    );
+    let rows = [user("p"), tool("a", "ironclaw.shell"), status];
+    assert_eq!(fold(&rows), ["p", "working", "act:a:live"]);
 }
 
 #[test]

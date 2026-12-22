@@ -220,12 +220,17 @@ fn commands(each: &[&str], width: f32) -> Set {
     }
 }
 
-/// The command a CLI asks to run, out of "Run Bash: git push".
-fn command(item: &AttentionItem) -> Option<&str> {
-    (item.kind == AttentionKind::CliApproval)
-        .then(|| item.question.split_once(": "))
-        .flatten()
-        .map(|(_, command)| command)
+/// Exactly what a yes would let through: the command, the file, the
+/// address. An engine older than the field puts it in the question ("Run
+/// Bash: git push").
+fn exactly(item: &AttentionItem) -> Option<&str> {
+    match &item.approval {
+        Some(ask) => ask.exactly.as_deref(),
+        None => (item.kind == AttentionKind::CliApproval)
+            .then(|| item.question.split_once(": "))
+            .flatten()
+            .map(|(_, command)| command),
+    }
 }
 
 fn set(words: String, font: TextStyle, width: f32, most: usize) -> Set {
@@ -248,10 +253,12 @@ pub(super) fn asked(s: &State, stack: &[AttentionItem]) -> String {
     let Some(first) = stack.first() else {
         return String::new();
     };
-    let tool = first.tool_name.as_deref().unwrap_or("this");
     if together(s, stack) {
-        format!("Allow {tool} {} times?", phrase::count(stack.len()))
-    } else if command(first).is_some() {
+        phrase::all_of(first, stack.len())
+    } else if let Some(ask) = &first.approval {
+        ask.question.clone()
+    } else if exactly(first).is_some() {
+        let tool = first.tool_name.as_deref().unwrap_or("this");
         format!("Allow {tool}?")
     } else {
         queue::headline(s, stack)
@@ -261,11 +268,11 @@ pub(super) fn asked(s: &State, stack: &[AttentionItem]) -> String {
 /// What an answer would let through, one by one: nobody should allow what
 /// they cannot see.
 pub(super) fn unseen<'a>(s: &State, stack: &'a [AttentionItem]) -> Option<Vec<&'a str>> {
-    let all = together(s, stack) || command(stack.first()?).is_some();
+    let all = together(s, stack) || exactly(stack.first()?).is_some();
     all.then(|| {
         let shown = if together(s, stack) { stack.len() } else { 1 };
         let some = stack.iter().take(shown);
-        some.map(|a| command(a).unwrap_or(&a.question)).collect()
+        some.map(|a| exactly(a).unwrap_or(&a.question)).collect()
     })
 }
 

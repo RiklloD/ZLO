@@ -230,7 +230,8 @@ async fn product_event_stream_offers_always_for_typed_approval_gate() {
                     estimated_resources: ResourceEstimate::default().set_network_egress_bytes(4096),
                 }),
                 invocation_fingerprint: None,
-                reason: "raw path /Users/firatsertgoz/.ssh/id_rsa and token sk-secret".to_string(),
+                reason: "approval required for Dispatch of builtin.http\n\nAddress:\nhttps://example.test/a"
+                    .to_string(),
                 reusable_scope: None,
             },
         )
@@ -296,15 +297,16 @@ async fn product_event_stream_offers_always_for_typed_approval_gate() {
     assert_eq!(prompt.turn_run_id, turn_run);
     assert_eq!(prompt.gate_ref, gate_ref.as_str());
     assert_eq!(prompt.invocation_id, Some(blocked_invocation));
-    assert_eq!(prompt.headline, "Approval required");
-    assert_eq!(prompt.body, "capability requires approval");
+    // It asks in words, and shows exactly what a yes lets through.
+    assert_eq!(prompt.headline, "Open this address?");
+    assert_eq!(prompt.body, "https://example.test/a");
     assert!(prompt.allow_always);
     let context = prompt.approval_context.as_ref().expect("approval context");
     assert_eq!(context.tool_name, "builtin.http");
     assert_eq!(context.action.label, "Run tool");
     assert_eq!(
         context.reason.as_deref(),
-        Some("raw path /Users/firatsertgoz/.ssh/id_rsa and token sk-secret")
+        Some("approval required for Dispatch of builtin.http\n\nAddress:\nhttps://example.test/a")
     );
     assert_eq!(context.scope.label, "This request only");
     assert!(context.details.iter().any(|detail| {
@@ -326,7 +328,7 @@ async fn product_event_stream_offers_always_for_typed_approval_gate() {
                     && *gate_kind == ProductGateKind::Approval
                     && projected_gate_ref == gate_ref.as_str()
                     && *invocation_id == Some(blocked_invocation)
-                    && body.as_deref() == Some("capability requires approval")
+                    && body.as_deref() == Some("https://example.test/a")
             ))
     )));
 }
@@ -786,7 +788,7 @@ async fn product_event_stream_does_not_offer_always_for_generic_approval_gate() 
             ProductOutboundPayload::GatePrompt(prompt)
                 if prompt.turn_run_id == turn_run
                     && prompt.gate_ref == gate_ref.as_str()
-                    && prompt.headline == "Approval required"
+                    && prompt.headline == "It waits for your approval"
                     && prompt.body == "generic approval required"
                     && !prompt.allow_always
         )

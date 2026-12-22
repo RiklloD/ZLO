@@ -288,6 +288,10 @@ pub struct AttentionItem {
     /// person's own words, beside its choices or instead of them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub question_open: bool,
+    /// An approval's question and exactly what a yes lets through, for the
+    /// place where it is answered; `question` is the same in one line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<crate::approval_prompt::ApprovalAsk>,
 }
 
 /// Whole-map read model returned by `mission.map`.
@@ -695,6 +699,7 @@ mod tests {
                 run_id: Some("run-1".into()),
                 question_field_id: Some("q1".into()),
                 question_open: true,
+                approval: None,
             }],
             nova_thread_id: Some("nova-root".into()),
         };

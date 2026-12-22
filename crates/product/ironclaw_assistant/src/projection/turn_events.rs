@@ -4,7 +4,7 @@ use std::{
     sync::Arc,
 };
 
-use crate::is_approval_gate_ref;
+use crate::approval_prompt::approval_prompt_lookup;
 use async_trait::async_trait;
 use futures::{StreamExt, stream};
 use ironclaw_approvals::ApprovalRequestStorePort;
@@ -22,13 +22,10 @@ use ironclaw_loop_contracts::{
     SystemInferenceIdentity, SystemInferencePort, SystemInferenceRequest, SystemInferenceTaskId,
     SystemPromptId, SystemPromptSource, SystemTaskKind, sanitize_model_visible_text,
 };
-use ironclaw_product_contracts::approval_prompt::{
-    approval_prompt_context_for_request, approval_prompt_lookup_scope,
-    approval_request_id_from_gate_ref,
-};
+use ironclaw_product_contracts::approval_prompt::{ApprovalAsk, is_approval_gate_ref};
 use ironclaw_product_contracts::outbound::{
-    ApprovalPromptContextView, GatePromptView, ProductGateKind, ProductOutboundPayload,
-    ProductProjectionItem, ProductProjectionState,
+    GatePromptView, ProductGateKind, ProductOutboundPayload, ProductProjectionItem,
+    ProductProjectionState,
 };
 use ironclaw_threads::{FinalizedAssistantMessageByRunRequest, SessionThreadService, ThreadScope};
 use ironclaw_turns::{
@@ -527,8 +524,7 @@ async fn blocked_prompt_payload(
         TurnStatus::BlockedResource => Ok(Some(gate_prompt(
             event,
             gate_ref_str,
-            "Resource unavailable",
-            false,
+            TurnBlockedGateKind::Resource,
         ))),
         // Non-blocked statuses: no prompt payload. Exhaustive match so a new
         // TurnStatus variant forces a compile error and an explicit decision.
@@ -569,93 +565,39 @@ async fn approval_gate_prompt(
                 reason: RedactedString::new("approval request lookup failed"),
             }
         })?;
-    Ok(gate_prompt_with_context(
-        event,
-        gate_ref_string,
-        "Approval required",
-        is_approval_gate_ref(gate_ref.as_str()),
-        lookup.context,
-        lookup.invocation_id,
-    ))
-}
-
-/// Resolve an approval gate's request details (tool/action/reason) into the
-/// rendered context view, by looking it up in the `ApprovalRequestStorePort` by
-/// gate ref. Shared by the WebUI gate projection and the Slack approval prompt
-/// so both surface the *same* "what is being approved" data from one source.
-/// Returns `None` when no store is wired, the gate ref is not an approval ref,
-/// the request is missing, or the lookup fails.
-///
-/// The projection itself lives in
-/// `ironclaw_product_contracts::approval_prompt`; this wrapper adds the store
-/// read and the documented best-effort degradation.
-pub async fn approval_prompt_context_view(
-    approval_requests: Option<&dyn ApprovalRequestStorePort>,
-    gate_ref: &TurnGateRef,
-    owner_user_id: &UserId,
-    turn_scope: &TurnScope,
-) -> Option<ApprovalPromptContextView> {
-    approval_prompt_lookup(approval_requests, gate_ref, owner_user_id, turn_scope)
-        .await
-        .unwrap_or_default() // silent-ok: documented best-effort enrichment for delivery prompts; the WebUI gate projection path fails transiently instead
-        .context
-}
-
-#[derive(Debug, Default)]
-struct ApprovalPromptLookup {
-    context: Option<ApprovalPromptContextView>,
-    invocation_id: Option<InvocationId>,
-}
-
-async fn approval_prompt_lookup(
-    approval_requests: Option<&dyn ApprovalRequestStorePort>,
-    gate_ref: &TurnGateRef,
-    owner_user_id: &UserId,
-    turn_scope: &TurnScope,
-) -> Result<ApprovalPromptLookup, ironclaw_approvals::ApprovalStoreError> {
-    let (store, request_id) =
-        match approval_requests.zip(approval_request_id_from_gate_ref(gate_ref)) {
-            Some(value) => value,
-            None => return Ok(ApprovalPromptLookup::default()),
-        };
-    let scope = approval_prompt_lookup_scope(turn_scope, owner_user_id);
-    Ok(match store.get(&scope, request_id).await? {
-        Some(record) => ApprovalPromptLookup {
-            context: approval_prompt_context_for_request(&record.request),
-            invocation_id: Some(record.scope.invocation_id),
-        },
-        None => ApprovalPromptLookup::default(),
-    })
+    // A request that is gone (or no store to read it from) still parks the
+    // run: the prompt says so, and what was asked before stays the engine's.
+    let ask = lookup.ask.unwrap_or_else(|| ApprovalAsk {
+        question: "It waits for your approval".to_string(),
+        exactly: event.sanitized_reason.clone(),
+    });
+    Ok(ProductOutboundPayload::GatePrompt(GatePromptView {
+        turn_run_id: event.run_id,
+        gate_ref: gate_ref_string,
+        invocation_id: lookup.invocation_id,
+        headline: ask.question,
+        body: ask.exactly.unwrap_or_default(),
+        allow_always: is_approval_gate_ref(gate_ref.as_str()),
+        approval_context: lookup.context,
+    }))
 }
 
 fn gate_prompt(
     event: &TurnLifecycleEvent,
     gate_ref: String,
-    headline: &'static str,
-    allow_always: bool,
-) -> ProductOutboundPayload {
-    gate_prompt_with_context(event, gate_ref, headline, allow_always, None, None)
-}
-
-fn gate_prompt_with_context(
-    event: &TurnLifecycleEvent,
-    gate_ref: String,
-    headline: &'static str,
-    allow_always: bool,
-    approval_context: Option<ApprovalPromptContextView>,
-    invocation_id: Option<InvocationId>,
+    kind: TurnBlockedGateKind,
 ) -> ProductOutboundPayload {
     ProductOutboundPayload::GatePrompt(GatePromptView {
         turn_run_id: event.run_id,
         gate_ref,
-        invocation_id,
-        headline: headline.to_string(),
+        invocation_id: None,
+        headline: gate_projection_headline(kind).to_string(),
         body: event
             .sanitized_reason
             .clone()
-            .unwrap_or_else(|| "Resolve this gate to continue the run.".to_string()),
-        allow_always,
-        approval_context,
+            .unwrap_or_else(|| gate_projection_body(kind).to_string()),
+        allow_always: false,
+        approval_context: None,
     })
 }
 
@@ -746,7 +688,7 @@ fn gate_projection_prompt_context(
         Some(ProductOutboundPayload::GatePrompt(prompt)) => GateProjectionPromptContext {
             invocation_id: prompt.invocation_id,
             headline: Some(prompt.headline.clone()),
-            body: Some(prompt.body.clone()),
+            body: Some(prompt.body.clone()).filter(|b| !b.is_empty()),
             allow_always: Some(prompt.allow_always),
             auth_context: None,
         },
@@ -779,11 +721,15 @@ fn gate_projection_item(
     let blocked_invocation_id = blocked_gate
         .activity_id
         .map(|activity_id| InvocationId::from_uuid(activity_id.as_uuid()));
-    let body = prompt_context.body.unwrap_or_else(|| {
-        event
-            .sanitized_reason
-            .clone()
-            .unwrap_or_else(|| gate_projection_body(blocked_gate.gate_kind).to_string())
+    // A prompt with nothing to show beside its question says so by having no
+    // body; only a gate without a prompt falls back to a sentence.
+    let body = prompt_context.body.or_else(|| {
+        blocked_prompt.is_none().then(|| {
+            event
+                .sanitized_reason
+                .clone()
+                .unwrap_or_else(|| gate_projection_body(blocked_gate.gate_kind).to_string())
+        })
     });
     Ok(Some(ProductProjectionItem::Gate {
         run_id: event.run_id,
@@ -793,7 +739,7 @@ fn gate_projection_item(
         headline: prompt_context
             .headline
             .unwrap_or_else(|| gate_projection_headline(blocked_gate.gate_kind).to_string()),
-        body: Some(body),
+        body,
         allow_always: prompt_context.allow_always.unwrap_or(false),
         // The native loop's kernel gate carries no model-side justification;
         // clients fall back to the run's preceding assistant text.

@@ -109,33 +109,44 @@ pub(super) fn planner_error_kind(error: &PlannerError) -> &'static str {
     }
 }
 
+/// Append what the call would do to an approval's `reason`, under a label a
+/// reader takes it from (`ApprovalAsk::for_request`): the command, the file it
+/// changes, or the address. The approval outlives the live tool row, so this
+/// is where a person still finds it after a restart.
 pub(super) fn add_capability_input_display_hint(
     reason: &mut String,
     capability_id: &CapabilityId,
     input: &serde_json::Value,
 ) {
     let capability_id = capability_id.as_str();
-    if capability_id != "shell"
-        && capability_id != "builtin.shell"
-        && !capability_id.ends_with(".shell")
-    {
-        return;
-    }
-    let Some(command) = input
-        .get("command")
-        .and_then(serde_json::Value::as_str)
-        .map(shell_command_display_text)
-    else {
+    let field = |name: &str| input.get(name).and_then(serde_json::Value::as_str);
+    let (label, shown) = if capability_id == "shell" || capability_id.ends_with(".shell") {
+        ("Command", field("command").map(shell_command_display_text))
+    } else if let Some(path) = field("path") {
+        ("File", workspace_path(path).map(shell_command_display_text))
+    } else {
+        ("Address", field("url").map(shell_command_display_text))
+    };
+    let Some(shown) = shown.filter(|shown| !shown.text.is_empty()) else {
         return;
     };
-    if command.text.is_empty() {
-        return;
-    }
-    reason.push_str("\n\nCommand:\n");
-    reason.push_str(&command.text);
-    if command.truncated {
+    reason.push_str("\n\n");
+    reason.push_str(label);
+    reason.push_str(":\n");
+    reason.push_str(&shown.text);
+    if shown.truncated {
         reason.push_str("\n[truncated]");
     }
+}
+
+/// A path inside the agent's own folder, without the mount it hangs under.
+/// Any other absolute path is redacted like the rest of a display text.
+fn workspace_path(path: &str) -> Option<&str> {
+    let path = path
+        .strip_prefix("/workspace/")
+        .or_else(|| path.strip_prefix("/project/"))
+        .unwrap_or(path);
+    (!path.contains("..")).then_some(path)
 }
 
 /// Cleans up a claimed lease after a resume-path error using best-effort
@@ -392,5 +403,47 @@ pub(super) fn enrich_dispatch_error_credential_requirements(
             }
         }
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::add_capability_input_display_hint;
+    use ironclaw_host_api::ids::CapabilityId;
+    use serde_json::json;
+
+    fn hint(capability: &str, input: serde_json::Value) -> String {
+        let mut reason = String::from("asked");
+        let capability = CapabilityId::new(capability).expect("capability id");
+        add_capability_input_display_hint(&mut reason, &capability, &input);
+        reason
+    }
+
+    /// Only commands said what they were: approving a file or an address was
+    /// done blind once the live tool row was gone.
+    #[test]
+    fn an_approvals_reason_names_the_command_the_file_or_the_address() {
+        assert_eq!(
+            hint("builtin.shell", json!({"command": "ls -la"})),
+            "asked\n\nCommand:\nls -la"
+        );
+        assert_eq!(
+            hint(
+                "builtin.write_file",
+                json!({"path": "/workspace/notes/a.md", "content": "x"})
+            ),
+            "asked\n\nFile:\nnotes/a.md"
+        );
+        assert_eq!(
+            hint(
+                "builtin.http",
+                json!({"url": "https://example.test/a?token=s3cret"})
+            ),
+            "asked\n\nAddress:\nhttps://example.test/a?..."
+        );
+        // A host path stays out of a stored text; a climb out of the folder too.
+        assert!(!hint("builtin.write_file", json!({"path": "/home/ana/.ssh/id"})).contains("ana"));
+        assert_eq!(hint("builtin.read_file", json!({"path": "../x"})), "asked");
+        assert_eq!(hint("github.create_issue", json!({"title": "t"})), "asked");
     }
 }

@@ -10,6 +10,7 @@ use ironclaw_orchestrator::mission_reads::{AwaitingRow, MissionTaskEdge};
 use ironclaw_orchestrator::model::{Millis, TaskStatus};
 use ironclaw_orchestrator::outcomes::OutcomeRecord;
 use ironclaw_orchestrator::profiles::ProfileOwner;
+use ironclaw_product_contracts::approval_prompt::ApprovalAsk;
 use ironclaw_product_contracts::inbox::{GoalCheckStatus, GoalRecord, InboxState, InboxStatus};
 use ironclaw_product_contracts::mission::*;
 use ironclaw_product_contracts::peer::AgentRequestKind;
@@ -17,9 +18,35 @@ use ironclaw_product_contracts::profiles::NOVA_PROFILE_ID;
 use ironclaw_product_contracts::surface::{ProductSurfaceCaller, ProductSurfaceError};
 
 use super::{MissionGateSources, ThreadIndex, caller_turn_scope, map_orch_error};
-use crate::approval_interaction::{ApprovalInteractionActionView, ListPendingApprovalsRequest};
+use crate::approval_interaction::{
+    ApprovalInteractionActionView, ListPendingApprovalsRequest, PendingApprovalInteractionView,
+};
 use crate::auth_interaction::ListPendingAuthInteractionsRequest;
 use crate::native_questions;
+
+/// What `pending` asks, from the stored request behind it. Nothing when it
+/// cannot be read: the item then says only that it waits.
+async fn approval_ask(
+    gate_sources: &MissionGateSources,
+    caller: &ProductSurfaceCaller,
+    thread_id: &ironclaw_host_api::ids::ThreadId,
+    pending: &PendingApprovalInteractionView,
+) -> Option<ApprovalAsk> {
+    let found = crate::approval_prompt::approval_prompt_lookup(
+        gate_sources.approval_requests.as_deref(),
+        &pending.gate_ref,
+        &caller.user_id,
+        &caller_turn_scope(caller, thread_id),
+    )
+    .await;
+    match found {
+        Ok(lookup) => lookup.ask,
+        Err(error) => {
+            tracing::debug!(%error, "an approval's request could not be read for the overview");
+            None
+        }
+    }
+}
 
 #[expect(
     clippy::too_many_arguments,
@@ -115,6 +142,7 @@ pub(super) async fn collect_attention(
                                 } => Some(capability_id.as_str().to_string()),
                                 ApprovalInteractionActionView::Other => None,
                             };
+                            let ask = approval_ask(gate_sources, caller, &row.thread_id, &ap).await;
                             let mark = marks.get(&key);
                             items.push(AttentionItem {
                                 kind: AttentionKind::Approval,
@@ -126,7 +154,7 @@ pub(super) async fn collect_attention(
                                 task_title: task_title.clone(),
                                 subagent_title: subagent_title.clone(),
                                 tool_name,
-                                question: ap.summary,
+                                question: ask.as_ref().map_or(ap.summary, ApprovalAsk::in_brief),
                                 why: None,
                                 // Approvals NEVER preselect a choice (ARCHITECTURE.md §9.3).
                                 choices: vec![
@@ -157,6 +185,7 @@ pub(super) async fn collect_attention(
                                 run_id: Some(ap.run_id.to_string()),
                                 question_field_id: None,
                                 question_open: false,
+                                approval: ask,
                             });
                         }
                     }
@@ -179,7 +208,7 @@ pub(super) async fn collect_attention(
                             task_title,
                             subagent_title,
                             tool_name: None,
-                            question: "Action waiting for your approval".into(),
+                            question: "It waits for your approval".into(),
                             why: None,
                             choices: vec![
                                 AttentionChoice {
@@ -203,6 +232,7 @@ pub(super) async fn collect_attention(
                             run_id: row.run_id.clone(),
                             question_field_id: None,
                             question_open: false,
+                            approval: None,
                         });
                     }
                 }
@@ -260,6 +290,7 @@ pub(super) async fn collect_attention(
                                 run_id: Some(auth.run_id.to_string()),
                                 question_field_id: None,
                                 question_open: false,
+                                approval: None,
                             });
                         }
                     }
@@ -340,6 +371,7 @@ pub(super) async fn collect_attention(
                             run_id: row.run_id.clone(),
                             question_field_id: answerable.then(|| first.id.clone()),
                             question_open: answerable && open,
+                            approval: None,
                         });
                     }
                 }
@@ -376,13 +408,7 @@ pub(super) async fn collect_attention(
         }
         let (root_id, project_title, task_title, subagent_title) = index.lineage(tid, records);
         let mark = marks.get(&key);
-        let question = match ap.body.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
-            Some(body) => {
-                let short: String = body.chars().take(120).collect();
-                format!("Run {}: {}", ap.tool_name, short)
-            }
-            None => format!("Allow tool `{}`", ap.tool_name),
-        };
+        let ask = ApprovalAsk::of_tool(&ap.tool_name, ap.body);
         items.push(AttentionItem {
             kind: AttentionKind::CliApproval,
             source_ref: ap.gate_ref,
@@ -393,7 +419,7 @@ pub(super) async fn collect_attention(
             task_title,
             subagent_title,
             tool_name: Some(ap.tool_name),
-            question,
+            question: ask.in_brief(),
             why: None,
             choices: vec![
                 AttentionChoice {
@@ -417,6 +443,7 @@ pub(super) async fn collect_attention(
             run_id: Some(ap.run_id),
             question_field_id: None,
             question_open: false,
+            approval: Some(ask),
         });
     }
 
@@ -482,6 +509,7 @@ pub(super) async fn collect_attention(
             run_id: None,
             question_field_id: None,
             question_open: false,
+            approval: None,
         });
     }
 
@@ -549,6 +577,7 @@ pub(super) async fn collect_attention(
             run_id: None,
             question_field_id: None,
             question_open: false,
+            approval: None,
         });
     }
 
@@ -620,6 +649,7 @@ pub(super) async fn collect_attention(
             run_id: None,
             question_field_id: None,
             question_open: false,
+            approval: None,
         });
     }
 
@@ -684,5 +714,6 @@ fn push_fallback_awaiting(
         run_id: row.run_id.clone(),
         question_field_id: None,
         question_open: false,
+        approval: None,
     });
 }

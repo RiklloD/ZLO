@@ -342,6 +342,7 @@ pub(crate) fn build_product_surface_with_channel_connection(
                 approvals: Some(runtime.webui_approval_interaction_service()),
                 auth: Some(runtime.webui_auth_interaction_service()),
                 external_tools: Some(Arc::clone(&runtime.external_tool_catalog)),
+                approval_requests: runtime.stored_approval_requests(),
             },
         ),
         None => Arc::new(api) as _,

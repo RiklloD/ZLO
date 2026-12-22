@@ -661,6 +661,38 @@ fn first_message_title(recent: &[TitleMessage]) -> Option<String> {
         .find_map(|m| exchange_text(m).and_then(clean_title))
 }
 
+/// Call a thread by the first words sent to it, until its first reply lets
+/// the title model name it: a long first turn left it "Untitled project" the
+/// whole time it worked. A thread with a name, or one its parent named,
+/// keeps it.
+pub(super) async fn name_from_first_words(
+    engine: &Engine,
+    scope: &ironclaw_orchestrator::model::ThreadScope,
+    thread: &ThreadId,
+    words: &str,
+) -> Result<(), OrchestratorError> {
+    let store = engine.store();
+    let owner = ProfileOwner::from(scope);
+    let Some(title) = clean_title(words) else {
+        return Ok(());
+    };
+    if store.inbox_title(&owner, thread).await?.is_some()
+        || store.task_for_child(thread).await?.is_some()
+        || store.completed_replies(thread).await? > 0
+    {
+        return Ok(());
+    }
+    // No count: the first reply asks the title model.
+    let title = SavedTitle {
+        title,
+        replies: None,
+    };
+    store
+        .inbox_set_title(&owner, thread, &title, None, now_ms())
+        .await?;
+    Ok(())
+}
+
 /// Ask the "Thread titles" task model. `Ok(None)`: no model is set or it
 /// gave no usable line.
 async fn generate_title(

@@ -1157,6 +1157,13 @@ impl ProductSurface for OrchestratedProductSurface {
                         profiles::bind_default_route(&self.engine, &id).await,
                     );
                     soft("user prompt", self.engine.on_user_prompt(&id).await);
+                    if let Some(words) = body.content.as_deref() {
+                        soft(
+                            "first name",
+                            super::inbox::name_from_first_words(&self.engine, &scope, &id, words)
+                                .await,
+                        );
+                    }
                     // A worktree made before this first message waits on a
                     // placeholder branch; it is named from the message
                     // while the turn runs.

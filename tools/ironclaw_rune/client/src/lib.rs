@@ -70,7 +70,8 @@ pub use ironclaw_product_contracts::orchestration::{
 /// Contract types the app renders directly.
 pub use ironclaw_product_contracts::outbound as contract;
 pub use ironclaw_product_contracts::{
-    cli_updates, environment_access, history, hooks_catalog, inbound_requests, inbox, memory_page,
-    mission, notification_inbox, operator_llm, package_lifecycle, peer, product_wire, profiles,
-    self_update, service_keys, session_import, skill_listing, task_models, workspace_views,
+    approval_prompt, cli_updates, environment_access, history, hooks_catalog, inbound_requests,
+    inbox, memory_page, mission, notification_inbox, operator_llm, package_lifecycle, peer,
+    product_wire, profiles, self_update, service_keys, session_import, skill_listing, task_models,
+    workspace_views,
 };

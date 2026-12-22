@@ -32,6 +32,7 @@ use ironclaw_orchestrator::engine::Engine;
 use ironclaw_orchestrator::model::{Author, now_ms};
 use ironclaw_orchestrator::store::Store;
 use ironclaw_orchestrator::tools::TOOLS;
+use ironclaw_product_contracts::approval_prompt::ApprovalAsk;
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, oneshot};
 
@@ -1063,12 +1064,13 @@ impl CliBridge {
             };
             return (decision, Receipt::none());
         }
+        let ask = ApprovalAsk::of_tool(tool_name, gate_body(tool_name, input));
         let gate = GateView {
             gate_ref: format!("gate:cli-{}", uuid::Uuid::new_v4().simple()),
             run_id: run_id.to_string(),
             tool_name: tool_name.to_string(),
-            headline: format!("Allow {tool_name}?"),
-            body: gate_body(tool_name, input),
+            headline: ask.question,
+            body: ask.exactly,
             reason: reason.or(claim.said),
         };
         if let Some(ledger) = self.ledger.get() {

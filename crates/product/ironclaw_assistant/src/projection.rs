@@ -65,8 +65,6 @@ use runtime_replay::{
     DeliveredRuntimePayload, RuntimePayloadCandidate, RuntimePayloadResolution, RuntimePayloads,
     replay_payload_candidates, snapshot_payload_candidates,
 };
-// Only the Slack delivery path (feature-gated) consumes this re-export.
-pub use turn_events::approval_prompt_context_view;
 use turn_events::{
     FailureExplanationProvider, ModelFailureExplanationProvider, TurnEventBridge, TurnEventDrain,
     TurnEventPayload, turn_status_wire,
@@ -232,6 +230,12 @@ impl RebornProjectionServices {
     pub fn with_inbox_hints(mut self, inbox_hints: Arc<crate::inbox_hints::InboxHintBus>) -> Self {
         self.inbox_hints = inbox_hints;
         self
+    }
+
+    /// The stored requests behind pending approvals: the overview says what
+    /// each one asks from the same place the thread does.
+    pub fn approval_requests(&self) -> Option<Arc<dyn ApprovalRequestStorePort>> {
+        self.approval_requests.clone()
     }
 
     pub fn mission_hints(&self) -> Arc<crate::mission_hints::MissionHintBus> {

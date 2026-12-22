@@ -170,7 +170,7 @@ async fn cli_thread_gate_streams_and_resolves_for_its_owner_only() {
         .iter()
         .find_map(|i| i.get("gate"))
         .unwrap_or_else(|| panic!("no gate in {items}"));
-    assert_eq!(gate["headline"], "Allow Bash?");
+    assert_eq!(gate["headline"], "Run this command?");
     assert_eq!(gate["allow_always"], false);
     let gate_ref = gate["gate_ref"].as_str().unwrap().to_string();
 
