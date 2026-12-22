@@ -436,6 +436,19 @@ fn editor_edit<'a>(s: &'a mut State, id: &str) -> &'a mut TextEdit {
     }
 }
 
+/// What the strip calls the goal. It is pursued only while something runs,
+/// or a check is still to say whether it is met.
+fn title(goal: &GoalRecord, running: bool) -> &'static str {
+    let check = goal.check.as_ref().map(|c| c.status);
+    match goal.status {
+        GoalStatus::Active if running || check.is_some() => "Pursuing goal",
+        GoalStatus::Active => "Goal",
+        GoalStatus::Paused => "Goal paused",
+        GoalStatus::Done if check == Some(GoalCheckStatus::Passed) => "Goal met",
+        GoalStatus::Done => "Goal complete",
+    }
+}
+
 /// The goal strip, or its editor while open.
 pub fn view(s: &State, chat: &ChatState, k: &Kit) -> Option<El> {
     let g = &chat.goals;
@@ -492,12 +505,7 @@ pub fn view(s: &State, chat: &ChatState, k: &Kit) -> Option<El> {
     let goal = g.goal.as_ref()?;
     let check = goal.check.as_ref();
     let passed = check.is_some_and(|c| c.status == GoalCheckStatus::Passed);
-    let title = match goal.status {
-        GoalStatus::Active => "Pursuing goal",
-        GoalStatus::Paused => "Goal paused",
-        GoalStatus::Done if passed => "Goal met",
-        GoalStatus::Done => "Goal complete",
-    };
+    let title = title(goal, chat.running_run().is_some());
     let done = goal.status == GoalStatus::Done;
     let accent = if passed { p.success } else { muted };
     let chip = check.map(|c| {
@@ -724,6 +732,19 @@ mod tests {
     use super::*;
     use crate::chat::chat_ref;
     use crate::chat::fixtures::{close_side_chat, test_state, with_side_chat};
+
+    /// A thread whose work was over still said "Pursuing goal".
+    #[test]
+    fn a_goal_is_pursued_only_while_something_runs() {
+        let mut goal = fixture().goal.expect("a goal");
+        goal.status = GoalStatus::Active;
+        assert_eq!(title(&goal, false), "Pursuing goal", "its check decides");
+        goal.check = None;
+        assert_eq!(title(&goal, true), "Pursuing goal");
+        assert_eq!(title(&goal, false), "Goal");
+        goal.status = GoalStatus::Done;
+        assert_eq!(title(&goal, false), "Goal complete");
+    }
 
     #[test]
     fn a_goal_reply_lands_in_its_own_chat_and_is_dropped_once_that_chat_closed() {
