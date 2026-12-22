@@ -10,7 +10,7 @@ use ironclaw_orchestrator::mission_reads::{AwaitingRow, MissionTaskEdge};
 use ironclaw_orchestrator::model::{Millis, TaskStatus};
 use ironclaw_orchestrator::outcomes::OutcomeRecord;
 use ironclaw_orchestrator::profiles::ProfileOwner;
-use ironclaw_product_contracts::approval_prompt::{ApprovalAsk, service_name};
+use ironclaw_product_contracts::approval_prompt::ApprovalAsk;
 use ironclaw_product_contracts::inbox::{GoalCheckStatus, GoalRecord, InboxState, InboxStatus};
 use ironclaw_product_contracts::mission::*;
 use ironclaw_product_contracts::peer::AgentRequestKind;
@@ -266,10 +266,7 @@ pub(super) async fn collect_attention(
                                 task_title: task_title.clone(),
                                 subagent_title: subagent_title.clone(),
                                 tool_name: Some(auth.provider.as_str().to_string()),
-                                question: format!(
-                                    "Sign in to {}",
-                                    service_name(auth.provider.as_str())
-                                ),
+                                question: format!("Sign in to {}", capital(auth.provider.as_str())),
                                 why: None,
                                 choices: vec![
                                     AttentionChoice {
@@ -719,4 +716,12 @@ fn push_fallback_awaiting(
         question_open: false,
         approval: None,
     });
+}
+
+/// A service's id as a name: with a capital.
+fn capital(id: &str) -> String {
+    let mut letters = id.chars();
+    letters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(letters).collect()
+    })
 }

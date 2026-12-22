@@ -120,6 +120,13 @@ impl Store {
                 .any(|p| p.profile_id == u.profile_id && !has_project(p, &u.project.project_id))
         });
         self.map = map;
+        // The gateway has a service's id ("Github"); people have its name.
+        for item in &mut self.map.attention {
+            if let (AttentionKind::SignIn, Some(service)) = (item.kind, &item.tool_name) {
+                let named = zlo_client::transcript::service_name(service);
+                item.question = format!("Sign in to {named}");
+            }
+        }
         self.keep_idle_on_the_map();
     }
 

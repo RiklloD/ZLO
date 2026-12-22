@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 
 use rune::{Cursor, El, col, row, text};
 use rune_kit::{Kit, TextInput};
-use zlo_client::approval_prompt::service_name;
 use zlo_client::product_wire::SettingsToolPermissionState;
+use zlo_client::transcript::service_name;
 use zlo_client::wire::ToolPermission;
 
 use super::{STATES, roll, tool_words};

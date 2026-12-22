@@ -42,7 +42,7 @@ mod reason;
 mod remediation;
 mod subagents;
 
-pub use auth::{AuthCard, AuthChallenge};
+pub use auth::{AuthCard, AuthChallenge, service_name};
 pub use subagents::{plain_line, preview as subagent_preview, subagent_key};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

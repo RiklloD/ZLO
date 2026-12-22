@@ -98,6 +98,7 @@ impl ApprovalAsk {
     pub fn of_tool(tool: &str, exactly: Option<String>) -> Self {
         let exactly = exactly.filter(|e| !e.trim().is_empty());
         let shown = exactly.is_some();
+        let this = if shown { "this" } else { "a" };
         let (from, name) = tool_words(tool);
         let question = match name.as_str() {
             "shell" | "bash" | "exec" | "exec command" | "run command" | "local shell" if shown => {
@@ -113,21 +114,15 @@ impl ApprovalAsk {
             "webfetch" | "web fetch" | "http" | "fetch" if shown => {
                 "Open this address?".to_string()
             }
-            "t3 delegate" | "spawn subagent" if shown => "Hand this task to a helper?".to_string(),
+            "t3 delegate" | "spawn subagent" => format!("Hand {this} task to a helper?"),
             "t3 thread" if shown => "Send this to another thread?".to_string(),
             "t3 schedule" | "trigger create" if shown => "Put this on a schedule?".to_string(),
-            "t3 delegate" | "spawn subagent" => "Hand a task to a helper?".to_string(),
-            "t3 thread" => "Write to another thread?".to_string(),
-            "t3 schedule" | "trigger create" => "Make a schedule?".to_string(),
-            "extension install" | "ironhub install" if shown => "Install this plugin?".to_string(),
-            "extension activate" if shown => "Turn this plugin on?".to_string(),
-            "extension remove" if shown => "Remove this plugin?".to_string(),
-            "extension register hosted mcp" if shown => "Add this MCP server?".to_string(),
-            "skill install" if shown => "Install this skill?".to_string(),
-            "skill update" if shown => "Change this skill?".to_string(),
-            "skill remove" if shown => "Remove this skill?".to_string(),
+            "extension install" | "ironhub install" => format!("Install {this} plugin?"),
+            "extension remove" => format!("Remove {this} plugin?"),
+            "extension register hosted mcp" => "Add an MCP server?".to_string(),
+            "skill install" => format!("Install {this} skill?"),
+            "skill remove" => format!("Remove {this} skill?"),
             "trigger remove" => "Delete a schedule?".to_string(),
-            "trigger run" => "Run a schedule now?".to_string(),
             "outbound deliver" => "Send a message for you?".to_string(),
             "" => "Go ahead?".to_string(),
             name => match from {
@@ -194,20 +189,6 @@ impl ApprovalAsk {
     }
 }
 
-/// The name people know a sign-in's service by: `github` is GitHub.
-pub fn service_name(provider: &str) -> String {
-    match provider {
-        "github" => return "GitHub".into(),
-        "nearai" => return "NEAR AI".into(),
-        _ => {}
-    }
-    let words = provider.replace(['_', '-'], " ");
-    let mut letters = words.trim().chars();
-    letters.next().map_or(words.clone(), |first| {
-        first.to_uppercase().chain(letters).collect()
-    })
-}
-
 /// A tool's name in words, and who it is from when that is not ZLO or the
 /// CLI itself: `tracker.create_issue` is ("tracker", "create issue").
 fn tool_words(tool: &str) -> (Option<String>, String) {
@@ -240,7 +221,7 @@ pub fn approval_prompt_context_for_request(
             request.reusable_scope.is_some(),
         )
         .ok()?,
-        non_empty_string(&request.reason),
+        Some(request.reason.trim().to_string()).filter(|reason| !reason.is_empty()),
         destination,
         details,
     )
@@ -351,18 +332,9 @@ fn format_bytes(bytes: u64) -> String {
     format!("{bytes} bytes")
 }
 
-fn non_empty_string(value: &str) -> Option<String> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.to_string())
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{ApprovalAsk, service_name};
+    use super::ApprovalAsk;
 
     /// A card said "Approval required" and asked to "resolve this gate":
     /// nobody could tell what they were agreeing to.
@@ -407,9 +379,9 @@ mod tests {
             ),
             (
                 "builtin.extension_install",
-                Some("notion"),
+                Some("calendar"),
                 "Install this plugin?",
-                "Install notion",
+                "Install calendar",
             ),
             (
                 "tracker.create_issue",
@@ -429,13 +401,6 @@ mod tests {
                 (question.into(), brief.into()),
                 "{tool}"
             );
-        }
-        for (id, name) in [
-            ("github", "GitHub"),
-            ("notion", "Notion"),
-            ("my_crm", "My crm"),
-        ] {
-            assert_eq!(service_name(id), name);
         }
         let long = ApprovalAsk::of_tool("Bash", Some("é".repeat(400)));
         assert!(long.in_brief().chars().count() <= 121);

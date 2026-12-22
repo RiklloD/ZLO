@@ -15,7 +15,6 @@ use ironclaw_extension_contracts::auth_prompt::{
     DeviceLinkPromptView, PairingPromptView,
 };
 use ironclaw_extension_contracts::device_link::DeviceLinkStepKind;
-use ironclaw_product_contracts::approval_prompt::service_name;
 
 /// A sign-in gate's challenge, as the card draws it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +58,20 @@ pub enum AuthChallenge {
     },
     /// Account choice, setup or reauthorize: the generic card.
     Other,
+}
+
+/// The name people know a sign-in's service by: `github` is GitHub.
+pub fn service_name(provider: &str) -> String {
+    match provider {
+        "github" => return "GitHub".into(),
+        "nearai" => return "NEAR AI".into(),
+        _ => {}
+    }
+    let words = provider.replace(['_', '-'], " ");
+    let mut letters = words.trim().chars();
+    letters.next().map_or(words.clone(), |first| {
+        first.to_uppercase().chain(letters).collect()
+    })
 }
 
 /// What the gateway says of a sign-in it knows nothing more about.
