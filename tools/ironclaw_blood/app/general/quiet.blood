@@ -1,0 +1,51 @@
+/// The battery saver: decorative motion stops while the window is in the background or nobody
+/// has touched it for half a minute. Loops hold their resting pose and travel snaps; live
+/// content still lands, because it is drawn when data comes, not on a clock.
+namespace zlo.quiet
+
+priv const IDLE_MS: u64 = 30_000
+
+/// Lives in `State.quiet`.
+@derive(Copy)
+pub struct Quiet {
+    active: bool = true
+    idle: bool = false
+    touched_ns: u64 = 0
+    /// A look at the clock is on its way.
+    armed: bool = false
+}
+
+/// Engaged: the window is in the background or idle. What asks the gateway on a timer skips
+/// its turn meanwhile.
+pub fn Quiet.saving(q: Quiet) -> bool { q.idle || !q.active }
+
+/// The window came to the front or left it.
+pub fn focus(mut s: zlo.State, active: bool) {
+    s.quiet.active = active
+    if active { touched(mut s) }
+    s.l = s.look_now()
+}
+
+/// The person did something: a key, a press, the pointer reached another control.
+pub fn touched(mut s: zlo.State) {
+    s.quiet.touched_ns = s.now_ns
+    if s.quiet.idle { s.quiet.idle = false; s.l = s.look_now() }
+    if !s.quiet.armed && s.quiet.active && !s.fixture {
+        s.quiet.armed = true
+        s.later("idle", IDLE_MS, .General(.Idle))
+    }
+}
+
+/// The clock was looked at: idle, or once more at the next moment it can be. At most one wake
+/// per half minute, and none while the window is in the background.
+pub fn due(mut s: zlo.State) {
+    s.quiet.armed = false
+    if !s.quiet.active { return }
+    let still = (s.now_ns - s.quiet.touched_ns) / 1_000_000
+    if still >= IDLE_MS { s.quiet.idle = true; s.l = s.look_now(); return }
+    s.quiet.armed = true
+    s.later("idle", IDLE_MS - still, .General(.Idle))
+}
+
+/// Whether a message from the window is the person's doing rather than the clock's or a worker's.
+pub fn by_hand(msg: zlo.Msg) -> bool { !(msg is .Wake | .Due { .. } | .Window { .. } | .ShowTip) }

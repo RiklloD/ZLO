@@ -1,0 +1,70 @@
+namespace zlo.wallpaper
+
+fn dark() -> zlo.kit.Palette { zlo.kit.Palette.from_seed(zlo.kit.theme_for("ironclaw", false)) }
+
+fn order_of(name: str, effect: str) -> Order {
+    Order { choice: .Scene { name: name.clone() }, effect: effect.clone(), contain: false, light: false, w: 160, h: 120, scale: 2.0, shuffle: 0, ink: Ink.of(dark(), 1.0) }
+}
+
+test "a scene is painted at the size asked for, and no two are alike" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let seen: Vec<Vec<u8>> = []
+        for (id, _) in zlo.paint.SCENES {
+            let (got, scale) = order_of(id, "dither").paint(0)
+            assert got.w == 160 && got.h == 120 && scale == 1.0
+            assert got.rgba.len() == 160 * 120 * 4
+            for other in seen { assert other != got.rgba }
+            seen.push(got.rgba.clone())
+        }
+    }
+}
+
+/// With no effect over it, a finely detailed scene is painted at the screen's density; the soft
+/// cloud scenes stay at the area's size.
+test "a fine scene without an effect paints in device pixels" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        for id in ["alpenglow", "galaxy", "nebula"] {
+            let (fine, scale) = order_of(id, "none").paint(0)
+            assert fine.w == 320 && fine.h == 240 && scale == 2.0
+            let (dots, one) = order_of(id, "dither").paint(0)
+            assert dots.w == 160 && dots.h == 120 && one == 1.0
+        }
+        let (night, _) = order_of("night", "none").paint(0)
+        assert night.w == 160 && night.h == 120
+    }
+}
+
+/// What the renderer makes of a texel over `under`: blended in linear light, back to a byte.
+fn laid(rgba: [u8], under: f32, at: u64) -> f32 {
+    let a = rgba[3].to_f32() / 255.0
+    display(linear(rgba[at].to_f32() / 255.0) * a + linear(under) * (1.0 - a)) * 255.0
+}
+
+test "a faint picture comes out as if display values were blended" {
+    let k = Ink.of(dark(), 0.2)
+    for c in [zlo.paint.rgb(0.9, 0.5, 0.42), zlo.paint.rgb(0.06, 0.06, 0.17), zlo.paint.rgb(1.0, 1.0, 1.0)] {
+        let got = k.on(zlo.paint.Canvas { w: 1, h: 1, px: [c] })
+        // Exact over the theme's fill, close over its text.
+        let want = (k.ground.r * 0.8 + c.r * 0.2) * 255.0
+        assert (laid(got.rgba, k.ground.r, 0) - want).abs() < 1.6
+        let text = (k.text.g * 0.8 + c.g * 0.2) * 255.0
+        assert (laid(got.rgba, k.text.g, 1) - text).abs() < 12.0
+    }
+    let full = Ink { strength: 1.0, ..k }.on(zlo.paint.Canvas { w: 1, h: 1, px: [zlo.paint.rgb(0.2, 0.4, 0.6)] })
+    assert full.rgba == [51, 102, 153, 255]
+}
+
+test "a folder without pictures picks nothing, one with some walks through them" {
+    provide { std.sys.MemFs } {
+        let dir = "/pictures"
+        std.sys.Fs.make_dir_all(dir)?
+        assert pick_from(dir, 0, 7) is .None
+        std.sys.Fs.write_atomic("$dir/notes.txt", "x")?
+        assert pick_from(dir, 0, 7) is .None
+        for n in ["a.png", "b.JPG", "c.webp"] { std.sys.Fs.write_atomic("$dir/$n", "x")? }
+        let seen: Vec<str> = []
+        for i in 0u64..3 { if pick_from(dir, i, 7) is .Some(f) { seen.push(f) } }
+        seen.sort()
+        assert seen == ["$dir/a.png", "$dir/b.JPG", "$dir/c.webp"]
+    }
+}

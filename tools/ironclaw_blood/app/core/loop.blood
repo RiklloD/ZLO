@@ -25,11 +25,12 @@ pub fn run(mut s: zlo.State, client: Option<zlo.client.Client>, assets: str, sho
         defer live.drain_with { move l => l.close() }
         let turns: u64 = 0
         let quit = false
+        if !s.fixture { zlo.on(mut s, .General(.Started)) }
         if client is .Some(_) { zlo.on(mut s, .Link(.Try)) }
         while !quit && r.next(mut s,
             { s, mut sh => declare(s, mut sh, wake) },
             { _id, s, mut v => zlo.frame.draw(s, mut v) },
-            { mut s, move msg, mut c => step(mut s, move msg, mut c) }) {
+            { mut s, move msg, mut c => if zlo.quiet.by_hand(msg) { zlo.quiet.touched(mut s) }; step(mut s, move msg, mut c) }) {
             wake.drain()
             tick(mut s, r.now_ns())
             while inbox.try_recv() is .Ok(m) {
@@ -61,7 +62,7 @@ pub fn run(mut s: zlo.State, client: Option<zlo.client.Client>, assets: str, sho
             turns += 1
             if shot is .Some(k) {
                 r.wake_now()
-                if turns >= k.turns {
+                if turns >= k.turns && !s.general.wall.painting {
                     let ok = false
                     let _ = r.with_window(0) { mut w => ok = w.screenshot(k.path) }
                     if !ok { code = 1 }
@@ -111,7 +112,7 @@ fn declare(s: zlo.State, mut sh: ui.app.Shell<u8, zlo.Msg>, wake: zlo.host.Wake)
         motion: if s.l.reduced { .Reduced } else { .Full }
         capacity: 4096
     })
-    sh.on_change { info => .Window { w: info.w, h: info.h, active: info.focused } }
+    sh.on_change { info => .Window { w: info.w, h: info.h, scale: info.scale, active: info.focused } }
     sh.fd(wake.rx, .Wake)
     for t in s.timers { sh.at(t.name, t.at_ns, .Due { name: t.name.clone() }) }
     let still = s.resting
@@ -137,6 +138,7 @@ fn rest(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) {
     defer r.restore_slot(ix, move lw)
     let id = if lw.session.scene.pressed().is_none() { lw.session.scene.hovered() } else { ui.Id.none() }
     if id == s.resting.id { return }
+    zlo.quiet.touched(mut s)
     let at = lw.session.scene.rect_of(id) ?? ui.Rect.zero()
     let had = s.resting.shown
     // Moving from one shown tooltip to the next control shows that one at once.

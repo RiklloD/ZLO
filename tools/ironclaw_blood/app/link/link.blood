@@ -46,6 +46,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
                     s.link.session = .Some(move info)
                     s.conn = .Ready
                     zlo.inbox.start(mut s)
+                    zlo.general.connected(mut s)
                 }
                 .Err(f) => {
                     let wait = RETRY[std.num.min<u64>(s.link.attempt, RETRY.len() - 1)]

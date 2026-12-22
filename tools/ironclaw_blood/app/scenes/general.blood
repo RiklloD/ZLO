@@ -1,12 +1,96 @@
 /// Made-up data for the pictures of `general`, the same as the Rune app's fixtures.
 namespace zlo.scenes.general
 
+/// 22 December 2026, 12:00 UTC.
+priv const NOW: i64 = 1_797_940_800_000
+
 /// Fills `s` with scene `name`; false when it is not one of this area's.
 pub fn set(mut s: zlo.State, name: str) -> bool {
-    match name {
-        "settings" => s.page = .Settings
-        "appearance" => s.page = .Appearance
+    let page: zlo.Page = match name {
+        "settings" | "settings-updates" => .Settings
+        "settings-threads" => .Threads
+        "appearance" | "appearance-select-open" | "appearance-large-type" | "appearance-translucent" => .Appearance
+        "permissions" => .Permissions
+        "traces" => .Traces
+        "look-wallpaper-scene" => { wall(mut s, "auto", "none", 1.0, false); return true }
+        "look-wallpaper-dither" => { wall(mut s, "auto", "dither", 0.2, false); return true }
+        "look-wallpaper-dither-full" => { wall(mut s, "night", "dither", 1.0, false); return true }
+        "look-wallpaper-halftone" => { wall(mut s, "auto", "halftone", 1.0, true); return true }
+        "look-wallpaper-scanlines" => { wall(mut s, "night", "scanlines", 1.0, false); return true }
+        "look-wallpaper-ascii" => { wall(mut s, "dusk", "ascii", 1.0, false); return true }
+        "look-paper" => { s.prefs.paper = "on"; .Settings }
         _ => return false
     }
+    s.page = page
+    s.wall_ms = NOW
+    data(mut s)
+    match name {
+        "settings-updates" => updates(mut s)
+        "appearance-select-open" => s.over.pop = .Some(zlo.pop.Pop { what: .General(.DarkTheme), at: ui.Rect { x: 1052.0, y: 476.0, w: 180.0, h: 28.0 }, placed: true, gap: 2.0, max_h: 208.0, list: true, w: 180.0 })
+        "appearance-large-type" => { s.prefs.ui_font_size = 20.0; s.l = s.look_now() }
+        _ => {}
+    }
     true
+}
+
+/// Two computers with a downloaded version each.
+fn updates(mut s: zlo.State) {
+    let lines: [str; 5] = [
+        "feat(rune): update button in the sidebar footer", "fix(webui): pin the storage key for setLang", "test(trace-commons): one mkdtemp dir per call"
+        "chore(deps): pin TypeScript to 6.0.3 for the WebUI frontend", "fix(rune): the Working shelf keeps its fold across switches"
+    ]
+    for (key, name, behind) in [("this-mac", "fedora", 7u32), ("studio", "Studio", 3u32)] {
+        let subjects = [lines[i].clone() for i in 0..std.num.min<u64>(behind.to_u64(), 5)]
+        s.general.updates.names.push((key.clone(), name.clone()))
+        s.general.updates.rows.insert(key.clone(), .Downloaded(zlo.updates.Pending {
+            behind, from: .Some("68d1df2e7c0ffee0000000000000000000000000"), to: "a4f19b3d2e0000000000000000000000000000000", subjects
+        }))
+    }
+}
+
+/// The wallpaper over a settings page, as Rune's gallery lays it over its small shell.
+fn wall(mut s: zlo.State, name: str, effect: str, opacity: f32, light: bool) {
+    s.page = .Settings
+    s.wall_ms = NOW
+    data(mut s)
+    s.prefs.scheme = if light { "light" } else { "dark" }
+    s.l = s.look_now()
+    s.prefs.wallpaper = .Known(.Scene { name: name.clone() })
+    s.prefs.wallpaper_effect = effect.clone()
+    s.prefs.wallpaper_area = "window"
+    s.prefs.wallpaper_opacity = opacity
+}
+
+fn data(mut s: zlo.State) {
+    s.general.login = zlo.general.Login { on: true, installed: false, gdm: true, auto: false }
+    s.general.computer = "fedora"
+    s.general.tools.auto_approve = .Some(false)
+    let tools = std.json.decode<Vec<zlo.client.settings.ToolPermission>>(r#"[
+{"name":"builtin.apply_patch","description":"Apply a unified diff to files in the workspace.","state":"default","locked":false,"effective_source":"global"},
+{"name":"builtin.read_file","description":"Read a file from the workspace.","state":"always_allow","locked":false,"effective_source":"override"},
+{"name":"builtin.shell","description":"Run a shell command in the project folder.","state":"ask_each_time","locked":false,"effective_source":"override"},
+{"name":"builtin.http_request","description":"Make an HTTP request through the network boundary.","state":"default","locked":false,"effective_source":"global"},
+{"name":"builtin.memory_write","description":"Save a note to persistent memory.","state":"default","locked":false,"effective_source":"global"},
+{"name":"builtin.admin_restart","description":"Restart the gateway.","state":"disabled","locked":true,"effective_source":"floor"},
+{"name":"slack.send_message","description":"Post a message to a Slack channel.","state":"default","locked":false,"effective_source":"global"}]"#) ?? []
+    s.general.tools.list = [zlo.tools.Tool { id: t.name.clone(), it: t.clone() } for t in tools]
+    s.general.tools.unfolded = ["Files and documents", "Shell and web"]
+    s.general.running.compact = .Some(true)
+    let import = std.json.decode<zlo.client.inbox.SessionImportStatus>(r#"{"sources":[
+{"source":"claude_code","label":"Claude Code","enabled":true,"available":true,"counts":{"found":42,"imported":3,"updated":1,"unchanged":38}},
+{"source":"codex","label":"Codex","enabled":false,"available":false}],
+"background":true,"running":false,"projects":["/Users/me/code/ironclaw","/Users/me/src/rune"],"last_run_at":1797940080000}"#) catch { _ => return }
+    s.general.running.import = .Some(move import)
+    let credits = std.json.decode<zlo.client.settings.RebornTraceCreditsResponse>(r#"{"enrolled":true,"pending_credit":1.25,"final_credit":4.5,"delayed_credit_delta":-0.0,
+"submissions_total":9,"submissions_submitted":8,"submissions_accepted":6,"submissions_revoked":0,"submissions_expired":1,"credit_events_total":7,
+"recent_explanations":["Accepted: shell session with a fixed test"],
+"holds":[{"submission_id":"sub_7f3a","reason":"High residual PII risk"}],
+"note":"Credit shown is your local view as of the last sync."}"#) catch { _ => return }
+    credits.last_submission_at = .Some(zlo.client.Stamp { ms: NOW - 3 * 3_600_000 })
+    credits.last_credit_sync_at = .Some(zlo.client.Stamp { ms: NOW - 20 * 60_000 })
+    s.general.traces.credits = .Some(move credits)
+    let account = std.json.decode<zlo.client.settings.RebornAccountTracesResponse>(r#"{"enrolled":true,"traces":[
+{"submission_id":"sub_51c2","status":"accepted","pending_credit":0.0,"final_credit":0.75,"received_at":"2026-11-05"},
+{"submission_id":"sub_51c3","status":"pending","pending_credit":0.5}]}"#) catch { _ => return }
+    s.general.traces.account = .Some(move account)
 }
