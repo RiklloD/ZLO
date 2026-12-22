@@ -1,4 +1,4 @@
-/// The composer and the new-thread screen: drafts, attachments, mentions, commands, the model picker, goals and steering.
+/// The composer in the thread's pane: drafts, attachments, mentions, commands, the model picker, goals and steering.
 namespace zlo.compose
 
 /// What this area remembers. Lives in `State.compose`.

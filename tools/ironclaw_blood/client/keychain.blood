@@ -109,7 +109,7 @@ priv fn replace(dir: str, path: str, text: str) needs { std.sys.Fs } fails { Ste
     }
     if placed is .Err(e) {
         // Best effort: it is our own temporary file.
-        let _ = try std.sys.Fs.remove(tmp)
+        std.sys.Fs.remove(tmp) ?? ()
         fail step("write", e)
     }
 }

@@ -6,10 +6,7 @@ namespace zlo.pop
 /// hand it back to that area.
 @derive(Eq, Show)
 pub enum What {
-    /// The right-click menu of a conversation.
-    Thread { thread_id: str }
     Compose(zlo.compose.Menu)
-    Side(zlo.side.Menu)
     General(zlo.general.Menu)
     Usage(zlo.usage.Menu)
     Notices(zlo.notices.Menu)
@@ -105,9 +102,7 @@ pub fn tell(mut s: zlo.State, move t: Toast) {
 /// The lines of a menu, or nothing for a popover that draws itself.
 fn items(s: zlo.State, what: What) -> Vec<zlo.kit.Item> {
     match what {
-        .Thread { thread_id } => zlo.inbox.menu(s, thread_id)
         .Compose(m) => zlo.compose.items(s, m)
-        .Side(m) => zlo.side.items(s, m)
         .General(m) => zlo.general.items(s, m)
         .Usage(m) => zlo.usage.items(s, m)
         .Notices(m) => zlo.notices.items(s, m)
@@ -132,9 +127,7 @@ fn items(s: zlo.State, what: What) -> Vec<zlo.kit.Item> {
 
 fn picked(mut s: zlo.State, what: What, ix: u64) {
     match what {
-        .Thread { thread_id } => zlo.inbox.menu_pick(mut s, thread_id, ix)
         .Compose(m) => zlo.compose.picked(mut s, m, ix)
-        .Side(m) => zlo.side.picked(mut s, m, ix)
         .General(m) => zlo.general.picked(mut s, m, ix)
         .Usage(m) => zlo.usage.picked(mut s, m, ix)
         .Notices(m) => zlo.notices.picked(mut s, m, ix)
@@ -160,9 +153,7 @@ fn picked(mut s: zlo.State, what: What, ix: u64) {
 /// Draws a popover that is more than a menu.
 fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, what: What) {
     match what {
-        .Thread { .. } => {}
         .Compose(m) => zlo.compose.body(s, mut v, m)
-        .Side(m) => zlo.side.body(s, mut v, m)
         .General(m) => zlo.general.body(s, mut v, m)
         .Usage(m) => zlo.usage.body(s, mut v, m)
         .Notices(m) => zlo.notices.body(s, mut v, m)

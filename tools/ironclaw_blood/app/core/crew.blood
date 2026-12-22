@@ -44,7 +44,6 @@ fn run(move job: zlo.Job, client: Option<zlo.client.Client>, msgs: std.sync.Chan
         .Images(j) => zlo.images.run(move j, client, msgs, wake)
         .Chat(j) => if client is .Some(c) { zlo.chat.run(move j, c, msgs, wake, cancel) }
         .Compose(j) => zlo.compose.run(move j, client, msgs, wake, cancel)
-        .Side(j) => zlo.side.run(move j, client, msgs, wake, cancel)
         .General(j) => zlo.general.run(move j, client, msgs, wake, cancel)
         .Usage(j) => zlo.usage.run(move j, client, msgs, wake, cancel)
         .Notices(j) => zlo.notices.run(move j, client, msgs, wake, cancel)

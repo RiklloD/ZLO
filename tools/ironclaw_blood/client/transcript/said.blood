@@ -131,9 +131,12 @@ pub fn needs_account(why: str) -> bool {
     false
 }
 
-/// Whether what is said of a turn that stopped sends the person to another model: the
-/// engine's own sentences end so, and those of coding agents.
+/// The engine's own sentences end so, and those of coding agents.
+priv const OTHER_MODEL: [str; 3] = ["choose another model", "choose a model", "pick another model"]
+
+/// Whether what is said of a turn that stopped sends the person to another model.
 pub fn wants_another_model(why: str) -> bool {
-    let said = std.text.lower(why)
-    said.contains("choose another model") || said.contains("choose a model") || said.contains("pick another model")
+    let low = std.text.lower(why)
+    for way in OTHER_MODEL { if low.contains(way) { return true } }
+    false
 }
