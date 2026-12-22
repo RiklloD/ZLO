@@ -21,7 +21,7 @@ def tidy(text):
 
 found = collections.defaultdict(set)
 for path in sorted((ROOT / "client").rglob("*.blood")):
-    if path.stem.endswith("_tests") or path.name == "package.blood":
+    if not path.is_file() or path.stem.endswith("_tests") or path.name == "package.blood":
         continue
     code = "\n".join(l for l in path.read_text().split("\n") if not l.lstrip().startswith("//"))
     for m in re.finditer(r'"((?:\$\{(?:zlo\.client\.)?V2\}|/api/|/\.well-known/)(?:[^"\\$]|\$\{[^}]*\}|\$\w+)*)"', code):
