@@ -1,0 +1,72 @@
+/// The SSH tunnels computers are reached through (`remote/tunnel.rs`): one long job each, which
+/// opens `ssh -N -L`, says where it listens, and starts it again whenever it ends, until it is
+/// told to stop. The state keeps the list: a tunnel stays while a connection goes through it or
+/// an attempt holds it, and closes as soon as neither does.
+namespace zlo.computers.tunnel
+
+priv const MAX_BACKOFF_MS: u64 = 30_000
+/// A run this long makes the next restart quick again.
+priv const HEALTHY_NS: u64 = 60_000_000_000
+
+pub struct Tunnel {
+    pub key: str
+    pub target: zlo.client.ssh.SshTarget
+    pub remote_port: u16
+    /// Where it listens here, once it does.
+    pub local_port: Option<u16> = .None
+    /// Attempts that hold it open while they are under way.
+    pub holds: u64 = 0
+}
+
+pub enum Job { Hold { key: str, target: zlo.client.ssh.SshTarget, port: u16 } }
+
+pub enum Msg { Opened { key: str, got: Result<u16, zlo.client.ssh.SshError> } }
+
+/// Which tunnel: the SSH target and the port it leads to there.
+pub fn key(target: zlo.client.ssh.SshTarget, remote_port: u16) -> str { "${target.to_url()} -> ${remote_port}" }
+
+/// The tunnels in `all` that nothing needs any more, for `keep` the ones connections go through.
+pub fn unneeded(all: [Tunnel], keep: [str]) -> Vec<str> { [t.key.clone() for t in all if t.holds == 0 && !keep.contains(t.key)] }
+
+fn tell(msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, key: str, got: Result<u16, zlo.client.ssh.SshError>) -> bool needs { zlo.host.Pipe } {
+    zlo.crew.tell(msgs, wake, .Computers(.Tunnel(.Opened { key: key.clone(), got })))
+}
+
+/// Holds one tunnel open until `cancel`. The first try is reported either way; after that a
+/// tunnel that ends (the computer slept, the network changed) comes back on the same port.
+pub fn run(job: Job, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
+    let .Hold { key, target, port } = job
+    let local = zlo.client.ssh.free_local_port() catch { std.sys.IoError { .. } => { let _ = tell(msgs, wake, key, .Err(.TunnelFailed(target.host.clone()))); return } }
+    let told = false
+    let backoff: u64 = 1_000
+    while !cancel.is_cancelled() {
+        let started = std.sys.Clock.now()
+        let up = try {
+            let child = zlo.client.ssh.spawn_tunnel(target, local, port)?
+            zlo.client.ssh.wait_ready(move child, target, local, zlo.client.ssh.TUNNEL_READY_MS)?
+        }
+        match move up {
+            .Err(e) => if !told { let _ = tell(msgs, wake, key, .Err(e)); return }
+            .Ok(child) => {
+                if !told { told = true; let _ = tell(msgs, wake, key, .Ok(local)) }
+                if !stands(move child, cancel) { return }
+            }
+        }
+        if std.sys.Clock.now() - started > HEALTHY_NS { backoff = 1_000 }
+        if cancel.wait_timeout(backoff * 1_000_000) { return }
+        backoff = std.num.min<u64>(backoff * 2, MAX_BACKOFF_MS)
+    }
+}
+
+/// Watches a tunnel: true once it ended by itself, false when it was told to stop.
+fn stands(move child: std.sys.IoChild, cancel: std.tasks.CancelToken) -> bool needs { zlo.crew.Hands } {
+    // Read out and dropped: a full pipe would stall it, and what `ssh` prints is not repeated.
+    let said = std.bytes.Bytes.new()
+    loop {
+        if cancel.wait_timeout(500_000_000) { std.sys.IoChild.abort(move child); return false }
+        let _ = child.read_stderr_within(mut said, 1_000_000) ?? 0
+        said.clear()
+        let state = try child.try_wait()
+        if !(state is .Ok(.None)) { std.sys.IoChild.abort(move child); return true }
+    }
+}
