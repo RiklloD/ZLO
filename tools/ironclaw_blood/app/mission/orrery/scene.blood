@@ -1,0 +1,69 @@
+/// The scene's hold on the GPU: the picture of numbers and the vectors the shader reads.
+namespace zlo.mission.orrery
+
+/// The light and the lantern this frame.
+@derive(Copy)
+pub struct Air {
+    pub lamp: [f32; 3]
+    pub lamp_r: f32
+    /// The lantern's colour (linear) and strength.
+    pub warm: [f32; 3]
+    pub power: f32
+    /// Its width and height against a ball, and how far its top leans.
+    pub squash: [f32; 2]
+    pub lean: [f32; 2]
+    /// Thinking: where the rings of light are, and how strong.
+    pub ripple: [f32; 2]
+    /// How far out the lantern's light has got, while the app opens; 0 once it is everywhere.
+    pub front: f32
+    /// The room's soft light on the bodies.
+    pub key: f32
+    /// The room's floor (linear), and how far the garden goes.
+    pub ground: [f32; 3]
+    pub garden: f32
+    /// Where Nova looks (unit, over the floor) and how hard.
+    pub beam: [f32; 3]
+    pub foot: f32
+    pub orbits: [f32; 4]
+    pub rake: f32
+    pub haze: f32
+    /// How much of the brass ring shows.
+    pub ring: f32
+    /// How far the light running along the inlays has come.
+    pub flow: f32
+    pub light: bool
+}
+
+/// What one painting of the garden needs: the numbers, and the vectors as `prelude.wgsl` names them.
+pub struct Scene {
+    pub sheet: Sheet = Sheet {}
+    /// Twelve vectors, then the page's size and its pixels per point, then a vector the shader finds the
+    /// picture's corner in (always the first texel).
+    pub block: Vec<f32> = []
+    /// Counts every writing: what was painted last is told from what is due by it.
+    pub written: u64 = 0
+}
+
+fn Scene.row(mut s: Scene, a: f32, b: f32, c: f32, d: f32) { s.block.push(a); s.block.push(b); s.block.push(c); s.block.push(d) }
+fn Scene.with(mut s: Scene, v: [f32; 3], w: f32) { s.row(v[0], v[1], v[2], w) }
+
+/// Shows `bodies` through `lens` on a `w` by `h` page.
+pub fn Scene.write(mut s: Scene, bodies: Vec<Body>, lens: Lens, w: f32, h: f32, air: Air) {
+    s.sheet.pack(bodies, lens, w, h, air.lamp)
+    s.block.clear()
+    s.with(lens.eye, lens.focal)
+    s.with(lens.right, lens.center[0])
+    s.with(lens.up, lens.center[1])
+    s.with(lens.ahead, if air.light { 1.0 } else { 0.0 })
+    s.with(air.lamp, air.lamp_r)
+    s.with(air.warm, air.power)
+    s.row(air.squash[0], air.squash[1], air.lean[0], air.lean[1])
+    s.row(air.ripple[0], air.ripple[1], air.front, air.key)
+    s.with(air.ground, air.garden)
+    s.with(air.beam, air.foot)
+    s.row(air.orbits[0], air.orbits[1], air.orbits[2], air.orbits[3])
+    s.row(air.rake, air.haze, air.flow, air.ring)
+    s.row(w, h, 1.0, 0.0)
+    s.row(0.0, 0.0, 0.0, 0.0)
+    s.written += 1
+}
