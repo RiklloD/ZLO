@@ -2,7 +2,7 @@ schema_version = "reborn.extension_manifest.v3"
 id = "slack"
 name = "Slack"
 version = "0.1.0"
-description = "Slack: DM the assistant via the Slack Events API channel (workspace bot), and act as you via your own user token (xoxp-): search and read all your messages, post, edit, delete, and react as you, open DMs, and look up people in your workspace."
+description = "Talk to ZLO in Slack, and let agents search, read, write, edit, delete and react in your workspace as you, once you connect your account."
 trust = "first_party_requested"
 
 [runtime]

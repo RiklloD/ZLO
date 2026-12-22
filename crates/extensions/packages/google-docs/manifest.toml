@@ -2,7 +2,7 @@ schema_version = "reborn.extension_manifest.v3"
 id = "google-docs"
 name = "Google Docs"
 version = "0.2.0"
-description = "Google Docs capabilities for semantic and low-level document creation, inspection, editing, formatting, and verification."
+description = "Write, read, edit and format documents in Google Docs."
 trust = "first_party_requested"
 
 [runtime]

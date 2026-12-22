@@ -12,7 +12,7 @@ schema_version = "reborn.extension_manifest.v3"
 id = "telegram"
 name = "Telegram"
 version = "0.1.0"
-description = "Telegram: DM the assistant through the workspace bot, and — once you link your own Telegram account as a device — read your chats and send messages as you."
+description = "Talk to ZLO in Telegram and, once you link your account as a device, let agents read your chats and write as you."
 trust = "first_party_requested"
 
 [runtime]

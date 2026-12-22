@@ -2,7 +2,7 @@ schema_version = "reborn.extension_manifest.v3"
 id = "github"
 name = "GitHub"
 version = "0.3.0"
-description = "GitHub repository, issue, pull request, search, branch, file, release, workflow, fork, and webhook capabilities."
+description = "Work with GitHub: repositories, issues, pull requests, branches, files, releases, workflows, forks and webhooks."
 trust = "first_party_requested"
 
 [runtime]

@@ -1,4 +1,4 @@
-description = "NEAR AI MCP tools for web search and hosted agent capabilities."
+description = "Search the web and use hosted agents through NEAR AI."
 id = "nearai"
 name = "NEAR AI"
 schema_version = "reborn.extension_manifest.v3"

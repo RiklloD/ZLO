@@ -2,7 +2,7 @@ schema_version = "reborn.extension_manifest.v2"
 id = "notion"
 name = "Notion"
 version = "0.1.0"
-description = "Notion MCP tools for creating, searching, fetching, querying, and managing Notion workspace content."
+description = "Search, read, write and query pages and databases in Notion."
 trust = "third_party"
 
 [runtime]

@@ -2,7 +2,7 @@ schema_version = "reborn.extension_manifest.v3"
 id = "google-drive"
 name = "Google Drive"
 version = "0.1.0"
-description = "Google Drive capabilities for searching, accessing, uploading, sharing, and organizing files and folders, including finding Google Sheets/spreadsheets, Docs, and Slides by name or title."
+description = "Find, read, upload, share and organize files and folders in Google Drive, and find Docs, Sheets and Slides by name."
 trust = "first_party_requested"
 
 [runtime]

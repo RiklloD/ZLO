@@ -2,7 +2,7 @@ schema_version = "reborn.extension_manifest.v2"
 id = "nearai"
 name = "NEAR AI"
 version = "0.1.0"
-description = "NEAR AI MCP tools for web search and hosted agent capabilities."
+description = "Search the web and use hosted agents through NEAR AI."
 trust = "first_party_requested"
 
 [runtime]

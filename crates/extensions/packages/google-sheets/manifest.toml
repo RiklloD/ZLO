@@ -2,7 +2,7 @@ schema_version = "reborn.extension_manifest.v3"
 id = "google-sheets"
 name = "Google Sheets"
 version = "0.1.0"
-description = "Google Sheets capabilities for creating, reading, writing, and formatting spreadsheets. Use Google Drive list_files to find existing spreadsheets by name/title."
+description = "Make, read, write and format spreadsheets in Google Sheets. Google Drive finds existing ones by name."
 trust = "first_party_requested"
 
 [runtime]
