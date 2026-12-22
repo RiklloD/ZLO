@@ -13,12 +13,12 @@
 
 use rune::{Align, El, TextStyle, Tx, row, text};
 use zlo_client::mission::{
-    AttentionKind, MAX_OUTCOME_CHARS, MapProfile, MapProject, MapProjectState, MapTaskState,
+    AttentionKind, MAX_OUTCOME_CHARS, MadeFile, MapProfile, MapProject, MapProjectState, MapTaskState,
 };
 
 use super::asking::{self, PLATE_H, Weight};
 use super::model::NodeId;
-use super::{bar, made, nova, optics, phrase, queue, sheet, stage, talk, words};
+use super::{bar, made, nova, optics, phrase, pictures, queue, sheet, stage, talk, words};
 use crate::chat::side::browser;
 use crate::state::State;
 
@@ -597,9 +597,43 @@ fn face(s: &State, words: &str, width: f32) -> TextStyle {
 const LEAD_LINES: usize = 3;
 const MORE_LINES: usize = 3;
 
+/// How much a picture of what was made may take of the caption, and what
+/// stands between it and the words.
+const PICTURE: [f32; 2] = [340., 200.];
+const UNDER_PICTURE: f32 = 16.;
+/// A window lower than this keeps its garden instead.
+const ROOM_FOR_ONE: f32 = 700.;
+
+/// The result being told and the next one: their pictures are read ahead.
+pub(super) fn ahead(s: &State) -> Vec<NodeId> {
+    let Some(round) = s.mission.round.as_ref().filter(|r| !r.over) else {
+        return Vec::new();
+    };
+    let stops = round.stops.iter().skip(round.at);
+    let news = stops.filter_map(|stop| match stop {
+        Stop::News(id) => Some(id.clone()),
+        Stop::Ask(_) => None,
+    });
+    news.take(2).collect()
+}
+
+/// What the result being told made, if its picture has room here.
+fn pictured(s: &State) -> Option<(&str, &[MadeFile])> {
+    if s.mission.size[1] < ROOM_FOR_ONE {
+        return None;
+    }
+    made::of(s, telling(s)?)
+}
+
 /// How tall the caption stands.
 pub(super) fn height(s: &State, width: f32) -> f32 {
     let Some(told) = say(s) else { return 0. };
+    let picture = pictured(s).map_or(0., |(by, made)| pictures::height(s, by, made, PICTURE));
+    let picture = if picture > 0. {
+        picture + UNDER_PICTURE
+    } else {
+        0.
+    };
     let font = face(s, &told.lead, width);
     let lead = phrase::lines(&told.lead, &font, width).min(LEAD_LINES) as f32 * font.line_height;
     let reading = optics::reading();
@@ -608,7 +642,7 @@ pub(super) fn height(s: &State, width: f32) -> f32 {
         OVER_MORE + n as f32 * reading.line_height
     });
     let from = if told.who.is_empty() { 0. } else { FROM_H };
-    from + lead + more + OVER_PLATES + PLATE_H
+    picture + from + lead + more + OVER_PLATES + PLATE_H
 }
 
 /// One thing to do about it: a plate, and the key that does the same.
@@ -641,6 +675,11 @@ pub(super) fn view(s: &State, width: f32) -> Vec<El> {
     };
     let at = telling(s).map_or_else(|| "end".to_string(), NodeId::key);
     let mut out = Vec::new();
+    if let Some((by, made)) = pictured(s) {
+        let key = format!("mc-round-picture-{at}");
+        let picture = pictures::view(s, &key, by, made, PICTURE);
+        out.extend(picture.map(|x| nova::settling(x.mb(UNDER_PICTURE), 0)));
+    }
     if !told.who.is_empty() {
         let line = asking::heading(s, told.who, told.about, place(s), width);
         out.push(nova::settling(line.key(format!("mc-round-from-{at}")), 0));

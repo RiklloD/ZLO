@@ -141,14 +141,30 @@ pub(crate) fn open_beside(s: &mut State) -> bool {
     here
 }
 
+/// What the open sheet's result hands over, and the thread that made it.
+pub(super) fn handed(s: &State) -> Option<(&str, &[MadeFile])> {
+    let sheet = s.mission.sheet.as_ref()?;
+    let thread = sheet.thread.as_deref()?;
+    let store = &s.mission.store;
+    let id = match (store.task(thread), store.locate(thread)) {
+        (Some(_), _) => NodeId::Task(thread.to_string()),
+        (None, Some((_, project))) => NodeId::Project(project.project_id.clone()),
+        (None, None) => {
+            let past = sheet.past.as_ref()?;
+            return (!past.made.is_empty()).then_some((thread, past.made.as_slice()));
+        }
+    };
+    made::of(s, &id)
+}
+
 /// Open the document called `name`, if the open sheet's result hands one
 /// over.
 pub(crate) fn open_made(s: &mut State, name: &str, tx: &mut Tx) -> bool {
-    let sheet = s.mission.sheet.as_ref();
-    let Some((thread, made)) = sheet.and_then(|x| facts(s, x)?.made) else {
-        return false;
-    };
-    let Some(file) = made.into_iter().find(|f| f.name == name) else {
+    let found = handed(s).and_then(|(thread, made)| {
+        let file = made.iter().find(|f| f.name == name)?;
+        Some((thread.to_string(), file.clone()))
+    });
+    let Some((thread, file)) = found else {
         return false;
     };
     made::open(s, &thread, &file, tx);
@@ -263,6 +279,9 @@ fn say(s: &mut State, tx: &mut Tx) {
     }
 }
 
+/// How tall a picture of what was made may stand.
+const PICTURE_H: f32 = 300.;
+
 /// What the sheet reads off the map for the open thread.
 #[derive(Default)]
 struct Facts {
@@ -284,8 +303,6 @@ struct Facts {
     unread: bool,
     idle: bool,
     live_subagents: u32,
-    /// The documents its result hands over, and the thread that made them.
-    made: Option<(String, Vec<MadeFile>)>,
 }
 
 /// What the history said of settled work the map no longer lists.
@@ -302,7 +319,6 @@ fn past_facts(s: &State, past: &MissionLedgerRow) -> Facts {
         computer,
         outcome: past.outcome.as_deref().map(words::gist),
         goal: past.goal_objective.clone(),
-        made: (!past.made.is_empty()).then(|| (past.thread_id.clone(), past.made.clone())),
         ..Facts::default()
     }
 }
@@ -379,14 +395,6 @@ fn facts(s: &State, sheet: &Sheet) -> Option<Facts> {
                 .any(|t| t.state == MapTaskState::NewResult),
         idle: task.is_none() && project.state == MapProjectState::Parked && sign == Sign::Still,
         live_subagents: task.map_or(project.live_subagents, |t| t.live_subagents),
-        made: {
-            let id = match task {
-                Some(t) => NodeId::Task(t.thread_id.clone()),
-                None => NodeId::Project(project.project_id.clone()),
-            };
-            let made = made::of(s, &id).filter(|_| !working);
-            made.map(|(thread, made)| (thread.to_string(), made.to_vec()))
-        },
     })
 }
 
@@ -625,7 +633,15 @@ fn brief(s: &State, f: &Facts, k: &Kit) -> El {
         );
         told = true;
     }
-    if let Some((thread, made)) = &f.made {
+    if let Some((thread, made)) = handed(s).filter(|_| f.doing.is_none()) {
+        let room = [pane::width(s) - 2. * GUTTER, PICTURE_H];
+        story = story.children(super::pictures::view(
+            s,
+            "mc-sheet-picture",
+            thread,
+            made,
+            room,
+        ));
         story = story.children(made::slips(s, "mc-sheet", thread, made));
     }
     if told {

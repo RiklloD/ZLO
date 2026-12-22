@@ -164,3 +164,41 @@ fn a_document_is_found_by_its_name_in_the_command_menu() {
     let paths: Vec<_> = opened(&rt).iter().map(|(_, path)| *path).collect();
     assert_eq!(paths, [CHAPTER, FIGURES, "/home/sam/Documents/Notes.pdf"]);
 }
+
+/// A chart is looked at, not read about: the picture itself stands with its
+/// result, and a press opens it at its full size.
+#[test]
+fn a_picture_that_was_made_is_shown_with_its_result() {
+    use super::super::chrome_scenes::{round_picture, sheet_picture};
+    let picture = "/home/sam/Documents/Readings by month.png";
+    let mut rt = sized((1280., 900.), round_picture);
+    land(&mut rt);
+    let key = "mc-round-picture-project-thesis-ch3";
+    let key = rt
+        .elements()
+        .iter()
+        .find_map(|e| {
+            let last = e.path.rsplit('/').next()?;
+            last.starts_with("mc-round-picture")
+                .then(|| last.to_string())
+        })
+        .unwrap_or_else(|| panic!("no {key}"));
+    let [_, y, w, h] = rect(&rt, &key);
+    assert!(w > 200. && (h / w - 400. / 640.).abs() < 0.02, "{w} x {h}");
+    let said = rect(&rt, "mc-round-acts");
+    assert!(y > 0. && y + h < said[1], "it stands over the words");
+    rt.click(&key);
+    land(&mut rt);
+    assert_eq!(opened(&rt), [("thesis-ch3", picture)]);
+
+    // A low window keeps its garden; the name still opens it.
+    let mut rt = sized((1000., 640.), round_picture);
+    land(&mut rt);
+    let paths = rt.elements();
+    assert!(paths.iter().all(|e| !e.path.contains("mc-round-picture")));
+    assert!(shown(&rt, "mc-round-look"));
+
+    let mut rt = sized((1280., 900.), sheet_picture);
+    land(&mut rt);
+    assert!(shown(&rt, "mc-sheet-picture") && shown(&rt, "mc-sheet-made-0"));
+}

@@ -27,6 +27,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     changed |= asking::settle(s, clock, tx);
     changed |= rest::watch(s);
     changed |= desk::poll(s, tx);
+    super::pictures::fetch(s);
     let mut next: Option<Instant> = None;
     let mut soonest = |at: Instant| next = Some(next.map_or(at, |n: Instant| n.min(at)));
     if let Some((_, at)) = &s.mission.settling {

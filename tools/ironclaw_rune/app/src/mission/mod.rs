@@ -61,6 +61,7 @@ mod optics;
 pub mod orrery;
 mod pane;
 mod phrase;
+pub mod pictures;
 pub mod queue;
 mod rest;
 mod round;
@@ -131,6 +132,8 @@ pub struct MissionState {
     pub signing_in: Option<(String, Instant)>,
     /// The message that waited for its computer and is on its way now.
     pub held_going: Option<String>,
+    /// The pictures agents made, read to be shown with their results.
+    pub pictures: pictures::Pictures,
     /// Where everything belongs, and what is on its way there.
     pub sky: Sky,
     pub rig: Rig,

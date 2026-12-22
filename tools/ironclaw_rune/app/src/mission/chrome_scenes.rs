@@ -128,6 +128,65 @@ pub fn round(s: &mut State) {
     s.mission.rig.still();
 }
 
+/// A made-up chart, drawn by hand: bars that grow over a grid.
+fn chart() -> ([u32; 2], Vec<u8>) {
+    let (w, h) = (640u32, 400u32);
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let (bar, within) = ((x.saturating_sub(60)) / 46, (x.saturating_sub(60)) % 46);
+            let high = 60 + bar * 21 + (bar * 37) % 40;
+            let filled = x >= 60 && bar < 12 && within < 30 && y > 350 - high.min(290) && y < 350;
+            let grid = x > 50 && x < 610 && y % 70 == 0 && y > 40;
+            let ink: [u8; 3] = match (filled, grid || y == 350) {
+                (true, _) if bar == 11 => [196, 92, 60],
+                (true, _) => [122, 108, 170],
+                (_, true) => [222, 218, 210],
+                _ => [250, 248, 243],
+            };
+            rgba.extend_from_slice(&[ink[0], ink[1], ink[2], 255]);
+        }
+    }
+    ([w, h], rgba)
+}
+
+/// The day whose chapter comes with a chart.
+fn with_chart(s: &mut State) {
+    let file = super::fixtures::file("Readings by month.png");
+    let mut map = day();
+    map.attention.clear();
+    for project in map.profiles.iter_mut().flat_map(|p| &mut p.projects) {
+        if project.project_id == "thesis-ch3" {
+            project.made.insert(0, file.clone());
+        }
+    }
+    scene(s, map);
+    let (size, rgba) = chart();
+    super::pictures::put(s, "thesis-ch3", &file, size, rgba);
+}
+
+/// `mission-round-picture`: catching up shows the chart itself.
+pub fn round_picture(s: &mut State) {
+    with_chart(s);
+    super::round::next(s, &mut rune::Tx::default());
+    s.mission.rig.still();
+}
+
+/// `mission-sheet-picture`: and so does its sheet.
+pub fn sheet_picture(s: &mut State) {
+    super::fixtures::sheet_result(s);
+    let file = super::fixtures::file("Readings by month.png");
+    let mut map = s.mission.store.map.clone();
+    for project in map.profiles.iter_mut().flat_map(|p| &mut p.projects) {
+        if project.project_id == "thesis-ch3" {
+            project.made.insert(0, file.clone());
+        }
+    }
+    super::set_map(s, map);
+    let (size, rgba) = chart();
+    super::pictures::put(s, "thesis-ch3", &file, size, rgba);
+}
+
 /// `mission-round-ask`: catching up begins with what waits on the person.
 pub fn round_ask(s: &mut State) {
     scene(s, day());

@@ -557,6 +557,14 @@ pub const SCENES: &[Scene] = &[
     ("mission-plain", crate::mission::chrome_scenes::plain),
     ("mission-round", crate::mission::chrome_scenes::round),
     (
+        "mission-round-picture",
+        crate::mission::chrome_scenes::round_picture,
+    ),
+    (
+        "mission-sheet-picture",
+        crate::mission::chrome_scenes::sheet_picture,
+    ),
+    (
         "mission-round-ask",
         crate::mission::chrome_scenes::round_ask,
     ),
