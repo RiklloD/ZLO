@@ -38,6 +38,9 @@ pub(super) const LET_GO: f64 = 0.12;
 /// Where Nova's lantern stands, and its radius.
 pub(super) const LAMP_Y: f32 = 118.;
 pub(super) const LAMP_R: f32 = 43.;
+/// The ring in the floor under her that every inlay starts from, as the
+/// shader draws it.
+pub(super) const START_RING: f32 = 58.;
 /// The most the camera tips over the garden, and the least.
 pub(super) const TILT: [f32; 2] = [0.34, 1.05];
 /// How a planet stands against the line to Nova once entered: the lantern
@@ -84,8 +87,9 @@ pub struct Tag {
     pub disc_k: Live<f32>,
     /// Whether a moon's name is on its left.
     pub left: bool,
-    /// Where a planet's name is: 0 under it, 1 over it, 2 beside it, 3 under
-    /// the moons that go close round it; from 4 on the same, cut shorter.
+    /// Where a planet's name is: 0 under it, 1 over it, 3 under the moons
+    /// that go close round it, the others beside it; from `SHORTER` on the
+    /// same, cut shorter.
     pub(super) spot: usize,
     pub(super) fade: Glide,
     pub(super) met: bool,

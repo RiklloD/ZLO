@@ -329,6 +329,41 @@ fn a_long_name_is_cut_and_never_left_out() {
     }
 }
 
+/// "1 waits on you" lay across the ring under Nova and the line that ran to
+/// it, and another name on its neighbour's ring, with free sand beside both.
+#[test]
+fn a_name_is_not_written_across_a_line_with_free_sand_beside_it() {
+    let mut read = 0;
+    for size in [PAGE, [1280., 800.], [1440., 900.]] {
+        for map in [fixtures::day(), fixtures::day_busy()] {
+            let sky = placed(&map);
+            let mut look = look(None, size);
+            look.stage[3] = 240.;
+            let mut rig = standing(&sky, &look);
+            let lens = rig.pose(&sky, &look).lens();
+            let set = rig.set_out(&look, &lens, 400., true);
+            for named in &set.names {
+                let (Some(places), tag) = (named.places, &rig.tags[&named.id]) else {
+                    continue;
+                };
+                if tag.ink.get() < 0.05 {
+                    continue;
+                }
+                read += 1;
+                let rect = places[tag.spot];
+                let across = set.shades.iter().filter(|s| {
+                    let x = s.at[0].clamp(rect[0], rect[2]);
+                    let y = s.at[1].clamp(rect[1], rect[3]);
+                    s.cost.is_some() && (s.at[0] - x).hypot(s.at[1] - y) < s.r
+                });
+                let across = across.count();
+                assert!(across < 3, "{:?} lies on {across} at {size:?}", named.id);
+            }
+        }
+    }
+    assert!(read > 30, "{read} names were read");
+}
+
 /// Forty profiles, every third of which asks.
 fn crowded_asks() -> zlo_client::mission::MissionMap {
     use zlo_client::mission::{MapProjectState, MapTaskState};

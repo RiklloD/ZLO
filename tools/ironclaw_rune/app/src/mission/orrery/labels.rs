@@ -9,8 +9,8 @@ use super::rig::*;
 pub(super) struct Named {
     pub(super) id: NodeId,
     pub(super) rect: [f32; 4],
-    /// Every place a planet's name can take, the best first; none for what
-    /// has only the one.
+    /// Every place a planet's name can take, the likeliest first; none for
+    /// what has only the one.
     pub(super) places: Option<[[f32; 4]; 2 * SHORTER]>,
     pub(super) want: f32,
     /// Served in this order.
@@ -18,13 +18,25 @@ pub(super) struct Named {
     pub(super) depth: f32,
 }
 
+/// Something in the garden a name should not be written on.
 pub(super) struct Shade {
     pub(super) at: [f32; 2],
     pub(super) r: f32,
     pub(super) depth: f32,
-    /// A ring: better not covered, but it may be.
-    pub(super) thin: bool,
+    /// What it costs to write on it; none for a body, whose face is never
+    /// written on.
+    pub(super) cost: Option<f32>,
 }
+
+/// What it costs to write on the edge of a planet that stands farther off.
+const EDGE: f32 = 3.;
+/// What it costs to cut a name shorter: more than most of what it could lie
+/// on.
+const CUT: f32 = 24.;
+/// What each place costs by itself, in the order they are given.
+const HABIT: [f32; SHORTER] = [0., 0.4, 0.8, 0.6, 1.2, 1., 1., 1.4, 1.4];
+/// How much better another place has to be before a name that is read moves.
+const WORTH_MOVING: f32 = 2.5;
 
 /// How much of a planet is its face, as a share of its radius: of one the
 /// person stands in front of, all but its very edge.
@@ -33,7 +45,7 @@ const FACE_UP_CLOSE: f32 = 0.95;
 const UP_CLOSE: f32 = 80.;
 
 /// From this place on a planet's name is the shorter one, in the same places.
-pub(super) const SHORTER: usize = 4;
+pub(super) const SHORTER: usize = 9;
 
 fn overlaps(a: [f32; 4], b: [f32; 4]) -> bool {
     a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
@@ -64,52 +76,56 @@ impl Rig {
                 continue;
             }
             let pointed = look.hover == Some(&named.id);
-            // 0: no room there. 1: over something farther off. 2: free.
-            let room = |rect: &[f32; 4]| {
+            // What a place costs if that is less than `most`, or none, as
+            // where there is no room at all.
+            let cost = |spot: usize, rect: &[f32; 4], most: f32| {
                 if rect[2] > right + 30.
                     || rect[0] < left - 30.
                     || rect[1] < top
                     || taken.iter().any(|r| overlaps(*r, *rect))
                 {
-                    return 0;
+                    return None;
                 }
-                let mut most = 2;
+                let mut sum = HABIT[spot % SHORTER] + if spot < SHORTER { 0. } else { CUT };
                 for s in &set.shades {
+                    if sum >= most {
+                        return None;
+                    }
                     let x = s.at[0].clamp(rect[0], rect[2]);
                     let y = s.at[1].clamp(rect[1], rect[3]);
                     let off = (s.at[0] - x).hypot(s.at[1] - y);
+                    if off >= s.r {
+                        continue;
+                    }
+                    if let Some(cost) = s.cost {
+                        sum += cost;
+                        continue;
+                    }
                     // The edge of what stands farther off may be written on,
                     // its face not: that would hide a planet behind a word.
                     let nearer = s.depth < named.depth - 4.;
                     let face = s.r * if s.r > UP_CLOSE { FACE_UP_CLOSE } else { FACE };
                     // One that is pointed at is read all the same.
-                    if !s.thin && !pointed && off < if nearer { s.r } else { face } {
-                        return 0;
+                    if !pointed && (nearer || off < face) {
+                        return None;
                     }
-                    if off < s.r {
-                        most = 1;
-                    }
+                    sum += EDGE;
                 }
-                most
+                (sum < most).then_some(sum)
             };
-            // The whole name rather than a shorter one, wherever it stands.
-            let worth = |spot: usize, rect: &[f32; 4]| match room(rect) {
-                0 => 0,
-                room if spot < SHORTER => room + 2,
-                room => room,
-            };
-            let spot = self.tags.get(&named.id).map_or(0, |tag| tag.spot);
-            let here = worth(spot, &named.rect);
-            // The best place there is, an earlier one over a later.
-            let best = named.places.as_ref().and_then(|places| {
-                let mut spots = 0..;
-                let rooms = places
-                    .each_ref()
-                    .map(|rect| worth(spots.next().unwrap_or(0), rect));
-                let most = rooms.iter().copied().max().filter(|r| *r > here)?;
-                let spot = rooms.iter().position(|r| *r == most)?;
-                Some((spot, places[spot]))
-            });
+            let tag = self.tags.get(&named.id);
+            let spot = tag.map_or(0, |tag| tag.spot);
+            let read = !snap && tag.is_some_and(|tag| tag.fade.x >= 0.02);
+            let here = cost(spot, &named.rect, f32::INFINITY);
+            // The cheapest place there is, an earlier one over a later.
+            let mut most = here.map_or(f32::INFINITY, |c| c - if read { WORTH_MOVING } else { 0. });
+            let mut best = None;
+            for (ix, rect) in named.places.iter().flatten().enumerate() {
+                if let Some(less) = cost(ix, rect, most) {
+                    most = less;
+                    best = Some((ix, *rect));
+                }
+            }
             let Some(tag) = self.tags.get_mut(&named.id) else {
                 continue;
             };
@@ -117,7 +133,7 @@ impl Rig {
             let mut rect = named.rect;
             // It moves unseen, and for a merely better place only once the
             // garden rests.
-            let moves = snap || here == 0 || resting;
+            let moves = snap || here.is_none() || resting;
             match best {
                 Some((spot, place)) if moves && (snap || tag.fade.x < 0.02) => {
                     tag.spot = spot;
@@ -127,7 +143,7 @@ impl Rig {
                     rect = place;
                 }
                 Some(_) if moves => {}
-                _ if here > 0 => tag.fade.to = named.want,
+                _ if here.is_some() => tag.fade.to = named.want,
                 _ => {}
             }
             if tag.fade.to > 0.05 {

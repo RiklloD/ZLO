@@ -86,8 +86,15 @@ pub(super) struct Set {
     pub(super) shades: Vec<Shade>,
 }
 
-/// How many points of an inlay the names look out for.
-const INLAY_MARKS: usize = 12;
+/// How far apart the points of an inlay stand that the names look out for,
+/// in points of the page, and what it costs to write on one.
+const MARKS_APART: f32 = 14.;
+const ON_A_LINE: f32 = 1.;
+/// The same for the ring every inlay starts from, and for a planet's own.
+const RING_MARKS: usize = 28;
+const ON_A_RING: f32 = 5.;
+/// A moon seen from afar.
+const ON_A_MOON: f32 = 2.;
 
 impl Rig {
     /// Every body where it is this frame, and every name that would like to
@@ -121,13 +128,26 @@ impl Rig {
                 at: seen.at,
                 r: LAMP_R * seen.scale,
                 depth: seen.depth,
-                thin: false,
+                cost: None,
             });
         }
         // How near a body is, is judged against the garden's own middle, so
         // a small window dims nobody.
         let middle = lens.see([0., 0., 0.]).map_or(1., |s| s.scale.max(0.01));
         let middle = mix(middle, 1., inside);
+        if inside < 0.5 {
+            for step in 0..RING_MARKS {
+                let (sin, cos) = (TAU * step as f32 / RING_MARKS as f32).sin_cos();
+                if let Some(on) = lens.see([START_RING * cos, 0., START_RING * sin]) {
+                    set.shades.push(Shade {
+                        at: on.at,
+                        r: 4.,
+                        depth: on.depth,
+                        cost: Some(ON_A_LINE),
+                    });
+                }
+            }
+        }
         let ids: Vec<String> = self.globes.keys().cloned().collect();
         let dawn = self.dawn;
         for id in &ids {
@@ -212,23 +232,24 @@ impl Rig {
                     at: seen.at,
                     r: rs,
                     depth: seen.depth,
-                    thin: false,
+                    cost: None,
                 });
                 if dial == RINGED {
                     set.shades.push(Shade {
                         at: seen.at,
                         r: rs * 1.7,
                         depth: seen.depth,
-                        thin: true,
+                        cost: Some(ON_A_RING),
                     });
                 }
             }
-            // The last stretch of its inlay, which a name had better not be
-            // written across.
+            // Its inlay, which a name had better not be written across.
             if show > 0.35 && inside < 0.5 {
                 let (len, turn) = (at[0].hypot(at[2]).max(1.), at[2].atan2(at[0]));
-                for step in 0..INLAY_MARKS {
-                    let out = mix(0.45, 1., step as f32 / (INLAY_MARKS - 1) as f32);
+                let from = (START_RING / len).min(1.);
+                let marks = ((len - START_RING).max(0.) * middle / MARKS_APART).ceil() as usize;
+                for step in 0..marks {
+                    let out = mix(from, 1., step as f32 / marks as f32);
                     let a = turn + SWEEP * out.ln();
                     let mark = [len * out * a.cos(), 0., len * out * a.sin()];
                     if let Some(on) = lens.see(mark) {
@@ -236,7 +257,7 @@ impl Rig {
                             at: on.at,
                             r: 4.,
                             depth: on.depth,
-                            thin: true,
+                            cost: Some(ON_A_LINE),
                         });
                     }
                 }
@@ -301,25 +322,41 @@ impl Rig {
                 let x = seen.at[0] + aside(top, half);
                 [x - half, top, x + half, top + tall]
             };
-            // On the side away from the lantern.
+            // Beside it on the side away from the lantern first, and there
+            // level with it or a little higher or lower.
             let outer = match &lamp {
                 Some(l) if seen.at[0] < l.at[0] => -1.,
                 _ => 1.,
             };
             let level = seen.at[1] - tall / 2.;
+            let step = (rs * 0.6).max(tall * 0.4);
             // Whole if it can be, else shorter.
             let at_width = |most: f32| {
                 let half = name.min(most).max(said) / 2. * k;
-                let x = seen.at[0] + outer * (rs * ring + 8. + half);
+                let beside = |side: f32, down: f32| {
+                    let x = seen.at[0] + side * (rs * ring + 8. + half);
+                    [x - half, level + down, x + half, level + down + tall]
+                };
                 [
                     place(under, half),
                     place(over, half),
-                    [x - half, level, x + half, level + tall],
+                    beside(outer, 0.),
                     place(low, half),
+                    beside(-outer, 0.),
+                    beside(outer, -step),
+                    beside(outer, step),
+                    beside(-outer, -step),
+                    beside(-outer, step),
                 ]
             };
-            let ([a, b, c, d], [e, f, g, h]) = (at_width(tag.wide), at_width(SHORT_W));
-            let places = [a, b, c, d, e, f, g, h];
+            let (whole, short) = (at_width(tag.wide), at_width(SHORT_W));
+            let places: [[f32; 4]; 2 * SHORTER] = std::array::from_fn(|i| {
+                if i < SHORTER {
+                    whole[i]
+                } else {
+                    short[i - SHORTER]
+                }
+            });
             let most = if tag.spot < SHORTER {
                 tag.wide
             } else {
@@ -536,7 +573,7 @@ impl Rig {
                     at: seen.at,
                     r: rs + 2.,
                     depth: seen.depth,
-                    thin: true,
+                    cost: Some(ON_A_MOON),
                 });
             }
             if open > 0.3 {
@@ -544,7 +581,7 @@ impl Rig {
                     at: seen.at,
                     r: rs * show,
                     depth: seen.depth,
-                    thin: false,
+                    cost: None,
                 });
             }
             // From afar, where most of the garden's bodies are, a moon wants no
