@@ -1,0 +1,264 @@
+/// Starting one engine and staying with it until it ends, on a worker: the Rune app's supervisor
+/// (`service.rs`) without its decisions, which `zlo.engine` takes on the main thread.
+///
+/// Two desktop apps share one data folder. The file `zlo-backend.pid` in it names the engine a
+/// desktop app runs, so before one is started here that engine is looked at: one that belongs to a
+/// window that is still open is used as it is and never signalled.
+namespace zlo.keeper
+
+/// Read by `zlo triage`, by the updater and by the Rune app.
+pub const PID_FILE: str = "zlo-backend.pid"
+/// The engine's stderr, under `<home>/logs`.
+priv const STDERR_LOG: str = "serve.stderr.log"
+/// How long a leftover engine gets to end by itself.
+priv const STOP_GRACE_MS: u64 = 6_000
+/// How long an engine that may already be there gets to say so.
+priv const KNOCK_MS: u64 = 2_000
+priv const LOG_TAIL: u64 = 65_536
+
+const SIGTERM: i32 = 15
+const SIGKILL: i32 = 9
+
+/// A process as `ps` shows it: its parent and its program's name.
+@derive(Eq, Show)
+pub struct Proc { pub parent: u64, pub name: str }
+
+pub fn proc(pid: u64) -> Option<Proc> needs { std.sys.Process } {
+    let out = std.sys.Process.run_status(std.sys.argv_command(["/bin/ps", "-o", "ppid=,comm=", "-p", "$pid"])) catch { std.sys.IoError { .. } => return .None }
+    parse_proc(out.stdout)
+}
+
+fn parse_proc(line: str) -> Option<Proc> {
+    let words = line.trim().split_whitespace()
+    if words.len() < 2 { return .None }
+    let parent = std.num.parse_u64(words[0]) catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+    .Some(Proc { parent, name: std.text.join([w.clone() for w in words[1..]], " ") })
+}
+
+/// The name of an engine a desktop app starts, now or in an earlier version.
+fn is_engine(name: str) -> bool { name.contains("zlo-backend") || name.contains("numoh-backend") || name.contains("ironclaw") }
+
+/// Who takes over a process whose parent ended: the system's first process or the session's manager.
+fn adopts(p: Proc) -> bool {
+    let name = std.path.file_name(p.name) ?? p.name
+    name.starts_with("systemd") || name == "init" || name == "launchd"
+}
+
+/// What is already there when this app would start an engine.
+@derive(Eq, Show)
+pub enum Found {
+    Nothing
+    /// An engine somebody else keeps: another desktop window, or a `zlo serve` of the person's.
+    Another
+    /// An engine whose window is gone. Two on one data folder must never be, so it goes first.
+    Leftover { pid: u64 }
+}
+
+/// `noted` is the process the pid file names, `keeper` its parent. `answers` is whether something
+/// answers at the engine's address, `known` whether this app has a key for it: without one the
+/// thing that answers is not an engine on this data, and ours says so itself when it starts.
+fn judge(pid: u64, noted: Option<Proc>, keeper: Option<Proc>, answers: bool, known: bool) -> Found {
+    if noted is .Some(p) && is_engine(p.name) {
+        let orphan = p.parent <= 1 || keeper.is_none() || keeper is .Some(k) && adopts(k)
+        return if orphan { .Leftover { pid } } else { .Another }
+    }
+    if answers && known { .Another } else { .Nothing }
+}
+
+pub struct Order {
+    pub facts: zlo.finding.Facts
+    pub engine: zlo.finding.Engine
+    /// Rung when the app closes: this worker lets the engine go and returns.
+    pub bell: zlo.host.Wake
+}
+
+fn pid_file(home: str) -> str { std.path.join(home, PID_FILE) }
+
+fn noted_pid(home: str) -> u64 needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(pid_file(home)) catch { std.sys.IoError { .. } | std.Malformed { .. } => return 0 }
+    std.num.parse_u64(text.trim()) catch { std.Malformed { .. } | std.Overflow { .. } => 0 }
+}
+
+/// What is there now for the data in `home`. `env` is this process's, for a key kept there.
+pub fn look(home: str, env: [str]) -> Found needs { zlo.client.Wire, std.sys.Process, std.sys.Fs } {
+    let pid = noted_pid(home)
+    let noted: Option<Proc> = if pid > 1 { proc(pid) } else { .None }
+    let keeper: Option<Proc> = if noted is .Some(p) && p.parent > 1 { proc(p.parent) } else { .None }
+    if noted is .Some(p) && is_engine(p.name) { return judge(pid, noted, keeper, false, false) }
+    // The file does not settle it: knock where the engine would answer.
+    let (address, known) = zlo.client.own_gateway(home, env) catch { zlo.client.Failure { .. } => ("", false) }
+    judge(pid, noted, keeper, known && anyone_at(address), known)
+}
+
+/// Any answer counts: an older engine has no such route.
+fn anyone_at(address: str) -> bool needs { zlo.client.Wire } {
+    if address.is_empty() { return false }
+    let _ = zlo.client.environment_calls.fetch_descriptor(address, KNOCK_MS) catch { f => return !(f.kind is .NotThere | .TooLate | .CutOff) }
+    true
+}
+
+pub fn signal(pid: u64, sig: i32) needs { std.sys.Process } { std.sys.Process.kill(pid, sig) catch { std.os.Errno { .. } => return } }
+
+/// Whether a process of this number is there (a dead one not yet waited for counts too).
+pub fn is_alive(pid: u64) -> bool needs { std.sys.Process } { try { std.sys.Process.kill(pid, 0)?; true } catch { std.os.Errno { .. } => false } }
+
+/// Ends an engine whose window is gone, by force when it does not go in time.
+pub fn stop_leftover(pid: u64, cancel: std.tasks.CancelToken) needs { std.sys.Process, std.tasks.Tasks } {
+    signal(pid, SIGTERM)
+    let waited: u64 = 0
+    while waited < STOP_GRACE_MS {
+        if !(proc(pid) is .Some(p) && is_engine(p.name)) { return }
+        if cancel.wait_timeout(100_000_000) { return }
+        waited += 100
+    }
+    signal(pid, SIGKILL)
+    let _ = cancel.wait_timeout(300_000_000)
+}
+
+/// `env` with each of `set` in place of what it had.
+fn with_env(env: [str], set: [(str, str)]) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in env {
+        let same = false
+        for (k, _) in set { if e.starts_with(k) && e.len() > k.len() && e.byte(k.len()) == '=' { same = true } }
+        if !same { out.push(e.clone()) }
+    }
+    for (k, v) in set { out.push("$k=$v") }
+    out
+}
+
+/// The command line and surroundings the engine is started with.
+pub fn command(o: Order, home: str, path: str) -> std.sys.Command {
+    let cmd = std.sys.command(o.engine.path)
+    std.sys.arg(mut cmd, "serve")
+    // On a new computer nobody has made the key yet: this engine makes it on its first start and
+    // never replaces one. An older command-line `zlo` would refuse the flag.
+    if o.engine.ours { std.sys.arg(mut cmd, "--create-token-if-missing") }
+    std.sys.in_dir(mut cmd, std.path.join(home, "workspace"))
+    // The second name is for an engine from before ZLO, which only knows that one.
+    cmd.env = .Some(with_env(o.facts.env, [("ZLO_HOME", home.clone()), ("IRONCLAW_REBORN_HOME", home.clone()), ("PATH", path.clone())]))
+    cmd
+}
+
+/// The error an engine printed before it ended: from its last `Error:` line on, without colours,
+/// and not longer than a person reads. Nothing when it printed none (killed, or still starting).
+pub fn startup_error(stderr: str) -> Option<str> {
+    let lines = [l.clone() for l in strip_ansi(stderr).split("\n")]
+    let from: Option<u64> = .None
+    for i in 0..lines.len() { if lines[i].starts_with("Error: ") { from = .Some(i) } }
+    let start = from ?? return .None
+    let kept: Vec<str> = []
+    for l in lines[start..] {
+        let t = l.trim_end()
+        if !t.is_empty() && kept.len() < 8 { kept.push(t.clone()) }
+    }
+    let out = std.text.join(kept, "\n")
+    if out.len() > 800 { .Some("${out[0..std.text.floor_char_boundary(out, 800)]}…") } else { .Some(out) }
+}
+
+/// `s` without a terminal's colour codes.
+pub fn strip_ansi(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) != 27 { out.push_byte(s.byte(i)); i += 1; continue }
+        i += 1
+        if i < s.len() && s.byte(i) == '[' {
+            i += 1
+            while i < s.len() && !(s.byte(i) >= '@' && s.byte(i) <= '~') { i += 1 }
+        }
+        i += 1
+    }
+    out.into_str_lossy()
+}
+
+/// What this engine added to its log, at most the end of it.
+fn said_since(log: str, from: u64) -> str needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(log, .Read) catch { std.sys.IoError { .. } => return "" }
+    let into = std.bytes.Bytes.new()
+    try {
+        let len = std.sys.Fs.size(fd)?
+        let begin = std.num.max<u64>(if len < from { 0 } else { from }, len.saturating_sub(LOG_TAIL))
+        let _ = std.sys.Fs.read_at(fd, begin, len - begin, mut into)?
+    } catch { std.sys.IoError { .. } => {} }
+    std.sys.Fs.close_quiet(move fd)
+    into.into_str_lossy()
+}
+
+/// How an engine's turn ended.
+pub enum Ended {
+    /// It ran for `ms` and stopped, with its own words when it had an error.
+    Ran { ms: u64, error: Option<str> }
+    NotStarted { why: str }
+    /// Somebody else keeps one.
+    Another
+    /// The app closes.
+    LetGo
+}
+
+/// Where the data is, once the engine moved it when it still lay in the folder from before ZLO:
+/// asked of the engine itself, so nothing here writes into a new folder before that move.
+fn settled_home(o: Order) -> Result<str, str> needs { std.sys.Process } {
+    if !o.facts.home_problem.is_empty() { return .Err(o.facts.home_problem.clone()) }
+    if !o.facts.unmoved { return .Ok(o.facts.home.clone()) }
+    let out = std.sys.Process.run_status(std.sys.argv_command([o.engine.path.clone(), "config", "path", "--home"])) catch { std.sys.IoError { kind, .. } => return .Err(kind.message()) }
+    let line = out.stdout.trim_end()
+    if out.status is .Code { code: 0 } && line.starts_with("/") && !line.contains("\n") { .Ok(line.clone()) } else { .Ok(o.facts.home.clone()) }
+}
+
+/// Starts an engine unless one is there, and stays until it ends. `started` hears its number.
+pub fn run(o: Order, cancel: std.tasks.CancelToken, started: |u32| -> ()) -> Ended needs { zlo.crew.Hands, std.sys.Fs } {
+    let home = match settled_home(o) { .Ok(h) => h.clone(), .Err(why) => return .NotStarted { why: why.clone() } }
+    match look(home, o.facts.env) {
+        .Another => return .Another
+        .Leftover { pid } => stop_leftover(pid, cancel)
+        .Nothing => {}
+    }
+    let logs = std.path.join(home, "logs")
+    let log = std.path.join(logs, STDERR_LOG)
+    try {
+        std.sys.Fs.make_dir_all(logs)?
+        std.sys.Fs.make_dir_all(std.path.join(home, "workspace"))?
+    } catch { std.sys.IoError { kind, .. } => return .NotStarted { why: "ZLO could not start ${o.engine.path}: ${kind.message()}" } }
+    let from: u64 = (try std.sys.Fs.stat(log)).ok().map({ move st => st.len }) ?? 0
+    let now = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
+    let path = zlo.login_path.read(o.facts, now)
+    if cancel.is_cancelled() { return .LetGo }
+    let options = std.sys.SpawnOptions {
+        stdin: .Null, stdout: .File { path: std.path.join(logs, "serve.stdout.log"), append: true }, stderr: .File { path: log.clone(), append: true }
+        own_group: false, reset_sigpipe: true
+    }
+    let timer = std.time.Timer.start()
+    let child = std.sys.spawn_io(command(o, home, path.path), options) catch { std.sys.IoError { kind, .. } => return .NotStarted { why: "ZLO could not start ${o.engine.path}: ${kind.message()}" } }
+    let pid = child.pid()
+    std.sys.Fs.write_atomic(pid_file(home), std.bytes.of_str("$pid")) catch { std.sys.IoError { .. } => {} }
+    started(pid)
+    // Behind the start: the next one finds a fresh answer.
+    if !path.asked { zlo.login_path.renew(o.facts, now) }
+    if !stay(pid, o.bell, cancel) {
+        // The app closes: it was asked to end (`zlo.engine.leave`), and ends when it has drained.
+        if cancel.is_cancelled() { signal(pid.to_u64(), SIGTERM) }
+        zlo.system.let_go(move child)
+        return .LetGo
+    }
+    let _ = std.sys.IoChild.wait(move child) catch { std.sys.IoError { .. } => std.sys.Exit.Code { code: 1 } }
+    if noted_pid(home) == pid.to_u64() { std.sys.Fs.remove(pid_file(home)) catch { std.sys.IoError { .. } => {} } }
+    .Ran { ms: timer.elapsed_ms(), error: startup_error(said_since(log, from)) }
+}
+
+/// Waits until engine `pid` has ended (true) or the app closes (false), without a timer; where the
+/// system cannot do that, it is looked at every second.
+fn stay(pid: u32, bell: zlo.host.Wake, cancel: std.tasks.CancelToken) -> bool needs { std.sys.Process, zlo.host.Pipe, std.tasks.Tasks } {
+    let ended: Option<bool> = try {
+        provide { std.sys.Poll.Live } {
+            let watch = zlo.host.exit_watch(pid)?
+            defer zlo.host.close_fd(watch)
+            .Some(zlo.host.wait_exit(watch, bell)?)
+        }
+    } catch { std.os.Errno { .. } | std.sys.IoError { .. } => .None }
+    if ended is .Some(e) { return e }
+    loop {
+        if !(proc(pid.to_u64()) is .Some(p) && !p.name.contains("<defunct>")) { return true }
+        if cancel.wait_timeout(1_000_000_000) { return false }
+    }
+}

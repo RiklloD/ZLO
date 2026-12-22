@@ -1,0 +1,40 @@
+/// Waiting for a program to end without looking at it on a timer: a descriptor that turns
+/// readable when the program is gone, and a wait on it that a `Wake` can cut short.
+namespace zlo.host
+
+/// One change for `kevent(2)`.
+@repr(C) @derive(Copy)
+pub struct Kevent { pub ident: u64, pub filter: i16, pub flags: u16, pub fflags: u32, pub data: i64, pub udata: u64 }
+
+priv const PIDFD_OPEN: i64 = 434
+/// `EVFILT_PROC`, `EV_ADD | EV_ONESHOT` and `NOTE_EXIT`.
+priv const FILTER_PROC: i16 = -5
+priv const ADD_ONCE: u16 = 0x11
+priv const NOTE_EXIT: u32 = 0x8000_0000
+
+/// A descriptor that turns readable once process `pid` has ended. The caller closes it (`close_fd`).
+pub fn exit_watch(pid: u32) -> i32 needs { Pipe } fails { std.os.Errno } {
+    if std.os.target() is .MacOs {
+        let kq = Pipe.kqueue()?
+        let ev = Kevent { ident: pid.to_u64(), filter: FILTER_PROC, flags: ADD_ONCE, fflags: NOTE_EXIT, data: 0, udata: 0 }
+        let _ = Pipe.kevent(kq, ev, 1, 0, 0, 0) catch { e => { close_fd(kq); fail e } }
+        return kq
+    }
+    Pipe.pidfd_open(PIDFD_OPEN, pid.to_i64(), 0)?.to_i32()
+}
+
+/// Parks this worker until the program behind `watch` has ended (true) or `bell` was rung (false).
+pub fn wait_exit(watch: i32, bell: Wake) -> bool needs { std.sys.Poll } fails { std.sys.IoError } {
+    let p = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut p) ?? ()
+    std.sys.Poll.register(mut p, watch, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    std.sys.Poll.register(mut p, bell.rx, std.sys.Token { raw: 2 }, std.sys.Interest.of(.Readable))?
+    let got: Vec<std.sys.PollEvent> = []
+    loop {
+        if std.sys.Poll.wait(mut p, mut got, .None)? == 0 { continue }
+        for e in got { if e.token.raw == 1 { return true } }
+        return false
+    }
+}
+
+pub fn close_fd(fd: i32) needs { Pipe } { let _ = Pipe.close(fd) ?? 0 }

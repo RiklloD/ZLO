@@ -15,6 +15,10 @@ pub shareable extern service Pipe {
     fn write(fd: i32, buf: OneByte, count: u64) -> i64 fails { std.os.Errno } = "write";
     fn close(fd: i32) -> i32 fails { std.os.Errno } = "close";
     fn fcntl(fd: i32, cmd: i32, arg: i32) -> i32 fails { std.os.Errno } = "fcntl";
+    // Watching a program end (`exit_watch`).
+    @target(os: "linux") fn pidfd_open(number: i64, ...pid: i64, flags: i64) -> i64 fails { std.os.Errno } = "syscall";
+    @target(os: "macos") fn kqueue() -> i32 fails { std.os.Errno } = "kqueue";
+    @target(os: "macos") fn kevent(kq: i32, change: Kevent, changes: i32, events: u64, room: i32, timeout: u64) -> i32 fails { std.os.Errno } = "kevent";
 }
 
 /// Wakes the window from any task: a byte in a pipe the window waits on.

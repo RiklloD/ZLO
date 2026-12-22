@@ -1,0 +1,174 @@
+/// The PATH a terminal would have. An app opened from the desktop inherits a bare one, so the
+/// engine it starts would not find the coding agents installed through npm, nvm, bun or Homebrew.
+/// The login shell's PATH is asked for, put ahead of this process's own and handed to the engine;
+/// the answer is kept on disk (the file is shared with the Rune app) while the shell's startup
+/// files have not changed.
+namespace zlo.login_path
+
+/// How long the login shell may take: a slow profile must not hold up the engine's start.
+priv const SHELL_NS: u64 = 3_000_000_000
+pub const MARK: str = "__ZLO_LOGIN_PATH__"
+priv const CACHE_VERSION: u32 = 2
+/// An answer older than this is asked for again even when no watched file changed.
+pub const CACHE_MAX_AGE_SECS: u64 = 86_400
+/// Output read while waiting for the marks; past it the shell is given up on.
+priv const OUTPUT_MAX: u64 = 1_048_576
+
+@derive(std.Json, std.Eq)
+pub struct Stamp {
+    path: str
+    /// Nothing when the file was not there: making it counts as a change.
+    mtime_secs: Option<i64>
+    mtime_nanos: Option<u32>
+    len: Option<u64>
+}
+
+@derive(std.Json)
+pub struct Cached { version: u32, shell: str, login_path: str, cached_at_secs: u64, stamps: Vec<Stamp> }
+
+/// Files whose making, change or removal can alter the login shell's PATH.
+pub fn watched(shell: str, home: str, zdotdir: str, xdg_config: str, etc: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let name = std.path.file_name(shell) ?? ""
+    if !home.is_empty() {
+        let config = if xdg_config.is_empty() { std.path.join(home, ".config") } else { xdg_config.clone() }
+        match name {
+            "zsh" => {
+                let zdir = if zdotdir.is_empty() { home.clone() } else { zdotdir.clone() }
+                for f in [".zshenv", ".zprofile", ".zshrc", ".zlogin"] { out.push(std.path.join(zdir, f)) }
+                out.push(std.path.join(home, ".profile"))
+            }
+            "bash" => for f in [".bash_profile", ".bash_login", ".profile", ".bashrc"] { out.push(std.path.join(home, f)) }
+            "fish" => for f in ["fish/config.fish", "fish/fish_variables", "fish/conf.d"] { out.push(std.path.join(config, f)) }
+            "nu" => {
+                for f in ["nushell/env.nu", "nushell/config.nu"] { out.push(std.path.join(config, f)) }
+                if std.os.target() is .MacOs { for f in ["env.nu", "config.nu"] { out.push(std.path.join(std.path.join(home, "Library/Application Support/nushell"), f)) } }
+            }
+            _ => for f in [".profile", ".shrc"] { out.push(std.path.join(home, f)) }
+        }
+        // The version manager's default, which changes PATH without a startup file changing.
+        out.push(std.path.join(home, ".nvm/alias/default"))
+    }
+    out.push(std.path.join(etc, "paths"))
+    let more = std.path.join(etc, "paths.d")
+    out.push(more.clone())
+    let names = [e.name.clone() for e in std.sys.Fs.list(more) ?? []]
+    names.sort_by { a, b => a.cmp(b) }
+    for n in names { out.push(std.path.join(more, n)) }
+    out.push(std.path.join(etc, "profile"))
+    if name == "zsh" { for f in ["zshenv", "zprofile", "zshrc"] { out.push(std.path.join(etc, f)) } }
+    out
+}
+
+pub fn stamps(paths: [str]) -> Vec<Stamp> needs { std.sys.Fs } {
+    let out: Vec<Stamp> = []
+    for p in paths {
+        let st: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(std.sys.Fs.resolve(p)?)?) } catch { std.sys.IoError { .. } => .None }
+        match st {
+            .Some(st) => out.push(Stamp { path: p.clone(), mtime_secs: .Some(st.modified.ns / 1_000_000_000), mtime_nanos: .Some((st.modified.ns % 1_000_000_000).to_u32()), len: .Some(st.len) })
+            .None => out.push(Stamp { path: p.clone(), mtime_secs: .None, mtime_nanos: .None, len: .None })
+        }
+    }
+    out
+}
+
+/// The kept answer, while it still holds.
+pub fn kept(file: str, shell: str, now: [Stamp], now_secs: u64) -> Option<str> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(file) catch { std.sys.IoError { .. } | std.Malformed { .. } => return .None }
+    let c = std.json.decode<Cached>(text) catch { std.json.Bad { .. } => return .None }
+    let holds = c.version == CACHE_VERSION && c.shell == shell && !c.login_path.is_empty() && c.cached_at_secs > 0
+        && now_secs.saturating_sub(c.cached_at_secs) <= CACHE_MAX_AGE_SECS && c.stamps.len() == now.len()
+    if !holds { return .None }
+    for i in 0..now.len() { if c.stamps[i] != now[i] { return .None } }
+    .Some(c.login_path.clone())
+}
+
+/// Keeps an answer for the next start. A file that cannot be written only costs asking again.
+pub fn keep(file: str, shell: str, login_path: str, now_secs: u64, move now: Vec<Stamp>) needs { std.sys.Fs } {
+    let text = std.json.encode(Cached { version: CACHE_VERSION, shell: shell.clone(), login_path: login_path.clone(), cached_at_secs: now_secs, stamps: now })
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(file) ?? "/")?
+        std.sys.Fs.write_atomic(file, std.bytes.of_str(text))?
+    } catch { std.sys.IoError { .. } => return }
+}
+
+/// Prints PATH between two marks. The common shells keep it as text with colons; `fish` and `nu`
+/// keep a list.
+pub fn script(shell: str) -> str {
+    let d = r"$"
+    match std.path.file_name(shell) ?? "" {
+        "fish" => "printf '%s%s%s' '$MARK' (string join : -- ${d}PATH) '$MARK'"
+        "nu" => "print --no-newline $d\"$MARK(${d}env.PATH | str join ':')$MARK\""
+        _ => "printf '%s%s%s' '$MARK' \"${d}PATH\" '$MARK'"
+    }
+}
+
+/// What stands between the first two marks (a profile may print around it).
+pub fn between(output: str) -> Option<str> {
+    let a = output.find(MARK) catch { std.NotFound { .. } => return .None }
+    let from = a + MARK.len()
+    let b = output.find_from(MARK, from) catch { std.NotFound { .. } => return .None }
+    let path = output[from..b].trim()
+    if path.is_empty() { .None } else { .Some(path.clone()) }
+}
+
+/// Asks `shell` for its PATH. The answer is taken as soon as both marks are in, so a background
+/// job that keeps the output open does not hold it up; the shell's whole group ends with this.
+pub fn ask(shell: str, within_ns: u64 = SHELL_NS) -> Option<str> needs { std.sys.Process, std.sys.Clock } {
+    let cmd = std.sys.command(shell)
+    std.sys.arg(mut cmd, "-ilc")
+    std.sys.arg(mut cmd, script(shell))
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let child = std.sys.spawn_io(cmd, options) catch { std.sys.IoError { .. } => return .None }
+    let got = std.bytes.Bytes.new()
+    let timer = std.time.Timer.start()
+    let answer: Option<str> = .None
+    while answer is .None && got.len() <= OUTPUT_MAX {
+        let gone = timer.elapsed_ns()
+        if gone >= within_ns { break }
+        let n = child.read_stdout_within(mut got, within_ns - gone) catch { std.sys.IoError { .. } => 0 }
+        if n == 0 { break }
+        answer = between(std.text.from_utf8_lossy(got.view_of()))
+    }
+    std.sys.IoChild.abort(move child)
+    answer
+}
+
+/// `first`'s folders, then `second`'s, empty and repeated ones left out.
+pub fn merge(first: str, second: str) -> str {
+    let out: Vec<str> = []
+    for dir in first.split(":") { if !dir.is_empty() && !out.contains(dir) { out.push(dir.clone()) } }
+    for dir in second.split(":") { if !dir.is_empty() && !out.contains(dir) { out.push(dir.clone()) } }
+    std.text.join(out, ":")
+}
+
+/// The PATH to start the engine with. `asked` is false when it came from disk: ask the shell
+/// again behind it (`renew`), so a change in a file the startup files read is picked up by the
+/// next start.
+pub struct Path { pub path: str, pub asked: bool }
+
+pub fn cache_file(f: zlo.finding.Facts) -> str { if f.config.is_empty() { "" } else { std.path.join(f.config, "ZLO/login-path.json") } }
+
+pub fn shell_of(f: zlo.finding.Facts) -> str needs { std.sys.Fs } { zlo.system.login_shell(f.shell) }
+
+pub fn read(f: zlo.finding.Facts, now_secs: u64) -> Path needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let shell = shell_of(f)
+    let file = cache_file(f)
+    let now = stamps(watched(shell, f.user_home, f.zdotdir, f.xdg_config, "/etc"))
+    if !file.is_empty() && kept(file, shell, now, now_secs) is .Some(p) { return Path { path: merge(p, f.path), asked: false } }
+    match ask(shell) {
+        .Some(p) => {
+            if !file.is_empty() { keep(file, shell, p, now_secs, now) }
+            Path { path: merge(p, f.path), asked: true }
+        }
+        .None => Path { path: merge("", f.path), asked: true }
+    }
+}
+
+pub fn renew(f: zlo.finding.Facts, now_secs: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let shell = shell_of(f)
+    let file = cache_file(f)
+    if file.is_empty() { return }
+    let now = stamps(watched(shell, f.user_home, f.zdotdir, f.xdg_config, "/etc"))
+    if ask(shell) is .Some(p) { keep(file, shell, p, now_secs, now) }
+}

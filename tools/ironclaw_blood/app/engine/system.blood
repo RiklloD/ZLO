@@ -1,0 +1,107 @@
+/// Where macOS and Linux differ when the app hands something to the system: opening a file or
+/// link, showing it in the file manager, the shell that runs a command line, this computer's name.
+/// Callers stay the same on both.
+namespace zlo.system
+
+/// What runs a command line, and the words that make a pipe fail when any part of it does.
+@derive(Eq, Show)
+pub struct Shell { pub program: str, pub pipefail: str }
+
+/// The shell for scripts: zsh on macOS, as Terminal does; bash elsewhere, else `sh`.
+pub fn script_shell() -> Shell needs { std.sys.Fs } {
+    if std.os.target() is .MacOs { return Shell { program: "/bin/zsh", pipefail: "setopt pipefail; " } }
+    if zlo.finding.is_file("/bin/bash") { Shell { program: "/bin/bash", pipefail: "set -o pipefail; " } } else { Shell { program: "/bin/sh", pipefail: "" } }
+}
+
+/// The person's login shell (`given` is `$SHELL`), else the system's usual one.
+pub fn login_shell(given: str) -> str needs { std.sys.Fs } { if given.starts_with("/") { given.clone() } else { script_shell().program } }
+
+/// The system's openers, the usual one first.
+pub fn openers() -> Vec<Vec<str>> { if std.os.target() is .MacOs { [["/usr/bin/open"]] } else { [["xdg-open"], ["gio", "open"]] } }
+
+/// Runs the first of `openers` this computer has on `args`; why it could not otherwise. The opener
+/// either returns at once or becomes the app, so it gets a moment to say no and is then left alone.
+pub fn start(openers: [Vec<str>], args: [str]) -> Option<str> needs { std.sys.Process } {
+    let missing = "no such program"
+    for o in openers {
+        let cmd = std.sys.command(o[0])
+        for a in o[1..] { std.sys.arg(mut cmd, a) }
+        for a in args { std.sys.arg(mut cmd, a) }
+        let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }
+        let child = std.sys.spawn_io(cmd, options) catch {
+            std.sys.IoError { kind, .. } => { if !(kind is .NotFound) { return .Some("this computer has nothing to open it with (${kind.message()})") }; missing = kind.message(); continue }
+        }
+        let said = child.wait_within(SAYS_NO_NS) catch { std.sys.IoError { .. } => .None }
+        match said {
+            .Some(exit) => {
+                let _ = std.sys.IoChild.close_exit(move child) catch { std.sys.IoError { .. } => std.sys.Exit.Code { code: 0 } }
+                return if exit is .Code { code: 0 } { .None } else { .Some("no app on this computer opens it") }
+            }
+            .None => { let_go(move child); return .None }
+        }
+    }
+    .Some("this computer has nothing to open it with ($missing)")
+}
+
+/// Leaves a program running on its own, whatever becomes of this app.
+pub fn let_go(move child: std.sys.IoChild) needs { std.sys.Process } {
+    match std.sys.IoChild.detach(move child) {
+        .Ok(_) => {}
+        .Err(e) => { let std.sys.IoDetachError { child: back, .. } = move e; std.sys.IoChild.abort(move back) }
+    }
+}
+
+priv const SAYS_NO_NS: u64 = 3_000_000_000
+
+/// Opens a file, a folder or a link in the app the system picks for it; why it could not otherwise.
+pub fn open(target: str) -> Option<str> needs { std.sys.Process } { start(openers(), [target.clone()]) }
+
+/// Shows `path` in the file manager: selected on macOS; on Linux the folder that holds it, since
+/// file managers there have no common way to select.
+pub fn reveal(path: str) -> Option<str> needs { std.sys.Process, std.sys.Fs } {
+    if std.os.target() is .MacOs { return start(openers(), ["-R", path.clone()]) }
+    let st: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(std.sys.Fs.resolve(path)?)?) } catch { std.sys.IoError { .. } => .None }
+    let folder = if st is .Some(k) && k.kind is .Dir { path.clone() } else { std.path.parent(path) ?? path }
+    open(folder)
+}
+
+/// This computer's name as people know it: the Sharing name on macOS, the host name elsewhere.
+pub fn computer_name(host_env: str) -> str needs { std.sys.Process, std.sys.Fs } {
+    if std.os.target() is .MacOs {
+        let out = std.sys.Process.run_status(std.sys.argv_command(["/usr/sbin/scutil", "--get", "ComputerName"])) catch { std.sys.IoError { .. } => return "" }
+        return if out.status is .Code { code: 0 } { out.stdout.trim().clone() } else { "" }
+    }
+    let name = (std.sys.Fs.read_text("/etc/hostname") catch { std.sys.IoError { .. } | std.Malformed { .. } => "" }).trim().clone()
+    if name.is_empty() { host_env.trim().clone() } else { name }
+}
+
+/// The word for this computer when no name is known; it names no platform.
+pub const THIS_COMPUTER: str = "This computer"
+
+/// What the app calls the computer it runs on: the name its engine reports, else the host's.
+pub fn label(engine: str, host: str) -> str {
+    for n in [engine.trim(), host.trim()] { if !n.is_empty() { return n.clone() } }
+    THIS_COMPUTER.clone()
+}
+
+/// The operating system's name, for pairing records.
+pub fn os_name() -> str { if std.os.target() is .MacOs { "macOS" } else { "Linux" } }
+
+/// A system tool by name: the first of the usual folders that has it, else the bare name.
+pub fn system_tool(name: str) -> str needs { std.sys.Fs } {
+    for dir in ["/usr/bin", "/usr/sbin", "/bin", "/sbin"] {
+        let at = std.path.join(dir, name)
+        if zlo.finding.is_file(at) { return at }
+    }
+    name.clone()
+}
+
+/// A program on `path` (folders with colons between), if any.
+pub fn find_on_path(name: str, path: str) -> Option<str> needs { std.sys.Fs } {
+    for dir in path.split(":") {
+        if dir.is_empty() { continue }
+        let at = std.path.join(dir, name)
+        if zlo.finding.is_file(at) { return .Some(at) }
+    }
+    .None
+}

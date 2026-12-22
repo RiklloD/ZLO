@@ -1,0 +1,216 @@
+/// This computer's engine while the app is open: opening the app starts it, closing the app stops
+/// it, and one that ends by itself is started again, later each time. The Rune app's `service.rs`.
+///
+/// Both desktop apps may be open at once and share one engine. The window that started it keeps
+/// it; the other one uses it (`Phase.Another`), never signals it, and starts its own only when
+/// that one is gone and something here needs an engine.
+///
+/// Nothing starts unless `allowed`: never while "Run ZLO on this computer" is off, the list of
+/// computers cannot be read, or `IRONCLAW_DESKTOP_URL` points the app elsewhere.
+///
+/// For the other areas: `sync` before every try to connect, `answered` when it got through,
+/// `failure` for the words when it did not, `restart` for the person's Restart.
+namespace zlo.engine
+
+priv const FIRST_WAIT_MS: u64 = 1_000
+priv const MAX_WAIT_MS: u64 = 30_000
+/// A run this long starts the waits over.
+priv const HEALTHY_MS: u64 = 60_000
+
+@derive(Copy, Eq, Show)
+pub enum Phase {
+    /// None of ours, and none asked for.
+    Idle
+    /// A worker looks at what is there and starts one.
+    Starting
+    Running { pid: u32 }
+    /// Somebody else's engine serves this data.
+    Another
+    /// It ended by itself; the next try waits.
+    Resting
+}
+
+pub struct Part {
+    pub facts: zlo.finding.Facts = zlo.finding.Facts {}
+    /// This app may start, restart and stop an engine here.
+    pub allowed: bool = false
+    pub phase: Phase = .Idle
+    /// Wakes the worker that waits for the engine when the app closes.
+    pub bell: Option<zlo.host.Wake> = .None
+    /// The last ask was a start, not a stop.
+    wanted: bool = false
+    stopping: bool = false
+    restarting: bool = false
+    wait_ms: u64 = 1_000
+    /// Goes up with every engine, so words about an older one are dropped.
+    turn: u64 = 0
+    /// Why ours last ended or did not start, until it answers.
+    failed: str = ""
+    pub installs: zlo.installs.Installs = zlo.installs.Installs {}
+    pub reopen: zlo.relaunch.Notice = zlo.relaunch.Notice {}
+}
+
+pub enum Msg {
+    /// The wait after an engine that ended is over.
+    Again
+    Started { turn: u64, pid: u32 }
+    Ended { turn: u64, how: zlo.keeper.Ended }
+    /// The system asked the app to end (SIGTERM).
+    Terminate
+    /// A later launch of the app knocked: this window comes forward.
+    Knock
+    CouldNotOpen { what: str, why: str }
+    Install(zlo.installs.Msg)
+    Reopen(zlo.relaunch.Msg)
+}
+
+pub enum Job {
+    Keep { turn: u64, order: zlo.keeper.Order }
+    Signal { pid: u32 }
+    /// Opens a file, folder or link in the app the system picks, or shows it in the file manager.
+    Open { target: str }
+    Reveal { path: str }
+    Install(zlo.installs.Job)
+    Reopen(zlo.relaunch.Job)
+}
+
+/// This app starts the engine of this computer, and makes its key on a first start: a missing key
+/// means the engine is not through its first start yet, not that the person has to do something.
+pub fn makes_key(s: zlo.State) -> bool { s.engine.allowed && s.engine.facts.engine is .Some(e) && e.ours }
+
+/// This app keeps an engine now, so a restart from here can work.
+pub fn runs(s: zlo.State) -> bool { s.engine.allowed && s.engine.phase is .Running { .. } }
+
+/// Why ours is not there, in its own words.
+pub fn failure(s: zlo.State) -> Option<str> { if s.engine.failed.is_empty() { .None } else { .Some(s.engine.failed.clone()) } }
+
+/// The engine answered: what went wrong before is history.
+pub fn answered(mut s: zlo.State) { s.engine.failed = "" }
+
+/// Says whether this app may run an engine here (the switch in Settings, Computers), and stops
+/// ours when it may not any more.
+pub fn allow(mut s: zlo.State, may: bool) {
+    s.engine.allowed = may
+    if !may { let _ = stop(mut s) }
+}
+
+/// Starts the engine unless one is there. Called before every try to connect.
+pub fn sync(mut s: zlo.State) {
+    if s.fixture || !s.engine.allowed { return }
+    s.engine.wanted = true
+    match s.engine.phase {
+        .Idle | .Another => begin(mut s)
+        // One that is still ending starts again once it has; two never overlap.
+        .Starting | .Running { .. } => if s.engine.stopping { s.engine.stopping = false; s.engine.restarting = true; s.engine.failed = "" }
+        .Resting => {}
+    }
+}
+
+/// Stops the engine this app started, never another one. True when there was one.
+pub fn stop(mut s: zlo.State) -> bool {
+    let had = !(s.engine.phase is .Idle | .Another)
+    s.engine.wanted = false
+    s.engine.restarting = false
+    s.engine.failed = ""
+    match s.engine.phase {
+        .Running { pid } => { s.engine.stopping = true; s.run("", .Engine(.Signal { pid })) }
+        // Not known by number yet: it is stopped as soon as it is.
+        .Starting => s.engine.stopping = true
+        .Resting => { s.forget("engine"); s.engine.phase = .Idle }
+        .Idle | .Another => {}
+    }
+    had
+}
+
+/// Restarts ours (a coding agent installed since is only found by a new start). False when this
+/// app does not run it.
+pub fn restart(mut s: zlo.State) -> bool {
+    if !s.engine.allowed || s.engine.stopping { return false }
+    let .Running { pid } = s.engine.phase else { return false }
+    s.engine.restarting = true
+    s.run("", .Engine(.Signal { pid }))
+    true
+}
+
+priv fn begin(mut s: zlo.State) {
+    let .Some(engine) = s.engine.facts.engine else { return }
+    let .Some(bell) = s.engine.bell else { return }
+    if s.engine.phase is .Idle { s.engine.failed = "" }
+    s.engine.turn += 1
+    s.engine.phase = .Starting
+    s.engine.stopping = false
+    s.engine.restarting = false
+    let order = zlo.keeper.Order { facts: s.engine.facts.clone(), engine: engine.clone(), bell }
+    s.run("engine", .Engine(.Keep { turn: s.engine.turn, order }))
+}
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Again => if s.engine.phase is .Resting { begin(mut s) }
+        .Started { turn, pid } => {
+            if turn != s.engine.turn { return }
+            s.engine.phase = .Running { pid }
+            if s.engine.stopping { s.run("", .Engine(.Signal { pid })) }
+        }
+        .Ended { turn, how } => if turn == s.engine.turn { ended(mut s, move how) }
+        .Terminate => s.acts.push(.Terminate)
+        .Knock => s.acts.push(.Raise)
+        .CouldNotOpen { what, why } => zlo.pop.tell(mut s, zlo.pop.Toast { text: "Couldn't open $what", detail: why, tone: .Bad })
+        .Install(m) => zlo.installs.on(mut s, move m)
+        .Reopen(m) => zlo.relaunch.on(mut s, move m)
+    }
+}
+
+priv fn ended(mut s: zlo.State, move how: zlo.keeper.Ended) {
+    let stopped = std.mem.replace(mut s.engine.stopping, false)
+    let asked = std.mem.replace(mut s.engine.restarting, false)
+    match move how {
+        .Another => { s.engine.phase = if stopped { .Idle } else { .Another }; s.engine.failed = "" }
+        .LetGo => s.engine.phase = .Idle
+        // Not tried again by itself: the next try to connect is a new one.
+        .NotStarted { why } => { s.engine.phase = .Idle; if !stopped { s.engine.failed = why } }
+        .Ran { ms, error } => {
+            if stopped {
+                s.engine.phase = .Idle
+                // A start came after the stop that ended it.
+                if s.engine.wanted && s.engine.allowed { begin(mut s) }
+                return
+            }
+            if asked { s.engine.wait_ms = FIRST_WAIT_MS; begin(mut s); return }
+            if ms > HEALTHY_MS { s.engine.wait_ms = FIRST_WAIT_MS }
+            s.engine.failed = error ?? ""
+            s.engine.phase = .Resting
+            s.later("engine", s.engine.wait_ms, .Engine(.Again))
+            s.engine.wait_ms = std.num.min<u64>(s.engine.wait_ms * 2, MAX_WAIT_MS)
+        }
+    }
+}
+
+/// The app closes: the worker lets the engine go and asks it to end, without waiting for it, as
+/// open streams close only once it does. Another app's engine is left alone.
+pub fn leave(s: zlo.State) needs { zlo.host.Pipe } { if s.engine.bell is .Some(b) { b.ring() } }
+
+/// Waits until the engine this app ran is gone, at most `ms`: after a SIGTERM, so a window opened
+/// right after does not find it still holding the port.
+pub fn wait_gone(s: zlo.State, ms: u64) needs { std.sys.Process, std.sys.Clock } {
+    let .Running { pid } = s.engine.phase else { return }
+    let waited: u64 = 0
+    while waited < ms && zlo.keeper.proc(pid.to_u64()) is .Some(p) && !p.name.contains("defunct") {
+        std.time.sleep(std.time.millis(50))
+        waited += 50
+    }
+}
+
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
+    match move job {
+        .Keep { turn, order } => {
+            let how = zlo.keeper.run(order, cancel) { pid => { let _ = zlo.crew.tell(msgs, wake, .Engine(.Started { turn, pid })) } }
+            let _ = zlo.crew.tell(msgs, wake, .Engine(.Ended { turn, how }))
+        }
+        .Signal { pid } => zlo.keeper.signal(pid.to_u64(), zlo.keeper.SIGTERM)
+        .Open { target } => if zlo.system.open(target) is .Some(why) { let _ = zlo.crew.tell(msgs, wake, .Engine(.CouldNotOpen { what: target, why })) }
+        .Reveal { path } => if zlo.system.reveal(path) is .Some(why) { let _ = zlo.crew.tell(msgs, wake, .Engine(.CouldNotOpen { what: path, why })) }
+        .Install(j) => zlo.installs.run(move j, c, msgs, wake, cancel)
+        .Reopen(j) => zlo.relaunch.run(move j, msgs, wake)
+    }
+}
