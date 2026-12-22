@@ -34,6 +34,7 @@ const ACTIVITY_RATE_LIMIT: Duration = Duration::from_secs(1);
 const MAX_HINT_THREAD_IDS: usize = 16;
 const MAX_LIVE_VERBS: usize = 2_048;
 const MAX_VERB_CHARS: usize = 96;
+const STARTING: &str = "Starting";
 
 #[derive(Debug, Clone)]
 struct LiveVerbEntry {
@@ -43,6 +44,8 @@ struct LiveVerbEntry {
     /// The newest words came too soon after the last that were sent, and go
     /// out when their second is over.
     held_back: bool,
+    /// What it was about to do when it had to wait.
+    held_at: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -224,6 +227,7 @@ impl MissionHintBus {
                         activity_seq: 1,
                         emitted_at: now,
                         held_back: false,
+                        held_at: None,
                     };
                     map.insert(thread_id.clone(), entry);
                     Duration::ZERO
@@ -240,6 +244,19 @@ impl MissionHintBus {
             }
             _ => self.send_activity(tenant_id, user_id, thread_id),
         }
+    }
+
+    /// What a turn does as it starts or goes on: it begins with the model,
+    /// and after a wait takes the step it was held at. `None`: as it says.
+    fn goes_on(&self, thread_id: &str, now: &TurnEventKind) -> Option<String> {
+        let mut map = self.verbs();
+        let entry = map.get_mut(thread_id);
+        if matches!(now, TurnEventKind::Resumed) {
+            let step = entry.and_then(|entry| entry.held_at.take());
+            return Some(step.unwrap_or_else(|| "Working".into()));
+        }
+        let begins = entry.is_none_or(|entry| entry.verb == STARTING);
+        begins.then(|| "Thinking".into())
     }
 
     /// Send the words held for `thread_id`; nothing once its turn is over.
@@ -305,7 +322,7 @@ impl MissionHintBus {
                     tenant_id.clone(),
                     user_id.clone(),
                     thread_id.clone(),
-                    "Starting",
+                    STARTING,
                 );
                 self.notify_kind(
                     tenant_id,
@@ -315,13 +332,10 @@ impl MissionHintBus {
                 );
             }
             TurnEventKind::RunnerClaimed | TurnEventKind::Resumed => {
-                // A turn begins with the model; one let go on, with the step
-                // it was held at.
-                let verb = match event.kind {
-                    TurnEventKind::Resumed => "Working",
-                    _ => "Thinking",
-                };
-                self.notify_activity(tenant_id.clone(), user_id.clone(), thread_id.clone(), verb);
+                if let Some(verb) = self.goes_on(&thread_id, &event.kind) {
+                    let (tenant, user) = (tenant_id.clone(), user_id.clone());
+                    self.notify_activity(tenant, user, thread_id.clone(), verb);
+                }
                 self.notify_kind(
                     tenant_id,
                     user_id,
@@ -345,7 +359,12 @@ impl MissionHintBus {
                     Some(TurnBlockedGateKind::AwaitDependentRun) => "Waiting on subagents",
                     _ => "Waiting",
                 };
+                let held = self.live_verb(&thread_id).map(|(held, _)| held);
+                let held = held.filter(|held| !held.starts_with("Waiting"));
                 self.notify_activity(tenant_id.clone(), user_id.clone(), thread_id.clone(), verb);
+                if let Some(entry) = self.verbs().get_mut(&thread_id) {
+                    entry.held_at = held;
+                }
                 let kind = if is_human_gate {
                     MissionHintKind::Attention
                 } else {
@@ -543,6 +562,46 @@ impl TurnCompletedListener for MissionHintTurnCompletedListener {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn turn_event(kind: TurnEventKind) -> TurnLifecycleEvent {
+        let scope = ironclaw_turns::TurnScope::new(
+            TenantId::new("t1").unwrap(),
+            None,
+            None,
+            ironclaw_host_api::ids::ThreadId::new("th-1").unwrap(),
+        );
+        TurnLifecycleEvent {
+            cursor: ironclaw_turns::EventCursor(1),
+            scope,
+            occurred_at: None,
+            owner_user_id: Some(UserId::new("u1").unwrap()),
+            run_id: ironclaw_turns::TurnRunId::new(),
+            status: ironclaw_turns::TurnStatus::Running,
+            kind,
+            blocked_gate: None,
+            sanitized_reason: None,
+            retryable: None,
+            detail: None,
+        }
+    }
+
+    /// An approved command ran, and its agent was said to be thinking.
+    #[tokio::test(start_paused = true)]
+    async fn a_turn_let_go_on_takes_the_step_it_was_held_at() {
+        let bus = MissionHintBus::new();
+        let says = || bus.live_verb("th-1").unwrap().0;
+        bus.notify_turn_event(&turn_event(TurnEventKind::Submitted));
+        assert_eq!(says(), "Starting");
+        bus.notify_turn_event(&turn_event(TurnEventKind::RunnerClaimed));
+        assert_eq!(says(), "Thinking");
+        let tenant = TenantId::new("t1").unwrap();
+        bus.notify_activity(tenant, None, "th-1".into(), "Running cargo test");
+        bus.notify_turn_event(&turn_event(TurnEventKind::Blocked));
+        assert_eq!(says(), "Waiting");
+        bus.notify_turn_event(&turn_event(TurnEventKind::Resumed));
+        bus.notify_turn_event(&turn_event(TurnEventKind::RunnerClaimed));
+        assert_eq!(says(), "Running cargo test");
+    }
 
     #[tokio::test(start_paused = true)]
     async fn what_a_thread_does_is_told_once_a_second_and_the_newest_words_arrive() {
