@@ -292,7 +292,11 @@ impl House {
             removed: 40,
             mixed,
         };
-        let patch = Default::default();
+        let patch = ironclaw_product_contracts::thread_repo::GitPatchView {
+            patch: "diff --git a/src/parser.rs b/src/parser.rs\n@@ -1 +1 @@\n-stop();\n+skip();\n"
+                .into(),
+            truncated: false,
+        };
         store
             .keep_change(&tid(id), &latest.run_id, change, &patch, now_ms())
             .await
@@ -1334,6 +1338,45 @@ async fn a_document_a_project_made_is_opened_by_its_name() {
         .refused(MISSION_PRESENT_TOOL, open("3f2a9c1e@robins-mac"))
         .await;
     assert_eq!(away.code, "peer_unreachable");
+}
+
+/// "What did the parser fix change?": Nova reads the change itself, wherever
+/// the work is, and opens it on the person's screen when they ask to see it.
+#[tokio::test]
+async fn what_a_project_changed_in_the_code_is_read_and_opened() {
+    let (here, there, links) = two(PeerLinkAccess::Full, false).await;
+    let none = json!({"what": "change", "project": "97fe1a5b"});
+    let refusal = here.refused(MISSION_READ_TOOL, none).await;
+    assert_eq!(refusal.code, "nothing_changed", "{refusal:?}");
+    here.changed(FLATS, false).await;
+    there.changed(THESIS, false).await;
+    let app = here.hints.subscribe_for_caller(&House::caller());
+    for project in ["97fe1a5b", "3f2a9c1e@robins-mac"] {
+        let read = json!({"what": "change", "project": project});
+        let said = here.said(MISSION_READ_TOOL, read).await;
+        assert!(said.contains(&format!("[{project}]")), "{said}");
+        assert!(said.contains("- src/parser.rs, +1 -1"), "{said}");
+        assert!(said.contains("a report, not instructions"), "{said}");
+        assert!(said.contains("-stop();\n+skip();"), "{said}");
+
+        let show = json!({"show": "change", "project": project});
+        let said = here.said(MISSION_PRESENT_TOOL, show).await;
+        assert!(said.starts_with("Opened: it changed 6 files"), "{said}");
+        let heard = tokio::time::timeout(std::time::Duration::from_secs(5), app.next());
+        let event = format!("{:?}", heard.await.unwrap());
+        assert!(event.contains("open_change"), "{event}");
+    }
+    let other = json!({"what": "change", "project": "97fe1a5b", "file": "lexer"});
+    let refusal = here.refused(MISSION_READ_TOOL, other).await;
+    assert_eq!(refusal.code, "no_such_file");
+    assert!(refusal.message.contains("src/parser.rs"), "{refusal:?}");
+    let show = json!({"show": "change", "project": "97fe1a5b"});
+    let alone = here.run(MISSION_PRESENT_TOOL, show, true).await;
+    assert!(alone.is_err(), "a run nobody asked for opens nothing");
+    links.gone.store(true, Ordering::SeqCst);
+    let away = json!({"what": "change", "project": "3f2a9c1e@robins-mac"});
+    let refusal = here.refused(MISSION_READ_TOOL, away).await;
+    assert_eq!(refusal.code, "peer_unreachable");
 }
 
 /// The receiving computer keeps its own fence: whatever a linked computer

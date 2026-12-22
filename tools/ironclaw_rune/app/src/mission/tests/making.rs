@@ -139,6 +139,45 @@ fn nova_opens_what_was_made_and_no_other_file() {
     assert_eq!(ask("gone", CHAPTER), (1, true));
 }
 
+/// "Show me what the parser fix changed": Nova asks the app, and the change
+/// is on the pane. Work whose result changed nothing shows its history.
+#[test]
+fn nova_opens_what_a_result_changed() {
+    let changed = |rt: &mut Runtime<State>, thread: &str| {
+        let to = MissionPresentDirective {
+            action: MissionPresentAction::OpenChange,
+            profile_id: Some("zlo".into()),
+            thread_id: Some(thread.into()),
+            attention_ref: None,
+            nova_suggestion: None,
+            pending_start: None,
+            message: None,
+            place: None,
+            file: None,
+        };
+        rt.update(move |s, tx| live::present(s, &to, tx));
+        rt.frame(TICK);
+        let m = &rt.state.mission;
+        (m.reading.is_some(), m.ledger.is_some())
+    };
+    let mut rt = runtime(|s| {
+        calm(s);
+        let store = &mut s.mission.store;
+        let project = store.map.profiles.iter_mut().flat_map(|p| &mut p.projects);
+        for p in project.filter(|p| p.project_id == "thesis-ch3") {
+            p.changed = Some(zlo_client::mission::CodeChange {
+                files: 1,
+                added: 1,
+                removed: 1,
+                mixed: false,
+            });
+        }
+    });
+    assert_eq!(changed(&mut rt, "thesis-ch3"), (true, false));
+    let mut rt = runtime(calm);
+    assert_eq!(changed(&mut rt, "thesis-ch3"), (false, true));
+}
+
 /// "Where is that report?": its name, typed in the command menu, opens it,
 /// also when the work it came from is put away.
 #[test]

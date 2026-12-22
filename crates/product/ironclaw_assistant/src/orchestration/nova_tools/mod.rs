@@ -6,6 +6,7 @@
 //! - [`garden`]: every computer's work, and which one a reference is on.
 //! - [`desk`]: a request carried out where the work is, here or for a linked
 //!   computer's Nova. The boundaries live there.
+//! - [`code`]: what a result changed in the code.
 //! - [`digest`]: the state of things put before each message.
 //! - [`kept`]: how each linked computer last was, for when it is away.
 //!
@@ -18,6 +19,7 @@
 //!   person asks for in their own message runs as if they had done it
 //!   themselves, at the target profile's own access mode.
 
+mod code;
 mod desk;
 mod desk_changes;
 mod desk_reads;
@@ -109,12 +111,13 @@ pub(super) fn nova_tool_specs() -> [(&'static str, &'static str, Value); 7] {
     [
         (
             MISSION_READ_TOOL,
-            "Look something up beyond the state of things you already have. what=project: one project in detail (goal, tasks, last answer). what=search: find projects by words, time or profile, on every computer, put away or not, with when each was last opened. what=state: the state of things again, or one profile's in full.",
+            "Look something up beyond the state of things you already have. what=project: one project in detail (goal, tasks, last answer). what=change: what its last result changed in the code, file by file, with the lines. what=search: find projects by words, time or profile, on every computer, put away or not, with when each was last opened. what=state: the state of things again, or one profile's in full.",
             json!({
                 "type": "object",
                 "properties": {
-                    "what": {"type": "string", "enum": ["project", "search", "state"]},
-                    "project": {"type": "string", "description": format!("what=project. {reference}")},
+                    "what": {"type": "string", "enum": ["project", "change", "search", "state"]},
+                    "project": {"type": "string", "description": format!("what=project or change. {reference}")},
+                    "file": {"type": "string", "description": "what=change: only files with this in their path."},
                     "query": {"type": "string", "description": "what=search: a word or two from titles, goals or results, in the language they are likely in."},
                     "since": {"type": "string", "description": "what=search: only work active since then: 24h, 7d, yesterday or 2026-12-20."},
                     "profile": {"type": "string", "description": "what=search or state: only this profile (its id)."}
@@ -200,12 +203,12 @@ pub(super) fn nova_tool_specs() -> [(&'static str, &'static str, Value); 7] {
         ),
         (
             MISSION_PRESENT_TOOL,
-            "Take the person's screen somewhere: a project, a profile, a decision that waits for them, a document a project made (file), put-away work (history), a place in the app, or the walk through everything new, one thing at a time (catch_up).",
+            "Take the person's screen somewhere: a project, a profile, a decision that waits for them, a document a project made (file), what it changed in the code (change), put-away work (history), a place in the app, or the walk through everything new, one thing at a time (catch_up).",
             json!({
                 "type": "object",
                 "properties": {
-                    "show": {"type": "string", "enum": ["project", "file", "profile", "decision", "history", "catch_up", "activity", "agents", "browser", "routines", "computers"]},
-                    "project": {"type": "string", "description": format!("show=project or file. {reference}")},
+                    "show": {"type": "string", "enum": ["project", "file", "change", "profile", "decision", "history", "catch_up", "activity", "agents", "browser", "routines", "computers"]},
+                    "project": {"type": "string", "description": format!("show=project, file or change. {reference}")},
                     "file": {"type": "string", "description": "show=file: which of the documents it made, by name; leave out for the first."},
                     "open": {"type": "boolean", "description": "show=project: also open it to read."},
                     "profile": {"type": "string", "description": "show=profile: its id. show=history: its id, or leave out for everybody's."},

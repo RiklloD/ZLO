@@ -10,6 +10,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use super::code::{ChangeView, change_text};
 use super::desk::{
     Delivered, Found, NovaOp, ProjectView, Search, SearchPage, SearchRow, Stopped, Tidied, Tidy,
     TidyAction, TidyAll, Told, is_gate,
@@ -79,6 +80,7 @@ impl Garden<'_> {
 #[serde(rename_all = "snake_case")]
 enum What {
     Project,
+    Change,
     Search,
     State,
 }
@@ -91,6 +93,7 @@ struct ReadArgs {
     query: Option<String>,
     since: Option<String>,
     profile: Option<String>,
+    file: Option<String>,
 }
 
 impl Garden<'_> {
@@ -125,6 +128,24 @@ impl Garden<'_> {
                 let view: ProjectView = self.ask(computer, NovaOp::Project { project }).await?;
                 Ok(project_text(computer, &view, now))
             }
+            What::Change => {
+                let reference = given(args.project).ok_or_else(|| missing("project"))?;
+                let (computer, project) = self.find(&computers, &reference)?;
+                self.at_hand(computer, "the change")?;
+                let view: ChangeView = self.ask(computer, NovaOp::Change { project }).await?;
+                let map = computer.state().map(|s| &s.map);
+                let head = format!(
+                    "{} · {} [{}]",
+                    line(
+                        map.map_or(view.profile_id.as_str(), |m| name_of(m, &view.profile_id)),
+                        40
+                    ),
+                    line(&view.title, 120),
+                    computer.reference(&view.thread_id)
+                );
+                change_text(&head, &view, given(args.file).as_deref())
+                    .map_err(|why| Refusal::new("no_such_file", why))
+            }
             What::Search => {
                 let since = given(args.since).map(|s| since_ms(&s, now)).transpose()?;
                 let query = given(args.query);
@@ -139,6 +160,17 @@ impl Garden<'_> {
                 self.search(&computers, search, now).await
             }
         }
+    }
+
+    /// Something that lies on `computer` alone can be had while it answers.
+    fn at_hand(&self, computer: &Computer, what: &str) -> Result<(), Refusal> {
+        if computer.away_since().is_none() {
+            return Ok(());
+        }
+        let label = line(&computer.label, 40);
+        let why =
+            format!("{label} is away, and {what} is on it: it can be read once that is back.");
+        Err(Refusal::new(AWAY, why))
     }
 
     async fn search(&self, computers: &[Computer], search: Search, now: Millis) -> Said {
@@ -894,6 +926,7 @@ enum Show {
     Routines,
     Computers,
     File,
+    Change,
 }
 
 #[derive(Deserialize)]
@@ -976,6 +1009,19 @@ impl Garden<'_> {
                 self.show_file(&computers, here, &reference, given(args.file))
                     .await
             }
+            Show::Change => {
+                let reference = given(args.project).ok_or_else(|| missing("a project"))?;
+                let (computer, project) = self.find(&computers, &reference)?;
+                self.at_hand(computer, "the change")?;
+                let view: ChangeView = self.ask(computer, NovaOp::Change { project }).await?;
+                let shown = MissionPresentDirective {
+                    profile_id: Some(view.profile_id.clone()),
+                    thread_id: Some(view.thread_id.clone()),
+                    ..directive(MissionPresentAction::OpenChange)
+                };
+                self.show(here, shown).await?;
+                Ok(format!("Opened: it {}.", changed_code(view.changed)))
+            }
             _ => {
                 let reference = given(args.project).ok_or_else(|| missing("a project"))?;
                 let (computer, project) = self.find(&computers, &reference)?;
@@ -1018,15 +1064,7 @@ impl Garden<'_> {
         wanted: Option<String>,
     ) -> Said {
         let (computer, project) = self.find(computers, reference)?;
-        if computer.away_since().is_some() {
-            return Err(Refusal::new(
-                AWAY,
-                format!(
-                    "{} is away, and the file is on it: it can be opened once that is back.",
-                    line(&computer.label, 40)
-                ),
-            ));
-        }
+        self.at_hand(computer, "the file")?;
         let view: ProjectView = self.ask(computer, NovaOp::Project { project }).await?;
         let own = Some((view.thread_id.as_str(), view.made.as_slice()));
         let (thread, made) = own

@@ -578,6 +578,20 @@ pub fn present(s: &mut State, directive: &MissionPresentDirective, tx: &mut Tx) 
                 }
             }
         }
+        MissionPresentAction::OpenChange => {
+            let Some(thread) = &directive.thread_id else {
+                return;
+            };
+            let id = node_for(s, thread);
+            let changed = id.as_ref().and_then(|id| super::changes::of(s, id));
+            match changed.map(|(thread, change)| (thread.to_string(), change)) {
+                Some((thread, change)) => super::changes::open(s, &thread, change, tx),
+                None => {
+                    let whose = directive.profile_id.as_deref();
+                    super::ledger::open_on(s, whose, thread, tx);
+                }
+            }
+        }
         // What a newer gateway asks for and this app cannot do changes
         // nothing.
         MissionPresentAction::Unknown

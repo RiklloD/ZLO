@@ -44,6 +44,8 @@ pub(super) enum NovaOp {
     Locate { project: String },
     /// [`ProjectView`].
     Project { project: String },
+    /// [`super::code::ChangeView`]: what its last result changed in the code.
+    Change { project: String },
     /// [`SearchPage`], newest first.
     Search(Search),
     /// [`MissionStartResponse`].
@@ -80,16 +82,18 @@ impl NovaOp {
             Self::State
             | Self::Locate { .. }
             | Self::Project { .. }
+            | Self::Change { .. }
             | Self::Search(_)
             | Self::Routines
             | Self::Start { .. } => true,
             // Words kept for later are words sent, and a start is a start. A
-            // document opens when the person asks to see it.
+            // document or a change opens when the person asks to see it.
             Self::Present { directive } => !matches!(
                 directive.action,
                 MissionPresentAction::HoldWords
                     | MissionPresentAction::HoldStart
                     | MissionPresentAction::OpenFile
+                    | MissionPresentAction::OpenChange
             ),
             Self::Tell { .. } | Self::Stop { .. } | Self::Tidy(_) | Self::Routine(_) => false,
         }
@@ -384,6 +388,7 @@ impl<'a> Call<'a> {
             NovaOp::State => encode(self.state().await?),
             NovaOp::Locate { project } => encode(self.locate(&project).await?),
             NovaOp::Project { project } => encode(self.project(&project).await?),
+            NovaOp::Change { project } => encode(self.change(&project).await?),
             NovaOp::Search(search) => encode(self.search(search).await?),
             NovaOp::Start {
                 profile_id,

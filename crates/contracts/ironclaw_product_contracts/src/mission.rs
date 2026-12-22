@@ -399,6 +399,8 @@ pub enum MissionPresentAction {
     HoldStart,
     /// Open `file`, one of the documents `thread_id` made.
     OpenFile,
+    /// Open what the last result of `thread_id` changed in the code.
+    OpenChange,
     /// An action this build does not know (a newer gateway's): ignored.
     #[serde(other)]
     Unknown,
