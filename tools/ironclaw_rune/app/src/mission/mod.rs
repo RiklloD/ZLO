@@ -19,6 +19,7 @@
 //! | `pane.rs`, `optics.rs` | the glass on the right, the page's type and inks |
 //! | `sheet.rs`, `ask.rs` | a thread's brief, and the question it holds |
 //! | `ledger.rs` | settled history |
+//! | `herald.rs` | system notifications: what came in, and answers on them |
 //! | `keys.rs` | the sheet of keys (`?`) |
 //! | `settling.rs` | a project leaving the garden: the toast, undo |
 //! | `command.rs` | what the command menu lists and finds here |
@@ -44,6 +45,7 @@ pub mod fixtures;
 pub mod glaze;
 mod index;
 mod input;
+pub(crate) mod herald;
 pub mod keys;
 pub mod ledger;
 mod listen;
@@ -67,7 +69,7 @@ pub mod talk;
 #[cfg(test)]
 mod tests;
 mod titlebar;
-mod words;
+pub(crate) mod words;
 
 #[cfg(test)]
 mod chrome_tests;
@@ -162,6 +164,8 @@ pub struct MissionState {
     /// Threads put back from the ledger with "Keep": kept once they land.
     pub keep_on_return: HashSet<String>,
     pub live: live::Live,
+    /// What this computer says while the window is in the back.
+    pub(crate) herald: herald::Herald,
     /// Settled work found for the command menu's search.
     pub found: Found,
     /// A fixed clock for fixture scenes, so renders never change.
@@ -415,6 +419,7 @@ pub(super) fn say(s: &mut State, text: String, tx: &mut Tx) {
 
 /// Have Nova say what was refused, and offer to try it again.
 pub(super) fn refused(s: &mut State, text: String, again: Option<live::Request>, tx: &mut Tx) {
+    herald::undone(s, &text);
     notice(s, text, tx);
     if let (Some(again), Some(toast)) = (again, s.mission.toast.as_mut()) {
         toast.retry = Some(Box::new(again));

@@ -165,7 +165,7 @@ fn instance_id() -> &'static str {
 /// `WM_CLASS`): the name of the app-menu entry `install-linux.sh` writes
 /// (`zlo.desktop`, `zlo-light.desktop`), so the dock and the window switcher
 /// show ZLO's name and icon instead of an unknown app.
-fn desktop_app_id(light: bool) -> &'static str {
+pub(crate) fn desktop_app_id(light: bool) -> &'static str {
     if light { "zlo-light" } else { "zlo" }
 }
 

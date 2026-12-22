@@ -502,7 +502,7 @@ pub fn run_ended(
 }
 
 /// The assistant's words in the last turn (after the last user message).
-fn last_reply<R: std::borrow::Borrow<Row>>(rows: &[R]) -> Option<&str> {
+pub(crate) fn last_reply<R: std::borrow::Borrow<Row>>(rows: &[R]) -> Option<&str> {
     let mut texts = Vec::new();
     for row in rows.iter().rev() {
         match row.borrow() {

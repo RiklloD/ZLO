@@ -429,7 +429,7 @@ fn alert_click_routes_through_peers_focus_thread_and_bell_includes_peers() {
         .post("studio", Some("Studio"), &n2, Some("Studio thread"));
 
     let tag = crate::alerts::notification_tag("studio", "p2");
-    crate::workspace::alert_clicked(&mut s, &tag);
+    crate::workspace::alert_clicked(&mut s, &tag, &mut rune::Tx::default());
     assert_eq!(s.onboarding.computer.key(), "studio");
     assert_eq!(crate::workspace::active_id(&s), Some("t-studio"));
 

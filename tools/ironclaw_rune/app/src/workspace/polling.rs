@@ -221,6 +221,9 @@ pub(crate) fn peer_notifications_landed(s: &mut State, key: &str) {
         .cloned()
         .collect();
     for item in fresh {
+        if crate::mission::herald::takes(s, Some(key), &item) {
+            continue;
+        }
         let thread_title = crate::alerts::thread_of(&item)
             .and_then(|tid| titles.get(tid))
             .map(String::as_str);
@@ -244,8 +247,6 @@ pub fn refresh_unread(s: &mut State) {
                 .then(|| active_id(s).map(str::to_string))
                 .flatten();
             let computer = s.onboarding.computer.key();
-            let computer_label =
-                multiple_computers_connected(s).then(|| s.onboarding.computer.label());
             let fresh: Vec<_> = s
                 .workspace
                 .alerts
@@ -256,27 +257,12 @@ pub fn refresh_unread(s: &mut State) {
             let posted = !fresh.is_empty();
             for item in fresh {
                 let thread = crate::alerts::thread_of(&item).map(str::to_string);
-                if thread.is_some() && thread == looking_at {
+                if thread.is_some() && thread == looking_at
+                    || crate::mission::herald::takes(s, None, &item)
+                {
                     continue;
                 }
-                let computer = computer.clone();
-                let computer_label = computer_label.clone();
-                // Automation runs are not in the thread list; fetch their
-                // title first so the alert can name them.
-                let Some(thread) = thread else {
-                    s.workspace
-                        .alerts
-                        .post(&computer, computer_label.as_deref(), &item, None);
-                    continue;
-                };
-                crate::titles::resolve(s, thread, move |s, title, _| {
-                    s.workspace.alerts.post(
-                        &computer,
-                        computer_label.as_deref(),
-                        &item,
-                        Some(&title),
-                    );
-                });
+                post_notice(s, None, item);
             }
             let changed = page.unread_count != s.workspace.focused_unread;
             s.workspace.focused_unread = page.unread_count;
@@ -290,14 +276,65 @@ pub fn refresh_unread(s: &mut State) {
     );
 }
 
-/// A system notification was clicked: bring the window up on its thread and
-/// computer.
-pub fn alert_clicked(s: &mut State, tag: &str) {
+/// Post the gateway's notice `item` as it is: what kind it is, and its
+/// thread's title. `peer` is a linked computer's key.
+pub(crate) fn post_notice(
+    s: &mut State,
+    peer: Option<&str>,
+    item: zlo_client::notification_inbox::ProductNotification,
+) {
+    let multi = multiple_computers_connected(s);
+    if let Some(key) = peer {
+        let found = crate::remote::peers::get(s, key);
+        let label = found
+            .filter(|_| multi)
+            .map(|p| p.computer.label().to_string());
+        let title = crate::alerts::thread_of(&item).and_then(|thread| {
+            let rows = &found?.inbox.as_ref()?.rows;
+            rows.iter().find(|r| r.thread_id == thread)?.title.clone()
+        });
+        let title = title.filter(|t| !t.trim().is_empty());
+        let alerts = &mut s.workspace.alerts;
+        alerts.post(key, label.as_deref(), &item, title.as_deref());
+        return;
+    }
+    let computer = s.onboarding.computer.key();
+    let label = multi.then(|| s.onboarding.computer.label());
+    let Some(thread) = crate::alerts::thread_of(&item).map(str::to_string) else {
+        let alerts = &mut s.workspace.alerts;
+        alerts.post(&computer, label.as_deref(), &item, None);
+        return;
+    };
+    // Automation runs are not in the thread list; fetch their title first so
+    // the alert can name them.
+    crate::titles::resolve(s, thread, move |s, title, _| {
+        let alerts = &mut s.workspace.alerts;
+        alerts.post(&computer, label.as_deref(), &item, Some(&title));
+    });
+}
+
+/// A button on a system notification was pressed: only the garden's carry
+/// any, each an answer to what it asks.
+pub fn alert_pressed(s: &mut State, tag: &str, button: &str, tx: &mut Tx) {
+    crate::mission::herald::answered(s, tag, button, tx);
+}
+
+/// A system notification was clicked: bring the window up on what it told
+/// of, or its thread and computer.
+pub fn alert_clicked(s: &mut State, tag: &str, tx: &mut Tx) {
+    if crate::mission::herald::owns(tag) {
+        crate::mission::herald::pressed(s, tag, tx);
+        return;
+    }
     let Some(target) = s.workspace.alerts.target_for(tag) else {
         return;
     };
     let focused_key = s.onboarding.computer.key();
-    if let Some(thread) = target.thread_id {
+    if let Some(thread) = &target.thread_id
+        && crate::mission::herald::finds(s, thread, tx)
+    {
+        // The garden has it: nobody is moved to another computer for it.
+    } else if let Some(thread) = target.thread_id {
         crate::remote::peers::focus_thread(s, &target.computer, thread);
     } else if target.computer != focused_key {
         crate::remote::peers::focus(s, &target.computer);

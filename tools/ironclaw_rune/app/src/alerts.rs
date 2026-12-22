@@ -85,10 +85,11 @@ impl Alerts {
             },
         );
         let title = format_title(computer_label, describe(item.kind));
-        notify(&tag, &title, thread_title.unwrap_or("Conversation"));
+        notify(&Post::plain(tag, title, thread_title));
     }
 
-    /// A chat run seen finishing on the live stream.
+    /// A chat run seen finishing on the live stream: the conversation, and
+    /// what was `said` last in it.
     pub fn post_run(
         &mut self,
         computer: &str,
@@ -96,6 +97,7 @@ impl Alerts {
         thread_id: &str,
         failed: bool,
         thread_title: Option<&str>,
+        said: Option<&str>,
     ) {
         let tag = format!("run:{computer}:{thread_id}");
         tracing::debug!(%tag, failed, "posting system notification");
@@ -107,9 +109,19 @@ impl Alerts {
                 notification_id: None,
             },
         );
-        let base = if failed { "Run failed" } else { "Run finished" };
-        let title = format_title(computer_label, base);
-        notify(&tag, &title, thread_title.unwrap_or("Conversation"));
+        let title = format_title(computer_label, thread_title.unwrap_or("Conversation"));
+        let said = said.map(crate::mission::words::gist);
+        let body = match said.filter(|words| !words.is_empty() && !failed) {
+            Some(words) => words,
+            None if failed => "It stopped on an error.".to_string(),
+            None => "It is done.".to_string(),
+        };
+        notify(&Post {
+            tag,
+            title,
+            body,
+            buttons: Vec::new(),
+        });
     }
 
     pub fn target_for(&self, tag: &str) -> Option<AlertTarget> {
@@ -141,11 +153,47 @@ pub fn install(handle: rune::AppHandle<crate::state::State>) {
     linux::install(handle);
 }
 
-fn notify(tag: &str, title: &str, body: &str) {
+/// One button on a system notification.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Button {
+    /// Comes back in [`crate::workspace::alert_pressed`].
+    pub id: String,
+    pub label: String,
+}
+
+/// One system notification.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Post {
+    /// Comes back when it is pressed.
+    pub tag: String,
+    pub title: String,
+    pub body: String,
+    pub buttons: Vec<Button>,
+}
+
+impl Post {
+    fn plain(tag: String, title: String, thread_title: Option<&str>) -> Self {
+        Self {
+            tag,
+            title,
+            body: thread_title.unwrap_or("Conversation").to_string(),
+            buttons: Vec::new(),
+        }
+    }
+}
+
+/// Show `post` on the desktop; what is pressed on it comes back to
+/// [`crate::workspace::alert_clicked`] or
+/// [`alert_pressed`](crate::workspace::alert_pressed).
+pub fn notify(post: &Post) {
+    // A test never puts anything on the desktop of whoever runs it.
+    if cfg!(test) {
+        return;
+    }
     #[cfg(target_os = "macos")]
-    macos::post(tag, title, body);
+    macos::post(post);
     #[cfg(not(target_os = "macos"))]
-    linux::post(tag, title, body);
+    linux::post(post);
 }
 
 /// The thread a notification opens.

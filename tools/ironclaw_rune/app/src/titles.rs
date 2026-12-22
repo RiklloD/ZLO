@@ -78,8 +78,10 @@ pub fn resolve(
     done: impl FnOnce(&mut State, String, &mut Tx) + Send + 'static,
 ) {
     if let Some(title) = get(s, &thread_id) {
-        let handle = s.rt.handle.clone();
-        handle.update(move |s, tx| done(s, title, tx));
+        s.rt.deliver(move |s, tx| {
+            done(s, title, tx);
+            true
+        });
         return;
     }
     s.workspace.titles.pending.insert(thread_id.clone());

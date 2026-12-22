@@ -197,8 +197,30 @@ fn source_of<'a>(s: &'a mut State, who: &Who) -> &'a mut Source {
 /// Whether the streams should be open: the page shows on a ready connection.
 /// Beside another window, or watched with the hands off, it is as live as
 /// under them: that is what it is for, and Nova may be about to show a place.
+/// With the whole window in the back it listens from any page, to tell of
+/// what happens (`herald.rs`).
 fn listening(s: &State) -> bool {
-    s.page == Page::Mission && !s.fixture && matches!(s.conn, Conn::Ready) && s.rt.backend.is_some()
+    let told = s.prefs.mission_home && !crate::workspace::window_active(s);
+    (s.page == Page::Mission || told)
+        && !s.fixture
+        && matches!(s.conn, Conn::Ready)
+        && s.rt.backend.is_some()
+}
+
+/// What `who`'s own map last said.
+pub(super) fn map_of<'a>(s: &'a State, who: &Who) -> Option<&'a MissionMap> {
+    s.mission.live.sources.get(who)?.map.as_ref()
+}
+
+/// Every computer there is a map of.
+pub(super) fn sources(s: &State) -> Vec<Who> {
+    s.mission.live.sources.keys().cloned().collect()
+}
+
+/// Whether `who`'s map is read as it changes.
+pub(super) fn hears(s: &State, who: &Who) -> bool {
+    let source = s.mission.live.sources.get(who);
+    source.is_some_and(|x| x.stream.is_some() && x.map.is_some() && !x.gone)
 }
 
 /// The least time between two reads of one computer's map, longer while
@@ -244,6 +266,7 @@ pub fn sync(s: &mut State, tx: &mut Tx) -> bool {
             source.stream = None;
             source.due = None;
         }
+        super::herald::rested(s);
         return false;
     }
     let mut wanted: Vec<(Who, u64, Backend, String)> = Vec::new();
@@ -579,6 +602,7 @@ fn fetch(s: &mut State, who: &Who) {
                 source.taken = asked;
                 source.revision = source.revision.max(map.revision);
                 source.map = Some(map);
+                super::herald::heard(s, &from, tx);
                 remerge(s);
                 if from.is_some() {
                     super::afar::read(s);
@@ -1094,6 +1118,7 @@ pub fn take(s: &mut State, who: Who, label: &str, reachable: bool, map: MissionM
     source.label = label.to_string();
     source.map = Some(map);
     source.gone = !reachable;
+    super::herald::heard(s, &who, &mut Tx::default());
     remerge(s);
 }
 
@@ -1102,7 +1127,8 @@ mod tests {
     use super::*;
 
     /// Watched with the hands off, or from another window, the garden still
-    /// hears what happens; on another page nothing is held.
+    /// hears what happens. On another page it does only while the whole
+    /// window is in the back, to tell of it.
     #[test]
     fn the_line_is_open_while_the_page_shows() {
         let gateway =
@@ -1119,7 +1145,61 @@ mod tests {
         assert_eq!(gap(&s), FETCH_GAP_RESTING);
         s.page = Page::Chat;
         sync(&mut s, &mut Tx::default());
+        assert!(source_of(&mut s, &None).stream.is_some());
+        s.workspace.window_active = true;
+        sync(&mut s, &mut Tx::default());
         assert!(source_of(&mut s, &None).stream.is_none());
+        s.workspace.window_active = false;
+        s.prefs.mission_home = false;
+        sync(&mut s, &mut Tx::default());
+        assert!(source_of(&mut s, &None).stream.is_none(), "not their home");
+    }
+
+    /// The gateway's own notice of a run waits for the garden's words, and
+    /// is posted as it is when the garden does not list the thread.
+    #[test]
+    fn a_notice_of_the_gateways_gives_way_to_the_gardens() {
+        let gateway =
+            crate::test_gateway::Gateway::start(vec![crate::test_gateway::Answer::fail()]);
+        let mut s = crate::chat::fixtures::test_state();
+        s.fixture = false;
+        s.conn = Conn::Ready;
+        s.rt.backend = Some(gateway.backend());
+        s.workspace.window_active = false;
+        let notice = |id: &str, thread: &str, kind: &str| {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "kind": kind, "severity": "info",
+                "action": { "kind": "open_thread", "thread_id": thread },
+                "thread_id": thread, "turn_run_id": null,
+                "created_at": "2026-12-22T00:00:00Z", "updated_at": "2026-12-22T00:00:00Z",
+                "read_at": null, "resolved_at": null
+            }))
+            .expect("a notice")
+        };
+        let ours = notice("n1", "zlo-map", "run_completed");
+        assert!(
+            !super::super::herald::takes(&mut s, None, &ours),
+            "nothing is heard yet"
+        );
+        sync(&mut s, &mut Tx::default());
+        take(&mut s, None, "Mac", true, super::super::fixtures::day());
+        s.workspace.titles.remember("elsewhere", "Weekly digest");
+        for item in [&ours, &notice("n2", "elsewhere", "run_completed")] {
+            assert!(super::super::herald::takes(&mut s, None, item));
+        }
+        let failed = notice("n3", "elsewhere", "delivery_failed");
+        assert!(!super::super::herald::takes(&mut s, None, &failed));
+        super::super::herald::hurry(&mut s);
+        let mut pump = crate::jobs::harness::Pump::install(&mut s);
+        super::super::herald::poll(&mut s);
+        let key = s.onboarding.computer.key();
+        let posted = |s: &State, id: &str| {
+            let tag = crate::alerts::notification_tag(&key, id);
+            s.workspace.alerts.target_for(&tag).is_some()
+        };
+        let soon = Duration::from_secs(5);
+        assert!(pump.until(&mut s, soon, |s| posted(s, "n2")));
+        assert!(!posted(&s, "n1"), "the garden lists it");
     }
 
     #[test]

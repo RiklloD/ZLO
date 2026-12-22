@@ -341,7 +341,8 @@ pub use connection::{
 };
 #[cfg(test)]
 use connection::{friendly_unreachable, terminal_failed_note, triage_command};
-pub use polling::{alert_clicked, poll, refresh_unread};
+pub(crate) use polling::post_notice;
+pub use polling::{alert_clicked, alert_pressed, poll, refresh_unread};
 pub(crate) use polling::{
     multiple_computers_connected, peer_notifications_landed, reset_for_switch, sync_unread,
 };
@@ -568,7 +569,14 @@ pub fn run_ended(s: &mut State, thread_id: String, failed: bool) {
         inbox::refresh(s);
     }
     crate::remote::peers::refresh(s);
-    if !s.workspace.window_active {
+    if s.workspace.window_active || crate::mission::herald::tells_of(s, &thread_id) {
+        return;
+    }
+    let chat = s.chat.as_ref().filter(|c| c.thread_id == thread_id);
+    let said = chat
+        .and_then(|c| crate::voice::last_reply(&c.rows))
+        .map(str::to_string);
+    if !crate::mission::herald::nova_answered(s, &thread_id, failed, said.as_deref()) {
         let title = crate::titles::get(s, &thread_id);
         let computer = s.onboarding.computer.key();
         let label = multiple_computers_connected(s).then(|| s.onboarding.computer.label());
@@ -578,6 +586,7 @@ pub fn run_ended(s: &mut State, thread_id: String, failed: bool) {
             &thread_id,
             failed,
             title.as_deref(),
+            said.as_deref(),
         );
     }
 }

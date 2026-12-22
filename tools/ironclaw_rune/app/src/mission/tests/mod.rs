@@ -17,6 +17,7 @@
 //! | `gateway.rs` | hints, Nova's hand on the screen, linked computers |
 //! | `finding.rs` | sections, the keyboard's walk, the command menu |
 //! | `opening.rs` | the app opens: the lantern, the planets, then the words |
+//! | `telling.rs` | system notifications while the window is in the back |
 //! | `resting.rs` | no frames at rest, no view built in flight |
 //! | `sizes.rs` | none to sixty profiles, small to very large windows |
 
@@ -35,6 +36,7 @@ mod rules;
 mod settling;
 mod sizes;
 mod speaking;
+mod telling;
 mod travel;
 
 use rune::{App, AppSpec, Env, Key, KeyEvent, Mods, Runtime};

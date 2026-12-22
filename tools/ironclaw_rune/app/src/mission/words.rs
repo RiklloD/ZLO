@@ -441,7 +441,7 @@ pub(super) fn told(text: &str) -> (String, Option<String>) {
 
 /// A short paragraph of plain words for `text`: what it states, run
 /// together, for the lines under a hovered name and a sheet's headline.
-pub(super) fn gist(text: &str) -> String {
+pub(crate) fn gist(text: &str) -> String {
     clip(stated(text).join(" "), GIST_MAX)
 }
 

@@ -17,6 +17,7 @@ use crate::state::{Page, State};
 pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     // The streams follow the page: open while it shows, closed when not.
     let mut changed = live::sync(s, tx);
+    super::herald::poll(s);
     if s.page != Page::Mission {
         s.mission.wake = None;
         return changed;
