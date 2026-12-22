@@ -1,3 +1,6 @@
+/// Threads, turns, gates and slash commands: the thread calls of the gateway's
+/// JSON routes. Every change carries a fresh `client_action_id`, the gateway's
+/// idempotency key.
 namespace zlo.client.threads
 
 /// How a person answered a gate (approval or credential prompt).
@@ -5,4 +8,267 @@ namespace zlo.client.threads
 pub enum GateDecision {
     Approve { always: bool }
     Decline
+}
+
+@derive(std.Json)
+priv struct ActionBody { client_action_id: str }
+
+/// One attachment of a message: its bytes in base64, or, for a client on the
+/// backend's own machine, the absolute `path` of a file the backend copies itself
+/// (then `data_base64` is empty and a file of any size goes without an upload).
+/// No `Show`: it holds a person's file.
+@derive(std.Json)
+pub struct InboundAttachment {
+    pub mime_type: str
+    @std.Json(omit_empty: true) pub filename: Option<str> = .None
+    pub data_base64: str = ""
+    @std.Json(omit_empty: true) pub path: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct SubmitBody {
+    client_action_id: str
+    thread_id: str
+    content: str
+    @std.Json(omit_empty: true) attachments: Vec<InboundAttachment> = []
+    @std.Json(omit_empty: true) mention_roots: Vec<str> = []
+}
+
+@derive(std.Json)
+priv struct ResolveBody {
+    client_action_id: str
+    resolution: str
+    @std.Json(omit_empty: true) always: Option<bool> = .None
+    @std.Json(omit_empty: true) answer: Option<zlo.client.wire.QuestionAnswer> = .None
+    @std.Json(omit_empty: true) feedback: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct CommandBody { text: str }
+
+/// `GET /automations`, as far as a thread's label reads it.
+@derive(std.Json)
+priv struct AutomationNames { automations: Vec<AutomationName> }
+
+@derive(std.Json)
+priv struct AutomationName { automation_id: str, name: str }
+
+priv fn action() -> str needs { std.sys.Random } { std.json.encode(ActionBody { client_action_id: zlo.client.action_id() }) }
+
+priv fn thread_path(thread_id: str) -> str { "${zlo.client.V2}/threads/${zlo.client.seg(thread_id)}" }
+
+priv fn run_path(thread_id: str, run_id: str) -> str { "${thread_path(thread_id)}/runs/${zlo.client.seg(run_id)}" }
+
+pub fn session(c: zlo.client.Client) -> zlo.client.wire.SessionInfo
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get<zlo.client.wire.SessionInfo>("${zlo.client.V2}/session")?
+}
+
+/// One page of the thread list, after `cursor` when given.
+pub fn list_threads(c: zlo.client.Client, limit: u64, cursor: Option<str>) -> zlo.client.wire.ThreadPage
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let path = "${zlo.client.V2}/threads?limit=$limit"
+    if cursor is .Some(at) { path.push("&cursor=${zlo.client.seg(at)}") }
+    c.get<zlo.client.wire.ThreadPage>(path)?
+}
+
+pub fn create_thread(c: zlo.client.Client) -> zlo.client.wire.CreatedThread
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let bytes = c.call(.Post, "${zlo.client.V2}/threads", action())?
+    zlo.client.decode<zlo.client.wire.CreatedThread>(bytes)?
+}
+
+pub fn delete_thread(c: zlo.client.Client, thread_id: str) needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.act(.Delete, thread_path(thread_id), "")?
+}
+
+/// The newest `limit` stored messages of a thread.
+pub fn timeline(c: zlo.client.Client, thread_id: str, limit: u64) -> zlo.client.wire.TimelinePage
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get<zlo.client.wire.TimelinePage>("${thread_path(thread_id)}/timeline?limit=$limit")?
+}
+
+/// A readable name for any thread, automation runs included (the thread list
+/// leaves those out): its title, else the automation that started it, else the
+/// first line of its first message.
+pub fn thread_label(c: zlo.client.Client, thread_id: str) -> str
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    // The timeline pages back from the newest message; short threads (automation
+    // runs) fit in one page, long ones usually have a title.
+    let page = timeline(c, thread_id, 50) catch {
+        e => {
+            // Memory keeps a deleted thread's folder.
+            if e.is_not_found() { return "Deleted conversation" }
+            fail e
+        }
+    }
+    if page.thread.own_title() is .Some(title) { return title.clone() }
+    if page.thread.automation_trigger_id() is .Some(trigger) {
+        // A deleted automation, or a list that cannot be read, falls back to the
+        // message's words.
+        let path = "${zlo.client.V2}/automations?run_limit=5&include_completed=true"
+        let known = c.get<AutomationNames>(path) ?? AutomationNames { automations: [] }
+        for a in known.automations { if a.automation_id == trigger { return a.name.clone() } }
+    }
+    label_from_messages(page.messages)
+}
+
+priv fn label_from_messages(messages: Vec<zlo.client.wire.TimelineMessage>) -> str {
+    for m in messages {
+        if !m.is_user() { continue }
+        if m.content is .Some(text) { if first_line(text) is .Some(line) { return line.clone() } }
+    }
+    "Conversation"
+}
+
+/// Sends a user message through the deployment's session channel
+/// (`session_channel_extension_id` of [[session]]).
+pub fn send_message(
+    c: zlo.client.Client, channel: str, thread_id: str, content: str, move attachments: Vec<InboundAttachment>,
+) -> zlo.client.wire.SubmitAck needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    send_message_with_roots(c, channel, thread_id, content, move attachments, [])?
+}
+
+/// [[send_message]] granting `mention_roots`: the project folders the backend may
+/// read the message's @-mentions from.
+pub fn send_message_with_roots(
+    c: zlo.client.Client, channel: str, thread_id: str, content: str, move attachments: Vec<InboundAttachment>,
+    move mention_roots: Vec<str>,
+) -> zlo.client.wire.SubmitAck needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    submit(c, channel, submit_body(thread_id, content, move attachments, move mention_roots, zlo.client.action_id()))?
+}
+
+/// Sends `words` under `id` (a [[zlo.client.action_id]]), which the gateway takes
+/// once: words whose answer never came can be sent again without arriving twice.
+pub fn send_words(c: zlo.client.Client, channel: str, thread_id: str, words: str, id: str) -> zlo.client.wire.SubmitAck
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    submit(c, channel, submit_body(thread_id, words, [], [], id))?
+}
+
+priv fn submit(c: zlo.client.Client, channel: str, body: SubmitBody) -> zlo.client.wire.SubmitAck
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.post<SubmitBody, zlo.client.wire.SubmitAck>("${zlo.client.V2}/channels/${zlo.client.seg(channel)}/messages", body)?
+}
+
+/// The gateway wants content; an attachments-only send uses the same placeholder
+/// as the web UI, which both clients hide again.
+priv fn submit_body(
+    thread_id: str, content: str, move attachments: Vec<InboundAttachment>, move mention_roots: Vec<str>, id: str,
+) -> SubmitBody {
+    let files_only = zlo.client.words.is_blank(content) && !attachments.is_empty()
+    SubmitBody {
+        client_action_id: id.clone(),
+        thread_id: thread_id.clone(),
+        content: if files_only { zlo.client.wire.ATTACHMENTS_ONLY_CONTENT } else { content.clone() },
+        attachments,
+        mention_roots,
+    }
+}
+
+pub fn cancel_run(c: zlo.client.Client, thread_id: str, run_id: str)
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.act(.Post, "${run_path(thread_id, run_id)}/cancel", action())?
+}
+
+pub fn retry_run(c: zlo.client.Client, thread_id: str, run_id: str)
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.act(.Post, "${run_path(thread_id, run_id)}/retry", action())?
+}
+
+pub fn resolve_gate(c: zlo.client.Client, thread_id: str, run_id: str, gate_ref: str, decision: GateDecision)
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    post_resolution(c, thread_id, run_id, gate_ref, decision_body(decision, zlo.client.action_id()))?
+}
+
+priv fn decision_body(decision: GateDecision, id: str) -> ResolveBody {
+    match decision {
+        .Approve { always } => ResolveBody { client_action_id: id.clone(), resolution: "approved", always: .Some(always) }
+        .Decline => ResolveBody { client_action_id: id.clone(), resolution: "declined" }
+    }
+}
+
+/// Rejects a pending approval and says what to do instead ("no, do X instead").
+/// Still a decline; the backend checks and bounds the text and hands it to the
+/// agent as the rejected call's result.
+pub fn resolve_gate_with_feedback(c: zlo.client.Client, thread_id: str, run_id: str, gate_ref: str, feedback: str)
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    post_resolution(c, thread_id, run_id, gate_ref, feedback_body(feedback, zlo.client.action_id()))?
+}
+
+priv fn feedback_body(feedback: str, id: str) -> ResolveBody {
+    ResolveBody {
+        client_action_id: id.clone(), resolution: "declined",
+        feedback: .Some(zlo.client.words.trim(feedback).to_owned()),
+    }
+}
+
+/// Answers a question gate, or dismisses it when there is no `answer`.
+pub fn answer_question(
+    c: zlo.client.Client, thread_id: str, run_id: str, gate_ref: str,
+    move answer: Option<zlo.client.wire.QuestionAnswer>,
+) needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    post_resolution(c, thread_id, run_id, gate_ref, answer_body(move answer, zlo.client.action_id()))?
+}
+
+priv fn answer_body(move answer: Option<zlo.client.wire.QuestionAnswer>, id: str) -> ResolveBody {
+    let resolution = if answer.is_some() { "answered" } else { "declined" }
+    ResolveBody { client_action_id: id.clone(), resolution: resolution.clone(), answer }
+}
+
+priv fn post_resolution(c: zlo.client.Client, thread_id: str, run_id: str, gate_ref: str, body: ResolveBody)
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let path = "${run_path(thread_id, run_id)}/gates/${zlo.client.seg(gate_ref)}/resolve"
+    c.act(.Post, path, std.json.encode(body))?
+}
+
+/// The slash commands this person may run, in registry order.
+pub fn list_commands(c: zlo.client.Client) -> zlo.client.wire.CommandList
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    c.get<zlo.client.wire.CommandList>("${zlo.client.V2}/commands")?
+}
+
+/// Runs one raw slash-command line (`/status`, `/model use x`) in a thread.
+pub fn execute_command(c: zlo.client.Client, thread_id: str, text: str) -> zlo.client.wire.CommandOutcome
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let body = CommandBody { text: text.clone() }
+    c.post<CommandBody, zlo.client.wire.CommandOutcome>("${thread_path(thread_id)}/commands", body)?
+}
+
+/// The bytes of one landed attachment.
+pub fn attachment_bytes(c: zlo.client.Client, thread_id: str, message_id: str, attachment_id: str) -> Vec<u8>
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let of = "${thread_path(thread_id)}/messages/${zlo.client.seg(message_id)}"
+    c.call(.Get, "$of/attachments/${zlo.client.seg(attachment_id)}", "", 60_000)?
+}
+
+/// Longest label taken from a message, in characters.
+priv const LABEL_MAX_CHARS: u64 = 60
+
+/// First line of prose, skipping blank lines and Markdown heading marks, cut to a
+/// sidebar-sized label.
+pub fn first_line(text: str) -> Option<str> {
+    let said: Vec<str> = []
+    for raw in text.lines() {
+        let line = without_heading_marks(raw)
+        if line.len() > 0 { said.push(line.to_owned()) }
+    }
+    let at: u64 = 0
+    while at < said.len() && said[at] == zlo.client.wire.ATTACHMENTS_ONLY_CONTENT { at += 1 }
+    if at == said.len() { return .None }
+    // A lone heading ("## Goal") says little; prefer the line after it.
+    let heading = zlo.client.words.trim(text).starts_with("#")
+    if heading && std.text.count(zlo.client.words.one_line(said[at]), " ") <= 1 && said.len() > 1 { at = 1 }
+    let line = said[at].clone()
+    match zlo.client.words.char_start(line, LABEL_MAX_CHARS) {
+        .Some(cut) => .Some("${line[..cut]}…")
+        .None => .Some(line)
+    }
+}
+
+/// `line` without the `#` marks and spaces before it and the spaces after.
+priv fn without_heading_marks(line: str) -> view str {
+    let bare = zlo.client.words.trim(line)
+    let from: u64 = 0
+    while from < bare.len() && bare.byte(from) == '#' { from += 1 }
+    zlo.client.words.trim(bare[from..])
 }

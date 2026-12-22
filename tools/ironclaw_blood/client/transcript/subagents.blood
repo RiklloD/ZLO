@@ -134,8 +134,8 @@ priv fn place_subagents(t: Transcript, mut o: Order) {
             .End => o.slots.len()
             .Unloaded => continue
         }
-        let slot = Slot { src: .Task(k) }
-        o.slots.insert(at, slot) catch { NotFound { .. } => o.slots.push(slot) }
+        o.slots.push(Slot { src: .Task(k) })
+        for i in at..o.slots.len() - 1 { o.slots.swap(i, o.slots.len() - 1) }
     }
 }
 

@@ -1,0 +1,83 @@
+namespace zlo.client.threads
+
+test "first_line_skips_a_bare_heading" {
+    assert (first_line("## Goal\n\nTell the user a fun fact.") ?? "") == "Tell the user a fun fact."
+    assert (first_line("Plan my trip") ?? "") == "Plan my trip"
+    assert first_line("  \n") is .None && first_line("__ironclaw_attachments_only_v1__") is .None
+    assert (first_line("# A longer heading stays\nx") ?? "") == "A longer heading stays"
+    assert (first_line(std.text.repeat("é", 100)) ?? "") == "${std.text.repeat("é", 60)}…"
+}
+
+/// "No, do X instead" goes out as a decline with the person's words in
+/// `feedback`: never with `always`, never as an approval.
+test "reject_with_feedback_is_a_decline_carrying_the_text" {
+    let body = std.json.encode(feedback_body("  use the staging db \n", "a-1"))
+    assert body == r#"{"client_action_id":"a-1","resolution":"declined","feedback":"use the staging db"}"#
+}
+
+test "an answered gate says only what was decided" {
+    assert std.json.encode(decision_body(.Approve { always: false }, "a")) == r#"{"client_action_id":"a","resolution":"approved","always":false}"#
+    assert std.json.encode(decision_body(.Decline, "a")) == r#"{"client_action_id":"a","resolution":"declined"}"#
+    assert std.json.encode(answer_body(.None, "a")) == r#"{"client_action_id":"a","resolution":"declined"}"#
+    let answer = zlo.client.wire.QuestionAnswer {}
+    answer.values.insert("q", .Choices(["Yes"]))
+    assert std.json.encode(answer_body(.Some(answer), "a")) == r#"{"client_action_id":"a","resolution":"answered","answer":{"values":{"q":["Yes"]}}}"#
+}
+
+test "a send of files alone carries the marker both clients hide" {
+    let file = InboundAttachment { mime_type: "image/png", filename: .Some("a.png"), data_base64: "AA==" }
+    let body = std.json.encode(submit_body("t", " \n", [file], [], "a"))
+    assert body == r#"{"client_action_id":"a","thread_id":"t","content":"__ironclaw_attachments_only_v1__","attachments":[{"mime_type":"image/png","filename":"a.png","data_base64":"AA=="}]}"#
+    assert std.json.encode(submit_body("t", "hi", [], ["/p"], "a")) == r#"{"client_action_id":"a","thread_id":"t","content":"hi","mention_roots":["/p"]}"#
+}
+
+/// One call of each kind, checked against [[zlo.client.loopback.serve]]'s script.
+priv fn make_calls(c: zlo.client.Client) needs { zlo.client.Wire, std.test.Asserts } fails { zlo.client.Failure } {
+    let threads = list_threads(c, 20, .Some("a b"))?
+    assert threads.threads.is_empty() && (threads.next_cursor ?? "") == "n"
+    delete_thread(c, "t/1")?
+    resolve_gate(c, "t", "r", "gate:auth:1", .Decline)?
+    let ack = send_words(c, "web-app", "t", "hello", "id-1")?
+    assert ack.landed() is .Started && (ack.run_id ?? "") == "r1"
+    assert std.text.from_utf8_lossy(attachment_bytes(c, "t", "m", "f 1")?) == "bytes"
+    assert thread_label(c, "t")? == "Water plants"
+    // The automation list cannot be read: the message's words.
+    assert thread_label(c, "t")? == "Water it"
+    assert thread_label(c, "gone")? == "Deleted conversation"
+}
+
+test "calls go to their routes" {
+    provide { zlo.client.loopback.Real } {
+        let listener = zlo.client.loopback.listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let c = zlo.client.loopback.client_of(listener)?
+        let ok = "200 OK"
+        let page = r#"{"thread":{"thread_id":"t","title":null,"metadata_json":"{\"source\":\"automation_trigger\",\"trigger_id\":\"tr\"}"},"messages":[{"message_id":"m","sequence":1,"kind":"user","status":"accepted","content":" ## Go\nWater it"}]}"#
+        let replies: Vec<str> = [
+            zlo.client.loopback.answer(ok, r#"{"threads":[],"next_cursor":"n"}"#),
+            zlo.client.loopback.NO_CONTENT,
+            zlo.client.loopback.answer(ok, "{}"),
+            zlo.client.loopback.answer(ok, r#"{"outcome":"submitted","delivery":"started","run_id":"r1"}"#),
+            zlo.client.loopback.answer(ok, "bytes"),
+            zlo.client.loopback.answer(ok, page),
+            zlo.client.loopback.answer(ok, r#"{"automations":[{"automation_id":"tr","name":"Water plants","state":"active"}]}"#),
+            zlo.client.loopback.answer(ok, page),
+            zlo.client.loopback.answer("500 Internal Server Error", "{}"),
+            zlo.client.loopback.answer("404 Not Found", r#"{"error":"not_found"}"#),
+        ]
+        scope {
+            let server = fork { zlo.client.loopback.serve(listener, replies) }
+            let made = try make_calls(c)
+            let asked = std.tasks.Task.join_ok(move server)
+            made?
+            assert asked[0] == "GET /api/webchat/v2/threads?limit=20&cursor=a%20b HTTP/1.1"
+            assert asked[1] == "DELETE /api/webchat/v2/threads/t%2F1 HTTP/1.1"
+            assert asked[2].starts_with("POST /api/webchat/v2/threads/t/runs/r/gates/gate%3Aauth%3A1/resolve HTTP/1.1\n{\"client_action_id\":\"")
+            assert asked[2].ends_with("\"resolution\":\"declined\"}")
+            assert asked[3] == "POST /api/webchat/v2/channels/web-app/messages HTTP/1.1\n{\"client_action_id\":\"id-1\",\"thread_id\":\"t\",\"content\":\"hello\"}"
+            assert asked[4] == "GET /api/webchat/v2/threads/t/messages/m/attachments/f%201 HTTP/1.1"
+            assert asked[5] == "GET /api/webchat/v2/threads/t/timeline?limit=50 HTTP/1.1"
+            assert asked[6] == "GET /api/webchat/v2/automations?run_limit=5&include_completed=true HTTP/1.1"
+        }
+    }
+}

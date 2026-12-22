@@ -6,7 +6,9 @@
 ///   stream stayed open for 15 s;
 /// - one `connection_id` per lane with a rising `connection_generation`, so a
 ///   reconnect takes over its own server slot instead of using another;
-/// - silence for longer than `activity_ms` means the connection is dead;
+/// - silence for longer than `activity_ms` means the connection is dead, and so,
+///   where `frame_silence_ms` is set, does a stream that carried frames and now
+///   sends only comments;
 /// - when nothing listens at all (a gateway restarting) the wait ends as soon as
 ///   something accepts a connection again.
 namespace zlo.client
@@ -41,11 +43,15 @@ pub struct StreamSpec {
     pub connection_id: str
     /// Silence longer than this is a dead connection.
     pub activity_ms: u64 = 45_000
+    /// Once frames flow, this long without one is a stalled stream, even if
+    /// comments still come; looked at whenever bytes arrive. 0 is no such limit.
+    pub frame_silence_ms: u64 = 0
     /// A 404 means "not supported here" and not "gone".
     pub optional: bool = false
 }
 
-/// A frame as it arrived; `id` is the resume point it carries.
+/// A frame as it arrived; `id` is the resume point it carries. One larger than
+/// the SSE reader takes (a line of 1 MiB) comes as `too_large` without its data.
 pub struct Frame { pub event: str, pub data: str, pub id: str }
 
 @derive(std.Json)
@@ -183,19 +189,36 @@ priv fn connect_once(
     let proven = spec.optional
     let clean = false
     let parser = http.SseParser.new()
+    let chunk: Vec<u8> = []
+    let at: u64 = 0
+    let last_frame: Option<u64> = .None
     loop {
-        let next = stream.next_sse_with_cancel(mut parser, cancel) catch {
-            http.ClientError.Request { kind: http.RequestError.Cancelled, .. } => return .Stop(.Superseded)
-            http.ClientError.Request { .. } => break
-            http.ClientError.Response { .. } => break
+        let ev = http.SseEvent {}
+        match move next_event(mut parser, chunk, mut at) {
+            .Some(got) => ev = move got
+            .None => {
+                if last_frame is .Some(since) {
+                    let quiet = std.sys.Clock.now() - since
+                    if spec.frame_silence_ms > 0 && quiet >= spec.frame_silence_ms * 1_000_000 { break }
+                }
+                let more = stream.next_chunk_with_cancel(cancel) catch {
+                    http.ClientError.Request { kind: http.RequestError.Cancelled, .. } => return .Stop(.Superseded)
+                    http.ClientError.Request { .. } => break
+                    http.ClientError.Response { .. } => break
+                }
+                let .Some(bytes) = more else { clean = true; break }
+                chunk = bytes
+                at = 0
+                continue
+            }
         }
-        let .Some(ev) = next else { clean = true; break }
         if ev.event == "stream_error" {
             let err = std.json.decode<StreamErrorFrame>(ev.data) ?? StreamErrorFrame { error: .None, kind: .None, retryable: true }
             if err.retryable { break }
             return .Stop(.Closed(err.kind ?? (err.error ?? "stream error")))
         }
         proven = true
+        last_frame = .Some(std.sys.Clock.now())
         if ev.id.len() > 0 { last_id = ev.id.clone() }
         if !frame(Frame { event: ev.event.clone(), data: ev.data.clone(), id: ev.id.clone() }) { return .Stop(.Superseded) }
     }
@@ -203,4 +226,9 @@ priv fn connect_once(
     // The gateway's own five-minute limit on a stream that worked: resume at once.
     // Anything else waits, so a quick close is never a hot loop.
     if clean && stable { .Resume } else { retry(stable, .None, false) }
+}
+
+/// The next event in `chunk` from `at` on, or nothing once it is used up.
+priv fn next_event(mut parser: http.SseParser, chunk: Vec<u8>, mut at: u64) -> Option<http.SseEvent> {
+    parser.step(chunk, mut at) catch { http.BadReply { .. } => .Some(http.SseEvent { event: "too_large" }) }
 }

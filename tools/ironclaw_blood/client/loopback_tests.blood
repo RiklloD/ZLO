@@ -1,0 +1,83 @@
+/// A scripted HTTP server on this computer, for tests of whole calls.
+namespace zlo.client.loopback
+
+pub bundle Real = { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.TlsNone }
+
+/// Listens on a port the system picks; its client is [[client_of]].
+pub fn listen() -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 8 })?
+}
+
+pub fn client_of(listener: std.os.Fd) -> zlo.client.Client needs { std.sys.Net } fails { std.sys.IoError, zlo.client.Failure } {
+    let port = std.sys.Net.local_port(listener)?
+    zlo.client.Client.new(zlo.client.Connection {
+        base_url: "http://127.0.0.1:$port", token: zlo.client.Token.new("test-token")?, token_source: "test",
+    })
+}
+
+/// A 204, as hyper writes it: Blood's reader refuses one with a content length.
+pub const NO_CONTENT: str = "HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n"
+
+/// One whole answer with a JSON body, after which the connection closes.
+pub fn answer(status: str, body: str) -> str {
+    "HTTP/1.1 $status\r\ncontent-type: application/json\r\ncontent-length: ${body.len()}\r\nconnection: close\r\n\r\n$body"
+}
+
+/// Answers one connection per reply, in order, and gives back each request: its
+/// first line, then its body when it has one.
+pub fn serve(listener: std.os.Fd, replies: Vec<str>) -> Vec<str> needs { std.sys.Net } {
+    let asked: Vec<str> = []
+    for reply in replies {
+        let got = try {
+            let peer = std.sys.Net.accept(listener)?
+            defer std.sys.Net.close_quiet(move peer)
+            let request = read_request(peer)?
+            std.sys.Net.send(peer, reply)?
+            request
+        } catch { std.sys.IoError { .. } => "the connection broke" }
+        asked.push(got)
+    }
+    asked
+}
+
+pub fn read_request(peer: std.os.Fd) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let into = std.bytes.Bytes.new()
+    loop {
+        let text = into.to_str() ?? ""
+        if (try text.find("\r\n\r\n")).ok() is .Some(end) {
+            let head = std.text.ascii_lower_str(text[..end].clone())
+            let want: u64 = 0
+            if (try head.find("content-length: ")).ok() is .Some(at) {
+                let line_end = head.find_from("\r\n", at) ?? head.len()
+                want = std.num.parse_u64(head[at + 16..line_end]) ?? 0
+            }
+            if text.len() >= end + 4 + want {
+                let line = text[..text.find("\r\n") ?? end].clone()
+                if want > 0 { line.push("\n${text[end + 4..]}") }
+                return line
+            }
+        }
+        if std.sys.Net.recv_upto(peer, mut into, 65_536)? == 0 { return into.to_str() ?? "" }
+    }
+}
+
+/// Sends `first`, then only SSE comments, one every 20 ms, until the client hangs
+/// up or 100 are out. Answers how many it sent.
+pub fn serve_stalled(listener: std.os.Fd, first: str) -> u64 needs { std.sys.Net, std.tasks.Tasks } {
+    let sent: u64 = 0
+    try {
+        let peer = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move peer)
+        let _ = read_request(peer)?
+        std.sys.Net.send(peer, first)?
+        while sent < 100 {
+            std.tasks.sleep(std.time.millis(20))?
+            std.sys.Net.send(peer, ": keep-alive\n\n")?
+            sent += 1
+        }
+    } catch {
+        std.sys.IoError { .. } => {}
+        std.tasks.Cancelled { .. } => {}
+    }
+    sent
+}

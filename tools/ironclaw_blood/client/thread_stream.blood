@@ -1,0 +1,84 @@
+/// The live events of one thread, typed, over [[zlo.client.Client.follow]].
+///
+/// Slots: the gateway gives a person three stream slots. Subscriptions made
+/// through one [[StreamLane]] (one per chat pane) share a `connection_id`, so
+/// opening the next thread in a pane takes over the last one's slot at once
+/// instead of leaving it held until the gateway notices the dropped socket.
+/// Without that, switching threads quickly filled the slots and the next stream
+/// got 429s.
+namespace zlo.client.thread_stream
+
+/// Once a stream has carried frames, this long without one (three missed 15 s
+/// keep-alives) is a stalled stream, even if comments still flow.
+pub const FRAME_SILENCE_MS: u64 = 45_000
+
+/// Generations each subscription of a lane has to itself: more reconnects than a
+/// stream ever makes.
+priv const GENERATIONS: u64 = 1_048_576
+
+/// One server stream slot used by subscription after subscription. Plain data,
+/// owned by whoever opens the streams; a worker gets a [[Subscription]].
+@derive(std.Eq)
+pub struct StreamLane {
+    priv connection_id: str
+    priv claims: u64 = 0
+}
+
+pub fn StreamLane.new() -> StreamLane needs { std.sys.Random } {
+    StreamLane { connection_id: "desktop-${zlo.client.action_id().replace("-", "")}" }
+}
+
+/// What a worker needs to follow one thread.
+@derive(std.Eq)
+pub struct Subscription {
+    pub thread_id: str
+    pub connection_id: str
+    pub first_generation: u64
+}
+
+/// Takes the lane for `thread_id`. Every generation of this subscription is
+/// higher than any the earlier ones can reach, so one of those that is still
+/// connecting can never take the slot back: the gateway answers it 204 and it
+/// ends.
+pub fn StreamLane.subscribe(mut lane: StreamLane, thread_id: str) -> Subscription {
+    let first_generation = lane.claims * GENERATIONS + 1
+    lane.claims += 1
+    Subscription { thread_id: thread_id.clone(), connection_id: lane.connection_id.clone(), first_generation }
+}
+
+/// One frame of a thread's stream.
+pub enum ThreadFrame {
+    Event(zlo.client.wire.StreamEvent)
+    /// A frame this client could not read. The stream goes on; what it said is
+    /// in the timeline once the run ends.
+    Undecodable { event: str, error: str }
+}
+
+/// Follows a thread until `cancel` fires, `status` or `frame` answers false, a
+/// newer subscription of the lane takes the slot, or the gateway refuses it for
+/// good (`Closed` with its reason). Blocks: run it on a worker.
+pub fn watch(
+    c: zlo.client.Client, sub: Subscription, cancel: std.tasks.CancelToken, status: zlo.client.StreamStatus -> bool,
+    frame: (move ThreadFrame) -> bool,
+) -> zlo.client.StreamEnd needs { zlo.client.Wire } {
+    c.follow(spec_of(sub), sub.first_generation, cancel, status, { f => frame(read_frame(f)) })
+}
+
+priv fn spec_of(sub: Subscription) -> zlo.client.StreamSpec {
+    zlo.client.StreamSpec {
+        path: "${zlo.client.V2}/threads/${zlo.client.seg(sub.thread_id)}/events",
+        connection_id: sub.connection_id.clone(),
+        frame_silence_ms: FRAME_SILENCE_MS,
+    }
+}
+
+priv fn read_frame(f: zlo.client.Frame) -> ThreadFrame {
+    let read = try zlo.client.wire.read_event(f.data)
+    match move read {
+        .Ok(event) => .Event(move event)
+        .Err(e) => .Undecodable {
+            event: f.event.clone(),
+            error: if f.data.is_empty() { "it is too large" } else { e.format() },
+        }
+    }
+}

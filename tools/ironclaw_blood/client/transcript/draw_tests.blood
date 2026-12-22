@@ -1,0 +1,153 @@
+/// The kept list of rows: always what [[Transcript.rows]] builds from nothing,
+/// and only rebuilt where it differs.
+namespace zlo.client.transcript
+
+/// Refreshes `list` and checks it against rows built from nothing.
+priv fn check_refresh(mut list: RowList, t: Transcript) -> Refreshed needs { std.test.Asserts } {
+    let before = list.revs.clone()
+    let keys: Vec<str> = []
+    for r in list.rows { keys.push(r.key().to_owned()) }
+    let did = list.refresh(t)
+    let fresh = t.rows()
+    assert list.rows == fresh
+    assert list.revs.len() == list.rows.len()
+    // Rows before the first difference kept their revision.
+    for i in 0..did.first { assert list.revs[i] == before[i] && list.rows[i].key() == keys[i] }
+    did
+}
+
+test "a real turn decodes and folds into its rows" {
+    let t = Transcript.new()
+    let list = RowList {}
+    let reloads: u64 = 0
+    for data in zlo.client.captured.TURN_FRAMES {
+        let applied = t.apply(zlo.client.wire.read_event(data)?, NOW)
+        if applied.reload_timeline { reloads += 1 }
+        check_refresh(mut list, t)
+    }
+    assert reloads == 1
+    assert shape(t) == "tool:builtin.shell:command: echo hi\nreply:long"
+    let bubble = list.revs[1]
+    let page = std.json.decode<zlo.client.wire.TimelinePage>(zlo.client.captured.TURN_TIMELINE)?
+    assert page.messages.len() == 4 && page.thread.title is .None
+    t.set_timeline(move page, NOW)
+    check_refresh(mut list, t)
+    assert shape(t).starts_with("user:do: shell")
+    assert shape(t).ends_with("\ntool:builtin.shell:command: echo hi\nreply:long")
+    // The stored reply took the finished bubble's place without a change.
+    assert list.revs[2] == bubble
+    assert t.turn_spans().len() == 1
+}
+
+test "only the row that streams is rebuilt" {
+    let t = Transcript.new()
+    let list = RowList {}
+    load_turn(mut t, "")?
+    status(mut t, "running")?
+    tool(mut t, "completed")?
+    text_update(mut t, "Hel", false, 1)?
+    check_refresh(mut list, t)
+    assert list.rows.len() == 3
+    let kept = list.revs[1]
+    text_update(mut t, "Hello", false, 1)?
+    let did = check_refresh(mut list, t)
+    assert did == Refreshed { first: 2, rebuilt: 1, changed: true }
+    assert list.revs[1] == kept
+    // The same frame again, and a frame that says nothing: nothing to do.
+    text_update(mut t, "Hello", false, 1)?
+    assert check_refresh(mut list, t) == Refreshed { first: 3, rebuilt: 0, changed: false }
+    status(mut t, "running")?
+    assert check_refresh(mut list, t) == Refreshed { first: 3, rebuilt: 0, changed: false }
+}
+
+test "a row that moves keeps its content" {
+    let t = Transcript.new()
+    let list = RowList {}
+    load(mut t, "[${msg("m1", 1, "user", RUN, "go", ",'created_at':1000")},${msg("m2", 2, "assistant", RUN, "Done.", ",'created_at':2000")}]")?
+    check_refresh(mut list, t)
+    let reply = list.revs[1]
+    t.set_tasks([task("a", RUN, 1_500, "running")?])
+    let did = check_refresh(mut list, t)
+    assert did == Refreshed { first: 1, rebuilt: 1, changed: true }
+    assert list.revs[2] == reply
+    t.set_tasks([])
+    assert check_refresh(mut list, t) == Refreshed { first: 1, rebuilt: 0, changed: true }
+    assert list.revs[1] == reply
+}
+
+/// One long mixed session, checked after every step: whatever a row reads must be
+/// in its print, or the kept list would show something stale here.
+test "the kept list never goes stale" {
+    let t = Transcript.new()
+    let list = RowList {}
+    load(mut t, "[${msg("m1", 1, "user", RUN, "go", ",'created_at':${NOW - 100}")}]")?
+    check_refresh(mut list, t)
+    let steps: Vec<str> = [
+        RUNNING,
+        "{'thinking':{'id':'th','run_id':'$RUN','body':'Plan it.'}}",
+        "{'text':{'id':'text:$RUN:0','run_id':'$RUN','body':'Let me look at the logs.','narration':false}}",
+        "{'capability_activity':{'invocation_id':'i1','turn_run_id':'$RUN','capability_id':'cli.bash','status':'running','input_summary':'ls'}}",
+        "{'text':{'id':'text:$RUN:0','run_id':'$RUN','body':'Let me look at every log.','narration':true}}",
+        "{'skill_activation':{'id':'sk','run_id':'$RUN','skill_names':['review'],'feedback':[]}}",
+        "{'work_summary':{'id':'ws','run_id':'$RUN','phase':'planning','body':'Planning'}}",
+        cli_gate("gate:g1", false),
+        cli_gate("gate:g2", false),
+        question("gate:question-a", false),
+        "{'run_status':{'run_id':'$RUN','status':'blocked_auth'}}",
+        "{'gate':{'run_id':'$RUN','gate_kind':'auth','gate_ref':'gate:auth:a','headline':'Connect'}}",
+        RUNNING,
+        question("gate:question-a", true),
+        "{'plan':{'id':'p1','run_id':'$RUN','plan':{'entries':[{'content':'a','status':'pending'}],'updated_at':1}}}",
+        "{'plan':{'id':'p2','run_id':'$RUN','plan':{'entries':[{'content':'a','status':'completed'}],'updated_at':2}}}",
+        "{'capability_activity':{'invocation_id':'i2','turn_run_id':'$RUN','capability_id':'t3_delegate','status':'completed'}}",
+        "{'text':{'id':'text:$RUN:1','run_id':'$RUN','body':'All good.','narration':false}}",
+        "{'text':{'id':'stored-1','run_id':'$RUN','body':'All good.','finalized':true}}",
+    ]
+    for i in 0..steps.len() {
+        feed(mut t, "[${steps[i]}]")?
+        check_refresh(mut list, t)
+        if i == 8 {
+            t.mark_gate_resolving("gate:g1", APPROVE)
+            check_refresh(mut list, t)
+        }
+        if i == 9 {
+            t.mark_question_sending("gate:question-a", true)
+            check_refresh(mut list, t)
+        }
+    }
+    let steer = t.push_pending_user("also this", ["a.png"], NOW + 1)
+    check_refresh(mut list, t)
+    t.set_pending_steer(steer, .Some(true))
+    check_refresh(mut list, t)
+    t.ack_pending_user(steer)
+    check_refresh(mut list, t)
+    t.set_tasks([task("a", RUN, NOW, "running")?])
+    check_refresh(mut list, t)
+    let doing = task("a", RUN, NOW, "running")?
+    doing.progress = .Some(TaskProgress { last_tool: .Some("Read(a.rs)"), latest_output: .None })
+    t.set_tasks([doing])
+    check_refresh(mut list, t)
+    t.push_command_failure("/x", "no")
+    check_refresh(mut list, t)
+    t.mark_stop_requested(RUN)
+    status(mut t, "cancelled")?
+    check_refresh(mut list, t)
+    let messages: Vec<str> = [
+        msg("m1", 1, "user", RUN, "go", ",'created_at':${NOW - 100}"),
+        msg("m2", 2, "assistant", RUN, "All good.", ",'created_at':${NOW + 5}"),
+        msg("m3", 3, "user", RUN, "also this", ",'created_at':${NOW + 1}"),
+    ]
+    load(mut t, "[${std.text.join(messages, ",")}]")?
+    check_refresh(mut list, t)
+    t.set_prefix(page("[${msg("s1", 1, "user", "r0", "source", "")}]")?.messages)
+    check_refresh(mut list, t)
+    t.set_hide_before_ms(.Some(NOW))
+    check_refresh(mut list, t)
+    t.set_hide_before_ms(.None)
+    t.set_merges([MergedFork { title: "F", at: NOW, pending: true, messages: [] }])
+    check_refresh(mut list, t)
+    t.set_merges([MergedFork { title: "F", at: NOW, pending: false, messages: [] }])
+    check_refresh(mut list, t)
+    // Every kind of row took part.
+    assert list.rows.len() > 15
+}

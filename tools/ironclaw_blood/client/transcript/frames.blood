@@ -120,8 +120,8 @@ priv fn apply_item(
                 .Some(at) => t.live[at].item is .Question { closed: true, .. }
                 .None => false
             }
-            let item = Live.Question { gate_ref: move gate_ref, form: move form, closed: closed || was_closed }
-            upsert(mut t, key, .Some(no), move item, now_ms)
+            let asked = Live.Question { gate_ref: move gate_ref, form: move form, closed: closed || was_closed }
+            upsert(mut t, key, .Some(no), move asked, now_ms)
         }
         .RunStatus { run_id, status, failure_category, failure_summary, retryable } => {
             // A run this view never saw (a CLI thread opened after its turn

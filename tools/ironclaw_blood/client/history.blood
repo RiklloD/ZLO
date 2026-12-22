@@ -1,0 +1,157 @@
+/// History search across past chats (`GET /history/search`): discover (a query),
+/// scroll (a thread and an anchor message), read (a thread) and browse (nothing).
+/// Results are the signed-in person's own threads. Also reading a thread's
+/// timeline back to a message a search found.
+namespace zlo.client.history
+
+/// What to search for; which fields are set picks the mode.
+@derive(std.Eq)
+pub struct HistorySearchRequest {
+    pub query: Option<str> = .None
+    pub thread_id: Option<str> = .None
+    pub around_message_id: Option<str> = .None
+    pub around_sequence: Option<u64> = .None
+    /// Threads (discover, browse) or messages (read).
+    pub limit: Option<u64> = .None
+    /// Messages on each side of the scroll anchor.
+    pub window: Option<u64> = .None
+    /// Read only: first message sequence to return.
+    pub from_sequence: Option<u64> = .None
+}
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum HistorySearchMode { Discover, Scroll, Read, Browse }
+
+/// Where a thread came from; anything but `Own` ranks below the person's own.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum HistoryThreadOrigin { Own, Automation, Subagent }
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum HistorySearchRole { User, Assistant }
+
+/// A highlighted UTF-8 byte range inside a snippet.
+@derive(std.Json, Copy, Eq, Show)
+pub struct HistoryHighlight { pub start: u64, pub end: u64 }
+
+@derive(std.Json, std.Eq)
+pub struct HistoryHit {
+    pub thread_id: str
+    pub message_id: str
+    pub sequence: u64
+    pub role: zlo.client.Maybe<HistorySearchRole>
+    pub created_at: Option<zlo.client.Stamp>
+    pub snippet: str
+    pub highlights: Vec<HistoryHighlight> = []
+}
+
+@derive(std.Json, std.Eq)
+pub struct HistoryThreadResult {
+    pub thread_id: str
+    pub title: Option<str>
+    pub updated_at: Option<zlo.client.Stamp>
+    pub origin: zlo.client.Maybe<HistoryThreadOrigin>
+    /// The thread this one was forked from, transitively; set when known.
+    pub lineage_root_thread_id: Option<str>
+    /// Other threads of the same lineage collapsed into this group.
+    pub related_thread_ids: Vec<str> = []
+    /// Best first; empty when browsing.
+    pub hits: Vec<HistoryHit> = []
+}
+
+@derive(std.Json, std.Eq)
+pub struct HistorySearchMessage {
+    pub message_id: str
+    pub sequence: u64
+    pub role: zlo.client.Maybe<HistorySearchRole>
+    pub created_at: Option<zlo.client.Stamp>
+    pub text: str
+    pub truncated: bool = false
+}
+
+@derive(std.Json, std.Eq)
+pub struct HistorySearchResponse {
+    pub mode: zlo.client.Maybe<HistorySearchMode>
+    pub query: Option<str>
+    /// Discover and browse.
+    pub threads: Vec<HistoryThreadResult> = []
+    /// Scroll and read: the thread the messages belong to.
+    pub thread: Option<HistoryThreadResult>
+    /// Scroll and read, oldest first.
+    pub messages: Vec<HistorySearchMessage> = []
+    /// Read: the sequence to pass as `from_sequence` for the next page.
+    pub next_from_sequence: Option<u64>
+    /// False while older chats are still being added to the index.
+    pub index_complete: bool
+}
+
+/// The query string for `r`: every set field, percent-encoded.
+priv fn history_query(r: HistorySearchRequest) -> str {
+    let out = ""
+    add_text(mut out, "query", r.query)
+    add_text(mut out, "thread_id", r.thread_id)
+    add_text(mut out, "around_message_id", r.around_message_id)
+    add_number(mut out, "around_sequence", r.around_sequence)
+    add_number(mut out, "limit", r.limit)
+    add_number(mut out, "window", r.window)
+    add_number(mut out, "from_sequence", r.from_sequence)
+    out
+}
+
+priv fn add_text(mut out: str, key: str, value: Option<str>) {
+    let .Some(v) = value else { return }
+    if out.len() > 0 { out.push("&") }
+    out.push("$key=${zlo.client.seg(v)}")
+}
+
+priv fn add_number(mut out: str, key: str, value: Option<u64>) {
+    if value is .Some(n) { add_text(mut out, key, .Some("$n")) }
+}
+
+pub fn search(c: zlo.client.Client, request: HistorySearchRequest) -> HistorySearchResponse
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let query = history_query(request)
+    let mark = if query.is_empty() { "" } else { "?" }
+    c.get<HistorySearchResponse>("${zlo.client.V2}/history/search$mark$query")?
+}
+
+/// Rows asked for per timeline page while looking for a message.
+priv const REVEAL_PAGE: u64 = 500
+/// Pages read before giving up on finding the message.
+priv const REVEAL_MAX_PAGES: u64 = 40
+
+/// Reads timeline pages, newest first, until one holds `message_id`, there are no
+/// older pages, or `max_pages` were read; the pages merge into one (the oldest
+/// page's cursor kept).
+priv fn pages_until(
+    message_id: str, max_pages: u64, fetch: Option<str> -> zlo.client.wire.TimelinePage fails E,
+) -> zlo.client.wire.TimelinePage fails E {
+    let merged = fetch(.None)?
+    for _ in 1..max_pages {
+        if merged.messages.find_index({ m => m.message_id == message_id }).is_some() { break }
+        if merged.next_cursor.is_none() { break }
+        let older = fetch(merged.next_cursor)?
+        let zlo.client.wire.TimelinePage { messages, next_cursor, steer_marks, .. } = move older
+        merged.next_cursor = move next_cursor
+        merged.messages.append_move(move messages)
+        merged.steer_marks.append_move(move steer_marks)
+    }
+    merged
+}
+
+/// One timeline page, older than `cursor` when given.
+pub fn timeline_page(c: zlo.client.Client, thread_id: str, limit: u64, cursor: Option<str>) -> zlo.client.wire.TimelinePage
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let path = "${zlo.client.V2}/threads/${zlo.client.seg(thread_id)}/timeline?limit=$limit"
+    if cursor is .Some(at) { path.push("&cursor=${zlo.client.seg(at)}") }
+    c.get<zlo.client.wire.TimelinePage>(path)?
+}
+
+/// The thread's timeline back to (at least) `message_id`, so a search hit older
+/// than the latest page can be shown.
+pub fn timeline_through(c: zlo.client.Client, thread_id: str, message_id: str) -> zlo.client.wire.TimelinePage
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    pages_until(message_id, REVEAL_MAX_PAGES, { cursor => timeline_page(c, thread_id, REVEAL_PAGE, cursor)? })?
+}

@@ -1,0 +1,46 @@
+namespace zlo.client.history
+
+priv fn page(first: str, second: str, next: str) -> zlo.client.wire.TimelinePage fails { std.json.Bad } {
+    let cursor = if next.is_empty() { "null" } else { "\"$next\"" }
+    let row = r#""thread_id":"t","sequence":1,"kind":"user","status":"finalized","content":"x""#
+    std.json.decode<zlo.client.wire.TimelinePage>("{\"thread\":{\"thread_id\":\"t\"},\"messages\":[{\"message_id\":\"$first\",$row},{\"message_id\":\"$second\",$row}],\"next_cursor\":$cursor}")?
+}
+
+priv fn stored(cursor: Option<str>) -> zlo.client.wire.TimelinePage fails { std.json.Bad } {
+    let at: str = cursor ?? ""
+    if at == "c1" { return page("m3", "m4", "c2")? }
+    if at == "c2" { return page("m1", "m2", "")? }
+    page("m5", "m6", "c1")?
+}
+
+test "older_pages_are_read_until_the_message_is_in" {
+    let asked: u64 = 0
+    let merged = pages_until("m3", 10, { cursor => asked += 1; stored(cursor)? })?
+    let ids: Vec<str> = []
+    for m in merged.messages { ids.push(m.message_id.clone()) }
+    assert ids == ["m5", "m6", "m3", "m4"]
+    // Stops once the message is loaded, with the older page's cursor.
+    assert asked == 2 && (merged.next_cursor ?? "") == "c2"
+    // Missing everywhere: reads to the oldest page and stops.
+    asked = 0
+    let all = pages_until("gone", 10, { cursor => asked += 1; stored(cursor)? })?
+    assert all.messages.len() == 6 && asked == 3
+    // The page budget bounds the reads.
+    asked = 0
+    let some = pages_until("gone", 2, { cursor => asked += 1; stored(cursor)? })?
+    assert some.messages.len() == 4 && asked == 2
+}
+
+test "query_encodes_only_the_set_fields" {
+    let request = HistorySearchRequest { query: .Some("deploy & ship"), thread_id: .Some("t 1"), limit: .Some(5) }
+    assert history_query(request) == "query=deploy%20%26%20ship&thread_id=t%201&limit=5"
+    assert history_query(HistorySearchRequest {}) == ""
+}
+
+test "an answer keeps its hits and what a newer gateway adds" {
+    let r = std.json.decode<HistorySearchResponse>(r#"{"mode":"discover","query":"x","threads":[{"thread_id":"t","title":"T","origin":"martian","hits":[{"thread_id":"t","message_id":"m","sequence":3,"role":"assistant","snippet":"an x here","highlights":[{"start":3,"end":4}]}]}],"index_complete":false}"#)?
+    assert r.mode is .Known(.Discover) && !r.index_complete && r.messages.is_empty()
+    assert r.threads[0].origin.known() is .None
+    let hit = r.threads[0].hits[0]
+    assert hit.snippet[hit.highlights[0].start..hit.highlights[0].end] == "x" && hit.role is .Known(.Assistant)
+}
