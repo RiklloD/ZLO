@@ -31,6 +31,7 @@ pub struct Part {
     pub store: zlo.compose.drafts.Store = zlo.compose.drafts.Store.at("")
     /// Messages on their way out.
     pub flying: Vec<zlo.compose.send.Outbound> = []
+    pub pickers: Vec<zlo.compose.model.Picker> = []
     pub lists: zlo.compose.menu.Lists = zlo.compose.menu.Lists {}
     /// Names openings, submissions and listings.
     pub count: u64 = 0
@@ -38,6 +39,8 @@ pub struct Part {
     pub home: str = ""
     /// The thread whose composer asked for the clipboard.
     pub pasting: str = ""
+    /// Set by a picture of the composer by itself.
+    pub stage: Option<zlo.scenes.compose.Stage> = .None
 }
 
 pub enum Msg {
@@ -52,6 +55,7 @@ pub enum Msg {
     Queue(zlo.compose.queue.Msg)
     Menu(zlo.compose.menu.Msg)
     Files(zlo.compose.files.Msg)
+    Model(zlo.compose.model.Msg)
     SaveDrafts
     DraftsSaved { failed: Vec<str> }
 }
@@ -61,11 +65,16 @@ pub enum Job {
     Queue(zlo.compose.queue.Job)
     Menu(zlo.compose.menu.Job)
     Files(zlo.compose.files.Job)
+    Model(zlo.compose.model.Job)
     WriteDrafts { changes: Vec<zlo.compose.drafts.Change> }
 }
 
 /// The menus and popovers this area opens (`zlo.pop.What`).
-@derive(Eq, Show) pub enum Menu { None }
+@derive(Eq, Show)
+pub enum Menu {
+    /// The model sheet of a picker.
+    Model { slot: str }
+}
 
 /// Which of the boxes is `thread`'s.
 pub fn at(s: zlo.State, thread: str) -> Option<u64> { s.compose.boxes.find_index({ b => b.thread == thread }) }
@@ -92,6 +101,7 @@ pub fn open(mut s: zlo.State, thread: str) {
     }
     s.compose.boxes.push(move b)
     zlo.compose.menu.load(mut s)
+    zlo.compose.model.start(mut s, thread, thread)
     zlo.compose.send.recover(mut s, thread)
     zlo.compose.queue.refresh(mut s, thread)
 }
@@ -101,6 +111,7 @@ pub fn close(mut s: zlo.State, thread: str) {
     if at(s, thread).is_none() { return }
     note(mut s, thread)
     zlo.compose.queue.closed(mut s, thread)
+    zlo.compose.model.stop(mut s, thread)
     s.compose.boxes.retain { b => b.thread != thread }
 }
 
@@ -141,6 +152,15 @@ pub fn send_text(mut s: zlo.State, thread: str, words: str) {
 pub fn focus(mut s: zlo.State, thread: str) {
     let .Some(i) = at(s, thread) else { return }
     if s.compose.boxes[i].card.is_none() { s.compose.boxes[i].wants_keys = true } else { s.focus = .Some(zlo.compose.card.field_id(s.compose.boxes[i].card)) }
+}
+
+/// Opens `what` over the pills of `thread`'s composer, clear of the whole card and in its colours,
+/// or under the pill that was pressed where there is no card.
+fn hang(mut s: zlo.State, thread: str, what: Menu, w: f32, h: f32) {
+    let .Some(i) = at(s, thread) else { return }
+    let card = s.compose.boxes[i].spot
+    let over = ui.Rect.new(card.x + 14.0, card.y - 4.0, 0.0, card.h + 8.0)
+    zlo.pop.open(mut s, zlo.pop.Pop { what: .Compose(what.clone()), at: over, placed: true, side: .Above, w, h, own: true })
 }
 
 fn set_error(mut s: zlo.State, thread: str, why: str) { if at(s, thread) is .Some(i) { s.compose.boxes[i].error = why.clone() } }
@@ -187,6 +207,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Queue(m) => zlo.compose.queue.on(mut s, move m)
         .Menu(m) => zlo.compose.menu.on(mut s, move m)
         .Files(m) => zlo.compose.files.on(mut s, move m)
+        .Model(m) => zlo.compose.model.on(mut s, move m)
         .SaveDrafts => zlo.compose.drafts.save(mut s)
         .DraftsSaved { failed } => {
             s.compose.store.written(failed)
@@ -285,6 +306,7 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
         .Queue(j) => if c is .Some(client) { let _ = zlo.crew.tell(msgs, wake, .Compose(.Queue(zlo.compose.queue.run(move j, client)))) }
         .Menu(j) => zlo.compose.menu.run(move j, c, msgs, wake)
         .Files(j) => zlo.compose.files.run(move j, msgs, wake, cancel)
+        .Model(j) => if c is .Some(client) { let _ = zlo.crew.tell(msgs, wake, .Compose(.Model(zlo.compose.model.run(move j, client)))) }
         .WriteDrafts { changes } => {
             let failed: Vec<str> = []
             for x in changes { zlo.compose.drafts.write(x) catch { std.sys.IoError { .. } => failed.push(x.key.clone()) } }
@@ -297,24 +319,25 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
 pub fn dock(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32) { zlo.compose.card.dock(s, mut v, thread, w) }
 
 /// What hangs over the composers, above the page and under the menus.
-pub fn over(s: zlo.State, mut v: ui.View<zlo.Msg>) { zlo.compose.card.over(s, mut v) }
+pub fn over(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    if s.compose.stage is .Some(at) { zlo.scenes.compose.stage(s, mut v, at) }
+    zlo.compose.card.over(s, mut v)
+}
 
 /// The lines of menu `m`; none for a popover that `body` draws.
 pub fn items(s: zlo.State, m: Menu) -> Vec<zlo.kit.Item> {
     let _ = s.page
-    match m { .None => [] }
+    match m { .Model { .. } => [] }
 }
 
 pub fn picked(mut s: zlo.State, m: Menu, ix: u64) {
     let _ = s.page
     let _ = ix
-    match m { .None => {} }
+    match m { .Model { .. } => {} }
 }
 
 pub fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Menu) {
-    let _ = s.page
-    let _ = v.vp()
-    match m { .None => {} }
+    match m { .Model { slot } => zlo.compose.model_view.draw(s, mut v, slot) }
 }
 
 /// After every turn: finds where each composer's card is, so what hangs from it can be placed.
@@ -331,6 +354,12 @@ pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
         }
         let now = spot ?? ui.Rect.zero()
         if now != s.compose.boxes[i].spot { s.compose.boxes[i].spot = now; again = true }
+        // A model sheet asked for before its card was drawn.
+        if !id.is_none() && s.compose.pickers.any({ p => p.slot == s.compose.boxes[i].thread && p.wanted }) {
+            let thread = s.compose.boxes[i].thread.clone()
+            zlo.compose.model.ask(mut s, thread)
+            again = true
+        }
         if s.compose.boxes[i].wants_keys && !id.is_none() {
             s.compose.boxes[i].wants_keys = false
             s.focus = .Some(zlo.compose.card.field_id(id))

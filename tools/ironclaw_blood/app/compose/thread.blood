@@ -32,6 +32,9 @@ fn settle(mut s: zlo.State, thread: str, id: u64, how: Settled, steer_id: Option
     zlo.chat.refresh(mut s)
 }
 
+/// The thread runs on another engine now: its stream is asked for again.
+fn watch_again(mut s: zlo.State, thread: str) { if is_here(s, thread) { zlo.chat.watch(mut s) } }
+
 /// Reads the stored messages again.
 fn reload(mut s: zlo.State, thread: str) { if is_here(s, thread) { zlo.chat.reload(mut s) } }
 

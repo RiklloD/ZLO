@@ -99,9 +99,14 @@ fn open(mut s: zlo.State, thread_id: str) {
     s.chat.loaded = false
     s.chat.error = ""
     s.chat.live = .Connecting
-    let sub = s.chat.lane.subscribe(thread_id)
-    s.run("chat-stream", .Chat(.Watch { turn: s.chat.turn, sub }))
+    watch(mut s)
     reload(mut s)
+}
+
+/// Follows the open conversation's stream, from its start.
+pub fn watch(mut s: zlo.State) {
+    let sub = s.chat.lane.subscribe(s.chat.thread_id)
+    s.run("chat-stream", .Chat(.Watch { turn: s.chat.turn, sub }))
 }
 
 /// Leaves the open conversation: its stream ends and nothing is shown.
