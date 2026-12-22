@@ -180,9 +180,9 @@ fn approval(source: &str) -> AttentionItem {
         question: "Run git push --force".into(),
         why: None,
         choices: vec![
-            choice("approve_once", "Approve once"),
+            choice("approve_once", "Approve"),
             choice("always_allow", "Always allow"),
-            choice("deny", "Deny"),
+            choice("deny", "Decline"),
         ],
         nova_suggestion: None,
         raised_at: fixtures::NOW - 60_000,

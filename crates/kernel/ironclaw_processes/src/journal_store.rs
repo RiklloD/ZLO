@@ -1479,6 +1479,7 @@ where
                 .filter_map(|snapshot| {
                     Some(ProcessGateRecord {
                         process_id: snapshot.process_id,
+                        process_kind: snapshot.process_kind.clone(),
                         scope: snapshot.scope.clone(),
                         owner_user_id: snapshot.owner_user_id.clone(),
                         suspension: snapshot.suspension.clone()?,

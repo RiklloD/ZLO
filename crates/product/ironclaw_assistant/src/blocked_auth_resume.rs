@@ -650,6 +650,7 @@ mod tests {
         let owner_user_id = UserId::new(owner).expect("owner");
         ProcessGateRecord {
             process_id: ProcessId::from_uuid(run_id.as_uuid()),
+            process_kind: ironclaw_processes::ProcessKind::AgentTurn,
             scope: ResourceScope {
                 tenant_id: TenantId::new(TENANT).expect("tenant"),
                 user_id: owner_user_id.clone(),

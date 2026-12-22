@@ -8,11 +8,11 @@ use ironclaw_processes::{
     JournaledProcessSnapshot, KillProcessRequest, ProcessCheckpointPort, ProcessCheckpointRecord,
     ProcessControlPort, ProcessControlResult, ProcessGateQuery, ProcessGateQuerySource,
     ProcessGateRecord, ProcessInputPort, ProcessInputRecord, ProcessJournalCursor,
-    ProcessJournalPage, ProcessJournalSource, ProcessJournalStoreError, ProcessLeaseRequest,
-    ProcessLifecycleLookupBatchRequest, ProcessLifecycleLookupResult, ProcessLifecycleLookupSource,
-    ProcessRuntimePort, ProcessSnapshotSource, ProcessStateTransitionRequest,
-    ProcessSubmissionPort, ProcessTransitionPort, ProcessTreePort, ProcessTreeReservation,
-    PruneReleasedProcessRequest, RecordProcessCheckpointRequest,
+    ProcessJournalPage, ProcessJournalSource, ProcessJournalStoreError, ProcessKind,
+    ProcessLeaseRequest, ProcessLifecycleLookupBatchRequest, ProcessLifecycleLookupResult,
+    ProcessLifecycleLookupSource, ProcessRuntimePort, ProcessSnapshotSource,
+    ProcessStateTransitionRequest, ProcessSubmissionPort, ProcessTransitionPort, ProcessTreePort,
+    ProcessTreeReservation, PruneReleasedProcessRequest, RecordProcessCheckpointRequest,
     RecoverExpiredProcessLeasesRequest, RecoverExpiredProcessLeasesResponse,
     ReleaseProcessTreeRequest, ReserveProcessTreeRequest, ResumeProcessRequest, StopProcessRequest,
     SubmitProcessAtEdgeRequest, SubmitProcessRequest, SubmitProcessWithCheckpointRequest,
@@ -368,14 +368,20 @@ impl ProcessLifecycleLookupSource for ProcessJournalStoreTurnAdapter {
 impl ProcessGateQuerySource for ProcessJournalStoreTurnAdapter {
     type Error = TurnError;
 
+    /// The turns waiting on a gate, and only those: the call a turn waits for
+    /// is suspended on the same gate as a process of its own, and its id is
+    /// no run's.
     async fn query_process_gates(
         &self,
         request: ProcessGateQuery,
     ) -> Result<Vec<ProcessGateRecord>, Self::Error> {
-        self.runtime
+        let mut records = self
+            .runtime
             .query_process_gates(request)
             .await
-            .map_err(turn_error_from_process_journal_store_error)
+            .map_err(turn_error_from_process_journal_store_error)?;
+        records.retain(|record| record.process_kind == ProcessKind::AgentTurn);
+        Ok(records)
     }
 }
 
@@ -425,5 +431,108 @@ pub fn turn_error_from_process_journal_store_error(error: ProcessJournalStoreErr
         | ProcessJournalStoreError::MigrationRequired => TurnError::Unavailable {
             reason: error.to_string(),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::Utc;
+    use ironclaw_host_api::ids::{InvocationId, ProcessId, TenantId, ThreadId, UserId};
+    use ironclaw_host_api::turn::TurnGateRef;
+    use ironclaw_processes::{
+        ProcessCheckpointRef, ProcessSubmissionPort, ProcessSuspension, ProcessSuspensionKind,
+        ProcessWorkerId,
+    };
+
+    use super::*;
+
+    /// A turn that waits for an approval and the call inside it are both
+    /// suspended on that gate. Whoever answered took the first of the two by
+    /// id: every other time that was the call, and the answer was refused.
+    #[tokio::test]
+    async fn only_the_turn_is_found_waiting_on_a_gate() {
+        let system = crate::test_support::in_memory_agent_turn_process_system();
+        let store = system.store();
+        let scope = ResourceScope {
+            tenant_id: TenantId::new("tenant").unwrap(),
+            user_id: UserId::new("user").unwrap(),
+            agent_id: None,
+            project_id: None,
+            mission_id: None,
+            thread_id: Some(ThreadId::new("thread").unwrap()),
+            invocation_id: InvocationId::new(),
+        };
+        let gate_ref = TurnGateRef::new("gate:approval-1").unwrap();
+        let worker_id = ProcessWorkerId::from_trusted("worker".to_string());
+        // The call's id sorts first.
+        let call = ProcessId::from_uuid(uuid::Uuid::from_u128(1));
+        let turn = ProcessId::from_uuid(uuid::Uuid::from_u128(2));
+        for (process_id, process_kind) in [
+            (call, ProcessKind::CapabilityInvocation),
+            (turn, ProcessKind::AgentTurn),
+        ] {
+            store
+                .submit_process(SubmitProcessRequest {
+                    process_id,
+                    process_kind,
+                    scope: scope.clone(),
+                    exclusive_within_scope: false,
+                    operation_id: None,
+                    owner_user_id: Some(scope.user_id.clone()),
+                    concurrency_class: None,
+                    parent_process_id: None,
+                    root_process_id: None,
+                    spawn_tree_descendant_cap: None,
+                    dependency: None,
+                    checkpoint_ref: None,
+                    input: None,
+                    created_at: Utc::now(),
+                    metadata: serde_json::json!({ "agent_turn": {} }),
+                })
+                .await
+                .unwrap();
+            let claimed = store
+                .claim_next_processes(ClaimProcessesRequest {
+                    worker_id: worker_id.clone(),
+                    scope_filter: Some(scope.clone()),
+                    process_id_filter: Some(process_id),
+                    process_kind_filter: None,
+                    max_processes: 1,
+                })
+                .await
+                .unwrap();
+            store
+                .suspend_process(SuspendProcessRequest {
+                    process_id,
+                    worker_id: claimed[0].worker_id.clone(),
+                    lease_token: claimed[0].lease_token.clone(),
+                    checkpoint_ref: ProcessCheckpointRef::new("checkpoint:gate").unwrap(),
+                    suspension: ProcessSuspension {
+                        kind: ProcessSuspensionKind::Approval,
+                        gate_ref: Some(gate_ref.clone()),
+                        activity_id: None,
+                        credential_requirements: Vec::new(),
+                        detail: None,
+                    },
+                    metadata: None,
+                })
+                .await
+                .unwrap();
+        }
+
+        let adapter = ProcessJournalStoreTurnAdapter::new(store);
+        let waiting = adapter
+            .query_process_gates(ProcessGateQuery {
+                scope,
+                gate_kind: ProcessSuspensionKind::Approval,
+                scope_match: None,
+                owner_user_id: None,
+                gate_ref: Some(gate_ref),
+                include_historical: false,
+            })
+            .await
+            .unwrap();
+        let ids: Vec<_> = waiting.iter().map(|record| record.process_id).collect();
+        assert_eq!(ids, [turn]);
     }
 }

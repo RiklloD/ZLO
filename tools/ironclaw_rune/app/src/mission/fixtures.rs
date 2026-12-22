@@ -508,7 +508,7 @@ pub fn day_busy() -> MissionMap {
                 .iter()
                 .map(|id| AttentionChoice {
                     id: (*id).into(),
-                    label: if *id == "allow" { "Allow" } else { "Deny" }.into(),
+                    label: if *id == "allow" { "Approve" } else { "Decline" }.into(),
                     description: None,
                     recommended: false,
                 })

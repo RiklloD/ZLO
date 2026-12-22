@@ -994,6 +994,9 @@ pub struct ProcessGateQuery {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProcessGateRecord {
     pub process_id: ProcessId,
+    /// Who waits: an agent's turn, or the call inside it. Both are suspended
+    /// on the same gate.
+    pub process_kind: ProcessKind,
     pub scope: ResourceScope,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_user_id: Option<UserId>,

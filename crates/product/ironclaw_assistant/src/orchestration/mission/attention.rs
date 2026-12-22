@@ -160,7 +160,7 @@ pub(super) async fn collect_attention(
                                 choices: vec![
                                     AttentionChoice {
                                         id: "approve_once".into(),
-                                        label: "Approve once".into(),
+                                        label: "Approve".into(),
                                         description: None,
                                         recommended: false,
                                     },
@@ -172,7 +172,7 @@ pub(super) async fn collect_attention(
                                     },
                                     AttentionChoice {
                                         id: "deny".into(),
-                                        label: "Deny".into(),
+                                        label: "Decline".into(),
                                         description: None,
                                         recommended: false,
                                     },
@@ -213,13 +213,13 @@ pub(super) async fn collect_attention(
                             choices: vec![
                                 AttentionChoice {
                                     id: "approve_once".into(),
-                                    label: "Approve once".into(),
+                                    label: "Approve".into(),
                                     description: None,
                                     recommended: false,
                                 },
                                 AttentionChoice {
                                     id: "deny".into(),
-                                    label: "Deny".into(),
+                                    label: "Decline".into(),
                                     description: None,
                                     recommended: false,
                                 },
@@ -424,13 +424,13 @@ pub(super) async fn collect_attention(
             choices: vec![
                 AttentionChoice {
                     id: "allow".into(),
-                    label: "Allow".into(),
+                    label: "Approve".into(),
                     description: None,
                     recommended: false,
                 },
                 AttentionChoice {
                     id: "deny".into(),
-                    label: "Deny".into(),
+                    label: "Decline".into(),
                     description: None,
                     recommended: false,
                 },
