@@ -43,6 +43,10 @@ pub struct Pop {
     pub w: f32 = 220.0
     /// For a popover drawn by `body`: how tall it may want to be.
     pub h: f32 = 0.0
+    /// Between the control and the sheet.
+    pub gap: f32 = 4.0
+    /// The tallest a menu gets before it scrolls; 0 for as tall as the window allows.
+    pub max_h: f32 = 0.0
 }
 
 /// A question that must be answered before something happens that cannot be undone.
@@ -223,8 +227,9 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
 priv fn popped(s: zlo.State, mut v: ui.View<zlo.Msg>, p: Pop) {
     let lines = items(s, p.what)
     let menu = !lines.is_empty()
-    let want = if menu { zlo.kit.menu_height(lines) } else { p.h }
-    let spot = zlo.kit.beside(p.at, p.side, p.at_end, 4.0, p.w, want, v.vp())
+    let full = if menu { zlo.kit.menu_height(lines) } else { p.h }
+    let want = if p.max_h > 0.0 { std.num.min<f32>(full, p.max_h) } else { full }
+    let spot = zlo.kit.beside(p.at, p.side, p.at_end, p.gap, p.w, want, v.vp())
     zlo.kit.popover(mut v, s.l, "pop", spot, .Pop(.Close)) { mut v =>
         if menu {
             v.key(.Down, ui.Mods {}, .Pop(.Step { down: true }))

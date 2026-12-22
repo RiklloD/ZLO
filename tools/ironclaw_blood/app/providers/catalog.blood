@@ -1,0 +1,165 @@
+/// What the engine's provider ids are called and how each connects, and the coding-agent programs
+/// ZLO can drive. The engine says which providers exist.
+namespace zlo.providers.catalog
+
+/// ZLO's own agent loop, as the engine calls it.
+pub const NATIVE: str = "ironclaw"
+
+/// How a provider connects.
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    /// A subscription's sign-in, or an existing login.
+    Account
+    ApiKey
+    /// A server on this computer; no key.
+    Local
+}
+
+pub fn Kind.label(k: Kind) -> str { match k { .Account => "Sign in", .ApiKey => "API key", .Local => "Local" } }
+
+pub fn kind_of(id: str) -> Kind {
+    match id {
+        "openai_codex" | "gemini_oauth" | "github_copilot" | "nearai" => .Account
+        "ollama" | "lmstudio" | "openai_compatible" => .Local
+        _ => .ApiKey
+    }
+}
+
+/// `s` with its first letter in capitals, where that is a plain one.
+fn upper_first(s: str) -> str {
+    if s.is_empty() || s.byte(0) < 'a' || s.byte(0) > 'z' { return s.clone() }
+    "${std.text.from_scalar(std.text.ascii_upper(s.byte(0)).to_u32())}${s[1..]}"
+}
+
+/// The name people know a provider by; an unknown id is written out.
+pub fn display_name(id: str) -> str {
+    match id {
+        "openai_codex" => "ChatGPT plan"
+        "gemini_oauth" => "Gemini (Google login)"
+        "github_copilot" => "GitHub Copilot"
+        "nearai" => "NEAR AI"
+        "openai" => "OpenAI API"
+        "anthropic" => "Anthropic API"
+        "openai_compatible" => "OpenAI-compatible server"
+        "openrouter" => "OpenRouter"
+        "deepseek" => "DeepSeek"
+        "zai" => "Z.AI (GLM)"
+        "sambanova" => "SambaNova"
+        "ionet" => "io.net"
+        "minimax" => "MiniMax"
+        "xai" => "xAI (Grok)"
+        "huggingface" => "Hugging Face"
+        "moonshot" => "Kimi / Moonshot"
+        "dashscope" => "Qwen (DashScope)"
+        "deepinfra" => "DeepInfra"
+        "nebius" => "Nebius Token Factory"
+        "vercel_ai_gateway" => "Vercel AI Gateway"
+        "ollama_cloud" => "Ollama Cloud"
+        "stepfun" => "StepFun"
+        "upstage" => "Upstage Solar"
+        "inception" => "Inception (Mercury)"
+        "gmi" => "GMI Cloud"
+        "kilocode" => "Kilo Code Gateway"
+        "opencode_zen" => "OpenCode Zen"
+        "xiaomi" => "Xiaomi MiMo"
+        "meta" => "Meta Llama API"
+        "lmstudio" => "LM Studio"
+        "bedrock" => "AWS Bedrock"
+        // Coding-agent CLIs, as a background task's model.
+        "claude-cli" => "Claude CLI"
+        "codex" => "Codex CLI"
+        _ => std.text.join([upper_first(w) for w in id.replace("-", "_").split("_") if !w.is_empty()], " ")
+    }
+}
+
+fn numeric(s: str) -> bool {
+    for c in std.bytes.of_str(s) { if !(c >= '0' && c <= '9') && c != '.' { return false } }
+    !s.is_empty()
+}
+
+/// `claude-opus-5-5` as "Claude Opus 5.5".
+pub fn pretty_model(id: str) -> str {
+    let parts = id.split("/")
+    let tail = parts[parts.len() - 1].clone()
+    let out: Vec<str> = []
+    for w in tail.replace("_", "-").split("-") {
+        if w.is_empty() { continue }
+        let n = out.len()
+        if numeric(w) && n > 0 && numeric(out[n - 1]) { out[n - 1] = "${out[n - 1]}.$w" }
+        else if std.text.ascii_lower_str(w) == "gpt" { out.push("GPT") }
+        else { out.push(upper_first(w)) }
+    }
+    if out.is_empty() { id.clone() } else { std.text.join(out, " ") }
+}
+
+/// A coding-agent program ZLO can run threads on: the one list of them, for this page and setup.
+pub struct KnownCli {
+    /// What the engine's runtime ids for it start with (`claude-cli`, `claude-cli-2`).
+    pub runtime: str
+    pub name: str
+    pub blurb: str
+    /// The program its installer puts on the login shell's PATH.
+    pub binary: str
+    /// The vendor's own installer, where there is a public one; empty otherwise.
+    pub install: str = ""
+    /// Signs it in; empty when it has no command for that.
+    pub login: str = ""
+    /// The engine can also find it through an older runtime that has no sign-in command of its own.
+    pub legacy_runtime: bool = false
+}
+
+pub fn known_clis() -> Vec<KnownCli> {
+    [
+        KnownCli {
+            runtime: "claude-cli", name: "Claude Code", blurb: "Anthropic's agent on your Claude Pro or Max plan.", binary: "claude"
+            install: "curl -fsSL https://claude.ai/install.sh | bash", login: "claude auth login"
+        },
+        KnownCli {
+            runtime: "antigravity", name: "Antigravity", blurb: "Google's agent over ACP, on your Google account.", binary: "agy"
+            install: "curl -fsSL https://antigravity.google/cli/install.sh | bash"
+            // Signs in with Google in the browser, then exits. On the engine's own computer the app
+            // runs it itself (`zlo.providers.agy`); this is the command for another computer.
+            login: "agy acp --login", legacy_runtime: true
+        },
+        KnownCli { runtime: "muse", name: "Muse Code", blurb: "Meta's coding agent.", binary: "muse" },
+        KnownCli {
+            runtime: "codex", name: "Codex CLI", blurb: "OpenAI's agent on your ChatGPT plan, in its own harness.", binary: "codex"
+            install: "curl -fsSL https://chatgpt.com/codex/install.sh | sh", login: "codex login"
+        },
+    ]
+}
+
+/// The known program `runtime` belongs to.
+pub fn known_cli(runtime: str) -> Option<KnownCli> {
+    for k in known_clis() { if runtime.starts_with(k.runtime) { return .Some(k.clone()) } }
+    .None
+}
+
+/// The program's name, or `runtime` when it is none of them.
+pub fn cli_name(runtime: str) -> str { if known_cli(runtime) is .Some(k) { k.name.clone() } else { runtime.clone() } }
+
+/// What a found program's row offers next, as a label and a shell command: nothing once signed in;
+/// the vendor's installer when what was found cannot sign in; both when the engine did not say which
+/// it found and it may be that one; else its sign-in.
+pub fn next_steps(known: KnownCli, route: zlo.client.orchestration.RouteProvider) -> Vec<(str, str)> {
+    if route.authenticated { return [] }
+    let out: Vec<(str, str)> = []
+    if route.needs_native_cli() {
+        if !known.install.is_empty() { out.push(("Install", known.install.clone())) }
+        return out
+    }
+    if !known.login.is_empty() { out.push(("Sign in", known.login.clone())) }
+    if route.launch_unknown() && known.legacy_runtime && !known.install.is_empty() { out.push(("Install the CLI", known.install.clone())) }
+    out
+}
+
+/// Whether `r` is one of `known`'s runtimes.
+pub fn KnownCli.owns(known: KnownCli, r: zlo.client.orchestration.RouteProvider) -> bool {
+    r.provider.starts_with(known.runtime) || r.runtime.starts_with(known.runtime)
+}
+
+/// Whether `all` lists `known` as an agent its own program runs, not only an older runtime of it.
+pub fn listed(all: [zlo.client.orchestration.RouteProvider], known: KnownCli) -> bool {
+    for r in all { if known.owns(r) && !(known.legacy_runtime && r.launch is .Some(.Known(.Legacy))) { return true } }
+    false
+}

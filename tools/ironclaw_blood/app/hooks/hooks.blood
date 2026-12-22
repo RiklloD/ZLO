@@ -1,39 +1,122 @@
-/// The Hooks page.
+/// Hooks: the ones a run would install: what each is called, whose it is (which fixes how far it is
+/// trusted), when it runs and whether it is live. Nothing here switches one: the engine reads that
+/// from its environment as it starts.
 namespace zlo.hooks
 
 /// What this area remembers. Lives in `State.hooks`.
 pub struct Part {
-    pub opened: bool = false
+    pub catalog: Option<zlo.client.memory.HookCatalog> = .None
+    pub error: str = ""
 }
 
-pub enum Msg { Opened }
+pub enum Msg {
+    Refresh
+    Read(Result<zlo.client.memory.HookCatalog, zlo.client.Failure>)
+}
 
-pub enum Job { None }
+pub enum Job { Read }
 
 /// The menus and popovers this area opens (`zlo.pop.What`).
 @derive(Eq, Show) pub enum Menu { None }
 
 pub fn on(mut s: zlo.State, move msg: Msg) {
-    match move msg { .Opened => s.hooks.opened = true }
+    match move msg {
+        .Refresh => s.run("hooks", .Hooks(.Read))
+        .Read(got) => match move got {
+            .Ok(catalog) => { s.hooks.catalog = .Some(move catalog); s.hooks.error = "" }
+            .Err(f) => s.hooks.error = f.message.clone()
+        }
+    }
 }
 
-/// Runs on a worker; answers with messages (`zlo.crew.tell`).
 pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
-    let _ = c
     let _ = cancel
-    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+    let .Some(client) = c else { return }
+    match move job {
+        .Read => {
+            let got: Result<zlo.client.memory.HookCatalog, zlo.client.Failure> = try { .Ok(zlo.client.memory.hooks_catalog(client)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Hooks(.Read(move got)))
+        }
+    }
 }
 
 /// One of its pages came to the front.
 pub fn opened(mut s: zlo.State, page: zlo.Page) {
     let _ = page
-    on(mut s, .Opened)
+    on(mut s, .Refresh)
+}
+
+fn source_label(source: zlo.client.Maybe<zlo.client.memory.HookSource>) -> str {
+    match source.known() { .Some(.Builtin) => "Built-in", .Some(.Extension) => "Extension", .Some(.Skill) => "Skill", .Some(.User) => "User", .None => "Other" }
+}
+
+fn trust_label(trust: zlo.client.memory.HookTrustClassView) -> str {
+    match trust { .Builtin => "part of ZLO", .Trusted => "trusted", .Installed => "restricted", .SelfAuthored => "only watches" }
+}
+
+/// When it runs: `after_turn` as "after each turn".
+fn moments(points: [str]) -> str {
+    let out: Vec<str> = []
+    for point in points {
+        let words = point.replace("_", " ").replace(".", " ").replace("capability", "tool")
+        out.push(if words.starts_with("before ") { "before each ${words[7..]}" } else if words.starts_with("after ") { "after each ${words[6..]}" } else { words })
+    }
+    std.text.join(out, ", ")
+}
+
+/// Whether hooks run at all, and where that is set.
+fn switches(on: bool, others: bool) -> str {
+    if !on { "Hooks from plugins and skills are off. To turn them on, start ZLO's backend with HOOKS_ENABLED=true and HOOKS_THIRD_PARTY_ENABLED=true." }
+    else if !others { "Trusted hooks run. To run those of plugins too, start ZLO's backend with HOOKS_THIRD_PARTY_ENABLED=true." }
+    else { "Hooks run, those of plugins too." }
+}
+
+/// What stands under a hook's name. ZLO's own say once that they are its own.
+fn about(h: zlo.client.memory.HookCatalogEntry) -> str {
+    let trust = h.trust_class.known()
+    let meta: Vec<str> = if trust is .Some(.Builtin) { ["Part of ZLO"] } else if trust is .Some(t) { [source_label(h.source), trust_label(t)] } else { [source_label(h.source)] }
+    if !(h.source.known() is .Some(.Builtin)) { if h.owner is .Some(o) { meta.push(o.clone()) } }
+    if !h.points.is_empty() { meta.push("runs ${moments(h.points)}") }
+    std.text.join(meta, " · ")
 }
 
 /// Draws the page that is open, in a main area `w` by `h`.
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
     let _ = h
-    zlo.pages.page(mut v, "hooks", w) { mut v => zlo.pages.header(mut v, s.l, zlo.nav.label(s.page), "", { mut v => zlo.kit.gap_w(mut v, "none", 0.0) }) }
+    let l = s.l
+    zlo.pages.page(mut v, "hooks", w) { mut v =>
+        zlo.pages.header(mut v, l, "Hooks", "Hooks a run installs, where each comes from and whether it is live.", { mut v =>
+            zlo.kit.plain.button(mut v, l, "refresh", zlo.kit.plain.Push.glyph("Refresh", zlo.kit.glyphs.REFRESH_CW), .Hooks(.Refresh))
+        })
+        zlo.kit.plain.notice(mut v, l, "error", s.hooks.error, l.p.danger)
+        match s.hooks.catalog {
+            .None => if s.hooks.error.is_empty() { zlo.kit.plain.spinner(mut v, l, "loading") }
+            .Some(c) => {
+                v.col("switches", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { bottom: 12.0 } }) { mut v =>
+                    zlo.kit.para(mut v, l, "t", switches(c.framework_enabled, c.third_party_enabled), l.sm().tint(l.p.muted))
+                }
+                if c.hooks.is_empty() { zlo.kit.plain.quiet(mut v, l, "No hooks are installed.") } else {
+                    zlo.pages.rows(mut v, l, "hooks") { mut v =>
+                        for i in 0..c.hooks.len() {
+                            if i > 0 { zlo.pages.rule(mut v, l, "rule-$i") }
+                            row(mut v, l, c.hooks[i])
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn row(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, h: zlo.client.memory.HookCatalogEntry) {
+    v.row("hook-${h.id}", ui.Box { w: .Fill, h: .Hug, gap: 16.0, pad: ui.Insets.xy(16.0, 12.0) }) { mut v =>
+        v.col("info", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+            zlo.kit.line_fill(mut v, l, "name", h.name, l.sm().medium())
+            zlo.kit.para(mut v, l, "meta", about(h), l.xs())
+            if h.note is .Some(note) { zlo.kit.para(mut v, l, "note", note, l.xs()) }
+        }
+        zlo.kit.plain.tag(mut v, l, "state", if h.enabled { "On" } else { "Off" }, if h.enabled { .Good } else { .Quiet }, .Some(zlo.pages.block_fill(l.p)))
+    }
 }
 
 /// The lines of menu `m`; none for a popover that `body` draws.
