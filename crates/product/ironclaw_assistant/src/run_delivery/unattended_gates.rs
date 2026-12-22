@@ -103,7 +103,7 @@ fn sign_in_reason(state: &TurnRunState) -> String {
     };
     format!(
         "This scheduled run needs sign-in{target}, and nobody is present to sign in, so the \
-         step was declined. Reconnect it in Settings → Extensions, then run it again."
+         step was declined. Reconnect it in Settings → Plugins (Extensions in the browser), then run it again."
     )
 }
 

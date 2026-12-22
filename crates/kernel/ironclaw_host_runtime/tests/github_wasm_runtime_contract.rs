@@ -1725,7 +1725,7 @@ const HOSTILE_DISPLAY_NAME: &str =
 /// names the extension and the operator fix for the *actual* missing
 /// prerequisite — never `AuthRequired`, and never the other gap's fix:
 /// - no OAuth client for the provider → add the client credentials in
-///   Settings → Extensions;
+///   Settings → Plugins;
 /// - no OAuth callback address on the install (any vendor, including the
 ///   dynamically-registered ones that need no client) → set
 ///   `IRONCLAW_REBORN_WEBUI_BASE_URL`; "add client credentials" would send the
@@ -1743,7 +1743,7 @@ async fn host_runtime_services_unconfigured_oauth_provider_fails_visibly_instead
             must_contain: &[
                 "extension `github` isn't connected",
                 "no OAuth client is configured",
-                "Settings → Extensions",
+                "Settings → Plugins",
             ],
             must_not_contain: &["callback", "IRONCLAW_REBORN_WEBUI_BASE_URL"],
         },
@@ -1892,7 +1892,7 @@ async fn host_runtime_services_auth_gate_nobody_can_act_on_fails_before_parking(
         Case {
             setup: Setup::OAuth { scopes: Vec::new() },
             probe: Ok(Some(CredentialSetupGap::SignInRecipeMissing)),
-            expect_failure_with: Some(&["no sign-in method", "Settings → Extensions"]),
+            expect_failure_with: Some(&["no sign-in method", "Settings → Plugins"]),
         },
         Case {
             setup: Setup::OAuth { scopes: Vec::new() },

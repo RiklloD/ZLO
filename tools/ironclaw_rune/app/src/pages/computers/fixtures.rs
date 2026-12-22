@@ -364,3 +364,25 @@ pub fn synced(s: &mut State, restart: bool) {
         .set_fixture(STUDIO, Phase::Matches, waiting);
     s.prefs.config_sync_off = vec![MINI.into()];
 }
+
+/// Both connected, and the last pass left a few things for the person:
+/// all of them listed.
+pub fn synced_with_notes(s: &mut State) {
+    use crate::remote::config_sync::Phase;
+    use zlo_client::config_sync::SyncReport;
+    both_connected(s);
+    let report = SyncReport {
+        warnings: [
+            "GitHub is not on Studio yet: install it there, in Settings → Plugins, to use it on both",
+            "provider local-llm points at the computer it runs on (localhost); set it up here",
+            "routine “Morning digest” arrived paused on Studio: resume it there only if Studio should run it",
+        ]
+        .map(String::from)
+        .to_vec(),
+        ..SyncReport::default()
+    };
+    s.remote
+        .config_sync
+        .set_fixture(STUDIO, Phase::Synced(report), &[]);
+    s.remote.page.sync_notes = Some(STUDIO.into());
+}

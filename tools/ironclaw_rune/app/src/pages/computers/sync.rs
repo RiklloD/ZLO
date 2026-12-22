@@ -77,12 +77,46 @@ pub(super) fn line(s: &State, k: &Kit, key: &str, label: &str) -> Option<El> {
         SyncTone::Warn => p.warning,
         SyncTone::Bad => p.danger,
     };
+    let open = s.remote.page.sync_notes.as_deref() == Some(key);
+    let said = if line.notes.is_empty() {
+        styled(line.text, xs(), ink).wrap().grow(1.).min_w(0.)
+    } else {
+        let count = line.notes.len();
+        let target = key.to_string();
+        row()
+            .key(format!("sync-notes-toggle-{key}"))
+            .role("button")
+            .label(format!("Settings synced with {label}, {count} notes"))
+            .grow(1.)
+            .min_w(0.)
+            .gap(6.)
+            .py(4.)
+            .center_y()
+            .on_press(move |s: &mut State| {
+                let shown = &mut s.remote.page.sync_notes;
+                *shown = (shown.as_deref() != Some(&target)).then(|| target.clone());
+            })
+            .child(styled(
+                format!("Settings synced, with {count} notes"),
+                xs(),
+                ink,
+            ))
+            .child(glyph(
+                if open {
+                    &crate::icons::CHEVRON_DOWN
+                } else {
+                    &crate::icons::CHEVRON_RIGHT
+                },
+                12.,
+                ink,
+            ))
+    };
     let mut out = row()
         .w_full()
         .gap(10.)
         .center_y()
         .key(format!("sync-{key}"))
-        .child(styled(line.text, xs(), ink).wrap().grow(1.).min_w(0.));
+        .child(said);
     if line.can_sync {
         let target = key.to_string();
         out = out.child(press_button(
@@ -97,13 +131,41 @@ pub(super) fn line(s: &State, k: &Kit, key: &str, label: &str) -> Option<El> {
     }
     let target = key.to_string();
     let on = line.on;
-    Some(out.child(switch(
+    let head = out.child(switch(
         k,
         on,
         false,
         &format!("Sync settings with {label}"),
         move |s: &mut State| config_sync::set_enabled(s, &target, !on),
-    )))
+    ));
+    if !open || line.notes.is_empty() {
+        return Some(head);
+    }
+    let notes = line.notes.iter().enumerate().map(|(at, note)| {
+        row()
+            .key(format!("sync-note-{key}-{at}"))
+            .w_full()
+            .gap(8.)
+            .child(styled("·", xs(), p.text_faint))
+            .child(
+                styled(note.clone(), xs(), p.text_muted)
+                    .wrap()
+                    .grow(1.)
+                    .min_w(0.)
+                    .selectable(true),
+            )
+    });
+    Some(
+        col().w_full().gap(6.).child(head).child(
+            col()
+                .key(format!("sync-notes-{key}"))
+                .transition(crate::design::motion::reveal())
+                .w_full()
+                .gap(4.)
+                .pb(4.)
+                .children(notes),
+        ),
+    )
 }
 
 /// What the Agents section of one computer's card shows.

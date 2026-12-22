@@ -8,7 +8,7 @@
 //! Installed extensions are each computer's own (what runs there, with
 //! that computer's sign-ins): one installed on the other computer is only
 //! named in the status as available to install here (Settings →
-//! Extensions). No token, OAuth grant or bearer secret is read or carried.
+//! Plugins). No token, OAuth grant or bearer secret is read or carried.
 //!
 //! - `mcp_servers`: one item per registered server, keyed by its id, with
 //!   its name, address and how it signs in. A server registered on one
@@ -231,7 +231,7 @@ impl ConfigSyncDomainHandler for McpServersDomainHandler {
                     Ok(_) => {
                         applied += 1;
                         warnings.push(format!(
-                            "MCP server “{name}” was added to {}: install it in Settings → Extensions there to use it",
+                            "MCP server “{name}” was added to {}: install it there, in Settings → Plugins, to use it",
                             ctx.here
                         ));
                     }
@@ -350,7 +350,7 @@ impl ConfigSyncDomainHandler for ExtensionsDomainHandler {
             .map(|(key, value)| {
                 let name = value.get("name").and_then(Value::as_str).unwrap_or(key);
                 format!(
-                    "{name} is installed on the other computer: install it on {} in Settings → Extensions to use it here",
+                    "{name} is not on {} yet: install it there, in Settings → Plugins, to use it on both",
                     ctx.here
                 )
             })

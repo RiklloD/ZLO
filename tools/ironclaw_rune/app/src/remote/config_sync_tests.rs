@@ -203,7 +203,7 @@ fn matching_computers_exchange_two_reads_and_nothing_else() {
     let line = config_sync::line(&s, "env-b", "Box B").expect("line");
     assert_eq!(
         line.text,
-        "In sync with Box B. Sign in to coding CLIs and extensions, and connect channels, on each computer"
+        "In sync with Box B. Sign in to coding CLIs and plugins, and connect channels, on each computer"
     );
     assert_eq!(line.tone, config_sync::Tone::Good);
 
@@ -393,7 +393,7 @@ fn memory_goes_there_and_comes_back_and_a_settled_difference_is_not_carried_agai
     assert_eq!(gw_a.requests_to("/config-sync/apply"), 1);
     assert_eq!(
         text(&s),
-        "In sync with Box B. Sign in to coding CLIs and extensions, and connect channels, on each computer"
+        "In sync with Box B. Sign in to coding CLIs and plugins, and connect channels, on each computer"
     );
 
     // Nothing was written and the hashes still differ (one side keeps a
@@ -437,7 +437,7 @@ fn a_pass_on_a_replaced_connection_is_stopped_and_its_reply_dropped() {
     // Only the new pass's reply was taken.
     assert_eq!(
         text(&s),
-        "In sync with Box B. Sign in to coding CLIs and extensions, and connect channels, on each computer"
+        "In sync with Box B. Sign in to coding CLIs and plugins, and connect channels, on each computer"
     );
     assert!(s.remote.config_sync.rows["env-b"].running.is_none());
 }
@@ -461,6 +461,26 @@ fn a_removal_names_the_computers_it_reaches() {
     );
     s.prefs.config_sync_off.push(studio);
     assert_eq!(removed_there_too(&s), None, "sync with it is off");
+}
+
+/// Several things to say: the line names the first, and all of them can be
+/// read. One alone is said in full.
+#[test]
+fn every_note_of_a_pass_can_be_read() {
+    let mut s = crate::chat::fixtures::test_state();
+    crate::pages::computers::fixtures::synced_with_notes(&mut s);
+    let studio = saved_named(&s, "Studio");
+    let said = config_sync::line(&s, &studio, "Studio").expect("line");
+    assert!(said.text.ends_with("(and 2 more)"), "{}", said.text);
+    assert_eq!(said.notes.len(), 3);
+    assert!(said.notes[2].contains("Morning digest"));
+    if let Some(row) = s.remote.config_sync.rows.get_mut(&studio)
+        && let Phase::Synced(report) = &mut row.phase
+    {
+        report.warnings.truncate(1);
+    }
+    let said = config_sync::line(&s, &studio, "Studio").expect("line");
+    assert!(said.notes.is_empty() && said.text.contains("GitHub"));
 }
 
 fn saved_named(s: &State, label: &str) -> String {

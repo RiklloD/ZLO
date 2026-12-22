@@ -141,6 +141,13 @@ pub const SCENES: &[Scene] = &[
             crate::pages::computers::fixtures::linked,
         )
     }),
+    ("computers-sync-notes", |s| {
+        page_with(
+            s,
+            Page::Computers,
+            crate::pages::computers::fixtures::synced_with_notes,
+        )
+    }),
     ("computers-linked-pairing", |s| {
         page_with(s, Page::Computers, |s| {
             crate::pages::computers::fixtures::linked(s);

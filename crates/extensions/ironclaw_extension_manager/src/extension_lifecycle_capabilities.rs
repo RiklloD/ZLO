@@ -708,7 +708,7 @@ fn with_toolless_hosted_mcp_guidance(
         .map_or("This extension", |package_ref| package_ref.id.as_str());
     let guidance = format!(
         "{extension} is installed, but its server is offering no tools right now, so there is \
-         nothing to call yet. Tell the user to reconnect it in Settings → Extensions (or check \
+         nothing to call yet. Tell the user to reconnect it in Settings → Plugins (Extensions in the browser) (or check \
          that the server is up), then try again; searching again or reinstalling will not change \
          this."
     );
@@ -929,7 +929,7 @@ mod tests {
             toolless
                 .message
                 .as_deref()
-                .is_some_and(|message| message.contains("Settings → Extensions")),
+                .is_some_and(|message| message.contains("Settings → Plugins")),
             "a hosted-MCP discovery miss tells the model the fix: {toolless:?}"
         );
         assert!(
@@ -1867,7 +1867,7 @@ mod tests {
         assert!(
             message.contains("mcp-calendar")
                 && message.contains("no tools")
-                && message.contains("Settings → Extensions"),
+                && message.contains("Settings → Plugins"),
             "the model must learn the extension is installed but toolless, and the fix: {installed}"
         );
         assert_eq!(

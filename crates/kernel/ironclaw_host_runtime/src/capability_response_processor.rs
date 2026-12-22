@@ -310,7 +310,7 @@ fn provider_not_configured_failure(
                 "The {extension} isn't connected: no OAuth client is configured on this install \
                  for its sign-in provider, so no sign-in link can be offered. Tell the user an \
                  administrator must add the OAuth client credentials for this extension in \
-                 Settings → Extensions, then try again. {RETRY_FAILS}"
+                 Settings → Plugins (Extensions in the browser), then try again. {RETRY_FAILS}"
             ),
             "extension is not connected because this install has no OAuth client configured for it",
         ),
@@ -328,7 +328,7 @@ fn provider_not_configured_failure(
             format!(
                 "The {extension} isn't connected: this install has no sign-in method for its \
                  provider (no sign-in recipe is available for it), so no sign-in link can be \
-                 offered. Tell the user an administrator should check in Settings → Extensions \
+                 offered. Tell the user an administrator should check in Settings → Plugins (Extensions in the browser) \
                  that the extension is installed and enabled, reinstalling it if needed, then \
                  try again. {RETRY_FAILS}"
             ),
@@ -338,7 +338,7 @@ fn provider_not_configured_failure(
             format!(
                 "The {extension} isn't connected: its sign-in recipe is not a usable OAuth \
                  sign-in, so no sign-in link can be offered. Tell the user an administrator must \
-                 update or reinstall the extension in Settings → Extensions, then try again. \
+                 update or reinstall the extension in Settings → Plugins (Extensions in the browser), then try again. \
                  {RETRY_FAILS}"
             ),
             "extension is not connected because its sign-in recipe is not usable",
@@ -348,7 +348,7 @@ fn provider_not_configured_failure(
                 "The {extension} isn't connected: it links accounts by pairing, and pairing is \
                  not available for it on this install, so no pairing code can be offered. Tell \
                  the user an administrator must install and activate the extension's channel in \
-                 Settings → Extensions, then try again. {RETRY_FAILS}"
+                 Settings → Plugins (Extensions in the browser), then try again. {RETRY_FAILS}"
             ),
             "extension is not connected because account pairing is not available for it",
         ),
@@ -365,7 +365,7 @@ fn provider_not_configured_failure(
             format!(
                 "The {extension} isn't connected: it asks for a kind of sign-in this version no \
                  longer supports, so no sign-in can be offered. Tell the user an administrator \
-                 must update or reinstall the extension in Settings → Extensions, then try \
+                 must update or reinstall the extension in Settings → Plugins (Extensions in the browser), then try \
                  again. {RETRY_FAILS}"
             ),
             "extension is not connected because it asks for a sign-in kind this version no longer supports",
@@ -375,7 +375,7 @@ fn provider_not_configured_failure(
                 "The {extension} reported that the request needs sign-in, but it declares no \
                  credential this install could ask the user for, so no sign-in can be offered. \
                  Tell the user an administrator must configure the extension's credentials in \
-                 Settings → Extensions (or update the extension so it declares them), then try \
+                 Settings → Plugins, or update the extension so it declares them, then try \
                  again. {RETRY_FAILS}"
             ),
             "extension asked for sign-in but declares no credential to sign in with",

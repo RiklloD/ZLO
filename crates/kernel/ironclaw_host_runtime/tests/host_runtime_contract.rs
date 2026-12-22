@@ -838,7 +838,7 @@ async fn default_runtime_auth_required_for_several_tokens_fails_before_parking()
     };
     assert!(
         text.as_ref().contains("several credentials")
-            && text.as_ref().contains("Settings → Extensions"),
+            && text.as_ref().contains("Settings → Plugins"),
         "remediation must send the user to the extension's setup: {}",
         text.as_ref()
     );

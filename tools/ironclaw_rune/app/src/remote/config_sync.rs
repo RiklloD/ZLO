@@ -454,6 +454,9 @@ pub enum Tone {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Line {
     pub text: String,
+    /// Everything the last pass had to say, when that is more than
+    /// [`Self::text`] has room for (it then names the first).
+    pub notes: Vec<String>,
     pub tone: Tone,
     pub on: bool,
     /// "Sync now" is offered.
@@ -471,6 +474,7 @@ pub fn line(s: &State, key: &str, label: &str) -> Option<Line> {
     if !on {
         return Some(Line {
             text: format!("Settings sync with {label} is off"),
+            notes: Vec::new(),
             tone: Tone::Quiet,
             on,
             can_sync: false,
@@ -484,6 +488,7 @@ pub fn line(s: &State, key: &str, label: &str) -> Option<Line> {
     if !source_ready {
         return Some(Line {
             text: "Settings sync needs ZLO's backend running on this computer".into(),
+            notes: Vec::new(),
             tone: Tone::Quiet,
             on,
             can_sync: false,
@@ -555,14 +560,24 @@ pub fn line(s: &State, key: &str, label: &str) -> Option<Line> {
             // said where all is well.
             Some(Phase::Matches | Phase::Synced(_)) => (
                 format!(
-                    "In sync with {label}. Sign in to coding CLIs and extensions, and connect channels, on each computer"
+                    "In sync with {label}. Sign in to coding CLIs and plugins, and connect channels, on each computer"
                 ),
                 Tone::Good,
             ),
         }
     };
+    let notes = match row.map(|r| &r.phase) {
+        Some(Phase::Synced(report)) if !running && report.through_main.is_none() => report
+            .skipped
+            .iter()
+            .map(|(domain, why)| format!("{}: {why}", domain_name(*domain)))
+            .chain(report.warnings.iter().cloned())
+            .collect(),
+        _ => Vec::new(),
+    };
     Some(Line {
         text,
+        notes: if notes.len() > 1 { notes } else { Vec::new() },
         tone,
         on,
         can_sync: !running,

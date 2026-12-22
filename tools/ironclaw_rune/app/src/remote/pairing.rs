@@ -146,6 +146,8 @@ pub struct PageState {
     pub remote_access: RemoteAccess,
     /// Expand secondary manual pairing (link/code & SSH) when desired.
     pub manual_open: bool,
+    /// The computer whose sync notes are listed in full.
+    pub sync_notes: Option<String>,
     /// Active tab inside "Other ways" (Link/code vs SSH).
     pub add_via: AddVia,
     /// The person's own choice for the pairing QR/code panel; `None`

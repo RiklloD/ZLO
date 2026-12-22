@@ -4550,7 +4550,7 @@ async fn triggered_run_gates_are_declined_with_a_reason_instead_of_prompting() {
     };
     assert!(
         reason.as_str().contains("needs sign-in to gmail")
-            && reason.as_str().contains("Settings → Extensions"),
+            && reason.as_str().contains("Settings → Plugins"),
         "{reason:?}"
     );
 
