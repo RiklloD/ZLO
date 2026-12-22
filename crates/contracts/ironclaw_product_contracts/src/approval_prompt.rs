@@ -77,6 +77,7 @@ pub fn approval_prompt_lookup_scope(
 }
 
 const CHANGE_THIS: &str = "Change this file?";
+const WRITE_THIS: &str = "Write this file?";
 
 /// What an approval asks the person: the question, and exactly what a yes
 /// lets through. One wording for every surface that asks it (the thread, the
@@ -116,8 +117,9 @@ impl ApprovalAsk {
             "shell" | "bash" | "exec" | "exec command" | "run command" | "local shell" if shown => {
                 "Run this command?".to_string()
             }
-            "write file" | "write" | "edit" | "multiedit" | "multi edit" | "notebookedit"
-            | "apply patch" | "file change"
+            "write file" | "write" if shown => WRITE_THIS.to_string(),
+            "edit" | "multiedit" | "multi edit" | "notebookedit" | "apply patch"
+            | "file change"
                 if shown =>
             {
                 CHANGE_THIS.to_string()
@@ -144,7 +146,7 @@ impl ApprovalAsk {
         };
         // A file's name, an empty line, and what would change in it.
         let (exactly, change) = match exactly.as_deref().and_then(|e| e.split_once("\n\n")) {
-            Some((file, change)) if question == CHANGE_THIS => {
+            Some((file, change)) if question == CHANGE_THIS || question == WRITE_THIS => {
                 (Some(file.to_string()), Some(change.to_string()))
             }
             _ => (exactly, None),
@@ -352,7 +354,8 @@ mod tests {
         for (tool, exactly, question) in [
             ("builtin.shell", Some("git push"), "Run this command?"),
             ("Bash", Some("ls\nrm x"), "Run this command?"),
-            ("builtin.write_file", Some("notes.md"), "Change this file?"),
+            ("builtin.write_file", Some("notes.md"), "Write this file?"),
+            ("Edit", Some("notes.md"), "Change this file?"),
             ("WebFetch", Some("https://zlo.ch"), "Open this address?"),
             ("builtin.shell", None, "Use shell?"),
             ("builtin.t3_delegate", None, "Hand a task to a helper?"),

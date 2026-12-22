@@ -824,7 +824,7 @@ fn render_gate(s: &State, chat: &ChatState, g: Gate<'_>, k: &Kit) -> El {
     // A file's name, and under it what would change in it.
     let whole = g.body.as_deref().unwrap_or_default();
     let (body, change) = match whole.split_once("\n\n") {
-        Some((file, change)) if g.headline == "Change this file?" => (file, Some(change)),
+        Some((file, change)) if g.headline.ends_with(" this file?") => (file, Some(change)),
         _ => (whole, None),
     };
     if !body.is_empty() {

@@ -59,7 +59,16 @@ fn font() -> rune::TextStyle {
     optics::small().mono()
 }
 
-/// How tall [`view`] stands.
+fn said(words: &str, ink: rune::Color) -> El {
+    // An empty line keeps its height.
+    let words = match words {
+        "" => " ".to_string(),
+        words => words.replace('\t', TAB),
+    };
+    text(words).font(font()).color(ink)
+}
+
+/// How tall [`view`] stands in the garden, where each line is one.
 pub fn height(change: &str, most: usize) -> f32 {
     let (all, more) = lines(change, most);
     (all.len() + usize::from(more > 0)) as f32 * font().line_height + 2. * PAD
@@ -86,18 +95,12 @@ pub fn view(s: &State, change: &str, width: f32, most: usize) -> El {
             .w_full()
             .gap(9.)
             .child(text(mark).font(font()).color(p.text_faint).nowrap())
-            .child(
-                el().grow(1.).min_w(0.).child(
-                    // An empty line keeps its height.
-                    text(match line.words {
-                        "" => " ".to_string(),
-                        words => words.replace('\t', TAB),
-                    })
-                    .font(font())
-                    .color(ink)
-                    .truncate(),
-                ),
-            )
+            .child(el().grow(1.).min_w(0.).child(if most > FEW {
+                // Where there is room, all of it is read.
+                said(line.words, ink).w_full().wrap_anywhere().max_lines(4)
+            } else {
+                said(line.words, ink).truncate()
+            }))
     });
     let rest = match more {
         0 => None,
@@ -114,9 +117,11 @@ pub fn view(s: &State, change: &str, width: f32, most: usize) -> El {
         .label("What would change")
         .children(each)
         .children(rest.map(|words| {
+            // Under the words, not under the signs before them.
             text(words)
                 .font(optics::small().lh(font().line_height))
                 .color(p.text_muted)
+                .ml(16.)
         }))
 }
 
