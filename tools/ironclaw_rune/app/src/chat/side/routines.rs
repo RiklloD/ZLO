@@ -353,7 +353,7 @@ pub(super) fn view(s: &State, k: &Kit) -> El {
     if state.scheduler_off {
         out = out.child(ui::error_line(
             s,
-            "Scheduling is off on this gateway, so routines will not fire on their own.",
+            "Schedules are off on this computer, so routines do not start by themselves.",
         ));
     }
     out = out.children(schedule_rows);

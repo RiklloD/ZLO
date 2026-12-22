@@ -378,11 +378,11 @@ pub fn stage_into(
     let image_name = format!("{stem}{IMAGE_SUFFIX}");
     let image_mime = attachments::mime_for(&image_name, limits)
         .or_else(|| attachments::mime_for("a.jpeg", limits))
-        .ok_or("This gateway does not accept JPEG pictures.")?;
+        .ok_or("ZLO's engine takes no JPEG pictures here.")?;
     let text_name = format!("{stem}{TEXT_SUFFIX}");
     let text_mime = attachments::mime_for(&text_name, limits)
         .or_else(|| attachments::mime_for("a.md", limits))
-        .ok_or("This gateway accepts no text attachments.")?;
+        .ok_or("ZLO's engine takes no text files here.")?;
     let image = StagedFile::from_bytes(image_name.clone(), image_mime, snap.jpeg.clone());
     let text = StagedFile::from_bytes(text_name, text_mime, snap.text(&image_name).into_bytes());
     attachments::check(&image, staged, limits)?;

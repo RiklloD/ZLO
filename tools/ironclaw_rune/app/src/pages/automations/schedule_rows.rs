@@ -216,7 +216,7 @@ fn render_webhook(st: &State, k: &Kit, s: &ScheduleInfo) -> El {
     let url = revealed
         .and_then(|r| r.webhook_url.clone())
         .or_else(|| s.webhook_url_masked.clone())
-        .unwrap_or_else(|| "URL appears once the gateway is listening".into());
+        .unwrap_or_else(|| "The address shows once ZLO's engine is running".into());
     let secret_text = revealed
         .and_then(|r| r.signature.as_ref())
         .map(|sig| sig.secret.clone())

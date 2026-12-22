@@ -114,7 +114,7 @@ impl crate::Client {
         let mime_type = mime_for(&filename, limits)
             .or_else(|| mime_for("a.txt", limits))
             .ok_or_else(|| {
-                crate::ClientError::Decode("This gateway accepts no text attachments.".into())
+                crate::ClientError::Decode("ZLO's engine takes no text files here.".into())
             })?;
         Ok(StagedFile::from_bytes(
             filename,

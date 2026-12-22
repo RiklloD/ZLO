@@ -335,7 +335,7 @@ fn failed(s: &State, p: &Palette, k: &Kit, message: &str, retry_in: Option<u64>)
                 // reach: open the files instead.
                 rune_kit::Button::new("Logs")
                     .icon(&icons::FILE)
-                    .help("Open the app and gateway logs in Console")
+                    .help("Open the logs of the app and its engine in Console")
                     .on_press(|s: &mut State| crate::logs::open_files(s))
                     .build(k),
             ),

@@ -570,7 +570,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>) -> El {
     if !this.scheduler_enabled {
         body = body.child(
             notice_line(
-                "Scheduling is off on this gateway, so schedules will not fire. Run now still works.",
+                "Schedules are off on this computer, so nothing starts by itself. Run now still works.",
                 p.warning,
             )
             .key("scheduler-off"),

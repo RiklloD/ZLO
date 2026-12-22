@@ -509,7 +509,9 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El
     body = body.child(section_title(p, "Services", 0.));
     body = body.child(match &ks.keys {
         None => spinner(k).key("keys-loading").transition(motion::fade()),
-        Some(keys) if keys.is_empty() => empty_state(p, "This gateway has no service keys."),
+        Some(keys) if keys.is_empty() => {
+            empty_state(p, "There are no service keys on this computer.")
+        }
         Some(keys) => rows_card(p, keys.iter().map(|key| service_row(s, k, key)))
             .key("keys-services")
             .transition(motion::fade()),

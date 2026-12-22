@@ -256,7 +256,7 @@ pub(crate) fn send_running(
 pub(crate) fn send_blocked(s: &State, id: &str) -> Option<&'static str> {
     let c = chat_ref(s, id)?;
     if c.channel.is_none() {
-        return Some("This gateway has no chat channel configured.");
+        return Some("ZLO's engine is not set up to take messages from this app.");
     }
     if c.orchestration.stop_guard() {
         return Some("");
@@ -332,12 +332,16 @@ pub(crate) fn deliver(
 ) {
     let Some(c) = chat_for(s, id) else { return };
     let Some(channel) = c.channel.clone() else {
-        refuse_voice(s, voice, "This gateway has no chat channel configured.");
+        refuse_voice(
+            s,
+            voice,
+            "ZLO's engine is not set up to take messages from this app.",
+        );
         rescue(
             s,
             id,
             draft,
-            "This gateway has no chat channel configured.".into(),
+            "ZLO's engine is not set up to take messages from this app.".into(),
         );
         return;
     };
