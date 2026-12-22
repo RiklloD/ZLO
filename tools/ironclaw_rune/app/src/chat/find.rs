@@ -423,13 +423,13 @@ pub(crate) fn bar(s: &State, chat: &ChatState, k: &Kit) -> Option<El> {
         .child(arrow(
             "find-prev",
             &icons::CHEVRON_UP,
-            "Previous (⇧Return)",
+            zlo_client::mac_or!("Previous  ⇧↩", "Previous  Shift+Enter"),
             false,
         ))
         .child(arrow(
             "find-next",
             &icons::CHEVRON_DOWN,
-            "Next (Return)",
+            zlo_client::mac_or!("Next  ↩", "Next  Enter"),
             true,
         ))
         .child(close_btn);

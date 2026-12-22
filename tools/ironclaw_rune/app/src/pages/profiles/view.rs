@@ -43,7 +43,7 @@ fn render_row(s: &State, k: &Kit, p_info: &ProfileInfo) -> El {
         .last_used_at
         .and_then(chrono::DateTime::from_timestamp_millis)
     {
-        meta.push(format!("used {}", jobs::when(at)));
+        meta.push(format!("used {}", jobs::ago(at)));
     }
     let mut name_row = row().gap(8.0).center_y().child(
         styled(p_info.settings.display_name.clone(), sm_medium(), p.text)
@@ -282,7 +282,10 @@ fn render_editor(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         p,
         "row-section",
         "Section",
-        Some("A tab in the New thread picker. Pick one, or type a new name and press Return."),
+        Some(zlo_client::mac_or!(
+            "A tab in the New thread picker. Pick one, or type a new name and press Return.",
+            "A tab in the New thread picker. Pick one, or type a new name and press Enter."
+        )),
         section_field(s, k),
     ));
 
