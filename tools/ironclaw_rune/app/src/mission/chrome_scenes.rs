@@ -230,6 +230,7 @@ pub fn change(s: &mut State) {
     }
     if let Some(reading) = &mut s.mission.reading {
         reading.page = super::changes::page_of(CHANGE, false);
+        reading.loose = true;
     }
     s.mission.rig.still();
 }

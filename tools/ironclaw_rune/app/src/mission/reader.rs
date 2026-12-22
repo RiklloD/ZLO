@@ -24,6 +24,8 @@ pub struct Reading {
     /// Its project's sheet was brought along for the field to answer in, and
     /// goes with it.
     brought: bool,
+    /// Files of the change that is read are in no commit yet.
+    pub(super) loose: bool,
 }
 
 /// What is being read.
@@ -98,6 +100,7 @@ pub(super) fn show(s: &mut State, thread: &str, subject: Subject, tx: &mut Tx) {
         subject,
         page: Page::Loading,
         brought,
+        loose: false,
     });
 }
 
@@ -329,27 +332,27 @@ pub(super) fn view(s: &State, k: &Kit) -> Option<Face> {
     let foot = match &reading.subject {
         Subject::File(file) => {
             let (thread, file) = (reading.thread.clone(), file.clone());
-            Some(word(s, "mc-read-app", "Open in its app").on_press(
+            vec![word(s, "mc-read-app", "Open in its app").on_press(
                 move |s: &mut State, tx: &mut Tx| made::open_in_app(s, &thread, &file, tx),
-            ))
+            )]
         }
-        Subject::Change(change) => changes::act(s, &reading.thread, *change),
+        Subject::Change(change) => changes::acts(s, reading, *change),
     };
     // What is wrong with it is said where it is seen.
     let behind = s.mission.sheet.as_ref().and_then(|x| x.thread.as_deref());
     let field = (behind == Some(reading.thread.as_str()))
         .then(|| sheet::field(s, "What should be different?"))
         .flatten();
-    let foot = (field.is_some() || foot.is_some()).then(|| {
+    let foot = (field.is_some() || !foot.is_empty()).then(|| {
         col()
             .key("mc-read-foot")
             .w_full()
             .px(GUTTER)
             .pt(10.)
-            .pb(if foot.is_some() { 12. } else { 16. })
+            .pb(if foot.is_empty() { 16. } else { 12. })
             .gap(8.)
             .children(field)
-            .children(foot.map(|word| row().mx(-WORD_PAD).child(word)))
+            .children((!foot.is_empty()).then(|| row().mx(-WORD_PAD).children(foot)))
     });
     let content = col()
         .key("mc-read")

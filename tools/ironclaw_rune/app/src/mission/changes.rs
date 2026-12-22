@@ -7,7 +7,7 @@ use rune::{Cursor, El, TextStyle, Tx, col, icon, row, text};
 use rune_kit::Kit;
 use rune_kit::diff::{DiffLook, DiffMode, DiffState, DiffView, LineRange, Side};
 use zlo_client::mission::{CodeChange, MapProject, MapProjectState};
-use zlo_client::repo_calls::{GitDiffScope, ThreadGitAction};
+use zlo_client::repo_calls::{GitDiffScope, GitStatusView, ThreadGitAction};
 
 use super::model::NodeId;
 use super::reader::{self, Page, Subject};
@@ -137,9 +137,20 @@ pub(super) fn open(s: &mut State, thread: &str, change: CodeChange, tx: &mut Tx)
     live::ask(
         s,
         &who,
-        move |c| async move { c.thread_git_diff(&asked, GitDiffScope::Result, None).await },
+        move |c| async move {
+            let change = c
+                .thread_git_diff(&asked, GitDiffScope::Result, None)
+                .await?;
+            // silent-ok: not knowing it offers nothing.
+            let now = c.thread_git_status(&asked).await.ok();
+            Ok((change, now))
+        },
         move |s, got, tx| {
-            let page = match got {
+            let mut loose = false;
+            let page = match got.map(|(view, now)| {
+                loose = now.is_some_and(|now| is_loose(&view.patch, &now));
+                view
+            }) {
                 Ok(view) if view.patch.trim().is_empty() => {
                     Page::Failed("It was not kept. The work itself has it.".into())
                 }
@@ -147,9 +158,23 @@ pub(super) fn open(s: &mut State, thread: &str, change: CodeChange, tx: &mut Tx)
                 Err(e) => Page::Failed(e.to_string()),
             };
             reader::land(s, &thread, &Subject::Change(change), page, tx);
+            if let Some(reading) = s.mission.reading.as_mut().filter(|r| r.thread == thread) {
+                reading.loose = loose;
+            }
         },
     );
 }
+
+/// Whether a file `patch` touched is not committed as it is now.
+fn is_loose(patch: &str, now: &GitStatusView) -> bool {
+    let files = rune_kit::diff::parse(patch);
+    let mut files = files.iter().map(|file| file.path());
+    files.any(|path| now.changes.iter().any(|c| c.path == path))
+}
+
+/// What the agent is told when the person likes what they read.
+const COMMIT: &str = "Commit what you just changed, and only that, with a message that says what \
+     it does and why.";
 
 /// Take back what `thread` changed, or put it back: where the work is, all of
 /// it or nothing. The page says how it is now.
@@ -206,20 +231,33 @@ pub(super) fn undone(s: &mut State, thread: &str, undone: bool, tx: &mut Tx) {
     }
 }
 
-/// What can be done about the change that is read. Of a long one only the
-/// start was kept: nothing to take back.
-pub(super) fn act(s: &State, thread: &str, change: CodeChange) -> Option<El> {
-    let whole = matches!(&s.mission.reading.as_ref()?.page, Page::Change(_, false));
+/// What can be done about the change that is read: have the agent commit it
+/// where it did not, and take it back. Of a long one only the start was kept:
+/// nothing to take back.
+pub(super) fn acts(s: &State, reading: &reader::Reading, change: CodeChange) -> Vec<El> {
+    let Page::Change(_, cut) = &reading.page else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if reading.loose && !change.undone && super::sheet::hears(s) {
+        out.push(
+            super::pane::word(s, "mc-change-commit", "Commit it")
+                .on_press(|s: &mut State, tx: &mut Tx| super::sheet::tell(s, COMMIT.into(), tx)),
+        );
+    }
     let words = if change.undone {
         "Put it back"
     } else {
         "Undo this change"
     };
-    let thread = thread.to_string();
-    whole.then(|| {
-        super::pane::word(s, "mc-change-undo", words)
-            .on_press(move |s: &mut State, tx: &mut Tx| undo(s, &thread, change, tx))
-    })
+    let thread = reading.thread.clone();
+    if !cut {
+        out.push(
+            super::pane::word(s, "mc-change-undo", words)
+                .on_press(move |s: &mut State, tx: &mut Tx| undo(s, &thread, change, tx)),
+        );
+    }
+    out
 }
 
 /// A patch as it is read.
@@ -467,6 +505,19 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn a_change_is_loose_while_one_of_its_files_is_not_committed() {
+        let now = |path: &str| {
+            let now = serde_json::json!({"repo_root": "/r", "branch": {"name": "main", "ahead": 0, "behind": 0},
+                "changes": [{"path": path, "index": " ", "worktree": "M"}],
+                "truncated": false, "checkpoint": false});
+            serde_json::from_value::<GitStatusView>(now).expect("a status")
+        };
+        let change = super::super::chrome_scenes::CHANGE;
+        assert!(is_loose(change, &now("tests/cold_start.rs")));
+        assert!(!is_loose(change, &now("tests/other.rs")));
     }
 
     #[test]

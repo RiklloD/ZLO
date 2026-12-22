@@ -210,6 +210,31 @@ fn a_change_that_is_read_is_undone_and_put_back() {
     assert!(!told(&rt).undone && says(&rt, "Undo this change"));
 }
 
+/// Read and wanted: one press has the agent commit it, and its pane shows
+/// how that goes. What is committed already, or undone, offers nothing.
+#[test]
+fn a_change_that_is_read_and_wanted_is_committed_by_its_agent() {
+    let mut rt = runtime(super::super::chrome_scenes::change);
+    assert!(rt.presented("mc-change-commit").is_some());
+    rt.click("mc-change-commit");
+    land(&mut rt);
+    let sent = rt.state.mission.live.sent.last();
+    let Some(live::Request::Message { text, .. }) = sent else {
+        panic!("{sent:?}");
+    };
+    assert!(text.starts_with("Commit what you just changed"), "{text}");
+    assert!(rt.state.mission.reading.is_none(), "its pane comes forward");
+
+    let mut rt = runtime(super::super::chrome_scenes::change);
+    rt.click("mc-change-undo");
+    land(&mut rt);
+    assert!(rt.presented("mc-change-commit").is_none());
+    let mut rt = runtime(super::super::chrome_scenes::change);
+    rt.update(|s, _| s.mission.reading.as_mut().expect("read").loose = false);
+    land(&mut rt);
+    assert!(rt.presented("mc-change-commit").is_none());
+}
+
 /// "Where is that report?": its name, typed in the command menu, opens it,
 /// also when the work it came from is put away.
 #[test]

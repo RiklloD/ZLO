@@ -210,7 +210,7 @@ fn chat(s: &State) -> Option<&crate::chat::ChatState> {
 }
 
 /// Whether the open sheet's thread can be written to.
-fn hears(s: &State) -> bool {
+pub(super) fn hears(s: &State) -> bool {
     chat(s).is_some() || afar::reachable(s) || away(s).is_some()
 }
 
@@ -284,6 +284,11 @@ fn say(s: &mut State, tx: &mut Tx) {
     }
     s.mission.reply.replace_text("");
     leave_draft(s);
+    tell(s, words, tx);
+}
+
+/// Say `words` to the open sheet's thread for the person.
+pub(super) fn tell(s: &mut State, words: String, tx: &mut Tx) {
     super::reader::answered(s);
     // Its question takes words: they are the answer, not a message beside it.
     if let Some(source_ref) = ask::takes_words(s) {
