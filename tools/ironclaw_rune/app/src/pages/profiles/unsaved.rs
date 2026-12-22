@@ -12,7 +12,7 @@ use crate::icons;
 use crate::pages::common::controls::{Look, floating, press_button, styled};
 use crate::pages::common::ts::{sm, sm_medium};
 use crate::pages::common::{PAGE_MAX_WIDTH, error_line, glyph};
-use crate::state::State;
+use crate::state::{Page, State};
 
 /// How long "Saved" stays after a save.
 const SAID: std::time::Duration = std::time::Duration::from_millis(1800);
@@ -25,6 +25,10 @@ pub(super) enum Leave {
     Profile(String),
     /// A blank profile.
     New,
+    /// Another page of Settings.
+    Page(Page),
+    /// Out of Settings.
+    Settings,
 }
 
 /// What the bar says about the form as it stands.
@@ -88,16 +92,46 @@ pub(super) fn leave(s: &mut State, to: Leave) {
     }
 }
 
+/// Whether the editor keeps the person here to ask about their edits before
+/// they go to `page` (`None`: out of Settings).
+pub fn asks_before(s: &mut State, page: Option<Page>) -> bool {
+    if s.page != Page::Profiles || page == Some(Page::Profiles) || !s.pages.profiles.changed() {
+        return false;
+    }
+    leave(s, page.map_or(Leave::Settings, Leave::Page));
+    true
+}
+
+/// Esc puts the question away; the edits and the person stay.
+pub fn stay(s: &mut State) -> bool {
+    let ps = &mut s.pages.profiles;
+    let asked = s.page == Page::Profiles && matches!(ps.word(), Some(Word::Leaving(_)));
+    if asked {
+        ps.said = None;
+    }
+    asked
+}
+
 /// Go to `to`, whatever the form holds.
 pub(super) fn go(s: &mut State, to: Leave) {
     match to {
         Leave::Profile(id) => select(s, Some(id)),
         Leave::New => select(s, None),
-        Leave::List => {
-            select(s, None);
-            s.pages.profiles.open = false;
+        Leave::List => close(s),
+        Leave::Page(page) => {
+            close(s);
+            crate::workspace::show(s, page);
+        }
+        Leave::Settings => {
+            close(s);
+            crate::workspace::back_to_threads(s);
         }
     }
+}
+
+fn close(s: &mut State) {
+    select(s, None);
+    s.pages.profiles.open = false;
 }
 
 /// "Discard": the form as the profile is, and on to where the person was
@@ -129,7 +163,7 @@ pub(super) fn say_saved(s: &mut State) {
 /// Ctrl+S on the editor. Whether there was one to save.
 pub fn save_open(s: &mut State) -> bool {
     let ps = &s.pages.profiles;
-    if s.page != crate::state::Page::Profiles || !ps.open {
+    if s.page != Page::Profiles || !ps.open {
         return false;
     }
     if ps.creating() || ps.changed() {

@@ -23,7 +23,7 @@ mod view;
 pub use fixtures::{
     fixture_editor, fixture_list, fixture_pickers, fixture_soul_copy, fixture_unsaved,
 };
-pub use unsaved::save_open;
+pub use unsaved::{asks_before, save_open, stay};
 
 use crate::design::kit::hover_wash;
 use crate::pages::common::controls::{

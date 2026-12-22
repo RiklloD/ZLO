@@ -86,6 +86,31 @@ fn another_profile_waits_for_the_answer_about_this_one() {
     );
 }
 
+/// Back, Esc and another page of Settings used to hide the edits.
+#[test]
+fn leaving_settings_asks_too_and_esc_takes_the_question_back() {
+    let mut s = crate::chat::fixtures::test_state();
+    editor(&mut s);
+    s.pages.profiles.about.replace_text("Books");
+    crate::workspace::show(&mut s, Page::Skills);
+    let asks = |s: &State, to: Leave| s.pages.profiles.word() == Some(&Word::Leaving(to));
+    assert!(s.page == Page::Profiles && asks(&s, Leave::Page(Page::Skills)));
+
+    let esc = rune::KeyEvent {
+        key: rune::Key::Escape,
+        mods: rune::Mods::default(),
+    };
+    assert!(crate::on_key(&mut s, &esc, &mut rune::Tx::default()));
+    assert_eq!(s.pages.profiles.word(), None);
+    assert!(s.page == Page::Profiles && s.pages.profiles.changed());
+
+    crate::workspace::back_to_threads(&mut s);
+    assert!(s.page == Page::Profiles && asks(&s, Leave::Settings));
+    super::unsaved::go(&mut s, Leave::Page(Page::Skills));
+    assert_eq!(s.page, Page::Skills);
+    assert!(!s.pages.profiles.open, "the edits are gone, as asked");
+}
+
 /// The bar is in view however long the SOUL.md is, and takes no click from
 /// the page's own last row.
 #[test]

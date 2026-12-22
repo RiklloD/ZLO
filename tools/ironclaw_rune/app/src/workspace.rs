@@ -419,6 +419,9 @@ pub fn show(s: &mut State, page: Page) {
         back_to_threads(s);
         return;
     }
+    if crate::pages::profiles::asks_before(s, Some(page)) {
+        return;
+    }
     if page == Page::Providers {
         // The orchestrator catalog (CLI agents) is read through any thread.
         let catalog = s
@@ -443,6 +446,9 @@ pub fn show(s: &mut State, page: Page) {
 /// Leave settings for where the person came from: Mission Control, else the
 /// open thread, or the new-thread screen.
 pub fn back_to_threads(s: &mut State) {
+    if crate::pages::profiles::asks_before(s, None) {
+        return;
+    }
     if in_settings(s) && std::mem::take(&mut s.workspace.from_mission) {
         crate::mission::back_from_settings(s);
         return;
@@ -488,6 +494,9 @@ fn dismiss(s: &mut State) -> bool {
         // A search in the settings sidebar clears before settings close.
         if !s.workspace.settings_search.text.is_empty() {
             s.workspace.settings_search = rune::TextEdit::default();
+            return true;
+        }
+        if crate::pages::profiles::stay(s) {
             return true;
         }
         back_to_threads(s);
