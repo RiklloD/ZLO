@@ -246,6 +246,15 @@ fn settled_gates_fold_into_the_work_and_open_ones_do_not() {
         tool("b", "ironclaw.shell"),
     ];
     assert_eq!(fold(&rows, false, false, false, false).len(), 1);
+    // Answered elsewhere it still says what; read back without either, it
+    // says nothing: "Answered. It goes on once you allow this." is no step.
+    let mut answered = gate(GateState::Closed(None));
+    assert_eq!(flow::step_label(&answered).as_deref(), Some("Answered"));
+    if let Row::Gate { headline, body, .. } = &mut answered {
+        *headline = "It needs your approval".into();
+        *body = Some("It goes on once you allow this.".into());
+    }
+    assert_eq!(flow::step_label(&answered), None);
     let rows = vec![tool("a", "ironclaw.shell"), gate(GateState::Open)];
     // The group, the open card, then (no prompt in view) that it waits: the
     // run is not thinking while the person has not answered.

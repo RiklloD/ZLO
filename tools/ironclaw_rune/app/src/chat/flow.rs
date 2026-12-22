@@ -1014,6 +1014,7 @@ fn leaf(row: &Row) -> Option<Leaf> {
             failed: false,
             running: false,
         },
+        row if tells_nothing(row) => return None,
         Row::Gate {
             headline,
             body,
@@ -1247,23 +1248,32 @@ fn present_tense(verb: &str) -> String {
     .to_string()
 }
 
+/// An approval read back from a run's history, of which neither what it asked
+/// nor what was answered is known any more: the engine then has only this
+/// sentence for it. The step it let through stands right after it.
+fn tells_nothing(row: &Row) -> bool {
+    matches!(row, Row::Gate { headline, state: GateState::Closed(None), .. }
+        if headline == "It needs your approval")
+}
+
 /// Whether `row` is a step of a group's tree ([`leaf`] draws it), without
 /// building its line.
 fn has_leaf(row: &Row) -> bool {
-    matches!(
-        row,
-        Row::Thinking { .. }
-            | Row::Tool { .. }
-            | Row::Skills { .. }
-            | Row::Question {
-                state: QuestionState::Closed(_),
-                ..
-            }
-            | Row::Gate {
-                state: GateState::Closed(_),
-                ..
-            }
-    )
+    !tells_nothing(row)
+        && matches!(
+            row,
+            Row::Thinking { .. }
+                | Row::Tool { .. }
+                | Row::Skills { .. }
+                | Row::Question {
+                    state: QuestionState::Closed(_),
+                    ..
+                }
+                | Row::Gate {
+                    state: GateState::Closed(_),
+                    ..
+                }
+        )
 }
 
 /// One step's line: its leaf, its streamed output and whether it shows
