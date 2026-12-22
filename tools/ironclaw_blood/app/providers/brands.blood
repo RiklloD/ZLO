@@ -1,0 +1,136 @@
+/// Provider logos: which one, and in what colour, stands for a provider, a runtime or a model id.
+/// Model ids resolve by family (`gpt-*` is OpenAI), so a row on a runtime without a logo of its own
+/// still shows its vendor. What has none is drawn as a letter.
+namespace zlo.brands
+
+/// A logo's name in `assets/logos`, and its brand colour; none for the ink of the text.
+@derive(Eq, Show)
+pub struct Logo { pub name: str, pub tint: Option<u32> = .None, pub raster: bool = false }
+
+priv fn mono(name: str) -> Option<Logo> { .Some(Logo { name: name.clone() }) }
+priv fn tinted(name: str, tint: u32) -> Option<Logo> { .Some(Logo { name: name.clone(), tint: .Some(tint) }) }
+priv fn raster(name: str) -> Option<Logo> { .Some(Logo { name: name.clone(), raster: true }) }
+
+/// The two that are pictures, not outlines.
+priv const RASTERS: [str; 2] = ["antigravity", "t3code"]
+
+/// Exact ids first, then families by what the id holds.
+pub fn find(id: str) -> Option<Logo> {
+    let key = std.text.ascii_lower_str(id.trim())
+    let exact: Option<Logo> = match key {
+        "openai" | "openai_codex" | "codex" | "chatgpt" => mono("openai")
+        "anthropic" => tinted("claude", 0xD97757)
+        "gemini" | "gemini_oauth" => tinted("gemini", 0x3186FF)
+        "openrouter" => mono("openrouter")
+        "mistral" => tinted("mistral", 0xFA520F)
+        "deepseek" => tinted("deepseek", 0x4D6BFE)
+        "groq" => tinted("groq", 0xF55036)
+        "ollama" | "ollama_cloud" => mono("ollama")
+        "xai" => mono("xai")
+        "huggingface" => tinted("huggingface", 0xFFD21E)
+        "moonshot" | "kimi" => mono("kimi")
+        "dashscope" | "qwen" => tinted("qwen", 0x615CED)
+        "nvidia" => tinted("nvidia", 0x76B900)
+        "together" => mono("together")
+        "fireworks" => tinted("fireworks", 0x8B5CF6)
+        "cerebras" => tinted("cerebras", 0xF15A29)
+        "zai" | "glm" | "zhipu" => mono("zai")
+        "minimax" => tinted("minimax", 0xF23F5D)
+        "bedrock" => tinted("aws", 0xFF9900)
+        "github_copilot" => mono("githubcopilot")
+        "cloudflare" => tinted("cloudflare", 0xF38020)
+        "venice" => mono("venice")
+        "sambanova" => tinted("sambanova", 0xEE7624)
+        "yandex" => tinted("yandex", 0xFC3F1D)
+        "deepinfra" => mono("deepinfra")
+        "nebius" => mono("nebius")
+        "novita" => mono("novita")
+        "vercel_ai_gateway" => mono("vercel")
+        "stepfun" => mono("stepfun")
+        "arcee" => mono("arcee")
+        "upstage" => tinted("upstage", 0x805CFB)
+        "inception" => mono("inception")
+        "kilocode" => mono("kilocode")
+        "meta" => tinted("meta", 0x0081FB)
+        "lmstudio" => mono("lmstudio")
+        "opencode" | "opencode_zen" => mono("opencode")
+        "cursor" => mono("cursor")
+        "grok" => mono("grok")
+        "pi" => mono("pi")
+        // The app an imported session ran in, by its own icon.
+        "t3code" | "t3_code" => raster("t3code")
+        _ => .None
+    }
+    if exact is .Some(_) { return exact }
+    // Runtime ids carry an account's suffix (`claude-cli-2`, `muse-code`).
+    if key.contains("claude") { tinted("claude", 0xD97757) }
+    else if key.contains("antigravity") { raster("antigravity") }
+    else if key.contains("muse") { tinted("muse", 0x0081FB) }
+    else if key.contains("codex") || key.contains("openai") { mono("openai") }
+    else { family(key) }
+}
+
+/// A model id's vendor (`gpt-6.2-sol`, `openai/o3`, `meta-llama/llama-4`).
+priv fn family(key: str) -> Option<Logo> {
+    let parts = key.split("/")
+    let model = parts[parts.len() - 1].clone()
+    if model.contains("gpt") || o_series(model) { mono("openai") }
+    else if model.contains("gemini") || model.contains("gemma") { tinted("gemini", 0x3186FF) }
+    else if model.contains("grok") { mono("grok") }
+    else if model.contains("llama") { tinted("meta", 0x0081FB) }
+    else if model.contains("deepseek") { tinted("deepseek", 0x4D6BFE) }
+    else if model.contains("qwen") || model.contains("qwq") { tinted("qwen", 0x615CED) }
+    else if model.contains("kimi") { mono("kimi") }
+    else if model.contains("glm") { mono("zai") }
+    else if model.contains("mistral") || model.contains("codestral") || model.contains("devstral") || model.contains("magistral") { tinted("mistral", 0xFA520F) }
+    else if model.contains("minimax") { tinted("minimax", 0xF23F5D) }
+    else { .None }
+}
+
+/// OpenAI's `o1`, `o3-mini`, not every id that starts with an o.
+priv fn o_series(model: str) -> bool {
+    for o in ["o1", "o3", "o4"] {
+        if model.starts_with(o) && (model.len() == 2 || model.byte(2) == '-' || model.byte(2) == '.' || model.byte(2) == '_') { return true }
+    }
+    false
+}
+
+/// The id whose letter stands in for a logo. ZLO's own loop goes by an internal name nobody should read.
+fn named(ids: [str]) -> str {
+    for id in ids { if !id.is_empty() && id != zlo.providers.catalog.NATIVE { return id.clone() } }
+    "zlo"
+}
+
+/// Loads the two logos that are pictures; a page that shows logos calls it when it opens.
+pub fn ready(mut s: zlo.State) {
+    if s.assets.is_empty() { return }
+    for name in RASTERS { zlo.images.want(mut s, "logo:$name", .File { path: std.path.join(s.assets, "logos/$name.png") }, 128, true) }
+}
+
+/// The logo of the first of `ids` that has one, on `on`; `ink` draws it in one colour, for a list
+/// where colour has a meaning of its own.
+pub fn logo(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, ids: [str], size: f32, on: ui.Color, ink: Option<ui.Color> = .None) {
+    let p = s.l.p
+    for id in ids {
+        if find(id) is .Some(l) {
+            if l.raster {
+                if zlo.images.get(s, "logo:${l.name}") is .Some((image, _, _)) { v.image(key, ui.Size { w: size, h: size }, image) }
+                else { v.spacer(key, .Fixed { pt: size }, .Fixed { pt: size }) }
+                v.decorative()
+            } else {
+                let own = if l.tint is .Some(t) { zlo.kit.rgb(t) } else { p.text }
+                zlo.kit.icon(mut v, key, zlo.kit.glyphs.logo(l.name), size, ink ?? own)
+            }
+            return
+        }
+    }
+    let name = named(ids)
+    // Another computer does it, with an engine of its own choosing.
+    if name == "peer" { zlo.kit.icon(mut v, key, zlo.kit.glyphs.SERVER, size, ink ?? p.muted); return }
+    let shown = zlo.providers.catalog.display_name(name)
+    let letter = if shown.is_empty() { "" } else { shown[0..std.text.next_grapheme(shown, 0)].clone() }
+    v.row(key, ui.Box { style: v.style(ui.Style { bg: .Some(zlo.kit.tint(on, p.text, 0.10)), radius: size * 0.3, corners: .Squircle }), w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center }) { mut v =>
+        zlo.kit.line(mut v, s.l, "t", letter, zlo.kit.Type { pt: std.f32.round(size * 0.56), face: zlo.kit.SANS_SEMIBOLD, ink: ink ?? p.muted, line: size, scales: false })
+    }
+    v.decorative()
+}
