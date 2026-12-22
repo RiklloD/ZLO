@@ -101,9 +101,10 @@ fn lamp_at(p: vec3<f32>, n: vec3<f32>) -> f32 {
         let crest = saturate(1.0 - abs(r - ripple.z * 0.6) / (40.0 + ripple.z * 0.3));
         e *= (1.0 - smoothstep(ripple.z * 0.3, ripple.z, r)) * (1.0 + 0.7 * crest * crest);
     }
-    // Never more than all of these together. (Mesa's software renderer gets
-    // the beam a thousand times too bright right on its axis.)
-    return min(e, plain * 2.7);
+    // Never more than all of these together, nor less than none. (Mesa's
+    // software renderer gets the beam a thousand times too bright, or too
+    // dark, right on its axis.)
+    return clamp(e, 0.0, plain * 2.7);
 }
 
 // A body, read where it is needed: kept in an array they would not fit a
