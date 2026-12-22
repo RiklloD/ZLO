@@ -3,7 +3,7 @@
 
 use zlo_client::mission::{
     MapEnvironment, MapProjectState, MapTaskState, MissionHintEvent, MissionHintKind,
-    MissionLiveVerb, MissionPresentAction, MissionPresentDirective,
+    MissionLiveVerb, MissionPlace, MissionPresentAction, MissionPresentDirective,
 };
 
 use super::super::live::{on_hint, present, take};
@@ -73,10 +73,72 @@ fn nova_can_fly_the_camera_and_open_a_sheet() {
     assert_eq!(sheet.as_deref(), Some("thesis-ch3"));
     // What a newer gateway asks for and this app does not know does nothing.
     let (at, _, sheet) = show(MissionPresentAction::Unknown, Some("club"), None);
-    assert_eq!((at.as_str(), sheet.as_deref()), ("thesis", Some("thesis-ch3")));
+    assert_eq!(
+        (at.as_str(), sheet.as_deref()),
+        ("thesis", Some("thesis-ch3"))
+    );
     // A profile that is not here takes the person nowhere.
     let (at, ..) = show(MissionPresentAction::FlyToProfile, Some("gone"), None);
     assert_eq!(at, "thesis");
+    // Work that was put away is read over the history it is in.
+    let past = Some("zlo-settled-1");
+    let (.., sheet) = show(MissionPresentAction::OpenHistory, Some("zlo"), past);
+    assert_eq!(sheet.as_deref(), past);
+    let (.., sheet) = show(MissionPresentAction::OpenHistory, None, None);
+    assert_eq!(sheet, None);
+    let ledger = rt
+        .state
+        .mission
+        .ledger
+        .as_ref()
+        .expect("everybody's history");
+    assert_eq!(ledger.profile_id, None);
+}
+
+#[test]
+fn nova_can_set_the_person_out_on_the_walk_through_the_news() {
+    let mut rt = runtime(calm);
+    let walk = |rt: &mut Runtime<State>| {
+        let to: MissionPresentDirective =
+            serde_json::from_value(serde_json::json!({"action": "catch_up"})).expect("one");
+        rt.update(move |s, tx| present(s, &to, tx));
+        land(rt);
+    };
+    walk(&mut rt);
+    let first = super::super::round::place(&rt.state);
+    assert_eq!(first.map(|(at, _)| at), Some(0));
+    rt.update(|s, tx| {
+        super::super::round::next(s, tx);
+    });
+    let on = super::super::round::place(&rt.state);
+    assert_ne!(on, first);
+    // Asked again on the way, nothing starts over.
+    walk(&mut rt);
+    assert_eq!(super::super::round::place(&rt.state), on);
+}
+
+#[test]
+fn nova_can_bring_the_left_column_out_on_a_place() {
+    use super::super::desk::Place;
+    let mut rt = runtime(calm);
+    assert!(!shown(&rt, "mc-routines"));
+    for (place, key) in [
+        (MissionPlace::Routines, "mc-routines"),
+        (MissionPlace::Computers, "mc-computers"),
+        // One this app does not know changes nothing.
+        (MissionPlace::Unknown, "mc-computers"),
+    ] {
+        let to: MissionPresentDirective =
+            serde_json::from_value(serde_json::json!({"action": "open_place"})).expect("one");
+        let to = MissionPresentDirective {
+            place: Some(place),
+            ..to
+        };
+        rt.update(move |s, tx| present(s, &to, tx));
+        land(&mut rt);
+        assert!(shown(&rt, key), "{place:?}");
+    }
+    assert_eq!(Place::of(&rt.state), Place::Computers);
 }
 
 /// A linked computer with the same ZLO profile, one project of its own, and

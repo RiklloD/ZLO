@@ -39,6 +39,7 @@ use std::time::Instant;
 
 use rune::{El, Icon, Tx, col, el, row};
 use rune_kit::Kit;
+use zlo_client::mission::MissionPlace;
 use zlo_client::{Client, ClientError};
 
 use super::model::NodeId;
@@ -68,6 +69,18 @@ impl Place {
         Self::Routines,
         Self::Computers,
     ];
+
+    /// The one Nova asks for.
+    pub fn named(place: MissionPlace) -> Option<Self> {
+        Some(match place {
+            MissionPlace::Activity => Self::Activity,
+            MissionPlace::Agents => Self::Agents,
+            MissionPlace::Browser => Self::Browser,
+            MissionPlace::Routines => Self::Routines,
+            MissionPlace::Computers => Self::Computers,
+            MissionPlace::Unknown => return None,
+        })
+    }
 
     /// What prefs keep, and the end of its button's key.
     pub fn id(self) -> &'static str {

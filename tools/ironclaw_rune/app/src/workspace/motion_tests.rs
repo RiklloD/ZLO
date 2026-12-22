@@ -41,10 +41,11 @@ fn close(a: [f32; 4], b: [f32; 4]) -> bool {
     a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.5)
 }
 
-/// The element under the middle of `key`'s rect, by path.
+/// What a press in the middle of `key`'s rect lands on, by path.
 fn under(rt: &Runtime<State>, key: &str) -> String {
     let [x, y, w, h] = rect(rt, key);
-    rt.element_at(x + w / 2., y + h / 2.)
+    let pressed = rune::Pick::new().interactive(true);
+    rt.element_at_with(x + w / 2., y + h / 2., pressed)
         .map(|p| p.path().to_string())
         .unwrap_or_default()
 }

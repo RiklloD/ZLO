@@ -1006,6 +1006,11 @@ async fn showing_a_place_a_decision_and_a_put_away_project() {
     let (_, place) = shown(json!({"show": "routines"})).await;
     assert_eq!(place.action, MissionPresentAction::OpenPlace);
     assert_eq!(place.place, Some(MissionPlace::Routines));
+    let (_, walk) = shown(json!({"show": "catch_up"})).await;
+    assert_eq!(walk.action, MissionPresentAction::CatchUp);
+    let (_, past) = shown(json!({"show": "history"})).await;
+    assert_eq!(past.action, MissionPresentAction::OpenHistory);
+    assert_eq!(past.profile_id, None, "everybody's");
     let (_, project) = shown(json!({"show": "project", "project": "97fe1a5b"})).await;
     assert_eq!(project.action, MissionPresentAction::FlyToProject);
     assert_eq!(project.thread_id.as_deref(), Some(FLATS));

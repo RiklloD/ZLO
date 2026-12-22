@@ -53,7 +53,6 @@ pub fn around(s: &State, cx: &Cx<State>, app: El) -> El {
         let line = el()
             .key("window-line")
             .pin(Some(0.), Some(0.), Some(0.), Some(0.))
-            .raise()
             .inert()
             .radius(CORNER)
             .border(1., s.palette.text.alpha(0.12));

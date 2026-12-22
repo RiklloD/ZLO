@@ -154,6 +154,14 @@ pub(super) fn place(s: &State) -> Option<(usize, usize)> {
     Some((before, n.max(before + 1)))
 }
 
+/// Set out, when they are not on the way already.
+pub(super) fn set_out(s: &mut State, tx: &mut Tx) {
+    if !going(s) || s.mission.round.as_ref().is_some_and(|r| r.over) {
+        s.mission.round = None;
+        next(s, tx);
+    }
+}
+
 /// Set out, or go on to the next (`Space`).
 pub fn next(s: &mut State, tx: &mut Tx) -> bool {
     if s.mission.round.as_ref().is_some_and(|r| r.over) {

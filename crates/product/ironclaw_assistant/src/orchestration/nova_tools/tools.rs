@@ -741,6 +741,7 @@ enum Show {
     Profile,
     Decision,
     History,
+    CatchUp,
     Activity,
     Agents,
     Browser,
@@ -793,6 +794,12 @@ impl Garden<'_> {
             return self.show(here, shown).await;
         }
         match args.show {
+            Show::CatchUp => self.show(here, directive(MissionPresentAction::CatchUp)).await,
+            // Everybody's.
+            Show::History if given(args.profile.clone()).is_none() => {
+                self.show(here, directive(MissionPresentAction::OpenHistory))
+                    .await
+            }
             Show::Profile | Show::History => {
                 let name = given(args.profile).ok_or_else(|| missing("a profile"))?;
                 let (_, profile_id) = self.place(&computers, None, &name)?;
@@ -829,7 +836,7 @@ impl Garden<'_> {
                 };
                 self.show(here, shown).await?;
                 Ok(if found.put_away {
-                    "Shown: it is put away, so its profile's history is open."
+                    "Shown, over its profile's history: it is put away."
                 } else {
                     "Shown."
                 }

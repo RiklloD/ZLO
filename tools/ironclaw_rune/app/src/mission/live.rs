@@ -460,11 +460,24 @@ pub fn present(s: &mut State, directive: &MissionPresentDirective, tx: &mut Tx) 
             }
         }
         MissionPresentAction::OpenHistory => {
-            super::ledger::open(s, directive.profile_id.as_deref(), tx);
+            let whose = directive.profile_id.as_deref();
+            match directive.thread_id.as_deref() {
+                Some(thread) => super::ledger::open_on(s, whose, thread, tx),
+                None => super::ledger::open(s, whose, tx),
+            }
         }
-        // The places are the left column's to open. What a newer gateway
-        // asks for and this app cannot do changes nothing.
-        MissionPresentAction::OpenPlace | MissionPresentAction::Unknown => {}
+        MissionPresentAction::CatchUp => {
+            super::round::set_out(s, tx);
+        }
+        MissionPresentAction::OpenPlace => {
+            let place = directive.place.and_then(super::desk::Place::named);
+            if let Some(place) = place {
+                super::desk::show(s, place, tx);
+            }
+        }
+        // What a newer gateway asks for and this app cannot do changes
+        // nothing.
+        MissionPresentAction::Unknown => {}
         MissionPresentAction::ConfirmStart => {
             if let Some(start) = &directive.pending_start {
                 s.mission.queue.confirm = Some(super::queue::Confirm {
@@ -925,8 +938,9 @@ pub fn send(s: &mut State, request: Request) {
                 s,
                 &who,
                 move |c| async move { c.mission_ledger(&request).await },
-                move |s, result: Result<MissionLedgerPage, ClientError>, _| {
+                move |s, result: Result<MissionLedgerPage, ClientError>, tx| {
                     super::ledger::landed(s, &on, number, more, result);
+                    super::ledger::bring(s, tx);
                 },
             );
         }

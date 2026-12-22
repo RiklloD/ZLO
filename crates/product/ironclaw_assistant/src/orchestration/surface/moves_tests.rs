@@ -451,9 +451,9 @@ impl ironclaw_product_contracts::surface::ProductSurface for EmptyTimeline {
 }
 
 /// The send through the surface keeps the durable journal: fenced from
-/// part 0 (`sending`), not to be let go by a lost plan once the last part
-/// left, freed by the abort part, and closed by `done` (which may be sent
-/// again).
+/// part 0 (`sending`), freed by the abort part while the target cannot hold
+/// it all, never freed again once the last part left (by a lost plan or an
+/// abort), and closed by `done` (which may be sent again).
 #[tokio::test]
 async fn a_send_through_the_surface_keeps_the_move_journal() {
     use ironclaw_orchestrator::thread_moves::MoveState;
@@ -493,7 +493,12 @@ async fn a_send_through_the_surface_keeps_the_move_journal() {
     assert_eq!(sending.state, MoveState::Sending);
     assert!(!sending.target_may_hold, "the last part has not left");
     assert_eq!(refused().await, Err("thread_moving".into()));
+    // The carrier says the send stopped, before all of it left.
+    export(THREAD_MOVE_ABORT_PART).await.unwrap();
+    assert_eq!(entry().await.state, MoveState::Aborted);
+    assert_eq!(refused().await, Ok(()));
 
+    export(0).await.unwrap();
     let last = export(1).await.unwrap();
     assert!(last["next_part"].is_null());
     assert!(entry().await.target_may_hold, "the target may hold it now");
@@ -503,10 +508,10 @@ async fn a_send_through_the_surface_keeps_the_move_journal() {
     let lost = export(1).await.unwrap();
     assert_eq!(lost["error"], "move_expired", "{lost}");
     assert_eq!(refused().await, Err("thread_moving".into()));
-    // The carrier says the send stopped.
+    // Neither does an abort free it: both computers would take its turns.
     export(THREAD_MOVE_ABORT_PART).await.unwrap();
-    assert_eq!(entry().await.state, MoveState::Aborted);
-    assert_eq!(refused().await, Ok(()));
+    assert_eq!(entry().await.state, MoveState::Sending);
+    assert_eq!(refused().await, Err("thread_moving".into()));
 
     // Sent again, whole, then done (twice: a retried `done` is the same).
     export(0).await.unwrap();

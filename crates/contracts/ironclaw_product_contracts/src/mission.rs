@@ -348,8 +348,12 @@ pub enum MissionPresentAction {
     OpenSheet,
     SurfaceDecision,
     ConfirmStart,
-    /// Open the work a profile has put away (`profile_id`).
+    /// Open the work a profile has put away (`profile_id`; none: every
+    /// profile's), on one project in it (`thread_id`) when that is given.
     OpenHistory,
+    /// Set the person out on the walk through everything that waits, broke
+    /// or came in.
+    CatchUp,
     /// Open one of the app's side places (`place`).
     OpenPlace,
     /// An action this build does not know (a newer gateway's): ignored.

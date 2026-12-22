@@ -47,6 +47,8 @@ pub struct Ledger {
     /// Queries, numbered: a reply to an older one is dropped.
     pub asked: u64,
     shelves: BTreeMap<Who, Shelf>,
+    /// Opened for this one: it is read as soon as it is found.
+    wanted: Option<String>,
 }
 
 impl Ledger {
@@ -173,8 +175,37 @@ pub fn open(s: &mut State, profile_id: Option<&str>, tx: &mut Tx) {
         rows: Vec::new(),
         asked: 0,
         shelves: BTreeMap::new(),
+        wanted: None,
     });
     ask(s);
+}
+
+/// Open the history on one project in it, and that project's sheet over it
+/// ([`bring`]).
+pub(super) fn open_on(s: &mut State, profile_id: Option<&str>, thread_id: &str, tx: &mut Tx) {
+    open(s, profile_id, tx);
+    if let Some(ledger) = s.mission.ledger.as_mut() {
+        ledger.wanted = Some(thread_id.to_string());
+    }
+    bring(s, tx);
+}
+
+/// Rows came in: the one the history was opened on is opened, or let go
+/// once every computer has answered without it.
+pub(super) fn bring(s: &mut State, tx: &mut Tx) {
+    let Some(ledger) = s.mission.ledger.as_mut() else {
+        return;
+    };
+    let Some(wanted) = ledger.wanted.as_deref() else {
+        return;
+    };
+    let found = ledger.rows.iter().find(|r| r.thread_id == wanted).cloned();
+    if found.is_some() || !ledger.loading() {
+        ledger.wanted = None;
+    }
+    if let Some(row) = found {
+        super::sheet::open_past(s, row, tx);
+    }
 }
 
 /// The same search, in everybody's history or in one profile's.

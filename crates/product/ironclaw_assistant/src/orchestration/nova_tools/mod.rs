@@ -234,14 +234,14 @@ pub(super) fn nova_tool_specs() -> [(&'static str, &'static str, Value); 7] {
         ),
         (
             MISSION_PRESENT_TOOL,
-            "Take the person's screen somewhere: a project, a profile, a decision that waits for them, a profile's put-away work (history), or a place in the app.",
+            "Take the person's screen somewhere: a project, a profile, a decision that waits for them, put-away work (history), a place in the app, or the walk through everything new, one thing at a time (catch_up).",
             json!({
                 "type": "object",
                 "properties": {
-                    "show": {"type": "string", "enum": ["project", "profile", "decision", "history", "activity", "agents", "browser", "routines", "computers"]},
+                    "show": {"type": "string", "enum": ["project", "profile", "decision", "history", "catch_up", "activity", "agents", "browser", "routines", "computers"]},
                     "project": {"type": "string", "description": format!("show=project. {reference}")},
                     "open": {"type": "boolean", "description": "show=project: also open it to read."},
-                    "profile": {"type": "string", "description": "show=profile or history: its id."},
+                    "profile": {"type": "string", "description": "show=profile: its id. show=history: its id, or leave out for everybody's."},
                     "decision": {"type": "string", "description": "show=decision: its reference, like !7c1e02."},
                     "suggestion": {"type": "string", "description": "show=decision, for a question only: the choice you would make."}
                 },
