@@ -238,7 +238,10 @@ pub fn on(mut s: State, move msg: Msg) {
             }
         }
         .Window { w, h, active } => { s.window.w = w; s.window.h = h; s.window.active = active }
-        .Pasted { to, text } => if to is .Composer { zlo.chat.on(mut s, .Compose(.Edit(.Insert { text }))) }
+        .Pasted { to, text } => match to {
+            .Composer => zlo.chat.on(mut s, .Compose(.Edit(.Insert { text })))
+            .Page => zlo.pages.pasted(mut s, text)
+        }
         .ShowTip => s.resting.shown = true
         .SaveFailed { what, why } => zlo.pop.tell(mut s, zlo.pop.Toast { text: "Couldn't save your $what", detail: why, tone: .Bad })
         .Pop(m) => zlo.pop.on(mut s, move m)

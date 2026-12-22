@@ -127,7 +127,7 @@ fn label_of(s: zlo.State, id: str) -> str {
 
 /// Where a control of key `id`'s row is, to give it the keyboard.
 fn place(id: str, control: str) -> ui.Id {
-    ui.Id.root().child("window").child("page").child("main").child("panel").child("keys").child("scroll").child("column").child("services").child("key-$id").child("editor").child(control).child("in")
+    zlo.pages.place.of("keys", ["services", "key-$id", "editor", control.clone(), "in"])
 }
 
 /// Runs on a worker; answers with messages (`zlo.crew.tell`).

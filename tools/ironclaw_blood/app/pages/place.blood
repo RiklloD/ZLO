@@ -1,0 +1,9 @@
+/// Where a control of a page is, to give it the keyboard.
+namespace zlo.pages.place
+
+/// The control `path` leads to, in the scrolling column of the page drawn with key `page`.
+pub fn of(page: str, path: [str]) -> ui.Id {
+    let id = ui.Id.root().child("window").child("page").child("main").child("panel").child(page).child("scroll")
+    for step in path { id = id.child(step) }
+    id
+}

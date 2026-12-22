@@ -1,0 +1,19 @@
+namespace zlo.memory
+
+fn entry(path: str, kind: zlo.client.memory.MemoryDocumentKind) -> zlo.client.memory.MemoryDocumentEntry {
+    zlo.client.memory.MemoryDocumentEntry { path: path.clone(), kind: .Known(kind) }
+}
+
+/// The notes ZLO keeps of each conversation were listed by the ids of their thread and run.
+test "a conversations notes go by the conversation" {
+    let said = kinds([entry("MEMORY.md", .Standing), entry("threads/t1/r1.md", .Note), entry("threads/t1/r2.md", .Note), entry("threads/t2/r1.md", .Note)])
+    assert said == ["Standing memory", "Conversation, 1 of 2", "Conversation, 2 of 2", "Conversation"]
+    assert thread_of("threads/t9/r1.md") == .Some("t9")
+    assert thread_of("notes/rune-port.md") is .None
+    assert thread_of("threads/loose.md") is .None
+}
+
+test "what is known of an open document" {
+    let doc = zlo.client.memory.MemoryDocument { path: "a.md", kind: .Known(.Note), content: "", content_hash: "h", word_count: 2, provenance: zlo.client.memory.MemoryProvenance { version_count: 1, last_changed_by: .Some("agent") } }
+    assert zlo.memory.local.known(doc) == "Note · 2 words · 1 earlier version · last saved by agent · which thread wrote it is not recorded"
+}

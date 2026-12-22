@@ -3,7 +3,80 @@ namespace zlo.scenes.memory
 
 /// Fills `s` with scene `name`; false when it is not one of this area's.
 pub fn set(mut s: zlo.State, name: str) -> bool {
-    let _ = s.page
-    let _ = name
-    false
+    match name {
+        "memory" => local(mut s)
+        "memory-draft" => draft(mut s)
+        "memory-remove" => { local(mut s); s.memory.confirm_archive = true }
+        "memory-supermemory" => remote(mut s)
+        _ => return false
+    }
+    s.page = .Memory
+    true
+}
+
+pub fn tree(mut m: zlo.memory.Part) {
+    let all: [(str, zlo.client.memory.MemoryDocumentKind); 10] = [
+        ("MEMORY.md", .Standing), ("USER.md", .Profile), ("SOUL.md", .Identity), ("daily/2026-11-07.md", .DailyLog), ("daily/2026-11-06.md", .DailyLog)
+        ("notes/rune-port.md", .Note), ("archive/notes/old-plan.md", .Archived), ("threads/t1/r1.md", .Note), ("threads/t1/r2.md", .Note), ("threads/t2/r1.md", .Note)
+    ]
+    m.loaded = true
+    m.available = true
+    m.documents = [zlo.client.memory.MemoryDocumentEntry { path: d.0.clone(), kind: .Known(d.1) } for d in all]
+}
+
+/// The document list, a search with a hit, MEMORY.md open.
+priv fn local(mut s: zlo.State) {
+    tree(mut s.memory)
+    s.memory.search = "rune"
+    s.memory.hits = .Some([zlo.client.memory.MemorySearchHit { path: "notes/rune-port.md", snippet: "ZLO on Rune: one state tree, slots per area, headless scenes for every page.", score: 0.82 }])
+    s.memory.next_generation = 1
+    s.memory.open = .Some(zlo.memory.draft.Open.of(standing(), 1))
+}
+
+priv fn standing() -> zlo.client.memory.MemoryDocument {
+    zlo.client.memory.MemoryDocument {
+        path: "MEMORY.md", kind: .Known(.Standing)
+        content: "# Standing memory\n\n- The user builds **ZLO** on Rune, page by page.\n- Prefers short commit messages ending with a co-author line.\n- Never deletes LLM data; archives instead.\n\n## Projects\n\n1. IronClaw Reborn\n2. ZLO desktop app\n"
+        content_hash: "sha256:fixture", word_count: 38, provenance: zlo.client.memory.MemoryProvenance { version_count: 4, last_changed_by: .Some("agent") }
+    }
+}
+
+/// MEMORY.md in the editor after a save met a newer version.
+priv fn draft(mut s: zlo.State) {
+    local(mut s)
+    s.memory.hits = .None
+    s.memory.search = ""
+    s.memory.error = "MEMORY.md changed since you opened it; your text is kept."
+    let open = zlo.memory.draft.Open.of(standing(), 1)
+    open.editor = .Some(zlo.kit.Editor.of("# Standing memory\n\n- The user ports ZLO to Rune.\n- My edit, not yet saved.\n"))
+    open.conflict = true
+    s.memory.open = .Some(move open)
+}
+
+/// A profile with its container, two hits and a page of documents.
+priv fn remote(mut s: zlo.State) {
+    s.memory.far = true
+    s.memory.remote = zlo.memory.supermemory.Remote {
+        profiles: [zlo.memory.supermemory.Choice { id: "work", name: "Work" }, zlo.memory.supermemory.Choice { id: "home", name: "Home" }]
+        profile: .Some("work")
+        status: .Some(zlo.client.memory.SupermemoryStatus {
+            available: true, key_configured: true, profile_id: .Some("work")
+            binding: .Some(zlo.client.memory.SupermemoryBindingInfo { primary_container: "zlo-work", read_containers: ["zlo-shared"], origin: .Known(.Profile) })
+            active: true, auto_recall: true, auto_capture: false
+        })
+        search: "deploy"
+        hits: .Some([
+            zlo.client.memory.SupermemoryMemoryHit { id: "mem_1", container: "zlo-work", content: "Deploys go through the staging gateway first; production needs a green canary.", similarity: .Some(0.87), updated_at: .Some("2026-11-05") }
+            zlo.client.memory.SupermemoryMemoryHit { id: "mem_2", container: "zlo-shared", content: "The user prefers release notes as a short bullet list.", similarity: .Some(0.64) }
+        ])
+        confirm: "memory:mem_1"
+        page: .Some(zlo.client.memory.SupermemoryDocumentPage {
+            container: "zlo-work", page: 1u32, total_pages: .Some(3u32), total_items: .Some(41)
+            documents: [captured("doc_a", .Some("Thread: staging deploy"), .Some("Captured from a thread about the canary rollout.")), captured("doc_b", .None, .None)]
+        })
+    }
+}
+
+priv fn captured(id: str, title: Option<str>, preview: Option<str>) -> zlo.client.memory.SupermemoryDocumentSummary {
+    zlo.client.memory.SupermemoryDocumentSummary { id: id.clone(), title: title.clone(), preview: preview.clone(), status: .Some("done"), container_tags: ["zlo-work"], updated_at: .Some("2026-11-06") }
 }

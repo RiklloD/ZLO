@@ -3,7 +3,54 @@ namespace zlo.scenes.skills
 
 /// Fills `s` with scene `name`; false when it is not one of this area's.
 pub fn set(mut s: zlo.State, name: str) -> bool {
-    let _ = s.page
-    let _ = name
-    false
+    if name != "skills" && name != "skills-editor" { return false }
+    s.page = .Skills
+    fill(mut s)
+    if name == "skills-editor" {
+        s.skills.notice = ""
+        s.skills.confirm_remove = ""
+        s.skills.editor = .Some(zlo.kit.Editor.of(NOTES))
+        s.skills.editing = "release-notes"
+    }
+    true
+}
+
+priv const NOTES: str = "# Release notes\n\nCollect the **merged** pull requests since the last tag, then:\n\n1. Group them by area.\n2. Write one line per change, user-facing first.\n\nRun `git log --merges` for the list."
+
+pub fn fill(mut s: zlo.State) {
+    s.skills.loaded = true
+    s.skills.skills = [
+        skill("commit", "Write a conventional commit message for the staged diff.", .System, false)
+        skill("release-notes", "Draft release notes from merged pull requests.", .User, true)
+        skill("rust-review", "Review Rust changes for panics, error handling and clippy.", .Installed, true)
+    ]
+    s.skills.auto_learned = .Some(true)
+    s.skills.notice = "Installed rust-review."
+    s.skills.query = "review"
+    s.skills.results = .Some(.Ok([
+        zlo.skills.Hit { name: "rust-review", description: "Review Rust changes for panics, error handling and clippy." }
+        zlo.skills.Hit { name: "ts-review", description: "Review TypeScript changes for type holes and async mistakes." }
+    ]))
+    s.skills.open = [zlo.skills.Reading.of("release-notes", NOTES)]
+    s.skills.confirm_remove = "rust-review"
+    s.skills.listing = .Some(zlo.client.skill_listing.RebornSkillListingResponse { managed: true, skills: [
+        listed("commit", .Full, false, 14, ["harness", "cli:claude-cli"])
+        listed("release-notes", .NameOnly, false, 1, ["harness", "cli:codex"])
+        listed("rust-review", .NameOnly, true, 0, ["harness"])
+        listed("anthropic-skills:pdf", .NameOnly, false, 0, ["cli:claude-cli"])
+        listed("artifact-design", .Off, true, 0, ["cli:claude-cli"])
+    ] })
+}
+
+priv fn skill(name: str, description: str, source: zlo.client.settings.RebornSkillSourceKind, editable: bool) -> zlo.client.settings.RebornSkillInfo {
+    zlo.client.settings.RebornSkillInfo {
+        name: name.clone(), description: description.clone(), version: "1.0.0", trust: .Known(if editable { .Trusted } else { .Installed })
+        source: .Known(source), source_kind: .Known(source), can_edit: editable, can_delete: editable, auto_activate: name != "release-notes"
+    }
+}
+
+priv fn listed(name: str, listing: zlo.client.skill_listing.RebornSkillListingState, pinned: bool, uses: u64, sources: Vec<str>) -> zlo.client.skill_listing.RebornSkillListingEntry {
+    zlo.client.skill_listing.RebornSkillListingEntry {
+        name: name.clone(), uses, last_used_ms: if uses > 0 { .Some(1_800_000_000_000) } else { .None }, listing, pin: if pinned { .Some(listing) } else { .None }, sources: sources.clone()
+    }
 }

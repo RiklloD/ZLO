@@ -123,12 +123,12 @@ priv fn segment_width(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, labels: [str]) -
 }
 
 /// Equal segments as wide as the widest label, one picked: its raised frame glides between them.
-/// `room` caps the whole bar (0 for as wide as it wants).
-pub fn segments(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, labels: [str], picked: u64, disabled: bool, pick: |u64| -> zlo.Msg, under: Option<ui.Color> = .None, room: f32 = 0.0) {
+/// `room` caps the whole bar (0 for as wide as it wants), `least` is how wide each segment is at least.
+pub fn segments(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, labels: [str], picked: u64, disabled: bool, pick: |u64| -> zlo.Msg, under: Option<ui.Color> = .None, room: f32 = 0.0, least: f32 = 0.0) {
     let p = l.p
     let on = under ?? block_fill(p)
     let n = labels.len()
-    let want = segment_width(mut v, l, labels)
+    let want = std.num.max<f32>(segment_width(mut v, l, labels), least)
     let each = if room > 0.0 && n > 0 { std.num.min<f32>(want, (room - 2.0) / n.to_f32()) } else { want }
     let w = each * n.to_f32() + 2.0
     let at = v.spring(key, each * picked.to_f32(), ui.motion.SNAP)
@@ -161,9 +161,12 @@ pub fn segments(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, labels: [str
     }
 }
 
-/// A page's tab bar: `segments` on the panel, never wider than the page's column in a main area `w` wide.
+/// A page's tab bar: roomy `segments` on the panel, never wider than the page's column in a main area
+/// `w` wide.
 pub fn tabs(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, w: f32, labels: [str], picked: u64, pick: |u64| -> zlo.Msg) {
-    segments(mut v, l, key, labels, picked, false, pick, .Some(l.p.bg), column(w))
+    let longest: u64 = 0
+    for s in labels { longest = std.num.max<u64>(longest, std.text.char_count(s)) }
+    segments(mut v, l, key, labels, picked, false, pick, .Some(l.p.bg), column(w), (longest.to_f32() * 7.4 + 28.0) * l.scale)
 }
 
 @derive(Copy, Eq, Show) pub enum Tone { Success, Warning, Danger, Quiet }
