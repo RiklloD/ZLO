@@ -69,6 +69,6 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
             s.over.pop = .None
             zlo.pages.opened(mut s, page)
         }
-        .Back => s.page = .Chat
+        .Back => s.page = .Mission
     }
 }
