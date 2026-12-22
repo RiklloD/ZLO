@@ -7,7 +7,7 @@ use zlo_client::mission::{
 };
 
 use super::super::live::Request;
-use super::super::{fixtures, ledger};
+use super::super::{fixtures, ledger, open_project};
 use super::*;
 
 #[test]
@@ -369,5 +369,39 @@ fn a_long_title_in_the_history_ends_before_its_time() {
             "{title:?} before {end:?}"
         );
         assert!(title[3] < 45., "two lines at most: {title:?}");
+    }
+}
+
+/// "Neighbourhood Allotment and Orchard Restoration Committee" ran under the
+/// close button and out of the card, and the project after it with it.
+#[test]
+fn where_a_pane_is_ends_before_what_closes_it() {
+    let long = |s: &mut State| {
+        for p in &mut s.mission.store.map.profiles {
+            p.display_name = "Neighbourhood Allotment and Orchard Restoration Committee".into();
+        }
+    };
+    let end = |rt: &Runtime<State>, key: &str| {
+        let ([x, _, w, _], _) = rt.presented(key).expect("drawn");
+        x + w
+    };
+    let mut rt = runtime(calm);
+    rt.update(move |s, tx| {
+        long(s);
+        open_project(s, "thesis-ch3", tx);
+    });
+    land(&mut rt);
+    assert!(end(&rt, "mc-place-profile") < rect(&rt, "mc-sheet-close")[0]);
+
+    // The page of a document names the project as well.
+    let mut rt = runtime(super::super::chrome_scenes::read);
+    rt.update(move |s, tx| {
+        tx.animated();
+        long(s);
+    });
+    land(&mut rt);
+    let close = rect(&rt, "mc-read-close")[0];
+    for key in ["mc-place-profile", "mc-place-project"] {
+        assert!(end(&rt, key) < close, "{key} ends at {}", end(&rt, key));
     }
 }

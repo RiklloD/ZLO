@@ -242,6 +242,7 @@ pub(super) fn place(s: &State, profile_id: &str, project: Option<(String, String
         row()
             .key(key.to_string())
             .h(28.)
+            .shrink()
             .min_w(0.)
             .gap(8.)
             .center_y()
@@ -255,11 +256,13 @@ pub(super) fn place(s: &State, profile_id: &str, project: Option<(String, String
             .font(optics::word())
             .color(p.text_muted)
             .group_color(p.text)
+            .shrink()
+            .min_w(0.)
             .truncate()
     };
     let name = super::profile_name(s, profile_id).unwrap_or_default();
     let id = profile_id.to_string();
-    let mut line = row().min_w(0.).gap(8.).center_y().child(
+    let mut line = row().w_full().min_w(0.).gap(8.).center_y().child(
         step("mc-place-profile", name.clone())
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 tx.animated();
