@@ -1,0 +1,92 @@
+namespace zlo.client.repo_calls
+
+priv const STATUS: str = "{\"repo_root\":\"/srv/app\",\"branch\":{\"name\":\"main\",\"ahead\":1,\"behind\":0},\"changes\":[{\"path\":\"a.rs\",\"index\":\" \",\"worktree\":\"M\"}],\"truncated\":false,\"checkpoint\":false}"
+
+test "git reads and changes hit the thread's routes" {
+    provide { zlo.client.scripted.Live } {
+        let s = zlo.client.scripted.server([
+            zlo.client.scripted.route("/git?view=status", 200u16, STATUS),
+            zlo.client.scripted.route("/git?view=diff", 200u16, "{\"patch\":\"diff --git a/a.rs b/a.rs\\n\",\"truncated\":false}"),
+            zlo.client.scripted.route("POST", 200u16, "{\"status\":{\"repo_root\":\"/srv/app\",\"branch\":{\"name\":\"main\",\"ahead\":0,\"behind\":0},\"changes\":[],\"truncated\":false,\"checkpoint\":false}}"),
+        ])
+        defer zlo.client.scripted.close(move s)
+        scope {
+            let t = fork { zlo.client.scripted.run(s) }
+            defer zlo.client.scripted.stop(s, move t)
+            let c = zlo.client.scripted.client(zlo.client.scripted.url(s))?
+            let status = thread_git_status(c, "th 1")?
+            assert status.repo_root == "/srv/app"
+            assert status.changes[0].worktree == "M"
+            assert thread_git_diff(c, "th 1", .Staged, .Some("src/a b.rs"))?.patch.starts_with("diff --git")
+            assert thread_git_change(c, "th 1", .Stage { paths: ["a.rs"] })?.status.changes.is_empty()
+            let seen = zlo.client.scripted.seen(s)
+            assert seen[0].line.contains("/threads/th%201/git?view=status")
+            assert seen[1].line.contains("view=diff&scope=staged&path=src%2Fa%20b.rs")
+            assert seen[2].line.starts_with("POST ")
+            assert seen[2].body == "{\"action\":\"stage\",\"paths\":[\"a.rs\"]}"
+            assert seen[0].auth == .Some("Bearer icd_test")
+        }
+    }
+}
+
+test "an older backend reads as unsupported" {
+    provide { zlo.client.scripted.Live } {
+        let s = zlo.client.scripted.server([zlo.client.scripted.route("", 404u16, "{\"error\":\"not_found\"}")])
+        defer zlo.client.scripted.close(move s)
+        scope {
+            let t = fork { zlo.client.scripted.run(s) }
+            defer zlo.client.scripted.stop(s, move t)
+            let c = zlo.client.scripted.client(zlo.client.scripted.url(s))?
+            let status = try thread_git_status(c, "t1")
+            assert status is .Err(f) && remote_unsupported(f)
+            let console = try thread_console(c, "t1", .None)
+            assert console is .Err(f) && remote_unsupported(f)
+        }
+    }
+}
+
+test "correctable refusals keep their code" {
+    provide { zlo.client.scripted.Live } {
+        let s = zlo.client.scripted.server([
+            zlo.client.scripted.route("/git", 200u16, "{\"ok\":false,\"error\":\"path_outside_repository\",\"message\":\"no\"}"),
+            zlo.client.scripted.route("/console", 200u16, "{\"ok\":false,\"error\":\"console_unavailable\",\"message\":\"no shell\"}"),
+        ])
+        defer zlo.client.scripted.close(move s)
+        scope {
+            let t = fork { zlo.client.scripted.run(s) }
+            defer zlo.client.scripted.stop(s, move t)
+            let c = zlo.client.scripted.client(zlo.client.scripted.url(s))?
+            let discard = try thread_git_change(c, "t1", .Discard { path: "../x" })
+            // A refusal is not an old backend.
+            assert discard is .Err(f) && f.code == "path_outside_repository" && !remote_unsupported(f)
+            let start = try thread_console_control(c, "t1", .Start { command: "ls" })
+            assert start is .Err(f) && remote_unsupported(f)
+        }
+    }
+}
+
+test "the console polls after its cursor" {
+    provide { zlo.client.scripted.Live } {
+        let s = zlo.client.scripted.server([zlo.client.scripted.route("", 200u16, "{\"available\":true,\"running\":true,\"command\":\"ls\",\"lines\":[{\"seq\":4,\"kind\":\"out\",\"text\":\"a\"}],\"next\":4,\"dropped\":0}")])
+        defer zlo.client.scripted.close(move s)
+        scope {
+            let t = fork { zlo.client.scripted.run(s) }
+            defer zlo.client.scripted.stop(s, move t)
+            let c = zlo.client.scripted.client(zlo.client.scripted.url(s))?
+            let view = thread_console(c, "t1", .Some(3))?
+            assert view.next == 4
+            assert view.lines[0].kind is .Known(.Out)
+            assert zlo.client.scripted.seen(s)[0].line.contains("/console?after=3")
+        }
+    }
+}
+
+test "changes use the contract's tagged wire" {
+    assert std.json.encode(zlo.client.thread_repo.ThreadGitAction.Checkpoint) == "{\"action\":\"checkpoint\"}"
+    assert std.json.encode(zlo.client.thread_repo.ThreadGitAction.UndoResult { again: true }) == "{\"action\":\"undo_result\",\"again\":true}"
+    assert std.json.encode(zlo.client.thread_repo.ThreadConsoleAction.Clear) == "{\"action\":\"clear\"}"
+    assert std.json.encode(zlo.client.thread_repo.ThreadConsoleAction.Start { command: "ls" }) == "{\"action\":\"start\",\"command\":\"ls\"}"
+    // The scope's word in the query is its word on the wire.
+    let scopes: Vec<zlo.client.thread_repo.GitDiffScope> = [.Working, .Staged, .Unstaged, .Turn, .Result]
+    for scope in scopes { assert std.json.encode(scope) == "\"${scope.text()}\"" }
+}

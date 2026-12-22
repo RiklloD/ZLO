@@ -1,0 +1,94 @@
+/// A Codex review's findings, parsed from the text Codex renders for one:
+///
+///     <overall explanation>
+///
+///     Full review comments:            (or "Review comment:")
+///
+///     - [P1] Title — /abs/path.rs:10-12
+///       body line
+///       body line
+namespace zlo.client.review
+
+/// One finding with its code location.
+@derive(std.Eq, std.Show)
+pub struct ReviewFinding {
+    /// `0` is the most urgent (`[P0]`); None when the title has no tag.
+    pub priority: Option<u8>
+    /// The title without its priority tag.
+    pub title: str
+    /// As Codex wrote it (usually absolute).
+    pub path: str
+    pub start: u32
+    pub end: u32
+    pub body: str = ""
+}
+
+/// `path` relative to the folder `root` when it lies inside it.
+pub fn ReviewFinding.relative_to(f: ReviewFinding, root: str) -> str {
+    let base = root.strip_suffix("/") ?? root.clone()
+    f.path.strip_prefix("$base/") ?? f.path.clone()
+}
+
+/// `P1`, or empty without a tag.
+pub fn ReviewFinding.priority_label(f: ReviewFinding) -> str { if f.priority is .Some(p) { "P$p" } else { "" } }
+
+/// A parsed review: the overall explanation and the findings.
+@derive(std.Eq, std.Show)
+pub struct Review { pub summary: str = "", pub findings: Vec<ReviewFinding> = [] }
+
+/// Parse a review's text. Lines that do not match the finding shape stay in the
+/// summary (before the findings) or the body (after one).
+pub fn parse(text: str) -> Review {
+    let findings: Vec<ReviewFinding> = []
+    let summary: Vec<str> = []
+    for line in std.text.lines(text) {
+        if finding_line(line) is .Some(finding) {
+            findings.push(finding.clone())
+            continue
+        }
+        if findings.is_empty() {
+            let said = line.trim()
+            if said != "Full review comments:" && said != "Review comment:" { summary.push(line.clone()) }
+            continue
+        }
+        if !line.starts_with("  ") && !line.trim().is_empty() { continue }
+        let words = line.strip_prefix("  ") ?? line.trim()
+        let last = findings.len() - 1
+        if findings[last].body.is_empty() { findings[last].body = words } else { findings[last].body.push("\n$words") }
+    }
+    for i in 0..findings.len() { findings[i].body = findings[i].body.trim_end() }
+    Review { summary: std.text.join(summary, "\n").trim(), findings }
+}
+
+/// `- [x] Title — path:start-end` (checkbox optional).
+priv fn finding_line(line: str) -> Option<ReviewFinding> {
+    try { .Some(read_finding(line)?) } catch { NotFound => .None, std.Malformed { .. } => .None, std.Overflow { .. } => .None }
+}
+
+priv fn read_finding(line: str) -> ReviewFinding fails { NotFound, std.Malformed, std.Overflow } {
+    let item = line.strip_prefix("- ")?
+    let rest = item.strip_prefix("[x] ") ?? item.strip_prefix("[ ] ") ?? item
+    let said = rest.rsplit_once(" — ")?
+    let place = said.after.trim().rsplit_once(":")?
+    let range = place.after.split_once("-")?
+    let start = line_number(range.before)?
+    let end = line_number(range.after)?
+    let (priority, title) = tagged(said.before)
+    ReviewFinding { priority, title: title.trim(), path: place.before.clone(), start, end: std.num.max(start, end) }
+}
+
+priv fn line_number(text: str) -> u32 fails { std.Malformed, std.Overflow } {
+    let n = std.text.parse_u64(text)?
+    if n > 4_294_967_295 { fail std.Overflow {} }
+    n.to_u32()
+}
+
+/// A title's `[P1]` tag and the rest; the whole title when it has none.
+priv fn tagged(title: str) -> (Option<u8>, str) {
+    let none: Option<u8> = .None
+    let rest = title.strip_prefix("[P") ?? return (none, title.clone())
+    let tag = rest.split_once("] ") ?? return (none, title.clone())
+    let priority = std.text.parse_u64(tag.before) ?? return (none, title.clone())
+    if priority > 255 { return (none, title.clone()) }
+    (Option.Some(priority.to_u8()), tag.after.clone())
+}
