@@ -211,6 +211,7 @@ pub(super) fn close(s: &State, key: &str) -> El {
             if !sheet::close(s) && s.mission.ledger.take().is_none() {
                 s.mission.now = false;
             }
+            super::round::resume(s, tx);
         },
     )
 }

@@ -207,7 +207,7 @@ fn flying_past_a_resting_pointer_does_not_build_the_view_body_by_body() {
         super::super::open_project(s, "p02-j3", tx);
     });
     fly(&mut rt, "back out of it", |s, _| {
-        super::super::back(s);
+        super::super::back(s, &mut rune::Tx::default());
     });
     fly(&mut rt, "across", |s, _| {
         super::super::focus_profile(s, "p05");

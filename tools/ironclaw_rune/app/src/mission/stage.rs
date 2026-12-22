@@ -14,7 +14,7 @@ use rune_kit::Kit;
 use rune_kit::shell::TOOLBAR_HEIGHT;
 use zlo_client::mission::AttentionItem;
 
-use super::model::{self, NodeId};
+use super::model::NodeId;
 use super::orrery::Look;
 use super::{
     ambient, back, focus_profile, lively, names, nova, optics, overview, pane, panel_room, resized,
@@ -66,6 +66,10 @@ fn towards(s: &State) -> Option<String> {
 /// The camera was let go between two places: go on to `level`.
 pub(super) fn arrive(s: &mut State, level: u8, tx: &mut Tx) {
     tx.animated();
+    if level < 2 && super::round::going(s) {
+        super::round::end(s, tx);
+        return;
+    }
     match level {
         0 if s.mission.focus.is_some() => overview(s),
         1 if s.mission.focus.is_none() => {
@@ -107,7 +111,7 @@ fn wheel(s: &mut State, e: rune::WheelEvent, tx: &mut Tx) -> bool {
             s.mission.hand.notched = clock;
             tx.animated();
             if e.dy < 0. {
-                back(s);
+                back(s, tx);
             } else if s.mission.focus.is_none()
                 && let Some(id) = towards(s)
             {
@@ -307,7 +311,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El 
             if dragged(s, d, tx) {
                 // A press on bare sand steps one place back.
                 tx.animated();
-                back(s);
+                back(s, tx);
             }
         })
         .child(
@@ -336,33 +340,6 @@ pub fn view(s: &State, cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El 
     page.children(super::drawer::view(s))
         .children(nova::view(s, k))
         .child(super::titlebar::band(s, k))
-}
-
-/// `Space`: go to the next thing that needs the person, oldest first, round
-/// and round. The camera goes to its planet and its moon opens.
-pub fn next_attention(s: &mut State, tx: &mut Tx) -> bool {
-    // One stop per stack: three approvals of the same tool in one project
-    // are one thing to look at.
-    let items = &s.mission.store.map.attention;
-    let stacks = model::stacks(items);
-    if stacks.is_empty() {
-        return false;
-    }
-    let after = s
-        .mission
-        .walked
-        .as_ref()
-        .and_then(|last| {
-            stacks
-                .iter()
-                .position(|stack| stack.items.iter().any(|i| &items[*i].source_ref == last))
-        })
-        .map_or(0, |i| (i + 1) % stacks.len());
-    let Some(item) = stacks[after].items.first().map(|i| items[*i].clone()) else {
-        return false;
-    };
-    go_to_attention(s, &item, tx);
-    true
 }
 
 /// Open the node an attention item sits on. It becomes the decision `Enter`

@@ -130,6 +130,32 @@ fn a_computer_that_is_away_is_not_asked_and_a_failed_read_says_where_it_is() {
     assert!(afar::rows(&rt.state).is_empty());
 }
 
+/// Work on the other computer is put away and brought back there, though the
+/// map no longer lists it when its computer is asked.
+#[test]
+fn a_linked_computers_work_settles_and_comes_back_there() {
+    let mut rt = runtime(calm);
+    rt.update(|s, _| super::super::live::take(s, None, "Mac", true, fixtures::day()));
+    linked(&mut rt, true);
+    rt.update(|s, tx| {
+        let mut all = s.mission.store.map.profiles.iter_mut();
+        let project = all.find_map(|p| p.projects.iter_mut().find(|p| p.project_id == THREAD));
+        let project = project.expect("theirs");
+        project.state = zlo_client::mission::MapProjectState::CompleteRead;
+        project.tasks.clear();
+        super::super::settle(s, THREAD, tx);
+        super::super::finish_settle(s);
+        assert!(s.mission.store.project(THREAD).is_none(), "it left the map");
+        let there = |s: &State| {
+            let last = s.mission.live.sent.last().expect("sent");
+            super::super::live::asked_of(s, last)
+        };
+        assert_eq!(there(s).as_deref(), Some("fedora"));
+        super::super::undo_settle(s, tx);
+        assert_eq!(there(s).as_deref(), Some("fedora"));
+    });
+}
+
 /// Both computers' settled work is one history. One that has older work left
 /// to tell is listed only as far down as it has told, and what is opened or
 /// put back from the list is asked of the computer that holds it.

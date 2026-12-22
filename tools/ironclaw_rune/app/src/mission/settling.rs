@@ -41,6 +41,7 @@ pub(super) fn finish_settle(s: &mut State) -> bool {
         .sky
         .moon(&project_id)
         .map(|(planet, _)| planet.profile_id.clone());
+    s.mission.store.next_batch();
     let settled = settle_now(s, &project_id).is_some();
     if let Some(home) = home.filter(|_| settled) {
         s.mission.rig.hit(&home);
@@ -58,7 +59,12 @@ fn settle_now(s: &mut State, project_id: &str) -> Option<String> {
         .project(project_id)
         .map(|p| p.lead_thread_id.clone());
     let now = s.mission.now_ms();
+    // Off the map it no longer says which computer it is on.
+    let there = thread.as_deref().map(|id| live::runs_on(s, id));
     let request = s.mission.store.settle(project_id, now)?;
+    if let Some(there) = there {
+        live::remember(s, &there, request.thread_ids.clone());
+    }
     let undo = s.mission.store.last_settled() == Some(title.as_str());
     live::send(s, live::Request::Settle(request));
     // Its sheet goes with it.
@@ -82,21 +88,40 @@ fn settle_now(s: &mut State, project_id: &str) -> Option<String> {
 
 /// "Settle all read": every finished, read project of a profile at once.
 pub fn settle_all_read(s: &mut State, profile_id: &str, tx: &mut Tx) {
+    let ids = s.mission.store.settleable(profile_id);
+    settle_these(s, &ids, tx);
+}
+
+/// Settle several projects in one go, undone in one go. Those that may not
+/// settle stay. How many went.
+pub(super) fn settle_these(s: &mut State, ids: &[String], tx: &mut Tx) -> usize {
     tx.animated();
     finish_settle(s);
-    let ids = s.mission.store.settleable(profile_id);
-    let count = ids.iter().filter(|id| settle_now(s, id).is_some()).count();
+    s.mission.store.next_batch();
+    let homes: Vec<String> = ids
+        .iter()
+        .filter_map(|id| {
+            let home = s.mission.store.locate(id)?.0.profile_id.clone();
+            settle_now(s, id).map(|_| home)
+        })
+        .collect();
+    let count = homes.len();
+    for home in homes {
+        s.mission.rig.hit(&home);
+    }
     if count > 1
         && let Some(toast) = s.mission.toast.as_mut()
     {
         toast.text = format!("Settled {count} read projects");
     }
     tx.wake_after(TOAST_TIME);
+    count
 }
 
 /// The timer's settle: a read, finished project whose hours are up.
 pub(super) fn settle_due(s: &mut State, project_id: &str) -> bool {
     finish_settle(s);
+    s.mission.store.next_batch();
     settle_now(s, project_id).is_some()
 }
 
@@ -107,11 +132,15 @@ pub fn undo_settle(s: &mut State, tx: &mut Tx) -> bool {
         tx.animated();
         return true;
     }
-    let Some(request) = s.mission.store.undo_settle() else {
+    let back = s.mission.store.undo_settle();
+    if back.is_empty() {
         return false;
-    };
+    }
     tx.animated();
-    live::send(s, live::Request::Settle(request));
+    // Each to the computer it is on.
+    for request in back {
+        live::send(s, live::Request::Settle(request));
+    }
     s.mission.toast = None;
     relayout(s);
     true

@@ -149,7 +149,7 @@ fn the_arrows_go_all_the_way_round_and_come_back() {
 }
 
 #[test]
-fn space_walks_what_needs_the_person_oldest_first_and_marks_it_seen() {
+fn space_goes_to_what_needs_the_person_oldest_first_and_marks_it_seen() {
     let mut rt = runtime(fixtures::overview_plain);
     assert_eq!(rt.state.mission.store.unseen().count(), 2);
     typed(&mut rt, " ");
@@ -169,12 +169,6 @@ fn space_walks_what_needs_the_person_oldest_first_and_marks_it_seen() {
     typed(&mut rt, " ");
     assert_eq!(rt.state.mission.selected, Some(task("zlo-build")));
     assert_eq!(rt.state.mission.store.unseen().count(), 0);
-    typed(&mut rt, " ");
-    assert_eq!(focus(&rt), Some("club"), "round again");
-    // With nothing waiting it goes nowhere.
-    let mut rt = runtime(calm);
-    typed(&mut rt, " ");
-    assert_eq!(focus(&rt), None);
 }
 
 #[test]

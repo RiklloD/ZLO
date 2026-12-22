@@ -8,7 +8,7 @@ use zlo_client::mission::{AttentionItem, AttentionKind};
 
 use super::queue::{self, Answer, Signal};
 use super::words::span;
-use super::{bar, nova, optics, phrase, talk};
+use super::{bar, nova, optics, phrase, round, talk};
 use crate::icons;
 use crate::state::State;
 
@@ -86,7 +86,8 @@ fn up(s: &State) -> Option<Up> {
         answers,
         taken: None,
         words: None,
-        of: (at, n),
+        // While the person catches up, its place on the way.
+        of: round::place(s).unwrap_or((at, n)),
     })
 }
 
@@ -152,6 +153,7 @@ pub(super) fn settle(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     }
     tx.animated();
     s.mission.queue.held = None;
+    round::tidy(s, tx);
     true
 }
 
@@ -330,8 +332,20 @@ fn from(s: &State, signal: &Signal) -> (String, String) {
 }
 
 fn from_line(s: &State, x: &Up, width: f32) -> El {
-    let p = &s.palette;
     let (who, about) = from(s, &x.signal);
+    heading(s, who, about, Some(x.of), width)
+}
+
+/// A caption's first line: whose it is, what it is about, and where it
+/// stands among the others, with the way to the next and back.
+pub(super) fn heading(
+    s: &State,
+    who: String,
+    about: String,
+    of: Option<(usize, usize)>,
+    width: f32,
+) -> El {
+    let p = &s.palette;
     let mut line = row()
         .h(FROM_H)
         .max_w(width)
@@ -344,13 +358,12 @@ fn from_line(s: &State, x: &Up, width: f32) -> El {
                 .color(p.text_muted)
                 .truncate(),
         );
-    let (at, n) = x.of;
-    if n > 1 {
+    if let Some((at, n)) = of.filter(|(_, n)| *n > 1) {
         let turn = |forward: bool| {
             let (key, glyph, label) = if forward {
-                ("mc-ask-on", &icons::CHEVRON_RIGHT, "The next question")
+                ("mc-ask-on", &icons::CHEVRON_RIGHT, "The next one")
             } else {
-                ("mc-ask-back", &icons::CHEVRON_LEFT, "The question before")
+                ("mc-ask-back", &icons::CHEVRON_LEFT, "The one before")
             };
             row()
                 .key(key)
@@ -369,7 +382,9 @@ fn from_line(s: &State, x: &Up, width: f32) -> El {
                         .group_color(p.text),
                 )
                 .on_press(move |s: &mut State, tx: &mut Tx| {
-                    queue::step(s, forward, tx);
+                    if !round::step(s, forward, tx) {
+                        queue::step(s, forward, tx);
+                    }
                 })
         };
         line = line.child(
@@ -715,7 +730,28 @@ pub(super) fn view(s: &State, width: f32) -> Vec<El> {
             4,
         ));
     }
+    if let Some(n) = beyond(s) {
+        let label = format!("Catch up on all {}", phrase::count(n));
+        let go = nova::action(s, "mc-ask-round", label, "Space")
+            .mt(OVER_ROUND)
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                round::next(s, tx);
+            });
+        out.push(nova::settling(go, 5));
+    }
     out
+}
+
+const OVER_ROUND: f32 = 8.;
+
+/// How many things there are to catch up on, when it is more than what is
+/// asked: out in the garden the question would hide them.
+fn beyond(s: &State) -> Option<usize> {
+    if s.mission.focus.is_some() || round::going(s) {
+        return None;
+    }
+    let n = round::waiting(s);
+    (n > queue::asked(s).len()).then_some(n)
 }
 
 /// The question alone, over the line it is being answered on.
@@ -735,7 +771,8 @@ pub(super) fn height(s: &State, width: f32) -> f32 {
     let Some(x) = up(s) else { return 0. };
     let n = rows(&plates(s, &x), width) as f32;
     let aside = if aside(s, &x).is_some() { 26. } else { 0. };
-    words_height(s, &x, width) + OVER_PLATES + n * PLATE_H + (n - 1.) * PLATE_GAP + aside
+    let round = beyond(s).map_or(0., |_| OVER_ROUND + 28.);
+    words_height(s, &x, width) + OVER_PLATES + n * PLATE_H + (n - 1.) * PLATE_GAP + aside + round
 }
 
 /// The same without them.
@@ -745,5 +782,8 @@ pub(super) fn height_over_writing(s: &State, width: f32) -> f32 {
 
 /// Whether keys may answer now: nothing else has the person's attention.
 pub(super) fn hears(s: &State) -> bool {
-    !s.mission.bar.commanding() && !talk::showing(s) && !queue::folded(s)
+    !s.mission.bar.commanding()
+        && !talk::showing(s)
+        && !queue::folded(s)
+        && !round::speaks(s)
 }

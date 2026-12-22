@@ -49,6 +49,8 @@ struct Settled {
     profile_id: String,
     index: usize,
     project: MapProject,
+    /// Settled with others in one go: they come back together.
+    batch: u64,
 }
 
 /// Decisions that can be answered together: the same kind of gate on the
@@ -66,6 +68,7 @@ pub struct AttentionStack {
 pub struct Store {
     pub map: MissionMap,
     undo: Vec<Settled>,
+    batch: u64,
 }
 
 impl Store {
@@ -213,6 +216,11 @@ impl Store {
         })
     }
 
+    /// What settles from here on is undone apart from what settled before.
+    pub fn next_batch(&mut self) {
+        self.batch += 1;
+    }
+
     /// Fold a project into its profile's core. Kept for [`Store::undo_settle`].
     pub fn settle(&mut self, project_id: &str, now_ms: i64) -> Option<MissionSettleRequest> {
         if !self.can_settle(project_id) {
@@ -249,6 +257,7 @@ impl Store {
             profile_id: profile.profile_id.clone(),
             index,
             project,
+            batch: self.batch,
         });
         if self.undo.len() > UNDO_DEPTH {
             self.undo.remove(0);
@@ -343,20 +352,26 @@ impl Store {
             .collect()
     }
 
-    /// Put the last settled project back where it was.
-    pub fn undo_settle(&mut self) -> Option<MissionSettleRequest> {
-        let last = self.undo.pop()?;
-        let profile = self
-            .map
-            .profiles
-            .iter_mut()
-            .find(|p| p.profile_id == last.profile_id)?;
-        profile.settled_count = profile.settled_count.saturating_sub(1);
-        profile.recent_settled_notches.pop();
-        let request = settle_request(&last.project, false);
-        let at = last.index.min(profile.projects.len());
-        profile.projects.insert(at, last.project);
-        Some(request)
+    /// Put what settled last back where it was, with whatever settled in the
+    /// same go: a request for each, as each may be on another computer. None:
+    /// nothing was left to undo.
+    pub fn undo_settle(&mut self) -> Vec<MissionSettleRequest> {
+        let Some(batch) = self.undo.last().map(|u| u.batch) else {
+            return Vec::new();
+        };
+        let mut back = Vec::new();
+        while let Some(last) = self.undo.pop_if(|u| u.batch == batch) {
+            let mut profiles = self.map.profiles.iter_mut();
+            let Some(profile) = profiles.find(|p| p.profile_id == last.profile_id) else {
+                continue;
+            };
+            profile.settled_count = profile.settled_count.saturating_sub(1);
+            profile.recent_settled_notches.pop();
+            back.push(settle_request(&last.project, false));
+            let at = last.index.min(profile.projects.len());
+            profile.projects.insert(at, last.project);
+        }
+        back
     }
 
     pub fn project(&self, project_id: &str) -> Option<&MapProject> {

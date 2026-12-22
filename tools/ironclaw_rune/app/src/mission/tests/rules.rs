@@ -110,11 +110,14 @@ fn work_settles_only_once_it_is_read_and_finished_and_can_come_back() {
     assert!(store.project("thesis-ch3").is_none());
     assert_eq!(count(&store), Some(before + 1));
 
-    let undo = store.undo_settle().expect("one settle to undo");
+    let undo = store.undo_settle();
+    let [undo] = undo.as_slice() else {
+        panic!("one settle to undo: {undo:?}");
+    };
     assert!(!undo.settle);
     assert!(store.project("thesis-ch3").is_some(), "it is back");
     assert_eq!(count(&store), Some(before));
-    assert!(store.undo_settle().is_none());
+    assert!(store.undo_settle().is_empty());
 }
 
 #[test]

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use rune::{Key, KeyEvent, Tx};
 
 use super::model::NodeId;
-use super::{ask, asking, next_attention, rest, stage, talk, undo_settle};
+use super::{ask, asking, rest, round, stage, talk, undo_settle};
 use super::{back, bar, finish_settle, focus_profile, index, ledger, live, queue, sheet};
 use crate::state::{Page, State};
 
@@ -161,7 +161,9 @@ fn turn(s: &mut State, forward: bool, tx: &mut Tx) -> bool {
 ///   are for.
 /// - `Left` and `Right` go round the planets, `Enter` goes in, `Esc` and `0`
 ///   back out one place. `Tab` and the arrows walk the sidebar.
-/// - `Space` goes to the next thing that needs the person. `1`-`9` take the
+/// - `Space` catches up: it goes to the next thing that waits, stopped or
+///   came in (`round.rs`; there `Left` and `Right` step, `Enter` opens it
+///   whole, `/` replies, `e` puts it away). `1`-`9` take the
 ///   answer with that number while Nova asks, and go to a planet when it
 ///   does not. `Enter` takes the recommended answer of a decision the person
 ///   walked to, where the rules allow one (`queue::enter`).
@@ -198,7 +200,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             sheet::rest(s);
             return true;
         }
-        return back(s);
+        return back(s, tx);
     }
     // Under the conversation there is one thing to type into.
     if talk::showing(s)
@@ -208,11 +210,24 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         bar::focus(s, typed);
         return true;
     }
+    if round::hears(s) {
+        let took = match &ev.key {
+            Key::Left => round::step(s, false, tx),
+            Key::Right => round::step(s, true, tx),
+            Key::Enter => round::open(s, tx),
+            Key::Text(t) if t.as_str() == "/" => round::reply(s, tx),
+            Key::Text(t) if t.as_str() == "e" => round::put_away(s, tx),
+            _ => false,
+        };
+        if took {
+            return true;
+        }
+    }
     match &ev.key {
         Key::Escape => {
             tx.animated();
             // With nowhere left to back out of, the right panel goes.
-            back(s) || std::mem::take(&mut s.mission.now)
+            back(s, tx) || std::mem::take(&mut s.mission.now)
         }
         Key::Enter => queue::enter(s, tx) || index::activate(s, tx),
         Key::Tab | Key::Down => index::walk(s, !ev.mods.shift || ev.key == Key::Down, tx),
@@ -220,10 +235,10 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Left => turn(s, false, tx),
         Key::Right => turn(s, true, tx),
         Key::Text(t) => match t.as_str() {
-            " " => next_attention(s, tx),
+            " " => round::next(s, tx),
             "0" => {
                 tx.animated();
-                back(s)
+                back(s, tx)
             }
             "@" => {
                 bar::focus(s, "@");

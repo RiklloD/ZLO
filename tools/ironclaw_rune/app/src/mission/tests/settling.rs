@@ -130,7 +130,8 @@ fn settling_all_that_is_read_says_how_many_and_leaves_the_rest() {
         undo_settle(s, tx);
     });
     let left = rt.state.mission.store.map.profiles[0].projects.len();
-    assert_eq!(left, before - 1);
+    assert_eq!(left, before, "what settled in one go comes back in one go");
+    assert_eq!(settles(&rt), [true, true, false, false]);
 }
 
 #[test]

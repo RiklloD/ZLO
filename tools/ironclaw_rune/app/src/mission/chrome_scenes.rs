@@ -109,6 +109,34 @@ pub fn work(s: &mut State) {
     }
 }
 
+/// `mission-round`: catching up: the first result on the way.
+pub fn round(s: &mut State) {
+    let mut map = day();
+    map.attention.clear();
+    scene(s, map);
+    super::round::next(s, &mut rune::Tx::default());
+    s.mission.rig.still();
+}
+
+/// `mission-round-ask`: catching up begins with what waits on the person.
+pub fn round_ask(s: &mut State) {
+    scene(s, day());
+    super::round::next(s, &mut rune::Tx::default());
+    s.mission.rig.still();
+}
+
+/// `mission-round-end`: all of it seen.
+pub fn round_end(s: &mut State) {
+    round(s);
+    for _ in 0..12 {
+        if s.mission.focus.is_none() {
+            break;
+        }
+        super::round::next(s, &mut rune::Tx::default());
+    }
+    s.mission.rig.still();
+}
+
 /// `mission-plain`: the same day with frosted surfaces switched off.
 pub fn plain(s: &mut State) {
     super::fixtures::sheet_decision(s);

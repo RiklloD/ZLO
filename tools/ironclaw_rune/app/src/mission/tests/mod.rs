@@ -10,6 +10,7 @@
 //! | `answering.rs` | decisions, and what may never be answered by a key |
 //! | `speaking.rs` | the person's words: to Nova, a profile, a task |
 //! | `panels.rs` | the sheet, the ledger, the drawer, one `Esc` at a time |
+//! | `catching_up.rs` | `Space`, through everything that happened |
 //! | `settling.rs` | work leaving the garden, and the way back |
 //! | `gateway.rs` | hints, Nova's hand on the screen, linked computers |
 //! | `finding.rs` | sections, the sidebar's tree, the command menu |
@@ -18,6 +19,7 @@
 
 mod afar;
 mod answering;
+mod catching_up;
 mod finding;
 mod gateway;
 mod panels;

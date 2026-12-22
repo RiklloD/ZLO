@@ -342,6 +342,29 @@ pub(super) fn brief(text: &str) -> String {
     clip(first, BRIEF_MAX)
 }
 
+/// The most a sentence said in large type runs to.
+const LEAD_MAX: usize = 190;
+
+/// `text` told aloud: its first sentence, and what follows it.
+pub(super) fn told(text: &str) -> (String, Option<String>) {
+    let all = stated(text).join(" ");
+    let ends = all.match_indices(['.', '!', '?']).map(|(i, _)| i + 1);
+    let end = ends.into_iter().find(|i| {
+        // Not the dot of "21.12.", of "e.g. two" or of "No. 3".
+        let next = all[*i..].strip_prefix(' '); // safety: after an ASCII mark
+        *i > 12 && next.is_some_and(|n| n.starts_with(char::is_uppercase))
+    });
+    let Some(end) = end else {
+        return (clip(all, LEAD_MAX), None);
+    };
+    let (first, rest) = all.split_at(end); // safety: after an ASCII mark
+    let rest = clip(rest.trim().to_string(), GIST_MAX);
+    (
+        clip(first.to_string(), LEAD_MAX),
+        Some(rest).filter(|r| !r.is_empty()),
+    )
+}
+
 /// A short paragraph of plain words for `text`: what it states, run
 /// together, for the lines under a hovered name and a sheet's headline.
 pub(super) fn gist(text: &str) -> String {
@@ -387,6 +410,18 @@ mod tests {
         // An abbreviation is no end, and three words are not worth stopping at.
         let one = format!("It ran. Then {}", "e.g. more ".repeat(20));
         assert!(brief(&one).ends_with('…'), "{}", brief(&one));
+    }
+
+    #[test]
+    fn a_result_is_told_as_a_sentence_and_the_rest() {
+        let (lead, more) = told(RESULT);
+        assert_eq!(lead, "The search ran against six portals.");
+        assert_eq!(more.as_deref(), Some("Two were new"));
+        let (lead, more) = told("The run of 21.12. found 179 listings. 12 start in May. All good.");
+        assert_eq!(lead, "The run of 21.12. found 179 listings. 12 start in May.");
+        assert_eq!(more.as_deref(), Some("All good."));
+        assert_eq!(told("One thing."), ("One thing.".into(), None));
+        assert_eq!(told(""), (String::new(), None));
     }
 
     #[test]

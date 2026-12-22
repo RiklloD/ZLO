@@ -10,6 +10,7 @@
 //! | `names.rs` | the names in the garden, and what a press on a body does |
 //! | `nova.rs` | Nova's voice: which caption stands at the foot of the garden |
 //! | `rest.rs`, `ask.rs`, `listen.rs`, `talk.rs` | the captions: at rest, asking, the writing line, the conversation |
+//! | `round.rs` | catching up: one way through everything that happened |
 //! | `phrase.rs` | setting Nova's words, and refusals in plain ones |
 //! | `bar.rs` | what the person says, and to whom |
 //! | `queue.rs` | what needs the person: decisions and their safety rules |
@@ -54,6 +55,7 @@ mod pane;
 mod phrase;
 pub mod queue;
 mod rest;
+mod round;
 mod settling;
 pub mod sheet;
 pub mod sky;
@@ -89,7 +91,7 @@ pub use pane::{toggle_history, toggle_side};
 use settling::{finish_settle, settle_due};
 pub use settling::{settle, settle_all_read, undo_settle};
 use stage::go_to_attention;
-pub use stage::{next_attention, view};
+pub use stage::view;
 
 /// Below this width a side panel covers the garden.
 pub const NARROW_W: f32 = 860.;
@@ -134,6 +136,8 @@ pub struct MissionState {
     pub talk: talk::Talk,
     pub(crate) afar: afar::Afar,
     pub rest: rest::Rest,
+    /// The person is catching up, and where they are in it.
+    round: Option<round::Round>,
     /// The open sheet.
     pub sheet: Option<sheet::Sheet>,
     /// The thread this page last made the open chat ([`hosts_chat`]).
@@ -380,6 +384,7 @@ pub fn set_map(s: &mut State, map: MissionMap) {
         let words = "That was answered elsewhere. Your words are kept.";
         notice(s, words.into(), &mut Tx::default());
     }
+    round::tidy(s, &mut Tx::default());
 }
 
 /// A project was just asked of `profile_id`: a planning moon stands in its
@@ -519,6 +524,7 @@ pub fn focus_profile(s: &mut State, profile_id: &str) {
         return;
     }
     sheet::close(s);
+    round::dropped(s);
     stand_at(s, profile_id);
     s.mission.selected = None;
     s.mission.drawer = None;
@@ -546,6 +552,7 @@ pub fn close_panels(s: &mut State) {
 /// Back to all profiles.
 pub fn overview(s: &mut State) {
     stage::hand_over(s);
+    s.mission.round = None;
     close_panels(s);
     talk::close(s);
     let m = &mut s.mission;
@@ -558,9 +565,17 @@ pub fn overview(s: &mut State) {
 
 /// One level out: a drawer, the ledger or the sheet closes, then the
 /// profile lets go. `false` when there was nothing to back out of.
-pub fn back(s: &mut State) -> bool {
+pub fn back(s: &mut State, tx: &mut Tx) -> bool {
     if nova::hush(s) {
         return true;
+    }
+    if round::going(s) {
+        // What was opened from it closes to it; then it ends.
+        if s.mission.ledger.take().is_some() || sheet::close(s) {
+            round::resume(s, tx);
+            return true;
+        }
+        return round::end(s, tx);
     }
     if s.mission.drawer.take().is_some() {
         return true;

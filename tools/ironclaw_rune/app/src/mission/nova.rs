@@ -4,6 +4,7 @@
 //! - **at rest** (`rest.rs`), one sentence about the day, its nouns the way
 //!   there;
 //! - **asking** (`asking.rs`), a decision that waits on the person;
+//! - **catching the person up** (`round.rs`), one result after another;
 //! - **listening** (`listen.rs`), the person's own words as they type them;
 //! - **talking** (`talk.rs`), the conversation, over that same writing line;
 //! - and over any of these one passing line: what settled, what failed.
@@ -18,7 +19,7 @@ use rune_kit::Kit;
 use super::bar::{self, Address};
 use super::model::NodeId;
 use super::orrery::DISC;
-use super::{asking, listen, optics, phrase, queue, rest, stage, talk};
+use super::{asking, listen, optics, phrase, queue, rest, round, stage, talk};
 use crate::state::State;
 
 /// The caption's measure, and its foot above the page's edge.
@@ -78,6 +79,8 @@ enum Now {
     Folded,
     /// A panel has the person's attention: Nova keeps still.
     Still,
+    /// A result on the way of catching up, or its end.
+    Telling,
     Asking,
     Resting,
 }
@@ -94,6 +97,8 @@ fn now(s: &State) -> Now {
         Now::Folded
     } else if queue::folded(s) {
         Now::Still
+    } else if round::speaks(s) {
+        Now::Telling
     } else if asking::asking(s) {
         Now::Asking
     } else {
@@ -126,6 +131,7 @@ pub(super) fn room(s: &State) -> f32 {
         }
         Now::Folded => 96.,
         Now::Still => 30.,
+        Now::Telling => round::height(s, w) + FOOT + CLEAR,
         Now::Asking => asking::height(s, w) + FOOT + CLEAR,
         Now::Resting if s.mission.focus.is_some() => 58.,
         Now::Resting => rest::height(s, w) + 38. + FOOT + CLEAR,
@@ -395,6 +401,7 @@ pub fn view(s: &State, k: &Kit) -> Vec<El> {
                     None => caption,
                 },
                 Now::Still => caption,
+                Now::Telling => caption.children(round::view(s, w)),
                 Now::Asking => caption.children(asking::view(s, w)),
                 Now::Resting => caption.children(rest::view(s, w, None)),
             };

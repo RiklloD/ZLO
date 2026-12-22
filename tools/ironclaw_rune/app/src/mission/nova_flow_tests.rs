@@ -126,7 +126,7 @@ fn slash_opens_the_conversation_and_escape_or_the_sand_closes_it() {
     let mut rt = runtime(nova_fixtures::talk);
     assert!(shown(&rt, "mc-talk"));
     rt.update(|s, _| {
-        super::back(s);
+        super::back(s, &mut rune::Tx::default());
     });
     run(&mut rt, 1.);
     assert!(!shown(&rt, "mc-talk"), "a press on the sand closes it");

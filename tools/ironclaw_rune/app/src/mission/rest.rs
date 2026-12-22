@@ -9,7 +9,7 @@ use zlo_client::mission::{AttentionKind, MapProfile, MapProjectState, MapTask, M
 
 use super::bar::{self, Address};
 use super::model::NodeId;
-use super::{nova, optics, phrase, queue, talk};
+use super::{nova, optics, phrase, queue, round, talk};
 use crate::state::State;
 
 /// An absence shorter than this is not one worth reporting on.
@@ -454,7 +454,7 @@ fn follow(s: &mut State, way: &Way, tx: &mut Tx) {
         Way::To(NodeId::Profile(id)) => super::focus_profile(s, id),
         Way::To(id) => super::open_node(s, id, tx),
         Way::Next => {
-            read_next(s, tx);
+            round::next(s, tx);
         }
         Way::Everything => s.mission.now = true,
         Way::Talk => talk::open(s, tx),
@@ -546,7 +546,22 @@ fn offers(s: &State, remedy: Remedy) -> El {
             },
         ));
     }
-    if !unread(s).is_empty() {
+    let waiting = if m.focus.is_none() {
+        round::waiting(s)
+    } else {
+        0
+    };
+    if waiting > 1 {
+        // What came in is why the person looks: it goes first.
+        all.insert(
+            0,
+            nova::action(s, "mc-nova-round", "Catch up".into(), "Space").on_press(
+                |s: &mut State, tx: &mut Tx| {
+                    round::next(s, tx);
+                },
+            ),
+        );
+    } else if !unread(s).is_empty() {
         all.push(
             nova::action(s, "mc-nova-read", "Read next".into(), "R").on_press(
                 |s: &mut State, tx: &mut Tx| {
