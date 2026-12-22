@@ -1,11 +1,9 @@
-/// A thread's repository and console on the backend's machine, for a client on
-/// another computer: git status, diffs, history, stage/unstage/discard and undo,
-/// plus one console command at a time in the thread's folder.
+/// A thread's repository on the backend's machine: git status, diffs, and undoing or keeping
+/// what a result changed.
 ///
-/// The repository is always the one the thread works in on the backend; a request
-/// never names a folder, and the file paths it names are repository-relative.
-/// Correctable failures (no repository, a refused path, a busy console) are
-/// refusals (`zlo.client.orchestration.is_refusal`).
+/// The repository is always the one the thread works in on the backend; a request never names
+/// a folder, and the file paths it names are repository-relative. Correctable failures (no
+/// repository, a refused path) are refusals (`zlo.client.orchestration.is_refusal`).
 namespace zlo.client.thread_repo
 
 /// Bytes of patch text one view returns, cut at a line boundary.
@@ -14,21 +12,10 @@ pub const GIT_PATCH_MAX_BYTES: u64 = 2_097_152
 pub const GIT_STATUS_MAX_ENTRIES: u64 = 2_000
 /// Untracked files a working diff expands into patches (the rest are listed only).
 pub const GIT_UNTRACKED_DIFF_MAX: u64 = 60
-/// Commits one log view returns (the default is 200).
-pub const GIT_LOG_MAX: u32 = 500u32
 /// Paths one stage/unstage request may name.
 pub const GIT_PATHS_MAX: u64 = 500
 /// Longest repository-relative path accepted.
 pub const GIT_PATH_MAX_BYTES: u64 = 4_096
-/// Longest console command accepted.
-pub const CONSOLE_COMMAND_MAX_BYTES: u64 = 8_192
-/// Lines the console keeps; older ones are dropped first.
-pub const CONSOLE_LINES_MAX: u64 = 4_000
-/// Longest console line kept; longer lines are cut.
-pub const CONSOLE_LINE_MAX_BYTES: u64 = 4_096
-/// Lines one console view returns after its cursor.
-pub const CONSOLE_PAGE_LINES: u64 = 1_000
-
 /// Which changes a diff shows.
 @std.Json(rename_all: "snake_case")
 @derive(std.Json, Copy, Eq, Show)
@@ -112,71 +99,10 @@ pub struct GitPatchView {
     pub truncated: bool = false
 }
 
-@derive(std.Json, std.Eq, std.Show)
-pub struct GitCommit {
-    pub sha: str
-    pub parents: Vec<str> = []
-    pub author: str = ""
-    /// Unix seconds.
-    pub time: i64 = 0
-    pub refs: Vec<str> = []
-    pub subject: str = ""
-}
-
-@derive(std.Json, std.Eq, std.Show)
-pub struct GitLogView { pub commits: Vec<GitCommit> = [] }
-
-@derive(std.Json, std.Eq, std.Show)
-pub struct GitCommitView { pub sha: str, pub message: str = "", pub patch: str = "", pub truncated: bool = false }
-
 /// A change's read-back: the repository's status after it.
 @derive(std.Json, std.Eq, std.Show)
 pub struct GitChangeResult {
     pub status: GitStatusView
     /// What happened, for the person ("Restored 3 files.").
     @std.Json(omit_empty: true) pub note: Option<str> = .None
-}
-
-@std.Json(tag: "action", rename_all: "snake_case")
-@derive(std.Json, std.Eq, std.Show)
-pub enum ThreadConsoleAction {
-    /// Run `command` with `sh -c` in the thread's folder, one at a time.
-    Start { command: str }
-    /// Kill the running command and everything it started.
-    Cancel
-    /// Drop the kept lines (the console's `clear`).
-    Clear
-}
-
-@std.Json(rename_all: "snake_case")
-@derive(std.Json, Copy, Eq, Show)
-pub enum ConsoleLineKind {
-    /// The command as typed.
-    Command
-    Out
-    Err
-    /// The console's own notes (exit code, stopped, cut).
-    Info
-}
-
-@derive(std.Json, std.Eq)
-pub struct ConsoleLine { pub seq: u64, pub kind: zlo.client.Maybe<ConsoleLineKind>, pub text: str = "" }
-
-/// The thread's console: the kept lines after the cursor and the command's state.
-@derive(std.Json, std.Eq)
-pub struct ThreadConsoleView {
-    /// Whether this backend runs console commands at all.
-    pub available: bool
-    /// The folder commands run in, when the thread has one.
-    @std.Json(omit_empty: true) pub folder: Option<str> = .None
-    pub running: bool = false
-    /// The running (or last) command.
-    @std.Json(omit_empty: true) pub command: Option<str> = .None
-    /// Exit code of the last command; None while running or when killed.
-    @std.Json(omit_empty: true) pub exit_code: Option<i32> = .None
-    pub lines: Vec<ConsoleLine> = []
-    /// The cursor for the next view (the last sequence number sent).
-    pub next: u64 = 0
-    /// Lines after the asked cursor that were already dropped.
-    pub dropped: u64 = 0
 }
