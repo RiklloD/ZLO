@@ -1,0 +1,119 @@
+/// Finds this computer's gateway and its bearer token the way `zlo serve`
+/// resolves them, so the app connects with nothing to configure.
+///
+/// Highest first:
+/// - URL: `IRONCLAW_DESKTOP_URL`, else `http://{listen_host}:{listen_port}` from
+///   `$ZLO_HOME/config.toml` `[webui]`, else `http://127.0.0.1:3000`.
+/// - Token: the variable `[webui] env_token_var` names (default `ZLO_WEBUI_TOKEN`,
+///   or the older `IRONCLAW_REBORN_WEBUI_TOKEN`), else `$ZLO_HOME/webui-token`.
+namespace zlo.client
+
+priv const DEFAULT_HOST: str = "127.0.0.1"
+priv const DEFAULT_PORT: i64 = 3000
+/// The CLI's own cap before it trusts the file.
+priv const TOKEN_FILE_MAX: u64 = 4096
+
+/// A bearer token. It has no `Show`, so it cannot be printed by accident.
+pub struct Token { priv raw: str }
+
+pub fn Token.new(raw: str) -> Token fails { Failure } {
+    let clean = raw.trim()
+    if clean.is_empty() { fail Failure.config("the WebUI token is empty") }
+    Token { raw: clean.clone() }
+}
+
+pub fn Token.expose(t: Token) -> view str from { t } { t.raw }
+
+/// One gateway: its origin without a trailing slash, and the key for it.
+pub struct Connection {
+    pub base_url: str
+    pub token: Token
+    /// Where the token came from, for the connect screen.
+    pub token_source: str
+}
+
+priv fn env_text(name: str) -> str needs { std.sys.Env } {
+    let v = std.sys.Env.var(name) ?? ""
+    v.trim().clone()
+}
+
+/// Whether something is at `path`; a folder that cannot be read counts as nothing.
+pub fn is_there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+pub fn home_dir() -> str needs { std.sys.Env } { env_text("HOME") }
+
+/// The data folder, for reading: `$ZLO_HOME`, the older `$IRONCLAW_REBORN_HOME`,
+/// else `~/.zlo`, or `~/.ironclaw/reborn` while the data still sits there. It
+/// never moves anything: only the engine migrates.
+pub fn zlo_home() -> str needs { std.sys.Env, std.sys.Fs } fails { Failure } {
+    for name in ["ZLO_HOME", "IRONCLAW_REBORN_HOME"] {
+        let v = env_text(name)
+        if v.len() > 0 {
+            if !v.starts_with("/") { fail Failure.config("$name must be an absolute path") }
+            return v
+        }
+    }
+    let home = home_dir()
+    if home.is_empty() { fail Failure.config("HOME is not set") }
+    let new_home = std.path.join(home, ".zlo")
+    let old_home = std.path.join(home, ".ironclaw/reborn")
+    if !is_there(new_home) && is_there(old_home) { return old_home }
+    new_home
+}
+
+priv struct WebuiConfig { host: str, port: i64, token_var: str }
+
+/// `[webui]` of `text`; a file that is not there is all defaults.
+priv fn parse_webui(text: str, path: str) -> WebuiConfig fails { Failure } {
+    let doc = toml.parse(text) catch {
+        toml.Error { line, msg, .. } => fail Failure.config("cannot parse $path: line ${line}: $msg")
+    }
+    let out = WebuiConfig { host: DEFAULT_HOST, port: DEFAULT_PORT, token_var: "" }
+    if doc.get("webui") is .Some(section) {
+        if section.get_str("listen_host") is .Some(h) { out.host = h.clone() }
+        if section.get_int("listen_port") is .Some(p) { out.port = p }
+        if section.get_str("env_token_var") is .Some(v) { out.token_var = v.clone() }
+    }
+    // A wildcard bind is reachable on loopback.
+    if out.host == "0.0.0.0" || out.host == "::" || out.host == "[::]" { out.host = DEFAULT_HOST }
+    out
+}
+
+pub fn Connection.discover() -> Connection needs { std.sys.Env, std.sys.Fs } fails { Failure } {
+    let home = zlo_home()?
+    let path = std.path.join(home, "config.toml")
+    let config = if is_there(path) {
+        let text = std.sys.Fs.read_text(path) catch { _ => fail Failure.config("cannot read $path") }
+        parse_webui(text, path)?
+    } else {
+        parse_webui("", path)?
+    }
+    let asked = env_text("IRONCLAW_DESKTOP_URL")
+    let base_url = if asked.len() > 0 { trim_slashes(asked) } else { "http://${config.host}:${config.port}" }
+
+    let var = config.token_var.clone()
+    if var.is_empty() {
+        var = "ZLO_WEBUI_TOKEN"
+        if env_text(var).is_empty() && env_text("IRONCLAW_REBORN_WEBUI_TOKEN").len() > 0 {
+            var = "IRONCLAW_REBORN_WEBUI_TOKEN"
+        }
+    }
+    let from_env = env_text(var)
+    if from_env.len() > 0 {
+        let mark = r"$"
+        return Connection { base_url, token: Token.new(from_env)?, token_source: "${mark}${var}" }
+    }
+    let token_path = std.path.join(home, "webui-token")
+    if !is_there(token_path) {
+        fail Failure { message: "ZLO's engine on this computer has not finished its first start (no key at $token_path).", ..Failure.of_kind(.NoToken) }
+    }
+    let raw = std.sys.Fs.read_text(token_path) catch { _ => fail Failure.config("cannot read $token_path") }
+    if raw.len() > TOKEN_FILE_MAX { fail Failure.config("$token_path is larger than ${TOKEN_FILE_MAX} bytes") }
+    Connection { base_url, token: Token.new(raw)?, token_source: token_path }
+}
+
+priv fn trim_slashes(url: str) -> str {
+    let end = url.len()
+    while end > 0 && url.byte(end - 1) == '/' { end -= 1 }
+    url[0..end].clone()
+}

@@ -1,0 +1,145 @@
+/// Calls to the gateway's JSON routes (`/api/webchat/v2/*`) over Blood's own HTTP
+/// stack: bearer key, bounded answers, typed failures and the rate-limit
+/// retries the Rune client makes.
+namespace zlo.client
+
+/// Everything a call to a gateway needs from the outside.
+pub bundle Wire = {
+    http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks,
+}
+
+pub const V2: str = "/api/webchat/v2"
+/// Calls answered with 429 are sent again this many times.
+priv const MAX_RATE_LIMIT_RETRIES: u64 = 6
+priv const MAX_ANSWER: u64 = 67_108_864
+priv const USER_AGENT: str = "zlo-blood/0.1.0"
+priv const HEX: str = "0123456789ABCDEF"
+
+/// A gateway to talk to.
+pub struct Client { pub conn: Connection }
+
+pub fn Client.new(move conn: Connection) -> Client { Client { conn: move conn } }
+
+pub fn Client.base_url(c: Client) -> view str from { c } { c.conn.base_url }
+
+/// One path segment or query value, percent-encoded.
+pub fn seg(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    for b in std.bytes.of_str(raw) {
+        let plain = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+            || b == '-' || b == '_' || b == '.' || b == '~'
+        if plain {
+            out.push_byte(b)
+        } else {
+            out.push_byte('%')
+            out.push_byte(HEX.byte((b >> 4).to_u64()))
+            out.push_byte(HEX.byte((b & 15).to_u64()))
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// A fresh id; the gateway answers a repeated action with the same id once.
+pub fn action_id() -> str needs { std.sys.Random } {
+    let u = std.Uuid.v4() ?? std.Uuid.nil()
+    let s = ""
+    u.push_text(mut s)
+    s
+}
+
+pub fn stream_config() -> http.StreamConfig {
+    // The gateway is this computer's or a paired one's, at the address the
+    // person gave: loopback, a private network or a tailnet.
+    http.StreamConfig { allow_http: true, allow_private_ips: true }
+}
+
+pub fn Client.request(c: Client, method: http.Method, path: str) -> http.ClientRequest fails { Failure } {
+    let req = http.ClientRequest.new(method, "${c.conn.base_url}$path")
+    try {
+        req.with_bearer(c.conn.token.expose())?.with_header("User-Agent", USER_AGENT)?
+    } catch {
+        _ => fail Failure.config("the key for ${c.conn.base_url} is not one a request can carry")
+    }
+}
+
+/// The failure a person reads for a transport error.
+pub fn Failure.from_client(e: http.ClientError) -> Failure {
+    match e {
+        .Request { kind, .. } => match kind {
+            .Connect { .. } | .Dns { .. } => Failure.of_kind(.NotThere)
+            .Timeout { phase } => if phase is .Connect { Failure.of_kind(.NotThere) } else { Failure.of_kind(.TooLate) }
+            .Cancelled => Failure.of_kind(.Cancelled)
+            .InvalidUrl { detail } => Failure.config(detail)
+            .Tls { detail, .. } => Failure { message: "the secure connection failed: $detail", ..Failure.of_kind(.CutOff) }
+            _ => Failure.of_kind(.CutOff)
+        }
+        .Response { status, body, kind, .. } => match kind {
+            .Status => Failure.from_status(status, std.text.from_utf8_lossy(body))
+            .BodyTooLarge { .. } => Failure.decode("it is too large")
+            .Decode { detail } => Failure.decode(detail)
+            .Malformed { detail } => Failure.decode(detail)
+        }
+    }
+}
+
+/// One answer: its status, what it asks us to wait, and its bytes.
+pub struct Answer { pub status: u16, pub retry_after: Option<u64>, pub body: Vec<u8> }
+
+/// A `Retry-After` header given in seconds.
+pub fn retry_after_of(stream: http.HttpStream) -> Option<u64> {
+    let v = stream.header("Retry-After")?
+    try { .Some(std.num.parse_u64(v.trim())?) } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None }
+}
+
+priv fn exchange(req: http.ClientRequest) -> Answer needs { Wire } fails { Failure } {
+    let stream = http.HttpStream.open(req, stream_config()) catch { e => fail Failure.from_client(e) }
+    defer http.HttpStream.close(move stream)
+    let status = stream.status()
+    let retry_after = retry_after_of(stream)
+    let body = stream.read_all_bytes() catch { e => fail Failure.from_client(e) }
+    if body.len() > MAX_ANSWER { fail Failure.decode("it is too large") }
+    Answer { status, retry_after, body }
+}
+
+/// How long to wait before try `attempt + 1`, in milliseconds.
+pub fn retry_delay_ms(asked: Option<u64>, attempt: u64) -> u64 {
+    if asked is .Some(secs) { return std.num.clamp<u64>(secs, 1, 15) * 1000 }
+    std.num.min<u64>(500u64 << std.num.min<u64>(attempt, 4), 10_000)
+}
+
+/// Sends `body` (JSON text, or nothing when empty) and answers the bytes of a 2xx.
+pub fn Client.call(c: Client, method: http.Method, path: str, body: str, timeout_ms: u64 = 30_000) -> Vec<u8>
+    needs { Wire } fails { Failure } {
+    let limits = http.ClientTimeout { connect_ms: 5_000, headers_ms: timeout_ms, total_ms: timeout_ms, idle_ms: timeout_ms }
+    let plain = c.request(method, path)?.with_timeout(limits).with_max_response_bytes(MAX_ANSWER)
+    let ready = if body.len() > 0 { http.ClientRequest.with_json_body(move plain, body) } else { move plain }
+    loop (attempt: u64 = 0) {
+        let a = exchange(ready)?
+        if a.status >= 200u16 && a.status < 300u16 { return a.body }
+        if a.status == 429u16 && attempt < MAX_RATE_LIMIT_RETRIES {
+            let wait = retry_delay_ms(a.retry_after, attempt)
+            std.tasks.sleep(std.time.millis(wait.to_i64())) catch { _ => fail Failure.of_kind(.Cancelled) }
+            continue(attempt + 1)
+        }
+        fail Failure.from_status(a.status, std.text.from_utf8_lossy(a.body))
+    }
+}
+
+pub fn decode<T: std.Json>(bytes: [u8]) -> T fails { Failure } {
+    std.json.decode_bytes<T>(bytes) catch { e => fail Failure.decode(e.format()) }
+}
+
+pub fn Client.get<T: std.Json>(c: Client, path: str) -> T needs { Wire } fails { Failure } {
+    let bytes = c.call(.Get, path, "")?
+    decode<T>(bytes)?
+}
+
+pub fn Client.post<B: std.Json, T: std.Json>(c: Client, path: str, body: B) -> T needs { Wire } fails { Failure } {
+    let bytes = c.call(.Post, path, std.json.encode(body))?
+    decode<T>(bytes)?
+}
+
+/// A call whose answer does not matter beyond having worked.
+pub fn Client.act(c: Client, method: http.Method, path: str, body: str) needs { Wire } fails { Failure } {
+    let _ = c.call(method, path, body)?
+}

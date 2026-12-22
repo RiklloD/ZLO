@@ -1,0 +1,16 @@
+/// The ZLO desktop app: state, messages, screens and the window.
+Package {
+    name: "zlo"
+    version: "0.1.0"
+    caps: [.Fs, .Net, .Process, .Env, .Stdio, .Clock, .Random, .Scheduler]
+    entry: "zlo.main"
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+        Dep { name: "ui", allow_ffi: true },
+        Dep { name: "ui.app", allow_ffi: true },
+        Dep { name: "ui.tokens" },
+        Dep { name: "zlo.client", caps: [.Fs, .Net, .Process, .Env, .Stdio, .Clock, .Random, .Scheduler] },
+        Dep { name: "zlo.host", allow_ffi: true },
+        Dep { name: "zlo.kit" },
+    ]
+}

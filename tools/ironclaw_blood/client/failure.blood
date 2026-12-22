@@ -1,0 +1,108 @@
+/// What a call to ZLO's engine can answer instead of a result, in words a
+/// person can act on. The wording matches the Rune app's `ClientError`.
+namespace zlo.client
+
+/// Why a call did not work. `status` is 0 when no answer arrived.
+@derive(std.Eq)
+pub struct Failure {
+    pub kind: FailureKind
+    pub message: str
+    pub status: u16 = 0u16
+    /// The engine's machine-readable reason (`validation_code`, `kind` or `error`).
+    pub code: str = ""
+    pub retryable: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub enum FailureKind {
+    /// The configuration on this computer cannot be read.
+    Config
+    /// The engine has not finished its first start: there is no key yet.
+    NoToken
+    /// Nothing answers at the address.
+    NotThere
+    TooLate
+    CutOff
+    Cancelled
+    /// The engine answered with an HTTP error.
+    Api
+    /// The answer is not what this version of ZLO can read.
+    Decode
+}
+
+/// The error body of the gateway's JSON routes.
+@derive(std.Json)
+priv struct ErrorBody {
+    error: Option<str>
+    kind: Option<str>
+    retryable: bool = false
+    field: Option<str>
+    validation_code: Option<str>
+    message: Option<str>
+}
+
+pub fn Failure.config(message: str) -> Failure {
+    Failure { kind: .Config, message: message.clone() }
+}
+
+pub fn Failure.decode(detail: str) -> Failure {
+    Failure { kind: .Decode, message: "ZLO could not read the answer: $detail" }
+}
+
+pub fn Failure.of_kind(kind: FailureKind) -> Failure {
+    let message = match kind {
+        .NotThere => "ZLO's engine isn't answering"
+        .TooLate => "ZLO's engine took too long to answer"
+        .Cancelled => "The request was stopped"
+        .NoToken => "ZLO's engine on this computer has not finished its first start"
+        _ => "ZLO's engine broke off before it answered"
+    }
+    Failure { kind, message: message.clone(), retryable: kind is .NotThere | .TooLate | .CutOff }
+}
+
+pub fn Failure.is_not_found(f: Failure) -> bool { f.status == 404u16 }
+
+/// The request surely never reached the engine, so it is safe to send again.
+pub fn Failure.never_arrived(f: Failure) -> bool { f.kind is .NotThere }
+
+pub fn Failure.is_refused_key(f: Failure) -> bool { f.status == 401u16 || f.status == 403u16 }
+
+/// The failure behind HTTP `status` with response text `text`.
+pub fn Failure.from_status(status: u16, text: str) -> Failure {
+    let body: Option<ErrorBody> = try { .Some(std.json.decode<ErrorBody>(text)?) } catch { std.json.Bad { .. } => .None }
+    let code: str = ""
+    let words: str = ""
+    let retryable = false
+    if body is .Some(b) {
+        retryable = b.retryable
+        code = first_text([b.validation_code.clone(), b.kind.clone(), b.error.clone()])
+        words = first_text([b.message.clone(), b.error.clone(), b.kind.clone()])
+        if b.field is .Some(field) {
+            if field.len() > 0 { words.push(" ($field)") }
+        }
+    }
+    if words.is_empty() { words = status_words(status) }
+    // A bare reason such as `not_found` reads as words.
+    let said = if words.contains(" ") { words } else { words.replace("_", " ") }
+    Failure { kind: .Api, message: "$said (HTTP ${status})", status, code, retryable }
+}
+
+priv fn first_text(options: [Option<str>]) -> str {
+    for o in options {
+        if o is .Some(s) { if s.trim().len() > 0 { return s.clone() } }
+    }
+    ""
+}
+
+priv fn status_words(status: u16) -> str {
+    match status {
+        400u16 | 422u16 => "ZLO's engine did not accept the request"
+        401u16 | 403u16 => "ZLO's engine refused this app's key"
+        404u16 => "not found"
+        409u16 => "something else changed it first"
+        413u16 => "the request is too large"
+        429u16 => "too many requests at once"
+        500u16 | 502u16 | 503u16 | 504u16 => "ZLO's engine had an error"
+        _ => "the request failed"
+    }
+}

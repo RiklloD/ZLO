@@ -1,0 +1,46 @@
+namespace zlo.client
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, std.Eq, Copy)
+priv enum Mood { Calm, VeryBusy, Told { by: u64 } }
+
+@derive(std.Json)
+priv struct Holder {
+    mood: Maybe<Mood> = .Unknown { json: "null" }
+    moods: Items<Mood> = Items {}
+    at: Option<Stamp>
+    rest: Json = Json {}
+}
+
+test "an unknown enum value does not lose the rest of the answer" {
+    let h = std.json.decode<Holder>("{\"mood\":\"wild\",\"moods\":[\"calm\",{\"new\":{\"x\":[1,2]}},\"very_busy\",{\"told\":{\"by\":3}}],\"at\":\"2026-12-22T21:01:17.201407147Z\",\"rest\":{\"a\":[1, 2]}}")?
+    assert h.mood.known() is .None
+    assert h.moods.list.len() == 3
+    assert h.moods.list[1] == Mood.VeryBusy && h.moods.list[2] == Mood.Told { by: 3 }
+    assert (h.at ?? Stamp {}).ms == 1_797_973_277_201
+    assert h.rest.text == "{\"a\":[1, 2]}"
+    assert std.json.encode(h.rest) == "{\"a\":[1, 2]}"
+}
+
+test "missing lenient fields decode to nothing" {
+    let h = std.json.decode<Holder>("{}")?
+    assert h.mood.known() is .None && h.moods.list.is_empty() && h.at is .None && h.rest.is_null()
+}
+
+test "a stamp round-trips through the wire" {
+    let s = std.json.decode<Stamp>("\"1970-01-01T00:00:01.5Z\"")?
+    assert s.ms == 1500
+    assert std.json.encode(s) == "\"1970-01-01T00:00:01.5Z\""
+    assert std.json.decode<Stamp>("1797973277201")?.ms == 1_797_973_277_201
+}
+
+test "path segments are percent-encoded byte by byte" {
+    assert seg("a b/ü~1") == "a%20b%2F%C3%BC~1"
+}
+
+test "waits honour the server and grow without it" {
+    assert retry_delay_ms(.Some(90), 0) == 15_000
+    assert retry_delay_ms(.Some(0), 0) == 1_000
+    assert retry_delay_ms(.None, 0) == 500 && retry_delay_ms(.None, 3) == 4_000 && retry_delay_ms(.None, 9) == 8_000
+    assert jittered_ms(4, 0) == 3_200 && jittered_ms(4, 400) == 4_800
+}

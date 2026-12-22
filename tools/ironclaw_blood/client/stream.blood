@@ -1,0 +1,206 @@
+/// Live events over SSE with the reconnect behaviour the gateway's contract asks
+/// for, the same as the Rune client's `stream.rs`:
+///
+/// - resume with `Last-Event-ID` (a keep-alive carries no id);
+/// - jittered 1/2/4/8/16/30 s waits, honouring `Retry-After`, starting over once a
+///   stream stayed open for 15 s;
+/// - one `connection_id` per lane with a rising `connection_generation`, so a
+///   reconnect takes over its own server slot instead of using another;
+/// - silence for longer than `activity_ms` means the connection is dead;
+/// - when nothing listens at all (a gateway restarting) the wait ends as soon as
+///   something accepts a connection again.
+namespace zlo.client
+
+priv const BACKOFF_SECS: [u64; 6] = [1, 2, 4, 8, 16, 30]
+priv const STABLE_NS: u64 = 15_000_000_000
+priv const RESPONSE_MS: u64 = 15_000
+
+/// What a stream tells its owner besides events.
+@derive(Copy, Eq, Show)
+pub enum StreamStatus {
+    Connecting
+    Live
+    Reconnecting { attempt: u64, delay_secs: u64 }
+}
+
+/// How the stream ended for good.
+@derive(std.Eq, std.Show)
+pub enum StreamEnd {
+    /// The owner cancelled it, or a newer stream of its lane took the slot.
+    Superseded
+    /// This gateway has no such route (an older engine).
+    Unsupported
+    /// The gateway refused it for good.
+    Closed(str)
+}
+
+/// One stream to keep open.
+pub struct StreamSpec {
+    /// The route, without `connection_id` and `connection_generation`.
+    pub path: str
+    pub connection_id: str
+    /// Silence longer than this is a dead connection.
+    pub activity_ms: u64 = 45_000
+    /// A 404 means "not supported here" and not "gone".
+    pub optional: bool = false
+}
+
+/// A frame as it arrived; `id` is the resume point it carries.
+pub struct Frame { pub event: str, pub data: str, pub id: str }
+
+@derive(std.Json)
+priv struct StreamErrorFrame {
+    error: Option<str>
+    kind: Option<str>
+    retryable: bool = false
+}
+
+priv enum Ended {
+    Resume
+    Retry { stable: bool, retry_after: Option<u64>, listener_down: bool }
+    Stop(StreamEnd)
+}
+
+/// `secs` give or take a fifth, in milliseconds.
+pub fn jittered_ms(secs: u64, roll: u64) -> u64 { secs * (800 + roll % 401) }
+
+priv fn roll() -> u64 needs { std.sys.Random } {
+    let b = std.sys.Random.bytes(8) ?? return 200
+    if b.len() < 8 { 200 } else { std.bytes.load_u64_le(b, 0) }
+}
+
+/// Keeps `spec` open until `cancel` fires or the gateway ends it for good.
+/// `status` and `frame` answer whether to go on.
+pub fn Client.follow(
+    c: Client,
+    spec: StreamSpec,
+    first_generation: u64,
+    cancel: std.tasks.CancelToken,
+    status: StreamStatus -> bool,
+    frame: Frame -> bool,
+) -> StreamEnd needs { Wire } {
+    let last_id = ""
+    let attempt: u64 = 0
+    let generation = first_generation
+    if !status(.Connecting) { return .Superseded }
+    loop {
+        if cancel.is_cancelled() { return .Superseded }
+        let ended = connect_once(c, spec, generation, mut last_id, cancel, status, frame)
+        generation += 1
+        let stable = false
+        let asked: Option<u64> = .None
+        let down = false
+        match move ended {
+            .Stop(end) => return end
+            .Resume => { attempt = 0; continue }
+            .Retry { stable: s, retry_after, listener_down } => {
+                stable = s
+                asked = retry_after
+                down = listener_down
+            }
+        }
+        if stable { attempt = 0 }
+        let step = BACKOFF_SECS[std.num.min<u64>(attempt, 5)]
+        let delay = std.num.max<u64>(asked ?? step, step)
+        attempt += 1
+        if !status(.Reconnecting { attempt, delay_secs: delay }) { return .Superseded }
+        if !pause(c, jittered_ms(delay, roll()), down, cancel) { return .Superseded }
+    }
+}
+
+/// Waits `ms`, or less when `listener_down` and the gateway answers again. False
+/// when cancelled.
+priv fn pause(c: Client, ms: u64, listener_down: bool, cancel: std.tasks.CancelToken) -> bool needs { Wire } {
+    let until = std.sys.Clock.now() + ms * 1_000_000
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= until { return true }
+        let slice = if listener_down { std.num.min<u64>(until - now, 1_000_000_000) } else { until - now }
+        if cancel.wait_timeout(slice) { return false }
+        if listener_down && listens(c) { return true }
+    }
+}
+
+/// Whether something accepts connections at the gateway's address.
+pub fn Client.is_listening(c: Client) -> bool needs { Wire } { listens(c) }
+
+priv fn listens(c: Client) -> bool needs { Wire } {
+    let req = c.request(.Get, "/.well-known/ironclaw/environment") ?? return false
+    let quick = http.ClientTimeout { connect_ms: 1_000, headers_ms: 1_000, total_ms: 1_000, idle_ms: 1_000 }
+    try {
+        let s = http.HttpStream.open(req.with_timeout(quick), stream_config())?
+        http.HttpStream.close(move s)
+        true
+    } catch {
+        http.ClientError.Request { kind, .. } => !(kind is .Connect { .. } | .Dns { .. } | .Timeout { .. })
+        http.ClientError.Response { .. } => true
+    }
+}
+
+priv fn retry(stable: bool, retry_after: Option<u64>, listener_down: bool) -> Ended {
+    .Retry { stable, retry_after, listener_down }
+}
+
+priv fn connect_once(
+    c: Client,
+    spec: StreamSpec,
+    generation: u64,
+    mut last_id: str,
+    cancel: std.tasks.CancelToken,
+    status: StreamStatus -> bool,
+    frame: Frame -> bool,
+) -> Ended needs { Wire } {
+    let mark = if spec.path.contains("?") { "&" } else { "?" }
+    let path = "${spec.path}${mark}connection_id=${seg(spec.connection_id)}&connection_generation=${generation}"
+    let bare = c.request(.Get, path) ?? return .Stop(.Closed("the address or key cannot be used"))
+    let limits = http.ClientTimeout { connect_ms: 5_000, headers_ms: RESPONSE_MS, total_ms: 0, idle_ms: spec.activity_ms }
+    let req = try {
+        let r = bare.with_timeout(limits).with_header("Accept", "text/event-stream")?
+        if last_id.len() > 0 { r.with_header("Last-Event-ID", last_id)? } else { move r }
+    } catch {
+        http.InvalidHeader.EmptyName | http.InvalidHeader.EmptyBearerToken => return .Stop(.Closed("the resume point cannot be sent"))
+        http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } => return .Stop(.Closed("the resume point cannot be sent"))
+    }
+
+    let stream = http.HttpStream.open_with_cancel(req, stream_config(), cancel) catch {
+        http.ClientError.Request { kind, .. } => {
+            if kind is .Cancelled { return .Stop(.Superseded) }
+            return retry(false, .None, kind is .Connect { .. } | .Dns { .. })
+        }
+        http.ClientError.Response { .. } => return retry(false, .None, false)
+    }
+    defer http.HttpStream.close(move stream)
+    let code = stream.status()
+    if code == 204u16 { return if spec.optional { retry(false, .None, false) } else { .Stop(.Superseded) } }
+    if code == 404u16 && spec.optional { return .Stop(.Unsupported) }
+    if code == 401u16 || code == 403u16 || code == 404u16 {
+        return .Stop(.Closed("the gateway refused the stream (HTTP ${code})"))
+    }
+    if code != 200u16 { return retry(false, retry_after_of(stream), false) }
+    if !status(.Live) { return .Stop(.Superseded) }
+
+    let opened = std.sys.Clock.now()
+    let proven = spec.optional
+    let clean = false
+    let parser = http.SseParser.new()
+    loop {
+        let next = stream.next_sse_with_cancel(mut parser, cancel) catch {
+            http.ClientError.Request { kind: http.RequestError.Cancelled, .. } => return .Stop(.Superseded)
+            http.ClientError.Request { .. } => break
+            http.ClientError.Response { .. } => break
+        }
+        let .Some(ev) = next else { clean = true; break }
+        if ev.event == "stream_error" {
+            let err = std.json.decode<StreamErrorFrame>(ev.data) ?? StreamErrorFrame { error: .None, kind: .None, retryable: true }
+            if err.retryable { break }
+            return .Stop(.Closed(err.kind ?? (err.error ?? "stream error")))
+        }
+        proven = true
+        if ev.id.len() > 0 { last_id = ev.id.clone() }
+        if !frame(Frame { event: ev.event.clone(), data: ev.data.clone(), id: ev.id.clone() }) { return .Stop(.Superseded) }
+    }
+    let stable = proven && std.sys.Clock.now() - opened >= STABLE_NS
+    // The gateway's own five-minute limit on a stream that worked: resume at once.
+    // Anything else waits, so a quick close is never a hot loop.
+    if clean && stable { .Resume } else { retry(stable, .None, false) }
+}

@@ -1,0 +1,10 @@
+/// The gateway client: connection discovery, typed calls and event streams. It
+/// knows nothing about the window, as `zlo_client` in the Rune app.
+Package {
+    name: "zlo.client"
+    caps: [.Fs, .Net, .Process, .Env, .Stdio, .Clock, .Random, .Scheduler]
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+        Dep { name: "toml", source: .Blood, caps: [] },
+    ]
+}

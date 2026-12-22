@@ -1,0 +1,118 @@
+/// Decoding that survives a newer gateway, where the Rust client uses serde's
+/// `other`, `default` and chrono: an unknown enum value or a shape this version
+/// does not know becomes "nothing" instead of failing the whole answer.
+namespace zlo.client
+
+/// A value that may be of a kind this version does not know: `Known(x)`, or
+/// `Unknown` with its JSON text. Use it for every enum the gateway may extend.
+@derive(std.Eq)
+pub enum Maybe<T> {
+    Known(T)
+    Unknown { json: str }
+}
+
+pub fn Maybe.known<T: std.Clone>(m: Maybe<T>) -> Option<T> {
+    match m { .Known(x) => .Some(x.clone()), .Unknown { .. } => .None }
+}
+
+/// The JSON text of the value at `at`, which moves past it.
+priv fn take_raw(bytes: [u8], mut at: u64, depth: u64) -> (u64, u64) fails { std.json.Bad } {
+    let from = std.json.skip_ws(bytes, at)
+    let end = from
+    std.json.skip_value_at(bytes, mut end, depth)?
+    at = end
+    (from, end)
+}
+
+impl<T: std.Json> std.Json for Maybe<T> {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Known(v) => std.Json.to_json(v, mut out, mut at)
+            .Unknown { json } => std.json.put_raw_or_null(mut out, mut at, json)
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let (from, end) = take_raw(bytes, mut at, depth)?
+        let cur = from
+        try {
+            let v: T = std.Json.from_json_at(bytes, mut cur, depth)?
+            .Known(v)
+        } catch {
+            std.json.Bad { .. } => .Unknown { json: std.text.from_utf8_lossy(bytes[from..end]) }
+        }
+    }
+    fn absent() -> Self fails { std.json.Bad } { .Unknown { json: "null" } }
+}
+
+/// A list that keeps the items this version can read and drops the others.
+@derive(std.Eq)
+pub struct Items<T> { pub list: Vec<T> = [] }
+
+impl<T: std.Json> std.Json for Items<T> {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.Json.to_json(x.list, mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let all: Vec<Maybe<T>> = std.Json.from_json_at(bytes, mut at, depth)?
+        let list: Vec<T> = []
+        for m in move all {
+            match move m { .Known(x) => list.push(x), .Unknown { .. } => {} }
+        }
+        Items { list }
+    }
+    fn absent() -> Self fails { std.json.Bad } { Items { list: [] } }
+}
+
+/// A moment, in milliseconds since 1970: chrono's `DateTime<Utc>` on the wire
+/// (RFC 3339 text), or a plain number of milliseconds.
+@derive(Copy, std.Eq, std.Ord, std.Show)
+pub struct Stamp { pub ms: i64 = 0 }
+
+impl std.Json for Stamp {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        std.json.put_str(mut out, mut at, std.time.format_rfc3339(std.time.Timestamp { ns: x.ms * 1_000_000 }))
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, _depth: u64) -> Self fails { std.json.Bad } {
+        let from = std.json.skip_ws(bytes, at)
+        if from < bytes.len && bytes[from] == '"' {
+            let text = std.json.get_str(bytes, mut at)?
+            let t = std.time.parse_rfc3339(text) catch {
+                _ => fail std.json.Bad { at: from, field: .None, expected: "a date and time", found: .Str }
+            }
+            return Stamp { ms: t.ns / 1_000_000 }
+        }
+        let ms: i64 = std.Json.from_json_at(bytes, mut at, 0)?
+        Stamp { ms }
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail std.json.Bad { at: 0, field: .None, expected: "a date and time", found: .Missing } }
+}
+
+/// One JSON value kept as its own text, for parts the client only passes on
+/// (serde's `Value`). Read it with `std.json.Cursor` or `std.json.Value`.
+@derive(std.Eq, std.Show)
+pub struct Json { pub text: str = "null" }
+
+impl std.Json for Json {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.json.put_raw_or_null(mut out, mut at, x.text) }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let (from, end) = take_raw(bytes, mut at, depth)?
+        Json { text: std.text.from_utf8_lossy(bytes[from..end]) }
+    }
+    fn absent() -> Self fails { std.json.Bad } { Json {} }
+}
+
+pub fn Json.is_null(j: Json) -> bool { j.text == "null" }
+
+pub fn Json.read<T: std.Json>(j: Json) -> Option<T> {
+    try { .Some(std.json.decode<T>(j.text)?) } catch { std.json.Bad { .. } => .None }
+}

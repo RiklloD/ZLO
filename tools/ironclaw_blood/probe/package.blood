@@ -1,0 +1,10 @@
+/// A command-line check of `zlo.client` against a running gateway.
+Package {
+    name: "zlo.probe"
+    entry: "zlo.probe.main"
+    caps: [.Fs, .Net, .Process, .Env, .Stdio, .Clock, .Random, .Scheduler]
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+        Dep { name: "zlo.client", caps: [.Fs, .Net, .Process, .Env, .Stdio, .Clock, .Random, .Scheduler] },
+    ]
+}

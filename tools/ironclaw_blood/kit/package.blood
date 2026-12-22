@@ -1,0 +1,6 @@
+/// ZLO's design system: palette, type, icons, controls, rich text and Markdown.
+Package {
+    name: "zlo.kit"
+    caps: []
+    deps: [Dep { name: "ui", allow_ffi: true }, Dep { name: "ui.tokens" }]
+}

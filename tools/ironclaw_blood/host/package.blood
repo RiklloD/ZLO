@@ -1,0 +1,9 @@
+/// The few native calls ZLO makes itself: a pipe that wakes the window from
+/// background tasks, and the window operations its own title bar needs
+/// (`patches/0001-ui-linux-host.patch`). Everything else goes through `std` and `ui`.
+Package {
+    name: "zlo.host"
+    caps: []
+    deps: [Dep { name: "ui", allow_ffi: true }]
+    ffi: Ffi { symbols: ["pipe", "read", "write", "close", "fcntl", "blood_linux_window_op", "blood_linux_client_frame", "blood_linux_app_id"] }
+}

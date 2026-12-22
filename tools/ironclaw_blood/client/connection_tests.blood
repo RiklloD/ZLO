@@ -1,0 +1,50 @@
+namespace zlo.client
+
+priv fn seed_home(config: str, token: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/h/.zlo")?
+    if config.len() > 0 { std.sys.write_text("/h/.zlo/config.toml", config)? }
+    if token.len() > 0 { std.sys.write_text("/h/.zlo/webui-token", token)? }
+}
+
+test "discovery reads the engine's own port and key" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.TestControl.set("HOME", "/h")
+        seed_home("[webui]\nlisten_host = \"0.0.0.0\"\nlisten_port = 3310\n", " key-1 \n")?
+        let c = Connection.discover()?
+        assert c.base_url == "http://127.0.0.1:3310"
+        assert c.token.expose() == "key-1"
+        assert c.token_source == "/h/.zlo/webui-token"
+    }
+}
+
+test "the environment wins over the files" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.TestControl.set("HOME", "/h")
+        std.sys.Env.TestControl.set("IRONCLAW_DESKTOP_URL", "http://10.0.0.2:9000//")
+        std.sys.Env.TestControl.set("ZLO_WEBUI_TOKEN", "from-env")
+        seed_home("", "from-file")?
+        let c = Connection.discover()?
+        assert c.base_url == "http://10.0.0.2:9000"
+        assert c.token.expose() == "from-env"
+        assert c.token_source == r"$ZLO_WEBUI_TOKEN"
+    }
+}
+
+test "an engine that never started says so" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.TestControl.set("HOME", "/h")
+        seed_home("", "")?
+        let kind = try { let _ = Connection.discover()?; FailureKind.Decode } catch { Failure { kind, .. } => kind }
+        assert kind is .NoToken
+    }
+}
+
+test "an API failure keeps its code and reads as words" {
+    let f = Failure.from_status(404u16, "{\"error\":\"not_found\",\"kind\":\"not_found\",\"retryable\":false}")
+    assert f.message == "not found (HTTP 404)"
+    assert f.code == "not_found" && f.is_not_found()
+    let g = Failure.from_status(422u16, "{\"error\":\"invalid\",\"validation_code\":\"too_long\",\"message\":\"The name is too long\",\"field\":\"name\"}")
+    assert g.message == "The name is too long (name) (HTTP 422)"
+    assert g.code == "too_long"
+    assert Failure.from_status(502u16, "<html>").message == "ZLO's engine had an error (HTTP 502)"
+}

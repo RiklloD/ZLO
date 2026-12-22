@@ -1,0 +1,24 @@
+/// ZLO's desktop app in Blood. `vendor/blood` holds Blood's own `ui` package with
+/// `patches/` applied; `bootstrap.sh` makes it.
+Workspace {
+    members: [
+        "app",
+        "client",
+        "host",
+        "kit",
+        "probe",
+        "vendor/blood/pkg/abi",
+        "vendor/blood/pkg/ui",
+        "vendor/blood/pkg/ui/app",
+        "vendor/blood/pkg/ui/authority",
+        "vendor/blood/pkg/ui/doc",
+        "vendor/blood/pkg/ui/handoff",
+        "vendor/blood/pkg/ui/render_plan",
+        "vendor/blood/pkg/ui/tokens",
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] },
+        Grant { via: ["http", "tls"], caps: [.Fs] },
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] },
+    ]
+}

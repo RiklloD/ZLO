@@ -1,0 +1,4 @@
+/vendor/
+/.blood/
+/build/
+*.o

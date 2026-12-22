@@ -1,0 +1,56 @@
+namespace zlo.host
+
+@repr(C) @derive(Copy)
+pub struct FdPair { pub rx: i32, pub tx: i32 }
+
+@repr(C) @derive(Copy)
+pub struct OneByte { pub b: u8 }
+
+@repr(C) @derive(Copy)
+pub struct Drain { pub b: [u8; 64] }
+
+pub shareable extern service Pipe {
+    fn pipe(mut fds: FdPair) -> i32 fails { std.os.Errno } = "pipe";
+    fn read(fd: i32, mut buf: Drain, count: u64) -> i64 fails { std.os.Errno } = "read";
+    fn write(fd: i32, buf: OneByte, count: u64) -> i64 fails { std.os.Errno } = "write";
+    fn close(fd: i32) -> i32 fails { std.os.Errno } = "close";
+    fn fcntl(fd: i32, cmd: i32, arg: i32) -> i32 fails { std.os.Errno } = "fcntl";
+}
+
+/// Wakes the window from any task: a byte in a pipe the window waits on.
+@derive(Copy)
+pub struct Wake { pub rx: i32, priv tx: i32 }
+
+priv const F_SETFL: i32 = 4
+priv const F_SETFD: i32 = 2
+
+priv fn nonblock_flag() -> i32 { if std.os.target() is .MacOs { 4 } else { 2048 } }
+
+pub fn Wake.open() -> Wake needs { Pipe } fails { std.os.Errno } {
+    let p = FdPair { rx: -1, tx: -1 }
+    let _ = Pipe.pipe(mut p)?
+    for fd in [p.rx, p.tx] {
+        let _ = Pipe.fcntl(fd, F_SETFL, nonblock_flag())?
+        let _ = Pipe.fcntl(fd, F_SETFD, 1)?
+    }
+    Wake { rx: p.rx, tx: p.tx }
+}
+
+/// A full pipe already has a wake waiting, so nothing is lost.
+pub fn Wake.ring(w: Wake) needs { Pipe } { let _ = Pipe.write(w.tx, OneByte { b: 1 }, 1) ?? 0 }
+
+pub fn Wake.drain(w: Wake) needs { Pipe } {
+    let buf = Drain { b: [0; 64] }
+    while (Pipe.read(w.rx, mut buf, 64) ?? 0) == 64 {}
+}
+
+pub fn Wake.close(w: Wake) needs { Pipe } {
+    let _ = Pipe.close(w.rx) ?? 0
+    let _ = Pipe.close(w.tx) ?? 0
+}
+
+pub extern service LinuxWindow {
+    fn window_op(host: u64, op: u64) -> u64 = "blood_linux_window_op";
+    fn client_frame(on: u64) -> u64 = "blood_linux_client_frame";
+    fn app_id(id: [u8]) -> u64 = "blood_linux_app_id";
+}
