@@ -468,6 +468,7 @@ fn a_removal_names_the_computers_it_reaches() {
 #[test]
 fn every_note_of_a_pass_can_be_read() {
     let mut s = crate::chat::fixtures::test_state();
+    s.fixture = true;
     crate::pages::computers::fixtures::synced_with_notes(&mut s);
     let studio = saved_named(&s, "Studio");
     let said = config_sync::line(&s, &studio, "Studio").expect("line");
