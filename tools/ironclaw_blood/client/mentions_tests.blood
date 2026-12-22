@@ -105,8 +105,8 @@ test "a listing follows .gitignore and .git/info/exclude, nested ones and negati
 
 fn listed() needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let tmp = std.test.TempDir.with_prefix("zlo-index")?
-    defer std.test.TempDir.close_quiet(move tmp)
     let dir = std.test.TempDir.path(tmp).clone()
+    defer std.test.TempDir.close_quiet(move tmp)
     for (rel, text) in [("src/a.rs", ""), ("node_modules/x/i.js", ""), (".hidden", ""), (".git/info/exclude", "local.txt\n"), (".gitignore", "ignored.txt\n*.log\n/only-here.md\ncache/\n"), ("src/.gitignore", "!keep.log\n"), ("ignored.txt", ""), ("local.txt", ""), ("x.log", ""), ("src/keep.log", ""), ("only-here.md", ""), ("src/only-here.md", ""), ("cache/z", ""), ("src/cache/z", "")] { put(dir, rel, text)? }
     let listed = zlo.client.mentions.FileIndex.build(dir, 1)
     assert listed.files == [".gitignore", ".hidden", "src/.gitignore", "src/a.rs", "src/keep.log", "src/only-here.md"]
