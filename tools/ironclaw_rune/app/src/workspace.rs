@@ -334,7 +334,9 @@ mod polling;
 use connection::connect;
 #[cfg(test)]
 pub(crate) use connection::triage_test;
-pub(crate) use connection::{carry_triage, connect_failed, connected, triage_in_terminal};
+pub(crate) use connection::{
+    Landing, carry_triage, catch_up, connect_failed, connected, triage_in_terminal,
+};
 pub use connection::{
     cli_found, prompt_sent, reconnect, refresh_inbox, release_session_import, retry_connect,
     send_failed,
@@ -618,6 +620,7 @@ pub fn window_focus(s: &mut State, focused: bool, tx: &mut Tx) {
         s.workspace.timers.wake_asked = None;
         tx.wake_after(Duration::ZERO);
         crate::remote::peers::wake_asleep(s);
+        crate::remote::silence::look_now(s);
         crate::remote::peers::refresh(s);
         crate::remote::config_sync::window_active(s);
         crate::remote::agent_links::window_active(s);

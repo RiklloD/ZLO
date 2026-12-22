@@ -64,6 +64,41 @@ pub struct AttentionStack {
     pub items: Vec<usize>,
 }
 
+/// The person read `project`: it and its new results dim. `false` when
+/// nothing in it was new.
+fn read(project: &mut MapProject, now_ms: i64) -> bool {
+    let unread = project.state == MapProjectState::CompleteUnread
+        || project
+            .tasks
+            .iter()
+            .any(|t| t.state == MapTaskState::NewResult);
+    if !unread {
+        return false;
+    }
+    if project.state == MapProjectState::CompleteUnread {
+        project.state = MapProjectState::CompleteRead;
+    }
+    for task in &mut project.tasks {
+        if task.state == MapTaskState::NewResult {
+            task.state = MapTaskState::Done;
+        }
+    }
+    project.visited_at = Some(now_ms);
+    true
+}
+
+/// The same on one computer's own map, by the project's lead thread: its
+/// gateway was not told yet.
+pub(super) fn read_there(map: &mut MissionMap, lead_thread_id: &str, now_ms: i64) {
+    let projects = map
+        .profiles
+        .iter_mut()
+        .flat_map(|p| p.projects.iter_mut().chain(&mut p.parked_projects));
+    for project in projects.filter(|p| p.lead_thread_id == lead_thread_id) {
+        read(project, now_ms);
+    }
+}
+
 #[derive(Default)]
 pub struct Store {
     pub map: MissionMap,
@@ -173,24 +208,7 @@ impl Store {
     /// The person read a project's outcome: it and its new results dim.
     pub fn mark_read(&mut self, project_id: &str, now_ms: i64) -> Option<MissionMarkReadRequest> {
         let project = self.project_mut(project_id)?;
-        let unread = project.state == MapProjectState::CompleteUnread
-            || project
-                .tasks
-                .iter()
-                .any(|t| t.state == MapTaskState::NewResult);
-        if !unread {
-            return None;
-        }
-        if project.state == MapProjectState::CompleteUnread {
-            project.state = MapProjectState::CompleteRead;
-        }
-        for task in &mut project.tasks {
-            if task.state == MapTaskState::NewResult {
-                task.state = MapTaskState::Done;
-            }
-        }
-        project.visited_at = Some(now_ms);
-        Some(MissionMarkReadRequest {
+        read(project, now_ms).then(|| MissionMarkReadRequest {
             thread_id: project.lead_thread_id.clone(),
         })
     }

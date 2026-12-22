@@ -179,7 +179,10 @@ fn not_taken(error: &ClientError) -> bool {
     match error {
         ClientError::Network(error) => error.is_connect() || error.is_builder(),
         ClientError::Api { status, .. } => (400..500).contains(status),
-        ClientError::Refused { .. } | ClientError::Config(_) | ClientError::NoToken(_) => true,
+        ClientError::Refused { .. }
+        | ClientError::Config(_)
+        | ClientError::NoToken(_)
+        | ClientError::Away(_) => true,
         ClientError::Decode(_) => false,
     }
 }

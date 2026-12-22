@@ -27,6 +27,7 @@ pub mod link_tasks;
 pub mod linked;
 pub mod pairing;
 pub mod peers;
+pub(crate) mod silence;
 pub mod tailnet_offer;
 pub mod thread_move;
 pub mod tunnel;
@@ -64,6 +65,8 @@ pub struct ConnTag {
 pub enum EnvState {
     Connected,
     Connecting,
+    /// It gave no answer lately; ZLO keeps looking for it.
+    Silent,
     /// Its tailnet peer is offline.
     Asleep,
     /// Not usable until someone acts (re-pair, update a side), or not
@@ -117,6 +120,8 @@ pub struct RemoteState {
     pub offer: tailnet_offer::TailnetOffer,
     /// The SSH tunnel the connection in use goes through (`tunnel::key`).
     pub tunnel: Option<String>,
+    /// The computer in use does not answer (`silence.rs`).
+    pub silence: Option<silence::Silence>,
     /// A Light bundle: this Mac never runs a backend and is not offered
     /// as a computer.
     pub app_only: bool,
@@ -188,6 +193,7 @@ impl Default for RemoteState {
             page: Default::default(),
             offer: Default::default(),
             tunnel: None,
+            silence: None,
             app_only: false,
             updates: Default::default(),
             everything: Default::default(),
@@ -567,7 +573,7 @@ pub fn state_of(s: &State, key: &str) -> EnvState {
         && (key == environments::THIS_MAC || s.rt.backend.is_some() || s.fixture);
     if active {
         match &s.conn {
-            Conn::Ready => return EnvState::Connected,
+            Conn::Ready => return silence::state(s).unwrap_or(EnvState::Connected),
             Conn::Connecting => return EnvState::Connecting,
             Conn::Failed { .. } => {}
         }
@@ -575,6 +581,7 @@ pub fn state_of(s: &State, key: &str) -> EnvState {
     if let Some(peer) = peers::get(s, key) {
         return match &peer.conn {
             peers::PeerConn::Ready => EnvState::Connected,
+            peers::PeerConn::Connecting if peer.silent() => EnvState::Silent,
             peers::PeerConn::Connecting => EnvState::Connecting,
             peers::PeerConn::Asleep => EnvState::Asleep,
             peers::PeerConn::Failed(why) => EnvState::Blocked(why.clone()),

@@ -8,13 +8,21 @@ pub(super) fn connect(s: &mut State) {
     crate::remote::connect(s);
 }
 
-/// The computer answered (`remote::connect`): show its threads, reopening
-/// `reopen` when it is still there.
+/// What shows once a computer answered.
+pub(crate) enum Landing {
+    /// The same computer over another route: whatever is on screen stays.
+    Stay,
+    /// This thread when it is still there, else its first one.
+    Reopen(Option<String>),
+}
+
+/// The computer answered (`remote::connect`): show its threads, landing on
+/// `landing`.
 pub(crate) fn connected(
     s: &mut State,
     session: zlo_client::wire::SessionInfo,
     list: zlo_client::inbox::InboxListResponse,
-    reopen: Option<String>,
+    landing: Landing,
     tx: &mut Tx,
 ) {
     // The launch (or failure) screen giving way to the app is what the
@@ -55,6 +63,9 @@ pub(crate) fn connected(
         open_thread(s, pending.thread_id);
         return;
     }
+    let Landing::Reopen(reopen) = landing else {
+        return;
+    };
     // An unsent triage draft follows the computer it now talks to, and
     // stays on screen instead of the last thread opened there.
     let triage_draft = triage::connected(s);
@@ -118,6 +129,14 @@ pub fn prompt_sent(s: &mut State, thread_id: &str) {
 /// The send to `thread_id` failed: its card stops showing Working.
 pub fn send_failed(s: &mut State, thread_id: &str) {
     inbox::forget_sent(s, thread_id);
+}
+
+/// The computer in use answers again after a silence: read what the window
+/// shows of it now instead of at the next poll.
+pub(crate) fn catch_up(s: &mut State) {
+    refresh_inbox(s);
+    refresh_unread(s);
+    status::refresh_status(s);
 }
 
 pub fn refresh_inbox(s: &mut State) {

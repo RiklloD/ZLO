@@ -226,7 +226,7 @@ fn how_to_be_reached_is_picked_in_words() {
 #[test]
 fn agents_of_every_computer_are_listed_with_their_helpers_under_them() {
     let mut rt = on(Place::Agents);
-    assert!(says(&rt, "10 agents at work"), "{:?}", words(&rt));
+    assert!(says(&rt, "10 agents, three need you"), "{:?}", words(&rt));
     let left = |key: &str| {
         let logo = rect(&rt, key);
         (logo[1], logo[3])
@@ -263,7 +263,7 @@ fn stopping_one_takes_two_presses_and_asks_the_computer_it_is_on() {
 #[test]
 fn who_is_on_a_computer_that_does_not_answer_is_not_said_to_be_at_work() {
     let rt = runtime(|s| scenes::alone(s, Place::Agents));
-    assert!(says(&rt, "Seven agents at work"), "{:?}", words(&rt));
+    assert!(says(&rt, "Seven agents, two need you"), "{:?}", words(&rt));
     assert!(says(&rt, "Last heard: Reading march.parquet"));
     assert!(!shown(&rt, "mc-agent-stop-res-coverage"));
     let rt = runtime(|s| scenes::alone(s, Place::Routines));
@@ -325,7 +325,8 @@ fn an_agent_elsewhere_opens_here_whether_or_not_the_garden_has_it() {
 fn a_computer_is_one_sentence_and_its_address_a_press_away() {
     let mut rt = on(Place::Computers);
     assert!(says(&rt, "Calm") && says(&rt, "Busy: CPU 86%"));
-    assert!(says(&rt, "Three agents at work"));
+    assert!(says(&rt, "Seven agents, two need you"));
+    assert!(says(&rt, "Three agents, one needs you"));
     let address = format!("mc-computer-address-{FEDORA}");
     assert!(!shown(&rt, &address));
     press(&mut rt, &format!("mc-computer-{FEDORA}"));

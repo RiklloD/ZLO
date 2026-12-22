@@ -781,3 +781,36 @@ fn a_computer_switch_starts_fresh_stream_lanes() {
     assert_ne!(before.0, after.0);
     assert_ne!(before.1, after.1);
 }
+
+/// Added from the list of computers, the new one shows up in that list: the
+/// page stays instead of giving way to a new thread over there.
+#[test]
+fn a_computer_added_from_the_list_keeps_the_list_open() {
+    let mut s = state();
+    s.fixture = true;
+    s.page = crate::state::Page::Computers;
+    pairing::paired(
+        &mut s,
+        Ok(zlo_client::pairing::Paired {
+            environment: studio(),
+            token: "icd_x_y".into(),
+        }),
+    );
+    let gw = crate::test_gateway::Gateway::start(vec![]);
+    let session = serde_json::from_str(r#"{"tenant_id":"t","user_id":"u"}"#).expect("session");
+    let list = serde_json::from_str(r#"{"rows":[],"profiles":[],"last_used_profile_id":null}"#)
+        .expect("inbox");
+    connect::switched(
+        &mut s,
+        connect::Mode::Switch,
+        gw.backend(),
+        Computer::remote("env-studio", "Studio"),
+        None,
+        session,
+        list,
+        &mut rune::Tx::default(),
+    );
+    assert_eq!(s.onboarding.computer.key(), "env-studio");
+    assert_eq!(s.page, crate::state::Page::Computers);
+    assert_eq!(s.remote.keep_settings_on, None);
+}

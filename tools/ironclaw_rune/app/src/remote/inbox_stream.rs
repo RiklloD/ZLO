@@ -187,13 +187,30 @@ fn open(s: &mut State, who: Who, backend: &Backend) {
                 // Open (again): what changed between the last read and
                 // the subscription is read now.
                 InboxStreamMessage::Status(zlo_client::StreamStatus::Live) => {
-                    delivery.deliver(move |s, _| changed(s, &who));
+                    delivery.deliver(move |s, _| {
+                        let told = focused(s, &who) && super::silence::heard(s);
+                        changed(s, &who) || told
+                    });
                 }
-                InboxStreamMessage::Status(_) => {}
+                // Cut off: is the computer in use still there?
+                InboxStreamMessage::Status(zlo_client::StreamStatus::Reconnecting { .. }) => {
+                    delivery.deliver(move |s, _| {
+                        if focused(s, &who) {
+                            super::silence::doubt(s);
+                        }
+                        false
+                    });
+                }
+                InboxStreamMessage::Status(zlo_client::StreamStatus::Connecting) => {}
             }
         }
     });
     s.remote.inbox_streams.open.insert(who, stream);
+}
+
+/// `who` is the computer in use, on the connection it still has.
+fn focused(s: &State, who: &Who) -> bool {
+    matches!(who, Who::Focused(_)) && s.remote.inbox_streams.open.contains_key(who)
 }
 
 /// Something changed on the computer `who` names: re-read its inbox and

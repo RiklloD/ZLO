@@ -303,6 +303,7 @@ fn standing(crew: &Crew) -> String {
             n => format!("{n} at work"),
         },
         EnvState::Connecting => "Connecting".into(),
+        EnvState::Silent => "Not answering".into(),
         EnvState::Asleep => "Asleep".into(),
         EnvState::Saved => "Not connected yet".into(),
         EnvState::Blocked(_) => "Not connected".into(),
@@ -364,14 +365,10 @@ fn section(s: &State, crew: Crew, alone: bool) -> El {
     out
 }
 
-/// "Five agents at work".
+/// Everybody at work, on the computers that answer.
 fn lead(crews: &[Crew]) -> String {
     let answer = crews.iter().filter(|c| c.answers());
-    match answer.map(|c| c.at_work.len()).sum() {
-        0 => "Nobody is at work".into(),
-        1 => "One agent at work".into(),
-        n => format!("{} agents at work", phrase::capital(&phrase::count(n))),
-    }
+    crew::told(answer.flat_map(|c| &c.at_work)).unwrap_or_else(|| "Nobody is at work".into())
 }
 
 pub fn view(s: &State) -> El {

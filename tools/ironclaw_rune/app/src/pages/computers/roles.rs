@@ -87,6 +87,7 @@ fn threads_status(st: &EnvState, legacy_token: bool) -> (&'static str, Tone) {
         EnvState::Connected if legacy_token => ("Connected", Tone::Warning),
         EnvState::Connected => ("Connected", Tone::Success),
         EnvState::Connecting => ("Connecting…", Tone::Secondary),
+        EnvState::Silent => ("Not answering", Tone::Secondary),
         EnvState::Asleep | EnvState::Saved => ("Offline", Tone::Secondary),
         EnvState::Blocked(why) if needs_pairing(why) => ("Needs pairing", Tone::Danger),
         EnvState::Blocked(_) => ("Can't connect", Tone::Danger),

@@ -294,6 +294,9 @@ pub struct ChatState {
     /// subsequent timeline load succeeds or the live stream delivers frames,
     /// without wiping send/action errors).
     timeline_error: bool,
+    /// Whether `error` says that no answer came: it goes once the computer
+    /// answers again.
+    unreached: bool,
     /// Commands, skills and extensions for the `/` and `@` menu.
     pub menu: menu::ComposerMenu,
     /// The profile's approval-mode pill after the model pill.
@@ -405,6 +408,7 @@ impl ChatState {
             status: StreamStatus::Connecting,
             error: None,
             timeline_error: false,
+            unreached: false,
             menu: Default::default(),
             approval: Default::default(),
             offloading: false,
@@ -1155,11 +1159,45 @@ fn try_reveal(s: &mut State, id: &str, tx: &mut Tx) {
 }
 
 pub(crate) fn set_error(s: &mut State, id: &str, message: impl Into<String>) {
-    let message = message.into();
+    let mut message = message.into();
+    let label = crate::remote::backend_is_remote(s).then(|| s.onboarding.computer.label());
     let Some(c) = chat_for(s, id) else { return };
     tracing::warn!(thread_id = %id, error = %message, "chat action failed");
     c.timeline_error = false;
+    let unanswered = zlo_client::unanswered_by(&message, label.as_deref());
+    let said_already = c.unreached && c.error.is_some();
+    c.unreached = unanswered.is_some();
+    if let Some(mut said) = unanswered {
+        if !said.ends_with('.') {
+            said.push('.');
+        }
+        // A read that failed for the same reason adds nothing to a line
+        // that also says what became of the person's message.
+        if said_already && c.error.as_ref().is_some_and(|e| e.starts_with(&said)) {
+            return;
+        }
+        message = said;
+    }
     c.error = Some(message);
+}
+
+/// The computer answers again after a silence: what could not be reached is
+/// read now, and a line that only said so goes.
+pub(crate) fn back_in_touch(s: &mut State) {
+    let open = s.chat.as_ref().map(|c| c.thread_id.clone());
+    for id in open.into_iter().chain(side::side_chat_ids(s)) {
+        let Some(c) = chat_for(s, &id) else { continue };
+        let unread = std::mem::take(&mut c.timeline_error);
+        if std::mem::take(&mut c.unreached) {
+            c.error = None;
+        }
+        if unread {
+            load_timeline(s, &id);
+        }
+    }
+    if s.rt.backend.is_some() && !s.fixture {
+        resubscribe_open(s);
+    }
 }
 
 /// Called before every frame: the pacer's steps, the working line's

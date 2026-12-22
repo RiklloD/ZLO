@@ -143,10 +143,12 @@ pub(super) fn room(s: &State) -> f32 {
     };
     // A passing line stands over all of these, except where it is the caption.
     let resting = matches!(now(s), Now::Resting) && s.mission.focus.is_none();
-    let over = if s.mission.toast.is_some() && !resting {
-        28.
-    } else {
-        0.
+    let over = match &s.mission.toast {
+        Some(toast) if !resting => {
+            let font = optics::line();
+            6. + phrase::lines(&toast.text, &font, passing_width(s)) as f32 * font.line_height
+        }
+        _ => 0.,
     };
     (caption + over).min(most)
 }
@@ -262,17 +264,26 @@ pub(super) fn settling(line: El, nth: usize) -> El {
     line.transition(rise()).enter_delay(0.05 * nth as f32)
 }
 
+/// The measure of a passing line, beside the way back or on.
+fn passing_width(s: &State) -> f32 {
+    width(s) * 0.8
+}
+
 /// What settled or failed a moment ago, and the way back or on.
 fn passing(s: &State, toast: &super::Toast, large: bool) -> El {
     let p = &s.palette;
+    let font = if large {
+        optics::lead()
+    } else {
+        optics::line()
+    };
+    let measure = phrase::balanced(&toast.text, &font, passing_width(s));
     let words = text(toast.text.clone())
-        .font(if large {
-            optics::lead()
-        } else {
-            optics::line()
-        })
+        .key("mc-toast-words")
+        .font(font)
         .color(if large { p.text } else { p.text_muted })
-        .max_w(width(s) * 0.86)
+        .max_w(measure)
+        .wrap()
         .align(rune::Align::Center);
     let mut line = row()
         .key(format!("mc-toast-{}", toast.text))

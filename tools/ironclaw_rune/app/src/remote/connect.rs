@@ -175,6 +175,7 @@ fn start(s: &mut State, mode: Mode) {
     if mode == Mode::Fresh {
         s.conn = Conn::Connecting;
         s.remote.switching = None;
+        super::silence::over(s);
     }
     super::sync_local_backend(s);
     if s.fixture {
@@ -444,10 +445,21 @@ async fn environment(
                         .unwrap_or_default(),
                 );
             }
-            // Not a tailnet peer right now: skip it quietly.
-            if let Ok(o) = check_learned_transport(&route.url, peers.as_deref().unwrap_or_default())
-            {
-                candidates.push((rank, o));
+            // Not a tailnet peer right now: skipped, and tried again later.
+            // Tailscale may only be off here, or not up yet after a sleep.
+            let known = peers.as_deref().unwrap_or_default();
+            match check_learned_transport(&route.url, known) {
+                Ok(o) => candidates.push((rank, o)),
+                Err(_) if known.is_empty() => {
+                    last = Problem::Unreachable(format!(
+                        "{label} is reached over Tailscale, and Tailscale is off on {THIS_COMPUTER}."
+                    ));
+                }
+                Err(_) => {
+                    last = Problem::Unreachable(format!(
+                        "{label} is not on your tailnet right now. Check that it is awake and that Tailscale is on there."
+                    ));
+                }
             }
         } else {
             match check_transport(&route.url) {
@@ -781,15 +793,19 @@ pub(super) fn switched(
 ) {
     let old = s.onboarding.computer.key();
     let changed = old != computer.key() || mode == Mode::Switch;
-    // A switch made from a machine-scoped Settings page lands on that page
-    // (`peers::focus_settings`); any other landing ends the intent.
+    // A switch made from a machine-scoped Settings page, or by adding a
+    // computer to the list of them, lands on that page
+    // (`peers::focus_settings`, `pairing::paired`); any other landing ends
+    // the intent.
     let settings_page = s
         .remote
         .keep_settings_on
         .take()
         .filter(|on| *on == computer.key())
         .map(|_| s.page)
-        .filter(|page| crate::pages::target::machine_scoped(*page));
+        .filter(|page| {
+            *page == crate::state::Page::Computers || crate::pages::target::machine_scoped(*page)
+        });
     // Prompts sent just before leaving a computer: it becomes a peer below,
     // and follows them until its backend lists their runs.
     let mut left_sent = None;
@@ -844,15 +860,13 @@ pub(super) fn switched(
     super::sync_local_backend(s);
     // A route refresh keeps the thread in view (its stream reopens on the
     // new route); a switch reopens what was last open on that computer.
-    let reopen = if mode == Mode::Refresh {
-        // Reopening the thread in view changes nothing (it is open
-        // already), so its streams move to the new route here.
+    let landing = if mode == Mode::Refresh {
         crate::chat::resubscribe_open(s);
-        crate::workspace::active_id(s).map(str::to_string)
+        crate::workspace::Landing::Stay
     } else {
-        s.remote.last_thread.get(&key).cloned()
+        crate::workspace::Landing::Reopen(s.remote.last_thread.get(&key).cloned())
     };
-    crate::workspace::connected(s, session, inbox, reopen, tx);
+    crate::workspace::connected(s, session, inbox, landing, tx);
     if let Some(page) = settings_page {
         s.page = page;
         crate::pages::opened(s, page);
@@ -876,6 +890,7 @@ pub(crate) fn adopt(s: &mut State, computer: Computer, descriptor: Option<Enviro
         generation: Generation::unique(),
     };
     s.onboarding.computer = computer;
+    super::silence::over(s);
 }
 
 /// Per-computer state the new computer must not see.
@@ -925,6 +940,7 @@ fn failed(s: &mut State, mode: Mode, problem: Problem) {
         );
         // A tunnel the failed candidate opened has no adopter.
         super::retain_tunnels(s);
+        super::silence::no_route(s, &problem);
         super::failback::schedule(s);
         return;
     }
@@ -949,6 +965,8 @@ fn failed(s: &mut State, mode: Mode, problem: Problem) {
         super::retain_tunnels(s);
         super::sync_local_backend(s);
         super::peers::sync(s);
+        // Back to the one before: if it did not answer, look for it again.
+        super::silence::look_now(s);
         return;
     }
     if let Computer::Remote(r) = &s.onboarding.computer
@@ -1032,6 +1050,27 @@ mod tests {
             "{:?}",
             started.elapsed()
         );
+    }
+
+    /// Tailscale off here (or not up yet after a sleep) is no reason to pair
+    /// again: it is tried again by itself.
+    #[tokio::test]
+    async fn a_computer_only_the_tailnet_reaches_is_tried_again_not_given_up() {
+        let tokens = Arc::new(zlo_client::keychain::MemoryTokens::default());
+        tokens.set("e", "icd_x_y").expect("token");
+        let env = SavedEnvironment {
+            environment_id: "e".into(),
+            label: "Mac".into(),
+            routes: vec![Route {
+                kind: RouteKind::Tailnet,
+                url: "http://100.64.255.254:3000".into(),
+                remote_port: None,
+                learned: true,
+            }],
+            legacy_token: false,
+        };
+        let problem = environment(env, tokens).await.err().expect("no way there");
+        assert!(matches!(problem, Problem::Unreachable(_)), "{problem:?}");
     }
 
     #[tokio::test]

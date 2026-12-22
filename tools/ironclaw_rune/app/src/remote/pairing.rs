@@ -577,6 +577,10 @@ pub(crate) fn paired_with(s: &mut State, result: Result<Paired, PairError>, afte
     page.notice = Some(format!("Paired with {label}."));
     s.onboarding.connect.pairing_open = false;
     s.remote.problems.remove(&id);
+    if s.page == crate::state::Page::Computers {
+        // Added from the list: the list stays, with the new computer in it.
+        s.remote.keep_settings_on = Some(id.clone());
+    }
     super::switch_to(s, Active::Environment(id));
 }
 

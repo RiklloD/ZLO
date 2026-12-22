@@ -121,14 +121,26 @@ fn the_connect_reply_animates_only_when_it_replaces_the_launch_screen() {
     rt.update(|s, _| s.conn = Conn::Connecting);
     let mut tx = Tx::default();
     let l = list(&rt.state);
-    crate::workspace::connected(&mut rt.state, session(), l, None, &mut tx);
+    crate::workspace::connected(
+        &mut rt.state,
+        session(),
+        l,
+        crate::workspace::Landing::Reopen(None),
+        &mut tx,
+    );
     assert!(
         crate::workspace::asked_motion(&tx),
         "loading → app crossfades"
     );
     let mut tx = Tx::default();
     let l = list(&rt.state);
-    crate::workspace::connected(&mut rt.state, session(), l, None, &mut tx);
+    crate::workspace::connected(
+        &mut rt.state,
+        session(),
+        l,
+        crate::workspace::Landing::Reopen(None),
+        &mut tx,
+    );
     assert!(!crate::workspace::asked_motion(&tx), "a refresh lands");
 }
 

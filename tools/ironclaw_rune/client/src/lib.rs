@@ -55,7 +55,7 @@ pub mod wire;
 pub use api::{Client, GateDecision, client_action_id};
 pub use backend::{Backend, spawn_blocking};
 pub use connection::{Connection, Token, prepare_reborn_home, reborn_home};
-pub use error::{ApiErrorBody, ClientError};
+pub use error::{ApiErrorBody, ClientError, unanswered_by};
 pub use inbox_stream::{InboxEventStream, InboxStreamMessage};
 pub use mission_stream::{MissionEventStream, MissionStreamMessage};
 pub use pages::{AutomationAction, FilePreview, PREVIEW_LIMIT_BYTES};

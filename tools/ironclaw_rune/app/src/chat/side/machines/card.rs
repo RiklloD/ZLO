@@ -37,6 +37,7 @@ pub(super) fn state_color(st: &EnvState, s: &State) -> Color {
         EnvState::Connected => p.success,
         EnvState::Connecting => p.accent,
         EnvState::Blocked(_) => p.danger,
+        EnvState::Silent => p.text_muted,
         EnvState::Asleep | EnvState::Saved => p.text_faint,
     }
 }
@@ -45,6 +46,7 @@ fn state_label(st: &EnvState) -> &'static str {
     match st {
         EnvState::Connected => "Connected",
         EnvState::Connecting => "Connecting…",
+        EnvState::Silent => "Not answering",
         EnvState::Asleep => "Asleep",
         EnvState::Blocked(_) => "Not connected",
         EnvState::Saved => "Not connected yet",
@@ -696,6 +698,10 @@ pub(crate) fn why(m: &Machine<'_>) -> Option<String> {
         EnvState::Blocked(why) => Some(why.clone()),
         EnvState::Asleep => Some(format!(
             "{} is offline on your tailnet. ZLO reconnects when it is back.",
+            m.label
+        )),
+        EnvState::Silent => Some(format!(
+            "{} isn't answering. ZLO keeps trying and goes on as soon as it is back.",
             m.label
         )),
         EnvState::Saved => Some("ZLO has not connected to it yet.".into()),

@@ -10,7 +10,7 @@ use zlo_client::mission::{MapEnvironment, MapProjectState, MapTaskState};
 
 use crate::chat::side::machines::{self, Machine};
 use crate::mission::sky::Sign;
-use crate::mission::words;
+use crate::mission::{phrase, words};
 use crate::remote::EnvState;
 use crate::state::State;
 
@@ -273,10 +273,30 @@ impl Crew {
     }
 }
 
-/// How many are at work on `key`.
-pub fn count(crews: &[Crew], key: &str) -> usize {
+/// Who is on `key`.
+pub fn on<'a>(crews: &'a [Crew], key: &str) -> &'a [Agent] {
     crews
         .iter()
         .find(|c| c.key == key)
-        .map_or(0, |c| c.at_work.len())
+        .map_or(&[], |c| c.at_work.as_slice())
+}
+
+/// How many are at it, and how many of them only the person can help on:
+/// "Five agents at work", "Five agents, two need you".
+pub fn told<'a>(agents: impl Iterator<Item = &'a Agent>) -> Option<String> {
+    let (mut all, mut waiting) = (0, 0);
+    for agent in agents {
+        all += 1;
+        waiting += usize::from(agent.sign == Sign::Asks);
+    }
+    let many = phrase::capital(&phrase::count(all));
+    Some(match (all, waiting) {
+        (0, _) => return None,
+        (1, 0) => "One agent at work".into(),
+        (1, _) => "One agent needs you".into(),
+        (_, 0) => format!("{many} agents at work"),
+        (all, waiting) if all == waiting => format!("{many} agents need you"),
+        (_, 1) => format!("{many} agents, one needs you"),
+        (_, waiting) => format!("{many} agents, {} need you", phrase::count(waiting)),
+    })
 }

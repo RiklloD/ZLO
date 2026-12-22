@@ -372,7 +372,7 @@ pub(crate) fn step_of(m: &Machine<'_>) -> Option<Step> {
         EnvState::Connecting => None,
         EnvState::Connected if m.in_use => None,
         EnvState::Connected => Some(Step::Switch),
-        EnvState::Asleep => Some(Step::Wake),
+        EnvState::Asleep | EnvState::Silent => Some(Step::Wake),
         EnvState::Blocked(_) => Some(Step::Fix),
         EnvState::Saved => Some(Step::Connect),
     }
@@ -385,6 +385,7 @@ pub(crate) fn take(s: &mut State, key: &str, step: Step) {
             remote::pairing::discover(s);
             peers::wake_asleep(s);
             peers::refresh_one(s, key);
+            remote::silence::look_now(s);
         }
         Step::Fix => crate::workspace::show(s, Page::Computers),
     }

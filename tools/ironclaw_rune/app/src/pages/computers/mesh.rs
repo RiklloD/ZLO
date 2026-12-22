@@ -352,7 +352,7 @@ fn peer_chip(s: &State, env: &SavedEnvironment, active: bool) -> El {
     let (tone, breathing) = match st {
         EnvState::Connected => (Tone::Success, false),
         EnvState::Connecting => (Tone::Secondary, true),
-        EnvState::Asleep | EnvState::Saved => (Tone::Secondary, false),
+        EnvState::Silent | EnvState::Asleep | EnvState::Saved => (Tone::Secondary, false),
         EnvState::Blocked(_) => (Tone::Danger, false),
     };
     let ssh_only = !env.routes.is_empty() && env.routes.iter().all(|r| r.kind == RouteKind::Ssh);

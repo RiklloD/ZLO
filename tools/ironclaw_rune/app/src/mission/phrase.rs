@@ -86,6 +86,7 @@ pub(super) fn balanced(words: &str, font: &TextStyle, measure: f32) -> f32 {
 /// names, no "HTTP".
 pub(super) fn refusal(e: &ClientError) -> String {
     let words = match e {
+        ClientError::Away(name) => return format!("{name} isn't answering."),
         ClientError::Network(_) => "ZLO's engine isn't answering.",
         ClientError::NoToken(_) => "ZLO's engine is still starting.",
         // These are written for people already.
@@ -140,10 +141,7 @@ pub(super) fn plain(error: &str) -> String {
             "ZLO's engine turned it down.".into()
         };
     }
-    if error.starts_with("cannot reach") {
-        return "ZLO's engine isn't answering.".into();
-    }
-    if error.starts_with("unexpected response") {
+    if error.starts_with("ZLO could not read the answer") {
         return "ZLO's engine and this app don't understand each other. One of them needs an update."
             .into();
     }

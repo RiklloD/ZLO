@@ -127,6 +127,19 @@ impl Peer {
     pub fn descriptor(&self) -> Option<&EnvironmentDescriptor> {
         self.descriptor.as_ref()
     }
+
+    /// Looked for more than once in vain: not a computer that is only
+    /// connecting.
+    pub(crate) fn silent(&self) -> bool {
+        self.conn == PeerConn::Connecting && self.retry_attempt >= 2
+    }
+
+    /// A peer that was looked for `times` in vain (scenes and tests).
+    pub(crate) fn unanswered(mut self, times: usize) -> Self {
+        self.conn = PeerConn::Connecting;
+        self.retry_attempt = times;
+        self
+    }
 }
 
 /// A computer option for menus (the focused computer first, then each peer).
@@ -556,11 +569,7 @@ pub fn run<F, Fut, T>(
             if s.fixture || s.remote.peers.get(&key_owned).is_some() {
                 return false;
             }
-            done(
-                s,
-                Err(ClientError::Config("peer is not connected".into())),
-                tx,
-            );
+            done(s, Err(ClientError::Away(label_of(s, &key_owned))), tx);
             true
         });
         return;
@@ -577,11 +586,7 @@ pub fn run<F, Fut, T>(
             {
                 return false;
             }
-            done(
-                s,
-                Err(ClientError::Config("peer is not connected".into())),
-                tx,
-            );
+            done(s, Err(ClientError::Away(label_of(s, &key_owned))), tx);
             true
         });
         return;
@@ -614,6 +619,18 @@ pub fn run<F, Fut, T>(
             }
         });
     });
+}
+
+/// What the computer `key` is called, connected or not.
+fn label_of(s: &State, key: &str) -> String {
+    match get(s, key) {
+        Some(peer) => peer.computer.label(),
+        None => s
+            .remote
+            .registry
+            .get(key)
+            .map_or_else(|| "That computer".into(), |env| env.label.clone()),
+    }
 }
 
 /// The focused computer first, then every peer in registry order. For menus.

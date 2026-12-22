@@ -188,6 +188,9 @@ pub struct Live {
     /// Threads seen on a linked computer that the map does not list (settled
     /// ones), and which computer that is.
     elsewhere: HashMap<String, String>,
+    /// Read marks for a computer that was away, sent once its map is read
+    /// again.
+    owed: Vec<(Who, Request)>,
     /// What the sources were last reconciled against.
     synced: Option<u64>,
     /// Every request, in order (tests read it; a fixture sends nothing).
@@ -613,8 +616,10 @@ fn fetch(s: &mut State, who: &Who) {
                 source.taken = asked;
                 source.revision = source.revision.max(map.revision);
                 source.map = Some(map);
+                read_owed(s, &from);
                 super::herald::heard(s, &from, tx);
                 remerge(s);
+                pay(s, &from);
                 if from.is_some() {
                     super::afar::read(s);
                 }
@@ -651,6 +656,37 @@ fn fetch(s: &mut State, who: &Who) {
             |c| async move { c.mission_map().await },
             done,
         ),
+    }
+}
+
+/// Keep a read mark for `who`, which is away: the garden shows it read, and
+/// its gateway hears of it later.
+fn owe(s: &mut State, who: Who, mark: Request) {
+    s.mission.live.owed.push((who.clone(), mark));
+    read_owed(s, &who);
+}
+
+/// `who`'s map with what was read since it was last told.
+fn read_owed(s: &mut State, who: &Who) {
+    let now = s.mission.now_ms();
+    let live = &mut s.mission.live;
+    let Some(map) = live.sources.get_mut(who).and_then(|x| x.map.as_mut()) else {
+        return;
+    };
+    for (_, mark) in live.owed.iter().filter(|(to, _)| to == who) {
+        if let Request::MarkRead(mark) = mark {
+            model::read_there(map, &mark.thread_id, now);
+        }
+    }
+}
+
+/// `who` answers again: the read marks made while it was away go out.
+fn pay(s: &mut State, who: &Who) {
+    let owed = std::mem::take(&mut s.mission.live.owed);
+    let (due, later): (Vec<_>, Vec<_>) = owed.into_iter().partition(|(to, _)| to == who);
+    s.mission.live.owed = later;
+    for (_, request) in due {
+        send(s, request);
     }
 }
 
@@ -825,8 +861,27 @@ fn ask<F, Fut, T>(
     T: Send + 'static,
 {
     match who {
-        None => crate::jobs::run(s, "mission", f, done),
-        Some(key) => crate::remote::peers::run(s, key, "mission", f, done),
+        None => crate::jobs::run(s, "mission", f, |s, result, tx| {
+            let result = result.map_err(|e| {
+                if crate::remote::backend_is_remote(s) {
+                    e.from_computer(&s.onboarding.computer.label())
+                } else {
+                    e
+                }
+            });
+            done(s, result, tx);
+        }),
+        Some(key) => {
+            let there = who.clone();
+            crate::remote::peers::run(s, key, "mission", f, move |s, result, tx| {
+                let name = there.and_then(|key| label(s, &key));
+                let result = result.map_err(|e| match name {
+                    Some(name) => e.from_computer(&name),
+                    None => e,
+                });
+                done(s, result, tx);
+            });
+        }
     }
 }
 
@@ -845,7 +900,7 @@ fn undone(request: &Request) -> &'static str {
 
 /// A change went through (or did not): read what the gateway holds now. A
 /// refusal is said once, in plain words, with the way to try again.
-fn settled<T>(
+pub(super) fn settled<T>(
     s: &mut State,
     asked: Request,
     result: Result<T, ClientError>,
@@ -853,6 +908,13 @@ fn settled<T>(
 ) -> Option<T> {
     let value = match result {
         Ok(value) => Some(value),
+        // Read here while its computer is away: told when it is back.
+        Err(e) if e.is_unanswered() && matches!(asked, Request::MarkRead(_)) => {
+            tracing::debug!(error = %e, "read mark kept for later");
+            let who = asked_of(s, &asked);
+            owe(s, who, asked);
+            return None;
+        }
         Err(e) => {
             tracing::debug!(error = %e, "mission change refused");
             let words = format!("{} {}", undone(&asked), phrase::refusal(&e));
@@ -1129,8 +1191,12 @@ pub fn take(s: &mut State, who: Who, label: &str, reachable: bool, map: MissionM
     source.label = label.to_string();
     source.map = Some(map);
     source.gone = !reachable;
+    read_owed(s, &who);
     super::herald::heard(s, &who, &mut Tx::default());
     remerge(s);
+    if reachable {
+        pay(s, &who);
+    }
 }
 
 #[cfg(test)]

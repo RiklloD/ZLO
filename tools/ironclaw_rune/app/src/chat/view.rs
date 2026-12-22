@@ -186,11 +186,36 @@ pub(crate) fn column(
     if let Some(screen) = super::computer::view(s, chat, cx, k, layer) {
         main = main.child(screen);
     }
-    if let Some(error) = &chat.error {
+    // The computer that runs this thread is out of reach: said once, in
+    // place of what failed because of it.
+    let silent = crate::remote::silence::sentence(s);
+    if let Some(line) = &silent {
         main = main.child(
             centered(
                 s,
-                text(error.clone())
+                row()
+                    .gap(8.)
+                    .items_center()
+                    .child(crate::workspace::ui::dot(p.text_muted, 6.))
+                    .child(
+                        text(line.clone())
+                            .key("chat-silent-text")
+                            .font(flow::type_at(s, 13., 19., 400.))
+                            .color(p.text_muted)
+                            .wrap()
+                            .min_w(0.)
+                            .shrink(),
+                    ),
+            )
+            .key("chat-silent")
+            .transition(banner()),
+        );
+    }
+    if let Some(error) = shown_error(chat, silent.is_some()) {
+        main = main.child(
+            centered(
+                s,
+                text(error.to_string())
                     .key("chat-error-text")
                     .font(flow::type_at(s, 13., 19., 400.))
                     .color(p.danger)
@@ -258,6 +283,16 @@ fn banner() -> rune::Transition {
 }
 
 /// `body` in the reading column, centered in the chat.
+/// The chat's error line. Beside the line that the computer does not answer
+/// (`silent`), only what that one does not say.
+fn shown_error(chat: &ChatState, silent: bool) -> Option<&str> {
+    let error = chat.error.as_deref()?;
+    if !(silent && chat.unreached) {
+        return Some(error);
+    }
+    error.split_once(". ").map(|(_, more)| more)
+}
+
 fn centered(s: &State, body: El) -> El {
     row()
         .w_full()

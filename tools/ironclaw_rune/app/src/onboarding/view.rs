@@ -403,6 +403,7 @@ fn status_of(s: &State, key: &str) -> &'static str {
     match crate::remote::state_of(s, key) {
         EnvState::Connected => "Connected",
         EnvState::Connecting => "Connecting…",
+        EnvState::Silent => "Not answering",
         EnvState::Asleep => "Asleep",
         EnvState::Blocked(_) => "Not connected",
         EnvState::Saved => "Saved",

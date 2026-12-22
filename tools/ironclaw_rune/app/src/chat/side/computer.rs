@@ -66,7 +66,7 @@ struct Load {
     temp: VecDeque<f32>,
     /// When the read in flight was asked for.
     asked: Option<Instant>,
-    /// The last read failed.
+    /// It answered the last read with a refusal.
     failed: bool,
 }
 
@@ -326,6 +326,8 @@ fn land(s: &mut State, key: &str, result: Result<EnvironmentResources, ClientErr
             load.at = Some(Instant::now());
             load.failed = false;
         }
+        // It did not answer at all: that says nothing about its version.
+        Err(ClientError::Network(_)) => load.failed = false,
         Err(_) => load.failed = true,
     }
 }
@@ -603,6 +605,7 @@ fn standing(s: &State, m: &Machine<'_>, load: Option<&Load>) -> (String, Color) 
             EnvState::Connected => ("Reading…".into(), p.text_faint),
             EnvState::Blocked(_) => ("Not connected".into(), p.danger),
             EnvState::Connecting => ("Connecting…".into(), p.text_faint),
+            EnvState::Silent => ("Not answering".into(), p.text_muted),
             EnvState::Asleep => ("Asleep".into(), p.text_faint),
             EnvState::Saved => ("Not connected yet".into(), p.text_faint),
         };

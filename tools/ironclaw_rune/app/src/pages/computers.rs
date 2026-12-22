@@ -58,6 +58,7 @@ fn refresh(s: &mut State) {
     let scanning = s.remote.page.discovering;
     pairing::opened(s);
     remote::peers::wake_asleep(s);
+    remote::silence::look_now(s);
     if !scanning && s.remote.page.discovering {
         s.remote.page.scan_shown = true;
     }
@@ -163,6 +164,7 @@ fn computer_state_tag(
         EnvState::Connecting => tag(p, "Connecting…", Tone::Secondary)
             .key("connecting")
             .cycle(loops::breathe(1.2, 0., &loops::BREATH_55)),
+        EnvState::Silent => tag(p, "Not answering", Tone::Secondary),
         EnvState::Asleep => tag(p, "Asleep", Tone::Secondary),
         EnvState::Blocked(_) => tag(p, "Not connected", Tone::Danger),
         EnvState::Saved => return None,

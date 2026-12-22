@@ -235,9 +235,7 @@ pub fn run_rerouted<F, Fut, T>(
             if crate::remote::lands(s, &tag) {
                 done(
                     s,
-                    Reply::Fresh(Err(ClientError::Config(
-                        "not connected to the gateway".into(),
-                    ))),
+                    Reply::Fresh(Err(ClientError::Away(crate::remote::silence::who(s)))),
                     tx,
                 )
             } else if crate::remote::same_computer(s, &tag) {
@@ -255,7 +253,7 @@ pub fn run_rerouted<F, Fut, T>(
             if expected_failure(label, e) {
                 tracing::debug!(view = label, error = %e, "gateway request refused as expected");
             } else {
-                tracing::warn!(view = label, error = %e, "gateway request failed");
+                tracing::warn!(view = label, error = %e.detail(), "gateway request failed");
             }
         }
         delivery.deliver(move |s, tx| {
@@ -264,7 +262,9 @@ pub fn run_rerouted<F, Fut, T>(
                 return false;
             }
             if crate::remote::lands(s, &tag) {
-                done(s, Reply::Fresh(result), tx)
+                // Whether it answered at all is news about the computer.
+                let told = crate::remote::silence::listen(s, &result);
+                done(s, Reply::Fresh(result), tx) || told
             } else if crate::remote::same_computer(s, &tag) {
                 tracing::debug!(view = label, "reply from the computer's earlier route");
                 done(s, Reply::Rerouted, tx)

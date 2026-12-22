@@ -6,10 +6,11 @@ use zlo_client::mission::{
     MissionLiveVerb, MissionPlace, MissionPresentAction, MissionPresentDirective,
 };
 
-use super::super::live::{on_hint, present, take};
+use super::super::live::{Request, on_hint, present, settled, take};
 use super::super::{apply_hint, fixtures, open_project, open_thread};
 use super::*;
 use crate::state::{Conn, Page};
+use zlo_client::ClientError;
 
 #[test]
 fn what_an_agent_does_lands_without_a_read_and_a_new_task_keeps_the_place() {
@@ -212,6 +213,75 @@ fn a_linked_computers_work_joins_the_same_planet_and_going_away_takes_only_its_o
     assert!(m.toast.is_none());
 }
 
+/// Read while its computer is away: the garden shows it read whatever else
+/// changes, no word is said about it, and its gateway hears of it once it
+/// answers.
+#[test]
+fn what_is_read_while_its_computer_is_away_is_told_later() {
+    let mut rt = runtime(calm);
+    let theirs = || {
+        let mut map = theirs();
+        map.attention.clear();
+        let project = &mut map.profiles[0].projects;
+        project.retain(|p| p.project_id == "box-bench");
+        project[0].state = MapProjectState::CompleteUnread;
+        project[0].tasks.clear();
+        map
+    };
+    rt.update(|s, _| take(s, None, "Mac", true, fixtures::day()));
+    rt.update(move |s, _| take(s, Some("fedora".into()), "Fedora", false, theirs()));
+    rt.frame(TICK);
+    let state = |rt: &Runtime<State>| {
+        let project = rt.state.mission.store.project("box-bench");
+        project.expect("kept").state
+    };
+    assert_eq!(state(&rt), MapProjectState::CompleteUnread);
+    rt.update(|s, tx| {
+        crate::mission::mark_read(s, "box-bench");
+        let mark = s.mission.live.sent.pop().expect("asked");
+        let away = Err::<(), _>(ClientError::Away("Fedora".into()));
+        settled(s, mark, away, tx);
+    });
+    assert!(rt.state.mission.toast.is_none(), "nothing to do about it");
+    // This computer's map is read again: theirs is as the person left it.
+    rt.update(|s, _| take(s, None, "Mac", true, fixtures::day()));
+    assert_eq!(state(&rt), MapProjectState::CompleteRead);
+    assert!(rt.state.mission.live.sent.is_empty());
+    // It answers, still thinking it unread.
+    rt.update(move |s, _| {
+        take(s, Some("fedora".into()), "Fedora", true, theirs());
+    });
+    assert_eq!(state(&rt), MapProjectState::CompleteRead);
+    let sent = &rt.state.mission.live.sent;
+    assert!(
+        matches!(sent.as_slice(), [Request::MarkRead(m)] if m.thread_id == "box-bench"),
+        "{sent:?}"
+    );
+}
+
+/// A line too long for the room it has wraps instead of running off.
+#[test]
+fn a_long_refusal_stays_inside_the_garden() {
+    let mut rt = runtime(calm);
+    rt.update(|s, tx| {
+        crate::mission::refused(
+            s,
+            "That didn't go through. ZLO's engine and this app don't understand each other. \
+             One of them needs an update."
+                .repeat(2),
+            Some(Request::NovaThread),
+            tx,
+        );
+    });
+    land(&mut rt);
+    let [x, y, w, h] = rect(&rt, "mc-toast-words");
+    let [left, right] = crate::mission::stage::edges(&rt.state);
+    assert!(x >= left && x + w <= right, "{x} {w} in {left} {right}");
+    assert!(h > 30., "more than one line: {h}");
+    let again = rect(&rt, "mc-toast-retry");
+    assert!(again[0] >= x + w || again[1] >= y + h, "{again:?}");
+}
+
 #[test]
 fn a_linked_computers_hints_land_and_its_revisions_are_its_own() {
     let mut rt = runtime(calm);
@@ -264,7 +334,13 @@ fn a_computer_that_answers_leaves_the_garden_on_screen() {
     let answers = |s: &mut State, tx: &mut rune::Tx| {
         let session = serde_json::from_str(r#"{"tenant_id":"t","user_id":"u"}"#).expect("session");
         let list = s.workspace.inbox.list.clone();
-        crate::workspace::connected(s, session, list, None, tx);
+        crate::workspace::connected(
+            s,
+            session,
+            list,
+            crate::workspace::Landing::Reopen(None),
+            tx,
+        );
     };
     let mut rt = runtime(|s| {
         crate::workspace::fixtures::fixture_shell(s);

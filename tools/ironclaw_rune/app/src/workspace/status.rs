@@ -65,8 +65,10 @@ pub(super) fn refresh_telemetry(s: &mut State) {
 /// The bottom strip: connection on the left, metrics on the right.
 pub(super) fn bar(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     let p = &s.palette;
-    let live = matches!(s.conn, Conn::Connecting);
+    let silent = crate::remote::silence::short(s);
+    let live = matches!(s.conn, Conn::Connecting) || silent.is_some();
     let (dot, label) = match &s.conn {
+        Conn::Ready if silent.is_some() => (p.text_muted, silent.unwrap_or_default()),
         Conn::Connecting => (p.warning, "Connecting".to_string()),
         Conn::Failed { .. } => (p.danger, "Disconnected".to_string()),
         Conn::Ready => {

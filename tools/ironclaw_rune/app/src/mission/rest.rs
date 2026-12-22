@@ -707,6 +707,9 @@ fn introduction(s: &State) -> Option<(Option<String>, String)> {
 
 /// Whether a linked computer does not answer now.
 fn away(s: &State) -> bool {
+    if crate::remote::silence::state(s).is_some() {
+        return true;
+    }
     let mut linked = crate::remote::peers::list(s).into_iter();
     linked.any(|p| p.conn != crate::remote::peers::PeerConn::Ready)
 }

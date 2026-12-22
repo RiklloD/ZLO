@@ -53,7 +53,7 @@ fn link_of(st: &EnvState) -> Link {
     match st {
         EnvState::Connected => Link::Solid,
         EnvState::Connecting => Link::Live,
-        EnvState::Asleep | EnvState::Saved => Link::Dashed,
+        EnvState::Silent | EnvState::Asleep | EnvState::Saved => Link::Dashed,
         EnvState::Blocked(_) => Link::Broken,
     }
 }
@@ -442,6 +442,7 @@ fn beside(s: &State, k: &Kit, m: &Machine<'_>) -> El {
                                 (EnvState::Connected, true) => "Connected · in use",
                                 (EnvState::Connected, false) => "Connected",
                                 (EnvState::Connecting, _) => "Connecting…",
+                                (EnvState::Silent, _) => "Not answering",
                                 (EnvState::Asleep, _) => "Asleep",
                                 (EnvState::Blocked(_), _) => "Not connected",
                                 (EnvState::Saved, _) => "Not connected yet",

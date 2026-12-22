@@ -379,7 +379,15 @@ fn moved_or(s: &mut State, thread_id: &str, error: zlo_client::ClientError) -> S
             if body.field.as_deref() == Some("thread_moved")
     );
     if !moved {
-        return error.to_string();
+        return match &error {
+            e if e.never_arrived() => format!("{e}. Your message was not sent."),
+            zlo_client::ClientError::Network(_) => {
+                format!(
+                    "{error}. It may still have got your message: look here before you send it again."
+                )
+            }
+            e => e.to_string(),
+        };
     }
     crate::workspace::inbox::refresh(s);
     crate::remote::thread_move::moved_away(s, thread_id)

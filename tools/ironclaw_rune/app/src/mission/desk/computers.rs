@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use rune::{Cursor, El, LineCap, Shape, Tx, canvas, col, el, row, text};
 use zlo_client::peer::EnvironmentResources;
 
-use super::crew;
+use super::crew::{self, Agent};
 use super::parts::{self, GUTTER, HANG};
 use crate::chat::side::computer::{
     self, GB, GIB, Pressure, Reading, STRIP, amount, disk_pressure, disk_share, memory_pressure,
@@ -71,6 +71,7 @@ fn sentence(s: &State, m: &Machine<'_>, reading: Option<&Reading<'_>>) -> String
         }
         EnvState::Connected => "Asking how it is".into(),
         EnvState::Connecting => "Connecting".into(),
+        EnvState::Silent => "It isn't answering. It goes on here as soon as it is back.".into(),
         EnvState::Asleep => "Asleep. It is back here as soon as it wakes.".into(),
         EnvState::Saved => "Not connected yet".into(),
         EnvState::Blocked(_) => machines::why(m).unwrap_or_else(|| "Not connected".into()),
@@ -365,19 +366,13 @@ fn head(s: &State, m: &Machine<'_>, sentence: String) -> El {
         .child(el().pt(4.).child(act(s, m)))
 }
 
-fn agents(s: &State, key: &str, n: usize) -> El {
-    let p = &s.palette;
-    let said = match n {
-        0 => "Nobody at work".to_string(),
-        1 => "One agent at work".into(),
-        n => format!("{} agents at work", phrase::capital(&phrase::count(n))),
-    };
-    if n == 0 {
-        return text(said)
+fn agents(s: &State, key: &str, on_it: &[Agent]) -> El {
+    let Some(said) = crew::told(on_it.iter()) else {
+        return text("Nobody at work")
             .font(optics::line())
-            .color(p.text_faint)
+            .color(s.palette.text_faint)
             .px(GUTTER);
-    }
+    };
     el().w_full().px(GUTTER - HANG).child(
         row().child(
             pane::word(s, &format!("mc-computer-agents-{key}"), &said)
@@ -386,7 +381,7 @@ fn agents(s: &State, key: &str, n: usize) -> El {
     )
 }
 
-fn one(s: &State, m: &Machine<'_>, at_work: usize) -> El {
+fn one(s: &State, m: &Machine<'_>, at_work: &[Agent]) -> El {
     let reading = computer::reading(s, &m.key);
     let mut out = col()
         .key(format!("mc-computer-of-{}", m.key))
@@ -462,7 +457,7 @@ pub fn view(s: &State) -> El {
         ));
     }
     for m in &fleet {
-        list = list.child(one(s, m, crew::count(&crews, &m.key)));
+        list = list.child(one(s, m, crew::on(&crews, &m.key)));
     }
     el().key("mc-computers")
         .w_full()
