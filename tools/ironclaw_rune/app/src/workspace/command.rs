@@ -762,7 +762,8 @@ fn run(s: &mut State, cmd: Cmd, tx: &mut Tx) {
             message_id,
         } => super::open_thread_at(s, thread_id, message_id),
         Cmd::NewThread(profile) => super::start_in_profile(s, profile),
-        Cmd::Page(page) | Cmd::Setting(page, _) => super::show(s, page),
+        Cmd::Page(page) => super::show(s, page),
+        Cmd::Setting(page, setting) => super::settings_nav::open(s, page, Some(setting), tx),
         Cmd::Scheme(value) => {
             crate::design::motion::color_morph(tx);
             s.update_prefs(|p| p.scheme = value.into());

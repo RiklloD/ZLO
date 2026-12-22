@@ -17,7 +17,7 @@
 //!
 //! When a setting moves or a page gains one, update its `finds` here.
 
-use rune::Icon;
+use rune::{Icon, Tx};
 
 use crate::icons as i;
 use crate::state::{Page, State};
@@ -58,6 +58,7 @@ pub const GROUPS: &[(&str, &[NavPage])] = &[
                 ),
                 finds: &[
                     "Open at login",
+                    "Sign in automatically",
                     "Check for updates",
                     "Update all machines",
                     "SnapShots",
@@ -85,6 +86,7 @@ pub const GROUPS: &[(&str, &[NavPage])] = &[
                     "Next picture",
                     "Paper texture",
                     "Translucent window",
+                    "Frosted menus",
                     "Reduce motion",
                     "Interface size",
                     "Font size",
@@ -184,6 +186,7 @@ pub const GROUPS: &[(&str, &[NavPage])] = &[
                     "Model picker",
                     "Thread details card",
                     "Titlebar details",
+                    "Check spelling",
                     "Mission Control",
                     "Mission Control as home screen",
                     "Settle read work after",
@@ -521,6 +524,46 @@ pub fn search(s: &State, query: &str) -> Vec<(&'static str, Vec<Hit>)> {
         .collect()
 }
 
+/// The keys `setting` goes by on its page (`pages::common`'s setting rows and
+/// group heads), under the words the page itself uses.
+fn anchors(setting: &str) -> [String; 2] {
+    let here = match setting {
+        "Check for updates" | "Update all machines" => "Updates",
+        "SnapShot shortcut" => "Shortcut",
+        "Screen Recording" => "SnapShots",
+        "Dark mode" => "Color scheme",
+        "Wallpaper effect" => "Effect",
+        "Show wallpaper on" => "Show on",
+        "Wallpaper opacity" => "Opacity",
+        "Wallpaper size" => "Size",
+        "Font size" => "Interface size",
+        "Steer or queue" => "Follow-ups",
+        "Model picker" => "Signal Matrix model picker",
+        "Titlebar details" => "Thread details card",
+        "Clean up worktrees" => "Clean up",
+        "Keep imports up to date"
+        | "Import now"
+        | "Rescan for new terminal sessions"
+        | "Claude Code sessions"
+        | "Codex sessions" => "Import terminal sessions",
+        "Auto-approve" => "Approve tools automatically",
+        "Tool permissions" => "Per tool",
+        "Folder access" | "Allow all my files" | "Full Disk Access" => {
+            zlo_client::mac_or!("Folders on this Mac", "Folders on this computer")
+        }
+        own => own,
+    };
+    [format!("setting-{here}"), format!("group-{here}")]
+}
+
+/// Open a page the search found, at the setting it was found by.
+pub fn open(s: &mut State, page: Page, setting: Option<&str>, tx: &mut Tx) {
+    super::show(s, page);
+    for way in setting.into_iter().flat_map(anchors) {
+        tx.scroll_into_view(way);
+    }
+}
+
 /// Every setting with its page, for the command menu.
 pub fn all_settings(s: &State) -> Vec<(&'static str, &'static NavPage)> {
     shown(s)
@@ -545,6 +588,42 @@ mod tests {
         }
         // Every page but the two chat screens.
         assert_eq!(seen.len(), 20, "a settings page is missing from the nav");
+    }
+
+    /// Every setting the search names on a page made of rows leads to one of
+    /// them, or to the head over them.
+    #[test]
+    fn a_found_setting_opens_at_its_row() {
+        use rune::{Env, Runtime};
+        let runtime = |page: Page, height: f32| {
+            let mut s = crate::chat::fixtures::test_state();
+            crate::workspace::fixtures::fixture_shell(&mut s);
+            s.page = page;
+            let mut rt = Runtime::new(s, crate::view, (1280., height), Env::new(true, 1.));
+            rt.frame(0.);
+            rt.frame(1.);
+            rt
+        };
+        // Shown only with a wallpaper folder.
+        let hidden = ["Next picture"];
+        for page in [Page::Settings, Page::Appearance, Page::Threads] {
+            let rt = runtime(page, 6000.);
+            let info = page_info(page).expect("listed");
+            for name in finds(&rt.state, info).filter(|f| !hidden.contains(f)) {
+                let ways = anchors(name);
+                assert!(
+                    ways.iter().any(|way| rt.find(way).is_some()),
+                    "{name} is on {page:?} as none of {ways:?}"
+                );
+            }
+        }
+
+        let mut rt = runtime(Page::Settings, 820.);
+        rt.update(|s, tx| open(s, Page::Appearance, Some("Reduce motion"), tx));
+        rt.frame(0.);
+        rt.frame(1.);
+        let (_, y) = rt.find("setting-Reduce motion").expect("its row");
+        assert!((60. ..800.).contains(&y), "in view, not below: {y}");
     }
 
     #[test]

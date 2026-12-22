@@ -298,7 +298,7 @@ fn settings_nav(s: &State, k: &Kit) -> El {
     let first = groups
         .first()
         .and_then(|(_, hits)| hits.first())
-        .map(|h| h.item.0);
+        .map(|h| (h.item.0, h.setting));
     let search = TextInput::new(&s.workspace.settings_search)
         .width(None)
         .placeholder("Search settings")
@@ -307,7 +307,7 @@ fn settings_nav(s: &State, k: &Kit) -> El {
         .leading_icon_size(16.)
         .text_style(ui::sidebar_style(design::SIDEBAR_TITLE_SIZE, ui::REGULAR))
         .on_edit(|s: &mut State| &mut s.workspace.settings_search)
-        .on_key(move |s: &mut State, ev: &rune::KeyEvent, _| {
+        .on_key(move |s: &mut State, ev: &rune::KeyEvent, tx| {
             // The field's own Esc would only blur it: clear the search
             // first, and the next Esc closes settings.
             if ev.key == rune::Key::Escape && !s.workspace.settings_search.text.is_empty() {
@@ -315,9 +315,9 @@ fn settings_nav(s: &State, k: &Kit) -> El {
                 return true;
             }
             if ev.key == rune::Key::Enter
-                && let Some(page) = first
+                && let Some((page, setting)) = first
             {
-                super::super::show(s, page);
+                settings_nav::open(s, page, setting, tx);
                 return true;
             }
             false
@@ -365,7 +365,7 @@ fn settings_nav(s: &State, k: &Kit) -> El {
                 .height(design::ROW_HEIGHT)
                 .title_style(rune::TextStyle::new(design::styles::rem(SM), ui::REGULAR))
                 .selected(on)
-                .on_select(move |s: &mut State, _| super::super::show(s, page));
+                .on_select(move |s: &mut State, tx| settings_nav::open(s, page, hit.setting, tx));
             if let Some(setting) = hit.setting {
                 r = r.subtitle(setting).height(44.);
             }
