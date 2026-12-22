@@ -45,6 +45,14 @@ pub fn opened(mut s: zlo.State, page: zlo.Page) {
     }
 }
 
+/// The clipboard's text, for the longer editor of the page that is open.
+pub fn pasted(mut s: zlo.State, text: str) {
+    match s.page {
+        .Memory => zlo.memory.on(mut s, .Paste { text: text.clone() })
+        _ => {}
+    }
+}
+
 /// After every turn, for areas with long lists. True when something must be drawn again.
 pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
     let again = false

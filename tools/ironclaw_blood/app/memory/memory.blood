@@ -1,39 +1,395 @@
-/// The Memory page.
+/// What ZLO remembers, in two stores: the documents on the computer in use (`MEMORY.md`, daily
+/// logs, notes), which are read, searched, edited with a check for newer versions and removed into
+/// `archive/`; and the chosen profile's container on the person's own Supermemory account
+/// (`supermemory.blood`). `draft.blood` holds the open document and the rules for late answers.
 namespace zlo.memory
 
 /// What this area remembers. Lives in `State.memory`.
 pub struct Part {
-    pub opened: bool = false
+    /// The Supermemory tab is open.
+    pub far: bool = false
+    pub error: str = ""
+    pub notice: str = ""
+    pub busy: bool = false
+    pub available: bool = true
+    pub loaded: bool = false
+    pub documents: Vec<zlo.client.memory.MemoryDocumentEntry> = []
+    pub open: Option<zlo.memory.draft.Open> = .None
+    /// Where `Open.generation` comes from; also numbers the requests to open one, so only the
+    /// latest is shown.
+    pub next_generation: u64 = 0
+    pub confirm_archive: bool = false
+    pub search: str = ""
+    pub hits: Option<Vec<zlo.client.memory.MemorySearchHit>> = .None
+    pub new_path: str = ""
+    /// The knowledge wiki under `wiki/`; nothing until it is read (or cannot be).
+    pub wiki: Option<zlo.client.key.MemoryWikiStatus> = .None
+    /// What the conversations are called whose notes are listed, for those the inbox does not hold.
+    pub titles: Map<str, str> = Map.new()
+    pub remote: zlo.memory.supermemory.Remote = zlo.memory.supermemory.Remote {}
 }
 
-pub enum Msg { Opened, KeyChanged }
+/// The documents, and the wiki when the engine knows of one.
+pub struct Shelf { pub tree: zlo.client.memory.MemoryTreeResponse, pub wiki: Option<zlo.client.key.MemoryWikiStatus> }
 
-pub enum Job { None }
+pub enum Msg {
+    Refresh
+    /// A Supermemory key was stored or removed on the Keys page.
+    KeyChanged
+    Tab { far: bool }
+    Shelved(Result<Shelf, zlo.client.Failure>)
+    Titled { thread_id: str, title: str }
+    BuildWiki
+    WikiBuilt(Result<zlo.client.key.MemoryWikiInitResponse, zlo.client.Failure>)
+    Search { text: str }
+    Find
+    Found(Result<zlo.client.memory.MemorySearchResponse, zlo.client.Failure>)
+    NewPath { text: str }
+    Create
+    Open { path: str }
+    Opened { request: u64, got: Result<zlo.client.memory.MemoryDocument, zlo.client.Failure> }
+    Edit
+    Write(zlo.kit.EditorSay)
+    Paste { text: str }
+    CancelEdit
+    Save
+    Saved { ticket: zlo.memory.draft.Ticket, got: Result<zlo.client.memory.MemoryWriteResponse, zlo.client.Failure> }
+    AskArchive
+    Archive
+    Archived { ticket: zlo.memory.draft.Ticket, got: Result<zlo.client.memory.MemoryArchiveResponse, zlo.client.Failure> }
+    Doc(zlo.kit.DocSay)
+    Remote(zlo.memory.supermemory.Msg)
+}
+
+pub enum Job {
+    Shelf
+    Titles { thread_ids: Vec<str> }
+    BuildWiki
+    Find { query: str }
+    Open { request: u64, path: str }
+    Save { ticket: zlo.memory.draft.Ticket, content: str, expected: Option<str> }
+    Archive { ticket: zlo.memory.draft.Ticket, hash: str }
+    Remote(zlo.memory.supermemory.Job)
+}
 
 /// The menus and popovers this area opens (`zlo.pop.What`).
 @derive(Eq, Show) pub enum Menu { None }
 
+/// One request each, for the threads on the first screens.
+priv const TITLES_AT_MOST: u64 = 60
+
 pub fn on(mut s: zlo.State, move msg: Msg) {
-    match move msg { .Opened => s.memory.opened = true, .KeyChanged => {} }
+    match move msg {
+        .Refresh => refresh(mut s)
+        .KeyChanged => if s.memory.remote.status is .Some(_) { zlo.memory.supermemory.load(mut s) }
+        .Tab { far } => {
+            s.memory.far = far
+            s.memory.error = ""
+            s.memory.notice = ""
+            refresh(mut s)
+        }
+        .Shelved(got) => {
+            s.memory.loaded = true
+            match move got {
+                .Ok(shelf) => {
+                    s.memory.available = shelf.tree.available
+                    // What it knows, before what was said in each thread.
+                    s.memory.documents = [d.clone() for d in shelf.tree.documents if thread_of(d.path) is .None]
+                    for d in shelf.tree.documents { if thread_of(d.path) is .Some(_) { s.memory.documents.push(d.clone()) } }
+                    s.memory.wiki = shelf.wiki
+                    s.memory.error = ""
+                    ask_titles(mut s)
+                }
+                .Err(f) => s.memory.error = f.message.clone()
+            }
+        }
+        .Titled { thread_id, title } => s.memory.titles.insert(thread_id, title)
+        .BuildWiki => { s.memory.busy = true; s.run("memory-wiki", .Memory(.BuildWiki)) }
+        .WikiBuilt(got) => {
+            s.memory.busy = false
+            match move got {
+                .Ok(done) => if done.status.initialized {
+                    s.memory.wiki = .Some(done.status)
+                    s.memory.notice = if done.created.is_empty() { "The wiki was already there; nothing changed." } else { "Wiki ready: agents keep it under wiki/ (start with wiki/SCHEMA.md)." }
+                    s.memory.error = ""
+                    s.run("memory-shelf", .Memory(.Shelf))
+                } else { s.memory.error = "The wiki could not be read back; try again." }
+                .Err(f) => s.memory.error = f.message.clone()
+            }
+        }
+        .Search { text } => s.memory.search = text
+        .Find => {
+            let query = s.memory.search.trim()
+            if query.is_empty() { s.memory.hits = .None; return }
+            s.run("memory-find", .Memory(.Find { query }))
+        }
+        .Found(got) => match move got {
+            .Ok(found) => s.memory.hits = .Some(found.hits.clone())
+            .Err(f) => s.memory.error = f.message.clone()
+        }
+        .NewPath { text } => s.memory.new_path = text
+        .Create => create(mut s)
+        .Open { path } => {
+            s.memory.confirm_archive = false
+            s.memory.next_generation += 1
+            s.run("memory-open", .Memory(.Open { request: s.memory.next_generation, path }))
+        }
+        .Opened { request, got } => {
+            if s.memory.next_generation != request { return }
+            match move got {
+                .Ok(document) => {
+                    s.memory.next_generation += 1
+                    s.memory.open = .Some(zlo.memory.draft.Open.of(document, s.memory.next_generation))
+                    s.memory.error = ""
+                }
+                .Err(f) => s.memory.error = f.message.clone()
+            }
+        }
+        .Edit => edit(mut s)
+        .Write(say) => write(mut s, move say)
+        .Paste { text } => write(mut s, .Edit(.Insert { text }))
+        .CancelEdit => cancel(mut s)
+        .Save => save(mut s)
+        .Saved { ticket, got } => saved(mut s, ticket, move got)
+        .AskArchive => s.memory.confirm_archive = true
+        .Archive => archive(mut s)
+        .Archived { ticket, got } => {
+            s.memory.busy = false
+            match move got {
+                .Ok(r) => if r.outcome.known() is .Some(.Archived) {
+                    s.memory.notice = "Removed. Kept at ${r.archived_path ?? ""}."
+                    zlo.memory.draft.apply_archived(mut s.memory.open, ticket)
+                    s.run("memory-shelf", .Memory(.Shelf))
+                } else { s.memory.error = "It changed since you opened it; reopen and try again." }
+                .Err(f) => s.memory.error = f.message.clone()
+            }
+        }
+        .Doc(say) => match move say {
+            .Link { href } => s.acts.push(.OpenUrl { url: href })
+            .Copy { text } => s.acts.push(.Copy { text })
+        }
+        .Remote(m) => zlo.memory.supermemory.on(mut s, move m)
+    }
+}
+
+fn refresh(mut s: zlo.State) {
+    if s.memory.far { zlo.memory.supermemory.load(mut s) } else { s.run("memory-shelf", .Memory(.Shelf)) }
+}
+
+/// Looks up what conversations are called that neither the inbox nor an earlier answer named.
+fn ask_titles(mut s: zlo.State) {
+    let wanted: Vec<str> = []
+    for d in s.memory.documents {
+        let .Some(id) = thread_of(d.path) else { continue }
+        if wanted.len() >= TITLES_AT_MOST { break }
+        if s.inbox.find(id) is .None && !s.memory.titles.contains(id) && !wanted.contains(id) { wanted.push(id.clone()) }
+    }
+    if !wanted.is_empty() { s.run("memory-titles", .Memory(.Titles { thread_ids: wanted })) }
+}
+
+/// Takes the open document out, changes it and puts it back.
+fn edit(mut s: zlo.State) {
+    let taken = std.mem.replace(mut s.memory.open, .None)
+    if move taken is .Some(o) {
+        let next = move o
+        s.memory.next_generation += 1
+        let text = zlo.kit.Editor.of(next.document.content)
+        text.focused = true
+        next.editor = .Some(move text)
+        next.conflict = false
+        next.generation = s.memory.next_generation
+        s.memory.open = .Some(move next)
+        s.focus = .Some(editor_place())
+    }
+}
+
+fn editor_place() -> ui.Id { zlo.pages.place.of("memory", ["local", "open", "editor", "text"]) }
+
+fn write(mut s: zlo.State, move say: zlo.kit.EditorSay) {
+    let taken = std.mem.replace(mut s.memory.open, .None)
+    if move taken is .Some(o) {
+        let next = move o
+        let text = std.mem.replace(mut next.editor, .None)
+        if move text is .Some(e) {
+            let e = move e
+            zlo.pages.note.apply(mut e, mut s.acts, mut s.focus, zlo.pages.place.of("memory", ["local", "open", "head", "does", "cancel", "hit"]), move say)
+            next.editor = .Some(move e)
+        }
+        s.memory.open = .Some(move next)
+    }
+}
+
+/// A new document: it has no hash until it is saved, so saving cannot overwrite one.
+fn create(mut s: zlo.State) {
+    let path = s.memory.new_path.trim()
+    if path.is_empty() { return }
+    s.memory.new_path = ""
+    s.memory.next_generation += 1
+    let blank = zlo.client.memory.MemoryDocument { path, kind: .Known(.Note), content: "", content_hash: "", word_count: 0, provenance: zlo.client.memory.MemoryProvenance {} }
+    let text = zlo.kit.Editor.of("")
+    text.focused = true
+    let open = zlo.memory.draft.Open.of(blank, s.memory.next_generation)
+    open.editor = .Some(move text)
+    s.memory.open = .Some(move open)
+    s.focus = .Some(editor_place())
+}
+
+fn cancel(mut s: zlo.State) {
+    let taken = std.mem.replace(mut s.memory.open, .None)
+    if move taken is .Some(o) {
+        // One that was never saved goes with its editor.
+        if o.document.content_hash.is_empty() { return }
+        let next = move o
+        next.editor = .None
+        next.conflict = false
+        s.memory.open = .Some(move next)
+    }
+}
+
+fn save(mut s: zlo.State) {
+    if s.memory.busy { return }
+    let .Some(o) = s.memory.open else { return }
+    let .Some(e) = o.editor else { return }
+    let hash = o.document.content_hash.clone()
+    let job = Job.Save { ticket: o.ticket(), content: e.text.clone(), expected: if hash.is_empty() { .None } else { .Some(hash) } }
+    s.memory.busy = true
+    s.run("", .Memory(move job))
+}
+
+fn saved(mut s: zlo.State, ticket: zlo.memory.draft.Ticket, move got: Result<zlo.client.memory.MemoryWriteResponse, zlo.client.Failure>) {
+    s.memory.busy = false
+    let answer = match move got { .Ok(r) => r, .Err(f) => { s.memory.error = f.message.clone(); return } }
+    let conflict = answer.outcome.known() is .Some(.Conflict)
+    let reply: zlo.memory.draft.SaveReply = if conflict { .Conflict(answer.document.clone()) } else if answer.document is .Some(d) { .Written(d.clone()) } else { .WrittenWithoutReadBack }
+    let written = reply is .Written(_)
+    match zlo.memory.draft.apply_save(mut s.memory.open, ticket, reply, mut s.memory.next_generation) {
+        .Notice(words) => { s.memory.notice = words; s.memory.error = "" }
+        .Error(words) => s.memory.error = words
+    }
+    if written { s.run("memory-shelf", .Memory(.Shelf)) }
+}
+
+fn archive(mut s: zlo.State) {
+    let .Some(o) = s.memory.open else { return }
+    let job = Job.Archive { ticket: o.ticket(), hash: o.document.content_hash.clone() }
+    s.memory.confirm_archive = false
+    s.memory.busy = true
+    s.run("", .Memory(move job))
 }
 
 /// Runs on a worker; answers with messages (`zlo.crew.tell`).
 pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
-    let _ = c
-    let _ = cancel
-    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+    let .Some(client) = c else { return }
+    match move job {
+        .Shelf => {
+            let got: Result<Shelf, zlo.client.Failure> = try {
+                let tree = zlo.client.memory.tree(client)?
+                // An older engine has no wiki; its card then stays away.
+                let wiki: Option<zlo.client.key.MemoryWikiStatus> = try { .Some(zlo.client.key.memory_wiki_status(client)?) } catch { zlo.client.Failure { .. } => .None }
+                .Ok(Shelf { tree, wiki })
+            } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Memory(.Shelved(move got)))
+        }
+        .Titles { thread_ids } => for id in thread_ids {
+            if cancel.is_cancelled() { return }
+            // Without an answer the list keeps its general words; the next visit asks again.
+            let title = zlo.client.threads.thread_label(client, id) catch { zlo.client.Failure { .. } => continue }
+            let _ = zlo.crew.tell(msgs, wake, .Memory(.Titled { thread_id: id.clone(), title }))
+        }
+        .BuildWiki => {
+            let got: Result<zlo.client.key.MemoryWikiInitResponse, zlo.client.Failure> = try { .Ok(zlo.client.key.memory_wiki_init(client)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Memory(.WikiBuilt(move got)))
+        }
+        .Find { query } => {
+            let got: Result<zlo.client.memory.MemorySearchResponse, zlo.client.Failure> = try { .Ok(zlo.client.memory.search(client, query, 20)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Memory(.Found(move got)))
+        }
+        .Open { request, path } => {
+            let got: Result<zlo.client.memory.MemoryDocument, zlo.client.Failure> = try { .Ok(zlo.client.memory.document(client, path)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Memory(.Opened { request, got: move got }))
+        }
+        .Save { ticket, content, expected } => {
+            let got: Result<zlo.client.memory.MemoryWriteResponse, zlo.client.Failure> = try { .Ok(zlo.client.memory.write(client, ticket.path, content, expected)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Memory(.Saved { ticket, got: move got }))
+        }
+        .Archive { ticket, hash } => {
+            let got: Result<zlo.client.memory.MemoryArchiveResponse, zlo.client.Failure> = try { .Ok(zlo.client.memory.archive(client, ticket.path, hash)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Memory(.Archived { ticket, got: move got }))
+        }
+        .Remote(j) => zlo.memory.supermemory.run(move j, client, msgs, wake)
+    }
 }
 
 /// One of its pages came to the front.
 pub fn opened(mut s: zlo.State, page: zlo.Page) {
     let _ = page
-    on(mut s, .Opened)
+    refresh(mut s)
+}
+
+/// The thread whose own notes `path` holds (`threads/<thread>/<run>.md`).
+pub fn thread_of(path: str) -> Option<str> {
+    if !path.starts_with("threads/") { return .None }
+    let rest = path[8..]
+    let at = rest.find("/") ?? return .None
+    .Some(rest[0..at].clone())
+}
+
+/// What a document is called: a conversation's notes go by the conversation, the rest by its path.
+fn name_of(s: zlo.State, path: str) -> str {
+    let .Some(id) = thread_of(path) else { return path.clone() }
+    if s.inbox.find(id) is .Some(ix) { return zlo.inbox.title_of(s.inbox.rows[ix]) }
+    s.memory.titles.lookup(id) ?? "An earlier conversation"
+}
+
+/// What each document is, beside its name: which of a conversation's notes, when it has several.
+fn kinds(documents: [zlo.client.memory.MemoryDocumentEntry]) -> Vec<str> {
+    let of: Map<str, u64> = Map.new()
+    for d in documents { if thread_of(d.path) is .Some(id) { let n = of.lookup(id) ?? 0; of.insert(id, n + 1) } }
+    let met: Map<str, u64> = Map.new()
+    let out: Vec<str> = []
+    for d in documents {
+        let .Some(id) = thread_of(d.path) else { out.push(kind_label(d.kind)); continue }
+        let all = of.lookup(id) ?? 1
+        if all == 1 { out.push("Conversation"); continue }
+        let at = (met.lookup(id) ?? 0) + 1
+        met.insert(id, at)
+        out.push("Conversation, $at of $all")
+    }
+    out
+}
+
+fn kind_label(kind: zlo.client.Maybe<zlo.client.memory.MemoryDocumentKind>) -> str {
+    match kind.known() {
+        .Some(.Standing) => "Standing memory"
+        .Some(.Identity) => "Identity"
+        .Some(.Profile) => "Profile"
+        .Some(.DailyLog) => "Daily log"
+        .Some(.Archived) => "Archived"
+        _ => "Note"
+    }
 }
 
 /// Draws the page that is open, in a main area `w` by `h`.
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
     let _ = h
-    zlo.pages.page(mut v, "memory", w) { mut v => zlo.pages.header(mut v, s.l, zlo.nav.label(s.page), "", { mut v => zlo.kit.gap_w(mut v, "none", 0.0) }) }
+    let l = s.l
+    let m = s.memory
+    zlo.pages.page(mut v, "memory", w) { mut v =>
+        zlo.pages.header(mut v, l, "Memory", "", { mut v => zlo.pages.refresh(mut v, l, false, .Memory(.Refresh)) })
+        v.col("tabs", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { bottom: 10.0 } }) { mut v =>
+            let labels = [zlo.client.os_words.mac_or("Local (on this Mac)", "Local (on this computer)"), "Supermemory (remote)"]
+            zlo.pages.tabs(mut v, l, "bar", w, labels, if m.far { 1 } else { 0 }, { i => .Memory(.Tab { far: i == 1 }) })
+        }
+        zlo.pages.error(mut v, l, m.error)
+        if !m.notice.is_empty() {
+            v.col("notice", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { bottom: 12.0 } }) { mut v => zlo.kit.para(mut v, l, "t", m.notice, l.sm().tint(l.p.muted)) }
+        }
+        if m.far {
+            v.col("remote", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v => zlo.memory.supermemory.draw(s, mut v, zlo.pages.column(w)) }
+        } else {
+            v.col("local", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v => zlo.memory.local.draw(s, mut v, zlo.pages.column(w)) }
+        }
+    }
 }
 
 /// The lines of menu `m`; none for a popover that `body` draws.
