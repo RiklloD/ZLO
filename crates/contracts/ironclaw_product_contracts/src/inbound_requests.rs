@@ -188,16 +188,6 @@ impl ProductListThreadsRequest {
         self.cursor = Some(cursor.into());
         self
     }
-
-    pub fn set_candidate_thread_id(mut self, candidate_thread_id: impl Into<String>) -> Self {
-        self.candidate_thread_id = Some(candidate_thread_id.into());
-        self
-    }
-
-    pub fn set_needs_approval(mut self, needs_approval: bool) -> Self {
-        self.needs_approval = needs_approval;
-        self
-    }
 }
 
 /// Browser query for WebUI automation listing.
@@ -212,23 +202,6 @@ pub struct ProductListAutomationsRequest {
     /// existing callers that do not set this flag are unaffected.
     #[serde(default)]
     pub include_completed: bool,
-}
-
-impl ProductListAutomationsRequest {
-    pub fn set_limit(mut self, limit: u32) -> Self {
-        self.limit = Some(limit);
-        self
-    }
-
-    pub fn set_run_limit(mut self, run_limit: u32) -> Self {
-        self.run_limit = Some(run_limit);
-        self
-    }
-
-    pub fn set_include_completed(mut self, include_completed: bool) -> Self {
-        self.include_completed = include_completed;
-        self
-    }
 }
 
 /// Browser body for WebUI automation rename mutation.
@@ -417,21 +390,9 @@ mod tests {
     fn list_request_builders_set_exactly_the_field_they_name() {
         let threads = ProductListThreadsRequest::default()
             .set_limit(25)
-            .set_cursor("cursor-9")
-            .set_candidate_thread_id("thread-1")
-            .set_needs_approval(true);
+            .set_cursor("cursor-9");
         assert_eq!(threads.limit, Some(25));
         assert_eq!(threads.cursor.as_deref(), Some("cursor-9"));
-        assert_eq!(threads.candidate_thread_id.as_deref(), Some("thread-1"));
-        assert!(threads.needs_approval);
-
-        let automations = ProductListAutomationsRequest::default()
-            .set_limit(10)
-            .set_run_limit(3)
-            .set_include_completed(true);
-        assert_eq!(automations.limit, Some(10));
-        assert_eq!(automations.run_limit, Some(3));
-        assert!(automations.include_completed);
 
         // The defaults are the contract for a caller that sets nothing: an
         // unset limit means "service default", and completed automations are

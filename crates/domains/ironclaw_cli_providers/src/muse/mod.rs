@@ -346,6 +346,7 @@ impl MuseRuntime {
         let sink = self.sink.clone();
         let thread_id = thread.thread_id.clone();
         let run = run_id.clone();
+        let folder = turn.cwd.clone();
         let mut report = crate::slot::ReportGuard::new(
             sink.clone(),
             bridge.clone(),
@@ -361,6 +362,7 @@ impl MuseRuntime {
             }
             if let Some(bridge) = &bridge {
                 bridge.turn_started(&thread_id, &run);
+                bridge.turn_works_in(&thread_id, &run, &folder);
             }
             let (outcome, telemetry, steers) = turn.run(client, inbound).await;
             close_host(&mut child, pgid).await;

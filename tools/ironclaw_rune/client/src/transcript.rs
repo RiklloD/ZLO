@@ -2541,6 +2541,19 @@ pub fn needs_account(why: &str) -> bool {
         || why.contains("credentials or provider")
 }
 
+/// Whether what is said of a turn that stopped sends the person to another
+/// model: the engine's own sentences end so, and those of coding agents.
+pub fn wants_another_model(why: &str) -> bool {
+    let why = why.to_lowercase();
+    [
+        "choose another model",
+        "choose a model",
+        "pick another model",
+    ]
+    .iter()
+    .any(|way| why.contains(way))
+}
+
 fn tool_status(status: CapabilityActivityStatusView, error_kind: Option<&str>) -> ToolStatus {
     match status {
         CapabilityActivityStatusView::Started | CapabilityActivityStatusView::Running => {

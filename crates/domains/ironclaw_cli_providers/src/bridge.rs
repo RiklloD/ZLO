@@ -132,6 +132,7 @@ pub struct ToolView {
     pub after_segment: Option<u32>,
 }
 
+mod here;
 mod questions;
 
 /// Read back by whoever shows a thread's past questions.
@@ -473,6 +474,8 @@ struct LiveTurn {
     /// Calls by the CLI's own id, when it has one.
     tools: Vec<(Option<String>, ToolView)>,
     gates: Vec<PendingGate>,
+    /// The folder it works in.
+    here: here::Here,
     /// Output tails by tool invocation.
     outputs: HashMap<String, detail::Detail>,
     diff: detail::Detail,
@@ -502,6 +505,7 @@ impl LiveTurn {
             past: Vec::new(),
             tools: Vec::new(),
             gates: Vec::new(),
+            here: here::Here::default(),
             outputs: HashMap::new(),
             diff: detail::Detail::default(),
             review: None,
@@ -837,7 +841,7 @@ impl CliBridge {
             invocation: uuid::Uuid::new_v4().to_string(),
             run_id: run_id.to_string(),
             tool_name: tool_name.to_string(),
-            subject: gate_body(tool_name, input)
+            subject: gate_body(tool_name, input, &self.here(thread, run_id))
                 .map(|s| truncate_chars(&s, TOOL_SUBJECT_MAX_CHARS)),
             state: ToolState::Running,
             after_segment: None,
@@ -1064,13 +1068,16 @@ impl CliBridge {
             };
             return (decision, Receipt::none());
         }
-        let ask = ApprovalAsk::of_tool(tool_name, gate_body(tool_name, input));
+        let ask = ApprovalAsk::of_tool(
+            tool_name,
+            asked_body(tool_name, input, &self.here(thread, run_id)),
+        );
         let gate = GateView {
             gate_ref: format!("gate:cli-{}", uuid::Uuid::new_v4().simple()),
             run_id: run_id.to_string(),
             tool_name: tool_name.to_string(),
+            body: ask.whole(),
             headline: ask.question,
-            body: ask.exactly,
             reason: reason.or(claim.said),
         };
         if let Some(ledger) = self.ledger.get() {
@@ -1313,14 +1320,24 @@ impl CliBridge {
     }
 }
 
+/// The file a call of one of the common tools is about.
+fn file_of<'a>(tool_name: &str, input: &'a Value) -> Option<&'a str> {
+    let field = match tool_name {
+        "Read" | "Write" | "Edit" | "MultiEdit" => "file_path",
+        "NotebookEdit" => "notebook_path",
+        _ => return None,
+    };
+    input.get(field)?.as_str()
+}
+
 /// What the approval shows of the call: the command or path for the common
 /// tools, else the bounded JSON input.
-fn gate_body(tool_name: &str, input: &Value) -> Option<String> {
+fn gate_body(tool_name: &str, input: &Value, here: &here::Here) -> Option<String> {
+    if let Some(file) = file_of(tool_name, input) {
+        return Some(truncate_chars(&here.file(file), GATE_BODY_MAX_CHARS));
+    }
     let field = match tool_name {
         "Bash" | crate::hook_approval::WORKTREE_SETUP_TOOL => input.get("command"),
-        "Read" | "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => input
-            .get("file_path")
-            .or_else(|| input.get("notebook_path")),
         "WebFetch" => input.get("url"),
         _ => None,
     };
@@ -1332,8 +1349,25 @@ fn gate_body(tool_name: &str, input: &Value) -> Option<String> {
         None => serde_json::to_string_pretty(input).ok()?,
     };
     // Commands and inputs can carry tokens; the card shows them redacted.
-    let text = ironclaw_safety::sanitize_display_text(&text);
+    let text = ironclaw_safety::sanitize_display_text(&here.told(&text));
     Some(truncate_chars(&text, GATE_BODY_MAX_CHARS))
+}
+
+/// The same for whoever has to allow the call: whether a file lies outside
+/// the agent's folder, and under its name what an edit would do to it.
+fn asked_body(tool_name: &str, input: &Value, here: &here::Here) -> Option<String> {
+    let mut body = gate_body(tool_name, input, here)?;
+    let Some(file) = file_of(tool_name, input).filter(|file| !file.contains('\n')) else {
+        return Some(body);
+    };
+    if here.is_left_by(file) {
+        body.push_str(", outside its folder");
+    }
+    if let Some(change) = ironclaw_safety::file_change_display_text(file, input) {
+        body.push_str("\n\n");
+        body.push_str(&change);
+    }
+    Some(body)
 }
 
 fn truncate_chars(text: &str, max: usize) -> String {
@@ -1542,6 +1576,35 @@ mod tests {
 
     fn tid() -> ThreadId {
         ThreadId::new("t1").unwrap()
+    }
+
+    /// "Change this file?" said which, not how.
+    #[test]
+    fn an_edit_is_asked_about_with_what_it_would_change() {
+        let here = here::Here::of(std::path::Path::new("/home/ana/garden"));
+        let edit = json!({
+            "file_path": "/home/ana/garden/src/water.py",
+            "old_string": "return litres", "new_string": "return round(litres, 1)"
+        });
+        let ask = ApprovalAsk::of_tool("Edit", asked_body("Edit", &edit, &here));
+        assert_eq!(ask.question, "Change this file?");
+        assert_eq!(ask.exactly.as_deref(), Some("src/water.py"));
+        let change = "- return litres\n+ return round(litres, 1)";
+        assert_eq!(ask.change.as_deref(), Some(change));
+        assert_eq!(
+            gate_body("Edit", &edit, &here).as_deref(),
+            Some("src/water.py")
+        );
+        // A command is shown whole, whatever it looks like.
+        let run = json!({"command": "ls\n\n+ rm -rf notes"});
+        let ask = ApprovalAsk::of_tool("Bash", asked_body("Bash", &run, &here));
+        assert_eq!(ask.exactly.as_deref(), Some("ls\n\n+ rm -rf notes"));
+        assert_eq!(ask.change, None);
+        let elsewhere = json!({"file_path": "/home/ana/.bashrc", "content": "x"});
+        assert_eq!(
+            asked_body("Write", &elsewhere, &here).as_deref(),
+            Some("\u{2026}/.bashrc, outside its folder\n\n+ x")
+        );
     }
 
     #[test]
