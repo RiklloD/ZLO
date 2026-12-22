@@ -668,6 +668,14 @@ fn offers(s: &State, remedy: Remedy) -> El {
         all.truncate(4);
     }
     if m.focus.is_none() {
+        // With nothing new, what was done before is what there is to read.
+        let past = m.store.map.profiles.iter().any(|p| p.settled_count > 0);
+        if past && remedy == Remedy::None && waiting == 0 && unread(s).is_empty() {
+            all.push(
+                nova::action(s, "mc-nova-history", "History".into(), "L")
+                    .on_press(|s: &mut State, tx: &mut Tx| super::ledger::open(s, None, tx)),
+            );
+        }
         all.truncate(3);
     }
     row()

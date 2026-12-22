@@ -28,6 +28,7 @@ fn a_step_is_said_in_plain_words() {
             Some("path: [REDACTED_HOST_PATH]"),
             "Reading a file",
         ),
+        ("Read", Some("[redacted]"), "Reading a file"),
         (
             "builtin.write_file",
             Some("path: /project/After.md\ncontent_bytes: 8"),
@@ -126,20 +127,36 @@ async fn what_a_coding_agent_does_reaches_its_moon() {
     engine.store().ensure_thread(&record).await.unwrap();
     let bridge = CliBridge::new(std::time::Duration::from_secs(10));
     let hints = Arc::new(MissionHintBus::new());
-    follow_cli_turns(&bridge, engine.store().clone(), Arc::clone(&hints));
+    let inbox = Arc::new(InboxHintBus::new());
+    let store = engine.store().clone();
+    follow_cli_turns(&bridge, store, Arc::clone(&hints), Arc::clone(&inbox));
+    let told = |lists: u64| {
+        let inbox = Arc::clone(&inbox);
+        async move {
+            while inbox.revision() < lists {
+                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            }
+            assert_eq!(inbox.revision(), lists);
+        }
+    };
 
     let run = uuid::Uuid::new_v4().to_string();
     bridge.turn_started(&thread, &run);
     says(&hints, &thread, Some("Thinking")).await;
+    // The lists of work hear that it began, and of every question: a turn
+    // nobody here pressed for (a schedule, another device) shows up at once.
+    told(1).await;
     bridge.text_delta(&thread, &run, "Let me look.", true);
     says(&hints, &thread, Some("Writing to you")).await;
     let input = serde_json::json!({"command": "cargo test"});
     let asked = bridge.request_approval(&thread, &run, "Bash", &input);
     let answered = async {
         says(&hints, &thread, Some("Waiting for approval")).await;
+        told(2).await;
         let gate = bridge.snapshot(&thread).unwrap().gates.remove(0);
         bridge.resolve_gate(&thread, &gate.gate_ref, GateAnswer::Approve);
         says(&hints, &thread, Some("Running cargo test")).await;
+        told(3).await;
     };
     tokio::join!(asked, answered);
     bridge.turn_ended(&thread, &run, "completed", None);

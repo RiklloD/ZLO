@@ -485,6 +485,7 @@ impl AntigravityRuntime {
         let sink = self.sink.clone();
         let thread_id = thread.thread_id.clone();
         let run = run_id.clone();
+        let folder = turn.work_dir.clone();
         let mut report = crate::slot::ReportGuard::new(
             sink.clone(),
             bridge.clone(),
@@ -499,6 +500,7 @@ impl AntigravityRuntime {
             }
             if let Some(bridge) = &bridge {
                 bridge.turn_started(&thread_id, &run);
+                bridge.turn_works_in(&thread_id, &run, &folder);
             }
             let (outcome, telemetry, steers) = turn.run(client, inbound, steer_rx).await;
             store::close_host(&mut child, pgid).await;

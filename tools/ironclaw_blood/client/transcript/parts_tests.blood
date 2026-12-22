@@ -74,3 +74,9 @@ test "a reason is the last paragraph on one bounded line" {
     let long = bounded_reason(std.text.repeat("word ", 80)) ?? ""
     assert zlo.client.words.char_count(long) <= REASON_MAX_CHARS && long.ends_with("…")
 }
+
+test "a turn that names another model as the way on is known by its words" {
+    assert zlo.client.transcript.wants_another_model("The model is not available. Try again, or choose another model.")
+    assert zlo.client.transcript.wants_another_model("Usage limit reached. Pick another model.")
+    assert !zlo.client.transcript.wants_another_model("The model took too long to answer.")
+}

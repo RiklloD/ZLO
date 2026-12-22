@@ -425,6 +425,26 @@ pub fn start(s: &mut State, id: &str) {
     load(s, Slot::chat(id));
 }
 
+/// Another model is wanted for `thread`: its picker opens, now or as soon as
+/// what there is to pick from is known.
+pub fn ask(s: &mut State, thread: &str) {
+    s.mission.picking = Some(thread.to_string());
+    asked_for(s, &Slot::chat(thread));
+}
+
+fn asked_for(s: &mut State, slot: &Slot) {
+    if !matches!(slot, Slot::Chat(id) if s.mission.picking.as_deref() == Some(&**id)) {
+        return;
+    }
+    let Some(p) = slot.get_mut(s).filter(|p| !p.providers().is_empty()) else {
+        return;
+    };
+    if !p.open {
+        p.toggle();
+    }
+    s.mission.picking = None;
+}
+
 /// ⇧⌘M: toggle the focused chat's picker. Area B wires the shortcut.
 pub fn open(s: &mut State) {
     let Some(slot) = focused_slot(s) else { return };
@@ -564,6 +584,7 @@ fn route_loaded(
     if hidden && p.shows_pill() {
         tx.animated();
     }
+    asked_for(s, slot);
 }
 
 /// The new-thread screen's profile: show its default model unless the user

@@ -568,6 +568,11 @@ impl TurnCompletedListener for OutcomeOnCompletion {
         self.0.schedule(thread.clone());
     }
 
+    /// Why it stopped is written at once, so "Stopped" says it.
+    fn turn_stopped(&self, thread: &ThreadRecord) {
+        self.0.schedule(thread.clone());
+    }
+
     fn busy(&self, thread: &ThreadId) -> bool {
         self.0.running().contains_key(thread)
     }
