@@ -243,7 +243,8 @@ fn moons(map: zlo.client.mission.MissionMap, f: zlo.client.mission.MapProfile, s
     // Past the most a planet carries, the quietest and oldest fold: never one the person keeps,
     // or just asked back. What is being worked on now comes before the results of before.
     order.sort_by { a, b =>
-        let (p, q) = (nth(f, a.at), nth(f, b.at))
+        let p = nth(f, a.at)
+        let q = nth(f, b.at)
         a.resting.cmp(b.resting).then(a.sign.calls().cmp(b.sign.calls())).then(b.kept.cmp(a.kept))
             .then(q.last_activity_at.cmp(p.last_activity_at)).then(std.text.cmp(p.project_id, q.project_id))
     }
@@ -263,7 +264,8 @@ fn moons(map: zlo.client.mission.MissionMap, f: zlo.client.mission.MapProfile, s
     // Every moon has a bearing of its own, whichever ring it is on, so no line and no name lies
     // on another.
     on.sort_by { a, b =>
-        let (p, q) = (nth(f, order[a.0].at), nth(f, order[b.0].at))
+        let p = nth(f, order[a.0].at)
+        let q = nth(f, order[b.0].at)
         (slots.lookup(p.project_id) ?? std.u64.MAX).cmp(slots.lookup(q.project_id) ?? std.u64.MAX).then(std.text.cmp(p.project_id, q.project_id))
     }
     let out: Vec<Moon> = []
