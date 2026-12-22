@@ -441,3 +441,53 @@ async fn a_server_that_does_not_stream_is_asked_for_the_whole_answer() {
         "{out:?}"
     );
 }
+
+#[tokio::test]
+async fn arguments_that_are_no_json_are_told_and_cost_no_answer() {
+    let usage = json!({"prompt_tokens": 11, "completion_tokens": 5, "total_tokens": 16,
+        "prompt_cache_hit_tokens": 0, "prompt_cache_miss_tokens": 11});
+    let call = |arguments: &str| {
+        json!({"role": "assistant", "content": "Let me look.", "tool_calls": [
+            {"index": 0, "id": "t1", "type": "function",
+             "function": {"name": "search", "arguments": arguments}}]})
+    };
+    let chats = [
+        ProviderProtocol::OpenAiCompletions,
+        ProviderProtocol::DeepSeek,
+        ProviderProtocol::OpenRouter,
+    ];
+    // What the model wrote, what is read of it, and whether it is told.
+    let written = [
+        ("rain in may", json!({}), true),
+        (r#"{"query": "rai"#, json!({}), true),
+        (
+            r#"{"query": "rain"}</tool>"#,
+            json!({"query": "rain"}),
+            false,
+        ),
+        ("", json!({}), false),
+    ];
+    for protocol in chats {
+        for (raw, read, told) in &written {
+            let cost = json!({"id": "c1", "created": 7, "model": "a-model", "choices": [],
+                              "usage": usage});
+            let parts = [chunk(call(raw), json!("tool_calls")), cost];
+            let (live, ..) = streamed(protocol, vec![reply(SSE, data(&parts, true))]).await;
+            let whole = chat(call(raw), "tool_calls", &usage).to_string();
+            let whole = vec![reply(JSON, vec![ScriptedFrame::now(whole)])];
+            let (base_url, _) = serve_each(whole).await;
+            let provider = provider(protocol, &base_url, 5);
+            let plain = provider.complete_with_tools(asked()).await;
+            for answer in [live, plain] {
+                let answer = answer.unwrap_or_else(|error| panic!("{protocol:?} {raw}: {error}"));
+                assert_eq!(answer.content.as_deref(), Some("Let me look."));
+                let [call] = answer.tool_calls.as_slice() else {
+                    panic!("{protocol:?} {raw}: {:?}", answer.tool_calls);
+                };
+                assert_eq!((call.name.as_str(), &call.arguments), ("search", read));
+                let why = call.arguments_parse_error.as_deref();
+                assert_eq!(why.is_some_and(|why| why.contains(raw)), *told, "{why:?}");
+            }
+        }
+    }
+}

@@ -6,6 +6,12 @@ use bytes::Bytes;
 use rig::http_client::Uri;
 use serde_json::{Map, Value, json};
 
+use crate::tool_args::parse_tool_call_args_allow_trailing_lossy;
+
+/// Holds, in place of a call's arguments, why they could not be read. rig
+/// refuses a whole answer for one of them; this way the model hears of it.
+const UNREADABLE: &str = "zlo_unreadable_arguments";
+
 /// How a provider writes its answers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Wire {
@@ -354,11 +360,7 @@ fn whole_call((at, call): (usize, Call)) -> Value {
     } else {
         call.id
     };
-    let arguments = if call.arguments.trim().is_empty() {
-        "{}".to_string()
-    } else {
-        call.arguments
-    };
+    let arguments = legible_arguments(call.arguments);
     out.insert("index".into(), json!(at));
     out.insert("id".into(), json!(id));
     out.insert("type".into(), json!("function"));
@@ -367,6 +369,53 @@ fn whole_call((at, call): (usize, Call)) -> Value {
         json!({"name": call.name, "arguments": arguments}),
     );
     Value::Object(out)
+}
+
+/// A call's arguments as rig can read them, whatever the model wrote.
+fn legible_arguments(raw: String) -> String {
+    if raw.trim().is_empty() {
+        return "{}".to_string();
+    }
+    if serde_json::from_str::<serde::de::IgnoredAny>(&raw).is_ok() {
+        return raw;
+    }
+    let (read, trouble) = parse_tool_call_args_allow_trailing_lossy(&raw);
+    match trouble {
+        None => read.to_string(),
+        Some(why) => json!({UNREADABLE: format!("{why}\nAs written:\n{raw}")}).to_string(),
+    }
+}
+
+/// `body`, a whole answer, with every call's arguments made legible.
+pub(super) fn legible(body: Bytes) -> Bytes {
+    let Ok(mut answer) = serde_json::from_slice::<Value>(&body) else {
+        return body; // rig says what is wrong with it
+    };
+    let mut mended = false;
+    let choices = answer.get_mut("choices").and_then(Value::as_array_mut);
+    for choice in choices.into_iter().flatten() {
+        let calls = choice.pointer_mut("/message/tool_calls");
+        for call in calls.and_then(Value::as_array_mut).into_iter().flatten() {
+            if let Some(Value::String(raw)) = call.pointer_mut("/function/arguments") {
+                let read = legible_arguments(raw.clone());
+                mended |= read != *raw;
+                *raw = read;
+            }
+        }
+    }
+    match serde_json::to_vec(&answer) {
+        Ok(answer) if mended => Bytes::from(answer),
+        _ => body,
+    }
+}
+
+/// The arguments of a call, and why they could not be read if so.
+pub(in crate::rig_adapter) fn arguments(read: Value) -> (Value, Option<String>) {
+    let trouble = read.get(UNREADABLE).and_then(Value::as_str);
+    match trouble.map(str::to_string) {
+        Some(trouble) => (json!({}), Some(trouble)),
+        None => (read, None),
+    }
 }
 
 /// What is there: a later part leaves out, or has as null, what an earlier

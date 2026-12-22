@@ -11,8 +11,13 @@
 //! An answer that breaks off is [`LlmError::StreamInterrupted`], never a
 //! short one. A server that takes no streamed request is asked again for the
 //! whole answer, and from then on only for that.
+//!
+//! Live or whole, a tool call whose arguments are no JSON does not cost the
+//! answer: rig would refuse it all, and the model never hear why.
 
 mod answer;
+
+pub(super) use answer::arguments;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -105,6 +110,17 @@ impl LiveClient {
             inner,
             whole_only: Arc::default(),
         }
+    }
+
+    /// An answer that comes whole.
+    async fn whole<U>(&self, request: Request<Bytes>) -> HttpResult<Response<LazyBody<U>>>
+    where
+        U: From<Bytes> + Send + 'static,
+    {
+        let answer = self.inner.send::<_, Bytes>(request).await?;
+        Ok(answer.map(|body| -> LazyBody<U> {
+            Box::pin(async move { body.await.map(answer::legible).map(U::from) })
+        }))
     }
 
     /// The whole answer of a streamed request, told as it came. `None` when
@@ -278,13 +294,13 @@ impl HttpClientExt for LiveClient {
         async move {
             let whole = Request::from_parts(parts, body);
             let Some((live, ask)) = asked else {
-                return client.inner.send(whole).await;
+                return client.whole(whole).await;
             };
             if let Some(answer) = client.live(&live, ask).await? {
                 let body: LazyBody<U> = Box::pin(async move { Ok(U::from(answer)) });
                 return Response::builder().body(body).map_err(Error::Protocol);
             }
-            let answer = timeout(live.silence, client.inner.send::<_, U>(whole)).await;
+            let answer = timeout(live.silence, client.whole(whole)).await;
             let answer = answer.map_err(|_| live.silent())??; // silent-ok: the elapsed time is all there is to say
             tracing::debug!("this server does not stream answers; asking for whole ones");
             client.whole_only.store(true, Ordering::Relaxed);

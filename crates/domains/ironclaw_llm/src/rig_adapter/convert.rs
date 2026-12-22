@@ -411,17 +411,19 @@ pub(super) fn extract_response(
             }
             AssistantContent::Text(_) => {}
             AssistantContent::ToolCall(tc) => {
+                let (arguments, arguments_parse_error) =
+                    super::live::arguments(tc.function.arguments.clone());
                 tool_calls.push(IronToolCall {
                     id: tc.id.clone(),
                     name: tc.function.name.clone(),
-                    arguments: tc.function.arguments.clone(),
+                    arguments,
                     reasoning: None,
                     // Capture Gemini `thought_signature` (and any other
                     // per-tool-call signatures) so the next turn can echo
                     // them. Without this, Gemini 2.5+ rejects the next
                     // request with HTTP 400. See #3225.
                     signature: tc.signature.clone(),
-                    arguments_parse_error: None,
+                    arguments_parse_error,
                 });
             }
             AssistantContent::Reasoning(r) if !r.content.is_empty() => {
