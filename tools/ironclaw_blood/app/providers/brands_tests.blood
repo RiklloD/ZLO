@@ -1,0 +1,24 @@
+namespace zlo.brands_tests
+
+fn name_of(id: str) -> str { if zlo.brands.find(id) is .Some(l) { l.name.clone() } else { "" } }
+
+test "ids and runtime families resolve" {
+    for (id, name) in [
+        ("openai_codex", "openai"), ("claude-cli-2", "claude"), ("muse-code", "muse"), ("antigravity", "antigravity"), ("t3code", "t3code"),
+        ("claude_code", "claude"), ("codex", "openai"), ("nearai", ""), ("api_gateway", ""), ("ironclaw", ""),
+        ("gpt-6.2-sol", "openai"), ("openai/o3", "openai"), ("o4-mini", "openai"), ("gemini-3-pro", "gemini"), ("meta-llama/llama-4-maverick", "meta"),
+        ("qwen3-coder", "qwen"), ("glm-4.6", "zai"), ("devstral-medium", "mistral"), ("solo-model", ""),
+    ] { assert name_of(id) == name }
+    // ZLO's own loop is drawn by its model's letter, never by its own.
+    assert zlo.brands.named(["", "ironclaw", "stand-in"]) == "stand-in"
+    assert zlo.brands.named(["ironclaw"]) == "zlo"
+}
+
+test "every logo is in the icon font" {
+    for id in [
+        "openai", "anthropic", "gemini", "openrouter", "mistral", "deepseek", "groq", "ollama", "xai", "huggingface", "moonshot", "dashscope", "nvidia",
+        "together", "fireworks", "cerebras", "zai", "minimax", "bedrock", "github_copilot", "cloudflare", "venice", "sambanova", "yandex", "deepinfra",
+        "nebius", "novita", "vercel_ai_gateway", "stepfun", "arcee", "upstage", "inception", "kilocode", "meta", "lmstudio", "opencode_zen", "cursor",
+        "grok", "pi", "muse",
+    ] { assert !zlo.kit.glyphs.logo(name_of(id)).is_empty() }
+}

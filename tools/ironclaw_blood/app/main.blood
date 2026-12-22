@@ -29,6 +29,7 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs
     let prefs = if scene.is_empty() && !dir.is_empty() { zlo.prefs.load(dir) } else { zlo.prefs.Prefs { version: zlo.prefs.VERSION } }
     let s = State.new(move prefs, zlo.client.thread_stream.StreamLane.new())
     s.prefs_path = if dir.is_empty() { "" } else { std.path.join(dir, "prefs.json") }
+    s.assets = assets.clone()
     s.window.w = w
     s.window.h = h
     let shot: Option<zlo.app.Shot> = if snap.is_empty() { .None } else { .Some(zlo.app.Shot { path: snap, turns }) }
