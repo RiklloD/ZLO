@@ -7,7 +7,7 @@ mod listing;
 
 use crate::pages::common::controls::{
     Look, Size, button_sized, header_with, icon_button_sized, input, outlined_tag, refresh_icon,
-    rule, spinner,
+    rule, section_title, spinner,
 };
 use crate::pages::common::ts::{body_semibold, sm_medium, xs};
 use crate::pages::common::{Tone, card, empty_state, error_line, loading, notice_line, page_body};
@@ -299,14 +299,22 @@ fn install(s: &mut State, name: String) {
     );
 }
 
+/// The person's skills, theirs and those they installed, apart from the ones
+/// every ZLO comes with: the first are what they come here for.
+fn own_first(skills: &[RebornSkillInfo]) -> (Vec<&RebornSkillInfo>, Vec<&RebornSkillInfo>) {
+    skills
+        .iter()
+        .partition(|x| x.source_kind != RebornSkillSourceKind::System)
+}
+
 fn render_skill(s: &State, k: &Kit, x: &RebornSkillInfo) -> El {
     let p = &s.palette;
     let sk = &s.pages.skills;
+    // What the heading above it does not say.
     let source = match x.source_kind {
-        RebornSkillSourceKind::System => "Built in",
-        RebornSkillSourceKind::Installed => "Installed",
-        RebornSkillSourceKind::User => "Yours",
-        RebornSkillSourceKind::Workspace => "Workspace",
+        RebornSkillSourceKind::System | RebornSkillSourceKind::User => None,
+        RebornSkillSourceKind::Installed => Some("Installed"),
+        RebornSkillSourceKind::Workspace => Some("Workspace"),
     };
     let open = sk.open.get(&x.name);
     let confirming = sk.confirm_remove.as_deref() == Some(x.name.as_str());
@@ -333,7 +341,7 @@ fn render_skill(s: &State, k: &Kit, x: &RebornSkillInfo) -> El {
                         .wrap(),
                 ),
         )
-        .child(outlined_tag(p, Tone::Secondary, source));
+        .children(source.map(|source| outlined_tag(p, Tone::Secondary, source)));
     // Built-in skills are read-only; the gateway rejects the toggle for them.
     if x.can_edit {
         let (name, on) = (x.name.clone(), x.auto_activate);
@@ -615,13 +623,16 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El
     if sk.loaded && sk.skills.is_empty() {
         body = body.child(empty_state(p, "No skills installed.").key("skills-none"));
     }
-    body = body.child(
-        col()
-            .key("skills")
-            .w_full()
-            .gap(12.)
-            .children(sk.skills.iter().map(|x| render_skill(s, k, x))),
-    );
+    let mut list = col().key("skills").w_full().gap(12.);
+    let (own, built_in) = own_first(&sk.skills);
+    let below = if own.is_empty() { 0. } else { 16. };
+    for (title, top, group) in [("Yours", 0., own), ("Built in", below, built_in)] {
+        if !group.is_empty() {
+            list = list.child(section_title(p, title, top).key(format!("group-{title}")));
+        }
+        list = list.children(group.into_iter().map(|x| render_skill(s, k, x)));
+    }
+    body = body.child(list);
     if let Some(others) = listing::others(s, k) {
         body = body.child(col().w_full().pt(12.).child(others));
     }

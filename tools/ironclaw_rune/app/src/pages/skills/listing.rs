@@ -190,6 +190,19 @@ pub fn others(s: &State, k: &Kit) -> Option<El> {
 mod tests {
     use super::*;
 
+    /// The person's own skills lead the page, not the twenty built-in ones.
+    #[test]
+    fn the_persons_own_skills_come_first() {
+        let mut s = crate::chat::fixtures::test_state();
+        crate::pages::skills::fixtures::skills(&mut s);
+        let (own, built_in) = super::super::own_first(&s.pages.skills.skills);
+        let names = |group: Vec<&zlo_client::product_wire::RebornSkillInfo>| {
+            group.iter().map(|x| x.name.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(names(own), ["release-notes", "rust-review"]);
+        assert_eq!(names(built_in), ["commit"]);
+    }
+
     /// The Skills scene's listing decodes from the wire shape, and a
     /// pinned skill reads as pinned from its pin alone.
     #[test]
