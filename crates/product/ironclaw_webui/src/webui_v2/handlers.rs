@@ -4394,11 +4394,17 @@ pub async fn upsert_llm_provider(
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<LlmConfigSnapshot>, WebUiV2HttpError> {
     require_operator_webui_config(capabilities)?;
-    // Checked here, so a malformed body is the caller's mistake.
-    product_surface_input::<UpsertLlmProviderRequest>(body.clone())?;
+    let request: UpsertLlmProviderRequest = product_surface_input(body.clone())?;
+    // Named by the client's own word for the action alone: the body may
+    // carry a key.
+    let activity_id = product_capability_activity_id(
+        &caller,
+        LLM_PROVIDER_UPSERT_CAPABILITY,
+        &serde_json::json!({ "client_action_id": request.client_action_id }),
+    )?;
     let surface = state.bind_services(caller.clone());
     let resolution = LLM_PROVIDER_UPSERT_CAPABILITY
-        .invoke_on(&surface, body, ActivityId::new())
+        .invoke_on(&surface, body, activity_id)
         .await?;
     capability_resolution_succeeded(resolution, "llm config")?;
     let response = query_llm_config_snapshot(state.services(), caller).await?;
