@@ -263,6 +263,67 @@ fn an_answer_that_comes_after_closing_is_what_the_garden_says() {
     assert!(rt.presented("mc-nova-stop").is_some(), "and can be stopped");
 }
 
+/// Words said to Nova, and `answer` of its reply so far.
+fn answering(rt: &mut Runtime<State>, answer: &str) {
+    rt.update(|s, _| {
+        let mut rows = vec![
+            fixtures::said("msg:1", "What happened while I was away?"),
+            fixtures::answered("msg:2", "Nothing yet."),
+            fixtures::said("msg:3", "Explain it all to me."),
+        ];
+        if !answer.is_empty() {
+            rows.push(fixtures::answered("msg:4", answer));
+        }
+        // They are in the thread, not waiting for it.
+        s.mission.talk.waiting = None;
+        if let Some(chat) = s.chat.as_mut() {
+            crate::chat::fixtures::fill(chat, rows, true);
+        }
+    });
+    run(rt, 0.4);
+}
+
+/// A long answer ran on to its end, and the person had to go back up to
+/// where it starts before they could read it.
+#[test]
+fn a_long_answer_is_read_from_its_beginning() {
+    let paragraph = "The engine keeps every run, so what an agent did can be read again later.";
+    let grown = |n: usize| vec![paragraph; n].join("\n\n");
+    let ask = |rt: &mut Runtime<State>| {
+        rt.update(|s, tx| talk::say(s, "Explain it all to me.".into(), tx));
+        answering(rt, "");
+    };
+    let mut rt = runtime(nova_fixtures::talk);
+    ask(&mut rt);
+    answering(&mut rt, &grown(2));
+    let view = place(&rt, "mc-talk-scroll");
+    let end = |rt: &Runtime<State>| {
+        let last = place(rt, "mc-talk-msg:4");
+        last[1] + last[3]
+    };
+    assert!(
+        end(&rt) <= view[1] + view[3] + 1.,
+        "a short one is all there"
+    );
+    for n in 3..40 {
+        answering(&mut rt, &grown(n));
+    }
+    let view = place(&rt, "mc-talk-scroll");
+    let question = place(&rt, "mc-talk-msg:3");
+    assert!(
+        (question[1] - view[1] - 56.).abs() < 2.,
+        "its question is at the top: {question:?} in {view:?}"
+    );
+    assert!(end(&rt) > view[1] + view[3], "and the rest is further down");
+
+    // Someone who went to its end stays with it.
+    rt.update(|_, tx| tx.scroll_to_bottom("mc-talk-scroll"));
+    run(&mut rt, 1.);
+    answering(&mut rt, &grown(41));
+    answering(&mut rt, &grown(42));
+    assert!(end(&rt) <= view[1] + view[3] + 1., "followed again");
+}
+
 #[test]
 fn names_in_an_answer_lead_into_the_garden_and_the_talk_folds() {
     let rt = runtime(nova_fixtures::talk);

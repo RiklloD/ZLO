@@ -9,6 +9,7 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
@@ -58,6 +59,13 @@ pub struct Talk {
     pub owed: bool,
     /// When the person last said something to Nova.
     pub asked_at: Option<i64>,
+    /// How tall the last words said and each line after them are, until they
+    /// fill the view: [`filled`].
+    turn: HashMap<usize, f32>,
+    /// They have: the view stays with the question from there on.
+    held: bool,
+    /// The view is at the conversation's end.
+    ended: bool,
     /// The name Nova last said, worked out once per piece of answer.
     reading: RefCell<Option<(u64, Option<NodeId>)>>,
 }
@@ -191,6 +199,9 @@ pub fn say(s: &mut State, words: String, tx: &mut Tx) {
     let now = s.mission.now_ms();
     let t = &mut s.mission.talk;
     t.asked_at = Some(now);
+    t.turn.clear();
+    t.held = false;
+    t.ended = true;
     t.open = true;
     t.owed = false;
     t.failed = None;
@@ -200,6 +211,24 @@ pub fn say(s: &mut State, words: String, tx: &mut Tx) {
         None => words,
     });
     pass_on(s, tx);
+}
+
+/// Line `nth` of the newest turn is `height` tall now. An answer is followed
+/// as it is written until its question is at the top: from there it is read
+/// from its beginning, and the view does not run on to its end.
+fn filled(s: &mut State, asked: &str, (nth, height): (usize, f32), tall: f32, tx: &mut Tx) {
+    let t = &mut s.mission.talk;
+    if t.held {
+        return;
+    }
+    t.turn.insert(nth, height);
+    if t.turn.values().sum::<f32>() > tall - TOP_FADE {
+        t.held = true;
+        // Whoever is reading further up is left there.
+        if t.ended {
+            tx.scroll_key_to(asked, TOP_FADE);
+        }
+    }
 }
 
 /// Stop Nova in the middle of an answer.
@@ -635,6 +664,9 @@ fn lines(s: &State) -> Vec<Line> {
 
 struct Column {
     lines: Vec<Line>,
+    /// Where the newest turn starts, and how tall the view of it is.
+    asked: Option<usize>,
+    tall: f32,
     names: Rc<Names>,
     print: u64,
     width: f32,
@@ -675,12 +707,19 @@ impl Column {
                 ..
             } => self.failed(s, words, retry.clone(), *accounts),
         };
-        col()
+        let whole = col()
             .key(line.key())
             .w_full()
             .pt(above)
             .transition(flow::rise(8.))
-            .child(body)
+            .child(body);
+        let Some(asked) = self.asked.filter(|asked| ix >= *asked) else {
+            return whole;
+        };
+        let (key, tall) = (self.lines[asked].key(), self.tall);
+        whole.on_layout_tx(move |s: &mut State, r: [f32; 4], tx: &mut Tx| {
+            filled(s, &key, (ix - asked, r[3]), tall, tx);
+        })
     }
 
     fn told(&self, s: &State, row: &Rc<Row>) -> El {
@@ -812,8 +851,11 @@ pub(super) fn view(s: &State, k: &Kit, width: f32, tall: f32) -> El {
         width.to_bits().hash(&mut h);
         h.finish()
     };
+    let lines = lines(s);
     let column = Rc::new(Column {
-        lines: lines(s),
+        asked: lines.iter().rposition(|l| matches!(l, Line::Said { .. })),
+        tall,
+        lines,
         print: names.print(),
         names: Rc::new(names),
         width,
@@ -837,6 +879,10 @@ pub(super) fn view(s: &State, k: &Kit, width: f32, tall: f32) -> El {
                 .min_h(0.)
                 .scroll(ScrollSpec { stick_bottom: true })
                 .scroll_edge_fade(TOP_FADE)
+                .on_at_bottom_if(|s: &mut State, at| {
+                    s.mission.talk.ended = at;
+                    false
+                })
                 .child(
                     col()
                         .key("mc-talk-lines")
