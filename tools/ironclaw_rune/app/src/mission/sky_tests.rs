@@ -236,6 +236,26 @@ fn what_the_person_brings_back_or_keeps_is_never_folded() {
     assert_eq!(sky.planets[0].moons.len(), MAX_MOONS);
 }
 
+/// "1 waits on you · 1 working" for one letter that waits to be saved.
+#[test]
+fn what_waits_for_a_word_is_not_working_too() {
+    let mut letter = project("letter", "The letter", MapProjectState::Planning, vec![]);
+    letter.working_since = Some(1);
+    let mut map = fixtures::empty();
+    map.profiles = vec![profile("ops", "Ops", 0, vec![letter])];
+    let tally = |map: &MissionMap| {
+        let ops = placed(map).planets.remove(0);
+        (ops.tally.asks, ops.tally.working)
+    };
+    assert_eq!(tally(&map), (0, 1));
+    let lead = task("letter", "The letter", MapTaskState::Working);
+    let titles = ("The letter", "The letter");
+    let mut wait = fixtures::stop("ops", "letter", titles, &lead);
+    wait.kind = AttentionKind::Approval;
+    map.attention.push(wait);
+    assert_eq!(tally(&map), (1, 0));
+}
+
 #[test]
 fn only_a_stop_the_gateway_lists_is_red() {
     let failed = task("helper", "Reply with the hostname", MapTaskState::Broken);

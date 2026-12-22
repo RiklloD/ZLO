@@ -120,7 +120,7 @@ pub(super) fn stop(s: &mut State, computer: &str, agent: &Agent, tx: &mut Tx) {
 /// The end of a row's first line: how long, and under the pointer the way to
 /// stop it.
 fn end_of(s: &State, computer: &str, agent: &Agent) -> El {
-    let since = agent.since.map(|x| words::span(x, s.mission.now_ms()));
+    let since = agent.since.map(|x| words::since(x, s.mission.now_ms()));
     let time = since.map(|x| parts::time(s, x));
     let key = format!("mc-agent-stop-{}", agent.id);
     let (on, who) = (computer.to_string(), agent.clone());
@@ -255,7 +255,7 @@ fn ended(s: &State, computer: &str, agent: Agent) -> El {
     let broke = agent.sign == Sign::Broken;
     let ago = agent
         .since
-        .map(|x| words::span(x, s.mission.now_ms()))
+        .map(|x| words::since(x, s.mission.now_ms()))
         .map(|x| parts::time(s, x));
     let mut said = col().grow(1.).min_w(0.).gap(1.).child(
         row()

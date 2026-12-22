@@ -31,7 +31,7 @@ fn title(sign: Sign) -> &'static str {
 /// The words of a row, by what kind of thing it is.
 fn said(s: &State, sign: Sign, thing: &Thing) -> El {
     let p = &s.palette;
-    let since = thing.since.map(|x| words::span(x, s.mission.now_ms()));
+    let since = thing.since.map(|x| words::since(x, s.mission.now_ms()));
     let at = since.map(|x| parts::time(s, x));
     let muted = p.text_muted;
     let words = col().grow(1.).min_w(0.).gap(1.);

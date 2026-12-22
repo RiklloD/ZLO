@@ -326,10 +326,16 @@ async fn history_sources_read_external_transcripts_whole_and_listeners_fan_out()
     use crate::profiles::ProfileOwner;
 
     #[derive(Default)]
-    struct Count(Mutex<Vec<ThreadId>>);
+    struct Count {
+        done: Mutex<Vec<ThreadId>>,
+        stopped: Mutex<Vec<ThreadId>>,
+    }
     impl TurnCompletedListener for Count {
         fn turn_completed(&self, thread: &ThreadRecord) {
-            self.0.lock().unwrap().push(thread.thread_id.clone());
+            self.done.lock().unwrap().push(thread.thread_id.clone());
+        }
+        fn turn_stopped(&self, thread: &ThreadRecord) {
+            self.stopped.lock().unwrap().push(thread.thread_id.clone());
         }
         fn busy(&self, _thread: &ThreadId) -> bool {
             false
@@ -415,7 +421,31 @@ async fn history_sources_read_external_transcripts_whole_and_listeners_fan_out()
         .await
         .unwrap();
     finish(&h.engine, &loop_thread, TurnOutcome::completed(None)).await;
-    assert_eq!(*count.0.lock().unwrap(), vec![loop_thread]);
+    assert_eq!(*count.done.lock().unwrap(), vec![loop_thread.clone()]);
+    assert!(count.stopped.lock().unwrap().is_empty());
+
+    // A turn that failed, or that somebody stopped, is told as well; one a
+    // restart cut goes on by itself, so nobody hears that it is over.
+    let ended = [
+        (TurnEndStatus::Failed, false),
+        (TurnEndStatus::Interrupted, false),
+        (TurnEndStatus::Interrupted, true),
+    ];
+    for (n, (status, cut_by_restart)) in ended.into_iter().enumerate() {
+        let run = format!("again-{n}");
+        let store = h.engine.store();
+        store
+            .set_turn_running(&loop_thread, Some(&run), now_ms())
+            .await
+            .unwrap();
+        let outcome = TurnOutcome {
+            cut_by_restart,
+            ..TurnOutcome::ended(status, Some("no credit left".into()))
+        };
+        finish(&h.engine, &loop_thread, outcome).await;
+    }
+    assert_eq!(count.stopped.lock().unwrap().len(), 2);
+    assert_eq!(count.done.lock().unwrap().len(), 1);
 }
 
 /// A CLI installed after boot: the host's discovery registers it on a
