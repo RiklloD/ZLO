@@ -134,6 +134,9 @@ pub struct MissionState {
     /// The sign-in just pressed: its page opens once its thread has the
     /// link.
     pub signing_in: Option<(String, Instant)>,
+    /// The stopped thread another model is wanted for: its picker opens once
+    /// the models are known ([`crate::chat::model_picker::ask`]).
+    pub picking: Option<String>,
     /// The message that waited for its computer and is on its way now.
     pub held_going: Option<String>,
     /// The document being read, over whatever else the pane shows.

@@ -236,6 +236,15 @@ fn work_no_account_could_do_leads_to_the_accounts() {
     }
     let rt = with("The disk is full.");
     assert_eq!(labels(&rt), ["Retry", "Inspect"]);
+    // "Add some, or choose another model" only offered to try again.
+    let credit = reborn_failure_summary_for_category(Some("model_credits_exhausted"));
+    let mut rt = with(credit);
+    assert_eq!(labels(&rt), ["Retry", "Another model", "Inspect"]);
+    run(&mut rt, 0.5);
+    let item = rt.state.mission.store.map.attention[0].clone();
+    rt.click(&format!("mc-q-{}-another_model", item.source_ref));
+    assert_eq!(rt.state.page, crate::state::Page::Chat);
+    assert_eq!(rt.state.mission.picking.as_deref(), Some(&*item.thread_id));
 }
 
 #[test]

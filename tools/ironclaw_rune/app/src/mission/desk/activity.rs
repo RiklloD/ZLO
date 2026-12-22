@@ -28,11 +28,11 @@ fn title(sign: Sign) -> &'static str {
     }
 }
 
-/// Whether whose it is can stand after `title` in `room` points: the title
-/// says more, and the ball before the row already has its planet's face.
-fn fits_beside(title: &str, room: f32) -> bool {
-    const SOME: f32 = 56.;
-    phrase::width(title, &optics::line()) + 8. + SOME <= room
+/// Whether whose it is can stand whole after `title` in `room` points: the
+/// title says more, and the ball before the row has its planet's face.
+fn fits_beside(title: &str, whose: &str, room: f32) -> bool {
+    let wide = |words: &str| phrase::width(words, &optics::line());
+    wide(title) + 8. + wide(whose) <= room
 }
 
 /// The words of a row, by what kind of thing it is.
@@ -51,7 +51,7 @@ fn said(s: &State, sign: Sign, thing: &Thing) -> El {
             under.clear();
         }
         let room = super::width(s) - 2. * parts::GUTTER - BALL - parts::GAP;
-        if under.is_empty() || fits_beside(&thing.title, room) {
+        if under.is_empty() || fits_beside(&thing.title, &thing.profile, room) {
             under.push((thing.profile.clone(), p.text_faint));
         }
         return words
@@ -336,8 +336,16 @@ mod tests {
     /// "Neighbourhood Allotment…  Round t…": neither name could be read.
     #[test]
     fn whose_it_is_stands_beside_a_title_only_where_both_can_be_read() {
-        assert!(fits_beside("Water bills", 235.));
-        assert!(!fits_beside("Round the litres to one decimal", 235.));
-        assert!(fits_beside("Round the litres to one decimal", 420.));
+        assert!(fits_beside("Water bills", "Garden Notes", 235.));
+        assert!(!fits_beside(
+            "A poster for the spring sale",
+            "Garden Notes",
+            235.
+        ));
+        assert!(fits_beside(
+            "A poster for the spring sale",
+            "Garden Notes",
+            420.
+        ));
     }
 }
