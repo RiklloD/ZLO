@@ -95,7 +95,6 @@ const LEGACY_COMPOSITION_PRODUCTION_FILES: &[&str] = &[
     "runtime/capability_host/notification_channels_set.rs",
     "runtime/capability_host/outbound_delivery.rs",
     "runtime/capability_host/refreshing_capability_port.rs",
-    "runtime/capability_host/result_preview.rs",
     "runtime/handles.rs",
     "runtime/harness_accessors.rs",
     "runtime/latency.rs",

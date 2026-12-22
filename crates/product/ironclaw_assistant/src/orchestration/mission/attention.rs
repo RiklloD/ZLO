@@ -21,6 +21,7 @@ use super::{MissionGateSources, ThreadIndex, caller_turn_scope, map_orch_error};
 use crate::approval_interaction::{
     ApprovalInteractionActionView, ListPendingApprovalsRequest, PendingApprovalInteractionView,
 };
+use crate::approval_prompt::ask_in_brief;
 use crate::auth_interaction::ListPendingAuthInteractionsRequest;
 use crate::native_questions;
 
@@ -154,7 +155,7 @@ pub(super) async fn collect_attention(
                                 task_title: task_title.clone(),
                                 subagent_title: subagent_title.clone(),
                                 tool_name,
-                                question: ask.as_ref().map_or(ap.summary, ApprovalAsk::in_brief),
+                                question: ask.as_ref().map_or(ap.summary, ask_in_brief),
                                 why: None,
                                 // Approvals NEVER preselect a choice (ARCHITECTURE.md §9.3).
                                 choices: vec![
@@ -424,7 +425,7 @@ pub(super) async fn collect_attention(
             task_title,
             subagent_title,
             tool_name: Some(ap.tool_name),
-            question: ask.in_brief(),
+            question: ask_in_brief(&ask),
             why: None,
             choices: vec![
                 AttentionChoice {

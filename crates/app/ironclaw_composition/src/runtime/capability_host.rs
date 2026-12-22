@@ -59,7 +59,6 @@ use ironclaw_assistant::projection::{
 mod notification_channels_set;
 mod outbound_delivery;
 mod refreshing_capability_port;
-mod result_preview;
 #[cfg(test)]
 mod shell_tests;
 #[cfg(test)]
@@ -74,16 +73,16 @@ pub(crate) use ironclaw_assistant::{
 use ironclaw_extension_host::capability_surface::{
     ExtensionCapabilitySurface, ExtensionCapabilitySurfaceSource,
 };
+#[cfg(test)]
+use ironclaw_loop_host::RESULT_PREVIEW_MAX_BYTES;
 #[cfg(feature = "test-support")]
 pub(crate) use ironclaw_loop_host::RESULT_READ_CAPABILITY_ID_FOR_TEST;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use ironclaw_loop_host::SKILL_ACTIVATE_CAPABILITY_ID;
+use ironclaw_loop_host::{FirstLook, first_look_result_preview, result_reference_observation};
 use refreshing_capability_port::{
     RefreshingCapabilityPortConfig, create_refreshing_capability_port,
 };
-#[cfg(test)]
-use result_preview::RESULT_PREVIEW_MAX_BYTES;
-use result_preview::{FirstLook, first_look_result_preview, result_reference_observation};
 
 #[cfg(feature = "test-support")]
 pub(super) use ironclaw_loop_host::wrap_result_read_capability_for_test;
@@ -926,7 +925,9 @@ impl LoopCapabilityResultWriter for StagedCapabilityIo {
         // Snapshot the first-look preview from the same bytes the durable
         // record stores, before `output_content` is moved into persistence,
         // so its offsets line up exactly with what `result_read` returns.
-        let look = FirstLook::of(capability_id);
+        // Nova has no tool to read on with: her own tools' answers are whole.
+        let whole = &ironclaw_orchestrator::profiles::NOVA_ALLOWED_CAPABILITIES;
+        let look = FirstLook::of(capability_id, whole);
         let preview = first_look_result_preview(&output_content, &result_ref, item_count, look);
         let diagnostic_result = self
             .tool_diagnostics

@@ -1,3 +1,6 @@
+//! What a model sees of a result before it asks for more: the whole of a small
+//! one, else a bounded view it reads on from with `result_read`.
+
 use ironclaw_host_api::ids::CapabilityId;
 use ironclaw_loop_contracts::{
     MODEL_VISIBLE_TOOL_OBSERVATION_SCHEMA_VERSION, ModelVisibleArtifact,
@@ -6,12 +9,13 @@ use ironclaw_loop_contracts::{
 use ironclaw_threads::render_json_tool_result_page as render_json_page;
 use ironclaw_turns::LoopResultRef;
 
-pub(super) const RESULT_PREVIEW_MAX_BYTES: usize = 3 * 1024;
+/// The most bytes of a tool's data the first look shows.
+pub const RESULT_PREVIEW_MAX_BYTES: usize = 3 * 1024;
 const RESULT_OBSERVATION_MAX_BYTES: usize = 4 * 1024;
 
 /// How much of one result the model sees without asking for more.
 #[derive(Clone, Copy)]
-pub(super) struct FirstLook {
+pub struct FirstLook {
     preview_bytes: usize,
     observation_bytes: usize,
 }
@@ -20,13 +24,11 @@ impl FirstLook {
     /// What `capability_id` returned. A tool's data starts small and is read
     /// on by reference. The list of tools a search found, or one tool's
     /// schema, is what the next call is written from: it is shown whole, or
-    /// it would name tools the model never gets to see. So are the answers of
-    /// Nova's own tools, which are bounded where they are written and which
-    /// she has no tool to read on in.
-    pub(super) fn of(capability_id: &CapabilityId) -> Self {
-        let nova = &ironclaw_orchestrator::profiles::NOVA_ALLOWED_CAPABILITIES;
-        if nova.contains(&capability_id.as_str())
-            || ironclaw_loop_host::bridge_capability_ids().any(|id| id == *capability_id)
+    /// it would name tools the model never gets to see. So is what the tools
+    /// in `bounded` answer, who keep it short where they write it.
+    pub fn of(capability_id: &CapabilityId, bounded: &[&str]) -> Self {
+        if bounded.contains(&capability_id.as_str())
+            || crate::bridge_capability_ids().any(|id| id == *capability_id)
         {
             let whole = ironclaw_host_api::model_result_preview::MODEL_RESULT_PREVIEW_MAX_BYTES;
             return Self {
@@ -37,7 +39,8 @@ impl FirstLook {
         Self::DATA
     }
 
-    pub(super) const DATA: Self = Self {
+    /// What any other tool's data starts as.
+    pub const DATA: Self = Self {
         preview_bytes: RESULT_PREVIEW_MAX_BYTES,
         observation_bytes: RESULT_OBSERVATION_MAX_BYTES,
     };
@@ -46,8 +49,8 @@ const RESULT_JSON_VIEW_MIN_BYTES: usize = 4;
 const RESULT_LEGACY_PREVIEW_MAX_BYTES: usize = 2 * 1024;
 
 /// A bounded, UTF-8-safe first-look slice of a serialized result payload.
-pub(super) struct FirstLookResultPreview {
-    pub(super) text: String,
+pub struct FirstLookResultPreview {
+    pub text: String,
     /// `None` when `text` already covers the entire payload.
     next_offset: Option<u64>,
     /// The text is a shallow, self-describing JSON selection rather than the
@@ -56,7 +59,7 @@ pub(super) struct FirstLookResultPreview {
 }
 
 /// Build the inline first look from the exact bytes stored durably.
-pub(super) fn first_look_result_preview(
+pub fn first_look_result_preview(
     serialized: &[u8],
     result_ref: &LoopResultRef,
     item_count: Option<u64>,
@@ -181,7 +184,9 @@ fn truncated_preview_summary(next_offset: u64, item_count: Option<u64>) -> Strin
     }
 }
 
-pub(super) fn result_reference_observation(
+/// What the model is told of a stored result, with its first look when the
+/// two fit the budget.
+pub fn result_reference_observation(
     result_ref: &LoopResultRef,
     byte_len: u64,
     preview: Option<FirstLookResultPreview>,

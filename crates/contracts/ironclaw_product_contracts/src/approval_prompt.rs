@@ -90,9 +90,6 @@ pub struct ApprovalAsk {
 }
 
 impl ApprovalAsk {
-    /// Characters of [`Self::in_brief`]: one line wherever it is read.
-    const BRIEF_MAX_CHARS: usize = 120;
-
     /// The ask for one call of `tool`: a capability id (`builtin.shell`) or
     /// a CLI's own tool name (`Bash`, `mcp__tracker__create_issue`).
     pub fn of_tool(tool: &str, exactly: Option<String>) -> Self {
@@ -168,24 +165,6 @@ impl ApprovalAsk {
             };
         }
         ask
-    }
-
-    /// Question and answer in one line: "Run git push", "Change notes.md",
-    /// "Hand this task to Studio: Compare the rents".
-    pub fn in_brief(&self) -> String {
-        let first = self.exactly.as_deref().and_then(|e| e.lines().next());
-        let (Some(first), Some((verb, what))) = (first, self.question.split_once(" this ")) else {
-            return self.question.clone();
-        };
-        let line = if what.contains(' ') {
-            format!("{}: {}", self.question.trim_end_matches('?'), first.trim())
-        } else {
-            format!("{verb} {}", first.trim())
-        };
-        match line.char_indices().nth(Self::BRIEF_MAX_CHARS) {
-            Some((at, _)) => format!("{}\u{2026}", line[..at].trim_end()),
-            None => line,
-        }
     }
 }
 
@@ -340,70 +319,38 @@ mod tests {
     /// nobody could tell what they were agreeing to.
     #[test]
     fn an_approval_asks_in_words_and_shows_what_it_lets_through() {
-        let ask = |tool: &str, exactly: Option<&str>| {
-            let ask = ApprovalAsk::of_tool(tool, exactly.map(str::to_string));
-            (ask.question.clone(), ask.in_brief())
-        };
-        for (tool, exactly, question, brief) in [
-            (
-                "builtin.shell",
-                Some("git push"),
-                "Run this command?",
-                "Run git push",
-            ),
-            ("Bash", Some("ls\nrm x"), "Run this command?", "Run ls"),
-            (
-                "builtin.write_file",
-                Some("notes.md"),
-                "Change this file?",
-                "Change notes.md",
-            ),
-            (
-                "WebFetch",
-                Some("https://zlo.ch"),
-                "Open this address?",
-                "Open https://zlo.ch",
-            ),
-            ("builtin.shell", None, "Use shell?", "Use shell?"),
+        for (tool, exactly, question) in [
+            ("builtin.shell", Some("git push"), "Run this command?"),
+            ("Bash", Some("ls\nrm x"), "Run this command?"),
+            ("builtin.write_file", Some("notes.md"), "Change this file?"),
+            ("WebFetch", Some("https://zlo.ch"), "Open this address?"),
+            ("builtin.shell", None, "Use shell?"),
+            ("builtin.t3_delegate", None, "Hand a task to a helper?"),
             (
                 "builtin.t3_delegate",
-                None,
-                "Hand a task to a helper?",
-                "Hand a task to a helper?",
-            ),
-            (
-                "builtin.t3_delegate",
-                Some("Compare the rents\n\nRead both lists."),
+                Some("Compare the rents"),
                 "Hand this task to a helper?",
-                "Hand this task to a helper: Compare the rents",
             ),
             (
                 "builtin.extension_install",
                 Some("calendar"),
                 "Install this plugin?",
-                "Install calendar",
             ),
             (
                 "tracker.create_issue",
                 None,
-                "Use create issue from tracker?",
                 "Use create issue from tracker?",
             ),
             (
                 "mcp__yab-browser__open_tab",
                 Some("{}"),
                 "Use open tab from yab browser?",
-                "Use open tab from yab browser?",
             ),
         ] {
-            assert_eq!(
-                ask(tool, exactly),
-                (question.into(), brief.into()),
-                "{tool}"
-            );
+            let ask = ApprovalAsk::of_tool(tool, exactly.map(str::to_string));
+            assert_eq!(ask.question, question, "{tool}");
+            assert_eq!(ask.exactly.as_deref(), exactly, "{tool}");
         }
-        let long = ApprovalAsk::of_tool("Bash", Some("é".repeat(400)));
-        assert!(long.in_brief().chars().count() <= 121);
     }
 
     #[test]
@@ -419,10 +366,7 @@ mod tests {
         };
         let there = asked("builtin.t3_delegate", "Task on Studio:\nCompare the rents");
         assert_eq!(there.question, "Hand this task to Studio?");
-        assert_eq!(
-            there.in_brief(),
-            "Hand this task to Studio: Compare the rents"
-        );
+        assert_eq!(there.exactly.as_deref(), Some("Compare the rents"));
         let sent = asked("builtin.t3_thread", "Message on Studio:\nGo on.");
         assert_eq!(sent.question, "Send this to another thread on Studio?");
         let here = asked("builtin.shell", "Command:\nls on x");

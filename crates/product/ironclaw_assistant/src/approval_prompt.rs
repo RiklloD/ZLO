@@ -59,3 +59,62 @@ pub async fn approval_prompt_context_view(
         .await
         .map(|lookup| lookup.context)
 }
+
+/// Characters of [`ask_in_brief`]: one line wherever it is read.
+const BRIEF_MAX_CHARS: usize = 120;
+
+/// Question and answer in one line: "Run git push", "Change notes.md",
+/// "Hand this task to Studio: Compare the rents".
+pub(crate) fn ask_in_brief(ask: &ApprovalAsk) -> String {
+    let first = ask.exactly.as_deref().and_then(|e| e.lines().next());
+    let (Some(first), Some((verb, what))) = (first, ask.question.split_once(" this ")) else {
+        return ask.question.clone();
+    };
+    let line = if what.contains(' ') {
+        format!("{}: {}", ask.question.trim_end_matches('?'), first.trim())
+    } else {
+        format!("{verb} {}", first.trim())
+    };
+    match line.char_indices().nth(BRIEF_MAX_CHARS) {
+        Some((at, _)) => format!("{}\u{2026}", line[..at].trim_end()),
+        None => line,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The overview has one line for what an approval is about.
+    #[test]
+    fn an_ask_in_brief_is_one_line_that_says_what_it_lets_through() {
+        for (tool, exactly, brief) in [
+            ("builtin.shell", Some("git push"), "Run git push"),
+            ("Bash", Some("ls\nrm x"), "Run ls"),
+            ("builtin.write_file", Some("notes.md"), "Change notes.md"),
+            ("WebFetch", Some("https://zlo.ch"), "Open https://zlo.ch"),
+            ("builtin.shell", None, "Use shell?"),
+            ("builtin.t3_delegate", None, "Hand a task to a helper?"),
+            (
+                "builtin.t3_delegate",
+                Some("Compare the rents\n\nRead both lists."),
+                "Hand this task to a helper: Compare the rents",
+            ),
+            (
+                "builtin.extension_install",
+                Some("calendar"),
+                "Install calendar",
+            ),
+            (
+                "tracker.create_issue",
+                Some("{}"),
+                "Use create issue from tracker?",
+            ),
+        ] {
+            let ask = ApprovalAsk::of_tool(tool, exactly.map(str::to_string));
+            assert_eq!(ask_in_brief(&ask), brief, "{tool}");
+        }
+        let long = ApprovalAsk::of_tool("Bash", Some("é".repeat(400)));
+        assert!(ask_in_brief(&long).chars().count() <= 121);
+    }
+}
