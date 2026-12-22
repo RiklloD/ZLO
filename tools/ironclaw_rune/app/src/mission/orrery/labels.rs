@@ -26,8 +26,11 @@ pub(super) struct Shade {
     pub(super) thin: bool,
 }
 
-/// How much of a planet is its face, as a share of its radius.
+/// How much of a planet is its face, as a share of its radius: of one the
+/// person stands in front of, all but its very edge.
 const FACE: f32 = 0.6;
+const FACE_UP_CLOSE: f32 = 0.95;
+const UP_CLOSE: f32 = 80.;
 
 fn overlaps(a: [f32; 4], b: [f32; 4]) -> bool {
     a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
@@ -57,6 +60,7 @@ impl Rig {
                 }
                 continue;
             }
+            let pointed = look.hover == Some(&named.id);
             // 0: no room there. 1: over something farther off. 2: free.
             let room = |rect: &[f32; 4]| {
                 if rect[2] > right + 30.
@@ -74,7 +78,9 @@ impl Rig {
                     // The edge of what stands farther off may be written on,
                     // its face not: that would hide a planet behind a word.
                     let nearer = s.depth < named.depth - 4.;
-                    if !s.thin && off < if nearer { s.r } else { s.r * FACE } {
+                    let face = s.r * if s.r > UP_CLOSE { FACE_UP_CLOSE } else { FACE };
+                    // One that is pointed at is read all the same.
+                    if !s.thin && !pointed && off < if nearer { s.r } else { face } {
                         return 0;
                     }
                     if off < s.r {
