@@ -385,6 +385,7 @@ impl CodexRuntime {
         let sink = self.sink.clone();
         let thread_id = thread.thread_id.clone();
         let run = run_id.clone();
+        let folder = turn.cwd.clone();
         // With `claim` and `group`, the turn's teardown however its task
         // ends: a panic or a dropped task still frees the session, ends the
         // server, closes the live turn and reports the turn failed; `stop`'s
@@ -403,6 +404,7 @@ impl CodexRuntime {
             }
             if let Some(bridge) = &bridge {
                 bridge.turn_started(&thread_id, &run);
+                bridge.turn_works_in(&thread_id, &run, &folder);
             }
             let (outcome, telemetry, steers) = turn.run(client, inbound).await;
             close_server(&mut child, pgid).await;

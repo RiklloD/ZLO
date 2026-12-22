@@ -6,8 +6,8 @@ use rune::{El, Tx, col, el, row, text};
 use zlo_client::mission::AttentionItem;
 
 use super::asking::{self, Weight};
-use super::optics;
 use super::queue::{self, Answer};
+use super::{edit, optics};
 use crate::state::State;
 
 /// What waits on the person in the open sheet, one stack per question.
@@ -98,6 +98,9 @@ fn question(s: &State, stack: &[AttentionItem], numbered: bool) -> El {
                 .w_full()
                 .wrap(),
         );
+    }
+    if let Some(change) = asking::change(s, stack) {
+        said = said.child(edit::view(s, change, f32::MAX, edit::MANY).w_full());
     }
     let about = |id: &str| {
         let of = first.choices.iter().find(|c| c.id == id);

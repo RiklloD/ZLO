@@ -97,3 +97,8 @@ test "plugin calls post the slot, the action and the reviewed digest" {
         assert seen[4].line == "POST /api/webchat/v2/extensions/linear/consent HTTP/1.1" && seen[4].body.starts_with(r#"{"digest":"9f2c","client_action_id":""#)
     }
 }
+
+test "a failed call's reason is shown without its HTTP status" {
+    assert plain_reason(zlo.client.Failure.from_status(409, r#"{"error":"setting_locked"}"#)) == "setting locked"
+    assert plain_reason(zlo.client.Failure { kind: .Api, message: "Pick a number from 1 to 50.", status: 422, code: "" }) == "Pick a number from 1 to 50."
+}

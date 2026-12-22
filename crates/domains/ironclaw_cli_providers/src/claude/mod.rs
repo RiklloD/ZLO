@@ -770,6 +770,7 @@ impl ClaudeCliRuntime {
         let skill_names = launch.names;
         let skill_source = launch.source;
         let run = run_id.clone();
+        let folder = plan.dir.clone();
         let steer_ack_timeout = self.steer_ack_timeout;
         let steer_idle_timeout = self.steer_idle_timeout;
         let exit_grace = self.exit_grace;
@@ -791,6 +792,7 @@ impl ClaudeCliRuntime {
             }
             if let Some(bridge) = &bridge {
                 bridge.turn_started(&thread_id, &run);
+                bridge.turn_works_in(&thread_id, &run, &folder);
             }
             let mut fold = TurnFold::default();
             let mut skill_watch = skills::SkillWatch::default();

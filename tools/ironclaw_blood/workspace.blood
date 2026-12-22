@@ -8,6 +8,7 @@ Workspace {
         "host",
         "kit",
         "probe",
+        "tls",
         "vendor/blood/pkg/abi",
         "vendor/blood/pkg/ui",
         "vendor/blood/pkg/ui/app",

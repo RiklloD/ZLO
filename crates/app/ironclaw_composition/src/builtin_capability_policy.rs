@@ -851,6 +851,22 @@ mod tests {
         assert_eq!(profile_set.network, CapabilityNetworkProfile::DevWildcard);
     }
 
+    /// "Use plan update?" was asked before an agent had done anything. What is
+    /// never asked about touches nothing: any other effect needs a reason of
+    /// its own in the policy.
+    #[test]
+    fn an_agents_own_list_of_steps_needs_no_approval() {
+        let policy = builtin_capability_policy().expect("policy parses");
+        let exempt = policy.approval_gate_exempt_capabilities();
+        let package = ironclaw_host_runtime::builtin_first_party_package().expect("package");
+        for id in ["builtin.plan_update", "builtin.time"] {
+            assert!(exempt.iter().any(|e| e.as_str() == id), "{id}");
+            let mut shipped = package.manifest.capabilities.iter();
+            let tool = shipped.find(|c| c.id.as_str() == id).expect("shipped");
+            assert_eq!(tool.effects, [EffectKind::DispatchCapability], "{id}");
+        }
+    }
+
     /// A tool the host ships and nobody granted is one no agent ever sees:
     /// `plan_update` was promised by the prompt and missing for months.
     #[test]

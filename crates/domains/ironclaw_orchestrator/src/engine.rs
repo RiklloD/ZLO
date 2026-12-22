@@ -192,6 +192,9 @@ pub struct DiscoveryReport {
 /// journal observer's path: an implementation spawns its work and returns.
 pub trait TurnCompletedListener: Send + Sync {
     fn turn_completed(&self, thread: &ThreadRecord);
+    /// The turn ended any other way: it failed, or somebody stopped it. A
+    /// turn a restart cut is not over: it goes on by itself.
+    fn turn_stopped(&self, _thread: &ThreadRecord) {}
     /// Work for `thread` is still running (a client keeps watching it).
     fn busy(&self, thread: &ThreadId) -> bool;
 }
@@ -310,6 +313,21 @@ impl Engine {
         if let Ok(mut listeners) = self.extra_turn_listeners.lock() {
             listeners.push(listener);
         }
+    }
+
+    /// Everybody who hears how a turn ended, in the order they were added.
+    fn turn_listeners(&self) -> Vec<Arc<dyn TurnCompletedListener>> {
+        let extra = self
+            .extra_turn_listeners
+            .lock()
+            .map(|l| l.clone())
+            .unwrap_or_default(); // silent-ok: a poisoned list only follows a panic elsewhere
+        self.turn_listener
+            .get()
+            .cloned()
+            .into_iter()
+            .chain(extra)
+            .collect()
     }
 
     /// The turn listener is still working on `thread`.
@@ -1325,7 +1343,7 @@ impl TurnEventSink for Engine {
         // is handed off (a replayed old end looks idle past the grace).
         let in_flight = self.turn_ends_in_flight.enter(thread_id);
         let log_id = TurnLogId::generate();
-        let result: Result<Option<ThreadRecord>> = async {
+        let result: Result<Option<(ThreadRecord, bool)>> = async {
             let Some(thread) = self.store.thread(thread_id).await? else {
                 return Ok(None);
             };
@@ -1416,27 +1434,24 @@ impl TurnEventSink for Engine {
                 // A verified goal checks itself once the turn is done.
                 self.store.arm_goal_check(thread_id, at).await?;
             }
-            Ok(Some(thread))
+            Ok(Some((thread, restart_pending)))
         }
         .await;
         drop(in_flight);
         let asked = self.turn_memory.take(thread_id, run_id.as_deref());
         match result {
-            Ok(Some(thread)) if completed => {
+            Ok(Some((thread, _))) if completed => {
                 if let Some(asked) = asked {
                     let answer = self.final_text(&thread, &outcome).await;
                     self.turn_memory.capture(thread.clone(), asked, answer);
                 }
-                if let Some(listener) = self.turn_listener.get() {
+                for listener in self.turn_listeners() {
                     listener.turn_completed(&thread);
                 }
-                let extra = self
-                    .extra_turn_listeners
-                    .lock()
-                    .map(|l| l.clone())
-                    .unwrap_or_default(); // silent-ok: a poisoned list only follows a panic elsewhere
-                for listener in extra {
-                    listener.turn_completed(&thread);
+            }
+            Ok(Some((thread, false))) => {
+                for listener in self.turn_listeners() {
+                    listener.turn_stopped(&thread);
                 }
             }
             other => {

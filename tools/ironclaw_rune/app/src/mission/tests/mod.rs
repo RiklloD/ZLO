@@ -198,6 +198,7 @@ fn approval(source: &str) -> AttentionItem {
         approval: Some(zlo_client::approval_prompt::ApprovalAsk {
             question: "Run this command?".into(),
             exactly: Some("git push --force".into()),
+            change: None,
         }),
     }
 }

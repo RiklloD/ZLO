@@ -205,3 +205,13 @@ test "each call goes to its route" {
         assert seen[7].line == "DELETE /api/webchat/v2/schedules/a%2Fb HTTP/1.1" && seen[7].body == ""
     }
 }
+
+test "schedules and a secret decode as the engine sends them" {
+    let l = std.json.decode<ScheduleList>(r#"{"computerUse":null,"ok":true,"schedules":[{"bindToCurrentThread":false,"computerUseReads":[],"createdAt":1797975883165,"describe":"on each webhook request","enabled":true,"id":"sch_1","lastDelivery":null,"lastError":null,"lastRunAt":null,"lastRunThreadId":null,"model":null,"nextRunAt":null,"profileId":null,"prompt":"A deploy: {{body}}","provider":null,"runCount":0,"schedule":{"type":"webhook"},"signature":{"encoding":"hex","hasSecret":true,"header":"x-zlo-signature","prefix":"sha256="},"threadId":"t1","title":"Hook","webhookUrlMasked":"http://127.0.0.1:3310/api/orchestrator/webhooks/sch_1.••••"},
+        {"bindToCurrentThread":true,"computerUseReads":[],"createdAt":1797975883176,"describe":"Mon,Tue at 09:00 (Europe/Zurich)","enabled":false,"id":"sch_2","lastDelivery":null,"lastError":null,"lastRunAt":null,"lastRunThreadId":null,"model":null,"nextRunAt":1798444800000,"profileId":null,"prompt":"Say hi","provider":null,"runCount":0,"schedule":{"timeOfDay":"09:00","timezone":"Europe/Zurich","type":"fixed_time","weekdays":[1,2]},"threadId":"t1","title":"Morning"}]}"#)?
+    assert l.computer_use is .None && !l.schedules[0].bind_to_current_thread && l.schedules[0].is_webhook()
+    assert l.schedules[1].next_run_at == .Some(zlo.client.Stamp { ms: 1_798_444_800_000 })
+    assert l.schedules[1].spec() == .Some(.FixedTime { time_of_day: "09:00", weekdays: [1, 2], timezone: .Some("Europe/Zurich") })
+    let s = std.json.decode<ScheduleSecret>(r#"{"id":"sch_1","ok":true,"signature":{"encoding":"hex","header":"x-zlo-signature","prefix":"sha256=","secret":"X"},"webhookUrl":"http://127.0.0.1:3310/api/orchestrator/webhooks/sch_1.X"}"#)?
+    assert s.signature is .Some(sig) && sig.secret == "X" && sig.encoding == "hex" && s.webhook_url is .Some(_)
+}

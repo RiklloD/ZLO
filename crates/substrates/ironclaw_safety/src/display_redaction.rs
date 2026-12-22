@@ -17,6 +17,99 @@ pub fn shell_command_display_text(command: &str) -> SafeDisplayText {
     truncate_display_text(&sanitized, SHELL_COMMAND_DISPLAY_MAX_BYTES)
 }
 
+/// Changed lines shown of a file, and characters of each.
+const CHANGE_LINES: usize = 40;
+const CHANGE_LINE_CHARS: usize = 160;
+
+/// What a call that writes or edits the file at `path` would do to it, for
+/// whoever has to allow it: "- " before each line that goes, "+ " before each
+/// that comes, the first [`CHANGE_LINES`] of them. `None`: `input` holds no
+/// change, or the file or its new text looks like it holds a secret.
+pub fn file_change_display_text(path: &str, input: &serde_json::Value) -> Option<String> {
+    if keeps_secrets(path) {
+        return None;
+    }
+    let field = |of: &serde_json::Value, names: &[&str]| {
+        let mut names = names.iter();
+        names.find_map(|name| of.get(name)?.as_str().map(str::to_string))
+    };
+    let edit = |of: &serde_json::Value| {
+        let old = field(of, &["old_string", "oldText"]).unwrap_or_default();
+        Some((old, field(of, &["new_string", "newText"])?))
+    };
+    let edits: Vec<(String, String)> = if let Some(whole) = field(input, &["content", "new_source"])
+    {
+        vec![(String::new(), whole)]
+    } else if let Some(one) = edit(input) {
+        vec![one]
+    } else {
+        let several = input.get("edits")?.as_array()?;
+        several.iter().filter_map(edit).collect()
+    };
+    let mut lines = Vec::new();
+    for (old, new) in &edits {
+        let (old, new): (Vec<_>, Vec<_>) = (old.lines().collect(), new.lines().collect());
+        let same = |(a, b): &(&&str, &&str)| a == b;
+        let start = old.iter().zip(&new).take_while(same).count();
+        let (old, new) = (&old[start..], &new[start..]);
+        let end = old
+            .iter()
+            .rev()
+            .zip(new.iter().rev())
+            .take_while(same)
+            .count();
+        let goes = old[..old.len() - end]
+            .iter()
+            .map(|line| format!("- {line}"));
+        let comes = new[..new.len() - end]
+            .iter()
+            .map(|line| format!("+ {line}"));
+        lines.extend(goes.chain(comes));
+    }
+    let more = lines.len().saturating_sub(CHANGE_LINES);
+    lines.truncate(CHANGE_LINES);
+    let text = lines.join("\n");
+    if text.is_empty() || !crate::LeakDetector::new().scan(&text).is_clean() {
+        return None;
+    }
+    // Cut after it is redacted, so half a secret is never what is left.
+    let text = redact_shell_command_for_display(&text);
+    let mut shown: Vec<String> = text
+        .lines()
+        .map(|line| match line.char_indices().nth(CHANGE_LINE_CHARS) {
+            Some((at, _)) => format!("{}\u{2026}", &line[..at]),
+            None => line.to_string(),
+        })
+        .collect();
+    match more {
+        0 => {}
+        1 => shown.push("and one more line".into()),
+        more => shown.push(format!("and {more} more lines")),
+    }
+    Some(shown.join("\n"))
+}
+
+/// Files whose text is a secret by what they are.
+fn keeps_secrets(path: &str) -> bool {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let name = name.to_lowercase();
+    let ends = [".pem", ".key", ".p12", ".pfx", ".keystore", ".kdbx"];
+    let holds = [
+        "secret",
+        "credential",
+        "password",
+        "token",
+        "id_rsa",
+        "id_ed25519",
+        "netrc",
+        "npmrc",
+        "pgpass",
+    ];
+    name.starts_with(".env")
+        || ends.iter().any(|end| name.ends_with(end))
+        || holds.iter().any(|word| name.contains(word))
+}
+
 fn redact_shell_command_for_display(cmd: &str) -> String {
     static SHELL_FLAG_PATTERNS: OnceLock<[Regex; 2]> = OnceLock::new();
     let shell_flag_patterns = SHELL_FLAG_PATTERNS.get_or_init(|| {
@@ -553,7 +646,53 @@ fn truncate_display_text(text: &str, max_bytes: usize) -> SafeDisplayText {
 
 #[cfg(test)]
 mod tests {
-    use super::{sanitize_display_text, shell_command_display_text};
+    use super::{file_change_display_text, sanitize_display_text, shell_command_display_text};
+    use serde_json::json;
+
+    /// "Change this file?" named the file and not what would happen to it.
+    #[test]
+    fn a_change_to_a_file_is_shown_by_the_lines_that_go_and_come() {
+        let shown = |path: &str, input| file_change_display_text(path, &input);
+        let old = "def total(beds):\n    return sum(beds)\n";
+        let new = "def total(beds):\n    return round(sum(beds), 1)\n";
+        let line = "-     return sum(beds)\n+     return round(sum(beds), 1)";
+        for input in [
+            json!({"old_string": old, "new_string": new}),
+            json!({"edits": [{"oldText": old, "newText": new}]}),
+        ] {
+            assert_eq!(shown("src/water.py", input).as_deref(), Some(line));
+        }
+        let whole = json!({"path": "notes.md", "content": "# Notes\n\nOne."});
+        assert_eq!(
+            shown("notes.md", whole).as_deref(),
+            Some("+ # Notes\n+ \n+ One.")
+        );
+        let long = json!({"content": "a line\n".repeat(50) + "end"});
+        let long = shown("a.txt", long).unwrap();
+        assert_eq!(long.lines().count(), 41);
+        assert!(long.ends_with("and 11 more lines"), "{long}");
+        // Nothing to show: it only reads, or changes nothing.
+        assert_eq!(shown("a.txt", json!({"path": "a.txt"})), None);
+        let same = json!({"old_string": "a", "new_string": "a"});
+        assert_eq!(shown("a.txt", same), None);
+    }
+
+    #[test]
+    fn a_change_never_shows_a_secret() {
+        let text = |path: &str, content: &str| {
+            file_change_display_text(path, &json!({ "content": content }))
+        };
+        for path in [".env", "app/.env.local", "deploy.pem", "aws_credentials"] {
+            assert_eq!(text(path, "NAME=value"), None, "{path}");
+        }
+        let key = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA";
+        assert_eq!(text("notes.md", key), None);
+        let said = text("run.sh", "curl --token abc123\npassword: hunter2").unwrap();
+        assert!(
+            !said.contains("abc123") && !said.contains("hunter2"),
+            "{said}"
+        );
+    }
 
     #[test]
     fn sanitize_display_text_keeps_slash_commands_but_redacts_paths() {
