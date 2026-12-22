@@ -5,7 +5,10 @@
 //! reads `context/profile.json` from the memory backend) lives in
 //! `ironclaw_host_runtime`, keeping `ironclaw_memory` out of `ironclaw_turn_runner`.
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
+use chrono_tz::Tz;
 use ironclaw_loop_contracts::{LoopRunContext, UserProfileContext};
 
 /// Resolves the per-user agent-context profile for a run. Returns the validated
@@ -31,6 +34,53 @@ impl HostUserProfileSource for EmptyUserProfileSource {
         _run_context: &LoopRunContext,
     ) -> Option<UserProfileContext> {
         None
+    }
+}
+
+/// The profile of the person whose own computer this backend runs on: where
+/// they have saved no timezone, theirs is the computer's. Never for a hosted
+/// backend, whose clock says nothing about where its people are.
+pub struct OwnComputerProfileSource {
+    inner: Arc<dyn HostUserProfileSource>,
+    /// Read at each start: a laptop travels.
+    zone: fn() -> Option<Tz>,
+}
+
+impl OwnComputerProfileSource {
+    pub fn new(inner: Arc<dyn HostUserProfileSource>) -> Self {
+        Self {
+            inner,
+            zone: computers_zone,
+        }
+    }
+}
+
+fn computers_zone() -> Option<Tz> {
+    let name = iana_time_zone::get_timezone()
+        .inspect_err(|error| tracing::debug!(%error, "this computer names no timezone"))
+        .ok()?;
+    name.parse()
+        .inspect_err(|error| tracing::debug!(%error, name, "unknown timezone name"))
+        .ok()
+}
+
+#[async_trait]
+impl HostUserProfileSource for OwnComputerProfileSource {
+    async fn resolve_user_profile(
+        &self,
+        run_context: &LoopRunContext,
+    ) -> Option<UserProfileContext> {
+        let saved = self.inner.resolve_user_profile(run_context).await;
+        if saved.as_ref().is_some_and(|p| p.timezone.is_some()) {
+            return saved;
+        }
+        let Some(zone) = (self.zone)() else {
+            return saved;
+        };
+        Some(UserProfileContext {
+            timezone: Some(zone),
+            ..saved.unwrap_or_default()
+        })
     }
 }
 
@@ -69,5 +119,43 @@ mod tests {
                 .await
                 .is_none()
         );
+    }
+
+    struct Saved(Option<Tz>);
+
+    #[async_trait]
+    impl HostUserProfileSource for Saved {
+        async fn resolve_user_profile(&self, _: &LoopRunContext) -> Option<UserProfileContext> {
+            Some(UserProfileContext {
+                timezone: self.0,
+                location: Some("Lausanne".into()),
+                ..UserProfileContext::default()
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn on_their_own_computer_its_timezone_is_the_persons_until_they_say_otherwise() {
+        let run = sample_run_context().await;
+        let of = |inner: Arc<dyn HostUserProfileSource>, zone: fn() -> Option<Tz>| {
+            OwnComputerProfileSource { inner, zone }
+        };
+        let zurich: fn() -> Option<Tz> = || Some(chrono_tz::Europe::Zurich);
+
+        let nothing_saved = of(Arc::new(EmptyUserProfileSource), zurich);
+        let profile = nothing_saved.resolve_user_profile(&run).await.unwrap();
+        assert_eq!(profile.timezone, Some(chrono_tz::Europe::Zurich));
+
+        let place_saved = of(Arc::new(Saved(None)), zurich);
+        let profile = place_saved.resolve_user_profile(&run).await.unwrap();
+        assert_eq!(profile.timezone, Some(chrono_tz::Europe::Zurich));
+        assert_eq!(profile.location.as_deref(), Some("Lausanne"));
+
+        let zone_saved = of(Arc::new(Saved(Some(chrono_tz::Asia::Tokyo))), zurich);
+        let profile = zone_saved.resolve_user_profile(&run).await.unwrap();
+        assert_eq!(profile.timezone, Some(chrono_tz::Asia::Tokyo));
+
+        let unknown = of(Arc::new(EmptyUserProfileSource), || None);
+        assert!(unknown.resolve_user_profile(&run).await.is_none());
     }
 }

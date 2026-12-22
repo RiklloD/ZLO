@@ -27,6 +27,12 @@ pub(super) async fn assemble_runtime(
     let store = &sub.parts;
     let capabilities = &kernel.capabilities;
     let memory = loop_parts.memory;
+    let saved_profile = memory
+        .user_profile_source
+        .unwrap_or_else(|| Arc::new(EmptyUserProfileSource) as _);
+    let on_their_computer = services.runtime_policy.as_ref().is_some_and(|policy| {
+        policy.deployment == ironclaw_host_api::runtime_policy::DeploymentMode::LocalSingleUser
+    });
     let planned_runtime_parts =
         DefaultPlannedRuntimeParts {
             process_system: store.processes.clone(),
@@ -82,9 +88,13 @@ pub(super) async fn assemble_runtime(
             // `context/profile.json` through the bound memory provider, only when
             // it declares `profile_read` (#3537); otherwise `Empty`, never a
             // silent native read. Wired with the identity source or not at all (#5013).
-            user_profile_source: memory
-                .user_profile_source
-                .unwrap_or_else(|| Arc::new(EmptyUserProfileSource)),
+            user_profile_source: if on_their_computer {
+                Arc::new(ironclaw_loop_host::OwnComputerProfileSource::new(
+                    saved_profile,
+                ))
+            } else {
+                saved_profile
+            },
             // Proactive memory (#3537 / mem0 flow): the SAME resolved provider,
             // in the host's prompt-context adapter with its DECLARED lifecycle, so
             // the loop surfaces the declared lanes into the prompt once per run.

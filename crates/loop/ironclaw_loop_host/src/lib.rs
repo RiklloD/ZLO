@@ -209,8 +209,7 @@ pub use system_inference::{GuardedSystemInferencePort, ModelGatewayBackedSystemI
 pub use system_prompt_assets::{
     BENCHMARKING_MODE_PROTOCOL_PROMPT, DEFAULT_SYSTEM_PROMPT, PROGRESS_UPDATES_PROTOCOL_PROMPT,
     SCHEDULED_TRIGGER_MODE_PROTOCOL_PROMPT, SELF_KNOWLEDGE_PROTOCOL_PROMPT,
-    TOOL_DISCLOSURE_PROTOCOL_PROMPT,
-    with_present_name,
+    TOOL_DISCLOSURE_PROTOCOL_PROMPT, with_present_name,
 };
 pub use thread_resolving_model_gateway::{
     ThreadResolvingLoopModelGateway, ThreadResolvingLoopModelGatewayParts,
@@ -222,7 +221,9 @@ pub use tool_disclosure_mode::{REBORN_TOOL_DISCLOSURE_ENV, ToolDisclosureMode};
 pub use tool_disclosure_port::ToolDisclosureCapabilityDecorator;
 pub use tool_mentions::TurnToolMentions;
 pub use trajectory_preview::safe_preview_value;
-pub use user_profile_context::{EmptyUserProfileSource, HostUserProfileSource};
+pub use user_profile_context::{
+    EmptyUserProfileSource, HostUserProfileSource, OwnComputerProfileSource,
+};
 pub const ACTIVE_TASK_COMPACTION_SYSTEM_PROMPT: &str = concat!(
     include_str!("../prompts/compaction_summarizer_fresh.md"),
     "\n\n",

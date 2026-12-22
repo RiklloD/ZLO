@@ -27,6 +27,9 @@ test-support = ["ironclaw_approvals/test-support", "ironclaw_authorization/test-
 async-trait = { workspace = true }
 base64 = { workspace = true }
 chrono = { workspace = true, default-features = true, features = ["serde"] }
+# The person's timezone where nothing is saved, on their own computer.
+chrono-tz = { workspace = true }
+iana-time-zone = "0.1"
 dashmap = "6"
 futures = { workspace = true }
 jsonschema = { workspace = true }
