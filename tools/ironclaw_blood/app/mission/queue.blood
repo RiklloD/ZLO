@@ -32,11 +32,25 @@ pub struct Part {
     /// The question (its source ref) being answered in the person's own words: the writing
     /// line is its answer.
     pub writing: Option<str> = .None
-    /// The decision answered a moment ago, still in view with its answer lit.
-    pub held: Option<zlo.mission.asking.Held> = .None
     /// When something new last took the place of what was asked: for a moment no answer is
     /// taken (`too_soon`).
     pub risen_ns: Option<u64> = .None
+}
+
+pub enum Msg { None }
+
+pub enum Job { None }
+
+/// On a worker; this part has nothing that takes time.
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
+    let _ = c
+    let _ = cancel
+    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+}
+
+pub fn on(mut s: zlo.State, move m: Msg) {
+    let _ = s.page
+    match move m { .None => {} }
 }
 
 /// What a press on a choice does.
@@ -60,9 +74,9 @@ pub enum Act {
 priv const PROVIDERS: str = "open_providers"
 priv const MODEL: str = "another_model"
 
-priv fn gate(item: zlo.client.mission.AttentionItem, decision: zlo.mission.live.Decision) -> Act {
+priv fn gate(item: zlo.client.mission.AttentionItem, decision: zlo.client.threads.GateDecision) -> Act {
     let .Some(run_id) = item.run_id else { return .Open }
-    .Send(.ResolveGate { thread_id: item.thread_id.clone(), run_id: run_id.clone(), gate_ref: item.source_ref.clone(), decision })
+    .Send(.ResolveGate { gate: zlo.client.threads.GateAt { thread_id: item.thread_id.clone(), run_id: run_id.clone(), gate_ref: item.source_ref.clone() }, decision })
 }
 
 /// The command a choice stands for, from the item's kind and the choice's id as the gateway
@@ -145,7 +159,7 @@ pub fn answer(mut s: zlo.State, source_ref: str, choice_id: str) {
             let _ = zlo.mission.bar.let_go(mut s, source_ref)
             forget(mut s, source_ref)
         }
-        .Open => zlo.mission.go_to_attention(mut s, item)
+        .Open => zlo.mission.go_to_attention(mut s, item.source_ref)
         .Providers => zlo.frame.on(mut s, .Show { page: .Providers })
         .Model => zlo.mission.sheet.pick_model(mut s, item.thread_id)
         .SignIn => zlo.mission.sheet.sign_in(mut s, item.thread_id, item.source_ref)
@@ -158,9 +172,9 @@ pub fn takes_words(item: zlo.client.mission.AttentionItem) -> bool {
 }
 
 /// The question being answered in words, while it still waits.
-pub fn writing(s: zlo.State) -> Option<zlo.client.mission.AttentionItem> {
+pub fn writing(s: zlo.State) -> Option<str> {
     let .Some(r) = s.mission.queue.writing else { return .None }
-    find(s, r)
+    if s.mission.store.attention_at(r) is .Some(_) { .Some(r.clone()) } else { .None }
 }
 
 /// Answer `source_ref` in the person's own words.
@@ -189,12 +203,12 @@ priv fn holds(stack: [zlo.client.mission.AttentionItem], source_ref: str) -> boo
 /// Whether the person has `source_ref` in front of them: on the open sheet, or asked by Nova
 /// with nothing before it.
 priv fn in_view(s: zlo.State, source_ref: str) -> bool {
-    if s.mission.sheet.open is .Some(_) {
+    if zlo.mission.sheet.shown(s) {
         for stack in zlo.mission.ask.waiting(s) { if holds(stack, source_ref) { return true } }
         return false
     }
-    if !zlo.mission.asking.hears(s) || s.mission.queue.held is .Some(_) { return false }
-    match spotlight(s) { .Some(.Decision(stack)) => holds(stack, source_ref), _ => false }
+    if !zlo.mission.asking.hears(s) || s.mission.asking.held is .Some(_) { return false }
+    match spotlit(s) { .Some(.Decision(stack)) => holds(stack, source_ref), _ => false }
 }
 
 /// `Enter` on the decision the person walked to. False when there is none in view (the key
@@ -215,15 +229,28 @@ pub fn confirm_start(mut s: zlo.State) {
     let .Some(confirm) = move taken else { return }
     let start = confirm.start
     zlo.mission.began(mut s, start.profile_id, start.prompt)
-    zlo.mission.spark(mut s, start.profile_id)
-    zlo.mission.say(mut s, "${profile_name(s, start.profile_id)} is starting on it.")
+    s.mission.rig.spark(start.profile_id)
+    zlo.mission.notice(mut s, "${profile_name(s, start.profile_id)} is starting on it.")
     zlo.mission.live.send(mut s, .Start {
-        on: start.computer.clone()
+        on: start.computer ?? ""
         start: zlo.client.mission.MissionStartRequest {
             profile_id: start.profile_id.clone(), prompt: start.prompt.clone(), goal: start.goal.clone()
             origin: .Nova, confirmed: true, client_action_id: .Some(zlo.client.action_id())
         }
     })
+}
+
+/// Nova proposes a start: it stands in the spotlight until the person says yes or no.
+pub fn propose(mut s: zlo.State, start: zlo.client.mission.MissionPendingStart, message: Option<str>) {
+    s.mission.queue.confirm = .Some(Confirm { start: start.clone(), message: message.clone() })
+    s.mission.queue.spot = .Some(START_ID.clone())
+}
+
+/// Brings a decision forward, with Nova's word on it when it is a question.
+pub fn surface(mut s: zlo.State, source_ref: str, suggestion: Option<str>) {
+    s.mission.queue.surfaced = .Some(source_ref.clone())
+    if suggestion is .Some(id) { s.mission.queue.suggested.insert(source_ref.clone(), id.clone()) } else { let _ = s.mission.queue.suggested.remove(source_ref) }
+    spot_on(mut s, source_ref)
 }
 
 /// The stacks to draw, first to last: what Nova surfaced, then what an agent waits for before
@@ -282,7 +309,7 @@ pub fn Signal.profile_id(x: Signal) -> str {
 /// A sheet or the ledger is open: the person is reading one thing, and what else waits folds
 /// to Nova's count so the panel and the map keep their room.
 pub fn folded(s: zlo.State) -> bool {
-    s.mission.sheet.open is .Some(_) || s.mission.ledger.open is .Some(_) || s.mission.reader.open is .Some(_)
+    zlo.mission.sheet.shown(s) || zlo.mission.ledger.shown(s) || zlo.mission.reader.shown(s)
 }
 
 /// Everything Nova could ask, first to last: its own proposed start, then the decisions. What
@@ -290,7 +317,7 @@ pub fn folded(s: zlo.State) -> bool {
 pub fn signals(s: zlo.State) -> Vec<Signal> {
     let out: Vec<Signal> = []
     if s.mission.queue.confirm is .Some(c) { out.push(.Start(c.clone())) }
-    let open = if s.mission.sheet.open is .Some(x) { x.thread.clone() } else { "" }
+    let open = zlo.mission.sheet.thread(s) ?? ""
     let focus = s.mission.focus ?? ""
     let rest: Vec<Signal> = []
     for stack in move stacks(s) {
@@ -318,8 +345,11 @@ pub fn asked(s: zlo.State) -> Vec<Signal> {
     all
 }
 
+/// What names the one it asks now; compared before and after a map (`arrived`).
+pub fn spotlight(s: zlo.State) -> str { if spotlit(s) is .Some(x) { x.id() } else { "" } }
+
 /// The one it asks now.
-pub fn spotlight(s: zlo.State) -> Option<Signal> {
+pub fn spotlit(s: zlo.State) -> Option<Signal> {
     let all = asked(s)
     let at = spot(s, all)
     if at < all.len() { .Some(all[at].clone()) } else { .None }
@@ -330,13 +360,15 @@ priv const NOTICED_NS: u64 = 900_000_000
 
 /// A new map is in: when it brought something that stands where the person was reading, an
 /// answer already on its way was meant for the other one.
-pub fn arrived(mut s: zlo.State, was: Option<Signal>) {
-    let .Some(before) = was else { return }
-    let all = asked(s)
-    let at = spot(s, all)
-    let now = if at < all.len() { all[at].id() } else { "" }
-    if now == before.id() { return }
-    for x in all { if x.id() == before.id() { s.mission.queue.risen_ns = .Some(s.now_ns); return } }
+pub fn arrived(mut s: zlo.State, was: str) {
+    if was.is_empty() || spotlight(s) == was { return }
+    for x in asked(s) { if x.id() == was { s.mission.queue.risen_ns = .Some(s.now_ns); return } }
+}
+
+/// A new map is in: nothing stays surfaced or suggested for what was answered elsewhere.
+pub fn tidy(mut s: zlo.State) {
+    if s.mission.queue.surfaced is .Some(r) { if s.mission.store.attention_at(r) is .None { s.mission.queue.surfaced = .None } }
+    for r in s.mission.queue.suggested.keys() { if s.mission.store.attention_at(r) is .None { let _ = s.mission.queue.suggested.remove(r) } }
 }
 
 /// Whether what is asked came up a moment ago in another question's place.
@@ -359,9 +391,6 @@ pub fn step(mut s: zlo.State, forward: bool) -> bool {
 pub fn spot_on(mut s: zlo.State, source_ref: str) {
     for stack in stacks(s) { if holds(stack, source_ref) { s.mission.queue.spot = .Some(stack[0].source_ref.clone()); return } }
 }
-
-/// Nova's proposed start came (or came again): it is what the spotlight shows.
-pub fn spot_on_start(mut s: zlo.State) { s.mission.queue.spot = .Some(START_ID.clone()) }
 
 pub fn profile_name(s: zlo.State, profile_id: str) -> str { zlo.mission.profile_name(s, profile_id) ?? profile_id.clone() }
 
@@ -451,8 +480,8 @@ pub fn numbered(stack: [zlo.client.mission.AttentionItem]) -> bool {
 /// person's finger, and a digit must neither approve something nor fly the camera away.
 pub fn take_number(mut s: zlo.State, n: u64) -> bool {
     if !zlo.mission.asking.hears(s) { return false }
-    if s.mission.queue.held is .Some(_) { return true }
-    let stack = match spotlight(s) { .Some(.Decision(x)) => x.clone(), .Some(.Start(_)) => return true, .None => return false }
+    if s.mission.asking.held is .Some(_) { return true }
+    let stack = match spotlit(s) { .Some(.Decision(x)) => x.clone(), .Some(.Start(_)) => return true, .None => return false }
     if numbered(stack) {
         let all = answers(s, stack)
         if n >= 1 && n <= all.len() { zlo.mission.asking.take(mut s, all[n - 1]) }

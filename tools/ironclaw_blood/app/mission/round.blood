@@ -1,0 +1,514 @@
+/// Catching up: one way through everything that happened, a press at a time.
+///
+/// `Space` sets out. The camera goes to each thing that waits, stopped or came in, and the
+/// foot of the garden says it in a sentence or two, large enough to read at a glance. A
+/// decision is answered where it stands and the round goes on by itself; a result is read as
+/// the person moves on. Any of them opens whole, and closing it comes back here. At the end
+/// the person is out in the garden again, and everything read on the way can be put away in
+/// one press.
+///
+/// What asks is drawn by `asking.blood` as always (only its place in line is the round's);
+/// what came in, and the end, are drawn here.
+namespace zlo.mission.round
+
+/// New tasks of one project past this many are told as one.
+priv const APART: u64 = 3
+priv const FROM_H: f32 = 26.0
+priv const OVER_PLATES: f32 = 16.0
+priv const OVER_MORE: f32 = 5.0
+
+/// One place the round goes.
+@derive(Eq)
+pub enum Stop {
+    /// A decision or a stopped turn, by its first item's source ref.
+    Ask(str)
+    /// A result nobody has read.
+    News(zlo.mission.model.NodeId)
+}
+
+pub struct Round {
+    pub stops: Vec<Stop>
+    pub at: u64 = 0
+    /// Every stop was seen: the person is told so.
+    pub over: bool = false
+    /// The projects read on the way.
+    pub read: Vec<str> = []
+}
+
+pub struct Part {
+    /// The person is catching up, and where they are in it.
+    pub going: Option<Round> = .None
+}
+
+/// What can be done about the result that is told; each has its key.
+@derive(Copy, Eq, Show) pub enum Msg { Next, Look, Open, Reply, PutAway }
+
+priv fn msg(m: Msg) -> zlo.Msg { .Mission(.Round(m)) }
+
+pub enum Job { None }
+
+/// On a worker; this part has nothing that takes time.
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
+    let _ = c
+    let _ = cancel
+    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+}
+
+pub fn on(mut s: zlo.State, move m: Msg) {
+    let _ = match m { .Next => next(mut s), .Look => look(mut s), .Open => open(mut s), .Reply => reply(mut s), .PutAway => put_away(mut s) }
+}
+
+/// The new results of one project: itself once it is finished, else each task that has one,
+/// or the project when they are many.
+priv fn news_of(p: zlo.client.mission.MapProject) -> Vec<zlo.mission.model.NodeId> {
+    let whole: zlo.mission.model.NodeId = .Project(p.project_id.clone())
+    if zlo.mission.model.project_state(p) is .CompleteUnread { return [whole] }
+    let tasks: Vec<zlo.mission.model.NodeId> = []
+    for t in p.tasks { if t.state is .Known(.NewResult) { tasks.push(.Task(t.thread_id.clone())) } }
+    if tasks.len() > APART { [whole] } else { tasks }
+}
+
+/// Where a round would go now: what waits on the person, then what stopped, then what is new,
+/// planet by planet from the one they face.
+pub fn stops(s: zlo.State) -> Vec<Stop> {
+    let out: Vec<Stop> = []
+    let stopped: Vec<Stop> = []
+    for stack in zlo.mission.queue.stacks(s) {
+        if stack.is_empty() { continue }
+        let a = stack[0]
+        let shown = if s.mission.sky.planet(a.profile_id) is .Some(planet) { zlo.mission.in_section(s, planet.index) } else { false }
+        if !shown { continue }
+        if a.kind is .Known(.Broken) { stopped.push(.Ask(a.source_ref.clone())) } else { out.push(.Ask(a.source_ref.clone())) }
+    }
+    out.append_move(move stopped)
+    let ring: Vec<(f32, u64)> = []
+    for i in 0..s.mission.sky.planets.len() { ring.push((s.mission.sky.planets[i].angle, i)) }
+    ring.sort_by { (a, b) => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+    let facing = s.mission.focus ?? s.mission.rig.front() ?? ""
+    let from: u64 = 0
+    for i in 0..ring.len() { if s.mission.sky.planets[ring[i].1].profile_id == facing { from = i } }
+    for k in 0..ring.len() {
+        let planet = s.mission.sky.planets[ring[(from + k) % ring.len()].1]
+        if !zlo.mission.in_section(s, planet.index) || planet.index >= s.mission.store.map.profiles.len() { continue }
+        let projects = s.mission.store.map.profiles[planet.index].projects
+        let order: Vec<(i64, u64)> = []
+        for i in 0..projects.len() { order.push((projects[i].last_activity_at, i)) }
+        order.sort_by { (a, b) => if a.0 != b.0 { b.0.cmp(a.0) } else { a.1.cmp(b.1) } }
+        for o in order { for id in news_of(projects[o.1]) { out.push(.News(id)) } }
+    }
+    out
+}
+
+/// How many things a round would stop at.
+pub fn waiting(s: zlo.State) -> u64 { stops(s).len() }
+
+/// Whether a stop is still there to go to.
+priv fn stands(s: zlo.State, x: Stop) -> bool {
+    match x {
+        .Ask(r) => s.mission.store.attention(r) is .Some(_)
+        .News(id) => match id { .Project(p) => s.mission.store.project(p) is .Some(_), .Task(t) => s.mission.store.task(t) is .Some(_), _ => false }
+    }
+}
+
+priv fn here(s: zlo.State) -> Option<Stop> {
+    let .Some(r) = s.mission.round.going else { return .None }
+    if r.over || r.at >= r.stops.len() { .None } else { .Some(r.stops[r.at].clone()) }
+}
+
+/// The result the round is telling, while nothing covers it.
+pub fn telling(s: zlo.State) -> Option<zlo.mission.model.NodeId> { if here(s) is .Some(.News(id)) { .Some(id) } else { .None } }
+
+priv fn is_over(s: zlo.State) -> bool { if s.mission.round.going is .Some(r) { r.over } else { false } }
+
+/// Whether the foot of the garden is the round's own: a result, or its end.
+pub fn speaks(s: zlo.State) -> bool { telling(s) is .Some(_) || is_over(s) }
+
+pub fn going(s: zlo.State) -> bool { s.mission.round.going is .Some(_) }
+
+/// Where the round is in what it still has to show: "3 of 9", counted from 0.
+pub fn place(s: zlo.State) -> Option<(u64, u64)> {
+    let .Some(r) = s.mission.round.going else { return .None }
+    if r.over { return .None }
+    let (n, before): (u64, u64) = (0, 0)
+    // What came in meanwhile stands at the end of the line already.
+    for x in stops(s) { if !r.stops.contains(x) { n += 1 } }
+    for i in 0..r.stops.len() { if stands(s, r.stops[i]) { n += 1; if i < r.at { before += 1 } } }
+    .Some((before, std.num.max<u64>(n, before + 1)))
+}
+
+/// Set out, when they are not on the way already.
+pub fn set_out(mut s: zlo.State) {
+    if !going(s) || is_over(s) { s.mission.round.going = .None; let _ = next(mut s) }
+}
+
+/// Set out, or go on to the next (`Space`).
+pub fn next(mut s: zlo.State) -> bool {
+    if is_over(s) { return end(mut s) }
+    if going(s) {
+        // Reading one of them whole: that one is done with.
+        let _ = zlo.mission.sheet.close(mut s)
+        return step(mut s, true)
+    }
+    let all = stops(s)
+    if all.is_empty() { zlo.mission.notice(mut s, "You are up to date."); return true }
+    let _ = zlo.mission.talk.close(mut s)
+    zlo.mission.close_panels(mut s)
+    s.mission.round.going = .Some(Round { stops: move all })
+    stand(mut s)
+    true
+}
+
+/// Go on to the next stop, or back to the one before. False: no round.
+pub fn step(mut s: zlo.State, forward: bool) -> bool {
+    if !going(s) { return false }
+    if forward {
+        if telling(s) is .Some(id) { read(mut s, id) }
+        // What came in meanwhile goes to the end of the line.
+        gather(mut s)
+    }
+    let to: Option<u64> = .None
+    let over = false
+    if s.mission.round.going is .Some(r) {
+        over = r.over
+        if forward && !r.over { for i in r.at + 1..r.stops.len() { if to is .None && stands(s, r.stops[i]) { to = .Some(i) } } }
+        if !forward { let before = if r.over { r.stops.len() } else { r.at }; for i in 0..before { if stands(s, r.stops[i]) { to = .Some(i) } } }
+    }
+    if forward && over { return end(mut s) }
+    // Before the first there is nothing.
+    if to is .None && !forward { return true }
+    let taken = std.mem.replace(mut s.mission.round.going, .None)
+    if move taken is .Some(r) {
+        r.at = to ?? r.at
+        r.over = to is .None
+        s.mission.round.going = .Some(move r)
+    }
+    stand(mut s)
+    true
+}
+
+/// Adds what is new since the round set out.
+priv fn gather(mut s: zlo.State) {
+    let now = stops(s)
+    let taken = std.mem.replace(mut s.mission.round.going, .None)
+    if move taken is .Some(r) {
+        for x in now { if !r.stops.contains(x) { r.stops.push(x.clone()) } }
+        s.mission.round.going = .Some(move r)
+    }
+}
+
+/// The project a node belongs to; none for one that is away from the map.
+priv fn project_of(s: zlo.State, id: zlo.mission.model.NodeId) -> Option<zlo.mission.model.At> {
+    match id { .Project(p) => s.mission.store.find(p), .Task(t) => s.mission.store.locate(t), _ => .None }
+}
+
+priv fn project_id(s: zlo.State, id: zlo.mission.model.NodeId) -> str { if project_of(s, id) is .Some(at) { s.mission.store.at(at).project_id.clone() } else { "" } }
+
+/// The person has seen the result of `id`.
+priv fn read(mut s: zlo.State, id: zlo.mission.model.NodeId) {
+    let project = project_id(s, id)
+    if project.is_empty() { return }
+    // Its other tasks may still be ahead: they are read one by one here, and the project
+    // counts as read after its last.
+    let known = false
+    if s.mission.round.going is .Some(r) {
+        for i in r.at + 1..r.stops.len() { if r.stops[i] is .News(other) { if project_id(s, other) == project { return } } }
+        known = r.read.contains(project)
+    }
+    zlo.mission.mark_read(mut s, project)
+    if known { return }
+    let taken = std.mem.replace(mut s.mission.round.going, .None)
+    if move taken is .Some(r) { r.read.push(project); s.mission.round.going = .Some(move r) }
+}
+
+/// Takes the camera to where the round is.
+priv fn stand(mut s: zlo.State) {
+    let id: zlo.mission.model.NodeId = match here(s) {
+        .Some(.News(x)) => x.clone()
+        .Some(.Ask(source_ref)) => {
+            let .Some(item) = zlo.mission.queue.find(s, source_ref) else { return }
+            // `Enter` may take its recommendation, where the rules allow one.
+            s.mission.walked = .Some(item.source_ref.clone())
+            zlo.mission.queue.spot_on(mut s, item.source_ref)
+            zlo.mission.see(mut s, item.source_ref)
+            if s.mission.store.task(item.thread_id) is .Some(_) { .Task(item.thread_id.clone()) } else { .Project(item.root_thread_id.clone()) }
+        }
+        .None => {
+            let round = std.mem.replace(mut s.mission.round.going, .None)
+            zlo.mission.overview(mut s)
+            s.mission.round.going = move round
+            return
+        }
+    }
+    let .Some(at) = project_of(s, id) else { return }
+    let profile_id = s.mission.store.map.profiles[at.profile].profile_id.clone()
+    let _ = zlo.mission.reader.close(mut s)
+    let _ = zlo.mission.sheet.close(mut s)
+    let _ = zlo.mission.ledger.close(mut s)
+    s.mission.drawer = .None
+    zlo.mission.stand_at(mut s, profile_id)
+    s.mission.hover = .None
+    s.mission.cursor = .Some(id.clone())
+    s.mission.selected = .Some(id)
+    zlo.mission.pictures.fetch(mut s)
+}
+
+/// A sheet opened from the round was closed: be where the round is.
+pub fn resume(mut s: zlo.State) { if going(s) && !zlo.mission.sheet.shown(s) && !zlo.mission.ledger.shown(s) { stand(mut s) } }
+
+/// What the round is at was answered, here or elsewhere, or is gone: go on.
+pub fn tidy(mut s: zlo.State) {
+    let gone = if here(s) is .Some(x) { !stands(s, x) } else { false }
+    // An answer just given stays up for its moment, and a sheet being read is not pulled away.
+    if !gone || s.mission.asking.held is .Some(_) || zlo.mission.sheet.shown(s) || zlo.mission.reader.shown(s) { return }
+    let _ = step(mut s, true)
+}
+
+/// Leave the round where it is, for the garden.
+pub fn end(mut s: zlo.State) -> bool {
+    if !going(s) { return false }
+    s.mission.round.going = .None
+    zlo.mission.overview(mut s)
+    true
+}
+
+/// Open what is being told, whole (`Enter`).
+pub fn open(mut s: zlo.State) -> bool {
+    if is_over(s) { return finish(mut s) }
+    let .Some(id) = telling(s) else { return false }
+    zlo.mission.open_node(mut s, id)
+    true
+}
+
+/// Open it with the caret in its field (`/`).
+pub fn reply(mut s: zlo.State) -> bool { telling(s) is .Some(_) && open(mut s) && zlo.mission.sheet.write(mut s, "") }
+
+/// Put what is being told away and go on; at the end, everything read (`E`).
+pub fn put_away(mut s: zlo.State) -> bool {
+    if is_over(s) { return finish(mut s) }
+    let .Some(id) = telling(s) else { return false }
+    let project = project_id(s, id)
+    let _ = step(mut s, true)
+    if s.mission.store.can_settle(project) { zlo.mission.settling.settle(mut s, project) }
+    true
+}
+
+/// The projects read on the way that may be put away.
+priv fn done_with(s: zlo.State) -> Vec<str> {
+    let .Some(r) = s.mission.round.going else { return [] }
+    let out: Vec<str> = []
+    for id in r.read { if s.mission.store.can_settle(id) && s.mission.store.project(id) is .Some(p) { if !p.keep { out.push(id.clone()) } } }
+    out
+}
+
+/// Put everything read away, and be done.
+priv fn finish(mut s: zlo.State) -> bool {
+    let ids = done_with(s)
+    let _ = end(mut s)
+    if !ids.is_empty() { let _ = zlo.mission.settling.settle_these(mut s, ids) }
+    true
+}
+
+// ── what it says ─────────────────────────────────────────────────────────
+
+/// What a stop says: whose it is and what it is called, the one thing to know, and the rest
+/// of it. `silent`: there is no word of what came of it.
+struct Told { who: str = "", about: str = "", lead: str, silent: bool = false, more: Option<str> = .None }
+
+priv fn told(s: zlo.State, id: zlo.mission.model.NodeId) -> Option<Told> {
+    let .Some(at) = project_of(s, id) else { return .None }
+    let profile = s.mission.store.map.profiles[at.profile]
+    let project = s.mission.store.at(at)
+    let title = project.title.clone()
+    let outcome = project.outcome.clone()
+    let last = project.last_activity_at
+    let runs = project.runs_on.clone()
+    let whole = true
+    if id is .Task(thread) {
+        for t in project.tasks { if t.thread_id == thread { whole = false; title = t.title.clone(); outcome = t.outcome.clone(); last = t.last_activity_at; runs = t.runs_on.clone() } }
+    }
+    let fresh: Vec<str> = []
+    for t in project.tasks { if t.state is .Known(.NewResult) { fresh.push(t.title.clone()) } }
+    // Several of its tasks told as one: how many comes first.
+    let many = whole && !(zlo.mission.model.project_state(project) is .CompleteUnread) && fresh.len() > APART
+    let about = if runs is .Some(on) { "$title, on ${on.label}" } else { title }
+    let who = profile.display_name.clone()
+    if many {
+        let names = [fresh[i].clone() for i in 0..std.num.min<u64>(fresh.len(), 3)]
+        let rest = if fresh.len() > 3 { " and ${zlo.mission.phrase.count(fresh.len() - 3)} more" } else { "" }
+        return .Some(Told { who, about, lead: "${zlo.mission.phrase.capital(zlo.mission.phrase.count(fresh.len()))} of its tasks are done.", more: .Some("${std.text.join(names, ", ")}$rest.") })
+    }
+    let (lead, more) = zlo.mission.words.told(outcome ?? "")
+    if !lead.is_empty() { return .Some(Told { who, about, lead, more }) }
+    .Some(Told { who, about, silent: true, lead: "Finished ${zlo.mission.words.span(last, s.wall_ms)} ago, without a word on what came of it." })
+}
+
+/// An outcome is cut at this many characters.
+priv const MAX_OUTCOME: u64 = 280
+
+/// The first page a result points at, and what to call it: the thing itself is one press away.
+priv fn page(s: zlo.State, id: zlo.mission.model.NodeId) -> Option<(str, str)> {
+    let .Some(at) = project_of(s, id) else { return .None }
+    let project = s.mission.store.at(at)
+    let text = project.outcome ?? ""
+    let away = project.runs_on is .Some(_)
+    if id is .Task(thread) { for t in project.tasks { if t.thread_id == thread { text = t.outcome ?? ""; away = t.runs_on is .Some(_) } } }
+    for url in zlo.mission.links.extract_urls(text) {
+        // One that the end of a shortened outcome cut in two leads nowhere, and another
+        // computer's own address is not this one's.
+        if text.ends_with(url) && zlo.client.char_count(text) + 4 >= MAX_OUTCOME { continue }
+        if away && (url.contains("://localhost") || url.contains("://127.0.0.1")) { continue }
+        return .Some((zlo.mission.links.call(url), url))
+    }
+    .None
+}
+
+/// What there is to look at itself: the first document the result hands over, else the first
+/// page it points at, else what it changed in the code.
+priv fn shown(s: zlo.State, id: zlo.mission.model.NodeId) -> str {
+    if zlo.mission.made.of(s, id) is .Some(by) { return "Open ${zlo.mission.made.short(by.files[0].name)}" }
+    if page(s, id) is .Some(x) { return "Open ${x.0}" }
+    if zlo.mission.changes.by_node(s, id) is .Some(_) { "See what changed" } else { "" }
+}
+
+/// Open that (`O`).
+pub fn look(mut s: zlo.State) -> bool {
+    let .Some(id) = telling(s) else { return false }
+    if zlo.mission.made.of(s, id) is .Some(by) { zlo.mission.made.open(mut s, by.thread, by.files[0]); return true }
+    if page(s, id) is .Some(x) { zlo.mission.desk.open_page(mut s, x.1); return true }
+    if zlo.mission.changes.by_node(s, id) is .Some(by) { zlo.mission.changes.open(mut s, by.thread, by.change); return true }
+    false
+}
+
+/// "Nothing else waits on you. Verpin and ZLO are still working."
+priv fn closing(s: zlo.State) -> Told {
+    let busy: Vec<str> = []
+    for p in s.mission.sky.planets { if p.tally.working > 0 && p.index < s.mission.store.map.profiles.len() { busy.push(s.mission.store.map.profiles[p.index].display_name.clone()) } }
+    let working = match busy.len() {
+        0 => "Nothing is running."
+        1 => "${busy[0]} is still working."
+        2 => "${busy[0]} and ${busy[1]} are still working."
+        n => "${busy[0]}, ${busy[1]} and ${zlo.mission.phrase.count(n - 2)} more are still working."
+    }
+    let left = match zlo.mission.queue.stacks(s).len() {
+        0 => "Nothing waits on you."
+        1 => "One thing still waits on you."
+        n => "${zlo.mission.phrase.capital(zlo.mission.phrase.count(n))} things still wait on you."
+    }
+    Told { lead: "That's everything.", more: .Some("$left $working") }
+}
+
+priv fn say(s: zlo.State) -> Option<Told> { if telling(s) is .Some(id) { told(s, id) } else { .Some(closing(s)) } }
+
+// ── setting it ───────────────────────────────────────────────────────────
+
+/// The lead's face: large, and smaller when it is long or the window low.
+priv fn face(s: zlo.State, words: str, width: f32) -> zlo.kit.Type {
+    let big = zlo.mission.optics.title(s.l.p)
+    if s.mission.size.1 >= zlo.mission.nova.LOW && zlo.mission.measure.lines(words, big.pt, width) <= 2 { big } else { zlo.mission.optics.lead(s.l.p) }
+}
+
+priv const LEAD_LINES: u64 = 3
+priv const MORE_LINES: u64 = 3
+
+/// How much a picture of what was made may take of the caption, and what stands between it
+/// and the words.
+priv const PICTURE_W: f32 = 340.0
+priv const PICTURE_H: f32 = 200.0
+priv const UNDER_PICTURE: f32 = 16.0
+/// A window lower than this keeps its garden instead.
+priv const ROOM_FOR_ONE: f32 = 700.0
+
+/// The result being told and the next one: their pictures are read ahead.
+pub fn ahead(s: zlo.State) -> Vec<zlo.mission.model.NodeId> {
+    let .Some(r) = s.mission.round.going else { return [] }
+    if r.over { return [] }
+    let out: Vec<zlo.mission.model.NodeId> = []
+    for i in r.at..r.stops.len() { if out.len() < 2 && r.stops[i] is .News(id) { out.push(id.clone()) } }
+    out
+}
+
+/// What the result being told made, if its picture has room here.
+priv fn pictured(s: zlo.State) -> Option<zlo.mission.made.By> {
+    if s.mission.size.1 < ROOM_FOR_ONE { return .None }
+    let .Some(id) = telling(s) else { return .None }
+    zlo.mission.made.of(s, id)
+}
+
+/// How tall the caption stands.
+pub fn height(s: zlo.State, width: f32) -> f32 {
+    let .Some(t) = say(s) else { return 0.0 }
+    let h: f32 = 0.0
+    if pictured(s) is .Some(by) { let ph = zlo.mission.pictures.height(s, by.thread, by.files, PICTURE_W, PICTURE_H); if ph > 0.0 { h += ph + UNDER_PICTURE } }
+    if !t.who.is_empty() { h += FROM_H }
+    let f = face(s, t.lead, width)
+    h += std.num.min<u64>(zlo.mission.measure.lines(t.lead, f.pt, width), LEAD_LINES).to_f32() * f.line
+    if t.more is .Some(more) {
+        let r = zlo.mission.optics.reading(s.l.p)
+        h += OVER_MORE + std.num.min<u64>(zlo.mission.measure.lines(more, r.pt, width * 0.9), MORE_LINES).to_f32() * r.line
+    }
+    h + OVER_PLATES + zlo.mission.asking.PLATE_H + zlo.mission.asking.foot_height(s, place(s))
+}
+
+/// One thing to do about it: a plate, and the key that does the same.
+struct Act { key: str, label: str, hint: str, weight: zlo.mission.asking.Weight, does: Msg }
+
+/// Whether reading `id` leaves its project with nothing open: then it can go.
+priv fn may_put_away(s: zlo.State, id: zlo.mission.model.NodeId) -> bool {
+    let .Some(at) = project_of(s, id) else { return false }
+    let p = s.mission.store.at(at)
+    if !(zlo.mission.model.project_state(p) is .CompleteUnread) { return false }
+    for t in p.tasks { if !(zlo.mission.model.task_state(t) is .Done | .Broken | .NewResult) { return false } }
+    true
+}
+
+priv fn acts(s: zlo.State) -> Vec<Act> {
+    let out: Vec<Act> = []
+    if telling(s) is .Some(id) {
+        out.push(Act { key: "mc-round-next", label: "Next", hint: "Space", weight: .Primary, does: .Next })
+        let look = shown(s, id)
+        if !look.is_empty() { out.push(Act { key: "mc-round-look", label: look, hint: "O", weight: .Plain, does: .Look }) }
+        out.push(Act { key: "mc-round-open", label: "Read it all", hint: "Enter", weight: .Plain, does: .Open })
+        out.push(Act { key: "mc-round-reply", label: "Reply", hint: "/", weight: .Quiet, does: .Reply })
+        if may_put_away(s, id) { out.push(Act { key: "mc-round-away", label: "Put away", hint: "E", weight: .Quiet, does: .PutAway }) }
+        return out
+    }
+    let n = done_with(s).len()
+    if n > 0 { out.push(Act { key: "mc-round-away", label: if n == 1 { "Put away the one you read" } else { "Put away the ${zlo.mission.phrase.count(n)} you read" }, hint: "E", weight: .Primary, does: .PutAway }) }
+    out.push(Act { key: "mc-round-done", label: "Done", hint: "Space", weight: if n > 0 { .Quiet } else { .Plain }, does: .Next })
+    out
+}
+
+/// The caption, top line first, into a column centred on the page.
+pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, width: f32) {
+    let .Some(t) = say(s) else { return }
+    let p = s.l.p
+    let at = if telling(s) is .Some(id) { id.key() } else { "end" }
+    if pictured(s) is .Some(by) {
+        if zlo.mission.pictures.height(s, by.thread, by.files, PICTURE_W, PICTURE_H) > 0.0 {
+            zlo.mission.pictures.view(s, mut v, "mc-round-picture-$at", by.thread, by.files, PICTURE_W, PICTURE_H)
+            zlo.kit.gap_h(mut v, "under-picture", UNDER_PICTURE)
+        }
+    }
+    if !t.who.is_empty() { zlo.mission.asking.heading(s, mut v, "mc-round-from-$at", t.who, t.about, width) }
+    let f = face(s, t.lead, width).tint(if t.silent { p.muted } else { p.text }).centered()
+    v.row("mc-round-$at", ui.Box { style: v.style(zlo.mission.nova.rise(s.l)), w: .Hug, h: .Hug }) { mut v => let _ = zlo.kit.told(mut v, s.l, "t", t.lead, f, zlo.mission.measure.balanced(t.lead, f.pt, width), LEAD_LINES.to_u32()) }
+    if t.more is .Some(more) {
+        let r = zlo.mission.optics.reading(p).tint(p.muted).centered()
+        zlo.kit.gap_h(mut v, "over-more", OVER_MORE)
+        v.row("mc-round-more-$at", ui.Box { style: v.style(zlo.mission.nova.rise(s.l)), w: .Hug, h: .Hug }) { mut v => let _ = zlo.kit.told(mut v, s.l, "t", more, r, zlo.mission.measure.balanced(more, r.pt, width * 0.9), MORE_LINES.to_u32()) }
+    }
+    zlo.kit.gap_h(mut v, "over-plates", OVER_PLATES)
+    v.row(if at == "end" { "mc-round-end" } else { "mc-round-acts" }, ui.Box { style: v.style(zlo.mission.nova.rise(s.l)), w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        for a in acts(s) { zlo.mission.asking.plate(s, mut v, a.key, .None, a.label, .None, a.weight, p.bg, width, .Some(msg(a.does)), "", false, false, false, a.hint) }
+    }
+    zlo.mission.asking.foot(s, mut v, place(s))
+}
+
+/// Whether the round has the keys: nothing lies over it.
+pub fn hears(s: zlo.State) -> bool { going(s) && !zlo.mission.queue.folded(s) && !zlo.mission.talk.showing(s) && !s.mission.bar.commanding() }
+
+/// The person went somewhere by hand: the round is not dragged along.
+pub fn dropped(mut s: zlo.State) {
+    s.mission.round.going = .None
+    zlo.mission.bar.put_answer_away(mut s)
+}

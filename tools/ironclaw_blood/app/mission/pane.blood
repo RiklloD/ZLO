@@ -1,0 +1,248 @@
+/// The right panel: one pane of glass over the garden, and the few pieces everything on it is
+/// made of. What it shows is a document being read (`reader.blood`), else the sheet of what is
+/// open (`sheet.blood`), else a planet's settled work (`ledger.blood`), else, on the first
+/// day, setting ZLO up (`setup.blood`).
+///
+/// The pane itself slides in from the window's edge and stays while what it shows changes:
+/// only the words change, and the glass takes their height.
+namespace zlo.mission.pane
+
+/// The column the type hangs from.
+pub const GUTTER: f32 = 26.0
+/// Between the pane and the window's edges.
+pub const MARGIN: f32 = 10.0
+/// How much a pressed word's wash hangs past its letters.
+pub const WORD_PAD: f32 = 9.0
+/// Below this width of the window the pane covers the garden.
+pub const NARROW_W: f32 = 860.0
+
+pub struct Part {
+    /// Where the pointer last was on the pane, to tell a move of the person's from the pane
+    /// changing under a resting one.
+    pub pointer: Option<(f32, f32)> = .None
+}
+
+pub enum Msg {
+    Close
+    Moved { x: f32, y: f32 }
+    /// A step of where the subject sits.
+    ToProfile { id: str }
+    ToProject { id: str }
+}
+
+priv fn msg(move m: Msg) -> zlo.Msg { .Mission(.Pane(move m)) }
+
+pub fn on(mut s: zlo.State, move m: Msg) {
+    match move m {
+        .Close => {
+            if !zlo.mission.reader.close(mut s) && !zlo.mission.sheet.close(mut s) { let _ = zlo.mission.ledger.close(mut s) }
+            zlo.mission.round.resume(mut s)
+        }
+        .Moved { x, y } => {
+            // A resting pointer is told again when what is under it changes, such as by the
+            // answer coming in: that is nobody's move.
+            let was = s.mission.pane.pointer
+            s.mission.pane.pointer = .Some((x, y))
+            if was is .Some(at) && (at.0 != x || at.1 != y) { zlo.mission.sheet.beheld(mut s) }
+        }
+        .ToProfile { id } => { zlo.mission.close_panels(mut s); zlo.mission.focus_profile(mut s, id) }
+        .ToProject { id } => zlo.mission.open_node(mut s, .Project(id))
+    }
+}
+
+/// A narrow window: the pane covers the garden.
+pub fn covers(s: zlo.State) -> bool { s.mission.size.0 < NARROW_W }
+
+/// The whole conversation stands on it, over the garden.
+pub fn is_full(s: zlo.State) -> bool { zlo.mission.sheet.full(s) && !zlo.mission.reader.shown(s) }
+
+/// The pane's width: beside the garden, or all of it in a narrow window and for a whole
+/// conversation.
+pub fn width(s: zlo.State) -> f32 {
+    let w = s.mission.size.0
+    if covers(s) { w } else if is_full(s) { w - 2.0 * MARGIN } else { beside(s) }
+}
+
+/// Its width while the garden stands beside it.
+priv fn beside(s: zlo.State) -> f32 {
+    let w = s.mission.size.0
+    if zlo.mission.setup.in_front(s) { std.num.clamp<f32>(w * 0.5, 468.0, 580.0) }
+    else if zlo.mission.reader.shown(s) {
+        // Columns stand side by side; a page is read at a page's width.
+        if zlo.mission.reader.wide(s) { std.num.clamp<f32>(w * 0.6, 440.0, 960.0) } else { std.num.clamp<f32>(w * 0.48, 440.0, 700.0) }
+    } else { std.num.clamp<f32>(w * 0.355, 400.0, 540.0) }
+}
+
+/// Whether anything is on the right.
+pub fn open(s: zlo.State) -> bool { zlo.mission.reader.shown(s) || zlo.mission.sheet.shown(s) || zlo.mission.ledger.shown(s) || zlo.mission.setup.here(s) }
+
+/// The room the pane takes from the garden's right. Behind a whole conversation the garden
+/// stays as it stood beside the sheet, so it is as it was left when that narrows again.
+pub fn room(s: zlo.State) -> f32 { if open(s) && !covers(s) { beside(s) + MARGIN } else { 0.0 } }
+
+/// Whether the history is what stands on the pane.
+pub fn history(s: zlo.State) -> bool { zlo.mission.ledger.shown(s) && !zlo.mission.sheet.shown(s) && !zlo.mission.reader.shown(s) }
+
+/// The title bar's other toggle: the history comes, or goes. It is that of the planet the
+/// person is at, and everybody's when they are at none.
+pub fn toggle_history(mut s: zlo.State) {
+    if history(s) { let _ = zlo.mission.ledger.close(mut s) }
+    else if zlo.mission.ledger.shown(s) {
+        // Behind what was opened from it.
+        let _ = zlo.mission.reader.close(mut s)
+        let _ = zlo.mission.sheet.close(mut s)
+    } else {
+        let at = s.mission.focus.clone()
+        zlo.mission.ledger.open(mut s, at)
+    }
+}
+
+/// How high the pane may stand.
+pub fn tallest(s: zlo.State) -> f32 { if covers(s) { s.mission.size.1 } else { s.mission.size.1 - 2.0 * MARGIN } }
+
+/// What the pane is made of, under the words on it.
+pub fn paper(s: zlo.State) -> ui.Color { zlo.mission.optics.glass_ink(s.l.p) }
+
+/// Draws the pane over the garden, which is `w` by `h`.
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, page_w: f32, page_h: f32) {
+    let _ = page_h
+    let p = s.l.p
+    let there = open(s)
+    let cover = covers(s)
+    let come = if s.l.reduced { if there { 1.0 } else { 0.0 } } else { v.spring("mc-pane-in", if there { 1.0 } else { 0.0 }, ui.motion.SETTLE) }
+    if come < 0.002 { return }
+    let w = if there { width(s) } else { beside(s) }
+    let margin = if cover { 0.0 } else { MARGIN }
+    let tall = tallest(s)
+    let wide = if s.l.reduced { w } else { v.spring("mc-pane-w", w, ui.motion.SETTLE) }
+    let left = page_w - margin - wide + (1.0 - come) * (w + 40.0)
+    v.col("mc-pane-at", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top: margin } }) { mut v =>
+        let ink = paper(s)
+        let edge = if p.light { zlo.kit.tint(ink, zlo.kit.rgb(0x4a4238), 0.16) } else { zlo.kit.tint(ink, zlo.kit.rgb(0xffe9cc), 0.10) }
+        let st = v.style(ui.Style {
+            bg: .Some(ink), border_w: 1.0, border: .Some(edge), radius: if cover { 0.0 } else { zlo.mission.optics.PANEL_RADIUS }, corners: .Squircle
+            shadow_blur: 70.0, shadow_dy: 28.0, shadow_alpha: if p.light { 0.20 } else { 0.55 }, clip_children: true
+        })
+        v.col("mc-pane", ui.Box { style: st, w: .Fixed { pt: wide }, h: if there && stands_tall(s) { .Fixed { pt: tall } } else { .Hug }, max_h: tall }) { mut v =>
+            if there { face(s, mut v, w, tall) } else { zlo.kit.gap_h(mut v, "gone", tall) }
+        }
+        // The garden under it hears nothing that happens on the pane; lists on it scroll first.
+        v.on_input { move e => match e.kind {
+            .Down { .. } | .Wheel { .. } => .Take
+            .Move => .Send(msg(.Moved { x: e.rect.x + e.x, y: e.rect.y + e.y }))
+            _ => .Pass
+        } }
+    }
+}
+
+/// It stands as high as the window lets it, else as high as its words.
+priv fn stands_tall(s: zlo.State) -> bool {
+    if covers(s) || is_full(s) { return true }
+    if s.mission.reader.open is .Some(r) { return r.page is .Read { .. } | .Change { .. } }
+    if s.mission.sheet.open is .Some(x) { return x.work }
+    if s.mission.ledger.open is .Some(_) { return true }
+    false
+}
+
+priv fn face(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, tall: f32) {
+    if s.mission.reader.open is .Some(r) { zlo.mission.reader.view(s, mut v, r, w, tall) }
+    else if s.mission.sheet.open is .Some(x) { zlo.mission.sheet.view(s, mut v, x, w, tall) }
+    else if s.mission.ledger.open is .Some(x) { zlo.mission.ledger.view(s, mut v, x, w, tall) }
+    else { zlo.mission.setup.draw(s, mut v, w, tall) }
+}
+
+// ── the pieces ───────────────────────────────────────────────────────────
+
+/// A quiet word that does something.
+pub struct Word { pub key: str, pub label: str, pub send: zlo.Msg, pub tip: str = "" }
+
+/// How wide a word's press is.
+pub fn word_width(s: zlo.State, mut v: ui.View<zlo.Msg>, label: str) -> f32 { std.f32.ceil(v.measure_text(label, s.l.font(zlo.mission.optics.word(s.l.p)))) + 1.0 + 2.0 * WORD_PAD }
+
+pub fn word(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Word, on: ui.Color, plate: bool = false) {
+    let p = s.l.p
+    let w = word_width(s, mut v, x.label) + if plate { 14.0 } else { 0.0 }
+    let wash = zlo.mission.optics.wash(p).on(on)
+    v.stack(x.key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: if plate { 38.0 } else { 28.0 } } }) { mut v =>
+        v.button_box("hit", x.label, .Fill, .Fill, v.style(ui.Style {
+            bg: .Some(if plate { wash } else { ui.Color.clear() }), hover_bg: .Some(if plate { zlo.mission.optics.wash_hover(p).on(on) } else { wash }), pressed_bg: .Some(zlo.mission.optics.wash_hover(p).on(on))
+            radius: zlo.mission.optics.CONTROL_RADIUS, corners: .Squircle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit")
+        }), x.send.clone())
+        zlo.kit.tip(mut v, x.tip)
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => zlo.kit.line(mut v, s.l, "t", x.label, zlo.mission.optics.word(p).tint(p.muted).lit(p.text)) }
+        v.decorative()
+    }
+}
+
+/// Words side by side, the last `right` of them at the row's end; they hang by their pad.
+pub fn words(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, all: [Word], right: u64, w: f32, on: ui.Color) {
+    v.row(key, ui.Box { w: .Fixed { pt: w + 2.0 * WORD_PAD }, h: .Hug, align: .Center }) { mut v =>
+        for i in 0..all.len() {
+            if i + right == all.len() { zlo.kit.push(mut v, "between") }
+            word(s, mut v, all[i], on)
+        }
+    }
+}
+
+/// A small round control with a sign on it.
+pub fn sign_button(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, sign: str, label: str, on: ui.Color, move send: zlo.Msg) {
+    let p = s.l.p
+    v.stack(key, ui.Box.fixed(28.0, 28.0)) { mut v =>
+        let wash = zlo.mission.optics.wash(p).on(on)
+        v.button_box("hit", label, .Fill, .Fill, v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(wash), pressed_bg: .Some(wash), corners: .Circle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit") }), move send)
+        zlo.kit.tip(mut v, label)
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => zlo.kit.icon(mut v, "i", sign, 16.0, p.muted, .Some(p.text)) }
+        v.decorative()
+    }
+}
+
+/// A profile's planet, small, as the garden shows it.
+pub fn ball(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, profile_id: str, d: f32) {
+    let (hue, much) = zlo.mission.optics.profile_hue(zlo.mission.profile_name(s, profile_id) ?? "")
+    let tint = zlo.mission.optics.tint(hue, much)
+    let st = v.style(ui.Style { gradient: .Some(ui.Gradient { from: zlo.kit.mix(tint, zlo.kit.WHITE, 0.22), to: zlo.kit.mix(tint, zlo.kit.BLACK, 0.42), vertical: true }), corners: .Circle })
+    v.rect(key, ui.Box { style: st, w: .Fixed { pt: d }, h: .Fixed { pt: d } })
+    v.decorative()
+}
+
+/// Where a pane's subject sits.
+pub struct Place { pub profile_id: str, pub project: Option<(str, str)> = .None }
+
+priv fn step(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, label: str, ball_of: str, w: f32, move send: zlo.Msg) {
+    let p = s.l.p
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 28.0 } }) { mut v =>
+        let clear = ui.Color.clear()
+        v.button_box("hit", "Go to $label", .Fill, .Fill, v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), radius: 6.0, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit") }), move send)
+        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            if !ball_of.is_empty() { ball(s, mut v, "ball", ball_of, 12.0) }
+            zlo.kit.line_fill(mut v, s.l, "t", label, zlo.mission.optics.word(p).tint(p.muted).lit(p.text))
+        }
+        v.decorative()
+    }
+}
+
+/// A pane's first line: where it is, each step the way there, then the way out. `w` is the
+/// room between the gutters.
+pub fn head(s: zlo.State, mut v: ui.View<zlo.Msg>, at: Option<Place>, w: f32, on: ui.Color, close_key: str) {
+    let p = s.l.p
+    v.row("mc-pane-head", ui.Box { w: .Fixed { pt: w + 8.0 }, h: .Fixed { pt: 28.0 }, gap: 8.0, align: .Center }) { mut v =>
+        if at is .Some(place) {
+            let f = s.l.font(zlo.mission.optics.word(p))
+            let name = zlo.mission.profile_name(s, place.profile_id) ?? ""
+            let room = w - 28.0 - 12.0
+            let nw = std.num.min<f32>(std.f32.ceil(v.measure_text(name, f)) + 21.0, room * if place.project is .Some(_) { 0.5 } else { 1.0 })
+            step(s, mut v, "mc-place-profile", name, place.profile_id, nw, msg(.ToProfile { id: place.profile_id.clone() }))
+            if place.project is .Some(under) {
+                let (id, title) = under
+                zlo.kit.line(mut v, s.l, "slash", "/", zlo.mission.optics.line(p).tint(zlo.kit.tint(on, p.faint, 0.7)))
+                let tw = std.num.min<f32>(std.f32.ceil(v.measure_text(title, f)) + 1.0, room - nw - 24.0)
+                step(s, mut v, "mc-place-project", title, "", tw, msg(.ToProject { id: id.clone() }))
+            }
+        }
+        zlo.kit.push(mut v, "room")
+        close(s, mut v, close_key, on)
+    }
+}
+
+/// The way out, at every pane's top right.
+pub fn close(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, on: ui.Color) { sign_button(s, mut v, key, zlo.kit.glyphs.CLOSE, "Close  Esc", on, msg(.Close)) }

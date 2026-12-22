@@ -1,0 +1,47 @@
+/// The web addresses in what an agent wrote, and what a page is called on a button.
+namespace zlo.mission.links
+
+priv fn ends_url(b: u8) -> bool { b == ' ' || b == '\n' || b == '\t' || b == '\r' || b == '"' || b == '\'' || b == '<' || b == '>' || b == '`' }
+
+/// The `http://` and `https://` addresses in `text`, first to last.
+pub fn extract_urls(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < text.len() {
+        let a = text.find_from("https://", i) ?? std.u64.MAX
+        let b = text.find_from("http://", i) ?? std.u64.MAX
+        let start = std.num.min<u64>(a, b)
+        if start == std.u64.MAX { break }
+        let end = start
+        while end < text.len() && !ends_url(text.byte(end)) { end += 1 }
+        let stop = end
+        while stop > start && ".,;:!?)]}".contains(std.text.from_scalar(text.byte(stop - 1).to_u32())) { stop -= 1 }
+        let url = text[start..stop].clone()
+        if url.len() > "https://x".len() && !host(url).is_empty() { out.push(url) }
+        i = std.num.max<u64>(end, start + 1)
+    }
+    out
+}
+
+/// `https://www.x.dev/a/b` as "x.dev"; nothing for an address without one.
+pub fn host(url: str) -> str {
+    let at = url.find("://") catch { std.NotFound => return "" }
+    let rest = url[at + 3..].clone()
+    for end in ["/", "?", "#"] { rest = rest[0..rest.find(end) ?? rest.len()].clone() }
+    let who = rest.rfind("@") ?? std.u64.MAX
+    if who != std.u64.MAX { rest = rest[who + 1..].clone() }
+    if rest.starts_with("www.") { rest[4..].clone() } else { rest }
+}
+
+/// What a button calls the page: "PR 41", "issue 7", "the commit", its site, or "the page".
+pub fn call(url: str) -> str {
+    let site = host(url)
+    let at = url.find("://") ?? 0
+    let parts: Vec<str> = []
+    let first = true
+    for x in url[at + 3..].split("/") { if first { first = false } else if !x.is_empty() { parts.push(x) } }
+    if site == "github.com" && parts.len() >= 4 && parts[2] == "pull" { return "PR ${parts[3]}" }
+    if site == "github.com" && parts.len() >= 4 && parts[2] == "issues" { return "issue ${parts[3]}" }
+    if site == "github.com" && parts.len() >= 3 && parts[2] == "commit" { return "the commit" }
+    if zlo.client.char_count(site) > 26 { "the page" } else { site }
+}

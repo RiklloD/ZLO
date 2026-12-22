@@ -26,6 +26,11 @@ pub struct Held {
     pub at: (u64, u64)
 }
 
+pub struct Part {
+    /// The decision answered a moment ago, still in view with its answer lit.
+    pub held: Option<Held> = .None
+}
+
 pub enum Msg {
     Take { answer: zlo.mission.queue.Answer }
     /// The writing line opens under the question.
@@ -49,17 +54,32 @@ pub fn on(mut s: zlo.State, move m: Msg) {
     match move m {
         .Take { answer } => take(mut s, answer)
         .Write { source_ref } => write(mut s, source_ref)
-        .Open { source_ref } => if zlo.mission.queue.find(s, source_ref) is .Some(item) { zlo.mission.go_to_attention(mut s, item) }
+        .Open { source_ref } => zlo.mission.go_to_attention(mut s, source_ref)
         .Through { source_ref } => zlo.mission.queue.step_through(mut s, source_ref)
         .Start => zlo.mission.queue.confirm_start(mut s)
         .NotNow => s.mission.queue.confirm = .None
         .Turn { forward } => if !zlo.mission.round.step(mut s, forward) { let _ = zlo.mission.queue.step(mut s, forward) }
         .CatchUp => { let _ = zlo.mission.round.next(mut s) }
         .Settle => {
-            s.mission.queue.held = .None
+            s.mission.asking.held = .None
             zlo.mission.round.tidy(mut s)
         }
     }
+}
+
+pub enum Job { None }
+
+/// On a worker; this part has nothing that takes time.
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
+    let _ = c
+    let _ = cancel
+    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+}
+
+/// Nothing to look after between two turns: the answered question leaves by its own timer.
+pub fn poll(mut s: zlo.State) -> bool {
+    let _ = s.page
+    false
 }
 
 /// What is up: a question, its answers, and which of them was taken.
@@ -75,11 +95,11 @@ struct Up {
 /// The question being answered in words. It stays up while that is written, whatever else
 /// comes to wait.
 priv fn up_to_write(s: zlo.State) -> Option<Up> {
-    let .Some(item) = zlo.mission.queue.writing(s) else { return .None }
+    let .Some(source_ref) = zlo.mission.queue.writing(s) else { return .None }
     let all = zlo.mission.queue.stacks(s)
     for i in 0..all.len() {
         for a in all[i] {
-            if a.source_ref == item.source_ref {
+            if a.source_ref == source_ref {
                 return .Some(Up {
                     answers: zlo.mission.queue.answers(s, all[i]), signal: .Decision(all[i].clone()), at: zlo.mission.round.place(s) ?? (i, all.len())
                 })
@@ -90,7 +110,7 @@ priv fn up_to_write(s: zlo.State) -> Option<Up> {
 }
 
 fn up(s: zlo.State) -> Option<Up> {
-    if s.mission.queue.held is .Some(h) {
+    if s.mission.asking.held is .Some(h) {
         return .Some(Up { signal: h.signal.clone(), answers: h.answers.clone(), taken: .Some(h.taken.clone()), words: h.words.clone(), at: h.at })
     }
     let all = zlo.mission.queue.asked(s)
@@ -102,10 +122,10 @@ fn up(s: zlo.State) -> Option<Up> {
 }
 
 /// Whether Nova has something to ask here.
-pub fn asking(s: zlo.State) -> bool { s.mission.queue.held is .Some(_) || zlo.mission.queue.spotlight(s) is .Some(_) }
+pub fn asking(s: zlo.State) -> bool { s.mission.asking.held is .Some(_) || zlo.mission.queue.spotlit(s) is .Some(_) }
 
 priv fn hold(mut s: zlo.State, was: Up, taken: str, move words: Option<str>) {
-    s.mission.queue.held = .Some(Held { signal: was.signal.clone(), answers: was.answers.clone(), taken: taken.clone(), words, at: was.at })
+    s.mission.asking.held = .Some(Held { signal: was.signal.clone(), answers: was.answers.clone(), taken: taken.clone(), words, at: was.at })
     // A scene keeps the answered question as it is.
     if !s.fixture { s.later("mission-asked", HOLD_MS, msg(.Settle)) }
 }
@@ -176,7 +196,7 @@ pub fn change(s: zlo.State, stack: [zlo.client.mission.AttentionItem]) -> Option
     if stack[0].approval is .Some(ask) { ask.change.clone() } else { .None }
 }
 
-priv fn low(s: zlo.State) -> bool { s.mission.size.h < zlo.mission.nova.LOW }
+priv fn low(s: zlo.State) -> bool { s.mission.size.1 < zlo.mission.nova.LOW }
 
 /// The same under the question, and how many lines of it there is room for.
 priv fn slip(s: zlo.State, x: Up) -> Option<(str, u64)> {
@@ -223,7 +243,7 @@ priv fn why(s: zlo.State, x: Up, width: f32) -> Option<Told> {
             if stack.is_empty() { return .None }
             if unseen(s, stack) is .Some(each) { return .Some(commands(s.l, each, width)) }
             let late = ""
-            for a in stack { if zlo.mission.queue.nudging(a) { late = "This has waited ${zlo.mission.words.span(stack[0].raised_at, s.mission.now_ms(s))}." } }
+            for a in stack { if zlo.mission.queue.nudging(a) { late = "This has waited ${zlo.mission.words.span(stack[0].raised_at, s.wall_ms)}." } }
             let said = stack[0].why ?? ""
             if said.is_empty() && late.is_empty() { return .None }
             if said.is_empty() { late } else if late.is_empty() { said } else { "$said $late" }
@@ -310,7 +330,7 @@ pub fn foot(s: zlo.State, mut v: ui.View<zlo.Msg>, at: Option<(u64, u64)>) {
 
 /// One answer as a plate on `on`: its number, its words, and with `about` what it would mean.
 /// The open sheet and Nova offer the same ones. `wide` fills the row it stands in.
-pub fn plate(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, n: Option<u64>, label: str, about: Option<str>, weight: Weight, on: ui.Color, max: f32, send: Option<zlo.Msg>, help: str = "", wide: bool = false, check: bool = false, dim: bool = false) {
+pub fn plate(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, n: Option<u64>, label: str, about: Option<str>, weight: Weight, on: ui.Color, max: f32, send: Option<zlo.Msg>, help: str = "", wide: bool = false, check: bool = false, dim: bool = false, hint: str = "") {
     let p = s.l.p
     let clear = ui.Color.clear()
     let (fill, over, ink, quiet) = match weight {
@@ -322,7 +342,8 @@ pub fn plate(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, n: Option<u64>, la
     let mark: str = if n is .Some(k) { "$k" } else { "" }
     let small = zlo.kit.Type { line: 19.0, ..zlo.mission.optics.small(s.l.p) }.tint(quiet)
     let lead: f32 = if mark.is_empty() { 0.0 } else { std.f32.ceil(v.measure_text(mark, s.l.font(small))) + 9.0 }
-    let tail: f32 = if check { 22.0 } else { 0.0 }
+    let after = zlo.mission.optics.small(p).tint(if weight is .Primary { zlo.kit.tint(p.text, p.bg, 0.55) } else { p.faint })
+    let tail: f32 = if check { 22.0 } else if hint.is_empty() { 0.0 } else { std.f32.ceil(v.measure_text(hint, s.l.font(after))) + 10.0 }
     let natural = std.f32.ceil(v.measure_text(label, s.l.font(t))) + 1.0
     let label_w = if wide { max - 28.0 - lead - tail } else { std.num.min<f32>(natural, max - 28.0 - lead - tail) }
     let w = label_w + 28.0 + lead + tail
@@ -346,6 +367,7 @@ pub fn plate(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, n: Option<u64>, la
                 zlo.kit.line_fill(mut v, s.l, "label", label, t)
                 if about is .Some(_) { said.draw(mut v, s.l, "about") }
             }
+            if !hint.is_empty() { zlo.kit.line(mut v, s.l, "hint", hint, after) }
             if check { zlo.kit.icon(mut v, "check", zlo.kit.glyphs.CHECK, 13.0, p.bg) }
         }
         v.decorative()

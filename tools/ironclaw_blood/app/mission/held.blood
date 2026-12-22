@@ -30,6 +30,15 @@ pub struct Part {
 
 pub enum Msg { TakeBack { id: str } }
 
+pub enum Job { None }
+
+/// On a worker; this part has nothing that takes time.
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
+    let _ = c
+    let _ = cancel
+    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+}
+
 pub fn on(mut s: zlo.State, move m: Msg) { match move m { .TakeBack { id } => take_back(mut s, id) } }
 
 pub fn all(s: zlo.State) -> Vec<Held> { s.prefs.mission_held.read<Vec<Held>>() ?? [] }
@@ -40,11 +49,11 @@ fn keep_all(mut s: zlo.State, held: Vec<Held>) {
     if !s.fixture { s.save_prefs(before) }
 }
 
-/// The computer `thread` is on, by name, when it is away and words for it can wait here.
-pub fn waits_for(s: zlo.State, thread: str) -> Option<str> {
-    let .Some(key) = zlo.mission.live.runs_on(s, thread) else { return .None }
-    if zlo.mission.live.reaches(s, thread) { return .None }
-    zlo.mission.live.label(s, key)
+/// The computer `thread` is on, by name, when it is away and words for it can wait here; empty
+/// when it can be told now.
+pub fn waits_for(s: zlo.State, thread: str) -> str {
+    let key = zlo.mission.live.runs_on(s, thread)
+    if key.is_empty() || zlo.mission.live.reaches(s, thread) { "" } else { zlo.mission.live.label(s, key) }
 }
 
 /// How many messages, and how many new projects, wait for `computer`.
@@ -62,7 +71,8 @@ priv fn has(held: [Held], id: str) -> bool {
 /// Keeps `text` for `thread` until its computer is back. Kept already, it stays where it is
 /// in line.
 pub fn keep(mut s: zlo.State, id: str, thread: str, text: str) {
-    let .Some(computer) = zlo.mission.live.runs_on(s, thread) else { return }
+    let computer = zlo.mission.live.runs_on(s, thread)
+    if computer.is_empty() { return }
     let held = all(s)
     if has(held, id) { return }
     held.push(Held { id: id.clone(), computer, thread: thread.clone(), text: text.clone() })
@@ -86,7 +96,7 @@ pub fn leave_start(mut s: zlo.State, revision: u64, directive: zlo.client.missio
     let .Some(start) = directive.pending_start else { return }
     let .Some(computer) = start.computer else { return }
     // The agents reach it over a link of their own; this app does not.
-    if zlo.mission.live.label(s, computer) is .None {
+    if zlo.mission.live.label(s, computer).is_empty() {
         zlo.mission.notice(mut s, "“${start.goal ?? start.prompt}” could not wait here: this app has no link to that computer.")
         return
     }
@@ -95,7 +105,7 @@ pub fn leave_start(mut s: zlo.State, revision: u64, directive: zlo.client.missio
         client_action_id: .Some(same_id(revision, start.profile_id, start.prompt))
     })
     // It came back in the meantime.
-    if zlo.mission.live.answers(s, computer) { go_out(mut s, .Some(computer.clone())) }
+    if zlo.mission.live.is_there(s, computer) { go_out(mut s, computer) }
 }
 
 /// Words Nova was asked to leave for a project whose computer is away. Every open app hears
@@ -162,16 +172,15 @@ fn siphash(bytes: [u8]) -> u64 {
 
 /// `who` answers: the first message that waits for it goes out, and the next one when that
 /// arrived.
-pub fn go_out(mut s: zlo.State, who: Option<str>) {
-    let .Some(computer) = who else { return }
-    if s.mission.held.going is .Some(_) { return }
+pub fn go_out(mut s: zlo.State, computer: str) {
+    if computer.is_empty() || s.mission.held.going is .Some(_) { return }
     for h in all(s) {
         if h.computer != computer { continue }
         s.mission.held.going = .Some(h.id.clone())
         if h.start is .Some(start) {
             zlo.mission.began(mut s, start.profile_id, start.goal)
             zlo.mission.live.send(mut s, .Start {
-                on: who.clone()
+                on: computer.clone()
                 start: zlo.client.mission.MissionStartRequest {
                     profile_id: start.profile_id.clone(), prompt: h.text.clone(), goal: .Some(start.goal.clone()), origin: start.origin, confirmed: true
                     client_action_id: .Some(h.id.clone())
@@ -179,7 +188,7 @@ pub fn go_out(mut s: zlo.State, who: Option<str>) {
             })
         } else {
             // Settled meanwhile, it is on no map: this says where it is.
-            zlo.mission.live.remember(mut s, who, [h.thread.clone()])
+            zlo.mission.live.remember(mut s, computer, [h.thread.clone()])
             zlo.mission.live.send(mut s, .Message { id: h.id.clone(), thread_id: h.thread.clone(), text: h.text.clone() })
         }
         return
@@ -188,7 +197,7 @@ pub fn go_out(mut s: zlo.State, who: Option<str>) {
 
 /// What became of message `id`: with its computer (true), refused (false), or still
 /// unanswered (none), when it waits on.
-pub fn went(mut s: zlo.State, who: Option<str>, id: str, arrived: Option<bool>) {
+pub fn went(mut s: zlo.State, who: str, id: str, arrived: Option<bool>) {
     if s.mission.held.going == .Some(id.clone()) { s.mission.held.going = .None }
     let held = all(s)
     if arrived is .None || !has(held, id) { return }
@@ -205,12 +214,17 @@ fn take_back(mut s: zlo.State, id: str) {
     let one = held.remove(at) catch { std.NotFound { .. } => return }
     keep_all(mut s, held)
     if one.start is .Some(start) {
-        zlo.mission.bar.take_up(mut s, start.profile_id, .Some(one.computer.clone()), one.text)
+        zlo.mission.bar.take_up(mut s, start.profile_id, one.computer, one.text)
         return
     }
     let written = s.mission.sheet.reply.text.trim()
     s.mission.sheet.reply.set(if written.is_empty() { one.text.clone() } else { "${one.text}\n\n$written" })
     zlo.mission.sheet.focus_field(mut s)
+}
+
+fn named(s: zlo.State, key: str) -> str {
+    let name = zlo.mission.live.label(s, key)
+    if name.is_empty() { "its computer" } else { name }
 }
 
 /// What waits for `thread`'s computer, on its sheet, `w` wide on `on`.
@@ -219,8 +233,7 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32, on: ui.C
     let mine = all(s)
     mine.retain { h => h.thread == thread }
     if mine.is_empty() { return }
-    let name = "its computer"
-    if zlo.mission.live.runs_on(s, thread) is .Some(key) { name = zlo.mission.live.label(s, key) ?? name }
+    let name = named(s, zlo.mission.live.runs_on(s, thread))
     v.col("mc-held", ui.Box { w: .Fill, h: .Hug, gap: 16.0 }) { mut v =>
         for h in mine {
             let going = s.mission.held.going == .Some(h.id.clone())
@@ -245,7 +258,7 @@ pub fn starts(s: zlo.State) -> Vec<Later> {
     for h in all(s) {
         if h.start is .Some(start) {
             let going = s.mission.held.going == .Some(h.id.clone())
-            let name = zlo.mission.live.label(s, h.computer) ?? "its computer"
+            let name = named(s, h.computer)
             out.push(Later {
                 id: h.id.clone(), profile_id: start.profile_id.clone(), goal: start.goal.clone(), profile: zlo.mission.profile_name(s, start.profile_id) ?? ""
                 when: if going { "Starting now" } else { "When $name is back" }, going
