@@ -690,7 +690,7 @@ fn message_entries(s: &State, query: &str) -> Vec<Entry> {
                     thread_id: hit.thread_id.clone(),
                     message_id: hit.message_id.clone(),
                 },
-                icon: &icons::FILE_TEXT,
+                icon: &icons::MESSAGES_SQUARE,
                 title: hit.snippet.clone(),
                 hint: hint.clone(),
                 hit: Some(hit.clone()),

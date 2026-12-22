@@ -314,9 +314,20 @@ fn classify(raw: &str) -> Line<'_> {
 fn plain(line: &str) -> String {
     // What the gateway takes out of a path of its own computer.
     let line = unlinked(&line.replace("[REDACTED_HOST_PATH]", "…"));
+    let line = named(&line).replace("/workspace/", "");
     let bare: String = line.chars().filter(|c| !matches!(c, '*' | '`')).collect();
     let words = bare.split_whitespace().map(address);
     words.collect::<Vec<_>>().join(" ")
+}
+
+/// A path in backticks as the name it ends in, which may hold spaces.
+fn named(line: &str) -> String {
+    let parts = line.split('`').enumerate().map(|(i, part)| {
+        let path = i % 2 == 1 && (part.starts_with('/') || part.starts_with("~/"));
+        let name = part.rsplit('/').next().filter(|n| path && n.contains('.'));
+        name.unwrap_or(part)
+    });
+    parts.collect::<Vec<_>>().join("`")
 }
 
 /// `[words](where)` as its words.
@@ -515,6 +526,14 @@ mod tests {
             (
                 "It is in `/home/me/work/site/notes.md`, and in ~/notes.",
                 "It is in notes.md, and in ~/notes.",
+            ),
+            (
+                "In `/workspace/Garden report.md` and `~/My talks/May.pdf`.",
+                "In Garden report.md and May.pdf.",
+            ),
+            (
+                "Saved to /workspace/plan.md, `a/b` stays.",
+                "Saved to plan.md, a/b stays.",
             ),
             (
                 "The path `[REDACTED_HOST_PATH]` is a folder.",
