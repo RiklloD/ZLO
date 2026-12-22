@@ -385,7 +385,7 @@ fn provider_not_configured_failure(
                 "The {extension} isn't connected: it needs several credentials at once, and a \
                  sign-in prompt can ask for only one, so none can be offered here. Tell the user \
                  to add the extension's credentials together on its setup page in Settings → \
-                 Extensions, then try again. {RETRY_FAILS}"
+                 Plugins (Extensions in the browser), then try again. {RETRY_FAILS}"
             ),
             "extension needs several credentials, which a sign-in prompt cannot ask for together",
         ),

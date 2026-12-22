@@ -708,7 +708,7 @@ fn with_toolless_hosted_mcp_guidance(
         .map_or("This extension", |package_ref| package_ref.id.as_str());
     let guidance = format!(
         "{extension} is installed, but its server is offering no tools right now, so there is \
-         nothing to call yet. Tell the user to reconnect it in Settings → Plugins (Extensions in the browser) (or check \
+         nothing to call yet. Tell the user to reconnect it in Settings → Plugins (or check \
          that the server is up), then try again; searching again or reinstalling will not change \
          this."
     );

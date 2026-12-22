@@ -584,8 +584,8 @@ async fn builtin_trigger_create_rejects_blank_name_or_goal_before_persistence() 
                 "execution_contract": trigger_execution_contract(" "),
                 "schedule": { "kind": "cron", "expression": "0 8 * * *", "timezone": "UTC" }
             }),
-            "trigger",
-            "invalid_record",
+            "execution_contract",
+            "goal must not be empty",
         ),
     ] {
         let failure = invoke_failure_with_context(
@@ -638,8 +638,8 @@ async fn builtin_trigger_create_rejects_oversized_name_or_goal_before_persistenc
                 "execution_contract": trigger_execution_contract("x".repeat(MAX_TRIGGER_PROMPT_BYTES + 1)),
                 "schedule": { "kind": "cron", "expression": "0 8 * * *", "timezone": "UTC" }
             }),
-            "trigger",
-            "invalid_record",
+            "execution_contract",
+            "goal must be at most 4096 bytes",
         ),
     ] {
         let failure = invoke_failure_with_context(

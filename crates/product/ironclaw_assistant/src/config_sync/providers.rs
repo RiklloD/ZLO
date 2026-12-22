@@ -51,8 +51,8 @@ fn store_error(reason: impl Into<String>) -> ConfigSyncError {
     }
 }
 
-/// Why a definition cannot be taken here, if it cannot.
-fn refused(id: &str, definition: &Value) -> Option<String> {
+/// Why a definition cannot be taken on `here`, if it cannot.
+fn refused(id: &str, definition: &Value, here: &str) -> Option<String> {
     let Some(fields) = definition.as_object() else {
         return Some(format!("provider {id} is not a definition"));
     };
@@ -65,7 +65,7 @@ fn refused(id: &str, definition: &Value) -> Option<String> {
         .is_some_and(is_loopback_base_url)
     {
         return Some(format!(
-            "provider {id} points at the computer it runs on (localhost); set it up here"
+            "provider {id} points at the computer it runs on (localhost): set it up on {here} too to use it there"
         ));
     }
     let inline = fields.iter().any(|(name, value)| {
@@ -244,7 +244,7 @@ impl ConfigSyncDomainHandler for ProvidersDomainHandler {
         let mut incoming = BTreeMap::new();
         let mut stamps_in = p.stamps.clone();
         for (id, definition) in &p.providers {
-            match refused(id, definition) {
+            match refused(id, definition, &ctx.here) {
                 Some(why) => {
                     warnings.push(why);
                     stamps_in.remove(id);

@@ -374,7 +374,7 @@ pub fn synced_with_notes(s: &mut State) {
     let report = SyncReport {
         warnings: [
             "GitHub is not on Studio yet: install it there, in Settings → Plugins, to use it on both",
-            "provider local-llm points at the computer it runs on (localhost); set it up here",
+            "provider local-llm points at the computer it runs on (localhost): set it up on Studio too to use it there",
             "routine “Morning digest” arrived paused on Studio: resume it there only if Studio should run it",
         ]
         .map(String::from)

@@ -636,7 +636,7 @@ async fn create_trigger(
     parsed_input
         .execution_contract
         .validate()
-        .map_err(trigger_record_error)?;
+        .map_err(trigger_contract_error)?;
     reject_forbidden_scheduled_capabilities(&parsed_input.execution_contract)?;
     reject_model_screen_reads(&parsed_input.execution_contract)?;
     create_hook
@@ -1388,6 +1388,18 @@ fn trigger_record_error(error: TriggerError) -> FirstPartyCapabilityError {
         other => invalid_trigger_input(vec![
             invalid_value("trigger").expected(trigger_error_kind(&other)),
         ]),
+    }
+}
+
+/// What is wrong with the contract itself. Its sentence names the field
+/// ("goal must not be empty"), so the path stops at the contract.
+fn trigger_contract_error(error: TriggerError) -> FirstPartyCapabilityError {
+    match error {
+        TriggerError::InvalidRecord {
+            kind: TriggerRecordValidationKind::ExecutionSpecInvalid,
+            reason,
+        } => invalid_trigger_input(vec![invalid_value("execution_contract").expected(reason)]),
+        other => trigger_record_error(other),
     }
 }
 
