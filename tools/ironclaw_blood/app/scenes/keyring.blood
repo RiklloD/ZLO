@@ -3,7 +3,16 @@ namespace zlo.scenes.keyring
 
 /// Fills `s` with scene `name`; false when it is not one of this area's.
 pub fn set(mut s: zlo.State, name: str) -> bool {
-    let _ = s.page
-    let _ = name
-    false
+    if name != "keys" { return false }
+    s.page = .Keys
+    // Supermemory not set, with a copy found in Hermes.
+    s.keyring.keys = .Some([zlo.client.key.ServiceKeyStatus {
+        id: "supermemory_api_key"
+        label: "Supermemory"
+        purpose: "Cloud memory: agents recall from and save to your Supermemory account instead of local memory."
+        docs_url: .Some("https://console.supermemory.ai")
+        stored: false
+        import_from: .Some("Hermes (10 profiles)")
+    }])
+    true
 }

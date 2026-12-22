@@ -3,7 +3,21 @@ namespace zlo.scenes.hooks
 
 /// Fills `s` with scene `name`; false when it is not one of this area's.
 pub fn set(mut s: zlo.State, name: str) -> bool {
-    let _ = s.page
-    let _ = name
-    false
+    if name != "hooks" { return false }
+    s.page = .Hooks
+    s.hooks.catalog = .Some(zlo.client.memory.HookCatalog {
+        framework_enabled: true, third_party_enabled: false, toggle_supported: false
+        hooks: [
+            entry("memory.curation.after_turn", "Memory curation", .Builtin, .Builtin, .None, ["after_turn"], true, .Some("Keeps the memory index in step with what the agent learned.")),
+            entry("github.pr_guard", "PR guard", .Extension, .Installed, .Some("github"), ["before_capability"], false, .Some("Off: third-party hooks are disabled (HOOKS_THIRD_PARTY_ENABLED).")),
+            entry("user.audit_log", "Audit log", .User, .SelfAuthored, .None, [], true, .None),
+        ]
+    })
+    true
+}
+
+priv fn entry(id: str, name: str, source: zlo.client.memory.HookSource, trust: zlo.client.memory.HookTrustClassView, owner: Option<str>, points: Vec<str>, enabled: bool, note: Option<str>) -> zlo.client.memory.HookCatalogEntry {
+    zlo.client.memory.HookCatalogEntry {
+        id: id.clone(), name: name.clone(), source: .Known(source), trust_class: .Known(trust), owner: owner.clone(), points: points.clone(), enabled, note: note.clone()
+    }
 }

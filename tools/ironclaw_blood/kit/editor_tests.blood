@@ -52,3 +52,55 @@ test "clearing after a send forgets the history" {
     let _ = e.apply(.Undo)
     assert e.text == ""
 }
+
+test "a pill goes in whole, and one Backspace takes it out whole" {
+    let e = typed(["see "])
+    e.insert_pill("PLAN.md", "f1", "")
+    assert e.text == "see PLAN.md "
+    assert e.pills == [zlo.kit.Pill { from: 4, to: 11, id: "f1" }]
+    let _ = e.apply(.Delete { step: .Grapheme, forward: false })
+    let _ = e.apply(.Delete { step: .Grapheme, forward: false })
+    assert e.text == "see "
+    assert e.pills.is_empty()
+    let _ = e.apply(.Undo)
+    assert e.text == "see PLAN.md"
+    assert e.pills.len() == 1
+}
+
+test "the caret steps over a pill and never stands inside it" {
+    let e = typed(["a "])
+    e.insert_pill("b.txt", "f1", "")
+    let _ = e.apply(.Move { step: .Grapheme, forward: false, extend: false })
+    let _ = e.apply(.Move { step: .Grapheme, forward: false, extend: false })
+    assert e.caret == 2
+    let _ = e.apply(.To { at: 4, extend: false, goal: .None })
+    assert e.caret == 2
+    let _ = e.apply(.To { at: 6, extend: false, goal: .None })
+    assert e.caret == 7
+}
+
+test "words typed before a pill move it along" {
+    let e = typed(["x"])
+    e.insert_pill("b.txt", "f1", "")
+    let _ = e.apply(.To { at: 0, extend: false, goal: .None })
+    let _ = e.apply(.Insert { text: "über " })
+    assert e.text == "über xb.txt "
+    assert e.pills == [zlo.kit.Pill { from: 7, to: 12, id: "f1" }]
+}
+
+test "filling the editor keeps only pills that fit the text" {
+    let e = typed(["old"])
+    e.fill("hi menu.rs there", [zlo.kit.Pill { from: 3, to: 10, id: "m1" }, zlo.kit.Pill { from: 8, to: 12, id: "m2" }, zlo.kit.Pill { from: 90, to: 99, id: "m3" }])
+    assert e.pills == [zlo.kit.Pill { from: 3, to: 10, id: "m1" }]
+    assert e.caret == 16
+    let _ = e.apply(.Undo)
+    assert e.text == "hi menu.rs there"
+}
+
+test "taking a pill out takes the space after it" {
+    let e = typed(["a "])
+    e.insert_pill("b.txt", "f1", "")
+    let _ = e.apply(.Insert { text: "c" })
+    e.drop_pill("f1")
+    assert e.text == "a c"
+}

@@ -10,6 +10,8 @@ pub struct Failure {
     pub status: u16 = 0u16
     /// The engine's machine-readable reason (`validation_code`, `kind` or `error`).
     pub code: str = ""
+    /// The part of the request the engine refused (`value`), when it named one.
+    pub field: str = ""
     pub retryable: bool = false
 }
 
@@ -72,9 +74,11 @@ pub fn Failure.from_status(status: u16, text: str) -> Failure {
     let body: Option<ErrorBody> = try { .Some(std.json.decode<ErrorBody>(text)?) } catch { std.json.Bad { .. } => .None }
     let code: str = ""
     let words: str = ""
+    let refused: str = ""
     let retryable = false
     if body is .Some(b) {
         retryable = b.retryable
+        refused = (b.field ?? "").clone()
         code = first_text([b.validation_code.clone(), b.kind.clone(), b.error.clone()])
         words = first_text([b.message.clone(), b.error.clone(), b.kind.clone()])
         if b.field is .Some(field) {
@@ -88,7 +92,7 @@ pub fn Failure.from_status(status: u16, text: str) -> Failure {
     if words.is_empty() { words = status_words(status) }
     // A bare reason such as `not_found` reads as words.
     let said = if words.contains(" ") { words } else { words.replace("_", " ") }
-    Failure { kind: .Api, message: "$said (HTTP ${status})", status, code, retryable }
+    Failure { kind: .Api, message: "$said (HTTP ${status})", status, code, field: refused, retryable }
 }
 
 priv fn first_text(options: [Option<str>]) -> str {
