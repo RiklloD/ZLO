@@ -175,7 +175,7 @@ pub fn card_fill(p: zlo.kit.Palette, on: ui.Color) -> ui.Color { if p.light { p.
 @inline
 pub fn panel(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, body: |mut ui.View<zlo.Msg>| -> ()) {
     let st = v.style(ui.Style { bg: .Some(l.p.card), border_w: 1.0, border: .Some(l.p.border.on(l.p.card)), radius: zlo.kit.PANEL_RADIUS, corners: .Squircle })
-    v.col(key, ui.Box { style: st, h: .Hug, pad: ui.Insets.all(1.0) }) { mut v => body(mut v) }
+    v.col(key, ui.Box { style: st, h: .Hug }) { mut v => body(mut v) }
 }
 
 pub fn panel_rule(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str) { zlo.kit.hairline(mut v, key, l.p.border.on(l.p.card)) }

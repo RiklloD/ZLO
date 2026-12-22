@@ -1,0 +1,55 @@
+/// The Usage page's list of idle compactions: each `/compact` a Claude CLI thread sent while
+/// idle, with the context it shrank and what it cost, so the setting can be judged against the
+/// cache savings above it.
+namespace zlo.usage.compactions
+
+/// "2 runs · $0.50 · 161.0K tokens of context dropped · 1 failed".
+pub fn summary(runs: [zlo.client.usage.UsageCompaction]) -> str {
+    let (cost, saved, failed): (f64, u64, u64) = (0.0, 0, 0)
+    for r in runs {
+        cost += r.cost_usd
+        if r.tokens_before is .Some(a) && r.tokens_after is .Some(b) && a > b { saved += a - b }
+        if !r.ok { failed += 1 }
+    }
+    let n = runs.len()
+    "$n ${if n == 1 { "run" } else { "runs" }} · ${zlo.usage.spent.format_usd(cost)} · ${zlo.usage.spent.format_tokens(saved)} tokens of context dropped${if failed > 0 { " · $failed failed" } else { "" }}"
+}
+
+fn context(r: zlo.client.usage.UsageCompaction) -> str {
+    let .Some(before) = r.tokens_before else { return "–" }
+    let after = if r.tokens_after is .Some(n) { zlo.usage.spent.format_tokens(n) } else { "?" }
+    "${zlo.usage.spent.format_tokens(before)} → $after"
+}
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, runs: [zlo.client.usage.UsageCompaction]) {
+    let l = s.l
+    let p = l.p
+    let t = zlo.usage.body(l)
+    let small = zlo.usage.small(l)
+    v.col("compactions", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
+        zlo.kit.line_fill(mut v, l, "t", "Idle compactions", t.medium())
+        zlo.kit.line_fill(mut v, l, "sum", summary(runs), small.tint(p.muted))
+        zlo.pages.panel(mut v, l, "runs") { mut v =>
+            v.row("head", ui.Box { h: .Hug, gap: 12.0, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+                v.row("when", ui.Box { w: .Fixed { pt: 90.0 }, h: .Hug }) { mut v => zlo.kit.line_fill(mut v, l, "t", "When", small) }
+                zlo.kit.line_fill(mut v, l, "thread", "Thread", small)
+                zlo.usage.spent.right(mut v, l, "context", 140.0, "Context", small)
+                zlo.usage.spent.right(mut v, l, "cost", 70.0, "Cost", small)
+            }
+            for i in 0..runs.len() {
+                let r = runs[i]
+                zlo.pages.panel_rule(mut v, l, "rule-$i")
+                v.row("run-$i", ui.Box { h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+                    v.row("when", ui.Box { w: .Fixed { pt: 90.0 }, h: .Hug }) { mut v => zlo.kit.line_fill(mut v, l, "t", zlo.words.ago(r.at, s.wall_ms, s.zone_ms), t.tint(p.muted)) }
+                    v.row("what", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        if r.model is .Some(m) { zlo.kit.line(mut v, l, "model", zlo.providers.catalog.pretty_model(m), t) }
+                        zlo.kit.line(mut v, l, "thread", "${r.provider} · ${r.thread_id[0..std.num.min<u64>(8, r.thread_id.len())]}", small)
+                        if !r.ok { zlo.kit.line_fill(mut v, l, "why", r.error ?? "failed", small.tint(p.danger)) }
+                    }
+                    zlo.usage.spent.right(mut v, l, "context", 140.0, context(r), t)
+                    zlo.usage.spent.right(mut v, l, "cost", 70.0, zlo.usage.spent.format_usd(r.cost_usd), t)
+                }
+            }
+        }
+    }
+}

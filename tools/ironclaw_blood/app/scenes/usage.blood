@@ -1,9 +1,87 @@
 /// Made-up data for the pictures of `usage`, the same as the Rune app's fixtures.
 namespace zlo.scenes.usage
 
+/// 22 December 2026, 12:00 UTC.
+priv const NOW: i64 = 1_797_940_800_000
+
 /// Fills `s` with scene `name`; false when it is not one of this area's.
 pub fn set(mut s: zlo.State, name: str) -> bool {
-    let _ = s.page
-    let _ = name
-    false
+    match name {
+        "usage" => {}
+        "usage-history" => s.usage.metric = .Cost
+        "usage-compactions" => s.usage.metric = .Tokens
+        _ => return false
+    }
+    s.page = .Usage
+    s.wall_ms = NOW
+    s.usage.report = .Some(limits())
+    s.usage.fetched_ns = 1
+    s.usage.spent = .Some(zlo.usage.spent.Digest.of(30, history(30)))
+    s.usage.spent_ns = 1
+    zlo.brands.ready(mut s)
+    true
+}
+
+fn window(id: str, label: str, used: f64, resets_min: i64, minutes: u32) -> zlo.client.usage.UsageWindow {
+    zlo.client.usage.UsageWindow {
+        id: id.clone(), label: label.clone(), used_percent: used, resets_at: if resets_min > 0 { .Some(NOW + resets_min * 60_000 - 1) } else { .None }
+        window_minutes: if minutes > 0 { .Some(minutes) } else { .None }
+    }
+}
+
+/// Three live accounts and two idle ones.
+fn limits() -> zlo.client.usage.UsageReport {
+    let day: i64 = 1440
+    zlo.client.usage.UsageReport { providers: [
+        zlo.client.usage.ProviderUsage {
+            provider: "claude_cli", label: "Claude (work)", status: .Known(.Ok), plan: .Some("max"), fetched_at: .Some(NOW - 60_000)
+            windows: [window("5h", "5-hour", 72.0, 134, 300), window("7d", "Weekly", 31.0, 4 * day, 10080), window("7d_fable", "Weekly Fable", 48.0, 4 * day, 10080)]
+        },
+        zlo.client.usage.ProviderUsage {
+            provider: "codex", label: "Codex", status: .Known(.Ok), plan: .Some("plus"), fetched_at: .Some(NOW - 45 * 60_000), detail: .Some("2 spare resets")
+            windows: [window("5h", "5-hour", 94.0, 20, 300)]
+        },
+        zlo.client.usage.ProviderUsage { provider: "zai", label: "Z.ai", status: .Known(.Ok), fetched_at: .Some(NOW - 5 * 60_000), windows: [window("month", "Monthly", 12.0, 0, 0)] },
+        zlo.client.usage.ProviderUsage { provider: "antigravity", label: "Antigravity", status: .Known(.NotConfigured) },
+        zlo.client.usage.ProviderUsage { provider: "muse", label: "Muse Code", status: .Known(.Unauthorized), message: .Some("The token was rejected; sign in to Muse Code again.") },
+    ] }
+}
+
+fn source(provider: str, label: str, files: u32, sessions: u32, status: zlo.client.usage.UsageSourceStatus, move why: Option<str>) -> zlo.client.usage.UsageHistorySource {
+    zlo.client.usage.UsageHistorySource { provider: provider.clone(), label: label.clone(), status: .Known(status), scanned_files: files, distinct_sessions: sessions, message: why }
+}
+
+/// `days` days up to today: two Claude logins, Codex and Antigravity, a quiet week, two idle
+/// compactions and one source that failed to read.
+fn history(days: u32) -> zlo.client.usage.UsageHistory {
+    let last = std.time.days_from_civil(std.time.utc(std.time.Timestamp { ns: NOW * 1_000_000 }).date)
+    let first = last - days.to_i64() + 1
+    let day_of = std.time.format_date(std.time.civil_from_days(first))
+    let buckets: Vec<zlo.client.usage.UsageBucket> = []
+    for i in 0..days {
+        if i >= 12 && i < 17 { continue }
+        let day = std.time.format_date(std.time.civil_from_days(first + i.to_i64()))
+        let wave = 1.0 + std.f64.sin(i.to_f64() * 0.7).abs() * 2.0
+        for (provider, model, scale, price) in [("claude_cli", "claude-opus-4-5", 3.0f64, 1.8f64), ("claude_cli_2", "claude-sonnet-4-5", 1.4, 0.6), ("codex", "gpt-5.1-codex", 2.0, 0.4), ("antigravity", "gemini-4-neon", 1.2, 0.5)] {
+            let k = wave * scale
+            buckets.push(zlo.client.usage.UsageBucket {
+                day: day.clone(), provider: provider.clone(), model: model.clone()
+                totals: zlo.client.usage.UsageTokenTotals { uncached_input_tokens: (90000.0 * k).to_u64(), cached_input_tokens: (1400000.0 * k).to_u64(), cache_creation_tokens: (120000.0 * k).to_u64(), output_tokens: (40000.0 * k).to_u64() }
+                cost_usd: price * k, cache_savings_usd: price * k * 2.5, cost_source: .Known(.ModelPriced)
+                records: 40, unpriced_records: if provider == "codex" { 4 } else { 0 }, sessions: 3
+            })
+        }
+    }
+    zlo.client.usage.UsageHistory {
+        since_day: day_of, until_day: std.time.format_date(std.time.civil_from_days(last)), read_at: NOW, scan_ms: 412, buckets
+        sources: [
+            source("claude_cli", "Claude (work)", 120, 48, .Ok, .None), source("claude_cli_2", "Claude (home)", 40, 1, .Ok, .None)
+            source("codex", "Codex", 60, 22, .Partial, .Some("3 transcripts could not be parsed")), source("antigravity", "Antigravity", 30, 9, .Ok, .None)
+        ]
+        pricing: zlo.client.usage.UsagePricing { status: .Known(.Fresh), fetched_at: .Some(NOW - 3_600_000), known_models: 412 }
+        compactions: [
+            zlo.client.usage.UsageCompaction { at: NOW - 2 * 3_600_000, provider: "claude_cli", thread_id: "th_8f2a91c0d1", model: .Some("claude-opus-4-5"), tokens_before: .Some(182_000), tokens_after: .Some(21_000), cost_usd: 0.42, ok: true },
+            zlo.client.usage.UsageCompaction { at: NOW - 26 * 3_600_000, provider: "claude_cli_2", thread_id: "th_31bb07e2aa", model: .Some("claude-sonnet-4-5"), tokens_before: .Some(96_000), cost_usd: 0.08, ok: false, error: .Some("compact timed out") },
+        ]
+    }
 }
