@@ -3,7 +3,7 @@
 //! see.
 
 use rune::Key;
-use zlo_client::mission::{MapProjectState, MapTaskState};
+use zlo_client::mission::{MapEnvironment, MapProjectState, MapTaskState};
 
 use super::super::{fixtures, round};
 use super::*;
@@ -40,7 +40,8 @@ fn day(s: &mut State) {
     map.profiles[0].projects.push(new("two", None));
     let club = map.profiles.iter_mut().find(|p| p.profile_id == "club");
     let club = club.expect("club");
-    club.projects.push(new("three", Some("Room 2.14 is booked.")));
+    club.projects
+        .push(new("three", Some("Room 2.14 is booked.")));
     fixtures::scene(s, map);
 }
 
@@ -149,7 +150,9 @@ fn what_is_opened_whole_closes_back_to_the_round() {
     assert!(rt.state.mission.sheet.is_none() && round::going(&rt.state));
 
     // Put away on the spot, it goes on to the next.
-    let Some(id) = at(&rt) else { panic!("still there") };
+    let Some(id) = at(&rt) else {
+        panic!("still there")
+    };
     typed(&mut rt, "e");
     assert_ne!(at(&rt), Some(id.clone()));
     rt.update(|s, _| {
@@ -191,4 +194,47 @@ fn what_comes_in_on_the_way_joins_it_and_what_is_gone_is_passed() {
     assert!(!round::going(&rt.state) && focus(&rt).is_none());
     let toast = rt.state.mission.toast.as_ref().expect("said");
     assert_eq!(toast.text, "You are up to date.");
+}
+
+#[test]
+fn what_a_result_points_at_is_one_press_away() {
+    let points = |text: &'static str, elsewhere: bool| {
+        let mut rt = runtime(day);
+        remap(&mut rt, move |map| {
+            map.attention.clear();
+            let one = map.profiles[0].projects.iter_mut();
+            let one = one.rev().find(|p| p.project_id == "one").expect("one");
+            one.outcome = Some(text.into());
+            one.runs_on = elsewhere.then(|| MapEnvironment {
+                environment_id: "box".into(),
+                label: "box".into(),
+                reachable: true,
+            });
+        });
+        typed(&mut rt, " ");
+        land(&mut rt);
+        while at(&rt).as_deref() != Some("one") {
+            typed(&mut rt, " ");
+            land(&mut rt);
+        }
+        typed(&mut rt, "o");
+        let opened = rt.state.mission.desk.asked.last().map(|(_, x)| x.clone());
+        (shown(&rt, "mc-round-look"), opened)
+    };
+    let merged = "Merged as https://github.com/me/site/pull/41. All checks pass.";
+    let open = |url: &str| (true, Some(format!("open {url}")));
+    assert_eq!(
+        points(merged, false),
+        open("https://github.com/me/site/pull/41")
+    );
+    assert_eq!(
+        points("Running at http://localhost:3000/map now.", false),
+        open("http://localhost:3000/map")
+    );
+    // That is another computer's own address, not this one's.
+    assert_eq!(
+        points("Running at http://localhost:3000/map now.", true),
+        (false, None)
+    );
+    assert_eq!(points("All 14 checks pass.", false), (false, None));
 }

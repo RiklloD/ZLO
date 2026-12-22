@@ -292,7 +292,8 @@ fn classify(raw: &str) -> Line<'_> {
 /// `line` without the marks markdown wraps words in, its spaces collapsed.
 /// A link is said by its words or its site, and a file by its name.
 fn plain(line: &str) -> String {
-    let line = unlinked(line);
+    // What the gateway takes out of a path of its own computer.
+    let line = unlinked(&line.replace("[REDACTED_HOST_PATH]", "…"));
     let bare: String = line.chars().filter(|c| !matches!(c, '*' | '`')).collect();
     let words = bare.split_whitespace().map(address);
     words.collect::<Vec<_>>().join(" ")
@@ -477,6 +478,10 @@ mod tests {
             (
                 "It is in `/home/me/work/site/notes.md`, and in ~/notes.",
                 "It is in notes.md, and in ~/notes.",
+            ),
+            (
+                "The path `[REDACTED_HOST_PATH]` is a folder.",
+                "The path … is a folder.",
             ),
             ("Take a[0] and [x] ![shot](/a/b.png)", "Take a[0] and [x]"),
             ("Half a [link](https://a.b", "Half a [link](https://a.b"),

@@ -102,6 +102,21 @@ fn go(s: &mut State, url: String, tx: &mut Tx) {
     native_view::load(Slot::Browser, &Source::Url(url));
 }
 
+/// Open a page in the person's own browser, and keep it among the ones
+/// opened before.
+pub fn open_page(s: &mut State, url: String, tx: &mut Tx) {
+    let browser = &mut s.mission.desk.browser;
+    browser.recent.retain(|u| u != &url);
+    browser.recent.insert(0, url.clone());
+    browser.recent.truncate(RECENT);
+    #[cfg(test)]
+    s.mission
+        .desk
+        .asked
+        .push((String::new(), format!("open {url}")));
+    open_externally(&url, tx);
+}
+
 fn close(s: &mut State, tx: &mut Tx) {
     tx.animated();
     native_view::close(Slot::Browser);

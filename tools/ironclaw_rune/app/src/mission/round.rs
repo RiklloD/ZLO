@@ -12,11 +12,14 @@
 //! the round's); what came in, and the end, are drawn here.
 
 use rune::{Align, El, TextStyle, Tx, row, text};
-use zlo_client::mission::{AttentionKind, MapProfile, MapProject, MapProjectState, MapTaskState};
+use zlo_client::mission::{
+    AttentionKind, MAX_OUTCOME_CHARS, MapProfile, MapProject, MapProjectState, MapTaskState,
+};
 
 use super::asking::{self, PLATE_H, Weight};
 use super::model::NodeId;
 use super::{bar, nova, optics, phrase, queue, sheet, stage, talk, words};
+use crate::chat::side::browser;
 use crate::state::State;
 
 /// New tasks of one project past this many are told as one.
@@ -388,9 +391,7 @@ fn done_with(s: &State) -> Vec<String> {
         return Vec::new();
     };
     let store = &s.mission.store;
-    let free = |id: &&String| {
-        store.can_settle(id) && store.project(id).is_some_and(|p| !p.keep)
-    };
+    let free = |id: &&String| store.can_settle(id) && store.project(id).is_some_and(|p| !p.keep);
     round.read.iter().filter(free).cloned().collect()
 }
 
@@ -457,11 +458,17 @@ fn told(s: &State, id: &NodeId) -> Option<Told> {
         }
         (lead, more) if !lead.is_empty() => (lead, more),
         _ => (
-            format!("Finished {} ago, without a word on what came of it.", words::span(at, now)),
+            format!(
+                "Finished {} ago, without a word on what came of it.",
+                words::span(at, now)
+            ),
             None,
         ),
     };
-    let silent = !many && outcome.as_deref().is_none_or(|x| words::told(x).0.is_empty());
+    let silent = !many
+        && outcome
+            .as_deref()
+            .is_none_or(|x| words::told(x).0.is_empty());
     let on = match task {
         Some(t) => t.runs_on.as_ref(),
         None => project.runs_on.as_ref(),
@@ -477,6 +484,45 @@ fn told(s: &State, id: &NodeId) -> Option<Told> {
         silent,
         more,
     })
+}
+
+/// The first page a result points at, and what to call it: the thing itself
+/// is one press away.
+fn page(s: &State, id: &NodeId) -> Option<(String, String)> {
+    let (_, project) = project_of(s, id)?;
+    let (outcome, on) = match id {
+        NodeId::Task(id) => {
+            let task = project.tasks.iter().find(|t| &t.thread_id == id)?;
+            (&task.outcome, &task.runs_on)
+        }
+        _ => (&project.outcome, &project.runs_on),
+    };
+    let text = outcome.as_deref()?;
+    let url = browser::extract_urls(text).into_iter().find(|url| {
+        // One that the end of a shortened outcome cut in two leads nowhere,
+        // and another computer's own address is not this one's.
+        let cut = text.ends_with(url.as_str()) && text.chars().count() + 4 >= MAX_OUTCOME_CHARS;
+        !cut && (on.is_none() || !(url.contains("://localhost") || url.contains("://127.0.0.1")))
+    })?;
+    let (host, path) = browser::short_url_parts(&url);
+    let parts: Vec<&str> = path.split('/').filter(|x| !x.is_empty()).collect();
+    let name = match parts.as_slice() {
+        [_, _, "pull", n, ..] if host == "github.com" => format!("PR {n}"),
+        [_, _, "issues", n, ..] if host == "github.com" => format!("issue {n}"),
+        [_, _, "commit", ..] if host == "github.com" => "the commit".into(),
+        _ if host.chars().count() > 26 => "the page".into(),
+        _ => host,
+    };
+    Some((name, url))
+}
+
+/// Open that page (`O`).
+pub(super) fn look(s: &mut State, tx: &mut Tx) -> bool {
+    let Some((_, url)) = telling(s).and_then(|id| page(s, id)) else {
+        return false;
+    };
+    super::desk::open_page(s, url, tx);
+    true
 }
 
 /// "Nothing else waits on you. Verpin and ZLO are still working."
@@ -503,7 +549,10 @@ fn closing(s: &State) -> Told {
     let left = match asks {
         0 => "Nothing waits on you.".to_string(),
         1 => "One thing still waits on you.".to_string(),
-        n => format!("{} things still wait on you.", phrase::capital(&phrase::count(n))),
+        n => format!(
+            "{} things still wait on you.",
+            phrase::capital(&phrase::count(n))
+        ),
     };
     Told {
         who: String::new(),
@@ -612,15 +661,44 @@ pub(super) fn view(s: &State, width: f32) -> Vec<El> {
         ));
     }
     let mut plates = row()
-        .key(if at == "end" { "mc-round-end" } else { "mc-round-acts" })
+        .key(if at == "end" {
+            "mc-round-end"
+        } else {
+            "mc-round-acts"
+        })
         .mt(OVER_PLATES)
         .gap(8.)
         .center();
-    if telling(s).is_some() {
+    if let Some(id) = telling(s) {
+        plates = plates.child(act(
+            s,
+            "mc-round-next",
+            "Next".into(),
+            "Space",
+            Weight::Primary,
+            next,
+        ));
+        if let Some((name, _)) = page(s, id) {
+            let label = format!("Open {name}");
+            plates = plates.child(act(s, "mc-round-look", label, "O", Weight::Plain, look));
+        }
         plates = plates
-            .child(act(s, "mc-round-next", "Next".into(), "Space", Weight::Primary, next))
-            .child(act(s, "mc-round-open", "Read it all".into(), "Enter", Weight::Plain, open))
-            .child(act(s, "mc-round-reply", "Reply".into(), "/", Weight::Quiet, reply));
+            .child(act(
+                s,
+                "mc-round-open",
+                "Read it all".into(),
+                "Enter",
+                Weight::Plain,
+                open,
+            ))
+            .child(act(
+                s,
+                "mc-round-reply",
+                "Reply".into(),
+                "/",
+                Weight::Quiet,
+                reply,
+            ));
         if telling(s).is_some_and(|id| may_put_away(s, id)) {
             let label = "Put away".into();
             plates = plates.child(act(s, "mc-round-away", label, "E", Weight::Quiet, put_away));
@@ -632,10 +710,24 @@ pub(super) fn view(s: &State, width: f32) -> Vec<El> {
                 1 => "Put away the one you read".to_string(),
                 n => format!("Put away the {} you read", phrase::count(n)),
             };
-            plates = plates.child(act(s, "mc-round-away", label, "E", Weight::Primary, put_away));
+            plates = plates.child(act(
+                s,
+                "mc-round-away",
+                label,
+                "E",
+                Weight::Primary,
+                put_away,
+            ));
         }
         let weight = if n > 0 { Weight::Quiet } else { Weight::Plain };
-        plates = plates.child(act(s, "mc-round-done", "Done".into(), "Space", weight, next));
+        plates = plates.child(act(
+            s,
+            "mc-round-done",
+            "Done".into(),
+            "Space",
+            weight,
+            next,
+        ));
     }
     out.push(nova::settling(plates, 3));
     out

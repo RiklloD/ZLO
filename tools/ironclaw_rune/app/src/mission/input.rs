@@ -167,7 +167,7 @@ fn turn(s: &mut State, forward: bool, tx: &mut Tx) -> bool {
 ///   column out on one of its places.
 /// - `Space` catches up: it goes to the next thing that waits, stopped or
 ///   came in (`round.rs`; there `Left` and `Right` step, `Enter` opens it
-///   whole, `/` replies, `e` puts it away). `1`-`9` take the
+///   whole, `o` the page it points at, `/` replies, `e` puts it away). `1`-`9` take the
 ///   answer with that number while Nova asks, and go to a planet when it
 ///   does not. `Enter` takes the recommended answer of a decision the person
 ///   walked to, where the rules allow one (`queue::enter`).
@@ -232,6 +232,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             Key::Enter => round::open(s, tx),
             Key::Text(t) if t.as_str() == "/" => round::reply(s, tx),
             Key::Text(t) if t.as_str() == "e" => round::put_away(s, tx),
+            Key::Text(t) if t.as_str() == "o" => round::look(s, tx),
             _ => false,
         };
         if took {
