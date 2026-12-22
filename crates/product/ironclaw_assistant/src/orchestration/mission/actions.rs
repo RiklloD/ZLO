@@ -294,6 +294,7 @@ pub(in crate::orchestration) async fn start_project(
     if let Some(goal) = request.goal.as_deref() {
         name_project(engine, &scope_of(caller), &tid, goal).await;
     }
+    crate::orchestration::standing::hand_over(engine, &owner, &tid, &request.profile_id).await;
 
     let submit_req = ProductSubmitTurnRequest {
         client_action_id: Some(format!("{action}-words")),

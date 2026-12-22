@@ -441,7 +441,13 @@ impl Page<'_> {
                     .or_else(|| state.purposes.get(&p.profile_id).cloned());
                 seat.private |= p.private_to_nova;
                 let stands = p.standing.as_ref();
-                let stands = stands.map(|x| (x.written_at, x.text.clone()));
+                let stands = stands.map(|x| {
+                    let next = match x.next.as_slice() {
+                        [] => String::new(),
+                        next => format!(" Could come next: {}.", next.join("; ")),
+                    };
+                    (x.written_at, format!("{}{next}", x.text))
+                });
                 seat.stands = seat.stands.take().max(stands);
                 seat.on.push(line(&computer.label, 40));
                 seat.open += p.projects.len();
@@ -488,7 +494,10 @@ impl Page<'_> {
                 text.push_str(" Private: its work is not shown to you.");
             } else if let Some((at, stands)) = &seat.stands {
                 let when = ago(*at, self.now);
-                text.push_str(&format!(" Where it stood {when}: {}", line(stands, chars)));
+                text.push_str(&format!(
+                    " Where it stood {when}: {}",
+                    line(stands, chars * 3 / 2)
+                ));
             }
             if seat.open > 0 {
                 text.push_str(&format!(" {} out", seat.open));

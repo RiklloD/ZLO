@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use ironclaw_host_api::ids::ThreadId;
+use ironclaw_orchestrator::handoff::{HANDOFF_SEP, strip_context};
 use ironclaw_orchestrator::model::{ProfileId, now_ms};
 use ironclaw_orchestrator::outcomes::OutcomeRecord;
 use ironclaw_orchestrator::profiles::ProfileOwner;
@@ -18,7 +19,7 @@ use ironclaw_product_contracts::task_models::{TASK_COMPLETE_COMMAND_ID, TaskComp
 use serde_json::json;
 
 use super::mission_tests::{query_map, scope, setup};
-use super::standing::Standings;
+use super::standing::{Standings, hand_over};
 use super::surface::OrchestratedProductSurface;
 
 /// The surface with a background model that answers `answer`.
@@ -149,6 +150,23 @@ async fn a_profile_says_where_it_stands_from_what_came_of_its_work() {
     );
     assert_eq!(stands.next, ["Draw the figures"]);
     assert_eq!(notes.fill_in().await, 0, "it is not behind any more");
+
+    // Work that begins there is told, once, and nobody is shown it as the
+    // person's words.
+    let (figures, tax) = (ThreadId::new("figures"), ThreadId::new("tax"));
+    for (id, on, told) in [(figures.unwrap(), "thesis", 1), (tax.unwrap(), "tax", 0)] {
+        engine.ensure_thread(&id, &scope(), None).await.unwrap();
+        for _ in 0..2 {
+            hand_over(&engine, &owner, &id, on).await;
+        }
+        let waiting = store.pending_next_message(&id).await.unwrap();
+        assert_eq!(waiting.len(), told, "{on}");
+        for note in waiting.iter().filter_map(|t| t.handoff.as_deref()) {
+            assert!(note.contains("the data is being checked."), "{note}");
+            let whole = format!("{note}{HANDOFF_SEP}Draw the figures.");
+            assert_eq!(strip_context(&whole), Some("Draw the figures."));
+        }
+    }
 
     // The note before is what the next one starts from.
     assert!(notes.write(&owner, &thesis).await.unwrap());
