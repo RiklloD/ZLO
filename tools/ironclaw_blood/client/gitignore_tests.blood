@@ -1,0 +1,72 @@
+namespace zlo.client.gitignore
+
+priv fn says(rules: str, path: str) -> bool { Gitignore.parse(rules).verdict(path, false) is .Ignored }
+priv fn says_dir(rules: str, path: str) -> bool { Gitignore.parse(rules).verdict(path, true) is .Ignored }
+
+test "a name holds at every depth, a leading slash only at the base" {
+    assert says("a.txt", "a.txt") && says("a.txt", "x/y/a.txt")
+    assert !says("a.txt", "ba.txt") && !says("a.txt", "a.txt.bak")
+    assert says("/a.txt", "a.txt") && !says("/a.txt", "x/a.txt")
+    // A slash inside ties the pattern to the base too.
+    assert says("x/a.txt", "x/a.txt") && !says("x/a.txt", "y/x/a.txt")
+    assert says("**/x/a.txt", "y/x/a.txt") && says("**/x/a.txt", "x/a.txt")
+}
+
+test "stars, question marks and classes stop at a slash" {
+    assert says("*.log", "x.log") && says("*.log", "a/b/x.log") && says("*.log", ".log")
+    assert !says("*.log", "x.logs")
+    assert says("/*.log", "x.log") && !says("/*.log", "a/x.log")
+    assert says("f?o", "foo") && !says("f?o", "f/o") && !says("f?o", "fo")
+    assert says("v[0-9].txt", "v7.txt") && !says("v[0-9].txt", "vx.txt")
+    assert says("v[!0-9].txt", "vx.txt") && !says("v[^0-9].txt", "v7.txt") && !says("a[!b]c", "a/c")
+    assert says("v[]-].txt", "v].txt") && says("v[]-].txt", "v-.txt")
+    assert says("te*st", "test") && says("te*st", "tea-st") && !says("te*st", "te/st")
+}
+
+test "two stars cross folders" {
+    assert says("a/**/b", "a/b") && says("a/**/b", "a/x/y/b") && !says("a/**/b", "ab") && !says("a/**/b", "a/xb")
+    assert says("a/**/**/b", "a/b")
+    assert says("a/**", "a/x") && says("a/**", "a/x/y") && !says_dir("a/**", "a")
+    assert says("**", "anything/at/all")
+    assert says("a**b", "axxb") && !says("a**b", "a/b")
+}
+
+test "the last rule that matches decides, and folders-only rules skip files" {
+    assert !says("*.log\n!keep.log", "keep.log") && says("*.log\n!keep.log", "x.log")
+    assert Gitignore.parse("!keep.log").verdict("keep.log", false) is .Kept
+    assert Gitignore.parse("x").verdict("y", false) is .Silent
+    assert says_dir("build/", "a/build") && !says("build/", "a/build")
+}
+
+test "comments, spaces and escapes read as git reads them" {
+    assert !says("# a", "# a") && says("\\#a", "#a") && says("\\!a", "!a")
+    assert says("a.txt   ", "a.txt") && says("a\\ ", "a ")
+    assert says("a.txt\r\n", "a.txt")
+    assert says("a\\*b", "a*b") && !says("a\\*b", "axb")
+    assert says("ünï", "x/ünï")
+}
+
+test "braces are a choice" {
+    assert says("*.{js,ts}", "x/a.ts") && says("*.{js,ts}", "a.js") && !says("*.{js,ts}", "a.rs")
+    assert says("{a,b{c,d}}.x", "bd.x") && says("{a,b{c,d}}.x", "a.x") && !says("{a,b{c,d}}.x", "b.x")
+    assert says("x{,y}", "xy") && says("a\\{b", "a{b")
+}
+
+test "a line that is no pattern is skipped, the others hold" {
+    let rules = "a[b\n{x\ny}\nz\\\nv[9-0]\ngood"
+    assert says(rules, "good")
+    for path in ["a[b", "{x", "y}", "z", "z\\", "v9"] { assert !says(rules, path) }
+}
+
+test "a hostile pattern costs no more than its length" {
+    let pattern = "x"
+    for _ in 0..200u64 { pattern.push("*a") }
+    let path = "x"
+    for _ in 0..200u64 { path.push("aa") }
+    assert says(pattern, path)
+    assert !says("${pattern}b", "${path}c")
+    // More choices than a line may stand for: the line is skipped.
+    let choices = ""
+    for _ in 0..12u64 { choices.push("{a,b}") }
+    assert !says(choices, "aaaaaaaaaaaa")
+}

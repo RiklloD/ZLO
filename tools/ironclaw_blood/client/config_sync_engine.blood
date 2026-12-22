@@ -465,7 +465,7 @@ priv fn Pass.carry_plain(p: Pass, plain: Vec<zlo.client.config_sync.ConfigSyncDo
 /// One part of a pass, kept as a value; the first to fail stops the others.
 priv fn Pass.part(p: Pass, d: Option<zlo.client.config_sync.ConfigSyncDomain>, plain: Vec<zlo.client.config_sync.ConfigSyncDomain>)
     -> Result<Tally, PassError> needs { zlo.client.Wire } {
-    let done = match d { .Some(d) => try p.carry_domain(d), .None => try p.carry_plain(plain) }
+    let done = match d { .Some(one) => try p.carry_domain(one), .None => try p.carry_plain(plain) }
     if done is .Err(_) { p.broken.cancel() }
     done
 }

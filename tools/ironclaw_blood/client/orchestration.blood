@@ -435,9 +435,38 @@ priv fn label_of(c: zlo.client.Client, thread_id: str) -> str needs { zlo.client
     for raw in page.messages {
         let .Some(h) = raw.read<RowHead>() else { continue }
         if h.kind != "user" { continue }
-        for line in std.text.lines(h.content ?? "") { if !line.trim().is_empty() { return line.trim() } }
+        let line = first_line(h.content ?? "")
+        if !line.is_empty() { return line }
     }
     "Conversation"
+}
+
+/// What a message sent with attachments alone says.
+priv const ATTACHMENTS_ONLY_CONTENT: str = "__ironclaw_attachments_only_v1__"
+
+/// A message's first line that says something, cut to 60 characters; empty when it has
+/// none.
+priv fn first_line(text: str) -> str {
+    let said: Vec<str> = []
+    for raw in std.text.lines(text) {
+        let line = raw.trim()
+        while line.starts_with("#") { line = line[1..].clone() }
+        if !line.trim().is_empty() { said.push(line.trim()) }
+    }
+    said = said.filter({ l => l != ATTACHMENTS_ONLY_CONTENT })
+    if said.is_empty() { return "" }
+    // A lone heading ("## Goal") says little; the line after it is better.
+    let bare = text.trim_start().starts_with("#") && std.text.split_whitespace(said[0]).len() <= 2
+    let line = if bare && said.len() > 1 { said[1].clone() } else { said[0].clone() }
+    if std.text.char_count(line) <= 60 { return line }
+    let cut = ""
+    let left: u64 = 60
+    for c in std.text.chars(line) {
+        if left == 0 { break }
+        std.text.push_char(mut cut, c)
+        left -= 1
+    }
+    "$cut…"
 }
 
 /// Fork options; all default to the engine's choice.
@@ -520,7 +549,7 @@ pub fn thread_worktree(c: zlo.client.Client, thread_id: str) -> Option<WorktreeV
     .Some(view)
 }
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 priv struct Cleaned { cleaned: bool = false }
 
 /// Removes the thread's worktree and branch only while they hold no work (no
