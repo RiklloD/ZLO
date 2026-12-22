@@ -15,6 +15,7 @@ use super::desk::{
     projects, request,
 };
 use super::words::{file_names, names_thread, purpose_from_soul};
+use crate::orchestration::made::handed_over;
 
 /// Most rows one search answers.
 const SEARCH_ROWS: usize = 25;
@@ -232,7 +233,7 @@ impl Call<'_> {
                     profile_id: profile.profile_id.clone(),
                     title: p.title.clone(),
                     outcome: p.outcome.clone(),
-                    made: p.handed_over().map_or_else(Vec::new, |(_, made)| made.to_vec()),
+                    made: handed_over(p).map_or_else(Vec::new, |(_, made)| made.to_vec()),
                     put_away_at: None,
                     last_opened_at: opened(&p.project_id),
                     last_active_at: p.last_activity_at,

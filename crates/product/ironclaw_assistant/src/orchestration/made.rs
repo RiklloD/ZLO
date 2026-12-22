@@ -19,7 +19,7 @@ use ironclaw_attachments::{DEFAULT_MAX_ATTACHMENT_BYTES, WORKSPACE_ALIAS};
 use ironclaw_host_api::ids::ThreadId;
 use ironclaw_orchestrator::engine::Engine;
 use ironclaw_orchestrator::model::{Millis, ThreadScope};
-use ironclaw_product_contracts::mission::{MAX_MADE_FILES, MadeFile};
+use ironclaw_product_contracts::mission::{MAX_MADE_FILES, MadeFile, MapProject};
 use ironclaw_product_contracts::surface::ProductSurfaceError;
 use ironclaw_product_contracts::workspace_views::{ProjectFsFile, RebornProjectFsReadRequest};
 use ironclaw_safety::sensitive_paths::is_sensitive_path_str;
@@ -39,7 +39,7 @@ const WRITTEN: &[&str] = &["md", "markdown", "txt", "csv", "tsv", "tex", "ipynb"
 const LOOKED_UP_MAX: usize = 48;
 /// A file's time may lie this far before the thread's (clocks, and what was
 /// started in the moment the thread was made).
-const SLACK_MS: Millis = 2_000;
+const LEEWAY_MS: Millis = 2_000;
 
 /// Where the names in an answer lead.
 pub(super) struct Places {
@@ -51,6 +51,18 @@ pub(super) struct Places {
     /// The agent works on this computer as the person does. One that does
     /// not hands over only what lies in its folder or the workspace.
     pub(super) free: bool,
+}
+
+/// The documents a project's result hands over, and the thread that made
+/// them: its own, else the newest of its tasks that has any.
+pub(super) fn handed_over(project: &MapProject) -> Option<(&str, &[MadeFile])> {
+    if !project.made.is_empty() {
+        return Some((&project.lead_thread_id, &project.made));
+    }
+    let tasks = project.tasks.iter().filter(|t| !t.made.is_empty());
+    tasks
+        .max_by_key(|t| t.last_activity_at)
+        .map(|t| (t.thread_id.as_str(), t.made.as_slice()))
 }
 
 fn rank(name: &str) -> Option<usize> {
@@ -212,7 +224,7 @@ impl Places {
                 let at = at.duration_since(std::time::UNIX_EPOCH).ok()?;
                 Millis::try_from(at.as_millis()).ok()
             });
-            if !meta.is_file() || written.is_none_or(|at| at + SLACK_MS < since) {
+            if !meta.is_file() || written.is_none_or(|at| at + LEEWAY_MS < since) {
                 continue;
             }
             let (Some(name), Some(path)) =

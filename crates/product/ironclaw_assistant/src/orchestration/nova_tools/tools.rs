@@ -23,6 +23,7 @@ use super::{
     MISSION_PRESENT_TOOL, MISSION_READ_TOOL, MISSION_SCHEDULE_TOOL, MISSION_START_TOOL,
     MISSION_STOP_TOOL, MISSION_TELL_TOOL, MISSION_TIDY_TOOL,
 };
+use crate::orchestration::made::handed_over;
 
 type Said = Result<String, Refusal>;
 
@@ -1022,7 +1023,7 @@ impl Garden<'_> {
         let own = Some((view.thread_id.as_str(), view.made.as_slice()));
         let (thread, made) = own
             .filter(|(_, made)| !made.is_empty())
-            .or_else(|| view.project.as_ref()?.handed_over())
+            .or_else(|| handed_over(view.project.as_ref()?))
             .unwrap_or_default();
         let Some(first) = made.first() else {
             return Err(Refusal::new(

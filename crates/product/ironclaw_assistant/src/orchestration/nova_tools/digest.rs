@@ -19,6 +19,7 @@ use super::NovaSurfaceHandle;
 use super::desk::{is_gate, projects};
 use super::garden::{Computer, Garden, Sight, View};
 use super::words::{ago, decision_ref, file_names, kind_word, line, span};
+use crate::orchestration::made::handed_over;
 
 /// How long the page may get on an ordinary turn, and when it is asked for
 /// (one profile's, or all of it).
@@ -313,7 +314,7 @@ impl Page<'_> {
                         if let Some(outcome) = outcome_of(project) {
                             text.push_str(&format!(": {}", line(outcome, chars)));
                         }
-                        if let Some((_, made)) = project.handed_over() {
+                        if let Some((_, made)) = handed_over(project) {
                             text.push_str(&format!(" (made {})", file_names(made)));
                         }
                         parts.finished.push((-at, text));

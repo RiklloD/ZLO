@@ -177,20 +177,6 @@ pub struct MapProject {
     pub tasks: Vec<MapTask>,
 }
 
-impl MapProject {
-    /// The documents its result hands over, and the thread that made them:
-    /// its own, else the newest of its tasks that has any.
-    pub fn handed_over(&self) -> Option<(&str, &[MadeFile])> {
-        if !self.made.is_empty() {
-            return Some((&self.lead_thread_id, &self.made));
-        }
-        let tasks = self.tasks.iter().filter(|t| !t.made.is_empty());
-        tasks
-            .max_by_key(|t| t.last_activity_at)
-            .map(|t| (t.thread_id.as_str(), t.made.as_slice()))
-    }
-}
-
 /// One profile seat on the Mission Control map.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MapProfile {

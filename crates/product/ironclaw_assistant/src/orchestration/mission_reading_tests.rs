@@ -352,12 +352,13 @@ async fn what_a_result_made_is_on_the_map_and_in_the_history() {
     let made = |id: &str| {
         let mut projects = map.profiles.iter().flat_map(|p| &p.projects);
         let project = projects.find(|p| p.project_id == id).unwrap();
-        let made = project.handed_over().map_or(&[][..], |(_, made)| made);
+        let made = super::made::handed_over(project).map_or(&[][..], |(_, made)| made);
         made.iter().map(|f| f.path.clone()).collect::<Vec<_>>()
     };
     let path = report.display().to_string();
-    assert_eq!(made("fresh"), [path.clone()]);
-    assert_eq!(made("before"), [path]);
+    for id in ["fresh", "before"] {
+        assert_eq!(made(id).as_slice(), std::slice::from_ref(&path));
+    }
     assert_eq!(made("bare"), Vec::<String>::new());
 
     // An app on another computer reads it from here: this one, of a thread of

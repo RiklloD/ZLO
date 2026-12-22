@@ -6,7 +6,7 @@ use std::path::Path;
 
 use rune::{Cursor, El, Icon, Tx, icon, row, text};
 use zlo_client::ClientError;
-use zlo_client::mission::MadeFile;
+use zlo_client::mission::{MadeFile, MapProject};
 
 use super::model::NodeId;
 use super::{live, notice, optics};
@@ -25,9 +25,20 @@ pub(super) fn of<'a>(s: &'a State, id: &NodeId) -> Option<(&'a str, &'a [MadeFil
             let task = store.task(id)?;
             (!task.made.is_empty()).then_some((task.thread_id.as_str(), task.made.as_slice()))
         }
-        NodeId::Project(id) => store.project(id)?.handed_over(),
+        NodeId::Project(id) => handed_over(store.project(id)?),
         _ => None,
     }
+}
+
+/// A project's own, else those of the newest of its tasks that has any.
+fn handed_over(project: &MapProject) -> Option<(&str, &[MadeFile])> {
+    if !project.made.is_empty() {
+        return Some((&project.lead_thread_id, &project.made));
+    }
+    let tasks = project.tasks.iter().filter(|t| !t.made.is_empty());
+    tasks
+        .max_by_key(|t| t.last_activity_at)
+        .map(|t| (t.thread_id.as_str(), t.made.as_slice()))
 }
 
 /// `name` for a button: a long one keeps its start and what kind it is.
