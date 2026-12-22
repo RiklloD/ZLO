@@ -27,11 +27,14 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
         defer live.drain_with { move l => l.close() }
         let turns: u64 = 0
         let quit = false
-        if !s.fixture { zlo.on(mut s, .Link(.Try)) }
+        // The wait for the engine and the timers count from now. The runner's own clock stands at
+        // zero until its first turn.
+        tick(mut s, ui.WindowHost.now_ns())
+        if !s.fixture { zlo.on(mut s, .General(.Started)); zlo.on(mut s, .Link(.Try)) }
         while !quit && r.next(mut s,
             { s, mut sh => declare(s, mut sh, wake) },
             { _id, s, mut v => zlo.frame.draw(s, mut v) },
-            { mut s, move msg, mut c => step(mut s, move msg, mut c) }) {
+            { mut s, move msg, mut c => if zlo.quiet.by_hand(msg) { zlo.quiet.touched(mut s) }; step(mut s, move msg, mut c) }) {
             wake.drain()
             tick(mut s, r.now_ns())
             while inbox.try_recv() is .Ok(m) {
@@ -53,6 +56,7 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
                     other => perform(mut r, mut s, move other)
                 }
             }
+            if s.window.ask { s.window.ask = false; measure(mut r, mut s) }
             rest(mut r, mut s)
             settle(mut r, mut s)
             place(mut r, mut s)
@@ -72,7 +76,7 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
             turns += 1
             if shot is .Some(k) {
                 r.wake_now()
-                if turns >= k.turns {
+                if turns >= k.turns && !s.general.wall.painting {
                     let ok = false
                     let _ = r.with_window(0) { mut w => ok = w.screenshot(k.path) }
                     if !ok { code = 1 }
@@ -122,7 +126,7 @@ fn declare(s: zlo.State, mut sh: ui.app.Shell<u8, zlo.Msg>, wake: zlo.host.Wake)
         motion: if s.l.reduced { .Reduced } else { .Full }
         capacity: 4096
     })
-    sh.on_change { info => .Window { w: info.w, h: info.h, active: info.focused } }
+    sh.on_change { info => .Window { w: info.w, h: info.h, scale: info.scale, active: info.focused } }
     sh.fd(wake.rx, .Wake)
     for t in s.timers { sh.at(t.name, t.at_ns, .Due { name: t.name.clone() }) }
     let still = s.resting
@@ -142,17 +146,46 @@ fn tick(mut s: zlo.State, now_ns: u64) needs { std.sys.Clock } {
 }
 
 /// Notes which control the pointer rests on, so its tooltip can follow after a pause.
-fn rest(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) {
+fn rest(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) needs { ui.WindowHost, zlo.host.LinuxWindow } {
+    let host = r.window_handle(0)
     let .Some(ix) = r.find_slot(0) else { return }
     let .Some(lw) = r.take_slot(ix) else { return }
     defer r.restore_slot(ix, move lw)
-    let id = if lw.session.scene.pressed().is_none() { lw.session.scene.hovered() } else { ui.Id.none() }
+    let held = !lw.session.scene.pressed().is_none()
+    let id = if held { ui.Id.none() } else { lw.session.scene.hovered() }
+    // A drag keeps the pointer it began with.
+    let look = if held { s.window.cursor } else { pointer(lw.session.scene, id) }
+    if look != s.window.cursor {
+        s.window.cursor = look
+        let _ = if look >= 0x200 { zlo.host.LinuxWindow.window_op(host, look) } else { ui.WindowHost.set_cursor(host, look.to_u32()) }
+    }
     if id == s.resting.id { return }
+    zlo.quiet.touched(mut s)
     let at = lw.session.scene.rect_of(id) ?? ui.Rect.zero()
     let had = s.resting.shown
     // Moving from one shown tooltip to the next control shows that one at once.
     s.resting = zlo.Resting { id, since_ns: s.now_ns, at, shown: had && !id.is_none() }
     if had { lw.session.invalidate() }
+}
+
+/// Whether the window fills the screen is asked for when its size or focus changed.
+fn measure(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) needs { zlo.host.LinuxWindow } {
+    let full = zlo.host.LinuxWindow.window_op(r.window_handle(0), 4) == 1
+    if full != s.window.maximised { r.invalidate(0) }
+    zlo.on(mut s, .Filled { full })
+}
+
+/// What the pointer looks like over the control `id`: a hand on what can be pressed, a bar in a
+/// field, arrows on the edges that drag. Numbers of `ui.WindowHost.set_cursor`.
+fn pointer(scene: ui.Scene<zlo.Msg>, id: ui.Id) -> u64 {
+    if id.is_none() { return 0 }
+    if zlo.frame.edge_at(id) is .Some(edge) { return 0x200 | edge.to_u64() }
+    if ui.authority.lookup(scene.latch.routes(), id.bits) is .Some(p) { if ui.authority.field_route(scene.latch.routes(), p) is .Some(_) { return 2 } }
+    let .Some(node) = scene.slab.v.decl.find(id) else { return 0 }
+    for m in scene.slab.v.decl.marks {
+        if m.node == node && (m.decorative || m.input_handler || m.flags & ui.DISABLED != 0) { return if m.multiline_field { 2 } else { 0 } }
+    }
+    1
 }
 
 /// Finds where the control is that a menu was opened from, so the menu can hang there.

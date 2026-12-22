@@ -1,0 +1,254 @@
+/// Startup of the computer and the app: "Open at login" (`login_item.rs`) and "Sign in
+/// automatically" (`auto_login.rs`).
+///
+/// Open at login is one file: on Linux an XDG autostart entry, on macOS a per-user LaunchAgent.
+/// The desktop session reads those folders at login, so writing or removing the file is the
+/// whole switch. It is offered only when the app runs from its install: a bare binary has no
+/// stable path worth registering.
+namespace zlo.startup
+
+/// Facts of this process that only the main thread may read (the environment).
+pub struct Here {
+    pub home: str = ""
+    /// The person's configuration folder (`~/.config`).
+    pub config: str = ""
+    /// The login name.
+    pub user: str = ""
+    /// This program, as the platform names it.
+    pub exe: str = ""
+}
+
+pub fn here(config: str) -> Here needs { std.sys.Env, std.sys.Process } {
+    let user = ""
+    for k in ["USER", "LOGNAME"] {
+        let u = std.sys.Env.var(k) ?? ""
+        if user.is_empty() && plain_name(u) { user = u }
+    }
+    Here { home: zlo.client.home_dir(), config: config.clone(), user, exe: std.sys.Process.self_path() ?? "" }
+}
+
+fn plain_name(u: str) -> bool {
+    if u.is_empty() { return false }
+    for b in std.bytes.of_str(u) { if !(std.text.is_ascii_alnum(b) || b == '.' || b == '_' || b == '-') { return false } }
+    true
+}
+
+fn on_mac() -> bool { std.os.target() is .MacOs }
+
+/// Its bundle id, unchanged since the first release so an existing login item keeps working.
+priv const LABEL: str = "com.numoh.desktop"
+
+/// Linux names a running binary that an update replaced `<path> (deleted)`: the installed app
+/// is the path without that mark.
+pub fn installed_path(exe: str) -> str {
+    let mark = " (deleted)"
+    if exe.ends_with(mark) { exe[0..exe.len() - mark.len()].clone() } else { exe.clone() }
+}
+
+/// The installed app this process runs as, if any: on Linux the binary in a folder that also
+/// holds its `zlo-backend`, or the `zlo-light` mark of a light install; on macOS the `.app`.
+pub fn bundle(h: Here) -> Option<str> needs { std.sys.Fs } {
+    let exe = installed_path(h.exe)
+    let dir = std.path.parent(exe) ?? ""
+    if dir.is_empty() { return .None }
+    if on_mac() {
+        // <bundle>.app/Contents/MacOS/<exe>
+        let up = std.path.parent(std.path.parent(dir) ?? "") ?? ""
+        return if up.ends_with(".app") { .Some(up) } else { .None }
+    }
+    if is_file(std.path.join(dir, "zlo-backend")) || is_file(std.path.join(dir, "zlo-light")) { .Some(exe) } else { .None }
+}
+
+pub fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(std.sys.Fs.resolve(path) ?? path) catch { std.sys.IoError { .. } => return false }
+    st.kind is .File
+}
+
+pub fn login_file_path(h: Here) -> str {
+    if on_mac() { std.path.join(h.home, "Library/LaunchAgents/$LABEL.plist") } else { std.path.join(h.config, "autostart/zlo.desktop") }
+}
+
+pub fn login_enabled(h: Here) -> bool needs { std.sys.Fs } { !h.home.is_empty() && (std.sys.Fs.exists(login_file_path(h)) ?? false) }
+
+/// Writes or removes the file. Answers why it could not.
+pub fn set_login(h: Here, on: bool) -> Option<str> needs { std.sys.Fs } {
+    if h.home.is_empty() { return .Some("HOME is not set") }
+    let path = login_file_path(h)
+    if !on {
+        if !(std.sys.Fs.exists(path) ?? false) { return .None }
+        std.sys.Fs.remove(path) catch { std.sys.IoError { kind, .. } => return .Some("cannot remove $path: ${kind.message()}") }
+        return .None
+    }
+    let .Some(app) = bundle(h) else {
+        return .Some(if on_mac() { "ZLO is not running from its .app bundle" } else { "ZLO is not running from its install (install-linux.sh)" })
+    }
+    let dir = std.path.parent(path) ?? "/"
+    std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { kind, .. } => return .Some("cannot create $dir: ${kind.message()}") }
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(login_file(app))) catch { std.sys.IoError { kind, .. } => return .Some("cannot write $path: ${kind.message()}") }
+    .None
+}
+
+/// What the file says, for the installed app at `app`.
+pub fn login_file(app: str) -> str { if on_mac() { plist(app) } else { autostart(app) } }
+
+pub fn autostart(exe: str) -> str {
+    "[Desktop Entry]\nType=Application\nName=ZLO\nExec=${exec_value(exe)}\nX-GNOME-Autostart-enabled=true\n"
+}
+
+/// `path` as a Desktop Entry `Exec` value running it, in the spec's two layers: a double-quoted
+/// argument (`"`, `` ` ``, `$` and `\` escaped with `\`, `%` doubled so it is no field code),
+/// then the string value's own escapes (`\` doubled, control characters as `\n`, `\t`, `\r`).
+pub fn exec_value(path: str) -> str {
+    let out = "\""
+    for c in std.bytes.of_str(path) {
+        match c {
+            '"' => out.push("\\\\\"")
+            '`' => out.push("\\\\`")
+            '$' => out.push("\\\\$$")
+            '\\' => out.push("\\\\\\\\")
+            '%' => out.push("%%")
+            '\n' => out.push("\\n")
+            '\t' => out.push("\\t")
+            '\r' => out.push("\\r")
+            _ => {}
+        }
+        if !(c == '"' || c == '`' || c == '$' || c == '\\' || c == '%' || c == '\n' || c == '\t' || c == '\r') { out.push_byte(c) }
+    }
+    out.push("\"")
+    out
+}
+
+pub fn plist(bundle: str) -> str {
+    let app = bundle.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    let lines: Vec<str> = [
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+        "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">"
+        "<plist version=\"1.0\">"
+        "<dict>"
+        "    <key>Label</key>"
+        "    <string>$LABEL</string>"
+        "    <key>ProgramArguments</key>"
+        "    <array>"
+        "        <string>/usr/bin/open</string>"
+        "        <string>-a</string>"
+        "        <string>$app</string>"
+        "    </array>"
+        "    <key>RunAtLoad</key>"
+        "    <true/>"
+        "</dict>"
+        "</plist>"
+        ""
+    ]
+    std.text.join(lines, "\n")
+}
+
+// --- signing in by itself (Linux with GDM) ---
+
+/// GDM's config files; the first that exists is the one GDM reads.
+priv const GDM: [str; 3] = ["/etc/gdm/custom.conf", "/etc/gdm3/custom.conf", "/etc/gdm3/daemon.conf"]
+
+/// The GDM config on this computer, if it has GDM.
+pub fn gdm_config() -> Option<str> needs { std.sys.Fs } {
+    if on_mac() { return .None }
+    for p in GDM { if is_file(p) { return .Some(p.clone()) } }
+    .None
+}
+
+pub fn auto_login_enabled(h: Here) -> bool needs { std.sys.Fs } {
+    let .Some(path) = gdm_config() else { return false }
+    !h.user.is_empty() && signs_in(std.sys.Fs.read_text(path) ?? "", h.user)
+}
+
+/// Whether `text`'s `[daemon]` section turns automatic login on for `user`.
+pub fn signs_in(text: str, user: str) -> bool {
+    let daemon = false
+    let on = false
+    let who = ""
+    for raw in text.split("\n") {
+        let line = std.text.trim(raw)
+        if line.starts_with("[") { daemon = line == "[daemon]"; continue }
+        if !daemon || line.starts_with("#") || line.starts_with(";") { continue }
+        let (key, value) = halves(line)
+        match key {
+            "AutomaticLoginEnable" => on = std.text.eq_fold(value, "true")
+            "AutomaticLogin" => who = value.clone()
+            _ => {}
+        }
+    }
+    on && who == user
+}
+
+/// `key = value` as its two halves; no key for a line without `=`.
+fn halves(line: str) -> (str, str) {
+    let kv = std.text.split_once(line, "=") catch { std.NotFound { .. } => return ("", "") }
+    (std.text.trim(kv.before), std.text.trim(kv.after))
+}
+
+/// `text` with automatic login for `user` turned on or off: the two keys are dropped from
+/// `[daemon]` and, when on, written back at its top. Every other line stays as it was; a file
+/// with no `[daemon]` gets one.
+pub fn with_auto_login(text: str, user: str, on: bool) -> str {
+    let out: Vec<str> = []
+    let daemon = false
+    let found = false
+    let lines = [l.clone() for l in text.split("\n")]
+    if !lines.is_empty() && lines[lines.len() - 1].is_empty() { let _ = lines.pop() ?? "" }
+    for line in lines {
+        let t = std.text.trim(line)
+        if t.starts_with("[") {
+            daemon = t == "[daemon]"
+            out.push(line.clone())
+            if daemon && !found {
+                found = true
+                if on { out.push("AutomaticLoginEnable=True"); out.push("AutomaticLogin=$user") }
+            }
+            continue
+        }
+        let (key, _) = halves(t)
+        if daemon && (key == "AutomaticLoginEnable" || key == "AutomaticLogin") { continue }
+        out.push(line.clone())
+    }
+    if !found && on {
+        if !out.is_empty() && !out[out.len() - 1].trim().is_empty() { out.push("") }
+        out.push("[daemon]")
+        out.push("AutomaticLoginEnable=True")
+        out.push("AutomaticLogin=$user")
+    }
+    "${std.text.join(out, "\n")}\n"
+}
+
+/// Turns automatic login on or off for this user, asking for the admin password in the desktop's
+/// own dialog where it is needed. Answers why nothing changed.
+pub fn set_auto_login(h: Here, on: bool) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    let path = gdm_config() ?? ""
+    if path.is_empty() || h.user.is_empty() { return .Some("Automatic login needs GDM, GNOME's login screen.") }
+    let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { kind, .. } => return .Some("cannot read $path: ${kind.message()}"), std.Malformed { .. } => return .Some("cannot read $path: it is not text") }
+    let why = write_as_root(path, with_auto_login(text, h.user, on))
+    if why is .Some(_) { return why }
+    // So a reboot brings ZLO back by itself.
+    if on && bundle(h) is .Some(_) && !login_enabled(h) { return set_login(h, true) }
+    .None
+}
+
+/// The program ended by itself and says all went well.
+pub fn well(out: std.sys.Output) -> bool { out.status is .Code { code: 0 } }
+
+/// Writes the root-owned `path`: `sudo -n` when it needs no password, else `pkexec` and the
+/// desktop's password dialog.
+fn write_as_root(path: str, text: str) -> Option<str> needs { std.sys.Process } {
+    let free = std.sys.command("sudo")
+    std.sys.arg(mut free, "-n")
+    std.sys.arg(mut free, "true")
+    let passwordless = try { well(std.sys.Process.run_status(free)?) } catch { std.sys.IoError { .. } => false }
+    let cmd = std.sys.command(if passwordless { "sudo" } else { "pkexec" })
+    if passwordless { std.sys.arg(mut cmd, "-n") }
+    std.sys.arg(mut cmd, "tee")
+    std.sys.arg(mut cmd, path)
+    let child = std.sys.spawn_stdin(cmd) catch { std.sys.IoError { kind, .. } => return .Some("cannot ask for admin rights: ${kind.message()}") }
+    let wrote = try { child.write_all(std.bytes.of_str(text))?; true } catch { std.sys.IoError { .. } => false }
+    let out = std.sys.PipeChild.close(move child) catch { std.sys.IoError { kind, .. } => return .Some("cannot write $path: ${kind.message()}") }
+    if well(out) && wrote { return .None }
+    // pkexec: the dialog was dismissed, or the password was wrong.
+    if !passwordless && out.status is .Code { code: 126 | 127 } { return .Some("Admin password not given; nothing changed.") }
+    .Some("cannot write $path: ${out.stderr.trim()}")
+}

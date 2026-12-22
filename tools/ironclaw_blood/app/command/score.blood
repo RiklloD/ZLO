@@ -1,0 +1,66 @@
+/// How well a line answers what is typed in the command menu.
+namespace zlo.score
+
+/// A letter next to the one before it, one that starts a word, and the one leap inside a word.
+priv const NEXT: i64 = 8
+priv const START: i64 = 6
+priv const LEAP: i64 = 1
+
+/// Both in lower case; nothing when `text` does not answer `query`. The words as typed come
+/// first, at the start of a word before inside one. Then what was only begun or mistyped: the
+/// first letters of words ("ntg": New thread in Garden), or one with a letter left out
+/// ("setings"). Letters that merely occur somewhere in that order are no match.
+pub fn score(query: str, text: str) -> Option<i64> {
+    if std.text.find_sub_in(text, 0, text.len(), query) is .Some(at) {
+        let word = at == 0 || !std.text.is_alphanumeric(std.text.decode_char(text, std.text.char_start_before(text, at)).c)
+        return .Some(1_000 - at.to_i64() + if word { 500 } else { 0 })
+    }
+    // Several words each count, in whatever order they come to mind.
+    let words = query.split_whitespace()
+    if words.is_empty() { return .None }
+    if words.len() > 1 {
+        let sum: i64 = 0
+        for w in words { sum += score(w, text)? }
+        return .Some(sum / words.len().to_i64() - 1)
+    }
+    let line = [c for c in std.text.chars(text)]
+    // The best way to match the query so far that ends on each letter, without a leap and with one.
+    let ends: Vec<(Option<i64>, Option<i64>)> = []
+    let nth: u64 = 0
+    for q in std.text.chars(words[0]) {
+        let now: Vec<(Option<i64>, Option<i64>)> = []
+        // The best that ended before this letter, and in this same word.
+        let before: (Option<i64>, Option<i64>) = (.None, .None)
+        let word: Option<i64> = .None
+        for at in 0..line.len() {
+            let letter = std.text.is_alphanumeric(line[at])
+            let starts = letter && (at == 0 || !std.text.is_alphanumeric(line[at - 1]))
+            if !letter { word = .None }
+            let here: (Option<i64>, Option<i64>) = (.None, .None)
+            if line[at] == q {
+                if nth == 0 { here = (if starts { .Some(START) } else { .None }, .None) } else {
+                    let last: (Option<i64>, Option<i64>) = if at > 0 { ends[at - 1] } else { (.None, .None) }
+                    let (a, b) = (more(last.0, NEXT), more(last.1, NEXT))
+                    if starts { a = better(a, more(before.0, START)); b = better(b, more(before.1, START)) }
+                    here = (a, better(b, more(word, LEAP)))
+                }
+            }
+            if nth > 0 {
+                before = (better(before.0, ends[at].0), better(before.1, ends[at].1))
+                word = better(word, ends[at].0)
+            }
+            now.push(here)
+        }
+        ends = move now
+        nth += 1
+    }
+    let best: Option<i64> = .None
+    for e in ends { best = better(best, better(e.0, e.1)) }
+    more(best, -(line.len().to_i64() / 8))
+}
+
+priv fn more(a: Option<i64>, by: i64) -> Option<i64> { if a is .Some(x) { .Some(x + by) } else { .None } }
+
+priv fn better(a: Option<i64>, b: Option<i64>) -> Option<i64> {
+    match a { .None => b, .Some(x) => if b is .Some(y) && y > x { b } else { a } }
+}

@@ -1,0 +1,12 @@
+namespace zlo.quiet
+
+test "the saver holds while the window is in the background" {
+    let q = Quiet {}
+    assert !q.saving()
+    q.active = false
+    assert q.saving()
+    q.active = true
+    assert !q.saving()
+    q.idle = true
+    assert q.saving()
+}
