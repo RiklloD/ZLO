@@ -28,6 +28,7 @@ fn a_step_is_said_in_plain_words() {
             Some("path: [REDACTED_HOST_PATH]"),
             "Reading a file",
         ),
+        ("Read", Some("[redacted]"), "Reading a file"),
         (
             "builtin.write_file",
             Some("path: /project/After.md\ncontent_bytes: 8"),

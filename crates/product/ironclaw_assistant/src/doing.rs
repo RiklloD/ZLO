@@ -192,7 +192,8 @@ fn field(about: &str, label: &str) -> Option<String> {
         None => about.lines().find(|line| !line.trim().is_empty())?,
     };
     let value = value.trim();
-    (!value.is_empty() && !value.contains("REDACTED")).then(|| value.to_string())
+    let withheld = value.to_lowercase().contains("[redacted");
+    (!value.is_empty() && !withheld).then(|| value.to_string())
 }
 
 /// A command without the folder it starts in: `cd app && cargo test`.

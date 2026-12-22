@@ -700,6 +700,29 @@ fn at_rest_nova_says_what_is_true() {
     assert_eq!(says(|s| s.mission = Default::default()), "One moment.");
 }
 
+/// With nothing new, what was done before is one press away.
+#[test]
+fn a_quiet_garden_leads_to_what_was_done_before() {
+    let with = |settled: usize| {
+        let mut rt = runtime(nova_fixtures::rest_still);
+        rt.update(|s, _| {
+            let profiles = &mut s.mission.store.map.profiles;
+            profiles
+                .iter_mut()
+                .for_each(|p| p.settled_count = settled as _);
+        });
+        run(&mut rt, 1.);
+        rt
+    };
+    assert!(!shown(&with(0), "mc-nova-history"), "nothing was done yet");
+    let mut rt = with(3);
+    assert!(shown(&rt, "mc-nova-history"));
+    rt.click("mc-nova-history");
+    run(&mut rt, 1.);
+    let ledger = rt.state.mission.ledger.as_ref().expect("the history");
+    assert_eq!(ledger.profile_id, None, "everybody's");
+}
+
 /// A planet pointed at says what its agent is at, and what it is doing now.
 #[test]
 fn a_planet_pointed_at_says_what_it_does_right_now() {
