@@ -24,6 +24,8 @@ pub enum Conn {
 pub struct WindowFacts {
     pub w: f32 = 1280.0
     pub h: f32 = 820.0
+    /// Device pixels per point.
+    pub scale: f32 = 1.0
     pub active: bool = true
     pub maximised: bool = false
     /// The app draws the title bar and edges itself.
@@ -76,6 +78,8 @@ pub struct State {
     pub l: zlo.kit.Look
     pub system_dark: bool = true
     pub system_reduced: bool = false
+    /// The battery saver: loops rest while nobody looks.
+    pub quiet: zlo.quiet.Quiet = zlo.quiet.Quiet {}
     /// Set in pictures and tests: nothing outside the app is touched.
     pub fixture: bool = false
     /// `<config>/ZLO/prefs.json`, empty when there is nowhere to keep it.
@@ -89,6 +93,10 @@ pub struct State {
     /// The window's clock and the wall clock, as of this turn.
     pub now_ns: u64 = 0
     pub wall_ms: i64 = 0
+    /// How far local time is ahead of UTC (`zlo.words.when`).
+    pub zone_ms: i64 = 0
+    /// Where this app runs, read once at startup.
+    pub here: zlo.startup.Here = zlo.startup.Here {}
     pub resting: Resting = Resting {}
     /// The control to give the keyboard to once this message is handled.
     pub focus: Option<ui.Id> = .None
@@ -156,9 +164,15 @@ pub fn State.forget(mut s: State, name: str) {
 /// Whether the timer called `name` is running.
 pub fn State.waits_for(s: State, name: str) -> bool { s.timers.any({ t => t.name == name }) }
 
+/// The look the preferences, the system and the battery saver give now.
+pub fn State.look_now(s: State) -> zlo.kit.Look {
+    let l = s.prefs.look(s.system_dark, s.system_reduced)
+    zlo.kit.Look { reduced: l.reduced || s.quiet.saving(), ..l }
+}
+
 /// Changes preferences: the look follows at once and the changed keys are saved.
 pub fn State.save_prefs(mut s: State, before: Map<str, zlo.client.Json>) {
-    s.l = s.prefs.look(s.system_dark, s.system_reduced)
+    s.l = s.look_now()
     let now = s.prefs.keys()
     let changes = zlo.prefs.changed(before, now)
     if changes.is_empty() || s.prefs_path.is_empty() { return }
@@ -170,7 +184,7 @@ pub enum Msg {
     Wake
     /// The timer called `name` is due.
     Due { name: str }
-    Window { w: f32, h: f32, active: bool }
+    Window { w: f32, h: f32, scale: f32, active: bool }
     /// The loop asked the system whether the window fills the screen.
     Filled { full: bool }
     Pasted { to: PasteTo, text: str }
@@ -253,9 +267,10 @@ pub fn on(mut s: State, move msg: Msg) {
             }
         }
         .Filled { full } => { s.window.maximised = full; zlo.frame.sized(mut s) }
-        .Window { w, h, active } => {
+        .Window { w, h, scale, active } => {
             let turned = active != s.window.active
-            s.window.w = w; s.window.h = h; s.window.active = active; s.window.ask = true
+            s.window.w = w; s.window.h = h; s.window.scale = scale; s.window.active = active; s.window.ask = true
+            zlo.quiet.focus(mut s, active)
             if turned { zlo.frame.on(mut s, .Front { on: active }) }
         }
         .Pasted { to, text } => if to is .Composer { zlo.chat.on(mut s, .Compose(.Edit(.Insert { text }))) }

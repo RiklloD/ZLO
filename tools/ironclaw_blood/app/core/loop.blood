@@ -29,11 +29,11 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
         let quit = false
         // The wait for the engine and the timers count from now, not from the clock's zero.
         tick(mut s, r.now_ns())
-        if !s.fixture { zlo.on(mut s, .Link(.Try)) }
+        if !s.fixture { zlo.on(mut s, .General(.Started)); zlo.on(mut s, .Link(.Try)) }
         while !quit && r.next(mut s,
             { s, mut sh => declare(s, mut sh, wake) },
             { _id, s, mut v => zlo.frame.draw(s, mut v) },
-            { mut s, move msg, mut c => step(mut s, move msg, mut c) }) {
+            { mut s, move msg, mut c => if zlo.quiet.by_hand(msg) { zlo.quiet.touched(mut s) }; step(mut s, move msg, mut c) }) {
             wake.drain()
             tick(mut s, r.now_ns())
             while inbox.try_recv() is .Ok(m) {
@@ -75,7 +75,7 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
             turns += 1
             if shot is .Some(k) {
                 r.wake_now()
-                if turns >= k.turns {
+                if turns >= k.turns && !s.general.wall.painting {
                     let ok = false
                     let _ = r.with_window(0) { mut w => ok = w.screenshot(k.path) }
                     if !ok { code = 1 }
@@ -125,7 +125,7 @@ fn declare(s: zlo.State, mut sh: ui.app.Shell<u8, zlo.Msg>, wake: zlo.host.Wake)
         motion: if s.l.reduced { .Reduced } else { .Full }
         capacity: 4096
     })
-    sh.on_change { info => .Window { w: info.w, h: info.h, active: info.focused } }
+    sh.on_change { info => .Window { w: info.w, h: info.h, scale: info.scale, active: info.focused } }
     sh.fd(wake.rx, .Wake)
     for t in s.timers { sh.at(t.name, t.at_ns, .Due { name: t.name.clone() }) }
     let still = s.resting
@@ -134,7 +134,14 @@ fn declare(s: zlo.State, mut sh: ui.app.Shell<u8, zlo.Msg>, wake: zlo.host.Wake)
 
 fn tick(mut s: zlo.State, now_ns: u64) needs { std.sys.Clock } {
     s.now_ns = now_ns
-    if !(s.fixture && s.wall_ms != 0) { s.wall_ms = std.sys.Clock.wall().ns / 1_000_000 }
+    if !(s.fixture && s.wall_ms != 0) {
+        let before = s.wall_ms
+        s.wall_ms = std.sys.Clock.wall().ns / 1_000_000
+        // The zone changes with the seasons and on a journey: asked for once a quarter of an hour.
+        if before == 0 || s.wall_ms / 900_000 != before / 900_000 {
+            s.zone_ms = (std.sys.Clock.zone_offset(std.time.Timestamp { ns: s.wall_ms * 1_000_000 }) ?? 0) * 1_000
+        }
+    }
 }
 
 /// Notes which control the pointer rests on, so its tooltip can follow after a pause.
@@ -152,6 +159,7 @@ fn rest(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) needs { ui.WindowHo
         let _ = if look >= 0x200 { zlo.host.LinuxWindow.window_op(host, look) } else { ui.WindowHost.set_cursor(host, look.to_u32()) }
     }
     if id == s.resting.id { return }
+    zlo.quiet.touched(mut s)
     let at = lw.session.scene.rect_of(id) ?? ui.Rect.zero()
     let had = s.resting.shown
     // Moving from one shown tooltip to the next control shows that one at once.

@@ -1,0 +1,39 @@
+namespace zlo.tools
+
+test "tools land in named groups" {
+    assert group_of("builtin.apply_patch").1 == "Files and documents"
+    assert group_of("builtin.extension_install").1 == "Plugins"
+    assert group_of("builtin.zzz_unknown").1 == OTHER
+    assert group_of("ironclaw.memory.search").1 == "Memory and skills"
+    assert group_of("slack.send_message").1 == "Slack"
+    assert group_of("github.get_repo").1 == "GitHub"
+    assert humanize("builtin.apply_patch") == "Edit files"
+    assert humanize("github.get_repo") == "Get repo"
+    // What ZLO answers itself, by what it does.
+    assert group_of("builtin.t3_delegate").1 == "Threads and projects"
+    assert group_of("builtin.t3_schedule").1 == "Automations"
+    assert group_of("builtin.t3_files").1 == "Files and documents"
+    assert humanize("builtin.t3_delegate") == "Hand over a task"
+}
+
+fn tool(state: str, source: str, locked: bool) -> zlo.client.settings.ToolPermission fails { std.json.Bad } {
+    std.json.decode<zlo.client.settings.ToolPermission>("{\"name\":\"github.get_repo\",\"description\":\"\",\"state\":\"$state\",\"default_state\":\"ask_each_time\",\"effective_source\":\"$source\",\"locked\":$locked}")?
+}
+
+test "only a choice shows as picked" {
+    assert STATES[picked(tool("always_allow", "global", false)?)].1 == "Default"
+    assert STATES[picked(tool("always_allow", "override", false)?)].1 == "Allow"
+    assert STATES[picked(tool("ask_each_time", "locked", true)?)].1 == "Ask"
+}
+
+test "every tool is told briefly and once" {
+    let seen: Vec<str> = []
+    for w in zlo.tool_words.WORDS {
+        assert !seen.contains(w.tool)
+        seen.push(w.tool.clone())
+        assert w.name.len() <= 26 && w.line.len() <= 76
+        for word in ["Reborn", "scoped", "caller", "extension", "durable"] { assert !w.line.contains(word) }
+    }
+    assert zlo.tool_words.of("ironclaw.memory.read") is .Some(w) && w.0 == "Read its memory"
+    assert zlo.tool_words.of("github.get_repo") is .None
+}

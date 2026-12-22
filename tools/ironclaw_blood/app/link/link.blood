@@ -133,6 +133,7 @@ priv fn connected(mut s: zlo.State, move o: Opened) {
     refresh_unread(mut s)
     poll_unread(mut s)
     zlo.status.refresh(mut s)
+    zlo.general.connected(mut s)
     if !s.link.imported {
         s.link.imported = true
         s.run("", .Link(.Import { launch: true }))
