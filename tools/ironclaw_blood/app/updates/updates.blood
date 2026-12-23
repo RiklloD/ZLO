@@ -55,9 +55,6 @@ pub struct Since { pub at: Option<i64> = .None, pub id: Option<str> = .None }
 /// A job that runs on `key` and is looked at until it ends.
 pub struct Follow { pub key: str, pub job: zlo.client.update.UpdateJob, pub since: Since, pub until_ns: u64, pub end_ns: u64 }
 
-/// A computer that can be asked: on its own connection, or (with none) on the one in use.
-pub struct Machine { pub key: str, pub client: Option<zlo.client.Client> = .None }
-
 pub struct Member { pub key: str, pub label: str }
 
 pub struct Part {
@@ -130,8 +127,8 @@ pub enum Began { Going(Since), Is(Row), TooOld }
 @derive(Copy, Eq, Show) pub enum Ask { Check, Look, Refresh, Enable, Disable, Follow }
 
 pub enum Job {
-    Ask { key: str, on: Option<zlo.client.Client>, ask: Ask }
-    Begin { key: str, on: Option<zlo.client.Client>, task: Task }
+    Ask { key: str, on: zlo.computers.fleet.Machine, ask: Ask }
+    Begin { key: str, on: zlo.computers.fleet.Machine, task: Task }
     All(zlo.everything.Job)
     Reopen(zlo.relaunch.Job)
 }
@@ -309,22 +306,13 @@ pub fn members(s: zlo.State) -> Vec<Member> {
 
 pub fn here_label(s: zlo.State) -> str { if s.general.computer.is_empty() { "This computer" } else { s.general.computer.clone() } }
 
-/// Those of them that can be asked now, this one last.
-pub fn machines(s: zlo.State) -> Vec<Machine> {
-    let out: Vec<Machine> = []
-    for m in members(s) {
-        if m.key == s.link.computer { out.push(Machine { key: m.key.clone() }) }
-        else if zlo.peers.client(s, m.key) is .Some(c) { out.push(Machine { key: m.key.clone(), client: .Some(c.clone()) }) }
-    }
-    out
-}
-
-priv fn on_of(s: zlo.State, key: str) -> Option<zlo.client.Client> { if key == s.link.computer { .None } else { zlo.peers.client(s, key) } }
+/// How each of them is asked, this one last: on its own connection, else over its saved addresses.
+/// One whose engine restarts has no connection for a while; it is never asked on another's.
+pub fn machines(s: zlo.State) -> Vec<zlo.computers.fleet.Machine> { [zlo.computers.fleet.machine(s, m.key) for m in members(s)] }
 
 pub fn send(mut s: zlo.State, key: str, ask: Ask) {
     let name = if ask is .Look | .Refresh { "update-look-$key" } else { "update-$key" }
-    let on = on_of(s, key)
-    s.run(name, .General(.Updates(.Ask { key: key.clone(), on, ask })))
+    s.run(name, .General(.Updates(.Ask { key: key.clone(), on: zlo.computers.fleet.machine(s, key), ask })))
 }
 
 pub fn set_row(mut s: zlo.State, key: str, move row: Row) {
@@ -433,8 +421,7 @@ pub fn begin(mut s: zlo.State, key: str, move task: Task) {
         // Until the engine takes it, the row stays as it was: an older one has no such job.
         .Download => {}
     }
-    let on = on_of(s, key)
-    s.run("update-$key", .General(.Updates(.Begin { key: key.clone(), on, task })))
+    s.run("update-$key", .General(.Updates(.Begin { key: key.clone(), on: zlo.computers.fleet.machine(s, key), task })))
 }
 
 priv fn follow_ix(s: zlo.State, key: str) -> Option<u64> {
@@ -524,7 +511,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Disable { key } => alone(mut s, key, .Disable)
         .Look => {
             s.later("updates", EVERY_MS, .General(.Updates(.Look)))
-            if s.general.updates.busy() || !(s.conn is .Ready) { return }
+            if s.fixture || s.general.updates.busy() { return }
             for m in machines(s) { send(mut s, m.key, .Look) }
             zlo.everything.read_all(mut s, false)
         }
@@ -598,10 +585,11 @@ pub fn refreshed(mut u: Part, key: str, got: Result<zlo.client.update.UpdateStat
 
 // --- on a worker ---
 
-pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.crew.Hands, std.sys.Fs, std.sys.Clock } {
+pub fn run(move job: Job, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.crew.Hands, std.sys.Fs, std.sys.Clock } {
     let told: Msg = match move job {
         .Ask { key, on, ask } => {
-            let got: Result<zlo.client.update.UpdateStatus, zlo.client.update.UpdateCallError> = if either(on, c) is .Some(m) { try { .Ok(asked(m, ask)?) } catch { e => .Err(e) } } else { .Err(away()) }
+            // The minute's look asks who is connected; a check the person asked for looks for the others too.
+            let got: Result<zlo.client.update.UpdateStatus, zlo.client.update.UpdateCallError> = if ask is .Look { if on.client is .Some(c) { once(c, .Ask(.Look)) } else { .Err(.Unreachable { why: "" }) } } else { reach(on, .Ask(ask)) }
             match ask {
                 .Check => .Checked { key, got }
                 .Look => .Looked { key, got }
@@ -612,23 +600,29 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
                 .Disable => .Shows { key, row: match got { .Ok(st) => from_status(st), .Err(e) => .Failed { why: e.words() } } }
             }
         }
-        .Begin { key, on, task } => {
-            let got: Began = if either(on, c) is .Some(m) { began(m, task) } else { .Is(.Failed { why: away().words() }) }
-            .Began { key, job: task.job, got }
-        }
-        .All(j) => .All(zlo.everything.run(move j, c))
+        .Begin { key, on, task } => .Began { key, job: task.job, got: began(on, task) }
+        .All(j) => .All(zlo.everything.run(move j))
         .Reopen(j) => .Reopen(zlo.relaunch.run(move j))
     }
     let _ = zlo.crew.tell(msgs, wake, .General(.Updates(told)))
 }
 
-/// The computer's own connection, else the one in use.
-pub fn either(on: Option<zlo.client.Client>, c: Option<zlo.client.Client>) -> Option<zlo.client.Client> { if on is .Some(m) { .Some(m.clone()) } else { c.clone() } }
+/// One call to an engine.
+enum Call { Ask(Ask), Begin(Task) }
 
-/// Why nobody could be asked.
-pub fn nobody() -> str { zlo.client.os_words.mac_or("ZLO's backend isn't running on this Mac", "ZLO's backend isn't running on this computer") }
+/// One call; where nobody answers, the computer is looked for again (its engine may be back at
+/// another address) and asked once more.
+priv fn reach(on: zlo.computers.fleet.Machine, call: Call) -> Result<zlo.client.update.UpdateStatus, zlo.client.update.UpdateCallError> needs { zlo.crew.Hands, std.sys.Fs } {
+    if on.client is .Some(c) {
+        let got = once(c, call)
+        if !(got is .Err(.Unreachable { .. })) { return got }
+    }
+    match zlo.computers.fleet.find(on) { .Ok(c) => once(c, call), .Err(why) => .Err(.Unreachable { why: why.clone() }) }
+}
 
-priv fn away() -> zlo.client.update.UpdateCallError { .Unreachable { why: nobody() } }
+priv fn once(c: zlo.client.Client, call: Call) -> Result<zlo.client.update.UpdateStatus, zlo.client.update.UpdateCallError> needs { zlo.client.Wire } {
+    try { .Ok(match call { .Ask(ask) => asked(c, ask)?, .Begin(task) => started(c, task)? }) } catch { e => .Err(e) }
+}
 
 priv fn asked(c: zlo.client.Client, ask: Ask) -> zlo.client.update.UpdateStatus needs { zlo.client.Wire } fails { zlo.client.update.UpdateCallError } {
     match ask {
@@ -640,30 +634,28 @@ priv fn asked(c: zlo.client.Client, ask: Ask) -> zlo.client.update.UpdateStatus 
     }
 }
 
+priv fn started(c: zlo.client.Client, task: Task) -> zlo.client.update.UpdateStatus needs { zlo.client.Wire } fails { zlo.client.update.UpdateCallError } {
+    match task.job {
+        .Update => zlo.client.update.start(c)?
+        .Install => zlo.client.update.install(c, zlo.client.update.UpdateCommit.of(task.commit))?
+        .Download => zlo.client.update.download(c)?
+    }
+}
+
 fn since_of(st: zlo.client.update.UpdateStatus) -> Since {
     Since { at: if st.last_run.started_at is .Some(t) { .Some(t.ms) } else { .None }, id: st.last_run.id.clone() }
 }
 
-priv fn began(c: zlo.client.Client, task: Task) -> Began needs { zlo.client.Wire } {
-    let got: Result<zlo.client.update.UpdateStatus, zlo.client.update.UpdateCallError> = try {
-        .Ok(match task.job {
-            .Update => zlo.client.update.start(c)?
-            .Install => zlo.client.update.install(c, zlo.client.update.UpdateCommit.of(task.commit))?
-            .Download => zlo.client.update.download(c)?
-        })
-    } catch { e => .Err(e) }
-    match got {
+priv fn began(on: zlo.computers.fleet.Machine, task: Task) -> Began needs { zlo.crew.Hands, std.sys.Fs } {
+    match reach(on, .Begin(task.clone())) {
         .Ok(st) => .Going(since_of(st))
         .Err(.TooOld) => if task.job is .Download { .TooOld } else { .Is(.Failed { why: zlo.client.update.UpdateCallError.TooOld.words() }) }
         .Err(.NotSetUp { .. }) => .Is(.NotSetUp { can_enable: false })
         // Someone else's whole update does what was asked: it is followed. A download or an
         // install can be the other half of someone's: say what the computer says and stop.
-        .Err(.Running) => {
-            let now: Result<zlo.client.update.UpdateStatus, zlo.client.update.UpdateCallError> = try { .Ok(zlo.client.update.status(c)?) } catch { e => .Err(e) }
-            match now {
-                .Ok(st) => if task.job is .Update { .Going(since_of(st)) } else { .Is(from_status(st)) }
-                .Err(_) => if task.job is .Update { .Going(Since {}) } else { .Is(.Updating { step: "" }) }
-            }
+        .Err(.Running) => match reach(on, .Ask(.Follow)) {
+            .Ok(st) => if task.job is .Update { .Going(since_of(st)) } else { .Is(from_status(st)) }
+            .Err(_) => if task.job is .Update { .Going(Since {}) } else { .Is(.Updating { step: "" }) }
         }
         .Err(e) => .Is(.Failed { why: e.words() })
     }

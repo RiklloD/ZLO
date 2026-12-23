@@ -273,6 +273,12 @@ pub fn removed_there_too(s: zlo.State) -> str {
     }
 }
 
+/// That line, under a removal that is being confirmed.
+pub fn removed_line(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let words = removed_there_too(s)
+    if !words.is_empty() { zlo.pages.muted(mut v, s.l, "removed-there-too", words) }
+}
+
 // --- on a worker ---
 
 pub fn run(move job: Job, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands } {

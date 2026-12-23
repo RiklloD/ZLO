@@ -10,19 +10,23 @@ pub fn cards(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     zlo.computers.moving.draw(s, mut v)
 }
 
+/// The room for words: the card less its icon, the cross and what is around them.
+priv const WORDS_W: f32 = 230.0
+
 fn plate_fill(p: zlo.kit.Palette) -> ui.Color { if p.light { p.overlay } else { zlo.kit.tint(p.bg, zlo.kit.WHITE, 0.038) } }
 
-/// One card. `act`: the button's words, what it does and what closing does.
-pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, title: str, words: str, move act: Option<(str, zlo.Msg, zlo.Msg)>) {
+/// One card. `act`: the button's words and what it does; `close`: what closing does.
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, title: str, words: str, act: Option<(str, zlo.Msg)>, glyph: str, close: Option<zlo.Msg>) {
     let l = s.l
     let plate = v.style(ui.Style { overlay: true, blocks_input: true, fade_enter: !l.reduced, enter_dy: if l.reduced { 0.0 } else { 8.0 }, bg: .Some(plate_fill(l.p)), border: .Some(zlo.kit.tint(plate_fill(l.p), l.p.text, 0.04)), ..zlo.kit.floating(l.p, 10.0) })
-    v.row(key, ui.Box { style: plate, w: .Fixed { pt: 320.0 }, h: .Hug, gap: 12.0, align: .Start, pad: ui.Insets { left: 13.0, right: 10.0, top: 13.0, bottom: 11.0 } }) { mut v =>
-        v.col("icon", ui.Box { w: .Fixed { pt: 16.0 }, h: .Hug, pad: ui.Insets { top: 2.0 } }) { mut v => zlo.kit.icon(mut v, "i", zlo.kit.glyphs.MONITOR, 16.0, l.p.text) }
-        v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
-            zlo.kit.para(mut v, l, "t", title, l.sm().medium())
-            zlo.kit.para(mut v, l, "d", words, zlo.kit.Type { line: 20.0, ..l.sm().tint(l.p.muted) })
-            if act is .Some(a) { v.row("do", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { top: 6.0 } }) { mut v => zlo.pages.button(mut v, l, "act", zlo.pages.Press { label: a.0.clone(), look: .Outline, on: .Some(plate_fill(l.p)) }, a.1.clone()) } }
+    v.row(key, ui.Box { style: plate, w: .Fixed { pt: 320.0 }, h: .Hug, gap: 12.0, align: .Start, pad: ui.Insets { left: 13.0, right: 7.0, top: 8.0, bottom: 12.0 } }) { mut v =>
+        v.col("icon", ui.Box { w: .Fixed { pt: 16.0 }, h: .Hug, pad: ui.Insets { top: 7.0 } }) { mut v => zlo.kit.icon(mut v, "i", glyph, 16.0, l.p.text) }
+        v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { top: 5.0 } }) { mut v =>
+            zlo.kit.line_fill(mut v, l, "t", title, zlo.kit.Type { line: 20.0, ..l.sm().sized(13.0).medium() })
+            let off = zlo.kit.Reader.off()
+            for i in 0..words.split("\n").len() { let _ = zlo.kit.words(mut v, l, "d$i", words.split("\n")[i], zlo.kit.Type { line: 20.0, ..l.sm().sized(13.0).tint(l.p.muted) }, WORDS_W, mut off) }
+            if act is .Some(a) { v.row("do", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { top: 7.0 } }) { mut v => zlo.pages.button(mut v, l, "act", zlo.pages.Press { label: a.0.clone(), look: .Outline, on: .Some(plate_fill(l.p)) }, a.1.clone()) } }
         }
-        if act is .Some(a) { zlo.kit.button(mut v, l, "close", zlo.kit.Button { on: .Some(l.p.overlay), ..zlo.kit.Button.glyph("Dismiss", zlo.kit.glyphs.CLOSE, .XSmall) }, a.2.clone()) }
+        if close is .Some(m) { zlo.kit.button(mut v, l, "close", zlo.kit.Button { on: .Some(l.p.overlay), ..zlo.kit.Button.glyph("Dismiss", zlo.kit.glyphs.CLOSE, .Small) }, m.clone()) }
     }
 }

@@ -266,6 +266,7 @@ fn routine(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.client.pages.RebornAuto
         let last = ""
         for r in x.recent_runs { if last.is_empty() { if r.thread_id is .Some(t) { last = t.clone() } } }
         fact_line(mut v, l, routine_facts(s, x, s.wall_ms), last)
+        if sure { zlo.computers.syncing.removed_line(s, mut v) }
         if x.active_hold is .Some(held) { told(mut v, l, "hold", zlo.kit.glyphs.TRIANGLE_ALERT, hold_words(held.reason.known()), l.p.warning) }
         screen(s, mut v, x, busy)
         if !x.recent_runs.is_empty() { runs(s, mut v, x, room) }

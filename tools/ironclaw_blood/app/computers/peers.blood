@@ -162,10 +162,17 @@ pub fn hang_up(mut s: zlo.State, key: str) {
 /// Hands the peers to the rest of the app.
 pub fn publish(mut s: zlo.State) {
     s.inbox.peers = [zlo.peers.Peer {
-        key: p.key.clone(), label: p.label.clone(), list: p.inbox.clone(), unread: p.unread, client: p.client.clone()
+        key: p.key.clone(), label: p.label.clone(), list: p.inbox.clone(), unread: p.unread, notices: p.notices.clone(), client: p.client.clone()
         conn: match p.conn { .Ready => .Ready, .Connecting => .Connecting, .Asleep => .Asleep, .Failed(_) => .Failed }
     } for p in s.computers.peers]
     zlo.peers.changed(mut s)
+}
+
+/// Its new notices are told on the desktop, once each.
+fn tell_news(mut s: zlo.State, key: str) {
+    let .Some(i) = at(s, key) else { return }
+    let page = s.computers.peers[i].notices.clone()
+    zlo.alerts.landed(mut s, key, page)
 }
 
 // --- connecting ---
@@ -229,6 +236,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
                     s.computers.peers[i].inbox = .Some(move inbox)
                     if move notices is .Some(n) { s.computers.peers[i].notices = n.0.clone(); s.computers.peers[i].unread = n.1 }
                     publish(mut s)
+                    tell_news(mut s, key)
                     poll(mut s, key)
                 }
                 .Err(f) => if zlo.computers.connect.no_answer(f) || f.status == 401u16 {
@@ -264,13 +272,13 @@ fn reached(mut s: zlo.State, key: str, move r: zlo.computers.connect.Reached) {
     let label = if key == zlo.peers.THIS { zlo.computers.here_label(s) } else if r.descriptor is .Some(d) { d.label.clone() } else { s.computers.peers[i].label.clone() }
     let generation = s.computers.peers[i].generation
     let _ = s.computers.problems.shift_remove(key)
-    let client = r.client.clone()
     s.computers.peers[i] = Peer {
-        key: key.clone(), label, conn: .Ready, client: .Some(client.clone()), session: .Some(r.session.clone()), inbox: .Some(r.inbox.clone())
+        key: key.clone(), label, conn: .Ready, client: .Some(r.client.clone()), session: .Some(r.session.clone()), inbox: .Some(r.inbox.clone())
         notices: r.notices.clone(), unread: r.unread, descriptor: r.descriptor.clone(), tunnel: r.tunnel.clone(), rank: r.rank, generation
     }
     follow(mut s, key)
     publish(mut s)
+    tell_news(mut s, key)
     zlo.computers.connections_changed(mut s)
 }
 

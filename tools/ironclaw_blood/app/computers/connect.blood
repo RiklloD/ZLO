@@ -268,6 +268,13 @@ priv fn ask(d: Door, expected: Option<zlo.client.environments.SavedEnvironment>,
     ended.with { mut k => k.failures.push(Lost { rank: d.rank, origin: d.origin.clone(), why: why.clone() }) }
 }
 
+/// The address of a route that may be asked: https, or plain http where the transport rules allow
+/// it. None for any other.
+pub fn allowed(r: zlo.client.environments.Route, peers: [std.sys.IpAddr]) -> Option<str> {
+    let got: Result<str, zlo.client.environments.TransportError> = if r.learned { try zlo.client.environments.check_learned_transport(r.url, peers) } else { try zlo.client.environments.check_transport(r.url) }
+    if got is .Ok(origin) { .Some(origin.clone()) } else { .None }
+}
+
 /// Whether an earlier route than `rank` answers as `env` and takes this app's token: a route
 /// that refuses it is no better (`remote/failback.rs`).
 pub fn better(env: zlo.client.environments.SavedEnvironment, tokens: zlo.client.keychain.Keychain, path: str, rank: u64) -> bool needs { zlo.crew.Hands, std.sys.Fs } {
@@ -278,7 +285,7 @@ pub fn better(env: zlo.client.environments.SavedEnvironment, tokens: zlo.client.
     for i in 0..std.num.min<u64>(rank, routes.len()) {
         let r = routes[i]
         if r.kind is .Ssh { continue }
-        let origin: str = try { if r.learned { zlo.client.environments.check_learned_transport(r.url, peers)? } else { zlo.client.environments.check_transport(r.url)? } } catch { _ => continue }
+        let .Some(origin) = allowed(r, peers) else { continue }
         let knock = race([Door { rank: i, origin: origin.clone() }], .Some(env.clone()))
         if knock.won is .None { continue }
         if (try client_at(origin, token).get<zlo.client.wire.SessionInfo>("${zlo.client.V2}/session")) is .Ok(_) { return true }

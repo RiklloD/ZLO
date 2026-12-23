@@ -337,10 +337,10 @@ pub enum Msg {
 }
 
 pub enum Job {
-    Read { key: str, on: Option<zlo.client.Client>, check: bool }
-    Begin { key: str, on: Option<zlo.client.Client>, clis: Vec<PlannedCli> }
-    Look { key: str, on: Option<zlo.client.Client> }
-    One { key: str, on: Option<zlo.client.Client>, agent: Option<zlo.client.cli_update.CliAgentId>, cancel: bool }
+    Read { key: str, on: zlo.computers.fleet.Machine, check: bool }
+    Begin { key: str, on: zlo.computers.fleet.Machine, clis: Vec<PlannedCli> }
+    Look { key: str, on: zlo.computers.fleet.Machine }
+    One { key: str, on: zlo.computers.fleet.Machine, agent: Option<zlo.client.cli_update.CliAgentId>, cancel: bool }
     Save { path: str, outcome: Outcome }
     Forget { path: str }
     Recall { path: str }
@@ -356,8 +356,6 @@ pub fn offer(s: zlo.State) -> Option<Plan> {
     if p.has_updates() && p.is_more_than_here() { .Some(p) } else { .None }
 }
 
-priv fn on_of(s: zlo.State, key: str) -> Option<zlo.client.Client> { if key == s.link.computer { .None } else { zlo.peers.client(s, key) } }
-
 priv fn give(mut s: zlo.State, name: str, move job: Job) { s.run(name, .General(.Updates(.All(move job)))) }
 
 priv fn soon(mut s: zlo.State, name: str, after_ms: u64, move msg: Msg) { s.later(name, after_ms, .General(.Updates(.All(move msg)))) }
@@ -365,7 +363,7 @@ priv fn soon(mut s: zlo.State, name: str, after_ms: u64, move msg: Msg) { s.late
 /// Reads every computer's CLIs; `check` has their newest releases looked up again.
 pub fn read_all(mut s: zlo.State, check: bool) {
     if s.fixture { return }
-    for m in zlo.updates.machines(s) { give(mut s, "update-read-${m.key}", .Read { key: m.key.clone(), on: m.client.clone(), check }) }
+    for m in zlo.updates.machines(s) { let key = m.key.clone(); give(mut s, "update-read-$key", .Read { key, on: m.clone(), check }) }
 }
 
 pub fn open(mut s: zlo.State) {
@@ -411,7 +409,7 @@ pub fn start(mut s: zlo.State, rows: [PlanRow]) {
         let row: Option<PlanRow> = .None
         for r in rows { if r.key == key { row = .Some(r.clone()) } }
         let .Some(r) = row else { continue }
-        if !r.clis.is_empty() { give(mut s, "update-clis-$key", .Begin { key: key.clone(), on: on_of(s, key), clis: r.clis.clone() }) }
+        if !r.clis.is_empty() { give(mut s, "update-clis-$key", .Begin { key: key.clone(), on: zlo.computers.fleet.machine(s, key), clis: r.clis.clone() }) }
         if r.zlo is .Some(.Download(_)) { zlo.updates.begin(mut s, key, zlo.updates.Task { job: .Download }) }
         part_over(mut s, key)
     }
@@ -663,7 +661,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
             s.general.updates.all.run.machines[i].follows = move went
             look_again(mut s, key)
         }
-        .LookDue { key } => give(mut s, "update-clis-$key", .Look { key: key.clone(), on: on_of(s, key) })
+        .LookDue { key } => give(mut s, "update-clis-$key", .Look { key: key.clone(), on: zlo.computers.fleet.machine(s, key) })
         .Looked { key, got } => {
             if got is .Ok(view) { keep(mut s, key, .Known(view.clone())) }
             let .Some(i) = s.general.updates.all.run.ix(key) else { return }
@@ -674,9 +672,9 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .UpdateOne { key, agent } => {
             s.general.error = ""
             s.general.updates.all.single.insert(key.clone(), s.now_ns + CLIS_MIN * MINUTE_NS)
-            give(mut s, "update-one-$key", .One { key: key.clone(), on: on_of(s, key), agent: .Some(agent), cancel: false })
+            give(mut s, "update-one-$key", .One { key: key.clone(), on: zlo.computers.fleet.machine(s, key), agent: .Some(agent), cancel: false })
         }
-        .CancelOne { key, agent } => give(mut s, "update-one-$key", .One { key: key.clone(), on: on_of(s, key), agent: .Some(agent), cancel: true })
+        .CancelOne { key, agent } => give(mut s, "update-one-$key", .One { key: key.clone(), on: zlo.computers.fleet.machine(s, key), agent: .Some(agent), cancel: true })
         .OneSaid { key, got, asked } => {
             // Followed until it ends, so the row shows each step. A computer that stays away or
             // refuses is left after a while.
@@ -687,7 +685,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
             if got is .Ok(view) { keep(mut s, key, .Known(view.clone())) }
             if again && s.now_ns < (s.general.updates.all.single.lookup(key) ?? 0) { soon(mut s, "update-one-$key", LOOK_MS, .OneDue { key }) }
         }
-        .OneDue { key } => give(mut s, "update-one-$key", .One { key: key.clone(), on: on_of(s, key), agent: .None, cancel: false })
+        .OneDue { key } => give(mut s, "update-one-$key", .One { key: key.clone(), on: zlo.computers.fleet.machine(s, key), agent: .None, cancel: false })
         .Told { outcome } => if outcome is .Some(o) { tell(mut s, o) }
         .Nothing => {}
     }
@@ -744,39 +742,56 @@ pub fn after_launch(mut s: zlo.State) {
 
 // --- on a worker ---
 
-pub fn run(move job: Job, c: Option<zlo.client.Client>) -> Msg needs { zlo.client.Wire, std.sys.Fs, std.sys.Clock } {
+/// One call about a computer's CLIs.
+enum CliAsk { View, Check, Start(zlo.client.cli_update.CliAgentId), Cancel(zlo.client.cli_update.CliAgentId) }
+
+/// One call; where nobody answers, the computer is looked for again and asked once more.
+priv fn reach(on: zlo.computers.fleet.Machine, ask: CliAsk) -> Result<zlo.client.cli_update.CliUpdatesView, zlo.client.cli_update.CliCallError> needs { zlo.crew.Hands, std.sys.Fs } {
+    if on.client is .Some(c) {
+        let got = once(c, ask)
+        if !(got is .Err(.Unreachable { .. })) { return got }
+    }
+    match zlo.computers.fleet.find(on) { .Ok(c) => once(c, ask), .Err(why) => .Err(.Unreachable { why: why.clone() }) }
+}
+
+priv fn once(c: zlo.client.Client, ask: CliAsk) -> Result<zlo.client.cli_update.CliUpdatesView, zlo.client.cli_update.CliCallError> needs { zlo.client.Wire } {
+    try {
+        .Ok(match ask {
+            .View => zlo.client.cli_update.view(c)?
+            .Check => zlo.client.cli_update.check(c)?
+            .Start(a) => zlo.client.cli_update.start(c, a)?
+            .Cancel(a) => zlo.client.cli_update.cancel(c, a)?
+        })
+    } catch { e => .Err(e) }
+}
+
+pub fn run(move job: Job) -> Msg needs { zlo.crew.Hands, std.sys.Fs, std.sys.Clock } {
     match move job {
         .Read { key, on, check } => {
-            let .Some(m) = zlo.updates.either(on, c) else { return .Nothing }
-            let read: Option<CliRead> = try { .Some(.Known(if check { zlo.client.cli_update.check(m)? } else { zlo.client.cli_update.view(m)? })) }
-                catch { e => match e { .TooOld => .Some(.TooOld), .Forbidden => .Some(.Forbidden), _ => .None } }
-            .Read { key, read }
+            // The minute's read asks who is connected; a check looks for the others too.
+            let got = if check { reach(on, .Check) } else if on.client is .Some(c) { once(c, .View) } else { return .Nothing }
+            .Read { key, read: match got { .Ok(v) => .Some(.Known(v.clone())), .Err(.TooOld) => .Some(.TooOld), .Err(.Forbidden) => .Some(.Forbidden), .Err(_) => .None } }
         }
         .Begin { key, on, clis } => {
             let went: Vec<Followed> = []
             let failed: Vec<str> = []
             for cli in clis {
-                let .Some(m) = zlo.updates.either(on, c) else { failed.push("${cli.label}: not reachable"); continue }
-                let got: Result<zlo.client.cli_update.CliUpdatesView, zlo.client.cli_update.CliCallError> = try { .Ok(zlo.client.cli_update.start(m, cli.id)?) } catch { e => .Err(e) }
-                match got {
+                match reach(on, .Start(cli.id.clone())) {
                     .Ok(view) => went.push(Followed { cli: cli.clone(), id: run_id(view, cli.id) })
                     // Someone updates it already: that run is followed.
                     .Err(.Refused { code, message }) => if code == "cli_update_running" {
-                        let seen: Result<zlo.client.cli_update.CliUpdatesView, zlo.client.cli_update.CliCallError> = try { .Ok(zlo.client.cli_update.view(m)?) } catch { e => .Err(e) }
                         // Without its number the newest run of this tool is followed.
-                        went.push(Followed { cli: cli.clone(), id: if seen is .Ok(view) { run_id(view, cli.id) } else { .None } })
+                        went.push(Followed { cli: cli.clone(), id: if reach(on, .View) is .Ok(view) { run_id(view, cli.id) } else { .None } })
                     } else { failed.push("${cli.label}: $message") }
                     .Err(e) => failed.push("${cli.label}: ${e.words()}")
                 }
             }
             .Began { key, went, failed }
         }
-        .Look { key, on } => .Looked { key, got: if zlo.updates.either(on, c) is .Some(m) { try { .Ok(zlo.client.cli_update.view(m)?) } catch { e => .Err(e) } } else { .Err(.Unreachable { why: zlo.updates.nobody() }) } }
+        .Look { key, on } => .Looked { key, got: reach(on, .View) }
         .One { key, on, agent, cancel } => {
             let asked = agent is .Some(_)
-            let got: Result<zlo.client.cli_update.CliUpdatesView, zlo.client.cli_update.CliCallError> = if zlo.updates.either(on, c) is .Some(m) {
-                try { .Ok(if agent is .Some(a) { if cancel { zlo.client.cli_update.cancel(m, a)? } else { zlo.client.cli_update.start(m, a)? } } else { zlo.client.cli_update.view(m)? }) } catch { e => .Err(e) }
-            } else { .Err(.Unreachable { why: zlo.updates.nobody() }) }
+            let got = reach(on, match move agent { .Some(a) => if cancel { .Cancel(a) } else { .Start(a) }, .None => .View })
             .OneSaid { key, got, asked }
         }
         .Save { path, outcome } => {

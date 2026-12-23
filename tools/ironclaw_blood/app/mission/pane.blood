@@ -270,15 +270,39 @@ priv fn step(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, label: str, ball_o
     }
 }
 
+/// How wide the name of the computer in use stands in a head, with its signs.
+priv fn runs_width(s: zlo.State, mut v: ui.View<zlo.Msg>) -> f32 { std.num.min<f32>(std.f32.ceil(v.measure_text(zlo.computers.focus.label(s), s.l.font(zlo.mission.optics.word(s.l.p)))) + 1.0, 180.0) + 14.0 + 12.0 + 2.0 * 6.0 + 2.0 * WORD_PAD }
+
+/// The computer a conversation runs on, which opens the menu of where it can go on.
+priv fn runs(s: zlo.State, mut v: ui.View<zlo.Msg>, on: ui.Color) {
+    let p = s.l.p
+    let name = zlo.computers.focus.label(s)
+    let w = runs_width(s, mut v)
+    let wash = zlo.mission.optics.wash(p).on(on)
+    v.stack("mc-sheet-runs", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 28.0 } }) { mut v =>
+        let from = v.scope_id().child("hit")
+        v.button_box("hit", "Run context: $name", .Fill, .Fill, v.style(ui.Style {
+            bg: .Some(ui.Color.clear()), hover_bg: .Some(wash), pressed_bg: .Some(wash), radius: zlo.mission.optics.CONTROL_RADIUS, corners: .Squircle
+            font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: from
+        }), .Mission(.Sheet(.Runs { from })))
+        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center, pad: ui.Insets.xy(WORD_PAD, 0.0) }) { mut v =>
+            zlo.kit.icon(mut v, "i", zlo.kit.glyphs.MONITOR, 14.0, p.muted, .Some(p.text))
+            zlo.kit.line_fill(mut v, s.l, "t", name, zlo.mission.optics.word(p).tint(p.muted).lit(p.text))
+            zlo.kit.icon(mut v, "more", zlo.kit.glyphs.CHEVRON_DOWN, 12.0, p.faint, .Some(p.text))
+        }
+        v.decorative()
+    }
+}
+
 /// A pane's first line: where it is, each step the way there, then the way out. `w` is the
-/// room between the gutters.
-pub fn head(s: zlo.State, mut v: ui.View<zlo.Msg>, at: Option<Place>, w: f32, on: ui.Color, close_key: str) {
+/// room between the gutters. `whole`: it is over a whole conversation, whose computer stands there.
+pub fn head(s: zlo.State, mut v: ui.View<zlo.Msg>, at: Option<Place>, w: f32, on: ui.Color, close_key: str, whole: bool = false) {
     let p = s.l.p
     v.row("mc-pane-head", ui.Box { w: .Fixed { pt: w + 8.0 }, h: .Fixed { pt: 28.0 }, gap: 8.0, align: .Center }) { mut v =>
         if at is .Some(place) {
             let f = s.l.font(zlo.mission.optics.word(p))
             let name = zlo.mission.profile_name(s, place.profile_id) ?? ""
-            let room = w - 28.0 - 12.0
+            let room = w - 28.0 - 12.0 - if whole { runs_width(s, mut v) + 8.0 } else { 0.0 }
             let nw = std.num.min<f32>(std.f32.ceil(v.measure_text(name, f)) + 21.0, room * if place.project is .Some(_) { 0.5 } else { 1.0 })
             step(s, mut v, "mc-place-profile", name, place.profile_id, nw, msg(.ToProfile { id: place.profile_id.clone() }))
             if place.project is .Some(under) {
@@ -289,6 +313,7 @@ pub fn head(s: zlo.State, mut v: ui.View<zlo.Msg>, at: Option<Place>, w: f32, on
             }
         }
         zlo.kit.push(mut v, "room")
+        if whole { runs(s, mut v, on) }
         close(s, mut v, close_key, on)
     }
 }
