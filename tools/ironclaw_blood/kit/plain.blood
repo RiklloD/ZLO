@@ -141,12 +141,18 @@ fn Input.style(f: Input, p: zlo.kit.Palette, ink: ui.Color, font: ui.Font, left:
 /// How tall a field is at the person's text size, with its rim.
 pub fn input_height(l: zlo.kit.Look) -> f32 { std.num.max<f32>(30.0, l.line_h(l.sm().sized(13.0)) + 13.0) }
 
-/// Names the field declared last. Never `v.describe` on a field: what that says is taken for its
-/// text, and the caret then stops at the length of the name.
-fn named<M>(mut v: ui.View<M>, name: str) {
-    let at = v.decl.bytes.len().to_u32()
-    v.decl.bytes.push_bytes(std.bytes.of_str(name))
-    for i in 0..v.decl.marks.len() { if v.decl.marks[i].field_label is .Some(_) && i + 1 == v.decl.marks.len() { v.decl.marks[i].field_label = .Some((at, name.len().to_u32())) } }
+/// What the toolkit calls the field: its name, which it also shows as the hint while there is no
+/// other. (`describe` on a field would tell of another value, and hold the caret within it.)
+pub fn Input.label(f: Input) -> str { if f.name.is_empty() { f.hint.clone() } else { f.name.clone() } }
+
+/// The ink of what the toolkit writes in the field. A name of its own is not to be seen.
+pub fn Input.ink(f: Input, p: zlo.kit.Palette, empty: bool) -> ui.Color { if !empty { p.text } else if f.name.is_empty() { p.faint } else { ui.Color.clear() } }
+
+/// The hint of an empty field with a name of its own, `left` points in.
+pub fn Input.hinted<M>(f: Input, mut v: ui.View<M>, l: zlo.kit.Look, empty: bool, h: f32, left: f32) {
+    if !empty || f.name.is_empty() { return }
+    v.row("hint", ui.Box { w: .Fill, h: .Fixed { pt: h }, align: .Center, pad: ui.Insets { left, right: 9.0 } }) { mut v => zlo.kit.line_fill(mut v, l, "t", f.hint, l.sm().sized(13.0).tint(l.p.faint)) }
+    v.decorative()
 }
 
 /// A field over a text in the app's state; Enter in it sends `enter`.
@@ -155,12 +161,13 @@ pub fn input<M>(mut v: ui.View<M>, l: zlo.kit.Look, key: str, f: Input, value: s
     let h = input_height(l)
     let font = ui.Font.sized(l.rem(13.0), zlo.kit.SANS)
     let top = std.num.max<f32>((h - l.line_h(l.sm().sized(13.0))) * 0.5 - 1.0, 0.0)
-    let st = v.style(f.style(p, if value.is_empty() { p.faint } else { p.text }, font, if f.icon.is_empty() { 9.0 } else { 31.0 }, top))
+    let left: f32 = if f.icon.is_empty() { 9.0 } else { 31.0 }
+    let st = v.style(f.style(p, f.ink(p, value.is_empty()), font, left, top))
     // The rim lies outside of the room the field takes, as in the Rune app.
     v.stack(key, ui.Box { w: f.w, h: .Fixed { pt: h - 2.0 } }) { mut v =>
-        v.field("in", f.hint, value, ui.FieldSpec { h: .Fixed { pt: h }, style: st, font: .Some(font) }, send)
+        v.field("in", f.label(), value, ui.FieldSpec { h: .Fixed { pt: h }, style: st, font: .Some(font) }, send)
         if move enter is .Some(m) { v.on_key(.Enter, ui.Mods {}, move m) }
-        if !f.name.is_empty() { named(mut v, f.name) }
+        f.hinted(mut v, l, value.is_empty(), h, left)
         if !f.icon.is_empty() {
             v.row("lead", ui.Box { w: .Fill, h: .Fixed { pt: h }, align: .Center, pad: ui.Insets { left: 9.0 } }) { mut v => zlo.kit.icon(mut v, "i", f.icon, 16.0, p.muted) }
             v.decorative()
