@@ -5,7 +5,7 @@ namespace zlo.rich.mermaid
 
 /// What a diagram's first word says it is, as a reader names it; nothing for one that is not drawn.
 pub fn kind(source: str) -> Option<str> {
-    let word = header(source)
+    let word = header(source).0
     let bare = if word.ends_with("-beta") { word[..word.len() - 5].clone() } else if word.ends_with("-v2") { word[..word.len() - 3].clone() } else { word }
     match bare {
         "graph" | "flowchart" => .Some("Flowchart")
@@ -29,50 +29,90 @@ pub fn kind(source: str) -> Option<str> {
     }
 }
 
-/// The first word of the first line that says something.
-fn header(source: str) -> str {
-    for l in body(source) {
-        let t = l.trim()
-        if t.is_empty() { continue }
-        let end = t.find(" ") ?? t.len()
-        let word = t[..end].clone()
-        return if word.ends_with(":") || word.ends_with(";") { word[..word.len() - 1].clone() } else { word }
-    }
-    ""
+/// The header: its first word, which says what the diagram is, and what stands behind it on its line.
+fn header(source: str) -> (str, str) {
+    let all = body(source)
+    if all.is_empty() { return ("", "") }
+    let t = all[0].trim()
+    let cut = t.len()
+    for i in 0..t.len() { let b = t.byte(i); if b == ' ' || b == '\t' || b == ';' { cut = i; break } }
+    let word = t[..cut].clone()
+    if word.ends_with(":") { word = word[..word.len() - 1].clone() }
+    (word, if cut < t.len() { t[cut + 1..].trim() } else { "" })
 }
 
-/// The lines of a diagram, without comments, directives and the front matter.
-pub fn body(source: str) -> Vec<str> {
-    let out: Vec<str> = []
-    let front = source.trim_start().starts_with("---")
-    let marks: u64 = 0
+/// The lines of a diagram that say something, without comments, directives (`%%{init: …}%%`, over several
+/// lines too) and the front matter. Their indents stay: mind maps nest by them.
+pub fn body(source: str) -> Vec<str> { cut_up(source).0 }
+
+/// `body`, and the title the front matter gives.
+fn cut_up(source: str) -> (Vec<str>, Option<str>) {
+    let lines: Vec<str> = []
+    let within = false
     for l in zlo.rich.notes.lines_of(source) {
-        if front && marks < 2 { if l.trim() == "---" { marks += 1 }; continue }
-        if l.trim_start().starts_with("%%") { continue }
-        out.push(l.clone())
+        let t = l.trim()
+        let line = l.clone()
+        if within || t.starts_with("%%{") {
+            let end = t.find("}%%") catch { std.NotFound => { within = true; continue } }
+            within = false
+            t = t[end + 3..].trim()
+            line = t.clone()
+        }
+        if !t.is_empty() && !t.starts_with("%%") { lines.push(line) }
     }
+    if lines.is_empty() || lines[0].trim() != "---" { return (lines, .None) }
+    let title: Option<str> = .None
+    let i: u64 = 1
+    while i < lines.len() && lines[i].trim() != "---" {
+        let t = lines[i].trim()
+        if t.starts_with("title:") && !clean(t[6..]).is_empty() { title = .Some(clean(t[6..])) }
+        i += 1
+    }
+    ([l.clone() for l in lines[std.num.min<u64>(i + 1, lines.len())..]], title)
+}
+
+/// A line cut at every `;` that stands outside quotes and brackets, for the diagrams that take more than
+/// one statement to a line.
+pub fn pieces(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let (from, deep): (u64, u64) = (0, 0)
+    let quoted = false
+    let i: u64 = 0
+    while i < line.len() {
+        let b = line.byte(i)
+        if quoted { if b == '\\' { i += 2; continue }; if b == 34 { quoted = false } }
+        else if b == 34 { quoted = true }
+        else if b == '[' || b == '(' || b == '{' { deep += 1 }
+        else if b == ']' || b == ')' || b == '}' { deep = deep.saturating_sub(1) }
+        else if b == ';' && deep == 0 { out.push(line[from..i].trim()); from = i + 1 }
+        i += 1
+    }
+    out.push(line[std.num.min<u64>(from, line.len())..].trim())
+    [s.clone() for s in out if !s.is_empty() && !s.starts_with("%%")]
+}
+
+/// The statements after the header, one to a line, first what stands on the header's own line behind it
+/// (`pie title Pets`). `split`: a line may hold several. `titled`: the kind shows a title, and takes the
+/// front matter's.
+fn statements(source: str, split: bool, titled: bool = true) -> Vec<str> {
+    let (all, title) = cut_up(source)
+    let out: Vec<str> = []
+    let rest = header(source).1
+    if !rest.is_empty() { if split { out.append_move(pieces(rest)) } else { out.push(rest.clone()) } }
+    // One of the diagram's own comes later and wins.
+    if titled && title is .Some(t) && !rest.starts_with("title ") { out.push("title $t") }
+    for i in 1..all.len() { if split { out.append_move(pieces(all[i])) } else { out.push(all[i].trim()) } }
     out
 }
 
-/// The statements after the header, one to a line; the title of the front matter is not one.
-pub fn statements(source: str) -> Vec<str> {
-    let out: Vec<str> = []
-    let first = true
-    for l in body(source) {
-        for part in l.split(";") {
-            let t = part.trim()
-            if t.is_empty() { continue }
-            if first {
-                first = false
-                // What stands on the header's own line behind it (`pie title Pets`).
-                if zlo.rich.at(t, " ") is .Some(at) { let rest = t[at + 1..].trim(); if !rest.is_empty() { out.push(rest.clone()) } }
-                continue
-            }
-            out.push(t.clone())
-        }
-    }
-    out
+/// The first word of a statement, up to a space or a colon.
+pub fn keyword(s: str) -> str {
+    for i in 0..s.len() { let b = s.byte(i); if b == ' ' || b == '\t' || b == ':' { return s[..i].clone() } }
+    s.clone()
 }
+
+/// What only a screen reader is told of a diagram: `accTitle` and `accDescr`.
+pub fn told_aloud(s: str) -> bool { let w = keyword(s); w == "accTitle" || w == "accDescr" }
 
 /// The most things in one diagram.
 pub const MOST: u64 = 400
@@ -82,23 +122,23 @@ pub fn read(source: str, room: f32) -> Option<zlo.rich.figure.Figure> {
     let .Some(what) = kind(source) else { return .None }
     if source.len() > 60_000 { return .None }
     let made: Option<zlo.rich.figure.Figure> = match what {
-        "Flowchart" => zlo.rich.graph.flowchart(source, room)
-        "Sequence diagram" => zlo.rich.sequence.read(statements(source))
-        "State diagram" => zlo.rich.graph.states(statements(source), room)
-        "Class diagram" => zlo.rich.graph.classes(statements(source), room)
-        "Entity relationship diagram" => zlo.rich.graph.entities(statements(source), room)
-        "Gantt chart" => zlo.rich.gantt.read(statements(source), room)
-        "Pie chart" => zlo.rich.plots.pie(statements(source), room)
+        "Flowchart" => { let (all, title) = cut_up(source); let lines: Vec<str> = []; for i in 1..all.len() { lines.append_move(pieces(all[i])) }; zlo.rich.graph.flowchart(header(source).1, lines, title, room) }
+        "Sequence diagram" => zlo.rich.sequence.read(statements(source, false))
+        "State diagram" => zlo.rich.graph.states(statements(source, true), room)
+        "Class diagram" => zlo.rich.graph.classes(statements(source, true), room)
+        "Entity relationship diagram" => zlo.rich.graph.entities(statements(source, true), room)
+        "Gantt chart" => zlo.rich.gantt.read(statements(source, true), room)
+        "Pie chart" => zlo.rich.plots.pie(statements(source, true), room)
         "Mind map" => zlo.rich.plots.mindmap(body(source))
-        "Timeline" => zlo.rich.plots.timeline(statements(source), room)
-        "User journey" => zlo.rich.charts.journey(statements(source))
-        "Quadrant chart" => zlo.rich.charts.quadrant(statements(source), room)
-        "XY chart" => zlo.rich.charts.axes(statements(source), room)
-        "Git graph" => zlo.rich.charts.git(statements(source))
-        "Sankey diagram" => zlo.rich.charts.sankey(statements(source), room)
-        "Requirement diagram" => zlo.rich.more.requirements(statements(source), room)
-        "Block diagram" => zlo.rich.more.blocks(statements(source))
-        "C4 diagram" => zlo.rich.more.c4(source, statements(source), room)
+        "Timeline" => zlo.rich.plots.timeline(statements(source, false), room)
+        "User journey" => zlo.rich.charts.journey(statements(source, false))
+        "Quadrant chart" => zlo.rich.charts.quadrant(statements(source, false), room)
+        "XY chart" => zlo.rich.charts.axes(statements(source, false), room)
+        "Git graph" => zlo.rich.charts.git(statements(source, true, false))
+        "Sankey diagram" => zlo.rich.charts.sankey(statements(source, false, false), room)
+        "Requirement diagram" => zlo.rich.more.requirements(statements(source, false, false), room)
+        "Block diagram" => zlo.rich.more.blocks(statements(source, true, false))
+        "C4 diagram" => zlo.rich.more.c4(source, statements(source, false), room)
         _ => .None
     }
     if move made is .Some(f) {
@@ -115,7 +155,14 @@ pub fn read(source: str, room: f32) -> Option<zlo.rich.figure.Figure> {
 /// A label as written: quotes, entities and markup dropped, `<br>` a new line.
 pub fn clean(text: str) -> str {
     let t = text.trim()
-    if t.len() >= 2 && ((t.starts_with("\"") && t.ends_with("\"")) || (t.starts_with("`") && t.ends_with("`"))) { t = t[1..t.len() - 1].trim() }
+    if t.len() >= 2 && t.starts_with("\"") && t.ends_with("\"") { let inner = t[1..t.len() - 1].clone(); t = inner.replace("\\\"", "\"").clone() }
+    unmarked(t)
+}
+
+/// The same for one whose own quotes are off already.
+pub fn unmarked(text: str) -> str {
+    let t = text.trim()
+    if t.len() >= 2 && t.starts_with("`") && t.ends_with("`") && !t[1..t.len() - 1].contains("`") { t = t[1..t.len() - 1].trim() }
     let out = t.replace("<br/>", "\n").replace("<br />", "\n").replace("<br>", "\n").replace("\\n", "\n").replace("**", "")
     for (from, to) in [("#quot;", "\""), ("&quot;", "\""), ("#amp;", "&"), ("&amp;", "&"), ("#lt;", "<"), ("&lt;", "<"), ("#gt;", ">"), ("&gt;", ">"), ("#35;", "#"), ("#59;", ";"), ("<b>", ""), ("</b>", ""), ("<i>", ""), ("</i>", "")] { if out.contains(from) { out = out.replace(from, to) } }
     out

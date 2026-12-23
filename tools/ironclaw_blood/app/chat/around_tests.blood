@@ -1,0 +1,173 @@
+/// What stands around a conversation, by what the person does and what the workers answer: the cards of
+/// what agents ask for, the files replies name, and the threads and tasks it belongs to.
+namespace zlo.chat.around_tests
+
+const ID: str = "t1"
+
+/// The conversation `t1`, its jobs looked at instead of run.
+fn state() -> zlo.State needs { std.sys.Random } {
+    let s = zlo.chat.driven.state([zlo.chat.driven.said("a1", "Saved to `/tmp/out/report.pdf`.")])
+    s.fixture = false
+    s.window.active = true
+    s.jobs.clear()
+    s
+}
+
+// --- what agents ask for ---
+
+fn asked(kind: str) -> zlo.client.peer.AgentRequestView { zlo.computers.tests.read("{\"request_id\":\"r1\",\"thread_id\":\"t1\",\"status\":\"pending\",\"created_at\":1,\"expires_at\":2,$kind}") }
+
+fn types(mut s: zlo.State, key: str, text: str) {
+    zlo.on(mut s, .Chat(.Asks(.Secret { key: key.clone(), change: ui.FieldChange { operation: .Type, selection: ui.FieldSelection { anchor: 0, caret: 0 }, text: text.clone() } })))
+}
+
+/// The answer that is on its way.
+fn answer(mut s: zlo.State) -> Option<zlo.client.peer.AgentRequestAnswer> {
+    let out: Option<zlo.client.peer.AgentRequestAnswer> = .None
+    for t in s.jobs { if t.job is .Chat(.Asks(.Answer { answer: a, .. })) { out = .Some(a.clone()) } }
+    s.jobs.clear()
+    out
+}
+
+test "a secret goes as it was typed, and one that could not be saved is still in its field" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        zlo.chat.asks.take(mut s, [asked("\"kind\":\"secret\",\"label\":\"Key\",\"reason\":\"push\",\"delivery\":\"file\"")])
+        s.jobs.clear()
+        zlo.on(mut s, .Chat(.Asks(.Save { id: "r1" })))
+        assert answer(mut s) is .None && s.chat.asks.errors.lookup("r1") == .Some("Type or paste the value first.")
+        types(mut s, "r1", " s3cret ")
+        for _ in 0..2 {
+            zlo.on(mut s, .Chat(.Asks(.Save { id: "r1" })))
+            assert answer(mut s) == .Some(.Secret { value: " s3cret " })
+            zlo.on(mut s, .Chat(.Asks(.Answered { id: "r1", why: .Some("ZLO's engine isn't answering") })))
+            assert s.chat.asks.errors.lookup("r1") == .Some("ZLO's engine isn't answering")
+        }
+        // Once it is saved nothing of it is left.
+        zlo.on(mut s, .Chat(.Asks(.Save { id: "r1" })))
+        zlo.on(mut s, .Chat(.Asks(.Answered { id: "r1", why: .None })))
+        assert s.chat.asks.secrets.is_empty() && s.chat.asks.requests.is_empty()
+    }
+}
+
+test "a request for several values keeps each as typed, and names the one that is missing" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        zlo.chat.asks.take(mut s, [asked("\"kind\":\"secret\",\"label\":\"Login\",\"reason\":\"push\",\"delivery\":\"file\",\"fields\":[{\"name\":\"user\",\"label\":\"User\",\"secret\":false},{\"name\":\"pass\",\"label\":\"Password\"}]")])
+        zlo.on(mut s, .Chat(.Asks(.Plain { key: "r1\nuser", text: "me " })))
+        zlo.on(mut s, .Chat(.Asks(.Save { id: "r1" })))
+        assert s.chat.asks.errors.lookup("r1") == .Some("Fill in Password.")
+        types(mut s, "r1\npass", " p")
+        s.jobs.clear()
+        zlo.on(mut s, .Chat(.Asks(.Save { id: "r1" })))
+        let .Some(.Secret { values, .. }) = answer(mut s) else { assert false; return }
+        assert values.lookup("user") == .Some("me ") && values.lookup("pass") == .Some(" p")
+    }
+}
+
+fn links(names: [str]) -> zlo.client.peer.PeerLinkList {
+    zlo.client.peer.PeerLinkList { links: [zlo.computers.tests.read<zlo.client.peer.PeerLinkSummary>("{\"environment_id\":\"$n\",\"label\":\"$n\",\"urls\":[],\"access\":\"operate\",\"linked_at\":\"2026-12-01T00:00:00Z\",\"expires_at\":\"2099-01-01T00:00:00Z\"}") for n in names] }
+}
+
+test "a card to link a computer offers those linked by now" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        s.computers.focus.client = .Some(zlo.computers.tests.client("http://127.0.0.1:9"))
+        let live = s.computers.focus.generation
+        s.computers.linked.links = .Some(.Ok([]))
+        zlo.chat.asks.take(mut s, [asked("\"kind\":\"environment_link\",\"hint\":\"vps\"")])
+        // They are read for the card, not once for the whole session.
+        assert s.jobs.any({ t => t.job is .Computers(.Linked(.List { .. })) })
+        let w = zlo.chat.driven.window()
+        defer w.close()
+        s.fixture = true
+        zlo.chat.driven.rest(mut s, mut w)
+        let size = w.node_count()
+        zlo.on(mut s, .Computers(.Linked(.Listed { generation: live, got: .Ok(links(["vps", "studio"])) })))
+        w.invalidate()
+        zlo.chat.driven.rest(mut s, mut w)
+        assert w.node_count() > size
+        // The same request again asks for nothing.
+        s.fixture = false
+        s.computers.linked.loading = false
+        s.jobs.clear()
+        zlo.on(mut s, .Chat(.Asks(.Listed { list: .Ok(zlo.client.peer.AgentRequestList { requests: zlo.client.Items { list: s.chat.asks.requests.clone() } }) })))
+        assert !s.jobs.any({ t => t.job is .Computers(_) })
+    }
+}
+
+// --- the files replies name ---
+
+/// The paths the disk is asked for now.
+fn looked(mut s: zlo.State) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in s.jobs { if t.job is .Chat(.Look { paths }) { out.append_move(paths.clone()) } }
+    s.jobs.clear()
+    out
+}
+
+fn linked(s: zlo.State) -> bool {
+    if s.chat.talks[0].read.get_view("a1") is .Some(p) { for x in p.parts { if x is .Prose(d) { return d.links.contains("/tmp/out/report.pdf") } } }
+    false
+}
+
+test "a file named before it was written becomes a link once it is there" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        s.chat.known.forget()
+        s.chat.talks[0].read.clear()
+        zlo.chat.refold(mut s, 0)
+        assert looked(mut s) == ["/tmp/out/report.pdf"]
+        zlo.on(mut s, .Chat(.Found { paths: [("/tmp/out/report.pdf", false)] }))
+        assert !linked(s)
+        // Not asked for with every change.
+        s.now_ns += 1_000_000_000
+        zlo.chat.refold(mut s, 0)
+        assert looked(mut s).is_empty()
+        s.now_ns += 5_000_000_000
+        zlo.chat.refold(mut s, 0)
+        assert looked(mut s) == ["/tmp/out/report.pdf"]
+        zlo.on(mut s, .Chat(.Found { paths: [("/tmp/out/report.pdf", true)] }))
+        assert linked(s)
+        // Back in the window after the file went: its words again.
+        s.now_ns += 60_000_000_000
+        zlo.chat.awake(mut s)
+        assert looked(mut s) == ["/tmp/out/report.pdf"]
+        zlo.on(mut s, .Chat(.Found { paths: [("/tmp/out/report.pdf", false)] }))
+        assert !linked(s)
+    }
+}
+
+// --- other threads ---
+
+fn says(s: zlo.State) -> Vec<str> { [match c { .Note { words, .. } | .Link { words, .. } => words.clone(), .Press { push, .. } => push.label.clone() } for c in zlo.chat.delegates.chips(s, 0)] }
+
+test "where a thread came from is named by its title, also when the list does not reach back to it" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        let lineage = zlo.computers.tests.read<zlo.client.orchestration.Lineage>("{\"forkedFrom\":{\"id\":\"x\",\"sourceThread\":\"t0\"}}")
+        zlo.on(mut s, .Chat(.At { no: s.chat.talks[0].no, say: .Work(.Read { tasks: .Ok(zlo.client.orchestration.ThreadTasks {}), queue: .Ok(zlo.client.orchestration.QueueDoc {}), lineage: .Some(.Ok(lineage)) }) }))
+        assert says(s)[0] == "Forked from a conversation"
+        assert s.jobs.any({ t => t.job is .Inbox(.Title(.Get { thread_id })) && thread_id == "t0" })
+        zlo.on(mut s, .Inbox(.Title(.Got { thread_id: "t0", title: .Some("Port the frontend") })))
+        assert says(s)[0] == "Forked from Port the frontend"
+    }
+}
+
+test "a task on a linked computer opens there, or says why it cannot" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        s.conn = .Ready
+        let task = zlo.computers.tests.read<zlo.client.orchestration.TaskView>("{\"taskId\":\"k\",\"title\":\"Build\",\"status\":\"running\",\"parentThreadId\":\"t1\",\"environment\":\"Studio\",\"environmentId\":\"env-studio\",\"remoteThreadId\":\"far\"}")
+        let .Some(go) = zlo.chat.delegates.way(task) else { assert false; return }
+        zlo.on(mut s, .Chat(.At { no: s.chat.talks[0].no, say: .Work(go.clone()) }))
+        assert s.chat.talks[0].error == "This subagent runs on Studio, which is not added in this app. Add it under Settings → Computers to open its thread."
+        s.chat.talks[0].error = ""
+        s.computers.registry.environments = [zlo.computers.tests.env("env-studio", "Studio")]
+        zlo.on(mut s, .Chat(.At { no: s.chat.talks[0].no, say: .Work(move go) }))
+        assert s.chat.talks[0].error.is_empty() && s.computers.open_there == .Some(("env-studio", "far"))
+        // One that runs here opens here, and one nobody knows the thread of nowhere.
+        assert zlo.chat.delegates.way(zlo.client.orchestration.TaskView { child_thread_id: .Some("near"), ..task.clone() }) is .Some(.Go { thread_id }) && thread_id == "near"
+        assert zlo.chat.delegates.way(zlo.client.orchestration.TaskView { remote_thread_id: .None, ..task.clone() }) is .None
+    }
+}

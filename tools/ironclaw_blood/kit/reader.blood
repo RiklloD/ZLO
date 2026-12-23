@@ -41,8 +41,22 @@ pub struct Reader {
     pub point: Option<ui.canvas.Pt> = .None
     pub places: Map<u64, ui.Rect> = Map.new()
     pub touch: Option<Touch> = .None
+    /// How far each table wider than its column is moved to the left, by its node, for a surface that
+    /// hears the wheel over one. Without it words break until a table fits.
+    pub slid: Option<Map<u64, f32>> = .None
+    /// The wide table under `point`.
+    pub wide: Option<Wide> = .None
     priv away: f32 = 0.0
 }
+
+/// A table wider than its column: its node, how far it is moved to the left, and how far it goes.
+@derive(Copy, Eq, Show) pub struct Wide { pub id: u64, pub at: f32, pub most: f32 }
+
+/// Where a wheel that turned `by` to the side takes it.
+pub fn Wide.turned(w: Wide, by: f32) -> f32 { std.num.clamp<f32>(w.at + by, 0.0, w.most) }
+
+/// How far a turn of the wheel goes to the side: a swipe that does, or any with Shift held.
+pub fn sideways(dx: f32, dy: f32, mods: ui.Mods) -> f32 { if dx.abs() > dy.abs() { dx } else if mods.shift { dy } else { 0.0 } }
 
 /// A reader for text outside any selection.
 pub fn Reader.off() -> Reader { Reader { fill: WHITE, found_fill: WHITE, current_fill: WHITE } }
@@ -85,6 +99,12 @@ pub fn Reader.take<M>(mut r: Reader, mut v: ui.View<M>, id: ui.Id, spans: [Span]
     let (a, b) = if text.is_empty() { (0u64, 0u64) } else { ui.edit_run(text, 0, text.len(), std.num.min<u64>(byte.to_u64(), text.len())) }
     r.touch = .Some(Touch { mark: Mark { row: r.row, block, at: byte }, word: (a.to_u32(), b.to_u32()), len: n })
     out
+}
+
+/// The cells drawn since block `from` were a wide table's: is the pointer on it?
+fn Reader.beside(mut r: Reader, from: u32, w: Wide) {
+    // A cell's words keep 6 points from its edges; a pointer farther off than that is on something else.
+    if r.point is .Some(_) && r.away < 7_500.0 && r.touch is .Some(t) && t.mark.row == r.row && t.mark.block >= from && t.mark.block < r.block { r.wide = .Some(w) }
 }
 
 priv fn gap_to(x: f32, from: f32, to: f32) -> f32 { if x < from { from - x } else if x > to { x - to } else { 0.0 } }

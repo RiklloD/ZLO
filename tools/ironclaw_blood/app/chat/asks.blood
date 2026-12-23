@@ -11,15 +11,11 @@ pub struct Part {
     pub errors: Map<str, str> = Map.new()
     /// The request whose answer is on its way.
     pub answering: str = ""
-    /// Computers already linked, read once an agent asks for one.
-    pub links: Vec<zlo.client.peer.PeerLinkSummary> = []
-    pub links_read: bool = false
     pub polling: bool = false
 }
 
 pub enum Say {
     Listed { list: Result<zlo.client.peer.AgentRequestList, zlo.client.Failure> }
-    Links { links: Vec<zlo.client.peer.PeerLinkSummary> }
     Poll
     Secret { key: str, change: ui.FieldChange }
     /// Shows what was typed in a masked input, or hides it.
@@ -34,7 +30,7 @@ pub enum Say {
 }
 
 /// `answer` may hold secrets: the job is the only place it is.
-pub enum Job { List, Links, Answer { id: str, answer: zlo.client.peer.AgentRequestAnswer } }
+pub enum Job { List, Answer { id: str, answer: zlo.client.peer.AgentRequestAnswer } }
 
 /// How often waiting requests are read while a conversation or the Computers page is open and the
 /// window in front.
@@ -54,7 +50,6 @@ pub fn refresh(mut s: zlo.State) {
 pub fn on(mut s: zlo.State, move say: Say) {
     match move say {
         .Listed { list } => if move list is .Ok(l) { take(mut s, l.requests.list.clone()) }
-        .Links { links } => { s.chat.asks.links = move links; s.chat.asks.links_read = true }
         .Poll => {
             // Nobody watches a window in the back; coming to the front reads at once.
             s.chat.asks.polling = false
@@ -98,47 +93,46 @@ pub fn on(mut s: zlo.State, move say: Say) {
 pub fn take(mut s: zlo.State, requests: Vec<zlo.client.peer.AgentRequestView>) {
     if s.chat.asks.requests == requests { return }
     let open: Vec<str> = [r.request_id.clone() for r in requests]
+    // A card to link a computer offers the ones linked by now.
+    let had: Vec<str> = [r.request_id.clone() for r in s.chat.asks.requests]
+    let fresh = requests.any({ r => r.kind is .EnvironmentLink { .. } && !had.contains(r.request_id) })
     let touched: Vec<str> = [r.thread_id.clone() for r in s.chat.asks.requests]
     for r in requests { touched.push(r.thread_id.clone()) }
     s.chat.asks.requests = requests.clone()
     s.chat.asks.secrets.retain { key, _ => open.find_index({ id => key == id || key.starts_with("$id\n") }) is .Some(_) }
     s.chat.asks.plain.retain { key, _ => open.find_index({ id => key == id || key.starts_with("$id\n") }) is .Some(_) }
     s.chat.asks.errors.retain { key, _ => open.contains(key) }
-    if !s.chat.asks.links_read && requests.find_index({ r => r.kind is .EnvironmentLink { .. } }) is .Some(_) && !s.fixture { s.run("", .Chat(.Asks(.Links))) }
+    if fresh { zlo.computers.linked.load(mut s) }
     for i in 0..s.chat.talks.len() { if touched.contains(s.chat.talks[i].thread_id) { zlo.chat.refold(mut s, i) } }
 }
 
 priv fn typed(p: Part, key: str) -> str { (p.plain.lookup(key) ?? "").trim() }
 
-/// "Save securely": the typed value, or one per field of a request for several.
+/// "Save securely": the typed value, or one per field of a request for several. It goes as typed,
+/// and the fields keep it until the engine has it: a save that fails loses nothing.
 priv fn save(mut s: zlo.State, id: str) {
     if !s.chat.asks.answering.is_empty() { return }
     let fields: Vec<(str, str, bool)> = []
     for r in s.chat.asks.requests { if r.request_id == id && r.kind is .Secret { fields: all, .. } { for f in all { fields.push((f.name.clone(), f.label.clone(), f.secret)) } } }
     if fields.is_empty() {
-        if empty(s.chat.asks, id, true) { s.chat.asks.errors.insert(id.clone(), "Type or paste the value first."); return }
-        answer(mut s, id, .Secret { value: give(mut s.chat.asks, id, true) })
+        let value = held(s.chat.asks, id, true)
+        if value.is_empty() { s.chat.asks.errors.insert(id.clone(), "Type or paste the value first."); return }
+        answer(mut s, id, .Secret { value })
         return
     }
-    for (name, label, secret) in fields {
-        if empty(s.chat.asks, input_key(id, name), secret) { s.chat.asks.errors.insert(id.clone(), "Fill in $label."); return }
-    }
     let values: Map<str, str> = Map.new()
-    for (name, _, secret) in fields { values.insert(name.clone(), give(mut s.chat.asks, input_key(id, name), secret)) }
+    for (name, label, secret) in fields {
+        let value = held(s.chat.asks, input_key(id, name), secret)
+        if value.is_empty() { s.chat.asks.errors.insert(id.clone(), "Fill in $label."); return }
+        values.insert(name.clone(), value)
+    }
     answer(mut s, id, .Secret { values })
 }
 
-priv fn empty(p: Part, key: str, secret: bool) -> bool {
-    if !secret { return typed(p, key).is_empty() }
-    if p.secrets.get_view(key) is .Some(f) { f.is_empty() } else { true }
-}
-
-/// Takes what was typed out of its field.
-priv fn give(mut p: Part, key: str, secret: bool) -> str {
-    if !secret { return typed(p, key) }
-    let out = ""
-    if p.secrets.index_of_str_opt(key) is .Some(at) { p.secrets.with_value_mut(at) { mut f => out = f.take() } }
-    out
+/// What a field holds, every character of it.
+priv fn held(p: Part, key: str, secret: bool) -> str {
+    if !secret { return p.plain.lookup(key) ?? "" }
+    if p.secrets.get_view(key) is .Some(f) { f.peek() } else { "" }
 }
 
 priv fn answer(mut s: zlo.State, id: str, move a: zlo.client.peer.AgentRequestAnswer) {
@@ -153,10 +147,6 @@ pub fn run(move job: Job, c: zlo.client.Client, msgs: std.sync.Channel<zlo.Msg>,
         .List => {
             let list: Result<zlo.client.peer.AgentRequestList, zlo.client.Failure> = try { .Ok(zlo.client.environment_calls.agent_requests(c)?) } catch { f => .Err(f) }
             .Listed { list }
-        }
-        .Links => {
-            let all = zlo.client.environment_calls.peer_links(c) catch { zlo.client.Failure { .. } => return }
-            .Links { links: all.links.clone() }
         }
         .Answer { id, answer } => {
             let why: Option<str> = try { zlo.client.environment_calls.answer_agent_request(c, id, answer)?; .None } catch { zlo.client.Failure { message, .. } => .Some(message) }

@@ -33,7 +33,7 @@ pub struct Access {
 pub enum Msg {
     Read { thread: str, turn: u64, got: Reading }
     Toggle { thread: str }
-    Saved { thread: str, turn: u64, answer: Result<zlo.client.profile.ProfileInfo, zlo.client.Failure> }
+    Saved { thread: str, answer: Result<zlo.client.profile.ProfileInfo, zlo.client.Failure> }
     HandsSet { thread: str, answer: Result<bool, zlo.client.Failure> }
 }
 
@@ -48,7 +48,7 @@ pub struct Reading {
 pub enum Job {
     /// `profile` is the thread's, empty while the inbox here does not list it.
     Read { thread: str, turn: u64, profile: str }
-    Save { thread: str, turn: u64, profile: str, mode: Option<zlo.client.profile.ApprovalMode> }
+    Save { thread: str, profile: str, mode: Option<zlo.client.profile.ApprovalMode> }
     SetHands { thread: str, read_only: bool }
 }
 
@@ -123,7 +123,7 @@ fn picked(mut s: zlo.State, thread: str, ix: u64) {
             s.compose.boxes[i].access.busy = true
             // A reading still out must not undo what this stores.
             s.compose.boxes[i].access.turn += 1
-            s.run("", .Compose(.Access(.Save { thread: thread.clone(), turn: s.compose.boxes[i].access.turn, profile, mode: m })))
+            s.run("", .Compose(.Access(.Save { thread: thread.clone(), profile, mode: m })))
         }
         .ReadOnly => if s.compose.boxes[i].access.hands is .Some(h) && !h.locked && !s.compose.boxes[i].access.hands_busy {
             s.compose.boxes[i].access.hands_busy = true
@@ -149,9 +149,10 @@ fn on(mut s: zlo.State, move msg: Msg) {
             zlo.compose.hang(mut s, thread, .Access { thread: thread.clone() }, 270.0, 0.0)
             load(mut s, thread)
         }
-        .Saved { thread, turn, answer } => {
+        .Saved { thread, answer } => {
             let .Some(i) = zlo.compose.at(s, thread) else { return }
-            if s.compose.boxes[i].access.turn == turn { s.compose.boxes[i].access.busy = false }
+            // Whatever was read meanwhile, this save is over.
+            s.compose.boxes[i].access.busy = false
             // A failed save keeps the stored mode on the pill.
             if move answer is .Ok(p) {
                 s.compose.boxes[i].access.profile = .Some(move p)
@@ -180,14 +181,14 @@ fn run(move job: Job, c: zlo.client.Client) -> Msg needs { zlo.client.Wire } {
             got.worktree = try { .Some(zlo.client.orchestration.thread_worktree(c, thread)?) } catch { zlo.client.Failure { .. } => .None }
             .Read { thread, turn, got }
         }
-        .Save { thread, turn, profile, mode } => {
+        .Save { thread, profile, mode } => {
             // Read again first, so an edit made elsewhere is never written over.
             let answer: Result<zlo.client.profile.ProfileInfo, zlo.client.Failure> = try {
                 let now = zlo.client.profile.get(c, profile)?.settings
                 now.approval_mode = if mode is .Some(m) { .Some(.Known(m)) } else { .None }
                 .Ok(zlo.client.profile.update(c, profile, now)?)
             } catch { f => .Err(f) }
-            .Saved { thread, turn, answer }
+            .Saved { thread, answer }
         }
         .SetHands { thread, read_only } => {
             let answer: Result<bool, zlo.client.Failure> = try { .Ok(zlo.client.computer_use.computer_set_read_only(c, thread, read_only)?) } catch { f => .Err(f) }

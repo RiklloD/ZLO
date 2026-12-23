@@ -139,6 +139,20 @@ pub fn Feed.glide(mut f: Feed, part: f32) -> bool {
     false
 }
 
+/// Goes `part` of the way that is left to where row `key` stands at the top. True once it does, or
+/// cannot come nearer.
+pub fn Feed.glide_to(mut f: Feed, key: str, part: f32) -> bool {
+    for i in 0..f.keys.len() {
+        if f.keys[i] != key { continue }
+        let left = f.row_top(i)
+        f.stick = false
+        if left.abs() < 1.0 { let _ = f.list.scroll_to(f.list.rows.top(i)); return true }
+        let by = std.num.max<f32>(left.abs() * part, 1.0)
+        return !f.list.scroll_by(if left < 0.0 { 0.0 - by } else { by })
+    }
+    true
+}
+
 /// Puts row `key` `y` points under the window's top, or as near as the list allows.
 pub fn Feed.show_at(mut f: Feed, key: str, y: f32) -> bool {
     for i in 0..f.keys.len() {

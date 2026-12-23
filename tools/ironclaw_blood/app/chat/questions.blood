@@ -44,6 +44,28 @@ pub fn Draft.toggle(mut d: Draft, field: zlo.client.wire.QuestionField, label: s
 /// answer. It needs no picking first and no "Send" after.
 pub fn at_once(form: zlo.client.wire.QuestionForm) -> bool { form.fields.len() == 1 && !(form.fields[0].kind is .Choice { multi: true, .. }) }
 
+/// The number typed, as JSON writes it: a person also types `+3`, `007`, `.5` and `5.`.
+fn number(typed: str, integer: bool) -> Option<str> {
+    let below = typed.starts_with("-")
+    let rest = if below || typed.starts_with("+") { typed[1..].clone() } else { typed.clone() }
+    let end = std.text.find_byte_from(rest, 0, { b => b == 'e' || b == 'E' }) ?? rest.len()
+    let point = std.text.find_byte_from(rest, 0, { b => b == '.' }) ?? end
+    if point > end || integer && point < rest.len() { return .None }
+    let whole = rest[..point].clone()
+    let part = if point < end { rest[point + 1..end].clone() } else { "" }
+    if whole.is_empty() && part.is_empty() { return .None }
+    for b in std.bytes.of_str(whole) { if !std.text.is_ascii_digit(b) { return .None } }
+    while whole.len() > 1 && whole.starts_with("0") { whole = whole[1..].clone() }
+    let out = if below { "-" } else { "" }
+    out.push(if whole.is_empty() { "0" } else { whole })
+    if !part.is_empty() { out.push("."); out.push(part) }
+    out.push(rest[end..])
+    // One that no number can hold is none.
+    let n = zlo.client.Json { text: out.clone() }
+    let holds = if integer { n.read<i64>() is .Some(_) } else if n.read<f64>() is .Some(x) { std.f64.is_finite(x) } else { false }
+    if holds { .Some(out) } else { .None }
+}
+
 /// The answers a draft makes, or why it makes none. Empty fields are left out (the form's own
 /// check decides whether that is allowed).
 pub fn answer_of(form: zlo.client.wire.QuestionForm, d: Draft) -> Result<zlo.client.wire.QuestionAnswer, str> {
@@ -58,10 +80,8 @@ pub fn answer_of(form: zlo.client.wire.QuestionForm, d: Draft) -> Result<zlo.cli
             }
             .Text { .. } => if text.is_empty() { .None } else { .Some(.Text(text)) }
             .Number { integer, .. } => if text.is_empty() { .None } else {
-                let n = zlo.client.Json { text: text.clone() }
-                let ok = if integer { n.read<i64>() is .Some(_) } else { n.read<f64>() is .Some(_) }
-                if !ok { return .Err("“${f.label}” needs a number") }
-                .Some(.Number(text))
+                let .Some(n) = number(text, integer) else { return .Err("“${f.label}” needs a number") }
+                .Some(.Number(n))
             }
             .Boolean { default } => match d.bools.lookup(f.id) { .Some(b) => .Some(.Bool(b)), .None => match default { .Some(b) => .Some(.Bool(b)), .None => .None } }
         }

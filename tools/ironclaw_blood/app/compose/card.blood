@@ -38,7 +38,7 @@ fn dock(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32) {
                 zlo.kit.para(mut v, s.l, "t", line, zlo.kit.Type { line: 19.0, ..s.l.sm().sized(13.0).tint(s.l.p.muted) })
             }
         }
-        let wrong = if b.error.is_empty() && talk is .Some(n) { shown_error(s.chat.talks[n], silent.is_some()) } else { b.error.clone() }
+        let wrong = wrong(s, b, silent.is_some())
         if !wrong.is_empty() { v.col("wrong", ui.Box { style: v.style(s.l.wipe(ui.Style {})), w: .Fill, h: .Hug }) { mut v => zlo.kit.para(mut v, s.l, "error", wrong, zlo.kit.Type { line: 19.0, ..s.l.sm().sized(13.0).tint(s.l.p.danger) }) } }
         zlo.compose.goals.editor(s, mut v, b)
         zlo.compose.panel.queued(s, mut v, b, read)
@@ -51,12 +51,14 @@ fn dock(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32) {
     }
 }
 
-/// The conversation's error. Beside the line that the computer does not answer, only what that
-/// one does not say.
-fn shown_error(c: zlo.chat.Talk, silent: bool) -> str {
-    if !(silent && c.error_silence) { return c.error.clone() }
-    let at = c.error.find(". ") catch { std.NotFound => return "" }
-    c.error[at + 2..].clone()
+/// The one line about what went wrong over the composer: the message's, or else the conversation's.
+/// Beside the line that the computer does not answer (`silent`), only what that one does not say.
+fn wrong(s: zlo.State, b: zlo.compose.Box, silent: bool) -> str {
+    let (words, unreached) = if !b.error.is_empty() { (b.error.clone(), b.unreached) }
+        else if zlo.chat.find(s, b.thread) is .Some(n) { (s.chat.talks[n].error.clone(), s.chat.talks[n].error_silence) } else { ("", false) }
+    if !(silent && unreached) { return words }
+    let at = words.find(". ") catch { std.NotFound => return "" }
+    words[at + 2..].clone()
 }
 
 priv fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box, w: f32) {
@@ -85,7 +87,7 @@ priv fn inside(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box, w: f32
     let l = s.l
     let p = l.p
     let thread = b.thread
-    thumbs(s, mut v, b)
+    thumbs(s, mut v, b, w - 2.0 * PAD)
     v.col("text", ui.Box { w: .Fill, h: .Hug, min_h: 24.0 }) { mut v =>
         zlo.kit.editor(mut v, l, "field", b.edit, look, menu, { move say => .Compose(.Say { thread: thread.clone(), say }) })
     }
@@ -104,29 +106,30 @@ priv fn inside(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box, w: f32
 }
 
 /// Staged pictures over the text, each with a cross to take it out.
-priv fn thumbs(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box) {
+priv fn thumbs(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box, room: f32) {
     let shown = [f.clone() for f in b.files if zlo.compose.inline.is_picture(f)]
     if shown.is_empty() { return }
+    let widths: Vec<f32> = [TILE for _ in shown]
+    v.col("thumbs", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { bottom: 6.0 } }) { mut v => zlo.kit.plain.flow(mut v, "rows", widths, room, 8.0, 8.0, { mut v, i => thumb(s, mut v, b, shown[i]) }) }
+}
+
+priv fn thumb(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box, f: zlo.client.attachments.StagedFile) {
     let p = s.l.p
-    v.row("thumbs", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { bottom: 6.0 } }) { mut v =>
-        for f in shown {
-            v.stack("t-${f.key}", ui.Box { style: zlo.kit.sinks(mut v, s.l), ..ui.Box.fixed(TILE, TILE) }) { mut v =>
-                let st = v.style(ui.Style { bg: .Some(p.hover.on(p.card)), border_w: 1.0, border: .Some(p.border_strong.on(p.card)), radius: 10.0, clip_children: true })
-                v.col("tile", ui.Box { style: st, w: .Fill, h: .Fill }) { mut v =>
-                    if zlo.images.get(s, zlo.compose.files.thumb_key(f.key)) is .Some(got) { picture(mut v, got.0, got.1, got.2) }
-                }
-                let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), radius: 10.0 })
-                v.button_box("open", "Open ${f.filename}", .Fill, .Fill, clear, .Compose(.Files(.Show { thread: b.thread.clone(), key: f.key.clone() })))
-                zlo.kit.tip(mut v, f.filename)
-                v.row("corner", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets { top: 3.0, right: 3.0 } }) { mut v =>
-                    v.stack("x", ui.Box.fixed(18.0, 18.0)) { mut v =>
-                        let dot = v.style(ui.Style { bg: .Some(zlo.kit.tint(p.card, zlo.kit.BLACK, 0.6)), font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), corners: .Circle })
-                        v.button_box("hit", "Remove", .Fill, .Fill, dot, .Compose(.Files(.Remove { thread: b.thread.clone(), key: f.key.clone() })))
-                        zlo.kit.tip(mut v, "Remove")
-                        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => zlo.kit.icon(mut v, "i", zlo.kit.glyphs.CLOSE, 10.0, zlo.kit.WHITE) }
-                        v.decorative()
-                    }
-                }
+    v.stack("t-${f.key}", ui.Box { style: zlo.kit.sinks(mut v, s.l), ..ui.Box.fixed(TILE, TILE) }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(p.hover.on(p.card)), border_w: 1.0, border: .Some(p.border_strong.on(p.card)), radius: 10.0, clip_children: true })
+        v.col("tile", ui.Box { style: st, w: .Fill, h: .Fill }) { mut v =>
+            if zlo.images.get(s, zlo.compose.files.thumb_key(f.key)) is .Some(got) { picture(mut v, got.0, got.1, got.2) }
+        }
+        let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), radius: 10.0 })
+        v.button_box("open", "Open ${f.filename}", .Fill, .Fill, clear, .Compose(.Files(.Show { thread: b.thread.clone(), key: f.key.clone() })))
+        zlo.kit.tip(mut v, f.filename)
+        v.row("corner", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets { top: 3.0, right: 3.0 } }) { mut v =>
+            v.stack("x", ui.Box.fixed(18.0, 18.0)) { mut v =>
+                let dot = v.style(ui.Style { bg: .Some(zlo.kit.tint(p.card, zlo.kit.BLACK, 0.6)), font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), corners: .Circle })
+                v.button_box("hit", "Remove", .Fill, .Fill, dot, .Compose(.Files(.Remove { thread: b.thread.clone(), key: f.key.clone() })))
+                zlo.kit.tip(mut v, "Remove")
+                v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => zlo.kit.icon(mut v, "i", zlo.kit.glyphs.CLOSE, 10.0, zlo.kit.WHITE) }
+                v.decorative()
             }
         }
     }

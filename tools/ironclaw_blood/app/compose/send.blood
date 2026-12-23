@@ -105,6 +105,12 @@ fn send(mut s: zlo.State, thread: str, other: bool) {
     let claim = zlo.voice.take_submission(mut s, .Chat { thread: thread.clone() })
     let out = zlo.compose.inline.outgoing(zlo.compose.inline.held(s.compose.boxes[i].edit, s.compose.boxes[i].files))
     if out.text.is_empty() && out.files.is_empty() { zlo.voice.submission_refused(mut s, claim, "There was nothing to send."); return }
+    // A file added by its path is on this computer, not on the one in use.
+    if zlo.computers.focus.remote(s) && (try zlo.client.attachments.local_paths_for_remote(out.files)) is .Err(e) {
+        zlo.voice.submission_refused(mut s, claim, e.message)
+        zlo.compose.set_error(mut s, thread, e.message)
+        return
+    }
     let gone = zlo.computers.moving.moved_away(s, thread)
     if !gone.is_empty() { zlo.voice.submission_refused(mut s, claim, gone); zlo.compose.set_error(mut s, thread, gone); return }
     if out.files.is_empty() && zlo.compose.goals.command(out.text) is .Some(what) { zlo.voice.submission_refused(mut s, claim, RAN); zlo.compose.goals.obey(mut s, thread, what); return }

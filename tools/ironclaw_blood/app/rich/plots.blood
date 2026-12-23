@@ -22,7 +22,7 @@ pub fn pie(lines: [str], room: f32) -> Option<zlo.rich.figure.Figure> {
         let s = l.clone()
         if s.starts_with("showData") { data = true; s = s[8..].trim().clone() }
         if zlo.rich.mermaid.after(s, "title") is .Some(t) { title = .Some(zlo.rich.mermaid.clean(t)); continue }
-        if s.is_empty() || s.starts_with("acc") { continue }
+        if s.is_empty() || zlo.rich.mermaid.told_aloud(s) { continue }
         let at = s.rfind(":") ?? continue
         let v = std.num.parse_f64(s[at + 1..].trim()) ?? continue
         if std.f64.is_finite(v) && v > 0.0 { parts.push((zlo.rich.mermaid.clean(s[..at]), v)) }
@@ -76,7 +76,10 @@ struct Idea { text: Vec<str>, look: Look, depth: u64, kids: Vec<u64> = [], w: f3
 const GAP_X: f32 = 40.0
 const GAP_Y: f32 = 10.0
 
-fn idea(line: str) -> (str, Look) {
+fn idea(written: str) -> (str, Look) {
+    let line = written.clone()
+    // `Name:::class`: the class is not part of it, nor is one inside a shape's words cut off.
+    if zlo.rich.last(line, ":::") is .Some(at) { let tail = line[at..].clone(); if !tail.contains(")") && !tail.contains("]") && !tail.contains("}") { line = line[..at].trim() } }
     let marks: [(str, str, Look); 7] = [("((", "))", .Circle), ("))", "((", .Rounded), ("{{", "}}", .Hexagon), (")", "(", .Rounded), ("(", ")", .Rounded), ("[", "]", .Square), ("{", "}", .Rounded)]
     let bytes = std.bytes.of_str(line)
     for i in 0..bytes.len() {
@@ -97,7 +100,7 @@ pub fn mindmap(lines: [str]) -> Option<zlo.rich.figure.Figure> {
         if l.trim().is_empty() { continue }
         if !begun { begun = true; continue }
         let t = l.trim()
-        if t.starts_with("::icon") || t.starts_with(":::") || t.starts_with("acc") { continue }
+        if t.starts_with("::icon") || t.starts_with(":::") || zlo.rich.mermaid.told_aloud(t) { continue }
         let indent: u64 = 0
         for b in std.bytes.of_str(l) { if b == ' ' { indent += 1 } else if b == '\t' { indent += 4 } else { break } }
         while !stack.is_empty() && stack[stack.len() - 1].0 >= indent && stack.len() > 1 { zlo.rich.drop_last(mut stack) }
@@ -208,7 +211,7 @@ pub fn timeline(lines: [str], room: f32) -> Option<zlo.rich.figure.Figure> {
         if i == 0 && l == "LR" { continue }
         if zlo.rich.mermaid.after(l, "title") is .Some(t) { title = .Some(zlo.rich.mermaid.clean(t)); continue }
         if zlo.rich.mermaid.after(l, "section") is .Some(t) { sections.push(zlo.rich.mermaid.clean(t)); continue }
-        if l.starts_with("acc") { continue }
+        if zlo.rich.mermaid.told_aloud(l) { continue }
         let parts: Vec<str> = [zlo.rich.mermaid.clean(x) for x in l.split(":")]
         let events: Vec<str> = [parts[k].clone() for k in 1..parts.len() if !parts[k].is_empty()]
         // `: event` on its own line adds to the period above.

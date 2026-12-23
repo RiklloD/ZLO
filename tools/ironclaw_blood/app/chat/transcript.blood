@@ -45,7 +45,7 @@ pub fn transcript(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32, on
                 }
             }
         }
-        v.on_input { move e => hear(s, i, e, r.touch, look) }
+        v.on_input { move e => hear(s, i, e, r.touch, r.wide, look) }
         zlo.chat.pins.jump(s, mut v, i, on)
         if look is .Full {
             zlo.chat.pins.prompt(s, mut v, i)
@@ -61,9 +61,12 @@ pub fn transcript(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32, on
 /// answered, where the pointer is.
 priv fn reader(s: zlo.State, v: ui.View<zlo.Msg>, i: u64, id: ui.Id) -> zlo.kit.Reader {
     let r = zlo.kit.Reader.new(s.l.p)
+    r.slid = .Some(s.rich.slid.clone())
     if picked_marks(s.chat.talks[i]) is .Some((a, b)) { r.from = a; r.to = b }
     if v.input_request is .Some(q) {
-        if q.key == id.bits && q.event.kind is .Down { .. } | .Move {
+        // A wide table under the pointer moves with a wheel that turns to the side.
+        let aside = if q.event.kind is .Wheel { dx, dy, .. } { zlo.kit.sideways(dx, dy, q.event.mods) != 0.0 } else { false }
+        if q.key == id.bits && (aside || q.event.kind is .Down { .. } | .Move) {
             r.point = .Some(ui.canvas.Pt { x: q.event.rect.x + q.event.x, y: q.event.rect.y + q.event.y })
             r.places = s.chat.places.clone()
         }
@@ -72,13 +75,16 @@ priv fn reader(s: zlo.State, v: ui.View<zlo.Msg>, i: u64, id: ui.Id) -> zlo.kit.
 }
 
 /// The pointer and the keys on the list.
-priv fn hear(s: zlo.State, i: u64, e: ui.InputEvent, touch: Option<zlo.kit.Touch>, look: Look) -> ui.Reply<zlo.Msg> {
+priv fn hear(s: zlo.State, i: u64, e: ui.InputEvent, touch: Option<zlo.kit.Touch>, wide: Option<zlo.kit.Wide>, look: Look) -> ui.Reply<zlo.Msg> {
     let c = s.chat.talks[i]
     let no = c.no
     let hit: Option<zlo.chat.reading.Hit> = if touch is .Some(t) && t.mark.row < c.items.len() { .Some(zlo.chat.reading.Hit { key: c.items[t.mark.row].key().to_owned(), touch: t }) } else { .None }
     let dragging = if c.picked is .Some(p) { p.dragging } else { false }
     match e.kind {
-        .Wheel { dy, .. } => read(no, .Scroll { dy })
+        .Wheel { dx, dy, .. } => {
+            let by = zlo.kit.sideways(dx, dy, e.mods)
+            if by != 0.0 && wide is .Some(w) { .Send(.Rich(.Slide { id: w.id, to: w.turned(by) })) } else { read(no, .Scroll { dy }) }
+        }
         .Down { button: .Left, clicks } => read(no, .Press { at: hit, clicks, extend: e.mods.shift })
         .Down { button: .Right, .. } => {
             let .Some(k) = c.feed.row_at(e.y) else { return .Pass }
@@ -93,6 +99,8 @@ priv fn hear(s: zlo.State, i: u64, e: ui.InputEvent, touch: Option<zlo.kit.Touch
         // Going onto a button inside a row leaves the list for that button, and the row is still
         // under the pointer.
         .Leave => if e.x >= 0.0 && e.y >= 0.0 && e.x < e.rect.w && e.y < e.rect.h { over(c, e) } else if c.over.is_empty() { .Pass } else { read(no, .Over { key: "" }) }
+        .Text { text } => type_on(c.thread_id, text, look)
+        .Key { key: .Space, .. } => if e.mods.cmd || e.mods.ctrl || e.mods.opt { .Pass } else { type_on(c.thread_id, " ", look) }
         .Key { key, .. } => {
             if ui.edit_key(key, e.mods) is .Copy { return if picked_marks(c) is .Some(_) { read(no, .CopyPicked) } else { .Pass } }
             match key {
@@ -109,6 +117,11 @@ priv fn hear(s: zlo.State, i: u64, e: ui.InputEvent, touch: Option<zlo.kit.Touch
 }
 
 priv fn read(no: u64, move m: zlo.chat.reading.Say) -> ui.Reply<zlo.Msg> { .Send(.Chat(.At { no, say: .Read(move m) })) }
+
+/// What is typed while the list has the keyboard: the message's, or the garden's beside which it stands.
+priv fn type_on(thread: str, text: str, look: Look) -> ui.Reply<zlo.Msg> {
+    .Send(if look is .Full { .Compose(.Typed { thread: thread.clone(), text: text.clone() }) } else { .Mission(.Stage(.Typed { text: text.clone() })) })
+}
 
 /// The row the pointer rests on, when it is another one than before.
 priv fn over(c: Talk, e: ui.InputEvent) -> ui.Reply<zlo.Msg> {

@@ -17,7 +17,36 @@ pub struct Known {
     pub there: Map<str, bool> = Map.new()
     /// Paths met while reading that nobody has looked for yet.
     pub ask: Vec<str> = []
+    /// When each was looked for last.
+    pub looked: Map<str, u64> = Map.new()
 }
+
+/// A path looked for longer ago than this is looked for again: an agent often names a file before
+/// it has written it.
+priv const HOLDS_NS: u64 = 5_000_000_000
+
+/// The paths to look for now: those nobody has, and those looked for a while ago.
+pub fn Known.due(mut k: Known, now_ns: u64) -> Vec<str> {
+    let out = std.mem.take(mut k.ask)
+    for path in k.looked.keys_view() { if now_ns.saturating_sub(k.looked.lookup(path) ?? 0) >= HOLDS_NS { out.push(path.clone()) } }
+    for path in out {
+        if !k.there.contains(path) { k.there.insert(path.clone(), false) }
+        k.looked.insert(path.clone(), now_ns)
+    }
+    out
+}
+
+/// What the disk said. True when any of it is news: replies that name the path read differently.
+pub fn Known.found(mut k: Known, paths: [(str, bool)]) -> bool {
+    let news = false
+    for (path, there) in paths {
+        if (k.there.lookup(path) ?? false) != there { news = true }
+        k.there.insert(path.clone(), there)
+    }
+    news
+}
+
+pub fn Known.forget(mut k: Known) { k.there.clear(); k.ask.clear(); k.looked.clear() }
 
 pub fn link_paths(text: str, mut k: Known) -> str {
     if !text.contains("/") { return text.clone() }

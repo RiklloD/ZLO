@@ -111,3 +111,33 @@ test "the Run on menu sends the thread to the computer picked in it" {
         assert s.page is .Computers
     }
 }
+
+/// Whether the plugins' buttons are asked for now.
+fn asks(mut s: zlo.State) -> bool {
+    let yes = s.jobs.any({ t => t.job is .Compose(.Offload(.Slots)) })
+    s.jobs.clear()
+    yes
+}
+
+test "the plugins' buttons are read again after a failure, a silence and a change" {
+    let s = state()
+    s.fixture = false
+    s.compose.actions_read = false
+    zlo.compose.close(mut s, "t1")
+    s.jobs.clear()
+    zlo.compose.open(mut s, "t1")
+    assert asks(mut s)
+    // Known: another composer does not ask.
+    zlo.compose.close(mut s, "t1")
+    zlo.compose.open(mut s, "t1")
+    assert !asks(mut s)
+    // Not answered: the next one does.
+    zlo.on(mut s, .Compose(.Offload(.Slots { slots: .None })))
+    zlo.compose.close(mut s, "t1")
+    zlo.compose.open(mut s, "t1")
+    assert asks(mut s)
+    zlo.chat.back_in_touch(mut s)
+    assert asks(mut s)
+    zlo.plugins.changed(mut s)
+    assert asks(mut s)
+}

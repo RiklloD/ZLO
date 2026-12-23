@@ -69,6 +69,9 @@ pub struct Talk {
 
     /// Room is kept under the newest prompt, so it stays at the top while its answer streams.
     pub reserve: bool = false
+    /// Whether there was such room before each steer that is on its way, by its row: one that ends queued
+    /// or refused leaves the list, and the room is as it was.
+    pub rooms: Map<u64, bool> = Map.new()
     /// The list glides to the message just sent, since when and by its last step.
     pub climb: Option<(u64, u64)> = .None
 
@@ -140,6 +143,15 @@ pub fn Talk.reserve_h(c: Talk) -> f32 {
     std.num.max<f32>(c.feed.room() - turn - TAIL_ROOM, 0.0)
 }
 
+/// The steer sent last, when the turn under it is already taller than the window: then there is no room
+/// to keep, and the end of the list is the reply's, with the steer pushed out over the top.
+pub fn Talk.outgrown_steer(c: Talk) -> Option<u64> {
+    if !c.reserve || c.reserve_h() > 0.0 { return .None }
+    let k = c.newest_prompt() ?? return .None
+    let ix = c.row_of(k) ?? return .None
+    if c.list.rows[ix] is .User { steer: .Some(_), .. } { .Some(k) } else { .None }
+}
+
 /// Brings the list up to the transcript: the rows, what the pacer lets show of them, how they
 /// fold, and the matches of an open search.
 pub fn Talk.refold(mut c: Talk, now: Now, since: Option<i64>, tail: bool, mut known: zlo.chat.links.Known) {
@@ -179,6 +191,7 @@ priv fn reread(mut read: Map<str, zlo.chat.reply.Parsed>, key: str, text: str, s
     // Half a reply is no place to look for files.
     let live = streaming || upto < text.len()
     let parts = zlo.chat.reply.read(text[..upto].clone(), live, mut known)
+    if read.get_view(key) is .Some(p) { zlo.chat.reply.hold(mut parts, p.parts, live) }
     read.insert(key.clone(), zlo.chat.reply.Parsed { rev, shown: upto, live, parts })
 }
 

@@ -101,7 +101,7 @@ priv fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, ix: u64) {
     let e = s.command.entries[ix]
     let on = ix == s.command.selected
     let ink = if on { p.text } else { zlo.kit.tint(p.card, p.text, 0.82) }
-    zlo.kit.row(mut v, l, "row", zlo.kit.Row { label: e.title.clone(), active: on, h: ROW_H, pad: 12.0, gap: 12.0, on: .Some(p.card), lit: .Some(p.active.on(p.card)), glides: "cmdk-pill" }, .Command(.Pick { ix })) { mut v =>
+    zlo.kit.row_over(mut v, l, "row", zlo.kit.Row { label: e.title.clone(), active: on, h: ROW_H, pad: 12.0, gap: 12.0, on: .Some(p.card), lit: .Some(p.active.on(p.card)), glides: "cmdk-pill" }, .Command(.Pick { ix }), .Command(.Over { ix })) { mut v =>
         zlo.kit.icon(mut v, "i", e.icon, 16.0, if on { p.text } else { p.muted })
         v.row("words", ui.Box { style: v.style(ui.Style { clip_children: true }), w: .Fill, h: .Hug, align: .Center }) { mut v =>
             let t = l.sm().sized(13.0)
@@ -120,7 +120,6 @@ priv fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, ix: u64) {
         }
         zlo.kit.line(mut v, l, "hint", clipped(e.hint), l.xs().tint(p.faint))
     }
-    v.on_input { move e => if e.kind is .Move && !on { .Send(.Command(.Over { ix })) } else { .Pass } }
 }
 
 /// A hint keeps to its end of the row.

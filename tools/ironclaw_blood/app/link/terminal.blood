@@ -23,8 +23,10 @@ priv const TERMINALS: [(str, str); 9] = [
     ("x-terminal-emulator", "-e"), ("gnome-terminal", "--"), ("konsole", "-e"), ("xfce4-terminal", "-x"), ("kitty", ""), ("alacritty", "-e"), ("ghostty", "-e"), ("wezterm", "start --"), ("xterm", "-e"),
 ]
 
-/// Opens a terminal on `command`; false when none did. Call it on a worker.
-pub fn open(command: str, path: str) -> bool needs { std.sys.Process, std.sys.Fs } {
+/// Opens a terminal on `command`; false when none did. Terminals and the command's own programs are
+/// looked for where the person's shell finds them (`facts` say how to ask it): an app opened from
+/// the desktop has a barer PATH. Call it on a worker.
+pub fn open(command: str, facts: zlo.finding.Facts) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
     if std.os.target() is .MacOs {
         let cmd = std.sys.command("osascript")
         std.sys.arg(mut cmd, "-e")
@@ -32,7 +34,8 @@ pub fn open(command: str, path: str) -> bool needs { std.sys.Process, std.sys.Fs
         let done = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return false }
         return done.status is .Code { code: 0 }
     }
-    // A login shell may forget the folders the command was found in.
+    let path = zlo.login_path.read(facts, (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()).path
+    // Set after the shell's own startup, which may forget folders the command was found in.
     let line = "export PATH=${quoted(path)}; ${script(command)}"
     for (name, how) in TERMINALS {
         let found = ""
@@ -43,7 +46,7 @@ pub fn open(command: str, path: str) -> bool needs { std.sys.Process, std.sys.Fs
         std.sys.arg(mut cmd, "--fork")
         std.sys.arg(mut cmd, found)
         for h in how.split(" ") { if !h.is_empty() { std.sys.arg(mut cmd, h) } }
-        for a in ["bash", "-lc", line.clone()] { std.sys.arg(mut cmd, a) }
+        for a in [zlo.system.script_shell().program, "-lc", line.clone()] { std.sys.arg(mut cmd, a) }
         let done = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => continue }
         if done.status is .Code { code: 0 } { return true }
     }

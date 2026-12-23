@@ -147,8 +147,7 @@ pub fn rejoin(mut s: zlo.State) { for i in 0..s.chat.talks.len() { if s.chat.tal
 pub fn forget_computer(mut s: zlo.State) {
     for t in [c.thread_id.clone() for c in s.chat.talks] { close(mut s, t) }
     s.chat.asks = zlo.chat.asks.Part {}
-    s.chat.known.there.clear()
-    s.chat.known.ask.clear()
+    s.chat.known.forget()
     s.chat.pasting = .None
 }
 
@@ -188,11 +187,7 @@ pub fn refold(mut s: zlo.State, i: u64) {
     s.chat.talks[i].refold(now, since, tail, mut s.chat.known)
     let no = s.chat.talks[i].no
     if s.chat.talks[i].pacing { s.later("chat-pace-$no", zlo.chat.pace.TICK_MS, .Chat(.At { no, say: .Pace })) }
-    if !s.chat.known.ask.is_empty() {
-        let paths = std.mem.take(mut s.chat.known.ask)
-        for p in paths { s.chat.known.there.insert(p.clone(), false) }
-        s.run("", .Chat(.Look { paths }))
-    }
+    look(mut s)
     // A delegate call just finished in a working turn: read the task it started now.
     let calls = s.chat.talks[i].t.settled_delegate_calls()
     let started = calls > s.chat.talks[i].work.calls && s.chat.talks[i].running() is .Some(_)
@@ -201,6 +196,12 @@ pub fn refold(mut s: zlo.State, i: u64) {
     zlo.chat.gates.go_on(mut s, i)
     clock(mut s, i)
     if !s.chat.talks[i].reveal.is_empty() { zlo.chat.reading.try_reveal(mut s, i) }
+}
+
+/// Looks for the files replies name: new ones at once, the others again after a while.
+priv fn look(mut s: zlo.State) {
+    let paths = s.chat.known.due(s.now_ns)
+    if !paths.is_empty() { s.run("", .Chat(.Look { paths })) }
 }
 
 /// Wakes at the live run's next whole second, while someone watches.
@@ -214,6 +215,7 @@ priv fn clock(mut s: zlo.State, i: u64) {
 
 /// The window came to the front: what rested while nobody watched goes on.
 pub fn awake(mut s: zlo.State) {
+    if !s.chat.talks.is_empty() { look(mut s) }
     for i in 0..s.chat.talks.len() {
         clock(mut s, i)
         if zlo.chat.work.needs_poll(s, i) && !s.chat.talks[i].work.polling { zlo.chat.work.refresh(mut s, i) }
@@ -224,6 +226,7 @@ pub fn awake(mut s: zlo.State) {
 /// The engine answers again, or on a new address: what could not be read is read now, a line that
 /// only said so goes, and the conversations are followed anew.
 pub fn back_in_touch(mut s: zlo.State) {
+    zlo.compose.back_in_touch(mut s)
     if !s.chat.stage.is_empty() && s.chat.talks.is_empty() {
         let thread = s.chat.stage.clone()
         open(mut s, thread)
@@ -244,7 +247,7 @@ pub fn back_in_touch(mut s: zlo.State) {
 pub fn failed(mut s: zlo.State, i: u64, f: zlo.client.Failure) {
     zlo.link.listen(mut s, f)
     let silent = f.kind is .NotThere | .TooLate | .CutOff
-    let words = f.message.clone()
+    let words = if silent { zlo.link.unanswered_by(s, f.message) ?? f.message } else { f.message.clone() }
     if silent && !words.ends_with(".") { words = "$words." }
     // A read that failed for the same reason adds nothing to a line that also says what became
     // of the person's message.
@@ -310,10 +313,8 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         }
         .Asks(say) => zlo.chat.asks.on(mut s, move say)
         .Found { paths } => {
-            let any = false
-            for (path, there) in paths { if there { any = true }; s.chat.known.there.insert(path.clone(), there) }
             // Replies read before their files were known are read again.
-            if any { for i in 0..s.chat.talks.len() { s.chat.talks[i].read.clear(); refold(mut s, i) } }
+            if s.chat.known.found(paths) { for i in 0..s.chat.talks.len() { s.chat.talks[i].read.clear(); refold(mut s, i) } }
         }
     }
 }
@@ -479,7 +480,7 @@ priv fn fetch(mut s: zlo.State, i: u64, id: str, kind: str, parts: [str], name: 
 /// Glides to the end of the list: a message was just sent, and the room kept under it makes the
 /// end the message at the top.
 pub fn climb(mut s: zlo.State, i: u64) {
-    if s.l.reduced || s.fixture { s.chat.talks[i].feed.to_end(); return }
+    if s.l.reduced || s.fixture { if s.chat.talks[i].outgrown_steer() is .Some(k) { hold(mut s.chat.talks[i], k) } else { s.chat.talks[i].feed.to_end() }; return }
     s.chat.talks[i].climb = .Some((s.now_ns, s.now_ns))
     s.chat.talks[i].feed.stick = false
     let no = s.chat.talks[i].no
@@ -492,11 +493,28 @@ pub fn climb(mut s: zlo.State, i: u64) {
 pub fn items(s: zlo.State, m: Menu) -> Vec<zlo.kit.Item> { match m { .Message { no, key } => zlo.chat.reading.items(s, no, key) } }
 pub fn picked(mut s: zlo.State, m: Menu, ix: u64) { match m { .Message { no, key } => zlo.chat.reading.picked(mut s, no, key, ix) } }
 
+/// Keeps item `k`, a steer, on screen while the reply under it grows: at the top when it was over it or
+/// is not in the window yet, else where it stands. The list follows its end again once the reader goes there.
+priv fn hold(mut c: Talk, k: u64) {
+    c.feed.stick = false
+    if !in_window(c, k) { c.feed.show(c.items[k].key().to_owned()) }
+}
+
+priv fn in_window(c: Talk, k: u64) -> bool { c.feed.row_top(k) >= 0.0 && c.feed.row_top(k) + c.feed.row_height(k) <= c.feed.room() }
+
 /// One step of the glide.
 pub fn glide(mut s: zlo.State, i: u64) {
     let .Some((from, last)) = s.chat.talks[i].climb else { return }
     let dt = (s.now_ns.saturating_sub(last)).to_f64() / 1_000_000_000.0
     let part = 1.0 - std.f64.exp(0.0 - dt / GLIDE_SECS)
+    if s.chat.talks[i].outgrown_steer() is .Some(k) {
+        let key = s.chat.talks[i].items[k].key().to_owned()
+        let there = in_window(s.chat.talks[i], k) || s.chat.talks[i].feed.glide_to(key, part.to_f32())
+        if there || s.now_ns.saturating_sub(from) > CLIMB_NS { s.chat.talks[i].climb = .None; hold(mut s.chat.talks[i], k); return }
+        s.chat.talks[i].climb = .Some((from, s.now_ns))
+        s.later("chat-glide-${s.chat.talks[i].no}", GLIDE_MS, .Chat(.At { no: s.chat.talks[i].no, say: .Read(.Glide) }))
+        return
+    }
     if s.chat.talks[i].feed.glide(part.to_f32()) || s.now_ns.saturating_sub(from) > CLIMB_NS {
         s.chat.talks[i].climb = .None
         s.chat.talks[i].feed.to_end()

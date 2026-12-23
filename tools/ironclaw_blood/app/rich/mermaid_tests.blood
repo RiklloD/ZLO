@@ -1,0 +1,189 @@
+/// How forgiving the readers of diagrams are, with the cases of rune-mermaid's own tests: what does not
+/// read is left out, and the rest still draws.
+namespace zlo.rich
+
+fn chart(body: str) -> zlo.rich.flowchart.Chart {
+    let lines: Vec<str> = []
+    for l in body.split("\n") { lines.append_move(zlo.rich.mermaid.pieces(l)) }
+    zlo.rich.flowchart.read("LR", lines) ?? zlo.rich.flowchart.Chart {}
+}
+fn joined(c: zlo.rich.flowchart.Chart) -> Vec<str> { ["${c.nodes[e.from].id} ${c.nodes[e.to].id}" for e in c.edges] }
+fn label(c: zlo.rich.flowchart.Chart, id: str) -> str { for n in c.nodes { if n.id == id { return n.label.clone() } }; "-" }
+fn shape(c: zlo.rich.flowchart.Chart, id: str) -> zlo.rich.shapes.Shape { for n in c.nodes { if n.id == id { return n.shape } }; .Text }
+
+test "a statement of a flowchart that does not read is left out" {
+    let cases: [(str, str)] = [("A -- --> B\nC --> D", "C D"), ("A -->|unclosed B\nC --> D", "C D"), ("A - B\nC --> D", "C D"), ("subgraph open\n  A --> B", "A B"), ("end\nA --> B\nend", "A B"), ("A --> \nC --> D", "C D")]
+    for (src, want) in cases {
+        let c = chart(src)
+        assert joined(c) == [want.clone()]
+        // One that fails leaves no thing behind.
+        assert c.nodes.len() == 2
+    }
+    // In a reply: the one bad line does not turn the chart into its source.
+    assert fence("mermaid", "flowchart LR\n  A[One] --> B[Two]\n  this is not valid\n  B --> C[Three]", 0, false) is .Some(.Diagram { .. })
+    for src in ["graph TD", "graph TD\nend", "graph TD\n-->", "graph LR\n  this is not valid"] { assert fence("mermaid", src, 0, false) is .None }
+}
+
+test "brackets and quotes inside labels stay in them" {
+    let c = chart("A[Audio] --> B[Parakeet writes<br/>'went']\nB -- no --> F[Paste as is]\nB -- \"a ≈ b\" --> D[Twice]\nD --> E(Call fn(x)) --> G[items[0]]\nG -->|\"a | b\"| F\nF --> H[one; two]\nH --> I[\"x -> y; z\"];I --> J[/go/]")
+    assert label(c, "E") == "Call fn(x)" && label(c, "G") == "items[0]" && label(c, "B") == "Parakeet writes\n'went'"
+    assert label(c, "H") == "one; two" && label(c, "I") == "x -> y; z" && label(c, "J") == "go"
+    assert [e.label.clone() for e in c.edges if !e.label.is_empty()] == ["no", "a ≈ b", "a | b"]
+    assert shape(c, "J") is .LeanRight
+}
+
+test "an opener without its closer is a rectangle with its text" {
+    let c = chart("A[List + count] --> B[/items split view]\nB --> C[Details]")
+    assert label(c, "B") == "/items split view" && shape(c, "B") is .Rect && joined(c) == ["A B", "B C"]
+    assert label(chart("A(open round"), "A") == "open round"
+    assert label(chart("A[unclosed --> B"), "A") == "unclosed --> B"
+    assert label(chart("A@{ unclosed --> B"), "A") == "A"
+    assert shape(chart("A@{ shape: not_a_shape } --> B"), "A") is .Rect && shape(chart("A@{ shape: cyl, label: \"Post, gres\" }"), "A") is .Cylinder
+    assert label(chart("A@{ shape: cyl, label: \"Post, gres\" }"), "A") == "Post, gres"
+}
+
+test "lines keep their heads, lengths, labels and names" {
+    let c = chart("A --> B\nA --- C\nA -.-> D\nA ==> E\nA -- yes --> F\nA <--> H\nA --o I\nA --x J\nA ---> K\nA -. maybe .-> L\nA ~~~ N\nA e1@--> P\ne1@{ animate: true }\nlinkStyle 0 stroke:#f00,stroke-width:3px")
+    let e = c.edges
+    let n = c.nodes
+    assert e[0].line is .Solid && e[0].end is .Arrow && e[0].minlen == 1 && e[0].width == .Some(3.0) && e[0].ink is .Some(_)
+    assert e[1].line is .Solid && e[1].end is .None && e[1].width is .None
+    assert e[2].line is .Dotted && e[3].line is .Thick && e[4].label == "yes" && n[e[4].to].id == "F"
+    assert e[5].start is .Arrow && e[5].end is .Arrow && e[6].end is .Ring && e[7].end is .Cross && e[8].minlen == 2
+    assert e[9].line is .Dotted && e[9].label == "maybe" && e[10].line is .Hidden
+    // What is said of a named line is no thing.
+    assert n[e[11].to].id == "P" && n.len() == 13
+}
+
+test "subgraphs nest, claim their things and take lines" {
+    let c = chart("c1-->a2\nsubgraph one [The first]\n  a1-->a2\n  subgraph inner\n    x1\n  end\nend\nsubgraph \"two\"\n  b1-->b2\nend\none --> two2\nx1 --> one")
+    assert [g.title.clone() for g in c.groups] == ["The first", "inner", "two"]
+    assert c.groups[1].parent == .Some(0)
+    for n in c.nodes {
+        if n.id == "c1" || n.id == "two2" { assert n.group is .None }
+        if n.id == "a2" { assert n.group == .Some(0) }
+        if n.id == "x1" { assert n.group == .Some(1) }
+        assert n.id != "one"
+    }
+    let out = c.edges[c.edges.len() - 2]
+    assert c.nodes[out.from].id == "x1" && out.stop_a == .Some(0)
+    // From inside the subgraph a line does not stop at its border.
+    assert c.edges[c.edges.len() - 1].stop_b is .None
+}
+
+test "a flowchart with a subgraph is there while it arrives" {
+    let whole = "flowchart LR\n  A[One] --> B[Two]\n  subgraph S[Store]\n    B --> C[Three]\n    C --> D[Four]\n  end\n  D --> E[Five]\n"
+    let seen = false
+    for i in 1..whole.len() + 1 {
+        if whole.byte(i - 1) != '\n' { continue }
+        let drawn = fence("mermaid", whole[..i].clone(), 0, true) is .Some(.Diagram { .. })
+        assert drawn || !seen
+        if drawn { seen = true }
+    }
+    assert seen
+    // A line that draws nothing leaves the last drawing where it was.
+    let all = "```mermaid\nflowchart LR\n  A[One] --> B[Two]\n"
+    let known = zlo.chat.links.Known {}
+    let before = zlo.chat.reply.read(all, true, mut known)
+    let after: Vec<zlo.chat.reply.Part> = [.Rich(.Coming)]
+    zlo.chat.reply.hold(mut after, before, true)
+    assert after[0] is .Rich(.Diagram { figure, .. }) && says(.Some(figure.clone()), "One")
+}
+
+test "a state named before its group is the group" {
+    let f = figure("stateDiagram-v2\n  [*] --> Active\n  state Active {\n    [*] --> NumOff\n    NumOff --> NumOn\n    --\n    [*] --> CapsOff\n    CapsOff --> CapsOn\n  }\n  Active --> Done") ?? zlo.rich.figure.Figure {}
+    let times: u64 = 0
+    for w in f.words { if w.text == "Active" { times += 1 } }
+    assert times == 1
+    assert missing(.Some(f.clone()), ["NumOff", "NumOn", "CapsOff", "CapsOn", "Done"]) == ""
+}
+
+test "a name that begins like a note for screen readers is a name" {
+    assert missing(figure("sequenceDiagram\n  account->>access: open\n  accTitle: Not shown"), ["account", "access", "open"]) == "" && !says(figure("sequenceDiagram\n  accTitle: Not shown\n  A->>B: hi"), "Not shown")
+    assert missing(figure("stateDiagram-v2\n  accepted --> accounted"), ["accepted", "accounted"]) == ""
+    assert missing(figure("classDiagram\n  account <|-- access"), ["account", "access"]) == ""
+    assert missing(figure("erDiagram\n  account ||--o{ access : has"), ["account", "access"]) == ""
+    assert missing(figure("gantt\n  accounts : 2026-01-01, 3d"), ["accounts"]) == ""
+    assert missing(figure("pie\n  accounts : 3\n  \"other\" : 1"), ["accounts"]) == ""
+    assert missing(figure("mindmap\n  root\n    accounts"), ["accounts"]) == ""
+    assert missing(figure("timeline\n  accounts : opened"), ["accounts", "opened"]) == ""
+}
+
+test "a semicolon inside a line is part of its words" {
+    assert missing(figure("sequenceDiagram\n  A->>B: wait; then go;"), ["wait; then go"]) == ""
+    assert missing(figure("timeline\n  2026 : One; two"), ["One; two"]) == ""
+    // Between statements it still parts them.
+    assert missing(figure("graph TD;A[One; two]-->B;B-->C"), ["One; two", "B", "C"]) == ""
+}
+
+test "frames that are still open while a sequence arrives are drawn" {
+    let whole = figure("sequenceDiagram\n  A->>B: hi\n  loop Every minute\n    B->>A: beat\n  end")
+    assert missing(figure("sequenceDiagram\n  A->>B: hi\n  loop Every minute\n    B->>A: beat"), ["loop", "Every minute", "beat"]) == ""
+    let .Some(x) = whole else { assert false; return }
+    let y = figure("sequenceDiagram\n  A->>B: hi\n  loop Every minute\n    B->>A: beat") ?? zlo.rich.figure.Figure {}
+    assert x.h == y.h && x.words.len() == y.words.len()
+}
+
+test "directives over several lines and the front matter are no part of a diagram" {
+    let f = figure("%%{init: {\n  'theme': 'forest',\n  'flowchart': { 'curve': 'basis' }\n}}%%\nsequenceDiagram\n  A->>B: hi")
+    assert missing(f, ["A", "B", "hi"]) == "" && !says(f, "'theme'")
+    assert missing(figure("---\ntitle: Pets\n---\nflowchart LR\n  A --> B"), ["Pets", "A"]) == ""
+}
+
+test "a task whose date does not read leaves the ones after it" {
+    let f = figure("gantt\n  dateFormat YYYY-MM-DD\n  First : 2026-12-24, 2d\n  Lost : someday, 1d\n  Third : 1d\n  Fourth : 3d")
+    assert missing(f, ["First", "Third", "Fourth"]) == "" && !says(f, "Lost")
+}
+
+test "a class on a branch of a mind map is not part of its name" {
+    let f = figure("mindmap\n  root((Plan)):::big\n    Ship:::urgent\n    Rest [a:::b]")
+    assert missing(f, ["Plan", "Ship"]) == "" && !says(f, "Ship:::urgent")
+}
+
+test "a diagram and a formula in a quote are drawn behind its bar" {
+    let known = zlo.chat.links.Known {}
+    let parts = zlo.chat.reply.read("> Like this:\n>\n> ```mermaid\n> flowchart LR\n>   A[One] --> B[Two]\n> ```\n>\n> ```math\n> x^2\n> ```\n\nDone.", false, mut known)
+    assert parts.len() == 4
+    assert parts[1] is .Rich(.Diagram { figure, quotes, .. }) && quotes == 1u32 && says(.Some(figure.clone()), "Two")
+    assert parts[2] is .Rich(.Formula { quotes, .. }) && quotes == 1u32
+}
+
+/// A diagram as its lines arrive, kept by the reading before as the chat does.
+fn grown(lines: [str]) -> Vec<zlo.rich.figure.Figure> {
+    let known = zlo.chat.links.Known {}
+    let out: Vec<zlo.rich.figure.Figure> = []
+    let before: Vec<zlo.chat.reply.Part> = []
+    let text = "```mermaid\n"
+    for l in lines {
+        text.push("$l\n")
+        let live = l != "```"
+        let now = zlo.chat.reply.read(text, live, mut known)
+        zlo.chat.reply.hold(mut now, before, live)
+        if now[0] is .Rich(.Diagram { figure, .. }) { out.push(figure.clone()) }
+        before = move now
+    }
+    out
+}
+
+test "what a growing diagram holds glides to its new place with its lines, and new things fade in" {
+    let all = grown(["flowchart TD", "A[One] --> B[Two]", "A --> C[Three]", "```"])
+    assert all.len() == 3 && !all.any({ f => !f.grows })
+    let (was, now) = (all[0].clone(), all[1].clone())
+    // One stands over the middle of both now.
+    assert (now.nodes[0].x - was.nodes[0].x).abs() > 1.0
+    let late: Vec<zlo.rich.figure.Pt> = [if i < was.nodes.len() { zlo.rich.figure.Pt { x: was.nodes[i].x - now.nodes[i].x, y: was.nodes[i].y - now.nodes[i].y } } else { zlo.rich.figure.Pt { x: 0.0, y: 0.0 } } for i in 0..now.nodes.len()]
+    let look = zlo.kit.Look { p: zlo.kit.Palette.from_seed(zlo.kit.THEMES[0]) }
+    let start = now.under_way(late, 2.0, look.p, look.p.bg)
+    // Each word starts where it was, the new one unseen.
+    for w in was.words { assert start.words.any({ x => x.text == w.text && (x.x - w.x).abs() < 0.5 && (x.y - w.y).abs() < 0.5 }) }
+    for i in 0..start.words.len() { assert (start.words[i].ink is .Own { .. }) == (start.words[i].text == "Three") }
+    // The line from One to Two still ends on both.
+    let t = now.traces[0]
+    let (a, b) = (start.strokes[t.strokes.0], start.strokes[t.strokes.1 - 1])
+    assert a.shape is .Line { a: from, .. } && (from.y - (was.nodes[0].y + was.nodes[0].h)).abs() < 8.0
+    assert b.shape is .Line { b: to, .. } && to.x > was.nodes[1].x && to.x < was.nodes[1].x + was.nodes[1].w
+    // At rest it is the drawing itself.
+    let there: Vec<zlo.rich.figure.Pt> = [zlo.rich.figure.Pt { x: 0.0, y: 0.0 } for _ in now.nodes]
+    let rest = now.under_way(there, now.nodes.len().to_f32(), look.p, look.p.bg)
+    for i in 0..rest.words.len() { assert rest.words[i].x == now.words[i].x && rest.words[i].ink is .Text }
+}

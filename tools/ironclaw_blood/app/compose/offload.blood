@@ -9,7 +9,8 @@ namespace zlo.compose.offload
 @derive(Eq, Show) pub struct Target { pub environment: str, pub label: str }
 
 pub enum Msg {
-    Slots { slots: Vec<zlo.client.plugins.Slot> }
+    /// None when they could not be read.
+    Slots { slots: Option<Vec<zlo.client.plugins.Slot>> }
     /// The button: the only computer at once, or a menu of them hung from `from`.
     Press { thread: str, from: ui.Id }
     /// A plugin's button.
@@ -67,9 +68,11 @@ fn label(all: [Target]) -> str { if all.len() == 1 { "Send to ${all[0].label}" }
 
 // ── sending it ───────────────────────────────────────────────────────────
 
-/// Reads which plugins have a button here, once for each computer.
-fn load(mut s: zlo.State) {
-    if s.compose.actions_read { return }
+/// Reads which plugins have a button here, unless that is known.
+fn load(mut s: zlo.State) { if !s.compose.actions_read { refresh(mut s) } }
+
+/// Reads them again: the engine answers after a silence, or a plugin came, went or was allowed.
+pub fn refresh(mut s: zlo.State) {
     s.compose.actions_read = true
     s.run("compose-actions", .Compose(.Offload(.Slots)))
 }
@@ -105,7 +108,11 @@ fn refusal(label: str, f: zlo.client.Failure) -> str {
 
 fn on(mut s: zlo.State, move msg: Msg) {
     match move msg {
-        .Slots { slots } => s.compose.actions = [x.clone() for x in slots if x.slot is .Known(.ComposerAction) && x.environment is .Some(_)]
+        .Slots { slots } => match slots {
+            .Some(all) => s.compose.actions = [x.clone() for x in all if x.slot is .Known(.ComposerAction) && x.environment is .Some(_)]
+            // The next composer that opens asks again.
+            .None => s.compose.actions_read = false
+        }
         .Press { thread, from } => {
             let all = targets(s)
             if all.len() == 1 { send(mut s, thread, all[0]) }
@@ -150,7 +157,10 @@ priv fn sign_in(mut s: zlo.State, e: zlo.client.plugins.SlotEnvironment) {
 fn run(move job: Job, c: zlo.client.Client) -> Msg needs { zlo.client.Wire, std.sys.Fs } {
     match move job {
         // An engine without plugins has no buttons of theirs.
-        .Slots => .Slots { slots: try { zlo.client.plugins.ui_slots(c)?.slots } catch { zlo.client.Failure { .. } => [] } }
+        .Slots => {
+            let slots: Option<Vec<zlo.client.plugins.Slot>> = try { .Some(zlo.client.plugins.ui_slots(c)?.slots) } catch { zlo.client.Failure { .. } => .None }
+            .Slots { slots }
+        }
         .Send { thread, turn, environment, label: name, text, files } => {
             let got: Result<zlo.client.orchestration.Offloaded, zlo.client.Failure> = try {
                 let along: Vec<zlo.client.orchestration.OffloadFile> = []

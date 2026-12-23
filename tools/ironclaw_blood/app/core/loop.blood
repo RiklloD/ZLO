@@ -11,7 +11,7 @@ priv const TIP_AFTER_NS: u64 = 500_000_000
 /// Runs the app in one window until it closes. Answers the exit code. `door` is where later
 /// launches of the app knock.
 pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>, move door: Option<std.os.Fd>) -> u8
-    needs { ui.WindowHost, zlo.client.Wire, zlo.client.keychain.Login, std.sys.Env, std.sys.Fs, zlo.host.Pipe, zlo.host.Window, zlo.host.Mac, zlo.host.Shader, zlo.speech.Native, std.sys.Process, std.sys.Signals, std.sys.Unix, std.sys.Stdio } fails { std.os.Errno } {
+    needs { ui.WindowHost, zlo.client.Wire, zlo.client.keychain.Login, std.sys.Env, std.sys.Fs, zlo.client.file_index.Names, zlo.host.Pipe, zlo.host.Window, zlo.host.Mac, zlo.host.Shader, zlo.speech.Native, std.sys.Process, std.sys.Signals, std.sys.Unix, std.sys.Stdio } fails { std.os.Errno } {
     defer shut(move door)
     // The connection to the engine in use; a try to connect finds it anew (`Act.Discover`), a
     // move to another computer brings its own (`Act.Use`).
@@ -449,6 +449,7 @@ pub fn laid_out(mut s: zlo.State, mut scene: ui.Scene<zlo.Msg>) -> bool {
     if typing != s.frame.typing || listed != s.frame.in_list { s.frame.typing = typing; s.frame.in_list = listed; again = true }
     if !s.fixture && zlo.frame.pointed(mut s, zlo.frame.over_edge(scene)) { again = true }
     if zlo.pop.follow(mut s, mut scene) { again = true }
+    if zlo.compose.menu.follow(mut s, mut scene) { again = true }
     again
 }
 

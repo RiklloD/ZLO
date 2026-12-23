@@ -1,0 +1,299 @@
+/// A conversation that fills the window, with its composer, driven by the keys and the pointer as a
+/// person does: through a window nobody sees.
+namespace zlo.chat.driven
+
+/// The conversation `t1` with `rows`, its composer open.
+pub fn state(move rows: Vec<zlo.client.transcript.Row>, live: bool = false) -> zlo.State needs { std.sys.Random } {
+    let s = zlo.State.new(zlo.prefs.Prefs { version: zlo.prefs.VERSION }, [])
+    s.wall_ms = 1_800_000_000_000
+    s.now_ns = 1_000_000_000
+    s.fixture = true
+    s.l.reduced = true
+    s.chat.stage = "t1"
+    zlo.chat.open(mut s, "t1")
+    s.chat.talks[0].stage(move rows, live, s.wall_ms)
+    zlo.chat.refold(mut s, 0)
+    zlo.compose.open(mut s, "t1")
+    s
+}
+
+pub fn said(key: str, text: str) -> zlo.client.transcript.Row { .Assistant { key: key.clone(), text: text.clone(), streaming: false } }
+
+pub fn window() -> ui.Scene<zlo.Msg> { ui.Scene.open<zlo.Msg>(4096, 800.0, 700.0) }
+
+priv fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    v.stack("window", ui.Box.fixed(800.0, 700.0)) { mut v =>
+        zlo.chat.stage(s, mut v, 800.0)
+        zlo.compose.over(s, mut v)
+    }
+}
+
+/// Draws until nothing asks for another frame, as the app's loop does.
+pub fn rest(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>) {
+    let shell = ui.FakeShell {}
+    // The state may have changed outside of an input.
+    w.invalidate()
+    for _ in 0..6 {
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}) { s, mut v => draw(s, mut v) }
+        let again = zlo.app.laid_out(mut s, mut w)
+        if s.focus is .Some(id) { s.focus = .None; give(mut s, mut w, .Focus { id }); again = true }
+        if !again { break }
+        w.invalidate()
+    }
+}
+
+/// One thing the person does.
+pub fn give(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>, move what: ui.Input) {
+    w.input_with(mut s, what, { s, mut v => draw(s, mut v) }, { mut s, move m, move c =>
+        zlo.on(mut s, move m)
+        if s.focus is .Some(id) { c.focus(id); s.focus = .None }
+        c
+    })
+}
+
+pub fn types(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>, text: str) {
+    for ch in text.chars() { give(mut s, mut w, if ch == ' ' { .Key { key: .Space } } else { .Commit { text: std.text.from_scalar(ch) } }) }
+    rest(mut s, mut w)
+}
+
+/// The node reached by `path` from the window.
+pub fn node(path: [str]) -> ui.Id {
+    let id = ui.Id.root().child("window")
+    for p in path { id = id.child(p) }
+    id
+}
+
+test "letters typed after a press in the transcript go into the message" {
+    provide { std.sys.Random.Fixed } {
+        let s = state([said("a1", "Done.")])
+        let w = window()
+        defer w.close()
+        rest(mut s, mut w)
+        give(mut s, mut w, .Down { x: 400.0, y: 300.0 })
+        give(mut s, mut w, .Up { x: 400.0, y: 300.0 })
+        assert w.focused() == node(["stage", "list", "chat", "talk-${s.chat.talks[0].no}"])
+        types(mut s, mut w, "yes do")
+        assert zlo.compose.draft_of(s, "t1") == "yes do"
+        assert zlo.compose.has_keys(s, "t1")
+    }
+}
+
+test "closing the search gives the keys back to the message" {
+    provide { std.sys.Random.Fixed } {
+        let s = state([said("a1", "One store.")])
+        let w = window()
+        defer w.close()
+        rest(mut s, mut w)
+        give(mut s, mut w, .Key { key: .Char { ch: 'f' }, mods: ui.Mods { cmd: true } })
+        rest(mut s, mut w)
+        assert w.focused() == zlo.chat.pins.field_id(node(["stage", "list", "chat"]))
+        types(mut s, mut w, "store")
+        let .Some(f) = s.chat.talks[0].find.clone() else { assert false; return }
+        assert f.text == "store"
+        assert f.total() == 1
+        give(mut s, mut w, .Key { key: .Escape })
+        rest(mut s, mut w)
+        assert s.chat.talks[0].find is .None
+        types(mut s, mut w, "ok")
+        assert zlo.compose.draft_of(s, "t1") == "ok"
+    }
+}
+
+priv fn commands(n: u64) -> Vec<zlo.client.commands.RebornProductCommandInfo> { [zlo.client.commands.RebornProductCommandInfo { name: "do$i", title: "Do $i", description: "", usage: "/do$i" } for i in 0..n] }
+
+test "the arrows never leave the picked line of the menu out of sight, and the pointer picks one" {
+    provide { std.sys.Random.Fixed } {
+        let s = state([said("a1", "Done.")])
+        s.compose.lists.sources = zlo.client.commands.MenuSources { commands: commands(30) }
+        let w = window()
+        defer w.close()
+        rest(mut s, mut w)
+        zlo.compose.focus(mut s, "t1")
+        rest(mut s, mut w)
+        types(mut s, mut w, "/do")
+        let lines = node(["suggest", "sheet", "lines"])
+        let .Some(view) = w.rect_of(lines) else { assert false; return }
+        for k in 0..20 {
+            give(mut s, mut w, .Key { key: .Down })
+            rest(mut s, mut w)
+            let .Some(at) = w.rect_of(lines.child("i${k + 1}")) else { assert false; return }
+            assert at.y >= view.y - 0.5 && at.bottom() <= view.bottom() + 0.5
+        }
+        assert w.scroll_of(lines) > 200.0
+        // Round to the last one, and back to the first.
+        for _ in 0..22 { give(mut s, mut w, .Key { key: .Up }) }
+        rest(mut s, mut w)
+        assert s.compose.boxes[0].menu.ix == 28
+        give(mut s, mut w, .Move { x: view.x + 40.0, y: view.y + 6.0 })
+        rest(mut s, mut w)
+        let was = s.compose.boxes[0].menu.ix
+        assert was < 28
+        give(mut s, mut w, .Move { x: view.x + 40.0, y: view.y + 6.0 + 56.0 })
+        assert s.compose.boxes[0].menu.ix == was + 2
+        // Typing starts over at the top.
+        types(mut s, mut w, "1")
+        assert s.compose.boxes[0].menu.ix == 0 && w.scroll_of(lines) < 1.0
+    }
+}
+
+test "a table wider than the column goes to the side under the wheel, and the list stays" {
+    provide { std.sys.Random.Fixed } {
+        let names: Vec<str> = ["Internationalization", "Containerization", "Telecommunications", "Characteristically", "Misunderstandings", "Oversimplification", "Counterproductive", "Interdependencies"]
+        let row = std.text.join(names, " | ")
+        let under = std.text.repeat("---|", names.len())
+        let table = "| $row |\n|$under\n| $row |"
+        let s = state([said("a1", table)])
+        let w = window()
+        defer w.close()
+        rest(mut s, mut w)
+        // Where its first cell lies.
+        let x = leftmost(s)
+        let .Some(cell) = s.chat.places.lookup(s.chat.places.keys()[0]) else { assert false; return }
+        let (px, py) = (400.0f32, cell.y + 4.0)
+        give(mut s, mut w, .Wheel { x: px, y: py, dy: 1.0, dx: 60.0, precise: true })
+        rest(mut s, mut w)
+        assert (x - 60.0 - leftmost(s)).abs() < 1.0
+        // Never past its end, and back.
+        for _ in 0..60 { give(mut s, mut w, .Wheel { x: px, y: py, dy: 0.0, dx: 90.0, precise: true }); rest(mut s, mut w) }
+        let end = leftmost(s)
+        give(mut s, mut w, .Wheel { x: px, y: py, dy: 0.0, dx: 90.0, precise: true })
+        rest(mut s, mut w)
+        assert leftmost(s) == end && end < x - 100.0
+        for _ in 0..60 { give(mut s, mut w, .Wheel { x: px, y: py, dy: 0.0, dx: -90.0, precise: true }); rest(mut s, mut w) }
+        assert (leftmost(s) - x).abs() < 0.6
+    }
+}
+
+/// Where the text that begins farthest to the left does.
+priv fn leftmost(s: zlo.State) -> f32 {
+    let least: f32 = 10_000.0
+    for k in s.chat.places.keys() { if s.chat.places.lookup(k) is .Some(r) { least = std.num.min<f32>(least, r.x) } }
+    least
+}
+
+priv const RUN: str = "6f1c1c0e-0000-4000-8000-000000000001"
+
+/// A conversation as the engine sends it: a prompt, and `n` paragraphs of the answer it is writing.
+priv fn told(mut s: zlo.State, n: u64) {
+    let no = s.chat.talks[0].no
+    let page = zlo.computers.tests.read<zlo.client.wire.TimelinePage>("{'thread':{'thread_id':'t1'},'messages':[{'message_id':'m1','sequence':1,'kind':'user','status':'accepted','turn_run_id':'$RUN','content':'Port the page'}]}".replace("'", "\""))
+    zlo.on(mut s, .Chat(.At { no, say: .Loaded { asked: s.chat.talks[0].shown + 1, floor: "", page: .Ok(page) } }))
+    let reply = std.text.join(["Paragraph $k of the reply, long enough to stand on a line of its own." for k in 0..n], "\\n\\n")
+    for item in ["{'run_status':{'run_id':'$RUN','status':'running'}}", "{'text':{'id':'text:$RUN:0','run_id':'$RUN','body':'$reply','narration':false}}"] {
+        let ev = zlo.client.wire.read_event("{'cursor':'c','type':'projection_update','state':{'thread_id':'t1','items':[$item]}}".replace("'", "\"")) catch { std.json.Bad { .. } => { assert false; return } }
+        zlo.on(mut s, .Chat(.At { no, say: .Frame { frame: .Event(ev) } }))
+    }
+    zlo.on(mut s, .Chat(.At { no, say: .Fold }))
+}
+
+/// That conversation in the window, at its end, a turn at work.
+priv fn working(n: u64) -> zlo.State needs { std.sys.Random } {
+    let s = state([])
+    s.chat.talks[0].staged = false
+    s.window.active = true
+    s.link.session = .Some(zlo.client.wire.SessionInfo { tenant_id: "t", user_id: "u", session_channel_extension_id: .Some("web-app") })
+    told(mut s, n)
+    s
+}
+
+/// Lets a glide run to its end.
+priv fn settle(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>) {
+    for _ in 0..200 {
+        rest(mut s, mut w)
+        if s.chat.talks[0].climb is .None { break }
+        s.now_ns += 16_000_000
+        zlo.on(mut s, .Chat(.At { no: s.chat.talks[0].no, say: .Read(.Glide) }))
+        w.invalidate()
+    }
+}
+
+/// How far from the top of the list the newest message of the person's stands.
+priv fn prompt_top(s: zlo.State) -> f32 { if s.chat.talks[0].newest_prompt() is .Some(k) { s.chat.talks[0].feed.row_top(k) } else { 10_000.0 } }
+
+priv fn jumps(w: ui.Scene<zlo.Msg>) -> bool { w.rect_of(node(["stage", "list", "chat", "jump"])) is .Some(_) }
+
+test "a steer over a reply taller than the window glides to the top and stays there" {
+    provide { std.sys.Random.Fixed } {
+        for still in [true, false] {
+            let s = working(60)
+            let w = window()
+            defer w.close()
+            settle(mut s, mut w)
+            s.l.reduced = still
+            s.fixture = still
+            zlo.compose.set_draft(mut s, "t1", "and the tests")
+            zlo.compose.send.send(mut s, "t1", false)
+            s.jobs.clear()
+            settle(mut s, mut w)
+            assert s.chat.talks[0].reserve
+            assert s.chat.talks[0].reserve_h() == 0.0
+            assert s.chat.talks[0].outgrown_steer() is .Some(_)
+            let at = prompt_top(s)
+            assert at >= -1.0 && at < s.chat.talks[0].feed.room()
+            // The reply goes on under it and does not push it out.
+            told(mut s, 75)
+            settle(mut s, mut w)
+            assert (prompt_top(s) - at).abs() < 1.0
+        }
+    }
+}
+
+test "a steer that ends in the queue leaves the room as it was" {
+    provide { std.sys.Random.Fixed } {
+        let s = working(3)
+        let w = window()
+        defer w.close()
+        settle(mut s, mut w)
+        assert !s.chat.talks[0].reserve
+        let id = zlo.chat.show_sent(mut s, "t1", "and the tests", [], true)
+        settle(mut s, mut w)
+        assert s.chat.talks[0].reserve_h() > 0.0
+        zlo.chat.settle_sent(mut s, "t1", id, .Gone, .None)
+        settle(mut s, mut w)
+        assert !s.chat.talks[0].reserve && s.chat.talks[0].reserve_h() == 0.0
+        // Under a prompt that has its room already, the room stays.
+        s.chat.talks[0].reserve = true
+        let again = zlo.chat.show_sent(mut s, "t1", "and the docs", [], true)
+        zlo.chat.settle_sent(mut s, "t1", again, .Gone, .None)
+        assert s.chat.talks[0].reserve
+    }
+}
+
+test "the way to the end shows once the end is far, but not over the room kept under a prompt" {
+    provide { std.sys.Random.Fixed } {
+        let s = working(60)
+        let w = window()
+        defer w.close()
+        settle(mut s, mut w)
+        assert !jumps(w)
+        give(mut s, mut w, .Wheel { x: 400.0, y: 300.0, dy: -900.0, dx: 0.0, precise: true })
+        settle(mut s, mut w)
+        assert s.chat.talks[0].feed.below() > zlo.chat.FAR && jumps(w)
+        s.chat.talks[0].reserve = true
+        w.invalidate()
+        settle(mut s, mut w)
+        assert !jumps(w)
+    }
+}
+
+test "staged pictures go on under each other where the card ends" {
+    provide { std.sys.Random.Fixed } {
+        let s = state([said("a1", "Done.")])
+        for i in 0..30 { s.compose.boxes[0].files.push(zlo.client.attachments.StagedFile { key: "p$i", filename: "p$i.png", mime_type: "image/png", size: 3, body: .Bytes { data: std.bytes.of_str("png") } }) }
+        let w = window()
+        defer w.close()
+        rest(mut s, mut w)
+        let (card, thumbs) = strip(w, 30)
+        assert thumbs.len() == 30
+        for t in thumbs { assert t.right() <= card.right() + 0.5 && t.bottom() <= card.bottom() + 0.5 }
+        assert thumbs[29].y > thumbs[0].y && thumbs[1].y == thumbs[0].y
+    }
+}
+
+/// The composer's card, and the `n` pictures on it.
+priv fn strip(w: ui.Scene<zlo.Msg>, n: u64) -> (ui.Rect, Vec<ui.Rect>) {
+    let card = node(["stage", "composer", "card"])
+    let out: Vec<ui.Rect> = []
+    for i in 0..n { for l in 0..n { if w.rect_of(card.child("in").child("thumbs").child("rows").child("l$l").child("t-p$i")) is .Some(r) { out.push(r) } } }
+    (w.rect_of(card) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0), out)
+}

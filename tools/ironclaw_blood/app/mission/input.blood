@@ -16,6 +16,7 @@
 /// - `r` reads the next result, `e` settles the open (or selected) read project, `l` opens the planet's
 ///   history, `mod+z` takes back what was done last, `mod+n` opens Nova.
 /// - `?` lays all of these over the garden (`keys`).
+/// - Over the whole conversation of a thread none of them count: letters go into its message (`whole`).
 ///
 /// Keys reach the garden in two ways: what is typed and the named keys while it has the keyboard (`stage`
 /// gives it back after every press elsewhere), and the ones with `mod`, which work wherever the person is on
@@ -69,8 +70,12 @@ pub fn hears(s: zlo.State, key: ui.KeyIn, mods: ui.Mods) -> bool {
     // The sheet of keys lies over setup too, and goes at any key.
     if elsewhere(s) { return s.mission.keys }
     // The space bar comes as a key of its own, never as what was typed.
+    if whole(s) is .Some(id) { return key is .Escape | .Space || key is .Enter && zlo.compose.has_keys(s, id) }
     key is .Escape | .Enter | .Tab | .Down | .Up | .Left | .Right | .Space
 }
+
+/// The thread whose whole conversation lies over the garden, unless Nova's does over that.
+fn whole(s: zlo.State) -> Option<str> { if zlo.mission.sheet.full(s) && !zlo.mission.talk.showing(s) { zlo.mission.sheet.thread(s) } else { .None } }
 
 /// What only puts the sheet of keys down: its own two keys, and those that answer or put away, for what they
 /// would act on lies hidden under it.
@@ -116,6 +121,12 @@ pub fn key(mut s: zlo.State, k: ui.KeyIn, mods: ui.Mods) -> bool {
     if s.mission.keys {
         s.mission.keys = false
         if k is .Escape | .Enter { return true }
+    }
+    // The garden under the whole conversation hears nothing of what is pressed over it.
+    if whole(s) is .Some(id) && !(k is .Escape) {
+        if !(k is .Enter) || !zlo.compose.has_keys(s, id) { return false }
+        zlo.compose.on(mut s, .Say { thread: id, say: .Enter { shift: mods.shift, cmd: mods.cmd, alt: mods.opt, held: false } })
+        return true
     }
     if zlo.mission.quiet.choosing(s) {
         let took = match k {
@@ -173,6 +184,8 @@ pub fn typed(mut s: zlo.State, t: str) -> bool {
     }
     // Under the conversation there is one thing to type into.
     if zlo.mission.talk.showing(s) { zlo.mission.bar.focus(mut s, t); return true }
+    // Nor of what is typed: a letter there is one of the message, and never a command.
+    if whole(s) is .Some(id) { return !zlo.mission.reader.shown(s) && zlo.compose.type_in(mut s, id, t) }
     if zlo.mission.round.hears(s) {
         let took = match t {
             "/" => zlo.mission.round.reply(mut s)

@@ -63,6 +63,27 @@ test "the whole conversation narrows back to the sheet first" {
     }
 }
 
+/// `e` settled the project under the conversation, and `1` left for another planet.
+test "what is typed over the whole conversation goes into its message" {
+    provide { std.sys.Random.Fixed } {
+        let s = scene("mission-sheet-result")
+        zlo.mission.sheet.widen(mut s, "thesis-ch3")
+        zlo.compose.open(mut s, "thesis-ch3")
+        let before = s.mission.store.map.clone()
+        // A space alone is not writing, and the arrows and Tab are not the garden's.
+        for k in [ui.KeyIn.Space, .Right, .Down, .Tab, .Enter] { zlo.on(mut s, .Mission(.Stage(.Key { key: k, mods: ui.Mods {} }))) }
+        for k in [ui.KeyIn.Right, .Down, .Tab, .Enter] { assert !zlo.mission.input.hears(s, k, ui.Mods {}) }
+        assert zlo.compose.draft_of(s, "thesis-ch3").is_empty()
+        for c in "e 1 l r?".chars() { zlo.on(mut s, if c == ' ' { .Mission(.Stage(.Key { key: .Space, mods: ui.Mods {} })) } else { .Mission(.Stage(.Typed { text: std.text.from_scalar(c) })) }) }
+        assert zlo.compose.draft_of(s, "thesis-ch3") == "e 1 l r?"
+        assert zlo.compose.has_keys(s, "thesis-ch3")
+        assert s.mission.settling is .None && !s.mission.keys && s.mission.store.map == before && s.mission.live.sent.is_empty()
+        assert zlo.mission.pane.is_full(s) && s.mission.focus == .Some("thesis")
+        zlo.mission.driving.key(mut s, .Escape)
+        assert !zlo.mission.pane.is_full(s)
+    }
+}
+
 test "a profiles history reads and puts work back" {
     provide { std.sys.Random.Fixed } {
         let s = scene("mission-ledger")

@@ -10,7 +10,7 @@ priv fn sh(dir: str, script: str) needs { std.sys.Process } fails { std.sys.IoEr
 }
 
 test "listings follow the ignore files" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+    provide { std.sys.SystemFs, Names, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
         let tmp = std.test.TempDir.with_prefix("zlo-index")?
         defer std.test.TempDir.close_quiet(move tmp)
         let dir = tmp.path()
@@ -29,7 +29,7 @@ test "listings follow the ignore files" {
 }
 
 test "a nested ignore file speaks about its own folder only" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+    provide { std.sys.SystemFs, Names, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
         let tmp = std.test.TempDir.with_prefix("zlo-index")?
         defer std.test.TempDir.close_quiet(move tmp)
         sh(tmp.path(), "mkdir -p a/deep b && echo '/x.txt' >a/.gitignore && touch a/x.txt a/deep/x.txt b/x.txt x.txt")?
@@ -38,7 +38,7 @@ test "a nested ignore file speaks about its own folder only" {
 }
 
 test "listing a hostile checkout runs nothing" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+    provide { std.sys.SystemFs, Names, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
         let tmp = std.test.TempDir.with_prefix("zlo-index")?
         defer std.test.TempDir.close_quiet(move tmp)
         // A file monitor of the repository's own choosing: git would start it.
@@ -49,7 +49,7 @@ test "listing a hostile checkout runs nothing" {
 }
 
 test "a FIFO in place of an ignore file never hangs the listing" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+    provide { std.sys.SystemFs, Names, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
         let tmp = std.test.TempDir.with_prefix("zlo-index")?
         defer std.test.TempDir.close_quiet(move tmp)
         sh(tmp.path(), "mkdir -p .git/info src && touch src/a.rs && mkfifo .gitignore .git/info/exclude src/.gitignore")?
@@ -60,7 +60,7 @@ test "a FIFO in place of an ignore file never hangs the listing" {
 }
 
 test "an ignore file that is a symlink, too large or no text is not read" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+    provide { std.sys.SystemFs, Names, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
         let tmp = std.test.TempDir.with_prefix("zlo-index")?
         defer std.test.TempDir.close_quiet(move tmp)
         sh(tmp.path(), "echo a.txt >rules && mkdir -p l b t && ln -s ../rules l/.gitignore && (echo a.txt; head -c 300000 /dev/zero | tr '\\0' '#') >b/.gitignore && printf 'a.txt\\n\\377\\n' >t/.gitignore && touch l/a.txt b/a.txt t/a.txt")?
@@ -71,7 +71,7 @@ test "an ignore file that is a symlink, too large or no text is not read" {
 
 test "a folder swapped for a symlink is not followed" {
     // Between being read and being entered; the walk's hook makes it certain.
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+    provide { std.sys.SystemFs, Names, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
         let tmp = std.test.TempDir.with_prefix("zlo-index")?
         defer std.test.TempDir.close_quiet(move tmp)
         let dir = tmp.path()
@@ -86,7 +86,7 @@ test "a folder swapped for a symlink is not followed" {
 }
 
 test "a folder above the walk swapped for a symlink leads it nowhere else" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+    provide { std.sys.SystemFs, Names, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
         let tmp = std.test.TempDir.with_prefix("zlo-index")?
         defer std.test.TempDir.close_quiet(move tmp)
         let dir = tmp.path()
@@ -102,11 +102,11 @@ test "a folder above the walk swapped for a symlink leads it nowhere else" {
     }
 }
 
-test "walks are bounded per entry and skip symlinks" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+test "walks are bounded per entry and skip symlinks and files with a second name" {
+    provide { std.sys.SystemFs, Names, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
         let tmp = std.test.TempDir.with_prefix("zlo-index")?
         defer std.test.TempDir.close_quiet(move tmp)
-        sh(tmp.path(), "mkdir many linked && (cd many && seq -f 'f%.0f' 0 9999 | xargs touch) && mkdir -p deep/d/d/d/d/d && touch deep/d/d/d/d/d/bottom.txt secret && ln -s ../secret linked/pointer.txt && touch linked/plain.txt")?
+        sh(tmp.path(), "mkdir many linked && (cd many && seq -f 'f%.0f' 0 9999 | xargs touch) && mkdir -p deep/d/d/d/d/d && touch deep/d/d/d/d/d/bottom.txt secret && ln -s ../secret linked/pointer.txt && ln secret linked/second.txt && touch linked/plain.txt")?
         let many = tmp.join("many")?
         let late = walk(many, WalkLimits { deadline: now_ms() }, { _ => {} })
         assert late.truncated && late.files.len() < 10_000
@@ -121,7 +121,7 @@ test "walks are bounded per entry and skip symlinks" {
 }
 
 test "a folder that is not there has an empty listing" {
-    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+    provide { std.sys.SystemFs, Names, std.sys.Clock.Live } {
         let none = FileIndex.build("/no/such/folder")
         assert none.files.is_empty() && !none.truncated
     }
