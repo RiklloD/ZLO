@@ -3,7 +3,7 @@
 /// can be tried where no window may be opened (`dev/live` on macOS). The steps are `dev/xdrive`'s:
 ///
 ///   sleep:S  move:X,Y  click:X,Y  rclick:X,Y  dbl:X,Y  down:X,Y  up:X,Y  type:TEXT  key:NAME
-///   wheel:N (above 0: down)  shot:FILE
+///   wheel:N (above 0: down)  shot:FILE  folder:PATH (what macOS's folder panel would answer: no panel opens here)
 namespace zlo.drive
 
 @derive(Eq, Show)
@@ -11,6 +11,7 @@ pub enum Step {
     Sleep { ms: u64 }
     Event { kind: u64, mods: u64, a: i64, b: i64 }
     Shot { path: str }
+    Folder { path: str }
 }
 
 /// Kinds and bits of `ui`'s host events.
@@ -82,6 +83,7 @@ pub fn parse(args: Vec<str>) -> Vec<Step> fails { zlo.client.Failure } {
         match what {
             "sleep" => out.push(.Sleep { ms: ((std.num.parse_f32(rest) ?? 0.0) * 1000.0).to_u64() })
             "shot" => out.push(.Shot { path: rest })
+            "folder" => out.push(.Folder { path: rest })
             "wheel" => {
                 let n = std.num.parse_i64(rest) ?? fail wrong
                 out.push(.Event { kind: SCROLL, mods: 0, a: 0, b: n * -24 * 16 })
@@ -108,7 +110,13 @@ pub fn parse(args: Vec<str>) -> Vec<Step> fails { zlo.client.Failure } {
 }
 
 /// Where a script stands.
-pub struct Script { pub steps: Vec<Step>, pub next: u64 = 0, pub not_before_ns: u64 = 0 }
+pub struct Script {
+    pub steps: Vec<Step>
+    pub next: u64 = 0
+    pub not_before_ns: u64 = 0
+    /// Folders "picked" since the loop last took them.
+    pub picked: Vec<str> = []
+}
 
 /// Does what is due. Answers a picture to take, once.
 pub fn Script.turn(mut d: Script, host: u64, now_ns: u64) -> Option<str> needs { ui.WindowHost } {
@@ -123,6 +131,7 @@ pub fn Script.turn(mut d: Script, host: u64, now_ns: u64) -> Option<str> needs {
                 return .None
             }
             .Shot { path } => return .Some(path.clone())
+            .Folder { path } => { d.picked.push(path.clone()); return .None }
         }
     }
     .None

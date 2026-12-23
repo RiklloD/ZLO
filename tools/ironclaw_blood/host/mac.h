@@ -31,6 +31,9 @@ int64_t zlo_mac_page_state(uint8_t *out, size_t cap);
 #import <Foundation/Foundation.h>
 // For the files of this folder: notes that `what` happened, with what belongs to it, and wakes the loop. Any thread.
 void zlo_mac_tell(NSString *what, NSString *rest);
+// Whether a window of this app is on the screen. Without one (`--drive`) it opens no panel and asks for no
+// permission: whoever sits there would not know what for.
+bool zlo_mac_seen(void);
 NSString *zlo_mac_text(const uint8_t *bytes, size_t len);
 // Copies `text` out as UTF-8: how many bytes, or 0 when there is none or it does not fit.
 int64_t zlo_mac_give(NSString *text, uint8_t *out, size_t cap);

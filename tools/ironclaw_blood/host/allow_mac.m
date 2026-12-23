@@ -17,6 +17,11 @@ int64_t zlo_mac_give(NSString *text, uint8_t *out, size_t cap) {
   return (int64_t)bytes.length;
 }
 
+bool zlo_mac_seen(void) {
+  for (NSWindow *w in NSApp.windows) if (w.isVisible) return true;
+  return false;
+}
+
 static NSMutableArray<NSString *> *events;
 static NSObject *guard;
 
@@ -48,6 +53,7 @@ uint64_t zlo_mac_lacks(void) { return (AXIsProcessTrusted() ? 0 : LACKS_ACCESS) 
 
 // Puts ZLO into each list, where the person only flips a switch, and opens System Settings at the first.
 uint64_t zlo_mac_allow(uint64_t which) {
+  if (!zlo_mac_seen()) return 0;
   @autoreleasepool {
     if (which & LACKS_ACCESS) AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef) @{ (__bridge NSString *)kAXTrustedCheckOptionPrompt : @YES });
     if (which & LACKS_SCREEN) CGRequestScreenCaptureAccess();

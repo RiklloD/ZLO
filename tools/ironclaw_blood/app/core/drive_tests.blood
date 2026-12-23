@@ -1,7 +1,7 @@
 namespace zlo.drive
 
 test "steps are the events they name" {
-    let steps = parse(["click:10,20", "key:ctrl+shift+k", "type:hé", "wheel:2", "shot:/tmp/a.png", "sleep:.5"])?
+    let steps = parse(["click:10,20", "key:ctrl+shift+k", "type:hé", "wheel:2", "shot:/tmp/a.png", "folder:/tmp/b", "sleep:.5"])?
     let events = [st.clone() for st in steps if !(st is .Sleep { ms: 120 })]
     assert events == [
         .Event { kind: 3, mods: 0, a: 160, b: 320 }, .Event { kind: 4, mods: 0, a: 160, b: 320 }, .Event { kind: 5, mods: 0, a: 160, b: 320 }
@@ -9,6 +9,7 @@ test "steps are the events they name" {
         .Event { kind: 8, mods: 0, a: 0, b: 104 }, .Event { kind: 8, mods: 0, a: 0, b: 233 }
         .Event { kind: 6, mods: 0, a: 0, b: -768 }
         .Shot { path: "/tmp/a.png" }
+        .Folder { path: "/tmp/b" }
         .Sleep { ms: 500 }
     ]
 }

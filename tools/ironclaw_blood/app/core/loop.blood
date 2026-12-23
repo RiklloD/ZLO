@@ -154,6 +154,7 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>, move door: Option<
                     // Nothing else slows this loop down.
                     std.tasks.sleep(std.time.millis(4)) ?? ()
                     if script.turn(r.window_handle(0), r.now_ns()) is .Some(path) { let _ = picture(mut r, path) }
+                    for path in move std.mem.take(mut script.picked) { s.acts.push(.Mac(.Folders(.Keep { path }))) }
                     over = script.done()
                 }
                 if over {

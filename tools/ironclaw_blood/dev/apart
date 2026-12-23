@@ -1,0 +1,22 @@
+#!/bin/bash
+# dev/apart CMD...: runs CMD on macOS so that nothing it does reaches the person at this Mac, whatever a wrong
+# click asks for. macOS itself refuses it, and everything it starts, to: open an app, a file or a link; run
+# `open`, `osascript`, `say` or `security` of the system (stand-ins earlier on the PATH do run) or Tailscale, which
+# would change who reaches this Mac; ask for a permission; hear the microphone or see the camera; read or write the
+# person's own ZLO data; talk to the ports of their engine (ZLO_KEEP_PORTS, default "3000 3002").
+# In a sandbox macOS makes no security-scoped bookmark, so a folder cannot be given to the app in here.
+# Elsewhere it just runs CMD.
+set -eu
+[ "$(uname)" = Darwin ] || exec "$@"
+me=$(dscl . -read "/Users/$(id -un)" NFSHomeDirectory | sed 's/^NFSHomeDirectory: //')
+ports=
+for p in ${ZLO_KEEP_PORTS:-3000 3002}; do ports="$ports (remote tcp \"localhost:$p\")"; done
+exec /usr/bin/sandbox-exec -p "(version 1)
+(allow default)
+(allow process-exec (literal \"/bin/ps\") (with no-sandbox))
+(deny lsopen)
+(deny process-exec (literal \"/usr/bin/open\") (literal \"/usr/bin/osascript\") (literal \"/usr/bin/say\") (literal \"/usr/bin/security\") (subpath \"/Applications/Tailscale.app\") (literal \"/usr/local/bin/tailscale\") (literal \"/opt/homebrew/bin/tailscale\"))
+(deny mach-lookup (global-name \"com.apple.tccd\") (global-name \"com.apple.tccd.system\"))
+(deny device-microphone device-camera)
+(deny file-read* file-write* (subpath \"$me/.zlo\") (subpath \"$me/.ironclaw\") (subpath \"$me/.config/ZLO\") (subpath \"$me/Library/Application Support/ZLO\"))
+(deny network-outbound$ports)" "$@"

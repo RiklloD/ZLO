@@ -105,7 +105,7 @@ priv const NO_MAC_TERMINAL: str = "Could not open Terminal. Copy the command and
 pub fn in_terminal(command: str, user: str, home: str) -> str needs { std.sys.Process, std.sys.Fs } {
     if std.os.target() is .MacOs {
         let script = "tell application \"Terminal\"\nactivate\ndo script ${apple_text(asking(command))}\nend tell"
-        let out = std.sys.Process.run_status(std.sys.argv_command(["/usr/bin/osascript", "-e", script])) catch { std.sys.IoError { .. } => return NO_MAC_TERMINAL.clone() }
+        let out = std.sys.Process.run_status(std.sys.argv_command(["osascript", "-e", script])) catch { std.sys.IoError { .. } => return NO_MAC_TERMINAL.clone() }
         return if out.status is .Code { code: 0 } { "" } else { NO_MAC_TERMINAL.clone() }
     }
     let path = search_path(user, home)
