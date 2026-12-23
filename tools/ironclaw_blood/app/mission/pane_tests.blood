@@ -1,0 +1,446 @@
+/// What lies beside the garden: the sheet, the history, a document, a change, and the walk through
+/// what is new. Each opens on its own thing and `Esc` closes one of them at a time.
+namespace zlo.mission.pane_tests
+
+fn scene(name: str) -> zlo.State needs { std.sys.Random } {
+    let s = zlo.mission.driving.garden(zlo.mission.driving.calm())
+    assert zlo.scenes.pane.set(mut s, name)
+    s.mission.live.sent.clear()
+    s
+}
+fn quiet() -> zlo.State needs { std.sys.Random } { zlo.mission.driving.garden(zlo.mission.driving.calm()) }
+
+fn rows(s: zlo.State) -> Vec<str> { if s.mission.ledger.open is .Some(x) { [r.thread_id.clone() for r in x.rows] } else { [] } }
+
+test "escape closes one thing at a time and never leaves the page" {
+    provide { std.sys.Random.Fixed } {
+        let s = scene("mission-sheet-decision")
+        assert zlo.mission.sheet.shown(s)
+        zlo.mission.driving.key(mut s, .Escape)
+        assert !zlo.mission.sheet.shown(s) && s.mission.selected is .None
+        assert s.mission.focus == .Some("zlo")
+        zlo.mission.driving.typed(mut s, "l")
+        assert zlo.mission.ledger.shown(s)
+        zlo.mission.driving.key(mut s, .Escape)
+        assert !zlo.mission.ledger.shown(s) && s.mission.focus == .Some("zlo")
+        zlo.mission.driving.key(mut s, .Escape)
+        assert s.mission.focus is .None
+        zlo.mission.driving.key(mut s, .Escape)
+        assert s.page is .Mission
+    }
+}
+
+test "the whole conversation narrows back to the sheet first" {
+    provide { std.sys.Random.Fixed } {
+        let s = scene("mission-sheet-result")
+        let room = zlo.mission.pane.room(s)
+        zlo.mission.sheet.widen(mut s, "thesis-ch3")
+        assert zlo.mission.pane.is_full(s)
+        assert zlo.mission.pane.width(s) > 1200.0
+        // The garden stays as it was left behind it.
+        assert zlo.mission.pane.room(s) == room
+        zlo.mission.driving.key(mut s, .Escape)
+        assert !zlo.mission.pane.is_full(s)
+        assert zlo.mission.sheet.thread(s) == .Some("thesis-ch3")
+        assert s.mission.focus == .Some("thesis")
+        // Widened, another conversation it leads to takes its place, as wide.
+        zlo.mission.sheet.widen(mut s, "thesis-ch3")
+        zlo.mission.sheet.follow(mut s, "thesis-related")
+        assert zlo.mission.pane.is_full(s) && zlo.mission.sheet.thread(s) == .Some("thesis-related")
+    }
+}
+
+test "a profiles history reads and puts work back" {
+    provide { std.sys.Random.Fixed } {
+        let s = scene("mission-ledger")
+        let full = rows(s).len()
+        assert full > 1
+        // An older query's page that arrives late is dropped.
+        let asked: u64 = if s.mission.ledger.open is .Some(x) { x.asked } else { 0 }
+        zlo.mission.ledger.landed(mut s, "", asked - 1, false, .Ok(zlo.client.mission.MissionLedgerPage { rows: [] }))
+        assert rows(s).len() == full
+        zlo.mission.ledger.reopen(mut s, "zlo-settled-1")
+        let .Settle(back) = zlo.mission.driving.last(s) else { assert false; return }
+        assert back.thread_ids == ["zlo-settled-1"] && !back.settle
+        assert rows(s).len() == full - 1
+    }
+}
+
+test "history in the garden is everybodys and waits behind what is opened" {
+    provide { std.sys.Random.Fixed } {
+        let s = scene("mission-ledger-all")
+        assert s.mission.focus is .None
+        let .Some(x) = s.mission.ledger.open else { assert false; return }
+        assert x.profile_id is .None
+        let all = x.rows.clone()
+        for i in 1..all.len() { assert all[i - 1].settled_at >= all[i].settled_at }
+        zlo.mission.sheet.open_past(mut s, all[0])
+        assert zlo.mission.sheet.shown(s) && !zlo.mission.pane.history(s)
+        zlo.mission.driving.key(mut s, .Escape)
+        assert !zlo.mission.sheet.shown(s) && zlo.mission.pane.history(s)
+        // Kept from there: it comes back, and stays.
+        s.mission.live.sent.clear()
+        zlo.mission.ledger.keep(mut s, all[0].thread_id)
+        assert s.mission.live.sent.len() == 2
+        assert s.mission.live.sent[0] is .Settle(_) && s.mission.live.sent[1] is .Keep { keep: true, .. }
+        zlo.mission.pane.toggle_history(mut s)
+        assert !zlo.mission.ledger.shown(s)
+        // At a planet it is that planet's.
+        zlo.mission.focus_profile(mut s, "zlo")
+        zlo.mission.pane.toggle_history(mut s)
+        assert zlo.mission.ledger.whose(s) == .Some("zlo")
+    }
+}
+
+/// An answer came in on the open sheet, in front of the person, and stayed "New to read" until they
+/// pressed "Mark read".
+test "an answer on the open sheet is read when the person moves" {
+    provide { std.sys.Random.Fixed } {
+        let s = scene("mission-sheet-decision")
+        let lands = [100i64, 60_000]
+        for ago in lands {
+            zlo.mission.driving.remap(mut s, { mut map =>
+                map.attention.clear()
+                zlo.mission.driving.done(mut map, "zlo-start", .None)
+                map.profiles[0].projects[0].last_ended_at = .Some(zlo.scenes.data.NOW - ago)
+            })
+            // Nobody moved: still new.
+            assert zlo.mission.model.project_state(s.mission.store.map.profiles[0].projects[0]) is .CompleteUnread
+            zlo.mission.pane.on(mut s, .Moved { x: 900.0 + ago.to_f32() / 1000.0, y: 80.0 })
+            zlo.mission.pane.on(mut s, .Moved { x: 903.0 + ago.to_f32() / 1000.0, y: 80.0 })
+            // It is just in: a hand already moving has read nothing yet.
+            assert (zlo.mission.model.project_state(s.mission.store.map.profiles[0].projects[0]) is .CompleteRead) == (ago > 1_000)
+        }
+        assert s.mission.live.sent.any({ r => r is .MarkRead(_) })
+    }
+}
+
+// ── what was made ──
+
+test "a file on a computer that is away says where it is" {
+    provide { std.sys.Random.Fixed } {
+        let s = quiet()
+        let one = zlo.scenes.data.project("afar", "Afar", .CompleteUnread, [])
+        one.made = [zlo.scenes.data.file("Talk.pptx")]
+        zlo.mission.live.stand_in(mut s, "", "Mac", false, zlo.mission.driving.calm())
+        zlo.mission.live.stand_in(mut s, "studio", "Studio", true, zlo.scenes.data.map([zlo.scenes.data.profile("uni", "Uni", 0, [one])], []))
+        zlo.mission.made.open(mut s, "afar", zlo.scenes.data.file("Talk.pptx"))
+        let .Some(toast) = s.mission.toast else { assert false; return }
+        assert toast.text == "Talk.pptx is on Studio, which is away."
+    }
+}
+
+test "a change that is read is undone and put back" {
+    provide { std.sys.Random.Fixed } {
+        let s = scene("mission-change")
+        let labels = labels_of(s)
+        assert labels.any({ l => l == "Undo this change" }) && labels.any({ l => l == "Commit it" })
+        zlo.mission.changes.undone(mut s, "thesis-ch3", true)
+        let after = labels_of(s)
+        assert after.any({ l => l == "Put it back" }) && !after.any({ l => l == "Commit it" })
+        let .Some(c) = zlo.mission.changes.of(s, "thesis-ch3") else { assert false; return }
+        assert c.undone
+        zlo.mission.changes.undone(mut s, "thesis-ch3", false)
+        assert labels_of(s).any({ l => l == "Undo this change" })
+    }
+}
+
+fn labels_of(s: zlo.State) -> Vec<str> {
+    let .Some(r) = s.mission.reader.open else { return [] }
+    let .Some(c) = zlo.mission.changes.of(s, r.thread) else { return [] }
+    [w.label.clone() for w in zlo.mission.changes.acts(s, r, c)]
+}
+
+test "a document is read here and closing it brings back what was open" {
+    provide { std.sys.Random.Fixed } {
+        let s = scene("mission-read")
+        assert zlo.mission.reader.shown(s) && zlo.mission.sheet.shown(s)
+        zlo.mission.driving.key(mut s, .Escape)
+        assert !zlo.mission.reader.shown(s) && zlo.mission.sheet.thread(s) == .Some("thesis-ch3")
+    }
+}
+
+test "pictures that came together are an arrow apart and closing brings back the sheet" {
+    provide { std.sys.Random.Fixed } {
+        let s = scene("mission-look")
+        assert name_of(s) == "Readings by month.png"
+        zlo.mission.pictures.turn(mut s, false)
+        assert name_of(s) == "Readings by month.png"
+        zlo.mission.pictures.turn(mut s, true)
+        assert name_of(s) == "Readings by hour.png"
+        zlo.mission.driving.key(mut s, .Escape)
+        assert !zlo.mission.pictures.looking(s) && zlo.mission.sheet.shown(s)
+    }
+}
+fn name_of(s: zlo.State) -> str { if s.mission.pictures.open is .Some(x) { x.files[x.at].name.clone() } else { "" } }
+
+test "nova opens what was made and no other file" {
+    provide { std.sys.Random.Fixed } {
+        for (thread, file, history) in [("thesis-ch3", "/home/sam/Documents/Figures 3.1 to 3.3.pdf", false), ("thesis-ch3", "/etc/passwd.pdf", true), ("gone", "/home/sam/Documents/Chapter 3.docx", true)] {
+            let s = quiet()
+            zlo.mission.live.present(mut s, zlo.client.mission.MissionPresentDirective { action: .Known(.OpenFile), profile_id: .Some("thesis"), thread_id: .Some(thread.clone()), file: .Some(file.clone()) })
+            assert zlo.mission.ledger.shown(s) == history
+            assert (s.mission.toast is .Some(_)) == !history
+        }
+    }
+}
+
+// ── the walk through what is new ──
+
+/// The day with one question and three finished projects on two planets.
+fn busy() -> zlo.client.mission.MissionMap {
+    let map = zlo.scenes.data.day()
+    map.attention.retain { a => a.source_ref == "ask-event" }
+    map.attention[0].run_id = .Some("run-1")
+    for f in 0..map.profiles.len() { for p in 0..map.profiles[f].projects.len() {
+        if zlo.mission.model.project_state(map.profiles[f].projects[p]) is .CompleteUnread { map.profiles[f].projects[p].state = .Known(.CompleteRead) }
+        for t in 0..map.profiles[f].projects[p].tasks.len() { if zlo.mission.model.task_state(map.profiles[f].projects[p].tasks[t]) is .NewResult { map.profiles[f].projects[p].tasks[t].state = .Known(.Done) } }
+    } }
+    for (f, id, came) in [(0u64, "one", "It works. All 14 checks pass."), (0, "two", ""), (2, "three", "Room 2.14 is booked.")] {
+        let p = zlo.scenes.data.project(id, id, .CompleteUnread, [])
+        p.outcome = if came.is_empty() { .None } else { .Some(came.clone()) }
+        map.profiles[f].projects.push(p)
+    }
+    map
+}
+fn state_of(s: zlo.State, id: str) -> str { if s.mission.store.project_of(id) is .Some(p) { if zlo.mission.model.project_state(p) is .CompleteUnread { "new" } else { "read" } } else { "gone" } }
+fn stop(s: zlo.State) -> str { match s.mission.selected { .Some(.Project(id)) => id.clone(), .Some(.Task(id)) => id.clone(), _ => "" } }
+fn on(mut s: zlo.State) { zlo.mission.driving.typed(mut s, " "); zlo.mission.driving.land(mut s) }
+
+test "space goes through it all and a result is read by moving on" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.mission.driving.garden(busy())
+        on(mut s)
+        // What waits on the person comes first, asked where it stands.
+        assert stop(s) == "club-event" && !zlo.mission.sheet.shown(s)
+        assert zlo.mission.round.place(s) == .Some((0u64, 4u64))
+        let seen: Vec<str> = []
+        for _ in 0..3 {
+            on(mut s)
+            // Not before the person moves on.
+            assert state_of(s, stop(s)) == "new"
+            seen.push(stop(s))
+        }
+        seen.sort_by { a, b => a.cmp(b) }
+        assert seen == ["one", "three", "two"]
+        on(mut s)
+        assert s.mission.focus is .None && stop(s).is_empty()
+        for id in ["one", "two", "three"] { assert state_of(s, id) == "read" }
+        // One press puts them away, and one brings them all back.
+        zlo.mission.driving.typed(mut s, "e")
+        for id in ["one", "two", "three"] { assert state_of(s, id) == "gone" }
+        assert !zlo.mission.round.going(s)
+        zlo.mission.on(mut s, .Undo)
+        for id in ["one", "two", "three"] { assert state_of(s, id) != "gone" }
+    }
+}
+
+test "an answer goes on by itself and escape reads nothing" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.mission.driving.garden(busy())
+        on(mut s)
+        zlo.mission.driving.typed(mut s, "1")
+        assert !zlo.mission.driving.waits(s, "ask-event")
+        zlo.mission.driving.land(mut s)
+        let next = stop(s)
+        assert !next.is_empty() && next != "club-event"
+        zlo.mission.driving.key(mut s, .Escape)
+        assert !zlo.mission.round.going(s) && s.mission.focus is .None
+        assert state_of(s, next) == "new"
+    }
+}
+
+test "what is opened whole closes back to the round" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.mission.driving.garden(busy())
+        on(mut s)
+        zlo.mission.driving.key(mut s, .Right)
+        let here = stop(s)
+        zlo.mission.driving.key(mut s, .Enter)
+        assert zlo.mission.sheet.thread(s) == .Some(here.clone())
+        zlo.mission.driving.key(mut s, .Escape)
+        assert !zlo.mission.sheet.shown(s) && stop(s) == here && zlo.mission.round.going(s)
+        // `/` opens it with the caret in its field.
+        zlo.mission.driving.typed(mut s, "/")
+        assert s.mission.sheet.reply.focused
+        zlo.mission.driving.key(mut s, .Escape)
+        zlo.mission.driving.key(mut s, .Escape)
+        assert !zlo.mission.sheet.shown(s) && zlo.mission.round.going(s)
+        // Going somewhere by hand ends it.
+        zlo.mission.focus_profile(mut s, "thesis")
+        assert !zlo.mission.round.going(s)
+    }
+}
+
+test "what comes in on the way joins it and what is gone is passed" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.mission.driving.garden(busy())
+        on(mut s)
+        // The question is answered on the phone, and something else finishes.
+        zlo.mission.driving.remap(mut s, { mut map =>
+            map.attention.clear()
+            map.profiles[0].projects.push(zlo.scenes.data.project("late", "late", .CompleteUnread, []))
+        })
+        zlo.mission.driving.land(mut s)
+        let seen: Vec<str> = []
+        while !stop(s).is_empty() && seen.len() < 7 { seen.push(stop(s)); on(mut s) }
+        seen.sort_by { a, b => a.cmp(b) }
+        assert seen == ["late", "one", "three", "two"]
+        // With nothing left, it says so and goes nowhere.
+        on(mut s)
+        on(mut s)
+        assert !zlo.mission.round.going(s) && s.mission.focus is .None
+        let .Some(toast) = s.mission.toast else { assert false; return }
+        assert toast.text == "You are up to date."
+    }
+}
+
+// ── a thread on another computer ──
+
+fn linked(mut s: zlo.State, there: bool) { zlo.mission.live.stand_in(mut s, "fedora", "Fedora", !there, zlo.mission.live.theirs()); zlo.mission.driving.pass(mut s, 16) }
+
+/// The computer is linked, and its project's sheet is open.
+fn afar(there: bool) -> zlo.State needs { std.sys.Random } {
+    let s = quiet()
+    zlo.mission.live.stand_in(mut s, "", "Mac", false, zlo.mission.driving.calm())
+    linked(mut s, there)
+    zlo.mission.open_project(mut s, "box-bench")
+    s.mission.live.sent.clear()
+    s
+}
+
+fn page(said: [str]) -> Result<zlo.client.wire.TimelinePage, zlo.client.Failure> {
+    let all: Vec<str> = []
+    for i in 0..said.len() {
+        let (kind, status) = if i % 2 == 0 { ("user", "accepted") } else { ("assistant", "finalized") }
+        all.push("{\"message_id\":\"m$i\",\"sequence\":${i + 1},\"kind\":\"$kind\",\"status\":\"$status\",\"turn_run_id\":\"r${i / 2}\",\"content\":${std.json.encode(said[i])}}")
+    }
+    .Ok(std.json.decode<zlo.client.wire.TimelinePage>("{\"thread\":{\"thread_id\":\"box-bench\"},\"messages\":[${std.text.join(all, ",")}]}") catch { std.json.Bad { .. } => return .Err(zlo.client.Failure.of_kind(.NotThere)) })
+}
+fn said_there(s: zlo.State) -> Vec<str> {
+    let out: Vec<str> = []
+    if zlo.mission.afar.rows(s) is .Some(rows) { for i in 0..rows.len() { if rows[i] is .User { text, .. } { out.push(text.clone()) } } }
+    out
+}
+fn tell(mut s: zlo.State, words: str) { zlo.mission.sheet.tell(mut s, words) }
+fn waiting_words(s: zlo.State) -> Vec<str> { [h.text.clone() for h in zlo.mission.held.all(s)] }
+
+test "a linked computers answer is read and answered in its sheet" {
+    provide { std.sys.Random.Fixed } {
+        let s = afar(true)
+        assert zlo.mission.afar.reading(s)
+        // It is no chat of this computer.
+        assert !zlo.mission.thread.held(s, "box-bench")
+        zlo.mission.afar.landed(mut s, "box-bench", 1, page(["Time the build", "It takes 40 s."]))
+        assert said_there(s) == ["Time the build"]
+        tell(mut s, "And cold?")
+        let .Message { thread_id, text, .. } = zlo.mission.driving.last(s) else { assert false; return }
+        assert thread_id == "box-bench" && text == "And cold?"
+        assert said_there(s) == ["Time the build", "And cold?"]
+        zlo.mission.afar.landed(mut s, "box-bench", 3, page(["Time the build", "It takes 40 s.", "And cold?", "90 s."]))
+        // A read that was overtaken changes nothing.
+        zlo.mission.afar.landed(mut s, "box-bench", 2, page(["Time the build", "It takes 40 s."]))
+        let n: u64 = 0
+        for w in said_there(s) { if w == "And cold?" { n += 1 } }
+        assert n >= 1
+
+        // Words its computer refused do not stand there as said.
+        let no = afar(true)
+        zlo.mission.afar.landed(mut no, "box-bench", 1, page(["Time the build", "It takes 40 s."]))
+        tell(mut no, "And cold?")
+        zlo.mission.afar.sent(mut no, "box-bench", .None)
+        assert said_there(no) == ["Time the build"]
+    }
+}
+
+test "words for a computer that is away wait for it and go once each" {
+    provide { std.sys.Random.Fixed } {
+        let s = afar(false)
+        tell(mut s, "Time it cold too")
+        tell(mut s, "And say which disk")
+        assert waiting_words(s) == ["Time it cold too", "And say which disk"]
+        assert s.mission.live.sent.is_empty()
+        linked(mut s, true)
+        assert s.mission.live.sent.len() == 1
+        let .Message { id, text, .. } = zlo.mission.driving.last(s) else { assert false; return }
+        assert text == "Time it cold too"
+        // Gone again before it said so: the same words, under the same id.
+        zlo.mission.held.went(mut s, "fedora", id, .None)
+        assert waiting_words(s).len() == 2
+        linked(mut s, true)
+        let .Message { id: again, .. } = zlo.mission.driving.last(s) else { assert false; return }
+        assert again == id
+        zlo.mission.held.went(mut s, "fedora", id, .Some(true))
+        let .Message { id: second, text: other, .. } = zlo.mission.driving.last(s) else { assert false; return }
+        assert other == "And say which disk"
+        zlo.mission.held.went(mut s, "fedora", second, .Some(true))
+        assert waiting_words(s).is_empty()
+    }
+}
+
+test "waiting words can be taken back" {
+    provide { std.sys.Random.Fixed } {
+        let s = afar(false)
+        tell(mut s, "Never mind")
+        zlo.mission.held.take_back(mut s, zlo.mission.held.all(s)[0].id)
+        assert waiting_words(s).is_empty()
+        assert s.mission.sheet.reply.text == "Never mind"
+    }
+}
+
+test "history is every computers and lists no further than each has told" {
+    provide { std.sys.Random.Fixed } {
+        let s = quiet()
+        zlo.mission.live.stand_in(mut s, "", "Mac", false, zlo.mission.driving.calm())
+        linked(mut s, true)
+        s.mission.live.sent.clear()
+        zlo.mission.ledger.open(mut s, .None)
+        let asked: u64 = if s.mission.ledger.open is .Some(x) { x.asked } else { 0 }
+        assert s.mission.live.sent.len() == 2
+        zlo.mission.ledger.landed(mut s, "", asked, false, .Ok(settled([("a", 1), ("c", 3), ("e", 5)], .None)))
+        zlo.mission.ledger.landed(mut s, "fedora", asked, false, .Ok(settled([("b", 2), ("d", 4)], .Some("2"))))
+        // "e" may not be the next one.
+        assert std.text.join(rows(s), "") == "abcd"
+        zlo.mission.ledger.landed(mut s, "fedora", asked, true, .Ok(settled([("f", 6)], .None)))
+        assert std.text.join(rows(s), "") == "abcdef"
+    }
+}
+fn settled(all: [(str, i64)], next: Option<str>) -> zlo.client.mission.MissionLedgerPage {
+    zlo.client.mission.MissionLedgerPage {
+        rows: [zlo.client.mission.MissionLedgerRow { thread_id: x.0.clone(), profile_id: "zlo", title: "Settled ${x.0}", settled_at: zlo.scenes.data.NOW - x.1 * 3_600_000, last_activity_at: 0 } for x in all]
+        next_cursor: next.clone(), total_count: 9
+    }
+}
+
+// ── small ones ──
+
+test "every open app gives nova's words the same id" {
+    assert zlo.mission.held.same_id(7, "mob-rel", "Tell it to wait.") == "nova-fbdf795bf6527d9c"
+    assert zlo.mission.held.same_id(0, "", "é") == "nova-49efedf0d61a4a00"
+}
+
+test "balanced words take no more lines and leave no word alone" {
+    let words = "The venue is confirmed, the date is not. I would mark it Planned so the page is not empty today."
+    for measure in [300.0f32, 380.0, 460.0, 540.0] {
+        let n = zlo.mission.measure.lines(words, 14.0, measure)
+        let set = zlo.mission.measure.balanced(words, 14.0, measure)
+        assert set <= measure
+        assert zlo.mission.measure.lines(words, 14.0, set) == n
+        // Greedy lines at that width: the last is at least half as long.
+        let line = ""
+        for word in words.split(" ") {
+            let next = if line.is_empty() { word.clone() } else { "$line $word" }
+            line = if zlo.mission.measure.width(next, 14.0) > set { word.clone() } else { next }
+        }
+        assert zlo.mission.measure.width(line, 14.0) > set * 0.5
+    }
+}
+
+test "days and counts read as a person says them" {
+    let now = zlo.scenes.data.NOW
+    assert zlo.mission.ledger.day_name(now, now, 0) == "Today"
+    assert zlo.mission.ledger.day_name(now - 86_400_000, now, 0) == "Yesterday"
+    assert zlo.mission.ledger.day_name(now - 3 * 86_400_000, now, 0) == "Sunday, 14 December"
+    assert zlo.mission.ledger.clock(now, 3_600) == "20:33"
+    assert zlo.mission.ledger.grouped(1612) == "1,612" && zlo.mission.ledger.grouped(16) == "16"
+}

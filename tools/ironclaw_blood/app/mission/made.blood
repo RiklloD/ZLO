@@ -10,7 +10,6 @@ priv const ON_A_BUTTON: u64 = 26
 /// What is done with a file once it is on this computer.
 @derive(Eq, Show) pub enum Then { Read, Give, Picture }
 
-pub struct Part {}
 
 pub enum Msg {
     Open { thread: str, file: zlo.client.mission.MadeFile }

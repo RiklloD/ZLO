@@ -2,7 +2,6 @@
 /// press. The rules for what may be a default are the queue's (`queue.answers`).
 namespace zlo.mission.ask
 
-pub struct Part {}
 
 pub enum Msg {
     Take { answer: zlo.mission.queue.Answer }
@@ -10,20 +9,11 @@ pub enum Msg {
     Through { source_ref: str }
 }
 
-pub enum Job { None }
-
 pub fn on(mut s: zlo.State, move m: Msg) {
     match move m {
         .Take { answer } => take(mut s, answer)
         .Through { source_ref } => zlo.mission.queue.step_through(mut s, source_ref)
     }
-}
-
-/// On a worker; this part has nothing that takes time.
-pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
-    let _ = c
-    let _ = cancel
-    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
 }
 
 /// What waits on the person in the open sheet, one stack per question.

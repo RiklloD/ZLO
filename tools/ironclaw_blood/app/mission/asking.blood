@@ -67,21 +67,6 @@ pub fn on(mut s: zlo.State, move m: Msg) {
     }
 }
 
-pub enum Job { None }
-
-/// On a worker; this part has nothing that takes time.
-pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
-    let _ = c
-    let _ = cancel
-    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
-}
-
-/// Nothing to look after between two turns: the answered question leaves by its own timer.
-pub fn poll(mut s: zlo.State) -> bool {
-    let _ = s.page
-    false
-}
-
 /// What is up: a question, its answers, and which of them was taken.
 struct Up {
     signal: zlo.mission.queue.Signal
