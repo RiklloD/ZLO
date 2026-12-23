@@ -38,6 +38,13 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
         if connected {
             zlo.pages.group(mut v, l, zlo.computers.links_view.HEADING, "Clouds, and computers linked by code, that agents on ${zlo.computers.focus.label(s)} hand work to.")
             zlo.computers.links_view.draw(s, mut v)
+            // What agents of any thread ask the person for: a secret, a computer to link.
+            if !s.chat.asks.requests.is_empty() {
+                v.col("waiting", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { top: 8.0 } }) { mut v =>
+                    zlo.pages.muted(mut v, l, "title", "Waiting for you")
+                    zlo.chat.ask_cards.cards(s, mut v, "", zlo.pages.column(w), l.p.bg)
+                }
+            }
         }
     }
 }

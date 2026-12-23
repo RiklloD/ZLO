@@ -1,0 +1,301 @@
+/// The transcript's quiet lines: a group of work and the steps in it, the task list, a settled
+/// turn's fold, and the live turn's working and thinking lines.
+namespace zlo.chat.lines
+
+priv const ROW: f32 = 24.0
+/// A glyph's column, the glyph, and the space after it: opened text hangs under the words.
+priv const COLUMN: f32 = 20.0
+priv const GLYPH: f32 = 14.0
+priv const GAP: f32 = 6.0
+priv const HANG: f32 = COLUMN + GAP
+/// How many lines of a command's output show.
+priv const OUTPUT: u64 = 14
+/// Above this many steps only those near the window are drawn.
+priv const NEST_AFTER: u64 = 64
+
+fn label(ink: ui.Color) -> zlo.kit.Type { zlo.kit.Type { pt: 13.0, ink, line: 20.0 } }
+
+/// A line of the work that can be pressed, `body` over it.
+@inline
+fn press(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, name: str, h: f32, over: Option<ui.Color>, open: bool, move msg: zlo.Msg, body: |mut ui.View<zlo.Msg>| -> ()) {
+    let id = v.scope_id().child(key).child("hit")
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: h } }) { mut v =>
+        let clear = ui.Color.clear()
+        let st = v.style(ui.Style {
+            bg: .Some(clear), hover_bg: .Some(over ?? clear), pressed_bg: .Some(over ?? clear), radius: zlo.kit.CONTROL_RADIUS
+            font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: id
+        })
+        v.button_box("hit", name, .Fill, .Fill, st, move msg)
+        if open { v.describe(ui.EXPANDED, "") }
+        v.row("body", ui.Box { w: .Fill, h: .Fill, gap: GAP, align: .Center }) { mut v => body(mut v) }
+        v.decorative()
+    }
+}
+
+/// Dims what the container just opened holds and lets it come back, over and over, by laying the
+/// surface's own colour over it: text cannot breathe by itself.
+pub fn breathe(mut v: ui.View<zlo.Msg>, key: str, w: f32, h: f32, on: ui.Color, low: f32, period_ms: u64) {
+    v.canvas_static(key, ui.Size { w, h }) { mut c =>
+        c.line(ui.canvas.Pt { x: 0.0, y: h * 0.5 }, ui.canvas.Pt { x: w, y: h * 0.5 }, ui.canvas.StrokeStyle {
+            width: h, ink: on.with_alpha(1.0 - low), drift: .Breathe { period_ns: period_ms * 1_000_000, low: 0.0 }
+        })
+    }
+    v.decorative()
+}
+
+/// A line's glyph; a `busy` one breathes.
+fn glyph(s: zlo.State, mut v: ui.View<zlo.Msg>, sign: str, busy: bool, ink: ui.Color, on: ui.Color) {
+    v.stack("glyph", ui.Box.fixed(COLUMN, ROW)) { mut v =>
+        v.row("i", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => zlo.kit.icon(mut v, "g", sign, GLYPH, ink) }
+        if busy && !s.l.reduced { breathe(mut v, "b", COLUMN, ROW, on, 0.35, 1_200) }
+    }
+}
+
+pub fn chevron(mut v: ui.View<zlo.Msg>, open: bool, ink: ui.Color) { zlo.kit.icon(mut v, "chevron", if open { zlo.kit.glyphs.CHEVRON_DOWN } else { zlo.kit.glyphs.CHEVRON_RIGHT }, 12.0, ink) }
+
+/// One step as it shows now.
+struct Step { key: str, leaf: zlo.chat.steps.Leaf, output: Vec<str>, cut: bool, opened: bool, can: bool }
+
+/// The step of row `ix`. `newest`: it is the live group's last, which may be the thought being
+/// written: that reads "Thinking" until it ends.
+fn step_of(c: zlo.chat.Talk, ix: u64, newest: bool) -> Option<Step> {
+    let row = c.list.rows[ix]
+    let .Some(found) = zlo.chat.steps.leaf(row) else { return .None }
+    let leaf = found.clone()
+    let key = row.key().to_owned()
+    if newest && row is .Thinking { .. } { leaf = zlo.chat.steps.Leaf { glyph: zlo.kit.glyphs.BOT.clone(), label: "Thinking", running: true } }
+    let output: Vec<str> = []
+    let cut = false
+    if row is .Tool { .. } && c.t.tool_output(key) is .Some(o) {
+        let text = o.body.clone()
+        while text.ends_with("\n") { text = text[..text.len() - 1].clone() }
+        if !text.trim().is_empty() {
+            let all = text.split("\n")
+            let skip = all.len().saturating_sub(OUTPUT)
+            cut = o.truncated || skip > 0
+            for k in skip..all.len() { output.push(all[k].clone()) }
+        }
+    }
+    let picked = c.toggles.lookup("leaf:$key")
+    // A running command shows its output until closed; a finished one folds it away until opened.
+    let opened = if !output.is_empty() { picked ?? leaf.running } else { !leaf.body.is_empty() && (picked ?? false) }
+    .Some(Step { key, can: !leaf.body.is_empty() || !output.is_empty(), leaf, output, cut, opened })
+}
+
+/// Whether a group shows its steps: a settled single step is its own line instead.
+fn steps_of(c: zlo.chat.Talk, rows: [u64]) -> Vec<u64> { [r for r in rows if zlo.chat.steps.has_leaf(c.list.rows[r])] }
+
+/// The text a group's opened steps show, in the order it is drawn.
+pub fn passages(c: zlo.chat.Talk, key: str, rows: [u64], live: bool) -> Vec<zlo.kit.Passage> {
+    let out: Vec<zlo.kit.Passage> = []
+    let steps = steps_of(c, rows)
+    if (live || steps.len() != 1) && !(c.toggles.lookup(key) ?? false) { return out }
+    for k in 0..steps.len() {
+        if step_of(c, steps[k], live && k + 1 == steps.len()) is .Some(st) {
+            if !st.opened { continue }
+            if !st.leaf.body.is_empty() { out.push(zlo.kit.Passage { text: st.leaf.body.clone() }) }
+            if !st.output.is_empty() { out.push(zlo.kit.Passage { text: std.text.join(st.output, "\n") }) }
+        }
+    }
+    out
+}
+
+/// A group: one line (the newest step while live, the summary after) that opens to every step.
+/// `top` is where the group starts in the window, for groups of hundreds of steps.
+pub fn activity(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, key: str, rows: [u64], live: bool, w: f32, on: ui.Color, top: f32, mut r: zlo.kit.Reader) {
+    let l = s.l
+    let p = l.p
+    let c = s.chat.talks[i]
+    let no = c.no
+    let steps = steps_of(c, rows)
+    if !live && steps.len() == 1 {
+        if step_of(c, steps[0], false) is .Some(st) { step(s, mut v, no, st, w, on, mut r) }
+        return
+    }
+    let open = c.toggles.lookup(key) ?? false
+    let (sign, words, busy) = head(c, rows, steps, live)
+    press(s, mut v, "head", words, ROW, .None, open, .Chat(.At { no, say: .Toggle { key: key.clone(), open: !open } })) { mut v =>
+        glyph(s, mut v, sign, busy, p.muted, on)
+        let t = label(p.muted)
+        let tw = std.num.min<f32>(std.f32.ceil(v.measure_text(words, l.font(t))) + 1.0, w - HANG)
+        v.stack("words", ui.Box.fixed(tw, ROW)) { mut v =>
+            v.row("t", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => zlo.kit.line_fill(mut v, l, "l", words, t) }
+            if busy && !l.reduced { breathe(mut v, "b", tw, ROW, on, 0.55, 1_600) }
+        }
+    }
+    if open {
+        v.col("tree", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: COLUMN * 0.5 } }) { mut v =>
+            let nested = steps.len() > NEST_AFTER
+            for k in 0..steps.len() {
+                // Far from the window a shut step is only its height.
+                let y = top + ROW * (k + 1).to_f32()
+                let far = nested && (y < -600.0 || y > c.feed.room() + 600.0)
+                let skip = far && !(c.toggles.lookup("leaf:${c.list.rows[steps[k]].key()}") ?? false)
+                if skip { zlo.kit.gap_h(mut v, "s$k", ROW); continue }
+                if step_of(c, steps[k], live && k + 1 == steps.len()) is .Some(st) {
+                    v.col_at("s", k, ui.Box { w: .Fill, h: .Hug }) { mut v => step(s, mut v, no, st, w - COLUMN * 0.5, on, mut r) }
+                }
+            }
+        }
+    }
+    // The thought being written, previewed under the group: plain text, for it changes every tick.
+    if live && !rows.is_empty() && c.list.rows[rows[rows.len() - 1]] is .Thinking { key: tk, text, .. } {
+        let shown = zlo.chat.steps.thought_tail(c.shown_text(tk, text))
+        if !shown.trim().is_empty() {
+            v.col("thought", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: HANG } }) { mut v =>
+                let t = zlo.kit.Type { pt: 13.0, ink: p.muted, line: 19.0 }
+                let off = zlo.kit.Reader.off()
+                let _ = zlo.kit.words(mut v, l, "t", newest_lines(mut v, l, shown, t, w - HANG, 3), t, w - HANG, mut off)
+            }
+        }
+    }
+}
+
+/// The last `most` lines of `text`: older words give way at the head.
+priv fn newest_lines(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, text: str, t: zlo.kit.Type, w: f32, most: u32) -> str {
+    let laid = zlo.kit.lay(mut v, l, [zlo.kit.Span { text: text.clone(), pt: l.rem(t.pt), ink: t.ink }], w, l.line_h(t))
+    if laid.lines <= most { return text.clone() }
+    for f in laid.frags { if f.line == laid.lines - most { return "…${text[f.at.to_u64()..].trim_start()}" } }
+    text.clone()
+}
+
+/// A group's line: its glyph, its words, and whether it is at work.
+fn head(c: zlo.chat.Talk, rows: [u64], steps: [u64], live: bool) -> (str, str, bool) {
+    if live && !steps.is_empty() {
+        if step_of(c, steps[steps.len() - 1], true) is .Some(st) {
+            let verb = if st.leaf.running { st.leaf.verb() } else { st.leaf.label.clone() }
+            return (st.leaf.glyph.clone(), if st.leaf.detail.is_empty() { verb } else { "$verb ${st.leaf.detail}" }, true)
+        }
+    }
+    let (sign, words) = zlo.chat.steps.summary(c.list.rows, rows)
+    (sign, words, false)
+}
+
+priv fn face(s: zlo.State, mut v: ui.View<zlo.Msg>, st: Step, ink: ui.Color, on: ui.Color) {
+    glyph(s, mut v, st.leaf.glyph, st.leaf.running, ink, on)
+    v.row("words", ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+        zlo.kit.line(mut v, s.l, "l", st.leaf.label, label(ink))
+        if !st.leaf.detail.is_empty() { zlo.kit.line_fill(mut v, s.l, "d", st.leaf.detail, label(if st.leaf.failed { s.l.p.danger } else { s.l.p.faint })) }
+    }
+}
+
+/// One step: its glyph, verb and subject on one line, then its opened text.
+fn step(s: zlo.State, mut v: ui.View<zlo.Msg>, no: u64, st: Step, w: f32, on: ui.Color, mut r: zlo.kit.Reader) {
+    let l = s.l
+    let p = l.p
+    let ink = if st.leaf.failed { p.danger } else { p.muted }
+    let name = if st.leaf.detail.is_empty() { st.leaf.label.clone() } else { "${st.leaf.label} ${st.leaf.detail}" }
+    if st.can { press(s, mut v, "leaf", name, ROW, .Some(p.hover.on(on)), st.opened, .Chat(.At { no, say: .Toggle { key: "leaf:${st.key}", open: !st.opened } })) { mut v => face(s, mut v, st, ink, on) } }
+    else { v.row("leaf", ui.Box { w: .Fill, h: .Fixed { pt: ROW }, gap: GAP, align: .Center }) { mut v => face(s, mut v, st, ink, on) } }
+    if !st.opened || !st.can { return }
+    v.col("detail", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: HANG, bottom: 8.0 } }) { mut v =>
+        if !st.leaf.body.is_empty() { let _ = zlo.kit.words(mut v, l, "body", st.leaf.body, zlo.kit.Type { pt: 12.0, ink: p.muted, line: 18.0 }, w - HANG, mut r, 20) }
+        if !st.output.is_empty() { well(s, mut v, st, w - HANG, on, mut r) }
+    }
+}
+
+/// A command's streamed output: its newest lines in a well.
+priv fn well(s: zlo.State, mut v: ui.View<zlo.Msg>, st: Step, w: f32, on: ui.Color, mut r: zlo.kit.Reader) {
+    let l = s.l
+    let p = l.p
+    let fill = zlo.kit.tint(on, p.text, 0.04)
+    let t = zlo.kit.Type { pt: 11.0, face: zlo.kit.MONO, ink: p.muted, line: 15.0 }
+    v.col("well", ui.Box { style: v.style(ui.Style { bg: .Some(fill), radius: 6.0, clip_children: true }), w: .Fixed { pt: w }, h: .Hug, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
+        if st.cut { zlo.kit.line_fill(mut v, l, "more", "…", t.tint(p.faint)) }
+        // Never wrapped: a long line runs out of the well, as in a terminal.
+        let spans = [zlo.kit.Span { text: std.text.join(st.output, "\n"), face: zlo.kit.MONO, pt: l.rem(11.0), ink: p.muted }]
+        let laid = zlo.kit.lay(mut v, l, spans, 0.0, l.rem(15.0))
+        let tints = r.take(mut v, v.scope_id().child("out"), spans, laid)
+        v.col("out", ui.Box { w: .Fill, h: .Fixed { pt: laid.height() } }) { mut v => laid.paint(mut v, spans, fill, tints) }
+        zlo.kit.read_as(mut v, spans)
+        if st.leaf.running { zlo.kit.line_fill(mut v, l, "caret", "▍", t.tint(p.faint)) }
+    }
+}
+
+/// A run's task list on a work line, with a chevron that opens it to every step.
+pub fn tasks(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, key: str, plan: zlo.client.wire.AgentPlan, w: f32, on: ui.Color) {
+    let l = s.l
+    let p = l.p
+    let c = s.chat.talks[i]
+    let toggle = "tasks:$key"
+    let open = c.toggles.lookup(toggle) ?? false
+    let words = zlo.chat.steps.tasks_label(plan)
+    press(s, mut v, "head", words, ROW, .None, open, .Chat(.At { no: c.no, say: .Toggle { key: toggle, open: !open } })) { mut v =>
+        glyph(s, mut v, zlo.kit.glyphs.LIST_CHECKS, false, p.muted, on)
+        let t = label(p.muted)
+        let tw = std.num.min<f32>(std.f32.ceil(v.measure_text(words, l.font(t))) + 1.0, w - HANG - 18.0)
+        v.col("w", ui.Box { w: .Fixed { pt: tw }, h: .Hug }) { mut v => zlo.kit.line_fill(mut v, l, "t", words, t) }
+        chevron(mut v, open, p.muted)
+    }
+    if !open { return }
+    v.col("steps", ui.Box { w: .Fill, h: .Hug, gap: 2.0, pad: ui.Insets { left: HANG, bottom: 4.0 } }) { mut v =>
+        let off = zlo.kit.Reader.off()
+        if plan.explanation is .Some(why) {
+            let _ = zlo.kit.words(mut v, l, "why", why, zlo.kit.Type { pt: 12.0, ink: p.faint, line: 18.0 }, w - HANG, mut off)
+            zlo.kit.gap_h(mut v, "after", 4.0)
+        }
+        for k in 0..plan.entries.len() { entry(s, mut v, k, plan.entries[k], w - HANG, on) }
+    }
+}
+
+/// One step of an opened task list: done ones checked and struck through, the one in progress
+/// lit, pending ones under a faint circle.
+priv fn entry(s: zlo.State, mut v: ui.View<zlo.Msg>, k: u64, e: zlo.client.wire.PlanEntry, w: f32, on: ui.Color) {
+    let l = s.l
+    let p = l.p
+    let (sign, tint, ink) = match e.status {
+        .Completed => (zlo.kit.glyphs.CIRCLE_CHECK, p.success, p.muted)
+        .InProgress => (zlo.kit.glyphs.CIRCLE_DASHED, p.accent, p.text)
+        .Pending => (zlo.kit.glyphs.CIRCLE, p.faint, p.muted)
+    }
+    let now = e.status is .InProgress
+    let t = zlo.kit.Type { pt: 12.0, face: if now { zlo.kit.SANS_MEDIUM } else { zlo.kit.SANS }, ink, line: 18.0 }
+    let st = v.style(ui.Style { bg: if now { .Some(p.accent_wash.on(on)) } else { .None }, radius: 6.0 })
+    v.row_at("e", k, ui.Box { style: st, w: .Fixed { pt: w }, h: .Fixed { pt: l.rem(18.0) }, gap: 8.0, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+        zlo.kit.icon(mut v, "g", sign, 12.0, tint)
+        let spans = [zlo.kit.Span { text: zlo.kit.cut_lines(mut v, l, zlo.client.words.one_line(e.content), t, w - 28.0, 1), face: t.face, pt: l.rem(12.0), ink, deco: if e.status is .Completed { .Strike } else { .None } }]
+        let laid = zlo.kit.lay(mut v, l, spans, 0.0, l.rem(18.0))
+        v.col("t", ui.Box.fixed(w - 28.0, l.rem(18.0))) { mut v => laid.paint(mut v, spans, on, []) }
+        v.describe(0, e.content)
+    }
+}
+
+/// A settled turn's fold: "Worked for 31m 12s" and a chevron over a hairline.
+pub fn turn_fold(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, key: str, words: str, open: bool, on: ui.Color) {
+    let l = s.l
+    let p = l.p
+    let t = label(p.muted)
+    let w = std.f32.ceil(v.measure_text(words, l.font(t))) + 21.0
+    v.col("line", ui.Box { w: .Fixed { pt: w }, h: .Hug }) { mut v =>
+        press(s, mut v, "head", words, ROW, .None, open, .Chat(.At { no: s.chat.talks[i].no, say: .Toggle { key: key.clone(), open: !open } })) { mut v =>
+            v.row("in", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center, pad: ui.Insets.xy(2.0, 0.0) }) { mut v =>
+                zlo.kit.line(mut v, l, "t", words, t)
+                chevron(mut v, open, p.muted)
+            }
+        }
+    }
+    zlo.kit.gap_h(mut v, "above", 4.0)
+    zlo.kit.hairline(mut v, "rule", p.border.on(on))
+}
+
+/// The live turn's line under its prompt: the time it has worked, or that it waits on the person.
+pub fn working(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, waits: bool, on: ui.Color) {
+    let p = s.l.p
+    let c = s.chat.talks[i]
+    let secs = if c.run_at is .Some(at) { (std.num.max<i64>(s.wall_ms - at, 0) / 1000).to_u64() } else { 0 }
+    let words = if waits { "Waiting on you" } else { "${if c.t.is_stopping() { "Stopping after" } else { "Working for" }} ${zlo.chat.flow.elapsed(secs)}" }
+    v.row("line", ui.Box { w: .Fill, h: .Fixed { pt: ROW }, align: .Center, pad: ui.Insets.xy(2.0, 0.0) }) { mut v =>
+        zlo.kit.line_fill(mut v, s.l, "t", words, if waits { label(p.warning).medium() } else { label(p.muted) })
+    }
+    zlo.kit.gap_h(mut v, "above", 4.0)
+    zlo.kit.hairline(mut v, "rule", p.border.on(on))
+}
+
+/// The line that closes the live turn while nothing else shows the run at work.
+pub fn pending(s: zlo.State, mut v: ui.View<zlo.Msg>, stopping: bool, writing: bool, on: ui.Color) {
+    let p = s.l.p
+    v.row("line", ui.Box { w: .Fill, h: .Fixed { pt: ROW }, gap: GAP, align: .Center }) { mut v =>
+        glyph(s, mut v, zlo.kit.glyphs.BOT, true, p.muted, on)
+        zlo.kit.line_fill(mut v, s.l, "t", if stopping { "Stopping" } else if writing { "Writing" } else { "Thinking" }, label(p.muted))
+    }
+}

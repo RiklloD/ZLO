@@ -18,7 +18,7 @@ fn token() -> zlo.client.Token { need(try { Option.Some(zlo.client.Token.new("01
 
 /// Two saved computers beside this one, the window in front, nothing connected yet.
 pub fn state() -> zlo.State needs { std.sys.Random } {
-    let s = zlo.State.new(zlo.prefs.Prefs { version: zlo.prefs.VERSION }, zlo.client.thread_stream.StreamLane.new())
+    let s = zlo.State.new(zlo.prefs.Prefs { version: zlo.prefs.VERSION }, [zlo.client.thread_stream.StreamLane.new(), zlo.client.thread_stream.StreamLane.new()])
     s.wall_ms = START
     s.now_ns = 1_000_000_000
     s.window.active = true
@@ -153,8 +153,27 @@ test "what the old computer still says is not shown on the new one" {
         s.later("inbox-poll", 10, .Inbox(.PollDue))
         zlo.computers.on(mut s, .Focus(.To { key: STUDIO.clone() }))
         assert s.link.silence is .None
-        assert s.chat.thread_id.is_empty()
+        assert s.chat.talks.is_empty()
         for t in s.jobs { if zlo.crew.tied(t.job) { assert !(t.job is .Chat(_)) } }
+    }
+}
+
+test "a draft stays with the computer it was written on" {
+    provide { std.sys.Random.Fixed } {
+        let s = two()
+        zlo.chat.open(mut s, "mine")
+        zlo.compose.open(mut s, "mine")
+        zlo.compose.set_draft(mut s, "mine", "half a thought")
+        assert s.waits_for("drafts")
+        zlo.computers.on(mut s, .Focus(.To { key: STUDIO.clone() }))
+        // The same id there is another thread; the save under way goes on.
+        assert s.compose.boxes.is_empty() && s.waits_for("drafts")
+        zlo.compose.open(mut s, "mine")
+        assert zlo.compose.draft_of(s, "mine") == ""
+        zlo.compose.set_draft(mut s, "mine", "over there")
+        zlo.computers.on(mut s, .Focus(.To { key: zlo.peers.THIS.clone() }))
+        zlo.compose.open(mut s, "mine")
+        assert zlo.compose.draft_of(s, "mine") == "half a thought"
     }
 }
 
@@ -212,10 +231,10 @@ test "a thread opens once its computer is in use, and any newer move drops the w
     provide { std.sys.Random.Fixed } {
         let s = two()
         zlo.computers.focus.go_to_thread(mut s, STUDIO, "there")
-        assert s.computers.focus.key == STUDIO && s.chat.thread_id == "there" && s.computers.open_there is .None
+        assert s.computers.focus.key == STUDIO && zlo.chat.find(s, "there") is .Some(_) && s.computers.open_there is .None
         // One that has to be reached first.
         zlo.computers.focus.go_to_thread(mut s, MINI, "later")
-        assert s.computers.open_there is .Some(_) && s.chat.thread_id == "there"
+        assert s.computers.open_there is .Some(_) && zlo.chat.find(s, "there") is .Some(_)
         zlo.computers.on(mut s, .Focus(.To { key: zlo.peers.THIS.clone() }))
         assert s.computers.open_there is .None
         // One whose computer does not answer.

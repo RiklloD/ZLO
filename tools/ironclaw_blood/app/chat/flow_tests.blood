@@ -1,0 +1,260 @@
+/// The folding of a transcript into list items: `chat/tests.rs` of the Rune app.
+namespace zlo.chat.flow_tests
+
+fn tool(key: str, title: str, status: zlo.client.transcript.ToolStatus = .Completed) -> zlo.client.transcript.Row {
+    .Tool { key: key.clone(), title: title.clone(), detail: .None, status, reason: .None }
+}
+fn user(key: str) -> zlo.client.transcript.Row { .User { key: key.clone(), text: key.clone(), pending: false, attachments: [], steer: .None, scheduled: .None } }
+fn said(key: str) -> zlo.client.transcript.Row { .Narration { key: key.clone(), text: key.clone() } }
+fn tells(key: str, text: str) -> zlo.client.transcript.Row { .Narration { key: key.clone(), text: text.clone() } }
+fn answer(key: str, streaming: bool = false) -> zlo.client.transcript.Row { .Assistant { key: key.clone(), text: key.clone(), streaming } }
+fn tasks(key: str) -> zlo.client.transcript.Row {
+    .Plan { key: key.clone(), plan: zlo.client.wire.AgentPlan { entries: [zlo.client.wire.PlanEntry { content: "Look", status: .InProgress, priority: .None, active_form: .None }], explanation: .None, updated_at: zlo.client.Stamp { ms: 0 } } }
+}
+fn gate(state: zlo.client.transcript.GateState, headline: str = "Run zsh", body: Option<str> = .None) -> zlo.client.transcript.Row {
+    .Gate { key: "g", run_id: "r", gate_ref: "g", kind: .Approval, headline: headline.clone(), body: body.clone(), allow_always: true, state, reason: .None, auth: .None }
+}
+
+/// The items as short tags: `fold:<label>`, `act:<first row>`, a row's key.
+fn shape(rows: Vec<zlo.client.transcript.Row>, items: Vec<zlo.chat.flow.Item>) -> str {
+    let out: Vec<str> = []
+    for i in items {
+        out.push(match i {
+            .TurnFold { label, open, .. } => "fold:$label${if open { ":open" } else { "" }}"
+            .Activity { rows: steps, live, .. } => "act:${rows[steps[0]].key()}${if live { ":live" } else { "" }}"
+            .Working { waits } => if waits { "waiting" } else { "working" }
+            .Pending { .. } => "pending"
+            _ => i.key().to_owned()
+        })
+    }
+    std.text.join(out, " | ")
+}
+
+fn folded(rows: Vec<zlo.client.transcript.Row>, live: bool = false) -> str { shape(rows, zlo.chat.flow.fold(rows, zlo.chat.flow.Reading { live }, Map.new(), Map.new())) }
+
+test "a call waiting for a yes is not shown as run" {
+    let rows: Vec<zlo.client.transcript.Row> = [user("p"), tool("a", "ironclaw.shell"), tool("b", "ironclaw.shell", .Running), gate(.Open)]
+    let items = zlo.chat.flow.fold(rows, zlo.chat.flow.Reading { live: true }, Map.new(), Map.new())
+    let .Activity { rows: steps, .. } = items[2] else { assert false; return }
+    assert steps == [1]
+    assert folded([user("p"), tool("b", "ironclaw.shell", .Running), gate(.Open)], true) == "p | waiting | g"
+}
+
+test "a restated status alone is no step" {
+    let status = zlo.client.transcript.Row.WorkSummary { key: "s", text: "Running" }
+    assert folded([user("p"), status.clone()], true) == "p | working | pending"
+    assert folded([user("p"), tool("a", "ironclaw.shell"), status], true) == "p | working | act:a:live"
+}
+
+fn sums(rows: Vec<zlo.client.transcript.Row>) -> str {
+    let all: Vec<u64> = [i for i in 0..rows.len()]
+    let (_, words) = zlo.chat.steps.summary(rows, all)
+    words
+}
+
+test "a summary leads with commands and edits and counts the rest" {
+    let think = zlo.client.transcript.Row.Thinking { key: "t", text: "hmm" }
+    assert sums([think.clone(), tool("a", "ironclaw.shell"), tool("b", "ironclaw.shell"), tool("c", "mcp.yab-browser.open")]) == "Ran 2 commands and called 1 tool"
+    assert sums([tool("r", "cli.read"), tool("w", "cli.write"), tool("g", "cli.grep"), tool("x", "cli.bash"), tool("y", "cli.bash")])
+        == "Edited 1 file, ran 2 commands and performed 2 other actions"
+    assert sums([think.clone()]) == "Thought"
+    assert sums([think.clone(), think.clone(), think.clone()]) == "Thought (×3)"
+    // What never ran, or was cut off, is not counted as run.
+    assert sums([tool("n", "ironclaw.shell", .Declined)]) == "Declined 1 step"
+    assert sums([tool("a", "ironclaw.shell"), tool("s", "ironclaw.shell", .Stopped), tool("n", "ironclaw.shell", .Declined)]) == "Ran 1 command, stopped 1 step and declined 1 step"
+}
+
+test "settled gates fold into the work and open ones do not" {
+    let rows: Vec<zlo.client.transcript.Row> = [tool("a", "ironclaw.shell"), gate(.Closed(.Some(.Approve { always: false }))), tool("b", "ironclaw.shell")]
+    assert folded(rows) == "act:a"
+    // Answered elsewhere it still says what; read back without either, it says nothing.
+    assert (zlo.chat.steps.leaf(gate(.Closed(.None))) ?? zlo.chat.steps.Leaf { glyph: "", label: "" }).label == "Answered"
+    assert zlo.chat.steps.leaf(gate(.Closed(.None), "It needs your approval", .Some("It goes on once you allow this."))) is .None
+    assert folded([tool("a", "ironclaw.shell"), gate(.Open)], true) == "act:a | g | waiting"
+    // The tail follows the thinking line and stays above the reserve.
+    let items = zlo.chat.flow.fold([said("s")], zlo.chat.flow.Reading { live: true, tail: true, reserve: true }, Map.new(), Map.new())
+    assert shape([said("s")], items) == "s | working | pending | ~tail | ~reserve"
+    // Words that still grow are being written, not thought about.
+    let growing = zlo.chat.flow.fold([user("p"), answer("a", true)], zlo.chat.flow.Reading { live: true }, Map.new(), Map.new())
+    assert growing[growing.len() - 1] == .Pending { stopping: false, writing: true }
+}
+
+test "a settled turn folds its work above the answer" {
+    let rows: Vec<zlo.client.transcript.Row> = [user("p"), tool("t1", "cli.bash"), tasks("plan"), tool("t2", "cli.read"), said("s1"), tool("t3", "cli.write"), said("s2"), tool("t4", "cli.bash"), answer("a")]
+    let spans: Map<str, i64> = Map.new()
+    spans.insert("p", 1_872_000)
+    let shut = zlo.chat.flow.fold(rows, zlo.chat.flow.Reading {}, spans, Map.new())
+    assert shape(rows, shut) == "p | fold:Worked for 31m 12s | a"
+    let .TurnFold { hidden, .. } = shut[1] else { assert false; return }
+    for key in ["s1", "t3", "plan"] { assert hidden.contains(key) }
+    let toggles: Map<str, bool> = Map.new()
+    toggles.insert("fold-p", true)
+    assert shape(rows, zlo.chat.flow.fold(rows, zlo.chat.flow.Reading {}, spans, toggles))
+        == "p | fold:Worked for 31m 12s:open | act:t1 | plan | act:t2 | s1 | act:t3 | s2 | act:t4 | a"
+}
+
+test "the live turn works in the open" {
+    let rows: Vec<zlo.client.transcript.Row> = [user("p1"), tool("t1", "cli.bash"), answer("a1"), user("p2"), said("s1"), tool("t2", "cli.bash"), tasks("plan"), tool("t3", "cli.bash")]
+    assert folded(rows, true) == "p1 | fold:Worked | a1 | p2 | working | s1 | act:t2 | plan | act:t3:live"
+    rows.push(said("s2"))
+    assert folded(rows, true).ends_with("| pending")
+}
+
+test "a run whose prompt has not loaded leaves the last turn folded" {
+    let rows: Vec<zlo.client.transcript.Row> = [user("p1"), tool("t1", "cli.bash"), answer("a1")]
+    let items = zlo.chat.flow.fold(rows, zlo.chat.flow.Reading { live: true, prompt_shown: false }, Map.new(), Map.new())
+    assert shape(rows, items) == "p1 | fold:Worked | a1 | working | pending"
+}
+
+test "only settled work folds" {
+    assert folded([user("p"), answer("a")]) == "p | a"
+    assert folded([user("p"), tool("t1", "cli.bash"), .RunNotice { key: "n", run_id: "r", text: "Run failed", failed: true, retryable: true }]) == "p | act:t1 | n"
+    let after: Vec<zlo.client.transcript.Row> = [user("p"), tool("t1", "cli.bash"), answer("a"), tool("t2", "cli.bash"), user("q"), tool("t3", "cli.bash"), answer("b"), tool("t9", "cli.bash", .Running)]
+    assert folded(after) == "p | fold:Worked | a | q | fold:Worked | b | act:t9"
+}
+
+test "a steer splits the fold" {
+    let steer = zlo.client.transcript.Row.User { key: "s", text: "s", pending: false, attachments: [], steer: .Some(zlo.client.transcript.SteerMark { continued_ms: .Some(90_000) }), scheduled: .None }
+    assert folded([user("p"), tool("t1", "cli.bash"), said("w"), steer, tool("t2", "cli.bash"), answer("a")]) == "p | fold:Worked | s | fold:Continued for 1m 30s | a"
+    assert zlo.chat.flow.continued_label(.Some(185_000)) == "Continued for 3m 5s"
+    assert zlo.chat.flow.continued_label(.None) == "Continued"
+}
+
+test "repeated commentary draws once, live and settled" {
+    let rows: Vec<zlo.client.transcript.Row> = [
+        user("u")
+        tells("s1", "I'll launch two more subagents with fresh puzzles you can watch.")
+        tool("t1", "t3_delegate")
+        tells("s2", "I'll launch two fresh subagents with different puzzles you can watch.")
+        tool("t2", "t3_delegate")
+        tells("s3", "Both are starting; checking on them.")
+        tool("t3", "t3_tasks")
+    ]
+    assert folded(rows, true) == "u | working | s1 | act:t1 | s3 | act:t3:live"
+    let toggles: Map<str, bool> = Map.new()
+    toggles.insert("fold-u", true)
+    assert shape(rows, zlo.chat.flow.fold(rows, zlo.chat.flow.Reading {}, Map.new(), toggles)) == "u | fold:Worked:open | s1 | act:t1 | s3 | act:t3"
+}
+
+fn kept(lines: Vec<str>) -> Vec<u64> {
+    let rows: Vec<zlo.client.transcript.Row> = [tells("s", l) for l in lines]
+    let twice = zlo.chat.commentary.repeats(rows)
+    [i for i in 0..rows.len() if twice[i] is .None]
+}
+
+test "seven rephrased preambles collapse to the first" {
+    assert kept([
+        "I'll launch two more subagents with fresh puzzles you can watch."
+        "I'll launch two fresh subagents with different puzzles you can watch."
+        "I'll launch two new subagents in parallel with different puzzle tasks."
+        "I'll launch two more subagents with fresh puzzles to work through."
+        "I'll start two fresh subagents and give each a different puzzle."
+        "I'll launch two new subagents on separate puzzles you can watch."
+        "I'll launch two fresh subagents with puzzles you can watch them work through."
+    ]) == [0]
+}
+
+test "distinct lines and new turns are kept" {
+    let rows: Vec<zlo.client.transcript.Row> = [
+        tells("a", "First, the decision record. It's the contract that everything else follows.")
+        tells("b", "Now the engine contract: types, RNG and balance.")
+        tells("c", "Reading the config file.")
+        tells("d", "Editing the config file.")
+        tells("e", "Engine tests:")
+        tells("f", "Engine tests:")
+        user("u2")
+        tells("g", "Engine tests:")
+    ]
+    let twice = zlo.chat.commentary.repeats(rows)
+    assert [i for i in 0..rows.len() if twice[i] is .Some(_)] == [5]
+    for (a, b) in [
+        ("Reading src/auth/session.rs to check token refresh", "Editing src/auth/session.rs to fix token refresh")
+        ("Reading the session module to check token refresh handling", "Editing the session module to fix token refresh handling")
+        ("Running the database migration tests now", "Fixing the database migration tests now")
+        ("I'll update the parser to handle trailing commas", "I'll update the lexer to handle trailing commas")
+        ("Checking `Pacer::apply` for the hold timing", "Checking `Pacer::step` for the hold timing")
+    ] { assert kept([a.clone(), b.clone()]) == [0, 1] }
+}
+
+test "repeats do not chain through dropped lines" {
+    assert kept([
+        "I'll launch two subagents with fresh puzzles you can watch."
+        "I'll launch two subagents with fresh puzzles for the benchmark run."
+        "I'll launch subagents for the benchmark run on the nightly cluster."
+    ]) == [0, 2]
+}
+
+test "a live thought previews its newest words" {
+    assert zlo.chat.steps.thought_tail("short  one\nhere") == "short one here"
+    let long = "word ".repeat(100)
+    let tail = zlo.chat.steps.thought_tail(long)
+    assert tail.starts_with("…word") && tail.ends_with("word") && tail.len() < 300
+    // A long cut token stays whole: it must not take the preview with it.
+    let token = "x".repeat(400)
+    assert zlo.client.words.char_count(zlo.chat.steps.thought_tail("$token end")) == 281
+}
+
+test "a turn without an answer keeps its last words in view" {
+    assert folded([user("p"), said("s1"), tool("t1", "cli.bash"), said("s2"), tool("t2", "cli.bash")]) == "p | fold:Worked | s2"
+}
+
+test "a subagent row stays in view above a shut turn" {
+    let sub = zlo.client.transcript.Row.Subagent { key: "subagent:x", task: zlo.client.transcript.TaskView { task_id: "x", status: .Known(.Completed), child_thread_id: .None, summary: .None, error: .None, parent_run_id: .None, progress: .None }, preview: .None }
+    assert folded([user("p"), tool("t1", "cli.bash"), sub.clone(), tool("t2", "cli.bash"), answer("a")]) == "p | subagent:x | fold:Worked | a"
+    // Not past a delegated result: what follows it is the next turn's.
+    assert folded([user("p"), tool("t1", "cli.bash"), .Delegated { key: "d" }, sub, answer("a")]) == "p | fold:Worked | subagent:x | a"
+}
+
+test "person requests read as what they ask" {
+    let line = zlo.chat.steps.leaf(tool("t", "mcp__zlo__t3_request_secret", .Running)) ?? zlo.chat.steps.Leaf { glyph: "", label: "" }
+    assert line.verb() == "Asking for a secret"
+    let done = zlo.chat.steps.leaf(tool("t", "cli.t3_environment_link")) ?? zlo.chat.steps.Leaf { glyph: "", label: "" }
+    assert done.verb() == "Asked to link a computer"
+}
+
+test "the task list's line counts and names the current step" {
+    let entry = zlo.client.wire.PlanEntry { content: "step", status: .Pending, priority: .None, active_form: .Some("doing step") }
+    let of = zlo.client.wire.AgentPlan { entries: [], explanation: .None, updated_at: zlo.client.Stamp { ms: 0 } }
+    of.entries = [zlo.client.wire.PlanEntry { status: .Completed, ..entry.clone() }, zlo.client.wire.PlanEntry { status: .InProgress, ..entry.clone() }, entry.clone()]
+    assert zlo.chat.steps.tasks_label(of) == "Tasks 1/3 · doing step"
+    of.entries = [zlo.client.wire.PlanEntry { status: .Completed, ..entry.clone() }, entry.clone()]
+    assert zlo.chat.steps.tasks_label(of) == "Tasks 1/2 · step"
+    of.entries = [zlo.client.wire.PlanEntry { status: .Completed, ..entry }]
+    assert zlo.chat.steps.tasks_label(of) == "Tasks 1/1"
+}
+
+test "running times use two units and settled ones three" {
+    assert zlo.chat.flow.elapsed(12) == "12s"
+    assert zlo.chat.flow.elapsed(184) == "3m 4s"
+    assert zlo.chat.flow.elapsed(3_720) == "1h 2m"
+    assert zlo.chat.flow.duration(1_872_000) == "31m 12s"
+    assert zlo.chat.flow.duration(3_723_000) == "1h 2m 3s"
+}
+
+/// The keys that carry the copy and fork bar, with the run a fork cuts after.
+fn bars(rows: Vec<zlo.client.transcript.Row>, live: bool = false) -> str {
+    let toggles: Map<str, bool> = Map.new()
+    for r in rows { toggles.insert("fold-${r.key()}", true) }
+    let items = zlo.chat.flow.fold(rows, zlo.chat.flow.Reading { live }, Map.new(), toggles)
+    let marks = zlo.chat.flow.answers(rows, items)
+    let out: Vec<str> = []
+    for i in 0..items.len() { if marks[i] is .Some(a) { out.push("${items[i].key()}:${a.fork ?? 0}") } }
+    std.text.join(out, " ")
+}
+
+test "only a stopped run's answer offers a fork" {
+    let rows: Vec<zlo.client.transcript.Row> = [user("src:p"), answer("src:a"), user("p1"), answer("p1-look"), tool("w1", "cli.bash"), answer("p1-read"), tool("w2", "cli.bash"), answer("p1-answer")]
+    assert bars(rows) == "src:a:0 p1-answer:1"
+    rows.append_move([user("p2"), answer("p2-look"), tool("w3", "cli.bash"), answer("p2-mid")])
+    assert bars(rows, true) == "src:a:0 p1-answer:1"
+    assert bars(rows) == "src:a:0 p1-answer:1 p2-mid:2"
+}
+
+test "a steer stays inside its run's fork" {
+    let steer = zlo.client.transcript.Row.User { key: "s", text: "s", pending: false, attachments: [], steer: .Some(zlo.client.transcript.SteerMark {}), scheduled: .None }
+    let rows: Vec<zlo.client.transcript.Row> = [user("p1"), answer("p1-answer"), user("p2"), answer("p2-suite"), steer, tool("w", "cli.bash")]
+    assert bars(rows, true) == "p1-answer:1"
+    assert bars(rows) == "p1-answer:1 p2-suite:3"
+    rows.push(answer("s-answer"))
+    assert bars(rows) == "p1-answer:1 s-answer:3"
+}
