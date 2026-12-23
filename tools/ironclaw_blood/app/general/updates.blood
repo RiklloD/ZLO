@@ -213,7 +213,7 @@ pub fn run(job: Job, c: zlo.client.Client, msgs: std.sync.Channel<zlo.Msg>, wake
             // The badge is a hint; a check the person asked for shows real errors.
             let st = zlo.client.update.status(c) catch {
                 zlo.client.update.UpdateCallError.NotSetUp { .. } => { let _ = zlo.crew.tell(msgs, wake, .General(.Updates(.Read { got: .Some(.NotSetUp { can_enable: false }) }))); return }
-                _ => return
+                zlo.client.update.UpdateCallError.Unreachable { .. } | zlo.client.update.UpdateCallError.Running | zlo.client.update.UpdateCallError.Refused { .. } | zlo.client.update.UpdateCallError.TooOld | zlo.client.update.UpdateCallError.Unauthorized | zlo.client.update.UpdateCallError.Other { .. } => return
             }
             let _ = zlo.crew.tell(msgs, wake, .General(.Updates(.Read { got: from_look(shown, st) })))
         }
@@ -261,7 +261,7 @@ fn follow(c: zlo.client.Client, first: zlo.client.update.UpdateStatus, install: 
         std.time.sleep(std.time.millis(POLL_MS.to_i64()))
         if cancel.is_cancelled() { return }
         waited += POLL_MS
-        st = zlo.client.update.status(c) catch { _ => st }
+        st = zlo.client.update.status(c) catch { zlo.client.update.UpdateCallError.Unreachable { .. } | zlo.client.update.UpdateCallError.NotSetUp { .. } | zlo.client.update.UpdateCallError.Running | zlo.client.update.UpdateCallError.Refused { .. } | zlo.client.update.UpdateCallError.TooOld | zlo.client.update.UpdateCallError.Unauthorized | zlo.client.update.UpdateCallError.Other { .. } => st }
     }
     ended(msgs, wake, .Failed { why: "it took too long" })
 }

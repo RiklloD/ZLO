@@ -1,212 +1,529 @@
-/// The open conversation: its transcript, its live stream and what is being written to it.
+/// The conversations that are open, each followed live, and everything that happens in them.
+/// A pane opens one by its thread (`zlo.chat.open`), draws it (`zlo.chat.transcript`), and every
+/// message and late answer names it by its number, so several can be open side by side.
 namespace zlo.chat
 
-/// A reply's text, read as Markdown once per change.
-pub struct Parsed { pub rev: u64, pub doc: zlo.kit.Doc }
-
-pub struct Chat {
-    /// Empty while no conversation is open.
-    pub thread_id: str = ""
-    pub t: zlo.client.transcript.Transcript
-    pub list: zlo.client.transcript.RowList = zlo.client.transcript.RowList.new()
-    /// Beside each reply row's key, what its text reads as.
-    pub docs: Map<str, Parsed> = Map.new()
-    pub feed: zlo.kit.Feed
-    /// The stream slot every opened conversation takes in turn.
-    pub lane: zlo.client.thread_stream.StreamLane
-    /// Goes up with every opened conversation, so a late answer for an older one is dropped.
-    pub turn: u64 = 0
-    pub loaded: bool = false
-    pub error: str = ""
-    pub live: zlo.client.StreamStatus = .Connecting
-    pub composer: zlo.kit.Editor
-    /// A message is on its way; the composer holds the next one.
-    pub sending: u64 = 0
+pub struct Chats {
+    /// The one opened last is last.
+    pub talks: Vec<Talk> = []
+    /// The gateway gives a person three stream slots; Mission Control's map takes one, so two
+    /// conversations are followed at once. The next one opened takes over the older slot.
+    pub lanes: Vec<zlo.client.thread_stream.StreamLane>
+    pub last_no: u64 = 0
+    /// What is known of the files replies name.
+    pub known: zlo.chat.links.Known = zlo.chat.links.Known {}
+    /// Where files fetched from the gateway land.
+    pub downloads: str = "/tmp/zlo"
+    pub asks: zlo.chat.asks.Part = zlo.chat.asks.Part {}
+    /// Where each block of text on screen lies, by its node: what a press on text is found with.
+    pub places: Map<u64, ui.Rect> = Map.new()
+    /// Which of the chat's own lines asked for the clipboard.
+    pub pasting: Option<Line> = .None
+    /// How far this computer's clock is ahead of UTC, in seconds.
+    pub zone_s: i64 = 0
+    /// The conversation that fills the window: `zlo --thread ID`, and the pictures.
+    pub stage: str = ""
 }
 
-pub fn Chat.new(move lane: zlo.client.thread_stream.StreamLane) -> Chat {
-    Chat { t: zlo.client.transcript.Transcript.new(), feed: zlo.kit.Feed.new(), lane, composer: zlo.kit.Editor.of("") }
-}
+pub fn Chats.new(move lanes: Vec<zlo.client.thread_stream.StreamLane>) -> Chats { Chats { lanes } }
+
+/// Conversations kept in memory: the newest ones opened.
+priv const KEPT: u64 = 4
+/// How many stored messages an opened conversation reads.
+priv const PAGE: u64 = 200
+/// One step of a glide, and the part of the way each takes: about 0.56 s in all.
+priv const GLIDE_MS: u64 = 16
+priv const GLIDE_SECS: f64 = 0.11
+/// After this a glide to a message just sent is over, wherever it is.
+priv const CLIMB_NS: u64 = 900_000_000
 
 pub enum Msg {
     Open { thread_id: str }
-    Loaded { turn: u64, page: Result<zlo.client.wire.TimelinePage, zlo.client.Failure> }
-    Status { turn: u64, status: zlo.client.StreamStatus }
-    Frame { turn: u64, frame: zlo.client.thread_stream.ThreadFrame }
-    Ended { turn: u64, end: zlo.client.StreamEnd }
-    Compose(zlo.kit.EditorSay)
-    Send
-    /// `pending` is the row that shows the message until the gateway has it.
-    Sent { turn: u64, pending: u64, text: str, ack: Result<zlo.client.wire.SubmitAck, zlo.client.Failure> }
-    Stop
-    Stopped { turn: u64, run: str, why: Option<str> }
-    Scroll { dy: f32 }
-    ToEnd
-    Doc(zlo.kit.DocSay)
+    /// Something happened in conversation `no`.
+    At { no: u64, say: Say }
+    Asks(zlo.chat.asks.Say)
+    /// Whether files that replies name are on this computer.
+    Found { paths: Vec<(str, bool)> }
 }
+
+pub enum Say {
+    Loaded { asked: u64, floor: str, page: Result<zlo.client.wire.TimelinePage, zlo.client.Failure> }
+    Status { status: zlo.client.StreamStatus }
+    Frame { frame: zlo.client.thread_stream.ThreadFrame }
+    Ended { end: zlo.client.StreamEnd }
+    /// Frames landed, a word is due, a second passed.
+    Fold
+    Pace
+    Clock
+    Did { of: Of, why: Option<zlo.client.Failure> }
+    Web { url: str }
+    Read(zlo.chat.reading.Say)
+    Gate(zlo.chat.gates.Say)
+    Work(zlo.chat.work.Say)
+    Doc(zlo.kit.DocSay)
+    /// A fold or a group was opened or shut.
+    Toggle { key: str, open: bool }
+    Retry { run: str }
+    Stop
+    /// The keys that say yes to the newest open approval.
+    Approve { always: bool }
+    Show { page: zlo.Page }
+    /// A sent file was pressed.
+    File { chip: zlo.client.transcript.AttachmentChip }
+    Fetched { id: str, path: Result<str, str> }
+    /// A steer's words go back to the composer.
+    PutBack { words: str }
+}
+
+/// A line of the chat's own a person writes in.
+@derive(std.Eq) pub enum Line { Why { no: u64 }, Words { no: u64, run: str, gate_ref: str, field: u64 } }
+
+/// A change asked of the gateway; the stream shows what came of it, so only a failure answers.
+pub enum Act {
+    Stop { run: str }
+    Retry { run: str }
+    Resolve { run: str, gate_ref: str, decision: zlo.client.threads.GateDecision, feedback: str }
+    Answer { run: str, gate_ref: str, answer: Option<zlo.client.wire.QuestionAnswer> }
+    /// The thread's page in the web UI.
+    WebThread
+}
+
+/// Which change failed.
+pub enum Of { Stop, Retry, Gate { gate_ref: str }, Question { gate_ref: str }, Other }
 
 pub enum Job {
-    Load { turn: u64, thread_id: str }
-    Watch { turn: u64, sub: zlo.client.thread_stream.Subscription }
-    Send { turn: u64, thread_id: str, channel: str, pending: u64, text: str }
-    Stop { turn: u64, thread_id: str, run: str }
+    Load { no: u64, thread_id: str, asked: u64, floor: str }
+    Watch { no: u64, sub: zlo.client.thread_stream.Subscription }
+    Do { no: u64, thread_id: str, act: Act }
+    Token { no: u64, gate: zlo.client.auth.TokenGate, token: zlo.client.auth.PastedSecret }
+    Work { no: u64, thread_id: str, job: zlo.chat.work.Job }
+    Asks(zlo.chat.asks.Job)
+    Look { paths: Vec<str> }
+    /// A file of a message, or one the agent made, put on this computer to open.
+    Fetch { no: u64, id: str, source: Source, dir: str, name: str }
 }
 
-/// How many stored messages an opened conversation reads.
-priv const PAGE: u64 = 200
+pub enum Source { Attachment { thread_id: str, message_id: str, id: str }, Made { thread_id: str, path: str } }
+
+/// Where the open conversation of `thread_id` is.
+pub fn find(s: zlo.State, thread_id: str) -> Option<u64> {
+    if thread_id.is_empty() { return .None }
+    s.chat.talks.find_index({ c => c.thread_id == thread_id })
+}
+
+/// Opens `thread_id`'s conversation and follows it, or brings the open one to the front.
+pub fn open(mut s: zlo.State, thread_id: str) {
+    if thread_id.is_empty() { return }
+    if find(s, thread_id) is .Some(i) {
+        if i + 1 < s.chat.talks.len() {
+            let c = s.chat.talks.remove(i) catch { std.NotFound { .. } => return }
+            s.chat.talks.push(move c)
+        }
+        let last = s.chat.talks.len() - 1
+        if s.chat.talks[last].lane is .None { follow(mut s, last); load(mut s, last) }
+        return
+    }
+    s.chat.last_no += 1
+    s.chat.talks.push(Talk.new(s.chat.last_no, thread_id))
+    while s.chat.talks.len() > KEPT { let gone = s.chat.talks[0].thread_id.clone(); close(mut s, gone) }
+    let i = s.chat.talks.len() - 1
+    follow(mut s, i)
+    load(mut s, i)
+    zlo.chat.work.refresh(mut s, i)
+    zlo.chat.asks.refresh(mut s)
+}
+
+/// Ends an open conversation: its stream stops and nothing of it is kept.
+pub fn close(mut s: zlo.State, thread_id: str) {
+    let .Some(i) = find(s, thread_id) else { return }
+    if s.chat.talks[i].lane is .Some(n) { s.stop("chat-stream-$n") }
+    let no = s.chat.talks[i].no
+    for name in ["fold", "pace", "clock", "glide", "poll", "copied", "pull"] { s.forget("chat-$name-$no") }
+    let _ = s.chat.talks.remove(i) catch { std.NotFound { .. } => return }
+}
+
+/// Subscribes to the thread's live events, in a free slot or the one of the conversation opened
+/// longest ago. That one only remembers from then on, and reads again when it is opened again.
+pub fn follow(mut s: zlo.State, i: u64) {
+    if s.fixture || s.chat.lanes.is_empty() { return }
+    let lane = s.chat.talks[i].lane
+    if lane is .None {
+        for n in 0..s.chat.lanes.len() { if s.chat.talks.find_index({ c => c.lane == .Some(n) }) is .None { lane = .Some(n); break } }
+    }
+    if lane is .None {
+        for k in 0..s.chat.talks.len() { if s.chat.talks[k].lane is .Some(n) { lane = .Some(n); s.chat.talks[k].lane = .None; break } }
+    }
+    let .Some(n) = lane else { return }
+    s.chat.talks[i].lane = lane
+    s.chat.talks[i].live = .Connecting
+    let sub = s.chat.lanes[n].subscribe(s.chat.talks[i].thread_id)
+    s.run("chat-stream-$n", .Chat(.Watch { no: s.chat.talks[i].no, sub }))
+}
+
+/// Reads the stored messages, back to the message a search asked for if there is one.
+pub fn load(mut s: zlo.State, i: u64) {
+    s.chat.talks[i].asked += 1
+    let c = s.chat.talks[i]
+    s.run("", .Chat(.Load { no: c.no, thread_id: c.thread_id.clone(), asked: c.asked, floor: c.floor.clone() }))
+}
+
+pub fn act(mut s: zlo.State, i: u64, move what: Act) { s.run("", .Chat(.Do { no: s.chat.talks[i].no, thread_id: s.chat.talks[i].thread_id.clone(), act: what })) }
+
+/// Brings what is drawn of conversation `i` up to its transcript, and asks to be called again
+/// while words are still being let out or a run's seconds pass.
+pub fn refold(mut s: zlo.State, i: u64) {
+    let now = Now { ns: s.now_ns, ms: s.wall_ms, still: s.l.reduced || !s.window.active || s.fixture }
+    let tail = zlo.chat.asks.waiting(s.chat.asks, s.chat.talks[i].thread_id) || zlo.compose.goals.shown(s, s.chat.talks[i].thread_id)
+    let since: Option<i64> = if s.inbox.find(s.chat.talks[i].thread_id) is .Some(r) { s.inbox.rows[r].working_since } else { .None }
+    s.chat.talks[i].refold(now, since, tail, mut s.chat.known)
+    let no = s.chat.talks[i].no
+    if s.chat.talks[i].pacing { s.later("chat-pace-$no", zlo.chat.pace.TICK_MS, .Chat(.At { no, say: .Pace })) }
+    if !s.chat.known.ask.is_empty() {
+        let paths = std.mem.take(mut s.chat.known.ask)
+        for p in paths { s.chat.known.there.insert(p.clone(), false) }
+        s.run("", .Chat(.Look { paths }))
+    }
+    // A delegate call just finished in a working turn: read the task it started now.
+    let calls = s.chat.talks[i].t.settled_delegate_calls()
+    let started = calls > s.chat.talks[i].work.calls && s.chat.talks[i].running() is .Some(_)
+    s.chat.talks[i].work.calls = calls
+    if started { zlo.chat.work.refresh(mut s, i) }
+    zlo.chat.gates.go_on(mut s, i)
+    clock(mut s, i)
+    if !s.chat.talks[i].reveal.is_empty() { zlo.chat.reading.try_reveal(mut s, i) }
+}
+
+/// Wakes at the live run's next whole second, while someone watches.
+priv fn clock(mut s: zlo.State, i: u64) {
+    let no = s.chat.talks[i].no
+    let .Some(at) = s.chat.talks[i].run_at else { s.forget("chat-clock-$no"); return }
+    if !s.window.active || s.fixture { return }
+    let into = std.num.max<i64>(s.wall_ms - at, 0) % 1000
+    s.later("chat-clock-$no", (1000 - into).to_u64(), .Chat(.At { no, say: .Clock }))
+}
+
+/// The window came to the front: what rested while nobody watched goes on.
+pub fn awake(mut s: zlo.State) {
+    for i in 0..s.chat.talks.len() {
+        clock(mut s, i)
+        if zlo.chat.work.needs_poll(s, i) && !s.chat.talks[i].work.polling { zlo.chat.work.refresh(mut s, i) }
+    }
+    if !s.chat.talks.is_empty() { zlo.chat.asks.refresh(mut s) }
+}
+
+/// Shows why something did not work, over the composer.
+pub fn failed(mut s: zlo.State, i: u64, f: zlo.client.Failure) {
+    let silent = f.kind is .NotThere | .TooLate | .CutOff
+    let words = f.message.clone()
+    if silent && !words.ends_with(".") { words = "$words." }
+    // A read that failed for the same reason adds nothing to a line that also says what became
+    // of the person's message.
+    if silent && s.chat.talks[i].error_silence && s.chat.talks[i].error.starts_with(words) { return }
+    fail_with(mut s, i, words)
+    s.chat.talks[i].error_silence = silent
+}
+
+pub fn fail_with(mut s: zlo.State, i: u64, words: str) {
+    s.chat.talks[i].error = words.clone()
+    s.chat.talks[i].error_reading = false
+    s.chat.talks[i].error_silence = false
+}
+
+priv fn forgive(mut c: Talk, reading: bool) { if reading && c.error_reading || !reading && c.error_silence { c.error = ""; c.error_reading = false; c.error_silence = false } }
+
+/// Shows another conversation where this one is: a subagent's, a fork, the one it came from.
+pub fn go_to(mut s: zlo.State, thread_id: str) {
+    open(mut s, thread_id)
+    if s.chat.stage.is_empty() { return }
+    zlo.compose.close(mut s, s.chat.stage)
+    s.chat.stage = thread_id.clone()
+    zlo.compose.open(mut s, thread_id)
+}
+
+/// What an edit in one of the chat's own lines came to.
+@derive(Copy, Eq, Show) pub enum Wrote { Typed, Enter, Escape }
+
+pub fn write(mut s: zlo.State, mut e: zlo.kit.Editor, move say: zlo.kit.EditorSay, move line: Line) -> Wrote {
+    match move say {
+        .Edit(edit) => {
+            match e.apply(move edit) {
+                .Copy { text } => s.acts.push(.Copy { text })
+                .Paste => { s.chat.pasting = .Some(move line); s.acts.push(.Paste { to: .Chat }) }
+                .Changed | .Nothing => {}
+            }
+            .Typed
+        }
+        .Enter { shift, .. } => if shift { let _ = e.apply(.Insert { text: "\n" }); .Typed } else { .Enter }
+        .Escape => .Escape
+        .Tab { .. } | .Leave { .. } => .Typed
+    }
+}
+
+/// Text came from the clipboard, for the line that asked.
+pub fn pasted(mut s: zlo.State, text: str) {
+    let line = std.mem.replace(mut s.chat.pasting, .None)
+    let edit: zlo.kit.EditorSay = .Edit(.Insert { text: text.clone() })
+    if move line is .Some(l) {
+        match move l {
+            .Why { no } => on(mut s, .At { no, say: .Gate(.WhyEdit(move edit)) })
+            .Words { no, run, gate_ref, field } => on(mut s, .At { no, say: .Gate(.Words { run, gate_ref, field, say: move edit }) })
+        }
+    }
+}
 
 pub fn on(mut s: zlo.State, move msg: Msg) {
     match move msg {
         .Open { thread_id } => open(mut s, thread_id)
-        .Loaded { turn, page } => {
-            if turn != s.chat.turn { return }
-            match move page {
-                .Ok(p) => {
-                    s.chat.t.set_timeline(move p, s.wall_ms)
-                    s.chat.loaded = true
-                    s.chat.error = ""
-                    refresh(mut s)
-                }
-                .Err(f) => s.chat.error = f.message.clone()
-            }
+        .At { no, say } => {
+            let .Some(i) = s.chat.talks.find_index({ c => c.no == no }) else { return }
+            heard(mut s, i, move say)
         }
-        .Status { turn, status } => {
-            if turn != s.chat.turn { return }
-            let back = status is .Live && s.chat.live is .Reconnecting { .. }
-            s.chat.live = status
+        .Asks(say) => zlo.chat.asks.on(mut s, move say)
+        .Found { paths } => {
+            let any = false
+            for (path, there) in paths { if there { any = true }; s.chat.known.there.insert(path.clone(), there) }
+            // Replies read before their files were known are read again.
+            if any { for i in 0..s.chat.talks.len() { s.chat.talks[i].read.clear(); refold(mut s, i) } }
+        }
+    }
+}
+
+priv fn heard(mut s: zlo.State, i: u64, move say: Say) {
+    let no = s.chat.talks[i].no
+    match move say {
+        .Loaded { asked, floor, page } => loaded(mut s, i, asked, floor, move page)
+        .Status { status } => {
+            let back = status is .Live && s.chat.talks[i].live is .Reconnecting { .. }
+            s.chat.talks[i].live = status
             // Whatever was said while the stream was down is in the stored messages.
-            if back { reload(mut s) }
+            if back { forgive(mut s.chat.talks[i], false); load(mut s, i) }
         }
-        .Frame { turn, frame } => {
-            if turn != s.chat.turn { return }
-            match move frame {
-                .Event(ev) => {
-                    let done = s.chat.t.apply(move ev, s.wall_ms)
-                    if done.changed { refresh(mut s) }
-                    if done.reload_timeline { reload(mut s) }
+        .Frame { frame } => match move frame {
+            .Event(ev) => {
+                let done = s.chat.talks[i].t.apply(move ev, s.wall_ms)
+                if done.changed {
+                    forgive(mut s.chat.talks[i], true)
+                    if done.run_ended is .Some(_) { refold(mut s, i) } else if !s.chat.talks[i].stale {
+                        // A burst of frames costs one fold, not one each.
+                        s.chat.talks[i].stale = true
+                        s.later("chat-fold-$no", 0, .Chat(.At { no, say: .Fold }))
+                    }
                 }
-                .Undecodable { .. } => reload(mut s)
+                if done.reload_timeline { load(mut s, i) }
+                if done.reload_timeline || done.run_ended is .Some(_) { zlo.chat.work.refresh(mut s, i) } else { zlo.chat.work.ensure_poll(mut s, i) }
             }
+            // What it said is in the stored messages once the run ends.
+            .Undecodable { .. } => {}
         }
-        .Ended { turn, end } => if turn == s.chat.turn && end is .Closed(why) { s.chat.error = why.clone() }
-        .Compose(say) => match move say {
-            .Edit(edit) => match s.chat.composer.apply(move edit) {
-                .Copy { text } => s.acts.push(.Copy { text })
-                .Paste => s.acts.push(.Paste { to: .Composer })
-                .Changed | .Nothing => {}
+        .Ended { end } => if end is .Closed(why) {
+            if s.chat.talks[i].live is .Reconnecting { .. } { s.chat.talks[i].live = .Connecting }
+            fail_with(mut s, i, "Live updates stopped: $why")
+        }
+        .Fold => if s.chat.talks[i].stale { refold(mut s, i) }
+        .Pace => refold(mut s, i)
+        .Clock => clock(mut s, i)
+        .Did { of, why } => if move why is .Some(f) {
+            match of {
+                .Stop => s.chat.talks[i].t.clear_stop_requested()
+                .Gate { gate_ref } => s.chat.talks[i].t.clear_gate_resolving(gate_ref)
+                .Question { gate_ref } => s.chat.talks[i].t.clear_question_sending(gate_ref)
+                .Retry | .Other => {}
             }
-            .Enter { shift, .. } => if shift { let _ = s.chat.composer.apply(.Insert { text: "\n" }) } else { on(mut s, .Send) }
-            .Escape => if s.chat.t.is_running() { on(mut s, .Stop) }
-            .Tab { .. } | .Leave { .. } => {}
+            failed(mut s, i, f)
+            refold(mut s, i)
         }
-        .Send => {
-            let text = s.chat.composer.text.trim().clone()
-            if text.is_empty() || s.chat.thread_id.is_empty() { return }
-            let channel = if s.link.session is .Some(i) { (i.session_channel_extension_id ?? "web-app").clone() } else { return }
-            let pending = s.chat.t.push_pending_user(text, [], s.wall_ms)
-            s.chat.composer.clear()
-            s.chat.sending += 1
-            s.chat.feed.to_end()
-            refresh(mut s)
-            s.run("", .Chat(.Send { turn: s.chat.turn, thread_id: s.chat.thread_id.clone(), channel, pending, text }))
-        }
-        .Sent { turn, pending, text, ack } => {
-            if turn != s.chat.turn { return }
-            s.chat.sending = s.chat.sending.saturating_sub(1)
-            match move ack {
-                .Ok(_) => s.chat.t.ack_pending_user(pending)
-                .Err(f) => {
-                    // The words go back to the person rather than away.
-                    s.chat.t.drop_pending_user(pending)
-                    if s.chat.composer.text.is_empty() { s.chat.composer.set(text) }
-                    s.chat.error = f.message.clone()
-                }
-            }
-            refresh(mut s)
-        }
-        .Stop => {
-            let .Some(run) = s.chat.t.active_run() else { return }
-            s.chat.t.mark_stop_requested(run)
-            refresh(mut s)
-            s.run("", .Chat(.Stop { turn: s.chat.turn, thread_id: s.chat.thread_id.clone(), run }))
-        }
-        .Stopped { turn, why, .. } => if turn == s.chat.turn && why is .Some(words) {
-            s.chat.t.clear_stop_requested()
-            s.chat.error = words.clone()
-            refresh(mut s)
-        }
-        .Scroll { dy } => s.chat.feed.scroll(dy)
-        .ToEnd => s.chat.feed.to_end()
-        .Doc(say) => match move say {
-            .Link { href } => s.acts.push(.OpenUrl { url: href })
+        .Web { url } => s.acts.push(.OpenUrl { url })
+        .Read(m) => zlo.chat.reading.on(mut s, i, move m)
+        .Gate(m) => zlo.chat.gates.on(mut s, i, move m)
+        .Work(m) => zlo.chat.work.on(mut s, i, move m)
+        .Doc(m) => match move m {
+            .Link { href } => follow_link(mut s, i, href)
             .Copy { text } => s.acts.push(.Copy { text })
         }
+        .Toggle { key, open } => {
+            // Whoever is at the end reads on from the line they pressed, not from the new end.
+            s.chat.talks[i].feed.stick = false
+            s.chat.talks[i].toggles.insert(key, open)
+            refold(mut s, i)
+        }
+        .Retry { run } => act(mut s, i, .Retry { run })
+        .Stop => {
+            let .Some(run) = s.chat.talks[i].running() else { return }
+            s.chat.talks[i].t.mark_stop_requested(run)
+            refold(mut s, i)
+            act(mut s, i, .Stop { run })
+        }
+        .Approve { always } => approve(mut s, s.chat.talks[i].thread_id.clone(), always)
+        .Show { page } => zlo.on(mut s, .Frame(.Show { page }))
+        .File { chip } => {
+            if chip.local_path is .Some(path) { s.acts.push(.Reveal { path }); return }
+            let .Some(message_id) = chip.message_id.clone() else { return }
+            if s.chat.talks[i].fetching.contains(chip.id) { return }
+            s.chat.talks[i].fetching.push(chip.id.clone())
+            let thread_id = s.chat.talks[i].thread_id.clone()
+            fetch(mut s, i, chip.id, "attachment", [thread_id.clone(), message_id.clone(), chip.id.clone()], chip.filename, .Attachment { thread_id, message_id, id: chip.id.clone() })
+        }
+        .Fetched { id, path } => {
+            s.chat.talks[i].fetching = [x.clone() for x in s.chat.talks[i].fetching if x != id]
+            match path { .Ok(p) => s.acts.push(.Reveal { path: p.clone() }), .Err(why) => fail_with(mut s, i, why) }
+        }
+        .PutBack { words } => { let thread_id = s.chat.talks[i].thread_id.clone(); zlo.compose.put_back(mut s, thread_id, words) }
     }
 }
 
-fn open(mut s: zlo.State, thread_id: str) {
-    if s.chat.thread_id == thread_id { return }
-    s.chat.turn += 1
-    s.chat.thread_id = thread_id.clone()
-    s.chat.t = zlo.client.transcript.Transcript.new()
-    s.chat.list = zlo.client.transcript.RowList.new()
-    s.chat.docs.clear()
-    s.chat.feed = zlo.kit.Feed.new()
-    s.chat.loaded = false
-    s.chat.error = ""
-    s.chat.live = .Connecting
-    let sub = s.chat.lane.subscribe(thread_id)
-    s.run("chat-stream", .Chat(.Watch { turn: s.chat.turn, sub }))
-    reload(mut s)
-}
-
-/// Leaves the open conversation: its stream ends and nothing is shown.
-pub fn close(mut s: zlo.State) {
-    s.chat.turn += 1
-    s.chat.thread_id = ""
-    s.stop("chat-stream")
-    s.stop("chat-load")
-}
-
-/// Reads the stored messages again; the live ones stay where they are.
-fn reload(mut s: zlo.State) {
-    s.run("chat-load", .Chat(.Load { turn: s.chat.turn, thread_id: s.chat.thread_id.clone() }))
-}
-
-/// Brings the drawn rows up to the transcript.
-pub fn refresh(mut s: zlo.State) {
-    let done = s.chat.list.refresh(s.chat.t)
-    if !done.changed && s.chat.feed.keys.len() == s.chat.list.rows.len() { return }
-    let keys: Vec<str> = [r.key().to_owned() for r in s.chat.list.rows]
-    for i in done.first..s.chat.list.rows.len() {
-        if s.chat.list.rows[i] is .Assistant { key, text, .. } {
-            let rev = s.chat.list.revs[i]
-            let known = s.chat.docs.get_view(key) is .Some(d) && d.rev == rev
-            if !known { s.chat.docs.insert(key.clone(), Parsed { rev, doc: zlo.kit.Doc.read(text) }) }
+priv fn loaded(mut s: zlo.State, i: u64, asked: u64, floor: str, move page: Result<zlo.client.wire.TimelinePage, zlo.client.Failure>) {
+    // Only the read that went back that far settles it.
+    if s.chat.talks[i].floor == floor { s.chat.talks[i].floor_pending = false }
+    let moved = s.chat.talks[i].floor != floor
+    match move page {
+        .Ok(p) => {
+            if !s.chat.talks[i].accepts(asked, floor) { return }
+            forgive(mut s.chat.talks[i], true)
+            s.chat.talks[i].t.set_timeline(move p, s.wall_ms)
+            s.chat.talks[i].loaded = true
+            refold(mut s, i)
+        }
+        // The newer read decides.
+        .Err(f) => if !moved && asked == s.chat.talks[i].asked {
+            failed(mut s, i, f)
+            s.chat.talks[i].error_reading = true
         }
     }
-    s.chat.feed.sync(keys)
 }
 
-pub fn run(move job: Job, c: zlo.client.Client, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.client.Wire, zlo.host.Pipe } {
+/// Whether the page asked for as read `asked`, back to `floor`, may take the place of what is
+/// shown: not when a search went further back since, nor when a later read already landed.
+pub fn Talk.accepts(mut c: Talk, asked: u64, floor: str) -> bool {
+    if c.floor != floor || asked < c.shown { return false }
+    c.shown = asked
+    true
+}
+
+/// Opens what a link in a reply points at: a page in the browser, a file with its own program.
+priv fn follow_link(mut s: zlo.State, i: u64, href: str) {
+    match zlo.chat.links.target(href, s.chat.known.home) {
+        .Web { url } | .Other { url } => if !url.starts_with("#") { s.acts.push(.OpenUrl { url }) }
+        .Local { path } => s.acts.push(.Reveal { path })
+        .Agent { path } => {
+            let thread_id = s.chat.talks[i].thread_id.clone()
+            fetch(mut s, i, path, "file", [thread_id.clone(), path.clone()], zlo.chat.links.last_part(path), .Made { thread_id, path: path.clone() })
+        }
+    }
+}
+
+/// Every id and name here comes from the gateway, so none of it is used as a path: the folder is
+/// a hash of the ids and the file keeps only the last plain part of its name.
+priv fn fetch(mut s: zlo.State, i: u64, id: str, kind: str, parts: [str], name: str, move source: Source) {
+    let h: u64 = 0xcbf2_9ce4_8422_2325
+    for p in parts {
+        for k in 0..p.len() { h = (h ^ p.byte(k).to_u64()).wrapping_mul(0x0100_0000_01b3) }
+        h = (h ^ 0xff).wrapping_mul(0x0100_0000_01b3)
+    }
+    let last = zlo.chat.links.last_part(name)
+    let plain = if last.is_empty() || last == "." || last == ".." { "file" } else { last }
+    s.run("", .Chat(.Fetch { no: s.chat.talks[i].no, id: id.clone(), source, dir: "${s.chat.downloads}/$kind-$h", name: plain }))
+}
+
+/// Glides to the end of the list: a message was just sent, and the room kept under it makes the
+/// end the message at the top.
+pub fn climb(mut s: zlo.State, i: u64) {
+    if s.l.reduced || s.fixture { s.chat.talks[i].feed.to_end(); return }
+    s.chat.talks[i].climb = .Some((s.now_ns, s.now_ns))
+    s.chat.talks[i].feed.stick = false
+    let no = s.chat.talks[i].no
+    s.later("chat-glide-$no", GLIDE_MS, .Chat(.At { no, say: .Read(.Glide) }))
+}
+
+/// The lines of a menu the chat opens, and what picking one does.
+@derive(std.Eq, std.Show) pub enum Menu { Message { no: u64, key: str } }
+
+pub fn items(s: zlo.State, m: Menu) -> Vec<zlo.kit.Item> { match m { .Message { no, key } => zlo.chat.reading.items(s, no, key) } }
+pub fn picked(mut s: zlo.State, m: Menu, ix: u64) { match m { .Message { no, key } => zlo.chat.reading.picked(mut s, no, key, ix) } }
+
+/// One step of the glide.
+pub fn glide(mut s: zlo.State, i: u64) {
+    let .Some((from, last)) = s.chat.talks[i].climb else { return }
+    let dt = (s.now_ns.saturating_sub(last)).to_f64() / 1_000_000_000.0
+    let part = 1.0 - std.f64.exp(0.0 - dt / GLIDE_SECS)
+    if s.chat.talks[i].feed.glide(part.to_f32()) || s.now_ns.saturating_sub(from) > CLIMB_NS {
+        s.chat.talks[i].climb = .None
+        s.chat.talks[i].feed.to_end()
+        return
+    }
+    s.chat.talks[i].climb = .Some((from, s.now_ns))
+    let no = s.chat.talks[i].no
+    s.later("chat-glide-$no", GLIDE_MS, .Chat(.At { no, say: .Read(.Glide) }))
+}
+
+/// Runs on a worker; answers with messages.
+pub fn run(move job: Job, c: zlo.client.Client, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.client.Wire, zlo.host.Pipe, std.sys.Fs } {
     match move job {
-        .Load { turn, thread_id } => {
-            let page: Result<zlo.client.wire.TimelinePage, zlo.client.Failure> = try { .Ok(zlo.client.threads.timeline(c, thread_id, PAGE)?) } catch { f => .Err(f) }
-            let _ = zlo.crew.tell(msgs, wake, .Chat(.Loaded { turn, page }))
+        .Load { no, thread_id, asked, floor } => {
+            let page: Result<zlo.client.wire.TimelinePage, zlo.client.Failure> = try {
+                .Ok(if floor.is_empty() { zlo.client.threads.timeline(c, thread_id, PAGE)? } else { zlo.client.history.timeline_through(c, thread_id, floor)? })
+            } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Chat(.At { no, say: .Loaded { asked, floor, page } }))
         }
-        .Watch { turn, sub } => {
+        .Watch { no, sub } => {
             let end = zlo.client.thread_stream.watch(c, sub, cancel,
-                { status => zlo.crew.tell(msgs, wake, .Chat(.Status { turn, status })) },
-                { move frame => zlo.crew.tell(msgs, wake, .Chat(.Frame { turn, frame })) })
-            let _ = zlo.crew.tell(msgs, wake, .Chat(.Ended { turn, end }))
+                { status => zlo.crew.tell(msgs, wake, .Chat(.At { no, say: .Status { status } })) },
+                { move frame => zlo.crew.tell(msgs, wake, .Chat(.At { no, say: .Frame { frame } })) })
+            let _ = zlo.crew.tell(msgs, wake, .Chat(.At { no, say: .Ended { end } }))
         }
-        .Send { turn, thread_id, channel, pending, text } => {
-            let ack: Result<zlo.client.wire.SubmitAck, zlo.client.Failure> = try { .Ok(zlo.client.threads.send_message(c, channel, thread_id, text, [])?) } catch { f => .Err(f) }
-            let _ = zlo.crew.tell(msgs, wake, .Chat(.Sent { turn, pending, text, ack }))
+        .Do { no, thread_id, act } => {
+            if act is .WebThread { let _ = zlo.crew.tell(msgs, wake, .Chat(.At { no, say: .Web { url: zlo.client.auth.web_thread_url(c, thread_id) } })); return }
+            let of: Of = match act {
+                .Stop { .. } => .Stop, .Retry { .. } => .Retry
+                .Resolve { gate_ref, .. } => .Gate { gate_ref: gate_ref.clone() }
+                .Answer { gate_ref, .. } => .Question { gate_ref: gate_ref.clone() }
+                .WebThread => .Other
+            }
+            let why: Option<zlo.client.Failure> = try { ask(move act, thread_id, c)?; .None } catch { f => .Some(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Chat(.At { no, say: .Did { of, why } }))
         }
-        .Stop { turn, thread_id, run } => {
-            let why: Option<str> = try { zlo.client.threads.cancel_run(c, thread_id, run)?; .None } catch { zlo.client.Failure { message, .. } => .Some(message) }
-            let _ = zlo.crew.tell(msgs, wake, .Chat(.Stopped { turn, run, why }))
+        .Token { no, gate, token } => {
+            let why: Option<zlo.client.Failure> = try { zlo.client.auth.submit_token(c, gate, move token)?; .None } catch { f => .Some(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Chat(.At { no, say: .Did { of: .Gate { gate_ref: gate.gate_ref.clone() }, why } }))
+        }
+        .Work { no, thread_id, job } => zlo.chat.work.run(move job, no, thread_id, c, msgs, wake)
+        .Asks(j) => zlo.chat.asks.run(move j, c, msgs, wake)
+        .Look { paths } => {
+            let found: Vec<(str, bool)> = [(p.clone(), zlo.client.is_there(p)) for p in paths]
+            let _ = zlo.crew.tell(msgs, wake, .Chat(.Found { paths: found }))
+        }
+        .Fetch { no, id, source, dir, name } => {
+            let path: Result<str, str> = try {
+                let data = match source {
+                    .Attachment { thread_id, message_id, id: file } => zlo.client.threads.attachment_bytes(c, thread_id, message_id, file)?
+                    .Made { thread_id, path } => zlo.client.pages.thread_file_bytes(c, thread_id, path)?
+                }
+                .Ok(keep(dir, name, data)?)
+            } catch {
+                zlo.client.Failure { message, .. } => .Err(message)
+                std.sys.IoError { .. } => .Err("Couldn't save the file")
+            }
+            let _ = zlo.crew.tell(msgs, wake, .Chat(.At { no, say: .Fetched { id, path } }))
         }
     }
+}
+
+priv fn ask(move what: Act, thread_id: str, c: zlo.client.Client) needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    match move what {
+        .Stop { run } => zlo.client.threads.cancel_run(c, thread_id, run)?
+        .Retry { run } => zlo.client.threads.retry_run(c, thread_id, run)?
+        .Resolve { run, gate_ref, decision, feedback } => {
+            let at = zlo.client.threads.GateAt { thread_id: thread_id.clone(), run_id: run, gate_ref }
+            if feedback.is_empty() { zlo.client.threads.resolve_gate(c, at, decision)? } else { zlo.client.threads.resolve_gate_with_feedback(c, at, feedback)? }
+        }
+        .Answer { run, gate_ref, answer } => zlo.client.threads.answer_question(c, zlo.client.threads.GateAt { thread_id: thread_id.clone(), run_id: run, gate_ref }, move answer)?
+        .WebThread => {}
+    }
+}
+
+/// Writes a fetched file whole or not at all, and answers its path.
+priv fn keep(dir: str, name: str, data: Vec<u8>) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    zlo.prefs.make_folders(dir)?
+    let path = std.path.join(dir, name)
+    std.sys.Fs.write_atomic(path, data)?
+    path
 }

@@ -1,0 +1,58 @@
+/// A reply, read once per change of its text: its prose as Markdown, and between it the blocks
+/// only `zlo.rich` draws (charts, notes, diagrams, formulas).
+namespace zlo.chat.reply
+
+/// The fence tags drawn as more than code.
+const RICH: [str; 9] = ["visual", "facts", "compare", "steps", "size", "mermaid", "math", "latex", "tex"]
+
+pub enum Part { Prose(zlo.kit.Doc), Rich { lang: str, source: str } }
+
+pub struct Parsed {
+    /// The text this was read from: its row's revision, and how much of it showed.
+    pub rev: u64
+    pub shown: u64
+    pub parts: Vec<Part>
+}
+
+pub fn is_rich(lang: str) -> bool {
+    for t in RICH { if t == lang { return true } }
+    false
+}
+
+/// Whether a reply holds blocks only the chat can draw, for a surface that sets plain prose itself.
+pub fn holds_blocks(text: str) -> bool {
+    if text.contains("[!") { return true }
+    for t in RICH { if text.contains("```$t") { return true } }
+    false
+}
+
+/// Reads `text`; `known` turns the paths of a finished reply into links.
+pub fn read(text: str, streaming: bool, mut known: zlo.chat.links.Known) -> Vec<Part> {
+    let d = zlo.kit.Doc.read(if streaming { text.clone() } else { zlo.chat.links.link_paths(text, mut known) })
+    let any = false
+    for b in d.blocks { if b.kind is .Code { lang, .. } && is_rich(lang) && b.depth == 0 && b.quotes == 0 { any = true } }
+    if !any { return [.Prose(move d)] }
+    let zlo.kit.Doc { blocks, links } = move d
+    let out: Vec<Part> = []
+    let prose: Vec<zlo.kit.DocBlock> = []
+    for b in move blocks {
+        if b.kind is .Code { lang, text: source } && is_rich(lang) && b.depth == 0 && b.quotes == 0 {
+            if !prose.is_empty() { out.push(.Prose(zlo.kit.Doc { blocks: std.mem.take(mut prose), links: links.clone() })) }
+            out.push(.Rich { lang: lang.clone(), source: source.clone() })
+        } else { prose.push(move b) }
+    }
+    if !prose.is_empty() { out.push(.Prose(zlo.kit.Doc { blocks: move prose, links })) }
+    out
+}
+
+/// The blocks a reader counts, in the order they are drawn.
+pub fn passages(parts: [Part]) -> Vec<zlo.kit.Passage> {
+    let out: Vec<zlo.kit.Passage> = []
+    for p in parts {
+        match p {
+            .Prose(d) => out.append_move(d.pieces())
+            .Rich { source, .. } => out.push(zlo.kit.Passage { text: source.clone() })
+        }
+    }
+    out
+}

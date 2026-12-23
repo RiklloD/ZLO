@@ -38,7 +38,7 @@ fn answer(id: str, next: Option<str>) -> zlo.client.operator.RebornOperatorComma
 
 test "older lines join the log and a new filter starts it over" {
     provide { std.sys.Random.Fixed } {
-        let s = zlo.State.new(zlo.prefs.Prefs {}, zlo.client.thread_stream.StreamLane.new())
+        let s = zlo.State.new(zlo.prefs.Prefs {}, [zlo.client.thread_stream.StreamLane.new()])
         zlo.operator.logs.on(mut s, .Load { cursor: .None })
         zlo.operator.logs.on(mut s, .Read { turn: 1, older: false, got: .Ok(answer("a", .Some("c1"))) })
         zlo.operator.logs.on(mut s, .Load { cursor: .Some("c1") })
@@ -56,7 +56,7 @@ test "older lines join the log and a new filter starts it over" {
 
 test "a change during a read of the run is read after it, and the words of an ended stream are dropped" {
     provide { std.sys.Random.Fixed } {
-        let s = zlo.State.new(zlo.prefs.Prefs {}, zlo.client.thread_stream.StreamLane.new())
+        let s = zlo.State.new(zlo.prefs.Prefs {}, [zlo.client.thread_stream.StreamLane.new()])
         s.operator.inspector.thread = "t"
         zlo.operator.inspector.on(mut s, .Runs { thread: "t", got: .Ok([zlo.operator.inspector.Run { id: "r", at: .None }]) })
         let run = s.operator.inspector.run.clone()

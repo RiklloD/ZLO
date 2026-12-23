@@ -24,7 +24,7 @@ test "folders come first and names sort whatever their case" {
 
 test "a late listing of a folder that was left is dropped" {
     provide { std.sys.Random.Fixed } {
-        let s = zlo.State.new(zlo.prefs.Prefs {}, zlo.client.thread_stream.StreamLane.new())
+        let s = zlo.State.new(zlo.prefs.Prefs {}, [zlo.client.thread_stream.StreamLane.new()])
         s.files.started = true
         on(mut s, .Go { mount: .Workspace, path: "src" })
         on(mut s, .Listed { mount: .Workspace, path: "", got: .Ok([entry("old", .File)]) })

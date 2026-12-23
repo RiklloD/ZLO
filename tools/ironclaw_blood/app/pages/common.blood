@@ -165,7 +165,7 @@ pub fn notice(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, words: str, ink: ui.Colo
 /// `error` and `notice` under a key of the caller's, where a page has several.
 pub fn status_line(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, words: str, ink: ui.Color) {
     if words.is_empty() { return }
-    v.col(key, ui.Box { h: .Hug, pad: ui.Insets { bottom: 12.0 }, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v => zlo.kit.para(mut v, l, "t", words, l.sm().tint(ink)) }
+    v.col(key, ui.Box { h: .Hug, pad: ui.Insets { bottom: 12.0 }, style: v.style(ui.Style { fade_enter: !l.reduced, transition: l.arriving() }) }) { mut v => zlo.kit.para(mut v, l, "t", words, l.sm().tint(ink)) }
 }
 
 /// The button that reads the page again; it breathes while it does.

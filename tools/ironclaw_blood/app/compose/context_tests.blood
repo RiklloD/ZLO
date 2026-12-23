@@ -1,0 +1,33 @@
+namespace zlo.compose.context_tests
+
+fn telemetry(used: Option<u64>, max: Option<u64>) -> Option<zlo.client.usage.ThreadTelemetry> { .Some(zlo.client.usage.ThreadTelemetry { thread_id: "t", context_used: used, context_max: max }) }
+
+test "the meter warns at eighty percent and flags a full window" {
+    assert zlo.compose.context.level(.None) == .Normal
+    assert zlo.compose.context.level(telemetry(.Some(79), .Some(100))) == .Normal
+    assert zlo.compose.context.level(telemetry(.Some(80), .Some(100))) == .Warning
+    assert zlo.compose.context.level(telemetry(.Some(100), .Some(100))) == .Exceeded
+    // No window known (an old gateway): the fill alone, never a warning.
+    assert zlo.compose.context.level(telemetry(.Some(10_000_000), .None)) == .Normal
+}
+
+test "estimates and exact totals are told apart" {
+    assert zlo.compose.context.source(.Provider).contains("exact")
+    assert zlo.compose.context.source(.Estimated).starts_with("Estimated")
+    assert zlo.compose.context.owner(.Mcp { name: "notion" }) == "MCP · notion"
+}
+
+test "the bar splits by share and keeps tiny parts visible" {
+    let report = std.json.decode<zlo.client.usage.ThreadContextReport>(r#"{"threadId":"t","runtimeId":"r","used":1000,"max":2000,"level":"normal","source":"provider","categories":[{"category":"system_prompt","tokens":750},{"category":"user_messages","tokens":249},{"category":"attachments","tokens":1}],"toolOwners":[],"compactPrompt":null,"autoCompacts":true,"updatedAt":null}"#)?
+    let s = zlo.compose.context.segments(report, 100.0)
+    assert s[0] == (.SystemPrompt, 75.0)
+    assert std.f32.abs(s[1].1 - 24.9) < 0.01
+    assert s[2] == (.Attachments, 2.0)
+}
+
+test "token counts read short" {
+    assert zlo.compose.context.tokens(512) == "512"
+    assert zlo.compose.context.tokens(51_200) == "51.2k"
+    assert zlo.compose.context.tokens(1_000_000) == "1M"
+    assert zlo.compose.context.tokens(2_000) == "2k"
+}

@@ -1,0 +1,371 @@
+/// What a thread is meant to achieve. `/goal <objective>` sets it, `/goal clear` clears it and a
+/// bare `/goal` opens the editor above the composer.
+///
+/// A goal may carry a check: `/goal <objective> --check "<cmd>"` (with `--attempts N` and
+/// `--timeout SECS`; `/goal --check "<cmd>"` changes only the check, `/goal --check off` removes
+/// it). The engine runs it after every finished turn. The strip at the end of the whole
+/// conversation says where it stands and offers "Run check now", "Stop retrying" and an editor
+/// for the command.
+namespace zlo.compose.goals
+
+pub struct Goals {
+    pub goal: Option<zlo.client.inbox.GoalRecord> = .None
+    /// The words being edited: the objective, or with `check` the check's command.
+    pub editor: Option<Writing> = .None
+    read_once: bool = false
+    reading: bool = false
+}
+
+@derive(Eq) pub struct Writing { pub text: str, pub check: bool }
+
+/// The check can still change by itself: a turn ends, a run finishes.
+priv fn Goals.can_move(g: Goals) -> bool {
+    let .Some(goal) = g.goal else { return false }
+    goal.status is .Known(.Active) && goal.check is .Some(c) && c.status is .Known(.NotRun | .Pending | .Running | .Failed)
+}
+
+/// A check is queued or running: worth asking for again and again.
+fn in_flight(s: zlo.State, thread: str) -> bool {
+    let .Some(i) = zlo.compose.at(s, thread) else { return false }
+    s.compose.boxes[i].goals.goal is .Some(g) && g.check is .Some(c) && c.status is .Known(.Pending | .Running)
+}
+
+/// Whether the whole conversation of `thread` ends with its goal.
+fn shown(s: zlo.State, thread: str) -> bool {
+    let .Some(i) = zlo.compose.at(s, thread) else { return false }
+    s.compose.boxes[i].goals.goal.is_some() && s.compose.boxes[i].goals.editor.is_none()
+}
+
+// ── the command ──────────────────────────────────────────────────────────
+
+/// What a `/goal` line asks for.
+@derive(std.Eq, std.Show) pub enum Command {
+    Edit
+    Clear
+    Set { objective: str }
+    /// Sets the check, and the objective when one is given.
+    SetChecked { objective: Option<str>, check: zlo.client.inbox.GoalCheckSpec }
+    ClearCheck
+    /// A malformed `--check`, and why.
+    Invalid { why: str }
+}
+
+priv fn space(b: u8) -> bool { b == ' ' || b == '\t' || b == '\n' || b == '\r' }
+
+/// What `text` asks for when it is a `/goal` command.
+fn command(text: str) -> Option<Command> {
+    let rest = text.trim().strip_prefix("/goal") ?? return .None
+    if !rest.is_empty() && !space(rest.byte(0)) { return .None }
+    rest = rest.trim()
+    if split_flag(rest, "--check") is .Some((before, args)) {
+        let objective = (before.strip_prefix("set ") ?? before).trim()
+        let given: Option<str> = if objective.is_empty() { .None } else { .Some(objective) }
+        if args.trim() == "off" && given.is_none() { return .Some(.ClearCheck) }
+        return .Some(match parse_check(args) { .Ok(check) => .SetChecked { objective: given, check }, .Err(why) => .Invalid { why } })
+    }
+    if rest.is_empty() { return .Some(.Edit) }
+    if rest == "clear" || rest == "off" { return .Some(.Clear) }
+    .Some(.Set { objective: (rest.strip_prefix("set ") ?? rest).clone() })
+}
+
+/// `text` before and after the word `flag`.
+priv fn split_flag(text: str, flag: str) -> Option<(str, str)> {
+    let from: u64 = 0
+    while from + flag.len() <= text.len() {
+        let at = from + (text[from..].find(flag) ?? return .None)
+        let end = at + flag.len()
+        if (at == 0 || space(text.byte(at - 1))) && (end == text.len() || space(text.byte(end))) { return .Some((text[..at].clone(), text[end..].clone())) }
+        from = end
+    }
+    .None
+}
+
+/// `"<cmd>" [--attempts N] [--timeout SECS]`; an unquoted command runs to the first option.
+priv fn parse_check(args: str) -> Result<zlo.client.inbox.GoalCheckSpec, str> {
+    let all = args.trim_start()
+    let command = ""
+    let rest = ""
+    if all.starts_with("\"") || all.starts_with("'") {
+        let quote = all[..1].clone()
+        let end = all[1..].find(quote) ?? return .Err("--check: missing closing $quote")
+        command = all[1..end + 1].trim()
+        rest = all[end + 2..].clone()
+    } else {
+        let end = all.len()
+        for flag in [" --attempts", " --timeout"] { end = std.num.min<u64>(end, all.find(flag) ?? end) }
+        command = all[..end].trim()
+        rest = all[end..].clone()
+    }
+    if command.is_empty() { return .Err("--check needs a command, e.g. /goal tests pass --check \"cargo test\"") }
+    let spec = zlo.client.inbox.GoalCheckSpec { command }
+    let words = [w.clone() for w in std.text.split_whitespace(rest)]
+    let i: u64 = 0
+    while i < words.len() {
+        if i + 1 >= words.len() { return .Err("${words[i]}: expected a value") }
+        let (flag, value) = (words[i].clone(), words[i + 1].clone())
+        let digits = value.clone()
+        while digits.ends_with("s") { digits = digits[..digits.len() - 1].clone() }
+        let n = std.num.parse_u64(digits) ?? return .Err("$flag: $value is not a number")
+        if flag == "--attempts" {
+            if n > 4_294_967_295 { return .Err("$flag: $value is not a number") }
+            spec.max_attempts = .Some(n.to_u32())
+        } else if flag == "--timeout" { spec.timeout_secs = .Some(n) } else { return .Err("unknown option $flag") }
+        i += 2
+    }
+    .Ok(spec)
+}
+
+// ── reading and changing it ──────────────────────────────────────────────
+
+pub enum Msg {
+    Read { thread: str, turn: u64, got: Result<zlo.client.inbox.ThreadGoalResponse, zlo.client.Failure> }
+    Changed { thread: str, turn: u64, got: Result<zlo.client.inbox.ThreadGoalResponse, zlo.client.Failure> }
+    Edit { thread: str, check: bool }
+    Type { thread: str, text: str }
+    Save { thread: str }
+    Cancel { thread: str }
+    Mark { thread: str, done: bool }
+    Clear { thread: str }
+    /// `revision` is the check that was on screen when it was pressed: that one is approved, not
+    /// whatever is there when the press lands.
+    Check { thread: str, action: zlo.client.inbox.GoalCheckAction, revision: u64 }
+}
+
+pub enum Job {
+    Read { thread: str, turn: u64 }
+    Set { thread: str, turn: u64, objective: Option<str>, status: Option<zlo.client.inbox.GoalStatus> }
+    SetCheck { thread: str, turn: u64, objective: Option<str>, check: Option<zlo.client.inbox.GoalCheckSpec> }
+    Check { thread: str, turn: u64, action: zlo.client.inbox.GoalCheckAction, revision: u64 }
+}
+
+/// Reads the goal once for each opened thread, and again while its check can still move.
+fn load(mut s: zlo.State, thread: str) {
+    let .Some(i) = zlo.compose.at(s, thread) else { return }
+    let g = s.compose.boxes[i].goals
+    if g.reading || g.read_once && !g.can_move() { return }
+    s.compose.boxes[i].goals.read_once = true
+    s.compose.boxes[i].goals.reading = true
+    s.run("", .Compose(.Goals(.Read { thread: thread.clone(), turn: s.compose.boxes[i].turn })))
+}
+
+priv fn ask(mut s: zlo.State, thread: str, make: |u64| -> Job) { if zlo.compose.at(s, thread) is .Some(i) { s.run("", .Compose(.Goals(make(s.compose.boxes[i].turn)))) } }
+
+priv fn set(mut s: zlo.State, thread: str, objective: Option<str>, status: Option<zlo.client.inbox.GoalStatus>) { ask(mut s, thread, { turn => .Set { thread: thread.clone(), turn, objective: objective.clone(), status } }) }
+
+priv fn set_check(mut s: zlo.State, thread: str, objective: Option<str>, check: Option<zlo.client.inbox.GoalCheckSpec>) { ask(mut s, thread, { turn => .SetCheck { thread: thread.clone(), turn, objective: objective.clone(), check: check.clone() } }) }
+
+/// Does what a `/goal` line from the composer says. A malformed one stays there to be fixed.
+fn obey(mut s: zlo.State, thread: str, what: Command) {
+    if what is .Invalid { why } { zlo.compose.set_error(mut s, thread, why); return }
+    zlo.compose.set_draft(mut s, thread, "")
+    zlo.compose.set_error(mut s, thread, "")
+    match what {
+        .Edit => edit(mut s, thread, false)
+        .Clear => set(mut s, thread, .None, .None)
+        .Set { objective } => set(mut s, thread, .Some(objective.clone()), .None)
+        .SetChecked { objective, check } => set_check(mut s, thread, objective, .Some(check.clone()))
+        .ClearCheck => set_check(mut s, thread, .None, .None)
+        .Invalid { .. } => {}
+    }
+}
+
+/// Opens the editor on the objective, or on the check's command.
+priv fn edit(mut s: zlo.State, thread: str, check: bool) {
+    let .Some(i) = zlo.compose.at(s, thread) else { return }
+    let text = ""
+    if s.compose.boxes[i].goals.goal is .Some(g) { text = if !check { g.objective.clone() } else if g.check is .Some(c) { c.command.clone() } else { "" } }
+    s.compose.boxes[i].goals.editor = .Some(Writing { text, check })
+    s.compose.boxes[i].goal_keys = true
+    show(mut s, thread)
+}
+
+/// Enter in the editor. An empty command removes the check; one that changed keeps its attempts
+/// and its timeout.
+priv fn save(mut s: zlo.State, thread: str) {
+    let .Some(i) = zlo.compose.at(s, thread) else { return }
+    let .Some(e) = s.compose.boxes[i].goals.editor else { return }
+    let (text, check) = (e.text.trim(), e.check)
+    if !check { if !text.is_empty() { set(mut s, thread, .Some(text), .None) }; return }
+    let spec: Option<zlo.client.inbox.GoalCheckSpec> = .None
+    if !text.is_empty() {
+        let new = zlo.client.inbox.GoalCheckSpec { command: text }
+        if s.compose.boxes[i].goals.goal is .Some(g) && g.check is .Some(c) { new.max_attempts = .Some(c.max_attempts); new.timeout_secs = .Some(c.timeout_secs) }
+        spec = .Some(new)
+    }
+    set_check(mut s, thread, .None, spec)
+}
+
+/// The conversation's last row comes, goes or changes with the goal.
+priv fn show(mut s: zlo.State, thread: str) {
+    let .Some(n) = zlo.chat.find(s, thread) else { return }
+    zlo.chat.refold(mut s, n)
+    zlo.chat.work.ensure_poll(mut s, n)
+}
+
+fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Read { thread, turn, got } => {
+            let .Some(i) = zlo.compose.at_turn(s, thread, turn) else { return }
+            s.compose.boxes[i].goals.reading = false
+            // An engine without goals and a thread it has not seen both mean: no goal.
+            if move got is .Ok(g) { s.compose.boxes[i].goals.goal = g.goal.clone() }
+            show(mut s, thread)
+        }
+        .Changed { thread, turn, got } => {
+            let .Some(i) = zlo.compose.at_turn(s, thread, turn) else { return }
+            match move got {
+                .Ok(g) => { s.compose.boxes[i].goals.goal = g.goal.clone(); s.compose.boxes[i].goals.editor = .None }
+                .Err(f) => zlo.compose.set_error(mut s, thread, f.message)
+            }
+            show(mut s, thread)
+        }
+        .Edit { thread, check } => edit(mut s, thread, check)
+        .Type { thread, text } => if zlo.compose.at(s, thread) is .Some(i) && s.compose.boxes[i].goals.editor is .Some(e) { s.compose.boxes[i].goals.editor = .Some(Writing { text, check: e.check }) }
+        .Save { thread } => save(mut s, thread)
+        .Cancel { thread } => { if zlo.compose.at(s, thread) is .Some(i) { s.compose.boxes[i].goals.editor = .None }; show(mut s, thread); zlo.compose.focus(mut s, thread) }
+        .Mark { thread, done } => set(mut s, thread, .None, .Some(if done { .Done } else { .Active }))
+        .Clear { thread } => set(mut s, thread, .None, .None)
+        .Check { thread, action, revision } => ask(mut s, thread, { turn => .Check { thread: thread.clone(), turn, action, revision } })
+    }
+}
+
+fn run(move job: Job, c: zlo.client.Client) -> Msg needs { zlo.client.Wire } {
+    match move job {
+        .Read { thread, turn } => {
+            let got: Result<zlo.client.inbox.ThreadGoalResponse, zlo.client.Failure> = try { .Ok(zlo.client.inbox.thread_goal(c, thread)?) } catch { f => .Err(f) }
+            .Read { thread, turn, got }
+        }
+        .Set { thread, turn, objective, status } => {
+            let got: Result<zlo.client.inbox.ThreadGoalResponse, zlo.client.Failure> = try { .Ok(zlo.client.inbox.set_thread_goal(c, thread, objective, status)?) } catch { f => .Err(f) }
+            .Changed { thread, turn, got }
+        }
+        .SetCheck { thread, turn, objective, check } => {
+            let got: Result<zlo.client.inbox.ThreadGoalResponse, zlo.client.Failure> = try { .Ok(zlo.client.inbox.set_thread_goal_check(c, thread, objective, check)?) } catch { f => .Err(f) }
+            .Changed { thread, turn, got }
+        }
+        .Check { thread, turn, action, revision } => {
+            let got: Result<zlo.client.inbox.ThreadGoalResponse, zlo.client.Failure> = try { .Ok(zlo.client.inbox.goal_check_action(c, thread, action, revision)?) } catch { f => .Err(f) }
+            .Changed { thread, turn, got }
+        }
+    }
+}
+
+// ── how it is drawn ──────────────────────────────────────────────────────
+
+/// What the strip calls the goal. It is pursued only while something runs, or while a check is
+/// still to say whether it is met.
+fn title(goal: zlo.client.inbox.GoalRecord, running: bool) -> str {
+    let passed = goal.check is .Some(c) && c.status is .Known(.Passed)
+    match goal.status.known() ?? .Active {
+        .Active => if running || goal.check.is_some() { "Pursuing goal" } else { "Goal" }
+        .Paused => "Goal paused"
+        .Done => if passed { "Goal met" } else { "Goal complete" }
+    }
+}
+
+/// Where a check stands: the words, a sign before them, and how loud they are.
+fn chip(c: zlo.client.inbox.GoalCheckRecord) -> (str, str, zlo.kit.plain.Tone) {
+    let (n, max) = (c.attempts, c.max_attempts)
+    match c.status.known() ?? .NotRun {
+        .NotRun => ("Check not run", "", .Quiet)
+        .Pending => ("Check queued", "", .Quiet)
+        .AwaitingApproval => ("Check needs approval", zlo.kit.glyphs.CIRCLE_ALERT, .Warn)
+        .Running => ("Checking…", "", .Quiet)
+        .Passed => ("Check passed", zlo.kit.glyphs.CIRCLE_CHECK, .Good)
+        .Failed => ("Check failed $n/$max", zlo.kit.glyphs.CIRCLE_X, .Warn)
+        .NeedsYou => (if n >= max { "Needs you · failed $n/$max" } else { "Needs you" }, zlo.kit.glyphs.CIRCLE_ALERT, .Warn)
+        .Stopped => ("Retries stopped", "", .Quiet)
+    }
+}
+
+/// The last line a failed run left, after its command.
+priv fn tail(c: zlo.client.inbox.GoalCheckRecord) -> str {
+    if !(c.status is .Known(.Failed | .NeedsYou)) { return "" }
+    let last = ""
+    for line in (c.output_tail ?? "").split("\n") { if !line.trim().is_empty() { last = line.trim() } }
+    if last.is_empty() { "" } else { "`${c.command}` → $last" }
+}
+
+priv fn say(move m: Msg) -> zlo.Msg { .Compose(.Goals(move m)) }
+
+/// The editor, above the composer while it is open.
+fn editor(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box) {
+    let .Some(e) = b.goals.editor else { return }
+    let l = s.l
+    let thread = b.thread
+    v.stack("goal-editor", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.rect("under", ui.Box { w: .Fill, h: .Fill })
+        v.describe(0, name_of(thread))
+        v.row("in", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            zlo.kit.icon(mut v, "i", if e.check { zlo.kit.glyphs.SQUARE_TERMINAL } else { zlo.kit.glyphs.TARGET }, 12.0, l.p.muted)
+            let hint = if e.check { "Command that verifies the goal, e.g. cargo test (empty removes the check)" } else { "What should this thread achieve?" }
+            zlo.kit.plain.input(mut v, l, "goal-input", zlo.kit.plain.Input { hint, on: .Some(l.p.bg) }, e.text, .Some(say(.Save { thread: thread.clone() })), { move text => say(.Type { thread: thread.clone(), text }) }, .Some(say(.Cancel { thread: thread.clone() })))
+            zlo.kit.plain.button(mut v, l, "cancel", zlo.kit.plain.Push { small: true, ..zlo.kit.plain.Push.new("Cancel", .Ghost) }, say(.Cancel { thread: thread.clone() }))
+        }
+    }
+}
+
+/// How the open editor is found again on screen, and its field in it.
+fn name_of(thread: str) -> str { "goal:$thread" }
+fn field_id(row: ui.Id) -> ui.Id { row.child("in").child("goal-input").child("in") }
+/// The goal at the end of the whole conversation, `w` wide on `on`: a target, how it stands and
+/// the objective on one line, with what can be done with it under the pointer. A narrow pane sets
+/// where the check stands on a line of its own.
+pub fn strip(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32, on: ui.Color) {
+    let .Some(i) = zlo.compose.at(s, thread) else { return }
+    if s.compose.boxes[i].goals.editor.is_some() { return }
+    let .Some(goal) = s.compose.boxes[i].goals.goal else { return }
+    let l = s.l
+    let p = l.p
+    let name = title(goal, zlo.compose.running(s, thread).is_some())
+    let passed = goal.check is .Some(c) && c.status is .Known(.Passed)
+    let slim = w < 420.0
+    // Even, so it stands on whole pixels in its row.
+    let small = zlo.kit.Type { line: 18.0, ..l.xs() }
+    let lit = v.hover_within(v.scope_id().child("goal"))
+    v.stack("goal", ui.Box { w: .Fixed { pt: w }, h: .Hug }) { mut v =>
+        v.rect("under", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fill, h: .Fill })
+        v.on_input { move _ => .Pass }
+        let stands = if goal.check is .Some(c) { ", check `${c.command}`: ${chip(c).0}" } else { "" }
+        v.describe(0, "$name: ${goal.objective}$stands")
+        v.col("all", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            v.row("line", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 4.0, align: .Center }) { mut v =>
+                v.row("sign", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fill, align: .Center, justify: .Center }) { mut v => zlo.kit.icon(mut v, "i", zlo.kit.glyphs.TARGET, 12.0, if passed { p.success } else { p.muted }) }
+                zlo.kit.line(mut v, l, "title", name, small.medium().tint(if passed { p.success } else { p.text }))
+                zlo.kit.line_fill(mut v, l, "objective", goal.objective, small)
+                if !slim { if goal.check is .Some(c) { standing(mut v, l, c) } }
+                // Its room is kept, so nothing moves when the pointer comes.
+                v.row("acts", ui.Box { style: v.style(ui.Style { opacity: if lit { 1.0 } else { 0.0 } }), w: .Hug, h: .Hug, gap: 1.0, align: .Center }) { mut v => acts(mut v, l, goal, thread, on) }
+            }
+            if goal.check is .Some(c) {
+                if slim { v.row("under-line", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 28.0 } }) { mut v => standing(mut v, l, c) } }
+                let line = tail(c)
+                if !line.is_empty() { v.row("tail", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 28.0 } }) { mut v => zlo.kit.line_fill(mut v, l, "t", line, zlo.kit.Type { pt: 12.0, face: zlo.kit.MONO, ink: p.muted, line: 16.0 }) } }
+            }
+        }
+    }
+}
+
+priv fn standing(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, c: zlo.client.inbox.GoalCheckRecord) {
+    let (words, icon, tone) = chip(c)
+    let ink = tone.ink(l.p)
+    v.row("chip", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+        if c.status is .Known(.Running) { zlo.kit.spinner(mut v, "busy", 12.0, ink) }
+        if !icon.is_empty() { zlo.kit.icon(mut v, "i", icon, 12.0, ink) }
+        zlo.kit.line(mut v, l, "t", words, zlo.kit.Type { line: 18.0, ..l.xs().tint(ink) })
+    }
+}
+
+priv fn acts(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, goal: zlo.client.inbox.GoalRecord, thread: str, on: ui.Color) {
+    let done = goal.status is .Known(.Done)
+    if goal.check is .Some(c) {
+        if !(c.status is .Known(.Pending | .Running)) { act(mut v, l, on, "run", zlo.kit.glyphs.PLAY, "Run check now", .Check { thread: thread.clone(), action: .RunNow, revision: c.revision }) }
+        if !done && !(c.status is .Known(.Passed | .Running | .Stopped)) { act(mut v, l, on, "stop", zlo.kit.glyphs.SQUARE, "Stop retrying", .Check { thread: thread.clone(), action: .StopRetrying, revision: c.revision }) }
+    }
+    act(mut v, l, on, "check", zlo.kit.glyphs.SQUARE_TERMINAL, if goal.check.is_some() { "Edit check" } else { "Add a check" }, .Edit { thread: thread.clone(), check: true })
+    act(mut v, l, on, "edit", zlo.kit.glyphs.PENCIL, "Edit goal", .Edit { thread: thread.clone(), check: false })
+    act(mut v, l, on, "done", if done { zlo.kit.glyphs.UNDO_2 } else { zlo.kit.glyphs.CHECK }, if done { "Pursue again" } else { "Mark done" }, .Mark { thread: thread.clone(), done: !done })
+    act(mut v, l, on, "clear", zlo.kit.glyphs.CLOSE, "Clear goal", .Clear { thread: thread.clone() })
+}
+
+priv fn act(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, on: ui.Color, key: str, icon: str, label: str, move m: Msg) { zlo.kit.plain.button(mut v, l, key, zlo.kit.plain.Push { on: .Some(on), ..zlo.kit.plain.Push.glyph(label, icon, true) }, say(move m)) }

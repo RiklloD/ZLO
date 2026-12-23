@@ -4,7 +4,7 @@ namespace zlo.profiles
 
 /// The editor on "Work", as the pictures have it, over a gateway that is there.
 fn editing() -> zlo.State needs { std.sys.Random } {
-    let s = zlo.State.new(zlo.prefs.Prefs {}, zlo.client.thread_stream.StreamLane.new())
+    let s = zlo.State.new(zlo.prefs.Prefs {}, [zlo.client.thread_stream.StreamLane.new()])
     s.conn = .Ready
     zlo.scenes.profiles.editor(mut s)
     s.inbox.loaded = true
@@ -229,7 +229,7 @@ test "archive is ignored while a save is in flight" {
 /// (or was not touched) is still there after a save.
 test "a profile opened from its planet keeps what the form does not edit" {
     provide { std.sys.Random.Fixed } {
-        let s = zlo.State.new(zlo.prefs.Prefs {}, zlo.client.thread_stream.StreamLane.new())
+        let s = zlo.State.new(zlo.prefs.Prefs {}, [zlo.client.thread_stream.StreamLane.new()])
         s.conn = .Ready
         s.page = .Profiles
         let there = zlo.scenes.automations.profile("thesis", "Thesis")

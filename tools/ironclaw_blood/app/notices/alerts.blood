@@ -75,7 +75,7 @@ pub fn landed(mut s: zlo.State, computer: str, page: [zlo.client.pages.ProductNo
     let looking = s.window.active && s.page is .Mission && here
     for n in fresh {
         let thread = zlo.notices.thread_of(n)
-        if looking && thread is .Some(id) && id == s.chat.thread_id { continue }
+        if looking && thread is .Some(id) && id == s.chat.stage { continue }
         let named: Option<str> = if thread is .Some(id) && here { zlo.titles.get(s, id) } else { .None }
         post(mut s, computer, n, named)
     }

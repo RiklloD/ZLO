@@ -343,7 +343,7 @@ priv fn entry(s: zlo.State, mut v: ui.View<zlo.Msg>, e: Entry) {
     let key = "notice-${e.computer}-${e.item.id}"
     let over = v.hover_within(v.scope_id().child(key))
     // An archived row fades away and the rest glide up.
-    let moves = v.style(ui.Style { animate: !l.reduced, fade_enter: !l.reduced, fade_exit: !l.reduced })
+    let moves = v.style(ui.Style { animate: !l.reduced, fade_enter: !l.reduced, fade_exit: !l.reduced, transition: l.resorting() })
     v.col(key, ui.Box { style: moves, h: .Hug }) { mut v =>
         let r = zlo.kit.Row { label: if e.label.is_empty() { title.clone() } else { "${e.label}: $title" }, h: tall, pad: 12.0, gap: 12.0, on: .Some(p.bg) }
         zlo.kit.row(mut v, l, "row", r, .Notices(.Open { computer: e.computer.clone(), id: e.item.id.clone() })) { mut v =>

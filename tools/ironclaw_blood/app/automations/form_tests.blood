@@ -8,7 +8,7 @@ fn offer() -> zlo.client.schedules.ComputerUseReads {
     zlo.client.schedules.ComputerUseReads { engine: "cua-driver", reads: ["computer_use.cua-driver.get_window_state", "computer_use.cua-driver.screenshot"] }
 }
 
-fn state() -> zlo.State needs { std.sys.Random } { zlo.State.new(zlo.prefs.Prefs {}, zlo.client.thread_stream.StreamLane.new()) }
+fn state() -> zlo.State needs { std.sys.Random } { zlo.State.new(zlo.prefs.Prefs {}, [zlo.client.thread_stream.StreamLane.new()]) }
 
 /// Takes the open form out, lets `act` at it and puts it back.
 fn with(mut s: zlo.State, act: |mut Form| -> ()) {

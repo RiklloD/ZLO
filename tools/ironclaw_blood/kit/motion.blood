@@ -1,0 +1,41 @@
+/// How ZLO moves. The figures are knobs the person can turn while the app runs ("Tune motion",
+/// `zlo.tune`), so everything that moves asks `Look` for its spring.
+namespace zlo.kit
+
+@derive(Copy)
+pub struct Tune {
+    pub slide: f32 = 0.22
+    pub pill: f32 = 0.22
+    pub pill_bounce: f32 = 0.0
+    pub tab_slide: f32 = 0.14
+    pub resort: f32 = 0.26
+    pub roll: f32 = 0.3
+    pub reveal: f32 = 0.24
+    pub reveal_bounce: f32 = 0.0
+    pub pop: f32 = 0.22
+    pub pop_bounce: f32 = 0.06
+    pub banner: f32 = 0.24
+}
+
+fn moving(duration: f32, bounce: f32) -> ui.motion.Token {
+    let s = ui.motion.Spring { duration, bounce }
+    ui.motion.Token { enter: s, exit: s }
+}
+
+/// A toggled fill, or a mark sliding to what was picked.
+pub fn Look.slide(l: Look) -> ui.motion.Token { moving(l.tune.slide, 0.0) }
+/// The selection's pill between tabs or rows.
+pub fn Look.pill(l: Look) -> ui.motion.Token { moving(l.tune.pill, l.tune.pill_bounce) }
+/// A segmented control's knob.
+pub fn Look.tab_slide(l: Look) -> ui.motion.Token { moving(l.tune.tab_slide, 0.0) }
+/// A figure rolling to its new value.
+pub fn Look.roll(l: Look) -> ui.motion.Token { moving(l.tune.roll, 0.0) }
+/// The sidebar and the side panes opening and closing.
+pub fn Look.reveal(l: Look) -> ui.motion.Token { moving(l.tune.reveal, l.tune.reveal_bounce) }
+
+/// `Style.transition` of a row settling in its new place.
+pub fn Look.resorting(l: Look) -> ui.Transition { .Curve(moving(l.tune.resort, 0.0).enter) }
+/// Of a menu, popover or card arriving.
+pub fn Look.popping(l: Look) -> ui.Transition { .Curve(moving(l.tune.pop, l.tune.pop_bounce).enter) }
+/// Of a banner, a notice or an error line arriving.
+pub fn Look.arriving(l: Look) -> ui.Transition { .Curve(moving(l.tune.banner, 0.0).enter) }

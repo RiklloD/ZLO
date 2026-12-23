@@ -225,7 +225,7 @@ pub fn installed(mut s: zlo.State, runtime: str) {
     s.providers.error = ""
     s.providers.notice = if ready { "$name is installed and ready." } else { "$name is installed. Sign in to use it." }
     // Its sessions in a terminal were never read; the engine decides whether to do that now.
-    s.run("session-import-tick", .General(.Running(.Tick { trigger: .Launch })))
+    s.run("session-import-tick", .Link(.Import { launch: true }))
     zlo.providers.on(mut s, .Refresh)
 }
 

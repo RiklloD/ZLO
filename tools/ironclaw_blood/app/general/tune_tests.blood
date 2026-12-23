@@ -1,0 +1,70 @@
+namespace zlo.tune
+
+fn fresh() -> zlo.State needs { std.sys.Random } { zlo.State.new(zlo.prefs.Prefs { version: zlo.prefs.VERSION }, [zlo.client.thread_stream.StreamLane.new(), zlo.client.thread_stream.StreamLane.new()]) }
+
+test "a knob keeps to its steps and its range, and ZLO's own values are the kit's" {
+    assert (KNOBS[0].snapped(0.2149) - 0.21).abs() < 0.0001
+    assert KNOBS[0].snapped(9.0) == KNOBS[0].max && KNOBS[0].snapped(-1.0) == KNOBS[0].min
+    let all: Map<str, f32> = Map.new()
+    // A name of the Rune app's that nothing here reads: the values are worked out one by one.
+    all.insert("Press scale", 0.95)
+    let (own, usual) = (tune_of(all), zlo.kit.Tune {})
+    assert !differs(own.slide, usual.slide) && !differs(own.pill, usual.pill) && !differs(own.tab_slide, usual.tab_slide) && !differs(own.resort, usual.resort)
+    assert !differs(own.roll, usual.roll) && !differs(own.reveal, usual.reveal) && !differs(own.pop, usual.pop) && !differs(own.pop_bounce, usual.pop_bounce) && !differs(own.banner, usual.banner)
+    assert figure(0.25) == "0.25" && figure(1.0) == "1" && figure(0.3) == "0.3" && figure(0.0) == "0"
+}
+
+test "a dragged knob is felt at once, saved when let go, and undone in one step" {
+    provide { std.sys.Random.Fixed } {
+        let s = fresh()
+        s.prefs.tuning.insert("Press scale", 0.95)
+        on(mut s, .Press { i: 0, x: 100.0, y: 10.0 })
+        on(mut s, .Slide { x: 101.0, y: 10.0, wide: 280.0 })
+        assert !differs(s.l.tune.slide, 0.22)
+        on(mut s, .Slide { x: 240.0, y: 10.0, wide: 280.0 })
+        // Half the row is half the range: 0.22 + 0.275 on steps of a hundredth from 0.05.
+        assert (s.l.tune.slide - 0.5).abs() < 0.011
+        assert s.general.tune.undo.is_empty()
+        on(mut s, .Release { x: 240.0, wide: 280.0 })
+        assert s.general.tune.undo.len() == 1 && s.prefs.tuning.lookup("Selection slide") is .Some(_)
+        on(mut s, .Undo)
+        assert !differs(s.l.tune.slide, 0.22) && s.prefs.tuning.lookup("Selection slide") is .None
+        // What another app saved stays.
+        assert s.prefs.tuning.lookup("Press scale") is .Some(_)
+        // A press alone goes to where it was; one that is cancelled changes nothing.
+        on(mut s, .Press { i: 0, x: 280.0, y: 10.0 })
+        on(mut s, .Release { x: 280.0, wide: 280.0 })
+        assert (s.l.tune.slide - 0.6).abs() < 0.001
+        on(mut s, .Press { i: 1, x: 0.0, y: 10.0 })
+        on(mut s, .Slide { x: 200.0, y: 10.0, wide: 280.0 })
+        on(mut s, .LetGo)
+        assert !differs(s.l.tune.pill, 0.22)
+    }
+}
+
+test "the keys, the presets and reset work on the group shown" {
+    provide { std.sys.Random.Fixed } {
+        let s = fresh()
+        on(mut s, .Turn { back: true })
+        assert GROUPS[s.general.tune.group] == "Popovers"
+        on(mut s, .Step { down: false })
+        on(mut s, .Nudge { up: true, far: true })
+        assert (s.l.tune.banner - 0.34).abs() < 0.001
+        on(mut s, .Save)
+        on(mut s, .Nudge { up: false, far: false })
+        assert drifted(s.general.tune, s.prefs.tuning, 2)
+        // Reset goes to the preset first, then to ZLO's own values.
+        on(mut s, .Reset)
+        assert (s.l.tune.banner - 0.34).abs() < 0.001
+        on(mut s, .Reset)
+        assert !differs(s.l.tune.banner, 0.24) && s.prefs.tuning.is_empty()
+        on(mut s, .Preset { name: "Saved 1" })
+        assert (s.l.tune.banner - 0.34).abs() < 0.001
+        on(mut s, .Copy)
+        assert s.acts.any({ a => a is .Copy { text } && text == "Popover pop = 0.22\nPopover bounce = 0.06\nBanner reveal = 0.34" })
+        on(mut s, .Forget { name: "Saved 1" })
+        assert s.general.tune.saved.is_empty() && can_reset(s.general.tune, s.prefs.tuning, 2)
+        on(mut s, .Random)
+        for i in of_group(2) { let v = at(s.prefs.tuning, i); assert v >= KNOBS[i].min && v <= KNOBS[i].max }
+    }
+}

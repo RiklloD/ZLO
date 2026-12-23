@@ -1,0 +1,204 @@
+/// The panel of `zlo.tune`: a sheet over the running app, dragged by its header, in the tuning
+/// panel's own colours, so it reads as a tool beside the app and not as a part of it.
+namespace zlo.tune
+
+priv const W: f32 = 300.0
+priv const PAD: f32 = 10.0
+priv const HEAD: f32 = 36.0
+priv const ROW: f32 = 32.0
+/// From the window's edges, where it opens and how near it may be dragged.
+priv const MARGIN: f32 = 12.0
+
+@derive(Copy)
+struct Paint {
+    bg: ui.Color, inset: ui.Color, raised: ui.Color, ink: ui.Color, soft: ui.Color, faint: ui.Color
+    card: ui.Color, over: ui.Color, bar: ui.Color, bar_over: ui.Color, bar_held: ui.Color, handle: ui.Color, line: ui.Color, rule: ui.Color, shadow: f32
+}
+
+fn paint(light: bool) -> Paint {
+    if light {
+        return Paint {
+            bg: zlo.kit.rgb(0xffffff), inset: zlo.kit.rgb(0xebebee), raised: zlo.kit.rgb(0xffffff), ink: zlo.kit.rgb(0x1d1d1f), soft: zlo.kit.rgb(0x4a4a4d), faint: zlo.kit.rgb(0x86868b)
+            card: zlo.kit.rgb(0xf4f4f6), over: zlo.kit.rgb(0xe2e2e6), bar: zlo.kit.rgb(0xdcdce0), bar_over: zlo.kit.rgb(0xd2d2d7), bar_held: zlo.kit.rgb(0xc6c6cc), handle: zlo.kit.rgb(0x1d1d1f), line: zlo.kit.rgb(0xdedee3), rule: zlo.kit.rgb(0xe8e8ea), shadow: 0.16
+        }
+    }
+    Paint {
+        bg: zlo.kit.rgb(0x1d1d1f), inset: zlo.kit.rgb(0x161618), raised: zlo.kit.rgb(0x3c3c3e), ink: zlo.kit.rgb(0xfafafa), soft: zlo.kit.rgb(0xc4c4c6), faint: zlo.kit.rgb(0x8a8a8d)
+        card: zlo.kit.rgb(0x29292b), over: zlo.kit.rgb(0x313134), bar: zlo.kit.rgb(0x5a5a5c), bar_over: zlo.kit.rgb(0x626264), bar_held: zlo.kit.rgb(0x6e6e70), handle: zlo.kit.rgb(0xffffff), line: zlo.kit.rgb(0x2c2c2e), rule: zlo.kit.rgb(0x2e2e30), shadow: 0.45
+    }
+}
+
+fn say(pt: f32, face: u8, ink: ui.Color) -> zlo.kit.Type { zlo.kit.Type { pt, face, ink, line: 16.0, scales: false } }
+
+/// Its left edge in a window `w` wide until it is dragged.
+fn home(w: f32) -> f32 { w - W - MARGIN }
+
+fn tall(s: zlo.State) -> f32 { HEAD + 32.0 + 36.0 + of_group(s.general.tune.group).len().to_f32() * ROW + 42.0 }
+
+/// Its left top corner: where it was dragged to, kept inside the window.
+fn place(s: zlo.State) -> (f32, f32) {
+    let t = s.general.tune
+    let x = std.num.clamp<f32>(home(s.window.w) + t.dx, MARGIN, std.num.max<f32>(home(s.window.w), MARGIN))
+    (x, std.num.clamp<f32>(MARGIN + t.dy, MARGIN, std.num.max<f32>(s.window.h - tall(s) - MARGIN, MARGIN)))
+}
+
+fn send(move m: Msg) -> zlo.Msg { .General(.Tune(move m)) }
+
+/// The keys of the panel while something on it has the keyboard.
+fn typed(e: ui.InputEvent) -> ui.Reply<zlo.Msg> {
+    match e.kind {
+        .Focus => .Send(send(.Focus { on: true }))
+        .Blur => .Send(send(.Focus { on: false }))
+        .Key { key, .. } => {
+            if e.mods.cmd || e.mods.opt || e.mods.ctrl { return .Pass }
+            match key {
+                .Down => .Send(send(.Step { down: true }))
+                .Up => .Send(send(.Step { down: false }))
+                .Left => .Send(send(.Nudge { up: false, far: e.mods.shift }))
+                .Right => .Send(send(.Nudge { up: true, far: e.mods.shift }))
+                .Tab => .Send(send(.Turn { back: e.mods.shift }))
+                .Char { ch: '[' } => .Send(send(.Turn { back: true }))
+                .Char { ch: ']' } => .Send(send(.Turn { back: false }))
+                _ => .Pass
+            }
+        }
+        _ => .Pass
+    }
+}
+
+pub fn layer(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let t = s.general.tune
+    if !t.open { return }
+    let c = paint(s.l.p.light)
+    let (x, y) = place(s)
+    let l = s.l
+    v.key(.Escape, ui.Mods {}, send(.Close))
+    let over = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.col("tune", ui.Box { style: over, w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y } }) { mut v =>
+        let plate = v.style(ui.Style {
+            overlay: true, blocks_input: true, bg: .Some(c.bg), border_w: 1.0, border: .Some(c.line), radius: 12.0, corners: .Squircle, clip_children: true
+            shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: c.shadow, fade_enter: !l.reduced
+        })
+        v.col("panel", ui.Box { style: plate, w: .Fixed { pt: W }, h: .Hug }) { mut v =>
+            head(s, mut v, c)
+            v.col("body", ui.Box { h: .Hug, gap: 8.0, pad: ui.Insets { left: PAD, right: PAD, top: 4.0, bottom: PAD } }) { mut v =>
+                groups(s, mut v, c)
+                presets(s, mut v, c)
+                let card = v.style(ui.Style { bg: .Some(c.card), radius: 8.0, clip_children: true })
+                v.col("card", ui.Box { style: card, h: .Hug }) { mut v =>
+                    let own = of_group(t.group)
+                    for n in 0..own.len() {
+                        if n > 0 { v.rect("rule$n", ui.Box { style: v.style(ui.Style { bg: .Some(c.rule) }), h: .Fixed { pt: 1.0 } }) }
+                        knob(s, mut v, c, own[n], t.focused && n == t.cursor)
+                    }
+                }
+                let i = of_group(t.group)[t.cursor]
+                zlo.kit.para(mut v, l, "about", KNOBS[i].about, say(11.0, zlo.kit.SANS, c.faint))
+            }
+        }
+        v.on_input { move e => match e.kind { .Down { .. } => .Take, _ => typed(e) } }
+    }
+}
+
+fn tool(mut v: ui.View<zlo.Msg>, c: Paint, key: str, glyph: str, label: str, on: bool, move msg: Msg, w: f32 = 22.0, h: f32 = 22.0) {
+    v.stack(key, ui.Box.fixed(w, h)) { mut v =>
+        if on {
+            v.button_box("hit", label, .Fill, .Fill, v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(c.over), radius: 6.0, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() }), send(move msg))
+            zlo.kit.tip(mut v, label)
+        } else { let _ = move msg }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => zlo.kit.icon(mut v, "g", glyph, 14.0, if on { c.soft } else { c.soft.with_alpha(0.3) }) }
+        v.decorative()
+    }
+}
+
+fn head(s: zlo.State, mut v: ui.View<zlo.Msg>, c: Paint) {
+    let t = s.general.tune
+    v.stack("head", ui.Box { h: .Fixed { pt: HEAD } }) { mut v =>
+        v.rect("grip", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fill, h: .Fill })
+        v.on_input { move e => match e.kind {
+            .Down { button: .Left, clicks } => .Send(send(if clicks >= 2 { .Home } else { .Grab { x: e.rect.x + e.x, y: e.rect.y + e.y } }))
+            .Move => if t.held is .Some(_) { .Send(send(.Drag { x: e.rect.x + e.x, y: e.rect.y + e.y })) } else { .Pass }
+            .Up { .. } | .Cancel => if t.held is .Some(_) { .Send(send(.Drop)) } else { .Pass }
+            _ => typed(e)
+        } }
+        v.row("tools", ui.Box { w: .Fill, h: .Fill, gap: 2.0, align: .Center, pad: ui.Insets { left: 12.0, right: PAD, top: PAD, bottom: 4.0 } }) { mut v =>
+            zlo.kit.line(mut v, s.l, "title", "Knobs", say(13.0, zlo.kit.SANS_SEMIBOLD, c.ink))
+            zlo.kit.push(mut v, "gap")
+            tool(mut v, c, "random", zlo.kit.glyphs.SPARKLES, "Random", true, .Random)
+            tool(mut v, c, "reset", zlo.kit.glyphs.REFRESH_CW, "Reset", can_reset(t, s.prefs.tuning, t.group), .Reset)
+            tool(mut v, c, "undo", zlo.kit.glyphs.UNDO, "Undo", !t.undo.is_empty(), .Undo)
+            tool(mut v, c, "copy", zlo.kit.glyphs.COPY, "Copy values", true, .Copy)
+        }
+    }
+}
+
+/// The groups as tabs: there are three.
+fn groups(s: zlo.State, mut v: ui.View<zlo.Msg>, c: Paint) {
+    let t = s.general.tune
+    tray(mut v, c, "groups") { mut v =>
+        for i in 0..GROUPS.len() { chip(s, mut v, c, "g$i", GROUPS[i], i == t.group, can_reset(t, s.prefs.tuning, i), .Group { at: i }, "") }
+    }
+}
+
+fn presets(s: zlo.State, mut v: ui.View<zlo.Msg>, c: Paint) {
+    let t = s.general.tune
+    let g = t.group
+    let moved = drifted(t, s.prefs.tuning, g)
+    tray(mut v, c, "presets") { mut v =>
+        chip(s, mut v, c, "usual", "Default", t.active[g].is_empty(), t.active[g].is_empty() && moved, .Preset { name: "" }, "")
+        for x in t.saved { if x.group == g { chip(s, mut v, c, "p-${x.name}", x.name, t.active[g] == x.name, t.active[g] == x.name && moved, .Preset { name: x.name.clone() }, x.name) } }
+        tool(mut v, c, "save", zlo.kit.glyphs.PLUS, "Save preset", true, .Save, 28.0, 24.0)
+    }
+}
+
+@inline
+fn tray(mut v: ui.View<zlo.Msg>, c: Paint, key: str, body: |mut ui.View<zlo.Msg>| -> ()) {
+    v.row(key, ui.Box { style: v.style(ui.Style { bg: .Some(c.inset), radius: 8.0 }), h: .Hug, gap: 2.0, pad: ui.Insets.all(2.0) }) { mut v => body(mut v) }
+}
+
+/// `dot` says the values moved off it. `gone` is the saved preset a right click deletes.
+fn chip(s: zlo.State, mut v: ui.View<zlo.Msg>, c: Paint, key: str, label: str, on: bool, dot: bool, move msg: Msg, gone: str) {
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: 24.0 } }) { mut v =>
+        let bg = if on { c.raised } else { ui.Color.clear() }
+        v.button_box("hit", label, .Fill, .Fill, v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(if on { c.raised } else { c.over }), radius: 6.0, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() }), send(move msg))
+        if !gone.is_empty() { zlo.kit.tip(mut v, "Right-click to delete") }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 5.0, align: .Center, justify: .Center }) { mut v =>
+            zlo.kit.line(mut v, s.l, "t", label, say(12.0, zlo.kit.SANS_MEDIUM, if on { c.ink } else { c.soft }))
+            if dot { v.rect("dot", ui.Box { style: v.style(ui.Style { bg: .Some(c.faint), corners: .Circle }), w: .Fixed { pt: 4.0 }, h: .Fixed { pt: 4.0 } }) }
+        }
+        v.decorative()
+    }
+    if !gone.is_empty() { v.on_input { move e => if e.kind is .Down { button: .Right, .. } { .Send(send(.Forget { name: gone.clone() })) } else { .Pass } } }
+}
+
+/// One knob: its row is the slider, filled as far as the value reaches.
+fn knob(s: zlo.State, mut v: ui.View<zlo.Msg>, c: Paint, i: u64, keyed: bool) {
+    let t = s.general.tune
+    let k = KNOBS[i]
+    let value = at(s.prefs.tuning, i)
+    let key = "knob$i"
+    let over = v.hover_within(v.scope_id().child(key))
+    let held = t.hold is .Some(h) && h.knob == i
+    let wide = W - 2.0 * PAD
+    let full = (value - k.min) / (k.max - k.min) * wide
+    let st = v.style(ui.Style { bg: .Some(if keyed || held || over { c.over } else { c.card }) })
+    v.stack(key, ui.Box { style: st, h: .Fixed { pt: ROW } }) { mut v =>
+        v.row("bar", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.rect("fill", ui.Box { style: v.style(ui.Style { bg: .Some(if held { c.bar_held } else if over { c.bar_over } else { c.bar }) }), w: .Fixed { pt: std.num.max<f32>(full - 3.0, 0.0) }, h: .Fill })
+            if held || over { v.rect("handle", ui.Box { style: v.style(ui.Style { bg: .Some(c.handle), radius: 1.5, opacity: if held { 0.95 } else { 0.65 } }), w: .Fixed { pt: 3.0 }, h: .Fixed { pt: ROW - 12.0 } }) }
+        }
+        v.row("text", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(PAD, 0.0) }) { mut v =>
+            zlo.kit.line(mut v, s.l, "t", k.name, say(12.0, zlo.kit.SANS, c.soft))
+            zlo.kit.push(mut v, "gap")
+            zlo.kit.line(mut v, s.l, "v", std.text.fmt_f64_fixed_ties_even(value.to_f64(), 2), say(11.5, zlo.kit.SANS, if held || over || differs(value, k.usual) { c.ink } else { c.soft }))
+        }
+    }
+    v.on_input { move e => match e.kind {
+        .Down { button: .Left, .. } => .Send(send(.Press { i, x: e.x, y: e.y }))
+        .Down { button: .Right, .. } => .Send(send(.Usual { i }))
+        .Move => if held { .Send(send(.Slide { x: e.x, y: e.y, wide: e.rect.w })) } else { .Pass }
+        .Up { .. } => if held { .Send(send(.Release { x: e.x, wide: e.rect.w })) } else { .Pass }
+        .Cancel => if held { .Send(send(.LetGo)) } else { .Pass }
+        _ => typed(e)
+    } }
+}
