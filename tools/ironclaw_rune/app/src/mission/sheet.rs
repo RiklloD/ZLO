@@ -13,7 +13,8 @@
 use rune::{Cursor, El, Span, Tx, col, el, row, text};
 use rune_kit::Kit;
 use zlo_client::mission::{
-    CodeChange, MadeFile, MapProjectState, MapTaskState, MissionLedgerRow, SettledQuestion,
+    CodeChange, MadeFile, MapProjectState, MapTaskState, MissionLedgerRow, OutcomeSource,
+    SettledQuestion,
 };
 use zlo_client::orchestration::TaskStatus;
 use zlo_client::transcript::Row;
@@ -354,6 +355,9 @@ struct Facts {
     /// Why a long run may want a look.
     heat: Option<String>,
     outcome: Option<String>,
+    /// The same as somebody put it in words: said first where the answer
+    /// itself is long.
+    short: Option<String>,
     /// What the person answered when it asked them.
     decided: Vec<SettledQuestion>,
     goal: Option<String>,
@@ -376,9 +380,20 @@ fn past_facts(s: &State, past: &MissionLedgerRow) -> Facts {
         also: computer.iter().map(|name| format!("on {name}")).collect(),
         computer,
         outcome: past.outcome.as_deref().map(words::gist),
+        short: in_words(past.outcome.as_ref(), past.outcome_source),
         goal: past.goal_objective.clone(),
         ..Facts::default()
     }
+}
+
+/// An answer longer than this is worth a line before it.
+const LONG: usize = 500;
+
+/// What came of it, when it was put in words and is no excerpt of the answer.
+fn in_words(outcome: Option<&String>, source: Option<OutcomeSource>) -> Option<String> {
+    outcome
+        .filter(|_| source == Some(OutcomeSource::TaskModel))
+        .cloned()
 }
 
 fn facts(s: &State, sheet: &Sheet) -> Option<Facts> {
@@ -427,6 +442,7 @@ fn facts(s: &State, sheet: &Sheet) -> Option<Facts> {
             &project.outcome,
         ),
     };
+    let source = task.map_or(project.outcome_source, |t| t.outcome_source);
     let working = standing.sign == Sign::Working;
     Some(Facts {
         profile_id: profile.profile_id.clone(),
@@ -444,6 +460,7 @@ fn facts(s: &State, sheet: &Sheet) -> Option<Facts> {
             .as_deref()
             .map(words::gist)
             .filter(|x| !x.is_empty()),
+        short: in_words(outcome.as_ref(), source).filter(|_| !working),
         // A task's own is told with its project.
         decided: match task {
             Some(_) => Vec::new(),
@@ -699,6 +716,16 @@ fn brief(s: &State, f: &Facts, k: &Kit) -> El {
     }
     if let Some((key, said)) = answer {
         told = true;
+        let short = f.short.as_ref();
+        story = story.children(short.filter(|_| said.chars().count() > LONG).map(|short| {
+            text(short.trim().to_string())
+                .key("mc-sheet-short")
+                .font(optics::lead())
+                .color(p.text)
+                .w_full()
+                .wrap_anywhere()
+                .pb(6.)
+        }));
         story = story.child(
             el().key("mc-sheet-answer")
                 .w_full()

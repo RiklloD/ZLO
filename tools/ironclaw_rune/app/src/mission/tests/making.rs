@@ -2,7 +2,7 @@
 //! the result is shown, on the computer it is on, and nothing else is.
 
 use rune::Key;
-use zlo_client::mission::{MissionPresentAction, MissionPresentDirective};
+use zlo_client::mission::{MissionPresentAction, MissionPresentDirective, OutcomeSource};
 
 use super::super::desk::{Place, scenes};
 use super::super::{fixtures, live, made, sheet};
@@ -501,4 +501,31 @@ fn what_changed_in_the_code_is_a_press_away() {
     typed(&mut rt, " ");
     land(&mut rt);
     assert!(!shown(&rt, "mc-read") && rt.state.mission.selected != there);
+}
+
+/// A long report begins with what it comes to; a short one says it itself,
+/// and an excerpt of the answer would only say it twice.
+#[test]
+fn a_long_report_begins_with_what_it_comes_to() {
+    let says = |rt: &Runtime<State>| {
+        let all = rt.elements();
+        all.iter().any(|e| e.path.ends_with("mc-sheet-short"))
+    };
+    let mut rt = runtime(fixtures::sheet_long);
+    assert!(says(&rt));
+    rt.update(|s, _| {
+        for project in s
+            .mission
+            .store
+            .map
+            .profiles
+            .iter_mut()
+            .flat_map(|p| &mut p.projects)
+        {
+            project.outcome_source = Some(OutcomeSource::Excerpt);
+        }
+    });
+    rt.frame(TICK);
+    assert!(!says(&rt));
+    assert!(!says(&runtime(fixtures::sheet_result)));
 }
