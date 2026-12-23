@@ -527,7 +527,7 @@ pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
     let all = lines(s)
     let keys = [x.key() for x in all]
     s.mission.talk.feed.sync(keys)
-    if zlo.kit.find_named(scene, LIST) is .Some(at) { if s.mission.talk.feed.measure(scene, at.child("rows")) { changed = true } }
+    if zlo.kit.find_described(scene, LIST) is .Some(at) { if s.mission.talk.feed.measure(scene, at.child("rows")) { changed = true } }
     if s.mission.talk.held { return changed }
     let asked: Option<u64> = .None
     for i in 0..all.len() { if all[i] is .Said { .. } { asked = .Some(i) } }
@@ -570,9 +570,9 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, width: f32, tall: f32) {
     let hang = zlo.mission.nova.ACTION_PAD
     v.stack("mc-talk", ui.Box { w: .Fixed { pt: width + 2.0 * hang }, h: .Fixed { pt: h } }) { mut v =>
         v.col("mc-talk-scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            zlo.kit.named(mut v, LIST)
             zlo.kit.feed(mut v, "rows", s.mission.talk.feed) { mut v, i => if i < all.len() { line(s, mut v, all, i, width, hang) } }
         }
-        v.describe(0, LIST)
         v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(msg(.Scroll { dy })) } else { .Pass } }
         // The words fade out at the top, where there are more above them.
         if s.mission.talk.feed.thumb().0 > 0.0 {

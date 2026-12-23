@@ -151,13 +151,6 @@ fn result(mut s: zlo.State) {
         asked("Draft chapter 3 from the outline: related work first, then the method, with the three figures.")
         told("Chapter 3 is drafted.\n\n1. **Related work** covers 22 papers; 9 are cited.\n2. **Method** follows the outline, with the sampling step moved before the model.\n3. **Figures** 3.1 to 3.3 are in `figures/` and referenced in the text.\n\nThe draft is 4,100 words. Two citations need page numbers, marked `TODO`.")
     ])
-    let .Some(i) = zlo.chat.find(s, "thesis-ch3") else { return }
-    let tasks = [zlo.client.transcript.TaskView { task_id: "t$n", title: ["Outline", "Related work", "Figures"][n].clone(), status: .Known(.Completed), child_thread_id: .None, summary: .None, error: .None, parent_run_id: .Some("run-0"), progress: .None } for n in 0..3u64]
-    let _ = s.chat.talks[i].t.set_tasks(move tasks)
-    zlo.chat.refold(mut s, i)
-    // It came in while its sheet was open: nobody has moved since, so it is still new.
-    zlo.mission.set_map(mut s, zlo.scenes.data.day())
-    s.mission.rig.still()
 }
 
 /// Changes the chapter on the map.

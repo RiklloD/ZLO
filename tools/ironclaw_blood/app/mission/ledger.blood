@@ -332,7 +332,7 @@ pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
     if s.mission.ledger.open is .None { return false }
     let changed = false
     let near = false
-    if zlo.kit.find_named(scene, LIST) is .Some(at) {
+    if zlo.kit.find_described(scene, LIST) is .Some(at) {
         with(mut s) { mut x =>
             changed = x.feed.measure(scene, at.child("rows"))
             near = !x.lines.is_empty() && x.more() && !x.loading() && x.feed.below() < NEAR_END
@@ -386,9 +386,9 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Ledger, w: f32, tall: f32)
         } else {
             v.stack("mc-ledger-list", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 v.col("mc-ledger-scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    zlo.kit.named(mut v, LIST)
                     zlo.kit.feed(mut v, "rows", x.feed) { mut v, i => if i < x.lines.len() { line(s, mut v, x, x.lines[i], w, on) } }
                 }
-                v.describe(0, LIST)
                 v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(msg(.Scroll { dy })) } else { .Pass } }
                 // The rows fade where the list goes on.
                 if x.feed.thumb().0 > 0.0 {
@@ -444,9 +444,9 @@ priv fn search(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Ledger, w: f32, on: ui.
         v.row("in", ui.Box { w: .Fill, h: .Fill, gap: 9.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
             zlo.kit.icon(mut v, "sign", zlo.kit.glyphs.SEARCH, 15.0, p.faint)
             v.col("mc-ledger-search", ui.Box { w: .Fixed { pt: w - 48.0 }, h: .Hug }) { mut v =>
+                zlo.kit.named(mut v, SEARCH)
                 zlo.kit.editor(mut v, s.l, "field", x.query, zlo.kit.EditorLook { label: "Search settled work", placeholder: hint, width: w - 48.0, max_lines: 1, pt: 14.0, line_h: 20.0, on: .Some(fill), ghost: .Some(p.faint) }, false, { move say => msg(.Say(move say)) })
             }
-            v.describe(0, SEARCH)
         }
     }
 }

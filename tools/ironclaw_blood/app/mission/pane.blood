@@ -71,7 +71,7 @@ priv fn keys(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) {
     let has = scene.focused()
     let left = false
     for (name, wants) in [(zlo.mission.sheet.FIELD.clone(), s.mission.sheet.reply.focused), (zlo.mission.listen.FIELD.clone(), s.mission.bar.input.focused), (zlo.mission.ledger.SEARCH.clone(), zlo.mission.ledger.typing(s))] {
-        let .Some(at) = zlo.kit.find_named(scene, name) else { continue }
+        let .Some(at) = zlo.kit.find_described(scene, name) else { continue }
         let id = at.child("field")
         if wants && has != id {
             // One that never gets them (a window in the back) is not asked for ever.

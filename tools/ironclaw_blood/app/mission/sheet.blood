@@ -638,11 +638,11 @@ pub fn field(s: zlo.State, mut v: ui.View<zlo.Msg>, hint: str, w: f32, on: ui.Co
         v.button_box("room", "Message", .Fill, .Fill, v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), radius: 14.0, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() }), msg(.Focus))
         v.row("in", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .End, pad: ui.Insets { left: 14.0, top: 7.0, right: 7.0, bottom: 7.0 } }) { mut v =>
             v.col("mc-sheet-input", ui.Box { w: .Fixed { pt: w - 57.0 }, h: .Hug, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
+                zlo.kit.named(mut v, FIELD)
                 zlo.kit.editor(mut v, s.l, "field", s.mission.sheet.reply, zlo.kit.EditorLook {
                     label: "Message", placeholder: hint.clone(), width: w - 57.0, max_lines: FIELD_LINES, pt: FIELD_PT, line_h: FIELD_LINE, on: .Some(fill), ghost: .Some(p.faint)
                 }, false, { move say => msg(.Say(move say)) })
             }
-            v.describe(0, FIELD)
             v.stack("mc-sheet-send", ui.Box.fixed(28.0, 28.0)) { mut v =>
                 if ready { v.button_box("hit", "Send", .Fill, .Fill, v.style(ui.Style { bg: .Some(p.text), hover_bg: .Some(zlo.kit.mix(p.text, p.bg, 0.12)), pressed_bg: .Some(zlo.kit.mix(p.text, p.bg, 0.2)), corners: .Circle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() }), msg(.Send)) }
                 v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => zlo.kit.icon(mut v, "i", zlo.kit.glyphs.ARROW_UP, 16.0, if ready { p.bg } else { p.faint }) }

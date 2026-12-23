@@ -2,7 +2,6 @@
 /// press. The rules for what may be a default are the queue's (`queue.answers`).
 namespace zlo.mission.ask
 
-pub struct Part {}
 
 pub enum Msg {
     Take { answer: zlo.mission.queue.Answer }

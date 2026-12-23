@@ -129,11 +129,11 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, width: f32) {
     v.col("mc-listening", ui.Box { style: v.style(zlo.mission.nova.rise(s.l)), w: .Fixed { pt: width + 2.0 * hang }, h: .Hug, align: if column { .Start } else { .Center } }) { mut v =>
         if says_to(s, to) { to_line(s, mut v, to) }
         v.col("mc-bar-input", ui.Box { w: .Fixed { pt: width + hang }, h: .Hug, pad: ui.Insets { left: hang } }) { mut v =>
+            zlo.kit.named(mut v, FIELD)
             zlo.kit.editor(mut v, s.l, "field", s.mission.bar.input, zlo.kit.EditorLook {
                 label: "Message ${to.label()}", placeholder: hint(to), width, max_lines: set.most.to_u32(), pt: set.pt, line_h: line_h(set.pt), on: .Some(p.bg), ghost: .Some(p.faint), centered: !column
             }, false, { move say => msg(.Say(move say)) })
         }
-        v.describe(0, FIELD)
         keys(s, mut v, width)
     }
 }

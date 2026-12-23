@@ -58,7 +58,6 @@ pub struct Part {
     pub talk: zlo.mission.talk.Part = zlo.mission.talk.Part {}
     pub queue: zlo.mission.queue.Part = zlo.mission.queue.Part {}
     pub asking: zlo.mission.asking.Part = zlo.mission.asking.Part {}
-    pub ask: zlo.mission.ask.Part = zlo.mission.ask.Part {}
     pub round: zlo.mission.round.Part = zlo.mission.round.Part {}
     pub ledger: zlo.mission.ledger.Part = zlo.mission.ledger.Part {}
     pub reader: zlo.mission.reader.Part = zlo.mission.reader.Part {}
@@ -67,8 +66,6 @@ pub struct Part {
     pub held: zlo.mission.held.Part = zlo.mission.held.Part {}
     pub rest: zlo.mission.rest.Part = zlo.mission.rest.Part {}
     pub afar: zlo.mission.afar.Part = zlo.mission.afar.Part {}
-    pub made: zlo.mission.made.Part = zlo.mission.made.Part {}
-    pub changes: zlo.mission.changes.Part = zlo.mission.changes.Part {}
     pub setup: zlo.mission.setup.Part = zlo.mission.setup.Part {}
     pub pane: zlo.mission.pane.Part = zlo.mission.pane.Part {}
 }
