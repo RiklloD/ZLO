@@ -19,6 +19,11 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
             s.profiles.name = "Workshop"
             s.profiles.say(.Leaving(.List))
         }
+        "profiles-holds" => {
+            editor(mut s)
+            s.profiles.soul = zlo.kit.Editor.of("You look after the paperwork.")
+            holds(mut s, "work")
+        }
         "profile-soul-copy" => {
             editor(mut s)
             s.profiles.soul = zlo.kit.Editor.of("Be terse.")
@@ -29,6 +34,18 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
         _ => return false
     }
     true
+}
+
+/// What holds in the profile `id`.
+priv fn holds(mut s: zlo.State, id: str) {
+    let day: i64 = 86_400_000
+    let f = zlo.scenes.data.profile(id, id, 0, [])
+    f.holds = [
+        zlo.client.mission.HeldWord { id: "w-short", text: "Keep answers short, the reason after the point.", at: s.wall_ms - 21 * day, everywhere: true }
+        zlo.client.mission.HeldWord { id: "w-german", text: "Everything that goes out is in German, with “Sie”.", at: s.wall_ms - 9 * day }
+        zlo.client.mission.HeldWord { id: "decision-4", text: "The one in Rue du Lac", question: .Some("Which office should the lease be signed for?"), at: s.wall_ms - 3 * day }
+    ]
+    zlo.mission.live.lay_out(mut s, zlo.client.mission.MissionMap { revision: 0, profiles: [move f] })
 }
 
 priv fn menu(mut s: zlo.State, m: zlo.profiles.Menu, path: [str]) {

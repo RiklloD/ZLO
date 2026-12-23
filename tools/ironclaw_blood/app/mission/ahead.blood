@@ -75,19 +75,19 @@ pub fn next_of(s: zlo.State, profile_id: str) -> Option<Ahead> {
     .None
 }
 
-fn date(x: Ahead) -> std.time.Date { std.time.civil_from_days(std.num.clamp<i64>(x.day, std.time.CIVIL_MIN_DAY, std.time.CIVIL_MAX_DAY)) }
+pub fn Ahead.date(x: Ahead) -> std.time.Date { std.time.civil_from_days(std.num.clamp<i64>(x.day, std.time.CIVIL_MIN_DAY, std.time.CIVIL_MAX_DAY)) }
 
-fn weekday(x: Ahead) -> str { std.time.weekday_long(std.time.weekday(date(x))) }
+fn weekday(x: Ahead) -> str { std.time.weekday_long(std.time.weekday(x.date())) }
 
 /// "Today", "Tomorrow", "Thursday", "14 Jan".
 pub fn Ahead.when(x: Ahead) -> str {
-    let d = date(x)
+    let d = x.date()
     if x.days == 0 { "Today" } else if x.days == 1 { "Tomorrow" } else if x.days < 7 { weekday(x) } else { "${d.day.to_u64()} ${std.time.month_short(d.month)}" }
 }
 
 /// The same inside a sentence: "today", "on Thursday", "on 14 January".
 pub fn Ahead.told(x: Ahead) -> str {
-    let d = date(x)
+    let d = x.date()
     if x.days == 0 { "today" } else if x.days == 1 { "tomorrow" } else if x.days < 7 { "on ${weekday(x)}" } else { "on ${d.day.to_u64()} ${std.time.month_long(d.month)}" }
 }
 
@@ -110,7 +110,7 @@ pub fn drop_date(mut s: zlo.State, of: Ahead) {
     let dropped: Vec<Dropped> = []
     for id in of.ids {
         let on = zlo.mission.live.of_date(s, id)
-        dropped.push(Dropped { on: on.clone(), back: .Date { profile_id: of.profile_id.clone(), day: std.time.format_date(date(of)), what: of.what.clone(), thread_id: of.thread.clone() } })
+        dropped.push(Dropped { on: on.clone(), back: .Date { profile_id: of.profile_id.clone(), day: std.time.format_date(of.date()), what: of.what.clone(), thread_id: of.thread.clone() } })
         zlo.mission.live.send(mut s, .Kept { on, change: .Drop { id: id.clone() } })
     }
     for i in 0..s.mission.store.map.profiles.len() {

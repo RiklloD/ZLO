@@ -1,0 +1,55 @@
+/// What holds in a profile: listed once however many computers keep it, and taken back everywhere.
+namespace zlo.mission.holding
+
+fn word(id: str, text: str, question: Option<str>, at: i64) -> zlo.client.mission.HeldWord { zlo.client.mission.HeldWord { id: id.clone(), text: text.clone(), question: question.clone(), at } }
+
+/// The calm day with `words` holding in the Tech Club.
+fn with(move words: Vec<zlo.client.mission.HeldWord>) -> zlo.client.mission.MissionMap {
+    let map = zlo.mission.driving.calm()
+    for i in 0..map.profiles.len() { if map.profiles[i].profile_id == "club" { map.profiles[i].holds = words.clone() } }
+    map
+}
+
+fn sent(s: zlo.State) -> Vec<(str, zlo.client.mission.MissionKeepRequest)> {
+    let out: Vec<(str, zlo.client.mission.MissionKeepRequest)> = []
+    for r in s.mission.live.sent { if r is .Kept { on, change } { out.push((on.clone(), change.clone())) } }
+    out
+}
+
+test "a word two computers keep is one and goes from both" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.mission.driving.garden(zlo.mission.driving.calm())
+        let german = "The club's texts are in German."
+        zlo.mission.live.stand_in(mut s, "", "Mac", false, with([word("decision-3", "Blue", .Some("Which colour?"), 30), word("w1", german, .None, 10)]))
+        zlo.mission.live.stand_in(mut s, "fedora", "fedora", false, with([word("w9", german, .None, 11), word("w8", "No emoji.", .None, 20)]))
+        let .Some(both) = all(s, "club") else { assert false; return }
+        assert [x.text.clone() for x in both] == ["The club's texts are in German.", "No emoji.", "Blue"]
+        assert all(s, "nowhere") is .None
+
+        drop_word(mut s, both[0])
+        let gone = sent(s)
+        assert gone.len() == 2 && gone[0].0 == "" && gone[0].1 == zlo.client.mission.MissionKeepRequest.Drop { id: "w1" }
+        assert gone[1].0 == "fedora" && gone[1].1 == zlo.client.mission.MissionKeepRequest.Drop { id: "w9" }
+        assert all(s, "club") is .Some(left) && left.len() == 2
+
+        hold(mut s, "club", "Prices in francs.")
+        let kept = sent(s)
+        assert kept.len() == 4
+        for x in kept[2..] { assert x.1 == zlo.client.mission.MissionKeepRequest.Rule { profile_id: .Some("club"), text: "Prices in francs." } }
+    }
+}
+
+test "the profile's line keeps what it says, in one piece" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.mission.driving.garden(zlo.mission.driving.calm())
+        zlo.mission.live.stand_in(mut s, "", "Mac", false, with([]))
+        s.profiles.selected = .Some("club")
+        zlo.profiles.on(mut s, .Word { text: "  Prices \n in   francs. " })
+        zlo.profiles.on(mut s, .Hold)
+        assert sent(s).len() == 1 && sent(s)[0].1 == zlo.client.mission.MissionKeepRequest.Rule { profile_id: .Some("club"), text: "Prices in francs." }
+        assert s.profiles.word.is_empty()
+        // Nothing said, nothing kept.
+        zlo.profiles.on(mut s, .Hold)
+        assert sent(s).len() == 1
+    }
+}

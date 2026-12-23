@@ -1,5 +1,5 @@
-/// Routines: what runs by itself, in the order it will. Its time stands before its name, how often it
-/// runs and how it last went under it. Under the pointer that gives way to Run now and Pause.
+/// The calendar: the days the person has to keep, and what runs by itself, in the order they come. A
+/// routine's time stands before its name, how often it runs and how it last went under it. Under the pointer that gives way to Run now and Pause.
 namespace zlo.mission.desk.routines
 
 /// The column the times stand in.
@@ -209,39 +209,44 @@ fn missing(s: zlo.State) -> Vec<str> {
     out
 }
 
+const PARTS: [zlo.mission.desk.timetable.Part; 10] = [.Day(0), .Day(1), .Day(2), .Day(3), .Day(4), .Day(5), .Day(6), .Later, .Called, .Paused]
+
+fn part_of(x: zlo.mission.ahead.Ahead) -> zlo.mission.desk.timetable.Part { if x.days < 7 { .Day(x.days) } else { .Later } }
+
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let p = s.l.p
     let items = items(s)
+    let dates = zlo.mission.ahead.all(s)
     let lists = s.mission.desk.routines.lists
     let fleet = zlo.mission.desk.fleet.all(s)
     zlo.mission.desk.parts.scroll(s, mut v, "mc-routines-scroll", zlo.mission.desk.parts.APART) { mut v =>
-        if items.is_empty() {
+        if !dates.is_empty() && dates[0].days < 7 { zlo.mission.desk.parts.lead(s, mut v, "${dates[0].what} is ${dates[0].told()}") }
+        else if items.is_empty() && dates.is_empty() {
             if lists.is_empty() || lists.any({ l => !l.read && l.trouble is .None }) { zlo.mission.desk.parts.note(s, mut v, "reading", "Reading what is scheduled") }
-            else { zlo.mission.desk.parts.empty(s, mut v, "Nothing runs by itself yet", "Tell Nova what to do and when, like “every morning at 8, sum up my mail”.") }
+            else { zlo.mission.desk.parts.empty(s, mut v, "Nothing is planned yet", "Tell Nova a day to keep, like “the exam is on the 14th”, or what to do and when: “every morning at 8, sum up my mail”.") }
         } else {
             let next: Option<i64> = .None
             for x in items { if next is .None { next = x.next } }
-            zlo.mission.desk.parts.lead(s, mut v, if next is .Some(at) { "Next one ${zlo.mission.desk.timetable.until(s.zone, at, s.wall_ms)}" } else { "Nothing is due by itself" })
+            zlo.mission.desk.parts.lead(s, mut v, if next is .Some(at) { "Next one ${zlo.mission.desk.timetable.until(s.zone, at, s.wall_ms)}" } else if !dates.is_empty() { "Nothing this week" } else { "Nothing is due by itself" })
         }
-        let i: u64 = 0
-        while i < items.len() {
-            let part = zlo.mission.desk.timetable.part(s.zone, items[i], s.wall_ms)
-            let to = i
-            while to < items.len() && zlo.mission.desk.timetable.part(s.zone, items[to], s.wall_ms) == part { to += 1 }
+        for part in PARTS {
+            // A day of the person's own stands before what runs on it.
+            let own = dates.any({ x => part_of(x) == part })
+            if !own && !items.any({ x => zlo.mission.desk.timetable.part(s.zone, x, s.wall_ms) == part }) { continue }
             let title = zlo.mission.desk.timetable.title(s.zone, part, s.wall_ms)
-            let from = i
             v.col("mc-routines-$title", ui.Box { h: .Hug, gap: 3.0 }) { mut v =>
                 zlo.mission.desk.parts.heading(s, mut v, title, p.faint)
                 zlo.mission.desk.parts.rows(mut v) { mut v =>
-                    for k in from..to {
+                    for x in dates { if part_of(x) == part { zlo.mission.ahead.in_calendar(s, mut v, x, TIME_W) } }
+                    for x in items {
+                        if zlo.mission.desk.timetable.part(s.zone, x, s.wall_ms) != part { continue }
                         // Where it runs, when that is another computer.
                         let on = ""
-                        for m in fleet { if m.key == items[k].computer && !m.in_use { on = m.label.clone() } }
-                        line(s, mut v, items[k], on)
+                        for m in fleet { if m.key == x.computer && !m.in_use { on = m.label.clone() } }
+                        line(s, mut v, x, on)
                     }
                 }
             }
-            i = to
         }
         let gone = missing(s)
         for k in 0..gone.len() { zlo.mission.desk.parts.aside(s, mut v, "gone-$k", gone[k]) }

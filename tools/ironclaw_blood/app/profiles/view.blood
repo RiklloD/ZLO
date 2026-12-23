@@ -128,6 +128,8 @@ fn editor(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
         zlo.pages.setting_in(mut v, l, tight, "Section", zlo.client.os_words.mac_or("A tab in the New thread picker. Pick one, or type a new name and press Return.", "A tab in the New thread picker. Pick one, or type a new name and press Enter.")) { mut v => section(mut v, l, p) }
     }
 
+    holds(s, mut v)
+
     heading(mut v, l, "Model and access", "", 32.0)
     zlo.pages.rows(mut v, l, "access") { mut v =>
         zlo.pages.setting_in(mut v, l, tight, "Default model", "New threads on this profile start here.") { mut v => picker(s, mut v, .Model) }

@@ -28,7 +28,6 @@ pub struct Done {
     pub profile_id: str
     pub title: str
     pub said: str
-    pub broke: bool = false
     pub at: i64
     /// The documents its result hands over.
     pub made: Vec<zlo.client.mission.MadeFile> = []
@@ -89,7 +88,12 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
     }
 }
 
-fn is_error(src: Option<zlo.client.Maybe<zlo.client.mission.OutcomeSource>>) -> bool { src is .Some(.Known(.Error)) }
+/// What came of it. Of what stopped, the reason alone: it is dealt with, and what to do about it no longer
+/// matters.
+pub fn came(said: str, src: Option<zlo.client.Maybe<zlo.client.mission.OutcomeSource>>) -> str {
+    if said.is_empty() { return "" }
+    if src is .Some(.Known(.Error)) { zlo.mission.words.told(said).0 } else { zlo.mission.words.gist(said) }
+}
 
 /// What was done lately, the newest first: the newest result of each project, where it left a word
 /// about itself.
@@ -100,25 +104,25 @@ pub fn all(s: zlo.State) -> Vec<Done> {
             let best: Option<Done> = .None
             // One with something new is listed above, as that.
             if p.state is .Known(.CompleteRead) {
-                let said = zlo.mission.words.gist(p.outcome ?? "")
+                let said = came(p.outcome ?? "", p.outcome_source)
                 if !said.is_empty() {
-                    best = .Some(Done { thread: p.lead_thread_id.clone(), profile_id: f.profile_id.clone(), title: p.title.clone(), said, broke: is_error(p.outcome_source), at: p.last_ended_at ?? p.last_activity_at, made: p.made.clone(), changed: p.changed, way: .Node(.Project(p.project_id.clone())) })
+                    best = .Some(Done { thread: p.lead_thread_id.clone(), profile_id: f.profile_id.clone(), title: p.title.clone(), said, at: p.last_ended_at ?? p.last_activity_at, made: p.made.clone(), changed: p.changed, way: .Node(.Project(p.project_id.clone())) })
                 }
             }
             for t in p.tasks {
                 if !(t.state is .Known(.Done)) { continue }
-                let said = zlo.mission.words.gist(t.outcome ?? "")
+                let said = came(t.outcome ?? "", t.outcome_source)
                 if said.is_empty() || best is .Some(b) && b.at > t.last_activity_at { continue }
-                best = .Some(Done { thread: t.thread_id.clone(), profile_id: f.profile_id.clone(), title: t.title.clone(), said, broke: is_error(t.outcome_source), at: t.last_activity_at, made: t.made.clone(), changed: t.changed, way: .Node(.Task(t.thread_id.clone())) })
+                best = .Some(Done { thread: t.thread_id.clone(), profile_id: f.profile_id.clone(), title: t.title.clone(), said, at: t.last_activity_at, made: t.made.clone(), changed: t.changed, way: .Node(.Task(t.thread_id.clone())) })
             }
             if move best is .Some(d) { out.push(move d) }
         }
     }
     for x in s.mission.desk.lately.settled {
         for r in x.rows {
-            let said = zlo.mission.words.gist(r.outcome ?? "")
+            let said = came(r.outcome ?? "", r.outcome_source)
             if said.is_empty() || out.any({ d => d.thread == r.thread_id }) { continue }
-            out.push(Done { thread: r.thread_id.clone(), profile_id: r.profile_id.clone(), title: r.title.clone(), said, broke: is_error(r.outcome_source), at: r.last_activity_at, made: r.made.clone(), changed: r.changed, way: .Past(r.clone()) })
+            out.push(Done { thread: r.thread_id.clone(), profile_id: r.profile_id.clone(), title: r.title.clone(), said, at: r.last_activity_at, made: r.made.clone(), changed: r.changed, way: .Past(r.clone()) })
         }
     }
     let now = s.wall_ms
@@ -149,7 +153,7 @@ fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, d: Done) {
         zlo.mission.desk.parts.planet(s, mut v, d.profile_id, BALL)
         zlo.mission.desk.parts.said(mut v) { mut v =>
             zlo.mission.desk.parts.first(s, mut v, d.title, zlo.kit.mix(p.text, p.muted, 0.35)) { mut v => zlo.mission.desk.parts.time(s, mut v, at) }
-            zlo.mission.desk.parts.found(s, mut v, d.said, if d.broke { zlo.mission.optics.crimson(p) } else { p.muted }, w, 3)
+            zlo.mission.desk.parts.found(s, mut v, d.said, p.muted, w, 3)
             let by: Option<zlo.mission.changes.By> = if d.changed is .Some(c) { .Some(zlo.mission.changes.By { thread: d.thread.clone(), change: c }) } else { .None }
             zlo.mission.made.slips(s, mut v, "mc-lately-${d.thread}", d.thread, d.made, by, w, zlo.mission.desk.parts.ground(s))
         }

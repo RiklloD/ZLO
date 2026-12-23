@@ -74,3 +74,10 @@ test "a notice says what happened, and whether it still waits" {
     n.kind = .Known(.RunFailed)
     assert zlo.mission.desk.bell.words(n).0 == "Stopped on an error"
 }
+
+test "what stopped and was put away is told by its reason alone" {
+    let why = "The model's account is out of credit. Add some, or choose another model."
+    assert zlo.mission.desk.lately.came(why, .Some(.Known(.Error))) == "The model's account is out of credit."
+    assert zlo.mission.desk.lately.came(why, .Some(.Known(.Excerpt))) == why
+    assert zlo.mission.desk.lately.came("", .None) == ""
+}

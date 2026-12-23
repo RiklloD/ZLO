@@ -35,7 +35,7 @@ pub fn Place.named(p: zlo.client.mission.MissionPlace) -> Place {
 /// What prefs keep, and the end of its button's key.
 pub fn Place.id(p: Place) -> str { match p { .Activity => "activity", .Agents => "agents", .Browser => "browser", .Routines => "routines", .Computers => "computers" } }
 
-pub fn Place.name(p: Place) -> str { match p { .Activity => "Activity", .Agents => "Agents", .Browser => "Browser", .Routines => "Routines", .Computers => "Computers" } }
+pub fn Place.name(p: Place) -> str { match p { .Activity => "Activity", .Agents => "Agents", .Browser => "Browser", .Routines => "Calendar", .Computers => "Computers" } }
 
 pub fn Place.glyph(p: Place) -> str {
     match p { .Activity => zlo.kit.glyphs.ACTIVITY.clone(), .Agents => zlo.kit.glyphs.BOT.clone(), .Browser => zlo.kit.glyphs.GLOBE.clone(), .Routines => zlo.kit.glyphs.CALENDAR.clone(), .Computers => zlo.kit.glyphs.MONITOR.clone() }

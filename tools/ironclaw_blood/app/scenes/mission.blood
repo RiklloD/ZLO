@@ -79,7 +79,7 @@ fn next(mut s: zlo.State) {
 }
 
 /// Nothing goes on: what came of the last days' work, and what runs next.
-fn morning(mut s: zlo.State) {
+pub fn morning(mut s: zlo.State) {
     next(mut s)
     let page = zlo.scenes.data.ledger_page(.None, "")
     let rows = move page.rows

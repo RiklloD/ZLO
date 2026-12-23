@@ -233,3 +233,49 @@ test "the end of a run is told, a run the person stopped is not" {
         assert s.mission.herald.told[1].title == "Nova could not finish the answer"
     }
 }
+
+/// The day before, once, and at an hour people are up.
+test "tomorrow is told once to a person who is elsewhere" {
+    provide { std.sys.Random.Fixed } {
+        let s = away()
+        remind(mut s)
+        // Nothing is ahead.
+        assert s.mission.herald.told.is_empty()
+        zlo.scenes.desk.ahead(mut s)
+        s.prefs.mission_presence = zlo.client.Json { text: std.json.encode(zlo.client.mission.MissionPresenceMode.Quiet) }
+        remind(mut s)
+        // It is to stay quiet.
+        assert s.mission.herald.told.is_empty()
+        s.prefs.mission_presence = zlo.client.Json { text: std.json.encode(zlo.client.mission.MissionPresenceMode.Here) }
+        remind(mut s)
+        remind(mut s)
+        assert s.mission.herald.told.len() == 1
+        let post = s.mission.herald.told[0].clone()
+        assert post.title == "Tomorrow: Sponsors' evening, 18:30" && post.body == "Tech Club"
+        on(mut s, .Pressed { n: post.n })
+        assert zlo.mission.desk.place(s) is .Routines
+    }
+}
+
+test "a day that is near is told without anything else happening, at eight" {
+    provide { std.sys.Random.Fixed } {
+        let s = away()
+        zlo.scenes.desk.ahead(mut s)
+        s.fixture = false
+        watch_days(mut s)
+        assert s.mission.herald.told.len() == 1
+        // The next is Monday's, on Sunday at eight here, an hour east of Greenwich.
+        let due: Option<u64> = .None
+        for t in s.timers { if t.name == "mission-days" { due = .Some((t.at_ns - s.now_ns) / 1_000_000) } }
+        let at = std.time.parse_rfc3339("2025-12-21T07:00:00Z")?.ns / 1_000_000
+        assert due == .Some((at - s.wall_ms + 20).to_u64())
+        // In front of the person nothing is told, and nothing is remembered as told.
+        s.window.active = true
+        s.wall_ms = at + 1_000
+        watch_days(mut s)
+        assert s.mission.herald.told.len() == 1 && s.prefs.mission_reminded.len() == 1
+        s.window.active = false
+        watch_days(mut s)
+        assert s.mission.herald.told.len() == 2 && s.mission.herald.told[1].title == "Tomorrow: Chapter 3 to the supervisor"
+    }
+}

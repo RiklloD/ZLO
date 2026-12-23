@@ -63,6 +63,14 @@ What is missing or different and known to be, for the whole app. A feature's own
 - A refused certificate is named instead of "isn't answering" ([security-review.md](security-review.md)).
 - It installs under a name of its own, "ZLO (Blood)", until the user asks for the cutover.
 
+## Found in the Rune app, and not changed there
+
+- **The reminder of a day ahead rarely comes.** `mission::herald::remind` runs only when the unread count is
+  polled (`workspace/polling.rs`), and that poll stands still while the inbox's stream is open, which is nearly
+  always. Here it has a wake of its own.
+- **Talk mode refuses its own message** (read in the source, not tried).
+- **"Read replies aloud" reads an old answer out again** when a conversation is opened.
+
 ## Not tested yet
 
 - An open X11 window manager beside openbox, scaled displays, two monitors.

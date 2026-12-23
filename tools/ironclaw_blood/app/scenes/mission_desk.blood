@@ -82,7 +82,7 @@ pub fn dock(mut s: zlo.State, place: zlo.mission.desk.Place) {
 }
 
 /// A working day with the column docked on `place`.
-fn day(mut s: zlo.State, place: zlo.mission.desk.Place) {
+pub fn day(mut s: zlo.State, place: zlo.mission.desk.Place) {
     let map = zlo.scenes.data.day_busy()
     let fedora = zlo.client.mission.MapEnvironment { environment_id: FEDORA, label: "fedora" }
     for f in mut map.profiles {
@@ -173,6 +173,21 @@ fn limits(mut s: zlo.State) {
     s.mission.desk.over = .Some(.Usage)
 }
 
+fn date(mut s: zlo.State, profile: str, id: str, day: str, what: str, thread: str) {
+    for f in mut s.mission.store.map.profiles {
+        if f.profile_id == profile { f.dates.push(zlo.client.mission.MissionDate { date_id: id.clone(), day: day.clone(), what: what.clone(), thread_id: if thread.is_empty() { .None } else { .Some(thread.clone()) } }) }
+    }
+}
+
+/// The days that came up in the work of several profiles. The fixture's now is a Wednesday.
+pub fn ahead(mut s: zlo.State) {
+    date(mut s, "thesis", "d-ch", "2025-12-22", "Chapter 3 to the supervisor", "thesis-ch3")
+    date(mut s, "finance", "d-tax", "2026-01-15", "Tax return due", "")
+    date(mut s, "club", "d-party", "2025-12-18", "Sponsors' evening, 18:30", "club-page")
+    date(mut s, "research", "d-talk", "2026-03-03", "Talk at the grid workshop", "")
+    date(mut s, "finance", "d-over", "2025-12-16", "Over since yesterday", "")
+}
+
 /// `place` on a first day: one computer, nothing asked of it yet.
 fn bare(mut s: zlo.State, place: zlo.mission.desk.Place) {
     zlo.scenes.mission.scene(mut s, zlo.scenes.data.empty())
@@ -210,6 +225,10 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
     match name {
         "mission-desk-activity" => day(mut s, .Activity)
         "mission-desk-agents" => day(mut s, .Agents)
+        "mission-ahead" => { day(mut s, .Activity); ahead(mut s) }
+        "mission-ahead-quiet" => { zlo.scenes.mission.morning(mut s); ahead(mut s) }
+        "mission-ahead-calendar" => { day(mut s, .Routines); ahead(mut s) }
+        "mission-ahead-planet" => { zlo.scenes.mission.focused_on(mut s, "zlo"); ahead(mut s) }
         "mission-desk-browser" => day(mut s, .Browser)
         "mission-desk-browser-page" => {
             day(mut s, .Browser)

@@ -70,6 +70,7 @@ nothing in it is Linux only, and macOS was not tried.
 | PANE-55 | The gateway's own notice waits for the garden's better words | `mission/herald.rs` | zlo.alerts | herald.blood (`takes`), alerts.blood | IMPLEMENTED | alerts_tests | none | Linux; macOS untried |  |
 | PANE-56 | Nova answered, a run that ended, and an answer that did not get through, told where the person is; a run the person stopped is told to nobody | `mission/herald.rs, workspace.rs` | zlo.alerts | herald.blood (`run_ended`, `nova_answered`, `undone`) | TESTED | herald_tests | none | Linux; macOS untried |  |
 | PANE-57 | Refusals in plain words, never a code or a field; balanced lines; numbers as words | `mission/phrase.rs` | - | phrase.blood, measure.blood | TESTED | pane_tests, live_tests | none | Linux; macOS untried |  |
+| PANE-58 | A reminder of what is tomorrow (or today), once, from eight in the morning, while the person is elsewhere; it leads to the Calendar | `mission/herald.rs` (`remind`) | the map's `dates`, prefs `mission_reminded` | herald.blood (`watch_days`, `remind`) | TESTED | herald_tests | none | Linux | Better than Rune's here: Rune looks only when it polls the unread count, which it does not while the inbox's stream is open |
 
 ## Gaps
 

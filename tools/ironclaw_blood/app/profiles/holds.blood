@@ -1,0 +1,48 @@
+/// "What holds here": the person's words and answers every agent of the profile is told, each to be
+/// taken back, and a line to add one.
+namespace zlo.profiles
+
+/// How long one may be, as the gateway has it.
+const MOST: u64 = 300
+
+/// Keeps what the line says.
+fn hold(mut s: zlo.State) {
+    let .Some(profile) = s.profiles.selected.clone() else { return }
+    let words = zlo.profile_picks.cut(std.text.join(s.profiles.word.split_whitespace(), " "), MOST)
+    if words.is_empty() { return }
+    s.profiles.word = ""
+    zlo.mission.holding.hold(mut s, profile, words)
+}
+
+/// When it was said, and to what it is an answer.
+fn about(of: zlo.mission.holding.Holding, when: str) -> str {
+    if of.question is .Some(q) { "$q You answered $when." } else if of.everywhere { "Everywhere. Said $when." } else { "Said $when." }
+}
+
+fn held(s: zlo.State, mut v: ui.View<zlo.Msg>, of: zlo.mission.holding.Holding) {
+    let l = s.l
+    v.row("holds-${of.on[0].id}", ui.Box { w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets.xy(16.0, 10.0) }) { mut v =>
+        v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+            zlo.kit.para(mut v, l, "t", of.text, l.sm().medium())
+            zlo.kit.para(mut v, l, "u", about(of, zlo.mission.words.while_ago(of.at, s.wall_ms, s.zone_ms / 1_000)), l.xs())
+        }
+        zlo.pages.icon_button(mut v, l, "off", zlo.kit.glyphs.CLOSE, "It holds no longer", .Profiles(.Unhold { of: of.clone() }), false, false, .Some(zlo.pages.block_fill(l.p)))
+    }
+}
+
+/// The group, once the garden knows the profile.
+fn holds(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let l = s.l
+    let .Some(profile) = s.profiles.selected else { return }
+    let .Some(all) = zlo.mission.holding.all(s, profile) else { return }
+    heading(mut v, l, "What holds here", "What you said or decided once. Every agent here keeps to it.", 32.0)
+    zlo.pages.rows(mut v, l, "holds") { mut v =>
+        // A new one stands with the words before it, over what was answered.
+        let said: u64 = 0
+        for x in all { if x.question is .None { said += 1; held(s, mut v, x); zlo.pages.rule(mut v, l, "r$said") } }
+        v.row("new", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(12.0, 10.0) }) { mut v =>
+            zlo.kit.plain.input(mut v, l, "word", zlo.kit.plain.Input { hint: "The club's texts are in German", name: "Something that holds from now on", on: .Some(zlo.pages.block_fill(l.p)) }, s.profiles.word, .Some(.Profiles(.Hold)), { move text => .Profiles(.Word { text }) })
+        }
+        for i in said..all.len() { zlo.pages.rule(mut v, l, "a$i"); held(s, mut v, all[i]) }
+    }
+}
