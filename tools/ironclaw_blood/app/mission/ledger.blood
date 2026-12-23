@@ -342,7 +342,7 @@ pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
     if zlo.kit.find_described(scene, LIST) is .Some(at) {
         with(mut s) { mut x =>
             changed = x.feed.measure(scene, at.child("rows"))
-            near = !x.lines.is_empty() && x.more() && !x.loading() && x.feed.left_below() < NEAR_END
+            near = !x.lines.is_empty() && x.more() && !x.loading() && x.feed.below() < NEAR_END
         }
     }
     if near { ask_older(mut s) }

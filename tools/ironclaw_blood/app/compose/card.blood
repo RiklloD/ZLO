@@ -12,12 +12,12 @@ pub fn column(s: zlo.State, w: f32) -> f32 { std.num.min<f32>(std.num.clamp<f32>
 
 /// How a card is found again on screen, and its field in it.
 fn name(thread: str) -> str { "composer:$thread" }
-fn field_id(card: ui.Id) -> ui.Id { card.child("text").child("field") }
+fn field_id(card: ui.Id) -> ui.Id { card.child("in").child("text").child("field") }
 
 /// The composer's fill and rim: the theme's card, one opaque step off the panel. The model
 /// picker's sheet wears the same.
 pub fn plate(p: zlo.kit.Palette, focused: bool) -> ui.Style {
-    ui.Style { bg: .Some(p.card), border_w: 1.0, border: .Some((if focused { p.border_strong } else { p.border }).on(p.card)), radius: RADIUS, corners: .Squircle }
+    ui.Style { bg: .Some(p.card), border_w: 1.0, border: .Some((if focused { p.border_strong } else { p.border }).on(p.card)), radius: RADIUS }
 }
 
 /// Everything that stands under a thread's transcript, in a pane `w` wide.
@@ -44,20 +44,29 @@ priv fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box, w: f32) 
     }
     let menu = !zlo.compose.menu.entries(s, b).is_empty()
     let st = v.style(ui.Style { shadow_blur: 16.0, shadow_dy: 4.0, shadow_alpha: if p.light { 0.06 } else { 0.28 }, ..plate(p, b.edit.focused) })
-    v.col("card", ui.Box { style: st, w: .Fixed { pt: w }, h: .Hug, gap: 6.0, pad: ui.Insets { left: PAD, right: PAD, top: 12.0, bottom: 8.0 } }) { mut v =>
-        thumbs(s, mut v, b)
-        v.col("text", ui.Box { w: .Fill, h: .Hug, min_h: 24.0 }) { mut v =>
-            zlo.kit.editor(mut v, l, "field", b.edit, look, menu, { move say => .Compose(.Say { thread: thread.clone(), say }) })
-        }
-        v.row("tools", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 4.0 }) { mut v =>
-            v.row("pills", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 4.0 }) { mut v => zlo.kit.gap_w(mut v, "none", 0.0) }
-            v.row("actions", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 6.0 }) { mut v =>
-                bare(s, mut v, "attach", "Attach files", zlo.kit.glyphs.PAPERCLIP, .Compose(.Files(.Pick { thread: thread.clone() })))
-                sends(s, mut v, b)
-            }
+    v.stack("card", ui.Box { w: .Fixed { pt: w }, h: .Hug }) { mut v =>
+        v.rect("plate", ui.Box { style: st, w: .Fill, h: .Fill })
+        v.describe(0, name(thread))
+        v.col("in", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets { left: PAD, right: PAD, top: 12.0, bottom: 8.0 } }) { mut v => inside(s, mut v, b, w, look, menu) }
+    }
+}
+
+/// The card's content: staged pictures, the field, and the controls under it.
+priv fn inside(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box, w: f32, look: zlo.kit.EditorLook, menu: bool) {
+    let l = s.l
+    let p = l.p
+    let thread = b.thread
+    thumbs(s, mut v, b)
+    v.col("text", ui.Box { w: .Fill, h: .Hug, min_h: 24.0 }) { mut v =>
+        zlo.kit.editor(mut v, l, "field", b.edit, look, menu, { move say => .Compose(.Say { thread: thread.clone(), say }) })
+    }
+    v.row("tools", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 4.0 }) { mut v =>
+        v.row("pills", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 4.0 }) { mut v => zlo.compose.model_view.pill(s, mut v, thread, w < 420.0, p.card) }
+        v.row("actions", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+            bare(s, mut v, "attach", "Attach files", zlo.kit.glyphs.PAPERCLIP, .Compose(.Files(.Pick { thread: thread.clone() })))
+            sends(s, mut v, b)
         }
     }
-    v.describe(0, name(thread))
 }
 
 /// Staged pictures over the text, each with a cross to take it out.
@@ -68,7 +77,7 @@ priv fn thumbs(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box) {
     v.row("thumbs", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { bottom: 6.0 } }) { mut v =>
         for f in shown {
             v.stack("t-${f.key}", ui.Box.fixed(TILE, TILE)) { mut v =>
-                let st = v.style(ui.Style { bg: .Some(p.hover.on(p.card)), border_w: 1.0, border: .Some(p.border_strong.on(p.card)), radius: 10.0, corners: .Squircle, clip_children: true })
+                let st = v.style(ui.Style { bg: .Some(p.hover.on(p.card)), border_w: 1.0, border: .Some(p.border_strong.on(p.card)), radius: 10.0, clip_children: true })
                 v.col("tile", ui.Box { style: st, w: .Fill, h: .Fill }) { mut v =>
                     if zlo.images.get(s, zlo.compose.files.thumb_key(f.key)) is .Some(got) { picture(mut v, got.0, got.1, got.2) }
                 }
@@ -102,10 +111,23 @@ fn bare(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, label: str, glyph: str,
     let p = s.l.p
     let wash = p.wash(p.card, 0.10, 0.08)
     v.stack(key, ui.Box.fixed(28.0, 28.0)) { mut v =>
-        let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(wash), pressed_bg: .Some(p.wash(p.card, 0.14, 0.11)), radius: 7.0, corners: .Squircle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() })
+        let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(wash), pressed_bg: .Some(p.wash(p.card, 0.14, 0.11)), radius: 7.0, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() })
         v.button_box("hit", label, .Fill, .Fill, st, move msg)
         zlo.kit.tip(mut v, if tip.is_empty() { label } else { tip })
         v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => zlo.kit.icon(mut v, "i", glyph, 14.0, p.muted, .Some(p.text)) }
+        v.decorative()
+    }
+}
+
+/// A pill of the composer: quiet until the pointer is on it or what it opens is open.
+@inline
+fn pill(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, label: str, tip: str, open: bool, on: ui.Color, move msg: zlo.Msg, face: |mut ui.View<zlo.Msg>| -> ()) {
+    let p = s.l.p
+    v.stack(key, ui.Box { w: .Hug, h: .Fixed { pt: 28.0 } }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(if open { p.active.on(on) } else { ui.Color.clear() }), hover_bg: .Some(if open { p.active.on(on) } else { p.hover.on(on) }), pressed_bg: .Some(p.active.on(on)), radius: zlo.kit.CONTROL_RADIUS, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() })
+        v.button_box("hit", label, .Fill, .Fill, st, move msg)
+        if open { v.describe(ui.EXPANDED, "") } else { zlo.kit.tip(mut v, tip) }
+        v.row("face", ui.Box { w: .Hug, h: .Fill, gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => face(mut v) }
         v.decorative()
     }
 }
@@ -119,13 +141,13 @@ priv fn solid(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, label: str, tip: 
     v.stack(key, ui.Box.fixed(28.0, 28.0)) { mut v =>
         let st = v.style(ui.Style {
             bg: .Some(fill), hover_bg: .Some(if ready { zlo.kit.tint(fill, p.bg, 0.15) } else { fill }), pressed_bg: .Some(if ready { zlo.kit.tint(fill, p.bg, 0.22) } else { p.wash(p.card, 0.14, 0.11) })
-            radius: 7.0, corners: .Squircle, animate: !s.l.reduced, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero()
+            radius: 7.0, animate: !s.l.reduced, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero()
         })
         v.button_box("hit", label, .Fill, .Fill, st, press(false))
         zlo.kit.tip(mut v, tip)
         // A press with Ctrl held does the other thing; the button itself does not tell.
         v.on_input { move e => if e.kind is .Down { button: .Left, .. } && e.mods.cmd { .Send(press(true)) } else { .Pass } }
-        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => zlo.kit.icon(mut v, "i", glyph, 14.0, ink) }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => zlo.kit.icon(mut v, "i", glyph, 14.0, ink, .Some(ink)) }
         v.decorative()
     }
 }

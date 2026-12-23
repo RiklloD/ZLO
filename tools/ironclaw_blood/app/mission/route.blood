@@ -232,7 +232,10 @@ pub fn opened(mut s: zlo.State, page: zlo.Page) {
 }
 
 /// Draws the garden and everything over it, in a main area `w` by `h`.
-pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) { zlo.mission.stage.draw(s, mut v, w, h) }
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
+    zlo.mission.stage.draw(s, mut v, w, h)
+    zlo.mission.pictures.over(s, mut v)
+}
 
 /// Its left bar, inside the window frame's sidebar.
 pub fn sidebar(s: zlo.State, mut v: ui.View<zlo.Msg>) { zlo.mission.desk.draw(s, mut v) }
@@ -287,9 +290,9 @@ pub fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Menu) {
 
 /// After every turn: what is due, and the garden's next step. True to draw again.
 pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
-    let _ = scene.focused()
     let changed = poll(mut s)
     if s.page is .Mission {
+        if zlo.mission.pane.settle(mut s, scene) { changed = true }
         if zlo.mission.asking.poll(mut s) { changed = true }
         if zlo.mission.rest.poll(mut s) { changed = true }
         if zlo.mission.desk.poll(mut s) { changed = true }

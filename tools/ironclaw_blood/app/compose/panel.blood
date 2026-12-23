@@ -29,39 +29,49 @@ priv fn queued(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box, w: f32
     v.col("queued", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { top: 8.0 } }) { mut v =>
         for ix in 0..shown { row(s, mut v, b, ix, n, w) }
         if !more.is_empty() {
-            v.row("more", ui.Box { w: .Fill, h: .Hug, justify: .End }) { mut v => zlo.kit.button(mut v, s.l, "b", quiet(more), .Compose(.Queue(.More { thread: b.thread.clone() }))) }
+            v.row("more", ui.Box { w: .Fill, h: .Hug, justify: .End }) { mut v => zlo.kit.plain.button(mut v, s.l, "b", ghost(more), .Compose(.Queue(.More { thread: b.thread.clone() }))) }
         }
     }
 }
 
-priv fn quiet(label: str) -> zlo.kit.Button { zlo.kit.Button { label: label.clone(), size: .XSmall, variant: .Ghost } }
+priv fn ghost(label: str) -> zlo.kit.plain.Push { zlo.kit.plain.Push { small: true, ..zlo.kit.plain.Push.new(label, .Ghost) } }
+priv fn sign(label: str, icon: str) -> zlo.kit.plain.Push { zlo.kit.plain.Push.glyph(label, icon, true) }
 
 priv fn row(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box, ix: u64, n: u64, w: f32) {
+    let key = "q-${b.queue.doc.items[ix].id}"
+    // What can be done with it shows while the pointer is over the row.
+    let lit = v.hover_within(v.scope_id().child(key))
+    v.stack(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.rect("under", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fill, h: .Fill })
+        v.on_input { move _ => .Pass }
+        v.col("all", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v => row_face(s, mut v, b, ix, n, w, lit) }
+    }
+}
+
+priv fn row_face(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box, ix: u64, n: u64, w: f32, lit: bool) {
     let l = s.l
     let p = l.p
     let item = b.queue.doc.items[ix]
     let editing = b.queue.editing is .Some(e) && e.item == item.id
-    v.col("q-${item.id}", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
-        v.row("line", ui.Box { w: .Fill, h: .Hug, justify: .End }) { mut v =>
-            let words = if item.text.trim().is_empty() { "Queued message" } else { item.text.clone() }
-            let pt = l.rem(14.0)
-            let spans = [zlo.kit.Span { text: words, pt, ink: p.muted }]
-            let laid = zlo.kit.lay(mut v, l, spans, w * 0.8 - 32.0, l.rem(17.5))
-            let tall = std.num.min<f32>(laid.height(), l.rem(17.5) * 4.0)
-            let (bw, bh) = (std.f32.ceil(laid.w) + 32.0, tall + 20.0)
-            v.stack("bubble", ui.Box.fixed(bw, bh)) { mut v =>
-                zlo.kit.dashed(mut v, "edge", bw, bh, zlo.compose.card.RADIUS, 4.0, 3.0, (if editing { p.muted } else { p.border_strong.on(p.bg) }))
-                v.col("words", ui.Box { style: v.style(ui.Style { clip_children: true }), w: .Fill, h: .Fixed { pt: tall + 10.0 } }) { mut v => laid.paint(mut v, spans, p.layer(2), [], 16.0, 10.0) }
-            }
+    v.row("line", ui.Box { w: .Fill, h: .Hug, justify: .End }) { mut v =>
+        let words = if item.text.trim().is_empty() { "Queued message" } else { item.text.clone() }
+        let pt = l.rem(14.0)
+        let spans = [zlo.kit.Span { text: words, pt, ink: p.muted }]
+        let laid = zlo.kit.lay(mut v, l, spans, w * 0.8 - 32.0, l.rem(17.5))
+        let tall = std.num.min<f32>(laid.height(), l.rem(17.5) * 4.0)
+        let (bw, bh) = (std.f32.ceil(laid.w) + 32.0, tall + 20.0)
+        v.stack("bubble", ui.Box.fixed(bw, bh)) { mut v =>
+            zlo.kit.dashed(mut v, "edge", bw, bh, zlo.compose.card.RADIUS, 4.0, 3.0, (if editing { p.muted } else { p.border_strong.on(p.bg) }))
+            v.col("words", ui.Box { style: v.style(ui.Style { clip_children: true }), w: .Fill, h: .Fixed { pt: tall + 10.0 } }) { mut v => laid.paint(mut v, spans, p.layer(2), [], 16.0, 10.0) }
         }
-        v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center, justify: .End }) { mut v =>
-            if item.is_sending() { zlo.kit.spinner(mut v, "busy", 12.0, p.muted) }
-            else if editing {
-                zlo.kit.line(mut v, l, "note", "Editing in the composer", l.xs())
-                zlo.kit.button(mut v, l, "cancel", quiet("Cancel"), .Compose(.Queue(.CancelEdit { thread: b.thread.clone() })))
-            } else if !b.queue.busy { acts(s, mut v, b, ix, n) }
-            zlo.kit.line(mut v, l, "caption", caption(item, ix, n, b.queue.doc.held), l.xs().tint(p.faint))
-        }
+    }
+    v.row("foot", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, gap: 4.0, align: .Center, justify: .End }) { mut v =>
+        if item.is_sending() { zlo.kit.spinner(mut v, "busy", 12.0, p.muted) }
+        else if editing {
+            zlo.kit.line(mut v, l, "note", "Editing in the composer", l.xs())
+            zlo.kit.plain.button(mut v, l, "cancel", ghost("Cancel"), .Compose(.Queue(.CancelEdit { thread: b.thread.clone() })))
+        } else if !b.queue.busy && lit { acts(s, mut v, b, ix, n) }
+        zlo.kit.line(mut v, l, "caption", caption(item, ix, n, b.queue.doc.held), l.xs().tint(p.faint))
     }
 }
 
@@ -74,11 +84,11 @@ priv fn acts(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box, ix: u64,
         // Compaction takes no steer: the message waits for it.
         if !b.queue.doc.compacting {
             let tip = if !running { "Start a turn with this message" } else if ix > 0 { "Send into the current turn" } else if mac { "Send into the current turn (⇧⌘↩)" } else { "Send into the current turn (Ctrl+Shift+Enter)" }
-            zlo.kit.button(mut v, s.l, "send", zlo.kit.Button.glyph(tip, zlo.kit.glyphs.ARROW_UP, .XSmall), .Compose(.Queue(.SendNow { thread: b.thread.clone(), item: id.clone() })))
+            zlo.kit.plain.button(mut v, s.l, "send", sign(tip, zlo.kit.glyphs.ARROW_UP), .Compose(.Queue(.SendNow { thread: b.thread.clone(), item: id.clone() })))
         }
         let tip = if ix + 1 < n { "Edit in the composer" } else if mac { "Edit in the composer (⌥↑)" } else { "Edit in the composer (Alt+↑)" }
-        zlo.kit.button(mut v, s.l, "edit", zlo.kit.Button.glyph(tip, zlo.kit.glyphs.PENCIL, .XSmall), .Compose(.Queue(.Edit { thread: b.thread.clone(), item: id.clone() })))
-        zlo.kit.button(mut v, s.l, "remove", zlo.kit.Button.glyph("Remove from queue", zlo.kit.glyphs.CLOSE, .XSmall), .Compose(.Queue(.Act { thread: b.thread.clone(), action: .Remove(id.clone()) })))
+        zlo.kit.plain.button(mut v, s.l, "edit", sign(tip, zlo.kit.glyphs.PENCIL), .Compose(.Queue(.Edit { thread: b.thread.clone(), item: id.clone() })))
+        zlo.kit.plain.button(mut v, s.l, "remove", sign("Remove from queue", zlo.kit.glyphs.CLOSE), .Compose(.Queue(.Act { thread: b.thread.clone(), action: .Remove(id.clone()) })))
     }
 }
 
@@ -102,6 +112,8 @@ fn handed_over_by(task: zlo.client.orchestration.TaskView) -> Option<str> {
 
 /// One part of the strip: words, or something to press.
 priv struct Chip { key: str, icon: str, label: str, act: Option<zlo.compose.queue.Msg> = .None, open: str = "", tip: str = "", ink: bool = false }
+
+priv fn Chip.push(c: Chip, busy: bool) -> zlo.kit.plain.Push { zlo.kit.plain.Push { label: c.label.clone(), icon: c.icon.clone(), kind: if c.ink { .Primary } else { .Ghost }, small: true, tip: c.tip.clone(), disabled: busy } }
 
 priv fn title_of(s: zlo.State, thread: str) -> str { if s.inbox.find(thread) is .Some(i) { zlo.inbox.title_of(s.inbox.rows[i]) } else { "a conversation" } }
 
@@ -143,17 +155,18 @@ priv fn strip(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box, w: f32)
     let all = chips(s, b)
     if all.is_empty() { return }
     let l = s.l
-    let widths = [std.f32.ceil(v.measure_text(c.label, l.font(if c.act.is_some() { l.xs().medium() } else { l.xs() }))) + (if c.act.is_some() { 32.0 } else { 16.0 }) for c in all]
+    let widths: Vec<f32> = []
+    for c in all { widths.push(if c.act.is_some() { c.push(false).width(mut v, l) } else { std.f32.ceil(v.measure_text(c.label, l.font(l.xs()))) + 16.0 }) }
     zlo.kit.gap_h(mut v, "strip-gap", 8.0)
     zlo.kit.plain.flow(mut v, "strip", widths, w, 12.0, 4.0) { mut v, i =>
         let c = all[i]
         if c.act is .Some(act) {
-            zlo.kit.button(mut v, l, c.key, zlo.kit.Button { label: c.label.clone(), icon: c.icon.clone(), size: .XSmall, variant: if c.ink { .Primary } else { .Ghost }, tip: c.tip.clone(), disabled: b.queue.busy }, .Compose(.Queue(act.clone())))
+            zlo.kit.plain.button(mut v, l, c.key, c.push(b.queue.busy), .Compose(.Queue(act.clone())))
         } else if !c.open.is_empty() {
-            let r = zlo.kit.Row { label: c.label.clone(), h: 24.0, pad: 0.0, gap: 4.0, on: .Some(l.p.bg) }
-            v.stack(c.key, ui.Box.fixed(widths[i], 24.0)) { mut v => zlo.kit.row(mut v, l, "b", r, .Compose(.Go { thread: c.open.clone() })) { mut v => face(mut v, l, c) } }
+            let r = zlo.kit.Row { label: c.label.clone(), h: 20.0, pad: 0.0, gap: 4.0, on: .Some(l.p.bg) }
+            v.stack(c.key, ui.Box.fixed(widths[i], 20.0)) { mut v => zlo.kit.row(mut v, l, "b", r, .Compose(.Go { thread: c.open.clone() })) { mut v => face(mut v, l, c) } }
         } else {
-            v.row(c.key, ui.Box { w: .Fixed { pt: widths[i] }, h: .Fixed { pt: 24.0 }, gap: 4.0, align: .Center }) { mut v => face(mut v, l, c) }
+            v.row(c.key, ui.Box { w: .Fixed { pt: widths[i] }, h: .Fixed { pt: 20.0 }, gap: 4.0, align: .Center }) { mut v => face(mut v, l, c) }
         }
     }
 }

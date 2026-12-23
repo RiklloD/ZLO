@@ -306,19 +306,19 @@ fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box, all: Vec<zlo.
     let heads = mixed(all)
     let layer = v.style(ui.Style { overlay: true, blocks_input: false })
     v.col("suggest", ui.Box { style: layer, w: .Fill, h: .Fill, pad: ui.Insets { left: spot.x, top: spot.y } }) { mut v =>
-        let st = v.style(ui.Style { overlay: true, blocks_input: true, clip_children: true, ..zlo.kit.floating(p, 10.0) })
+        let st = v.style(ui.Style { overlay: true, blocks_input: true, clip_children: true, bg: .Some(p.card), border_w: 1.0, border: .Some(p.border.on(p.card)), radius: zlo.kit.CONTROL_RADIUS, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: if p.light { 0.08 } else { 0.3 } })
         v.col("sheet", ui.Box { style: st, w: .Fixed { pt: spot.w }, h: .Fixed { pt: spot.h } }) { mut v =>
             v.scroll("lines", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(4.0) }) { mut v =>
                 for ix in 0..all.len() {
                     let i = all[ix]
                     if heads && (ix == 0 || all[ix - 1].section() != i.section()) {
-                        v.row("h$ix", ui.Box { h: .Fixed { pt: ROW }, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => zlo.kit.line_fill(mut v, l, "t", i.section(), l.sm().sized(13.0).tint(zlo.kit.tint(p.overlay, p.text, 0.4))) }
+                        v.row("h$ix", ui.Box { h: .Fixed { pt: ROW }, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => zlo.kit.line_fill(mut v, l, "t", i.section(), l.sm().sized(13.0).tint(zlo.kit.tint(p.card, p.text, 0.4))) }
                     }
-                    let r = zlo.kit.Row { label: "${i.label()} ${i.description()}", active: ix == lit, h: ROW, radius: zlo.kit.CONTROL_RADIUS, on: .Some(p.overlay) }
+                    let r = zlo.kit.Row { label: "${i.label()} ${i.description()}", active: ix == lit, h: ROW, radius: zlo.kit.CONTROL_RADIUS, on: .Some(p.card) }
                     zlo.kit.row(mut v, l, "i$ix", r, .Compose(.Menu(.Pick { thread: b.thread.clone(), ix }))) { mut v =>
                         if i is .Mention { row } { zlo.kit.icon(mut v, "g", zlo.compose.inline.kind_icon(kind_named(row.section)), 12.0, p.muted) }
                         zlo.kit.line(mut v, l, "t", i.label(), l.sm().sized(13.0))
-                        zlo.kit.line_fill(mut v, l, "d", i.description(), l.sm().sized(13.0).tint(p.muted))
+                        zlo.kit.line_fill(mut v, l, "d", i.description(), l.sm().sized(13.0).tint(zlo.kit.tint(p.card, p.text, 0.67)))
                     }
                 }
             }

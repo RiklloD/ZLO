@@ -234,7 +234,7 @@ priv fn forgive(mut c: Talk, reading: bool) { if reading && c.error_reading || !
 /// Shows another conversation where this one is: a subagent's, a fork, the one it came from.
 pub fn go_to(mut s: zlo.State, thread_id: str) {
     open(mut s, thread_id)
-    if !s.chat.stage.is_empty() { s.chat.stage = thread_id.clone() }
+    if s.chat.stage.is_empty() { zlo.mission.sheet.follow(mut s, thread_id) } else { s.chat.stage = thread_id.clone() }
 }
 
 /// What an edit in one of the chat's own lines came to.
@@ -337,6 +337,7 @@ priv fn heard(mut s: zlo.State, i: u64, move say: Say) {
         .Doc(m) => match move m {
             .Link { href } => follow_link(mut s, i, href)
             .Copy { text } => s.acts.push(.Copy { text })
+            .Over { .. } => {}
         }
         .Toggle { key, open } => {
             // Whoever is at the end reads on from the line they pressed, not from the new end.
@@ -364,7 +365,7 @@ priv fn heard(mut s: zlo.State, i: u64, move say: Say) {
             s.chat.talks[i].fetching = [x.clone() for x in s.chat.talks[i].fetching if x != id]
             match path { .Ok(p) => s.acts.push(.Reveal { path: p.clone() }), .Err(why) => fail_with(mut s, i, why) }
         }
-        .PutBack { words } => { let _ = zlo.chat.composer.put_back(mut s, i, words) }
+        .PutBack { words } => { let thread = s.chat.talks[i].thread_id.clone(); zlo.compose.put_back(mut s, thread, words) }
         .Compose(m) => zlo.chat.composer.on(mut s, i, move m)
     }
 }

@@ -252,6 +252,7 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, c: zlo.client.mission.CodeCha
             let look = zlo.kit.Look { p: zlo.kit.Palette { bg: on, ..p }, ..s.l }
             zlo.kit.diff.sheet(mut v, look, "mc-change-diff", d, w, { say => msg(.Diff { say }) })
         }
+        v.describe(0, DIFF)
     }
 }
 
@@ -294,3 +295,16 @@ pub fn acts(s: zlo.State, r: zlo.mission.reader.Reading, c: zlo.client.mission.C
     if !cut { out.push(zlo.mission.pane.Word { key: "mc-change-undo", label: if c.undone { "Put it back" } else { "Undo this change" }, send: msg(.Undo { by: By { thread: r.thread.clone(), change: c } }) }) }
     out
 }
+
+/// After a turn: the diff that is read learns its rows' heights. True to draw again.
+pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
+    let open = if s.mission.reader.open is .Some(r) { r.page is .Change { .. } } else { false }
+    if !open { return false }
+    let .Some(at) = zlo.kit.find_described(scene, DIFF) else { return false }
+    let changed = false
+    zlo.mission.reader.with_diff(mut s) { mut d => changed = d.feed.measure(scene, at.child("mc-change-diff").child("body").child("rows")) }
+    changed
+}
+
+/// How the diff is found on screen.
+priv const DIFF: str = "mission:change"
