@@ -668,16 +668,14 @@ impl ClaudeCliRuntime {
             mcp.is_some(),
         );
         let thinking_summaries = self.thinking_summaries();
-        let spawned = self
-            .command(
-                &session_id,
-                thread.model.as_deref(),
-                mcp.as_ref().map(|m| m.config_file.as_path()),
-                &plan,
-                thinking_summaries,
-            )
-            .spawn();
-        let mut child = spawned
+        let mut command = self.command(
+            &session_id,
+            thread.model.as_deref(),
+            mcp.as_ref().map(|m| m.config_file.as_path()),
+            &plan,
+            thinking_summaries,
+        );
+        let mut child = crate::rpc::start(&mut command)
             .map_err(|e| RuntimeError::Unavailable(format!("spawn claude: {}", e.kind())))?;
         let (Some(pgid), Some(stdin), Some(stdout), Some(stderr)) = (
             crate::rpc::group_of(&child),

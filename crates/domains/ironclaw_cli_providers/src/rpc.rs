@@ -422,6 +422,29 @@ fn route(
 /// How long Stop waits after SIGTERM before SIGKILL.
 pub(crate) const KILL_GRACE: Duration = Duration::from_secs(2);
 
+/// Pauses before a program that is busy is started again.
+const BUSY: [Duration; 4] = [
+    Duration::from_millis(5),
+    Duration::from_millis(15),
+    Duration::from_millis(40),
+    Duration::from_millis(90),
+];
+
+/// Start `command`. A program written this very moment (it just updated
+/// itself) cannot run while anybody still has it open to write: that is over
+/// in a blink, and no reason to fail a turn.
+pub(crate) fn start(command: &mut tokio::process::Command) -> std::io::Result<Child> {
+    for pause in BUSY {
+        match command.spawn() {
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(pause);
+            }
+            started => return started,
+        }
+    }
+    command.spawn()
+}
+
 /// The child's process group id (it was spawned with `process_group(0)`).
 pub(crate) fn group_of(child: &Child) -> Option<i32> {
     child.id().and_then(|id| i32::try_from(id).ok())
@@ -536,6 +559,28 @@ pub(crate) fn find_on_path(home: &std::path::Path, name: &str) -> Option<std::pa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Written and run at once, as an update does it: while the file is
+    /// still open to write, Linux refuses to run it.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_program_that_is_busy_for_a_moment_is_started() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent");
+        std::fs::copy("/bin/true", &path).unwrap();
+        std::fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).unwrap();
+        let open = std::fs::OpenOptions::new().append(true).open(&path);
+        let open = open.unwrap();
+        let closing = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            drop(open);
+        });
+        let mut command = tokio::process::Command::new(&path);
+        let mut child = start(&mut command).expect("it is free again");
+        assert!(child.wait().await.unwrap().success());
+        closing.join().unwrap();
+    }
 
     /// Sol 8: a wait dropped unawaited (or given up) leaves no
     /// registration: the pending map does not grow with abandoned requests.
