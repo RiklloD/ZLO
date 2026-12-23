@@ -158,6 +158,43 @@ test "what the old computer still says is not shown on the new one" {
     }
 }
 
+test "mission control keeps its garden, its ids and what is unsent when the app moves to another computer" {
+    provide { std.sys.Random.Fixed } {
+        let s = two()
+        s.mission.seed = "6f1c1f0e-9b52-4c59-8a57-2f0d7b6a1c3e"
+        s.mission.cache_dir = "/kept"
+        let first = zlo.mission.next_action(mut s)
+        // A map of each, as the garden read them.
+        let day = zlo.scenes.data.day()
+        s.mission.live.sources = [
+            zlo.mission.live.Source { who: "", label: "Fedora", generation: 9, stream: true, fetching: true, map: .Some(day.clone()) }
+            zlo.mission.live.Source { who: STUDIO.clone(), label: "Studio", generation: 8, stream: true, map: .Some(day.clone()) }
+            zlo.mission.live.Source { who: MINI.clone(), label: "Mac mini", generation: 7, gone: true, map: .Some(day.clone()) }
+        ]
+        zlo.mission.live.remerge(mut s)
+        let planets = s.mission.sky.planets.len()
+        assert planets > 0
+        s.mission.bar.input.set("typed to Nova")
+        s.mission.talk.waiting = "on its way to Nova"
+        let mark = zlo.client.mission.MissionMarkReadRequest { thread_id: "read-there" }
+        s.mission.live.owed = [zlo.mission.live.Owed { who: STUDIO.clone(), mark: mark.clone() }, zlo.mission.live.Owed { who: "", mark }]
+        zlo.computers.on(mut s, .Focus(.To { key: STUDIO.clone() }))
+        assert s.computers.focus.key == STUDIO
+        // An engine takes an id once: the next one is never one that was used.
+        let next = zlo.mission.next_action(mut s)
+        assert next != first && next[0..24] == first[0..24] && !next.starts_with("00000000")
+        assert s.mission.cache_dir == "/kept"
+        // The garden stands as it was until the new computer's map is read, and the one left is linked now.
+        assert s.mission.loaded && s.mission.sky.planets.len() == planets
+        assert [x.who.clone() for x in s.mission.live.sources] == [zlo.peers.THIS.clone(), MINI.clone()]
+        for x in s.mission.live.sources { assert !x.stream && !x.fetching && x.generation == 0 && x.map is .Some(_) }
+        assert [o.who.clone() for o in s.mission.live.owed] == ["", zlo.peers.THIS.clone()]
+        // Nothing written is lost.
+        assert s.mission.bar.input.text == "on its way to Nova\ntyped to Nova"
+        assert s.mission.sheet.open is .None && !s.mission.talk.open
+    }
+}
+
 test "a draft stays with the computer it was written on" {
     provide { std.sys.Random.Fixed } {
         let s = two()
