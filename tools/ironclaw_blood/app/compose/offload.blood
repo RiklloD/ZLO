@@ -192,28 +192,15 @@ priv fn cloud(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, name: str, help: 
 
 // ── the thread moves ─────────────────────────────────────────────────────
 
-/// What a line of the "Run on" menu does.
-enum Go { Nothing, To { key: str }, Open, Manage }
-
-/// The computer the thread is on, the others it can go on with, and the page that manages them;
-/// for one that moved already, the way to its live copy.
-priv fn places(s: zlo.State, thread: str) -> Vec<(zlo.kit.Item, Go)> {
-    let from = s.computers.focus.key
-    let out: Vec<(zlo.kit.Item, Go)> = [
-        (zlo.kit.Item.header("Run on"), .Nothing)
-        (zlo.kit.Item { checked: true, ..zlo.kit.Item.new(zlo.computers.focus.label(s), zlo.kit.glyphs.MONITOR) }, .Nothing)
+/// The computer the thread is on, what the others offer for it, and the page that manages them,
+/// each with what it does.
+priv fn places(s: zlo.State, thread: str) -> Vec<(zlo.kit.Item, Option<zlo.Msg>)> {
+    let out: Vec<(zlo.kit.Item, Option<zlo.Msg>)> = [
+        (zlo.kit.Item.header("Run on"), .None)
+        (zlo.kit.Item { checked: true, ..zlo.kit.Item.new(zlo.computers.focus.label(s), zlo.kit.glyphs.MONITOR) }, .None)
     ]
-    if zlo.computers.moving.live_copy(s, from, thread) is .Some(live) { out.push((zlo.kit.Item.new("Open on ${live.label}", zlo.kit.glyphs.MONITOR), .Open)) }
-    else {
-        let why = zlo.computers.moving.blocker(zlo.computers.moving.row_of(s, from, thread))
-        if why.is_empty() && zlo.computers.moving.sending(s, from, thread) { why = "Sending…" }
-        // The last try failed: each choice says why.
-        let failed = if s.computers.moving.failed is .Some(f) && f.from == from && f.thread == thread { f.why.clone() } else { "" }
-        for (key, name) in zlo.computers.moving.targets(s, from) {
-            out.push((zlo.kit.Item { disabled: !why.is_empty(), detail: if why.is_empty() { failed.clone() } else { why.clone() }, ..zlo.kit.Item.new("Continue on $name", zlo.kit.glyphs.MONITOR) }, .To { key: key.clone() }))
-        }
-    }
-    out.push((zlo.kit.Item.new("Manage computers…"), .Manage))
+    for (line, does) in move zlo.computers.moving.menu(s, s.computers.focus.key, thread) { out.push((move line, .Some(move does))) }
+    out.push((zlo.kit.Item.new("Manage computers…"), .Some(.Frame(.Show { page: .Computers }))))
     out
 }
 
@@ -221,14 +208,7 @@ fn place_items(s: zlo.State, thread: str) -> Vec<zlo.kit.Item> { [x.0.clone() fo
 
 fn place_picked(mut s: zlo.State, thread: str, ix: u64) {
     let all = places(s, thread)
-    if ix >= all.len() { return }
-    let from = s.computers.focus.key.clone()
-    match all[ix].1 {
-        .Nothing => {}
-        .To { key } => zlo.computers.moving.send(mut s, from, thread, key)
-        .Open => zlo.computers.moving.on(mut s, .Open { computer: from, thread: thread.clone() })
-        .Manage => zlo.frame.show(mut s, .Computers)
-    }
+    if ix < all.len() && all[ix].1 is .Some(does) { zlo.on(mut s, does.clone()) }
 }
 
 /// In place of the composer of a thread that moved: where it goes on, and the way there. False

@@ -79,6 +79,34 @@ test "a pick keeps the level the new model has too, and asks once" {
     assert asked(other) == ["gpt-6.1-sol auto"]
 }
 
+test "Ctrl with a number picks that row of the list" {
+    let s = thread()
+    s.fixture = false
+    let rows: Vec<str> = []
+    for g in s.compose.pickers[0].groups([], []) { for r in g.rows { rows.push(r.model.clone()) } }
+    zlo.compose.model.on(mut s, .PickNth { thread: "t1", ix: 1 })
+    assert asked(s).len() == 1 && asked(s)[0].starts_with("${rows[1]} ")
+    // Past the end there is nothing to pick.
+    let other = thread()
+    other.fixture = false
+    zlo.compose.model.on(mut other, .PickNth { thread: "t1", ix: rows.len() })
+    assert asked(other).is_empty()
+}
+
+test "a provider dragged along the rail keeps its new place" {
+    let s = thread()
+    let names = [p.provider.clone() for p in s.compose.pickers[0].offered(s.prefs.provider_order)]
+    let step = zlo.compose.model_view.RAIL_STEP
+    // Less than half a step is a press, not a move.
+    zlo.compose.model.on(mut s, .Move { thread: "t1", provider: names[0].clone(), dy: step * 0.4, done: true, cancelled: false })
+    assert s.prefs.provider_order.is_empty()
+    zlo.compose.model.on(mut s, .Move { thread: "t1", provider: names[0].clone(), dy: step, done: false, cancelled: false })
+    assert s.compose.pickers[0].moving == .Some((names[0].clone(), step)) && s.prefs.provider_order.is_empty()
+    zlo.compose.model.on(mut s, .Move { thread: "t1", provider: names[0].clone(), dy: step, done: true, cancelled: false })
+    let now = [p.provider.clone() for p in s.compose.pickers[0].offered(s.prefs.provider_order)]
+    assert now[0] == names[1] && now[1] == names[0] && s.compose.pickers[0].moving is .None
+}
+
 // ── the matrix ───────────────────────────────────────────────────────────
 
 fn find(m: zlo.compose.matrix.Matrix, provider: str, model: str) -> Option<u64> { m.points.find_index({ p => p.of.provider == provider && p.of.model == model }) }

@@ -169,21 +169,6 @@ pub fn menu(s: zlo.State, computer: str, thread: str) -> Vec<(zlo.kit.Item, zlo.
     [(zlo.kit.Item { label: "Continue on ${t.1}", icon: zlo.kit.glyphs.MONITOR.clone(), detail: why.clone(), disabled: off }, .Computers(.Moving(.Send { from: computer.clone(), thread: thread.clone(), to: t.0.clone() }))) for t in targets(s, computer)]
 }
 
-/// The line in place of the composer of a thread that moved, with the way to its live copy; draws
-/// nothing for one that did not. True when it drew.
-pub fn closed_composer(s: zlo.State, mut v: ui.View<zlo.Msg>, computer: str, thread: str) -> bool {
-    let .Some(c) = live_copy(s, computer, thread) else { return false }
-    let l = s.l
-    let fill = zlo.pages.card_fill(l.p, l.p.bg)
-    let st = v.style(ui.Style { bg: .Some(fill), border_w: 1.0, border: .Some(l.p.border.on(fill)), radius: 12.0, corners: .Squircle })
-    v.row("composer-moved", ui.Box { style: st, w: .Fill, h: .Hug, gap: 10.0, align: .Center, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
-        zlo.kit.icon(mut v, "g", zlo.kit.glyphs.MONITOR, 14.0, l.p.faint)
-        zlo.kit.para(mut v, l, "why", continues_on(c.label), l.sm().tint(l.p.muted))
-        zlo.pages.button(mut v, l, "open", zlo.pages.Press { label: "Open on ${c.label}", on: .Some(fill) }, .Computers(.Moving(.Open { computer: computer.clone(), thread: thread.clone() })))
-    }
-    true
-}
-
 /// The notice of a send that failed, wherever the person is.
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let .Some(f) = s.computers.moving.failed else { return }

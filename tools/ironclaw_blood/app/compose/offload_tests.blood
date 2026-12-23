@@ -81,3 +81,21 @@ test "the access menu offers read only alone with an engine" {
     a.hands_busy = true
     assert zlo.compose.access.lines(a).any({ x => x.1 is .ReadOnly && x.0.checked && x.0.disabled })
 }
+
+test "the Run on menu sends the thread to the computer picked in it" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.computers.tests.two()
+        let id = s.inbox.rows[0].thread_id.clone()
+        zlo.compose.open(mut s, id)
+        let what: zlo.compose.Menu = .RunsOn { thread: id.clone() }
+        let lines = zlo.compose.items(s, what)
+        assert [x.label.clone() for x in lines] == ["Run on", zlo.computers.focus.label(s), "Continue on Studio", "Manage computers…"]
+        zlo.compose.picked(mut s, what, 1)
+        assert s.computers.moving.sending is .None
+        zlo.compose.picked(mut s, what, 2)
+        assert s.computers.moving.sending is .Some(x) && x.thread == id && x.to != s.computers.focus.key
+        assert zlo.compose.items(s, what)[2].disabled
+        zlo.compose.picked(mut s, what, 3)
+        assert s.page is .Computers
+    }
+}

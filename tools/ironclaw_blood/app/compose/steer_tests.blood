@@ -383,3 +383,17 @@ test "a goal line is no message" {
     assert text(s) == "/goal x --check"
     assert error(s).starts_with("--check needs a command")
 }
+
+test "Up in an empty composer brings the last message back, and only there" {
+    let s = state(false)
+    let old: zlo.client.transcript.Row = .User { key: "msg:1", text: "look around", pending: false, attachments: [], steer: .None, scheduled: .None }
+    let last: zlo.client.transcript.Row = .User { key: "msg:2", text: "ship it", pending: false, attachments: [], steer: .None, scheduled: .None }
+    s.chat.talks[0].list.rows = [old, last]
+    zlo.compose.on(mut s, .Say { thread: ID, say: .Leave { up: true } })
+    assert text(s) == "also check clippy"
+    zlo.compose.set_draft(mut s, ID, "")
+    zlo.compose.on(mut s, .Say { thread: ID, say: .Leave { up: false } })
+    assert text(s) == ""
+    zlo.compose.on(mut s, .Say { thread: ID, say: .Leave { up: true } })
+    assert text(s) == "ship it"
+}
