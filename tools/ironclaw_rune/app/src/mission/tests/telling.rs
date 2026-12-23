@@ -331,3 +331,31 @@ fn nova_answers_by_name_and_pressing_it_opens_the_talk() {
     rt.frame(TICK);
     assert!(super::super::talk::showing(&rt.state));
 }
+
+/// The day before, once, and at an hour people are up.
+#[test]
+fn tomorrow_is_told_once_to_a_person_who_is_elsewhere() {
+    use super::super::desk::{Place, scenes};
+    let mut rt = away();
+    let remind = |rt: &mut Runtime<State>| {
+        rt.update(|s, _| herald::remind(s));
+        rt.frame(TICK);
+    };
+    remind(&mut rt);
+    assert!(posted(&rt).is_empty(), "nothing is ahead");
+    rt.update(|s, _| scenes::ahead(s));
+    rt.update(|s, _| s.prefs.mission_presence = MissionPresenceMode::Quiet);
+    remind(&mut rt);
+    assert!(posted(&rt).is_empty(), "it is to stay quiet");
+    rt.update(|s, _| s.prefs.mission_presence = MissionPresenceMode::default());
+    remind(&mut rt);
+    remind(&mut rt);
+    let [post] = posted(&rt) else {
+        panic!("one notification: {:?}", posted(&rt));
+    };
+    assert_eq!(post.title, "Tomorrow: Sponsors' evening, 18:30");
+    assert_eq!(post.body, "Tech Club");
+    let tag = post.tag.clone();
+    rt.update(|s, tx| herald::pressed(s, &tag, tx));
+    assert_eq!(Place::of(&rt.state), Place::Routines);
+}

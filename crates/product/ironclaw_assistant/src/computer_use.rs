@@ -59,11 +59,11 @@ use ironclaw_product_contracts::computer_use::{
     COMPUTER_USE_RESULT_FRAME, COMPUTER_USE_SESSION_VIEW, COMPUTER_USE_STATE_VIEW,
     COMPUTER_USE_TOOL_NAME_PREFIX, ComputerUseControlRequest, ComputerUseFrameRequest,
     ComputerUsePluginAction, ComputerUsePluginCommandRequest, ComputerUsePluginHost,
-    ComputerUsePluginRequest, ComputerUsePluginStatus, ComputerUseReadiness,
-    ComputerUseReadinessProbe, ComputerUseReadinessRequest, ComputerUseSession,
+    ComputerUsePluginStatus, ComputerUseReadiness, ComputerUseReadinessProbe, ComputerUseSession,
     ComputerUseSessionRequest, ComputerUseSessions, ComputerUseStateRequest, ComputerUseToolEffect,
     ComputerUseToolSpec,
 };
+use ironclaw_product_contracts::descriptors::EmptyProductCommandInput;
 use ironclaw_product_contracts::surface::{
     ProductSurface, ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceInvokeRequest,
     ProductSurfaceInvokeResponse, ProductSurfaceQueryPage, ProductSurfaceQueryRequest,
@@ -665,7 +665,7 @@ impl ProductSurface for ComputerUseProductSurface {
             }
         } else if request.view_id == COMPUTER_USE_READINESS_VIEW.id {
             require_operator(&caller)?;
-            let _: ComputerUseReadinessRequest = decode(request.input)?;
+            let _: EmptyProductCommandInput = decode(request.input)?;
             // The probe runs programs (`gnome-extensions`, up to seconds):
             // off the async workers.
             let probe = Arc::clone(&self.readiness);
@@ -675,7 +675,7 @@ impl ProductSurface for ComputerUseProductSurface {
             readiness_item(&readiness)?
         } else if request.view_id == COMPUTER_USE_PLUGIN_VIEW.id {
             require_operator(&caller)?;
-            let _: ComputerUsePluginRequest = decode(request.input)?;
+            let _: EmptyProductCommandInput = decode(request.input)?;
             // Opening Plugins is when the person looks for updates.
             self.plugin.check_for_updates().await;
             plugin_item(&self.plugin.status(), None)?

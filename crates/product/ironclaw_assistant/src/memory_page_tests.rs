@@ -7,6 +7,7 @@ use std::sync::Mutex;
 
 use ironclaw_host_api::ids::{ActivityId, SecretHandle, TenantId, UserId};
 use ironclaw_orchestrator::profiles::ProfileOwner;
+use ironclaw_product_contracts::descriptors::EmptyProductCommandInput;
 use ironclaw_product_contracts::operator_secrets::{
     OperatorSecretValueStore, OperatorSecretValueStoreError,
 };
@@ -235,7 +236,7 @@ async fn local_documents_round_trip_create_read_conflict_save_search_archive() {
     assert_eq!(created.outcome, MemoryPageWriteOutcome::Written);
 
     let tree = MEMORY_TREE_VIEW
-        .query_on(&alice, MemoryTreeRequest {}, None)
+        .query_on(&alice, EmptyProductCommandInput {}, None)
         .await
         .unwrap();
     assert!(tree.available);
@@ -317,7 +318,7 @@ async fn local_documents_round_trip_create_read_conflict_save_search_archive() {
         .unwrap();
     assert_eq!(archived.outcome, MemoryArchiveOutcome::Archived);
     let tree = MEMORY_TREE_VIEW
-        .query_on(&alice, MemoryTreeRequest {}, None)
+        .query_on(&alice, EmptyProductCommandInput {}, None)
         .await
         .unwrap();
     assert_eq!(tree.documents[0].kind, MemoryDocumentKind::Archived);
@@ -325,7 +326,7 @@ async fn local_documents_round_trip_create_read_conflict_save_search_archive() {
     // Another user sees none of it.
     let bob = bound(&surface, "bob");
     let tree = MEMORY_TREE_VIEW
-        .query_on(&bob, MemoryTreeRequest {}, None)
+        .query_on(&bob, EmptyProductCommandInput {}, None)
         .await
         .unwrap();
     assert!(tree.documents.is_empty());
@@ -401,7 +402,7 @@ async fn without_a_document_provider_the_tree_says_unavailable_and_reads_fail_cl
     let surface = Arc::new(MemoryPageSurface::new(Arc::new(Inner), None, None, None));
     let alice = bound(&surface, "alice");
     let tree = MEMORY_TREE_VIEW
-        .query_on(&alice, MemoryTreeRequest {}, None)
+        .query_on(&alice, EmptyProductCommandInput {}, None)
         .await
         .unwrap();
     assert!(!tree.available);
@@ -575,7 +576,7 @@ async fn wiki_init_scaffolds_once_never_overwrites_and_reads_back() {
     let alice = bound(&surface, "alice");
 
     let before = MEMORY_WIKI_STATUS_VIEW
-        .query_on(&alice, MemoryWikiStatusRequest {}, None)
+        .query_on(&alice, EmptyProductCommandInput {}, None)
         .await
         .unwrap();
     assert!(before.available && !before.initialized);
@@ -596,7 +597,7 @@ async fn wiki_init_scaffolds_once_never_overwrites_and_reads_back() {
         .unwrap();
 
     let first = MEMORY_WIKI_INIT_COMMAND
-        .invoke_on(&alice, MemoryWikiInitRequest {}, ActivityId::new())
+        .invoke_on(&alice, EmptyProductCommandInput {}, ActivityId::new())
         .await
         .unwrap();
     assert_eq!(first.created, vec!["wiki/SCHEMA.md", "wiki/log.md"]);
@@ -617,7 +618,7 @@ async fn wiki_init_scaffolds_once_never_overwrites_and_reads_back() {
     assert_eq!(index.content, "# my own index");
 
     let again = MEMORY_WIKI_INIT_COMMAND
-        .invoke_on(&alice, MemoryWikiInitRequest {}, ActivityId::new())
+        .invoke_on(&alice, EmptyProductCommandInput {}, ActivityId::new())
         .await
         .unwrap();
     assert!(again.created.is_empty(), "a second init writes nothing");
@@ -625,7 +626,7 @@ async fn wiki_init_scaffolds_once_never_overwrites_and_reads_back() {
 
     // Scoped to the caller: bob has no wiki.
     let bob = MEMORY_WIKI_STATUS_VIEW
-        .query_on(&bound(&surface, "bob"), MemoryWikiStatusRequest {}, None)
+        .query_on(&bound(&surface, "bob"), EmptyProductCommandInput {}, None)
         .await
         .unwrap();
     assert!(!bob.initialized);
@@ -636,12 +637,12 @@ async fn wiki_without_document_memory_reports_unavailable() {
     let surface = Arc::new(MemoryPageSurface::new(Arc::new(Inner), None, None, None));
     let alice = bound(&surface, "alice");
     let status = MEMORY_WIKI_STATUS_VIEW
-        .query_on(&alice, MemoryWikiStatusRequest {}, None)
+        .query_on(&alice, EmptyProductCommandInput {}, None)
         .await
         .unwrap();
     assert!(!status.available);
     let error = MEMORY_WIKI_INIT_COMMAND
-        .invoke_on(&alice, MemoryWikiInitRequest {}, ActivityId::new())
+        .invoke_on(&alice, EmptyProductCommandInput {}, ActivityId::new())
         .await
         .unwrap_err();
     assert_eq!(error.kind, ProductSurfaceErrorKind::ServiceUnavailable);
@@ -665,12 +666,12 @@ async fn a_half_built_wiki_is_not_built_so_the_build_comes_back() {
         .await
         .unwrap();
     let status = MEMORY_WIKI_STATUS_VIEW
-        .query_on(&alice, MemoryWikiStatusRequest {}, None)
+        .query_on(&alice, EmptyProductCommandInput {}, None)
         .await
         .unwrap();
     assert!(!status.initialized);
     let done = MEMORY_WIKI_INIT_COMMAND
-        .invoke_on(&alice, MemoryWikiInitRequest {}, ActivityId::new())
+        .invoke_on(&alice, EmptyProductCommandInput {}, ActivityId::new())
         .await
         .unwrap();
     assert_eq!(done.created, vec!["wiki/index.md", "wiki/log.md"]);

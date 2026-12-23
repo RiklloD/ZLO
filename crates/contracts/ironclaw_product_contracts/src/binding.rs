@@ -151,27 +151,20 @@ pub fn binding_profile_for_trigger(
 pub fn route_kind_for_inbound_payload(
     payload: &ProductInboundPayload,
 ) -> ProductConversationRouteKind {
-    match payload {
-        ProductInboundPayload::UserMessage(message) => route_kind_for_trigger(message.trigger),
-        ProductInboundPayload::Command(command) => route_kind_for_trigger(command.trigger),
-        ProductInboundPayload::ApprovalResolution(resolution) => resolution
-            .source_trigger
-            .map(route_kind_for_trigger)
-            .unwrap_or(ProductConversationRouteKind::Direct),
-        ProductInboundPayload::ScopedApprovalResolution(resolution) => resolution
-            .source_trigger
-            .map(route_kind_for_trigger)
-            .unwrap_or(ProductConversationRouteKind::Direct),
-        ProductInboundPayload::AuthResolution(resolution) => resolution
-            .source_trigger
-            .map(route_kind_for_trigger)
-            .unwrap_or(ProductConversationRouteKind::Direct),
-        ProductInboundPayload::ProjectionRead(_)
-        | ProductInboundPayload::SubscriptionRequest(_)
-        | ProductInboundPayload::ControlAction(_)
-        | ProductInboundPayload::LinkedThreadAction(_)
-        | ProductInboundPayload::NoOp => ProductConversationRouteKind::Direct,
-    }
+    use ProductInboundPayload as Payload;
+    let trigger = match payload {
+        Payload::UserMessage(message) => Some(message.trigger),
+        Payload::Command(command) => Some(command.trigger),
+        Payload::ApprovalResolution(resolution) => resolution.source_trigger,
+        Payload::ScopedApprovalResolution(resolution) => resolution.source_trigger,
+        Payload::AuthResolution(resolution) => resolution.source_trigger,
+        Payload::ProjectionRead(_)
+        | Payload::SubscriptionRequest(_)
+        | Payload::ControlAction(_)
+        | Payload::LinkedThreadAction(_)
+        | Payload::NoOp => None,
+    };
+    trigger.map_or(ProductConversationRouteKind::Direct, route_kind_for_trigger)
 }
 
 pub fn route_kind_for_trigger(trigger: ProductTriggerReason) -> ProductConversationRouteKind {

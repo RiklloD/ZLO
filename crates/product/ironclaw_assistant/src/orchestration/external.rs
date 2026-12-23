@@ -27,6 +27,7 @@ use ironclaw_orchestrator::model::ThreadRecord;
 use ironclaw_orchestrator::profile_runtime::UserTurn;
 use ironclaw_orchestrator::runtime::{HistoryMessage, HistoryRole};
 use ironclaw_orchestrator::steers::{STEER_UNCONFIRMED_TITLE, SteerRecord};
+use ironclaw_orchestrator::store::Store;
 use ironclaw_product_contracts::outbound::CliDetailKind;
 use ironclaw_product_contracts::outbound::{
     CapabilityActivityStatusView, CapabilityActivityView, CapabilityActivityViewInput,
@@ -617,38 +618,47 @@ pub(super) fn resolve_gate(
     if !resolved {
         return Err(ProductSurfaceError::not_found());
     }
-    Ok(RebornResolveGateResponse::Resumed(
-        RebornResumeGateResponse {
-            run_id: run_id(Some(run)),
-            status: TurnStatus::Running,
-            event_cursor: EventCursor(0),
-        },
-    ))
+    Ok(resumed(run))
+}
+
+/// The answer to a gate that let `run`'s thread go on.
+pub(super) fn resumed(run: &str) -> RebornResolveGateResponse {
+    RebornResolveGateResponse::Resumed(RebornResumeGateResponse {
+        run_id: run_id(Some(run)),
+        status: TurnStatus::Running,
+        event_cursor: EventCursor(0),
+    })
 }
 
 /// The thread's live stream: the running turn's snapshot now, then every
 /// change while the subscription is held.
-pub(super) fn live_stream(
+pub(super) async fn live_stream(
+    store: Store,
     bridge: Arc<CliBridge>,
     thread: ThreadId,
 ) -> Result<ProductSurfaceStreamResponse, ProductSurfaceError> {
     // Subscribe before the snapshot so nothing falls between the two.
     let mut events = bridge.subscribe();
-    let initial = snapshot_events(&bridge, &thread);
+    let initial = standing_events(&store, &bridge, &thread).await;
     let (tx, rx) = mpsc::channel(LIVE_SUBSCRIPTION_DEPTH);
     tokio::spawn(async move {
         loop {
             let frames = match events.recv().await {
-                Ok(event) if event.thread() == &thread => items_for(&event)
-                    .and_then(|items| envelope(&thread, items))
-                    .into_iter()
-                    .collect(),
+                Ok(event) if event.thread() == &thread => {
+                    let of_event = items_for(&event).and_then(|items| envelope(&thread, items));
+                    let mut frames: Vec<_> = of_event.into_iter().collect();
+                    // What the turn asked and nobody answered yet outlives it.
+                    if matches!(event, LiveEvent::Ended { .. }) {
+                        frames.extend(parked_events(&store, &bridge, &thread).await);
+                    }
+                    frames
+                }
                 Ok(_) => continue,
                 // Fell behind: a fresh snapshot replaces what was missed,
                 // and a fresh receiver drops the older frames still queued.
                 Err(broadcast::error::RecvError::Lagged(_)) => {
                     events = events.resubscribe();
-                    snapshot_events(&bridge, &thread)
+                    standing_events(&store, &bridge, &thread).await
                 }
                 Err(broadcast::error::RecvError::Closed) => return,
             };
@@ -674,6 +684,24 @@ pub(super) fn live_stream(
 
 fn snapshot_events(bridge: &CliBridge, thread: &ThreadId) -> Vec<Value> {
     snapshot_events_of(bridge, thread, bridge.snapshot(thread))
+}
+
+/// Everything there is to show: the turn, and what outlived the last one.
+async fn standing_events(store: &Store, bridge: &CliBridge, thread: &ThreadId) -> Vec<Value> {
+    let mut frames = snapshot_events(bridge, thread);
+    frames.extend(parked_events(store, bridge, thread).await);
+    frames
+}
+
+/// The questions that wait for the person without a turn that waits with
+/// them, after the word on how that turn ended.
+async fn parked_events(store: &Store, bridge: &CliBridge, thread: &ThreadId) -> Option<Value> {
+    let parked = super::parked::waiting(store, bridge, thread).await;
+    let items: Vec<_> = parked
+        .iter()
+        .filter_map(|question| question_item(question, false))
+        .collect();
+    envelope(thread, items).filter(|_| !parked.is_empty())
 }
 
 fn snapshot_events_of(

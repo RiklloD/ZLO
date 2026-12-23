@@ -67,6 +67,11 @@ const WORDS: &[(&str, &str, &str)] = &[
         "Show its plan",
         "Keep a checklist you can watch.",
     ),
+    (
+        "ask_user",
+        "Ask you",
+        "Put a question before you, with its options, and wait for your answer.",
+    ),
     // Helpers, threads and computers.
     (
         "spawn_subagent",

@@ -8,6 +8,7 @@
 //! Other areas call [`new_profile`] (the inbox's New profile button).
 
 mod fixtures;
+mod holds;
 #[cfg(test)]
 mod motion_tests;
 mod pickers;
@@ -21,7 +22,8 @@ mod unsaved_tests;
 mod view;
 
 pub use fixtures::{
-    fixture_editor, fixture_list, fixture_pickers, fixture_soul_copy, fixture_unsaved,
+    fixture_editor, fixture_holds, fixture_list, fixture_pickers, fixture_soul_copy,
+    fixture_unsaved,
 };
 pub use unsaved::{asks_before, save_open, stay};
 
@@ -62,6 +64,8 @@ pub struct ProfilesState {
     /// What the profile is for, in one line.
     about: TextEdit,
     soul: TextEdit,
+    /// Something that is to hold from now on, being written.
+    word: TextEdit,
     picks: Picks,
     /// The picks the form opened with, to tell edited fields apart.
     origin: Picks,
@@ -451,6 +455,7 @@ fn select(s: &mut State, id: Option<String>) {
     ps.notice = None;
     ps.menu = None;
     ps.said = None;
+    ps.word = TextEdit::default();
     ps.fill();
 }
 

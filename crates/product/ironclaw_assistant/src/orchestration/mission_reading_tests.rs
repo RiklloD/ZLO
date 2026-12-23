@@ -375,6 +375,7 @@ async fn what_a_result_made_is_on_the_map_and_in_the_history() {
         created_at: now,
         made,
         changed: None,
+        next: Vec::new(),
     };
     for record in [line("before", None), line("bare", Some(Vec::new()))] {
         assert!(store.record_outcome(&record).await.unwrap());

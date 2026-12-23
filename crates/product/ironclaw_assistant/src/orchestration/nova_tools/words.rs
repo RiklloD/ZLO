@@ -1,6 +1,7 @@
 //! Small words Nova reads: names of moments, clean one-line quotes, and the
 //! short references she passes back.
 
+use crate::orchestration::ahead::DECIDED;
 use ironclaw_orchestrator::model::Millis;
 use ironclaw_product_contracts::mission::{AttentionKind, CodeChange, MadeFile};
 use sha2::{Digest, Sha256};
@@ -42,6 +43,7 @@ pub(super) fn line(text: &str, max: usize) -> String {
     let mut count = 0;
     for word in text.split_whitespace() {
         let word: String = word
+            .replace("**", "")
             .chars()
             .filter(|c| !c.is_control())
             .map(|c| match c {
@@ -50,6 +52,9 @@ pub(super) fn line(text: &str, max: usize) -> String {
                 other => other,
             })
             .collect();
+        if word.is_empty() {
+            continue;
+        }
         let long = word.chars().count();
         if count > 0 && count + 1 + long > max {
             out.push('…');
@@ -94,7 +99,7 @@ pub(super) fn span(ms: Millis) -> String {
 }
 
 /// [`span`] since `at`, as `… ago`.
-pub(super) fn ago(at: Millis, now: Millis) -> String {
+pub(in crate::orchestration) fn ago(at: Millis, now: Millis) -> String {
     format!("{} ago", span(now - at))
 }
 
@@ -119,6 +124,17 @@ pub(super) fn names_thread(given: &str, id: &str) -> bool {
 pub(super) fn decision_ref(source_ref: &str) -> String {
     let hash = Sha256::digest(source_ref.as_bytes());
     format!("!{:02x}{:02x}{:02x}", hash[0], hash[1], hash[2])
+}
+
+/// How a day ahead is named.
+pub(super) fn date_ref(date_id: &str) -> String {
+    format!("d-{}", date_id.chars().take(6).collect::<String>())
+}
+
+/// How a word that holds is named.
+pub(super) fn word_ref(id: &str) -> String {
+    let id = id.strip_prefix(DECIDED).unwrap_or(id);
+    format!("w-{}", id.chars().take(6).collect::<String>())
 }
 
 /// What a decision is, in a word.

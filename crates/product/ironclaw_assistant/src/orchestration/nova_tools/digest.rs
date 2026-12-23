@@ -18,7 +18,10 @@ use ironclaw_product_contracts::surface::ProductSurfaceCaller;
 use super::NovaSurfaceHandle;
 use super::desk::{is_gate, projects};
 use super::garden::{Computer, Garden, Sight, View};
-use super::words::{ago, changed_code, decision_ref, file_names, kind_word, line, span};
+use super::words::{
+    ago, changed_code, date_ref, decision_ref, file_names, kind_word, line, span, word_ref,
+};
+use crate::orchestration::ahead;
 use crate::orchestration::made::handed_over;
 
 /// How long the page may get on an ordinary turn, and when it is asked for
@@ -71,6 +74,21 @@ pub(super) async fn briefing(
     }
 }
 
+/// Beside the questions, where the person's message is read against them.
+const ANSWERED: &str = "Before anything else, see if their message settles a question above, even \
+     in passing (\"make it blue\"): that is its answer, for `mission_tell` to the project that \
+     asked.\n";
+
+/// `text` with an end to it.
+fn stop(text: &str) -> String {
+    let dot = if text.ends_with(['.', '!', '?', '…']) {
+        ""
+    } else {
+        "."
+    };
+    format!("{text}{dot}")
+}
+
 /// What one page is made from.
 #[derive(Clone, Copy)]
 pub(super) struct Page<'a> {
@@ -110,6 +128,8 @@ type Row = (Millis, String);
 #[derive(Default)]
 struct Parts {
     waits: Vec<Row>,
+    /// One of them is an agent's question.
+    asks: bool,
     broke: Vec<Row>,
     finished: Vec<Row>,
     working: Vec<Row>,
@@ -164,7 +184,12 @@ impl Page<'_> {
             && parts.broke.is_empty()
             && parts.finished.is_empty()
             && parts.working.is_empty();
+        let asked = parts.asks && !self.unattended;
         section(&mut out, "WAITS FOR THE PERSON, longest first", parts.waits);
+        if asked {
+            out.push_str(ANSWERED);
+        }
+        self.write_ahead(&mut out, &near, rows.max(6));
         section(&mut out, "BROKE, newest first", parts.broke);
         section(
             &mut out,
@@ -185,6 +210,42 @@ impl Page<'_> {
         self.write_profiles(&mut out, chars, rows <= 8);
         out.push_str(CLOSE);
         out
+    }
+
+    /// The days ahead, the soonest first; one that two computers know, once.
+    fn write_ahead(&self, out: &mut String, near: &[&Computer], rows: usize) {
+        let at = chrono::DateTime::from_timestamp_millis(self.now).unwrap_or_default();
+        let today = at.with_timezone(&chrono::Local).date_naive();
+        let mut dates: Vec<(&MissionDate, &MapProfile)> = near
+            .iter()
+            .filter_map(|c| c.state())
+            .flat_map(|state| &state.map.profiles)
+            .filter(|p| self.shows(&p.profile_id))
+            .flat_map(|p| p.dates.iter().map(move |d| (d, p)))
+            .collect();
+        dates.sort_by(|(a, p), (b, q)| {
+            (&a.day, &p.profile_id, &a.what).cmp(&(&b.day, &q.profile_id, &b.what))
+        });
+        dates.dedup_by(|(a, p), (b, q)| {
+            a.day == b.day && a.what == b.what && p.profile_id == q.profile_id
+        });
+        if dates.is_empty() {
+            return;
+        }
+        out.push_str("\nCOMING UP (days the person has to keep), soonest first\n");
+        let more = dates.len().saturating_sub(rows);
+        for (date, profile) in dates.into_iter().take(rows) {
+            out.push_str(&format!(
+                "- [{}] {}: {}, {}\n",
+                date_ref(&date.date_id),
+                ahead::said(&date.day, today),
+                line(&date.what, 60),
+                line(&profile.display_name, 40)
+            ));
+        }
+        if more > 0 {
+            out.push_str(&format!("- and {more} later\n"));
+        }
     }
 
     fn write_computers(&self, out: &mut String) {
@@ -267,6 +328,7 @@ impl Page<'_> {
             let map = &state.map;
             for item in map.attention.iter().filter(|a| self.shows(&a.profile_id)) {
                 let name = name_of(map, &item.profile_id);
+                parts.asks |= item.kind == AttentionKind::Question;
                 if is_gate(item.kind) {
                     parts
                         .waits
@@ -314,6 +376,11 @@ impl Page<'_> {
                         if let Some(outcome) = outcome_of(project) {
                             text.push_str(&format!(": {}", line(outcome, chars)));
                         }
+                        if let Some(settled) = project.decided.first() {
+                            let asked = line(&settled.question, 80);
+                            let answer = line(&settled.answer, 80);
+                            text.push_str(&format!(" (they were asked \"{asked}\": {answer})"));
+                        }
                         if let Some((_, made)) = handed_over(project) {
                             text.push_str(&format!(" (made {})", file_names(made)));
                         }
@@ -359,7 +426,7 @@ impl Page<'_> {
                     format!("{}{pick}", line(&c.label, 40))
                 })
                 .collect();
-            text.push_str(&format!(" Choices: {}.", choices.join(", ")));
+            text.push_str(&stop(&format!(" Choices: {}", choices.join(", "))));
         }
         text
     }
@@ -402,6 +469,10 @@ impl Page<'_> {
         struct Seat {
             name: String,
             purpose: Option<String>,
+            /// Where it stands, and since when.
+            stands: Option<(Millis, String)>,
+            /// The person's words that hold there.
+            holds: Vec<String>,
             private: bool,
             on: Vec<String>,
             open: usize,
@@ -425,6 +496,8 @@ impl Page<'_> {
                     Seat {
                         name: line(&p.display_name, 40),
                         purpose: None,
+                        stands: None,
+                        holds: Vec::new(),
                         private: false,
                         on: Vec::new(),
                         open: 0,
@@ -437,6 +510,30 @@ impl Page<'_> {
                     .take()
                     .or_else(|| state.purposes.get(&p.profile_id).cloned());
                 seat.private |= p.private_to_nova;
+                let stands = p.standing.as_ref();
+                let stands = stands.map(|x| {
+                    let next = match x.next.as_slice() {
+                        [] => String::new(),
+                        next => format!(" Could come next: {}.", next.join("; ")),
+                    };
+                    (x.written_at, format!("{}{next}", x.text))
+                });
+                seat.stands = seat.stands.take().max(stands);
+                for word in &p.holds {
+                    // What they answered once is in the full page alone.
+                    if word.everywhere || (word.question.is_some() && self.profile.is_none()) {
+                        continue;
+                    }
+                    let asked = word.question.as_deref();
+                    let asked = asked
+                        .map(|q| format!("{} ", line(q, 80)))
+                        .unwrap_or_default();
+                    let said = stop(&line(&word.text, chars));
+                    let held = format!("[{}] {asked}{said}", word_ref(&word.id));
+                    if !seat.holds.contains(&held) {
+                        seat.holds.push(held);
+                    }
+                }
                 seat.on.push(line(&computer.label, 40));
                 seat.open += p.projects.len();
                 let opened = p.projects.iter().chain(&p.parked_projects);
@@ -445,6 +542,19 @@ impl Page<'_> {
             }
         }
         let several = self.computers.len() > 1;
+        let states = self.computers.iter().filter_map(Computer::state);
+        let mut everywhere: BTreeMap<&str, &str> = BTreeMap::new();
+        for p in states.flat_map(|state| &state.map.profiles) {
+            for word in p.holds.iter().filter(|w| w.everywhere) {
+                everywhere.entry(&word.text).or_insert(&word.id);
+            }
+        }
+        if !everywhere.is_empty() {
+            out.push_str("\nHOLDS EVERYWHERE (the person's words; every agent is told, and they hold for you too)\n");
+            for (text, id) in everywhere {
+                out.push_str(&format!("- [{}] {}\n", word_ref(id), line(text, chars)));
+            }
+        }
         out.push_str("\nPROFILES (name, id, what it is for)\n");
         let mut quiet: Vec<String> = Vec::new();
         for id in &order {
@@ -461,7 +571,7 @@ impl Page<'_> {
             if let Some(purpose) = &seat.purpose {
                 text.push_str(&format!(": {}", line(purpose, chars.min(120))));
             }
-            text.push('.');
+            text = stop(&text);
             if several {
                 let everywhere = self
                     .computers
@@ -480,6 +590,15 @@ impl Page<'_> {
             }
             if seat.private {
                 text.push_str(" Private: its work is not shown to you.");
+            } else if let Some((at, stands)) = &seat.stands {
+                let when = ago(*at, self.now);
+                text.push_str(&format!(
+                    " Where it stood {when}: {}",
+                    line(stands, chars * 3 / 2)
+                ));
+            }
+            if !seat.holds.is_empty() {
+                text.push_str(&format!(" Holds there: {}", seat.holds.join(" ")));
             }
             if seat.open > 0 {
                 text.push_str(&format!(" {} out", seat.open));
@@ -499,7 +618,7 @@ impl Page<'_> {
     }
 }
 
-pub(super) fn is_working(project: &MapProject) -> bool {
+pub(in crate::orchestration) fn is_working(project: &MapProject) -> bool {
     matches!(
         project.state,
         MapProjectState::Open | MapProjectState::Planning

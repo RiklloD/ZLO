@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use serde_json::json;
 use zlo_client::environments::{Route, RouteKind, SavedEnvironment, THIS_MAC};
 use zlo_client::inbox::{InboxEngine, InboxListResponse, InboxRow, InboxState, InboxStatus};
-use zlo_client::mission::MapEnvironment;
+use zlo_client::mission::{MapEnvironment, MissionDate};
 use zlo_client::notification_inbox::ProductNotification;
 use zlo_client::peer::EnvironmentResources;
 
@@ -311,6 +311,52 @@ pub fn morning(s: &mut State) {
     crate::mission::nova_fixtures::rest_next(s);
     settled(s);
     dock(s, Place::Activity);
+}
+
+/// `mission-ahead`: the days that came up in the work of several profiles.
+/// The fixture's now is a Wednesday.
+pub fn ahead(s: &mut State) {
+    for (profile, id, day, what, thread) in [
+        (
+            "thesis",
+            "d-ch",
+            "2025-12-22",
+            "Chapter 3 to the supervisor",
+            Some("thesis-ch3"),
+        ),
+        ("finance", "d-tax", "2026-01-15", "Tax return due", None),
+        (
+            "club",
+            "d-party",
+            "2025-12-18",
+            "Sponsors' evening, 18:30",
+            Some("club-page"),
+        ),
+        (
+            "research",
+            "d-talk",
+            "2026-03-03",
+            "Talk at the grid workshop",
+            None,
+        ),
+        (
+            "finance",
+            "d-over",
+            "2025-12-16",
+            "Over since yesterday",
+            None,
+        ),
+    ] {
+        let mut profiles = s.mission.store.map.profiles.iter_mut();
+        if let Some(of) = profiles.find(|p| p.profile_id == profile) {
+            of.dates.push(MissionDate {
+                date_id: id.into(),
+                day: day.into(),
+                what: what.into(),
+                thread_id: thread.map(str::to_string),
+            });
+        }
+    }
 }
 
 /// What was put away on the fixture's first computer.

@@ -543,7 +543,7 @@ async fn guard_hooks(
     ironclaw_product_contracts::hooks_catalog::HOOK_CATALOG_VIEW
         .query_on(
             &settings_surface(runtime, user),
-            ironclaw_product_contracts::hooks_catalog::HookCatalogRequest {},
+            ironclaw_product_contracts::descriptors::EmptyProductCommandInput {},
             None,
         )
         .await

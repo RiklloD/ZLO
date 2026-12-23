@@ -17,6 +17,8 @@ use tokio::sync::broadcast::error::RecvError;
 use crate::inbox_hints::InboxHintBus;
 use crate::mission_hints::MissionHintBus;
 
+mod command;
+
 const THINKING: &str = "Thinking";
 const WRITING: &str = "Writing to you";
 const WORKING: &str = "Working";
@@ -54,7 +56,7 @@ pub(crate) fn with_tool(name: &str, about: Option<&str>) -> String {
         None => else_.to_string(),
     };
     match tool.kind() {
-        Kind::Command => one("Running", said("command").map(command), "Running a command"),
+        Kind::Command => command::in_words(&whole_command(about)),
         Kind::Write => one("Writing", said("path").map(file_name), "Writing a file"),
         Kind::Edit => one("Editing", said("path").map(file_name), "Editing a file"),
         Kind::Read => one("Reading", said("path").map(file_name), "Reading a file"),
@@ -63,7 +65,11 @@ pub(crate) fn with_tool(name: &str, about: Option<&str>) -> String {
             said("path").map(file_name),
             "Looking through files",
         ),
-        Kind::Find => one("Looking for", said("pattern"), "Looking through files"),
+        Kind::Find => one(
+            "Looking for",
+            said("pattern").filter(|p| is_plain(p)),
+            "Looking through files",
+        ),
         Kind::Web => one("Searching the web for", said("query"), "Searching the web"),
         Kind::Page => one("Reading", said("url").map(host), "Reading a web page"),
         Kind::Plan => "Planning its steps".into(),
@@ -198,13 +204,20 @@ fn field(about: &str, label: &str) -> Option<String> {
     (!value.is_empty() && !withheld).then(|| value.to_string())
 }
 
-/// A command without the folder it starts in: `cd app && cargo test`.
-fn command(line: String) -> String {
-    let rest = line.strip_prefix("cd ").and_then(|l| l.split_once("&& "));
-    match rest {
-        Some((_, rest)) if !rest.trim().is_empty() => rest.trim().to_string(),
-        _ => line,
-    }
+/// All of a command, which may run over several lines. What was withheld in
+/// it does not hide what it is for.
+fn whole_command(about: Option<&str>) -> String {
+    let about = about.unwrap_or_default();
+    let labelled = about.strip_prefix("command: ");
+    let labelled = labelled.or_else(|| Some(about.split_once("\ncommand: ")?.1));
+    labelled.unwrap_or(about).to_string()
+}
+
+/// A search somebody would say aloud, not a pattern.
+fn is_plain(pattern: &str) -> bool {
+    pattern
+        .chars()
+        .all(|c| c.is_alphanumeric() || " -_'&".contains(c))
 }
 
 fn file_name(path: String) -> String {

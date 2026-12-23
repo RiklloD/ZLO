@@ -110,6 +110,15 @@ pub fn fixture_editor(s: &mut State) {
     select(s, Some("work".into()));
 }
 
+/// The foot of the editor: what the person said holds there.
+pub fn fixture_holds(s: &mut State) {
+    s.pages
+        .profiles
+        .soul
+        .replace_text("You look after the paperwork.");
+    crate::mission::holding::scene(s, "work");
+}
+
 /// The editor holding edits, asking about them on the way out.
 pub fn fixture_unsaved(s: &mut State) {
     fixture_editor(s);

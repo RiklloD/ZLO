@@ -230,6 +230,10 @@ pub struct TurnInput {
     /// read per turn so linking or unlinking shows on the next one; `None`
     /// while no other computer is linked.
     pub linked_machines: Option<String>,
+    /// What the person said holds in the thread's profile
+    /// ([`crate::engine::Engine::rules_note`]), read per turn: a word said
+    /// once reaches work that runs already.
+    pub holds: Option<String>,
     /// The state of things on Nova's thread
     /// ([`crate::mission_desk::MissionDesk::briefing`]), read for this turn:
     /// a system note, so it neither stays in the conversation nor shows in

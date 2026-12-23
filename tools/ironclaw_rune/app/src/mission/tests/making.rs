@@ -2,7 +2,7 @@
 //! the result is shown, on the computer it is on, and nothing else is.
 
 use rune::Key;
-use zlo_client::mission::{MissionPresentAction, MissionPresentDirective};
+use zlo_client::mission::{MissionPresentAction, MissionPresentDirective, OutcomeSource};
 
 use super::super::desk::{Place, scenes};
 use super::super::{fixtures, live, made, sheet};
@@ -50,6 +50,30 @@ fn a_document_opens_from_the_list_the_sheet_and_the_way_through() {
         "only the file opened"
     );
 
+    let mut rt = runtime(fixtures::sheet_result);
+    land(&mut rt);
+    // What was settled on the way stands under what was asked, once, also
+    // when the answer began the last turn.
+    let told = |rt: &Runtime<State>| {
+        let tree = rt.elements();
+        let of = |part: &str| tree.iter().any(|e| e.path.contains(part));
+        (of("mc-sheet-asked"), of("mc-sheet-decided"))
+    };
+    assert_eq!(told(&rt), (true, true));
+    let says = |rt: &Runtime<State>, part: &str| {
+        let tree = rt.elements();
+        let mut said = tree.iter().filter_map(|e| e.text.as_deref());
+        said.any(|w| w.contains(part))
+    };
+    assert!(says(&rt, "Which style for the references? APA 7"));
+    rt.update(|s, _| {
+        let said = fixtures::said("msg:3", "Which style for the references?\nAPA 7");
+        if let Some(chat) = s.chat.as_mut() {
+            std::rc::Rc::make_mut(&mut chat.rows).push(std::rc::Rc::new(said));
+        }
+    });
+    land(&mut rt);
+    assert!(says(&rt, "Draft chapter 3 from the outline"));
     let mut rt = runtime(fixtures::sheet_result);
     land(&mut rt);
     rt.click("mc-sheet-made-1");
@@ -316,7 +340,7 @@ fn a_picture_that_was_made_is_shown_with_its_result() {
 fn pictures_that_came_together_are_an_arrow_apart() {
     let at = |n: &str| format!("/home/sam/Documents/Readings by {n}.png");
     let (month, hour) = (at("month"), at("hour"));
-    let mut rt = sized((1280., 900.), super::super::chrome_scenes::look);
+    let mut rt = sized((1280., 1000.), super::super::chrome_scenes::look);
     land(&mut rt);
     assert!(shown(&rt, "viewer-image") && shown(&rt, "viewer-on"));
     key(&mut rt, Key::Left);
@@ -477,4 +501,31 @@ fn what_changed_in_the_code_is_a_press_away() {
     typed(&mut rt, " ");
     land(&mut rt);
     assert!(!shown(&rt, "mc-read") && rt.state.mission.selected != there);
+}
+
+/// A long report begins with what it comes to; a short one says it itself,
+/// and an excerpt of the answer would only say it twice.
+#[test]
+fn a_long_report_begins_with_what_it_comes_to() {
+    let says = |rt: &Runtime<State>| {
+        let all = rt.elements();
+        all.iter().any(|e| e.path.ends_with("mc-sheet-short"))
+    };
+    let mut rt = runtime(fixtures::sheet_long);
+    assert!(says(&rt));
+    rt.update(|s, _| {
+        for project in s
+            .mission
+            .store
+            .map
+            .profiles
+            .iter_mut()
+            .flat_map(|p| &mut p.projects)
+        {
+            project.outcome_source = Some(OutcomeSource::Excerpt);
+        }
+    });
+    rt.frame(TICK);
+    assert!(!says(&rt));
+    assert!(!says(&runtime(fixtures::sheet_result)));
 }

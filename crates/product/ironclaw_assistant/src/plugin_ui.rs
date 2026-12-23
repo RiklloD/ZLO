@@ -13,10 +13,10 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use ironclaw_extension_contracts::plugin_ui::{PLUGIN_UI_MAX_EVENT_PAYLOAD_BYTES, PluginUiNode};
+use ironclaw_product_contracts::descriptors::EmptyProductCommandInput;
 use ironclaw_product_contracts::plugin_ui::{
     PLUGIN_UI_RENDER_VIEW, PLUGIN_UI_SLOTS_VIEW, PluginUiHost, PluginUiRenderOutcome,
-    PluginUiRenderRequest, PluginUiRenderResponse, PluginUiSlotInfo, PluginUiSlotsRequest,
-    PluginUiSlotsResponse,
+    PluginUiRenderRequest, PluginUiRenderResponse, PluginUiSlotInfo, PluginUiSlotsResponse,
 };
 use ironclaw_product_contracts::surface::{
     ProductSurface, ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceInvokeRequest,
@@ -56,7 +56,7 @@ impl PluginUiSurface {
         caller: &ProductSurfaceCaller,
         input: Value,
     ) -> Result<PluginUiSlotsResponse, ProductSurfaceError> {
-        let _request: PluginUiSlotsRequest = parse_params(input)?;
+        let _request: EmptyProductCommandInput = parse_params(input)?;
         let slots = self
             .host
             .list_slots(caller)

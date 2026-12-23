@@ -395,8 +395,7 @@ impl AntigravityRuntime {
                 .map_err(|e| RuntimeError::Unavailable(format!("browser stubs: {}", e.kind())))?;
             launch::without_browser(&mut command, &stubs).map_err(RuntimeError::Unavailable)?;
         }
-        let mut child = command
-            .spawn()
+        let mut child = rpc::start(&mut command)
             .map_err(|e| RuntimeError::Unavailable(format!("spawn antigravity: {}", e.kind())))?;
         let pgid = rpc::group_of(&child)
             .ok_or_else(|| RuntimeError::Unavailable("antigravity exited at spawn".into()))?;

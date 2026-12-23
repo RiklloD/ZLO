@@ -5,6 +5,7 @@
 
 use axum::Json;
 use axum::extract::{Extension, Query, State};
+use ironclaw_product_contracts::descriptors::EmptyProductCommandInput;
 use ironclaw_product_contracts::hooks_catalog::HOOK_CATALOG_VIEW;
 use ironclaw_product_contracts::memory_page::*;
 use ironclaw_product_contracts::surface::ProductSurfaceCaller;
@@ -120,11 +121,11 @@ pub async fn memory_wiki_status(
     .await
 }
 
-/// `POST /api/webchat/v2/memory/wiki/init` — body: [`MemoryWikiInitRequest`].
+/// `POST /api/webchat/v2/memory/wiki/init` — body: [`EmptyProductCommandInput`].
 pub async fn memory_wiki_init(
     State(state): State<WebUiV2State>,
     Extension(caller): Extension<ProductSurfaceCaller>,
-    Json(body): Json<MemoryWikiInitRequest>,
+    Json(body): Json<EmptyProductCommandInput>,
 ) -> Result<Json<MemoryWikiInitResponse>, WebUiV2HttpError> {
     Ok(Json(
         invoke_product_command(state.services(), caller, MEMORY_WIKI_INIT_COMMAND, body).await?,

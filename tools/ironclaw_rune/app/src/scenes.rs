@@ -391,6 +391,9 @@ pub const SCENES: &[Scene] = &[
         light_theme(s);
     }),
     ("mission-rest-point", nova_fixtures::rest_point),
+    ("mission-stands", nova_fixtures::stands),
+    ("mission-stands-point", nova_fixtures::stands_point),
+    ("mission-could-come", nova_fixtures::could_come),
     ("mission-rest-still", nova_fixtures::rest_still),
     ("mission-rest-next", nova_fixtures::rest_next),
     ("mission-first-day", |s| {
@@ -482,6 +485,23 @@ pub const SCENES: &[Scene] = &[
     // The left column: a working day in each of its places, a first day, the
     // others out of reach, and what its foot opens.
     ("mission-desk-activity", |s| desk::day(s, Place::Activity)),
+    ("mission-sheet-long", crate::mission::fixtures::sheet_long),
+    ("mission-ahead", |s| {
+        desk::day(s, Place::Activity);
+        desk::ahead(s);
+    }),
+    ("mission-ahead-quiet", |s| {
+        desk::morning(s);
+        desk::ahead(s);
+    }),
+    ("mission-ahead-calendar", |s| {
+        desk::day(s, Place::Routines);
+        desk::ahead(s);
+    }),
+    ("mission-ahead-planet", |s| {
+        crate::mission::fixtures::focused(s);
+        desk::ahead(s);
+    }),
     ("mission-desk-agents", |s| desk::day(s, Place::Agents)),
     ("mission-desk-browser", |s| desk::day(s, Place::Browser)),
     ("mission-desk-browser-page", desk::page),
@@ -661,6 +681,10 @@ pub const SCENES: &[Scene] = &[
     ("profile-combobox", ws::fixture_profile_combobox),
     ("profile-pickers", profile_pickers),
     ("profiles", profiles),
+    ("profiles-holds", |s| {
+        profile_editor(s);
+        crate::pages::profiles::fixture_holds(s);
+    }),
     ("projects", |s| {
         page_with(s, Page::Projects, crate::pages::projects::fixture)
     }),

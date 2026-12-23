@@ -20,6 +20,7 @@ use ironclaw_orchestrator::inbox::InboxThread;
 use ironclaw_orchestrator::mission_desk::MissionDesk;
 use ironclaw_orchestrator::model::{Millis, ThreadRecord, ThreadScope};
 use ironclaw_orchestrator::profiles::ProfileOwner;
+use ironclaw_orchestrator::rules::RuleRecord;
 use ironclaw_product_contracts::mission::*;
 use ironclaw_product_contracts::profiles::DEFAULT_PROFILE_ID;
 use ironclaw_product_contracts::surface::{
@@ -54,6 +55,10 @@ pub(super) enum NovaOp {
         prompt: String,
         goal: String,
     },
+    /// [`Opened`]: a profile for something none of them is for.
+    Open(NewArea),
+    /// What the person wants kept, or no longer.
+    Keep(MissionKeepRequest),
     /// [`Told`].
     Tell {
         project: String,
@@ -95,7 +100,12 @@ impl NovaOp {
                     | MissionPresentAction::OpenFile
                     | MissionPresentAction::OpenChange
             ),
-            Self::Tell { .. } | Self::Stop { .. } | Self::Tidy(_) | Self::Routine(_) => false,
+            Self::Open(_)
+            | Self::Keep(_)
+            | Self::Tell { .. }
+            | Self::Stop { .. }
+            | Self::Tidy(_)
+            | Self::Routine(_) => false,
         }
     }
 }
@@ -151,6 +161,10 @@ pub(super) struct NovaState {
     /// CPU in use, in percent.
     #[serde(default)]
     pub load: Option<u8>,
+    /// What the person said holds, for the other computer to keep to as
+    /// well ([`super::kept::look_around`]). No page shows it to Nova.
+    #[serde(default)]
+    pub rules: Vec<RuleRecord>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -226,9 +240,33 @@ pub(super) struct SearchRow {
     pub never_ran: bool,
 }
 
+/// A profile the person needs for something new in their life.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct NewArea {
+    pub name: String,
+    /// What it is for, in a line of the person's words.
+    pub about: String,
+    /// Who the agent there is, and what holds for all its work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soul: Option<String>,
+    /// Where its files are already, when the person said so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct Opened {
+    pub profile_id: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Told {
     pub how: Delivered,
+    /// They answered what the project asked the person. Not a way of its own
+    /// in [`Delivered`]: an older ZLO on the other end could not read it.
+    #[serde(default)]
+    pub answered: bool,
 }
 
 /// What became of the words sent to a project.
@@ -395,6 +433,11 @@ impl<'a> Call<'a> {
                 prompt,
                 goal,
             } => self.start(profile_id, prompt, goal).await,
+            NovaOp::Open(area) => encode(self.open(area).await?),
+            NovaOp::Keep(change) => {
+                self.invoke("Keeping that", MISSION_KEEP_COMMAND_ID, change)
+                    .await
+            }
             NovaOp::Tell {
                 project,
                 message,

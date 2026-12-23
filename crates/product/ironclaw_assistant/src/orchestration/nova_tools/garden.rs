@@ -377,6 +377,34 @@ impl Garden<'_> {
         Ok((here, id.to_string()))
     }
 
+    /// The computer called `name`, when its work can be seen.
+    pub(super) fn computer<'c>(
+        &self,
+        computers: &'c [Computer],
+        name: &str,
+    ) -> Result<&'c Computer, Refusal> {
+        let computer = computers
+            .iter()
+            .find(|c| c.is_called(name))
+            .ok_or_else(|| {
+                let known: Vec<&str> = computers.iter().map(|c| c.label.as_str()).collect();
+                Refusal::new(
+                    "unknown_computer",
+                    format!(
+                        "No linked computer is called {name}. There are: {}.",
+                        known.join(", ")
+                    ),
+                )
+            })?;
+        if let View::Unseen(why) = &computer.view {
+            return Err(Refusal::new(
+                "not_in_view",
+                format!("{}: {why}.", computer.label),
+            ));
+        }
+        Ok(computer)
+    }
+
     /// The computer called `name`; without one, where `profile_id` is, this
     /// one first.
     pub(super) fn place<'c>(
@@ -398,25 +426,7 @@ impl Garden<'_> {
                 .map(|p| p.profile_id.clone())
         };
         if let Some(name) = name.filter(|n| !n.trim().is_empty()) {
-            let computer = computers
-                .iter()
-                .find(|c| c.is_called(name))
-                .ok_or_else(|| {
-                    let known: Vec<&str> = computers.iter().map(|c| c.label.as_str()).collect();
-                    Refusal::new(
-                        "unknown_computer",
-                        format!(
-                            "No linked computer is called {name}. There are: {}.",
-                            known.join(", ")
-                        ),
-                    )
-                })?;
-            if let View::Unseen(why) = &computer.view {
-                return Err(Refusal::new(
-                    "not_in_view",
-                    format!("{}: {why}.", computer.label),
-                ));
-            }
+            let computer = self.computer(computers, name)?;
             return match has(computer) {
                 Some(id) => Ok((computer, id)),
                 None => Err(Refusal::new(

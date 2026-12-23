@@ -435,6 +435,7 @@ mod tests {
             files: Vec::new(),
             work_dir: None,
             linked_machines: None,
+            holds: None,
             briefing: None,
         };
         let block = crate::recalled_block(&ironclaw_input).unwrap();

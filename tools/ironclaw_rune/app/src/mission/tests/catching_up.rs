@@ -165,6 +165,47 @@ fn what_is_opened_whole_closes_back_to_the_round() {
     assert!(!round::going(&rt.state));
 }
 
+/// A result brings what the person would most likely say to it: a number
+/// writes it on its line, `Enter` sends it, and they are at the next one.
+#[test]
+fn a_result_is_answered_with_a_number_and_the_way_goes_on() {
+    let mut rt = runtime(|s| {
+        day(s);
+        let profiles = &mut s.mission.store.map.profiles;
+        for project in profiles.iter_mut().flat_map(|p| &mut p.projects) {
+            project.next = vec!["Write to them".into(), "Look for two more".into()];
+        }
+    });
+    typed(&mut rt, " ");
+    key(&mut rt, Key::Right);
+    land(&mut rt);
+    let here = at(&rt).expect("a result");
+    assert!(shown(&rt, &format!("mc-move-p-{here}-1")) || shown(&rt, "mc-round-next"));
+
+    typed(&mut rt, "2");
+    land(&mut rt);
+    let open = rt.state.mission.sheet.as_ref().expect("its sheet");
+    assert_eq!(open.thread.as_deref(), Some(here.as_str()));
+    assert_eq!(rt.state.mission.reply.text, "Look for two more");
+    assert!(
+        rt.state.mission.reply.focused,
+        "it can be said better first"
+    );
+    let said = |rt: &Runtime<State>| {
+        let mut all = sent(rt).iter();
+        all.any(|r| matches!(r, Request::Message { text, .. } if text == "Look for two more"))
+    };
+    assert!(!said(&rt), "nothing is said by itself");
+
+    key(&mut rt, Key::Enter);
+    land(&mut rt);
+    assert_eq!(rt.state.mission.reply.text, "");
+    assert!(said(&rt));
+    assert!(round::going(&rt.state) && rt.state.mission.sheet.is_none());
+    assert_ne!(at(&rt), Some(here.clone()), "on to the next");
+    assert_eq!(state_of(&rt, &here), MapProjectState::CompleteRead);
+}
+
 #[test]
 fn what_comes_in_on_the_way_joins_it_and_what_is_gone_is_passed() {
     let mut rt = runtime(day);

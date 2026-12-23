@@ -2,9 +2,8 @@
 //! only) and the local knowledge wiki. A key value goes up on a set and never
 //! comes back.
 
-use ironclaw_product_contracts::memory_page::{
-    MemoryWikiInitRequest, MemoryWikiInitResponse, MemoryWikiStatus,
-};
+use ironclaw_product_contracts::descriptors::EmptyProductCommandInput;
+use ironclaw_product_contracts::memory_page::{MemoryWikiInitResponse, MemoryWikiStatus};
 use ironclaw_product_contracts::service_keys::{
     ServiceKeyIdRequest, ServiceKeyRemoveResponse, ServiceKeySetRequest, ServiceKeySetResponse,
     ServiceKeysListResponse,
@@ -52,7 +51,10 @@ impl Client {
 
     /// Scaffold `wiki/SCHEMA.md`, `index.md`, `log.md`; never overwrites.
     pub async fn memory_wiki_init(&self) -> Result<MemoryWikiInitResponse, ClientError> {
-        self.post(&format!("{V2}/memory/wiki/init"), &MemoryWikiInitRequest {})
-            .await
+        self.post(
+            &format!("{V2}/memory/wiki/init"),
+            &EmptyProductCommandInput {},
+        )
+        .await
     }
 }

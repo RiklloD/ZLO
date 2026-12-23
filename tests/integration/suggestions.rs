@@ -1435,8 +1435,8 @@ async fn disabling_global_auto_approve_shrinks_the_autonomous_surface() -> Harne
         );
     }
 
-    // What DOES survive is worth pinning. Every survivor is a SYNTHETIC
-    // capability: synthetics join the surface after the host catalog's
+    // What DOES survive is worth pinning. Most survivors are SYNTHETIC
+    // capabilities: synthetics join the surface after the host catalog's
     // approval narrowing (`SyntheticCapabilityPort::visible_capabilities`), so
     // each declares its effect and a run that cannot ask keeps only the
     // read-only ones (`SyntheticCapability::admitted_by`).
@@ -1450,17 +1450,24 @@ async fn disabling_global_auto_approve_shrinks_the_autonomous_surface() -> Harne
     // `SyntheticCapabilityEffect::Mutating`, never this table.
     //
     // Each survivor carries the reason it is exempt, and the only acceptable
-    // reason is that it is READ-ONLY over the acting user's own state.
+    // reasons are that it is READ-ONLY over the acting user's own state, or
+    // touches nothing beyond the run itself: its steps and the clock, which
+    // never ask, are the two of the host catalog that stay.
     // Regression pin: `history_search` and all six `t3_*` orchestrator tools
     // were added as synthetics without a classification; the `t3_*` family
     // writes orchestration state on every call and launches/messages/
     // schedules/cancels threads, so it is mutating and none of it may
     // reappear here.
-    let survivors_with_reasons: [(&str, &str); 4] = [
+    let survivors_with_reasons: [(&str, &str); 6] = [
         (
             "builtin__outbound_delivery_targets_list",
             "read-only: lists the user's own delivery targets",
         ),
+        (
+            "builtin__plan_update",
+            "the run's own list of steps: it reaches nothing else",
+        ),
+        ("builtin__time", "read-only: the clock"),
         (
             "builtin__result_read",
             "read-only loop infrastructure: bounded views of this run's own results",

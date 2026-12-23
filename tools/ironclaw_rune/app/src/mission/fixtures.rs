@@ -6,7 +6,8 @@ use zlo_client::approval_prompt::ApprovalAsk;
 use zlo_client::inbox::InboxEngine;
 use zlo_client::mission::{
     AttentionChoice, AttentionItem, AttentionKind, MadeFile, MapProfile, MapProject,
-    MapProjectState, MapTask, MapTaskState, MissionMap, MissionPendingStart, TaskHeat,
+    MapProjectState, MapTask, MapTaskState, MissionMap, MissionPendingStart, OutcomeSource,
+    SettledQuestion, TaskHeat,
 };
 use zlo_client::transcript::Row;
 
@@ -78,6 +79,8 @@ pub fn project(id: &str, title: &str, state: MapProjectState, tasks: Vec<MapTask
         state,
         outcome: None,
         outcome_source: None,
+        next: Vec::new(),
+        decided: Vec::new(),
         made: Vec::new(),
         changed: None,
         live_verb: None,
@@ -116,6 +119,9 @@ pub fn profile(id: &str, name: &str, settled: u64, projects: Vec<MapProject>) ->
         display_name: name.into(),
         icon_revision: None,
         section: None,
+        standing: None,
+        dates: Vec::new(),
+        holds: Vec::new(),
         git_branch: None,
         folder: None,
         last_activity_at: Some(NOW - 5 * MINUTE),
@@ -374,6 +380,15 @@ pub fn day() -> MissionMap {
     );
     chapter.outcome = Some("Chapter 3 is drafted at 4,100 words with three figures.".into());
     chapter.made = vec![file("Chapter 3.docx"), file("Figures 3.1 to 3.3.pdf")];
+    chapter.decided = vec![SettledQuestion {
+        question: "Which style for the references?".into(),
+        answer: "APA 7".into(),
+        at: NOW - 40 * MINUTE,
+    }];
+    chapter.next = vec![
+        "Add the page numbers to the two citations".into(),
+        "Write a mail to the supervisor with the draft".into(),
+    ];
     let thesis = profile("thesis", "Thesis", 3, vec![chapter]);
 
     let mut homelab = profile("homelab", "Homelab", 6, Vec::new());
@@ -890,6 +905,35 @@ pub fn sheet_result(s: &mut State) {
         .flatten()
         .collect();
     }
+}
+
+/// `mission-sheet-long`: a long report, and what it comes to before it.
+pub fn sheet_long(s: &mut State) {
+    let mut map = day();
+    for profile in &mut map.profiles {
+        for project in &mut profile.projects {
+            if project.project_id == "thesis-ch3" {
+                project.outcome = Some("Chapter 3 is drafted at 4,100 words. Two citations still need their page numbers, and the sampling step now stands before the model.".into());
+                project.outcome_source = Some(OutcomeSource::TaskModel);
+            }
+        }
+    }
+    scene(s, map);
+    let part = "The chapter keeps to the outline. It opens with the related work, in the order of what each paper measures, and then comes to the method.";
+    let report = format!(
+        "## Chapter 3\n\n{part}\n\n1. **Related work** covers 22 papers; 9 are cited.\n2. **Method** follows the outline, with the sampling step moved before the model, because the model needs its numbers.\n3. **Figures** 3.1 to 3.3 are referenced in the text.\n\n### What is open\n\nTwo citations need page numbers, marked in the text. {part}\n\n{part}"
+    );
+    sheet_on(
+        s,
+        super::NodeId::Project("thesis-ch3".into()),
+        vec![
+            said(
+                "msg:1",
+                "Draft chapter 3 from the outline, with the three figures.",
+            ),
+            answered("msg:2", &report),
+        ],
+    );
 }
 
 /// `mission-nova`: Nova's thread in the sheet, and a start it proposed

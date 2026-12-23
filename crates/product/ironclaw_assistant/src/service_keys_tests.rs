@@ -5,6 +5,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ironclaw_host_api::ids::{ActivityId, TenantId, UserId};
+use ironclaw_product_contracts::descriptors::EmptyProductCommandInput;
 use ironclaw_product_contracts::surface::{
     BoundProductSurface, ProductSurfaceErrorCode, ProductSurfaceStreamResponse,
 };
@@ -141,7 +142,7 @@ impl Fixture {
 
     async fn list(&self) -> ServiceKeysListResponse {
         SERVICE_KEYS_VIEW
-            .query_on(&self.surface, ServiceKeysListRequest::default(), None)
+            .query_on(&self.surface, EmptyProductCommandInput::default(), None)
             .await
             .unwrap()
     }
@@ -305,7 +306,7 @@ async fn other_operations_pass_through() {
     let error = ironclaw_product_contracts::memory_page::MEMORY_TREE_VIEW
         .query_on(
             &fx.surface,
-            ironclaw_product_contracts::memory_page::MemoryTreeRequest::default(),
+            ironclaw_product_contracts::descriptors::EmptyProductCommandInput::default(),
             None,
         )
         .await

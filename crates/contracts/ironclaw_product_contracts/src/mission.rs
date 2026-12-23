@@ -164,6 +164,12 @@ pub struct MapProject {
     pub outcome: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome_source: Option<OutcomeSource>,
+    /// What the person would most likely ask for now.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub next: Vec<String>,
+    /// What the person settled in it when they were asked, the latest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decided: Vec<SettledQuestion>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub made: Vec<MadeFile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -196,6 +202,50 @@ pub struct MapProject {
     pub tasks: Vec<MapTask>,
 }
 
+/// A question an agent asked and the person's answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettledQuestion {
+    pub question: String,
+    pub answer: String,
+    pub at: i64,
+}
+
+/// Where a profile stands as a whole, and what could come next: a line the
+/// background model keeps from what came of its work.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileStanding {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub next: Vec<String>,
+    pub written_at: i64,
+}
+
+/// A day the person has to keep or have something ready by.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissionDate {
+    pub date_id: String,
+    /// As `2027-01-14`: the day where the person is.
+    pub day: String,
+    pub what: String,
+    /// The work it came up in; none when the person named it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+}
+
+/// What holds for all work of a profile: a word of the person's, or what
+/// they answered when an agent asked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldWord {
+    pub id: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
+    pub at: i64,
+    /// It holds in every profile.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub everywhere: bool,
+}
+
 /// One profile seat on the Mission Control map.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MapProfile {
@@ -208,6 +258,13 @@ pub struct MapProfile {
     /// What the profile is for ([`crate::profiles::ProfileSettings::about`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub about: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standing: Option<ProfileStanding>,
+    /// The days ahead, the soonest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dates: Vec<MissionDate>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub holds: Vec<HeldWord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git_branch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -544,6 +601,31 @@ pub struct MissionSettleRequest {
     pub settle: bool,
 }
 
+/// What the person wants kept, or no longer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum MissionKeepRequest {
+    /// A day ahead. The same thing on another day has moved, and `moves`
+    /// says so for one in other words.
+    Date {
+        profile_id: String,
+        day: String,
+        what: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        moves: Option<String>,
+    },
+    /// A word that holds for all work of a profile; without one, everywhere.
+    Rule {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile_id: Option<String>,
+        text: String,
+    },
+    /// A [`MissionDate`] or [`HeldWord`], by its id.
+    Drop { id: String },
+}
+
 /// Who asked for a project. Whoever it was, the project runs at its
 /// profile's own access mode: Nova starts work only on the person's own
 /// words, in their message or on the proposal they confirmed.
@@ -645,6 +727,10 @@ pub const MISSION_SETTLE_COMMAND: ProductSurfaceCommandDescriptor<
     MissionAck,
 > = ProductSurfaceCommandDescriptor::new(MISSION_SETTLE_COMMAND_ID);
 
+pub const MISSION_KEEP_COMMAND_ID: &str = "mission.keep";
+pub const MISSION_KEEP_COMMAND: ProductSurfaceCommandDescriptor<MissionKeepRequest, MissionAck> =
+    ProductSurfaceCommandDescriptor::new(MISSION_KEEP_COMMAND_ID);
+
 pub const MISSION_START_COMMAND_ID: &str = "mission.start";
 pub const MISSION_START_COMMAND: ProductSurfaceCommandDescriptor<
     MissionStartRequest,
@@ -688,6 +774,18 @@ mod tests {
                 icon_revision: None,
                 section: Some("Work".into()),
                 about: Some("Builds ZLO itself".into()),
+                standing: Some(ProfileStanding {
+                    text: "The new start is quicker; its release waits.".into(),
+                    next: vec!["Write the release notes".into()],
+                    written_at: 1_700_000_000_000,
+                }),
+                dates: vec![MissionDate {
+                    date_id: "d-1".into(),
+                    day: "2027-01-14".into(),
+                    what: "Release day".into(),
+                    thread_id: None,
+                }],
+                holds: Vec::new(),
                 git_branch: Some("main".into()),
                 folder: Some("/Users/lorik/ironclaw".into()),
                 last_activity_at: Some(1_700_000_000_000),
@@ -704,6 +802,8 @@ mod tests {
                     state: MapProjectState::Open,
                     outcome: Some("Trimmed boot sequence by 640 ms.".into()),
                     outcome_source: Some(OutcomeSource::TaskModel),
+                    next: vec!["Measure it on the old phone too".into()],
+                    decided: Vec::new(),
                     made: Vec::new(),
                     changed: Some(CodeChange {
                         files: 6,

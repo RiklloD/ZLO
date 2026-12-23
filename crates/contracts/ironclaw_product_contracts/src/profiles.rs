@@ -11,7 +11,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::descriptors::{ProductSurfaceCommandDescriptor, ProductView};
+use crate::descriptors::{EmptyProductCommandInput, ProductSurfaceCommandDescriptor, ProductView};
 
 /// Id of the profile every thread without one belongs to.
 pub const DEFAULT_PROFILE_ID: &str = "default";
@@ -208,10 +208,6 @@ pub struct HermesImportResponse {
     pub skipped: Vec<ProfileImportSkipped>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HermesImportRequest {}
-
 // Outputs are JSON documents: the success shape named on each descriptor, or
 // the orchestrator's correctable error document `{"ok": false, "error",
 // "message"}` (HTTP 200), like `crate::orchestration`.
@@ -259,6 +255,6 @@ pub const PROFILE_THREAD_CREATE_COMMAND: ProductSurfaceCommandDescriptor<
 /// Output: [`HermesImportResponse`].
 pub const PROFILE_IMPORT_HERMES_COMMAND_ID: &str = "profiles.import_hermes";
 pub const PROFILE_IMPORT_HERMES_COMMAND: ProductSurfaceCommandDescriptor<
-    HermesImportRequest,
+    EmptyProductCommandInput,
     serde_json::Value,
 > = ProductSurfaceCommandDescriptor::new(PROFILE_IMPORT_HERMES_COMMAND_ID);

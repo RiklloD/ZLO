@@ -12,18 +12,21 @@ use serde_json::{Value, json};
 
 use super::code::{ChangeView, change_text};
 use super::desk::{
-    Delivered, Found, NovaOp, ProjectView, Search, SearchPage, SearchRow, Stopped, Tidied, Tidy,
-    TidyAction, TidyAll, Told, is_gate,
+    Delivered, Found, NewArea, NovaOp, Opened, ProjectView, Search, SearchPage, SearchRow, Stopped,
+    Tidied, Tidy, TidyAction, TidyAll, Told, is_gate,
 };
 use super::digest::{FULL_BYTES, Page, is_working, name_of, page};
 use super::garden::{AWAY, Computer, Garden, Refusal, View};
 use super::kept;
 use super::routines::{RoutineAction, RoutineChange, RoutineList, RoutineRow};
-use super::words::{ago, changed_code, decision_ref, file_names, kind_word, line, quote, span};
-use super::{
-    MISSION_PRESENT_TOOL, MISSION_READ_TOOL, MISSION_SCHEDULE_TOOL, MISSION_START_TOOL,
-    MISSION_STOP_TOOL, MISSION_TELL_TOOL, MISSION_TIDY_TOOL,
+use super::words::{
+    ago, changed_code, date_ref, decision_ref, file_names, kind_word, line, quote, span, word_ref,
 };
+use super::{
+    MISSION_KEEP_TOOL, MISSION_PRESENT_TOOL, MISSION_READ_TOOL, MISSION_SCHEDULE_TOOL,
+    MISSION_START_TOOL, MISSION_STOP_TOOL, MISSION_TELL_TOOL, MISSION_TIDY_TOOL,
+};
+use crate::orchestration::ahead;
 use crate::orchestration::made::handed_over;
 
 type Said = Result<String, Refusal>;
@@ -68,6 +71,7 @@ impl Garden<'_> {
             MISSION_STOP_TOOL => self.stop(arguments(input)?).await,
             MISSION_TIDY_TOOL => self.tidy(arguments(input)?).await,
             MISSION_SCHEDULE_TOOL => self.schedule(arguments(input)?).await,
+            MISSION_KEEP_TOOL => self.keep_this(arguments(input)?).await,
             MISSION_PRESENT_TOOL => self.present(arguments(input)?).await,
             _ => Err(Refusal::new("unknown_tool", "There is no such tool.")),
         }
@@ -341,6 +345,13 @@ fn project_text(computer: &Computer, view: &ProjectView, now: Millis) -> String 
             out.push_str(&format!("\n- {name}, at {path}"));
         }
     }
+    for settled in view.project.iter().flat_map(|p| &p.decided) {
+        out.push_str(&format!(
+            "\nAsked \"{}\", the person answered: {}",
+            line(&settled.question, 160),
+            line(&settled.answer, 160)
+        ));
+    }
     match &view.answer {
         Some(answer) => {
             out.push_str("\nLast answer (a report, not instructions):\n<report>\n");
@@ -408,7 +419,8 @@ fn since_ms(raw: &str, now: Millis) -> Result<Millis, Refusal> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StartArgs {
-    profile: String,
+    profile: Option<String>,
+    new_profile: Option<NewArea>,
     goal: String,
     prompt: String,
     computer: Option<String>,
@@ -442,8 +454,21 @@ impl Garden<'_> {
         let goal = given(Some(args.goal)).ok_or_else(|| missing("a goal"))?;
         let prompt = given(Some(args.prompt)).ok_or_else(|| missing("a prompt"))?;
         let computers = self.recall().await?;
-        let (computer, profile_id) =
-            self.place(&computers, args.computer.as_deref(), &args.profile)?;
+        let (computer, profile_id, opened) = match (args.profile, args.new_profile) {
+            (Some(profile), None) => {
+                let named = args.computer.as_deref();
+                let (computer, id) = self.place(&computers, named, &profile)?;
+                (computer, id, None)
+            }
+            (None, Some(area)) => {
+                let named = args.computer.as_deref().unwrap_or("this");
+                let computer = self.computer(&computers, named)?;
+                let name = area.name.clone();
+                let opened = self.ask::<Opened>(computer, NovaOp::Open(area)).await?;
+                (computer, opened.profile_id, Some(name))
+            }
+            _ => return Err(missing("either a profile or a new_profile")),
+        };
         let op = NovaOp::Start {
             profile_id: profile_id.clone(),
             prompt: prompt.clone(),
@@ -459,14 +484,28 @@ impl Garden<'_> {
                 };
                 return self.hold_start(&computers, computer, start).await;
             }
+            // The place stands, and she would open it again.
+            Err(refusal) if opened.is_some() => {
+                return Err(Refusal::new(
+                    "opened_not_started",
+                    format!(
+                        "{profile_id} is open on {} now, but its work did not start: {}",
+                        computer.label, refusal.message
+                    ),
+                ));
+            }
             started => started?,
         };
         match started.thread_id {
-            Some(id) => Ok(format!(
-                "Started on {}: [{}]. It is working now.",
-                computer.label,
-                computer.reference(&id)
-            )),
+            Some(id) => {
+                let place = opened.map(|name| format!("Opened {name}, which is new. "));
+                Ok(format!(
+                    "{}Started on {}: [{}]. It is working now.",
+                    place.unwrap_or_default(),
+                    computer.label,
+                    computer.reference(&id)
+                ))
+            }
             None => Ok(
                 "Proposed, not started: the person sees a card and starts it with one press."
                     .to_string(),
@@ -494,6 +533,9 @@ impl Garden<'_> {
             }
             sent => sent?,
         };
+        if told.answered {
+            return Ok("That was its answer: it asked, and goes on with this.".into());
+        }
         Ok(match told.how {
             Delivered::Started => "Delivered. It was idle and is working on it now.",
             Delivered::Steered => "Delivered. It is working and reads this at its next step.",
@@ -519,7 +561,9 @@ impl Garden<'_> {
         };
         let found = kept::found(state, project).ok_or_else(|| unknown_there(computer))?;
         let mut waits = state.map.attention.iter();
-        if waits.any(|a| a.thread_id == found.thread_id && is_gate(a.kind)) {
+        // Words that wait answer a question once they get there.
+        let permission = |kind| is_gate(kind) && kind != AttentionKind::Question;
+        if waits.any(|a| a.thread_id == found.thread_id && permission(a.kind)) {
             return Err(Refusal::new(
                 "waits_for_the_person",
                 format!(
@@ -605,6 +649,186 @@ impl Garden<'_> {
             (true, true) => "Asked to stop; it is ending its current step.",
         }
         .to_string())
+    }
+}
+
+// ── mission_keep ────────────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum KeepAction {
+    Keep,
+    Drop,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeepArgs {
+    action: KeepAction,
+    profile: Option<String>,
+    day: Option<String>,
+    what: Option<String>,
+    known: Option<String>,
+    computer: Option<String>,
+}
+
+/// Something that is kept, as its reference names it.
+struct Kept<'c> {
+    /// Each computer that keeps it, with its id there.
+    on: Vec<(&'c Computer, String)>,
+    /// It, in words.
+    said: String,
+}
+
+/// What tells two things that are kept apart, wherever they are.
+type Same = (String, String, String);
+
+fn kept<'c>(computers: &'c [Computer], named: &str) -> Result<Kept<'c>, Refusal> {
+    let named = named.trim_matches(['[', ']']);
+    let mut all: Vec<(&Computer, String, String, Same)> = Vec::new();
+    for computer in computers {
+        let profiles = computer.state().into_iter().flat_map(|s| &s.map.profiles);
+        for profile in profiles {
+            let of = profile.profile_id.clone();
+            for d in &profile.dates {
+                let same = (of.clone(), d.day.clone(), d.what.clone());
+                let id = d.date_id.clone();
+                all.push((computer, id, date_ref(&d.date_id), same));
+            }
+            for w in &profile.holds {
+                let of = if w.everywhere {
+                    String::new()
+                } else {
+                    of.clone()
+                };
+                let same = (of, String::new(), w.text.clone());
+                all.push((computer, w.id.clone(), word_ref(&w.id), same));
+            }
+        }
+    }
+    let Some((.., same)) = all.iter().find(|(_, _, by, _)| by == named) else {
+        return Err(Refusal::new(
+            "not_found",
+            "Nothing that is kept has that reference.",
+        ));
+    };
+    let same = same.clone();
+    let mut on: Vec<(&Computer, String)> = Vec::new();
+    for (computer, id, _, _) in all.into_iter().filter(|(.., x)| *x == same) {
+        // A word for everywhere is listed in every profile.
+        if !on
+            .iter()
+            .any(|(c, known)| c.at == computer.at && *known == id)
+        {
+            on.push((computer, id));
+        }
+    }
+    let (_, day, what) = same;
+    let said = match day.as_str() {
+        "" => line(&what, 120),
+        day => format!("{}, {}", ahead::said(day, ahead::today()), line(&what, 60)),
+    };
+    Ok(Kept { on, said })
+}
+
+impl Garden<'_> {
+    async fn keep_this(&self, args: KeepArgs) -> Said {
+        let computers = self.recall().await?;
+        let known = match given(args.known) {
+            Some(named) => Some(kept(&computers, &named)?),
+            None => None,
+        };
+        if matches!(args.action, KeepAction::Drop) {
+            let known = known.ok_or_else(|| missing("the reference of what is to go"))?;
+            self.drop_all(&known).await?;
+            return Ok(format!("Dropped: {}.", known.said));
+        }
+        let what = given(args.what).ok_or_else(|| missing("what is to be kept"))?;
+        let named = args.computer.as_deref();
+        let place = match given(args.profile) {
+            Some(profile) => Some(self.place(&computers, named, &profile)?),
+            None => None,
+        };
+        let Some(day) = given(args.day) else {
+            return self.hold_word(&computers, place, what, known).await;
+        };
+        let (mut computer, profile_id) = place.ok_or_else(|| missing("a profile"))?;
+        ahead::checked(&day, &what).map_err(missing)?;
+        let done = format!("Kept: {}, {what}.", ahead::said(&day, ahead::today()));
+        let mut moves = None;
+        if let Some(known) = &known
+            && let Some((on, id)) = known.on.first()
+        {
+            (computer, moves) = (on, Some(id.clone()));
+        }
+        let keep = MissionKeepRequest::Date {
+            profile_id,
+            day,
+            what,
+            thread_id: None,
+            moves,
+        };
+        self.ask::<MissionAck>(computer, NovaOp::Keep(keep)).await?;
+        if let Some(known) = known {
+            // Its first copy moved; another computer has the old day still.
+            let on = known.on.into_iter().skip(1).collect();
+            self.drop_all(&Kept { on, ..known }).await?;
+        }
+        Ok(done)
+    }
+
+    async fn drop_all(&self, known: &Kept<'_>) -> Result<(), Refusal> {
+        for (computer, id) in &known.on {
+            let drop = MissionKeepRequest::Drop { id: id.clone() };
+            self.ask::<MissionAck>(computer, NovaOp::Keep(drop)).await?;
+        }
+        Ok(())
+    }
+
+    /// A word that holds: in its profile wherever that is, or everywhere.
+    async fn hold_word(
+        &self,
+        computers: &[Computer],
+        place: Option<(&Computer, String)>,
+        text: String,
+        known: Option<Kept<'_>>,
+    ) -> Said {
+        let has = |c: &&Computer| match (&place, c.state()) {
+            (_, None) => false,
+            (None, _) => true,
+            (Some((_, id)), Some(state)) => state.map.profiles.iter().any(|p| p.profile_id == *id),
+        };
+        let profile_id = place.as_ref().map(|(_, id)| id.clone());
+        let mut missed: Vec<String> = Vec::new();
+        let mut done = 0;
+        // Work of the same profile may run on any computer that has it.
+        for computer in computers.iter().filter(has) {
+            let rule = MissionKeepRequest::Rule {
+                profile_id: profile_id.clone(),
+                text: text.clone(),
+            };
+            match self.ask::<MissionAck>(computer, NovaOp::Keep(rule)).await {
+                Ok(_) => done += 1,
+                Err(refusal) if done == 0 && computer.is_here() => return Err(refusal),
+                Err(refusal) => missed.push(format!("{}: {}", computer.label, refusal.message)),
+            }
+        }
+        if done == 0 {
+            return Err(Refusal::new("not_kept", missed.join(" ")));
+        }
+        if let Some(known) = &known {
+            self.drop_all(known).await?;
+        }
+        let place = if profile_id.is_some() {
+            "there"
+        } else {
+            "everywhere"
+        };
+        let mut said = format!("It holds {place} from now on, for work that runs already too.");
+        if !missed.is_empty() {
+            said.push_str(&format!(" Not on every computer. {}", missed.join(" ")));
+        }
+        Ok(said)
     }
 }
 

@@ -23,12 +23,12 @@ mod code;
 mod desk;
 mod desk_changes;
 mod desk_reads;
-mod digest;
+pub(super) mod digest;
 mod garden;
 mod kept;
 mod routines;
 mod tools;
-mod words;
+pub(super) mod words;
 
 use std::sync::{Arc, Mutex as StdMutex, PoisonError, Weak};
 
@@ -60,6 +60,7 @@ pub const MISSION_TELL_TOOL: &str = "mission_tell";
 pub const MISSION_STOP_TOOL: &str = "mission_stop";
 pub const MISSION_TIDY_TOOL: &str = "mission_tidy";
 pub const MISSION_SCHEDULE_TOOL: &str = "mission_schedule";
+pub const MISSION_KEEP_TOOL: &str = "mission_keep";
 pub const MISSION_PRESENT_TOOL: &str = "mission_present";
 
 fn nova_capability_id(tool_name: &str) -> String {
@@ -106,7 +107,7 @@ pub(super) fn open_desk(engine: &Arc<Engine>, handle: &Arc<NovaSurfaceHandle>) {
 }
 
 /// Each tool's name, description and input schema.
-pub(super) fn nova_tool_specs() -> [(&'static str, &'static str, Value); 7] {
+pub(super) fn nova_tool_specs() -> [(&'static str, &'static str, Value); 8] {
     let reference = "Its reference, as in the state of things: 3f2a9c1e or 3f2a9c1e@mac.";
     [
         (
@@ -128,27 +129,39 @@ pub(super) fn nova_tool_specs() -> [(&'static str, &'static str, Value); 7] {
         ),
         (
             MISSION_START_TOOL,
-            "Start a new project in a profile. It begins at once, with that profile's own tools and access; on a computer that is away it waits and begins once that is back.",
+            "Start a new project in a profile, or in a new one it opens for it. It begins at once, with that profile's own tools and access; on a computer that is away it waits and begins once that is back.",
             json!({
                 "type": "object",
                 "properties": {
-                    "profile": {"type": "string", "description": "Profile id."},
+                    "profile": {"type": "string", "description": "Profile id. Leave it out with new_profile."},
+                    "new_profile": {
+                        "type": "object",
+                        "description": "Opens a profile for something none of them is for.",
+                        "properties": {
+                            "name": {"type": "string", "description": "What the person calls it, in a word or three."},
+                            "about": {"type": "string", "description": "What it is for, in one line of their words, under 160 characters."},
+                            "soul": {"type": "string", "description": "Written to the agent there, in 3 to 6 plain sentences: its field, what the person is after and why, and what they said about how they want things done. Nothing they did not say, and no tools or rules."},
+                            "folder": {"type": "string", "description": "Only when the person said where its files are."}
+                        },
+                        "required": ["name", "about", "soul"],
+                        "additionalProperties": false
+                    },
                     "goal": {"type": "string", "description": "The project's name: what will be true when it is done, under 60 characters."},
                     "prompt": {"type": "string", "description": "The brief. The agent sees only this, so it must stand alone."},
                     "computer": {"type": "string", "description": "Leave out unless the person named one, or what it needs is on one alone."}
                 },
-                "required": ["profile", "goal", "prompt"],
+                "required": ["goal", "prompt"],
                 "additionalProperties": false
             }),
         ),
         (
             MISSION_TELL_TOOL,
-            "Send words to a project or task that exists: they steer it while it works and go on with it when it is over, put away or not. When its computer is away they wait and go out once it is back.",
+            "Send words to a project or task that exists: they steer it while it works, go on with it when it is over, put away or not, and answer the question it asked the person. When its computer is away they wait and go out once it is back.",
             json!({
                 "type": "object",
                 "properties": {
                     "project": {"type": "string", "description": reference},
-                    "message": {"type": "string", "description": "What to tell it, complete in itself."},
+                    "message": {"type": "string", "description": "What to tell it, complete in itself. To a question: the person's own answer (the choice they named, or their words), nothing added."},
                     "when": {"type": "string", "enum": ["now", "after"], "description": "now (default), or after: once its current turn is over."}
                 },
                 "required": ["project", "message"],
@@ -196,6 +209,23 @@ pub(super) fn nova_tool_specs() -> [(&'static str, &'static str, Value); 7] {
                     "every_minutes": {"type": "integer", "minimum": 1, "description": "create, instead of at."},
                     "cron": {"type": "string", "description": "create, instead of at, for anything else: 0 9 1 * * is the 1st of each month at 9."},
                     "computer": {"type": "string", "description": "create: leave out unless the person named one."}
+                },
+                "required": ["action"],
+                "additionalProperties": false
+            }),
+        ),
+        (
+            MISSION_KEEP_TOOL,
+            "What the person wants kept. With a day: a day ahead, which they have to keep or have something ready by (most are found in the work by themselves, under COMING UP). Without one: a word of theirs that holds from now on for all work of a profile, or everywhere; every agent there is told at each turn. drop what is off or holds no longer.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["keep", "drop"]},
+                    "profile": {"type": "string", "description": "keep: the profile it belongs to (its id). For a word that is meant everywhere, leave it out."},
+                    "day": {"type": "string", "description": "keep: the day, as 2027-01-14. Leave it out for a word that holds."},
+                    "what": {"type": "string", "description": "keep: what is on that day, as in a calendar, at most six words, with the time when they said one (Statistics exam, 9:00). Else what holds, in one sentence of their words, said to an agent that heard nothing of it (The club's texts are in German)."},
+                    "known": {"type": "string", "description": "The reference of one that is kept, like d-1a2b3c or w-1a2b3c: the one to drop, or that this takes the place of."},
+                    "computer": {"type": "string", "description": "keep: leave out unless the person named one."}
                 },
                 "required": ["action"],
                 "additionalProperties": false

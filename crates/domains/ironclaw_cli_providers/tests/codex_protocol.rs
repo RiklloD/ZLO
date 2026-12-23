@@ -167,6 +167,7 @@ fn input() -> TurnInput {
         files: Vec::new(),
         work_dir: None,
         linked_machines: None,
+        holds: None,
         briefing: None,
     }
 }
@@ -564,6 +565,8 @@ async fn a_turn_gets_the_bridge_route_and_only_its_tool_calls_are_allowed() {
     let start: serde_json::Value = serde_json::from_str(start).unwrap();
     let server = &start["params"]["config"]["mcp_servers.zlo_bridge"];
     assert_eq!(server["url"], "http://127.0.0.1:9/mcp", "{start}");
+    let patience = server["tool_timeout_sec"].as_u64().unwrap();
+    assert!(patience > 11 * 3_600, "`ask_user` waits for the person");
     let auth = server["http_headers"]["Authorization"].as_str().unwrap();
     let token = auth.strip_prefix("Bearer ").unwrap();
     assert!(

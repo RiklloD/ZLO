@@ -23,8 +23,9 @@ use ironclaw_host_api::agent_plan::{QuestionAnswer, QuestionValue};
 use rune::Tx;
 use zlo_client::mission::{
     AttentionItem, MapEnvironment, MissionAttentionMarkRequest, MissionHintEvent, MissionHintKind,
-    MissionLedgerPage, MissionLedgerRequest, MissionMap, MissionMarkReadRequest,
-    MissionPresentAction, MissionPresentDirective, MissionSettleRequest, MissionStartRequest,
+    MissionKeepRequest, MissionLedgerPage, MissionLedgerRequest, MissionMap,
+    MissionMarkReadRequest, MissionPresentAction, MissionPresentDirective, MissionSettleRequest,
+    MissionStartRequest,
 };
 use zlo_client::{Backend, Client, ClientError, MissionEventStream, MissionStreamMessage};
 
@@ -52,6 +53,11 @@ pub enum Request {
     MarkAttention(MissionAttentionMarkRequest),
     MarkRead(MissionMarkReadRequest),
     Settle(MissionSettleRequest),
+    /// Something kept for the person, or no longer, on the computer `on`.
+    Kept {
+        on: Who,
+        change: MissionKeepRequest,
+    },
     /// A new project, on the computer `on`.
     Start {
         on: Who,
@@ -845,6 +851,28 @@ pub(super) fn runs_on(s: &State, thread_id: &str) -> Who {
     known(s.mission.live.elsewhere.get(thread_id)?)
 }
 
+/// The computer that keeps the day `date_id`.
+pub(super) fn of_date(s: &State, date_id: &str) -> Who {
+    let has = |source: &Source| {
+        let profiles = source.map.iter().flat_map(|map| &map.profiles);
+        let mut dates = profiles.flat_map(|p| &p.dates);
+        dates.any(|d| d.date_id == date_id)
+    };
+    let mut sources = s.mission.live.sources.iter();
+    let found = sources.find(|(_, source)| has(source));
+    found.and_then(|(who, _)| who.clone())
+}
+
+/// `who` keeps the word `id` no longer: it is off its map before that is read
+/// again.
+pub(super) fn forget_word(s: &mut State, who: &Who, id: &str) {
+    let source = s.mission.live.sources.get_mut(who);
+    let map = source.and_then(|source| source.map.as_mut());
+    for profile in map.into_iter().flat_map(|map| &mut map.profiles) {
+        profile.holds.retain(|w| w.id != id);
+    }
+}
+
 /// Threads read from `who`'s history: what is asked of them goes there.
 pub(super) fn remember(s: &mut State, who: &Who, threads: Vec<String>) {
     let elsewhere = &mut s.mission.live.elsewhere;
@@ -990,7 +1018,9 @@ pub(super) fn asked_of(s: &State, request: &Request) -> Who {
         runs_on(s, &item.root_thread_id)
     };
     match request {
-        Request::Ledger { on, .. } | Request::Start { on, .. } => on.clone(),
+        Request::Ledger { on, .. } | Request::Start { on, .. } | Request::Kept { on, .. } => {
+            on.clone()
+        }
         Request::DeclineAgentAsk { request_id } => of(&|a| &a.source_ref == request_id),
         Request::MarkAttention(mark) => of(&|a| a.source_ref == mark.source_ref),
         other => {
@@ -1123,6 +1153,14 @@ pub fn send(s: &mut State, request: Request) {
             s,
             &who,
             move |c| async move { c.mission_settle(&req).await },
+            move |s, result, tx| {
+                settled(s, asked, result, tx);
+            },
+        ),
+        Request::Kept { change, .. } => ask(
+            s,
+            &who,
+            move |c| async move { c.mission_keep(&change).await },
             move |s, result, tx| {
                 settled(s, asked, result, tx);
             },
@@ -1374,6 +1412,11 @@ pub(super) fn stand_in(s: &mut State, key: &str, label: &str, gone: bool, map: M
     source.map = Some(map);
     source.gone = gone;
     remerge(s);
+}
+
+/// Scenes: `map` is this computer's.
+pub fn lay_out(s: &mut State, map: MissionMap) {
+    source_of(s, &None).map = Some(map);
 }
 
 /// Tests: hand the page a map as a read of `who` would.

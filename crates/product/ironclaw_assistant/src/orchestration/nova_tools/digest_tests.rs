@@ -1,6 +1,7 @@
 //! The page itself: its bounds, its order and what it leaves out.
 
 use ironclaw_product_contracts::inbox::InboxEngine;
+use ironclaw_product_contracts::mission::ProfileStanding;
 
 use super::super::desk::NovaState;
 use super::*;
@@ -60,6 +61,7 @@ fn computer(profiles: usize, each: usize) -> Computer {
                 map,
                 purposes,
                 load: Some(12),
+                rules: Vec::new(),
             }),
             Sight::Now,
         ),
@@ -111,6 +113,24 @@ fn a_small_garden_is_whole_and_newest_first() {
         "{turn}"
     );
     assert!(turn.contains("[00000001]"), "{turn}");
+}
+
+/// "How is the thesis going?" is answered from the state: where it stood, how
+/// long ago, and what could come next.
+#[test]
+fn a_profile_says_where_it_stood() {
+    let mut garden = computer(2, 3);
+    if let View::Seen(state, _) = &mut garden.view {
+        state.map.profiles[1].standing = Some(ProfileStanding {
+            text: "Chapter 3 is drafted; the figures are missing.".into(),
+            next: vec!["Draw the figures".into(), "Book the interviews".into()],
+            written_at: NOW - 2 * 3_600_000,
+        });
+    }
+    let turn = written(&[garden], TURN_BYTES);
+    let said = "Where it stood 2 h ago: Chapter 3 is drafted; the figures are missing. \
+                Could come next: Draw the figures; Book the interviews.";
+    assert!(turn.contains(said), "{turn}");
 }
 
 /// Nothing an agent wrote ends the block, starts a line of its own, or reads

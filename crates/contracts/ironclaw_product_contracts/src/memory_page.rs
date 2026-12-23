@@ -18,7 +18,7 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use crate::descriptors::{ProductSurfaceCommandDescriptor, ProductView};
+use crate::descriptors::{EmptyProductCommandInput, ProductSurfaceCommandDescriptor, ProductView};
 use crate::surface::{ProductSurfaceCaller, ProductSurfaceError};
 
 /// Longest document path a client may name, in bytes.
@@ -34,12 +34,8 @@ pub const MAX_SUPERMEMORY_PAGE_LIMIT: u32 = 100;
 
 // --- local documents ---
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MemoryTreeRequest {}
-
 /// `GET /api/webchat/v2/memory/documents`.
-pub const MEMORY_TREE_VIEW: ProductView<MemoryTreeRequest, MemoryTreeResponse> =
+pub const MEMORY_TREE_VIEW: ProductView<EmptyProductCommandInput, MemoryTreeResponse> =
     ProductView::unpaginated("memory.documents.tree");
 
 /// How the page should present a document.
@@ -457,10 +453,6 @@ pub const SUPERMEMORY_FORGET_COMMAND: ProductSurfaceCommandDescriptor<
 /// Where the knowledge wiki lives inside local memory.
 pub const MEMORY_WIKI_ROOT: &str = "wiki";
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MemoryWikiStatusRequest {}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemoryWikiStatus {
     /// Local memory is document-shaped, so a wiki can live there.
@@ -472,12 +464,8 @@ pub struct MemoryWikiStatus {
 }
 
 /// `GET /api/webchat/v2/memory/wiki`.
-pub const MEMORY_WIKI_STATUS_VIEW: ProductView<MemoryWikiStatusRequest, MemoryWikiStatus> =
+pub const MEMORY_WIKI_STATUS_VIEW: ProductView<EmptyProductCommandInput, MemoryWikiStatus> =
     ProductView::unpaginated("memory.wiki.status");
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MemoryWikiInitRequest {}
 
 /// Evidence for an init: what was written, what was already there, and the
 /// status read back afterwards.
@@ -492,7 +480,7 @@ pub struct MemoryWikiInitResponse {
 pub const MEMORY_WIKI_INIT_COMMAND_ID: &str = "memory.wiki.init";
 /// `POST /api/webchat/v2/memory/wiki`: scaffold the wiki; never overwrites.
 pub const MEMORY_WIKI_INIT_COMMAND: ProductSurfaceCommandDescriptor<
-    MemoryWikiInitRequest,
+    EmptyProductCommandInput,
     MemoryWikiInitResponse,
 > = ProductSurfaceCommandDescriptor::new(MEMORY_WIKI_INIT_COMMAND_ID);
 

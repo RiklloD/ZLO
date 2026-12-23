@@ -32,6 +32,8 @@ pub enum SkipReason {
     Exhausted,
     Expired,
     Interrupted,
+    /// It asked the person something: their answer goes on with it.
+    Asked,
 }
 
 impl SkipReason {
@@ -44,6 +46,7 @@ impl SkipReason {
             Self::Exhausted => "exhausted",
             Self::Expired => "expired",
             Self::Interrupted => "interrupted by quit",
+            Self::Asked => "waits for an answer",
         }
     }
 }

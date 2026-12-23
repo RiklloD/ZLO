@@ -19,7 +19,9 @@ use zlo_client::mission::{
 
 use super::asking::{self, PLATE_H, Weight};
 use super::model::NodeId;
-use super::{bar, changes, made, nova, optics, phrase, pictures, queue, sheet, stage, talk, words};
+use super::{
+    bar, changes, made, moves, nova, optics, phrase, pictures, queue, sheet, stage, talk, words,
+};
 use crate::chat::side::browser;
 use crate::state::State;
 
@@ -28,6 +30,7 @@ const APART: usize = 3;
 const FROM_H: f32 = 26.;
 const OVER_PLATES: f32 = 16.;
 const OVER_MORE: f32 = 5.;
+const OVER_MOVES: f32 = 8.;
 
 /// One place the round goes.
 #[derive(Clone, Debug, PartialEq)]
@@ -138,6 +141,11 @@ fn telling(s: &State) -> Option<&NodeId> {
         Stop::News(id) => Some(id),
         Stop::Ask(_) => None,
     }
+}
+
+/// The same, for who asks what the person is looking at.
+pub(super) fn told_of(s: &State) -> Option<NodeId> {
+    telling(s).cloned()
 }
 
 /// Whether the foot of the garden is the round's own: a result, or its end.
@@ -655,7 +663,9 @@ pub(super) fn height(s: &State, width: f32) -> f32 {
     });
     let from = if told.who.is_empty() { 0. } else { FROM_H };
     let foot = asking::foot_height(s, place(s));
-    picture + from + lead + more + OVER_PLATES + PLATE_H + foot
+    let moves = telling(s).map_or(0., |id| moves::height(s, id));
+    let moves = if moves > 0. { moves + OVER_MOVES } else { 0. };
+    picture + from + lead + more + moves + OVER_PLATES + PLATE_H + foot
 }
 
 /// One thing to do about it: a plate, and the key that does the same.
@@ -725,6 +735,9 @@ pub(super) fn view(s: &State, width: f32) -> Vec<El> {
                 .max_lines(MORE_LINES),
             2,
         ));
+    }
+    if let Some(moves) = telling(s).and_then(|id| moves::view(s, id)) {
+        out.push(nova::settling(moves.mt(OVER_MOVES).max_w(width), 2));
     }
     let mut plates = row()
         .key(if at == "end" {

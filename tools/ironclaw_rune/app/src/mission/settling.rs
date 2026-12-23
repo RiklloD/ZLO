@@ -75,6 +75,7 @@ fn settle_now(s: &mut State, project_id: &str) -> Option<String> {
     s.prefs.mission_slots.remove(project_id);
     relayout(s);
     let m = &mut s.mission;
+    m.dropped.clear();
     m.toast = Some(Toast {
         text: format!("Settled '{title}'"),
         undo,
@@ -155,9 +156,14 @@ pub(super) fn settle_due(s: &mut State, project_id: &str) -> bool {
     settle_now(s, project_id).is_some()
 }
 
+/// Take back what was done last (`mod+z`, the toast's Undo).
+pub fn undo(s: &mut State, tx: &mut Tx) -> bool {
+    super::ahead::undo(s, tx) || undo_settle(s, tx)
+}
+
 /// Put the last settled project back (`mod+z`, the toast's Undo). One still
 /// on its way home turns round: nobody was told of it yet.
-pub fn undo_settle(s: &mut State, tx: &mut Tx) -> bool {
+pub(super) fn undo_settle(s: &mut State, tx: &mut Tx) -> bool {
     if s.mission.settling.take().is_some() {
         tx.animated();
         return true;

@@ -10,6 +10,9 @@
 //! person's answer (or dismissal) as the call's output and resumes the run
 //! ([`tool_output`]); the loop then writes that output as the tool result,
 //! which is the durable record of the answer.
+//!
+//! A coding agent has the same tool on ZLO's MCP route
+//! (`orchestration::asking_bridge`).
 
 use std::sync::Arc;
 
@@ -61,8 +64,7 @@ fn ask_user_schema() -> Value {
                             }
                         },
                         "recommended": { "type": "string", "description": "Optional label of the recommended option" },
-                        "multi_select": { "type": "boolean" },
-                        "allow_free_text": { "type": "boolean" }
+                        "multi_select": { "type": "boolean" }
                     },
                     "required": ["question"],
                     "additionalProperties": false
@@ -71,6 +73,18 @@ fn ask_user_schema() -> Value {
         },
         "required": ["questions"],
         "additionalProperties": false
+    })
+}
+
+/// The tool as an MCP route lists it. Its schema is read at once and not
+/// looked up first (Claude Code), as a question nobody knew could be asked
+/// ends as a line of prose.
+pub(crate) fn ask_user_mcp_tool() -> Value {
+    json!({
+        "name": ASK_USER_TOOL_NAME,
+        "description": ASK_USER_DESCRIPTION.trim(),
+        "inputSchema": ask_user_schema(),
+        "_meta": {"anthropic/alwaysLoad": true},
     })
 }
 
@@ -250,6 +264,26 @@ fn text(v: &Value, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// An option that only says there are others: the form always takes the
+/// person's own words, and would offer the same thing twice.
+fn is_any_other(label: &str) -> bool {
+    let words = label
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .to_lowercase();
+    matches!(
+        words.as_str(),
+        "other"
+            | "something else"
+            | "another"
+            | "custom"
+            | "own answer"
+            | "etwas anderes"
+            | "andere"
+            | "autre"
+            | "autre chose"
+    )
+}
+
 /// An `ask_user` call's arguments as a form. Questions are keyed `q1`, `q2`,
 /// ...; one without options takes free text. `None` when the arguments do
 /// not make a valid form (the model then reads the run's refusal).
@@ -272,6 +306,9 @@ pub fn form_from_arguments(arguments: &Value) -> Option<QuestionForm> {
                     // A weaker model names the choices and nothing more.
                     let bare = o.as_str().map(str::trim).filter(|s| !s.is_empty());
                     let label = bare.map(str::to_string).or_else(|| text(o, "label"))?;
+                    if is_any_other(&label) {
+                        return None;
+                    }
                     let is_rec = o.get("recommended").and_then(Value::as_bool) == Some(true)
                         || recommended_label
                             .as_deref()
@@ -295,7 +332,8 @@ pub fn form_from_arguments(arguments: &Value) -> Option<QuestionForm> {
                 QuestionFieldKind::Choice {
                     options,
                     multi: q.get("multi_select").and_then(Value::as_bool) == Some(true),
-                    allow_other: q.get("allow_free_text").and_then(Value::as_bool) != Some(false),
+                    // Their own words are always an answer, whatever was offered.
+                    allow_other: true,
                     min_items: None,
                     max_items: None,
                 }
@@ -366,7 +404,8 @@ mod tests {
     fn call() -> Value {
         json!({"questions": [
             {"question": "Which database?", "header": "DB",
-             "options": [{"label": "Postgres", "description": "Shared"}, {"label": "SQLite"}]},
+             "options": [{"label": "Postgres", "description": "Shared"}, {"label": "SQLite"},
+                {"label": "Something else…", "description": "Tell me which"}]},
             {"question": "Anything else?"}
         ]})
     }

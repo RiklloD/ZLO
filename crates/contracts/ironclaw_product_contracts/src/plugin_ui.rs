@@ -20,20 +20,16 @@ use ironclaw_host_api::ids::{ExtensionId, ThreadId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::descriptors::ProductView;
+use crate::descriptors::{EmptyProductCommandInput, ProductView};
 use crate::surface::{ProductSurfaceCaller, ProductSurfaceError};
 
 /// `GET /api/webchat/v2/plugin-ui/slots`.
-pub const PLUGIN_UI_SLOTS_VIEW: ProductView<PluginUiSlotsRequest, PluginUiSlotsResponse> =
+pub const PLUGIN_UI_SLOTS_VIEW: ProductView<EmptyProductCommandInput, PluginUiSlotsResponse> =
     ProductView::unpaginated("plugin_ui.slots");
 
 /// `POST /api/webchat/v2/plugin-ui/render` and `/event`.
 pub const PLUGIN_UI_RENDER_VIEW: ProductView<PluginUiRenderRequest, PluginUiRenderResponse> =
     ProductView::unpaginated("plugin_ui.render");
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PluginUiSlotsRequest {}
 
 /// One slot the caller can render.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

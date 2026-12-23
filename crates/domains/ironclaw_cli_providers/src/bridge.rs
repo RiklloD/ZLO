@@ -47,8 +47,11 @@ const BUILTIN_SUBAGENT_DENIAL: &str = "Built-in subagents, agent teams and their
      here. Start a subagent with the T3 orchestrator instead: t3_delegate (mcp__ironclaw__t3_delegate on Claude Code), which opens a thread \
      the user can see and steer.";
 
-/// How long a tool call waits for a person before it is denied.
-pub const DEFAULT_APPROVAL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// How long an approval or a question waits for the person before the agent
+/// goes on without one. What is asked in the evening is answered in the
+/// morning; an hour less than [`SESSION_TOKEN_TTL`], after which the agent
+/// has no way to ZLO's tools.
+pub const DEFAULT_APPROVAL_TIMEOUT: Duration = Duration::from_secs(11 * 60 * 60);
 /// Upper bound on a session token's life; turn end revokes it sooner.
 pub const SESSION_TOKEN_TTL: Duration = Duration::from_secs(12 * 60 * 60);
 /// Name the orchestrator MCP server has inside the CLI (`mcp__ironclaw__*`).
@@ -58,6 +61,12 @@ pub(crate) const GATE_BODY_MAX_CHARS: usize = 2_000;
 /// Bound on a tool row's subject (the wire allows 2 KiB).
 const TOOL_SUBJECT_MAX_CHARS: usize = 400;
 const EVENT_BUFFER: usize = 256;
+
+/// `ask_user` on ZLO's route, under any prefix a CLI gives it: the question
+/// itself is shown, so the call that asks it needs no row beside it.
+fn asks_the_person(tool_name: &str) -> bool {
+    tool_name.ends_with("ask_user")
+}
 
 /// The answer a CLI gets for one tool call.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -837,6 +846,9 @@ impl CliBridge {
         input: &Value,
         call_id: Option<String>,
     ) {
+        if asks_the_person(tool_name) {
+            return;
+        }
         let tool = ToolView {
             invocation: uuid::Uuid::new_v4().to_string(),
             run_id: run_id.to_string(),
@@ -1418,6 +1430,22 @@ pub async fn serve_mcp(
         }
         _ => Err(400),
     }
+}
+
+/// What the caller of the request in `body` wants to be told its progress
+/// under, when it does.
+pub fn mcp_progress_token(body: &[u8]) -> Option<Value> {
+    let call: Value = serde_json::from_slice(body).ok()?; // silent-ok: `serve_mcp` refuses what is no JSON
+    let token = &call["params"]["_meta"]["progressToken"];
+    (!token.is_null()).then(|| token.clone())
+}
+
+/// The word that a call is still at work: the `step`th under `token`.
+pub fn mcp_progress(token: &Value, step: u64) -> Value {
+    json!({
+        "jsonrpc": "2.0", "method": "notifications/progress",
+        "params": {"progressToken": token, "progress": step},
+    })
 }
 
 /// One JSON-RPC message on the loopback MCP route, as the session's thread.
