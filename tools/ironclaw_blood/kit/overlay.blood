@@ -121,6 +121,13 @@ pub fn menu_height(items: [Item]) -> f32 {
     h
 }
 
+/// Where line `ix` lies in a menu whose list has `pad` around it: its top and its bottom.
+pub fn menu_line(items: [Item], ix: u64, pad: f32) -> (f32, f32) {
+    let y = pad
+    for i in 0..std.num.min<u64>(ix, items.len()) { y += items[i].height() }
+    (y, y + if ix < items.len() { items[ix].height() } else { 0.0 })
+}
+
 /// The next line a person can pick from `at`, wrapping round.
 pub fn menu_step(items: [Item], at: Option<u64>, down: bool) -> Option<u64> {
     let n = items.len()
@@ -146,13 +153,14 @@ priv fn item_face<M>(mut v: ui.View<M>, l: Look, i: Item, marks: bool) {
     if i.checked { icon(mut v, "c", glyphs.CHECK, 14.0, p.muted) } else if marks { gap_w(mut v, "c", 14.0) }
 }
 
-/// The lines of a menu, inside a popover. `lit` is the line the keyboard is on.
-pub fn menu_items<M>(mut v: ui.View<M>, l: Look, items: [Item], lit: Option<u64>, pick: |u64| -> M, under: Option<ui.Color> = .None, pad: f32 = 5.0) {
+/// The lines of a menu, inside a popover. `lit` is the line the keyboard is on; past `room`
+/// points (0 for no bound) they scroll.
+pub fn menu_items<M>(mut v: ui.View<M>, l: Look, items: [Item], lit: Option<u64>, pick: |u64| -> M, under: Option<ui.Color> = .None, pad: f32 = 5.0, room: f32 = 0.0) {
     let p = l.p
     let on = under ?? p.overlay
     let marks = false
     for i in items { if i.checked { marks = true } }
-    v.scroll("lines", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(pad) }) { mut v =>
+    v.scroll("lines", ui.Box { w: .Fill, h: .Hug, max_h: if room > 0.0 { room } else { 100000.0 }, pad: ui.Insets.all(pad) }) { mut v =>
         for ix in 0..items.len() {
             let i = items[ix]
             match i.kind {
@@ -193,8 +201,9 @@ pub fn dialog<M: std.Clone>(mut v: ui.View<M>, l: Look, key: str, w: f32, move c
 /// The words for the control under the pointer, once it has rested there. `shown` is the
 /// control and where it lies; the app sets it after a pause and clears it when the pointer leaves.
 pub fn tooltip<M>(mut v: ui.View<M>, l: Look, id: ui.Id, at: ui.Rect) {
-    let words = described(v, id)
-    if words.is_empty() { return }
+    let said = described(v, id)
+    if !said.starts_with(TIP) || said.len() == TIP.len() { return }
+    let words = said[TIP.len()..]
     let t = l.xs().tint(l.p.text)
     let w = std.num.min<f32>(std.f32.ceil(v.measure_text(words, l.font(t))) + 18.0, 320.0)
     let one = w < 320.0
@@ -224,9 +233,14 @@ pub fn described<M>(v: ui.View<M>, id: ui.Id) -> str {
     ""
 }
 
+/// Names the container it is drawn in, so that `find_described` finds that after the layout. Drawn
+/// first in it; it takes no room.
+pub fn named<M>(mut v: ui.View<M>, words: str) { v.rect("named", ui.Box.fixed(0.0, 0.0)); v.describe(0, words) }
+
 /// The container of the node that `describe` gave the value `words` to, in the frame on screen. A
 /// view cannot tell the app where it put itself; it can carry a name to be found by after the
-/// layout. (`describe` speaks of the node declared last, so a container is named by a plate in it.)
+/// layout. (`describe` speaks of the node declared last, the innermost one of a container that was
+/// just closed, so a container is named from inside: `named`.)
 pub fn find_described<M>(scene: ui.Scene<M>, words: str) -> Option<ui.Id> {
     let d = scene.slab.v.decl
     for m in d.marks {

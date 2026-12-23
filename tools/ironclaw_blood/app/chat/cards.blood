@@ -19,7 +19,7 @@ pub fn fill(p: zlo.kit.Palette, on: ui.Color) -> ui.Color { zlo.kit.tint(on, p.t
 pub fn frame(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, on: ui.Color, open: bool, gap: f32, body: |mut ui.View<zlo.Msg>| -> ()) {
     let p = s.l.p
     let rim = if open { zlo.kit.tint(on, p.warning, 0.4) } else { zlo.kit.tint(on, p.text, 0.08) }
-    let st = v.style(ui.Style { bg: .Some(fill(p, on)), border_w: 1.0, border: .Some(rim), radius: 16.0, corners: .Squircle })
+    let st = v.style(ui.Style { bg: .Some(fill(p, on)), border_w: 1.0, border: .Some(rim), radius: 16.0 })
     v.col(key, ui.Box { style: st, w: .Fill, h: .Hug, gap, pad: ui.Insets.xy(PAD, 16.0) }) { mut v => body(mut v) }
 }
 
@@ -44,10 +44,11 @@ pub struct Plate {
     pub about: str = ""
     /// Its keys, beside it.
     pub keys: str = ""
+    /// Quiet, and first in its row: its words stand on the card's edge.
+    pub flush: bool = false
     /// Another one was taken: it steps back and takes no press.
     pub dim: bool = false
     pub tip: str = ""
-    pub key: str = ""
     pub msg: zlo.Msg
 }
 
@@ -57,7 +58,7 @@ fn small_type(ink: ui.Color, line: f32) -> zlo.kit.Type { zlo.kit.Type { pt: 12.
 fn Plate.width(b: Plate, mut v: ui.View<zlo.Msg>, l: zlo.kit.Look) -> f32 {
     let w = v.measure_text(b.label, l.font(label_type(l.p.text)))
     if !b.keys.is_empty() { w += 8.0 + v.measure_text(b.keys, l.font(small_type(l.p.text, 19.0))) }
-    std.f32.ceil(w) + 27.0
+    std.f32.round(w) + if b.flush { 13.0 } else { 26.0 }
 }
 
 /// The plates in rows of at most `w`, 8 apart. One with a meaning under it has a row of its own.
@@ -97,7 +98,7 @@ priv fn plate(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, on: ui.Color, b: 
     let dim = v.style(ui.Style { opacity: if b.dim { 0.4 } else { 1.0 } })
     v.stack(key, ui.Box { style: dim, w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
         let st = v.style(ui.Style {
-            bg: .Some(rest), hover_bg: .Some(if b.dim { rest } else { over }), pressed_bg: .Some(over), radius: RADIUS, corners: .Squircle
+            bg: .Some(rest), hover_bg: .Some(if b.dim { rest } else { over }), pressed_bg: .Some(over), radius: RADIUS
             font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: id
         })
         if b.dim {
@@ -107,7 +108,7 @@ priv fn plate(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, on: ui.Color, b: 
             v.button_box("hit", b.label, .Fill, .Fill, st, b.msg.clone())
             zlo.kit.tip(mut v, b.tip)
         }
-        v.col("face", ui.Box { w: .Fill, h: .Fill, justify: .Center, pad: ui.Insets.xy(13.0, 0.0) }) { mut v =>
+        v.col("face", ui.Box { w: .Fill, h: .Fill, justify: .Center, pad: ui.Insets { left: if b.flush { 0.0 } else { 13.0 }, right: 11.0 } }) { mut v =>
             v.row("line", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                 zlo.kit.line(mut v, l, "label", b.label, label_type(ink))
                 if !b.keys.is_empty() { zlo.kit.line(mut v, l, "keys", b.keys, small_type(quiet, 19.0)) }
@@ -138,7 +139,7 @@ pub fn line_id(scope: ui.Id, key: str) -> ui.Id { scope.child(key).child("in").c
 pub fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, on: ui.Color, e: zlo.kit.Editor, hint: str, w: f32, off: bool, move send: Option<zlo.Msg>, say: |move zlo.kit.EditorSay| -> zlo.Msg) {
     let l = s.l
     let p = l.p
-    let st = v.style(ui.Style { bg: .Some(zlo.kit.tint(on, p.text, 0.05)), radius: RADIUS + 2.0, corners: .Squircle })
+    let st = v.style(ui.Style { bg: .Some(zlo.kit.tint(on, p.text, 0.05)), radius: RADIUS + 2.0 })
     let ready = send is .Some(_)
     let row_h = l.rem(18.0)
     v.row(key, ui.Box { style: st, w: .Fixed { pt: w }, h: .Hug, gap: 8.0, align: .End, pad: ui.Insets { left: 13.0, top: 6.0, right: 6.0, bottom: 6.0 } }) { mut v =>

@@ -1,0 +1,132 @@
+/// Conversations as a pane works with them: what is selected and copied, where a search leads,
+/// and how several of them share the lanes.
+namespace zlo.chat
+
+priv fn r_state(rows: Vec<zlo.client.transcript.Row>, live: bool, move lanes: Vec<zlo.client.thread_stream.StreamLane> = []) -> zlo.State {
+    let s = zlo.State.new(zlo.prefs.Prefs { version: zlo.prefs.VERSION }, move lanes)
+    s.wall_ms = 1_800_000_000_000
+    s.now_ns = 1_000_000_000
+    s.fixture = true
+    open(mut s, "t1")
+    s.chat.talks[0].stage(rows.clone(), live, s.wall_ms)
+    refold(mut s, 0)
+    s
+}
+
+priv fn r_user(key: str, text: str) -> zlo.client.transcript.Row { .User { key: key.clone(), text: text.clone(), pending: false, attachments: [], steer: .None, scheduled: .None } }
+priv fn r_reply(key: str, text: str) -> zlo.client.transcript.Row { .Assistant { key: key.clone(), text: text.clone(), streaming: false } }
+priv fn r_said(key: str, text: str) -> zlo.client.transcript.Row { .Narration { key: key.clone(), text: text.clone() } }
+priv fn r_tool(key: str) -> zlo.client.transcript.Row { .Tool { key: key.clone(), title: "cli.bash", detail: .Some("ls"), status: .Completed, reason: .None } }
+
+priv fn r_read(mut s: zlo.State, move m: zlo.chat.reading.Say) { on(mut s, .At { no: s.chat.talks[0].no, say: .Read(move m) }) }
+
+priv fn r_hit(key: str, block: u32, at: u32, len: u32) -> Option<zlo.chat.reading.Hit> {
+    .Some(zlo.chat.reading.Hit { key: key.clone(), touch: zlo.kit.Touch { mark: zlo.kit.Mark { row: 0, block, at }, word: (0, 5), len } })
+}
+
+test "a selection runs over rows in either direction and copies as it reads" {
+    let s = r_state([r_user("u1", "Tidy it"), r_reply("a1", "First **part**.\n\n- one\n- two")], false)
+    r_read(mut s, .Press { at: r_hit("a1", 2, 3, 3), clicks: 1, extend: false })
+    r_read(mut s, .Drag { at: r_hit("u1", 0, 5, 7), pull: 0.0 })
+    assert s.chat.talks[0].picked is .Some(p) && p.dragging
+    r_read(mut s, .Release)
+    assert picked_text(s.chat.talks[0]) == "it\n\nFirst part.\n\none\ntwo"
+    r_read(mut s, .CopyPicked)
+    assert s.acts.len() == 1 && s.acts[0] is .Copy { text } && text == "it\n\nFirst part.\n\none\ntwo"
+    r_read(mut s, .Clear)
+    assert picked_text(s.chat.talks[0]).is_empty()
+}
+
+test "a press alone selects nothing, two take the word and three the block" {
+    let s = r_state([r_user("u1", "Tidy it up")], false)
+    r_read(mut s, .Press { at: r_hit("u1", 0, 2, 10), clicks: 1, extend: false })
+    r_read(mut s, .Release)
+    assert s.chat.talks[0].picked is .None
+    r_read(mut s, .Press { at: r_hit("u1", 0, 2, 10), clicks: 2, extend: false })
+    assert picked_text(s.chat.talks[0]) == "Tidy "
+    r_read(mut s, .Press { at: r_hit("u1", 0, 2, 10), clicks: 3, extend: false })
+    assert picked_text(s.chat.talks[0]) == "Tidy it up"
+    // Shift keeps where it began.
+    r_read(mut s, .Press { at: r_hit("u1", 0, 4, 10), clicks: 1, extend: true })
+    assert picked_text(s.chat.talks[0]) == "Tidy"
+}
+
+test "a hidden step a search leads to opens its fold" {
+    let s = r_state([r_user("msg:u1", "Go"), r_said("msg:n1", "First the plan."), r_tool("t1"), r_reply("msg:a1", "Done.")], false)
+    assert s.chat.talks[0].index_of("msg:n1") is .None
+    s.chat.talks[0].loaded = true
+    zlo.chat.reading.reveal(mut s, "t1", "n1")
+    assert s.chat.talks[0].index_of("msg:n1") is .Some(_)
+    assert s.chat.talks[0].reveal.is_empty()
+}
+
+test "find steps over the matches of every message" {
+    let s = r_state([r_user("u1", "the store"), r_reply("a1", "The store is **one store**.")], false)
+    r_read(mut s, .Find { field: ui.Id.none() })
+    r_read(mut s, .FindText { text: "STORE" })
+    assert s.chat.talks[0].find is .Some(f) && f.count() == "1 of 3"
+    r_read(mut s, .FindStep { forward: false })
+    assert s.chat.talks[0].find is .Some(g) && g.count() == "3 of 3"
+    r_read(mut s, .FindClose)
+    assert s.chat.talks[0].find is .None
+}
+
+test "only the newest read of the stored messages is shown" {
+    let c = Talk.new(1, "t1")
+    assert c.accepts(2, "")
+    // An earlier read answered later.
+    assert !c.accepts(1, "")
+    assert c.accepts(3, "")
+    // A search went further back meanwhile.
+    c.floor = "m9"
+    assert !c.accepts(4, "") && c.accepts(5, "m9")
+}
+
+test "two conversations are followed at once, the one opened longest ago gives up its lane" {
+    provide { std.sys.Host } {
+    let s = r_state([], false, [zlo.client.thread_stream.StreamLane.new(), zlo.client.thread_stream.StreamLane.new()])
+    s.fixture = false
+    for t in ["a", "b", "c"] { open(mut s, t) }
+    assert find(s, "t1") is .Some(_)
+    let followed: Vec<str> = [c.thread_id.clone() for c in s.chat.talks if c.lane is .Some(_)]
+    assert followed == ["b", "c"]
+    // Opening one again takes a lane back, and a fifth conversation lets the oldest go.
+    open(mut s, "a")
+    let again: Vec<str> = [c.thread_id.clone() for c in s.chat.talks if c.lane is .Some(_)]
+    assert again.contains("a") && again.len() == 2
+    open(mut s, "d")
+    assert find(s, "t1") is .None && s.chat.talks.len() == 4
+    close(mut s, "d")
+    assert find(s, "d") is .None
+    }
+}
+
+test "an answer for a conversation that was closed finds nothing" {
+    let s = r_state([r_user("u1", "hi")], false)
+    let old = s.chat.talks[0].no
+    close(mut s, "t1")
+    open(mut s, "t1")
+    on(mut s, .At { no: old, say: .Did { of: .Other, why: .Some(zlo.client.Failure { kind: .Api, message: "late", status: 500u16, code: "" }) } })
+    assert s.chat.talks[0].error.is_empty()
+}
+
+test "the keys approve the newest approval that waits, and always only where it may" {
+    let gate = r_gate("g1", false)
+    let s = r_state([r_user("u1", "go"), gate], true)
+    on(mut s, .At { no: s.chat.talks[0].no, say: .Approve { always: true } })
+    assert s.jobs.is_empty()
+    s.fixture = false
+    on(mut s, .At { no: s.chat.talks[0].no, say: .Approve { always: false } })
+    assert s.jobs.len() == 1
+}
+
+priv fn r_gate(gate_ref: str, always: bool) -> zlo.client.transcript.Row {
+    .Gate { key: gate_ref.clone(), run_id: "r1", gate_ref: gate_ref.clone(), kind: .Approval, headline: "Run this command?", body: .Some("ls"), allow_always: always, state: .Open, reason: .None, auth: .None }
+}
+
+test "the prompt pins once its row has left the top" {
+    let s = r_state([r_user("u1", "  \n  hello   world \nsecond"), r_reply("a1", "Yes.")], false)
+    assert zlo.chat.pins.past_prompt(s.chat.talks[0]) is .None
+    assert zlo.chat.pins.first_line("\n  hello   world \nsecond", 40) == "hello world"
+    assert zlo.chat.pins.first_line("```\ncode one two", 6) == "code o…"
+}

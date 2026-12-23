@@ -179,14 +179,6 @@ priv fn tool_name(title: str) -> (bool, str) {
     (mcp, if rest.is_empty() { shown } else if shown.is_empty() { rest } else { "$shown $rest" })
 }
 
-/// "builtin.shell" is "Shell", in a list of steps.
-pub fn tool_words(title: str) -> str {
-    let (_, words) = tool_name(title)
-    if words.is_empty() { return title.clone() }
-    let cut = std.text.next_grapheme(words, 0)
-    "${std.text.upper(words[..cut])}${words[cut..]}"
-}
-
 /// An opened line's text with why the agent did it on top.
 fn why_and(reason: Option<str>, body: str) -> str {
     let why = (reason ?? "").trim()

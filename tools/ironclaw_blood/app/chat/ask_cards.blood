@@ -23,7 +23,7 @@ pub fn cards(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32, on: ui.
 priv fn frame(s: zlo.State, mut v: ui.View<zlo.Msg>, r: zlo.client.peer.AgentRequestView, from: bool, pad: ui.Insets, gap: f32, on: ui.Color, w: f32, body: |mut ui.View<zlo.Msg>| -> ()) {
     let l = s.l
     let p = l.p
-    let st = v.style(ui.Style { bg: .Some(p.surface), border_w: 1.0, border: .Some(p.border.on(on)), radius: 10.0, corners: .Squircle })
+    let st = v.style(ui.Style { bg: .Some(p.surface), border_w: 1.0, border: .Some(p.border.on(on)), radius: 10.0 })
     v.col("ask-${r.request_id}", ui.Box { style: st, w: .Fixed { pt: w }, h: .Hug, gap, pad }) { mut v =>
         body(mut v)
         if s.chat.asks.errors.lookup(r.request_id) is .Some(why) { zlo.kit.para(mut v, l, "error", why, l.xs().tint(p.danger)) }
@@ -39,7 +39,7 @@ priv fn secret(s: zlo.State, mut v: ui.View<zlo.Msg>, r: zlo.client.peer.AgentRe
     let p = l.p
     let id = r.request_id
     let busy = s.chat.asks.answering == id
-    frame(s, mut v, r, from, ui.Insets { left: 7.0, top: 13.0, right: 7.0, bottom: 7.0 }, 10.0, on, w) { mut v =>
+    frame(s, mut v, r, from, ui.Insets { left: 6.0, top: 12.0, right: 6.0, bottom: 6.0 }, 10.0, on, w) { mut v =>
         v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
             zlo.kit.icon(mut v, "key", zlo.kit.glyphs.KEY_ROUND, 16.0, p.warning)
             zlo.kit.line_fill(mut v, l, "label", label, l.sm().medium())
@@ -48,9 +48,10 @@ priv fn secret(s: zlo.State, mut v: ui.View<zlo.Msg>, r: zlo.client.peer.AgentRe
                 zlo.kit.line(mut v, l, "t", delivery_note(delivery), l.xs())
             }
         }
-        let panel = v.style(ui.Style { bg: .Some(p.raised), radius: 8.0, corners: .Squircle })
+        let panel = v.style(ui.Style { bg: .Some(p.raised), radius: 8.0 })
         v.col("panel", ui.Box { style: panel, w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets.all(10.0) }) { mut v =>
-            zlo.kit.para(mut v, l, "why", reason, l.sm().tint(p.muted))
+            let off = zlo.kit.Reader.off()
+            let _ = zlo.kit.words(mut v, l, "why", reason, l.sm().tint(p.muted), w - 12.0 - 20.0, mut off)
             if url is .Some(u) {
                 v.stack("page", ui.Box { w: .Hug, h: .Fixed { pt: l.rem(18.0) } }) { mut v =>
                     let host = zlo.chat.asks.link_host(u)
@@ -84,7 +85,7 @@ priv fn secret(s: zlo.State, mut v: ui.View<zlo.Msg>, r: zlo.client.peer.AgentRe
 
 priv fn buttons(s: zlo.State, mut v: ui.View<zlo.Msg>, id: str, busy: bool) {
     let on = s.l.p.raised
-    zlo.kit.plain.button(mut v, s.l, "save", zlo.kit.plain.Push { loading: busy, on: .Some(on), ..zlo.kit.plain.Push.new("Save securely ↵", .Secondary) }, asks(.Save { id: id.clone() }))
+    zlo.kit.plain.button(mut v, s.l, "save", zlo.kit.plain.Push { loading: busy, on: .Some(on), trail: zlo.kit.glyphs.CORNER_DOWN_LEFT, ..zlo.kit.plain.Push.new("Save securely", .Secondary) }, asks(.Save { id: id.clone() }))
     zlo.kit.plain.button(mut v, s.l, "decline", zlo.kit.plain.Push { on: .Some(on), ..zlo.kit.plain.Push.new("Decline", .Ghost) }, asks(.Decline { id: id.clone() }))
 }
 
@@ -98,7 +99,7 @@ priv fn input(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, id: str, field: s
 }
 
 priv fn masked_field(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, look: zlo.kit.plain.Input, f: zlo.kit.secret.Secret, name: str, save: zlo.Msg) {
-    zlo.kit.secret.field(mut v, s.l, key, look, f, .Some(save.clone()), { move c => asks(.Secret { key: name.clone(), change: c }) })
+    zlo.kit.secret.seen_field(mut v, s.l, key, look, f, .Some(save.clone()), asks(.Eye { key: name.clone() }), { move c => asks(.Secret { key: name.clone(), change: c }) })
 }
 
 priv fn link(s: zlo.State, mut v: ui.View<zlo.Msg>, r: zlo.client.peer.AgentRequestView, from: bool, w: f32, on: ui.Color) {
@@ -108,7 +109,7 @@ priv fn link(s: zlo.State, mut v: ui.View<zlo.Msg>, r: zlo.client.peer.AgentRequ
     let id = r.request_id
     let busy = s.chat.asks.answering == id
     let wanted: zlo.client.environment_access.PeerLinkAccess = access ?? .Operate
-    frame(s, mut v, r, from, ui.Insets.all(15.0), 8.0, on, w) { mut v =>
+    frame(s, mut v, r, from, ui.Insets.all(14.0), 8.0, on, w) { mut v =>
         v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
             zlo.kit.icon(mut v, "i", zlo.kit.glyphs.NETWORK, 15.0, p.muted)
             zlo.kit.line_fill(mut v, l, "t", if hint is .Some(h) { "Link “$h” so agents here can work there" } else { "Link another computer so agents here can work there" }, l.sm().medium())

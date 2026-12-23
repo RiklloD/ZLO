@@ -12,7 +12,6 @@ priv const QUOTED: u64 = 90
 /// A change, and the thread that made it.
 pub struct By { pub thread: str, pub change: zlo.client.mission.CodeChange }
 
-pub struct Part {}
 
 pub enum Msg {
     Open { by: By }
@@ -240,12 +239,12 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, c: zlo.client.mission.CodeCha
         }
         // What is no more is read as such.
         v.col("body", ui.Box { style: v.style(ui.Style { opacity: if c.undone { 0.5 } else { 1.0 } }), w: .Fill, h: .Fill }) { mut v =>
+            zlo.kit.named(mut v, DIFF)
             let look = zlo.kit.Look { p: zlo.kit.Palette { bg: on, ..p }, ..s.l }
             // Ink, not the kit's blue: a colour in the garden means something.
             let pick = zlo.kit.diff.Pick { line: zlo.kit.tint(on, p.text, 0.09), gutter: zlo.kit.tint(on, p.text, 0.14), ink: p.text, paper: p.bg }
             zlo.kit.diff.view(mut v, look, "mc-change-diff", d, w, pick, { say => msg(.Diff { say }) })
         }
-        v.describe(0, DIFF)
     }
 }
 

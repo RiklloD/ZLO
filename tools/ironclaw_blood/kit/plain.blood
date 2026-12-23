@@ -23,6 +23,8 @@ pub struct Push {
     pub on: Option<ui.Color> = .None
     /// A chevron before the label, up while what it opens is open.
     pub fold: Option<bool> = .None
+    /// A small faint icon after the label: the key that does the same.
+    pub trail: str = ""
 }
 
 pub fn Push.new(label: str, kind: Kind) -> Push { Push { label: label.clone(), kind } }
@@ -47,7 +49,7 @@ fn Push.type(b: Push, l: zlo.kit.Look, ink: ui.Color) -> zlo.kit.Type {
 pub fn Push.width<M>(b: Push, mut v: ui.View<M>, l: zlo.kit.Look) -> f32 {
     if b.alone { return b.height() }
     let lead: f32 = if !b.icon.is_empty() || b.fold is .Some(_) { (if b.small && b.fold is .None { 14.0 } else { 16.0 }) + 6.0 } else { 0.0 }
-    std.f32.ceil(v.measure_text(b.label, l.font(b.type(l, l.p.text)))) + 2.0 * b.pad() + lead
+    std.f32.ceil(v.measure_text(b.label, l.font(b.type(l, l.p.text)))) + 2.0 * b.pad() + lead + if b.trail.is_empty() { 0.0 } else { 18.0 }
 }
 
 /// What the pointer lays over a control on `on`.
@@ -104,6 +106,7 @@ pub fn button<M>(mut v: ui.View<M>, l: zlo.kit.Look, key: str, b: Push, move msg
             if b.fold is .Some(open) { zlo.kit.icon(mut v, "fold", if open { zlo.kit.glyphs.CHEVRON_UP } else { zlo.kit.glyphs.CHEVRON_DOWN }, 16.0, ink) }
             if !b.icon.is_empty() { zlo.kit.icon(mut v, "icon", b.icon, if b.small && !b.alone { 14.0 } else { 16.0 }, ink) }
             if !b.alone { zlo.kit.line(mut v, l, "label", b.label, b.type(l, ink)) }
+            if !b.trail.is_empty() { zlo.kit.icon(mut v, "trail", b.trail, 12.0, p.muted) }
         }
         v.decorative()
     }
@@ -262,6 +265,8 @@ pub struct Input {
     pub invalid: bool = false
     /// The surface it lies on.
     pub on: Option<ui.Color> = .None
+    /// How high it is at least.
+    pub h: f32 = 0.0
 }
 
 fn Input.style(f: Input, p: zlo.kit.Palette, ink: ui.Color, font: ui.Font, left: f32, top: f32) -> ui.Style {
@@ -276,16 +281,17 @@ fn Input.style(f: Input, p: zlo.kit.Palette, ink: ui.Color, font: ui.Font, left:
 /// How tall a field is at the person's text size.
 pub fn input_height(l: zlo.kit.Look) -> f32 { std.num.max<f32>(28.0, l.line_h(l.sm().sized(13.0)) + 11.0) }
 
-/// A field over a text in the app's state; Enter in it sends `enter`.
-pub fn input<M>(mut v: ui.View<M>, l: zlo.kit.Look, key: str, f: Input, value: str, move enter: Option<M>, send: |move str| -> M) {
+/// A field over a text in the app's state; Enter in it sends `enter`, Escape `escape`.
+pub fn input<M>(mut v: ui.View<M>, l: zlo.kit.Look, key: str, f: Input, value: str, move enter: Option<M>, send: |move str| -> M, move escape: Option<M> = .None) {
     let p = l.p
-    let h = input_height(l)
+    let h = std.num.max<f32>(input_height(l), f.h)
     let font = ui.Font.sized(l.rem(13.0), zlo.kit.SANS)
     let top = std.num.max<f32>((h - l.line_h(l.sm().sized(13.0))) * 0.5 - 1.0, 0.0)
     let st = v.style(f.style(p, if value.is_empty() { p.faint } else { p.text }, font, if f.icon.is_empty() { 8.0 } else { 30.0 }, top))
     v.stack(key, ui.Box { w: f.w, h: .Fixed { pt: h } }) { mut v =>
         v.field("in", f.hint, value, ui.FieldSpec { h: .Fill, style: st, font: .Some(font) }, send)
         if move enter is .Some(m) { v.on_key(.Enter, ui.Mods {}, move m) }
+        if move escape is .Some(m) { v.on_key(.Escape, ui.Mods {}, move m) }
         if !f.name.is_empty() { v.describe(0, f.name) }
         if !f.icon.is_empty() {
             v.row("lead", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: 8.0 } }) { mut v => zlo.kit.icon(mut v, "i", f.icon, 16.0, p.muted) }

@@ -26,7 +26,8 @@ pub fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, row: zlo.client.trans
     let room = zlo.chat.cards.inside(w)
     let under = zlo.chat.cards.fill(p, on)
     let none = zlo.chat.questions.Draft {}
-    zlo.chat.cards.frame(s, mut v, "ask", on, open, 18.0) { mut v =>
+    zlo.chat.cards.frame(s, mut v, "ask", on, open, 10.0) { mut v =>
+        v.col("form", ui.Box { w: .Fill, h: .Hug, gap: 18.0 }) { mut v =>
         // Who asks, when it is not the agent itself.
         if form.source is .Some(source) {
             v.col("from", ui.Box { w: .Fill, h: .Fixed { pt: l.rem(16.0) - 10.0 } }) { mut v => zlo.kit.line_fill(mut v, l, "t", "$source asks", zlo.kit.Type { pt: 12.0, face: zlo.kit.SANS_MEDIUM, ink: p.muted, line: 16.0 }) }
@@ -39,13 +40,14 @@ pub fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, row: zlo.client.trans
         if c.drafts.get_view(gate_ref) is .Some(d) {
             if !d.error.is_empty() { let off = zlo.kit.Reader.off(); let _ = zlo.kit.words(mut v, l, "error", d.error, zlo.kit.Type { pt: 12.5, ink: p.danger, line: 18.0 }, room, mut off) }
         }
+        }
         match state {
             .Closed(_) => {}
             .Sending(answered) => zlo.chat.cards.taken(s, mut v, if answered { "Answered. It goes on in a moment." } else { "Skipped. It goes on in a moment." })
             .Open => {
                 let all: Vec<zlo.chat.cards.Plate> = []
                 if !once { all.push(zlo.chat.cards.Plate { label: "Send answers", weight: .Lit, msg: .Chat(.At { no, say: .Gate(.Answer { run: run_id.clone(), gate_ref: gate_ref.clone() }) }) }) }
-                all.push(zlo.chat.cards.Plate { label: "Skip", weight: .Quiet, tip: "The agent goes on without an answer", msg: .Chat(.At { no, say: .Gate(.Skip { run: run_id.clone(), gate_ref: gate_ref.clone() }) }) })
+                all.push(zlo.chat.cards.Plate { label: "Skip", weight: .Quiet, flush: once, tip: "The agent goes on without an answer", msg: .Chat(.At { no, say: .Gate(.Skip { run: run_id.clone(), gate_ref: gate_ref.clone() }) }) })
                 zlo.chat.cards.plates(s, mut v, "answers", under, room, all)
             }
         }

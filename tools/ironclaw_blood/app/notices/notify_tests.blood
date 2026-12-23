@@ -1,0 +1,15 @@
+namespace zlo.notify
+
+test "words are quoted as gdbus reads them" {
+    assert quoted("a \"b\" \\ c\nd") == "\"a \\\"b\\\" \\\\ c\\nd\""
+    assert plain("<b> & co") == "&lt;b&gt; &amp; co"
+    assert actions([]) == "[\"default\", \"Open\"]"
+    assert actions(["Yes", "No"]) == "[\"default\", \"Open\", \"0\", \"Yes\", \"1\", \"No\"]"
+}
+
+test "what is pressed is read from the monitor's lines" {
+    assert signal_of("/org/freedesktop/Notifications: org.freedesktop.Notifications.ActionInvoked (uint32 12, 'default')") == .Some(.Pressed { id: 12, action: "default" })
+    assert signal_of("/org/freedesktop/Notifications: org.freedesktop.Notifications.ActivationToken (uint32 12, 'gnome-shell/x-1')") == .Some(.Token { id: 12, token: "gnome-shell/x-1" })
+    assert signal_of("/org/freedesktop/Notifications: org.freedesktop.Notifications.NotificationClosed (uint32 12, uint32 2)") == .Some(.Closed { id: 12 })
+    assert signal_of("Monitoring signals on object /org/freedesktop/Notifications owned by org.freedesktop.Notifications") is .None
+}

@@ -61,6 +61,8 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
             settle(mut r, mut s)
             garden(mut r, mut s)
             place(mut r, mut s)
+            // Asked for since the acts were done above: they do not wait for the next event.
+            if !s.acts.is_empty() { r.wake_now() }
             for task in move std.mem.take(mut s.jobs) {
                 let own = std.tasks.CancelSource.new()
                 if !task.key.is_empty() {
@@ -213,7 +215,9 @@ fn settle(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) {
     // The bar folded away is drawn only while the pointer holds it out.
     if !s.fixture { s.frame.peeking = !s.frame.sidebar_open && lw.session.scene.rect_of(ui.Id.root().child("window").child("peek")) is .Some(_) }
     let again = zlo.pages.settle(mut s, lw.session.scene)
-    if again { lw.session.invalidate() }
+    let moved = zlo.pop.follow(mut s, mut lw.session.scene)
+    // The runner sleeps after it has drawn: what this step asks for is drawn at once, and the step after it.
+    if again || moved { lw.session.invalidate(); r.wake_now() }
 }
 
 /// Paints Mission Control's garden when it moved (`zlo.mission.stage`).
@@ -221,7 +225,7 @@ fn garden(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) needs { zlo.host.
     let host = r.window_handle(0)
     if host == 0 { return }
     if s.mission.picture.waits() { zlo.mission.stage.prepare(mut s, host) }
-    if zlo.mission.stage.paint(mut s, host) { r.invalidate(0) }
+    if zlo.mission.stage.paint(mut s, host) { r.invalidate(0); r.wake_now() }
 }
 
 fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Act) needs { ui.WindowHost, zlo.host.LinuxWindow, std.sys.Process } {
@@ -234,6 +238,7 @@ fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Ac
         }
         .OpenUrl { url } => open(url)
         .Reveal { path } => open(path)
+        .Raise { token } => { let _ = zlo.host.LinuxWindow.activate(host, std.bytes.of_str(token)) }
         .Minimise => { let _ = zlo.host.LinuxWindow.window_op(host, 2) }
         .ToggleMaximise => { let _ = zlo.host.LinuxWindow.window_op(host, 3) }
         .MoveWindow => { let _ = zlo.host.LinuxWindow.window_op(host, 1) }

@@ -1,9 +1,317 @@
-/// Made-up data for the pictures of `chat`, the same as the Rune app's fixtures.
+/// Made-up data for the pictures of `chat`, the same as the Rune app's fixtures. The conversation
+/// fills the window by itself: the panes that show it have scenes of their own.
 namespace zlo.scenes.chat
+
+priv const THREAD: str = "t1"
+priv const RUN: str = "6f1c1c0e-0000-4000-8000-0000000000a3"
+/// Tuesday 22 December 2026, 14:30 UTC.
+priv const NOW: i64 = 1_797_949_800_000
 
 /// Fills `s` with scene `name`; false when it is not one of this area's.
 pub fn set(mut s: zlo.State, name: str) -> bool {
-    let _ = s.page
-    let _ = name
-    false
+    match name {
+        "chat" | "chat-light-theme" | "chat-lamplight" => show(mut s, history(), false)
+        "chat-large-type" => show(mut s, activity(), true)
+        "chat-running" => running(mut s)
+        "chat-long" => show(mut s, long(), false)
+        "chat-gate" => gate(mut s)
+        "chat-question" => asking(mut s, QUESTIONS)
+        "chat-question-one" | "chat-question-one-light" => asking(mut s, ONE)
+        "chat-sign-in" => sign_in(mut s)
+        "chat-secret" => secret(mut s, false)
+        "chat-secret-fields" => secret(mut s, true)
+        "chat-steering" => steering(mut s)
+        "chat-cli-turn" => show(mut s, cli_turn(false), false)
+        "chat-cli-turn-open" => {
+            show(mut s, cli_turn(false), false)
+            s.chat.talks[0].toggles.insert("fold-msg:c1", true)
+            zlo.chat.refold(mut s, 0)
+        }
+        "chat-cli-turn-live" => show(mut s, cli_turn(true), true)
+        "chat-commentary-live" => show(mut s, commentary(), true)
+        "orchestration" => orchestration(mut s)
+        "chat-find" => find(mut s)
+        "chat-command" => show(mut s, command(), false)
+        _ => return false
+    }
+    if name.ends_with("-light") || name.ends_with("-light-theme") { s.prefs.scheme = "light" }
+    if name == "chat-lamplight" { s.prefs.theme = "lamplight" }
+    if name == "chat-large-type" { s.prefs.ui_font_size = 20.0 }
+    s.l = s.prefs.look(s.system_dark, false)
+    // The look decides how high rows are.
+    zlo.chat.refold(mut s, 0)
+    true
+}
+
+priv fn user(key: str, text: str) -> zlo.client.transcript.Row {
+    .User { key: key.clone(), text: text.clone(), pending: false, attachments: [], steer: .None, scheduled: .None }
+}
+
+priv fn steer(key: str, text: str, waiting: bool, continues: bool, ms: Option<i64>) -> zlo.client.transcript.Row {
+    .User { key: key.clone(), text: text.clone(), pending: false, attachments: [], steer: .Some(zlo.client.transcript.SteerMark { waiting, continues, continued_ms: ms }), scheduled: .None }
+}
+
+priv fn reply(key: str, text: str, streaming: bool = false) -> zlo.client.transcript.Row { .Assistant { key: key.clone(), text: text.clone(), streaming } }
+priv fn thought(key: str, text: str) -> zlo.client.transcript.Row { .Thinking { key: key.clone(), text: text.clone() } }
+priv fn said(key: str, text: str) -> zlo.client.transcript.Row { .Narration { key: key.clone(), text: text.clone() } }
+
+priv fn tool(key: str, title: str, detail: str, status: zlo.client.transcript.ToolStatus = .Completed) -> zlo.client.transcript.Row {
+    .Tool { key: key.clone(), title: title.clone(), detail: if detail.is_empty() { .None } else { .Some(detail.clone()) }, status, reason: .None }
+}
+
+/// Opens the conversation with `rows`, as a read of the stored messages would. `live`: a turn has
+/// been running for 14 seconds.
+priv fn show(mut s: zlo.State, move rows: Vec<zlo.client.transcript.Row>, live: bool) {
+    s.wall_ms = NOW
+    s.chat.stage = THREAD.clone()
+    zlo.mission.thread.open(mut s, THREAD)
+    s.chat.talks[0].stage(move rows, live, NOW)
+    zlo.compose.open(mut s, THREAD)
+    zlo.chat.refold(mut s, 0)
+}
+
+priv fn file(id: str, name: str, size: u64) -> zlo.client.transcript.AttachmentChip { zlo.client.transcript.AttachmentChip { message_id: .Some("m3"), id: id.clone(), filename: name.clone(), size: .Some(size), local_path: .None } }
+
+priv fn history() -> Vec<zlo.client.transcript.Row> {
+    [
+        user("msg:1", "Tidy the chat transcript and keep its look.")
+        thought("think:1", "The transcript folds activity into one summary line with a tree under it.")
+        tool("tool:1", "ironclaw.shell", "rg -n \"fn render_row\" tools/ironclaw_rune")
+        tool("tool:2", "ironclaw.read_file", "tools/ironclaw_rune/app/src/chat/rows.rs")
+        tool("tool:3", "mcp.yab-browser.open", "https://github.com/anomalyco/rune", .Failed)
+        reply("msg:2", "Done. The transcript is a **virtualized growth stack** in a scroll viewport that follows its end:\n\n- activity folds into one quiet line\n- replies stream as Markdown\n- gates and question forms are cards\n\n```rust\nfn view(s: &State, cx: &mut Cx<State>) -> El {\n    chat::view(s, cx, &k, &mut layer)\n}\n```")
+        .System { key: "sys:1", text: "Switched to claude-opus-5-5 · Claude CLI" }
+        .User { key: "msg:3", text: "Compare these two {{attachment:0}} and summarize.", pending: false, steer: .None, scheduled: .None, attachments: [file("a0", "report.pdf", 48_200), file("a1", "numbers.csv", 2_100)] }
+        reply("msg:4", "Here is the summary.\n\n```visual\n{\"type\":\"stats\",\"title\":\"Q3\",\"items\":[{\"label\":\"Revenue\",\"value\":\"$$1.2M\",\"delta\":\"+12%\"},{\"label\":\"Churn\",\"value\":\"2.1%\",\"delta\":\"-0.4%\",\"good\":true},{\"label\":\"Tickets\",\"value\":\"318\"}]}\n```\n\nThe report reads well.")
+        .RunNotice { key: "notice:1", run_id: "run-1", text: "The model provider timed out after 120 s.", failed: true, retryable: true }
+    ]
+}
+
+/// The first turn of `history`, for scenes about what comes after it.
+priv fn first_turn() -> Vec<zlo.client.transcript.Row> {
+    let all = history()
+    all.truncate(6)
+    all
+}
+
+priv fn running(mut s: zlo.State) {
+    let rows = first_turn()
+    rows.push(user("msg:5", "Now run the tests and fix what fails."))
+    if plan("{'entries':[{'content':'Read the failing tests','status':'completed'},{'content':'Run the suite','status':'in_progress','active_form':'Running the suite'},{'content':'Fix pace.rs','status':'pending'}],'updated_at':'2026-12-22T14:29:50Z'}") is .Some(p) { rows.push(.Plan { key: "plan:9", plan: p.clone() }) }
+    rows.push(tool("tool:9", "cli.bash", "cargo test -p ironclaw_rune", .Running))
+    rows.push(thought("think:9", "Two tests fail in pace.rs."))
+    rows.push(reply("text:live", "Running the suite now. So far **two failures** in", true))
+    show(mut s, move rows, true)
+    zlo.compose.set_draft(mut s, THREAD, "also check clippy")
+}
+
+priv fn plan(text: str) -> Option<zlo.client.wire.AgentPlan> { try { .Some(std.json.decode<zlo.client.wire.AgentPlan>(text.replace("'", "\""))?) } catch { std.json.Bad { .. } => .None } }
+
+/// A long turn of a coding agent: its words between its groups of steps.
+priv fn cli_turn(live: bool) -> Vec<zlo.client.transcript.Row> {
+    let rows: Vec<zlo.client.transcript.Row> = [
+        user("msg:c1", "Build the web2 auto-battler from the roadmap.")
+        thought("think:c1", "Start from the decision record, then the engine.")
+        tool("t:c1", "cli.bash", "ls -la")
+        tool("t:c2", "cli.read", "chroniques-du-rift-roadmap.md")
+        tool("t:c3", "cli.bash", "bun --version", .Failed)
+        said("say:c1", "First, the decision record. It's the contract that everything else follows.")
+        tool("t:c4", "cli.write", "docs/ARCHITECTURE.md")
+        said("say:c2", "Now the engine contract: types, RNG and balance.")
+        tool("t:c5", "cli.write", "engine/src/types.ts")
+        tool("t:c6", "cli.write", "engine/src/rng.ts")
+        tool("t:c7", "cli.write", "engine/src/balance.ts")
+        said("say:c3", "Engine tests:")
+        tool("t:c8", "cli.bash", "bun test engine")
+        said("say:c4", "All 10 tests pass on the first run. Next I'll write the soak test, which doubles as a balance probe.")
+        tool("t:c9", "cli.write", "engine/test/soak.ts")
+        tool("t:c10", "cli.bash", "bun run soak --matches 500", if live { .Running } else { .Completed })
+    ]
+    if !live {
+        rows.push(reply("msg:c2", "Chroniques du Rift is playable in the browser now: guest accounts with just a name, solo practice against bots, private lobbies and a public 2v2 queue.\n\n**What I tested**\n\n- Engine tests: 10/10 pass, and replays come out identical.\n- Headless bot matches: 0 crashes across 500."))
+    }
+    rows
+}
+
+/// A model that says its plan again before each of its calls, in the middle of a thought.
+priv fn commentary() -> Vec<zlo.client.transcript.Row> {
+    let lines = [
+        "I'll launch two more subagents with fresh puzzles you can watch."
+        "I'll launch two fresh subagents with different puzzles you can watch."
+        "I'll launch two new subagents in parallel with different puzzle tasks."
+        "I'll launch two more subagents with fresh puzzles to work through."
+        "I'll start two fresh subagents and give each a different puzzle."
+        "I'll launch two new subagents on separate puzzles you can watch."
+        "I'll launch two fresh subagents with puzzles you can watch them work through."
+    ]
+    let rows: Vec<zlo.client.transcript.Row> = [user("msg:p1", "spin up 2 again")]
+    for i in 0..lines.len() {
+        rows.push(said("say:p$i", lines[i]))
+        rows.push(tool("t:p$i", "t3_delegate", "puzzle subagent"))
+    }
+    rows.push(thought("think:p1", "Both delegations returned task ids. The sudoku investigator is running and the domino one is still starting, so I should tell the person they can open either thread, and that the results come back here when they finish."))
+    rows
+}
+
+/// A finished run with steers, one the agent did not confirm, and a running one with a steer
+/// that waits to be read.
+priv fn steering(mut s: zlo.State) {
+    show(mut s, [
+        user("msg:1", "Port the queue panel to Rune.")
+        tool("tool:1", "cli.read", "app/src/chat/orchestration/view.rs")
+        steer("msg:2", "Match t3code's dashed bubbles.", false, false, .Some(185_000))
+        steer("msg:3", "And keep the flat look.", false, true, .Some(170_000))
+        tool("tool:2", "cli.edit", "app/src/chat/orchestration/view.rs")
+        tool("tool:3", "cli.bash", "cargo test -p ironclaw_rune")
+        reply("msg:4", "Done: the queue sits above the composer now.")
+        .SteerNotice {
+            key: "steer-notice:s9", title: "Steer delivery not confirmed", words: "Also update the docs."
+            text: "The agent did not confirm reading your steer before Stop. It may not have been delivered. Resend it if needed: “Also update the docs.”"
+        }
+        user("msg:5", "Now run clippy and fix the warnings.")
+        tool("tool:9", "cli.bash", "cargo clippy --all-targets", .Running)
+        steer("msg:6", "Skip the bench targets.", true, false, .None)
+    ], true)
+    zlo.compose.set_draft(mut s, THREAD, "then commit")
+    zlo.scenes.compose.queued(mut s)
+}
+
+/// 250 turns: what a very long conversation costs.
+priv fn long() -> Vec<zlo.client.transcript.Row> {
+    let rows: Vec<zlo.client.transcript.Row> = []
+    for i in 0..250 {
+        rows.push(user("msg:u$i", "Question $i: how does the transcript keep its place while it grows?"))
+        rows.push(reply("msg:a$i", "Answer $i. The list is a **growth stack** in a scroll viewport:\n\n- only the rows near the viewport are built\n- finished rows are kept by `memo`\n\nIt follows its end while a reply streams, and `scroll_into_view` still reaches row $i from anywhere."))
+    }
+    rows
+}
+
+priv fn asked(key: str, gate_ref: str, headline: str, body: Option<str>, always: bool, state: zlo.client.transcript.GateState, reason: Option<str>) -> zlo.client.transcript.Row {
+    .Gate { key: key.clone(), run_id: "run-2", gate_ref: gate_ref.clone(), kind: .Approval, headline: headline.clone(), body: body.clone(), allow_always: always, state, reason: reason.clone(), auth: .None }
+}
+
+/// An approval that waits, with its reason and the line to say why not, and one being answered.
+priv fn gate(mut s: zlo.State) {
+    let rows = first_turn()
+    rows.push(user("msg:5", "Clean the build folder."))
+    rows.push(asked("gate:1", "g1", "Run a shell command", .Some("rm -rf target/ && cargo build --release"), true, .Open, .Some("The stale artifacts break the incremental build.")))
+    rows.push(asked("gate:0", "g0", "Read ~/.cargo/config.toml", .None, false, .Resolving(.Approve { always: false }), .None))
+    show(mut s, move rows, true)
+}
+
+priv fn activity() -> Vec<zlo.client.transcript.Row> {
+    [
+        user("u1", "Find why the integration test is flaky")
+        tool("t1", "Read tests/integration/turns.rs", "")
+        tool("t2", "Run cargo test -p ironclaw_turns", "exit 101", .Failed)
+        .RunNotice { key: "n1", run_id: "run-0", text: "Retried after a provider timeout", failed: false, retryable: false }
+        user("u2", "Clean the build and rerun it")
+        tool("t3", "Search for `wait_for_status`", "")
+        asked("g1", "g1", "Run a shell command", .Some("rm -rf target/ && cargo build --release"), true, .Open, .None)
+        tool("t4", "Write src/fix.rs", "", .Running)
+    ]
+}
+
+priv fn command() -> Vec<zlo.client.transcript.Row> {
+    [
+        user("u1", "Which model is this?")
+        reply("a1", "Claude Opus 5.5, through the Claude CLI.")
+        .Command { key: "c1", input: "/status", title: "Thread status", lines: ["No run is in flight."], failed: false, fields: [zlo.client.wire.CommandField { label: "Model", value: "claude-opus-5-5" }, zlo.client.wire.CommandField { label: "Provider", value: "Claude CLI" }] }
+        .Command { key: "c2", input: "/compact", title: "", lines: ["There is nothing to summarize yet."], failed: true, fields: [] }
+        .FixIt { key: "f1", run_id: "r1", text: "Gmail isn't connected. Connect it in Settings, then try again.", extension: .Some("gmail") }
+    ]
+}
+
+/// The open search with matches in two rows.
+priv fn find(mut s: zlo.State) {
+    show(mut s, history(), false)
+    let no = s.chat.talks[0].no
+    zlo.chat.on(mut s, .At { no, say: .Read(.Find { field: ui.Id.none() }) })
+    zlo.chat.on(mut s, .At { no, say: .Read(.FindText { text: "transcript" }) })
+    zlo.chat.on(mut s, .At { no, say: .Read(.FindStep { forward: true }) })
+}
+
+priv const QUESTIONS: str = "{'source':'Claude','message':'Before I set up the store, two choices:','fields':[{'id':'db','label':'Which database?','header':'Storage','description':'The local profile uses libSQL by default.','required':true,'kind':{'type':'choice','options':[{'label':'PostgreSQL'},{'label':'libSQL'},{'label':'Both'}],'multi':false,'allow_other':true}},{'id':'seed','label':'Seed demo data?','required':false,'kind':{'type':'boolean','default':true}},{'id':'n','label':'Connection pool size','required':false,'kind':{'type':'number','integer':true,'minimum':1}}]}"
+priv const ONE: str = "{'fields':[{'id':'store','label':'Which database should the local profile use?','header':'Storage','description':'Both pass the store tests. It can be changed later.','required':true,'kind':{'type':'choice','options':[{'label':'libSQL','description':'One file, nothing to install.','recommended':true},{'label':'PostgreSQL','description':'A server to run, and room to grow.'}],'multi':false,'allow_other':true}}]}"
+
+/// The thread as the gateway sends it while `form` waits for its answers.
+priv fn asking(mut s: zlo.State, form: str) {
+    show(mut s, [], true)
+    s.chat.talks[0].staged = false
+    page(mut s, "[{'message_id':'m1','sequence':1,'kind':'user','status':'accepted','turn_run_id':'$RUN','content':'Set up the store for the local profile.'}]")
+    frame(mut s, "[{'run_status':{'run_id':'$RUN','status':'running'}},{'question':{'run_id':'$RUN','gate_ref':'q1','form':$form}}]")
+}
+
+priv fn page(mut s: zlo.State, messages: str) {
+    let p = std.json.decode<zlo.client.wire.TimelinePage>("{'thread':{'thread_id':'$THREAD'},'messages':$messages}".replace("'", "\"")) catch { std.json.Bad { .. } => return }
+    s.chat.talks[0].t.set_timeline(move p, s.wall_ms)
+}
+
+/// One event of the thread's stream, holding `items`.
+priv fn frame(mut s: zlo.State, items: str) {
+    let ev = zlo.client.wire.read_event("{'cursor':'c','type':'projection_update','state':{'thread_id':'$THREAD','items':$items}}".replace("'", "\"")) catch { std.json.Bad { .. } => return }
+    let _ = s.chat.talks[0].t.apply(move ev, s.wall_ms)
+    zlo.chat.refold(mut s, 0)
+}
+
+priv fn parked(gate_ref: str, headline: str, ctx: str) -> str { "{'gate':{'run_id':'$RUN','gate_kind':'auth','gate_ref':'$gate_ref','headline':'$headline','auth_context':$ctx}}" }
+
+/// A failed call's result as the engine stores it: JSON inside a message's text.
+priv const FAILED: str = r#"{\"version\":1,\"result_ref\":\"result:r1\",\"safe_summary\":\"failed\",\"model_observation\":{\"schema_version\":1,\"status\":\"error\",\"summary\":\"The call failed.\",\"trust\":\"host_authored\",\"detail\":{\"kind\":\"generic_failure\",\"failure_kind\":\"operation_failed\",\"detail\":\"Gmail isn\u0027t connected. Connect it in Settings, then try again.\"}}}"#
+
+/// Sign-in cards, one per challenge, and a failed call's remedy, from what the gateway sends.
+priv fn sign_in(mut s: zlo.State) {
+    show(mut s, [], true)
+    s.chat.talks[0].staged = false
+    let items: Vec<str> = [
+        "{'run_status':{'run_id':'$RUN','status':'blocked_auth'}}"
+        "{'capability_activity':{'invocation_id':'6f1c1c0e-0000-4000-8000-0000000000c2','turn_run_id':'$RUN','thread_id':'$THREAD','capability_id':'gmail.send','status':'failed','provider':'gmail','updated_at':'2026-12-22T14:20:00Z'}}"
+        parked("g-oauth", "Connect Google to read your mail", "{'challenge_kind':'oauth_url','provider':'google','authorization_url':'https://accounts.example/o/oauth2/auth?state=s'}")
+        parked("g-token", "Paste a GitHub token", "{'challenge_kind':'manual_token','provider':'github','account_label':'GitHub PAT'}")
+        parked("g-pair", "Pair Telegram", "{'challenge_kind':'pairing','pairing':{'channel':'telegram','display_name':'Telegram','instructions':'Send /start 7KQ2 to the ZLO bot.','code':'7KQ2','expires_at':'2026-12-22T16:00:00Z'}}")
+        parked("g-link", "Link Signal", "{'challenge_kind':'device_link','device_link':{'provider':'signal','display_name':'Signal','step':'display','display_kind':'qr_code','instructions':'Open Signal on your device and scan or open this to link it.','qr_payload':'sgnl://linkdevice?uuid=fixture','expires_at':'2026-12-22T16:00:00Z','revision':1,'poll_interval_ms':2000,'extension_id':'signal'}}")
+    ]
+    frame(mut s, "[${std.text.join(items, ",")}]")
+    page(mut s, "[{'message_id':'m1','sequence':1,'kind':'user','status':'accepted','turn_run_id':'$RUN','content':'Email Bo the notes, and set up GitHub and Telegram.'},{'message_id':'m3','sequence':3,'kind':'tool_result_reference','status':'finalized','turn_run_id':'$RUN','content':'$FAILED'}]")
+}
+
+/// An agent stopped on a secret it needs: its line says so, and the card waits under it.
+priv fn secret(mut s: zlo.State, several: bool) {
+    show(mut s, [
+        user("msg:s1", "train it on the colab GPUs from my Google One sub")
+        reply("say:s1", "I installed google-colab-cli. I need you to sign in before I can provision a GPU.")
+        tool("t:s1", "mcp__zlo__t3_request_secret", "", .Running)
+    ], true)
+    let kind: zlo.client.peer.AgentRequestKind = if several {
+        .Secret {
+            label: "Colab account", reason: "Sign-in for the Google One account that owns the Colab Pro quota.", url: .None, placeholder: .None, delivery: .SecretRef
+            fields: [zlo.client.peer.SecretField { name: "email", label: "Email", placeholder: .Some("you@gmail.com"), secret: false }, zlo.client.peer.SecretField { name: "password", label: "Password", placeholder: .None, secret: true }]
+        }
+    } else {
+        .Secret {
+            label: "Google Colab OAuth code (Sub 1)", url: .Some("https://accounts.google.com/o/oauth2/auth?client_id=x"), placeholder: .Some("4/0A..."), delivery: .File, fields: []
+            reason: "Installed google-colab-cli so I can provision Colab GPUs, upload the dataset, run Stage A + Stage B training, download the outputs, and build the triage report myself. Click the sign-in button, sign into Google One sub 1, and paste the authorization code Google displays."
+        }
+    }
+    zlo.chat.asks.take(mut s, [zlo.client.peer.AgentRequestView { request_id: "sec_fixture", thread_id: THREAD.clone(), thread_title: .Some("Port the frontend to Rune"), status: .Known(.Pending), created_at: 0, expires_at: std.i64.MAX, kind }])
+}
+
+/// Delegated tasks where the last turn launched them, a queue on hold, and where the
+/// conversation was forked from.
+priv fn orchestration(mut s: zlo.State) {
+    s.inbox.rows.push(zlo.client.inbox.InboxRow { thread_id: "t2", title: .Some("Fix the flaky integration test"), profile_id: "default", state: .Known(.Inbox), last_activity_at: NOW })
+    show(mut s, history(), false)
+    let tasks = "[{'taskId':'task-3','title':'Review: Smooth B1 wasted frames','status':'completed','runtime':'codex','provider':'openai','parentThreadId':'t1','childThreadId':'t8','createdAt':${NOW - 400_000},'startedAt':${NOW - 395_000},'finishedAt':${NOW - 240_000},'summary':'**Should-fix — elapsed time stays stale in accessibility.** `pending.rs:82` switches the timer to a live text that VoiceOver never re-reads.'},{'taskId':'task-1','title':'Port the side pane\\u0027s git tab','status':'running','runtime':'codex','parentThreadId':'t1','childThreadId':'t9','createdAt':${NOW - 200_000},'startedAt':${NOW - 185_000},'progress':{'running':true,'toolCount':4,'lastTool':'Read(git.rs)','latestOutput':'Porting the diff view: staged and unstaged hunks render, the file list is next.'}},{'taskId':'task-2','title':'Write the parity checklist','status':'waiting','runtime':'claude-cli','parentThreadId':'t1','createdAt':${NOW - 900_000},'limitResetAt':${NOW + 725_000}}]".replace("'", "\"")
+    let queue = "{'held':true,'holdReason':'stopped','items':[{'id':'q1','text':'Then run the headless scenes and compare the PNGs.'},{'id':'q2','text':'Commit on the area branch when it builds clean.'}],'runtime':'codex'}".replace("'", "\"")
+    let lineage = "{'forkedFrom':{'id':'x1','kind':'fork','sourceThread':'t2','status':'done','createdAt':${NOW - 3_600_000}}}".replace("'", "\"")
+    s.chat.talks[0].work.tasks = std.json.decode<Vec<zlo.client.orchestration.TaskView>>(tasks) ?? []
+    s.chat.talks[0].work.queue = std.json.decode<zlo.client.orchestration.QueueDoc>(queue) ?? zlo.client.orchestration.QueueDoc {}
+    s.chat.talks[0].work.lineage = std.json.decode<zlo.client.orchestration.Lineage>(lineage) ?? zlo.client.orchestration.Lineage {}
+    let seen = std.json.decode<Vec<zlo.client.transcript.TaskView>>(tasks) ?? []
+    let rows: Vec<zlo.client.transcript.Row> = []
+    for r in history() {
+        if r.key() == "msg:4" { for t in seen { rows.push(.Subagent { key: zlo.client.transcript.subagent_key(t.task_id), task: t.clone(), preview: zlo.client.transcript.subagent_preview(t) }) } }
+        rows.push(r.clone())
+    }
+    s.chat.talks[0].stage(move rows, false, NOW)
 }

@@ -1,62 +1,389 @@
-/// The Notifications page, unread counts and system notifications.
+/// The Notifications page: approvals, failures and finished runs the gateway recorded for this
+/// person, on every connected computer, and which channels deliver them outside the app.
+///
+/// What the person does shows on the click and is told to the gateway after: `items` is always
+/// what the gateway last listed, and `pending` lies over it. A listing older than a change never
+/// lands, and a refused change is taken back.
 namespace zlo.notices
+
+priv const PAGE_LIMIT: u32 = 100
+
+/// One way out of the app, whether the person chose it, and whether it needs a device enrolled.
+pub struct Channel {
+    pub option: zlo.client.pages.RebornOutboundDeliveryTargetOption
+    pub selected: bool
+    pub setup: Option<zlo.client.pages.RebornNotificationSetupStatusResponse> = .None
+}
+
+@derive(Copy, Eq, Show) pub enum Kind { Archive, Read, ReadAll }
+
+/// Something the person did to one notice, or to all, of a computer: empty for the one in use.
+@derive(Eq, Show) pub struct Change { pub computer: str = "", pub kind: Kind, pub id: str = "" }
+
+/// A change on its way, or confirmed and waiting for a listing that shows it.
+pub struct Pending { change: Change, asked: u64, confirmed: bool = false }
 
 /// What this area remembers. Lives in `State.notices`.
 pub struct Part {
-    pub opened: bool = false
+    pub items: Vec<zlo.client.pages.ProductNotification> = []
+    pub channels: Vec<Channel> = []
+    pub loaded: bool = false
+    pub error: str = ""
+    pub reading: bool = false
+    pending: Vec<Pending> = []
+    /// The listing whose answer may land; every newer listing or change moves it on.
+    turn: u64 = 0
+    /// Names changes, so a late answer to an earlier one leaves a newer one alone.
+    count: u64 = 0
 }
 
-pub enum Msg { Opened }
+pub enum Msg {
+    Refresh
+    Listed { turn: u64, got: Result<zlo.client.pages.ProductListNotificationsResponse, zlo.client.Failure> }
+    Channels { got: Result<Vec<Channel>, zlo.client.Failure> }
+    /// The person flipped a channel's switch.
+    Toggle { target: str }
+    Open { computer: str, id: str }
+    Archive { computer: str, id: str }
+    MarkAll
+    Changed { change: Change, asked: u64, why: Option<str> }
+    /// The system notifications.
+    Alerts(zlo.alerts.Msg)
+}
 
-pub enum Job { None }
+pub enum Job {
+    List { turn: u64 }
+    Channels
+    Choose { targets: Vec<str> }
+    /// `on` is the connection of another computer; none for the one in use.
+    Change { change: Change, asked: u64, on: Option<zlo.client.Client> }
+    Alerts(zlo.alerts.Job)
+}
 
-/// The menus and popovers this area opens (`zlo.pop.What`).
-@derive(Eq, Show) pub enum Menu { None }
+// --- what is shown ---
+
+fn Part.has(p: Part, computer: str, kind: Kind, id: str) -> bool {
+    for x in p.pending { if x.change.kind == kind && x.change.computer == computer && x.change.id == id { return true } }
+    false
+}
+
+/// The notices of the computer in use as the person sees them: archived ones hidden.
+pub fn Part.shown(p: Part) -> Vec<zlo.client.pages.ProductNotification> { [n.clone() for n in p.items if !p.has("", .Archive, n.id)] }
+
+/// Whether `n` of `computer` shows as unread, counting reads on their way.
+pub fn Part.unread(p: Part, computer: str, n: zlo.client.pages.ProductNotification) -> bool {
+    n.read_at is .None && !p.has(computer, .ReadAll, "") && !p.has(computer, .Read, n.id)
+}
+
+/// The thread a notice opens.
+pub fn thread_of(n: zlo.client.pages.ProductNotification) -> Option<str> {
+    if n.action is .Known(.OpenThread { thread_id }) { .Some(thread_id.clone()) } else { n.thread_id.clone() }
+}
+
+/// One notice of any connected computer, as the page and Mission Control's desk list it.
+pub struct Entry {
+    /// The computer it is on and its name, when that is not the one in use.
+    pub computer: str = ""
+    pub label: str = ""
+    pub item: zlo.client.pages.ProductNotification
+    pub unread: bool
+    /// Its thread's title.
+    pub thread: Option<str> = .None
+}
+
+/// The notices of the computer in use, newest first, then each other computer's.
+pub fn entries(s: zlo.State) -> Vec<Entry> {
+    let part = s.notices
+    let out: Vec<Entry> = []
+    for n in part.shown() {
+        let thread: Option<str> = if thread_of(n) is .Some(id) { zlo.titles.get(s, id) } else { .None }
+        out.push(Entry { unread: part.unread("", n), item: n.clone(), thread })
+    }
+    for peer in s.inbox.peers {
+        if !(peer.conn is .Ready) { continue }
+        for n in peer.notices {
+            if part.has(peer.key, .Archive, n.id) { continue }
+            out.push(Entry { computer: peer.key.clone(), label: peer.label.clone(), unread: part.unread(peer.key, n), item: n.clone(), thread: title_on(peer, n) })
+        }
+    }
+    out
+}
+
+/// The title a notice's thread has in the list of its own computer.
+fn title_on(peer: zlo.peers.Peer, n: zlo.client.pages.ProductNotification) -> Option<str> {
+    let id = thread_of(n)?
+    if peer.list is .Some(list) { for r in list.rows { if r.thread_id == id { return r.title.clone() } } }
+    .None
+}
+
+/// Whether anything waits to be read, here or on another connected computer.
+fn has_unread(s: zlo.State) -> bool {
+    let part = s.notices
+    for e in entries(s) { if e.unread { return true } }
+    if s.link.unread_here > 0 && !part.has("", .ReadAll, "") { return true }
+    for peer in s.inbox.peers { if peer.conn is .Ready && peer.unread > 0 && !part.has(peer.key, .ReadAll, "") { return true } }
+    false
+}
+
+// --- what happens ---
+
+pub fn refresh(mut s: zlo.State) {
+    s.notices.turn += 1
+    s.notices.reading = !s.fixture
+    s.run("", .Notices(.Channels))
+    s.run("notices", .Notices(.List { turn: s.notices.turn }))
+}
+
+/// The page came to the front.
+pub fn opened(mut s: zlo.State, page: zlo.Page) {
+    let _ = page
+    refresh(mut s)
+}
+
+/// Lays `change` over the records; a listing on its way was asked for before it.
+fn begin(mut s: zlo.State, change: Change) -> u64 {
+    s.notices.count += 1
+    let asked = s.notices.count
+    s.notices.pending.retain { x => x.change != change }
+    s.notices.pending.push(Pending { change: change.clone(), asked })
+    if change.computer.is_empty() { s.notices.turn += 1; s.notices.reading = false }
+    asked
+}
+
+/// Shows `change` now and tells its computer.
+fn mutate(mut s: zlo.State, change: Change) {
+    let on: Option<zlo.client.Client> = if change.computer.is_empty() { .None } else { zlo.peers.client(s, change.computer) }
+    let asked = begin(mut s, change)
+    s.run("", .Notices(.Change { change: change.clone(), asked, on }))
+}
+
+/// The person looked at a notice elsewhere (Mission Control's desk). `computer` is empty for the one in use.
+pub fn seen(mut s: zlo.State, computer: str, id: str) { mutate(mut s, Change { computer: computer.clone(), kind: .Read, id: id.clone() }) }
+
+pub fn mark_all(mut s: zlo.State) {
+    let here = s.link.unread_here > 0
+    for n in s.notices.shown() { if s.notices.unread("", n) { here = true } }
+    if here { mutate(mut s, Change { kind: .ReadAll }) }
+    let there: Vec<str> = []
+    for peer in s.inbox.peers {
+        if peer.conn is .Ready && (peer.unread > 0 || peer.notices.any({ n => n.read_at is .None })) { there.push(peer.key.clone()) }
+    }
+    for key in there { mutate(mut s, Change { computer: key.clone(), kind: .ReadAll }) }
+}
+
+/// The other computers' lists changed: what they now show themselves needs no mark any more, and
+/// what is new there is told.
+pub fn peers_changed(mut s: zlo.State) {
+    let gone: Vec<Change> = []
+    for x in s.notices.pending {
+        if x.change.computer.is_empty() { continue }
+        let kept = false
+        for peer in s.inbox.peers {
+            if peer.key != x.change.computer || !(peer.conn is .Ready) { continue }
+            // Answers to changes asked on a connection that ended may never come.
+            kept = !x.confirmed || match x.change.kind {
+                .Archive => peer.notices.any({ n => n.id == x.change.id })
+                .Read => peer.notices.any({ n => n.id == x.change.id && n.read_at is .None })
+                .ReadAll => peer.unread > 0
+            }
+        }
+        if !kept { gone.push(x.change.clone()) }
+    }
+    s.notices.pending.retain { x => !gone.any({ g => g == x.change }) }
+    for i in 0..s.inbox.peers.len() {
+        if !(s.inbox.peers[i].conn is .Ready) { continue }
+        let (key, page) = (s.inbox.peers[i].key.clone(), s.inbox.peers[i].notices.clone())
+        zlo.alerts.landed(mut s, key, page)
+    }
+}
 
 pub fn on(mut s: zlo.State, move msg: Msg) {
-    match move msg { .Opened => s.notices.opened = true }
+    match move msg {
+        .Refresh => refresh(mut s)
+        .Listed { turn, got } => {
+            if turn != s.notices.turn { return }
+            s.notices.reading = false
+            s.notices.loaded = true
+            match move got {
+                .Ok(page) => {
+                    let threads: Vec<str> = []
+                    for n in page.notifications { if thread_of(n) is .Some(id) { threads.push(id) } }
+                    zlo.titles.ensure(mut s, threads)
+                    s.link.unread_here = page.unread_count
+                    zlo.link.sync_unread(mut s)
+                    s.notices.items = page.notifications.clone()
+                    // It takes over every change the gateway already confirmed.
+                    s.notices.pending.retain { x => !x.confirmed || !x.change.computer.is_empty() }
+                    s.notices.error = ""
+                }
+                .Err(f) => s.notices.error = f.message.clone()
+            }
+        }
+        .Channels { got } => match move got { .Ok(list) => s.notices.channels = move list, .Err(f) => s.notices.error = f.message.clone() }
+        .Toggle { target } => {
+            // The whole selection with this one flipped; what stuck is read back.
+            let targets = [ch.option.target.target_id.clone() for ch in s.notices.channels if (ch.option.target.target_id == target) != ch.selected]
+            s.run("notices-channels", .Notices(.Choose { targets }))
+        }
+        .Open { computer, id } => open(mut s, computer, id)
+        .Archive { computer, id } => mutate(mut s, Change { computer, kind: .Archive, id })
+        .MarkAll => mark_all(mut s)
+        .Changed { change, asked, why } => landed(mut s, change, asked, why)
+        .Alerts(m) => zlo.alerts.on(mut s, move m)
+    }
+}
+
+/// The gateway answered `change`. Confirmed: it stays until a listing asked for from now on
+/// carries it. Refused: it is taken back and the error shows. A later change to the same notice
+/// owns its entry.
+fn landed(mut s: zlo.State, change: Change, asked: u64, why: Option<str>) {
+    let ours = false
+    for i in 0..s.notices.pending.len() {
+        if s.notices.pending[i].change == change && s.notices.pending[i].asked == asked { ours = true; if why is .None { s.notices.pending[i].confirmed = true } }
+    }
+    if why is .Some(words) {
+        if ours { s.notices.pending.retain { x => x.change != change } }
+        s.notices.error = words.clone()
+        return
+    }
+    if change.computer.is_empty() { refresh(mut s); zlo.link.refresh_unread(mut s) }
+}
+
+fn open(mut s: zlo.State, computer: str, id: str) {
+    for e in entries(s) {
+        if e.computer != computer || e.item.id != id { continue }
+        // Read on the click, so its dot fades with it.
+        if e.unread { mutate(mut s, Change { computer: computer.clone(), kind: .Read, id: id.clone() }) }
+        if thread_of(e.item) is .Some(thread) { zlo.peers.open(mut s, computer, thread) }
+        return
+    }
+}
+
+// --- on a worker ---
+
+fn channels(c: zlo.client.Client) -> Vec<Channel> needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let chosen = zlo.client.pages.notification_channels(c)?.channels
+    let out: Vec<Channel> = []
+    for option in zlo.client.pages.delivery_targets(c)?.targets {
+        let id = option.target.target_id
+        // A channel without a setup route just shows no line about enrolling.
+        let setup: Option<zlo.client.pages.RebornNotificationSetupStatusResponse> = try { .Some(zlo.client.pages.notification_setup(c, option.target.channel)?) } catch { zlo.client.Failure { .. } => .None }
+        out.push(Channel { selected: chosen.any({ x => x.target_id == id }), option: option.clone(), setup })
+    }
+    out
+}
+
+fn tell(c: zlo.client.Client, change: Change) needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let _ = match change.kind {
+        .Archive => zlo.client.pages.archive_notification(c, change.id)?
+        .Read => zlo.client.pages.mark_notification_read(c, change.id)?
+        .ReadAll => zlo.client.pages.mark_all_notifications_read(c)?
+    }
 }
 
 /// Runs on a worker; answers with messages (`zlo.crew.tell`).
-pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
-    let _ = c
-    let _ = cancel
-    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs, std.tasks.Tasks } {
+    if job is .Alerts(j) { zlo.alerts.run(j, c, msgs, wake, cancel); return }
+    let away: Option<zlo.client.Client> = if job is .Change { on: .Some(other), .. } { .Some(other.clone()) } else { c.clone() }
+    let .Some(on_it) = away else { return }
+    let told: Msg = match move job {
+        .List { turn } => { let got: Result<zlo.client.pages.ProductListNotificationsResponse, zlo.client.Failure> = try { .Ok(zlo.client.pages.list_notifications(on_it, PAGE_LIMIT)?) } catch { f => .Err(f) }; .Listed { turn, got } }
+        .Channels => { let got: Result<Vec<Channel>, zlo.client.Failure> = try { .Ok(channels(on_it)?) } catch { f => .Err(f) }; .Channels { got } }
+        .Choose { targets } => {
+            let got: Result<Vec<Channel>, zlo.client.Failure> = try { let _ = zlo.client.pages.set_notification_channels(on_it, targets)?; .Ok(channels(on_it)?) } catch { f => .Err(f) }
+            .Channels { got }
+        }
+        .Change { change, asked, .. } => { let why: Option<str> = try { tell(on_it, change)?; .None } catch { zlo.client.Failure { message, .. } => .Some(message) }; .Changed { change, asked, why } }
+        .Alerts(_) => return
+    }
+    let _ = zlo.crew.tell(msgs, wake, .Notices(move told))
 }
 
-/// One of its pages came to the front.
-pub fn opened(mut s: zlo.State, page: zlo.Page) {
-    let _ = page
-    on(mut s, .Opened)
+// --- the page ---
+
+/// The icon and the words for a kind of notice.
+pub fn describe(kind: zlo.client.Maybe<zlo.client.pages.ProductNotificationKind>) -> (str, str) {
+    let glyph = match kind {
+        .Known(.ApprovalRequired) => zlo.kit.glyphs.TRIANGLE_ALERT
+        .Known(.AuthenticationRequired) => zlo.kit.glyphs.CIRCLE_USER
+        .Known(.RunBlocked) => zlo.kit.glyphs.BAN
+        .Known(.RunFailed) => zlo.kit.glyphs.CIRCLE_X
+        .Known(.RunCompleted) => zlo.kit.glyphs.CIRCLE_CHECK
+        _ => zlo.kit.glyphs.CIRCLE_ALERT
+    }
+    (glyph.clone(), zlo.alerts.describe(kind))
 }
 
-/// Draws the page that is open, in a main area `w` by `h`.
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
     let _ = h
-    zlo.pages.page(mut v, "notices", w) { mut v => zlo.pages.header(mut v, s.l, zlo.nav.label(s.page), "", { mut v => zlo.kit.gap_w(mut v, "none", 0.0) }) }
+    let l = s.l
+    let part = s.notices
+    let list = entries(s)
+    zlo.pages.page(mut v, "notifications", w) { mut v =>
+        zlo.pages.header(mut v, l, "Notifications", "") { mut v =>
+            if has_unread(s) { zlo.pages.button(mut v, l, "mark-all-read", zlo.pages.Press { label: "Mark all read", look: .Ghost, icon: zlo.kit.glyphs.CHECK.clone(), on: .Some(l.p.bg) }, .Notices(.MarkAll)) }
+            zlo.pages.refresh(mut v, l, part.reading, .Notices(.Refresh))
+        }
+        zlo.pages.error(mut v, l, part.error)
+        if part.loaded && list.is_empty() { zlo.pages.empty(mut v, l, "Nothing here yet. Approvals ZLO needs, failed runs and finished automations are listed here.") }
+        v.col("list", ui.Box { h: .Hug, gap: 2.0 }) { mut v => for e in list { entry(s, mut v, e) } }
+        if !part.channels.is_empty() { delivery(s, mut v) }
+    }
 }
 
-/// The lines of menu `m`; none for a popover that `body` draws.
-pub fn items(s: zlo.State, m: Menu) -> Vec<zlo.kit.Item> {
-    let _ = s.page
-    match m { .None => [] }
+priv fn entry(s: zlo.State, mut v: ui.View<zlo.Msg>, e: Entry) {
+    let l = s.l
+    let p = l.p
+    let (glyph, title) = describe(e.item.kind)
+    let tint = match e.item.severity { .Known(.Error) => p.danger, .Known(.Warning) => p.warning, .Known(.Success) => p.success, _ => p.muted }
+    let thread = if thread_of(e.item) is .Some(_) { e.thread ?? "Conversation" } else { "" }
+    let (body, small) = (l.sm().exact(), l.xs().exact())
+    // The archive button is 20 points tall; the words may be more.
+    let tall = std.num.max<f32>(l.line_h(body) + (if thread.is_empty() { 0.0 } else { l.line_h(small) }), 20.0) + 20.0
+    let key = "notice-${e.computer}-${e.item.id}"
+    let over = v.hover_within(v.scope_id().child(key))
+    // An archived row fades away and the rest glide up.
+    let moves = v.style(ui.Style { animate: !l.reduced, fade_enter: !l.reduced, fade_exit: !l.reduced })
+    v.col(key, ui.Box { style: moves, h: .Hug }) { mut v =>
+        let r = zlo.kit.Row { label: if e.label.is_empty() { title.clone() } else { "${e.label}: $title" }, h: tall, pad: 12.0, gap: 12.0, on: .Some(p.bg) }
+        zlo.kit.row(mut v, l, "row", r, .Notices(.Open { computer: e.computer.clone(), id: e.item.id.clone() })) { mut v =>
+            zlo.kit.icon(mut v, "icon", glyph, 16.0, tint)
+            v.col("words", ui.Box { h: .Hug }) { mut v =>
+                let name = if e.unread { body.semibold() } else { body }
+                if e.label.is_empty() { zlo.kit.line_fill(mut v, l, "t", title, name) } else {
+                    v.row("where", ui.Box { h: .Hug, gap: 6.0, align: .Center }) { mut v => zlo.kit.line(mut v, l, "t", title, name); zlo.kit.line_fill(mut v, l, "c", e.label, small.tint(p.faint)) }
+                }
+                if !thread.is_empty() { zlo.kit.line_fill(mut v, l, "d", thread, small) }
+            }
+            zlo.kit.line(mut v, l, "when", zlo.words.ago(e.item.created_at.ms, s.wall_ms, s.zone_ms), small)
+            if e.unread { v.rect("unread", ui.Box { style: v.style(ui.Style { bg: .Some(p.accent), corners: .Circle, fade_exit: !l.reduced }), w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 } }) }
+            // Shown while the pointer is on the row; its place is always kept.
+            if over { zlo.pages.icon_button(mut v, l, "archive", zlo.kit.glyphs.INBOX, "Archive", .Notices(.Archive { computer: e.computer.clone(), id: e.item.id.clone() }), false, false, .Some(p.hovered(p.bg))) }
+            else { zlo.kit.gap_w(mut v, "archive", 20.0) }
+        }
+    }
 }
 
-pub fn picked(mut s: zlo.State, m: Menu, ix: u64) {
-    let _ = s.page
-    let _ = ix
-    match m { .None => {} }
-}
-
-pub fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Menu) {
-    let _ = s.page
-    let _ = v.vp()
-    match m { .None => {} }
-}
-
-/// After every turn: reads heights back into its long lists (`zlo.kit.Feed.measure`). True to draw again.
-pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
-    let _ = s.page
-    let _ = scene.focused()
-    false
+priv fn delivery(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let l = s.l
+    let p = l.p
+    let (body, small) = (l.sm().exact(), l.xs().exact())
+    v.col("channels", ui.Box { h: .Hug, gap: 8.0, pad: ui.Insets { top: 24.0 } }) { mut v =>
+        zlo.kit.line_fill(mut v, l, "t", "Delivery channels", l.sm().sized(16.0).semibold().exact())
+        zlo.kit.para(mut v, l, "d", "This app shows notifications itself while it runs. Pick where else ZLO should send them.", small)
+        for ch in s.notices.channels {
+            let t = ch.option.target
+            zlo.pages.card(mut v, l, "channel-${t.target_id}", p.bg) { mut v =>
+                v.row("line", ui.Box { h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+                    v.col("words", ui.Box { h: .Hug }) { mut v =>
+                        zlo.kit.line_fill(mut v, l, "t", t.display_name, body.medium())
+                        if t.description is .Some(d) { zlo.kit.para(mut v, l, "d", d, small) }
+                        // Web push enrolls a browser, which only the web UI can do.
+                        if ch.setup is .Some(st) && st.requires_setup { zlo.kit.para(mut v, l, "e", if st.enabled { "Enrolled" } else { "No device enrolled yet. Enable it from the web UI in a browser." }, small) }
+                    }
+                    zlo.kit.switch(mut v, l, "sw", "Send notifications to ${t.display_name}", ch.selected, .Notices(.Toggle { target: t.target_id.clone() }), false, .Some(zlo.pages.card_fill(p, p.bg)))
+                }
+            }
+        }
+    }
 }

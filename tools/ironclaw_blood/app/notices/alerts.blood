@@ -1,0 +1,126 @@
+/// System notifications for new notices.
+///
+/// The gateway's inbox is the source: each unread notice this app has not seen yet becomes one
+/// notification. Those already there at the start are only marked seen, so a launch never
+/// replays old ones. A click brings the person to its thread and marks it read.
+namespace zlo.alerts
+
+/// Lives in `State.alerts`: outlives a switch of the computer in use, so nothing is told twice.
+pub struct Part {
+    /// Computers whose first page was read.
+    primed: Vec<str> = []
+    /// "computer:notice" of everything seen.
+    seen: Map<str, bool> = Map.new()
+    pub system: zlo.notify.Part = zlo.notify.Part {}
+}
+
+pub enum Msg {
+    System(zlo.notify.Msg)
+    /// A notification was clicked: the thread and the notice it told of.
+    Clicked { computer: str, thread_id: Option<str>, notice: Option<str> }
+}
+pub enum Job { System(zlo.notify.Job) }
+
+/// Names a notice for good: equal ids on two computers never meet.
+pub fn tag_of(computer: str, id: str) -> str { "$computer:$id" }
+
+/// "Studio: Approval needed" with several computers connected, else only what happened.
+pub fn title(label: Option<str>, base: str) -> str { if label is .Some(l) && !l.is_empty() { "$l: $base" } else { base.clone() } }
+
+/// What a kind of notice is called.
+pub fn describe(kind: zlo.client.Maybe<zlo.client.pages.ProductNotificationKind>) -> str {
+    match kind {
+        .Known(.ApprovalRequired) => "Approval needed"
+        .Known(.AuthenticationRequired) => "Sign-in needed"
+        .Known(.RunBlocked) => "It can't go on"
+        .Known(.RunFailed) => "Stopped on an error"
+        .Known(.RunCompleted) => "Finished"
+        .Known(.DeliveryFailed) => "A message didn't arrive"
+        _ => "Something happened"
+    }
+}
+
+/// The unread notices of `computer` not seen before. The first call for a computer only marks
+/// what is there.
+pub fn Part.take_new(mut p: Part, computer: str, page: [zlo.client.pages.ProductNotification]) -> Vec<zlo.client.pages.ProductNotification> {
+    let fresh: Vec<zlo.client.pages.ProductNotification> = []
+    for n in page {
+        // Finished and failed runs arrive already resolved; only an answered approval or sign-in
+        // is stale by the time it is read here.
+        let outcome = n.kind is .Known(.RunCompleted) | .Known(.RunFailed) | .Known(.DeliveryFailed)
+        if n.read_at is .Some(_) || n.resolved_at is .Some(_) && !outcome { continue }
+        let tag = tag_of(computer, n.id)
+        if p.seen.contains_str(tag) { continue }
+        p.seen.insert(tag, true)
+        fresh.push(n.clone())
+    }
+    for c in p.primed { if c == computer { return fresh } }
+    p.primed.push(computer.clone())
+    []
+}
+
+/// The name to say, with more than one computer connected.
+fn label_for(s: zlo.State, computer: str) -> Option<str> {
+    let ready = if s.conn is .Ready { 1u64 } else { 0 }
+    let name = s.link.label.clone()
+    for p in s.inbox.peers { if p.conn is .Ready { ready += 1; if p.key == computer { name = p.label.clone() } } }
+    if ready > 1 { .Some(name) } else { .None }
+}
+
+/// The unread notices of `computer` were read: tells what is new, except what the person is
+/// looking at right now.
+pub fn landed(mut s: zlo.State, computer: str, page: [zlo.client.pages.ProductNotification]) {
+    let fresh = s.alerts.take_new(computer, page)
+    let here = computer == s.link.computer
+    let open: Option<str> = if s.window.active && s.page is .Mission && here { zlo.mission.sheet.thread(s) } else { .None }
+    for n in fresh {
+        let thread = zlo.notices.thread_of(n)
+        if thread is .Some(_) && thread == open || zlo.mission.herald.takes(mut s, computer, n) { continue }
+        tell(mut s, computer, n)
+    }
+}
+
+/// Tells of the notice `n` of `computer` as it is, by what its thread is called.
+pub fn tell(mut s: zlo.State, computer: str, n: zlo.client.pages.ProductNotification) {
+    let named: Option<str> = if zlo.notices.thread_of(n) is .Some(id) && computer == s.link.computer { zlo.titles.get(s, id) } else { .None }
+    post(mut s, computer, n, named)
+}
+
+/// Tells of the notice `n` of `computer`; `thread` is its thread's title.
+pub fn post(mut s: zlo.State, computer: str, n: zlo.client.pages.ProductNotification, thread: Option<str>) {
+    let tag = tag_of(computer, n.id)
+    let head = title(label_for(s, computer), describe(n.kind))
+    let id = zlo.notices.thread_of(n)
+    // The thread of an automation's run is in no list; the worker asks for its title first.
+    let ask: Option<str> = if thread is .None && computer == s.link.computer { id.clone() } else { .None }
+    let press: zlo.Msg = .Notices(.Alerts(.Clicked { computer: computer.clone(), thread_id: id, notice: .Some(n.id.clone()) }))
+    zlo.notify.show(mut s, zlo.notify.Post { tag, title: head, body: (thread ?? "Conversation").clone(), press: .Some(move press) }, ask)
+}
+
+/// Tells of a run that was seen to end: the conversation, and what was `said` last in it.
+pub fn post_run(mut s: zlo.State, computer: str, thread_id: str, failed: bool, thread: Option<str>, said: Option<str>) {
+    let tag = "run:$computer:$thread_id"
+    let words = std.text.trim(said ?? "")
+    let body = if failed { "It stopped on an error." } else if words.is_empty() { "It is done." } else { words }
+    let head = title(label_for(s, computer), thread ?? "Conversation")
+    let press: zlo.Msg = .Notices(.Alerts(.Clicked { computer: computer.clone(), thread_id: .Some(thread_id.clone()), notice: .None }))
+    zlo.notify.show(mut s, zlo.notify.Post { tag, title: head, body, press: .Some(move press) }, .None)
+}
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .System(m) => zlo.notify.on(mut s, move m)
+        // Its thread opens, and it counts as read.
+        .Clicked { computer, thread_id, notice } => {
+            let other = if computer == s.link.computer { "" } else { computer }
+            // On the map it is found where it stands in the garden.
+            if thread_id is .Some(id) && !zlo.mission.herald.finds(mut s, id) { zlo.peers.open(mut s, other, id) }
+            if notice is .Some(id) { zlo.notices.seen(mut s, other, id) }
+        }
+    }
+}
+
+pub fn run(job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs, std.tasks.Tasks } {
+    let .System(j) = job
+    zlo.notify.run(j, c, msgs, wake, cancel)
+}

@@ -25,21 +25,6 @@ pub struct Part {
     drafts: Map<str, str> = Map.new()
 }
 
-pub enum Msg { None }
-pub enum Job { None }
-
-pub fn on(mut s: zlo.State, move m: Msg) {
-    let _ = s.page
-    match move m { .None => {} }
-}
-
-/// On a worker; what this part asks for goes through `live`.
-pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
-    let _ = c
-    let _ = cancel
-    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
-}
-
 priv fn fold(mut t: Told) {
     let done = t.list.refresh(t.t)
     for i in done.first..t.list.rows.len() {

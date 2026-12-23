@@ -58,18 +58,14 @@ pub struct Part {
     pub talk: zlo.mission.talk.Part = zlo.mission.talk.Part {}
     pub queue: zlo.mission.queue.Part = zlo.mission.queue.Part {}
     pub asking: zlo.mission.asking.Part = zlo.mission.asking.Part {}
-    pub ask: zlo.mission.ask.Part = zlo.mission.ask.Part {}
     pub round: zlo.mission.round.Part = zlo.mission.round.Part {}
     pub ledger: zlo.mission.ledger.Part = zlo.mission.ledger.Part {}
     pub reader: zlo.mission.reader.Part = zlo.mission.reader.Part {}
     pub sheet: zlo.mission.sheet.Part = zlo.mission.sheet.Part {}
     pub herald: zlo.mission.herald.Part = zlo.mission.herald.Part {}
     pub held: zlo.mission.held.Part = zlo.mission.held.Part {}
-    pub listen: zlo.mission.listen.Part = zlo.mission.listen.Part {}
     pub rest: zlo.mission.rest.Part = zlo.mission.rest.Part {}
     pub afar: zlo.mission.afar.Part = zlo.mission.afar.Part {}
-    pub made: zlo.mission.made.Part = zlo.mission.made.Part {}
-    pub changes: zlo.mission.changes.Part = zlo.mission.changes.Part {}
     pub setup: zlo.mission.setup.Part = zlo.mission.setup.Part {}
     pub pane: zlo.mission.pane.Part = zlo.mission.pane.Part {}
 }
@@ -111,7 +107,6 @@ pub enum Msg {
     Desk(zlo.mission.desk.Msg)
     Pictures(zlo.mission.pictures.Msg)
     Talk(zlo.mission.talk.Msg)
-    Queue(zlo.mission.queue.Msg)
     Asking(zlo.mission.asking.Msg)
     Ask(zlo.mission.ask.Msg)
     Round(zlo.mission.round.Msg)
@@ -120,9 +115,7 @@ pub enum Msg {
     Sheet(zlo.mission.sheet.Msg)
     Herald(zlo.mission.herald.Msg)
     Held(zlo.mission.held.Msg)
-    Listen(zlo.mission.listen.Msg)
     Rest(zlo.mission.rest.Msg)
-    Afar(zlo.mission.afar.Msg)
     Made(zlo.mission.made.Msg)
     Changes(zlo.mission.changes.Msg)
     Setup(zlo.mission.setup.Msg)
@@ -135,18 +128,7 @@ pub enum Job {
     Live(zlo.mission.live.Job)
     Desk(zlo.mission.desk.Job)
     Talk(zlo.mission.talk.Job)
-    Queue(zlo.mission.queue.Job)
-    Asking(zlo.mission.asking.Job)
-    Ask(zlo.mission.ask.Job)
-    Round(zlo.mission.round.Job)
-    Ledger(zlo.mission.ledger.Job)
     Reader(zlo.mission.reader.Job)
-    Sheet(zlo.mission.sheet.Job)
-    Herald(zlo.mission.herald.Job)
-    Held(zlo.mission.held.Job)
-    Listen(zlo.mission.listen.Job)
-    Rest(zlo.mission.rest.Job)
-    Afar(zlo.mission.afar.Job)
     Made(zlo.mission.made.Job)
     Changes(zlo.mission.changes.Job)
     Setup(zlo.mission.setup.Job)
@@ -158,9 +140,6 @@ pub enum Menu {
     /// Open full thread, Mark read, Settle and Keep, for a project or one of its tasks.
     Node { id: zlo.mission.model.NodeId }
     Desk(zlo.mission.desk.Menu)
-    Reader(zlo.mission.reader.Menu)
-    Sheet(zlo.mission.sheet.Menu)
-    Listen(zlo.mission.listen.Menu)
 }
 
 pub fn on(mut s: zlo.State, move msg: Msg) {
@@ -191,7 +170,6 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Desk(m) => zlo.mission.desk.on(mut s, move m)
         .Pictures(m) => zlo.mission.pictures.on(mut s, move m)
         .Talk(m) => zlo.mission.talk.on(mut s, move m)
-        .Queue(m) => zlo.mission.queue.on(mut s, move m)
         .Asking(m) => zlo.mission.asking.on(mut s, move m)
         .Ask(m) => zlo.mission.ask.on(mut s, move m)
         .Round(m) => zlo.mission.round.on(mut s, move m)
@@ -200,9 +178,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Sheet(m) => zlo.mission.sheet.on(mut s, move m)
         .Herald(m) => zlo.mission.herald.on(mut s, move m)
         .Held(m) => zlo.mission.held.on(mut s, move m)
-        .Listen(m) => zlo.mission.listen.on(mut s, move m)
         .Rest(m) => zlo.mission.rest.on(mut s, move m)
-        .Afar(m) => zlo.mission.afar.on(mut s, move m)
         .Made(m) => zlo.mission.made.on(mut s, move m)
         .Changes(m) => zlo.mission.changes.on(mut s, move m)
         .Setup(m) => zlo.mission.setup.on(mut s, move m)
@@ -217,18 +193,7 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
         .Live(j) => zlo.mission.live.run(move j, c, msgs, wake, cancel)
         .Desk(j) => zlo.mission.desk.run(move j, c, msgs, wake, cancel)
         .Talk(j) => zlo.mission.talk.run(move j, c, msgs, wake, cancel)
-        .Queue(j) => zlo.mission.queue.run(move j, c, msgs, wake, cancel)
-        .Asking(j) => zlo.mission.asking.run(move j, c, msgs, wake, cancel)
-        .Ask(j) => zlo.mission.ask.run(move j, c, msgs, wake, cancel)
-        .Round(j) => zlo.mission.round.run(move j, c, msgs, wake, cancel)
-        .Ledger(j) => zlo.mission.ledger.run(move j, c, msgs, wake, cancel)
         .Reader(j) => zlo.mission.reader.run(move j, c, msgs, wake, cancel)
-        .Sheet(j) => zlo.mission.sheet.run(move j, c, msgs, wake, cancel)
-        .Herald(j) => zlo.mission.herald.run(move j, c, msgs, wake, cancel)
-        .Held(j) => zlo.mission.held.run(move j, c, msgs, wake, cancel)
-        .Listen(j) => zlo.mission.listen.run(move j, c, msgs, wake, cancel)
-        .Rest(j) => zlo.mission.rest.run(move j, c, msgs, wake, cancel)
-        .Afar(j) => zlo.mission.afar.run(move j, c, msgs, wake, cancel)
         .Made(j) => zlo.mission.made.run(move j, c, msgs, wake, cancel)
         .Changes(j) => zlo.mission.changes.run(move j, c, msgs, wake, cancel)
         .Setup(j) => zlo.mission.setup.run(move j, c, msgs, wake, cancel)
@@ -253,8 +218,12 @@ pub fn sidebar(s: zlo.State, mut v: ui.View<zlo.Msg>) { zlo.mission.desk.draw(s,
 
 /// Opens a conversation in the right pane, at one of its messages when a search found that.
 pub fn open_thread(mut s: zlo.State, thread_id: str, at: Option<str>) {
-    let _ = at
     zlo.mission.command.open(mut s, thread_id)
+    // A message is read in the conversation around it.
+    if at is .Some(message) && zlo.mission.thread.held(s, thread_id) {
+        zlo.mission.sheet.widen(mut s, thread_id)
+        zlo.chat.reading.reveal(mut s, thread_id, message)
+    }
 }
 
 /// What the command menu lists from the map, the words typed there, and one of its lines picked.
@@ -273,9 +242,6 @@ pub fn items(s: zlo.State, m: Menu) -> Vec<zlo.kit.Item> {
     match m {
         .Node { id } => zlo.mission.names.items(s, id)
         .Desk(x) => zlo.mission.desk.items(s, x)
-        .Reader(x) => zlo.mission.reader.items(s, x)
-        .Sheet(x) => zlo.mission.sheet.items(s, x)
-        .Listen(x) => zlo.mission.listen.items(s, x)
     }
 }
 
@@ -283,9 +249,6 @@ pub fn picked(mut s: zlo.State, m: Menu, ix: u64) {
     match m {
         .Node { id } => zlo.mission.names.picked(mut s, id, ix)
         .Desk(x) => zlo.mission.desk.picked(mut s, x, ix)
-        .Reader(x) => zlo.mission.reader.picked(mut s, x, ix)
-        .Sheet(x) => zlo.mission.sheet.picked(mut s, x, ix)
-        .Listen(x) => zlo.mission.listen.picked(mut s, x, ix)
     }
 }
 
@@ -293,9 +256,6 @@ pub fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Menu) {
     match m {
         .Node { .. } => {}
         .Desk(x) => zlo.mission.desk.body(s, mut v, x)
-        .Reader(x) => zlo.mission.reader.body(s, mut v, x)
-        .Sheet(x) => zlo.mission.sheet.body(s, mut v, x)
-        .Listen(x) => zlo.mission.listen.body(s, mut v, x)
     }
 }
 
@@ -305,7 +265,6 @@ pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
     if zlo.mission.stage.settle(mut s, scene) { changed = true }
     if s.page is .Mission {
         if zlo.mission.pane.settle(mut s, scene) { changed = true }
-        if zlo.mission.asking.poll(mut s) { changed = true }
         if zlo.mission.rest.poll(mut s) { changed = true }
     }
     // Also away from the garden: what the desk had in view is read anew when it is back.

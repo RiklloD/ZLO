@@ -1,0 +1,229 @@
+/// What the agent may do in a thread without asking: the approval pill of the composer, "Full
+/// access" (tool calls run) or "Ask first" (those that need approval open a card), and its menu.
+///
+/// The mode belongs to the thread's profile, so a switch here changes every thread on that
+/// profile, running ones from their next tool call. A profile without a mode follows the global
+/// setting, and the pill shows what that comes to. While a computer-use engine is installed the
+/// menu also has this thread's Read only switch: the agent may read the screen but not click or
+/// type. It shows the engine's answer, never a guess.
+namespace zlo.compose.access
+
+/// The global switch's key among the tool settings.
+priv const AUTO_APPROVE: str = "agent.auto_approve_tools"
+/// How the engine tells this view of computer use from one that took the controls.
+priv const VIEWER: str = "zlo-composer"
+
+/// The thread's Read only switch of computer use.
+@derive(Copy, Eq, Show) pub struct Hands { pub read_only: bool, pub locked: bool }
+
+pub struct Access {
+    /// The thread's profile, once read.
+    pub profile: Option<zlo.client.profile.ProfileInfo> = .None
+    pub global: Option<bool> = .None
+    /// None while no computer-use engine is installed.
+    pub hands: Option<Hands> = .None
+    /// The thread's own checkout, when it has one: its `@` files come from there.
+    pub worktree: Option<zlo.client.orchestration.WorktreeView> = .None
+    pub busy: bool = false
+    pub hands_busy: bool = false
+    /// Counts readings and changes; an answer to an older one is dropped.
+    turn: u64 = 0
+}
+
+pub enum Msg {
+    Read { thread: str, turn: u64, got: Reading }
+    Toggle { thread: str }
+    Saved { thread: str, turn: u64, answer: Result<zlo.client.profile.ProfileInfo, zlo.client.Failure> }
+    HandsSet { thread: str, answer: Result<bool, zlo.client.Failure> }
+}
+
+/// What a reading found; whatever could not be read stays as it was.
+pub struct Reading {
+    pub profile: Option<zlo.client.profile.ProfileInfo> = .None
+    pub global: Option<bool> = .None
+    pub hands: Option<Option<Hands>> = .None
+    pub worktree: Option<Option<zlo.client.orchestration.WorktreeView>> = .None
+}
+
+pub enum Job {
+    Read { thread: str, turn: u64, profile: str }
+    Save { thread: str, turn: u64, profile: str, mode: Option<zlo.client.profile.ApprovalMode> }
+    SetHands { thread: str, read_only: bool }
+}
+
+/// The choices in the menu's order, shared with the profile editor.
+pub fn choices() -> Vec<Option<zlo.client.profile.ApprovalMode>> { [.Some(.FullAccess), .Some(.AskFirst), .None] }
+
+pub fn label(mode: Option<zlo.client.profile.ApprovalMode>) -> str { match mode { .Some(.FullAccess) => "Full access", .Some(.AskFirst) => "Ask first", .None => "Follow global setting" } }
+
+/// The profile's own mode. One this version does not know asks, as the engine does.
+fn Access.mode(a: Access) -> Option<zlo.client.profile.ApprovalMode> {
+    let .Some(p) = a.profile else { return .None }
+    if p.settings.approval_mode is .Some(m) { .Some(m.known() ?? .AskFirst) } else { .None }
+}
+
+/// Whether calls run without asking under `mode`.
+fn Access.full(a: Access, mode: Option<zlo.client.profile.ApprovalMode>) -> bool { if mode is .Some(m) { m == .FullAccess } else { a.global ?? false } }
+
+/// What `mode` comes to now.
+fn Access.effective(a: Access, mode: Option<zlo.client.profile.ApprovalMode>) -> str { label(if a.full(mode) { .Some(.FullAccess) } else { .Some(.AskFirst) }) }
+
+// ── reading and changing it ──────────────────────────────────────────────
+
+/// Reads the thread's profile, the global switch and its computer-use setting, again each time
+/// the menu opens, so an edit made on another page shows.
+fn load(mut s: zlo.State, thread: str) {
+    let .Some(i) = zlo.compose.at(s, thread) else { return }
+    s.compose.boxes[i].access.turn += 1
+    let profile = if s.inbox.find(thread) is .Some(n) { s.inbox.rows[n].profile_id.clone() } else { zlo.client.inbox.DEFAULT_PROFILE_ID.clone() }
+    s.run("", .Compose(.Access(.Read { thread: thread.clone(), turn: s.compose.boxes[i].access.turn, profile })))
+}
+
+/// An approval mode or the global switch was saved, from any page: every open pill reads again.
+pub fn changed(mut s: zlo.State) { for t in [b.thread.clone() for b in s.compose.boxes] { load(mut s, t) } }
+
+/// The menu's lines, and beside each what picking it does.
+@derive(Copy, Eq, Show) enum Pick { Nothing, Mode(Option<zlo.client.profile.ApprovalMode>), ReadOnly }
+
+fn lines(a: Access) -> Vec<(zlo.kit.Item, Pick)> {
+    let now = a.mode()
+    let hint = match now {
+        .Some(.FullAccess) => "Tool calls run without asking."
+        .Some(.AskFirst) => "Calls that need approval wait for you."
+        .None => "Follows Settings > Permissions."
+    }
+    let out: Vec<(zlo.kit.Item, Pick)> = [(zlo.kit.Item.header("Access"), .Nothing)]
+    for m in choices() {
+        // The global row says what the switch comes to right now.
+        let title = if m is .None { "${label(m)} · ${a.effective(.None)}" } else { label(m) }
+        out.push((zlo.kit.Item { checked: now == m, ..zlo.kit.Item.new(title) }, .Mode(m)))
+    }
+    out.push((zlo.kit.Item.rule(), .Nothing))
+    out.push((zlo.kit.Item { disabled: true, ..zlo.kit.Item.new(hint) }, .Nothing))
+    if a.hands is .Some(h) {
+        out.push((zlo.kit.Item.rule(), .Nothing))
+        out.push((zlo.kit.Item.header("Computer use"), .Nothing))
+        out.push((zlo.kit.Item { checked: h.read_only, disabled: a.hands_busy || h.locked, ..zlo.kit.Item.new("Read only: no clicks or typing") }, .ReadOnly))
+    }
+    out
+}
+
+fn items(s: zlo.State, thread: str) -> Vec<zlo.kit.Item> { if zlo.compose.at(s, thread) is .Some(i) { [x.0.clone() for x in lines(s.compose.boxes[i].access)] } else { [] } }
+
+fn picked(mut s: zlo.State, thread: str, ix: u64) {
+    let .Some(i) = zlo.compose.at(s, thread) else { return }
+    let all = lines(s.compose.boxes[i].access)
+    if ix >= all.len() { return }
+    match all[ix].1 {
+        .Nothing => {}
+        .Mode(m) => {
+            let .Some(p) = s.compose.boxes[i].access.profile else { return }
+            let profile = p.profile_id.clone()
+            s.compose.boxes[i].access.busy = true
+            // A reading still out must not undo what this stores.
+            s.compose.boxes[i].access.turn += 1
+            s.run("", .Compose(.Access(.Save { thread: thread.clone(), turn: s.compose.boxes[i].access.turn, profile, mode: m })))
+        }
+        .ReadOnly => if s.compose.boxes[i].access.hands is .Some(h) && !h.locked && !s.compose.boxes[i].access.hands_busy {
+            s.compose.boxes[i].access.hands_busy = true
+            s.compose.boxes[i].access.turn += 1
+            s.run("", .Compose(.Access(.SetHands { thread: thread.clone(), read_only: !h.read_only })))
+        }
+    }
+}
+
+fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Read { thread, turn, got } => {
+            let .Some(i) = zlo.compose.at(s, thread) else { return }
+            if s.compose.boxes[i].access.turn != turn { return }
+            let Reading { profile, global, hands, worktree } = move got
+            // Without a profile there is no pill; the gate applies all the same.
+            if profile is .Some(_) { s.compose.boxes[i].access.profile = move profile }
+            if global is .Some(_) { s.compose.boxes[i].access.global = global }
+            if hands is .Some(h) { s.compose.boxes[i].access.hands = h }
+            if move worktree is .Some(w) { s.compose.boxes[i].access.worktree = move w }
+        }
+        .Toggle { thread } => {
+            zlo.compose.hang(mut s, thread, .Access { thread: thread.clone() }, 270.0, 0.0)
+            load(mut s, thread)
+        }
+        .Saved { thread, turn, answer } => {
+            let .Some(i) = zlo.compose.at(s, thread) else { return }
+            if s.compose.boxes[i].access.turn == turn { s.compose.boxes[i].access.busy = false }
+            // A failed save keeps the stored mode on the pill.
+            if move answer is .Ok(p) {
+                s.compose.boxes[i].access.profile = .Some(move p)
+                changed(mut s)
+            }
+        }
+        .HandsSet { thread, answer } => {
+            let .Some(i) = zlo.compose.at(s, thread) else { return }
+            s.compose.boxes[i].access.hands_busy = false
+            match move answer {
+                .Ok(read_only) => if s.compose.boxes[i].access.hands is .Some(h) { s.compose.boxes[i].access.hands = .Some(Hands { read_only, locked: h.locked }) }
+                .Err(f) => zlo.compose.set_error(mut s, thread, if zlo.client.orchestration.is_refusal(f) { f.message } else { "Could not change read-only" })
+            }
+        }
+    }
+}
+
+fn run(move job: Job, c: zlo.client.Client) -> Msg needs { zlo.client.Wire } {
+    match move job {
+        .Read { thread, turn, profile } => {
+            let got = Reading {}
+            // The inbox may not list the thread yet: its row then says which profile it is on.
+            got.profile = try { .Some(zlo.client.profile.get(c, profile)?) } catch { zlo.client.Failure { .. } => .None }
+            let global: Option<bool> = try { switch(zlo.client.settings.tools(c)?) } catch { zlo.client.Failure { .. } => .None }
+            got.global = global
+            got.hands = try { .Some(hands(zlo.client.computer_use.computer_state(c, VIEWER)?, thread)) } catch { zlo.client.Failure { .. } => .None }
+            got.worktree = try { .Some(zlo.client.orchestration.thread_worktree(c, thread)?) } catch { zlo.client.Failure { .. } => .None }
+            .Read { thread, turn, got }
+        }
+        .Save { thread, turn, profile, mode } => {
+            // Read again first, so an edit made elsewhere is never written over.
+            let answer: Result<zlo.client.profile.ProfileInfo, zlo.client.Failure> = try {
+                let now = zlo.client.profile.get(c, profile)?.settings
+                now.approval_mode = if mode is .Some(m) { .Some(.Known(m)) } else { .None }
+                .Ok(zlo.client.profile.update(c, profile, now)?)
+            } catch { f => .Err(f) }
+            .Saved { thread, turn, answer }
+        }
+        .SetHands { thread, read_only } => {
+            let answer: Result<bool, zlo.client.Failure> = try { .Ok(zlo.client.computer_use.computer_set_read_only(c, thread, read_only)?) } catch { f => .Err(f) }
+            .HandsSet { thread, answer }
+        }
+    }
+}
+
+priv fn switch(all: zlo.client.operator.RebornOperatorConfigListResponse) -> Option<bool> {
+    for e in all.entries { if e.key == AUTO_APPROVE { return e.value.read<bool>() } }
+    .None
+}
+
+priv fn hands(now: zlo.client.computer_use.ComputerState, thread: str) -> Option<Hands> {
+    if now.attached ?? false { .Some(Hands { read_only: now.read_only(thread), locked: now.read_only_everywhere }) } else { .None }
+}
+
+// ── the pill ─────────────────────────────────────────────────────────────
+
+/// Nothing until the profile is known. `narrow` shows the icon alone.
+fn pill(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box, narrow: bool, on: ui.Color) {
+    let a = b.access
+    if a.profile.is_none() { return }
+    let p = s.l.p
+    let mode = a.mode()
+    let words = a.effective(mode)
+    let full = a.full(mode)
+    let still = a.hands is .Some(h) && h.read_only
+    let name = "Approvals: $words"
+    let thread = b.thread
+    let open = s.over.pop is .Some(now) && now.what is .Compose(.Access { thread: t }) && t == thread
+    let tip = if narrow { name.clone() } else { "" }
+    zlo.compose.card.pill(s, mut v, "access", if still { "$name, computer use read only" } else { name }, tip, open, on, .Compose(.Access(.Toggle { thread: thread.clone() }))) { mut v =>
+        // Only full access, the state worth noticing, has a colour.
+        zlo.kit.icon(mut v, "i", if full { zlo.kit.glyphs.ZAP } else { zlo.kit.glyphs.SHIELD_CHECK }, 13.0, if full { p.warning } else { p.muted })
+        if !narrow { zlo.kit.line(mut v, s.l, "t", words, s.l.sm().sized(13.0).tint(p.muted)) }
+        if a.busy { zlo.kit.spinner(mut v, "busy", 12.0, p.muted) } else if !narrow { zlo.kit.icon(mut v, "c", zlo.kit.glyphs.CHEVRON_DOWN, 12.0, p.muted) }
+    }
+}

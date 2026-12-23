@@ -46,11 +46,6 @@ pub enum Msg {
     Doc(zlo.kit.DocSay)
 }
 
-pub enum Job { None }
-
-/// The menus it opens: none.
-@derive(Eq, Show) pub enum Menu { None }
-
 priv fn msg(move m: Msg) -> zlo.Msg { .Mission(.Sheet(move m)) }
 
 pub fn on(mut s: zlo.State, move m: Msg) {
@@ -83,30 +78,6 @@ pub fn on(mut s: zlo.State, move m: Msg) {
             .Over { .. } => {}
         }
     }
-}
-
-/// On a worker; the sheet itself asks for nothing.
-pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
-    let _ = c
-    let _ = cancel
-    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
-}
-
-pub fn items(s: zlo.State, m: Menu) -> Vec<zlo.kit.Item> {
-    let _ = s.page
-    match m { .None => [] }
-}
-
-pub fn picked(mut s: zlo.State, m: Menu, ix: u64) {
-    let _ = s.page
-    let _ = ix
-    match m { .None => {} }
-}
-
-pub fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Menu) {
-    let _ = s.page
-    let _ = v.vp()
-    match m { .None => {} }
 }
 
 // ── opening and closing ──────────────────────────────────────────────────
@@ -465,7 +436,9 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Sheet, w: f32, tall: f32) 
         header(s, mut v, x, f, name, w, left, col, on)
         if work {
             zlo.kit.gap_h(mut v, "over", 10.0)
-            v.col("mc-sheet-chat", ui.Box { w: .Fill, h: .Fill }) { mut v => zlo.chat.transcript(s, mut v, x.thread, w, on, if x.full { .Full } else { .Work }) }
+            // The transcript keeps a margin of its own; the pane's is wider.
+            let more = if whole { 0.0 } else { g - 16.0 }
+            v.col("mc-sheet-chat", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(more, 0.0) }) { mut v => zlo.chat.transcript(s, mut v, x.thread, w - 2.0 * more, on, if x.full { .Full } else { .Work }) }
         } else {
             let room = tall - head_h - foot_h
             v.scroll("mc-sheet-scroll", ui.Box { w: .Fill, h: if filled { .Fill } else { .Hug }, max_h: if filled { 0.0 } else { std.num.max<f32>(room, 80.0) }, gap: 28.0, pad: ui.Insets { left: g - zlo.mission.pane.WORD_PAD, top: 24.0, right: g - zlo.mission.pane.WORD_PAD, bottom: 20.0 } }) { mut v =>
@@ -473,7 +446,6 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Sheet, w: f32, tall: f32) 
             }
         }
         if whole {
-            zlo.chat.notices(s, mut v, x.thread, w, on)
             zlo.compose.dock(s, mut v, x.thread, w)
         }
         v.col("mc-sheet-foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: left - zlo.mission.pane.WORD_PAD, top: if whole { 0.0 } else { 4.0 }, right: left - zlo.mission.pane.WORD_PAD, bottom: 12.0 } }) { mut v =>
@@ -666,11 +638,11 @@ pub fn field(s: zlo.State, mut v: ui.View<zlo.Msg>, hint: str, w: f32, on: ui.Co
         v.button_box("room", "Message", .Fill, .Fill, v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), radius: 14.0, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() }), msg(.Focus))
         v.row("in", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .End, pad: ui.Insets { left: 14.0, top: 7.0, right: 7.0, bottom: 7.0 } }) { mut v =>
             v.col("mc-sheet-input", ui.Box { w: .Fixed { pt: w - 57.0 }, h: .Hug, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
+                zlo.kit.named(mut v, FIELD)
                 zlo.kit.editor(mut v, s.l, "field", s.mission.sheet.reply, zlo.kit.EditorLook {
                     label: "Message", placeholder: hint.clone(), width: w - 57.0, max_lines: FIELD_LINES, pt: FIELD_PT, line_h: FIELD_LINE, on: .Some(fill), ghost: .Some(p.faint)
                 }, false, { move say => msg(.Say(move say)) })
             }
-            v.describe(0, FIELD)
             v.stack("mc-sheet-send", ui.Box.fixed(28.0, 28.0)) { mut v =>
                 if ready { v.button_box("hit", "Send", .Fill, .Fill, v.style(ui.Style { bg: .Some(p.text), hover_bg: .Some(zlo.kit.mix(p.text, p.bg, 0.12)), pressed_bg: .Some(zlo.kit.mix(p.text, p.bg, 0.2)), corners: .Circle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() }), msg(.Send)) }
                 v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => zlo.kit.icon(mut v, "i", zlo.kit.glyphs.ARROW_UP, 16.0, if ready { p.bg } else { p.faint }) }
