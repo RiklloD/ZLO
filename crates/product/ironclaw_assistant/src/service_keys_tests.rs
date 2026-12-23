@@ -306,7 +306,7 @@ async fn other_operations_pass_through() {
     let error = ironclaw_product_contracts::memory_page::MEMORY_TREE_VIEW
         .query_on(
             &fx.surface,
-            ironclaw_product_contracts::memory_page::MemoryTreeRequest::default(),
+            ironclaw_product_contracts::descriptors::EmptyProductCommandInput::default(),
             None,
         )
         .await

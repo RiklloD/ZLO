@@ -217,14 +217,14 @@ pub async fn mission_project_settle(
     ))
 }
 
-/// `POST /api/webchat/v2/mission/dates`
-pub async fn mission_date(
+/// `POST /api/webchat/v2/mission/keep`
+pub async fn mission_keep(
     State(state): State<WebUiV2State>,
     Extension(caller): Extension<ProductSurfaceCaller>,
-    Json(body): Json<MissionDateRequest>,
+    Json(body): Json<MissionKeepRequest>,
 ) -> Result<Json<MissionAck>, WebUiV2HttpError> {
     Ok(Json(
-        invoke_product_command(state.services(), caller, MISSION_DATE_COMMAND, body).await?,
+        invoke_product_command(state.services(), caller, MISSION_KEEP_COMMAND, body).await?,
     ))
 }
 

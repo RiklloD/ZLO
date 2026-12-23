@@ -600,8 +600,8 @@ pub(in crate::orchestration) async fn dispatch_command(
                 start_project(surface, engine, caller, req, inbox_hints, mission_hints).await?,
             )?
         }
-        MISSION_DATE_COMMAND_ID => {
-            let req: MissionDateRequest = decode_mission_input(input)?;
+        MISSION_KEEP_COMMAND_ID => {
+            let req: MissionKeepRequest = decode_mission_input(input)?;
             let owner = ProfileOwner::from(&scope_of(caller));
             let changed = ahead::change(engine, &owner, &req).await;
             if changed.map_err(map_orch_error)? {

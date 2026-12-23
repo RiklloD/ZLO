@@ -5,7 +5,7 @@
 
 use chrono::{DateTime, Local, NaiveDate, TimeZone};
 use rune::{El, Tx, col, el, row, text};
-use zlo_client::mission::MissionDateRequest;
+use zlo_client::mission::MissionKeepRequest;
 
 use super::desk::{Place, parts};
 use super::live::{self, Request, Who};
@@ -36,7 +36,7 @@ pub struct Ahead {
 }
 
 /// The dates just taken off, to be kept again.
-pub type Dropped = Vec<(Who, MissionDateRequest)>;
+pub type Dropped = Vec<(Who, MissionKeepRequest)>;
 
 fn local(ms: i64) -> Option<DateTime<Local>> {
     Local.timestamp_millis_opt(ms).single()
@@ -145,7 +145,7 @@ pub fn drop_date(s: &mut State, of: &Ahead, tx: &mut Tx) {
     let mut dropped = Dropped::new();
     for id in &of.ids {
         let on = live::of_date(s, id);
-        let back = MissionDateRequest::Keep {
+        let back = MissionKeepRequest::Date {
             profile_id: of.profile_id.clone(),
             day: of.day.format("%Y-%m-%d").to_string(),
             what: of.what.clone(),
@@ -153,10 +153,8 @@ pub fn drop_date(s: &mut State, of: &Ahead, tx: &mut Tx) {
             moves: None,
         };
         dropped.push((on.clone(), back));
-        let change = MissionDateRequest::Drop {
-            date_id: id.clone(),
-        };
-        live::send(s, Request::Date { on, change });
+        let change = MissionKeepRequest::Drop { id: id.clone() };
+        live::send(s, Request::Kept { on, change });
     }
     for profile in &mut s.mission.store.map.profiles {
         profile.dates.retain(|d| !of.ids.contains(&d.date_id));
@@ -180,7 +178,7 @@ pub fn undo(s: &mut State, tx: &mut Tx) -> bool {
     tx.animated();
     s.mission.toast = None;
     for (on, change) in dropped {
-        live::send(s, Request::Date { on, change });
+        live::send(s, Request::Kept { on, change });
     }
     true
 }

@@ -18,7 +18,9 @@ use ironclaw_product_contracts::surface::ProductSurfaceCaller;
 use super::NovaSurfaceHandle;
 use super::desk::{is_gate, projects};
 use super::garden::{Computer, Garden, Sight, View};
-use super::words::{ago, changed_code, date_ref, decision_ref, file_names, kind_word, line, span};
+use super::words::{
+    ago, changed_code, date_ref, decision_ref, file_names, kind_word, line, span, word_ref,
+};
 use crate::orchestration::ahead;
 use crate::orchestration::made::handed_over;
 
@@ -469,6 +471,8 @@ impl Page<'_> {
             purpose: Option<String>,
             /// Where it stands, and since when.
             stands: Option<(Millis, String)>,
+            /// The person's words that hold there.
+            holds: Vec<String>,
             private: bool,
             on: Vec<String>,
             open: usize,
@@ -493,6 +497,7 @@ impl Page<'_> {
                         name: line(&p.display_name, 40),
                         purpose: None,
                         stands: None,
+                        holds: Vec::new(),
                         private: false,
                         on: Vec::new(),
                         open: 0,
@@ -514,6 +519,21 @@ impl Page<'_> {
                     (x.written_at, format!("{}{next}", x.text))
                 });
                 seat.stands = seat.stands.take().max(stands);
+                for word in &p.holds {
+                    // What they answered once is in the full page alone.
+                    if word.everywhere || (word.question.is_some() && self.profile.is_none()) {
+                        continue;
+                    }
+                    let asked = word.question.as_deref();
+                    let asked = asked
+                        .map(|q| format!("{} ", line(q, 80)))
+                        .unwrap_or_default();
+                    let said = stop(&line(&word.text, chars));
+                    let held = format!("[{}] {asked}{said}", word_ref(&word.id));
+                    if !seat.holds.contains(&held) {
+                        seat.holds.push(held);
+                    }
+                }
                 seat.on.push(line(&computer.label, 40));
                 seat.open += p.projects.len();
                 let opened = p.projects.iter().chain(&p.parked_projects);
@@ -522,6 +542,19 @@ impl Page<'_> {
             }
         }
         let several = self.computers.len() > 1;
+        let states = self.computers.iter().filter_map(Computer::state);
+        let mut everywhere: BTreeMap<&str, &str> = BTreeMap::new();
+        for p in states.flat_map(|state| &state.map.profiles) {
+            for word in p.holds.iter().filter(|w| w.everywhere) {
+                everywhere.entry(&word.text).or_insert(&word.id);
+            }
+        }
+        if !everywhere.is_empty() {
+            out.push_str("\nHOLDS EVERYWHERE (the person's words, every agent is told)\n");
+            for (text, id) in everywhere {
+                out.push_str(&format!("- [{}] {}\n", word_ref(id), line(text, chars)));
+            }
+        }
         out.push_str("\nPROFILES (name, id, what it is for)\n");
         let mut quiet: Vec<String> = Vec::new();
         for id in &order {
@@ -563,6 +596,9 @@ impl Page<'_> {
                     " Where it stood {when}: {}",
                     line(stands, chars * 3 / 2)
                 ));
+            }
+            if !seat.holds.is_empty() {
+                text.push_str(&format!(" Holds there: {}", seat.holds.join(" ")));
             }
             if seat.open > 0 {
                 text.push_str(&format!(" {} out", seat.open));

@@ -1,6 +1,6 @@
 //! The days ahead: what is listed, where a press leads, and taking one off.
 
-use zlo_client::mission::MissionDateRequest;
+use zlo_client::mission::MissionKeepRequest;
 
 use super::super::desk::Place;
 use super::super::desk::scenes;
@@ -15,10 +15,10 @@ fn day() -> Runtime<State> {
     })
 }
 
-fn asked(rt: &Runtime<State>) -> Vec<MissionDateRequest> {
+fn asked(rt: &Runtime<State>) -> Vec<MissionKeepRequest> {
     let sent = rt.state.mission.live.sent.iter();
     sent.filter_map(|r| match r {
-        Request::Date { change, .. } => Some(change.clone()),
+        Request::Kept { change, .. } => Some(change.clone()),
         _ => None,
     })
     .collect()
@@ -79,9 +79,7 @@ fn a_date_that_is_none_is_taken_off_and_can_come_back() {
     land(&mut rt);
     rt.click("mc-ahead-d-tax-off");
     land(&mut rt);
-    let drop = MissionDateRequest::Drop {
-        date_id: "d-tax".into(),
-    };
+    let drop = MissionKeepRequest::Drop { id: "d-tax".into() };
     assert_eq!(asked(&rt), [drop]);
     assert!(
         ahead::all(&rt.state)
@@ -91,7 +89,7 @@ fn a_date_that_is_none_is_taken_off_and_can_come_back() {
     let toast = rt.state.mission.toast.as_ref().map(|t| t.undo);
     assert_eq!(toast, Some(true));
     rt.update(|s, tx| assert!(super::super::undo(s, tx)));
-    let back = MissionDateRequest::Keep {
+    let back = MissionKeepRequest::Date {
         profile_id: "finance".into(),
         day: "2026-01-15".into(),
         what: "Tax return due".into(),

@@ -23,7 +23,8 @@ use crate::store::{Result, SCHEMA, Store, s};
 /// 5: when the person took it back (`undone_at`).
 /// 6: where each profile stands (`orch_standings`).
 /// 7: what could follow a result (`orch_outcomes.next`).
-/// 9: the days ahead (`orch_dates`).
+/// 9: the days ahead (`orch_dates`), what holds (`orch_rules`), decisions that
+/// hold no longer.
 pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 9;
 
 const SCHEMA_VERSION_KEY: &str = "schema_version";
@@ -103,6 +104,7 @@ impl Store {
                 crate::standing::STANDINGS_SCHEMA,
                 crate::decisions::DECISIONS_SCHEMA,
                 crate::dates::DATES_SCHEMA,
+                crate::rules::RULES_SCHEMA,
             ] {
                 conn.execute_batch(schema).await?;
             }
@@ -120,6 +122,7 @@ impl Store {
         self.upgrade_session_imports_schema().await?;
         self.upgrade_outcomes_schema().await?;
         self.upgrade_code_changes_schema().await?;
+        self.upgrade_decisions_schema().await?;
         Ok(())
     }
 }
@@ -139,7 +142,7 @@ mod tests {
     /// a schema change: bump [`CURRENT_SCHEMA_VERSION`], then update this.
     const SCHEMA_FINGERPRINT: (i64, &str) = (
         9,
-        "2171191f2ddea5c00c66825ce18d0163c00871617964a1b70589374e0471adbf",
+        "5a2acd21bd2cde5a924425e5b725f9eccd284121fa2627e737a50717a212ac8c",
     );
 
     const QUEUE_INDEXES: [&str; 3] = ["orch_queue_position", "orch_queue_seq", "orch_queue_thread"];

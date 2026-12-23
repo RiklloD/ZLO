@@ -60,7 +60,7 @@ pub const MISSION_TELL_TOOL: &str = "mission_tell";
 pub const MISSION_STOP_TOOL: &str = "mission_stop";
 pub const MISSION_TIDY_TOOL: &str = "mission_tidy";
 pub const MISSION_SCHEDULE_TOOL: &str = "mission_schedule";
-pub const MISSION_DATE_TOOL: &str = "mission_date";
+pub const MISSION_KEEP_TOOL: &str = "mission_keep";
 pub const MISSION_PRESENT_TOOL: &str = "mission_present";
 
 fn nova_capability_id(tool_name: &str) -> String {
@@ -215,16 +215,16 @@ pub(super) fn nova_tool_specs() -> [(&'static str, &'static str, Value); 8] {
             }),
         ),
         (
-            MISSION_DATE_TOOL,
-            "The days ahead: what the person has to keep or have something ready by. keep one they told you of, or drop one that is off. One that is on another day now: keep it with its reference in date. Most are found in the work by themselves, under COMING UP.",
+            MISSION_KEEP_TOOL,
+            "What the person wants kept. With a day: a day ahead, which they have to keep or have something ready by (most are found in the work by themselves, under COMING UP). Without one: a word of theirs that holds from now on for all work of a profile, or everywhere; every agent there is told at each turn. drop what is off or holds no longer.",
             json!({
                 "type": "object",
                 "properties": {
                     "action": {"type": "string", "enum": ["keep", "drop"]},
-                    "profile": {"type": "string", "description": "keep: the profile it belongs to (its id)."},
-                    "day": {"type": "string", "description": "keep: the day, as 2027-01-14."},
-                    "what": {"type": "string", "description": "keep: what is on it, as in a calendar, at most six words, with the time when they said one: Statistics exam, 9:00."},
-                    "date": {"type": "string", "description": "The reference of a known one, like d-1a2b3c: the one to drop, or the one that moves."},
+                    "profile": {"type": "string", "description": "keep: the profile it belongs to (its id). For a word that is meant everywhere, leave it out."},
+                    "day": {"type": "string", "description": "keep: the day, as 2027-01-14. Leave it out for a word that holds."},
+                    "what": {"type": "string", "description": "keep: what is on that day, as in a calendar, at most six words, with the time when they said one (Statistics exam, 9:00). Else what holds, in one sentence of their words, said to an agent that heard nothing of it (The club's texts are in German)."},
+                    "known": {"type": "string", "description": "The reference of one that is kept, like d-1a2b3c or w-1a2b3c: the one to drop, or that this takes the place of."},
                     "computer": {"type": "string", "description": "keep: leave out unless the person named one."}
                 },
                 "required": ["action"],

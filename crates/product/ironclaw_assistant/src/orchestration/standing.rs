@@ -49,9 +49,6 @@ const WORK_MAX: usize = 16;
 /// Of them, already put away.
 const PAST_MAX: u32 = 8;
 const NOTE_MAX_TOKENS: u32 = 300;
-/// What the person decided counts for this long, the latest of it.
-const DECIDED_FOR: Millis = 90 * 24 * 3_600_000;
-const DECIDED_MAX: u32 = 8;
 
 pub(super) struct Standings {
     engine: Weak<Engine>,
@@ -195,10 +192,10 @@ impl Standings {
             serde_json::json!({ "profile_id": profile.as_str(), "limit": PAST_MAX }),
         )
         .await?;
-        let since = now - DECIDED_FOR;
+        let since = now - ahead::DECIDED_FOR;
         let decided = engine
             .store()
-            .decisions(owner, Some(profile), since, DECIDED_MAX)
+            .decisions(owner, Some(profile), since, ahead::DECIDED_MAX as u32)
             .await
             .map_err(ProductSurfaceError::internal_from)?;
         let Some(mut prompt) = facts(&map, seat, &past.rows, &decided, now) else {
@@ -285,7 +282,12 @@ async fn try_hand_over(
     let now = now_ms();
     let profile = ProfileId::new(on)?;
     let decided = store
-        .decisions(owner, Some(&profile), now - DECIDED_FOR, DECIDED_MAX)
+        .decisions(
+            owner,
+            Some(&profile),
+            now - ahead::DECIDED_FOR,
+            ahead::DECIDED_MAX as u32,
+        )
         .await?;
     let dates = ahead::lines(engine, owner, &profile).await?;
     if note.is_none() && decided.is_empty() && dates.is_none() {

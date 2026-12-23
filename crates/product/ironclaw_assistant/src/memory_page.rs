@@ -14,6 +14,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use ironclaw_orchestrator::engine::Engine;
 use ironclaw_orchestrator::profiles::{ProfileOwner, parse_profile_slug};
+use ironclaw_product_contracts::descriptors::EmptyProductCommandInput;
 use ironclaw_product_contracts::memory_page::*;
 use ironclaw_product_contracts::surface::{
     ProductSurface, ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceErrorCode,
@@ -121,7 +122,7 @@ impl MemoryPageSurface {
                 Err(error) => Err(error),
             }
         } else if id == MEMORY_WIKI_STATUS_VIEW.id {
-            match parse::<MemoryWikiStatusRequest>(input) {
+            match parse::<EmptyProductCommandInput>(input) {
                 Ok(_) => crate::memory_wiki::status(self.documents.as_deref(), caller)
                     .await
                     .and_then(to_value),
@@ -165,7 +166,7 @@ impl MemoryPageSurface {
                 Err(error) => Err(error),
             }
         } else if id == MEMORY_WIKI_INIT_COMMAND_ID {
-            match parse::<MemoryWikiInitRequest>(input) {
+            match parse::<EmptyProductCommandInput>(input) {
                 Ok(_) => crate::memory_wiki::init(self.documents.as_deref(), caller)
                     .await
                     .and_then(to_value),

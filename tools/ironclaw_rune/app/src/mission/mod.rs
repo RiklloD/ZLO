@@ -48,6 +48,7 @@ pub mod fixtures;
 pub mod glaze;
 pub mod held;
 pub(crate) mod herald;
+pub mod holding;
 mod index;
 mod input;
 pub mod kept;
@@ -475,6 +476,11 @@ pub fn began(s: &mut State, profile_id: &str, words: &str) {
         .collect();
     s.mission.store.add_planning(profile_id, &title, now);
     relayout(s);
+}
+
+/// "3 days ago".
+pub(crate) fn while_ago(at: i64, now: i64) -> String {
+    words::while_ago(at, now)
 }
 
 /// Have Nova say one passing line: what is happening now.

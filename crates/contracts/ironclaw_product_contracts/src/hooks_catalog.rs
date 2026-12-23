@@ -13,14 +13,10 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use crate::descriptors::ProductView;
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HookCatalogRequest {}
+use crate::descriptors::{EmptyProductCommandInput, ProductView};
 
 /// `GET /api/webchat/v2/hooks`.
-pub const HOOK_CATALOG_VIEW: ProductView<HookCatalogRequest, HookCatalog> =
+pub const HOOK_CATALOG_VIEW: ProductView<EmptyProductCommandInput, HookCatalog> =
     ProductView::unpaginated("hooks.catalog");
 
 /// Where a hook comes from. The source fixes the trust class; a hook cannot

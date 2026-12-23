@@ -232,6 +232,20 @@ pub struct MissionDate {
     pub thread_id: Option<String>,
 }
 
+/// What holds for all work of a profile: a word of the person's, or what
+/// they answered when an agent asked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldWord {
+    pub id: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
+    pub at: i64,
+    /// It holds in every profile.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub everywhere: bool,
+}
+
 /// One profile seat on the Mission Control map.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MapProfile {
@@ -249,6 +263,8 @@ pub struct MapProfile {
     /// The days ahead, the soonest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dates: Vec<MissionDate>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub holds: Vec<HeldWord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git_branch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -585,12 +601,13 @@ pub struct MissionSettleRequest {
     pub settle: bool,
 }
 
-/// The person's own change to the days ahead. One of the same thing on
-/// another day has moved, and `moves` says so for one in other words.
+/// What the person wants kept, or no longer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
-pub enum MissionDateRequest {
-    Keep {
+pub enum MissionKeepRequest {
+    /// A day ahead. The same thing on another day has moved, and `moves`
+    /// says so for one in other words.
+    Date {
         profile_id: String,
         day: String,
         what: String,
@@ -599,9 +616,14 @@ pub enum MissionDateRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         moves: Option<String>,
     },
-    Drop {
-        date_id: String,
+    /// A word that holds for all work of a profile; without one, everywhere.
+    Rule {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile_id: Option<String>,
+        text: String,
     },
+    /// A [`MissionDate`] or [`HeldWord`], by its id.
+    Drop { id: String },
 }
 
 /// Who asked for a project. Whoever it was, the project runs at its
@@ -705,9 +727,9 @@ pub const MISSION_SETTLE_COMMAND: ProductSurfaceCommandDescriptor<
     MissionAck,
 > = ProductSurfaceCommandDescriptor::new(MISSION_SETTLE_COMMAND_ID);
 
-pub const MISSION_DATE_COMMAND_ID: &str = "mission.date";
-pub const MISSION_DATE_COMMAND: ProductSurfaceCommandDescriptor<MissionDateRequest, MissionAck> =
-    ProductSurfaceCommandDescriptor::new(MISSION_DATE_COMMAND_ID);
+pub const MISSION_KEEP_COMMAND_ID: &str = "mission.keep";
+pub const MISSION_KEEP_COMMAND: ProductSurfaceCommandDescriptor<MissionKeepRequest, MissionAck> =
+    ProductSurfaceCommandDescriptor::new(MISSION_KEEP_COMMAND_ID);
 
 pub const MISSION_START_COMMAND_ID: &str = "mission.start";
 pub const MISSION_START_COMMAND: ProductSurfaceCommandDescriptor<
@@ -763,6 +785,7 @@ mod tests {
                     what: "Release day".into(),
                     thread_id: None,
                 }],
+                holds: Vec::new(),
                 git_branch: Some("main".into()),
                 folder: Some("/Users/lorik/ironclaw".into()),
                 last_activity_at: Some(1_700_000_000_000),

@@ -1,6 +1,7 @@
 //! Small words Nova reads: names of moments, clean one-line quotes, and the
 //! short references she passes back.
 
+use crate::orchestration::ahead::DECIDED;
 use ironclaw_orchestrator::model::Millis;
 use ironclaw_product_contracts::mission::{AttentionKind, CodeChange, MadeFile};
 use sha2::{Digest, Sha256};
@@ -128,6 +129,12 @@ pub(super) fn decision_ref(source_ref: &str) -> String {
 /// How a day ahead is named.
 pub(super) fn date_ref(date_id: &str) -> String {
     format!("d-{}", date_id.chars().take(6).collect::<String>())
+}
+
+/// How a word that holds is named.
+pub(super) fn word_ref(id: &str) -> String {
+    let id = id.strip_prefix(DECIDED).unwrap_or(id);
+    format!("w-{}", id.chars().take(6).collect::<String>())
 }
 
 /// What a decision is, in a word.

@@ -22,8 +22,8 @@ use std::time::{Duration, Instant};
 use ironclaw_host_api::agent_plan::{QuestionAnswer, QuestionValue};
 use rune::Tx;
 use zlo_client::mission::{
-    AttentionItem, MapEnvironment, MissionAttentionMarkRequest, MissionDateRequest,
-    MissionHintEvent, MissionHintKind, MissionLedgerPage, MissionLedgerRequest, MissionMap,
+    AttentionItem, MapEnvironment, MissionAttentionMarkRequest, MissionHintEvent, MissionHintKind,
+    MissionKeepRequest, MissionLedgerPage, MissionLedgerRequest, MissionMap,
     MissionMarkReadRequest, MissionPresentAction, MissionPresentDirective, MissionSettleRequest,
     MissionStartRequest,
 };
@@ -53,10 +53,10 @@ pub enum Request {
     MarkAttention(MissionAttentionMarkRequest),
     MarkRead(MissionMarkReadRequest),
     Settle(MissionSettleRequest),
-    /// A day ahead kept, moved or dropped, on the computer that has it.
-    Date {
+    /// Something kept for the person, or no longer, on the computer `on`.
+    Kept {
         on: Who,
-        change: MissionDateRequest,
+        change: MissionKeepRequest,
     },
     /// A new project, on the computer `on`.
     Start {
@@ -863,6 +863,16 @@ pub(super) fn of_date(s: &State, date_id: &str) -> Who {
     found.and_then(|(who, _)| who.clone())
 }
 
+/// `who` keeps the word `id` no longer: it is off its map before that is read
+/// again.
+pub(super) fn forget_word(s: &mut State, who: &Who, id: &str) {
+    let source = s.mission.live.sources.get_mut(who);
+    let map = source.and_then(|source| source.map.as_mut());
+    for profile in map.into_iter().flat_map(|map| &mut map.profiles) {
+        profile.holds.retain(|w| w.id != id);
+    }
+}
+
 /// Threads read from `who`'s history: what is asked of them goes there.
 pub(super) fn remember(s: &mut State, who: &Who, threads: Vec<String>) {
     let elsewhere = &mut s.mission.live.elsewhere;
@@ -1008,7 +1018,7 @@ pub(super) fn asked_of(s: &State, request: &Request) -> Who {
         runs_on(s, &item.root_thread_id)
     };
     match request {
-        Request::Ledger { on, .. } | Request::Start { on, .. } | Request::Date { on, .. } => {
+        Request::Ledger { on, .. } | Request::Start { on, .. } | Request::Kept { on, .. } => {
             on.clone()
         }
         Request::DeclineAgentAsk { request_id } => of(&|a| &a.source_ref == request_id),
@@ -1147,10 +1157,10 @@ pub fn send(s: &mut State, request: Request) {
                 settled(s, asked, result, tx);
             },
         ),
-        Request::Date { change, .. } => ask(
+        Request::Kept { change, .. } => ask(
             s,
             &who,
-            move |c| async move { c.mission_date(&change).await },
+            move |c| async move { c.mission_keep(&change).await },
             move |s, result, tx| {
                 settled(s, asked, result, tx);
             },
@@ -1402,6 +1412,11 @@ pub(super) fn stand_in(s: &mut State, key: &str, label: &str, gone: bool, map: M
     source.map = Some(map);
     source.gone = gone;
     remerge(s);
+}
+
+/// Scenes: `map` is this computer's.
+pub fn lay_out(s: &mut State, map: MissionMap) {
+    source_of(s, &None).map = Some(map);
 }
 
 /// Tests: hand the page a map as a read of `who` would.

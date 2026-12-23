@@ -318,6 +318,29 @@ impl Engine {
         }
     }
 
+    /// What the person said holds for work like `thread`; nothing for Nova,
+    /// who is told with the state of things.
+    pub async fn rules_note(&self, thread: &ThreadRecord) -> Option<String> {
+        if thread.host_tools_only() {
+            return None;
+        }
+        let read = async {
+            let profile = match &thread.profile_id {
+                Some(id) => id.clone(),
+                None => ProfileId::new(ironclaw_product_contracts::profiles::DEFAULT_PROFILE_ID)?,
+            };
+            let owner = ProfileOwner::from(&thread.scope);
+            self.store.rules_in(&owner, &profile).await
+        };
+        match read.await {
+            Ok(rules) => crate::rules::rules_note(&rules),
+            Err(error) => {
+                tracing::debug!(%error, "what holds here not read");
+                None // silent-ok: additive context, the turn still runs
+            }
+        }
+    }
+
     /// The person changed what is known of `profile`, in no turn of it.
     pub fn profile_changed(&self, owner: &ProfileOwner, profile: &ProfileId) {
         for listener in self.turn_listeners() {
@@ -853,6 +876,7 @@ impl Engine {
                     files,
                     work_dir,
                     linked_machines: self.linked_machines_note().await,
+                    holds: self.rules_note(&thread).await,
                     briefing: briefing.filter(|_| !maintenance),
                 },
             )

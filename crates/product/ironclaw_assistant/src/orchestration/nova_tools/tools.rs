@@ -20,10 +20,10 @@ use super::garden::{AWAY, Computer, Garden, Refusal, View};
 use super::kept;
 use super::routines::{RoutineAction, RoutineChange, RoutineList, RoutineRow};
 use super::words::{
-    ago, changed_code, date_ref, decision_ref, file_names, kind_word, line, quote, span,
+    ago, changed_code, date_ref, decision_ref, file_names, kind_word, line, quote, span, word_ref,
 };
 use super::{
-    MISSION_DATE_TOOL, MISSION_PRESENT_TOOL, MISSION_READ_TOOL, MISSION_SCHEDULE_TOOL,
+    MISSION_KEEP_TOOL, MISSION_PRESENT_TOOL, MISSION_READ_TOOL, MISSION_SCHEDULE_TOOL,
     MISSION_START_TOOL, MISSION_STOP_TOOL, MISSION_TELL_TOOL, MISSION_TIDY_TOOL,
 };
 use crate::orchestration::ahead;
@@ -71,7 +71,7 @@ impl Garden<'_> {
             MISSION_STOP_TOOL => self.stop(arguments(input)?).await,
             MISSION_TIDY_TOOL => self.tidy(arguments(input)?).await,
             MISSION_SCHEDULE_TOOL => self.schedule(arguments(input)?).await,
-            MISSION_DATE_TOOL => self.date(arguments(input)?).await,
+            MISSION_KEEP_TOOL => self.keep_this(arguments(input)?).await,
             MISSION_PRESENT_TOOL => self.present(arguments(input)?).await,
             _ => Err(Refusal::new("unknown_tool", "There is no such tool.")),
         }
@@ -652,85 +652,180 @@ impl Garden<'_> {
     }
 }
 
-// ── mission_date ────────────────────────────────────────────────────────
+// ── mission_keep ────────────────────────────────────────────────────────
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum DateAction {
+enum KeepAction {
     Keep,
     Drop,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct DateArgs {
-    action: DateAction,
+struct KeepArgs {
+    action: KeepAction,
     profile: Option<String>,
     day: Option<String>,
     what: Option<String>,
-    date: Option<String>,
+    known: Option<String>,
     computer: Option<String>,
 }
 
-/// The day ahead that `named` refers to, and the computer that keeps it.
-fn kept<'c>(
-    computers: &'c [Computer],
-    named: &str,
-) -> Result<(&'c Computer, MissionDate), Refusal> {
+/// Something that is kept, as its reference names it.
+struct Kept<'c> {
+    /// Each computer that keeps it, with its id there.
+    on: Vec<(&'c Computer, String)>,
+    /// It, in words.
+    said: String,
+}
+
+/// What tells two things that are kept apart, wherever they are.
+type Same = (String, String, String);
+
+fn kept<'c>(computers: &'c [Computer], named: &str) -> Result<Kept<'c>, Refusal> {
     let named = named.trim_matches(['[', ']']);
-    let found = computers.iter().find_map(|computer| {
-        let profiles = computer.state()?.map.profiles.iter();
-        let mut dates = profiles.flat_map(|p| &p.dates);
-        let date = dates.find(|d| date_ref(&d.date_id) == named)?;
-        Some((computer, date.clone()))
-    });
-    found.ok_or_else(|| Refusal::new("not_found", "No day ahead has that reference."))
+    let mut all: Vec<(&Computer, String, String, Same)> = Vec::new();
+    for computer in computers {
+        let profiles = computer.state().into_iter().flat_map(|s| &s.map.profiles);
+        for profile in profiles {
+            let of = profile.profile_id.clone();
+            for d in &profile.dates {
+                let same = (of.clone(), d.day.clone(), d.what.clone());
+                let id = d.date_id.clone();
+                all.push((computer, id, date_ref(&d.date_id), same));
+            }
+            for w in &profile.holds {
+                let of = if w.everywhere {
+                    String::new()
+                } else {
+                    of.clone()
+                };
+                let same = (of, String::new(), w.text.clone());
+                all.push((computer, w.id.clone(), word_ref(&w.id), same));
+            }
+        }
+    }
+    let Some((.., same)) = all.iter().find(|(_, _, by, _)| by == named) else {
+        return Err(Refusal::new(
+            "not_found",
+            "Nothing that is kept has that reference.",
+        ));
+    };
+    let same = same.clone();
+    let mut on: Vec<(&Computer, String)> = Vec::new();
+    for (computer, id, _, _) in all.into_iter().filter(|(.., x)| *x == same) {
+        // A word for everywhere is listed in every profile.
+        if !on.iter().any(|(_, known)| *known == id) {
+            on.push((computer, id));
+        }
+    }
+    let (_, day, what) = same;
+    let said = match day.as_str() {
+        "" => line(&what, 120),
+        day => format!("{}, {}", ahead::said(day, ahead::today()), line(&what, 60)),
+    };
+    Ok(Kept { on, said })
 }
 
 impl Garden<'_> {
-    async fn date(&self, args: DateArgs) -> Said {
+    async fn keep_this(&self, args: KeepArgs) -> Said {
         let computers = self.recall().await?;
-        let known = given(args.date);
-        let (computer, change, done) = match args.action {
-            DateAction::Keep => {
-                let profile = given(args.profile).ok_or_else(|| missing("a profile"))?;
-                let day = given(args.day).ok_or_else(|| missing("a day, as 2027-01-14"))?;
-                let what = given(args.what).ok_or_else(|| missing("what is on that day"))?;
-                ahead::checked(&day, &what).map_err(missing)?;
-                let named = args.computer.as_deref();
-                let (mut computer, profile_id) = self.place(&computers, named, &profile)?;
-                let mut moves = None;
-                if let Some(known) = known {
-                    let (on, date) = kept(&computers, &known)?;
-                    (computer, moves) = (on, Some(date.date_id));
-                }
-                let done = format!("Kept: {}, {what}.", ahead::said(&day, ahead::today()));
-                let keep = MissionDateRequest::Keep {
-                    profile_id,
-                    day,
-                    what,
-                    thread_id: None,
-                    moves,
-                };
-                (computer, keep, done)
-            }
-            DateAction::Drop => {
-                let named = known.ok_or_else(|| missing("the date's reference"))?;
-                let (computer, date) = kept(&computers, &named)?;
-                let done = format!(
-                    "Dropped: {}, {}.",
-                    ahead::said(&date.day, ahead::today()),
-                    line(&date.what, 60)
-                );
-                let drop = MissionDateRequest::Drop {
-                    date_id: date.date_id,
-                };
-                (computer, drop, done)
-            }
+        let known = match given(args.known) {
+            Some(named) => Some(kept(&computers, &named)?),
+            None => None,
         };
-        self.ask::<MissionAck>(computer, NovaOp::Date(change))
-            .await?;
+        if matches!(args.action, KeepAction::Drop) {
+            let known = known.ok_or_else(|| missing("the reference of what is to go"))?;
+            self.drop_all(&known).await?;
+            return Ok(format!("Dropped: {}.", known.said));
+        }
+        let what = given(args.what).ok_or_else(|| missing("what is to be kept"))?;
+        let named = args.computer.as_deref();
+        let place = match given(args.profile) {
+            Some(profile) => Some(self.place(&computers, named, &profile)?),
+            None => None,
+        };
+        let Some(day) = given(args.day) else {
+            return self.hold_word(&computers, place, what, known).await;
+        };
+        let (mut computer, profile_id) = place.ok_or_else(|| missing("a profile"))?;
+        ahead::checked(&day, &what).map_err(missing)?;
+        let done = format!("Kept: {}, {what}.", ahead::said(&day, ahead::today()));
+        let mut moves = None;
+        if let Some(known) = &known
+            && let Some((on, id)) = known.on.first()
+        {
+            (computer, moves) = (on, Some(id.clone()));
+        }
+        let keep = MissionKeepRequest::Date {
+            profile_id,
+            day,
+            what,
+            thread_id: None,
+            moves,
+        };
+        self.ask::<MissionAck>(computer, NovaOp::Keep(keep)).await?;
+        if let Some(known) = known {
+            // Its first copy moved; another computer has the old day still.
+            let on = known.on.into_iter().skip(1).collect();
+            self.drop_all(&Kept { on, ..known }).await?;
+        }
         Ok(done)
+    }
+
+    async fn drop_all(&self, known: &Kept<'_>) -> Result<(), Refusal> {
+        for (computer, id) in &known.on {
+            let drop = MissionKeepRequest::Drop { id: id.clone() };
+            self.ask::<MissionAck>(computer, NovaOp::Keep(drop)).await?;
+        }
+        Ok(())
+    }
+
+    /// A word that holds: in its profile wherever that is, or everywhere.
+    async fn hold_word(
+        &self,
+        computers: &[Computer],
+        place: Option<(&Computer, String)>,
+        text: String,
+        known: Option<Kept<'_>>,
+    ) -> Said {
+        let has = |c: &&Computer| match (&place, c.state()) {
+            (_, None) => false,
+            (None, _) => true,
+            (Some((_, id)), Some(state)) => state.map.profiles.iter().any(|p| p.profile_id == *id),
+        };
+        let profile_id = place.as_ref().map(|(_, id)| id.clone());
+        let mut missed: Vec<String> = Vec::new();
+        let mut done = 0;
+        // Work of the same profile may run on any computer that has it.
+        for computer in computers.iter().filter(has) {
+            let rule = MissionKeepRequest::Rule {
+                profile_id: profile_id.clone(),
+                text: text.clone(),
+            };
+            match self.ask::<MissionAck>(computer, NovaOp::Keep(rule)).await {
+                Ok(_) => done += 1,
+                Err(refusal) if done == 0 && computer.is_here() => return Err(refusal),
+                Err(refusal) => missed.push(format!("{}: {}", computer.label, refusal.message)),
+            }
+        }
+        if done == 0 {
+            return Err(Refusal::new("not_kept", missed.join(" ")));
+        }
+        if let Some(known) = &known {
+            self.drop_all(known).await?;
+        }
+        let place = if profile_id.is_some() {
+            "there"
+        } else {
+            "everywhere"
+        };
+        let mut said = format!("It holds {place} from now on, for work that runs already too.");
+        if !missed.is_empty() {
+            said.push_str(&format!(" Not on every computer. {}", missed.join(" ")));
+        }
+        Ok(said)
     }
 }
 

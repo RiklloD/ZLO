@@ -680,6 +680,10 @@ pub const SCENES: &[Scene] = &[
     ("profile-combobox", ws::fixture_profile_combobox),
     ("profile-pickers", profile_pickers),
     ("profiles", profiles),
+    ("profiles-holds", |s| {
+        profile_editor(s);
+        crate::pages::profiles::fixture_holds(s);
+    }),
     ("projects", |s| {
         page_with(s, Page::Projects, crate::pages::projects::fixture)
     }),

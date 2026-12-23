@@ -71,6 +71,7 @@ mod repo;
 mod repo_tests;
 pub mod resources;
 pub mod restart;
+pub mod rules;
 pub mod runtime;
 pub mod schedule_reads;
 pub mod schedule_sync;

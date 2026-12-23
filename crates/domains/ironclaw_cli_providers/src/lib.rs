@@ -153,11 +153,13 @@ pub(crate) fn input_notes(input: &TurnInput) -> Notes {
 
 /// The host-authored notes beside a turn's goal: the memory's guidance,
 /// then the linked computers (`TurnInput::linked_machines`, read per turn
-/// so a link made or dropped mid-session shows on the next turn).
+/// so a link made or dropped mid-session shows on the next turn), and what
+/// the person said holds here.
 pub(crate) fn turn_guidance(input: &TurnInput) -> Option<String> {
     join_notes([
         memory_guidance(input).map(str::to_string),
         input.linked_machines.clone(),
+        input.holds.clone(),
     ])
 }
 

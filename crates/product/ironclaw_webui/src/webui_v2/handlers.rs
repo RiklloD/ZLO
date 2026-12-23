@@ -66,7 +66,7 @@ pub use inbox::{
 pub use inbox::{session_import_projects, session_import_run, session_import_status};
 mod mission;
 pub use mission::{
-    mission_attention, mission_attention_mark, mission_date, mission_events, mission_ledger,
+    mission_attention, mission_attention_mark, mission_events, mission_keep, mission_ledger,
     mission_map, mission_nova_thread, mission_present, mission_project_read,
     mission_project_settle, mission_start,
 };

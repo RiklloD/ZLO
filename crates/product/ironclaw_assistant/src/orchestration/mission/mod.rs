@@ -26,8 +26,9 @@ use ironclaw_orchestrator::engine::Engine;
 use ironclaw_orchestrator::error::OrchestratorError;
 use ironclaw_orchestrator::inbox::{InboxRecord, InboxThread, classify};
 use ironclaw_orchestrator::mission_reads::MissionTaskEdge;
-use ironclaw_orchestrator::model::{Millis, TaskStatus, now_ms};
+use ironclaw_orchestrator::model::{Millis, ProfileId, TaskStatus, now_ms};
 use ironclaw_orchestrator::profiles::ProfileOwner;
+use ironclaw_orchestrator::rules::RuleRecord;
 use ironclaw_product_contracts::inbox::{InboxEngine, InboxState, InboxStatus};
 use ironclaw_product_contracts::mission::*;
 use ironclaw_product_contracts::profiles::{DEFAULT_PROFILE_ID, NOVA_PROFILE_ID};
@@ -358,7 +359,7 @@ pub(in crate::orchestration) async fn mission_map(
         .latest_outcomes_for_owner(&owner)
         .await
         .map_err(map_orch_error)?;
-    let since = now - DECIDED_FOR_MS;
+    let since = now - ahead::DECIDED_FOR;
     let decisions = store
         .decisions(&owner, None, since, DECIDED_MAX)
         .await
@@ -458,6 +459,28 @@ pub(in crate::orchestration) async fn mission_map(
         }
     }
 
+    // What every work of a profile is told, its own agents' or a new one's.
+    let rules = store.rules(&owner).await.map_err(map_orch_error)?;
+    let profile_of: HashMap<&str, &str> = threads
+        .iter()
+        .map(|t| {
+            let of = t.profile_id.as_ref().map(|p| p.as_str());
+            (t.thread_id.as_str(), of.unwrap_or(DEFAULT_PROFILE_ID))
+        })
+        .collect();
+    let holds = |profile: &ProfileId| -> Vec<HeldWord> {
+        let own = |r: &&RuleRecord| r.profile_id.as_ref().is_none_or(|p| p == profile);
+        let answers = decisions
+            .iter()
+            .filter(|d| profile_of.get(d.thread_id.as_str()) == Some(&profile.as_str()));
+        rules
+            .iter()
+            .filter(own)
+            .map(ahead::rule_on_map)
+            .chain(answers.take(ahead::DECIDED_MAX).map(ahead::answer_on_map))
+            .collect()
+    };
+
     // Prepare profile buckets.
     let mut profile_map: HashMap<String, MapProfile> = HashMap::new();
     for prof in &profiles_list {
@@ -483,6 +506,7 @@ pub(in crate::orchestration) async fn mission_map(
                 about: prof.settings.about.clone(),
                 standing: standings.remove(prof.profile_id.as_str()),
                 dates: dates.remove(prof.profile_id.as_str()).unwrap_or_default(),
+                holds: holds(&prof.profile_id),
                 git_branch,
                 folder,
                 last_activity_at: prof.last_used_at,
@@ -725,7 +749,8 @@ pub(in crate::orchestration) async fn mission_map(
                 .iter()
                 .filter(|d| {
                     let asked = d.thread_id.as_str();
-                    asked == tid || project_tasks.iter().any(|t| t.thread_id == asked)
+                    now - d.decided_at < DECIDED_FOR_MS
+                        && (asked == tid || project_tasks.iter().any(|t| t.thread_id == asked))
                 })
                 .take(DECIDED_SHOWN)
                 .map(|d| SettledQuestion {

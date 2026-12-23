@@ -41,6 +41,7 @@ impl Deciding {
             let now = now_ms();
             let decided = form.fields.iter().filter_map(|field| {
                 Some(DecisionRecord {
+                    id: 0,
                     thread_id: thread.clone(),
                     question: kept(&field.label)?,
                     answer: kept(&answer.values.get(&field.id).map(QuestionValue::in_words)?)?,

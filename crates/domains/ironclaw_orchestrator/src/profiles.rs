@@ -25,7 +25,7 @@ pub const NOVA_ALLOWED_CAPABILITIES: [&str; 8] = [
     "builtin.mission_stop",
     "builtin.mission_tidy",
     "builtin.mission_schedule",
-    "builtin.mission_date",
+    "builtin.mission_keep",
     "builtin.mission_present",
 ];
 

@@ -121,6 +121,7 @@ pub fn profile(id: &str, name: &str, settled: u64, projects: Vec<MapProject>) ->
         section: None,
         standing: None,
         dates: Vec::new(),
+        holds: Vec::new(),
         git_branch: None,
         folder: None,
         last_activity_at: Some(NOW - 5 * MINUTE),

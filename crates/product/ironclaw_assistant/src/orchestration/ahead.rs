@@ -1,15 +1,18 @@
-//! The days ahead (`orch_dates`): read out of what is said in a profile's
-//! work, told to the work that comes after, shown on the map, and changed by
-//! the person or by Nova for them.
+//! What is kept for the person. The days ahead (`orch_dates`): read out of
+//! what is said in a profile's work, told to the work that comes after, shown
+//! on the map. And their words that hold (`orch_rules`, `orch_decisions`).
+//! Both are changed by them, or by Nova for them.
 
 use chrono::{Datelike, NaiveDate};
 use ironclaw_host_api::ids::ThreadId;
 use ironclaw_orchestrator::dates::{DateRecord, Dated};
+use ironclaw_orchestrator::decisions::DecisionRecord;
 use ironclaw_orchestrator::engine::Engine;
 use ironclaw_orchestrator::error::OrchestratorError;
-use ironclaw_orchestrator::model::{ProfileId, ThreadRecord};
+use ironclaw_orchestrator::model::{Millis, ProfileId, ThreadRecord};
 use ironclaw_orchestrator::profiles::ProfileOwner;
-use ironclaw_product_contracts::mission::{MissionDate, MissionDateRequest};
+use ironclaw_orchestrator::rules::RuleRecord;
+use ironclaw_product_contracts::mission::{HeldWord, MissionDate, MissionKeepRequest};
 use ironclaw_product_contracts::profiles::DEFAULT_PROFILE_ID;
 
 use super::outcomes::BEGAN;
@@ -195,26 +198,58 @@ pub(super) fn checked(day: &str, what: &str) -> std::result::Result<Dated, &'sta
     }
 }
 
-/// The person's own change. Whether anything is different now; to drop what
-/// is not kept is refused.
+/// The id of an answer that holds is its row after this.
+pub(super) const DECIDED: &str = "decision-";
+/// An answer to an agent's question holds this long for later work, the
+/// latest of them.
+pub(super) const DECIDED_FOR: Millis = 90 * 24 * 3_600_000;
+pub(super) const DECIDED_MAX: usize = 8;
+
+/// The person's own change to what is kept. Whether anything is different
+/// now; to drop what is not kept is refused.
 pub(super) async fn change(
     engine: &Engine,
     owner: &ProfileOwner,
-    change: &MissionDateRequest,
+    change: &MissionKeepRequest,
 ) -> Result<bool> {
     let store = engine.store();
+    let there = async |id: &str| {
+        let id = ProfileId::new(id)?;
+        if store.profile(owner, &id, false).await?.is_none() {
+            return Err(OrchestratorError::not_found(
+                "unknown_profile",
+                format!("There is no profile {id}."),
+            ));
+        }
+        Ok(id)
+    };
     match change {
-        MissionDateRequest::Drop { date_id } => {
+        MissionKeepRequest::Drop { id } => {
+            if let Some(row) = id.strip_prefix(DECIDED) {
+                let row = row.parse().unwrap_or_default();
+                if store.drop_decision(owner, row).await? {
+                    return Ok(true);
+                }
+            } else if store.drop_rule(owner, id).await? {
+                return Ok(true);
+            }
             let known = store.dates(owner, &kept(today())).await?;
-            let of = known.into_iter().find(|d| d.date_id == *date_id);
+            let of = known.into_iter().find(|d| d.date_id == *id);
             let of = of.ok_or_else(|| {
-                OrchestratorError::not_found("not_found", "That day is not kept any more.")
+                OrchestratorError::not_found("not_found", "That is not kept any more.")
             })?;
-            store.drop_date(owner, date_id).await?;
+            store.drop_date(owner, id).await?;
             engine.profile_changed(owner, &of.profile_id);
             Ok(true)
         }
-        MissionDateRequest::Keep {
+        MissionKeepRequest::Rule { profile_id, text } => {
+            let of = match profile_id {
+                Some(id) => Some(there(id).await?),
+                None => None,
+            };
+            store.keep_rule(owner, of.as_ref(), text).await
+        }
+        MissionKeepRequest::Date {
             profile_id,
             day,
             what,
@@ -223,13 +258,7 @@ pub(super) async fn change(
         } => {
             let on = checked(day, what).map_err(OrchestratorError::invalid)?;
             let today = kept(today());
-            let id = ProfileId::new(profile_id)?;
-            if store.profile(owner, &id, false).await?.is_none() {
-                return Err(OrchestratorError::not_found(
-                    "unknown_profile",
-                    format!("There is no profile {profile_id}."),
-                ));
-            }
+            let id = there(profile_id).await?;
             let of = thread_id.as_deref().map(ThreadId::new).transpose();
             let of = of.map_err(|error| OrchestratorError::invalid(error.to_string()))?;
             // The new one first: a day is not lost when only half goes through.
@@ -249,6 +278,28 @@ pub(super) async fn change(
             }
             Ok(new || moved)
         }
+    }
+}
+
+/// A word of the person's, as the map has it.
+pub(super) fn rule_on_map(rule: &RuleRecord) -> HeldWord {
+    HeldWord {
+        id: rule.rule_id.clone(),
+        text: rule.text.clone(),
+        question: None,
+        at: rule.said_at,
+        everywhere: rule.profile_id.is_none(),
+    }
+}
+
+/// What they answered, as the map has it.
+pub(super) fn answer_on_map(decided: &DecisionRecord) -> HeldWord {
+    HeldWord {
+        id: format!("{DECIDED}{}", decided.id),
+        text: decided.answer.clone(),
+        question: Some(decided.question.clone()),
+        at: decided.decided_at,
+        everywhere: false,
     }
 }
 

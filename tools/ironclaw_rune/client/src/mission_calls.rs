@@ -1,7 +1,7 @@
 //! Mission Control HTTP calls (`GET/POST /api/webchat/v2/mission/*`).
 
 use ironclaw_product_contracts::mission::{
-    MissionAck, MissionAttentionMarkRequest, MissionAttentionResponse, MissionDateRequest,
+    MissionAck, MissionAttentionMarkRequest, MissionAttentionResponse, MissionKeepRequest,
     MissionLedgerPage, MissionLedgerRequest, MissionMap, MissionMarkReadRequest,
     MissionNovaThreadResponse, MissionPresentDirective, MissionSettleRequest, MissionStartRequest,
     MissionStartResponse,
@@ -77,8 +77,8 @@ impl Client {
     }
 
     /// Keep, move or drop a day ahead.
-    pub async fn mission_date(&self, req: &MissionDateRequest) -> Result<MissionAck, ClientError> {
-        self.post(&format!("{V2}/mission/dates"), req)
+    pub async fn mission_keep(&self, req: &MissionKeepRequest) -> Result<MissionAck, ClientError> {
+        self.post(&format!("{V2}/mission/keep"), req)
             .await
             .and_then(document)
     }

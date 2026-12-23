@@ -107,6 +107,7 @@ async fn a_profile_says_where_it_stands_from_what_came_of_its_work() {
     }
 
     let citation = DecisionRecord {
+        id: 0,
         thread_id: ThreadId::new("draft").unwrap(),
         question: "Which citation style?".into(),
         answer: "APA 7".into(),
