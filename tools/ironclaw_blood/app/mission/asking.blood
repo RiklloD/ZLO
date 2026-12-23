@@ -315,6 +315,9 @@ pub fn foot(s: zlo.State, mut v: ui.View<zlo.Msg>, at: Option<(u64, u64)>) {
 /// How much an answer weighs. `Primary` is the agent's own recommendation: the light one.
 @derive(Copy, Eq, Show) pub enum Weight { Primary, Plain, Quiet }
 
+/// On the bare page the garden lies behind a plate, and its sand shows through.
+fn laid(w: zlo.kit.Wash, on: ui.Color, p: zlo.kit.Palette) -> ui.Color { if on == p.bg { w.through(on) } else { w.on(on) } }
+
 /// One answer as a plate on `on`: its number, its words, and with `about` what it would mean.
 /// The open sheet and Nova offer the same ones. `wide` fills the row it stands in.
 pub fn plate(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, n: Option<u64>, label: str, about: Option<str>, weight: Weight, on: ui.Color, max: f32, send: Option<zlo.Msg>, help: str = "", wide: bool = false, check: bool = false, dim: bool = false, hint: str = "") {
@@ -322,8 +325,8 @@ pub fn plate(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, n: Option<u64>, la
     let clear = ui.Color.clear()
     let (fill, over, ink, quiet) = match weight {
         .Primary => (p.text, zlo.kit.mix(p.text, p.bg, 0.12), p.bg, zlo.kit.tint(p.text, p.bg, 0.62))
-        .Plain => (zlo.mission.optics.wash(p).on(on), zlo.mission.optics.wash_hover(p).on(on), p.text, p.muted)
-        .Quiet => (clear, zlo.mission.optics.wash(p).on(on), p.muted, p.faint)
+        .Plain => (laid(zlo.mission.optics.wash(p), on, p), laid(zlo.mission.optics.wash_hover(p), on, p), p.text, p.muted)
+        .Quiet => (clear, laid(zlo.mission.optics.wash(p), on, p), p.muted, p.faint)
     }
     let t = zlo.mission.optics.name(s.l.p).tint(ink)
     let mark: str = if n is .Some(k) { "$k" } else { "" }

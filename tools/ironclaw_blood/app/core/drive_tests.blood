@@ -1,0 +1,22 @@
+namespace zlo.drive
+
+test "steps are the events they name" {
+    let steps = parse(["click:10,20", "key:ctrl+shift+k", "type:hé", "wheel:2", "shot:/tmp/a.png", "sleep:.5"])?
+    let events = [st.clone() for st in steps if !(st is .Sleep { ms: 120 })]
+    assert events == [
+        .Event { kind: 3, mods: 0, a: 160, b: 320 }, .Event { kind: 4, mods: 0, a: 160, b: 320 }, .Event { kind: 5, mods: 0, a: 160, b: 320 }
+        .Event { kind: 7, mods: 3, a: 107, b: 0 }
+        .Event { kind: 8, mods: 0, a: 0, b: 104 }, .Event { kind: 8, mods: 0, a: 0, b: 233 }
+        .Event { kind: 6, mods: 0, a: 0, b: -768 }
+        .Shot { path: "/tmp/a.png" }
+        .Sleep { ms: 500 }
+    ]
+}
+
+test "what is no step is named" {
+    for bad in ["jump:1", "click:1", "key:Nope", "wheel:x"] {
+        let r = try parse([bad.clone()])
+        let .Err(f) = r else { assert false; return }
+        assert f.message == "not a step: $bad"
+    }
+}

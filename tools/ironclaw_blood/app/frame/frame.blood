@@ -40,8 +40,11 @@ pub enum Msg {
     Close
     Minimise
     ToggleMaximise
+    TitleTwice
     Grab { at: Option<(f32, f32)> }
     Drag
+    /// The window has rested where it stands: `zlo.stand` saves it.
+    Rested
     Edge { edge: u32 }
     ToggleSidebar
     SidebarDrag { ev: ui.DragEvent }
@@ -70,8 +73,10 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Close => zlo.on(mut s, .Quit)
         .Minimise => s.acts.push(.Minimise)
         .ToggleMaximise => { s.acts.push(.ToggleMaximise); let_go(mut s) }
+        .TitleTwice => { s.acts.push(.TitleTwice); let_go(mut s) }
         .Grab { at } => { s.frame.grabbed = at; let_go(mut s) }
         .Drag => { s.frame.grabbed = .None; s.acts.push(.MoveWindow) }
+        .Rested => zlo.stand.rested(mut s)
         .Edge { edge } => s.acts.push(.ResizeWindow { edge })
         .ToggleSidebar => {
             let before = s.prefs.keys()
@@ -135,7 +140,8 @@ pub fn show(mut s: zlo.State, page: zlo.Page) {
 /// The window has a size: it is kept once the window rests.
 pub fn sized(mut s: zlo.State) {
     let now = zlo.window_state.stands(s.window.saved, zlo.window_state.Saved { w: s.window.w, h: s.window.h, maximized: s.window.maximised })
-    if s.fixture || now == s.window.saved { return }
+    // Where the system says where the window stands, `zlo.stand` keeps its size too.
+    if s.fixture || s.window.stands is .Some(_) || now == s.window.saved { return }
     s.window.saved = now
     s.later("window", zlo.window_state.QUIET_MS, .Frame(.SaveWindow))
 }

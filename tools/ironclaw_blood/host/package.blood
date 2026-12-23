@@ -1,13 +1,24 @@
-/// The few native calls ZLO makes itself: a pipe that wakes the window from
-/// background tasks, a descriptor that tells when a program has ended, and the window operations its own title bar needs
-/// (`patches/0001-ui-linux-host.patch`, `0003-ui-raise.patch`). Everything else goes through `std` and `ui`.
+/// The few native calls ZLO makes itself: a pipe that wakes the window from background tasks, a
+/// descriptor that tells when a program has ended (`exit_watch`), and the window as the system has
+/// it (`Window`): the title bar the app draws on Linux
+/// (`patches/0001-ui-linux-host.patch`), the traffic lights, menus and look of macOS
+/// (`host_mac.m`). Everything else goes through `std` and `ui`.
 Package {
     name: "zlo.host"
     caps: []
     deps: [Dep { name: "ui", allow_ffi: true }]
     ffi: Ffi {
-        symbols: ["pipe", "read", "write", "close", "fcntl", "syscall", "kqueue", "kevent", "blood_linux_window_op", "blood_linux_client_frame", "blood_linux_app_id", "blood_linux_activate", "blood_ui_shader_compile", "blood_ui_shader_state", "blood_ui_shader_paint", "blood_ui_window_shown"]
-        // An installed copy brings its wgpu-native along in `lib/` beside the program.
-        linux: Link { ld_flags: [r"-Wl,-rpath,$ORIGIN/lib"] }
+        symbols: ["read", "write", "close", "syscall", "kqueue", "kevent", "zlo_wake_pipe", "zlo_window_*", "blood_ui_shader_compile", "blood_ui_shader_state", "blood_ui_shader_paint", "blood_ui_window_shown"]
+        linux: Link {
+            c_sources: ["host_common.c", "host_linux.c"]
+            c_flags: ["-std=gnu11", "-Wall", "-Wextra", "-O2"]
+            // An installed copy brings its wgpu-native along in `lib/` beside the program.
+            ld_flags: [r"-Wl,-rpath,$ORIGIN/lib"]
+        }
+        macos: Link {
+            c_sources: ["host_common.c", "host_mac.m", "notes_mac.m"]
+            c_flags: ["-fobjc-arc", "-Wall", "-Wextra", "-O2"]
+            frameworks: ["AppKit", "UserNotifications"]
+        }
     }
 }

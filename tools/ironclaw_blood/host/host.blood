@@ -1,20 +1,17 @@
 namespace zlo.host
 
 @repr(C) @derive(Copy)
-pub struct FdPair { pub rx: i32, pub tx: i32 }
-
-@repr(C) @derive(Copy)
 pub struct OneByte { pub b: u8 }
 
 @repr(C) @derive(Copy)
 pub struct Drain { pub b: [u8; 64] }
 
 pub shareable extern service Pipe {
-    fn pipe(mut fds: FdPair) -> i32 fails { std.os.Errno } = "pipe";
+    /// Two ends that neither block nor reach the programs ZLO starts.
+    fn open(mut ends: [i32]) -> i32 fails { std.os.Errno } = "zlo_wake_pipe";
     fn read(fd: i32, mut buf: Drain, count: u64) -> i64 fails { std.os.Errno } = "read";
     fn write(fd: i32, buf: OneByte, count: u64) -> i64 fails { std.os.Errno } = "write";
     fn close(fd: i32) -> i32 fails { std.os.Errno } = "close";
-    fn fcntl(fd: i32, cmd: i32, arg: i32) -> i32 fails { std.os.Errno } = "fcntl";
     // Watching a program end (`exit_watch`).
     @target(os: "linux") fn pidfd_open(number: i64, ...pid: i64, flags: i64) -> i64 fails { std.os.Errno } = "syscall";
     @target(os: "macos") fn kqueue() -> i32 fails { std.os.Errno } = "kqueue";
@@ -25,19 +22,10 @@ pub shareable extern service Pipe {
 @derive(Copy)
 pub struct Wake { pub rx: i32, priv tx: i32 }
 
-priv const F_SETFL: i32 = 4
-priv const F_SETFD: i32 = 2
-
-priv fn nonblock_flag() -> i32 { if std.os.target() is .MacOs { 4 } else { 2048 } }
-
 pub fn Wake.open() -> Wake needs { Pipe } fails { std.os.Errno } {
-    let p = FdPair { rx: -1, tx: -1 }
-    let _ = Pipe.pipe(mut p)?
-    for fd in [p.rx, p.tx] {
-        let _ = Pipe.fcntl(fd, F_SETFL, nonblock_flag())?
-        let _ = Pipe.fcntl(fd, F_SETFD, 1)?
-    }
-    Wake { rx: p.rx, tx: p.tx }
+    let ends: [i32; 2] = [-1, -1]
+    let _ = Pipe.open(mut ends)?
+    Wake { rx: ends[0], tx: ends[1] }
 }
 
 /// One that wakes nobody, for tests.
@@ -54,6 +42,89 @@ pub fn Wake.drain(w: Wake) needs { Pipe } {
 pub fn Wake.close(w: Wake) needs { Pipe } {
     let _ = Pipe.close(w.rx) ?? 0
     let _ = Pipe.close(w.tx) ?? 0
+}
+
+/// The window as the system has it: one set of calls, answered by `host_mac.m` or
+/// `host_linux.c`. What a system does not have answers 0.
+pub extern service Window {
+    /// Before anything else: the name a Linux desktop knows the app by, its icon for a Dock that
+    /// has none, and the pipe to ring when something below changed.
+    fn begin(id: [u8], icon: [u8], wake: i32) -> u64 = "zlo_window_begin";
+    /// A line for the menu bar, before the window opens. Picking it is pressing its key.
+    fn menu(title: [u8], item: [u8], key: u32, mods: u32) -> u64 = "zlo_window_menu";
+    /// Once the window is there; again is fine.
+    fn dress(host: u64) -> u64 = "zlo_window_dress";
+    fn act(host: u64, op: u64) -> u64 = "zlo_window_act";
+    /// To the front, from the Dock or from behind; `token` is the desktop's leave, which Wayland
+    /// insists on and no other system asks for.
+    fn raise(host: u64, token: [u8]) -> u64 = "zlo_window_raise";
+    fn facts(host: u64) -> u64 = "zlo_window_facts";
+    /// Left, top, width and height, from the top left of the first screen; 0 in full screen.
+    fn frame(host: u64, mut out: [f32]) -> u64 = "zlo_window_frame";
+    /// Where a window left at `saved` opens again, as `ui.app.Point` and size have it.
+    fn opening(saved: [f32], mut out: [f32]) -> u64 = "zlo_window_opening";
+    /// Whether the system takes notifications from here; the first time it asks the person.
+    fn notes() -> u64 = "zlo_window_notes";
+    /// Shows one; another with its `tag` takes its place. `buttons` has their words, a line each.
+    fn note(tag: [u8], title: [u8], body: [u8], buttons: [u8]) -> u64 = "zlo_window_note";
+    /// The next press on one: its tag, a line break, and what was pressed. 0 when there is none.
+    fn pressed(mut out: [u8]) -> i64 = "zlo_window_pressed";
+}
+
+/// What `Window.act` does. An edge to resize by is `RESIZE` with 1 top, 2 bottom, 4 left, 8 right;
+/// `CURSOR` with the same shows the arrows for it.
+pub const MOVE: u64 = 1
+pub const MINIMISE: u64 = 2
+pub const MAXIMISE: u64 = 3
+/// A double click on the title bar: what the person chose for it in the system's settings.
+pub const TITLE_TWICE: u64 = 5
+pub const RESIZE: u64 = 0x100
+pub const CURSOR: u64 = 0x200
+
+/// What the system says about the window and its own look.
+@derive(Copy, Eq, Show)
+pub struct Facts {
+    /// The app draws the title bar, its three buttons and the edges.
+    pub framed: bool
+    pub maximised: bool
+    pub full_screen: bool
+    /// Dark or light, where the system tells.
+    pub dark: Option<bool>
+    pub reduced: bool
+}
+
+/// `host` 0 asks about the system alone.
+pub fn facts(host: u64) -> Facts needs { Window } {
+    let f = Window.facts(host)
+    Facts { framed: f & 1 != 0, maximised: f & 2 != 0, full_screen: f & 4 != 0, dark: if f & 8 != 0 { .Some(f & 16 != 0) } else { .None }, reduced: f & 32 != 0 }
+}
+
+/// A frame as `Window.frame` answers it.
+@derive(Copy, Eq, Show)
+pub struct Frame { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+
+pub fn frame(host: u64) -> Option<Frame> needs { Window } {
+    let out: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    if Window.frame(host, mut out) == 0 { return .None }
+    .Some(Frame { x: out[0], y: out[1], w: out[2], h: out[3] })
+}
+
+/// The next press on a notification: its tag, and "default" or the place of the button.
+pub fn pressed() -> Option<(str, str)> needs { Window } {
+    let out: Vec<u8> = Vec.from_fn(1024, { _ => 0u8 })
+    let n = Window.pressed(mut out)
+    if n <= 0 { return .None }
+    let said = std.text.from_utf8_lossy(out[0..n.to_u64()])
+    let halves = std.text.split_once(said, "\n") catch { std.NotFound { .. } => return .None }
+    .Some((halves.before.clone(), halves.after.clone()))
+}
+
+/// Where to open; `None` leaves it to the window manager.
+pub fn opening(saved: Option<Frame>) -> Option<Frame> needs { Window } {
+    let out: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    let found = if saved is .Some(f) { let was: [f32; 4] = [f.x, f.y, f.w, f.h]; Window.opening(was, mut out) } else { let none: Vec<f32> = []; Window.opening(none, mut out) }
+    if found == 0 { return .None }
+    .Some(Frame { x: out[0], y: out[1], w: out[2], h: out[3] })
 }
 
 /// A line of text from the window to a worker that already runs: the code a person pastes for a
@@ -88,15 +159,8 @@ pub fn Line.close(l: Line) needs { Pipe } {
     let _ = Pipe.close(l.tx) ?? 0
 }
 
-pub extern service LinuxWindow {
-    fn window_op(host: u64, op: u64) -> u64 = "blood_linux_window_op";
-    fn client_frame(on: u64) -> u64 = "blood_linux_client_frame";
-    fn app_id(id: [u8]) -> u64 = "blood_linux_app_id";
-    /// To the front; `token` is the desktop's leave, which Wayland insists on.
-    fn activate(host: u64, token: [u8]) -> u64 = "blood_linux_activate";
-}
-
-/// Pictures the window's host paints with a fragment shader of ZLO's own (`patches/0003-ui-shader-element.patch`;
+/// Pictures the window's host paints with a fragment shader of ZLO's own (`patches/0003-ui-shader-element.patch`,
+/// `0011-ui-mac-shader-element.patch`;
 /// `pkg/ui/ui_shader.h` there says what each call does and what a host needs to have them). A host without
 /// them answers 0.
 pub extern service Shader {

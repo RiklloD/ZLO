@@ -1,0 +1,21 @@
+#!/bin/bash
+# dev/metal-shader [--check]: makes assets/shaders/orrery.metal, the garden as Metal reads it, from
+# prelude.wgsl and orrery.wgsl, which stay the only text a person edits. Run it after changing either.
+# It needs naga 30 (cargo install naga-cli --version 30.0.1; or NAGA=/path/to/naga).
+#   --check   only says whether orrery.metal was made from the two files as they are now
+set -eu; cd "$(dirname "$0")/../assets/shaders"
+of="made from $(cat prelude.wgsl orrery.wgsl | cksum | tr ' ' '-')"
+if [ "${1:-}" = --check ]; then
+  head -2 orrery.metal | grep -qF "$of" && exit 0
+  echo "error: assets/shaders/orrery.metal is older than its WGSL: run dev/metal-shader" >&2; exit 1
+fi
+naga=${NAGA:-$(command -v naga || true)}
+[ -n "$naga" ] && "$naga" --version | grep -q '^30\.' || { echo "naga 30 is needed: cargo install naga-cli --version 30.0.1" >&2; exit 1; }
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+cat prelude.wgsl orrery.wgsl > "$tmp/scene.wgsl"
+"$naga" --metal-version 3.0 --compact "$tmp/scene.wgsl" "$tmp/scene.metal" >/dev/null
+# naga leaves the two bindings open; pkg/ui/ui_shader.h says where a Metal host puts them.
+sed -e 's/u_rune \[\[user(fake0)\]\]/u_rune [[buffer(0)]]/' -e 's/t_tex0_ \[\[user(fake0)\]\]/t_tex0_ [[texture(0)]]/' "$tmp/scene.metal" > "$tmp/bound.metal"
+! grep -q 'fake0' "$tmp/bound.metal" || { echo "a binding the host does not know:" >&2; grep fake0 "$tmp/bound.metal" >&2; exit 1; }
+{ echo "// The garden in Metal, by dev/metal-shader. Do not edit: change orrery.wgsl and run that."; echo "// $of"; cat "$tmp/bound.metal"; } > orrery.metal
+echo "assets/shaders/orrery.metal, $(wc -l < orrery.metal | tr -d ' ') lines"

@@ -1,0 +1,13 @@
+#!/bin/bash
+# dev/host-check: builds dev/host_check.m with the window code of macOS and runs it. macOS only; shows nothing.
+set -eu; cd "$(dirname "$0")/.."
+[ "$(uname)" = Darwin ] || { echo "dev/host-check is for macOS" >&2; exit 2; }
+ui=vendor/blood/pkg/ui; out=build/host-check; mkdir -p "$out"
+# Blood's own files take a while and change only with the patches.
+for f in shell_mac metal_mac a11y_mac; do
+  [ "$out/$f.o" -nt "$ui/mac/$f.m" ] || clang -std=c23 -fobjc-arc -O1 -w -I"$ui" -I"$ui/mac" -c "$ui/mac/$f.m" -o "$out/$f.o" &
+done
+wait
+frameworks=$(printf -- '-framework %s ' AppKit UserNotifications Metal QuartzCore CoreText CoreGraphics ImageIO UniformTypeIdentifiers Carbon CoreVideo IOSurface)
+clang -std=gnu23 -fobjc-arc -g -Wall -Wextra -I"$ui" -I"$ui/mac" -Ihost dev/host_check.m host/host_mac.m host/notes_mac.m host/host_common.c "$out"/*.o $frameworks -o "$out/run"
+perl -e 'alarm shift; exec @ARGV' 60 "$out/run"

@@ -1,102 +1,85 @@
 /// Device tokens, one per saved computer. On Linux they live in one JSON file only
 /// this person can read (`~/.config/ZLO/device-tokens.json`, mode 0600), next to
 /// `environments.json`, and the Rust app reads and writes the same file: both take
-/// the same lock, so neither drops the other's change. On macOS they are in the login
-/// Keychain, as the Rust app's: service `ZLO`, account the computer's id. This client
-/// reaches it through `/usr/bin/security`, and macOS asks the person once for each token
-/// another program saved.
+/// the same lock, so neither drops the other's change. On macOS they are items of the
+/// login Keychain under a name of this app's own (`keychain_mac.c`): the Rust app's are
+/// the Rust app's, and macOS would ask the person before letting another program read them.
 ///
-/// Calls block: run them off the UI thread. Tests use `std.sys.MemFs`.
+/// Calls block, and on macOS may wait for the person's answer: run them off the UI
+/// thread. Tests use a file (`Keychain.file`) and `std.sys.MemFs`.
 namespace zlo.client.keychain
 
-/// Keychain service name of ZLO's device tokens.
-pub const SERVICE: str = "ZLO"
+/// Keychain service name of this app's device tokens.
+pub const SERVICE: str = "ZLO Blood"
 /// Read and write for the owner only (0600).
 priv const OWNER_ONLY: u32 = 384
 /// The permission bits of everyone else (0077).
 priv const OTHERS: u16 = 63
 
-/// The system's own program for the Keychain, and what it answers for an item that is not
-/// there: the low byte of `errSecItemNotFound`.
-priv const SECURITY: str = "/usr/bin/security"
-priv const ABSENT: u8 = 44
-
-/// Where the tokens are kept: the Keychain through `tool`, or the file at `path` when
-/// `tool` is empty.
-pub struct Keychain { pub path: str, pub tool: str = "" }
-
-/// The store in the settings folder `zlo.client.environments.config_dir` found.
-pub fn Keychain.at(config_dir: str) -> Keychain {
-    Keychain { path: std.path.join(config_dir, "ZLO/device-tokens.json"), tool: if std.os.target() is .MacOs { SECURITY.clone() } else { "" } }
+/// The calls of `keychain_mac.c`. Below zero is the system's own status.
+pub shareable extern service Login {
+    fn get(service: [u8], account: [u8], mut out: [u8]) -> i64 = "zlo_keychain_get";
+    fn set(service: [u8], account: [u8], secret: [u8]) -> i64 = "zlo_keychain_set";
+    fn delete(service: [u8], account: [u8]) -> i64 = "zlo_keychain_delete";
+    fn words(status: i64, mut out: [u8]) -> i64 = "zlo_keychain_words";
 }
+
+/// `errSecItemNotFound`.
+priv const NOT_FOUND: i64 = -25300
+/// A device token is far shorter.
+priv const LONGEST: u64 = 8192
+
+/// Where the tokens are kept: in the file `path`, or in the login Keychain under `service`.
+pub struct Keychain { pub path: str = "", pub service: str = "" }
+
+/// The store of this system; `config_dir` is the settings folder
+/// `zlo.client.environments.config_dir` found.
+pub fn Keychain.at(config_dir: str) -> Keychain {
+    if std.os.macos() { Keychain { service: SERVICE.clone() } } else { Keychain.file(config_dir) }
+}
+
+/// A file whatever the system.
+pub fn Keychain.file(config_dir: str) -> Keychain { Keychain { path: std.path.join(config_dir, "ZLO/device-tokens.json") } }
 
 priv fn trouble(why: str) -> zlo.client.Failure { zlo.client.Failure.config("Keychain: $why") }
 
+priv fn blank(n: u64) -> Vec<u8> { Vec.from_fn(n, { _ => 0u8 }) }
+
+priv fn refused(status: i64) -> zlo.client.Failure needs { Login } {
+    let out = blank(256)
+    let n = Login.words(status, mut out)
+    trouble(std.text.from_utf8_lossy(out[0..std.num.max<i64>(n, 0).to_u64()]))
+}
+
 /// The token saved for a computer; nothing when there is none.
 pub fn Keychain.get(k: Keychain, environment_id: str) -> Option<zlo.client.Token>
-    needs { std.sys.Fs, std.sys.Process } fails { zlo.client.Failure } {
-    let raw = if k.tool.is_empty() { read(k.path)?.lookup(environment_id) } else { find(k.tool, environment_id)? }
-    let .Some(text) = raw else { return .None }
-    .Some(zlo.client.Token.new(text)?)
+    needs { std.sys.Fs, Login } fails { zlo.client.Failure } {
+    if k.service.is_empty() {
+        let raw = read(k.path)?.lookup(environment_id) ?? return .None
+        return .Some(zlo.client.Token.new(raw)?)
+    }
+    let out = blank(LONGEST)
+    let n = Login.get(std.bytes.of_str(k.service), std.bytes.of_str(environment_id), mut out)
+    if n == NOT_FOUND { return .None }
+    if n < 0 { fail refused(n) }
+    // What is there is not repeated: it is a secret, whatever it looks like.
+    out.truncate(n.to_u64())
+    let raw = std.text.from_utf8(out) catch { std.Malformed { .. } => fail trouble("saved token is not text") }
+    .Some(zlo.client.Token.new(raw)?)
 }
 
 pub fn Keychain.set(k: Keychain, environment_id: str, token: zlo.client.Token)
-    needs { std.sys.Fs, std.sys.Process } fails { zlo.client.Failure } {
-    if !k.tool.is_empty() { keep(k.tool, environment_id, token)?; return }
-    update(k.path, { mut all => all.insert(environment_id.clone(), token.expose().to_owned()) })?
+    needs { std.sys.Fs, Login } fails { zlo.client.Failure } {
+    if k.service.is_empty() { return update(k.path, { mut all => all.insert(environment_id.clone(), token.expose().to_owned()) })? }
+    let n = Login.set(std.bytes.of_str(k.service), std.bytes.of_str(environment_id), std.bytes.of_str(token.expose()))
+    if n < 0 { fail refused(n) }
 }
 
 /// Deleting a missing token is fine.
-pub fn Keychain.delete(k: Keychain, environment_id: str) needs { std.sys.Fs, std.sys.Process } fails { zlo.client.Failure } {
-    if !k.tool.is_empty() {
-        let out = ask(k.tool, ["delete-generic-password", "-s", SERVICE.clone(), "-a", environment_id.clone()])?
-        if !(out.status is .Code { code: 0 | ABSENT }) { fail trouble(refusal(out)) }
-        return
-    }
-    update(k.path, { mut all => let _ = all.shift_remove(environment_id) })?
-}
-
-// ── the login Keychain ───────────────────────────────────────────────────
-
-/// Why the tool said no; what it printed first is never repeated, as it may be a token.
-priv fn refusal(out: std.sys.Output) -> str {
-    let why = out.stderr.trim()
-    if why.is_empty() { "macOS refused" } else { why.clone() }
-}
-
-priv fn ask(tool: str, args: [str]) -> std.sys.Output needs { std.sys.Process } fails { zlo.client.Failure } {
-    let cmd = std.sys.command(tool)
-    for a in args { std.sys.arg(mut cmd, a.clone()) }
-    std.sys.Process.run_status(cmd) catch { std.sys.IoError { kind, .. } => fail trouble(kind.message()) }
-}
-
-priv fn find(tool: str, id: str) -> Option<str> needs { std.sys.Process } fails { zlo.client.Failure } {
-    let out = ask(tool, ["find-generic-password", "-s", SERVICE.clone(), "-a", id.clone(), "-w"])?
-    if out.status is .Code { code: ABSENT } { return .None }
-    if !(out.status is .Code { code: 0 }) { fail trouble(refusal(out)) }
-    .Some(out.stdout.trim().clone())
-}
-
-/// Whether `text` means itself in a command given to `security -i`.
-priv fn is_plain(text: str) -> bool {
-    if text.is_empty() { return false }
-    for b in std.bytes.of_str(text) {
-        if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '-' || b == '_' || b == '.' || b == '=' || b == '+' || b == '/' || b == '~' || b == ':') { return false }
-    }
-    true
-}
-
-/// Saves a token. It goes to the tool's standard input, never on a command line, where any
-/// program of the person could read it; the tool says nothing of value there, so what was
-/// saved is read back.
-priv fn keep(tool: str, id: str, token: zlo.client.Token) needs { std.sys.Process } fails { zlo.client.Failure } {
-    if !is_plain(id) || !is_plain(token.expose()) || id.starts_with("-") { fail trouble("this token cannot be saved") }
-    let cmd = std.sys.command(tool)
-    std.sys.arg(mut cmd, "-i")
-    let child = std.sys.spawn_stdin(cmd) catch { std.sys.IoError { kind, .. } => fail trouble(kind.message()) }
-    let wrote = try { child.write_all(std.bytes.of_str("add-generic-password -U -s $SERVICE -a $id -w ${token.expose()}\n"))?; true } catch { std.sys.IoError { .. } => false }
-    let out = std.sys.PipeChild.close(move child) catch { std.sys.IoError { kind, .. } => fail trouble(kind.message()) }
-    if !wrote || !(find(tool, id)? is .Some(kept) && kept == token.expose()) { fail trouble(refusal(out)) }
+pub fn Keychain.delete(k: Keychain, environment_id: str) needs { std.sys.Fs, Login } fails { zlo.client.Failure } {
+    if k.service.is_empty() { return update(k.path, { mut all => let _ = all.shift_remove(environment_id) })? }
+    let n = Login.delete(std.bytes.of_str(k.service), std.bytes.of_str(environment_id))
+    if n < 0 && n != NOT_FOUND { fail refused(n) }
 }
 
 // ── the file ─────────────────────────────────────────────────────────────

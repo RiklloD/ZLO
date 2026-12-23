@@ -11,12 +11,12 @@ priv const TIP_AFTER_NS: u64 = 500_000_000
 /// Runs the app in one window until it closes. Answers the exit code. `door` is where later
 /// launches of the app knock.
 pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>, move door: Option<std.os.Fd>) -> u8
-    needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs, zlo.host.Pipe, zlo.host.LinuxWindow, zlo.host.Shader, std.sys.Process, std.sys.Signals, std.sys.Unix, std.sys.Stdio } fails { std.os.Errno } {
+    needs { ui.WindowHost, zlo.client.Wire, zlo.client.keychain.Login, std.sys.Env, std.sys.Fs, zlo.host.Pipe, zlo.host.Window, zlo.host.Shader, std.sys.Process, std.sys.Signals, std.sys.Unix, std.sys.Stdio } fails { std.os.Errno } {
     defer shut(move door)
     // The connection to the engine in use; a try to connect finds it anew (`Act.Discover`), a
     // move to another computer brings its own (`Act.Use`).
     let client: Option<zlo.client.Client> = .None
-    let r = if shot is .Some(_) { ui.app.Runner.open_headless<u8, zlo.Msg>(.Scale1x) } else { ui.app.Runner.open<u8, zlo.Msg>() }
+    let r = if shot is .Some(k) { ui.app.Runner.open_headless<u8, zlo.Msg>(if k.retina { .Retina2x } else { .Scale1x }) } else { ui.app.Runner.open<u8, zlo.Msg>() }
     defer r.close()
     for (face, file) in zlo.kit.FACES { r.font(face, std.path.join(assets, file)) }
     let lanes = Vec.new_linear<std.sync.Channel<zlo.Msg>>()
@@ -30,6 +30,11 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>, move door: Option<
     defer std.sync.Channel.close_drain(move orders) { move o => zlo.crew.Order.drop(move o) }
     let wake = zlo.host.Wake.open()?
     defer wake.close()
+    // A picture has a window of its own that no system knows.
+    let shown = shot is .None
+    // A name of its own, so a Linux desktop never mistakes it for the Rune app beside it.
+    if shown { let _ = zlo.host.Window.begin(std.bytes.of_str("zlo-blood"), std.bytes.of_str(std.path.join(assets, "icon.png")), wake.tx); zlo.menubar.fill() }
+    if shown && !s.fixture { let _ = zlo.host.Window.notes() }
     let doors = Doors { launches: if door is .Some(d) { d.borrow().raw_fd() } else { -1 } }
     // Before the workers start: they inherit that the signal is held back.
     let term: Option<std.sys.SignalWatcher> = if s.fixture { .None } else { try { .Some(std.sys.Signals.open([.Term])?) } catch { std.sys.IoError { .. } => .None } }
@@ -49,16 +54,20 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>, move door: Option<
         let out: Vec<u64> = [0 for _ in 0..zlo.crew.LANES]
         let turns: u64 = 0
         let quit = false
+        let script = zlo.drive.Script { steps: if shot is .Some(k) { k.steps } else { [] } }
         // The wait for the engine and the timers count from now. The runner's own clock stands at
         // zero until its first turn.
         tick(mut s, ui.WindowHost.now_ns())
+        // The first turn is due at once, whether or not the system has anything to say yet.
+        r.wake_now()
         if !s.fixture { zlo.log.note(mut s, "opened"); zlo.on(mut s, .General(.Started)); zlo.on(mut s, .Link(.Try)) }
         while !quit && r.next(mut s,
-            { s, mut sh => declare(s, mut sh, wake, doors) },
+            { s, mut sh => declare(s, mut sh, wake, doors, shown) },
             { _id, s, mut v => zlo.frame.draw(s, mut v) },
             { mut s, move msg, mut c => if zlo.quiet.by_hand(msg) { zlo.quiet.touched(mut s) }; step(mut s, move msg, mut c) }) {
             wake.drain()
             tick(mut s, r.now_ns())
+            if shown { look_around(mut r, mut s) }
             while done.try_recv() is .Ok(l) { out[l] = out[l].saturating_sub(1) }
             while lanes[0].try_recv() is .Ok(m) {
                 let _ = r.send(mut s, 0, move m, { mut s, move msg, mut c => step(mut s, move msg, mut c) })
@@ -98,7 +107,7 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>, move door: Option<
                     other => perform(mut r, mut s, move other)
                 }
             } }
-            if s.window.ask { s.window.ask = false; measure(mut r, mut s) }
+            if s.window.ask { s.window.ask = false; if shown { measure(mut r, mut s) } }
             rest(mut r, mut s)
             settle(mut r, mut s)
             garden(mut r, mut s)
@@ -128,16 +137,24 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>, move door: Option<
             turns += 1
             if shot is .Some(k) {
                 r.wake_now()
-                if turns >= k.turns && !s.general.wall.painting {
-                    let ok = false
-                    let _ = r.with_window(0) { mut w => ok = w.screenshot(k.path) }
-                    if !ok { code = 1 }
+                // A wallpaper that was just painted is on the screen a few turns later.
+                if s.general.wall.painting { turns = std.num.min<u64>(turns, k.turns.saturating_sub(5)) }
+                let over = turns >= k.turns
+                if k.driven {
+                    // Nothing else slows this loop down.
+                    std.tasks.sleep(std.time.millis(4)) ?? ()
+                    if script.turn(r.window_handle(0), r.now_ns()) is .Some(path) { let _ = picture(mut r, path) }
+                    over = script.done()
+                }
+                if over {
+                    if !picture(mut r, k.path) { code = 1 }
                     quit = true
                 }
             }
         }
         for l in live { l.stop.cancel() }
         zlo.engine.leave(s)
+        zlo.stand.save(s)
         orders.close()
         crew.drain_with { move t => std.tasks.Task.join_ok(move t) }
     }
@@ -147,6 +164,12 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>, move door: Option<
 }
 
 pub fn shut(move door: Option<std.os.Fd>) needs { std.sys.Fs } { if move door is .Some(d) { std.sys.Fs.close_quiet(move d) } }
+
+priv fn picture(mut r: ui.app.Runner<u8, zlo.Msg>, path: str) -> bool needs { ui.WindowHost } {
+    let ok = false
+    let _ = r.with_window(0) { mut w => ok = w.screenshot(path) }
+    ok
+}
 
 /// A job that can be ended by its name.
 priv linear struct Live { key: str, stop: std.tasks.CancelSource, tied: bool }
@@ -197,17 +220,18 @@ fn step(mut s: zlo.State, move msg: zlo.Msg, mut c: ui.Cmds<zlo.Msg>) {
     if s.focus is .Some(id) { c.focus(id); s.focus = .None }
 }
 
-/// A picture to take once the window has settled.
-pub struct Shot { pub path: str, pub turns: u64 = 30 }
+/// A picture to take once the window has settled, or when the steps of a `driven` app are through.
+pub struct Shot { pub path: str, pub turns: u64 = 30, pub retina: bool = false, pub driven: bool = false, pub steps: Vec<zlo.drive.Step> = [] }
 
-fn declare(s: zlo.State, mut sh: ui.app.Shell<u8, zlo.Msg>, wake: zlo.host.Wake, doors: Doors) {
+/// A window that is not `shown`, a picture, counts as the one in front.
+fn declare(s: zlo.State, mut sh: ui.app.Shell<u8, zlo.Msg>, wake: zlo.host.Wake, doors: Doors, shown: bool) {
     sh.window_with(0, "ZLO", ui.app.WindowSpec {
-        kind: .Standard { initial_size: ui.app.Size.new(s.window.w, s.window.h), min: .Some(ui.app.Size.new(720.0, 480.0)) }
+        kind: .Standard { initial_size: ui.app.Size.new(s.window.w, s.window.h), initial_origin: s.window.at, min: .Some(ui.app.Size.new(720.0, 480.0)) }
         theme: if s.l.p.light { .Light } else { .Dark }
         motion: if s.l.reduced { .Reduced } else { .Full }
         capacity: 4096
     })
-    sh.on_change { info => .Window { w: info.w, h: info.h, scale: info.scale, active: info.focused } }
+    sh.on_change { info => .Window { w: info.w, h: info.h, scale: info.scale, active: info.focused || !shown } }
     sh.fd(wake.rx, .Wake)
     if doors.launches >= 0 { sh.fd(doors.launches, .Engine(.Knock)) }
     if doors.signals >= 0 { sh.fd(doors.signals, .Engine(.Terminate)) }
@@ -229,8 +253,24 @@ fn tick(mut s: zlo.State, now_ns: u64) needs { std.sys.Clock, std.sys.Fs, std.sy
     }
 }
 
+/// Hears what the system says of the window and of its own look, on a system that says it (one that
+/// has something to dress). It rings the pipe when that changes.
+fn look_around(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) needs { zlo.host.Window } {
+    let host = r.window_handle(0)
+    if host == 0 || zlo.host.Window.dress(host) == 0 { return }
+    let f = zlo.host.facts(host)
+    let was_full = s.window.full_screen
+    s.window.full_screen = f.full_screen
+    zlo.stand.seen(mut s, zlo.host.frame(host))
+    if s.follow_system(f) || was_full != f.full_screen { r.invalidate(0) }
+    while zlo.host.pressed() is .Some(p) {
+        zlo.on(mut s, .Notices(.Alerts(.System(.Pressed { tag: p.0, action: p.1 }))))
+        r.invalidate(0)
+    }
+}
+
 /// Notes which control the pointer rests on, so its tooltip can follow after a pause.
-fn rest(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) needs { ui.WindowHost, zlo.host.LinuxWindow } {
+fn rest(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) needs { ui.WindowHost, zlo.host.Window } {
     let host = r.window_handle(0)
     let .Some(ix) = r.find_slot(0) else { return }
     let .Some(lw) = r.take_slot(ix) else { return }
@@ -241,7 +281,7 @@ fn rest(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) needs { ui.WindowHo
     let look = if held { s.window.cursor } else { zlo.mission.stage.cursor(s, id) ?? pointer(lw.session.scene, id) }
     if look != s.window.cursor {
         s.window.cursor = look
-        let _ = if look >= 0x200 { zlo.host.LinuxWindow.window_op(host, look) } else { ui.WindowHost.set_cursor(host, look.to_u32()) }
+        let _ = if look >= zlo.host.CURSOR { zlo.host.Window.act(host, look) } else { ui.WindowHost.set_cursor(host, look.to_u32()) }
     }
     if id == s.resting.id { return }
     zlo.quiet.touched(mut s)
@@ -253,8 +293,8 @@ fn rest(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) needs { ui.WindowHo
 }
 
 /// Whether the window fills the screen is asked for when its size or focus changed.
-fn measure(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) needs { zlo.host.LinuxWindow } {
-    let full = zlo.host.LinuxWindow.window_op(r.window_handle(0), 4) == 1
+fn measure(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) needs { zlo.host.Window } {
+    let full = zlo.host.facts(r.window_handle(0)).maximised
     if full != s.window.maximised { r.invalidate(0) }
     zlo.on(mut s, .Filled { full })
 }
@@ -263,7 +303,7 @@ fn measure(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) needs { zlo.host
 /// field, arrows on the edges that drag. Numbers of `ui.WindowHost.set_cursor`.
 fn pointer(scene: ui.Scene<zlo.Msg>, id: ui.Id) -> u64 {
     if id.is_none() { return 0 }
-    if zlo.frame.edge_at(id) is .Some(edge) { return 0x200 | edge.to_u64() }
+    if zlo.frame.edge_at(id) is .Some(edge) { return zlo.host.CURSOR | edge.to_u64() }
     if ui.authority.lookup(scene.latch.routes(), id.bits) is .Some(p) { if ui.authority.field_route(scene.latch.routes(), p) is .Some(_) { return 2 } }
     let .Some(node) = scene.slab.v.decl.find(id) else { return 0 }
     // What only listens for the pointer is no button, unless it is one as well.
@@ -372,7 +412,7 @@ fn glide(mut s: zlo.State, r: zlo.Reveal, it: Option<ui.Rect>, page: Option<ui.R
     .Some(r.from + (r.to - r.from) * (1.0 - left * left * left) - at)
 }
 
-fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Act) needs { ui.WindowHost, zlo.host.LinuxWindow, std.sys.Process } {
+fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Act) needs { ui.WindowHost, zlo.host.Window } {
     let host = r.window_handle(0)
     match move act {
         .Copy { text } => { let _ = ui.engine.host_clipboard_write(host, text) }
@@ -386,11 +426,13 @@ fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Ac
             .Err(why) => { zlo.opening.refused(mut s, "The link", why); r.invalidate(0) }
         }
         .OpenFile { path } => s.run("", .Link(.OpenFile { path }))
-        .Raise { token } => { let _ = zlo.host.LinuxWindow.activate(host, std.bytes.of_str(token)) }
-        .Minimise => { let _ = zlo.host.LinuxWindow.window_op(host, 2) }
-        .ToggleMaximise => { let _ = zlo.host.LinuxWindow.window_op(host, 3) }
-        .MoveWindow => { let _ = zlo.host.LinuxWindow.window_op(host, 1) }
-        .ResizeWindow { edge } => { let _ = zlo.host.LinuxWindow.window_op(host, 0x100 | edge.to_u64()) }
+        .Raise { token } => { let _ = zlo.host.Window.raise(host, std.bytes.of_str(token)) }
+        .Notify { tag, title, body, buttons } => { let _ = zlo.host.Window.note(std.bytes.of_str(tag), std.bytes.of_str(title), std.bytes.of_str(body), std.bytes.of_str(buttons)) }
+        .Minimise => { let _ = zlo.host.Window.act(host, zlo.host.MINIMISE) }
+        .ToggleMaximise => { let _ = zlo.host.Window.act(host, zlo.host.MAXIMISE) }
+        .TitleTwice => { let _ = zlo.host.Window.act(host, zlo.host.TITLE_TWICE) }
+        .MoveWindow => { let _ = zlo.host.Window.act(host, zlo.host.MOVE) }
+        .ResizeWindow { edge } => { let _ = zlo.host.Window.act(host, zlo.host.RESIZE | edge.to_u64()) }
         .Upload { key, picture } => {
             let id = ui.ImageId.none()
             let _ = r.with_window(0) { mut w => id = w.upload_image(picture.rgba, picture.w, picture.h) }

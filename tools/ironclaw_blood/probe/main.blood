@@ -46,6 +46,24 @@ fn fetch(url: str) needs { zlo.client.Wire, std.sys.Stdio } fails { http.ClientE
     say("${stream.status()} ${body.len()} bytes sum $sum")
 }
 
+fn kept(k: zlo.client.keychain.Keychain, id: str) -> str needs { std.sys.Fs, zlo.client.keychain.Login } fails { zlo.client.Failure } {
+    if k.get(id)? is .Some(t) { t.expose().to_owned() } else { "nothing" }
+}
+
+/// `--keychain SERVICE`: keeps, reads, replaces and deletes one made-up token in this system's own
+/// store, under a name nothing else uses. For `dev/keychain-check`.
+fn tokens(service: str) needs { std.sys.Fs, std.sys.Stdio, zlo.client.keychain.Login } fails { zlo.client.Failure } {
+    let k = zlo.client.keychain.Keychain { service: service.clone() }
+    say("before: ${kept(k, "check")?}")
+    k.set("check", zlo.client.Token.new("icd_first")?)?
+    say("kept: ${kept(k, "check")?}, another: ${kept(k, "other")?}")
+    k.set("check", zlo.client.Token.new("icd_second")?)?
+    say("replaced: ${kept(k, "check")?}")
+    k.delete("check")?
+    k.delete("check")?
+    say("deleted: ${kept(k, "check")?}")
+}
+
 /// The gateway at `url` whose data folder is `home`.
 fn at(home: str, url: str) -> zlo.client.Client needs { std.sys.Fs } fails { zlo.client.Failure } {
     let token = zlo.client.Token.new((std.sys.Fs.read_text(std.path.join(home, "webui-token")) ?? "").trim())?
@@ -62,10 +80,13 @@ fn carry(a: [str]) needs { zlo.client.Wire, std.sys.Fs, std.sys.Stdio } fails { 
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, zlo.tls.Native, zlo.tls.System } {
+    provide { std.sys.Host, zlo.client.keychain.Login, std.tasks.PoolTasks, http.DnsLookup, zlo.tls.Native, zlo.tls.System } {
         let args = std.os.args()
         if args.len() > 1 && args[0] == "--get" {
             return try { fetch(args[1])?; 0 } catch { e => { std.sys.Stdio.eprintln("${std.text.show(e)}"); 1 } }
+        }
+        if args.len() > 1 && args[0] == "--keychain" {
+            return try { tokens(args[1])?; 0 } catch { zlo.client.Failure { message, .. } => { std.sys.Stdio.eprintln(message); 1 } }
         }
         if args.len() > 5 && args[0] == "--move" {
             return try { carry(args)?; 0 } catch { zlo.client.Failure { message, .. } => { std.sys.Stdio.eprintln(message); 1 } }

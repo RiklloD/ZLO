@@ -33,7 +33,7 @@ repository root, then the Rust file you are porting, whole.
 |---|---|---|---|
 | `client/` | `zlo.client` | The gateway client: discovery, calls, event streams, wire types, the transcript reducer. Nothing about windows. | `http`, `toml`, `std` |
 | `kit/` | `zlo.kit` | The design system: palette, type, icons, controls, rich text, Markdown. Nothing about ZLO's data. | `ui` |
-| `host/` | `zlo.host` | The few native calls ZLO makes itself (FFI). | `ui` |
+| `host/` | `zlo.host` | The few native calls ZLO makes itself (FFI): one window service, `Window`, answered by `host_linux.c` or `host_mac.m`. | `ui` |
 | `tls/` | `zlo.tls` | `http.Tls` over the system's own TLS library (a small C shim), for computers reached by https. `dev/tls-check` proves what it refuses. | `http` |
 | `app/` | `zlo` | State, messages, screens, the window and the job crew. | all of the above |
 | `gallery/` | `zlo.gallery` | Every control in one window, to check by eye (`--snap OUT.png`, `--page text`). | `zlo.kit` |
@@ -145,6 +145,13 @@ Fill it; you rarely need to touch a shared file. An area has:
 - Nothing wakes the app on a standing timer. Ask for one wake at the next deadline.
 - Nothing decorative may move a layout: loops are strokes with a `Drift` (`kit/loops.blood`).
 
+- **Systems.** What differs between Linux and macOS goes behind `zlo.host` or an `if std.os.macos()` in one place,
+  never into an area. `s.window.framed` says whether the app draws the window's frame. A new shortcut that the
+  Rune app lists in its View menu also gets a line in `app/frame/menubar.blood`, which is its place in the macOS
+  menu bar: picking the line presses the key.
+- **Tokens.** `zlo.client.keychain` needs `zlo.client.keychain.Login`; jobs have it through `zlo.crew.Hands`, a test
+  gives it with `provide { .., zlo.client.keychain.Login }` and uses `Keychain.file(dir)`, never `Keychain.at`.
+
 ### Looking at your work
 
 ```sh
@@ -153,6 +160,11 @@ dev/snap memory                            # a picture of scene `memory`, beside
 dev/live /tmp/x.png 0 -- sleep:.8 click:150,220 type:hi key:Return shot:/tmp/y.png
 build/zlo --thread ID                      # one conversation fills the window, to work on the chat by itself
 ```
+
+On macOS both work without a window: `dev/snap` compares at two pixels a point with pictures in
+`~/.cache/zlo-blood-mac/ref/rune`, `dev/live` drives the app off-screen (`zlo --drive`) against
+`dev/mac-backend start N`. `dev/host-check` proves the window code, `dev/window-check` opens the real window, and only
+when nobody has touched the Mac for ten minutes.
 
 Scenes live in `app/scenes/` (one file per area, called from `scenes.blood`) and carry the Rune app's
 scene names and the same made-up data (`app/src/**/fixtures.rs`), so the two pictures can be laid side by
@@ -209,6 +221,21 @@ when you have driven it live against an isolated backend. Say what does not matc
 - Links go out through `.OpenUrl` (`zlo.opening` lets only web pages and mail pass) and files through `.OpenFile`,
   which says when nothing opened them. A path another computer's engine names is not on this one: have the gateway
   hand the file over.
+- A C function with a variable list of arguments (`fcntl`, `open`, `ioctl`, `printf`) must not be declared as an
+  `extern service`: Apple silicon passes those arguments elsewhere, and the call reads rubbish without failing.
+  Wrap it in C (`host/host_common.c`).
+- An `extern service`'s symbols must link on every system: give each system a C file that answers them.
+- A service cannot be provided inside an ordinary function, only at a root (`main`, a test) or carried in `needs`.
+- `if x is .Some(mut y)` does not exist; a field's default must be a constant (`const A: bool = if std.os.macos() ..` is).
+- Blood keeps packages under `XDG_CACHE_HOME` and objects under `BLOOD_CACHE_DIR`; set both to move its cache.
+- `assets/shaders/orrery.metal` is made from `orrery.wgsl` and `prelude.wgsl`: after changing either run
+  `dev/metal-shader` (needs naga 30); `check.sh` says when it was forgotten.
+- A wash on the garden must let the sand through (`Wash.through`); `Wash.on` is for ground of one colour.
+- An off-screen window on macOS reports no focus and no events: the loop counts it as the one in front, and asks for
+  its first turn itself (`r.wake_now()`), or it waits two seconds.
+- `dev/parity` works on macOS too (Pillow instead of ImageMagick; the Rune pictures at 2x in
+  `~/.cache/zlo-blood-mac/ref/rune`). Run it after a change to the Mac host: it found lines of text that no test missed.
+- Scripts run under bash 3.2 and BSD tools on macOS: `sed -i.bak`, no `timeout`, no `sha256sum`.
 - `ui`: `describe` and `on_click` apply to the node declared last, not to the container just closed; `describe` on
   a text field replaces its text for the toolkit and scrambles fast typing. A one-shot timer declared again with
   the same name and deadline never fires. Negative `ui.Insets` do nothing. Transparent fills blend linearly: put

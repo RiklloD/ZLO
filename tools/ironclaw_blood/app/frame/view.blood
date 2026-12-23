@@ -79,12 +79,13 @@ priv fn sidebar(s: zlo.State, mut v: ui.View<zlo.Msg>) {
 }
 
 /// Makes the container just closed a handle for moving the window; a double click fills the
-/// screen. The move begins once the pointer travels: a window manager that is handed the window
-/// on the press keeps the second press of a double click for itself.
+/// screen, or does what else the person chose for it. The move begins once the pointer travels: a
+/// window manager that is handed the window on the press keeps the second press of a double click
+/// for itself.
 pub fn grab(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let from = s.frame.grabbed
     v.on_input { move e => match e.kind {
-        .Down { button: .Left, clicks } => .Send(.Frame(if clicks >= 2 { .ToggleMaximise } else { .Grab { at: .Some((e.x, e.y)) } }))
+        .Down { button: .Left, clicks } => .Send(.Frame(if clicks >= 2 { .TitleTwice } else { .Grab { at: .Some((e.x, e.y)) } }))
         .Move => if from is .Some(p) && std.f32.abs(e.x - p.0) + std.f32.abs(e.y - p.1) > 3.0 { .Send(.Frame(.Drag)) } else { .Pass }
         .Up { .. } | .Cancel => if from is .Some(_) { .Send(.Frame(.Grab { at: .None })) } else { .Pass }
         _ => .Pass
