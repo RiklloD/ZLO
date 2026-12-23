@@ -74,19 +74,12 @@ fn said(s: zlo.State, mut v: ui.View<zlo.Msg>, sign: zlo.mission.sky.Sign, x: zl
 fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, sign: zlo.mission.sky.Sign, x: zlo.mission.desk.going.Thing) {
     let spoken = if x.said is .Some(w) { "${x.title}, ${x.profile}, $w" } else { "${x.title}, ${x.profile}" }
     let thread = match x.id { .Task(id) => id.clone(), .Project(id) => id.clone(), _ => "" }
-    let whose = x.profile_id.clone()
-    let here = s.mission.hover == .Some(zlo.mission.model.NodeId.Profile(whose.clone()))
     v.col("mc-now-${x.id.key()}", ui.Box { style: v.style(s.l.listed(ui.Style {})), h: .Hug }) { mut v =>
-        zlo.mission.desk.parts.pressed(s, mut v, "row", zlo.mission.desk.parts.Press { spoken, send: msg(.Go { id: x.id.clone(), ask: x.ask.clone() }), lit: zlo.mission.desk.parts.is_open(s, thread) }) { mut v =>
+        zlo.mission.desk.parts.pressed(s, mut v, "row", zlo.mission.desk.parts.Press { spoken, send: msg(.Go { id: x.id.clone(), ask: x.ask.clone() }), lit: zlo.mission.desk.parts.is_open(s, thread), at: .Some(x.profile_id.clone()) }) { mut v =>
             zlo.mission.desk.parts.planet(s, mut v, x.profile_id, BALL)
             zlo.mission.desk.parts.said(mut v) { mut v => said(s, mut v, sign, x) }
         }
     }
-    v.on_input { move e => match e.kind {
-        .Move => if here { .Pass } else { .Send(msg(.Over { profile_id: whose.clone(), inside: true })) }
-        .Leave => .Send(msg(.Over { profile_id: whose.clone(), inside: false }))
-        _ => .Pass
-    } }
 }
 
 /// The new projects that wait for their computer.

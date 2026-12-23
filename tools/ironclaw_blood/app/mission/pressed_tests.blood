@@ -170,3 +170,23 @@ test "the garden does not take the keys a field was given and has not got yet" {
         assert w.focused() == zlo.mission.stage.viewport()
     }
 }
+
+test "a row of the bar lights the planet its work is at" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.mission.driving.garden(zlo.scenes.data.day())
+        s.frame.sidebar_open = true
+        let w = zlo.hand.window(mut s)
+        defer w.close()
+        let id = zlo.hand.find(w, ["mc-now-mc-t-club-mobile", "row", "hit"])
+        let r = w.rect_of(id) ?? ui.Rect.zero()
+        let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5)
+        // One quick move from the garden to the row, and back.
+        zlo.hand.act(mut s, mut w, [.Move { x: 868.0, y: 500.0 }, .Move { x, y }])
+        assert s.mission.hover == .Some(zlo.mission.model.NodeId.Profile("club"))
+        zlo.hand.act(mut s, mut w, [.Move { x: 868.0, y: 500.0 }])
+        assert s.mission.hover != .Some(zlo.mission.model.NodeId.Profile("club"))
+        // Its check mark is of the row.
+        zlo.hand.act(mut s, mut w, [.Move { x, y }, .Move { x: r.x + r.w - 14.0, y: r.y + 14.0 }])
+        assert s.mission.hover == .Some(zlo.mission.model.NodeId.Profile("club"))
+    }
+}
