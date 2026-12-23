@@ -145,7 +145,7 @@ fn rotate(mut s: zlo.State) {
     s.later("wallpaper-next", minutes.to_u64() * 60_000, .General(.Wallpaper(.Next)))
 }
 
-/// A new conversation started: a folder moves on to another picture.
+/// A folder moves on to another picture. Whoever starts a conversation calls it ("New chat").
 pub fn reshuffle(mut s: zlo.State) {
     if !(s.prefs.paper_of() is .Folder { .. }) { return }
     s.general.wall.shuffle += 1
