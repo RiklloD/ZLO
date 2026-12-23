@@ -1,0 +1,520 @@
+/// Things joined by lines, put in ranks: cycles are broken where they close, a thing stands two
+/// ranks under the last that leads to it (so a line's label has a rank to itself), a long line gets
+/// a point on every rank it crosses, each rank is ordered so that few lines cross and groups stay
+/// together, and everything moves toward what it is joined to as far as the spacing lets it.
+///
+/// Sizes and places are in the layout's own axes: `x` along a rank, `y` across the ranks.
+namespace zlo.rich.layered
+
+/// A line; `label` is how big its words are.
+pub struct Line { pub from: u64, pub to: u64, pub label: Option<zlo.rich.figure.Pt> = .None, pub minlen: u64 = 1 }
+/// A box around things. `lead` is the room its title takes at its beginning along each axis, and
+/// `least` how big it is at least.
+pub struct Group { pub parent: Option<u64> = .None, pub lead: zlo.rich.figure.Pt = zlo.rich.figure.Pt { x: 0.0, y: 0.0 }, pub least: zlo.rich.figure.Pt = zlo.rich.figure.Pt { x: 0.0, y: 0.0 } }
+pub struct Graph { pub sizes: Vec<zlo.rich.figure.Pt>, pub lines: Vec<Line>, pub homes: Vec<Option<u64>>, pub groups: Vec<Group>, pub across: bool }
+@derive(Copy) pub struct Spacing { pub node: f32, pub rank: f32, pub group: f32 }
+@derive(Copy) pub struct Box { pub x0: f32, pub y0: f32, pub x1: f32, pub y1: f32 }
+/// Where everything went. A path goes from its line's beginning to its end through the points it
+/// got; a group nothing is in has a box without size.
+pub struct Placed { pub centers: Vec<zlo.rich.figure.Pt> = [], pub paths: Vec<Vec<zlo.rich.figure.Pt>> = [], pub labels: Vec<Option<zlo.rich.figure.Pt>> = [], pub groups: Vec<Box> = [] }
+
+pub fn Box.any(b: Box) -> bool { b.x0 < b.x1 }
+
+/// The most points long lines may get before a diagram is too tangled to draw.
+const POINTS: u64 = 3000
+
+/// Something in a rank: a thing, or a point on line `line`, which may carry its label.
+struct Spot { real: bool, says: bool = false, line: u64 = 0, rank: u64, size: zlo.rich.figure.Pt, home: Option<u64>, before: Vec<u64> = [], behind: Vec<u64> = [] }
+
+fn most(a: f32, b: f32) -> f32 { std.num.max<f32>(a, b) }
+fn least(a: f32, b: f32) -> f32 { std.num.min<f32>(a, b) }
+
+/// `ix` by their keys; the same keys stay in order.
+pub fn by_key(ix: [u64], key: [f32]) -> Vec<u64> {
+    let out: Vec<u64> = [i for i in ix]
+    for i in 1..out.len() {
+        let j = i
+        let held = out[i]
+        while j > 0 && key[out[j - 1]] > key[held] { out[j] = out[j - 1]; j -= 1 }
+        out[j] = held
+    }
+    out
+}
+
+/// The groups around `home`, the outermost first.
+pub fn chain(groups: [Group], home: Option<u64>) -> Vec<u64> {
+    let up: Vec<u64> = []
+    let at = home
+    while at is .Some(g) && up.len() <= groups.len() { up.push(g); at = groups[g].parent }
+    [up[up.len() - 1 - i] for i in 0..up.len()]
+}
+
+fn shared(a: [u64], b: [u64]) -> u64 {
+    let n: u64 = 0
+    while n < a.len() && n < b.len() && a[n] == b[n] { n += 1 }
+    n
+}
+
+// --- ranks ---
+
+struct Ranked { spots: Vec<Spot>, turned: Vec<bool>, chains: Vec<Vec<u64>> }
+
+fn ends(g: Graph, turned: [bool], i: u64) -> (u64, u64) { if turned[i] { (g.lines[i].to, g.lines[i].from) } else { (g.lines[i].from, g.lines[i].to) } }
+fn span(g: Graph, i: u64) -> u64 { 2 * std.num.clamp<u64>(g.lines[i].minlen, 1, 8) }
+
+fn ranked(g: Graph, homes: [Vec<u64>]) -> Option<Ranked> {
+    let n = g.sizes.len()
+    // A line back to a thing on the way here is turned around.
+    let out: Vec<Vec<u64>> = [[] for _ in 0..n]
+    for i in 0..g.lines.len() { if g.lines[i].from != g.lines[i].to { out[g.lines[i].from].push(i) } }
+    let turned: Vec<bool> = [false for _ in 0..g.lines.len()]
+    let state: Vec<u8> = [0u8 for _ in 0..n]
+    for root in 0..n {
+        if state[root] != 0 { continue }
+        let stack: Vec<(u64, u64)> = [(root, 0u64)]
+        state[root] = 1
+        while !stack.is_empty() {
+            let top = stack.len() - 1
+            let (v, k) = stack[top]
+            if k < out[v].len() {
+                stack[top] = (v, k + 1)
+                let e = out[v][k]
+                let w = g.lines[e].to
+                if state[w] == 0 { state[w] = 1; stack.push((w, 0u64)) } else if state[w] == 1 { turned[e] = true }
+            } else { state[v] = 2; zlo.rich.drop_last(mut stack) }
+        }
+    }
+    let live: Vec<u64> = [i for i in 0..g.lines.len() if g.lines[i].from != g.lines[i].to]
+    let indeg: Vec<u64> = [0u64 for _ in 0..n]
+    let succ: Vec<Vec<u64>> = [[] for _ in 0..n]
+    let pred: Vec<Vec<u64>> = [[] for _ in 0..n]
+    for i in live { let (a, b) = ends(g, turned, i); indeg[b] += 1; succ[a].push(i); pred[b].push(i) }
+    let done: Vec<bool> = [false for _ in 0..n]
+    let topo: Vec<u64> = []
+    let ready: Vec<u64> = [n - 1 - i for i in 0..n if indeg[n - 1 - i] == 0]
+    while !ready.is_empty() {
+        let v = ready[ready.len() - 1]
+        zlo.rich.drop_last(mut ready)
+        done[v] = true
+        topo.push(v)
+        for k in 0..succ[v].len() {
+            let (_, b) = ends(g, turned, succ[v][succ[v].len() - 1 - k])
+            indeg[b] -= 1
+            if indeg[b] == 0 { ready.push(b) }
+        }
+    }
+    for v in 0..n { if !done[v] { topo.push(v) } }
+    let rank: Vec<u64> = [0u64 for _ in 0..n]
+    settle(g, turned, topo, pred, mut rank)
+    // What nothing leads to stands next to the first it leads to.
+    for k in 0..n {
+        let v = topo[n - 1 - k]
+        if !pred[v].is_empty() || succ[v].is_empty() { continue }
+        let near: u64 = 1_000_000
+        for i in succ[v] { let (_, b) = ends(g, turned, i); near = std.num.min<u64>(near, rank[b].saturating_sub(span(g, i))) }
+        rank[v] = near
+    }
+    // A group begins where it is entered: what nothing leads to in it does not stand ahead of that.
+    if !g.groups.is_empty() {
+        let entry: Vec<u64> = [1_000_000u64 for _ in 0..g.groups.len()]
+        for i in live {
+            let (a, b) = ends(g, turned, i)
+            for c in homes[b] { if !homes[a].contains(c) { entry[c] = std.num.min<u64>(entry[c], rank[b]) } }
+        }
+        let lifted = false
+        for v in 0..n {
+            if !pred[v].is_empty() { continue }
+            let at: u64 = 0
+            for c in homes[v] { if entry[c] < 1_000_000 { at = std.num.max<u64>(at, entry[c]) } }
+            if at > rank[v] { rank[v] = at; lifted = true }
+        }
+        if lifted { settle(g, turned, topo, pred, mut rank) }
+    }
+    let points: u64 = 0
+    for i in live { let (a, b) = ends(g, turned, i); points += rank[b].saturating_sub(rank[a] + 1) }
+    if points > POINTS { return .None }
+    let spots: Vec<Spot> = [Spot { real: true, rank: rank[v], size: g.sizes[v], home: g.homes[v] } for v in 0..n]
+    let chains: Vec<Vec<u64>> = [[] for _ in 0..g.lines.len()]
+    for i in live {
+        let (a, b) = ends(g, turned, i)
+        let common = shared(homes[a], homes[b])
+        let home: Option<u64> = if common > 0 { .Some(homes[a][common - 1]) } else { .None }
+        let mid = rank[a] + rank[b].saturating_sub(rank[a]) / 2
+        let prev = a
+        let way: Vec<u64> = [a]
+        for r in rank[a] + 1..rank[b] {
+            let size: Option<zlo.rich.figure.Pt> = if r == mid { g.lines[i].label } else { .None }
+            let id = spots.len()
+            spots.push(Spot { real: false, says: size is .Some(_), line: i, rank: r, size: size ?? zlo.rich.figure.Pt { x: 0.0, y: 0.0 }, home, before: [prev] })
+            spots[prev].behind.push(id)
+            way.push(id)
+            prev = id
+        }
+        spots[prev].behind.push(b)
+        spots[b].before.push(prev)
+        way.push(b)
+        chains[i] = move way
+    }
+    .Some(Ranked { spots: move spots, turned: move turned, chains: move chains })
+}
+
+/// Everything at least its lines' lengths behind what leads to it.
+fn settle(g: Graph, turned: [bool], topo: [u64], pred: [Vec<u64>], mut rank: Vec<u64>) {
+    for v in topo { for i in pred[v] { let (a, _) = ends(g, turned, i); rank[v] = std.num.max<u64>(rank[v], rank[a] + span(g, i)) } }
+}
+
+// --- the order in a rank ---
+
+struct Bunch { of: Option<u64>, items: Vec<u64> }
+
+/// `items` by their keys, a group's things together at the mean of theirs; with `order`, groups
+/// beside each other then trade places so that they come in that order.
+fn grouped(items: [u64], keys: [f32], homes: [Vec<u64>], order: [f32], depth: u64) -> Vec<u64> {
+    let all: Vec<Bunch> = []
+    for v in items {
+        let of: Option<u64> = if homes[v].len() > depth { .Some(homes[v][depth]) } else { .None }
+        let at = all.len()
+        if of is .Some(_) { for i in 0..all.len() { if all[i].of == of { at = i } } }
+        if at < all.len() { all[at].items.push(v) } else { all.push(Bunch { of, items: [v] }) }
+    }
+    let mean: Vec<f32> = []
+    for b in all { let sum: f32 = 0.0; for v in b.items { sum += keys[v] }; mean.push(sum / b.items.len().to_f32()) }
+    let ix: Vec<u64> = [i for i in 0..all.len()]
+    let row = by_key(ix, mean)
+    if !order.is_empty() {
+        let slots: Vec<u64> = [i for i in 0..row.len() if all[row[i]].of is .Some(_)]
+        let held: Vec<u64> = [row[i] for i in slots]
+        let at: Vec<f32> = [if all[i].of is .Some(c) { order[c] } else { 0.0 } for i in 0..all.len()]
+        let sorted = by_key(held, at)
+        for k in 0..slots.len() { row[slots[k]] = sorted[k] }
+    }
+    let out: Vec<u64> = []
+    for i in row {
+        if all[i].of is .Some(_) { for v in grouped(all[i].items, keys, homes, order, depth + 1) { out.push(v) } } else { for v in all[i].items { out.push(v) } }
+    }
+    out
+}
+
+/// Groups of one parent in one order on every rank, the one most ranks already agree on; else their
+/// boxes would lie over each other.
+fn aligned(mut ranks: Vec<Vec<u64>>, homes: [Vec<u64>], groups: [Group], count: u64) {
+    let k = groups.len()
+    if k < 2 { return }
+    let lead: Vec<i64> = [0i64 for _ in 0..k * k]
+    let sum: Vec<f32> = [0.0f32 for _ in 0..k]
+    let seen: Vec<f32> = [0.0f32 for _ in 0..k]
+    for row in ranks {
+        let here: Vec<u64> = []
+        for i in 0..row.len() {
+            for c in homes[row[i]] {
+                if !here.contains(c) { here.push(c) }
+                sum[c] += i.to_f32() / row.len().to_f32()
+                seen[c] += 1.0
+            }
+        }
+        for i in 0..here.len() { for j in i + 1..here.len() { let (a, b) = (here[i], here[j]); if groups[a].parent == groups[b].parent { lead[a * k + b] += 1; lead[b * k + a] -= 1 } } }
+    }
+    let order: Vec<f32> = []
+    for a in 0..k {
+        let behind: f32 = 0.0
+        for b in 0..k { if lead[a * k + b] > 0 { behind -= 1.0 } else if lead[a * k + b] < 0 { behind += 1.0 } }
+        order.push(behind + 0.5 * sum[a] / most(seen[a], 1.0))
+    }
+    let keys: Vec<f32> = [0.0f32 for _ in 0..count]
+    for r in 0..ranks.len() {
+        for i in 0..ranks[r].len() { keys[ranks[r][i]] = i.to_f32() }
+        let next = grouped(ranks[r], keys, homes, order, 0)
+        ranks[r] = move next
+    }
+}
+
+fn places(ranks: [Vec<u64>], count: u64) -> Vec<u64> {
+    let at: Vec<u64> = [0u64 for _ in 0..count]
+    for row in ranks { for i in 0..row.len() { at[row[i]] = i } }
+    at
+}
+
+fn crossings(ranks: [Vec<u64>], spots: [Spot]) -> u64 {
+    let at = places(ranks, spots.len())
+    let total: u64 = 0
+    for row in ranks {
+        let (from, to): (Vec<u64>, Vec<u64>) = ([], [])
+        for v in row { for w in spots[v].behind { from.push(at[v]); to.push(at[w]) } }
+        for i in 0..from.len() { for j in i + 1..from.len() { if (from[i] < from[j] && to[i] > to[j]) || (from[i] > from[j] && to[i] < to[j]) { total += 1 } } }
+    }
+    total
+}
+
+fn ordered(g: Graph, spots: [Spot], homes: [Vec<u64>], count: u64) -> Vec<Vec<u64>> {
+    let ranks: Vec<Vec<u64>> = [[] for _ in 0..count]
+    let seen: Vec<bool> = [false for _ in 0..spots.len()]
+    for root in 0..g.sizes.len() {
+        let stack: Vec<u64> = [root]
+        while !stack.is_empty() {
+            let v = stack[stack.len() - 1]
+            zlo.rich.drop_last(mut stack)
+            if seen[v] { continue }
+            seen[v] = true
+            ranks[spots[v].rank].push(v)
+            for k in 0..spots[v].behind.len() { stack.push(spots[v].behind[spots[v].behind.len() - 1 - k]) }
+        }
+    }
+    for v in 0..spots.len() { if !seen[v] { ranks[spots[v].rank].push(v) } }
+    let keys: Vec<f32> = [0.0f32 for _ in 0..spots.len()]
+    for r in 0..count {
+        for i in 0..ranks[r].len() { keys[ranks[r][i]] = i.to_f32() }
+        let next = grouped(ranks[r], keys, homes, [], 0)
+        ranks[r] = move next
+    }
+    aligned(mut ranks, homes, g.groups, spots.len())
+    let best = ranks.clone()
+    let fewest = crossings(ranks, spots)
+    for it in 0u64..16 {
+        if fewest == 0 { break }
+        let down = it % 2 == 0
+        let at = places(ranks, spots.len())
+        for step in 0..count.saturating_sub(1) {
+            let r = if down { step + 1 } else { count - 2 - step }
+            for i in 0..ranks[r].len() {
+                let v = ranks[r][i]
+                let near = if down { spots[v].before.clone() } else { spots[v].behind.clone() }
+                let sum: f32 = 0.0
+                for u in near { sum += at[u].to_f32() }
+                keys[v] = if near.is_empty() { i.to_f32() } else { sum / near.len().to_f32() }
+            }
+            let next = grouped(ranks[r], keys, homes, [], 0)
+            for i in 0..next.len() { at[next[i]] = i }
+            ranks[r] = move next
+        }
+        aligned(mut ranks, homes, g.groups, spots.len())
+        let x = crossings(ranks, spots)
+        if x < fewest { fewest = x; best = ranks.clone() }
+    }
+    best
+}
+
+// --- places along a rank ---
+
+/// The places closest to `want` that keep each at least `apart` from the one before it.
+pub fn nearest(want: [f32], weight: [f32], apart: [f32]) -> Vec<f32> {
+    let offset: Vec<f32> = []
+    let at: f32 = 0.0
+    for i in 0..want.len() { if i > 0 { at += apart[i - 1] }; offset.push(at) }
+    let pools: Vec<(f32, f32, u64)> = []
+    for i in 0..want.len() {
+        let (mean, w, n): (f32, f32, u64) = (want[i] - offset[i], most(weight[i], 0.001), 1)
+        while !pools.is_empty() {
+            let (m, v, k) = pools[pools.len() - 1]
+            if m <= mean { break }
+            zlo.rich.drop_last(mut pools)
+            mean = (m * v + mean * w) / (v + w)
+            w += v
+            n += k
+        }
+        pools.push((mean, w, n))
+    }
+    let out: Vec<f32> = []
+    for (mean, _, n) in pools { for _ in 0..n { out.push(mean + offset[out.len()]) } }
+    out
+}
+
+/// How far apart the neighbours of each rank stand at least, with the groups that end and begin
+/// between them.
+fn gaps(g: Graph, sp: Spacing, spots: [Spot], ranks: [Vec<u64>], homes: [Vec<u64>]) -> Vec<Vec<f32>> {
+    let out: Vec<Vec<f32>> = []
+    for row in ranks {
+        let one: Vec<f32> = []
+        for i in 1..row.len() {
+            let (a, b) = (row[i - 1], row[i])
+            let whole = (spots[a].real || spots[a].says) && (spots[b].real || spots[b].says)
+            let common = shared(homes[a], homes[b])
+            let sum = (spots[a].size.x + spots[b].size.x) * 0.5 + (if whole { sp.node } else { sp.node * 0.5 }) + (homes[a].len() - common).to_f32() * sp.group
+            for k in common..homes[b].len() { sum += sp.group + g.groups[homes[b][k]].lead.x }
+            one.push(sum)
+        }
+        out.push(move one)
+    }
+    out
+}
+
+fn along(spots: [Spot], ranks: [Vec<u64>], apart: [Vec<f32>]) -> Vec<f32> {
+    let x: Vec<f32> = [0.0f32 for _ in 0..spots.len()]
+    for r in 0..ranks.len() { let at: f32 = 0.0; for i in 0..ranks[r].len() { if i > 0 { at += apart[r][i - 1] }; x[ranks[r][i]] = at } }
+    for it in 0u64..24 {
+        for step in 0..ranks.len() {
+            let r = if it % 2 == 0 { step } else { ranks.len() - 1 - step }
+            let (want, pull): (Vec<f32>, Vec<f32>) = ([], [])
+            for v in ranks[r] {
+                let (sum, n): (f32, f32) = (0.0, 0.0)
+                if it % 3 != 1 { for u in spots[v].before { sum += x[u]; n += 1.0 } }
+                if it % 3 != 0 { for u in spots[v].behind { sum += x[u]; n += 1.0 } }
+                want.push(if n > 0.0 { sum / n } else { x[v] })
+                pull.push(if n > 0.0 { n * if spots[v].real { 1.0 } else { 4.0 } } else { 0.1 })
+            }
+            let next = nearest(want, pull, apart[r])
+            for i in 0..next.len() { x[ranks[r][i]] = next[i] }
+        }
+    }
+    x
+}
+
+// --- all of it ---
+
+fn room_of(spots: [Spot], x: [f32], y: [f32], v: u64) -> Box {
+    let (w, h, cy) = (spots[v].size.x * 0.5, spots[v].size.y * 0.5, y[spots[v].rank])
+    Box { x0: x[v] - w, y0: cy - h, x1: x[v] + w, y1: cy + h }
+}
+fn joined(a: Box, b: Box) -> Box { Box { x0: least(a.x0, b.x0), y0: least(a.y0, b.y0), x1: most(a.x1, b.x1), y1: most(a.y1, b.y1) } }
+const NOTHING: Box = Box { x0: 1000000000.0, y0: 1000000000.0, x1: -1000000000.0, y1: -1000000000.0 }
+
+/// Each group's box around what is in it, those inside others first.
+fn boxes(g: Graph, sp: Spacing, spots: [Spot], x: [f32], y: [f32], inner: [u64]) -> Vec<Box> {
+    let out: Vec<Box> = [NOTHING for _ in 0..g.groups.len()]
+    for v in 0..spots.len() { if (spots[v].real || spots[v].says) && spots[v].home is .Some(c) { out[c] = joined(out[c], room_of(spots, x, y, v)) } }
+    for c in inner {
+        let b = out[c]
+        if !b.any() { continue }
+        let (lead, small) = (g.groups[c].lead, g.groups[c].least)
+        let p = Box { x0: b.x0 - sp.group - lead.x, y0: b.y0 - sp.group - lead.y, x1: b.x1 + sp.group, y1: b.y1 + sp.group }
+        let (dx, dy) = (most(small.x - (p.x1 - p.x0), 0.0) * 0.5, most(small.y - (p.y1 - p.y0), 0.0) * 0.5)
+        p = Box { x0: p.x0 - dx, y0: p.y0 - dy, x1: p.x1 + dx, y1: p.y1 + dy }
+        out[c] = p
+        if g.groups[c].parent is .Some(up) { out[up] = joined(out[up], p) }
+    }
+    out
+}
+
+pub fn place(g: Graph, sp: Spacing) -> Option<Placed> {
+    let n = g.sizes.len()
+    let k = g.groups.len()
+    let first: Vec<Vec<u64>> = [chain(g.groups, h) for h in g.homes]
+    let .Some(made) = ranked(g, first) else { return .None }
+    let spots = made.spots.clone()
+    let homes: Vec<Vec<u64>> = [chain(g.groups, s.home) for s in spots]
+    let count: u64 = 1
+    for s in spots { count = std.num.max<u64>(count, s.rank + 1) }
+    let ranks = ordered(g, spots, homes, count)
+    let apart = gaps(g, sp, spots, ranks, homes)
+    let x = along(spots, ranks, apart)
+
+    // How deep each rank lies, with the room where groups begin and end.
+    let opens: Vec<u64> = [1_000_000u64 for _ in 0..k]
+    let shuts: Vec<u64> = [0u64 for _ in 0..k]
+    for v in 0..n { for c in homes[v] { opens[c] = std.num.min<u64>(opens[c], spots[v].rank); shuts[c] = std.num.max<u64>(shuts[c], spots[v].rank) } }
+    let deep: Vec<f32> = [0.0f32 for _ in 0..count]
+    for s in spots { deep[s.rank] = most(deep[s.rank], s.size.y) }
+    let y: Vec<f32> = [0.0f32 for _ in 0..count]
+    let at: f32 = 0.0
+    for r in 0..count {
+        let opening: f32 = 0.0
+        for c in 0..k { if opens[c] == r { opening += sp.group + g.groups[c].lead.y } }
+        if r > 0 {
+            at += deep[r - 1] * 0.5 + sp.rank * 0.5
+            for c in 0..k { if opens[c] < 1_000_000 && shuts[c] == r - 1 { at += sp.group } }
+        }
+        at += opening + deep[r] * 0.5
+        y[r] = at
+    }
+    // A gap a line crosses far sideways grows, by one more gap at most, until the line runs twice
+    // as far down as it does across.
+    let base = y.clone()
+    let grown: f32 = 0.0
+    for r in 1..count {
+        let need: f32 = 0.0
+        for v in ranks[r] {
+            if !spots[v].real && !spots[v].says { continue }
+            for u in spots[v].before {
+                if !spots[u].real && !spots[u].says { continue }
+                let slide = if g.across { 0.0 } else { (if spots[u].real { spots[u].size.x * 0.25 } else { 0.0 }) + if spots[v].real { spots[v].size.x * 0.25 } else { 0.0 } }
+                need = most(need, 2.0 * ((x[u] - x[v]).abs() - slide) - ((base[r] - spots[v].size.y * 0.5) - (base[r - 1] + spots[u].size.y * 0.5)))
+            }
+        }
+        grown += std.num.clamp<f32>(need, 0.0, sp.rank)
+        y[r] += grown
+    }
+    let depth: Vec<f32> = [-chain(g.groups, .Some(c)).len().to_f32() for c in 0..k]
+    let every: Vec<u64> = [c for c in 0..k]
+    let inner = by_key(every, depth)
+    if k > 0 { part(g, sp, spots, ranks, homes, apart, opens, shuts, inner, y, mut x) }
+    let around = boxes(g, sp, spots, x, y, inner)
+
+    let (lx, ly): (f32, f32) = (1000000000.0, 1000000000.0)
+    for v in 0..spots.len() { let b = room_of(spots, x, y, v); lx = least(lx, b.x0); ly = least(ly, b.y0) }
+    for b in around { if b.any() { lx = least(lx, b.x0); ly = least(ly, b.y0) } }
+    let spot: Vec<zlo.rich.figure.Pt> = [zlo.rich.figure.Pt { x: x[v] - lx, y: y[spots[v].rank] - ly } for v in 0..spots.len()]
+    let out = Placed { centers: [spot[v] for v in 0..n] }
+    for i in 0..g.lines.len() {
+        if g.lines[i].from == g.lines[i].to { out.paths.push([spot[g.lines[i].from]]); out.labels.push(.None); continue }
+        let way = made.chains[i].clone()
+        let said: Option<zlo.rich.figure.Pt> = .None
+        for v in way { if spots[v].says { said = .Some(spot[v]) } }
+        out.labels.push(said)
+        out.paths.push([spot[way[if made.turned[i] { way.len() - 1 - j } else { j }]] for j in 0..way.len()])
+    }
+    out.groups = [if b.any() { Box { x0: b.x0 - lx, y0: b.y0 - ly, x1: b.x1 - lx, y1: b.y1 - ly } } else { Box { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 } } for b in around]
+    .Some(move out)
+}
+
+/// Pushes groups that lie over each other, and things over a group they are not in, apart, and
+/// leads long lines around groups they only pass.
+fn part(g: Graph, sp: Spacing, spots: [Spot], ranks: [Vec<u64>], homes: [Vec<u64>], apart: [Vec<f32>], opens: [u64], shuts: [u64], inner: [u64], y: [f32], mut x: Vec<f32>) {
+    let k = g.groups.len()
+    let pos = places(ranks, spots.len())
+    let members: Vec<Vec<u64>> = [[] for _ in 0..k]
+    for v in 0..spots.len() { for c in homes[v] { members[c].push(v) } }
+    for _ in 0u64..12 {
+        let all = boxes(g, sp, spots, x, y, inner)
+        let shift: Vec<f32> = [0.0f32 for _ in 0..spots.len()]
+        let moved = false
+        for a in 0..k {
+            if !all[a].any() { continue }
+            for b in a + 1..k {
+                if !all[b].any() || g.groups[a].parent != g.groups[b].parent { continue }
+                if shoved(sp, spots, pos, members[a], all[a], members[b], all[b], mut shift) { moved = true }
+            }
+            for v in 0..g.sizes.len() {
+                if g.homes[v] != g.groups[a].parent { continue }
+                if shoved(sp, spots, pos, members[a], all[a], [v], room_of(spots, x, y, v), mut shift) { moved = true }
+            }
+        }
+        // A line that passes a group goes around its box, a rank before and behind it too, so that
+        // its curve cuts no corner.
+        for c in 0..k {
+            let b = all[c]
+            if !b.any() { continue }
+            let (lo, hi) = (b.x0 - sp.node * 0.5, b.x1 + sp.node * 0.5)
+            for r in opens[c].saturating_sub(1)..std.num.min<u64>(shuts[c] + 2, ranks.len()) {
+                for v in ranks[r] {
+                    if spots[v].real || x[v] <= lo || x[v] >= hi { continue }
+                    let l = spots[v].line
+                    if homes[g.lines[l].from].contains(c) || homes[g.lines[l].to].contains(c) { continue }
+                    let left = x[v] < (b.x0 + b.x1) * 0.5
+                    for w in members[c] { if spots[w].rank == r { left = pos[v] < pos[w]; break } }
+                    shift[v] += if left { lo - x[v] } else { hi - x[v] }
+                    moved = true
+                }
+            }
+        }
+        if !moved { break }
+        for r in 0..ranks.len() {
+            let want: Vec<f32> = [x[v] + shift[v] for v in ranks[r]]
+            let one: Vec<f32> = [1.0f32 for _ in 0..want.len()]
+            let next = nearest(want, one, apart[r])
+            for i in 0..next.len() { x[ranks[r][i]] = next[i] }
+        }
+    }
+}
+
+/// Whether `a` and `b` lie over each other; both then give way by half.
+fn shoved(sp: Spacing, spots: [Spot], pos: [u64], a: [u64], ba: Box, b: [u64], bb: Box, mut shift: Vec<f32>) -> bool {
+    if ba.y0 >= bb.y1 || bb.y0 >= ba.y1 { return false }
+    let first = ba.x0 + ba.x1 <= bb.x0 + bb.x1
+    let found = false
+    for u in a { if found { break }; for w in b { if spots[w].rank == spots[u].rank { first = pos[u] < pos[w]; found = true; break } } }
+    let d = if first { ba.x1 + sp.node * 0.5 - bb.x0 } else { bb.x1 + sp.node * 0.5 - ba.x0 }
+    if d <= 0.5 { return false }
+    let by = if first { d * 0.5 } else { -d * 0.5 }
+    for u in a { shift[u] -= by }
+    for w in b { shift[w] += by }
+    true
+}

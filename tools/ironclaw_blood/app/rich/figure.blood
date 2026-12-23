@@ -24,7 +24,23 @@ namespace zlo.rich.figure
     /// The faint lines of a grid, and the wash of a band of hue `h`.
     Grid
     Band { h: f32 }
+    /// A soft colour at a share of itself, a solid one far back and one that is seen through.
+    Tone { h: f32, k: f32 }
+    Faint { h: f32 }
+    Wash { h: f32 }
+    /// What marks a solid colour quietly, the face of a mood, and what is drawn on that.
+    Shade { h: f32 }
+    Mood { h: f32 }
+    Ink
+    /// Text at a share of itself.
+    Tint { k: f32 }
+    /// The lid of a cylinder, every other row of a table, and the lines between its rows.
+    Lid, Stripe, Faded
     Own { ink: ui.Color }
+    /// A diagram's own colours for a node, its edge or a line, and its words, brought into the theme.
+    Tinted { ink: ui.Color }
+    Drawn { ink: ui.Color }
+    Words { ink: ui.Color }
 }
 
 @derive(Copy) pub struct Pt { pub x: f32, pub y: f32 }
@@ -223,7 +239,36 @@ pub fn inked(p: zlo.kit.Palette, ink: Ink, on: ui.Color) -> ui.Color {
         .On { h: _ } => zlo.kit.oklch(if p.light { 0.22 } else { 0.22 }, 0.01, 260.0)
         .Grid => zlo.kit.tint(on, p.text, 0.08)
         .Band { h } => zlo.kit.mix(on, inked(p, .Strong { h }, on), 0.07)
+        .Tone { h, k } => zlo.kit.tint(on, inked(p, .Soft { h }, on), k)
+        .Faint { h } => zlo.kit.tint(on, inked(p, .Solid { h }, on), 0.45)
+        .Wash { h } => inked(p, .Solid { h }, on).with_alpha(0.42)
+        .Shade { h } => zlo.kit.tint(inked(p, .Solid { h }, on), inked(p, .On { h }, on), 0.4)
+        .Mood { h } => zlo.kit.oklch(if p.light { 0.8 } else { 0.7 }, 0.14, h)
+        .Ink => zlo.kit.oklch(0.25, 0.02, 60.0)
+        .Tint { k } => zlo.kit.tint(on, p.text, k)
+        .Lid => zlo.kit.tint(inked(p, .Node, on), p.text, 0.06)
+        .Stripe => zlo.kit.tint(inked(p, .Node, on), p.text, 0.035)
+        .Faded => zlo.kit.tint(inked(p, .Node, on), p.text, 0.08)
         .Own { ink: c } => c
+        .Tinted { ink: c } => {
+            let (own, base) = (zlo.kit.to_oklab(c), inked(p, .Node, on))
+            let from = zlo.kit.to_oklab(base)
+            let chroma = std.f32.sqrt(own.a * own.a + own.b * own.b)
+            if chroma < 0.01 { zlo.kit.mix(base, c, 0.2) } else {
+                let k = std.num.clamp<f32>(chroma * 0.9, 0.032, 0.075) / chroma
+                zlo.kit.from_oklab(zlo.kit.Oklab { l: if p.light { std.num.max<f32>(from.l - 0.035, 0.82) } else { std.num.min<f32>(from.l + 0.055, 0.42) }, a: own.a * k, b: own.b * k }, 1.0)
+            }
+        }
+        .Drawn { ink: c } => {
+            let own = zlo.kit.to_oklab(c)
+            let chroma = std.f32.sqrt(own.a * own.a + own.b * own.b)
+            if chroma < 0.01 { zlo.kit.mix(inked(p, .NodeEdge, on), c, 0.35) } else {
+                let k = std.num.clamp<f32>(chroma * 1.1, 0.07, 0.13) / chroma
+                zlo.kit.from_oklab(zlo.kit.Oklab { l: if p.light { 0.6 } else { 0.58 }, a: own.a * k, b: own.b * k }, 1.0)
+            }
+        }
+        // Only where it reads on what the theme makes of the fill.
+        .Words { ink: c } => if (zlo.kit.to_oklab(c).l - if p.light { 0.9 } else { 0.3 }).abs() > 0.35 { c } else { p.text }
     }
 }
 

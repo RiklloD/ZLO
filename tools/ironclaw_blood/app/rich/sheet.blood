@@ -1,0 +1,59 @@
+/// The colours a diagram asks for: `classDef`, `class`, `:::class` and `style`.
+namespace zlo.rich.sheet
+
+@derive(Copy) pub struct Look { pub fill: Option<ui.Color> = .None, pub stroke: Option<ui.Color> = .None, pub words: Option<ui.Color> = .None, pub width: Option<f32> = .None }
+
+pub struct Sheet { defs: Vec<(str, Look)> = [], given: Vec<(str, str)> = [], own: Vec<(str, Look)> = [] }
+
+/// `fill:#f9f,stroke:#333,stroke-width:2px`.
+pub fn look(props: str) -> Look {
+    let out = Look {}
+    for part in props.replace(";", ",").split(",") {
+        let at = part.find(":") ?? continue
+        let v = part[at + 1..].replace("!important", "").trim().clone()
+        match part[..at].trim() {
+            "fill" => out.fill = zlo.rich.charts.colour(v)
+            "stroke" => out.stroke = zlo.rich.charts.colour(v)
+            "color" => out.words = zlo.rich.charts.colour(v)
+            "stroke-width" => out.width = zlo.rich.charts.px(v)
+            _ => {}
+        }
+    }
+    out
+}
+
+fn halves(s: str) -> (str, str) { let t = s.trim().clone(); let at = t.find(" ") ?? return (t, ""); (t[..at].clone(), t[at + 1..].trim().clone()) }
+
+/// Takes `classDef`, `style` and `cssClass`, and `class A,B name` where `class` means that.
+pub fn Sheet.read(mut s: Sheet, line: str, class: bool) -> bool {
+    if zlo.rich.mermaid.after(line, "classDef") is .Some(rest) { let (names, props) = halves(rest); for n in names.split(",") { s.defs.push((n.trim().clone(), look(props))) }; return true }
+    if zlo.rich.mermaid.after(line, "style") is .Some(rest) { let (names, props) = halves(rest); for n in names.split(",") { s.own.push((zlo.rich.mermaid.clean(n), look(props))) }; return true }
+    let word = if class { "class" } else { "cssClass" }
+    if zlo.rich.mermaid.after(line, word) is .Some(rest) {
+        let at = rest.trim().rfind(" ") ?? return true
+        let name = rest.trim()[at + 1..].clone()
+        for n in rest.trim()[..at].replace("\"", "").split(",") { s.give(zlo.rich.mermaid.clean(n), name) }
+        return true
+    }
+    false
+}
+
+pub fn Sheet.give(mut s: Sheet, id: str, class: str) { s.given.push((id.clone(), class.clone())) }
+
+/// Gives the class in `A:::class` and answers `A`.
+pub fn Sheet.bare(mut s: Sheet, id: str) -> str {
+    let at = id.find(":::") ?? return id.trim().clone()
+    let name = id[..at].trim().clone()
+    s.give(name, id[at + 3..].trim())
+    name
+}
+
+fn over(a: Look, b: Look) -> Look { Look { fill: if b.fill is .Some(_) { b.fill } else { a.fill }, stroke: if b.stroke is .Some(_) { b.stroke } else { a.stroke }, words: if b.words is .Some(_) { b.words } else { a.words }, width: if b.width is .Some(_) { b.width } else { a.width } } }
+
+pub fn Sheet.paint(s: Sheet, id: str) -> zlo.rich.shapes.Paint {
+    let out = Look {}
+    for (n, l) in s.defs { if n == "default" { out = over(out, l) } }
+    for (who, class) in s.given { if who == id { for (n, l) in s.defs { if n == class { out = over(out, l) } } } }
+    for (who, l) in s.own { if who == id { out = over(out, l) } }
+    zlo.rich.graph.painted(out.fill, out.stroke, out.words, out.width)
+}

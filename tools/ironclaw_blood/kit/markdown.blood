@@ -174,26 +174,26 @@ pub fn code_block<M>(mut v: ui.View<M>, l: Look, key: str, code: str, lang: str,
     }
 }
 
-/// Column widths for a table in `width`: what each needs, shrunk in proportion when they do not fit.
+/// Column widths for a table in `width`, as a browser lays them out: what each needs, or, when that
+/// does not fit, between its longest word and that, all by the same share.
 priv fn table_widths<M>(mut v: ui.View<M>, l: Look, columns: [Column], rows: [Vec<Vec<Inline>>], pt: f32, width: f32) -> Vec<f32> {
-    let want: Vec<f32> = []
-    for c in columns { want.push(natural(mut v, l, c.head, pt, true)) }
-    for r in rows { for i in 0..want.len() { if i < r.len() { want[i] = std.num.max<f32>(want[i], natural(mut v, l, r[i], pt, false)) } } }
-    let total: f32 = 0.0
-    for w in want { total += w + 20.0 }
-    if total <= width || total <= 0.0 { return [std.f32.ceil(w + 20.0) for w in want] }
-    // Narrow columns keep their width; the wide ones share what is left.
-    let floor = std.num.min<f32>(120.0, width / want.len().to_f32())
-    let fixed: f32 = 0.0
-    let wide: f32 = 0.0
-    for w in want { if w + 20.0 <= floor { fixed += w + 20.0 } else { wide += w + 20.0 } }
-    [if w + 20.0 <= floor { w + 20.0 } else { std.num.max<f32>((w + 20.0) / wide * (width - fixed), floor * 0.6) } for w in want]
+    let (want, least): (Vec<f32>, Vec<f32>) = ([], [])
+    for c in columns { let (w, n) = natural(mut v, l, c.head, pt, true); want.push(w + 20.0); least.push(n + 20.0) }
+    for r in rows { for i in 0..want.len() { if i < r.len() { let (w, n) = natural(mut v, l, r[i], pt, false); want[i] = std.num.max<f32>(want[i], w + 20.0); least[i] = std.num.max<f32>(least[i], n + 20.0) } } }
+    let (widest, narrowest): (f32, f32) = (0.0, 0.0)
+    for i in 0..want.len() { widest += want[i]; narrowest += least[i] }
+    if widest <= width || widest <= 0.0 { return [std.f32.ceil(w) for w in want] }
+    // Even the longest words do not fit beside each other: they break.
+    if narrowest >= width || widest <= narrowest { return [w * width / narrowest for w in least] }
+    let k = (width - narrowest) / (widest - narrowest)
+    [least[i] + std.num.max<f32>(want[i] - least[i], 0.0) * k for i in 0..want.len()]
 }
 
-priv fn natural<M>(mut v: ui.View<M>, l: Look, runs: [Inline], pt: f32, strong: bool) -> f32 {
+/// How wide `runs` are in one line, and the widest piece of them that does not break.
+priv fn natural<M>(mut v: ui.View<M>, l: Look, runs: [Inline], pt: f32, strong: bool) -> (f32, f32) {
     let spans = l.spans(runs, pt, l.p.text, strong)
     let laid = lay(mut v, l, spans, 0.0, 20.0)
-    laid.w
+    (laid.w, longest(mut v, l, spans))
 }
 
 priv fn table<M>(mut v: ui.View<M>, l: Look, key: str, columns: [Column], rows: [Vec<Vec<Inline>>], links: [str], k: DocLook, width: f32, mut r: Reader, say: |move DocSay| -> M) {

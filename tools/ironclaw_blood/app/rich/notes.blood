@@ -178,16 +178,22 @@ fn one_of(word: str, all: [str]) -> bool {
 
 pub fn done(status: str) -> bool { one_of(status, ["built", "done", "shipped", "merged"]) }
 
+/// What went well, what waits and what went wrong in a note: green, amber and red whatever the theme's
+/// accent is.
+fn good(p: zlo.kit.Palette) -> ui.Color { zlo.kit.rgb(if p.light { 0x00792F } else { 0x5DC879 }) }
+fn warn(p: zlo.kit.Palette) -> ui.Color { zlo.kit.rgb(if p.light { 0x8E5500 } else { 0xDFA11A }) }
+fn bad(p: zlo.kit.Palette) -> ui.Color { zlo.kit.rgb(if p.light { 0xA83634 } else { 0xFF847D }) }
+
 fn tone(p: zlo.kit.Palette, status: str) -> ui.Color {
-    if one_of(status, ["built", "done", "shipped", "merged", "verified", "green", "good"]) { p.success }
-    else if one_of(status, ["risk", "blocked", "failed", "red", "bad", "error"]) { p.danger }
-    else if one_of(status, ["proposal", "proposed", "warn", "warning", "hold"]) { p.warning }
+    if one_of(status, ["built", "done", "shipped", "merged", "verified", "green", "good"]) { good(p) }
+    else if one_of(status, ["risk", "blocked", "failed", "red", "bad", "error"]) { bad(p) }
+    else if one_of(status, ["proposal", "proposed", "warn", "warning", "hold"]) { warn(p) }
     else if one_of(status, ["working", "on a branch", "in flight"]) { p.info() }
     else { p.muted }
 }
 
-fn caps(s: zlo.State, ink: ui.Color) -> zlo.kit.Type { zlo.kit.Type { pt: 11.0, face: zlo.kit.SANS_MEDIUM, ink, line: 18.0 } }
-fn cell(s: zlo.State) -> zlo.kit.Type { zlo.kit.Type { pt: 13.5, ink: s.l.p.text, line: 20.0 } }
+fn caps(s: zlo.State, ink: ui.Color) -> zlo.kit.Type { zlo.kit.Type { pt: 11.0, face: zlo.kit.SANS_SEMIBOLD, ink, line: 18.0 } }
+fn cell(s: zlo.State) -> zlo.kit.Type { zlo.kit.Type { pt: 13.5, face: zlo.kit.SANS_MEDIUM, ink: s.l.p.text, line: 20.0 } }
 
 fn dot(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, d: f32, ink: ui.Color, filled: bool = true) {
     let r = s.l.rem(d)
@@ -195,7 +201,7 @@ fn dot(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, d: f32, ink: ui.Color, f
 }
 
 fn plate(s: zlo.State, mut v: ui.View<zlo.Msg>, on: ui.Color) -> ui.StyleId {
-    v.style(ui.Style { bg: .Some(s.l.p.layer(1)), border_w: 1.0, border: .Some(s.l.p.border.on(on)), radius: 8.0, corners: .Squircle })
+    v.style(ui.Style { bg: .Some(s.l.p.layer(2)), border_w: 1.0, border: .Some(s.l.p.border.on(on)), radius: 8.0, corners: .Squircle })
 }
 
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, n: Note, w: f32, on: ui.Color, mut r: zlo.kit.Reader, say: |move zlo.kit.DocSay| -> zlo.Msg) {
@@ -224,7 +230,7 @@ fn facts(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, rows: [Pair], w: f32, 
     let p = s.l.p
     v.col(key, ui.Box { style: plate(s, mut v, on), w: .Fixed { pt: w }, h: .Hug, pad: ui.Insets.xy(14.0, 6.0) }) { mut v =>
         for i in 0..rows.len() {
-            if i > 0 { zlo.kit.hairline(mut v, "rule$i", p.border.on(p.layer(1))) }
+            if i > 0 { zlo.kit.hairline(mut v, "rule$i", p.border.on(p.layer(2))) }
             let (status, rest) = status_of(rows[i].value)
             v.row("fact$i", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Center, pad: ui.Insets.xy(0.0, 7.0) }) { mut v =>
                 zlo.kit.line(mut v, s.l, "label", std.text.upper(rows[i].label), caps(s, p.muted))
@@ -253,7 +259,7 @@ fn compare(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, sides: [Pair], w: f3
     let each = (w - 10.0 * sides.len().saturating_sub(1).to_f32()) / std.num.max<u64>(sides.len(), 1).to_f32()
     v.row(key, ui.Box { w: .Fixed { pt: w }, h: .Hug, gap: 10.0 }) { mut v =>
         for i in 0..sides.len() {
-            let ink = if i == 0 { p.danger } else { p.success }
+            let ink = if i == 0 { bad(p) } else { good(p) }
             v.col("side$i", ui.Box { style: plate(s, mut v, on), w: .Fixed { pt: each }, h: .Fill, gap: 6.0, pad: ui.Insets.all(12.0) }) { mut v =>
                 v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
                     v.rect("dot", ui.Box { style: v.style(ui.Style { bg: .Some(ink), corners: .Circle }), w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } })
@@ -305,7 +311,7 @@ pub fn blocks(parts: [Share]) -> Vec<u64> {
 }
 
 fn part_ink(p: zlo.kit.Palette, name: str) -> ui.Color {
-    if one_of(name, ["app", "core", "render"]) { p.info() } else if one_of(name, ["tests", "test"]) { p.success } else if one_of(name, ["docs", "doc"]) { p.warning } else { p.muted }
+    if one_of(name, ["app", "core", "render"]) { p.info() } else if one_of(name, ["tests", "test"]) { good(p) } else if one_of(name, ["docs", "doc"]) { warn(p) } else { p.muted }
 }
 
 fn size_card(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, z: Size, w: f32, on: ui.Color) {

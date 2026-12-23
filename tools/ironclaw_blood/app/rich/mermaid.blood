@@ -1,6 +1,6 @@
-/// Mermaid diagrams, read into figures. Flowcharts are read and laid out by Blood's own `mermaid`
-/// package; state, class and entity diagrams are read here and laid out by it; the others have a
-/// layout of their own. What cannot be read answers nothing, and its source is shown as code.
+/// Mermaid diagrams, read into figures. Flowcharts are read by Blood's own `mermaid` package, the
+/// others here; what joins things by lines is laid out by `layered` and `routes`, and the charts have
+/// layouts of their own. What cannot be read answers nothing, and its source is shown as code.
 namespace zlo.rich.mermaid
 
 /// What a diagram's first word says it is, as a reader names it; nothing for one that is not drawn.
@@ -17,6 +17,14 @@ pub fn kind(source: str) -> Option<str> {
         "pie" => .Some("Pie chart")
         "mindmap" => .Some("Mind map")
         "timeline" => .Some("Timeline")
+        "journey" => .Some("User journey")
+        "quadrantChart" => .Some("Quadrant chart")
+        "xychart" => .Some("XY chart")
+        "gitGraph" => .Some("Git graph")
+        "sankey" => .Some("Sankey diagram")
+        "requirementDiagram" => .Some("Requirement diagram")
+        "block" => .Some("Block diagram")
+        "C4Context" | "C4Container" | "C4Component" | "C4Dynamic" | "C4Deployment" => .Some("C4 diagram")
         _ => .None
     }
 }
@@ -83,6 +91,14 @@ pub fn read(source: str, room: f32) -> Option<zlo.rich.figure.Figure> {
         "Pie chart" => zlo.rich.plots.pie(statements(source), room)
         "Mind map" => zlo.rich.plots.mindmap(body(source))
         "Timeline" => zlo.rich.plots.timeline(statements(source), room)
+        "User journey" => zlo.rich.charts.journey(statements(source))
+        "Quadrant chart" => zlo.rich.charts.quadrant(statements(source), room)
+        "XY chart" => zlo.rich.charts.axes(statements(source), room)
+        "Git graph" => zlo.rich.charts.git(statements(source))
+        "Sankey diagram" => zlo.rich.charts.sankey(statements(source), room)
+        "Requirement diagram" => zlo.rich.more.requirements(statements(source), room)
+        "Block diagram" => zlo.rich.more.blocks(statements(source))
+        "C4 diagram" => zlo.rich.more.c4(source, statements(source), room)
         _ => .None
     }
     if move made is .Some(f) {

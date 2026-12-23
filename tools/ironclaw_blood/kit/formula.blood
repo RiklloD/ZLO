@@ -24,13 +24,17 @@ pub struct Formula {
 /// Where the baseline of the interface's face stands under the middle of its line, in sizes.
 pub const BASE: f32 = 0.35
 
+/// How high a capital of the mathematical face is, in sizes (`sCapHeight` in its file).
+const CAPITAL: f32 = 0.683
+
 /// Paints `f` at size `pt`, its left end at `x` and its baseline at `y` in the open container.
 pub fn Formula.paint<M>(f: Formula, mut v: ui.View<M>, x: f32, y: f32, pt: f32, ink: ui.Color) {
     for b in f.bars { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + b.x * pt, y - (b.y + b.h) * pt, b.w * pt, std.num.max<f32>(b.h * pt, 0.75)), fill: ink }) }
     for g in f.signs {
         let d = g.pt * pt
-        // The face's baseline stands 0.8 of its size under the top of a line as high as the size.
-        let _ = v.paint_text(std.text.from_scalar(g.code), ui.PaintText { at: ui.Rect.new(x + g.x * pt, y - g.y * pt - 0.8 * d, d * 3.0, d), color: ink, font: ui.Font.sized(d, MATH) })
+        // A sign is cut to the box it is painted in, and stands with half a capital's height over the
+        // middle of it: a box this high holds the tallest sign of the face.
+        let _ = v.paint_text(std.text.from_scalar(g.code), ui.PaintText { at: ui.Rect.new(x + g.x * pt, y - g.y * pt - (CAPITAL * 0.5 + 4.0) * d, d * 4.0, d * 8.0), color: ink, font: ui.Font.sized(d, MATH), trim_cap: true })
     }
     for w in f.words {
         let d = w.pt * pt

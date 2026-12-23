@@ -59,7 +59,7 @@ pub const CARD_TRAIL: f32 = 7.0
 
 fn is_chip(sp: Span) -> bool { sp.deco is .Chip | .Card | .Formula }
 /// Formulas are set a little larger than the words around them, whose small letters are taller.
-const FORMULA: f32 = 1.12
+const FORMULA: f32 = 1.21
 fn chip_lead(sp: Span) -> f32 { if sp.deco is .Formula { return 0.0 }; if sp.deco is .Card { return CARD_LEAD }; CHIP_GAP + CHIP_PAD + chip_icon(sp) + if sp.icon.is_empty() { 0.0 } else { CHIP_ICON_GAP } }
 fn chip_trail(sp: Span) -> f32 { if sp.deco is .Formula { 0.0 } else if sp.deco is .Card { CARD_TRAIL } else { CHIP_GAP + CHIP_PAD } }
 
@@ -154,6 +154,13 @@ fn fit<M>(mut v: ui.View<M>, s: str, from: u64, to: u64, font: ui.Font, room: f3
         if mw <= room { lo = at; w = mw } else if at == hi && mid <= lo { break } else { hi = if mid <= lo { lo } else { std.text.char_start_before(s, at) } }
     }
     (lo, w)
+}
+
+/// The widest piece of `spans` that is not broken before there is no other way.
+pub fn longest<M>(mut v: ui.View<M>, l: Look, spans: [Span]) -> f32 {
+    let out: f32 = 0.0
+    for t in tokens(mut v, l, spans) { if t.piece is .Word { out = std.num.max<f32>(out, t.w + t.lead + t.trail) } }
+    out + 0.5
 }
 
 /// Breaks `spans` into lines no wider than `width`; `width` 0 never wraps.
