@@ -10,7 +10,10 @@ pub fn active_run(s: zlo.State, thread: str) -> Option<str> { if find(s, thread)
 pub fn show_sent(mut s: zlo.State, thread: str, text: str, files: Vec<str>, steer: bool) -> u64 {
     let .Some(i) = find(s, thread) else { return 0 }
     let id = s.chat.talks[i].t.push_pending_user(text, files, s.wall_ms)
-    if steer { s.chat.talks[i].t.set_pending_steer(id, .Some(true)) } else {
+    if steer {
+        s.chat.talks[i].t.set_pending_steer(id, .Some(true))
+        s.chat.talks[i].rooms.insert(id, s.chat.talks[i].reserve)
+    } else {
         // A new prompt starts its run's clock now.
         s.chat.talks[i].run_at = .Some(s.wall_ms)
         s.chat.talks[i].run_id = .None
@@ -27,8 +30,14 @@ pub fn show_sent(mut s: zlo.State, thread: str, text: str, files: Vec<str>, stee
 pub fn settle_sent(mut s: zlo.State, thread: str, id: u64, how: Settled, steer_id: Option<str>) {
     let .Some(i) = find(s, thread) else { return }
     if steer_id is .Some(_) { s.chat.talks[i].t.set_pending_steer_id(id, steer_id) }
+    let room = s.chat.talks[i].rooms.lookup(id)
+    if room is .Some(_) { let _ = s.chat.talks[i].rooms.remove(id) }
     match how {
-        .Gone => { s.chat.talks[i].t.drop_pending_user(id); s.chat.talks[i].reserve = false }
+        .Gone => {
+            s.chat.talks[i].t.drop_pending_user(id)
+            s.chat.talks[i].reserve = room ?? false
+            s.chat.talks[i].climb = .None
+        }
         .Started => { s.chat.talks[i].t.ack_pending_user(id); s.chat.talks[i].t.set_pending_steer(id, .None) }
         .Steered => { s.chat.talks[i].t.ack_pending_user(id); s.chat.talks[i].t.set_pending_steer(id, .Some(true)) }
     }

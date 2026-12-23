@@ -26,13 +26,14 @@ priv fn pill(s: zlo.State, mut v: ui.View<zlo.Msg>, name: str, w: f32, held: f32
     }
 }
 
-/// "Jump to latest", which says what waits below when it can. There once the end is far.
+/// "Jump to latest", which says what waits below when it can. There once the end is far, but not while
+/// room is kept under the newest prompt: that room reads as "scrolled up".
 pub fn jump(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, on: ui.Color) {
     let l = s.l
     let p = l.p
     let c = s.chat.talks[i]
     let _ = on
-    if c.feed.stick || c.climb is .Some(_) || c.reserve && c.feed.below() < c.reserve_h() || c.feed.below() <= zlo.chat.FAR { return }
+    if c.feed.stick || c.climb is .Some(_) || c.reserve || c.feed.below() <= zlo.chat.FAR { return }
     let words = zlo.chat.work.summary(c.work)
     let w = 10.0 + 13.0 + 10.0 + if words.is_empty() { 0.0 } else { 6.0 + std.f32.ceil(v.measure_text(words, l.font(small(p.muted)))) }
     v.col("jump", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { bottom: 12.0 } }) { mut v =>

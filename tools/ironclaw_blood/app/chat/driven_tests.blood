@@ -212,6 +212,70 @@ priv fn prompt_top(s: zlo.State) -> f32 { if s.chat.talks[0].newest_prompt() is 
 
 priv fn jumps(w: ui.Scene<zlo.Msg>) -> bool { w.rect_of(node(["stage", "list", "chat", "jump"])) is .Some(_) }
 
+test "a steer over a reply taller than the window glides to the top and stays there" {
+    provide { std.sys.Random.Fixed } {
+        for still in [true, false] {
+            let s = working(60)
+            let w = window()
+            defer w.close()
+            settle(mut s, mut w)
+            s.l.reduced = still
+            s.fixture = still
+            zlo.compose.set_draft(mut s, "t1", "and the tests")
+            zlo.compose.send.send(mut s, "t1", false)
+            s.jobs.clear()
+            settle(mut s, mut w)
+            assert s.chat.talks[0].reserve
+            assert s.chat.talks[0].reserve_h() == 0.0
+            assert s.chat.talks[0].outgrown_steer() is .Some(_)
+            let at = prompt_top(s)
+            assert at >= -1.0 && at < s.chat.talks[0].feed.room()
+            // The reply goes on under it and does not push it out.
+            told(mut s, 75)
+            settle(mut s, mut w)
+            assert (prompt_top(s) - at).abs() < 1.0
+        }
+    }
+}
+
+test "a steer that ends in the queue leaves the room as it was" {
+    provide { std.sys.Random.Fixed } {
+        let s = working(3)
+        let w = window()
+        defer w.close()
+        settle(mut s, mut w)
+        assert !s.chat.talks[0].reserve
+        let id = zlo.chat.show_sent(mut s, "t1", "and the tests", [], true)
+        settle(mut s, mut w)
+        assert s.chat.talks[0].reserve_h() > 0.0
+        zlo.chat.settle_sent(mut s, "t1", id, .Gone, .None)
+        settle(mut s, mut w)
+        assert !s.chat.talks[0].reserve && s.chat.talks[0].reserve_h() == 0.0
+        // Under a prompt that has its room already, the room stays.
+        s.chat.talks[0].reserve = true
+        let again = zlo.chat.show_sent(mut s, "t1", "and the docs", [], true)
+        zlo.chat.settle_sent(mut s, "t1", again, .Gone, .None)
+        assert s.chat.talks[0].reserve
+    }
+}
+
+test "the way to the end shows once the end is far, but not over the room kept under a prompt" {
+    provide { std.sys.Random.Fixed } {
+        let s = working(60)
+        let w = window()
+        defer w.close()
+        settle(mut s, mut w)
+        assert !jumps(w)
+        give(mut s, mut w, .Wheel { x: 400.0, y: 300.0, dy: -900.0, dx: 0.0, precise: true })
+        settle(mut s, mut w)
+        assert s.chat.talks[0].feed.below() > zlo.chat.FAR && jumps(w)
+        s.chat.talks[0].reserve = true
+        w.invalidate()
+        settle(mut s, mut w)
+        assert !jumps(w)
+    }
+}
+
 /// The composer's card, and the `n` pictures on it.
 priv fn strip(w: ui.Scene<zlo.Msg>, n: u64) -> (ui.Rect, Vec<ui.Rect>) {
     let card = node(["stage", "composer", "card"])

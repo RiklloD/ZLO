@@ -69,6 +69,9 @@ pub struct Talk {
 
     /// Room is kept under the newest prompt, so it stays at the top while its answer streams.
     pub reserve: bool = false
+    /// Whether there was such room before each steer that is on its way, by its row: one that ends queued
+    /// or refused leaves the list, and the room is as it was.
+    pub rooms: Map<u64, bool> = Map.new()
     /// The list glides to the message just sent, since when and by its last step.
     pub climb: Option<(u64, u64)> = .None
 
@@ -138,6 +141,15 @@ pub fn Talk.reserve_h(c: Talk) -> f32 {
     let turn: f32 = 0.0
     for i in start..c.items.len() { if !(c.items[i] is .Reserve) && i < c.feed.keys.len() { turn += c.feed.row_height(i) } }
     std.num.max<f32>(c.feed.room() - turn - TAIL_ROOM, 0.0)
+}
+
+/// The steer sent last, when the turn under it is already taller than the window: then there is no room
+/// to keep, and the end of the list is the reply's, with the steer pushed out over the top.
+pub fn Talk.outgrown_steer(c: Talk) -> Option<u64> {
+    if !c.reserve || c.reserve_h() > 0.0 { return .None }
+    let k = c.newest_prompt() ?? return .None
+    let ix = c.row_of(k) ?? return .None
+    if c.list.rows[ix] is .User { steer: .Some(_), .. } { .Some(k) } else { .None }
 }
 
 /// Brings the list up to the transcript: the rows, what the pacer lets show of them, how they

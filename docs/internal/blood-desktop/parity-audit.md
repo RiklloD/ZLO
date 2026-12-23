@@ -93,7 +93,7 @@ Status: `[ ]` open, `[x]` fixed, `[=]` kept different on purpose (then it is in 
 - [ ] C5 State diagrams draw a composite twice. R rune-mermaid state/composite.rs:25. B rich/graph.blood:404,536.
 - [x] C6 The `/` and `@` menu: the picked row scrolls into view, hovering picks. R chat/menu.rs:210,519. B compose/menu.blood:103-106,300.
 - [x] C7 A send that gets no answer: one line, the right computer's name, cleared when it is back. R chat.rs:1162,1187. B compose/send.blood:194,261, compose/card.blood:41, chat/chat.blood:226.
-- [ ] C8 A steer over a reply taller than the window glides to the top and holds. R chat/view/transcript.rs:294-325. B chat/host.blood:18-20, chat/chat.blood:481, chat/talk.blood:135.
+- [x] C8 A steer over a reply taller than the window glides to the top and holds. R chat/view/transcript.rs:294-325. B chat/host.blood:18-20, chat/chat.blood:481, chat/talk.blood:135.
 - [ ] C9 Diagram lines starting with "acc" are dropped. R rune-mermaid er.rs:133 and siblings. B rich/graph.blood:434,634,801, sequence.blood:80, gantt.blood:64, plots.blood:25,100,211.
 - [ ] C10 An agent's secret request whose save fails keeps what was typed, untrimmed. R remote/linked.rs:443-475. B chat/asks.blood:114-140, kit/secret.blood:23.
 - [ ] C11 `;` cuts text in diagrams. R rune-mermaid syntax.rs:80. B rich/mermaid.blood:62.
@@ -106,7 +106,7 @@ Status: `[ ]` open, `[x]` fixed, `[=]` kept different on purpose (then it is in 
 - [ ] C18 "Forked from…" by its title. R chat/orchestration.rs:306. B chat/delegates.blood:98.
 - [x] C19 Words of engine errors: the most specific code, capitalised. R client/src/error.rs:155-183. B client/failure.blood:69-95. (A sentence the engine wrote itself, as for a missing device permission, is still shown in place of its code, and one with no code says what its status means: the Rune app drops the one and says "Request failed" for the other.)
 - [ ] C20 Plugin buttons in the composer are read again on a connection, a plugin change and after a failure. R workspace/connection.rs:50, pages/extensions/plugin.rs:93. B compose/offload.blood:72, compose/compose.blood:137.
-- [ ] C21 A steer that ends queued or refused restores the room. R chat/steer.rs:441. B chat/host.blood:31.
+- [x] C21 A steer that ends queued or refused restores the room. R chat/steer.rs:441. B chat/host.blood:31.
 - [ ] C22 "Triage an issue" on Linux with the login shell's PATH. R terminal.rs:61-66, system.rs:231. B link/link.blood:360, link/terminal.blood:36.
 - [ ] C23 Many staged pictures wrap. R chat/thumbs.rs:83. B compose/card.blood:111.
 - [ ] C24 The approval pill's spinner can stay on. R chat/approval_mode.rs:172. B compose/access.blood:78,154.
@@ -115,7 +115,7 @@ Status: `[ ]` open, `[x]` fixed, `[=]` kept different on purpose (then it is in 
 - [ ] C27 A Gantt task with an unreadable date takes the following ones along. R rune-mermaid gantt.rs:130-185. B rich/gantt.blood:66-86.
 - [ ] C28 Hard-linked files in the `@` menu. R client/src/mentions.rs:295,1263. B client/file_index.blood:256.
 - [ ] C29 Number answers: `+3`, `007`, `.5`, `5.`. R chat/question_form.rs:81. B chat/questions.blood:61-63.
-- [ ] C30 "Jump to latest" is hidden while room is kept under the prompt. R chat/view.rs:180. B chat/pins.blood:35.
+- [x] C30 "Jump to latest" is hidden while room is kept under the prompt. R chat/view.rs:180. B chat/pins.blood:35.
 - [ ] C31 Mind map nodes with `:::class`. R rune-mermaid mindmap.rs:82. B rich/plots.blood:79.
 - [ ] C32 A chart or diagram inside a block quote stays code; a diagram still arriving is laid out anew with every line (known-gaps).
 
