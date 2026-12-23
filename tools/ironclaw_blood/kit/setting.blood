@@ -26,12 +26,17 @@ pub fn set<M>(mut v: ui.View<M>, l: Look, move spans: Vec<Span>, width: f32, lin
         was_cut = true
         // Everything up to the end of the last line, then less until the ellipsis fits.
         let end: u32 = 0
-        for f in laid.frags { if f.line < most { end = f.at + (f.to - f.from) } }
+        let first: u32 = 0xffff_ffff
+        for f in laid.frags {
+            if f.line < most { end = f.at + (f.to - f.from) }
+            if f.line + 1 == most { first = std.num.min<u32>(first, f.at) }
+        }
         for _ in 0..24 {
             let less = shorten(spans, end)
             laid = lay(mut v, l, less.0, width, line_h)
-            if laid.lines <= most || less.1 == 0 { spans = move less.0; break }
-            end = less.1
+            if laid.lines <= most || end == 0 { spans = move less.0; break }
+            // A word that fills the last line by itself (a path, a piece of JSON) gives letters: the line would go with it.
+            end = if less.1 < first { let all = cut(spans, 0, end); std.text.char_start_before(all, all.len()).to_u32() } else { less.1 }
         }
     }
     let w: f32 = 0.0

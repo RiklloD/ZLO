@@ -1,0 +1,27 @@
+/// Words set to a measure, drawn in a window nobody sees.
+namespace zlo.kit
+
+/// How many lines `text` takes in 300 points, cut after three.
+priv fn lines(text: str) -> f32 {
+    let l = look()
+    let w = ui.Scene.open<u8>(64, 400.0, 300.0)
+    defer w.close()
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(text, mut shell, ui.OutlineText {}) { s, mut v => page(s, l, mut v) }
+    (w.rect_of(ui.Id.root().child("page").child("told")) ?? ui.Rect.zero()).h / 20.0
+}
+
+priv fn page(text: str, l: Look, mut v: ui.View<u8>) {
+    v.col("page", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        let _ = told(mut v, l, "told", text, Type { pt: 14.0, ink: BLACK, line: 20.0 }, 300.0, 3)
+    }
+}
+
+test "a word that fills the last line by itself is cut inside instead of taking the line with it" {
+    let json = "{\"label\":\"${std.text.repeat("abcdefghij", 40)}\"}"
+    assert lines("Say what this is, and then what comes of it, in a line or two $json") == 3.0
+    // One that is longer than all three lines, too.
+    assert lines(json) == 3.0
+    assert lines("Read ${std.text.repeat("one word after another ", 30)}") == 3.0
+    assert lines("Short.") == 1.0
+}
