@@ -242,10 +242,15 @@ fn pair(mut s: zlo.State, what: str, after: After, move how: How) {
     s.run("", .Computers(.Pair(.Pair { how, me: who, own, tokens: zlo.computers.tokens(s), after })))
 }
 
-/// A pairing ended: save the computer, then what `after` says.
+/// A pairing ended. Its tunnel goes last: the connection that follows takes it over.
 pub fn paired(mut s: zlo.State, move got: Result<zlo.client.environments.SavedEnvironment, Refused>, after: After) {
-    s.computers.pair.busy = ""
+    settled(mut s, move got, after)
     zlo.computers.pair_tunnel_done(mut s)
+}
+
+/// Saves the computer, then what `after` says.
+fn settled(mut s: zlo.State, move got: Result<zlo.client.environments.SavedEnvironment, Refused>, after: After) {
+    s.computers.pair.busy = ""
     let env: zlo.client.environments.SavedEnvironment = match move got {
         .Ok(e) => e
         .Err(why) => {
@@ -281,7 +286,8 @@ pub fn paired(mut s: zlo.State, move got: Result<zlo.client.environments.SavedEn
     s.computers.pair.notice = "Paired with $label."
     // Paired again under the same id: the old connection's token is no good.
     if zlo.computers.peers.at(s, id) is .Some(i) { s.computers.peers[i].conn = .Connecting; s.computers.peers[i].client = .None }
-    zlo.computers.focus.go(mut s, id)
+    // One in use already is reached again with its new token.
+    if s.conn is .Ready && s.computers.focus.key == id { zlo.computers.focus.cancel(mut s); zlo.computers.focus.refresh(mut s) } else { zlo.computers.focus.go(mut s, id) }
 }
 
 // --- codes and devices of the computer in use ---
