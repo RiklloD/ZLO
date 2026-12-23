@@ -189,7 +189,7 @@ pub fn tag(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, words: str, tone:
 pub fn select(mut v: ui.View<zlo.Msg>, s: zlo.State, key: str, label: str, value: str, move what: zlo.pop.What, w: f32 = 180.0, disabled: bool = false) {
     let open = s.over.pop is .Some(p) && p.what == what
     let from = v.scope_id().child(key).child("hit")
-    zlo.kit.select(mut v, s.l, key, label, value, open, .Fixed { pt: w }, .Pop(.Toggle { pop: zlo.pop.Pop { what, from, w, gap: 2.0, max_h: 208.0, list: true } }), disabled)
+    zlo.kit.select(mut v, s.l, key, label, value, open, .Fixed { pt: w }, block_fill(s.l.p), .Pop(.Toggle { pop: zlo.pop.Pop { what, from, w, gap: 2.0, max_h: 208.0, list: true } }), disabled)
 }
 
 /// A one-line field as tall as the pages' other controls.

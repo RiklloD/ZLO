@@ -97,12 +97,14 @@ pub struct Facts {
     /// Dark or light, where the system tells.
     pub dark: Option<bool>
     pub reduced: bool
+    /// It asks for less transparency; only macOS tells.
+    pub solid: bool = false
 }
 
 /// `host` 0 asks about the system alone.
 pub fn facts(host: u64) -> Facts needs { Window } {
     let f = Window.facts(host)
-    Facts { framed: f & 1 != 0, maximised: f & 2 != 0, full_screen: f & 4 != 0, dark: if f & 8 != 0 { .Some(f & 16 != 0) } else { .None }, reduced: f & 32 != 0 }
+    Facts { framed: f & 1 != 0, maximised: f & 2 != 0, full_screen: f & 4 != 0, dark: if f & 8 != 0 { .Some(f & 16 != 0) } else { .None }, reduced: f & 32 != 0, solid: f & 64 != 0 }
 }
 
 /// A frame as `Window.frame` answers it.

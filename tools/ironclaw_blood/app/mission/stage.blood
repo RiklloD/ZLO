@@ -346,17 +346,13 @@ fn frame(mut s: zlo.State) -> bool {
     changed || moving || s.mission.rig.scene.block != s.mission.picture.block
 }
 
-/// On macOS the Rune app's title bar stands this much taller than its garden reckons with, so its stage ends
-/// sooner there. On Linux, where the app draws the bar itself, the two agree.
-const SHORT: f32 = if std.os.macos() { 4.0 } else { 0.0 }
-
 fn look(s: zlo.State) -> zlo.mission.orrery.Look {
     let p = s.l.p
     let (w, h) = (s.mission.size.w, s.mission.size.h + zlo.frame.BAND)
     let right = zlo.mission.pane.room(s)
     let hidden: Vec<bool> = if s.mission.section is .None { [] } else { [!zlo.mission.in_section(s, x.index) for x in s.mission.sky.planets] }
     zlo.mission.orrery.Look {
-        w, h, stage: [24.0, zlo.frame.BAND + 6.0, right + 24.0, zlo.mission.nova.room(s) + SHORT]
+        w, h, stage: [24.0, zlo.frame.BAND + 6.0, right + 24.0, zlo.mission.nova.room(s)]
         focus: s.mission.focus.clone(), selected: s.mission.selected.clone(), hover: s.mission.hover.clone()
         hidden: move hidden, leaving: s.mission.settling.clone(), attends: zlo.mission.nova.attends(s)
         thinking: zlo.mission.nova.thinking(s) && zlo.mission.lively(s), ambient: zlo.mission.ambient(s)

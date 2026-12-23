@@ -86,7 +86,7 @@ fn text_page(s: State, mut v: ui.View<Msg>) {
                 zlo.kit.switch(mut v, l, "sw", "On", s.on, .Toggle)
                 zlo.kit.checkbox(mut v, l, "ck", "On", s.on, .Toggle)
                 zlo.kit.segmented(mut v, l, "seg", ["System", "Light", "Dark"], s.pick, false, { ix => .Pick { ix } })
-                zlo.kit.select(mut v, l, "sel", "Theme", "ZLO Light", false, .Fixed { pt: 140.0 }, .Press)
+                zlo.kit.select(mut v, l, "sel", "Theme", "ZLO Light", false, .Fixed { pt: 140.0 }, l.p.bg, .Press)
                 zlo.kit.badge(mut v, l, "b", "Linux", l.p.muted, l.p.raised)
             }
             zlo.kit.progress(mut v, l, "pr", 0.4, 6.0, l.p.accent, l.p.bg)

@@ -1,0 +1,93 @@
+ui: the ends of a scroll view fade on macOS
+
+What 0008-ui-scroll-fade asks of the Metal host. clip_coverage, which every pipeline already asks, takes the fade
+out of a clip whose first radius is below zero and thins its answer by it. A run of text that lies well inside such
+a clip used to be drawn without one (glyphs_inside_clip); it keeps it now. slab.blood notes the fade on macOS too,
+and its tests run there.
+
+Cost: one comparison for each clip a pixel asks; inside a view that fades, a few operations a pixel and one slot in
+the clip table for each different clip. No pass, no copy, no wake-up: the fade changes only when the view scrolls.
+Limits: as on Linux, a width of 255 points, corners in whole points up to 63, one fade a clip.
+
+diff --git a/pkg/ui/ends_tests.blood b/pkg/ui/ends_tests.blood
+index d44c253..6794d7b 100644
+--- a/pkg/ui/ends_tests.blood
++++ b/pkg/ui/ends_tests.blood
+@@ -43,7 +43,7 @@ priv fn ends(fb: ui.engine.FrameBuffers, i: u64) -> (u32, u32) {
+ }
+ 
+ test "an end fades only as far as something is hidden past it" {
+-    if std.os.target() is .Linux {
++    if std.os.target() is .Linux | .MacOs {
+         let top = encoded(App {}, 0.0)
+         // The view's own ground stays whole.
+         assert ends(top, 0u64) == (0u32, 0u32)
+@@ -73,8 +73,8 @@ test "corners and fade share the lanes of a clip" {
+ 
+ priv fn red(b: buf<u8>, y: u64) -> u8 { b[(y * 200u64 + 150u64) * 4u64 + 2u64] }
+ 
+-test "on Linux the rows thin out towards the ends" {
+-    if std.os.target() is .Linux {
++test "the rows thin out towards the ends" {
++    if std.os.target() is .Linux | .MacOs {
+         provide { ui.WindowHost } {
+             let w = ui.Window.open(200.0, 100.0, "Ends", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
+             defer w.close()
+diff --git a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
+index 77120a8..a7f5f31 100644
+--- a/pkg/ui/mac/metal_mac.m
++++ b/pkg/ui/mac/metal_mac.m
+@@ -3471,6 +3471,8 @@ static inline bool glyphs_inside_clip(const GlyphInst *gs, uint32_t n, float sc,
+     if (!(w > 0.0f && h > 0.0f && w < 1e9f && h < 1e9f)) return false;
+     float x1 = x0 + w, y1 = y0 + h;
+     if (!isfinite(x0) || !isfinite(y0) || !isfinite(x1) || !isfinite(y1)) return false;
++    // A clip that fades towards the ends of its scroll view thins what lies well inside it too.
++    if (cr->radii[0] < 0.0f) return false;
+     float tl = (cr->radii[0] > 0.01f && cr->radii[0] < 1e9f) ? cr->radii[0] : 0.0f;
+     float tr = (cr->radii[1] > 0.01f && cr->radii[1] < 1e9f) ? cr->radii[1] : 0.0f;
+     float br = (cr->radii[2] > 0.01f && cr->radii[2] < 1e9f) ? cr->radii[2] : 0.0f;
+diff --git a/pkg/ui/mac/shaders.metal.inc b/pkg/ui/mac/shaders.metal.inc
+index 3705a05..5e029c6 100644
+--- a/pkg/ui/mac/shaders.metal.inc
++++ b/pkg/ui/mac/shaders.metal.inc
+@@ -67,7 +67,7 @@ static inline bool clip_reject(float4 c, float2 pt) {
+ // All-zero rect is unclipped (1.0); max(radii) <= 0.01 keeps the exact AABB fast path (0 or 1).
+ // Inherited radii are never shrunk to the sub-rect, avoiding bleed on short lines/nested clips
+ // and eliminating midline discontinuities when r_i > min(w, h) * 0.5.
+-static inline float clip_coverage(ClipRect cr, float2 pt, float aa) {
++static inline float clip_shape(ClipRect cr, float2 pt, float aa) {
+     float4 c = cr.rect;
+     if (!any(c != 0.0f)) return 1.0f;
+     float x0 = c.x, y0 = c.y, x1 = c.x + c.z, y1 = c.y + c.w;
+@@ -90,6 +90,18 @@ static inline float clip_coverage(ClipRect cr, float2 pt, float aa) {
+     return clamp(0.5f - d / (2.0f * aa), 0.0f, 1.0f);
+ }
+ 
++// The coverage of a clip, thinned towards the ends of a scroll view that fades there. Such a clip packs both
++// into its radii (pkg/ui/motion/ends.blood, faded_radii).
++static inline float clip_coverage(ClipRect cr, float2 pt, float aa) {
++    if (!(cr.radii.x < 0.0f)) return clip_shape(cr, pt, aa);
++    uint corners = uint(-cr.radii.x) - 1u, soft = uint(cr.radii.w);
++    float2 gone = float2(float((soft >> 8u) & 255u), float((soft >> 16u) & 255u)) / 255.0f;
++    float2 into = smoothstep(float2(0.0f), float2(1.0f), float2(pt.y - cr.radii.y, cr.radii.z - pt.y) / max(float(soft & 255u), 1.0f));
++    float2 left = 1.0f - gone * (1.0f - into);
++    cr.radii = float4((uint4(corners) >> uint4(0u, 6u, 12u, 18u)) & 63u);
++    return clip_shape(cr, pt, aa) * left.x * left.y;
++}
++
+ struct GlyphVOut {
+     float4 pos       [[position]];
+     float2 uv;
+diff --git a/pkg/ui/slab/slab.blood b/pkg/ui/slab/slab.blood
+index 5df60da..ca13834 100644
+--- a/pkg/ui/slab/slab.blood
++++ b/pkg/ui/slab/slab.blood
+@@ -831,7 +831,7 @@ pub fn Decl.intern_style(mut d: Decl, node: u32, s: ui.Style) -> u32 {
+     d.styles.push(s)
+     if s.overlay { d.has_overlay = true }
+     if s.scales() { d.has_scale = true }
+-    if s.scroll_fade > 0.0 && std.os.target() is .Linux { d.has_ends = true }
++    if s.scroll_fade > 0.0 && std.os.target() is .Linux | .MacOs { d.has_ends = true }
+     if !s.caret_for.is_none() { d.has_caret = true }
+     d.palette.buckets[b] = StyleBucket { gen: d.palette.gen, slot }
+     d.palette.tail_node = node

@@ -270,8 +270,7 @@ pub fn over(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let .Some(x) = s.mission.pictures.open else { return }
     let p = s.l.p
     let file = x.files[x.at]
-    let clear = zlo.mission.optics.clear(p)
-    let shade = v.style(s.l.fade(ui.Style { overlay: true, blocks_input: true, bg: .Some(zlo.kit.BLACK.with_alpha(if clear { if p.light { 0.55 } else { 0.72 } } else { if p.light { 0.83 } else { 0.94 } })), frost: if clear { 1.0 } else { 0.0 }, backdrop: ui.Backdrop { blur: 14.0 }, clip_children: true }))
+    let shade = v.style(s.l.fade(ui.Style { overlay: true, blocks_input: true, bg: .Some(zlo.kit.BLACK.with_alpha(if p.clear { if p.light { 0.55 } else { 0.72 } } else { if p.light { 0.83 } else { 0.94 } })), frost: if p.clear { 1.0 } else { 0.0 }, backdrop: ui.Backdrop { blur: 14.0 }, clip_children: true }))
     v.stack("viewer", ui.Box { style: shade, w: .Fill, h: .Fill }) { mut v =>
         // It covers the window, and with it the garden's own keys.
         v.key(.Escape, ui.Mods {}, .Mission(.Stage(.Key { key: .Escape, mods: ui.Mods {} })))
