@@ -52,14 +52,11 @@ pub enum Signal {
 
 pub enum Job {
     /// `ask` is the thread whose title is the body, when nobody here knows it.
-    Show { tag: str, title: str, body: str, buttons: Vec<str>, replaces: u32, ask: Option<str> }
+    Show { tag: str, title: str, body: str, buttons: Vec<str>, replaces: u32, ask: Option<str>, icon: str }
     Listen
 }
 
 fn at(p: Part, tag: str) -> Option<u64> { p.kept.find_index({ k => k.tag == tag }) }
-
-/// Whether the desktop was told `tag`, and may still show it.
-pub fn told(s: zlo.State, tag: str) -> bool { at(s.alerts.system, tag) is .Some(_) }
 
 /// Shows `post`. Nothing from a picture of a scene or a test.
 pub fn show(mut s: zlo.State, move post: Post, ask: Option<str>) {
@@ -69,7 +66,7 @@ pub fn show(mut s: zlo.State, move post: Post, ask: Option<str>) {
     let labels = [b.label.clone() for b in buttons]
     s.alerts.system.kept.push(Kept { tag: tag.clone(), press, buttons })
     if s.alerts.system.kept.len() > KEPT { let _ = s.alerts.system.kept.remove(0) catch { std.NotFound { .. } => return } }
-    s.run("", .Notices(.Alerts(.System(.Show { tag, title, body, buttons: labels, replaces, ask: ask.clone() }))))
+    s.run("", .Notices(.Alerts(.System(.Show { tag, title, body, buttons: labels, replaces, ask: ask.clone(), icon: std.path.join(s.assets, "icon.png") }))))
 }
 
 pub fn on(mut s: zlo.State, move msg: Msg) {
@@ -121,7 +118,7 @@ pub fn actions(labels: [str]) -> str {
 fn call(method: str, args: [str]) -> str needs { std.sys.Process } {
     let argv: Vec<str> = ["gdbus", "call", "--session", "--timeout", "5", "--dest", NAME.clone(), "--object-path", PATH.clone(), "--method", "$NAME.$method"]
     for a in args { argv.push(a.clone()) }
-    let out = std.sys.Process.run_status(std.sys.argv_command(argv)) catch { std.sys.IoError { .. } => return "" }
+    let out = std.sys.Process.run_status(zlo.startup.asking(argv)) catch { std.sys.IoError { .. } => return "" }
     if zlo.startup.well(out) { out.stdout.clone() } else { "" }
 }
 
@@ -130,7 +127,7 @@ fn number(line: str, mark: str) -> Option<u32> {
     let tail = (std.text.split_once(line, mark) catch { std.NotFound { .. } => return .None }).after
     let i: u64 = 0
     while i < tail.len() && tail.byte(i) >= '0' && tail.byte(i) <= '9' { i += 1 }
-    .Some(std.num.parse_u32(tail[0..i]) catch { _ => return .None })
+    .Some(std.num.parse_u32(tail[0..i]) catch { std.Malformed { .. } | std.Overflow { .. } => return .None })
 }
 
 /// What a line of `gdbus monitor` says.
@@ -143,12 +140,6 @@ pub fn signal_of(line: str) -> Option<Signal> {
     if line.contains(".ActionInvoked ") { .Some(.Pressed { id, action: word }) } else if line.contains(".ActivationToken ") { .Some(.Token { id, token: word }) } else { .None }
 }
 
-/// The app's icon as a file, for the notification to show.
-fn icon() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
-    let at = std.path.join(zlo.app.assets(), "icon.png")
-    if zlo.client.is_there(at) { at } else { "" }
-}
-
 pub fn run(job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs, std.tasks.Tasks } {
     match job {
         .Listen => {
@@ -156,16 +147,16 @@ pub fn run(job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Ms
             zlo.desktop.follow(argv, cancel) { line => if signal_of(line) is .Some(x) { zlo.crew.tell(msgs, wake, told_of(.Heard(x))) } else { true } }
             let _ = zlo.crew.tell(msgs, wake, told_of(.Deaf))
         }
-        .Show { tag, title, body, buttons, replaces, ask } => {
+        .Show { tag, title, body, buttons, replaces, ask, icon } => {
             let words = body.clone()
             if ask is .Some(thread) && c is .Some(on_it) { words = zlo.client.threads.thread_label(on_it, thread) catch { zlo.client.Failure { .. } => body.clone() } }
             if std.os.target() is .MacOs {
                 let argv: Vec<str> = ["osascript", "-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run", title.clone(), words]
-                let _ = std.sys.Process.run_status(std.sys.argv_command(argv)) catch { std.sys.IoError { .. } => return }
+                let _ = std.sys.Process.run_status(zlo.startup.asking(argv)) catch { std.sys.IoError { .. } => return }
                 return
             }
             let marked = call("GetCapabilities", []).contains("'body-markup'")
-            let args: Vec<str> = [quoted("ZLO"), "uint32 $replaces", quoted(""), quoted(title), quoted(if marked { plain(words) } else { words }), actions(buttons), "{\"urgency\": <byte 1>, \"suppress-sound\": <true>}", "int32 -1"]
+            let args: Vec<str> = [quoted("ZLO"), "uint32 $replaces", quoted(icon), quoted(title), quoted(if marked { plain(words) } else { words }), actions(buttons), "{\"urgency\": <byte 1>, \"suppress-sound\": <true>}", "int32 -1"]
             if number(call("Notify", args), "uint32 ") is .Some(id) { let _ = zlo.crew.tell(msgs, wake, told_of(.Shown { tag: tag.clone(), id })) }
         }
     }

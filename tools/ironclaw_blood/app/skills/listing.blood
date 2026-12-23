@@ -1,0 +1,77 @@
+/// How each skill is listed to the models: in full, by name only (still callable, almost free), or
+/// not at all. ZLO decides from how often a skill is used; a pin overrides it for every model.
+namespace zlo.skills.listing
+
+const CHOICES: [str; 4] = ["Auto", "Full", "Name only", "Off"]
+
+fn entry(s: zlo.State, name: str) -> Option<zlo.client.skill_listing.RebornSkillListingEntry> {
+    if s.skills.listing is .Some(l) { if l.managed { for e in l.skills { if e.name == name { return .Some(e.clone()) } } } }
+    .None
+}
+
+/// "Name only · auto · 3 uses · in ZLO, codex".
+fn summary(e: zlo.client.skill_listing.RebornSkillListingEntry) -> str {
+    let state = match e.listing { .Full => "Full", .NameOnly => "Name only", .Off => "Off" }
+    // A pinned skill is listed as its pin; otherwise its use decided.
+    let basis = if e.pin is .Some(_) { "pinned" } else { "auto" }
+    let uses = if e.uses == 0 { "never used" } else if e.uses == 1 { "1 use" } else { "${e.uses} uses" }
+    let out = "$state · $basis · $uses"
+    let sources: Vec<str> = [if x == "harness" { "ZLO" } else if x.starts_with("cli:") { x[4..].clone() } else { x.clone() } for x in e.sources]
+    if !sources.is_empty() { out.push(" · in ${std.text.join(sources, ", ")}") }
+    out
+}
+
+fn picked(e: zlo.client.skill_listing.RebornSkillListingEntry) -> u64 {
+    match e.pin { .None => 0, .Some(.Full) => 1, .Some(.NameOnly) => 2, .Some(.Off) => 3 }
+}
+
+fn pin_of(ix: u64) -> Option<zlo.client.skill_listing.RebornSkillListingState> {
+    match ix { 1 => .Some(.Full), 2 => .Some(.NameOnly), 3 => .Some(.Off), _ => .None }
+}
+
+/// The listing's line and its pin for one skill, in `room`; nothing when the engine does not manage
+/// listings or the skill was never offered to a model.
+pub fn control(s: zlo.State, mut v: ui.View<zlo.Msg>, name: str, room: f32, on: ui.Color) {
+    let .Some(e) = entry(s, name) else { return }
+    let l = s.l
+    // The choices go under the words where both do not fit.
+    let under = room < 180.0 + 8.0 + zlo.pages.segments_width(mut v, l, CHOICES)
+    let b = ui.Box { w: .Fill, h: .Hug, gap: if under { 6.0 } else { 8.0 }, align: if under { .Start } else { .Center } }
+    let g = if under { v.open_col("listing", b) } else { v.open_row("listing", b) }
+    v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v => zlo.pages.muted(mut v, l, "t", summary(e)) }
+    zlo.pages.segments(mut v, l, "pin", CHOICES, picked(e), s.skills.pinning == name, { i => .Skills(.Pin { name: name.clone(), pin: pin_of(i) }) }, .Some(on), room)
+    v.end(move g)
+}
+
+/// Skills a command-line agent brings that are not installed in ZLO, with the same control.
+pub fn others(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
+    let names: Vec<str> = []
+    if s.skills.listing is .Some(all) {
+        if all.managed {
+            for e in all.skills {
+                let have = false
+                for x in s.skills.skills { if x.name == e.name { have = true } }
+                if !have { names.push(e.name.clone()) }
+            }
+        }
+    }
+    if names.is_empty() { return }
+    let l = s.l
+    let on = zlo.pages.card_fill(l.p, l.p.bg)
+    zlo.kit.gap_h(mut v, "above-others", 12.0)
+    zlo.pages.card(mut v, l, "others", l.p.bg) { mut v =>
+        v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            zlo.kit.line_fill(mut v, l, "t", "From CLI agents", l.sm().medium())
+            zlo.pages.muted(mut v, l, "d", "Skills the coding agents bring themselves. Rarely used ones are listed by name only, so they cost almost nothing but can still be called.")
+        }
+        v.col("rows", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            for i in 0..names.len() {
+                if i > 0 { zlo.kit.hairline(mut v, "rule-$i", l.p.rule(on)) }
+                v.col("other-${names[i]}", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
+                    zlo.kit.line_fill(mut v, l, "t", names[i], l.sm().medium())
+                    control(s, mut v, names[i], w - 26.0, on)
+                }
+            }
+        }
+    }
+}

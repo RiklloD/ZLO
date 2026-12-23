@@ -85,17 +85,15 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
     let _ = h
     let l = s.l
     zlo.pages.page(mut v, "hooks", w) { mut v =>
-        zlo.pages.header(mut v, l, "Hooks", "Hooks a run installs, where each comes from and whether it is live.", { mut v =>
-            zlo.kit.plain.button(mut v, l, "refresh", zlo.kit.plain.Push.glyph("Refresh", zlo.kit.glyphs.REFRESH_CW), .Hooks(.Refresh))
-        })
-        zlo.kit.plain.notice(mut v, l, "error", s.hooks.error, l.p.danger)
+        zlo.pages.header(mut v, l, "Hooks", "", { mut v => zlo.kit.plain.glyph(mut v, l, "refresh", zlo.kit.glyphs.REFRESH_CW, "Refresh", .Hooks(.Refresh)) })
+        zlo.pages.error(mut v, l, s.hooks.error)
         match s.hooks.catalog {
-            .None => if s.hooks.error.is_empty() { zlo.kit.plain.spinner(mut v, l, "loading") }
+            .None => if s.hooks.error.is_empty() { zlo.kit.spinner(mut v, "loading", 16.0, l.p.muted) }
             .Some(c) => {
                 v.col("switches", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { bottom: 12.0 } }) { mut v =>
                     zlo.kit.para(mut v, l, "t", switches(c.framework_enabled, c.third_party_enabled), l.sm().tint(l.p.muted))
                 }
-                if c.hooks.is_empty() { zlo.kit.plain.quiet(mut v, l, "No hooks are installed.") } else {
+                if c.hooks.is_empty() { zlo.pages.empty(mut v, l, "No hooks are installed.") } else {
                     zlo.pages.rows(mut v, l, "hooks") { mut v =>
                         for i in 0..c.hooks.len() {
                             if i > 0 { zlo.pages.rule(mut v, l, "rule-$i") }
@@ -115,7 +113,7 @@ priv fn row(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, h: zlo.client.memory.HookC
             zlo.kit.para(mut v, l, "meta", about(h), l.xs())
             if h.note is .Some(note) { zlo.kit.para(mut v, l, "note", note, l.xs()) }
         }
-        zlo.kit.plain.tag(mut v, l, "state", if h.enabled { "On" } else { "Off" }, if h.enabled { .Good } else { .Quiet }, .Some(zlo.pages.block_fill(l.p)))
+        zlo.pages.tag(mut v, l, "state", if h.enabled { "On" } else { "Off" }, if h.enabled { .Success } else { .Quiet }, .Some(zlo.pages.block_fill(l.p)))
     }
 }
 

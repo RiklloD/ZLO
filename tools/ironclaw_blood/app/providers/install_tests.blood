@@ -1,0 +1,149 @@
+/// Every installer here is a harmless line of shell.
+namespace zlo.providers.install.tests
+
+fn quick() -> zlo.providers.install.Limits { zlo.providers.install.Limits { run_ns: 20_000_000_000, grace_ns: 300_000_000 } }
+
+fn state() -> zlo.State needs { std.sys.Random } { zlo.providers.tests.state() }
+
+fn phase(s: zlo.State, runtime: str) -> Option<zlo.providers.install.Phase> {
+    if s.providers.installs.find(runtime) is .Some(i) { .Some(s.providers.installs.all[i].phase.clone()) } else { .None }
+}
+
+/// The process group a command told in its first line.
+fn group_of(seen: [str]) -> u32 {
+    for l in seen { if l.starts_with("group ") { return std.num.parse_u32(l[6..]) ?? 0u32 } }
+    0u32
+}
+
+test "a clean install streams its lines and leaves nothing behind" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let stop = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move stop)
+        let seen: Vec<str> = []
+        let command = "echo group $$$$; printf 'Downloading\\r\\033[1m 50%%\\r100%%\\n'; sleep 30 > /dev/null 2>&1 & sleep 0.5; echo 'codex installed'; sleep 0.4"
+        let exit = zlo.providers.install.install(command, quick(), stop.token(), { lines => for l in lines { seen.push(l.clone()) } })
+        assert exit == .Success
+        assert seen.contains("100%") && seen.contains("codex installed")
+        assert group_of(seen) > 1u32 && !zlo.providers.shell.group_lives(group_of(seen))
+    }
+}
+
+test "a failed install keeps its reason, and a failed download fails the pipe" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let stop = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move stop)
+        let exit = zlo.providers.install.install("echo 'curl: (6) Could not resolve host' >&2; exit 3", quick(), stop.token(), { lines => { let _ = lines.len() } })
+        assert exit == .Failed { why: "The installer stopped with exit code 3. curl: (6) Could not resolve host" }
+        assert zlo.providers.install.install("false | cat", quick(), stop.token(), { lines => { let _ = lines.len() } }) is .Failed { .. }
+    }
+}
+
+test "a stop ends even an installer that ignores it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let stop = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move stop)
+        let seen: Vec<str> = []
+        let exit = zlo.providers.install.install("trap '' TERM; echo group $$$$; sleep 30 | cat", quick(), stop.token(), { lines => { for l in lines { seen.push(l.clone()) }; stop.cancel() } })
+        assert exit == .Stopped
+        assert group_of(seen) > 1u32 && !zlo.providers.shell.group_lives(group_of(seen))
+        // Pressed before it even began: nothing starts.
+        assert zlo.providers.install.install("echo never", quick(), stop.token(), { lines => seen.push(lines[0].clone()) }) == .Stopped
+        assert !seen.contains("never")
+    }
+}
+
+test "a hung installer times out" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let stop = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move stop)
+        let limits = zlo.providers.install.Limits { run_ns: 500_000_000, grace_ns: 200_000_000 }
+        assert zlo.providers.install.install("trap '' TERM; sleep 30 | cat", limits, stop.token(), { lines => { let _ = lines.len() } }) == .TimedOut
+    }
+}
+
+test "a progress bar shows its last frame without escapes" {
+    assert zlo.providers.install.clean_line("\u{1b}[32m 10%\r 55%\r\u{1b}[1m100% done\u{1b}[0m") == .Some("100% done")
+    assert zlo.providers.install.clean_line("   \r  ") is .None
+    let long = ""
+    for _ in 0..180 { long.push("é") }
+    let cut = zlo.providers.install.clean_line(long) ?? ""
+    assert std.text.char_count(cut) == 160 && cut.ends_with("…")
+}
+
+test "an install is found, or its row says what is left to do" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        s.providers.runtimes = .Some([])
+        zlo.providers.on(mut s, .Install(.Start { runtime: "codex" }))
+        assert phase(s, "codex") == .Some(.Running)
+        let turn = s.providers.installs.generation
+        // A second press starts no second installer; a watch that lists the agent does not take the
+        // row from the one that runs.
+        zlo.providers.on(mut s, .Install(.Start { runtime: "codex" }))
+        zlo.providers.install.installed(mut s, "codex")
+        assert s.providers.installs.generation == turn && phase(s, "codex") == .Some(.Running)
+        zlo.providers.on(mut s, .Install(.Ended { runtime: "codex", generation: turn, exit: .Success }))
+        assert phase(s, "codex") == .Some(.Finding)
+        // The engine does not answer: it is asked again before the row gives up.
+        zlo.providers.on(mut s, .Install(.Found { runtime: "codex", generation: turn, attempt: 1u32, got: .Err(zlo.providers.tests.failure("busy")) }))
+        assert phase(s, "codex") == .Some(.Finding) && s.timers.len() == 1
+        let there = zlo.providers.tests.catalog([zlo.providers.tests.route("codex", false, .None)], [])
+        zlo.providers.on(mut s, .Install(.Found { runtime: "codex", generation: turn, attempt: 2u32, got: .Ok(there) }))
+        assert phase(s, "codex") is .None
+        assert s.providers.notice == "Codex CLI is installed. Sign in to use it."
+    }
+}
+
+test "an install over a running older runtime asks for the restart" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        zlo.providers.on(mut s, .Install(.Start { runtime: "antigravity" }))
+        let turn = s.providers.installs.generation
+        zlo.providers.on(mut s, .Install(.Ended { runtime: "antigravity", generation: turn, exit: .Success }))
+        let old = zlo.providers.tests.catalog([zlo.providers.tests.route("antigravity", false, .Some(.Legacy))], ["antigravity"])
+        zlo.providers.on(mut s, .Install(.Found { runtime: "antigravity", generation: turn, attempt: 1u32, got: .Ok(old.clone()) }))
+        assert phase(s, "antigravity") is .Some(.NeedsRestart { why }) && why == "Antigravity is installed. Restart ZLO's backend to switch to it; threads running now stop."
+        // Waved away, the watch does not bring it back.
+        zlo.providers.on(mut s, .Install(.Dismiss { runtime: "antigravity" }))
+        s.providers.installs.watch = 1
+        zlo.providers.on(mut s, .Install(.Looked { watch: 1, before: .Some([]), got: .Ok(old) }))
+        assert phase(s, "antigravity") is .None
+    }
+}
+
+test "an agent installed elsewhere turns up" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        s.providers.runtimes = .Some([])
+        s.providers.installs.watch = 1
+        let ready = zlo.providers.tests.catalog([zlo.providers.tests.route("claude-cli", true, .Some(.Native))], [])
+        zlo.providers.on(mut s, .Install(.Looked { watch: 1, before: .Some([]), got: .Ok(ready.clone()) }))
+        assert s.providers.notice == "Claude Code is installed and ready."
+        // The page's own read failed: the first look is the list, and says nothing new.
+        let t = state()
+        t.providers.installs.watch = 1
+        zlo.providers.on(mut t, .Install(.Looked { watch: 1, before: .None, got: .Ok(ready) }))
+        assert t.providers.notice.is_empty() && t.providers.runtimes is .Some(all) && all.len() == 1
+    }
+}
+
+test "another computer's agents are installed there" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        s.plugins.host = zlo.pages.engine_host.EngineHost { base: "http://192.168.1.20:3000" }
+        zlo.providers.on(mut s, .Install(.Start { runtime: "codex" }))
+        assert phase(s, "codex") is .None
+        s.plugins.host = zlo.pages.engine_host.EngineHost { base: "http://[::1]:3000" }
+        zlo.providers.on(mut s, .Install(.Start { runtime: "codex" }))
+        assert phase(s, "codex") == .Some(.Running)
+    }
+}
+
+test "a terminal shows the command and waits for Enter" {
+    let line = zlo.providers.shell.asking("claude auth login")
+    assert line.contains("'claude auth login'") && line.ends_with("read _ && claude auth login")
+    assert zlo.providers.shell.apple_text("a \"b\" \\c") == "\"a \\\"b\\\" \\\\c\""
+    assert zlo.providers.shell.quote("/Users/a/zlo") == "/Users/a/zlo"
+    assert zlo.providers.shell.quote("/Users/a b/zlo") == "'/Users/a b/zlo'"
+    assert zlo.providers.shell.quote("/x/it's") == "'/x/it'\\''s'"
+}
