@@ -252,18 +252,21 @@ fn shown_last(s: zlo.State) -> (str, str) {
     out
 }
 
+/// Opens the conversation "loose", which no map lists, holding `all`.
+fn loose(mut s: zlo.State, all: [zlo.scenes.pane.Said]) { zlo.mission.thread.open(mut s, "loose"); zlo.scenes.pane.fill(mut s, "loose", all, false) }
+
 test "a run on no map is told by its answer in one line" {
     provide { std.sys.Random.Fixed } {
         let s = zlo.mission.driving.garden(zlo.scenes.data.day())
         let answer = "All **twelve** emails are drafted.\n\n| a | b |\n|---|---|\n| 1 | 2 |"
-        zlo.scenes.pane.loose(mut s, "loose", [zlo.scenes.pane.asked("Draft the sponsor emails."), zlo.scenes.pane.told(answer)])
+        loose(mut s, [zlo.scenes.pane.asked("Draft the sponsor emails."), zlo.scenes.pane.told(answer)])
         s.window.active = false
         ended(mut s, "loose", "r1", "completed")
         assert shown_last(s) == ("Conversation", "All twelve emails are drafted.")
         ended(mut s, "loose", "r2", "failed")
         assert shown_last(s).1 == "It stopped on an error."
         // The person's own words, still unanswered, are no news to them.
-        zlo.scenes.pane.loose(mut s, "loose", [zlo.scenes.pane.asked("Draft the sponsor emails.")])
+        loose(mut s, [zlo.scenes.pane.asked("Draft the sponsor emails.")])
         ended(mut s, "loose", "r3", "completed")
         assert shown_last(s).1 == "It is done."
     }

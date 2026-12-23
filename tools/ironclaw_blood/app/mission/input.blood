@@ -180,14 +180,10 @@ pub fn field(mut s: zlo.State, k: ui.KeyIn) -> bool {
     key(mut s, k, ui.Mods {})
 }
 
-/// A field on the page has the keys.
-fn writes(s: zlo.State) -> bool { s.mission.bar.input.focused || zlo.mission.sheet.writing(s) || zlo.mission.ledger.typing(s) || zlo.mission.desk.typing(s) || s.compose.boxes.any({ b => b.edit.focused }) }
-
 /// The shortcuts of the page that work whatever has the keyboard there.
 pub fn bind(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let cmd = ui.Mods { cmd: true }
-    // A field that is written in takes back its own words.
-    if !writes(s) { v.key(.Char { ch: 'z' }, cmd, .Mission(.Undo)) }
+    v.key(.Char { ch: 'z' }, cmd, .Mission(.Undo))
     v.key(.Char { ch: 'n' }, cmd, .Mission(.Speak))
     v.key(.Char { ch: 'j' }, cmd, .Mission(.History))
     v.key(.Char { ch: 'e' }, cmd, .Mission(.History))

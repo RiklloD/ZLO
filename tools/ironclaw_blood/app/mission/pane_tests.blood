@@ -610,12 +610,17 @@ test "a sheet lists every subagent, in the engine's order" {
     }
 }
 
-test "a change on a computer that went away says why it is not undone" {
+test "a change on a computer that went away says why it is not undone or read" {
     provide { std.sys.Random.Fixed } {
         let s = afar(false)
         s.fixture = false
         let change = zlo.client.mission.CodeChange { files: 1, added: 2, removed: 0, mixed: false, undone: false }
         zlo.on(mut s, .Mission(.Changes(.Undo { by: zlo.mission.changes.By { thread: "box-bench", change } })))
         assert s.mission.toast is .Some(t) && t.text == "Fedora isn't answering."
+        // Lost only just now: the page that opens for it says so instead of opening for ever.
+        let s = afar(true)
+        s.fixture = false
+        zlo.on(mut s, .Mission(.Changes(.Open { by: zlo.mission.changes.By { thread: "box-bench", change } })))
+        assert s.mission.reader.open is .Some(r) && r.page is .Failed(why) && why == "Fedora isn't answering."
     }
 }

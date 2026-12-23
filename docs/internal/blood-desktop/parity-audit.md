@@ -57,7 +57,8 @@ Status: `[ ]` open, `[x]` fixed, `[=]` kept different on purpose (then it is in 
   - Subagents: the sheet lists the thread's whole list, in the engine's order, also those of turns not loaded (`sheet.hands`).
   - "Undo this change" and opening one say "NAME isn't answering." when that computer is away (`changes.undo`, `changes.open`).
   - Nova's "Try again" goes the conversation's own way, so what goes wrong stands under her words (`talk.again`).
-  - Ctrl+Z belongs to a field that has the keyboard, and to the page only without one (`input.writes`).
+  - Ctrl+Z was right already: a field that has the keyboard hears the key before the page's own shortcut, also when it has
+    nothing left to take back. A test holds that now (`keys_tests`).
 
 ## D: the desk, computers, updates, settings pages
 

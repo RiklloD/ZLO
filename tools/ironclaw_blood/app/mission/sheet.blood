@@ -678,7 +678,7 @@ priv fn brief(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Sheet, f: Facts, w: f32,
             if answer is .Some(key) {
                 v.col("mc-sheet-answer", ui.Box { w: .Fixed { pt: w }, h: .Hug }) { mut v =>
                     if here { zlo.mission.picking.area(s, mut v, "said", .Row { thread: x.thread.clone(), key: key.clone() }, .Box) { mut v, mut r => let _ = zlo.chat.answer(s, mut v, x.thread, key, w, on, mut r) } }
-                    else if zlo.mission.afar.read_of(s, key) is .Some(x) { zlo.mission.picking.area(s, mut v, "far", .Far { key: key.clone() }, .Box) { mut v, mut r => zlo.chat.rows.parts(s, mut v, x.parts, zlo.chat.rows.garden_links(s, zlo.kit.DocLook { on, ..s.l.reading(w) }), mut r, { move say => msg(.Doc(move say)) }) } }
+                    else if zlo.mission.afar.read_of(s, key) is .Some(there) { zlo.mission.picking.area(s, mut v, "far", .Far { key: key.clone() }, .Box) { mut v, mut r => zlo.chat.rows.parts(s, mut v, there.parts, zlo.chat.rows.garden_links(s, zlo.kit.DocLook { on, ..s.l.reading(w) }), mut r, { move say => msg(.Doc(move say)) }) } }
                 }
             } else if outcome { let _ = zlo.kit.told(mut v, s.l, "mc-sheet-outcome", f.outcome, zlo.mission.optics.reading(p), w) }
             if nothing {

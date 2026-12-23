@@ -131,8 +131,9 @@ test "a field takes back its own words before the page takes back what was put a
         zlo.hand.wake(mut s, mut w)
         assert s.mission.bar.input.text == "Wait" && s.mission.settling is .Some(_)
         let undo: ui.Input = .Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } }
-        zlo.hand.act(mut s, mut w, [undo.clone()])
-        assert s.mission.settling is .Some(_)
+        // Also once it has nothing left to take back.
+        for _ in 0..3 { zlo.hand.act(mut s, mut w, [undo.clone()]) }
+        assert s.mission.bar.input.text.is_empty() && s.mission.settling is .Some(_)
         s.mission.bar.input.focused = false
         zlo.hand.wake(mut s, mut w)
         zlo.hand.act(mut s, mut w, [undo])
