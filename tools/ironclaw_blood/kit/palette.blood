@@ -322,3 +322,34 @@ priv fn share(fill: f32, on: f32) -> f32 { if fill > on { (fill - on) / (1.0 - o
 
 /// What makes `want` over `had` when light is mixed.
 priv fn needed(want: f32, had: f32, alpha: f32) -> f32 { std.num.max<f32>((want - (1.0 - alpha) * had) / alpha, 0.0) }
+
+/// Every colour of `a` on its way to `b`'s, `t` of the way; what is no colour is `b`'s at once.
+pub fn Palette.toward(a: Palette, b: Palette, t: f32) -> Palette {
+    Palette {
+        bg: a.bg.mix_srgb(b.bg, t)
+        surface: a.surface.mix_srgb(b.surface, t)
+        raised: a.raised.mix_srgb(b.raised, t)
+        card: a.card.mix_srgb(b.card, t)
+        overlay: a.overlay.mix_srgb(b.overlay, t)
+        text: a.text.mix_srgb(b.text, t)
+        muted: a.muted.mix_srgb(b.muted, t)
+        faint: a.faint.mix_srgb(b.faint, t)
+        on_solid: a.on_solid.mix_srgb(b.on_solid, t)
+        accent: a.accent.mix_srgb(b.accent, t)
+        accent_strong: a.accent_strong.mix_srgb(b.accent_strong, t)
+        danger: a.danger.mix_srgb(b.danger, t)
+        warning: a.warning.mix_srgb(b.warning, t)
+        success: a.success.mix_srgb(b.success, t)
+        hover: a.hover.toward(b.hover, t)
+        active: a.active.toward(b.active, t)
+        border: a.border.toward(b.border, t)
+        border_strong: a.border_strong.toward(b.border_strong, t)
+        accent_wash: a.accent_wash.toward(b.accent_wash, t)
+        ..b
+    }
+}
+
+fn Wash.toward(a: Wash, b: Wash, t: f32) -> Wash { Wash { ink: a.ink.mix_srgb(b.ink, t), alpha: a.alpha + (b.alpha - a.alpha) * t } }
+
+/// Whether two palettes look alike.
+pub fn Palette.alike(a: Palette, b: Palette) -> bool { a.bg == b.bg && a.surface == b.surface && a.text == b.text && a.accent == b.accent && a.muted == b.muted }

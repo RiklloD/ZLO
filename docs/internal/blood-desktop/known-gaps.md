@@ -16,8 +16,7 @@ What is missing or different and known to be, for the whole app. A feature's own
 - Text painted over a plate that is not its parent takes its weight from the parent's brightness. Where that
   matters the text is a node of its own.
 
-- **Of the motion:** a change of theme is there at once where the Rune app's colours cross over; a list pulled past its
-  end stops where the Rune app's gives like rubber; a changed model name appears instead of rolling over.
+- **Of the motion:** a changed model name appears instead of rolling over.
 - **A desktop scaled by a fraction** (125 %) gets the window drawn at 200 % and makes it smaller itself on Wayland, a little
   soft; on X11 the window stays at 100 %. The Rune app draws at the fraction. Whole steps (200 %) are right on Wayland.
 - **Glass on Linux** has no "reduce transparency" to follow: the desktops there offer no such setting to read. The

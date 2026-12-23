@@ -442,6 +442,7 @@ fn garden(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) needs { zlo.host.
 /// draw again.
 pub fn laid_out(mut s: zlo.State, mut scene: ui.Scene<zlo.Msg>) -> bool {
     let again = zlo.pages.settle(mut s, scene)
+    if s.crosses() { again = true }
     if s.reveal is .Some(r) && glide(mut s, r, scene.rect_of(r.id), scene.rect_of(r.within), scene.scroll_of(r.within)) is .Some(dy) {
         let _ = scene.eph.scroll_by(r.within, dy, FAR, s.now_ns)
         again = true

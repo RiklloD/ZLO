@@ -108,6 +108,16 @@ pub enum Act {
 @derive(Copy, Eq, Show)
 pub enum PasteTo { Composer, Chat, Page, Bar, Sheet, History, Address }
 
+/// The colours the window had, and since when it leaves them.
+@derive(Copy)
+struct Morph { from: zlo.kit.Palette, since_ns: u64 }
+
+/// How much of the way is gone: quick at first, then settling.
+fn Morph.gone(m: Morph, now_ns: u64, brief: bool) -> f32 {
+    let t = std.num.min<f32>((now_ns.saturating_sub(m.since_ns)).to_f32() / (if brief { MORPH_BRIEF_NS } else { MORPH_NS }).to_f32(), 1.0)
+    1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t)
+}
+
 /// A control to bring into sight in the scroller `within`.
 @derive(Copy)
 pub struct Reveal {
@@ -157,6 +167,8 @@ pub struct State {
     pub focus: Option<ui.Id> = .None
     /// The control its scrolling page is on the way to (`zlo.pages.place.show`).
     pub reveal: Option<Reveal> = .None
+    /// The colours are on their way from one theme to another.
+    morph: Option<Morph> = .None
     /// The scrollers of the last frame (`zlo.pages.fit.forget`).
     scrolled: Vec<u64> = []
 
@@ -236,6 +248,26 @@ pub fn State.follow_system(mut s: State, f: zlo.host.Facts) -> bool {
     s.system_dark = dark
     s.system_reduced = f.reduced
     s.system_solid = f.solid
+    s.dress()
+    true
+}
+
+/// How long the colours take from one theme to the next, and with reduced motion.
+priv const MORPH_NS: u64 = 380_000_000
+priv const MORPH_BRIEF_NS: u64 = 140_000_000
+
+/// Takes on the look the settings give now. New colours cross over from what is on screen.
+fn State.dress(mut s: State) {
+    let from = s.l.p
+    s.morph = .None
+    s.l = s.look_now()
+    if !s.fixture && s.window.active && !from.alike(s.l.p) { s.morph = .Some(Morph { from, since_ns: s.now_ns }); s.l = s.look_now() }
+}
+
+/// One step of the crossing. True while it goes on.
+pub fn State.crosses(mut s: State) -> bool {
+    let .Some(m) = s.morph else { return false }
+    if m.gone(s.now_ns, s.l.reduced) >= 1.0 { s.morph = .None }
     s.l = s.look_now()
     true
 }
@@ -246,7 +278,9 @@ pub fn State.waits_for(s: State, name: str) -> bool { s.timers.any({ t => t.name
 /// The look the preferences, the system and the battery saver give now.
 pub fn State.look_now(s: State) -> zlo.kit.Look {
     let l = s.prefs.look(s.system_dark, s.system_reduced, s.mac.glass ?? true, s.system_solid)
-    zlo.kit.Look { reduced: l.reduced || s.quiet.saving(), hair: zlo.kit.hair_at(s.window.scale), ..l }
+    let reduced = l.reduced || s.quiet.saving()
+    let p = if s.morph is .Some(m) { m.from.toward(l.p, m.gone(s.now_ns, l.reduced)) } else { l.p }
+    zlo.kit.Look { p, reduced, hair: zlo.kit.hair_at(s.window.scale), ..l }
 }
 
 /// The person wants less motion: their own setting or the system's, not a battery that is being saved.
@@ -254,7 +288,7 @@ pub fn State.motion_unwanted(s: State) -> bool { s.prefs.look(s.system_dark, s.s
 
 /// Changes preferences: the look follows at once and the changed keys are saved.
 pub fn State.save_prefs(mut s: State, before: Map<str, zlo.client.Json>) {
-    s.l = s.look_now()
+    s.dress()
     let now = s.prefs.keys()
     let changes = zlo.prefs.changed(before, now)
     if changes.is_empty() || s.prefs_path.is_empty() { return }

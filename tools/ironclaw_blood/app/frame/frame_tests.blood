@@ -143,3 +143,38 @@ test "the window's own keys work with no engine" {
         assert s.frame.sidebar_open != open && s.prefs.status_bar_hidden != strip
     }
 }
+
+test "a change of theme crosses over, and lands" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        s.now_ns = 1_000_000_000
+        s.prefs.scheme = "dark"
+        s.l = s.look_now()
+        let was = s.l.p
+        on(mut s, .ToggleScheme)
+        // It begins where it was, so nothing jumps.
+        assert s.l.p.light && s.l.p.bg == was.bg
+        s.now_ns += 60_000_000
+        assert s.crosses()
+        let half = s.l.p.bg
+        assert half.r > was.bg.r && half.r < s.prefs.look(false, false).p.bg.r
+        s.now_ns += 400_000_000
+        assert s.crosses() && s.l.p.bg == s.prefs.look(false, false).p.bg
+        assert !s.crosses()
+    }
+}
+
+test "a list pulled past its end gives, and springs back" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        zlo.frame.show(mut s, .Appearance)
+        let w = zlo.hand.window(mut s)
+        let up: ui.Input = .Wheel { x: 860.0, y: 500.0, dy: -40.0, precise: true }
+        zlo.hand.act(mut s, mut w, [up.clone(), up.clone(), up])
+        let pulled: f32 = 0.0
+        for k in w.routing.displayed.scrolls { let x = w.eph.scroll_at(ui.Id { bits: k.key }, w.now_ns).x; if x < pulled { pulled = x } }
+        assert pulled < -4.0 && pulled > -120.0
+        zlo.hand.act(mut s, mut w, [.Tick { now_ns: s.now_ns + 900_000_000 }])
+        for k in w.routing.displayed.scrolls { assert w.eph.scroll_at(ui.Id { bits: k.key }, w.now_ns).x.abs() < 0.5 }
+    }
+}
