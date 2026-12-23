@@ -74,6 +74,10 @@ pub fn Look.pop(l: Look, s: ui.Style, from: f32) -> ui.Style {
 /// shut again faster.
 pub fn Look.wipe(l: Look, s: ui.Style) -> ui.Style { ui.Style { fade_enter: true, fade_exit: true, enter_wipe: true, transition: l.arriving(), exit: l.leaving(), ..s } }
 
+/// `s` as a row or a card of a list: it is wiped open where it comes in, shut where it goes, and glides to
+/// its new place when the order changes.
+pub fn Look.listed(l: Look, s: ui.Style) -> ui.Style { ui.Style { animate: true, transition: l.resorting(), ..l.wipe(s) } }
+
 /// `s` as a pane that travels in from `from` points off as it fades in, and back out faster.
 pub fn Look.travel(l: Look, s: ui.Style, from: f32) -> ui.Style {
     let t = l.revealing(0.6)

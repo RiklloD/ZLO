@@ -8,6 +8,8 @@ const RICH: [str; 9] = ["visual", "facts", "compare", "steps", "size", "mermaid"
 pub enum Part { Prose(zlo.kit.Doc), Rich { lang: str, source: str } }
 
 pub struct Parsed {
+    /// Its words are still arriving.
+    pub live: bool = false
     /// The text this was read from: its row's revision, and how much of it showed.
     pub rev: u64
     pub shown: u64

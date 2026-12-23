@@ -297,8 +297,54 @@ pub fn Laid.link_at(o: Laid, spans: [Span], x: f32, y: f32) -> u32 {
 /// A stretch of the block to colour behind its text: a selection, a find match.
 @derive(Copy) pub struct Tinted { pub from: u32, pub to: u32, pub fill: ui.Color }
 
-/// Paints laid out text into the open container, from its top left corner moved by `dx`, `dy`.
-pub fn Laid.paint<M>(o: Laid, mut v: ui.View<M>, spans: [Span], code_fill: ui.Color, tints: [Tinted], dx: f32 = 0.0, dy: f32 = 0.0) {
+/// How many of the newest words of a text being written are pieces of their own, and how long each takes
+/// to come in. Words arrive slower than this many in that time.
+priv const FRESH: u32 = 32
+priv const WORD_FADE: f32 = 0.36
+
+/// The byte `most` words before the end of `spans`.
+priv fn before_words(spans: [Span], most: u32) -> u32 {
+    let left = most
+    let end: u64 = 0
+    for sp in spans { end += sp.text.len() }
+    let was_word = false
+    for i in 0..spans.len() {
+        let text: view str = spans[spans.len() - 1 - i].text
+        end -= text.len()
+        let k = text.len()
+        while k > 0 {
+            k -= 1
+            let word = text.byte(k) != ' ' && text.byte(k) != '\n'
+            if was_word && !word { left -= 1; if left == 0 { return (end + k + 1).to_u32() } }
+            was_word = word
+        }
+    }
+    0
+}
+
+/// The words of `f` from byte `from` of the block on, each a node that fades in as it appears: words
+/// already there keep their nodes while the text grows, and settle into its plain ink later.
+priv fn fresh_words<M>(mut v: ui.View<M>, sp: Span, f: Frag, from: u32, line_h: f32, transition: ui.Transition) {
+    let text: view str = sp.text
+    let end = f.to.to_u64()
+    let i = f.from.to_u64() + from.saturating_sub(f.at).to_u64()
+    let st = v.style(ui.Style { font: ui.Font.sized(sp.pt, sp.face), color: .Some(sp.ink), fade_enter: true, enter_always: true, transition })
+    while i < end {
+        if text.byte(i) == ' ' { i += 1; continue }
+        let to = i
+        while to < end && text.byte(to) != ' ' { to += 1 }
+        let x = f.x + advance(mut v, sp, f, i.to_u32())
+        let w = f.x + advance(mut v, sp, f, to.to_u32()) - x
+        v.col("w${f.at.to_u64() + i - f.from.to_u64()}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: f.line.to_f32() * line_h } }) { mut v =>
+            v.text_box("t", text[i..to], .Fixed { pt: w + 4.0 }, .Fixed { pt: line_h }, st)
+        }
+        i = to
+    }
+}
+
+/// Paints laid out text into the open container, from its top left corner moved by `dx`, `dy`. Of a text
+/// being written, what lies past byte `settled` is left for `fresh_words`.
+pub fn Laid.paint<M>(o: Laid, mut v: ui.View<M>, spans: [Span], code_fill: ui.Color, tints: [Tinted], dx: f32 = 0.0, dy: f32 = 0.0, settled: u32 = 0xffff_ffff) {
     for f in o.frags {
         let sp = spans[f.span.to_u64()]
         let top = dy + f.line.to_f32() * o.line_h
@@ -330,9 +376,10 @@ pub fn Laid.paint<M>(o: Laid, mut v: ui.View<M>, spans: [Span], code_fill: ui.Co
         if f.w <= 0.0 || f.tab { continue }
         let sp = spans[f.span.to_u64()]
         let top = dy + f.line.to_f32() * o.line_h
-        let _ = v.paint_text(sp.text[f.from.to_u64()..f.to.to_u64()], ui.PaintText {
+        let upto = std.num.min<u32>(f.to, f.from + settled.saturating_sub(f.at))
+        if upto > f.from { let _ = v.paint_text(sp.text[f.from.to_u64()..upto.to_u64()], ui.PaintText {
             at: ui.Rect.new(dx + f.x, top, f.w + 4.0, o.line_h), color: sp.ink, font: ui.Font.sized(sp.pt, sp.face)
-        })
+        }) }
         if sp.deco is .Strike | .Underline {
             let y = if sp.deco is .Strike { o.line_h * 0.5 } else { o.line_h * 0.5 + sp.pt * 0.52 }
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(dx + f.x, top + y, f.w, 1.0), fill: sp.ink })

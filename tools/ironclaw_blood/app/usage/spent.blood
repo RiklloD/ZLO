@@ -203,7 +203,7 @@ priv fn shares(s: zlo.State, mut v: ui.View<zlo.Msg>, d: Digest, m: zlo.usage.Me
         let share = percent(a.sum.value(m), whole)
         let detail = if m is .Cost { "$share of cost · ${format_tokens(a.sum.tokens())} tokens" } else { "$share of tokens · ${format_usd(a.sum.cost)}" }
         // Shares change places when the metric or the period changes.
-        v.col("share-${a.provider}", ui.Box { h: .Hug, gap: 2.0, style: v.style(ui.Style { animate: !l.reduced }) }) { mut v =>
+        v.col("share-${a.provider}", ui.Box { h: .Hug, gap: 2.0, style: v.style(ui.Style { animate: true, transition: l.resorting() }) }) { mut v =>
             v.row("line", ui.Box { h: .Hug, gap: 12.0, align: .Center }) { mut v =>
                 v.row("who", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                     dot(mut v, "dot", provider_color(a.provider))
@@ -365,7 +365,7 @@ priv fn breakdown(s: zlo.State, mut v: ui.View<zlo.Msg>, d: Digest, m: zlo.usage
                 let key = "${x.provider}-${x.model}"
                 zlo.pages.panel_rule(mut v, l, "rule-$key")
                 // Glides to its new place when the metric or the period changes the order.
-                v.row(key, ui.Box { h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(12.0, 8.0), style: v.style(ui.Style { animate: !l.reduced }) }) { mut v =>
+                v.row(key, ui.Box { h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(12.0, 8.0), style: v.style(ui.Style { animate: true, transition: l.resorting() }) }) { mut v =>
                     v.row("what", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                         dot(mut v, "dot", provider_color(x.provider))
                         zlo.kit.line(mut v, l, "model", zlo.providers.catalog.pretty_model(x.model), t)

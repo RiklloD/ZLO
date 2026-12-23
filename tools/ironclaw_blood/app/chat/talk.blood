@@ -175,8 +175,9 @@ priv fn reread(mut read: Map<str, zlo.chat.reply.Parsed>, key: str, text: str, s
     let upto = std.num.min<u64>(cut ?? text.len(), text.len())
     if read.get_view(key) is .Some(p) { if p.rev == rev && p.shown == upto { return } }
     // Half a reply is no place to look for files.
-    let parts = zlo.chat.reply.read(text[..upto].clone(), streaming || upto < text.len(), mut known)
-    read.insert(key.clone(), zlo.chat.reply.Parsed { rev, shown: upto, parts })
+    let live = streaming || upto < text.len()
+    let parts = zlo.chat.reply.read(text[..upto].clone(), live, mut known)
+    read.insert(key.clone(), zlo.chat.reply.Parsed { rev, shown: upto, live, parts })
 }
 
 /// When the live run began: the backend's own word for it wins, then what this view saw, then

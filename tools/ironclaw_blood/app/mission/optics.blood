@@ -86,7 +86,8 @@ pub fn glass(p: zlo.kit.Palette, radius: f32 = PANEL_RADIUS) -> ui.Style {
 
 /// One lit edge along the top of a pane, where the lamp catches it.
 pub fn edge(p: zlo.kit.Palette, radius: f32 = PANEL_RADIUS) -> ui.Style {
-    let (lit, dim) = if p.light { (zlo.kit.WHITE, zlo.kit.rgb(0x4a4238).with_alpha(0.16)) } else { (zlo.kit.rgb(0xffe9cc).with_alpha(0.30), zlo.kit.rgb(0xffe9cc).with_alpha(0.05)) }
+    let on = glass_ink(p)
+    let (lit, dim) = if p.light { (zlo.kit.WHITE, zlo.kit.tint(on, zlo.kit.rgb(0x4a4238), 0.16)) } else { (zlo.kit.tint(on, zlo.kit.rgb(0xffe9cc), 0.30), zlo.kit.tint(on, zlo.kit.rgb(0xffe9cc), 0.05)) }
     // Only Linux draws a ring of two colours.
     if !(std.os.target() is .Linux) { return ui.Style { border_w: 1.0, border: .Some(dim), radius, corners: .Squircle } }
     ui.Style { gradient: .Some(ui.Gradient { from: lit, to: dim, vertical: true, ring: true }), border_w: 1.0, radius, corners: .Squircle }

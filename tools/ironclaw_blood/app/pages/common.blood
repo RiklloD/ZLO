@@ -174,7 +174,7 @@ pub fn refresh(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, busy: bool, move msg: z
 /// The card: the neutral raised plate, 12 points of room, what is in it 8 apart. `on` is what it lies on.
 @inline
 pub fn card(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, on: ui.Color, body: |mut ui.View<zlo.Msg>| -> ()) {
-    v.col(key, ui.Box { style: v.style(card_style(l, on)), h: .Hug, gap: 8.0, pad: ui.Insets.all(12.0) }) { mut v => body(mut v) }
+    v.col(key, ui.Box { style: v.style(l.listed(card_style(l, on))), h: .Hug, gap: 8.0, pad: ui.Insets.all(12.0) }) { mut v => body(mut v) }
 }
 
 /// The plate of a `card` on `on`, for one laid out otherwise.

@@ -130,7 +130,7 @@ fn agent_row(s: zlo.State, mut v: ui.View<zlo.Msg>, computer: str, a: zlo.missio
     let ink = if asks { zlo.mission.optics.orange(p) } else { p.muted }
     let set_in = a.depth.to_f32() * SET_IN
     let x = zlo.mission.desk.parts.Press { set_in, ..press(s, computer, a, if doing.is_empty() { a.title.clone() } else { "${a.title}, $doing" }) }
-    v.stack("mc-agent-${a.id}", ui.Box { h: .Hug }) { mut v =>
+    v.stack("mc-agent-${a.id}", ui.Box { style: v.style(s.l.listed(ui.Style {})), h: .Hug }) { mut v =>
         zlo.mission.desk.parts.pressed(s, mut v, "row", x) { mut v =>
             zlo.mission.desk.parts.engine(s, mut v, a.engine, LOGO)
             zlo.mission.desk.parts.said(mut v) { mut v =>

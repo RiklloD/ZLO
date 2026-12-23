@@ -219,7 +219,7 @@ pub fn per_tool(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
     zlo.pages.group(mut v, l, "Per tool", "Default follows Approve tools automatically. Allow, Ask and Off override it for one tool.")
     v.row("tool-filter-row", ui.Box { h: .Fixed { pt: l.rem(28.0) + 12.0 }, gap: 12.0, align: .Center, pad: ui.Insets { bottom: 12.0 } }) { mut v =>
         zlo.pages.input(mut v, l, "search", "Search tools", t.search, { move text => .General(.Tools(.Search { text })) })
-        zlo.kit.line(mut v, l, "count", "${t.list.len()} tools · $changed changed", l.xs())
+        zlo.kit.rolling(mut v, l, "count", "${t.list.len()} tools · $changed changed", l.xs())
         zlo.pages.segments(mut v, l, "filter", ["All", "Changed"], if t.changed_only { 1 } else { 0 }, false, { ix => .General(.Tools(.Filter { changed: ix == 1 })) }, .Some(l.p.bg))
     }
     if shelves.is_empty() {
@@ -245,7 +245,7 @@ priv fn drawer(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, shelf: Shelf, open
         zlo.kit.row(mut v, l, "head", r, .General(.Tools(.Fold { title: shelf.title.clone() }))) { mut v =>
             zlo.kit.chevron(mut v, "turn", open, 13.0, p.muted)
             zlo.kit.line_fill(mut v, l, "t", shelf.title, l.sm().medium())
-            zlo.kit.line(mut v, l, "n", count, l.xs())
+            zlo.kit.rolling(mut v, l, "n", count, l.xs())
         }
         if open {
             let two = zlo.pages.column(w) >= 640.0

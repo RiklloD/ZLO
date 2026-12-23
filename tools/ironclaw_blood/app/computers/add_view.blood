@@ -41,7 +41,7 @@ fn one(s: zlo.State, mut v: ui.View<zlo.Msg>, f: zlo.client.tailnet.Found, on: u
     let l = s.l
     let name = f.descriptor.label
     let own = f.descriptor.pairing.list.contains(.TailnetIdentity)
-    v.row("found-${f.peer.dns_name}", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(16.0, 10.0) }) { mut v =>
+    v.row("found-${f.peer.dns_name}", ui.Box { style: v.style(l.listed(ui.Style {})), w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(16.0, 10.0) }) { mut v =>
         zlo.computers.cards.badge(mut v, l, zlo.computers.roles.os_icon(f.peer.os, false), 28.0, 14.0, on)
         v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
             v.row("n", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
