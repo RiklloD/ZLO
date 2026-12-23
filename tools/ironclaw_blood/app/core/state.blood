@@ -46,7 +46,7 @@ pub enum Act {
     Copy { text: str }
     /// Looks for the engine's address and key; the answer is `zlo.link.Msg.Found`.
     Discover { turn: u64 }
-    /// Reads the clipboard; the answer is `Msg.Pasted` for the same place.
+    /// Reads the clipboard; the answer is `Msg.Pasted` for the same place, empty when it holds no text.
     Paste { to: PasteTo }
     Minimise
     ToggleMaximise
@@ -63,7 +63,7 @@ pub enum Act {
 
 /// Where a paste goes.
 @derive(Copy, Eq, Show)
-pub enum PasteTo { Composer, Page, Bar }
+pub enum PasteTo { Composer, Page, Bar, Sheet, History }
 
 pub struct State {
     pub prefs: zlo.prefs.Prefs
@@ -250,10 +250,13 @@ pub fn on(mut s: State, move msg: Msg) {
             let turned = active != s.window.active
             s.window.w = w; s.window.h = h; s.window.active = active
             if turned { zlo.frame.on(mut s, .Front { on: active }) }
+            if turned && active { zlo.compose.awake(mut s) }
         }
         .Pasted { to, text } => match to {
-            .Composer => zlo.chat.on(mut s, .Compose(.Edit(.Insert { text })))
+            .Composer => zlo.compose.pasted(mut s, text)
             .Bar => zlo.mission.on(mut s, .Bar(.Say(.Edit(.Insert { text }))))
+            .Sheet => zlo.mission.on(mut s, .Sheet(.Pasted { text }))
+            .History => zlo.mission.on(mut s, .Ledger(.Pasted { text }))
             .Page => {}
         }
         .ShowTip => s.resting.shown = true

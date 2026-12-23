@@ -12,6 +12,8 @@ pub fn Rig.first_light(mut r: Rig) { r.snap = true }
 pub fn Rig.hushed(r: Rig) -> bool { let _ = r.snap; false }
 pub fn Rig.wear(mut r: Rig, planets: Vec<zlo.mission.sky.Planet>, worn: Vec<Worn>) { let _ = r.snap; let _ = planets.len() + worn.len() }
 pub fn Rig.tagged(mut r: Rig, ids: Vec<zlo.mission.model.NodeId>) { let _ = r.snap; let _ = ids.len() }
+/// The planet that faces the person, out in the whole garden.
+pub fn Rig.front(r: Rig) -> Option<str> { let _ = r.snap; .None }
 pub fn Rig.drop_pull(mut r: Rig) { let _ = r.snap }
 pub fn Rig.spark(mut r: Rig, profile_id: str) { let _ = r.snap; let _ = profile_id }
 pub fn Rig.report(mut r: Rig, profile_id: str) { let _ = r.snap; let _ = profile_id }

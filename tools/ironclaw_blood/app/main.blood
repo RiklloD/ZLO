@@ -55,7 +55,13 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs
     s.places = zlo.places.read()
     s.link.label = if s.places.host.is_empty() { "This computer" } else { s.places.host.clone() }
     zlo.mission.start(mut s)
-    zlo.app.run(mut s, assets, shot)?
+    s.compose.home = s.places.user.clone()
+    if !dir.is_empty() { s.compose.store = zlo.compose.drafts.load(dir) }
+    let code = zlo.app.run(mut s, assets, shot)?
+    // The crew is gone: whatever was typed last is written here.
+    let lost = s.compose.store.flush()
+    if lost > 0 { std.sys.Stdio.eprintln("$lost unsent drafts could not be saved") }
+    code
 }
 
 pub fn main() -> u8 {

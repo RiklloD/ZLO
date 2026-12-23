@@ -25,6 +25,8 @@ pub enum Edit {
     Copy
     Cut
     Paste
+    /// The wheel over text taller than the editor: the offset it is at now.
+    Scroll { to: f32 }
     Focus { on: bool }
 }
 
@@ -32,7 +34,12 @@ pub enum Edit {
 @derive(Eq, Show)
 pub enum After { Nothing, Changed, Copy { text: str }, Paste }
 
-@derive(Eq) priv struct Past { text: str, anchor: u32, caret: u32, typed: bool }
+/// A stretch of the text that is one thing: a file card, a mention. The caret never stands
+/// inside it, Backspace takes all of it and undo brings it back.
+@derive(Eq, Show)
+pub struct Pill { pub from: u32, pub to: u32, pub id: str, pub icon: str = "" }
+
+@derive(Eq) priv struct Past { text: str, pills: Vec<Pill>, anchor: u32, caret: u32, typed: bool }
 
 priv const PAST_MAX: u64 = 200
 
@@ -49,6 +56,10 @@ pub struct Editor {
     pub rev: u64 = 0
     /// The x the caret keeps while it moves over shorter lines.
     pub goal: Option<f32> = .None
+    /// In the text's order.
+    pub pills: Vec<Pill> = []
+    /// Where the person scrolled to; nothing while the caret is kept in view.
+    pub scroll: Option<f32> = .None
     priv past: Vec<Past> = []
     priv future: Vec<Past> = []
     priv typing: bool = false
@@ -71,6 +82,8 @@ pub fn Editor.set(mut e: Editor, text: str) {
     if text == e.text { return }
     e.remember(false)
     e.text = text.clone()
+    e.pills.clear()
+    e.scroll = .None
     e.caret = text.len().to_u32()
     e.anchor = e.caret
     e.composing = ""
@@ -84,7 +97,7 @@ pub fn Editor.clear(mut e: Editor) { e = Editor { focused: e.focused, rev: e.rev
 priv fn Editor.remember(mut e: Editor, typed: bool) {
     // A run of typing is one step to undo.
     if typed && e.typing && !e.past.is_empty() { return }
-    e.past.push(Past { text: e.text.clone(), anchor: e.anchor, caret: e.caret, typed })
+    e.past.push(Past { text: e.text.clone(), pills: e.pills.clone(), anchor: e.anchor, caret: e.caret, typed })
     if e.past.len() > PAST_MAX { let _ = e.past.remove(0) catch { std.NotFound { .. } => return } }
     e.future.clear()
     e.typing = typed
@@ -93,11 +106,87 @@ priv fn Editor.remember(mut e: Editor, typed: bool) {
 /// Puts `text` in place of bytes `from..to` and the caret after it.
 pub fn Editor.replace(mut e: Editor, from: u32, to: u32, text: str, typed: bool = false) {
     e.remember(typed)
-    e.text = "${e.text[0..from.to_u64()]}$text${e.text[to.to_u64()..]}"
+    e.splice(from, to, text)
     e.caret = from + text.len().to_u32()
     e.anchor = e.caret
     e.goal = .None
     e.rev += 1
+}
+
+/// Changes the text and moves the pills after it; one that is touched goes.
+priv fn Editor.splice(mut e: Editor, from: u32, to: u32, text: str) {
+    e.text = "${e.text[0..from.to_u64()]}$text${e.text[to.to_u64()..]}"
+    let n = text.len().to_u32()
+    let kept: Vec<Pill> = []
+    for p in move std.mem.take(mut e.pills) {
+        if p.to <= from { kept.push(move p) }
+        else if p.from >= to { kept.push(Pill { from: p.from - to + from + n, to: p.to - to + from + n, ..move p }) }
+    }
+    e.pills = move kept
+    e.scroll = .None
+}
+
+/// Puts a pill in place of bytes `from..to`, with `after` behind it and the caret behind
+/// that, as one step to undo.
+pub fn Editor.put_pill(mut e: Editor, from: u32, to: u32, label: str, id: str, icon: str, after: str = " ") {
+    let plain = one_line(label)
+    e.remember(false)
+    e.splice(from, to, "$plain$after")
+    let end = from + plain.len().to_u32()
+    e.pills.push(Pill { from, to: end, id: id.clone(), icon: icon.clone() })
+    e.pills.sort_by({ a, b => a.from.cmp(b.from) })
+    e.caret = end + after.len().to_u32()
+    e.anchor = e.caret
+    e.goal = .None
+    e.rev += 1
+}
+
+/// A pill at the caret, over whatever is selected.
+pub fn Editor.insert_pill(mut e: Editor, label: str, id: str, icon: str) {
+    let (a, b) = e.span()
+    e.put_pill(a, b, label, id, icon)
+}
+
+/// Takes a pill out, and the space after it.
+pub fn Editor.drop_pill(mut e: Editor, id: str) {
+    for p in e.pills.clone() {
+        if p.id != id { continue }
+        let end = if p.to.to_u64() < e.text.len() && e.text.byte(p.to.to_u64()) == ' ' { p.to + 1 } else { p.to }
+        e.replace(p.from, end, "")
+        return
+    }
+}
+
+/// Fills the editor with a text and its pills, as a draft or a sent message comes back: the
+/// caret at the end and nothing to undo.
+pub fn Editor.fill(mut e: Editor, text: str, pills: Vec<Pill>) {
+    let good: Vec<Pill> = []
+    let last: u32 = 0
+    let sorted = pills.clone()
+    sorted.sort_by({ a, b => a.from.cmp(b.from) })
+    for p in sorted {
+        let ok = p.from >= last && p.from < p.to && p.to.to_u64() <= text.len() && text.is_char_boundary(p.from.to_u64()) && text.is_char_boundary(p.to.to_u64())
+        if ok { last = p.to; good.push(p.clone()) }
+    }
+    e = Editor { focused: e.focused, rev: e.rev + 1, text: text.clone(), pills: move good, anchor: text.len().to_u32(), caret: text.len().to_u32() }
+}
+
+/// A pill's words may hold no line ends or other control characters.
+priv fn one_line(label: str) -> str {
+    let out = ""
+    for c in label.chars() { if c < 32 || (c >= 127 && c < 160) { out.push(" ") } else { out.push_char(c) } }
+    out
+}
+
+/// Moves a byte out of the pill it is inside of: to its end or its start, or to the nearer one.
+priv fn Editor.out_of_pill(e: Editor, at: u32, forward: Option<bool>) -> u32 {
+    for p in e.pills {
+        if at > p.from && at < p.to {
+            let on = forward ?? (at - p.from > p.to - at)
+            return if on { p.to } else { p.from }
+        }
+    }
+    at
 }
 
 priv fn Editor.line_edge(e: Editor, from: u64, forward: bool) -> u64 {
@@ -113,12 +202,13 @@ priv fn Editor.line_edge(e: Editor, from: u64, forward: bool) -> u64 {
 priv fn Editor.stepped(e: Editor, from: u32, step: Step, forward: bool) -> u32 {
     let n = e.text.len()
     let at = from.to_u64()
-    (match step {
+    let to = (match step {
         .Grapheme => ui.edit_step(e.text, 0, n, at, forward, .Grapheme)
         .Word => ui.edit_step(e.text, 0, n, at, forward, .Word)
         .Line => e.line_edge(at, forward)
         .All => if forward { n } else { 0 }
     }).to_u32()
+    e.out_of_pill(to, .Some(forward))
 }
 
 pub fn Editor.apply(mut e: Editor, move edit: Edit) -> After {
@@ -154,13 +244,14 @@ pub fn Editor.apply(mut e: Editor, move edit: Edit) -> After {
             e.go(at, extend)
         }
         .Release => { e.dragging = false; .Nothing }
+        .Scroll { to } => { e.scroll = .Some(to); .Nothing }
         .Around { at, whole_line } => {
             let (from, to) = if whole_line {
                 (e.line_edge(at.to_u64(), false), e.line_edge(at.to_u64(), true))
             } else { ui.edit_run(e.text, 0, e.text.len(), at.to_u64()) }
             e.typing = false
-            e.anchor = from.to_u32()
-            e.caret = to.to_u32()
+            e.anchor = e.out_of_pill(from.to_u32(), .Some(false))
+            e.caret = e.out_of_pill(to.to_u32(), .Some(true))
             .Nothing
         }
         .SelectAll => {
@@ -184,7 +275,8 @@ pub fn Editor.apply(mut e: Editor, move edit: Edit) -> After {
 
 priv fn Editor.go(mut e: Editor, to: u32, extend: bool) -> After {
     e.typing = false
-    let at = ui.edit_snap(e.text, 0, e.text.len(), to.to_u64()).to_u32()
+    e.scroll = .None
+    let at = e.out_of_pill(ui.edit_snap(e.text, 0, e.text.len(), to.to_u64()).to_u32(), .None)
     e.caret = at
     if !extend { e.anchor = at }
     .Nothing
@@ -192,10 +284,12 @@ priv fn Editor.go(mut e: Editor, to: u32, extend: bool) -> After {
 
 priv fn Editor.travel(mut e: Editor, forward: bool) -> After {
     let p = if forward { e.future.pop() catch { std.NotFound { .. } => return .Nothing } } else { e.past.pop() catch { std.NotFound { .. } => return .Nothing } }
-    let now = Past { text: e.text.clone(), anchor: e.anchor, caret: e.caret, typed: false }
+    let now = Past { text: e.text.clone(), pills: e.pills.clone(), anchor: e.anchor, caret: e.caret, typed: false }
     if forward { e.past.push(move now) } else { e.future.push(move now) }
-    let Past { text, anchor, caret, .. } = move p
+    let Past { text, pills, anchor, caret, .. } = move p
     e.text = move text
+    e.pills = move pills
+    e.scroll = .None
     e.anchor = anchor
     e.caret = caret
     e.typing = false
@@ -213,20 +307,26 @@ pub struct EditorLook {
     pub pt: f32 = SM
     pub line_h: f32 = 22.0
     pub mono: bool = false
-    /// Where the first line shown starts, in points: the app keeps it.
     pub disabled: bool = false
+    /// The surface it lies on, for its selection and pills; the panel when not said.
+    pub on: Option<ui.Color> = .None
+    /// The placeholder's ink.
+    pub ghost: Option<ui.Color> = .None
+    /// Every line stands in the middle of the width; the placeholder does too, with the caret
+    /// before its first letter.
+    pub centered: bool = false
 }
 
 /// What the view reports: an edit, or a key the app answers itself.
 @derive(Show)
 pub enum EditorSay {
     Edit(Edit)
-    /// Enter without Shift, or with Ctrl.
-    Enter { shift: bool, cmd: bool }
+    /// Enter without Shift, or with Ctrl. `held` is the key repeating by itself.
+    Enter { shift: bool, cmd: bool, alt: bool = false, held: bool = false }
     Escape
     Tab { back: bool }
     /// Up on the first line or down on the last: history, a menu above.
-    Leave { up: bool }
+    Leave { up: bool, alt: bool = false, held: bool = false }
 }
 
 /// The editor itself, as tall as its text between `min_lines` and `max_lines`; `keys_first`
@@ -238,23 +338,29 @@ pub fn editor<M>(mut v: ui.View<M>, l: Look, key: str, e: Editor, k: EditorLook,
     let line_h = if k.mono { k.line_h } else { l.rem(k.line_h) }
     let (a, b) = e.span()
     let shown = if e.composing.is_empty() { e.text.clone() } else { "${e.text[0..a.to_u64()]}${e.composing}${e.text[b.to_u64()..]}" }
-    let spans = [Span { text: move shown, face, pt, ink: p.text }]
+    let under = k.on ?? p.bg
+    let spans = pieces(e, move shown, face, pt, p.text)
     let laid = lay(mut v, l, spans, k.width, line_h)
+    if k.centered { center(mut laid, k.width) }
+    let ghost_x = if k.centered { std.num.max<f32>((k.width - v.measure_text(k.placeholder, ui.Font.sized(pt, face))) * 0.5, 0.0) } else { 0.0 }
     let rows = std.num.clamp<u32>(laid.lines, k.min_lines, k.max_lines)
     let h = rows.to_f32() * line_h
     let caret_at = if e.composing.is_empty() { e.caret } else { a + e.composing.len().to_u32() }
     let (line, x) = laid.place(mut v, spans, caret_at)
+    if k.centered && spans.len() == 1 && spans[0].text.is_empty() { x = ghost_x }
     // Keep the caret's line in view once the text is taller than the editor.
     let first = if laid.lines <= rows || line < rows - 1 { 0.0 } else { (std.num.min<u32>(line, laid.lines - 1) + 1 - rows).to_f32() }
-    let dy = 0.0 - first * line_h
+    let most = std.num.max<f32>(laid.height() - h, 0.0)
+    let shift = if e.scroll is .Some(at) { std.num.clamp<f32>(at, 0.0, most) } else { std.num.min<f32>(first * line_h, most) }
+    let dy = 0.0 - shift
     let st = v.style(ui.Style { clip_children: true })
     v.stack(key, ui.Box { style: st, w: .Fixed { pt: k.width }, h: .Fixed { pt: h } }) { mut v =>
         v.col("text", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             if e.text.is_empty() && e.composing.is_empty() {
-                let _ = v.paint_text(k.placeholder, ui.PaintText { at: ui.Rect.new(0.0, 0.0, k.width, line_h), color: p.muted, font: ui.Font.sized(pt, face) })
+                let _ = v.paint_text(k.placeholder, ui.PaintText { at: ui.Rect.new(ghost_x, 0.0, k.width, line_h), color: k.ghost ?? p.muted, font: ui.Font.sized(pt, face) })
             }
-            let tints: Vec<Tinted> = if a != b { [Tinted { from: a, to: b, fill: tint(p.bg, p.accent, 0.28) }] } else { [] }
-            laid.paint(mut v, spans, p.layer(2), tints, 0.0, dy)
+            let tints: Vec<Tinted> = if a != b { [Tinted { from: a, to: b, fill: tint(under, p.accent, 0.28) }] } else { [] }
+            laid.paint(mut v, spans, p.hover.on(under), tints, 0.0, dy)
             if e.focused && !k.disabled {
                 let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(std.num.min<f32>(x, k.width - 1.5), dy + line.to_f32() * line_h + (line_h - pt * 1.3) * 0.5, 1.5, pt * 1.3), fill: p.text })
             }
@@ -277,19 +383,20 @@ pub fn editor<M>(mut v: ui.View<M>, l: Look, key: str, e: Editor, k: EditorLook,
                 else if clicks >= 2 { .Send(send(.Edit(.Around { at, whole_line: clicks > 2 }))) }
                 else { .Send(send(.Edit(.To { at, extend: mods.shift, goal: .None }))) }
             .Move => if e.dragging { .Send(send(.Edit(.To { at, extend: true, goal: .None }))) } else { .Pass }
+            .Wheel { dy: turn, .. } => if most > 0.0 { .Send(send(.Edit(.Scroll { to: std.num.clamp<f32>(shift + turn, 0.0, most) }))) } else { .Pass }
             .Up { .. } | .Cancel => if e.dragging { .Send(send(.Edit(.Release))) } else { .Pass }
             .Focus => .Send(send(.Edit(.Focus { on: true })))
             .Blur => .Send(send(.Edit(.Focus { on: false })))
             .Text { text } => .Send(send(.Edit(.Insert { text })))
             .Composing { text, .. } => .Send(send(.Edit(.Compose { text })))
-            .Key { key, .. } => match key {
-                .Enter => .Send(send(.Enter { shift: mods.shift, cmd: mods.cmd }))
+            .Key { key, repeat } => match key {
+                .Enter => .Send(send(.Enter { shift: mods.shift, cmd: mods.cmd, alt: mods.opt, held: repeat }))
                 .Space => if mods.cmd || mods.ctrl || mods.opt { .Pass } else { .Send(send(.Edit(.Insert { text: " " }))) }
                 .Escape => .Send(send(.Escape))
                 .Tab => .Send(send(.Tab { back: mods.shift }))
-                .Up => if keys_first || line == 0 && !mods.shift { .Send(send(.Leave { up: true })) }
+                .Up => if keys_first || line == 0 && !mods.shift || mods.opt { .Send(send(.Leave { up: true, alt: mods.opt, held: repeat })) }
                     else { .Send(send(.Edit(.To { at: if line == 0 { 0 } else { above }, extend: mods.shift, goal: .Some(goal) }))) }
-                .Down => if keys_first || line + 1 >= laid.lines && !mods.shift { .Send(send(.Leave { up: false })) }
+                .Down => if keys_first || line + 1 >= laid.lines && !mods.shift { .Send(send(.Leave { up: false, alt: mods.opt, held: repeat })) }
                     else { .Send(send(.Edit(.To { at: if line + 1 >= laid.lines { e.text.len().to_u32() } else { below }, extend: mods.shift, goal: .Some(goal) }))) }
                 _ => match ui.edit_key(key, mods) {
                     .Move { unit, right, extend } => .Send(send(.Edit(.Move { step: step_of(unit), forward: right, extend })))
@@ -308,4 +415,34 @@ pub fn editor<M>(mut v: ui.View<M>, l: Look, key: str, e: Editor, k: EditorLook,
     } }
 }
 
+/// Moves each line of `laid` to the middle of `width`.
+priv fn center(mut laid: Laid, width: f32) {
+    let ends: Vec<f32> = [0.0 for _ in 0..laid.lines]
+    for f in laid.frags { ends[f.line.to_u64()] = std.num.max<f32>(ends[f.line.to_u64()], f.x + f.w) }
+    for i in 0..laid.frags.len() {
+        let f = laid.frags[i]
+        laid.frags[i] = Frag { x: f.x + std.num.max<f32>((width - ends[f.line.to_u64()]) * 0.5, 0.0), ..f }
+    }
+}
+
 priv fn step_of(u: ui.CaretUnit) -> Step { match u { .Grapheme => .Grapheme, .Word => .Word, .Line => .Line } }
+
+/// The text as the pieces it is drawn in: plain runs and chips. While an input method is
+/// composing, the pieces after it move with it.
+priv fn pieces(e: Editor, move shown: str, face: u8, pt: f32, ink: ui.Color) -> Vec<Span> {
+    if e.pills.is_empty() { return [Span { text: move shown, face, pt, ink }] }
+    let (a, b) = e.span()
+    let grown = e.composing.len().to_u32()
+    let out: Vec<Span> = []
+    let last: u64 = 0
+    for p in e.pills {
+        if grown > 0 && p.from < b && p.to > a { continue }
+        let by = if grown > 0 && p.from >= b { (p.from - b + a + grown, p.to - b + a + grown) } else { (p.from, p.to) }
+        let (from, to) = (by.0.to_u64(), by.1.to_u64())
+        if from > last { out.push(Span { text: shown[last..from].clone(), face, pt, ink }) }
+        out.push(Span { text: shown[from..to].clone(), face, pt, ink, deco: .Chip, icon: p.icon.clone() })
+        last = to
+    }
+    if last < shown.len() { out.push(Span { text: shown[last..].clone(), face, pt, ink }) }
+    out
+}

@@ -179,7 +179,8 @@ fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Ac
     match move act {
         .Copy { text } => { let _ = ui.engine.host_clipboard_write(host, text) }
         .Paste { to } => {
-            if ui.engine.host_clipboard_read(host) is .Some(text) { zlo.on(mut s, .Pasted { to, text }); r.invalidate(0) }
+            zlo.on(mut s, .Pasted { to, text: ui.engine.host_clipboard_read(host) ?? "" })
+            r.invalidate(0)
         }
         .OpenUrl { url } => open(url)
         .Reveal { path } => open(path)

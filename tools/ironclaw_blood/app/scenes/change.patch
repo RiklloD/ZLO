@@ -1,0 +1,54 @@
+diff --git a/src/cold/start.rs b/src/cold/start.rs
+index 6b1c2aa..f01d9e3 100644
+--- a/src/cold/start.rs
++++ b/src/cold/start.rs
+@@ -14,15 +14,19 @@ pub struct Start {
+ 
+ impl Start {
+     /// Everything the first frame needs, and nothing else.
+-    pub fn run(self) -> Result<Window, StartError> {
+-        let settings = Settings::read(&self.home)?;
+-        let threads = Threads::open(&self.home)?;
+-        let window = Window::open(&settings)?;
+-        window.show(threads.latest());
+-        Ok(window)
++    pub async fn run(self) -> Result<Window, StartError> {
++        let settings = Settings::read(&self.home).await?;
++        let window = Window::open(&settings)?;
++        window.show_frame();
++        // The threads come in behind the first frame.
++        let home = self.home.clone();
++        window.when_idle(move |window| async move {
++            let threads = Threads::open(&home).await?;
++            window.show(threads.latest())
++        });
++        Ok(window)
+     }
+ }
+ 
+diff --git a/src/cold/threads.rs b/src/cold/threads.rs
+index 0a4f7d1..5c2b9e8 100644
+--- a/src/cold/threads.rs
++++ b/src/cold/threads.rs
+@@ -31,7 +31,7 @@ impl Threads {
+-    pub fn open(home: &Path) -> Result<Self, StartError> {
++    pub async fn open(home: &Path) -> Result<Self, StartError> {
+         let index = home.join("threads.idx");
+         if !index.exists() {
+             return Ok(Self::default());
+         }
+diff --git a/tests/cold_start.rs b/tests/cold_start.rs
+new file mode 100644
+index 0000000..91c02b7
+--- /dev/null
++++ b/tests/cold_start.rs
+@@ -0,0 +1,9 @@
++//! The first frame does not wait for the threads.
++
++#[tokio::test]
++async fn the_first_frame_comes_before_the_threads() {
++    let home = fixture::home_with(10_000);
++    let window = Start::new(&home).run().await.expect("it starts");
++    assert!(window.frames() > 0);
++    assert!(window.threads().is_empty());
++}

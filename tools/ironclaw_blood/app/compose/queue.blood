@@ -1,0 +1,437 @@
+/// What waits with a thread: its queued messages, the tasks it handed out, where it was forked
+/// from. Read when the thread opens, when a run ends and after every change made here; every four
+/// seconds while something moves, and only while the window is in front. A thread at rest asks for
+/// nothing.
+///
+/// The queue panel above the composer sends a queued message now, takes it back into the composer
+/// to edit, or removes it.
+namespace zlo.compose.queue
+
+priv const POLL_MS: u64 = 4_000
+/// The button in Stop's place takes no click this long.
+priv const STOP_GUARD_NS: u64 = 500_000_000
+
+/// A queued message in the composer, and what the composer held before.
+pub struct Editing {
+    pub item: str
+    /// The queued words as they came, to tell unsaved changes.
+    pub original: str
+    pub aside: zlo.compose.inline.Held = zlo.compose.inline.Held {}
+    /// The save is out: no second one, no cancel.
+    pub saving: bool = false
+}
+
+pub fn Editing.changed(e: Editing, now: str) -> bool { now.trim() != e.original.trim() }
+
+pub struct Panel {
+    pub doc: zlo.client.orchestration.QueueDoc = zlo.client.orchestration.QueueDoc {}
+    pub tasks: Vec<zlo.client.orchestration.TaskView> = []
+    pub lineage: zlo.client.orchestration.Lineage = zlo.client.orchestration.Lineage {}
+    pub lineage_read: bool = false
+    /// The thread's own checkout, when it has one.
+    pub worktree: Option<zlo.client.orchestration.WorktreeView> = .None
+    pub editing: Option<Editing> = .None
+    /// Shows every queued message, not the first two.
+    pub expanded: bool = false
+    pub stopped_ns: u64 = 0
+    /// A change is out; the buttons wait for it.
+    pub busy: bool = false
+    /// Where merged work went, until the next action.
+    pub note: str = ""
+    reading: bool = false
+    again: bool = false
+    polling: bool = false
+    /// The poll waits for the window to come back to the front.
+    resting: bool = false
+}
+
+pub fn Panel.just_stopped(p: Panel, now_ns: u64) -> bool { p.stopped_ns != 0 && now_ns < p.stopped_ns + STOP_GUARD_NS }
+
+/// Queued messages that can be sent or edited.
+pub fn Panel.waiting(p: Panel) -> u64 {
+    let n: u64 = 0
+    for i in p.doc.items { if !i.is_sending() { n += 1 } }
+    n
+}
+
+priv fn Panel.can_take(p: Panel, item: str) -> bool { p.doc.items.any({ i => i.id == item && !i.is_sending() }) }
+
+pub enum Msg {
+    Read { thread: str, turn: u64, got: Snapshot }
+    Act { thread: str, action: zlo.client.orchestration.QueueAction }
+    /// `words` begin the error when it failed; empty for the failure's own.
+    Acted { thread: str, turn: u64, words: str, answer: Result<zlo.client.orchestration.QueueDoc, zlo.client.Failure> }
+    SendNow { thread: str, item: str }
+    Edit { thread: str, item: str }
+    CancelEdit { thread: str }
+    Saved { thread: str, turn: u64, saved: Result<zlo.client.orchestration.QueueDoc, zlo.client.Failure>, sent: Option<Result<zlo.client.orchestration.QueueDoc, zlo.client.Failure>> }
+    More { thread: str }
+    Tick { thread: str, turn: u64 }
+    MergeBack { thread: str }
+    Merged { thread: str, turn: u64, answer: Result<zlo.client.orchestration.MergedBack, zlo.client.Failure> }
+    CancelTask { thread: str, task: str }
+    TaskCancelled { thread: str, turn: u64, answer: Result<zlo.client.orchestration.TaskView, zlo.client.Failure> }
+}
+
+/// One reading of all of it; the lineage and the worktree only while they are wanted.
+pub struct Snapshot {
+    pub tasks: Result<Vec<zlo.client.orchestration.TaskView>, zlo.client.Failure>
+    pub doc: Result<zlo.client.orchestration.QueueDoc, zlo.client.Failure>
+    pub lineage: Option<Result<zlo.client.orchestration.Lineage, zlo.client.Failure>> = .None
+    pub worktree: Option<zlo.client.orchestration.WorktreeView> = .None
+}
+
+pub enum Job {
+    Read { thread: str, turn: u64, lineage: bool }
+    Act { thread: str, turn: u64, words: str, action: zlo.client.orchestration.QueueAction }
+    Save { thread: str, turn: u64, item: str, text: str, files: Vec<zlo.client.attachments.StagedFile>, roots: Vec<str>, then_send: bool }
+    MergeBack { thread: str, turn: u64 }
+    CancelTask { thread: str, turn: u64, task: str }
+}
+
+// ── reading ──────────────────────────────────────────────────────────────
+
+/// Reads the queue, the tasks and, until it is known, the lineage. A call during a reading only
+/// asks for another after it.
+fn refresh(mut s: zlo.State, thread: str) {
+    let .Some(i) = zlo.compose.at(s, thread) else { return }
+    if s.compose.boxes[i].queue.reading { s.compose.boxes[i].queue.again = true; return }
+    s.compose.boxes[i].queue.reading = true
+    let q = s.compose.boxes[i].queue
+    // A merge that rides on the next message is sent once that is.
+    let lineage = !q.lineage_read || q.lineage.merges_in.any({ m => m.status == "pending" })
+    s.run("", .Compose(.Queue(.Read { thread: thread.clone(), turn: s.compose.boxes[i].turn, lineage })))
+}
+
+/// A thread the engine has not seen yet answers 404, as an older engine does: both mean nothing.
+priv fn read(mut s: zlo.State, thread: str, turn: u64, move got: Snapshot) {
+    let .Some(i) = zlo.compose.at_turn(s, thread, turn) else { return }
+    s.compose.boxes[i].queue.reading = false
+    let Snapshot { tasks, doc, lineage, worktree } = move got
+    match move tasks {
+        .Ok(list) => s.compose.boxes[i].queue.tasks = move list
+        .Err(f) => if f.is_not_found() { s.compose.boxes[i].queue.tasks.clear() }
+    }
+    let was = s.compose.boxes[i].queue.doc.external_run()
+    let known = false
+    let gone = false
+    match move doc {
+        .Ok(d) => {
+            gone = if s.compose.boxes[i].queue.editing is .Some(e) { !e.saving && !d.items.any({ x => x.id == e.item }) } else { false }
+            s.compose.boxes[i].queue.doc = move d
+            known = true
+        }
+        .Err(f) => if f.is_not_found() { s.compose.boxes[i].queue.doc = zlo.client.orchestration.QueueDoc {}; known = true }
+    }
+    if move lineage is .Some(.Ok(l)) { s.compose.boxes[i].queue.lineage = move l; s.compose.boxes[i].queue.lineage_read = true }
+    if worktree is .Some(_) { s.compose.boxes[i].queue.worktree = worktree }
+    zlo.compose.thread.set_tasks(mut s, thread, s.compose.boxes[i].queue.tasks)
+    if known {
+        // A coding agent's turn is only seen here: its transcript is read while it runs and once
+        // more when it ends.
+        let now = s.compose.boxes[i].queue.doc.external_run()
+        if was is .Some(run) && now.is_none() { zlo.compose.thread.run_gone(mut s, thread, run) }
+        if was.is_some() || now.is_some() { zlo.compose.thread.reload(mut s, thread) }
+        if gone { edit_gone(mut s, thread) }
+        resume_edit(mut s, thread)
+    }
+    if zlo.compose.at_turn(s, thread, turn) is .Some(n) && s.compose.boxes[n].queue.again {
+        s.compose.boxes[n].queue.again = false
+        refresh(mut s, thread)
+    }
+    poll(mut s, thread)
+}
+
+/// Whether anything of `thread` moves. The inbox's word covers what is not seen here: a thread at
+/// rest while its tasks run, and a run the stream has not told of yet.
+priv fn moving(s: zlo.State, i: u64) -> bool {
+    let thread = s.compose.boxes[i].thread
+    if zlo.compose.running(s, thread).is_some() { return true }
+    if s.compose.boxes[i].queue.tasks.any({ t => t.is_live() }) { return true }
+    let .Some(n) = s.inbox.find(thread) else { return false }
+    s.inbox.rows[n].status is .Some(.Known(.Working | .Background | .NeedsInput))
+}
+
+/// Starts the poll when something moves. It stops by itself.
+fn poll(mut s: zlo.State, thread: str) {
+    let .Some(i) = zlo.compose.at(s, thread) else { return }
+    if s.compose.boxes[i].queue.polling || !moving(s, i) { return }
+    s.compose.boxes[i].queue.polling = true
+    schedule(mut s, thread, s.compose.boxes[i].turn)
+}
+
+priv fn timer(thread: str) -> str { "queue-$thread" }
+
+priv fn schedule(mut s: zlo.State, thread: str, turn: u64) { s.later(timer(thread), POLL_MS, .Compose(.Queue(.Tick { thread: thread.clone(), turn }))) }
+
+priv fn tick(mut s: zlo.State, thread: str, turn: u64) {
+    let .Some(i) = zlo.compose.at_turn(s, thread, turn) else { return }
+    if !moving(s, i) { s.compose.boxes[i].queue.polling = false; return }
+    if !s.window.active { s.compose.boxes[i].queue.resting = true; return }
+    refresh(mut s, thread)
+    schedule(mut s, thread, turn)
+}
+
+/// The window is in front again.
+fn wake(mut s: zlo.State, thread: str) {
+    let .Some(i) = zlo.compose.at(s, thread) else { return }
+    if !s.compose.boxes[i].queue.resting { return }
+    s.compose.boxes[i].queue.resting = false
+    refresh(mut s, thread)
+    schedule(mut s, thread, s.compose.boxes[i].turn)
+}
+
+fn closed(mut s: zlo.State, thread: str) { s.forget(timer(thread)) }
+
+// ── acting on it ─────────────────────────────────────────────────────────
+
+fn act(mut s: zlo.State, thread: str, action: zlo.client.orchestration.QueueAction) { call(mut s, thread, action, "") }
+
+priv fn call(mut s: zlo.State, thread: str, action: zlo.client.orchestration.QueueAction, words: str) {
+    let .Some(i) = zlo.compose.at(s, thread) else { return }
+    if s.compose.boxes[i].queue.busy { return }
+    s.compose.boxes[i].queue.busy = true
+    s.compose.boxes[i].queue.note = ""
+    s.run("", .Compose(.Queue(.Act { thread: thread.clone(), turn: s.compose.boxes[i].turn, words: words.clone(), action: action.clone() })))
+}
+
+/// A queued message out of the queue and into the conversation. Its words never leave the engine,
+/// so nothing can be lost.
+fn send_now(mut s: zlo.State, thread: str, item: str) {
+    let .Some(i) = zlo.compose.at(s, thread) else { return }
+    let q = s.compose.boxes[i].queue
+    if q.busy || q.doc.compacting || !q.can_take(item) { return }
+    call(mut s, thread, .SendNow(item.clone()), "Could not send the queued message")
+}
+
+fn send_first(mut s: zlo.State, thread: str) {
+    let .Some(i) = zlo.compose.at(s, thread) else { return }
+    for x in s.compose.boxes[i].queue.doc.items.clone() { if !x.is_sending() { send_now(mut s, thread, x.id); return } }
+}
+
+/// Takes a queued message into the composer to edit it. What the composer held waits aside until
+/// the edit is saved or cancelled. Another one is refused while this has unsaved changes.
+fn edit(mut s: zlo.State, thread: str, item: str) {
+    let .Some(i) = zlo.compose.at(s, thread) else { return }
+    let .Some(n) = s.compose.boxes[i].queue.doc.items.find_index({ x => x.id == item && !x.is_sending() }) else { return }
+    let text = s.compose.boxes[i].queue.doc.items[n].text.clone()
+    let aside = zlo.compose.inline.held(s.compose.boxes[i].edit, s.compose.boxes[i].files)
+    if s.compose.boxes[i].queue.editing is .Some(e) {
+        if e.item == item { return }
+        if e.saving || e.changed(s.compose.boxes[i].edit.text) {
+            zlo.compose.set_error(mut s, thread, "Save or cancel the queued message you're editing first.")
+            return
+        }
+        // Moving to another one keeps what was set aside first.
+        aside = e.aside.clone()
+    }
+    s.compose.boxes[i].queue.editing = .Some(Editing { item: item.clone(), original: text.clone(), aside })
+    s.compose.boxes[i].error = ""
+    s.compose.boxes[i].files.clear()
+    s.compose.boxes[i].edit.fill(text, [])
+    zlo.compose.changed(mut s, thread)
+    zlo.compose.focus(mut s, thread)
+}
+
+fn edit_last(mut s: zlo.State, thread: str) {
+    let .Some(i) = zlo.compose.at(s, thread) else { return }
+    let last = ""
+    for x in s.compose.boxes[i].queue.doc.items { if !x.is_sending() { last = x.id.clone() } }
+    if !last.is_empty() { edit(mut s, thread, last) }
+}
+
+/// Leaves the edit and drops its changes: the queued message keeps its words, the composer gets
+/// back what it held. Not while a save is out.
+fn cancel_edit(mut s: zlo.State, thread: str) {
+    let .Some(i) = zlo.compose.at(s, thread) else { return }
+    let saving = if s.compose.boxes[i].queue.editing is .Some(e) { e.saving } else { true }
+    if saving { return }
+    s.compose.boxes[i].edit.clear()
+    s.compose.boxes[i].files.clear()
+    put_aside_back(mut s, thread)
+    zlo.compose.changed(mut s, thread)
+}
+
+/// Esc while editing leaves an unchanged edit; one with changes stays, and says how to drop them.
+fn escape_edit(mut s: zlo.State, thread: str) -> bool {
+    let .Some(i) = zlo.compose.at(s, thread) else { return false }
+    let keep = if s.compose.boxes[i].queue.editing is .Some(e) { e.saving || e.changed(s.compose.boxes[i].edit.text) } else { return false }
+    if keep { zlo.compose.set_error(mut s, thread, "Press Enter to save the queued message, or Cancel beside it to drop your changes.") } else { cancel_edit(mut s, thread) }
+    true
+}
+
+/// Saves the edit (Enter), or saves it and sends it into the running turn (Ctrl+Enter). It stays
+/// in the composer until the gateway answers.
+fn submit_edit(mut s: zlo.State, thread: str, other: bool) {
+    let .Some(i) = zlo.compose.at(s, thread) else { return }
+    let item = if s.compose.boxes[i].queue.editing is .Some(e) && !e.saving && !s.compose.boxes[i].queue.busy { e.item.clone() } else { return }
+    let out = zlo.compose.inline.outgoing(zlo.compose.inline.held(s.compose.boxes[i].edit, s.compose.boxes[i].files))
+    if out.text.trim().is_empty() && out.files.is_empty() { return }
+    if !s.compose.boxes[i].queue.can_take(item) { edit_gone(mut s, thread); return }
+    // Whatever Settings, Follow-ups says: this Enter always saves, this Ctrl+Enter always steers.
+    let then_send = other && zlo.compose.running(s, thread).is_some() && !s.compose.boxes[i].queue.doc.compacting
+    set_saving(mut s, i, true)
+    s.compose.boxes[i].error = ""
+    s.compose.boxes[i].queue.busy = true
+    let roots = zlo.compose.files.roots(mut s, thread, out.text)
+    s.run("", .Compose(.Queue(.Save { thread: thread.clone(), turn: s.compose.boxes[i].turn, item, text: out.text.clone(), files: out.files.clone(), roots, then_send })))
+}
+
+priv fn set_saving(mut s: zlo.State, i: u64, on: bool) {
+    let taken = std.mem.replace(mut s.compose.boxes[i].queue.editing, .None)
+    if move taken is .Some(e) { s.compose.boxes[i].queue.editing = .Some(Editing { saving: on, ..move e }) }
+}
+
+priv fn saved(mut s: zlo.State, thread: str, turn: u64, move got: Result<zlo.client.orchestration.QueueDoc, zlo.client.Failure>, move sent: Option<Result<zlo.client.orchestration.QueueDoc, zlo.client.Failure>>) {
+    let .Some(i) = zlo.compose.at_turn(s, thread, turn) else {
+        // The thread closed meanwhile: a saved edit's own draft is no longer needed.
+        if got is .Ok(_) { zlo.compose.send.clear_edit(mut s, thread) }
+        return
+    }
+    s.compose.boxes[i].queue.busy = false
+    set_saving(mut s, i, false)
+    match move got {
+        .Err(f) => zlo.compose.set_error(mut s, thread, "Could not save the queued message: ${f.message}")
+        .Ok(doc) => {
+            s.compose.boxes[i].queue.doc = move doc
+            let failed = ""
+            if move sent is .Some(answer) { match move answer { .Ok(after) => s.compose.boxes[i].queue.doc = move after, .Err(f) => failed = f.message.clone() } }
+            s.compose.boxes[i].edit.clear()
+            s.compose.boxes[i].files.clear()
+            put_aside_back(mut s, thread)
+            if !failed.is_empty() { zlo.compose.set_error(mut s, thread, "Saved, but it couldn't be sent now: $failed. It stays queued.") }
+            zlo.compose.thread.reload(mut s, thread)
+        }
+    }
+    zlo.compose.changed(mut s, thread)
+}
+
+priv const EDIT_GONE: str = "That queued message was sent before you saved; your edited text is still here."
+
+/// The message being edited left the queue before it was saved: a changed edit stays as an
+/// ordinary draft with what was set aside below it, an unchanged one gives the composer back.
+priv fn edit_gone(mut s: zlo.State, thread: str) {
+    let .Some(i) = zlo.compose.at(s, thread) else { return }
+    let changed = if s.compose.boxes[i].queue.editing is .Some(e) && !e.saving { e.changed(s.compose.boxes[i].edit.text) } else { return }
+    if !changed { s.compose.boxes[i].edit.clear(); s.compose.boxes[i].files.clear() }
+    put_aside_back(mut s, thread)
+    if changed { zlo.compose.set_error(mut s, thread, EDIT_GONE) }
+}
+
+/// Ends the edit: what was set aside goes below whatever the composer holds.
+priv fn put_aside_back(mut s: zlo.State, thread: str) {
+    let .Some(i) = zlo.compose.at(s, thread) else { return }
+    let taken = std.mem.replace(mut s.compose.boxes[i].queue.editing, .None)
+    if move taken is .Some(e) { let _ = zlo.compose.inline.put_back(mut s.compose.boxes[i].edit, mut s.compose.boxes[i].files, e.aside) }
+    zlo.compose.send.clear_edit(mut s, thread)
+    zlo.compose.note(mut s, thread)
+}
+
+/// The queue is known: an unsaved edit that a closed thread or a quit left goes on as that edit
+/// while its message still waits. Once the message left, the words stay as an ordinary draft.
+priv fn resume_edit(mut s: zlo.State, thread: str) {
+    let prefix = zlo.compose.send.edit_prefix(thread)
+    let all = zlo.compose.send.keys(s, prefix)
+    let .Some(i) = zlo.compose.at(s, thread) else { return }
+    if all.is_empty() || s.compose.boxes[i].queue.editing.is_some() { return }
+    let item = all[0][prefix.len()..].clone()
+    let back = s.compose.store.restore(zlo.compose.drafts.key_of(s, all[0]))
+    zlo.compose.send.clear_edit(mut s, thread)
+    let .Some(h) = back else { return }
+    if s.compose.boxes[i].queue.can_take(item) {
+        edit(mut s, thread, item)
+        zlo.compose.inline.fill(mut s.compose.boxes[i].edit, mut s.compose.boxes[i].files, h)
+        zlo.compose.changed(mut s, thread)
+        return
+    }
+    let _ = zlo.compose.inline.put_back(mut s.compose.boxes[i].edit, mut s.compose.boxes[i].files, h)
+    zlo.compose.note(mut s, thread)
+    zlo.compose.set_error(mut s, thread, EDIT_GONE)
+}
+
+fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Read { thread, turn, got } => read(mut s, thread, turn, move got)
+        .Act { thread, action } => act(mut s, thread, action)
+        .Acted { thread, turn, words, answer } => {
+            let .Some(i) = zlo.compose.at_turn(s, thread, turn) else { return }
+            s.compose.boxes[i].queue.busy = false
+            match move answer {
+                .Ok(doc) => s.compose.boxes[i].queue.doc = move doc
+                .Err(f) => zlo.compose.set_error(mut s, thread, if words.is_empty() { f.message } else { "$words: ${f.message}" })
+            }
+            zlo.compose.thread.reload(mut s, thread)
+            refresh(mut s, thread)
+            poll(mut s, thread)
+        }
+        .SendNow { thread, item } => send_now(mut s, thread, item)
+        .Edit { thread, item } => edit(mut s, thread, item)
+        .CancelEdit { thread } => cancel_edit(mut s, thread)
+        .Saved { thread, turn, saved: got, sent } => saved(mut s, thread, turn, move got, move sent)
+        .More { thread } => if zlo.compose.at(s, thread) is .Some(i) { s.compose.boxes[i].queue.expanded = !s.compose.boxes[i].queue.expanded }
+        .Tick { thread, turn } => tick(mut s, thread, turn)
+        .MergeBack { thread } => {
+            let .Some(i) = zlo.compose.at(s, thread) else { return }
+            if s.compose.boxes[i].queue.busy { return }
+            s.compose.boxes[i].queue.busy = true
+            s.compose.boxes[i].queue.note = ""
+            s.run("", .Compose(.Queue(.MergeBack { thread, turn: s.compose.boxes[i].turn })))
+        }
+        .Merged { thread, turn, answer } => {
+            let .Some(i) = zlo.compose.at_turn(s, thread, turn) else { return }
+            s.compose.boxes[i].queue.busy = false
+            match move answer {
+                .Ok(m) => {
+                    s.compose.boxes[i].queue.note = if m.delivery == "next_message" { "Goes along with your next message there." } else { "Read there as soon as that thread is free." }
+                    s.compose.boxes[i].queue.lineage_read = false
+                    refresh(mut s, thread)
+                }
+                .Err(f) => zlo.compose.set_error(mut s, thread, f.message)
+            }
+        }
+        .CancelTask { thread, task } => if zlo.compose.at(s, thread) is .Some(i) { s.run("", .Compose(.Queue(.CancelTask { thread, turn: s.compose.boxes[i].turn, task }))) }
+        .TaskCancelled { thread, turn, answer } => {
+            let .Some(i) = zlo.compose.at_turn(s, thread, turn) else { return }
+            match move answer {
+                .Ok(view) => {
+                    if s.compose.boxes[i].queue.tasks.find_index({ t => t.task_id == view.task_id }) is .Some(n) { s.compose.boxes[i].queue.tasks[n] = move view }
+                    zlo.compose.thread.set_tasks(mut s, thread, s.compose.boxes[i].queue.tasks)
+                }
+                .Err(f) => zlo.compose.set_error(mut s, thread, f.message)
+            }
+        }
+    }
+}
+
+fn run(move job: Job, c: zlo.client.Client) -> Msg needs { zlo.client.Wire } {
+    match move job {
+        .Read { thread, turn, lineage } => {
+            let tasks: Result<Vec<zlo.client.orchestration.TaskView>, zlo.client.Failure> = try { .Ok(zlo.client.orchestration.thread_tasks(c, thread)?.tasks) } catch { f => .Err(f) }
+            let doc: Result<zlo.client.orchestration.QueueDoc, zlo.client.Failure> = try { .Ok(zlo.client.orchestration.thread_queue(c, thread)?) } catch { f => .Err(f) }
+            let from: Option<Result<zlo.client.orchestration.Lineage, zlo.client.Failure>> = if lineage { .Some(try { .Ok(zlo.client.orchestration.thread_lineage(c, thread)?) } catch { f => .Err(f) }) } else { .None }
+            // Without one, or with an engine that cannot say, the thread works in its profile's folder.
+            let worktree: Option<zlo.client.orchestration.WorktreeView> = if lineage { zlo.client.orchestration.thread_worktree(c, thread) ?? .None } else { .None }
+            .Read { thread, turn, got: Snapshot { tasks, doc, lineage: from, worktree } }
+        }
+        .Act { thread, turn, words, action } => {
+            let answer: Result<zlo.client.orchestration.QueueDoc, zlo.client.Failure> = try { .Ok(zlo.client.orchestration.mutate_queue(c, thread, action)?) } catch { f => .Err(f) }
+            .Acted { thread, turn, words, answer }
+        }
+        .Save { thread, turn, item, text, files, roots, then_send } => {
+            let attachments = [zlo.client.Json { text: std.json.encode(f.to_wire()) } for f in files]
+            let first: Result<zlo.client.orchestration.QueueDoc, zlo.client.Failure> = try { .Ok(zlo.client.orchestration.mutate_queue(c, thread, .Edit { item_id: item.clone(), text, attachments, mention_roots: roots })?) } catch { f => .Err(f) }
+            let sent: Option<Result<zlo.client.orchestration.QueueDoc, zlo.client.Failure>> = if then_send && first is .Ok(_) {
+                .Some(try { .Ok(zlo.client.orchestration.mutate_queue(c, thread, .SendNow(item))?) } catch { f => .Err(f) })
+            } else { .None }
+            .Saved { thread, turn, saved: first, sent }
+        }
+        .MergeBack { thread, turn } => {
+            let answer: Result<zlo.client.orchestration.MergedBack, zlo.client.Failure> = try { .Ok(zlo.client.orchestration.merge_back(c, thread, .None)?) } catch { f => .Err(f) }
+            .Merged { thread, turn, answer }
+        }
+        .CancelTask { thread, turn, task } => {
+            let answer: Result<zlo.client.orchestration.TaskView, zlo.client.Failure> = try { .Ok(zlo.client.orchestration.cancel_task(c, task)?) } catch { f => .Err(f) }
+            .TaskCancelled { thread, turn, answer }
+        }
+    }
+}

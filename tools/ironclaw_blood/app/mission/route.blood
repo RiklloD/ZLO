@@ -55,7 +55,7 @@ pub struct Part {
 
     pub bar: zlo.mission.bar.Bar = zlo.mission.bar.Bar {}
     pub desk: zlo.mission.desk.Part = zlo.mission.desk.Part {}
-    pub nova: zlo.mission.nova.Part = zlo.mission.nova.Part {}
+    pub pictures: zlo.mission.pictures.Part = zlo.mission.pictures.Part {}
     pub talk: zlo.mission.talk.Part = zlo.mission.talk.Part {}
     pub queue: zlo.mission.queue.Part = zlo.mission.queue.Part {}
     pub asking: zlo.mission.asking.Part = zlo.mission.asking.Part {}
@@ -72,6 +72,7 @@ pub struct Part {
     pub made: zlo.mission.made.Part = zlo.mission.made.Part {}
     pub changes: zlo.mission.changes.Part = zlo.mission.changes.Part {}
     pub setup: zlo.mission.setup.Part = zlo.mission.setup.Part {}
+    pub pane: zlo.mission.pane.Part = zlo.mission.pane.Part {}
 }
 
 pub enum Msg {
@@ -103,7 +104,7 @@ pub enum Msg {
     Stage(zlo.mission.stage.Msg)
     Bar(zlo.mission.bar.Msg)
     Desk(zlo.mission.desk.Msg)
-    Nova(zlo.mission.nova.Msg)
+    Pictures(zlo.mission.pictures.Msg)
     Talk(zlo.mission.talk.Msg)
     Queue(zlo.mission.queue.Msg)
     Asking(zlo.mission.asking.Msg)
@@ -120,6 +121,7 @@ pub enum Msg {
     Made(zlo.mission.made.Msg)
     Changes(zlo.mission.changes.Msg)
     Setup(zlo.mission.setup.Msg)
+    Pane(zlo.mission.pane.Msg)
 }
 
 pub enum Job {
@@ -127,7 +129,6 @@ pub enum Job {
     Keep { who: str, dir: str, map: zlo.client.mission.MissionMap }
     Live(zlo.mission.live.Job)
     Desk(zlo.mission.desk.Job)
-    Nova(zlo.mission.nova.Job)
     Talk(zlo.mission.talk.Job)
     Queue(zlo.mission.queue.Job)
     Asking(zlo.mission.asking.Job)
@@ -180,7 +181,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Stage(m) => zlo.mission.stage.on(mut s, move m)
         .Bar(m) => zlo.mission.bar.on(mut s, move m)
         .Desk(m) => zlo.mission.desk.on(mut s, move m)
-        .Nova(m) => zlo.mission.nova.on(mut s, move m)
+        .Pictures(m) => zlo.mission.pictures.on(mut s, move m)
         .Talk(m) => zlo.mission.talk.on(mut s, move m)
         .Queue(m) => zlo.mission.queue.on(mut s, move m)
         .Asking(m) => zlo.mission.asking.on(mut s, move m)
@@ -197,6 +198,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Made(m) => zlo.mission.made.on(mut s, move m)
         .Changes(m) => zlo.mission.changes.on(mut s, move m)
         .Setup(m) => zlo.mission.setup.on(mut s, move m)
+        .Pane(m) => zlo.mission.pane.on(mut s, move m)
     }
 }
 
@@ -206,7 +208,6 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
         .Keep { who, dir, map } => zlo.mission.kept.keep(dir, who, map)
         .Live(j) => zlo.mission.live.run(move j, c, msgs, wake, cancel)
         .Desk(j) => zlo.mission.desk.run(move j, c, msgs, wake, cancel)
-        .Nova(j) => zlo.mission.nova.run(move j, c, msgs, wake, cancel)
         .Talk(j) => zlo.mission.talk.run(move j, c, msgs, wake, cancel)
         .Queue(j) => zlo.mission.queue.run(move j, c, msgs, wake, cancel)
         .Asking(j) => zlo.mission.asking.run(move j, c, msgs, wake, cancel)

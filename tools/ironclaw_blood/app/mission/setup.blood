@@ -29,3 +29,22 @@ pub fn here(s: zlo.State) -> bool {
 pub fn in_front(s: zlo.State) -> bool {
     here(s) && !zlo.mission.sheet.shown(s) && !zlo.mission.ledger.shown(s)
 }
+
+/// What Nova says while setup is on.
+pub fn word(s: zlo.State) -> str {
+    let _ = s.page
+    ""
+}
+
+/// Nothing on this computer can run a turn, as far as it was asked.
+pub fn mute(s: zlo.State) -> bool {
+    let _ = s.page
+    false
+}
+
+/// Draws it on the pane, `w` wide and at most `tall`.
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, tall: f32) {
+    let _ = s.page
+    let _ = v.vp()
+    let _ = w + tall
+}

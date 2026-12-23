@@ -333,3 +333,6 @@ fn column(s: zlo.State, mut v: ui.View<zlo.Msg>) {
         zlo.mission.desk.foot.draw(s, mut v)
     }
 }
+
+/// Opens `url` where pages are read.
+pub fn open_page(mut s: zlo.State, url: str) { zlo.mission.desk.browser.open_page(mut s, url) }

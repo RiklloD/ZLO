@@ -68,17 +68,31 @@ pub fn Feed.scroll(mut f: Feed, dy: f32) {
     f.stick = f.is_at_end()
 }
 
-/// Puts row `key` at the top of the window.
-pub fn Feed.show(mut f: Feed, key: str) {
+/// Points all rows take together, as far as they were measured.
+pub fn Feed.total(f: Feed) -> f32 { ui.engine.points(f.list.rows.total()) }
+
+/// Points row `i` takes.
+pub fn Feed.height(f: Feed, i: u64) -> f32 { if i < f.keys.len() { ui.engine.points(f.list.rows.height(i)) } else { 0.0 } }
+
+/// Puts row `key` at the top of the window, `over` points of what is above it still in view.
+pub fn Feed.show(mut f: Feed, key: str, over: f32 = 0.0) {
     for i in 0..f.keys.len() {
         if f.keys[i] == key {
             f.stick = false
             let top = f.list.rows.top(i)
-            let _ = f.list.scroll_to(top)
+            let _ = f.list.scroll_to(std.num.max<i64>(top - ui.engine.height_units(over), 0))
             return
         }
     }
 }
+
+pub fn Feed.to_start(mut f: Feed) {
+    f.stick = false
+    let _ = f.list.scroll_to(0)
+}
+
+/// Points of list under the window.
+pub fn Feed.left_below(f: Feed) -> f32 { ui.engine.points(std.num.max<i64>(f.list.rows.total() - f.list.offset() - f.list.view, 0)) }
 
 /// How much of the list is above the window, and how much of it the window shows, 0 to 1.
 pub fn Feed.thumb(f: Feed) -> (f32, f32) {

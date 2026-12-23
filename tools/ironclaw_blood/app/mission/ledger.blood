@@ -1,66 +1,501 @@
-/// The settled history, on the right pane.
+/// Settled work, to look something up in or to leaf through: one planet's, or everybody's when
+/// the person is at none. Newest first, by day, read a page at a time from every computer that
+/// holds some and searched there, drawn as a `Feed` so thousands of rows cost what a screenful
+/// does. From a row: read it (closing it comes back to the list), put it back in the garden, or
+/// keep it there.
 namespace zlo.mission.ledger
 
-pub struct Part {}
+/// Rows asked for at a time.
+priv const PAGE: u32 = 40
+/// What the list reckons with before a row is measured.
+priv const ROW_H: f32 = 74.0
+priv const DAY_H: f32 = 44.0
+priv const MORE_H: f32 = 52.0
+/// The clear room under the last row, so it never ends on the frame.
+priv const END_H: f32 = 22.0
+/// How near its end the list asks for older rows by itself.
+priv const NEAR_END: f32 = 600.0
+/// The planet at a row's start, when the list is everybody's.
+priv const BALL: f32 = 14.0
+/// Room at the end of a row's first line: the time, or what can be done.
+priv const END_W: f32 = 62.0
 
-pub enum Msg { None }
+/// What one computer holds of the history asked for, as far as it is read.
+struct Shelf {
+    who: str
+    rows: Vec<zlo.client.mission.MissionLedgerRow> = []
+    next: Option<str> = .None
+    total: u64 = 0
+    loading: bool = false
+    failed: bool = false
+}
+
+/// One line of the list.
+@derive(Eq) enum Line { Day(str), Row(u64), More, End }
+
+pub struct Ledger {
+    /// Whose it is; none: every profile's.
+    pub profile_id: Option<str> = .None
+    pub query: zlo.kit.Editor = zlo.kit.Editor.of("")
+    /// Every computer's rows as one list, newest first, and the list with its days.
+    pub rows: Vec<zlo.client.mission.MissionLedgerRow> = []
+    lines: Vec<Line> = []
+    pub feed: zlo.kit.Feed
+    /// Queries, numbered: a reply to an older one is dropped.
+    pub asked: u64 = 0
+    shelves: Vec<Shelf> = []
+    /// Opened for this one: it is read as soon as it is found.
+    wanted: str = ""
+}
+
+pub struct Part { pub open: Option<Ledger> = .None }
+
+pub enum Msg {
+    Say(zlo.kit.EditorSay)
+    /// Words came from the clipboard.
+    Pasted { text: str }
+    Focus
+    Scroll { dy: f32 }
+    Older
+    /// The same search, in everybody's history or in one profile's.
+    Whose { profile_id: Option<str> }
+    Read { row: zlo.client.mission.MissionLedgerRow }
+    Reopen { thread: str }
+}
 
 pub enum Job { None }
 
-pub fn on(mut s: zlo.State, move msg: Msg) {
-    let _ = s.page
-    match move msg { .None => {} }
+priv fn msg(move m: Msg) -> zlo.Msg { .Mission(.Ledger(move m)) }
+
+/// Changes the open history, if there is one.
+@inline
+priv fn with(mut s: zlo.State, f: |mut Ledger| -> ()) {
+    let taken = std.mem.replace(mut s.mission.ledger.open, .None)
+    if move taken is .Some(x) { f(mut x); s.mission.ledger.open = .Some(move x) }
 }
 
-/// On a worker; `c` is the computer in use. Answers with messages (`zlo.crew.tell`).
+pub fn on(mut s: zlo.State, move m: Msg) {
+    match move m {
+        .Say(say) => said(mut s, move say)
+        .Pasted { text } => said(mut s, .Edit(.Insert { text }))
+        .Focus => with(mut s) { mut x => x.query.focused = true }
+        .Scroll { dy } => with(mut s) { mut x => x.feed.scroll(dy) }
+        .Older => ask_older(mut s)
+        .Whose { profile_id } => {
+            with(mut s) { mut x => { x.profile_id = profile_id.clone(); x.feed.to_start() } }
+            ask(mut s)
+        }
+        .Read { row } => zlo.mission.sheet.open_past(mut s, row)
+        .Reopen { thread } => reopen(mut s, thread)
+    }
+}
+
+priv fn said(mut s: zlo.State, move say: zlo.kit.EditorSay) {
+    match move say {
+        .Edit(edit) => {
+            let after: zlo.kit.After = .Nothing
+            with(mut s) { mut x =>
+                let was = x.query.text.clone()
+                after = x.query.apply(move edit)
+                if after is .Changed && x.query.text == was { after = .Nothing }
+            }
+            match move after {
+                .Copy { text } => s.acts.push(.Copy { text })
+                .Paste => s.acts.push(.Paste { to: .History })
+                .Changed => ask(mut s)
+                .Nothing => {}
+            }
+        }
+        .Escape => rest(mut s)
+        .Enter { .. } | .Tab { .. } | .Leave { .. } => {}
+    }
+}
+
+/// On a worker; what this part asks for goes through `live`.
 pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
     let _ = c
     let _ = cancel
     match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
 }
 
-/// It is open, on the pane or behind what was opened from it.
-pub fn shown(s: zlo.State) -> bool {
-    let _ = s.page
-    false
+// ── the list ─────────────────────────────────────────────────────────────
+
+fn Ledger.loading(x: Ledger) -> bool { x.shelves.any({ b => b.loading }) }
+priv fn Ledger.more(x: Ledger) -> bool { x.shelves.any({ b => b.next is .Some(_) }) }
+priv fn Ledger.total(x: Ledger) -> u64 { let n: u64 = 0; for b in x.shelves { n += b.total }; n }
+
+/// Puts the computers' rows together. A computer with more to tell is known only down to its
+/// oldest row: past that nothing is listed yet, so an older page never lands above what the
+/// person is reading.
+fn Ledger.gather(mut x: Ledger, now: i64, zone_s: i64) {
+    let known: Option<i64> = .None
+    for b in x.shelves {
+        if b.next is .Some(_) && !b.rows.is_empty() { let at = b.rows[b.rows.len() - 1].settled_at; known = .Some(std.num.max<i64>(known ?? at, at)) }
+    }
+    let seen: Set<str> = Set.new()
+    let rows: Vec<zlo.client.mission.MissionLedgerRow> = []
+    for b in x.shelves {
+        for r in b.rows {
+            if known is .Some(at) && r.settled_at < at { continue }
+            // A thread moved between computers is listed once.
+            if seen.contains(r.thread_id) { continue }
+            seen.insert(r.thread_id.clone())
+            rows.push(r.clone())
+        }
+    }
+    rows.sort_by { a, b => if a.settled_at == b.settled_at { a.thread_id.cmp(b.thread_id) } else { b.settled_at.cmp(a.settled_at) } }
+    let lines: Vec<Line> = []
+    let keys: Vec<str> = []
+    let last: str = ""
+    for i in 0..rows.len() {
+        let day = day_name(rows[i].settled_at, now, zone_s)
+        if day != last { lines.push(.Day(day.clone())); keys.push("day-$day"); last = day }
+        lines.push(.Row(i))
+        keys.push(rows[i].thread_id.clone())
+    }
+    if x.more() { lines.push(.More); keys.push("more") }
+    if !lines.is_empty() { lines.push(.End); keys.push("end") }
+    for i in 0..lines.len() { x.feed.expect(keys[i], match lines[i] { .Day(_) => DAY_H, .Row(_) => ROW_H, .More => MORE_H, .End => END_H }) }
+    x.rows = move rows
+    x.lines = move lines
+    x.feed.sync(keys)
 }
 
-/// Whose history it is; none: everybody's, or it is not open.
-pub fn whose(s: zlo.State) -> Option<str> {
-    let _ = s.page
-    .None
+/// The day something settled, over its rows: "Today", "Yesterday", "Wednesday, 3 November".
+fn day_name(ms: i64, now: i64, zone_s: i64) -> str {
+    let (d, today) = (zlo.mission.words.day_of(ms, zone_s), zlo.mission.words.day_of(now, zone_s))
+    if d == today { return "Today" }
+    if d == today - 1 { return "Yesterday" }
+    let c = std.time.civil_from_days(d)
+    "${std.time.weekday_long(std.time.weekday(c))}, ${c.day.to_u64()} ${std.time.month_long(c.month)}"
 }
 
-/// Opens it, a planet's own or everybody's.
+/// The time of day something settled.
+fn clock(ms: i64, zone_s: i64) -> str {
+    let m = ((ms / 1000 + zone_s) / 60) % 1440
+    "${two(m / 60)}:${two(m % 60)}"
+}
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+// ── opening and asking ───────────────────────────────────────────────────
+
+pub fn shown(s: zlo.State) -> bool { s.mission.ledger.open is .Some(_) }
+
+/// The one profile whose history is open; none for everybody's, or when none is.
+pub fn whose(s: zlo.State) -> Option<str> { if s.mission.ledger.open is .Some(x) { x.profile_id.clone() } else { .None } }
+
+/// Opens the history of `profile_id`, or everybody's.
 pub fn open(mut s: zlo.State, profile_id: Option<str>) {
-    let _ = s.page
-    let _ = profile_id
+    if profile_id is .Some(id) { if s.mission.store.profile(id) is .None { return } }
+    let _ = zlo.mission.reader.close(mut s)
+    let _ = zlo.mission.sheet.close(mut s)
+    s.mission.drawer = .None
+    s.mission.selected = .None
+    if profile_id is .Some(id) { if s.mission.focus != .Some(id.clone()) { zlo.mission.focus_profile(mut s, id) } }
+    let feed = zlo.kit.Feed.new()
+    feed.stick = false
+    s.mission.ledger.open = .Some(Ledger { profile_id: profile_id.clone(), feed: move feed })
+    ask(mut s)
 }
 
-/// Opens it on one settled thread.
+/// Opens it on one project in it, and that project's sheet over it.
 pub fn open_on(mut s: zlo.State, profile_id: Option<str>, thread_id: str) {
-    let _ = s.page
-    let _ = profile_id
-    let _ = thread_id
+    open(mut s, profile_id)
+    with(mut s) { mut x => x.wanted = thread_id.clone() }
+    bring(mut s)
 }
 
 /// False when it was not open.
 pub fn close(mut s: zlo.State) -> bool {
-    let _ = s.page
-    false
+    if s.mission.ledger.open is .None { return false }
+    s.mission.ledger.open = .None
+    true
 }
 
-/// Its search field has the keys.
-pub fn typing(s: zlo.State) -> bool {
-    let _ = s.page
-    false
+/// Its search has the keys.
+pub fn typing(s: zlo.State) -> bool { if s.mission.ledger.open is .Some(x) { x.query.focused } else { false } }
+
+/// Hands them back. What was searched for stays.
+pub fn rest(mut s: zlo.State) { with(mut s) { mut x => x.query.focused = false } }
+
+/// Rows came in: the one the history was opened on is opened, or let go once every computer has
+/// answered without it.
+priv fn bring(mut s: zlo.State) {
+    let found: Option<zlo.client.mission.MissionLedgerRow> = .None
+    with(mut s) { mut x =>
+        if !x.wanted.is_empty() {
+            for r in x.rows { if r.thread_id == x.wanted { found = .Some(r.clone()) } }
+            if found is .Some(_) || !x.loading() { x.wanted = "" }
+        }
+    }
+    if found is .Some(row) { zlo.mission.sheet.open_past(mut s, row) }
 }
 
-/// A page of `who`'s history for query `asked`; `more` when it follows one already here. A refusal is in plain words.
+/// Asks every computer for the first page of the current search.
+priv fn ask(mut s: zlo.State) {
+    let computers = zlo.mission.live.answering(s)
+    with(mut s) { mut x =>
+        x.asked += 1
+        // What stood there stays until the answer lands.
+        x.shelves.retain { b => computers.any({ who => who == b.who }) }
+        for who in computers { if x.shelves.find_index({ b => b.who == who }) is .None { x.shelves.push(Shelf { who: who.clone() }) } }
+        for i in 0..x.shelves.len() { x.shelves[i].loading = true }
+    }
+    for who in computers { send(mut s, who, .None) }
+}
+
+/// Asks for the next page, wherever there is one.
+pub fn ask_older(mut s: zlo.State) {
+    let wanted: Vec<(str, str)> = []
+    with(mut s) { mut x =>
+        for i in 0..x.shelves.len() {
+            if x.shelves[i].loading { continue }
+            if x.shelves[i].next is .Some(at) { wanted.push((x.shelves[i].who.clone(), at.clone())); x.shelves[i].loading = true }
+        }
+    }
+    for (who, cursor) in wanted { send(mut s, who, .Some(cursor.clone())) }
+}
+
+priv fn send(mut s: zlo.State, who: str, cursor: Option<str>) {
+    let .Some(x) = s.mission.ledger.open else { return }
+    let query = x.query.text.trim()
+    let request = zlo.client.mission.MissionLedgerRequest { profile_id: x.profile_id.clone(), query: if query.is_empty() { .None } else { .Some(query) }, cursor: cursor.clone(), limit: .Some(PAGE) }
+    let asked = x.asked
+    zlo.mission.live.send(mut s, .Ledger { on: who.clone(), request, asked })
+}
+
+/// A page arrived from `who`; `more` when it goes under what was read of it. Dropped unless it
+/// answers the newest query.
 pub fn landed(mut s: zlo.State, who: str, asked: u64, more: bool, move page: Result<zlo.client.mission.MissionLedgerPage, str>) {
-    let _ = s.page
-    let _ = who
-    let _ = asked
-    let _ = more
-    let _ = page.is_ok()
+    let (now, zone) = (s.wall_ms, s.mission.zone_s)
+    let news: Vec<str> = []
+    with(mut s) { mut x =>
+        if x.asked == asked {
+            if x.shelves.find_index({ b => b.who == who }) is .Some(i) {
+                x.shelves[i].loading = false
+                match move page {
+                    .Ok(got) => {
+                        let zlo.client.mission.MissionLedgerPage { rows, next_cursor, total_count } = move got
+                        x.shelves[i].failed = false
+                        news = [r.thread_id.clone() for r in rows]
+                        if more { x.shelves[i].rows.append_move(move rows) } else { x.shelves[i].rows = move rows }
+                        x.shelves[i].next = move next_cursor
+                        x.shelves[i].total = total_count
+                        x.gather(now, zone)
+                    }
+                    .Err(_) => x.shelves[i].failed = true
+                }
+            }
+        }
+    }
+    if !news.is_empty() { zlo.mission.live.remember(mut s, who, news) }
+    bring(mut s)
+}
+
+/// Puts a settled project back on the map.
+pub fn reopen(mut s: zlo.State, thread_id: str) {
+    s.mission.back.insert(thread_id.clone())
+    let (now, zone) = (s.wall_ms, s.mission.zone_s)
+    with(mut s) { mut x =>
+        for i in 0..x.shelves.len() {
+            let before = x.shelves[i].rows.len()
+            x.shelves[i].rows = without(x.shelves[i].rows, thread_id)
+            x.shelves[i].total = x.shelves[i].total.saturating_sub(before - x.shelves[i].rows.len())
+        }
+        x.gather(now, zone)
+    }
+    zlo.mission.live.send(mut s, .Settle(zlo.client.mission.MissionSettleRequest { thread_ids: [thread_id.clone()], settle: false }))
+}
+
+priv fn without(rows: [zlo.client.mission.MissionLedgerRow], thread: str) -> Vec<zlo.client.mission.MissionLedgerRow> { [r.clone() for r in rows if r.thread_id != thread] }
+
+/// Back into the garden, to stay there until the person settles it.
+pub fn keep(mut s: zlo.State, thread_id: str) {
+    s.mission.keep_on_return.insert(thread_id.clone())
+    reopen(mut s, thread_id)
+    zlo.mission.live.send(mut s, .Keep { thread_id: thread_id.clone(), keep: true })
+}
+
+/// The change `thread` made was undone, or put back: its row says so.
+pub fn undone(mut s: zlo.State, thread: str, undone: bool) {
+    let (now, zone) = (s.wall_ms, s.mission.zone_s)
+    with(mut s) { mut x =>
+        for i in 0..x.shelves.len() { for k in 0..x.shelves[i].rows.len() {
+            if x.shelves[i].rows[k].thread_id != thread { continue }
+            if x.shelves[i].rows[k].changed is .Some(c) { x.shelves[i].rows[k].changed = .Some(zlo.client.mission.CodeChange { undone, ..c }) }
+        } }
+        x.gather(now, zone)
+    }
+}
+
+/// How its list is found on screen, to read its heights back, and its search, to give it the keys.
+pub const LIST: str = "mission:history"
+pub const SEARCH: str = "mission:search"
+
+/// After a turn: the list learns its rows' heights, and asks for older ones before the person
+/// reaches the end. True to draw again.
+pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
+    if s.mission.ledger.open is .None { return false }
+    let changed = false
+    let near = false
+    if zlo.kit.find_described(scene, LIST) is .Some(at) {
+        with(mut s) { mut x =>
+            changed = x.feed.measure(scene, at.child("rows"))
+            near = !x.lines.is_empty() && x.more() && !x.loading() && x.feed.left_below() < NEAR_END
+        }
+    }
+    if near { ask_older(mut s) }
+    changed
+}
+
+// ── how it is drawn ──────────────────────────────────────────────────────
+
+/// "1,612".
+fn grouped(n: u64) -> str {
+    let digits = "$n"
+    let out = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}
+
+/// Draws the open history, `w` wide and `tall` high.
+pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Ledger, w: f32, tall: f32) {
+    let _ = tall
+    let p = s.l.p
+    let g = zlo.mission.pane.GUTTER
+    let room = w - 2.0 * g
+    let on = zlo.mission.pane.paper(s)
+    v.col("mc-ledger", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("head", ui.Box { w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets { left: g, top: 16.0, right: g - 8.0, bottom: 8.0 } }) { mut v =>
+            v.row("mc-pane-head", ui.Box { w: .Fixed { pt: room + 8.0 }, h: .Fixed { pt: 28.0 }, gap: 18.0, align: .Center }) { mut v =>
+                scopes(s, mut v, x, room * 0.6)
+                zlo.kit.push(mut v, "room")
+                if x.profile_id is .Some(id) {
+                    let n = s.mission.store.settleable(id).len()
+                    if n > 0 { zlo.mission.pane.word(s, mut v, zlo.mission.pane.Word { key: "mc-ledger-settle-all", label: "Settle $n read", send: .Mission(.SettleAllRead { profile_id: id.clone() }) }, on) }
+                }
+                zlo.mission.pane.close(s, mut v, "mc-ledger-close", on)
+            }
+            zlo.kit.line(mut v, s.l, "title", "History", zlo.mission.optics.title(p))
+            search(s, mut v, x, room, on)
+            let missing = if s.fixture { "" } else { zlo.mission.live.missing(s) }
+            if !missing.is_empty() { let _ = zlo.kit.told(mut v, s.l, "mc-ledger-missing", "What was settled on $missing shows once it is back.", zlo.mission.optics.line(p).tint(p.faint), room) }
+        }
+        if x.lines.is_empty() {
+            let failed = !x.shelves.any({ b => !b.failed })
+            let said = if x.loading() { "Reading…" } else if failed { "The history could not be read. Open it again in a moment." }
+                else if x.query.text.trim().is_empty() { "Nothing is settled yet. Work you have finished and read is put away here." } else { "Nothing settled matches that." }
+            v.col("none", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: g, top: 12.0, right: g } }) { mut v => let _ = zlo.kit.told(mut v, s.l, "t", said, zlo.mission.optics.reading(p).tint(p.muted), room) }
+        } else {
+            v.col("mc-ledger-scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                zlo.kit.feed(mut v, "rows", x.feed) { mut v, i => if i < x.lines.len() { line(s, mut v, x, x.lines[i], w, on) } }
+            }
+            v.describe(0, LIST)
+            v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(msg(.Scroll { dy })) } else { .Pass } }
+        }
+    }
+}
+
+/// Whose history it is, and the way to the other: everybody's, or the planet's the person is at.
+priv fn scopes(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Ledger, most: f32) {
+    let at: Option<str> = if x.profile_id is .Some(id) { .Some(id.clone()) } else { s.mission.focus.clone() }
+    if at is .Some(id) { whose_word(s, mut v, "mc-ledger-one", id, zlo.mission.profile_name(s, id) ?? "", x.profile_id == .Some(id.clone()), .Some(id.clone()), most) }
+    whose_word(s, mut v, "mc-ledger-all", "", "All profiles", x.profile_id is .None, .None, most)
+}
+
+priv fn whose_word(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, ball: str, name: str, on: bool, id: Option<str>, most: f32) {
+    let p = s.l.p
+    let t = zlo.mission.optics.word(p).tint(if on { p.text } else { p.faint })
+    let lead: f32 = if ball.is_empty() { 0.0 } else { 20.0 }
+    let w = std.num.min<f32>(std.f32.ceil(v.measure_text(name, s.l.font(t))) + 1.0 + lead, most)
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 28.0 } }) { mut v =>
+        if !on {
+            let clear = ui.Color.clear()
+            v.button_box("hit", "Show the history of $name", .Fill, .Fill, v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), radius: 6.0, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit") }), msg(.Whose { profile_id: id.clone() }))
+        }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            if !ball.is_empty() { zlo.mission.pane.ball(s, mut v, "ball", ball, 12.0) }
+            zlo.kit.line_fill(mut v, s.l, "t", name, if on { t } else { t.lit(p.text) })
+        }
+        if !on { v.decorative() }
+    }
+}
+
+/// The search, which says how much there is to search.
+priv fn search(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Ledger, w: f32, on: ui.Color) {
+    let p = s.l.p
+    let n = x.total()
+    // Once something is searched for, the total is what was found.
+    let hint = if !x.query.text.is_empty() { "" } else if n <= 1 { "Search settled work" } else { "Search ${grouped(n)} settled projects" }
+    let fill = zlo.mission.optics.wash(p).on(on)
+    v.stack("mc-ledger-field", ui.Box { style: v.style(ui.Style { bg: .Some(fill), radius: 12.0, corners: .Squircle }), w: .Fixed { pt: w }, h: .Fixed { pt: 40.0 } }) { mut v =>
+        let clear = ui.Color.clear()
+        v.button_box("room", "Search settled work", .Fill, .Fill, v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), radius: 12.0, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() }), msg(.Focus))
+        v.row("in", ui.Box { w: .Fill, h: .Fill, gap: 9.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            zlo.kit.icon(mut v, "sign", zlo.kit.glyphs.SEARCH, 15.0, p.faint)
+            v.col("mc-ledger-search", ui.Box { w: .Fixed { pt: w - 48.0 }, h: .Hug }) { mut v =>
+                zlo.kit.editor(mut v, s.l, "field", x.query, zlo.kit.EditorLook { label: "Search settled work", placeholder: hint, width: w - 48.0, max_lines: 1, pt: 14.0, line_h: 20.0, on: .Some(fill), ghost: .Some(p.faint) }, false, { move say => msg(.Say(move say)) })
+            }
+            v.describe(0, SEARCH)
+        }
+    }
+}
+
+priv fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Ledger, l: Line, w: f32, on: ui.Color) {
+    let p = s.l.p
+    let g = zlo.mission.pane.GUTTER
+    match l {
+        .Day(day) => v.col("day", ui.Box { w: .Fill, h: .Fixed { pt: DAY_H }, justify: .End, pad: ui.Insets { left: g, right: g, bottom: 6.0 } }) { mut v => zlo.kit.line(mut v, s.l, "t", day, zlo.mission.optics.word(p).tint(p.faint)) }
+        .Row(i) => if i < x.rows.len() { entry(s, mut v, x.rows[i], x.profile_id is .None, w - 2.0 * (g - zlo.mission.pane.WORD_PAD), on) }
+        .More => v.row("more", ui.Box { w: .Fill, h: .Fixed { pt: MORE_H }, align: .Center, pad: ui.Insets.xy(g - zlo.mission.pane.WORD_PAD, 0.0) }) { mut v =>
+            zlo.mission.pane.word(s, mut v, zlo.mission.pane.Word { key: "mc-ledger-more", label: if x.loading() { "Reading…" } else { "Show older" }, send: msg(.Older) }, on)
+        }
+        .End => zlo.kit.gap_h(mut v, "end", END_H)
+    }
+}
+
+/// One settled project, `w` wide with its pads.
+priv fn entry(s: zlo.State, mut v: ui.View<zlo.Msg>, r: zlo.client.mission.MissionLedgerRow, everybody: bool, w: f32, on: ui.Color) {
+    let p = s.l.p
+    let pad = zlo.mission.pane.WORD_PAD
+    let name = if everybody { zlo.mission.profile_name(s, r.profile_id) ?? "" } else { "" }
+    let said = zlo.mission.words.gist(r.outcome ?? "")
+    let lead: f32 = if everybody { BALL + 12.0 } else { 0.0 }
+    let room = w - 2.0 * pad - lead
+    let quiet = zlo.mission.optics.line(p).tint(p.muted)
+    let wash = zlo.mission.optics.wash(p).on(on)
+    v.col("at", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: zlo.mission.pane.GUTTER - pad, bottom: 2.0 } }) { mut v =>
+        v.stack("mc-ledger-${r.thread_id}", ui.Box { w: .Fixed { pt: w }, h: .Hug }) { mut v =>
+            v.button_box("hit", if name.is_empty() { "Open ${r.title}" } else { "Open ${r.title}, $name" }, .Fill, .Fill, v.style(ui.Style {
+                bg: .Some(ui.Color.clear()), hover_bg: .Some(wash), pressed_bg: .Some(wash), inherit_hover: true, radius: zlo.mission.optics.CONTROL_RADIUS + 2.0, corners: .Squircle
+                font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit")
+            }), msg(.Read { row: r.clone() }))
+            v.row("in", ui.Box { w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets.xy(pad, 9.0) }) { mut v =>
+                if everybody { v.col("whose", ui.Box { w: .Fixed { pt: BALL }, h: .Hug, pad: ui.Insets { top: (19.0 - BALL) * 0.5 } }) { mut v => zlo.mission.pane.ball(s, mut v, "ball", r.profile_id, BALL) } }
+                v.col("words", ui.Box { w: .Fixed { pt: room }, h: .Hug, gap: 3.0 }) { mut v =>
+                    let _ = zlo.kit.told(mut v, s.l, "title", r.title, zlo.mission.optics.name(p), room - END_W, 2)
+                    if !name.is_empty() {
+                        // In everybody's list one line says whose it is and what came of it.
+                        v.row("told", ui.Box { w: .Fill, h: .Hug, gap: 7.0 }) { mut v =>
+                            zlo.kit.line(mut v, s.l, "who", name, zlo.mission.optics.word(p).tint(p.muted))
+                            if !said.is_empty() { zlo.kit.line_fill(mut v, s.l, "said", said, quiet) }
+                        }
+                    } else if !said.is_empty() { let _ = zlo.kit.told(mut v, s.l, "said", said, quiet, room, 2) }
+                    let changed: Option<zlo.mission.changes.By> = if r.changed is .Some(c) { .Some(zlo.mission.changes.By { thread: r.thread_id.clone(), change: c.clone() }) } else { .None }
+                    zlo.mission.made.slips(s, mut v, "mc-ledger-${r.thread_id}", r.thread_id, r.made, changed, room, on)
+                }
+            }
+            // The time gives way to what can be done while the pointer is on the row.
+            let still = v.style(ui.Style { opacity: 1.0, hover_opacity: .Some(0.0), pressed_opacity: .Some(0.0), inherit_hover: true })
+            let lit = v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), pressed_opacity: .Some(1.0), inherit_hover: true })
+            v.row("time", ui.Box { style: still, w: .Fill, h: .Fixed { pt: 28.0 }, justify: .End, align: .Center, pad: ui.Insets { top: 9.0, right: pad } }) { mut v => zlo.kit.line(mut v, s.l, "t", clock(r.settled_at, s.mission.zone_s), zlo.mission.optics.small(p).tint(p.faint)) }
+            v.row("do", ui.Box { style: lit, w: .Fill, h: .Fixed { pt: 32.0 }, justify: .End, pad: ui.Insets { top: 4.0 } }) { mut v =>
+                zlo.mission.pane.word(s, mut v, zlo.mission.pane.Word { key: "reopen", label: "Reopen", send: msg(.Reopen { thread: r.thread_id.clone() }), tip: "Put it back in the garden" }, wash)
+            }
+        }
+    }
 }

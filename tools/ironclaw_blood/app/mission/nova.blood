@@ -1,58 +1,271 @@
-/// Nova's voice at the foot of the garden: which caption stands there, and what the lantern does.
+/// Nova's voice: words at the foot of the garden, the way a film speaks. No panel, no composer,
+/// no counters. It is one of these at a time:
+///
+/// - **at rest** (`rest`), one sentence about the day, its nouns the way there;
+/// - **asking** (`asking`), a decision that waits on the person;
+/// - **catching the person up** (`round`), one result after another;
+/// - **listening** (`listen`), the person's own words as they type them;
+/// - **talking** (`talk`), the conversation, over that same writing line;
+/// - and over any of these one passing line: what settled, what failed.
+///
+/// Nova itself is the lantern in the middle of the garden: it leans towards what it speaks about
+/// (`attends`) and light walks out from it while it thinks (`thinking`). A press on it opens the
+/// conversation.
 namespace zlo.mission.nova
 
-pub struct Part {}
+/// The caption's measure, and its foot above the page's edge.
+priv const WIDTH: f32 = 620.0
+priv const FOOT: f32 = 20.0
+/// The writing line's own foot: its keys stand under it.
+priv const WRITING_FOOT: f32 = 12.0
+/// A page lower than this has less to give the words.
+pub const LOW: f32 = 600.0
+/// Over the caption, before the garden begins.
+priv const CLEAR: f32 = 14.0
+/// The conversation's share of the page.
+priv const TALK: f32 = 0.56
+/// Between the conversation and the writing line.
+priv const OVER_LINE: f32 = 22.0
 
-pub enum Msg { None }
-
-pub enum Job { None }
-
-pub fn on(mut s: zlo.State, move msg: Msg) {
-    let _ = s.page
-    match move msg { .None => {} }
-}
-
-/// On a worker; `c` is the computer in use. Answers with messages (`zlo.crew.tell`).
-pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
-    let _ = c
-    let _ = cancel
-    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
-}
-
-/// How much of the page's foot the caption keeps: the garden stands above it.
-pub fn room(s: zlo.State) -> f32 {
-    let _ = s.page
-    96.0
-}
-
-/// The planet Nova turns to: the one under the pointer, the one it speaks about, or the one its question is about.
+/// The planet Nova turns to: the one under the pointer (in the garden or in its words), the one
+/// it speaks about, else the one its question is about.
 pub fn attends(s: zlo.State) -> Option<str> {
-    if s.mission.hover is .Some(id) { zlo.mission.home(s, id) } else { .None }
+    if s.mission.hover is .Some(id) { if zlo.mission.home(s, id) is .Some(at) { return .Some(at) } }
+    let to: Option<str> = match zlo.mission.bar.address(s) { .Profile { id, .. } => .Some(id.clone()), _ => .None }
+    // The one the words being written are for, else what it just said.
+    if zlo.mission.talk.showing(s) { return if to is .Some(_) { to } else { zlo.mission.talk.reading(s) } }
+    if s.mission.focus is .Some(_) || zlo.mission.queue.folded(s) { return .None }
+    if s.mission.bar.commanding() && to is .Some(_) { return to }
+    if zlo.mission.queue.spotlit(s) is .Some(x) { .Some(x.profile_id()) } else { .None }
 }
 
 /// Whether Nova is at work on something the person asked it.
-pub fn thinking(s: zlo.State) -> bool {
-    let _ = s.page
-    false
+pub fn thinking(s: zlo.State) -> bool { zlo.mission.thread.running(s, zlo.mission.talk.thread(s)) is .Some(_) }
+
+/// How much of the page is the garden's, beside the pane.
+priv fn garden(s: zlo.State) -> f32 { std.num.max<f32>(s.mission.size.w - zlo.mission.pane.room(s), 0.0) }
+
+/// The caption's width: its measure, or what the window has.
+priv fn width(s: zlo.State) -> f32 { std.num.max<f32>(std.num.min<f32>(WIDTH, garden(s) - 48.0), 200.0) }
+
+/// What the foot of the page shows.
+enum Now {
+    Talking
+    Listening
+    /// A question, answered in the person's own words.
+    Answering
+    Folded
+    /// A panel has the person's attention: Nova keeps still.
+    Still
+    /// A result on the way of catching up, or its end.
+    Telling
+    Asking
+    Resting
 }
 
-/// A press on a planet while the person writes says who the words are for. False when the press is the garden's.
+fn now(s: zlo.State) -> Now {
+    if zlo.mission.talk.showing(s) { return .Talking }
+    if s.mission.bar.commanding() { return if zlo.mission.bar.address(s) is .Answer { .. } { .Answering } else { .Listening } }
+    if zlo.mission.talk.fold(s) is .Some(_) { return .Folded }
+    if zlo.mission.queue.folded(s) { return .Still }
+    if zlo.mission.round.speaks(s) { return .Telling }
+    if zlo.mission.asking.asking(s) { .Asking } else { .Resting }
+}
+
+/// The conversation's height, writing line included.
+priv fn talk_height(s: zlo.State) -> f32 {
+    if zlo.mission.talk.has_words(s) { std.num.clamp<f32>(s.mission.size.h * TALK, 280.0, 580.0) } else { zlo.mission.listen.height(s, width(s)) + WRITING_FOOT + CLEAR }
+}
+
+/// How tall the conversation's own column is.
+pub fn column(s: zlo.State) -> f32 { std.num.max<f32>(talk_height(s) - zlo.mission.listen.height(s, width(s)) - WRITING_FOOT - OVER_LINE, 80.0) }
+
+/// How much of the page's foot the caption keeps: the garden stands above it.
+pub fn room(s: zlo.State) -> f32 {
+    let w = width(s)
+    // A low window gives the words less so the garden stays one.
+    let most = s.mission.size.h * 0.42
+    let at = now(s)
+    let resting = at is .Resting && s.mission.focus is .None
+    let caption: f32 = match at {
+        // The first of the column's faded top is as good as bare: the garden's near rim may stand
+        // there, and no more, or the oldest words show through the name of the planet in front.
+        .Talking => return talk_height(s) - if zlo.mission.talk.has_words(s) { 14.0 } else { 0.0 }
+        .Listening => zlo.mission.listen.height(s, w) + WRITING_FOOT + CLEAR
+        .Answering => zlo.mission.asking.height_over_writing(s, w) + zlo.mission.listen.height(s, w) + WRITING_FOOT + CLEAR + 12.0
+        .Folded => {
+            let (words, measure) = remarked(s, w)
+            let t = zlo.mission.optics.reading(s.l.p)
+            let lines = std.num.clamp<u64>(zlo.mission.measure.lines(words, t.pt, measure), 1, remark_lines(w))
+            96.0 + lines.saturating_sub(2).to_f32() * t.line
+        }
+        .Still => 30.0
+        .Telling => zlo.mission.round.height(s, w) + FOOT + CLEAR
+        .Asking => zlo.mission.asking.height(s, w) + FOOT + CLEAR
+        .Resting => if resting { zlo.mission.rest.height(s, w) + 38.0 + FOOT + CLEAR } else {
+            let intro = zlo.mission.rest.introduction_height(s, w)
+            58.0 + if intro > 0.0 { intro + 8.0 } else { 0.0 }
+        }
+    }
+    // A passing line stands over all of these, except where it is the caption.
+    if !resting && s.mission.toast is .Some(toast) {
+        let t = zlo.mission.optics.line(s.l.p)
+        caption += 6.0 + zlo.mission.measure.lines(toast.text, t.pt, w * 0.8).to_f32() * t.line
+    }
+    std.num.min<f32>(caption, most)
+}
+
+/// A press on a planet while the person writes says who the words are for; a second press on it
+/// goes there. False when the press is the garden's.
 pub fn pressed(mut s: zlo.State, id: zlo.mission.model.NodeId) -> bool {
-    let _ = s.page
-    let _ = id
-    false
+    let .Profile(profile_id) = id else { return false }
+    if s.mission.bar.input.text.trim().is_empty() || !s.mission.bar.commanding() { return false }
+    match zlo.mission.bar.address(s) {
+        .Answer { .. } => return false
+        .Profile { id: to, .. } => if to == profile_id { return false }
+        _ => {}
+    }
+    zlo.mission.bar.pick(mut s, profile_id)
+    true
 }
 
-/// Puts away what Nova holds open over the garden (Escape, or a press on the bare sand). False when there was none of it.
+/// Puts away what Nova holds open over the garden (Escape, or a press on the bare sand): the
+/// writing line, the conversation, the line it folded to, a failure that was read. False when
+/// there was none of it.
 pub fn hush(mut s: zlo.State) -> bool {
-    let _ = s.page
-    false
+    if zlo.mission.talk.showing(s) || s.mission.bar.commanding() { zlo.mission.bar.dismiss(mut s); return true }
+    if zlo.mission.talk.fold(s) is .Some(_) && !zlo.mission.queue.folded(s) { zlo.mission.talk.unfold(mut s); return true }
+    let read = if s.mission.toast is .Some(t) { t.retry is .Some(_) } else { false }
+    if read { s.mission.toast = .None }
+    read
 }
 
-/// Draws the caption, over the garden that is `w` by `h`.
+// ── the pieces ───────────────────────────────────────────────────────────
+
+/// The room either side of a quiet action's words.
+pub const ACTION_PAD: f32 = 11.0
+
+/// How wide `action` comes out.
+pub fn action_width(s: zlo.State, mut v: ui.View<zlo.Msg>, label: str, hint: str) -> f32 {
+    let p = s.l.p
+    let w = std.f32.ceil(v.measure_text(label, s.l.font(zlo.mission.optics.word(p)))) + 1.0
+    w + 2.0 * ACTION_PAD + if hint.is_empty() { 0.0 } else { std.f32.ceil(v.measure_text(hint, s.l.font(zlo.mission.optics.small(p)))) + 8.0 }
+}
+
+/// A quiet action: words, and the key that does the same.
+pub fn action(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, label: str, hint: str, move send: zlo.Msg) {
+    let p = s.l.p
+    let w = action_width(s, mut v, label, hint)
+    v.stack(key, ui.Box.fixed(w, 28.0)) { mut v =>
+        let wash = zlo.kit.tint(p.bg, p.text, if p.light { 0.055 } else { 0.075 })
+        v.button_box("hit", label, .Fill, .Fill, v.style(ui.Style {
+            bg: .Some(ui.Color.clear()), hover_bg: .Some(wash), pressed_bg: .Some(wash), radius: zlo.mission.optics.CONTROL_RADIUS, corners: .Squircle
+            font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit")
+        }), move send)
+        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 7.0, align: .Center, justify: .Center }) { mut v =>
+            zlo.kit.line(mut v, s.l, "t", label, zlo.mission.optics.word(p).tint(p.muted).lit(p.text))
+            if !hint.is_empty() { zlo.kit.line(mut v, s.l, "h", hint, zlo.mission.optics.small(p).tint(p.faint)) }
+        }
+        v.decorative()
+    }
+}
+
+/// How Nova's words come and go: they rise a little into place.
+pub fn rise(l: zlo.kit.Look) -> ui.Style { ui.Style { enter_dy: if l.reduced { 0.0 } else { 7.0 }, fade_enter: !l.reduced, fade_exit: !l.reduced } }
+
+/// What settled or failed a moment ago, and the way back or on.
+fn passing(s: zlo.State, mut v: ui.View<zlo.Msg>, toast: zlo.mission.Toast, w: f32, large: bool) {
+    let p = s.l.p
+    let t = if large { zlo.mission.optics.lead(p) } else { zlo.mission.optics.line(p).tint(p.muted) }
+    let words = zlo.kit.set(mut v, s.l, [s.l.span(toast.text, t)], zlo.mission.measure.balanced(toast.text, t.pt, w * 0.8), t.line, 0, .Center)
+    let undo = if std.os.target() is .MacOs { "⌘Z" } else { "Ctrl+Z" }
+    let more = if toast.undo { action_width(s, mut v, "Undo", undo) } else { 0.0 } + if toast.retry is .Some(_) { action_width(s, mut v, "Try again", "") } else { 0.0 }
+    // Beside the words while they fit on one line with them, else under them.
+    let beside = words.w + 4.0 + more <= w
+    let st = v.style(rise(s.l))
+    let id = "mc-toast-${toast.text}"
+    if beside { v.row(id, ui.Box { style: st, w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v => words.draw(mut v, s.l, "mc-toast-words"); ways(s, mut v, toast, undo) } }
+    else { v.col(id, ui.Box { style: st, w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+        words.draw(mut v, s.l, "mc-toast-words")
+        v.row("ways", ui.Box { w: .Hug, h: .Hug, gap: 4.0 }) { mut v => ways(s, mut v, toast, undo) }
+    } }
+}
+
+priv fn ways(s: zlo.State, mut v: ui.View<zlo.Msg>, toast: zlo.mission.Toast, undo: str) {
+    if toast.undo { action(s, mut v, "mc-toast-undo", "Undo", undo, .Mission(.Undo)) }
+    if toast.retry is .Some(request) { action(s, mut v, "mc-toast-retry", "Try again", "", .Mission(.Live(.Again { request: request.clone() }))) }
+}
+
+/// The words the conversation folded to, and their measure.
+priv fn remarked(s: zlo.State, w: f32) -> (str, f32) {
+    let words = if zlo.mission.talk.fold(s) is .Some(fold) { fold.words.clone() } else { "" }
+    if words.is_empty() { words = zlo.mission.talk.last_answer(s) }
+    if words.is_empty() { words = "Have a look." }
+    let measure = zlo.mission.measure.balanced(words, zlo.mission.optics.reading(s.l.p).pt, w * 0.9)
+    (words, measure)
+}
+
+/// Beside a page the garden is narrow, and the same words take more lines.
+priv fn remark_lines(w: f32) -> u64 { if w < 420.0 { 5 } else { 2 } }
+
+/// What the conversation folded to when the person went to look at what it named: that line, and
+/// the way back.
+priv fn remark(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
+    let (words, measure) = remarked(s, w)
+    let more = if zlo.mission.talk.fold(s) is .Some(fold) { fold.more } else { false }
+    v.row("mc-fold", ui.Box { style: v.style(rise(s.l)), w: .Hug, h: .Hug }) { mut v => let _ = zlo.kit.told(mut v, s.l, "t", words, zlo.mission.optics.reading(s.l.p).centered(), measure, remark_lines(w).to_u32()) }
+    zlo.kit.gap_h(mut v, "over-back", 4.0)
+    // The line is only how the answer begins: the way back is the way to it.
+    action(s, mut v, "mc-fold-back", if more || zlo.mission.talk.says_more(s, words) { "Read all of it" } else { "Back to Nova" }, "/", .Mission(.Talk(.Open)))
+}
+
+/// The floor under the conversation: the lamplight does not reach it, so words read there as on
+/// a page.
+priv fn dusk(s: zlo.State, mut v: ui.View<zlo.Msg>, tall: f32) {
+    let bg = s.l.p.bg
+    let all = tall + 70.0
+    v.col("mc-dusk", ui.Box { style: v.style(ui.Style { fade_enter: !s.l.reduced, fade_exit: !s.l.reduced }), w: .Fill, h: .Fill, justify: .End }) { mut v =>
+        let stops: [(f32, f32); 4] = [(0.0, 0.0), (0.16, 0.55), (0.34, 0.86), (1.0, 0.94)]
+        for i in 0..3u64 {
+            let (a, b) = (stops[i], stops[i + 1])
+            let st = v.style(ui.Style { gradient: .Some(ui.Gradient { from: bg.with_alpha(a.1), to: bg.with_alpha(b.1), vertical: true }) })
+            v.rect("d$i", ui.Box { style: st, w: .Fill, h: .Fixed { pt: all * (b.0 - a.0) } })
+        }
+    }
+    v.decorative()
+}
+
+/// Draws Nova's words, over the garden that is `w` by `h`.
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
-    let _ = s.page
-    let _ = v.vp()
     let _ = w
     let _ = h
+    let at = now(s)
+    // The garden comes first.
+    if s.mission.rig.hushed() && at is .Resting | .Asking | .Folded { return }
+    let side = garden(s)
+    let read = width(s)
+    let resting = at is .Resting && s.mission.focus is .None
+    let writing = at is .Talking | .Listening | .Answering
+    let talks = at is .Talking && zlo.mission.talk.has_words(s)
+    if talks { v.col("mc-floor", ui.Box { w: .Fixed { pt: side }, h: .Fill }) { mut v => dusk(s, mut v, talk_height(s)) } }
+    v.col("mc-caption", ui.Box { w: .Fixed { pt: side }, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { bottom: if writing { WRITING_FOOT } else { FOOT } } }) { mut v =>
+        if s.mission.toast is .Some(toast) && !resting { passing(s, mut v, toast, read, false); if at is .Asking | .Telling { zlo.kit.gap_h(mut v, "under-toast", 6.0) } }
+        match at {
+            .Talking => {
+                if talks { zlo.mission.talk.view(s, mut v, read, column(s)); zlo.kit.gap_h(mut v, "over-line", OVER_LINE) }
+                zlo.mission.listen.view(s, mut v, read)
+            }
+            .Listening => zlo.mission.listen.view(s, mut v, read)
+            .Answering => {
+                zlo.mission.asking.over_writing(s, mut v, read)
+                zlo.kit.gap_h(mut v, "over-line", 12.0)
+                zlo.mission.listen.view(s, mut v, read)
+            }
+            .Folded => remark(s, mut v, read)
+            .Still => {}
+            .Telling => zlo.mission.round.view(s, mut v, read)
+            .Asking => zlo.mission.asking.view(s, mut v, read)
+            .Resting => zlo.mission.rest.view(s, mut v, read)
+        }
+    }
 }

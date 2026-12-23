@@ -1,0 +1,287 @@
+/// One step of the agent's work as a line, and a group's summary: "Ran 3 commands and edited 2 files".
+namespace zlo.chat.steps
+
+/// What a tool did, for the summary and the line's verb.
+@derive(Copy, Eq)
+priv enum Kind { Command, Edit, Read, Search, Fetch, Other }
+
+priv fn Kind.at(k: Kind) -> u64 { match k { .Command => 0, .Edit => 1, .Read => 2, .Search => 3, .Fetch => 4, .Other => 5 } }
+
+priv const COMMANDS: str = " shell exec bash zsh command terminal process run "
+priv const EDITS: str = " write edit multiedit notebookedit patch apply create delete move "
+priv const READS: str = " read list ls cat view get open "
+priv const SEARCHES: str = " search grep glob find query recall websearch "
+priv const FETCHES: str = " fetch webfetch http web browse url download "
+
+priv fn first_word(title: str) -> view str from { title } {
+    let from: u64 = 0
+    while from < title.len() && title.byte(from) == ' ' { from += 1 }
+    let to = from
+    while to < title.len() && title.byte(to) != ' ' && title.byte(to) != '\n' { to += 1 }
+    title[from..to]
+}
+
+priv fn kind_of(title: str) -> Kind {
+    let words: Vec<str> = []
+    let word = ""
+    let name = std.text.ascii_lower_str(first_word(title).to_owned())
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if std.text.is_ascii_alnum(b) { word.push(name[i..i + 1]) } else if b < 0x80 { words.push(std.mem.take(mut word)) }
+    }
+    words.push(move word)
+    // A CLI agent's calls arrive as `cli.<tool>`.
+    let from: u64 = if words.len() > 1 && words[0] == "cli" { 1 } else { 0 }
+    // An MCP server's tools are "called", whatever they are named.
+    if words[from] == "mcp" { return .Other }
+    for (kind, list) in [(Kind.Command, COMMANDS), (Kind.Edit, EDITS), (Kind.Read, READS), (Kind.Search, SEARCHES), (Kind.Fetch, FETCHES)] {
+        for i in from..words.len() { if !words[i].is_empty() && list.contains(" ${words[i]} ") { return kind } }
+    }
+    .Other
+}
+
+priv fn kind_glyph(k: Kind) -> str {
+    match k {
+        .Command => zlo.kit.glyphs.SQUARE_TERMINAL, .Edit => zlo.kit.glyphs.SQUARE_PEN, .Read => zlo.kit.glyphs.FILE_TEXT
+        .Search => zlo.kit.glyphs.SEARCH, .Fetch => zlo.kit.glyphs.GLOBE, .Other => zlo.kit.glyphs.ZAP
+    }
+}
+
+fn plural(n: u64, one: str, many: str) -> str { if n == 1 { "$n $one" } else { "$n $many" } }
+
+/// The icon and words of a finished group: the two leading kinds of work (commands and edits
+/// first), then a count of the rest. Thoughts alone read "Thought".
+pub fn summary(rows: [zlo.client.transcript.Row], steps: [u64]) -> (str, str) {
+    let counts: [u64; 6] = [0; 6]
+    let first: [u64; 6] = [std.u64.MAX; 6]
+    let (thoughts, stopped, declined, others): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    let only: Option<Kind> = .None
+    let mixed = false
+    let all_thinking = true
+    for i in 0..steps.len() {
+        let row = rows[steps[i]]
+        if !(row is .Thinking { .. }) { all_thinking = false }
+        match row {
+            .Thinking { .. } => thoughts += 1
+            .Tool { title, status, .. } => {
+                let k = kind_of(title)
+                if only is .Some(o) { if o != k { mixed = true } } else { only = .Some(k) }
+                match status {
+                    .Stopped => stopped += 1
+                    .Declined => declined += 1
+                    _ => { counts[k.at()] += 1; first[k.at()] = std.num.min<u64>(first[k.at()], i) }
+                }
+            }
+            // A run's restated status is not a step.
+            .WorkSummary { .. } => {}
+            _ => others += 1
+        }
+    }
+    let glyph = if only is .Some(k) && !mixed { kind_glyph(k) } else if only is .None && all_thinking { zlo.kit.glyphs.BOT } else { zlo.kit.glyphs.ACTIVITY }
+    (glyph.clone(), said(counts, first, thoughts, others, stopped, declined))
+}
+
+priv const VERBS: [(str, str, str); 6] = [
+    ("Ran", "command", "commands"), ("Edited", "file", "files"), ("Read", "file", "files"),
+    ("Searched", "time", "times"), ("Fetched", "page", "pages"), ("Called", "tool", "tools"),
+]
+
+priv fn said(counts: [u64; 6], first: [u64; 6], thoughts: u64, others: u64, stopped: u64, declined: u64) -> str {
+    let total: u64 = 0
+    for n in counts { total += n }
+    if total + others + stopped + declined == 0 {
+        return if thoughts == 0 { "" } else if thoughts == 1 { "Thought" } else { "Thought (×$thoughts)" }
+    }
+    // Commands and edits lead; ties go to whichever came first.
+    let kinds: Vec<u64> = [k for k in 0u64..6 if counts[k] > 0]
+    kinds.sort_by { a, b => if (a > 1) == (b > 1) { first[a].cmp(first[b]) } else { a.cmp(b) } }
+    kinds.truncate(2)
+    kinds.sort_by { a, b => first[a].cmp(first[b]) }
+    let parts: Vec<str> = []
+    let told: u64 = 0
+    for k in kinds {
+        let (verb, one, many) = VERBS[k]
+        parts.push("$verb ${plural(counts[k], one, many)}")
+        told += counts[k]
+    }
+    let rest = total - told + others
+    if rest > 0 { parts.push(if parts.is_empty() { "Performed ${plural(rest, "action", "actions")}" } else { "Performed ${plural(rest, "other action", "other actions")}" }) }
+    if stopped > 0 { parts.push("Stopped ${plural(stopped, "step", "steps")}") }
+    if declined > 0 { parts.push("Declined ${plural(declined, "step", "steps")}") }
+    let out = ""
+    for i in 0..parts.len() {
+        if i > 0 { out.push(if i + 1 == parts.len() { " and " } else { ", " }) }
+        out.push(if i == 0 { parts[i].clone() } else { "${std.text.ascii_lower_str(parts[i][..1].clone())}${parts[i][1..]}" })
+    }
+    out
+}
+
+/// A step's line: its verb, what it was about, and what it opens to.
+pub struct Leaf {
+    pub glyph: str
+    pub label: str
+    pub detail: str = ""
+    /// The full text the line opens to, when there is more than one line.
+    pub body: str = ""
+    pub failed: bool = false
+    pub running: bool = false
+}
+
+/// The verb as it reads now: "Ran" is "Running" while it runs.
+pub fn Leaf.verb(l: Leaf) -> str {
+    if !l.running { return l.label.clone() }
+    match l.label {
+        "Asked for a secret" => "Asking for a secret"
+        "Asked to link a computer" => "Asking to link a computer"
+        "Looked for a tool" => "Looking for a tool"
+        "Looked up a tool" => "Looking up a tool"
+        "Handed over a task" => "Handing over a task"
+        "Ran" => "Running"
+        "Edited" => "Editing"
+        "Read" => "Reading"
+        "Searched" => "Searching"
+        "Fetched" => "Fetching"
+        "Called" => "Calling"
+        other => other.clone()
+    }
+}
+
+/// The orchestration tools that stop for the person, and ZLO's own tools whose names say little,
+/// in words; under any prefix a runtime gives them (`mcp__zlo__…`, `cli.…`).
+priv fn known_step(title: str) -> Option<(str, str, bool)> {
+    let name = first_word(title)
+    for (tool, glyph, words, person) in [
+        ("request_secret", zlo.kit.glyphs.KEY_ROUND, "Asked for a secret", true)
+        ("environment_link", zlo.kit.glyphs.NETWORK, "Asked to link a computer", true)
+        ("tool_search", zlo.kit.glyphs.SEARCH, "Looked for a tool", false)
+        ("tool_describe", zlo.kit.glyphs.SEARCH, "Looked up a tool", false)
+        ("capability_info", zlo.kit.glyphs.SEARCH, "Looked up a tool", false)
+        ("t3_delegate", zlo.kit.glyphs.BOT, "Handed over a task", false)
+    ] { if name.ends_with(tool) { return .Some((glyph.clone(), words.clone(), person)) } }
+    .None
+}
+
+/// "ironclaw.shell" is "shell"; "mcp.yab-browser.open" is "yab-browser · open", from an MCP server.
+priv fn tool_name(title: str) -> (bool, str) {
+    let name = first_word(title)
+    let rest = title[name.len()..].trim()
+    let parts: Vec<str> = []
+    let part = ""
+    for c in name.chars() {
+        if c == '.' || c == ':' || c == '/' { if !part.is_empty() { parts.push(std.mem.take(mut part)) } } else { part.push_scalar(c) }
+    }
+    if !part.is_empty() { parts.push(move part) }
+    let from: u64 = 0
+    if parts.len() > 1 && parts[0] is "ironclaw" | "builtin" | "cli" { from = 1 }
+    let mcp = from < parts.len() && std.text.eq_ignore_ascii_case(parts[from], "mcp")
+    if mcp { from += 1 }
+    let shown = std.text.join([p.clone() for p in parts[from..]], " · ").replace("_", " ")
+    (mcp, if rest.is_empty() { shown } else if shown.is_empty() { rest } else { "$shown $rest" })
+}
+
+/// "builtin.shell" is "Shell", in a list of steps.
+pub fn tool_words(title: str) -> str {
+    let (_, words) = tool_name(title)
+    if words.is_empty() { return title.clone() }
+    let cut = std.text.next_grapheme(words, 0)
+    "${std.text.upper(words[..cut])}${words[cut..]}"
+}
+
+/// An opened line's text with why the agent did it on top.
+fn why_and(reason: Option<str>, body: str) -> str {
+    let why = (reason ?? "").trim()
+    if why.is_empty() { body.clone() } else if body.is_empty() { "Why: $why" } else { "Why: $why\n\n$body" }
+}
+
+/// An approval read back from a run's history, of which neither what it asked nor what was
+/// answered is known any more: the engine then has only this sentence for it.
+priv fn tells_nothing(headline: str, state: zlo.client.transcript.GateState) -> bool {
+    state is .Closed(.None) && headline == "It needs your approval"
+}
+
+/// The line of row `r`; nothing for a row that is no step.
+pub fn leaf(r: zlo.client.transcript.Row) -> Option<Leaf> {
+    match r {
+        .Thinking { text, .. } => {
+            let t = text.trim()
+            .Some(Leaf { glyph: zlo.kit.glyphs.BOT.clone(), label: "Thought", detail: zlo.client.words.one_line(text), body: if t.len() > 80 { t } else { "" } })
+        }
+        .Tool { title, detail, status, reason, .. } => .Some(tool_leaf(title, detail ?? "", status, reason))
+        .Question { form, state: .Closed(sent), .. } => .Some(Leaf {
+            glyph: (if sent == .Some(false) { zlo.kit.glyphs.CIRCLE_X } else { zlo.kit.glyphs.CHECK }).clone()
+            label: match sent { .Some(true) => "Answered", .Some(false) => "Dismissed", .None => "Asked" }
+            detail: if form.fields.is_empty() { "" } else { zlo.client.words.one_line(form.fields[0].label) }
+        })
+        .Skills { names, .. } => .Some(Leaf { glyph: zlo.kit.glyphs.BOOK_OPEN.clone(), label: "Loaded", detail: std.text.join(names, ", ") })
+        .Gate { headline, body, state, reason, .. } => {
+            let .Closed(decision) = state else { return .None }
+            if tells_nothing(headline, state) { return .None }
+            // A "no" is an answer, never drawn as something broken.
+            let (glyph, verdict): (str, str) = match decision {
+                .Some(.Approve { always }) => (zlo.kit.glyphs.CIRCLE_CHECK, if always { "Always allowed" } else { "Approved" })
+                .Some(.Decline) => (zlo.kit.glyphs.BAN, "Declined")
+                .None => (zlo.kit.glyphs.CHECK, "Answered")
+            }
+            let text = body ?? headline
+            .Some(Leaf { glyph, label: verdict, detail: zlo.client.words.one_line(text), body: why_and(reason, if text.len() > 90 { text } else { "" }) })
+        }
+        _ => .None
+    }
+}
+
+priv fn tool_leaf(title: str, detail: str, status: zlo.client.transcript.ToolStatus, reason: Option<str>) -> Leaf {
+    let (failed, running) = (status is .Failed, status is .Running)
+    let arg = zlo.client.words.one_line(detail)
+    let undone = status is .Stopped | .Declined
+    // An agent waiting on the person reads as what it asked for, its card under it.
+    if known_step(title) is .Some((glyph, label, person)) && (person || !undone) { return Leaf { glyph, label, detail: arg, failed, running } }
+    let kind = kind_of(title)
+    let (mcp, name) = tool_name(title)
+    let label = if status is .Stopped { "Stopped" } else if status is .Declined { "Declined" } else if mcp { "MCP" } else { VERBS[kind.at()].0.clone() }
+    // A command reads as the command itself, a file step as its path; other tools by name.
+    let plain = !mcp && kind != .Other
+    let shown = if arg.is_empty() { name } else if plain { arg } else { "$name · $arg" }
+    let long = detail.trim()
+    Leaf {
+        glyph: if mcp { zlo.kit.glyphs.NETWORK.clone() } else { kind_glyph(kind) }, label, detail: shown
+        body: why_and(reason, if long.len() > 90 || long.contains("\n") { long } else { "" }), failed, running
+    }
+}
+
+/// Whether row `r` is a step of a group, without building its line.
+pub fn has_leaf(r: zlo.client.transcript.Row) -> bool {
+    match r {
+        .Thinking { .. } | .Tool { .. } | .Skills { .. } => true
+        .Question { state, .. } => state is .Closed(_)
+        .Gate { headline, state, .. } => state is .Closed(_) && !tells_nothing(headline, state)
+        _ => false
+    }
+}
+
+/// Characters of a live thought its preview keeps: about three lines.
+priv const PREVIEW: u64 = 280
+/// Characters of a cut first word the preview drops to start on a word.
+priv const SKIP: u64 = 24
+
+/// The newest words of a thought being written, on one line. Cut at a word, with an ellipsis
+/// where earlier words were left out.
+pub fn thought_tail(text: str) -> str {
+    let line = zlo.client.words.one_line(text)
+    let count = zlo.client.words.char_count(line)
+    if count <= PREVIEW { return line }
+    let from = zlo.client.words.char_start(line, count - PREVIEW) ?? 0
+    // A long token (an address, a hash) must not take the whole preview with it.
+    let space = line.find_from(" ", from) ?? line.len()
+    if space < line.len() && zlo.client.words.char_count(line[from..space]) <= SKIP { from = space + 1 }
+    "…${line[from..]}"
+}
+
+/// The task list's line: "Tasks 4/6 · Writing the tests".
+pub fn tasks_label(plan: zlo.client.wire.AgentPlan) -> str {
+    let (done, total) = plan.progress()
+    let step = ""
+    if plan.current() is .Some(at) {
+        step = (plan.entries[at].active_form ?? plan.entries[at].content).clone()
+    } else if plan.entries.find_index({ e => e.status is .Pending }) is .Some(at) { step = plan.entries[at].content.clone() }
+    if step.is_empty() { "Tasks $done/$total" } else { "Tasks $done/$total · $step" }
+}

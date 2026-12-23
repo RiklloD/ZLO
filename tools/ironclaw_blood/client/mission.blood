@@ -186,6 +186,8 @@ pub struct AttentionChoice {
 pub struct ApprovalAsk {
     pub question: str
     pub exactly: Option<str> = .None
+    /// The lines a yes would take out of a file and put in, each after its sign.
+    pub change: Option<str> = .None
 }
 
 /// One item in the queue of what needs the person.
