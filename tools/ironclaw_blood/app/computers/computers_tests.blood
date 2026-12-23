@@ -638,3 +638,140 @@ test "a notice of another computer is told once, and a press on it opens its thr
         assert told(s) == 1
     }
 }
+
+fn old_file() -> zlo.client.environments.LegacyGateway { zlo.client.environments.LegacyGateway { url: "https://studio.tail1.ts.net", token: "master" } }
+
+/// What the last save would do with the old file; nothing when there was none.
+fn dropped(mut s: zlo.State) -> Option<str> {
+    let last: Option<str> = .None
+    for t in s.jobs { if t.job is .Computers(.Save { drop_legacy, .. }) { last = .Some(drop_legacy.clone()) } }
+    s.jobs.clear()
+    last
+}
+
+test "the computer of the old file becomes the one in use, and the file goes once it is in the list" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        s.computers.registry.environments = []
+        s.computers.legacy = .Some(old_file())
+        s.computers.legacy_active = true
+        zlo.computers.started(mut s)
+        zlo.computers.peers.sync(mut s)
+        assert !zlo.computers.runs_here(s) && s.computers.peers.is_empty()
+        zlo.link.on(mut s, .Try)
+        assert s.jobs.any({ t => t.job is .Computers(.Migrate { legacy, .. }) && legacy.token == "master" })
+        // Asleep now: said, and tried again. Turned away: the person has to do something.
+        zlo.computers.on(mut s, .Migrated { got: .Err(.Unreachable("Studio isn't answering.")) })
+        assert s.conn is .Failed { message, retry_in: .Some(_) } && message == "ZLO is moving the paired computer studio.tail1.ts.net to its new list. Studio isn't answering."
+        zlo.computers.on(mut s, .Migrated { got: .Err(.Blocked("It needs an update.")) })
+        assert s.conn is .Failed { message, retry_in: .None } && message.ends_with("Pick ${zlo.client.os_words.THIS_COMPUTER}, or pair it again in Settings → Computers.")
+        assert s.computers.legacy is .Some(_) && dropped(mut s) is .None
+        let moved = env(STUDIO, "Studio")
+        moved.legacy_token = true
+        zlo.computers.on(mut s, .Migrated { got: .Ok(moved) })
+        assert s.computers.registry.active is .Environment(id) && id == STUDIO && !s.computers.legacy_active
+        assert dropped(mut s) is .Some(path) && path == "/nowhere/ZLO/gateway.json"
+        zlo.computers.on(mut s, .Saved { why: "" })
+        assert s.computers.legacy is .None && s.computers.trying is .Some(t) && t.key == STUDIO
+    }
+}
+
+/// A computer linked by an old address was enough to have the file dropped with the next save, and its token with it.
+test "the old file stays while its computer is not in the list" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        s.computers.registry.environments[1].legacy_token = true
+        s.computers.legacy = .Some(old_file())
+        zlo.computers.started(mut s)
+        assert s.jobs.any({ t => t.job is .Computers(.Migrate { .. }) })
+        s.jobs.clear()
+        // Not in use: nobody is told, the next launch tries again.
+        zlo.computers.on(mut s, .Migrated { got: .Err(.Unreachable("Studio isn't answering.")) })
+        assert !(s.conn is .Failed { .. })
+        zlo.computers.save(mut s)
+        assert dropped(mut s) is .Some(path) && path.is_empty()
+        zlo.computers.on(mut s, .Saved { why: "" })
+        assert s.computers.legacy is .Some(_)
+        // A list that could not be written keeps the file too.
+        zlo.computers.on(mut s, .Migrated { got: .Ok(env(STUDIO, "Studio")) })
+        assert dropped(mut s) is .Some(path) && !path.is_empty()
+        zlo.computers.on(mut s, .Saved { why: "disk full" })
+        assert s.computers.legacy is .Some(_)
+        zlo.computers.save(mut s)
+        assert dropped(mut s) is .Some(path) && !path.is_empty()
+    }
+}
+
+/// The window over `s`, and which of `words` it says.
+fn says(mut s: zlo.State, words: [str]) -> Vec<str> { let w = zlo.hand.window(mut s); [x.clone() for x in words if zlo.hand.shows(w, x)] }
+
+const WAYS: [str; 6] = ["Try again", "Run ZLO on this computer", "Use Studio", "Use this computer", "Triage", "Logs"]
+
+test "a computer that cannot be reached leaves a way on, and only the one that makes sense" {
+    if std.os.macos() { return }
+    provide { std.sys.Random.Fixed } {
+        // This computer's own engine: a terminal can look into it. Switched off, it can be switched on again.
+        let s = state()
+        s.conn = .Failed { message: "x", retry_in: .Some(4) }
+        assert says(mut s, WAYS) == ["Try again", "Triage", "Logs"] && says(mut s, ["Trying again in 4 s"]).len() == 1
+        s.computers.registry.run_local_backend = false
+        assert says(mut s, WAYS) == ["Try again", "Run ZLO on this computer", "Triage", "Logs"]
+        let w = zlo.hand.window(mut s)
+        zlo.hand.tap(mut s, mut w, "Run ZLO on this computer")
+        assert s.computers.registry.run_local_backend && s.engine.allowed && s.conn is .Connecting
+        // Another one that is connected takes over in one press.
+        let s = two()
+        s.conn = .Failed { message: "x", retry_in: .None }
+        assert says(mut s, WAYS) == ["Try again", "Use Studio", "Triage", "Logs"]
+        let w = zlo.hand.window(mut s)
+        zlo.hand.tap(mut s, mut w, "Use Studio")
+        assert s.computers.focus.key == STUDIO && s.conn is .Ready
+        // A saved computer that is away: back to this one, which keeps it saved.
+        s.computers.peers = []
+        s.conn = .Failed { message: "x", retry_in: .None }
+        assert says(mut s, WAYS) == ["Try again", "Use this computer", "Logs"]
+        let w = zlo.hand.window(mut s)
+        zlo.hand.tap(mut s, mut w, "Use this computer")
+        assert !zlo.computers.focus.remote(s) && s.computers.registry.active is .ThisMac && s.computers.registry.get(STUDIO) is .Some(_) && !(s.conn is .Failed { .. })
+        // A list that cannot be read is set aside, never overwritten.
+        let s = state()
+        s.computers.registry_error = "ZLO could not read its list of computers"
+        s.conn = .Failed { message: "x", retry_in: .None }
+        assert says(mut s, WAYS) == ["Try again", "Use this computer", "Triage", "Logs"]
+        let w = zlo.hand.window(mut s)
+        zlo.hand.tap(mut s, mut w, "Use this computer")
+        assert s.computers.registry_error.is_empty() && s.jobs.any({ t => t.job is .Computers(.SetAside { path }) && path == "/nowhere/ZLO/environments.json" })
+        // An address set from outside is neither's to mend.
+        let s = state()
+        s.places.elsewhere = true
+        s.conn = .Failed { message: "x", retry_in: .None }
+        assert says(mut s, WAYS) == ["Try again", "Logs"]
+        // No engine of its own and no computer: nothing failed, the window asks for one.
+        let s = state()
+        s.computers.registry.environments = []
+        s.computers.app_only = true
+        s.conn = .Failed { message: "x", retry_in: .None }
+        assert says(mut s, WAYS).is_empty() && says(mut s, ["Add a computer", "On your tailnet"]).len() == 2
+    }
+}
+
+/// It was taken for this computer's own engine: "is off in Settings", a triage of the wrong machine, and no way back.
+test "the computer of the old file that does not answer is not mistaken for this one" {
+    if std.os.macos() { return }
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        s.computers.registry.environments = []
+        s.computers.legacy = .Some(old_file())
+        s.computers.legacy_active = true
+        zlo.computers.started(mut s)
+        assert s.link.label == "studio.tail1.ts.net" && !s.engine.allowed
+        zlo.link.on(mut s, .Try)
+        zlo.computers.on(mut s, .Migrated { got: .Err(.Unreachable("Studio isn't answering.")) })
+        assert says(mut s, WAYS) == ["Try again", "Use this computer", "Logs"]
+        let w = zlo.hand.window(mut s)
+        zlo.hand.tap(mut s, mut w, "Use this computer")
+        assert !s.computers.legacy_active && !zlo.computers.focus.remote(s) && s.engine.allowed && s.computers.registry.active is .ThisMac
+        // It is moved another time: the file stays.
+        assert s.computers.legacy is .Some(_) && dropped(mut s) is .Some(path) && path.is_empty()
+    }
+}
