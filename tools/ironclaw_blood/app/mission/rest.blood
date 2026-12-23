@@ -413,13 +413,13 @@ priv fn set(s: zlo.State, mut v: ui.View<zlo.Msg>, said: Sentence, width: f32) {
                 v.stack("way", ui.Box.fixed(f.w, t.line)) { mut v =>
                     let clear = ui.Color.clear()
                     v.button_box("hit", words[said.ways[link - 1].from..said.ways[link - 1].to], .Fill, .Fill, v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), radius: 4.0, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() }), msg(.Follow { way: way.clone() }))
-                    v.on_input { move e => match e.kind { .Move => .Send(msg(.Over { way: .Some(way.clone()) })), .Leave => .Send(msg(.Over { way: .None })), _ => .Pass } }
+                    v.on_input { move e => match e.kind { .Move => .Send(msg(.Over { way: .Some(way.clone()) })), .Leave => .Send(msg(.Over { way: .None })), .Wheel { dx, dy, precise } => .Send(.Mission(.Stage(.Wheel { dx, dy, precise }))), _ => .Pass } }
                     v.col("under", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets { bottom: 3.0 } }) { mut v =>
                         v.rect("line", ui.Box { style: v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(zlo.kit.tint(p.bg, ink, 0.45)), inherit_hover: true }), w: .Fill, h: .Fixed { pt: 1.0 } })
                     }
                     v.decorative()
                 }
-                zlo.kit.hovers(mut v)
+                zlo.kit.hovers(mut v, { dy => .Mission(.Stage(.Wheel { dx: 0.0, dy, precise: true })) })
             }
         }
     }

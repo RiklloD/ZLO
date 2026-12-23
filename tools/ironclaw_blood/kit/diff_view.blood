@@ -318,7 +318,7 @@ priv fn cell<M>(mut v: ui.View<M>, l: zlo.kit.Look, d: Viewer, f: u64, ln: Line,
             }
         }
     }
-    zlo.kit.hovers(mut v)
+    zlo.kit.hovers(mut v, { dy => say(.Scroll { by: dy }) })
 }
 
 /// The diff in `w` by the height it is given.

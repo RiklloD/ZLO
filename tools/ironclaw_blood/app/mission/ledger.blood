@@ -503,6 +503,6 @@ priv fn entry(s: zlo.State, mut v: ui.View<zlo.Msg>, r: zlo.client.mission.Missi
                 zlo.mission.pane.word(s, mut v, zlo.mission.pane.Word { key: "reopen", label: "Reopen", send: msg(.Reopen { thread: r.thread_id.clone() }), tip: "Put it back in the garden" }, wash)
             }
         }
-        zlo.kit.hovers(mut v)
+        zlo.kit.hovers(mut v, { dy => msg(.Scroll { dy }) })
     }
 }
