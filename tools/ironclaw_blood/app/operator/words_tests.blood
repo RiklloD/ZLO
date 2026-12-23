@@ -1,0 +1,30 @@
+namespace zlo.operator.words
+
+fn check(id: str, status: zlo.client.operator.RebornOperatorStatusState, summary: str) -> zlo.client.operator.RebornOperatorStatusCheck {
+    zlo.client.operator.RebornOperatorStatusCheck { id: id.clone(), status: .Known(status), severity: .Known(.Info), summary: summary.clone(), remediation: .Some("do something") }
+}
+
+test "a computer of ones own is ready" {
+    let (overall, read) = lines([
+        check("runtime", .Degraded, "Reborn profile Standalone is DevOnly")
+        check("storage", .Ready, "turn coordinator service is ready")
+        check("channels", .Unsupported, "probes are not wired yet")
+        check("readiness_composition_profile", .Blocked, "readiness diagnostic: component=composition_profile, reason=dev-only-profile")
+    ])
+    assert overall == .Ready
+    assert read == [
+        Line { id: "runtime", name: "Agents", says: "Threads can run here.", fix: "", state: .Ready }
+        Line { id: "storage", name: "Saved work", says: "Threads, settings and history are kept.", fix: "", state: .Ready }
+    ]
+}
+
+test "a fault still shows" {
+    let (overall, read) = lines([check("runtime", .Ready, "fine"), check("secrets", .Blocked, "the key store is locked")])
+    assert overall == .Blocked
+    let said = read[1].says.clone()
+    let fix = read[1].fix.clone()
+    assert said == "the key store is locked"
+    assert fix == "do something"
+    // Hosted for others, the same profile is a fault.
+    assert lines([check("runtime", .Degraded, "a preview")]).0 == .Degraded
+}

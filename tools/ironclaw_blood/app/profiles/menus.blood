@@ -1,0 +1,157 @@
+/// The editor's popovers: every choice comes from what the engine has (providers and models,
+/// tools, skills, MCP servers, the Supermemory containers profiles use), never from free text.
+namespace zlo.profiles
+
+priv const WIDTH: f32 = 380.0
+priv const SOUL_W: f32 = 300.0
+priv const LIST_H: f32 = 320.0
+
+/// The value a picker's button shows.
+fn summary(p: Part, m: Menu) -> str {
+    match m {
+        .Model => zlo.model_menu.summary(p.catalog.providers, p.picks.provider, p.picks.model)
+        .Memory => if p.picks.memory is .Some(c) { c.clone() } else { "None" }
+        .Approval => zlo.profile_picks.mode_label(p.picks.approval)
+        .Tools => counted(p.picks.tools.len(), "All tools", "tool", "allowed")
+        .Skills => counted(p.picks.hidden_skills.len(), "None hidden", "skill", "hidden")
+        .Mcp => counted(p.picks.mcp.len(), "All MCP servers", "server", "enabled")
+        .Soul => ""
+    }
+}
+
+/// "All tools" for none, else "3 tools allowed".
+fn counted(n: u64, none: str, noun: str, verb: str) -> str {
+    if n == 0 { none.clone() } else if n == 1 { "1 $noun $verb" } else { "$n ${noun}s $verb" }
+}
+
+/// Containers other profiles use, plus a new one named after this profile (true).
+pub fn containers(p: Part) -> Vec<(str, bool)> {
+    let used: Vec<str> = []
+    for x in p.items { if x.settings.supermemory is .Some(m) { used.push(m.container.clone()); for r in m.read_containers { used.push(r.clone()) } } }
+    if p.picks.memory is .Some(now) { used.push(now.clone()) }
+    let all = zlo.profile_picks.set_of(used)
+    let out: Vec<(str, bool)> = [(c.clone(), false) for c in all]
+    let own = if p.selected is .Some(id) { id.clone() } else { p.new_id() }
+    if !own.is_empty() && !all.contains(own) { out.push((own, true)) }
+    out
+}
+
+/// The other profiles with a SOUL.md to copy, in list order: id, name and its opening line.
+pub fn soul_sources(p: Part) -> Vec<(str, str, str)> {
+    let out: Vec<(str, str, str)> = []
+    for x in p.items {
+        if p.selected == .Some(x.profile_id.clone()) || x.settings.soul.trim().is_empty() { continue }
+        let first = ""
+        for raw in x.settings.soul.split("\n") { if first.is_empty() && !raw.trim().is_empty() { first = raw.trim().clone() } }
+        out.push((x.profile_id.clone(), x.settings.display_name.clone(), first))
+    }
+    out
+}
+
+/// One line of a checklist.
+pub struct Line { pub id: str, pub label: str, pub detail: str, pub on: bool }
+
+fn picked_in(p: Part, m: Menu) -> Vec<str> { match m { .Tools => p.picks.tools.clone(), .Skills => p.picks.hidden_skills.clone(), _ => p.picks.mcp.clone() } }
+
+fn offered(p: Part, m: Menu) -> Vec<(str, str)> { match m { .Tools => p.catalog.tools.clone(), .Skills => p.catalog.skills.clone(), _ => p.catalog.mcp.clone() } }
+
+/// The lines of checklist `m` that match the search. A saved pick the engine no longer has stays
+/// visible so it can be removed.
+pub fn lines(p: Part, m: Menu) -> Vec<Line> {
+    let picked = picked_in(p, m)
+    let all: Vec<Line> = []
+    for x in offered(p, m) { all.push(if m is .Mcp { Line { id: x.0.clone(), label: x.1.clone(), detail: x.0.clone(), on: picked.contains(x.0) } } else { Line { id: x.0.clone(), label: x.0.clone(), detail: x.1.clone(), on: picked.contains(x.0) } }) }
+    for id in picked { if !all.any({ x => x.id == id }) { all.push(Line { id: id.clone(), label: id.clone(), detail: "Not installed", on: true }) } }
+    let q = std.text.lower(p.search.trim())
+    let out: Vec<Line> = []
+    for x in all { if q.is_empty() || std.text.lower(x.label).contains(q) || std.text.lower(x.detail).contains(q) { out.push(x.clone()) } }
+    out
+}
+
+fn at(p: Part) -> zlo.model_menu.At { zlo.model_menu.At { none: "ZLO's default", provider: p.picks.provider.clone(), model: p.picks.model.clone(), rail: p.rail.clone(), search: p.search.clone() } }
+
+fn soul_h(l: zlo.kit.Look) -> f32 { l.line_h(l.sm()) + l.line_h(l.xs()) + 14.0 }
+
+/// How tall the popover `m` wants to be, to place it.
+fn height(s: zlo.State, m: Menu) -> f32 {
+    let l = s.l
+    let p = s.profiles
+    let h = zlo.choices.row_h(l)
+    match m {
+        .Model => zlo.model_menu.height(l, p.catalog.providers, p.catalog.picker, at(p))
+        .Memory => 8.0 + h * (containers(p).len() + 1).to_f32()
+        .Approval => 8.0 + h * 3.0
+        .Soul => 8.0 + std.num.min<f32>(soul_h(l) * soul_sources(p).len().to_f32(), LIST_H)
+        .Tools | .Skills | .Mcp => {
+            let list: f32 = 0.0
+            for x in lines(p, m) { list += zlo.choices.check_h(l, !x.detail.is_empty()) }
+            8.0 + zlo.kit.plain.input_height(l) + 4.0 + h + 9.0 + std.num.min<f32>(list, LIST_H) + if offered(p, m).is_empty() { l.line_h(l.xs()) + 12.0 } else { 0.0 }
+        }
+    }
+}
+
+pub fn pop_of(s: zlo.State, m: Menu) -> zlo.pop.Pop {
+    let w = match m { .Model => zlo.model_menu.WIDTH, .Soul => SOUL_W, _ => WIDTH }
+    zlo.pop.Pop { what: .Profiles(m), w, h: height(s, m), at_end: true, raised: true }
+}
+
+/// What is read while a menu is open changes how tall it is.
+fn fit_menu(mut s: zlo.State) {
+    let m = if s.over.pop is .Some(p) && p.what is .Profiles(m) { m } else { return }
+    let h = height(s, m)
+    let taken = std.mem.replace(mut s.over.pop, .None)
+    if move taken is .Some(p) { s.over.pop = .Some(zlo.pop.Pop { h, ..move p }) }
+}
+
+/// The lines of menu `m`: they are all drawn by `body`.
+pub fn items(s: zlo.State, m: Menu) -> Vec<zlo.kit.Item> { let _ = (s.page, m); [] }
+
+pub fn picked(mut s: zlo.State, m: Menu, ix: u64) { let _ = (s.page, m, ix) }
+
+pub fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Menu) {
+    let l = s.l
+    let p = s.profiles
+    match m {
+        .Model => zlo.model_menu.draw(s, mut v, p.catalog.providers, p.catalog.picker, at(p), { move say => .Profiles(.Model(move say)) })
+        .Memory => v.col("memory", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(4.0) }) { mut v =>
+            zlo.choices.pick(mut v, l, "none", "None", p.picks.memory.is_none(), .Profiles(.Memory { container: .None }))
+            for c in containers(p) {
+                zlo.choices.pick(mut v, l, "c-${c.0}", if c.1 { "${c.0} (new, created on first write)" } else { c.0 }, p.picks.memory == .Some(c.0.clone()), .Profiles(.Memory { container: .Some(c.0.clone()) }))
+            }
+        }
+        .Approval => v.col("approval", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(4.0) }) { mut v =>
+            for mode in zlo.profile_picks.modes() { zlo.choices.pick(mut v, l, zlo.profile_picks.mode_label(mode), zlo.profile_picks.mode_label(mode), p.picks.approval == mode, .Profiles(.Approval { mode: mode.clone() })) }
+        }
+        .Tools => checklist(s, mut v, m, "All tools (no allowlist)")
+        .Skills => checklist(s, mut v, m, "No hidden skills")
+        .Mcp => checklist(s, mut v, m, "All MCP servers")
+        .Soul => v.col("soul", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(4.0) }) { mut v =>
+            v.scroll("list", ui.Box { w: .Fill, h: .Hug, max_h: LIST_H }) { mut v =>
+                for x in soul_sources(p) {
+                    zlo.kit.row(mut v, l, "from-${x.0}", zlo.kit.Row { label: x.1.clone(), h: soul_h(l), on: .Some(zlo.kit.list_fill(l.p)) }, .Profiles(.CopySoul { id: x.0.clone() })) { mut v =>
+                        v.col("words", ui.Box { w: .Fill, h: .Fill, gap: 2.0, justify: .Center }) { mut v =>
+                            zlo.kit.line_fill(mut v, l, "t", x.1, l.sm())
+                            zlo.kit.line_fill(mut v, l, "d", x.2, l.xs())
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A searchable checklist. `none` is the line meaning nothing is picked (all tools, no hidden
+/// skill).
+fn checklist(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Menu, none: str) {
+    let l = s.l
+    let p = s.profiles
+    v.col("checks", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets.all(4.0) }) { mut v =>
+        zlo.kit.plain.input(mut v, l, "search", zlo.kit.plain.Input { hint: "Search", on: .Some(zlo.kit.list_fill(l.p)) }, p.search, .None, { move text => .Profiles(.Search { text }) })
+        zlo.choices.pick(mut v, l, "none", none, picked_in(p, m).is_empty(), .Profiles(.Untick { menu: m }))
+        zlo.kit.hairline(mut v, "rule", l.p.rule(zlo.kit.list_fill(l.p)))
+        v.scroll("list", ui.Box { w: .Fill, h: .Hug, max_h: LIST_H }) { mut v =>
+            for x in lines(p, m) { zlo.choices.check(mut v, l, "x-${x.id}", x.label, x.detail, x.on, .Profiles(.Tick { menu: m, id: x.id.clone() })) }
+        }
+        if offered(p, m).is_empty() { zlo.choices.note(mut v, l, "Nothing installed yet.") }
+    }
+}

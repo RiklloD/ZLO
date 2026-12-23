@@ -44,6 +44,13 @@ pub fn at_point(x: f32, y: f32) -> ui.Rect { ui.Rect.new(x, y, 0.0, 0.0) }
 /// What a select's list lies on: nearly the page, for it belongs to the field above it.
 pub fn list_fill(p: Palette) -> ui.Color { tint(p.surface, p.text, 0.009) }
 
+/// The plate of what a settings page floats over itself: a picker's popover, the bar that asks.
+pub fn raised(p: Palette) -> ui.Style { ui.Style { bg: .Some(list_fill(p)), border: .Some(p.layer(2)), ..floating(p, PANEL_RADIUS) } }
+
+/// `popover` on that plate.
+@inline
+pub fn raised_popover<M: std.Clone>(mut v: ui.View<M>, l: Look, key: str, spot: Spot, move close: M, body: |mut ui.View<M>| -> ()) { sheet(mut v, l, key, spot, raised(l.p), move close) { mut v => body(mut v) } }
+
 /// The list of a select, as `popover` lays a menu.
 @inline
 pub fn listbox<M: std.Clone>(mut v: ui.View<M>, l: Look, key: str, spot: Spot, move close: M, body: |mut ui.View<M>| -> ()) {

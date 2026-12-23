@@ -1,0 +1,31 @@
+/// Long plain text to read on a page, in the mono face: it scrolls in itself, and its words can be
+/// selected and copied but not changed. The app keeps the `Editor` that holds it.
+namespace zlo.pages.reading
+
+/// Applies what the box reports; whatever would change the text does nothing.
+pub fn apply(mut e: zlo.kit.Editor, mut acts: Vec<zlo.Act>, move say: zlo.kit.EditorSay) {
+    let .Edit(edit) = move say else { return }
+    let safe = match edit { .To { .. } | .Around { .. } | .Move { .. } | .SelectAll | .Release | .Scroll { .. } | .Focus { .. } | .Copy => true, _ => false }
+    if !safe { return }
+    if move e.apply(move edit) is .Copy { text } { acts.push(.Copy { text }) }
+}
+
+/// The text `w` wide on `on`, as tall as it is up to `lines` lines.
+pub fn draw(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, e: zlo.kit.Editor, label: str, w: f32, lines: u32, on: ui.Color, send: |move zlo.kit.EditorSay| -> zlo.Msg, ink: Option<ui.Color> = .None) {
+    let look = zlo.kit.EditorLook { label: label.clone(), width: w, min_lines: 1, max_lines: lines, pt: 12.0, line_h: LINE, mono: true, on: .Some(on), ink, still: true }
+    zlo.kit.editor(mut v, l, key, e, look, false, send)
+    v.describe(ui.READ_ONLY, label)
+}
+
+/// `text` with nothing selected, read from its first line.
+pub fn of(text: str) -> zlo.kit.Editor {
+    let e = zlo.kit.Editor.of(text)
+    let _ = e.apply(.Scroll { to: 0.0 })
+    e
+}
+
+/// More lines than any text has: the box is as tall as what it holds.
+pub const ALL: u32 = 1_000_000
+
+/// How far apart its lines are.
+pub const LINE: f32 = 15.0

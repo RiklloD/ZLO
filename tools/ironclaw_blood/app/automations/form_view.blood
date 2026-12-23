@@ -1,0 +1,182 @@
+/// Draws the form a schedule is made and changed in.
+namespace zlo.automation_form
+
+priv const LABEL_W: f32 = 120.0
+
+fn plate(l: zlo.kit.Look) -> ui.Color { zlo.pages.card_fill(l.p, l.p.bg) }
+
+/// One line of the form: what it is at the left, its control at the right.
+@inline
+fn field(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, title: str, control: |mut ui.View<zlo.Msg>| -> ()) {
+    v.row("form-$title", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+        v.col("label", ui.Box { w: .Fixed { pt: LABEL_W }, h: .Hug, pad: ui.Insets { top: 4.0 } }) { mut v => zlo.kit.line_fill(mut v, l, "t", title, l.sm().tint(l.p.muted)) }
+        v.col("control", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v => control(mut v) }
+    }
+}
+
+fn wrong(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, words: str) { if !words.is_empty() { zlo.kit.para(mut v, l, "wrong", words, l.xs().tint(l.p.danger)) } }
+
+fn quiet(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, words: str) { zlo.kit.line(mut v, l, key, words, l.sm().tint(l.p.muted)) }
+
+fn tell(move msg: Msg) -> zlo.Msg { .Automations(.Form(move msg)) }
+
+/// The card with the form, `w` wide.
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, f: Form, w: f32) {
+    let l = s.l
+    let room = w - 24.0 - LABEL_W - 12.0
+    v.col("form", ui.Box { style: v.style(zlo.pages.card_style(l, l.p.bg)), w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets.all(12.0) }) { mut v =>
+        zlo.kit.line(mut v, l, "title", if f.editing.is_some() { "Edit automation" } else { "New automation" }, l.sm().sized(16.0).semibold())
+        field(mut v, l, "Name") { mut v =>
+            zlo.pages.note.draw(mut v, l, "name", f.name, zlo.pages.note.Note { label: "Name", hint: "Name, e.g. Morning inbox digest", w: room, min: 1, max: 1, mono: false, on: .Some(plate(l)) }, { move say => tell(.Name(move say)) })
+        }
+        field(mut v, l, "Prompt") { mut v =>
+            zlo.pages.note.draw(mut v, l, "prompt", f.prompt, zlo.pages.note.Note {
+                label: "Prompt", w: room, min: 1, max: 12, mono: false, on: .Some(plate(l))
+                hint: "What should it do each time? Webhooks can quote the request: {{body}}, {{body.field}}, {{headers.name}}, {{query.name}}"
+            }, { move say => tell(.Prompt(move say)) })
+            wrong(mut v, l, f.error_prompt)
+        }
+        field(mut v, l, "Runs on") { mut v => who(s, mut v, f, room) }
+        field(mut v, l, "Trigger") { mut v =>
+            zlo.pages.segments(mut v, l, "kind", ["Clock", "Webhook"], if f.webhook { 1 } else { 0 }, f.editing.is_some(), { i => tell(.Webhook { on: i == 1 }) }, .Some(plate(l)))
+        }
+        if !f.webhook {
+            field(mut v, l, "When") { mut v => when(s, mut v, f, room) }
+            if f.preset != .EveryHours { field(mut v, l, "Time zone") { mut v => zone(mut v, l, f) } }
+        } else {
+            field(mut v, l, "Signing") { mut v =>
+                v.row("line", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    zlo.pages.toggle(mut v, l, "signed", "Require a signature", f.signed, tell(.Signed), false, .Some(plate(l)))
+                    zlo.kit.para(mut v, l, "d", "Require an HMAC-SHA256 signature (x-zlo-signature). The secret is made for you; reveal it after saving.", l.sm().tint(l.p.muted))
+                }
+            }
+        }
+        field(mut v, l, "Results") { mut v =>
+            v.row("which", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                chip(mut v, l, "same", "Same thread each run", !f.fresh_thread, .Fresh { on: false })
+                chip(mut v, l, "new", "New thread each run", f.fresh_thread, .Fresh { on: true })
+            }
+            zlo.kit.para(mut v, l, "d", "Each run's reply lands in that thread, listed in your inbox. One thread keeps earlier runs as context; a new thread each run starts clean.", l.xs())
+        }
+        field(mut v, l, "Screen") { mut v => screen(s, mut v, f) }
+        field(mut v, l, "Enabled") { mut v => zlo.pages.toggle(mut v, l, "enabled", "Enabled", f.enabled, tell(.Enabled), false, .Some(plate(l))) }
+        if !f.error_save.is_empty() { zlo.kit.para(mut v, l, "save-error", f.error_save, l.sm().tint(l.p.danger)) }
+        v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, justify: .End }) { mut v =>
+            zlo.pages.button(mut v, l, "cancel", zlo.pages.Press { label: "Cancel", look: .Ghost, small: true, on: .Some(plate(l)) }, tell(.Close))
+            let label = if f.saving { "Saving…" } else if f.editing.is_some() { "Save" } else { "Create automation" }
+            zlo.pages.button(mut v, l, "save", zlo.pages.Press { label, look: .Primary, loading: f.saving, on: .Some(plate(l)) }, tell(.Save))
+        }
+    }
+}
+
+fn chip(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, label: str, on: bool, move msg: Msg) { zlo.pages.choice(mut v, l, key, label, on, tell(move msg), .Some(plate(l))) }
+
+/// The profile and the model it runs on. They are fixed once a schedule has its thread.
+fn who(s: zlo.State, mut v: ui.View<zlo.Msg>, f: Form, room: f32) {
+    let l = s.l
+    if f.editing is .Some(e) {
+        let model = if e.model is .Some(m) { zlo.providers.catalog.pretty_model(m) } else { "profile default" }
+        zlo.kit.para(mut v, l, "who", "${e.profile_id ?? "default"} · $model (set when the automation was made; open its thread to switch model)", l.sm().tint(l.p.muted))
+        return
+    }
+    let all: Vec<zlo.pages.Press> = []
+    for p in f.profiles { all.push(zlo.pages.press.choice(if p.settings.display_name.trim().is_empty() { p.profile_id } else { p.settings.display_name }, p.profile_id == f.profile, plate(l))) }
+    zlo.pages.press.line(mut v, l, "profiles", all, room, 4.0, { i => tell(.Profile { id: f.profiles[i].profile_id.clone() }) })
+    if f.catalog.providers.is_empty() { return }
+    let at = at(f)
+    let pop = zlo.pop.Pop { what: .Automations(.Model), w: zlo.model_menu.WIDTH, raised: true, h: zlo.model_menu.height(l, f.catalog.providers, f.catalog.picker, at) }
+    zlo.choices.trigger(s, mut v, "model", model_words(f), 280.0, move pop, plate(l), { move pop => .Pop(.Toggle { pop: move pop }) })
+}
+
+/// "Claude Opus 5.5 · Claude", as the Profiles editor says it.
+fn model_words(f: Form) -> str {
+    if f.pick is .Some((provider, model)) { return zlo.model_menu.summary(f.catalog.providers, .Some(provider.clone()), if model.is_empty() { .None } else { .Some(model.clone()) }) }
+    if f.chosen() is .Some(p) { return zlo.model_menu.summary(f.catalog.providers, p.settings.default_provider, p.settings.default_model) }
+    "ZLO's default"
+}
+
+fn at(f: Form) -> zlo.model_menu.At {
+    let (provider, model): (Option<str>, Option<str>) = if f.pick is .Some((p, m)) { (.Some(p.clone()), if m.is_empty() { .None } else { .Some(m.clone()) }) } else { (.None, .None) }
+    zlo.model_menu.At { none: "The profile's own model", provider, model, rail: f.rail.clone(), search: f.search.clone() }
+}
+
+/// The popover the model is picked in.
+pub fn models(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    if s.automations.form is .Some(f) { zlo.model_menu.draw(s, mut v, f.catalog.providers, f.catalog.picker, at(f), { move say => tell(.Model(move say)) }) }
+}
+
+fn small_input(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, hint: str, name: str, value: str, w: f32, send: |move str| -> zlo.Msg) {
+    zlo.kit.plain.input(mut v, l, key, zlo.kit.plain.Input { hint: hint.clone(), name: name.clone(), w: .Fixed { pt: w }, on: .Some(plate(l)) }, value, .None, send)
+}
+
+fn when(s: zlo.State, mut v: ui.View<zlo.Msg>, f: Form, room: f32) {
+    let l = s.l
+    let presets = zlo.client.schedules.Preset.all()
+    let all: Vec<zlo.pages.Press> = []
+    for p in presets { all.push(zlo.pages.press.choice(p.label(), p == f.preset, plate(l))) }
+    v.col("when", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        zlo.pages.press.line(mut v, l, "presets", all, room, 4.0, { i => tell(.Preset { preset: presets[i] }) })
+        match f.preset {
+            .Daily | .Weekdays | .Weekly => v.row("at", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                quiet(mut v, l, "t", "at")
+                small_input(mut v, l, "time", "09:00", "Time", f.time, 80.0, { move text => tell(.Time { text }) })
+                if f.preset is .Weekly {
+                    v.row("days", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
+                        for i in 0..zlo.schedule_words.SHORT_DAYS.len() {
+                            let on = f.days.contains(i.to_u8())
+                            zlo.pages.button(mut v, l, "d$i", zlo.pages.Press { label: zlo.schedule_words.SHORT_DAYS[i].clone(), look: if on { .Secondary } else { .Quiet }, small: true, on: .Some(plate(l)) }, tell(.Day { day: i.to_u8() }))
+                        }
+                    }
+                }
+            }
+            .EveryHours => v.row("every", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                quiet(mut v, l, "t", "every")
+                small_input(mut v, l, "hours", "4", "Hours", f.hours, 80.0, { move text => tell(.Hours { text }) })
+                quiet(mut v, l, "u", "hours")
+            }
+            .Cron => v.col("cron", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                small_input(mut v, l, "line", "0 9 * * MON-FRI", "Cron line", f.cron, room, { move text => tell(.Cron { text }) })
+                zlo.kit.para(mut v, l, "d", "minute hour day-of-month month day-of-week, e.g. 30 8 * * MON-FRI (use day names: numbers count from 1 = Sunday)", l.xs())
+            }
+        }
+        if f.error_schedule is .Some(e) { wrong(mut v, l, e.message) }
+        match f.preview {
+            .None => {}
+            .Some(.Err(words)) => zlo.kit.para(mut v, l, "preview", words, l.xs().tint(l.p.danger))
+            .Some(.Ok(p)) => zlo.kit.para(mut v, l, "preview", said(p, s.automations.zone), l.xs())
+        }
+    }
+}
+
+/// "Weekdays at 09:00. Next: Mon 3 Nov, 09:00 · Tue 4 Nov, 09:00".
+fn said(p: zlo.client.schedules.SchedulePreview, z: zlo.timetable.Zone) -> str {
+    let words = zlo.schedule_words.spec(p.schedule.read<zlo.client.schedules.ScheduleSpec>(), p.describe, z.name)
+    if p.next_runs.is_empty() { return words }
+    "$words. Next: ${std.text.join([zlo.timetable.moment(at.ms, z) for at in p.next_runs], " · ")}"
+}
+
+fn zone(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, f: Form) {
+    v.row("zone", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+        chip(mut v, l, "local", "This computer", f.zone is .Local, .InZone { zone: .Local })
+        chip(mut v, l, "utc", "UTC", f.zone is .Utc, .InZone { zone: .Utc })
+        chip(mut v, l, "other", "Other", f.zone is .Other, .InZone { zone: .Other })
+        if f.zone is .Other { small_input(mut v, l, "name", "Europe/Zurich", "Time zone", f.zone_name, 200.0, { move text => tell(.ZoneName { text }) }) }
+    }
+}
+
+/// The opt-in for reading the screen. Off with no engine attached or on a webhook automation (it
+/// can still be turned off), and it leads to Plugins.
+fn screen(s: zlo.State, mut v: ui.View<zlo.Msg>, f: Form) {
+    let offer = s.automations.computer_use
+    let on = f.read_screen
+    let words = if f.webhook { WEBHOOK_NO_SCREEN.clone() } else { zlo.automation_screen.words(f.stale_engine(offer), offer, on) }
+    zlo.automations.screen_line(mut v, s.l, on, !can_switch(f, offer), words, tell(.ReadScreen))
+    if offer.is_none() {
+        v.row("plugins", ui.Box { w: .Fill, h: .Hug, justify: .Center, pad: ui.Insets { left: 52.0 } }) { mut v =>
+            zlo.pages.button(mut v, s.l, "open", zlo.pages.Press { label: "Open Plugins", look: .Ghost, small: true, on: .Some(plate(s.l)) }, .Frame(.Show { page: .Extensions }))
+        }
+    }
+}
+
+/// Whether the switch for reading the screen takes a press.
+pub fn can_switch(f: Form, offer: Option<zlo.client.schedules.ComputerUseReads>) -> bool { f.read_screen || offer.is_some() && !f.webhook }

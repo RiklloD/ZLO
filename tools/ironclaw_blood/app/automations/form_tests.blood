@@ -1,0 +1,143 @@
+/// The form's "Allow reading the screen (computer use)" opt-in: off by default, disabled with a
+/// pointer to Plugins while no engine is attached and on a webhook automation, and when turned on
+/// it declares the attached engine's reading tools, nothing else, on the save. A save that did not
+/// touch it sends nothing, so a stored declaration is never pointed at another engine.
+namespace zlo.automation_form
+
+fn offer() -> zlo.client.schedules.ComputerUseReads {
+    zlo.client.schedules.ComputerUseReads { engine: "cua-driver", reads: ["computer_use.cua-driver.get_window_state", "computer_use.cua-driver.screenshot"] }
+}
+
+fn state() -> zlo.State needs { std.sys.Random } { zlo.State.new(zlo.prefs.Prefs {}, [zlo.client.thread_stream.StreamLane.new()]) }
+
+/// Takes the open form out, lets `act` at it and puts it back.
+fn with(mut s: zlo.State, act: |mut Form| -> ()) {
+    let taken = std.mem.replace(mut s.automations.form, .None)
+    if move taken is .Some(f) { let g = move f; act(mut g); s.automations.form = .Some(move g) }
+}
+
+fn say(mut s: zlo.State, name: str, prompt: str) {
+    on(mut s, .Name(.Edit(.Insert { text: name.clone() })))
+    on(mut s, .Prompt(.Edit(.Insert { text: prompt.clone() })))
+}
+
+fn sent(mut s: zlo.State) -> Option<zlo.client.schedules.ScheduleWrite> {
+    for t in std.mem.take(mut s.jobs) { if t.job is .Automations(.Form(.Save { write, .. })) { return .Some(write.clone()) } }
+    .None
+}
+
+test "reading the screen is an explicit opt in for the attached engines reads" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        on(mut s, .Open { editing: .None })
+        // No engine attached: it is off and cannot be turned on.
+        assert s.automations.form is .Some(f) && !f.read_screen && !can_switch(f, .None) && f.reads(.None) is .None
+
+        // An engine attached: off until the person turns it on; then the save declares exactly
+        // that engine's reading tools.
+        s.automations.computer_use = .Some(offer())
+        assert s.automations.form is .Some(f) && !f.read_screen && can_switch(f, .Some(offer()))
+        on(mut s, .ReadScreen)
+        assert s.automations.form is .Some(f) && f.write(.Interval { every_ms: 3_600_000 }, .Some(offer())).computer_use_reads == .Some(offer().reads)
+
+        // A webhook automation: disabled, and a form still turned on is not saved.
+        say(mut s, "Hook", "Read {{body}}")
+        on(mut s, .Webhook { on: true })
+        assert s.automations.form is .Some(f) && f.read_screen
+        on(mut s, .Save)
+        assert s.automations.form is .Some(f) && !f.saving && f.error_save == WEBHOOK_NO_SCREEN
+        on(mut s, .ReadScreen)
+        assert s.automations.form is .Some(f) && !f.read_screen && !can_switch(f, .Some(offer()))
+    }
+}
+
+test "an edit keeps clears or leaves the stored reads" {
+    let stored = zlo.client.schedules.ScheduleInfo {
+        id: "s1", title: "Chats", prompt: "summarize my chat list", schedule: zlo.client.Json { text: r#"{"type":"interval","everyMs":3600000}"# }, enabled: true, thread_id: "t1"
+        computer_use_reads: ["computer_use.cua-driver.get_window_state"]
+    }
+    let f = Form.new(.Some(stored))
+    assert f.read_screen
+    // Untouched: the stored list is left as it is, whatever is attached.
+    assert f.reads(.None) is .None
+    assert f.reads(.Some(offer())) is .None
+    assert f.stale_engine(.Some(offer())) is .None
+
+    // Another engine is attached now: the form says so, and an untouched save does not point the
+    // declaration at it.
+    let other = zlo.client.schedules.ComputerUseReads { engine: "open-computer-use", reads: ["computer_use.open-computer-use.get_app_state"] }
+    assert f.stale_engine(.Some(other.clone())) == .Some("cua-driver")
+    assert f.reads(.Some(other.clone())) is .None
+    assert zlo.automation_screen.stale_note("cua-driver", .Some("open-computer-use")).contains("off and on again")
+    // Switched off and on again: the attached engine's reads, no warning.
+    f.read_screen = false
+    f.read_screen_touched = true
+    assert f.reads(.Some(other.clone())) is .Some(none) && none.is_empty()
+    f.read_screen = true
+    assert f.stale_engine(.Some(other.clone())) is .None
+    assert f.reads(.Some(other.clone())) == .Some(other.reads.clone())
+    // A schedule that never declared reads sends nothing.
+    assert Form.new(.None).reads(.Some(offer())) is .None
+    assert zlo.automation_screen.note(.None, false).contains("Settings → Plugins")
+    assert zlo.automation_screen.note(.Some("cua-driver"), true).contains("Nothing can click or type")
+}
+
+/// What is typed is what is saved, and an empty prompt is asked for.
+test "a new schedule is sent as written" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        on(mut s, .Open { editing: .None })
+        on(mut s, .Save)
+        assert s.automations.form is .Some(f) && f.error_prompt == "Say what it should do." && !f.saving
+        assert sent(mut s) is .None
+        say(mut s, " Morning ", "Read my mail.")
+        on(mut s, .Preset { preset: .Weekly })
+        with(mut s, { mut f => f.days = [] })
+        on(mut s, .Day { day: 1 })
+        on(mut s, .Day { day: 3 })
+        on(mut s, .Time { text: "07:30" })
+        on(mut s, .InZone { zone: .Utc })
+        on(mut s, .Fresh { on: true })
+        on(mut s, .Save)
+        let .Some(w) = sent(mut s) else { assert false; return }
+        assert w.title == "Morning" && w.prompt == "Read my mail." && !w.bind_to_current_thread && w.enabled
+        assert w.schedule is .FixedTime { time_of_day, weekdays, timezone } && time_of_day == "07:30" && weekdays == [1u8, 3u8] && timezone == .Some("UTC")
+        assert w.signed is .None
+        // A second press while it is on its way sends nothing.
+        on(mut s, .Save)
+        assert sent(mut s) is .None
+    }
+}
+
+/// An answer to an earlier form, or to an earlier version of the schedule, is dropped.
+test "a late preview is not shown" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        on(mut s, .Open { editing: .None })
+        let (turn, asked) = if s.automations.form is .Some(f) { (f.turn, f.asked) } else { (0u64, 0u64) }
+        on(mut s, .Time { text: "10:00" })
+        on(mut s, .Previewed { turn, asked, got: .Err("old") })
+        assert s.automations.form is .Some(f) && f.preview is .None
+        on(mut s, .Previewed { turn, asked: asked + 1, got: .Err("new") })
+        assert s.automations.form is .Some(f) && f.preview is .Some(.Err(_))
+        // A schedule the engine refuses is not saved.
+        say(mut s, "x", "y")
+        on(mut s, .Save)
+        assert s.automations.form is .Some(f) && f.error_save == "new" && !f.saving
+    }
+}
+
+/// The page's line naming the computer moved the fields, and the keyboard went nowhere.
+test "a new form takes the name, Tab leads to the prompt" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        s.conn = .Ready
+        s.page = .Automations
+        let w = zlo.hand.window(mut s)
+        zlo.hand.act(mut s, mut w, [.Activate { id: zlo.pages.place.of(.Automations, "automations", ["page-header", "actions", "new", "hit"]) }, .Tick { now_ns: 100_000_000 }])
+        zlo.hand.types(mut s, mut w, "Morning digest")
+        zlo.hand.act(mut s, mut w, [.Key { key: .Tab }, .Tick { now_ns: 200_000_000 }])
+        zlo.hand.types(mut s, mut w, "Say hello.")
+        assert s.automations.form is .Some(f) && f.name.text == "Morning digest" && f.prompt.text == "Say hello."
+    }
+}

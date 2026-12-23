@@ -1,0 +1,147 @@
+/// What the editor holds that the profile does not: whether there is any, and the bar under the
+/// page that says so. The bar stands in view wherever the page is scrolled, says what went wrong
+/// with a save, and asks before the person leaves something unsaved behind.
+namespace zlo.profiles
+
+/// How long "Saved" stays after a save.
+priv const SAID_MS: u64 = 1_800
+
+/// Where the person goes from the editor.
+@derive(Eq, Show)
+pub enum Leave {
+    List
+    /// Another profile's editor.
+    Profile { id: str }
+    /// A blank profile.
+    New
+    /// Another page; Mission Control is out of the settings.
+    Page { page: zlo.Page }
+}
+
+/// What the bar says about the form as it stands.
+@derive(Eq, Show)
+pub enum Word {
+    /// The person is on the way out with edits: save them first?
+    Leaving(Leave)
+    /// A save, or an archive, that did not go through.
+    Problem { why: str }
+    /// For a moment after a save.
+    Saved
+}
+
+/// What the bar says, unless the form was edited since.
+pub fn Part.word(p: Part) -> Option<Word> {
+    let .Some(said) = p.said else { return .None }
+    if said.1 == p.settings(p.base) { .Some(said.0.clone()) } else { .None }
+}
+
+pub fn Part.say(mut p: Part, move word: Word) {
+    let about = p.settings(p.base)
+    p.said = .Some((move word, about))
+}
+
+/// Whether the form holds something its profile (or a blank one) does not.
+pub fn Part.changed(p: Part) -> bool { p.open && p.settings(p.base) != p.before }
+
+/// The form as it stands is what the profile has.
+fn Part.settled(mut p: Part) {
+    p.base = p.of_profile()
+    p.before = p.settings(p.base)
+}
+
+/// A section saved on its own is no longer an edit.
+fn Part.section_settled(mut p: Part) {
+    let section = zlo.profile_picks.resolve_section(p.section, p.known_sections())
+    let base = p.base.clone()
+    if base is .Some(b) { p.base = .Some(zlo.client.profile.ProfileSettings { section: section.clone(), ..b.clone() }) }
+    p.before.section = section
+}
+
+fn Part.creating(p: Part) -> bool { p.open && p.selected.is_none() }
+
+/// Goes to `to`, or asks first when that would lose something.
+pub fn leave(mut s: zlo.State, move to: Leave) {
+    if !s.profiles.changed() { go(mut s, move to); return }
+    close_menu(mut s)
+    let here = if to is .Profile { id } { s.profiles.selected == .Some(id.clone()) } else { false }
+    if !here { s.profiles.say(.Leaving(move to)) }
+}
+
+/// Whether the editor keeps the person here to ask about their edits before they go to `page`.
+pub fn asks_before(mut s: zlo.State, page: zlo.Page) -> bool {
+    if !(s.page is .Profiles) || page is .Profiles || !s.profiles.changed() { return false }
+    leave(mut s, .Page { page })
+    true
+}
+
+/// Escape puts the question away; the edits and the person stay.
+pub fn stay(mut s: zlo.State) -> bool {
+    let asked = s.page is .Profiles && s.profiles.word() is .Some(.Leaving(_))
+    if asked { s.profiles.said = .None }
+    asked
+}
+
+/// Goes to `to`, whatever the form holds.
+pub fn go(mut s: zlo.State, move to: Leave) {
+    match move to {
+        .Profile { id } => select(mut s, .Some(id))
+        // Its name is what is written first.
+        .New => { select(mut s, .None); to_name(mut s) }
+        .List => shut(mut s)
+        .Page { page } => { shut(mut s); zlo.frame.show(mut s, page) }
+    }
+}
+
+fn shut(mut s: zlo.State) { select(mut s, .None); s.profiles.open = false }
+
+/// "Discard": the form as the profile is, and on to where the person was going. A new profile
+/// given up goes back to the list.
+fn discard(mut s: zlo.State) {
+    let to: Leave = if s.profiles.word() is .Some(.Leaving(l)) { l.clone() } else if s.profiles.selected is .Some(id) { .Profile { id: id.clone() } } else { .List }
+    go(mut s, move to)
+}
+
+/// "Saved", for a moment.
+fn say_saved(mut s: zlo.State) {
+    s.profiles.say(.Saved)
+    let change = s.profiles.changes
+    s.later("profile-saved", SAID_MS, .Profiles(.Unsay { change }))
+}
+
+/// Ctrl+S on the editor. Whether there was one to save.
+pub fn save_open(mut s: zlo.State) -> bool {
+    if !(s.page is .Profiles) || !s.profiles.open { return false }
+    if s.profiles.creating() || s.profiles.changed() { save(mut s) }
+    true
+}
+
+/// The bar, while there is something to say or to save, on a page in a main area `w` wide.
+fn bar(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
+    let l = s.l
+    let p = l.p
+    let creating = s.profiles.creating()
+    let changed = s.profiles.changed()
+    let busy = s.profiles.saving.is_some()
+    let word = s.profiles.word()
+    if !(creating || changed || busy || word.is_some()) { return }
+    let name = s.profiles.name.trim().clone()
+    let whose = if name.is_empty() { "this profile" } else { name }
+    let asks = word is .Some(.Leaving(_))
+    v.row("unsaved", ui.Box { w: .Fill, h: .Hug, justify: .Center, pad: ui.Insets { top: 8.0, bottom: 16.0 }, style: v.style(ui.Style { fade_enter: !l.reduced, enter_dy: if l.reduced { 0.0 } else { 8.0 } }) }) { mut v =>
+        v.row("bar", ui.Box { style: v.style(zlo.kit.raised(p)), w: .Fixed { pt: zlo.pages.column(w) }, h: .Hug, min_h: 48.0, gap: 12.0, align: .Center, pad: ui.Insets { left: 16.0, top: 8.0, right: 8.0, bottom: 8.0 } }) { mut v =>
+            v.row("says", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                match word {
+                    .Some(.Problem { why }) => zlo.kit.para(mut v, l, "problem", why, l.sm().tint(p.danger))
+                    .Some(.Leaving(_)) => zlo.kit.line_fill(mut v, l, "ask", "Save your changes to $whose first?", l.sm().medium())
+                    .Some(.Saved) => { zlo.kit.icon(mut v, "g", zlo.kit.glyphs.CHECK, 14.0, p.success); zlo.kit.line_fill(mut v, l, "saved", "Saved", l.sm()) }
+                    .None => zlo.kit.line_fill(mut v, l, "line", if creating { "New profile" } else { "Not saved yet" }, l.sm().tint(p.muted))
+                }
+            }
+            if creating || changed {
+                let drop = if creating && !asks { "Cancel" } else { "Discard" }
+                zlo.pages.button(mut v, l, "cancel", zlo.pages.Press { label: drop, look: .Ghost, disabled: busy, on: .Some(zlo.kit.list_fill(p)) }, .Profiles(.Discard))
+                zlo.pages.button(mut v, l, "save", zlo.pages.Press { label: if creating { "Create profile" } else { "Save" }, look: .Primary, disabled: busy, tip: zlo.client.os_words.mac_or("Save  ⌘S", "Save  Ctrl+S"), on: .Some(zlo.kit.list_fill(p)) }, .Profiles(.Save))
+            }
+        }
+    }
+}

@@ -3,7 +3,24 @@ namespace zlo.scenes.files
 
 /// Fills `s` with scene `name`; false when it is not one of this area's.
 pub fn set(mut s: zlo.State, name: str) -> bool {
-    let _ = s.page
-    let _ = name
-    false
+    if name != "files" { return false }
+    s.page = .Files
+    s.inbox.titles.learn("t1", "Port the frontend to Rune")
+    s.files.started = true
+    s.files.loaded = true
+    s.files.path = "threads"
+    s.files.mounts = [mount(.Memory), mount(.Workspace), mount(.Skills)]
+    s.files.entries = [
+        entry("t1", .Directory), entry("t9", .Directory), entry("MEMORY.md", .File), entry("daily-2026-11-06.md", .File)
+    ]
+    s.files.selected = "threads/MEMORY.md"
+    let text = "# Memory\n\nThe user builds **ZLO** on Rune.\n\n- Prefers short answers\n- Works in Zurich time\n\n```rust\nfn main() {}\n```\n"
+    s.files.preview = .Some(zlo.files.shown(.Text { text, markdown: true }))
+    true
+}
+
+priv fn mount(m: zlo.client.pages.FsMount) -> zlo.client.pages.RebornFsMountInfo { zlo.client.pages.RebornFsMountInfo { mount: .Known(m), label: m.label() } }
+
+priv fn entry(name: str, kind: zlo.client.pages.ProjectFsEntryKind) -> zlo.client.pages.ProjectFsEntry {
+    zlo.client.pages.ProjectFsEntry { name: name.clone(), path: "threads/$name", kind: .Known(kind) }
 }
