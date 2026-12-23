@@ -1,0 +1,253 @@
+/// The day: where a time lies, what each light is, and going along it by hand and by key.
+namespace zlo.mission.day
+
+const HOUR: i64 = zlo.local.HOUR
+
+/// Back after four hours, with a week behind and dates ahead.
+fn after_four_hours() -> zlo.State needs { std.sys.Random } {
+    let s = zlo.mission.driving.garden(zlo.mission.driving.calm())
+    let _ = zlo.scenes.desk.set(mut s, "mission-day")
+    zlo.mission.driving.land(mut s)
+    s
+}
+
+fn told(s: zlo.State) -> str { if lit(s) is .Some(l) { l.title.clone() } else { "" } }
+
+/// Where the light `key` lies.
+fn place(s: zlo.State, key: str) -> f32 {
+    let all = lights(s)
+    let xs = laid(s, all)
+    for i in 0..all.len() { if all[i].key == key { return xs[i] } }
+    -1.0
+}
+
+test "the last hours have most of the line and a week still ends on it" {
+    let w: f32 = 1000.0
+    let now = along(0, w)
+    assert now == w * NOW
+    // Three hours take more of it than any day further back.
+    let near = now - along(-3 * HOUR, w)
+    assert near > along(-24 * HOUR, w) - along(-48 * HOUR, w)
+    assert std.f32.abs(along(-BACK_MS, w) - PAD) < 0.5 && std.f32.abs(along(AHEAD_MS, w) - (w - PAD)) < 0.5
+    let last = -1.0f32
+    for h in -190i64..700 { let x = along(h * HOUR, w); assert x > last; last = x }
+}
+
+test "no light lies on another, none on now, and all of them on the line" {
+    for w in [420.0f32, 1000.0, 1900.0] {
+        // A crowd in the last minutes, one alone, and another crowd to come.
+        let at: Vec<i64> = [-150 * HOUR]
+        for i in 0i64..25 { at.push((i - 25) * 60_000) }
+        for i in 1i64..9 { at.push(i * 60_000) }
+        let xs = places(at, w)
+        assert xs.len() == at.len()
+        for i in 1..xs.len() { assert xs[i] > xs[i - 1] }
+        assert xs[0] >= PAD - 0.5 && xs[xs.len() - 1] <= w - PAD + 0.5
+        assert xs[25] <= w * NOW - GAP + 0.5 && xs[26] >= w * NOW + GAP - 0.5
+        // With the room for it they keep their distance.
+        if w > 900.0 { for i in 1..xs.len() { assert xs[i] - xs[i - 1] > GAP - 0.5 } }
+    }
+    assert places([], 800.0).is_empty()
+}
+
+test "behind now lies what came in, before it what is coming, each as what it is" {
+    provide { std.sys.Random.Fixed } {
+        let s = after_four_hours()
+        let all = lights(s)
+        for i in 1..all.len() { assert all[i].at >= all[i - 1].at }
+        for l in all { assert (l.kind is .Date | .Runs) == (l.at > s.wall_ms) }
+        // What waits on the person is on it once each, and so is what nobody read.
+        let asks: u64 = 0
+        let fresh: u64 = 0
+        for l in all { if l.kind is .Asks | .Broken { asks += 1 }; if l.kind is .New { fresh += 1 } }
+        assert asks > 0 && fresh > 0
+        assert all.any({ l => l.title == "Trim the APK" && l.kind is .Read })
+        assert all.any({ l => l.kind is .Date }) && all.any({ l => l.kind is .Runs })
+        // A question is not told a second time as its project's result.
+        for a in s.mission.store.map.attention { assert !all.any({ l => l.key == "p-${a.root_thread_id}" }) }
+        // Older than the line reaches: left out.
+        s.mission.desk.lately.settled[0].rows[0].last_activity_at = s.wall_ms - BACK_MS - HOUR
+        let gone = s.mission.desk.lately.settled[0].rows[0].title.clone()
+        assert !lights(s).any({ l => l.title == gone })
+    }
+}
+
+test "t begins at the first thing that came while the person was away" {
+    provide { std.sys.Random.Fixed } {
+        let s = after_four_hours()
+        let .Some(gone) = s.mission.rest.gone else { assert false; return }
+        zlo.mission.driving.typed(mut s, "t")
+        assert s.mission.day.open
+        let .Some(l) = lit(s) else { assert false; return }
+        assert l.at >= gone.0 && !(l.kind is .Read)
+        let first = l.key.clone()
+        // Nothing earlier in that stretch was passed over but what was read.
+        for x in lights(s) { if x.key == first { break }; assert x.at < gone.0 || x.kind is .Read }
+        // Its planet answers.
+        assert s.mission.hover == .Some(.Profile(l.profile_id.clone()))
+        // Nobody was away: what came last.
+        zlo.mission.driving.typed(mut s, "t")
+        assert !s.mission.day.open && s.mission.hover is .None
+        s.mission.rest.gone = .None
+        zlo.mission.driving.typed(mut s, "t")
+        let .Some(newest) = lit(s) else { assert false; return }
+        assert !lights(s).any({ x => x.at > newest.at && x.at <= s.wall_ms })
+    }
+}
+
+test "the arrows go from light to light and stop at the ends" {
+    provide { std.sys.Random.Fixed } {
+        let s = after_four_hours()
+        zlo.mission.driving.typed(mut s, "t")
+        let all = lights(s)
+        for _ in all { zlo.mission.driving.key(mut s, .Left) }
+        assert told(s) == all[0].title
+        zlo.mission.driving.key(mut s, .Left)
+        assert told(s) == all[0].title
+        for i in 1..all.len() { zlo.mission.driving.key(mut s, .Right); assert s.mission.day.at == .Some(all[i].key.clone()) }
+        zlo.mission.driving.key(mut s, .Right)
+        assert told(s) == all[all.len() - 1].title
+        // The garden did not turn for it, and after Escape the arrows are no longer the line's.
+        assert s.mission.focus is .None && s.mission.cursor is .None
+        zlo.mission.driving.key(mut s, .Escape)
+        assert !s.mission.day.open
+        zlo.mission.driving.key(mut s, .Right)
+        assert !s.mission.day.open && s.mission.day.at is .None
+    }
+}
+
+test "up close only the planet's own lights are reached" {
+    provide { std.sys.Random.Fixed } {
+        let s = after_four_hours()
+        zlo.mission.focus_profile(mut s, "zlo")
+        zlo.mission.driving.land(mut s)
+        zlo.mission.driving.typed(mut s, "t")
+        let own: Vec<str> = [l.key.clone() for l in lights(s) if l.profile_id == "zlo"]
+        assert own.len() > 2 && own.contains(s.mission.day.at ?? "")
+        for _ in 0..lights(s).len() { zlo.mission.driving.key(mut s, .Left) }
+        assert s.mission.day.at == .Some(own[0].clone())
+        for i in 1..own.len() { zlo.mission.driving.key(mut s, .Right); assert s.mission.day.at == .Some(own[i].clone()) }
+        // The pointer on another planet's light finds the nearest of these.
+        let far = place(s, "past-past-${26 * HOUR}")
+        on(mut s, .Over { x: far })
+        assert own.contains(s.mission.day.at ?? "")
+        // Escape puts the line down first, and the planet stays.
+        zlo.mission.driving.key(mut s, .Escape)
+        assert !s.mission.day.open && s.mission.focus == .Some("zlo")
+    }
+}
+
+test "enter goes to what is told of" {
+    provide { std.sys.Random.Fixed } {
+        // A result read long ago opens as it was.
+        let s = after_four_hours()
+        zlo.mission.driving.typed(mut s, "t")
+        point(mut s, lights(s).find({ l => l.title == "Trim the APK" }))
+        zlo.mission.driving.key(mut s, .Enter)
+        assert !s.mission.day.open && zlo.mission.sheet.shown(s)
+        // One that is new is read where it lies.
+        let t = after_four_hours()
+        zlo.mission.driving.typed(mut t, "t")
+        let .Some(fresh) = lights(t).find({ l => l.kind is .New }) else { assert false; return }
+        point(mut t, .Some(fresh.clone()))
+        zlo.mission.driving.key(mut t, .Enter)
+        assert t.mission.focus == .Some(fresh.profile_id.clone())
+        // A routine's next run is in the calendar.
+        let u = after_four_hours()
+        zlo.mission.driving.typed(mut u, "t")
+        point(mut u, lights(u).find({ l => l.kind is .Runs }))
+        zlo.mission.driving.key(mut u, .Enter)
+        assert zlo.mission.desk.place(u) is .Routines
+    }
+}
+
+test "the pointer brings it up after a moment and it goes when the pointer does" {
+    provide { std.sys.Random.Fixed } {
+        let s = after_four_hours()
+        let x = place(s, "past-past-${26 * HOUR}")
+        assert x > 0.0
+        // Passing over it is no wish to read it.
+        on(mut s, .Over { x })
+        on(mut s, .Off)
+        zlo.mission.driving.pass(mut s, 400)
+        assert !s.mission.day.open
+        on(mut s, .Over { x })
+        zlo.mission.driving.pass(mut s, 120)
+        assert s.mission.day.open && told(s) == "Compare three data sources"
+        // A slip off it and back.
+        on(mut s, .Off)
+        zlo.mission.driving.pass(mut s, 100)
+        on(mut s, .Over { x: place(s, "past-past-${30 * HOUR}") })
+        zlo.mission.driving.pass(mut s, 400)
+        assert told(s) == "Invoices for November"
+        on(mut s, .Off)
+        zlo.mission.driving.pass(mut s, 300)
+        assert !s.mission.day.open && s.mission.day.at is .None && s.mission.hover is .None
+        // Brought up by a key it stays without the pointer.
+        zlo.mission.driving.typed(mut s, "t")
+        on(mut s, .Off)
+        zlo.mission.driving.pass(mut s, 1_000)
+        assert s.mission.day.open
+        // A press goes there, risen or not.
+        on(mut s, .Press { x })
+        assert !s.mission.day.open && zlo.mission.sheet.shown(s)
+        // The hand is still there and no longer means the line; back from elsewhere it does.
+        on(mut s, .Over { x })
+        zlo.mission.driving.pass(mut s, 400)
+        assert !s.mission.day.open
+        on(mut s, .Off)
+        on(mut s, .Over { x })
+        zlo.mission.driving.pass(mut s, 400)
+        assert s.mission.day.open
+    }
+}
+
+test "the garden stands still while the line rises" {
+    provide { std.sys.Random.Fixed } {
+        let s = after_four_hours()
+        let before = zlo.mission.nova.room(s)
+        zlo.mission.driving.typed(mut s, "t")
+        assert s.mission.day.open && zlo.mission.nova.room(s) == before
+    }
+}
+
+test "it is away while the person talks, and on a first day" {
+    provide { std.sys.Random.Fixed } {
+        let s = after_four_hours()
+        assert shows(s)
+        zlo.mission.driving.typed(mut s, "/")
+        assert s.mission.bar.input.focused && !shows(s)
+        assert !toggle(mut s)
+        let t = zlo.mission.driving.garden(zlo.scenes.data.empty())
+        zlo.mission.driving.typed(mut t, "t")
+        assert !t.mission.day.open && !told_of(t)
+    }
+}
+
+test "what is told of can go away under the reader" {
+    provide { std.sys.Random.Fixed } {
+        let s = after_four_hours()
+        zlo.mission.driving.typed(mut s, "t")
+        point(mut s, lights(s).find({ l => l.title == "Trim the APK" }))
+        s.mission.desk.lately.settled.clear()
+        assert lit(s) is .None
+        // Enter has nowhere to go, the arrows go on.
+        zlo.mission.driving.key(mut s, .Left)
+        assert lit(s) is .Some(_)
+    }
+}
+
+test "times are said as a person would" {
+    provide { std.sys.Random.Fixed } {
+        let s = after_four_hours()
+        let l = Light { key: "x", at: s.wall_ms - 5 * 60_000, kind: .Read, profile_id: "zlo", title: "x", way: .Calendar }
+        assert when(s, l) == s.zone.say(l.at, "%H:%M")
+        l.at = s.wall_ms - 24 * HOUR
+        assert when(s, l).starts_with("Yesterday, ")
+        l.at = s.wall_ms + 24 * HOUR
+        assert when(s, l).starts_with("Tomorrow, ")
+        // A day to keep has no hour.
+        l.kind = .Date
+        assert when(s, l) == "Tomorrow"
+    }
+}

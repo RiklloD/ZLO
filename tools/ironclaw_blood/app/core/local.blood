@@ -61,6 +61,13 @@ pub fn Zone.offset(z: Zone, ms: i64) -> i64 {
 /// The day `ms` falls on here, counted from 1970.
 pub fn Zone.day(z: Zone, ms: i64) -> i64 { std.i64.div_floor(ms + z.offset(ms) * 1_000, DAY) }
 
+/// When the day of `ms` began here.
+pub fn Zone.midnight(z: Zone, ms: i64) -> i64 {
+    let at = z.day(ms) * DAY - z.offset(ms) * 1_000
+    // The clock may have changed since: by what it was then.
+    z.day(ms) * DAY - z.offset(at) * 1_000
+}
+
 /// `ms` in the letters of `std.time.push_civil` ("%H:%M").
 pub fn Zone.say(z: Zone, ms: i64, fmt: str) -> str {
     std.time.format_civil(std.time.at_offset(std.time.Timestamp { ns: ms * 1_000_000 }, z.offset(ms)), fmt)

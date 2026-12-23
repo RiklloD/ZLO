@@ -30,6 +30,8 @@ pub struct Part {
     /// Back from an absence: what was known before it. The next look around the garden puts it
     /// away.
     pub back: Option<Vec<str>> = .None
+    /// From when to when the person was away last: the day (`day`) has that stretch lit.
+    pub gone: Option<(i64, i64)> = .None
     /// The pointer is on a word of the sentence: the planet that lights is the one it names, and
     /// the sentence stays.
     pub read: bool = false
@@ -118,6 +120,7 @@ pub fn poll(mut s: zlo.State) -> bool {
     if move was is .Some(l) {
         if s.wall_ms - l.at < ABSENCE_MS { return false }
         s.mission.rest.back = .Some(move l.known)
+        s.mission.rest.gone = .Some((l.at, s.wall_ms))
         return true
     }
     let known = [id.key() for id in stopped(s)]

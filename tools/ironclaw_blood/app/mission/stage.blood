@@ -467,6 +467,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
         zlo.mission.pane.draw(s, mut v, w, h)
         zlo.mission.drawer.draw(s, mut v, w, h)
         zlo.mission.nova.draw(s, mut v, w, h)
+        zlo.mission.day.draw(s, mut v, h)
         zlo.mission.keys.draw(s, mut v, w, h)
         zlo.mission.titlebar.draw(s, mut v, w)
     }

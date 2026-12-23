@@ -188,6 +188,29 @@ pub fn ahead(mut s: zlo.State) {
     date(mut s, "finance", "d-over", "2025-12-16", "Over since yesterday", "")
 }
 
+/// A day with everything on its line: back after four hours, with a week behind and dates ahead.
+fn filled(mut s: zlo.State) {
+    zlo.scenes.mission.scene(mut s, zlo.scenes.data.day_busy())
+    ahead(mut s)
+    routines(mut s)
+    s.mission.desk.lately.settled = [zlo.mission.desk.lately.Settled { key: zlo.peers.THIS, rows: [
+        past("research", "Compare three data sources", 26 * HOUR, "Two of the three have the hourly prices. The cheaper one starts in 2019.")
+        past("finance", "Invoices for November", 30 * HOUR, "All eleven are booked. One from the print shop has no VAT number.")
+        past("zlo", "Fix the reconnect flicker", 7 * HOUR, "The band is gone for good. Streams retry quietly.")
+        past("zlo", "Move the update button", 9 * HOUR + 20 * MINUTE, "The footer shows the download and a restart button.")
+        past("club", "Speaker shortlist", 11 * HOUR, "Six names, three of them have answered before.")
+        past("thesis", "Clean the survey data", 50 * HOUR, "412 of 430 answers can be used.")
+        past("mobile", "Trim the APK", 74 * HOUR, "14.2 MB, from 19.8.")
+        past("homelab", "Renew the certificates", 98 * HOUR, "Renewed, and the reminder is gone.")
+        past("zlo", "Trace the slow restart", 122 * HOUR, "Restart takes 1.1 s now.")
+    ] }]
+    s.mission.rest.gone = .Some((s.wall_ms - 4 * HOUR, s.wall_ms - 2 * MINUTE))
+}
+
+fn past(profile_id: str, title: str, ago: i64, said: str) -> zlo.client.mission.MissionLedgerRow {
+    zlo.client.mission.MissionLedgerRow { thread_id: "past-$ago", profile_id: profile_id.clone(), title: title.clone(), outcome: .Some(said.clone()), settled_at: NOW - ago, last_activity_at: NOW - ago }
+}
+
 /// `place` on a first day: one computer, nothing asked of it yet.
 fn bare(mut s: zlo.State, place: zlo.mission.desk.Place) {
     zlo.scenes.mission.scene(mut s, zlo.scenes.data.empty())
@@ -217,7 +240,7 @@ fn wide(mut s: zlo.State, place: zlo.mission.desk.Place, width: f32) {
 
 /// Fills `s` with scene `name`; false when it is not one of these. `-light` at the end is the same by day.
 pub fn set(mut s: zlo.State, name: str) -> bool {
-    if name == "mission-light-sidebar-peek" || name.starts_with("mission-desk-") && name.ends_with("-light") {
+    if name == "mission-light-sidebar-peek" || name.starts_with("mission-day") && name.ends_with("-light") || name.starts_with("mission-desk-") && name.ends_with("-light") {
         s.prefs.scheme = "light"
         s.l = s.prefs.look(false, s.system_reduced)
         return set(mut s, if name.ends_with("-light") { name[0..name.len() - 6].clone() } else { "mission-sidebar-peek" })
@@ -226,6 +249,10 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
         "mission-desk-activity" => day(mut s, .Activity)
         "mission-desk-agents" => day(mut s, .Agents)
         "mission-ahead" => { day(mut s, .Activity); ahead(mut s) }
+        "mission-day" => filled(mut s)
+        "mission-day-open" => { filled(mut s); let _ = zlo.mission.day.toggle(mut s) }
+        "mission-day-ahead" => { filled(mut s); let _ = zlo.mission.day.toggle(mut s); for _ in 0..9 { let _ = zlo.mission.day.step(mut s, true) } }
+        "mission-day-planet" => { filled(mut s); zlo.mission.focus_profile(mut s, "zlo"); let _ = zlo.mission.day.toggle(mut s); s.mission.rig.still() }
         "mission-ahead-quiet" => { zlo.scenes.mission.morning(mut s); ahead(mut s) }
         "mission-ahead-calendar" => { day(mut s, .Routines); ahead(mut s) }
         "mission-ahead-planet" => { zlo.scenes.mission.focused_on(mut s, "zlo"); ahead(mut s) }

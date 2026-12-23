@@ -18,6 +18,8 @@ priv const WIDTH: f32 = 620.0
 priv const FOOT: f32 = 20.0
 /// The writing line's own foot: its keys stand under it.
 priv const WRITING_FOOT: f32 = 12.0
+/// Over the day's line, risen.
+priv const RECALLING_FOOT: f32 = 58.0
 /// A page lower than this has less to give the words.
 pub const LOW: f32 = 600.0
 /// Over the caption, before the garden begins.
@@ -54,6 +56,8 @@ enum Now {
     Listening
     /// A question, answered in the person's own words.
     Answering
+    /// A light on the day's line is told of.
+    Recalling
     Folded
     /// A panel has the person's attention: Nova keeps still.
     Still
@@ -63,7 +67,10 @@ enum Now {
     Resting
 }
 
-fn now(s: zlo.State) -> Now {
+fn now(s: zlo.State) -> Now { if zlo.mission.day.told_of(s) { .Recalling } else { but_the_day(s) } }
+
+/// What stands there while no light of the day is told of.
+fn but_the_day(s: zlo.State) -> Now {
     if zlo.mission.talk.showing(s) { return .Talking }
     // Voice types on the line whether it has the keyboard or not.
     if s.mission.bar.commanding() || zlo.voice.busy_in(s, .Line) { return if zlo.mission.bar.address(s) is .Answer { .. } { .Answering } else { .Listening } }
@@ -89,7 +96,8 @@ pub fn room(s: zlo.State) -> f32 {
     let w = width(s)
     // A low window gives the words less so the garden stays one.
     let most = s.mission.size.h * 0.42
-    let at = now(s)
+    // The garden stands still while a light is told of: what the words before it took is kept.
+    let at = but_the_day(s)
     let resting = at is .Resting && s.mission.focus is .None
     let caption: f32 = match at {
         // The first of the column's faded top is as good as bare: the garden's near rim may stand
@@ -104,6 +112,7 @@ pub fn room(s: zlo.State) -> f32 {
             96.0 + lines.saturating_sub(2).to_f32() * t.line
         }
         .Still => 30.0
+        .Recalling => 0.0
         .Telling => zlo.mission.round.height(s, w) + FOOT + CLEAR
         .Asking => zlo.mission.asking.height(s, w) + FOOT + CLEAR
         .Resting => if resting { zlo.mission.rest.height(s, w) + 38.0 + FOOT + CLEAR } else {
@@ -117,6 +126,7 @@ pub fn room(s: zlo.State) -> f32 {
         let t = zlo.mission.optics.line(s.l.p)
         caption += 6.0 + zlo.mission.measure.lines(toast.text, t.pt, w * 0.8).to_f32() * t.line
     }
+    if zlo.mission.day.told_of(s) { caption = std.num.max<f32>(caption, zlo.mission.day.WORDS + RECALLING_FOOT) }
     std.num.min<f32>(caption, most)
 }
 
@@ -291,7 +301,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
     let writing = at is .Talking | .Listening | .Answering
     let talks = at is .Talking && zlo.mission.talk.has_words(s)
     if talks { v.col("mc-floor", ui.Box { w: .Fixed { pt: side }, h: .Fill }) { mut v => dusk(s, mut v, talk_height(s)) } }
-    v.col("mc-caption", ui.Box { w: .Fixed { pt: side }, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { bottom: if writing { WRITING_FOOT } else { FOOT } } }) { mut v =>
+    v.col("mc-caption", ui.Box { w: .Fixed { pt: side }, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { bottom: if writing { WRITING_FOOT } else if at is .Recalling { RECALLING_FOOT } else { FOOT } } }) { mut v =>
         if zlo.voice.controls.homeless(s) { zlo.voice.controls.hud(s, mut v, s.l.p.bg); zlo.kit.gap_h(mut v, "under-hud", 6.0) }
         if s.mission.toast is .Some(toast) && !resting { passing(s, mut v, toast, read, false); if at is .Asking | .Telling { zlo.kit.gap_h(mut v, "under-toast", 6.0) } }
         match at {
@@ -307,6 +317,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
             }
             .Folded => remark(s, mut v, read)
             .Still => {}
+            .Recalling => zlo.mission.day.words(s, mut v, read)
             .Telling => zlo.mission.round.view(s, mut v, read)
             .Asking => zlo.mission.asking.view(s, mut v, read)
             .Resting => zlo.mission.rest.view(s, mut v, read)

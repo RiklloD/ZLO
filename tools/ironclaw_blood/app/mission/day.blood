@@ -1,0 +1,494 @@
+/// The day: a fine line along the foot of the garden, with now on it. Behind now lies what came in, each result
+/// a light where it came; before it what is coming, the days the person has to keep and what runs by itself. The
+/// stretch they were away for is lit, so what happened meanwhile is seen before a word of it is read.
+///
+/// At rest it is a hairline with lights and takes no room. Under the pointer, or with `t`, it rises, says its
+/// hours and days, and Nova's place above it tells of the light that is nearest: a press or `Enter` goes there,
+/// the arrows go from light to light.
+///
+/// The way back in time grows shorter the further it goes (`along`): the last hours have most of the line, and a
+/// week still ends on it.
+namespace zlo.mission.day
+
+/// How far the line reaches, back and ahead, and the time that has the first good part of it.
+const BACK_MS: i64 = 691_200_000
+const AHEAD_MS: i64 = 2_592_000_000
+const NEAR_MS: f64 = 10_800_000.0
+/// Where now stands on it, and the bare ends.
+const NOW: f32 = 0.64
+const PAD: f32 = 28.0
+/// Two lights never lie closer than this, and none closer to now.
+const GAP: f32 = 9.0
+/// The most lights: past these the oldest are left out.
+const MOST: u64 = 60
+/// The line's height over the page's edge, at rest and risen, and how high the pointer is felt.
+const LOW: f32 = 9.0
+const HIGH: f32 = 34.0
+const FELT_LOW: f32 = 17.0
+const FELT_HIGH: f32 = 62.0
+/// The pointer rests on it for this long before it rises, and may be off it for that long.
+const REST_MS: u64 = 110
+const GRACE_MS: u64 = 260
+/// What the words above it take.
+pub const WORDS: f32 = 82.0
+
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    /// A result read, and one that is not.
+    Read
+    New
+    /// Something that waits on the person, and something that broke.
+    Asks
+    Broken
+    /// A day to keep, and a routine's next run.
+    Date
+    Runs
+}
+
+/// Where a light leads.
+@derive(std.Eq)
+pub enum Way {
+    Node(zlo.mission.model.NodeId)
+    Past(zlo.client.mission.MissionLedgerRow)
+    Ask { source_ref: str }
+    Date { thread: Option<str> }
+    Calendar
+}
+
+@derive(std.Eq)
+pub struct Light {
+    pub key: str
+    pub at: i64
+    pub kind: Kind
+    pub profile_id: str
+    pub title: str
+    /// What it came to, as it was written; `told` makes a line of it.
+    pub said: str = ""
+    pub way: Way
+}
+
+pub struct Part {
+    pub open: bool = false
+    /// A key brought it up: it stays until one puts it down.
+    held: bool = false
+    /// It was pressed: the pointer that still rests there does not bring it up again before it was elsewhere.
+    pressed: bool = false
+    /// The light that is told of.
+    pub at: Option<str> = .None
+}
+
+pub enum Msg {
+    /// The pointer is over the line, `x` along it.
+    Over { x: f32 }
+    Off
+    Rise { x: f32 }
+    Press { x: f32 }
+    Toggle
+    Shut
+}
+
+fn msg(move m: Msg) -> zlo.Msg { .Mission(.Day(move m)) }
+
+pub fn on(mut s: zlo.State, move m: Msg) {
+    match move m {
+        .Over { x } => if s.mission.day.pressed {} else if s.mission.day.open { s.forget("day-shut"); s.mission.day.held = false; point(mut s, nearest(s, x)) } else if !s.waits_for("day-rise") { s.later("day-rise", REST_MS, msg(.Rise { x })) }
+        .Off => {
+            s.mission.day.pressed = false
+            s.forget("day-rise")
+            if s.mission.day.open && !s.mission.day.held { s.later("day-shut", GRACE_MS, msg(.Shut)) }
+        }
+        .Rise { x } => if shows(s) { s.mission.day.open = true; point(mut s, nearest(s, x)) }
+        // Nothing waits under a finger that is quicker than the line.
+        .Press { x } => { let to = nearest(s, x); shut(mut s); s.mission.day.pressed = true; if to is .Some(l) { go(mut s, l) } }
+        .Toggle => { let _ = toggle(mut s) }
+        .Shut => shut(mut s)
+    }
+}
+
+/// `t`: the line comes up on what is newest, on the first thing that came while the person was away.
+pub fn toggle(mut s: zlo.State) -> bool {
+    if s.mission.day.open { shut(mut s); return true }
+    if !shows(s) { return false }
+    let all = in_reach(s)
+    let pick: Option<Light> = .None
+    if s.mission.rest.gone is .Some(g) { pick = all.find({ l => l.at >= g.0 && l.at <= g.1 && !(l.kind is .Read) }) }
+    if pick is .None { for l in all { if l.at <= s.wall_ms { pick = .Some(l.clone()) } } }
+    if pick is .None && !all.is_empty() { pick = .Some(all[0].clone()) }
+    s.mission.day.open = true
+    s.mission.day.held = true
+    point(mut s, pick)
+    true
+}
+
+pub fn shut(mut s: zlo.State) {
+    s.forget("day-rise")
+    s.forget("day-shut")
+    if !s.mission.day.open { return }
+    s.mission.day = Part {}
+    s.mission.hover = .None
+}
+
+/// To the next light, or the one before.
+pub fn step(mut s: zlo.State, forward: bool) -> bool {
+    if !told_of(s) { return false }
+    let all = in_reach(s)
+    if all.is_empty() { return true }
+    let here = s.mission.day.at ?? ""
+    let i = all.find_index({ l => l.key == here }) ?? all.len() - 1
+    let to = if forward { std.num.min<u64>(i + 1, all.len() - 1) } else { i.saturating_sub(1) }
+    s.mission.day.held = true
+    point(mut s, .Some(all[to].clone()))
+    true
+}
+
+/// Goes to the light that is told of.
+pub fn enter(mut s: zlo.State) -> bool {
+    if !told_of(s) { return false }
+    let to = lit(s)
+    shut(mut s)
+    if to is .Some(l) { go(mut s, l) }
+    true
+}
+
+/// Escape.
+pub fn back(mut s: zlo.State) -> bool {
+    if !s.mission.day.open { return false }
+    shut(mut s)
+    true
+}
+
+/// A light is told of; its planet answers in the garden.
+fn point(mut s: zlo.State, to: Option<Light>) {
+    let now: Option<str> = if to is .Some(l) { .Some(l.key.clone()) } else { .None }
+    if s.mission.day.at == now { return }
+    s.mission.day.at = now
+    s.mission.hover = .None
+    if to is .Some(l) {
+        let id: zlo.mission.model.NodeId = match l.way { .Node(x) => x.clone(), _ => .Profile(l.profile_id.clone()) }
+        // From the whole garden the planet says it; up close the project itself.
+        if s.mission.focus is .None { id = .Profile(l.profile_id.clone()) }
+        if s.mission.sky.has(id) { s.mission.hover = .Some(id) }
+    }
+}
+
+fn go(mut s: zlo.State, l: Light) {
+    match l.way {
+        .Node(id) => zlo.mission.open_node(mut s, id)
+        .Past(row) => zlo.mission.sheet.open_past(mut s, row)
+        .Ask { source_ref } => zlo.mission.go_to_attention(mut s, source_ref)
+        .Date { thread } => zlo.mission.ahead.on(mut s, .Go { thread: thread.clone(), profile_id: l.profile_id.clone() })
+        .Calendar => zlo.mission.desk.show(mut s, .Routines)
+    }
+}
+
+/// Whether the line stands under the garden: there is one, somebody was at work in it, and nothing is written
+/// or read where it lies.
+pub fn shows(s: zlo.State) -> bool {
+    s.mission.loaded && !s.mission.rig.hushed() && s.mission.store.map.profiles.any({ f => !f.projects.is_empty() || f.settled_count > 0 || !f.dates.is_empty() }) && !zlo.mission.setup.here(s) && !s.mission.keys
+        && !zlo.mission.talk.showing(s) && !s.mission.bar.commanding() && !zlo.voice.busy_in(s, .Line) && !(zlo.mission.pane.open(s) && zlo.mission.pane.covers(s)) && !zlo.mission.sheet.full(s)
+}
+
+/// Whether Nova's place tells of a light.
+pub fn told_of(s: zlo.State) -> bool { s.mission.day.open && shows(s) }
+
+// ── what lies on it ──────────────────────────────────────────────────────
+
+/// Everything on the line, the oldest first.
+pub fn lights(s: zlo.State) -> Vec<Light> {
+    let now = s.wall_ms
+    let past: Vec<Light> = []
+    let asking: Set<str> = Set.new()
+    for a in s.mission.store.map.attention {
+        if !asking.insert(a.root_thread_id.clone()) && a.kind is .Known(.Broken | .CheckFailed) { continue }
+        let kind: Kind = if a.kind is .Known(.Broken | .CheckFailed) { .Broken } else { .Asks }
+        past.push(Light { key: "ask-${a.source_ref}", at: a.raised_at, kind, profile_id: a.profile_id.clone(), title: if kind is .Broken { a.project_title.clone() } else { a.question.clone() }
+            said: if kind is .Broken { a.question.clone() } else { a.project_title.clone() }, way: .Ask { source_ref: a.source_ref.clone() } })
+    }
+    for f in s.mission.store.map.profiles {
+        for p in f.projects { if !asking.contains(p.project_id) { if of_project(f.profile_id, p) is .Some(l) { past.push(l) } } }
+    }
+    for x in s.mission.desk.lately.settled {
+        for r in x.rows {
+            if (r.outcome ?? "").is_empty() || past.any({ l => l.way is .Node(.Project(id)) && id == r.thread_id }) { continue }
+            past.push(Light { key: "past-${r.thread_id}", at: r.last_activity_at, kind: .Read, profile_id: r.profile_id.clone(), title: r.title.clone(), said: (r.outcome ?? "").clone(), way: .Past(r.clone()) })
+        }
+    }
+    past.retain { l => l.at > now - BACK_MS && l.at <= now }
+    past.sort_by { a, b => a.at.cmp(b.at) }
+    let out = if past.len() > MOST { [l.clone() for l in past[past.len() - MOST..]] } else { move past }
+    out.append_move(coming(s, now))
+    out
+}
+
+/// Up close the line speaks of that planet alone: the lights of the others stand back and cannot be reached.
+fn is_here(s: zlo.State, l: Light) -> bool { if s.mission.focus is .Some(id) { l.profile_id == id } else { true } }
+
+fn in_reach(s: zlo.State) -> Vec<Light> {
+    let all = lights(s)
+    all.retain { l => is_here(s, l) }
+    all
+}
+
+/// The newest result of a project, its own or a helper's.
+fn of_project(profile_id: str, p: zlo.client.mission.MapProject) -> Option<Light> {
+    let best: Option<Light> = .None
+    let fresh = p.state is .Known(.CompleteUnread)
+    if p.state is .Known(.CompleteRead | .CompleteUnread) && !(p.outcome ?? "").is_empty() {
+        best = .Some(Light { key: "p-${p.project_id}", at: p.last_ended_at ?? p.last_activity_at, kind: if fresh { .New } else { .Read }, profile_id: profile_id.clone(), title: p.title.clone(), said: (p.outcome ?? "").clone(), way: .Node(.Project(p.project_id.clone())) })
+    }
+    for t in p.tasks {
+        let new = t.state is .Known(.NewResult)
+        if !new && !(t.state is .Known(.Done)) || (t.outcome ?? "").is_empty() { continue }
+        // What is not read yet goes before what came later and was.
+        if best is .Some(b) { if b.kind is .New && !new || b.at >= t.last_activity_at && !(new && b.kind is .Read) { continue } }
+        best = .Some(Light { key: "p-${p.project_id}", at: t.last_activity_at, kind: if new { .New } else { .Read }, profile_id: profile_id.clone(), title: t.title.clone(), said: (t.outcome ?? "").clone(), way: .Node(.Task(t.thread_id.clone())) })
+    }
+    best
+}
+
+fn coming(s: zlo.State, now: i64) -> Vec<Light> {
+    let out: Vec<Light> = []
+    let midnight = s.zone.midnight(now)
+    for x in zlo.mission.ahead.all(s) {
+        // A day has no hour: its middle, and what is today still lies ahead.
+        let at = std.num.max<i64>(midnight + x.days * zlo.local.DAY + 12 * zlo.local.HOUR, now + zlo.local.HOUR)
+        out.push(Light { key: "date-${x.ids[0]}", at, kind: .Date, profile_id: x.profile_id.clone(), title: x.what.clone(), way: .Date { thread: x.thread.clone() } })
+    }
+    for x in zlo.mission.desk.routines.items(s) {
+        if x.next is .Some(at) { if at >= now { out.push(Light { key: "run-${x.computer}-${x.id}", at, kind: .Runs, profile_id: "", title: x.name.clone(), said: x.often.clone(), way: .Calendar }) } }
+    }
+    out.retain { l => l.at < now + AHEAD_MS }
+    out.sort_by { a, b => a.at.cmp(b.at) }
+    out
+}
+
+/// The light that is told of.
+pub fn lit(s: zlo.State) -> Option<Light> {
+    let .Some(key) = s.mission.day.at else { return .None }
+    lights(s).find({ l => l.key == key })
+}
+
+// ── where it lies ────────────────────────────────────────────────────────
+
+/// How far a span reaches on the way to its end: quick at first.
+fn far(span: i64, whole: i64) -> f32 { (std.f64.log1p(span.to_f64() / NEAR_MS) / std.f64.log1p(whole.to_f64() / NEAR_MS)).to_f32() }
+
+/// Where a time `ms` from now lies on a line `w` long.
+pub fn along(ms: i64, w: f32) -> f32 {
+    let mid = w * NOW
+    if ms <= 0 { mid - far(-ms, BACK_MS) * (mid - PAD) } else { mid + far(ms, AHEAD_MS) * (w - PAD - mid) }
+}
+
+/// Where each of `at` (in order, from now) lies on a line `w` long, none on another.
+pub fn places(at: [i64], w: f32) -> Vec<f32> {
+    let xs: Vec<f32> = [along(x, w) for x in at]
+    let mid = w * NOW
+    let split: u64 = 0
+    while split < at.len() && at[split] <= 0 { split += 1 }
+    // Outwards from now: each makes way for the one nearer to it. What then lies past the end is pushed back in.
+    let limit = mid - GAP
+    let k = split
+    while k > 0 { k -= 1; xs[k] = std.f32.min(xs[k], limit); limit = xs[k] - GAP }
+    if split > 0 && xs[0] < PAD { let share = (mid - GAP - PAD) / std.f32.max(mid - GAP - xs[0], 1.0); for i in 0..split { xs[i] = mid - GAP - (mid - GAP - xs[i]) * share } }
+    limit = mid + GAP
+    for i in split..xs.len() { xs[i] = std.f32.max(xs[i], limit); limit = xs[i] + GAP }
+    let n = xs.len()
+    if n > split && xs[n - 1] > w - PAD { let share = (w - PAD - mid - GAP) / std.f32.max(xs[n - 1] - mid - GAP, 1.0); for i in split..n { xs[i] = mid + GAP + (xs[i] - mid - GAP) * share } }
+    xs
+}
+
+/// How long the line is: the garden beside the pane.
+fn length(s: zlo.State) -> f32 { std.f32.max(s.mission.size.w - zlo.mission.pane.room(s), 0.0) }
+
+fn laid(s: zlo.State, all: [Light]) -> Vec<f32> {
+    let from_now: Vec<i64> = [l.at - s.wall_ms for l in all]
+    places(from_now, length(s))
+}
+
+/// The light nearest to `x`.
+fn nearest(s: zlo.State, x: f32) -> Option<Light> {
+    let all = lights(s)
+    let xs = laid(s, all)
+    let best: Option<u64> = .None
+    let least: f32 = std.f32.INFINITY
+    for i in 0..xs.len() { let d = std.f32.abs(xs[i] - x); if d < least && is_here(s, all[i]) { least = d; best = .Some(i) } }
+    if best is .Some(i) { .Some(all[i].clone()) } else { .None }
+}
+
+/// "14:20", "Yesterday, 14:20", "Monday, 09:00"; of a day to keep the day alone.
+pub fn when(s: zlo.State, l: Light) -> str {
+    let days = s.zone.day(l.at) - s.zone.day(s.wall_ms)
+    let d = s.zone.date(l.at)
+    let day = if days == 0 { "Today" } else if days == -1 { "Yesterday" } else if days == 1 { "Tomorrow" } else if std.i64.abs(days) < 7 { std.time.weekday_long(std.time.weekday(d)) } else { "${d.day.to_u64()} ${std.time.month_long(d.month)}" }
+    if l.kind is .Date { return day }
+    let time = s.zone.say(l.at, "%H:%M")
+    if days == 0 { time } else { "$day, $time" }
+}
+
+// ── the words ────────────────────────────────────────────────────────────
+
+/// What stands in Nova's place while a light is told of: whose it is and when, what it is, what it came to.
+pub fn words(s: zlo.State, mut v: ui.View<zlo.Msg>, width: f32) {
+    let p = s.l.p
+    v.col("mc-day", ui.Box { style: v.style(zlo.mission.nova.rise(s.l)), w: .Fixed { pt: width }, h: .Fixed { pt: WORDS }, align: .Center }) { mut v =>
+        let .Some(l) = lit(s) else {
+            zlo.kit.gap_h(mut v, "over-none", 26.0)
+            zlo.kit.line(mut v, s.l, "none", "Nothing came in this week.", zlo.mission.optics.lead(p).tint(p.muted))
+            return
+        }
+        v.row("from", ui.Box { w: .Hug, h: .Fixed { pt: 26.0 }, gap: 7.0, align: .Center }) { mut v =>
+            if zlo.mission.profile_name(s, l.profile_id) is .Some(name) { zlo.mission.pane.ball(s, mut v, "ball", l.profile_id, 10.0); zlo.kit.line(mut v, s.l, "who", name, zlo.mission.optics.word(p)) }
+            zlo.kit.line(mut v, s.l, "when", when(s, l), zlo.mission.optics.line(p).tint(p.muted))
+        }
+        one(s, mut v, "title", l.title, zlo.mission.optics.lead(p), width)
+        zlo.kit.gap_h(mut v, "over-said", 4.0)
+        let said = match l.kind { .Date | .Runs | .Asks => l.said.clone(), .Broken => zlo.mission.words.told(l.said).0, _ => zlo.mission.words.gist(l.said) }
+        if !said.is_empty() { one(s, mut v, "said", said, zlo.mission.optics.reading(p).tint(p.muted), width) }
+    }
+}
+
+/// One line in the middle, cut where the room ends.
+fn one(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, text: str, t: zlo.kit.Type, width: f32) {
+    let w = std.f32.min(std.f32.ceil(v.measure_text(text, s.l.font(t))) + 1.0, width)
+    v.row(key, ui.Box { w: .Fixed { pt: w }, h: .Hug }) { mut v => zlo.kit.line_fill(mut v, s.l, "t", text, t) }
+}
+
+// ── the line ─────────────────────────────────────────────────────────────
+
+/// An hour or a day said under the line.
+struct Mark { at: i64, says: str }
+
+/// The hours round now, then the days, the nearer ones first.
+fn marks(s: zlo.State) -> Vec<Mark> {
+    let now = s.wall_ms
+    let out: Vec<Mark> = [Mark { at: now, says: "Now" }]
+    let midnight = s.zone.midnight(now)
+    for h in [1i64, 3, 6] {
+        let past = now - h * zlo.local.HOUR
+        let ahead = now + h * zlo.local.HOUR
+        out.push(Mark { at: past, says: "$h h ago" })
+        out.push(Mark { at: ahead, says: "in $h h" })
+    }
+    for d in 1i64..8 {
+        for at in [midnight - d * zlo.local.DAY + 12 * zlo.local.HOUR, midnight + d * zlo.local.DAY + 12 * zlo.local.HOUR] {
+            let day = std.time.weekday(s.zone.date(at))
+            out.push(Mark { at, says: if d == 1 { if at < now { "Yesterday" } else { "Tomorrow" } } else { std.time.weekday_short(day) } })
+        }
+    }
+    for w in 2i64..5 { let at = midnight + w * 7 * zlo.local.DAY; out.push(Mark { at, says: "$w weeks" }) }
+    out
+}
+
+fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt { x, y } }
+
+/// The lamp's own light, for now and for the stretch the person was away.
+fn lamplight(p: zlo.kit.Palette, much: f32) -> ui.Color { zlo.kit.tint(p.bg, zlo.kit.rgb(if p.light { 0x9a6a2c } else { 0xffd9a0 }), much) }
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, h: f32) {
+    if !shows(s) { return }
+    let p = s.l.p
+    let w = length(s)
+    if w < 320.0 { return }
+    let all = lights(s)
+    let xs = laid(s, all)
+    let open = v.spring("mc-day-up", if s.mission.day.open { 1.0 } else { 0.0 }, ui.motion.GLIDE)
+    let felt = if s.mission.day.open { FELT_HIGH } else { FELT_LOW }
+    let y = FELT_HIGH - (LOW + (HIGH - LOW) * open)
+    let chosen = s.mission.day.at ?? ""
+    v.col("mc-day-line", ui.Box { w: .Fixed { pt: w }, h: .Fill, pad: ui.Insets { top: h - FELT_HIGH } }) { mut v =>
+        v.stack("at", ui.Box { style: v.style(s.l.fade(ui.Style {})), w: .Fill, h: .Fixed { pt: FELT_HIGH } }) { mut v =>
+            v.canvas_static("line", ui.Size { w, h: FELT_HIGH }) { mut c =>
+                let mid = w * NOW
+                let much = 0.13 + 0.09 * open
+                // It thins out at both ends, and what lies ahead is fainter than what was.
+                for i in 0u64..6 {
+                    let (a, b, k) = (i.to_f32() / 6.0, (i + 1).to_f32() / 6.0, (i + 1).to_f32() / 6.0)
+                    c.line(pt(PAD * 3.0 * a, y), pt(PAD * 3.0 * b, y), ui.canvas.StrokeStyle { width: 1.0, ink: zlo.kit.tint(p.bg, p.text, much * k) })
+                    c.line(pt(w - PAD * 3.0 * a, y), pt(w - PAD * 3.0 * b, y), ui.canvas.StrokeStyle { width: 1.0, ink: zlo.kit.tint(p.bg, p.text, much * 0.6 * k) })
+                }
+                c.line(pt(PAD * 3.0, y), pt(mid, y), ui.canvas.StrokeStyle { width: 1.0, ink: zlo.kit.tint(p.bg, p.text, much) })
+                c.line(pt(mid, y), pt(w - PAD * 3.0, y), ui.canvas.StrokeStyle { width: 1.0, ink: zlo.kit.tint(p.bg, p.text, much * 0.6) })
+                if s.mission.rest.gone is .Some(g) {
+                    c.line(pt(along(g.0 - s.wall_ms, w), y), pt(along(g.1 - s.wall_ms, w), y), ui.canvas.StrokeStyle { width: 1.75, ink: lamplight(p, 0.62), caps: ui.CAP_ROUND })
+                }
+                c.line(pt(mid, y - 4.5 - 2.0 * open), pt(mid, y + 4.5 + 2.0 * open), ui.canvas.StrokeStyle { width: 1.5, ink: lamplight(p, 0.85), caps: ui.CAP_ROUND })
+                // Every glow lies under every light: where many came at once none takes from its neighbour.
+                for i in 0..all.len() { glow(mut c, s, all[i], xs[i], y, open) }
+                for i in 0..all.len() {
+                    let on = all[i].key == chosen && s.mission.day.open
+                    light(mut c, s, all[i], xs[i], y, on, open)
+                }
+            }
+            v.decorative()
+            if open > 0.02 { said(s, mut v, w, y, open) }
+            v.col("felt", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: FELT_HIGH - felt } }) { mut v =>
+                v.rect("hit", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fill, h: .Fill })
+                v.on_input { move e => match e.kind {
+                    .Move => .Send(msg(.Over { x: e.x }))
+                    .Leave => .Send(msg(.Off))
+                    .Down { button: .Left, .. } => .Send(msg(.Press { x: e.x }))
+                    .Wheel { dx, dy, precise, gliding } => .Send(.Mission(.Stage(.Wheel { dx, dy, precise, gliding })))
+                    _ => .Pass
+                } }
+            }
+        }
+    }
+}
+
+fn seen(s: zlo.State, l: Light) -> f32 { if is_here(s, l) { 1.0 } else { 0.28 } }
+
+/// What colour a light has, and how large it is at rest.
+fn colour(s: zlo.State, l: Light) -> (ui.Color, f32) {
+    let p = s.l.p
+    let (ink, r): (ui.Color, f32) = match l.kind {
+        .New => (p.text, 2.6)
+        .Asks => (zlo.mission.optics.orange(p), 2.8)
+        .Broken => (zlo.mission.optics.crimson(p), 2.6)
+        .Read | .Date => {
+            let (hue, much) = zlo.mission.optics.profile_hue(zlo.mission.profile_name(s, l.profile_id) ?? "")
+            (zlo.kit.mix(zlo.mission.optics.tint(hue, much), p.text, if p.light { 0.0 } else { 0.12 }), 2.1)
+        }
+        .Runs => (p.text, 0.0)
+    }
+    (zlo.kit.tint(p.bg, ink, seen(s, l)), r)
+}
+
+/// What is new or waits has a little light round it.
+fn glow(mut c: ui.canvas.Ctx, s: zlo.State, l: Light, x: f32, y: f32, open: f32) {
+    if !(l.kind is .New | .Asks | .Broken) { return }
+    let (ink, r) = colour(s, l)
+    dot(mut c, x, y, r * 2.2 * (1.0 + 0.35 * open), zlo.kit.tint(s.l.p.bg, ink, 0.12))
+}
+
+/// One light. What was read is its planet's colour, what is new shines, a day to keep is a ring, a routine a stroke.
+fn light(mut c: ui.canvas.Ctx, s: zlo.State, l: Light, x: f32, y: f32, on: bool, open: f32) {
+    let p = s.l.p
+    let (ink, r) = colour(s, l)
+    let grown = 1.0 + 0.35 * open + if on { 0.45 } else { 0.0 }
+    match l.kind {
+        .Runs => c.line(pt(x, y - 2.5 * grown), pt(x, y + 2.5 * grown), ui.canvas.StrokeStyle { width: 1.0, ink: zlo.kit.tint(p.bg, p.text, if on { 0.8 } else { 0.34 * seen(s, l) }) })
+        .Date => {
+            dot(mut c, x, y, 3.2 * grown, ink)
+            dot(mut c, x, y, 1.8 * grown, p.bg)
+        }
+        _ => dot(mut c, x, y, r * grown, ink)
+    }
+    if on { c.line(pt(x, y - 9.0 - 7.0 * open), pt(x, y - 9.0), ui.canvas.StrokeStyle { width: 1.0, ink: zlo.kit.tint(p.bg, p.text, 0.45), caps: ui.CAP_ROUND }) }
+}
+
+fn dot(mut c: ui.canvas.Ctx, x: f32, y: f32, r: f32, ink: ui.Color) { c.line(pt(x - 0.01, y), pt(x + 0.01, y), ui.canvas.StrokeStyle { width: 2.0 * r, ink, caps: ui.CAP_ROUND }) }
+
+/// The hours and days, under the risen line: the nearest to now first, each where it has room.
+fn said(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, y: f32, open: f32) {
+    let t = zlo.mission.optics.small(s.l.p).tint(zlo.kit.tint(s.l.p.bg, s.l.p.faint, std.f32.min(open, 1.0)))
+    let taken: Vec<(f32, f32)> = []
+    for m in marks(s) {
+        let x = along(m.at - s.wall_ms, w)
+        let half = (std.f32.ceil(v.measure_text(m.says, s.l.font(t))) + 1.0) * 0.5
+        let (from, to) = (x - half, x + half)
+        if from < 8.0 || to > w - 8.0 || taken.any({ k => from < k.1 + 14.0 && to > k.0 - 14.0 }) { continue }
+        taken.push((from, to))
+        v.col("m${m.says}", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: from, top: y + 9.0 } }) { mut v => zlo.kit.line(mut v, s.l, "t", m.says, if m.at == s.wall_ms { t.tint(lamplight(s.l.p, 0.8 * open)) } else { t }) }
+        v.decorative()
+    }
+}

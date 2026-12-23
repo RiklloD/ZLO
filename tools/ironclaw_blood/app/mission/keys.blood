@@ -41,6 +41,7 @@ pub fn groups() -> Vec<Group> {
             line([nova], "The talk with Nova")
             line([first, "–", "5"], "The left column's places")
             line([column], "The left column")
+            line(["T"], "The day, from light to light")
             line([history], "What was done before")
             line(["?"], "These keys")
         ] }

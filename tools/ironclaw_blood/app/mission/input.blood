@@ -10,6 +10,7 @@
 ///   take the answer with that number while Nova asks, the result with that number while many are told as one,
 ///   and what could follow a result with that number; else they go to a planet. `Enter` takes the
 ///   recommended answer of a decision the person walked to, where the rules allow one (`queue.enter`).
+/// - `t` brings up the day (`day`): `Left` and `Right` go from light to light on it, `Enter` goes there.
 /// - `r` reads the next result, `e` settles the open (or selected) read project, `l` opens the planet's
 ///   history, `mod+z` takes back what was done last, `mod+n` opens Nova.
 /// - `?` lays all of these over the garden (`keys`).
@@ -98,6 +99,16 @@ pub fn key(mut s: zlo.State, k: ui.KeyIn, mods: ui.Mods) -> bool {
         s.mission.keys = false
         if k is .Escape | .Enter { return true }
     }
+    if zlo.mission.day.told_of(s) {
+        let took = match k {
+            .Left => zlo.mission.day.step(mut s, false)
+            .Right => zlo.mission.day.step(mut s, true)
+            .Enter => zlo.mission.day.enter(mut s)
+            .Escape => zlo.mission.day.back(mut s)
+            _ => false
+        }
+        if took { return true }
+    }
     if zlo.mission.round.hears(s) {
         let took = match k {
             .Left => zlo.mission.round.step(mut s, false)
@@ -155,6 +166,7 @@ pub fn typed(mut s: zlo.State, t: str) -> bool {
             return true
         }
         "r" => return zlo.mission.rest.read_next(mut s)
+        "t" => return zlo.mission.day.toggle(mut s)
         "e" => if settle_target(s) is .Some(id) { zlo.mission.settling.settle(mut s, id); return true }
         "l" => if s.mission.focus is .Some(_) && !zlo.mission.sheet.shown(s) { let at = s.mission.focus.clone(); zlo.mission.ledger.open(mut s, at); return true }
         _ => {}

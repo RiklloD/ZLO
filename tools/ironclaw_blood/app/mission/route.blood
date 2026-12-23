@@ -67,6 +67,7 @@ pub struct Part {
     pub herald: zlo.mission.herald.Part = zlo.mission.herald.Part {}
     pub held: zlo.mission.held.Part = zlo.mission.held.Part {}
     pub rest: zlo.mission.rest.Part = zlo.mission.rest.Part {}
+    pub day: zlo.mission.day.Part = zlo.mission.day.Part {}
     pub afar: zlo.mission.afar.Part = zlo.mission.afar.Part {}
     pub setup: zlo.mission.setup.Part = zlo.mission.setup.Part {}
     pub pane: zlo.mission.pane.Part = zlo.mission.pane.Part {}
@@ -120,6 +121,7 @@ pub enum Msg {
     Herald(zlo.mission.herald.Msg)
     Held(zlo.mission.held.Msg)
     Rest(zlo.mission.rest.Msg)
+    Day(zlo.mission.day.Msg)
     Made(zlo.mission.made.Msg)
     Changes(zlo.mission.changes.Msg)
     Setup(zlo.mission.setup.Msg)
@@ -190,6 +192,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Herald(m) => zlo.mission.herald.on(mut s, move m)
         .Held(m) => zlo.mission.held.on(mut s, move m)
         .Rest(m) => zlo.mission.rest.on(mut s, move m)
+        .Day(m) => zlo.mission.day.on(mut s, move m)
         .Made(m) => zlo.mission.made.on(mut s, move m)
         .Changes(m) => zlo.mission.changes.on(mut s, move m)
         .Setup(m) => zlo.mission.setup.on(mut s, move m)

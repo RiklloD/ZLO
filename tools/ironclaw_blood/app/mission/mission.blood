@@ -420,8 +420,8 @@ pub fn poll(mut s: zlo.State) -> bool {
         if !zlo.mission.settling.settle_due(mut s, id) { break }
         changed = true
     }
-    // The times under the names of what works, while they can be read.
-    if lively(s) && (s.mission.focus is .Some(_) || zlo.mission.desk.appears(s)) {
+    // The times under the names of what works, while they can be read, and the day's line, which moves with them.
+    if lively(s) && (s.mission.focus is .Some(_) || zlo.mission.desk.appears(s) || zlo.mission.day.shows(s)) {
         let minute = now / 60_000
         if minute != s.mission.minute { s.mission.minute = minute; zlo.mission.desk.minute(mut s); changed = true }
         let turn = (minute + 1) * 60_000

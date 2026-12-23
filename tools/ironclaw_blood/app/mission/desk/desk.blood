@@ -209,14 +209,16 @@ pub fn rest(mut s: zlo.State) -> bool {
 pub fn poll(mut s: zlo.State) -> bool {
     if s.fixture { return false }
     let ready = s.conn is .Ready
+    let anew = false
     if ready && s.page is .Mission {
-        // A quiet garden says what runs next, whatever the column shows.
+        // A quiet garden says what runs next, and the day has a week behind it, whatever the column shows.
         let there: u64 = 0
         for p in s.inbox.peers { if p.conn is .Ready { there += 1 } }
         let known = Known { computer: s.link.computer.clone(), there }
         if s.mission.desk.known != .Some(known.clone()) {
             s.mission.desk.known = .Some(known)
             zlo.mission.desk.routines.load(mut s)
+            anew = true
         }
     }
     let seen: Option<Seen> = if ready && appears(s) { .Some(Seen { place: place(s), over: s.mission.desk.over, computer: s.link.computer.clone() }) } else { .None }
@@ -225,7 +227,10 @@ pub fn poll(mut s: zlo.State) -> bool {
         s.mission.desk.seen = seen
         if s.mission.desk.browser.page is .Some(_) { s.later("page-settles", zlo.mac.page.SETTLE_MS + 20, .Wake) }
         load(mut s)
+        // What came lately was just read with its place.
+        if is_on(s, .Activity) { anew = false }
     } else { zlo.mission.desk.bell.follow(mut s) }
+    if anew { zlo.mission.desk.lately.load(mut s) }
     zlo.mission.desk.computers.ensure_poll(mut s)
     false
 }
@@ -253,7 +258,7 @@ pub fn minute(mut s: zlo.State) { if is_on(s, .Routines) && zlo.mission.desk.rou
 pub fn went_on(mut s: zlo.State) {
     if s.fixture { return }
     if zlo.mission.desk.routines.due(s) { zlo.mission.desk.routines.load(mut s) }
-    if is_on(s, .Activity) && zlo.mission.desk.lately.is_old(s) { zlo.mission.desk.lately.load(mut s) }
+    if zlo.mission.desk.lately.is_old(s) { zlo.mission.desk.lately.load(mut s) }
 }
 
 /// What runs by itself next, and when, in the week to come: for a quiet garden.
