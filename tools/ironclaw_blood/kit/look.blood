@@ -16,8 +16,13 @@ pub const SANS_OBLIQUE: u8 = 24
 /// The regular cut with lines 1.5 times its size apart: wrapped descriptions in settings rows.
 pub const SANS_LOOSE: u8 = 25
 
+/// The semibold cut with its letters closer, for large type: 2.2% of the size for a title (25 points),
+/// 1.4% for a lead (18).
+pub const SANS_TITLE: u8 = 26
+pub const SANS_LEAD: u8 = 27
+
 /// The faces the app brings, as files under its assets folder.
-pub const FACES: [(u8, str); 10] = [
+pub const FACES: [(u8, str); 12] = [
     (SANS, "fonts/HostGrotesk-Regular.ttf"),
     (SANS_MEDIUM, "fonts/HostGrotesk-Medium.ttf"),
     (SANS_SEMIBOLD, "fonts/HostGrotesk-SemiBold.ttf"),
@@ -28,6 +33,8 @@ pub const FACES: [(u8, str); 10] = [
     (ICONS, "fonts/ZLOIcons.ttf"),
     (SANS_OBLIQUE, "fonts/HostGrotesk-Oblique.ttf"),
     (SANS_LOOSE, "fonts/HostGrotesk-Loose.ttf"),
+    (SANS_TITLE, "fonts/HostGrotesk-Title.ttf"),
+    (SANS_LEAD, "fonts/HostGrotesk-Lead.ttf"),
 ]
 
 /// Small text and body text of the interface, at the 16 point base.

@@ -247,7 +247,7 @@ pub fn over(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let .Some(x) = s.mission.pictures.open else { return }
     let p = s.l.p
     let file = x.files[x.at]
-    let shade = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(zlo.kit.BLACK.with_alpha(if p.light { 0.55 } else { 0.72 })), fade_enter: !s.l.reduced, clip_children: true })
+    let shade = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(zlo.kit.BLACK.with_alpha(if p.light { 0.83 } else { 0.94 })), fade_enter: !s.l.reduced, clip_children: true })
     v.stack("viewer", ui.Box { style: shade, w: .Fill, h: .Fill }) { mut v =>
         let clear = ui.Color.clear()
         v.button_box("out", "Close", .Fill, .Fill, v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), radius: 0.0, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() }), msg(.Close))

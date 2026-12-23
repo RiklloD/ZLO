@@ -527,7 +527,7 @@ pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
     let all = lines(s)
     let keys = [x.key() for x in all]
     s.mission.talk.feed.sync(keys)
-    if zlo.kit.find_described(scene, LIST) is .Some(at) { if s.mission.talk.feed.measure(scene, at.child("rows")) { changed = true } }
+    if zlo.kit.find_named(scene, LIST) is .Some(at) { if s.mission.talk.feed.measure(scene, at.child("rows")) { changed = true } }
     if s.mission.talk.held { return changed }
     let asked: Option<u64> = .None
     for i in 0..all.len() { if all[i] is .Said { .. } { asked = .Some(i) } }

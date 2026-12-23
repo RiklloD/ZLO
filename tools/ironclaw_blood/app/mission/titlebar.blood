@@ -12,6 +12,7 @@ fn dim(light: bool, a: f32) -> f32 { if light { a } else { 1.0 - std.f32.pow(1.0
 /// Where on the way down the ground lets go, and how much of it is left there.
 const STOPS: [(f32, f32); 6] = [(0.0, 0.86), (0.42, 0.68), (0.56, 0.516), (0.70, 0.352), (0.85, 0.176), (1.0, 0.0)]
 
+/// The deepened ground, under everything that lies over the garden.
 fn ground(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let p = s.l.p
     let ink = if p.light { p.bg } else { ui.Color { r: p.bg.r * 0.6, g: p.bg.g * 0.6, b: p.bg.b * 0.6, a: 1.0 } }
@@ -129,7 +130,6 @@ fn actions(s: zlo.State, mut v: ui.View<zlo.Msg>) {
 /// left bare moves the window.
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
     let left = std.f32.max(12.0, zlo.frame.PAST_CLUSTER - 4.0 - (s.window.w - w))
-    ground(s, mut v)
     v.row("mc-band", ui.Box { w: .Fill, h: .Fixed { pt: zlo.frame.BAND }, gap: 16.0, align: .Center, pad: ui.Insets { left, right: 12.0 } }) { mut v =>
         crumbs(s, mut v)
         sections(s, mut v)

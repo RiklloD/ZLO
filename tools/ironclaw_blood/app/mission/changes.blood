@@ -293,7 +293,7 @@ pub fn acts(s: zlo.State, r: zlo.mission.reader.Reading, c: zlo.client.mission.C
 pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
     let open = if s.mission.reader.open is .Some(r) { r.page is .Change { .. } } else { false }
     if !open { return false }
-    let .Some(at) = zlo.kit.find_described(scene, DIFF) else { return false }
+    let .Some(at) = zlo.kit.find_named(scene, DIFF) else { return false }
     let changed = false
     zlo.mission.reader.with_diff(mut s) { mut d => changed = d.feed.measure(scene, at.child("mc-change-diff").child("body").child("rows")) }
     changed

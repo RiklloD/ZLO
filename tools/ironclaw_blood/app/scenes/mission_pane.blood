@@ -155,6 +155,9 @@ fn result(mut s: zlo.State) {
     let tasks = [zlo.client.transcript.TaskView { task_id: "t$n", title: ["Outline", "Related work", "Figures"][n].clone(), status: .Known(.Completed), child_thread_id: .None, summary: .None, error: .None, parent_run_id: .Some("run-0"), progress: .None } for n in 0..3u64]
     let _ = s.chat.talks[i].t.set_tasks(move tasks)
     zlo.chat.refold(mut s, i)
+    // It came in while its sheet was open: nobody has moved since, so it is still new.
+    zlo.mission.set_map(mut s, zlo.scenes.data.day())
+    s.mission.rig.still()
 }
 
 /// Changes the chapter on the map.
@@ -308,7 +311,7 @@ fn no_account(mut s: zlo.State) {
     all.push(asked("What is waiting on me right now?"))
     talking(mut s, zlo.scenes.data.day(), all, false)
     if zlo.chat.find(s, NOVA) is .Some(i) {
-        status(mut s, i, "run-2", "failed", ",\"failure\":{\"category\":\"model_not_configured\",\"summary\":\"No AI account that can run this is signed in.\"}")
+        status(mut s, i, "run-2", "failed", ",\"failure\":{\"category\":\"model_not_configured\",\"summary\":\"This thread has no model yet. Pick one, or set one for the profile, and try again. If there is none to pick, add a provider in Settings.\"}")
         zlo.chat.refold(mut s, i)
     }
 }
@@ -480,6 +483,7 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
         "mission-rest-broken" => { with(mut s, stopped()); zlo.mission.focus_profile(mut s, "zlo"); s.mission.rig.still() }
         "mission-rest-point" => { with(mut s, calm()); s.mission.hover = .Some(.Profile("zlo")) }
         "mission-rest-still" => with(mut s, still())
+        "mission-rest-next" => { with(mut s, still()); zlo.scenes.desk.routines(mut s) }
         "mission-rest-away" => { with(mut s, calm()); s.mission.rest.back = .Some([]) }
         "mission-rest-offline" => { with(mut s, calm()); s.mission.live.trouble = .Some("ZLO's engine isn't answering.") }
         "mission-rest-empty" => with(mut s, zlo.client.mission.MissionMap { revision: 1 })

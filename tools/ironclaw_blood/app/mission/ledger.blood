@@ -331,6 +331,8 @@ pub fn undone(mut s: zlo.State, thread: str, undone: bool) {
 
 /// How its list is found on screen, to read its heights back, and its search, to give it the keys.
 pub const LIST: str = "mission:history"
+/// Its rows fade over this much where the list goes on.
+priv const FADE: f32 = 28.0
 pub const SEARCH: str = "mission:search"
 
 /// After a turn: the list learns its rows' heights, and asks for older ones before the person
@@ -339,7 +341,7 @@ pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
     if s.mission.ledger.open is .None { return false }
     let changed = false
     let near = false
-    if zlo.kit.find_described(scene, LIST) is .Some(at) {
+    if zlo.kit.find_named(scene, LIST) is .Some(at) {
         with(mut s) { mut x =>
             changed = x.feed.measure(scene, at.child("rows"))
             near = !x.lines.is_empty() && x.more() && !x.loading() && x.feed.below() < NEAR_END
@@ -391,11 +393,24 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Ledger, w: f32, tall: f32)
                 else if x.query.text.trim().is_empty() { "Nothing is settled yet. Work you have finished and read is put away here." } else { "Nothing settled matches that." }
             v.col("none", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: g, top: 12.0, right: g } }) { mut v => let _ = zlo.kit.told(mut v, s.l, "t", said, zlo.mission.optics.reading(p).tint(p.muted), room) }
         } else {
-            v.col("mc-ledger-scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                zlo.kit.feed(mut v, "rows", x.feed) { mut v, i => if i < x.lines.len() { line(s, mut v, x, x.lines[i], w, on) } }
+            v.stack("mc-ledger-list", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.col("mc-ledger-scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    zlo.kit.feed(mut v, "rows", x.feed) { mut v, i => if i < x.lines.len() { line(s, mut v, x, x.lines[i], w, on) } }
+                }
+                v.describe(0, LIST)
+                v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(msg(.Scroll { dy })) } else { .Pass } }
+                // The rows fade where the list goes on.
+                if x.feed.thumb().0 > 0.0 {
+                    v.rect("over", ui.Box { style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: on, to: on.with_alpha(0.0), vertical: true }) }), w: .Fill, h: .Fixed { pt: FADE } })
+                    v.decorative()
+                }
+                if x.feed.below() > 1.0 {
+                    v.col("under", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+                        v.rect("shade", ui.Box { style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: on.with_alpha(0.0), to: on, vertical: true }) }), w: .Fill, h: .Fixed { pt: FADE } })
+                    }
+                    v.decorative()
+                }
             }
-            v.describe(0, LIST)
-            v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(msg(.Scroll { dy })) } else { .Pass } }
         }
     }
 }

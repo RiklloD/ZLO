@@ -238,12 +238,24 @@ pub fn described<M>(v: ui.View<M>, id: ui.Id) -> str {
 /// layout. (`describe` speaks of the node declared last, so a container is named by a plate in it.)
 pub fn find_described<M>(scene: ui.Scene<M>, words: str) -> Option<ui.Id> {
     let d = scene.slab.v.decl
+    let node = marked(scene, words)?
+    let above = d.parent[node].to_u64()
+    if above < scene.slab.shown.id.len() { .Some(scene.slab.shown.id[above]) } else { .None }
+}
+
+/// The node itself that `describe` gave the value `words` to: a list or a field by its holder.
+pub fn find_named<M>(scene: ui.Scene<M>, words: str) -> Option<ui.Id> {
+    let node = marked(scene, words)?
+    if node < scene.slab.shown.id.len() { .Some(scene.slab.shown.id[node]) } else { .None }
+}
+
+priv fn marked<M>(scene: ui.Scene<M>, words: str) -> Option<u64> {
+    let d = scene.slab.v.decl
     for m in d.marks {
         if m.value_len.to_u64() != words.len() { continue }
         let at = m.value_at.to_u64()
         if std.text.from_utf8_lossy(d.bytes[at..at + words.len()]) != words { continue }
-        let above = d.parent[m.node.to_u64()].to_u64()
-        return if above < scene.slab.shown.id.len() { .Some(scene.slab.shown.id[above]) } else { .None }
+        return .Some(m.node.to_u64())
     }
     .None
 }
