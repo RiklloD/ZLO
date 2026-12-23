@@ -45,6 +45,7 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
     s.link.label = "fedora"
     s.general.computer = "fedora"
     s.wall_ms = zlo.scenes.command.NOW
+    s.general.login = zlo.general.Login { on: true, installed: false, gdm: true, auto: false }
     let at_work = zlo.client.inbox.InboxRow { thread_id: "t-run", title: .Some("Fix the flaky tests"), profile_id: "work", state: .Known(.Inbox), status: .Some(.Known(.Working)), last_activity_at: zlo.scenes.command.NOW }
     s.inbox.rows = [at_work]
     // Where the button stands, for the card over it.

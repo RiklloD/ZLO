@@ -90,10 +90,11 @@ priv fn bubble(s: zlo.State, mut v: ui.View<zlo.Msg>, no: u64, parts: [Bit], chi
     // Four fifths of the reading width the person chose: all of a pane that is narrower than that.
     let most = std.f32.min(std.f32.clamp(s.prefs.conversation_width, 480.0, 1200.0) * 0.8, w)
     let laid = zlo.kit.lay(mut v, l, spans, std.f32.floor(most) - 32.0, line_h)
+    // Words that had to turn a line take all the width there is; else the box is as wide as they are.
     let fill = if p.light && zlo.kit.to_oklab(p.card).l >= zlo.kit.to_oklab(p.bg).l - 0.005 { zlo.kit.tint(p.bg, p.text, 0.05) } else { p.card }
     let st = v.style(ui.Style { bg: .Some(fill), border_w: 1.0, border: .Some(p.border.on(fill)), radius: 12.0 })
     let tints = r.take(mut v, v.scope_id().child("bubble").child("ink"), spans, laid, 16.0, 10.0)
-    v.stack("bubble", ui.Box { style: st, w: .Fixed { pt: std.f32.ceil(laid.w) + 32.0 }, h: .Fixed { pt: laid.height() + 20.0 } }) { mut v =>
+    v.stack("bubble", ui.Box { style: st, w: .Fixed { pt: if laid.wraps(spans) { std.f32.floor(most) } else { std.f32.ceil(laid.w) + 32.0 } }, h: .Fixed { pt: laid.height() + 20.0 } }) { mut v =>
         for f in laid.frags {
             let link = spans[f.span.to_u64()].link
             if link == 0 { continue }

@@ -1,0 +1,48 @@
+ui: a see-through picture between two pixels on Linux
+
+Pictures lie in their textures with straight alpha, and the linear sampler mixes the colours of its four texels as if
+all were as solid as each other. Drawn at another size than its own, a picture of faint light and dark specks then
+came out twice as strong and shone: ZLO's paper grain at one pixel a point. Where the sampler's answer is not solid
+the four texels are now read one by one and premultiplied before they are mixed. Solid pictures cost nothing more.
+
+macOS samples the same way; at two pixels a point ZLO's own pictures fall on whole texels there.
+
+diff --git a/pkg/ui/linux/shaders.wgsl.inc b/pkg/ui/linux/shaders.wgsl.inc
+--- a/pkg/ui/linux/shaders.wgsl.inc
++++ b/pkg/ui/linux/shaders.wgsl.inc
+@@ -827,6 +827,22 @@
+     return out;
+ }
+ 
++// The four texels the linear sampler mixes at `uv`, each premultiplied before it is.
++fn image_lit(uv: vec2<f32>) -> vec3<f32> {
++    let last = vec2<i32>(textureDimensions(image_tex)) - vec2<i32>(1);
++    let at = uv * vec2<f32>(textureDimensions(image_tex)) - vec2<f32>(0.5);
++    let lo = vec2<i32>(floor(at));
++    let f = at - floor(at);
++    var sum = vec3<f32>(0.0);
++    for (var i = 0; i < 4; i++) {
++        let o = vec2<i32>(i & 1, i >> 1u);
++        let t = textureLoad(image_tex, clamp(lo + o, vec2<i32>(0), last), 0);
++        let w = mix(vec2<f32>(1.0) - f, f, vec2<f32>(o));
++        sum += t.rgb * t.a * w.x * w.y;
++    }
++    return sum;
++}
++
+ // The texture holds straight-alpha sRGB texels the sampler reads back linear: premultiply, then tint.
+ @fragment
+ fn image_fs(in: ImageVOut) -> @location(0) vec4<f32> {
+@@ -841,7 +857,11 @@
+         discard;
+     }
+     let c = textureSampleLevel(image_tex, image_samp, in.uv, 0.0);
+-    let out_col = vec4<f32>(c.rgb * c.a, c.a) * f16x4(m.tint) * clip_cov;
++    var lit = c.rgb * c.a;
++    // Between see-through texels the sampler mixes their colours as if all were as solid as each other:
++    // a faint bright one beside a dark one then shines. Mixed here by how solid each is.
++    if (c.a < 0.999) { lit = image_lit(in.uv); }
++    let out_col = vec4<f32>(lit, c.a) * f16x4(m.tint) * clip_cov;
+     if (out_col.a <= 0.0005) { discard; }
+     return out_col;
+ }

@@ -45,6 +45,13 @@ pub struct Laid {
 
 pub fn Laid.height(l: Laid) -> f32 { l.lines.to_f32() * l.line_h }
 
+/// Whether a line had to be turned, beside the breaks that are in the words `l` was made of.
+pub fn Laid.wraps(l: Laid, spans: [Span]) -> bool {
+    let own: u64 = 1
+    for s in spans { for c in s.text.chars() { if c == '\n' { own += 1 } } }
+    l.lines.to_u64() > own
+}
+
 /// Room either side of inline code.
 priv const CODE_PAD: f32 = 3.5
 

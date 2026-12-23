@@ -315,10 +315,12 @@ fn tiles(s: zlo.State, mut v: ui.View<zlo.Msg>, stats: [zlo.client.visual.Stat],
             let used: f32 = 8.0 * (to - from - 1).to_f32()
             for i in from..to { used += wants[i] }
             let more = std.num.max<f32>(room - used, 0.0) / (to - from).to_f32()
+            // And are as tall as its tallest.
+            let tall = 24.0 + s.l.line_h(small(s)) + 2.0 + s.l.line_h(figure) + if stats[from..to].any({ x => x.delta.is_some() }) { 2.0 + s.l.line_h(small(s)) } else { 0.0 }
             v.row("line$from", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
                 for i in from..to {
                     let x = stats[i]
-                    v.col("stat$i", ui.Box { style: v.style(ui.Style { bg: .Some(p.hover.on(p.card)), radius: 8.0 }), w: .Fixed { pt: wants[i] + more }, h: .Hug, gap: 2.0, pad: ui.Insets.all(12.0) }) { mut v =>
+                    v.col("stat$i", ui.Box { style: v.style(ui.Style { bg: .Some(p.hover.on(p.card)), radius: 8.0 }), w: .Fixed { pt: wants[i] + more }, h: .Fixed { pt: tall }, gap: 2.0, pad: ui.Insets.all(12.0) }) { mut v =>
                         zlo.kit.line_fill(mut v, s.l, "label", x.label, small(s))
                         zlo.kit.line_fill(mut v, s.l, "value", x.value, figure)
                         if x.delta is .Some(d) { zlo.kit.line_fill(mut v, s.l, "delta", d, small(s).tint(if x.delta_good() is .Some(good) { if good { p.success } else { p.danger } } else { p.muted })) }

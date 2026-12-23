@@ -50,6 +50,10 @@ pub fn neutral(p: Palette, on: ui.Color, lit: f32, radius: f32) -> ui.Style {
 }
 
 /// The primary plate: the text colour, flat. The accent marks state, not actions.
+/// The light on the dark plate of a light theme's first button, from above. A dark theme's plate is
+/// pale already: nothing would show.
+pub fn sheen(p: Palette) -> Option<ui.Gradient> { if p.light { .Some(ui.Gradient { from: tint(p.text, WHITE, 0.2), to: p.text, vertical: true }) } else { .None } }
+
 pub fn primary(p: Palette, radius: f32) -> ui.Style {
     let over = if p.light { WHITE } else { BLACK }
     ui.Style {

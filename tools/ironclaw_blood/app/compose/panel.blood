@@ -55,7 +55,7 @@ priv fn row_face(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box, q: z
         let spans = [zlo.kit.Span { text: words, pt, ink: p.muted }]
         let laid = zlo.kit.lay(mut v, l, spans, w * 0.8 - 32.0, l.rem(17.5))
         let tall = std.num.min<f32>(laid.height(), l.rem(17.5) * 4.0)
-        let (bw, bh) = (std.f32.ceil(laid.w) + 32.0, tall + 20.0)
+        let (bw, bh) = (if laid.wraps(spans) { std.f32.floor(w * 0.8) } else { std.f32.ceil(laid.w) + 32.0 }, tall + 20.0)
         v.stack("bubble", ui.Box.fixed(bw, bh)) { mut v =>
             zlo.kit.dashed(mut v, "edge", bw, bh, zlo.compose.card.RADIUS, 4.0, 3.0, (if editing { p.muted } else { p.border_strong.on(p.bg) }))
             v.col("words", ui.Box { style: v.style(ui.Style { clip_children: true }), w: .Fill, h: .Fixed { pt: tall + 10.0 } }) { mut v => laid.paint(mut v, spans, p.layer(2), [], 16.0, 10.0) }
