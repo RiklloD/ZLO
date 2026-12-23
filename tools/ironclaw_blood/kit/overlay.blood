@@ -47,7 +47,7 @@ pub fn list_fill(p: Palette) -> ui.Color { tint(p.surface, p.text, 0.009) }
 /// The list of a select, as `popover` lays a menu.
 @inline
 pub fn listbox<M: std.Clone>(mut v: ui.View<M>, l: Look, key: str, spot: Spot, move close: M, body: |mut ui.View<M>| -> ()) {
-    hugged(mut v, l, key, spot, ui.Style { bg: .Some(list_fill(l.p)), border: .Some(l.p.layer(2)), shadow_blur: 16.0, shadow_dy: 4.0, shadow_alpha: 0.2, ..floating(l.p, 7.0) }, move close) { mut v => body(mut v) }
+    hugged(mut v, l, key, spot, ui.Style { bg: .Some(l.p.sheet(list_fill(l.p))), border: .Some(l.p.layer(2)), shadow_blur: 16.0, shadow_dy: 4.0, shadow_alpha: 0.2, ..floating(l.p, 7.0) }, move close) { mut v => body(mut v) }
 }
 
 /// A sheet at `spot` over a clear layer that closes it. The sheet hugs its content up to the
@@ -65,7 +65,7 @@ priv fn hugged<M: std.Clone>(mut v: ui.View<M>, l: Look, key: str, spot: Spot, p
         v.on_click(move close)
         v.decorative()
         v.col("frame", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: spot.x, top: spot.y } }) { mut v =>
-            let st = v.style(ui.Style { overlay: true, blocks_input: true, fade_enter: !l.reduced, enter_dy: if l.reduced { 0.0 } else { -6.0 }, clip_children: true, ..plate })
+            let st = v.style(ui.Style { overlay: true, blocks_input: true, fade_enter: !l.reduced, enter_dy: if l.reduced { 0.0 } else { -6.0 }, transition: l.popping(), clip_children: true, ..plate })
             v.col("sheet", ui.Box { style: st, w: .Fixed { pt: spot.w }, h: .Hug, max_h: spot.h }) { mut v => body(mut v) }
         }
     }
@@ -81,7 +81,7 @@ pub fn sheet<M: std.Clone>(mut v: ui.View<M>, l: Look, key: str, spot: Spot, pla
         v.on_click(move close)
         v.decorative()
         v.col("frame", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: spot.x, top: spot.y } }) { mut v =>
-            let st = v.style(ui.Style { overlay: true, blocks_input: true, fade_enter: !l.reduced, enter_dy: if l.reduced { 0.0 } else { 6.0 }, clip_children: true, ..plate })
+            let st = v.style(ui.Style { overlay: true, blocks_input: true, fade_enter: !l.reduced, enter_dy: if l.reduced { 0.0 } else { 6.0 }, transition: l.popping(), clip_children: true, ..plate })
             v.col("sheet", ui.Box { style: st, w: .Fixed { pt: spot.w }, h: .Fixed { pt: spot.h } }) { mut v => body(mut v) }
         }
     }
@@ -179,10 +179,13 @@ pub fn menu_items<M>(mut v: ui.View<M>, l: Look, items: [Item], lit: Option<u64>
     }
 }
 
+/// What a dialog lies on: a step above the page, for its controls.
+pub fn dialog_fill(p: Palette) -> ui.Color { p.layer(1) }
+
 /// A dialog in the middle of the window, over a dimmed page.
 @inline
 pub fn dialog<M: std.Clone>(mut v: ui.View<M>, l: Look, key: str, w: f32, move close: M, body: |mut ui.View<M>| -> ()) {
-    let shade = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(BLACK.with_alpha(if l.p.light { 0.25 } else { 0.5 })), fade_enter: !l.reduced })
+    let shade = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(BLACK.with_alpha(if l.p.light { 0.5 } else { 0.45 })), fade_enter: !l.reduced })
     v.stack(key, ui.Box { style: shade, w: .Fill, h: .Fill }) { mut v =>
         v.key(.Escape, ui.Mods {}, close.clone())
         let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
@@ -191,8 +194,8 @@ pub fn dialog<M: std.Clone>(mut v: ui.View<M>, l: Look, key: str, w: f32, move c
         v.decorative()
         v.col("mid", ui.Box { w: .Fill, h: .Fill, justify: .Center, pad: ui.Insets.all(24.0) }) { mut v =>
             v.row("line", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
-                let st = v.style(ui.Style { overlay: true, blocks_input: true, ..floating(l.p, PANEL_RADIUS) })
-                v.col("sheet", ui.Box { style: st, w: .Fixed { pt: w }, h: .Hug, gap: 12.0, pad: ui.Insets.all(18.0) }) { mut v => body(mut v) }
+                let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(dialog_fill(l.p)), ..floating(l.p, 8.0) })
+                v.col("sheet", ui.Box { style: st, w: .Fixed { pt: w }, h: .Hug, gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v => body(mut v) }
             }
         }
     }

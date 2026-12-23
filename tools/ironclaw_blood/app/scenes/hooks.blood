@@ -5,6 +5,7 @@ namespace zlo.scenes.hooks
 pub fn set(mut s: zlo.State, name: str) -> bool {
     if name != "hooks" { return false }
     s.page = .Hooks
+    s.general.computer = "fedora"
     s.hooks.catalog = .Some(zlo.client.memory.HookCatalog {
         framework_enabled: true, third_party_enabled: false, toggle_supported: false
         hooks: [

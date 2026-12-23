@@ -59,7 +59,7 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs
     s.places = zlo.places.read()
     s.link.label = if s.places.host.is_empty() { "This computer" } else { s.places.host.clone() }
     zlo.mission.start(mut s)
-    s.compose.home = s.places.user.clone()
+    s.compose.home = s.chat.known.home.clone()
     if !dir.is_empty() { s.compose.store = zlo.compose.drafts.load(dir) }
     if !thread.is_empty() { zlo.chat.open(mut s, thread); zlo.compose.open(mut s, thread) }
     let code = zlo.app.run(mut s, assets, shot)?

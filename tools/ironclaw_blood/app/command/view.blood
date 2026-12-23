@@ -31,7 +31,7 @@ pub fn layer(s: zlo.State, mut v: ui.View<zlo.Msg>) {
         v.on_click(.Command(.Close))
         v.decorative()
         v.row("at", ui.Box { w: .Fill, h: .Hug, justify: .Center, pad: ui.Insets { top: TOP } }) { mut v =>
-            let plate = v.style(ui.Style { overlay: true, blocks_input: true, clip_children: true, fade_enter: !l.reduced, enter_dy: if l.reduced { 0.0 } else { 8.0 }, bg: .Some(p.card), border: .Some(p.wash(p.bg, 0.19, 0.14)), ..zlo.kit.floating(p, zlo.kit.PANEL_RADIUS) })
+            let plate = v.style(ui.Style { overlay: true, blocks_input: true, clip_children: true, fade_enter: !l.reduced, enter_dy: if l.reduced { 0.0 } else { 8.0 }, bg: .Some(p.sheet(p.card)), border: .Some(p.wash(p.bg, 0.19, 0.14)), ..zlo.kit.floating(p, zlo.kit.PANEL_RADIUS) })
             v.col("sheet", ui.Box { style: plate, w: .Fixed { pt: W }, h: .Hug }) { mut v =>
                 v.row("top", ui.Box { h: .Fixed { pt: 52.0 }, gap: 12.0, align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
                     zlo.kit.icon(mut v, "i", zlo.kit.glyphs.SEARCH, 16.0, p.muted)

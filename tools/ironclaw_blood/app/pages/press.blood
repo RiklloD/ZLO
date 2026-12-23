@@ -1,0 +1,29 @@
+/// Push buttons in a line that wraps, and how wide one is: the pages' lists of models, profiles
+/// and engines.
+namespace zlo.pages.press
+
+/// How wide `zlo.pages.button` draws `b`.
+pub fn width(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, b: zlo.pages.Press) -> f32 {
+    let t = l.xs().sized(if b.small { 11.0 } else { 13.0 })
+    let lead: f32 = if b.icon.is_empty() { 0.0 } else { (if b.small { 14.0 } else { 16.0 }) + 6.0 }
+    std.f32.ceil(v.measure_text(b.label, l.font(if b.look is .Quiet { t } else { t.medium() }))) + (if b.small { 20.0 } else { 24.0 }) + lead
+}
+
+/// How wide `zlo.pages.tag` draws `words`.
+pub fn tag_width(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, words: str) -> f32 { std.f32.ceil(v.measure_text(words, l.font(l.xs().medium()))) + 12.0 }
+
+/// `all` in lines no wider than `room`, `gap` apart; `press` answers the `i`th.
+pub fn line(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, all: [zlo.pages.Press], room: f32, gap: f32, press: |u64| -> zlo.Msg) {
+    let widths: Vec<f32> = []
+    for b in all { widths.push(width(mut v, l, b)) }
+    let lines = zlo.kit.plain.wrap(widths, room, gap)
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap }) { mut v =>
+        for n in 0..lines.len() {
+            let (from, to) = lines[n]
+            v.row("l$n", ui.Box { w: .Fill, h: .Hug, gap, align: .Center }) { mut v => for i in from..to { zlo.pages.button(mut v, l, "b$i", all[i], press(i)) } }
+        }
+    }
+}
+
+/// One of a list to pick from, on `under`.
+pub fn choice(label: str, on: bool, under: ui.Color) -> zlo.pages.Press { zlo.pages.Press { label: label.clone(), look: if on { .Secondary } else { .Quiet }, on: .Some(under) } }

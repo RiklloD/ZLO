@@ -2,8 +2,6 @@
 /// sits and reads exactly as one; only while a digit moves is it drawn digit by digit.
 namespace zlo.kit
 
-priv const ROLL: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.3, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.3, bounce: 0.0 } }
-
 /// `text` in type `t`. `key` keeps the last digits, so it must stay the same while the value changes.
 pub fn rolling<M>(mut v: ui.View<M>, l: Look, key: str, text: str, t: Type) {
     let n = text.len()
@@ -14,7 +12,7 @@ pub fn rolling<M>(mut v: ui.View<M>, l: Look, key: str, text: str, t: Type) {
         let b = text.byte(i)
         if b < '0' || b > '9' { at.push(0.0); continue }
         let digit = (b - '0').to_f32()
-        let x = if l.reduced { digit } else { v.spring("$key-${n - i}", digit, ROLL) }
+        let x = if l.reduced { digit } else { v.spring("$key-${n - i}", digit, l.roll()) }
         if (x - digit).abs() > 0.004 { moving = true }
         at.push(x)
     }

@@ -1,0 +1,36 @@
+namespace zlo.skills
+
+fn info(name: str, kind: zlo.client.settings.RebornSkillSourceKind) -> zlo.client.settings.RebornSkillInfo {
+    zlo.client.settings.RebornSkillInfo { name: name.clone(), description: "", version: "", trust: .Known(.Trusted), source: .Known(kind), source_kind: .Known(kind) }
+}
+
+/// The person's own skills lead the page, not the twenty built-in ones.
+test "the persons own skills come first" {
+    let all = [info("commit", .System), info("release-notes", .User), info("rust-review", .Installed)]
+    let (own, built_in) = own_first(all)
+    assert own == [1, 2]
+    assert built_in == [0]
+}
+
+fn listed(pin: Option<zlo.client.skill_listing.RebornSkillListingState>, listing: zlo.client.skill_listing.RebornSkillListingState, uses: u64, sources: Vec<str>) -> zlo.client.skill_listing.RebornSkillListingEntry {
+    zlo.client.skill_listing.RebornSkillListingEntry { name: "x", uses, listing, pin, sources: sources.clone() }
+}
+
+test "a pinned skill reads as pinned from its pin alone" {
+    let pinned = listed(.Some(.NameOnly), .NameOnly, 0, ["harness"])
+    assert zlo.skills.listing.picked(pinned) == 2
+    assert zlo.skills.listing.summary(pinned) == "Name only · pinned · never used · in ZLO"
+    assert zlo.skills.listing.summary(listed(.None, .Full, 14, ["harness", "cli:claude-cli"])) == "Full · auto · 14 uses · in ZLO, claude-cli"
+    assert zlo.skills.listing.summary(listed(.None, .Off, 1, [])) == "Off · auto · 1 use"
+}
+
+test "a search puts the catalog first and says when there is none" {
+    let r = zlo.client.settings.RebornSkillSearchResponse {
+        catalog: [zlo.client.Json { text: "{\"name\":\"a\",\"description\":\"one\"}" }, zlo.client.Json { text: "{\"title\":\"no name\"}" }]
+        installed: [info("a", .User), info("b", .User)], registry_url: "https://x"
+    }
+    assert hits_of(r) is .Ok(hits) && hits.len() == 2 && hits[0].description == "one" && hits[1].name == "b"
+    assert hits_of(zlo.client.settings.RebornSkillSearchResponse {}) is .Err(why) && why == "No installed skill matches. No online skill catalog is connected."
+    assert hits_of(zlo.client.settings.RebornSkillSearchResponse { catalog_error: .Some("down") }) is .Err(why) && why == "down"
+    assert hits_of(zlo.client.settings.RebornSkillSearchResponse { registry_url: "https://x" }) is .Ok(hits) && hits.is_empty()
+}

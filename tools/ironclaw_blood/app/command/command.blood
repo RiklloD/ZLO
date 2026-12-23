@@ -34,6 +34,7 @@ pub enum Cmd {
     Scheme { value: str }
     StatusBar
     ToggleScheme
+    Tune
     Keys
     Browser
 }
@@ -47,7 +48,7 @@ pub fn Cmd.key(c: Cmd) -> str {
         .Page { page } => "page:$page"
         .Setting { page, name } => "setting:$page:$name"
         .Scheme { value } => "scheme:$value"
-        .StatusBar => "status-bar", .ToggleScheme => "toggle-scheme", .Keys => "keys", .Browser => "browser"
+        .StatusBar => "status-bar", .ToggleScheme => "toggle-scheme", .Tune => "tune", .Keys => "keys", .Browser => "browser"
     }
 }
 
@@ -147,6 +148,7 @@ priv fn pick(mut s: zlo.State, move cmd: Cmd) {
         }
         .StatusBar => zlo.frame.on(mut s, .ToggleStatusBar)
         .ToggleScheme => zlo.frame.on(mut s, .ToggleScheme)
+        .Tune => zlo.tune.on(mut s, .Toggle)
         .Keys => zlo.mission.show_keys(mut s)
         .Browser => if !s.link.url.is_empty() { s.acts.push(.OpenUrl { url: s.link.url.clone() }) }
     }
@@ -181,6 +183,7 @@ fn entries(s: zlo.State) -> Vec<Entry> {
     }
     out.push(entry(.StatusBar, zlo.kit.glyphs.PANEL_BOTTOM, "Toggle status bar", zlo.client.os_words.mac_or("⇧⌘S", "Ctrl+Shift+S")))
     out.push(entry(.ToggleScheme, zlo.kit.glyphs.PALETTE, "Toggle light and dark", zlo.client.os_words.mac_or("⇧⌘Y", "Ctrl+Shift+Y")))
+    out.push(entry(.Tune, zlo.kit.glyphs.SLIDERS_HORIZONTAL, "Tune motion", zlo.client.os_words.mac_or("⌃⌥⌘K", "Ctrl+Alt+Shift+K")))
     out.push(entry(.Keys, zlo.kit.glyphs.KEYBOARD, "Show every key of Mission Control", "?"))
     out.push(entry(.Browser, zlo.kit.glyphs.GLOBE, "Open the web UI in the browser", "Action"))
     out

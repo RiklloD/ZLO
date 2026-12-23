@@ -46,7 +46,7 @@ repository root, then the Rust file you are porting, whole.
 ./bootstrap.sh                         # vendor/ for the pinned compiler (--install installs that too)
 export PATH="$HOME/.local/blood:$PATH"
 blood test client -k "words in names"  # a package's tests, or a file's
-blood check && blood lint              # before a commit
+./check.sh app kit                    # before a commit: check, lint, tests (all parts without names)
 blood build zlo.main -o build/zlo      # about five seconds
 ```
 
@@ -193,6 +193,8 @@ when you have driven it live against an isolated backend. Say what does not matc
 - An enum of errors is matched by variant (`image.Error.Malformed`), a struct of one by `Failure { message, .. }`;
   `catch { f => .Err(f) }` keeps a whole one.
 - Two `blood` commands on one store cancel each other; give a second one `--db DIR`.
+  A compiler run takes 1 to 3.6 GB. On the shared build machine `~/.local/blood/blood` is a queue in front of the
+  compiler (a few at once): wait with a long timeout, never start a second run because the first is slow.
   `blood check` beside `blood test` can also refuse the test run as "superseded".
 - One closure cannot be used inside two closure arguments of one call. `match try f(c) { .. }` needs
   parentheses: `match (try f(c)) { .. }`. A catch-all `catch` arm takes no guard. Ordinary functions take no
@@ -201,6 +203,23 @@ when you have driven it live against an isolated backend. Say what does not matc
 - `assert v[1].field == [..]` on a `Vec` a closure changes hits a compiler error (`BorrowedDef`): clone the field first.
 - `HttpStream` ignores the request's `with_max_response_bytes` (set `StreamConfig.max_body_bytes`), and the client
   refuses a 204 that carries a content-length. `Fs.stat` does not follow links: `Fs.resolve` first.
+- `ui`: `describe` and `on_click` apply to the node declared last, not to the container just closed; `describe` on
+  a text field replaces its text for the toolkit and scrambles fast typing. A one-shot timer declared again with
+  the same name and deadline never fires. Negative `ui.Insets` do nothing. Transparent fills blend linearly: put
+  opaque tints (`zlo.kit.tint`, `Wash.on`) under text. `with_value_mut` cannot forward a block parameter.
+- `fail` is a keyword. `f(x) { ..` in the head of an `if` or `match` is read as a trailing closure: `let` first.
+- A `fork` body is a call of a named function; it may borrow a bare `Mutex`, not a struct that holds one, nor an
+  `Fd`. A linear value needs its `defer` before the first `?`. `priv fn T.method` is visible in its file only.
+- `find`, `strip_prefix`, `split_once`, `pop`, `insert` and `remove` fail instead of answering an `Option`.
+- `scroll_by` reads an infinite limit as 0: pass a large finite number. Name a text field through its label, never
+  with `v.describe`. `if move x is .A(j)` moves `x` even when it does not match: use one `match move`.
+- `c.base_url().clone()` stays a view; `.to_owned()`. A `Mutex` or `CancelSource` must be consumed
+  (`defer std.sync.Mutex.into_inner(move m)`). A closure that takes a moved value is `{ move x => .. }`.
+- `std.sys.argv_command` throws a program's output away: `zlo.startup.asking` keeps it. A program the app starts
+  outlives it unless it is tied to its stdin (`desktop.follow`); a test that leaves one behind leaves it for good.
+- `push_byte` traps on a byte that is not ASCII. A scroll box needs its own `max_h`.
+- Tests that build a `State` need `provide { std.sys.Random.Fixed }`. Typing is testable off-screen with
+  `ui.Scene.open`, `step_with` and `input_with(.Commit)`.
 - Look things up offline: `blood map --sig 'std.text.*'`, `blood show --docs NAME`,
   `blood guide list`. Blood's own source, tests and packages at the pinned
   commit are the best examples: clone `https://github.com/anomalyco/blood` at
@@ -211,7 +230,7 @@ when you have driven it live against an isolated backend. Say what does not matc
 Never test against the person's own ZLO (`~/.zlo`, port 3000). An isolated one
 with a scripted model runs with the helpers in `~/.cache/zlo-ref/tools`
 on the machine this was built on (`refback start 3`, `N=3 api GET /inbox`; use a number of
-your own, and `refback stop 3` when done), or with
+your own, and `refback stop 3` when done; 2 to 13 are taken), or with
 `../ironclaw_rune/dev/second-backend.sh` anywhere:
 
 ```sh
