@@ -72,6 +72,8 @@ pub struct Part {
 
 pub enum Msg {
     Pick { place: Place }
+    /// The same from a key, with the bar brought back when it is folded away.
+    Show { place: Place }
     Over { over: Over }
     /// What the foot opened goes.
     Close
@@ -102,6 +104,7 @@ pub enum Job {
 pub fn on(mut s: zlo.State, move msg: Msg) {
     match move msg {
         .Pick { place } => pick(mut s, place)
+        .Show { place } => show(mut s, place)
         .Over { over } => s.mission.desk.over = if s.mission.desk.over == .Some(over) { .None } else { .Some(over) }
         .Close => s.mission.desk.over = .None
         .Visit { computer, thread, title } => visit(mut s, computer, thread, title)
@@ -336,3 +339,9 @@ fn column(s: zlo.State, mut v: ui.View<zlo.Msg>) {
 
 /// Opens `url` where pages are read.
 pub fn open_page(mut s: zlo.State, url: str) { zlo.mission.desk.browser.open_page(mut s, url) }
+
+/// Its keys, while the garden is in front: a place each under ⌘1 to ⌘5, and Escape for what the foot opened.
+pub fn keys(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    for n in 0..PLACES.len() { v.key(.Char { ch: '1' + n.to_u32() }, ui.Mods { cmd: true }, .Mission(.Desk(.Show { place: PLACES[n] }))) }
+    if appears(s) && s.mission.desk.over is .Some(_) { v.key(.Escape, ui.Mods {}, .Mission(.Desk(.Close))) }
+}

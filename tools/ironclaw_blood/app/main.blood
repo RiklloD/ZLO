@@ -3,15 +3,7 @@
 /// `--thread` fills the window with one conversation, to work on the chat by itself.
 namespace zlo
 
-/// How far the clock on the wall is ahead of the world's, in seconds.
-fn zone() -> i64 needs { std.sys.Clock } {
-    let now = std.sys.Clock.wall()
-    let (here, there) = (std.time.local(now) catch { std.sys.IoError { .. } => return 0 }, std.time.utc(now))
-    let days = std.time.days_from_civil(here.date) - std.time.days_from_civil(there.date)
-    days * 86_400 + (here.time.hour.to_i64() - there.time.hour.to_i64()) * 3_600 + (here.time.minute.to_i64() - there.time.minute.to_i64()) * 60
-}
-
-fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs, zlo.host.Pipe, zlo.host.LinuxWindow, std.sys.Process, std.sys.Stdio } fails { std.os.Errno } {
+fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs, zlo.host.Pipe, zlo.host.LinuxWindow, zlo.host.Shader, std.sys.Process, std.sys.Stdio } fails { std.os.Errno } {
     let args = std.os.args()
     let scene = ""
     let snap = ""
@@ -46,13 +38,13 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs
     s.prefs_path = if dir.is_empty() { "" } else { std.path.join(dir, "prefs.json") }
     s.here = zlo.startup.here(std.path.parent(dir) ?? "")
     s.assets = assets.clone()
+    s.zone = zlo.local.Zone.read(std.sys.Clock.wall().ns / 1_000_000)
     // As it was left, or as asked for.
     let open = if w >= 100.0 && h >= 100.0 { zlo.window_state.Saved { w, h } } else if scene.is_empty() { zlo.window_state.opening(zlo.window_state.read(dir)) } else { zlo.window_state.FIRST }
     s.window.w = open.w
     s.window.h = open.h
     s.window.saved = open
     if open.maximized { s.acts.push(.ToggleMaximise) }
-    s.zone = zlo.local.Zone.read(std.sys.Clock.wall().ns / 1_000_000)
     s.mission.seed = zlo.client.action_id()
     s.mission.cache_dir = zlo.mission.kept.folder() ?? ""
     s.chat.known.home = zlo.client.home_dir()
@@ -78,7 +70,7 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, zlo.host.Pipe, zlo.host.LinuxWindow, http.DnsLookup, zlo.tls.Native, zlo.tls.System } {
+    provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, zlo.host.Pipe, zlo.host.LinuxWindow, zlo.host.Shader, http.DnsLookup, zlo.tls.Native, zlo.tls.System } {
         start() ?? 3
     }
 }

@@ -62,3 +62,14 @@ pub fn tint(hue: f32, much: f32) -> ui.Color {
     let c = 0.09 * much + 0.008
     zlo.kit.from_oklab(zlo.kit.Oklab { l: 0.62, a: c * std.f32.cos(hue), b: c * std.f32.sin(hue) }, 1.0)
 }
+
+/// A pane laid over the garden: smoked glass at night, vellum by day, with one lit edge and a deep soft
+/// shadow; `there` is how much of it has come.
+pub fn glass(p: zlo.kit.Palette, there: f32) -> ui.Style {
+    let ink = glass_ink(p)
+    ui.Style {
+        bg: .Some(ink), radius: PANEL_RADIUS, corners: .Squircle, border_w: 1.0, opacity: there
+        border: .Some(if p.light { zlo.kit.tint(ink, zlo.kit.rgb(0x4a4238), 0.16) } else { zlo.kit.tint(ink, zlo.kit.rgb(0xffe9cc), 0.10) })
+        shadow_blur: 70.0, shadow_dy: 28.0, shadow_alpha: if p.light { 0.20 } else { 0.55 }
+    }
+}
