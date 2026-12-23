@@ -53,4 +53,6 @@ pub extern service LinuxWindow {
     fn window_op(host: u64, op: u64) -> u64 = "blood_linux_window_op";
     fn client_frame(on: u64) -> u64 = "blood_linux_client_frame";
     fn app_id(id: [u8]) -> u64 = "blood_linux_app_id";
+    /// To the front; `token` is the desktop's leave, which Wayland insists on.
+    fn activate(host: u64, token: [u8]) -> u64 = "blood_linux_activate";
 }

@@ -260,8 +260,13 @@ pub fn stream_changed(mut s: zlo.State, live: bool) {
 priv fn unread_landed(mut s: zlo.State, move got: Result<zlo.client.pages.ProductListNotificationsResponse, zlo.client.Failure>) {
     match move got {
         .Ok(page) => {
+            // The page lists what the count counts: another number means it is behind.
+            let moved = s.link.unread_here != page.unread_count
             s.link.unread_here = page.unread_count
             sync_unread(mut s)
+            let here = s.link.computer.clone()
+            zlo.alerts.landed(mut s, here, page.notifications)
+            if moved && s.page is .Notifications { zlo.notices.refresh(mut s) }
         }
         // The count is a hint; the page itself shows real errors.
         .Err(f) => listen(mut s, f)

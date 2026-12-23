@@ -236,7 +236,8 @@ fn settle(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) {
     let .Some(lw) = r.take_slot(ix) else { return }
     defer r.restore_slot(ix, move lw)
     let again = zlo.pages.settle(mut s, lw.session.scene)
-    if again { lw.session.invalidate() }
+    let moved = zlo.pop.follow(mut s, mut lw.session.scene)
+    if again || moved { lw.session.invalidate() }
 }
 
 fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Act) needs { ui.WindowHost, zlo.host.LinuxWindow, std.sys.Process } {
@@ -249,6 +250,7 @@ fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Ac
         // Whatever opens it may take its time; the window does not wait.
         .OpenUrl { url } => s.run("", .Link(.Show { what: [url] }))
         .Reveal { path } => s.run("", .Link(.Show { what: [path] }))
+        .Raise { token } => { let _ = zlo.host.LinuxWindow.activate(host, std.bytes.of_str(token)) }
         .Minimise => { let _ = zlo.host.LinuxWindow.window_op(host, 2) }
         .ToggleMaximise => { let _ = zlo.host.LinuxWindow.window_op(host, 3) }
         .MoveWindow => { let _ = zlo.host.LinuxWindow.window_op(host, 1) }

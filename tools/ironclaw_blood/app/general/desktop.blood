@@ -32,7 +32,7 @@ fn number_after(line: str, mark: str) -> Option<u64> {
 /// as they read a change. Empty where there is no portal or it does not know the key.
 fn read(space: str, key: str) -> str needs { std.sys.Process } {
     let argv: Vec<str> = ["gdbus", "call", "--session", "--timeout", "3", "--dest", PORTAL.clone(), "--object-path", PORTAL_PATH.clone(), "--method", "org.freedesktop.portal.Settings.Read", space.clone(), key.clone()]
-    let out = std.sys.Process.run_status(std.sys.argv_command(argv)) catch { std.sys.IoError { .. } => return "" }
+    let out = std.sys.Process.run_status(zlo.startup.asking(argv)) catch { std.sys.IoError { .. } => return "" }
     if zlo.startup.well(out) { "$key ${out.stdout}" } else { "" }
 }
 
@@ -61,14 +61,20 @@ fn on_mac(msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.task
 }
 
 fn asked(argv: Vec<str>) -> str needs { std.sys.Process } {
-    let out = std.sys.Process.run_status(std.sys.argv_command(argv)) catch { std.sys.IoError { .. } => return "" }
+    let out = std.sys.Process.run_status(zlo.startup.asking(argv)) catch { std.sys.IoError { .. } => return "" }
     if zlo.startup.well(out) { out.stdout.clone() } else { "" }
 }
+
+/// Runs its arguments as a program that ends when this one's end of stdin closes, so a follower
+/// never outlives the app, however that ended.
+priv const LEASHED: str = "exec 3<&0; (cat <&3 >/dev/null; kill $$$$) >/dev/null 2>&1 & exec \"$@\" 3<&- </dev/null"
 
 /// Hands every line `argv` prints to `each`, until it answers false, the program ends or the
 /// job is cancelled. Nothing happens where the program is missing.
 pub fn follow(argv: Vec<str>, cancel: std.tasks.CancelToken, each: |str| -> bool) needs { std.sys.Process, std.tasks.Tasks } {
-    let child = std.sys.spawn_io(std.sys.argv_command(argv), std.sys.SpawnOptions.piped()) catch { std.sys.IoError { .. } => return }
+    let leashed: Vec<str> = ["sh", "-c", LEASHED.clone(), "sh"]
+    for a in argv { leashed.push(a.clone()) }
+    let child = std.sys.spawn_io(zlo.startup.asking(leashed), std.sys.SpawnOptions.piped()) catch { std.sys.IoError { .. } => return }
     let held = std.bytes.Bytes.new()
     let going = true
     while going && !cancel.is_cancelled() {

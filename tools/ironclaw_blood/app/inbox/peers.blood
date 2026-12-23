@@ -16,12 +16,22 @@ pub struct Peer {
     pub list: Option<zlo.client.inbox.InboxListResponse> = .None
     /// Unread notices there.
     pub unread: u64 = 0
+    /// The newest of them, and read ones among them.
+    pub notices: Vec<zlo.client.pages.ProductNotification> = []
     pub client: Option<zlo.client.Client> = .None
 }
 
 pub fn changed(mut s: zlo.State) {
     zlo.link.sync_unread(mut s)
     zlo.logos.sync(mut s)
+    zlo.notices.peers_changed(mut s)
+}
+
+/// Shows `thread` of `computer` (empty for the one in use) in Mission Control, whose garden
+/// holds the threads of them all.
+pub fn open(mut s: zlo.State, computer: str, thread: str) {
+    let _ = computer
+    zlo.mission.open_thread(mut s, thread, .None)
 }
 
 /// The connection to `computer`, unless it is the one in use.
