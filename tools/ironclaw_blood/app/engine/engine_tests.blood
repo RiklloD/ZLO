@@ -34,7 +34,7 @@ test "a process is told with its parent" {
     provide { std.sys.SystemProcess } {
         let me = zlo.keeper.proc(std.sys.Process.pid().to_u64())
         assert me is .Some(_)
-        assert zlo.keeper.is_alive(std.sys.Process.pid().to_u64())
+        assert zlo.keeper.proc(std.sys.Process.pid().to_u64()) is .Some(_)
     }
 }
 

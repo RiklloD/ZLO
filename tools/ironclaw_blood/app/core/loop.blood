@@ -142,7 +142,7 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>, move door: Option<
         crew.drain_with { move t => std.tasks.Task.join_ok(move t) }
     }
     if told { zlo.engine.wait_gone(s, 6_000) }
-    if move term is .Some(t) { std.sys.Signals.close(move t) catch { std.sys.IoError { .. } => {} } }
+    if move term is .Some(t) { unhook(move t) }
     code
 }
 
@@ -414,3 +414,6 @@ pub fn assets() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     }
     "assets"
 }
+
+/// The process ends right after: a handler that cannot be taken down goes with it.
+priv fn unhook(move t: std.sys.SignalWatcher) needs { std.sys.Signals } { std.sys.Signals.close(move t) catch { std.sys.IoError { .. } => return } }

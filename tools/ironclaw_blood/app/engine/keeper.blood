@@ -99,9 +99,6 @@ fn anyone_at(address: str) -> bool needs { zlo.client.Wire } {
 
 pub fn signal(pid: u64, sig: i32) needs { std.sys.Process } { std.sys.Process.kill(pid, sig) catch { std.os.Errno { .. } => return } }
 
-/// Whether a process of this number is there (a dead one not yet waited for counts too).
-pub fn is_alive(pid: u64) -> bool needs { std.sys.Process } { try { std.sys.Process.kill(pid, 0)?; true } catch { std.os.Errno { .. } => false } }
-
 /// Ends an engine whose window is gone, by force when it does not go in time.
 pub fn stop_leftover(pid: u64, cancel: std.tasks.CancelToken) needs { std.sys.Process, std.tasks.Tasks } {
     signal(pid, SIGTERM)
@@ -172,16 +169,22 @@ pub fn strip_ansi(s: str) -> str {
     out.into_str_lossy()
 }
 
+/// Without the note a later launch takes this engine for somebody else's, which it uses and leaves alone.
+fn note_pid(home: str, pid: u32) needs { std.sys.Fs } { std.sys.Fs.write_atomic(pid_file(home), std.bytes.of_str("$pid")) catch { std.sys.IoError { .. } => return } }
+
 /// What this engine added to its log, at most the end of it.
 fn said_since(log: str, from: u64) -> str needs { std.sys.Fs } {
     let fd = std.sys.Fs.open(log, .Read) catch { std.sys.IoError { .. } => return "" }
-    let into = std.bytes.Bytes.new()
-    try {
-        let len = std.sys.Fs.size(fd)?
-        let begin = std.num.max<u64>(if len < from { 0 } else { from }, len.saturating_sub(LOG_TAIL))
-        let _ = std.sys.Fs.read_at(fd, begin, len - begin, mut into)?
-    } catch { std.sys.IoError { .. } => {} }
+    let said = end_of(fd, from)
     std.sys.Fs.close_quiet(move fd)
+    said
+}
+
+fn end_of(fd: std.os.Fd, from: u64) -> str needs { std.sys.Fs } {
+    let into = std.bytes.Bytes.new()
+    let len = std.sys.Fs.size(fd) catch { std.sys.IoError { .. } => return "" }
+    let begin = std.num.max<u64>(if len < from { 0 } else { from }, len.saturating_sub(LOG_TAIL))
+    let _ = std.sys.Fs.read_at(fd, begin, len - begin, mut into) catch { std.sys.IoError { .. } => return "" }
     into.into_str_lossy()
 }
 
@@ -231,7 +234,7 @@ pub fn run(o: Order, cancel: std.tasks.CancelToken, started: |u32| -> ()) -> End
     let timer = std.time.Timer.start()
     let child = std.sys.spawn_io(command(o, home, path.path), options) catch { std.sys.IoError { kind, .. } => return .NotStarted { why: "ZLO could not start ${o.engine.path}: ${kind.message()}" } }
     let pid = child.pid()
-    std.sys.Fs.write_atomic(pid_file(home), std.bytes.of_str("$pid")) catch { std.sys.IoError { .. } => {} }
+    note_pid(home, pid)
     started(pid)
     // Behind the start: the next one finds a fresh answer.
     if !path.asked { zlo.login_path.renew(o.facts, now) }
@@ -242,7 +245,7 @@ pub fn run(o: Order, cancel: std.tasks.CancelToken, started: |u32| -> ()) -> End
         return .LetGo
     }
     let _ = std.sys.IoChild.wait(move child) catch { std.sys.IoError { .. } => std.sys.Exit.Code { code: 1 } }
-    if noted_pid(home) == pid.to_u64() { std.sys.Fs.remove(pid_file(home)) catch { std.sys.IoError { .. } => {} } }
+    if noted_pid(home) == pid.to_u64() { zlo.system.drop_file(pid_file(home)) }
     .Ran { ms: timer.elapsed_ms(), error: startup_error(said_since(log, from)) }
 }
 

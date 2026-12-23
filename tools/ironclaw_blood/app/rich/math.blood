@@ -78,7 +78,7 @@ const SIZE: f32 = 100.0
 pub fn typeset(tex: str, display: bool) -> Option<zlo.kit.Formula> {
     if tex.trim().is_empty() || tex.len() > 8_000 { return .None }
     let how = if display { math.tex.LayoutOptions.display(SIZE) } else { math.tex.LayoutOptions.inline(SIZE) }
-    let set = math.tex.typeset_with(plain(tex), how, Face {}) catch { _ => return .None }
+    let set = math.tex.typeset_with(plain(tex), how, Face {}) catch { math.tex.Error.Parse { .. } | math.tex.Error.Layout { .. } => return .None }
     let f = zlo.kit.Formula { w: set.width / SIZE, up: set.height / SIZE, down: set.depth / SIZE }
     for x in set.items {
         match x {

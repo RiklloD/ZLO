@@ -63,14 +63,18 @@ priv const SAYS_NO_NS: u64 = 3_000_000_000
 /// Opens a file, a folder or a link in the app the system picks for it; why it could not otherwise.
 pub fn open(target: str) -> Option<str> needs { std.sys.Process } { start(openers(), [target.clone()]) }
 
+/// Removes a file of the app's own; one that is gone already is as good.
+pub fn drop_file(path: str) needs { std.sys.Fs } { std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => return } }
+
 /// This computer's name as people know it: the Sharing name on macOS, the host name elsewhere.
 pub fn computer_name(host_env: str) -> str needs { std.sys.Process, std.sys.Fs } {
     if std.os.target() is .MacOs {
         let out = std.sys.Process.run_status(command(["/usr/sbin/scutil", "--get", "ComputerName"])) catch { std.sys.IoError { .. } => return "" }
         return if out.status is .Code { code: 0 } { out.stdout.trim().clone() } else { "" }
     }
-    let name = (std.sys.Fs.read_text("/etc/hostname") catch { std.sys.IoError { .. } | std.Malformed { .. } => "" }).trim().clone()
-    if name.is_empty() { host_env.trim().clone() } else { name }
+    let given = host_env.trim().clone()
+    let name = (std.sys.Fs.read_text("/etc/hostname") catch { std.sys.IoError { .. } | std.Malformed { .. } => return given }).trim().clone()
+    if name.is_empty() { given } else { name }
 }
 
 /// The word for this computer when no name is known; it names no platform.

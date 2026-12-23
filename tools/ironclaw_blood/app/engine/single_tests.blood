@@ -29,7 +29,7 @@ test "a second launch hands over to the first, and takes over from one that died
                 let heard: Option<str> = .None
                 scope {
                     let t = fork { second(path) }
-                    for _ in 0..1000 { if heard is .None { heard = zlo.single.knocked(listener); std.time.sleep(std.time.millis(2)) } }
+                    for _ in 0..1000 { if heard is .None { heard = zlo.single.knocked(listener); std.tasks.sleep(std.time.millis(2)) catch { std.tasks.Cancelled { .. } => break } } }
                     answer = t.join_ok()
                 }
                 assert "$answer/${heard ?? "none"}" == "handed over/token-7"

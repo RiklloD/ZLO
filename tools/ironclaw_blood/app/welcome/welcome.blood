@@ -104,7 +104,7 @@ pub fn record_file(config: str) -> str { if config.is_empty() { "" } else { std.
 /// through setup again and again.
 pub fn was_done(path: str) -> bool needs { std.sys.Fs } {
     if path.is_empty() || !zlo.client.is_there(path) { return false }
-    let text = std.sys.Fs.read_text(path) catch { _ => return true }
+    let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } | std.Malformed { .. } => return true }
     let r = std.json.decode<Record>(text) catch { std.json.Bad { .. } => return true }
     r.completed_at is .Some(_)
 }

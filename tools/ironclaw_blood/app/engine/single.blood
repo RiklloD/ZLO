@@ -46,7 +46,7 @@ pub fn runtime_dir(user: str) -> str needs { std.sys.Env, std.sys.Fs } {
     let given = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
     if given.starts_with("/") && zlo.client.is_there(given) { return given }
     let dir = "/tmp/zlo-$user"
-    std.sys.Fs.create_dir_mode(dir, 0o700) catch { std.sys.IoError { .. } => {} }
+    make(dir)
     // Someone else's folder of that name is no place for it.
     let st = std.sys.Fs.lstat(dir) catch { std.sys.IoError { .. } => return "" }
     if st.kind is .Dir && (st.mode & 0o077u16) == 0u16 { dir } else { "" }
@@ -58,17 +58,28 @@ pub fn claim(path: str, token: str) -> Claim needs { std.sys.Fs, std.sys.Unix, s
     if path.is_empty() || path.starts_with("/") == false { return .Alone }
     let lock = std.sys.Fs.open("$path.lock", .ReadWriteCreate) catch { std.sys.IoError { .. } => return .Alone }
     // Launches claim one at a time, so two can't both take an old socket over.
-    std.sys.Fs.lock(lock, .Exclusive) catch { std.sys.IoError { .. } => {} }
+    hold(lock)
     let got = claimed(path, token)
     std.sys.Fs.close_quiet(move lock)
     got
 }
 
+/// The folder may be there already; whether it is ours is looked at after.
+fn make(dir: str) needs { std.sys.Fs } { std.sys.Fs.create_dir_mode(dir, 0o700) catch { std.sys.IoError { .. } => return } }
+
+/// On a file system without locks two launches in one moment may both open a window; one alone never waits.
+fn hold(lock: std.os.Fd) needs { std.sys.Fs } { std.sys.Fs.lock(lock, .Exclusive) catch { std.sys.IoError { .. } => return } }
+
+/// A launch that did not wait for the answer has opened its own window.
+fn nod(peer: std.os.Fd) needs { std.sys.Net } { std.sys.Net.send(peer, [TAKEN]) catch { std.sys.IoError { .. } => return } }
+
 fn claimed(path: str, token: str) -> Claim needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock } {
     if hand_over(path, token) { return .HandedOver }
-    std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => {} }
+    zlo.system.drop_file(path)
     let listener = std.sys.Unix.listen(path, 8) catch { std.sys.IoError { .. } => return .Alone }
-    std.sys.Net.set_nonblocking(listener, true) catch { std.sys.IoError { .. } => {} }
+    // One that waits would stop the window's loop at the first knock.
+    let quick = try { std.sys.Net.set_nonblocking(listener, true)?; true } catch { std.sys.IoError { .. } => false }
+    if !quick { std.sys.Net.close_quiet(move listener); return .Alone }
     .First { listener }
 }
 
@@ -112,7 +123,7 @@ pub fn knocked(listener: std.os.Fd) -> Option<str> needs { std.sys.Unix, std.sys
         let into = std.bytes.Bytes.new()
         // It speaks right after it connects.
         let _ = hear_within(peer, mut into, MAX_WORDS, 50_000_000)
-        std.sys.Net.send(peer, [TAKEN]) catch { std.sys.IoError { .. } => {} }
+        nod(peer)
         std.sys.Net.close_quiet(move peer)
         got = .Some(std.text.from_utf8_lossy(into.view_of()).trim().clone())
     }

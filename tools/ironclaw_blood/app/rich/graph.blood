@@ -321,7 +321,7 @@ fn link_style(mut x: Extra, rest: str) {
 
 pub fn flowchart(source: str, room: f32) -> Option<zlo.rich.figure.Figure> {
     let x = extras(source)
-    let chart = mermaid.parse_flowchart(x.text, MOST) catch { _ => return .None }
+    let chart = mermaid.parse_flowchart(x.text, MOST) catch { mermaid.Error.Empty | mermaid.Error.UnsupportedDiagram { .. } | mermaid.Error.Syntax { .. } | mermaid.Error.LimitExceeded { .. } => return .None }
     let count = chart.nodes.len()
     if count == 0 || count + chart.edges.len() > zlo.rich.mermaid.MOST { return .None }
     let nodes: Vec<Node> = []
@@ -342,7 +342,7 @@ pub fn flowchart(source: str, room: f32) -> Option<zlo.rich.figure.Figure> {
                 if last != (k == chart.classes.len()) { continue }
                 let style = if last { n.style } else {
                     let c = chart.classes.get(mermaid.ClassId.of(k)) ?? continue
-                    if c.name != (if pass == 0 { "default" } else { n.classes[pass - 1].clone() }) { continue }
+                    if pass == 0 { if c.name != "default" { continue } } else if c.name != n.classes[pass - 1] { continue }
                     c.style
                 }
                 if own(style.fill) is .Some(v) { fill = .Some(v) }

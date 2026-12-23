@@ -79,7 +79,7 @@ pub fn on(mut s: zlo.State, move m: Msg) {
                 .Ok(done) => if done.status.initialized {
                     s.welcome.memory.error = ""
                     s.welcome.memory.notice = "The wiki is there. Your agents fill it as they learn."
-                    s.welcome.memory.wiki = .Some(done.status.clone())
+                    s.welcome.memory.wiki = .Some(done.status)
                 } else { s.welcome.memory.error = "The wiki could not be read back; try again." }
                 .Err(f) => s.welcome.memory.error = f.message.clone()
             }
