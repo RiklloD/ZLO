@@ -37,10 +37,13 @@ pub fn orange(p: zlo.kit.Palette) -> ui.Color { zlo.kit.rgb(studio(p).warning) }
 pub fn wash(p: zlo.kit.Palette) -> zlo.kit.Wash { zlo.kit.Wash { ink: p.text, alpha: if p.light { 0.055 } else { 0.075 } } }
 pub fn wash_hover(p: zlo.kit.Palette) -> zlo.kit.Wash { zlo.kit.Wash { ink: p.text, alpha: if p.light { 0.10 } else { 0.14 } } }
 
-/// The colour of the glass over the garden. Nothing behind it can be blurred here, so what the sand gives it
-/// is mixed in: the smoke takes a little of its light.
+/// The glass itself, before anything shows through it.
+priv fn smoke(p: zlo.kit.Palette) -> ui.Color { if p.light { zlo.kit.mix(p.bg, zlo.kit.rgb(0xfffdf7), 0.65) } else { zlo.kit.mix(p.bg, zlo.kit.rgb(0x1f1a14), 0.45) } }
+
+/// The colour a pane over the garden comes out at, for what is mixed on it: the sand behind it takes a
+/// little of its light.
 pub fn glass_ink(p: zlo.kit.Palette) -> ui.Color {
-    if p.light { zlo.kit.mix(zlo.kit.mix(p.bg, zlo.kit.rgb(0xfffdf7), 0.65), zlo.kit.BLACK, 0.012) } else { zlo.kit.mix(zlo.kit.mix(p.bg, zlo.kit.rgb(0x1f1a14), 0.45), zlo.kit.BLACK, 0.13) }
+    zlo.kit.mix(smoke(p), zlo.kit.BLACK, if p.light { 0.012 } else { 0.13 })
 }
 
 /// The hues a profile's name can pick, in degrees; the first is the one grey. The same table as the
@@ -64,13 +67,27 @@ pub fn tint(hue: f32, much: f32) -> ui.Color {
     zlo.kit.from_oklab(zlo.kit.Oklab { l: 0.62, a: c * std.f32.cos(hue), b: c * std.f32.sin(hue) }, 1.0)
 }
 
-/// A pane laid over the garden: smoked glass at night, vellum by day, with one lit edge and a deep soft
-/// shadow; `there` is how much of it has come.
-pub fn glass(p: zlo.kit.Palette, there: f32) -> ui.Style {
-    let ink = glass_ink(p)
-    ui.Style {
-        bg: .Some(ink), radius: PANEL_RADIUS, corners: .Squircle, border_w: 1.0, opacity: there
-        border: .Some(if p.light { zlo.kit.tint(ink, zlo.kit.rgb(0x4a4238), 0.16) } else { zlo.kit.tint(ink, zlo.kit.rgb(0xffe9cc), 0.10) })
+/// Whether the window can show a blur of what lies under a pane, and the person wants it.
+fn clear(p: zlo.kit.Palette) -> bool { p.frost > 0.0 && std.os.target() is .Linux }
+
+/// A pane laid over the garden: smoked glass at night, vellum by day. What is behind it comes through as
+/// light and colour only, held down so that the type on it reads the same over bare sand and over the
+/// lantern, and a deep soft shadow lies round it. With "Frosted menus" off it is plain. Lay `edge` on it.
+pub fn glass(p: zlo.kit.Palette, radius: f32 = PANEL_RADIUS) -> ui.Style {
+    let plain = ui.Style {
+        bg: .Some(smoke(p)), radius, corners: .Squircle
         shadow_blur: 70.0, shadow_dy: 28.0, shadow_alpha: if p.light { 0.20 } else { 0.55 }
     }
+    if !clear(p) { return plain }
+    // The lantern is the brightest thing in the room: the glass is smoked before it is tinted.
+    let (keep, backdrop) = if p.light { (0.80f32, ui.Backdrop { blur: 30.0, saturate: 1.25 }) } else { (0.52f32, ui.Backdrop { blur: 34.0, saturate: 1.5, brightness: 0.62 }) }
+    ui.Style { bg: .Some(smoke(p).with_alpha(keep)), frost: 1.0, backdrop, ..plain }
+}
+
+/// One lit edge along the top of a pane, where the lamp catches it.
+pub fn edge(p: zlo.kit.Palette, radius: f32 = PANEL_RADIUS) -> ui.Style {
+    let (lit, dim) = if p.light { (zlo.kit.WHITE, zlo.kit.rgb(0x4a4238).with_alpha(0.16)) } else { (zlo.kit.rgb(0xffe9cc).with_alpha(0.30), zlo.kit.rgb(0xffe9cc).with_alpha(0.05)) }
+    // Only Linux draws a ring of two colours.
+    if !(std.os.target() is .Linux) { return ui.Style { border_w: 1.0, border: .Some(dim), radius, corners: .Squircle } }
+    ui.Style { gradient: .Some(ui.Gradient { from: lit, to: dim, vertical: true, ring: true }), border_w: 1.0, radius, corners: .Squircle }
 }

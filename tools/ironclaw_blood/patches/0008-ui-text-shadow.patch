@@ -1,0 +1,336 @@
+ui: soft shadows under text on Linux
+
+Style.text_shadow and Style.text_halo draw the box's own text again under itself, moved and blurred as
+CSS's text-shadow is: words over a picture keep a little of a plain ground round each letter. A shadow is
+one more TextRun, whose blur is a negative `loose` (TextRun.shade). The text host rasters each of its glyphs
+once, blurs it in the atlas, at a half or less for a wide blur, and draws it as any other.
+
+Cost: nothing without one; with one, a second glyph instance a letter, and each glyph's blur once.
+
+macOS and Windows: encode.blood sends no shadow there, for a host that does not know the negative `loose`
+would draw a hard second copy. For the same as here text_mac.m would blur the glyph's raster by
+-loose / 2 points (one Gaussian standard deviation) before it goes into its atlas, with room of three of
+them round it, let the run's clip reach that much further, and the check in encode.blood would go.
+
+diff --git a/pkg/ui/gpu/abi.blood b/pkg/ui/gpu/abi.blood
+index eb05d9e..44a33fa 100644
+--- a/pkg/ui/gpu/abi.blood
++++ b/pkg/ui/gpu/abi.blood
+@@ -309,6 +309,11 @@ pub struct Gradient {
+     ring: bool = false
+ }
+ 
++/// A soft shadow under text (`Style.text_shadow`): the glyphs again, `dx` and `dy` points off, blurred as
++/// CSS's `text-shadow` is, whose blur is twice the Gaussian's standard deviation, in points up to 32.
++@derive(Eq, Hash, Copy)
++pub struct TextShadow { dx: f32 = 0.0, dy: f32 = 0.0, blur: f32 = 0.0, ink: ui.Color }
++
+ /// The light a glass quad catches: its inner rim line's width in points, how far its Fresnel edge
+ /// glow reaches in (points) and how bright it is, optional chromatic prism dispersion (packed in
+ /// `border.w` when not frosted), the top sheen and corner catch-light on the rim, and the top-down
+@@ -595,6 +600,7 @@ pub struct TextRun {
+     /// the run lands on its rest without a step; 1 draws the run exactly at `rect` plus `shift`.
+     /// Above 1 the run is drawn scaled (`TextRun.scaled`): `loose - 1` times as large as it rests,
+     /// from `rect`'s corner. A host that does not know it draws the run in its place unscaled.
++    /// Below 0 it is a shadow (`TextRun.shade`), blurred by that many points; only Linux is sent one.
+     loose: f32
+     /// Soft edge on the vertical clip in points (1/64 pt, 0..255.98). Zero preserves a sharp, stationary run.
+     fade_y: f32
+@@ -1119,6 +1125,15 @@ pub fn TextRun.shifted(r: ui.engine.TextRun, dx: f32, dy: f32, loose: f32) -> ui
+     ui.engine.TextRun { shift: std.simd.f32x2.from_array([dx, dy]), loose: ui.clamp01(loose), ..r }
+ }
+ 
++/// The run as the shadow under itself: the same glyphs, moved and blurred, in `rgba`. The blur is a
++/// negative `loose`, so a run is one or the other.
++@budget(max_heap_allocs: 0)
++pub fn TextRun.shade(r: ui.engine.TextRun, s: ui.TextShadow, rgba: [u8; 4]) -> ui.engine.TextRun {
++    let was = std.simd.f32x2.to_array(r.shift)
++    let blur = std.num.clamp<f32>(if std.f32.is_finite(s.blur) { s.blur } else { 0.0 }, 0.01, 32.0)
++    ui.engine.TextRun { shift: std.simd.f32x2.from_array([was[0u64] + s.dx, was[1u64] + s.dy]), loose: 0.0 - blur, rgba, ..r }
++}
++
+ /// The run drawn at `p * k + (ox, oy)`: the glyphs it rests with, shrunk or grown as a picture, so
+ /// text on a scale spring neither wraps anew nor is rasterized again. Its clip is the caller's.
+ @budget(max_heap_allocs: 0)
+@@ -1127,7 +1142,8 @@ pub fn TextRun.scaled(r: ui.engine.TextRun, k: f32, ox: f32, oy: f32) -> ui.engi
+     let was = std.simd.f32x2.to_array(r.shift)
+     let dx = (at[0u64] + was[0u64]) * k + ox - at[0u64]
+     let dy = (at[1u64] + was[1u64]) * k + oy - at[1u64]
+-    ui.engine.TextRun { shift: std.simd.f32x2.from_array([dx, dy]), loose: 1.0 + k, ..r }
++    // A shadow goes with its text and keeps its size, which a press or a menu coming in does not show.
++    ui.engine.TextRun { shift: std.simd.f32x2.from_array([dx, dy]), loose: if r.loose < 0.0 { r.loose } else { 1.0 + k }, ..r }
+ }
+ 
+ /// One 48-byte native icon run (`ICON_SYMBOL`, `ICON_FILE`, `ICON_EMOJI`, or `ICON_PREWARM`).
+diff --git a/pkg/ui/gpu/encode.blood b/pkg/ui/gpu/encode.blood
+index d066d1d..55337cd 100644
+--- a/pkg/ui/gpu/encode.blood
++++ b/pkg/ui/gpu/encode.blood
+@@ -208,6 +208,12 @@ priv fn resolve_ink_rgba_state(st: ui.Style, state: u8, theme: ui.tokens.Theme,
+     }
+ }
+ 
++@inline
++@budget(max_heap_allocs: 0)
++priv fn shadow_rgba(c: ui.Color, alpha: f32) -> [u8; 4] {
++    [ui.linear_to_srgb_u8(c.r), ui.linear_to_srgb_u8(c.g), ui.linear_to_srgb_u8(c.b), alpha_u8(c.a * alpha)]
++}
++
+ @inline
+ @budget(max_heap_allocs: 0)
+ priv fn resolve_ink_rgba(st: ui.Style, theme: ui.tokens.Theme, alpha: f32) -> [u8; 4] {
+@@ -1366,6 +1372,14 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
+             } else {
+                 band_current(bands, overlay)
+             }
++            if std.os.target() is .Linux && rgba[3u64] > 0u8 {
++                for sh in [shown.style[i].text_halo, shown.style[i].text_shadow] {
++                    let .Some(s) = sh else { continue }
++                    let ink = shadow_rgba(s.ink, alpha)
++                    if ink[3u64] == 0u8 { continue }
++                    fb.runs.push(apply_run_clip_and_band(run.shade(s, ink), run_clip, run_r, run_band, mut fb))
++                }
++            }
+             fb.runs.push(apply_run_clip_and_band(run, run_clip, run_r, run_band, mut fb))
+             if shown.scales.len() > 0u64 { rescale(shown, i, was, mut fb) }
+         }
+diff --git a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
+index 8d504de..8ee030e 100644
+--- a/pkg/ui/linux/text_linux.c
++++ b/pkg/ui/linux/text_linux.c
+@@ -58,6 +58,8 @@ typedef struct {
+     uint64_t key;
+     uint16_t x, y, w, h;
+     int16_t  bx, by;
++    // A shadow's glyph is kept 1 << shrink times smaller than it is drawn.
++    uint8_t  shrink;
+     bool     used;
+ } GlyphEntry;
+ 
+@@ -300,9 +302,35 @@ static SizedFont *get_font(UiText *t, uint32_t slot, uint16_t size_milli) {
+     return f;
+ }
+ 
+-static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t subbin) {
+-    // slot and size 25 bits | glyph 24 | subpixel bin 2.
+-    uint64_t key = ((uint64_t)f->key << 26) | ((uint64_t)(gid & 0xFFFFFFu) << 2) | (uint64_t)(subbin & 3u);
++// Blurs the w by h coverage at 'at' in rows of 'stride' bytes with a Gaussian of 'sigma' pixels. What
++// it needs beyond a line of its own is on the stack: no side is longer than GLYPH_MAX_PX.
++static void blur_glyph(uint8_t *at, size_t stride, uint32_t w, uint32_t h, float sigma) {
++    float k[2u * GLYPH_MAX_PX + 1u], line[GLYPH_MAX_PX];
++    int32_t reach = (int32_t)ceilf(sigma * 3.0f);
++    if (reach > (int32_t)GLYPH_MAX_PX) reach = (int32_t)GLYPH_MAX_PX;
++    float sum = 0.0f;
++    for (int32_t i = -reach; i <= reach; i++) sum += k[i + reach] = expf(-0.5f * (float)(i * i) / (sigma * sigma));
++    for (int32_t i = 0; i <= 2 * reach; i++) k[i] /= sum;
++    for (uint32_t turn = 0; turn < 2u; turn++) {
++        uint32_t lines = turn ? w : h, len = turn ? h : w;
++        size_t step = turn ? stride : 1u, next = turn ? 1u : stride;
++        for (uint32_t l = 0; l < lines; l++) {
++            uint8_t *p = at + l * next;
++            for (uint32_t i = 0; i < len; i++) line[i] = (float)p[i * step];
++            for (int32_t i = 0; i < (int32_t)len; i++) {
++                float v = 0.0f;
++                int32_t from = i - reach < 0 ? 0 : i - reach, to = i + reach >= (int32_t)len ? (int32_t)len - 1 : i + reach;
++                for (int32_t j = from; j <= to; j++) v += line[j] * k[j - i + reach];
++                p[(size_t)i * step] = (uint8_t)fminf(v + 0.5f, 255.0f);
++            }
++        }
++    }
++}
++
++// 'soft' is the blur of a shadow's glyph, its standard deviation in quarter pixels; 0 for text.
++static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t subbin, uint32_t soft) {
++    // blur 8 bits | slot and size 25 | glyph 24 | subpixel bin 2.
++    uint64_t key = ((uint64_t)(soft & 0xFFu) << 52) | ((uint64_t)f->key << 26) | ((uint64_t)(gid & 0xFFFFFFu) << 2) | (uint64_t)(subbin & 3u);
+     uint32_t home = (uint32_t)((key * 0x9E3779B97F4A7C15uLL) >> (64u - GLYPH_BITS));
+     uint32_t ix = GLYPH_CAP;
+     for (uint32_t probe = 0; probe < 64u; probe++) {
+@@ -320,10 +348,18 @@ static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t
+     if (!err) err = FT_Render_Glyph(f->ft->glyph, FT_RENDER_MODE_NORMAL);
+     FT_Set_Transform(f->ft, NULL, NULL);
+     const FT_Bitmap *bm = &f->ft->glyph->bitmap;
+-    uint32_t gw = err ? 0u : bm->width;
+-    uint32_t gh = err ? 0u : bm->rows;
++    float sigma = 0.25f * (float)soft;
++    // A wide blur holds nothing small, so its glyph is kept at a half or less and drawn larger: names
++    // that grow with every step of a zoom would fill the atlas otherwise.
++    uint32_t shrink = 0u;
++    while (sigma >= 3.0f) { sigma *= 0.5f; shrink++; }
++    uint32_t bw = err ? 0u : bm->width, bh = err ? 0u : bm->rows, cell = 1u << shrink;
++    // Room round a blurred glyph for what the blur spreads.
++    uint32_t pad = soft ? (uint32_t)ceilf(sigma * 3.0f) : 0u;
++    uint32_t gw = bw ? (bw + cell - 1u) / cell + 2u * pad : 0u;
++    uint32_t gh = bh ? (bh + cell - 1u) / cell + 2u * pad : 0u;
+     size_t stride = bm->pitch >= 0 ? (size_t)bm->pitch : (size_t)(-(ptrdiff_t)bm->pitch);
+-    if (gw == 0 || gh == 0 || gw > GLYPH_MAX_PX || gh > GLYPH_MAX_PX || !bm->buffer || stride < gw || bm->pixel_mode != FT_PIXEL_MODE_GRAY) {
++    if (gw == 0 || gh == 0 || gw > GLYPH_MAX_PX || gh > GLYPH_MAX_PX || !bm->buffer || stride < bw || bm->pixel_mode != FT_PIXEL_MODE_GRAY) {
+         // Nothing to draw (a space, a colour bitmap): remember that, so it is not loaded again.
+         *e = (GlyphEntry){ .key = key, .used = true };
+         return e;
+@@ -339,12 +375,16 @@ static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t
+         return NULL;
+     }
+     uint32_t ax = t->shelf_x, ay = t->shelf_y;
+-    for (uint32_t r = 0; r < gh; r++) {
++    for (uint32_t r = 0; r < bh; r++) {
+         // A negative pitch is FreeType's bottom-up flow: the buffer holds the last row first, so
+-        // top row r sits (gh - 1 - r) rows of |pitch| bytes past the buffer, never before it.
+-        size_t row = (size_t)(bm->pitch >= 0 ? r : gh - 1u - r) * stride;
+-        memcpy(t->atlas + (size_t)(ay + r) * UI_ATLAS_DIM + ax, bm->buffer + row, gw);
++        // top row r sits (bh - 1 - r) rows of |pitch| bytes past the buffer, never before it.
++        size_t row = (size_t)(bm->pitch >= 0 ? r : bh - 1u - r) * stride;
++        uint8_t *to = t->atlas + (size_t)(ay + pad + (r >> shrink)) * UI_ATLAS_DIM + ax + pad;
++        if (!shrink) { memcpy(to, bm->buffer + row, bw); continue; }
++        // The atlas is empty here, so each cell's share is added to nothing.
++        for (uint32_t c = 0; c < bw; c++) to[c >> shrink] = (uint8_t)(to[c >> shrink] + (bm->buffer[row + c] >> (2u * shrink)));
+     }
++    if (soft) blur_glyph(t->atlas + (size_t)ay * UI_ATLAS_DIM + ax, UI_ATLAS_DIM, gw, gh, sigma);
+     t->shelf_x += gw + 1u;
+     if (gh > t->shelf_h) t->shelf_h = gh;
+     if (ay < t->dirty_y0) t->dirty_y0 = ay;
+@@ -352,7 +392,8 @@ static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t
+     *e = (GlyphEntry){
+         .key = key,
+         .x = (uint16_t)ax, .y = (uint16_t)ay, .w = (uint16_t)gw, .h = (uint16_t)gh,
+-        .bx = (int16_t)f->ft->glyph->bitmap_left, .by = (int16_t)f->ft->glyph->bitmap_top,
++        .bx = (int16_t)(f->ft->glyph->bitmap_left - (int32_t)(pad << shrink)), .by = (int16_t)(f->ft->glyph->bitmap_top + (int32_t)(pad << shrink)),
++        .shrink = (uint8_t)shrink,
+         .used = true,
+     };
+     return e;
+@@ -403,13 +444,17 @@ typedef struct {
+     // How large the run is drawn (TextRun.scaled), and the corner of its rect it is scaled from,
+     // in pixels; 1 for almost every run.
+     float       k, from_x, from_y;
++    // The blur of a run that is a shadow (TextRun.shade), as raster takes it.
++    uint32_t    soft;
+ } Emit;
+ 
+ static void emit_glyph(UiText *t, Emit *em, SizedFont *f, uint32_t gid, float gx, float base_px, float dy) {
+     if (em->n >= em->cap || !isfinite(gx) || !isfinite(base_px) || !isfinite(dy)) return;
+     float fl = floorf(gx);
+     uint32_t subbin = (uint32_t)floorf((gx - fl) * 4.0f) & 3u;
+-    const GlyphEntry *e = raster(t, f, gid, subbin);
++    // A blur hides a quarter pixel.
++    if (em->soft) subbin = 0u;
++    const GlyphEntry *e = raster(t, f, gid, subbin, em->soft);
+     if (!e || e->w == 0 || e->h == 0) return;
+     float inv = 1.0f / (float)UI_ATLAS_DIM;
+     GlyphInst *g = &em->out[em->n++];
+@@ -432,7 +477,8 @@ static void emit_glyph(UiText *t, Emit *em, SizedFont *f, uint32_t gid, float gx
+         };
+     }
+     g->color = em->color;
+-    g->size = (blood_f16x2){ (_Float16)((float)e->w * em->k), (_Float16)((float)e->h * em->k) };
++    float drawn = em->k * (float)(1u << e->shrink);
++    g->size = (blood_f16x2){ (_Float16)((float)e->w * drawn), (_Float16)((float)e->h * drawn) };
+     g->uv_pos = (blood_f16x2){ (_Float16)((float)e->x * inv), (_Float16)((float)e->y * inv) };
+     g->uv_size = (blood_f16x2){ (_Float16)((float)e->w * inv), (_Float16)((float)e->h * inv) };
+     g->clip_ix = em->clip_ix;
+@@ -562,6 +608,8 @@ uint32_t ui_text_shape_band(
+         em.shift_x = shift_x * t->scale;
+         em.shift_y = shift_y * t->scale;
+         bool scaled = isfinite(tr->loose) && tr->loose > 1.0f;
++        float blur = isfinite(tr->loose) && tr->loose < 0.0f ? fminf(-tr->loose, 32.0f) : 0.0f;
++        em.soft = blur > 0.0f ? (uint32_t)fminf(fmaxf(roundf(blur * 2.0f * t->scale), 1.0f), 255.0f) : 0u;
+         em.loose = isfinite(tr->loose) && !scaled ? fminf(fmaxf(tr->loose, 0.0f), 1.0f) : 0.0f;
+         em.k = scaled ? fminf(tr->loose - 1.0f, 8.0f) : 1.0f;
+         em.from_x = tr->rect[0] * t->scale;
+@@ -573,6 +621,9 @@ uint32_t ui_text_shape_band(
+         bool has_ref = false;
+         // Glyphs are clipped to the run's rect, where it is drawn, cut by its clip when it has one.
+         float cx = tr->rect[0] + shift_x, cy = tr->rect[1] + shift_y, cw = tr->rect[2] * em.k, ch = tr->rect[3] * em.k;
++        // A shadow reaches past it.
++        float spill = blur * 1.5f + 1.0f;
++        if (blur > 0.0f) { cx -= spill; cy -= spill; cw += 2.0f * spill; ch += 2.0f * spill; }
+         if (clip_indexed) {
+             uint32_t ref_ix = 0u;
+             memcpy(&ref_ix, &tr->clip, sizeof(ref_ix));
+diff --git a/pkg/ui/slab/slab.blood b/pkg/ui/slab/slab.blood
+index b32e393..d7517f3 100644
+--- a/pkg/ui/slab/slab.blood
++++ b/pkg/ui/slab/slab.blood
+@@ -387,6 +387,9 @@ pub struct Style {
+     text_align: Option<ui.TextAlign> = Option.None
+     /// Optical vertical centering metric for single-line text (`Cap` = cap-height to baseline).
+     text_trim: ui.TextTrim = ui.TextTrim.None
++    /// A soft shadow under the box's own text, and a second one, wider as a rule, under that (Linux).
++    text_shadow: Option<ui.TextShadow> = Option.None
++    text_halo: Option<ui.TextShadow> = Option.None
+     /// Skip host text-width and wrap probing on `Fixed x Fixed` `Kind.Text` nodes (for pre-measured grids such as terminals).
+     skip_text_measure: bool = false
+     shadow_blur: f32 = 0.0
+diff --git a/pkg/ui/text_shadow_tests.blood b/pkg/ui/text_shadow_tests.blood
+new file mode 100644
+index 0000000..d439533
+--- /dev/null
++++ b/pkg/ui/text_shadow_tests.blood
+@@ -0,0 +1,67 @@
++/// `Style.text_shadow`: the runs it makes, and what the Linux host draws of them.
++namespace ui.text_shadow_tests
++
++@derive(Copy)
++struct App { ink: ui.Color, opacity: f32 = 1.0 }
++
++priv fn draw(s: App, mut v: ui.View<u8>) {
++    let st = v.style(ui.Style { opacity: s.opacity, color: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 1.0)), text_shadow: .Some(ui.TextShadow { dy: 2.0, blur: 3.0, ink: s.ink }), text_halo: .Some(ui.TextShadow { blur: 12.0, ink: s.ink }) })
++    v.col("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(40.0) }) { mut v => v.text("t", "HHHHHHHH", st) }
++}
++
++priv fn encoded(s: App) -> ui.engine.FrameBuffers {
++    let w = ui.Scene.open<u8>(64, 200.0, 100.0)
++    let sh = ui.FakeShell {}
++    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
++    let fb = ui.engine.FrameBuffers.new()
++    ui.engine.encode_gpu(w.slab.v.decl, w.slab.shown, ui.tokens.Theme.Dark, mut fb)
++    fb
++}
++
++test "a shadow is its text, moved and blurred, and drawn before it" {
++    if std.os.target() is .Linux {
++        let ink = ui.Color.srgb(0u8, 0u8, 0u8, 0.5)
++        let runs = encoded(App { ink }).runs
++        assert runs.len() == 3u64
++        // The wide one lies lowest, the text on top.
++        assert runs[0u64].loose == -12.0 && runs[1u64].loose == -3.0 && runs[2u64].loose == 0.0
++        assert std.simd.f32x2.to_array(runs[1u64].shift)[1u64] == 2.0
++        assert runs[1u64].rgba[3u64] == 128u8 && runs[2u64].rgba[3u64] == 255u8
++        assert runs[1u64].byte_off == runs[2u64].byte_off && runs[1u64].byte_len == runs[2u64].byte_len
++        // It fades with its text, and one without ink is none.
++        assert encoded(App { ink, opacity: 0.5 }).runs[1u64].rgba[3u64] == 64u8
++        assert encoded(App { ink: ui.Color.clear() }).runs.len() == 1u64
++        // A press shrinks the text and only moves its shadow.
++        let small = runs[1u64].scaled(0.5, 10.0, 10.0)
++        assert small.loose == -3.0 && runs[2u64].scaled(0.5, 10.0, 10.0).loose == 1.5
++    }
++}
++
++priv fn green(b: buf<u8>, x: u64, y: u64) -> u8 { b[(y * 200u64 + x) * 4u64 + 1u64] }
++
++test "on Linux the shadow is soft and wider than the letters" {
++    if std.os.target() is .Linux {
++        provide { ui.WindowHost } {
++            let w = ui.Window.open(200.0, 100.0, "Shade", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
++            defer w.close()
++            if !w.is_open() { return }
++            let white = ui.Color.srgb(255u8, 255u8, 255u8, 1.0)
++            let from = encoded(App { ink: ui.Color.srgb(0u8, 0u8, 0u8, 1.0) })
++            w.core.fb.clear()
++            w.core.fb.quads.push(ui.engine.quad(ui.Rect.new(0.0, 0.0, 200.0, 100.0), ui.Rect.zero(), ui.engine.QUAD_RECT, 0u32, 0.0, 0.0, white, white, 0.0, 0.0, 0.0, 1.0))
++            for r in from.runs { w.core.fb.runs.push(r) }
++            let _ = w.flush_offscreen("HHHHHHHH", ui.engine.FrameKind.Paint, false)
++            let b: buf<u8> = std.buf.filled<u8>(200 * 100 * 4, 0u8)
++            let got = { let dst: [u8] = std.buf.slice_mut<u8>(mut b, 0u64, 80000u64); w.read_pixels(mut dst) }
++            assert got == 80000u64
++            // White paper far away, grey a few points under the letters, less of it further off.
++            let y: u64 = 40
++            while y < 90u64 && green(b, 60u64, y) == 255u8 { y += 1u64 }
++            assert y < 60u64
++            assert green(b, 60u64, 4u64) == 255u8
++            let near = green(b, 60u64, 58u64)
++            let far = green(b, 60u64, 66u64)
++            assert near < 253u8 && near > 20u8 && far > near
++        }
++    }
++}

@@ -151,7 +151,7 @@ pub fn setting_in(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, stacked: bool, title
 
 /// A quiet centred line for an empty list or a page still being read.
 pub fn empty(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, words: str) {
-    v.col("empty", ui.Box { h: .Hug, pad: ui.Insets.xy(24.0, 48.0), align: .Center, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v =>
+    v.col("empty", ui.Box { h: .Hug, pad: ui.Insets.xy(24.0, 48.0), align: .Center, style: v.style(l.fade(ui.Style {})) }) { mut v =>
         v.col("hold", ui.Box { h: .Hug, max_w: 520.0 }) { mut v => zlo.kit.para(mut v, l, "t", words, l.sm().tint(l.p.muted).centered()) }
     }
 }
@@ -165,7 +165,7 @@ pub fn notice(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, words: str, ink: ui.Colo
 /// `error` and `notice` under a key of the caller's, where a page has several.
 pub fn status_line(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, words: str, ink: ui.Color) {
     if words.is_empty() { return }
-    v.col(key, ui.Box { h: .Hug, pad: ui.Insets { bottom: 12.0 }, style: v.style(ui.Style { fade_enter: !l.reduced, transition: l.arriving() }) }) { mut v => zlo.kit.para(mut v, l, "t", words, l.sm().tint(ink)) }
+    v.col(key, ui.Box { h: .Hug, pad: ui.Insets { bottom: 12.0 }, style: v.style(l.wipe(ui.Style {})) }) { mut v => zlo.kit.para(mut v, l, "t", words, l.sm().tint(ink)) }
 }
 
 /// The button that reads the page again; it breathes while it does.

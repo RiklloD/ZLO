@@ -45,7 +45,7 @@ fn sign(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, glyph: str, tip: str
 
 /// A line with a warning's sign before it.
 fn told(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, glyph: str, words: str, ink: ui.Color) {
-    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v =>
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center, style: v.style(l.wipe(ui.Style {})) }) { mut v =>
         zlo.kit.icon(mut v, "g", glyph, 12.0, ink)
         zlo.kit.line_fill(mut v, l, "t", words, l.xs().tint(ink))
     }
@@ -164,7 +164,7 @@ fn webhook(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.client.schedules.Schedu
         }
         if open {
             let example = if seen is .Some(r) { zlo.client.schedules.curl_example(r.webhook_url.clone(), r.signature.clone(), signed) } else { zlo.client.schedules.curl_example(.None, .None, signed) }
-            v.col("curl", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(8.0), style: v.style(ui.Style { bg: .Some(l.p.wash(plate(l), 0.045, 0.045)), radius: zlo.kit.CONTROL_RADIUS, corners: .Squircle, fade_enter: !l.reduced }) }) { mut v =>
+            v.col("curl", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(8.0), style: v.style(l.wipe(ui.Style { bg: .Some(l.p.wash(plate(l), 0.045, 0.045)), radius: zlo.kit.CONTROL_RADIUS, corners: .Squircle })) }) { mut v =>
                 zlo.kit.para(mut v, l, "t", example, zlo.kit.Type { pt: 12.0, ..l.mono() })
             }
             if !shown && signed { zlo.kit.para(mut v, l, "curl-hint", "Reveal to fill in the URL and secret, or export ZLO_WEBHOOK_URL and ZLO_WEBHOOK_SECRET.", l.xs()) }

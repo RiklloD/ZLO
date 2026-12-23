@@ -172,7 +172,7 @@ fn detail(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, d: Detail, w: f32) {
         .Reading => zlo.kit.spinner(mut v, "reading", 16.0, l.p.muted)
         .Gone => zlo.pages.muted(mut v, l, "gone", "The gateway no longer has this tool's details.")
         .Failed { why } => zlo.pages.error(mut v, l, why)
-        .Here { parts } => v.col("detail", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 20.0, bottom: 8.0 }, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v =>
+        .Here { parts } => v.col("detail", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 20.0, bottom: 8.0 }, style: v.style(l.wipe(ui.Style {})) }) { mut v =>
             for i in 0..parts.len() {
                 v.col("p$i", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
                     zlo.pages.muted(mut v, l, "t", parts[i].0)

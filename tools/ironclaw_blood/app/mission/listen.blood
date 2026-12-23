@@ -88,7 +88,7 @@ priv fn to_line(s: zlo.State, mut v: ui.View<zlo.Msg>, to: zlo.mission.bar.Addre
 
 /// The few keys that matter now, or who the words could go to.
 priv fn keys(s: zlo.State, mut v: ui.View<zlo.Msg>, width: f32) {
-    let fade = v.style(ui.Style { fade_enter: !s.l.reduced })
+    let fade = v.style(s.l.fade(ui.Style {}))
     let line = ui.Box { style: fade, w: .Hug, h: .Fixed { pt: KEYS_H }, align: .Center }
     let places = zlo.mission.bar.places(s)
     if !places.is_empty() {

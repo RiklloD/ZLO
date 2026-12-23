@@ -79,6 +79,9 @@ pub struct Type {
     pub line: f32 = 0.0
     /// False for text that keeps its size at every scale (code).
     pub scales: bool = true
+    /// A soft shadow under the letters, and a wider one under that.
+    pub shadow: Option<ui.TextShadow> = .None
+    pub halo: Option<ui.TextShadow> = .None
 }
 
 pub fn Look.xs(l: Look) -> Type { Type { pt: XS, ink: l.p.muted } }
@@ -111,7 +114,7 @@ pub fn Look.line_h(l: Look, t: Type) -> f32 {
 fn Look.type_style<M>(l: Look, mut v: ui.View<M>, t: Type) -> ui.StyleId {
     v.style(ui.Style {
         font: l.font(t), color: .Some(t.ink), hover_color: t.hover, pressed_color: t.hover
-        inherit_hover: t.hover is .Some(_)
+        inherit_hover: t.hover is .Some(_), text_shadow: t.shadow, text_halo: t.halo
     })
 }
 

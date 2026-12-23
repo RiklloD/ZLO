@@ -186,7 +186,7 @@ fn doctor(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, o: Part) {
             zlo.pages.button(mut v, l, "run", zlo.pages.Press { loading: o.examining, ..press(if o.findings.is_some() { "Run again" } else { "Run diagnostics" }, .Outline, l) }, .Operator(.Status(.Examine)))
         }
         if o.findings is .Some(r) {
-            v.col("result", ui.Box { w: .Fill, h: .Hug, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v =>
+            v.col("result", ui.Box { w: .Fill, h: .Hug, style: v.style(l.wipe(ui.Style {})) }) { mut v =>
                 zlo.pages.muted(mut v, l, "said", r.message)
                 if r.diagnostics.is_empty() { zlo.pages.muted(mut v, l, "none", "No findings.") }
                 for i in 0..r.diagnostics.len() { zlo.operator.finding(mut v, l, "f$i", r.diagnostics[i]) }

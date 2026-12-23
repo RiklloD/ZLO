@@ -127,7 +127,7 @@ fn bar(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
     let name = s.profiles.name.trim().clone()
     let whose = if name.is_empty() { "this profile" } else { name }
     let asks = word is .Some(.Leaving(_))
-    v.row("unsaved", ui.Box { w: .Fill, h: .Hug, justify: .Center, pad: ui.Insets { top: 8.0, bottom: 16.0 }, style: v.style(ui.Style { fade_enter: !l.reduced, enter_dy: if l.reduced { 0.0 } else { 8.0 } }) }) { mut v =>
+    v.row("unsaved", ui.Box { w: .Fill, h: .Hug, justify: .Center, pad: ui.Insets { top: 8.0, bottom: 16.0 }, style: v.style(l.travel(ui.Style {}, 8.0)) }) { mut v =>
         v.row("bar", ui.Box { style: v.style(zlo.kit.raised(p)), w: .Fixed { pt: zlo.pages.column(w) }, h: .Hug, min_h: 48.0, gap: 12.0, align: .Center, pad: ui.Insets { left: 16.0, top: 8.0, right: 8.0, bottom: 8.0 } }) { mut v =>
             v.row("says", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
                 match word {

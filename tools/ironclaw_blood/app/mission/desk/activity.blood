@@ -102,7 +102,7 @@ fn starts_later(s: zlo.State, mut v: ui.View<zlo.Msg>, all: [zlo.mission.held.La
         zlo.mission.desk.parts.heading(s, mut v, "Starts later", p.faint)
         zlo.mission.desk.parts.rows(mut v) { mut v =>
             for x in all {
-                v.row("mc-later-${x.id}", ui.Box { style: v.style(ui.Style { fade_enter: !s.l.reduced }), h: .Hug, gap: zlo.mission.desk.parts.GAP, pad: ui.Insets.xy(zlo.mission.desk.parts.HANG, 7.0) }) { mut v =>
+                v.row("mc-later-${x.id}", ui.Box { style: v.style(s.l.wipe(ui.Style {})), h: .Hug, gap: zlo.mission.desk.parts.GAP, pad: ui.Insets.xy(zlo.mission.desk.parts.HANG, 7.0) }) { mut v =>
                     zlo.mission.desk.parts.planet(s, mut v, x.profile_id, BALL)
                     zlo.mission.desk.parts.said(mut v) { mut v =>
                         zlo.mission.desk.parts.first(s, mut v, x.goal, p.text) { mut v =>

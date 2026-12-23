@@ -3,6 +3,8 @@ namespace zlo.command
 
 priv const W: f32 = 600.0
 priv const TOP: f32 = 96.0
+/// How far under its place the menu starts.
+priv const CARD_RISE: f32 = 8.0
 priv const ROW_H: f32 = 36.0
 priv const HEADER_H: f32 = 28.0
 /// Room at the list's sides, above its first row and under its last.
@@ -21,7 +23,7 @@ pub fn layer(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let entries = s.command.entries
     let query = s.command.query.trim()
     let indexing = !query.is_empty() && s.command.past.indexing(query)
-    let shade = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(zlo.kit.BLACK.with_alpha(0.22)), fade_enter: !l.reduced })
+    let shade = v.style(l.fade(ui.Style { overlay: true, blocks_input: true, bg: .Some(zlo.kit.BLACK.with_alpha(0.22)) }))
     v.stack("cmdk", ui.Box { style: shade, w: .Fill, h: .Fill }) { mut v =>
         v.key(.Escape, ui.Mods {}, .Command(.Close))
         v.key(.Down, ui.Mods {}, .Command(.Step { down: true }))
@@ -31,7 +33,7 @@ pub fn layer(s: zlo.State, mut v: ui.View<zlo.Msg>) {
         v.on_click(.Command(.Close))
         v.decorative()
         v.row("at", ui.Box { w: .Fill, h: .Hug, justify: .Center, pad: ui.Insets { top: TOP } }) { mut v =>
-            let plate = v.style(ui.Style { overlay: true, blocks_input: true, clip_children: true, fade_enter: !l.reduced, enter_dy: if l.reduced { 0.0 } else { 8.0 }, bg: .Some(p.sheet(p.card)), border: .Some(p.wash(p.bg, 0.19, 0.14)), ..zlo.kit.floating(p, zlo.kit.PANEL_RADIUS) })
+            let plate = v.style(l.pop(ui.Style { overlay: true, blocks_input: true, clip_children: true, bg: .Some(p.sheet(p.card)), border: .Some(p.wash(p.bg, 0.19, 0.14)), ..zlo.kit.floating(p, zlo.kit.PANEL_RADIUS) }, CARD_RISE))
             v.col("sheet", ui.Box { style: plate, w: .Fixed { pt: W }, h: .Hug }) { mut v =>
                 v.row("top", ui.Box { h: .Fixed { pt: 52.0 }, gap: 12.0, align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
                     zlo.kit.icon(mut v, "i", zlo.kit.glyphs.SEARCH, 16.0, p.muted)
@@ -91,7 +93,7 @@ priv fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, ix: u64) {
     let e = s.command.entries[ix]
     let on = ix == s.command.selected
     let ink = if on { p.text } else { zlo.kit.tint(p.card, p.text, 0.82) }
-    zlo.kit.row(mut v, l, "row", zlo.kit.Row { label: e.title.clone(), active: on, h: ROW_H, pad: 12.0, gap: 12.0, on: .Some(p.card), lit: .Some(p.active.on(p.card)) }, .Command(.Pick { ix })) { mut v =>
+    zlo.kit.row(mut v, l, "row", zlo.kit.Row { label: e.title.clone(), active: on, h: ROW_H, pad: 12.0, gap: 12.0, on: .Some(p.card), lit: .Some(p.active.on(p.card)), glides: "cmdk-pill" }, .Command(.Pick { ix })) { mut v =>
         zlo.kit.icon(mut v, "i", e.icon, 16.0, if on { p.text } else { p.muted })
         v.row("words", ui.Box { style: v.style(ui.Style { clip_children: true }), w: .Fill, h: .Hug, align: .Center }) { mut v =>
             let t = l.sm().sized(13.0)

@@ -17,7 +17,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
         })
         zlo.pages.error(mut v, l, k.error)
         zlo.pages.notice(mut v, l, k.notice, l.p.muted)
-        if k.mcp is .Some(f) { v.col("mcp", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { bottom: 16.0 }, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v => mcp(s, mut v, f, zlo.pages.column(w)) } }
+        if k.mcp is .Some(f) { v.col("mcp", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { bottom: 16.0 }, style: v.style(l.wipe(ui.Style {})) }) { mut v => mcp(s, mut v, f, zlo.pages.column(w)) } }
         zlo.kit.plain.section(mut v, l, "Installed", 0.0)
         let computer = k.computer.installed()
         if k.loaded && k.installed.is_empty() && !computer { zlo.pages.empty(mut v, l, "No plugins installed yet.") }
@@ -123,7 +123,7 @@ priv fn setup(s: zlo.State, mut v: ui.View<zlo.Msg>, e: zlo.client.extension.Ins
         url = (o.setup_url ?? "").clone()
     }
     let prompts = prompts_of(view, e.display_name)
-    v.col("setup", ui.Box { w: .Fill, h: .Hug, gap: 12.0, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v =>
+    v.col("setup", ui.Box { w: .Fill, h: .Hug, gap: 12.0, style: v.style(l.wipe(ui.Style {})) }) { mut v =>
         zlo.kit.hairline(mut v, "rule", l.p.rule(on))
         if !words.is_empty() { zlo.kit.para(mut v, l, "words", words, l.sm()) }
         for i in 0..std.num.min<u64>(x.entries.len(), prompts.len()) {
@@ -150,7 +150,7 @@ priv fn setup(s: zlo.State, mut v: ui.View<zlo.Msg>, e: zlo.client.extension.Ins
 
 priv fn pair(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.plugins.Pairing, on: ui.Color) {
     let l = s.l
-    v.col("pairing", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v =>
+    v.col("pairing", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: v.style(l.wipe(ui.Style {})) }) { mut v =>
         zlo.kit.hairline(mut v, "rule", l.p.rule(on))
         let .Some(st) = x.status else { zlo.pages.spinner_line(mut v, l, "checking", "Checking connection"); return }
         if st.connected {

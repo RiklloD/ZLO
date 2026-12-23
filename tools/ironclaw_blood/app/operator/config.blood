@@ -171,7 +171,7 @@ fn key(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, o: Part, e: zlo.client.operator
 
 fn editor(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, x: Editor) {
     let bg = l.p.bg
-    v.row("editor", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v =>
+    v.row("editor", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: v.style(l.wipe(ui.Style {})) }) { mut v =>
         zlo.kit.plain.input(mut v, l, "field", zlo.kit.plain.Input { hint: "JSON value, e.g. true or {\"state\": \"ask_each_time\"}", name: x.key.clone() }, x.text, .None, { move text => .Operator(.Config(.Typed { text })) })
         zlo.pages.button(mut v, l, "save", zlo.pages.Press { label: "Save", look: .Primary, disabled: x.confirming, loading: x.saving, on: .Some(bg) }, .Operator(.Config(.Ask)))
         zlo.pages.button(mut v, l, "cancel", zlo.pages.Press { label: "Cancel", look: .Ghost, on: .Some(bg) }, .Operator(.Config(.Close)))

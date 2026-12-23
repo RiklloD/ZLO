@@ -271,7 +271,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
 priv fn found(s: zlo.State, mut v: ui.View<zlo.Msg>, hits: [zlo.client.memory.SupermemoryMemoryHit], primary: str) {
     let l = s.l
     if hits.is_empty() { zlo.pages.empty(mut v, l, "Nothing matches."); return }
-    v.col("hits", ui.Box { w: .Fill, h: .Hug, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v =>
+    v.col("hits", ui.Box { w: .Fill, h: .Hug, style: v.style(l.fade(ui.Style {})) }) { mut v =>
         for hit in hits {
             v.row("hit-${hit.id}", ui.Box { w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets.xy(0.0, 8.0) }) { mut v =>
                 v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>

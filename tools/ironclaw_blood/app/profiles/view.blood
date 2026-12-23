@@ -25,7 +25,7 @@ fn list(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     }
     zlo.pages.error(mut v, l, p.error)
     if !p.notice.is_empty() {
-        v.col("notice", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { bottom: 4.0 }, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v => zlo.kit.para(mut v, l, "t", p.notice, l.sm().tint(l.p.muted)) }
+        v.col("notice", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { bottom: 4.0 }, style: v.style(l.wipe(ui.Style {})) }) { mut v => zlo.kit.para(mut v, l, "t", p.notice, l.sm().tint(l.p.muted)) }
     }
     if p.loaded && p.items.is_empty() { zlo.pages.empty(mut v, l, "No profiles yet.") }
     // Profiles that ran, then the ones that never did.

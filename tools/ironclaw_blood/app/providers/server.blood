@@ -156,7 +156,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, id: str, w: f32, on: ui.Color
     let l = s.l
     let .Some(e) = s.providers.server else { return }
     if e.provider.id != id { return }
-    v.col("server", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v =>
+    v.col("server", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: v.style(l.wipe(ui.Style {})) }) { mut v =>
         v.row("ask", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
             zlo.kit.plain.input(mut v, l, "address", zlo.kit.plain.Input { hint: "http://localhost:1234/v1", name: "The server's address", on: .Some(on) }, e.address, .Some(.Providers(.Server(.Ask))), { move text => .Providers(.Server(.Address { text })) })
             zlo.pages.button(mut v, l, "find", zlo.pages.Press { label: "Find models", look: .Primary, disabled: e.asked is .Asking, on: .Some(on) }, .Providers(.Server(.Ask)))

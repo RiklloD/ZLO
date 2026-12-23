@@ -41,7 +41,7 @@ priv fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, wiki: zlo.client.key.MemoryW
 priv fn found(s: zlo.State, mut v: ui.View<zlo.Msg>, hits: [zlo.client.memory.MemorySearchHit]) {
     let l = s.l
     if hits.is_empty() { zlo.pages.empty(mut v, l, "Nothing matches."); return }
-    v.col("hits", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { bottom: 16.0 }, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v =>
+    v.col("hits", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { bottom: 16.0 }, style: v.style(l.fade(ui.Style {})) }) { mut v =>
         for i in 0..hits.len() {
             let hit = hits[i]
             let name = zlo.memory.name_of(s, hit.path)
@@ -81,7 +81,7 @@ priv fn list(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let row_h = l.rem(14.0) * 1.25 + 12.0
     let at: Option<u64> = .None
     if m.open is .Some(o) { for i in 0..m.documents.len() { if m.documents[i].path == o.document.path { at = .Some(i) } } }
-    let top = v.spring("doc-pill", (at ?? 0).to_f32() * row_h, ui.motion.SNAP)
+    let top = v.spring("doc-pill", (at ?? 0).to_f32() * row_h, l.pill())
     v.stack("docs", ui.Box { w: .Fill, h: .Fixed { pt: row_h * m.documents.len().to_f32() } }) { mut v =>
         if at is .Some(_) {
             v.col("under", ui.Box { w: .Fill, h: .Fill }) { mut v =>
@@ -114,7 +114,7 @@ priv fn document(s: zlo.State, mut v: ui.View<zlo.Msg>, o: zlo.memory.draft.Open
     let archived = doc.kind.known() is .Some(.Archived)
     let editing = o.editor is .Some(_)
     let fill = zlo.pages.block_fill(l.p)
-    let plate = v.style(ui.Style { bg: .Some(fill), radius: 12.0, corners: .Squircle, fade_enter: !l.reduced })
+    let plate = v.style(l.wipe(ui.Style { bg: .Some(fill), radius: 12.0, corners: .Squircle }))
     zlo.kit.gap_h(mut v, "above", 4.0)
     v.col("open", ui.Box { style: plate, w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets.all(16.0) }) { mut v =>
         v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>

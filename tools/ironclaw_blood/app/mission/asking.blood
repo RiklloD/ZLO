@@ -295,7 +295,7 @@ pub fn foot(s: zlo.State, mut v: ui.View<zlo.Msg>, at: Option<(u64, u64)>) {
     if !footed(s, at) { return }
     let (ix, n) = at ?? (0, 0)
     zlo.kit.gap_h(mut v, "over-foot", OVER_FOOT)
-    v.row("mc-ask-foot", ui.Box { style: v.style(zlo.mission.nova.rise(s.l)), w: .Hug, h: .Fixed { pt: FOOT_H }, gap: 6.0, align: .Center }) { mut v =>
+    v.row("mc-ask-foot", ui.Box { style: v.style(zlo.mission.nova.rise(s.l, 5)), w: .Hug, h: .Fixed { pt: FOOT_H }, gap: 6.0, align: .Center }) { mut v =>
         if n > 1 {
             let t = zlo.mission.optics.line(s.l.p).tint(s.l.p.faint).centered()
             // As wide as it gets, so nothing moves while it counts.
@@ -418,7 +418,7 @@ priv fn rows(s: zlo.State, all: [Plate], width: f32) -> Vec<Vec<u64>> {
 priv fn plate_rows(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Up, width: f32) {
     let all = plates(s, x)
     let lines = rows(s, all, width)
-    v.col("mc-ask-plates-${x.signal.id()}", ui.Box { style: v.style(zlo.mission.nova.rise(s.l)), w: .Hug, h: .Hug, gap: PLATE_GAP, align: .Center }) { mut v =>
+    v.col("mc-ask-plates-${x.signal.id()}", ui.Box { style: v.style(zlo.mission.nova.rise(s.l, 3)), w: .Hug, h: .Hug, gap: PLATE_GAP, align: .Center }) { mut v =>
         for li in 0..lines.len() {
             v.row_at("line", li, ui.Box { w: .Hug, h: .Hug, gap: PLATE_GAP, align: .Center }) { mut v =>
                 for i in lines[li] {
@@ -442,8 +442,8 @@ priv fn aside(s: zlo.State, x: Up) -> Option<str> {
     .Some("Nova would pick ${choice.label}.")
 }
 
-priv fn told(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, t: Told) {
-    v.row(key, ui.Box { style: v.style(zlo.mission.nova.rise(s.l)), w: .Hug, h: .Hug }) { mut v => let _ = zlo.kit.told(mut v, s.l, "t", t.words, t.t.centered(), t.measure, t.most.to_u32()) }
+priv fn told(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, t: Told, nth: u64) {
+    v.row(key, ui.Box { style: v.style(zlo.mission.nova.rise(s.l, nth)), w: .Hug, h: .Hug }) { mut v => let _ = zlo.kit.told(mut v, s.l, "t", t.words, t.t.centered(), t.measure, t.most.to_u32()) }
 }
 
 /// The question and why, as the lines of a caption.
@@ -453,8 +453,8 @@ priv fn ask_lines(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Up, width: f32) {
     heading(s, mut v, "mc-ask-from-$id", who, about, width)
     let q = question(s, x, width)
     let source = match x.signal { .Decision(stack) => if stack.is_empty() || x.taken is .Some(_) { "" } else { stack[0].source_ref.clone() }, .Start(_) => "" }
-    if source.is_empty() { told(s, mut v, "mc-ask-$id", q) } else {
-        v.stack("mc-ask-$id", ui.Box { style: v.style(zlo.mission.nova.rise(s.l)), w: .Hug, h: .Hug }) { mut v =>
+    if source.is_empty() { told(s, mut v, "mc-ask-$id", q, 1) } else {
+        v.stack("mc-ask-$id", ui.Box { style: v.style(zlo.mission.nova.rise(s.l, 1)), w: .Hug, h: .Hug }) { mut v =>
             let _ = zlo.kit.told(mut v, s.l, "t", q.words, q.t.centered(), q.measure, q.most.to_u32())
             v.decorative()
             let clear = ui.Color.clear()
@@ -464,11 +464,11 @@ priv fn ask_lines(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Up, width: f32) {
     }
     if why(s, x, width) is .Some(w) {
         zlo.kit.gap_h(mut v, "over-why", 5.0)
-        told(s, mut v, "mc-ask-why-$id", w)
+        told(s, mut v, "mc-ask-why-$id", w, 2)
     }
     if slip(s, x) is .Some(change) {
         zlo.kit.gap_h(mut v, "over-slip", OVER_SLIP)
-        zlo.mission.edit.view(mut v, s.l, "mc-ask-change-$id", change.0, width, change.1, s.l.p.bg)
+        v.row("slip", ui.Box { style: v.style(zlo.mission.nova.rise(s.l, 2)), w: .Hug, h: .Hug }) { mut v => zlo.mission.edit.view(mut v, s.l, "mc-ask-change-$id", change.0, width, change.1, s.l.p.bg) }
     }
 }
 
@@ -480,7 +480,7 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, width: f32) {
     plate_rows(s, mut v, x, width)
     if aside(s, x) is .Some(words) {
         zlo.kit.gap_h(mut v, "over-aside", 8.0)
-        zlo.kit.line(mut v, s.l, "mc-ask-aside-${x.signal.id()}", words, zlo.mission.optics.line(s.l.p).tint(s.l.p.muted))
+        v.row("mc-ask-aside-${x.signal.id()}", ui.Box { style: v.style(zlo.mission.nova.rise(s.l, 4)), w: .Hug, h: .Hug }) { mut v => zlo.kit.line(mut v, s.l, "t", words, zlo.mission.optics.line(s.l.p).tint(s.l.p.muted)) }
     }
     foot(s, mut v, .Some(x.at))
 }

@@ -231,7 +231,7 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32, on: ui.C
     v.col("mc-held", ui.Box { w: .Fill, h: .Hug, gap: 16.0 }) { mut v =>
         for h in mine {
             let going = s.mission.held.going == .Some(h.id.clone())
-            v.col("mc-held-${h.id}", ui.Box { style: v.style(ui.Style { fade_enter: !s.l.reduced }), w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            v.col("mc-held-${h.id}", ui.Box { style: v.style(s.l.wipe(ui.Style {})), w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
                 let _ = zlo.kit.told(mut v, s.l, "words", h.text, zlo.mission.optics.reading(p), w, 4)
                 v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
                     let small = zlo.mission.optics.small(p)

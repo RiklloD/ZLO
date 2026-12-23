@@ -418,7 +418,7 @@ pub fn section<M>(mut v: ui.View<M>, l: zlo.kit.Look, title: str, top: f32) {
 /// A line of news under a page's title; `error` in red, `ink` otherwise.
 pub fn notice<M>(mut v: ui.View<M>, l: zlo.kit.Look, key: str, words: str, ink: ui.Color) {
     if words.is_empty() { return }
-    let st = v.style(ui.Style { fade_enter: !l.reduced })
+    let st = v.style(l.wipe(ui.Style {}))
     v.col(key, ui.Box { style: st, w: .Fill, h: .Hug, pad: ui.Insets { bottom: 12.0 } }) { mut v => zlo.kit.para(mut v, l, "t", words, l.sm().tint(ink)) }
 }
 

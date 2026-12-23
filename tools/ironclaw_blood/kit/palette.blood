@@ -99,6 +99,16 @@ pub fn scale_lightness(c: ui.Color, k: f32) -> ui.Color {
 
 pub fn luminance(c: ui.Color) -> f32 { 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b }
 
+/// Black or white, as much of it as makes `on` as light as `to`: a wash that may lie over words, or on
+/// glass, where the solid colour would hide what is there.
+pub fn veil(on: ui.Color, to: ui.Color) -> ui.Color {
+    let (was, wanted) = (luminance(on), luminance(to))
+    let ink = if wanted >= was { ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } } else { ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 } }
+    let far = ink.r - was
+    if std.f32.abs(far) < 0.001 { return ui.Color.clear() }
+    ink.with_alpha(std.num.clamp<f32>((wanted - was) / far, 0.0, 1.0))
+}
+
 /// WCAG contrast ratio of two opaque colours.
 pub fn contrast(a: ui.Color, b: ui.Color) -> f32 {
     let (x, y) = (luminance(a), luminance(b))

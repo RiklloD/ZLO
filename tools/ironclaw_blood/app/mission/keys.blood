@@ -84,29 +84,28 @@ fn group(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, g: Group, w: f32, on: 
 }
 
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
-    let come = if s.l.reduced { if s.mission.keys { 1.0 } else { 0.0 } } else { v.spring("mc-keys-in", if s.mission.keys { 1.0 } else { 0.0 }, ui.motion.SETTLE) }
-    if come < 0.004 { return }
+    if !s.mission.keys { return }
     let p = s.l.p
     let abreast = w >= ABREAST
     let width = std.f32.min(if abreast { WIDTH } else { NARROW }, w - 32.0)
     let on = zlo.mission.optics.glass_ink(p)
-    if s.mission.keys {
-        // A press beside the sheet puts it down and does nothing else.
-        v.rect("mc-keys-beside", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fill, h: .Fill })
-        v.on_input { move e => match e.kind { .Down { .. } => .Send(.Mission(.Keys)), .Wheel { .. } | .Move => .Take, _ => .Pass } }
-    }
-    let fall = std.f32.round((1.0 - come) * 24.0)
-    v.col("mc-keys", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { top: zlo.frame.BAND + fall * 2.0 } }) { mut v =>
-        v.col("pane", ui.Box { style: v.style(zlo.mission.optics.glass(p, come)), w: .Fixed { pt: width }, h: .Hug, max_h: h - zlo.frame.BAND - 48.0 }) { mut v =>
-            v.row("title", ui.Box { w: .Fill, h: .Hug, align: .Center, pad: ui.Insets { left: 26.0, top: 16.0, right: 14.0, bottom: 14.0 } }) { mut v =>
-                zlo.kit.line_fill(mut v, s.l, "t", "Keys", zlo.mission.optics.lead(p))
-                zlo.kit.button(mut v, s.l, "mc-keys-close", zlo.kit.Button.glyph("Close  Esc", zlo.kit.glyphs.CLOSE), .Mission(.Keys))
+    // A press beside the sheet puts it down and does nothing else.
+    v.rect("mc-keys-beside", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fill, h: .Fill })
+    v.on_input { move e => match e.kind { .Down { .. } => .Send(.Mission(.Keys)), .Wheel { .. } | .Move => .Take, _ => .Pass } }
+    v.col("mc-keys", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { top: zlo.frame.BAND } }) { mut v =>
+        v.stack("pane", ui.Box { style: v.style(s.l.travel(zlo.mission.optics.glass(p), 24.0)), w: .Fixed { pt: width }, h: .Hug, max_h: h - zlo.frame.BAND - 48.0 }) { mut v =>
+            v.rect("edge", ui.Box { style: v.style(zlo.mission.optics.edge(p)), w: .Fill, h: .Fill })
+            v.col("on", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                v.row("title", ui.Box { w: .Fill, h: .Hug, align: .Center, pad: ui.Insets { left: 26.0, top: 16.0, right: 14.0, bottom: 14.0 } }) { mut v =>
+                    zlo.kit.line_fill(mut v, s.l, "t", "Keys", zlo.mission.optics.lead(p))
+                    zlo.kit.button(mut v, s.l, "mc-keys-close", zlo.kit.Button.glyph("Close  Esc", zlo.kit.glyphs.CLOSE), .Mission(.Keys))
+                }
+                let all = groups()
+                let each = if abreast { (width - 52.0 - 56.0) / 3.0 } else { width - 52.0 }
+                let pad = ui.Insets { left: 26.0, right: 26.0, bottom: 26.0 }
+                if abreast { v.row("groups", ui.Box { w: .Fill, h: .Hug, gap: 28.0, pad }) { mut v => for i in 0..all.len() { group(s, mut v, "g$i", all[i], each, on) } } }
+                else { v.col("groups", ui.Box { w: .Fill, h: .Hug, gap: 26.0, pad }) { mut v => for i in 0..all.len() { group(s, mut v, "g$i", all[i], each, on) } } }
             }
-            let all = groups()
-            let each = if abreast { (width - 52.0 - 56.0) / 3.0 } else { width - 52.0 }
-            let pad = ui.Insets { left: 26.0, right: 26.0, bottom: 26.0 }
-            if abreast { v.row("groups", ui.Box { w: .Fill, h: .Hug, gap: 28.0, pad }) { mut v => for i in 0..all.len() { group(s, mut v, "g$i", all[i], each, on) } } }
-            else { v.col("groups", ui.Box { w: .Fill, h: .Hug, gap: 26.0, pad }) { mut v => for i in 0..all.len() { group(s, mut v, "g$i", all[i], each, on) } } }
         }
     }
 }

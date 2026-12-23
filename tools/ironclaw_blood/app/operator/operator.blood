@@ -139,7 +139,7 @@ pub fn plate(l: zlo.kit.Look) -> ui.Color { zlo.pages.card_fill(l.p, l.p.bg) }
 
 /// What will happen in a red frame, to confirm or not.
 pub fn confirm(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, words: str, yes: str, under: ui.Color, move then: Msg, move no: Msg) {
-    let st = v.style(ui.Style { border_w: 1.0, border: .Some(l.p.danger), radius: zlo.kit.CONTROL_RADIUS, corners: .Squircle, fade_enter: !l.reduced })
+    let st = v.style(l.wipe(ui.Style { border_w: 1.0, border: .Some(l.p.danger), radius: zlo.kit.CONTROL_RADIUS, corners: .Squircle }))
     v.row("confirm", ui.Box { style: st, w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets.all(8.0) }) { mut v =>
         zlo.kit.para(mut v, l, "t", words, l.sm())
         zlo.pages.button(mut v, l, "yes", zlo.pages.Press { label: yes.clone(), look: .Danger, on: .Some(under) }, .Operator(move then))

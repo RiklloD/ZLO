@@ -18,7 +18,7 @@ fn plate_fill(p: zlo.kit.Palette) -> ui.Color { if p.light { p.overlay } else { 
 /// One card. `act`: the button's words and what it does; `close`: what closing does.
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, title: str, words: str, act: Option<(str, zlo.Msg)>, glyph: str, close: Option<zlo.Msg>) {
     let l = s.l
-    let plate = v.style(ui.Style { overlay: true, blocks_input: true, fade_enter: !l.reduced, enter_dy: if l.reduced { 0.0 } else { 8.0 }, bg: .Some(plate_fill(l.p)), border: .Some(zlo.kit.tint(plate_fill(l.p), l.p.text, 0.04)), ..zlo.kit.floating(l.p, 10.0) })
+    let plate = v.style(l.pop(ui.Style { overlay: true, blocks_input: true, bg: .Some(plate_fill(l.p)), border: .Some(zlo.kit.tint(plate_fill(l.p), l.p.text, 0.04)), ..zlo.kit.floating(l.p, 10.0) }, 8.0))
     v.row(key, ui.Box { style: plate, w: .Fixed { pt: 320.0 }, h: .Hug, gap: 12.0, align: .Start, pad: ui.Insets { left: 13.0, right: 7.0, top: 8.0, bottom: 12.0 } }) { mut v =>
         v.col("icon", ui.Box { w: .Fixed { pt: 16.0 }, h: .Hug, pad: ui.Insets { top: 7.0 } }) { mut v => zlo.kit.icon(mut v, "i", glyph, 16.0, l.p.text) }
         v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { top: 5.0 } }) { mut v =>

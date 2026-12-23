@@ -53,16 +53,18 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
     let list: f32 = 10.0
     for i in ids { if s.mission.store.project(i) is .Some(x) { list += if zlo.mission.words.project_line(s.mission.store.map, x, zlo.mission.sky.sign_of(s.mission.store.map, x), s.wall_ms) is .Some(_) { 55.0 } else { 45.0 } } }
     let tall = std.f32.min(HEAD + list, tallest)
-    let come = if s.l.reduced { 1.0 } else { v.spring("mc-drawer-in", 1.0, ui.motion.SETTLE) }
     let name = zlo.mission.profile_name(s, id) ?? ""
-    v.row("mc-drawer", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: (right - width) / 2.0, top: std.f32.max(h - foot - tall + (1.0 - come) * 24.0, zlo.frame.BAND) } }) { mut v =>
-        v.col("pane", ui.Box { style: v.style(ui.Style { clip_children: true, ..zlo.mission.optics.glass(p, come) }), w: .Fixed { pt: width }, h: .Fixed { pt: tall } }) { mut v =>
-            v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: HEAD }, align: .Center, pad: ui.Insets { left: 20.0, right: 12.0, top: 6.0 } }) { mut v =>
-                zlo.kit.line_fill(mut v, s.l, "t", "More in $name", zlo.mission.optics.word(p).tint(p.muted))
-                zlo.mission.pane.sign_button(s, mut v, "mc-drawer-close", zlo.kit.glyphs.CLOSE, "Close  Esc", on, .Mission(.CloseDrawer))
-            }
-            v.scroll("mc-drawer-scroll", ui.Box { w: .Fill, h: .Fill, gap: 1.0, pad: ui.Insets { left: 8.0, right: 8.0, bottom: 10.0 } }) { mut v =>
-                for i in ids { line(s, mut v, i, width - 16.0, on) }
+    v.row("mc-drawer", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: (right - width) / 2.0, top: std.f32.max(h - foot - tall, zlo.frame.BAND) } }) { mut v =>
+        v.stack("pane", ui.Box { style: v.style(s.l.travel(ui.Style { clip_children: true, ..zlo.mission.optics.glass(p) }, 24.0)), w: .Fixed { pt: width }, h: .Fixed { pt: tall } }) { mut v =>
+            v.rect("edge", ui.Box { style: v.style(zlo.mission.optics.edge(p)), w: .Fill, h: .Fill })
+            v.col("on", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: HEAD }, align: .Center, pad: ui.Insets { left: 20.0, right: 12.0, top: 6.0 } }) { mut v =>
+                    zlo.kit.line_fill(mut v, s.l, "t", "More in $name", zlo.mission.optics.word(p).tint(p.muted))
+                    zlo.mission.pane.sign_button(s, mut v, "mc-drawer-close", zlo.kit.glyphs.CLOSE, "Close  Esc", on, .Mission(.CloseDrawer))
+                }
+                v.scroll("mc-drawer-scroll", ui.Box { w: .Fill, h: .Fill, gap: 1.0, pad: ui.Insets { left: 8.0, right: 8.0, bottom: 10.0 } }) { mut v =>
+                    for i in ids { line(s, mut v, i, width - 16.0, on) }
+                }
             }
         }
         // The garden under it hears nothing that happens on the pane.

@@ -43,6 +43,9 @@ pub fn Look.roll(l: Look) -> ui.motion.Token { moving(l.tune.roll, 0.0) }
 /// The sidebar and the side panes opening and closing.
 pub fn Look.reveal(l: Look) -> ui.motion.Token { moving(l.tune.reveal, l.tune.reveal_bounce) }
 
+/// The same for what leaves faster than it comes, in `ratio` of the time.
+pub fn Look.revealing(l: Look, ratio: f32) -> ui.motion.Token { ui.motion.Token { exit: moving(l.tune.reveal * ratio, l.tune.reveal_bounce).enter, ..l.reveal() } }
+
 /// `Style.press_scale` of a button, a chip, a toggle.
 pub fn Look.press(l: Look) -> f32 { l.tune.press }
 /// Of a row or a card.
@@ -70,6 +73,12 @@ pub fn Look.pop(l: Look, s: ui.Style, from: f32) -> ui.Style {
 /// `s` as a line or a card that arrives in a column: wiped open from its top as it fades in, and
 /// shut again faster.
 pub fn Look.wipe(l: Look, s: ui.Style) -> ui.Style { ui.Style { fade_enter: true, fade_exit: true, enter_wipe: true, transition: l.arriving(), exit: l.leaving(), ..s } }
+
+/// `s` as a pane that travels in from `from` points off as it fades in, and back out faster.
+pub fn Look.travel(l: Look, s: ui.Style, from: f32) -> ui.Style {
+    let t = l.revealing(0.6)
+    ui.Style { fade_enter: true, fade_exit: true, enter_always: true, enter_dy: from, exit_dy: from, transition: .Curve(t.enter), exit: .Curve(t.exit), ..s }
+}
 
 /// `s` as content that takes a placeholder's room, or gives it back: a quiet fade in place.
 pub fn Look.fade(l: Look, s: ui.Style) -> ui.Style { ui.Style { fade_enter: true, fade_exit: true, transition: l.sliding(), exit: .Curve(moving(l.tune.slide * 0.6, 0.0).enter), ..s } }

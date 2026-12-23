@@ -482,14 +482,14 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, width: f32) {
     }
     if !t.who.is_empty() { zlo.mission.asking.heading(s, mut v, "mc-round-from-$at", t.who, t.about, width) }
     let f = face(s, t.lead, width).tint(if t.silent { p.muted } else { p.text }).centered()
-    v.row("mc-round-$at", ui.Box { style: v.style(zlo.mission.nova.rise(s.l)), w: .Hug, h: .Hug }) { mut v => let _ = zlo.kit.told(mut v, s.l, "t", t.lead, f, zlo.mission.measure.balanced(t.lead, f.pt, width), LEAD_LINES.to_u32()) }
+    v.row("mc-round-$at", ui.Box { style: v.style(zlo.mission.nova.rise(s.l, 1)), w: .Hug, h: .Hug }) { mut v => let _ = zlo.kit.told(mut v, s.l, "t", t.lead, f, zlo.mission.measure.balanced(t.lead, f.pt, width), LEAD_LINES.to_u32()) }
     if t.more is .Some(more) {
         let r = zlo.mission.optics.reading(p).tint(p.muted).centered()
         zlo.kit.gap_h(mut v, "over-more", OVER_MORE)
-        v.row("mc-round-more-$at", ui.Box { style: v.style(zlo.mission.nova.rise(s.l)), w: .Hug, h: .Hug }) { mut v => let _ = zlo.kit.told(mut v, s.l, "t", more, r, zlo.mission.measure.balanced(more, r.pt, width * 0.9), MORE_LINES.to_u32()) }
+        v.row("mc-round-more-$at", ui.Box { style: v.style(zlo.mission.nova.rise(s.l, 2)), w: .Hug, h: .Hug }) { mut v => let _ = zlo.kit.told(mut v, s.l, "t", more, r, zlo.mission.measure.balanced(more, r.pt, width * 0.9), MORE_LINES.to_u32()) }
     }
     zlo.kit.gap_h(mut v, "over-plates", OVER_PLATES)
-    v.row(if at == "end" { "mc-round-end" } else { "mc-round-acts" }, ui.Box { style: v.style(zlo.mission.nova.rise(s.l)), w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+    v.row(if at == "end" { "mc-round-end" } else { "mc-round-acts" }, ui.Box { style: v.style(zlo.mission.nova.rise(s.l, 3)), w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
         for a in acts(s) { zlo.mission.asking.plate(s, mut v, a.key, .None, a.label, .None, a.weight, p.bg, width, .Some(msg(a.does)), "", false, false, false, a.hint) }
     }
     zlo.mission.asking.foot(s, mut v, place(s))

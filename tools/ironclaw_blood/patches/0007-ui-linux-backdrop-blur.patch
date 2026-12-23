@@ -6,6 +6,9 @@ smallest size (Gaussian, encoded sRGB) and goes on. Everything drawn before the 
 overlays too, so a menu over a pane shows the pane. Style.backdrop sets the blur in points and CSS's
 saturate and brightness.
 
+A quad on the base layer can be frosted here too. Gradient.ring draws a gradient as the box's border alone,
+the light along the edge of a pane one looks through.
+
 Cost: nothing for a frame without a frosted quad but the check; with one, a copy and six to eight small
 passes over the quad's own part of the window. The textures are made when first needed and let go 240
 frames after the last use. A swapchain that cannot be copied from gets the solid fill.
@@ -13,7 +16,8 @@ frames after the last use. A swapchain that cannot be copied from gets the solid
 macOS: QUAD_FROST draws there already, with a look of its own and from the base layer only. For the same
 as here metal_mac.m would read the blur (border.y, points) and the filters (border.z, backdrop_code),
 composite the fill in encoded sRGB and leave out the shadow under the box, as frost_fs in
-linux/shaders.wgsl.inc does.
+linux/shaders.wgsl.inc does; base quads would need its pass cut where one stands. Gradient.ring is a
+negative rim alpha (shadow.y) of a QUAD_GRADIENT: a branch in its fragment shader, as in quad_fs.
 
 diff --git a/pkg/ui/frost_tests.blood b/pkg/ui/frost_tests.blood
 new file mode 100644
@@ -74,7 +78,7 @@ index 0000000..464e22c
 +    }
 +}
 diff --git a/pkg/ui/gpu/abi.blood b/pkg/ui/gpu/abi.blood
-index 032df05..f7eb4b0 100644
+index 032df05..eb05d9e 100644
 --- a/pkg/ui/gpu/abi.blood
 +++ b/pkg/ui/gpu/abi.blood
 @@ -209,6 +209,7 @@ pub const MAX_MATERIALS: u32 = 8u32
@@ -85,7 +89,17 @@ index 032df05..f7eb4b0 100644
  /// inside its rounded rect, at the opacity in `border.w`; a base-layer quad has nothing under it
  /// to blur, so the flag does nothing there.
  pub const QUAD_SQUIRCLE: u32 = 1u32
-@@ -973,6 +974,25 @@ pub fn frosted(q: ui.engine.QuadInst, frost: f32) -> ui.engine.QuadInst {
+@@ -303,6 +304,9 @@ pub struct Gradient {
+     to: ui.Color
+     vertical: bool = false
+     rim_alpha: f32 = 0.0
++    /// Only the box's own border, `border_w` wide, is drawn, in the gradient: the light along the edge of
++    /// a pane one looks through. In the quad it is a negative `rim_alpha`. Linux; elsewhere it is filled.
++    ring: bool = false
+ }
+ 
+ /// The light a glass quad catches: its inner rim line's width in points, how far its Fresnel edge
+@@ -973,6 +977,25 @@ pub fn frosted(q: ui.engine.QuadInst, frost: f32) -> ui.engine.QuadInst {
      ui.engine.QuadInst { flags: q.flags | ui.engine.QUAD_FROST, border: std.simd.f16x4.from_array([b[0u64], b[1u64], b[2u64], k.to_f16()]), ..q }
  }
  
@@ -112,9 +126,27 @@ index 032df05..f7eb4b0 100644
  @budget(max_heap_allocs: 0)
  pub fn QuadInst.with_radii(q: ui.engine.QuadInst, tl: f32, tr: f32, br: f32, bl: f32) -> ui.engine.QuadInst {
 diff --git a/pkg/ui/gpu/encode.blood b/pkg/ui/gpu/encode.blood
-index 8974cc6..2219424 100644
+index 8974cc6..d066d1d 100644
 --- a/pkg/ui/gpu/encode.blood
 +++ b/pkg/ui/gpu/encode.blood
+@@ -908,7 +908,7 @@ priv fn emit_surface(shown: ui.engine.Shown, theme: ui.tokens.Theme, i: u64, is_
+     if !touches_clip(at, clip, quad_reach(shown.style[i], focus)) { return false }
+     let clear = ui.Color.clear()
+     let overlay = shown.style[i].overlay
+-    let frost: f32 = if overlay { shown.style[i].frost * alpha } else { 0.0 }
++    let frost: f32 = if overlay || std.os.target() is .Linux { shown.style[i].frost * alpha } else { 0.0 }
+     let is_glass = !(shown.style[i].glass is ui.Glass.Flat) || (shown.style[i].glass_rim is .Some(_))
+     let vibrancy = shown.style[i].vibrancy
+     let border_w = ui.nonneg_f32(shown.style[i].border_w)
+@@ -979,7 +979,7 @@ priv fn emit_surface(shown: ui.engine.Shown, theme: ui.tokens.Theme, i: u64, is_
+     } else if shown.style[i].gradient is .Some(g) {
+         let grad_border = gradient_border(shown.style[i], state)
+         let rim_w: f32 = if grad_border is .Some(_) { 0.0 } else { border_w }
+-        let rim_a: f32 = if grad_border is .Some(_) { 0.0 } else { g.rim_alpha }
++        let rim_a: f32 = if grad_border is .Some(_) { 0.0 } else if g.ring { -1.0 } else { g.rim_alpha }
+         if shadow_alpha > 0.0 && !(frost > 0.0) {
+             // A gradient's own lanes hold no shadow: it lies on one.
+             let under = ui.engine.quad(at, clip, ui.engine.QUAD_RECT, flags, eff_radius, 0.0, clear, clear, shown.style[i].shadow_blur, shown.style[i].shadow_dy, shadow_alpha, alpha)
 @@ -988,7 +988,7 @@ priv fn emit_surface(shown: ui.engine.Shown, theme: ui.tokens.Theme, i: u64, is_
          }
          let q = ui.engine.gradient_quad(at, clip, flags, eff_radius, g.from, g.to, g.vertical, rim_w, rim_a, alpha)
@@ -134,10 +166,24 @@ index 8974cc6..2219424 100644
              fb.quads.push(apply_quad_clip(q2, clip, clip_r, mut fb))
          }
 diff --git a/pkg/ui/linux/shaders.wgsl.inc b/pkg/ui/linux/shaders.wgsl.inc
-index 4d57f41..dbddf95 100644
+index 4d57f41..e30af00 100644
 --- a/pkg/ui/linux/shaders.wgsl.inc
 +++ b/pkg/ui/linux/shaders.wgsl.inc
-@@ -852,3 +852,137 @@ fn tri_fs(in: TriVOut) -> @location(0) vec4f {
+@@ -348,6 +348,13 @@ fn quad_fs(in: QuadVOut) -> @location(0) vec4<f32> {
+         let ty = clamp((in.pt.y - q.rect.y) / max(q.rect.w, 1.0), 0.0, 1.0);
+         let t = select(tx, ty, gsh.x > 0.5);
+         let grad = mix(fill, f16x4(q.second_ink), t);
++        // A negative rim alpha: the ring alone, in the gradient's own inks (ui.Gradient.ring).
++        if (gsh.y < 0.0) {
++            let only = clamp(fill_cov - clamp(0.5 - (d + max(gb.x, 0.5)) / (2.0 * aa), 0.0, 1.0), 0.0, 1.0);
++            let rcol = grad * (only * clip_cov);
++            if (rcol.a <= 0.0005) { discard; }
++            return rcol;
++        }
+         var ra = 0.0;
+         if (gb.x > 0.01 && gsh.y > 0.001) {
+             let ring = clamp(fill_cov - clamp(0.5 - (d + gb.x) / (2.0 * aa), 0.0, 1.0), 0.0, 1.0);
+@@ -852,3 +859,137 @@ fn tri_fs(in: TriVOut) -> @location(0) vec4f {
      }
      return in.color * clip_cov;
  }
@@ -703,7 +749,7 @@ index 85ee424..997ee2a 100644
      if (g->readback_buf) wgpuBufferRelease(g->readback_buf);
      if (g->target_view) wgpuTextureViewRelease(g->target_view);
 diff --git a/pkg/ui/slab/slab.blood b/pkg/ui/slab/slab.blood
-index f347f58..53418f3 100644
+index ce0f86b..b32e393 100644
 --- a/pkg/ui/slab/slab.blood
 +++ b/pkg/ui/slab/slab.blood
 @@ -331,6 +331,12 @@ pub enum Transition {
@@ -719,16 +765,16 @@ index f347f58..53418f3 100644
  /// Visual, padding, clip, motion, and typography style of a declared node; `Decl.styles[0]` is `Style.plain()`.
  @derive(Eq, Hash, Copy)
  pub struct Style {
-@@ -445,9 +451,14 @@ pub struct Style {
+@@ -453,9 +459,14 @@ pub struct Style {
      overlay: bool = false
      /// On an `overlay` container, whether it acts as a hit- and focus-blocking modal backdrop.
      blocks_input: bool = true
 -    /// On an `overlay` box on the Mac, the opacity (0..1) of a blur of what lies under it, laid
 -    /// inside its rounded rect before it draws (`ui.QUAD_FROST`); 0 none, and none off the overlay.
-+    /// On an `overlay` box, the opacity (0..1) of a blur of what lies under it, laid inside its
-+    /// rounded rect before it draws (`ui.QUAD_FROST`); 0 none, and none off the overlay. On the Mac
-+    /// that is the base layer; on Linux everything drawn before it, other overlays too, and the
-+    /// fill is laid over it as encoded sRGB blends, with no shadow under it.
++    /// The opacity (0..1) of a blur of what lies under the box, laid inside its rounded rect before it
++    /// draws (`ui.QUAD_FROST`); 0 none. On Linux that is everything drawn before it, on either layer,
++    /// and the fill is laid over it as encoded sRGB blends, with no shadow under it. On the Mac only an
++    /// `overlay` box has it, and what it blurs is the base layer.
      frost: f32 = 0.0
 +    /// How far what lies under a frosted box is blurred, and its colours (Linux; the Mac has a look
 +    /// of its own).

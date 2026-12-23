@@ -288,7 +288,7 @@ priv fn service(s: zlo.State, mut v: ui.View<zlo.Msg>, key: zlo.client.key.Servi
 
 priv fn editor(s: zlo.State, mut v: ui.View<zlo.Msg>, key: zlo.client.key.ServiceKeyStatus, busy: bool) {
     let l = s.l
-    v.row("editor", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { left: 16.0, right: 16.0, bottom: 12.0 }, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v =>
+    v.row("editor", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { left: 16.0, right: 16.0, bottom: 12.0 }, style: v.style(l.wipe(ui.Style {})) }) { mut v =>
         let f = zlo.kit.plain.Input { hint: "Paste your ${key.label} API key", name: "API key", on: .Some(zlo.pages.block_fill(l.p)) }
         zlo.kit.secret.field(mut v, l, "input", f, s.keyring.input, .Some(.Keyring(.Save)), { move change => .Keyring(.Typed { change }) })
         zlo.pages.button(mut v, l, "save", zlo.pages.Press { label: "Save", look: .Primary, disabled: busy }, .Keyring(.Save))

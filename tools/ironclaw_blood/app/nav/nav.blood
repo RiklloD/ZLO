@@ -212,7 +212,7 @@ priv fn page_row(s: zlo.State, mut v: ui.View<zlo.Msg>, hit: Hit) {
     let ink = if on { p.text } else { p.muted }
     let h: f32 = if hit.setting.is_some() { 44.0 } else { 34.0 }
     v.col("p-${e.label}", ui.Box { h: .Hug, pad: ui.Insets { bottom: 2.0 } }) { mut v =>
-        zlo.kit.row(mut v, s.l, "row", zlo.kit.Row { label: e.label.clone(), active: on, h, gap: 6.0 }, .Frame(.Found { page: e.page, setting: hit.setting.clone() })) { mut v =>
+        zlo.kit.row(mut v, s.l, "row", zlo.kit.Row { label: e.label.clone(), active: on, h, gap: 6.0, glides: "nav-pill" }, .Frame(.Found { page: e.page, setting: hit.setting.clone() })) { mut v =>
             zlo.kit.icon(mut v, "i", e.icon, 16.0, if on { p.accent } else { p.muted })
             v.col("words", ui.Box { gap: 1.0 }) { mut v =>
                 zlo.kit.line_fill(mut v, s.l, "t", e.label, s.l.sm().tint(ink).lit(p.text))

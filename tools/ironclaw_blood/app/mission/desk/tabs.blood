@@ -30,7 +30,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     // Broken work is told in the garden; the dot is for what only the person can go on with.
     let waits = s.mission.store.map.attention.any({ a => !zlo.mission.model.is_broken(a) })
     let at = zlo.mission.desk.PLACES.find_index({ x => picked is .Some(k) && k == x })
-    let mark = v.spring("mark", (at ?? 0).to_f32(), ui.motion.GLIDE)
+    let mark = v.spring("mark", (at ?? 0).to_f32(), s.l.pill())
     let shown = v.spring("shown", if at is .Some(_) { 1.0 } else { 0.0 }, ui.motion.SNAP)
     v.stack("mc-desk-tabs", ui.Box { h: .Fixed { pt: H + 4.0 }, pad: ui.Insets { left: INSET, right: INSET, top: 4.0 } }) { mut v =>
         if shown > 0.01 {
@@ -59,7 +59,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
             }
             if named && picked is .Some(place) {
                 v.row("name", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { right: zlo.mission.desk.parts.GUTTER - INSET } }) { mut v =>
-                    v.row("mc-desk-name-${place.id()}", ui.Box { style: v.style(ui.Style { fade_enter: !s.l.reduced }), w: .Hug, h: .Hug }) { mut v => zlo.kit.line(mut v, s.l, "t", place.name(), word.tint(p.muted)) }
+                    v.row("mc-desk-name-${place.id()}", ui.Box { style: v.style(ui.Style { fade_enter: true, enter_always: true, transition: .Curve(s.l.pill().enter) }), w: .Hug, h: .Hug }) { mut v => zlo.kit.line(mut v, s.l, "t", place.name(), word.tint(p.muted)) }
                 }
                 v.decorative()
             }

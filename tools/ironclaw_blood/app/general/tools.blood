@@ -250,7 +250,7 @@ priv fn drawer(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, shelf: Shelf, open
         if open {
             let two = zlo.pages.column(w) >= 640.0
             let step: u64 = if two { 2 } else { 1 }
-            v.col("grid", ui.Box { h: .Hug, gap: 8.0, pad: ui.Insets { bottom: 8.0 }, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v =>
+            v.col("grid", ui.Box { h: .Hug, gap: 8.0, pad: ui.Insets { bottom: 8.0 }, style: v.style(l.wipe(ui.Style {})) }) { mut v =>
                 let i: u64 = 0
                 while i < shelf.tools.len() {
                     v.row("pair-$i", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>

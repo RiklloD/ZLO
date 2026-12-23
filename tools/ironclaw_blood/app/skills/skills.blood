@@ -336,7 +336,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
             zlo.pages.button(mut v, l, "go", zlo.pages.Press { label: "Search", look: .Outline, icon: zlo.kit.glyphs.SEARCH.clone(), loading: k.searching, on: .Some(l.p.bg) }, .Skills(.Search))
         }
         if k.results is .Some(results) {
-            v.col("results", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { bottom: 24.0 }, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v => found(s, mut v, results) }
+            v.col("results", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { bottom: 24.0 }, style: v.style(l.fade(ui.Style {})) }) { mut v => found(s, mut v, results) }
         }
         if k.loaded && k.skills.is_empty() { zlo.pages.empty(mut v, l, "No skills installed.") }
         let (own, built_in) = own_first(k.skills)
@@ -411,7 +411,7 @@ priv fn skill(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.client.settings.Rebo
         if sure { zlo.computers.syncing.removed_line(s, mut v) }
         zlo.skills.listing.control(s, mut v, x.name, w - 26.0, on)
         if open is .Some(_) {
-            v.col("open", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v =>
+            v.col("open", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: v.style(l.wipe(ui.Style {})) }) { mut v =>
                 if editing {
                     zlo.kit.hairline(mut v, "rule", l.p.rule(on))
                     if k.editor is .Some(e) {

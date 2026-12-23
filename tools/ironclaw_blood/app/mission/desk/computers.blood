@@ -227,7 +227,7 @@ fn fact(s: zlo.State, mut v: ui.View<zlo.Msg>, name: str, value: str, copied: bo
 /// What is tucked away under its name.
 fn facts(s: zlo.State, mut v: ui.View<zlo.Msg>, m: zlo.mission.desk.fleet.Machine) {
     let sync = if zlo.computers.syncing.line(s, m.key, m.label) is .Some(l) { l.text.clone() } else { "" }
-    v.col("facts", ui.Box { style: v.style(ui.Style { fade_enter: !s.l.reduced }), h: .Hug }) { mut v =>
+    v.col("facts", ui.Box { style: v.style(s.l.wipe(ui.Style {})), h: .Hug }) { mut v =>
         zlo.mission.desk.parts.rows(mut v) { mut v =>
             if !m.address.is_empty() { fact(s, mut v, "Address", m.address, true) }
             if !m.version.is_empty() { fact(s, mut v, "ZLO", m.version, false) }

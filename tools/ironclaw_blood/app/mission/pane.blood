@@ -20,6 +20,8 @@ pub struct Part {
     /// Where the pointer last was on the pane, to tell a move of the person's from the pane
     /// changing under a resting one.
     pub pointer: Option<(f32, f32)> = .None
+    /// How high what is on the pane was last laid out.
+    stood: f32 = 0.0
     /// The field the keyboard was last asked for, and how often in a row.
     asked: str = ""
     tries: u64 = 0
@@ -59,6 +61,8 @@ pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
     let changed = zlo.mission.ledger.settle(mut s, scene)
     if zlo.mission.talk.settle(mut s, scene) { changed = true }
     if zlo.mission.changes.settle(mut s, scene) { changed = true }
+    let stands: f32 = if open(s) { if scene.rect_of(zlo.mission.stage.page().child("mc-pane-from").child("mc-pane-at").child("mc-pane").child("on")) is .Some(at) { at.h } else { s.mission.pane.stood } } else { 0.0 }
+    if stands != s.mission.pane.stood { s.mission.pane.stood = stands; changed = true }
     zlo.mission.pictures.fetch(mut s)
     zlo.mission.sheet.recover(mut s)
     keys(mut s, scene)
@@ -145,35 +149,27 @@ pub fn paper(s: zlo.State) -> ui.Color { zlo.mission.optics.glass_ink(s.l.p) }
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, page_w: f32, page_h: f32) {
     let _ = page_h
     let p = s.l.p
-    let there = open(s)
+    if !open(s) { return }
     let cover = covers(s)
-    let come = if s.l.reduced { if there { 1.0 } else { 0.0 } } else { v.spring("mc-pane-in", if there { 1.0 } else { 0.0 }, ui.motion.SETTLE) }
-    if come < 0.002 { return }
-    let w = if there { width(s) } else { beside(s) }
+    let w = width(s)
     let margin = if cover { 0.0 } else { MARGIN }
     let tall = tallest(s)
-    let wide = if s.l.reduced { w } else { v.spring("mc-pane-w", w, ui.motion.SETTLE) }
-    let left = page_w - margin - wide + (1.0 - come) * (w + 40.0)
-    v.col("mc-pane-at", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top: zlo.frame.BAND + margin } }) { mut v =>
-        let ink = paper(s)
+    let wide = if s.l.reduced { w } else { v.spring("mc-pane-w", w, s.l.reveal()) }
+    // Glass cannot fade: what is behind it would show through unblurred. It travels whole, in from the
+    // window's edge and back out.
+    let t = s.l.revealing(0.8)
+    let far = w + 40.0
+    let slide = v.style(ui.Style { enter_dx: far, exit_dx: far, exit_solid: true, fade_exit: true, transition: .Curve(t.enter), exit: .Curve(t.exit) })
+    v.stack("mc-pane-from", ui.Box { style: slide, w: .Fill, h: .Fill }) { mut v => v.col("mc-pane-at", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: page_w - margin - wide, top: zlo.frame.BAND + margin } }) { mut v =>
         let round = if cover { 0.0 } else { zlo.mission.optics.PANEL_RADIUS }
-        // One lit edge along the top, where the lamp catches it.
-        let (lit, dim) = if p.light { (zlo.kit.WHITE, zlo.kit.tint(ink, zlo.kit.rgb(0x4a4238), 0.16)) } else { (zlo.kit.tint(ink, zlo.kit.rgb(0xffe9cc), 0.30), zlo.kit.tint(ink, zlo.kit.rgb(0xffe9cc), 0.05)) }
-        let rim = v.style(ui.Style {
-            gradient: .Some(ui.Gradient { from: lit, to: dim, vertical: true }), radius: round, corners: .Squircle
-        })
-        // A gradient casts no shadow of its own.
-        let cast = v.style(ui.Style { bg: .Some(ink), radius: round, corners: .Squircle, shadow_blur: 70.0, shadow_dy: 28.0, shadow_alpha: if p.light { 0.20 } else { 0.55 } })
-        let high = there && stands_tall(s)
+        let high = stands_tall(s)
+        // The glass eases to the height of what stands on it, which is known once it is laid out.
+        let stood = if high { tall } else { s.mission.pane.stood }
+        let deep: ui.Sizing = if stood <= 0.0 || s.l.reduced { .Fill } else { .Fixed { pt: v.spring("mc-pane-h", stood, s.l.reveal()) } }
         v.stack("mc-pane", ui.Box { w: .Fixed { pt: wide }, h: if high { .Fixed { pt: tall } } else { .Hug }, max_h: tall }) { mut v =>
-            v.rect("cast", ui.Box { style: cast, w: .Fill, h: .Fill })
-            v.rect("rim", ui.Box { style: rim, w: .Fill, h: .Fill })
-            v.col("edge", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(1.0) }) { mut v =>
-                v.rect("glass", ui.Box { style: v.style(ui.Style { bg: .Some(ink), radius: std.f32.max(round - 1.0, 0.0), corners: .Squircle }), w: .Fill, h: .Fill })
-            }
-            v.col("on", ui.Box { style: v.style(ui.Style { radius: round, corners: .Squircle, clip_children: true }), w: .Fill, h: if high { .Fill } else { .Hug }, max_h: tall }) { mut v =>
-                if there { face(s, mut v, w, tall) } else { zlo.kit.gap_h(mut v, "gone", tall) }
-            }
+            v.rect("glass", ui.Box { style: v.style(zlo.mission.optics.glass(p, round)), w: .Fill, h: deep })
+            v.rect("edge", ui.Box { style: v.style(zlo.mission.optics.edge(p, round)), w: .Fill, h: deep })
+            v.col("on", ui.Box { style: v.style(ui.Style { radius: round, corners: .Squircle, clip_children: true }), w: .Fill, h: if high { .Fill } else { .Hug }, max_h: tall }) { mut v => face(s, mut v, w, tall) }
         }
         // The garden under it hears nothing that happens on the pane; lists on it scroll first.
         v.on_input { move e => match e.kind {
@@ -181,7 +177,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, page_w: f32, page_h: f32) {
             .Move => .Send(msg(.Moved { x: e.rect.x + e.x, y: e.rect.y + e.y }))
             _ => .Pass
         } }
-    }
+    } }
 }
 
 /// It stands as high as the window lets it, else as high as its words.

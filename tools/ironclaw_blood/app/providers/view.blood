@@ -63,7 +63,7 @@ priv fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, pv: zlo.client.operator_llm.
     zlo.pages.card(mut v, l, "provider-${pv.id}", l.p.bg) { mut v =>
         head(s, mut v, pv, room, on)
         if k.listing(pv.id) is .Some(i) {
-            v.col("models", ui.Box { w: .Fill, h: .Hug, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v =>
+            v.col("models", ui.Box { w: .Fill, h: .Hug, style: v.style(l.fade(ui.Style {})) }) { mut v =>
                 match k.models[i].models {
                     .Loading => zlo.pages.spinner_line(mut v, l, "loading", "Loading models")
                     .Failed { why } => zlo.pages.error(mut v, l, why)
@@ -177,7 +177,7 @@ priv fn does(s: zlo.State, mut v: ui.View<zlo.Msg>, pv: zlo.client.operator_llm.
 /// The code to type on ChatGPT's page while a sign-in waits for it.
 priv fn device(s: zlo.State, mut v: ui.View<zlo.Msg>, login: zlo.providers.CodexLogin, on: ui.Color) {
     let l = s.l
-    v.col("device", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v =>
+    v.col("device", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: v.style(l.wipe(ui.Style {})) }) { mut v =>
         zlo.kit.hairline(mut v, "rule", l.p.rule(on))
         v.col("how", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
             zlo.pages.muted(mut v, l, "words", if login.code.is_empty() { "Finish signing in on the ChatGPT page that just opened. Allow it to use your plan." } else { "Enter this code on the ChatGPT page that just opened:" })
@@ -213,7 +213,7 @@ priv fn quick_switch(s: zlo.State, mut v: ui.View<zlo.Msg>, pv: zlo.client.opera
             zlo.pages.press.line(mut v, l, "pinned", presses, room, 4.0, { i => .Providers(.Pin { model: pinned[i].clone() }) })
         }
         if k.pin_open {
-            v.row("editor", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v =>
+            v.row("editor", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: v.style(l.wipe(ui.Style {})) }) { mut v =>
                 zlo.kit.plain.input(mut v, l, "model", zlo.kit.plain.Input { hint: "Model id, e.g. glm-5.3", on: .Some(on) }, k.pin, .Some(.Providers(.AddPin)), { move text => .Providers(.TypePin { text }) })
                 zlo.pages.button(mut v, l, "add", zlo.pages.Press { label: "Add", look: .Outline, on: .Some(on) }, .Providers(.AddPin))
             }
@@ -254,7 +254,7 @@ pub fn picker_models(s: zlo.State, mut v: ui.View<zlo.Msg>, r: zlo.client.orches
             v.decorative()
         }
         if open {
-            v.col("list", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v =>
+            v.col("list", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: v.style(l.wipe(ui.Style {})) }) { mut v =>
                 v.row("all", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
                     zlo.pages.button(mut v, l, "show", zlo.pages.Press { label: "Show all", look: .Ghost, small: true, disabled: shown == total, on: .Some(on) }, .Providers(.Edit(.Models { provider: id.clone(), models: r.models.clone(), hidden: false })))
                     zlo.pages.button(mut v, l, "hide", zlo.pages.Press { label: "Hide all", look: .Ghost, small: true, disabled: shown == 0, on: .Some(on) }, .Providers(.Edit(.Models { provider: id.clone(), models: r.models.clone(), hidden: true })))
@@ -298,7 +298,7 @@ priv fn chore(s: zlo.State, mut v: ui.View<zlo.Msg>, it: zlo.providers.Chore, no
             zlo.pages.button(mut v, l, "model", zlo.pages.Press { label, look: .Outline, icon: if open { zlo.kit.glyphs.CHEVRON_UP.clone() } else { zlo.kit.glyphs.CHEVRON_DOWN.clone() }, on: .Some(on) }, .Providers(.Chore { it }))
         }
         if open {
-            v.col("choices", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { top: 8.0 }, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v =>
+            v.col("choices", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { top: 8.0 }, style: v.style(l.wipe(ui.Style {})) }) { mut v =>
                 zlo.pages.button(mut v, l, "off", zlo.pages.press.choice("Off", now is .None, on), .Providers(.Give { it, choice: .None }))
                 for c in zlo.providers.task_choices(s.providers) { choices(s, mut v, it, c, now, room, on) }
             }

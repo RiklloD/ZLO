@@ -526,13 +526,13 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, width: f32) {
         // One line in the sentence's place, whose room does not change: the garden never moves
         // under the pointer.
         if s.mission.toast is .Some(toast) { zlo.mission.nova.passing(s, mut v, toast, width, true) }
-        else if what is .None && pointed(s) is .Some(x) { v.row("mc-said-of-${x.0}", ui.Box { style: v.style(ui.Style { fade_enter: !s.l.reduced }), w: .Hug, h: .Hug }) { mut v => let _ = zlo.kit.told(mut v, s.l, "t", x.1, zlo.mission.optics.lead(s.l.p).tint(s.l.p.muted), width, 1) } }
+        else if what is .None && pointed(s) is .Some(x) { v.row("mc-said-of-${x.0}", ui.Box { style: v.style(s.l.fade(ui.Style {})), w: .Hug, h: .Hug }) { mut v => let _ = zlo.kit.told(mut v, s.l, "t", x.1, zlo.mission.optics.lead(s.l.p).tint(s.l.p.muted), width, 1) } }
         else { set(s, mut v, said, width) }
     } else { introduce(s, mut v, width) }
     let all = offers(s, remedy)
     if all.is_empty() { return }
     zlo.kit.gap_h(mut v, "over-offers", 8.0)
-    v.row("mc-rest-offers", ui.Box { style: v.style(ui.Style { fade_enter: !s.l.reduced }), w: .Hug, h: .Hug, gap: 2.0, align: .Center }) { mut v =>
+    v.row("mc-rest-offers", ui.Box { style: v.style(zlo.mission.nova.rise(s.l, 1)), w: .Hug, h: .Hug, gap: 2.0, align: .Center }) { mut v =>
         for x in all { zlo.mission.nova.action(s, mut v, x.key, x.label, x.hint, x.send.clone()) }
     }
 }

@@ -27,6 +27,11 @@ fn ground(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     v.decorative()
 }
 
+/// Type over the garden, held off whatever is behind it.
+fn over(p: zlo.kit.Palette, t: zlo.kit.Type) -> zlo.kit.Type {
+    zlo.kit.Type { shadow: .Some(if p.light { ui.TextShadow { blur: 6.0, ink: p.bg.with_alpha(0.9) } } else { ui.TextShadow { dy: 1.0, blur: 5.0, ink: zlo.kit.BLACK.with_alpha(0.6) } }), ..t }
+}
+
 /// One step of the way back: pressable, but for the last, which is here.
 fn step(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, label: str, move go: Option<zlo.Msg>) {
     let p = s.l.p
@@ -34,7 +39,7 @@ fn step(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, label: str, move go: Op
     let w = std.f32.min(std.f32.ceil(v.measure_text(label, s.l.font(t))) + 1.0, 260.0) + 8.0
     v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 28.0 } }) { mut v =>
         if move go is .Some(msg) { press(mut v, "Back to $label", 0.0, ui.Color.clear(), move msg) }
-        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v => zlo.kit.line_fill(mut v, s.l, "t", label, t) }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v => zlo.kit.line_fill(mut v, s.l, "t", label, over(p, t)) }
         v.decorative()
     }
 }
@@ -85,7 +90,7 @@ fn sections(s: zlo.State, mut v: ui.View<zlo.Msg>) {
             let w = std.f32.min(std.f32.ceil(v.measure_text(label, s.l.font(t))) + 1.0, 140.0) + 16.0
             v.stack("s$i", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 28.0 } }) { mut v =>
                 press(mut v, "Show $label", 0.0, ui.Color.clear(), .Mission(.Section { name: name.clone() }))
-                v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => zlo.kit.line_fill(mut v, s.l, "t", label, t) }
+                v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => zlo.kit.line_fill(mut v, s.l, "t", label, over(p, t)) }
                 v.decorative()
             }
         }

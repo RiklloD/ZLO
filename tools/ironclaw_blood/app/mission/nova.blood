@@ -170,8 +170,14 @@ pub fn action(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, label: str, hint:
     }
 }
 
-/// How Nova's words come and go: they rise a little into place.
-pub fn rise(l: zlo.kit.Look) -> ui.Style { ui.Style { enter_dy: if l.reduced { 0.0 } else { 7.0 }, fade_enter: !l.reduced, fade_exit: !l.reduced } }
+/// How Nova's words come and go: they rise a little into place, and leave faster than they came. The
+/// `nth` of a caption's lines settles a breath after the one above it.
+pub fn rise(l: zlo.kit.Look, nth: u64 = 0) -> ui.Style {
+    ui.Style {
+        enter_dy: 7.0, fade_enter: true, fade_exit: true, enter_always: true, enter_delay: if l.reduced { 0.0 } else { 0.05 * nth.to_f32() }
+        transition: .Curve(ui.motion.Spring { duration: 0.26, bounce: 0.0 }), exit: .Curve(ui.motion.Spring { duration: 0.117, bounce: 0.0 })
+    }
+}
 
 /// What settled or failed a moment ago, and the way back or on.
 fn passing(s: zlo.State, mut v: ui.View<zlo.Msg>, toast: zlo.mission.Toast, w: f32, large: bool) {
@@ -216,7 +222,7 @@ priv fn remark(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
     v.row("mc-fold", ui.Box { style: v.style(rise(s.l)), w: .Hug, h: .Hug }) { mut v => let _ = zlo.kit.told(mut v, s.l, "t", words, zlo.mission.optics.reading(s.l.p).centered(), measure, remark_lines(w).to_u32()) }
     zlo.kit.gap_h(mut v, "over-back", 4.0)
     // The line is only how the answer begins: the way back is the way to it.
-    action(s, mut v, "mc-fold-back", if more || zlo.mission.talk.says_more(s, words) { "Read all of it" } else { "Back to Nova" }, "/", .Mission(.Talk(.Open)))
+    v.row("mc-fold-way", ui.Box { style: v.style(rise(s.l, 1)), w: .Hug, h: .Hug }) { mut v => action(s, mut v, "mc-fold-back", if more || zlo.mission.talk.says_more(s, words) { "Read all of it" } else { "Back to Nova" }, "/", .Mission(.Talk(.Open))) }
 }
 
 /// The floor under the conversation: the lamplight does not reach it, so words read there as on
@@ -224,7 +230,7 @@ priv fn remark(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
 priv fn dusk(s: zlo.State, mut v: ui.View<zlo.Msg>, tall: f32) {
     let bg = s.l.p.bg
     let all = tall + 70.0
-    v.col("mc-dusk", ui.Box { style: v.style(ui.Style { fade_enter: !s.l.reduced, fade_exit: !s.l.reduced }), w: .Fill, h: .Fill, justify: .End }) { mut v =>
+    v.col("mc-dusk", ui.Box { style: v.style(s.l.fade(ui.Style {})), w: .Fill, h: .Fill, justify: .End }) { mut v =>
         let stops: [(f32, f32); 4] = [(0.0, 0.0), (0.16, 0.55), (0.34, 0.86), (1.0, 0.94)]
         for i in 0..3u64 {
             let (a, b) = (stops[i], stops[i + 1])

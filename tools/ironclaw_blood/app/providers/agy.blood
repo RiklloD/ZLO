@@ -263,7 +263,7 @@ fn press(label: str, look: zlo.pages.Btn, on: ui.Color) -> zlo.pages.Press { zlo
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, on: ui.Color) {
     let l = s.l
     let .Some(it) = s.providers.agy.current else { return }
-    v.col("agy", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { top: 8.0 }, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v =>
+    v.col("agy", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { top: 8.0 }, style: v.style(l.wipe(ui.Style {})) }) { mut v =>
         v.row("line", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
             v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
                 match it.phase {

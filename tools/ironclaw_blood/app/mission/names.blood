@@ -56,7 +56,11 @@ fn pt(size: f32) -> f32 { std.f32.round(size * 4.0) / 4.0 }
 
 /// One line of a name, with a little of the plain floor round each letter: raked sand and brass run under it.
 fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, words: str, size: f32, face: u8, ink: ui.Color, much: f32) {
-    let t = zlo.kit.Type { pt: pt(size * s.l.scale), face, ink: faded(s.l.p.bg, ink, much), line: std.f32.floor(size * s.l.scale * zlo.kit.LINE), scales: false }
+    let floor = s.l.p.bg
+    let t = zlo.kit.Type {
+        pt: pt(size * s.l.scale), face, ink: faded(floor, ink, much), line: std.f32.floor(size * s.l.scale * zlo.kit.LINE), scales: false
+        shadow: .Some(ui.TextShadow { blur: 3.0, ink: floor.with_alpha(0.9 * much) }), halo: .Some(ui.TextShadow { blur: 12.0, ink: floor.with_alpha(0.8 * much) })
+    }
     zlo.kit.line(mut v, s.l, key, words, t)
 }
 

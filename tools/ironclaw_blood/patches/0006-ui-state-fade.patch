@@ -306,7 +306,7 @@ index 4800946..3218b1d 100644
      ui.engine.hand_off(decl, motion, t_ns, mut shown)
      ui.engine.pose_scales(decl, eph, mut motion, t_ns, mut shown)
 diff --git a/pkg/ui/slab/motion.blood b/pkg/ui/slab/motion.blood
-index 42e5ffd..d8efded 100644
+index 9583dad..a606514 100644
 --- a/pkg/ui/slab/motion.blood
 +++ b/pkg/ui/slab/motion.blood
 @@ -208,6 +208,9 @@ pub struct Tracks {
@@ -336,7 +336,7 @@ index 42e5ffd..d8efded 100644
          if i >= t.items.len() { break false } else if t.items[i].s.busy(t_ns) { break true } else { continue(i + 1) }
      }
 diff --git a/pkg/ui/slab/slab.blood b/pkg/ui/slab/slab.blood
-index 4c35c8f..f347f58 100644
+index d5e3135..ce0f86b 100644
 --- a/pkg/ui/slab/slab.blood
 +++ b/pkg/ui/slab/slab.blood
 @@ -354,6 +354,12 @@ pub struct Style {
