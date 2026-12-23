@@ -91,30 +91,3 @@ pub fn read() -> Facts needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     for (k, v) in move std.sys.Env.vars() { f.env.push("$k=$v") }
     f
 }
-
-/// Whether this app may run the engine of this computer: never with `IRONCLAW_DESKTOP_URL`, a list
-/// of computers that cannot be read, a paired computer still to be moved to that list, or the
-/// switch off. It stays on while another computer is in use, so this one runs beside it.
-pub fn may_run(registry: Result<zlo.client.environments.Registry, str>, legacy_active: bool, elsewhere: bool, light: bool) -> bool {
-    if elsewhere || light || legacy_active { return false }
-    match registry { .Ok(r) => r.runs_local_backend(), .Err(_) => false }
-}
-
-/// The same from the two files as they are on disk now (a launch; later the app's own copy decides).
-pub fn may_run_at_launch(f: Facts) -> bool needs { std.sys.Fs } {
-    if f.config.is_empty() { return may_run(.Ok(zlo.client.environments.Registry {}), false, f.elsewhere, f.light) }
-    let none = false
-    let registry: Result<zlo.client.environments.Registry, str> = try {
-        match zlo.client.environments.load_registry(zlo.client.environments.registry_file(f.config))? {
-            .Some(r) => .Ok(r)
-            .None => { none = true; .Ok(zlo.client.environments.Registry {}) }
-        }
-    } catch { zlo.client.Failure { message, .. } => .Err(message) }
-    // With no list yet the old file says which computer is in use; unreadable, it is a problem to
-    // show, never a silent "this computer".
-    let legacy = false
-    if none {
-        legacy = try { zlo.client.environments.load_legacy(zlo.client.environments.legacy_file(f.config))? is .Some(_) } catch { zlo.client.Failure { .. } => true }
-    }
-    may_run(registry, legacy, f.elsewhere, f.light)
-}

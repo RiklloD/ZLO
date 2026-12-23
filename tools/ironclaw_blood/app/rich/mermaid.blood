@@ -39,9 +39,9 @@ pub fn body(source: str) -> Vec<str> {
     let front = source.trim_start().starts_with("---")
     let marks: u64 = 0
     for l in zlo.rich.notes.lines_of(source) {
-        if front && marks < 2 { if l.trim() == "---" { marks += 1 } continue }
+        if front && marks < 2 { if l.trim() == "---" { marks += 1 }; continue }
         if l.trim_start().starts_with("%%") { continue }
-        out.push(l)
+        out.push(l.clone())
     }
     out
 }
@@ -57,7 +57,7 @@ pub fn statements(source: str) -> Vec<str> {
             if first {
                 first = false
                 // What stands on the header's own line behind it (`pie title Pets`).
-                if t.find(" ") is .Some(at) { let rest = t[at + 1..].trim(); if !rest.is_empty() { out.push(rest.clone()) } }
+                if zlo.rich.at(t, " ") is .Some(at) { let rest = t[at + 1..].trim(); if !rest.is_empty() { out.push(rest.clone()) } }
                 continue
             }
             out.push(t.clone())

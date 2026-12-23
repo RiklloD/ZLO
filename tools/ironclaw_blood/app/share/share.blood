@@ -1,0 +1,255 @@
+/// The screen share: what an agent does on the computer, watched over the conversation it works in.
+///
+/// While it drives apps, a fanned stack of cards floats at the top right: one per window it used,
+/// newest in front. The front card is a live picture; the cards behind it refresh every few seconds.
+/// Its pointer glides to each target, ripples on clicks and draws drags, and a badge shows what it
+/// types. A press on a card behind brings it forward, on the front one enlarges it. Stop, Take over
+/// or Hand back and Read only stand under the stack, beside how things are.
+///
+/// The gateway serves the state and one window's picture (asked for with patience): the state is
+/// read often only while the agent drives, pictures only for the cards on screen, and nothing while
+/// nobody looks. Every open conversation has a share of its own; what is asked for one that closed
+/// goes nowhere, and closing hands a taken-over computer back.
+namespace zlo.share
+
+const POLL_ACTIVE_MS: u64 = 700
+const POLL_IDLE_MS: u64 = 4_000
+const POLL_OFF_MS: u64 = 60_000
+const MAX_CARDS: u64 = 4
+
+pub struct Share {
+    /// Tells its answers from those of an earlier one.
+    pub turn: u64
+    pub thread: str
+    /// Who watches, by the gateway's book: a take over ends when it hears no more from them.
+    viewer: str
+    /// The computer it is on.
+    on: Option<zlo.client.Client>
+    pub enabled: bool = true
+    /// An engine for computer use is installed there.
+    pub attached: bool = false
+    /// The agent may only read the screen in this thread.
+    pub read_only: bool = false
+    /// The setting cannot be read, so every thread is held read-only and it cannot be changed.
+    pub locked: bool = false
+    /// When the last read-only answer came: a state asked for before it is older.
+    read_only_ns: Option<u64> = .None
+    pub session: Option<zlo.client.computer_use.ComputerSession> = .None
+    /// This clock minus the gateway's.
+    skew_ms: i64 = 0
+    pub hidden: bool = false
+    /// The person holds the computer.
+    pub mine: bool = false
+    pub cards: Vec<zlo.share.cards.Card> = []
+    /// The card brought forward, and the one that was in front then.
+    pinned: Option<(u32, u32)> = .None
+    /// The card enlarged.
+    pub big: Option<u32> = .None
+    /// The one enlarged last, on its way back into the stack.
+    pub last_big: u32 = 0u32
+    pub busy: bool = false
+    /// What went wrong, in place of how things are.
+    pub note: str = ""
+    /// What the computer itself says it lacks, and when it was asked.
+    pub ready: Option<zlo.share.readiness.Answer> = .None
+    /// The line about it was put away.
+    pub told: bool = false
+    /// The card that was enlarged, and where it lay in the window, once the scene has said.
+    from: ui.Id = ui.Id.none()
+    pub at: ui.Rect = ui.Rect.zero()
+    /// The state is due, and waits until somebody looks.
+    due: bool = false
+}
+
+pub struct Part {
+    pub all: Vec<Share> = []
+    turns: u64 = 0
+    /// The computer the shares are on.
+    computer: str = ""
+}
+
+pub enum Msg {
+    Due { turn: u64 }
+    Read { turn: u64, asked_ns: u64, got: Result<zlo.client.computer_use.ComputerState, zlo.client.Failure> }
+    /// A card's pause is over.
+    Next { turn: u64, window: u32 }
+    Seen { turn: u64, window: u32, still: bool, got: Result<zlo.share.cards.Seen, zlo.client.Failure> }
+    /// The next step of a pointer on its way.
+    Step
+    Card { thread: str, window: u32, front: bool, from: ui.Id }
+    CloseBig { thread: str }
+    Hide { thread: str }
+    Stop { thread: str }
+    TakeOrGive { thread: str }
+    ReadOnly { thread: str }
+    HideReady { thread: str }
+    Controlled { turn: u64, thread: str, viewer: str, on: Option<zlo.client.Client>, act: zlo.client.computer_use.ComputerControl, why: Option<zlo.client.Failure> }
+    ReadOnlySet { turn: u64, got: Result<bool, zlo.client.Failure> }
+    Ready { turn: u64, got: Option<zlo.client.computer_use.ComputerUseReadiness> }
+}
+
+pub enum Job {
+    Read { on: Option<zlo.client.Client>, turn: u64, asked_ns: u64, viewer: str }
+    See { on: Option<zlo.client.Client>, turn: u64, thread: str, window: u32, width: u32, fps: f64, after: Option<u64>, still: bool }
+    Control { on: Option<zlo.client.Client>, turn: u64, thread: str, viewer: str, act: zlo.client.computer_use.ComputerControl }
+    ReadOnly { on: Option<zlo.client.Client>, turn: u64, thread: str, to: bool }
+    Ready { on: Option<zlo.client.Client>, turn: u64 }
+}
+
+pub fn find(s: zlo.State, thread: str) -> Option<u64> { s.share.all.find_index({ x => x.thread == thread }) }
+fn by_turn(s: zlo.State, turn: u64) -> Option<u64> { s.share.all.find_index({ x => x.turn == turn }) }
+
+/// The windows shown, the front one first.
+pub fn Share.apps(x: Share) -> Vec<zlo.client.computer_use.ComputerApp> {
+    let .Some(session) = x.session.clone() else { return [] }
+    let apps: Vec<zlo.client.computer_use.ComputerApp> = session.apps
+    apps.truncate(MAX_CARDS)
+    if x.pinned is .Some((window, front)) && !apps.is_empty() && apps[0].window_id == front {
+        if apps.find_index({ a => a.window_id == window }) is .Some(i) {
+            while i > 0 { apps.swap(i, i - 1); i -= 1 }
+        }
+    }
+    apps
+}
+
+/// The person has the computer, here or elsewhere: the agent waits.
+pub fn Share.paused(x: Share) -> bool { x.mine || x.session is .Some(v) && v.human_has_control }
+
+/// The gateway's clock.
+pub fn Share.now(x: Share, wall_ms: i64) -> i64 { wall_ms - x.skew_ms }
+
+// ── opening and closing ──────────────────────────────────────────────────
+
+/// Runs after every turn: each open conversation has a share, a closed one none, and what waited
+/// for somebody to look goes on.
+fn poll(mut s: zlo.State) {
+    if s.fixture { return }
+    let open: Vec<str> = if s.conn is .Ready { zlo.mission.thread.open_here(s) } else { [] }
+    if s.share.computer != s.link.computer {
+        s.share.computer = s.link.computer.clone()
+        close_all(mut s, [])
+    }
+    close_all(mut s, open)
+    for t in open { if find(s, t) is .None { start(mut s, t) } }
+    if !s.quiet.saving() {
+        for i in 0..s.share.all.len() {
+            if s.share.all[i].due { read(mut s, i) }
+            zlo.share.cards.resume(mut s, i)
+        }
+    }
+}
+
+/// Closes every share but those of `keep`.
+fn close_all(mut s: zlo.State, keep: [str]) {
+    let i: u64 = 0
+    while i < s.share.all.len() {
+        if keep.any({ t => t == s.share.all[i].thread }) { i += 1; continue }
+        let gone = s.share.all.remove(i) catch { std.NotFound { .. } => return }
+        s.forget("share-${gone.turn}")
+        for c in gone.cards { zlo.share.cards.drop(mut s, gone.turn, c) }
+        // A take over must not outlive who took over.
+        if gone.mine { zlo.share.control.hand_back(mut s, gone.on.clone(), gone.thread, gone.viewer) }
+    }
+}
+
+pub fn start(mut s: zlo.State, thread: str) {
+    s.share.turns += 1
+    let turn = s.share.turns
+    s.share.all.push(Share { turn, thread: thread.clone(), viewer: "zlo-${s.mission.seed}-$turn", on: zlo.computers.peers.client(s, s.link.computer) })
+    read(mut s, s.share.all.len() - 1)
+}
+
+/// Asks for the state now, or as soon as somebody looks.
+fn read(mut s: zlo.State, i: u64) {
+    if s.quiet.saving() { s.share.all[i].due = true; return }
+    s.share.all[i].due = false
+    let (on, turn, viewer) = (s.share.all[i].on.clone(), s.share.all[i].turn, s.share.all[i].viewer.clone())
+    s.run("", .Share(.Read { on, turn, asked_ns: s.now_ns, viewer }))
+}
+
+pub fn on(mut s: zlo.State, move m: Msg) {
+    match move m {
+        .Due { turn } => if by_turn(s, turn) is .Some(i) { read(mut s, i) }
+        .Read { turn, asked_ns, got } => {
+            let .Some(i) = by_turn(s, turn) else { return }
+            match move got {
+                .Ok(state) => apply(mut s, i, state, asked_ns)
+                // An older gateway has no live view; any other failure is asked again soon.
+                .Err(f) => if f.status == 404u16 { s.share.all[i].enabled = false; s.share.all[i].attached = false }
+            }
+            let x = s.share.all[i]
+            let driving = if x.session is .Some(v) { !v.ended } else { false }
+            s.later("share-$turn", if !x.enabled { POLL_OFF_MS } else if driving || x.mine { POLL_ACTIVE_MS } else { POLL_IDLE_MS }, .Share(.Due { turn }))
+        }
+        .Next { turn, window } => if by_turn(s, turn) is .Some(i) { zlo.share.cards.fetch(mut s, i, window) }
+        .Seen { turn, window, still, got } => if by_turn(s, turn) is .Some(i) { zlo.share.cards.land(mut s, i, window, still, move got) }
+        .Step => zlo.share.pointer.arm(mut s)
+        .Card { thread, window, front, from } => if find(s, thread) is .Some(i) { s.share.all[i].from = from; s.share.all[i].at = ui.Rect.zero(); zlo.share.cards.click(mut s, i, window, front) }
+        .CloseBig { thread } => if find(s, thread) is .Some(i) { s.share.all[i].big = .None; zlo.share.cards.sync(mut s, i) }
+        .Hide { thread } => if find(s, thread) is .Some(i) { s.share.all[i].hidden = !s.share.all[i].hidden; zlo.share.cards.sync(mut s, i) }
+        .Stop { thread } => {
+            zlo.share.control.ask(mut s, thread, .Stop)
+            // The whole turn ends, not only what it does on the screen.
+            zlo.compose.stop(mut s, thread)
+        }
+        .TakeOrGive { thread } => if find(s, thread) is .Some(i) { zlo.share.control.ask(mut s, thread, if s.share.all[i].mine { .HandBack } else { .TakeOver }) }
+        .ReadOnly { thread } => if find(s, thread) is .Some(i) { zlo.share.control.set_read_only(mut s, thread, !s.share.all[i].read_only) }
+        .HideReady { thread } => if find(s, thread) is .Some(i) { s.share.all[i].told = true }
+        .Controlled { turn, thread, viewer, on, act, why } => zlo.share.control.landed(mut s, turn, thread, viewer, on, act, why)
+        .ReadOnlySet { turn, got } => zlo.share.control.read_only_landed(mut s, turn, move got)
+        .Ready { turn, got } => zlo.share.readiness.landed(mut s, turn, move got)
+    }
+}
+
+/// Takes in a state asked for at `asked_ns`.
+pub fn apply(mut s: zlo.State, i: u64, state: zlo.client.computer_use.ComputerState, asked_ns: u64) {
+    let thread = s.share.all[i].thread.clone()
+    s.share.all[i].enabled = state.enabled
+    // A gateway from before `attached` only says whether the live view is on.
+    s.share.all[i].attached = state.attached ?? state.enabled
+    s.share.all[i].locked = state.read_only_everywhere
+    // A change on its way, or one that came after this was asked for, knows better.
+    let newer = if s.share.all[i].read_only_ns is .Some(at) { asked_ns > at } else { true }
+    if !s.share.all[i].busy && newer { s.share.all[i].read_only = state.read_only(thread) }
+    if state.now > 0 { s.share.all[i].skew_ms = s.wall_ms - state.now }
+    let session: Option<zlo.client.computer_use.ComputerSession> = .None
+    for x in state.sessions { if session is .None && x.thread_id == thread && x.watchable && !x.apps.is_empty() { session = .Some(x.clone()) } }
+    // A new session brings back a stack that was hidden for an earlier one.
+    if session is .Some(_) && s.share.all[i].session is .None { s.share.all[i].hidden = false }
+    // Let go elsewhere: Stop, or another window.
+    if s.share.all[i].mine && session is .Some(x) && !x.human_has_control { s.share.all[i].mine = false }
+    s.share.all[i].session = session
+    zlo.share.cards.sync(mut s, i)
+    if state.enabled && zlo.share.readiness.due(s.share.all[i].ready, s.now_ns) { zlo.share.readiness.ask(mut s, i) }
+}
+
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.client.Wire, zlo.host.Pipe } {
+    let _ = zlo.crew.tell(msgs, wake, .Share(match move job {
+        .Read { on, turn, asked_ns, viewer } => {
+            let .Some(to) = zlo.mission.desk.fleet.via(on, c) else { return }
+            let got: Result<zlo.client.computer_use.ComputerState, zlo.client.Failure> = try { .Ok(zlo.client.computer_use.computer_state(to, viewer)?) } catch { f => .Err(f) }
+            .Read { turn, asked_ns, got }
+        }
+        .See { on, turn, thread, window, width, fps, after, still } => {
+            let .Some(to) = zlo.mission.desk.fleet.via(on, c) else { return }
+            let got: Result<zlo.share.cards.Seen, zlo.client.Failure> = try { .Ok(zlo.share.cards.seen(zlo.client.computer_use.computer_frame(to, thread, window, width, fps, after)?)) } catch { f => .Err(f) }
+            .Seen { turn, window, still, got }
+        }
+        .Control { on, turn, thread, viewer, act } => {
+            let .Some(to) = zlo.mission.desk.fleet.via(on, c) else { return }
+            let why: Option<zlo.client.Failure> = try { let _ = zlo.client.computer_use.computer_control(to, thread, act, viewer)?; .None } catch { f => .Some(f) }
+            .Controlled { turn, thread, viewer, on, act, why }
+        }
+        .ReadOnly { on, turn, thread, to: want } => {
+            let .Some(to) = zlo.mission.desk.fleet.via(on, c) else { return }
+            let got: Result<bool, zlo.client.Failure> = try { .Ok(zlo.client.computer_use.computer_set_read_only(to, thread, want)?) } catch { f => .Err(f) }
+            .ReadOnlySet { turn, got }
+        }
+        .Ready { on, turn } => {
+            let .Some(to) = zlo.mission.desk.fleet.via(on, c) else { return }
+            // An older gateway cannot say, nor one where this person may not ask: no line then.
+            let got: Option<zlo.client.computer_use.ComputerUseReadiness> = try { .Some(zlo.client.computer_use.computer_readiness(to)?) } catch { zlo.client.Failure { .. } => .None }
+            .Ready { turn, got }
+        }
+    }))
+}

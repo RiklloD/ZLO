@@ -67,8 +67,9 @@ pub fn Look.spans(l: Look, runs: [Inline], pt: f32, ink: ui.Color, strong: bool 
         face: if r.code { MONO } else if strong || r.strong { SANS_SEMIBOLD } else if r.em { SANS_OBLIQUE } else { SANS }
         pt: if r.code { pt * 0.9 } else { pt }
         ink: if r.link > 0 { link ?? p.info() } else { ink }
-        deco: if r.code { .Code } else if r.strike { .Strike } else if r.link > 0 { .Underline } else { .None }
+        deco: if r.formula is .Some(_) { .Formula } else if r.code { .Code } else if r.strike { .Strike } else if r.link > 0 { .Underline } else { .None }
         link: r.link
+        formula: r.formula.clone()
     } for r in runs]
 }
 
@@ -130,6 +131,8 @@ priv fn code_tone(t: syntax.Tone) -> CodeTone {
 pub fn Look.code_spans(l: Look, code: str, lang: str, pt: f32) -> Vec<Span> {
     let out: Vec<Span> = []
     let lexer = syntax.start(lang)
+    // Languages the package does not know have a simpler one here.
+    let other: Option<tongues.State> = if syntax.lang_from_name(lang) is .Plain { tongues.start(lang) } else { .None }
     let marks: Vec<syntax.Span> = []
     let from: u64 = 0
     while from <= code.len() {
@@ -137,7 +140,7 @@ pub fn Look.code_spans(l: Look, code: str, lang: str, pt: f32) -> Vec<Span> {
         while end < code.len() && code.byte(end) != '\n' { end += 1 }
         let text = code[from..end]
         marks.clear()
-        syntax.lex_line(mut lexer, text, mut marks)
+        if other is .Some(x) { let next = x; tongues.line(mut next, text, mut marks); other = .Some(next) } else { syntax.lex_line(mut lexer, text, mut marks) }
         let at: u64 = 0
         for m in marks {
             if m.start > at { out.push(Span { text: text[at..m.start].clone(), face: MONO, pt, ink: l.p.text }) }

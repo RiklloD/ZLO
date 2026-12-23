@@ -82,10 +82,10 @@ pub fn failure(s: zlo.State) -> Option<str> { if s.engine.failed.is_empty() { .N
 pub fn answered(mut s: zlo.State) { s.engine.failed = "" }
 
 /// Says whether this app may run an engine here (the switch in Settings, Computers), and stops
-/// ours when it may not any more.
-pub fn allow(mut s: zlo.State, may: bool) {
+/// ours when it may not any more. True when that stopped one.
+pub fn allow(mut s: zlo.State, may: bool) -> bool {
     s.engine.allowed = may
-    if !may { let _ = stop(mut s) }
+    if may { false } else { stop(mut s) }
 }
 
 /// Starts the engine unless one is there. Called before every try to connect.

@@ -34,7 +34,10 @@ pub fn read(text: str, streaming: bool, mut known: zlo.chat.links.Known) -> Vec<
 /// A stretch of Markdown. Its fences of diagrams and formulas are drawn, at the edge of the column
 /// and inside a list; `open`: its last line is still being written.
 priv fn prose(mut out: Vec<Part>, text: str, streaming: bool, open: bool, mut known: zlo.chat.links.Known) {
-    let d = zlo.kit.Doc.read(if streaming { text.clone() } else { zlo.chat.links.link_paths(text, mut known) })
+    let formulas: Vec<zlo.rich.math.Lifted> = []
+    let lifted = zlo.rich.math.lift(text, mut formulas)
+    let d = zlo.kit.Doc.read(if streaming { lifted } else { zlo.chat.links.link_paths(lifted, mut known) })
+    zlo.rich.math.place(mut d, formulas)
     let any = false
     for b in d.blocks { if b.kind is .Code { lang, .. } && zlo.rich.is_fence(lang) && b.quotes == 0 { any = true } }
     if !any { out.push(.Prose(move d)); return }

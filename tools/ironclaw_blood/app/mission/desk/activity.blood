@@ -108,8 +108,9 @@ fn starts_later(s: zlo.State, mut v: ui.View<zlo.Msg>, all: [zlo.mission.held.La
                         zlo.mission.desk.parts.first(s, mut v, x.goal, p.text) { mut v =>
                             if !x.going { zlo.kit.link(mut v, s.l, "back", "Take back", zlo.mission.optics.small(p).tint(p.muted), zlo.mission.desk.parts.ground(s), .Mission(.Held(.TakeBack { id: x.id.clone() }))) }
                         }
-                        let under: Vec<zlo.mission.desk.parts.Said> = [zlo.mission.desk.parts.Said { words: x.when.clone(), ink: p.muted }]
-                        if !x.profile.is_empty() { under.insert(0, zlo.mission.desk.parts.Said { words: x.profile.clone(), ink: p.muted }) catch { std.NotFound { .. } => {} } }
+                        let under: Vec<zlo.mission.desk.parts.Said> = []
+                        if !x.profile.is_empty() { under.push(zlo.mission.desk.parts.Said { words: x.profile.clone(), ink: p.muted }) }
+                        under.push(zlo.mission.desk.parts.Said { words: x.when.clone(), ink: p.muted })
                         zlo.mission.desk.parts.under(s, mut v, under)
                     }
                 }
@@ -180,9 +181,9 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let waits = if !groups.is_empty() && groups[0].sign is .Asks { groups[0].things.len() } else { 0 }
     let lately = zlo.mission.desk.lately.all(s)
     let later = zlo.mission.held.starts(s)
-    zlo.mission.desk.parts.scroll(mut v, "mc-now-scroll", 0.0) { mut v =>
+    zlo.mission.desk.parts.scroll(s, mut v, "mc-now-scroll", 0.0) { mut v =>
         // What matters most is said first, in words.
-        if groups.is_empty() && lately.is_empty() && later.is_empty() { zlo.mission.desk.parts.empty(s, mut v, "Nothing waits on you", "Nothing is running either. Ask Nova for something.") }
+        if groups.is_empty() && lately.is_empty() && later.is_empty() { zlo.mission.desk.parts.empty(s, mut v, "Nothing waits on you", if zlo.mission.setup.mute(s) { "Nothing is running either. Your agents need an AI account first." } else { "Nothing is running either. Ask Nova for something." }) }
         else {
             let n = zlo.mission.phrase.capital(zlo.mission.phrase.count(waits))
             zlo.mission.desk.parts.lead(s, mut v, if waits == 0 { "Nothing waits on you" } else if waits == 1 { "One thing waits on you" } else { "$n things wait on you" }, if waits > 0 { .Some(zlo.mission.optics.orange(p)) } else { .None })

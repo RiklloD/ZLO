@@ -98,7 +98,7 @@ fn inside(a: Pt, b: Pt, r: ui.Rect, by: f32) -> Option<(f32, f32)> {
     let (t0, t1): (f32, f32) = (0.0, 1.0)
     let (dx, dy) = (b.x - a.x, b.y - a.y)
     for (p, q) in [(-dx, a.x - (r.x - by)), (dx, r.right() + by - a.x), (-dy, a.y - (r.y - by)), (dy, r.bottom() + by - a.y)] {
-        if p.abs() < 0.00001 { if q < 0.0 { return .None } continue }
+        if p.abs() < 0.00001 { if q < 0.0 { return .None }; continue }
         let t = q / p
         if p < 0.0 { t0 = std.num.max<f32>(t0, t) } else { t1 = std.num.min<f32>(t1, t) }
     }
@@ -278,7 +278,7 @@ pub fn paint(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, f: Figure, k: f32,
                 let face = if t.mono { zlo.kit.MONO } else if t.bold { zlo.kit.SANS_SEMIBOLD } else { zlo.kit.SANS }
                 // A little room on both sides: the layout knows widths to about a point.
                 let spare: f32 = 6.0
-                let x = match t.side { .Left => t.x * k, .Center => t.x * k - spare, .Right => t.x * k - 2.0 * spare, _ => t.x * k }
+                let x = match t.side { .Left => t.x * k, .Center => t.x * k - spare, .Right => t.x * k - 2.0 * spare }
                 let _ = v.paint_text(t.text, ui.PaintText { at: ui.Rect.new(x, t.y * k, t.w * k + 2.0 * spare, t.h * k), color: inked(p, t.ink, on), font: ui.Font.aligned(t.pt * k, face, t.side) })
             }
         }

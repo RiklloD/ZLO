@@ -1,0 +1,9 @@
+/// What on a settings page leads out of the settings, into Mission Control.
+namespace zlo.pages.leave
+
+/// Shows thread `id`: its sheet in Mission Control's right pane.
+pub fn to_thread(mut s: zlo.State, id: str) {
+    if id.is_empty() { return }
+    zlo.chat.on(mut s, .Open { thread_id: id.clone() })
+    zlo.frame.on(mut s, .Show { page: .Mission })
+}

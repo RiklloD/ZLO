@@ -1,0 +1,51 @@
+namespace zlo.computers.qr
+
+/// The rows of a code as hex, eight modules to two digits, to compare with another encoder's.
+fn hex(c: Code) -> str {
+    let out = ""
+    for y in 0..c.size {
+        let row: u64 = 0
+        for x in 0..c.size {
+            row = row * 2 + (if c.at(x, y) { 1 } else { 0 })
+            if x % 4 == 3 || x + 1 == c.size { out.push("0123456789abcdef"[row..row + 1]); row = 0 }
+        }
+        out.push("/")
+    }
+    out
+}
+
+test "encodes a tailnet pairing link with a white quiet zone" {
+    let p = picture("https://studio.tailabc123.ts.net/pair#code=7KQ2-M9XD-4TRA") ?? zlo.images.Picture { w: 0, h: 0, rgba: [] }
+    assert p.w >= 200 && p.w == p.h
+    assert p.rgba.len() == p.w * p.h * 4
+    // The corner is inside the quiet zone; the finder's first module is always dark.
+    assert p.rgba[0] == 0xFFu8 && p.rgba[3] == 0xFFu8
+    let at = (QUIET * MODULE_PX * p.w + QUIET * MODULE_PX) * 4
+    assert p.rgba[at] == 0x11u8 && p.rgba[at + 3] == 0xFFu8
+}
+
+test "no words have no code" {
+    assert picture("") is .None
+    assert picture("   ") is .None
+}
+
+/// What the Rust `qrcode` crate 0.15 (the Rune app's encoder) makes of the same bytes at level M, with the
+/// mask it chose: a short code and a pairing link module by module, longer ones by their hash.
+test "every module is where the Rune app's encoder puts it" {
+    let hello = encode("HELLO", .Some(3)) ?? return assert false
+    assert hex(hello) == "fe93f1/82f201/ba2ae1/baaae1/ba12e1/821a01/feabf1/009800/b75a51/6d7e60/8a5011/b113d0/5f8921/00f221/fe9900/82a1f0/ba0fd1/bab2f0/bacb20/822581/fea500/"
+    let link = encode("https://studio.tailabc123.ts.net/pair#code=7KQ2-M9XD-4TRA", .Some(6)) ?? return assert false
+    assert hex(link) == "febe223f1/82fe1c201/bace04ae1/ba4be9ae1/babddb2e1/8227a5201/feaaaabf1/006793000/9f92f2cb1/f8f7930f0/c77dc5af1/5575e1731/5a7d5b300/84b217d20/b74930220/21da8a4e1/4e27bafc0/48b7586a1/f299db171/9152b00f1/27d78a140/b12a038a0/ab3c273b1/9925636b0/cb1229fd0/00cd858a0/fec5fdaa0/82c7298f1/ba9e57f91/bad6f3d51/ba49369b1/8266123f1/fee7e1dc0/"
+}
+
+test "large codes with several blocks and a version of their own" {
+    assert digest(60, 2) == "db75ecde8157ab3588b14a21bf0b3ddd29d43339da34b3777faf6f3eabe6080e" // version 7
+    assert digest(180, 2) == "a36f6432a1e747fc715fada6106afe2d0398fd8c788d831535121886f25a5192" // version 11
+    assert digest(400, 2) == "f78b6ca19b26461bc7c7737f985f3536e09633708a69316692353a442631b02a" // version 17
+}
+
+fn digest(n: u64, mask: u64) -> str {
+    let c = encode("https://a-long-name.${"x".repeat(n)}.ts.net/pair#code=7KQ2-M9XD-4TRA", .Some(mask)) ?? return ""
+    let sum: [u8; 32] = std.crypto.sha256(std.bytes.of_str(hex(c)))
+    std.text.to_hex([sum[i] for i in 0..32])
+}

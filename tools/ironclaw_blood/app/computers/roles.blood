@@ -1,0 +1,310 @@
+/// The words that keep three different things apart on the Computers page, as plain functions
+/// the views and tests share (`pages/computers/roles.rs`).
+///
+/// - **Threads**: whether the app here can open and start threads on a saved computer.
+/// - **Agents**: the two agent-link directions between this computer and that one, each with
+///   its own status, and the one fix the card offers.
+/// - **Paired devices**: what each device allowed into a computer is: an agent link, a desktop
+///   ZLO app or a phone, so two rows that both say "fedora" never look alike.
+///
+/// Every function takes the computer names it needs, so the macOS and the Linux words are
+/// tested on either system.
+namespace zlo.computers.roles
+
+/// How one computer is, as the app sees it.
+@derive(Eq, Show)
+pub enum EnvState {
+    Connected
+    Connecting
+    /// It gave no answer lately; ZLO keeps looking for it.
+    Silent
+    /// Its tailnet peer is offline.
+    Asleep
+    /// Not usable until someone acts, or not reachable on the last try.
+    Blocked(str)
+    Saved
+}
+
+pub fn devices_explainer(target: str) -> str { "Apps and agent links allowed to reach $target." }
+
+pub fn devices_heading(target: str) -> str { "Paired devices on $target" }
+
+/// What each agent-link access level allows, said once on the page.
+pub fn access_levels() -> Vec<(zlo.client.environment_access.PeerLinkAccess, str)> {
+    [(.ReadOnly, "see tasks & threads"), (.Operate, "start, message & stop its own threads"), (.Full, "everything local agents can do")]
+}
+
+pub fn access_label(a: zlo.client.environment_access.PeerLinkAccess) -> str {
+    match a { .ReadOnly => "Read only", .Operate => "Supervised", .Full => "Full access" }
+}
+
+/// The access a record names. A kind this version does not know is shown as the widest one:
+/// a warning too many, never one too few.
+pub fn access_of(m: zlo.client.Maybe<zlo.client.environment_access.PeerLinkAccess>) -> zlo.client.environment_access.PeerLinkAccess { m.known() ?? .Full }
+
+// --- threads ---
+
+pub const LEGACY_TOKEN_NOTE: str = "Using a legacy token — re-pair for a per-device token."
+pub const THREADS_CAPTION: str = "Open & start threads there"
+
+/// The one place a saved computer's card says its connection state.
+@derive(Eq, Show)
+pub struct ThreadsRow {
+    pub pill: str
+    pub tone: zlo.pages.Tone
+    /// What a live connection is for, beside the pill.
+    pub caption: str = ""
+    /// Why it is blocked, or the legacy token.
+    pub note: str = ""
+}
+
+pub fn threads_row(st: EnvState, legacy_token: bool) -> ThreadsRow {
+    let (pill, tone): (str, zlo.pages.Tone) = match st {
+        .Connected => ("Connected", if legacy_token { .Warning } else { .Success })
+        .Connecting => ("Connecting…", .Quiet)
+        .Silent => ("Not answering", .Quiet)
+        .Asleep | .Saved => ("Offline", .Quiet)
+        .Blocked(why) => (if needs_pairing(why) { "Needs pairing" } else { "Can't connect" }, .Danger)
+    }
+    let note = match st { .Blocked(why) => why.clone(), _ => if legacy_token { LEGACY_TOKEN_NOTE.clone() } else { "" } }
+    ThreadsRow { pill, tone, caption: if st is .Connected { THREADS_CAPTION.clone() } else { "" }, note }
+}
+
+fn needs_pairing(why: str) -> bool {
+    let low = std.text.ascii_lower_str(why)
+    low.contains("pair") || low.contains("token") || low.contains("revoked")
+}
+
+/// The badge naming a computer's or device's system; empty when the scan did not say.
+pub fn os_badge(os: str) -> str {
+    match std.text.ascii_lower_str(os.trim()) {
+        "macos" | "darwin" | "mac" | "osx" => "macOS"
+        "linux" => "Linux"
+        "windows" => "Windows"
+        "android" => "Android"
+        "ios" | "ipados" => "iOS"
+        _ => ""
+    }
+}
+
+/// Whether a device's system is a phone's or tablet's. The map and the device list share it.
+pub fn is_mobile(os: str) -> bool {
+    let low = std.text.ascii_lower_str(os)
+    for m in ["android", "ios", "iphone", "ipados"] { if low.contains(m) { return true } }
+    false
+}
+
+pub fn os_icon(os: str, ssh_only: bool) -> str {
+    let low = std.text.ascii_lower_str(os)
+    if ssh_only { zlo.kit.glyphs.SQUARE_TERMINAL.clone() }
+    else if is_mobile(low) { zlo.kit.glyphs.SMARTPHONE.clone() }
+    else if low.contains("mac") || low.contains("darwin") { zlo.kit.glyphs.LAPTOP.clone() }
+    else if low.contains("linux") { zlo.kit.glyphs.SERVER.clone() }
+    else { zlo.kit.glyphs.MONITOR.clone() }
+}
+
+/// This computer's own system, as `os_icon` and `os_badge` read it.
+pub fn own_os() -> str { if std.os.target() is .MacOs { "macos" } else { "linux" } }
+
+// --- agents, each way ---
+
+/// What a link's own record says: its access, and whether it was revoked.
+@derive(Copy, Eq, Show)
+pub struct Record { pub access: zlo.client.environment_access.PeerLinkAccess, pub revoked: bool }
+
+@derive(Eq, Show)
+pub enum DirStatus {
+    /// Live; the access when the link's record says.
+    Linked(Option<zlo.client.environment_access.PeerLinkAccess>)
+    /// The link is there but was revoked (or expired) on the other side.
+    Revoked
+    NotLinked
+    /// What stops it, in a few words.
+    Blocked(str)
+}
+
+pub fn DirStatus.pill(d: DirStatus) -> str {
+    match d {
+        .Linked(.Some(a)) => "✓ ${access_label(a)}"
+        .Linked(.None) => "✓ Linked"
+        .Revoked => "✗ Revoked"
+        .NotLinked => "— Not linked"
+        .Blocked(_) => "✗ Blocked"
+    }
+}
+
+/// The reason under a blocked row.
+pub fn DirStatus.reason(d: DirStatus) -> str { match d { .Blocked(why) => why.clone(), _ => "" } }
+
+pub fn DirStatus.tone(d: DirStatus) -> zlo.pages.Tone {
+    match d { .Linked(.Some(.Full)) => .Warning, .Linked(_) => .Success, .Revoked | .Blocked(_) => .Danger, .NotLinked => .Quiet }
+}
+
+pub fn direction_title(from: str, to: str) -> str { "$from → $to" }
+
+/// One direction from the last check and, when known, the link's own record. `target` is the
+/// computer the link reaches, `holder` the one that holds it, both mid-sentence.
+pub fn dir_status(state: zlo.client.peer_link_pair.LinkState, record: Option<Record>, target: str, holder: str) -> DirStatus {
+    let access: Option<zlo.client.environment_access.PeerLinkAccess> = if record is .Some(r) { .Some(r.access) } else { .None }
+    let revoked = record is .Some(r) && r.revoked
+    match state {
+        // Made on this pass: whatever the old record said is gone.
+        .Linked => .Linked(access)
+        .Kept => if revoked { .Revoked } else { .Linked(access) }
+        // A stale revoked record never hides a real blocker.
+        .Blocked(.NotLinked) => if revoked { .Revoked } else { .NotLinked }
+        .Blocked(.TargetUnreachableAddress) => .Blocked("turn on Tailscale access on $target")
+        .Blocked(.HolderNeedsUpdate) => .Blocked("update ZLO on $holder")
+        .Blocked(.TargetNeedsUpdate) => .Blocked("update ZLO on $target")
+        .Blocked(.Failed(why)) => .Blocked(first_line(why))
+    }
+}
+
+pub fn first_line(text: str) -> str { text.split("\n")[0].clone() }
+
+/// The agent link computer `key` holds on this one, from this computer's paired devices. A link
+/// made before devices said which computer they run on is found by the computer's name.
+pub fn inbound_link_record(devices: [zlo.client.environment_access.DeviceSummary], key: str, label: str) -> Option<Record> {
+    let best: Option<(u64, Record)> = .None
+    for d in devices {
+        let .Some(link) = d.peer_link else { continue }
+        let by_id = d.environment_id is .Some(id) && id == key
+        if !by_id && (d.environment_id is .Some(_) || !std.text.eq_fold(d.label.trim(), label.trim())) { continue }
+        let revoked = d.revoked_at is .Some(_)
+        // Live before revoked, then a match by id before one by name.
+        let rank: u64 = (if revoked { 0 } else { 2 }) + (if by_id { 1 } else { 0 })
+        if !(best is .Some(b) && b.0 >= rank) { best = .Some((rank, Record { access: access_of(link), revoked })) }
+    }
+    if best is .Some(b) { .Some(b.1) } else { .None }
+}
+
+/// The agent-link mark on a computer's chip in the map.
+@derive(Copy, Eq, Show)
+pub enum LinkMark { TwoWay, Outbound, Inbound, Blocked, Revoked }
+
+/// Said to screen readers; the chip draws an icon.
+pub fn LinkMark.words(m: LinkMark) -> str {
+    match m {
+        .TwoWay => "agents linked both ways"
+        .Outbound => "agents linked one way, to it"
+        .Inbound => "agents linked one way, from it"
+        .Revoked => "an agent link was revoked"
+        .Blocked => "an agent link is blocked"
+    }
+}
+
+/// The mark for the two directions (`out`: here to there); none when no agents are linked.
+pub fn link_mark(out: DirStatus, back: DirStatus) -> Option<LinkMark> {
+    if out is .Revoked || back is .Revoked { return .Some(.Revoked) }
+    if out is .Blocked(_) || back is .Blocked(_) { return .Some(.Blocked) }
+    match (out is .Linked(_), back is .Linked(_)) {
+        (true, true) => .Some(.TwoWay)
+        (true, false) => .Some(.Outbound)
+        (false, true) => .Some(.Inbound)
+        (false, false) => .None
+    }
+}
+
+/// Whether an agent link reaches a cloud rather than a computer of the person's own: every
+/// address is a public host (no tailnet name, no address of a home network, no bare name).
+pub fn is_cloud_link(urls: [str]) -> bool {
+    if urls.is_empty() { return false }
+    for url in urls {
+        let host = std.text.ascii_lower_str(zlo.client.environments.host_of(url))
+        let ip: Option<std.sys.IpAddr> = .Some(std.sys.IpAddr.parse(host) ?? { if !host.contains(".") || host.ends_with(".ts.net") || host.ends_with(".local") { return false }; continue })
+        if ip is .Some(.V4(v4)) {
+            let o = v4.octets()
+            let home = o[0] == 10 || o[0] == 127 || o[0] == 172 && o[1] >= 16 && o[1] < 32 || o[0] == 192 && o[1] == 168 || o[0] == 169 && o[1] == 254
+            if home || zlo.client.environments.is_tailnet(host) { return false }
+        } else { return false }
+    }
+    true
+}
+
+/// The one button beside a computer's agent rows.
+@derive(Copy, Eq, Show)
+pub enum AgentFix { Relink, LinkBoth }
+
+pub fn AgentFix.label(f: AgentFix) -> str { match f { .Relink => "Re-link agents (Supervised)", .LinkBoth => "Link both ways (Supervised)" } }
+
+pub fn agent_fix(out: DirStatus, back: DirStatus) -> Option<AgentFix> {
+    if out is .Revoked || back is .Revoked { .Some(.Relink) }
+    else if out is .Linked(_) && back is .Linked(_) { .None }
+    else { .Some(.LinkBoth) }
+}
+
+/// Linux lets Tailscale be steered without a password only after this step, said for each side
+/// that cannot be reached.
+pub fn operator_hints(both: zlo.client.peer_link_pair.BothWays, label: str, there_is_linux: bool, here_is_linux: bool, here: str) -> Vec<str> {
+    let hints: Vec<str> = []
+    if both.here_to_there is .Blocked(.TargetUnreachableAddress) && there_is_linux { hints.push("On $label, run `sudo tailscale set --operator=$$USER` first.") }
+    if both.there_to_here is .Blocked(.TargetUnreachableAddress) && here_is_linux { hints.push("On $here, run `sudo tailscale set --operator=$$USER` first.") }
+    hints
+}
+
+// --- paired devices ---
+
+/// How many phones are paired: live mobile apps only. A desktop app or an agent link is another
+/// computer, which has its own chip and card.
+pub fn phone_count(devices: [zlo.client.environment_access.DeviceSummary]) -> u64 {
+    let n: u64 = 0
+    for d in devices { if d.revoked_at is .None && role_of(d) is .Mobile { n += 1 } }
+    n
+}
+
+/// The map's phones chip; empty without a phone.
+pub fn phones_label(devices: [zlo.client.environment_access.DeviceSummary]) -> str {
+    match phone_count(devices) { 0 => "", 1 => "1 phone", n => "$n phones" }
+}
+
+@derive(Copy, Eq, Show)
+pub enum DeviceRole {
+    /// Another computer's agents, with what they may do.
+    AgentLink(zlo.client.environment_access.PeerLinkAccess)
+    Mobile
+    Desktop
+    /// A desktop app allowed only to look.
+    DesktopReadOnly
+}
+
+pub fn role_of(d: zlo.client.environment_access.DeviceSummary) -> DeviceRole {
+    if d.peer_link is .Some(link) { return .AgentLink(access_of(link)) }
+    if is_mobile(d.os) { return .Mobile }
+    if d.scopes.list.len() == 1 && d.scopes.list[0] is .OrchestrationRead { .DesktopReadOnly } else { .Desktop }
+}
+
+pub fn DeviceRole.badge(r: DeviceRole) -> str {
+    match r {
+        .AgentLink(a) => "Agent link · ${access_label(a)}"
+        .Mobile => "Mobile app"
+        .Desktop => "Desktop app"
+        .DesktopReadOnly => "Desktop app · Read only"
+    }
+}
+
+pub fn DeviceRole.tone(r: DeviceRole) -> zlo.pages.Tone { if r is .AgentLink(.Full) { .Warning } else { .Quiet } }
+
+/// What the device does. `label` is its name, `target` the computer it reaches, mid-sentence.
+pub fn DeviceRole.subtitle(r: DeviceRole, label: str, target: str) -> str {
+    match r {
+        .AgentLink(.ReadOnly) => "Lets $label's agents see tasks & threads on $target"
+        .AgentLink(.Operate) => "Lets $label's agents start, message & stop their own threads on $target"
+        .AgentLink(.Full) => "Lets $label's agents do everything local agents can on $target"
+        .Mobile => "Lets the ZLO phone app on $label open & start threads on $target"
+        .Desktop => "Lets you open & start threads from $label's ZLO app"
+        .DesktopReadOnly => "Lets $label view threads on $target (read only)"
+    }
+}
+
+/// The first, arming press.
+pub fn DeviceRole.revoke_label(r: DeviceRole) -> str { if r is .AgentLink(_) { "Revoke agent" } else { "Revoke app" } }
+
+/// What stops working, said before the second press.
+pub fn DeviceRole.revoke_warning(r: DeviceRole, label: str, target: str) -> str {
+    match r {
+        .AgentLink(_) => "Agents on $label will stop working on $target. You can link them again later."
+        .Mobile => "The ZLO phone app on $label will lose access to $target."
+        .Desktop => "The ZLO app on $label can no longer open or start threads on $target."
+        .DesktopReadOnly => "The ZLO app on $label can no longer view threads on $target."
+    }
+}

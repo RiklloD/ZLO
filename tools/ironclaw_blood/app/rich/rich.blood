@@ -28,6 +28,12 @@ pub enum Block {
     /// Why a visual cannot be drawn; its source follows as code.
     Broken { why: str }
     Note(zlo.rich.notes.Note)
+    /// A diagram, set in from the left as far as its list is.
+    Diagram { figure: zlo.rich.figure.Figure, inset: f32 }
+    /// A display equation, and how it was written.
+    Formula { formula: zlo.kit.Formula, source: str, inset: f32 }
+    /// A diagram of which too little arrived to draw any of it.
+    Coming
 }
 
 /// A stretch of a reply: Markdown, or a drawn block.
@@ -67,8 +73,56 @@ pub fn block(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, b: Block, w: f32, 
         .Visual(x) => zlo.rich.visual.card(s, mut v, key, x, w, on)
         .Broken { why } => v.col(key, ui.Box { w: .Fixed { pt: w }, h: .Hug }) { mut v => zlo.kit.para(mut v, s.l, "why", "Couldn't draw this visual: $why", zlo.kit.Type { pt: 12.0, ink: s.l.p.warning, line: 16.0 }) }
         .Note(n) => zlo.rich.notes.draw(s, mut v, key, n, w, on, mut r, say)
+        .Formula { formula, source, inset } => v.row(key, ui.Box { w: .Fixed { pt: w }, h: .Hug, pad: ui.Insets { left: inset } }) { mut v => zlo.rich.math.draw(s, mut v, "formula", formula, source, w - inset) }
+        .Coming => v.spacer(key, .Fixed { pt: w }, .Fixed { pt: 0.0 })
+        .Diagram { figure, inset } => v.row(key, ui.Box { w: .Fixed { pt: w }, h: .Hug, pad: ui.Insets { left: inset } }) { mut v => zlo.rich.figure.card(s, mut v, "card", figure, w - inset) }
     }
 }
 
 /// What the reader counts for a block: a callout's text, nothing for a drawing.
 pub fn passages(b: Block) -> Vec<zlo.kit.Passage> { if b is .Note(.Callout { body, .. }) { body.pieces() } else { [] } }
+
+// --- fences read out of the Markdown ---
+
+const FORMULAS: [str; 3] = ["math", "latex", "tex"]
+
+fn is_formula(lang: str) -> bool { for x in FORMULAS { if std.text.eq_ignore_ascii_case(lang, x) { return true } }; false }
+
+pub fn is_fence(lang: str) -> bool { is_formula(lang) || std.text.eq_ignore_ascii_case(lang, "mermaid") }
+pub fn holds_fence(text: str) -> bool { for x in ["mermaid", "math", "latex", "tex"] { if text.contains("```$x") { return true } }; zlo.rich.math.may_hold(text) }
+
+/// Diagrams are laid out for the chat's column, and drawn smaller where there is less room.
+const ROOM: f32 = 680.0
+
+/// The block a fence tagged `lang` draws, or nothing where it stays code. `open`: its last line is
+/// still being written.
+pub fn fence(lang: str, source: str, depth: u32, open: bool) -> Option<Block> {
+    if !is_fence(lang) { return .None }
+    let inset = depth.to_f32() * 32.0
+    // A formula is drawn once it is whole.
+    if is_formula(lang) { return if open { .None } else if zlo.rich.math.typeset(source, true) is .Some(f) { .Some(.Formula { formula: f.clone(), source: source.clone(), inset }) } else { .None } }
+    // Half a line reads as something else than the whole one.
+    let text = if open { source[..source.rfind("\n") ?? 0].clone() } else { source.clone() }
+    if move zlo.rich.mermaid.read(text, ROOM) is .Some(f) { return .Some(.Diagram { figure: move f, inset }) }
+    // Nothing shows until something can, so the source never flashes before the drawing.
+    if open && (text.trim().is_empty() || zlo.rich.mermaid.kind(text) is .Some(_)) { .Some(.Coming) } else { .None }
+}
+
+/// Whether `text` ends inside a fence.
+pub fn fence_open(text: str) -> bool {
+    let open: u64 = 0
+    for l in text.split("\n") {
+        let t = l.trim()
+        let n: u64 = 0
+        for b in std.bytes.of_str(t) { if b == '`' { n += 1 } else { break } }
+        if open == 0 { if n >= 3 { open = n } } else if n >= open && n == t.len() { open = 0 }
+    }
+    open > 0
+}
+
+// --- small things the readers share ---
+
+/// Where `what` stands in `s`, from `from` on.
+pub fn at(s: str, what: str, from: u64 = 0) -> Option<u64> { .Some(s.find_from(what, from) catch { std.NotFound { .. } => return .None }) }
+
+pub fn drop_last<T>(mut all: Vec<T>) { if !all.is_empty() { all.truncate(all.len() - 1) } }

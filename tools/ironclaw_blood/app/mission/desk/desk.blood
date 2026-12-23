@@ -190,12 +190,11 @@ pub fn back(mut s: zlo.State) -> bool {
 }
 
 /// Its address line has the keys.
-pub fn typing(s: zlo.State) -> bool { s.mission.desk.browser.typing && is_on(s, .Browser) }
+pub fn typing(s: zlo.State) -> bool { s.mission.desk.browser.address.focused && is_on(s, .Browser) }
 
 /// Hands the keys back. False when it had none.
 pub fn rest(mut s: zlo.State) -> bool {
-    let had = s.mission.desk.browser.typing
-    s.mission.desk.browser.typing = false
+    let had = s.mission.desk.browser.address.focused
     if had { s.focus = .Some(ui.Id.none()) }
     had
 }
@@ -242,7 +241,8 @@ fn load(mut s: zlo.State) {
             .Agents => zlo.inbox.on(mut s, .Refresh)
             .Browser => zlo.mission.desk.browser.load(mut s)
             .Routines => zlo.mission.desk.routines.load(mut s)
-            .Computers => {}
+            // Which of them sleep, and what else runs ZLO nearby.
+            .Computers => zlo.computers.pairing.discover(mut s)
         }
     }
 }

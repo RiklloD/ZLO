@@ -1,0 +1,77 @@
+namespace zlo.operator.operator_tests
+
+test "a long value is cut between characters" {
+    assert zlo.operator.config.preview("true") == "true"
+    let out = zlo.operator.config.preview("\"${std.text.repeat("é", 200)}\"")
+    assert out.ends_with("…")
+    assert zlo.client.words.char_count(out) == 121
+}
+
+test "a value is saved only when it is JSON" {
+    assert zlo.operator.config.problem("{\"state\":\"always_allow\"}").is_none()
+    assert zlo.operator.config.problem(" 40 ").is_none()
+    assert zlo.operator.config.problem("always").is_some()
+    assert zlo.operator.config.problem("{\"a\":1} x").is_some()
+    assert zlo.operator.config.problem("").is_some()
+}
+
+fn stamp(ms: i64) -> Option<zlo.client.Stamp> { .Some(zlo.client.Stamp { ms }) }
+
+test "runs are distinct and newest first" {
+    let runs = zlo.operator.inspector.runs_of([(.Some("a"), stamp(1_000)), (.None, .None), (.Some("a"), stamp(6_000)), (.Some("b"), stamp(9_000))])
+    assert runs == [zlo.operator.inspector.Run { id: "b", at: stamp(9_000) }, zlo.operator.inspector.Run { id: "a", at: stamp(1_000) }]
+}
+
+test "a log line says its time to the thousandth" {
+    assert zlo.operator.logs.clock(1_794_049_323_120, 3_600_000, true) == "12:02:03.120"
+    assert zlo.operator.logs.clock(1_794_049_323_004, 0, true) == "11:02:03.004"
+    assert zlo.operator.logs.clock(1_794_049_323_004, 0, false) == "11:02:03"
+}
+
+fn answer(id: str, next: Option<str>) -> zlo.client.operator.RebornOperatorCommandPlaneResponse {
+    let line = zlo.client.operator.RebornLogEntry { id: id.clone(), timestamp: zlo.client.Stamp {}, level: .Known(.Info), target: "t", message: "m" }
+    zlo.client.operator.RebornOperatorCommandPlaneResponse {
+        area: .Known(.Logs), status: .Known(.Available), message: ""
+        logs: .Some(zlo.client.operator.RebornLogQueryResponse { source: "memory", entries: [line], next_cursor: next.clone(), tail_supported: false, follow_supported: false })
+    }
+}
+
+test "older lines join the log and a new filter starts it over" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.State.new(zlo.prefs.Prefs {}, [zlo.client.thread_stream.StreamLane.new()])
+        zlo.operator.logs.on(mut s, .Load { cursor: .None })
+        zlo.operator.logs.on(mut s, .Read { turn: 1, older: false, got: .Ok(answer("a", .Some("c1"))) })
+        zlo.operator.logs.on(mut s, .Load { cursor: .Some("c1") })
+        zlo.operator.logs.on(mut s, .Read { turn: 2, older: true, got: .Ok(answer("b", .None)) })
+        let keys = s.operator.logs.feed.keys.clone()
+        assert keys == ["head", "log-a", "log-b"]
+        zlo.operator.logs.on(mut s, .Level { level: .Some(.Error) })
+        // The answer to a read from before the filter comes too late.
+        zlo.operator.logs.on(mut s, .Read { turn: 2, older: false, got: .Ok(answer("old", .None)) })
+        zlo.operator.logs.on(mut s, .Read { turn: 3, older: false, got: .Ok(answer("c", .None)) })
+        let after = s.operator.logs.feed.keys.clone()
+        assert after == ["head", "log-c"]
+    }
+}
+
+test "a change during a read of the run is read after it, and the words of an ended stream are dropped" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.State.new(zlo.prefs.Prefs {}, [zlo.client.thread_stream.StreamLane.new()])
+        s.operator.inspector.thread = "t"
+        zlo.operator.inspector.on(mut s, .Runs { thread: "t", got: .Ok([zlo.operator.inspector.Run { id: "r", at: .None }]) })
+        let run = s.operator.inspector.run.clone()
+        assert run == "r"
+        zlo.operator.inspector.on(mut s, .Live { on: true })
+        let turn = s.operator.inspector.turn
+        zlo.operator.inspector.on(mut s, .Signal { turn, is: .Changed })
+        assert s.operator.inspector.dirty
+        let before = s.jobs.len()
+        zlo.operator.inspector.on(mut s, .Snapshot { thread: "t", run: "r", got: .Ok(.None) })
+        assert s.jobs.len() == before + 1
+        assert !s.operator.inspector.dirty
+        zlo.operator.inspector.on(mut s, .Live { on: false })
+        zlo.operator.inspector.on(mut s, .Signal { turn, is: .Status(.Live) })
+        let note = s.operator.inspector.live_note.clone()
+        assert note.is_empty()
+    }
+}

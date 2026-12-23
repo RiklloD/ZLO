@@ -87,6 +87,97 @@ def main(source):
     font.recalcTimestamp = False
     font.save(HERE / "ZLOMath.ttf")
     print(len(order), "glyphs", (HERE / "ZLOMath.ttf").stat().st_size, "bytes")
+    metrics(HERE / "ZLOMath.ttf")
 
 
-main(sys.argv[1])
+def metrics(path):
+    """`app/rich/math_table.blood`: the sizes the layout needs, so that no file is read for them."""
+    f = TTFont(path)
+    order, glyf, hmtx, math, em = f.getGlyphOrder(), f["glyf"], f["hmtx"], f["MATH"].table, f["head"].unitsPerEm
+    at = {n: i for i, n in enumerate(order)}
+    k = lambda v: round(v * 1000 / em)
+    for n in order:
+        glyf[n].recalcBounds(glyf)
+    size = [(k(hmtx[n][0]), k(getattr(glyf[n], "yMax", 0)), k(-getattr(glyf[n], "yMin", 0))) for n in order]
+    info = math.MathGlyphInfo
+    pairs = lambda cov, vals: sorted((at[g], k(v.Value)) for g, v in zip(cov.glyphs, vals))
+    ital = pairs(info.MathItalicsCorrectionInfo.Coverage, info.MathItalicsCorrectionInfo.ItalicsCorrection)
+    top = pairs(info.MathTopAccentAttachment.TopAccentCoverage, info.MathTopAccentAttachment.TopAccentAttachment)
+    var = math.MathVariants
+    grow, sizes, parts = [], [], []
+    for g, c in sorted(zip(var.VertGlyphCoverage.glyphs, var.VertGlyphConstruction), key=lambda x: at[x[0]]):
+        a = c.GlyphAssembly
+        mine = [(at[r.VariantGlyph], k(r.AdvanceMeasurement)) for r in c.MathGlyphVariantRecord]
+        them = [(at[p.glyph], k(p.StartConnectorLength), k(p.EndConnectorLength), k(p.FullAdvance), p.PartFlags & 1) for p in a.PartRecords] if a else []
+        grow.append((at[g], len(sizes), len(mine), k(a.ItalicsCorrection.Value) if a else 0, len(parts), len(them)))
+        sizes += mine
+        parts += them
+    runs = []
+    for c, n in sorted((c, at[n]) for c, n in f.getBestCmap().items() if not PRIVATE <= c < PRIVATE + 0x1900):
+        if runs and runs[-1][1] + 1 == c and runs[-1][2] + (c - runs[-1][0]) == n:
+            runs[-1][1] = c
+        else:
+            runs.append([c, c, n])
+    C = math.MathConstants
+    val = lambda n: getattr(C, n).Value if hasattr(getattr(C, n), "Value") else getattr(C, n)
+    names = """script_scale=ScriptPercentScaleDown script_script_scale=ScriptScriptPercentScaleDown delimited_sub_formula_min_height=DelimitedSubFormulaMinHeight
+        display_operator_min_height=DisplayOperatorMinHeight math_leading=MathLeading axis_height=AxisHeight accent_base_height=AccentBaseHeight flattened_accent_base_height=FlattenedAccentBaseHeight
+        subscript_shift_down=SubscriptShiftDown subscript_top_max=SubscriptTopMax subscript_baseline_drop_min=SubscriptBaselineDropMin superscript_shift_up=SuperscriptShiftUp
+        superscript_shift_up_cramped=SuperscriptShiftUpCramped superscript_bottom_min=SuperscriptBottomMin superscript_baseline_drop_max=SuperscriptBaselineDropMax sub_superscript_gap_min=SubSuperscriptGapMin
+        superscript_bottom_max_with_subscript=SuperscriptBottomMaxWithSubscript space_after_script=SpaceAfterScript upper_limit_gap_min=UpperLimitGapMin upper_limit_baseline_rise_min=UpperLimitBaselineRiseMin
+        lower_limit_gap_min=LowerLimitGapMin lower_limit_baseline_drop_min=LowerLimitBaselineDropMin fraction_num_shift_up=FractionNumeratorShiftUp fraction_num_display_shift_up=FractionNumeratorDisplayStyleShiftUp
+        fraction_den_shift_down=FractionDenominatorShiftDown fraction_den_display_shift_down=FractionDenominatorDisplayStyleShiftDown fraction_num_gap_min=FractionNumeratorGapMin
+        fraction_num_display_gap_min=FractionNumDisplayStyleGapMin fraction_rule_thickness=FractionRuleThickness fraction_den_gap_min=FractionDenominatorGapMin fraction_den_display_gap_min=FractionDenomDisplayStyleGapMin
+        overbar_vertical_gap=OverbarVerticalGap overbar_rule_thickness=OverbarRuleThickness radical_vertical_gap=RadicalVerticalGap radical_display_vertical_gap=RadicalDisplayStyleVerticalGap
+        radical_rule_thickness=RadicalRuleThickness radical_extra_ascender=RadicalExtraAscender radical_kern_before_degree=RadicalKernBeforeDegree radical_kern_after_degree=RadicalKernAfterDegree"""
+    consts = [(a, val(b) / (100 if "scale" in a else em)) for a, b in (x.split("=") for x in names.split())]
+    rows = lambda v, n: "\n".join("    " + ", ".join(v[i:i + n]) + "," for i in range(0, len(v), n))
+    tup = lambda v: ["(" + ", ".join(map(str, x)) + ")" for x in v]
+    out = f'''/// The measures of `fonts/ZLOMath.ttf` that formulas are laid out by, in thousandths of the size.
+/// Written by assets/make_math.py; do not edit.
+namespace zlo.rich.math_table
+
+pub const OVERLAP: f32 = {var.MinConnectorOverlap / em}
+/// Every glyph: how far it moves the pen, how high it reaches and how deep.
+pub const SIZES: [(i16, i16, i16); {len(size)}] = [
+{rows(tup(size), 12)}
+]
+/// The glyphs of characters: first, last, and the glyph of the first.
+pub const RUNS: [(u32, u32, u16); {len(runs)}] = [
+{rows(tup(runs), 10)}
+]
+/// How far a slanted glyph leans out, and where an accent sits, for the ones that say so.
+pub const LEANS: [(u16, i16); {len(ital)}] = [
+{rows(tup(ital), 14)}
+]
+pub const TOPS: [(u16, i16); {len(top)}] = [
+{rows(tup(top), 14)}
+]
+/// What grows upright: the glyph, its larger sizes (from, count), the lean of the one put together
+/// and its pieces (from, count).
+pub const GROWS: [(u16, u16, u16, i16, u16, u16); {len(grow)}] = [
+{rows(tup(grow), 8)}
+]
+pub const LARGER: [(u16, i16); {len(sizes)}] = [
+{rows(tup(sizes), 14)}
+]
+/// Pieces: the glyph, the overlap it allows at both ends, its length, and 1 where it repeats.
+pub const PIECES: [(u16, i16, i16, i16, u8); {len(parts)}] = [
+{rows(tup(parts), 8)}
+]
+
+pub fn constants() -> math.tex.MathConstants {{
+    math.tex.MathConstants {{
+{chr(10).join(f"        {a}: {b:.4f}" for a, b in consts)}
+        radical_degree_bottom_raise_percent: {float(C.RadicalDegreeBottomRaisePercent)}
+    }}
+}}
+'''
+    (HERE.parent.parent / "app/rich/math_table.blood").write_text(out)
+    print(len(size), "sizes", len(grow), "grow", len(sizes), "larger", len(parts), "pieces")
+
+
+if sys.argv[1] == "--measures":
+    metrics(HERE / "ZLOMath.ttf")
+else:
+    main(sys.argv[1])

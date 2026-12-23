@@ -18,6 +18,16 @@ pub fn page(mut v: ui.View<zlo.Msg>, key: str, w: f32, content: |mut ui.View<zlo
     }
 }
 
+/// `page` with something under it that stays in view wherever the page is scrolled.
+@inline
+pub fn page_over(mut v: ui.View<zlo.Msg>, key: str, w: f32, content: |mut ui.View<zlo.Msg>| -> (), under: |mut ui.View<zlo.Msg>| -> ()) {
+    let side = std.num.max<f32>((w - column(w)) * 0.5, 0.0)
+    v.col(key, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: zlo.frame.BAND } }) { mut v =>
+        v.scroll("scroll", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: side, top: 28.0, right: side, bottom: 48.0 } }) { mut v => content(mut v) }
+        under(mut v)
+    }
+}
+
 /// The least a page's title and line are given beside its actions.
 priv const HEADING_LEAST: f32 = 240.0
 
@@ -164,8 +174,12 @@ pub fn refresh(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, busy: bool, move msg: z
 /// The card: the neutral raised plate, 12 points of room, what is in it 8 apart. `on` is what it lies on.
 @inline
 pub fn card(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, on: ui.Color, body: |mut ui.View<zlo.Msg>| -> ()) {
-    let st = v.style(ui.Style { bg: .Some(card_fill(l.p, on)), border_w: 1.0, border: .Some(l.p.wash(on, 0.151, 0.07)), radius: zlo.kit.PANEL_RADIUS, corners: .Squircle })
-    v.col(key, ui.Box { style: st, h: .Hug, gap: 8.0, pad: ui.Insets.all(12.0) }) { mut v => body(mut v) }
+    v.col(key, ui.Box { style: v.style(card_style(l, on)), h: .Hug, gap: 8.0, pad: ui.Insets.all(12.0) }) { mut v => body(mut v) }
+}
+
+/// The plate of a `card` on `on`, for one laid out otherwise.
+pub fn card_style(l: zlo.kit.Look, on: ui.Color) -> ui.Style {
+    ui.Style { bg: .Some(card_fill(l.p, on)), border_w: 1.0, border: .Some(l.p.wash(on, 0.151, 0.07)), radius: zlo.kit.PANEL_RADIUS, corners: .Squircle }
 }
 
 /// The fill of a `card` lying on `on`; what a control in it lies on.

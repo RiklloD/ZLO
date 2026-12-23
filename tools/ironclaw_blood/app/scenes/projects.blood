@@ -3,7 +3,20 @@ namespace zlo.scenes.projects
 
 /// Fills `s` with scene `name`; false when it is not one of this area's.
 pub fn set(mut s: zlo.State, name: str) -> bool {
-    let _ = s.page
-    let _ = name
-    false
+    if name != "projects" { return false }
+    s.page = .Projects
+    zlo.scenes.automations.clock(mut s)
+    s.wall_ms += 60_000
+    s.projects.loaded = true
+    s.projects.items = [
+        project(s, "p1", "ZLO on Rune", "Ship the desktop app on Rune, one page at a time.", .Active, 1)
+        project(s, "p2", "Tax return 2026", "", .Active, 9)
+        project(s, "p3", "Old blog", "Static site, retired.", .Archived, 120)
+    ]
+    true
+}
+
+priv fn project(s: zlo.State, id: str, name: str, about: str, state: zlo.client.pages.RebornProjectState, days: i64) -> zlo.client.pages.RebornProjectInfo {
+    let at = zlo.client.Stamp { ms: s.wall_ms - days * 86_400_000 }
+    zlo.client.pages.RebornProjectInfo { project_id: id.clone(), name: name.clone(), description: about.clone(), state: .Known(state), role: .Known(.Owner), created_at: at, updated_at: at }
 }

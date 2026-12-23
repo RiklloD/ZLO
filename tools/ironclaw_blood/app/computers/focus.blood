@@ -1,0 +1,427 @@
+/// The computer in use, and moving to another one (`remote/connect.rs`, `peers_handover.rs`,
+/// `failback.rs`). One whose connection is already open takes over in the same turn, with no
+/// request at all; the one before it becomes a peer. Another is reached first, and what is on
+/// screen stays until it answers.
+namespace zlo.computers.focus
+
+/// How often a computer reached over a later route is asked for at an earlier one.
+priv const FAILBACK_MS: u64 = 60_000
+
+pub struct Focus {
+    /// Its environment id, or `zlo.peers.THIS`.
+    pub key: str = "this-mac"
+    pub label: str = ""
+    pub client: Option<zlo.client.Client> = .None
+    pub descriptor: Option<zlo.client.environment_access.EnvironmentDescriptor> = .None
+    /// Which of its routes answered (0: its first), and the SSH tunnel it goes through.
+    pub rank: u64 = 0
+    pub tunnel: str = ""
+    /// Names this connection.
+    pub generation: u64 = 0
+    pub readiness: Option<zlo.client.computer_use.ComputerUseReadiness> = .None
+}
+
+/// How the app waits for an attempt.
+@derive(Copy, Eq, Show)
+pub enum Mode {
+    /// Nothing to keep on screen: the connecting screen shows.
+    Fresh
+    /// What is on screen stays until the other computer answers.
+    Switch
+    /// The same computer over a better route: nothing on screen changes, and a failure leaves
+    /// the connection in use alone.
+    Refresh
+}
+
+/// An attempt under way.
+pub struct Trying { pub key: str, pub generation: u64, pub mode: Mode }
+
+pub enum Msg {
+    /// A press on a computer: work there; from a settings page that stays in view.
+    To { key: str }
+    Landed { generation: u64, outcome: zlo.computers.connect.Outcome }
+    /// Whether an earlier route answers again.
+    CheckDue { generation: u64 }
+    Checked { generation: u64, better: bool }
+    Ready { generation: u64, readiness: zlo.client.computer_use.ComputerUseReadiness }
+    Described { generation: u64, descriptor: zlo.client.environment_access.EnvironmentDescriptor }
+}
+
+pub enum Job {
+    Connect { generation: u64, ask: zlo.computers.connect.Ask }
+    Here { generation: u64, client: zlo.client.Client }
+    Check { generation: u64, env: zlo.client.environments.SavedEnvironment, tokens: zlo.client.keychain.Keychain, path: str, rank: u64 }
+    Readiness { generation: u64, client: zlo.client.Client }
+    Describe { generation: u64, client: zlo.client.Client }
+}
+
+/// The name of the computer in use.
+pub fn label(s: zlo.State) -> str {
+    let f = s.computers.focus
+    if f.key == zlo.peers.THIS { zlo.computers.here_label(s) } else { f.label.clone() }
+}
+
+/// The engine ZLO talks to is not on this computer.
+pub fn remote(s: zlo.State) -> bool { s.computers.focus.key != zlo.peers.THIS }
+
+pub fn switching_to(s: zlo.State) -> str { if s.computers.trying is .Some(t) && t.mode is .Switch { t.key.clone() } else { "" } }
+
+fn ready(s: zlo.State, key: str) -> bool { s.computers.focus.key == key && s.conn is .Ready && switching_to(s).is_empty() }
+
+/// What an attempt at the saved computer `key` needs.
+pub fn ask_for(s: zlo.State, key: str, via: Option<zlo.computers.connect.Via>) -> Option<zlo.computers.connect.Ask> {
+    let env = s.computers.registry.get(key)?
+    let repair: Option<zlo.client.environment_access.PairClient> = if s.computers.repaired.contains(key) { .None } else { .Some(zlo.computers.pairing.me(s)) }
+    .Some(zlo.computers.connect.Ask { env, tokens: zlo.computers.tokens(s), path: s.places.path.clone(), via, repair })
+}
+
+// --- moving ---
+
+/// Works on `key` from here on.
+pub fn go(mut s: zlo.State, key: str) {
+    s.computers.navigation += 1
+    s.computers.open_there = .None
+    move_to(mut s, key)
+}
+
+/// Works on `key` and opens `thread` there once it is in use. Any newer move drops the wish.
+pub fn go_to_thread(mut s: zlo.State, key: str, thread: str) {
+    s.computers.navigation += 1
+    if ready(s, key) { s.computers.open_there = .None; zlo.computers.open_thread(mut s, thread); return }
+    s.computers.open_there = .Some((key.clone(), thread.clone()))
+    move_to(mut s, key)
+}
+
+/// Opens `thread` on the linked computer `key`, or says why that cannot be: a press that does
+/// nothing says nothing.
+pub fn open_linked(mut s: zlo.State, key: str, label: str, thread: str) -> Option<str> {
+    if s.computers.registry.get(key) is .None && key != zlo.peers.THIS {
+        return .Some("This subagent runs on $label, which is not added in this app. Add it under Settings → Computers to open its thread.")
+    }
+    match zlo.computers.state_of(s, key) {
+        .Asleep => .Some("$label is asleep. This opens once it is awake again.")
+        .Silent => .Some("$label isn't answering. This opens once it is back.")
+        .Blocked(why) => .Some(why)
+        .Connected | .Connecting | .Saved => { go_to_thread(mut s, key, thread); .None }
+    }
+}
+
+priv fn move_to(mut s: zlo.State, key: str) {
+    if ready(s, key) || s.fixture { return }
+    let _ = s.computers.problems.shift_remove(key)
+    if hand_over(mut s, key) { return }
+    if s.conn is .Ready && s.computers.focus.key == key {
+        // Back to the one still in use: the switch under way is off.
+        cancel(mut s)
+        return
+    }
+    if s.conn is .Ready { start(mut s, key, .Switch); return }
+    // Nothing to keep on screen: the pick is saved now.
+    adopt_pick(mut s, key)
+    s.link.attempt = 0
+    s.link.since_ns = std.num.max<u64>(s.now_ns, 1)
+    zlo.link.on(mut s, .Again)
+}
+
+/// On to `key` where the computer in use is gone: removed, or its engine stopped. Nothing of it
+/// is kept.
+pub fn leave_for(mut s: zlo.State, key: str) {
+    s.computers.navigation += 1
+    s.computers.open_there = .None
+    s.computers.focus.client = .None
+    if hand_over(mut s, key) { return }
+    s.conn = .Connecting
+    adopt_pick(mut s, key)
+    s.link.attempt = 0
+    zlo.link.on(mut s, .Again)
+}
+
+/// Makes `key` the saved pick, before anything answered.
+pub fn adopt_pick(mut s: zlo.State, key: str) {
+    let changed = s.computers.focus.key != key
+    s.computers.registry.active = active_of(key)
+    s.computers.legacy_active = false
+    if changed {
+        demote(mut s)
+        reset(mut s)
+        s.computers.focus = Focus { key: key.clone(), label: zlo.computers.peers.label_of(s, key), generation: zlo.computers.peers.next_generation(mut s) }
+        name_link(mut s)
+    }
+    zlo.computers.save(mut s)
+    zlo.computers.peers.sync(mut s)
+}
+
+pub fn active_of(key: str) -> zlo.client.environments.Active { if key == zlo.peers.THIS { .ThisMac } else { .Environment(key.clone()) } }
+
+pub fn key_of(a: zlo.client.environments.Active) -> str { match a { .ThisMac => zlo.peers.THIS.clone(), .Environment(id) => id.clone() } }
+
+/// The connecting screen's try, called by `zlo.link`: true when the computer in use is a saved
+/// one, which this reaches; this computer's own engine is `zlo.link`'s.
+pub fn takes_try(mut s: zlo.State) -> bool {
+    let c = s.computers
+    if !c.registry_error.is_empty() || c.legacy_active || c.app_only && c.registry.active is .ThisMac {
+        let words = if !c.registry_error.is_empty() {
+            "${c.registry_error}\n\nFix or delete that file, then try again. Nothing starts on ${zlo.client.os_words.THIS_COMPUTER} until then."
+        } else if c.legacy_active { zlo.computers.migrate(mut s); return true } else { "Add a computer to work on." }
+        zlo.link.failed(mut s, zlo.link.Problem { network: false, message: words })
+        if s.computers.app_only { zlo.computers.pairing.discover(mut s) }
+        return true
+    }
+    let .Environment(id) = c.registry.active.clone() else { return false }
+    if s.computers.registry.get(id) is .None {
+        zlo.link.failed(mut s, zlo.link.Problem { network: false, message: "ZLO's list of computers names one it no longer has. Pick a computer in Settings → Computers." })
+        return true
+    }
+    if s.computers.focus.key != id { s.computers.focus = Focus { key: id.clone(), label: zlo.computers.peers.label_of(s, id) }; name_link(mut s) }
+    start(mut s, id, .Fresh)
+    zlo.computers.peers.sync(mut s)
+    true
+}
+
+priv fn start(mut s: zlo.State, key: str, mode: Mode) {
+    let generation = zlo.computers.peers.next_generation(mut s)
+    s.computers.trying = .Some(Trying { key: key.clone(), generation, mode })
+    if key == zlo.peers.THIS { s.acts.push(.FindHere { generation }); return }
+    if ask_for(s, key, .None) is .Some(ask) { s.run("computers-focus", .Computers(.Focus(.Connect { generation, ask }))) }
+}
+
+/// The loop looked for this computer's own engine.
+pub fn found_here(mut s: zlo.State, generation: u64, move got: Result<zlo.client.Client, zlo.client.Failure>) {
+    match move got {
+        .Ok(c) => s.run("computers-focus", .Computers(.Focus(.Here { generation, client: move c })))
+        .Err(f) => failed(mut s, if f.kind is .NoToken { .Unreachable(f.message.clone()) } else { .Blocked(f.message.clone()) })
+    }
+}
+
+/// Ends the attempt under way, whatever it was for.
+pub fn cancel(mut s: zlo.State) {
+    s.computers.trying = .None
+    s.stop("computers-focus")
+    zlo.computers.tunnels(mut s)
+}
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .To { key } => go(mut s, key)
+        .Landed { generation, outcome } => {
+            let .Some(t) = s.computers.trying else { return }
+            if t.generation != generation { return }
+            let (key, mode) = (t.key.clone(), t.mode)
+            match move outcome {
+                .Reached(r) => {
+                    if r.repaired { s.computers.repaired.push(key.clone()) }
+                    s.computers.trying = .None
+                    land(mut s, key, move r, mode)
+                }
+                .Failed { problem, repaired } => { if repaired { s.computers.repaired.push(key.clone()) }; failed(mut s, problem) }
+                .Tunnel { rank, target, port } => zlo.computers.want_tunnel(mut s, zlo.computers.Waiting { key, generation, rank, target, port, focus: true })
+            }
+            zlo.computers.tunnels(mut s)
+        }
+        .CheckDue { generation } => {
+            if generation != s.computers.focus.generation || s.computers.focus.rank == 0 { return }
+            // At rest it waits: no token read and no probe until the window is in use again.
+            if !(s.conn is .Ready) || !s.window.active || s.computers.trying is .Some(_) { check_later(mut s); return }
+            let f = s.computers.focus
+            if s.computers.registry.get(f.key) is .Some(env) { s.run("computers-check", .Computers(.Focus(.Check { generation, env, tokens: zlo.computers.tokens(s), path: s.places.path.clone(), rank: f.rank }))) }
+        }
+        .Checked { generation, better } => if generation == s.computers.focus.generation { if better { refresh(mut s) } else { check_later(mut s) } }
+        .Ready { generation, readiness } => if generation == s.computers.focus.generation { s.computers.focus.readiness = .Some(readiness) }
+        .Described { generation, descriptor } => if generation == s.computers.focus.generation { described(mut s, descriptor) }
+    }
+}
+
+/// What the computer in use says about itself, read after its engine answered.
+pub fn described(mut s: zlo.State, d: zlo.client.environment_access.EnvironmentDescriptor) {
+    if !remote(s) { s.computers.here_name = d.label.clone() }
+    zlo.computers.learn(mut s, s.computers.focus.key.clone(), .Some(d.clone()))
+    s.computers.focus.descriptor = .Some(d.clone())
+    s.computers.focus.label = d.label.clone()
+    name_link(mut s)
+    zlo.computers.pairing.connected(mut s)
+}
+
+/// Looks for the computer in use over its routes again, without touching the screen: the first
+/// that answers wins.
+pub fn refresh(mut s: zlo.State) {
+    if s.conn is .Ready && s.computers.trying is .None && remote(s) { start(mut s, s.computers.focus.key.clone(), .Refresh) }
+}
+
+priv fn check_later(mut s: zlo.State) { s.later("computers-check", FAILBACK_MS, .Computers(.Focus(.CheckDue { generation: s.computers.focus.generation }))) }
+
+/// The attempt under way did not get through.
+pub fn failed(mut s: zlo.State, problem: zlo.computers.connect.Problem) {
+    let taken = std.mem.replace(mut s.computers.trying, .None)
+    let .Some(t) = move taken else { return }
+    let words = problem.words()
+    match t.mode {
+        // The connection in use stays; it is looked for again later.
+        .Refresh => { zlo.link.no_route(mut s, if problem is .Blocked(_) { zlo.computers.roles.first_line(words) } else { "" }); if s.computers.focus.rank > 0 { check_later(mut s) } }
+        .Switch => {
+            // The old computer stays on screen, and in use. Why is said where the person is looking.
+            s.computers.problems.insert(t.key.clone(), words.clone())
+            s.computers.open_there = .None
+            if s.page != .Computers { zlo.pop.tell(mut s, zlo.pop.Toast { text: "Couldn't switch to ${zlo.computers.peers.label_of(s, t.key)}", detail: zlo.computers.roles.first_line(words), tone: .Bad }) }
+            zlo.computers.peers.sync(mut s)
+            zlo.link.look_now(mut s)
+        }
+        .Fresh => {
+            s.computers.open_there = .None
+            if problem is .Blocked(_) { s.computers.problems.insert(t.key.clone(), words.clone()) }
+            zlo.link.failed(mut s, zlo.link.Problem { network: problem is .Unreachable(_), message: words })
+            zlo.computers.peers.sync(mut s)
+        }
+    }
+}
+
+/// A peer that is connected takes over in this turn. False when it is not.
+fn hand_over(mut s: zlo.State, key: str) -> bool {
+    let .Some(i) = zlo.computers.peers.at(s, key) else { return false }
+    let p = s.computers.peers[i]
+    if !(p.conn is .Ready) { return false }
+    let (.Some(client), .Some(session), .Some(inbox)) = (p.client.clone(), p.session.clone(), p.inbox.clone()) else { return false }
+    let readiness = p.readiness.clone()
+    let r = zlo.computers.connect.Reached { client, descriptor: p.descriptor.clone(), rank: p.rank, tunnel: p.tunnel.clone(), session, inbox, notices: p.notices.clone(), unread: p.unread }
+    cancel(mut s)
+    land(mut s, key, move r, .Switch)
+    s.computers.focus.readiness = readiness
+    true
+}
+
+/// The computer in use becomes a peer that keeps its connection.
+fn demote(mut s: zlo.State) {
+    let f = s.computers.focus
+    if !(s.conn is .Ready) { return }
+    let (.Some(client), .Some(session)) = (f.client.clone(), s.link.session.clone()) else { return }
+    let old = zlo.computers.peers.Peer {
+        key: f.key.clone(), label: label(s), conn: .Ready, client: .Some(client), session: .Some(session), unread: s.link.unread_here
+        inbox: .Some(zlo.client.inbox.InboxListResponse { rows: s.inbox.rows.clone(), profiles: s.inbox.profiles.clone(), last_used_profile_id: s.inbox.last_used.clone() })
+        descriptor: f.descriptor.clone(), tunnel: f.tunnel.clone(), rank: f.rank, readiness: f.readiness.clone(), generation: zlo.computers.peers.next_generation(mut s)
+    }
+    s.computers.peers.retain { p => p.key != old.key }
+    s.computers.peers.push(old)
+}
+
+/// The app works on `key` from here: everything of the old computer goes, and what is on
+/// screen reads for itself on the new one.
+fn land(mut s: zlo.State, key: str, move r: zlo.computers.connect.Reached, mode: Mode) {
+    let old = s.computers.focus.key.clone()
+    let moved = old != key
+    if moved { demote(mut s); reset(mut s) }
+    let zlo.computers.connect.Reached { client, descriptor, rank, tunnel, session, inbox, unread, .. } = move r
+    let name = if descriptor is .Some(d) { d.label.clone() } else { zlo.computers.peers.label_of(s, key) }
+    if key == zlo.peers.THIS && descriptor is .Some(d) { s.computers.here_name = d.label.clone() }
+    let _ = s.computers.problems.shift_remove(key)
+    let saved = s.computers.registry.active
+    let picked = key_of(saved) != key || s.computers.legacy_active
+    s.computers.registry.active = active_of(key)
+    s.computers.legacy_active = false
+    zlo.computers.learn(mut s, key, descriptor)
+    if picked { zlo.computers.save(mut s) }
+    s.computers.focus = Focus { key: key.clone(), label: name.clone(), client: .Some(client.clone()), descriptor, rank, tunnel, generation: zlo.computers.peers.next_generation(mut s) }
+    s.computers.peers.retain { p => p.key != key }
+    zlo.computers.peers.hang_up(mut s, key)
+    s.link.turn += 1
+    s.forget("connect")
+    name_link(mut s)
+    s.link.address = zlo.client.environments.host_of(client.base_url().to_owned()).clone()
+    s.acts.push(.Use { client: move client })
+    if mode is .Refresh { zlo.link.heard(mut s); zlo.inbox.follow(mut s); zlo.computers.route_changed(mut s) }
+    else {
+        zlo.link.connected(mut s, zlo.link.Opened { session: move session, inbox: move inbox, label: name })
+        s.link.unread_here = unread
+    }
+    after(mut s)
+    if moved && old != key { zlo.computers.peers.sync(mut s); for i in 0..s.computers.peers.len() { if s.computers.peers[i].key == old { zlo.computers.peers.follow(mut s, old); break } } }
+    let wish = std.mem.replace(mut s.computers.open_there, .None)
+    if move wish is .Some(w) { if w.0 == key { zlo.computers.open_thread(mut s, w.1) } }
+}
+
+/// The computer in use answered: what follows from a new connection.
+fn after(mut s: zlo.State) {
+    if s.computers.focus.rank > 0 { check_later(mut s) } else { s.forget("computers-check") }
+    if s.computers.focus.client.clone() is .Some(client) { s.run("computers-ready", .Computers(.Focus(.Readiness { generation: s.computers.focus.generation, client }))) }
+    zlo.computers.tunnels(mut s)
+    zlo.computers.pairing.connected(mut s)
+    zlo.computers.linked.start(mut s)
+    zlo.computers.connections_changed(mut s)
+}
+
+/// This computer's own engine answered `zlo.link`: this notes it as the computer in use.
+pub fn here_connected(mut s: zlo.State, client: zlo.client.Client) {
+    s.computers.focus = Focus { key: zlo.peers.THIS.clone(), client: .Some(client.clone()), descriptor: s.computers.focus.descriptor.clone(), generation: zlo.computers.peers.next_generation(mut s) }
+    s.run("computers-describe", .Computers(.Focus(.Describe { generation: s.computers.focus.generation, client: client.clone() })))
+    after(mut s)
+    zlo.computers.peers.sync(mut s)
+    zlo.computers.offer.connected(mut s)
+}
+
+/// The names `zlo.link` shows.
+pub fn name_link(mut s: zlo.State) {
+    s.link.computer = s.computers.focus.key.clone()
+    s.link.label = label(s)
+    s.link.runs_engine = !remote(s) && zlo.computers.runs_here(s)
+}
+
+/// What belongs to one computer goes when another comes into use: the same id there is another
+/// thread. Jobs and timers of the old one end with it.
+fn reset(mut s: zlo.State) {
+    s.acts.push(.Leave)
+    s.over.pop = .None
+    s.over.confirm = .None
+    s.jobs.retain { t => !zlo.crew.tied(t.job) }
+    s.timers.retain { t => !tied(t.msg) }
+    zlo.chat.forget_computer(mut s)
+    s.compose = zlo.compose.Part {}
+    s.usage = zlo.usage.Part {}
+    s.notices = zlo.notices.Part {}
+    s.providers = zlo.providers.Part {}
+    s.keyring = zlo.keyring.Part {}
+    s.hooks = zlo.hooks.Part {}
+    s.memory = zlo.memory.Part {}
+    s.skills = zlo.skills.Part {}
+    s.plugins = zlo.plugins.Part {}
+    s.profiles = zlo.profiles.Part {}
+    s.automations = zlo.automations.Part {}
+    s.files = zlo.files.Part {}
+    s.projects = zlo.projects.Part {}
+    s.operator = zlo.operator.Part {}
+    s.mission = zlo.mission.Part {}
+    s.command = zlo.command.Part {}
+    s.frame.status = zlo.status.Part {}
+    s.inbox.clear()
+    s.link.silence = .None
+    s.link.unread_here = 0
+    s.link.streaming = false
+    s.link.session = .None
+    zlo.computers.pairing.forget_computer(mut s)
+    zlo.computers.linked.forget_computer(mut s)
+    zlo.welcome.computer_switched(mut s)
+}
+
+/// Whether a message that waits speaks of one computer's data.
+fn tied(m: zlo.Msg) -> bool {
+    m is .Chat(_) | .Compose(_) | .Usage(_) | .Notices(_) | .Providers(_) | .Keyring(_) | .Hooks(_) | .Memory(_) | .Skills(_) | .Plugins(_)
+        | .Profiles(_) | .Automations(_) | .Files(_) | .Projects(_) | .Operator(_) | .Mission(_) | .Command(_)
+}
+
+// --- on a worker ---
+
+pub fn run(move job: Job, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.crew.Hands, std.sys.Fs } {
+    match move job {
+        .Connect { generation, ask } => { let _ = tell(msgs, wake, .Landed { generation, outcome: zlo.computers.connect.environment(ask) }) }
+        .Here { generation, client } => { let _ = tell(msgs, wake, .Landed { generation, outcome: zlo.computers.connect.here(client) }) }
+        .Check { generation, env, tokens, path, rank } => { let _ = tell(msgs, wake, .Checked { generation, better: zlo.computers.connect.better(env, tokens, path, rank) }) }
+        .Readiness { generation, client } => {
+            let readiness = zlo.client.computer_use.computer_readiness(client) catch { zlo.client.Failure { .. } => return }
+            let _ = tell(msgs, wake, .Ready { generation, readiness })
+        }
+        .Describe { generation, client } => {
+            // An engine from before the descriptor has none: its page says less.
+            let descriptor = zlo.client.environment_calls.descriptor(client) catch { zlo.client.Failure { .. } => return }
+            let _ = tell(msgs, wake, .Described { generation, descriptor })
+        }
+    }
+}
+
+fn tell(msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, move m: Msg) -> bool needs { zlo.host.Pipe } { zlo.crew.tell(msgs, wake, .Computers(.Focus(move m))) }

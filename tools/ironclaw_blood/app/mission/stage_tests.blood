@@ -461,8 +461,14 @@ test "with reduced motion the garden is there at once" {
 
 test "the garden stands at any size with any number of profiles" {
     for count in [0u64, 1, 2, 8, 30, 60] {
-        for size in [(720.0f32, 480.0f32), (1280.0, 820.0), (2560.0, 1400.0)] {
-            let s = garden_of(zlo.scenes.data.many(count), size.0, size.1)
+        let s = garden_of(zlo.scenes.data.many(count), 1280.0, 820.0)
+        for size in [(1280.0f32, 820.0f32), (720.0, 480.0), (2560.0, 1400.0)] {
+            // As the window's edge is dragged: it stands anew at once.
+            s.window.w = size.0
+            s.window.h = size.1
+            s.mission.size = ui.Size { w: size.0, h: size.1 - zlo.frame.BAND }
+            s.mission.rig.still()
+            let _ = frames(mut s, 2)
             assert frames(mut s, 10) == 0
             for g in s.mission.rig.globes {
                 let (x, y, r) = (g.tag.at[0], g.tag.at[1], g.tag.r)
@@ -471,4 +477,13 @@ test "the garden stands at any size with any number of profiles" {
             }
         }
     }
+}
+
+test "a press on the title bar leaves the keys with the garden" {
+    let s = calm()
+    zlo.on(mut s, .Frame(.Grab { at: .Some((40.0, 10.0)) }))
+    assert s.focus == .Some(viewport())
+    s.focus = .None
+    zlo.on(mut s, .Frame(.Grab { at: .None }))
+    assert s.focus == .Some(viewport())
 }

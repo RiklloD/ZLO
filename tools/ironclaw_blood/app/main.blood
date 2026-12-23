@@ -1,12 +1,19 @@
-/// `zlo [--scene NAME] [--snap OUT.png] [--size WxH] [--turns N] [--thread ID]`: the
+/// `zlo [--page NAME] [--scene NAME] [--snap OUT.png] [--size WxH] [--turns N] [--thread ID]`: the
 /// app, or with a scene a picture of one screen made without touching anything outside it.
 /// `--thread` fills the window with one conversation, to work on the chat by itself.
 namespace zlo
+
+/// The settings pages `--page` can open on.
+priv const ALL: [Page; 20] = [
+    .Notifications, .Automations, .Files, .Projects, .Profiles, .Extensions, .Skills, .Settings, .Threads, .Appearance
+    .Permissions, .Traces, .Voice, .Providers, .Operator, .Usage, .Memory, .Keys, .Hooks, .Computers
+]
 
 fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs, zlo.host.Pipe, zlo.host.LinuxWindow, zlo.host.Shader, std.sys.Process, std.sys.Stdio, std.sys.Signals, std.sys.Unix, std.sys.Net, std.sys.Clock } fails { std.os.Errno } {
     let args = std.os.args()
     let scene = ""
     let snap = ""
+    let page = ""
     let thread = ""
     let (w, h): (f32, f32) = (0.0, 0.0)
     let turns: u64 = 30
@@ -16,6 +23,8 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs
         match args[i] {
             "--scene" => { scene = next; i += 1 }
             "--snap" => { snap = next; i += 1 }
+            // The settings page to open on, by its name in `zlo.Page`.
+            "--page" => { page = next; i += 1 }
             "--turns" => { turns = std.num.parse_u64(next) ?? 30; i += 1 }
             "--size" => {
                 let parts = next.split("x")
@@ -71,15 +80,15 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs
         return 2
     }
     s.places = zlo.places.read()
-    s.link.label = if s.places.host.is_empty() { "This computer" } else { s.places.host.clone() }
-    zlo.mission.start(mut s)
-    s.engine.allowed = zlo.finding.may_run_at_launch(facts)
+    zlo.computers.read(mut s.computers, std.path.parent(dir) ?? "", s.places.light)
     s.welcome.record = zlo.welcome.record_file(facts.config)
     s.welcome.done = zlo.welcome.was_done(s.welcome.record)
     s.places.engine = if facts.engine is .Some(e) { e.path.clone() } else { "" }
-    s.link.runs_engine = s.engine.allowed
     s.engine.facts = move facts
-    s.compose.home = s.chat.known.home.clone()
+    zlo.computers.started(mut s)
+    zlo.mission.start(mut s)
+    for p in ALL { if !page.is_empty() && std.text.ascii_lower_str("$p").ends_with(page) { s.page = p } }
+    s.compose.home = s.places.user.clone()
     if !dir.is_empty() { s.compose.store = zlo.compose.drafts.load(dir) }
     if !thread.is_empty() { zlo.chat.open(mut s, thread); zlo.compose.open(mut s, thread) }
     let code = zlo.app.run(mut s, assets, shot, move door)?

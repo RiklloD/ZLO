@@ -1,0 +1,39 @@
+/// A formula laid out: pieces of text in the mathematical face and lines, in points at size 1. What
+/// it says is read and set elsewhere; the kit places it in a line of text and paints it.
+namespace zlo.kit
+
+/// A character at its pen's start on the baseline, `y` over the formula's own.
+@derive(Copy) pub struct Sign { pub code: u32, pub x: f32, pub y: f32, pub pt: f32 }
+
+/// A fraction's line, a root's roof: its lower left corner over the baseline.
+@derive(Copy) pub struct Bar { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+
+/// Words inside a formula (`\text{…}`), in the interface's face.
+pub struct Said { pub text: str, pub x: f32, pub y: f32, pub pt: f32 }
+
+pub struct Formula {
+    pub w: f32 = 0.0
+    /// Over and under the baseline.
+    pub up: f32 = 0.0
+    pub down: f32 = 0.0
+    pub signs: Vec<Sign> = []
+    pub bars: Vec<Bar> = []
+    pub words: Vec<Said> = []
+}
+
+/// Where the baseline of the interface's face stands under the middle of its line, in sizes.
+pub const BASE: f32 = 0.35
+
+/// Paints `f` at size `pt`, its left end at `x` and its baseline at `y` in the open container.
+pub fn Formula.paint<M>(f: Formula, mut v: ui.View<M>, x: f32, y: f32, pt: f32, ink: ui.Color) {
+    for b in f.bars { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + b.x * pt, y - (b.y + b.h) * pt, b.w * pt, std.num.max<f32>(b.h * pt, 0.75)), fill: ink }) }
+    for g in f.signs {
+        let d = g.pt * pt
+        // The face's baseline stands 0.8 of its size under the top of a line as high as the size.
+        let _ = v.paint_text(std.text.from_scalar(g.code), ui.PaintText { at: ui.Rect.new(x + g.x * pt, y - g.y * pt - 0.8 * d, d * 3.0, d), color: ink, font: ui.Font.sized(d, MATH) })
+    }
+    for w in f.words {
+        let d = w.pt * pt
+        let _ = v.paint_text(w.text, ui.PaintText { at: ui.Rect.new(x + w.x * pt, y - w.y * pt - (0.5 + BASE) * d, d * w.text.len().to_f32() + 8.0, d), color: ink, font: ui.Font.sized(d, SANS) })
+    }
+}

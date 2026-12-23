@@ -10,15 +10,31 @@ pub const WORKERS: u64 = 24
 pub bundle Hands = { zlo.client.Wire, zlo.host.Pipe, std.sys.Process }
 
 /// One job on its way to a worker. `cancel` ends it early, from the loop.
-pub linear struct Order { pub task: zlo.Task, pub client: Option<zlo.client.Client>, pub cancel: std.tasks.CancelSource }
+/// `lane` is where its messages go: 0 for work that belongs to no computer in particular.
+pub linear struct Order { pub task: zlo.Task, pub client: Option<zlo.client.Client>, pub cancel: std.tasks.CancelSource, pub lane: u64 }
+
+/// Message lanes. A tied job answers on the lane of its time, so once another computer is in use
+/// the late answers of the old one are never read.
+pub const LANES: u64 = 9
+
+/// Whether a job speaks of the computer in use, so ends when another one takes over.
+pub fn tied(job: zlo.Job) -> bool {
+    match job {
+        .Computers(_) | .SavePrefs { .. } | .Images(_) | .Voice(_) | .Welcome(_) => false
+        .Link(j) => !(j is .Triage { .. })
+        .Frame(j) => j is .Status(_)
+        .General(j) => j is .Tools(_) | .Traces(_)
+        _ => true
+    }
+}
 
 pub fn Order.drop(move o: Order) {
     let Order { cancel, .. } = move o
     std.tasks.CancelSource.close(move cancel)
 }
 
-pub fn Order.new(move task: zlo.Task, move client: Option<zlo.client.Client>, move cancel: std.tasks.CancelSource) -> Order {
-    Order { task, client, cancel }
+pub fn Order.new(move task: zlo.Task, move client: Option<zlo.client.Client>, move cancel: std.tasks.CancelSource, lane: u64) -> Order {
+    Order { task, client, cancel, lane }
 }
 
 /// Hands `msg` to the window. False once the window is gone.
@@ -28,12 +44,14 @@ pub fn tell(msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, move msg: zlo.
     sent
 }
 
-pub fn worker(orders: std.sync.Channel<Order>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { Hands, std.sys.Fs, std.tasks.Tasks, std.sys.Clock } {
+/// `done` hears the lane of every job that ended.
+pub fn worker(orders: std.sync.Channel<Order>, lanes: Vec<std.sync.Channel<zlo.Msg>>, done: std.sync.Channel<u64>, wake: zlo.host.Wake) needs { Hands, std.sys.Fs, std.tasks.Tasks, std.sys.Clock } {
     loop {
         let order = orders.recv() catch { std.sync.ChannelClosed => return }
-        let Order { task, client, cancel } = move order
+        let Order { task, client, cancel, lane } = move order
         defer std.tasks.CancelSource.close(move cancel)
-        run(move task.job, client, msgs, wake, cancel.token())
+        run(move task.job, client, lanes[lane], wake, cancel.token())
+        let _ = done.try_send(lane)
     }
 }
 
@@ -65,6 +83,7 @@ fn run(move job: zlo.Job, client: Option<zlo.client.Client>, msgs: std.sync.Chan
         .Welcome(j) => zlo.welcome.run(move j, client, msgs, wake, cancel)
         .Engine(j) => zlo.engine.run(move j, client, msgs, wake, cancel)
         .Voice(j) => zlo.voice.run(move j, client, msgs, wake, cancel)
+        .Share(j) => zlo.share.run(move j, client, msgs, wake)
         .SavePrefs { changes, full, path } => {
             zlo.prefs.patch(path, changes, full) catch {
                 std.sys.IoError { .. } => { let _ = tell(msgs, wake, .SaveFailed { what: "preferences", why: "the file could not be written" }) }

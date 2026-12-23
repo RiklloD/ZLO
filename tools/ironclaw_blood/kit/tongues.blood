@@ -1,0 +1,292 @@
+/// Colours of code in the languages Blood's `syntax` package does not know, from what each one's
+/// comments, strings and words look like. The package's own ten are more exact and come first.
+namespace zlo.kit.tongues
+
+@derive(Copy, Eq) enum Kind { Code, Data, Style, Markup, Page, Lisp, Tex }
+
+/// One language, or a family of them. Words are parted by spaces.
+struct Tongue {
+    kind: Kind = .Code
+    names: str
+    /// What starts a comment to the end of the line, and what encloses one.
+    line: str = "//"
+    more: str = ""
+    open: str = "/*"
+    shut: str = "*/"
+    quotes: str = "\"'"
+    /// A string that goes on over lines.
+    long: str = ""
+    words: str = ""
+    consts: str = "true false null nil None"
+}
+
+const ALL: [Tongue; 40] = [
+    Tongue { names: "go golang", long: "`", quotes: "\"'", consts: "true false nil iota", words: "break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var" }
+    Tongue { names: "java", long: "\"\"\"", words: "abstract assert boolean break byte case catch char class const continue default do double else enum extends final finally float for if implements import instanceof int interface long native new package permits private protected public record return sealed short static strictfp super switch synchronized this throw throws transient try var void volatile while yield" }
+    Tongue { names: "kotlin kt kts", long: "\"\"\"", words: "abstract actual annotation as break by catch class companion const constructor continue crossinline data do else enum expect external final finally for fun get if import in infix init inline inner interface internal is lateinit noinline object open operator out override package private protected public reified return sealed set super suspend tailrec this throw try typealias val var vararg when where while" }
+    Tongue { names: "swift", long: "\"\"\"", quotes: "\"", consts: "true false nil", words: "actor any as associatedtype async await break case catch class continue convenience default defer deinit do else enum extension fallthrough fileprivate final for func get guard if import in init inout internal is lazy let mutating nonisolated open operator override private protocol public repeat required rethrows return self set some static struct subscript super switch throw throws try typealias unowned var weak where while" }
+    Tongue { names: "c# cs csharp", long: "\"\"\"", words: "abstract as async await base bool break byte case catch char checked class const continue decimal default delegate do double else enum event explicit extern finally fixed float for foreach get if implicit in int interface internal is lock long namespace new object operator out override params private protected public readonly record ref return sbyte sealed set short sizeof stackalloc static string struct switch this throw try typeof uint ulong unchecked unsafe ushort using var virtual void volatile where while yield" }
+    Tongue { names: "cuda cu cuh c3 hlsl glsl vert frag geom comp wgsl gdshader gdshaderinc godot-shader", quotes: "\"", words: "if else for while do switch case default break continue return discard struct enum typedef static const extern inline in out inout uniform varying attribute layout precision highp mediump lowp void bool int uint float double half fixed vec2 vec3 vec4 mat2 mat3 mat4 float2 float3 float4 float4x4 sampler2D texture cbuffer register groupshared fn let var override loop continuing workgroup storage read write private module import def macro shader_type render_mode varying template typename class public namespace using" }
+    Tongue { names: "scala sbt sc", long: "\"\"\"", words: "abstract case catch class def do else enum extends export extension final finally for forSome given if implicit import inline lazy match new object opaque override package private protected return sealed super then this throw trait transparent try type using val var while with yield" }
+    Tongue { names: "groovy gradle gsh gvy gy", long: "\"\"\"", words: "abstract as assert break case catch class const continue def default do else enum extends final finally for if implements import in instanceof interface new package private protected public return static super switch this throw throws trait try var void while" }
+    Tongue { names: "dart", long: "\"\"\"", words: "abstract as assert async await base break case catch class const continue covariant default deferred do dynamic else enum export extends extension external factory final finally for get hide if implements import in interface is late library mixin new on operator part required rethrow return sealed set show static super switch sync this throw try typedef var void when while with yield" }
+    Tongue { names: "php", line: "//", more: "#", long: "", words: "abstract and array as break callable case catch class clone const continue declare default do echo else elseif empty enddeclare endfor endforeach endif endswitch endwhile enum extends final finally fn for foreach function global goto if implements include include_once instanceof insteadof interface isset list match namespace new or print private protected public readonly require require_once return static switch throw trait try unset use var while xor yield" }
+    Tongue { names: "ruby rb", line: "#", open: "=begin", shut: "=end", consts: "true false nil self", words: "alias and begin break case class def defined do else elsif end ensure extend for if in include module next not or prepend private protected public raise redo require require_relative rescue retry return super then undef unless until when while yield attr_accessor attr_reader attr_writer" }
+    Tongue { names: "lua", line: "--", open: "--[[", shut: "]]", long: "", consts: "true false nil", words: "and break do else elseif end for function goto if in local not or repeat return then until while" }
+    Tongue { names: "r rscript", line: "#", open: "", consts: "TRUE FALSE NULL NA NaN Inf", words: "if else repeat while function for in next break library require return" }
+    Tongue { names: "julia jl", line: "#", open: "#=", shut: "=#", long: "\"\"\"", consts: "true false nothing missing", words: "abstract baremodule begin break catch const continue do else elseif end export finally for function global if import in isa let local macro module mutable primitive quote return struct try type using where while" }
+    Tongue { names: "perl pl pm", line: "#", open: "=pod", shut: "=cut", words: "and cmp continue do else elsif eq for foreach ge given gt if last le local lt my ne next no not or our package print redo require return say sub unless until use when while xor" }
+    Tongue { names: "elixir ex exs", line: "#", open: "", long: "\"\"\"", consts: "true false nil", words: "after alias and case catch cond def defdelegate defexception defguard defimpl defmacro defmodule defp defprotocol defstruct do else end fn for if import in not or quote raise receive require rescue super try unless unquote use when with" }
+    Tongue { names: "erlang erl hrl", line: "%", open: "", quotes: "\"", consts: "true false undefined", words: "after and andalso band begin bnot bor bsl bsr bxor case catch cond div end fun if let maybe not of or orelse receive rem try when xor module export import record define spec type" }
+    Tongue { names: "haskell hs elm gleam", line: "--", more: "//", open: "{-", shut: "-}", quotes: "\"", consts: "True False Nothing Ok Error", words: "alias as assert case class data default deriving do else exposing family fn forall foreign hiding if import in infix infixl infixr instance let module newtype of opaque port pub qualified rec then todo type use where" }
+    Tongue { names: "ocaml ml mli", line: "", open: "(*", shut: "*)", quotes: "\"", words: "and as assert begin class constraint do done downto else end exception external for fun function functor if in include inherit initializer lazy let match method module mutable new nonrec object of open or private rec sig struct then to try type val virtual when while with" }
+    Tongue { names: "fsharp f# fs fsi fsx", line: "//", open: "(*", shut: "*)", long: "\"\"\"", quotes: "\"", words: "abstract and as assert async base begin class default delegate do done downcast downto elif else end exception extern false finally fixed for fun function global if in inherit inline interface internal lazy let match member module mutable namespace new of open or override private public rec return select static struct task then to try type upcast use val void when while with yield" }
+    Tongue { names: "nim", line: "#", open: "#[", shut: "]#", long: "\"\"\"", quotes: "\"", consts: "true false nil", words: "addr and as asm bind block break case cast concept const continue converter defer discard distinct div do elif else end enum except export finally for from func if import in include interface is isnot iterator let macro method mixin mod not object of or out proc ptr raise ref return shl shr static template try tuple type using var when while xor yield" }
+    Tongue { names: "zig zon", open: "", long: "", consts: "true false null undefined", words: "addrspace align allowzero and anyframe anytype asm async await break callconv catch comptime const continue defer else enum errdefer error export extern fn for if inline linksection noalias noinline nosuspend opaque or orelse packed pub resume return struct suspend switch test threadlocal try union unreachable usingnamespace var volatile while" }
+    Tongue { names: "solidity sol", words: "abstract address anonymous as assembly bool break bytes calldata case catch constant constructor continue contract default delete do else emit enum error event external fallback for function if immutable import indexed int interface internal is library mapping memory modifier new override payable pragma private public pure receive return returns revert storage string struct switch throw try type uint uint256 unchecked using view virtual while" }
+    Tongue { names: "proto protobuf", words: "syntax package import option message enum service rpc returns stream repeated optional required oneof map reserved extend extensions to max double float int32 int64 uint32 uint64 sint32 sint64 fixed32 fixed64 sfixed32 sfixed64 bool string bytes public weak" }
+    Tongue { names: "graphql gql", line: "#", open: "", long: "\"\"\"", quotes: "\"", words: "query mutation subscription fragment on schema type interface union enum input scalar directive extend implements repeatable" }
+    Tongue { names: "terraform hcl tf tfvars", line: "#", more: "//", quotes: "\"", words: "resource data variable output module provider terraform locals for in if else endif dynamic moved import check" }
+    Tongue { names: "nix", line: "#", long: "''", quotes: "\"", words: "assert builtins else if import in inherit let or rec then with" }
+    Tongue { names: "powershell ps ps1 psd1 psm1 pwsh", line: "#", open: "<#", shut: "#>", consts: "$$true $$false $$null", words: "begin break catch class continue data define do dynamicparam else elseif end enum exit filter finally for foreach from function hidden if in param process return static switch throw trap try until using while" }
+    Tongue { names: "cmd bat batch batchfile dos", line: "rem ", more: "::", open: "", quotes: "\"", consts: "on off", words: "call cd choice cls copy del dir do echo else endlocal exit exist for goto if in mkdir move not pause popd pushd rd ren set setlocal shift start title type" }
+    Tongue { names: "dockerfile docker containerfile", line: "#", open: "", words: "FROM AS RUN CMD LABEL MAINTAINER EXPOSE ENV ADD COPY ENTRYPOINT VOLUME USER WORKDIR ARG ONBUILD STOPSIGNAL HEALTHCHECK SHELL" }
+    Tongue { names: "make makefile mk cmake", line: "#", open: "", words: "ifeq ifneq ifdef ifndef else endif include define endef export override unexport vpath if elseif foreach endforeach function endfunction macro endmacro while endwhile set add_executable add_library add_subdirectory target_link_libraries target_include_directories target_compile_options find_package project cmake_minimum_required option install message return" }
+    Tongue { names: "asm assembly s wasm wat", line: ";", more: "#", quotes: "\"", words: "mov add sub mul div push pop call ret jmp je jne jg jl jge jle jz jnz cmp test lea xor and or not shl shr nop int syscall section global extern db dw dd dq module func param result local memory table export import type data elem start i32 i64 f32 f64 if else end block loop br br_if" }
+    Tongue { names: "matlab octave", line: "%", more: "#", open: "%{", shut: "%}", words: "break case catch classdef continue else elseif end enumeration events for function global if methods otherwise parfor persistent properties return spmd switch try while" }
+    Tongue { names: "fortran fortran-fixed-form fortran-free-form f f03 f08 f77 f90 f95 for", line: "!", open: "", consts: ".true. .false.", words: "allocatable allocate associate block call case character class close complex contains continue cycle deallocate dimension do double else elseif end enddo endif exit function if implicit in inout integer intent interface intrinsic kind len logical module none only open optional out parameter pointer precision print private procedure program public pure read real recursive result return save select stop subroutine target then to type use where while write" }
+    Tongue { names: "pascal pas delphi dpk dpr lpr pp object-pascal objectpascal", line: "//", open: "{", shut: "}", quotes: "'", consts: "true false nil", words: "and array as begin case class const constructor destructor div do downto else end except exports file finalization finally for function goto if implementation in inherited initialization interface is label library mod not object of or out packed private procedure program property protected public published raise record repeat set shl shr string then threadvar to try type unit until uses var virtual while with xor" }
+    Tongue { names: "gdscript gd", line: "#", open: "", long: "\"\"\"", consts: "true false null PI TAU INF NAN", words: "and as assert await break breakpoint class class_name const continue elif else enum extends for func if in is match not or pass preload return self setget signal static super tool var while yield onready export" }
+    Tongue { kind: .Data, names: "yaml yml toml ini cfg conf properties env dotenv gdresource tres tscn godot-resource", line: "#", more: ";", open: "", consts: "true false null yes no on off" }
+    Tongue { kind: .Style, names: "css scss sass less" }
+    Tongue { kind: .Markup, names: "html htm xml svg xsd vue svelte astro angular-html", line: "", open: "<!--", shut: "-->", consts: "" }
+    Tongue { kind: .Lisp, names: "clojure clj cljc cljs edn lisp cl lsp el elisp emacs-lisp scheme scm", line: ";", open: "#|", shut: "|#", quotes: "\"", consts: "true false nil t #t #f", words: "def defn defn- defmacro defmulti defmethod defprotocol defrecord deftype defun defvar defparameter defconst defcustom define lambda fn let let* letrec loop recur if if-let when when-let when-not unless cond condp case do doseq dotimes for ns require import use quote setq setf progn and or not begin set!" }
+]
+/// Set apart: they are read by their lines.
+const PAGE: str = "markdown md mdx"
+const TEX: str = "latex tex"
+
+/// Where a lexer stands between two lines.
+@derive(Copy) pub struct State { tongue: Option<u64> = .None, kind: Kind = .Code, inside: Inside = .Nothing }
+@derive(Copy, Eq) enum Inside { Nothing, Comment, Long, Tag, Fence }
+
+fn has(words: str, word: str) -> bool {
+    let from: u64 = 0
+    loop {
+        let at = words.find_from(word, from) ?? return false
+        let end = at + word.len()
+        if (at == 0 || words.byte(at - 1) == ' ') && (end == words.len() || words.byte(end) == ' ') { return true }
+        from = end
+    }
+}
+
+/// A lexer for `lang`, or nothing for a name nobody here knows.
+pub fn start(lang: str) -> Option<State> {
+    let name = std.text.lower(lang.trim())
+    if name.is_empty() || name.contains(" ") { return .None }
+    if has(PAGE, name) { return .Some(State { kind: .Page }) }
+    if has(TEX, name) { return .Some(State { kind: .Tex }) }
+    for i in 0..ALL.len() { if has(ALL[i].names, name) { return .Some(State { tongue: .Some(i), kind: ALL[i].kind }) } }
+    .None
+}
+
+fn letter(b: u8) -> bool { std.text.is_ascii_alpha(b) || b == '_' || b >= 128 }
+fn digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+fn put(mut out: Vec<syntax.Span>, start: u64, end: u64, tone: syntax.Tone) { if end > start { out.push(syntax.Span { start, end, tone }) } }
+
+fn at(s: str, i: u64, what: str) -> bool { !what.is_empty() && i + what.len() <= s.len() && std.bytes.eq(std.bytes.of_str(s)[i..i + what.len()], std.bytes.of_str(what)) }
+
+/// The end of a string that starts at `i`.
+fn quoted(s: str, i: u64) -> u64 {
+    let q = s.byte(i)
+    let j = i + 1
+    while j < s.len() { if s.byte(j) == '\\' { j += 2; continue }; if s.byte(j) == q { return j + 1 }; j += 1 }
+    s.len()
+}
+
+fn number(s: str, i: u64) -> u64 {
+    let j = i
+    while j < s.len() && (std.text.is_ascii_alnum(s.byte(j)) || s.byte(j) == '_' || (s.byte(j) == '.' && j + 1 < s.len() && digit(s.byte(j + 1)))) { j += 1 }
+    j
+}
+
+/// Marks the coloured stretches of `s`, one line.
+pub fn line(mut x: State, s: str, mut out: Vec<syntax.Span>) {
+    match x.kind {
+        .Page => page(mut x, s, mut out)
+        .Tex => tex(s, mut out)
+        .Markup => markup(mut x, s, mut out)
+        _ => code(mut x, s, mut out)
+    }
+}
+
+fn code(mut x: State, s: str, mut out: Vec<syntax.Span>) {
+    let ix = x.tongue ?? return
+    let t = ALL[ix]
+    let i: u64 = 0
+    if x.inside is .Comment | .Long {
+        let mark = if x.inside is .Comment { t.shut.clone() } else { t.long.clone() }
+        let end = s.find(mark) ?? s.len()
+        let to = std.num.min<u64>(end + mark.len(), s.len())
+        put(mut out, 0, to, if x.inside is .Comment { .Comment } else { .StringLit })
+        if end == s.len() && !at(s, end, mark) { return }
+        x.inside = .Nothing
+        i = to
+    }
+    // What stands before the first `:` or `=` of a line of settings is its name.
+    let named: u64 = if t.kind is .Data { setting(s) } else { 0 }
+    let first = true
+    let paren = false
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == ' ' || b == '\t' { i += 1; continue }
+        let comment = at(s, i, t.line) || at(s, i, t.more)
+        // A `#` or `;` in the middle of a word is part of it.
+        if comment && (t.kind is .Data || t.line == "rem ") && i > 0 && s.byte(i - 1) != ' ' && s.byte(i - 1) != '\t' { comment = false }
+        if at(s, i, t.open) {
+            let end = s.find_from(t.shut, i + t.open.len()) ?? s.len()
+            let to = std.num.min<u64>(end + t.shut.len(), s.len())
+            put(mut out, i, to, .Comment)
+            if end == s.len() { x.inside = .Comment; return }
+            i = to
+            continue
+        }
+        if comment { put(mut out, i, s.len(), .Comment); return }
+        if at(s, i, t.long) {
+            let end = s.find_from(t.long, i + t.long.len()) ?? s.len()
+            let to = std.num.min<u64>(end + t.long.len(), s.len())
+            put(mut out, i, to, .StringLit)
+            if end == s.len() { x.inside = .Long; return }
+            i = to
+            continue
+        }
+        if i < named { put(mut out, i, named, .Property); i = named; continue }
+        if t.kind is .Data && first && b == '[' { put(mut out, i, s.len(), .Type); return }
+        first = false
+        if t.quotes.contains(s[i..std.text.next_grapheme(s, i)]) { let end = quoted(s, i); put(mut out, i, end, .StringLit); i = end; paren = false; continue }
+        if digit(b) { let end = number(s, i); put(mut out, i, end, .Number); i = end; continue }
+        if t.kind is .Style && b == '#' { let end = number(s, i + 1); put(mut out, i, end, .Constant); i = end; continue }
+        let sigil = b == '$' || b == '@' || (b == '#' && t.kind is .Lisp) || (b == ':' && t.kind is .Lisp)
+        if letter(b) || (sigil && i + 1 < s.len() && letter(s.byte(i + 1))) {
+            let end = i + 1
+            while end < s.len() && (letter(s.byte(end)) || digit(s.byte(end)) || ((t.kind is .Style | .Lisp || t.line == ";") && (s.byte(end) == '-' || s.byte(end) == '?' || s.byte(end) == '!' || s.byte(end) == '*'))) { end += 1 }
+            let word = s[i..end].clone()
+            let next = end
+            while next < s.len() && s.byte(next) == ' ' { next += 1 }
+            let after: u8 = if next < s.len() { s.byte(next) } else { ' ' }
+            let dotted = i > 0 && s.byte(i - 1) == '.'
+            let tone: syntax.Tone = if t.kind is .Style { if b == '@' { .Keyword } else if after == ':' { .Property } else if s.contains("{") && !s[..i].contains("{") { .Type } else if after == '(' { .Function } else { .Plain } }
+                else if has(t.consts, word) { .Constant }
+                else if !dotted && (has(t.words, word) || (t.line == "rem " && has(t.words, std.text.lower(word))) || (t.line == "!" && has(t.words, std.text.lower(word)))) { .Keyword }
+                else if t.kind is .Lisp { if b == ':' { .Constant } else if paren { .Function } else { .Plain } }
+                else if b == '@' { .Function } else if b == '$' { .Variable }
+                else if after == '(' && next == end { .Function }
+                else if std.text.is_ascii_upper(b) { .Type }
+                else if dotted { .Property } else { .Plain }
+            if !(tone is .Plain) { put(mut out, i, end, tone) }
+            i = end
+            paren = false
+            continue
+        }
+        paren = b == '('
+        put(mut out, i, i + 1, if "()[]{},;".contains(s[i..i + 1]) { .Punctuation } else { .Operator })
+        i += 1
+    }
+}
+
+/// The end of the name a line of settings starts with, or 0.
+fn setting(s: str) -> u64 {
+    let i: u64 = 0
+    while i < s.len() && (s.byte(i) == ' ' || s.byte(i) == '-') { i += 1 }
+    let from = i
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '=' { return if i > from { i } else { 0 } }
+        if b == ':' { return if i > from && (i + 1 == s.len() || s.byte(i + 1) == ' ') { i } else { 0 } }
+        if b == '#' || b == '[' || b == '{' { return 0 }
+        i += 1
+    }
+    0
+}
+
+fn markup(mut x: State, s: str, mut out: Vec<syntax.Span>) {
+    let i: u64 = 0
+    while i < s.len() {
+        if x.inside is .Comment {
+            let end = s.find_from("-->", i) ?? s.len()
+            let to = std.num.min<u64>(end + 3, s.len())
+            put(mut out, i, to, .Comment)
+            if end == s.len() { return }
+            x.inside = .Nothing
+            i = to
+            continue
+        }
+        let b = s.byte(i)
+        if x.inside is .Tag {
+            if b == '>' { put(mut out, i, i + 1, .Punctuation); x.inside = .Nothing; i += 1; continue }
+            if b == '"' || b == '\'' { let end = quoted(s, i); put(mut out, i, end, .StringLit); i = end; continue }
+            if letter(b) || b == '@' || b == ':' {
+                let end = i + 1
+                while end < s.len() && !" =>/\t".contains(s[end..std.text.next_grapheme(s, end)]) { end = std.text.next_grapheme(s, end) }
+                put(mut out, i, end, .Property)
+                i = end
+                continue
+            }
+            if b != ' ' && b != '\t' { put(mut out, i, i + 1, .Operator) }
+            i += 1
+            continue
+        }
+        if at(s, i, "<!--") { x.inside = .Comment; continue }
+        if b == '<' && i + 1 < s.len() && (letter(s.byte(i + 1)) || s.byte(i + 1) == '/' || s.byte(i + 1) == '!' || s.byte(i + 1) == '?') {
+            let from = if letter(s.byte(i + 1)) { i + 1 } else { i + 2 }
+            put(mut out, i, from, .Punctuation)
+            let end = from
+            while end < s.len() && !" >/\t".contains(s[end..std.text.next_grapheme(s, end)]) { end = std.text.next_grapheme(s, end) }
+            put(mut out, from, end, .Keyword)
+            x.inside = .Tag
+            i = end
+            continue
+        }
+        if b == '&' { let end = s.find_from(";", i) ?? s.len(); if end < s.len() && end - i < 10 { put(mut out, i, end + 1, .Constant); i = end + 1; continue } }
+        i = std.text.next_grapheme(s, i)
+    }
+}
+
+fn page(mut x: State, s: str, mut out: Vec<syntax.Span>) {
+    let t = s.trim_start()
+    let from = s.len() - t.len()
+    if t.starts_with("```") || t.starts_with("~~~") { x.inside = if x.inside is .Fence { .Nothing } else { .Fence }; put(mut out, from, s.len(), .Punctuation); return }
+    if x.inside is .Fence { put(mut out, 0, s.len(), .StringLit); return }
+    if t.starts_with("#") { put(mut out, from, s.len(), .Keyword); return }
+    if t.starts_with(">") { put(mut out, from, s.len(), .Comment); return }
+    let i = from
+    if t.starts_with("- ") || t.starts_with("* ") || t.starts_with("+ ") { put(mut out, from, from + 1, .Punctuation); i = from + 1 }
+    else { let n = i; while n < s.len() && digit(s.byte(n)) { n += 1 }; if n > i && at(s, n, ". ") { put(mut out, i, n + 1, .Punctuation); i = n + 1 } }
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '`' { let end = s.find_from("`", i + 1) ?? s.len(); let to = std.num.min<u64>(end + 1, s.len()); put(mut out, i, to, .StringLit); i = to; continue }
+        if at(s, i, "**") { let end = s.find_from("**", i + 2) ?? s.len(); if end < s.len() { put(mut out, i, end + 2, .Type); i = end + 2; continue } }
+        if b == '[' { let mid = s.find_from("](", i) ?? s.len(); let end = s.find_from(")", mid) ?? s.len(); if end < s.len() { put(mut out, i, mid + 1, .Function); put(mut out, mid + 1, end + 1, .StringLit); i = end + 1; continue } }
+        i = std.text.next_grapheme(s, i)
+    }
+}
+
+fn tex(s: str, mut out: Vec<syntax.Span>) {
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '%' { put(mut out, i, s.len(), .Comment); return }
+        if b == '\\' {
+            let end = i + 1
+            while end < s.len() && std.text.is_ascii_alpha(s.byte(end)) { end += 1 }
+            if end == i + 1 && end < s.len() { end = std.text.next_grapheme(s, end) }
+            put(mut out, i, end, if at(s, i, "\\begin") || at(s, i, "\\end") { .Keyword } else { .Function })
+            i = end
+            continue
+        }
+        if digit(b) { let end = number(s, i); put(mut out, i, end, .Number); i = end; continue }
+        if b == '{' || b == '}' || b == '[' || b == ']' { put(mut out, i, i + 1, .Punctuation) } else if b == '$' || b == '&' || b == '^' || b == '_' { put(mut out, i, i + 1, .Operator) }
+        i = std.text.next_grapheme(s, i)
+    }
+}

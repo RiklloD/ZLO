@@ -1,9 +1,303 @@
-/// Made-up data for the pictures of `rich`, the same as the Rune app's fixtures.
+/// Made-up data for the pictures of `rich`, the same as the Rune app's fixtures: answers that hold
+/// charts, notes, diagrams and formulas.
 namespace zlo.scenes.rich
 
 /// Fills `s` with scene `name`; false when it is not one of this area's.
 pub fn set(mut s: zlo.State, name: str) -> bool {
-    let _ = s.page
-    let _ = name
-    false
+    match name {
+        "chat-charts" | "chat-charts-light" => zlo.scenes.chat.answered(mut s, "Chart last week's runs and latency.", CHARTS)
+        "chat-notes" | "chat-notes-light" => zlo.scenes.chat.answered(mut s, "Ship the wake back-off and tell me where it stands.", NOTES)
+        "chat-diagram" | "chat-diagram-light" => zlo.scenes.chat.answered(mut s, "How does a turn flow, and what is the back-off?", DIAGRAM)
+        "rich-charts" | "rich-charts-light" => zlo.scenes.chat.answered(mut s, "Every kind of chart.", MORE_CHARTS)
+        "rich-graphs" | "rich-graphs-light" => zlo.scenes.chat.answered(mut s, "States, classes and entities.", GRAPHS)
+        "rich-flow" => zlo.scenes.chat.answered(mut s, "A larger flowchart.", FLOW)
+        "rich-sequence" | "rich-sequence-light" => zlo.scenes.chat.answered(mut s, "Who talks to whom?", SEQUENCE)
+        "rich-plans" | "rich-plans-light" => zlo.scenes.chat.answered(mut s, "The plan, the shares and the history.", PLANS)
+        "rich-math" | "rich-math-light" => zlo.scenes.chat.answered(mut s, "The formulas.", MATH)
+        "chat-viewer" => {
+            let _ = zlo.scenes.chat.set(mut s, "chat")
+            zlo.mission.pictures.show(mut s, "screenshot.png", .Svg { text: SHOT, w: 640, h: 400 })
+        }
+        "rich-broken" => zlo.scenes.chat.answered(mut s, "What cannot be drawn.", BROKEN)
+        _ => return false
+    }
+    if name.ends_with("-light") { s.prefs.scheme = "light" }
+    s.l = s.prefs.look(s.system_dark, false)
+    zlo.chat.refold(mut s, 0)
+    true
 }
+
+const CHARTS: str = """
+Runs per day:
+
+```visual
+{"type":"bar","title":"Runs","x":["Mon","Tue","Wed","Thu","Fri"],"series":[{"name":"Runs","values":[12,30,22,41,35]}]}
+```
+
+And latency:
+
+```visual
+{"type":"line","title":"Latency","unit":"ms","x":["Mon","Tue","Wed","Thu","Fri"],"series":[{"name":"p50","values":[120,135,128,140,131]},{"name":"p95","values":[310,420,380,460,400]}]}
+```
+"""
+
+const NOTES: str = """
+The back-off is in.
+
+> [!warning]
+> The ledger migration is one-way: take a backup before you install.
+
+```facts
+Branch: `t3/wake-backoff`
+Tests: {verified} 909 passed
+Worst wait: 64 s
+```
+
+```steps
+{built} Back-off schedule · capped at 64 s
+{built} Ack ledger
+{proposed} Surface a stuck wake in the sidebar
+```
+
+```compare
+Before: A dead parent was retried every tick, forever.
+After: Each failure doubles the wait, and an ack clears it.
+```
+
+```size
+app +212 −40 · tests +96 −0 · 7 files
+```
+
+Say the word and I'll do the sidebar part.
+"""
+
+const DIAGRAM: str = """
+A turn goes through four stages:
+
+```mermaid
+flowchart LR
+    A[Composer] --> B{Gate?}
+    B -- approved --> C[Runner]
+    B -- denied --> D[Parked]
+    C --> E[Transcript]
+```
+
+A failed wake backs off as
+
+```math
+t_n = \\min\\left(t_{max},\\; t_0 \\cdot 2^{n}\\right)
+```
+
+so the third retry waits *eight* times the base delay.
+
+| Stage | Owner | What it checks before the turn moves on | Fails with | Retries | Typical time | Notes for whoever is on call |
+|---|---|---|---|---|---|---|
+| Composer | `ironclaw_webui` | The message is bounded and its files are staged | `payload_too_large` | never | 2 ms | Nothing leaves the client until this passes |
+| Gate | `ironclaw_approvals` | A lease covers every capability the plan names | `approval_required` | on resume | 40 ms | A parked run keeps its place in the queue |
+| Runner | `ironclaw_turn_runner` | The lane is free and the budget holds | `lane_busy` | 3 with back-off | 1.2 s | Watch the wake ledger when this climbs |
+"""
+
+const MORE_CHARTS: str = """
+```visual
+{"type":"stats","title":"Q3","items":[{"label":"Revenue","value":"$$1.2M","delta":"+12%"},{"label":"Churn","value":"2.1%","delta":"-0.4%","good":true},{"label":"Tickets","value":318}]}
+```
+
+```visual
+{"type":"area","title":"Tokens","subtitle":"Per hour","x":["08:00","09:00","10:00","11:00","12:00"],"series":[{"name":"In","values":[1200,18000,24500,9000,14000]},{"name":"Out","values":[300,4200,8000,2600,5100]}]}
+```
+
+```visual
+{"type":"pie","title":"Where the time goes","unit":"min","x":["Thinking","Tools","Waiting"],"series":[{"name":"Time","values":[42,31,12]}]}
+```
+
+```visual
+{"type":"table","title":"Slowest calls","columns":["Tool","Calls","p95"],"rows":[["shell",118,"4.2 s"],["read_file",402,"38 ms"],["web_fetch",12,"2.9 s"]]}
+```
+"""
+
+const FLOW: str = """
+```mermaid
+flowchart TD
+    start([Prompt]) --> gate{Lease covers it?}
+    gate -->|yes| run[[Run the turn]]
+    gate -.->|no| ask>Ask the person]
+    ask ==> gate
+    subgraph runner [Runner]
+        direction LR
+        run --> tools[(Tool results)]
+        tools --> model((Model))
+        model --> run
+    end
+    model --> done{{Answer}}
+    done --> log[/Ledger/]
+    style done fill:#bbf7d0,stroke:#16a34a
+```
+"""
+
+const GRAPHS: str = """
+```mermaid
+stateDiagram-v2
+    [*] --> Idle
+    Idle --> Running : prompt
+    Running --> Parked : gate
+    Parked --> Running : approved
+    Running --> [*] : done
+    note right of Parked : Keeps its place in the queue
+    state Running {
+        [*] --> Thinking
+        Thinking --> Calling : tool
+        Calling --> Thinking
+    }
+```
+
+```mermaid
+classDiagram
+    class Store {
+        <<trait>>
+        +get(id) Option~Row~
+        +put(row) Result
+    }
+    class Libsql {
+        -pool Pool
+        +get(id) Option~Row~
+    }
+    Store <|.. Libsql
+    Libsql "1" *-- "many" Row : holds
+```
+
+```mermaid
+erDiagram
+    THREAD ||--o{ TURN : has
+    TURN ||--|{ STEP : "is made of"
+    THREAD {
+        string id PK
+        string title
+        timestamp updated_at "UTC"
+    }
+    TURN {
+        string id PK
+        string thread_id FK
+    }
+```
+"""
+
+const SEQUENCE: str = """
+```mermaid
+sequenceDiagram
+    autonumber
+    actor You
+    participant App as Desktop app
+    box Engine
+        participant Gateway
+        participant Runner
+    end
+    You->>+App: Send
+    App->>+Gateway: POST /messages
+    Gateway-)Runner: wake
+    Note over Gateway,Runner: The lease is checked first
+    alt covered
+        Runner-->>Gateway: tokens
+    else not covered
+        Runner--xGateway: parked
+    end
+    loop every token
+        Gateway-->>App: delta
+    end
+    Gateway-->>-App: done
+    App->>App: keep the draft
+    App-->>-You: The answer
+```
+"""
+
+const PLANS: str = """
+```mermaid
+gantt
+    title Port to Blood
+    dateFormat YYYY-MM-DD
+    axisFormat %b %d
+    excludes weekends
+    section Engine
+    Find it           :done, find, 2026-12-14, 2d
+    Start and keep it :active, keep, after find, 3d
+    section Answers
+    Charts            :crit, charts, after keep, 2d
+    Diagrams          :after charts, 3d
+    Ready             :milestone, 2026-12-28, 0d
+```
+
+```mermaid
+pie showData
+    title Lines by area
+    "Mission Control" : 48
+    "Chat" : 27
+    "Settings" : 19
+    "Setup" : 6
+```
+
+```mermaid
+mindmap
+  root((ZLO))
+    Engine
+      Turns
+      Approvals
+    Apps
+      Desktop
+        Garden
+        Desk
+      Web
+      Phone
+    Channels
+      Slack
+      Telegram
+```
+
+```mermaid
+timeline
+    title A turn
+    section Before
+      Prompt : Typed : Spoken
+      Gate : Lease checked
+    section During
+      Run : Model : Tools
+      Answer : Streamed
+```
+"""
+
+const MATH: str = """
+The mean of $$x_1, \\dots, x_n$$ is $$\\bar{x} = \\frac{1}{n}\\sum_{i=1}^{n} x_i$$, and it costs $$5 to $$12 to know.
+
+$$$$
+\\int_{-\\infty}^{\\infty} e^{-x^2}\\,dx = \\sqrt{\\pi}
+$$$$
+
+The roots of \\(ax^2 + bx + c = 0\\):
+
+$$$$x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}$$$$
+
+```latex
+\\mathbf{A} = \\begin{pmatrix} a_{11} & a_{12} \\\\ a_{21} & a_{22} \\end{pmatrix}, \\qquad
+f(x) = \\begin{cases} 1 & x > 0 \\\\ 0 & \\text{otherwise} \\end{cases}
+```
+
+- In a list, $$E = mc^2$$ too.
+"""
+
+const BROKEN: str = """
+```visual
+{"type":"radar","x":["a"],"series":[]}
+```
+
+```mermaid
+kanban
+  todo
+```
+
+```math
+\\unknowncommand{x}
+```
+"""
+
+/// Bands and a block, so a zoom or a pan shows.
+const SHOT: str = """
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400"><rect width="640" height="400" fill="#1f1f1f"/><path fill="#2b2b2b" d="M80 0h80v80H80zM240 0h80v80h-80zM400 0h80v80h-80zM560 0h80v80h-80zM0 80h80v80H0zM160 80h80v80h-80zM320 80h80v80h-80zM480 80h80v80h-80zM80 160h80v80H80zM240 160h80v80h-80zM400 160h80v80h-80zM560 160h80v80h-80zM0 240h80v80H0zM160 240h80v80h-80zM320 240h80v80h-80zM480 240h80v80h-80zM80 320h80v80H80zM240 320h80v80h-80zM400 320h80v80h-80zM560 320h80v80h-80z"/><rect x="200" y="120" width="240" height="160" fill="#3b82f6"/></svg>
+"""

@@ -58,7 +58,24 @@ pub fn start(mut s: zlo.State, move list: zlo.client.inbox.InboxListResponse) {
     s.inbox.reading = false
     s.inbox.again = false
     apply(mut s, move list, s.inbox.epoch)
-    s.run("inbox-stream", .Inbox(.Follow))
+    follow(mut s)
+}
+
+/// Opens the stream of changes, or opens it anew where the same engine answers now.
+pub fn follow(mut s: zlo.State) { s.run("inbox-stream", .Inbox(.Follow)) }
+
+/// Another computer comes into use: its list is not known yet.
+pub fn Inbox.clear(mut i: Inbox) {
+    i.rows = []
+    i.profiles = []
+    i.last_used = .None
+    i.titles = zlo.titles.Part {}
+    i.loaded = false
+    i.error = ""
+    i.epoch += 1
+    i.title_until = 0
+    i.reading = false
+    i.again = false
 }
 
 pub fn on(mut s: zlo.State, move msg: Msg) {

@@ -100,7 +100,7 @@ pub fn mindmap(lines: [str]) -> Option<zlo.rich.figure.Figure> {
         if t.starts_with("::icon") || t.starts_with(":::") || t.starts_with("acc") { continue }
         let indent: u64 = 0
         for b in std.bytes.of_str(l) { if b == ' ' { indent += 1 } else if b == '\t' { indent += 4 } else { break } }
-        while !stack.is_empty() && stack[stack.len() - 1].0 >= indent && stack.len() > 1 { let _ = stack.pop() }
+        while !stack.is_empty() && stack[stack.len() - 1].0 >= indent && stack.len() > 1 { zlo.rich.drop_last(mut stack) }
         if !all.is_empty() && stack.len() == 1 && stack[0].0 >= indent { indent = stack[0].0 + 1 }
         let (text, look) = idea(t)
         let depth = stack.len()
@@ -149,7 +149,8 @@ pub fn mindmap(lines: [str]) -> Option<zlo.rich.figure.Figure> {
     let f = zlo.rich.figure.Figure {}
     for i in 0..n {
         for k in all[i].kids.clone() {
-            let (a, b) = (all[i], all[k])
+            let a = all[i]
+            let b = all[k]
             let from = P(a.x + b.side * a.w * 0.5, a.y)
             f.path(zlo.rich.figure.curve(from, P(b.x - b.side * b.w * 0.5, b.y), false), std.num.max<f32>(3.5 - a.depth.to_f32() * 0.75, 1.25), .Solid { h: zlo.rich.figure.hue(b.branch + 1) }, [])
         }
@@ -211,7 +212,7 @@ pub fn timeline(lines: [str], room: f32) -> Option<zlo.rich.figure.Figure> {
         let parts: Vec<str> = [zlo.rich.mermaid.clean(x) for x in l.split(":")]
         let events: Vec<str> = [parts[k].clone() for k in 1..parts.len() if !parts[k].is_empty()]
         // `: event` on its own line adds to the period above.
-        if parts[0].is_empty() { if !all.is_empty() { let k = all.len() - 1; all[k].events.append_move(move events) } continue }
+        if parts[0].is_empty() { if !all.is_empty() { let k = all.len() - 1; all[k].events.append_move(move events) }; continue }
         all.push(Period { time: parts[0].clone(), events: move events, section: if sections.is_empty() { .None } else { .Some(sections.len() - 1) } })
     }
     if all.is_empty() || all.len() > zlo.rich.mermaid.MOST { return .None }

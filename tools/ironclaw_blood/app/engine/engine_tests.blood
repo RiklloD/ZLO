@@ -85,30 +85,26 @@ test "a marked install without an engine is light" {
     }
 }
 
-test "nothing starts with another gateway, the switch off or a list that cannot be read" {
-    let on = zlo.client.environments.Registry {}
-    let off = zlo.client.environments.Registry { run_local_backend: false }
-    assert zlo.finding.may_run(.Ok(on.clone()), false, false, false)
-    assert !zlo.finding.may_run(.Ok(off), false, false, false)
-    assert !zlo.finding.may_run(.Ok(on.clone()), true, false, false)
-    assert !zlo.finding.may_run(.Ok(on.clone()), false, true, false)
-    assert !zlo.finding.may_run(.Ok(on), false, false, true)
-    assert !zlo.finding.may_run(.Err("not JSON"), false, false, false)
+/// Whether an engine may run here, after a launch that found these two files ("" for none).
+fn may(list: str, old: str, elsewhere: bool = false, light: bool = false) -> bool needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/c/ZLO")?
+    for (name, text) in [("environments.json", list.clone()), ("gateway.json", old.clone())] { if !text.is_empty() { std.sys.Fs.write("/c/ZLO/$name", std.bytes.of_str(text))? } }
+    let s = zlo.testing.live()
+    s.places.elsewhere = elsewhere
+    zlo.computers.read(mut s.computers, "/c", light)
+    zlo.computers.started(mut s)
+    s.engine.allowed
 }
 
-test "the launch reads the two files, and a broken one never means this computer" {
-    let f = zlo.finding.Facts { config: "/c" }
-    provide { std.sys.MemFs } {
-        std.sys.Fs.make_dir_all("/c/ZLO")?
-        assert zlo.finding.may_run_at_launch(f)
-        std.sys.Fs.write("/c/ZLO/gateway.json", std.bytes.of_str("not json"))?
-        assert !zlo.finding.may_run_at_launch(f)
-        std.sys.Fs.write("/c/ZLO/environments.json", std.bytes.of_str("{\"run_local_backend\":true}"))?
-        assert zlo.finding.may_run_at_launch(f)
-        std.sys.Fs.write("/c/ZLO/environments.json", std.bytes.of_str("{\"run_local_backend\":false}"))?
-        assert !zlo.finding.may_run_at_launch(f)
-        std.sys.Fs.write("/c/ZLO/environments.json", std.bytes.of_str("{"))?
-        assert !zlo.finding.may_run_at_launch(f)
+test "nothing starts with another gateway, the switch off or a list that cannot be read" {
+    provide { std.sys.Random.Fixed } {
+        provide { std.sys.MemFs } { assert may("", "")? }
+        provide { std.sys.MemFs } { assert !may("", "", true)? && !may("", "", false, true)? }
+        // An unreadable file never means this computer; with a list, the old one says nothing.
+        provide { std.sys.MemFs } { assert !may("", "not json")? }
+        provide { std.sys.MemFs } { assert may("{\"run_local_backend\":true}", "not json")? }
+        provide { std.sys.MemFs } { assert !may("{\"run_local_backend\":false}", "")? }
+        provide { std.sys.MemFs } { assert !may("{", "")? }
     }
 }
 

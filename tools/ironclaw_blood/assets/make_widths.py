@@ -31,7 +31,7 @@ const LATIN: [u16; {len(b)}] = [
 pub fn of(text: str, pt: f32, bold: bool = false) -> f32 {{
     let sum: u64 = 0
     for c in text.chars() {{
-        let n = c.to_u32().to_u64()
+        let n = c.to_u64()
         sum += if n >= 32 && n < 127 {{ (if bold {{ BOLD[n - 32] }} else {{ PLAIN[n - 32] }}).to_u64() }}
             else if n >= 160 && n < 384 {{ LATIN[n - 160].to_u64() }}
             else if n >= 0x1100 && (n < 0x2000 || n >= 0x2E80) {{ 1000 }}

@@ -107,7 +107,8 @@ priv fn thumbs(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box) {
                     if zlo.images.get(s, zlo.compose.files.thumb_key(f.key)) is .Some(got) { picture(mut v, got.0, got.1, got.2) }
                 }
                 let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), radius: 10.0 })
-                if f.body is .Path { path } { v.button_box("open", "Open ${f.filename}", .Fill, .Fill, clear, .Compose(.Files(.Show { path: path.clone() }))); zlo.kit.tip(mut v, f.filename) }
+                v.button_box("open", "Open ${f.filename}", .Fill, .Fill, clear, .Compose(.Files(.Show { thread: b.thread.clone(), key: f.key.clone() })))
+                zlo.kit.tip(mut v, f.filename)
                 v.row("corner", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets { top: 3.0, right: 3.0 } }) { mut v =>
                     v.stack("x", ui.Box.fixed(18.0, 18.0)) { mut v =>
                         let dot = v.style(ui.Style { bg: .Some(zlo.kit.tint(p.card, zlo.kit.BLACK, 0.6)), font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), corners: .Circle })

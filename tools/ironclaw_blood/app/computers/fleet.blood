@@ -1,0 +1,48 @@
+/// Every computer as something that can be told to update itself (`LiveMachine` in
+/// `remote/updates.rs`): asked on the connection that is open, else over its saved routes, and
+/// found again when its engine comes back from a restart, maybe at another address.
+namespace zlo.computers.fleet
+
+pub struct Machine {
+    pub key: str
+    pub client: Option<zlo.client.Client>
+    /// How to find it again; none for this computer, whose address stays.
+    pub ask: Option<zlo.computers.connect.Ask>
+}
+
+/// This computer first, then the saved ones in their order: key and name.
+pub fn members(s: zlo.State) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if !s.computers.app_only { out.push((zlo.peers.THIS.clone(), zlo.computers.here_label(s))) }
+    for e in s.computers.registry.environments { out.push((e.environment_id.clone(), e.label.clone())) }
+    out
+}
+
+pub fn machine(s: zlo.State, key: str) -> Machine { Machine { key: key.clone(), client: zlo.computers.peers.client(s, key), ask: if key == zlo.peers.THIS { .None } else { zlo.computers.focus.ask_for(s, key, .None) } } }
+
+/// Finds a saved computer over its addresses. One that speaks another protocol is still found:
+/// the update being watched is what moves the protocol. SSH needs the tunnel of the connection
+/// in use, so it is no way here.
+pub fn find(m: Machine) -> Result<zlo.client.Client, str> needs { zlo.crew.Hands, std.sys.Fs } {
+    let .Some(a) = m.ask else {
+        return if m.client is .Some(c) { .Ok(c.clone()) } else { .Err("ZLO's backend isn't running on ${zlo.client.os_words.THIS_COMPUTER}") }
+    }
+    let label = a.env.label
+    let kept = a.tokens.get(a.env.environment_id) catch { zlo.client.Failure { message, .. } => return .Err(message.clone()) }
+    let .Some(token) = kept else { return .Err("${a.env.label} has no saved token. Pair it again in Settings → Computers.") }
+    let last = "$label has no tailnet or direct address (connect to it to update over SSH)"
+    for r in zlo.client.environments.preferred_routes(a.env.routes) {
+        if r.kind is .Ssh { continue }
+        let origin: str = try {
+            if r.learned { zlo.client.environments.check_learned_transport(r.url, zlo.client.tailnet.peer_addresses(a.path))? } else { zlo.client.environments.check_transport(r.url)? }
+        } catch { _ => continue }
+        match (try zlo.client.environment_calls.descriptor_of(origin, zlo.computers.connect.DESCRIPTOR_MS, .None)) {
+            .Err(f) => last = f.message.clone()
+            .Ok(d) => {
+                if d.environment_id == a.env.environment_id { return .Ok(zlo.computers.connect.client_at(origin, token)) }
+                last = "Another computer answers at $label's address now."
+            }
+        }
+    }
+    .Err(last)
+}

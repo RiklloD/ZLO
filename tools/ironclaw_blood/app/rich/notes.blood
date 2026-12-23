@@ -72,7 +72,7 @@ pub fn split(text: str) -> Vec<Piece> {
 /// The lines of `text`, without a last empty one.
 pub fn lines_of(text: str) -> Vec<str> {
     let out: Vec<str> = [if l.ends_with("\r") { l[..l.len() - 1].clone() } else { l.clone() } for l in text.split("\n")]
-    if !out.is_empty() && out[out.len() - 1].is_empty() { let _ = out.pop() }
+    if !out.is_empty() && out[out.len() - 1].is_empty() { zlo.rich.drop_last(mut out) }
     out
 }
 
@@ -123,7 +123,7 @@ fn pairs(lines: [str], from: u64, end: u64) -> Vec<Pair> {
     for i in from..end {
         let line = bare(lines[i])
         if line.is_empty() { continue }
-        if line.find(":") is .Some(at) { out.push(Pair { label: line[..at].trim().clone(), value: line[at + 1..].trim().clone() }) }
+        if zlo.rich.at(line, ":") is .Some(at) { out.push(Pair { label: line[..at].trim().clone(), value: line[at + 1..].trim().clone() }) }
         else if !out.is_empty() { let n = out.len() - 1; out[n].value.push(" "); out[n].value.push(line) }
     }
     out
@@ -132,7 +132,7 @@ fn pairs(lines: [str], from: u64, end: u64) -> Vec<Pair> {
 /// The status in braces at the start of `text`, and the rest.
 fn status_of(text: str) -> (Option<str>, str) {
     let t = text.trim()
-    if t.starts_with("{") && t.find("}") is .Some(end) { return (.Some(t[1..end].trim().clone()), t[end + 1..].trim().clone()) }
+    if t.starts_with("{") && zlo.rich.at(t, "}") is .Some(end) { return (.Some(t[1..end].trim().clone()), t[end + 1..].trim().clone()) }
     (.None, t.clone())
 }
 
@@ -142,7 +142,7 @@ fn steps(lines: [str], from: u64, end: u64) -> Vec<Step> {
         let line = bare(lines[i])
         if line.is_empty() { continue }
         let (status, rest) = status_of(line)
-        let at = rest.find(" · ")
+        let at = zlo.rich.at(rest, " · ")
         out.push(Step { status: status ?? "proposed", title: if at is .Some(a) { rest[..a].trim().clone() } else { rest.clone() }, note: if at is .Some(a) { .Some(rest[a + " · ".len()..].trim().clone()) } else { .None } })
     }
     out

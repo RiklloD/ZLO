@@ -1,0 +1,43 @@
+/// Whether the computer the agents work on can be used by them at all: its engine, and its
+/// permissions (macOS) or its desktop (Linux). Only a gap is told, in one line where the share
+/// would be; a computer that is ready is never announced.
+namespace zlo.share.readiness
+
+/// One that is not ready is asked again this often: the person may be granting it right now.
+pub const AGAIN_NS: u64 = 30_000_000_000
+
+pub struct Answer { pub ready: zlo.client.computer_use.ComputerUseReadiness, pub at_ns: u64 }
+
+/// The line for what `computer` lacks; none when it is ready.
+pub fn line(computer: str, r: zlo.client.computer_use.ComputerUseReadiness) -> Option<str> {
+    if r.ready() { return .None }
+    if r.platform is .Known(.Unsupported) { return .Some("Computer use isn't available on $computer: no engine runs on its operating system") }
+    if r.engine is .Known(.Missing) { return .Some("Computer use on $computer: no engine installed — install one in Settings → Plugins") }
+    if r.engine is .Known(.Disabled) { return .Some("Computer use on $computer: turned off") }
+    if r.linux_guidance() is .Some(what) { return .Some("Computer use on $computer: $what") }
+    let missing: Vec<str> = []
+    if r.accessibility is .Known(.Missing) { missing.push("Accessibility") }
+    if r.screen_recording is .Known(.Missing) { missing.push("Screen Recording") }
+    if !missing.is_empty() { return .Some("Computer use on $computer: needs ${std.text.join(missing, " and ")} — grant it on $computer") }
+    .Some("Computer use on $computer: permissions unknown — check them on $computer")
+}
+
+/// Whether to ask (again): never asked, or not ready and that was a while ago.
+pub fn due(a: Option<Answer>, now_ns: u64) -> bool { if a is .Some(x) { !x.ready.ready() && now_ns.saturating_sub(x.at_ns) >= AGAIN_NS } else { true } }
+
+pub fn ask(mut s: zlo.State, i: u64) { s.run("", .Share(.Ready { on: s.share.all[i].on.clone(), turn: s.share.all[i].turn })) }
+
+pub fn landed(mut s: zlo.State, turn: u64, move got: Option<zlo.client.computer_use.ComputerUseReadiness>) {
+    let .Some(ready) = got else { return }
+    if s.share.all.find_index({ x => x.turn == turn }) is .Some(i) { s.share.all[i].ready = .Some(Answer { ready, at_ns: s.now_ns }) }
+}
+
+/// What is said over the conversation of `x`, when its computer lacks something.
+pub fn told(s: zlo.State, x: zlo.share.Share) -> Option<str> {
+    if !x.enabled || x.told { return .None }
+    let .Some(a) = x.ready else { return .None }
+    let .Some(words) = line(s.link.label, a.ready) else { return .None }
+    // Another one that can do it is named.
+    for p in s.computers.peers { if p.conn is .Ready && p.readiness is .Some(r) && r.ready() { return .Some("$words. Start a new thread on ${p.label} to use computer use.") } }
+    .Some(words)
+}

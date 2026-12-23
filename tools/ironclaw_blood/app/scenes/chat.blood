@@ -70,6 +70,9 @@ priv fn show(mut s: zlo.State, move rows: Vec<zlo.client.transcript.Row>, live: 
     zlo.chat.refold(mut s, 0)
 }
 
+/// One question and its answer.
+pub fn answered(mut s: zlo.State, question: str, answer: str) { show(mut s, [user("msg:u0", question), reply("msg:a0", answer.trim())], false) }
+
 priv fn file(id: str, name: str, size: u64) -> zlo.client.transcript.AttachmentChip { zlo.client.transcript.AttachmentChip { message_id: .Some("m3"), id: id.clone(), filename: name.clone(), size: .Some(size), local_path: .None } }
 
 priv fn history() -> Vec<zlo.client.transcript.Row> {

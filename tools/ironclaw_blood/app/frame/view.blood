@@ -61,6 +61,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
 priv fn layers(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     if s.conn is .Ready { zlo.pages.over(s, mut v) }
     zlo.tune.layer(s, mut v)
+    zlo.share.big(s, mut v)
     zlo.command.layer(s, mut v)
     zlo.updates_foot.layer(s, mut v)
     zlo.pop.draw(s, mut v)

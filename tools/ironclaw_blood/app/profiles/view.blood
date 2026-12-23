@@ -1,0 +1,274 @@
+/// Draws the Profiles page: the list, and a profile's editor.
+namespace zlo.profiles
+
+/// How wide the controls at the right of a setting are.
+priv const CONTROL_W: f32 = 280.0
+
+/// Draws the page, in a main area `w` by `h`.
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
+    let _ = h
+    if s.profiles.open {
+        v.key(.Char { ch: 's' }, ui.Mods { cmd: true }, .Profiles(.Keep))
+        zlo.pages.page_over(mut v, "profiles", w, { mut v => editor(s, mut v, w) }, { mut v => bar(s, mut v, w) })
+    } else {
+        zlo.pages.page(mut v, "profiles", w) { mut v => list(s, mut v) }
+    }
+}
+
+fn list(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let l = s.l
+    let p = s.profiles
+    zlo.pages.header(mut v, l, "Profiles", "") { mut v =>
+        zlo.pages.button(mut v, l, "import", zlo.pages.Press { label: "Import from Hermes", look: .Ghost, disabled: p.importing, on: .Some(l.p.bg) }, .Profiles(.Import))
+        zlo.pages.refresh(mut v, l, false, .Profiles(.Refresh))
+        zlo.pages.button(mut v, l, "new", zlo.pages.Press { label: "New profile", look: .Primary, icon: zlo.kit.glyphs.PLUS.clone(), on: .Some(l.p.bg) }, .Profiles(.New))
+    }
+    zlo.pages.error(mut v, l, p.error)
+    if !p.notice.is_empty() {
+        v.col("notice", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { bottom: 4.0 }, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v => zlo.kit.para(mut v, l, "t", p.notice, l.sm().tint(l.p.muted)) }
+    }
+    if p.loaded && p.items.is_empty() { zlo.pages.empty(mut v, l, "No profiles yet.") }
+    // Profiles that ran, then the ones that never did.
+    group(s, mut v, "Recently used", true)
+    group(s, mut v, "Not used yet", false)
+}
+
+fn group(s: zlo.State, mut v: ui.View<zlo.Msg>, title: str, used: bool) {
+    let shown: Vec<u64> = []
+    for i in 0..s.profiles.items.len() { if s.profiles.items[i].last_used_at.is_some() == used { shown.push(i) } }
+    if shown.is_empty() { return }
+    zlo.pages.group(mut v, s.l, title)
+    zlo.pages.rows(mut v, s.l, "card-$title") { mut v =>
+        for n in 0..shown.len() {
+            if n > 0 { zlo.pages.rule(mut v, s.l, "rule-$n") }
+            line(s, mut v, s.profiles.items[shown[n]])
+        }
+    }
+}
+
+fn threads(n: u64) -> str { if n == 1 { "1 thread" } else { "$n threads" } }
+
+/// What a profile's line says under its name: how much it did, what it runs and when it last ran.
+pub fn facts(s: zlo.State, x: zlo.client.profile.ProfileInfo) -> str {
+    let out: Vec<str> = [threads(x.thread_count)]
+    let all = s.profiles.catalog.providers
+    let gone = false
+    if x.settings.default_provider is .Some(id) && !all.is_empty() {
+        // A default no signed-in provider offers runs nowhere; say so.
+        gone = true
+        for c in all { if c.provider == id && (c.models.is_empty() || if x.settings.default_model is .Some(m) { c.models.contains(m) } else { true }) { gone = false } }
+    }
+    if gone { out.push("model unavailable") } else if x.settings.default_model is .Some(m) { out.push(m.clone()) }
+    if x.git_branch is .Some(b) { out.push("on $b") }
+    if x.last_used_at is .Some(at) { out.push("used ${zlo.words.ago(at, s.wall_ms, s.zone_ms)}") }
+    std.text.join(out, " · ")
+}
+
+/// One profile: its badge, name, facts, and at the pointer a button that starts a thread on it.
+fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.client.profile.ProfileInfo) {
+    let l = s.l
+    let under = zlo.pages.block_fill(l.p)
+    let key = "profile-${x.profile_id}"
+    let near = v.hover_within(v.scope_id().child(key))
+    let tall = std.num.max<f32>(56.0, l.line_h(l.sm()) + l.line_h(l.xs()) + 21.0)
+    zlo.kit.row(mut v, l, key, zlo.kit.Row { label: x.settings.display_name.clone(), h: tall, pad: 16.0, gap: 12.0, radius: 0.0, on: .Some(under) }, .Profiles(.Open { id: x.profile_id.clone() })) { mut v =>
+        zlo.mark.badge(s, mut v, "badge", x.profile_id, x.settings.display_name, 30.0, under)
+        v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+            v.row("name", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                zlo.kit.line(mut v, l, "t", x.settings.display_name, l.sm().medium())
+                if x.is_default { default_mark(mut v, l, under) }
+            }
+            zlo.kit.line_fill(mut v, l, "facts", facts(s, x), l.xs())
+        }
+        if near { zlo.pages.icon_button(mut v, l, "thread", zlo.kit.glyphs.PLUS, "New thread on this profile", .Profiles(.Thread { id: x.profile_id.clone() }), false, false, .Some(under)) }
+        zlo.kit.icon(mut v, "go", zlo.kit.glyphs.CHEVRON_RIGHT, 14.0, l.p.faint)
+    }
+}
+
+/// rune-kit's badge: a rim around 11 point words.
+fn default_mark(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, under: ui.Color) {
+    let st = v.style(ui.Style { bg: .Some(l.p.layer(1)), border_w: 1.0, border: .Some(zlo.kit.tint(under, l.p.text, 0.1)), radius: 3.0 })
+    v.row("default", ui.Box { style: st, w: .Hug, h: .Fixed { pt: 16.0 }, align: .Center, pad: ui.Insets.xy(3.0, 0.0) }) { mut v => zlo.kit.line(mut v, l, "t", "Default", l.xs().sized(11.0)) }
+}
+
+fn place(path: [str]) -> ui.Id { zlo.pages.place.of(.Profiles, "profiles", path) }
+
+/// Where a new profile's name is written.
+fn name_field() -> ui.Id { place(["general", "setting-Name", "control", "name", "in"]) }
+
+/// Gives the name the keyboard, in sight.
+fn to_name(mut s: zlo.State) {
+    s.focus = .Some(name_field())
+    zlo.pages.place.show(mut s, .Profiles, "profiles", ["general", "setting-Name"])
+}
+
+/// What Tab leads to from SOUL.md.
+fn after_soul(there: bool) -> ui.Id { if there { place(["foot", "done", "hit"]) } else { name_field() } }
+
+/// The editor: a profile's header and every setting it has.
+fn editor(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
+    let l = s.l
+    let p = s.profiles
+    let under = zlo.pages.block_fill(l.p)
+    let tight = zlo.pages.row_stacks(w, CONTROL_W)
+    let creating = p.selected.is_none()
+    head(s, mut v)
+    if !p.error.is_empty() { zlo.kit.gap_h(mut v, "over-error", 12.0); zlo.kit.para(mut v, l, "error", p.error, l.sm().tint(l.p.danger)) }
+
+    heading(mut v, l, "General", "", 16.0)
+    zlo.pages.rows(mut v, l, "general") { mut v =>
+        zlo.pages.setting_in(mut v, l, tight, "Name", "") { mut v => field(mut v, l, "name", "Name", "e.g. Taxes", p.name, { move text => .Profiles(.Name { text }) }) }
+        zlo.pages.rule(mut v, l, "r1")
+        if creating {
+            zlo.pages.setting_in(mut v, l, tight, "Folder name", "Made from the name. It cannot change later.") { mut v => field(mut v, l, "id", "Folder name", p.new_id(), p.id, { move text => .Profiles(.Id { text }) }) }
+            zlo.pages.rule(mut v, l, "r2")
+        }
+        zlo.pages.setting_in(mut v, l, tight, "What it is for", "One line. Nova picks who gets a job by it, and its planet says it.") { mut v => field(mut v, l, "about", "What it is for", "Swiss taxes: how much, by when", p.about, { move text => .Profiles(.About { text }) }) }
+        zlo.pages.rule(mut v, l, "r3")
+        zlo.pages.setting_in(mut v, l, tight, "Section", zlo.client.os_words.mac_or("A tab in the New thread picker. Pick one, or type a new name and press Return.", "A tab in the New thread picker. Pick one, or type a new name and press Enter.")) { mut v => section(mut v, l, p) }
+    }
+
+    heading(mut v, l, "Model and access", "", 32.0)
+    zlo.pages.rows(mut v, l, "access") { mut v =>
+        zlo.pages.setting_in(mut v, l, tight, "Default model", "New threads on this profile start here.") { mut v => picker(s, mut v, .Model) }
+        zlo.pages.rule(mut v, l, "r1")
+        zlo.pages.setting_in(mut v, l, tight, "Approvals", "Whether tool calls run on their own or wait for you.") { mut v => picker(s, mut v, .Approval) }
+        zlo.pages.rule(mut v, l, "r2")
+        zlo.pages.setting(mut v, l, "Keep from Nova", "Nova sees that it works, and never what it says or finds.") { mut v => zlo.pages.toggle(mut v, l, "private", "Keep from Nova", p.picks.private, .Profiles(.Private)) }
+    }
+
+    heading(mut v, l, "Workspace", "", 32.0)
+    zlo.pages.rows(mut v, l, "workspace") { mut v =>
+        zlo.pages.setting(mut v, l, "Working folder", folder_words(p)) { mut v =>
+            v.row("does", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                if p.picks.folder.is_some() { zlo.pages.button(mut v, l, "default", zlo.pages.Press { label: "Use default", look: .Ghost }, .Profiles(.NoFolder)) }
+                zlo.pages.button(mut v, l, "pick", zlo.pages.Press { label: "Choose…", look: .Outline, icon: zlo.kit.glyphs.FOLDER_OPEN.clone() }, .Profiles(.PickFolder))
+            }
+        }
+        zlo.pages.rule(mut v, l, "r1")
+        zlo.pages.setting_in(mut v, l, tight, "Supermemory container", "Long-term memory this profile reads and writes.") { mut v => picker(s, mut v, .Memory) }
+    }
+
+    heading(mut v, l, "Capabilities", "Skills, keys and MCP servers are shared; a profile only narrows them.", 32.0)
+    zlo.pages.rows(mut v, l, "capabilities") { mut v =>
+        zlo.pages.setting_in(mut v, l, tight, "Tools", "Tools loaded at the start. Plugins left out stay on demand: the agent finds and loads them when a task needs one.") { mut v => picker(s, mut v, .Tools) }
+        zlo.pages.rule(mut v, l, "r1")
+        zlo.pages.setting_in(mut v, l, tight, "Skills", "Skills hidden from this profile.") { mut v => picker(s, mut v, .Skills) }
+        zlo.pages.rule(mut v, l, "r2")
+        zlo.pages.setting_in(mut v, l, tight, "MCP servers", "Servers loaded at the start. The others stay on demand.") { mut v => picker(s, mut v, .Mcp) }
+    }
+
+    v.row("g-soul", ui.Box { w: .Fill, h: .Hug, align: .End }) { mut v =>
+        v.col("t", ui.Box { w: .Fill, h: .Hug }) { mut v => heading(mut v, l, "SOUL.md", "Who this profile is and how it works.", 32.0) }
+        if !soul_sources(p).is_empty() { copy_from(s, mut v) }
+    }
+    v.col("soul", ui.Box { style: v.style(ui.Style { bg: .Some(under), radius: 12.0, corners: .Squircle }), w: .Fill, h: .Hug, pad: ui.Insets.all(12.0) }) { mut v =>
+        // As tall as its whole text: the page scrolls, not a box in it.
+        zlo.pages.note.draw(mut v, l, "text", p.soul, zlo.pages.note.Note { label: "SOUL.md", hint: "SOUL.md: who this profile is and how it works", w: zlo.pages.column(w) - 24.0, min: 6, max: 100_000, mono: false, on: .Some(under) }, { move say => .Profiles(.Soul(move say)) })
+    }
+    foot(s, mut v)
+}
+
+/// A group's heading, `top` points under what is above it.
+fn heading(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, title: str, note: str, top: f32) {
+    v.col("g-$title", ui.Box { w: .Fill, h: .Hug, gap: 2.0, pad: ui.Insets { top, bottom: 8.0 } }) { mut v =>
+        zlo.kit.line_fill(mut v, l, "t", title, zlo.kit.Type { line: 22.0, ..l.sm().sized(16.0).semibold() })
+        if !note.is_empty() { zlo.kit.para(mut v, l, "n", note, l.xs()) }
+    }
+}
+
+/// The way back, the profile's name and a button that starts a thread on it.
+fn head(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let l = s.l
+    let profile = s.profiles.profile()
+    v.col("head", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        let near = v.is_hovered(v.scope_id().child("back").child("hit"))
+        let ink = if near { l.p.text } else { l.p.muted }
+        zlo.pages.cover.draw(mut v, "back", "Back to profiles", .Hug, 6.0, .None, .Profiles(.Back)) { mut v =>
+            v.row("face", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center, pad: ui.Insets { left: 8.0, right: 8.0, bottom: 10.0 } }) { mut v =>
+                zlo.kit.icon(mut v, "g", zlo.kit.glyphs.CHEVRON_LEFT, 12.0, ink)
+                zlo.kit.line(mut v, l, "t", "Profiles", l.xs().tint(ink))
+            }
+        }
+        v.row("top", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            let name = if profile is .Some(x) { x.settings.display_name.clone() } else { "New profile" }
+            if profile is .Some(x) { zlo.mark.badge(s, mut v, "badge", x.profile_id, name, 30.0, l.p.bg) }
+            v.col("titles", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                zlo.kit.line_fill(mut v, l, "title", name, l.sm().sized(20.0).medium())
+                if profile is .Some(x) { zlo.kit.line_fill(mut v, l, "facts", "${x.profile_id} · ${threads(x.thread_count)}", l.xs()) }
+            }
+            if profile is .Some(x) { zlo.pages.button(mut v, l, "thread", zlo.pages.Press { label: "New thread", look: .Outline, icon: zlo.kit.glyphs.PLUS.clone(), on: .Some(l.p.bg) }, .Profiles(.Thread { id: x.profile_id.clone() })) }
+        }
+    }
+}
+
+/// A written field; Enter in it saves, as Ctrl+S does.
+fn field(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, name: str, hint: str, value: str, send: |move str| -> zlo.Msg) {
+    zlo.kit.plain.input(mut v, l, key, zlo.kit.plain.Input { hint: hint.clone(), name: name.clone(), w: .Fixed { pt: CONTROL_W }, on: .Some(zlo.pages.block_fill(l.p)) }, value, .Some(.Profiles(.Keep)), send)
+}
+
+/// The Section field: type a name, or press one of the sections other profiles already use (the
+/// ones the typed text starts, all when empty).
+fn section(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, p: Part) {
+    let under = zlo.pages.block_fill(l.p)
+    let typed = std.text.lower(p.section.trim())
+    let chips: Vec<str> = []
+    for name in p.known_sections() { let low = std.text.lower(name); if low != typed && low.starts_with(typed) { chips.push(name.clone()) } }
+    v.col("section", ui.Box { w: .Fixed { pt: CONTROL_W }, h: .Hug, gap: 6.0 }) { mut v =>
+        zlo.kit.plain.input(mut v, l, "in", zlo.kit.plain.Input { hint: "None (e.g. Work, School)", name: "Section", on: .Some(under) }, p.section, .Some(.Profiles(.KeepSection)), { move text => .Profiles(.Section { text }) })
+        if chips.is_empty() { return }
+        let widths: Vec<f32> = []
+        for c in chips { widths.push(std.f32.ceil(v.measure_text(c, l.font(l.xs()))) + 16.0) }
+        zlo.kit.plain.flow(mut v, "chips", widths, CONTROL_W, 4.0, 4.0) { mut v, i =>
+            let wash = l.p.hover.on(under)
+            v.col("chip-$i", ui.Box { w: .Hug, h: .Hug, style: v.style(ui.Style { bg: .Some(wash), radius: 6.0, corners: .Squircle }) }) { mut v =>
+                zlo.pages.cover.draw(mut v, "press", "Use section ${chips[i]}", .Hug, 6.0, .Some(l.p.hover.on(wash)), .Profiles(.PickSection { name: chips[i].clone() })) { mut v =>
+                    v.row("face", ui.Box { w: .Hug, h: .Fixed { pt: std.num.max<f32>(22.0, l.line_h(l.xs()) + 4.0) }, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => zlo.kit.line(mut v, l, "t", chips[i], l.xs()) }
+                }
+            }
+        }
+    }
+}
+
+fn picker(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Menu) {
+    zlo.choices.trigger(s, mut v, "pick", summary(s.profiles, m), CONTROL_W, pop_of(s, m), zlo.pages.block_fill(s.l.p), { move pop => .Profiles(.Menu { pop: move pop }) })
+}
+
+/// The chosen folder, or the default one.
+fn folder_words(p: Part) -> str {
+    if p.picks.folder is .Some(f) { return f.clone() }
+    if p.profile() is .Some(x) { return "Default: ${x.effective_folder}" }
+    let id = p.new_id()
+    if id.is_empty() { "Default: one of its own, by its name" } else { "Default: ~/.ironclaw/profiles/$id" }
+}
+
+/// The small "Copy from…" button beside SOUL.md.
+fn copy_from(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let l = s.l
+    let open = s.over.pop is .Some(o) && o.what is .Profiles(.Soul)
+    let under = if open { l.p.hover.on(l.p.bg) } else { l.p.bg }
+    v.col("copy", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { bottom: 8.0 } }) { mut v =>
+        v.col("plate", ui.Box { w: .Hug, h: .Hug, style: v.style(ui.Style { bg: .Some(under), radius: 6.0, corners: .Squircle }) }) { mut v =>
+            zlo.pages.cover.draw(mut v, "from", "Copy SOUL.md from another profile", .Hug, 6.0, .Some(l.p.hover.on(l.p.bg)), .Profiles(.Menu { pop: zlo.pop.Pop { from: v.scope_id().child("from").child("hit"), ..pop_of(s, .Soul) } })) { mut v =>
+                v.row("face", ui.Box { w: .Hug, h: .Fixed { pt: std.num.max<f32>(24.0, l.line_h(l.xs()) + 6.0) }, gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                    zlo.kit.icon(mut v, "g", zlo.kit.glyphs.COPY, 12.0, l.p.muted)
+                    zlo.kit.line(mut v, l, "t", "Copy from…", l.xs())
+                }
+            }
+        }
+    }
+}
+
+fn foot(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let l = s.l
+    let p = s.profiles
+    let busy = p.saving.is_some() || p.deleting
+    v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { top: 24.0 } }) { mut v =>
+        if p.profile() is .Some(x) && !x.is_default {
+            if p.confirm_delete { zlo.pages.button(mut v, l, "sure", zlo.pages.Press { label: "Archive this profile?", look: .Danger, disabled: busy, on: .Some(l.p.bg) }, .Profiles(.Archive)) }
+            else { zlo.pages.button(mut v, l, "archive", zlo.pages.Press { label: "Archive", look: .Ghost, disabled: busy, on: .Some(l.p.bg) }, .Profiles(.AskArchive)) }
+        }
+        zlo.kit.push(mut v, "between")
+        if p.selected.is_some() { zlo.pages.button(mut v, l, "done", zlo.pages.Press { label: "Done", look: .Ghost, on: .Some(l.p.bg) }, .Profiles(.Back)) }
+    }
+}

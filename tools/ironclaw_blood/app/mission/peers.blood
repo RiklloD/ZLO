@@ -30,6 +30,44 @@ pub struct Part {
     pub here: str = "This computer"
 }
 
+/// Takes over which computers are linked and how to reach each, and what the one in use is called, from the
+/// part that keeps their connections. After every turn; with nothing changed it is one comparison.
+pub fn follow(mut s: zlo.State) {
+    let label = zlo.computers.focus.label(s)
+    if s.mission.peers.here != label { s.mission.peers.here = label }
+    if !moved(s) { return }
+    let was = std.mem.take(mut s.mission.peers.list)
+    let new: Vec<str> = []
+    for p in s.computers.peers.clone() {
+        let kept: Option<zlo.client.mission.MissionMap> = .None
+        if was.find_index({ x => x.key == p.key }) is .Some(i) { kept = was[i].kept.clone() } else { new.push(p.key.clone()) }
+        let channel = if p.session is .Some(x) { x.session_channel_extension_id.clone() ?? "" } else { "" }
+        s.mission.peers.list.push(Peer { key: p.key.clone(), label: p.label.clone(), generation: p.generation, ready: p.conn is .Ready && p.client is .Some(_), client: p.client.clone(), channel, kept })
+    }
+    // One that is away as ZLO starts shows what it last did.
+    for who in new { if s.mission.live.at(who) is .None { s.run("", .Mission(.Recall { who: who.clone(), dir: s.mission.cache_dir.clone() })) } }
+}
+
+fn moved(s: zlo.State) -> bool {
+    let n = s.computers.peers.len()
+    if n != s.mission.peers.list.len() { return true }
+    for i in 0..n {
+        let (key, label, generation, ready) = (s.computers.peers[i].key == s.mission.peers.list[i].key, s.computers.peers[i].label == s.mission.peers.list[i].label
+            s.computers.peers[i].generation == s.mission.peers.list[i].generation, (s.computers.peers[i].conn is .Ready && s.computers.peers[i].client is .Some(_)) == s.mission.peers.list[i].ready)
+        if !(key && label && generation && ready) { return true }
+    }
+    false
+}
+
+/// What `who` last showed was read from the cache.
+pub fn recalled(mut s: zlo.State, who: str, move map: zlo.client.mission.MissionMap) {
+    let .Some(i) = s.mission.peers.list.find_index({ p => p.key == who }) else { return }
+    s.mission.peers.list[i].kept = .Some(move map)
+}
+
+/// `who` is linked no more: nothing of it stays.
+pub fn dropped(mut s: zlo.State, who: str) { s.run("", .Mission(.Drop { who: who.clone(), dir: s.mission.cache_dir.clone() })) }
+
 pub fn Part.knows(p: Part, key: str) -> bool { p.list.any({ x => x.key == key }) }
 
 fn session_channel(s: zlo.State) -> str { if s.link.session is .Some(x) { x.session_channel_extension_id.clone() ?? "" } else { "" } }

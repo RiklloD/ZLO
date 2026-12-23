@@ -340,6 +340,15 @@ pub fn set_row(mut s: zlo.State, key: str, move row: Row) {
     if gone { s.general.updates.confirm = .None }
 }
 
+/// The computer `key` was removed: nothing of it stays.
+pub fn forget(mut s: zlo.State, key: str) {
+    let _ = s.general.updates.rows.remove(key)
+    let _ = s.general.updates.checked.remove(key)
+    s.general.updates.names.retain { n => n.0 != key }
+    s.general.updates.going.retain { k => k != key }
+    s.general.updates.refreshing.retain { k => k != key }
+}
+
 /// The names as they are now, this computer first, and no row of a computer that is gone.
 pub fn name_all(mut s: zlo.State) {
     if s.fixture { return }

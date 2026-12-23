@@ -1,0 +1,39 @@
+namespace zlo.kit.tongues
+
+/// What is coloured in `lines`, as `text:tone` a stretch.
+fn tones(lang: str, lines: [str]) -> str {
+    let .Some(first) = start(lang) else { return "unknown" }
+    let x = first
+    let out: Vec<str> = []
+    for l in lines {
+        let marks: Vec<syntax.Span> = []
+        line(mut x, l, mut marks)
+        for m in marks { if !(m.tone is .Punctuation | .Operator) { out.push("${l[m.start..m.end]}:${m.tone}") } }
+    }
+    std.text.join(out, " | ")
+}
+
+test "code of other languages is told apart" {
+    assert tones("go", ["func main() { return nil } // done"]) == "func:Keyword | main:Function | return:Keyword | nil:Constant | // done:Comment"
+    assert tones("KT", ["val x = Foo(42)"]) == "val:Keyword | Foo:Function | 42:Number"
+    assert tones("lua", ["local s = \"a\" -- b"]) == "local:Keyword | \"a\":StringLit | -- b:Comment"
+    assert tones("clj", ["(defn add [x] :k)"]) == "defn:Keyword | :k:Constant"
+}
+
+test "comments and strings go on over lines" {
+    assert tones("java", ["/* one", "two */ int x"]) == "/* one:Comment | two */:Comment | int:Keyword"
+    assert tones("kotlin", ["\"\"\"a", "b\"\"\" val"]) == "\"\"\"a:StringLit | b\"\"\":StringLit | val:Keyword"
+}
+
+test "settings, styles, pages and documents" {
+    assert tones("yaml", ["name: true # why", "- port: 8080"]) == "name:Property | true:Constant | # why:Comment | - port:Property | 8080:Number"
+    assert tones("toml", ["[server]", "port = 3000"]) == "[server]:Type | port :Property | 3000:Number"
+    assert tones("css", [".a { color: #fff }"]).contains("color:Property | #fff:Constant")
+    assert tones("html", ["<a href=\"x\">hi &amp;</a>"]) == "a:Keyword | href:Property | \"x\":StringLit | &amp;:Constant | a:Keyword"
+    assert tones("md", ["# Title", "a `b` **c**"]) == "# Title:Keyword | `b`:StringLit | **c**:Type"
+    assert tones("tex", ["\\frac{1}{2} % half"]) == "\\frac:Function | 1:Number | 2:Number | % half:Comment"
+}
+
+test "a name nobody knows is plain" {
+    assert start("") is .None && start("brainfuck") is .None && start("plaintext") is .None
+}
