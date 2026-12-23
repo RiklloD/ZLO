@@ -46,7 +46,7 @@ pub fn rest(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>) {
 pub fn give(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>, move what: ui.Input) {
     w.input_with(mut s, what, { s, mut v => draw(s, mut v) }, { mut s, move m, move c =>
         zlo.on(mut s, move m)
-        if s.focus is .Some(id) { c.focus(id); s.focus = .None }
+        zlo.app.hand_keys(mut s, mut c)
         c
     })
 }
@@ -161,6 +161,53 @@ test "a table wider than the column goes to the side under the wheel, and the li
         assert leftmost(s) == end && end < x - 100.0
         for _ in 0..60 { give(mut s, mut w, .Wheel { x: px, y: py, dy: 0.0, dx: -90.0, precise: true }); rest(mut s, mut w) }
         assert (leftmost(s) - x).abs() < 0.6
+    }
+}
+
+test "a line of output longer than its well ends in an ellipsis and is copied whole" {
+    provide { std.sys.Random.Fixed } {
+        let s = working(1)
+        let no = s.chat.talks[0].no
+        let long = "reading ${std.text.repeat("and on ", 40)}to its end"
+        for item in ["{'capability_activity':{'invocation_id':'6f1c1c0e-0000-4000-8000-0000000000aa','turn_run_id':'$RUN','thread_id':'t1','capability_id':'cli.shell','status':'running','input_summary':'tail -f log','updated_at':'2026-12-23T22:30:00Z'}}", "{'cli_detail':{'id':'o','run_id':'$RUN','kind':'tool_output','invocation_id':'6f1c1c0e-0000-4000-8000-0000000000aa','body':'one\\n$long\\nthree','truncated':false}}"] {
+            let ev = zlo.client.wire.read_event("{'cursor':'c','type':'projection_update','state':{'thread_id':'t1','items':[$item]}}".replace("'", "\"")) catch { std.json.Bad { .. } => { assert false; return } }
+            zlo.on(mut s, .Chat(.At { no, say: .Frame { frame: .Event(ev) } }))
+        }
+        zlo.on(mut s, .Chat(.At { no, say: .Fold }))
+        let group = work_of(s)
+        zlo.on(mut s, .Chat(.At { no, say: .Toggle { key: group.0.clone(), open: true } }))
+        let w = window()
+        defer w.close()
+        rest(mut s, mut w)
+        let out = zlo.hand.find(w, ["well", "lines", "out"])
+        let (Some(at), Some(end)) = (w.rect_of(out), w.rect_of(zlo.hand.find(w, ["well", "lines", "ends", "e1"]))) else { assert false; return }
+        // The ellipsis stands where the words end, on the long line alone.
+        assert end.x >= at.right() - 0.5 && (end.y - at.y - 15.0).abs() < 1.0
+        assert zlo.chat.lines.passages(s.chat.talks[0], group.0, group.1, true).any({ p => p.text == "one\n$long\nthree" })
+    }
+}
+
+/// The first group of work in the conversation: its key and its rows.
+priv fn work_of(s: zlo.State) -> (str, Vec<u64>) {
+    for i in s.chat.talks[0].items { if i is .Activity { key, rows, .. } { return (key.clone(), rows.clone()) } }
+    ("", [])
+}
+
+test "a slow pull away from the end is not undone, and one back to it follows it again" {
+    provide { std.sys.Random.Fixed } {
+        let rows: Vec<zlo.client.transcript.Row> = []
+        for k in 0..60 { rows.push(said("a$k", "Paragraph $k of a long conversation.")) }
+        let s = state(move rows)
+        let w = window()
+        defer w.close()
+        rest(mut s, mut w)
+        assert s.chat.talks[0].feed.stick && s.chat.talks[0].feed.below() < 1.0
+        // A touchpad says one point at a time, and the window is laid out after each.
+        for _ in 0..12 { give(mut s, mut w, .Wheel { x: 400.0, y: 200.0, dy: -1.0, dx: 0.0, precise: true }); rest(mut s, mut w) }
+        assert (s.chat.talks[0].feed.below() - 12.0).abs() < 1.0
+        assert !s.chat.talks[0].feed.stick
+        for _ in 0..12 { give(mut s, mut w, .Wheel { x: 400.0, y: 200.0, dy: 1.0, dx: 0.0, precise: true }); rest(mut s, mut w) }
+        assert s.chat.talks[0].feed.stick
     }
 }
 

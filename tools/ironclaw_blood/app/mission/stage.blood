@@ -298,7 +298,8 @@ pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
         if size.w != s.mission.size.w || size.h != s.mission.size.h { s.mission.size = size; s.mission.rig.still() }
     }
     // With no line to write on the garden has the keys: they never fall to whichever button was pressed last.
-    if s.conn is .Ready && s.focus is .None && s.over.pop is .None && !s.command.open && !keeps_keys(scene) {
+    // A line that was just given them and is not drawn yet is still to get them.
+    if s.conn is .Ready && s.focus is .None && s.owed is .None && s.over.pop is .None && !s.command.open && !keeps_keys(scene) {
         s.focus = .Some(viewport())
         // It is given with the next message.
         s.later("mission-hands", 0, .Wake)

@@ -108,3 +108,65 @@ test "a press on work of another computer goes on once the app is there" {
         assert opened(s) == 1
     }
 }
+
+test "a garden whose shader is refused is drawn flat, with every name and hand of the lit one" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.mission.driving.garden(zlo.scenes.data.day())
+        let w = zlo.hand.window(mut s)
+        defer w.close()
+        let id = zlo.hand.find(w, ["mc-caption"])
+        assert !w.slab.v.decl.id.any({ d => w.slab.v.decl.find(d.child("flat")) is .Some(_) })
+        let names = w.node_count()
+        s.mission.picture.asked = true
+        s.mission.picture.state = .Refused
+        w.invalidate()
+        zlo.hand.act(mut s, mut w, [.Tick { now_ns: s.now_ns + 1_000_000 }])
+        assert w.slab.v.decl.id.any({ d => w.slab.v.decl.find(d.child("flat")) is .Some(_) })
+        assert w.rect_of(id) is .Some(_) && w.node_count() > names
+    }
+}
+
+test "the search of a whole conversation over the garden takes the keys, and gives them back" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.mission.driving.garden(zlo.scenes.data.day())
+        let id = "thesis-ch3"
+        let w = zlo.hand.window(mut s)
+        defer w.close()
+        zlo.mission.sheet.widen(mut s, id)
+        zlo.hand.wake(mut s, mut w)
+        assert zlo.mission.sheet.full(s)
+        zlo.hand.key(mut s, mut w, .Char { ch: 'f' }, ui.Mods { cmd: true })
+        zlo.hand.types(mut s, mut w, "sta")
+        let .Some(i) = zlo.chat.find(s, id) else { assert false; return }
+        let .Some(f) = s.chat.talks[i].find.clone() else { assert false; return }
+        assert f.text == "sta"
+        assert zlo.compose.draft_of(s, id) == ""
+        zlo.hand.key(mut s, mut w, .Escape)
+        assert s.chat.talks[i].find is .None && zlo.mission.sheet.full(s)
+        zlo.hand.types(mut s, mut w, "ok")
+        assert zlo.compose.draft_of(s, id) == "ok"
+    }
+}
+
+test "the garden does not take the keys a field was given and has not got yet" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.mission.driving.garden(zlo.scenes.data.day())
+        let id = "thesis-ch3"
+        let w = zlo.hand.window(mut s)
+        defer w.close()
+        zlo.mission.sheet.widen(mut s, id)
+        zlo.hand.wake(mut s, mut w)
+        let .Some(i) = zlo.chat.find(s, id) else { assert false; return }
+        let field = zlo.chat.pins.field_id(zlo.hand.find(w, ["mc-sheet-chat", "chat"]))
+        zlo.on(mut s, .Chat(.At { no: s.chat.talks[i].no, say: .Read(.Find { field }) }))
+        // The composer has let go, the field is not drawn yet.
+        let lost = ui.Cmds.new<zlo.Msg>()
+        lost.focus(ui.Id.none())
+        zlo.app.hand_keys(mut s, mut lost)
+        zlo.hand.act(mut s, mut w, [.Focus { id: ui.Id.none() }])
+        assert w.focused() == field
+        // Once it had them, they go on as ever.
+        zlo.hand.act(mut s, mut w, [.Focus { id: ui.Id.none() }])
+        assert w.focused() == zlo.mission.stage.viewport()
+    }
+}
