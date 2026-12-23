@@ -18,6 +18,7 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
     if name != "notifications" { return false }
     s.page = .Notifications
     s.wall_ms = NOW
+    s.zone_ms = 3_600_000
     s.notices.items = [
         notice("n1", .ApprovalRequired, .Warning, "t1", 3, false), notice("n2", .RunFailed, .Error, "t2", 45, false)
         notice("n3", .RunCompleted, .Success, "t1", 180, true), notice("n4", .DeliveryFailed, .Error, "", 60 * 26, true)

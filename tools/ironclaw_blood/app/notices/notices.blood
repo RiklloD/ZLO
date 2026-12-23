@@ -337,7 +337,7 @@ priv fn entry(s: zlo.State, mut v: ui.View<zlo.Msg>, e: Entry) {
     let (glyph, title) = describe(e.item.kind)
     let tint = match e.item.severity { .Known(.Error) => p.danger, .Known(.Warning) => p.warning, .Known(.Success) => p.success, _ => p.muted }
     let thread = if thread_of(e.item) is .Some(_) { e.thread ?? "Conversation" } else { "" }
-    let (body, small) = (zlo.kit.Type { line: 17.5, ..l.sm() }, zlo.kit.Type { line: 15.0, ..l.xs() })
+    let (body, small) = (l.sm().exact(), l.xs().exact())
     // The archive button is 20 points tall; the words may be more.
     let tall = std.num.max<f32>(l.line_h(body) + (if thread.is_empty() { 0.0 } else { l.line_h(small) }), 20.0) + 20.0
     let key = "notice-${e.computer}-${e.item.id}"
@@ -367,10 +367,10 @@ priv fn entry(s: zlo.State, mut v: ui.View<zlo.Msg>, e: Entry) {
 priv fn delivery(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let l = s.l
     let p = l.p
-    let (body, small) = (zlo.kit.Type { line: 17.5, ..l.sm() }, zlo.kit.Type { line: 15.0, ..l.xs() })
+    let (body, small) = (l.sm().exact(), l.xs().exact())
     v.col("channels", ui.Box { h: .Hug, gap: 8.0, pad: ui.Insets { top: 24.0 } }) { mut v =>
-        zlo.kit.line_fill(mut v, l, "t", "Delivery channels", zlo.kit.Type { line: 20.0, ..l.sm().sized(16.0).semibold() })
-        zlo.kit.para(mut v, l, "d", "This app shows notifications itself while it runs. Pick where else ZLO should send them.", l.xs().loose())
+        zlo.kit.line_fill(mut v, l, "t", "Delivery channels", l.sm().sized(16.0).semibold().exact())
+        zlo.kit.para(mut v, l, "d", "This app shows notifications itself while it runs. Pick where else ZLO should send them.", small)
         for ch in s.notices.channels {
             let t = ch.option.target
             zlo.pages.card(mut v, l, "channel-${t.target_id}", p.bg) { mut v =>
