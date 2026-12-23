@@ -396,7 +396,7 @@ priv fn reorder(mut s: zlo.State, i: u64, provider: str, dy: f32) {
     if !s.fixture { s.save_prefs(before) }
 }
 
-fn run(move job: Job, c: zlo.client.Client) -> Msg needs { zlo.client.Wire } {
+fn run(move job: Job, c: zlo.client.Client, pickers: std.sync.Mutex<()>) -> Msg needs { zlo.client.Wire } {
     match move job {
         .Read { thread, turn } => {
             let route: Result<zlo.client.orchestration.ThreadRoute, zlo.client.Failure> = try { .Ok(zlo.client.orchestration.thread_route(c, thread)?) } catch { f => .Err(f) }
@@ -415,16 +415,8 @@ fn run(move job: Job, c: zlo.client.Client) -> Msg needs { zlo.client.Wire } {
             .EffortSet { thread, effort_turn, was, why }
         }
         .Star { thread, prefs_turn, choice: of, on: starred } => {
-            let answer: Result<zlo.client.orchestration.PickerPrefs, zlo.client.Failure> = try { .Ok(star(c, thread, of, starred)?) } catch { f => .Err(f) }
+            let answer: Result<zlo.client.orchestration.PickerPrefs, zlo.client.Failure> = try { .Ok(zlo.client.orchestration.edit_model_picker(c, pickers, thread, { mut prefs => prefs.set_favorite(of.provider, of.model, starred) })?) } catch { f => .Err(f) }
             .Saved { thread, prefs_turn, answer }
         }
     }
-}
-
-/// The preferences are read again first, so what Settings changed meanwhile stays.
-priv fn star(c: zlo.client.Client, thread: str, of: Choice, starred: bool) -> zlo.client.orchestration.PickerPrefs needs { zlo.client.Wire } fails { zlo.client.Failure } {
-    let prefs = zlo.client.orchestration.providers(c)?.picker
-    prefs.set_favorite(of.provider, of.model, starred)
-    zlo.client.orchestration.set_model_picker(c, thread, prefs)?
-    prefs
 }

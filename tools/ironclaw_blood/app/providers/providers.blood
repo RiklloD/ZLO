@@ -486,23 +486,23 @@ fn tile(mut s: zlo.State, id: str) {
 }
 
 /// Runs on a worker; answers with messages (`zlo.crew.tell`).
-pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs, std.tasks.Tasks, std.sys.Clock } {
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken, pickers: std.sync.Mutex<()>) needs { zlo.crew.Hands, std.sys.Fs, std.tasks.Tasks, std.sys.Clock } {
     match move job {
         // A sign-in on this computer needs no engine to run.
         .Agy(j) => zlo.providers.agy.run(move j, msgs, wake, cancel)
         .Install(j) => if c is .Some(client) { zlo.providers.install.run(move j, client, msgs, wake, cancel) }
-        other => if c is .Some(client) { let _ = zlo.crew.tell(msgs, wake, .Providers(answer(move other, client))) }
+        other => if c is .Some(client) { let _ = zlo.crew.tell(msgs, wake, .Providers(answer(move other, client, pickers))) }
     }
 }
 
-fn answer(move job: Job, c: zlo.client.Client) -> Msg needs { zlo.client.Wire } {
+fn answer(move job: Job, c: zlo.client.Client, pickers: std.sync.Mutex<()>) -> Msg needs { zlo.client.Wire } {
     match move job {
         .Config => .Config(try { .Ok(zlo.client.settings.llm_config(c)?) } catch { f => .Err(f) })
         // An older engine without the route just has no switcher, no background jobs, no agents.
         .Catalog => .Catalog(try { .Some(zlo.client.settings.model_catalog(c)?) } catch { zlo.client.Failure { .. } => .None })
         .Tasks => .Tasks(try { .Some(zlo.client.inbox.task_models(c)?) } catch { zlo.client.Failure { .. } => .None })
         .Runtimes { turn } => .Runtimes { turn, got: try { .Some(zlo.client.orchestration.providers(c)?) } catch { zlo.client.Failure { .. } => .None } }
-        .Edit { turn, thread, edits } => .Edited { turn, got: try { .Ok(store_edits(c, thread, edits)?) } catch { f => .Err(f) } }
+        .Edit { turn, thread, edits } => .Edited { turn, got: try { .Ok(zlo.client.orchestration.edit_model_picker(c, pickers, thread, { mut prefs => for e in edits { e.apply(mut prefs) } })?) } catch { f => .Err(f) } }
         .Give(models) => .Given(try { .Ok(zlo.client.inbox.set_task_models(c, models)?) } catch { f => .Err(f) })
         .List { provider } => {
             let models: Models = try {
@@ -527,13 +527,6 @@ fn answer(move job: Job, c: zlo.client.Client) -> Msg needs { zlo.client.Wire } 
         .Server(j) => .Server(zlo.providers.server.run(move j, c))
         .Install(_) | .Agy(_) => .Refresh
     }
-}
-
-fn store_edits(c: zlo.client.Client, thread: str, edits: [PickerEdit]) -> zlo.client.orchestration.PickerPrefs needs { zlo.client.Wire } fails { zlo.client.Failure } {
-    // One of these jobs runs at a time (`picker_busy`), so the turn is its own.
-    let turn = std.sync.Mutex.new<()>(())
-    defer std.sync.Mutex.into_inner(move turn)
-    zlo.client.orchestration.edit_model_picker(c, turn, thread, { mut prefs => for e in edits { e.apply(mut prefs) } })?
 }
 
 fn use_model(c: zlo.client.Client, provider: str, model: str, switcher: Option<Vec<str>>) -> zlo.client.operator_llm.LlmConfigSnapshot needs { zlo.client.Wire } fails { zlo.client.Failure } {

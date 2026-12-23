@@ -18,6 +18,8 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
     defer lanes.drain_with { move ch => std.sync.Channel.release(move ch) }
     let done = std.sync.Channel.new<u64>(0)
     defer std.sync.Channel.release(move done)
+    let pickers = std.sync.Mutex.new<()>(())
+    defer std.sync.Mutex.into_inner(move pickers)
     let orders = std.sync.Channel.new<zlo.crew.Order>(0)
     defer std.sync.Channel.close_drain(move orders) { move o => zlo.crew.Order.drop(move o) }
     let wake = zlo.host.Wake.open()?
@@ -25,7 +27,7 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
     let code: u8 = 0
     scope {
         let crew = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for _ in 0..zlo.crew.WORKERS { crew.push_linear(fork { zlo.crew.worker(orders, lanes, done, wake) }) }
+        for _ in 0..zlo.crew.WORKERS { crew.push_linear(fork { zlo.crew.worker(orders, lanes, done, pickers, wake) }) }
         // Jobs that can be ended by name. A finished one stays until its name is used again.
         let live = Vec.new_linear<Live>()
         defer live.drain_with { move l => l.close() }

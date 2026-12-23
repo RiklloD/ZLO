@@ -15,7 +15,13 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
     let slim = name.ends_with("-slim")
     let base = if slim { name[..name.len() - 5].clone() } else { name.clone() }
     if !fill(mut s, base) { return false }
-    if slim { s.compose.stage = .Some(Stage { x: 0.0, w: 440.0, ..s.compose.stage ?? Stage {} }) }
+    if slim {
+        s.compose.stage = .Some(Stage { x: 0.0, w: 440.0, ..s.compose.stage ?? Stage {} })
+        // What hangs from the wide card (468 to 1268) hangs from the same side of the narrow one.
+        let pop = s.over.pop ?? return true
+        let at = if pop.at.x < 868.0 { pop.at.x - 452.0 } else { pop.at.x - 844.0 }
+        s.over.pop = .Some(zlo.pop.Pop { at: ui.Rect.new(at, pop.at.y, pop.at.w, pop.at.h), ..pop.clone() })
+    }
     true
 }
 

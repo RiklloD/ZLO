@@ -120,7 +120,7 @@ fn at_turn(s: zlo.State, thread: str, turn: u64) -> Option<u64> { s.compose.boxe
 fn count(mut s: zlo.State) -> u64 { s.compose.count += 1; s.compose.count }
 
 /// The computer in use, as drafts name it.
-fn scope(s: zlo.State) -> str { if zlo.computers.focus.remote(s) { s.computers.focus.key.clone() } else { zlo.client.environments.THIS_MAC } }
+fn scope(s: zlo.State) -> str { s.computers.focus.key.clone() }
 
 /// Another computer comes into use: the composers go, and what was written in them stays as the
 /// drafts of the one they were on. A message still on its way comes back from the outbox when its
@@ -368,13 +368,13 @@ priv fn recall(mut s: zlo.State, thread: str) -> bool {
 }
 
 /// Runs on a worker; answers with messages (`zlo.crew.tell`).
-pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken, pickers: std.sync.Mutex<()>) needs { zlo.crew.Hands, std.sys.Fs } {
     match move job {
         .Send(j) => if c is .Some(client) { let _ = zlo.crew.tell(msgs, wake, .Compose(.Send(zlo.compose.send.run(move j, client)))) }
         .Queue(j) => if c is .Some(client) { let _ = zlo.crew.tell(msgs, wake, .Compose(.Queue(zlo.compose.queue.run(move j, client)))) }
         .Menu(j) => zlo.compose.menu.run(move j, c, msgs, wake)
         .Files(j) => zlo.compose.files.run(move j, msgs, wake, cancel)
-        .Model(j) => if c is .Some(client) { let _ = zlo.crew.tell(msgs, wake, .Compose(.Model(zlo.compose.model.run(move j, client)))) }
+        .Model(j) => if c is .Some(client) { let _ = zlo.crew.tell(msgs, wake, .Compose(.Model(zlo.compose.model.run(move j, client, pickers)))) }
         .Access(j) => if c is .Some(client) { let _ = zlo.crew.tell(msgs, wake, .Compose(.Access(zlo.compose.access.run(move j, client)))) }
         .Goals(j) => if c is .Some(client) { let _ = zlo.crew.tell(msgs, wake, .Compose(.Goals(zlo.compose.goals.run(move j, client)))) }
         .Context(j) => if c is .Some(client) { let _ = zlo.crew.tell(msgs, wake, .Compose(.Context(zlo.compose.context.run(move j, client)))) }
