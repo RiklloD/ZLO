@@ -120,12 +120,6 @@ pub fn resolve_section(typed: str, existing: [str]) -> Option<str> {
     .Some(name)
 }
 
-/// Whether a profile of `section` sits in the section tab `tab` (nothing: All).
-pub fn in_section(section: Option<str>, tab: Option<str>) -> bool {
-    let .Some(t) = tab else { return true }
-    if section is .Some(x) { std.text.lower(x) == std.text.lower(t) } else { false }
-}
-
 /// The id a profile called `name` gets: its name as a folder's name, numbered when it is taken.
 pub fn id_for(name: str, taken: [str]) -> str {
     let slug = ""

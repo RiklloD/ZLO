@@ -11,9 +11,6 @@ test "a typed section joins or makes one" {
     let long = ""
     for _ in 0..60 { long.push("x") }
     assert resolve_section(long, known) is .Some(x) && x.len() == 40
-    assert in_section(.Some("WORK"), .Some("Work"))
-    assert !in_section(.None, .Some("Work"))
-    assert in_section(.None, .None)
 }
 
 test "untouched security fields follow the server" {
