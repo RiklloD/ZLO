@@ -497,3 +497,28 @@ test "a press on the title bar leaves the keys with the garden" {
     zlo.on(mut s, .Frame(.Grab { at: .None }))
     assert s.focus == .Some(viewport())
 }
+
+/// A turn of the window `ms` after the last one, its garden painted. Answers whether it set a wake for the garden.
+fn turn_after(mut s: zlo.State, w: ui.Scene<zlo.Msg>, ms: u64) -> bool {
+    s.timers.retain { t => t.name != "mission-next" }
+    s.now_ns += ms * 1_000_000
+    let _ = settle(mut s, w)
+    s.mission.picture.block.clear()
+    s.mission.picture.block.append_copy(s.mission.rig.scene.block)
+    s.timers.any({ t => t.name == "mission-next" })
+}
+
+/// On Wayland every frame that was shown is a turn of its own, a moment after the one that drew it.
+test "a turn that comes early sets a wake only while the garden moves" {
+    provide { std.sys.Random.Fixed } {
+        let s = calm()
+        s.conn = .Ready
+        let w = zlo.hand.window(mut s)
+        for _ in 0..300 { let _ = turn_after(mut s, w, 16) }
+        assert !s.mission.rig.moves && !turn_after(mut s, w, 16)
+        assert !turn_after(mut s, w, 3) && !turn_after(mut s, w, 3)
+        s.mission.focus = s.mission.rig.nearest()
+        assert !turn_after(mut s, w, 16) && s.mission.rig.moves
+        assert turn_after(mut s, w, 3)
+    }
+}

@@ -289,8 +289,9 @@ pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
         s.later("mission-hands", 0, .Wake)
     }
     if s.mission.size.w < 1.0 || s.mission.picture.unseen { return false }
+    // A garden at rest waits for nothing: a wake set here brings a turn, which would set the next one.
     let next = s.mission.picture.stepped_ns + PACE_MS * 1_000_000
-    if s.now_ns < next && s.now_ns >= s.quiet.touched_ns + STEERED_NS {
+    if s.mission.rig.moves && s.now_ns < next && s.now_ns >= s.quiet.touched_ns + STEERED_NS {
         s.forget("mission-next")
         s.timers.push(zlo.Timer { name: "mission-next", at_ns: next, msg: .Wake })
         return false

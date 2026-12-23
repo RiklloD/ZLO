@@ -22,21 +22,23 @@ A row is only as good as the check behind it, so a status never rises because so
 `dev/inventory --write` counts the tables into this page.
 
 <!-- sums: dev/inventory --write -->
-| Area | Features | PARITY_VERIFIED | TESTED | IMPLEMENTED | IN_PROGRESS | INVENTORIED | UNEXPLORED | BLOCKED |
-|---|---|---|---|---|---|---|---|---|
-| [agent-pages](inventory/agent-pages.md) | 45 | 14 | 22 | 8 |  | 1 |  |  |
-| [chat](inventory/chat.md) | 39 | 15 | 7 | 16 |  |  |  | 1 |
-| [compose](inventory/compose.md) | 39 | 13 | 23 | 2 |  |  |  | 1 |
-| [computers](inventory/computers.md) | 36 | 6 | 25 | 4 |  |  | 1 |  |
-| [inbox-and-frame](inventory/inbox-and-frame.md) | 40 | 20 | 13 | 7 |  |  |  |  |
-| [macos](inventory/macos.md) | 27 | 2 | 16 | 6 |  |  | 3 |  |
-| [mission-desk](inventory/mission-desk.md) | 45 | 22 | 16 | 5 |  |  |  | 2 |
-| [mission-garden](inventory/mission-garden.md) | 34 | 7 | 21 | 4 | 1 |  |  | 1 |
-| [mission-pane](inventory/mission-pane.md) | 57 | 29 | 23 | 5 |  |  |  |  |
-| [settings](inventory/settings.md) | 46 | 19 | 21 | 3 |  |  |  | 3 |
-| [voice](inventory/voice.md) | 23 | 5 | 17 | 1 |  |  |  |  |
-| [work-pages](inventory/work-pages.md) | 44 | 13 | 26 | 5 |  |  |  |  |
-| **All** | **475** | **165** | **230** | **66** | **1** | **1** | **4** | **8** |
+| Area | Features | PARITY_VERIFIED | TESTED | IMPLEMENTED | IN_PROGRESS | UNEXPLORED | BLOCKED |
+|---|---|---|---|---|---|---|---|
+| [agent-pages](inventory/agent-pages.md) | 45 | 14 | 23 | 8 |  |  |  |
+| [chat](inventory/chat.md) | 39 | 15 | 7 | 16 |  |  | 1 |
+| [compose](inventory/compose.md) | 39 | 14 | 23 | 2 |  |  |  |
+| [computers](inventory/computers.md) | 36 | 6 | 26 | 4 |  |  |  |
+| [feel](inventory/feel.md) | 23 | 19 | 4 |  |  |  |  |
+| [first-day-engine-rich](inventory/first-day-engine-rich.md) | 53 | 16 | 26 | 10 | 1 |  |  |
+| [inbox-and-frame](inventory/inbox-and-frame.md) | 40 | 20 | 13 | 7 |  |  |  |
+| [macos](inventory/macos.md) | 27 | 2 | 16 | 6 |  | 3 |  |
+| [mission-desk](inventory/mission-desk.md) | 45 | 22 | 18 | 5 |  |  |  |
+| [mission-garden](inventory/mission-garden.md) | 34 | 7 | 23 | 4 |  |  |  |
+| [mission-pane](inventory/mission-pane.md) | 57 | 29 | 23 | 5 |  |  |  |
+| [settings](inventory/settings.md) | 46 | 19 | 24 | 3 |  |  |  |
+| [voice](inventory/voice.md) | 23 | 5 | 17 | 1 |  |  |  |
+| [work-pages](inventory/work-pages.md) | 44 | 13 | 26 | 5 |  |  |  |
+| **All** | **551** | **201** | **269** | **76** | **1** | **3** | **1** |
 <!-- end of sums -->
 
 What concerns the whole app, instead of one feature, is in [known-gaps.md](known-gaps.md); pictures side by

@@ -11,7 +11,8 @@ What is missing or different and known to be, for the whole app. A feature's own
 ## Blood and its toolkit
 
 - **Blood is pre-alpha** (0.0.19, pinned). Its authors advise against production use.
-- **Screen readers:** Blood's Linux host exposes little to them. macOS has more, untested so far.
+- **Screen readers:** Blood's Linux host exposes little to them, and only since D-Bus is really built in
+  (`patches/0009-linux-input-methods.patch`); no reader was tried. macOS has more, untested so far.
 - **No see-through window on Linux.** Neither has the Rune app; there the setting is macOS only.
 - **What fades out loses its pictures and drawn lines at once;** its boxes and words fade as they should.
 - **Letters of scripts that join** (Arabic, the Indic ones) stand apart when they come from a fallback font, and
@@ -37,6 +38,8 @@ What is missing or different and known to be, for the whole app. A feature's own
 - Everything that needs a hand at the Mac is untried: dragging the title bar, the Dock, full screen, input
   methods, VoiceOver. The list is in [inventory/macos.md](inventory/macos.md).
 - **An answer over https that ends with the connection** and is cut off reads as whole. The gateway sends none.
+- **Not there yet of the feel:** frosted panes (menus and dialogs are frosted), the soft ends of lists, the soft ground
+  under the garden's names, dropped files and a pinch. What each needs is in the header of its patch.
 - **Signed ad hoc**, so macOS asks again after every build before the app reads a token from the Keychain.
 - **The see-through window** was never seen over a real desktop. Cards, rows and menus let the desktop through;
   smaller plates (buttons, fields, chips) are solid where the Rune app's are washes.

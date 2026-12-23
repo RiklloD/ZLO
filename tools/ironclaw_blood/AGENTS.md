@@ -334,6 +334,14 @@ when you have driven it live against an isolated backend. Say what does not matc
   goes before the closure, or the call cannot end in a block.
 - `c_flags` of a package may point into `/usr/include` only. Whether an optional C library was really compiled in
   shows in `strings build/zlo`, not in the build's output.
+- An overlay that blocks input (`overlay`, `blocks_input`) keeps the keys from everything under it, `on_input` areas
+  too: a surface over the whole window binds its own with `v.key` inside itself.
+- What the app makes of a layout (`settle`) is seen one frame late. Whatever depends on how a list fits its window,
+  like the soft foot of one that follows its end, must not show that frame.
+- A wake asked for in `settle` or `paint` needs a reason that ends: on Wayland every frame that was shown is a turn
+  of its own, so one that is asked for on each turn never stops. Measure the rest on Wayland, with the window in
+  front and in the first half minute after a touch (then `zlo.quiet` hides it); under Xvfb the window has no
+  keyboard and nothing moves at all.
 - A program copied out of `build/` finds no fonts and no shaders, and draws without them silently: set `ZLO_ASSETS`.
 - Look things up offline: `blood map --sig 'std.text.*'`, `blood show --docs NAME`,
   `blood guide list`. Blood's own source, tests and packages at the pinned

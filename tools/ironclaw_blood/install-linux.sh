@@ -12,7 +12,8 @@
 #   ./install-linux.sh --remove           take away exactly what it installed, and its "Open at login"
 #
 # Needs: ./bootstrap.sh --install once (Blood, clang, lld and wgpu-native), and
-# the headers of wayland-client, xkbcommon, xcb, fontconfig, freetype, harfbuzz.
+# the headers of wayland-client, xkbcommon, xcb, fontconfig, freetype, harfbuzz
+# and D-Bus (without D-Bus it builds too, but input methods do not work on X11).
 set -euo pipefail
 cd "$(dirname "$0")"
 
