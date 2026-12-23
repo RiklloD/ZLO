@@ -27,6 +27,13 @@ test "search finds a page by a setting on it" {
     }
 }
 
+test "search leads to no setting that only Classic has" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.state()
+        for name in ["Check spelling", "Thread details card", "Titlebar details", "New threads in their own worktree"] { assert search(s, name).is_empty() }
+    }
+}
+
 test "appearance rows are searchable" {
     provide { std.sys.Random.Fixed } {
         let s = zlo.testing.state()

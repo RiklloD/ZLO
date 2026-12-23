@@ -40,9 +40,11 @@ pub fn button(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, b: Press, move
     let base = ui.Style { radius, corners: .Squircle, border_w: 1.0 }
     let whole = if b.loading { ui.Style { bg: .Some(p.layer(2)), border_w: zlo.kit.RING_W, border: .Some(zlo.kit.tint(on, p.text, 0.08)), ..base } } else {
         match b.look {
-            .Primary => ui.Style { bg: .Some(p.text), hover_bg: .Some(zlo.kit.tint(p.text, p.bg, 0.12)), pressed_bg: .Some(zlo.kit.tint(p.text, p.bg, 0.2)), border_w: 0.0, ..base }
+            .Primary => ui.Style {
+                gradient: zlo.kit.sheen(p), hover_wash: if p.light { .Some(p.bg.with_alpha(0.12)) } else { .None }, pressed_wash: if p.light { .Some(p.bg.with_alpha(0.2)) } else { .None }
+                bg: .Some(p.text), hover_bg: .Some(zlo.kit.tint(p.text, p.bg, 0.12)), pressed_bg: .Some(zlo.kit.tint(p.text, p.bg, 0.2)), border_w: 0.0, ..base }
             .Secondary | .Danger => {
-                let rest = p.layer(1)
+                let rest = p.plate()
                 ui.Style { bg: .Some(rest), hover_bg: .Some(p.hover.on(rest)), pressed_bg: .Some(p.active.on(rest)), border_w: zlo.kit.RING_W, border: .Some(zlo.kit.ring(p, on)), border_out: true
                     shadow_blur: 1.5, shadow_dy: 1.0, shadow_alpha: if p.light { 0.12 } else { 0.30 }, ..base }
             }

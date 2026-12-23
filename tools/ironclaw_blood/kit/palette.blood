@@ -224,6 +224,10 @@ pub fn Palette.layer(p: Palette, n: u64) -> ui.Color {
     p.step(if p.light { light[ix] } else { dark[ix] })
 }
 
+/// The plate of a raised button. A night theme's wells are its own warm card; its buttons keep the step
+/// the kit derives from the theme's colours, as in the Rune app.
+pub fn Palette.plate(p: Palette) -> ui.Color { p.step(if p.light { 0.02 } else { 0.04 }) }
+
 /// The edge of fields and wells.
 pub fn Palette.edge(p: Palette) -> ui.Color { p.step(0.12) }
 

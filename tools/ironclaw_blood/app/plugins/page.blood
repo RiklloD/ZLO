@@ -52,7 +52,7 @@ pub fn consent(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let p = l.p
     let on = zlo.kit.dialog_fill(p)
     zlo.kit.dialog(mut v, l, "plugin-consent", 440.0, .Plugins(.Detail(.CloseConsent))) { mut v =>
-        v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { bottom: 8.0 } }) { mut v =>
             v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
                 zlo.kit.para(mut v, l, "t", if x.tampered { "${x.name} changed" } else { "Allow ${x.name}?" }, l.sm().sized(15.0).medium())
                 zlo.kit.para(mut v, l, "d", if x.tampered { "It changed after you allowed it. This is what it asks for now:" } else { "Before it runs, ${x.name} asks to:" }, l.sm().sized(13.0).tint(p.muted))

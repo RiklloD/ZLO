@@ -37,7 +37,7 @@ pub fn groups() -> Vec<Group> {
             Entry { page: .Profiles, icon: zlo.kit.glyphs.USER.clone(), label: "Profiles"
                 finds: ["New profile", "SOUL.md", "Copy SOUL.md from another profile", "Display name", "Profile section", "Default model", "Working folder", "Profile approvals", "Supermemory container", "Profile tools", "Profile skills", "Profile MCP servers", "Import from Hermes"] },
             Entry { page: .Threads, icon: zlo.kit.glyphs.MESSAGES_SQUARE.clone(), label: "Threads"
-                finds: ["Follow-ups", "Steer or queue", "Signal Matrix model picker", "Model picker", "Thread details card", "Titlebar details", "Check spelling", "Mission Control", "Settle read work after", "Park idle work after", "Worktrees", "New threads in their own worktree", "Clean up worktrees", "Compact idle Claude threads", "Import terminal sessions", "Keep imports up to date", "Import now", "Rescan for new terminal sessions", "Claude Code sessions", "Codex sessions"] },
+                finds: ["Follow-ups", "Steer or queue", "Signal Matrix model picker", "Model picker", "Mission Control", "Settle read work after", "Park idle work after", "Worktrees", "Clean up worktrees", "Compact idle Claude threads", "Import terminal sessions", "Keep imports up to date", "Import now", "Rescan for new terminal sessions", "Claude Code sessions", "Codex sessions"] },
             Entry { page: .Memory, icon: zlo.kit.glyphs.FILE_TEXT.clone(), label: "Memory"
                 finds: ["Local memory", "MEMORY.md", "USER.md", "Daily log", "Knowledge wiki", "Supermemory", "Search memory", "Forget a memory"] },
         ] },

@@ -1,0 +1,12 @@
+namespace zlo.kit.prose_tests
+
+fn span(text: str) -> zlo.kit.Span { zlo.kit.Span { text: text.clone(), pt: 14.0, ink: zlo.kit.BLACK } }
+fn laid(lines: u32) -> zlo.kit.Laid { zlo.kit.Laid { lines, line_h: 22.0 } }
+
+test "words wrap only where a line had to be turned" {
+    assert !laid(1).wraps([span("one line")])
+    assert laid(2).wraps([span("one line that is too long")])
+    // Breaks the person typed turn nothing; a message of short lines stays as wide as its words.
+    assert !laid(3).wraps([span("a\nb"), span("\nc")])
+    assert laid(4).wraps([span("a\nb"), span("\nc")])
+}
