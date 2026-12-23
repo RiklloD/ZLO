@@ -1,10 +1,9 @@
 # ZLO desktop in Blood
 
-This folder is ZLO's native desktop app written in Blood. It is a second
-implementation of the Rune app in `../ironclaw_rune`, which stays in place as
-the reference: behaviour, wording and look come from there. When the two
-differ, the Rune app is right unless `docs/internal/blood-desktop/known-gaps.md`
-says otherwise.
+This folder is ZLO's native desktop app written in Blood. The Rune app it took
+over from lies in `../../archive/ironclaw_rune` and stays the reference:
+behaviour, wording and look come from there. When the two differ, the Rune app
+is right unless `docs/internal/blood-desktop/known-gaps.md` says otherwise.
 
 ## What this app is
 
@@ -365,7 +364,7 @@ Never test against the person's own ZLO (`~/.zlo`, port 3000). An isolated one
 with a scripted model runs with the helpers in `~/.cache/zlo-ref/tools`
 on the machine this was built on (`refback start 3`, `N=3 api GET /inbox`; use a number of
 your own, and `refback stop 3` when done; 2 to 13 are taken), or with
-`../ironclaw_rune/dev/second-backend.sh` anywhere:
+`../../archive/ironclaw_rune/dev/second-backend.sh` anywhere:
 
 ```sh
 ZLO_HOME=~/.cache/zlo-ref/home0 ./build/zlo-probe 'do: shell {"command":"echo hi"} ;; say done'

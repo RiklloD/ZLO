@@ -1,19 +1,23 @@
 #!/bin/bash
 # dev/mac-backend start|stop|status [N]: isolated backend N for dev/live on macOS, on port 3320 + N, with
-# its data in ~/.cache/zlo-blood-mac/ref/homeN. It runs a copy of the engine in $ZLO_ENGINE (by default
-# the installed app's zlo-backend; the installed one itself is left alone) through the Rune app's
-# dev/second-backend.sh, which gives it a home and a key file of its own.
+# its data in ~/.cache/zlo-blood-mac/ref/homeN. It runs a copy of the engine in $ZLO_ENGINE (by default the
+# one in build/ZLO.app, else the installed app's, which itself is left alone) through the archived Rune
+# app's dev/second-backend.sh, which gives it a home and a key file of its own.
 set -eu; cd "$(dirname "$0")/.."
 what=${1:-status}; n=${2:-0}; ref=${ZLO_REF:-$HOME/.cache/zlo-blood-mac/ref}
-engine=${ZLO_ENGINE:-$HOME/Applications/ZLO.app/Contents/MacOS/zlo-backend}
+engine=${ZLO_ENGINE:-build/ZLO.app/Contents/MacOS/zlo-backend}
+[ -x "$engine" ] || engine=$HOME/Applications/ZLO.app/Contents/MacOS/zlo-backend
 export CARGO_TARGET_DIR="$ref/engine" ZLO_SECOND_HOME="$ref/home$n"
-if [ "$what" = start ] && [ ! -x "$ref/engine/debug/zlo" ]; then
+# Another engine than the last one is copied anew: a check against an old one says nothing about this build.
+said=$(shasum -a 256 "$engine" 2>/dev/null || true)
+if [ "$what" = start ] && { [ ! -x "$ref/engine/debug/zlo" ] || [ "$said" != "$(cat "$ref/engine/from" 2>/dev/null)" ]; }; then
   [ -x "$engine" ] || { echo "no engine at $engine; set ZLO_ENGINE" >&2; exit 1; }
   mkdir -p "$ref/engine/debug"
   cp "$engine" "$ref/engine/debug/zlo.new"
   # Under a name of its own, so the Keychain knows it as nobody.
   codesign --force --sign - --identifier zlo-blood-test-backend "$ref/engine/debug/zlo.new" 2>/dev/null
   mv "$ref/engine/debug/zlo.new" "$ref/engine/debug/zlo"
+  printf '%s\n' "$said" > "$ref/engine/from"
 fi
 [ "$what" = start ] && set -- --port $((3320 + n)) || set --
-exec sh ../ironclaw_rune/dev/second-backend.sh "$what" "$@"
+exec sh ../../archive/ironclaw_rune/dev/second-backend.sh "$what" "$@"
