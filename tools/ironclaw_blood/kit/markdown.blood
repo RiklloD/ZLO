@@ -240,8 +240,8 @@ priv fn marker<M>(mut v: ui.View<M>, l: Look, key: str, m: Marker, w: f32, line_
             .None => {}
             .Bullet => {
                 let st = v.style(ui.Style { bg: .Some(p.muted), corners: .Circle })
-                v.rect("dot", ui.Box { style: st, w: .Fixed { pt: 4.0 }, h: .Fixed { pt: 4.0 } })
-                gap_w(mut v, "in", 4.0)
+                v.rect("dot", ui.Box { style: st, w: .Fixed { pt: 3.6 }, h: .Fixed { pt: 3.6 } })
+                gap_w(mut v, "in", 6.2)
             }
             .Number { n } => line(mut v, l, "n", "$n.", Type { pt: k.pt, ink: p.muted })
             .Task { done } => {
