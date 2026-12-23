@@ -46,7 +46,7 @@ pixels a point against the Rune app `7c5f9287b` (`--at 3`, nobody's preferences)
 What is left of real differences is small and comes from code both systems share: corners a little tighter than the Rune app's,
 plates on glass mixed for its mean colour (a few steps of 255), things at a fraction of their strength a little brighter (the
 window blends in linear light), the marks of profiles lit from above instead of from the side, a table two points lower under its
-heading, the five glyphs of the left column a point further apart.
+heading. (The five glyphs of the left column, a point too far apart on that day, stand right since.)
 
 Hairlines of buttons, segments, fields, selects, tables, blocks of code, dialogs and notices are one pixel on a Retina screen, as in
 the Rune app. The garden stands on the same pixels; the four points it was short of at the foot came from comparing with the Rune

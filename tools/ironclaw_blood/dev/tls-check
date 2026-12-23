@@ -180,7 +180,7 @@ def stress():
                                             "-o", out, *(mac if MAC else ["-lpthread"])])
         if any(b.wait() for b in builds.values()):
             sys.exit("the shim does not compile")
-        runs = [(out.name, subprocess.Popen([out, str(port)], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)) for out in builds]
+        runs = [(out.name, subprocess.Popen([out, str(port), *(["settle"] if out.name == "thread" else [])], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)) for out in builds]
         bad = 0
         for name, p in runs:
             said = p.communicate(timeout=60)[0].strip()

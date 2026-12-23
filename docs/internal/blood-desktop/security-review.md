@@ -45,7 +45,15 @@ type system is no argument here, only the behaviour that was tested is.
 `tls/tls_shim.c` and the patches to Blood's window host are C and run with the app's rights. The shim keeps
 its connections in a fixed table with generations, so a stale handle finds nothing. `dev/tls-check --stress` runs it
 under clang's address and thread checkers: 24 threads, 960 connections, some cut off by the other side, some
-closed while being read (2026-12-22 on Linux, 2026-12-23 on macOS: no error, no race, no wrong byte).
+used and closed by a second thread meanwhile (2026-12-23 on Linux: no error, no race, no wrong byte; on macOS the same
+day, before the second thread also read and wrote).
+
+On Linux the thread checker used to report, in about one run of eight, a read inside OpenSSL 4 (`ossl_ht_get`, the table
+of algorithm names). It is a false alarm: that table is read without a lock on purpose, its entries are published with
+release and read with acquire, and the checker cannot see that in a library not built for it. The certificate store
+uses another setup of the same table, under a lock. Nothing is hushed: the test lets OpenSSL fill its table before
+the threads start. With that 120 runs were clean, and three mistakes planted in a copy of the shim (a start not made once,
+the table without its lock, two threads let into one connection) were each reported.
 
 An authority to trust besides the system's exists only in the command-line probe, for `dev/tls-check`: on macOS
 `probe/anchor.c` overrides a weak function that answers "none" in the app.

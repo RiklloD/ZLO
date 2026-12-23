@@ -149,7 +149,7 @@ pub fn para<M>(mut v: ui.View<M>, l: Look, key: str, text: str, t: Type) {
 pub fn icon<M>(mut v: ui.View<M>, key: str, glyph: str, size: f32, ink: ui.Color, hover: Option<ui.Color> = .None) {
     let st = v.style(ui.Style {
         font: ui.Font.aligned(size, ICONS, .Center), color: .Some(ink), hover_color: hover, pressed_color: hover
-        inherit_hover: hover is .Some(_), skip_text_measure: true
+        inherit_hover: hover is .Some(_), skip_text_measure: true, sign: true
     })
     v.text_box(key, glyph, .Fixed { pt: size }, .Fixed { pt: size }, st)
     v.decorative()

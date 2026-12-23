@@ -4,7 +4,7 @@ Layout counts in points and keeps halves (a 14 point line is 17.5 tall); a hairl
 two grey ones. After each pass over the tree the runner's scale (`Tracks.px`) puts every edge of a resting box, and
 of its clip, on the nearest device pixel, at least one across, as browsers and the Rune app do. A node that a track
 moves, or that lies in one that moves, stays between pixels (`Style.adrift`), so motion is as smooth as before. A
-line of text keeps its exact place: the host finds its row of pixels from that, as Rune does.
+line of text keeps its exact place: the host finds its row of pixels from that, as Rune does. An icon is text too, but stands as a box does (`Style.sign`).
 Shared Blood code: macOS has it too, where half points are whole pixels already.
 
 diff --git a/pkg/ui/app/runner.blood b/pkg/ui/app/runner.blood
@@ -47,7 +47,7 @@ diff --git a/pkg/ui/routing/projection.blood b/pkg/ui/routing/projection.blood
 +    for i in 0u64..n {
 +        if shown.style[i].adrift { continue }
 +        // A line of text finds its own row of pixels from the exact place.
-+        if !(shown.kind[i] is .Text) { shown.presented[i] = on_pixels(shown.presented[i], px) }
++        if !(shown.kind[i] is .Text) || shown.style[i].sign { shown.presented[i] = on_pixels(shown.presented[i], px) }
 +        if !is_no_clip(shown.clip[i]) && shown.clip[i].w > 0.0 && shown.clip[i].h > 0.0 { shown.clip[i] = on_pixels(shown.clip[i], px) }
 +    }
 +}
@@ -89,10 +89,12 @@ diff --git a/pkg/ui/slab/motion.blood b/pkg/ui/slab/motion.blood
 diff --git a/pkg/ui/slab/slab.blood b/pkg/ui/slab/slab.blood
 --- a/pkg/ui/slab/slab.blood
 +++ b/pkg/ui/slab/slab.blood
-@@ -426,6 +426,8 @@
+@@ -426,6 +426,10 @@
      fade_exit: bool = false
      /// Place direct children at their new positions on the same frame and skip child exit ghosts.
      snap_children: bool = false
++    /// Text that is a sign and not words: at rest it stands on whole device pixels, as a box does.
++    sign: bool = false
 +    /// Set by the engine: a track moves this node, or one it is in, so it is drawn between pixels.
 +    adrift: bool = false
      /// How large the node and all that is in it is drawn while the pointer holds it down and is
