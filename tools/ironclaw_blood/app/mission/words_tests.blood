@@ -1,0 +1,81 @@
+/// How work is said in one line, and what a result's words are taken from: the tests of `words.rs`.
+namespace zlo.mission.words
+
+const RESULT: str = "## Zurich flats\n\nThe search ran against **six** portals.\n\n| Listing | Rent |\n|---|---|\n| Wiedikon | 3,480 |\n\n- Two were `new`"
+
+test "how long ago leaves room for the name" {
+    assert since(0, 0) == "now"
+    assert since(0, 14 * 60_000) == "14 min"
+    assert since(0, 65 * 60_000) == "1 h"
+    assert since(0, 300 * 60_000) == "5 h"
+    assert since(0, 3 * 24 * 3_600_000) == span(0, 3 * 24 * 3_600_000)
+    // A clock that runs ahead.
+    assert since(60_000, 0) == "now"
+}
+
+test "a result is said in one plain line" {
+    assert brief(RESULT) == "The search ran against six portals."
+    assert brief("FEDORA_LIVE_OK\n\n(Ran on fedora.)") == "FEDORA_LIVE_OK"
+    assert brief("# Only a heading") == "Only a heading"
+    assert brief("| a | b |\n|---|---|") == ""
+    assert !brief(RESULT).contains("\n")
+}
+
+test "a link is said by its words or its site and a file by its name" {
+    assert brief("Merged as [PR 41](https://github.com/x/y/pull/41), see [a](b) too.") == "Merged as PR 41, see a too."
+    assert brief("The preview is up at https://www.techclub.dev/preview?x=1.") == "The preview is up at techclub.dev."
+    assert brief("It is in `/home/me/work/site/notes.md`, and in ~/notes.") == "It is in notes.md, and in ~/notes."
+    assert brief("In `/workspace/Garden report.md` and `~/My talks/May.pdf`.") == "In Garden report.md and May.pdf."
+    assert brief("Saved to /workspace/plan.md and /project/src/a.rs, `a/b` and /me/project/b stay.") == "Saved to plan.md and src/a.rs, a/b and b stay."
+    assert brief("The path `[REDACTED_HOST_PATH]` is a folder.") == "The path … is a folder."
+    assert brief("Take a[0] and [x] ![shot](/a/b.png)") == "Take a[0] and [x]"
+    assert brief("Half a [link](https://a.b") == "Half a [link](https://a.b"
+    assert brief("Either/or, 3 / 4 / 5 / 6") == "Either/or, 3 / 4 / 5 / 6"
+}
+
+test "a heading run into a line ends it" {
+    let flat = "The run worked. ## New finds **Two people, whole 3 to 3."
+    assert gist(flat) == "The run worked."
+    assert told(flat) == ("The run worked.", .None)
+    assert brief("Issue #12 is closed, C # too") == "Issue #12 is closed, C # too"
+    assert brief("## Only a heading") == "Only a heading"
+    assert brief("  # Indented") == "Indented"
+    assert brief("Fixed é #é and #7") == "Fixed é #é and #7"
+}
+
+test "a long line ends at a word with an ellipsis" {
+    let long = ""
+    for _ in 0u64..80 { long.push("word ") }
+    let said = brief(long)
+    assert zlo.client.words.char_count(said) <= BRIEF_MAX + 1
+    assert said.ends_with("word…")
+}
+
+test "what is too long ends with its last whole sentence" {
+    let said = "The most recent thing to finish is the **Zurich flats run for 21.12.2026**, in the Default profile. It found 179 new listings, and 12 of them start in February."
+    assert brief(said) == "The most recent thing to finish is the Zurich flats run for 21.12.2026, in the Default profile."
+    // An abbreviation is no end, and three words are not worth stopping at.
+    let one = "It ran. Then "
+    for _ in 0u64..20 { one.push("e.g. more ") }
+    assert brief(one).ends_with("…")
+}
+
+test "a result is told as a sentence and the rest" {
+    assert told(RESULT) == ("The search ran against six portals.", .Some("Two were new"))
+    assert told("The run of 21.12. found 179 listings. 12 start in May. All good.") == ("The run of 21.12. found 179 listings. 12 start in May.", .Some("All good."))
+    assert told("One thing.") == ("One thing.", .None)
+    assert told("") == ("", .None)
+}
+
+test "the gist runs what is stated together and skips tables" { assert gist(RESULT) == "The search ran against six portals. Two were new" }
+
+test "a result written as markdown is said in plain words" {
+    let map = zlo.scenes.dense.map()
+    let st = zlo.mission.model.Store {}
+    st.replace(map.clone())
+    let .Some(found) = st.task("d-f1") else { assert false; return }
+    assert found.state is .Known(.NewResult)
+    let line = task_line(map, found, zlo.scenes.data.NOW) ?? ""
+    assert line.contains("The Zurich flat search")
+    assert !line.contains("\n") && !line.contains("|") && !line.contains("#") && !line.contains("*")
+}

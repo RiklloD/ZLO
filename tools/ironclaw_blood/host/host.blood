@@ -95,3 +95,21 @@ pub extern service LinuxWindow {
     /// To the front; `token` is the desktop's leave, which Wayland insists on.
     fn activate(host: u64, token: [u8]) -> u64 = "blood_linux_activate";
 }
+
+/// Pictures the window's host paints with a fragment shader of ZLO's own (`patches/0003-ui-shader-element.patch`;
+/// `pkg/ui/ui_shader.h` there says what each call does and what a host needs to have them). A host without
+/// them answers 0.
+pub extern service Shader {
+    fn compile(host: u64, slot: u64, src: [u8]) -> u64 = "blood_ui_shader_compile";
+    fn state(host: u64, slot: u64) -> u64 = "blood_ui_shader_state";
+    fn paint(host: u64, slot: u64, image: u64, w: u64, h: u64, block: [f32], data: [u8], data_w: u64, data_h: u64) -> u64 = "blood_ui_shader_paint";
+    fn shown(host: u64) -> u64 = "blood_ui_window_shown";
+}
+
+/// What has become of a shader.
+@derive(Copy, Eq, Show)
+pub enum ShaderState { None, Compiling, Ready, Refused }
+
+pub fn shader_state(host: u64, slot: u64) -> ShaderState needs { Shader } {
+    match Shader.state(host, slot) { 1 => .Compiling, 2 => .Ready, 3 => .Refused, _ => .None }
+}

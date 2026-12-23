@@ -1,0 +1,109 @@
+/// The store's rules, with no page round it: what may settle, what stacks, when Nova speaks up, and which hints
+/// need a new map. `tests/rules.rs` of the Rune app.
+namespace zlo.mission.model
+
+const NOW: i64 = zlo.scenes.data.NOW
+
+fn holding(move map: zlo.client.mission.MissionMap) -> Store { let st = Store {}; st.replace(move map); st }
+
+fn gate(source: str, root: str, tool: Option<str>) -> zlo.client.mission.AttentionItem {
+    zlo.client.mission.AttentionItem {
+        kind: .Known(.CliApproval), source_ref: source.clone(), thread_id: "mob-push", root_thread_id: root.clone(), profile_id: "mobile"
+        project_title: "Android 0.7 release", tool_name: tool.clone(), question: "Run git push --force", raised_at: NOW
+    }
+}
+
+test "only the same gate on the same tool in one project stacks" {
+    let items: Vec<zlo.client.mission.AttentionItem> = [gate("a1", "p1", .Some("shell")), gate("a2", "p1", .Some("shell")), gate("a3", "p2", .Some("shell")), gate("a4", "p1", .Some("write_file")), gate("a5", "p1", .Some("shell")), gate("a6", "p1", .None)]
+    let day = zlo.scenes.data.day()
+    items.append_move(move day.attention)
+    let sizes: Vec<Vec<u64>> = [x.items.clone() for x in stacks(items)]
+    // Another project, another tool, an unnamed tool and questions stand alone.
+    assert sizes == [[0, 1, 4], [2], [3], [5], [6], [7]]
+}
+
+test "what is left unseen escalates once and what was seen never does" {
+    let one = gate("a1", "p1", .Some("shell"))
+    let ask = zlo.scenes.data.day().attention[0].clone()
+    assert nudge_at(one, .Here) == .Some(NOW + 2 * 60_000)
+    assert nudge_at(ask, .Here) == .Some(ask.raised_at + 10 * 60_000)
+    assert nudge_at(one, .Quiet) is .None
+    assert nudge_at(one, .Away) == .Some(NOW)
+
+    let map = zlo.client.mission.MissionMap { revision: 1, attention: [one] }
+    let st = holding(map.clone())
+    // Too early.
+    assert st.escalate(NOW + 60_000, .Here).is_empty()
+    assert st.next_escalation(.Here) == .Some(NOW + 120_000)
+    assert st.escalate(NOW + 120_000, .Here).len() == 1
+    // Once only, and nothing left to wake for.
+    assert st.escalate(NOW + 180_000, .Here).is_empty()
+    assert st.next_escalation(.Here) is .None
+
+    let seen = holding(move map)
+    assert seen.mark_seen("a1", NOW + 1_000) is .Some(_)
+    assert seen.escalate(NOW + 600_000, .Here).is_empty()
+    assert seen.next_escalation(.Here) is .None
+}
+
+fn settled_of(st: Store, id: str) -> u64 { if st.profile(id) is .Some(f) { f.settled_count } else { 0 } }
+
+test "work settles only once it is read and finished and can come back" {
+    let st = holding(zlo.scenes.data.day())
+    // Its outcome is unread.
+    assert !st.can_settle("thesis-ch3")
+    assert st.settle("thesis-ch3", NOW) is .None
+    // A task is still open.
+    assert !st.can_settle("zlo-start")
+
+    let .Some(read) = st.mark_read("thesis-ch3", NOW) else { assert false; return }
+    assert read.thread_id == "thesis-ch3"
+    // Already read.
+    assert st.mark_read("thesis-ch3", NOW) is .None
+    let .Some(p) = st.project("thesis-ch3") else { assert false; return }
+    let (state, open) = (project_state(p), p.tasks.any({ t => !(task_state(t) is .Done) }))
+    assert state is .CompleteRead
+    assert !open
+
+    let before = settled_of(st, "thesis")
+    let .Some(request) = st.settle("thesis-ch3", NOW) else { assert false; return }
+    let parts = request.thread_ids.len()
+    // The lead and its three tasks.
+    assert request.settle && parts == 4
+    assert st.project("thesis-ch3") is .None
+    assert settled_of(st, "thesis") == before + 1
+
+    let undo = st.undo_settle()
+    let ways: Vec<bool> = [r.settle for r in undo]
+    assert ways == [false]
+    // It is back.
+    assert st.project("thesis-ch3") is .Some(_)
+    assert settled_of(st, "thesis") == before
+    assert st.undo_settle().is_empty()
+}
+
+fn verb(revision: u64, seq: u64, text: str) -> zlo.client.mission.MissionHintEvent {
+    zlo.client.mission.MissionHintEvent {
+        revision, kind: .Known(.Activity), thread_ids: ["zlo-layout"]
+        live_verb: .Some(zlo.client.mission.MissionLiveVerb { thread_id: "zlo-layout", verb: text.clone(), activity_seq: seq })
+    }
+}
+fn doing(st: Store) -> str { if st.task("zlo-layout") is .Some(t) { t.live_verb.clone() ?? "" } else { "" } }
+
+test "a verb lands in place and everything else asks for the map" {
+    let st = holding(zlo.scenes.data.day())
+    assert !st.apply_hint(verb(2, 5, "Editing layout.rs"))
+    assert doing(st) == "Editing layout.rs"
+    // An older verb that arrives late does not overwrite a newer one.
+    let _ = st.apply_hint(verb(3, 4, "Reading layout.rs"))
+    assert doing(st) == "Editing layout.rs"
+    // A gap.
+    assert st.apply_hint(verb(9, 6, "Testing"))
+    assert st.apply_hint(zlo.client.mission.MissionHintEvent { revision: 4, kind: .Known(.Structure) })
+    assert st.apply_hint(zlo.client.mission.MissionHintEvent { revision: 4, kind: .Known(.Attention) })
+    assert st.apply_hint(zlo.client.mission.MissionHintEvent { revision: 4, kind: .Known(.Outcome) })
+    // A gateway that restarted counts from the start: its map is the news.
+    st.map.revision = 5
+    st.replace(zlo.client.mission.MissionMap { revision: 1 })
+    assert st.map.profiles.is_empty()
+}

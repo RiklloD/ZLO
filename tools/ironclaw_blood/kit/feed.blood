@@ -9,6 +9,8 @@ pub struct Feed {
     pub stick: bool = true
     /// The rows on screen have been measured since the keys last changed.
     pub settled: bool = false
+    /// What a row is taken to be tall until it is measured.
+    pub guess: f32 = GUESS
     priv list: ui.VList
     priv known: Map<str, f32> = Map.new()
     priv view: f32 = 600.0
@@ -17,7 +19,6 @@ pub struct Feed {
 pub fn Feed.new() -> Feed { Feed { list: ui.VList.from(12, 4, [], [], 600.0, OVER) } }
 
 priv const OVER: f32 = 500.0
-/// What a row is taken to be tall until it is measured.
 priv const GUESS: f32 = 60.0
 
 /// Takes the rows as they are now. Cheap when nothing moved.
@@ -32,7 +33,7 @@ pub fn Feed.sync(mut f: Feed, keys: [str]) {
     let heights: Vec<i64> = []
     let heads: Vec<bool> = []
     for k in keys {
-        heights.push(ui.engine.height_units(f.known.lookup(k) ?? GUESS))
+        heights.push(ui.engine.height_units(f.known.lookup(k) ?? f.guess))
         heads.push(false)
     }
     let l = ui.VList.from(keys.len() + 8, 4, heights, heads, f.view, OVER)
@@ -45,6 +46,12 @@ pub fn Feed.sync(mut f: Feed, keys: [str]) {
     f.settled = false
     if f.stick { f.to_end() }
 }
+
+/// Sets a row's height before it was ever drawn, for lists that know some of their heights.
+pub fn Feed.expect(mut f: Feed, key: str, h: f32) { if !f.known.contains(key) { f.known.insert(key.clone(), h) } }
+
+/// The row at the top of the window, and how far it is scrolled past it.
+pub fn Feed.top(f: Feed) -> (u64, f32) { (f.list.anchor.row, ui.engine.points(f.list.anchor.within)) }
 
 pub fn Feed.to_end(mut f: Feed) {
     f.stick = true
@@ -61,6 +68,9 @@ pub fn Feed.scroll(mut f: Feed, dy: f32) {
     f.stick = f.is_at_end()
 }
 
+/// Points all rows take together, as far as they were measured.
+pub fn Feed.total(f: Feed) -> f32 { ui.engine.points(f.list.rows.total()) }
+
 /// Puts row `key` at the top of the window.
 pub fn Feed.show(mut f: Feed, key: str) {
     for i in 0..f.keys.len() {
@@ -71,6 +81,11 @@ pub fn Feed.show(mut f: Feed, key: str) {
             return
         }
     }
+}
+
+pub fn Feed.to_start(mut f: Feed) {
+    f.stick = false
+    let _ = f.list.scroll_to(0)
 }
 
 /// The window's height, and how many points of the list lie below it.

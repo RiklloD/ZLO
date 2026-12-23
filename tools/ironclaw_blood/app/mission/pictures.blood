@@ -1,0 +1,309 @@
+/// The picture an agent made, where its result is told: a chart or a poster is taken in at a
+/// glance, sooner than any words about it. Read once it is about to be shown, from this
+/// computer's disk or from the one it is on. A press looks at it at its full size, over the
+/// window; the others that came with it are an arrow away.
+namespace zlo.mission.pictures
+
+/// The longest side a small one is decoded for, in pixels: one this large may be larger on disk.
+priv const READ_AT: u64 = 960
+/// The same for the one that is looked at.
+priv const WHOLE: u64 = 4096
+/// How many are kept.
+priv const KEPT: u64 = 16
+/// What is too narrow or too long to be taken in small stays a name.
+priv const NARROWEST: f32 = 0.4
+priv const WIDEST: f32 = 3.6
+/// The most of a name beside the bar.
+priv const NAME_W: f32 = 300.0
+
+/// Pictures that came together, and which of them is looked at.
+pub struct Look {
+    /// The thread that made them.
+    pub thread: str
+    pub files: Vec<zlo.client.mission.MadeFile>
+    pub at: u64
+    /// Why there is nothing to show.
+    failed: str = ""
+    /// How large it is drawn, 1 for its own size; none to fit the window.
+    zoom: Option<f32> = .None
+    /// How far it was dragged from the middle, and where a drag began.
+    moved_x: f32 = 0.0
+    moved_y: f32 = 0.0
+    from: Option<(f32, f32)> = .None
+}
+
+pub struct Part {
+    /// The small ones asked for, by key, the oldest first.
+    kept: Vec<str> = []
+    pub open: Option<Look> = .None
+}
+
+pub enum Msg {
+    Close
+    /// To the one before or after.
+    Turn { forward: bool }
+    /// Out to the app the person has for pictures.
+    InApp
+    /// Larger or smaller by a step, or fitted again.
+    Zoom { larger: bool }
+    Fit
+    /// A double click: its own size, and back.
+    Whole
+    Drag { x: f32, y: f32 }
+    Drop
+}
+
+priv fn msg(move m: Msg) -> zlo.Msg { .Mission(.Pictures(move m)) }
+
+fn key_of(thread: str, file: zlo.client.mission.MadeFile) -> str { "made:$thread\n${file.path}" }
+priv fn whole_key(thread: str, file: zlo.client.mission.MadeFile) -> str { "whole:$thread\n${file.path}" }
+
+/// Whether ZLO can show a file of this name.
+pub fn shows(name: str) -> bool { zlo.mission.made.kind_of(name) is "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" }
+
+/// The first picture among what a thread made.
+priv fn first(made: [zlo.client.mission.MadeFile]) -> Option<u64> { made.find_index({ f => zlo.mission.made.kind_of(f.name) is "png" | "jpg" | "jpeg" | "webp" | "gif" }) }
+
+/// Reads what is about to be shown and was not read yet. Called after every turn; most of them
+/// find nothing to do.
+pub fn fetch(mut s: zlo.State) {
+    let due: Vec<zlo.mission.made.By> = []
+    for id in zlo.mission.round.ahead(s) { if zlo.mission.made.of(s, id) is .Some(by) { due.push(by) } }
+    if s.mission.sheet.open is .Some(x) { if zlo.mission.sheet.handed(s, x) is .Some(by) { due.push(by) } }
+    for by in due {
+        let .Some(i) = first(by.files) else { continue }
+        let key = key_of(by.thread, by.files[i])
+        if s.mission.pictures.kept.any({ k => k == key }) { continue }
+        s.mission.pictures.kept.push(key.clone())
+        while s.mission.pictures.kept.len() > KEPT {
+            let old = s.mission.pictures.kept.remove(0) catch { std.NotFound { .. } => return }
+            zlo.images.forget(mut s, old)
+        }
+        if zlo.mission.made.at(s, by.thread, by.files[i]) is .Some(path) { zlo.images.want(mut s, key, .File { path }, READ_AT) }
+        else { zlo.mission.made.fetch(mut s, by.thread, by.files[i], .Picture) }
+    }
+}
+
+/// One came from the computer it is on. When it did not, its name still stands there, and a press
+/// on it says why.
+pub fn fetched(mut s: zlo.State, thread: str, file: zlo.client.mission.MadeFile, got: Result<str, str>) {
+    let looked = if s.mission.pictures.open is .Some(x) { x.thread == thread && x.files[x.at].path == file.path } else { false }
+    match got {
+        .Ok(path) => {
+            if looked { zlo.images.want(mut s, whole_key(thread, file), .File { path: path.clone() }, WHOLE) }
+            zlo.images.want(mut s, key_of(thread, file), .File { path: path.clone() }, READ_AT)
+        }
+        .Err(why) => if looked { change(mut s) { mut x => x.failed = why.clone() } }
+    }
+}
+
+/// The picture among `made`, once it can be shown, and how large within `w` by `h`.
+priv fn seen(s: zlo.State, thread: str, made: [zlo.client.mission.MadeFile], w: f32, h: f32) -> Option<(ui.ImageId, u64, ui.Size)> {
+    let .Some(i) = first(made) else { return .None }
+    let .Some((id, pw, ph)) = zlo.images.get(s, key_of(thread, made[i])) else { return .None }
+    let (iw, ih) = (pw.to_f32(), ph.to_f32())
+    if iw < 1.0 || ih < 1.0 || iw / ih < NARROWEST || iw / ih > WIDEST { return .None }
+    let k = std.num.min<f32>(std.num.min<f32>(w / iw, h / ih), 1.0)
+    .Some((id, i, ui.Size { w: std.f32.round(iw * k), h: std.f32.round(ih * k) }))
+}
+
+/// How tall it stands within `w` by `h`; nothing while there is none.
+pub fn height(s: zlo.State, thread: str, made: [zlo.client.mission.MadeFile], w: f32, h: f32) -> f32 { if seen(s, thread, made, w, h) is .Some(x) { x.2.h } else { 0.0 } }
+
+/// The picture, which a press opens at its full size.
+pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, thread: str, made: [zlo.client.mission.MadeFile], w: f32, h: f32) {
+    let .Some((id, i, size)) = seen(s, thread, made, w, h) else { return }
+    let rim = zlo.mission.optics.wash_hover(s.l.p).on(s.l.p.bg)
+    v.stack(key, ui.Box.fixed(size.w, size.h)) { mut v =>
+        v.col("frame", ui.Box { style: v.style(ui.Style { border_w: 1.0, border: .Some(rim), radius: 10.0, clip_children: true }), w: .Fill, h: .Fill }) { mut v => v.image("picture", size, id) }
+        let clear = ui.Color.clear()
+        v.button_box("hit", "Open ${made[i].name}", .Fill, .Fill, v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), radius: 10.0, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() }), .Mission(.Made(.Open { thread: thread.clone(), file: made[i].clone() })))
+    }
+}
+
+/// For scenes: the picture `file` of `thread` is this drawing, `w` by `h` pixels.
+pub fn put(mut s: zlo.State, thread: str, file: zlo.client.mission.MadeFile, svg: str, w: u64, h: u64) {
+    let key = key_of(thread, file)
+    s.mission.pictures.kept.push(key.clone())
+    zlo.images.want(mut s, key, .Svg { text: svg.clone(), w, h }, READ_AT, true)
+}
+
+// ── one of them at its full size ─────────────────────────────────────────
+
+/// Changes the open one, if there is one.
+@inline
+priv fn change(mut s: zlo.State, f: |mut Look| -> ()) {
+    let taken = std.mem.replace(mut s.mission.pictures.open, .None)
+    if move taken is .Some(x) { f(mut x); s.mission.pictures.open = .Some(move x) }
+}
+
+/// Looks at `file`, a picture `thread` made; the others that came with it are an arrow away.
+pub fn look(mut s: zlo.State, thread: str, file: zlo.client.mission.MadeFile) {
+    zlo.mission.bar.rest(mut s)
+    s.mission.toast = .None
+    let files: Vec<zlo.client.mission.MadeFile> = if s.mission.store.task(thread) is .Some(t) { t.made.clone() } else if s.mission.store.project_of(thread) is .Some(p) { p.made.clone() } else { [] }
+    files.retain { f => shows(f.name) }
+    let at = files.find_index({ f => f.path == file.path }) ?? 0
+    // Work put away has only this one to show.
+    if files.is_empty() || files[at].path != file.path { files = [file.clone()]; at = 0 }
+    s.mission.pictures.open = .Some(Look { thread: thread.clone(), files, at })
+    read(mut s)
+}
+
+/// Reads all of the one that is looked at. The small one stands for it until then.
+priv fn read(mut s: zlo.State) {
+    let .Some(x) = s.mission.pictures.open else { return }
+    let (thread, file) = (x.thread.clone(), x.files[x.at].clone())
+    if zlo.mission.made.at(s, thread, file) is .Some(path) { zlo.images.want(mut s, whole_key(thread, file), .File { path }, WHOLE) }
+    else { zlo.mission.made.fetch(mut s, thread, file, .Picture) }
+}
+
+/// A picture lies over the window.
+pub fn looking(s: zlo.State) -> bool { s.mission.pictures.open is .Some(_) }
+
+/// Escape: a zoomed one fits again, then it goes. False when there was none.
+pub fn back(mut s: zlo.State) -> bool {
+    let .Some(x) = s.mission.pictures.open else { return false }
+    if x.zoom is .Some(_) { change(mut s) { mut x => { x.zoom = .None; x.moved_x = 0.0; x.moved_y = 0.0 } } } else { close(mut s) }
+    true
+}
+
+pub fn close(mut s: zlo.State) {
+    if s.mission.pictures.open is .Some(x) { for f in x.files.clone() { zlo.images.forget(mut s, whole_key(x.thread, f)) } }
+    s.mission.pictures.open = .None
+}
+
+/// To the one before or after. False when there is none that way.
+pub fn turn(mut s: zlo.State, forward: bool) -> bool {
+    let .Some(x) = s.mission.pictures.open else { return false }
+    if if forward { x.at + 1 >= x.files.len() } else { x.at == 0 } { return false }
+    change(mut s) { mut x => { x.at = if forward { x.at + 1 } else { x.at - 1 }; x.zoom = .None; x.moved_x = 0.0; x.moved_y = 0.0; x.failed = "" } }
+    read(mut s)
+    true
+}
+
+pub fn on(mut s: zlo.State, move m: Msg) {
+    match move m {
+        .Close => close(mut s)
+        .Turn { forward } => { let _ = turn(mut s, forward) }
+        .InApp => if s.mission.pictures.open is .Some(x) {
+            let (thread, file) = (x.thread.clone(), x.files[x.at].clone())
+            close(mut s)
+            zlo.mission.made.open_in_app(mut s, thread, file)
+        }
+        .Zoom { larger } => {
+            let now = scale(s)
+            change(mut s) { mut x => x.zoom = .Some(std.num.clamp<f32>(if larger { now * 1.25 } else { now / 1.25 }, 0.05, 8.0)) }
+        }
+        .Fit => change(mut s) { mut x => { x.zoom = .None; x.moved_x = 0.0; x.moved_y = 0.0 } }
+        .Whole => change(mut s) { mut x => { x.zoom = if x.zoom is .Some(_) { .None } else { .Some(1.0) }; x.moved_x = 0.0; x.moved_y = 0.0 } }
+        .Drag { x: px, y: py } => change(mut s) { mut x =>
+            if x.from is .Some(at) && x.zoom is .Some(_) { x.moved_x += px - at.0; x.moved_y += py - at.1 }
+            x.from = .Some((px, py))
+        }
+        .Drop => change(mut s) { mut x => x.from = .None }
+    }
+}
+
+/// What is drawn of the open one, and how large it is in truth.
+priv fn drawn(s: zlo.State, x: Look) -> Option<(ui.ImageId, f32, f32)> {
+    let file = x.files[x.at]
+    if zlo.images.get(s, whole_key(x.thread, file)) is .Some(got) { return .Some((got.0, got.1.to_f32(), got.2.to_f32())) }
+    let .Some(got) = zlo.images.get(s, key_of(x.thread, file)) else { return .None }
+    // One that was read smaller than it is takes the room the whole of it will have.
+    let k: f32 = if std.num.max<u64>(got.1, got.2) + 1 >= READ_AT { 4.0 } else { 1.0 }
+    .Some((got.0, got.1.to_f32() * k, got.2.to_f32() * k))
+}
+
+/// How large it is drawn now: as asked for, or fitted into the window.
+priv fn scale(s: zlo.State) -> f32 {
+    let .Some(x) = s.mission.pictures.open else { return 1.0 }
+    if x.zoom is .Some(k) { return k }
+    let .Some((_, w, h)) = drawn(s, x) else { return 1.0 }
+    std.num.min<f32>(std.num.min<f32>((s.window.w - 96.0) / std.num.max<f32>(w, 1.0), (s.window.h - 160.0) / std.num.max<f32>(h, 1.0)), 1.0)
+}
+
+@inline
+priv fn piece(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, body: |mut ui.View<zlo.Msg>| -> ()) {
+    v.row(key, ui.Box { style: v.style(ui.Style { bg: .Some(s.l.p.layer(1)), radius: 8.0, corners: .Squircle }), w: .Hug, h: .Fixed { pt: 30.0 }, gap: 2.0, align: .Center, pad: ui.Insets.xy(2.0, 0.0) }) { mut v => body(mut v) }
+}
+
+priv fn press(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, label: str, glyph: str, words: str, there: bool, move send: Msg) {
+    let p = s.l.p
+    let on = p.layer(1)
+    let t = zlo.kit.Type { pt: 13.0, face: zlo.kit.SANS_MEDIUM, ink: p.text, line: 18.0 }
+    let w = if words.is_empty() { 28.0 } else { std.f32.ceil(v.measure_text(words, s.l.font(t))) + 21.0 }
+    v.stack(key, ui.Box.fixed(w, 26.0)) { mut v =>
+        if there { v.button_box("hit", label, .Fill, .Fill, v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(p.hover.on(on)), pressed_bg: .Some(p.active.on(on)), radius: 6.0, corners: .Squircle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() }), msg(move send)) }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            if words.is_empty() { zlo.kit.icon(mut v, "i", glyph, 14.0, if there { p.text } else { p.faint }) } else { zlo.kit.line(mut v, s.l, "t", words, t) }
+        }
+        v.decorative()
+    }
+}
+
+/// Draws the one that is looked at over the window.
+pub fn over(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let .Some(x) = s.mission.pictures.open else { return }
+    let p = s.l.p
+    let file = x.files[x.at]
+    let shade = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(zlo.kit.BLACK.with_alpha(if p.light { 0.83 } else { 0.94 })), fade_enter: !s.l.reduced, clip_children: true })
+    v.stack("viewer", ui.Box { style: shade, w: .Fill, h: .Fill }) { mut v =>
+        let clear = ui.Color.clear()
+        v.button_box("out", "Close", .Fill, .Fill, v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), radius: 0.0, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() }), msg(.Close))
+        let k = scale(s)
+        if drawn(s, x) is .Some((id, w, h)) && x.failed.is_empty() {
+            let size = ui.Size { w: std.f32.round(w * k), h: std.f32.round(h * k) }
+            let (left, top) = ((s.window.w - size.w) * 0.5 + x.moved_x, (s.window.h - size.h) * 0.5 + x.moved_y)
+            v.col("mid", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top } }) { mut v =>
+                v.col("viewer-image", ui.Box { style: v.style(ui.Style { radius: 6.0, clip_children: true }), w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h } }) { mut v => v.image("whole", size, id) }
+                v.on_input { move e => match e.kind {
+                    .Down { button: .Left, clicks } => .Send(msg(if clicks == 2 { .Whole } else { .Drag { x: e.rect.x + e.x, y: e.rect.y + e.y } }))
+                    .Move => if x.from is .Some(_) { .Send(msg(.Drag { x: e.rect.x + e.x, y: e.rect.y + e.y })) } else { .Pass }
+                    .Up { .. } | .Cancel => .Send(msg(.Drop))
+                    .Wheel { dy, .. } => if e.mods.cmd || e.mods.ctrl { .Send(msg(.Zoom { larger: dy < 0.0 })) } else { .Pass }
+                    _ => .Pass
+                } }
+            }
+        } else {
+            v.col("viewer-note", ui.Box { w: .Fill, h: .Fill, gap: 4.0, align: .Center, justify: .Center }) { mut v =>
+                let why = if !x.failed.is_empty() { x.failed.clone() } else if zlo.images.failed(s, whole_key(x.thread, file)) { "It could not be read." } else { "" }
+                let t = zlo.kit.Type { pt: 13.0, line: 18.0, ink: zlo.kit.tint(zlo.kit.BLACK, zlo.kit.WHITE, 0.8) }
+                if why.is_empty() { zlo.kit.pulse_dots(mut v, "busy", t.ink) } else {
+                    zlo.kit.line(mut v, s.l, "what", "${file.name} did not open.", t)
+                    zlo.kit.line(mut v, s.l, "why", why, t)
+                }
+            }
+        }
+        v.col("foot", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { bottom: 12.0 } }) { mut v =>
+            v.row("bar", ui.Box { w: .Hug, h: .Hug, gap: 7.0 }) { mut v =>
+                let t = zlo.kit.Type { pt: 13.0, face: zlo.kit.SANS_MEDIUM, ink: p.text, line: 18.0 }
+                piece(s, mut v, "name") { mut v =>
+                    let w = std.num.min<f32>(std.f32.ceil(v.measure_text(file.name, s.l.font(t))) + 1.0, NAME_W)
+                    zlo.kit.gap_w(mut v, "in", 8.0)
+                    v.row("t", ui.Box { w: .Fixed { pt: w }, h: .Hug }) { mut v => zlo.kit.line_fill(mut v, s.l, "t", file.name, t) }
+                    if x.files.len() > 1 { zlo.kit.gap_w(mut v, "mid", 4.0); zlo.kit.line(mut v, s.l, "of", "${x.at + 1} of ${x.files.len()}", t.tint(p.muted)) }
+                    zlo.kit.gap_w(mut v, "out", 8.0)
+                }
+                piece(s, mut v, "zoom") { mut v =>
+                    press(s, mut v, "smaller", "Zoom out", zlo.kit.glyphs.MINUS, "", true, .Zoom { larger: false })
+                    v.stack("now", ui.Box.fixed(64.0, 26.0)) { mut v =>
+                        v.button_box("hit", "Fit to window", .Fill, .Fill, v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), radius: 6.0, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() }), msg(.Fit))
+                        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => zlo.kit.line(mut v, s.l, "t", "${std.f32.round(k * 100.0).to_u64()}%", t.tint(p.muted)) }
+                        v.decorative()
+                    }
+                    press(s, mut v, "larger", "Zoom in", zlo.kit.glyphs.PLUS, "", true, .Zoom { larger: true })
+                    v.rect("rule", ui.Box { style: v.style(ui.Style { bg: .Some(p.border.on(p.layer(1))) }), w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 16.0 } })
+                    press(s, mut v, "close", "Close", zlo.kit.glyphs.CLOSE, "", true, .Close)
+                }
+                piece(s, mut v, "ways") { mut v =>
+                    if x.files.len() > 1 {
+                        press(s, mut v, "viewer-back", "The one before", zlo.kit.glyphs.CHEVRON_LEFT, "", x.at > 0, .Turn { forward: false })
+                        press(s, mut v, "viewer-on", "The next one", zlo.kit.glyphs.CHEVRON_RIGHT, "", x.at + 1 < x.files.len(), .Turn { forward: true })
+                    }
+                    press(s, mut v, "viewer-app", "Open ${file.name} in its app", "", "Open in its app", true, .InApp)
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,242 @@
+/// Reading what an agent wrote: a Markdown or text file it handed over, or a table, set as a
+/// page on the pane, over whatever was open there. What it wrote for a person to read is not
+/// handed to an editor that shows its marks. What it changed in the code stands on the same
+/// page (`changes.blood`).
+namespace zlo.mission.reader
+
+/// The most that is read of one: more is a book, and its own app has it.
+const MOST: u64 = 262_144
+
+/// What is being read.
+@derive(Eq)
+pub enum Subject {
+    File(zlo.client.mission.MadeFile)
+    /// What the thread's last turn changed in the code.
+    Change(zlo.client.mission.CodeChange)
+}
+
+pub enum Page {
+    Loading
+    /// The words, and whether there are more than these.
+    Read { doc: zlo.kit.Doc, more: bool }
+    /// The change, and whether there is more of it.
+    Change { diff: zlo.kit.diff.Viewer, cut: bool }
+    Failed(str)
+}
+
+pub struct Reading {
+    pub thread: str
+    pub subject: Subject
+    pub page: Page = .Loading
+    /// Its project's sheet was brought along for the field to answer in, and goes with it.
+    pub brought: bool = false
+    /// Files of the change that is read are in no commit yet.
+    pub loose: bool = false
+}
+
+pub struct Part {
+    /// The document being read, over whatever else the pane shows.
+    pub open: Option<Reading> = .None
+}
+
+pub enum Msg {
+    Read { thread: str, file: zlo.client.mission.MadeFile, page: Page }
+    Doc(zlo.kit.DocSay)
+}
+
+pub enum Job { Read { thread: str, file: zlo.client.mission.MadeFile, path: str } }
+
+pub fn on(mut s: zlo.State, move m: Msg) {
+    match move m {
+        .Read { thread, file, page } => land(mut s, thread, .File(file), move page)
+        .Doc(say) => match say { .Link { href } => s.acts.push(.OpenUrl { url: href.clone() }), .Copy { text } => s.acts.push(.Copy { text: text.clone() }), .Over { .. } => {} }
+    }
+}
+
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
+    let _ = c
+    let _ = cancel
+    let .Read { thread, file, path } = move job
+    let page: Page = match words_of(path) {
+        .Ok(got) => { let (words, more) = got; page_of(file.name, words, more) }
+        .Err(why) => .Failed(why.clone())
+    }
+    let _ = zlo.crew.tell(msgs, wake, .Mission(.Reader(.Read { thread, file, page })))
+}
+
+/// Something is being read.
+pub fn shown(s: zlo.State) -> bool { s.mission.reader.open is .Some(_) }
+
+/// It takes more room than prose does: the pane is wider.
+pub fn wide(s: zlo.State) -> bool { if s.mission.reader.open is .Some(r) { match r.subject { .File(f) => is_table(f.name), .Change(_) => true } } else { false } }
+
+priv fn is_table(name: str) -> bool { zlo.mission.made.kind_of(name) is "csv" | "tsv" }
+priv fn is_plain(name: str) -> bool { zlo.mission.made.kind_of(name) == "txt" }
+
+/// Whether it is set as a page here.
+pub fn takes(file: zlo.client.mission.MadeFile) -> bool { is_table(file.name) || zlo.mission.made.kind_of(file.name) is "md" | "markdown" | "txt" }
+
+pub fn Reading.name(r: Reading) -> str { match r.subject { .File(f) => f.name.clone(), .Change(c) => zlo.mission.changes.title(c) } }
+
+/// Words as a page: Markdown, or as they are.
+pub fn page_of(name: str, words: str, more: bool) -> Page {
+    let doc = if is_plain(name) { zlo.kit.Doc { blocks: [zlo.kit.DocBlock { kind: .Text { runs: [zlo.kit.Inline { text: words.trim_end() }] } }] } } else { zlo.kit.Doc.read(words) }
+    .Read { doc, more }
+}
+
+/// Puts `subject`, from `thread`, on the pane, over what it shows: `land` brings the words of it.
+pub fn show(mut s: zlo.State, thread: str, move subject: Subject) {
+    s.mission.toast = .None
+    s.mission.drawer = .None
+    zlo.mission.bar.rest(mut s)
+    let _ = close(mut s)
+    let brought = zlo.mission.sheet.bring(mut s, thread)
+    s.mission.reader.open = .Some(Reading { thread: thread.clone(), subject, brought })
+}
+
+/// Opens `file`, which `thread` made.
+pub fn open(mut s: zlo.State, thread: str, file: zlo.client.mission.MadeFile) {
+    show(mut s, thread, .File(file.clone()))
+    if zlo.mission.made.at(s, thread, file) is .Some(path) { read(mut s, thread, file, path) } else { zlo.mission.made.fetch(mut s, thread, file, .Read) }
+}
+
+pub fn read(mut s: zlo.State, thread: str, file: zlo.client.mission.MadeFile, path: str) {
+    s.run("mission-read", .Mission(.Reader(.Read { thread: thread.clone(), file: file.clone(), path: path.clone() })))
+}
+
+/// The start of a text file, and whether there is more; else why not.
+fn words_of(path: str) -> Result<(str, bool), str> needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists(path) ?? false) { return .Err("It is not there any more.") }
+    let bytes = start_of(path) catch { std.sys.IoError { kind, .. } => return .Err("It could not be read: ${kind.message()}.") }
+    for b in bytes { if b == 0 { return .Err("It holds no text.") } }
+    let more = bytes.len() > MOST
+    if more { bytes.truncate(MOST) }
+    let words = std.text.from_utf8_lossy(bytes)
+    // A letter cut in two at the end is not shown broken.
+    while words.ends_with("\u{fffd}") { words = words[0..words.len() - 3].clone() }
+    if !is_table(path) { return .Ok((words, more)) }
+    // Nor is a row cut in two shown as a whole one.
+    if more { words = words[0..words.rfind("\n") ?? words.len()].clone() }
+    let (table, left_out) = zlo.mission.tables.markdown(words)
+    .Ok((table, more || left_out))
+}
+
+/// The first `MOST` bytes and one more, to know that there is more.
+priv fn start_of(path: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let size = std.sys.Fs.stat(path)?.len
+    std.sys.Fs.read_exact_at(fd, 0, std.num.min<u64>(size, MOST + 1))?
+}
+
+/// `page` is what `subject` holds, if it is still what is read.
+pub fn land(mut s: zlo.State, thread: str, subject: Subject, move page: Page) {
+    let here = if s.mission.reader.open is .Some(r) { r.thread == thread && r.subject == subject } else { false }
+    if !here { return }
+    let taken = std.mem.replace(mut s.mission.reader.open, .None)
+    if move taken is .Some(r) { r.page = move page; s.mission.reader.open = .Some(move r) }
+}
+
+/// The change `thread` made came in, if it is still what is read.
+pub fn land_change(mut s: zlo.State, thread: str, move page: Page, loose: bool) {
+    let here = if s.mission.reader.open is .Some(r) { r.thread == thread && r.subject is .Change(_) } else { false }
+    if !here { return }
+    let taken = std.mem.replace(mut s.mission.reader.open, .None)
+    if move taken is .Some(r) { r.page = move page; r.loose = loose; s.mission.reader.open = .Some(move r) }
+}
+
+/// The page of `thread`'s change says whether it was undone.
+pub fn undone(mut s: zlo.State, thread: str, undone: bool) {
+    let taken = std.mem.replace(mut s.mission.reader.open, .None)
+    if move taken is .Some(r) {
+        if r.thread == thread && r.subject is .Change(c) { r.subject = .Change(zlo.client.mission.CodeChange { undone, ..c }) }
+        s.mission.reader.open = .Some(move r)
+    }
+}
+
+/// Changes the diff that is read: scrolled, folded, lines picked.
+@inline
+pub fn with_diff(mut s: zlo.State, f: |mut zlo.kit.diff.Viewer| -> ()) {
+    let taken = std.mem.replace(mut s.mission.reader.open, .None)
+    if move taken is .Some(r) {
+        let page = std.mem.replace(mut r.page, .Loading)
+        match move page {
+            .Change { diff, cut } => { f(mut diff); r.page = .Change { diff: move diff, cut } }
+            other => r.page = move other
+        }
+        s.mission.reader.open = .Some(move r)
+    }
+}
+
+/// Puts it away: what it lay over is there again.
+pub fn close(mut s: zlo.State) -> bool {
+    let taken = std.mem.replace(mut s.mission.reader.open, .None)
+    let .Some(r) = move taken else { return false }
+    if r.brought {
+        // The garden stays where it was when this was opened.
+        let selected = std.mem.replace(mut s.mission.selected, .None)
+        let _ = zlo.mission.sheet.close(mut s)
+        s.mission.selected = move selected
+    }
+    true
+}
+
+/// Words about it were sent: its project's sheet comes forward and shows what is made of them.
+pub fn answered(mut s: zlo.State) { s.mission.reader.open = .None }
+
+/// The type of a page: read at length, under headings that can be found again.
+priv fn setting(s: zlo.State, width: f32, on: ui.Color) -> zlo.kit.DocLook {
+    zlo.kit.DocLook { width, ink: s.l.p.text, on, pt: 15.0, line_h: 23.0, link: .Some(s.l.p.text), h1: zlo.kit.Measure { pt: 25.0, line: 30.0 }, h2: zlo.kit.Measure { pt: 18.0, line: 25.0 }, h3: zlo.kit.Measure { pt: 15.0, line: 23.0 } }
+}
+
+/// Draws what is read, `w` wide and at most `tall`.
+pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, r: Reading, w: f32, tall: f32) {
+    let _ = tall
+    let p = s.l.p
+    let on = zlo.mission.pane.paper(s)
+    let g = zlo.mission.pane.GUTTER
+    let room = w - 2.0 * g
+    let place: Option<zlo.mission.pane.Place> = if s.mission.store.locate(r.thread) is .Some(at) {
+        let project = s.mission.store.at(at)
+        .Some(zlo.mission.pane.Place { profile_id: s.mission.store.map.profiles[at.profile].profile_id.clone(), project: .Some((project.project_id.clone(), project.title.clone())) })
+    } else { .None }
+    let filled = r.page is .Read { .. } | .Change { .. } || zlo.mission.pane.covers(s)
+    v.col("mc-read", ui.Box { w: .Fill, h: if filled { .Fill } else { .Hug } }) { mut v =>
+        v.col("mc-read-head", ui.Box { w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets { left: g, top: 16.0, right: g - 8.0, bottom: 6.0 } }) { mut v =>
+            zlo.mission.pane.head(s, mut v, place, room, on, "mc-read-close")
+            v.row("name", ui.Box { w: .Fixed { pt: room }, h: .Hug }) { mut v => zlo.kit.line_fill(mut v, s.l, "mc-read-name", r.name(), zlo.mission.optics.line(p).tint(p.muted)) }
+        }
+        match r.page {
+            .Change { diff, cut } => if r.subject is .Change(c) { zlo.mission.changes.view(s, mut v, c, diff, cut, w, on) }
+            .Read { doc, more } => {
+                v.scroll("mc-read-scroll", ui.Box { w: .Fill, h: .Fill, gap: 16.0, pad: ui.Insets { left: g, top: 10.0, right: g, bottom: 28.0 } }) { mut v =>
+                    if doc.blocks.is_empty() { note(s, mut v, "empty", "Nothing is written in it.", room) }
+                    else { zlo.kit.document(mut v, s.l, "page", doc, setting(s, room, on), { move say => .Mission(.Reader(.Doc(move say))) }) }
+                    if more { note(s, mut v, "more", "It goes on. Open it in its app to read the rest.", room) }
+                }
+            }
+            .Loading | .Failed(_) => v.col("body", ui.Box { w: .Fill, h: if filled { .Fill } else { .Hug }, pad: ui.Insets { left: g, top: 10.0, right: g, bottom: 28.0 } }) { mut v =>
+                note(s, mut v, "note", if r.page is .Failed(why) { why.clone() } else { "Opening it." }, room)
+            }
+        }
+        foot(s, mut v, r, room, on)
+    }
+}
+
+priv fn note(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, words: str, w: f32) { let _ = zlo.kit.told(mut v, s.l, key, words, zlo.mission.optics.reading(s.l.p).tint(s.l.p.muted), w) }
+
+/// What is wrong with it is said where it is seen, over what can be done about it.
+priv fn foot(s: zlo.State, mut v: ui.View<zlo.Msg>, r: Reading, room: f32, on: ui.Color) {
+    let g = zlo.mission.pane.GUTTER
+    let acts: Vec<zlo.mission.pane.Word> = match r.subject {
+        .File(f) => [zlo.mission.pane.Word { key: "mc-read-app", label: "Open in its app", send: .Mission(.Made(.InApp { thread: r.thread.clone(), file: f.clone() })) }]
+        .Change(c) => zlo.mission.changes.acts(s, r, c)
+    }
+    let field = zlo.mission.sheet.thread(s) == .Some(r.thread.clone()) && zlo.mission.sheet.hears(s)
+    if !field && acts.is_empty() { return }
+    v.col("mc-read-foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: g - zlo.mission.pane.WORD_PAD, top: 10.0, right: g - zlo.mission.pane.WORD_PAD, bottom: if acts.is_empty() { 16.0 } else { 12.0 } } }) { mut v =>
+        if field { v.col("says", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(zlo.mission.pane.WORD_PAD, 0.0) }) { mut v => zlo.mission.sheet.field(s, mut v, "What should be different?", room, on) } }
+        // The words, not their edges, stand on the column's edge.
+        if !acts.is_empty() { zlo.mission.pane.words(s, mut v, "w", acts, 0, room, on) }
+    }
+}

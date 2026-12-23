@@ -1,0 +1,488 @@
+/// What needs the person: which decisions there are, which one is up, and what each answer
+/// does. `asking.blood` sets the one Nova asks at the foot of the garden, `ask.blood` the
+/// ones on the open sheet.
+///
+/// **The safety rule.** `Enter` takes the recommended choice only on a question, a failed
+/// check or a broken turn, and only when the agent itself recommended it. On an approval, a
+/// CLI approval, a sign-in, a secret or a link request nothing is preselected, every button
+/// has the same weight, and `Enter` does nothing: the person clicks. Nova's suggestion is
+/// words beside a question's buttons, never a default, and is dropped for every other kind
+/// (`suggestion`). A start Nova proposes is the person's click too. The number keys follow
+/// the same rule: they answer questions, checks and broken turns, never an approval
+/// (`take_number`).
+///
+/// Answering calls the gate's own command (`live.Request`); no surface has an answer path of
+/// its own, so the first answer wins everywhere.
+namespace zlo.mission.queue
+
+/// A project Nova wants to start, waiting for the person's word.
+@derive(Eq)
+pub struct Confirm { pub start: zlo.client.mission.MissionPendingStart, pub message: Option<str> = .None }
+
+pub struct Part {
+    /// Nova's suggested choice per question (by source ref).
+    pub suggested: Map<str, str> = Map.new()
+    /// The item Nova asked to bring forward: its card is first.
+    pub surfaced: Option<str> = .None
+    pub confirm: Option<Confirm> = .None
+    /// The stack being answered one by one (its first item's source ref).
+    pub stepping: Option<str> = .None
+    /// The signal in the spotlight (`Signal.id`); none is the first.
+    pub spot: Option<str> = .None
+    /// The question (its source ref) being answered in the person's own words: the writing
+    /// line is its answer.
+    pub writing: Option<str> = .None
+    /// When something new last took the place of what was asked: for a moment no answer is
+    /// taken (`too_soon`).
+    pub risen_ns: Option<u64> = .None
+}
+
+/// What a press on a choice does.
+pub enum Act {
+    Send(zlo.mission.live.Request)
+    /// The answer needs the thread (a sign-in page, a secret to type, a look at what
+    /// failed): its sheet opens.
+    Open
+    /// It needs an AI account first: Settings, Providers opens.
+    Providers
+    /// Another model may do it: its thread opens with the choice of one.
+    Model
+    /// Its page to sign in on opens in the browser, by way of its thread, which says when
+    /// that is done.
+    SignIn
+}
+
+/// Choices of this window's own: where an account is what is missing, and where the model is
+/// what failed.
+priv const PROVIDERS: str = "open_providers"
+priv const MODEL: str = "another_model"
+
+priv fn gate(item: zlo.client.mission.AttentionItem, decision: zlo.client.threads.GateDecision) -> Act {
+    let .Some(run_id) = item.run_id else { return .Open }
+    .Send(.ResolveGate { gate: zlo.client.threads.GateAt { thread_id: item.thread_id.clone(), run_id: run_id.clone(), gate_ref: item.source_ref.clone() }, decision })
+}
+
+/// The command a choice stands for, from the item's kind and the choice's id as the gateway
+/// names them.
+pub fn act(item: zlo.client.mission.AttentionItem, choice_id: str) -> Act {
+    let .Some(kind) = item.kind.known() else { return .Open }
+    match kind {
+        .Approval => match choice_id { "approve_once" => gate(item, .Approve { always: false }), "always_allow" => gate(item, .Approve { always: true }), "deny" => gate(item, .Decline), _ => .Open }
+        .CliApproval => match choice_id { "allow" => gate(item, .Approve { always: false }), "deny" => gate(item, .Decline), _ => .Open }
+        .SignIn => match choice_id { "deny" => gate(item, .Decline), "open_sign_in" => .SignIn, _ => .Open }
+        .Secret | .LinkComputer => if choice_id == "decline" { .Send(.DeclineAgentAsk { request_id: item.source_ref.clone() }) } else { .Open }
+        .CheckFailed => {
+            if choice_id != "retry_check" { return .Open }
+            // `goal:<thread>:<revision>`: the check the person was shown.
+            let parts = item.source_ref.split(":")
+            let revision = std.num.parse_u64(parts[parts.len() - 1]) catch { std.Malformed { .. } | std.Overflow { .. } => return .Open }
+            .Send(.RunGoalCheck { thread_id: item.thread_id.clone(), revision })
+        }
+        .Broken => match choice_id {
+            "open_providers" => .Providers
+            "another_model" => .Model
+            "continue" => .Send(.Continue { thread_id: item.thread_id.clone(), run_id: item.run_id.clone() })
+            _ => .Open
+        }
+        .Question => {
+            // Answered from here only when the item names its run, its form's field and the
+            // option; else its sheet has the form.
+            let .Some(run_id) = item.run_id else { return .Open }
+            let .Some(field_id) = item.question_field_id else { return .Open }
+            for c in item.choices {
+                if c.id == choice_id && choice_id != "open_sheet" {
+                    return .Send(.AnswerQuestion {
+                        thread_id: item.thread_id.clone(), run_id: run_id.clone(), call_id: item.source_ref.clone(), field_id: field_id.clone()
+                        value: .Choices([c.label.clone()])
+                    })
+                }
+            }
+            .Open
+        }
+    }
+}
+
+/// The choice `Enter` takes on `item`: the agent's own recommendation, and only where a
+/// default is allowed at all.
+pub fn enter_choice(item: zlo.client.mission.AttentionItem) -> Option<str> {
+    if item.forbids_preselect() { return .None }
+    for c in item.choices { if c.recommended { return .Some(c.id.clone()) } }
+    .None
+}
+
+/// Nova's suggested choice for `item`, on questions only.
+pub fn suggestion(s: zlo.State, item: zlo.client.mission.AttentionItem) -> Option<zlo.client.mission.AttentionChoice> {
+    if !(item.kind is .Known(.Question)) { return .None }
+    let id = s.mission.queue.suggested.lookup(item.source_ref) ?? item.nova_suggestion.clone() ?? ""
+    for c in item.choices { if c.id == id { return .Some(c.clone()) } }
+    .None
+}
+
+pub fn find(s: zlo.State, source_ref: str) -> Option<zlo.client.mission.AttentionItem> {
+    for a in s.mission.store.map.attention { if a.source_ref == source_ref { return .Some(a.clone()) } }
+    .None
+}
+
+/// Nothing stays walked to, brought forward or suggested for it.
+priv fn forget(mut s: zlo.State, source_ref: str) {
+    let _ = s.mission.store.drop_attention(source_ref)
+    let _ = s.mission.queue.suggested.remove(source_ref)
+    if s.mission.walked == .Some(source_ref.clone()) { s.mission.walked = .None }
+    if s.mission.queue.surfaced == .Some(source_ref.clone()) { s.mission.queue.surfaced = .None }
+}
+
+/// Answer one item with one of its choices.
+pub fn answer(mut s: zlo.State, source_ref: str, choice_id: str) {
+    let .Some(item) = find(s, source_ref) else { return }
+    match move act(item, choice_id) {
+        .Send(request) => {
+            // While it is listed: that says which computer asked.
+            zlo.mission.live.send(mut s, move request)
+            // Gone here at once; every other surface drops it on the next hint.
+            let _ = zlo.mission.bar.let_go(mut s, source_ref)
+            forget(mut s, source_ref)
+        }
+        .Open => zlo.mission.go_to_attention(mut s, item.source_ref)
+        .Providers => zlo.frame.on(mut s, .Show { page: .Providers })
+        .Model => zlo.mission.sheet.pick_model(mut s, item.thread_id)
+        .SignIn => zlo.mission.sheet.sign_in(mut s, item.thread_id, item.source_ref)
+    }
+}
+
+/// Whether `item` takes an answer in the person's own words from here.
+pub fn takes_words(item: zlo.client.mission.AttentionItem) -> bool {
+    item.kind is .Known(.Question) && item.question_open && item.run_id is .Some(_) && item.question_field_id is .Some(_)
+}
+
+/// The question being answered in words, while it still waits.
+pub fn writing(s: zlo.State) -> Option<str> {
+    let .Some(r) = s.mission.queue.writing else { return .None }
+    if s.mission.store.attention_at(r) is .Some(_) { .Some(r.clone()) } else { .None }
+}
+
+/// Answer `source_ref` in the person's own words.
+pub fn answer_in_words(mut s: zlo.State, source_ref: str, words: str) {
+    let .Some(item) = find(s, source_ref) else { return }
+    let .Some(run_id) = item.run_id else { return }
+    let .Some(field_id) = item.question_field_id else { return }
+    // Beside choices the words stand where a pick would; alone they are text.
+    let value: zlo.client.wire.QuestionValue = if item.choices.is_empty() { .Text(words.clone()) } else { .Choices([words.clone()]) }
+    zlo.mission.live.send(mut s, .AnswerQuestion { thread_id: item.thread_id.clone(), run_id: run_id.clone(), call_id: item.source_ref.clone(), field_id: field_id.clone(), value })
+    let _ = s.mission.store.drop_attention(source_ref)
+    let _ = s.mission.queue.suggested.remove(source_ref)
+}
+
+/// Answer every item of a stack with the same choice.
+pub fn answer_all(mut s: zlo.State, source_refs: [str], choice_id: str) {
+    for r in source_refs { answer(mut s, r, choice_id) }
+    s.mission.queue.stepping = .None
+}
+
+priv fn holds(stack: [zlo.client.mission.AttentionItem], source_ref: str) -> bool {
+    for a in stack { if a.source_ref == source_ref { return true } }
+    false
+}
+
+/// Whether the person has `source_ref` in front of them: on the open sheet, or asked by Nova
+/// with nothing before it.
+priv fn in_view(s: zlo.State, source_ref: str) -> bool {
+    if zlo.mission.sheet.shown(s) {
+        for stack in zlo.mission.ask.waiting(s) { if holds(stack, source_ref) { return true } }
+        return false
+    }
+    if !zlo.mission.asking.hears(s) || s.mission.asking.held is .Some(_) { return false }
+    match spotlit(s) { .Some(.Decision(stack)) => holds(stack, source_ref), _ => false }
+}
+
+/// `Enter` on the decision the person walked to. False when there is none in view (the key
+/// then goes to the index). On a kind that forbids a default the key is taken and nothing
+/// happens.
+pub fn enter(mut s: zlo.State) -> bool {
+    let .Some(walked) = s.mission.walked else { return false }
+    let .Some(item) = find(s, walked) else { return false }
+    if !in_view(s, item.source_ref) { return false }
+    if enter_choice(item) is .Some(choice) { answer(mut s, item.source_ref, choice) }
+    true
+}
+
+/// Start what Nova proposed, with the person's word: it runs at its profile's own access,
+/// like a project they start themselves.
+pub fn confirm_start(mut s: zlo.State) {
+    let taken = std.mem.replace(mut s.mission.queue.confirm, .None)
+    let .Some(confirm) = move taken else { return }
+    let start = confirm.start
+    let id = zlo.mission.next_action(mut s)
+    zlo.mission.began(mut s, start.profile_id, start.prompt)
+    s.mission.rig.spark(start.profile_id)
+    zlo.mission.notice(mut s, "${profile_name(s, start.profile_id)} is starting on it.")
+    zlo.mission.live.send(mut s, .Start {
+        on: start.computer ?? ""
+        start: zlo.client.mission.MissionStartRequest {
+            profile_id: start.profile_id.clone(), prompt: start.prompt.clone(), goal: start.goal.clone()
+            origin: .Nova, confirmed: true, client_action_id: .Some(id)
+        }
+    })
+}
+
+/// Nova proposes a start: it stands in the spotlight until the person says yes or no.
+pub fn propose(mut s: zlo.State, start: zlo.client.mission.MissionPendingStart, message: Option<str>) {
+    s.mission.queue.confirm = .Some(Confirm { start: start.clone(), message: message.clone() })
+    s.mission.queue.spot = .Some(START_ID.clone())
+}
+
+/// Brings a decision forward, with Nova's word on it when it is a question.
+pub fn surface(mut s: zlo.State, source_ref: str, suggestion: Option<str>) {
+    s.mission.queue.surfaced = .Some(source_ref.clone())
+    if suggestion is .Some(id) { s.mission.queue.suggested.insert(source_ref.clone(), id.clone()) } else { let _ = s.mission.queue.suggested.remove(source_ref) }
+    spot_on(mut s, source_ref)
+}
+
+/// The stacks to draw, first to last: what Nova surfaced, then what an agent waits for before
+/// what has stopped; in each, what was left unseen past its wait and then the gateway's order
+/// (blocking first).
+pub fn stacks(s: zlo.State) -> Vec<Vec<zlo.client.mission.AttentionItem>> {
+    let items = s.mission.store.map.attention
+    let ranked: Vec<(u64, u64)> = []
+    let all: Vec<Vec<zlo.client.mission.AttentionItem>> = []
+    let surfaced = s.mission.queue.surfaced ?? ""
+    for st in zlo.mission.model.stacks(items) {
+        let stack = [items[i].clone() for i in st.items]
+        let front = false
+        let stopped = true
+        let nudged = false
+        for a in stack {
+            if a.source_ref == surfaced && !surfaced.is_empty() { front = true }
+            if !(a.kind is .Known(.Broken)) { stopped = false }
+            if nudging(a) { nudged = true }
+        }
+        let rank: u64 = 0
+        if !front { rank += 4 }
+        if stopped { rank += 2 }
+        if !nudged { rank += 1 }
+        ranked.push((rank, all.len()))
+        all.push(move stack)
+    }
+    ranked.sort_by { a, b => if a.0 != b.0 { a.0.cmp(b.0) } else { a.1.cmp(b.1) } }
+    [all[r.1].clone() for r in ranked]
+}
+
+/// Left unseen past its wait: the card says so until it is seen.
+pub fn nudging(item: zlo.client.mission.AttentionItem) -> bool { item.nudged_at is .Some(_) && item.seen_at is .None }
+
+/// One thing Nova holds up for the person: a start it proposes, or a stack of decisions
+/// (several identical approvals in one project are one).
+@derive(Eq)
+pub enum Signal {
+    Start(Confirm)
+    Decision(Vec<zlo.client.mission.AttentionItem>)
+}
+
+/// What names Nova's proposed start in `Part.spot`.
+priv const START_ID: str = "nova:start"
+
+/// What names it in `Part.spot`.
+pub fn Signal.id(x: Signal) -> str {
+    match x { .Start(_) => START_ID.clone(), .Decision(stack) => if stack.is_empty() { "" } else { stack[0].source_ref.clone() } }
+}
+
+/// The profile it is about.
+pub fn Signal.profile_id(x: Signal) -> str {
+    match x { .Start(c) => c.start.profile_id.clone(), .Decision(stack) => if stack.is_empty() { "" } else { stack[0].profile_id.clone() } }
+}
+
+/// A sheet or the ledger is open: the person is reading one thing, and what else waits folds
+/// to Nova's count so the panel and the map keep their room.
+pub fn folded(s: zlo.State) -> bool {
+    zlo.mission.sheet.shown(s) || zlo.mission.ledger.shown(s) || zlo.mission.reader.shown(s)
+}
+
+/// Everything Nova could ask, first to last: its own proposed start, then the decisions. What
+/// the open sheet already asks is not asked twice.
+pub fn signals(s: zlo.State) -> Vec<Signal> {
+    let out: Vec<Signal> = []
+    if s.mission.queue.confirm is .Some(c) { out.push(.Start(c.clone())) }
+    let open = zlo.mission.sheet.thread(s) ?? ""
+    let focus = s.mission.focus ?? ""
+    let rest: Vec<Signal> = []
+    for stack in move stacks(s) {
+        let here = false
+        for a in stack { if !open.is_empty() && (a.thread_id == open || a.root_thread_id == open) { here = true } }
+        if here || stack.is_empty() { continue }
+        // Up close, what the focused profile asks comes first.
+        if focus.is_empty() || stack[0].profile_id == focus { out.push(.Decision(move stack)) } else { rest.push(.Decision(move stack)) }
+    }
+    out.append_move(move rest)
+    out
+}
+
+/// Which of `signals` is in the spotlight.
+pub fn spot(s: zlo.State, signals: [Signal]) -> u64 {
+    if s.mission.queue.spot is .Some(id) { for i in 0..signals.len() { if signals[i].id() == id { return i } } }
+    0
+}
+
+/// What Nova asks here. Up close it only speaks of the planet it is at: the rest waits for
+/// the person to come back out.
+pub fn asked(s: zlo.State) -> Vec<Signal> {
+    let all = signals(s)
+    if s.mission.focus is .Some(focus) { all.retain { x => x.profile_id() == focus } }
+    all
+}
+
+/// What names the one it asks now; compared before and after a map (`arrived`).
+pub fn spotlight(s: zlo.State) -> str { if spotlit(s) is .Some(x) { x.id() } else { "" } }
+
+/// The one it asks now.
+pub fn spotlit(s: zlo.State) -> Option<Signal> {
+    let all = asked(s)
+    let at = spot(s, all)
+    if at < all.len() { .Some(all[at].clone()) } else { .None }
+}
+
+/// How long a question that pushed another aside takes no answer.
+priv const NOTICED_NS: u64 = 900_000_000
+
+/// A new map is in: when it brought something that stands where the person was reading, an
+/// answer already on its way was meant for the other one.
+pub fn arrived(mut s: zlo.State, was: str) {
+    if was.is_empty() || spotlight(s) == was { return }
+    for x in asked(s) { if x.id() == was { s.mission.queue.risen_ns = .Some(s.now_ns); return } }
+}
+
+/// A new map is in: nothing stays surfaced or suggested for what was answered elsewhere.
+pub fn tidy(mut s: zlo.State) {
+    if s.mission.queue.surfaced is .Some(r) { if s.mission.store.attention_at(r) is .None { s.mission.queue.surfaced = .None } }
+    for r in s.mission.queue.suggested.keys() { if s.mission.store.attention_at(r) is .None { let _ = s.mission.queue.suggested.remove(r) } }
+}
+
+/// Whether what is asked came up a moment ago in another question's place.
+pub fn too_soon(s: zlo.State) -> bool {
+    if s.mission.queue.risen_ns is .Some(at) { s.now_ns.saturating_sub(at) < NOTICED_NS } else { false }
+}
+
+/// Turn the spotlight to the next signal (or the one before), round and round. Nothing is
+/// answered and nothing is marked seen: Nova only looks.
+pub fn step(mut s: zlo.State, forward: bool) -> bool {
+    let all = asked(s)
+    if all.len() < 2 { return false }
+    let at = spot(s, all)
+    let next = if forward { (at + 1) % all.len() } else { (at + all.len() - 1) % all.len() }
+    s.mission.queue.spot = .Some(all[next].id())
+    true
+}
+
+/// Put the spotlight on the stack that holds `source_ref`.
+pub fn spot_on(mut s: zlo.State, source_ref: str) {
+    for stack in stacks(s) { if holds(stack, source_ref) { s.mission.queue.spot = .Some(stack[0].source_ref.clone()); return } }
+}
+
+pub fn profile_name(s: zlo.State, profile_id: str) -> str { zlo.mission.profile_name(s, profile_id) ?? profile_id.clone() }
+
+/// One answer Nova offers: what it says, what taking it does, and whether it is the agent's
+/// own recommendation (the only one `Enter` takes).
+@derive(Eq)
+pub struct Answer {
+    pub key: str
+    pub label: str
+    /// What the choice means, in the agent's words.
+    pub more: Option<str> = .None
+    pub refs: Vec<str> = []
+    /// The choice it stands for, as the gateway names it.
+    pub choice: str
+    pub next: Option<str> = .None
+    pub default: bool = false
+    pub quiet: bool = false
+}
+
+/// The answers to a stack, in the order the number keys take them. Only a kind that allows a
+/// default has one, and only the agent's own recommendation is it.
+pub fn answers(s: zlo.State, stack: [zlo.client.mission.AttentionItem]) -> Vec<Answer> {
+    if stack.is_empty() { return [] }
+    let first = stack[0]
+    let stepping = s.mission.queue.stepping == .Some(first.source_ref.clone())
+    let many = stack.len() > 1 && !stepping
+    let default: Option<str> = if many { .None } else { enter_choice(first) }
+    let refs = [a.source_ref.clone() for a in stack]
+    let ways: Vec<zlo.client.mission.AttentionChoice> = []
+    if first.why is .Some(why) && first.kind is .Known(.Broken) {
+        if zlo.client.transcript.needs_account(why) { ways.push(zlo.client.mission.AttentionChoice { id: PROVIDERS.clone(), label: "Open Providers" }) }
+        else if !many && zlo.client.transcript.wants_another_model(why) { ways.push(zlo.client.mission.AttentionChoice { id: MODEL.clone(), label: "Another model" }) }
+    }
+    // After what tries again, before what only looks.
+    let all: Vec<zlo.client.mission.AttentionChoice> = []
+    for c in first.choices { if c.id != "open_sheet" { all.push(c.clone()) } }
+    all.append_move(move ways)
+    for c in first.choices { if c.id == "open_sheet" { all.push(c.clone()) } }
+    let out: Vec<Answer> = []
+    for c in all {
+        out.push(Answer {
+            key: "mc-q-${first.source_ref}-${c.id}"
+            label: if many && c.id != PROVIDERS { "${c.label} all" } else { c.label.clone() }
+            more: c.description.clone()
+            refs: if many { refs.clone() } else { [first.source_ref.clone()] }
+            choice: c.id.clone()
+            // One by one: the next of the stack is up after this one.
+            next: if stepping && refs.len() > 1 { .Some(refs[1].clone()) } else { .None }
+            default: default == .Some(c.id.clone())
+            quiet: c.id == "deny" || c.id == "decline" || c.id == "open_sheet" || c.id == PROVIDERS || c.id == MODEL
+        })
+    }
+    out
+}
+
+/// Take one of a stack's answers.
+pub fn take(mut s: zlo.State, answer: Answer) {
+    answer_all(mut s, answer.refs, answer.choice)
+    s.mission.queue.stepping = answer.next.clone()
+}
+
+/// Whether taking `answer` settles it, rather than opening its thread.
+pub fn settles(s: zlo.State, answer: Answer) -> bool {
+    for r in answer.refs { if find(s, r) is .Some(item) { if !(act(item, answer.choice) is .Send(_)) { return false } } }
+    true
+}
+
+/// Whether taking `answer` goes to another page.
+pub fn leaves(s: zlo.State, answer: Answer) -> bool {
+    for r in answer.refs { if find(s, r) is .Some(item) { if act(item, answer.choice) is .Providers | .Model | .SignIn { return true } } }
+    false
+}
+
+/// Whether a stack's answers have numbers: only where a default could be allowed at all. An
+/// approval is never one keystroke away, and neither is a goal's check that was never allowed
+/// to run: that one comes as a failed check with nothing recommended.
+pub fn numbered(stack: [zlo.client.mission.AttentionItem]) -> bool {
+    if stack.is_empty() { return false }
+    let recommended = false
+    for c in stack[0].choices { if c.recommended { recommended = true } }
+    let unapproved = stack[0].kind is .Known(.CheckFailed) && !recommended
+    !stack[0].forbids_preselect() && !unapproved
+}
+
+/// A number key: the answer with that number to what Nova asks now. While anything is asked
+/// the key is taken, whether or not it answers: the next question may have come up under the
+/// person's finger, and a digit must neither approve something nor fly the camera away.
+pub fn take_number(mut s: zlo.State, n: u64) -> bool {
+    if !zlo.mission.asking.hears(s) { return false }
+    if s.mission.asking.held is .Some(_) { return true }
+    let stack = match spotlit(s) { .Some(.Decision(x)) => x.clone(), .Some(.Start(_)) => return true, .None => return false }
+    if numbered(stack) {
+        let all = answers(s, stack)
+        if n >= 1 && n <= all.len() { zlo.mission.asking.take(mut s, all[n - 1]) }
+        else if n == all.len() + 1 && takes_words(stack[0]) { zlo.mission.asking.write(mut s, stack[0].source_ref) }
+    }
+    true
+}
+
+/// "One by one" on a stack answered together, and back.
+pub fn step_through(mut s: zlo.State, first_ref: str) {
+    let same = s.mission.queue.stepping == .Some(first_ref.clone())
+    s.mission.queue.stepping = if same { .None } else { .Some(first_ref.clone()) }
+}
+
+/// What a stack asks, in one line.
+pub fn headline(s: zlo.State, stack: [zlo.client.mission.AttentionItem]) -> str {
+    if stack.is_empty() { return "" }
+    let stepping = s.mission.queue.stepping == .Some(stack[0].source_ref.clone())
+    if stack.len() > 1 && !stepping { zlo.mission.measure.all_of(stack[0], stack.len()) } else { stack[0].question.clone() }
+}

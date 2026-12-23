@@ -1,0 +1,447 @@
+/// The garden below the page: its springs and its lens, which bodies the picture carries and where the shader
+/// finds them, which names are read, and what takes a press. `mission/orrery/` of the Rune app, its tests.
+namespace zlo.mission.orrery
+
+const W: f32 = 1280.0
+const H: f32 = 820.0
+
+test "a glide arrives without passing its mark" {
+    let g = Glide.at(0.0)
+    g.to = 10.0
+    let frames: u64 = 0
+    while g.step(1.0 / 120.0, 0.4, 0.001) {
+        assert g.x <= 10.001
+        frames += 1
+        assert frames < 400
+    }
+    assert g.x == 10.0
+}
+
+test "one long step lands where many short ones do" {
+    let (a, b) = (Glide.at(0.0), Glide.at(0.0))
+    a.to = 5.0
+    b.to = 5.0
+    for _ in 0u64..12 { let _ = a.step(0.01, 0.5, 0.0) }
+    let _ = b.step(0.12, 0.5, 0.0)
+    assert (a.x - b.x).abs() < 0.001
+}
+
+test "an angle takes the short way" {
+    let g = Glide.at(6.2)
+    g.turn_to(0.1)
+    assert (g.to - 6.2).abs() < 0.3
+}
+
+test "an angle aimed at over and over comes to rest" {
+    for i in 0u64..200 {
+        let to = i.to_f32() * 0.0317
+        let g = Glide.at(1.9)
+        for _ in 0u64..400 { g.turn_to(to); let _ = g.step(1.0 / 60.0, 0.7, 0.0004) }
+        g.turn_to(to)
+        assert !g.step(1.0 / 60.0, 0.7, 0.0004)
+    }
+}
+
+fn aslant(yaw: f32) -> Lens { Pose { target: [40.0, 0.0, -20.0], yaw, pitch: 0.6, distance: 1500.0, focal: 1500.0, center: [600.0, 400.0] }.lens() }
+fn above() -> Lens { Pose { target: [0.0, 0.0, 0.0], yaw: 0.3, pitch: 0.7, distance: 1600.0, focal: 1600.0, center: [W / 2.0, H / 2.0] }.lens() }
+fn saw(l: Lens, p: [f32; 3]) -> Seen { l.see(p) ?? Seen { at: [-1.0, -1.0], scale: 0.0, depth: 0.0 } }
+
+test "the target lands on its centre at one point per unit" {
+    let s = saw(aslant(0.7), [40.0, 0.0, -20.0])
+    assert (s.at[0] - 600.0).abs() < 0.01 && (s.at[1] - 400.0).abs() < 0.01
+    assert (s.scale - 1.0).abs() < 0.0001
+}
+
+test "nearer is larger and lower" {
+    let (near, far) = (saw(aslant(0.0), [40.0, 0.0, 380.0]), saw(aslant(0.0), [40.0, 0.0, -420.0]))
+    assert near.scale > far.scale && near.at[1] > far.at[1]
+}
+
+const GARDEN: f32 = 420.0
+
+fn after(seconds: f32, garden: bool) -> Dawn {
+    let d = Dawn {}
+    for _ in 0..(seconds * 120.0).to_u64() { let _ = d.step(1.0 / 120.0, garden) }
+    d
+}
+
+test "the lantern burns alone until there is a garden and costs no frames" {
+    let d = after(1.2, false)
+    assert d.power() == 1.0
+    // Nothing moves while it waits.
+    assert !d.step(1.0 / 120.0, false)
+    assert d.hushed() && !d.over()
+    let (there, size) = d.came(120.0, 0.0, GARDEN)
+    assert there == 0.0 && size == 0.0
+    // A garden came: it goes on.
+    assert d.step(1.0 / 120.0, true)
+}
+
+test "the light reaches the near planets first and all of them" {
+    let first = after(CAUGHT + 0.75, true)
+    let (near, _) = first.came(200.0, 0.0, GARDEN)
+    let (far, _) = first.came(GARDEN, 0.0, GARDEN)
+    assert near > far
+    let d = after(4.0, true)
+    assert d.over() && !d.hushed()
+    for bearing in 0u64..8 {
+        let (there, size) = d.came(GARDEN * 1.1, bearing.to_f32(), GARDEN)
+        assert there == 1.0
+        assert (size - 1.0).abs() < 0.02
+    }
+    assert d.front(GARDEN) > GARDEN * 2.0
+    assert d.off() == 0.0
+}
+
+// ---- the picture, read back the way the shader reads it ----
+
+fn sheet_of(bodies: Vec<Body>, lens: Lens) -> Sheet {
+    let s = Sheet {}
+    s.pack(bodies, lens, W, H, [0.0, LAMP_Y, 0.0])
+    s
+}
+
+fn Sheet.at(s: Sheet, n: u64, part: u64) -> u64 { s.px[n * 4 + part].to_u64() }
+fn Sheet.reads(s: Sheet, n: u64) -> f32 { (s.at(n, 0) * 65536 + s.at(n, 1) * 256 + s.at(n, 2)).to_f32() / 16777215.0 * 8192.0 - 4096.0 }
+/// How large the body in `slot` is.
+fn Sheet.large(s: Sheet, slot: u64) -> f32 { s.reads(slot * 10 + 3) }
+
+/// The bodies the tile at a point of the page knows.
+fn Sheet.tile(s: Sheet, at: [f32; 2]) -> Vec<u64> {
+    let (x, y) = ((at[0] / W * TILES_X.to_f32()).to_u64(), (at[1] / H * TILES_Y.to_f32()).to_u64())
+    let base = MAX_BODIES * 10 + (y * TILES_X + x) * PER_TILE / 3
+    let out: Vec<u64> = []
+    for i in 0..PER_TILE / 3 { for part in 0u64..3 { let slot = s.at(base + i, part); if slot != 255 { out.push(slot) } } }
+    out
+}
+
+/// The body whose inlay lies at a point of the floor.
+fn Sheet.inlay(s: Sheet, x: f32, z: f32) -> u64 {
+    let own = std.f32.atan2(z, x) - SWEEP * std.f32.ln(std.f32.hypot(x, z))
+    let bin = (std.f32.fract(own / std.f32.TAU + 2.0) * BEARINGS.to_f32()).to_u64()
+    s.at(MAX_BODIES * 10 + TILES_X * TILES_Y * PER_TILE / 3 + bin, 0)
+}
+
+fn ball(x: f32, y: f32, z: f32, r: f32) -> Body { Body { pos: [x, y, z], r, presence: 1.0 } }
+fn near(a: f32, b: f32) -> bool { (a - b).abs() < 0.01 }
+
+test "a full tile drops its smallest bodies and never a planet" {
+    let lens = above()
+    let seen = saw(lens, [120.0, 30.0, 60.0])
+    // A planet behind a crowd of small things, and one in front of it: the crowd fills the tile either way
+    // round.
+    for depth in [-20.0f32, 20.0] {
+        let bodies: Vec<Body> = []
+        for i in 0u64..30 {
+            if i == 7 { bodies.push(ball(120.0 + lens.ahead[0] * depth, 30.0 + lens.ahead[1] * depth, 60.0 + lens.ahead[2] * depth, 26.0)) }
+            bodies.push(ball(120.0 + i.to_f32() * 0.1, 30.0, 60.0, 2.0 + i.to_f32() * 0.1))
+        }
+        let sheet = sheet_of(bodies, lens)
+        let tile = sheet.tile(seen.at)
+        assert tile.len() == PER_TILE
+        let (planet, least) = (false, 1000.0f32)
+        for i in 0..tile.len() {
+            let r = sheet.large(tile[i])
+            if near(r, 26.0) { planet = true }
+            least = std.f32.min(least, r)
+            // Painted in order, farthest first.
+            if i > 0 { let (a, b) = (tile[i - 1], tile[i]); assert a < b }
+        }
+        assert planet
+        // The eleven others are the largest of the crowd.
+        assert least > 2.0 + 18.5 * 0.1
+    }
+}
+
+fn drawn(s: Sheet, r: f32) -> u64 {
+    let n: u64 = 0
+    for slot in 0..MAX_BODIES { if near(s.large(slot), r) { n += 1 } }
+    n
+}
+
+test "more bodies than the picture holds cost the smallest and never what is seen least" {
+    let lens = above()
+    // Two hundred bodies gone into the dark take nobody's place.
+    let bodies: Vec<Body> = []
+    for i in 0u64..200 { bodies.push(Body { presence: 0.0, ..ball(i.to_f32() - 100.0, 20.0, 0.0, 24.0) }) }
+    for i in 0u64..100 { bodies.push(ball(i.to_f32() * 4.0 - 200.0, 6.0, 100.0, 3.0)) }
+    assert drawn(sheet_of(bodies, lens), 3.0) == 100
+    // Past the limit the small go first, in whatever order they came.
+    let many: Vec<Body> = []
+    for i in 0u64..400 { many.push(ball(i.to_f32() - 200.0, 6.0, 100.0, 1.0)) }
+    for i in 0u64..60 { many.push(ball(i.to_f32() * 8.0 - 240.0, 30.0, 0.0, 24.0)) }
+    let sheet = sheet_of(many, lens)
+    assert drawn(sheet, 24.0) == 60
+    assert drawn(sheet, 1.0) == MAX_BODIES - 60
+}
+
+fn placed(map: zlo.client.mission.MissionMap) -> zlo.mission.sky.Sky { zlo.mission.sky.place(map, zlo.mission.sky.Kept {}) }
+
+test "a bearing points at the planet its inlay runs to" {
+    let sky = placed(zlo.scenes.data.day_busy())
+    let bodies: Vec<Body> = []
+    for p in sky.planets { bodies.push(Body { inlay: .Quiet, laid: 1.0, ..ball(p.orbit * std.f32.cos(p.angle), 30.0, p.orbit * std.f32.sin(p.angle), p.r) }) }
+    bodies.push(ball(150.0, 6.0, 150.0, 4.0))
+    let sheet = sheet_of(bodies, above())
+    for p in sky.planets {
+        let (x, z) = (p.orbit * std.f32.cos(p.angle), p.orbit * std.f32.sin(p.angle))
+        // Along the whole spiral from Nova out to the planet.
+        for t in [0.3f32, 0.6, 0.9, 1.0] {
+            let rad = p.orbit * t
+            let a = p.angle + SWEEP * std.f32.ln(t)
+            let slot = sheet.inlay(rad * std.f32.cos(a), rad * std.f32.sin(a))
+            assert slot != 255
+            assert near(sheet.reads(slot * 10), x) && near(sheet.reads(slot * 10 + 2), z)
+        }
+    }
+    // With nobody there the floor is bare.
+    assert sheet_of([], above()).inlay(200.0, 0.0) == 255
+}
+
+test "a light reaches every tile it shines on" {
+    let lens = above()
+    let sheet = sheet_of([Body { matter: .Lamp, reach: 14.0, spill: 1.0, ..ball(60.0, 6.0, 80.0, 5.0) }], lens)
+    for i in 0u64..16 {
+        let a = std.f32.TAU * i.to_f32() / 16.0
+        let at = saw(lens, [60.0 + 60.0 * std.f32.cos(a), 0.0, 80.0 + 60.0 * std.f32.sin(a)]).at
+        assert sheet.tile(at) == [0]
+    }
+}
+
+// ---- the names, and what takes a press ----
+
+fn page(focus: Option<str>, w: f32, h: f32) -> Look { Look { w, h, stage: [24.0, 50.0, 24.0, 90.0], focus: focus.clone() } }
+
+/// A rig that stands still over `sky`.
+fn standing(sky: zlo.mission.sky.Sky, look: Look) -> Rig {
+    let r = Rig {}
+    r.wear(sky.planets, [])
+    for i in 0u64..4 { r.still(); let _ = r.frame(sky, look, i.to_f64()) }
+    r
+}
+
+fn is_asking(r: Rig, w: Whose) -> bool {
+    match w { .Globe(i) => r.globes[i].sign is .Asks, .Moon(j) => r.moons[j].sign is .Asks, .Crumb { .. } => false }
+}
+
+/// The names of what asks that are read when only what asks may compete (and where the person is), or all.
+fn read(mut r: Rig, sky: zlo.mission.sky.Sky, look: Look, quiet_too: bool) -> Vec<str> {
+    let lens = r.pose(sky, look).lens()
+    for i in 0..r.globes.len() { r.globes[i].tag.spot = 0; r.globes[i].tag.fade = Glide {}; r.globes[i].tag.left = false }
+    for j in 0..r.moons.len() { r.moons[j].tag.fade = Glide {}; r.moons[j].tag.left = false }
+    let set = Set {}
+    r.set_out(mut set, look, lens, 400.0, true)
+    let entered: Option<u64> = if look.focus is .Some(id) { r.globe_ix(id) } else { .None }
+    if !quiet_too {
+        let kept: Vec<Named> = []
+        for n in set.names { if is_asking(r, n.whose) || (entered is .Some(g) && n.whose == .Globe(g)) { kept.push(n) } }
+        set.names = move kept
+    }
+    let _ = r.name(look, mut set, 0.0, true)
+    let out: Vec<str> = []
+    for g in r.globes { if g.tag.ink > 0.05 && g.sign is .Asks { out.push("planet ${g.id}") } }
+    for m in r.moons { if m.tag.ink > 0.05 && m.sign is .Asks { out.push("moon ${m.id}") } }
+    out
+}
+
+/// Forty profiles, every third of which asks.
+fn crowded_asks() -> zlo.client.mission.MissionMap {
+    let profiles: Vec<zlo.client.mission.MapProfile> = []
+    for i in 0u64..40 {
+        let t = zlo.scenes.data.task("w$i-t", "A task", if i % 3 == 0 { .NeedsYou } else { .Working })
+        profiles.push(zlo.scenes.data.profile("w$i", "Profile $i", 1, [zlo.scenes.data.project("w$i-p", "A project", .Open, [t])]))
+    }
+    zlo.scenes.data.map(move profiles, [])
+}
+
+test "what asks is never nameless where a quieter name could give way" {
+    let hidden: u64 = 0
+    for size in [(600.0f32, 500.0f32), (W, H)] {
+        for map in [zlo.scenes.data.crowd(), zlo.scenes.data.day_busy(), crowded_asks()] {
+            let sky = placed(map)
+            let asking: u64 = 0
+            for p in sky.planets { if p.tally.asks > 0 { asking += 1 } }
+            for up_close in [false, true] {
+                let look = page(if up_close { .Some(map.profiles[0].profile_id.clone()) } else { .None }, size.0, size.1)
+                let r = standing(sky, look)
+                for step in 0u64..12 {
+                    // Up close it is the planet's ring that turns.
+                    r.circle(std.f32.TAU / 12.0, false)
+                    r.still()
+                    let _ = r.frame(sky, look, 10.0 + step.to_f64())
+                    // The planet the person is at says where they are.
+                    let alone = read(mut r, sky, look, false)
+                    let among = read(mut r, sky, look, true)
+                    for name in alone { assert among.contains(name) }
+                    hidden += asking.saturating_sub(among.len())
+                }
+            }
+        }
+    }
+    // Some view was crowded enough to test anything.
+    assert hidden > 0
+}
+
+/// The room for a name was measured by all its letters, though what does not fit is cut: a long one found room
+/// nowhere, and its planet had none.
+test "a long name is cut and never left out" {
+    for size in [(760.0f32, 520.0f32), (W, H)] {
+        for ix in 0..zlo.scenes.data.day().profiles.len() {
+            let look = page(.None, size.0, size.1)
+            let shown: Vec<bool> = []
+            for long in [false, true] {
+                let map = zlo.scenes.data.day()
+                if long { map.profiles[ix].display_name = "Neighbourhood Allotment and Orchard Restoration Committee" }
+                let r = standing(placed(map), look)
+                let id = map.profiles[ix].profile_id.clone()
+                shown.push(if r.planet_tag(ix, id) is .Some(t) { t.ink > 0.05 } else { false })
+            }
+            let (short, long) = (shown[0], shown[1])
+            assert long || !short
+        }
+    }
+}
+
+/// "1 waits on you" lay across the ring under Nova and the line that ran to it, and another name on its
+/// neighbour's ring, with free sand beside both.
+test "a name is not written across a line with free sand beside it" {
+    let read: u64 = 0
+    for size in [(W, H), (1280.0f32, 800.0f32), (1440.0, 900.0)] {
+        for map in [zlo.scenes.data.day(), zlo.scenes.data.day_busy()] {
+            let sky = placed(map)
+            let look = page(.None, size.0, size.1)
+            look.stage[3] = 240.0
+            let r = standing(sky, look)
+            let lens = r.pose(sky, look).lens()
+            let set = Set {}
+            r.set_out(mut set, look, lens, 400.0, true)
+            for n in set.names {
+                if !n.moves { continue }
+                let t = r.tag_of(n.whose)
+                if t.ink < 0.05 { continue }
+                read += 1
+                let rect = if t.spot < SHORTER { n.whole[t.spot] } else { n.short[t.spot - SHORTER] }
+                let across: u64 = 0
+                for s in set.shades { if s.cost is .Some(_) && rect.off(s.at) < s.r { across += 1 } }
+                assert across < 3
+            }
+        }
+    }
+    assert read > 30
+}
+
+test "nothing that has stepped back takes a press" {
+    let map = zlo.scenes.data.many(20)
+    let sky = placed(map)
+    let look = page(.Some(map.profiles[0].profile_id.clone()), W, H)
+    let r = standing(sky, look)
+    let lens = r.pose(sky, look).lens()
+    let set = Set {}
+    r.set_out(mut set, look, lens, 400.0, true)
+    let gone: u64 = 0
+    for i in 0..r.globes.len() {
+        let (at, _) = r.globe_at(i)
+        for b in set.bodies {
+            if b.pos[0] != at[0] || b.pos[1] != at[1] || b.pos[2] != at[2] { continue }
+            let reachable = r.globes[i].tag.r > 0.0
+            if b.presence < 0.1 { gone += 1; assert !reachable } else if b.presence > 0.5 { assert reachable }
+            break
+        }
+    }
+    // Most of the garden steps back up close.
+    assert gone > 5
+}
+
+/// How far the lantern's disc covers the middle of a planet behind it.
+fn covered(mut r: Rig, sky: zlo.mission.sky.Sky, look: Look) -> f32 {
+    let lens = r.pose(sky, look).lens()
+    let lamp = saw(lens, lantern())
+    let most: f32 = 0.0
+    for i in 0..r.globes.len() {
+        let (at, _) = r.globe_at(i)
+        let seen = saw(lens, at)
+        if seen.depth > lamp.depth { most = std.f32.max(most, LAMP_R * lamp.scale - std.f32.hypot(seen.at[0] - lamp.at[0], seen.at[1] - lamp.at[1])) }
+    }
+    most
+}
+
+test "a garden let go hides no planet behind the lantern" {
+    let sky = placed(zlo.scenes.data.day())
+    let look = page(.None, W, H)
+    let hidden: u64 = 0
+    for i in 0u64..48 {
+        let r = standing(sky, look)
+        r.circle(std.f32.TAU / 48.0 * i.to_f32(), false)
+        if covered(mut r, sky, look) > 0.0 { hidden += 1 }
+        r.let_go()
+        let clock: f64 = 10.0
+        while r.frame(sky, look, clock) {
+            clock += 1.0 / 60.0
+            assert clock < 20.0
+        }
+        assert covered(mut r, sky, look) <= 0.0
+    }
+    // Some turn hid one to begin with.
+    assert hidden > 0
+}
+
+test "a garden that changes all day keeps nothing of what left" {
+    let r = Rig {}
+    for i in 0u64..50 {
+        let sky = placed(zlo.scenes.data.map([zlo.scenes.data.profile("p$i", "P", 0, [zlo.scenes.data.project("p$i-a", "A", .Open, [])])], []))
+        for _ in 0u64..120 { let _ = r.frame(sky, page(.None, W, H), i.to_f64()) }
+    }
+    let (globes, moons) = (r.globes.len(), r.moons.len())
+    assert globes == 1 && moons == 1
+}
+
+test "the lanterns place is where the shader draws it" {
+    let sky = placed(zlo.scenes.data.day())
+    let look = page(.None, W, H)
+    let r = standing(sky, look)
+    let seen = saw(r.pose(sky, look).lens(), [0.0, LAMP_Y, 0.0])
+    assert (r.lamp.at[0] - seen.at[0]).abs() < 0.5 && (r.lamp.at[1] - seen.at[1]).abs() < 0.5
+    assert (r.lamp.r - LAMP_R * seen.scale).abs() < 0.5
+}
+
+test "an empty garden has nowhere to go in to" {
+    let sky = placed(zlo.client.mission.MissionMap { revision: 0 })
+    let look = page(.None, W, H)
+    let r = standing(sky, look)
+    for i in 0u64..20 { r.pull(0.1, .None, i.to_f64() / 60.0) }
+    assert r.depth.x == 0.0
+    assert (r.released(1.0, true) ?? 0) == 0
+}
+
+/// The levels a pull may come to rest on, whatever is done to it: whole, one from where it began, and never
+/// past the ends.
+test "a pull comes to rest one level from where it began at most" {
+    for steps in [1u64, 3, 9, 40] {
+        for by in [-0.6f32, -0.11, -0.03, 0.03, 0.11, 0.6] {
+            let r = Rig {}
+            for i in 0..steps { r.pull(by, .Some("zlo"), i.to_f64() * 0.01) }
+            let .Some(level) = r.released(10.0, true) else { assert false; return }
+            assert level <= 1
+            // Let go once.
+            assert r.released(11.0, true) is .None
+        }
+    }
+}
+
+/// A computer that draws five frames a second sees the opening end in its time, not sixty times later; the
+/// first frame after a rest stays a short one.
+test "a slow computers garden opens in its time" {
+    let sky = placed(zlo.scenes.data.day())
+    let look = page(.None, W, H)
+    let r = Rig {}
+    r.first_light()
+    let clock = 0.0f64
+    let n: u64 = 0
+    while r.frame(sky, look, clock) && n < 1_000 { clock += 0.2; n += 1 }
+    assert !r.opening() && n < 200
+    // A minute later something changes: it sets out from where it stood.
+    r.depth.to = 1.0
+    let entered = page(.Some("zlo"), W, H)
+    let _ = r.frame(sky, entered, clock + 60.0)
+    assert r.depth.x < 0.01
+}

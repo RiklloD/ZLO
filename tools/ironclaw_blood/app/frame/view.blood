@@ -21,7 +21,8 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     v.stack("window", ui.Box { style: shell, w: .Fill, h: .Fill }) { mut v =>
         zlo.keys.bind(s, mut v)
         v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            if !ready { v.stack("away", ui.Box { w: .Fill, h: .Fill }) { mut v => away(s, mut v, s.window.w, s.window.h - foot) } }
+            if zlo.mission.stage.waking(s) { zlo.mission.stage.first_light(s, mut v, s.window.w, s.window.h - foot, side) }
+            else if !ready { v.stack("away", ui.Box { w: .Fill, h: .Fill }) { mut v => away(s, mut v, s.window.w, s.window.h - foot) } }
             else { v.row("main", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 if side > 0.0 {
                     let clip = v.style(ui.Style { clip_children: true })
@@ -107,7 +108,7 @@ priv fn peek(s: zlo.State, mut v: ui.View<zlo.Msg>, foot: f32) {
     let edge = v.scope_id().child("peek-edge").child("hit")
     let pane = v.scope_id().child("peek")
     let button = v.scope_id().child("toggle")
-    let over = v.hover_within(edge) || v.hover_within(pane) || v.hover_within(button)
+    let over = v.hover_within(edge) || v.hover_within(pane) || v.hover_within(button) || s.fixture && s.frame.peeking
     let open = v.spring("peek", if over { 1.0 } else { 0.0 }, s.l.reveal())
     // Past the grip the window is resized by, and under the title.
     v.col("peek-edge", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: 4.0, top: BAND, bottom: foot } }) { mut v =>
@@ -117,6 +118,8 @@ priv fn peek(s: zlo.State, mut v: ui.View<zlo.Msg>, foot: f32) {
     }
     if open <= 0.01 { return }
     let w = s.frame.sidebar_w
+    // Over the garden it is a pane of the garden's own, standing off the window's edges.
+    if s.page is .Mission { zlo.mission.desk.peek(s, mut v, open, s.window.h - foot) { mut v => sidebar(s, mut v) }; return }
     let sheet = v.style(ui.Style { bg: .Some(s.l.p.surface), shadow_blur: 16.0, shadow_alpha: 0.3, opacity: open, overlay: true, blocks_input: true })
     v.row("peek", ui.Box { style: sheet, w: .Fixed { pt: std.f32.round(w * open) }, h: .Fixed { pt: s.window.h - foot } }) { mut v =>
         v.stack("clip", ui.Box { style: v.style(ui.Style { clip_children: true }), w: .Fill, h: .Fill }) { mut v =>

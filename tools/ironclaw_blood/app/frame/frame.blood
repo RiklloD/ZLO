@@ -18,6 +18,8 @@ pub const SEEK_NS: u64 = 3_000_000_000
 pub struct Frame {
     pub sidebar_w: f32
     pub sidebar_open: bool
+    /// Folded away, it shows itself over the page while the pointer is on it.
+    pub peeking: bool = false
     /// Width when the drag of the sidebar's edge began.
     pub drag_from: Option<f32> = .None
     /// Where the title bar was pressed, until the pointer travels from there or lets go.

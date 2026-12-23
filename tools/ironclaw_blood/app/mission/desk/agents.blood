@@ -1,0 +1,221 @@
+/// Agents: who is at work now, computer by computer, each with those it sent under it. What waits on
+/// the person says what it asks. A press goes to its planet and opens its sheet; one is stopped from
+/// here, in two presses, for a stop cannot be taken back.
+namespace zlo.mission.desk.agents
+
+const LOGO: f32 = 15.0
+/// How far one agent's helpers are set in under it.
+const SET_IN: f32 = LOGO + zlo.mission.desk.parts.GAP
+/// How long "Stop it?" waits for its second press.
+const ARMED_MS: u64 = 4_000
+
+/// The stops asked for here.
+pub struct Stops {
+    /// The agent whose stop was pressed once.
+    pub armed: Option<str> = .None
+    /// Those told to stop, until they have.
+    pub told: Vec<str> = []
+}
+
+pub enum Msg {
+    Go { computer: str, agent: zlo.mission.desk.crew.Agent }
+    Stop { computer: str, agent: zlo.mission.desk.crew.Agent }
+    /// The second press never came.
+    Disarm { id: str }
+    Ended { id: str, title: str, why: Option<zlo.client.Failure> }
+}
+
+pub enum Job { End { on: Option<zlo.client.Client>, id: str, parent: Option<str>, title: str } }
+
+fn msg(move m: Msg) -> zlo.Msg { .Mission(.Desk(.Agents(move m))) }
+
+pub fn on(mut s: zlo.State, move m: Msg) {
+    match move m {
+        .Go { computer, agent } => go(mut s, computer, agent)
+        .Stop { computer, agent } => stop(mut s, computer, agent)
+        .Disarm { id } => if s.mission.desk.stops.armed == .Some(id) { s.mission.desk.stops.armed = .None }
+        .Ended { id, title, why } => {
+            if why is .Some(f) {
+                s.mission.desk.stops.told.retain { x => x != id }
+                zlo.mission.notice(mut s, "“$title” goes on. ${zlo.mission.phrase.refusal(f)}")
+            }
+            zlo.inbox.on(mut s, .Refresh)
+            zlo.mission.live.refetch(mut s)
+        }
+    }
+}
+
+/// Goes to an agent: its sheet beside its planet. One the map does not list opens by the one that
+/// sent it, when that one is listed.
+fn go(mut s: zlo.State, computer: str, a: zlo.mission.desk.crew.Agent) {
+    let to = a.id.clone()
+    if s.mission.store.locate(a.id) is .None {
+        let by = if a.parent is .Some(p) { p.clone() } else { "" }
+        if !by.is_empty() && s.mission.store.locate(by) is .Some(_) { to = by }
+        else if s.mission.store.profile_at(a.profile_id) is .Some(_) { zlo.mission.focus_profile(mut s, a.profile_id) }
+    }
+    zlo.mission.desk.on(mut s, .Visit { computer: computer.clone(), thread: to, title: a.title.clone() })
+}
+
+fn stop(mut s: zlo.State, computer: str, a: zlo.mission.desk.crew.Agent) {
+    if s.mission.desk.stops.armed != .Some(a.id.clone()) {
+        s.mission.desk.stops.armed = .Some(a.id.clone())
+        s.later("desk-stop", ARMED_MS, msg(.Disarm { id: a.id.clone() }))
+        return
+    }
+    s.mission.desk.stops.armed = .None
+    if !s.mission.desk.stops.told.contains(a.id) { s.mission.desk.stops.told.push(a.id.clone()) }
+    s.run("", .Mission(.Desk(.Agents(.End { on: zlo.peers.client(s, computer), id: a.id.clone(), parent: a.parent.clone(), title: a.title.clone() }))))
+}
+
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.client.Wire, zlo.host.Pipe } {
+    match move job {
+        .End { on, id, parent, title } => {
+            let .Some(to) = zlo.mission.desk.fleet.via(on, c) else { return }
+            let why: Option<zlo.client.Failure> = try { end(to, id, parent)?; .None } catch { f => .Some(f) }
+            let _ = zlo.crew.tell(msgs, wake, msg(.Ended { id, title, why }))
+        }
+    }
+}
+
+/// Ends what `id` is doing: as the task it is to `parent`, with everything it sent; else its running
+/// turn, or those it waits for.
+pub fn end(c: zlo.client.Client, id: str, parent: Option<str>) needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    if parent is .Some(p) {
+        // A computer that keeps no task of it still has its run.
+        let tasks: Vec<zlo.client.orchestration.TaskView> = try { zlo.client.orchestration.thread_tasks(c, p)?.tasks } catch { zlo.client.Failure { .. } => [] }
+        for t in tasks {
+            if t.is_live() && t.child_thread_id == .Some(id.clone()) { let _ = zlo.client.orchestration.cancel_task(c, t.task_id)?; return }
+        }
+    }
+    if zlo.client.orchestration.thread_queue(c, id)?.active_run_id is .Some(run) { zlo.client.threads.cancel_run(c, id, run)?; return }
+    for t in zlo.client.orchestration.thread_tasks(c, id)?.tasks { if t.is_live() { let _ = zlo.client.orchestration.cancel_task(c, t.task_id)? } }
+}
+
+// ── drawing ──────────────────────────────────────────────────────────────
+
+fn since(s: zlo.State, a: zlo.mission.desk.crew.Agent) -> str { if a.since is .Some(at) { zlo.mission.words.since(at, s.wall_ms) } else { "" } }
+
+fn press(s: zlo.State, computer: str, a: zlo.mission.desk.crew.Agent, spoken: str) -> zlo.mission.desk.parts.Press {
+    zlo.mission.desk.parts.Press { spoken: spoken.clone(), send: msg(.Go { computer: computer.clone(), agent: a.clone() }), lit: zlo.mission.desk.parts.is_open(s, a.id) }
+}
+
+/// The end of a row's first line: how long, and under the pointer the way to stop it.
+fn end_of(s: zlo.State, mut v: ui.View<zlo.Msg>, computer: str, a: zlo.mission.desk.crew.Agent) {
+    let on = zlo.mission.desk.parts.ground(s)
+    let send = msg(.Stop { computer: computer.clone(), agent: a.clone() })
+    if s.mission.desk.stops.armed == .Some(a.id.clone()) {
+        v.row("armed", ui.Box { w: .Fixed { pt: 58.0 }, h: .Fixed { pt: 19.0 }, align: .Center, justify: .End, pad: ui.Insets { right: -zlo.mission.desk.parts.HANG } }) { mut v =>
+            zlo.mission.desk.parts.deed(mut v, "press", send.clone()) { mut v => zlo.mission.pane.word(s, mut v, zlo.mission.pane.Word { key: "stop", label: "Stop it?", send: send.clone() }, zlo.mission.optics.wash_hover(s.l.p).on(on)) }
+        }
+        return
+    }
+    if s.mission.desk.stops.told.contains(a.id) { return }
+    v.stack("end", ui.Box { w: .Fixed { pt: zlo.mission.desk.parts.time_width(s, mut v, since(s, a)) }, h: .Fixed { pt: 19.0 } }) { mut v =>
+        v.row("time", ui.Box { style: v.style(zlo.mission.desk.parts.on_hover(s, false)), w: .Fill, h: .Fill, justify: .End }) { mut v => zlo.mission.desk.parts.time(s, mut v, since(s, a)) }
+        v.row("stop", ui.Box { style: v.style(zlo.mission.desk.parts.on_hover(s, true)), w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { right: -6.0 } }) { mut v =>
+            zlo.mission.desk.parts.deed(mut v, "press", send.clone()) { mut v => zlo.mission.pane.sign_button(s, mut v, "stop", zlo.kit.glyphs.CIRCLE_STOP, "Stop it", on, send.clone()) }
+        }
+    }
+}
+
+fn agent_row(s: zlo.State, mut v: ui.View<zlo.Msg>, computer: str, a: zlo.mission.desk.crew.Agent) {
+    let p = s.l.p
+    let told = s.mission.desk.stops.told.contains(a.id)
+    let doing = if told { "Stopping" } else { (a.doing ?? "").clone() }
+    let asks = a.sign is .Asks && !told
+    let ink = if asks { zlo.mission.optics.orange(p) } else { p.muted }
+    let set_in = a.depth.to_f32() * SET_IN
+    let x = zlo.mission.desk.parts.Press { set_in, ..press(s, computer, a, if doing.is_empty() { a.title.clone() } else { "${a.title}, $doing" }) }
+    v.stack("mc-agent-${a.id}", ui.Box { h: .Hug }) { mut v =>
+        zlo.mission.desk.parts.pressed(s, mut v, "row", x) { mut v =>
+            zlo.mission.desk.parts.engine(s, mut v, a.engine, LOGO)
+            zlo.mission.desk.parts.said(mut v) { mut v =>
+                zlo.mission.desk.parts.first(s, mut v, a.title, if a.depth == 0 { p.text } else { zlo.kit.mix(p.text, p.muted, 0.45) }) { mut v => end_of(s, mut v, computer, a) }
+                if !doing.is_empty() {
+                    if asks { zlo.mission.desk.parts.found(s, mut v, doing, ink, zlo.mission.desk.parts.room(s) - set_in - SET_IN, 2) } else { zlo.mission.desk.parts.under(s, mut v, [zlo.mission.desk.parts.Said { words: doing, ink }]) }
+                }
+            }
+        }
+        // The line it hangs from, down from who sent it.
+        for level in 0..a.depth {
+            v.row_at("hang", level, ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: zlo.mission.desk.parts.HANG + level.to_f32() * SET_IN + LOGO / 2.0 - 0.5 } }) { mut v => zlo.kit.upright(mut v, "l", p.border_strong.on(zlo.mission.desk.parts.ground(s))) }
+            v.decorative()
+        }
+    }
+}
+
+/// One on a computer that does not answer: what it was last heard doing.
+fn last_heard(s: zlo.State, mut v: ui.View<zlo.Msg>, computer: str, a: zlo.mission.desk.crew.Agent) {
+    let p = s.l.p
+    zlo.mission.desk.parts.pressed(s, mut v, "mc-agent-${a.id}", press(s, computer, a, a.title)) { mut v =>
+        zlo.mission.desk.parts.engine(s, mut v, a.engine, LOGO, true)
+        zlo.mission.desk.parts.said(mut v) { mut v =>
+            zlo.mission.desk.parts.first(s, mut v, a.title, p.muted) { mut v => zlo.kit.gap_w(mut v, "end", 0.0) }
+            if a.doing is .Some(doing) { zlo.mission.desk.parts.under(s, mut v, [zlo.mission.desk.parts.Said { words: "Last heard: $doing", ink: p.faint }]) }
+        }
+    }
+}
+
+/// One that ended: its name and when, quietly; one that broke says so.
+fn ended(s: zlo.State, mut v: ui.View<zlo.Msg>, computer: str, a: zlo.mission.desk.crew.Agent) {
+    let p = s.l.p
+    zlo.mission.desk.parts.pressed(s, mut v, "mc-agent-${a.id}", zlo.mission.desk.parts.Press { above: 5.0, ..press(s, computer, a, a.title) }) { mut v =>
+        zlo.mission.desk.parts.engine(s, mut v, a.engine, LOGO, true)
+        zlo.mission.desk.parts.said(mut v) { mut v =>
+            zlo.mission.desk.parts.first(s, mut v, a.title, if a.sign is .News { p.text } else { p.muted }) { mut v => zlo.mission.desk.parts.time(s, mut v, since(s, a)) }
+            if a.sign is .Broken { zlo.mission.desk.parts.under(s, mut v, [zlo.mission.desk.parts.Said { words: "Stopped on an error", ink: zlo.mission.optics.crimson(p) }]) }
+        }
+    }
+}
+
+/// How a computer with nobody to list stands, in a word or two.
+fn standing(c: zlo.mission.desk.crew.Crew) -> str {
+    match c.conn {
+        .Connected => if !c.known { "Reading its list" } else if c.at_work.is_empty() { "Nobody at work" } else { "${c.at_work.len()} at work" }
+        .Connecting => "Connecting"
+        .Silent => "Not answering"
+        .Asleep => "Asleep"
+        .Saved => "Not connected yet"
+        .Blocked { .. } => "Not connected"
+    }
+}
+
+fn section(s: zlo.State, mut v: ui.View<zlo.Msg>, c: zlo.mission.desk.crew.Crew, alone: bool) {
+    let p = s.l.p
+    let away = !c.answers()
+    v.col("mc-crew-${c.key}", ui.Box { h: .Hug, gap: 3.0 }) { mut v =>
+        if !alone {
+            v.row("head", ui.Box { h: .Hug, gap: zlo.mission.desk.parts.GAP, align: .Center, pad: ui.Insets { left: zlo.mission.desk.parts.GUTTER, right: zlo.mission.desk.parts.GUTTER, bottom: 3.0 } }) { mut v =>
+                zlo.kit.icon(mut v, "i", zlo.mission.desk.fleet.glyph(c.label), LOGO, p.faint)
+                zlo.kit.line_fill(mut v, s.l, "label", c.label, zlo.mission.optics.word(p).tint(if away { p.faint } else { p.muted }))
+                zlo.kit.line(mut v, s.l, "stands", standing(c), zlo.mission.optics.small(p).tint(p.faint))
+            }
+        }
+        zlo.mission.desk.parts.rows(mut v) { mut v => for a in c.at_work { if away { last_heard(s, mut v, c.key, a) } else { agent_row(s, mut v, c.key, a) } } }
+        if !c.finished.is_empty() {
+            v.col("lately", ui.Box { h: .Hug, gap: 3.0, pad: ui.Insets { top: 12.0 } }) { mut v =>
+                zlo.mission.desk.parts.heading(s, mut v, "Finished lately", p.faint)
+                zlo.mission.desk.parts.rows(mut v) { mut v => for a in c.finished { ended(s, mut v, c.key, a) } }
+            }
+        }
+    }
+}
+
+/// Everybody at work, on the computers that answer.
+fn lead(crews: [zlo.mission.desk.crew.Crew]) -> str {
+    let (n, waiting): (u64, u64) = (0, 0)
+    for c in crews { if c.answers() { n += c.at_work.len(); waiting += zlo.mission.desk.crew.waiting(c.at_work) } }
+    zlo.mission.desk.crew.told(n, waiting) ?? "Nobody is at work"
+}
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let crews = zlo.mission.desk.crew.all(s)
+    let alone = crews.len() < 2
+    let idle = crews.all({ c => c.at_work.is_empty() && c.finished.is_empty() })
+    zlo.mission.desk.parts.scroll(mut v, "mc-agents-scroll", zlo.mission.desk.parts.APART) { mut v =>
+        if idle && alone { zlo.mission.desk.parts.empty(s, mut v, "Nobody is at work", "Whoever you send off shows up here, with what they are doing.") }
+        else { zlo.mission.desk.parts.lead(s, mut v, lead(crews)) }
+        for c in crews { section(s, mut v, c, alone) }
+    }
+}

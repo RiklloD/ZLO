@@ -1,0 +1,71 @@
+/// The projects past what a planet carries, on a small pane at the foot of the garden: each with its way in,
+/// and its way out when it is read.
+namespace zlo.mission.drawer
+
+const WIDTH: f32 = 440.0
+/// The most of it that shows; the rest scrolls.
+const TALLEST: f32 = 380.0
+const HEAD: f32 = 46.0
+
+/// Whose drawer is open, and the projects in it.
+fn inside(s: zlo.State) -> Option<(str, Vec<str>)> {
+    let .Some(.More(id)) = s.mission.drawer else { return .None }
+    let .Some(p) = s.mission.sky.planet(id) else { return .None }
+    .Some((id.clone(), p.more.clone()))
+}
+
+fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, id: str, w: f32, on: ui.Color) {
+    let .Some(x) = s.mission.store.project(id) else { return }
+    let p = s.l.p
+    let map = s.mission.store.map
+    let sign = zlo.mission.sky.sign_of(map, x)
+    let said = zlo.mission.words.project_line(map, x, sign, s.wall_ms)
+    let wash = zlo.mission.optics.wash(p).on(on)
+    let out = s.mission.store.can_settle(id)
+    v.stack("mc-drawer-$id", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: if said is .Some(_) { 54.0 } else { 44.0 } } }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(on), hover_bg: .Some(wash), pressed_bg: .Some(wash), radius: zlo.mission.optics.CONTROL_RADIUS + 2.0, corners: .Squircle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit") })
+        v.button_box("hit", "Open ${x.title}", .Fill, .Fill, st, .Mission(.Open { id: .Project(id.clone()) }))
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: 12.0, right: if out { 84.0 } else { 12.0 } } }) { mut v =>
+            v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                zlo.kit.line_fill(mut v, s.l, "title", x.title, zlo.mission.optics.name(p))
+                if said is .Some(words) { zlo.kit.line_fill(mut v, s.l, "said", words, zlo.mission.optics.line(p).tint(if sign is .Still { p.faint } else { zlo.mission.words.sign_ink(p, sign) })) }
+            }
+        }
+        v.decorative()
+        if out {
+            // Its way out comes into sight with the pointer on the line.
+            let seen = v.hover_within(v.scope_id())
+            v.row("out", ui.Box { style: v.style(ui.Style { opacity: if seen { 1.0 } else { 0.0 } }), w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { right: 12.0 } }) { mut v =>
+                zlo.mission.pane.word(s, mut v, zlo.mission.pane.Word { key: "settle", label: "Settle", send: .Mission(.Settle { project_id: id.clone() }) }, if seen { wash } else { on })
+            }
+        }
+    }
+}
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
+    let .Some((id, ids)) = inside(s) else { return }
+    let p = s.l.p
+    let right = w - zlo.mission.pane.room(s)
+    let width = std.f32.min(WIDTH, right - 32.0)
+    let tallest = std.f32.min(TALLEST, s.mission.size.h * 0.6)
+    let foot = zlo.mission.nova.room(s) + 8.0
+    let on = zlo.mission.optics.glass_ink(p)
+    let list: f32 = 10.0
+    for i in ids { if s.mission.store.project(i) is .Some(x) { list += if zlo.mission.words.project_line(s.mission.store.map, x, zlo.mission.sky.sign_of(s.mission.store.map, x), s.wall_ms) is .Some(_) { 55.0 } else { 45.0 } } }
+    let tall = std.f32.min(HEAD + list, tallest)
+    let come = if s.l.reduced { 1.0 } else { v.spring("mc-drawer-in", 1.0, ui.motion.SETTLE) }
+    let name = zlo.mission.profile_name(s, id) ?? ""
+    v.row("mc-drawer", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: (right - width) / 2.0, top: std.f32.max(h - foot - tall + (1.0 - come) * 24.0, zlo.frame.BAND) } }) { mut v =>
+        v.col("pane", ui.Box { style: v.style(ui.Style { clip_children: true, ..zlo.mission.optics.glass(p, come) }), w: .Fixed { pt: width }, h: .Fixed { pt: tall } }) { mut v =>
+            v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: HEAD }, align: .Center, pad: ui.Insets { left: 20.0, right: 12.0, top: 6.0 } }) { mut v =>
+                zlo.kit.line_fill(mut v, s.l, "t", "More in $name", zlo.mission.optics.word(p).tint(p.muted))
+                zlo.mission.pane.sign_button(s, mut v, "mc-drawer-close", zlo.kit.glyphs.CLOSE, "Close  Esc", on, .Mission(.CloseDrawer))
+            }
+            v.scroll("mc-drawer-scroll", ui.Box { w: .Fill, h: .Fill, gap: 1.0, pad: ui.Insets { left: 8.0, right: 8.0, bottom: 10.0 } }) { mut v =>
+                for i in ids { line(s, mut v, i, width - 16.0, on) }
+            }
+        }
+        // The garden under it hears nothing that happens on the pane.
+        v.on_input { move e => match e.kind { .Down { .. } | .Wheel { .. } => .Take, _ => .Pass } }
+    }
+}

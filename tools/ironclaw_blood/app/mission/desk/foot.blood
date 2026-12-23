@@ -1,0 +1,33 @@
+/// The foot, always there: what is new for ZLO itself, then the bell, the plans' limits and the
+/// settings. The bell and the limits open in the column; the settings are a page, and its Back comes
+/// back here.
+namespace zlo.mission.desk.foot
+
+const BUTTON: f32 = 32.0
+
+fn button(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, glyph: str, label: str, on: bool, dot: bool, move send: zlo.Msg) {
+    let p = s.l.p
+    let ground = zlo.mission.desk.parts.ground(s)
+    let lit = zlo.mission.optics.wash_hover(p).on(ground)
+    let over = if on { lit } else { zlo.mission.optics.wash(p).on(ground) }
+    v.stack(key, ui.Box.fixed(BUTTON, BUTTON)) { mut v =>
+        v.button_box("hit", label, .Fill, .Fill, v.style(ui.Style { bg: .Some(if on { lit } else { ui.Color.clear() }), hover_bg: .Some(over), pressed_bg: .Some(over), corners: .Circle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit") }), move send)
+        zlo.kit.tip(mut v, label)
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => zlo.kit.icon(mut v, "i", glyph, 16.0, if on { p.text } else { p.muted }, .Some(p.text)) }
+        v.decorative()
+        // Bright: there is something new to read.
+        if dot { zlo.mission.desk.tabs.dot(mut v, "unread", BUTTON - 13.0, 6.0, p.text) }
+    }
+}
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let over = s.mission.desk.over
+    let unread = s.link.unread
+    v.row("mc-desk-foot", ui.Box { h: .Hug, gap: 4.0, align: .Center, pad: ui.Insets.xy(9.0, 8.0) }) { mut v =>
+        zlo.updates_foot.button(s, mut v, "update", s.frame.sidebar_w - 120.0)
+        zlo.kit.push(mut v, "update-gap")
+        button(s, mut v, "mc-desk-bell", zlo.kit.glyphs.BELL, if unread == 0 { "Notifications" } else { "Notifications, $unread new" }, over is .Some(.Bell), unread > 0, .Mission(.Desk(.Over { over: .Bell })))
+        button(s, mut v, "mc-desk-usage", zlo.kit.glyphs.CHART_PIE, "Usage", over is .Some(.Usage), false, .Mission(.Desk(.Over { over: .Usage })))
+        button(s, mut v, "mc-desk-settings", zlo.kit.glyphs.SETTINGS, "Settings", false, false, .Frame(.Show { page: .Settings }))
+    }
+}

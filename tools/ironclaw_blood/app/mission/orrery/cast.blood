@@ -1,0 +1,535 @@
+/// What stands in the garden this frame: every body with its matter, light and place, the lines between them,
+/// and the names that would like to be read.
+namespace zlo.mission.orrery
+
+/// How far out a chosen moon's pebbles go.
+const PEBBLES_OUT: f32 = 31.0
+
+/// A colour by lightness, chroma and hue (in radians), as sRGB 0 to 1.
+fn dye(l: f32, c: f32, h: f32) -> [f32; 3] {
+    let k = zlo.kit.from_oklab(zlo.kit.Oklab { l, a: c * std.f32.cos(h), b: c * std.f32.sin(h) }, 1.0)
+    [srgb(k.r), srgb(k.g), srgb(k.b)]
+}
+fn srgb(x: f32) -> f32 {
+    let x = clamp(x, 0.0, 1.0)
+    if x <= 0.0031308 { x * 12.92 } else { 1.055 * std.f32.pow(x, 1.0 / 2.4) - 0.055 }
+}
+
+/// The glow of a small lantern that says `sign`.
+fn glow(sign: zlo.mission.sky.Sign, light: bool) -> [f32; 3] {
+    match sign {
+        .Asks => if light { [0.62, 0.86, 0.16] } else { [0.78, 0.95, 0.44] }
+        .Broken => if light { [0.93, 0.26, 0.16] } else { [0.95, 0.27, 0.17] }
+        _ => [0.0, 0.0, 0.0]
+    }
+}
+
+/// What is new to read: a pearl, white in the dark garden and black on the white one, where a white one was
+/// lost against the sand.
+fn pearl(light: bool) -> [f32; 3] { if light { [0.13, 0.125, 0.12] } else { [0.95, 0.94, 0.91] } }
+
+/// Whose name is served first: what asks, then what broke, down to what is still. Within each the nearer
+/// goes first (a depth adds less than a step).
+fn turn_of(sign: zlo.mission.sky.Sign) -> f32 {
+    match sign { .Asks => 0.0, .Broken => 0.1, .News => 0.2, .Working => 0.3, .Still => 0.4 }
+}
+
+/// Less of a body than this and it takes no press: another stands there.
+const IN_REACH: f32 = 0.3
+/// Over or under its moon a name begins this far before it.
+const OVER: f32 = 12.0
+
+/// How far apart the points of an inlay stand that the names look out for, in points of the page, and what
+/// it costs to write on one.
+const MARKS_APART: f32 = 14.0
+const ON_A_LINE: f32 = 1.0
+/// The same for the ring every inlay starts from, and for a planet's own.
+const RING_MARKS: u64 = 28
+const ON_A_RING: f32 = 5.0
+/// A moon seen from afar.
+const ON_A_MOON: f32 = 2.0
+
+/// A rectangle of the page: left, top, right, bottom.
+@derive(Copy)
+struct Place { x0: f32, y0: f32, x1: f32, y1: f32 }
+
+/// Whose name it is: a globe, a satellite, or a satellite's pebble, by their places.
+@derive(Copy, Eq)
+enum Whose { Globe(u64), Moon(u64), Crumb { moon: u64, at: u64 } }
+
+/// Something with a name, before it is known whether the name has room.
+@derive(Copy)
+struct Named {
+    whose: Whose
+    rect: Place
+    /// The places a planet's name can take, the likeliest first, whole and cut shorter; `moves` is false for
+    /// what has only the one.
+    moves: bool = false
+    whole: [Place; 9] = [Place { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }; 9]
+    short: [Place; 9] = [Place { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }; 9]
+    want: f32
+    /// Served in this order.
+    rank: f32
+    depth: f32
+    /// The pointer is on it.
+    pointed: bool = false
+}
+
+/// Something in the garden a name should not be written on.
+@derive(Copy)
+struct Shade {
+    at: [f32; 2]
+    r: f32
+    depth: f32
+    /// What it costs to write on it; none for a body, whose face is never written on.
+    cost: Option<f32> = .None
+}
+
+/// Everything `frame` puts in the scene, and what the names need of it.
+pub struct Set {
+    bodies: Vec<Body> = []
+    names: Vec<Named> = []
+    shades: Vec<Shade> = []
+    /// Names already given their room.
+    taken: Vec<Place> = []
+}
+
+fn Set.shade(mut set: Set, on: Seen, r: f32, cost: Option<f32>) { set.shades.push(Shade { at: on.at, r, depth: on.depth, cost }) }
+
+/// A planet's name and what it steps round.
+@derive(Copy)
+struct Round {
+    seen: Seen
+    lamp: Option<Seen>
+    inside: f32
+    /// The planet's radius on the page, and with its own ring.
+    rs: f32
+    ringed: f32
+    k: f32
+    tall: f32
+    /// How wide the name and the line under it are.
+    name: f32
+    said: f32
+    under: f32
+    over: f32
+    low: f32
+    /// The side away from the lantern.
+    outer: f32
+}
+
+/// How far beside the lantern a name steps out of its light.
+fn Round.aside(a: Round, top: f32, half: f32) -> f32 {
+    let .Some(l) = a.lamp else { return 0.0 }
+    let r = LAMP_R * l.scale * 1.08 + 8.0
+    let off = std.f32.max(std.f32.max(l.at[1] - (top + a.tall), top - l.at[1]), 0.0)
+    let wide = std.f32.sqrt(std.f32.max(r * r - off * off, 0.0))
+    let by = a.seen.at[0] - l.at[0]
+    let side: f32 = if by < 0.0 { -1.0 } else { 1.0 }
+    side * clamp(wide + half - std.f32.abs(by), 0.0, half) * ease(r * 1.2, r * 0.95, off) * (1.0 - a.inside)
+}
+
+fn Round.place(a: Round, top: f32, half: f32) -> Place {
+    let x = a.seen.at[0] + a.aside(top, half)
+    Place { x0: x - half, y0: top, x1: x + half, y1: top + a.tall }
+}
+
+/// Beside it, `side` of it and `down` from level with it.
+fn Round.beside(a: Round, side: f32, down: f32, half: f32) -> Place {
+    let x = a.seen.at[0] + side * (a.rs * a.ringed + 8.0 + half)
+    let y = a.seen.at[1] - a.tall / 2.0 + down
+    Place { x0: x - half, y0: y, x1: x + half, y1: y + a.tall }
+}
+
+/// The nine places of a name cut to `most`: under, over, then beside it on the side away from the lantern
+/// first, level with it or a little higher or lower. The line under the name is never cut.
+fn Round.places(a: Round, most: f32) -> [Place; 9] {
+    let half = std.f32.max(std.f32.min(a.name, most), a.said) / 2.0 * a.k
+    let step = std.f32.max(a.rs * 0.6, a.tall * 0.4)
+    [
+        a.place(a.under, half), a.place(a.over, half), a.beside(a.outer, 0.0, half), a.place(a.low, half), a.beside(-a.outer, 0.0, half)
+        a.beside(a.outer, -step, half), a.beside(a.outer, step, half), a.beside(-a.outer, -step, half), a.beside(-a.outer, step, half)
+    ]
+}
+
+/// How wide a name of so many letters is written.
+fn across(letters: u64) -> f32 { std.num.max<u64>(letters, 10).to_f32() * 7.4 + 12.0 }
+
+/// Puts every body where it is this frame into `set`, and every name that would like to be read.
+fn Rig.set_out(mut r: Rig, mut set: Set, look: Look, lens: Lens, garden: f32, snap: bool) {
+    set.bodies.clear()
+    set.names.clear()
+    set.shades.clear()
+    r.links.clear()
+    let depth = r.depth.x
+    let inside = clamp(depth, 0.0, 1.0)
+    let entered: Option<u64> = if r.entered is .Some(id) { r.globe_ix(id) } else { .None }
+    // Where the camera is going to stand, not where it passes: what is out of its way there stays all along
+    // the flight.
+    let anchor: [f32; 3] = [r.anchor[0].to, r.anchor[1].to, r.anchor[2].to]
+    // From the garden's middle out through the entered planet: what stands on the camera's side of it makes
+    // way.
+    let far = std.f32.max(std.f32.hypot(anchor[0], anchor[2]), 1.0)
+    let out: [f32; 2] = [anchor[0] / far, anchor[2] / far]
+    // Beside an open moon the camera stands over its planet's shoulder: the half of the garden on that side
+    // would lie across the view.
+    let beside_moon = r.depth.to > 1.5
+    let (sin, cos) = std.f32.sin_cos(r.heading.to + r.ring.to)
+    let lamp = lens.see(lantern())
+    if lamp is .Some(seen) { set.shade(seen, LAMP_R * seen.scale, .None) }
+    // How near a body is, is judged against the garden's own middle, so a small window dims nobody.
+    let middle = mix(if lens.see([0.0, 0.0, 0.0]) is .Some(s) { std.f32.max(s.scale, 0.01) } else { 1.0 }, 1.0, inside)
+    if inside < 0.5 {
+        for step in 0..RING_MARKS {
+            let (s, c) = std.f32.sin_cos(std.f32.TAU * step.to_f32() / RING_MARKS.to_f32())
+            if lens.see([START_RING * c, 0.0, START_RING * s]) is .Some(on) { set.shade(on, 4.0, .Some(ON_A_LINE)) }
+        }
+    }
+    for i in 0..r.globes.len() {
+        let (at, size) = r.globe_at(i)
+        let mine = entered == .Some(i)
+        let stays: f32 = 1.0
+        if !mine && inside > 0.0 {
+            let (dx, dz) = (at[0] - anchor[0], at[2] - anchor[2])
+            let near = if beside_moon { ease(0.0, -70.0, dx * sin + dz * cos) } else { 1.0 }
+            let keep = ease(20.0, -80.0, dx * out[0] + dz * out[1]) * ease(120.0, 200.0, std.f32.hypot(dx, dz)) * near
+            // Nor does anything but the lantern pass behind the titlebar.
+            let clear = if lens.see(at) is .Some(s) { ease(look.stage[1] - 10.0, look.stage[1] + 30.0, s.at[1] - size * s.scale) } else { 0.0 }
+            // Dimmed or gone: nothing rests as a smudge in between.
+            let left = keep * clear
+            stays = mix(1.0, ease(0.3, 0.6, left) * mix(0.5, 1.0, left), inside)
+        }
+        // From planet to planet the one left bows out: it dims and draws in to a point, and is never seen
+        // through.
+        r.globes[i].stays.to = stays
+        if snap { r.globes[i].stays.snap() }
+        // What goes round it comes and goes with it.
+        let (came, swell) = if r.dawn is .Some(d) { d.came(std.f32.hypot(at[0], at[2]), std.f32.atan2(at[2], at[0]), garden) } else { (1.0f32, 1.0f32) }
+        if r.globes[i].dyed != .Some(look.light) {
+            let (hue, much) = (r.globes[i].hue, r.globes[i].much)
+            r.globes[i].tint = dye(if look.light { 0.62 } else { 0.58 }, 0.075 * much + 0.008, hue)
+            r.globes[i].second = dye(0.86, 0.03 * much + 0.008, hue + 0.55)
+            r.globes[i].dyed = .Some(look.light)
+        }
+        r.globes[i].seen = r.globes[i].show.x * r.globes[i].stays.x * came
+        r.set_planet(mut set, look, lens, i, at, size, swell, lamp, middle, inside, mine, snap)
+    }
+    for j in 0..r.moons.len() { r.set_moon(mut set, look, lens, inside, j) }
+    r.set_sparks(mut set)
+    if lamp is .Some(seen) {
+        r.lamp.place(seen.at, LAMP_R * seen.scale)
+        r.lamp.name = [seen.at[0] - NAME_W / 2.0, seen.at[1] + LAMP_R * seen.scale + 10.0]
+    }
+}
+
+/// One planet, its inlay and its name.
+fn Rig.set_planet(mut r: Rig, mut set: Set, look: Look, lens: Lens, i: u64, at: [f32; 3], size: f32, swell: f32, lamp: Option<Seen>, middle: f32, inside: f32, mine: bool, snap: bool) {
+    let .Some(seen) = lens.see(at) else { return }
+    let (show, stays, open, dial, sign) = (r.globes[i].seen, r.globes[i].stays.x, r.globes[i].open.x, r.globes[i].dial, r.globes[i].sign)
+    set.bodies.push(Body {
+        pos: at
+        r: size * mix(0.15, 1.0, ease(0.05, 0.75, stays)) * swell
+        matter: .Glaze((dial % 10).to_u8())
+        seed: r.globes[i].seed
+        tint: r.globes[i].tint
+        second: r.globes[i].second
+        presence: show
+        spin: r.spin
+        rake: mix(2.5, 3.4, open)
+        inlay: match sign { .Still => .Quiet, .Working => .Working, .News => .News, .Broken => .Broken, .Asks => .Asks }
+        // Up close the garden's other lines step back. (At launch the light draws the line out ahead of it.)
+        laid: r.globes[i].show.x * stays * mix(1.0, if mine { 0.8 } else { 0.3 }, inside)
+        bright: r.globes[i].held.x * (1.0 - inside)
+    })
+    let rs = size * seen.scale
+    if show > 0.35 {
+        set.shade(seen, rs, .None)
+        if dial == RINGED { set.shade(seen, rs * 1.7, .Some(ON_A_RING)) }
+        // Its inlay, which a name had better not be written across.
+        if inside < 0.5 {
+            let (len, bearing) = (std.f32.max(std.f32.hypot(at[0], at[2]), 1.0), std.f32.atan2(at[2], at[0]))
+            let from = std.f32.min(START_RING / len, 1.0)
+            let marks = std.f32.ceil(std.f32.max(len - START_RING, 0.0) * middle / MARKS_APART).to_u64()
+            for step in 0..marks {
+                let out = mix(from, 1.0, step.to_f32() / marks.to_f32())
+                let (s, c) = std.f32.sin_cos(bearing + SWEEP * std.f32.ln(out))
+                if lens.see([len * out * c, 0.0, len * out * s]) is .Some(on) { set.shade(on, 4.0, .Some(ON_A_LINE)) }
+            }
+        }
+    }
+    // Its name hangs under it, larger the nearer the person is.
+    let near = ease(0.62, 1.12, seen.scale / middle)
+    let k = mix(mix(0.92, 1.06, near), 1.62, open)
+    let ringed: f32 = if dial == RINGED { 1.25 } else { 1.0 }
+    let under = seen.at[1] + rs * ringed + mix(9.0, 12.0, open)
+    // One line when it has nothing to say, two when it has.
+    let tall = (if sign is .Still { 18.0 } else { 34.0 }) * k
+    // Past the moons that go close round it, where no word meets one.
+    let past: f32 = 0.0
+    for m in r.moons { if m.home == i { past = std.f32.max(past, ring_at(size, m.ring.x, 0.0)) } }
+    let low = under
+    if past > 0.0 { if lens.see([at[0], 7.0, at[2] + past]) is .Some(edge) { low = std.f32.max(under, edge.at[1] + 9.0) } }
+    let name = across(r.globes[i].letters)
+    let around = Round {
+        seen, lamp, inside, rs, ringed, k, tall, name, said: std.f32.min(across(r.globes[i].said), NAME_W)
+        under, over: seen.at[1] - rs - 7.0 - tall, low
+        outer: if lamp is .Some(l) { if seen.at[0] < l.at[0] { -1.0 } else { 1.0 } } else { 1.0 }
+    }
+    let tag = r.globes[i].tag
+    if open > 0.02 { tag.spot = 0 }
+    // A long name is cut, and sooner close to the stage's edge. One in sight is not cut anew at every step of
+    // a flight.
+    if snap || !tag.met || (r.yaw.x == r.yaw.to && r.depth.x == r.depth.to) {
+        let (left, right) = (r.stage[0].to, look.w - r.stage[2].to)
+        let free = 2.0 * (std.f32.min(seen.at[0] - left, right - seen.at[0]) + 24.0) / k
+        tag.wide = clamp(std.f32.floor(free / 12.0) * 12.0, SHORT_W, NAME_W)
+    }
+    // Whole if it can be, else shorter.
+    let (whole, short) = (around.places(tag.wide), around.places(SHORT_W))
+    let most = if tag.spot < SHORTER { tag.wide } else { SHORT_W }
+    // One that is whole either way needs no room said.
+    tag.room = if name <= most { NAME_W } else { most }
+    let rect = if tag.spot < SHORTER { whole[tag.spot] } else { short[tag.spot - SHORTER] }
+    tag.name = [(rect.x0 + rect.x1 - NAME_W) / 2.0, rect.y0]
+    tag.k = k
+    if show > IN_REACH { tag.place(seen.at, rs * 1.08) } else { tag.no_disc() }
+    r.globes[i].tag = tag
+    set.names.push(Named {
+        whose: .Globe(i), rect, moves: open <= 0.02, whole, short
+        want: show * (if mine { 1.0 } else { mix(mix(0.5, 1.0, near), 0.55, inside) }) * (1.0 - clamp(r.depth.x - 1.0, 0.0, 1.0))
+        rank: if mine { -1.0 } else { turn_of(sign) + seen.depth * 0.00001 }
+        depth: seen.depth
+        pointed: is_profile(look.hover, r.globes[i].id)
+    })
+}
+
+/// One moon, the light that goes round it at work, its pebbles and its name.
+fn Rig.set_moon(mut r: Rig, mut set: Set, look: Look, lens: Lens, inside: f32, j: u64) {
+    let .Some(at) = r.moon_at(j) else { return }
+    let light = look.light
+    let home = r.moons[j].home
+    let open = r.globes[home].open.x
+    let sign = r.moons[j].sign
+    let (chosen, lit, parked, away) = (r.moons[j].chosen.x, r.moons[j].lit.x, r.moons[j].parked, r.moons[j].away)
+    // Far from the entered planet the small things go first.
+    let others = if open > 0.02 { 1.0 } else { 1.0 - inside * 0.8 }
+    let beside = if r.moons[j].chosen.to > 0.0 || chosen > 0.01 { 1.0 } else { mix(1.0, 0.45, clamp(r.depth.x - 1.0, 0.0, 1.0)) }
+    let show = r.moons[j].show.x * r.globes[home].seen * others * beside
+    // Many together are each a little smaller.
+    let many = ease(5.0, 13.0, r.globes[home].crowd.to_f32())
+    let small = (if parked { 0.72 } else { 1.0 }) * mix(1.0, 0.62, many)
+    let crumbs = r.moons[j].pebbles.len()
+    let entered = 6.4 + std.f32.sqrt(crumbs.to_f32()) * 0.7
+    let size = mix(3.5, entered, open) * small * mix(1.0, 1.45, lit * (1.0 - open * 0.7)) * mix(1.0, 1.16, r.moons[j].held.x)
+    let body = Body { pos: [at[0], at[1] + lit * (1.0 - open) * 5.0, at[2]], r: size, presence: show, seed: (r.moons[j].id.len() % 37).to_u8(), matter: .Clay }
+    if away {
+        // Nearly the sand it stands over.
+        body.tint = if light { [0.8, 0.77, 0.73] } else { [0.27, 0.25, 0.23] }
+    } else {
+        match sign {
+            .Asks | .Broken => {
+                body.matter = .Lamp
+                // Up close a little of it goes a long way.
+                body.glow = glow(sign, light)
+                body.spill = mix(1.0, 0.5, open)
+                body.reach = mix(9.0, 7.0, open)
+            }
+            .News => { body.matter = .Porcelain; body.tint = pearl(light) }
+            .Working => body.tint = if light { [0.36, 0.34, 0.32] } else { [0.82, 0.78, 0.71] }
+            .Still => body.tint = if light { [0.62, 0.59, 0.54] } else { [0.47, 0.43, 0.38] }
+        }
+    }
+    set.bodies.push(body)
+    // Work is a light that goes round it, with a tail.
+    if sign is .Working {
+        let round = size * mix(2.2, 1.6, open)
+        for i in 0u64..6 {
+            let i = i.to_f32()
+            let (s, c) = std.f32.sin_cos(r.drift * std.f32.TAU - i * 0.2 + r.moons[j].angle.x)
+            set.bodies.push(Body {
+                pos: [at[0] + round * c, body.pos[1] + round * s * 0.55, at[2] + round * s * 0.84], r: size * mix(0.3, 0.13, open) * (1.0 - 0.12 * i)
+                matter: .Lamp, glow: if light { [0.93, 0.62, 0.24] } else { [1.0, 0.88, 0.68] }, presence: show * (1.0 - 0.165 * i)
+            })
+        }
+    }
+    let .Some(seen) = lens.see(body.pos) else { return }
+    r.set_crumbs(mut set, look, lens, j, body.pos, size, show)
+
+    let rs = size * seen.scale
+    let (middle, globe) = r.globe_at(home)
+    let center = lens.see(middle)
+    // Its pebbles go close round it: the name starts past them.
+    let past: f32 = if crumbs == 0 { 0.0 } else { 6.4 }
+    if center is .Some(c) && open > 0.02 { r.tie(c.at, globe * c.scale * 1.02 + 5.0, seen.at, rs + 5.0, show * ease(0.25, 1.0, open), sign) }
+    // From afar it is named while it is pointed at, where that hides the least. Left again, it goes where it
+    // stands.
+    let afar = open <= IN_REACH
+    let pointed = afar && is_project(look.hover, r.moons[j].id)
+    let tag = r.moons[j].tag
+    let (side, room, drop) = (r.rests_beside(r.moons[j].angle.x + r.ring.x), NAME_W, 0.0f32)
+    if pointed || (afar && tag.fade.x >= 0.01) {
+        let (a, b, c) = r.clearest(look, lens, seen, center, rs + 9.0)
+        side = a
+        room = b
+        drop = c
+    } else if !afar {
+        room = r.room_beside(look, entered * small + past, ring_at(r.globes[home].r.to, r.moons[j].ring.to, 1.0), r.moons[j].angle.to + r.ring.to)
+    }
+    // It changes sides only when it is out of sight.
+    if (side < 0.0) != tag.left && (tag.fade.x < 0.02 || !tag.met) { tag.left = side < 0.0 }
+    tag.room = room
+    let turned = (side < 0.0) != tag.left
+    let wide = std.f32.min(std.num.clamp<u64>(r.moons[j].letters, 8, 30).to_f32() * 6.9 + 8.0, room)
+    let round = if crumbs == 0 { 0.0 } else { (size + past) * seen.scale * ease(0.35, 1.0, open) }
+    let gap = if drop == 0.0 { std.f32.max(rs, round) + 9.0 } else { -OVER }
+    let y = seen.at[1] - 10.0 + drop
+    tag.name = [if tag.left { seen.at[0] - gap - NAME_W } else { seen.at[0] + gap }, y]
+    tag.k = 1.0
+    // Easy to press however small it is, less so among many: from afar they stand close, and not one that its
+    // planet hides.
+    let hidden = false
+    if center is .Some(c) { hidden = seen.depth > c.depth && std.f32.hypot(c.at[0] - seen.at[0], c.at[1] - seen.at[1]) < r.globes[home].r.x * c.scale }
+    if show > IN_REACH && !hidden {
+        let hand = mix(mix(11.0, 7.0, many), mix(21.0, 15.0, many) * open, ease(IN_REACH * 0.5, IN_REACH * 1.5, open))
+        tag.place(seen.at, std.f32.max(rs * 1.25, hand))
+    } else { tag.no_disc() }
+    r.moons[j].tag = tag
+    // Seen from afar a moon is too small to cost anybody a name, but one is better read clear of it.
+    if open <= 0.3 && show > 0.35 { set.shade(seen, rs + 2.0, .Some(ON_A_MOON)) }
+    if open > 0.3 { set.shade(seen, rs * show, .None) }
+    set.names.push(Named {
+        whose: .Moon(j)
+        rect: if tag.left { Place { x0: seen.at[0] - gap - wide, y0: y - 2.0, x1: seen.at[0] - gap, y1: y + 33.0 } } else { Place { x0: seen.at[0] + gap, y0: y - 2.0, x1: seen.at[0] + gap + wide, y1: y + 33.0 } }
+        // Once it is chosen the crumbs and the sheet carry its name.
+        want: if turned { 0.0 } else if pointed { show } else { show * ease(0.55, 1.0, open) * (1.0 - chosen) }
+        rank: if pointed { -2.0 } else { turn_of(sign) + (if parked { 0.1 } else { 0.0 }) + seen.depth * 0.00001 }
+        depth: seen.depth
+        pointed: is_project(look.hover, r.moons[j].id)
+    })
+}
+
+/// Where the name of a moon goes that is pointed at from afar: which side of it (under 0 on the left), how
+/// wide it may be there, and how far up or down (0 is beside it), so that it hides neither the lantern nor a
+/// planet.
+fn Rig.clearest(r: Rig, look: Look, lens: Lens, moon: Seen, home: Option<Seen>, gap: f32) -> (f32, f32, f32) {
+    let (left, right) = (look.stage[0], look.w - look.stage[2])
+    let out: f32 = 1.0
+    if home is .Some(h) { if moon.at[0] < h.at[0] { out = -1.0 } }
+    let least = std.f32.INFINITY
+    let best = (out, NAME_W, 0.0f32)
+    for (habit, side) in [(0.0f32, out), (2.5, -out)] {
+        let edge = if side < 0.0 { moon.at[0] - left } else { right - moon.at[0] }
+        let room = clamp(std.f32.floor((edge - gap - 6.0) / 12.0) * 12.0, 96.0, NAME_W)
+        for (more, drop) in [(0.0f32, 0.0f32), (1.5, 22.0), (2.0, -40.0)] {
+            let near = moon.at[0] + side * (if drop == 0.0 { gap } else { -OVER })
+            let far = near + side * room
+            let p = Place { x0: std.f32.min(near, far), y0: moon.at[1] - 10.0 + drop, x1: std.f32.max(near, far), y1: moon.at[1] + 23.0 + drop }
+            let cost = habit + more + (NAME_W - room) / 40.0
+            if lens.see(lantern()) is .Some(s) { if p.off(s.at) < LAMP_R * s.scale { cost += 20.0 } }
+            for i in 0..r.globes.len() {
+                let (at, size) = r.globe_at(i)
+                if lens.see(at) is .Some(s) { if p.off(s.at) < size * s.scale { cost += 6.0 } }
+            }
+            if cost < least { least = cost; best = (side, room, drop) }
+        }
+    }
+    best
+}
+
+/// How far `at` is from the rectangle; 0 in it.
+fn Place.off(p: Place, at: [f32; 2]) -> f32 { std.f32.hypot(at[0] - clamp(at[0], p.x0, p.x1), at[1] - clamp(at[1], p.y0, p.y1)) }
+
+/// A moon's tasks: close round it until it is chosen, then out on a ring of their own, each with its name.
+fn Rig.set_crumbs(mut r: Rig, mut set: Set, look: Look, lens: Lens, j: u64, at: [f32; 3], size: f32, show: f32) {
+    let near = ease(0.35, 1.0, r.globes[r.moons[j].home].open.x)
+    if near <= 0.01 || r.moons[j].pebbles.is_empty() { return }
+    let light = look.light
+    let chosen = r.moons[j].chosen.x
+    let front = r.faces()
+    let ring = mix(size + 4.6, PEBBLES_OUT, chosen) * near
+    let moon = lens.see(at)
+    for i in 0..r.moons[j].pebbles.len() {
+        let (sign, angle) = (r.moons[j].pebbles[i].sign, r.moons[j].pebbles[i].angle)
+        let (s, c) = std.f32.sin_cos(front + angle + r.ring.x * 0.4)
+        let pos: [f32; 3] = [at[0] + ring * c, at[1] - 0.5, at[2] + ring * s]
+        let small = mix(1.35, 3.0, chosen) * (if sign is .Asks | .Broken { 1.25 } else { 1.0 })
+        let body = Body { pos, r: small, matter: .Clay, presence: show * near, tint: if light { [0.52, 0.49, 0.45] } else { [0.5, 0.46, 0.41] } }
+        match sign {
+            .Asks | .Broken => { body.matter = .Lamp; body.glow = glow(sign, light); body.spill = 0.6; body.reach = 5.0 }
+            .News => { body.matter = .Porcelain; body.tint = pearl(light) }
+            .Working => body.tint = if light { [0.3, 0.28, 0.26] } else { [0.86, 0.82, 0.75] }
+            .Still => {}
+        }
+        set.bodies.push(body)
+        let .Some(seen) = lens.see(pos) else { continue }
+        let rs = small * seen.scale
+        if moon is .Some(m) { r.tie(m.at, size * m.scale + 3.0, seen.at, rs + 3.0, show * near * mix(0.7, 1.0, chosen), sign) }
+        let left = r.rests_beside(angle + r.ring.x * 0.4) < 0.0
+        let tag = r.moons[j].pebbles[i].tag
+        if tag.left != left && (tag.fade.x < 0.02 || !tag.met) { tag.left = left }
+        let gap = rs + 9.0
+        let y = seen.at[1] - 10.0
+        tag.name = [if tag.left { seen.at[0] - gap - NAME_W } else { seen.at[0] + gap }, y]
+        tag.k = 1.0
+        if show * near > IN_REACH { tag.place(seen.at, std.f32.max(rs * 1.4, 11.0)) } else { tag.no_disc() }
+        r.moons[j].pebbles[i].tag = tag
+        let pointed = is_task(look.hover, r.moons[j].pebbles[i].id)
+        set.names.push(Named {
+            whose: .Crumb { moon: j, at: i }
+            rect: if tag.left { Place { x0: seen.at[0] - gap - PEBBLE_W, y0: y, x1: seen.at[0] - gap, y1: y + 33.0 } } else { Place { x0: seen.at[0] + gap, y0: y, x1: seen.at[0] + gap + PEBBLE_W, y1: y + 33.0 } }
+            want: show * std.f32.max(ease(0.55, 1.0, chosen), if pointed { near } else { 0.0 })
+            rank: -0.5 + seen.depth * 0.00001
+            depth: seen.depth
+            pointed
+        })
+    }
+}
+
+/// The line between two discs, from one's edge to the other's, if there is any between them.
+fn Rig.tie(mut r: Rig, a: [f32; 2], ra: f32, b: [f32; 2], rb: f32, ink: f32, sign: zlo.mission.sky.Sign) {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1])
+    let len = std.f32.hypot(dx, dy)
+    if len < ra + rb + 2.0 || ink <= 0.004 { return }
+    let (ux, uy) = (dx / len, dy / len)
+    r.links.push(Link { a: [a[0] + ux * ra, a[1] + uy * ra], b: [b[0] - ux * rb, b[1] - uy * rb], ink, sign })
+}
+
+/// The lights on their way between Nova and a planet.
+fn Rig.set_sparks(r: Rig, mut set: Set) {
+    for spark in r.sparks {
+        let .Some(g) = r.globe_ix(spark.planet) else { continue }
+        let (planet, _) = r.globe_at(g)
+        let (from, to) = if spark.back { (planet, lantern()) } else { (lantern(), planet) }
+        for i in 0u64..5 {
+            let t = clamp(spark.t - i.to_f32() * 0.035, 0.0, 1.0)
+            t = t * t * (3.0 - 2.0 * t)
+            let pos = mix3(from, to, t)
+            pos[1] += std.f32.sin(t * std.f32.PI) * 70.0
+            set.bodies.push(Body {
+                pos, r: (if spark.back { 3.2 } else { 4.6 }) * (1.0 - 0.17 * i.to_f32()), matter: .Lamp
+                glow: if spark.back { [0.92, 0.9, 0.86] } else { [1.0, 0.86, 0.62] }
+                reach: if i == 0 { 14.0 } else { 0.0 }, spill: 1.0, presence: ease(0.0, 0.12, t) * ease(1.0, 0.94, t)
+            })
+        }
+    }
+}
+
+fn Rig.write(mut r: Rig, sky: zlo.mission.sky.Sky, look: Look, lens: Lens, bodies: Vec<Body>) {
+    let beam = r.beam.x
+    let lean = 0.16 * std.f32.min(beam, 1.0) + 0.05 * std.f32.max(beam - 1.0, 0.0)
+    let (by, bx) = std.f32.sin_cos(r.beam_at.x)
+    let light = look.light
+    let talk = std.f32.sin(r.phase * 1.7) * r.ripple.x
+    let inside = clamp(r.depth.x, 0.0, 1.0)
+    let garden = std.f32.max(sky.garden, 300.0)
+    let (power, front) = if r.dawn is .Some(d) { (d.power(), d.front(garden)) } else { (1.0f32, 0.0f32) }
+    r.scene.write(bodies, lens, look.w, look.h, Air {
+        lamp: lantern(), lamp_r: LAMP_R, warm: [1.0, 0.79, 0.54]
+        power: (if light { 0.9 } else { 1.05 }) * (1.0 + 0.12 * r.flare.x) * power
+        squash: [1.08 - talk * 0.015, 0.92 + talk * 0.02], lean: [bx * lean, by * lean], ripple: [r.phase, r.ripple.x], front
+        key: if light { 0.85 } else { mix(0.34, 0.42, inside) }
+        ground: look.ground, garden, beam: [bx, by, beam * 0.55], foot: 0.7, orbits: sky.orbits, rake: 1.0
+        haze: if light { 0.5 } else { 0.62 }
+        // Up close names stand over it.
+        ring: mix(1.0, 0.32, inside), flow: r.flow, light
+    })
+}

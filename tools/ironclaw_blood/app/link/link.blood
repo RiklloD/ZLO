@@ -150,7 +150,8 @@ priv fn connected(mut s: zlo.State, move o: Opened) {
         s.later("import", IMPORT_MS, .Link(.ImportDue))
     }
     // What is on screen reads for itself; at the launch that is Mission Control.
-    zlo.pages.opened(mut s, s.page)
+    let page = s.page
+    zlo.pages.opened(mut s, page)
 }
 
 /// Still starting: how soon to knock again, or nothing once the grace is over.

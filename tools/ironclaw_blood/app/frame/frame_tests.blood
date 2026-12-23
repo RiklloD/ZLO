@@ -52,8 +52,8 @@ test "the title moves the window only once the pointer travels" {
 }
 
 test "a countdown reads short" {
-    assert zlo.status.countdown(0, 0) is .None
-    assert zlo.status.countdown(90_000, 0) == .Some("2m")
-    assert zlo.status.countdown(2 * 3_600_000 + 5 * 60_000, 0) == .Some("2h 5m")
-    assert zlo.status.countdown(3 * 86_400_000 + 4 * 3_600_000, 0) == .Some("3d 4h")
+    assert zlo.usage.short_countdown(0, 0) is .None
+    assert zlo.usage.short_countdown(90_000, 0) == .Some("2m")
+    assert zlo.usage.short_countdown(2 * 3_600_000 + 5 * 60_000, 0) == .Some("2h 5m")
+    assert zlo.usage.short_countdown(3 * 86_400_000 + 4 * 3_600_000, 0) == .Some("3d 4h")
 }

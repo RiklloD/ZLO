@@ -251,7 +251,7 @@ priv fn forgive(mut c: Talk, reading: bool) { if reading && c.error_reading || !
 /// Shows another conversation where this one is: a subagent's, a fork, the one it came from.
 pub fn go_to(mut s: zlo.State, thread_id: str) {
     open(mut s, thread_id)
-    if s.chat.stage.is_empty() { return }
+    if s.chat.stage.is_empty() { zlo.mission.sheet.follow(mut s, thread_id); return }
     zlo.compose.close(mut s, s.chat.stage)
     s.chat.stage = thread_id.clone()
     zlo.compose.open(mut s, thread_id)
@@ -327,6 +327,7 @@ priv fn heard(mut s: zlo.State, i: u64, move say: Say) {
                     }
                 }
                 if done.reload_timeline { load(mut s, i) }
+                if done.run_ended is .Some(end) { let thread = s.chat.talks[i].thread_id.clone(); zlo.mission.herald.run_ended(mut s, thread, end is .Failed) }
                 if done.reload_timeline || done.run_ended is .Some(_) { zlo.chat.work.refresh(mut s, i) } else { zlo.chat.work.ensure_poll(mut s, i) }
             }
             // What it said is in the stored messages once the run ends.
@@ -356,6 +357,7 @@ priv fn heard(mut s: zlo.State, i: u64, move say: Say) {
         .Doc(m) => match move m {
             .Link { href } => follow_link(mut s, i, href)
             .Copy { text } => s.acts.push(.Copy { text })
+            .Over { .. } => {}
         }
         .Toggle { key, open } => {
             // Whoever is at the end reads on from the line they pressed, not from the new end.

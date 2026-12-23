@@ -26,7 +26,13 @@ pub struct Post {
 /// One on the desktop. `id` is the desktop's; 0 until it said.
 struct Kept { tag: str, id: u32 = 0, press: Option<zlo.Msg>, buttons: Vec<Button>, token: str = "" }
 
-pub struct Part { kept: Vec<Kept> = [], listening: bool = false }
+pub struct Part {
+    kept: Vec<Kept> = []
+    listening: bool = false
+    /// The desktop's leave to come to the front that came with the last press, for a button whose
+    /// answer is shown in the window.
+    pub token: str = ""
+}
 
 pub enum Msg {
     Shown { tag: str, id: u32 }
@@ -78,6 +84,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
             // The id 0 is none: nothing the desktop named yet.
             let .Some(i) = s.alerts.system.kept.find_index({ k => k.id == id && id != 0 }) else { return }
             let k = s.alerts.system.kept.remove(i) catch { std.NotFound { .. } => return }
+            s.alerts.system.token = k.token.clone()
             if action == "default" {
                 s.acts.push(.Raise { token: k.token.clone() })
                 if k.press is .Some(m) { zlo.on(mut s, m.clone()) }

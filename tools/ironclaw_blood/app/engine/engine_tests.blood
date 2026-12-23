@@ -101,21 +101,21 @@ test "the launch reads the two files, and a broken one never means this computer
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/c/ZLO")?
         assert zlo.finding.may_run_at_launch(f)
-        std.sys.Fs.write("/c/ZLO/gateway.json", std.bytes.of_str("not json").to_vec())?
+        std.sys.Fs.write("/c/ZLO/gateway.json", std.bytes.of_str("not json"))?
         assert !zlo.finding.may_run_at_launch(f)
-        std.sys.Fs.write("/c/ZLO/environments.json", std.bytes.of_str("{\"run_local_backend\":true}").to_vec())?
+        std.sys.Fs.write("/c/ZLO/environments.json", std.bytes.of_str("{\"run_local_backend\":true}"))?
         assert zlo.finding.may_run_at_launch(f)
-        std.sys.Fs.write("/c/ZLO/environments.json", std.bytes.of_str("{\"run_local_backend\":false}").to_vec())?
+        std.sys.Fs.write("/c/ZLO/environments.json", std.bytes.of_str("{\"run_local_backend\":false}"))?
         assert !zlo.finding.may_run_at_launch(f)
-        std.sys.Fs.write("/c/ZLO/environments.json", std.bytes.of_str("{").to_vec())?
+        std.sys.Fs.write("/c/ZLO/environments.json", std.bytes.of_str("{"))?
         assert !zlo.finding.may_run_at_launch(f)
     }
 }
 
 // --- the state machine ---
 
-fn app() -> zlo.State {
-    let s = zlo.State.new(zlo.prefs.Prefs { version: zlo.prefs.VERSION }, zlo.client.thread_stream.StreamLane.new())
+fn app() -> zlo.State needs { std.sys.Random } {
+    let s = zlo.testing.state()
     s.engine.allowed = true
     s.engine.bell = .Some(zlo.host.Wake.none())
     s.engine.facts.engine = .Some(zlo.finding.Engine { path: "/opt/zlo/zlo-backend", ours: true })
@@ -133,106 +133,120 @@ fn asked(mut s: zlo.State) -> (u64, u64) {
 fn ran(ms: u64, error: str) -> zlo.keeper.Ended { .Ran { ms, error: if error.is_empty() { .None } else { .Some(error.clone()) } } }
 
 test "one engine at a time, and none unless allowed" {
-    let s = app()
-    s.engine.allowed = false
-    zlo.engine.sync(mut s)
-    assert asked(mut s) == (0, 0)
-    assert !zlo.engine.restart(mut s)
-    s.engine.allowed = true
-    zlo.engine.sync(mut s)
-    zlo.engine.sync(mut s)
-    assert asked(mut s) == (1, 0)
-    zlo.engine.on(mut s, .Started { turn: 1, pid: 42 })
-    zlo.engine.sync(mut s)
-    assert asked(mut s) == (0, 0) && zlo.engine.runs(s)
+    provide { std.sys.Random.Fixed } {
+        let s = app()
+        s.engine.allowed = false
+        zlo.engine.sync(mut s)
+        assert asked(mut s) == (0, 0)
+        assert !zlo.engine.restart(mut s)
+        s.engine.allowed = true
+        zlo.engine.sync(mut s)
+        zlo.engine.sync(mut s)
+        assert asked(mut s) == (1, 0)
+        zlo.engine.on(mut s, .Started { turn: 1, pid: 42 })
+        zlo.engine.sync(mut s)
+        assert asked(mut s) == (0, 0) && zlo.engine.runs(s)
+    }
 }
 
 test "an engine that ends by itself comes back later each time, with its own words" {
-    let s = app()
-    zlo.engine.sync(mut s)
-    let waits: Vec<u64> = []
-    for turn in 1u64..8 {
-        zlo.engine.on(mut s, .Started { turn, pid: 42 })
-        zlo.engine.on(mut s, .Ended { turn, how: ran(500, "Error: bad config.toml") })
-        assert zlo.engine.failure(s) == .Some("Error: bad config.toml")
-        for t in s.timers { if t.name == "engine" { waits.push((t.at_ns - s.now_ns) / 1_000_000) } }
-        // A try to connect does not start one beside the wait.
-        let _ = asked(mut s)
+    provide { std.sys.Random.Fixed } {
+        let s = app()
         zlo.engine.sync(mut s)
-        assert asked(mut s) == (0, 0)
-        zlo.engine.on(mut s, .Again)
-        assert asked(mut s) == (1, 0)
+        let waits: Vec<u64> = []
+        for turn in 1u64..8 {
+            zlo.engine.on(mut s, .Started { turn, pid: 42 })
+            zlo.engine.on(mut s, .Ended { turn, how: ran(500, "Error: bad config.toml") })
+            assert zlo.engine.failure(s) == .Some("Error: bad config.toml")
+            for t in s.timers { if t.name == "engine" { waits.push((t.at_ns - s.now_ns) / 1_000_000) } }
+            // A try to connect does not start one beside the wait.
+            let _ = asked(mut s)
+            zlo.engine.sync(mut s)
+            assert asked(mut s) == (0, 0)
+            zlo.engine.on(mut s, .Again)
+            assert asked(mut s) == (1, 0)
+        }
+        assert waits == [1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000]
+        // A healthy run starts the waits over, and an answer makes the words history.
+        zlo.engine.on(mut s, .Started { turn: 8, pid: 42 })
+        zlo.engine.answered(mut s)
+        assert zlo.engine.failure(s) is .None
+        zlo.engine.on(mut s, .Ended { turn: 8, how: ran(61_000, "") })
+        for t in s.timers { if t.name == "engine" { assert (t.at_ns - s.now_ns) / 1_000_000 == 1_000 } }
     }
-    assert waits == [1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000]
-    // A healthy run starts the waits over, and an answer makes the words history.
-    zlo.engine.on(mut s, .Started { turn: 8, pid: 42 })
-    zlo.engine.answered(mut s)
-    assert zlo.engine.failure(s) is .None
-    zlo.engine.on(mut s, .Ended { turn: 8, how: ran(61_000, "") })
-    for t in s.timers { if t.name == "engine" { assert (t.at_ns - s.now_ns) / 1_000_000 == 1_000 } }
 }
 
 test "an intentional restart skips the wait and says nothing" {
-    let s = app()
-    zlo.engine.sync(mut s)
-    zlo.engine.on(mut s, .Started { turn: 1, pid: 42 })
-    let _ = asked(mut s)
-    assert zlo.engine.restart(mut s)
-    assert asked(mut s) == (0, 1)
-    zlo.engine.on(mut s, .Ended { turn: 1, how: ran(500, "Error: stopped") })
-    assert asked(mut s) == (1, 0) && zlo.engine.failure(s) is .None
-    // Once: the next end that nobody asked for waits.
-    zlo.engine.on(mut s, .Started { turn: 2, pid: 43 })
-    zlo.engine.on(mut s, .Ended { turn: 2, how: ran(500, "") })
-    assert asked(mut s) == (0, 0)
+    provide { std.sys.Random.Fixed } {
+        let s = app()
+        zlo.engine.sync(mut s)
+        zlo.engine.on(mut s, .Started { turn: 1, pid: 42 })
+        let _ = asked(mut s)
+        assert zlo.engine.restart(mut s)
+        assert asked(mut s) == (0, 1)
+        zlo.engine.on(mut s, .Ended { turn: 1, how: ran(500, "Error: stopped") })
+        assert asked(mut s) == (1, 0) && zlo.engine.failure(s) is .None
+        // Once: the next end that nobody asked for waits.
+        zlo.engine.on(mut s, .Started { turn: 2, pid: 43 })
+        zlo.engine.on(mut s, .Ended { turn: 2, how: ran(500, "") })
+        assert asked(mut s) == (0, 0)
+    }
 }
 
 test "a stop wins over a restart, and a start after it runs on without overlapping" {
-    let s = app()
-    zlo.engine.sync(mut s)
-    zlo.engine.on(mut s, .Started { turn: 1, pid: 42 })
-    let _ = zlo.engine.restart(mut s)
-    assert zlo.engine.stop(mut s)
-    let _ = asked(mut s)
-    zlo.engine.on(mut s, .Ended { turn: 1, how: ran(500, "") })
-    assert asked(mut s) == (0, 0) && s.engine.phase is .Idle
-    // Stopped, and asked for again while it still ends.
-    zlo.engine.sync(mut s)
-    zlo.engine.on(mut s, .Started { turn: 2, pid: 43 })
-    let _ = zlo.engine.stop(mut s)
-    zlo.engine.sync(mut s)
-    let _ = asked(mut s)
-    zlo.engine.on(mut s, .Ended { turn: 2, how: ran(500, "") })
-    assert asked(mut s) == (1, 0)
+    provide { std.sys.Random.Fixed } {
+        let s = app()
+        zlo.engine.sync(mut s)
+        zlo.engine.on(mut s, .Started { turn: 1, pid: 42 })
+        let _ = zlo.engine.restart(mut s)
+        assert zlo.engine.stop(mut s)
+        let _ = asked(mut s)
+        zlo.engine.on(mut s, .Ended { turn: 1, how: ran(500, "") })
+        assert asked(mut s) == (0, 0) && s.engine.phase is .Idle
+        // Stopped, and asked for again while it still ends.
+        zlo.engine.sync(mut s)
+        zlo.engine.on(mut s, .Started { turn: 2, pid: 43 })
+        let _ = zlo.engine.stop(mut s)
+        zlo.engine.sync(mut s)
+        let _ = asked(mut s)
+        zlo.engine.on(mut s, .Ended { turn: 2, how: ran(500, "") })
+        assert asked(mut s) == (1, 0)
+    }
 }
 
 test "a stop before the engine is known by number ends it as soon as it is" {
-    let s = app()
-    zlo.engine.sync(mut s)
-    let _ = zlo.engine.stop(mut s)
-    assert asked(mut s) == (1, 0)
-    zlo.engine.on(mut s, .Started { turn: 1, pid: 42 })
-    assert asked(mut s) == (0, 1)
+    provide { std.sys.Random.Fixed } {
+        let s = app()
+        zlo.engine.sync(mut s)
+        let _ = zlo.engine.stop(mut s)
+        assert asked(mut s) == (1, 0)
+        zlo.engine.on(mut s, .Started { turn: 1, pid: 42 })
+        assert asked(mut s) == (0, 1)
+    }
 }
 
 test "another app's engine is never signalled, and ours starts when it is gone" {
-    let s = app()
-    zlo.engine.sync(mut s)
-    zlo.engine.on(mut s, .Ended { turn: 1, how: .Another })
-    let _ = asked(mut s)
-    assert !zlo.engine.restart(mut s) && !zlo.engine.stop(mut s) && !zlo.engine.runs(s)
-    assert asked(mut s) == (0, 0)
-    // The next try to connect looks again; the worker starts one only when nobody else keeps one.
-    zlo.engine.sync(mut s)
-    assert asked(mut s) == (1, 0)
+    provide { std.sys.Random.Fixed } {
+        let s = app()
+        zlo.engine.sync(mut s)
+        zlo.engine.on(mut s, .Ended { turn: 1, how: .Another })
+        let _ = asked(mut s)
+        assert !zlo.engine.restart(mut s) && !zlo.engine.stop(mut s) && !zlo.engine.runs(s)
+        assert asked(mut s) == (0, 0)
+        // The next try to connect looks again; the worker starts one only when nobody else keeps one.
+        zlo.engine.sync(mut s)
+        assert asked(mut s) == (1, 0)
+    }
 }
 
 test "words about an older engine are dropped" {
-    let s = app()
-    zlo.engine.sync(mut s)
-    zlo.engine.on(mut s, .Started { turn: 1, pid: 42 })
-    let _ = zlo.engine.restart(mut s)
-    zlo.engine.on(mut s, .Ended { turn: 1, how: ran(500, "") })
-    zlo.engine.on(mut s, .Ended { turn: 1, how: ran(500, "Error: old") })
-    assert zlo.engine.failure(s) is .None && s.engine.phase is .Starting
+    provide { std.sys.Random.Fixed } {
+        let s = app()
+        zlo.engine.sync(mut s)
+        zlo.engine.on(mut s, .Started { turn: 1, pid: 42 })
+        let _ = zlo.engine.restart(mut s)
+        zlo.engine.on(mut s, .Ended { turn: 1, how: ran(500, "") })
+        zlo.engine.on(mut s, .Ended { turn: 1, how: ran(500, "Error: old") })
+        assert zlo.engine.failure(s) is .None && s.engine.phase is .Starting
+    }
 }

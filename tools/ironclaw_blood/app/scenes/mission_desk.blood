@@ -1,0 +1,228 @@
+/// The pictures of the desk, under the Rune app's scene names: a working day on two computers (and a
+/// third asleep) in every place, the same places with nothing in them, and what the foot opens. The
+/// clock stands at the fixtures' hour.
+namespace zlo.scenes.desk
+
+const FEDORA: str = "fedora-0001"
+const MINI: str = "mini-0002"
+const MINUTE: i64 = 60_000
+const HOUR: i64 = 3_600_000
+const NOW: i64 = zlo.scenes.data.NOW
+
+/// A thread: its engine, how it stands and how many minutes ago that began.
+fn row(id: str, title: str, profile: str, parent: str, engine: str, status: Option<zlo.client.inbox.InboxStatus>, ago: i64) -> zlo.client.inbox.InboxRow {
+    let runs = status is .Some(.Working | .Background | .NeedsInput)
+    let (runtime, provider) = match engine { "codex" => ("codex", "openai"), "gemini" => ("antigravity", "gemini"), _ => ("claude-cli", "anthropic") }
+    zlo.client.inbox.InboxRow {
+        thread_id: id.clone(), title: .Some(title.clone()), profile_id: profile.clone(), state: .Known(.Working)
+        status: if status is .Some(x) { .Some(.Known(x)) } else { .None }
+        engines: [zlo.client.inbox.InboxEngine { runtime_id: runtime, provider: .Some(provider) }]
+        last_activity_at: NOW - ago * MINUTE, working_since: if runs { .Some(NOW - ago * MINUTE) } else { .None }
+        parent_thread_id: if parent.is_empty() { .None } else { .Some(parent.clone()) }
+    }
+}
+
+fn peer(key: str, label: str, conn: zlo.peers.Conn, move rows: Option<Vec<zlo.client.inbox.InboxRow>>) -> zlo.peers.Peer {
+    let list: Option<zlo.client.inbox.InboxListResponse> = if move rows is .Some(r) { .Some(zlo.client.inbox.InboxListResponse { rows: r }) } else { .None }
+    zlo.peers.Peer { key: key.clone(), label: label.clone(), conn, list }
+}
+
+/// Who is at work: the garden's own day, on this computer and on fedora.
+fn threads(mut s: zlo.State) {
+    s.inbox.loaded = true
+    s.inbox.rows = [
+        row("zlo-map", "Mission control map", "zlo", "", "claude", .Some(.Background), 26)
+        row("zlo-layout", "Map layout engine", "zlo", "zlo-map", "claude", .Some(.Working), 7)
+        row("zlo-feed", "Live event feed", "zlo", "zlo-map", "codex", .Some(.Working), 7)
+        row("zlo-build", "Choose the release build", "zlo", "", "claude", .Some(.NeedsInput), 14)
+        row("mob-push", "Push notifications", "mobile", "", "gemini", .Some(.Working), 7)
+        row("thesis-ch3", "Chapter 3 draft", "thesis", "", "claude", .Some(.Done), 5)
+        row("club-page", "Spring launch page", "club", "", "claude", .None, 48)
+    ]
+    let there: Vec<zlo.client.inbox.InboxRow> = [
+        row("res-backtest", "Backtest 12 months", "research", "", "codex", .Some(.NeedsInput), 96)
+        row("res-coverage", "Check coverage", "research", "", "claude", .Some(.Working), 7)
+        row("club-drafts", "Draft 12 first emails", "club", "", "claude", .Some(.Working), 7)
+        row("fed-fuzz", "Run the nightly fuzz targets", "homelab", "", "codex", .Some(.Failed), 190)
+    ]
+    s.inbox.peers = [peer(FEDORA, "fedora", .Ready, .Some(there)), peer(MINI, "Mac mini", .Asleep, .None)]
+}
+
+/// `cpu` 0 to 1 now, after two minutes that led up to it. Memory in GiB and disk in GB, used and whole.
+fn load(mut s: zlo.State, key: str, cores: u32, cpu: f32, memory: (f64, f64), disk: (f64, f64)) {
+    let i = s.mission.desk.loads.of(key)
+    let strip: Vec<f32> = []
+    for n in 0..zlo.mission.desk.load.STRIP {
+        let t = n.to_f32() / (zlo.mission.desk.load.STRIP - 1).to_f32()
+        let swell = std.f32.sin(t * 9.0) * 0.5 + std.f32.sin(t * 23.0) * 0.3 + std.f32.sin(t * 51.0) * 0.2
+        let lift = t * t * (3.0 - 2.0 * t)
+        strip.push(std.num.clamp<f32>(cpu * (0.45 + 0.55 * lift) + swell * 0.10 * (0.3 + cpu), 0.01, 1.0))
+    }
+    s.mission.desk.loads.all[i].cpu = move strip
+    s.mission.desk.loads.all[i].still = true
+    s.mission.desk.loads.all[i].latest = .Some(zlo.client.peer.EnvironmentResources {
+        cpu_count: cores, load_1m: cpu.to_f64() * cores.to_f64(), cpu_usage: .Some(cpu.to_f64()), cpu_temperature_c: .Some((40.0 + 46.0 * cpu).to_f64())
+        memory_total_bytes: bytes(memory.1, zlo.mission.desk.load.GIB), memory_available_bytes: bytes(memory.1 - memory.0, zlo.mission.desk.load.GIB)
+        disk_total_bytes: bytes(disk.1, zlo.mission.desk.load.GB), disk_available_bytes: bytes(disk.1 - disk.0, zlo.mission.desk.load.GB)
+    })
+}
+
+fn bytes(gb: f64, unit: f64) -> u64 { (gb * unit).to_u64() }
+
+/// Docks the column on `place`.
+pub fn dock(mut s: zlo.State, place: zlo.mission.desk.Place) {
+    s.prefs.mission_place = place.id()
+    s.frame.sidebar_open = true
+    s.mission.size.w = s.window.w - s.frame.sidebar_w
+    s.mission.rig.still()
+}
+
+/// A working day with the column docked on `place`.
+fn day(mut s: zlo.State, place: zlo.mission.desk.Place) {
+    let map = zlo.scenes.data.day_busy()
+    let fedora = zlo.client.mission.MapEnvironment { environment_id: FEDORA, label: "fedora" }
+    for f in mut map.profiles {
+        for p in mut f.projects {
+            for t in mut p.tasks {
+                if t.thread_id == "res-backtest" || t.thread_id == "res-coverage" || t.thread_id == "club-drafts" { t.runs_on = .Some(fedora.clone()) }
+                if t.thread_id == "club-mobile" { t.outcome = .Some("All six portraits fit at 360 px. The preview is up at https://spring.techclub.dev/preview.") }
+                if t.thread_id == "mob-pair" { t.outcome = .Some("Pairing works both ways on two phones, as https://developer.android.com/training/articles/keystore asks.") }
+            }
+        }
+    }
+    zlo.scenes.mission.scene(mut s, move map)
+    s.link.label = "MacBook Pro"
+    threads(mut s)
+    load(mut s, zlo.peers.THIS, 10, 0.14, (17.1, 32.0), (865.0, 993.0))
+    load(mut s, FEDORA, 20, 0.86, (14.7, 30.6), (128.0, 2000.0))
+    routines(mut s)
+    s.mission.desk.browser.servers = .Some([zlo.mission.desk.servers.Server { port: 5173, folder: "techclub-site" }, zlo.mission.desk.servers.Server { port: 3000, folder: "verpin" }])
+    s.mission.desk.browser.recent = ["https://docs.rs/wgpu/latest/wgpu/struct.Device.html"]
+    dock(mut s, place)
+}
+
+fn stamp(ms: i64) -> Option<zlo.client.Stamp> { .Some(zlo.client.Stamp { ms }) }
+
+fn schedule(id: str, title: str, spec: str, next: i64, last: i64, thread: str) -> zlo.client.schedules.ScheduleInfo {
+    zlo.client.schedules.ScheduleInfo {
+        id: id.clone(), title: title.clone(), prompt: "", schedule: zlo.client.Json { text: spec.clone() }, enabled: true, thread_id: thread.clone()
+        next_run_at: stamp(NOW + next), last_run_at: stamp(NOW - last), last_run_thread_id: .Some(thread.clone())
+    }
+}
+
+fn daily(time: str) -> str { "{\"type\":\"fixed_time\",\"timeOfDay\":\"$time\"}" }
+
+/// What the fixture's two computers run by themselves.
+pub fn routines(mut s: zlo.State) {
+    let audit = zlo.client.pages.RebornAutomationInfo {
+        automation_id: "a-audit", name: "Check dependencies for known holes", source: .Known(.Schedule { cron: "0 9 * * 1", timezone: "Europe/Zurich" }), state: .Known(.Active)
+        next_run_at: stamp(NOW + 4 * 24 * HOUR + 12 * HOUR + 27 * MINUTE)
+        recent_runs: [zlo.client.pages.RebornAutomationRecentRunInfo { status: .Known(.Error), submitted_at: zlo.client.Stamp { ms: NOW - 2 * 24 * HOUR }, thread_id: .Some("x-audit") }]
+    }
+    let club = zlo.client.pages.RebornAutomationInfo { automation_id: "a-club", name: "Post the club’s week", source: .Known(.Schedule { cron: "0 18 * * 0", timezone: "Europe/Zurich" }), state: .Known(.Paused) }
+    s.mission.desk.routines.lists = [
+        zlo.mission.desk.routines.List { key: zlo.peers.THIS, read: true, automations: [audit, club], schedules: [
+            schedule("s-mail", "Sum up my mail", daily("08:00"), 11 * HOUR + 27 * MINUTE, 12 * HOUR + 33 * MINUTE, "x-mail")
+            schedule("s-flats", "Zurich flats", "{\"type\":\"interval\",\"everyMs\":7200000}", 35 * MINUTE, 85 * MINUTE, "x-flats")
+        ] }
+        zlo.mission.desk.routines.List { key: FEDORA, read: true, schedules: [schedule("s-fuzz", "Nightly fuzz targets", daily("02:00"), 5 * HOUR + 27 * MINUTE, 18 * HOUR, "fed-fuzz")] }
+    ]
+}
+
+fn note(id: str, kind: zlo.client.pages.ProductNotificationKind, thread: str, ago: i64, read: bool) -> zlo.client.pages.ProductNotification {
+    let at = zlo.client.Stamp { ms: NOW - ago * MINUTE }
+    zlo.client.pages.ProductNotification {
+        id: id.clone(), kind: .Known(kind), severity: .Known(if kind is .RunFailed { .Error } else { .Info }), action: .Known(.OpenThread { thread_id: thread.clone() })
+        thread_id: .Some(thread.clone()), created_at: at, updated_at: at, read_at: if read { stamp(NOW) } else { .None }
+    }
+}
+
+/// The bell, open over Activity.
+fn bell(mut s: zlo.State) {
+    day(mut s, .Activity)
+    s.mission.desk.bell.told = [
+        zlo.mission.desk.bell.Told { key: zlo.peers.THIS, items: [note("n1", .RunCompleted, "thesis-ch3", 5, false), note("n2", .AuthenticationRequired, "mob-push", 31, false), note("n3", .RunCompleted, "club-page", 48, true), note("n4", .RunCompleted, "zlo-build", 1560, true)] }
+        zlo.mission.desk.bell.Told { key: FEDORA, items: [note("f1", .ApprovalRequired, "res-backtest", 3, false), note("f2", .RunFailed, "fed-fuzz", 190, false)] }
+    ]
+    s.mission.desk.bell.loaded = true
+    s.link.unread = 4
+    s.mission.desk.over = .Some(.Bell)
+}
+
+fn window(id: str, label: str, used: f64, resets: Option<i64>, minutes: Option<u32>) -> zlo.client.usage.UsageWindow {
+    zlo.client.usage.UsageWindow { id: id.clone(), label: label.clone(), used_percent: used, resets_at: if resets is .Some(ms) { .Some(NOW + ms) } else { .None }, window_minutes: minutes }
+}
+
+/// The plans' limits, open over Activity.
+fn limits(mut s: zlo.State) {
+    day(mut s, .Activity)
+    s.mission.desk.limits.report = .Some(zlo.client.usage.UsageReport { providers: [
+        zlo.client.usage.ProviderUsage { provider: "claude_cli", label: "Claude (work)", status: .Known(.Ok), plan: .Some("max"), windows: [
+            window("5h", "5-hour", 72.0, .Some(2 * HOUR + 14 * MINUTE), .Some(300)), window("7d", "Weekly", 31.0, .Some(4 * 24 * HOUR), .Some(10080)), window("7d_fable", "Weekly Fable", 48.0, .Some(4 * 24 * HOUR), .Some(10080))
+        ] }
+        zlo.client.usage.ProviderUsage { provider: "codex", label: "Codex", status: .Known(.Ok), plan: .Some("plus"), windows: [window("5h", "5-hour", 94.0, .Some(20 * MINUTE), .Some(300))] }
+        zlo.client.usage.ProviderUsage { provider: "zai", label: "Z.ai", status: .Known(.Ok), windows: [window("month", "Monthly", 12.0, .None, .None)] }
+        zlo.client.usage.ProviderUsage { provider: "antigravity", label: "Antigravity", status: .Known(.NotConfigured) }
+        zlo.client.usage.ProviderUsage { provider: "muse", label: "Muse Code", status: .Known(.Unauthorized) }
+    ] })
+    s.mission.desk.over = .Some(.Usage)
+}
+
+/// `place` on a first day: one computer, nothing asked of it yet.
+fn bare(mut s: zlo.State, place: zlo.mission.desk.Place) {
+    zlo.scenes.mission.scene(mut s, zlo.scenes.data.empty())
+    s.link.label = "MacBook Pro"
+    s.inbox.loaded = true
+    if place is .Routines { s.mission.desk.routines.lists = [zlo.mission.desk.routines.List { key: zlo.peers.THIS, read: true }] }
+    dock(mut s, place)
+}
+
+/// The working day with every other computer out of reach.
+fn alone(mut s: zlo.State, place: zlo.mission.desk.Place) {
+    day(mut s, place)
+    s.inbox.peers[0].conn = .Failed
+    s.mission.desk.routines.lists.retain { l => l.key != FEDORA }
+    for f in mut s.mission.store.map.profiles { for p in mut f.projects { for t in mut p.tasks { if t.runs_on is .Some(e) { t.runs_on = .Some(zlo.client.mission.MapEnvironment { reachable: false, ..e.clone() }) } } } }
+}
+
+/// The working day with the column at `width`, as a drag of its edge leaves it, and larger text.
+fn wide(mut s: zlo.State, place: zlo.mission.desk.Place, width: f32) {
+    s.frame.sidebar_w = width
+    s.prefs.ui_font_size = 17.0
+    s.l = s.prefs.look(s.system_dark, s.system_reduced)
+    day(mut s, place)
+}
+
+/// Fills `s` with scene `name`; false when it is not one of these. `-light` at the end is the same by day.
+pub fn set(mut s: zlo.State, name: str) -> bool {
+    if name == "mission-light-sidebar-peek" || name.starts_with("mission-desk-") && name.ends_with("-light") {
+        s.prefs.scheme = "light"
+        s.l = s.prefs.look(false, s.system_reduced)
+        return set(mut s, if name.ends_with("-light") { name[0..name.len() - 6].clone() } else { "mission-sidebar-peek" })
+    }
+    match name {
+        "mission-desk-activity" => day(mut s, .Activity)
+        "mission-desk-agents" => day(mut s, .Agents)
+        "mission-desk-browser" => day(mut s, .Browser)
+        "mission-desk-routines" => day(mut s, .Routines)
+        "mission-desk-computers" => day(mut s, .Computers)
+        "mission-desk-agents-wide" => wide(mut s, .Agents, 460.0)
+        "mission-desk-computers-wide" => wide(mut s, .Computers, 460.0)
+        "mission-desk-computers-slim" => wide(mut s, .Computers, 220.0)
+        "mission-desk-routines-slim" => wide(mut s, .Routines, 220.0)
+        "mission-desk-bell" => bell(mut s)
+        "mission-desk-usage" => limits(mut s)
+        "mission-desk-activity-bare" => bare(mut s, .Activity)
+        "mission-desk-agents-bare" => bare(mut s, .Agents)
+        "mission-desk-browser-bare" => bare(mut s, .Browser)
+        "mission-desk-routines-bare" => bare(mut s, .Routines)
+        "mission-desk-computers-bare" => bare(mut s, .Computers)
+        "mission-desk-agents-alone" => alone(mut s, .Agents)
+        "mission-desk-routines-alone" => alone(mut s, .Routines)
+        "mission-desk-computers-alone" => alone(mut s, .Computers)
+        "mission-sidebar-many" => { zlo.scenes.mission.scene(mut s, zlo.scenes.data.crowd()); dock(mut s, .Activity) }
+        "mission-sidebar-peek" => { zlo.scenes.mission.scene(mut s, zlo.scenes.data.day_busy()); s.prefs.mission_place = "activity"; s.frame.peeking = true }
+        _ => return false
+    }
+    true
+}
