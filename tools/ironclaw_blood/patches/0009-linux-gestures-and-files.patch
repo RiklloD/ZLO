@@ -1,0 +1,2243 @@
+ui: on Linux a scroll glides on, a touchpad pinches, and files can be dropped on the window
+
+Scrolling: the host sent bare deltas, 24 points for a wheel's notch in one jump. Two fingers that lift while
+they move now coast on, losing 0.998 of their speed a millisecond, and a notch is 120 points eased over 100
+to 200 ms, Chromium's own curve and figures (glide_linux.c). What follows the hand has a momentum phase, as
+the Mac's has, and InputKind.Wheel says so in `gliding`, for a handler that counts notches or follows the
+fingers alone. A press, a key, another scroll or a pointer that goes elsewhere ends it; window op 0x401 turns
+it off for a person who wants less motion. It costs a timer while it lasts and nothing after.
+
+X11 (xinput_linux.c) reads X Input 2's scroll valuators, so two fingers scroll by points there and the server
+says when they lift, and hears when the pointer leaves the window. Without the extension buttons 4 to 7 count.
+
+InputKind.Pinch: two fingers on a touchpad, by how much further apart since the last one, from X Input 2.4 or
+zwp_pointer_gestures_v1. InputKind.File: a file dragged from another program (XDND 5, wl_data_device 3), one
+event each, its path decoded. Both go to the topmost on_input under the pointer and on to the next while one
+passes. View.files_held says that files are over the window; the pointer moves under them as ever, so with
+hover_within a container knows they would land in it. Only files are taken, always as a copy.
+
+macOS: EV_SCROLL carries the momentum phases already, so `gliding` works there. EV_PINCH (20) would come from
+magnifyWithEvent:, `a` being (1 + magnification) * 65536, and EV_FILES (21) from NSDraggingDestination on the
+content view: mods 1 in draggingEntered: with EV_MOVE in draggingUpdated:, 0 in draggingExited:, and in
+performDragOperation: 2 for each file, its path pushed to the queue EV_COMMIT's text goes through.
+
+diff --git a/pkg/ui/linux/drop_linux.c b/pkg/ui/linux/drop_linux.c
+new file mode 100644
+index 0000000..7d591c9
+--- /dev/null
++++ b/pkg/ui/linux/drop_linux.c
+@@ -0,0 +1,101 @@
++// Files dragged onto the window from another program: what both window systems' halves share. While they are
++// over it the pointer moves as ever (EV_MOVE) and one UI_EV_FILES says that it carries files; each file let
++// go is one more, its path in the queue IME commits use, which holds a few, so the rest wait here.
++#include "shell_linux.h"
++#include <strings.h>
++
++#if UI_LINUX_HAS_SHELL
++
++UI_LINUX_INTERNAL void ui_linux_files_over(LinuxShell *s, double x, double y) {
++    push_point(s, EV_MOVE, x, y);
++    s->drop_x = x;
++    s->drop_y = y;
++    if (s->drop_held) return;
++    s->drop_held = true;
++    push_point_mods(s, UI_EV_FILES, x, y, 1u);
++}
++
++UI_LINUX_INTERNAL void ui_linux_files_gone(LinuxShell *s) {
++    if (!s->drop_held) return;
++    s->drop_held = false;
++    push_point_mods(s, UI_EV_FILES, s->drop_x, s->drop_y, 0u);
++}
++
++static int hex_digit(char c) {
++    if (c >= '0' && c <= '9') return c - '0';
++    c |= 32;
++    return c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
++}
++
++// The path of a file: URI, decoded into 'out'; 0 for anything that names no file here.
++static size_t path_of_uri(const char *uri, size_t len, char *out, size_t cap) {
++    if (len < 6u || strncasecmp(uri, "file:", 5) != 0) return 0u;
++    size_t i = 5u;
++    if (len >= 7u && uri[5] == '/' && uri[6] == '/') {
++        // file://host/path: only this machine's own, which is no name or its own.
++        size_t from = 7u, to = from;
++        while (to < len && uri[to] != '/') to++;
++        char host[256] = "";
++        if (gethostname(host, sizeof(host) - 1u) != 0) host[0] = '\0';
++        size_t n = to - from;
++        if (n != 0u && !(n == 9u && strncasecmp(uri + from, "localhost", 9) == 0) && !(n == strlen(host) && strncasecmp(uri + from, host, n) == 0)) return 0u;
++        i = to;
++    }
++    if (i >= len || uri[i] != '/') return 0u;
++    size_t n = 0u;
++    while (i < len) {
++        char c = uri[i];
++        if (c == '%' && i + 2u < len && hex_digit(uri[i + 1u]) >= 0 && hex_digit(uri[i + 2u]) >= 0) {
++            c = (char)(hex_digit(uri[i + 1u]) * 16 + hex_digit(uri[i + 2u]));
++            i += 3u;
++        } else {
++            i++;
++        }
++        if (c == '\0' || n + 1u >= cap) return 0u;
++        out[n++] = c;
++    }
++    out[n] = '\0';
++    return ui_utf8_clamp((const uint8_t *)out, n, n) == n ? n : 0u;
++}
++
++// Sends as many of the files let go as the queue takes now.
++UI_LINUX_INTERNAL void ui_linux_files_feed(LinuxShell *s) {
++    while (s->drop_at < s->drop_n) {
++        const char *path = s->drop_paths[s->drop_at];
++        uint32_t len = (uint32_t)strlen(path);
++        pthread_mutex_lock(&s->mu);
++        bool taken = false;
++        if (s->ime_commits.count + 4u < UI_IME_COMMIT_MAX && ui_ime_commit_queue_push(&s->ime_commits, (const uint8_t *)path, len) == len) {
++            taken = ui_linux_push_locked(s, (HostEvent){ .kind = UI_EV_FILES, .mods = 2u, .a = clamp_fp16(s->drop_x), .b = clamp_fp16(s->drop_y), .t_ns = mono_ns() });
++            if (!taken) ui_ime_commit_queue_unpush(&s->ime_commits);
++        }
++        pthread_mutex_unlock(&s->mu);
++        if (!taken) return;
++        s->drop_at++;
++    }
++    for (uint32_t i = 0u; i < s->drop_n; i++) free(s->drop_paths[i]);
++    free(s->drop_paths);
++    s->drop_paths = NULL;
++    s->drop_n = s->drop_at = 0u;
++}
++
++// 'list' is a text/uri-list let go at the last place the files were over.
++UI_LINUX_INTERNAL void ui_linux_files_drop(LinuxShell *s, const char *list, size_t len) {
++    ui_linux_files_gone(s);
++    size_t i = 0u;
++    while (i < len && s->drop_n < UI_DROP_MOST) {
++        size_t to = i;
++        while (to < len && list[to] != '\r' && list[to] != '\n' && list[to] != '\0') to++;
++        char path[UI_IME_BUF_CAP];
++        if (to > i && list[i] != '#' && path_of_uri(list + i, to - i, path, sizeof(path)) > 0u) {
++            char **more = realloc(s->drop_paths, (s->drop_n + 1u) * sizeof(char *));
++            if (!more) break;
++            s->drop_paths = more;
++            if (!(s->drop_paths[s->drop_n] = strdup(path))) break;
++            s->drop_n++;
++        }
++        i = to + 1u;
++    }
++    ui_linux_files_feed(s);
++}
++#endif
+diff --git a/pkg/ui/linux/glide_linux.c b/pkg/ui/linux/glide_linux.c
+new file mode 100644
+index 0000000..85ac951
+--- /dev/null
++++ b/pkg/ui/linux/glide_linux.c
+@@ -0,0 +1,222 @@
++// Scrolling with a hand behind it, for hosts whose window system sends bare deltas: two fingers that lift
++// while they move coast on, and a wheel's notch is a short ease instead of a jump. What follows the hand goes
++// out as EV_SCROLL with a momentum phase (WHEEL_MOMENTUM_* in ../window/core.blood), as the Mac's does.
++//
++// The figures are iOS's and Chromium's: a coast loses 0.998 of its speed a millisecond, and a notch is 120
++// points on cubic-bezier(0.42, 0, 0.58, 1) over 200 ms, 100 ms for four at once.
++#include "shell_linux.h"
++
++#if UI_LINUX_HAS_SHELL
++
++#define GLIDE_DECAY     2.002     // 1/s
++#define GLIDE_STOP      10.0      // points a second
++#define GLIDE_LEAST     40.0      // slower fingers leave it where it is
++#define GLIDE_MOST      8000.0
++#define GLIDE_WINDOW_NS 60000000uLL   // the speed is that of the last 60 ms
++#define GLIDE_HOLD_NS   100000000uLL  // fingers that rested this long before they lifted stop it
++#define GLIDE_STEP_NS   8000000uLL
++#define GLIDE_LEAVE_PT  24.0      // the pointer has gone elsewhere
++#define NOTCH_PT        120.0
++
++// WHEEL_PHASE_CHANGED and WHEEL_PHASE_ENDED, in the momentum bits.
++#define PHASE_CHANGED (3u << 19)
++#define PHASE_ENDED   (5u << 19)
++#define WHEEL_FINE    0x00400000u
++
++static double glide_clamp(double v, double lo, double hi) { return v < lo ? lo : v > hi ? hi : v; }
++
++// y of cubic-bezier(x1, y1, 0.58, 1) at x, and its slope there.
++static double glide_ease(double y1, double x, double *slope) {
++    const double x1 = 0.42, x2 = 0.58;
++    double t = x;
++    for (int i = 0; i < 12; i++) {
++        double u = 1.0 - t;
++        double at = 3.0 * u * u * t * x1 + 3.0 * u * t * t * x2 + t * t * t - x;
++        double d = 3.0 * u * u * x1 + 6.0 * u * t * (x2 - x1) + 3.0 * t * t * (1.0 - x2);
++        if (fabs(d) < 1e-9) break;
++        t = glide_clamp(t - at / d, 0.0, 1.0);
++        if (fabs(at) < 1e-7) break;
++    }
++    double u = 1.0 - t;
++    double dx = 3.0 * u * u * x1 + 6.0 * u * t * (x2 - x1) + 3.0 * t * t * (1.0 - x2);
++    double dy = 3.0 * u * u * y1 + 6.0 * u * t * (1.0 - y1);
++    if (slope) *slope = dx > 1e-9 ? dy / dx : 0.0;
++    return 3.0 * u * u * t * y1 + 3.0 * u * t * t + t * t * t;
++}
++
++// A notch's time shortens from 200 ms at 120 device pixels to 100 ms at 480.
++static double notch_time(double pixels) { return glide_clamp(12.0 - (fabs(pixels) - 120.0) / 60.0, 6.0, 12.0) / 60.0; }
++
++static double axis_at(const UiGlideAxis *a, uint64_t now, double *speed) {
++    if (a->time <= 0.0) { if (speed) *speed = 0.0; return a->to; }
++    double x = (double)(now - a->t0) * 1e-9 / a->time, slope = 0.0;
++    if (x >= 1.0) { if (speed) *speed = 0.0; return a->to; }
++    double y = glide_ease(a->y1, x, &slope);
++    if (speed) *speed = slope * (a->to - a->from) / a->time;
++    return a->from + (a->to - a->from) * y;
++}
++
++// Sends what is owed in sixteenths of a point and keeps the rest for the next step.
++static bool glide_send(LinuxShell *s, double dx, double dy, uint32_t mods) {
++    UiGlide *g = &s->glide;
++    g->owe_x += dx * 16.0;
++    g->owe_y += dy * 16.0;
++    int32_t a = (int32_t)glide_clamp(trunc(g->owe_x), -1e6, 1e6), b = (int32_t)glide_clamp(trunc(g->owe_y), -1e6, 1e6);
++    if (a == 0 && b == 0) return false;
++    g->owe_x -= (double)a;
++    g->owe_y -= (double)b;
++    ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = mods, .a = a, .b = b, .t_ns = mono_ns() });
++    return true;
++}
++
++UI_LINUX_INTERNAL bool ui_linux_glides(const LinuxShell *s) { return s->glide.coasts || s->glide.x.time > 0.0 || s->glide.y.time > 0.0; }
++
++UI_LINUX_INTERNAL void ui_linux_glide_stop(LinuxShell *s) {
++    UiGlide *g = &s->glide;
++    if (g->coasts) ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = g->mods | WHEEL_FINE | PHASE_ENDED, .t_ns = mono_ns() });
++    g->coasts = false;
++    g->x = (UiGlideAxis){ 0 };
++    g->y = (UiGlideAxis){ 0 };
++    g->owe_x = g->owe_y = 0.0;
++}
++
++// Something else happened: a press, a key or a pointer that went elsewhere ends it.
++UI_LINUX_INTERNAL void ui_linux_glide_heed(LinuxShell *s, const HostEvent *ev) {
++    if (!ui_linux_glides(s)) return;
++    if (ev->kind == EV_DOWN || ev->kind == EV_KEY || ev->kind == EV_TEXT || ev->kind == EV_BLUR) { ui_linux_glide_stop(s); return; }
++    if (ev->kind != EV_MOVE) return;
++    UiGlide *g = &s->glide;
++    double x = (double)ev->a / 16.0, y = (double)ev->b / 16.0;
++    if (!g->has_from) { g->from_x = x; g->from_y = y; g->has_from = true; return; }
++    if (hypot(x - g->from_x, y - g->from_y) > GLIDE_LEAVE_PT) ui_linux_glide_stop(s);
++}
++
++// Two fingers moved the page by dx, dy points at 't' (any clock, nanoseconds).
++UI_LINUX_INTERNAL void ui_linux_glide_fingers(LinuxShell *s, double dx, double dy, uint64_t t, uint32_t mods) {
++    if (!isfinite(dx) || !isfinite(dy)) return;
++    UiGlide *g = &s->glide;
++    if (ui_linux_glides(s)) ui_linux_glide_stop(s);
++    if (g->n > 0u && t - g->t[(g->n - 1u) % UI_GLIDE_SAMPLES] > GLIDE_HOLD_NS) g->n = 0u;
++    g->sum_x += dx;
++    g->sum_y += dy;
++    // Both axes of one moment are one sample.
++    bool same = g->n > 0u && g->t[(g->n - 1u) % UI_GLIDE_SAMPLES] == t;
++    uint32_t at = same ? (g->n - 1u) % UI_GLIDE_SAMPLES : g->n % UI_GLIDE_SAMPLES;
++    if (!same) {
++        if (g->n == 0u) { g->sum_x = dx; g->sum_y = dy; }
++        g->n++;
++    }
++    g->px[at] = g->sum_x;
++    g->py[at] = g->sum_y;
++    g->t[at] = t;
++    g->mods = mods;
++    (void)glide_send(s, dx, dy, mods | WHEEL_FINE);
++}
++
++// They lifted, at 't' of the same clock.
++UI_LINUX_INTERNAL void ui_linux_glide_lift(LinuxShell *s, uint64_t t) {
++    UiGlide *g = &s->glide;
++    uint32_t n = g->n, held = n < UI_GLIDE_SAMPLES ? n : UI_GLIDE_SAMPLES;
++    g->n = 0u;
++    if (g->still || held < 2u) return;
++    uint32_t last = (n - 1u) % UI_GLIDE_SAMPLES;
++    if (t > g->t[last] && t - g->t[last] > GLIDE_HOLD_NS) return;
++    // The slope of a line through the last moments: one late sample does not decide it.
++    double st = 0.0, sx = 0.0, sy = 0.0, k = 0.0;
++    for (uint32_t i = 0u; i < held; i++) {
++        uint32_t j = (n - 1u - i) % UI_GLIDE_SAMPLES;
++        if (g->t[last] - g->t[j] > GLIDE_WINDOW_NS) break;
++        st -= (double)(g->t[last] - g->t[j]) * 1e-9;
++        sx += g->px[j]; sy += g->py[j]; k += 1.0;
++    }
++    if (k < 2.0) return;
++    double mt = st / k, mx = sx / k, my = sy / k, tt = 0.0, tx = 0.0, ty = 0.0;
++    for (uint32_t i = 0u; i < (uint32_t)k; i++) {
++        uint32_t j = (n - 1u - i) % UI_GLIDE_SAMPLES;
++        double dt = -(double)(g->t[last] - g->t[j]) * 1e-9 - mt;
++        tt += dt * dt; tx += dt * (g->px[j] - mx); ty += dt * (g->py[j] - my);
++    }
++    if (tt < 1e-9) return;
++    g->vx = tx / tt;
++    g->vy = ty / tt;
++    double speed = hypot(g->vx, g->vy);
++    if (!(speed >= GLIDE_LEAST)) return;
++    if (speed > GLIDE_MOST) { g->vx *= GLIDE_MOST / speed; g->vy *= GLIDE_MOST / speed; }
++    // Along one axis the other's tremble does not count.
++    if (fabs(g->vx) < fabs(g->vy) * 0.2) g->vx = 0.0;
++    if (fabs(g->vy) < fabs(g->vx) * 0.2) g->vy = 0.0;
++    g->owe_x = g->owe_y = 0.0;
++    g->coasts = true;
++    g->has_from = false;
++    g->last_ns = mono_ns();
++}
++
++// The wheel turned by 'nx', 'ny' notches, positive to the left and up as the Mac's deltas.
++UI_LINUX_INTERNAL void ui_linux_glide_notch(LinuxShell *s, double nx, double ny, uint32_t mods) {
++    UiGlide *g = &s->glide;
++    if (g->coasts) ui_linux_glide_stop(s);
++    uint64_t now = mono_ns();
++    g->mods = mods;
++    if (g->still) { (void)glide_send(s, nx * NOTCH_PT, ny * NOTCH_PT, mods); return; }
++    // The turn itself is told at once, by the least step there is; the rest of the way follows.
++    ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = mods, .a = nx > 0.0 ? 1 : nx < 0.0 ? -1 : 0, .b = ny > 0.0 ? 1 : ny < 0.0 ? -1 : 0, .t_ns = now });
++    for (int i = 0; i < 2; i++) {
++        UiGlideAxis *a = i ? &g->y : &g->x;
++        double by = (i ? ny : nx) * NOTCH_PT;
++        if (by == 0.0) continue;
++        // From where it is and at the speed it has, to where all the notches together go.
++        double speed = 0.0, at = axis_at(a, now, &speed), to = (a->time > 0.0 ? a->to : at) + by;
++        double time = notch_time((to - at) * (double)effective_scale(s));
++        double norm = fabs(to - at) > 1e-6 ? speed * time / (to - at) : 0.0;
++        *a = (UiGlideAxis){ .from = at, .to = to, .sent = a->time > 0.0 ? a->sent : at, .time = time, .y1 = 0.42 * glide_clamp(norm, -1000.0, 1000.0), .t0 = now };
++    }
++    g->has_from = false;
++    g->last_ns = now;
++}
++
++// Milliseconds until the next step is due.
++UI_LINUX_INTERNAL int ui_linux_glide_wait(const LinuxShell *s, uint64_t now) {
++    uint64_t due = s->glide.last_ns + GLIDE_STEP_NS;
++    return due <= now ? 0 : (int)((due - now + 999999uLL) / 1000000uLL);
++}
++
++UI_LINUX_INTERNAL void ui_linux_glide_step(LinuxShell *s, uint64_t now) {
++    UiGlide *g = &s->glide;
++    if (!ui_linux_glides(s) || now < g->last_ns + GLIDE_STEP_NS) return;
++    double dt = (double)(now - g->last_ns) * 1e-9;
++    g->last_ns = now;
++    if (g->coasts) {
++        if (dt > 0.1) dt = 0.1;
++        double keep = exp(-GLIDE_DECAY * dt), far = (1.0 - keep) / GLIDE_DECAY;
++        (void)glide_send(s, g->vx * far, g->vy * far, g->mods | WHEEL_FINE | PHASE_CHANGED);
++        g->vx *= keep;
++        g->vy *= keep;
++        if (hypot(g->vx, g->vy) < GLIDE_STOP) ui_linux_glide_stop(s);
++        return;
++    }
++    double by[2] = { 0.0, 0.0 };
++    for (int i = 0; i < 2; i++) {
++        UiGlideAxis *a = i ? &g->y : &g->x;
++        if (a->time <= 0.0) continue;
++        double at = axis_at(a, now, NULL);
++        by[i] = at - a->sent;
++        a->sent = at;
++        if ((double)(now - a->t0) * 1e-9 >= a->time) *a = (UiGlideAxis){ 0 };
++    }
++    (void)glide_send(s, by[0], by[1], g->mods | PHASE_CHANGED);
++}
++
++// The person asked for less motion, or no longer.
++UI_LINUX_INTERNAL void ui_linux_glide_still(LinuxShell *s, bool still) {
++    if (still && ui_linux_glides(s)) ui_linux_glide_stop(s);
++    s->glide.still = still;
++}
++
++// Two fingers closed or opened: 'by' times as far apart as at the last call.
++UI_LINUX_INTERNAL void ui_linux_pinch(LinuxShell *s, double by, uint32_t mods) {
++    if (!isfinite(by) || !(by > 0.0)) return;
++    if (ui_linux_glides(s)) ui_linux_glide_stop(s);
++    int32_t a = (int32_t)lround(glide_clamp(by, 0.01, 100.0) * 65536.0);
++    if (a != 65536) ui_linux_push(s, (HostEvent){ .kind = UI_EV_PINCH, .mods = mods, .a = a, .t_ns = mono_ns() });
++}
++#endif
+diff --git a/pkg/ui/linux/protocols_linux.c b/pkg/ui/linux/protocols_linux.c
+index 151c7b1..8d10462 100644
+--- a/pkg/ui/linux/protocols_linux.c
++++ b/pkg/ui/linux/protocols_linux.c
+@@ -7,6 +7,8 @@ UI_LINUX_DEP_LIB("wayland-client");
+ #include "third_party/xdg-shell-protocol.c"
+ #undef WL_PRIVATE
+ #include "third_party/xdg-decoration-unstable-v1-protocol.c"
++#undef WL_PRIVATE
++#include "third_party/pointer-gestures-unstable-v1-protocol.c"
+ #if UI_LINUX_HAS_TEXT_INPUT && __has_include("third_party/text-input-unstable-v3-protocol.c")
+ #undef WL_PRIVATE
+ #include "third_party/text-input-unstable-v3-protocol.c"
+diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
+index 4946cef..509ebe2 100644
+--- a/pkg/ui/linux/shell_linux.c
++++ b/pkg/ui/linux/shell_linux.c
+@@ -219,6 +219,7 @@ static bool flush_quit_locked(LinuxShell *s) {
+ }
+ 
+ static void push(LinuxShell *s, HostEvent ev) {
++    ui_linux_glide_heed(s, &ev);
+     pthread_mutex_lock(&s->mu);
+     (void)push_locked(s, ev);
+     pthread_mutex_unlock(&s->mu);
+@@ -384,11 +385,9 @@ UI_LINUX_INTERNAL void resize_gpu_for_shell(LinuxShell *s) {
+     ui_gpu_resize(s->gpu, gw, gh, es);
+ }
+ 
+-#if UI_LINUX_HAS_TEXT_INPUT
+ UI_LINUX_INTERNAL bool ui_linux_push_locked(LinuxShell *s, HostEvent ev) {
+     return push_locked(s, ev);
+ }
+-#endif
+ 
+ UI_LINUX_INTERNAL void ui_linux_push(LinuxShell *s, HostEvent ev) {
+     push(s, ev);
+@@ -548,7 +547,10 @@ UI_LINUX_INTERNAL void key_down(LinuxShell *s, uint32_t key) {
+ }
+ 
+ #ifdef UI_LINUX_SHELL_UNITY
++#include "glide_linux.c"
++#include "drop_linux.c"
+ #include "wayland_linux.c"
++#include "xinput_linux.c"
+ #include "x11_linux.c"
+ #endif
+ 
+@@ -932,6 +934,10 @@ uint64_t blood_linux_poll(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, ui
+             int t = ms_until(s->rep_next_ns, now);
+             if (t < timeout) timeout = t;
+         }
++        if (ui_linux_glides(s)) {
++            int t = ui_linux_glide_wait(s, now);
++            if (t < timeout) timeout = t;
++        }
+         if (s->dead) {
+             // Its fd would report hangup at once on every read: sleep out the wait, never spin.
+             sleep_or_wake(s, timeout);
+@@ -960,6 +966,8 @@ uint64_t blood_linux_poll(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, ui
+             s->rep_next_ns = now + 1000000000uLL / (uint64_t)s->rep_rate;
+         }
+     }
++    ui_linux_glide_step(s, now);
++    if (s->drop_n > 0u) ui_linux_files_feed(s);
+     if (drive_ticks && now >= s->next_tick_ns) {
+         push(s, (HostEvent){ .kind = EV_TICK, .t_ns = now });
+         s->next_tick_ns = now + TICK_NS;
+@@ -1445,6 +1453,10 @@ uint64_t blood_linux_window_op(uint64_t host, uint64_t op) {
+             default: return 0u;
+         }
+     }
++    if ((op & UI_WINOP_STILL) != 0u) {
++        ui_linux_glide_still(s, (op & 1u) != 0u);
++        return 1u;
++    }
+     uint64_t done = 0u;
+     if (s->kind == UI_SURFACE_WAYLAND) done = wayland_window_op(s, op);
+     else if (s->kind == UI_SURFACE_XCB) done = x11_window_op(s, op);
+@@ -1746,8 +1758,8 @@ uint64_t blood_ui_ime_preedit(uint64_t host, uint8_t *out, uint64_t out_cap) {
+     return 0u;
+ #endif
+ }
++// The queue holds dropped files' paths too, so it is there without an input method.
+ uint64_t blood_ui_ime_commit(uint64_t host, uint8_t *out, uint64_t out_cap) {
+-#if UI_LINUX_HAS_TEXT_INPUT
+     BORROW_SHELL(s, host);
+     if (!s || s->dead || !out || out_cap == 0u) return 0u;
+     size_t cap = out_cap > (uint64_t)UI_IME_BUF_CAP ? (size_t)UI_IME_BUF_CAP : (size_t)out_cap;
+@@ -1756,11 +1768,6 @@ uint64_t blood_ui_ime_commit(uint64_t host, uint8_t *out, uint64_t out_cap) {
+     n = (uint64_t)ui_ime_commit_queue_pop(&s->ime_commits, out, cap);
+     pthread_mutex_unlock(&s->mu);
+     return n;
+-#endif
+-#if !UI_LINUX_HAS_TEXT_INPUT
+-    (void)host; (void)out; (void)out_cap;
+-    return 0u;
+-#endif
+ }
+ uint64_t blood_ui_watch_fd(uint64_t host, int32_t fd, uint32_t event_kind) {
+     BORROW_SHELL(s, host);
+diff --git a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
+index f79c9ad..7f5b5be 100644
+--- a/pkg/ui/linux/shell_linux.h
++++ b/pkg/ui/linux/shell_linux.h
+@@ -10,6 +10,7 @@
+ #if UI_LINUX_HAS_SHELL
+ #include "third_party/xdg-shell-client-protocol.h"
+ #include "third_party/xdg-decoration-unstable-v1-client-protocol.h"
++#include "third_party/pointer-gestures-unstable-v1-client-protocol.h"
+ #if UI_LINUX_HAS_TEXT_INPUT
+ #include "third_party/text-input-unstable-v3-client-protocol.h"
+ #endif
+@@ -92,6 +93,43 @@
+ #define MOD_REPEAT  16u
+ _Static_assert(MOD_REPEAT == UI_MOD_REPEAT, "MOD_REPEAT must match UI_MOD_REPEAT");
+ 
++#define UI_GLIDE_SAMPLES 16u
++
++// One axis of a wheel's ease: from where, to where, since when, in 'time' seconds; nothing while that is 0.
++typedef struct UiGlideAxis { double from, to, sent, time, y1; uint64_t t0; } UiGlideAxis;
++
++// Scrolling that goes on after the hand (glide_linux.c).
++typedef struct UiGlide {
++    bool        still;                  // no gliding: the person asked for less motion
++    bool        coasts;
++    double      px[UI_GLIDE_SAMPLES], py[UI_GLIDE_SAMPLES];   // how far two fingers had moved, and when
++    uint64_t    t[UI_GLIDE_SAMPLES];
++    uint32_t    n;
++    double      sum_x, sum_y;
++    double      vx, vy;                 // points a second
++    UiGlideAxis x, y;                   // a wheel's notches
++    uint32_t    mods;
++    uint64_t    last_ns;                // of the last step
++    double      owe_x, owe_y;           // sixteenths of a point the steps so far rounded away
++    bool        has_from;               // where the pointer was when it began
++    double      from_x, from_y;
++} UiGlide;
++
++// What wl_pointer told of a scroll since its last frame: points down and right, notches, a lift.
++typedef struct WlAxisFrame { double x, y; int32_t nx, ny; uint32_t source, time_ms; bool moved, stopped; } WlAxisFrame;
++
++// A drag over the window (XDND): who has it, what it speaks, and whether it carries files.
++typedef struct X11Drop {
++    xcb_atom_t   aware, enter, position, status, leave, drop, finished, selection, copy, types, uri_list, prop;
++    xcb_window_t from;
++    uint32_t     version;
++    bool         files;
++    bool         asked;      // let go, and its list is on the way
++} X11Drop;
++
++// A valuator of the X pointer that scrolls (xinput_linux.c).
++typedef struct XiAxis { uint32_t number; double step, at; } XiAxis;
++
+ typedef struct LinuxShell {
+     UiSurfaceKind kind;
+     UiGpu        *gpu;
+@@ -111,6 +149,7 @@ typedef struct LinuxShell {
+     bool          ignores_mouse;
+     bool          activating;
+     uint64_t      next_tick_ns;
++    UiGlide       glide;
+     char          title[256];
+ 
+     // Headless: the PNG close writes, and how many events the input script runs before it quits.
+@@ -178,7 +217,10 @@ typedef struct LinuxShell {
+     int32_t                 cursor_theme_scale;
+     struct wl_surface      *cursor_surf;
+ #endif
+-    bool                  axis_fine;
++    WlAxisFrame           axis;
++    struct zwp_pointer_gestures_v1      *gestures;
++    struct zwp_pointer_gesture_pinch_v1 *pinch;
++    double                pinch_was;       // the scale it last told; 0 outside of one
+ 
+     // Keyboard: xkbcommon state, and key repeat on Wayland (X11 repeats on its own).
+     struct xkb_context   *xkb_ctx;
+@@ -198,6 +240,9 @@ typedef struct LinuxShell {
+     xcb_atom_t        wm_protocols, wm_delete, net_state, net_full, net_above, net_workarea;
+     uint32_t          x11_last_rel_time;
+     uint8_t           x11_last_rel_detail;
++    uint8_t           xi_op;           // X Input 2's opcode; 0 without it
++    XiAxis            xi_axis[2];      // across, and up and down
++    X11Drop           drop;
+     bool              x11_has_rel;
+     // Latched by X11 expose/map and Wayland frame_done on skipped frames; drained as EV_RESIZE
+     // with the current dimensions.
+@@ -240,11 +285,15 @@ typedef struct LinuxShell {
+ #if UI_LINUX_HAS_ATSPI && UI_LINUX_A11Y_ENABLED
+     UiLinuxA11y *a11y;
+ #endif
+-#if UI_LINUX_HAS_TEXT_INPUT
+     char         ime_preedit[UI_IME_BUF_CAP];
+     uint32_t     ime_preedit_len;
+     UiImeCommitQueue ime_commits;
+-#endif
++
++    // Files of another program over the window, and those let go that are not told yet (drop_linux.c).
++    bool         drop_held;
++    double       drop_x, drop_y;
++    char       **drop_paths;
++    uint32_t     drop_n, drop_at;
+ 
+     // Headless telemetry: frames by kind, and GPU submit samples (microseconds).
+     uint32_t  paint_n, relayout_n, rebuild_n;
+@@ -267,6 +316,7 @@ typedef struct LinuxPrefs { bool client_frame; char app_id[128]; } LinuxPrefs;
+ #define UI_WINOP_MAXIMIZED  4u      // answers 1 or 0
+ #define UI_WINOP_RESIZE     0x100u  // | an xdg_toplevel resize edge (1 top, 2 bottom, 4 left, 8 right)
+ #define UI_WINOP_CURSOR     0x200u  // | such an edge: the pointer that says this edge can be dragged
++#define UI_WINOP_STILL      0x400u  // | 1 no gliding after a scroll, | 0 again (glide_linux.c)
+ 
+ // Cursors beside UI_CURSOR_*: the two diagonals a window's corners need.
+ #define UI_CURSOR_LINUX_NWSE 5u
+@@ -280,9 +330,7 @@ static inline void ui_linux_scrub(uint8_t *buf, size_t len) {
+ 
+ // Core dispatcher helpers (shell_linux.c).
+ UI_LINUX_INTERNAL uint64_t mono_ns(void);
+-#if UI_LINUX_HAS_TEXT_INPUT
+ UI_LINUX_INTERNAL bool     ui_linux_push_locked(LinuxShell *s, HostEvent ev);
+-#endif
+ UI_LINUX_INTERNAL void     ui_linux_push(LinuxShell *s, HostEvent ev);
+ UI_LINUX_INTERNAL void     ui_linux_request_repaint(LinuxShell *s);
+ UI_LINUX_INTERNAL void     drain_wake(LinuxShell *s);
+@@ -304,6 +352,26 @@ UI_LINUX_INTERNAL void     key_down_repeat(LinuxShell *s, uint32_t key, bool is_
+ UI_LINUX_INTERNAL void     ui_linux_ime_queue_commit_locked(LinuxShell *s, const uint8_t *bytes, uint32_t len, bool composed, uint64_t ts);
+ #endif
+ 
++// Scrolling after the hand, and pinches (glide_linux.c).
++UI_LINUX_INTERNAL bool     ui_linux_glides(const LinuxShell *s);
++UI_LINUX_INTERNAL void     ui_linux_glide_heed(LinuxShell *s, const HostEvent *ev);
++UI_LINUX_INTERNAL void     ui_linux_glide_fingers(LinuxShell *s, double dx, double dy, uint64_t t, uint32_t mods);
++UI_LINUX_INTERNAL void     ui_linux_glide_lift(LinuxShell *s, uint64_t t);
++UI_LINUX_INTERNAL void     ui_linux_glide_notch(LinuxShell *s, double nx, double ny, uint32_t mods);
++UI_LINUX_INTERNAL void     ui_linux_glide_stop(LinuxShell *s);
++UI_LINUX_INTERNAL int      ui_linux_glide_wait(const LinuxShell *s, uint64_t now);
++UI_LINUX_INTERNAL void     ui_linux_glide_step(LinuxShell *s, uint64_t now);
++UI_LINUX_INTERNAL void     ui_linux_glide_still(LinuxShell *s, bool still);
++UI_LINUX_INTERNAL void     ui_linux_pinch(LinuxShell *s, double by, uint32_t mods);
++
++// Files dragged onto the window (drop_linux.c).
++#define UI_DROP_MOST 512u
++#define UI_DROP_LIST_MAX (1u << 20)
++UI_LINUX_INTERNAL void     ui_linux_files_over(LinuxShell *s, double x, double y);
++UI_LINUX_INTERNAL void     ui_linux_files_gone(LinuxShell *s);
++UI_LINUX_INTERNAL void     ui_linux_files_drop(LinuxShell *s, const char *list, size_t len);
++UI_LINUX_INTERNAL void     ui_linux_files_feed(LinuxShell *s);
++
+ // Wayland backend (wayland_linux.c).
+ UI_LINUX_INTERNAL void     sync_wayland_min_size(LinuxShell *s);
+ UI_LINUX_INTERNAL void     teardown_wayland(LinuxShell *s);
+@@ -324,6 +392,12 @@ UI_LINUX_INTERNAL uint64_t fill_wayland_display(const LinuxShell *s, UiDisplayMe
+ UI_LINUX_INTERNAL uint64_t wayland_sync_ime_cursor(LinuxShell *s, UiImeCursor next);
+ #endif
+ 
++// X Input 2 (xinput_linux.c).
++UI_LINUX_INTERNAL uint32_t x11_state_mods(uint16_t state);
++UI_LINUX_INTERNAL void     xi_open(LinuxShell *s);
++UI_LINUX_INTERNAL bool     xi_scrolls(const LinuxShell *s);
++UI_LINUX_INTERNAL void     xi_event(LinuxShell *s, const xcb_ge_generic_event_t *ge);
++
+ // X11/XCB backend (x11_linux.c).
+ UI_LINUX_INTERNAL void     configure_x11_window_size(LinuxShell *s);
+ UI_LINUX_INTERNAL void     sync_x11_min_size(LinuxShell *s);
+diff --git a/pkg/ui/linux/third_party/pointer-gestures-unstable-v1-client-protocol.h b/pkg/ui/linux/third_party/pointer-gestures-unstable-v1-client-protocol.h
+new file mode 100644
+index 0000000..ca7eaf6
+--- /dev/null
++++ b/pkg/ui/linux/third_party/pointer-gestures-unstable-v1-client-protocol.h
+@@ -0,0 +1,507 @@
++/* Generated by wayland-scanner 1.26.0 */
++
++#ifndef POINTER_GESTURES_UNSTABLE_V1_CLIENT_PROTOCOL_H
++#define POINTER_GESTURES_UNSTABLE_V1_CLIENT_PROTOCOL_H
++
++#include <stdint.h>
++#include <stddef.h>
++#include "wayland-client.h"
++
++#ifdef  __cplusplus
++extern "C" {
++#endif
++
++/**
++ * @page page_pointer_gestures_unstable_v1 The pointer_gestures_unstable_v1 protocol
++ * @section page_ifaces_pointer_gestures_unstable_v1 Interfaces
++ * - @subpage page_iface_zwp_pointer_gestures_v1 - touchpad gestures
++ * - @subpage page_iface_zwp_pointer_gesture_swipe_v1 - a swipe gesture object
++ * - @subpage page_iface_zwp_pointer_gesture_pinch_v1 - a pinch gesture object
++ */
++struct wl_pointer;
++struct wl_surface;
++struct zwp_pointer_gesture_pinch_v1;
++struct zwp_pointer_gesture_swipe_v1;
++struct zwp_pointer_gestures_v1;
++
++#ifndef ZWP_POINTER_GESTURES_V1_INTERFACE
++#define ZWP_POINTER_GESTURES_V1_INTERFACE
++/**
++ * @page page_iface_zwp_pointer_gestures_v1 zwp_pointer_gestures_v1
++ * @section page_iface_zwp_pointer_gestures_v1_desc Description
++ *
++ * A global interface to provide semantic touchpad gestures for a given
++ * pointer.
++ *
++ * Two gestures are currently supported: swipe and zoom/rotate.
++ * All gestures follow a three-stage cycle: begin, update, end and
++ * are identified by a unique id.
++ *
++ * Warning! The protocol described in this file is experimental and
++ * backward incompatible changes may be made. Backward compatible changes
++ * may be added together with the corresponding interface version bump.
++ * Backward incompatible changes are done by bumping the version number in
++ * the protocol and interface names and resetting the interface version.
++ * Once the protocol is to be declared stable, the 'z' prefix and the
++ * version number in the protocol and interface names are removed and the
++ * interface version number is reset.
++ * @section page_iface_zwp_pointer_gestures_v1_api API
++ * See @ref iface_zwp_pointer_gestures_v1.
++ */
++/**
++ * @defgroup iface_zwp_pointer_gestures_v1 The zwp_pointer_gestures_v1 interface
++ *
++ * A global interface to provide semantic touchpad gestures for a given
++ * pointer.
++ *
++ * Two gestures are currently supported: swipe and zoom/rotate.
++ * All gestures follow a three-stage cycle: begin, update, end and
++ * are identified by a unique id.
++ *
++ * Warning! The protocol described in this file is experimental and
++ * backward incompatible changes may be made. Backward compatible changes
++ * may be added together with the corresponding interface version bump.
++ * Backward incompatible changes are done by bumping the version number in
++ * the protocol and interface names and resetting the interface version.
++ * Once the protocol is to be declared stable, the 'z' prefix and the
++ * version number in the protocol and interface names are removed and the
++ * interface version number is reset.
++ */
++extern const struct wl_interface zwp_pointer_gestures_v1_interface;
++#endif
++#ifndef ZWP_POINTER_GESTURE_SWIPE_V1_INTERFACE
++#define ZWP_POINTER_GESTURE_SWIPE_V1_INTERFACE
++/**
++ * @page page_iface_zwp_pointer_gesture_swipe_v1 zwp_pointer_gesture_swipe_v1
++ * @section page_iface_zwp_pointer_gesture_swipe_v1_desc Description
++ *
++ * A swipe gesture object notifies a client about a multi-finger swipe
++ * gesture detected on an indirect input device such as a touchpad.
++ * The gesture is usually initiated by multiple fingers moving in the
++ * same direction but once initiated the direction may change.
++ * The precise conditions of when such a gesture is detected are
++ * implementation-dependent.
++ *
++ * A gesture consists of three stages: begin, update (optional) and end.
++ * There cannot be multiple simultaneous pinch or swipe gestures on a
++ * same pointer/seat, how compositors prevent these situations is
++ * implementation-dependent.
++ *
++ * A gesture may be cancelled by the compositor or the hardware.
++ * Clients should not consider performing permanent or irreversible
++ * actions until the end of a gesture has been received.
++ * @section page_iface_zwp_pointer_gesture_swipe_v1_api API
++ * See @ref iface_zwp_pointer_gesture_swipe_v1.
++ */
++/**
++ * @defgroup iface_zwp_pointer_gesture_swipe_v1 The zwp_pointer_gesture_swipe_v1 interface
++ *
++ * A swipe gesture object notifies a client about a multi-finger swipe
++ * gesture detected on an indirect input device such as a touchpad.
++ * The gesture is usually initiated by multiple fingers moving in the
++ * same direction but once initiated the direction may change.
++ * The precise conditions of when such a gesture is detected are
++ * implementation-dependent.
++ *
++ * A gesture consists of three stages: begin, update (optional) and end.
++ * There cannot be multiple simultaneous pinch or swipe gestures on a
++ * same pointer/seat, how compositors prevent these situations is
++ * implementation-dependent.
++ *
++ * A gesture may be cancelled by the compositor or the hardware.
++ * Clients should not consider performing permanent or irreversible
++ * actions until the end of a gesture has been received.
++ */
++extern const struct wl_interface zwp_pointer_gesture_swipe_v1_interface;
++#endif
++#ifndef ZWP_POINTER_GESTURE_PINCH_V1_INTERFACE
++#define ZWP_POINTER_GESTURE_PINCH_V1_INTERFACE
++/**
++ * @page page_iface_zwp_pointer_gesture_pinch_v1 zwp_pointer_gesture_pinch_v1
++ * @section page_iface_zwp_pointer_gesture_pinch_v1_desc Description
++ *
++ * A pinch gesture object notifies a client about a multi-finger pinch
++ * gesture detected on an indirect input device such as a touchpad.
++ * The gesture is usually initiated by multiple fingers moving towards
++ * each other or away from each other, or by two or more fingers rotating
++ * around a logical center of gravity. The precise conditions of when
++ * such a gesture is detected are implementation-dependent.
++ *
++ * A gesture consists of three stages: begin, update (optional) and end.
++ * There cannot be multiple simultaneous pinch or swipe gestures on a
++ * same pointer/seat, how compositors prevent these situations is
++ * implementation-dependent.
++ *
++ * A gesture may be cancelled by the compositor or the hardware.
++ * Clients should not consider performing permanent or irreversible
++ * actions until the end of a gesture has been received.
++ * @section page_iface_zwp_pointer_gesture_pinch_v1_api API
++ * See @ref iface_zwp_pointer_gesture_pinch_v1.
++ */
++/**
++ * @defgroup iface_zwp_pointer_gesture_pinch_v1 The zwp_pointer_gesture_pinch_v1 interface
++ *
++ * A pinch gesture object notifies a client about a multi-finger pinch
++ * gesture detected on an indirect input device such as a touchpad.
++ * The gesture is usually initiated by multiple fingers moving towards
++ * each other or away from each other, or by two or more fingers rotating
++ * around a logical center of gravity. The precise conditions of when
++ * such a gesture is detected are implementation-dependent.
++ *
++ * A gesture consists of three stages: begin, update (optional) and end.
++ * There cannot be multiple simultaneous pinch or swipe gestures on a
++ * same pointer/seat, how compositors prevent these situations is
++ * implementation-dependent.
++ *
++ * A gesture may be cancelled by the compositor or the hardware.
++ * Clients should not consider performing permanent or irreversible
++ * actions until the end of a gesture has been received.
++ */
++extern const struct wl_interface zwp_pointer_gesture_pinch_v1_interface;
++#endif
++
++#define ZWP_POINTER_GESTURES_V1_GET_SWIPE_GESTURE 0
++#define ZWP_POINTER_GESTURES_V1_GET_PINCH_GESTURE 1
++#define ZWP_POINTER_GESTURES_V1_RELEASE 2
++
++
++/**
++ * @ingroup iface_zwp_pointer_gestures_v1
++ */
++#define ZWP_POINTER_GESTURES_V1_GET_SWIPE_GESTURE_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_pointer_gestures_v1
++ */
++#define ZWP_POINTER_GESTURES_V1_GET_PINCH_GESTURE_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_pointer_gestures_v1
++ */
++#define ZWP_POINTER_GESTURES_V1_RELEASE_SINCE_VERSION 2
++
++/** @ingroup iface_zwp_pointer_gestures_v1 */
++static inline void
++zwp_pointer_gestures_v1_set_user_data(struct zwp_pointer_gestures_v1 *zwp_pointer_gestures_v1, void *user_data)
++{
++	wl_proxy_set_user_data((struct wl_proxy *) zwp_pointer_gestures_v1, user_data);
++}
++
++/** @ingroup iface_zwp_pointer_gestures_v1 */
++static inline void *
++zwp_pointer_gestures_v1_get_user_data(struct zwp_pointer_gestures_v1 *zwp_pointer_gestures_v1)
++{
++	return wl_proxy_get_user_data((struct wl_proxy *) zwp_pointer_gestures_v1);
++}
++
++static inline uint32_t
++zwp_pointer_gestures_v1_get_version(struct zwp_pointer_gestures_v1 *zwp_pointer_gestures_v1)
++{
++	return wl_proxy_get_version((struct wl_proxy *) zwp_pointer_gestures_v1);
++}
++
++/** @ingroup iface_zwp_pointer_gestures_v1 */
++static inline void
++zwp_pointer_gestures_v1_destroy(struct zwp_pointer_gestures_v1 *zwp_pointer_gestures_v1)
++{
++	wl_proxy_destroy((struct wl_proxy *) zwp_pointer_gestures_v1);
++}
++
++/**
++ * @ingroup iface_zwp_pointer_gestures_v1
++ *
++ * Create a swipe gesture object. See the
++ * wl_pointer_gesture_swipe interface for details.
++ */
++static inline struct zwp_pointer_gesture_swipe_v1 *
++zwp_pointer_gestures_v1_get_swipe_gesture(struct zwp_pointer_gestures_v1 *zwp_pointer_gestures_v1, struct wl_pointer *pointer)
++{
++	struct wl_proxy *id;
++
++	id = wl_proxy_marshal_flags((struct wl_proxy *) zwp_pointer_gestures_v1,
++			 ZWP_POINTER_GESTURES_V1_GET_SWIPE_GESTURE, &zwp_pointer_gesture_swipe_v1_interface, wl_proxy_get_version((struct wl_proxy *) zwp_pointer_gestures_v1), 0, NULL, pointer);
++
++	return (struct zwp_pointer_gesture_swipe_v1 *) id;
++}
++
++/**
++ * @ingroup iface_zwp_pointer_gestures_v1
++ *
++ * Create a pinch gesture object. See the
++ * wl_pointer_gesture_pinch interface for details.
++ */
++static inline struct zwp_pointer_gesture_pinch_v1 *
++zwp_pointer_gestures_v1_get_pinch_gesture(struct zwp_pointer_gestures_v1 *zwp_pointer_gestures_v1, struct wl_pointer *pointer)
++{
++	struct wl_proxy *id;
++
++	id = wl_proxy_marshal_flags((struct wl_proxy *) zwp_pointer_gestures_v1,
++			 ZWP_POINTER_GESTURES_V1_GET_PINCH_GESTURE, &zwp_pointer_gesture_pinch_v1_interface, wl_proxy_get_version((struct wl_proxy *) zwp_pointer_gestures_v1), 0, NULL, pointer);
++
++	return (struct zwp_pointer_gesture_pinch_v1 *) id;
++}
++
++/**
++ * @ingroup iface_zwp_pointer_gestures_v1
++ *
++ * Destroy the pointer gesture object. Swipe and pinch objects created via this
++ * gesture object remain valid.
++ */
++static inline void
++zwp_pointer_gestures_v1_release(struct zwp_pointer_gestures_v1 *zwp_pointer_gestures_v1)
++{
++	wl_proxy_marshal_flags((struct wl_proxy *) zwp_pointer_gestures_v1,
++			 ZWP_POINTER_GESTURES_V1_RELEASE, NULL, wl_proxy_get_version((struct wl_proxy *) zwp_pointer_gestures_v1), WL_MARSHAL_FLAG_DESTROY);
++}
++
++/**
++ * @ingroup iface_zwp_pointer_gesture_swipe_v1
++ * @struct zwp_pointer_gesture_swipe_v1_listener
++ */
++struct zwp_pointer_gesture_swipe_v1_listener {
++	/**
++	 * multi-finger swipe begin
++	 *
++	 * This event is sent when a multi-finger swipe gesture is
++	 * detected on the device.
++	 * @param time timestamp with millisecond granularity
++	 * @param fingers number of fingers
++	 */
++	void (*begin)(void *data,
++		      struct zwp_pointer_gesture_swipe_v1 *zwp_pointer_gesture_swipe_v1,
++		      uint32_t serial,
++		      uint32_t time,
++		      struct wl_surface *surface,
++		      uint32_t fingers);
++	/**
++	 * multi-finger swipe motion
++	 *
++	 * This event is sent when a multi-finger swipe gesture changes
++	 * the position of the logical center.
++	 *
++	 * The dx and dy coordinates are relative coordinates of the
++	 * logical center of the gesture compared to the previous event.
++	 * @param time timestamp with millisecond granularity
++	 * @param dx delta x coordinate in surface coordinate space
++	 * @param dy delta y coordinate in surface coordinate space
++	 */
++	void (*update)(void *data,
++		       struct zwp_pointer_gesture_swipe_v1 *zwp_pointer_gesture_swipe_v1,
++		       uint32_t time,
++		       wl_fixed_t dx,
++		       wl_fixed_t dy);
++	/**
++	 * multi-finger swipe end
++	 *
++	 * This event is sent when a multi-finger swipe gesture ceases to
++	 * be valid. This may happen when one or more fingers are lifted or
++	 * the gesture is cancelled.
++	 *
++	 * When a gesture is cancelled, the client should undo state
++	 * changes caused by this gesture. What causes a gesture to be
++	 * cancelled is implementation-dependent.
++	 * @param time timestamp with millisecond granularity
++	 * @param cancelled 1 if the gesture was cancelled, 0 otherwise
++	 */
++	void (*end)(void *data,
++		    struct zwp_pointer_gesture_swipe_v1 *zwp_pointer_gesture_swipe_v1,
++		    uint32_t serial,
++		    uint32_t time,
++		    int32_t cancelled);
++};
++
++/**
++ * @ingroup iface_zwp_pointer_gesture_swipe_v1
++ */
++static inline int
++zwp_pointer_gesture_swipe_v1_add_listener(struct zwp_pointer_gesture_swipe_v1 *zwp_pointer_gesture_swipe_v1,
++					  const struct zwp_pointer_gesture_swipe_v1_listener *listener, void *data)
++{
++	return wl_proxy_add_listener((struct wl_proxy *) zwp_pointer_gesture_swipe_v1,
++				     (void (**)(void)) listener, data);
++}
++
++#define ZWP_POINTER_GESTURE_SWIPE_V1_DESTROY 0
++
++/**
++ * @ingroup iface_zwp_pointer_gesture_swipe_v1
++ */
++#define ZWP_POINTER_GESTURE_SWIPE_V1_BEGIN_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_pointer_gesture_swipe_v1
++ */
++#define ZWP_POINTER_GESTURE_SWIPE_V1_UPDATE_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_pointer_gesture_swipe_v1
++ */
++#define ZWP_POINTER_GESTURE_SWIPE_V1_END_SINCE_VERSION 1
++
++/**
++ * @ingroup iface_zwp_pointer_gesture_swipe_v1
++ */
++#define ZWP_POINTER_GESTURE_SWIPE_V1_DESTROY_SINCE_VERSION 1
++
++/** @ingroup iface_zwp_pointer_gesture_swipe_v1 */
++static inline void
++zwp_pointer_gesture_swipe_v1_set_user_data(struct zwp_pointer_gesture_swipe_v1 *zwp_pointer_gesture_swipe_v1, void *user_data)
++{
++	wl_proxy_set_user_data((struct wl_proxy *) zwp_pointer_gesture_swipe_v1, user_data);
++}
++
++/** @ingroup iface_zwp_pointer_gesture_swipe_v1 */
++static inline void *
++zwp_pointer_gesture_swipe_v1_get_user_data(struct zwp_pointer_gesture_swipe_v1 *zwp_pointer_gesture_swipe_v1)
++{
++	return wl_proxy_get_user_data((struct wl_proxy *) zwp_pointer_gesture_swipe_v1);
++}
++
++static inline uint32_t
++zwp_pointer_gesture_swipe_v1_get_version(struct zwp_pointer_gesture_swipe_v1 *zwp_pointer_gesture_swipe_v1)
++{
++	return wl_proxy_get_version((struct wl_proxy *) zwp_pointer_gesture_swipe_v1);
++}
++
++/**
++ * @ingroup iface_zwp_pointer_gesture_swipe_v1
++ */
++static inline void
++zwp_pointer_gesture_swipe_v1_destroy(struct zwp_pointer_gesture_swipe_v1 *zwp_pointer_gesture_swipe_v1)
++{
++	wl_proxy_marshal_flags((struct wl_proxy *) zwp_pointer_gesture_swipe_v1,
++			 ZWP_POINTER_GESTURE_SWIPE_V1_DESTROY, NULL, wl_proxy_get_version((struct wl_proxy *) zwp_pointer_gesture_swipe_v1), WL_MARSHAL_FLAG_DESTROY);
++}
++
++/**
++ * @ingroup iface_zwp_pointer_gesture_pinch_v1
++ * @struct zwp_pointer_gesture_pinch_v1_listener
++ */
++struct zwp_pointer_gesture_pinch_v1_listener {
++	/**
++	 * multi-finger pinch begin
++	 *
++	 * This event is sent when a multi-finger pinch gesture is
++	 * detected on the device.
++	 * @param time timestamp with millisecond granularity
++	 * @param fingers number of fingers
++	 */
++	void (*begin)(void *data,
++		      struct zwp_pointer_gesture_pinch_v1 *zwp_pointer_gesture_pinch_v1,
++		      uint32_t serial,
++		      uint32_t time,
++		      struct wl_surface *surface,
++		      uint32_t fingers);
++	/**
++	 * multi-finger pinch motion
++	 *
++	 * This event is sent when a multi-finger pinch gesture changes
++	 * the position of the logical center, the rotation or the relative
++	 * scale.
++	 *
++	 * The dx and dy coordinates are relative coordinates in the
++	 * surface coordinate space of the logical center of the gesture.
++	 *
++	 * The scale factor is an absolute scale compared to the
++	 * pointer_gesture_pinch.begin event, e.g. a scale of 2 means the
++	 * fingers are now twice as far apart as on
++	 * pointer_gesture_pinch.begin.
++	 *
++	 * The rotation is the relative angle in degrees clockwise compared
++	 * to the previous pointer_gesture_pinch.begin or
++	 * pointer_gesture_pinch.update event.
++	 * @param time timestamp with millisecond granularity
++	 * @param dx delta x coordinate in surface coordinate space
++	 * @param dy delta y coordinate in surface coordinate space
++	 * @param scale scale relative to the initial finger position
++	 * @param rotation angle in degrees cw relative to the previous event
++	 */
++	void (*update)(void *data,
++		       struct zwp_pointer_gesture_pinch_v1 *zwp_pointer_gesture_pinch_v1,
++		       uint32_t time,
++		       wl_fixed_t dx,
++		       wl_fixed_t dy,
++		       wl_fixed_t scale,
++		       wl_fixed_t rotation);
++	/**
++	 * multi-finger pinch end
++	 *
++	 * This event is sent when a multi-finger pinch gesture ceases to
++	 * be valid. This may happen when one or more fingers are lifted or
++	 * the gesture is cancelled.
++	 *
++	 * When a gesture is cancelled, the client should undo state
++	 * changes caused by this gesture. What causes a gesture to be
++	 * cancelled is implementation-dependent.
++	 * @param time timestamp with millisecond granularity
++	 * @param cancelled 1 if the gesture was cancelled, 0 otherwise
++	 */
++	void (*end)(void *data,
++		    struct zwp_pointer_gesture_pinch_v1 *zwp_pointer_gesture_pinch_v1,
++		    uint32_t serial,
++		    uint32_t time,
++		    int32_t cancelled);
++};
++
++/**
++ * @ingroup iface_zwp_pointer_gesture_pinch_v1
++ */
++static inline int
++zwp_pointer_gesture_pinch_v1_add_listener(struct zwp_pointer_gesture_pinch_v1 *zwp_pointer_gesture_pinch_v1,
++					  const struct zwp_pointer_gesture_pinch_v1_listener *listener, void *data)
++{
++	return wl_proxy_add_listener((struct wl_proxy *) zwp_pointer_gesture_pinch_v1,
++				     (void (**)(void)) listener, data);
++}
++
++#define ZWP_POINTER_GESTURE_PINCH_V1_DESTROY 0
++
++/**
++ * @ingroup iface_zwp_pointer_gesture_pinch_v1
++ */
++#define ZWP_POINTER_GESTURE_PINCH_V1_BEGIN_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_pointer_gesture_pinch_v1
++ */
++#define ZWP_POINTER_GESTURE_PINCH_V1_UPDATE_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_pointer_gesture_pinch_v1
++ */
++#define ZWP_POINTER_GESTURE_PINCH_V1_END_SINCE_VERSION 1
++
++/**
++ * @ingroup iface_zwp_pointer_gesture_pinch_v1
++ */
++#define ZWP_POINTER_GESTURE_PINCH_V1_DESTROY_SINCE_VERSION 1
++
++/** @ingroup iface_zwp_pointer_gesture_pinch_v1 */
++static inline void
++zwp_pointer_gesture_pinch_v1_set_user_data(struct zwp_pointer_gesture_pinch_v1 *zwp_pointer_gesture_pinch_v1, void *user_data)
++{
++	wl_proxy_set_user_data((struct wl_proxy *) zwp_pointer_gesture_pinch_v1, user_data);
++}
++
++/** @ingroup iface_zwp_pointer_gesture_pinch_v1 */
++static inline void *
++zwp_pointer_gesture_pinch_v1_get_user_data(struct zwp_pointer_gesture_pinch_v1 *zwp_pointer_gesture_pinch_v1)
++{
++	return wl_proxy_get_user_data((struct wl_proxy *) zwp_pointer_gesture_pinch_v1);
++}
++
++static inline uint32_t
++zwp_pointer_gesture_pinch_v1_get_version(struct zwp_pointer_gesture_pinch_v1 *zwp_pointer_gesture_pinch_v1)
++{
++	return wl_proxy_get_version((struct wl_proxy *) zwp_pointer_gesture_pinch_v1);
++}
++
++/**
++ * @ingroup iface_zwp_pointer_gesture_pinch_v1
++ */
++static inline void
++zwp_pointer_gesture_pinch_v1_destroy(struct zwp_pointer_gesture_pinch_v1 *zwp_pointer_gesture_pinch_v1)
++{
++	wl_proxy_marshal_flags((struct wl_proxy *) zwp_pointer_gesture_pinch_v1,
++			 ZWP_POINTER_GESTURE_PINCH_V1_DESTROY, NULL, wl_proxy_get_version((struct wl_proxy *) zwp_pointer_gesture_pinch_v1), WL_MARSHAL_FLAG_DESTROY);
++}
++
++#ifdef  __cplusplus
++}
++#endif
++
++#endif
+diff --git a/pkg/ui/linux/third_party/pointer-gestures-unstable-v1-protocol.c b/pkg/ui/linux/third_party/pointer-gestures-unstable-v1-protocol.c
+new file mode 100644
+index 0000000..b8f0a78
+--- /dev/null
++++ b/pkg/ui/linux/third_party/pointer-gestures-unstable-v1-protocol.c
+@@ -0,0 +1,86 @@
++/* Generated by wayland-scanner 1.26.0 */
++
++#include <stdbool.h>
++#include <stdlib.h>
++#include <stdint.h>
++#include "wayland-util.h"
++
++#ifndef __has_attribute
++# define __has_attribute(x) 0  /* Compatibility with non-clang compilers. */
++#endif
++
++#if (__has_attribute(visibility) || defined(__GNUC__) && __GNUC__ >= 4)
++#define WL_PRIVATE __attribute__ ((visibility("hidden")))
++#else
++#define WL_PRIVATE
++#endif
++
++extern const struct wl_interface wl_pointer_interface;
++extern const struct wl_interface wl_surface_interface;
++extern const struct wl_interface zwp_pointer_gesture_pinch_v1_interface;
++extern const struct wl_interface zwp_pointer_gesture_swipe_v1_interface;
++
++static const struct wl_interface *pointer_gestures_unstable_v1_types[] = {
++	NULL,
++	NULL,
++	NULL,
++	NULL,
++	NULL,
++	&zwp_pointer_gesture_swipe_v1_interface,
++	&wl_pointer_interface,
++	&zwp_pointer_gesture_pinch_v1_interface,
++	&wl_pointer_interface,
++	NULL,
++	NULL,
++	&wl_surface_interface,
++	NULL,
++	NULL,
++	NULL,
++	&wl_surface_interface,
++	NULL,
++};
++
++static const struct wl_message zwp_pointer_gestures_v1_requests[] = {
++	{ "get_swipe_gesture", "no", pointer_gestures_unstable_v1_types + 5 },
++	{ "get_pinch_gesture", "no", pointer_gestures_unstable_v1_types + 7 },
++	{ "release", "2", pointer_gestures_unstable_v1_types + 0 },
++};
++
++WL_PRIVATE const struct wl_interface zwp_pointer_gestures_v1_interface = {
++	"zwp_pointer_gestures_v1", 2,
++	3, zwp_pointer_gestures_v1_requests,
++	0, NULL,
++};
++
++static const struct wl_message zwp_pointer_gesture_swipe_v1_requests[] = {
++	{ "destroy", "", pointer_gestures_unstable_v1_types + 0 },
++};
++
++static const struct wl_message zwp_pointer_gesture_swipe_v1_events[] = {
++	{ "begin", "uuou", pointer_gestures_unstable_v1_types + 9 },
++	{ "update", "uff", pointer_gestures_unstable_v1_types + 0 },
++	{ "end", "uui", pointer_gestures_unstable_v1_types + 0 },
++};
++
++WL_PRIVATE const struct wl_interface zwp_pointer_gesture_swipe_v1_interface = {
++	"zwp_pointer_gesture_swipe_v1", 2,
++	1, zwp_pointer_gesture_swipe_v1_requests,
++	3, zwp_pointer_gesture_swipe_v1_events,
++};
++
++static const struct wl_message zwp_pointer_gesture_pinch_v1_requests[] = {
++	{ "destroy", "", pointer_gestures_unstable_v1_types + 0 },
++};
++
++static const struct wl_message zwp_pointer_gesture_pinch_v1_events[] = {
++	{ "begin", "uuou", pointer_gestures_unstable_v1_types + 13 },
++	{ "update", "uffff", pointer_gestures_unstable_v1_types + 0 },
++	{ "end", "uui", pointer_gestures_unstable_v1_types + 0 },
++};
++
++WL_PRIVATE const struct wl_interface zwp_pointer_gesture_pinch_v1_interface = {
++	"zwp_pointer_gesture_pinch_v1", 2,
++	1, zwp_pointer_gesture_pinch_v1_requests,
++	3, zwp_pointer_gesture_pinch_v1_events,
++};
++
+diff --git a/pkg/ui/linux/third_party/text-input-unstable-v3-protocol.c b/pkg/ui/linux/third_party/text-input-unstable-v3-protocol.c
+new file mode 100644
+index 0000000..55f3ecf
+--- /dev/null
++++ b/pkg/ui/linux/third_party/text-input-unstable-v3-protocol.c
+@@ -0,0 +1,97 @@
++/* Generated by wayland-scanner 1.26.0 */
++
++/*
++ * Copyright © 2012, 2013 Intel Corporation
++ * Copyright © 2015, 2016 Jan Arne Petersen
++ * Copyright © 2017, 2018 Red Hat, Inc.
++ * Copyright © 2018       Purism SPC
++ *
++ * Permission to use, copy, modify, distribute, and sell this
++ * software and its documentation for any purpose is hereby granted
++ * without fee, provided that the above copyright notice appear in
++ * all copies and that both that copyright notice and this permission
++ * notice appear in supporting documentation, and that the name of
++ * the copyright holders not be used in advertising or publicity
++ * pertaining to distribution of the software without specific,
++ * written prior permission.  The copyright holders make no
++ * representations about the suitability of this software for any
++ * purpose.  It is provided "as is" without express or implied
++ * warranty.
++ *
++ * THE COPYRIGHT HOLDERS DISCLAIM ALL WARRANTIES WITH REGARD TO THIS
++ * SOFTWARE, INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
++ * FITNESS, IN NO EVENT SHALL THE COPYRIGHT HOLDERS BE LIABLE FOR ANY
++ * SPECIAL, INDIRECT OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
++ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN
++ * AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
++ * ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
++ * THIS SOFTWARE.
++ */
++
++#include <stdbool.h>
++#include <stdlib.h>
++#include <stdint.h>
++#include "wayland-util.h"
++
++#ifndef __has_attribute
++# define __has_attribute(x) 0  /* Compatibility with non-clang compilers. */
++#endif
++
++#if (__has_attribute(visibility) || defined(__GNUC__) && __GNUC__ >= 4)
++#define WL_PRIVATE __attribute__ ((visibility("hidden")))
++#else
++#define WL_PRIVATE
++#endif
++
++extern const struct wl_interface wl_seat_interface;
++extern const struct wl_interface wl_surface_interface;
++extern const struct wl_interface zwp_text_input_v3_interface;
++
++static const struct wl_interface *text_input_unstable_v3_types[] = {
++	NULL,
++	NULL,
++	NULL,
++	NULL,
++	&wl_surface_interface,
++	&wl_surface_interface,
++	&zwp_text_input_v3_interface,
++	&wl_seat_interface,
++};
++
++static const struct wl_message zwp_text_input_v3_requests[] = {
++	{ "destroy", "", text_input_unstable_v3_types + 0 },
++	{ "enable", "", text_input_unstable_v3_types + 0 },
++	{ "disable", "", text_input_unstable_v3_types + 0 },
++	{ "set_surrounding_text", "sii", text_input_unstable_v3_types + 0 },
++	{ "set_text_change_cause", "u", text_input_unstable_v3_types + 0 },
++	{ "set_content_type", "uu", text_input_unstable_v3_types + 0 },
++	{ "set_cursor_rectangle", "iiii", text_input_unstable_v3_types + 0 },
++	{ "commit", "", text_input_unstable_v3_types + 0 },
++};
++
++static const struct wl_message zwp_text_input_v3_events[] = {
++	{ "enter", "o", text_input_unstable_v3_types + 4 },
++	{ "leave", "o", text_input_unstable_v3_types + 5 },
++	{ "preedit_string", "?sii", text_input_unstable_v3_types + 0 },
++	{ "commit_string", "?s", text_input_unstable_v3_types + 0 },
++	{ "delete_surrounding_text", "uu", text_input_unstable_v3_types + 0 },
++	{ "done", "u", text_input_unstable_v3_types + 0 },
++};
++
++WL_PRIVATE const struct wl_interface zwp_text_input_v3_interface = {
++	"zwp_text_input_v3", 1,
++	8, zwp_text_input_v3_requests,
++	6, zwp_text_input_v3_events,
++};
++
++static const struct wl_message zwp_text_input_manager_v3_requests[] = {
++	{ "destroy", "", text_input_unstable_v3_types + 0 },
++	{ "get_text_input", "no", text_input_unstable_v3_types + 6 },
++};
++
++WL_PRIVATE const struct wl_interface zwp_text_input_manager_v3_interface = {
++	"zwp_text_input_manager_v3", 1,
++	2, zwp_text_input_manager_v3_requests,
++	0, NULL,
++};
++
+diff --git a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
+index a5a5136..9eb0035 100644
+--- a/pkg/ui/linux/wayland_linux.c
++++ b/pkg/ui/linux/wayland_linux.c
+@@ -22,6 +22,7 @@ typedef struct WlClipOffer {
+     struct wl_data_offer *offer;
+     char                  mime[WL_CLIP_MIME_CAP];
+     int                   rank;
++    bool                  files;     // text/uri-list is among what it can be had as
+ } WlClipOffer;
+ 
+ typedef struct WlClipState {
+@@ -34,6 +35,7 @@ typedef struct WlClipState {
+     char                           sel_mime[WL_CLIP_MIME_CAP];
+     int                            sel_rank;
+     struct wl_data_offer          *dnd_offer;
++    bool                           dnd_files;
+     WlClipOffer                    pending_offers[WL_CLIP_PENDING_CAP];
+     uint32_t                       last_serial;
+     bool                           has_serial;
+@@ -152,11 +154,14 @@ static void wl_clip_record_mime(char *dst, size_t dst_cap, int *rank_io, const c
+     *rank_io = rk;
+ }
+ 
++static const char URI_LIST[] = "text/uri-list";
++
+ static void wl_clip_offer_ev(void *d, struct wl_data_offer *offer, const char *mime) {
+     WlClipState *cs = (WlClipState *)d;
+     if (!cs || !offer || !mime) return;
+     for (uint32_t i = 0u; i < WL_CLIP_PENDING_CAP; i++) {
+         if (cs->pending_offers[i].offer == offer) {
++            if (strcmp(mime, URI_LIST) == 0) cs->pending_offers[i].files = true;
+             wl_clip_record_mime(cs->pending_offers[i].mime, WL_CLIP_MIME_CAP, &cs->pending_offers[i].rank, mime);
+             return;
+         }
+@@ -173,11 +178,12 @@ static const struct wl_data_offer_listener wl_clip_offer_l = {
+     .action = wl_clip_offer_action,
+ };
+ 
+-static bool wl_clip_take_pending(WlClipState *cs, struct wl_data_offer *id, char *mime_out, int *rank_out) {
++static bool wl_clip_take_pending(WlClipState *cs, struct wl_data_offer *id, char *mime_out, int *rank_out, bool *files_out) {
+     for (uint32_t i = 0u; i < WL_CLIP_PENDING_CAP; i++) {
+         if (cs->pending_offers[i].offer == id) {
+             if (mime_out) memcpy(mime_out, cs->pending_offers[i].mime, WL_CLIP_MIME_CAP);
+             if (rank_out) *rank_out = cs->pending_offers[i].rank;
++            if (files_out) *files_out = cs->pending_offers[i].files;
+             memset(&cs->pending_offers[i], 0, sizeof(cs->pending_offers[i]));
+             return true;
+         }
+@@ -204,30 +210,82 @@ static void wl_clip_dd_offer(void *d, struct wl_data_device *dev, struct wl_data
+     wl_data_offer_add_listener(id, &wl_clip_offer_l, cs);
+ }
+ 
++// Files dragged over the window; anything else is refused.
++static void wl_clip_dd_end(WlClipState *cs) {
++    if (cs->dnd_offer) wl_data_offer_destroy(cs->dnd_offer);
++    cs->dnd_offer = NULL;
++    cs->dnd_files = false;
++}
++
+ static void wl_clip_dd_enter(void *d, struct wl_data_device *dev, uint32_t ser, struct wl_surface *sf, wl_fixed_t x, wl_fixed_t y, struct wl_data_offer *id) {
+-    (void)dev; (void)sf; (void)x; (void)y;
++    (void)dev; (void)sf;
+     WlClipState *cs = (WlClipState *)d;
+     if (!cs) { if (id) wl_data_offer_destroy(id); return; }
+-    if (cs->dnd_offer && cs->dnd_offer != id) wl_data_offer_destroy(cs->dnd_offer);
++    if (cs->dnd_offer != id) wl_clip_dd_end(cs);
+     cs->dnd_offer = id;
+-    if (id) {
+-        (void)wl_clip_take_pending(cs, id, NULL, NULL);
+-        wl_data_offer_accept(id, ser, NULL);
++    if (!id) return;
++    (void)wl_clip_take_pending(cs, id, NULL, NULL, &cs->dnd_files);
++    wl_data_offer_accept(id, ser, cs->dnd_files ? URI_LIST : NULL);
++    if (cs->mgr_ver >= 3u) {
++        uint32_t copy = cs->dnd_files ? WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY : WL_DATA_DEVICE_MANAGER_DND_ACTION_NONE;
++        wl_data_offer_set_actions(id, copy, copy);
+     }
++    LinuxShell *s = (LinuxShell *)cs->owner;
++    double us = (double)ui_scale_of(s);
++    if (cs->dnd_files) ui_linux_files_over(s, wl_fixed_to_double(x) / us, wl_fixed_to_double(y) / us);
+ }
+ 
+ static void wl_clip_dd_leave(void *d, struct wl_data_device *dev) {
+     (void)dev;
+     WlClipState *cs = (WlClipState *)d;
+-    if (cs && cs->dnd_offer) {
+-        wl_data_offer_destroy(cs->dnd_offer);
+-        cs->dnd_offer = NULL;
+-    }
++    if (!cs) return;
++    LinuxShell *s = (LinuxShell *)cs->owner;
++    if (cs->dnd_files) { ui_linux_files_gone(s); push_point(s, EV_MOVE, -1000.0, -1000.0); }
++    wl_clip_dd_end(cs);
+ }
+ static void wl_clip_dd_motion(void *d, struct wl_data_device *dev, uint32_t tm, wl_fixed_t x, wl_fixed_t y) {
+-    (void)d; (void)dev; (void)tm; (void)x; (void)y;
++    (void)dev; (void)tm;
++    WlClipState *cs = (WlClipState *)d;
++    if (!cs || !cs->dnd_files) return;
++    LinuxShell *s = (LinuxShell *)cs->owner;
++    double us = (double)ui_scale_of(s);
++    ui_linux_files_over(s, wl_fixed_to_double(x) / us, wl_fixed_to_double(y) / us);
++}
++
++// The list of what was let go. Its owner writes it from its own loop: a second, and it is given up.
++static void wl_clip_dd_drop(void *d, struct wl_data_device *dev) {
++    (void)dev;
++    WlClipState *cs = (WlClipState *)d;
++    if (!cs || !cs->dnd_offer) return;
++    LinuxShell *s = (LinuxShell *)cs->owner;
++    int fds[2];
++    if (cs->dnd_files && pipe(fds) == 0) {
++        for (int i = 0; i < 2; i++) (void)fcntl(fds[i], F_SETFD, FD_CLOEXEC);
++        (void)fcntl(fds[0], F_SETFL, O_NONBLOCK);
++        wl_data_offer_receive(cs->dnd_offer, URI_LIST, fds[1]);
++        close(fds[1]);
++        wl_display_flush(s->wl_dpy);
++        char *list = malloc(UI_DROP_LIST_MAX);
++        size_t len = 0u;
++        uint64_t deadline = mono_ns() + 1000000000uLL;
++        while (list && len < UI_DROP_LIST_MAX) {
++            uint64_t now = mono_ns();
++            if (now >= deadline) break;
++            struct pollfd pfd = { .fd = fds[0], .events = POLLIN };
++            if (poll(&pfd, 1, (int)((deadline - now) / 1000000uLL) + 1) <= 0) break;
++            ssize_t got = read(fds[0], list + len, UI_DROP_LIST_MAX - len);
++            if (got > 0) { len += (size_t)got; continue; }
++            if (got < 0 && (errno == EAGAIN || errno == EINTR)) continue;
++            break;
++        }
++        close(fds[0]);
++        if (cs->mgr_ver >= 3u && len > 0u) wl_data_offer_finish(cs->dnd_offer);
++        if (list) ui_linux_files_drop(s, list, len);
++        free(list);
++    }
++    ui_linux_files_gone(s);
++    wl_clip_dd_end(cs);
+ }
+-static void wl_clip_dd_drop(void *d, struct wl_data_device *dev) { (void)d; (void)dev; }
+ 
+ static void wl_clip_dd_selection(void *d, struct wl_data_device *dev, struct wl_data_offer *id) {
+     (void)dev;
+@@ -240,7 +298,7 @@ static void wl_clip_dd_selection(void *d, struct wl_data_device *dev, struct wl_
+     wl_clip_clear_pend(cs);
+     if (id) {
+         cs->sel_offer = id;
+-        (void)wl_clip_take_pending(cs, id, cs->sel_mime, &cs->sel_rank);
++        (void)wl_clip_take_pending(cs, id, cs->sel_mime, &cs->sel_rank, NULL);
+     }
+     if (!cs->owns_sel) {
+         cs->has_local = false;
+@@ -477,25 +535,50 @@ static void ptr_button(void *d, struct wl_pointer *p, uint32_t ser, uint32_t t,
+     uint32_t which = button == 0x111u ? MOD_BUTTON_RIGHT : button == 0x112u ? MOD_BUTTON_MIDDLE : 0u;
+     push_point_mods(s, state == WL_POINTER_BUTTON_STATE_PRESSED ? EV_DOWN : EV_UP, s->ptr_x, s->ptr_y, which | xkb_mods(s->xkb_st));
+ }
+-// Wayland scrolls down by positive points; the Mac's deltas run the other way, a wheel notch at 24.
++// Wayland scrolls down by positive points; the Mac's deltas run the other way. What one hand did is told
++// piece by piece and closed by 'frame' (version 5; before it each piece stands alone).
++static void ptr_axis_flush(LinuxShell *s) {
++    WlAxisFrame f = s->axis;
++    s->axis = (WlAxisFrame){ .source = f.source };
++    uint32_t mods = xkb_mods(s->xkb_st) & (MOD_PRIMARY | MOD_SHIFT | MOD_ALT | MOD_SUPER);
++    if (f.moved) {
++        if (f.source == WL_POINTER_AXIS_SOURCE_FINGER || f.source == WL_POINTER_AXIS_SOURCE_CONTINUOUS) {
++            ui_linux_glide_fingers(s, -f.x, -f.y, (uint64_t)f.time_ms * 1000000uLL, mods);
++        } else {
++            // A notch is 10 points or 15, by compositor, and says so itself from version 5 on.
++            ui_linux_glide_notch(s, f.nx != 0 ? -(double)f.nx : -f.x / 15.0, f.ny != 0 ? -(double)f.ny : -f.y / 15.0, mods);
++        }
++    }
++    if (f.stopped && f.source == WL_POINTER_AXIS_SOURCE_FINGER) ui_linux_glide_lift(s, (uint64_t)f.time_ms * 1000000uLL);
++}
+ static void ptr_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t axis, wl_fixed_t v) {
+-    (void)p; (void)t;
++    (void)p;
+     LinuxShell *s = d;
+-    double by = -wl_fixed_to_double(v) * (s->axis_fine ? 1.0 : 2.4);
+-    uint32_t mods = xkb_mods(s->xkb_st) & (MOD_PRIMARY | MOD_SHIFT | MOD_ALT | MOD_SUPER);
+-    // WHEEL_PRECISE (../window/core.blood): a touchpad, not a wheel's notches.
+-    if (s->axis_fine) mods |= 0x00400000u;
+-    HostEvent ev = { .kind = EV_SCROLL, .mods = mods, .t_ns = mono_ns() };
+-    if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL) ev.b = clamp_fp16(by); else ev.a = clamp_fp16(by);
+-    ui_linux_push(s, ev);
++    if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL) s->axis.y += wl_fixed_to_double(v); else s->axis.x += wl_fixed_to_double(v);
++    s->axis.moved = true;
++    s->axis.time_ms = t;
++    if (s->wl_seat_ver < 5u) { s->axis.source = WL_POINTER_AXIS_SOURCE_WHEEL; ptr_axis_flush(s); }
++}
++static void ptr_frame(void *d, struct wl_pointer *p) {
++    (void)p;
++    LinuxShell *s = d;
++    if (s->axis.moved || s->axis.stopped) ptr_axis_flush(s);
+ }
+-static void ptr_frame(void *d, struct wl_pointer *p) { (void)d; (void)p; }
+ static void ptr_source(void *d, struct wl_pointer *p, uint32_t source) {
+     (void)p;
+-    ((LinuxShell *)d)->axis_fine = source == WL_POINTER_AXIS_SOURCE_FINGER || source == WL_POINTER_AXIS_SOURCE_CONTINUOUS;
++    ((LinuxShell *)d)->axis.source = source;
++}
++static void ptr_stop(void *d, struct wl_pointer *p, uint32_t t, uint32_t axis) {
++    (void)p; (void)axis;
++    LinuxShell *s = d;
++    s->axis.stopped = true;
++    s->axis.time_ms = t;
++}
++static void ptr_discrete(void *d, struct wl_pointer *p, uint32_t axis, int32_t v) {
++    (void)p;
++    LinuxShell *s = d;
++    if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL) s->axis.ny += v; else s->axis.nx += v;
+ }
+-static void ptr_stop(void *d, struct wl_pointer *p, uint32_t t, uint32_t axis) { (void)d; (void)p; (void)t; (void)axis; }
+-static void ptr_discrete(void *d, struct wl_pointer *p, uint32_t axis, int32_t v) { (void)d; (void)p; (void)axis; (void)v; }
+ static const struct wl_pointer_listener ptr_l = {
+     .enter = ptr_enter, .leave = ptr_leave, .motion = ptr_motion, .button = ptr_button, .axis = ptr_axis,
+     .frame = ptr_frame, .axis_source = ptr_source, .axis_stop = ptr_stop, .axis_discrete = ptr_discrete,
+@@ -509,7 +592,33 @@ static void release_wl_keyboard(LinuxShell *s) {
+     s->rep_active = false;
+ }
+ 
++// Two fingers on the touchpad (zwp_pointer_gestures_v1). The scale counts from where they came down.
++static void pinch_begin(void *d, struct zwp_pointer_gesture_pinch_v1 *g, uint32_t ser, uint32_t t, struct wl_surface *sf, uint32_t fingers) {
++    (void)g; (void)ser; (void)t; (void)sf;
++    ((LinuxShell *)d)->pinch_was = fingers == 2u ? 1.0 : 0.0;
++}
++static void pinch_update(void *d, struct zwp_pointer_gesture_pinch_v1 *g, uint32_t t, wl_fixed_t dx, wl_fixed_t dy, wl_fixed_t scale, wl_fixed_t turn) {
++    (void)g; (void)t; (void)dx; (void)dy; (void)turn;
++    LinuxShell *s = d;
++    double now = wl_fixed_to_double(scale);
++    if (!(s->pinch_was > 0.0) || !(now > 0.0)) return;
++    ui_linux_pinch(s, now / s->pinch_was, xkb_mods(s->xkb_st) & (MOD_PRIMARY | MOD_SHIFT | MOD_ALT | MOD_SUPER));
++    s->pinch_was = now;
++}
++static void pinch_end(void *d, struct zwp_pointer_gesture_pinch_v1 *g, uint32_t ser, uint32_t t, int32_t cancelled) {
++    (void)g; (void)ser; (void)t; (void)cancelled;
++    ((LinuxShell *)d)->pinch_was = 0.0;
++}
++static const struct zwp_pointer_gesture_pinch_v1_listener pinch_l = { .begin = pinch_begin, .update = pinch_update, .end = pinch_end };
++
++static void ensure_pinch(LinuxShell *s) {
++    if (s->pinch || !s->gestures || !s->wl_ptr) return;
++    s->pinch = zwp_pointer_gestures_v1_get_pinch_gesture(s->gestures, s->wl_ptr);
++    if (s->pinch) zwp_pointer_gesture_pinch_v1_add_listener(s->pinch, &pinch_l, s);
++}
++
+ static void release_wl_pointer(LinuxShell *s) {
++    if (s->pinch) { zwp_pointer_gesture_pinch_v1_destroy(s->pinch); s->pinch = NULL; }
+     if (!s->wl_ptr) return;
+     if (s->wl_seat_ver >= 3u) wl_pointer_release(s->wl_ptr);
+     else wl_pointer_destroy(s->wl_ptr);
+@@ -531,6 +640,7 @@ static void seat_caps(void *d, struct wl_seat *seat, uint32_t caps) {
+             s->wl_ptr = wl_seat_get_pointer(seat);
+             if (s->wl_ptr) wl_pointer_add_listener(s->wl_ptr, &ptr_l, s);
+         }
++        ensure_pinch(s);
+     } else if (s->wl_ptr) {
+         release_wl_pointer(s);
+     }
+@@ -738,10 +848,13 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
+     } else if (strcmp(iface, zwp_text_input_manager_v3_interface.name) == 0 && !s->ti_mgr) {
+         s->ti_mgr = wl_registry_bind(reg, name, &zwp_text_input_manager_v3_interface, 1);
+ #endif
++    } else if (strcmp(iface, zwp_pointer_gestures_v1_interface.name) == 0 && !s->gestures) {
++        s->gestures = wl_registry_bind(reg, name, &zwp_pointer_gestures_v1_interface, 1);
++        ensure_pinch(s);
+     } else if (strcmp(iface, wl_data_device_manager_interface.name) == 0) {
+         WlClipState *cs = wl_clip_find(s);
+         if (cs && !cs->mgr) {
+-            uint32_t bind_ver = ver < 2u ? ver : 2u;
++            uint32_t bind_ver = ver < 3u ? ver : 3u;
+             cs->mgr = wl_registry_bind(reg, name, &wl_data_device_manager_interface, bind_ver);
+             if (cs->mgr) {
+                 cs->mgr_ver = bind_ver;
+@@ -799,6 +912,7 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
+     if (s->wl_surf) { wl_surface_destroy(s->wl_surf); s->wl_surf = NULL; }
+     release_wl_keyboard(s);
+     release_wl_pointer(s);
++    if (s->gestures) { zwp_pointer_gestures_v1_destroy(s->gestures); s->gestures = NULL; }
+     if (s->wl_seat) {
+         if (s->wl_seat_ver >= 5u) wl_seat_release(s->wl_seat);
+         else wl_seat_destroy(s->wl_seat);
+diff --git a/pkg/ui/linux/x11_linux.c b/pkg/ui/linux/x11_linux.c
+index af603a1..5616022 100644
+--- a/pkg/ui/linux/x11_linux.c
++++ b/pkg/ui/linux/x11_linux.c
+@@ -970,6 +970,110 @@ static xkb_keysym_t x11_lookup_core_keysym(const LinuxShell *s, xcb_keycode_t de
+                                 xkb_keysym_to_lower, xkb_keysym_to_upper, override_out);
+ }
+ 
++// XDND, version 5: files dragged from another program. What the source says comes as client messages; the
++// list of what was let go through its selection.
++static void x11_drop_open(LinuxShell *s) {
++    if (s->ignores_mouse) return;
++    X11Drop *d = &s->drop;
++    d->aware = intern(s->xcb, "XdndAware");
++    d->enter = intern(s->xcb, "XdndEnter");
++    d->position = intern(s->xcb, "XdndPosition");
++    d->status = intern(s->xcb, "XdndStatus");
++    d->leave = intern(s->xcb, "XdndLeave");
++    d->drop = intern(s->xcb, "XdndDrop");
++    d->finished = intern(s->xcb, "XdndFinished");
++    d->selection = intern(s->xcb, "XdndSelection");
++    d->copy = intern(s->xcb, "XdndActionCopy");
++    d->types = intern(s->xcb, "XdndTypeList");
++    d->uri_list = intern(s->xcb, "text/uri-list");
++    d->prop = intern(s->xcb, "BLOOD_UI_DROP");
++    uint32_t version = 5u;
++    if (d->aware != XCB_ATOM_NONE) xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, s->xwin, d->aware, XCB_ATOM_ATOM, 32, 1, &version);
++}
++
++static void x11_drop_say(LinuxShell *s, xcb_atom_t what, uint32_t b, uint32_t c, uint32_t e) {
++    if (s->drop.from == XCB_WINDOW_NONE) return;
++    xcb_client_message_event_t m = { .response_type = XCB_CLIENT_MESSAGE, .format = 32, .window = s->drop.from, .type = what };
++    m.data.data32[0] = s->xwin;
++    m.data.data32[1] = b;
++    m.data.data32[2] = what == s->drop.finished ? c : 0u;
++    m.data.data32[4] = e;
++    xcb_send_event(s->xcb, 0, s->drop.from, XCB_EVENT_MASK_NO_EVENT, (const char *)&m);
++    xcb_flush(s->xcb);
++}
++
++static void x11_drop_end(LinuxShell *s) {
++    s->drop.from = XCB_WINDOW_NONE;
++    s->drop.files = s->drop.asked = false;
++}
++
++static bool x11_drop_message(LinuxShell *s, const xcb_client_message_event_t *cm) {
++    X11Drop *d = &s->drop;
++    if (d->aware == XCB_ATOM_NONE || cm->format != 32) return false;
++    const uint32_t *v = cm->data.data32;
++    if (cm->type == d->enter) {
++        x11_drop_end(s);
++        d->from = v[0];
++        d->version = v[1] >> 24;
++        for (int i = 2; i < 5; i++) if (v[i] == d->uri_list) d->files = true;
++        if ((v[1] & 1u) != 0u) {
++            // More than three types: the source keeps the list.
++            xcb_get_property_reply_t *r = xcb_get_property_reply(s->xcb, xcb_get_property(s->xcb, 0, d->from, d->types, XCB_ATOM_ATOM, 0, 256), NULL);
++            if (r) {
++                const xcb_atom_t *at = xcb_get_property_value(r);
++                for (int i = 0, n = xcb_get_property_value_length(r) / 4; i < n; i++) if (at[i] == d->uri_list) d->files = true;
++                free(r);
++            }
++        }
++        return true;
++    }
++    if (cm->type == d->position && v[0] == d->from) {
++        if (d->files) {
++            xcb_translate_coordinates_reply_t *r = xcb_translate_coordinates_reply(
++                s->xcb, xcb_translate_coordinates(s->xcb, s->xroot, s->xwin, (int16_t)(v[2] >> 16), (int16_t)(v[2] & 0xFFFFu)), NULL);
++            if (r) ui_linux_files_over(s, (double)r->dst_x / (double)effective_scale(s), (double)r->dst_y / (double)effective_scale(s));
++            free(r);
++        }
++        // Bit 0: it may be let go here; bit 1: tell every move.
++        x11_drop_say(s, d->status, d->files ? 3u : 0u, 0u, d->files ? d->copy : XCB_ATOM_NONE);
++        return true;
++    }
++    if (cm->type == d->leave && v[0] == d->from) {
++        if (d->files) { ui_linux_files_gone(s); push_point(s, EV_MOVE, -1000.0, -1000.0); }
++        x11_drop_end(s);
++        return true;
++    }
++    if (cm->type == d->drop && v[0] == d->from) {
++        if (d->files) {
++            d->asked = true;
++            xcb_convert_selection(s->xcb, s->xwin, d->selection, d->uri_list, d->prop, d->version >= 1u ? v[2] : XCB_CURRENT_TIME);
++            xcb_flush(s->xcb);
++        } else {
++            x11_drop_say(s, d->finished, 0u, XCB_ATOM_NONE, 0u);
++            x11_drop_end(s);
++        }
++        return true;
++    }
++    return false;
++}
++
++// The list has come.
++static void x11_drop_take(LinuxShell *s, xcb_atom_t prop) {
++    X11Drop *d = &s->drop;
++    bool got = false;
++    if (prop != XCB_ATOM_NONE) {
++        xcb_get_property_reply_t *r = xcb_get_property_reply(s->xcb, xcb_get_property(s->xcb, 1, s->xwin, prop, XCB_GET_PROPERTY_TYPE_ANY, 0, UI_DROP_LIST_MAX / 4u), NULL);
++        if (r && r->type == d->uri_list) {
++            ui_linux_files_drop(s, xcb_get_property_value(r), (size_t)xcb_get_property_value_length(r));
++            got = true;
++        }
++        free(r);
++    }
++    ui_linux_files_gone(s);
++    x11_drop_say(s, d->finished, got ? 1u : 0u, got ? d->copy : XCB_ATOM_NONE, 0u);
++    x11_drop_end(s);
++}
++
+ UI_LINUX_INTERNAL bool open_x11(LinuxShell *s) {
+     int screen_num = 0;
+     s->xcb = xcb_connect(NULL, &screen_num);
+@@ -1068,6 +1172,8 @@ UI_LINUX_INTERNAL bool open_x11(LinuxShell *s) {
+         if (mh != XCB_ATOM_NONE) xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, s->xwin, mh, mh, 32, 5, motif);
+     }
+     x11_set_identity(s);
++    xi_open(s);
++    x11_drop_open(s);
+     if (ui_shell_core_is_visible(&s->core)) xcb_map_window(s->xcb, s->xwin);
+     xcb_flush(s->xcb);
+     UiSurface sd = { .kind = UI_SURFACE_XCB, .display = s->xcb, .xcb_window = s->xwin };
+@@ -1077,7 +1183,7 @@ UI_LINUX_INTERNAL bool open_x11(LinuxShell *s) {
+ }
+ 
+ // X11's core modifier mask: Shift 1, Control 4, Mod1 (Alt) 8, Mod4 (Super) 64.
+-static uint32_t x11_state_mods(uint16_t state) {
++UI_LINUX_INTERNAL uint32_t x11_state_mods(uint16_t state) {
+     return ((state & 4u) ? MOD_PRIMARY : 0u) | ((state & 1u) ? MOD_SHIFT : 0u)
+          | ((state & 8u) ? MOD_ALT : 0u) | ((state & 64u) ? MOD_SUPER : 0u);
+ }
+@@ -1168,7 +1274,12 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+             if (s->wm_protocols != XCB_ATOM_NONE && s->wm_delete != XCB_ATOM_NONE
+                 && cm->type == s->wm_protocols && cm->data.data32[0] == s->wm_delete) {
+                 ui_linux_push(s, (HostEvent){ .kind = EV_QUIT, .t_ns = mono_ns() });
++            } else {
++                (void)x11_drop_message(s, cm);
+             }
++        } else if (type == XCB_GE_GENERIC) {
++            const xcb_ge_generic_event_t *ge = (const xcb_ge_generic_event_t *)ev;
++            if (s->xi_op != 0u && ge->extension == s->xi_op) xi_event(s, ge);
+         } else if (type == XCB_CONFIGURE_NOTIFY) {
+             const xcb_configure_notify_event_t *cn = (const xcb_configure_notify_event_t *)ev;
+             uint32_t nw = 0u, nh = 0u;
+@@ -1229,9 +1340,9 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+                     push_point_mods(s, type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP,
+                                     bp->event_x / effective_scale(s), bp->event_y / effective_scale(s), which | held);
+                 } else if (type == XCB_BUTTON_PRESS && (bp->detail == 4 || bp->detail == 5)) {
+-                    ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = held, .b = (bp->detail == 4 ? 24 : -24) * 16, .t_ns = mono_ns() });
++                    if (!xi_scrolls(s)) ui_linux_glide_notch(s, 0.0, bp->detail == 4 ? 1.0 : -1.0, held);
+                 } else if (type == XCB_BUTTON_PRESS && (bp->detail == 6 || bp->detail == 7)) {
+-                    ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = held, .a = (bp->detail == 6 ? 24 : -24) * 16, .t_ns = mono_ns() });
++                    if (!xi_scrolls(s)) ui_linux_glide_notch(s, bp->detail == 6 ? 1.0 : -1.0, 0.0, held);
+                 }
+             }
+         } else if (type == XCB_SELECTION_CLEAR) {
+@@ -1248,6 +1359,7 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+             x11_clip_handle_request(s, cs, (const xcb_selection_request_event_t *)ev);
+         } else if (type == XCB_SELECTION_NOTIFY) {
+             const xcb_selection_notify_event_t *sn = (const xcb_selection_notify_event_t *)ev;
++            if (s->drop.asked && sn->selection == s->drop.selection && sn->requestor == s->xwin) x11_drop_take(s, sn->property);
+             if (cs && cs->reading && sn->selection == cs->atom_clipboard && sn->requestor == s->xwin && sn->target == cs->read_target) {
+                 if (sn->property == XCB_ATOM_NONE) {
+                     cs->read_done = true;
+diff --git a/pkg/ui/linux/xinput_linux.c b/pkg/ui/linux/xinput_linux.c
+new file mode 100644
+index 0000000..b2ff3f0
+--- /dev/null
++++ b/pkg/ui/linux/xinput_linux.c
+@@ -0,0 +1,157 @@
++// X Input 2 on the X11 backend: scrolling by fractions of a notch, where the fingers lift, and pinches (2.4).
++// Spoken in its own wire format, as XKB is in x11_linux.c, so that no more libraries are linked.
++#include "shell_linux.h"
++
++#if UI_LINUX_HAS_SHELL
++
++#define XI_ALL_MASTERS     1u
++#define XI_QUERY_VERSION   47u
++#define XI_SELECT_EVENTS   46u
++#define XI_QUERY_DEVICE    48u
++#define XI_DEVICE_CHANGED  1u
++#define XI_MOTION          6u
++#define XI_ENTER           7u
++#define XI_LEAVE           8u
++#define XI_PINCH_BEGIN     27u
++#define XI_PINCH_UPDATE    28u
++#define XI_PINCH_END       29u
++#define XI_CLASS_VALUATOR  2u
++#define XI_CLASS_SCROLL    3u
++// What the drivers give a touchpad for one notch: that many points.
++#define XI_NOTCH_PT        15.0
++
++static xcb_extension_t xi_ext = { "XInputExtension", 0 };
++
++static uint16_t rd16(const uint8_t *p) { uint16_t v; memcpy(&v, p, 2); return v; }
++static uint32_t rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
++static double rd1616(const uint8_t *p) { return (double)(int32_t)rd32(p) / 65536.0; }
++static double rd3232(const uint8_t *p) { return (double)(int32_t)rd32(p) + (double)rd32(p + 4) / 4294967296.0; }
++
++static uint8_t *xi_ask(LinuxShell *s, uint8_t opcode, void *req, size_t len) {
++    const xcb_protocol_request_t meta = { .count = 1u, .ext = &xi_ext, .opcode = opcode, .isvoid = 0u };
++    struct iovec parts[3] = { { 0 }, { 0 }, { req, len } };
++    xcb_generic_error_t *err = NULL;
++    uint8_t *reply = xcb_wait_for_reply(s->xcb, xcb_send_request(s->xcb, XCB_REQUEST_CHECKED, &parts[2], &meta), &err);
++    free(err);
++    return reply;
++}
++
++// Which valuators of the pointer scroll, how far a notch is on them and where they stand. The master
++// pointer takes over those of whatever device moved it last.
++static void xi_read_axes(LinuxShell *s) {
++    s->xi_axis[0] = s->xi_axis[1] = (XiAxis){ .number = 0xFFFFu };
++    struct { uint8_t major, minor; uint16_t len, device, pad; } req = { s->xi_op, XI_QUERY_DEVICE, 2u, XI_ALL_MASTERS, 0u };
++    uint8_t *r = xi_ask(s, XI_QUERY_DEVICE, &req, sizeof(req));
++    if (!r) return;
++    const uint8_t *p = r + 32u, *end = p + (size_t)rd32(r + 4) * 4u;
++    for (uint32_t i = 0u, n = rd16(r + 8); i < n && end - p >= 12; i++) {
++        bool pointer = rd16(p + 2) == 1u;      // XIMasterPointer
++        uint32_t classes = rd16(p + 6), name = (rd16(p + 8) + 3u) & ~3u;
++        p += 12u + name;
++        const uint8_t *first = p;
++        for (uint32_t k = 0u; k < classes && end - p >= 8; k++) {
++            uint32_t len = rd16(p + 2) * 4u;
++            if (len < 8u || (size_t)(end - p) < len) { p = end; break; }
++            if (pointer && rd16(p) == XI_CLASS_SCROLL && len >= 24u) {
++                uint32_t which = rd16(p + 8) == 1u ? 1u : 0u;    // 1 up and down, 2 across
++                double step = rd3232(p + 16);
++                if (fabs(step) > 1e-6) s->xi_axis[which] = (XiAxis){ .number = rd16(p + 6), .step = step };
++            }
++            p += len;
++        }
++        for (const uint8_t *q = first; q < p && pointer;) {
++            uint32_t len = rd16(q + 2) * 4u;
++            if (rd16(q) == XI_CLASS_VALUATOR && len >= 44u) {
++                for (int a = 0; a < 2; a++) if (s->xi_axis[a].number == rd16(q + 6)) s->xi_axis[a].at = rd3232(q + 28);
++            }
++            q += len;
++        }
++        if (pointer) break;
++    }
++    free(r);
++}
++
++UI_LINUX_INTERNAL void xi_open(LinuxShell *s) {
++    s->xi_axis[0] = s->xi_axis[1] = (XiAxis){ .number = 0xFFFFu };
++    if (s->ignores_mouse) return;
++    const xcb_query_extension_reply_t *q = xcb_get_extension_data(s->xcb, &xi_ext);
++    if (!q || !q->present) return;
++    struct { uint8_t major, minor; uint16_t len, want_major, want_minor; } ver = { q->major_opcode, XI_QUERY_VERSION, 2u, 2u, 4u };
++    uint8_t *r = xi_ask(s, XI_QUERY_VERSION, &ver, sizeof(ver));
++    if (!r) return;
++    uint32_t have = rd16(r + 8) * 100u + rd16(r + 10);
++    free(r);
++    if (have < 201u) return;
++    struct { uint8_t major, minor; uint16_t len; uint32_t window; uint16_t masks, pad, device, mask_len; uint32_t mask; } sel = {
++        q->major_opcode, XI_SELECT_EVENTS, 5u, s->xwin, 1u, 0u, XI_ALL_MASTERS, 1u,
++        1u << XI_DEVICE_CHANGED | 1u << XI_MOTION | 1u << XI_ENTER | 1u << XI_LEAVE
++            | (have >= 204u ? 1u << XI_PINCH_BEGIN | 1u << XI_PINCH_UPDATE | 1u << XI_PINCH_END : 0u)
++    };
++    _Static_assert(sizeof(sel) == 20u, "XISelectEvents size");
++    const xcb_protocol_request_t meta = { .count = 1u, .ext = &xi_ext, .opcode = XI_SELECT_EVENTS, .isvoid = 1u };
++    struct iovec parts[3] = { { 0 }, { 0 }, { &sel, sizeof(sel) } };
++    xcb_generic_error_t *err = xcb_request_check(s->xcb, (xcb_void_cookie_t){ xcb_send_request(s->xcb, XCB_REQUEST_CHECKED, &parts[2], &meta) });
++    bool ok = err == NULL;
++    free(err);
++    if (!ok) return;
++    s->xi_op = q->major_opcode;
++    xi_read_axes(s);
++}
++
++// Whether the wheel's buttons 4 to 7 are only an echo of what the valuators say.
++UI_LINUX_INTERNAL bool xi_scrolls(const LinuxShell *s) { return s->xi_op != 0u && (s->xi_axis[0].step != 0.0 || s->xi_axis[1].step != 0.0); }
++
++static void xi_moved(LinuxShell *s, const uint8_t *e) {
++    uint32_t mods = x11_state_mods((uint16_t)rd32(e + 76));
++    uint32_t buttons = rd16(e + 52) * 4u, words = rd16(e + 54);
++    const uint8_t *mask = e + 84u + buttons, *value = mask + words * 4u;
++    double turned[2] = { 0.0, 0.0 };
++    bool scrolled = false, moved = false;
++    for (uint32_t i = 0u; i < words * 32u; i++) {
++        if ((mask[i >> 3] & (1u << (i & 7u))) == 0u) continue;
++        double at = rd3232(value);
++        value += 8u;
++        int axis = s->xi_axis[0].number == i ? 0 : s->xi_axis[1].number == i ? 1 : -1;
++        if (axis < 0) { moved = true; continue; }
++        turned[axis] = (at - s->xi_axis[axis].at) / s->xi_axis[axis].step;
++        s->xi_axis[axis].at = at;
++        scrolled = true;
++    }
++    double es = (double)effective_scale(s);
++    if (moved || !scrolled) push_point_mods(s, EV_MOVE, rd1616(e + 44) / es, rd1616(e + 48) / es, mods);
++    if (!scrolled) return;
++    uint64_t t = (uint64_t)rd32(e + 12) * 1000000uLL;
++    if (turned[0] == 0.0 && turned[1] == 0.0) {
++        // The drivers end two fingers' scroll with one that goes nowhere.
++        ui_linux_glide_lift(s, t);
++        return;
++    }
++    // A wheel turns by whole notches; two fingers by whatever they moved.
++    bool whole = fabs(turned[0] - round(turned[0])) < 1e-3 && fabs(turned[1] - round(turned[1])) < 1e-3;
++    if (whole && s->glide.n == 0u) ui_linux_glide_notch(s, -turned[0], -turned[1], mods);
++    else ui_linux_glide_fingers(s, -turned[0] * XI_NOTCH_PT, -turned[1] * XI_NOTCH_PT, t, mods);
++}
++
++// An event of the extension; the caller has checked that it is one.
++UI_LINUX_INTERNAL void xi_event(LinuxShell *s, const xcb_ge_generic_event_t *ge) {
++    const uint8_t *e = (const uint8_t *)ge;
++    switch (ge->event_type) {
++        case XI_DEVICE_CHANGED: xi_read_axes(s); break;
++        case XI_ENTER: xi_read_axes(s); break;
++        // Off the window nothing is hovered; a grab that begins or ends there is no leaving.
++        case XI_LEAVE: if (e[18] == 0u) push_point(s, EV_MOVE, -1000.0, -1000.0); break;
++        case XI_MOTION: xi_moved(s, e); break;
++        case XI_PINCH_BEGIN: s->pinch_was = rd32(e + 16) == 2u ? 1.0 : 0.0; break;
++        case XI_PINCH_END: s->pinch_was = 0.0; break;
++        case XI_PINCH_UPDATE: {
++            double now = rd1616(e + 68);
++            if (s->pinch_was > 0.0 && now > 0.0) {
++                ui_linux_pinch(s, now / s->pinch_was, x11_state_mods((uint16_t)rd32(e + 92)));
++                s->pinch_was = now;
++            }
++            break;
++        }
++        default: break;
++    }
++}
++#endif
+diff --git a/pkg/ui/offer_tests.blood b/pkg/ui/offer_tests.blood
+new file mode 100644
+index 0000000..e20ddd0
+--- /dev/null
++++ b/pkg/ui/offer_tests.blood
+@@ -0,0 +1,64 @@
++/// `Input.Pinch` and `Input.Files`: who gets a pinch, a dropped file, and who knows files are held.
++namespace ui.offer_tests
++
++@derive(Eq)
++enum Msg { Outer { by: f32 }, Inner { by: f32 }, Dropped { path: str } }
++
++struct App { said: Vec<Msg> = [], picky: bool = false }
++
++priv fn draw(s: App, mut v: ui.View<Msg>) {
++    let picky = s.picky
++    v.stack("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
++        let over = v.files_held() && v.hover_within(v.scope_id().child("card"))
++        v.col("card", ui.Box { w: .Fixed(100.0), h: .Fixed(100.0) }) { mut v => v.text("t", if over { "Let go" } else { "Card" }, ui.StyleId.none()) }
++        v.on_input { move e => match e.kind {
++            .Pinch { by } => if picky { .Pass } else { .Send(.Inner { by }) }
++            .File { path } => .Send(.Dropped { path: path.clone() })
++            _ => .Pass
++        } }
++    }
++    v.on_input { move e => match e.kind { .Pinch { by } => .Send(.Outer { by }), _ => .Pass } }
++}
++
++priv fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> { s.said.push(move msg); cmds }
++
++priv fn words(w: ui.Scene<Msg>) -> str { std.text.from_utf8_lossy(w.slab.v.decl.bytes.view_of()) }
++
++test "a pinch goes to the control under it, and on to the next when that passes" {
++    let s = App {}
++    let w = ui.Scene.open<Msg>(64, 400.0, 400.0)
++    let sh = ui.FakeShell {}
++    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
++    w.input_with(mut s, .Pinch { x: 50.0, y: 50.0, by: 1.5 }, draw, on)
++    s.picky = true
++    w.invalidate()
++    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
++    w.input_with(mut s, .Pinch { x: 50.0, y: 50.0, by: 0.5 }, draw, on)
++    w.input_with(mut s, .Pinch { x: 300.0, y: 300.0, by: 2.0 }, draw, on)
++    assert s.said.len() == 3u64
++    assert s.said[0] == .Inner { by: 1.5 } && s.said[1] == .Outer { by: 0.5 } && s.said[2] == .Outer { by: 2.0 }
++}
++
++test "files over the window are known to the page, and each let go says its path once" {
++    let s = App {}
++    let w = ui.Scene.open<Msg>(64, 400.0, 400.0)
++    let sh = ui.FakeShell {}
++    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
++    w.input_with(mut s, .Move { x: 50.0, y: 50.0 }, draw, on)
++    w.input_with(mut s, .Files { x: 50.0, y: 50.0, held: true }, draw, on)
++    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
++    assert words(w).contains("Let go")
++    w.input_with(mut s, .Files { x: 50.0, y: 50.0, held: false, path: "/tmp/a b.txt" }, draw, on)
++    // Beside the card nobody takes it.
++    w.input_with(mut s, .Files { x: 300.0, y: 300.0, held: false, path: "/tmp/c.txt" }, draw, on)
++    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
++    assert s.said.len() == 1u64 && s.said[0] == .Dropped { path: "/tmp/a b.txt" }
++    assert words(w).contains("Card") && !words(w).contains("Let go")
++}
++
++test "the host's events say it all" {
++    let pinch = ui.engine.HostEvent { kind: ui.engine.EV_PINCH, mods: 1u32, a: 98304, b: 0, t_ns: 0u64 }
++    assert pinch.input(10.0, 20.0) is .Some(.Pinch { x, y, by }) && x == 10.0 && y == 20.0 && by == 1.5
++    let held = ui.engine.HostEvent { kind: ui.engine.EV_FILES, mods: 1u32, a: 160, b: 320, t_ns: 0u64 }
++    assert held.input(0.0, 0.0) is .Some(.Files { x, y, held: over, path }) && x == 10.0 && y == 20.0 && over && path.is_empty()
++}
+diff --git a/pkg/ui/step.blood b/pkg/ui/step.blood
+index dde3751..84df208 100644
+--- a/pkg/ui/step.blood
++++ b/pkg/ui/step.blood
+@@ -99,6 +99,12 @@ pub enum Input {
+     }
+     /// A trackpad scroll: precise, rubber-banded past the ends, springing back.
+     Pan { x: f32, y: f32, dy: f32 }
++    /// Two fingers closing or opening on a trackpad: `by` is how many times as far apart they are
++    /// as at the last of these.
++    Pinch { x: f32, y: f32, by: f32 }
++    /// Files dragged from another program: `held` while they are over the window (`View.files_held`),
++    /// and one of these with its `path` for each file let go at `x`, `y`.
++    Files { x: f32, y: f32, held: bool, path: str = "" }
+     Key { key: ui.KeyIn, mods: ui.Mods = ui.Mods {} }
+     /// Active IME preedit updated in the focused field; an empty `text` clears composition.
+     Preedit { text: str, cursor_start: u32 = 0u32, cursor_end: u32 = 0u32 }
+@@ -1623,6 +1629,8 @@ priv enum ProbeRole {
+     UpCaptured { target: InputTarget, button: ui.Button, started_on_top: bool, x: f32, y: f32 }
+     CancelCaptured
+     Wheel { x: f32, y: f32 }
++    /// A pinch or a dropped file: offered to the next handler under it when one passes.
++    Offer { x: f32, y: f32, before: u64, mods: ui.Mods }
+     Key
+     Composing { key: u64, empty: bool }
+     CommitText { key: u64 }
+@@ -1857,6 +1865,8 @@ priv fn clone_input(ev: ui.Input) -> ui.Input {
+         ui.Input.Up { x, y } => ui.Input.Up { x, y }
+         ui.Input.Wheel { x, y, dy, dx, phase, momentum_phase, precise } => ui.Input.Wheel { x, y, dy, dx, phase, momentum_phase, precise }
+         ui.Input.Pan { x, y, dy } => ui.Input.Pan { x, y, dy }
++        ui.Input.Pinch { x, y, by } => ui.Input.Pinch { x, y, by }
++        ui.Input.Files { x, y, held, path } => ui.Input.Files { x, y, held, path: path.clone() }
+         ui.Input.Key { key, mods } => ui.Input.Key { key, mods }
+         ui.Input.Preedit { text, cursor_start, cursor_end } => ui.Input.Preedit { text: text.clone(), cursor_start, cursor_end }
+         ui.Input.Commit { text, composed } => ui.Input.Commit { text: text.clone(), composed }
+@@ -1877,6 +1887,18 @@ priv fn local_pt(x: f32, y: f32, rect: ui.Rect) -> (f32, f32) {
+     }
+ }
+ 
++/// Asks the topmost handler at `x`, `y` below route `before` whether it takes `ev`, a pinch or a file.
++priv fn offer_input<Msg: std.Clone>(mut d: InputDriver, mut w: ui.Scene<Msg>, ev: ui.Input, x: f32, y: f32, before: u64, mods: ui.Mods, time_ns: u64) -> Option<Pump<Msg>> {
++    let kind: ui.InputKind = match ev {
++        ui.Input.Pinch { by, .. } => .Pinch { by }
++        ui.Input.Files { path, .. } => if path.is_empty() { return .None } else { .File { path: path.clone() } }
++        _ => return .None
++    }
++    let .Some((p, rect, at)) = w.pick_input_below(x, y, before) else { return .None }
++    w.input_stashed = .Some(clone_input(ev))
++    .Some(start_probe(mut d, mut w, p.target.owner.key, .Offer { x, y, before: at, mods }, make_pos_ev(move kind, x, y, rect, mods, time_ns)))
++}
++
+ priv fn make_pos_ev(move kind: ui.InputKind, x: f32, y: f32, rect: ui.Rect, mods: ui.Mods, time_ns: u64) -> ui.InputEvent {
+     let (lx, ly) = local_pt(x, y, rect)
+     ui.InputEvent { kind: move kind, x: lx, y: ly, rect, mods, time_ns }
+@@ -2664,10 +2686,10 @@ fn InputDriver.begin_input_with_meta<Msg: std.Clone>(mut w: ui.Scene<Msg>, ev: u
+             let p = apply_input_plan(mut d, mut w, move plan)
+             return (move d, move p)
+         }
+-        ui.Input.Wheel { x, y, dy, dx, precise, .. } => {
++        ui.Input.Wheel { x, y, dy, dx, precise, momentum_phase, .. } => {
+             if w.pick_input_below(x, y, w.pointer_routes_len()) is .Some((p, rect, _)) {
+                 w.input_stashed = .Some(clone_input(ev))
+-                let pr = start_probe(mut d, mut w, p.target.owner.key, .Wheel { x, y }, make_pos_ev(.Wheel { dx, dy, precise }, x, y, rect, meta.mods, meta.time_ns))
++                let pr = start_probe(mut d, mut w, p.target.owner.key, .Wheel { x, y }, make_pos_ev(.Wheel { dx, dy, precise, gliding: !(momentum_phase is .None) }, x, y, rect, meta.mods, meta.time_ns))
+                 return (move d, move pr)
+             }
+             let plan = ui.input_begin(mut w, ev, serial)
+@@ -2684,6 +2706,16 @@ fn InputDriver.begin_input_with_meta<Msg: std.Clone>(mut w: ui.Scene<Msg>, ev: u
+             let p = apply_input_plan(mut d, mut w, move plan)
+             return (move d, move p)
+         }
++        ui.Input.Pinch { x, y, .. } | ui.Input.Files { x, y, .. } => {
++            if ev is ui.Input.Files { held, .. } && held != w.slab.v.files {
++                w.slab.v.files = held
++                w.draft.files = held
++                w.pending = w.pending.join(.Rebuild { cause: .Msg })
++            }
++            if offer_input(mut d, mut w, ev, x, y, w.pointer_routes_len(), meta.mods, meta.time_ns) is .Some(pr) { return (move d, move pr) }
++            ui.input_finish(mut w, .Idle)
++            return (InputDriver {}, .Done)
++        }
+         ui.Input.Key { key, .. } => {
+             if !(key is ui.KeyIn.Hotkey { .. }) {
+                 let needs_sync = match focused_input_target(w) {
+@@ -3029,6 +3061,19 @@ fn InputDriver.after_draw<Msg: std.Clone>(mut d: InputDriver, mut w: ui.Scene<Ms
+                         }
+                     }
+                 }
++                .Offer { x, y, before, mods } => {
++                    let st = std.mem.replace(mut w.input_stashed, .None)
++                    if handled {
++                        w.eph.pointer_x = x
++                        w.eph.pointer_y = y
++                        if reply is .Some(msg) {
++                            d.phase = .AfterDraw
++                            return .On { msg: move msg }
++                        }
++                    } else if st is .Some(ev) {
++                        if offer_input(mut d, mut w, ev, x, y, before, mods, w.now_ns) is .Some(next) { return move next }
++                    }
++                }
+                 .Key => {
+                     if handled {
+                         w.input_stashed = .None
+@@ -3907,6 +3952,8 @@ fn input_begin<Msg: std.Clone>(mut w: Scene<Msg>, ev: Input, serial: u64) -> Inp
+         }
+         ui.Input.Wheel { x, y, dy } => (on_wheel(mut w, x, y, dy), .Done)
+         ui.Input.Pan { x, y, dy } => (on_pan(mut w, x, y, dy), .Done)
++        // Only controls with a handler take these.
++        ui.Input.Pinch { .. } | ui.Input.Files { .. } => (ui.engine.FrameKind.Idle, .Done)
+         ui.Input.Key { key, mods } => {
+             let reveal = w.eph.pointer_focus
+             w.eph.pointer_focus = false
+diff --git a/pkg/ui/ui_host_abi.h b/pkg/ui/ui_host_abi.h
+index 9d167a3..31c5e38 100644
+--- a/pkg/ui/ui_host_abi.h
++++ b/pkg/ui/ui_host_abi.h
+@@ -67,6 +67,9 @@
+ // macOS applicationShouldHandleReopen:hasVisibleWindows:; mods bit 0 and a are 1 when visible
+ // windows exist, 0 otherwise. Matches ui.EV_REOPEN in pkg/ui/host/abi.blood.
+ #define UI_EV_REOPEN      19u
++// Linux: a pinch, and files of another program (EV_PINCH and EV_FILES in window/core.blood).
++#define UI_EV_PINCH       20u
++#define UI_EV_FILES       21u
+ // UI_EV_COMMIT mods bit: set when active marked/preedit text preceded the commit.
+ // UI_MOD_REPEAT (16u, disjoint from UI_COMMIT_COMPOSED) is set instead when an uncomposed
+ // commit came from OS key auto-repeat; the two flags are never combined.
+diff --git a/pkg/ui/view.blood b/pkg/ui/view.blood
+index 59de170..768d169 100644
+--- a/pkg/ui/view.blood
++++ b/pkg/ui/view.blood
+@@ -36,6 +36,8 @@ pub struct View<Msg> {
+     priv last_closed: u32 = ui.NO_NODE
+     /// Strict ancestor `Id`s of `hovered` in the prior committed `Decl` (nearest parent first).
+     priv hover_trail: Vec<ui.Id> = []
++    /// Internal to `pkg/ui`: files of another program are over the window (`View.files_held`).
++    files: bool = false
+     /// Lazily allocated cache of host single-line text widths resolved between draw passes.
+     priv measure: ui.engine.TextMeasureCache = ui.engine.TextMeasureCache.empty()
+     vw: f32
+@@ -219,6 +221,16 @@ pub fn View.is_hovered<Msg>(mut v: ui.View<Msg>, id: ui.Id) -> bool {
+     !id.is_none() && v.hovered == id
+ }
+ 
++/// Whether files dragged from another program are over the window: with `hover_within`, whether they
++/// would land in a container (one with an `on_input` that takes `InputKind.File`).
++@budget(max_heap_allocs: 0)
++pub fn View.files_held<Msg>(mut v: ui.View<Msg>) -> bool {
++    // A memo would hold the answer still.
++    v.memo.recording = .None
++    v.memo_poisoned = true
++    v.files
++}
++
+ /// Whether `id` is the hovered control or an ancestor container of it in the previously committed
+ /// declaration (`false` for `ui.Id.none()`); marks the frame hover-dependent so hover changes
+ /// rebuild `draw`. Plain containers without an underlying control leave `hovered()` at
+@@ -1059,6 +1071,7 @@ priv fn scope_enter<Msg, Child>(mut v: ui.View<Msg>, key: str, start_open: u64,
+         vh: v.vh
+         now_ns: v.now_ns
+         hovered: v.hovered
++        files: v.files
+         reads_viewport: false
+         reads_hover: false
+         reads_measure: false
+@@ -1542,7 +1555,16 @@ pub enum InputKind {
+     /// Pointer left this node while not holding pointer capture, or after a captured release outside the node.
+     Leave
+     /// Wheel or trackpad scroll (`+dx` right, `+dy` down; `precise` is true for point-precise devices).
+-    Wheel { dx: f32, dy: f32, precise: bool }
++    /// `gliding` marks what follows the hand: the coasting after two fingers lift, and the rest of a
++    /// notch's way after its first step. A list scrolls by all of them; what counts notches or
++    /// follows the fingers alone leaves these out.
++    Wheel { dx: f32, dy: f32, precise: bool, gliding: bool = false }
++    /// Two fingers on a trackpad came `by` times as far apart since the last of these: more than 1
++    /// opens. Passed on to the next handler under the pointer when it is not taken.
++    Pinch { by: f32 }
++    /// A file dragged from another program was let go here, by its path; one event for each file.
++    /// Passed on as `Pinch` is.
++    File { path: str }
+     /// Key pressed while this node holds keyboard focus (`repeat` is true on OS auto-repeat).
+     Key { key: ui.KeyIn, repeat: bool }
+     /// Key released while this node holds keyboard focus.
+diff --git a/pkg/ui/window/core.blood b/pkg/ui/window/core.blood
+index a97863c..6f6394a 100644
+--- a/pkg/ui/window/core.blood
++++ b/pkg/ui/window/core.blood
+@@ -37,6 +37,12 @@ pub const MOD_REPEAT: u32 = 16u32
+ /// any thread once externally serialized.
+ pub const CLOSE_WRONG_THREAD: u64 = 1u64
+ 
++/// Two fingers closing or opening on a trackpad: `a` is how many times as far apart they are as at the
++/// last of these, times 65536; `mods` the modifier keys (Linux).
++pub const EV_PINCH: u32 = 20u32
++/// Files dragged from another program, at `a`, `b` (points times 16): `mods` 1 while they are over the
++/// window, 0 once they are not, and 2 for each file let go there, its path in `ime_commit`'s queue (Linux).
++pub const EV_FILES: u32 = 21u32
+ /// `EV_SCROLL` `mods` packing (bits 16..22; bits 0..3 remain modifier keys; `0` leaves discrete
+ /// unphased wheel events identical). Matches `UI_WHEEL_*` in `pkg/ui/ui_host_abi.h`.
+ pub const WHEEL_PHASE_NONE: u32 = 0u32
+@@ -71,7 +77,7 @@ priv fn input_meta_from_host(ev: HostEvent, now_ns: u64) -> InputMeta {
+     let time_ns = if ev.t_ns != 0u64 { ev.t_ns } else { now_ns }
+     if ev.kind == EV_DOWN || ev.kind == EV_UP {
+         InputMeta { button: button_from_mods(ev.mods), mods: mac_mods(ev.mods), time_ns }
+-    } else if ev.kind == EV_MOVE || ev.kind == EV_SCROLL {
++    } else if ev.kind == EV_MOVE || ev.kind == EV_SCROLL || ev.kind == EV_PINCH {
+         InputMeta { mods: mac_mods(ev.mods), time_ns }
+     } else if ev.kind == EV_KEY {
+         InputMeta { mods: mac_mods(ev.mods), time_ns, repeat: (ev.mods & MOD_REPEAT) != 0u32 }
+@@ -498,6 +504,10 @@ pub fn HostEvent.input(ev: ui.engine.HostEvent, pointer_x: f32, pointer_y: f32)
+                 precise: ui.engine.wheel_precise(ev.mods)
+             }
+         }
++    } else if ev.kind == ui.engine.EV_PINCH && ev.a > 0 {
++        Option<ui.Input>.Some { value: ui.Input.Pinch { x: pointer_x, y: pointer_y, by: ev.a.to_f32() / 65536.0 } }
++    } else if ev.kind == ui.engine.EV_FILES {
++        Option<ui.Input>.Some { value: ui.Input.Files { x: ev.a.to_f32() / 16.0, y: ev.b.to_f32() / 16.0, held: ev.mods == 1u32 } }
+     } else if ev.kind == ui.engine.EV_KEY && ev.a > 0 {
+         Option<ui.Input>.Some { value: ui.Input.Key { key: ui.engine.mac_key(ev.a), mods: ui.engine.mac_mods(ev.mods) } }
+     } else if ev.kind == ui.engine.EV_TEXT && ev.b > 0 {
+@@ -557,6 +567,13 @@ pub fn Window.event_input(sh: ui.Window, ev: ui.engine.HostEvent, pointer_x: f32
+     if ev.kind == ui.engine.EV_PREEDIT || ev.kind == ui.engine.EV_COMMIT {
+         let text = ui.field_ime_text(sh.core.host_handle(), ev)
+         ev.ime_input(move text)
++    } else if ev.kind == ui.engine.EV_FILES && ev.mods == 2u32 {
++        provide { Arena } {
++            let out: [u8] = std.slice.new<u8>(1024, 0)
++            let n = ui.WindowHost.ime_commit(sh.core.host_handle(), mut out)
++            let path = field_decode(out, n)
++            .Some(ui.Input.Files { x: ev.a.to_f32() / 16.0, y: ev.b.to_f32() / 16.0, held: false, path: move path })
++        }
+     } else {
+         ev.input(pointer_x, pointer_y)
+     }

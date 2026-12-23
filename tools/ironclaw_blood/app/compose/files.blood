@@ -11,6 +11,10 @@ pub enum Staged { File(zlo.client.attachments.StagedFile), No { why: str } }
 
 pub enum Msg {
     Pick { thread: str }
+    /// A file dragged here from another program.
+    Dropped { thread: str, path: str }
+    /// All the files let go together have been told.
+    DroppedAll
     Staged { thread: str, all: Vec<Staged> }
     /// Files of a draft that are no longer on the disk.
     Gone { thread: str, keys: Vec<str> }
@@ -24,6 +28,7 @@ pub enum Msg {
 
 pub enum Job {
     Pick { thread: str, limits: zlo.client.attachments.AttachmentLimits, backend: zlo.client.attachments.Backend }
+    Stage { thread: str, paths: Vec<str>, limits: zlo.client.attachments.AttachmentLimits, backend: zlo.client.attachments.Backend }
     Check { thread: str, files: Vec<(str, str)> }
     Clipboard { thread: str, text: str, limits: zlo.client.attachments.AttachmentLimits, backend: zlo.client.attachments.Backend }
 }
@@ -185,6 +190,17 @@ fn on(mut s: zlo.State, move msg: Msg) {
     match move msg {
         // One dialog at a time: the button again closes the last one and opens a new one.
         .Pick { thread } => s.run("pick-files", .Compose(.Files(.Pick { thread, limits: limits(s), backend: backend(s) })))
+        .Dropped { thread, path } => {
+            // One message a file: they are staged together, in their order, once the last is here.
+            if s.compose.dropped_on != thread { s.compose.dropped_on = thread; s.compose.dropped = [] }
+            s.compose.dropped.push(path)
+            s.later("drop-files", 0, .Compose(.Files(.DroppedAll)))
+        }
+        .DroppedAll => {
+            let thread = std.mem.replace(mut s.compose.dropped_on, "")
+            let paths = std.mem.replace(mut s.compose.dropped, [])
+            if !paths.is_empty() { s.run("", .Compose(.Files(.Stage { thread, paths, limits: limits(s), backend: backend(s) }))) }
+        }
         .Staged { thread, all } => stage(mut s, thread, move all)
         .Gone { thread, keys } => {
             let .Some(i) = zlo.compose.at(s, thread) else { return }
@@ -211,6 +227,7 @@ fn run(move job: Job, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, canc
             let all: Vec<Staged> = match picked { .Ok(paths) => each(paths, limits, backend), .Err(why) => [Staged.No { why: why.clone() }] }
             if !all.is_empty() { let _ = zlo.crew.tell(msgs, wake, .Compose(.Files(.Staged { thread, all }))) }
         }
+        .Stage { thread, paths, limits, backend } => { let _ = zlo.crew.tell(msgs, wake, .Compose(.Files(.Staged { thread, all: each(paths, limits, backend) }))) }
         .Check { thread, files } => {
             let keys: Vec<str> = []
             for f in files { if !(std.sys.Fs.exists(f.1) ?? true) { keys.push(f.0.clone()) } }

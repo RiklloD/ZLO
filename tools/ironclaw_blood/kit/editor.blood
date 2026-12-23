@@ -361,6 +361,8 @@ pub fn editor<M>(mut v: ui.View<M>, l: Look, key: str, e: Editor, k: EditorLook,
     let shift = if e.scroll is .Some(at) { std.num.clamp<f32>(at, 0.0, most) } else { std.num.min<f32>(first * line_h, most) }
     let dy = 0.0 - shift
     let st = v.style(ui.Style { clip_children: true })
+    // An input method writes at the caret and shows its candidates under it.
+    let mark = v.style(ui.Style { caret_for: v.scope_id().child(key) })
     v.stack(key, ui.Box { style: st, w: .Fixed { pt: k.width }, h: .Fixed { pt: h } }) { mut v =>
         v.col("text", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             if e.text.is_empty() && e.composing.is_empty() {
@@ -373,7 +375,7 @@ pub fn editor<M>(mut v: ui.View<M>, l: Look, key: str, e: Editor, k: EditorLook,
             }
         }
         // Where the caret's line is, for a page that scrolls to it (`key`/`at`/`caret`).
-        if e.focused { v.col("at", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: std.num.max<f32>(dy + line.to_f32() * line_h, 0.0) } }) { mut v => v.spacer("caret", .Fixed { pt: 1.0 }, .Fixed { pt: line_h }) } }
+        if e.focused { v.col("at", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: std.num.clamp<f32>(x + dx, 0.0, k.width), top: std.num.max<f32>(dy + line.to_f32() * line_h, 0.0) } }) { mut v => v.spacer_styled("caret", .Fixed { pt: 1.0 }, .Fixed { pt: line_h }, mark) } }
     }
     // The event is known before its handler runs, and only here can text be measured.
     let id = v.scope_id().child(key)
@@ -439,6 +441,26 @@ priv fn step_of(u: ui.CaretUnit) -> Step { match u { .Grapheme => .Grapheme, .Wo
 /// The text as the pieces it is drawn in: plain runs and chips. While an input method is
 /// composing, the pieces after it move with it.
 priv fn pieces(e: Editor, move shown: str, face: u8, pt: f32, ink: ui.Color) -> Vec<Span> {
+    if e.composing.is_empty() { return set_out(e, move shown, face, pt, ink) }
+    // What is still being composed is underlined, as everywhere.
+    let from = e.span().0.to_u64()
+    let to = from + e.composing.len()
+    let out: Vec<Span> = []
+    let at: u64 = 0
+    for sp in set_out(e, move shown, face, pt, ink) {
+        let end = at + sp.text.len()
+        let (a, b) = (std.num.clamp<u64>(from, at, end) - at, std.num.clamp<u64>(to, at, end) - at)
+        if a >= b || !(sp.deco is .None) { out.push(sp.clone()) } else {
+            if a > 0 { out.push(Span { text: sp.text[0..a].clone(), ..sp.clone() }) }
+            out.push(Span { text: sp.text[a..b].clone(), deco: .Underline, ..sp.clone() })
+            if b < sp.text.len() { out.push(Span { text: sp.text[b..].clone(), ..sp.clone() }) }
+        }
+        at = end
+    }
+    out
+}
+
+priv fn set_out(e: Editor, move shown: str, face: u8, pt: f32, ink: ui.Color) -> Vec<Span> {
     if e.pills.is_empty() { return [Span { text: move shown, face, pt, ink }] }
     let (a, b) = e.span()
     let grown = e.composing.len().to_u32()

@@ -222,6 +222,10 @@ fn rest(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) needs { ui.WindowHo
         s.window.cursor = look
         let _ = if look >= 0x200 { zlo.host.LinuxWindow.window_op(host, look) } else { ui.WindowHost.set_cursor(host, look.to_u32()) }
     }
+    if s.l.reduced != s.window.still {
+        s.window.still = s.l.reduced
+        let _ = zlo.host.LinuxWindow.window_op(host, if s.window.still { 0x401 } else { 0x400 })
+    }
     if id == s.resting.id { return }
     zlo.quiet.touched(mut s)
     let at = lw.session.scene.rect_of(id) ?? ui.Rect.zero()

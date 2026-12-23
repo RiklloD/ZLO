@@ -34,6 +34,8 @@ pub struct WindowFacts {
     pub ask: bool = false
     /// What the pointer looks like now (`zlo.app`).
     pub cursor: u64 = 0
+    /// Whether the window was told that nothing is to glide on (`UI_WINOP_STILL`).
+    pub still: bool = false
     /// What the next launch opens with.
     pub saved: zlo.window_state.Saved = zlo.window_state.FIRST
 }

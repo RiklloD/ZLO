@@ -1,0 +1,1705 @@
+ui: input methods and dead keys on Linux
+
+Wayland's zwp_text_input_v3 was written but its protocol files were not there, so it was never built. They are
+now, and it is told once that text is written, not at every move of the caret: each `enable` starts the input
+method anew, which lost what was being composed at every letter. It is told again when the surface comes back.
+
+X11 had none. ime_linux.c asks IBus or Fcitx 5 over D-Bus (org.freedesktop.portal.IBus, which both answer;
+libdbus is linked for accessibility already): while text is written every key goes there first, and the text
+being composed and the finished one come as the same UI_EV_PREEDIT and UI_EV_COMMIT. Nothing is asked in a
+session that has no input method, and one that hangs is waited for a quarter of a second a key.
+
+Dead keys and the Compose key work on both without an input method, by the locale's own table (xkbcommon).
+
+Style.caret_for: an editor of the app's own (a control with on_input) marks the box that is its caret, so the
+input method knows that it takes text, and where its candidates belong. Only ui's own fields could say so.
+
+macOS: caret_for sets the same ime_cursor its fields do, so nothing is to be added there.
+
+diff --git a/pkg/ui/linux/hand_linux_test.c b/pkg/ui/linux/hand_linux_test.c
+new file mode 100644
+index 0000000..f00530f
+--- /dev/null
++++ b/pkg/ui/linux/hand_linux_test.c
+@@ -0,0 +1,142 @@
++// What a hand brings on Linux (glide_linux.c, drop_linux.c, ime_linux.c), without a display:
++//   cc -I.. -I. hand_linux_test.c -o t -lm ... && ./t
++#include "shell_linux.c"
++#include <assert.h>
++
++static LinuxShell g_s;
++
++static void fresh(void) {
++    memset(&g_s, 0, sizeof(g_s));
++    pthread_mutex_init(&g_s.mu, NULL);
++    g_s.scale = 1.0f;
++    g_s.ui_scale = 1.0f;
++    g_s.wake_fds[0] = g_s.wake_fds[1] = -1;
++}
++
++// Everything pushed so far, added up; 'gliding' only what followed the hand.
++static double pushed(bool gliding, double *x) {
++    double y = 0.0;
++    if (x) *x = 0.0;
++    while (g_s.head != g_s.tail) {
++        HostEvent ev = g_s.inbox[g_s.head % INBOX_CAP];
++        g_s.head = (g_s.head + 1u) % INBOX_CAP;
++        if (ev.kind != EV_SCROLL || ((ev.mods >> 19 & 7u) != 0u) != gliding) continue;
++        y += (double)ev.b / 16.0;
++        if (x) *x += (double)ev.a / 16.0;
++    }
++    return y;
++}
++
++static void coast_and_stop(void) {
++    fresh();
++    // A finger that moves 10 points every 10 ms lifts: 1000 points a second.
++    uint64_t t = 5000000000uLL;
++    for (int i = 0; i < 12; i++) ui_linux_glide_fingers(&g_s, 0.0, 10.0, t += 10000000uLL, 0u);
++    assert(fabs(pushed(false, NULL) - 120.0) < 0.01);
++    ui_linux_glide_lift(&g_s, t + 5000000uLL);
++    assert(g_s.glide.coasts && fabs(g_s.glide.vy - 1000.0) < 1.0 && g_s.glide.vx == 0.0);
++    // It goes (v - 10) / 2.002 points further, whatever the steps.
++    double far = 0.0;
++    uint64_t now = g_s.glide.last_ns;
++    for (int i = 0; i < 2000 && ui_linux_glides(&g_s); i++) { ui_linux_glide_step(&g_s, now += 8000000uLL + (uint64_t)(i % 3) * 4000000uLL); far += pushed(true, NULL); }
++    assert(!ui_linux_glides(&g_s) && fabs(far - 990.0 / 2.002) < 3.0);
++    // Fingers that rest before they lift leave it where it is.
++    for (int i = 0; i < 12; i++) ui_linux_glide_fingers(&g_s, 0.0, 10.0, t += 10000000uLL, 0u);
++    ui_linux_glide_lift(&g_s, t + 150000000uLL);
++    assert(!ui_linux_glides(&g_s));
++    // A press stops it, and so does less motion.
++    for (int i = 0; i < 12; i++) ui_linux_glide_fingers(&g_s, 0.0, 10.0, t += 10000000uLL, 0u);
++    ui_linux_glide_lift(&g_s, t);
++    assert(ui_linux_glides(&g_s));
++    push(&g_s, (HostEvent){ .kind = EV_DOWN });
++    assert(!ui_linux_glides(&g_s));
++    ui_linux_glide_still(&g_s, true);
++    for (int i = 0; i < 12; i++) ui_linux_glide_fingers(&g_s, 0.0, 10.0, t += 10000000uLL, 0u);
++    ui_linux_glide_lift(&g_s, t);
++    assert(!ui_linux_glides(&g_s));
++}
++
++static void notches(void) {
++    fresh();
++    ui_linux_glide_notch(&g_s, 0.0, -1.0, 0u);
++    // The turn itself is one small step that says which way.
++    assert(pushed(false, NULL) == -1.0 / 16.0);
++    uint64_t now = g_s.glide.last_ns;
++    double far = 0.0, last = 0.0;
++    for (int i = 0; i < 10; i++) { ui_linux_glide_step(&g_s, now += 8000000uLL); last = pushed(true, NULL); far += last; }
++    assert(far < -10.0 && far > -60.0);
++    // A second one on the way goes on from there at that speed, and both arrive whole.
++    // (The steps above ran ahead of the clock a notch is told by.)
++    g_s.glide.y.t0 -= now - mono_ns();
++    ui_linux_glide_notch(&g_s, 0.0, -1.0, 0u);
++    (void)pushed(false, NULL);
++    ui_linux_glide_step(&g_s, now = g_s.glide.last_ns + 8000000uLL);
++    double next = pushed(true, NULL);
++    assert(next < last * 0.5);
++    far += next;
++    for (int i = 0; i < 60; i++) { ui_linux_glide_step(&g_s, now += 8000000uLL); far += pushed(true, NULL); }
++    assert(!ui_linux_glides(&g_s) && fabs(far + 240.0) < 0.2);
++}
++
++static void files(void) {
++    fresh();
++    ui_linux_files_over(&g_s, 10.0, 20.0);
++    ui_linux_files_over(&g_s, 11.0, 20.0);
++    const char list[] = "# from a file manager\r\nfile:///home/a%20b/%C3%A9.txt\r\nhttps://example.com/x\r\nfile://localhost/etc/hosts\r\nfile://elsewhere/etc/hosts\r\nfile:///bad%00\r\n";
++    ui_linux_files_drop(&g_s, list, sizeof(list) - 1u);
++    uint32_t held = 0u, dropped = 0u, gone = 0u;
++    char path[2][UI_IME_BUF_CAP];
++    while (g_s.head != g_s.tail) {
++        HostEvent ev = g_s.inbox[g_s.head % INBOX_CAP];
++        g_s.head = (g_s.head + 1u) % INBOX_CAP;
++        if (ev.kind != UI_EV_FILES) continue;
++        if (ev.mods == 1u) held++;
++        if (ev.mods == 0u) gone++;
++        if (ev.mods == 2u) {
++            assert(ev.a == 176 && ev.b == 320 && dropped < 2u);
++            path[dropped][ui_ime_commit_queue_pop(&g_s.ime_commits, (uint8_t *)path[dropped], UI_IME_BUF_CAP - 1u)] = '\0';
++            dropped++;
++        }
++    }
++    assert(held == 1u && gone == 1u && dropped == 2u);
++    assert(strcmp(path[0], "/home/a b/\xC3\xA9.txt") == 0 && strcmp(path[1], "/etc/hosts") == 0);
++    // More than the queue holds come as there is room.
++    char *many = malloc(64u * 40u);
++    size_t n = 0u;
++    for (int i = 0; i < 40; i++) n += (size_t)sprintf(many + n, "file:///tmp/f%d\n", i);
++    ui_linux_files_drop(&g_s, many, n);
++    uint32_t got = 0u;
++    for (int turn = 0; turn < 40; turn++) {
++        uint8_t out[UI_IME_BUF_CAP];
++        while (ui_ime_commit_queue_pop(&g_s.ime_commits, out, sizeof(out)) > 0u) {
++            char want[32];
++            sprintf(want, "/tmp/f%u", got++);
++            assert(strcmp((const char *)out, want) == 0);
++        }
++        ui_linux_files_feed(&g_s);
++    }
++    assert(got == 40u && g_s.drop_n == 0u);
++    free(many);
++}
++
++static void dead_keys(void) {
++    fresh();
++    setenv("LC_ALL", "en_US.UTF-8", 1);
++    g_s.xkb_ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
++    assert(!ui_linux_compose(&g_s, XKB_KEY_e));
++    assert(ui_linux_compose(&g_s, XKB_KEY_dead_acute) && ui_linux_compose(&g_s, XKB_KEY_e));
++    uint8_t out[UI_IME_BUF_CAP];
++    size_t n = ui_ime_commit_queue_pop(&g_s.ime_commits, out, sizeof(out));
++    assert(n == 2u && memcmp(out, "\xC3\xA9", 2) == 0);
++    ui_linux_compose_close(&g_s);
++    xkb_context_unref(g_s.xkb_ctx);
++}
++
++int main(void) {
++    coast_and_stop();
++    notches();
++    files();
++    dead_keys();
++    puts("hand_linux_test: ok");
++    return 0;
++}
+diff --git a/pkg/ui/linux/ime_linux.c b/pkg/ui/linux/ime_linux.c
+new file mode 100644
+index 0000000..2b0fa40
+--- /dev/null
++++ b/pkg/ui/linux/ime_linux.c
+@@ -0,0 +1,267 @@
++// Input methods where the window system brings none, and dead keys everywhere.
++//
++// On Wayland the compositor speaks for the input method (zwp_text_input_v3, wayland_linux.c). On X11 this
++// asks it itself, over D-Bus: org.freedesktop.portal.IBus, which IBus and Fcitx 5 both answer. Every key goes
++// to it first while text is being written; what it does not want comes back and is typed as ever. Its text
++// arrives as the same UI_EV_PREEDIT and UI_EV_COMMIT the other hosts send.
++#include "shell_linux.h"
++#include <stdarg.h>
++
++#if UI_LINUX_HAS_SHELL
++
++// ---- dead keys and the Compose key ----
++
++// Whether 'sym' was part of a sequence: its text goes out once that is whole.
++UI_LINUX_INTERNAL bool ui_linux_compose(LinuxShell *s, xkb_keysym_t sym) {
++    if (!s->compose_tried) {
++        s->compose_tried = true;
++        const char *lang = getenv("LC_ALL");
++        if (!lang || !lang[0]) lang = getenv("LC_CTYPE");
++        if (!lang || !lang[0]) lang = getenv("LANG");
++        if (!lang || !lang[0]) lang = "C";
++        struct xkb_compose_table *table = s->xkb_ctx ? xkb_compose_table_new_from_locale(s->xkb_ctx, lang, XKB_COMPOSE_COMPILE_NO_FLAGS) : NULL;
++        s->compose = table ? xkb_compose_state_new(table, XKB_COMPOSE_STATE_NO_FLAGS) : NULL;
++        xkb_compose_table_unref(table);
++    }
++    if (!s->compose || xkb_compose_state_feed(s->compose, sym) != XKB_COMPOSE_FEED_ACCEPTED) return false;
++    switch (xkb_compose_state_get_status(s->compose)) {
++        case XKB_COMPOSE_COMPOSING: return true;
++        case XKB_COMPOSE_CANCELLED: xkb_compose_state_reset(s->compose); return true;
++        case XKB_COMPOSE_COMPOSED: {
++            char text[64];
++            int n = xkb_compose_state_get_utf8(s->compose, text, sizeof(text));
++            xkb_compose_state_reset(s->compose);
++            if (n > 0 && (size_t)n < sizeof(text)) ui_linux_ime_commit(s, text, (uint32_t)n, false);
++            return true;
++        }
++        default: return false;
++    }
++}
++
++UI_LINUX_INTERNAL void ui_linux_compose_close(LinuxShell *s) {
++    xkb_compose_state_unref(s->compose);
++    s->compose = NULL;
++    s->compose_tried = false;
++}
++
++UI_LINUX_INTERNAL void ui_linux_ime_commit(LinuxShell *s, const char *text, uint32_t len, bool composed) {
++    pthread_mutex_lock(&s->mu);
++    ui_linux_ime_queue_commit_locked(s, (const uint8_t *)text, len, composed, mono_ns());
++    pthread_mutex_unlock(&s->mu);
++}
++
++// 'at' is the caret in the preedit, in bytes; an empty text ends it.
++UI_LINUX_INTERNAL void ui_linux_ime_preedit(LinuxShell *s, const char *text, uint32_t at) {
++    size_t len = ui_utf8_clamp((const uint8_t *)text, strlen(text), UI_IME_BUF_CAP - 1u);
++    pthread_mutex_lock(&s->mu);
++    if (len > 0u || s->ime_preedit_len > 0u) {
++        memcpy(s->ime_preedit, text, len);
++        s->ime_preedit[len] = '\0';
++        s->ime_preedit_len = (uint32_t)len;
++        int32_t caret = (int32_t)ui_utf8_clamp((const uint8_t *)text, len, at);
++        (void)ui_linux_push_locked(s, (HostEvent){ .kind = UI_EV_PREEDIT, .mods = (uint32_t)len, .a = caret, .b = caret, .t_ns = mono_ns() });
++    }
++    pthread_mutex_unlock(&s->mu);
++}
++
++// ---- IBus and Fcitx over D-Bus ----
++
++#if UI_LINUX_HAS_ATSPI
++#define IBUS_NAME    "org.freedesktop.portal.IBus"
++#define IBUS_PATH    "/org/freedesktop/IBus"
++#define IBUS_PORTAL  "org.freedesktop.IBus.Portal"
++#define IBUS_CONTEXT "org.freedesktop.IBus.InputContext"
++#define IBUS_RELEASE (1u << 30)
++// It shows the text being composed itself (1) and hears about focus (8).
++#define IBUS_CAPS    9u
++// One that is stuck does not hold the keyboard: the key is typed as it is.
++#define IBUS_WAIT_MS 250
++
++static void ibus_say(LinuxShell *s, const char *method, int first, ...) {
++    DBusMessage *m = dbus_message_new_method_call(IBUS_NAME, s->ibus_path, IBUS_CONTEXT, method);
++    if (!m) return;
++    va_list args;
++    va_start(args, first);
++    if (first != DBUS_TYPE_INVALID) dbus_message_append_args_valist(m, first, args);
++    va_end(args);
++    dbus_message_set_no_reply(m, TRUE);
++    dbus_connection_send(s->ibus, m, NULL);
++    dbus_connection_flush(s->ibus);
++    dbus_message_unref(m);
++}
++
++static void ibus_drop(LinuxShell *s) {
++    if (!s->ibus) return;
++    dbus_connection_close(s->ibus);
++    dbus_connection_unref(s->ibus);
++    s->ibus = NULL;
++    s->ibus_path[0] = '\0';
++    s->ibus_focused = false;
++    ui_linux_ime_preedit(s, "", 0u);
++}
++
++// Whether this session has an input method at all: nothing is started for one that has none.
++static bool ibus_wanted(DBusConnection *bus) {
++    const char *vars[3] = { "XMODIFIERS", "GTK_IM_MODULE", "QT_IM_MODULE" };
++    for (int i = 0; i < 3; i++) {
++        const char *v = getenv(vars[i]);
++        if (v && (strstr(v, "ibus") || strstr(v, "fcitx"))) return true;
++    }
++    return dbus_bus_name_has_owner(bus, IBUS_NAME, NULL) || dbus_bus_name_has_owner(bus, "org.freedesktop.IBus", NULL);
++}
++
++static bool ibus_open(LinuxShell *s) {
++    if (s->ibus) return true;
++    // One that is not there is not looked for at every letter.
++    uint64_t now = mono_ns();
++    if (s->ibus_tried_ns != 0uLL && now - s->ibus_tried_ns < 10000000000uLL) return false;
++    s->ibus_tried_ns = now;
++    DBusConnection *bus = dbus_bus_get_private(DBUS_BUS_SESSION, NULL);
++    if (!bus) return false;
++    dbus_connection_set_exit_on_disconnect(bus, FALSE);
++    DBusMessage *ask = NULL, *reply = NULL;
++    const char *who = s->title, *path = NULL;
++    if (ibus_wanted(bus) && (ask = dbus_message_new_method_call(IBUS_NAME, IBUS_PATH, IBUS_PORTAL, "CreateInputContext"))
++        && dbus_message_append_args(ask, DBUS_TYPE_STRING, &who, DBUS_TYPE_INVALID)) {
++        reply = dbus_connection_send_with_reply_and_block(bus, ask, 1000, NULL);
++    }
++    if (reply && dbus_message_get_args(reply, NULL, DBUS_TYPE_OBJECT_PATH, &path, DBUS_TYPE_INVALID) && strlen(path) < sizeof(s->ibus_path)) {
++        snprintf(s->ibus_path, sizeof(s->ibus_path), "%s", path);
++        s->ibus = bus;
++        char match[256];
++        snprintf(match, sizeof(match), "type='signal',interface='" IBUS_CONTEXT "',path='%s'", s->ibus_path);
++        dbus_bus_add_match(bus, match, NULL);
++        uint32_t caps = IBUS_CAPS;
++        ibus_say(s, "SetCapabilities", DBUS_TYPE_UINT32, &caps, DBUS_TYPE_INVALID);
++    }
++    if (ask) dbus_message_unref(ask);
++    if (reply) dbus_message_unref(reply);
++    if (s->ibus) return true;
++    dbus_connection_close(bus);
++    dbus_connection_unref(bus);
++    return false;
++}
++
++// The text of an IBusText, (s a{sv} s v) in a variant.
++static const char *ibus_text(DBusMessageIter *it) {
++    DBusMessageIter v, st;
++    if (dbus_message_iter_get_arg_type(it) != DBUS_TYPE_VARIANT) return NULL;
++    dbus_message_iter_recurse(it, &v);
++    if (dbus_message_iter_get_arg_type(&v) != DBUS_TYPE_STRUCT) return NULL;
++    dbus_message_iter_recurse(&v, &st);
++    if (dbus_message_iter_get_arg_type(&st) != DBUS_TYPE_STRING || !dbus_message_iter_next(&st) || !dbus_message_iter_next(&st)) return NULL;
++    if (dbus_message_iter_get_arg_type(&st) != DBUS_TYPE_STRING) return NULL;
++    const char *text = NULL;
++    dbus_message_iter_get_basic(&st, &text);
++    return text;
++}
++
++static void ibus_heard(LinuxShell *s, DBusMessage *m) {
++    if (dbus_message_is_signal(m, DBUS_INTERFACE_LOCAL, "Disconnected")) { s->ibus_gone = true; return; }
++    if (dbus_message_get_type(m) != DBUS_MESSAGE_TYPE_SIGNAL || !dbus_message_has_interface(m, IBUS_CONTEXT)) return;
++    const char *what = dbus_message_get_member(m);
++    DBusMessageIter it;
++    bool args = dbus_message_iter_init(m, &it);
++    if (!what) return;
++    if (strcmp(what, "CommitText") == 0 && args) {
++        const char *text = ibus_text(&it);
++        if (!text || !text[0]) return;
++        bool composed = s->ime_preedit_len > 0u;
++        ui_linux_ime_commit(s, text, (uint32_t)strlen(text), composed);
++        ui_linux_ime_preedit(s, "", 0u);
++    } else if (strncmp(what, "UpdatePreeditText", 17) == 0 && args) {
++        const char *text = ibus_text(&it);
++        uint32_t chars = 0u;
++        dbus_bool_t shown = TRUE;
++        if (dbus_message_iter_next(&it) && dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_UINT32) dbus_message_iter_get_basic(&it, &chars);
++        if (dbus_message_iter_next(&it) && dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_BOOLEAN) dbus_message_iter_get_basic(&it, &shown);
++        if (!text || !shown) text = "";
++        // It counts in characters.
++        uint32_t at = 0u;
++        for (; text[at] && chars > 0u; chars--) { at++; while (((unsigned char)text[at] & 0xC0u) == 0x80u) at++; }
++        ui_linux_ime_preedit(s, text, at);
++    } else if (strcmp(what, "HidePreeditText") == 0) {
++        ui_linux_ime_preedit(s, "", 0u);
++    } else if (strcmp(what, "ForwardKeyEvent") == 0 && args) {
++        uint32_t sym = 0u, code = 0u, state = 0u;
++        if (dbus_message_get_args(m, NULL, DBUS_TYPE_UINT32, &sym, DBUS_TYPE_UINT32, &code, DBUS_TYPE_UINT32, &state, DBUS_TYPE_INVALID)
++            && (state & IBUS_RELEASE) == 0u) key_down_sym_repeat(s, sym, xkb_keysym_to_utf32(sym), false);
++    }
++}
++
++UI_LINUX_INTERNAL void ui_linux_ime_pump(LinuxShell *s) {
++    if (!s->ibus) return;
++    dbus_connection_read_write(s->ibus, 0);
++    DBusMessage *m;
++    while (s->ibus && (m = dbus_connection_pop_message(s->ibus)) != NULL) {
++        ibus_heard(s, m);
++        dbus_message_unref(m);
++    }
++    if (s->ibus_gone) { s->ibus_gone = false; ibus_drop(s); }
++}
++
++UI_LINUX_INTERNAL int ui_linux_ime_fd(const LinuxShell *s) {
++    int fd = -1;
++    return s->ibus && dbus_connection_get_unix_fd(s->ibus, &fd) ? fd : -1;
++}
++
++// Offers a key to the input method; true when it took it. 'code' is the kernel's, 'state' X's.
++UI_LINUX_INTERNAL bool ui_linux_ime_key(LinuxShell *s, uint32_t sym, uint32_t code, uint32_t state, bool released) {
++    if (!s->ime_on || !s->focused || !ibus_open(s)) return false;
++    if (!s->ibus_focused) { ibus_say(s, "FocusIn", DBUS_TYPE_INVALID); s->ibus_focused = true; }
++    if (released) state |= IBUS_RELEASE;
++    DBusMessage *m = dbus_message_new_method_call(IBUS_NAME, s->ibus_path, IBUS_CONTEXT, "ProcessKeyEvent");
++    if (!m) return false;
++    dbus_message_append_args(m, DBUS_TYPE_UINT32, &sym, DBUS_TYPE_UINT32, &code, DBUS_TYPE_UINT32, &state, DBUS_TYPE_INVALID);
++    DBusError err;
++    dbus_error_init(&err);
++    DBusMessage *reply = dbus_connection_send_with_reply_and_block(s->ibus, m, IBUS_WAIT_MS, &err);
++    dbus_message_unref(m);
++    dbus_bool_t took = FALSE;
++    if (reply) {
++        dbus_message_get_args(reply, NULL, DBUS_TYPE_BOOLEAN, &took, DBUS_TYPE_INVALID);
++        dbus_message_unref(reply);
++    }
++    // The daemon went or was restarted: the next key asks for a new context.
++    bool lost = dbus_error_is_set(&err) && !dbus_error_has_name(&err, DBUS_ERROR_NO_REPLY) && !dbus_error_has_name(&err, DBUS_ERROR_TIMEOUT);
++    dbus_error_free(&err);
++    ui_linux_ime_pump(s);
++    if (lost) { ibus_drop(s); s->ibus_tried_ns = 0uLL; }
++    return took == TRUE;
++}
++
++// Where the caret stands, for the list of candidates; inactive when no text is being written.
++UI_LINUX_INTERNAL uint64_t ui_linux_ime_place(LinuxShell *s, UiImeCursor at, int32_t root_x, int32_t root_y) {
++    bool on = at.active != 0u && !s->no_key;
++    if (!on) {
++        if (s->ime_on && s->ibus && s->ibus_focused) { ibus_say(s, "Reset", DBUS_TYPE_INVALID); ibus_say(s, "FocusOut", DBUS_TYPE_INVALID); s->ibus_focused = false; }
++        s->ime_on = false;
++        return 1u;
++    }
++    s->ime_on = true;
++    if (!ibus_open(s)) return 1u;
++    if (!s->ibus_focused && s->focused) { ibus_say(s, "FocusIn", DBUS_TYPE_INVALID); s->ibus_focused = true; }
++    float es = effective_scale(s);
++    int32_t x = root_x + (int32_t)lroundf(at.x * es), y = root_y + (int32_t)lroundf(at.y * es);
++    int32_t w = (int32_t)lroundf(fmaxf(at.w, 1.0f) * es), h = (int32_t)lroundf(fmaxf(at.h, 1.0f) * es);
++    ibus_say(s, "SetCursorLocation", DBUS_TYPE_INT32, &x, DBUS_TYPE_INT32, &y, DBUS_TYPE_INT32, &w, DBUS_TYPE_INT32, &h, DBUS_TYPE_INVALID);
++    return 1u;
++}
++
++UI_LINUX_INTERNAL void ui_linux_ime_focus(LinuxShell *s, bool on) {
++    if (!s->ibus || !s->ime_on || on == s->ibus_focused) return;
++    ibus_say(s, on ? "FocusIn" : "FocusOut", DBUS_TYPE_INVALID);
++    s->ibus_focused = on;
++    if (!on) ui_linux_ime_preedit(s, "", 0u);
++}
++
++UI_LINUX_INTERNAL void ui_linux_ime_close(LinuxShell *s) { ibus_drop(s); }
++#else
++UI_LINUX_INTERNAL void ui_linux_ime_pump(LinuxShell *s) { (void)s; }
++UI_LINUX_INTERNAL int ui_linux_ime_fd(const LinuxShell *s) { (void)s; return -1; }
++UI_LINUX_INTERNAL bool ui_linux_ime_key(LinuxShell *s, uint32_t sym, uint32_t code, uint32_t state, bool released) { (void)s; (void)sym; (void)code; (void)state; (void)released; return false; }
++UI_LINUX_INTERNAL uint64_t ui_linux_ime_place(LinuxShell *s, UiImeCursor at, int32_t root_x, int32_t root_y) { (void)s; (void)at; (void)root_x; (void)root_y; return 0u; }
++UI_LINUX_INTERNAL void ui_linux_ime_focus(LinuxShell *s, bool on) { (void)s; (void)on; }
++UI_LINUX_INTERNAL void ui_linux_ime_close(LinuxShell *s) { (void)s; }
++#endif
++#endif
+diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
+index 509ebe2..c4e29ac 100644
+--- a/pkg/ui/linux/shell_linux.c
++++ b/pkg/ui/linux/shell_linux.c
+@@ -280,6 +280,7 @@ UI_LINUX_INTERNAL void drain_wake(LinuxShell *s) {
+ UI_LINUX_INTERNAL void set_focus(LinuxShell *s, bool on) {
+     if (s->focused == on) return;
+     s->focused = on;
++    if (s->kind == UI_SURFACE_XCB) ui_linux_ime_focus(s, on);
+     push(s, (HostEvent){ .kind = on ? EV_FOCUS : EV_BLUR, .t_ns = mono_ns() });
+ }
+ 
+@@ -409,7 +410,6 @@ UI_LINUX_INTERNAL void ui_linux_wayland_gpu_dims(LinuxShell *s, float es, uint32
+     wayland_gpu_dims(s, es, gw_out, gh_out, es_out);
+ }
+ 
+-#if UI_LINUX_HAS_TEXT_INPUT
+ UI_LINUX_INTERNAL void ui_linux_ime_queue_commit_locked(LinuxShell *s, const uint8_t *bytes, uint32_t len, bool composed, uint64_t ts) {
+     UiImeCommitQueue *q = &s->ime_commits;
+     uint32_t queued = ui_ime_commit_queue_push(q, bytes, len);
+@@ -426,7 +426,6 @@ UI_LINUX_INTERNAL void ui_linux_ime_queue_commit_locked(LinuxShell *s, const uin
+         }
+     }
+ }
+-#endif
+ 
+ UI_LINUX_INTERNAL void set_size(LinuxShell *s, uint32_t w, uint32_t h) {
+     if (w < 1u || h < 1u) return;
+@@ -512,6 +511,7 @@ UI_LINUX_INTERNAL void key_down_sym_repeat(LinuxShell *s, xkb_keysym_t sym, uint
+     uint32_t ev_mods = linux_key_event_mods(mods, is_repeat);
+     uint64_t ts = mono_ns();
+     int32_t named = named_key_code(sym);
++    if (!is_repeat && (mods & (MOD_PRIMARY | MOD_SUPER)) == 0u && ui_linux_compose(s, sym)) return;
+     // The chords the shell owns, as the Mac's menu bar owns Quit and Enter Full Screen, run here
+     // and nowhere else.
+     bool primary = (mods & MOD_PRIMARY) != 0;
+@@ -549,6 +549,7 @@ UI_LINUX_INTERNAL void key_down(LinuxShell *s, uint32_t key) {
+ #ifdef UI_LINUX_SHELL_UNITY
+ #include "glide_linux.c"
+ #include "drop_linux.c"
++#include "ime_linux.c"
+ #include "wayland_linux.c"
+ #include "xinput_linux.c"
+ #include "x11_linux.c"
+@@ -968,6 +969,7 @@ uint64_t blood_linux_poll(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, ui
+     }
+     ui_linux_glide_step(s, now);
+     if (s->drop_n > 0u) ui_linux_files_feed(s);
++    ui_linux_ime_pump(s);
+     if (drive_ticks && now >= s->next_tick_ns) {
+         push(s, (HostEvent){ .kind = EV_TICK, .t_ns = now });
+         s->next_tick_ns = now + TICK_NS;
+@@ -1208,6 +1210,8 @@ static void destroy_shell(LinuxShell *s, bool save_png) {
+     ui_gpu_destroy(s->gpu);
+     teardown_wayland(s);
+     teardown_x11(s);
++    ui_linux_compose_close(s);
++    ui_linux_ime_close(s);
+     if (s->xkb_ctx) xkb_context_unref(s->xkb_ctx);
+     linux_unwatch_all(s);
+     if (s->wake_fds[0] >= 0) close(s->wake_fds[0]);
+@@ -1723,7 +1727,6 @@ uint64_t blood_ui_a11y_announce(uint64_t host, const uint8_t *text, uint64_t tex
+ uint64_t blood_ui_set_ime_cursor(uint64_t host, const UiImeCursor *cursor, uint64_t count) {
+     BORROW_SHELL(s, host);
+     if (!s || s->dead || !cursor || count == 0u) return 0u;
+-#if UI_LINUX_HAS_TEXT_INPUT
+     UiImeCursor next = cursor[0];
+     if (next.active == 0u) {
+         pthread_mutex_lock(&s->mu);
+@@ -1731,15 +1734,17 @@ uint64_t blood_ui_set_ime_cursor(uint64_t host, const UiImeCursor *cursor, uint6
+         s->ime_preedit[0] = '\0';
+         pthread_mutex_unlock(&s->mu);
+     }
++    if (s->kind == UI_SURFACE_XCB) {
++        int32_t x = 0, y = 0;
++        if (next.active != 0u) x11_root_place(s, &x, &y);
++        return ui_linux_ime_place(s, next, x, y);
++    }
++#if UI_LINUX_HAS_TEXT_INPUT
+     if (s->kind == UI_SURFACE_WAYLAND) return wayland_sync_ime_cursor(s, next);
+-    return 0u;
+ #endif
+-#if !UI_LINUX_HAS_TEXT_INPUT
+     return 0u;
+-#endif
+ }
+ uint64_t blood_ui_ime_preedit(uint64_t host, uint8_t *out, uint64_t out_cap) {
+-#if UI_LINUX_HAS_TEXT_INPUT
+     BORROW_SHELL(s, host);
+     if (!s || s->dead || !out || out_cap == 0u) return 0u;
+     size_t cap = out_cap > (uint64_t)UI_IME_BUF_CAP ? (size_t)UI_IME_BUF_CAP : (size_t)out_cap;
+@@ -1752,11 +1757,6 @@ uint64_t blood_ui_ime_preedit(uint64_t host, uint8_t *out, uint64_t out_cap) {
+     }
+     pthread_mutex_unlock(&s->mu);
+     return n;
+-#endif
+-#if !UI_LINUX_HAS_TEXT_INPUT
+-    (void)host; (void)out; (void)out_cap;
+-    return 0u;
+-#endif
+ }
+ // The queue holds dropped files' paths too, so it is there without an input method.
+ uint64_t blood_ui_ime_commit(uint64_t host, uint8_t *out, uint64_t out_cap) {
+diff --git a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
+index 7f5b5be..ce09146 100644
+--- a/pkg/ui/linux/shell_linux.h
++++ b/pkg/ui/linux/shell_linux.h
+@@ -14,6 +14,10 @@
+ #if UI_LINUX_HAS_TEXT_INPUT
+ #include "third_party/text-input-unstable-v3-client-protocol.h"
+ #endif
++#if UI_LINUX_HAS_ATSPI
++#include <dbus/dbus.h>
++#endif
++#include <xkbcommon/xkbcommon-compose.h>
+ #include "../ui_host_table.h"
+ #include "../ui_shell_core.h"
+ #include <errno.h>
+@@ -200,6 +204,9 @@ typedef struct LinuxShell {
+     int32_t                           ti_preedit_pend_end;
+     char                              ti_commit_pend[UI_IME_BUF_CAP];
+     uint32_t                          ti_commit_pend_len;
++    // The surface has the input method's attention, a text wants it, and it was told so.
++    bool                              ti_here, ti_want, ti_on;
++    UiImeCursor                       ti_at;
+ #endif
+     struct wl_callback   *frame_cb;
+     bool                  frame_skipped;
+@@ -289,6 +296,17 @@ typedef struct LinuxShell {
+     uint32_t     ime_preedit_len;
+     UiImeCommitQueue ime_commits;
+ 
++    // Input methods on X11, and dead keys (ime_linux.c).
++    bool         ime_on;               // text is being written
++#if UI_LINUX_HAS_ATSPI
++    DBusConnection *ibus;
++    char         ibus_path[256];
++    bool         ibus_focused, ibus_gone;
++    uint64_t     ibus_tried_ns;
++#endif
++    struct xkb_compose_state *compose;
++    bool         compose_tried;
++
+     // Files of another program over the window, and those let go that are not told yet (drop_linux.c).
+     bool         drop_held;
+     double       drop_x, drop_y;
+@@ -348,9 +366,7 @@ UI_LINUX_INTERNAL uint32_t xkb_mods(struct xkb_state *st);
+ UI_LINUX_INTERNAL void     key_down(LinuxShell *s, uint32_t key);
+ UI_LINUX_INTERNAL void     key_down_sym_repeat(LinuxShell *s, xkb_keysym_t sym, uint32_t text_ch, bool is_repeat);
+ UI_LINUX_INTERNAL void     key_down_repeat(LinuxShell *s, uint32_t key, bool is_repeat);
+-#if UI_LINUX_HAS_TEXT_INPUT
+ UI_LINUX_INTERNAL void     ui_linux_ime_queue_commit_locked(LinuxShell *s, const uint8_t *bytes, uint32_t len, bool composed, uint64_t ts);
+-#endif
+ 
+ // Scrolling after the hand, and pinches (glide_linux.c).
+ UI_LINUX_INTERNAL bool     ui_linux_glides(const LinuxShell *s);
+@@ -364,6 +380,18 @@ UI_LINUX_INTERNAL void     ui_linux_glide_step(LinuxShell *s, uint64_t now);
+ UI_LINUX_INTERNAL void     ui_linux_glide_still(LinuxShell *s, bool still);
+ UI_LINUX_INTERNAL void     ui_linux_pinch(LinuxShell *s, double by, uint32_t mods);
+ 
++// Input methods on X11, and dead keys (ime_linux.c).
++UI_LINUX_INTERNAL bool     ui_linux_compose(LinuxShell *s, xkb_keysym_t sym);
++UI_LINUX_INTERNAL void     ui_linux_compose_close(LinuxShell *s);
++UI_LINUX_INTERNAL void     ui_linux_ime_commit(LinuxShell *s, const char *text, uint32_t len, bool composed);
++UI_LINUX_INTERNAL void     ui_linux_ime_preedit(LinuxShell *s, const char *text, uint32_t at);
++UI_LINUX_INTERNAL void     ui_linux_ime_pump(LinuxShell *s);
++UI_LINUX_INTERNAL int      ui_linux_ime_fd(const LinuxShell *s);
++UI_LINUX_INTERNAL bool     ui_linux_ime_key(LinuxShell *s, uint32_t sym, uint32_t code, uint32_t state, bool released);
++UI_LINUX_INTERNAL uint64_t ui_linux_ime_place(LinuxShell *s, UiImeCursor at, int32_t root_x, int32_t root_y);
++UI_LINUX_INTERNAL void     ui_linux_ime_focus(LinuxShell *s, bool on);
++UI_LINUX_INTERNAL void     ui_linux_ime_close(LinuxShell *s);
++
+ // Files dragged onto the window (drop_linux.c).
+ #define UI_DROP_MOST 512u
+ #define UI_DROP_LIST_MAX (1u << 20)
+@@ -402,6 +430,7 @@ UI_LINUX_INTERNAL void     xi_event(LinuxShell *s, const xcb_ge_generic_event_t
+ UI_LINUX_INTERNAL void     configure_x11_window_size(LinuxShell *s);
+ UI_LINUX_INTERNAL void     sync_x11_min_size(LinuxShell *s);
+ UI_LINUX_INTERNAL bool     open_x11(LinuxShell *s);
++UI_LINUX_INTERNAL void     x11_root_place(LinuxShell *s, int32_t *x, int32_t *y);
+ UI_LINUX_INTERNAL void     teardown_x11(LinuxShell *s);
+ UI_LINUX_INTERNAL void     pump_x11(LinuxShell *s);
+ UI_LINUX_INTERNAL void     x11_wait(LinuxShell *s, int timeout);
+diff --git a/pkg/ui/linux/third_party/text-input-unstable-v3-client-protocol.h b/pkg/ui/linux/third_party/text-input-unstable-v3-client-protocol.h
+new file mode 100644
+index 0000000..bbdd458
+--- /dev/null
++++ b/pkg/ui/linux/third_party/text-input-unstable-v3-client-protocol.h
+@@ -0,0 +1,838 @@
++/* Generated by wayland-scanner 1.26.0 */
++
++#ifndef TEXT_INPUT_UNSTABLE_V3_CLIENT_PROTOCOL_H
++#define TEXT_INPUT_UNSTABLE_V3_CLIENT_PROTOCOL_H
++
++#include <stdint.h>
++#include <stddef.h>
++#include "wayland-client.h"
++
++#ifdef  __cplusplus
++extern "C" {
++#endif
++
++/**
++ * @page page_text_input_unstable_v3 The text_input_unstable_v3 protocol
++ * Protocol for composing text
++ *
++ * @section page_desc_text_input_unstable_v3 Description
++ *
++ * This protocol allows compositors to act as input methods and to send text
++ * to applications. A text input object is used to manage state of what are
++ * typically text entry fields in the application.
++ *
++ * This document adheres to the RFC 2119 when using words like "must",
++ * "should", "may", etc.
++ *
++ * Warning! The protocol described in this file is experimental and
++ * backward incompatible changes may be made. Backward compatible changes
++ * may be added together with the corresponding interface version bump.
++ * Backward incompatible changes are done by bumping the version number in
++ * the protocol and interface names and resetting the interface version.
++ * Once the protocol is to be declared stable, the 'z' prefix and the
++ * version number in the protocol and interface names are removed and the
++ * interface version number is reset.
++ *
++ * @section page_ifaces_text_input_unstable_v3 Interfaces
++ * - @subpage page_iface_zwp_text_input_v3 - text input
++ * - @subpage page_iface_zwp_text_input_manager_v3 - text input manager
++ * @section page_copyright_text_input_unstable_v3 Copyright
++ * <pre>
++ *
++ * Copyright © 2012, 2013 Intel Corporation
++ * Copyright © 2015, 2016 Jan Arne Petersen
++ * Copyright © 2017, 2018 Red Hat, Inc.
++ * Copyright © 2018       Purism SPC
++ *
++ * Permission to use, copy, modify, distribute, and sell this
++ * software and its documentation for any purpose is hereby granted
++ * without fee, provided that the above copyright notice appear in
++ * all copies and that both that copyright notice and this permission
++ * notice appear in supporting documentation, and that the name of
++ * the copyright holders not be used in advertising or publicity
++ * pertaining to distribution of the software without specific,
++ * written prior permission.  The copyright holders make no
++ * representations about the suitability of this software for any
++ * purpose.  It is provided "as is" without express or implied
++ * warranty.
++ *
++ * THE COPYRIGHT HOLDERS DISCLAIM ALL WARRANTIES WITH REGARD TO THIS
++ * SOFTWARE, INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
++ * FITNESS, IN NO EVENT SHALL THE COPYRIGHT HOLDERS BE LIABLE FOR ANY
++ * SPECIAL, INDIRECT OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
++ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN
++ * AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
++ * ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
++ * THIS SOFTWARE.
++ * </pre>
++ */
++struct wl_seat;
++struct wl_surface;
++struct zwp_text_input_manager_v3;
++struct zwp_text_input_v3;
++
++#ifndef ZWP_TEXT_INPUT_V3_INTERFACE
++#define ZWP_TEXT_INPUT_V3_INTERFACE
++/**
++ * @page page_iface_zwp_text_input_v3 zwp_text_input_v3
++ * @section page_iface_zwp_text_input_v3_desc Description
++ *
++ * The zwp_text_input_v3 interface represents text input and input methods
++ * associated with a seat. It provides enter/leave events to follow the
++ * text input focus for a seat.
++ *
++ * Requests are used to enable/disable the text-input object and set
++ * state information like surrounding and selected text or the content type.
++ * The information about the entered text is sent to the text-input object
++ * via the preedit_string and commit_string events.
++ *
++ * Text is valid UTF-8 encoded, indices and lengths are in bytes. Indices
++ * must not point to middle bytes inside a code point: they must either
++ * point to the first byte of a code point or to the end of the buffer.
++ * Lengths must be measured between two valid indices.
++ *
++ * Focus moving throughout surfaces will result in the emission of
++ * zwp_text_input_v3.enter and zwp_text_input_v3.leave events. The focused
++ * surface must commit zwp_text_input_v3.enable and
++ * zwp_text_input_v3.disable requests as the keyboard focus moves across
++ * editable and non-editable elements of the UI. Those two requests are not
++ * expected to be paired with each other, the compositor must be able to
++ * handle consecutive series of the same request.
++ *
++ * State is sent by the state requests (set_surrounding_text,
++ * set_content_type and set_cursor_rectangle) and a commit request. After an
++ * enter event or disable request all state information is invalidated and
++ * needs to be resent by the client.
++ * @section page_iface_zwp_text_input_v3_api API
++ * See @ref iface_zwp_text_input_v3.
++ */
++/**
++ * @defgroup iface_zwp_text_input_v3 The zwp_text_input_v3 interface
++ *
++ * The zwp_text_input_v3 interface represents text input and input methods
++ * associated with a seat. It provides enter/leave events to follow the
++ * text input focus for a seat.
++ *
++ * Requests are used to enable/disable the text-input object and set
++ * state information like surrounding and selected text or the content type.
++ * The information about the entered text is sent to the text-input object
++ * via the preedit_string and commit_string events.
++ *
++ * Text is valid UTF-8 encoded, indices and lengths are in bytes. Indices
++ * must not point to middle bytes inside a code point: they must either
++ * point to the first byte of a code point or to the end of the buffer.
++ * Lengths must be measured between two valid indices.
++ *
++ * Focus moving throughout surfaces will result in the emission of
++ * zwp_text_input_v3.enter and zwp_text_input_v3.leave events. The focused
++ * surface must commit zwp_text_input_v3.enable and
++ * zwp_text_input_v3.disable requests as the keyboard focus moves across
++ * editable and non-editable elements of the UI. Those two requests are not
++ * expected to be paired with each other, the compositor must be able to
++ * handle consecutive series of the same request.
++ *
++ * State is sent by the state requests (set_surrounding_text,
++ * set_content_type and set_cursor_rectangle) and a commit request. After an
++ * enter event or disable request all state information is invalidated and
++ * needs to be resent by the client.
++ */
++extern const struct wl_interface zwp_text_input_v3_interface;
++#endif
++#ifndef ZWP_TEXT_INPUT_MANAGER_V3_INTERFACE
++#define ZWP_TEXT_INPUT_MANAGER_V3_INTERFACE
++/**
++ * @page page_iface_zwp_text_input_manager_v3 zwp_text_input_manager_v3
++ * @section page_iface_zwp_text_input_manager_v3_desc Description
++ *
++ * A factory for text-input objects. This object is a global singleton.
++ * @section page_iface_zwp_text_input_manager_v3_api API
++ * See @ref iface_zwp_text_input_manager_v3.
++ */
++/**
++ * @defgroup iface_zwp_text_input_manager_v3 The zwp_text_input_manager_v3 interface
++ *
++ * A factory for text-input objects. This object is a global singleton.
++ */
++extern const struct wl_interface zwp_text_input_manager_v3_interface;
++#endif
++
++#ifndef ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_ENUM
++#define ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_ENUM
++/**
++ * @ingroup iface_zwp_text_input_v3
++ * text change reason
++ *
++ * Reason for the change of surrounding text or cursor posision.
++ */
++enum zwp_text_input_v3_change_cause {
++	/**
++	 * input method caused the change
++	 */
++	ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_INPUT_METHOD = 0,
++	/**
++	 * something else than the input method caused the change
++	 */
++	ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_OTHER = 1,
++};
++#endif /* ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_ENUM */
++
++#ifndef ZWP_TEXT_INPUT_V3_CONTENT_HINT_ENUM
++#define ZWP_TEXT_INPUT_V3_CONTENT_HINT_ENUM
++/**
++ * @ingroup iface_zwp_text_input_v3
++ * content hint
++ *
++ * Content hint is a bitmask to allow to modify the behavior of the text
++ * input.
++ */
++enum zwp_text_input_v3_content_hint {
++	/**
++	 * no special behavior
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_HINT_NONE = 0x0,
++	/**
++	 * suggest word completions
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_HINT_COMPLETION = 0x1,
++	/**
++	 * suggest word corrections
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_HINT_SPELLCHECK = 0x2,
++	/**
++	 * switch to uppercase letters at the start of a sentence
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_HINT_AUTO_CAPITALIZATION = 0x4,
++	/**
++	 * prefer lowercase letters
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_HINT_LOWERCASE = 0x8,
++	/**
++	 * prefer uppercase letters
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_HINT_UPPERCASE = 0x10,
++	/**
++	 * prefer casing for titles and headings (can be language dependent)
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_HINT_TITLECASE = 0x20,
++	/**
++	 * characters should be hidden
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_HINT_HIDDEN_TEXT = 0x40,
++	/**
++	 * typed text should not be stored
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_HINT_SENSITIVE_DATA = 0x80,
++	/**
++	 * just Latin characters should be entered
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_HINT_LATIN = 0x100,
++	/**
++	 * the text input is multiline
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_HINT_MULTILINE = 0x200,
++};
++#endif /* ZWP_TEXT_INPUT_V3_CONTENT_HINT_ENUM */
++
++#ifndef ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_ENUM
++#define ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_ENUM
++/**
++ * @ingroup iface_zwp_text_input_v3
++ * content purpose
++ *
++ * The content purpose allows to specify the primary purpose of a text
++ * input.
++ *
++ * This allows an input method to show special purpose input panels with
++ * extra characters or to disallow some characters.
++ */
++enum zwp_text_input_v3_content_purpose {
++	/**
++	 * default input, allowing all characters
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_NORMAL = 0,
++	/**
++	 * allow only alphabetic characters
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_ALPHA = 1,
++	/**
++	 * allow only digits
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_DIGITS = 2,
++	/**
++	 * input a number (including decimal separator and sign)
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_NUMBER = 3,
++	/**
++	 * input a phone number
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_PHONE = 4,
++	/**
++	 * input an URL
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_URL = 5,
++	/**
++	 * input an email address
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_EMAIL = 6,
++	/**
++	 * input a name of a person
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_NAME = 7,
++	/**
++	 * input a password (combine with sensitive_data hint)
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_PASSWORD = 8,
++	/**
++	 * input is a numeric password (combine with sensitive_data hint)
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_PIN = 9,
++	/**
++	 * input a date
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_DATE = 10,
++	/**
++	 * input a time
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_TIME = 11,
++	/**
++	 * input a date and time
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_DATETIME = 12,
++	/**
++	 * input for a terminal
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_TERMINAL = 13,
++};
++#endif /* ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_ENUM */
++
++/**
++ * @ingroup iface_zwp_text_input_v3
++ * @struct zwp_text_input_v3_listener
++ */
++struct zwp_text_input_v3_listener {
++	/**
++	 * enter event
++	 *
++	 * Notification that this seat's text-input focus is on a certain
++	 * surface.
++	 *
++	 * If client has created multiple text input objects, compositor
++	 * must send this event to all of them.
++	 *
++	 * When the seat has the keyboard capability the text-input focus
++	 * follows the keyboard focus. This event sets the current surface
++	 * for the text-input object.
++	 */
++	void (*enter)(void *data,
++		      struct zwp_text_input_v3 *zwp_text_input_v3,
++		      struct wl_surface *surface);
++	/**
++	 * leave event
++	 *
++	 * Notification that this seat's text-input focus is no longer on
++	 * a certain surface. The client should reset any preedit string
++	 * previously set.
++	 *
++	 * The leave notification clears the current surface. It is sent
++	 * before the enter notification for the new focus. After leave
++	 * event, compositor must ignore requests from any text input
++	 * instances until next enter event.
++	 *
++	 * When the seat has the keyboard capability the text-input focus
++	 * follows the keyboard focus.
++	 */
++	void (*leave)(void *data,
++		      struct zwp_text_input_v3 *zwp_text_input_v3,
++		      struct wl_surface *surface);
++	/**
++	 * pre-edit
++	 *
++	 * Notify when a new composing text (pre-edit) should be set at
++	 * the current cursor position. Any previously set composing text
++	 * must be removed. Any previously existing selected text must be
++	 * removed.
++	 *
++	 * The argument text contains the pre-edit string buffer.
++	 *
++	 * The parameters cursor_begin and cursor_end are counted in bytes
++	 * relative to the beginning of the submitted text buffer. Cursor
++	 * should be hidden when both are equal to -1.
++	 *
++	 * They could be represented by the client as a line if both values
++	 * are the same, or as a text highlight otherwise.
++	 *
++	 * Values set with this event are double-buffered. They must be
++	 * applied and reset to initial on the next zwp_text_input_v3.done
++	 * event.
++	 *
++	 * The initial value of text is an empty string, and cursor_begin,
++	 * cursor_end and cursor_hidden are all 0.
++	 */
++	void (*preedit_string)(void *data,
++			       struct zwp_text_input_v3 *zwp_text_input_v3,
++			       const char *text,
++			       int32_t cursor_begin,
++			       int32_t cursor_end);
++	/**
++	 * text commit
++	 *
++	 * Notify when text should be inserted into the editor widget.
++	 * The text to commit could be either just a single character after
++	 * a key press or the result of some composing (pre-edit).
++	 *
++	 * Values set with this event are double-buffered. They must be
++	 * applied and reset to initial on the next zwp_text_input_v3.done
++	 * event.
++	 *
++	 * The initial value of text is an empty string.
++	 */
++	void (*commit_string)(void *data,
++			      struct zwp_text_input_v3 *zwp_text_input_v3,
++			      const char *text);
++	/**
++	 * delete surrounding text
++	 *
++	 * Notify when the text around the current cursor position should
++	 * be deleted.
++	 *
++	 * Before_length and after_length are the number of bytes before
++	 * and after the current cursor index (excluding the selection) to
++	 * delete.
++	 *
++	 * If a preedit text is present, in effect before_length is counted
++	 * from the beginning of it, and after_length from its end (see
++	 * done event sequence).
++	 *
++	 * Values set with this event are double-buffered. They must be
++	 * applied and reset to initial on the next zwp_text_input_v3.done
++	 * event.
++	 *
++	 * The initial values of both before_length and after_length are 0.
++	 * @param before_length length of text before current cursor position
++	 * @param after_length length of text after current cursor position
++	 */
++	void (*delete_surrounding_text)(void *data,
++					struct zwp_text_input_v3 *zwp_text_input_v3,
++					uint32_t before_length,
++					uint32_t after_length);
++	/**
++	 * apply changes
++	 *
++	 * Instruct the application to apply changes to state requested
++	 * by the preedit_string, commit_string and delete_surrounding_text
++	 * events. The state relating to these events is double-buffered,
++	 * and each one modifies the pending state. This event replaces the
++	 * current state with the pending state.
++	 *
++	 * The application must proceed by evaluating the changes in the
++	 * following order:
++	 *
++	 * 1. Replace existing preedit string with the cursor. 2. Delete
++	 * requested surrounding text. 3. Insert commit string with the
++	 * cursor at its end. 4. Calculate surrounding text to send. 5.
++	 * Insert new preedit text in cursor position. 6. Place cursor
++	 * inside preedit text.
++	 *
++	 * The serial number reflects the last state of the
++	 * zwp_text_input_v3 object known to the compositor. The value of
++	 * the serial argument must be equal to the number of commit
++	 * requests already issued on that object.
++	 *
++	 * When the client receives a done event with a serial different
++	 * than the number of past commit requests, it must proceed with
++	 * evaluating and applying the changes as normal, except it should
++	 * not change the current state of the zwp_text_input_v3 object.
++	 * All pending state requests (set_surrounding_text,
++	 * set_content_type and set_cursor_rectangle) on the
++	 * zwp_text_input_v3 object should be sent and committed after
++	 * receiving a zwp_text_input_v3.done event with a matching serial.
++	 */
++	void (*done)(void *data,
++		     struct zwp_text_input_v3 *zwp_text_input_v3,
++		     uint32_t serial);
++};
++
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++static inline int
++zwp_text_input_v3_add_listener(struct zwp_text_input_v3 *zwp_text_input_v3,
++			       const struct zwp_text_input_v3_listener *listener, void *data)
++{
++	return wl_proxy_add_listener((struct wl_proxy *) zwp_text_input_v3,
++				     (void (**)(void)) listener, data);
++}
++
++#define ZWP_TEXT_INPUT_V3_DESTROY 0
++#define ZWP_TEXT_INPUT_V3_ENABLE 1
++#define ZWP_TEXT_INPUT_V3_DISABLE 2
++#define ZWP_TEXT_INPUT_V3_SET_SURROUNDING_TEXT 3
++#define ZWP_TEXT_INPUT_V3_SET_TEXT_CHANGE_CAUSE 4
++#define ZWP_TEXT_INPUT_V3_SET_CONTENT_TYPE 5
++#define ZWP_TEXT_INPUT_V3_SET_CURSOR_RECTANGLE 6
++#define ZWP_TEXT_INPUT_V3_COMMIT 7
++
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++#define ZWP_TEXT_INPUT_V3_ENTER_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++#define ZWP_TEXT_INPUT_V3_LEAVE_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++#define ZWP_TEXT_INPUT_V3_PREEDIT_STRING_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++#define ZWP_TEXT_INPUT_V3_COMMIT_STRING_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++#define ZWP_TEXT_INPUT_V3_DELETE_SURROUNDING_TEXT_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++#define ZWP_TEXT_INPUT_V3_DONE_SINCE_VERSION 1
++
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++#define ZWP_TEXT_INPUT_V3_DESTROY_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++#define ZWP_TEXT_INPUT_V3_ENABLE_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++#define ZWP_TEXT_INPUT_V3_DISABLE_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++#define ZWP_TEXT_INPUT_V3_SET_SURROUNDING_TEXT_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++#define ZWP_TEXT_INPUT_V3_SET_TEXT_CHANGE_CAUSE_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++#define ZWP_TEXT_INPUT_V3_SET_CONTENT_TYPE_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++#define ZWP_TEXT_INPUT_V3_SET_CURSOR_RECTANGLE_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++#define ZWP_TEXT_INPUT_V3_COMMIT_SINCE_VERSION 1
++
++/** @ingroup iface_zwp_text_input_v3 */
++static inline void
++zwp_text_input_v3_set_user_data(struct zwp_text_input_v3 *zwp_text_input_v3, void *user_data)
++{
++	wl_proxy_set_user_data((struct wl_proxy *) zwp_text_input_v3, user_data);
++}
++
++/** @ingroup iface_zwp_text_input_v3 */
++static inline void *
++zwp_text_input_v3_get_user_data(struct zwp_text_input_v3 *zwp_text_input_v3)
++{
++	return wl_proxy_get_user_data((struct wl_proxy *) zwp_text_input_v3);
++}
++
++static inline uint32_t
++zwp_text_input_v3_get_version(struct zwp_text_input_v3 *zwp_text_input_v3)
++{
++	return wl_proxy_get_version((struct wl_proxy *) zwp_text_input_v3);
++}
++
++/**
++ * @ingroup iface_zwp_text_input_v3
++ *
++ * Destroy the wp_text_input object. Also disables all surfaces enabled
++ * through this wp_text_input object.
++ */
++static inline void
++zwp_text_input_v3_destroy(struct zwp_text_input_v3 *zwp_text_input_v3)
++{
++	wl_proxy_marshal_flags((struct wl_proxy *) zwp_text_input_v3,
++			 ZWP_TEXT_INPUT_V3_DESTROY, NULL, wl_proxy_get_version((struct wl_proxy *) zwp_text_input_v3), WL_MARSHAL_FLAG_DESTROY);
++}
++
++/**
++ * @ingroup iface_zwp_text_input_v3
++ *
++ * Requests text input on the surface previously obtained from the enter
++ * event.
++ *
++ * This request must be issued every time the active text input changes
++ * to a new one, including within the current surface. Use
++ * zwp_text_input_v3.disable when there is no longer any input focus on
++ * the current surface.
++ *
++ * Clients must not enable more than one text input on the single seat
++ * and should disable the current text input before enabling the new one.
++ * At most one instance of text input may be in enabled state per instance,
++ * Requests to enable the another text input when some text input is active
++ * must be ignored by compositor.
++ *
++ * This request resets all state associated with previous enable, disable,
++ * set_surrounding_text, set_text_change_cause, set_content_type, and
++ * set_cursor_rectangle requests, as well as the state associated with
++ * preedit_string, commit_string, and delete_surrounding_text events.
++ *
++ * The set_surrounding_text, set_content_type and set_cursor_rectangle
++ * requests must follow if the text input supports the necessary
++ * functionality.
++ *
++ * State set with this request is double-buffered. It will get applied on
++ * the next zwp_text_input_v3.commit request, and stay valid until the
++ * next committed enable or disable request.
++ *
++ * The changes must be applied by the compositor after issuing a
++ * zwp_text_input_v3.commit request.
++ */
++static inline void
++zwp_text_input_v3_enable(struct zwp_text_input_v3 *zwp_text_input_v3)
++{
++	wl_proxy_marshal_flags((struct wl_proxy *) zwp_text_input_v3,
++			 ZWP_TEXT_INPUT_V3_ENABLE, NULL, wl_proxy_get_version((struct wl_proxy *) zwp_text_input_v3), 0);
++}
++
++/**
++ * @ingroup iface_zwp_text_input_v3
++ *
++ * Explicitly disable text input on the current surface (typically when
++ * there is no focus on any text entry inside the surface).
++ *
++ * State set with this request is double-buffered. It will get applied on
++ * the next zwp_text_input_v3.commit request.
++ */
++static inline void
++zwp_text_input_v3_disable(struct zwp_text_input_v3 *zwp_text_input_v3)
++{
++	wl_proxy_marshal_flags((struct wl_proxy *) zwp_text_input_v3,
++			 ZWP_TEXT_INPUT_V3_DISABLE, NULL, wl_proxy_get_version((struct wl_proxy *) zwp_text_input_v3), 0);
++}
++
++/**
++ * @ingroup iface_zwp_text_input_v3
++ *
++ * Sets the surrounding plain text around the input, excluding the preedit
++ * text.
++ *
++ * The client should notify the compositor of any changes in any of the
++ * values carried with this request, including changes caused by handling
++ * incoming text-input events as well as changes caused by other
++ * mechanisms like keyboard typing.
++ *
++ * If the client is unaware of the text around the cursor, it should not
++ * issue this request, to signify lack of support to the compositor.
++ *
++ * Text is UTF-8 encoded, and should include the cursor position, the
++ * complete selection and additional characters before and after them.
++ * There is a maximum length of wayland messages, so text can not be
++ * longer than 4000 bytes.
++ *
++ * Cursor is the byte offset of the cursor within text buffer.
++ *
++ * Anchor is the byte offset of the selection anchor within text buffer.
++ * If there is no selected text, anchor is the same as cursor.
++ *
++ * If any preedit text is present, it is replaced with a cursor for the
++ * purpose of this event.
++ *
++ * Values set with this request are double-buffered. They will get applied
++ * on the next zwp_text_input_v3.commit request, and stay valid until the
++ * next committed enable or disable request.
++ *
++ * The initial state for affected fields is empty, meaning that the text
++ * input does not support sending surrounding text. If the empty values
++ * get applied, subsequent attempts to change them may have no effect.
++ */
++static inline void
++zwp_text_input_v3_set_surrounding_text(struct zwp_text_input_v3 *zwp_text_input_v3, const char *text, int32_t cursor, int32_t anchor)
++{
++	wl_proxy_marshal_flags((struct wl_proxy *) zwp_text_input_v3,
++			 ZWP_TEXT_INPUT_V3_SET_SURROUNDING_TEXT, NULL, wl_proxy_get_version((struct wl_proxy *) zwp_text_input_v3), 0, text, cursor, anchor);
++}
++
++/**
++ * @ingroup iface_zwp_text_input_v3
++ *
++ * Tells the compositor why the text surrounding the cursor changed.
++ *
++ * Whenever the client detects an external change in text, cursor, or
++ * anchor posision, it must issue this request to the compositor. This
++ * request is intended to give the input method a chance to update the
++ * preedit text in an appropriate way, e.g. by removing it when the user
++ * starts typing with a keyboard.
++ *
++ * cause describes the source of the change.
++ *
++ * The value set with this request is double-buffered. It must be applied
++ * and reset to initial at the next zwp_text_input_v3.commit request.
++ *
++ * The initial value of cause is input_method.
++ */
++static inline void
++zwp_text_input_v3_set_text_change_cause(struct zwp_text_input_v3 *zwp_text_input_v3, uint32_t cause)
++{
++	wl_proxy_marshal_flags((struct wl_proxy *) zwp_text_input_v3,
++			 ZWP_TEXT_INPUT_V3_SET_TEXT_CHANGE_CAUSE, NULL, wl_proxy_get_version((struct wl_proxy *) zwp_text_input_v3), 0, cause);
++}
++
++/**
++ * @ingroup iface_zwp_text_input_v3
++ *
++ * Sets the content purpose and content hint. While the purpose is the
++ * basic purpose of an input field, the hint flags allow to modify some of
++ * the behavior.
++ *
++ * Values set with this request are double-buffered. They will get applied
++ * on the next zwp_text_input_v3.commit request.
++ * Subsequent attempts to update them may have no effect. The values
++ * remain valid until the next committed enable or disable request.
++ *
++ * The initial value for hint is none, and the initial value for purpose
++ * is normal.
++ */
++static inline void
++zwp_text_input_v3_set_content_type(struct zwp_text_input_v3 *zwp_text_input_v3, uint32_t hint, uint32_t purpose)
++{
++	wl_proxy_marshal_flags((struct wl_proxy *) zwp_text_input_v3,
++			 ZWP_TEXT_INPUT_V3_SET_CONTENT_TYPE, NULL, wl_proxy_get_version((struct wl_proxy *) zwp_text_input_v3), 0, hint, purpose);
++}
++
++/**
++ * @ingroup iface_zwp_text_input_v3
++ *
++ * Marks an area around the cursor as a x, y, width, height rectangle in
++ * surface local coordinates.
++ *
++ * Allows the compositor to put a window with word suggestions near the
++ * cursor, without obstructing the text being input.
++ *
++ * If the client is unaware of the position of edited text, it should not
++ * issue this request, to signify lack of support to the compositor.
++ *
++ * Values set with this request are double-buffered. They will get applied
++ * on the next zwp_text_input_v3.commit request, and stay valid until the
++ * next committed enable or disable request.
++ *
++ * The initial values describing a cursor rectangle are empty. That means
++ * the text input does not support describing the cursor area. If the
++ * empty values get applied, subsequent attempts to change them may have
++ * no effect.
++ */
++static inline void
++zwp_text_input_v3_set_cursor_rectangle(struct zwp_text_input_v3 *zwp_text_input_v3, int32_t x, int32_t y, int32_t width, int32_t height)
++{
++	wl_proxy_marshal_flags((struct wl_proxy *) zwp_text_input_v3,
++			 ZWP_TEXT_INPUT_V3_SET_CURSOR_RECTANGLE, NULL, wl_proxy_get_version((struct wl_proxy *) zwp_text_input_v3), 0, x, y, width, height);
++}
++
++/**
++ * @ingroup iface_zwp_text_input_v3
++ *
++ * Atomically applies state changes recently sent to the compositor.
++ *
++ * The commit request establishes and updates the state of the client, and
++ * must be issued after any changes to apply them.
++ *
++ * Text input state (enabled status, content purpose, content hint,
++ * surrounding text and change cause, cursor rectangle) is conceptually
++ * double-buffered within the context of a text input, i.e. between a
++ * committed enable request and the following committed enable or disable
++ * request.
++ *
++ * Protocol requests modify the pending state, as opposed to the current
++ * state in use by the input method. A commit request atomically applies
++ * all pending state, replacing the current state. After commit, the new
++ * pending state is as documented for each related request.
++ *
++ * Requests are applied in the order of arrival.
++ *
++ * Neither current nor pending state are modified unless noted otherwise.
++ *
++ * The compositor must count the number of commit requests coming from
++ * each zwp_text_input_v3 object and use the count as the serial in done
++ * events.
++ */
++static inline void
++zwp_text_input_v3_commit(struct zwp_text_input_v3 *zwp_text_input_v3)
++{
++	wl_proxy_marshal_flags((struct wl_proxy *) zwp_text_input_v3,
++			 ZWP_TEXT_INPUT_V3_COMMIT, NULL, wl_proxy_get_version((struct wl_proxy *) zwp_text_input_v3), 0);
++}
++
++#define ZWP_TEXT_INPUT_MANAGER_V3_DESTROY 0
++#define ZWP_TEXT_INPUT_MANAGER_V3_GET_TEXT_INPUT 1
++
++
++/**
++ * @ingroup iface_zwp_text_input_manager_v3
++ */
++#define ZWP_TEXT_INPUT_MANAGER_V3_DESTROY_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_text_input_manager_v3
++ */
++#define ZWP_TEXT_INPUT_MANAGER_V3_GET_TEXT_INPUT_SINCE_VERSION 1
++
++/** @ingroup iface_zwp_text_input_manager_v3 */
++static inline void
++zwp_text_input_manager_v3_set_user_data(struct zwp_text_input_manager_v3 *zwp_text_input_manager_v3, void *user_data)
++{
++	wl_proxy_set_user_data((struct wl_proxy *) zwp_text_input_manager_v3, user_data);
++}
++
++/** @ingroup iface_zwp_text_input_manager_v3 */
++static inline void *
++zwp_text_input_manager_v3_get_user_data(struct zwp_text_input_manager_v3 *zwp_text_input_manager_v3)
++{
++	return wl_proxy_get_user_data((struct wl_proxy *) zwp_text_input_manager_v3);
++}
++
++static inline uint32_t
++zwp_text_input_manager_v3_get_version(struct zwp_text_input_manager_v3 *zwp_text_input_manager_v3)
++{
++	return wl_proxy_get_version((struct wl_proxy *) zwp_text_input_manager_v3);
++}
++
++/**
++ * @ingroup iface_zwp_text_input_manager_v3
++ *
++ * Destroy the wp_text_input_manager object.
++ */
++static inline void
++zwp_text_input_manager_v3_destroy(struct zwp_text_input_manager_v3 *zwp_text_input_manager_v3)
++{
++	wl_proxy_marshal_flags((struct wl_proxy *) zwp_text_input_manager_v3,
++			 ZWP_TEXT_INPUT_MANAGER_V3_DESTROY, NULL, wl_proxy_get_version((struct wl_proxy *) zwp_text_input_manager_v3), WL_MARSHAL_FLAG_DESTROY);
++}
++
++/**
++ * @ingroup iface_zwp_text_input_manager_v3
++ *
++ * Creates a new text-input object for a given seat.
++ */
++static inline struct zwp_text_input_v3 *
++zwp_text_input_manager_v3_get_text_input(struct zwp_text_input_manager_v3 *zwp_text_input_manager_v3, struct wl_seat *seat)
++{
++	struct wl_proxy *id;
++
++	id = wl_proxy_marshal_flags((struct wl_proxy *) zwp_text_input_manager_v3,
++			 ZWP_TEXT_INPUT_MANAGER_V3_GET_TEXT_INPUT, &zwp_text_input_v3_interface, wl_proxy_get_version((struct wl_proxy *) zwp_text_input_manager_v3), 0, NULL, seat);
++
++	return (struct zwp_text_input_v3 *) id;
++}
++
++#ifdef  __cplusplus
++}
++#endif
++
++#endif
+diff --git a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
+index 9eb0035..1df5e7c 100644
+--- a/pkg/ui/linux/wayland_linux.c
++++ b/pkg/ui/linux/wayland_linux.c
+@@ -750,12 +750,43 @@ static void ti_copy_str(char *dst, uint32_t *len_out, const char *src) {
+     *len_out = (uint32_t)n;
+ }
+ 
++// Tells the input method that text is written and where. Only the first time enables it: every 'enable'
++// starts it anew, and what was being composed would be lost at each letter.
++static void ti_tell(LinuxShell *s) {
++    if (!s->ti || !s->ti_here) return;
++    if (!s->ti_want) {
++        if (!s->ti_on) return;
++        s->ti_on = false;
++        zwp_text_input_v3_disable(s->ti);
++        zwp_text_input_v3_commit(s->ti);
++        return;
++    }
++    if (!s->ti_on) {
++        zwp_text_input_v3_enable(s->ti);
++        zwp_text_input_v3_set_content_type(s->ti, ZWP_TEXT_INPUT_V3_CONTENT_HINT_NONE, ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_NORMAL);
++        s->ti_on = true;
++    }
++    float us = ui_scale_of(s);
++    UiImeCursor at = s->ti_at;
++    float x = isfinite(at.x) ? fminf(fmaxf(at.x * us, -1000000.0f), 1000000.0f) : 0.0f;
++    float y = isfinite(at.y) ? fminf(fmaxf(at.y * us, -1000000.0f), 1000000.0f) : 0.0f;
++    float w = fminf(fmaxf((isfinite(at.w) && at.w > 0.0f ? at.w : 1.0f) * us, 1.0f), 1000000.0f);
++    float h = fminf(fmaxf((isfinite(at.h) && at.h > 0.0f ? at.h : 16.0f) * us, 1.0f), 1000000.0f);
++    zwp_text_input_v3_set_cursor_rectangle(s->ti, (int32_t)lroundf(x), (int32_t)lroundf(y), (int32_t)lroundf(w), (int32_t)lroundf(h));
++    zwp_text_input_v3_commit(s->ti);
++}
++
+ static void ti_enter(void *d, struct zwp_text_input_v3 *ti, struct wl_surface *surf) {
+-    (void)d; (void)ti; (void)surf;
++    (void)ti; (void)surf;
++    LinuxShell *s = d;
++    s->ti_here = true;
++    s->ti_on = false;
++    ti_tell(s);
+ }
+ static void ti_leave(void *d, struct zwp_text_input_v3 *ti, struct wl_surface *surf) {
+     (void)ti; (void)surf;
+     LinuxShell *s = d;
++    s->ti_here = s->ti_on = false;
+     s->ti_pending_preedit = false;
+     s->ti_preedit_pend_len = 0u;
+     s->ti_pending_commit = false;
+@@ -1237,23 +1268,9 @@ UI_LINUX_INTERNAL uint64_t fill_wayland_display(const LinuxShell *s, UiDisplayMe
+ #if UI_LINUX_HAS_TEXT_INPUT
+ UI_LINUX_INTERNAL uint64_t wayland_sync_ime_cursor(LinuxShell *s, UiImeCursor next) {
+     if (!s->ti) return 0u;
+-    if (next.active != 0u) {
+-        float ui_sc = ui_scale_of(s);
+-        zwp_text_input_v3_enable(s->ti);
+-        float cx = isfinite(next.x) ? fminf(fmaxf(next.x * ui_sc, -1000000.0f), 1000000.0f) : 0.0f;
+-        float cy = isfinite(next.y) ? fminf(fmaxf(next.y * ui_sc, -1000000.0f), 1000000.0f) : 0.0f;
+-        float cw_in = (isfinite(next.w) && next.w > 0.0f) ? next.w : 1.0f;
+-        float ch_in = (isfinite(next.h) && next.h > 0.0f) ? next.h : 16.0f;
+-        float cw = fminf(fmaxf(cw_in * ui_sc, 1.0f), 1000000.0f);
+-        float ch = fminf(fmaxf(ch_in * ui_sc, 1.0f), 1000000.0f);
+-        zwp_text_input_v3_set_cursor_rectangle(
+-            s->ti,
+-            (int32_t)lroundf(cx), (int32_t)lroundf(cy), (int32_t)lroundf(cw), (int32_t)lroundf(ch)
+-        );
+-    } else {
+-        zwp_text_input_v3_disable(s->ti);
+-    }
+-    zwp_text_input_v3_commit(s->ti);
++    s->ti_want = next.active != 0u;
++    s->ti_at = next;
++    ti_tell(s);
+     if (s->wl_dpy) wl_display_flush(s->wl_dpy);
+     return 1u;
+ }
+diff --git a/pkg/ui/linux/x11_linux.c b/pkg/ui/linux/x11_linux.c
+index 5616022..2cc8ad0 100644
+--- a/pkg/ui/linux/x11_linux.c
++++ b/pkg/ui/linux/x11_linux.c
+@@ -1306,7 +1306,9 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+                 xkb_keysym_t xkb_sym = xkb_state_key_get_one_sym(s->xkb_st, kp->detail);
+                 bool core_override = false;
+                 xkb_keysym_t core_sym = x11_lookup_core_keysym(s, kp->detail, kp->state, xkb_sym, &core_override);
+-                if (core_override) {
++                if (ui_linux_ime_key(s, core_override ? core_sym : xkb_sym, (uint32_t)kp->detail - 8u, kp->state & 0xFFu, false)) {
++                    // The input method keeps it.
++                } else if (core_override) {
+                     if (core_sym != XKB_KEY_NoSymbol) {
+                         key_down_sym_repeat(s, core_sym, xkb_keysym_to_utf32(core_sym), is_rep);
+                     }
+@@ -1319,6 +1321,7 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+             x11_repeat_record_release(
+                 &s->x11_has_rel, &s->x11_last_rel_detail, &s->x11_last_rel_time,
+                 s->no_key, synthetic, (uint8_t)kr->detail, (uint32_t)kr->time, (uint32_t)XCB_CURRENT_TIME);
++            if (!s->no_key && s->xkb_st && s->ime_on) (void)ui_linux_ime_key(s, xkb_state_key_get_one_sym(s->xkb_st, kr->detail), (uint32_t)kr->detail - 8u, kr->state & 0xFFu, true);
+         } else if (type == XCB_FOCUS_IN || type == XCB_FOCUS_OUT) {
+             s->x11_has_rel = false;
+             // A keyboard grab (a menu, a WM drag) or the pointer's own focus moves no window focus.
+@@ -1617,14 +1620,22 @@ UI_LINUX_INTERNAL void teardown_x11(LinuxShell *s) {
+     }
+ }
+ 
++// Where the window's corner is on the screen, in pixels.
++UI_LINUX_INTERNAL void x11_root_place(LinuxShell *s, int32_t *x, int32_t *y) {
++    xcb_translate_coordinates_reply_t *r = xcb_translate_coordinates_reply(s->xcb, xcb_translate_coordinates(s->xcb, s->xwin, s->xroot, 0, 0), NULL);
++    if (r) { *x = r->dst_x; *y = r->dst_y; }
++    free(r);
++}
++
+ UI_LINUX_INTERNAL void x11_wait(LinuxShell *s, int timeout) {
+-    struct pollfd pfds[3] = {
++    struct pollfd pfds[4] = {
+         { .fd = xcb_get_file_descriptor(s->xcb), .events = POLLIN },
+         { .fd = s->wake_fds[0], .events = POLLIN },
+         { .fd = s->watch_ep, .events = POLLIN },
++        { .fd = ui_linux_ime_fd(s), .events = POLLIN },
+     };
+     // A closed X server hangs its connection up and never sends another event.
+-    if (poll(pfds, 3, timeout) > 0) {
++    if (poll(pfds, 4, timeout) > 0) {
+         if (pfds[1].revents & POLLIN) drain_wake(s);
+         if (pfds[0].revents & (POLLHUP | POLLERR | POLLNVAL)) shell_die(s);
+     }
+diff --git a/pkg/ui/linux_shell_tests.blood b/pkg/ui/linux_shell_tests.blood
+index 7776954..bd2839d 100644
+--- a/pkg/ui/linux_shell_tests.blood
++++ b/pkg/ui/linux_shell_tests.blood
+@@ -346,6 +346,23 @@ test "W1-A: ui_host_table.h enforces 16-slot gen/ABA safety, deferred close, and
+     }
+ }
+ 
++test "scrolling that glides on, dropped files and dead keys do what they say" {
++    if std.os.target() is .Linux {
++        provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
++            let td = std.r#test.TempDir.with_prefix("ui_hand")?
++            defer std.r#test.TempDir.close_quiet(move td)
++            // The renderer is not linked: nothing here draws.
++            let build = r#"pkg-config --exists dbus-1 wayland-client wayland-cursor xkbcommon xcb-randr || exit 77
++exec "$0" -std=gnu23 -Wall -Wextra -pthread $(pkg-config --cflags dbus-1 wayland-client xkbcommon) -Ipkg/ui -Ipkg/ui/linux pkg/ui/linux/hand_linux_test.c -o "$1" -Wl,--unresolved-symbols=ignore-all $(pkg-config --libs dbus-1 wayland-client wayland-cursor xkbcommon xcb xcb-randr) -lm"#
++            let bpath: str = td.join("hand")?
++            let built = run(["sh", "-c", build.clone(), cc_bin(), bpath.clone()])?
++            if built.status is std.sys.Exit.Code { code: 77 } { return }
++            assert built.status is std.sys.Exit.Code { code: 0 }
++            assert run([bpath])?.status is std.sys.Exit.Code { code: 0 }
++        }
++    }
++}
++
+ test "W1-A: ui_shell_core.h enforces lock-free wake coalescing, monotonic close, and bounded live-poll depth" {
+     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+         let td = std.r#test.TempDir.with_prefix("ui_shell_core")?
+diff --git a/pkg/ui/offer_tests.blood b/pkg/ui/offer_tests.blood
+index e20ddd0..6fc7cfc 100644
+--- a/pkg/ui/offer_tests.blood
++++ b/pkg/ui/offer_tests.blood
+@@ -62,3 +62,25 @@ test "the host's events say it all" {
+     let held = ui.engine.HostEvent { kind: ui.engine.EV_FILES, mods: 1u32, a: 160, b: 320, t_ns: 0u64 }
+     assert held.input(0.0, 0.0) is .Some(.Files { x, y, held: over, path }) && x == 10.0 && y == 20.0 && over && path.is_empty()
+ }
++
++priv fn draw_own(_s: App, mut v: ui.View<Msg>) {
++    v.stack("field", ui.Box { w: .Fixed(200.0), h: .Fixed(40.0) }) { mut v =>
++        v.col("pad", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 30.0, top: 10.0 } }) { mut v =>
++            v.spacer_styled("caret", .Fixed { pt: 1.0 }, .Fixed { pt: 20.0 }, v.style(ui.Style { caret_for: ui.Id.root().child("field") }))
++        }
++    }
++    v.on_input { move e => match e.kind { .Down { .. } => .Take, _ => .Pass } }
++}
++
++test "a control of the app's own says where input methods write while it has the keyboard" {
++    let s = App {}
++    let w = ui.Scene.open<Msg>(64, 400.0, 400.0)
++    let sh = ui.FakeShell {}
++    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_own)
++    assert w.slab.shown.ime_cursor.active == 0u32
++    w.input_with(mut s, .Down { x: 5.0, y: 5.0 }, draw_own, on)
++    w.invalidate()
++    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_own)
++    let at = w.slab.shown.ime_cursor
++    assert at.active == 1u32 && at.x == 30.0 && at.y == 10.0 && at.h == 20.0
++}
+diff --git a/pkg/ui/slab/field.blood b/pkg/ui/slab/field.blood
+index 9e6a44f..92a2ef1 100644
+--- a/pkg/ui/slab/field.blood
++++ b/pkg/ui/slab/field.blood
+@@ -218,6 +218,13 @@ fn refresh_field_chrome_with<T: ui.engine.TextSystem>(decl: ui.engine.Decl, fiel
+     shown.field_text.clear()
+     shown.field_preedit_node = ui.NO_NODE
+     shown.ime_cursor = ui.ImeCursor.inactive()
++    if decl.has_caret && !eph.focus.is_none() {
++        for i in 0..decl.len() {
++            if i >= shown.presented.len() || decl.styles[decl.style[i].to_u64()].caret_for != eph.focus { continue }
++            shown.ime_cursor = ui.ImeCursor.at(shown.presented[i], 0u32, 0u32)
++            break
++        }
++    }
+     if fields.len == 0 { return }
+     let selection_color = ui.Color.srgb(88u8, 132u8, 255u8, 0.32)
+     for f in fields {
+diff --git a/pkg/ui/slab/slab.blood b/pkg/ui/slab/slab.blood
+index d7517f3..9f4949a 100644
+--- a/pkg/ui/slab/slab.blood
++++ b/pkg/ui/slab/slab.blood
+@@ -454,6 +454,9 @@ pub struct Style {
+     exit: ui.Transition = ui.Transition.Inherit
+     /// Draw keyboard focus around this shape instead of the larger action box.
+     focus_for: ui.Id = ui.NO_KEY
++    /// This box is the caret of the control with that id, one that takes text through `on_input`: while it
++    /// has the keyboard, input methods write there and show their candidates under it.
++    caret_for: ui.Id = ui.NO_KEY
+     enter_dy: f32 = 0.0
+     vibrancy: bool = false
+     /// Clips descendants, local group marks, canvas strokes, and attached triangles to the
+@@ -815,6 +818,7 @@ pub fn Decl.intern_style(mut d: Decl, node: u32, s: ui.Style) -> u32 {
+     d.styles.push(s)
+     if s.overlay { d.has_overlay = true }
+     if s.scales() { d.has_scale = true }
++    if !s.caret_for.is_none() { d.has_caret = true }
+     d.palette.buckets[b] = StyleBucket { gen: d.palette.gen, slot }
+     d.palette.tail_node = node
+     d.palette.tail_bucket = b
+@@ -952,6 +956,8 @@ pub struct Decl {
+     has_overlay: bool = false
+     /// The same latch for `press_scale` and `enter_scale`.
+     has_scale: bool = false
++    /// Whether a style says where an `on_input` control writes (`Style.caret_for`).
++    has_caret: bool = false
+     /// Nodes whose fixed axes participate in placement springs, in declaration order.
+     sprung: Vec<u32>
+     /// Owner generation paired with this declaration; zero for unowned decoration.
+@@ -1126,6 +1132,7 @@ pub fn Decl.clear(mut d: ui.engine.Decl) {
+     d.has_routes = false
+     d.has_overlay = false
+     d.has_scale = false
++    d.has_caret = false
+     d.sprung.clear()
+     d.owner_gen.clear()
+     d.styles.push(ui.Style.plain())

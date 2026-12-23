@@ -13,6 +13,8 @@ namespace zlo.mission.stage
 pub const SLOP: f32 = 4.0
 /// Points of scroll from the garden to a planet.
 const DIVE: f32 = 250.0
+/// And how far a pinch to twice the size does.
+priv const PINCH: f32 = 1.3
 /// Radians the garden turns for a point of scroll or of drag.
 const TURN: f32 = 0.0046
 /// Between two notches of a mouse wheel that each move one level.
@@ -86,6 +88,8 @@ pub enum Msg {
     Leave
     /// `dx` to the right, `dy` down.
     Wheel { dx: f32, dy: f32, precise: bool }
+    /// Two fingers opened to `by` times as far apart: in, or out again.
+    Pinch { by: f32 }
     /// A right press, in points of the garden and of the window.
     Menu { x: f32, y: f32, at_x: f32, at_y: f32 }
     /// A key and what was typed, while the garden has them.
@@ -108,6 +112,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Cancel => { s.mission.hand.down = .None; if s.mission.hand.dragging { s.mission.hand.dragging = false; s.mission.rig.coast(0.0) } }
         .Leave => { s.mission.hand.at = .None; if s.mission.hover is .Some(_) { s.mission.hover = .None } }
         .Wheel { dx, dy, precise } => wheel(mut s, -dx, -dy, precise)
+        .Pinch { by } => pinch(mut s, by)
         .Menu { x, y, at_x, at_y } => if under(s, x, y) is .Body { id } { zlo.mission.names.menu(mut s, id, at_x, at_y) }
         .Key { key, mods } => { let _ = zlo.mission.input.key(mut s, key, mods) }
         .Typed { text } => { let _ = zlo.mission.input.typed(mut s, text) }
@@ -238,6 +243,17 @@ fn wheel(mut s: zlo.State, dx: f32, dy: f32, precise: bool) {
     if s.mission.hand.spent { return }
     let to = towards(s)
     s.mission.rig.pull(dy / DIVE, to, now)
+}
+
+/// A pinch pulls the camera as a scroll does.
+fn pinch(mut s: zlo.State, by: f32) {
+    let now = clock(s)
+    if now - s.mission.hand.scrolled > SCROLL_REST { s.mission.hand.spent = false }
+    s.mission.hand.scrolled = now
+    s.mission.hand.round = .Some(false)
+    if s.mission.hand.spent { return }
+    let to = towards(s)
+    s.mission.rig.pull((by - 1.0) * PINCH, to, now)
 }
 
 /// The window's own part of the garden: its hands and its keys.
@@ -428,7 +444,9 @@ fn hands(s: zlo.State, move e: ui.InputEvent) -> ui.Reply<zlo.Msg> {
         .Up { button: .Left } => .Up { x: e.x, y: e.y }
         .Cancel => .Cancel
         .Leave => .Leave
-        .Wheel { dx, dy, precise } => .Wheel { dx, dy, precise }
+        // The camera follows the hand; what coasts on after it is for lists.
+        .Wheel { dx, dy, precise, gliding } => if gliding { return .Take } else { .Wheel { dx, dy, precise } }
+        .Pinch { by } => .Pinch { by }
         .Key { key, .. } => if zlo.mission.input.hears(s, key, e.mods) { .Key { key, mods: e.mods } } else { return .Pass }
         .Text { text } => .Typed { text: text.clone() }
         _ => return .Pass

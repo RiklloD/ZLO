@@ -50,6 +50,9 @@ pub struct Part {
     pub wants_search: bool = false
     /// The thread whose composer asked for the clipboard.
     pub pasting: str = ""
+    /// Files let go on a conversation, whose, and which so far.
+    dropped_on: str = ""
+    dropped: Vec<str> = []
     /// The buttons plugins have in the composer.
     pub actions: Vec<zlo.client.plugins.Slot> = []
     pub actions_read: bool = false

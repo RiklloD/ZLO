@@ -460,7 +460,10 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Sheet, w: f32, tall: f32) 
     let line = if whole { 0.0 } else { field_height(s, mut v, col) }
     let foot_h = if whole { 40.0 } else { 44.0 + if f.idle { 46.0 } else { 0.0 } + if line > 0.0 { line + 8.0 } else { 0.0 } + if trouble(s, x).is_empty() { 0.0 } else { 26.0 } }
     let filled = work || zlo.mission.pane.covers(s)
-    v.col("mc-sheet", ui.Box { w: .Fill, h: if filled { .Fill } else { .Hug } }) { mut v =>
+    // Files let go anywhere on it go to the conversation; it says so while they are held over it.
+    let takes = whole && v.files_held() && v.hover_within(v.scope_id().child("mc-sheet"))
+    let bed = v.style(ui.Style { bg: .Some(if takes { s.l.p.accent_wash.on(on) } else { ui.Color.clear() }), transition: s.l.sliding() })
+    v.col("mc-sheet", ui.Box { style: bed, w: .Fill, h: if filled { .Fill } else { .Hug } }) { mut v =>
         header(s, mut v, x, f, name, w, left, col, on)
         if work {
             zlo.kit.gap_h(mut v, "over", 10.0)
@@ -490,6 +493,10 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Sheet, w: f32, tall: f32) 
         }
     }
     v.describe(0, "Sheet: ${called(s, x)}")
+    if whole {
+        let thread = x.thread.clone()
+        v.on_input { move e => match e.kind { .File { path } => .Send(.Compose(.Files(.Dropped { thread: thread.clone(), path: path.clone() }))), _ => .Pass } }
+    }
 }
 
 priv fn trouble(s: zlo.State, x: Sheet) -> str { zlo.mission.thread.trouble(s, x.thread) }
