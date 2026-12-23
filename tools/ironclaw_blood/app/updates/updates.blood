@@ -62,6 +62,8 @@ pub struct Part {
     /// Every computer by key and name, this one first.
     pub names: Vec<(str, str)> = []
     pub checking: bool = false
+    /// The minute's look was due while nobody was there.
+    parked: bool = false
     pub downloading: bool = false
     pub updating: bool = false
     /// The last run ended with a computer failing; the next check or run clears it.
@@ -293,14 +295,10 @@ pub fn progressing(job: zlo.client.update.UpdateJob, since: Since, st: zlo.clien
 
 // --- the computers ---
 
-/// Every computer the app works with, this one last.
+/// Every computer ZLO has, connected or not, this one last.
 pub fn members(s: zlo.State) -> Vec<Member> {
-    let mine = zlo.computers.here_label(s)
-    let out: Vec<Member> = []
-    let with_here = s.link.computer == HERE
-    for p in s.inbox.peers { if p.key == HERE { with_here = true } else { out.push(Member { key: p.key.clone(), label: p.label.clone() }) } }
-    if s.link.computer != HERE { out.push(Member { key: s.link.computer.clone(), label: s.link.label.clone() }) }
-    if with_here { out.push(Member { key: HERE.clone(), label: mine }) }
+    let out: Vec<Member> = [Member { key: e.environment_id.clone(), label: e.label.clone() } for e in s.computers.registry.environments]
+    if !s.computers.app_only { out.push(Member { key: HERE.clone(), label: zlo.computers.here_label(s) }) }
     out
 }
 
@@ -355,6 +353,9 @@ pub fn start(mut s: zlo.State) {
     zlo.relaunch.start(mut s)
     zlo.everything.after_launch(mut s)
 }
+
+/// Somebody is there again: the look that waited for that.
+pub fn awake(mut s: zlo.State) { if s.general.updates.parked { s.general.updates.parked = false; on(mut s, .Look) } }
 
 /// "Check for updates".
 pub fn check(mut s: zlo.State) {
@@ -508,6 +509,8 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Enable { key } => alone(mut s, key, .Enable)
         .Disable { key } => alone(mut s, key, .Disable)
         .Look => {
+            // While nobody is there it waits, and comes as soon as somebody is (`awake`).
+            if s.quiet.saving() { s.general.updates.parked = true; return }
             s.later("updates", EVERY_MS, .General(.Updates(.Look)))
             if s.fixture || s.general.updates.busy() { return }
             for m in machines(s) { send(mut s, m.key, .Look) }

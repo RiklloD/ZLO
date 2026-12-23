@@ -446,7 +446,8 @@ fn tunnel_opened(mut s: zlo.State, key: str, got: Result<u16, zlo.client.ssh.Ssh
             let problem = zlo.computers.connect.ssh_problem(e)
             for w in s.computers.waiting.clone() {
                 if zlo.computers.tunnel.key(w.target, w.port) != key { continue }
-                let outcome: zlo.computers.connect.Outcome = .Failed { problem: problem.clone(), repaired: false }
+                // Its next SSH route is tried, if it has one.
+                let outcome: zlo.computers.connect.Outcome = if s.computers.registry.get(w.key) is .Some(env) { zlo.computers.connect.over_ssh(env, w.rank + 1, problem) } else { .Failed { problem: problem.clone(), repaired: false } }
                 if w.focus { zlo.computers.focus.on(mut s, .Landed { generation: w.generation, outcome }) } else { zlo.computers.peers.on(mut s, .Landed { key: w.key.clone(), generation: w.generation, outcome }) }
             }
             if s.computers.pair_wait is .Some(p) && zlo.computers.tunnel.key(p.target, p.port) == key {
@@ -596,7 +597,5 @@ pub fn picked(mut s: zlo.State, m: Menu, ix: u64) {
 pub fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Menu) { let _ = (s.page, v.vp(), m) }
 
 pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
-    let _ = s.page
-    let _ = scene.focused()
-    false
+    zlo.computers.pairing.settle(mut s, scene)
 }

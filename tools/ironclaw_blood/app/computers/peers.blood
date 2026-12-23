@@ -4,8 +4,8 @@
 ///
 /// Nothing here runs on a standing timer. A computer's conversations and notices are read when
 /// it connects, when its stream says something changed, when the window comes to the front, and
-/// while one of its rows works and no stream tells, every five seconds. Tries for one that does
-/// not answer stop while the window is in the back and go on when it returns.
+/// while one of its rows works and no stream tells, every five seconds. Those polls, and the tries
+/// for one that does not answer, stop while nobody is there (`zlo.quiet`) and go on after.
 ///
 /// The rest of the app reads them as `State.inbox.peers` (`zlo.peers`): `publish` fills that.
 namespace zlo.computers.peers
@@ -221,10 +221,10 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         }
         .Retry { key } => {
             let .Some(i) = at(s, key) else { return }
-            // In the back nobody waits for it; the front starts it again (`front`).
-            if s.computers.peers[i].waiting && s.window.active { connect(mut s, key) }
+            // While nobody is there it waits (`awake`).
+            if s.computers.peers[i].waiting && !s.quiet.saving() { connect(mut s, key) }
         }
-        .Poll { key } => { read(mut s, key); poll(mut s, key) }
+        .Poll { key } => if !s.quiet.saving() { read(mut s, key); poll(mut s, key) }
         .Read { key, generation, got } => {
             if !current(s, key, generation) { return }
             let .Some(i) = at(s, key) else { return }
@@ -342,8 +342,17 @@ fn works(list: Option<zlo.client.inbox.InboxListResponse>) -> bool {
 fn poll(mut s: zlo.State, key: str) {
     let .Some(i) = at(s, key) else { return }
     let p = s.computers.peers[i]
-    if s.window.active && p.conn is .Ready && works(p.inbox) { s.later("peer-poll-$key", if p.streaming { STREAMED_POLL_MS } else { POLL_MS }, .Computers(.Peer(.Poll { key: key.clone() }))) }
+    if !s.quiet.saving() && p.conn is .Ready && works(p.inbox) { s.later("peer-poll-$key", if p.streaming { STREAMED_POLL_MS } else { POLL_MS }, .Computers(.Peer(.Poll { key: key.clone() }))) }
     else { s.forget("peer-poll-$key") }
+}
+
+/// Somebody is there again: the polls go on, and so do the tries whose time came meanwhile.
+pub fn awake(mut s: zlo.State) {
+    if s.fixture { return }
+    for key in [p.key.clone() for p in s.computers.peers] {
+        let .Some(i) = at(s, key) else { continue }
+        if s.computers.peers[i].waiting && !s.waits_for("peer-$key") { connect(mut s, key) } else { poll(mut s, key) }
+    }
 }
 
 /// The window came to the front, or the person asked: what sleeps or waits is tried now, the

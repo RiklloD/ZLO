@@ -298,6 +298,12 @@ test "the offer is one own one-click computer, until it is saved or dismissed" {
         s.page = .Computers
         assert offered(s) == ""
         s.page = page
+        // Nor over the setup of the first launch.
+        s.page = .Mission
+        s.welcome.decision = .Wizard
+        assert zlo.welcome.shown(s) && offered(s) == ""
+        s.welcome.decision = .App
+        assert offered(s) == STUDIO
         // While this computer's devices are read, a pairing back may be coming.
         s.computers.offer.checking = true
         assert offered(s) == ""
@@ -503,5 +509,17 @@ test "Open on follows a thread to its live copy" {
         // A computer that is not connected: as far as it goes.
         s.computers.peers[i].inbox = .Some(there("{\"environment_id\":\"env-gone\",\"label\":\"Gone\",\"thread_id\":\"g1\",\"moved_at\":2}"))
         assert zlo.computers.moving.live_copy(s, zlo.peers.THIS, "a1") is .Some(c) && c.key == "env-gone" && c.thread == "g1"
+    }
+}
+
+test "Use a code opens its field with the keyboard in it" {
+    provide { std.sys.Random.Fixed } {
+        let s = alone([found("env-code", "Codeonly", false, false)])
+        s.page = .Computers
+        let w = zlo.hand.window(mut s)
+        zlo.hand.press(mut s, mut w, zlo.hand.find(w, ["found-codeonly.tail1.ts.net", "code", "hit"]))
+        assert s.computers.pair.manual_open && s.computers.pair.target is .Some(_)
+        zlo.hand.types(mut s, mut w, "7KQ2")
+        assert s.computers.pair.input == "7KQ2"
     }
 }

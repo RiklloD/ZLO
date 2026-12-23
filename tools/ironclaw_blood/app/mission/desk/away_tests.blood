@@ -201,3 +201,16 @@ test "a row on a computer the garden does not hear goes there and opens its thre
         assert s.computers.focus.key == STUDIO && zlo.mission.sheet.thread(s) == .Some("there")
     }
 }
+
+test "each figure of a computer says more when the pointer rests on it" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.state()
+        assert zlo.scenes.set(mut s, "mission-desk-computers")
+        let w = zlo.hand.window(mut s)
+        for (row, name, says) in [("figures", "mc-computer-CPU", " in use, "), ("figures", "mc-computer-Memory", " GB in use"), ("figures", "mc-computer-Disk", " GB free of "), ("line", "cpu", "CPU over the last two minutes")] {
+            let r = w.rect_of(zlo.hand.find(w, [row.clone(), name.clone()])) ?? ui.Rect.zero()
+            zlo.hand.act(mut s, mut w, [.Move { x: r.x + 20.0, y: r.y + r.h * 0.5 }])
+            assert zlo.kit.described(w.slab.v, w.hovered()).contains(says)
+        }
+    }
+}

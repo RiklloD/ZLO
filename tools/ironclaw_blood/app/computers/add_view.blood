@@ -5,6 +5,9 @@ namespace zlo.computers.add_view
 
 pub const NOTHING_FOUND: str = "Nothing found yet: on the other computer, install ZLO, sign in to Tailscale with this same account, and turn on Tailscale access (setup offers it, or Settings → Computers)."
 
+/// Marks the form a code is typed into (`pairing.settle`).
+pub const CODE: str = "pairing code form"
+
 priv const WAYS: [str; 2] = ["Link or code", "SSH"]
 
 /// `under`: what the card lies on.
@@ -68,6 +71,7 @@ fn by_hand(s: zlo.State, mut v: ui.View<zlo.Msg>, on: ui.Color) {
                 zlo.pages.button(mut v, l, "pair", zlo.pages.Press { label: if busy { "Pairing…" } else { "Pair" }, loading: busy, disabled: x.input.trim().is_empty(), on: .Some(on) }, .Computers(.Pair(.Submit)))
             }
             zlo.pages.muted(mut v, l, "help", "Make the code on the other computer: Settings → Computers → Pair a phone or computer, or `zlo pair` in its terminal.")
+            v.describe(0, CODE)
         } else {
             let target = try zlo.client.ssh.parse_target(x.ssh_input)
             let there = if target is .Ok(t) { t.destination() } else { "" }

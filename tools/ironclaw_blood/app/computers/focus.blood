@@ -345,6 +345,8 @@ fn after(mut s: zlo.State) {
     zlo.computers.pairing.connected(mut s)
     zlo.computers.linked.start(mut s)
     zlo.computers.connections_changed(mut s)
+    // Whichever computer that is: the tailnet is this one's.
+    zlo.computers.offer.connected(mut s)
 }
 
 /// This computer's own engine answered `zlo.link`: this notes it as the computer in use.
@@ -353,7 +355,6 @@ pub fn here_connected(mut s: zlo.State, client: zlo.client.Client) {
     s.run("computers-describe", .Computers(.Focus(.Describe { generation: s.computers.focus.generation, client: client.clone() })))
     after(mut s)
     zlo.computers.peers.sync(mut s)
-    zlo.computers.offer.connected(mut s)
 }
 
 /// The names `zlo.link` shows.

@@ -36,7 +36,7 @@ fn set_row(mut s: zlo.State, key: str, name: str, row: zlo.updates.Row) {
     s.general.updates.rows.insert(key.clone(), row.clone())
 }
 
-fn more(mut s: zlo.State, key: str, label: str) { s.inbox.peers.push(zlo.peers.Peer { key: key.clone(), label: label.clone() }) }
+fn more(mut s: zlo.State, key: str, label: str) { s.computers.registry.environments.push(zlo.client.environments.SavedEnvironment { environment_id: key.clone(), label: label.clone(), legacy_token: false, routes: [] }) }
 
 /// Fills `s` with scene `name`; false when it is not one of this area's.
 pub fn set(mut s: zlo.State, name: str) -> bool {
