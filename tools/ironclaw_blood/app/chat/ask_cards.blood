@@ -116,14 +116,18 @@ priv fn link(s: zlo.State, mut v: ui.View<zlo.Msg>, r: zlo.client.peer.AgentRequ
             zlo.kit.badge(mut v, l, "access", access_label(wanted), p.muted, p.hover.on(p.surface))
         }
         zlo.kit.para(mut v, l, "how", "Pick a linked computer, or enter the other computer's address and a link code made there (Settings → Computers → Make a link code, or `zlo pair --link operate`). Only paste a code for an address you trust: it is sent there.", l.xs())
-        v.row("picks", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-            let known: Vec<zlo.client.peer.PeerLinkSummary> = if s.computers.linked.links is .Some(.Ok(all)) { all.clone() } else { [] }
-            for k in known {
-                if k.revoked { continue }
-                let near = if hint is .Some(h) { std.text.ascii_lower_str(k.label).contains(std.text.ascii_lower_str(h)) } else { false }
-                let lit = environment_id == .Some(k.environment_id.clone()) || near
-                zlo.kit.plain.button(mut v, l, "to-${k.environment_id}", zlo.kit.plain.Push { disabled: busy, on: .Some(p.surface), ..zlo.kit.plain.Push.new(k.label, if lit { .Primary } else { .Secondary }) }, asks(.LinkTo { id: id.clone(), environment_id: k.environment_id.clone(), access: wanted }))
-            }
+        let known: Vec<zlo.client.peer.PeerLinkSummary> = if s.computers.linked.links is .Some(.Ok(all)) { [k.clone() for k in all if !k.revoked] } else { [] }
+        let all: Vec<zlo.kit.plain.Push> = []
+        let widths: Vec<f32> = []
+        for k in known {
+            let near = if hint is .Some(h) { std.text.ascii_lower_str(k.label).contains(std.text.ascii_lower_str(h)) } else { false }
+            let lit = environment_id == .Some(k.environment_id.clone()) || near
+            let b = zlo.kit.plain.Push { disabled: busy, on: .Some(p.surface), ..zlo.kit.plain.Push.new(k.label, if lit { .Primary } else { .Secondary }) }
+            widths.push(b.width(mut v, l))
+            all.push(move b)
+        }
+        zlo.kit.plain.flow(mut v, "picks", widths, w - 28.0, 6.0, 6.0) { mut v, i =>
+            zlo.kit.plain.button(mut v, l, "to-${known[i].environment_id}", all[i].clone(), asks(.LinkTo { id: id.clone(), environment_id: known[i].environment_id.clone(), access: wanted }))
         }
         v.row("new", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
             let (address, code) = (zlo.chat.asks.input_key(id, "url"), zlo.chat.asks.input_key(id, "code"))

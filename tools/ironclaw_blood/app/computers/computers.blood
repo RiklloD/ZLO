@@ -51,6 +51,8 @@ pub struct Part {
     /// one in use (there was no list).
     pub legacy: Option<zlo.client.environments.LegacyGateway> = .None
     pub legacy_active: bool = false
+    /// It is in the list now: the old file goes with the next save.
+    pub legacy_moved: bool = false
     /// This computer's name, as its engine reports it.
     pub here_name: str = ""
 
@@ -161,8 +163,20 @@ pub fn read(mut p: Part, config: str, light: bool) needs { std.sys.Fs } {
     if light && p.registry.active is .ThisMac && !p.registry.environments.is_empty() { p.registry.active = .Environment(p.registry.environments[0].environment_id.clone()) }
 }
 
+/// What the computer of the old file goes by until it is in the list and has an id.
+pub const LEGACY: str = "gateway.json"
+
+/// The person's pick is in the list from here on, so this computer's engine may run again.
+pub fn leave_legacy(mut s: zlo.State) {
+    if !s.computers.legacy_active { return }
+    s.computers.legacy_active = false
+    let _ = engine_allowed(mut s)
+}
+
 /// Before the first try to connect: which computer that is, and what the engine may do here.
 pub fn started(mut s: zlo.State) {
+    // Another computer, not this one: its trouble is said as such, with the way back here.
+    if s.computers.legacy_active && s.computers.legacy is .Some(l) { s.computers.focus = zlo.computers.focus.Focus { key: LEGACY.clone(), label: zlo.client.environments.host_of(l.url) } }
     zlo.computers.focus.name_link(mut s)
     engine_allowed(mut s)
     // An old computer that is not the one in use moves into the list on the side.
@@ -286,7 +300,7 @@ pub fn save(mut s: zlo.State) {
     s.computers.saving = true
     s.computers.registry_error = ""
     // The old file goes only once its computer is in the list.
-    let drop_legacy = if s.computers.legacy is .Some(_) && !s.computers.legacy_active && s.computers.registry.environments.any({ e => e.legacy_token }) { zlo.client.environments.legacy_file(s.computers.config) } else { "" }
+    let drop_legacy = if s.computers.legacy_moved { zlo.client.environments.legacy_file(s.computers.config) } else { "" }
     s.run("", .Computers(.Save { path: zlo.client.environments.registry_file(s.computers.config), registry: s.computers.registry.clone(), drop_legacy }))
 }
 
@@ -374,7 +388,7 @@ fn use_this(mut s: zlo.State) {
         s.run("", .Computers(.SetAside { path: zlo.client.environments.registry_file(s.computers.config) }))
         s.computers.registry = zlo.client.environments.Registry {}
     }
-    s.computers.legacy_active = false
+    leave_legacy(mut s)
     if zlo.computers.focus.remote(s) { zlo.computers.focus.go(mut s, zlo.peers.THIS) }
     else { save(mut s); engine_allowed(mut s); zlo.link.on(mut s, .Again) }
 }
@@ -498,7 +512,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Saved { why } => {
             s.computers.saving = false
             if !why.is_empty() { s.computers.pair.error = "ZLO could not save its list of computers: $why" }
-            else if s.computers.legacy is .Some(_) && !s.computers.legacy_active && s.computers.registry.environments.any({ e => e.legacy_token }) { s.computers.legacy = .None }
+            else if s.computers.legacy_moved { s.computers.legacy = .None; s.computers.legacy_moved = false }
             if s.computers.save_again { s.computers.save_again = false; save(mut s) }
         }
         .Migrated { got } => migrated(mut s, got)
@@ -517,8 +531,9 @@ fn migrated(mut s: zlo.State, got: Result<zlo.client.environments.SavedEnvironme
     match got {
         .Ok(env) => {
             s.computers.registry.upsert(env)
+            s.computers.legacy_moved = true
             let was = s.computers.legacy_active
-            if was { s.computers.registry.active = .Environment(env.environment_id.clone()); s.computers.legacy_active = false }
+            if was { s.computers.registry.active = .Environment(env.environment_id.clone()); leave_legacy(mut s) }
             save(mut s)
             if was { zlo.link.on(mut s, .Try) } else { zlo.computers.peers.sync(mut s) }
         }

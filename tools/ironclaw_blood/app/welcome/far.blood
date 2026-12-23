@@ -11,12 +11,6 @@ pub struct State { pub words: str, pub busy: bool = false, pub why: str = "" }
 /// This computer is the one in use.
 pub fn here(s: zlo.State) -> bool { !zlo.computers.focus.remote(s) }
 
-/// The key of the one in use, or of the one being moved to.
-pub fn current(s: zlo.State) -> str {
-    let to = zlo.computers.focus.switching_to(s)
-    if to.is_empty() { s.computers.focus.key.clone() } else { to }
-}
-
 /// This app has an engine of its own to offer.
 pub fn has_own(s: zlo.State) -> bool { !s.computers.app_only }
 
@@ -49,11 +43,16 @@ pub fn pick(mut s: zlo.State, key: str) { zlo.computers.focus.go(mut s, key) }
 /// The computer was given another name.
 pub fn renamed(mut s: zlo.State, label: str) {
     s.computers.here_name = label.clone()
+    // Coming back to this computer reads what it said of itself: that has the new name too.
+    if s.computers.focus.descriptor is .Some(d) { s.computers.focus.descriptor = .Some(zlo.client.environment_access.EnvironmentDescriptor { label: label.clone(), ..d.clone() }) }
     zlo.computers.focus.name_link(mut s)
 }
 
-/// Looks for more computers of the person's.
-pub fn discover(mut s: zlo.State) { zlo.computers.pairing.discover(mut s) }
+/// The form that adds a computer came, or went: its field has the keyboard once it is in sight.
+pub fn adding(mut s: zlo.State, open: bool) {
+    s.computers.pair.wants_code = open
+    if open && !s.fixture { zlo.computers.pairing.discover(mut s) }
+}
 
 /// Letting the person's other computers in: whether it can be offered, and how the switch goes.
 pub struct Access { pub offered: bool = false, pub busy: bool = false, pub error: str = "", pub note: str = "" }

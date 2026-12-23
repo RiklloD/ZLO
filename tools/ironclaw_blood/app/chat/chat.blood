@@ -220,7 +220,7 @@ pub fn awake(mut s: zlo.State) {
         clock(mut s, i)
         if zlo.chat.work.needs_poll(s, i) && !s.chat.talks[i].work.polling { zlo.chat.work.refresh(mut s, i) }
     }
-    if !s.chat.talks.is_empty() { zlo.chat.asks.refresh(mut s) }
+    if zlo.chat.asks.watched(s) { zlo.chat.asks.refresh(mut s) }
 }
 
 /// The engine answers again, or on a new address: what could not be read is read now, a line that

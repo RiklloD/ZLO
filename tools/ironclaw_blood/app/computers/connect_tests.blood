@@ -1,0 +1,79 @@
+/// Reaching a saved computer against a scripted one: real requests on this computer's own network, a token file in a
+/// folder of the test. The Rune app's `a_turned_down_token_is_re_paired_once_by_tailnet_identity` and
+/// `migrate_in_background`, the whole way.
+namespace zlo.computers.connect.tests
+
+const STUDIO: str = "0f6c2d0e-3b0a-4a51-9b7e-6b1c8f1f2a10"
+const WELL_KNOWN: str = "/.well-known/ironclaw/environment"
+
+bundle World = { zlo.client.scripted.Live, zlo.crew.Hands, std.sys.Fs, std.sys.Env }
+
+fn about(id: str, ways: str) -> str { "{\"environment_id\":\"$id\",\"label\":\"Studio\",\"server_version\":\"0.41.0\",\"protocol_version\":1,\"pairing\":[$ways],\"tailnet_url\":null}" }
+
+fn paired_as(id: str) -> str { "{\"environment_id\":\"$id\",\"device_id\":\"0123456789abcdef0123456789abcdef\",\"token\":\"icd_new\"}" }
+
+const ONE_CLICK: str = "\"one_time_code\",\"tailnet_identity\""
+
+/// A computer that turns the first token down; `more` stands before its other answers.
+fn turning_down(ways: str, move more: Vec<zlo.client.scripted.Route>) -> Vec<zlo.client.scripted.Route> {
+    let all = move more
+    all.push(zlo.client.scripted.route(WELL_KNOWN, 200u16, about(STUDIO, ways)))
+    all.push(zlo.client.scripted.route("/session", 401u16, "{\"error\":\"unauthorized\"}"))
+    all.push(zlo.client.scripted.route("/inbox", 200u16, "{\"rows\":[],\"profiles\":[],\"last_used_profile_id\":null}"))
+    all
+}
+
+const SESSION: str = "{\"tenant_id\":\"t\",\"user_id\":\"u\",\"session_channel_extension_id\":null,\"capabilities\":{}}"
+
+/// What came of reaching it: whether it was reached, what is said of it, and whether the quiet way was used up.
+struct Told { reached: bool, words: str, repaired: bool, token: str, saw: Vec<zlo.client.scripted.Seen> }
+
+/// Asks a computer that answers from `routes`, with the token `icd_old` saved for it.
+fn ask(move routes: Vec<zlo.client.scripted.Route>, may_repair: bool) -> Told needs { World } fails { std.sys.IoError, std.os.Errno, zlo.client.Failure } {
+    let dir = std.test.TempDir.with_prefix("zlo-connect")?
+    defer std.test.TempDir.close_quiet(move dir)
+    let tokens = zlo.client.keychain.Keychain.file(dir.path())
+    tokens.set(STUDIO, zlo.client.Token.new("icd_old")?)?
+    let studio = zlo.client.scripted.server(move routes)
+    defer zlo.client.scripted.close(move studio)
+    let told = Told { reached: false, words: "", repaired: false, token: "", saw: [] }
+    scope {
+        let t = fork { zlo.client.scripted.run(studio) }
+        defer zlo.client.scripted.stop(studio, move t)
+        let env = zlo.client.environments.SavedEnvironment { environment_id: STUDIO.clone(), label: "Studio", routes: [zlo.client.environments.Route { kind: .Direct, url: zlo.client.scripted.url(studio) }] }
+        let me = zlo.client.environment_access.PairClient { label: "Air", os: "Linux", app_version: "1" }
+        match (move zlo.computers.connect.environment(zlo.computers.connect.Ask { env, tokens: tokens.clone(), path: "", repair: if may_repair { .Some(me) } else { .None } })) {
+            .Reached(r) => { told.reached = true; told.repaired = r.repaired }
+            .Failed { problem, repaired } => { told.words = problem.words(); told.repaired = repaired }
+            .Tunnel { .. } => told.words = "tunnel"
+        }
+        told.saw = zlo.client.scripted.seen(studio)
+    }
+    if tokens.get(STUDIO)? is .Some(kept) { told.token = kept.expose().to_owned() }
+    told
+}
+
+fn asked_for(t: Told, what: str) -> u64 { let n: u64 = 0; for x in t.saw { if x.line.contains(what) { n += 1 } }; n }
+
+test "a turned down token is replaced once by tailnet identity, and the new one is used and kept" {
+    provide { zlo.client.scripted.Live, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio, zlo.host.Pipe, zlo.client.keychain.Login, zlo.client.file_index.Names } {
+        let answers = zlo.client.scripted.script("/session", [(401u16, "{\"error\":\"unauthorized\"}"), (200u16, SESSION.clone())])
+        let t = ask(turning_down(ONE_CLICK, [zlo.client.scripted.route("/api/auth/pair/tailnet", 200u16, paired_as(STUDIO)), move answers]), true)?
+        assert t.reached && t.repaired && t.token == "icd_new"
+        assert asked_for(t, "/api/auth/pair/tailnet") == 1
+        // The old token went with the first question, the new one with everything after the pairing.
+        let auth = [(x.auth ?? "").clone() for x in t.saw if x.line.contains("/session") || x.line.contains("/inbox")]
+        assert auth == ["Bearer icd_old", "Bearer icd_new", "Bearer icd_new"]
+        // Used up this launch, by code only, and without anything saved over the old token: the person is asked.
+        let words = "Studio turned ${zlo.client.os_words.THIS_COMPUTER}'s token down (it may have been revoked). Pair it again in Settings → Computers."
+        let again = ask(turning_down(ONE_CLICK, [zlo.client.scripted.route("/api/auth/pair/tailnet", 200u16, paired_as(STUDIO))]), false)?
+        assert !again.reached && !again.repaired && again.words == words && again.token == "icd_old" && asked_for(again, "/pair") == 0
+        let by_code = ask(turning_down("\"one_time_code\"", []), true)?
+        assert !by_code.reached && !by_code.repaired && by_code.words == words && asked_for(by_code, "/pair") == 0
+        // Another computer answered the pairing, or it refused: its token is not taken, and this was the one try.
+        for reply in [(200u16, paired_as("11111111-3b0a-4a51-9b7e-6b1c8f1f2a10")), (403u16, "{\"error\":\"forbidden\"}")] {
+            let other = ask(turning_down(ONE_CLICK, [zlo.client.scripted.script("/api/auth/pair/tailnet", [reply.clone()])]), true)?
+            assert !other.reached && other.repaired && other.words == words && other.token == "icd_old"
+        }
+    }
+}

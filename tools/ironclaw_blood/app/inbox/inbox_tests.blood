@@ -104,3 +104,57 @@ test "a prompt that never went, or never began a run, stops being work" {
         assert said(s) == .Some(.Done) && running_on(s, zlo.peers.THIS) == 0
     }
 }
+
+/// The logos asked for, and of which computer.
+fn logos_asked(mut s: zlo.State) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in s.jobs { if t.job is .Inbox(.Logo(.Get { computer, profile_id, revision, .. })) { out.push("$computer $profile_id $revision") } }
+    s.jobs.clear()
+    out
+}
+
+fn with_logo(id: str, revision: str) -> zlo.client.inbox.InboxProfile {
+    zlo.client.inbox.InboxProfile { profile_id: id.clone(), display_name: id.clone(), icon_revision: if revision.is_empty() { .None } else { .Some(revision.clone()) } }
+}
+
+test "a profile's logo is fetched once from its own computer, again when it changes or was dropped, and goes with it" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.computers.tests.two()
+        let (here, studio) = (zlo.peers.THIS.clone(), "env-studio")
+        s.inbox.profiles = [with_logo("zlo", "1"), with_logo("plain", "")]
+        let at = s.inbox.peers.find_index({ p => p.key == "env-studio" }) ?? 0
+        let list = zlo.client.inbox.InboxListResponse { profiles: [with_logo("site", "7")] }
+        s.inbox.peers[at].list = .Some(list.clone())
+        zlo.logos.sync(mut s)
+        assert logos_asked(mut s) == ["$here zlo 1", "$studio site 7"]
+        // Asked once; an answer that never came is asked for again after a minute.
+        zlo.logos.sync(mut s)
+        assert logos_asked(mut s).is_empty()
+        s.wall_ms += 61_000
+        zlo.logos.sync(mut s)
+        assert logos_asked(mut s).len() == 2
+        let drawing: zlo.images.Source = .Svg { text: "<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'/>", w: 64, h: 64 }
+        zlo.logos.on(mut s, .Got { computer: here.clone(), profile_id: "zlo", revision: "1", source: .Some(drawing.clone()) })
+        zlo.logos.on(mut s, .Got { computer: studio.clone(), profile_id: "site", revision: "7", source: .None })
+        s.wall_ms += 61_000
+        s.jobs.clear()
+        zlo.logos.sync(mut s)
+        assert logos_asked(mut s).is_empty()
+        // Many pictures later the store has no room for it any more: it comes back.
+        for i in 0u64..200 { zlo.images.want(mut s, "shot-$i", drawing.clone()) }
+        s.jobs.clear()
+        zlo.logos.sync(mut s)
+        assert logos_asked(mut s) == ["$here zlo 1"]
+        // A new file; the answer about the old one comes too late.
+        s.inbox.profiles[0].icon_revision = .Some("2")
+        zlo.logos.sync(mut s)
+        assert logos_asked(mut s) == ["$here zlo 2"]
+        zlo.logos.on(mut s, .Got { computer: here.clone(), profile_id: "zlo", revision: "1", source: .Some(drawing) })
+        assert s.jobs.is_empty()
+        // It lists none any more: letters. One of a computer that is away stays.
+        s.inbox.profiles[0].icon_revision = .None
+        s.inbox.peers[at].list = .None
+        zlo.logos.sync(mut s)
+        assert !s.inbox.logos.seen.contains("$here/zlo") && s.inbox.logos.seen.contains("$studio/site")
+    }
+}

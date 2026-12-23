@@ -36,7 +36,6 @@ pub struct Finish { pub imported: u32 = 0, pub warning: str = "" }
 const COPIED_MS: u64 = 1_400
 const TOAST_MS: u64 = 8_000
 /// The step's words fade over this much where they run on.
-const FADE: f32 = 28.0
 const STEP_IN: ui.motion.Spring = ui.motion.Spring { duration: 0.32, bounce: 0.0 }
 /// How far a step's words travel as they arrive, from where the person is going.
 const NUDGE: f32 = 22.0
@@ -64,9 +63,6 @@ pub struct Part {
     /// A field to give the keyboard to once it is on screen: what its container is found by, and its key.
     wants_of: str = ""
     wants_key: str = ""
-    /// The step's words go on above, and below, what is in sight.
-    over: bool = false
-    under: bool = false
 }
 
 pub enum Msg {
@@ -195,8 +191,6 @@ pub fn go_to(mut s: zlo.State, step: Step) {
     if step != from {
         s.welcome.way = if step.index() > from.index() { 1.0 } else { -1.0 }
         s.welcome.entry += 1
-        s.welcome.over = false
-        s.welcome.under = false
         if from is .Agents { zlo.welcome.agents.left(mut s) }
     }
     s.welcome.step = step
@@ -280,24 +274,17 @@ pub fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Menu) { let _ = (s.page, v
 
 // --- on the pane ---
 
-/// How the scrolling part and its words are found on screen.
-const VIEW: str = "setup:step"
-const WORDS: str = "setup:words"
-
 /// The step the person is at, in a room `w` wide of which `pad` is left free at each side, and at most
 /// `most` high; `fill` takes all of the room.
 pub fn step(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, pad: f32, most: f32) {
     let x = s.welcome
-    let on = zlo.welcome.parts.ground(s)
     let room = w - 2.0 * pad
     // A change of step arrives from where the person is going.
     let go = if s.l.reduced { 0.0 } else { x.entry.to_f32() - v.spring("step-in", x.entry.to_f32(), ui.motion.Token { enter: STEP_IN, exit: STEP_IN }) }
     let come = std.num.clamp<f32>(go, 0.0, 1.0)
     v.stack("onboarding-viewport", ui.Box { style: v.style(ui.Style { clip_children: true }), w: .Fill, h: .Hug, max_h: most }) { mut v =>
         v.scroll("scroll-${x.entry}", ui.Box { style: zlo.kit.soft(mut v, zlo.mission.pane.SOFT), w: .Fill, h: .Hug, max_h: most }) { mut v =>
-            zlo.kit.named(mut v, VIEW)
             v.col("words", ui.Box { style: v.style(ui.Style { opacity: 1.0 - come }), w: .Fill, h: .Hug, pad: ui.Insets { left: std.num.max<f32>(pad + come * x.way * NUDGE, 0.0), top: 20.0, bottom: 24.0 } }) { mut v =>
-                zlo.kit.named(mut v, WORDS)
                 v.col("in", ui.Box { w: .Fixed { pt: room }, h: .Hug }) { mut v =>
                     match x.step {
                         .Connect => zlo.welcome.connect.draw(s, mut v, room)
@@ -308,14 +295,6 @@ pub fn step(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, pad: f32, most: f32) 
                     if !x.finish_error.is_empty() { zlo.welcome.parts.note(s, mut v, "onboarding-finish-error", "Could not finish setup. ${x.finish_error}", 12.0, .Some(s.l.p.danger)) }
                 }
             }
-        }
-        if x.over {
-            v.rect("over", ui.Box { style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: on, to: on.with_alpha(0.0), vertical: true }) }), w: .Fill, h: .Fixed { pt: FADE } })
-            v.decorative()
-        }
-        if x.under {
-            v.col("under", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v => v.rect("shade", ui.Box { style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: on.with_alpha(0.0), to: on, vertical: true }) }), w: .Fill, h: .Fixed { pt: FADE } }) }
-            v.decorative()
         }
     }
 }
@@ -333,21 +312,11 @@ pub fn foot(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     }
 }
 
-/// After every turn: whether the step's words go on above and below, and a field that wants the keys.
+/// After every turn: a field that wants the keys gets them once it is on screen.
 pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
-    if !shown(s) { return false }
-    let changed = false
-    if !s.welcome.wants_of.is_empty() {
-        if zlo.kit.find_described(scene, s.welcome.wants_of) is .Some(at) { s.focus = .Some(at.child(s.welcome.wants_key).child("in")); s.welcome.wants_of = ""; changed = true }
-    }
-    let (over, under) = (false, false)
-    if zlo.kit.find_described(scene, VIEW) is .Some(view) && zlo.kit.find_described(scene, WORDS) is .Some(words) {
-        if scene.rect_of(view) is .Some(a) && scene.rect_of(words) is .Some(b) {
-            let at = scene.scroll_of(view)
-            over = at > 0.5
-            under = b.h - at - a.h > 1.0
-        }
-    }
-    if over != s.welcome.over || under != s.welcome.under { s.welcome.over = over; s.welcome.under = under; changed = true }
-    changed
+    if !shown(s) || s.welcome.wants_of.is_empty() { return false }
+    let .Some(at) = zlo.kit.find_described(scene, s.welcome.wants_of) else { return false }
+    s.focus = .Some(at.child(s.welcome.wants_key).child("in"))
+    s.welcome.wants_of = ""
+    true
 }

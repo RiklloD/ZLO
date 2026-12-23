@@ -112,6 +112,8 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
                     else { v.col("groups", ui.Box { w: .Fill, h: .Hug, gap: 26.0, pad }) { mut v => for i in 0..all.len() { group(s, mut v, "g$i", all[i], each, on) } } }
                 }
             }
+            // A press on the sheet itself does nothing, and a wheel turns its list.
+            v.on_input { move e => if e.kind is .Down { .. } { .Take } else { .Pass } }
         }
     }
 }

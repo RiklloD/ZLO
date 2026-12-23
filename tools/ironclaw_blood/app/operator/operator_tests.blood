@@ -114,3 +114,36 @@ test "the rows of the log are as tall as they are drawn" {
         assert at.h > 60.0 && std.f32.abs(long - at.h) < 1.5 && short < 60.0
     }
 }
+
+fn google(revision: u64, id: str, provided: bool) -> zlo.client.operator.AdminConfigGroups {
+    zlo.computers.tests.read("{\"groups\":[{\"group_id\":\"google\",\"display_name\":\"Google OAuth client\",\"revision\":$revision,\"complete\":$provided,\"used_by\":[{\"display_name\":\"Gmail\",\"installed\":true}],\"fields\":[{\"handle\":\"id\",\"label\":\"Client ID\",\"secret\":false,\"required\":true,\"provided\":$provided,\"value\":\"$id\"},{\"handle\":\"secret\",\"label\":\"Client secret\",\"secret\":true,\"required\":true,\"provided\":$provided}]}]}")
+}
+
+/// What is saved: the group's revision, then each field with its value.
+fn saves(mut s: zlo.State) -> str {
+    let out = ""
+    for t in s.jobs { if t.job is .Operator(.Extensions(.Save { revision, values, .. })) { out = "$revision ${std.text.join(["${x.handle}=${x.value}" for x in values], " ")}" } }
+    s.jobs.clear()
+    out
+}
+
+test "an extension's settings are saved as a group, and a secret left blank keeps the stored one" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        zlo.operator.extensions.on(mut s, .Read(.Ok(google(4, "", false))))
+        zlo.operator.extensions.on(mut s, .Typed { group: 0, field: 0, text: " id-1 " })
+        zlo.operator.extensions.on(mut s, .TypedSecret { group: 0, field: 1, change: ui.FieldChange { operation: .Type, selection: ui.FieldSelection { anchor: 0, caret: 0 }, text: "geheim" } })
+        zlo.operator.extensions.on(mut s, .Save { group: 0 })
+        assert saves(mut s) == "4 id=id-1 secret=geheim"
+        // The field forgets it at once, and a second press sends nothing.
+        assert s.operator.extensions.groups[0].secrets[1].is_empty()
+        zlo.operator.extensions.on(mut s, .Save { group: 0 })
+        assert saves(mut s).is_empty()
+        zlo.operator.extensions.on(mut s, .Saved { id: "google", got: .Err(zlo.client.Failure { kind: .Api, message: "conflict", status: 409u16 }) })
+        assert s.operator.extensions.error == "Someone saved this group in the meantime. Refresh and try again." && !s.operator.extensions.groups[0].saving
+        zlo.operator.extensions.on(mut s, .Saved { id: "google", got: .Ok(google(5, "id-1", true)) })
+        assert s.operator.extensions.groups[0].saved && s.operator.extensions.error.is_empty() && s.operator.extensions.groups[0].texts[0] == "id-1"
+        zlo.operator.extensions.on(mut s, .Save { group: 0 })
+        assert saves(mut s) == "5 id=id-1 secret="
+    }
+}

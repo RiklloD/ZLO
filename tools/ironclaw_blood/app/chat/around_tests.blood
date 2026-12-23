@@ -96,6 +96,45 @@ test "a card to link a computer offers those linked by now" {
     }
 }
 
+test "the computers to pick from go on under each other in the card, the one that is meant stands out, and one press answers" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        let names: Vec<str> = ["computer number $i" for i in 1u64..13]
+        s.computers.linked.links = .Some(.Ok(links(names).links.clone()))
+        zlo.chat.asks.take(mut s, [asked("\"kind\":\"environment_link\",\"hint\":\"Number 7\",\"access\":\"full\"")])
+        s.jobs.clear()
+        let w = zlo.chat.driven.window()
+        defer w.close()
+        zlo.chat.driven.rest(mut s, mut w)
+        let card = w.rect_of(zlo.hand.find(w, ["ask-r1"])) ?? ui.Rect.zero()
+        let lines: Vec<f32> = []
+        for n in names {
+            let r = w.rect_of(zlo.hand.said(w, n)) ?? ui.Rect.zero()
+            assert r.w > 0.0 && r.x >= card.x && r.x + r.w <= card.x + card.w - 14.0
+            if !lines.contains(r.y) { lines.push(r.y) }
+        }
+        assert lines.len() > 1
+        let at = w.rect_of(zlo.hand.said(w, "computer number 7")) ?? ui.Rect.zero()
+        zlo.chat.driven.give(mut s, mut w, .Down { x: at.x + 4.0, y: at.y + 4.0 })
+        zlo.chat.driven.give(mut s, mut w, .Up { x: at.x + 4.0, y: at.y + 4.0 })
+        let .Some(.Link { environment_id, url, access, .. }) = answer(mut s) else { assert false; return }
+        assert environment_id == .Some("computer number 7") && url is .None && access is .Full
+        // While it is on its way nothing more is sent; what went wrong stands in the card, and the next try is free.
+        zlo.on(mut s, .Chat(.Asks(.Decline { id: "r1" })))
+        assert answer(mut s) is .None
+        zlo.on(mut s, .Chat(.Asks(.Answered { id: "r1", why: .Some("The code was already used.") })))
+        zlo.on(mut s, .Chat(.Asks(.LinkNew { id: "r1" })))
+        assert answer(mut s) is .None && s.chat.asks.errors.lookup("r1") == .Some("Enter the other computer's address and a link code made there.")
+        zlo.on(mut s, .Chat(.Asks(.Plain { key: "r1\nurl", text: " https://vps.tail1.ts.net " })))
+        zlo.on(mut s, .Chat(.Asks(.Plain { key: "r1\ncode", text: "7KQ2-M9XD-4TRA" })))
+        zlo.on(mut s, .Chat(.Asks(.LinkNew { id: "r1" })))
+        let .Some(.Link { environment_id, url, pairing_code, access }) = answer(mut s) else { assert false; return }
+        assert environment_id is .None && url == .Some("https://vps.tail1.ts.net") && pairing_code == .Some("7KQ2-M9XD-4TRA") && access is .Full
+        zlo.on(mut s, .Chat(.Asks(.Answered { id: "r1", why: .None })))
+        assert s.chat.asks.requests.is_empty() && s.chat.asks.plain.is_empty()
+    }
+}
+
 // --- the files replies name ---
 
 /// The paths the disk is asked for now.

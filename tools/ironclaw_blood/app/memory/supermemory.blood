@@ -39,7 +39,7 @@ pub enum Msg {
     ToPage { page: u32 }
     Search { text: str }
     Find
-    Found(Result<zlo.client.memory.SupermemorySearchResponse, zlo.client.Failure>)
+    Found { asked: Asked, got: Result<zlo.client.memory.SupermemorySearchResponse, zlo.client.Failure> }
     Pick { profile: Option<str> }
     PickContainer { tag: str }
     Ask { what: str }
@@ -107,9 +107,13 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
             if query.is_empty() { s.memory.remote.hits = .None; return }
             s.run("memory-remote-find", .Memory(.Remote(.Find { asked: asked(s), query })))
         }
-        .Found(got) => match move got {
-            .Ok(found) => s.memory.remote.hits = .Some(found.hits.clone())
-            .Err(f) => s.memory.error = f.message.clone()
+        .Found { asked: of, got } => {
+            // Of a profile or container that is no longer shown.
+            if asked(s) != of { return }
+            match move got {
+                .Ok(found) => s.memory.remote.hits = .Some(found.hits.clone())
+                .Err(f) => s.memory.error = f.message.clone()
+            }
         }
         .Pick { profile } => {
             s.memory.remote.profile = profile
@@ -178,7 +182,7 @@ pub fn run(move job: Job, c: zlo.client.Client, msgs: std.sync.Channel<zlo.Msg>,
         }
         .Find { asked: of, query } => {
             let got: Result<zlo.client.memory.SupermemorySearchResponse, zlo.client.Failure> = try { .Ok(zlo.client.memory.supermemory_search(c, of.profile, query, of.container)?) } catch { f => .Err(f) }
-            let _ = zlo.crew.tell(msgs, wake, .Memory(.Remote(.Found(move got))))
+            let _ = zlo.crew.tell(msgs, wake, .Memory(.Remote(.Found { asked: of, got: move got })))
         }
         .Delete { profile, id } => {
             let got: Result<zlo.client.memory.SupermemoryDeleteDocumentResponse, zlo.client.Failure> = try { .Ok(zlo.client.memory.supermemory_delete_document(c, profile, id)?) } catch { f => .Err(f) }
@@ -321,7 +325,7 @@ priv fn documents(s: zlo.State, mut v: ui.View<zlo.Msg>, page: zlo.client.memory
         let total = page.total_pages ?? page.page
         v.row("pager", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, justify: .End, pad: ui.Insets { top: 8.0 } }) { mut v =>
             zlo.pages.icon_button(mut v, l, "prev", zlo.kit.glyphs.CHEVRON_LEFT, "Previous page", .Memory(.Remote(.ToPage { page: std.num.max<u32>(page.page.saturating_sub(1u32), 1u32) })), false, page.page <= 1u32)
-            zlo.kit.line(mut v, l, "at", "${page.page} / $total", l.xs())
+            zlo.kit.rolling(mut v, l, "at", "${page.page} / $total", l.xs())
             zlo.pages.icon_button(mut v, l, "next", zlo.kit.glyphs.CHEVRON_RIGHT, "Next page", .Memory(.Remote(.ToPage { page: page.page + 1u32 })), false, page.page >= total)
         }
     }

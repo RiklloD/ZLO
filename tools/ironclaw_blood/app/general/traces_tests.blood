@@ -9,3 +9,72 @@ test "credit and link formatting" {
     assert !is_web_url("javascript:alert(1)")
     assert !is_web_url("file:///etc/passwd")
 }
+
+fn credits_with(holds: Vec<str>) -> zlo.client.settings.RebornTraceCreditsResponse {
+    let all = std.text.join(["{\"submission_id\":\"$h\",\"reason\":\"Reason of $h\"}" for h in holds], ",")
+    zlo.computers.tests.read<zlo.client.settings.RebornTraceCreditsResponse>("{\"enrolled\":true,\"pending_credit\":1.25,\"final_credit\":4.5,\"delayed_credit_delta\":-0.0,\"submissions_total\":9,\"submissions_submitted\":8,\"submissions_accepted\":6,\"submissions_revoked\":0,\"submissions_expired\":1,\"credit_events_total\":7,\"recent_explanations\":[],\"holds\":[$all],\"note\":\"As of the last sync.\"}")
+}
+
+fn page(holds: Vec<str>) -> zlo.State needs { std.sys.Random } {
+    let s = zlo.testing.live()
+    s.page = .Traces
+    zlo.on(mut s, .General(.Traces(.Credits(.Ok(credits_with(holds))))))
+    s
+}
+
+fn link(minted: bool, url: Option<str>) -> zlo.Msg { .General(.Traces(.Link { got: .Ok(zlo.client.settings.RebornAccountLoginLinkResponse { minted, enrolled: true, url: url.clone() }) })) }
+
+test "a held trace is authorized once, one at a time, and the page reads again" {
+    provide { std.sys.Random.Fixed } {
+        let s = page(["sub_a", "sub_b"])
+        let w = zlo.hand.window(mut s)
+        assert zlo.hand.shows(w, "Held for review") && zlo.hand.shows(w, "Reason of sub_a")
+        zlo.hand.press(mut s, mut w, zlo.hand.find(w, ["hold-sub_a", "yes", "hit"]))
+        zlo.hand.press(mut s, mut w, zlo.hand.find(w, ["hold-sub_b", "yes", "hit"]))
+        let asked: Vec<str> = []
+        for t in s.jobs { if t.job is .General(.Traces(.Authorize { id })) { asked.push(id.clone()) } }
+        assert asked == ["sub_a"] && s.general.traces.authorizing == "sub_a"
+        s.jobs.clear()
+        zlo.on(mut s, .General(.Traces(.Authorized { words: "Trace authorized for submission." })))
+        assert s.general.traces.authorizing.is_empty() && s.jobs.any({ t => t.job is .General(.Traces(.Credits)) }) && s.jobs.any({ t => t.job is .General(.Traces(.Account)) })
+        zlo.on(mut s, .General(.Traces(.Credits(.Ok(credits_with(["sub_b"]))))))
+        zlo.hand.look(mut s, mut w)
+        assert zlo.hand.shows(w, "Trace authorized for submission.") && !zlo.hand.shows(w, "Reason of sub_a") && zlo.hand.shows(w, "Reason of sub_b")
+    }
+}
+
+/// Each press burns a link that opens the account once: it goes to the browser and nowhere else.
+test "the account opens by a link that is used once, never shown and never anything but a web page" {
+    provide { std.sys.Random.Fixed } {
+        let s = page([])
+        let w = zlo.hand.window(mut s)
+        zlo.hand.tap(mut s, mut w, "Open Trace Commons account")
+        zlo.hand.tap(mut s, mut w, "Open Trace Commons account")
+        let links: u64 = 0
+        for t in s.jobs { if t.job is .General(.Traces(.Link)) { links += 1 } }
+        assert links == 1 && s.general.traces.opening
+        s.acts.clear()
+        zlo.on(mut s, link(true, .Some("https://traces.example/account/login?code=once")))
+        assert s.acts.len() == 1 && s.acts[0] is .OpenUrl { url } && url.ends_with("code=once")
+        assert !s.general.traces.opening && s.general.traces.notice.is_empty()
+        for refused in [link(false, .None), link(true, .Some("file:///etc/passwd")), link(false, .Some("https://traces.example/x"))] {
+            s.acts.clear()
+            zlo.on(mut s, refused.clone())
+            assert s.acts.is_empty() && s.general.traces.notice == "Could not open your Trace Commons account. Check enrollment and try again."
+        }
+        zlo.on(mut s, .General(.Traces(.Link { got: .Err(zlo.client.Failure { kind: .Api, message: "Internal (HTTP 500)", status: 500u16 }) })))
+        assert s.general.traces.notice == "Internal (HTTP 500)"
+    }
+}
+
+test "someone who is not enrolled is told how, and has no account to open" {
+    provide { std.sys.Random.Fixed } {
+        let s = page([])
+        let none = credits_with([])
+        none.enrolled = false
+        none.submissions_total = 0u32
+        zlo.on(mut s, .General(.Traces(.Credits(.Ok(none)))))
+        let w = zlo.hand.window(mut s)
+        assert zlo.hand.shows(w, "Not enrolled. Ask your agent to onboard with a Trace Commons invite.") && !zlo.hand.shows(w, "Open Trace Commons account")
+    }
+}

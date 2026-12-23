@@ -108,7 +108,11 @@ pub fn in_terminal(command: str, user: str, home: str) -> str needs { std.sys.Pr
         let out = std.sys.Process.run_status(std.sys.argv_command(["osascript", "-e", script])) catch { std.sys.IoError { .. } => return NO_MAC_TERMINAL.clone() }
         return if out.status is .Code { code: 0 } { "" } else { NO_MAC_TERMINAL.clone() }
     }
-    let path = search_path(user, home)
+    on_linux(command, search_path(user, home))
+}
+
+/// The same on Linux: in the first terminal on `path`, where the command finds its own programs too.
+fn on_linux(command: str, path: str) -> str needs { std.sys.Process, std.sys.Fs } {
     // Set after the shell's own startup, which skips the files where version managers put their tools.
     let line = "export PATH=${quote(path)}; ${asking(command)}"
     for t in terminals() {

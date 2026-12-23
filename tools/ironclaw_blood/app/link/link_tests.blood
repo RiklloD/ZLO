@@ -109,3 +109,53 @@ test "a terminal that did not open says what to run, once" {
         assert message == "Away\n\n${zlo.client.os_words.mac_or("Terminal", "The terminal")} did not open. In a terminal, run:\nzlo triage"
     }
 }
+
+/// The import asked for: at the launch, in between, or none.
+fn imports(mut s: zlo.State) -> str {
+    let out = ""
+    for t in s.jobs { if t.job is .Link(.Import { launch }) { out = if launch { "launch" } else { "due" } } }
+    s.jobs.clear()
+    out
+}
+
+test "the agents' own sessions come in at the launch and every quarter of an hour, but not while setup asks which" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.computers.tests.state()
+        zlo.computers.tests.here_up(mut s)
+        assert imports(mut s) == "launch"
+        let due = [t.at_ns - s.now_ns for t in s.timers if t.msg is .Link(.ImportDue)]
+        assert due == [900_000_000_000]
+        // A new connection is no new launch.
+        zlo.computers.tests.here_up(mut s)
+        assert imports(mut s).is_empty()
+        s.timers.clear()
+        on(mut s, .ImportDue)
+        assert imports(mut s) == "due" && s.timers.any({ t => t.msg is .Link(.ImportDue) })
+        // Setup is open: its last step says what comes in. The clock goes on.
+        s.welcome.decision = .Wizard
+        s.timers.clear()
+        on(mut s, .ImportDue)
+        assert imports(mut s).is_empty() && s.timers.any({ t => t.msg is .Link(.ImportDue) })
+    }
+}
+
+/// The files that are to be opened.
+fn opened(mut s: zlo.State) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in s.jobs { if t.job is .Link(.Show { what }) { out = what.clone() } }
+    s.jobs.clear()
+    out
+}
+
+test "Logs opens this app's log and the engine's, and only the app's while the engine is on another computer" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.computers.tests.two()
+        s.places.log = "/here/zlo.log"
+        s.places.home = "/here/data"
+        on(mut s, .Logs)
+        assert opened(mut s) == ["/here/zlo.log", "/here/data/logs/serve.stderr.log"]
+        s.link.computer = "env-studio"
+        on(mut s, .Logs)
+        assert opened(mut s) == ["/here/zlo.log"]
+    }
+}

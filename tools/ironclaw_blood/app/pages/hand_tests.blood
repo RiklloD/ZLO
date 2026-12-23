@@ -29,6 +29,11 @@ pub fn wake(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>) {
 
 const F35: u32 = 57_398
 
+/// The window shows what messages from outside it changed, and what moves has a second to come to rest.
+pub fn look(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>) {
+    for _ in 0..10 { w.invalidate(); act(mut s, mut w, [.Tick { now_ns: s.now_ns + 100_000_000 }]) }
+}
+
 /// Hands `steps` to the window, one frame each, as the loop does.
 pub fn act(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>, steps: Vec<ui.Input>) {
     for step in steps {
@@ -96,6 +101,20 @@ pub fn shows(w: ui.Scene<zlo.Msg>, words: str) -> bool {
     }
     false
 }
+
+/// The line that says `words`, the first one in the window. Pressing it presses the control it is in.
+pub fn said(w: ui.Scene<zlo.Msg>, words: str) -> ui.Id {
+    let d = w.slab.v.decl
+    for i in 0..d.len() {
+        let (at, n) = (d.text_at[i].to_u64(), d.text_len[i].to_u64())
+        if n == words.len() && std.text.from_utf8_lossy(d.bytes[at..at + n]) == words { return d.id[i] }
+    }
+    assert false
+    ui.Id.none()
+}
+
+/// Presses the control that says `words`; the window then shows what came of it.
+pub fn tap(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>, words: str) { press(mut s, mut w, said(w, words)); look(mut s, mut w) }
 
 /// Presses `key`.
 pub fn key(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) { act(mut s, mut w, [.Key { key, mods }]) }

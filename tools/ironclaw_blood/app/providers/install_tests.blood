@@ -175,6 +175,63 @@ test "a terminal shows the command and waits for Enter" {
     assert zlo.providers.shell.quote("/x/it's") == "'/x/it'\\''s'"
 }
 
+/// A program of the test in `dir`, a line of shell long.
+fn stand_in(dir: str, name: str, line: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let at = std.path.join(dir, name)
+    std.sys.Fs.write_atomic(at, std.bytes.of_str("#!/bin/sh\n$line\n"))?
+    let make = std.sys.command("/bin/chmod")
+    make.args = ["755", at]
+    let _ = std.sys.Process.run_status(make)?
+}
+
+test "the installer runs in the first terminal there is, once Enter is pressed" {
+    if std.os.macos() { return }
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("zlo-terminal")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path().clone()
+        // An installer only this PATH leads to, and a terminal that types Enter by itself after a while.
+        stand_in(dir, "get-codex", "echo ran > $dir/ran")?
+        stand_in(dir, "konsole", "echo wrong > $dir/wrong")?
+        stand_in(dir, "x-terminal-emulator", "shift; (sleep 0.2; ls $dir > $dir/before; echo) | \"$$@\" > $dir/shown; echo over > $dir/over")?
+        let pipe = std.sys.command("mkfifo")
+        pipe.args = ["$dir/over"]
+        let _ = std.sys.Process.run_status(pipe)?
+        assert zlo.providers.shell.on_linux("get-codex", "$dir:/usr/bin:/bin").is_empty()
+        // The terminal runs by itself; it says into the pipe when it is through.
+        let wait = std.sys.command("cat")
+        wait.args = ["$dir/over"]
+        std.sys.timeout(mut wait, 20_000_000_000)
+        assert std.sys.Process.run_status(wait)?.stdout == "over\n"
+        assert std.sys.Fs.read_text("$dir/ran")? == "ran\n"
+        // The first of the order took it, and it waited to be told.
+        assert !zlo.client.is_there("$dir/wrong") && !std.sys.Fs.read_text("$dir/before")?.contains("ran")
+        let shown = std.sys.Fs.read_text("$dir/shown")?
+        assert shown.contains("  get-codex\n") && shown.contains("Press Enter to run it, or close this window to cancel.")
+        // No terminal at all: said, with the way out.
+        assert zlo.providers.shell.on_linux("get-codex", "$dir/none") == "No terminal app found. Copy the command and run it yourself."
+    }
+}
+
+test "in the terminal the row lets go, and a terminal that did not open is said" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        s.fixture = false
+        s.conn = .Ready
+        s.here.user = "ann"
+        s.here.home = "/home/ann"
+        s.plugins.host = zlo.pages.engine_host.EngineHost { base: "http://127.0.0.1:33113" }
+        s.providers.installs.all = [zlo.providers.install.Install { runtime: "codex", phase: .Failed { why: "It asked a question." }, generation: 1 }]
+        zlo.on(mut s, .Providers(.Install(.InTerminal { runtime: "codex" })))
+        assert s.jobs.any({ t => t.job is .Providers(.Install(.InTerminal { command, user, home })) && command.contains("codex") && user == "ann" && home == "/home/ann" })
+        assert phase(s, "codex") is .None
+        zlo.on(mut s, .Providers(.Install(.TerminalSaid { why: "" })))
+        assert s.providers.error.is_empty()
+        zlo.on(mut s, .Providers(.Install(.TerminalSaid { why: "No terminal app found. Copy the command and run it yourself." })))
+        assert s.providers.error.starts_with("No terminal app found.")
+    }
+}
+
 /// Asked for on another page, for Computer Use: one restart is enough for both.
 test "the row that waits for a restart says that one is under way" {
     provide { std.sys.Random.Fixed } {

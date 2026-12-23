@@ -73,7 +73,7 @@ pub fn on(mut s: zlo.State, move m: Msg) {
         .Add => {
             if busy(s) { return }
             s.welcome.connect.adding = !s.welcome.connect.adding
-            if s.welcome.connect.adding && !s.fixture { zlo.welcome.far.discover(mut s) }
+            zlo.welcome.far.adding(mut s, s.welcome.connect.adding)
         }
         .LetIn => zlo.welcome.far.let_in(mut s)
         .Continue => {
@@ -130,7 +130,8 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
 priv fn computer(s: zlo.State, mut v: ui.View<zlo.Msg>, c: zlo.welcome.far.Choice, on: ui.Color) {
     let l = s.l
     let how = zlo.welcome.far.state(s, c.key)
-    let mine = c.key == zlo.welcome.far.current(s)
+    // While another is reached the old one stays in use.
+    let mine = c.key == s.computers.focus.key
     zlo.welcome.parts.row(s, mut v, "computer-${c.key}", c.label, c.caption, { mut v =>
         zlo.welcome.parts.check(s, mut v, "check", c.label, if mine { .On } else { .Off }, on, false, msg(.Pick { key: c.key.clone() }))
         zlo.welcome.parts.mark(s, mut v, zlo.kit.glyphs.MONITOR)

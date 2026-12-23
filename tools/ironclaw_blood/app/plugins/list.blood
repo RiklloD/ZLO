@@ -176,7 +176,11 @@ priv fn pair(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.plugins.Pairing, on: 
             v.row("does", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                 if code.deep_link is .Some(url) { zlo.pages.button(mut v, l, "link", zlo.pages.Press { label: "Open in chat app", look: .Outline, icon: zlo.kit.glyphs.EXTERNAL_LINK.clone(), on: .Some(on) }, .Plugins(.OpenUrl { url: url.clone() })) }
                 zlo.pages.button(mut v, l, "again", zlo.pages.Press { label: "New code", look: .Ghost, loading: x.busy, on: .Some(on) }, .Plugins(.Mint))
-                zlo.kit.line(mut v, l, "waiting", "Waiting for the bot", l.xs())
+                v.stack("waiting", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                    let words = "Waiting for the bot"
+                    zlo.kit.line(mut v, l, "t", words, l.xs())
+                    if !l.reduced { zlo.chat.lines.breathe(mut v, "b", std.f32.ceil(v.measure_text(words, l.font(l.xs()))), l.line_h(l.xs()), on, 0.45, 1_600) }
+                }
             }
         } else {
             v.row("idle", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>

@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# dev/tailnet OUT.png [--page PAGE] [--both] [--fresh] [--state STATE] [--before CMD] -- STEP...: the app on a computer whose tailnet is played
+# (Linux, no root). This computer "fedora" is backend 11, which the app starts itself; "studio" is backend 12, another
+# computer of the same person that runs ZLO too. A program `tailscale` of this run answers for both, and what it is told
+# to serve stands behind https://NAME.tail1.ts.net with the header Tailscale puts on it. All of it is in a network of its
+# own (dev/alone): no real Tailscale is asked and no tailnet changes.
+#   --both         studio is saved already, and access to this computer is on
+#   --fresh        fedora is a new one: an engine with nothing in it and an app that was never set up
+#   --state STATE  what Tailscale says here at first: Running (the usual), Stopped, NeedsLogin
+#   --before CMD   a shell command run once all of it stands and the app does not yet
+# In CMD and in a step `sh:` the folder $TAILNET holds what is played: `state` and `serve.json` of fedora and of studio, `calls` (what
+# `tailscale` was asked), `who` (the login the tailnet names, when it is another person's), `opened` (the pages a browser was to show); an empty file `refuse` makes it refuse to
+# serve, one called `away` puts that computer to sleep. $TAILNET/config/ZLO is the app's own folder.
+# ENGINE names the engine's program (else the newest `engine-*` beside the backends). It leaves both backends as it found them, but for the threads they have.
+set -euo pipefail
+if [ -z "${TAILNET:-}" ]; then
+  TAILNET=$(mktemp -d "${XDG_CACHE_HOME:-$HOME/.cache}/zlo-tailnet.XXXXXX"); export TAILNET
+  printf '127.0.0.1 localhost\n127.0.0.1 fedora.tail1.ts.net studio.tail1.ts.net\n' >"$TAILNET/hosts"
+  trap 'rm -r "$TAILNET"' EXIT
+  ZLO_HOSTS="$TAILNET/hosts" "$(dirname "$0")/alone" "$0" "$@"
+  exit
+fi
+here=$(cd "$(dirname "$0")/.." && pwd); ref=${ZLO_REF:-$HOME/.cache/zlo-ref}; w=$TAILNET
+engine=${ENGINE:-$(ls "$ref"/engine-* 2>/dev/null | tail -1)}; [ -x "$engine" ] || { echo "ENGINE: the program of an engine to run, never the one that is installed" >&2; exit 2; }
+out=$1; shift; page=mission; both=; fresh=; state=Running; before=
+while [ "$1" != "--" ]; do case $1 in --page) page=$2; shift 2 ;; --both) both=1; shift ;; --fresh) fresh=1; shift ;; --state) state=$2; shift 2 ;; --before) before=$2; shift 2 ;; *) echo "what is $1?" >&2; exit 2 ;; esac; done
+mkdir -p "$w/bin" "$w/fedora" "$w/studio" "$w/config/ZLO" "$w/app"
+echo "$state" >"$w/fedora/state"; echo Running >"$w/studio/state"
+# The app beside its engine, as it is installed.
+ln -s "$engine" "$w/app/zlo-backend"; cp "${ZLO_BIN:-$here/build/zlo}" "$w/app/zlo"
+
+cat >"$w/bin/tailscale" <<'PY'
+#!/usr/bin/python3 -I
+import json, os, pathlib, sys
+root = pathlib.Path(os.environ["TAILNET"]); me = os.environ.get("TS_ME", "fedora"); d = root / me; a = sys.argv[1:]
+with open(root / "calls", "a") as f: f.write(f"{me}: {' '.join(a)}\n")
+state = (d / "state").read_text().strip(); kept = d / "serve.json"
+def node(name, n, os_name): return {"HostName": name, "DNSName": f"{name}.tail1.ts.net.", "OS": os_name, "UserID": 7, "Online": not (root / name / "away").exists(), "TailscaleIPs": [f"100.64.0.{n}"]}
+if a[:1] == ["status"]:
+    all_ = {"fedora": node("fedora", 1, "linux"), "studio": node("studio", 2, "macOS")}; own = all_.pop(me)
+    print(json.dumps({"Version": "1.90.0", "BackendState": state, "Self": own, "Peer": {f"nodekey:{k}": v for k, v in all_.items()}, "User": {"7": {"LoginName": "you@example.com"}},
+                      "MagicDNSSuffix": "tail1.ts.net", "CertDomains": [f"{me}.tail1.ts.net"]}))
+    sys.exit(0 if state == "Running" else 1)
+if a[:1] == ["up"]:
+    if state == "NeedsLogin": sys.exit("Log in first: https://login.tailscale.com/a/played")
+    (d / "state").write_text("Running"); sys.exit()
+if a[:2] == ["serve", "status"]: print(kept.read_text() if kept.exists() else "{}"); sys.exit()
+if a[:1] == ["serve"]:
+    if (d / "refuse").exists(): sys.exit("Access denied: serve config denied")
+    port = next(x.split("=")[1] for x in a if x.startswith("--https="))
+    kept.write_text("{}" if a[-1] == "off" else json.dumps({"TCP": {port: {"HTTPS": True}}, "Web": {f"{me}.tail1.ts.net:{port}": {"Handlers": {"/": {"Proxy": a[-1]}}}}})); sys.exit()
+sys.exit(1)
+PY
+# A page that is to open is written to $TAILNET/opened, and no browser starts.
+printf '#!/bin/sh\necho "$*" >>"$TAILNET/opened"\n' >"$w/bin/xdg-open"
+chmod +x "$w/bin/tailscale" "$w/bin/xdg-open"
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=played -addext subjectAltName=DNS:fedora.tail1.ts.net,DNS:studio.tail1.ts.net \
+  -keyout "$w/key" -out "$w/cert" 2>/dev/null
+
+# What `tailscale serve` does: https outside, the engine's own door for the tailnet inside, and who is asking.
+cat >"$w/front.py" <<'PY'
+import json, pathlib, socket, ssl, sys, threading
+root = pathlib.Path(sys.argv[1]); ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx.load_cert_chain(root / "cert", root / "key")
+def pump(a, b):
+    try:
+        while data := a.recv(65536): b.sendall(data)
+    except (OSError, ValueError): pass
+    for s in (a, b):
+        try: s.shutdown(socket.SHUT_RDWR)
+        except OSError: pass
+def one(raw):
+    asked = {}
+    ctx_now = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx_now.load_cert_chain(root / "cert", root / "key")
+    ctx_now.sni_callback = lambda s, name, c: asked.update(name=name or "")
+    try:
+        conn = ctx_now.wrap_socket(raw, server_side=True); d = root / asked.get("name", "").split(".")[0]
+        if (d / "away").exists() or not (d / "serve.json").exists(): return conn.close()
+        web = json.loads((d / "serve.json").read_text()).get("Web") or {}
+        target = next(iter(web.values()))["Handlers"]["/"]["Proxy"].rsplit(":", 1)[1] if web else None
+        if not target: return conn.close()
+        data = b""
+        while b"\r\n\r\n" not in data:
+            more = conn.recv(65536)
+            if not more: return conn.close()
+            data += more
+        head, rest = data.split(b"\r\n\r\n", 1)
+        lines = [x for x in head.split(b"\r\n") if not x.lower().startswith((b"connection:", b"tailscale-"))]
+        far = socket.create_connection(("127.0.0.1", int(target)))
+        who = (root / "who").read_bytes().strip() if (root / "who").exists() else b"you@example.com"
+        far.sendall(b"\r\n".join(lines + [b"connection: close", b"tailscale-user-login: " + who]) + b"\r\n\r\n" + rest)
+    except (OSError, ValueError): return raw.close()
+    threading.Thread(target=pump, args=(conn, far), daemon=True).start(); pump(far, conn)
+door = socket.create_server(("127.0.0.1", 443), backlog=64)
+while True: threading.Thread(target=one, args=(door.accept()[0],), daemon=True).start()
+PY
+python3 -I "$w/front.py" "$w" & front=$!
+curl -s -o /dev/null http://127.0.0.1:8791/v1/models || { (cd "$w" && HOME="$w" exec python3 "$ref/tools/standin.py" 8791 >/dev/null 2>&1) & model=$!; }
+
+mine=$ref/home11
+if [ -n "$fresh" ]; then
+  mine=$w/fresh; mkdir -p "$mine/home"
+  printf 'api_version = "ironclaw.runtime/v1"\n\n[boot]\nprofile = "local-dev"\n\n[webui]\nlisten_host = "127.0.0.1"\nlisten_port = 33111\n' >"$mine/config.toml"
+fi
+# as NAME CMD...: the engine's program on NAME's data, with that computer's tailscale
+as() { local h=$mine; [ "$1" = studio ] && h=$ref/home12; local me=$1; shift
+  ${run:-} env -u IRONCLAW_DESKTOP_URL -u ZLO_WEBUI_TOKEN -u IRONCLAW_REBORN_HOME ZLO_HOME="$h" HOME="$h/home" XDG_CONFIG_HOME="$h/home/.config" \
+    XDG_DATA_HOME="$h/home/.local/share" TS_ME="$me" SSL_CERT_FILE="$w/cert" PATH="$w/bin:/usr/bin:/bin" "$engine" "$@"; }
+for n in 11 12; do cp "$ref/home$n/config.toml" "$w/config$n.toml"; done
+end() { kill ${studio:-} ${front:-} ${model:-} 2>/dev/null || true; wait; for n in 11 12; do cp "$w/config$n.toml" "$ref/home$n/config.toml"; done; }
+trap end EXIT
+# Both engines are on one computer here: each needs a door for the tailnet of its own.
+for at in "$mine 3011" "$ref/home12 3012"; do grep -q '^\[remote\]' "${at% *}/config.toml" || printf '\n[remote]\nenabled = false\nidentity_port = %s\n' "${at##* }" >>"${at% *}/config.toml"; done
+as studio remote enable --json >"$w/studio/said" || { cat "$w/studio/said"; exit 1; }
+[ -z "$both" ] || as fedora remote enable --json >"$w/fedora/said"
+(cd "$ref/home12/workspace" && run=exec && as studio serve --host 127.0.0.1 --port 33112 --create-token-if-missing >"$w/studio/log" 2>&1) & studio=$!
+for _ in $(seq 60); do curl -sf -o /dev/null http://127.0.0.1:33112/.well-known/ironclaw/environment && break; sleep .2; done
+[ -n "$fresh" ] || printf '{"completed_at":"2026-12-23T00:00:00Z"}' >"$w/config/ZLO/onboarding.json"
+cp "$ref/config11/ZLO/prefs.json" "$w/config/ZLO/" 2>/dev/null || true
+[ -z "$both" ] || SSL_CERT_FILE="$w/cert" python3 -I - "$w" "$ref/home12" <<'PY'
+import json, os, sys, urllib.request
+w = sys.argv[1]
+d = json.load(urllib.request.urlopen("https://studio.tail1.ts.net/.well-known/ironclaw/environment"))
+ask = urllib.request.Request("https://studio.tail1.ts.net/api/auth/pair/tailnet", json.dumps({"client": {"label": "fedora", "os": "Linux", "app_version": "1"}}).encode(), {"content-type": "application/json"})
+p = json.load(urllib.request.urlopen(ask))
+json.dump({"run_local_backend": True, "active": "this-mac", "environments": [{"environment_id": d["environment_id"], "label": "Studio", "routes": [{"kind": "tailnet", "url": "https://studio.tail1.ts.net"}]}]}, open(w + "/config/ZLO/environments.json", "w"))
+fd = os.open(w + "/config/ZLO/device-tokens.json", os.O_WRONLY | os.O_CREAT, 0o600); os.write(fd, json.dumps({d["environment_id"]: p["token"]}).encode())
+PY
+mkdir -p "$mine/home"
+[ -z "$before" ] || bash -c "$before"
+XD_BOOT=${XD_BOOT:-3} "$here/dev/xdrive" "$out" "$w/app/zlo" --env ZLO_HOME="$mine" --env HOME="$mine/home" --env XDG_CONFIG_HOME="$w/config" --env XDG_DATA_HOME="$mine/home/.local/share" \
+  --env SSL_CERT_FILE="$w/cert" --env TS_ME=fedora --env ZLO_ASSETS="$here/assets" --env PATH="$w/bin:/usr/bin:/bin" --args "--size 1440x900 --page $page" "$@"
+[ -z "${TAILNET_CALLS:-}" ] || cat "$w/calls"

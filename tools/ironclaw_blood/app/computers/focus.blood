@@ -140,7 +140,7 @@ pub fn leave_for(mut s: zlo.State, key: str) {
 pub fn adopt_pick(mut s: zlo.State, key: str) {
     let changed = s.computers.focus.key != key
     s.computers.registry.active = active_of(key)
-    s.computers.legacy_active = false
+    zlo.computers.leave_legacy(mut s)
     if changed {
         demote(mut s)
         reset(mut s, key)
@@ -315,7 +315,7 @@ fn land(mut s: zlo.State, key: str, move r: zlo.computers.connect.Reached, mode:
     let saved = s.computers.registry.active
     let picked = key_of(saved) != key || s.computers.legacy_active
     s.computers.registry.active = active_of(key)
-    s.computers.legacy_active = false
+    zlo.computers.leave_legacy(mut s)
     zlo.computers.learn(mut s, key, descriptor)
     if picked { zlo.computers.save(mut s) }
     s.computers.focus = Focus { key: key.clone(), label: name.clone(), client: .Some(client.clone()), descriptor, rank, tunnel, generation: zlo.computers.peers.next_generation(mut s) }

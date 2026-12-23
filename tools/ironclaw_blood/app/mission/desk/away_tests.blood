@@ -214,3 +214,69 @@ test "each figure of a computer says more when the pointer rests on it" {
         }
     }
 }
+
+test "what can be done about a computer is one press: go there, look again, connect, or see what it needs" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.computers.tests.two()
+        s.page = .Mission
+        zlo.on(mut s, .Mission(.Desk(.Pick { place: .Computers })))
+        s.computers.pair.discovering = false
+        s.jobs.clear()
+        let w = zlo.hand.window(mut s)
+        let i = zlo.computers.tests.need(zlo.computers.peers.at(s, STUDIO))
+        assert zlo.hand.shows(w, "Fedora") && zlo.hand.shows(w, "In use") && zlo.hand.shows(w, "Studio")
+        // It sleeps: ZLO looks for it on the tailnet and asks every computer at rest again.
+        s.computers.peers[i].conn = .Asleep
+        zlo.hand.look(mut s, mut w)
+        assert zlo.hand.shows(w, "Look again") && !zlo.hand.shows(w, "Switch")
+        // The desk looked round when its computers were opened; that look is over.
+        s.computers.pair.discovering = false
+        s.jobs.clear()
+        zlo.hand.tap(mut s, mut w, "Look again")
+        assert s.jobs.any({ t => t.job is .Computers(.Pair(.Scan { .. })) }) && s.computers.peers[i].conn is .Connecting
+        // It turned the token down: the page that mends it, not another try.
+        s.computers.peers[i].conn = .Failed("Studio turned this computer's token down.")
+        zlo.hand.look(mut s, mut w)
+        assert zlo.hand.shows(w, "Fix") && !zlo.hand.shows(w, "Look again")
+        zlo.hand.tap(mut s, mut w, "Fix")
+        assert s.page is .Computers && s.computers.focus.key == zlo.peers.THIS
+        s.page = .Mission
+        s.computers.peers[i].conn = .Ready
+        zlo.hand.look(mut s, mut w)
+        zlo.hand.tap(mut s, mut w, "Switch")
+        assert zlo.computers.focus.switching_to(s) == STUDIO || s.computers.focus.key == STUDIO
+    }
+}
+
+test "a computer found nearby that runs ZLO too is offered, and one that is saved is not" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.computers.tests.two()
+        s.page = .Mission
+        zlo.on(mut s, .Mission(.Desk(.Pick { place: .Computers })))
+        let found = [zlo.client.tailnet.Found { peer: zlo.client.tailnet.Peer { dns_name: "$id.tail1.ts.net", host_name: id.clone(), os: "macOS", online: true, addresses: [], is_self_owner: true }, descriptor: zlo.computers.tests.descriptor(id, label), origin: "https://$id.tail1.ts.net" } for (id, label) in [(STUDIO, "Studio"), ("env-air", "Air")]]
+        s.computers.pair.discovery = .Some(zlo.client.tailnet.Discovery { found: found.clone() })
+        let w = zlo.hand.window(mut s)
+        let offers: u64 = 0
+        let d = w.slab.v.decl
+        for i in 0..d.len() { let (at, n) = (d.text_at[i].to_u64(), d.text_len[i].to_u64()); if std.text.from_utf8_lossy(d.bytes[at..at + n]) == "Runs ZLO too. Add it?" { offers += 1 } }
+        assert offers == 1 && zlo.hand.shows(w, "Air")
+        zlo.hand.tap(mut s, mut w, "Air")
+        assert s.page is .Computers
+    }
+}
+
+test "a project that waits for its computer stands under Starts later, says for whom, and can be taken back" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.computers.tests.two()
+        s.page = .Mission
+        let i = zlo.computers.tests.need(zlo.computers.peers.at(s, STUDIO))
+        s.computers.peers[i].conn = .Asleep
+        zlo.mission.live.stand_in(mut s, STUDIO, "Studio", true, zlo.mission.driving.calm())
+        zlo.mission.held.keep_start(mut s, STUDIO, zlo.client.mission.MissionStartRequest { profile_id: "default", prompt: "Build the release there", client_action_id: .Some("a1") })
+        zlo.on(mut s, .Mission(.Desk(.Pick { place: .Activity })))
+        let w = zlo.hand.window(mut s)
+        assert zlo.hand.shows(w, "Starts later") && zlo.hand.shows(w, "Build the release there") && zlo.mission.held.starts(s)[0].when == "When Studio is back"
+        zlo.hand.tap(mut s, mut w, "Take back")
+        assert zlo.mission.held.all(s).is_empty() && !zlo.hand.shows(w, "Starts later")
+    }
+}

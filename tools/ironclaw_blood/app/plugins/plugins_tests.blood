@@ -202,3 +202,127 @@ test "prompts name the plugin rather than its credentials id" {
     assert zlo.plugins.list.prompt_words("google credential", "Gmail") == "google token"
     assert zlo.plugins.list.prompt_words("Linear API key", "Linear") == "Linear API key"
 }
+
+fn offered(id: str, name: str) -> zlo.client.computer_use.ComputerUseEngineOffer { zlo.client.computer_use.ComputerUseEngineOffer { engine: id.clone(), name: name.clone(), summary: "Clicks and types.", release: "v9", available: true } }
+
+/// What the engine tells of computer use: `used` installed and running, none when empty.
+fn with_engines(used: str) -> zlo.client.computer_use.ComputerUsePluginStatus {
+    let st = status(if used.is_empty() { .NotInstalled } else { .Installed }, false)
+    st.active = !used.is_empty()
+    st.engines = [offered("open-computer-use", "Open Computer Use"), offered("cua-driver", "Cua Driver")]
+    if !used.is_empty() {
+        st.engine = .Some(used.clone())
+        for i in 0..st.engines.len() { if st.engines[i].engine == used { st.engines[i].installed = true; st.engines[i].version = .Some("0.8.0"); st.engines[i].update_available = true; st.engine_name = .Some(st.engines[i].name.clone()) } }
+    }
+    st
+}
+
+fn told(st: zlo.client.computer_use.ComputerUsePluginStatus) -> Result<zlo.client.computer_use.ComputerUsePluginAnswer, zlo.client.Failure> { .Ok(zlo.client.computer_use.ComputerUsePluginAnswer { status: st.clone() }) }
+
+/// The last thing asked of the engine for computer use: "install cua-driver", "remove".
+fn acted(s: zlo.State) -> str {
+    let last = ""
+    for t in s.jobs { if t.job is .Plugins(.Computer(.Act { doing })) { last = if doing.action is .Remove { "remove" } else { "install ${doing.engine ?? "?"}" } } }
+    last
+}
+
+/// What was asked runs at the engine, is looked at again, and is over with `end`.
+fn over_with(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>, action: zlo.client.computer_use.ComputerUsePluginAction, end: zlo.client.computer_use.ComputerUsePluginStatus) {
+    let under_way = need_status(s)
+    under_way.busy = .Some(.Known(action))
+    let doing = zlo.computers.tests.need(s.plugins.computer.busy.clone())
+    zlo.plugins.computer.on(mut s, .Acted { doing, got: told(under_way) })
+    assert s.plugins.computer.running() is .Some(_) && s.plugins.computer.pending is .Some(_)
+    zlo.plugins.computer.on(mut s, .Looked { generation: s.plugins.computer.generation, tries: 10u32, got: told(end) })
+    assert s.plugins.computer.running() is .None && s.plugins.computer.pending is .None
+    s.jobs.clear()
+    zlo.hand.look(mut s, mut w)
+}
+
+fn need_status(s: zlo.State) -> zlo.client.computer_use.ComputerUsePluginStatus { zlo.computers.tests.need(s.plugins.computer.status.clone()) }
+
+test "an engine for computer use is installed, updated, changed for another and removed from its card" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        s.page = .Extensions
+        s.plugins.loaded = true
+        s.plugins.computer.status = .Some(with_engines(""))
+        let w = zlo.hand.window(mut s)
+        assert zlo.hand.shows(w, "No plugins installed yet.") && zlo.hand.shows(w, "Lets agents see and use this computer's apps: clicks, typing and screenshots, with your approval. Pick an engine.")
+        zlo.hand.press(mut s, mut w, zlo.hand.find(w, ["engine-cua-driver", "do", "hit"]))
+        assert acted(s) == "install cua-driver" && s.plugins.computer.busy is .Some(_)
+        // One at a time: the other one's button is dead meanwhile.
+        zlo.hand.press(mut s, mut w, zlo.hand.find(w, ["engine-open-computer-use", "do", "hit"]))
+        assert acted(s) == "install cua-driver"
+        // The first download broke: the engine's own words, and both can be tried again.
+        let broke = with_engines("")
+        broke.last_error = .Some("The download did not match its checksum.")
+        over_with(mut s, mut w, .Install, broke)
+        assert zlo.hand.shows(w, "The download did not match its checksum.") && zlo.hand.shows(w, "Cua Driver")
+        zlo.hand.press(mut s, mut w, zlo.hand.find(w, ["engine-open-computer-use", "do", "hit"]))
+        over_with(mut s, mut w, .Install, with_engines("open-computer-use"))
+        assert zlo.hand.shows(w, "On, with Open Computer Use.") && zlo.hand.shows(w, "Open Computer Use 0.8.0") && zlo.hand.shows(w, "Active") && !zlo.hand.shows(w, "No plugins installed yet.")
+        zlo.hand.tap(mut s, mut w, "Update")
+        assert acted(s) == "install open-computer-use"
+        over_with(mut s, mut w, .Install, with_engines("open-computer-use"))
+        zlo.hand.tap(mut s, mut w, "Switch")
+        assert acted(s) == "install cua-driver"
+        over_with(mut s, mut w, .Install, with_engines("cua-driver"))
+        assert zlo.hand.shows(w, "On, with Cua Driver.")
+        // The bin asks first.
+        zlo.hand.press(mut s, mut w, zlo.hand.find(w, ["computer-use", "body", "head", "remove"]))
+        zlo.hand.look(mut s, mut w)
+        assert acted(s).is_empty() && zlo.hand.shows(w, "Remove?")
+        zlo.hand.tap(mut s, mut w, "Remove?")
+        assert acted(s) == "remove" && !s.plugins.computer.confirm_remove
+        over_with(mut s, mut w, .Remove, with_engines(""))
+        assert zlo.hand.shows(w, "No plugins installed yet.")
+        // Nothing starts while the engine restarts to finish the last change.
+        s.plugins.computer.restarting = true
+        zlo.plugins.computer.on(mut s, .Install { engine: .Some("cua-driver") })
+        assert acted(s).is_empty() && s.plugins.computer.busy is .None
+    }
+}
+
+test "a bundle is chosen in the system's own window, sent whole, and what came of it is said" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        s.page = .Extensions
+        s.plugins.loaded = true
+        s.here.home = "/home/ann"
+        let w = zlo.hand.window(mut s)
+        zlo.hand.tap(mut s, mut w, "Import bundle")
+        assert s.jobs.any({ t => t.job is .Plugins(.ChooseBundle { at }) && at == "/home/ann" })
+        s.jobs.clear()
+        // Closed without choosing: nothing happens, and nothing is said.
+        zlo.on(mut s, .Plugins(.BundleChosen(.Ok(.None))))
+        assert s.jobs.is_empty() && s.plugins.error.is_empty() && !s.plugins.importing
+        zlo.on(mut s, .Plugins(.BundleChosen(.Err("No file dialog on this computer: install zenity or kdialog."))))
+        assert s.plugins.error.starts_with("No file dialog")
+        zlo.on(mut s, .Plugins(.BundleChosen(.Ok(.Some("/home/ann/tide.zip")))))
+        assert s.plugins.importing && s.plugins.error.is_empty() && s.jobs.any({ t => t.job is .Plugins(.Import { path }) && path == "/home/ann/tide.zip" })
+        s.jobs.clear()
+        zlo.hand.look(mut s, mut w)
+        zlo.hand.tap(mut s, mut w, "Import bundle")
+        assert s.jobs.is_empty()
+        zlo.on(mut s, .Plugins(.Imported(.Err(zlo.client.Failure.config("cannot read the file: No such file or directory")))))
+        assert !s.plugins.importing && s.plugins.error == "cannot read the file: No such file or directory"
+        zlo.on(mut s, .Plugins(.Imported(.Ok(zlo.client.extension.RebornExtensionActionResponse { success: true, message: "Extension imported." }))))
+        assert s.plugins.notice == "Extension imported." && s.jobs.any({ t => t.job is .Plugins(.List) })
+    }
+}
+
+test "a bundle's bytes arrive as they are, and a folder or nothing there is said" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.with_prefix("zlo-bundle")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = std.path.join(dir.path(), "tide.zip")
+        let bytes: Vec<u8> = [80, 75, 3, 4, 0, 255, 10, 13]
+        std.sys.Fs.write_atomic(path, bytes)?
+        assert zlo.plugins.bundle.read(path)? == bytes
+        for bad in [dir.path().clone(), std.path.join(dir.path(), "gone.zip")] {
+            let got = try zlo.plugins.bundle.read(bad)
+            assert got is .Err(f) && f.message.starts_with("cannot read the file: ")
+        }
+    }
+}

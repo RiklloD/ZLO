@@ -40,6 +40,7 @@ fn updates(mut s: zlo.State) {
         "feat(rune): update button in the sidebar footer", "fix(webui): pin the storage key for setLang", "test(trace-commons): one mkdtemp dir per call"
         "chore(deps): pin TypeScript to 6.0.3 for the WebUI frontend", "fix(rune): the Working shelf keeps its fold across switches"
     ]
+    s.computers.registry.environments = [zlo.scenes.computers.env("studio", "Studio", "studio", false)]
     for (key, name, behind) in [("this-mac", "fedora", 7u32), ("studio", "Studio", 3u32)] {
         let subjects = [lines[i].clone() for i in 0..std.num.min<u64>(behind.to_u64(), 5)]
         s.general.updates.names.push((key.clone(), name.clone()))

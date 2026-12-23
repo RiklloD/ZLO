@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""dev/plays LOG [ENGINE_PORT]: the services ZLO's engine talks to, played on port 9700 for a run inside `dev/alone`.
+  Supermemory     SUPERMEMORY_BASE_URL=http://45.33.32.10:9700 in the engine's environment. A key that begins with
+                  `sm_good` works; `sm_down` makes the service answer 500, every other key is refused.
+  Trace Commons   zlo traces enroll-instance --invite 'http://127.0.0.1:9700#INVITE'; one login link a press, two traces.
+  Computer use    with ENGINE_PORT, port 9701 is that engine but for the plugin of computer use, whose engines install,
+                  switch, update and go here (a real one comes signed, from GitHub). A folder with that port in its
+                  config.toml and the engine's webui-token is the ZLO_HOME that leads there.
+What it was asked is written to LOG, one JSON line each, without the keys."""
+import base64, hashlib, json, re, socket, sys, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+BOX = "deploys"
+DOCS = {f"doc_{i:02}": {"id": f"doc_{i:02}", "title": f"Thread: canary rollout {i}" if i % 3 else None, "customId": f"thread-{i}",
+                        "summary": f"What was decided on day {i} of the rollout.", "status": "done", "containerTags": [BOX],
+                        "updatedAt": f"2026-12-{i:02}T09:00:00Z"} for i in range(1, 31)}
+DOCS["doc_30"]["containerTags"] = [BOX, "shared"]  # held in two places: the engine refuses to delete it
+MEMORIES = [{"id": "mem_1", "memory": "Deploys go through the staging gateway first.", "similarity": 0.87, "updatedAt": "2026-12-05"},
+            {"id": "mem_2", "memory": "Production needs a green canary.", "similarity": 0.64, "updatedAt": None},
+            {"id": "mem_stuck", "memory": "A deploy never starts on a Friday.", "similarity": 0.61, "updatedAt": "2026-12-06"}]
+LINKS = [0]
+# The engine looks at a claim's head only: who signed it, and how.
+TOKEN = ".".join(base64.urlsafe_b64encode(x).decode().rstrip("=") for x in (b'{"alg":"EdDSA","typ":"JWT","kid":"play"}', b"{}", b"unsigned"))
+
+
+class Play(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def answer(self, status, body=None):
+        data = b"" if body is None else json.dumps(body).encode()
+        self.send_response(status)
+        if status != 204:
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def handle_all(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("content-length") or 0)) or b"{}")
+        path, key = self.path.split("?")[0], (self.headers.get("authorization") or "").removeprefix("Bearer ")
+        note(f"{self.command} {self.path}", body)
+        if path.startswith(("/v3/", "/v4/")):
+            if key.startswith("sm_down"): return self.answer(500, {})
+            if not key.startswith("sm_good"): return self.answer(401, {"error": "Unauthorized"})
+            return self.supermemory(path, body)
+        self.traces(path, body)
+
+    do_GET = do_POST = do_DELETE = do_PATCH = handle_all
+
+    def supermemory(self, path, body):
+        if path == "/v3/documents/list":
+            box = (body.get("containerTags") or [BOX])[0]
+            mine = [d for d in sorted(DOCS.values(), key=lambda d: d["updatedAt"], reverse=True) if box in d["containerTags"]]
+            n, page = body.get("limit", 10), body.get("page", 1)
+            return self.answer(200, {"memories": mine[(page - 1) * n:page * n], "pagination": {"currentPage": page, "totalPages": max(1, -(-len(mine) // n)), "totalItems": len(mine)}})
+        if m := re.fullmatch(r"/v3/documents/(\w+)", path):
+            if m[1] not in DOCS: return self.answer(404, {"error": "not found"})
+            if self.command == "DELETE": del DOCS[m[1]]; return self.answer(204)
+            return self.answer(200, DOCS[m[1]])
+        if path == "/v4/search":
+            words = body.get("q", "").lower().split()
+            return self.answer(200, {"results": [m for m in MEMORIES if body.get("containerTag") == BOX and any(w in m["memory"].lower() for w in words)]})
+        if path == "/v4/memories":
+            if body.get("id") == "mem_stuck": return self.answer(200, {"id": "mem_stuck", "forgotten": False})
+            MEMORIES[:] = [m for m in MEMORIES if m["id"] != body.get("id")]
+            return self.answer(200, {"id": body.get("id"), "forgotten": True})
+        self.answer(200, {"profile": {"static": [], "dynamic": []}, "searchResults": {"results": []}, "id": "doc_new", "status": "queued"})
+
+    def traces(self, path, body):
+        here = "http://127.0.0.1:9700"
+        if path == "/v1/onboard":
+            return self.answer(200, {"schema_version": "trace_commons.onboard_response.v1", "tenant_id": "tenant-play", "ingest_url": here, "issuer_url": here,
+                                     "audience": "trace-commons-ingest", "device_key_id": "sha256:" + hashlib.sha256(base64.b64decode(body["device_public_key"])).hexdigest()})
+        if path == "/v1/trace-upload-claim":
+            return self.answer(200, {"access_token": TOKEN, "token_type": "Bearer", "expires_in": 300})
+        if path == "/v1/account/login-links":
+            LINKS[0] += 1
+            # The third press finds the service broken.
+            return self.answer(500, {}) if LINKS[0] == 3 else self.answer(200, {"account_id": "acc_1", "url": f"/account/login?code=once-{LINKS[0]}"})
+        if path == "/v1/account/traces":
+            return self.answer(200, [{"submission_id": "sub_51c2", "status": "accepted", "credit_points_pending": 0.0, "credit_points_final": 0.75, "received_at": "2026-12-05"},
+                                     {"submission_id": "sub_51c3", "status": "pending", "credit_points_pending": 0.5}])
+        self.answer(404, {})
+
+
+def note(ask, body):
+    with open(sys.argv[1], "a") as f:
+        f.write(json.dumps({"ask": ask, "body": body}) + "\n")
+
+
+# Computer use as the engine tells of it: what is installed, and until when something runs.
+ENGINES = {"open-computer-use": "Open Computer Use", "cua-driver": "Cua Driver"}
+USED = {"engine": None, "version": None, "busy": None, "want": None, "until": 0.0, "error": None}
+
+
+def plugin(body):
+    u = USED
+    if u["busy"] and time.time() >= u["until"]:
+        if u["busy"] == "remove": u.update(engine=None, version=None)
+        elif u["want"] == "cua-driver" and u["engine"] is None: u["error"] = "The download did not match its checksum. Nothing was installed."
+        # The first one comes in an older release, so there is something to update.
+        else: u.update(version="0.9.0" if u["engine"] == u["want"] else "0.8.0", engine=u["want"])
+        u["busy"] = None
+    if body and not u["busy"]: u.update(busy=body["action"], want=body.get("engine") or "open-computer-use", until=time.time() + 2.5, error=None)
+    out = {"state": "installed" if u["engine"] else "not_installed", "active": bool(u["engine"]), "busy": u["busy"], "busy_engine": u["want"] if u["busy"] == "install" else None,
+           "last_error": u["error"], "release": "engine-v0.9.0", "source": "https://example.com/engines", "engine": u["engine"], "engine_name": ENGINES.get(u["engine"]),
+           "engines": [{"engine": k, "name": n, "summary": f"{n}, played.", "release": "engine-v0.9.0", "available": True, "installed": u["engine"] == k,
+                        "version": u["version"] if u["engine"] == k else None, "update_available": u["engine"] == k and u["version"] == "0.8.0"} for k, n in ENGINES.items()]}
+    return json.dumps({k: v for k, v in out.items() if v is not None}).encode()
+
+
+def pump(a, b):
+    try:
+        while data := a.recv(65536): b.sendall(data)
+    except OSError: pass
+    for s in (a, b):
+        try: s.shutdown(socket.SHUT_RDWR)
+        except OSError: pass
+
+
+def front(conn, port):
+    """One request a connection, so each is seen: the plugin's is answered here, the others by the engine."""
+    data = b""
+    while b"\r\n\r\n" not in data:
+        more = conn.recv(65536)
+        if not more: return conn.close()
+        data += more
+    head, rest = data.split(b"\r\n\r\n", 1)
+    lines = head.decode("latin-1").split("\r\n")
+    if "/computer-use/plugin" in lines[0]:
+        want = next((int(l.split(":")[1]) for l in lines if l.lower().startswith("content-length:")), 0)
+        while len(rest) < want: rest += conn.recv(65536)
+        if rest: note(lines[0], json.loads(rest))
+        answer = plugin(json.loads(rest) if rest else None)
+        conn.sendall(b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: %d\r\n\r\n" % len(answer) + answer)
+        return conn.close()
+    try: far = socket.create_connection(("127.0.0.1", port))
+    except OSError: return conn.close()
+    kept = [l for l in lines if not l.lower().startswith("connection:")] + ["connection: close"]
+    far.sendall("\r\n".join(kept).encode("latin-1") + b"\r\n\r\n" + rest)
+    threading.Thread(target=pump, args=(conn, far), daemon=True).start()
+    pump(far, conn)
+
+
+def fronts(port):
+    door = socket.create_server(("127.0.0.1", 9701))
+    while True: threading.Thread(target=front, args=(door.accept()[0], port), daemon=True).start()
+
+
+if len(sys.argv) not in (2, 3):
+    sys.exit(__doc__)
+if len(sys.argv) == 3: threading.Thread(target=fronts, args=(int(sys.argv[2]),), daemon=True).start()
+ThreadingHTTPServer(("0.0.0.0", 9700), Play).serve_forever()

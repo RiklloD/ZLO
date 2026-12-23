@@ -67,7 +67,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
                 }
             }
         }
-        // The garden under it hears nothing that happens on the pane.
-        v.on_input { move e => match e.kind { .Down { .. } | .Wheel { .. } => .Take, _ => .Pass } }
+        // The garden under it hears nothing that happens on the pane, and a wheel turns its list.
+        v.on_input { move e => if e.kind is .Down { .. } { .Take } else { .Pass } }
     }
 }

@@ -81,3 +81,51 @@ test "one thing at a time per schedule" {
         assert s.automations.error == "no"
     }
 }
+
+fn acts(mut s: zlo.State) -> str {
+    let out = ""
+    for t in s.jobs {
+        if t.job is .Automations(.Routine { id, what }) { out = "$id ${std.text.show(what)}" }
+        if t.job is .Automations(.Rename { id, name }) { out = "$id is $name" }
+    }
+    s.jobs.clear()
+    out
+}
+
+test "a routine made in a chat is run, renamed, paused, resumed and deleted from its card" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        s.conn = .Ready
+        s.page = .Automations
+        let x = zlo.computers.tests.read<zlo.client.pages.RebornAutomationInfo>("{\"automation_id\":\"r1\",\"name\":\"Watch the garden\",\"source\":{\"type\":\"schedule\",\"cron\":\"0 9 * * *\",\"timezone\":\"UTC\"},\"state\":\"scheduled\"}")
+        s.automations.items = [x.clone()]
+        s.automations.loaded = true
+        s.jobs.clear()
+        let w = zlo.hand.window(mut s)
+        assert zlo.hand.shows(w, "Routines (made in a chat)") && zlo.hand.shows(w, "Watch the garden")
+        zlo.hand.press(mut s, mut w, zlo.hand.find(w, ["does", "run-now", "hit"]))
+        assert acts(mut s) == "r1 Act.RunNow"
+        on(mut s, .RoutineDone { id: "r1", again: false, got: .Err(zlo.client.Failure { kind: .Api, message: "It is held.", status: 409u16 }) })
+        zlo.hand.look(mut s, mut w)
+        assert zlo.hand.shows(w, "It is held.")
+        zlo.hand.tap(mut s, mut w, "Watch the garden")
+        zlo.hand.types(mut s, mut w, " at noon")
+        zlo.hand.key(mut s, mut w, .Enter)
+        assert acts(mut s) == "r1 is Watch the garden at noon"
+        x.state = .Known(.Paused)
+        s.automations.items = [x]
+        s.automations.renaming = ""
+        s.automations.busy.clear()
+        zlo.hand.look(mut s, mut w)
+        assert zlo.hand.shows(w, "Paused")
+        zlo.hand.tap(mut s, mut w, "Resume")
+        assert acts(mut s) == "r1 Act.Resume"
+        s.automations.busy.clear()
+        zlo.hand.look(mut s, mut w)
+        zlo.hand.press(mut s, mut w, zlo.hand.find(w, ["does", "delete", "hit"]))
+        assert acts(mut s).is_empty()
+        zlo.hand.look(mut s, mut w)
+        zlo.hand.tap(mut s, mut w, "Delete?")
+        assert acts(mut s) == "r1 Act.Delete"
+    }
+}

@@ -101,9 +101,17 @@ What is missing or different and known to be, for the whole app. A feature's own
   always. Here it has a wake of its own.
 - **Talk mode refuses its own message** (read in the source, not tried).
 - **"Read replies aloud" reads an old answer out again** when a conversation is opened.
+- **Tailscale access that was turned off still shows as on** until the engine restarts, in both apps: the engine names the
+  address it had at its start. The line under the switch says "Remote access is off." The place to mend it is the engine.
+- **A computer in use that does not answer is offered twice**, in both apps: "Use fedora" and "Use this computer" are the same
+  when this computer's own engine is up.
+- **What went wrong with Operator's extension settings** is said at the top of the page, out of sight of the Save that was pressed,
+  in both apps.
 
 ## Not tested yet
 
+- A real tailnet, and real accounts of Supermemory, Trace Commons, ChatGPT, Slack and Google: all of them were played (`dev/tailnet`,
+  `dev/plays`). [testing.md](testing.md) says what was. A person with those accounts can press each once.
 - Pinch on a real touchpad, and typing with Fcitx, or Chinese and Japanese (Korean with IBus was tried). A graphics card other than
   this computer's Intel one and the software renderer.
 - An X11 window manager other than openbox, two monitors, a Wayland screen at 200 %.
