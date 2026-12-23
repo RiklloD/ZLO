@@ -241,6 +241,9 @@ when you have driven it live against an isolated backend. Say what does not matc
 - Space arrives as `KeyIn.Space`, never as text. Keyboard focus moves one turn late: fast typing can reach the old
   control.
 - The engine records what a result changed only if the profile's folder is a git repository with an identity.
+- A `describe`d control shows its description as a tooltip: put press areas on their own undescribed layer. Give
+  text in a row of even height an even `line`, or its descenders are cut at 1x. `x ?? y` on a borrowed field is a
+  view: clone it. `xclip` answers any type asked for: ask for `TARGETS` first.
 - Tests that build a `State` need `provide { std.sys.Random.Fixed }`. Typing is testable off-screen with
   `ui.Scene.open`, `step_with` and `input_with(.Commit)`.
 - Look things up offline: `blood map --sig 'std.text.*'`, `blood show --docs NAME`,
