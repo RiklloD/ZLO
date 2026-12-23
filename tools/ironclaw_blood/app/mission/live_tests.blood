@@ -1,0 +1,322 @@
+/// What comes in: hints that land in place, Nova's hand on the screen, and the maps of linked computers.
+/// `tests/gateway.rs` and `tests/settling.rs` of the Rune app.
+namespace zlo.mission.live
+
+const NOW: i64 = zlo.scenes.data.NOW
+
+fn calm_map() -> zlo.client.mission.MissionMap { let map = zlo.scenes.data.day(); map.attention.clear(); map }
+
+fn said(thread: str, words: str, revision: u64) -> zlo.client.mission.MissionHintEvent {
+    zlo.client.mission.MissionHintEvent {
+        revision, kind: .Known(.Activity), thread_ids: [thread.clone()]
+        live_verb: .Some(zlo.client.mission.MissionLiveVerb { thread_id: thread.clone(), verb: words.clone(), activity_seq: 9 })
+    }
+}
+fn doing(s: zlo.State, thread: str) -> str { if s.mission.store.task(thread) is .Some(t) { t.live_verb.clone() ?? "" } else { "" } }
+
+test "what an agent does lands without a read and a new task keeps the place" {
+    let s = zlo.mission.stage.calm()
+    zlo.mission.focus_profile(mut s, "zlo")
+    // No read is needed.
+    assert !zlo.mission.apply_hint(mut s, said("zlo-layout", "Editing layout.rs", 2))
+    assert doing(s, "zlo-layout") == "Editing layout.rs"
+    let map = s.mission.store.map.clone()
+    map.revision += 1
+    map.profiles[0].projects[1].tasks.push(zlo.scenes.data.task("zlo-hit", "Hit testing", .Queued))
+    zlo.mission.set_map(mut s, move map)
+    zlo.mission.stage.land(mut s)
+    assert s.mission.sky.pebble("zlo-hit") is .Some(_)
+    // The person stays where they are.
+    assert s.mission.focus == .Some("zlo")
+}
+
+/// Told to go on, a project can be off the map until its next turn starts. The camera used to leave it for good,
+/// with its sheet still open.
+test "the camera stays with the open project through a gap" {
+    let s = zlo.mission.stage.calm()
+    zlo.mission.focus_profile(mut s, "zlo")
+    let id: zlo.mission.model.NodeId = .Project(s.mission.store.map.profiles[0].projects[0].project_id.clone())
+    zlo.mission.open_node(mut s, id)
+    let whole = s.mission.store.map.clone()
+    let gap = whole.clone()
+    gap.revision += 1
+    gap.profiles[0].projects.clear()
+    zlo.mission.set_map(mut s, move gap)
+    assert s.mission.selected is .None
+    // The person still reads it.
+    assert zlo.mission.sheet.shown(s)
+    whole.revision += 2
+    zlo.mission.set_map(mut s, whole.clone())
+    assert s.mission.selected == .Some(id.clone())
+    // Closed, or the camera at another planet: nothing pulls it back.
+    let _ = zlo.mission.back(mut s)
+    whole.revision += 1
+    zlo.mission.set_map(mut s, move whole)
+    assert s.mission.selected is .None
+}
+
+fn show(mut s: zlo.State, move action: zlo.client.Maybe<zlo.client.mission.MissionPresentAction>, profile: Option<str>, thread: Option<str>) {
+    present(mut s, zlo.client.mission.MissionPresentDirective { action, profile_id: profile.clone(), thread_id: thread.clone() })
+}
+fn at(s: zlo.State) -> str { if s.mission.focus is .Some(id) { id.clone() } else { "" } }
+
+test "nova can fly the camera and open a sheet" {
+    let s = zlo.mission.stage.calm()
+    show(mut s, .Known(.FlyToProfile), .Some("research"), .None)
+    assert at(s) == "research"
+    show(mut s, .Known(.FlyToProject), .None, .Some("club-drafts"))
+    assert at(s) == "club"
+    assert s.mission.cursor == .Some(.Project("club-sponsors"))
+    show(mut s, .Known(.OpenSheet), .None, .Some("thesis-ch3"))
+    assert zlo.mission.sheet.thread(s) == .Some("thesis-ch3")
+    // A profile that is not here takes the person nowhere.
+    show(mut s, .Known(.FlyToProfile), .Some("gone"), .None)
+    assert at(s) == "thesis"
+    // Work that was put away is read over the history it is in.
+    show(mut s, .Known(.OpenHistory), .Some("zlo"), .Some("zlo-settled-1"))
+    assert zlo.mission.sheet.thread(s) == .Some("zlo-settled-1")
+    show(mut s, .Known(.OpenHistory), .None, .None)
+    assert zlo.mission.sheet.thread(s) is .None
+    assert zlo.mission.ledger.shown(s)
+    assert zlo.mission.ledger.whose(s) is .None
+}
+
+/// A linked computer with the same ZLO profile, one project of its own, and a profile this one does not have.
+fn theirs() -> zlo.client.mission.MissionMap {
+    let map = zlo.scenes.data.empty()
+    map.profiles.truncate(1)
+    map.profiles[0].projects.push(zlo.scenes.data.project("box-bench", "Benchmark on Linux", .Open, [zlo.scenes.data.task("box-run", "Run the suite", .Working)]))
+    map.profiles.push(zlo.scenes.data.profile("boxonly", "Fedora chores", 1, []))
+    map.attention = [zlo.client.mission.AttentionItem {
+        kind: .Known(.Approval), source_ref: "box-gate", thread_id: "box-run", root_thread_id: "box-bench", profile_id: "zlo"
+        project_title: "Benchmark on Linux", tool_name: .Some("shell"), question: "Run git push --force", raised_at: NOW - 60_000
+    }]
+    map
+}
+
+fn runs(s: zlo.State, project: str) -> str {
+    let .Some(p) = s.mission.store.project(project) else { return "gone" }
+    if p.runs_on is .Some(e) { "${e.label}${if e.reachable { "" } else { ", away" }}" } else { "here" }
+}
+
+test "a linked computers work joins the same planet and going away takes only its own" {
+    let s = zlo.mission.stage.calm()
+    stand_in(mut s, "", "Mac", false, calm_map())
+    stand_in(mut s, "fedora", "Fedora", false, theirs())
+    let ids: Vec<str> = [p.profile_id.clone() for p in s.mission.sky.planets]
+    assert ids.count({ x => x == "zlo" }) == 1
+    assert ids.contains("boxonly")
+    assert runs(s, "box-bench") == "Fedora"
+    // This computer's work has no mark, and their question is asked here.
+    assert runs(s, "zlo-start") == "here"
+    let asked = s.mission.store.map.attention.len()
+    assert asked == 1
+    // It goes away: its work stays, marked, and what it asked cannot be answered now. Nothing of ours moves, and
+    // no banner says a word.
+    let before = s.mission.sky.planets[0].moons.len()
+    stand_in(mut s, "fedora", "Fedora", true, theirs())
+    assert runs(s, "box-bench") == "Fedora, away"
+    assert s.mission.store.map.attention.is_empty()
+    let after = s.mission.sky.planets[0].moons.len()
+    assert after == before
+    assert s.mission.toast is .None
+}
+
+fn unread_there() -> zlo.client.mission.MissionMap {
+    let map = theirs()
+    map.attention.clear()
+    map.profiles[0].projects = [zlo.scenes.data.project("box-bench", "Benchmark on Linux", .CompleteUnread, [])]
+    map
+}
+fn is_read(s: zlo.State, project: str) -> bool { if s.mission.store.project(project) is .Some(p) { zlo.mission.model.project_state(p) is .CompleteRead } else { false } }
+
+/// Read while its computer is away: the garden shows it read whatever else changes, no word is said about it,
+/// and its gateway hears of it once it answers.
+test "what is read while its computer is away is told later" {
+    let s = zlo.mission.stage.calm()
+    stand_in(mut s, "", "Mac", false, zlo.scenes.data.day())
+    stand_in(mut s, "fedora", "Fedora", true, unread_there())
+    assert !is_read(s, "box-bench")
+    zlo.mission.mark_read(mut s, "box-bench")
+    let mark = s.mission.live.sent.pop() ?? Request.NovaThread
+    assert mark is .MarkRead(_)
+    assert !settled(mut s, move mark, .Some(zlo.client.Failure.of_kind(.NotThere)))
+    // Nothing to do about it.
+    assert s.mission.toast is .None
+    // This computer's map is read again: theirs is as the person left it.
+    stand_in(mut s, "", "Mac", false, zlo.scenes.data.day())
+    assert is_read(s, "box-bench")
+    assert s.mission.live.sent.is_empty()
+    // It answers, still thinking it unread.
+    stand_in(mut s, "fedora", "Fedora", false, unread_there())
+    assert is_read(s, "box-bench")
+    let told: Vec<str> = []
+    for r in s.mission.live.sent { if r is .MarkRead(m) { told.push(m.thread_id.clone()) } }
+    assert told == ["box-bench"]
+}
+
+test "a linked computers hints land and its revisions are its own" {
+    let s = zlo.mission.stage.calm()
+    stand_in(mut s, "", "Mac", false, zlo.scenes.data.day())
+    stand_in(mut s, "fedora", "Fedora", false, theirs())
+    let ours = s.mission.store.map.revision
+    on_hint(mut s, "fedora", said("box-run", "Running the suite", 700))
+    assert doing(s, "box-run") == "Running the suite"
+    // The local count is untouched.
+    assert s.mission.store.map.revision == ours
+}
+
+/// Ours asked theirs for a benchmark: it stood twice, as our task and as a project of its own over there, and
+/// said it ran here.
+test "work handed over stands once under who asked for it" {
+    let s = zlo.mission.stage.calm()
+    let ours = calm_map()
+    for i in 0..ours.profiles.len() { for j in 0..ours.profiles[i].projects.len() {
+        if ours.profiles[i].projects[j].project_id != "zlo-start" { continue }
+        let task = zlo.scenes.data.task("box-bench", "Benchmark on Linux", .Working)
+        task.runs_on = .Some(zlo.client.mission.MapEnvironment { environment_id: "fedora", label: "Fedora", reachable: true })
+        ours.profiles[i].projects[j].tasks.push(task)
+    } }
+    stand_in(mut s, "", "Mac", false, move ours)
+    stand_in(mut s, "fedora", "Fedora", false, theirs())
+    let home = if s.mission.store.project_of("box-bench") is .Some(p) { p.project_id.clone() } else { "" }
+    assert home == "zlo-start"
+    // No moon of its own.
+    assert s.mission.store.project("box-bench") is .None
+    // What it waits for is asked in the asker's name, and answered there.
+    let root = s.mission.store.map.attention[0].root_thread_id.clone()
+    assert root == "zlo-start"
+    let state = if s.mission.store.task("box-bench") is .Some(t) { zlo.mission.model.task_state(t) } else { zlo.client.mission.MapTaskState.Done }
+    assert state is .NeedsYou
+    assert runs_on(s, "box-bench") == "fedora"
+    assert runs_on(s, "zlo-start") == ""
+}
+
+/// A laptop asleep since yesterday was "working for 18 h".
+test "work on a computer that is away claims nothing of now" {
+    let s = zlo.mission.stage.calm()
+    stand_in(mut s, "", "Mac", false, zlo.scenes.data.empty())
+    stand_in(mut s, "fedora", "Fedora", true, theirs())
+    let .Some(p) = s.mission.store.project("box-bench") else { assert false; return }
+    let project = p.clone()
+    let sign = zlo.mission.sky.sign_of(s.mission.store.map, project)
+    assert sign is .Still
+    assert zlo.mission.words.project_line(s.mission.store.map, project, sign, NOW) == .Some("Fedora is away")
+    let said = zlo.mission.words.project_standing(project, sign, .None, NOW).said
+    assert said.starts_with("Last heard of")
+    assert zlo.mission.words.task_label(project.tasks[0]) == "Away"
+    let .Some(at) = s.mission.sky.moon("box-bench") else { assert false; return }
+    let away = s.mission.sky.planets[at.planet].moons[at.moon].away
+    assert away
+}
+
+// ---- work leaving the garden ----
+
+/// The thesis read and entered, its project under the cursor.
+fn read_thesis() -> zlo.State {
+    let s = zlo.mission.stage.calm()
+    zlo.mission.focus_profile(mut s, "thesis")
+    zlo.mission.mark_read(mut s, "thesis-ch3")
+    s.mission.cursor = .Some(.Project("thesis-ch3"))
+    s
+}
+/// Which way each settle went, in order.
+fn settles(s: zlo.State) -> Vec<bool> {
+    let out: Vec<bool> = []
+    for r in s.mission.live.sent { if r is .Settle(x) { out.push(x.settle) } }
+    out
+}
+
+test "e settles read work and undo puts it back" {
+    let s = read_thesis()
+    let _ = zlo.mission.input.typed(mut s, "e")
+    // It flies home first.
+    assert s.mission.settling == .Some("thesis-ch3")
+    assert s.mission.store.project("thesis-ch3") is .Some(_)
+    assert zlo.mission.settling.finish_settle(mut s)
+    assert s.mission.store.project("thesis-ch3") is .None
+    let .Some(t) = s.mission.toast else { assert false; return }
+    let (undo, words) = (t.undo, t.text.clone())
+    assert undo && words.contains("Chapter 3 draft")
+    assert settles(s) == [true]
+    assert zlo.mission.settling.undo_settle(mut s)
+    assert s.mission.store.project("thesis-ch3") is .Some(_)
+    assert s.mission.toast is .None
+    // The gateway is told both ways.
+    assert settles(s) == [true, false]
+}
+
+test "what is not read or not finished stays where it is" {
+    let s = zlo.mission.stage.calm()
+    zlo.mission.focus_profile(mut s, "zlo")
+    s.mission.cursor = .Some(.Project("zlo-start"))
+    let _ = zlo.mission.input.typed(mut s, "e")
+    assert s.mission.settling is .None
+    assert settles(s).is_empty()
+}
+
+test "undo while the work is still on its way home calls it back" {
+    let s = read_thesis()
+    let _ = zlo.mission.input.typed(mut s, "e")
+    assert s.mission.settling is .Some(_)
+    let _ = zlo.mission.settling.undo_settle(mut s)
+    let _ = zlo.mission.settling.finish_settle(mut s)
+    assert s.mission.store.project("thesis-ch3") is .Some(_)
+    // Nobody was told of a settle.
+    assert settles(s).is_empty()
+}
+
+test "read work settles by itself when its hours are up and kept work never" {
+    let s = read_thesis()
+    let hours = s.prefs.mission_settle_hours
+    let .Some(due) = s.mission.store.next_auto_settle(hours) else { assert false; return }
+    assert due.0 == "thesis-ch3"
+    assert due.1 == NOW + hours.to_i64() * 3_600_000
+    zlo.mission.toggle_keep(mut s, "thesis-ch3")
+    assert s.mission.store.next_auto_settle(hours) is .None
+    zlo.mission.toggle_keep(mut s, "thesis-ch3")
+    assert zlo.mission.settling.settle_due(mut s, "thesis-ch3")
+    assert s.mission.store.project("thesis-ch3") is .None
+}
+
+test "keep is pinned on the gateway and let go again" {
+    let s = zlo.mission.stage.calm()
+    for keep in [true, false] {
+        zlo.mission.toggle_keep(mut s, "thesis-ch3")
+        let kept = if s.mission.store.project("thesis-ch3") is .Some(p) { p.keep } else { !keep }
+        assert kept == keep
+    }
+    // Nothing there, nothing asked.
+    zlo.mission.toggle_keep(mut s, "no-such-project")
+    let ways: Vec<bool> = []
+    for r in s.mission.live.sent { if r is .Keep { keep, thread_id } { assert thread_id == "thesis-ch3"; ways.push(keep) } }
+    assert ways == [true, false]
+}
+
+test "settling all that is read leaves the rest and comes back in one go" {
+    let map = calm_map()
+    for id in ["done-1", "done-2"] { map.profiles[0].projects.push(zlo.scenes.data.project(id, id, .CompleteRead, [])) }
+    let s = zlo.mission.stage.garden_of(move map, 1280.0, 820.0)
+    zlo.mission.focus_profile(mut s, "zlo")
+    let before = s.mission.store.map.profiles[0].projects.len()
+    let ids = s.mission.store.settleable("zlo")
+    assert zlo.mission.settling.settle_these(mut s, ids) == 2
+    let left = s.mission.store.map.profiles[0].projects.len()
+    assert left == before - 2
+    let words = if s.mission.toast is .Some(t) { t.text.clone() } else { "" }
+    assert words.contains("2")
+    assert zlo.mission.settling.undo_settle(mut s)
+    let back = s.mission.store.map.profiles[0].projects.len()
+    assert back == before
+    assert settles(s) == [true, true, false, false]
+}
+
+test "a settled projects sheet closes with it" {
+    let s = read_thesis()
+    zlo.mission.open_project(mut s, "thesis-ch3")
+    zlo.mission.settling.settle(mut s, "thesis-ch3")
+    let _ = zlo.mission.settling.finish_settle(mut s)
+    assert !zlo.mission.sheet.shown(s)
+    assert s.mission.selected is .None
+    assert s.mission.focus == .Some("thesis")
+}
