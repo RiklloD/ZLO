@@ -484,3 +484,30 @@ test "a pairing code never shows where state is printed" {
         for t in s.jobs { if t.job is .Computers(.Tunnel(.Hold { key, .. })) { assert !key.contains("SECR") } }
     }
 }
+
+fn notice(id: str) -> zlo.client.pages.ProductNotification {
+    zlo.client.pages.ProductNotification {
+        id: id.clone(), kind: .Known(.RunCompleted), severity: .Known(.Info), action: .Known(.OpenThread { thread_id: "there" }), thread_id: .Some("there")
+        created_at: zlo.client.Stamp { ms: 0 }, updated_at: zlo.client.Stamp { ms: 0 }
+    }
+}
+
+/// What the desktop is asked to show.
+fn told(s: zlo.State) -> u64 { let n: u64 = 0; for t in s.jobs { if t.job is .Notices(.Alerts(_)) { n += 1 } }; n }
+
+test "a notice of another computer is told once, and a press on it opens its thread there" {
+    provide { std.sys.Random.Fixed } {
+        let s = two()
+        let old = s.computers.peers[0].generation
+        let news = zlo.computers.peers.Fresh { inbox: need(s.computers.peers[0].inbox.clone()), notices: .Some(([notice("n1")], 1)) }
+        zlo.computers.on(mut s, .Peer(.Read { key: STUDIO.clone(), generation: old, got: .Ok(news) }))
+        assert told(s) == 1 && s.inbox.peers[0].notices.len() == 1 && s.inbox.peers[0].unread == 1
+        let again = zlo.computers.peers.Fresh { inbox: need(s.computers.peers[0].inbox.clone()), notices: .Some(([notice("n1")], 1)) }
+        zlo.computers.on(mut s, .Peer(.Read { key: STUDIO.clone(), generation: old, got: .Ok(again) }))
+        assert told(s) == 1
+        zlo.alerts.on(mut s, .Clicked { computer: STUDIO.clone(), thread_id: .Some("there"), notice: .None })
+        assert s.computers.focus.key == STUDIO && zlo.chat.find(s, "there") is .Some(_)
+        // The switch ends no telling under way.
+        assert told(s) == 1
+    }
+}

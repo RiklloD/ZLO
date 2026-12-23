@@ -1,0 +1,224 @@
+/// Draws a plugin's own page and the consent sheet.
+namespace zlo.plugins.page
+
+/// The state as the tag on a plugin's card.
+pub fn state_tag(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, e: zlo.client.extension.InstalledExtension, on: ui.Color) {
+    let (words, tone): (str, zlo.pages.Tone) = match e.installation_state.known() {
+        .Some(.Active) => ("Active", .Success)
+        .Some(.SetupNeeded) => ("Needs setup", .Warning)
+        .Some(.ConsentRequired) => ("Waiting for you", .Warning)
+        .Some(.Tampered) => ("Changed", .Danger)
+        .Some(.Uninstalled) => ("Removed", .Quiet)
+        .None => ("Unavailable", .Quiet)
+    }
+    zlo.pages.tag(mut v, l, "state", words, tone, .Some(on))
+}
+
+/// Under a held plugin's head: why nothing of it runs, and what to do.
+pub fn held_note(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, e: zlo.client.extension.InstalledExtension, on: ui.Color) {
+    let id = e.package_ref.id.clone()
+    let changed = e.installation_state is .Known(.Tampered)
+    if !changed && !(e.installation_state is .Known(.ConsentRequired)) { return }
+    v.row("held", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets { top: 4.0 } }) { mut v =>
+        if changed {
+            zlo.kit.para(mut v, l, "t", "It changed after you allowed it, so it is stopped until you review it again.", l.sm().tint(l.p.warning))
+            zlo.pages.button(mut v, l, "review", zlo.pages.Press { label: "Review again", look: .Outline, on: .Some(on) }, .Plugins(.Detail(.AskConsent { id: id.clone() })))
+            zlo.pages.button(mut v, l, "drop", zlo.pages.Press { label: "Remove", look: .Danger, on: .Some(on) }, .Plugins(.Remove { id }))
+        } else {
+            zlo.kit.para(mut v, l, "t", "It runs only after you allow what it asks for.", l.sm().tint(l.p.muted))
+            zlo.pages.button(mut v, l, "review", zlo.pages.Press { label: "Review", look: .Primary, on: .Some(on) }, .Plugins(.Detail(.AskConsent { id })))
+        }
+    }
+}
+
+fn request_icon(kind: zlo.client.Maybe<zlo.client.plugins.RequestKind>) -> str {
+    match kind.known() {
+        .Some(.Tool) => zlo.kit.glyphs.ZAP
+        .Some(.Network) => zlo.kit.glyphs.GLOBE
+        .Some(.Credential) => zlo.kit.glyphs.SHIELD_CHECK
+        .Some(.Hook) => zlo.kit.glyphs.ACTIVITY
+        .Some(.UiSlot) => zlo.kit.glyphs.LAYOUT_GRID
+        .Some(.Setting) => zlo.kit.glyphs.SETTINGS
+        .Some(.Service) => zlo.kit.glyphs.SETTINGS_2
+        .None => zlo.kit.glyphs.INFO
+    }
+}
+
+/// The sheet over the window: what the plugin asks for, Allow or Don't allow. It draws what it kept
+/// when it opened, which is also what Allow grants.
+pub fn consent(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let .Some(x) = s.plugins.consent else { return }
+    let l = s.l
+    let p = l.p
+    let on = zlo.kit.dialog_fill(p)
+    zlo.kit.dialog(mut v, l, "plugin-consent", 440.0, .Plugins(.Detail(.CloseConsent))) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                zlo.kit.para(mut v, l, "t", if x.tampered { "${x.name} changed" } else { "Allow ${x.name}?" }, l.sm().sized(15.0).medium())
+                zlo.kit.para(mut v, l, "d", if x.tampered { "It changed after you allowed it. This is what it asks for now:" } else { "Before it runs, ${x.name} asks to:" }, l.sm().sized(13.0).tint(p.muted))
+            }
+            zlo.pages.icon_button(mut v, l, "close", zlo.kit.glyphs.CLOSE, "Close", .Plugins(.Detail(.CloseConsent)), false, false, .Some(on))
+        }
+        let requests: Vec<zlo.client.plugins.ConsentRequest> = if x.shown is .Some(c) { c.requests.clone() } else { [] }
+        if requests.is_empty() { zlo.kit.para(mut v, l, "none", "It did not say what it asks for.", l.sm().tint(p.muted)) } else {
+            let fill = p.wash(on, 0.045, 0.045)
+            v.col("requests", ui.Box { w: .Fill, h: .Hug, style: v.style(ui.Style { bg: .Some(fill), radius: 12.0, corners: .Squircle }) }) { mut v =>
+                for i in 0..requests.len() {
+                    if i > 0 { v.row("rule-$i", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(16.0, 0.0) }) { mut v => zlo.kit.hairline(mut v, "r", p.rule(fill)) } }
+                    let r = requests[i]
+                    v.row("r$i", ui.Box { w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
+                        v.col("sign", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { top: 2.0 } }) { mut v => zlo.kit.icon(mut v, "i", request_icon(r.kind), 16.0, p.muted) }
+                        v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                            zlo.kit.para(mut v, l, "t", r.title, l.sm().medium())
+                            if !r.detail.is_empty() { zlo.kit.para(mut v, l, "d", r.detail, l.xs()) }
+                        }
+                    }
+                }
+            }
+        }
+        if x.shown is .Some(c) {
+            let short = if c.digest.len() > 12 { c.digest[0..12].clone() } else { c.digest.clone() }
+            zlo.kit.line(mut v, l, "package", "Package $short", zlo.kit.Type { pt: 12.0, ..l.mono().tint(p.faint) })
+            zlo.kit.tip(mut v, "Allowing pins this exact package; a later change asks again.")
+        }
+        if !x.error.is_empty() { zlo.kit.para(mut v, l, "why", x.error, l.sm().tint(p.danger)) }
+        v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { top: 16.0 } }) { mut v =>
+            if x.tampered { zlo.pages.button(mut v, l, "drop", zlo.pages.Press { label: "Remove", look: .Danger, on: .Some(on) }, .Plugins(.Remove { id: x.id.clone() })) }
+            zlo.kit.push(mut v, "gap")
+            zlo.pages.button(mut v, l, "no", zlo.pages.Press { label: "Don't allow", on: .Some(on) }, .Plugins(.Detail(.CloseConsent)))
+            zlo.pages.button(mut v, l, "yes", zlo.pages.Press { label: "Allow", look: .Primary, disabled: x.shown is .None, loading: x.granting, on: .Some(on) }, .Plugins(.Detail(.Grant)))
+        }
+    }
+}
+
+/// The page of plugin `d.id`: back to the list, its state, its settings and its own pages.
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, d: zlo.plugins.detail.Detail, w: f32) {
+    let l = s.l
+    let p = l.p
+    let at = s.plugins.find(d.id)
+    zlo.pages.page(mut v, "plugin", w) { mut v =>
+        v.row("page-header", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { bottom: 8.0 } }) { mut v =>
+            zlo.kit.plain.glyph(mut v, l, "back", zlo.kit.glyphs.ARROW_LEFT, "All plugins", .Plugins(.Detail(.Close)))
+            zlo.kit.line_fill(mut v, l, "title", if at is .Some(i) { s.plugins.installed[i].display_name } else { d.id }, l.sm().sized(20.0).medium())
+            zlo.kit.plain.glyph(mut v, l, "refresh", zlo.kit.glyphs.REFRESH_CW, "Refresh", .Plugins(.Detail(.Open { id: d.id.clone() })))
+        }
+        zlo.pages.notice(mut v, l, s.plugins.notice, p.muted)
+        if at is .Some(i) {
+            let e = s.plugins.installed[i]
+            v.row("about", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                state_tag(mut v, l, e, p.bg)
+                if !e.description.is_empty() { zlo.kit.line_fill(mut v, l, "d", e.description, l.sm().tint(p.muted)) }
+            }
+            held_note(mut v, l, e, p.bg)
+        }
+        let pages: Vec<zlo.client.plugins.Slot> = [x.clone() for x in s.plugins.slots.all if x.extension_id == d.id]
+        match d.settings {
+            .Loading => v.col("loading", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { top: 32.0 } }) { mut v => zlo.pages.spinner_line(mut v, l, "s", "Loading settings") }
+            .None => if pages.is_empty() { zlo.pages.empty(mut v, l, "Nothing to set for this plugin.") }
+            .Failed(why) => {
+                zlo.pages.group(mut v, l, "Settings")
+                zlo.kit.para(mut v, l, "why", why, l.sm().tint(p.muted))
+            }
+            .Ready(list) => settings(s, mut v, d, list, w)
+        }
+        for slot in pages {
+            zlo.pages.group(mut v, l, slot.title)
+            let fill = zlo.pages.block_fill(p)
+            v.col("page-${slot.slot_id}", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(16.0), style: v.style(ui.Style { bg: .Some(fill), radius: 12.0, corners: .Squircle }) }) { mut v =>
+                zlo.plugins.tree.draw(s, mut v, d.id, slot.slot_id, zlo.pages.column(w) - 32.0, fill)
+            }
+        }
+    }
+}
+
+/// The settings under their sections, in the plugin's order; those without one first, as "Settings".
+priv fn settings(s: zlo.State, mut v: ui.View<zlo.Msg>, d: zlo.plugins.detail.Detail, list: [zlo.client.plugins.PluginSetting], w: f32) {
+    let sections = sections_of(list)
+    for section in sections {
+        let title = if section.is_empty() { "Settings" } else { section.clone() }
+        zlo.pages.group(mut v, s.l, title)
+        zlo.pages.rows(mut v, s.l, "settings-$title") { mut v =>
+            let first = true
+            for x in list {
+                if x.kind.known() is .None || section_of(x) != section { continue }
+                if !first { zlo.pages.rule(mut v, s.l, "rule-${x.id}") }
+                first = false
+                setting(s, mut v, d, x, w)
+            }
+        }
+    }
+}
+
+fn section_of(x: zlo.client.plugins.PluginSetting) -> str { (x.section ?? "").trim() }
+
+fn sections_of(list: [zlo.client.plugins.PluginSetting]) -> Vec<str> {
+    let named: Vec<str> = []
+    let plain: Vec<str> = []
+    for x in list {
+        if x.kind.known() is .None { continue }
+        let name = section_of(x)
+        if name.is_empty() { if plain.is_empty() { plain.push(name) } } else if !named.contains(name) { named.push(name) }
+    }
+    plain.append_move(move named)
+    plain
+}
+
+/// A few short choices sit side by side; longer or explained ones are a list to pick from.
+fn side_by_side(x: zlo.client.plugins.PluginSetting) -> bool {
+    if x.options.len() > 4 { return false }
+    for o in x.options { if o.description is .Some(_) || std.text.char_count(o.label) > 16 { return false } }
+    true
+}
+
+priv fn setting(s: zlo.State, mut v: ui.View<zlo.Msg>, d: zlo.plugins.detail.Detail, x: zlo.client.plugins.PluginSetting, w: f32) {
+    let l = s.l
+    let saving = !d.saving.is_empty()
+    let this = d.saving == x.id
+    let words = (x.description ?? "").clone()
+    let now = x.effective()
+    let kind = x.kind.known() ?? .Text
+    v.col("setting-${x.id}", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        match kind {
+            .Switch => {
+                let on = now.read<bool>() ?? false
+                zlo.pages.setting(mut v, l, x.label, words) { mut v =>
+                    zlo.pages.toggle(mut v, l, "switch", x.label, on, .Plugins(.Detail(.Set { id: x.id.clone(), value: zlo.client.Json { text: if on { "false" } else { "true" } } })), saving)
+                }
+            }
+            .Choice => {
+                let picked: u64 = x.options.len()
+                for i in 0..x.options.len() { if x.options[i].value == now { picked = i } }
+                if side_by_side(x) {
+                    let labels: Vec<str> = [o.label.clone() for o in x.options]
+                    let need = zlo.pages.segments_width(mut v, l, labels)
+                    zlo.pages.setting_in(mut v, l, zlo.pages.row_stacks(w, need), x.label, words) { mut v =>
+                        zlo.pages.segments(mut v, l, "choice", labels, picked, saving, { i => .Plugins(.Detail(.Set { id: x.id.clone(), value: x.options[i].value.clone() })) }, .None, zlo.pages.column(w) - 32.0)
+                    }
+                } else {
+                    zlo.pages.setting(mut v, l, x.label, words, { mut v => zlo.kit.gap_w(mut v, "none", 0.0) })
+                    v.col("options", ui.Box { w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets { left: 16.0, right: 16.0, bottom: 14.0 } }) { mut v =>
+                        for i in 0..x.options.len() {
+                            let o = x.options[i]
+                            zlo.kit.plain.radio(mut v, l, "o$i", o.label, o.description ?? "", i == picked, .Plugins(.Detail(.Set { id: x.id.clone(), value: o.value.clone() })), saving)
+                        }
+                    }
+                }
+            }
+            .Text | .Number => {
+                let typed = if d.typed_at(x.id) is .Some(i) { d.typed[i].text.clone() } else { "" }
+                let dirty = typed.trim() != zlo.plugins.detail.field_text(now) || this
+                let need: f32 = if dirty { 264.0 } else { 200.0 }
+                zlo.pages.setting_in(mut v, l, zlo.pages.row_stacks(w, need), x.label, words) { mut v =>
+                    v.row("typed", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        let f = zlo.kit.plain.Input { hint: zlo.plugins.detail.field_text(x.default), name: x.label.clone(), w: .Fixed { pt: 200.0 }, invalid: d.errors.contains(x.id), on: .Some(zlo.pages.block_fill(l.p)) }
+                        zlo.kit.plain.input(mut v, l, "field", f, typed, .Some(.Plugins(.Detail(.Save { id: x.id.clone() }))), { move text => .Plugins(.Detail(.Type { id: x.id.clone(), text })) })
+                        if dirty { zlo.pages.button(mut v, l, "save", zlo.pages.Press { label: "Save", look: .Primary, loading: this }, .Plugins(.Detail(.Save { id: x.id.clone() }))) }
+                    }
+                }
+            }
+        }
+        if d.errors.lookup(x.id) is .Some(why) {
+            v.col("why", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 16.0, right: 16.0, bottom: 12.0 } }) { mut v => zlo.kit.para(mut v, l, "t", why, l.xs().tint(l.p.danger)) }
+        }
+    }
+}

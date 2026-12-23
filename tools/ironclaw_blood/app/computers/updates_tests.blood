@@ -1,0 +1,99 @@
+/// New versions on several computers: which run is ours, what goes in which order, and what the
+/// question says (`remote/updates.rs`). One computer's rows are tested beside `zlo.updates`.
+namespace zlo.computers.updates_tests
+
+const B: str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+fn at(second: i64) -> Option<zlo.client.Stamp> { .Some(zlo.client.Stamp { ms: 1_000_000 + second * 1_000 }) }
+
+fn status(state: zlo.client.update.UpdateRunState, started: Option<zlo.client.Stamp>, message: str) -> zlo.client.update.UpdateStatus {
+    zlo.client.update.UpdateStatus {
+        method: .Known(.Source), current: zlo.client.update.BuildInfo { version: "1.2.0", commit: .None }
+        last_run: zlo.client.update.UpdateRun { state: .Known(state), started_at: started, message: .Some(message.clone()) }
+    }
+}
+
+fn waits(n: u32) -> zlo.updates.Row { .Behind(zlo.updates.Pending { behind: n, to: B.clone() }) }
+
+fn here(n: u32) -> zlo.updates.Row { .Downloaded(zlo.updates.Pending { behind: n, to: B.clone() }) }
+
+test "a run is followed by its own number, else by when it began" {
+    let mine = zlo.updates.Mine { at: .Some(1_010_000) }
+    assert zlo.updates.after_poll(.Update, mine, status(.Succeeded, at(1), "old")) == (.Updating { step: "Starting" }, false)
+    assert zlo.updates.after_poll(.Update, mine, status(.Running, at(10), "Building")) == (.Updating { step: "Building" }, false)
+    assert zlo.updates.after_poll(.Update, mine, status(.Succeeded, at(11), "Updated to b")) == (.Updated { line: "Updated to b" }, true)
+    assert zlo.updates.after_poll(.Update, mine, status(.Failed, at(11), "dirty")) == (.Failed { why: "dirty" }, true)
+    // Another kind of run began after ours: its end says nothing about ours.
+    let other = zlo.updates.after_poll(.Install { commit: B.clone() }, mine, status(.Succeeded, at(12), "x"))
+    assert other.0 is .Failed { .. } && other.1
+    let run = status(.Running, at(10), "Building")
+    run.last_run.job = .Known(.Download)
+    run.last_run.id = .Some("mine")
+    let ours = zlo.updates.Mine.of(run)
+    assert zlo.updates.after_poll(.Download, ours, run) == (.Downloading { step: "Building" }, false)
+    let theirs = run.clone()
+    theirs.last_run.id = .Some("theirs")
+    theirs.last_run.started_at = at(12)
+    let lost = zlo.updates.after_poll(.Download, ours, theirs)
+    assert lost.0 is .Failed { .. } && lost.1
+}
+
+test "what is downloaded is installed first, and this computer goes last" {
+    let u = zlo.updates.Part {}
+    u.rows.insert(zlo.updates.HERE.clone(), here(2))
+    u.rows.insert("b", waits(2))
+    u.rows.insert("c", waits(2))
+    u.no_download = [zlo.updates.HERE.clone(), "c"]
+    assert zlo.updates.next_step(u) == .Some(.Install) && zlo.updates.waiting(u) == ["b"]
+    // A download wins over an old "cannot download" note, and names the commit the person sees.
+    assert zlo.updates.install_task(u, zlo.updates.HERE) == .Some(.Install { commit: B.clone() })
+    assert zlo.updates.install_task(u, "b") is .None && zlo.updates.install_task(u, "c") == .Some(.Update) && zlo.updates.install_task(u, "gone") is .None
+    assert zlo.updates.installable(u) == ["c", zlo.updates.HERE.clone()]
+    let behind_only = zlo.updates.Part {}
+    behind_only.rows.insert("b", waits(2))
+    assert zlo.updates.next_step(behind_only) == .Some(.Download)
+    u.rows.insert("b", here(1))
+    assert zlo.updates.installable(u) == ["b", "c", zlo.updates.HERE.clone()]
+    u.updating = true
+    assert zlo.updates.next_step(u) is .None
+}
+
+test "the question says what stops and what comes back" {
+    let one = zlo.updates.question([("studio", "Studio", zlo.updates.Pending { behind: 2, from: .Some("aaaaaaaaaa"), to: B.clone() })], 0)
+    assert one.0 == "Install update and restart Studio?"
+    assert one.1 == "aaaaaaa → bbbbbbb · 2 commits. Any running tasks will be interrupted. Each computer restarts its backend on the new version."
+    let mine = zlo.updates.question([(zlo.updates.HERE.clone(), "Fedora", zlo.updates.Pending { behind: 0, to: B.clone() })], 1)
+    assert mine.0 == "Install update and restart ZLO?" && mine.1 == "to bbbbbbb. 1 running thread here will be interrupted. ZLO quits and reopens on the new version."
+    let two = zlo.updates.question([("studio", "Studio", zlo.updates.Pending { behind: 2, to: B.clone() }), (zlo.updates.HERE.clone(), "Fedora", zlo.updates.Pending { behind: 5, to: B.clone() })], 3)
+    assert two.0 == "Install updates on 2 computers?" && two.1.starts_with("Up to 5 changes\n\nStudio: 2 changes\nFedora: 5 changes\n\n3 running threads here")
+}
+
+fn done(mut s: zlo.State, key: str, move row: zlo.updates.Row) { zlo.updates.on(mut s, .Ended { key: key.clone(), row, too_old: false }) }
+
+fn runs(s: zlo.State, key: str) -> u64 { let n: u64 = 0; for t in s.jobs { if t.key == "updates-$key" { n += 1 } }; n }
+
+test "an install runs the others side by side and this computer once they are through" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.computers.tests.two()
+        for key in [zlo.updates.HERE.clone(), "env-studio", "env-mini"] { zlo.updates.set_row(mut s, key, here(1)) }
+        zlo.updates.on(mut s, .Install { keys: zlo.updates.installable(s.general.updates) })
+        assert runs(s, "env-studio") == 1 && runs(s, "env-mini") == 1 && runs(s, zlo.updates.HERE) == 0
+        done(mut s, "env-studio", .Updated { line: "Updated to b" })
+        assert runs(s, zlo.updates.HERE) == 0 && s.general.updates.updating
+        done(mut s, "env-mini", .Failed { why: "dirty" })
+        assert runs(s, zlo.updates.HERE) == 1
+        done(mut s, zlo.updates.HERE, .Failed { why: "dirty" })
+        assert !s.general.updates.busy() && s.general.updates.failed_run
+    }
+}
+
+test "a computer removed meanwhile gets no row" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.computers.tests.two()
+        zlo.updates.set_row(mut s, "env-studio", waits(1))
+        zlo.computers.on(mut s, .Pair(.Remove { id: "env-studio" }))
+        assert !s.general.updates.rows.contains("env-studio")
+        zlo.updates.on(mut s, .Shows { key: "env-studio", row: waits(1) })
+        assert !s.general.updates.rows.contains("env-studio")
+    }
+}

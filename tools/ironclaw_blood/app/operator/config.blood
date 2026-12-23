@@ -1,0 +1,182 @@
+/// Operator, Config: the keys with where each comes from, and one key changed as JSON: read fresh
+/// first, confirmed before it is saved. There is no "Validate": the engine's route for it has
+/// nothing behind it and answers "not wired yet" for every key.
+namespace zlo.operator.config
+
+pub struct Part {
+    pub list: Option<zlo.client.operator.RebornOperatorConfigListResponse> = .None
+    pub filter: str = ""
+    pub editor: Option<Editor> = .None
+    pub error: str = ""
+    pub notice: str = ""
+}
+
+pub struct Editor { pub key: str, pub text: str, pub confirming: bool = false, pub saving: bool = false }
+
+pub enum Msg {
+    Read(Result<zlo.client.operator.RebornOperatorConfigListResponse, zlo.client.Failure>)
+    Filter { text: str }
+    Edit { key: str }
+    Fresh { key: str, got: Result<zlo.client.operator.RebornOperatorConfigGetResponse, zlo.client.Failure> }
+    Typed { text: str }
+    Close
+    Ask
+    Back
+    Save
+    Saved(Result<zlo.client.operator.RebornOperatorConfigGetResponse, zlo.client.Failure>)
+}
+
+pub enum Job { List, Get { key: str }, Set { key: str, value: zlo.client.Json } }
+
+/// A value's line shows this many characters.
+priv const VALUE_CHARS: u64 = 120
+
+fn put(mut s: zlo.State, e: zlo.client.operator.RebornOperatorConfigEntry) {
+    let taken = std.mem.replace(mut s.operator.config.list, .None)
+    let .Some(list) = move taken else { return }
+    for i in 0..list.entries.len() { if list.entries[i].key == e.key { list.entries[i] = e.clone() } }
+    s.operator.config.list = .Some(move list)
+}
+
+/// Whether `text` is JSON, and if not, what is wrong with it.
+fn problem(text: str) -> Option<str> {
+    let bytes: [u8] = text
+    let at: u64 = 0
+    try {
+        std.json.skip_value_at(bytes, mut at, 0)?
+        let end = std.json.skip_ws(bytes, at)
+        if end < bytes.len { .Some("Not valid JSON: something follows the value at character ${end + 1}") } else { .None }
+    } catch { std.json.Bad { at: here, expected, .. } => .Some("Not valid JSON: expected $expected at character ${here + 1}") }
+}
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Read(got) => match move got {
+            .Ok(r) => { s.operator.config.list = .Some(move r); s.operator.config.error = "" }
+            .Err(f) => s.operator.config.error = f.message.clone()
+        }
+        .Filter { text } => s.operator.config.filter = text
+        .Edit { key } => { s.operator.config.notice = ""; s.run("operator-config-key", .Operator(.Config(.Get { key }))) }
+        .Fresh { key, got } => match move got {
+            .Ok(r) => {
+                put(mut s, r.entry)
+                s.focus = .Some(place(key))
+                s.operator.config.editor = .Some(Editor { key, text: if r.entry.redacted { "" } else { r.entry.value.text.clone() } })
+            }
+            .Err(f) => s.operator.config.error = f.message.clone()
+        }
+        .Typed { text } => with(mut s) { mut e => e.text = text.clone() }
+        .Close => s.operator.config.editor = .None
+        .Ask => {
+            let .Some(e) = s.operator.config.editor else { return }
+            if e.confirming || e.saving { return }
+            if problem(e.text) is .Some(words) { s.operator.config.error = words; return }
+            s.operator.config.error = ""
+            with(mut s) { mut e => e.confirming = true }
+        }
+        .Back => with(mut s) { mut e => e.confirming = false }
+        .Save => {
+            let .Some(e) = s.operator.config.editor else { return }
+            if problem(e.text) is .Some(words) { s.operator.config.error = words; return }
+            let (key, value) = (e.key.clone(), zlo.client.Json { text: e.text.trim() })
+            with(mut s) { mut e => { e.confirming = false; e.saving = true } }
+            s.run("", .Operator(.Config(.Set { key, value })))
+        }
+        .Saved(got) => match move got {
+            // What comes back is the key as it is stored now.
+            .Ok(r) => {
+                s.operator.config.notice = "Saved ${r.entry.key}"
+                put(mut s, r.entry)
+                s.operator.config.editor = .None
+                s.operator.config.error = ""
+            }
+            .Err(f) => { with(mut s) { mut e => e.saving = false }; s.operator.config.error = f.message.clone() }
+        }
+    }
+}
+
+/// Changes the open editor, if there is one.
+fn with(mut s: zlo.State, change: |mut Editor| -> ()) {
+    let taken = std.mem.replace(mut s.operator.config.editor, .None)
+    let .Some(e) = move taken else { return }
+    change(mut e)
+    s.operator.config.editor = .Some(move e)
+}
+
+fn place(key: str) -> ui.Id { zlo.pages.place.of(.Operator, "operator", ["panel-Config", "keys", "config-$key", "editor", "field", "in"]) }
+
+pub fn run(job: Job, c: zlo.client.Client, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.client.Wire, zlo.host.Pipe } {
+    match job {
+        .List => {
+            let got: Result<zlo.client.operator.RebornOperatorConfigListResponse, zlo.client.Failure> = try { .Ok(zlo.client.operator.config(c)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Operator(.Config(.Read(move got))))
+        }
+        // Fresh, so the editor starts from what is stored and not from an old line of the list.
+        .Get { key } => {
+            let got: Result<zlo.client.operator.RebornOperatorConfigGetResponse, zlo.client.Failure> = try { .Ok(zlo.client.operator.config_key(c, key)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Operator(.Config(.Fresh { key: key.clone(), got })))
+        }
+        .Set { key, value } => {
+            let got: Result<zlo.client.operator.RebornOperatorConfigGetResponse, zlo.client.Failure> = try { .Ok(zlo.client.operator.set_config_key(c, key, value)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Operator(.Config(.Saved(move got))))
+        }
+    }
+}
+
+/// A value on one line.
+fn preview(text: str) -> str {
+    if zlo.client.words.char_start(text, VALUE_CHARS) is .Some(at) { "${text[0..at]}…" } else { text.clone() }
+}
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let l = s.l
+    let o = s.operator.config
+    zlo.pages.error(mut v, l, o.error)
+    zlo.pages.notice(mut v, l, o.notice, l.p.success)
+    zlo.operator.section(mut v, l, "Keys")
+    if o.list is .Some(r) {
+        if !r.precedence.is_empty() { zlo.pages.muted(mut v, l, "precedence", "Precedence: ${std.text.join([x.clone() for x in r.precedence], " > ")}"); zlo.kit.gap_h(mut v, "g", 8.0) }
+        for i in 0..r.diagnostics.len() { zlo.operator.finding(mut v, l, "f$i", r.diagnostics[i]) }
+    }
+    zlo.kit.plain.input(mut v, l, "filter", zlo.kit.plain.Input { hint: "Filter keys", icon: zlo.kit.glyphs.SEARCH.clone() }, o.filter, .None, { move text => .Operator(.Config(.Filter { text })) })
+    let .Some(r) = o.list else {
+        v.col("loading", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { top: 8.0 } }) { mut v => zlo.kit.spinner(mut v, "s", 16.0, l.p.muted) }
+        return
+    }
+    let wanted = std.text.lower(o.filter.trim())
+    let any = false
+    v.col("keys", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        for e in r.entries { if wanted.is_empty() || std.text.lower(e.key).contains(wanted) { any = true; key(mut v, l, o, e) } }
+        if !any { zlo.pages.empty(mut v, l, "No matching keys.") }
+    }
+}
+
+fn key(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, o: Part, e: zlo.client.operator.RebornOperatorConfigEntry) {
+    let bg = l.p.bg
+    let editing = o.editor is .Some(x) && x.key == e.key
+    v.col("config-${e.key}", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets.xy(0.0, 8.0) }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                zlo.kit.line_fill(mut v, l, "t", e.key, l.sm().medium())
+                zlo.kit.line_fill(mut v, l, "d", if e.redacted { "(secret, hidden)" } else { preview(e.value.text) }, zlo.kit.Type { pt: 12.0, ink: l.p.muted, ..l.mono() })
+            }
+            zlo.pages.tag(mut v, l, "source", e.source, .Quiet, .Some(bg))
+            if !e.mutable { zlo.pages.tag(mut v, l, "fixed", "Read-only", .Quiet, .Some(bg)) }
+            else if !editing { zlo.pages.button(mut v, l, "edit", zlo.pages.Press { label: "Edit", look: .Ghost, small: true, on: .Some(bg) }, .Operator(.Config(.Edit { key: e.key.clone() }))) }
+        }
+        if editing { if o.editor is .Some(x) { editor(mut v, l, x) } }
+    }
+    zlo.kit.hairline(mut v, "rule-${e.key}", l.p.border.on(bg))
+}
+
+fn editor(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, x: Editor) {
+    let bg = l.p.bg
+    v.row("editor", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v =>
+        zlo.kit.plain.input(mut v, l, "field", zlo.kit.plain.Input { hint: "JSON value, e.g. true or {\"state\": \"ask_each_time\"}", name: x.key.clone() }, x.text, .None, { move text => .Operator(.Config(.Typed { text })) })
+        zlo.pages.button(mut v, l, "save", zlo.pages.Press { label: "Save", look: .Primary, disabled: x.confirming, loading: x.saving, on: .Some(bg) }, .Operator(.Config(.Ask)))
+        zlo.pages.button(mut v, l, "cancel", zlo.pages.Press { label: "Cancel", look: .Ghost, on: .Some(bg) }, .Operator(.Config(.Close)))
+    }
+    if x.confirming {
+        zlo.operator.confirm(mut v, l, "Change ${x.key}? This is an operator setting and applies to every chat and automation.", "Change", bg, .Config(.Save), .Config(.Back))
+    }
+}

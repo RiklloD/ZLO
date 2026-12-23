@@ -1,0 +1,127 @@
+diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
+index 911b4c7..6ee0670 100644
+--- a/pkg/ui/linux/shell_linux.c
++++ b/pkg/ui/linux/shell_linux.c
+@@ -1361,6 +1361,19 @@ uint64_t blood_linux_window_op(uint64_t host, uint64_t op) {
+     return done;
+ }
+ 
++// Brings the window to the front. `token` is the desktop's leave to (xdg-activation), which a
++// Wayland desktop insists on; X11 needs none.
++uint64_t blood_linux_activate(uint64_t host, const uint8_t *token, uint64_t len) {
++    BORROW_SHELL(s, host);
++    char text[512];
++    if (!s || s->dead || len >= sizeof(text)) return 0u;
++    if (len > 0u) memcpy(text, token, len);
++    text[len] = 0;
++    if (s->kind == UI_SURFACE_WAYLAND) return wayland_activate(s, text);
++    if (s->kind == UI_SURFACE_XCB) return x11_activate(s);
++    return 0u;
++}
++
+ uint64_t blood_ui_set_overlay_hits(uint64_t host, const ClipRect *rects, uint64_t rects_len, uint64_t blocking_len) {
+     if (blocking_len > rects_len) return 0uLL;
+     if (rects_len > (uint64_t)UI_OVERLAY_HIT_CAP || (rects_len > 0uLL && !rects)) return 0uLL;
+@@ -1836,6 +1849,7 @@ uint64_t blood_ui_set_cursor(uint64_t host, uint32_t kind) {
+ uint64_t blood_linux_client_frame(uint64_t on) { (void)on; errno = ENOSYS; return 0u; }
+ uint64_t blood_linux_app_id(const uint8_t *id, uint64_t len) { (void)id; (void)len; errno = ENOSYS; return 0u; }
+ uint64_t blood_linux_window_op(uint64_t host, uint64_t op) { (void)host; (void)op; errno = ENOSYS; return 0u; }
++uint64_t blood_linux_activate(uint64_t host, const uint8_t *token, uint64_t len) { (void)host; (void)token; (void)len; errno = ENOSYS; return 0u; }
+ uint64_t blood_ui_set_overlay_hits(uint64_t host, const ClipRect *rects, uint64_t rects_len, uint64_t blocking_len) {
+     (void)host; (void)rects; (void)rects_len; (void)blocking_len; errno = ENOSYS; return 0uLL;
+ }
+diff --git a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
+index 15e91f8..396c8d6 100644
+--- a/pkg/ui/linux/shell_linux.h
++++ b/pkg/ui/linux/shell_linux.h
+@@ -314,6 +314,7 @@ UI_LINUX_INTERNAL bool     wayland_frame_ready(LinuxShell *s);
+ UI_LINUX_INTERNAL uint64_t wayland_set_visible(LinuxShell *s);
+ UI_LINUX_INTERNAL uint64_t wayland_toggle_fullscreen(LinuxShell *s);
+ UI_LINUX_INTERNAL uint64_t wayland_window_op(LinuxShell *s, uint64_t op);
++UI_LINUX_INTERNAL uint64_t wayland_activate(LinuxShell *s, const char *token);
+ UI_LINUX_INTERNAL void     wayland_apply_cursor(LinuxShell *s);
+ UI_LINUX_INTERNAL void     wayland_set_title(LinuxShell *s);
+ UI_LINUX_INTERNAL uint64_t fill_wayland_display(const LinuxShell *s, UiDisplayMetrics *out);
+@@ -332,6 +333,7 @@ UI_LINUX_INTERNAL void     x11_set_visible(LinuxShell *s);
+ UI_LINUX_INTERNAL uint64_t x11_set_window_level(LinuxShell *s, uint64_t level);
+ UI_LINUX_INTERNAL uint64_t x11_toggle_fullscreen(LinuxShell *s);
+ UI_LINUX_INTERNAL uint64_t x11_window_op(LinuxShell *s, uint64_t op);
++UI_LINUX_INTERNAL uint64_t x11_activate(LinuxShell *s);
+ UI_LINUX_INTERNAL void     x11_apply_cursor(LinuxShell *s);
+ UI_LINUX_INTERNAL void     x11_set_title(LinuxShell *s);
+ UI_LINUX_INTERNAL uint64_t fill_x11_display(LinuxShell *s, bool at_pointer, UiDisplayMetrics *out);
+diff --git a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
+index be0a8ab..9431242 100644
+--- a/pkg/ui/linux/wayland_linux.c
++++ b/pkg/ui/linux/wayland_linux.c
+@@ -1307,6 +1307,48 @@ UI_LINUX_INTERNAL uint64_t wayland_clipboard_read(LinuxShell *s, uint8_t *out, u
+     return ret;
+ }
+ 
++// xdg-activation-v1, as far as coming to the front needs it: the desktop hands out a token with a
++// press on a notification, and only a window that shows it is raised.
++static const struct wl_interface *act_args[] = { NULL, &wl_surface_interface };
++static const struct wl_message act_requests[] = {
++    { "destroy", "", act_args }, { "get_activation_token", "n", act_args }, { "activate", "so", act_args },
++};
++static const struct wl_interface act_interface = { "xdg_activation_v1", 1, 3, act_requests, 0, NULL };
++
++static void act_global(void *data, struct wl_registry *reg, uint32_t name, const char *iface, uint32_t ver) {
++    (void)ver;
++    struct wl_proxy **out = data;
++    if (!*out && strcmp(iface, act_interface.name) == 0) *out = wl_registry_bind(reg, name, &act_interface, 1);
++}
++static void act_gone(void *data, struct wl_registry *reg, uint32_t name) { (void)data; (void)reg; (void)name; }
++
++UI_LINUX_INTERNAL uint64_t wayland_activate(LinuxShell *s, const char *token) {
++    static const struct wl_registry_listener listener = { act_global, act_gone };
++    if (!s->wl_dpy || !s->wl_surf || !token[0]) return 0u;
++    // A queue of its own, so the window's events stay where the loop reads them.
++    struct wl_event_queue *q = wl_display_create_queue(s->wl_dpy);
++    if (!q) return 0u;
++    struct wl_display *dpy = wl_proxy_create_wrapper(s->wl_dpy);
++    if (!dpy) { wl_event_queue_destroy(q); return 0u; }
++    wl_proxy_set_queue((struct wl_proxy *)dpy, q);
++    struct wl_registry *reg = wl_display_get_registry(dpy);
++    wl_proxy_wrapper_destroy(dpy);
++    struct wl_proxy *act = NULL;
++    uint64_t done = 0u;
++    if (reg) {
++        wl_registry_add_listener(reg, &listener, &act);
++        if (wl_display_roundtrip_queue(s->wl_dpy, q) >= 0 && act) {
++            wl_proxy_marshal(act, 2, token, s->wl_surf);
++            done = 1u;
++        }
++        if (act) { wl_proxy_marshal(act, 0); wl_proxy_destroy(act); }
++        wl_registry_destroy(reg);
++    }
++    wl_display_flush(s->wl_dpy);
++    wl_event_queue_destroy(q);
++    return done;
++}
++
+ #else
+ typedef int ui_linux_wayland_stub_t;
+ #endif
+diff --git a/pkg/ui/linux/x11_linux.c b/pkg/ui/linux/x11_linux.c
+index 5ee9e4c..b5f875b 100644
+--- a/pkg/ui/linux/x11_linux.c
++++ b/pkg/ui/linux/x11_linux.c
+@@ -1672,6 +1672,17 @@ UI_LINUX_INTERNAL uint64_t fill_x11_display(LinuxShell *s, bool at_pointer, UiDi
+     return 1u;
+ }
+ 
++UI_LINUX_INTERNAL uint64_t x11_activate(LinuxShell *s) {
++    if (!s->xcb || !s->xwin) return 0u;
++    // 2: the person asked for it, so the window manager does not only mark the window.
++    x11_root_message(s, intern(s->xcb, "_NET_ACTIVE_WINDOW"), 2u, XCB_CURRENT_TIME, 0, 0, 0);
++    xcb_map_window(s->xcb, s->xwin);
++    static const uint32_t above[] = { XCB_STACK_MODE_ABOVE };
++    xcb_configure_window(s->xcb, s->xwin, XCB_CONFIG_WINDOW_STACK_MODE, above);
++    xcb_flush(s->xcb);
++    return 1u;
++}
++
+ #else
+ typedef int ui_linux_x11_stub_t;
+ #endif

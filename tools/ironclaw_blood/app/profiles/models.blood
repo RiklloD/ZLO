@@ -1,0 +1,96 @@
+/// Picking a model: the signed-in providers at the left, the models of one at the right, and a
+/// line above them for not picking any. The Profiles editor and the Automations form open it.
+namespace zlo.model_menu
+
+pub const WIDTH: f32 = 460.0
+priv const RAIL_W: f32 = 170.0
+priv const RAIL_H: f32 = 320.0
+priv const LIST_H: f32 = 280.0
+
+@derive(Eq, Show)
+pub enum Say {
+    /// Look at another provider's models.
+    Rail { provider: str }
+    Search { text: str }
+    /// Nothing for both is no pick; a provider alone is its default model.
+    Pick { provider: Option<str>, model: Option<str> }
+}
+
+/// What the menu shows and what is picked.
+pub struct At {
+    /// The line for no pick.
+    pub none: str
+    pub provider: Option<str> = .None
+    pub model: Option<str> = .None
+    /// The provider whose models are listed; the picked one's while empty.
+    pub rail: str = ""
+    pub search: str = ""
+}
+
+/// The provider whose models are listed.
+fn shown(providers: [zlo.client.orchestration.RouteProvider], at: At) -> str {
+    if !at.rail.is_empty() { return at.rail.clone() }
+    if at.provider is .Some(p) { return p.clone() }
+    if providers.len > 0 { providers[0].provider.clone() } else { "" }
+}
+
+/// The models of `provider` that are not hidden and match the search.
+fn listed(p: zlo.client.orchestration.RouteProvider, prefs: zlo.client.orchestration.PickerPrefs, search: str) -> Vec<str> {
+    let q = std.text.lower(search.trim())
+    [m.clone() for m in p.models if !prefs.model_hidden(p.provider, m) && (q.is_empty() || std.text.lower(m).contains(q))]
+}
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, providers: [zlo.client.orchestration.RouteProvider], prefs: zlo.client.orchestration.PickerPrefs, at: At, send: |move Say| -> zlo.Msg) {
+    let l = s.l
+    let on = zlo.kit.list_fill(l.p)
+    let rail = shown(providers, at)
+    v.col("models", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets.all(4.0) }) { mut v =>
+        zlo.choices.pick(mut v, l, "none", at.none, at.provider.is_none() && at.model.is_none(), send(.Pick { provider: .None, model: .None }))
+        zlo.kit.hairline(mut v, "rule", l.p.rule(on))
+        v.row("both", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            v.col("rail", ui.Box { w: .Fixed { pt: RAIL_W }, h: .Hug }) { mut v =>
+                v.scroll("list", ui.Box { w: .Fill, h: .Hug, max_h: RAIL_H }) { mut v =>
+                    for p in providers {
+                        zlo.kit.row(mut v, l, "p-${p.provider}", zlo.kit.Row { label: p.name.clone(), active: p.provider == rail, h: zlo.choices.row_h(l), on: .Some(on) }, send(.Rail { provider: p.provider.clone() })) { mut v =>
+                            zlo.brands.logo(s, mut v, "logo", [(p.brand ?? "").clone(), p.runtime.clone(), p.provider.clone()], 14.0, on)
+                            zlo.kit.line_fill(mut v, l, "t", p.name, l.sm())
+                        }
+                    }
+                }
+            }
+            v.col("of", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                zlo.kit.plain.input(mut v, l, "search", zlo.kit.plain.Input { hint: "Search", on: .Some(on) }, at.search, .None, { move text => send(.Search { text }) })
+                v.scroll("list", ui.Box { w: .Fill, h: .Hug, max_h: LIST_H }) { mut v =>
+                    for p in providers {
+                        if p.provider != rail { continue }
+                        let mine = at.provider == .Some(p.provider.clone())
+                        zlo.choices.pick(mut v, l, "default", "Its default model", mine && at.model.is_none(), send(.Pick { provider: .Some(p.provider.clone()), model: .None }))
+                        for m in listed(p, prefs, at.search) {
+                            zlo.choices.pick(mut v, l, "m-$m", zlo.providers.catalog.pretty_model(m), mine && at.model == .Some(m.clone()), send(.Pick { provider: .Some(p.provider.clone()), model: .Some(m.clone()) }))
+                        }
+                    }
+                }
+            }
+        }
+        if providers.len == 0 { zlo.choices.note(mut v, l, "No signed-in provider. Add one under Providers.") }
+    }
+}
+
+/// How tall the menu wants to be, to place it.
+pub fn height(l: zlo.kit.Look, providers: [zlo.client.orchestration.RouteProvider], prefs: zlo.client.orchestration.PickerPrefs, at: At) -> f32 {
+    let h = zlo.choices.row_h(l)
+    let rail = shown(providers, at)
+    let models: f32 = 0.0
+    for p in providers { if p.provider == rail { models = h * (listed(p, prefs, at.search).len() + 1).to_f32() } }
+    let left = std.num.min<f32>(h * providers.len.to_f32(), RAIL_H)
+    let right = zlo.kit.plain.input_height(l) + 4.0 + std.num.min<f32>(models, LIST_H)
+    8.0 + h + 9.0 + std.num.max<f32>(left, right) + if providers.len == 0 { l.line_h(l.xs()) + 12.0 } else { 0.0 }
+}
+
+/// What is picked, in words: "Claude Opus 5.5 · Claude".
+pub fn summary(providers: [zlo.client.orchestration.RouteProvider], provider: Option<str>, model: Option<str>) -> str {
+    let .Some(id) = provider else { return if model is .Some(m) { zlo.providers.catalog.pretty_model(m) } else { "ZLO's default" } }
+    let name = id.clone()
+    for p in providers { if p.provider == id { name = p.name.clone() } }
+    if model is .Some(m) { "${zlo.providers.catalog.pretty_model(m)} · $name" } else { "$name · its default model" }
+}

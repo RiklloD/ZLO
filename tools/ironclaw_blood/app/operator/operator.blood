@@ -1,39 +1,167 @@
-/// The Operator page: status, setup, logs, configuration and the inspector.
+/// Operator: readiness, the service, first-run setup, config keys, the credentials extensions need,
+/// the log and the run inspector. Every route behind this page is the operator's; the key of the
+/// person's own computer has that role. Each tab is a file of its own beside this one; here is
+/// what they share.
 namespace zlo.operator
+
+@derive(Copy, Eq, Show) pub enum Tab { Status, Setup, Config, Extensions, Logs, Inspector }
+
+priv const TABS: [Tab; 6] = [.Status, .Setup, .Config, .Extensions, .Logs, .Inspector]
+priv const TAB_NAMES: [str; 6] = ["Status", "Setup", "Config", "Extensions", "Logs", "Inspector"]
 
 /// What this area remembers. Lives in `State.operator`.
 pub struct Part {
-    pub opened: bool = false
+    pub tab: Tab = .Status
+    pub status: zlo.operator.status.Part = zlo.operator.status.Part {}
+    pub setup: zlo.operator.setup.Part = zlo.operator.setup.Part {}
+    pub config: zlo.operator.config.Part = zlo.operator.config.Part {}
+    pub extensions: zlo.operator.extensions.Part = zlo.operator.extensions.Part {}
+    pub logs: zlo.operator.logs.Part = zlo.operator.logs.Part {}
+    pub inspector: zlo.operator.inspector.Part = zlo.operator.inspector.Part {}
 }
 
-pub enum Msg { Opened }
+pub enum Msg {
+    /// Reads the open tab again.
+    Refresh
+    Show { tab: Tab }
+    Status(zlo.operator.status.Msg)
+    Setup(Result<zlo.client.operator.RebornOperatorSetupResponse, zlo.client.Failure>)
+    Config(zlo.operator.config.Msg)
+    Extensions(zlo.operator.extensions.Msg)
+    Logs(zlo.operator.logs.Msg)
+    Inspector(zlo.operator.inspector.Msg)
+}
 
-pub enum Job { None }
+pub enum Job {
+    Status(zlo.operator.status.Job)
+    Setup
+    Config(zlo.operator.config.Job)
+    Extensions(zlo.operator.extensions.Job)
+    Logs(zlo.operator.logs.Job)
+    Inspector(zlo.operator.inspector.Job)
+}
 
 /// The menus and popovers this area opens (`zlo.pop.What`).
 @derive(Eq, Show) pub enum Menu { None }
 
+fn refresh(mut s: zlo.State) {
+    match s.operator.tab {
+        .Status => zlo.operator.status.refresh(mut s)
+        .Setup => s.run("operator-setup", .Operator(.Setup))
+        .Config => s.run("operator-config", .Operator(.Config(.List)))
+        .Extensions => s.run("operator-extensions", .Operator(.Extensions(.Read)))
+        .Logs => zlo.operator.logs.on(mut s, .Load { cursor: .None })
+        .Inspector => zlo.operator.inspector.refresh(mut s)
+    }
+}
+
 pub fn on(mut s: zlo.State, move msg: Msg) {
-    match move msg { .Opened => s.operator.opened = true }
+    match move msg {
+        .Refresh => refresh(mut s)
+        .Show { tab } => { s.operator.tab = tab; refresh(mut s) }
+        .Status(m) => zlo.operator.status.on(mut s, move m)
+        .Setup(got) => match move got {
+            .Ok(r) => s.operator.setup = zlo.operator.setup.Part { setup: .Some(move r) }
+            .Err(f) => s.operator.setup.error = f.message.clone()
+        }
+        .Config(m) => zlo.operator.config.on(mut s, move m)
+        .Extensions(m) => zlo.operator.extensions.on(mut s, move m)
+        .Logs(m) => zlo.operator.logs.on(mut s, move m)
+        .Inspector(m) => zlo.operator.inspector.on(mut s, move m)
+    }
+}
+
+/// Opens the log on one run's lines: what a failed run leads to.
+pub fn show_run_logs(mut s: zlo.State, run_id: str) {
+    s.operator.tab = .Logs
+    s.operator.logs.run = run_id.clone()
+    zlo.frame.on(mut s, .Show { page: .Operator })
 }
 
 /// Runs on a worker; answers with messages (`zlo.crew.tell`).
 pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
-    let _ = c
-    let _ = cancel
-    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+    let .Some(client) = c else { return }
+    match move job {
+        .Status(j) => zlo.operator.status.run(j, client, msgs, wake)
+        .Setup => {
+            let got: Result<zlo.client.operator.RebornOperatorSetupResponse, zlo.client.Failure> = try { .Ok(zlo.client.operator.setup(client)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Operator(.Setup(move got)))
+        }
+        .Config(j) => zlo.operator.config.run(j, client, msgs, wake)
+        .Extensions(j) => zlo.operator.extensions.run(move j, client, msgs, wake)
+        .Logs(j) => zlo.operator.logs.run(j, client, msgs, wake)
+        .Inspector(j) => zlo.operator.inspector.run(j, client, msgs, wake, cancel)
+    }
 }
 
 /// One of its pages came to the front.
 pub fn opened(mut s: zlo.State, page: zlo.Page) {
     let _ = page
-    on(mut s, .Opened)
+    refresh(mut s)
 }
 
 /// Draws the page that is open, in a main area `w` by `h`.
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
     let _ = h
-    zlo.pages.page(mut v, "operator", w) { mut v => zlo.pages.header(mut v, s.l, zlo.nav.label(s.page), "", { mut v => zlo.kit.gap_w(mut v, "none", 0.0) }) }
+    // The log can be thousands of lines long: that tab is one list, with the page's head as its first row.
+    if s.operator.tab is .Logs { zlo.operator.logs.draw(s, mut v, w); return }
+    zlo.pages.page(mut v, "operator", w) { mut v =>
+        top(s, mut v, w)
+        v.col("panel-${s.operator.tab}", ui.Box { w: .Fill, h: .Hug, style: v.style(ui.Style { fade_enter: !s.l.reduced }) }) { mut v =>
+            match s.operator.tab {
+                .Status => zlo.operator.status.draw(s, mut v)
+                .Setup => zlo.operator.setup.draw(s, mut v)
+                .Config => zlo.operator.config.draw(s, mut v)
+                .Extensions => zlo.operator.extensions.draw(s, mut v)
+                .Logs => {}
+                .Inspector => zlo.operator.inspector.draw(s, mut v, zlo.pages.column(w))
+            }
+        }
+    }
+}
+
+/// The page's title, its refresh button and the tabs.
+pub fn top(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
+    zlo.pages.header(mut v, s.l, "Operator", "") { mut v => zlo.kit.plain.glyph(mut v, s.l, "refresh", zlo.kit.glyphs.REFRESH_CW, "Refresh", .Operator(.Refresh)) }
+    let at: u64 = 0
+    for i in 0..TABS.len() { if TABS[i] == s.operator.tab { at = i } }
+    v.col("tabs", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { bottom: 16.0 } }) { mut v =>
+        zlo.pages.tabs(mut v, s.l, "bar", w, TAB_NAMES, at, { i => .Operator(.Show { tab: TABS[i] }) })
+    }
+}
+
+// --- what the tabs share ---
+
+pub fn section(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, title: str) { zlo.kit.plain.section(mut v, l, title, 20.0) }
+
+/// What a card's controls lie on.
+pub fn plate(l: zlo.kit.Look) -> ui.Color { zlo.pages.card_fill(l.p, l.p.bg) }
+
+/// What will happen in a red frame, to confirm or not.
+pub fn confirm(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, words: str, yes: str, under: ui.Color, move then: Msg, move no: Msg) {
+    let st = v.style(ui.Style { border_w: 1.0, border: .Some(l.p.danger), radius: zlo.kit.CONTROL_RADIUS, corners: .Squircle, fade_enter: !l.reduced })
+    v.row("confirm", ui.Box { style: st, w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets.all(8.0) }) { mut v =>
+        zlo.kit.para(mut v, l, "t", words, l.sm())
+        zlo.pages.button(mut v, l, "yes", zlo.pages.Press { label: yes.clone(), look: .Danger, on: .Some(under) }, .Operator(move then))
+        zlo.pages.button(mut v, l, "no", zlo.pages.Press { label: "Cancel", look: .Ghost, on: .Some(under) }, .Operator(move no))
+    }
+}
+
+/// Something the engine found, and what to do about it.
+pub fn finding(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, d: zlo.client.operator.RebornOperatorConfigDiagnostic) {
+    let (glyph, ink) = match d.severity.known() {
+        .Some(.Error) => (zlo.kit.glyphs.CIRCLE_X, l.p.danger)
+        .Some(.Warning) => (zlo.kit.glyphs.TRIANGLE_ALERT, l.p.warning)
+        .Some(.Info) | .None => (zlo.kit.glyphs.INFO, l.p.muted)
+    }
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
+        v.col("sign", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { top: 2.0 } }) { mut v => zlo.kit.icon(mut v, "g", glyph, 14.0, ink) }
+        v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            zlo.kit.para(mut v, l, "t", d.message, l.sm())
+            zlo.pages.muted(mut v, l, "k", "${d.key}  ·  ${d.reason_code}")
+            if !d.remediation.is_empty() { zlo.pages.muted(mut v, l, "r", d.remediation) }
+        }
+    }
 }
 
 /// The lines of menu `m`; none for a popover that `body` draws.
@@ -56,7 +184,5 @@ pub fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Menu) {
 
 /// After every turn: reads heights back into its long lists (`zlo.kit.Feed.measure`). True to draw again.
 pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
-    let _ = s.page
-    let _ = scene.focused()
-    false
+    s.page is .Operator && s.operator.tab is .Logs && zlo.operator.logs.settle(mut s, scene)
 }

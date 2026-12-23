@@ -22,6 +22,7 @@ test "an updated binary still names the installed app" {
 
 test "exec values escape both layers" {
     assert exec_value("/a b/zlo") == "\"/a b/zlo\""
+    assert exec_value("/home/zoë/zlo") == "\"/home/zoë/zlo\""
     assert exec_value("/x/z\"l$$o%\\") == "\"/x/z\\\\\"l\\\\$$o%%\\\\\\\\\""
 }
 

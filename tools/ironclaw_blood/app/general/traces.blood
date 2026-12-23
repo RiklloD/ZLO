@@ -141,10 +141,10 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
 priv fn fact(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, title: str, hint: str, value: str) {
     v.row("credit-$title", ui.Box { h: .Hug, gap: 12.0, align: .Center }) { mut v =>
         v.col("w", ui.Box { h: .Hug }) { mut v =>
-            zlo.kit.line_fill(mut v, l, "t", title, l.sm())
-            if !hint.is_empty() { zlo.kit.line_fill(mut v, l, "h", hint, l.xs()) }
+            zlo.kit.line_fill(mut v, l, "t", title, l.sm().exact())
+            if !hint.is_empty() { zlo.kit.line_fill(mut v, l, "h", hint, l.xs().exact()) }
         }
-        zlo.kit.line(mut v, l, "v", value, zlo.kit.Type { pt: 14.0, scales: true, ..l.mono() })
+        zlo.kit.line(mut v, l, "v", value, zlo.kit.Type { pt: 14.0, scales: true, ..l.mono() }.exact())
     }
 }
 
@@ -170,13 +170,13 @@ priv fn credits(s: zlo.State, mut v: ui.View<zlo.Msg>, c: zlo.client.settings.Re
     }
     if c.holds.is_empty() { return }
     zlo.pages.card(mut v, l, "holds", sheet) { mut v =>
-        zlo.kit.line_fill(mut v, l, "t", "Held for review", l.sm().sized(16.0).semibold())
+        zlo.kit.line_fill(mut v, l, "t", "Held for review", l.sm().sized(16.0).semibold().exact())
         zlo.pages.muted(mut v, l, "d", "Held because of higher privacy risk; review and authorize to submit.")
         for h in c.holds {
             v.row("hold-${h.submission_id}", ui.Box { h: .Hug, gap: 12.0, align: .Center }) { mut v =>
                 v.col("w", ui.Box { h: .Hug }) { mut v =>
-                    zlo.kit.line_fill(mut v, l, "r", h.reason, l.sm())
-                    zlo.kit.line_fill(mut v, l, "id", h.submission_id, l.xs())
+                    zlo.kit.line_fill(mut v, l, "r", h.reason, l.sm().exact())
+                    zlo.kit.line_fill(mut v, l, "id", h.submission_id, l.xs().exact())
                 }
                 let b = zlo.pages.Press { label: "Authorize", look: .Outline, loading: s.general.traces.authorizing == h.submission_id, on: .Some(zlo.pages.card_fill(l.p, sheet)) }
                 zlo.pages.button(mut v, l, "yes", b, .General(.Traces(.Authorize { id: h.submission_id.clone() })))
@@ -192,15 +192,15 @@ priv fn submitted(s: zlo.State, mut v: ui.View<zlo.Msg>, sheet: ui.Color) {
     let .Some(a) = t.account else { return }
     if !a.enrolled || a.traces.is_empty() { return }
     zlo.pages.card(mut v, l, "submitted", sheet) { mut v =>
-        zlo.kit.line_fill(mut v, l, "t", "Submitted traces", l.sm().sized(16.0).semibold())
+        zlo.kit.line_fill(mut v, l, "t", "Submitted traces", l.sm().sized(16.0).semibold().exact())
         for one in a.traces {
             let final_credit = if one.final_credit is .Some(n) { credit(n) } else { "–" }
             v.col("trace-${one.submission_id}", ui.Box { h: .Hug }) { mut v =>
                 v.row("top", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
-                    zlo.kit.line_fill(mut v, l, "id", one.submission_id, l.xs())
-                    zlo.kit.line(mut v, l, "st", one.status, l.sm())
+                    zlo.kit.line_fill(mut v, l, "id", one.submission_id, l.xs().exact())
+                    zlo.kit.line(mut v, l, "st", one.status, l.sm().exact())
                 }
-                zlo.kit.line_fill(mut v, l, "d", "pending ${credit(one.pending_credit)} · final $final_credit · received ${one.received_at ?? "never"}", l.xs())
+                zlo.kit.line_fill(mut v, l, "d", "pending ${credit(one.pending_credit)} · final $final_credit · received ${one.received_at ?? "never"}", l.xs().exact())
             }
         }
     }

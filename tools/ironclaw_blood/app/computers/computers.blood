@@ -263,8 +263,7 @@ pub fn main_options(s: zlo.State) -> Vec<(Option<str>, str)> {
 
 /// Shows `thread` of the computer in use in the garden.
 pub fn open_thread(mut s: zlo.State, thread: str) {
-    if !(s.page is .Mission) { zlo.frame.show(mut s, .Mission) }
-    zlo.chat.open(mut s, thread)
+    zlo.mission.open_thread(mut s, thread, .None)
 }
 
 // --- changes ---

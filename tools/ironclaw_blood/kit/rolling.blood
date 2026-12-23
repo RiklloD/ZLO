@@ -1,0 +1,49 @@
+/// A figure whose digits roll to their new value. At rest it is a plain line of text, so it
+/// sits and reads exactly as one; only while a digit moves is it drawn digit by digit.
+namespace zlo.kit
+
+/// `text` in type `t`. `key` keeps the last digits, so it must stay the same while the value changes.
+pub fn rolling<M>(mut v: ui.View<M>, l: Look, key: str, text: str, t: Type) {
+    let n = text.len()
+    // Places are counted from the end, so a longer number keeps its ones where they were.
+    let at: Vec<f32> = []
+    let moving = false
+    for i in 0..n {
+        let b = text.byte(i)
+        if b < '0' || b > '9' { at.push(0.0); continue }
+        let digit = (b - '0').to_f32()
+        let x = if l.reduced { digit } else { v.spring("$key-${n - i}", digit, l.roll()) }
+        if (x - digit).abs() > 0.004 { moving = true }
+        at.push(x)
+    }
+    if !moving { line(mut v, l, key, text, t); return }
+    let h = l.line_h(t)
+    let f = l.font(t)
+    let st = l.type_style(mut v, Type { align: .Center, ..t })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: h } }) { mut v =>
+        let i: u64 = 0
+        while i < n {
+            let end = std.text.next_grapheme(text, i)
+            let glyph = text[i..end]
+            let w = v.measure_text(glyph, f)
+            let b = text.byte(i)
+            if b < '0' || b > '9' { v.text_box("c$i", glyph, .Fixed { pt: w }, .Fixed { pt: h }, st) } else {
+                let base = std.f32.floor(at[i])
+                let part = at[i] - base
+                let clip = v.style(ui.Style { clip_children: true })
+                v.stack("c$i", ui.Box { style: clip, w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+                    face(mut v, "a", base, -part * h, h, st)
+                    if part > 0.0 { face(mut v, "b", base + 1.0, (1.0 - part) * h, h, st) }
+                }
+            }
+            i = end
+        }
+    }
+    v.describe(0, text)
+}
+
+priv fn face<M>(mut v: ui.View<M>, key: str, digit: f32, dy: f32, h: f32, st: ui.StyleId) {
+    let d = std.num.clamp<f32>(digit, 0.0, 9.0).to_u64()
+    v.text_box(key, "$d", .Fill, .Fill, st)
+    let _ = v.slide_text(0.0, dy, h * 0.12)
+}

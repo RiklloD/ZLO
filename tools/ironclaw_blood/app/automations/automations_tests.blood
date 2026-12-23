@@ -1,0 +1,83 @@
+namespace zlo.automations
+
+fn state() -> zlo.State needs { std.sys.Random } {
+    let s = zlo.State.new(zlo.prefs.Prefs {}, [zlo.client.thread_stream.StreamLane.new()])
+    zlo.scenes.automations.clock(mut s)
+    s
+}
+
+fn watering(now: i64) -> zlo.client.schedules.ScheduleInfo {
+    zlo.client.schedules.ScheduleInfo {
+        id: "sch", title: "Evening watering", prompt: "Check the beds.", schedule: zlo.client.Json { text: r#"{"type":"interval","everyMs":7200000}"# }, describe: "every 2 hours"
+        enabled: true, thread_id: "t", next_run_at: .Some(zlo.client.Stamp { ms: now + 95 * 60_000 }), profile_id: .Some("garden")
+    }
+}
+
+test "a card says when it runs and how the last run went" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        let now = s.wall_ms
+        let x = watering(now)
+        assert facts(s, x, now) == ["Every 2 hours", "Next run in 1 h 35 min", "Never run", "garden"]
+        // The thread of the last run says how it is going.
+        x.last_run_at = .Some(zlo.client.Stamp { ms: now - 5_000 })
+        assert facts(s, x, now)[2] == "Ran just now"
+        s.inbox.rows = [zlo.client.inbox.InboxRow { thread_id: "t", profile_id: "garden", state: .Known(.Working), status: .Some(.Known(.Working)), last_activity_at: now }]
+        assert facts(s, x, now)[2] == "Running now"
+    }
+}
+
+/// One another computer runs is kept here switched off.
+test "a schedule kept here says which computer runs it" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        let now = s.wall_ms
+        let x = watering(now)
+        on(mut s, .There { label: "Studio", ids: ["sch"] })
+        on(mut s, .There { label: "Attic", ids: ["sch", "other"] })
+        assert facts(s, x, now)[2] == "Never run"
+        x.enabled = false
+        assert facts(s, x, now) == ["Every 2 hours", "Runs on Studio and Attic", "garden"]
+        on(mut s, .There { label: "Studio", ids: [] })
+        assert facts(s, x, now)[1] == "Runs on Attic"
+    }
+}
+
+fn offer(engine: str) -> Option<zlo.client.schedules.ComputerUseReads> {
+    .Some(zlo.client.schedules.ComputerUseReads { engine: engine.clone(), reads: ["computer_use.$engine.get_window_state"] })
+}
+
+test "a declaration for another engine is stale" {
+    let reads: Vec<str> = ["computer_use.cua-driver.get_window_state"]
+    assert zlo.automation_screen.stale_engine(reads, offer("cua-driver")) is .None
+    assert zlo.automation_screen.stale_engine(reads, offer("open-computer-use")) == .Some("cua-driver")
+    assert zlo.automation_screen.stale_engine(reads, .None) == .Some("cua-driver")
+    let nothing: Vec<str> = []
+    assert zlo.automation_screen.stale_engine(nothing, .None) is .None
+}
+
+test "runs in the same millisecond keep their own identities" {
+    let at = zlo.client.Stamp { ms: 1_795_255_200_123 }
+    let run = zlo.client.pages.RebornAutomationRecentRunInfo { status: .Known(.Running), submitted_at: at }
+    let id = "7f9c4e1e-1c35-4b8f-9d0a-2a6e8b0c1f00"
+    let runs: Vec<zlo.client.pages.RebornAutomationRecentRunInfo> = [run.clone(), run.clone(), run.clone(), zlo.client.pages.RebornAutomationRecentRunInfo { run_id: .Some(id.clone()), status: .Known(.Ok), submitted_at: at }]
+    let keys = run_keys(runs)
+    for i in 0..keys.len() { for j in 0..i { assert keys[i] != keys[j] } }
+    assert keys[3].contains(id)
+    // The same list again gives the same keys.
+    assert run_keys(runs) == keys
+}
+
+/// Deleting is asked about first, and a schedule being worked on takes no second order.
+test "one thing at a time per schedule" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        on(mut s, .Schedule { id: "sch", what: .RunNow })
+        on(mut s, .Schedule { id: "sch", what: .Pause })
+        assert s.jobs.len() == 1
+        assert schedule_busy(s, "sch")
+        on(mut s, .ScheduleDone { id: "sch", why: .Some("no") })
+        assert !schedule_busy(s, "sch")
+        assert s.automations.error == "no"
+    }
+}

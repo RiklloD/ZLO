@@ -1,0 +1,88 @@
+/// A rendered document on a page whose text can be selected with the pointer, from one paragraph
+/// into another, and copied.
+namespace zlo.pages.passage
+
+@derive(Copy, Eq, Show)
+pub struct Picked { pub from: zlo.kit.Mark, pub to: zlo.kit.Mark, pub dragging: bool = false }
+
+/// What a page keeps beside the document.
+pub struct Held {
+    pub picked: Option<Picked> = .None
+    /// Where its blocks lay in the last layout (`laid`).
+    pub places: Map<u64, ui.Rect> = Map.new()
+}
+
+pub enum Say {
+    Press { at: Option<zlo.kit.Touch>, clicks: u32, extend: bool }
+    Drag { at: Option<zlo.kit.Touch> }
+    Release
+    Copy
+    All
+    Doc(zlo.kit.DocSay)
+}
+
+fn start_of() -> zlo.kit.Mark { zlo.kit.Mark { row: 0, block: 0, at: 0 } }
+
+/// What is selected, first end first.
+pub fn Held.span(h: Held) -> Option<(zlo.kit.Mark, zlo.kit.Mark)> {
+    let .Some(p) = h.picked else { return .None }
+    if p.from == p.to { .None } else if p.from.before(p.to) { .Some((p.from, p.to)) } else { .Some((p.to, p.from)) }
+}
+
+pub fn Held.text(h: Held, d: zlo.kit.Doc) -> str { if h.span() is .Some((a, b)) { zlo.kit.copied(d.pieces(), .Some(a), .Some(b)) } else { "" } }
+
+/// Applies what the document reports; what only the window can do goes to `acts`.
+pub fn apply(mut h: Held, d: zlo.kit.Doc, mut acts: Vec<zlo.Act>, move say: Say) {
+    match move say {
+        .Press { at, clicks, extend } => {
+            let .Some(t) = at else { h.picked = .None; return }
+            let (from, to) = (t.mark, t.mark)
+            if clicks == 2 { from.at = t.word.0; to.at = t.word.1 }
+            if clicks > 2 { from.at = 0; to.at = t.len }
+            if extend && h.picked is .Some(p) { from = p.from }
+            h.picked = .Some(Picked { from, to, dragging: true })
+        }
+        .Drag { at } => if h.picked is .Some(p) && at is .Some(t) { h.picked = .Some(Picked { to: t.mark, ..p }) }
+        // A press that picked nothing only cleared what was picked before.
+        .Release => if h.picked is .Some(p) { h.picked = if p.from == p.to { .None } else { .Some(Picked { dragging: false, ..p }) } }
+        .All => h.picked = .Some(Picked { from: start_of(), to: zlo.kit.Mark { row: 0, block: std.u32.MAX, at: 0 } })
+        .Copy => { let text = h.text(d); if !text.is_empty() { acts.push(.Copy { text }) } }
+        .Doc(.Link { href }) => acts.push(.OpenUrl { url: href })
+        .Doc(.Copy { text }) => acts.push(.Copy { text })
+    }
+}
+
+/// The document as `k` says.
+pub fn draw(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, d: zlo.kit.Doc, k: zlo.kit.DocLook, h: Held, send: |move Say| -> zlo.Msg) {
+    v.stack(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        let r = zlo.kit.Reader.new(l.p)
+        if h.span() is .Some((a, b)) { r.from = a; r.to = b }
+        // While a pointer event is being answered, the document says which byte lies under it.
+        let id = v.scope_id().child("text")
+        if v.input_request is .Some(q) {
+            if q.key == id.bits && q.event.kind is .Down { .. } | .Move {
+                r.point = .Some(ui.canvas.Pt { x: q.event.rect.x + q.event.x, y: q.event.rect.y + q.event.y })
+                r.places = h.places.clone()
+            }
+        }
+        r.start(0)
+        v.col("text", ui.Box { w: .Fill, h: .Hug }) { mut v => zlo.kit.document_in(mut v, l, "doc", d, k, mut r, { move say => send(.Doc(move say)) }) }
+        let dragging = h.picked is .Some(p) && p.dragging
+        v.on_input { move e =>
+            match e.kind {
+                .Down { button: .Left, clicks } => .Send(send(.Press { at: r.touch, clicks, extend: e.mods.shift }))
+                .Move => if dragging { .Send(send(.Drag { at: r.touch })) } else { .Pass }
+                .Up { .. } | .Cancel => if dragging { .Send(send(.Release)) } else { .Pass }
+                .Key { key, .. } => match ui.edit_key(key, e.mods) {
+                    .Copy => if h.span().is_some() { .Send(send(.Copy)) } else { .Pass }
+                    .SelectAll => .Send(send(.All))
+                    _ => .Pass
+                }
+                _ => .Pass
+            }
+        }
+    }
+}
+
+/// After a layout: keeps where the text on screen lies, for the pointer.
+pub fn laid(mut h: Held, scene: ui.Scene<zlo.Msg>) { h.places = zlo.kit.places_of(scene) }

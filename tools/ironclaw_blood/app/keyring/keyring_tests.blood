@@ -1,0 +1,31 @@
+namespace zlo.keyring
+
+fn refused(field: str, code: str) -> zlo.client.Failure {
+    zlo.client.Failure { kind: .Api, message: "invalid (HTTP 400)", status: 400u16, code: code.clone(), field: field.clone() }
+}
+
+fn reply(stored: bool, check: zlo.client.key.ServiceKeyCheck, source: Option<str>) -> zlo.client.key.ServiceKeySetResponse {
+    zlo.client.key.ServiceKeySetResponse { id: "k", stored, check: .Known(check), source: source.clone() }
+}
+
+test "a refused key reads as refused by the service" {
+    assert describe_error(refused("value", "invalid_value"), "Supermemory") == "Supermemory refused this key. Check it and paste it again."
+    assert describe_error(refused("value", "blank"), "X") == "Paste a key first."
+    assert describe_error(refused("", "blank"), "X") == "invalid (HTTP 400)"
+}
+
+test "an unreachable service says nothing was saved" {
+    let f = zlo.client.Failure { kind: .Api, message: "unavailable", status: 503u16, retryable: true }
+    assert describe_error(f, "Supermemory").contains("not saved")
+}
+
+test "set lines follow the evidence" {
+    assert describe_set("Supermemory", reply(true, .Verified, .Some("Hermes"))) == "Supermemory key saved from Hermes and working."
+    assert describe_set("S", reply(true, .Unverified, .None)).contains("could not be reached")
+    assert describe_set("S", reply(false, .Verified, .None)).contains("did not save")
+}
+
+test "a refused value is known by its field" {
+    let f = zlo.client.Failure.from_status(400u16, "{\"error\":\"invalid_request\",\"field\":\"value\",\"validation_code\":\"too_long\"}")
+    assert describe_error(f, "X") == "That is too long to be a key."
+}

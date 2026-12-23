@@ -400,8 +400,8 @@ fn reset(mut s: zlo.State) {
 
 /// Whether a message that waits speaks of one computer's data.
 fn tied(m: zlo.Msg) -> bool {
-    // Drafts are of every computer.
-    if m is .Compose(.SaveDrafts) { return false }
+    // Drafts and the desktop's notifications are of every computer.
+    if m is .Compose(.SaveDrafts) | .Notices(.Alerts(_)) { return false }
     m is .Chat(_) | .Compose(_) | .Usage(_) | .Notices(_) | .Providers(_) | .Keyring(_) | .Hooks(_) | .Memory(_) | .Skills(_) | .Plugins(_)
         | .Profiles(_) | .Automations(_) | .Files(_) | .Projects(_) | .Operator(_) | .Mission(_) | .Command(_)
 }

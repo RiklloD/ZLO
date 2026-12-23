@@ -1,0 +1,96 @@
+/// A stand-in `agy`: it notes its arguments and surroundings, prints the link the way agy does, reads
+/// one line, and signs in only on the right code.
+namespace zlo.providers.agy.tests
+
+priv const LINK: str = "https://accounts.google.com/o/oauth2/auth?client_id=x&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&state=s"
+
+fn fake(dir: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let agy = std.path.join(dir, "agy")
+    let log = std.path.join(dir, "log")
+    std.sys.write_text(agy, "#!/bin/sh\nprintf 'args %s\\n' \"$*\" > '$log'\nprintf 'home %s\\n' \"$${GEMINI_HOME}\" >> '$log'\nprintf 'ssh %s\\n' \"$${SSH_CONNECTION}\" >> '$log'\nprintf 'display %s\\n' \"$${DISPLAY}\" >> '$log'\necho 'Open this link in a browser to log in with Google:'\necho\necho '  $LINK'\necho\necho 'Then paste the code:'\nread code\nprintf 'code %s\\n' \"$${code}\" >> '$log'\n[ \"$${code}\" = good-code ] && exit 0\necho 'Error: invalid_grant' >&2\nexit 1\n")?
+    let _ = std.sys.Process.run_status(std.sys.argv_command(["/bin/chmod", "755", agy.clone()]))?
+    agy
+}
+
+/// Signs in with `code`; answers what was said, the link, and what the stand-in noted.
+fn sign_in(code: str) -> (str, str, str) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random, std.tasks.Tasks, std.sys.Clock, zlo.host.Pipe } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let dir = std.test.TempDir.with_prefix("zlo-agy")?
+    defer std.test.TempDir.close_quiet(move dir)
+    let root = std.test.TempDir.path(dir).clone()
+    let agy = fake(root)?
+    let line = zlo.host.Line.open()?
+    defer line.close()
+    let stop = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move stop)
+    let link = ""
+    let argv = zlo.providers.agy.command(agy, "$root/pro file", "/usr/bin:/bin")
+    let why = zlo.providers.agy.sign_in(argv, 20_000_000_000, stop.token(), line, { url => { link = url.clone(); let _ = line.send("$code\n") } })
+    (why, link, std.sys.Fs.read_text(std.path.join(root, "log"))?.replace(root, "ROOT"))
+}
+
+test "the code goes to agy, and its clean exit is the sign-in" {
+    provide { std.sys.Host, std.tasks.PoolTasks, zlo.host.Pipe } {
+        let (why, link, log) = sign_in("good-code")?
+        assert why.is_empty()
+        assert link == LINK
+        assert log.contains("args acp --gemini-dir ROOT/pro file --app-data-dir antigravity-acp --disable-telemetry --login\n")
+        assert log.contains("home ROOT/pro file\n") && log.contains("code good-code\n")
+        // Off macOS agy keeps the sign-in in the profile and only prints the link.
+        if !(std.os.target() is .MacOs) { assert log.contains("display \n") && !log.contains("ssh \n") }
+    }
+}
+
+test "a refused code fails with what agy said" {
+    provide { std.sys.Host, std.tasks.PoolTasks, zlo.host.Pipe } {
+        let (why, _, _) = sign_in("bad-code")?
+        assert why == "Antigravity could not finish Google sign-in: Error: invalid_grant"
+    }
+}
+
+test "a sign-in that gets no code expires" {
+    provide { std.sys.Host, std.tasks.PoolTasks, zlo.host.Pipe } {
+        let line = zlo.host.Line.open()?
+        defer line.close()
+        let stop = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move stop)
+        let why = zlo.providers.agy.sign_in(["/bin/sh", "-c", "echo waiting; read code"], 300_000_000, stop.token(), line, { url => { let _ = url.len() } })
+        assert why == "Google sign-in expired. Start sign-in again."
+    }
+}
+
+test "only one line reaches agy" {
+    assert zlo.providers.agy.answer(" abc/DEF_1-2.x~ \n") == "abc/DEF_1-2.x~"
+    assert zlo.providers.agy.answer("https://antigravity.google/oauth-callback?code=c&state=s") == "https://antigravity.google/oauth-callback?code=c&state=s"
+    assert zlo.providers.agy.answer("   ").is_empty()
+    assert zlo.providers.agy.answer("two\nlines").is_empty()
+    let long = ""
+    for _ in 0..4097 { long.push("x") }
+    assert zlo.providers.agy.answer(long).is_empty()
+    assert zlo.providers.agy.sign_in_url("  https://accounts.google.com/o?a=1 ") == "https://accounts.google.com/o?a=1"
+    assert zlo.providers.agy.sign_in_url("Open this link in a browser").is_empty()
+    assert zlo.providers.agy.sign_in_url("https://evil.example/https://accounts.google.com/").is_empty()
+}
+
+test "a pasted code leaves the page as it is sent" {
+    provide { std.sys.Random.Fixed, zlo.host.Pipe } {
+        let s = zlo.providers.tests.state()
+        zlo.providers.on(mut s, .Agy(.Start))
+        let turn = s.providers.agy.generation
+        let line = zlo.host.Line.open()?
+        defer line.close()
+        zlo.providers.on(mut s, .Agy(.Listening { generation: turn, line }))
+        zlo.providers.on(mut s, .Agy(.Link { generation: turn, url: LINK.clone() }))
+        assert s.providers.agy.current is .Some(l) && l.phase == .Waiting
+        zlo.providers.on(mut s, .Agy(.Code { text: "two words" }))
+        zlo.providers.on(mut s, .Agy(.Submit))
+        assert s.providers.agy.current is .Some(l) && l.hint == "Paste the code from the Antigravity page, or that page's full URL."
+        zlo.providers.on(mut s, .Agy(.Code { text: "good-code" }))
+        zlo.providers.on(mut s, .Agy(.Submit))
+        assert s.providers.agy.current is .Some(l) && l.phase == .Verifying && l.code.is_empty() && l.hint.is_empty()
+        zlo.providers.on(mut s, .Agy(.Done { generation: turn, why: "" }))
+        assert s.providers.agy.current is .None
+        // A sign-in that was closed says nothing afterwards.
+        zlo.providers.on(mut s, .Agy(.Done { generation: turn, why: "late" }))
+        assert s.providers.agy.current is .None
+    }
+}
