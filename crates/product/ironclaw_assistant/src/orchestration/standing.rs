@@ -44,6 +44,9 @@ const BEHIND_FOR: Millis = 30 * 24 * 3_600_000;
 /// The most notes one start writes, and the pause between them.
 const FILL_IN_MAX: u32 = 8;
 const FILL_IN_PAUSE: Duration = Duration::from_secs(5);
+/// A day this near is close, and a note this old thinks little of it.
+const CLOSE_DAYS: u64 = 7;
+const CLOSE_AGAIN: Millis = 3 * 24 * 3_600_000;
 /// Pieces of work a note is written from, the latest first.
 const WORK_MAX: usize = 16;
 /// Of them, already put away.
@@ -142,6 +145,31 @@ impl Standings {
             written += usize::from(self.keep(&owner, &profile).await);
         }
         written
+    }
+
+    /// Notes for profiles where a day has come close since theirs was
+    /// written: what is missing for it, and what could be done now.
+    pub(super) async fn for_days_ahead(&self) -> usize {
+        let Some(engine) = self.engine.upgrade() else {
+            return 0;
+        };
+        let today = ahead::today();
+        let until = ahead::kept(today + chrono::Days::new(CLOSE_DAYS));
+        let written = now_ms() - CLOSE_AGAIN;
+        let due = engine
+            .store()
+            .profiles_due(&ahead::kept(today), &until, written)
+            .await;
+        let due = due.unwrap_or_else(|error| {
+            tracing::debug!(%error, "days that came close not listed");
+            Vec::new() // silent-ok: looked at again some hours later
+        });
+        let mut count = 0;
+        for (owner, profile) in due.into_iter().take(FILL_IN_MAX as usize) {
+            count += usize::from(self.keep(&owner, &profile).await);
+            tokio::time::sleep(FILL_IN_PAUSE).await;
+        }
+        count
     }
 
     async fn keep(&self, owner: &ProfileOwner, profile: &ProfileId) -> bool {

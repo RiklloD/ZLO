@@ -102,6 +102,8 @@ const FILL_IN_MAX: u32 = 2_000;
 const LOOK_INTO_MAX: u32 = 300;
 /// Between two of them.
 const FILL_IN_PAUSE: std::time::Duration = std::time::Duration::from_millis(40);
+/// How often it is looked whether a day of the person's has come close.
+const LOOK_AHEAD: std::time::Duration = std::time::Duration::from_secs(6 * 3_600);
 /// How long after a start the old ones wait: a person who opens the app has
 /// the computer to themselves first.
 const FILL_IN_AFTER: std::time::Duration = std::time::Duration::from_secs(20);
@@ -642,6 +644,14 @@ pub(super) fn outcomes_on_completion(
         }
         let notes = old.standings.fill_in().await;
         tracing::debug!(notes, "profiles say where they stand");
+        let weak = Arc::downgrade(&old);
+        drop(old);
+        while let Some(writer) = weak.upgrade() {
+            let notes = writer.standings.for_days_ahead().await;
+            tracing::debug!(notes, "profiles think of the days that came close");
+            drop(writer);
+            tokio::time::sleep(LOOK_AHEAD).await;
+        }
     });
     generator
 }

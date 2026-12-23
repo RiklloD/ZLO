@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use ironclaw_host_api::ids::ThreadId;
+use ironclaw_host_api::ids::{TenantId, ThreadId, UserId};
 use libsql::Value;
 
 use crate::model::{Millis, ProfileId, now_ms};
@@ -233,6 +233,34 @@ impl Store {
         Ok(ended > 0)
     }
 
+    /// Profiles with a day between `from` and `to` whose note was written
+    /// before `written`, or that have none.
+    pub async fn profiles_due(
+        &self,
+        from: &str,
+        to: &str,
+        written: Millis,
+    ) -> Result<Vec<(ProfileOwner, ProfileId)>> {
+        self.rows(
+            "SELECT DISTINCT d.tenant_id, d.user_id, d.profile_id FROM orch_dates d \
+             WHERE d.day >= ?1 AND d.day <= ?2 AND d.ended_at IS NULL \
+               AND NOT EXISTS (SELECT 1 FROM orch_standings n \
+                 WHERE n.tenant_id = d.tenant_id AND n.user_id = d.user_id \
+                   AND n.profile_id = d.profile_id AND n.written_at >= ?3) \
+             ORDER BY d.day",
+            vec![s(from), s(to), Value::Integer(written)],
+            |r| {
+                let mut c = Cols::new(r);
+                let owner = ProfileOwner {
+                    tenant_id: TenantId::new(c.text()?)?,
+                    user_id: UserId::new(c.text()?)?,
+                };
+                Ok((owner, ProfileId::new(c.text()?)?))
+            },
+        )
+        .await
+    }
+
     /// `owner`'s dates from `today` on, the soonest first.
     pub async fn dates(&self, owner: &ProfileOwner, today: &str) -> Result<Vec<DateRecord>> {
         self.rows(
@@ -341,6 +369,23 @@ mod tests {
         assert_eq!(ahead().await.len(), 4);
         assert!(note("2027-01-20", "French exam", None, true).await);
         assert_eq!(ahead().await.len(), 5);
+        // A note from before the day came close is due again, once.
+        let due = async |written| {
+            let due = store.profiles_due("2027-01-15", "2027-01-20", written);
+            due.await.unwrap()
+        };
+        assert_eq!(due(5_000).await, [(owner.clone(), uni.clone())]);
+        let note = crate::standing::StandingRecord {
+            profile_id: uni.clone(),
+            text: "Revising.".into(),
+            next: Vec::new(),
+            written_at: 5_000,
+        };
+        store.record_standing(&owner, &note).await.unwrap();
+        assert_eq!(due(5_000).await, []);
+        assert_eq!(due(5_001).await.len(), 1);
+        let late = store.profiles_due("2027-01-21", "2027-01-30", 9_000);
+        assert_eq!(late.await.unwrap(), []);
         // What is over is no longer ahead.
         assert_eq!(store.dates(&owner, "2027-03-09").await.unwrap(), []);
     }
