@@ -10,9 +10,11 @@
 //! "Open full thread" leaves for the classic chat. Closing it touches
 //! nothing about the run.
 
-use rune::{Cursor, El, Tx, col, el, row, text};
+use rune::{Cursor, El, Span, Tx, col, el, row, text};
 use rune_kit::Kit;
-use zlo_client::mission::{CodeChange, MadeFile, MapProjectState, MapTaskState, MissionLedgerRow};
+use zlo_client::mission::{
+    CodeChange, Decision, MadeFile, MapProjectState, MapTaskState, MissionLedgerRow,
+};
 use zlo_client::orchestration::TaskStatus;
 use zlo_client::transcript::Row;
 
@@ -352,6 +354,8 @@ struct Facts {
     /// Why a long run may want a look.
     heat: Option<String>,
     outcome: Option<String>,
+    /// What the person answered when it asked them.
+    decided: Vec<Decision>,
     goal: Option<String>,
     keep: bool,
     unread: bool,
@@ -440,6 +444,11 @@ fn facts(s: &State, sheet: &Sheet) -> Option<Facts> {
             .as_deref()
             .map(words::gist)
             .filter(|x| !x.is_empty()),
+        // A task's own is told with its project.
+        decided: match task {
+            Some(_) => Vec::new(),
+            None => project.decided.clone(),
+        },
         goal: project.goal.as_ref().map(|g| g.objective.clone()),
         keep: project.keep,
         unread: project.state == MapProjectState::CompleteUnread
@@ -585,6 +594,21 @@ fn hands(s: &State, thread: &str, f: &Facts) -> Option<El> {
 
 /// What needs the person, what it is doing, then what was asked and what
 /// came of it.
+/// A question it asked, and the person's answer in full ink.
+fn settled(p: &crate::design::Palette, decided: &Decision) -> El {
+    let (question, answer) = (decided.question.trim(), decided.answer.trim());
+    let from = question.len() + 1;
+    let said = format!("{question} {answer}");
+    let all = said.len();
+    text(said)
+        .font(optics::line().lh(19.))
+        .color(p.text_muted)
+        .spans([Span::new(from, all).color(p.text)])
+        .w_full()
+        .wrap_anywhere()
+        .max_lines(3)
+}
+
 fn brief(s: &State, f: &Facts, k: &Kit) -> El {
     let p = &s.palette;
     let thread = s
@@ -649,6 +673,17 @@ fn brief(s: &State, f: &Facts, k: &Kit) -> El {
                 .w_full()
                 .wrap_anywhere()
                 .max_lines(3),
+        );
+    }
+    if !f.decided.is_empty() {
+        told = true;
+        let lines = f.decided.iter().rev().map(|d| settled(p, d));
+        story = story.child(
+            col()
+                .key("mc-sheet-decided")
+                .w_full()
+                .gap(3.)
+                .children(lines),
         );
     }
     if let Some((key, said)) = answer {

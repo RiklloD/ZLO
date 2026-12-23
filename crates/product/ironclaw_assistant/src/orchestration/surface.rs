@@ -51,6 +51,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use super::deciding::Deciding;
 use super::external;
 use super::inbox;
 use super::profiles::{self, ProfileHome};
@@ -1414,6 +1415,8 @@ impl ProductSurface for OrchestratedProductSurface {
                 self.inner.invoke(caller, request).await
             }
             RESOLVE_GATE_COMMAND_ID => {
+                let bridge = self.bridge.as_deref();
+                let deciding = Deciding::of(bridge, &self.mission_gates, &request.input).await;
                 if let Some(bridge) = &self.bridge
                     && let Ok(body) =
                         serde_json::from_value::<ProductResolveGateRequest>(request.input.clone())
@@ -1428,10 +1431,18 @@ impl ProductSurface for OrchestratedProductSurface {
                     let answer = if gate_ref
                         .starts_with(ironclaw_host_api::agent_plan::QUESTION_GATE_REF_PREFIX)
                     {
-                        external::CliGateAnswer::Question(
-                            body.answer
-                                .filter(|_| body.resolution.as_deref() == Some("answered")),
-                        )
+                        match body.resolution.as_deref() {
+                            Some("answered") => external::CliGateAnswer::Question(body.answer),
+                            // A yes to a question answers nothing: taken for
+                            // a dismissal, the agent went on without one.
+                            Some("approved") => {
+                                return Err(ProductSurfaceError::validation(
+                                    "resolution",
+                                    ProductSurfaceValidationCode::InvalidValue,
+                                ));
+                            }
+                            _ => external::CliGateAnswer::Question(None),
+                        }
                     } else {
                         // The same ingress validation as a native gate: feedback
                         // is bounded, and refused on anything but a decline.
@@ -1461,6 +1472,7 @@ impl ProductSurface for OrchestratedProductSurface {
                         gate_ref,
                         answer,
                     )?;
+                    soft("keep decision", deciding.keep(self.engine.store()).await);
                     self.mission_hints.notify_caller(
                         &caller,
                         MissionHintKind::Attention,
@@ -1472,6 +1484,7 @@ impl ProductSurface for OrchestratedProductSurface {
                     });
                 }
                 let res = self.inner.invoke(caller.clone(), request).await?;
+                soft("keep decision", deciding.keep(self.engine.store()).await);
                 self.mission_hints
                     .notify_caller(&caller, MissionHintKind::Attention, None);
                 Ok(res)

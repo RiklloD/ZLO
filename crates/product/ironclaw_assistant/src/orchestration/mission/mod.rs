@@ -46,6 +46,11 @@ use crate::mission_hints::MissionHintBus;
 
 /// Idle duration after which an unpinned project needing nothing parks (48 h).
 const DEFAULT_PARK_IDLE_MS: Millis = 48 * 60 * 60 * 1000;
+/// How far back what the person decided is shown with its work, how much of it
+/// one read looks at, and how much one project carries.
+const DECIDED_FOR_MS: Millis = 30 * 24 * 3_600_000;
+const DECIDED_MAX: u32 = 200;
+const DECIDED_SHOWN: usize = 3;
 /// Window for profile core notches (14 days).
 const NOTCH_WINDOW_MS: Millis = 14 * 24 * 60 * 60 * 1000;
 /// Context-fill percentage threshold that raises a static warm heat ring.
@@ -350,6 +355,11 @@ pub(in crate::orchestration) async fn mission_map(
         .map_err(map_orch_error)?;
     let outcomes = store
         .latest_outcomes_for_owner(&owner)
+        .await
+        .map_err(map_orch_error)?;
+    let since = now - DECIDED_FOR_MS;
+    let decisions = store
+        .decisions(&owner, None, since, DECIDED_MAX)
         .await
         .map_err(map_orch_error)?;
     let telemetry_map = store
@@ -700,6 +710,19 @@ pub(in crate::orchestration) async fn mission_map(
             outcome: outcome.map(in_words),
             outcome_source: outcome.map(|o| o.source),
             next: outcome.map(|o| o.next.clone()).unwrap_or_default(),
+            decided: decisions
+                .iter()
+                .filter(|d| {
+                    let asked = d.thread_id.as_str();
+                    asked == tid || project_tasks.iter().any(|t| t.thread_id == asked)
+                })
+                .take(DECIDED_SHOWN)
+                .map(|d| Decision {
+                    question: d.question.clone(),
+                    answer: d.answer.clone(),
+                    at: d.decided_at,
+                })
+                .collect(),
             made: made_of(outcome),
             changed: outcome.and_then(|o| o.changed),
             live_verb: if thread.facts.running {

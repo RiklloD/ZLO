@@ -161,6 +161,22 @@ impl CliBridge {
         form: QuestionForm,
         claim: CallClaim,
     ) -> (QuestionOutcome, super::Receipt) {
+        self.ask_until(thread, run_id, tool, form, claim, std::future::pending())
+            .await
+    }
+
+    /// [`Self::ask_receipted`] for as long as somebody waits for the answer:
+    /// once `gone` ends, the question is closed as if its turn had ended,
+    /// so that nobody answers what no agent will read.
+    pub async fn ask_until(
+        &self,
+        thread: &ThreadId,
+        run_id: &str,
+        tool: &str,
+        form: QuestionForm,
+        claim: CallClaim,
+        gone: impl Future<Output = ()> + Send,
+    ) -> (QuestionOutcome, super::Receipt) {
         if !claim.live || form.validate().is_err() {
             return (QuestionOutcome::TurnEnded, super::Receipt::none());
         }
@@ -219,10 +235,16 @@ impl CliBridge {
             thread: thread.clone(),
             question: view.clone(),
         });
-        let (outcome, receipt) = match tokio::time::timeout(self.approval_timeout, rx).await {
-            Ok(Ok(answer)) => answer,
-            Ok(Err(_)) => (QuestionOutcome::TurnEnded, super::Receipt::none()),
-            Err(_) => (QuestionOutcome::TimedOut, super::Receipt::none()),
+        let waiting = tokio::time::timeout(self.approval_timeout, rx);
+        let (outcome, receipt) = tokio::select! {
+            // An answer that is there counts, whoever left meanwhile.
+            biased;
+            answer = waiting => match answer {
+                Ok(Ok(answer)) => answer,
+                Ok(Err(_)) => (QuestionOutcome::TurnEnded, super::Receipt::none()),
+                Err(_) => (QuestionOutcome::TimedOut, super::Receipt::none()),
+            },
+            () = gone => (QuestionOutcome::TurnEnded, super::Receipt::none()),
         };
         // The record holds the answer before the agent gets it.
         let (outcome, receipt) = if self.close_question(&view.gate_ref, &outcome).await {

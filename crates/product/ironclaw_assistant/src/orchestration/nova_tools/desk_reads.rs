@@ -35,6 +35,7 @@ fn strip_private(map: &mut MissionMap) {
             project.goal = None;
             project.outcome = None;
             project.next.clear();
+            project.decided.clear();
             project.made.clear();
             project.changed = None;
             project.live_verb = None;

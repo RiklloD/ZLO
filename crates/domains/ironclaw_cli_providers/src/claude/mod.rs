@@ -713,10 +713,9 @@ impl ClaudeCliRuntime {
                 task_store,
             )
         });
-        let first = if bridged.is_some() {
-            control::initialize_request()
-        } else {
-            prompt
+        let first = match &self.bridge {
+            Some(bridge) => control::initialize_request(bridge.approval_timeout()),
+            None => prompt,
         };
         if !input.frame(first).await {
             return Err(RuntimeError::Unavailable(

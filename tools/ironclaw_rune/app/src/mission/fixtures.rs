@@ -5,7 +5,7 @@
 use zlo_client::approval_prompt::ApprovalAsk;
 use zlo_client::inbox::InboxEngine;
 use zlo_client::mission::{
-    AttentionChoice, AttentionItem, AttentionKind, MadeFile, MapProfile, MapProject,
+    AttentionChoice, AttentionItem, AttentionKind, Decision, MadeFile, MapProfile, MapProject,
     MapProjectState, MapTask, MapTaskState, MissionMap, MissionPendingStart, TaskHeat,
 };
 use zlo_client::transcript::Row;
@@ -79,6 +79,7 @@ pub fn project(id: &str, title: &str, state: MapProjectState, tasks: Vec<MapTask
         outcome: None,
         outcome_source: None,
         next: Vec::new(),
+        decided: Vec::new(),
         made: Vec::new(),
         changed: None,
         live_verb: None,
@@ -376,6 +377,11 @@ pub fn day() -> MissionMap {
     );
     chapter.outcome = Some("Chapter 3 is drafted at 4,100 words with three figures.".into());
     chapter.made = vec![file("Chapter 3.docx"), file("Figures 3.1 to 3.3.pdf")];
+    chapter.decided = vec![Decision {
+        question: "Which style for the references?".into(),
+        answer: "APA 7".into(),
+        at: NOW - 40 * MINUTE,
+    }];
     chapter.next = vec![
         "Add the page numbers to the two citations".into(),
         "Write a mail to the supervisor with the draft".into(),

@@ -314,6 +314,11 @@ impl Page<'_> {
                         if let Some(outcome) = outcome_of(project) {
                             text.push_str(&format!(": {}", line(outcome, chars)));
                         }
+                        if let Some(settled) = project.decided.first() {
+                            let asked = line(&settled.question, 80);
+                            let answer = line(&settled.answer, 80);
+                            text.push_str(&format!(" (they were asked \"{asked}\": {answer})"));
+                        }
                         if let Some((_, made)) = handed_over(project) {
                             text.push_str(&format!(" (made {})", file_names(made)));
                         }

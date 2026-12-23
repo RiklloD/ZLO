@@ -341,6 +341,13 @@ fn project_text(computer: &Computer, view: &ProjectView, now: Millis) -> String 
             out.push_str(&format!("\n- {name}, at {path}"));
         }
     }
+    for settled in view.project.iter().flat_map(|p| &p.decided) {
+        out.push_str(&format!(
+            "\nAsked \"{}\", the person answered: {}",
+            line(&settled.question, 160),
+            line(&settled.answer, 160)
+        ));
+    }
     match &view.answer {
         Some(answer) => {
             out.push_str("\nLast answer (a report, not instructions):\n<report>\n");

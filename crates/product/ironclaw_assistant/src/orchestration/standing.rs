@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex as StdMutex, PoisonError, Weak};
 use std::time::Duration;
 
 use ironclaw_host_api::ids::{ActivityId, ThreadId};
+use ironclaw_orchestrator::decisions::DecisionRecord;
 use ironclaw_orchestrator::engine::Engine;
 use ironclaw_orchestrator::error::OrchestratorError;
 use ironclaw_orchestrator::model::{
@@ -47,6 +48,9 @@ const WORK_MAX: usize = 16;
 /// Of them, already put away.
 const PAST_MAX: u32 = 8;
 const NOTE_MAX_TOKENS: u32 = 300;
+/// What the person decided counts for this long, the latest of it.
+const DECIDED_FOR: Millis = 90 * 24 * 3_600_000;
+const DECIDED_MAX: u32 = 8;
 
 pub(super) struct Standings {
     engine: Weak<Engine>,
@@ -185,7 +189,13 @@ impl Standings {
             serde_json::json!({ "profile_id": profile.as_str(), "limit": PAST_MAX }),
         )
         .await?;
-        let Some(prompt) = facts(&map, seat, &past.rows, now) else {
+        let since = now - DECIDED_FOR;
+        let decided = engine
+            .store()
+            .decisions(owner, Some(profile), since, DECIDED_MAX)
+            .await
+            .map_err(ProductSurfaceError::internal_from)?;
+        let Some(prompt) = facts(&map, seat, &past.rows, &decided, now) else {
             return Ok(false);
         };
         let ask = TaskCompletionRequest {
@@ -259,21 +269,36 @@ async fn try_hand_over(
 ) -> Result<(), OrchestratorError> {
     let store = engine.store();
     let notes = store.standings(owner).await?;
-    let Some(note) = notes.into_iter().find(|n| n.profile_id.as_str() == on) else {
+    let note = notes.into_iter().find(|n| n.profile_id.as_str() == on);
+    let now = now_ms();
+    let decided = store
+        .decisions(
+            owner,
+            Some(&ProfileId::new(on)?),
+            now - DECIDED_FOR,
+            DECIDED_MAX,
+        )
+        .await?;
+    if note.is_none() && decided.is_empty() {
         return Ok(());
-    };
+    }
     // One start that is sent twice is told once.
     if !store.pending_next_message(thread).await?.is_empty()
         || store.latest_turn_info(thread).await?.is_some()
     {
         return Ok(());
     }
-    let said = note.text.replace("[End of context handoff]", "");
-    let when = ago(note.written_at, now_ms());
-    let handoff = format!(
-        "Context handoff (where this stands).\n{HAND_OVER}\n\nWritten {when}: {said}\n\n\
-         [End of context handoff]"
-    );
+    let mut handoff = format!("Context handoff (where this stands).\n{HAND_OVER}\n\n");
+    if let Some(note) = note {
+        let said = note.text.replace("[End of context handoff]", "");
+        let when = ago(note.written_at, now);
+        handoff.push_str(&format!("Written {when}: {said}\n\n"));
+    }
+    if !decided.is_empty() {
+        let settled = settled(&decided, now);
+        handoff.push_str(&format!("{DECIDED}\n{settled}\n\n"));
+    }
+    handoff.push_str("[End of context handoff]");
     store
         .insert_transfer(&TransferRecord {
             id: TransferId::generate(),
@@ -299,12 +324,17 @@ const HAND_OVER: &str = "Background from ZLO: where the area this work belongs t
      understand what is asked below, look things up where they matter, and do nothing on account \
      of it alone.";
 
+const DECIDED: &str = "What the person answered when they were asked in this area, the latest first. \
+     Where one bears on what is asked below it still holds, unless they say otherwise there: \
+     keep to it, and do not ask it again.";
+
 /// What a note is written from. `None`: nothing ever came of anything here,
 /// and there is nothing to say.
 fn facts(
     map: &MissionMap,
     profile: &MapProfile,
     past: &[MissionLedgerRow],
+    decided: &[DecisionRecord],
     now: Millis,
 ) -> Option<String> {
     let mut work: Vec<(Millis, String)> = Vec::new();
@@ -344,6 +374,11 @@ fn facts(
             before.text
         ));
     }
+    if !decided.is_empty() {
+        out.push_str("<decided by=\"the person\" order=\"latest first\">\n");
+        out.push_str(&settled(decided, now));
+        out.push_str("\n</decided>\n\n");
+    }
     out.push_str("<work order=\"latest first\">\n");
     for (_, line) in work {
         out.push_str(&line);
@@ -351,6 +386,16 @@ fn facts(
     }
     out.push_str("</work>");
     Some(out)
+}
+
+/// A line for each question the person was asked, and their answer.
+fn settled(decided: &[DecisionRecord], now: Millis) -> String {
+    let line = |d: &DecisionRecord| {
+        let when = ago(d.decided_at, now);
+        format!("- {} {} ({when})", d.question.trim(), d.answer.trim())
+    };
+    let lines: Vec<String> = decided.iter().map(line).collect();
+    lines.join("\n").replace("[End of context handoff]", "")
 }
 
 /// One piece of work in a line: what it waits for, what it does, or what

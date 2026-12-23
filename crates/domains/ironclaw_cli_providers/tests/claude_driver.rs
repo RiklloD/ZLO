@@ -1049,6 +1049,10 @@ async fn bridged_turn_asks_before_each_tool_and_streams_text() {
     let input_log = std::fs::read_to_string(dir.path().join("input.log")).unwrap();
     let lines: Vec<&str> = input_log.lines().collect();
     assert!(lines[0].contains(r#""subtype":"initialize""#) && lines[0].contains("PreToolUse"));
+    // The CLI drops a hook after ten minutes unless told how long it may take.
+    let init: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+    let patience = &init["request"]["hooks"]["PreToolUse"][0]["timeout"];
+    assert!(patience.as_u64() > Some(bridge.approval_timeout().as_secs()));
     assert!(
         lines[1].contains(&format!(r#""uuid":"{run}""#)),
         "{}",

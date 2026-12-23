@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use ironclaw_host_api::ids::ThreadId;
+use ironclaw_orchestrator::decisions::DecisionRecord;
 use ironclaw_orchestrator::handoff::{HANDOFF_SEP, strip_context};
 use ironclaw_orchestrator::model::{ProfileId, now_ms};
 use ironclaw_orchestrator::outcomes::OutcomeRecord;
@@ -103,6 +104,14 @@ async fn a_profile_says_where_it_stands_from_what_came_of_its_work() {
         assert!(store.record_outcome(&outcome).await.unwrap());
     }
 
+    let citation = DecisionRecord {
+        thread_id: ThreadId::new("draft").unwrap(),
+        question: "Which citation style?".into(),
+        answer: "APA 7".into(),
+        decided_at: now_ms(),
+    };
+    store.record_decision("gate", &citation).await.unwrap();
+
     let surface = Arc::new(surface);
     let model = Arc::new(WithModel {
         inner: Arc::clone(&surface),
@@ -135,6 +144,7 @@ async fn a_profile_says_where_it_stands_from_what_came_of_its_work() {
         "Thesis: Energy in older buildings",
         "Chapter 3 is drafted.",
         "Under way now",
+        "Which citation style? APA 7",
     ] {
         assert!(asked.contains(part), "{part} in {asked}");
     }
@@ -164,6 +174,7 @@ async fn a_profile_says_where_it_stands_from_what_came_of_its_work() {
         assert_eq!(waiting.len(), told, "{on}");
         for note in waiting.iter().filter_map(|t| t.handoff.as_deref()) {
             assert!(note.contains("the data is being checked."), "{note}");
+            assert!(note.contains("- Which citation style? APA 7 ("), "{note}");
             let whole = format!("{note}{HANDOFF_SEP}Draw the figures.");
             assert_eq!(strip_context(&whole), Some("Draw the figures."));
         }

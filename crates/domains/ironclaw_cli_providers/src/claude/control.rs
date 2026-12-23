@@ -25,13 +25,18 @@ const HOOK_CALLBACK_ID: &str = "ironclaw-approval";
 pub(super) type SharedSteers = Arc<std::sync::Mutex<SteerLedger>>;
 
 /// The `initialize` request that routes every tool call through our hook.
-pub(super) fn initialize_request() -> String {
+/// The CLI gives a hook ten minutes unless told otherwise and then drops the
+/// call; one that waits for the person has `wait`, and a little for the way.
+pub(super) fn initialize_request(wait: std::time::Duration) -> String {
+    let timeout = wait.as_secs().saturating_add(60);
     json!({
         "type": "control_request",
         "request_id": INIT_REQUEST_ID,
         "request": {
             "subtype": "initialize",
-            "hooks": {"PreToolUse": [{"matcher": null, "hookCallbackIds": [HOOK_CALLBACK_ID]}]},
+            "hooks": {"PreToolUse": [{
+                "matcher": null, "hookCallbackIds": [HOOK_CALLBACK_ID], "timeout": timeout,
+            }]},
         },
     })
     .to_string()

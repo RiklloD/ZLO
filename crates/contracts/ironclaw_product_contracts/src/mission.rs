@@ -167,6 +167,9 @@ pub struct MapProject {
     /// What the person would most likely ask for now.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub next: Vec<String>,
+    /// What the person settled in it when they were asked, the latest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decided: Vec<Decision>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub made: Vec<MadeFile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -197,6 +200,14 @@ pub struct MapProject {
     pub heat: Option<TaskHeat>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tasks: Vec<MapTask>,
+}
+
+/// A question an agent asked and the person's answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Decision {
+    pub question: String,
+    pub answer: String,
+    pub at: i64,
 }
 
 /// Where a profile stands as a whole, and what could come next: a line the
@@ -725,6 +736,7 @@ mod tests {
                     outcome: Some("Trimmed boot sequence by 640 ms.".into()),
                     outcome_source: Some(OutcomeSource::TaskModel),
                     next: vec!["Measure it on the old phone too".into()],
+                    decided: Vec::new(),
                     made: Vec::new(),
                     changed: Some(CodeChange {
                         files: 6,

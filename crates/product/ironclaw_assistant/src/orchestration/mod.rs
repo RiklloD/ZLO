@@ -3,10 +3,12 @@
 //! decorator that routes threads through the engine, the journal observer
 //! that reports turn lifecycle, the per-model-call telemetry tap, and the `t3_*` model tools.
 
+mod asking_bridge;
 mod branch_names;
 pub(crate) mod cli_attachments;
 mod cli_manager_bridge;
 mod cli_updates;
+mod deciding;
 mod environments_bridge;
 mod external;
 #[cfg(test)]

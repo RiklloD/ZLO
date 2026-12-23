@@ -194,6 +194,7 @@ mod tests {
                 model: "glm-4.6-flash".into(),
                 effort: None,
             }),
+            outcomes_off: true,
         };
         save(&path, &models).await.expect("save");
         assert_eq!(load(&path).await.expect("load"), models);
@@ -203,7 +204,7 @@ mod tests {
                 model: " ".into(),
                 effort: None,
             }),
-            outcomes: None,
+            ..TaskModels::default()
         };
         assert!(save(&path, &blank).await.is_err());
         assert_eq!(load(&path).await.expect("unchanged"), models);
@@ -217,7 +218,7 @@ mod tests {
                     model: format!("glm-{i}"),
                     effort: None,
                 }),
-                outcomes: None,
+                ..TaskModels::default()
             })
             .collect();
         let mut saves = tokio::task::JoinSet::new();

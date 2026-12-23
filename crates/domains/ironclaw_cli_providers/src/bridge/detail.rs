@@ -136,6 +136,9 @@ impl CliBridge {
         call_id: &str,
         keep_open_code: bool,
     ) {
+        if super::asks_the_person(tool_name) {
+            return;
+        }
         let (tool, unsent) = {
             let Ok(mut live) = self.live.lock() else {
                 return;

@@ -10,6 +10,9 @@
 //! person's answer (or dismissal) as the call's output and resumes the run
 //! ([`tool_output`]); the loop then writes that output as the tool result,
 //! which is the durable record of the answer.
+//!
+//! A coding agent has the same tool on ZLO's MCP route
+//! (`orchestration::asking_bridge`).
 
 use std::sync::Arc;
 
@@ -61,8 +64,7 @@ fn ask_user_schema() -> Value {
                             }
                         },
                         "recommended": { "type": "string", "description": "Optional label of the recommended option" },
-                        "multi_select": { "type": "boolean" },
-                        "allow_free_text": { "type": "boolean" }
+                        "multi_select": { "type": "boolean" }
                     },
                     "required": ["question"],
                     "additionalProperties": false
@@ -71,6 +73,18 @@ fn ask_user_schema() -> Value {
         },
         "required": ["questions"],
         "additionalProperties": false
+    })
+}
+
+/// The tool as an MCP route lists it. Its schema is read at once and not
+/// looked up first (Claude Code), as a question nobody knew could be asked
+/// ends as a line of prose.
+pub(crate) fn ask_user_mcp_tool() -> Value {
+    json!({
+        "name": ASK_USER_TOOL_NAME,
+        "description": ASK_USER_DESCRIPTION.trim(),
+        "inputSchema": ask_user_schema(),
+        "_meta": {"anthropic/alwaysLoad": true},
     })
 }
 
@@ -295,7 +309,8 @@ pub fn form_from_arguments(arguments: &Value) -> Option<QuestionForm> {
                 QuestionFieldKind::Choice {
                     options,
                     multi: q.get("multi_select").and_then(Value::as_bool) == Some(true),
-                    allow_other: q.get("allow_free_text").and_then(Value::as_bool) != Some(false),
+                    // Their own words are always an answer, whatever was offered.
+                    allow_other: true,
                     min_items: None,
                     max_items: None,
                 }
