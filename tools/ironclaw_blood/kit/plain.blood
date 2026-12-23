@@ -278,16 +278,17 @@ fn Input.style(f: Input, p: zlo.kit.Palette, ink: ui.Color, font: ui.Font, left:
     }
 }
 
-/// What a screen reader calls it. The toolkit draws this in the empty field too, so a field whose
-/// name is not its hint inks it clear and lays the hint over it (`ghost`). `describe` cannot name a
-/// field: the toolkit takes what it is given for the field's text, and holds the caret inside it.
-fn Input.called(f: Input) -> str { if f.name.is_empty() { f.hint.clone() } else { f.name.clone() } }
+/// What the toolkit calls the field: its name, which it also shows as the hint while there is no
+/// other. (`describe` on a field would tell of another value, and hold the caret within it.)
+pub fn Input.label(f: Input) -> str { if f.name.is_empty() { f.hint.clone() } else { f.name.clone() } }
 
-fn Input.ink(f: Input, p: zlo.kit.Palette, empty: bool) -> ui.Color { if !empty { p.text } else if f.name.is_empty() { p.faint } else { ui.Color.clear() } }
+/// The ink of what the toolkit writes in the field. A name of its own is not to be seen.
+pub fn Input.ink(f: Input, p: zlo.kit.Palette, empty: bool) -> ui.Color { if !empty { p.text } else if f.name.is_empty() { p.faint } else { ui.Color.clear() } }
 
-fn Input.ghost<M>(f: Input, mut v: ui.View<M>, l: zlo.kit.Look, left: f32, empty: bool) {
+/// The hint of an empty field with a name of its own, `left` points in.
+pub fn Input.hinted<M>(f: Input, mut v: ui.View<M>, l: zlo.kit.Look, empty: bool, h: f32, left: f32) {
     if !empty || f.name.is_empty() { return }
-    v.row("hint", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left, right: 8.0 } }) { mut v => zlo.kit.line_fill(mut v, l, "t", f.hint, l.sm().sized(13.0).tint(l.p.faint)) }
+    v.row("hint", ui.Box { w: .Fill, h: .Fixed { pt: h }, align: .Center, pad: ui.Insets { left, right: 9.0 } }) { mut v => zlo.kit.line_fill(mut v, l, "t", f.hint, l.sm().sized(13.0).tint(l.p.faint)) }
     v.decorative()
 }
 
@@ -303,10 +304,10 @@ pub fn input<M>(mut v: ui.View<M>, l: zlo.kit.Look, key: str, f: Input, value: s
     let left: f32 = if f.icon.is_empty() { 8.0 } else { 30.0 }
     let st = v.style(f.style(p, f.ink(p, value.is_empty()), font, left, top))
     v.stack(key, ui.Box { w: f.w, h: .Fixed { pt: h } }) { mut v =>
-        v.field("in", f.called(), value, ui.FieldSpec { h: .Fill, style: st, font: .Some(font) }, send)
+        v.field("in", f.label(), value, ui.FieldSpec { h: .Fill, style: st, font: .Some(font) }, send)
         if move enter is .Some(m) { v.on_key(.Enter, ui.Mods {}, move m) }
         if move escape is .Some(m) { v.on_key(.Escape, ui.Mods {}, move m) }
-        f.ghost(mut v, l, left, value.is_empty())
+        f.hinted(mut v, l, value.is_empty(), h, left)
         if !f.icon.is_empty() {
             v.row("lead", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: 8.0 } }) { mut v => zlo.kit.icon(mut v, "i", f.icon, 16.0, p.muted) }
             v.decorative()
