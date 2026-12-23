@@ -770,27 +770,28 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>) -> Msg needs { zlo.clien
             }
             .Began { key, went, failed }
         }
-        .Look { key, on } => .Looked { key, got: if zlo.updates.either(on, c) is .Some(m) { try { .Ok(zlo.client.cli_update.view(m)?) } catch { e => .Err(e) } } else { .Err(.Unreachable { why: "" }) } }
+        .Look { key, on } => .Looked { key, got: if zlo.updates.either(on, c) is .Some(m) { try { .Ok(zlo.client.cli_update.view(m)?) } catch { e => .Err(e) } } else { .Err(.Unreachable { why: zlo.updates.nobody() }) } }
         .One { key, on, agent, cancel } => {
             let asked = agent is .Some(_)
             let got: Result<zlo.client.cli_update.CliUpdatesView, zlo.client.cli_update.CliCallError> = if zlo.updates.either(on, c) is .Some(m) {
                 try { .Ok(if agent is .Some(a) { if cancel { zlo.client.cli_update.cancel(m, a)? } else { zlo.client.cli_update.start(m, a)? } } else { zlo.client.cli_update.view(m)? }) } catch { e => .Err(e) }
-            } else { .Err(.Unreachable { why: "" }) }
+            } else { .Err(.Unreachable { why: zlo.updates.nobody() }) }
             .OneSaid { key, got, asked }
         }
         .Save { path, outcome } => {
             let text = std.json.encode(Saved { saved_at: std.sys.Clock.wall().ns / 1_000_000, outcome })
             // A run whose end cannot be told after the restart still ran.
-            std.sys.Fs.write_atomic(path, std.bytes.of_str(text)) catch { std.sys.IoError { .. } => {} }
+            std.sys.Fs.write_atomic(path, std.bytes.of_str(text)) catch { std.sys.IoError { .. } => return .Nothing }
             .Nothing
         }
-        .Forget { path } => { std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => {} }; .Nothing }
+        .Forget { path } => { std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => return .Nothing }; .Nothing }
         .Recall { path } => {
-            let text = std.sys.Fs.read_text(path) catch { _ => return .Nothing }
-            std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => {} }
+            let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } | std.Malformed { .. } => return .Nothing }
             let saved = std.json.decode<Saved>(text) catch { std.json.Bad { .. } => return .Nothing }
-            if std.sys.Clock.wall().ns / 1_000_000 - saved.saved_at > SAVED_MS { return .Nothing }
-            .Told { outcome: .Some(saved.outcome.clone()) }
+            let told: Msg = if std.sys.Clock.wall().ns / 1_000_000 - saved.saved_at > SAVED_MS { .Nothing } else { .Told { outcome: .Some(saved.outcome.clone()) } }
+            // Told once: the file goes.
+            std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => return told }
+            told
         }
     }
 }

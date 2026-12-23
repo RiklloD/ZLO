@@ -616,7 +616,10 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
 /// The computer's own connection, else the one in use.
 pub fn either(on: Option<zlo.client.Client>, c: Option<zlo.client.Client>) -> Option<zlo.client.Client> { if on is .Some(m) { .Some(m.clone()) } else { c.clone() } }
 
-priv fn away() -> zlo.client.update.UpdateCallError { .Unreachable { why: zlo.client.os_words.mac_or("ZLO's backend isn't running on this Mac", "ZLO's backend isn't running on this computer") } }
+/// Why nobody could be asked.
+pub fn nobody() -> str { zlo.client.os_words.mac_or("ZLO's backend isn't running on this Mac", "ZLO's backend isn't running on this computer") }
+
+priv fn away() -> zlo.client.update.UpdateCallError { .Unreachable { why: nobody() } }
 
 priv fn asked(c: zlo.client.Client, ask: Ask) -> zlo.client.update.UpdateStatus needs { zlo.client.Wire } fails { zlo.client.update.UpdateCallError } {
     match ask {

@@ -78,7 +78,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         }
         .Tick { turn } => {
             if !s.general.updates.reopen.fires(turn) { return }
-            if s.general.updates.reopen.at_ns is .Some(at) && s.now_ns >= at { on(mut s, .Now); return }
+            if s.now_ns >= (s.general.updates.reopen.at_ns ?? 0) { on(mut s, .Now); return }
             say(mut s)
             s.later("reopen", 1_000, .General(.Updates(.Reopen(.Tick { turn }))))
         }
