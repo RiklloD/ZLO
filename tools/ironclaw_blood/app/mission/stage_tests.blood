@@ -591,3 +591,29 @@ test "a turn that comes early sets a wake only while the garden moves" {
         assert turn_after(mut s, w, 3)
     }
 }
+
+/// How often the garden is stepped in a second of a 120 Hz screen while the camera flies.
+fn steps_in_a_second(steered: bool) -> u64 {
+    let s = garden_of(zlo.scenes.data.day(), 1144.0, 852.0)
+    s.conn = .Ready
+    let w = zlo.hand.window(mut s)
+    s.now_ns += 60_000_000_000
+    let (steps, was): (u64, u64) = (0, 0)
+    for k in 0..120 {
+        s.now_ns += 8_333_333
+        if steered { s.quiet.touched_ns = s.now_ns }
+        // Always on its way somewhere, so that it never comes to rest.
+        if k % 30 == 0 { s.mission.focus = if k % 60 == 0 { .Some("zlo") } else { .None } }
+        let _ = settle(mut s, w)
+        if s.mission.picture.stepped_ns != was { steps += 1; was = s.mission.picture.stepped_ns }
+    }
+    steps
+}
+
+test "motion nobody steers is drawn sixty times a second on a faster screen" {
+    provide { std.sys.Random.Fixed } {
+        assert steps_in_a_second(true) == 120
+        let calm = steps_in_a_second(false)
+        assert calm >= 58 && calm <= 62
+    }
+}
