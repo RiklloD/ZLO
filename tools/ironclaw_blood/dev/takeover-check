@@ -1,0 +1,31 @@
+#!/bin/bash
+# dev/takeover-check: what one version of ZLO saved on this Mac, the next one reads without a question, and a stranger
+# does not: the token of a paired computer and a folder that was given. macOS goes by the bundle id and who signed, so
+# this also holds between the Rune app and this one. It needs the identity ZLO is signed with. The tokens lie in a
+# Keychain made for the run, and macOS is told to refuse instead of asking. macOS only.
+set -eu; cd "$(dirname "$0")/.."
+[ "$(uname)" = Darwin ] || { echo "dev/takeover-check is for macOS" >&2; exit 2; }
+who=${IRONCLAW_SIGN_IDENTITY:-$(security find-identity -v -p codesigning | awk '/Apple Development/{print $2; exit}')}
+[ -n "$who" ] || { echo "no Apple Development identity: every build is a stranger to the one before" >&2; exit 3; }
+work=$(cd "$(mktemp -d)" && pwd -P); keys="$work/home/Library/Keychains/check.keychain-db"
+mine() { HOME="$work/home" "$@"; }
+trap 'mine security delete-keychain "$keys" 2>/dev/null || true; rm -rf "$work"' EXIT
+mkdir -p "$work/home/Library/Keychains" "$work/home/Library/Preferences" "$work/given"
+for v in 1 2 3; do
+  clang -fobjc-arc -Wall -Wextra -DVERSION=$v -Ihost dev/takeover_check.m client/keychain_mac.c host/folders_mac.m -framework AppKit -framework Security -o "$work/v$v" 2>&1 | grep -E 'error' || true
+  codesign --force --sign "$([ $v = 3 ] && echo - || echo "$who")" --timestamp=none --identifier com.numoh.desktop "$work/v$v" 2>/dev/null
+done
+mine security create-keychain -p made-up "$keys"; mine security list-keychains -s "$keys"; mine security default-keychain -s "$keys"
+mine security set-keychain-settings "$keys"; mine security unlock-keychain -p made-up "$keys"
+case "$(mine security default-keychain)$(mine security list-keychains)" in *login.keychain*) echo "this HOME reaches the person's Keychain" >&2; exit 1 ;; esac
+bad=0
+say() { if [ "$2" = "$3" ]; then echo "ok     $1"; else echo "WRONG  $1: $2"; bad=1; fi; }
+by() { local v=$1; shift; mine "$work/v$v" "$@" 2>&1 || true; }
+by 1 set studio icd_first >/dev/null
+say "a token the version before saved is read" "$(by 2 get studio)" icd_first
+by 2 set studio icd_second >/dev/null
+say "it is replaced, and the version before reads the new one: the way back is open" "$(by 1 get studio)" icd_second
+case "$(by 3 get studio)" in refused*) echo "ok     the same name signed by nobody is refused" ;; *) echo "WRONG  a stranger reads it"; bad=1 ;; esac
+mark=$(by 1 keep "$work/given")
+say "a folder given to the version before opens" "$(by 2 open "$mark" | sed -n 2p)" "$work/given"
+exit $bad
