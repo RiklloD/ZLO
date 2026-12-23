@@ -211,6 +211,12 @@ when you have driven it live against an isolated backend. Say what does not matc
 - A `fork` body is a call of a named function; it may borrow a bare `Mutex`, not a struct that holds one, nor an
   `Fd`. A linear value needs its `defer` before the first `?`. `priv fn T.method` is visible in its file only.
 - `find`, `strip_prefix`, `split_once`, `pop`, `insert` and `remove` fail instead of answering an `Option`.
+- `scroll_by` reads an infinite limit as 0: pass a large finite number. Name a text field through its label, never
+  with `v.describe`. `if move x is .A(j)` moves `x` even when it does not match: use one `match move`.
+- `c.base_url().clone()` stays a view; `.to_owned()`. A `Mutex` or `CancelSource` must be consumed
+  (`defer std.sync.Mutex.into_inner(move m)`). A closure that takes a moved value is `{ move x => .. }`.
+- Tests that build a `State` need `provide { std.sys.Random.Fixed }`. Typing is testable off-screen with
+  `ui.Scene.open`, `step_with` and `input_with(.Commit)`.
 - Look things up offline: `blood map --sig 'std.text.*'`, `blood show --docs NAME`,
   `blood guide list`. Blood's own source, tests and packages at the pinned
   commit are the best examples: clone `https://github.com/anomalyco/blood` at
