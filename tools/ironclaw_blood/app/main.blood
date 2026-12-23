@@ -3,6 +3,7 @@
 /// `--thread` fills the window with one conversation, to work on the chat by itself.
 namespace zlo
 
+/// The settings pages `--page` can open on.
 priv const ALL: [Page; 20] = [
     .Notifications, .Automations, .Files, .Projects, .Profiles, .Extensions, .Skills, .Settings, .Threads, .Appearance
     .Permissions, .Traces, .Voice, .Providers, .Operator, .Usage, .Memory, .Keys, .Hooks, .Computers
@@ -72,7 +73,6 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs
     for p in ALL { if !page.is_empty() && std.text.ascii_lower_str("$p").ends_with(page) { s.page = p } }
     s.compose.home = s.chat.known.home.clone()
     if !dir.is_empty() { s.compose.store = zlo.compose.drafts.load(dir) }
-    if !thread.is_empty() { zlo.chat.open(mut s, thread); zlo.compose.open(mut s, thread) }
     let code = zlo.app.run(mut s, assets, shot)?
     // The crew is gone: whatever was typed last is written here.
     let lost = s.compose.store.flush()

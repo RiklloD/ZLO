@@ -1,0 +1,37 @@
+/// The app's own log, beside the engine's: when it opened, what became of the connection and of
+/// updates. The failure screen's "Logs" opens both. Words only, never a key.
+namespace zlo.log
+
+/// Past this size the log starts over; the one before it is kept as `.1`.
+priv const ROTATE_BYTES: u64 = 4_194_304
+
+/// Adds a line.
+pub fn note(mut s: zlo.State, line: str) {
+    if s.fixture || s.places.log.is_empty() { return }
+    s.run("", .Link(.Note { path: s.places.log.clone(), at_ms: s.wall_ms, line: line.replace("\n", " ") }))
+}
+
+/// `2026-12-22T22:19:29Z`.
+fn stamp(at_ms: i64) -> str {
+    let (day, sec) = (at_ms / 86_400_000, at_ms / 1_000 % 86_400)
+    // Days since 1 March 0000, by 400 year spans.
+    let z = day + 719_468
+    let era = z / 146_097
+    let d = z % 146_097
+    let y = (d - d / 1_460 + d / 36_524 - d / 146_096) / 365
+    let left = d - (365 * y + y / 4 - y / 100)
+    let m = (5 * left + 2) / 153
+    let month = if m < 10 { m + 3 } else { m - 9 }
+    let year = era * 400 + y + if month <= 2 { 1 } else { 0 }
+    "$year-${two(month)}-${two(left - (153 * m + 2) / 5 + 1)}T${two(sec / 3_600)}:${two(sec / 60 % 60)}:${two(sec % 60)}Z"
+}
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+pub fn write(path: str, at_ms: i64, line: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !zlo.client.is_there(path) { zlo.prefs.make_folders(std.path.parent(path) ?? "")? }
+    else if std.sys.Fs.stat(path)?.len > ROTATE_BYTES { std.sys.Fs.rename(path, "$path.1")? }
+    let fd = std.sys.Fs.open(path, .Append)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, "${stamp(at_ms)} $line\n")?
+}

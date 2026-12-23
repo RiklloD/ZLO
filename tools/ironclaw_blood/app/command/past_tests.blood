@@ -1,0 +1,39 @@
+namespace zlo.past
+
+test "a snippet reads as the answer does" {
+    let raw = "…## The **boat**\n\n| Name | `Möwe` |\nis [on file](https://x.ch/a) # 2"
+    let (words, at) = unmarked(raw)
+    assert words == "… The boat Name Möwe is on file 2"
+    for name in ["Möwe", "boat"] {
+        let .Some(from) = std.text.find_sub_in(raw, 0, raw.len(), name) else { assert false; return }
+        assert words[at[from]..at[from + name.len()]] == name
+    }
+    assert unmarked("snake_case [1] 3*4").0 == "snake_case [1] 3*4"
+}
+
+test "follow-ups run only while indexing shown and bounded" {
+    assert asks_again(false, 0, true)
+    assert asks_again(false, AGAIN_MOST - 1, true)
+    assert !asks_again(false, AGAIN_MOST, true)
+    assert !asks_again(true, 0, true)
+    // The menu is closed: nobody waits for more.
+    assert !asks_again(false, 0, false)
+}
+
+test "indexing shows until a complete answer for the query" {
+    let p = Past { answered: "deploy", asked: "deploy" }
+    assert p.indexing("deploy")
+    assert p.indexing("other")
+    assert !p.indexing("d")
+    p.complete = true
+    assert !p.indexing("Deploy ")
+}
+
+test "answers show only under the query they answer" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.state()
+        s.command.past = Past { answered: "deploy", asked: "deploy", complete: true, found: [zlo.client.history.HistoryThreadResult { thread_id: "t", title: .None, updated_at: .None, origin: .Known(.Own), lineage_root_thread_id: .None, hits: [] }] }
+        assert results(s, " Deploy ").len() == 1
+        assert results(s, "deploys").is_empty()
+    }
+}

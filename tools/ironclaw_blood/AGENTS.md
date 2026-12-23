@@ -221,6 +221,12 @@ when you have driven it live against an isolated backend. Say what does not matc
 - The toolkit does not pull a scroll offset back when the content gets shorter (`zlo.pages.fit` does). A page under
   the computer banner has another node path: `zlo.pages.place.of`. `??` on a borrowed `Option` gives a view.
 - Run `./bootstrap.sh` after a merge that changes `patches/`, or linking fails.
+- The window sleeps until something happens (`patches/0001` watches the wake pipe): state changed by the loop itself
+  through `zlo.on` is drawn only after `r.invalidate(0)`, and what moves by itself needs a spring, a loop or a timer.
+  The runner's clock is 0 until its first turn: `ui.WindowHost.now_ns()` at launch.
+- Start a window move after about 3 pt of travel, or the window manager swallows the double click. Rounded clipping
+  hides the corners from the pointer too. `on_input` Move and Leave reach the topmost control only.
+- Pattern bindings cannot be `mut`: keep state in place with an `Idle` phase instead of an `Option<Run>`.
 - Tests that build a `State` need `provide { std.sys.Random.Fixed }`. Typing is testable off-screen with
   `ui.Scene.open`, `step_with` and `input_with(.Commit)`.
 - Look things up offline: `blood map --sig 'std.text.*'`, `blood show --docs NAME`,

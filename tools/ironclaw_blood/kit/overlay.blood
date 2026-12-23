@@ -44,12 +44,19 @@ pub fn at_point(x: f32, y: f32) -> ui.Rect { ui.Rect.new(x, y, 0.0, 0.0) }
 /// What a select's list lies on: nearly the page, for it belongs to the field above it.
 pub fn list_fill(p: Palette) -> ui.Color { tint(p.surface, p.text, 0.009) }
 
+/// A dialog, a notice or a card that shows on hover: what a select's list lies on, with a rim
+/// `edge` strong (0 for none).
+pub fn sheet_plate(p: Palette, radius: f32, edge: f32) -> ui.Style {
+    let on = list_fill(p)
+    ui.Style { bg: .Some(on), border_w: if edge > 0.0 { 1.0 } else { 0.0 }, border: .Some(tint(on, p.text, edge)), ..floating(p, radius) }
+}
+
 /// The plate of what a settings page floats over itself: a picker's popover, the bar that asks.
 pub fn raised(p: Palette) -> ui.Style { ui.Style { bg: .Some(list_fill(p)), border: .Some(p.layer(2)), ..floating(p, PANEL_RADIUS) } }
 
 /// `popover` on that plate.
 @inline
-pub fn raised_popover<M: std.Clone>(mut v: ui.View<M>, l: Look, key: str, spot: Spot, move close: M, body: |mut ui.View<M>| -> ()) { sheet(mut v, l, key, spot, raised(l.p), move close) { mut v => body(mut v) } }
+pub fn raised_popover<M: std.Clone>(mut v: ui.View<M>, l: Look, key: str, spot: Spot, move close: M, body: |mut ui.View<M>| -> ()) { hugged(mut v, l, key, spot, raised(l.p), move close) { mut v => body(mut v) } }
 
 /// The list of a select, as `popover` lays a menu.
 @inline
@@ -192,6 +199,12 @@ pub fn dialog_fill(p: Palette) -> ui.Color { p.layer(1) }
 /// A dialog in the middle of the window, over a dimmed page.
 @inline
 pub fn dialog<M: std.Clone>(mut v: ui.View<M>, l: Look, key: str, w: f32, move close: M, body: |mut ui.View<M>| -> ()) {
+    modal(mut v, l, key, w, 12.0, ui.Insets.all(16.0), ui.Style { bg: .Some(dialog_fill(l.p)), ..floating(l.p, 8.0) }, move close) { mut v => body(mut v) }
+}
+
+/// `dialog` with its own plate, and its own room around and between what is in it.
+@inline
+pub fn modal<M: std.Clone>(mut v: ui.View<M>, l: Look, key: str, w: f32, gap: f32, pad: ui.Insets, plate: ui.Style, move close: M, body: |mut ui.View<M>| -> ()) {
     let shade = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(BLACK.with_alpha(if l.p.light { 0.5 } else { 0.45 })), fade_enter: !l.reduced })
     v.stack(key, ui.Box { style: shade, w: .Fill, h: .Fill }) { mut v =>
         v.key(.Escape, ui.Mods {}, close.clone())
@@ -201,8 +214,8 @@ pub fn dialog<M: std.Clone>(mut v: ui.View<M>, l: Look, key: str, w: f32, move c
         v.decorative()
         v.col("mid", ui.Box { w: .Fill, h: .Fill, justify: .Center, pad: ui.Insets.all(24.0) }) { mut v =>
             v.row("line", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
-                let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(dialog_fill(l.p)), ..floating(l.p, 8.0) })
-                v.col("sheet", ui.Box { style: st, w: .Fixed { pt: w }, h: .Hug, gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v => body(mut v) }
+                let st = v.style(ui.Style { overlay: true, blocks_input: true, ..plate })
+                v.col("sheet", ui.Box { style: st, w: .Fixed { pt: w }, h: .Hug, gap, pad }) { mut v => body(mut v) }
             }
         }
     }
