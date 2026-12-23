@@ -9,7 +9,7 @@ priv fn has(k: Keychain, id: str, raw: str) -> bool needs { std.sys.Fs, Login } 
 
 test "a system has one store, and only macOS keeps it in the Keychain" {
     let k = Keychain.at("/h/.config")
-    if std.os.macos() { assert k.service == "ZLO Blood" && k.path == "" }
+    if std.os.macos() { assert k.service == "ZLO" && k.path == "" }
     else { assert k.service == "" && k.path == "/h/.config/ZLO/device-tokens.json" }
 }
 

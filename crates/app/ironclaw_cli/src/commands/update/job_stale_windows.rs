@@ -1,5 +1,5 @@
 //! `job.rs`: Linux windows still running the window binary an install
-//! replaced. A window with Rune's `relaunch.rs` reopens itself on the new
+//! replaced. A window with the app's `relaunch.blood` reopens itself on the new
 //! build within seconds; an older or hung one is reopened from here.
 
 use std::path::Path;
@@ -11,7 +11,7 @@ use anyhow::Context as _;
 use super::{process_exe, terminate};
 
 /// How long a Linux window still running the replaced window binary gets
-/// to reopen itself (a window with `relaunch.rs` takes ~6–8 s) before the
+/// to reopen itself (a window with `relaunch.blood` takes ~6–8 s) before the
 /// updater reopens it.
 pub(super) const STALE_WINDOW_GRACE: Duration = Duration::from_secs(15);
 pub(super) const STALE_WINDOW_POLL: Duration = Duration::from_millis(500);

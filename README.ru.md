@@ -4,7 +4,7 @@
 
 > Это перевод [`README.md`](README.md). Если тексты расходятся, верна английская версия.
 
-Моё личное настольное приложение с ИИ. Написано на Rust для macOS, с нативным интерфейсом на [Rune](https://github.com/anomalyco/rune) и бэкендом [IronClaw](https://github.com/nearai/ironclaw).
+Моё личное настольное приложение с ИИ. Для macOS и Linux, с нативным интерфейсом на [Blood](https://github.com/anomalyco/blood) и бэкендом [IronClaw](https://github.com/nearai/ironclaw) на Rust.
 
 Я [Lorik](https://github.com/RiklloD). Я студент бизнес-направления и люблю возиться с техникой. Идей у меня больше, чем инженерного опыта, поэтому я работаю с ИИ-агентами, чтобы превращать эти идеи в программы, которыми могу пользоваться. ZLO — приложение, которое я строю вокруг такого способа работы.
 
@@ -16,18 +16,18 @@
 
 ## Что оно умеет
 
-- **Нативный интерфейс.** Rust с GPU-отрисовкой на Rune. Никакого Electron и никакого постоянно запущенного встроенного браузера; окна браузера и документов создаются только когда нужны.
+- **Нативный интерфейс.** Рисуется на GPU средствами Blood. Никакого Electron и никакого постоянно запущенного встроенного браузера; окна браузера и документов создаются только когда нужны.
 - **Чаты, профили и модели.** Выбирайте модель под задачу, держите отдельные профили и передавайте работу другим агентам через оркестратор, включая Codex и Claude Code.
 - **Инструменты, навыки, память и MCP** через бэкенд IronClaw.
 - **Управление компьютером** через мой форк [движка computer-use](https://github.com/RiklloD/hermes-plugin-computer-use-plus).
 - **Подтверждения.** Каждый профиль либо сначала спрашивает, либо получает полный доступ. Автоматическое подтверждение по умолчанию выключено.
-- **Работа на других компьютерах.** Бэкенд может работать на другой машине, например на Mac mini или Linux-сервере, а ZLO на ноутбуке остаётся только окном. Машины соединяются через Tailscale или SSH. См. [Использование другого компьютера](tools/ironclaw_rune/docs/remote-computers.md).
+- **Работа на других компьютерах.** Бэкенд может работать на другой машине, например на Mac mini или Linux-сервере, а ZLO на ноутбуке остаётся только окном. Машины соединяются через Tailscale или SSH. См. [Использование другого компьютера](tools/ironclaw_blood/docs/remote-computers.md).
 
 Я меняю приложение по мере использования. Код и заметки разработки лучше описывают его текущее состояние, чем фиксированный список функций.
 
 ## Как это работает
 
-У ZLO две половины: **окно** (приложение на Rune) и **бэкенд** (IronClaw, который запускает агента, его инструменты и память). Они общаются по HTTP с аутентификацией. Где работает бэкенд, решаете вы:
+У ZLO две половины: **окно** (настольное приложение) и **бэкенд** (IronClaw, который запускает агента, его инструменты и память). Они общаются по HTTP с аутентификацией. Где работает бэкенд, решаете вы:
 
 | Вариант | Что где работает | Когда использовать |
 | --- | --- | --- |
@@ -73,7 +73,7 @@ zlo service restart
 
 Затем откройте ZLO на Mac, перейдите в **Settings → Computers** и нажмите **Connect** рядом с сервером в разделе «Found on your tailnet».
 
-[**Использование другого компьютера**](tools/ironclaw_rune/docs/remote-computers.md) описывает всю настройку:
+[**Использование другого компьютера**](tools/ironclaw_blood/docs/remote-computers.md) описывает всю настройку:
 
 - настройка Linux-сервера или второго Mac;
 - сопряжение в один клик, по коду или через SSH;
@@ -83,7 +83,7 @@ zlo service restart
 - как защищено соединение;
 - устранение неполадок.
 
-[**Обновление машин**](tools/ironclaw_rune/docs/updates.md) объясняет «Update all machines» и `zlo update`.
+[**Обновление машин**](tools/ironclaw_blood/docs/updates.md) объясняет «Update all machines» и `zlo update`.
 
 ## Сборка из исходников
 
@@ -92,16 +92,16 @@ zlo service restart
 ```sh
 git clone https://github.com/RiklloD/ZLO.git
 cd zlo
-sh tools/ironclaw_rune/bundle.sh
+sh tools/ironclaw_blood/bundle.sh
 ```
 
 Скрипт собирает бэкенд и настольное приложение, скачивает и проверяет закреплённую версию движка computer-use, подписывает пакет и устанавливает его в `~/Applications/ZLO.app`. Он заменяет существующую установку: если приложение запущено, сначала закрывает его, и снова открывает, если оно было открыто.
 
 | Команда | Результат |
 | --- | --- |
-| `sh tools/ironclaw_rune/bundle.sh` | Собрать, установить в `~/Applications/ZLO.app`, открыть снова |
-| `sh tools/ironclaw_rune/bundle.sh --no-install` | Только собрать, в `tools/ironclaw_rune/target/ZLO.app` |
-| `sh tools/ironclaw_rune/bundle.sh --light` | Собрать и установить **ZLO Light.app** без бэкенда и без движка computer-use. Это отдельное приложение, поэтому оно никогда не заменяет ZLO. |
+| `sh tools/ironclaw_blood/bundle.sh` | Собрать, установить в `~/Applications/ZLO.app`, открыть снова |
+| `sh tools/ironclaw_blood/bundle.sh --no-install` | Только собрать, в `tools/ironclaw_blood/build/ZLO.app` |
+| `sh tools/ironclaw_blood/bundle.sh --light` | Собрать и установить **ZLO Light.app** без бэкенда и без движка computer-use. Это отдельное приложение, поэтому оно никогда не заменяет ZLO. |
 
 Отдельно бэкенд (для сервера) собирается так:
 
@@ -109,13 +109,12 @@ sh tools/ironclaw_rune/bundle.sh
 cargo build --release -p ironclaw     # бинарный файл в target/release/zlo
 ```
 
-Для изменений в настольной рабочей области:
+Для изменений в настольном приложении:
 
 ```sh
-cd tools/ironclaw_rune
-cargo check
-cargo clippy --all-targets -- -D warnings
-cargo test
+cd tools/ironclaw_blood
+./bootstrap.sh --install
+./check.sh
 ```
 
 Перед изменением кода бэкенда прочитайте [`AGENTS.md`](AGENTS.md) и указания крейта, которому принадлежит код.
@@ -124,10 +123,10 @@ cargo test
 
 | Путь | Что там |
 | --- | --- |
-| [`tools/ironclaw_rune/`](tools/ironclaw_rune/) | Настольное приложение и его отдельная рабочая область Cargo |
-| [`tools/ironclaw_rune/app/`](tools/ironclaw_rune/app/) | Интерфейс на Rune, нативные представления, настройки, надзор за бэкендом и список компьютеров (`src/remote*`, `src/pages/computers*`) |
-| [`tools/ironclaw_rune/client/`](tools/ironclaw_rune/client/) | Типизированный HTTP-клиент для настольного приложения, включая сопряжение, обнаружение Tailscale, SSH и Связку ключей |
-| [`tools/ironclaw_rune/docs/`](tools/ironclaw_rune/docs/) | Руководства пользователя: другие компьютеры, обновления |
+| [`tools/ironclaw_blood/`](tools/ironclaw_blood/) | Настольное приложение и его установщики |
+| [`tools/ironclaw_blood/app/`](tools/ironclaw_blood/app/) | Экраны, состояние, настройки, надзор за бэкендом и список компьютеров |
+| [`tools/ironclaw_blood/client/`](tools/ironclaw_blood/client/) | Типизированный HTTP-клиент для настольного приложения, включая сопряжение, обнаружение Tailscale, SSH и Связку ключей |
+| [`tools/ironclaw_blood/docs/`](tools/ironclaw_blood/docs/) | Руководства пользователя: другие компьютеры, обновления |
 | [`crates/`](crates/) | Бэкенд IronClaw и мои расширения к нему |
 | [`crates/product/ironclaw_webui/`](crates/product/ironclaw_webui/) | HTTP-шлюз, с которым общается ZLO, включая сопряжение, устройства и слушатель идентификации Tailscale |
 | [`crates/app/ironclaw_cli/`](crates/app/ironclaw_cli/) | Бинарный файл `zlo`: `serve`, `remote`, `pair`, `devices`, `update`, `service` |
@@ -142,7 +141,7 @@ cargo test
 
 ZLO — мой личный форк [IronClaw](https://github.com/nearai/ironclaw), созданного [NEAR AI](https://github.com/nearai). Я построил своё настольное приложение на этой основе и продолжаю менять бэкенд под себя. Среда выполнения агента, механизмы безопасности и большая часть этого репозитория — результат их работы.
 
-Интерфейс использует [Rune](https://github.com/anomalyco/rune). Помощник computer-use взят из [hermes-plugin-computer-use-plus](https://github.com/RiklloD/hermes-plugin-computer-use-plus). Способ, которым ZLO подключается к другим компьютерам, повторяет удалённые среды [T3 Code](https://github.com/pingdotgg/t3code), с Tailscale вместо их хостингового ретранслятора.
+Интерфейс написан на [Blood](https://github.com/anomalyco/blood). Помощник computer-use взят из [hermes-plugin-computer-use-plus](https://github.com/RiklloD/hermes-plugin-computer-use-plus). Способ, которым ZLO подключается к другим компьютерам, повторяет удалённые среды [T3 Code](https://github.com/pingdotgg/t3code), с Tailscale вместо их хостингового ретранслятора.
 
 Этот репозиторий — мой проект, а не официальный релиз IronClaw или NEAR AI.
 

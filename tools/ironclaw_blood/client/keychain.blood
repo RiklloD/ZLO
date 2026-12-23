@@ -1,16 +1,16 @@
 /// Device tokens, one per saved computer. On Linux they live in one JSON file only
 /// this person can read (`~/.config/ZLO/device-tokens.json`, mode 0600), next to
-/// `environments.json`, and the Rust app reads and writes the same file: both take
-/// the same lock, so neither drops the other's change. On macOS they are items of the
-/// login Keychain under a name of this app's own (`keychain_mac.c`): the Rust app's are
-/// the Rust app's, and macOS would ask the person before letting another program read them.
+/// `environments.json`; every writer takes the same lock, so none drops another's change.
+/// On macOS they are items of the login Keychain (`keychain_mac.c`). macOS ties an item to
+/// the bundle id and the signature of the app that made it: any other program that wants to
+/// read it makes macOS ask the person first.
 ///
 /// Calls block, and on macOS may wait for the person's answer: run them off the UI
 /// thread. Tests use a file (`Keychain.file`) and `std.sys.MemFs`.
 namespace zlo.client.keychain
 
-/// Keychain service name of this app's device tokens.
-pub const SERVICE: str = "ZLO Blood"
+/// Keychain service name of ZLO's device tokens.
+pub const SERVICE: str = "ZLO"
 /// Read and write for the owner only (0600).
 priv const OWNER_ONLY: u32 = 384
 /// The permission bits of everyone else (0077).
@@ -115,7 +115,7 @@ priv fn update(path: str, change: (mut Map<str, str>) -> ()) needs { std.sys.Fs 
     replace(dir, path, std.json.encode_pretty(all)) catch { Step { what, why } => fail trouble("token file $path ($what): $why") }
 }
 
-/// The exclusive lock on `dir/.device-tokens.lock`, the Rust app's. A lock file
+/// The exclusive lock on `dir/.device-tokens.lock`. A lock file
 /// that is a symlink is refused.
 priv fn open_lock(dir: str) -> std.os.Fd needs { std.sys.Fs } fails { Step } {
     let path = std.path.join(dir, ".device-tokens.lock")

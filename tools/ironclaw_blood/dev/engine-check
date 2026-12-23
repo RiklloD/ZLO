@@ -1,7 +1,7 @@
 #!/usr/bin/python3 -I
 """dev/engine-check [APP]: the engine's keeper on macOS, off-screen, against a data folder made for it (`dev/throwaway.py`).
 
-APP is a bundle with an engine inside (default: build/ZLO Blood.app). The part with folders runs outside `dev/apart`:
+APP is a bundle with an engine inside (default: build/ZLO.app). The part with folders runs outside `dev/apart`:
 macOS makes no lasting bookmark for a program in a sandbox. There the app itself keeps panels and questions away, as it
 has no window on the screen. About 20 seconds.
 """

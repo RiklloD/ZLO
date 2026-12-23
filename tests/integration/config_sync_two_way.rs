@@ -4,7 +4,7 @@
 //! Each runtime boots `build_reborn_runtime` with its own `ZLO_HOME` and
 //! its own storage root, so each has its own master key (the standalone key
 //! file under its storage root). The test carries the way the desktop app
-//! does (`zlo_client::config_sync::sync_once`, which lives outside this
+//! does (`sync_pair` in `tools/ironclaw_blood/client/config_sync_engine.blood`, outside this
 //! workspace): both manifests through the composed product surface, then
 //! the differing domains in two legs, A to B and back. The seams asserted
 //! are the receiver's own files (`config.toml`, `providers.json`) and its

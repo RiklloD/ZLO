@@ -162,7 +162,7 @@ repo = "/path/to/ironclaw"   # the checkout this binary is built from
 The update builds the commit it fetched, in a folder of its own, so edits and commits in
 the checkout neither block it nor end up in it. A build that itself carries commits the
 remote does not have is left as it is (nothing to install). The `zlo-backend` inside a ZLO.app is rebuilt
-with the checkout's `tools/ironclaw_rune/bundle.sh`, which reinstalls ZLO and reopens it;
+with the checkout's `tools/ironclaw_blood/bundle.sh`, which reinstalls ZLO and reopens it;
 any other install is rebuilt with `cargo build --release -p ironclaw --bin zlo` and its binary
 replaced in place, then `zlo service` is restarted when it is installed (otherwise
 restart `zlo serve` yourself). The outcome and a log are kept under

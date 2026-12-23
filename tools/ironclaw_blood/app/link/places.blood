@@ -41,7 +41,7 @@ pub fn read() -> Places needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     }
     let url = std.sys.Env.var("IRONCLAW_DESKTOP_URL") ?? ""
     Places {
-        engine, user, home: zlo.client.zlo_home() ?? "", log: std.path.join(user, "Library/Logs/ZLO/blood.log")
+        engine, user, home: zlo.client.zlo_home() ?? "", log: std.path.join(user, "Library/Logs/ZLO/zlo.log")
         host: host_name(), elsewhere: !url.trim().is_empty(), path: std.sys.Env.var("PATH") ?? ""
         light: (zlo.client.is_there(std.path.join(dir, "zlo-light")) || dir.ends_with(".app/Contents/MacOS")) && !zlo.client.is_there(beside)
     }

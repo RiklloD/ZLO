@@ -154,9 +154,11 @@ crates/                     # all production code, by family (crates/AGENTS.md i
 └── substrates/             # ironclaw_filesystem, ironclaw_safety, ironclaw_network, ironclaw_secrets, …
 
 tests/                      # root-package integration suite, parity/QA, support, e2e
+tools/ironclaw_blood/       # the desktop app (ZLO.app, `zlo-desktop`), in Blood: its own AGENTS.md and check.sh
+archive/                    # replaced code, never built or updated (archive/README.md)
 ```
 
-The workspace root (`Cargo.toml`, package `ironclaw_integration_tests`) hosts only the integration test suite; the one workspace `exclude` is `tools/ironclaw_silk_decoder`.
+The workspace root (`Cargo.toml`, package `ironclaw_integration_tests`) hosts only the integration test suite; its `exclude` list names the Rust that is not part of it (`tools/ironclaw_silk_decoder`, `archive/ironclaw_rune`).
 
 `docs/` is the public Mintlify site plus fenced internal material. All new
 internal engineering docs (design notes, research, plans, QA maps) go under

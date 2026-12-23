@@ -108,6 +108,8 @@ pub(crate) fn rebuild_needed(scope: Scope, paths: &[String]) -> bool {
         "tests/",
         "archive/",
     ];
+    /// In the desktop app's own folder: its guides and its checks.
+    const APP_NOT_BUILT: [&str; 2] = ["tools/ironclaw_blood/docs/", "tools/ironclaw_blood/dev/"];
     const GUIDANCE: [&str; 4] = ["README.md", "AGENTS.md", "CLAUDE.md", "CONTRACT.md"];
     paths.iter().any(|path| {
         let name = path.rsplit('/').next().unwrap_or(path);
@@ -115,7 +117,7 @@ pub(crate) fn rebuild_needed(scope: Scope, paths: &[String]) -> bool {
             return false;
         }
         match scope {
-            Scope::App => !path.starts_with("tools/ironclaw_rune/docs/"),
+            Scope::App => !APP_NOT_BUILT.iter().any(|dir| path.starts_with(dir)),
             Scope::Backend => !path.starts_with("tools/"),
         }
     })
@@ -156,7 +158,13 @@ fn tree_error(reason: String) -> GitRefusal {
 /// The build output a build tree keeps between builds (so builds stay
 /// incremental); every other untracked or ignored file is removed first.
 /// Written only by the builds themselves.
-const BUILD_OUTPUT: [&str; 3] = ["/target/", "/tools/ironclaw_rune/target/", "node_modules/"];
+const BUILD_OUTPUT: [&str; 5] = [
+    "/target/",
+    "/tools/ironclaw_blood/vendor/",
+    "/tools/ironclaw_blood/build/",
+    "/tools/ironclaw_blood/.blood/",
+    "node_modules/",
+];
 
 /// One checkout, driven through the `git` on `PATH`.
 pub(crate) struct Checkout {

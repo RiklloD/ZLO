@@ -4,7 +4,7 @@
 
 > 이 문서는 [`README.md`](README.md)의 번역입니다. 내용이 다르면 영어 원문이 기준입니다.
 
-제 개인용 AI 데스크톱 앱입니다. macOS용으로 Rust로 만들었고, 네이티브 [Rune](https://github.com/anomalyco/rune) 인터페이스와 [IronClaw](https://github.com/nearai/ironclaw) 백엔드를 씁니다.
+제 개인용 AI 데스크톱 앱입니다. macOS와 Linux에서 동작하며, [Blood](https://github.com/anomalyco/blood)로 작성한 네이티브 인터페이스와 Rust로 작성한 [IronClaw](https://github.com/nearai/ironclaw) 백엔드를 씁니다.
 
 저는 [Lorik](https://github.com/RiklloD)입니다. 기술을 만지작거리기 좋아하는 경영학과 학생입니다. 엔지니어링 경험보다 아이디어가 더 많아서, AI 에이전트와 함께 일하며 그 아이디어를 제가 쓸 수 있는 소프트웨어로 만듭니다. ZLO는 그런 작업 방식을 중심으로 만들고 있는 앱입니다.
 
@@ -16,18 +16,18 @@
 
 ## 할 수 있는 일
 
-- **네이티브 인터페이스.** Rune으로 GPU 렌더링하는 Rust입니다. Electron도, 항상 켜져 있는 내장 브라우저도 없습니다. 브라우저와 문서 뷰는 필요할 때만 만들어집니다.
+- **네이티브 인터페이스.** Blood가 GPU로 그립니다. Electron도, 항상 켜져 있는 내장 브라우저도 없습니다. 브라우저와 문서 뷰는 필요할 때만 만들어집니다.
 - **채팅, 프로필, 모델.** 작업마다 모델을 고르고, 프로필을 따로 두고, 오케스트레이터를 통해 Codex와 Claude Code를 포함한 다른 에이전트에게 작업을 맡깁니다.
 - IronClaw 백엔드를 통한 **도구, 스킬, 메모리, MCP**.
 - 제가 포크한 [computer-use 엔진](https://github.com/RiklloD/hermes-plugin-computer-use-plus)을 통한 **컴퓨터 사용**.
 - **승인.** 각 프로필은 "먼저 묻기" 또는 "전체 접근" 중 하나입니다. 자동 승인은 기본적으로 꺼져 있습니다.
-- **다른 컴퓨터에서 작업.** 백엔드는 Mac mini나 Linux 서버 같은 다른 기기에서 돌리고, 노트북의 ZLO는 창 역할만 할 수 있습니다. 기기들은 Tailscale이나 SSH로 연결됩니다. [다른 컴퓨터 사용하기](tools/ironclaw_rune/docs/remote-computers.md)를 보세요.
+- **다른 컴퓨터에서 작업.** 백엔드는 Mac mini나 Linux 서버 같은 다른 기기에서 돌리고, 노트북의 ZLO는 창 역할만 할 수 있습니다. 기기들은 Tailscale이나 SSH로 연결됩니다. [다른 컴퓨터 사용하기](tools/ironclaw_blood/docs/remote-computers.md)를 보세요.
 
 앱은 쓰면서 계속 바꾸고 있습니다. 현재 상태는 고정된 기능 목록보다 코드와 개발 노트가 더 정확합니다.
 
 ## 동작 방식
 
-ZLO는 두 부분으로 되어 있습니다. **창**(Rune 앱)과 **백엔드**(에이전트와 그 도구, 메모리를 돌리는 IronClaw)입니다. 둘은 인증된 HTTP로 통신합니다. 백엔드를 어디서 돌릴지는 사용자가 정합니다.
+ZLO는 두 부분으로 되어 있습니다. **창**(데스크톱 앱)과 **백엔드**(에이전트와 그 도구, 메모리를 돌리는 IronClaw)입니다. 둘은 인증된 HTTP로 통신합니다. 백엔드를 어디서 돌릴지는 사용자가 정합니다.
 
 | 구성 | 무엇이 어디서 도는가 | 언제 쓰는가 |
 | --- | --- | --- |
@@ -73,7 +73,7 @@ zlo service restart
 
 그다음 Mac에서 ZLO를 열고 **Settings → Computers**로 가서, "Found on your tailnet" 아래 서버 옆의 **Connect**를 클릭하세요.
 
-[**다른 컴퓨터 사용하기**](tools/ironclaw_rune/docs/remote-computers.md)에서 전체 설정을 다룹니다.
+[**다른 컴퓨터 사용하기**](tools/ironclaw_blood/docs/remote-computers.md)에서 전체 설정을 다룹니다.
 
 - Linux 서버나 두 번째 Mac 설정
 - 원클릭, 코드, 또는 SSH로 페어링
@@ -83,7 +83,7 @@ zlo service restart
 - 연결을 보호하는 방식
 - 문제 해결
 
-[**기기를 최신으로 유지하기**](tools/ironclaw_rune/docs/updates.md)에서 "Update all machines"와 `zlo update`를 설명합니다.
+[**기기를 최신으로 유지하기**](tools/ironclaw_blood/docs/updates.md)에서 "Update all machines"와 `zlo update`를 설명합니다.
 
 ## 소스에서 빌드하기
 
@@ -92,16 +92,16 @@ zlo service restart
 ```sh
 git clone https://github.com/RiklloD/ZLO.git
 cd zlo
-sh tools/ironclaw_rune/bundle.sh
+sh tools/ironclaw_blood/bundle.sh
 ```
 
 이 스크립트는 백엔드와 데스크톱을 빌드하고, 고정된 computer-use 엔진을 내려받아 검증하고, 번들에 서명한 뒤 `~/Applications/ZLO.app`에 설치합니다. 기존 설치를 교체하며, 앱이 실행 중이면 먼저 종료하고 열려 있었다면 다시 엽니다.
 
 | 명령 | 결과 |
 | --- | --- |
-| `sh tools/ironclaw_rune/bundle.sh` | 빌드하고 `~/Applications/ZLO.app`에 설치한 뒤 다시 열기 |
-| `sh tools/ironclaw_rune/bundle.sh --no-install` | 빌드만, 결과는 `tools/ironclaw_rune/target/ZLO.app` |
-| `sh tools/ironclaw_rune/bundle.sh --light` | 백엔드와 computer-use 엔진이 없는 **ZLO Light.app**을 빌드하고 설치합니다. 별도의 앱이라 ZLO를 교체하지 않습니다. |
+| `sh tools/ironclaw_blood/bundle.sh` | 빌드하고 `~/Applications/ZLO.app`에 설치한 뒤 다시 열기 |
+| `sh tools/ironclaw_blood/bundle.sh --no-install` | 빌드만, 결과는 `tools/ironclaw_blood/build/ZLO.app` |
+| `sh tools/ironclaw_blood/bundle.sh --light` | 백엔드와 computer-use 엔진이 없는 **ZLO Light.app**을 빌드하고 설치합니다. 별도의 앱이라 ZLO를 교체하지 않습니다. |
 
 백엔드만(서버용) 빌드하려면:
 
@@ -109,13 +109,12 @@ sh tools/ironclaw_rune/bundle.sh
 cargo build --release -p ironclaw     # 바이너리는 target/release/zlo
 ```
 
-데스크톱 워크스페이스를 바꿀 때:
+데스크톱 앱을 바꿀 때:
 
 ```sh
-cd tools/ironclaw_rune
-cargo check
-cargo clippy --all-targets -- -D warnings
-cargo test
+cd tools/ironclaw_blood
+./bootstrap.sh --install
+./check.sh
 ```
 
 백엔드 코드를 바꾸기 전에 [`AGENTS.md`](AGENTS.md)와 담당 크레이트의 안내를 읽으세요.
@@ -124,10 +123,10 @@ cargo test
 
 | 경로 | 내용 |
 | --- | --- |
-| [`tools/ironclaw_rune/`](tools/ironclaw_rune/) | 데스크톱 앱과 그 별도 Cargo 워크스페이스 |
-| [`tools/ironclaw_rune/app/`](tools/ironclaw_rune/app/) | Rune 인터페이스, 네이티브 뷰, 환경설정, 백엔드 감독, 컴퓨터 목록(`src/remote*`, `src/pages/computers*`) |
-| [`tools/ironclaw_rune/client/`](tools/ironclaw_rune/client/) | 데스크톱용 타입이 있는 HTTP 클라이언트. 페어링, Tailscale 탐색, SSH, 키체인 포함 |
-| [`tools/ironclaw_rune/docs/`](tools/ironclaw_rune/docs/) | 사용자 가이드: 다른 컴퓨터, 업데이트 |
+| [`tools/ironclaw_blood/`](tools/ironclaw_blood/) | 데스크톱 앱과 설치 스크립트 |
+| [`tools/ironclaw_blood/app/`](tools/ironclaw_blood/app/) | 화면, 상태, 환경설정, 백엔드 감독, 컴퓨터 목록 |
+| [`tools/ironclaw_blood/client/`](tools/ironclaw_blood/client/) | 데스크톱용 타입이 있는 HTTP 클라이언트. 페어링, Tailscale 탐색, SSH, 키체인 포함 |
+| [`tools/ironclaw_blood/docs/`](tools/ironclaw_blood/docs/) | 사용자 가이드: 다른 컴퓨터, 업데이트 |
 | [`crates/`](crates/) | IronClaw 백엔드와 그에 대한 제 확장 |
 | [`crates/product/ironclaw_webui/`](crates/product/ironclaw_webui/) | ZLO가 통신하는 HTTP 게이트웨이. 페어링, 기기, Tailscale ID 리스너 포함 |
 | [`crates/app/ironclaw_cli/`](crates/app/ironclaw_cli/) | `zlo` 바이너리: `serve`, `remote`, `pair`, `devices`, `update`, `service` |
@@ -142,7 +141,7 @@ IronClaw에서 물려받은 React 프론트엔드는 ZLO의 데스크톱 인터�
 
 ZLO는 [NEAR AI](https://github.com/nearai)가 만든 [IronClaw](https://github.com/nearai/ironclaw)의 제 개인 포크입니다. 그 기반 위에 데스크톱 앱을 만들었고, 제 용도에 맞게 백엔드도 계속 바꾸고 있습니다. 에이전트 런타임, 보안 장치, 그리고 이 저장소의 많은 부분은 그들의 작업에서 왔습니다.
 
-인터페이스는 [Rune](https://github.com/anomalyco/rune)을 씁니다. computer-use 헬퍼는 [hermes-plugin-computer-use-plus](https://github.com/RiklloD/hermes-plugin-computer-use-plus)에서 왔습니다. ZLO가 다른 컴퓨터에 연결하는 방식은 [T3 Code](https://github.com/pingdotgg/t3code)의 원격 환경을 따르며, 호스팅된 릴레이 대신 Tailscale을 씁니다.
+인터페이스는 [Blood](https://github.com/anomalyco/blood)로 작성했습니다. computer-use 헬퍼는 [hermes-plugin-computer-use-plus](https://github.com/RiklloD/hermes-plugin-computer-use-plus)에서 왔습니다. ZLO가 다른 컴퓨터에 연결하는 방식은 [T3 Code](https://github.com/pingdotgg/t3code)의 원격 환경을 따르며, 호스팅된 릴레이 대신 Tailscale을 씁니다.
 
 이 저장소는 제 프로젝트이며, IronClaw나 NEAR AI의 공식 릴리스가 아닙니다.
 

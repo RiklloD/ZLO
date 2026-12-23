@@ -7,12 +7,11 @@
 /// the engine this app starts is handed the folders on its standard input (`handoff`; `folder_grants.rs` in
 /// `ironclaw_cli` reads it).
 ///
-/// macOS also ties a bookmark to the app that made it, so this app's list is a file of its own beside the Rune
-/// app's. A folder that does not open now (a drive not plugged in) stays in it and is tried at the next launch.
+/// macOS also ties a bookmark to the app that made it (its bundle id and who signed it). A folder that does not open now (a drive not plugged in) stays in it and is tried at the next launch.
 /// Forgetting one drops the bookmark only: macOS may still let ZLO in, so the page never says "revoked".
 namespace zlo.mac.folders
 
-const FILE: str = "folder-access-blood.json"
+const FILE: str = "folder-access.json"
 
 /// One folder as the file has it.
 @derive(std.Json, Eq)

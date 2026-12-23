@@ -5,14 +5,14 @@
 /// Whoever writes keeps to one rule: a link is ZLO's when there is none, when it leads into a ZLO bundle, or
 /// when it leads nowhere and to exactly what `bin/.zlo-managed` says ZLO wrote last. This app is the gentler
 /// writer: it only makes a missing link or mends a dead one of ZLO's, and leaves one into another living app
-/// alone, so that two copies (the Rune app beside this one) never fight over it.
+/// alone, so that two copies never fight over it.
 ///
 /// Where the data folder is says the engine itself, which moves the data of a time before ZLO first: a new
 /// `~/.zlo/bin` written before that would hide the old data behind it.
 namespace zlo.mac.command
 
-/// This app's own bundle (`bundle-macos.sh`).
-priv const BUNDLE: str = "com.numoh.desktop.blood"
+/// The full app's bundle id (`bundle.sh`); a light one has no engine.
+priv const BUNDLE: str = "com.numoh.desktop"
 /// Beside the link: what ZLO wrote last, and what every writer holds meanwhile.
 priv const MARKER: str = ".zlo-managed"
 priv const LOCK: str = ".zlo-link.lock"

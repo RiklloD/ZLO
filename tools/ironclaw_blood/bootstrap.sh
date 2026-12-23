@@ -4,8 +4,11 @@
 # (git-ignored) and applies `patches/`. Safe to run again.
 #
 #   ./bootstrap.sh            prepare vendor/
-#   ./bootstrap.sh --install  also install the compiler and, on Linux,
-#                             wgpu-native (needs sudo for /usr/local)
+#   ./bootstrap.sh --install  also download the compiler and, on Linux,
+#                             wgpu-native, where they are missing
+#
+# Both live in ~/.local/blood-<version>/, which this script owns; nothing is
+# written outside it and this folder, and nothing needs sudo.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -13,24 +16,27 @@ BLOOD_VERSION=0.0.19
 BLOOD_REV=2d107f137191b2c89b36998034017627a48fbf34
 BLOOD_REPO=https://github.com/anomalyco/blood
 WGPU_VERSION=v29.0.1.1
-WGPU_SHA256=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
+WGPU_SHA256_x86_64=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
+WGPU_SHA256_aarch64=015fcdf1dbae82e614a783cc38017e5399ae0927a889fe9b69c9b664bc61b47a
 # The packages ZLO builds from source because it patches the Linux host in
 # `ui`; the rest are plain `.Blood` dependencies pinned by package.lock.
 VENDOR_PATHS=(pkg/abi pkg/ui LICENSE THIRD-PARTY-NOTICES.md)
+TOOLS="$HOME/.local/blood-$BLOOD_VERSION"
+WGPU="$TOOLS/wgpu-$WGPU_VERSION"
 
 die() { echo "bootstrap: $*" >&2; exit 1; }
 
 find_blood() {
   if [ -n "${BLOOD:-}" ]; then echo "$BLOOD"; return; fi
-  for c in "$HOME/.local/blood-$BLOOD_VERSION/blood" "$HOME/.local/blood/blood" "$HOME/.blood/bin/blood"; do
+  for c in "$TOOLS/blood" "$HOME/.local/blood/blood" "$HOME/.blood/bin/blood"; do
     [ -x "$c" ] && { echo "$c"; return; }
   done
   command -v blood || true
 }
 
 install_toolchain() {
-  local dir="$HOME/.local/blood-$BLOOD_VERSION" tmp host
-  if [ ! -x "$dir/blood" ]; then
+  local tmp host
+  if [ ! -x "$TOOLS/blood" ]; then
     case "$(uname -sm)" in
       "Linux x86_64") host=linux-x86_64 ;;
       "Linux aarch64") host=linux-arm64 ;;
@@ -43,18 +49,25 @@ install_toolchain() {
     curl -fsSL "$base/SHA256SUMS.txt" -o "$tmp/SHA256SUMS.txt"
     (cd "$tmp" && grep "  $a\$" SHA256SUMS.txt > one.sha256 &&
       if command -v sha256sum >/dev/null; then sha256sum -c one.sha256; else shasum -a 256 -c one.sha256; fi)
-    mkdir -p "$dir" && tar -xzf "$tmp/$a" -C "$dir"
+    mkdir -p "$TOOLS" && tar -xzf "$tmp/$a" -C "$TOOLS"
     rm -rf "$tmp"
   fi
-  if [ "$(uname -s)" = Linux ] && [ ! -e /usr/local/lib/libwgpu_native.so ]; then
-    [ "$(uname -m)" = x86_64 ] || die "install wgpu-native $WGPU_VERSION in /usr/local by hand on this machine"
+  if [ "$(uname -s)" = Linux ] && [ ! -e "$WGPU/lib/libwgpu_native.a" ]; then
+    local arch sum
+    arch=$(uname -m); sum=WGPU_SHA256_$arch
+    [ -n "${!sum:-}" ] || die "no prebuilt wgpu-native for $arch"
     tmp=$(mktemp -d)
-    curl -fsSL -o "$tmp/w.zip" "https://github.com/gfx-rs/wgpu-native/releases/download/$WGPU_VERSION/wgpu-linux-x86_64-release.zip"
-    echo "$WGPU_SHA256  $tmp/w.zip" | sha256sum -c -
-    (cd "$tmp" && unzip -q w.zip)
-    sudo mkdir -p /usr/local/include/webgpu
-    sudo cp "$tmp"/include/webgpu/*.h /usr/local/include/webgpu/
-    sudo cp "$tmp/lib/libwgpu_native.so" /usr/local/lib/
+    curl -fsSL -o "$tmp/w.zip" "https://github.com/gfx-rs/wgpu-native/releases/download/$WGPU_VERSION/wgpu-linux-$arch-release.zip"
+    echo "${!sum}  $tmp/w.zip" | sha256sum -c -
+    python3 -I -m zipfile -e "$tmp/w.zip" "$tmp/w"
+    mkdir -p "$TOOLS"
+    rm -rf "$WGPU.new"
+    mkdir -p "$WGPU.new/include/webgpu" "$WGPU.new/lib"
+    cp "$tmp"/w/include/webgpu/*.h "$WGPU.new/include/webgpu/"
+    # The static one: the app is then one program that needs no library of ours beside it.
+    install -m 0644 "$tmp/w/lib/libwgpu_native.a" "$WGPU.new/lib/"
+    # Whole or not there: a download cut short never looks installed.
+    rm -rf "$WGPU" && mv "$WGPU.new" "$WGPU"
     rm -rf "$tmp"
   fi
 }
@@ -63,6 +76,7 @@ install_toolchain() {
 BLOOD=$(find_blood)
 [ -n "$BLOOD" ] || die "Blood $BLOOD_VERSION is not installed; run ./bootstrap.sh --install"
 "$BLOOD" --version | grep -q "blood $BLOOD_VERSION " || die "$BLOOD is not version $BLOOD_VERSION"
+[ "$(uname -s)" != Linux ] || [ -e "$WGPU/lib/libwgpu_native.a" ] || die "wgpu-native $WGPU_VERSION is missing; run ./bootstrap.sh --install"
 
 # What vendor/ was made from: the revision and the exact patches.
 stamp="$BLOOD_REV $(cat patches/*.patch bootstrap.sh | cksum)"
@@ -86,9 +100,18 @@ if [ "$(cat vendor/.stamp 2>/dev/null || true)" != "$stamp" ]; then
   find vendor/blood/pkg -name package.blood -exec sed -i.was \
     -e 's#"pkg/#"vendor/blood/pkg/#g' -e '/^ *test_deps:/d' -e '/^ *test_caps:/d' \
     -e '/Batch { name: "tests"/d' {} +
+  if [ "$(uname -s)" = Linux ]; then
+    # wgpu-native is the one from $WGPU, not whatever /usr/local may hold. A package's
+    # paths stay inside it, so its headers and library are copied in.
+    cp -R "$WGPU" vendor/blood/pkg/ui/linux/wgpu
+    sed -i -e 's#, "-I/usr/local/include"\]#]#' -e 's#\(include_dirs: \["linux", \)#\1"linux/wgpu/include", #' \
+      -e 's#ld_flags: \["-L/usr/local/lib", "-Wl,-rpath,/usr/local/lib"\]#lib_dirs: ["linux/wgpu/lib"]#' vendor/blood/pkg/ui/package.blood
+    grep -q 'lib_dirs: \["linux/wgpu/lib"\]' vendor/blood/pkg/ui/package.blood || die "Blood's ui package names wgpu-native in another way than before"
+  fi
   find vendor/blood/pkg -name package.blood.was -delete
   echo "$stamp" > vendor/.stamp
 fi
+
 # The plain dependencies, at the versions and hashes in package.lock. Only a
 # machine that has not built ZLO before downloads anything.
 "$BLOOD" pkg fetch >/dev/null || die "the packages in package.lock could not be fetched"

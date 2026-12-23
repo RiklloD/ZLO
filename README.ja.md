@@ -4,7 +4,7 @@
 
 > この文書は [`README.md`](README.md) の翻訳です。内容が食い違う場合は英語版が正です。
 
-私の個人用 AI デスクトップアプリです。macOS 向けに Rust で作っており、ネイティブの [Rune](https://github.com/anomalyco/rune) インターフェースと [IronClaw](https://github.com/nearai/ironclaw) バックエンドを使っています。
+私の個人用 AI デスクトップアプリです。macOS と Linux で動き、[Blood](https://github.com/anomalyco/blood) で書いたネイティブのインターフェースと、Rust 製の [IronClaw](https://github.com/nearai/ironclaw) バックエンドを使っています。
 
 私は [Lorik](https://github.com/RiklloD) です。テクノロジーをいじるのが好きな経営学部の学生です。エンジニアリングの経験よりもアイデアのほうが多いので、AI エージェントと一緒に作業して、アイデアを自分で使えるソフトウェアにしています。ZLO は、そうした働き方を中心に作っているアプリです。
 
@@ -16,18 +16,18 @@
 
 ## できること
 
-- **ネイティブのインターフェース。** Rune による GPU 描画の Rust。Electron も常駐する組み込みブラウザもありません。ブラウザやドキュメントのビューは必要なときだけ作られます。
+- **ネイティブのインターフェース。** Blood が GPU で描画します。Electron も常駐する組み込みブラウザもありません。ブラウザやドキュメントのビューは必要なときだけ作られます。
 - **チャット、プロファイル、モデル。** タスクごとにモデルを選び、プロファイルを分けて保ち、オーケストレーターを通じて Codex や Claude Code などほかのエージェントに作業を任せられます。
 - IronClaw バックエンドによる**ツール、スキル、メモリ、MCP**。
 - 私がフォークした [computer-use エンジン](https://github.com/RiklloD/hermes-plugin-computer-use-plus)による**コンピューター操作**。
 - **承認。** 各プロファイルは「先に確認する」か「フルアクセス」のどちらかです。自動承認はデフォルトでオフです。
-- **ほかのコンピューターで作業。** バックエンドは Mac mini や Linux サーバーなど別のマシンで動かせて、ノートパソコンの ZLO はウィンドウだけになります。マシン同士は Tailscale か SSH でつながります。[別のコンピューターを使う](tools/ironclaw_rune/docs/remote-computers.md)を参照してください。
+- **ほかのコンピューターで作業。** バックエンドは Mac mini や Linux サーバーなど別のマシンで動かせて、ノートパソコンの ZLO はウィンドウだけになります。マシン同士は Tailscale か SSH でつながります。[別のコンピューターを使う](tools/ironclaw_blood/docs/remote-computers.md)を参照してください。
 
 アプリは使いながら変えています。現在の状態を知るには、固定の機能一覧よりもコードと開発メモのほうが確かです。
 
 ## 動作の仕組み
 
-ZLO は 2 つの部分からなります。**ウィンドウ**(Rune アプリ)と**バックエンド**(エージェント、そのツールとメモリを動かす IronClaw)です。両者は認証付きの HTTP で通信します。バックエンドをどこで動かすかは自由です。
+ZLO は 2 つの部分からなります。**ウィンドウ**(デスクトップアプリ)と**バックエンド**(エージェント、そのツールとメモリを動かす IronClaw)です。両者は認証付きの HTTP で通信します。バックエンドをどこで動かすかは自由です。
 
 | 構成 | どこで何が動くか | 使いどころ |
 | --- | --- | --- |
@@ -73,7 +73,7 @@ zlo service restart
 
 次に Mac で ZLO を開き、**Settings → Computers** に進んで、「Found on your tailnet」の下にあるサーバーの横の **Connect** をクリックします。
 
-[**別のコンピューターを使う**](tools/ironclaw_rune/docs/remote-computers.md)で設定全体を説明しています。
+[**別のコンピューターを使う**](tools/ironclaw_blood/docs/remote-computers.md)で設定全体を説明しています。
 
 - Linux サーバーや 2 台目の Mac のセットアップ
 - ワンクリック、コード、または SSH によるペアリング
@@ -83,7 +83,7 @@ zlo service restart
 - 接続の保護方法
 - トラブルシューティング
 
-[**マシンを最新に保つ**](tools/ironclaw_rune/docs/updates.md)では「Update all machines」と `zlo update` を説明しています。
+[**マシンを最新に保つ**](tools/ironclaw_blood/docs/updates.md)では「Update all machines」と `zlo update` を説明しています。
 
 ## ソースからのビルド
 
@@ -92,16 +92,16 @@ zlo service restart
 ```sh
 git clone https://github.com/RiklloD/ZLO.git
 cd zlo
-sh tools/ironclaw_rune/bundle.sh
+sh tools/ironclaw_blood/bundle.sh
 ```
 
 このスクリプトはバックエンドとデスクトップをビルドし、固定された computer-use エンジンをダウンロードして検証し、バンドルに署名して `~/Applications/ZLO.app` にインストールします。既存のインストールは置き換えます。アプリが動いていれば先に終了させ、開いていた場合は再度開きます。
 
 | コマンド | 結果 |
 | --- | --- |
-| `sh tools/ironclaw_rune/bundle.sh` | ビルドし、`~/Applications/ZLO.app` にインストールして再度開く |
-| `sh tools/ironclaw_rune/bundle.sh --no-install` | ビルドのみ、出力先は `tools/ironclaw_rune/target/ZLO.app` |
-| `sh tools/ironclaw_rune/bundle.sh --light` | バックエンドも computer-use エンジンも持たない **ZLO Light.app** をビルドしてインストール。別のアプリなので ZLO を置き換えることはありません。 |
+| `sh tools/ironclaw_blood/bundle.sh` | ビルドし、`~/Applications/ZLO.app` にインストールして再度開く |
+| `sh tools/ironclaw_blood/bundle.sh --no-install` | ビルドのみ、出力先は `tools/ironclaw_blood/build/ZLO.app` |
+| `sh tools/ironclaw_blood/bundle.sh --light` | バックエンドも computer-use エンジンも持たない **ZLO Light.app** をビルドしてインストール。別のアプリなので ZLO を置き換えることはありません。 |
 
 バックエンド単体(サーバー用)は次のようにビルドします。
 
@@ -109,13 +109,12 @@ sh tools/ironclaw_rune/bundle.sh
 cargo build --release -p ironclaw     # バイナリは target/release/zlo
 ```
 
-デスクトップのワークスペースを変更する場合:
+デスクトップアプリを変更する場合:
 
 ```sh
-cd tools/ironclaw_rune
-cargo check
-cargo clippy --all-targets -- -D warnings
-cargo test
+cd tools/ironclaw_blood
+./bootstrap.sh --install
+./check.sh
 ```
 
 バックエンドのコードを変更する前に、[`AGENTS.md`](AGENTS.md) と、担当するクレートのガイダンスを読んでください。
@@ -124,10 +123,10 @@ cargo test
 
 | パス | 内容 |
 | --- | --- |
-| [`tools/ironclaw_rune/`](tools/ironclaw_rune/) | デスクトップアプリと、その独立した Cargo ワークスペース |
-| [`tools/ironclaw_rune/app/`](tools/ironclaw_rune/app/) | Rune インターフェース、ネイティブビュー、環境設定、バックエンドの監視、コンピューター一覧(`src/remote*`、`src/pages/computers*`) |
-| [`tools/ironclaw_rune/client/`](tools/ironclaw_rune/client/) | デスクトップ用の型付き HTTP クライアント。ペアリング、Tailscale 検出、SSH、キーチェーンを含む |
-| [`tools/ironclaw_rune/docs/`](tools/ironclaw_rune/docs/) | ユーザーガイド: ほかのコンピューター、更新 |
+| [`tools/ironclaw_blood/`](tools/ironclaw_blood/) | デスクトップアプリとそのインストーラー |
+| [`tools/ironclaw_blood/app/`](tools/ironclaw_blood/app/) | 画面、状態、環境設定、バックエンドの監視、コンピューター一覧 |
+| [`tools/ironclaw_blood/client/`](tools/ironclaw_blood/client/) | デスクトップ用の型付き HTTP クライアント。ペアリング、Tailscale 検出、SSH、キーチェーンを含む |
+| [`tools/ironclaw_blood/docs/`](tools/ironclaw_blood/docs/) | ユーザーガイド: ほかのコンピューター、更新 |
 | [`crates/`](crates/) | IronClaw バックエンドと、それに対する私の拡張 |
 | [`crates/product/ironclaw_webui/`](crates/product/ironclaw_webui/) | ZLO が通信する HTTP ゲートウェイ。ペアリング、デバイス、Tailscale ID リスナーを含む |
 | [`crates/app/ironclaw_cli/`](crates/app/ironclaw_cli/) | `zlo` バイナリ: `serve`、`remote`、`pair`、`devices`、`update`、`service` |
@@ -142,7 +141,7 @@ IronClaw から引き継いだ React フロントエンドは ZLO のデスク�
 
 ZLO は、[NEAR AI](https://github.com/nearai) が作った [IronClaw](https://github.com/nearai/ironclaw) の私の個人フォークです。その土台の上にデスクトップアプリを作り、自分用にバックエンドも変え続けています。エージェントランタイム、セキュリティの仕組み、そしてこのリポジトリの多くは彼らの仕事によるものです。
 
-インターフェースは [Rune](https://github.com/anomalyco/rune) を使っています。computer-use ヘルパーは [hermes-plugin-computer-use-plus](https://github.com/RiklloD/hermes-plugin-computer-use-plus) から来ています。ZLO がほかのコンピューターに接続する方法は [T3 Code](https://github.com/pingdotgg/t3code) のリモート環境にならっており、ホスト型リレーの代わりに Tailscale を使います。
+インターフェースは [Blood](https://github.com/anomalyco/blood) で書かれています。computer-use ヘルパーは [hermes-plugin-computer-use-plus](https://github.com/RiklloD/hermes-plugin-computer-use-plus) から来ています。ZLO がほかのコンピューターに接続する方法は [T3 Code](https://github.com/pingdotgg/t3code) のリモート環境にならっており、ホスト型リレーの代わりに Tailscale を使います。
 
 このリポジトリは私のプロジェクトであり、IronClaw や NEAR AI の公式リリースではありません。
 

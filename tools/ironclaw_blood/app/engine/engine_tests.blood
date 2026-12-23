@@ -98,10 +98,10 @@ test "the engine gets its folder and the terminal's PATH, and makes a key only w
 
 // --- which engine, and whether ---
 
-test "the engine beside the app comes first, then the Rune app's, then the command line's" {
+test "the engine beside the app comes first, then the installed app's, then the command line's" {
     if std.os.target() is .MacOs { return }
-    let all = zlo.finding.places("/home/me/.local/share/zlo/blood/zlo", "/home/me", "")
-    assert [e.path.clone() for e in all] == ["/home/me/.local/share/zlo/blood/zlo-backend", "/home/me/.local/share/zlo/app/zlo-backend", "/home/me/.zlo/bin/zlo", "/home/me/.ironclaw/bin/ironclaw"]
+    let all = zlo.finding.places("/home/me/src/build/zlo", "/home/me", "")
+    assert [e.path.clone() for e in all] == ["/home/me/src/build/zlo-backend", "/home/me/.local/share/zlo/app/zlo-backend", "/home/me/.zlo/bin/zlo", "/home/me/.ironclaw/bin/ironclaw"]
     assert [e.ours for e in all] == [true, true, false, false]
     assert zlo.finding.places("/x/zlo", "/home/me", "/data")[1].path == "/data/zlo/app/zlo-backend"
 }

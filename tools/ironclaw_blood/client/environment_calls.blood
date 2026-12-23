@@ -26,7 +26,7 @@ priv fn public_call<T: std.Json>(url: str, body: str, timeout_ms: u64, cancel: O
     }
     let bare = if body.is_empty() { http.ClientRequest.get(url) } else { http.ClientRequest.with_json_body(http.ClientRequest.post(url), body) }
     let req = try {
-        bare.with_header("Accept", "application/json")?.with_header("User-Agent", "zlo-blood/0.1.0")?
+        bare.with_header("Accept", "application/json")?.with_header("User-Agent", "zlo/0.1.0")?
     } catch { _ => fail zlo.client.Failure.config("the request to $url cannot be made") }
     let ready = req.with_timeout(limits).with_max_response_bytes(MAX_BODY)
     let stream = try {

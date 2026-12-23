@@ -1,7 +1,8 @@
 //! Mission Control wire DTOs, views, and commands.
 //!
 //! Shared between the gateway (`ironclaw_assistant`, `ironclaw_webui`) and
-//! clients (`zlo_client`, `ironclaw_rune`, mobile) so there are no mirror DTOs.
+//! clients in Rust, so there are no mirror DTOs; the desktop app reads the same
+//! JSON (`tools/ironclaw_blood/client/mission.blood`).
 //!
 //! Hierarchy: Profile -> Project (root thread + goal in v1) -> Task (depth-1
 //! delegated child) -> Subagents (depth >= 2 count/dots).

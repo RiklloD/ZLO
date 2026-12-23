@@ -129,7 +129,7 @@ zlo_data_home() {
 zlo_link_lib='
 warn() { printf "\033[33mzlo:\033[0m %s\n" "$*" >&2; }
 
-# The bundle id of ZLO (tools/ironclaw_rune/bundle.sh).
+# The bundle id of ZLO (tools/ironclaw_blood/bundle.sh).
 zlo_bundle_id=com.numoh.desktop
 
 # Whether $1 is `<X>.app/Contents/MacOS/zlo-backend` of an app whose
@@ -451,7 +451,7 @@ else
   fi
 fi
 echo "zlo: building (10 to 20 minutes the first time)"
-ZLO_ALLOW_ADHOC=1 sh "$src/tools/ironclaw_rune/bundle.sh"
+ZLO_ALLOW_ADHOC=1 sh "$src/tools/ironclaw_blood/bundle.sh"
 [ -x "$backend" ] || fail "the build finished but $backend is missing"
 
 # `zlo update` and the app follow this clone; set while the lock is held,

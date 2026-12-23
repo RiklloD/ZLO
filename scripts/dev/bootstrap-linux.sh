@@ -38,28 +38,30 @@ done
 
 echo "=== IronClaw / ZLO Linux Dev Bootstrap ==="
 
-# 1. Native system dependencies (backend + Rune app + mold linker; no libssl-dev needed)
+# 1. Native system dependencies (backend + desktop app + mold linker; no libssl-dev needed)
 if [ "$SKIP_PKG" -eq 0 ]; then
     if command -v apt-get >/dev/null 2>&1; then
         echo "[1/6] Installing Debian/Ubuntu build dependencies..."
         sudo apt-get update -qq
         sudo apt-get install -y -qq --no-install-recommends \
-            build-essential clang mold cmake pkg-config \
-            libfontconfig1-dev libwayland-dev libxkbcommon-dev \
-            libx11-dev libdbus-1-dev mesa-vulkan-drivers
+            build-essential clang lld mold cmake pkg-config \
+            libfontconfig-dev libfreetype-dev libharfbuzz-dev \
+            libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev \
+            libdbus-1-dev mesa-vulkan-drivers
     elif command -v dnf >/dev/null 2>&1; then
         echo "[1/6] Installing Fedora build dependencies..."
         sudo dnf install -y \
-            gcc clang mold cmake pkgconf-pkg-config \
-            fontconfig-devel wayland-devel libxkbcommon-devel \
-            libX11-devel dbus-devel mesa-vulkan-drivers
+            gcc clang lld mold cmake pkgconf-pkg-config \
+            fontconfig-devel freetype-devel harfbuzz-devel \
+            wayland-devel libxkbcommon-devel libxcb-devel \
+            dbus-devel mesa-vulkan-drivers
     elif command -v pacman >/dev/null 2>&1; then
         echo "[1/6] Installing Arch build dependencies..."
         sudo pacman -S --needed --noconfirm \
-            base-devel clang mold cmake pkgconf \
-            fontconfig wayland libxkbcommon libx11 dbus vulkan-swrast
+            base-devel clang lld mold cmake pkgconf \
+            fontconfig freetype2 harfbuzz wayland libxkbcommon libxcb dbus vulkan-swrast
     else
-        echo "[1/6] Unknown package manager; ensure clang, mold, cmake, pkg-config, fontconfig, wayland, xkbcommon, x11, dbus, and vulkan dev headers are installed."
+        echo "[1/6] Unknown package manager; ensure clang, lld, mold, cmake, pkg-config, fontconfig, freetype, harfbuzz, wayland, xkbcommon, xcb, dbus, and vulkan dev headers are installed."
     fi
 else
     echo "[1/6] Skipped OS package installation (--skip-pkg)."
@@ -145,4 +147,4 @@ fi
 
 echo ""
 echo "=== Linux bootstrap complete ==="
-echo "Next: just check-backend && just check-rune"
+echo "Next: just check-backend && just check-app"

@@ -281,7 +281,7 @@ int main(void) {
     int32_t ends[2];
     CHECK("the pipe opens and does not block", zlo_wake_pipe(ends) == 0 && read(ends[0], &(char){0}, 1) == -1 && errno == EAGAIN);
     const char *view = "View", *item = "Toggle Sidebar";
-    zlo_window_begin((const uint8_t *)"zlo-blood", 9, (const uint8_t *)"", 0, ends[1]);
+    zlo_window_begin((const uint8_t *)"zlo", 3, (const uint8_t *)"", 0, ends[1]);
     zlo_window_menu((const uint8_t *)view, 4, (const uint8_t *)item, 14, 'b', 1);
     const char *model = "Model Picker…";
     zlo_window_menu((const uint8_t *)view, 4, (const uint8_t *)model, strlen(model), 'm', 3);

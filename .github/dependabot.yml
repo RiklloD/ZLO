@@ -110,18 +110,6 @@ updates:
           - "tokio-postgres*"
           - "sqlx*"
 
-  - package-ecosystem: cargo
-    directory: "/tools/ironclaw_rune"
-    schedule:
-      interval: weekly
-    cooldown:
-      default-days: 7
-    open-pull-requests-limit: 5
-    groups:
-      rune-deps:
-        patterns:
-          - "*"
-
   - package-ecosystem: npm
     directory: "/crates/product/ironclaw_webui/frontend"
     schedule:

@@ -171,7 +171,7 @@ fn a_window_that_reopens_itself_is_not_reopened_again() {
 }
 
 /// A window still on the replaced binary after the grace period (older
-/// than `relaunch.rs`, or hung) is reopened from here, once.
+/// than `relaunch.blood`, or hung) is reopened from here, once.
 #[test]
 fn a_window_that_outlives_the_grace_period_is_reopened() {
     let (reopened, calls, slept) = fallback(&[vec![42]], None);

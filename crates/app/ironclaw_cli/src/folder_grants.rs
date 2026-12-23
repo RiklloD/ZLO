@@ -4,7 +4,7 @@
 //! macOS ties that access to the process that holds it, and the app runs
 //! `serve` as its child: the app hands over a bookmark per folder and this
 //! process resolves each one and starts accessing it, for its lifetime.
-//! The app's side is `tools/ironclaw_rune/app/src/folder_access.rs`.
+//! The app's side is `tools/ironclaw_blood/app/mac/folders.blood`.
 //!
 //! Hand-over: with `--folder-grants-stdin` (a flag only the app passes,
 //! to the bundled backend, so nothing this process spawns inherits it),

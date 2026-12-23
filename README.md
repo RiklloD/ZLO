@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md) | [Русский](README.ru.md) | [日本語](README.ja.md) | [한국어](README.ko.md)
 
-My personal AI desktop app. Built in Rust for macOS, with a native [Rune](https://github.com/anomalyco/rune) interface. The backend is a mix of my own fork of [IronClaw](https://github.com/nearai/ironclaw), which I tune a lot, and ZLO's own CLI manager.
+My personal AI desktop app for macOS and Linux, with a native interface written in [Blood](https://github.com/anomalyco/blood). The backend, in Rust, is a mix of my own fork of [IronClaw](https://github.com/nearai/ironclaw), which I tune a lot, and ZLO's own CLI manager.
 
 I'm [Lorik](https://github.com/RiklloD). I'm a business student who likes to tinker with tech. I have more ideas than engineering experience, and I work with AI agents to turn those ideas into software I can use. ZLO is the app I'm building around that way of working.
 
@@ -14,18 +14,18 @@ This is my own working setup and a place to try ideas. It isn't a promise of a p
 
 ## What it does
 
-- **A native interface.** GPU-rendered Rust with Rune. No Electron and no always-on embedded browser; browser and document views are created only when needed.
+- **A native interface.** Drawn on the GPU by Blood. No Electron and no always-on embedded browser; browser and document views are created only when needed.
 - **Chats, profiles and models.** Pick the model per task, keep separate profiles, and delegate work to other agents through the orchestrator, including Codex and Claude Code.
 - **Tools, skills, memory and MCP** through the backend.
 - **Computer use** through my fork of the [computer-use engine](https://github.com/RiklloD/better-computer-use-plus), a one-click plugin: Settings → Plugins → Computer Use → Install.
 - **Approvals.** Each profile is either asked first or given full access. Automatic approval is off by default.
-- **Work on other computers.** The backend can run on another machine, such as a Mac mini or a Linux server, while ZLO on your laptop is only the window. Machines connect over Tailscale or SSH. See [Using another computer](tools/ironclaw_rune/docs/remote-computers.md).
+- **Work on other computers.** The backend can run on another machine, such as a Mac mini or a Linux server, while ZLO on your laptop is only the window. Machines connect over Tailscale or SSH. See [Using another computer](tools/ironclaw_blood/docs/remote-computers.md).
 
 I'm changing the app as I use it. The code and development notes are a better guide to its current state than a fixed feature checklist.
 
 ## How it runs
 
-ZLO has two halves: the **window** (the Rune app) and the **backend** (my IronClaw fork plus ZLO's CLI manager, which runs the agents, their tools and memory). They talk over authenticated HTTP. Where the backend runs is up to you:
+ZLO has two halves: the **window** (the desktop app) and the **backend** (my IronClaw fork plus ZLO's CLI manager, which runs the agents, their tools and memory). They talk over authenticated HTTP. Where the backend runs is up to you:
 
 | Setup | What runs where | When to use it |
 | --- | --- | --- |
@@ -131,7 +131,7 @@ zlo service restart
 
 Then open ZLO on your Mac, go to **Settings → Computers**, and click **Connect** next to the server under "Found on your tailnet".
 
-[**Using another computer**](tools/ironclaw_rune/docs/remote-computers.md) covers the whole setup:
+[**Using another computer**](tools/ironclaw_blood/docs/remote-computers.md) covers the whole setup:
 
 - setting up a Linux server or a second Mac;
 - pairing with one click, with a code, or over SSH;
@@ -141,7 +141,7 @@ Then open ZLO on your Mac, go to **Settings → Computers**, and click **Connect
 - how the connection is secured;
 - troubleshooting.
 
-[**Keeping machines updated**](tools/ironclaw_rune/docs/updates.md) explains "Update all machines" and `zlo update`.
+[**Keeping machines updated**](tools/ironclaw_blood/docs/updates.md) explains "Update all machines" and `zlo update`.
 
 ## Building from source
 
@@ -150,18 +150,20 @@ This is a macOS development setup, not a cross-platform installer. It needs Xcod
 ```sh
 git clone https://github.com/RiklloD/ZLO.git
 cd zlo
-sh tools/ironclaw_rune/bundle.sh
+sh tools/ironclaw_blood/bundle.sh
 ```
 
 The script builds the backend and desktop, downloads and verifies the pinned computer-use engine, signs the bundle, and installs it to `~/Applications/ZLO.app`. It replaces an existing installation, quitting the app first if it's running, and reopens it if it was open.
 
 | Command | Result |
 | --- | --- |
-| `sh tools/ironclaw_rune/bundle.sh` | Build, install to `~/Applications/ZLO.app`, reopen |
-| `sh tools/ironclaw_rune/bundle.sh --no-install` | Build only, to `tools/ironclaw_rune/target/ZLO.app` |
-| `sh tools/ironclaw_rune/bundle.sh --light` | Build and install **ZLO Light.app**, which has no backend and no computer-use engine. It's a separate app, so it never replaces ZLO. |
+| `sh tools/ironclaw_blood/bundle.sh` | Build, install to `~/Applications/ZLO.app`, reopen |
+| `sh tools/ironclaw_blood/bundle.sh --no-install` | Build only, to `tools/ironclaw_blood/build/ZLO.app` |
+| `sh tools/ironclaw_blood/bundle.sh --light` | Build and install **ZLO Light.app**, which has no backend and no computer-use engine. It's a separate app, so it never replaces ZLO. |
 
-For faster local bundle builds, install [0xtlt’s Forge v0.2.0](https://github.com/0xtlt/forge/releases/tag/v0.2.0) (the Rust build tool, not Foundry) and run `forge setup` once. The bundle script uses Forge for both the desktop and backend when the Rust 1.100.1 backend is ready. Forge shares compiled dependencies across local checkouts and worktrees. The script does not install Forge and defaults to Cargo when Forge is unavailable or in CI. Cargo keeps the repository’s normal Rust pin.
+On Linux, `sh tools/ironclaw_blood/install-linux.sh` builds and installs both halves for your user; it first says which system packages are missing.
+
+The desktop app is written in Blood; the scripts download the compiler they pin into `~/.local/blood-<version>/` when it is missing. For a faster build of the backend, install [0xtlt’s Forge v0.2.0](https://github.com/0xtlt/forge/releases/tag/v0.2.0) (the Rust build tool, not Foundry) and run `forge setup` once. The bundle script uses Forge for the backend when the Rust 1.100.1 backend is ready. Forge shares compiled dependencies across local checkouts and worktrees. The script does not install Forge and defaults to Cargo when Forge is unavailable or in CI. Cargo keeps the repository’s normal Rust pin.
 
 Set `ZLO_BUILD_TOOL=forge` to require Forge and fail if it isn’t ready, or `ZLO_BUILD_TOOL=cargo` to use Cargo even when Forge is installed. Forge may use LLVM for individual crates; the CI and coverage workflows are unchanged.
 
@@ -171,25 +173,25 @@ The backend on its own (for a server) builds with:
 cargo build --release -p ironclaw     # binary at target/release/zlo
 ```
 
-For changes to the desktop workspace:
+For changes to the desktop app:
 
 ```sh
-cd tools/ironclaw_rune
-cargo check
-cargo clippy --all-targets -- -D warnings
-cargo test
+cd tools/ironclaw_blood
+./bootstrap.sh --install   # once: the compiler and the sources it builds against
+./check.sh                 # types, lint and tests
 ```
 
-Read [`AGENTS.md`](AGENTS.md) and the owning crate's guidance before changing backend code.
+Read [its guidance](tools/ironclaw_blood/AGENTS.md) first, and [`AGENTS.md`](AGENTS.md) and the owning crate's guidance before changing backend code.
 
 ## Finding your way around
 
 | Path | What's there |
 | --- | --- |
-| [`tools/ironclaw_rune/`](tools/ironclaw_rune/) | The desktop app and its separate Cargo workspace |
-| [`tools/ironclaw_rune/app/`](tools/ironclaw_rune/app/) | Rune interface, native views, preferences, backend supervision, and the computers list (`src/remote*`, `src/pages/computers*`) |
-| [`tools/ironclaw_rune/client/`](tools/ironclaw_rune/client/) | Typed HTTP client for the desktop, including pairing, Tailscale discovery, SSH and Keychain |
-| [`tools/ironclaw_rune/docs/`](tools/ironclaw_rune/docs/) | User guides: other computers, updates |
+| [`tools/ironclaw_blood/`](tools/ironclaw_blood/) | The desktop app and its installers |
+| [`tools/ironclaw_blood/app/`](tools/ironclaw_blood/app/) | Its screens, state, preferences, backend supervision and the computers list |
+| [`tools/ironclaw_blood/client/`](tools/ironclaw_blood/client/) | Typed HTTP client for the desktop, including pairing, Tailscale discovery, SSH and Keychain |
+| [`tools/ironclaw_blood/docs/`](tools/ironclaw_blood/docs/) | User guides: other computers, updates |
+| [`archive/`](archive/) | What was replaced, kept for reference: the desktop app before this one, in Rust |
 | [`crates/`](crates/) | IronClaw backend and my extensions to it |
 | [`crates/product/ironclaw_webui/`](crates/product/ironclaw_webui/) | The HTTP gateway ZLO talks to, including pairing, devices and the Tailscale identity listener |
 | [`crates/app/ironclaw_cli/`](crates/app/ironclaw_cli/) | The `zlo` binary: `serve`, `remote`, `pair`, `devices`, `update`, `service` |
@@ -204,7 +206,7 @@ The command you type (`zlo`) and the data folder (`~/.zlo`) are ZLO's. Internal 
 
 ZLO's backend is a mix of two things: a fork of [IronClaw](https://github.com/nearai/ironclaw), built by [NEAR AI](https://github.com/nearai), that I tune a lot for my own use, and my own CLI manager, which runs coding agents such as Claude Code, Codex and Antigravity.
 
-The interface uses [Rune](https://github.com/anomalyco/rune). The computer-use helper comes from [better-computer-use-plus](https://github.com/RiklloD/better-computer-use-plus).
+The interface is written in [Blood](https://github.com/anomalyco/blood) and uses its `ui` package. The computer-use helper comes from [better-computer-use-plus](https://github.com/RiklloD/better-computer-use-plus).
 
 This repository is my project, not an official IronClaw or NEAR AI release.
 

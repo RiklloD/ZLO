@@ -48,17 +48,20 @@ use super::records::{self, CheckRecord, RunRecord, StagedRecord, UpdatePaths};
 /// Where `cargo build --release -p ironclaw --bin zlo` leaves the binary.
 const BUILT_BINARY: &str = "target/release/zlo";
 /// The script that builds ZLO.app.
-const BUNDLE_SCRIPT: &str = "tools/ironclaw_rune/bundle.sh";
+const BUNDLE_SCRIPT: &str = "tools/ironclaw_blood/bundle.sh";
 /// Where `bundle.sh --no-install` leaves the app.
-const BUILT_APP: &str = "tools/ironclaw_rune/target/ZLO.app";
-/// The Rune app's own workspace, and where its `cargo build --release`
-/// leaves the window binary (also named `zlo`).
-const RUNE_WORKSPACE: &str = "tools/ironclaw_rune";
-const BUILT_WINDOW: &str = "tools/ironclaw_rune/target/release/zlo";
-/// The two files of a Linux desktop install (`install-linux.sh`): the Rune
+const BUILT_APP: &str = "tools/ironclaw_blood/build/ZLO.app";
+/// The script that builds the Linux window and, with `--stage DIR`, lays
+/// its files out in a folder.
+const LINUX_WINDOW_SCRIPT: &str = "tools/ironclaw_blood/install-linux.sh";
+/// The two programs of a Linux desktop install (`install-linux.sh`): the
 /// window and the backend it starts, side by side.
 const LINUX_WINDOW: &str = "zlo";
 const LINUX_BACKEND: &str = "zlo-backend";
+/// The window's fonts and pictures beside it: a folder an install owns whole.
+const LINUX_WINDOW_ASSETS: &str = "assets";
+/// Where a staged Linux build keeps the window's files.
+const STAGED_WINDOW: &str = "window";
 /// The scripts that swap a built ZLO.app in (quit, replace, reopen), as
 /// this updater was built with them: written next to the staged app at
 /// install time, so the install depends neither on the checkout (moved,
@@ -70,11 +73,11 @@ fn install_scripts() -> &'static [(&'static str, &'static str)] {
     &[
         (
             "install_app.sh",
-            include_str!("../../../../../../tools/ironclaw_rune/install_app.sh"),
+            include_str!("../../../../../../tools/ironclaw_blood/install_app.sh"),
         ),
         (
             "running.sh",
-            include_str!("../../../../../../tools/ironclaw_rune/running.sh"),
+            include_str!("../../../../../../tools/ironclaw_blood/running.sh"),
         ),
     ]
 }
@@ -92,7 +95,7 @@ const UPDATER_PID_ENV: &str = "ZLO_UPDATER_PID";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum InstallKind {
     /// `…/ZLO.app/Contents/MacOS/zlo-backend`: rebuilt by the repo's
-    /// `tools/ironclaw_rune/bundle.sh`, which installs over `app` (wherever
+    /// `tools/ironclaw_blood/bundle.sh`, which installs over `app` (wherever
     /// that bundle lives, `ZLO_INSTALL_DEST`) and reopens it; ZLO then
     /// starts its new backend.
     Zlo { app: PathBuf },
@@ -102,9 +105,9 @@ pub(crate) enum InstallKind {
     Binary { target: PathBuf },
     /// `<dir>/zlo-backend` beside a `<dir>/zlo` window, outside any
     /// `.app`: the Linux desktop install `install-linux.sh` lays out
-    /// (`~/.local/share/zlo/app/`). Both binaries are rebuilt from the
-    /// checkout and each replaced atomically; the window restarts the
-    /// backend it supervises, and runs its new self when next opened.
+    /// (`~/.local/share/zlo/app/`). Both programs and the files the window
+    /// needs are rebuilt from the checkout and each replaced atomically;
+    /// the window restarts the backend it supervises and reopens itself.
     LinuxApp { dir: PathBuf },
 }
 
@@ -225,7 +228,7 @@ pub(crate) trait UpdateHost {
 
     /// After a job that succeeded: a Linux window still running the
     /// window binary the install replaced gets [`STALE_WINDOW_GRACE`] to
-    /// reopen itself; one that does not (it predates `relaunch.rs`, or
+    /// reopen itself; one that does not (it predates `relaunch.blood`, or
     /// hangs) is reopened from here. Nothing to do elsewhere.
     fn reopen_stale_windows(&self, _kind: &InstallKind) {}
 }
@@ -578,8 +581,8 @@ fn install(
         }
         Restarted::ByWindow => {
             // Neutral: the line also shows on another computer's row. The
-            // window there reopens on its new binary by itself (Rune's
-            // `relaunch.rs`).
+            // window there reopens on its new binary by itself (the app's
+            // `relaunch.blood`).
             format!("Updated to {short}; ZLO restarted. Its window reopens on the new version.")
         }
         Restarted::OpenWindow => format!("Updated to {short}. Open ZLO to run it."),
@@ -837,6 +840,26 @@ pub(crate) fn spawn_detached(
 
 /// Copy an executable next to `dest` and rename it into place, mode 0755.
 pub(crate) fn copy_executable(src: &Path, dest: &Path) -> anyhow::Result<()> {
+    let tmp = copy_beside(src, dest)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o755))
+            .with_context(|| format!("set permissions on {}", tmp.path().display()))?;
+    }
+    rename_into(tmp, dest)
+}
+
+/// Copy a file next to `dest`, in a folder made if need be, and rename it
+/// into place with the permissions it has.
+fn replace_file(src: &Path, dest: &Path) -> anyhow::Result<()> {
+    if let Some(dir) = dest.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+    }
+    rename_into(copy_beside(src, dest)?, dest)
+}
+
+fn copy_beside(src: &Path, dest: &Path) -> anyhow::Result<tempfile::NamedTempFile> {
     let dir = dest
         .parent()
         .ok_or_else(|| anyhow::anyhow!("{} has no parent directory", dest.display()))?;
@@ -844,12 +867,10 @@ pub(crate) fn copy_executable(src: &Path, dest: &Path) -> anyhow::Result<()> {
         .with_context(|| format!("create temp file in {}", dir.display()))?;
     std::fs::copy(src, tmp.path())
         .with_context(|| format!("copy {} to {}", src.display(), tmp.path().display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o755))
-            .with_context(|| format!("set permissions on {}", tmp.path().display()))?;
-    }
+    Ok(tmp)
+}
+
+fn rename_into(tmp: tempfile::NamedTempFile, dest: &Path) -> anyhow::Result<()> {
     tmp.persist(dest)
         .map_err(|e| e.error)
         .with_context(|| format!("replace {}", dest.display()))?;
@@ -927,24 +948,67 @@ const BACKEND_BUILD_ARGS: [&str; 7] = [
     "--bin",
     "zlo",
 ];
-/// `cargo build` for the Rune window, in its own workspace.
-const WINDOW_BUILD_ARGS: [&str; 5] = ["build", "--release", "--locked", "-p", "ironclaw_rune"];
 
-/// Replace a Linux desktop install's two binaries from `staging`: both are
-/// checked (present, no symlink in their place) before either is touched,
-/// then each is swapped in by rename, the backend first.
+/// Replace a Linux desktop install from `staging`. Both programs are
+/// checked (present, no symlink in their place) before anything is touched;
+/// then every file is swapped in by rename: what the window needs beside it
+/// first, then the backend, the window last. So a window that reopens finds
+/// everything of its version, and one still running keeps its open files.
+/// `install-linux.sh` does the same.
 pub(crate) fn install_linux_app(dir: &Path, staging: &Path) -> anyhow::Result<()> {
-    for file in [LINUX_BACKEND, LINUX_WINDOW] {
+    let built_window = staging.join(STAGED_WINDOW);
+    for (file, built) in [
+        (LINUX_BACKEND, staging.join(LINUX_BACKEND)),
+        (LINUX_WINDOW, built_window.join(LINUX_WINDOW)),
+    ] {
         refuse_symlinked_binary(&dir.join(file))?;
-        let built = staging.join(file);
         if !built.is_file() {
             anyhow::bail!("the downloaded {file} is missing ({})", built.display());
         }
     }
-    for file in [LINUX_BACKEND, LINUX_WINDOW] {
-        copy_executable(&staging.join(file), &dir.join(file))?;
+    let files = files_under(&built_window)?;
+    for file in files.iter().filter(|file| *file != Path::new(LINUX_WINDOW)) {
+        replace_file(&built_window.join(file), &dir.join(file))?;
+    }
+    copy_executable(&staging.join(LINUX_BACKEND), &dir.join(LINUX_BACKEND))?;
+    copy_executable(&built_window.join(LINUX_WINDOW), &dir.join(LINUX_WINDOW))?;
+    // The new version is in place; what only the old one had is litter.
+    let assets = dir.join(LINUX_WINDOW_ASSETS);
+    if !assets.is_dir() {
+        return Ok(());
+    }
+    for file in files_under(&assets)? {
+        let gone = Path::new(LINUX_WINDOW_ASSETS).join(&file);
+        if !files.contains(&gone)
+            && let Err(error) = std::fs::remove_file(dir.join(&gone))
+        {
+            tracing::debug!(%error, file = %gone.display(), "update: could not remove an old file");
+        }
     }
     Ok(())
+}
+
+/// Every file under `root`, relative to it. Links are not followed.
+fn files_under(root: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    let mut folders = vec![PathBuf::new()];
+    while let Some(folder) = folders.pop() {
+        let at = root.join(&folder);
+        let entries = std::fs::read_dir(&at).with_context(|| format!("read {}", at.display()))?;
+        for entry in entries {
+            let entry = entry.with_context(|| format!("read {}", at.display()))?;
+            let kind = entry
+                .file_type()
+                .with_context(|| format!("look at {}", entry.path().display()))?;
+            let name = folder.join(entry.file_name());
+            if kind.is_dir() {
+                folders.push(name);
+            } else {
+                files.push(name);
+            }
+        }
+    }
+    Ok(files)
 }
 
 /// `<dir>/zlo-backend` as the kernel names a running one (`/proc/<pid>/exe`
@@ -1180,19 +1244,22 @@ impl UpdateHost for SystemUpdateHost {
                 for file in [LINUX_BACKEND, LINUX_WINDOW] {
                     refuse_symlinked_binary(&dir.join(file))?;
                 }
-                let rune = repo.join(RUNE_WORKSPACE);
-                if !rune.join("Cargo.toml").is_file() {
-                    anyhow::bail!("{} is missing from the source", rune.display());
+                let window_script = repo.join(LINUX_WINDOW_SCRIPT);
+                if !window_script.is_file() {
+                    anyhow::bail!("{} is missing from the source", window_script.display());
                 }
-                // Separate workspaces with separate target folders, so build
-                // both in parallel and wait on both before checking status.
+                // Two compilers with folders of their own, so build both in
+                // parallel and wait on both before checking status.
                 let mut backend = Self::command("cargo", repo, log)?;
                 backend
                     .args(BACKEND_BUILD_ARGS)
-                    // The window is the Rune app; the web SPA is not needed.
+                    // The window is the desktop app; the web SPA is not needed.
                     .env("SKIP_FRONTEND_BUILD", "1");
-                let mut window = Self::command("cargo", &rune, log)?;
-                window.args(WINDOW_BUILD_ARGS);
+                let mut window = Self::command("/bin/sh", repo, log)?;
+                window
+                    .arg(window_script)
+                    .arg("--stage")
+                    .arg(staging.join(STAGED_WINDOW));
                 let mut backend_child = backend
                     .spawn()
                     .context("could not run cargo build (backend)")?;
@@ -1209,7 +1276,7 @@ impl UpdateHost for SystemUpdateHost {
                             reason = "reap sibling build after spawn failure"
                         )]
                         let _ = backend_child.wait();
-                        return Err(error).context("could not run cargo build (window)");
+                        return Err(error).context("could not run install-linux.sh");
                     }
                 };
                 let backend_status = backend_child
@@ -1217,15 +1284,14 @@ impl UpdateHost for SystemUpdateHost {
                     .context("wait for cargo build (backend)")?;
                 let window_status = window_child
                     .wait()
-                    .context("wait for cargo build (window)")?;
+                    .context("wait for install-linux.sh")?;
                 if !backend_status.success() {
                     anyhow::bail!("cargo build (backend) exited with {backend_status}");
                 }
                 if !window_status.success() {
-                    anyhow::bail!("cargo build (window) exited with {window_status}");
+                    anyhow::bail!("install-linux.sh exited with {window_status}");
                 }
-                copy_executable(&repo.join(BUILT_BINARY), &staging.join(LINUX_BACKEND))?;
-                copy_executable(&repo.join(BUILT_WINDOW), &staging.join(LINUX_WINDOW))
+                copy_executable(&repo.join(BUILT_BINARY), &staging.join(LINUX_BACKEND))
             }
         }
     }

@@ -3,24 +3,24 @@
 # an engine of its own, so nothing of the person's ZLO is read or changed. What was done there stays until --remove.
 #   dev/by-hand             opens it (again: it is another start, with the same data)
 #   dev/by-hand --measure   three measurements in real windows, half a minute, hands off; needs dev/mac-backend
-#   dev/by-hand --remove    takes the data and the answers to macOS's questions away again
+#   dev/by-hand --remove    takes the data away again (what macOS was answered holds for ZLO itself: it is one app)
 #   dev/by-hand --print     makes the data and says what it would open
 set -eu; cd "$(dirname "$0")/.."
 [ "$(uname)" = Darwin ] || { echo "dev/by-hand is for macOS" >&2; exit 2; }
-app="$HOME/.cache/zlo-blood-mac/Applications/ZLO Blood.app"; [ -d "$app" ] || app="$PWD/build/ZLO Blood.app"
-[ -d "$app" ] || { echo "build it first: ./bundle-macos.sh" >&2; exit 1; }
+app="$PWD/build/ZLO.app"
+[ -d "$app" ] || { echo "build it first: ./bundle.sh" >&2; exit 1; }
 root="${ZLO_REF:-$HOME/.cache/zlo-blood-mac/ref}/by-hand"; port=3351
 case "${1:-}" in
   "") print= ;;
   --print) print=1 ;;
   --measure)
     dev/mac-backend start 1 >/dev/null; trap 'dev/mac-backend stop 1 >/dev/null' EXIT
-    [ -d "build/ZLO Blood.app" ] || { echo "build it first: ./bundle-macos.sh" >&2; exit 1; }
+    [ -d "build/ZLO.app" ] || { echo "build it first: ./bundle.sh" >&2; exit 1; }
     for what in window-check garden-cost window-page; do echo "== $what"; "dev/$what" --now || true; done 2>&1 | tee build/by-hand.txt
     exit 0 ;;
   --remove)
-    ! pgrep -f "$app/Contents/MacOS/" >/dev/null || { echo "Quit ZLO Blood first (Command Q)." >&2; exit 1; }
-    rm -rf "$root"; tccutil reset All com.numoh.desktop.blood >/dev/null || true
+    ! pgrep -f "$app/Contents/MacOS/" >/dev/null || { echo "Quit the ZLO it opened first (Command Q)." >&2; exit 1; }
+    rm -rf "$root"
     echo "Removed. Your ZLO was not touched."; exit 0 ;;
   *) sed -n '2,8p' "$0"; exit 2 ;;
 esac

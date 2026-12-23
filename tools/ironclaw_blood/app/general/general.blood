@@ -274,7 +274,7 @@ priv fn startup(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let mac = std.os.target() is .MacOs
     zlo.pages.rows(mut v, l, "startup") { mut v =>
         let words = if !g.installed {
-            if mac { "Available when ZLO runs from ZLO.app (tools/ironclaw_blood/bundle-macos.sh)." } else { "Available when ZLO runs from its install (install-linux.sh)." }
+            if mac { "Available when ZLO runs from ZLO.app (tools/ironclaw_blood/bundle.sh)." } else { "Available when ZLO runs from its install (install-linux.sh)." }
         } else if mac { "Starts ZLO when you log in to your Mac." } else { "Starts ZLO when you log in to this computer." }
         zlo.pages.setting(mut v, l, "Open at login", words) { mut v =>
             zlo.pages.toggle(mut v, l, "sw", "Open at login", g.on, .General(.ToggleLogin), !g.installed)

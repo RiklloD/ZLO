@@ -6,8 +6,8 @@
 [build]
 # Use sccache from PATH for shared third-party dependency caching across worktrees.
 rustc-wrapper = "sccache"
-# Keep build intermediates isolated per worktree and per Cargo workspace (backend vs Rune
-# both emit a `zlo` binary) while keeping worktree directories small (Cargo 1.91+).
+# Keep build intermediates isolated per worktree and per Cargo workspace (two of which may
+# emit a `zlo` binary) while keeping worktree directories small (Cargo 1.91+).
 build-dir = "{cargo-cache-home}/build/{workspace-path-hash}"
 # Cap per-invocation Cargo jobs when running multiple parallel agents on one host
 # to avoid triggering the Linux OOM killer on heavy links (wasmtime/cranelift).

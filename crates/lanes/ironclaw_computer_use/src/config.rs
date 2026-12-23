@@ -39,7 +39,7 @@ pub(crate) const INHERITED_ENV: &[&str] = &[
     "TMP",
 ];
 
-/// The engine package bundled by `tools/ironclaw_rune/bundle.sh`, relative to
+/// The engine package bundled by `tools/ironclaw_blood/bundle.sh`, relative to
 /// the backend executable (`ZLO.app/Contents/MacOS/zlo-backend`).
 const BUNDLED_ENGINE_DIR: &str = "../Helpers/computer-use-engine";
 

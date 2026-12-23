@@ -5,14 +5,14 @@
 # person's screen, so it does nothing until they have been away for ten minutes; --now is for your own Mac.
 set -u; cd "$(dirname "$0")/.."
 [ "$(uname)" = Darwin ] || { echo "dev/window-check is for macOS" >&2; exit 2; }
-tool=build/window-check; app="build/ZLO Blood.app/Contents/MacOS/zlo-blood"
+tool=build/window-check; app="build/ZLO.app/Contents/MacOS/zlo"
 [ "$tool" -nt dev/window_check.m ] || clang -fobjc-arc -O2 dev/window_check.m -framework AppKit -o "$tool" || exit 1
-[ -x "$app" ] || { echo "build it first: ./bundle-macos.sh" >&2; exit 1; }
+[ -x "$app" ] || { echo "build it first: ./bundle.sh" >&2; exit 1; }
 idle=$("$tool" --idle)
 [ "${1:-}" = --now ] || [ "$idle" -ge 600 ] || { echo "the person was here $idle s ago: not now" >&2; exit 3; }
 ref=${ZLO_REF:-$HOME/.cache/zlo-blood-mac/ref}; person="$ref/window"; settings="$person/Library/Application Support/ZLO"
 rm -rf "$person"; mkdir -p "$settings" build/live
-echo '{"x":140.0,"y":110.0,"w":1100.0,"h":700.0,"maximized":false}' > "$settings/window-blood.json"
+echo '{"x":140.0,"y":110.0,"w":1100.0,"h":700.0,"maximized":false}' > "$settings/window.json"
 env -u IRONCLAW_DESKTOP_URL -u ZLO_WEBUI_TOKEN ZLO_NO_NOTIFICATIONS=1 HOME="$person" ZLO_HOME="$ref/home1" "$app" > build/live/window.log 2>&1 &
 pid=$!
 trap 'kill $pid 2>/dev/null' EXIT

@@ -100,27 +100,22 @@ test "what was captured is read once and leaves nothing behind" {
     }
 }
 
-test "the Rune app's settings hold until something is set here, and its file is left as it is" {
+test "the settings are read, and a change is written whole" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Fixed } {
         let dir = std.test.TempDir.with_prefix("zlo-snap-prefs")?
         defer std.test.TempDir.close_quiet(move dir)
-        let (theirs, own) = (std.path.join(dir.path(), "snapshots.json"), std.path.join(dir.path(), "snapshots-blood.json"))
+        let at = std.path.join(dir.path(), "snapshots.json")
         assert load(dir.path()) == Prefs {}
-        // As the Rune app writes it.
-        let said = "{\n  \"enabled\": true,\n  \"include_text\": false,\n  \"fallback\": \"cmd-shift-2\"\n}"
-        std.sys.write_text(theirs, said)?
+        std.sys.write_text(at, "{\n  \"enabled\": true,\n  \"include_text\": false,\n  \"fallback\": \"cmd-shift-2\"\n}")?
         let s = zlo.testing.live()
         s.prefs_path = std.path.join(dir.path(), "prefs.json")
         zlo.mac.load(mut s, dir.path())
         assert s.mac.snaps.prefs == Prefs { enabled: true, include_text: false, fallback: "cmd-shift-2" }
-        // The first change here writes this app's own file, which speaks from then on.
         on(mut s, .Enable)
         let saved = false
-        for t in s.jobs { if t.job is .Mac(.SaveSnaps { path, text }) { assert path == own; std.sys.write_text(path, text)?; saved = true } }
-        assert saved && std.sys.Fs.read_text(theirs)? == said
-        assert load(dir.path()) == Prefs { enabled: false, include_text: false, fallback: "cmd-shift-2" }
-        // One that cannot be read is no reason to go back to the other.
-        std.sys.write_text(own, "{")?
+        for t in s.jobs { if t.job is .Mac(.SaveSnaps { path, text }) { assert path == at; std.sys.write_text(path, text)?; saved = true } }
+        assert saved && load(dir.path()) == Prefs { enabled: false, include_text: false, fallback: "cmd-shift-2" }
+        std.sys.write_text(at, "{")?
         assert load(dir.path()) == Prefs {}
     }
 }

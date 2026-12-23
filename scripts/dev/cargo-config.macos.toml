@@ -8,7 +8,7 @@
 # Use sccache from PATH (works across Homebrew arm64/x86_64 and custom installs).
 rustc-wrapper = "sccache"
 # Keep intermediate build dirs outside worktree folders (Cargo 1.91+) so
-# worktrees stay light and separate Cargo workspaces (backend vs Rune) never
+# worktrees stay light and separate Cargo workspaces never
 # overwrite each other's `zlo` binary.
 build-dir = "{cargo-cache-home}/build/{workspace-path-hash}"
 

@@ -4,7 +4,7 @@
 
 > 本文是 [`README.md`](README.md) 的翻译。如有出入，以英文版为准。
 
-我的个人 AI 桌面应用。用 Rust 为 macOS 构建，采用原生的 [Rune](https://github.com/anomalyco/rune) 界面和 [IronClaw](https://github.com/nearai/ironclaw) 后端。
+我的个人 AI 桌面应用。支持 macOS 和 Linux，采用用 [Blood](https://github.com/anomalyco/blood) 编写的原生界面和用 Rust 编写的 [IronClaw](https://github.com/nearai/ironclaw) 后端。
 
 我是 [Lorik](https://github.com/RiklloD)，一名喜欢折腾技术的商科学生。我的想法比工程经验多，所以我和 AI 智能体一起工作，把这些想法变成自己能用的软件。ZLO 就是我围绕这种工作方式构建的应用。
 
@@ -16,18 +16,18 @@
 
 ## 它能做什么
 
-- **原生界面。** 基于 Rune 的 GPU 渲染 Rust 界面。没有 Electron，也没有常驻的内嵌浏览器；浏览器和文档视图只在需要时才创建。
+- **原生界面。** 由 Blood 在 GPU 上绘制。没有 Electron，也没有常驻的内嵌浏览器；浏览器和文档视图只在需要时才创建。
 - **对话、配置文件和模型。** 按任务选择模型，保留不同的配置文件，并通过编排器把工作委派给其他智能体，包括 Codex 和 Claude Code。
 - 通过 IronClaw 后端提供的**工具、技能、记忆和 MCP**。
 - 通过我 fork 的 [computer-use 引擎](https://github.com/RiklloD/hermes-plugin-computer-use-plus)实现的**电脑操控**。
 - **审批。** 每个配置文件要么先询问，要么给予完全访问权限。自动审批默认关闭。
-- **在其他电脑上工作。** 后端可以运行在另一台机器上，比如 Mac mini 或 Linux 服务器，而笔记本上的 ZLO 只是一个窗口。机器之间通过 Tailscale 或 SSH 连接。参见[使用另一台电脑](tools/ironclaw_rune/docs/remote-computers.md)。
+- **在其他电脑上工作。** 后端可以运行在另一台机器上，比如 Mac mini 或 Linux 服务器，而笔记本上的 ZLO 只是一个窗口。机器之间通过 Tailscale 或 SSH 连接。参见[使用另一台电脑](tools/ironclaw_blood/docs/remote-computers.md)。
 
 我在使用中不断修改这个应用。要了解它的当前状态，代码和开发笔记比一份固定的功能清单更可靠。
 
 ## 运行方式
 
-ZLO 分为两部分：**窗口**（Rune 应用）和**后端**（IronClaw，负责运行智能体、它的工具和记忆）。两者通过经过认证的 HTTP 通信。后端在哪里运行由你决定：
+ZLO 分为两部分：**窗口**（桌面应用）和**后端**（IronClaw，负责运行智能体、它的工具和记忆）。两者通过经过认证的 HTTP 通信。后端在哪里运行由你决定：
 
 | 配置 | 什么在哪里运行 | 适用场景 |
 | --- | --- | --- |
@@ -73,7 +73,7 @@ zlo service restart
 
 然后在 Mac 上打开 ZLO，进入 **Settings → Computers**，在 “Found on your tailnet” 下点击服务器旁边的 **Connect**。
 
-[**使用另一台电脑**](tools/ironclaw_rune/docs/remote-computers.md)涵盖完整的设置：
+[**使用另一台电脑**](tools/ironclaw_blood/docs/remote-computers.md)涵盖完整的设置：
 
 - 设置 Linux 服务器或第二台 Mac；
 - 一键配对、用配对码配对或通过 SSH 配对；
@@ -83,7 +83,7 @@ zlo service restart
 - 连接如何受到保护；
 - 故障排除。
 
-[**保持机器更新**](tools/ironclaw_rune/docs/updates.md)介绍了 “Update all machines” 和 `zlo update`。
+[**保持机器更新**](tools/ironclaw_blood/docs/updates.md)介绍了 “Update all machines” 和 `zlo update`。
 
 ## 从源码构建
 
@@ -92,16 +92,16 @@ zlo service restart
 ```sh
 git clone https://github.com/RiklloD/ZLO.git
 cd zlo
-sh tools/ironclaw_rune/bundle.sh
+sh tools/ironclaw_blood/bundle.sh
 ```
 
 该脚本会构建后端和桌面应用，下载并校验固定版本的 computer-use 引擎，为应用包签名，并安装到 `~/Applications/ZLO.app`。它会替换已有的安装：如果应用正在运行，会先退出它；如果之前是打开的，会重新打开。
 
 | 命令 | 结果 |
 | --- | --- |
-| `sh tools/ironclaw_rune/bundle.sh` | 构建，安装到 `~/Applications/ZLO.app`，重新打开 |
-| `sh tools/ironclaw_rune/bundle.sh --no-install` | 只构建，输出到 `tools/ironclaw_rune/target/ZLO.app` |
-| `sh tools/ironclaw_rune/bundle.sh --light` | 构建并安装 **ZLO Light.app**，它没有后端，也没有 computer-use 引擎。它是一个独立的应用，所以不会替换 ZLO。 |
+| `sh tools/ironclaw_blood/bundle.sh` | 构建，安装到 `~/Applications/ZLO.app`，重新打开 |
+| `sh tools/ironclaw_blood/bundle.sh --no-install` | 只构建，输出到 `tools/ironclaw_blood/build/ZLO.app` |
+| `sh tools/ironclaw_blood/bundle.sh --light` | 构建并安装 **ZLO Light.app**，它没有后端，也没有 computer-use 引擎。它是一个独立的应用，所以不会替换 ZLO。 |
 
 单独构建后端（用于服务器）：
 
@@ -109,13 +109,12 @@ sh tools/ironclaw_rune/bundle.sh
 cargo build --release -p ironclaw     # 二进制文件位于 target/release/zlo
 ```
 
-修改桌面工作区时：
+修改桌面应用时：
 
 ```sh
-cd tools/ironclaw_rune
-cargo check
-cargo clippy --all-targets -- -D warnings
-cargo test
+cd tools/ironclaw_blood
+./bootstrap.sh --install
+./check.sh
 ```
 
 修改后端代码前，请先阅读 [`AGENTS.md`](AGENTS.md) 和所属 crate 的说明。
@@ -124,10 +123,10 @@ cargo test
 
 | 路径 | 内容 |
 | --- | --- |
-| [`tools/ironclaw_rune/`](tools/ironclaw_rune/) | 桌面应用及其独立的 Cargo 工作区 |
-| [`tools/ironclaw_rune/app/`](tools/ironclaw_rune/app/) | Rune 界面、原生视图、偏好设置、后端监管，以及电脑列表（`src/remote*`、`src/pages/computers*`） |
-| [`tools/ironclaw_rune/client/`](tools/ironclaw_rune/client/) | 桌面端的类型化 HTTP 客户端，包括配对、Tailscale 发现、SSH 和钥匙串 |
-| [`tools/ironclaw_rune/docs/`](tools/ironclaw_rune/docs/) | 用户指南：其他电脑、更新 |
+| [`tools/ironclaw_blood/`](tools/ironclaw_blood/) | 桌面应用及其安装脚本 |
+| [`tools/ironclaw_blood/app/`](tools/ironclaw_blood/app/) | 界面、状态、偏好设置、后端监管，以及电脑列表 |
+| [`tools/ironclaw_blood/client/`](tools/ironclaw_blood/client/) | 桌面端的类型化 HTTP 客户端，包括配对、Tailscale 发现、SSH 和钥匙串 |
+| [`tools/ironclaw_blood/docs/`](tools/ironclaw_blood/docs/) | 用户指南：其他电脑、更新 |
 | [`crates/`](crates/) | IronClaw 后端以及我对它的扩展 |
 | [`crates/product/ironclaw_webui/`](crates/product/ironclaw_webui/) | ZLO 与之通信的 HTTP 网关，包括配对、设备和 Tailscale 身份监听器 |
 | [`crates/app/ironclaw_cli/`](crates/app/ironclaw_cli/) | `zlo` 二进制：`serve`、`remote`、`pair`、`devices`、`update`、`service` |
@@ -142,7 +141,7 @@ cargo test
 
 ZLO 是我对 [NEAR AI](https://github.com/nearai) 所构建的 [IronClaw](https://github.com/nearai/ironclaw) 的个人 fork。我在这个基础上构建了自己的桌面应用，并继续按自己的需要修改后端。智能体运行时、安全机制以及这个仓库的大部分内容都来自他们的工作。
 
-界面使用 [Rune](https://github.com/anomalyco/rune)。computer-use 辅助程序来自 [hermes-plugin-computer-use-plus](https://github.com/RiklloD/hermes-plugin-computer-use-plus)。ZLO 连接其他电脑的方式参照了 [T3 Code](https://github.com/pingdotgg/t3code) 的远程环境，用 Tailscale 代替了它的托管中继。
+界面使用 [Blood](https://github.com/anomalyco/blood) 编写。computer-use 辅助程序来自 [hermes-plugin-computer-use-plus](https://github.com/RiklloD/hermes-plugin-computer-use-plus)。ZLO 连接其他电脑的方式参照了 [T3 Code](https://github.com/pingdotgg/t3code) 的远程环境，用 Tailscale 代替了它的托管中继。
 
 这个仓库是我的个人项目，不是 IronClaw 或 NEAR AI 的官方发布。
 

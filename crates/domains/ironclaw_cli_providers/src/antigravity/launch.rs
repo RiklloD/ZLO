@@ -49,7 +49,7 @@ const KEPT_ENV: [&str; 10] = [
 /// keyring entry, unless it believes it runs over SSH (t3code
 /// `antigravityEnvironment`). ZLO can look that entry up only on macOS
 /// ([`super::signin::KeyringEntry::agy`]); elsewhere the agent, and the
-/// app's sign-in (Rune `agy_login`, which sets the same), run "over SSH",
+/// app's sign-in (`agy.blood`, which sets the same), run "over SSH",
 /// so the sign-in is the profile's `antigravity-oauth-token` that
 /// [`super::signin`] reads.
 fn ssh_connection(macos: bool) -> Option<std::ffi::OsString> {

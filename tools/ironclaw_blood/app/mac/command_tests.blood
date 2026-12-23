@@ -19,10 +19,10 @@ test "the link is made and mended only where it is ZLO's" {
         let root = std.sys.Fs.resolve(dir.path())?
         let at = std.path.join(root, "home/.zlo/bin/zlo")
         let bin = std.path.join(root, "home/.zlo/bin")
-        let old = app_in(root, "Old/ZLO Blood.app", BUNDLE)?
-        let new = app_in(root, "Applications/ZLO Blood.app", BUNDLE)?
-        assert bundled(std.path.join(root, "Old/ZLO Blood.app/Contents/MacOS/zlo-blood")) == .Some(old.clone())
-        let other = app_in(root, "Other.app", "com.numoh.desktop")?
+        let old = app_in(root, "Old/ZLO.app", BUNDLE)?
+        let new = app_in(root, "Applications/ZLO.app", BUNDLE)?
+        assert bundled(std.path.join(root, "Old/ZLO.app/Contents/MacOS/zlo")) == .Some(old.clone())
+        let other = app_in(root, "Other.app", "com.numoh.desktop.light")?
         assert !in_bundle(other) && bundled(std.path.join(root, "build/zlo")) is .None
 
         // Missing: made, folder and all, and written down.

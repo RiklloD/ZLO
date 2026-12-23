@@ -1,11 +1,10 @@
 /// The window's size between launches, and whether it filled the screen, as the first launch
-/// does. Where it stands is the window manager's. The Rune app keeps the same facts in
-/// `window.json`; this app has a file of its own, so two open windows do not undo each other.
+/// does. Where it stands is the window manager's.
 namespace zlo.window_state
 
 /// How long the window rests before its size is written.
 pub const QUIET_MS: u64 = 500
-priv const FILE: str = "window-blood.json"
+priv const FILE: str = "window.json"
 
 @derive(std.Json, Copy, Eq, Show)
 pub struct Saved { pub w: f32 = 0.0, pub h: f32 = 0.0, pub maximized: bool = false }

@@ -31,17 +31,9 @@ check-pkg PKG *ARGS:
 check-backend *ARGS:
     SKIP_FRONTEND_BUILD=1 cargo check --locked -p ironclaw --bin zlo {{ARGS}}
 
-# Fast ZLO Rune desktop app check (pass `client` to check only zlo_client, `full` for clippy + tests)
-check-rune MODE="check":
-    @if [ "{{MODE}}" = "client" ]; then \
-        cd tools/ironclaw_rune && cargo check --locked -p zlo_client --all-targets; \
-    else \
-        sh tools/ironclaw_rune/linux-check.sh {{MODE}}; \
-    fi
-
-# Cross-check the active hot areas on Linux (native on Linux, Docker on macOS)
-check-linux MODE="check":
-    sh tools/ironclaw_rune/linux-check.sh {{MODE}} --with-backend-hotspots
+# The desktop app's checks: types, lint, tests (all parts, or only those named: `just check-app kit client`)
+check-app *PARTS:
+    tools/ironclaw_blood/check.sh {{PARTS}}
 
 # Zero-warnings Clippy across the entire workspace
 lint:
@@ -144,7 +136,7 @@ gc *ARGS:
     fi
     git worktree list --porcelain | awk '/^worktree /{print $2}' | while read -r wt; do
         [ "$wt" = "$CUR" ] && continue
-        for t in "$wt/target" "$wt/tools/ironclaw_rune/target" "$wt/tools/ironclaw_silk_decoder/target"; do
+        for t in "$wt/target" "$wt/tools/ironclaw_silk_decoder/target"; do
             [ -d "$t" ] || continue
             active=0
             if command -v lsof >/dev/null 2>&1; then

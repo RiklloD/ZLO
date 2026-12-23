@@ -6,8 +6,8 @@
 # A locked screen shows no window to anyone.
 set -u; cd "$(dirname "$0")/.."
 [ "$(uname)" = Darwin ] || { echo "dev/window-page is for macOS" >&2; exit 2; }
-app="build/ZLO Blood.app/Contents/MacOS/zlo-blood"; ref=${ZLO_REF:-$HOME/.cache/zlo-blood-mac/ref}
-[ -x "$app" ] || { echo "build it first: ./bundle-macos.sh" >&2; exit 1; }
+app="build/ZLO.app/Contents/MacOS/zlo"; ref=${ZLO_REF:-$HOME/.cache/zlo-blood-mac/ref}
+[ -x "$app" ] || { echo "build it first: ./bundle.sh" >&2; exit 1; }
 [ build/window-check -nt dev/window_check.m ] || clang -fobjc-arc -O2 dev/window_check.m -framework AppKit -o build/window-check || exit 1
 [ build/window-drive -nt dev/window_drive.m ] || clang -fobjc-arc -O2 dev/window_drive.m -framework AppKit -framework ApplicationServices -o build/window-drive || exit 1
 idle=$(build/window-check --idle)

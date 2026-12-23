@@ -22,7 +22,7 @@ The installer turns self-update on for the source it downloads, so this works wi
 curl -fsSL https://raw.githubusercontent.com/RiklloD/ZLO/main/install.sh | sh
 ```
 
-or, from your own checkout, `git pull && sh tools/ironclaw_rune/bundle.sh`. All three rebuild ZLO and its backend, reinstall the app, and reopen it.
+or, from your own checkout, `git pull && sh tools/ironclaw_blood/bundle.sh`. All three rebuild ZLO and its backend, reinstall the app, and reopen it.
 
 `zlo` is `~/.zlo/bin/zlo`, a link the installer makes (and ZLO repairs when it opens after a move) to `~/Applications/ZLO.app/Contents/MacOS/zlo-backend`; if your terminal does not find it, open a new terminal or use that full path. For the app, `zlo update` hands off to the same background job as **Update available** (its log is `~/.zlo/update/update.log`), rebuilds the app where it is installed, and signs it ad-hoc again when it was signed that way.
 
@@ -66,7 +66,7 @@ A machine only rebuilds when the new commits change something it runs:
 | The commits touch | ZLO on a Mac | A backend on its own |
 | --- | --- | --- |
 | the backend (`crates/`) | rebuilds | rebuilds |
-| the desktop app (`tools/ironclaw_rune/`) | rebuilds | nothing to do, keeps running |
+| the desktop app (`tools/ironclaw_blood/`) | rebuilds | nothing to do, keeps running |
 | only docs, guidance files, CI or tests | nothing to do | nothing to do |
 
 So an app-only change never restarts a remote backend or interrupts its chats, and its row stays **up to date**.
@@ -117,12 +117,15 @@ What "rebuild" means depends on how the machine runs IronClaw:
 
 | Installed as | An update runs |
 | --- | --- |
-| ZLO on a Mac (the backend inside `ZLO.app`) | `tools/ironclaw_rune/bundle.sh` from the checkout, which rebuilds, reinstalls and reopens ZLO |
+| ZLO on a Mac (the backend inside `ZLO.app`) | `tools/ironclaw_blood/bundle.sh` from the checkout, which rebuilds, reinstalls and reopens ZLO |
+| ZLO on a Linux desktop (`~/.local/share/zlo/app`) | `cargo build` for the backend and `tools/ironclaw_blood/install-linux.sh --stage` for the window, side by side; each file is then replaced atomically, and the window reopens itself |
 | `zlo` on its own (`~/.zlo/bin/zlo`, a service) | `cargo build --release -p ironclaw --bin zlo`, replaces the binary atomically, then restarts `zlo service` if it's installed (otherwise it tells you to restart `zlo serve`) |
 
 A remote update runs as a separate process that outlives the backend's restart. It keeps its progress in `~/.zlo/update/`, and only one update runs at a time.
 
 **The first update after the rename, on a machine that runs the backend on its own.** A pre-rename `ironclaw update` builds the new code but then looks for `target/release/ironclaw`, which the build no longer produces. Update such a machine once by hand: `git pull && cargo build --release -p ironclaw`, `mkdir -p ~/.zlo/bin && cp target/release/zlo ~/.zlo/bin/`, then `~/.zlo/bin/zlo service install`. That installs the `zlo` service and retires the old `ironclaw` one; later updates work from ZLO again. ZLO on a Mac needs nothing: its update runs `bundle.sh`, which knows the new name.
+
+**The first update to the app of December 2026, on Linux.** Since then the desktop app is another program (`tools/ironclaw_blood`), and the updater of an older ZLO on a Linux desktop looks for the old one: it stops with "tools/ironclaw_rune is missing from the source" and changes nothing. Install it once by hand: `git pull && sh tools/ironclaw_blood/install-linux.sh`, then quit ZLO and open it again. A Mac, and a backend on its own, go over by themselves.
 
 ## What an update refuses to do
 

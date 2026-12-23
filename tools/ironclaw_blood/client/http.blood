@@ -12,7 +12,7 @@ pub const V2: str = "/api/webchat/v2"
 /// Calls answered with 429 are sent again this many times.
 priv const MAX_RATE_LIMIT_RETRIES: u64 = 6
 priv const MAX_ANSWER: u64 = 67_108_864
-priv const USER_AGENT: str = "zlo-blood/0.1.0"
+priv const USER_AGENT: str = "zlo/0.1.0"
 priv const HEX: str = "0123456789ABCDEF"
 
 /// A gateway to talk to.

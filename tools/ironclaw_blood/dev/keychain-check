@@ -4,7 +4,7 @@
 #   blood build zlo.probe.main -o build/zlo-probe && dev/keychain-check
 set -u; cd "$(dirname "$0")/.."
 [ "$(uname)" = Darwin ] || { echo "dev/keychain-check is for macOS" >&2; exit 2; }
-service="ZLO Blood check $$"
+service="ZLO check $$"
 trap 'security delete-generic-password -s "$service" >/dev/null 2>&1' EXIT
 said=$(build/zlo-probe --keychain "$service" 2>&1)
 want="before: nothing

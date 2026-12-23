@@ -1,6 +1,4 @@
-/// Which engine this app runs, on which data, and whether it may run one at all. The Rune app
-/// answers the same questions in `service.rs` and `remote.rs`; both apps share one engine and one
-/// data folder, so the answers have to agree.
+/// Which engine this app runs, on which data, and whether it may run one at all.
 namespace zlo.finding
 
 /// What only the main thread may read (the environment), gathered once at startup.
@@ -42,8 +40,8 @@ pub fn is_file(path: str) -> bool needs { std.sys.Fs } {
     st.kind is .File
 }
 
-/// Where an engine may be, the one that matches this app best first: beside this program, beside
-/// the Rune app, the command-line tool, and the tool's name from before ZLO.
+/// Where an engine may be, the one that matches this app best first: beside this program, in the
+/// installed app, the command-line tool, and the tool's name from before ZLO.
 pub fn places(exe: str, user_home: str, data_home: str) -> Vec<Engine> {
     let out: Vec<Engine> = []
     let dir = std.path.parent(exe) ?? ""

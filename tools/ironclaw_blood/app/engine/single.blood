@@ -1,7 +1,6 @@
 /// One window for each data folder: a second launch hands over to the first (its window comes
 /// forward) and ends before it starts anything. Without this it would take the first one's engine
-/// for a leftover. The Rust side is Rune's `single_instance`; the Rune app has a name of its own,
-/// so both apps may be open at once.
+/// for a leftover. An app installed without an engine (ZLO Light) may be open beside it.
 ///
 /// The first launch listens on a socket in the person's runtime folder, which only they can reach.
 /// A later one connects, says its activation token and waits for the answer. A socket left by an
@@ -22,11 +21,12 @@ pub enum Claim {
 }
 
 /// The socket for the data in `home` with the settings in `config`. The usual folders share one
-/// name; a window on other data (a test, a second ZLO) is an app of its own.
-pub fn socket_path(runtime: str, home: str, config: str, user_home: str) -> str {
+/// name; a window on other data (a test, a second ZLO) is an app of its own, and so is a `light` one.
+pub fn socket_path(runtime: str, home: str, config: str, user_home: str, light: bool) -> str {
     let usual = home == std.path.join(user_home, ".zlo") || home == std.path.join(user_home, ".ironclaw/reborn")
     let own = config == std.path.join(user_home, ".config") || config == std.path.join(user_home, "Library/Application Support")
-    let name = if usual && own { "zlo-blood" } else { "zlo-blood-${mark("$home\n$config")}" }
+    let app = if light { "zlo-light" } else { "zlo" }
+    let name = if usual && own { app.clone() } else { "$app-${mark("$home\n$config")}" }
     std.path.join(runtime, "$name.sock")
 }
 

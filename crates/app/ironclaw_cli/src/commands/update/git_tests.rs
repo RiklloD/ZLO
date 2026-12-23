@@ -229,13 +229,13 @@ fn only_paths_an_installation_is_built_from_need_a_rebuild() {
         ),
         (
             Scope::Backend,
-            &["tools/ironclaw_rune/app/src/main.rs"],
+            &["tools/ironclaw_blood/app/main.blood"],
             false,
         ),
-        (Scope::App, &["tools/ironclaw_rune/app/src/main.rs"], true),
+        (Scope::App, &["tools/ironclaw_blood/app/main.blood"], true),
         (Scope::App, &["crates/app/ironclaw_cli/src/main.rs"], true),
         (Scope::App, &["docs/using/cli.mdx", "README.md"], false),
-        (Scope::App, &["tools/ironclaw_rune/docs/updates.md"], false),
+        (Scope::App, &["tools/ironclaw_blood/docs/updates.md"], false),
         (
             Scope::Backend,
             &["crates/x/AGENTS.md", ".github/workflows/ci.yml"],
@@ -270,10 +270,10 @@ fn commits_that_change_nothing_here_are_not_an_update() {
     let r = repos();
     let checkout = Checkout::open(&r.checkout).expect("opens");
     let built = checkout.head().expect("head");
-    std::fs::create_dir_all(r.other.join("tools/ironclaw_rune/app")).expect("dirs");
+    std::fs::create_dir_all(r.other.join("tools/ironclaw_blood/app")).expect("dirs");
     commit(
         &r.other,
-        "tools/ironclaw_rune/app/main.rs",
+        "tools/ironclaw_blood/app/main.blood",
         "app\n",
         "App only",
     );

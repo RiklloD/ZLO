@@ -10,11 +10,11 @@ test "the window's frame is a file of its own, and a broken one is a first launc
     provide { std.sys.MemFs } {
         assert load("/c/ZLO") is .None
         std.sys.Fs.make_dir_all("/c/ZLO")?
-        std.sys.write_text("/c/ZLO/window-blood.json", "{\"x\":80.0,\"y\":45.5,\"w\":1200.0,\"h\":800.0,\"maximized\":false}")?
+        std.sys.write_text("/c/ZLO/window.json", "{\"x\":80.0,\"y\":45.5,\"w\":1200.0,\"h\":800.0,\"maximized\":false}")?
         assert load("/c/ZLO") == .Some(zlo.host.Frame { x: 80.0, y: 45.5, w: 1200.0, h: 800.0 })
-        std.sys.write_text("/c/ZLO/window-blood.json", "{\"x\":1")?
+        std.sys.write_text("/c/ZLO/window.json", "{\"x\":1")?
         assert load("/c/ZLO") is .None
-        std.sys.write_text("/c/ZLO/window-blood.json", "{\"x\":0,\"y\":0,\"w\":3,\"h\":3}")?
+        std.sys.write_text("/c/ZLO/window.json", "{\"x\":0,\"y\":0,\"w\":3,\"h\":3}")?
         assert load("/c/ZLO") is .None
     }
 }

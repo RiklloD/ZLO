@@ -10,12 +10,12 @@ import json, os, re, shutil, signal, socket, subprocess, sys, tempfile, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
-APP = Path(sys.argv[1] if len(sys.argv) > 1 else HERE / "build/ZLO Blood.app").resolve()
-EXE, ENGINE = APP / "Contents/MacOS/zlo-blood", APP / "Contents/MacOS/zlo-backend"
+APP = Path(sys.argv[1] if len(sys.argv) > 1 else HERE / "build/ZLO.app").resolve()
+EXE, ENGINE = APP / "Contents/MacOS/zlo", APP / "Contents/MacOS/zlo-backend"
 PORT = int(os.environ.get("ZLO_CHECK_PORT", "3331"))
 if sys.platform != "darwin": sys.exit("this check is for macOS")
 for f in (EXE, ENGINE):
-    if not f.is_file(): sys.exit(f"no {f}: ./bundle-macos.sh first")
+    if not f.is_file(): sys.exit(f"no {f}: ./bundle.sh first")
 
 ROOT = Path(tempfile.mkdtemp(prefix="zlo-check-")).resolve()
 PERSON, DATA, GIVEN = ROOT / "person", ROOT / "data", ROOT / "given"

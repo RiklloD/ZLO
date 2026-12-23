@@ -20,7 +20,7 @@ pub const DEFAULT_HOME_DIR_NAME: &str = ".zlo";
 
 /// The desktop app's own log, relative to the user's home directory
 /// (macOS). Written by the ZLO app, read by `zlo triage`.
-pub const DESKTOP_APP_LOG_RELATIVE_PATH: &str = "Library/Logs/ZLO/rune.log";
+pub const DESKTOP_APP_LOG_RELATIVE_PATH: &str = "Library/Logs/ZLO/zlo.log";
 
 /// File in the state root holding the pid of the backend the desktop app
 /// started (`zlo-backend serve`); present only while that backend runs.

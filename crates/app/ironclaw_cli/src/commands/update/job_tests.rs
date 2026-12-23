@@ -690,10 +690,10 @@ fn an_up_to_date_build_is_not_rebuilt() {
 fn commits_that_change_nothing_here_are_pulled_but_not_built() {
     let r = repos();
     let built = super::super::git::tests::sh(&r.checkout, &["rev-parse", "HEAD"]);
-    std::fs::create_dir_all(r.other.join("tools/ironclaw_rune/app")).expect("dirs");
+    std::fs::create_dir_all(r.other.join("tools/ironclaw_blood/app")).expect("dirs");
     let tip = commit(
         &r.other,
-        "tools/ironclaw_rune/app/main.rs",
+        "tools/ironclaw_blood/app/main.blood",
         "app\n",
         "App only",
     );
@@ -1005,7 +1005,7 @@ fn the_detached_command_carries_only_local_values() {
 #[test]
 fn the_quit_walk_stops_at_the_updater_so_the_zlo_above_it_quits() {
     let running =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tools/ironclaw_rune/running.sh");
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tools/ironclaw_blood/running.sh");
     // An outer shell stands in for the updater; the inner one is the
     // install script. Without the variable the walk climbs past the
     // updater into whatever started it (the ZLO that must quit).
@@ -1051,7 +1051,7 @@ fn the_quit_walk_stops_at_the_updater_so_the_zlo_above_it_quits() {
 #[test]
 fn the_quit_lookup_finds_processes_above_the_install_script() {
     let running =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tools/ironclaw_rune/running.sh");
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tools/ironclaw_blood/running.sh");
     // The outer shell stands in for the ZLO: looked up by its own name.
     let inner = format!(
         ". '{}'; n=$(ps -o comm= -p $PPID); echo $PPID; zlo_named_pids \"${{n##*/}}\"",
@@ -1154,7 +1154,7 @@ fn a_linux_desktop_install_is_detected_from_its_backend_beside_the_window() {
 }
 
 #[test]
-fn a_linux_desktop_install_replaces_both_binaries_or_neither() {
+fn a_linux_desktop_install_replaces_everything_or_nothing() {
     let root = tempfile::tempdir().expect("root");
     let dir = linux_install(root.path());
     let staging = root.path().join("staged");
@@ -1173,11 +1173,43 @@ fn a_linux_desktop_install_replaces_both_binaries_or_neither() {
         b"old backend"
     );
 
-    // Both: both swapped in, executable.
-    std::fs::write(staging.join("zlo"), b"new window").expect("staged");
+    // Both, with what the window needs beside it: all swapped in, the
+    // programs executable. A font only the old version had goes; what else
+    // lies in the folder is not the update's to touch.
+    let put = |root: &Path, file: &str, text: &str| {
+        let at = root.join(file);
+        std::fs::create_dir_all(at.parent().expect("folder")).expect("folder");
+        std::fs::write(at, text).expect("file");
+    };
+    put(&dir, "assets/fonts/a.ttf", "old a");
+    put(&dir, "assets/fonts/gone.ttf", "old");
+    put(&dir, "notes.txt", "mine");
+    let window = staging.join("window");
+    put(&window, "zlo", "new window");
+    put(&window, "LICENSE-blood", "new licence");
+    put(&window, "assets/fonts/a.ttf", "new a");
+    put(&window, "assets/icon.svg", "new icon");
     SystemUpdateHost
         .install_staged(&kind, &staging, &log)
         .expect("installs");
+    for (file, text) in [
+        ("LICENSE-blood", "new licence"),
+        ("assets/fonts/a.ttf", "new a"),
+        ("assets/icon.svg", "new icon"),
+        ("notes.txt", "mine"),
+    ] {
+        assert_eq!(
+            std::fs::read_to_string(dir.join(file)).expect("installed"),
+            text,
+            "{file}"
+        );
+    }
+    let mut fonts: Vec<_> = std::fs::read_dir(dir.join("assets/fonts"))
+        .expect("fonts")
+        .map(|e| e.expect("font").file_name())
+        .collect();
+    fonts.sort();
+    assert_eq!(fonts, ["a.ttf"], "nothing old, nothing half-copied");
     assert_eq!(
         std::fs::read(dir.join("zlo")).expect("window"),
         b"new window"
@@ -1226,7 +1258,7 @@ fn a_linux_desktop_install_replaces_both_binaries_or_neither() {
 }
 
 #[test]
-fn a_linux_desktop_build_needs_the_rune_workspace_in_the_source() {
+fn a_linux_desktop_build_needs_the_window_in_the_source() {
     let root = tempfile::tempdir().expect("root");
     let dir = linux_install(root.path());
     let repo = root.path().join("repo");
@@ -1236,9 +1268,10 @@ fn a_linux_desktop_build_needs_the_rune_workspace_in_the_source() {
     let log = tempfile::tempfile().expect("log");
     let err = SystemUpdateHost
         .build_staged(&InstallKind::LinuxApp { dir }, &repo, &staging, &log)
-        .expect_err("no Rune workspace");
+        .expect_err("no window in the source");
     assert!(
-        err.to_string().contains("tools/ironclaw_rune is missing"),
+        err.to_string()
+            .contains("tools/ironclaw_blood/install-linux.sh is missing"),
         "{err}"
     );
     assert!(
@@ -1264,8 +1297,7 @@ fn builds_use_the_committed_lockfile() {
             "zlo"
         ]
     );
-    assert!(WINDOW_BUILD_ARGS.contains(&"--locked"));
-    assert!(WINDOW_BUILD_ARGS.ends_with(&["-p", "ironclaw_rune"]));
+
 }
 
 /// The MacBook case: an install replaced the app, but the backend that was

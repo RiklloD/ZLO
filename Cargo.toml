@@ -87,9 +87,9 @@ members = [
 ]
 default-members = ["crates/app/ironclaw_cli"]
 exclude = [
-    # Standalone ZLO desktop app (Rune): its own workspace, kept out of the
-    # main build.
-    "tools/ironclaw_rune",
+    # The desktop app ZLO had before `tools/ironclaw_blood` (Rust, Rune): its
+    # own workspace, archived and never built here.
+    "archive/ironclaw_rune",
     # Standalone helper binary, `[workspace]`-rooted and never built here (it
     # needs libclang + a C toolchain). Its §5 home is `tools/`, beside the
     # stress harness — WS7 relocated it out of `crates/`, which after the
@@ -230,7 +230,7 @@ zip = { version = "9", default-features = false }
 # side of such a pair can turn a clean item into an unreachable one. CI builds
 # combinations clippy never lints — the per-package feature-subset lanes
 # (`scripts/ci/package-feature-flags.sh`, `reborn-tests.yml`) and the separate
-# Rune desktop workspace — where `deny` would make a lint fire a hard build
+# archived Rune desktop workspace — where `deny` would make a lint fire a hard build
 # failure. CI's `-D warnings` clippy lanes (default + all-features) still
 # enforce it on every PR/merge. (`deny` shipped briefly on this branch,
 # 2026-11-11, and was walked back 2026-11-12.)

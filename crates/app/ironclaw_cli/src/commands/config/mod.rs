@@ -30,7 +30,7 @@ enum ConfigSubcommand {
 #[derive(Debug, Args)]
 struct ConfigPathCommand {
     /// Print only the (migrated) home folder, nothing else. For scripts:
-    /// `install.sh` and the app's `zlo` link (`tools/ironclaw_rune/app/src/cli_link.rs`)
+    /// `install.sh` and the app's `zlo` link (`tools/ironclaw_blood/app/mac/command.blood`)
     /// read it to learn where `bin/zlo` and `update/update.lock` live.
     #[arg(long)]
     home: bool,

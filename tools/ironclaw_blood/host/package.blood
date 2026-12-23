@@ -12,8 +12,7 @@ Package {
         linux: Link {
             c_sources: ["host_common.c", "host_linux.c", "mac_none.c"]
             c_flags: ["-std=gnu11", "-Wall", "-Wextra", "-O2"]
-            // An installed copy brings its wgpu-native along in `lib/` beside the program.
-            ld_flags: [r"-Wl,-rpath,$ORIGIN/lib"]
+
         }
         macos: Link {
             c_sources: ["host_common.c", "host_mac.m", "notes_mac.m", "allow_mac.m", "folders_mac.m", "hands_mac.m", "snap_mac.m", "page_mac.m"]

@@ -4,7 +4,12 @@
 /// voice where there is no engine for it, to work on its controls. `--retina`
 /// makes the picture at two pixels a point, as the Rune app's are on macOS.
 /// `zlo --drive OUT.png [--size WxH] -- STEP...`: the app off-screen, driven by a script (`zlo.drive`).
+///
+/// A build that is not installed never opens the person's own data by accident: it wants a `ZLO_HOME`
+/// (or an engine's address in `IRONCLAW_DESKTOP_URL`), or to be told `--mine`.
 namespace zlo
+
+priv const USAGE: str = "usage: zlo [--page NAME] [--size WxH] [--thread ID] [--voice]\n       zlo --scene NAME [--snap OUT.png] [--size WxH] [--turns N] [--retina]\n       zlo --drive OUT.png [--size WxH] -- STEP...\nA build that is not installed needs ZLO_HOME=<a data folder>, or --mine to open your own."
 
 /// The settings pages `--page` can open on.
 priv const ALL: [Page; 20] = [
@@ -23,6 +28,7 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, zlo.client.keychain.Log
     let voice = false
     let drive = false
     let retina = false
+    let mine = false
     let steps: Vec<str> = []
     let i: u64 = 0
     while i < args.len() {
@@ -43,16 +49,25 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, zlo.client.keychain.Log
             }
             "--thread" => { thread = next; i += 1 }
             "--voice" => voice = true
-            _ => {}
+            "--mine" => mine = true
+            "--help" | "-h" => { std.sys.Stdio.write_out(std.bytes.of_str("$USAGE\n")) catch { std.sys.IoError { .. } => return 1 }; return 0 }
+            other => {
+                // What macOS hands an app it opens is no option of ours.
+                if other.starts_with("--") { std.sys.Stdio.eprintln("no option called $other\n$USAGE"); return 2 }
+            }
         }
         i += 1
     }
     let facts = if scene.is_empty() { zlo.finding.read() } else { zlo.finding.Facts {} }
+    if scene.is_empty() && !mine && !facts.elsewhere && std.sys.Env.var_non_empty("ZLO_HOME") is .None && zlo.startup.bundle(zlo.startup.here("")) is .None {
+        std.sys.Stdio.eprintln("this ZLO is a build, not an installed one\n$USAGE")
+        return 2
+    }
     // One window for each data folder: a later launch hands over to it, before it starts anything.
     let door: Option<std.os.Fd> = if scene.is_empty() {
         let runtime = zlo.single.runtime_dir(std.sys.Env.var("USER") ?? "")
         let token = std.sys.Env.var_non_empty("XDG_ACTIVATION_TOKEN") ?? (std.sys.Env.var("DESKTOP_STARTUP_ID") ?? "")
-        match zlo.single.claim(if runtime.is_empty() { "" } else { zlo.single.socket_path(runtime, facts.home, facts.config, facts.user_home) }, token) {
+        match zlo.single.claim(if runtime.is_empty() { "" } else { zlo.single.socket_path(runtime, facts.home, facts.config, facts.user_home, facts.light) }, token) {
             .HandedOver => return 0
             .First { listener } => .Some(listener)
             .Alone => .None

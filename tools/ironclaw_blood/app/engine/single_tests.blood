@@ -1,13 +1,14 @@
 /// One window for each data folder.
 namespace zlo.single.tests
 
+fn path(home: str, light: bool) -> str { zlo.single.socket_path("/run/user/1000", home, "/home/me/.config", "/home/me", light) }
+
 test "the usual folders share one name, other data has its own" {
-    let usual = zlo.single.socket_path("/run/user/1000", "/home/me/.zlo", "/home/me/.config", "/home/me")
-    assert usual == "/run/user/1000/zlo-blood.sock"
-    let other = zlo.single.socket_path("/run/user/1000", "/home/me/zlo-b", "/home/me/.config", "/home/me")
-    assert other != usual && other.starts_with("/run/user/1000/zlo-blood-")
-    assert other == zlo.single.socket_path("/run/user/1000", "/home/me/zlo-b", "/home/me/.config", "/home/me")
-    assert other != zlo.single.socket_path("/run/user/1000", "/home/me/zlo-c", "/home/me/.config", "/home/me")
+    assert path("/home/me/.zlo", false) == "/run/user/1000/zlo.sock"
+    assert path("/home/me/.zlo", true) == "/run/user/1000/zlo-light.sock"
+    let other = path("/home/me/zlo-b", false)
+    assert other.starts_with("/run/user/1000/zlo-") && other == path("/home/me/zlo-b", false)
+    assert other != path("/home/me/zlo-c", false) && other != path("/home/me/zlo-b", true)
 }
 
 /// What the second launch of an app gets, while the first one answers.

@@ -1,5 +1,5 @@
 //! `zlo transfer`'s SSH invocation, built as an argument list with the
-//! same rules as the app's SSH route (`tools/ironclaw_rune/client/src/ssh.rs`):
+//! same rules as the app's SSH route (`tools/ironclaw_blood/client/ssh.blood`):
 //! the system `/usr/bin/ssh`, `BatchMode=yes` (no password prompt, no
 //! unknown host key accepted), no agent or X11 forwarding, a validated
 //! `user@host[:port]` passed as one argument after `--`, and a remote

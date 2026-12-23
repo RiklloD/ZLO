@@ -383,7 +383,7 @@ mod tests {
             logs_dir: "/home/u/.zlo/logs".into(),
             backend_logs: vec!["/home/u/.zlo/logs/serve.stderr.log".into()],
             update_log: "/home/u/.zlo/update/update.log".into(),
-            desktop_app_log: Some("/home/u/Library/Logs/ZLO/rune.log".into()),
+            desktop_app_log: Some("/home/u/Library/Logs/ZLO/zlo.log".into()),
             desktop_backend_pid_file: "/home/u/.zlo/zlo-backend.pid".into(),
             service: "launchd job com.zlo.serve".into(),
             runtime_state: vec![("Antigravity (agy)".into(), "/home/u/.gemini".into())],
@@ -419,7 +419,7 @@ mod tests {
             "{context}"
         );
         assert!(context.contains("- Source cache dir (clone the repo here): /home/u/.zlo/source"));
-        assert!(context.contains("- Desktop app log: /home/u/Library/Logs/ZLO/rune.log"));
+        assert!(context.contains("- Desktop app log: /home/u/Library/Logs/ZLO/zlo.log"));
     }
 
     #[test]

@@ -34,8 +34,8 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>, move door: Option<
     defer { zlo.speech.Native.stop(); zlo.speech.Native.hush(); let _ = zlo.speech.Native.watch(0); zlo.speech.Native.ring(-1) }
     // A picture has a window of its own that no system knows.
     let shown = shot is .None
-    // A name of its own, so a Linux desktop never mistakes it for the Rune app beside it.
-    if shown { let _ = zlo.host.Window.begin(std.bytes.of_str("zlo-blood"), std.bytes.of_str(std.path.join(assets, "icon.png")), wake.tx); zlo.menubar.fill() }
+    // The name of its entry in a Linux desktop's app menu (`install-linux.sh`).
+    if shown { let _ = zlo.host.Window.begin(std.bytes.of_str(if s.places.light { "zlo-light" } else { "zlo" }), std.bytes.of_str(std.path.join(assets, "icon.png")), wake.tx); zlo.menubar.fill() }
     if shown && !s.fixture { let _ = zlo.host.Window.notes() }
     let doors = Doors { launches: if door is .Some(d) { d.borrow().raw_fd() } else { -1 } }
     // Before the workers start: they inherit that the signal is held back.
@@ -520,7 +520,7 @@ pub fn assets() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let given = std.sys.Env.var("ZLO_ASSETS") ?? ""
     if !given.is_empty() { return given }
     let here = std.path.parent(std.sys.Process.self_path() ?? "") ?? "."
-    for rel in ["assets", "../share/zlo-blood/assets", "../assets", "../Resources/assets"] {
+    for rel in ["assets", "../share/zlo/assets", "../assets", "../Resources/assets"] {
         let dir = std.path.normalize(std.path.join(here, rel))
         if zlo.client.is_there(std.path.join(dir, "fonts/ZLOIcons.ttf")) { return dir }
     }

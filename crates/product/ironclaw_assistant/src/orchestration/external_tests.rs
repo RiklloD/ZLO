@@ -899,7 +899,7 @@ async fn steer_markers_follow_the_steer_id_and_retries_steer_once() {
     );
 }
 
-/// The queue route takes files and Send now (GPT review of Rune's queue):
+/// The queue route takes files and Send now (the desktop app's queue):
 /// a queued message with an attachment lands the file and names it in the
 /// queued text; `send_now` steers it into the running turn once, and a
 /// second `send_now` or a `remove` of it answers `not_queued` instead of a

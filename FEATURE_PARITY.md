@@ -626,7 +626,7 @@ The default `memory-native` provider is filesystem-backed with full-text search 
 
 ## 12. macOS App
 
-The ZLO desktop app lives in `tools/ironclaw_rune/` (Rune, separate Cargo workspace) and is outside this matrix, which covers `crates/` only. The rows below compare OpenClaw's SwiftUI app with the backend.
+The ZLO desktop app lives in `tools/ironclaw_blood/` (written in Blood, outside the Cargo workspace) and is outside this matrix, which covers `crates/` only. The rows below compare OpenClaw's SwiftUI app with the backend.
 
 | Feature | OpenClaw | IronClaw | Priority | Notes |
 |---------|----------|----------|----------|-------|
@@ -869,7 +869,7 @@ IronClaw intentionally differs from OpenClaw in these ways:
 2. **WASM and container sandboxes**: WASM for extension tools, Docker containers for OS processes in multi-user deployments
 3. **libSQL by default, PostgreSQL optional**: storage goes through one filesystem mount catalog (`ironclaw_filesystem`); composition picks the backend
 4. **NEAR AI focus**: dedicated NEAR AI backend with session login
-5. **No mobile apps**: the backend is a server/CLI; the ZLO desktop client lives in `tools/ironclaw_rune/`
+5. **No mobile apps**: the backend is a server/CLI; the ZLO desktop client lives in `tools/ironclaw_blood/`
 6. **One extension model**: a channel is one capability surface of an extension manifest, not a separate plugin type
 7. **Tinfoil private inference**: IronClaw-only provider
 8. **GitHub WASM tools**: GitHub integration as a WASM tool package
